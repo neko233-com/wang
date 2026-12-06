@@ -67,6 +67,8 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v0.1.0 --mir
 
 镜像值：`auto`（默认，依次尝试 GitHub / ghfast.top / gh-proxy.com）、`github`、`ghfast`、`ghproxy`。
 
+GitHub API 对匿名请求有每小时限额；CI 或共享出口可设置 `GITHUB_TOKEN`（只读即可），安装器会自动附带认证头。下载资产本身仍按所选镜像走。
+
 ## 6. 校验
 
 Release 附带 `SHA256SUMS`。安装器下载后校验，不匹配即中止，不切换 `current`。手工校验：

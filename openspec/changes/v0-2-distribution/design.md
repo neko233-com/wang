@@ -2,7 +2,7 @@
 
 ## D1. 站点形态：纯静态 + 运行时下载解析
 
-不使用 SSR / Worker。首页与 docs 是手写 HTML + CSS；`app.js` 只做三件事：平台/架构检测、GitHub Releases 解析、镜像延迟探测。好处是 Cloudflare Pages 直接托管 `site/`，无构建链、无运行时费用、无 wrangler 依赖。
+不使用 SSR / 业务 Worker。首页与 docs 是手写 HTML + CSS；`app.js` 只做三件事：平台/架构检测、GitHub Releases 解析、镜像延迟探测。静态资产直接由 Cloudflare Workers assets-only 部署托管，无构建链、无运行时费用、无 wrangler 依赖。
 
 ## D2. Playground：真实 wasm，不用假截图
 
@@ -32,7 +32,7 @@
 
 ## D6. 交叉编译：Linux 必须 musl
 
-Linux 目标机的 glibc 不可控，静态 musl 是发行约束。CI 用 `cross` 构建 `x86_64/aarch64-unknown-linux-musl`；`.cargo/config.toml` 强制 `+crt-static`；release 步骤用 `file` 与 `ldd` 硬校验，单二进制 > 8 MiB 直接失败。
+Linux 目标机的 glibc 不可控，静态 musl 是发行约束。CI 用 `cross` 构建 `x86_64/aarch64-unknown-linux-musl`；`.cargo/config.toml` 强制 `+crt-static`；release 步骤用 `file` 硬校验（`statically linked` 或 `static-pie linked`），单二进制 > 8 MiB 直接失败。
 
 ## D7. 慢发布：draft 是闸门
 
@@ -40,4 +40,4 @@ Tag 只触发 draft release。这样即使 CI 成功，官网 API 也不会把�
 
 ## D8. 部署：cf CLI
 
-Cloudflare Pages 项目 `wang`，自定义域 `wang.neko233.com`。部署命令固定 `cf pages deploy site`；禁止 wrangler。部署后检查首页、`/docs/`、`/playground/`、`/404.html` 与 Release 下载 href。
+Cloudflare Workers 静态资产 Worker `wang`，自定义域 `wang.neko233.com`。部署命令固定 `cf deploy wang`（仓库封装为 `.\scripts\deploy-site.ps1`）；禁止 wrangler。cf 1.0 已移除 legacy Pages 的 `pages deploy`。部署后检查首页、`/docs/`、`/playground/`、`/404.html` 与 Release 下载 href。

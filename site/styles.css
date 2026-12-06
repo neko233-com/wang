@@ -283,6 +283,7 @@ img, svg { display: block; }
 .mirror-label { font-family: var(--mono); font-size: 9px; color: var(--muted); }
 .mirror-status { font-family: var(--mono); font-size: 9px; color: var(--ink-2); }
 .mirror-status.ok { color: var(--acid); }
+.mirror-status.warn { color: #ffd166; }
 .mirror-status.err { color: var(--pink); }
 .mirror-hint { margin-left: auto; font-family: var(--mono); font-size: 8px; color: #565d62; }
 .asset-details { border-top: 1px solid var(--line); }

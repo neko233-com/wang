@@ -8,14 +8,14 @@
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-site-pages | 首页 / docs / playground 静态站 | [implemented]（本地 HTTP 验证；线上待部署） |
+| R1-site-pages | 首页 / docs / playground 静态站 | [implemented]（线上验证） |
 | R2-download-selector | 平台 / 架构 / 版本选择与 Release 资产解析 | [implemented] |
 | R3-mirror-auto | GitHub 直连与镜像自动测速、手动切换 | [implemented] |
 | R4-version-rollback | 旧版本选择、已安装版本切换与回滚 | [implemented] |
-| R5-installers | Windows / macOS / Linux 安装器与 SHA256 | [implemented]（脚本落盘；待 Release 后三平台实跑） |
-| R6-cross-matrix | Linux musl / Windows MSVC / macOS 双架构 | [implemented]（workflow 待首次实跑） |
-| R7-draft-release | draft release、五平台齐全后才允许发布 | [implemented]（流程约束） |
-| R8-cf-deploy | Cloudflare Pages + `wang.neko233.com`，仅 cf CLI | [partial]（源码与部署命令就绪，待线上验证） |
+| R5-installers | Windows / macOS / Linux 安装器与 SHA256 | [implemented]（Windows 归档实跑；三平台安装器实跑待补） |
+| R6-cross-matrix | Linux musl / Windows MSVC / macOS 双架构 | [implemented]（`v0.1.0` 五 job 全绿） |
+| R7-draft-release | draft release、五平台齐全后才允许发布 | [implemented]（`v0.1.0` 已核对并发布） |
+| R8-cf-deploy | Cloudflare Workers 静态资产 + `wang.neko233.com`，仅 cf CLI | [implemented]（线上 HTTPS / docs / playground / 404 通过） |
 
 ---
 
@@ -32,10 +32,10 @@
 
 ### R2-download-selector — 下载选择器 [implemented]
 
-首页下载区 MUST 读取 `https://api.github.com/repos/neko233-com/wang/releases`，按平台/架构匹配资产名 `wang-<version>-<target>.zip|tar.gz`；Release 不可读时 MUST 显示“待发布”，不得伪造下载链接。
+首页下载区 MUST 读取 `https://api.github.com/repos/neko233-com/wang/releases`，按平台/架构匹配资产名 `wang-<version>-<target>.zip|tar.gz`；API 不可读时 MUST 回退到站点自带 `releases.json`（发布时同步），只有静态清单也不可用时才显示“待发布”，不得伪造下载链接。
 
-- 依据：`site/app.js`（`TARGETS`、`releaseAssets`、`assetFor`）
-- 探测命令：浏览器打开首页，检查版本下拉、平台 tab、下载按钮 href；断网时按钮指向 Releases 页面。
+- 依据：`site/app.js`（`TARGETS`、`releaseAssets`、`assetFor`、`releases.json` 回退）、`site/releases.json`
+- 探测命令：浏览器打开首页，检查版本下拉、平台 tab、下载按钮 href；阻断 GitHub API 时仍应显示静态清单版本。
 - 约束：资产匹配严格按 target；Windows arm64 无产物时回退 x64 并标注。
 
 #### 场景
@@ -83,12 +83,12 @@
 Release MUST 产出五个 target：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`aarch64-apple-darwin`、`x86_64-apple-darwin`；Linux 产物 MUST 静态链接；单二进制 MUST ≤ 8 MiB。
 
 - 依据：`.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`
-- 探测命令：CI job 的 `file` / `ldd` / size 步骤；本地 `cargo check -p wang-cli --target x86_64-unknown-linux-musl`
+- 探测命令：CI job 的 `file` / size 步骤；本地 `cargo check -p wang-cli --target x86_64-unknown-linux-musl`
 - 约束：任一平台失败即整体失败；不得用 glibc 产物替代 musl。
 
 #### 场景
 - **Given** 打 tag `v0.1.0`，**When** release workflow 完成，**Then** draft 中五个平台资产、`SHA256SUMS`、两个安装脚本齐全。
-- **Given** Linux 产物，**When** 执行 `ldd`，**Then** 输出 `not a dynamic executable`。
+- **Given** Linux 产物，**When** 执行 `file`，**Then** 输出包含 `statically linked` 或 `static-pie linked`。
 
 ### R7-draft-release — 慢发布纪律 [implemented]
 
@@ -102,12 +102,12 @@ Tag MUST 只创建 draft release；在五平台构建、SHA256、安装器实跑
 - **Given** tag 构建成功，**When** 未完成人工核对，**Then** Release 仍为 draft，官网 API 不把它当作 latest。
 - **Given** 五平台齐全且安装器通过，**When** 人工 publish，**Then** 官网下载区出现该版本。
 
-### R8-cf-deploy — Cloudflare Pages 部署 [partial]
+### R8-cf-deploy — Cloudflare Workers 静态资产部署 [implemented]
 
-站点 MUST 部署到 Cloudflare Pages 并绑定 `wang.neko233.com`；部署只允许 `cf pages deploy`，禁止 wrangler。
+站点 MUST 以 assets-only Worker 部署到 Cloudflare 并绑定 `wang.neko233.com`；部署只允许 `cf` CLI（`cf deploy wang` / `.\scripts\deploy-site.ps1`），禁止 wrangler。cf 1.0 已移除 legacy Pages 的 `pages deploy`。
 
-- 依据：`site/`、Cloudflare Pages 项目 `wang`、自定义域 `wang.neko233.com`
-- 探测命令：`cf pages deploy site`；`curl -I https://wang.neko233.com`；浏览器检查首页/docs/playground。
+- 依据：`site/`、`deploy/cloudflare.config.ts`、Worker `wang`、自定义域 `wang.neko233.com`
+- 探测命令：`.\scripts\deploy-site.ps1 -SkipBuild`；`curl -I https://wang.neko233.com`；浏览器检查首页/docs/playground/404。
 - 约束：证书与 DNS 由 Cloudflare 管理；部署后必须验证 404、缓存头与下载链接。
 
 #### 场景

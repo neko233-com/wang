@@ -42,13 +42,13 @@
 - `[implemented]` `build-bin` / `build-lib` 构建入口：`wang --help` 已列出；`build-bin` → 原生二进制，`build-lib` → `.wanglib`；`build` 保留 `--target native|wasm` 分流（`crates/wang-cli/src/main.rs`）。
 - `[implemented]` `as` 强转：`7 as f64` → `7.0`、`3.9 as i32` → `3`；parser 后缀 `as` + `ExprKind::Cast`，解释器 / AOT / Wasm 通过（`parser.rs`）。
 - `[planned]` 用户自定义泛型（内置 `List/Map/Set/Queue` 已可用）、LSP 服务端、编辑器语义高亮（VSCode TextMate 高亮已交付）。
-- `[implemented]` 官网与分发：`site/` 静态站（首页 / docs / playground / 下载版本选择器）、Cloudflare Pages 域名 `wang.neko233.com`；下载自动测速 GitHub / ghfast / gh-proxy。
+- `[implemented]` 官网与分发：`site/` 静态站（首页 / docs / playground / 下载版本选择器）、Cloudflare Workers 静态资产域名 `wang.neko233.com`；下载自动测速 GitHub / ghfast / gh-proxy。
 - `[implemented]` 安装、升级、回滚：`scripts/install.ps1` / `install.sh` 保留版本目录，支持 `-List` / `-Use` 与 `--list` / `--use`。
-- `[implemented]` 交叉编译矩阵：Linux `x86_64/aarch64-unknown-linux-musl` 静态产物、Windows MSVC、macOS 双架构；release workflow 生成 draft release。
+- `[implemented]` 交叉编译矩阵：Linux `x86_64/aarch64-unknown-linux-musl` 静态产物、Windows MSVC、macOS 双架构；`v0.1.0` release 已发布，五平台资产与 `SHA256SUMS` 可下载。
 - `[partial]` 模块级热卸载：当前整工程换入，无按模块增量替换（`loader.rs`）。
 - `[partial]` 内存模型：解释器当前用 `Rc<RefCell<..>>` 引用计数，无循环回收；该引用计数仅为过渡方案，语言不存在也不宣称已有 tracing GC。目标方向：值类型 + 所有权/借用 + 显式堆/arena（`interp.rs`、`value.rs`；见 LX-17）。
 - **语法事实**：表达式语句、`let`/`var`/`return`、`import` 语句必须以 `;` 结尾；缺 `;` 报 `expected \`;\` after expression; found \`}\``。该规则影响所有示例与生成代码（`parser.rs`；facts §2）。
-- 工程实况：`cargo fmt --all --check` 当前失败（源码未 rustfmt 化）；仓库目录当前不是 git 仓库。
+- 工程实况：`cargo fmt --all --check` 当前失败（源码未 rustfmt 化）；仓库已初始化并公开在 `github.com/neko233-com/wang`，`v0.1.0` 已发布。
 
 ### 已关闭的旧硬事实
 
@@ -229,9 +229,9 @@
 | LX-18 | `.wanglib` 包与模块级热更 | `.wanglib` 业务代码热更/解释执行；装载语义 = 卸载旧模块 + 装载新模块，新代码完全接管；不做 C# partial 式局部替换 | 无独占文件（`loader.rs`/`manifest.rs` 契约段排队）；`wanglib.rs` 已有 pack/open | LX-06、LX-12 | `.wanglib` 格式定义；装载/卸载协议；ABI 版本与校验 | 打包 + 装载 + 监听替换已实现（源码归档，非二进制）；拒绝装载时保留旧模块；ABI 版本/校验和/依赖闭包 `[planned]` | `wang build-lib examples\tour.wang -o dist\tour.wanglib` → `wanglib: wrote ...`；`wang run dist\tour.wanglib` → `[wanglib] installed tour v0.1.0 ...` + 7 行输出 |
 | LX-19 | build-bin / build-lib 构建入口 | `wang build-bin` → 原生二进制；`wang build-lib` → `.wanglib`；`wang build` 保留 `--target native\|wasm` 分流 | `crates/wang-cli/src/main.rs` | LX-07、LX-18 | 三条 CLI 入口与产物分流 | 已实现；`--help` 已列出 `build-bin`/`build-lib` | `wang build-bin examples\hello.wang -o dist` → `wang2cpp: built dist\hello.exe`；`wang build-lib examples\tour.wang -o dist\t.wanglib` → `wanglib: wrote ...` |
 | LX-20 | 后端运行时（服务端侧） | 客户端 + 后端同语言；后端以业务模块热更为核心场景；体积目标接近 Go（靠简化语法，不靠砍泛型/反射） | 无独占文件（`net.rs`/`builtins.rs`/`loader.rs` 横切） | LX-10、LX-11、LX-18 | 后端服务示例骨架；热更接入点 | `[partial]`；TCP/UDP 与 `.wanglib` 热替换链路已通，尚未提供完整后端示例工程 | 后端示例：TCP 监听 + JSON 协议 + 业务模块热更；`wang task` 启动，改模块后不停进程生效 |
-| LX-21 | 官网与静态站 | 首页、文档、playground、下载版本选择器、GitHub/镜像测速、版本回滚 UI | `site/`（独占目录）、`scripts/build-site.ps1`、`tests/site_smoke.mjs` | 无 | `wang.neko233.com` 静态站与 Cloudflare Pages 部署 | `[implemented]`；首页/docs/playground 本地通过，待 Cloudflare 部署与域名验证 | `node tests/site_smoke.mjs`；`cf pages deploy site`；浏览器打开 `https://wang.neko233.com` |
-| LX-22 | 安装器与分发 | Windows/macOS/Linux 安装、升级、保留版本目录、回滚、SHA256、镜像 | `scripts/install.ps1`、`scripts/install.sh`、`docs/install.md` | LX-21 | 三平台安装脚本与 Release 资产契约 | `[implemented]`；脚本已落盘，待 Release 产物后三平台实跑 | `install.ps1 -List` / `-Use v0.1.0`；`install.sh --list` / `--use v0.1.0` |
-| LX-23 | 交叉编译与发布 | musl 静态 Linux、macOS 双架构、Windows MSVC、draft release、体积门禁 | `.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`、`docs/cross-compilation.md` | LX-19、LX-22 | 五平台产物 + SHA256SUMS + draft release | `[implemented]`；工作流已写入，待首次 tag 实跑 | `git tag v0.1.0` 后五个 job 全绿；`file`/`ldd` 验证静态 musl |
+| LX-21 | 官网与静态站 | 首页、文档、playground、下载版本选择器、GitHub/镜像测速、版本回滚 UI | `site/`（独占目录）、`scripts/build-site.ps1`、`scripts/deploy-site.ps1`、`deploy/cloudflare.config.ts`、`tests/site_smoke.mjs` | 无 | `wang.neko233.com` 静态站与 Cloudflare Workers 静态资产 | `[implemented]`；线上首页/docs/playground/404 已通过，下载区已读到 `v0.1.0` | `node tests/site_smoke.mjs`；`.\scripts\deploy-site.ps1`；浏览器打开 `https://wang.neko233.com` |
+| LX-22 | 安装器与分发 | Windows/macOS/Linux 安装、升级、保留版本目录、回滚、SHA256、镜像 | `scripts/install.ps1`、`scripts/install.sh`、`docs/install.md` | LX-21 | 三平台安装脚本与 Release 资产契约 | `[implemented]`；脚本与 Release 资产已发布，Windows 归档已实跑 | `install.ps1 -List` / `-Use v0.1.0`；`install.sh --list` / `--use v0.1.0` |
+| LX-23 | 交叉编译与发布 | musl 静态 Linux、macOS 双架构、Windows MSVC、draft release、体积门禁 | `.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`、`docs/cross-compilation.md` | LX-19、LX-22 | 五平台产物 + SHA256SUMS + draft release | `[implemented]`；`v0.1.0` 五个 job 全绿并发布 draft 后转正式 | `git tag v0.1.0` 后五个 job 全绿；`file` 验证 `statically linked`/`static-pie linked` |
 | LX-24 | 后端热更示例 | 长驻 TCP 服务 + JSON 协议 + `.wanglib` 业务模块运行中替换 + 旧版本回滚 | `examples/server/`（独占目录）、`docs/backend-hot-reload.md` | LX-18、LX-20 | 可复跑的后端热更样例与命令 | `[planned]`；v0.1 不阻塞发布 | `wang run examples/server/app.wanglib --watch`，替换归档后连接不断、hot var 保留 |
 
 ### 车道依赖顺序与调度规则
@@ -343,4 +343,4 @@
 6. 人工发布：draft 核对通过后才 publish；官网下载区随后自动出现新版本与旧版本。
 7. 回滚：安装器切旧版本，或撤回 release 后重打 tag；已发布资产禁止覆盖。
 
-官网部署只允许 `cf pages deploy`（Cloudflare 官方 CLI），禁止 wrangler。域名 `wang.neko233.com`，源码 `site/`。每次发布后必须验证线上首页、docs、playground 与下载链接，不以本地通过代替线上。
+官网部署只允许 `cf` CLI（Cloudflare 官方 CLI），禁止 wrangler。cf 1.0 已移除 legacy Pages 的 `pages deploy`，静态站走 assets-only Worker：`.\scripts\deploy-site.ps1` 或 `cf deploy wang`，配置 `deploy/cloudflare.config.ts`。域名 `wang.neko233.com`，源码 `site/`。每次发布后必须验证线上首页、docs、playground 与下载链接，不以本地通过代替线上。

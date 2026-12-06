@@ -112,7 +112,13 @@ if [ -z "$TARGET" ]; then
   exit 1
 fi
 
-api_get() { curl -fsSL --retry 3 --connect-timeout 15 -H "User-Agent: wang-installer" -H "Accept: application/vnd.github+json" "$1"; }
+api_get() {
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl -fsSL --retry 3 --connect-timeout 15 -H "User-Agent: wang-installer" -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GITHUB_TOKEN" "$1"
+  else
+    curl -fsSL --retry 3 --connect-timeout 15 -H "User-Agent: wang-installer" -H "Accept: application/vnd.github+json" "$1"
+  fi
+}
 
 TAG=""
 if [ "$VERSION" = "latest" ]; then

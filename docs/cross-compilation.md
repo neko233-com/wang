@@ -29,8 +29,7 @@ cargo check -p wang-cli --target aarch64-unknown-linux-musl
 
 ```bash
 cargo build --release -p wang-cli --target x86_64-unknown-linux-musl
-file target/x86_64-unknown-linux-musl/release/wang
-ldd target/x86_64-unknown-linux-musl/release/wang   # 应输出 not a dynamic executable
+file target/x86_64-unknown-linux-musl/release/wang   # statically linked / static-pie linked
 ```
 
 arm64 Linux 用 [`cross`](https://github.com/cross-rs/cross)：
@@ -55,10 +54,9 @@ CI 对 Linux 产物执行：
 
 ```bash
 file dist/wang
-ldd dist/wang
 ```
 
-`file` 应包含 `statically linked`；`ldd` 应报 `not a dynamic executable`。任一不满足即失败，禁止用 glibc 产物代替。
+`file` 应包含 `statically linked` 或 `static-pie linked`。不满足即失败，禁止用 glibc 产物代替。
 
 ## 5. 资产命名与安装器契约
 

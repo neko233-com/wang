@@ -14,6 +14,7 @@ const required = [
   "playground/index.html",
   "playground/wang_wasm.wasm",
   "playground/bundle.json",
+  "releases.json",
   "install.ps1",
   "install.sh",
   "assets/favicon.svg",
@@ -53,11 +54,22 @@ for (const page of pages) {
 }
 
 const app = readFileSync(join(root, "app.js"), "utf8");
-for (const probe of ["api.github.com", "ghfast.top", "gh-proxy.com", "versionSelect"]) {
+for (const probe of ["api.github.com", "releases.json", "ghfast.top", "gh-proxy.com", "versionSelect"]) {
   if (!app.includes(probe)) {
     console.error(`app.js missing expected download logic: ${probe}`);
     failed++;
   }
+}
+
+try {
+  const releases = JSON.parse(readFileSync(join(root, "releases.json"), "utf8"));
+  if (!Array.isArray(releases) || releases.length === 0) {
+    console.error("releases.json must be a non-empty array");
+    failed++;
+  }
+} catch (err) {
+  console.error(`releases.json is not valid JSON: ${err.message}`);
+  failed++;
 }
 
 const wasm = statSync(join(root, "playground", "wang_wasm.wasm")).size;

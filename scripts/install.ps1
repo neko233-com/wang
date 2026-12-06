@@ -18,6 +18,9 @@ $ErrorActionPreference = "Stop"
 $Repo = "neko233-com/wang"
 $Api = "https://api.github.com/repos/$Repo/releases"
 $Headers = @{ "User-Agent" = "wang-installer"; "Accept" = "application/vnd.github+json" }
+if ($env:GITHUB_TOKEN) {
+    $Headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+}
 $VersionsDir = Join-Path $Prefix "versions"
 $CurrentLink = Join-Path $Prefix "current"
 $BinDir = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"

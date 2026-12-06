@@ -9,6 +9,7 @@
 # 站点与 Cloudflare 部署暂存
 /.deploy/
 /site/.cloudflare/
+/.release-check/
 
 # wang.lock：对可执行项目通常提交入库以锁定依赖版本；
 # 库包可按需忽略。默认不忽略，仅在此说明。

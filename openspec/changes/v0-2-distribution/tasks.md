@@ -1,7 +1,7 @@
 # 任务：v0-2-distribution
 
 > 勾选规则：任务必须可观察地通过才能勾选；验收命令在仓库根目录执行。
-> 首次 Release 与 Cloudflare 线上验证完成前，本变更保持 draft。
+> `v0.1.0` 已发布；官网、五平台资产与下载区线上验证通过。安装器三平台实跑仍待补 macOS/Linux 完整安装流程。
 
 ## 阶段 1 — 静态站
 
@@ -26,18 +26,18 @@
 - [x] **T3-1** `.cargo/config.toml` 强制 musl `+crt-static`
 - [x] **T3-2** `rust-toolchain.toml` 声明 wasm 与双 musl target
 - [x] **T3-3** `cargo check -p wang-cli --target x86_64-unknown-linux-musl` 通过
-- [x] **T3-4** `release.yml` 五平台矩阵、`cross`、strip、8 MiB 预算、`file`/`ldd` 静态校验、draft release
-- [ ] **T3-5** 首次 tag 后 workflow 五 job 全绿（依赖 T4-2）
+- [x] **T3-4** `release.yml` 五平台矩阵、`cross`、strip、8 MiB 预算、`file` 静态校验、draft release
+- [x] **T3-5** 首次 tag 后 workflow 五 job 全绿（`v0.1.0` 实测）
 - [x] **T3-6** `docs/cross-compilation.md`、`docs/install.md`、AGENTS 交叉编译门禁
 
 ## 阶段 4 — 发布与线上
 
 - [x] **T4-1** `AGENTS.md` / `PLAN.md` §10 慢发布 checklist 与官网/分发章节
-- [ ] **T4-2** 打 tag `v0.1.0`，检查 draft 五平台资产与 `SHA256SUMS`
-- [ ] **T4-3** 人工发布 draft，官网下载区出现 v0.1.0 与旧版本选择
+- [x] **T4-2** 打 tag `v0.1.0`，检查 draft 五平台资产与 `SHA256SUMS`（五资产齐全，Windows zip SHA256 实校）
+- [x] **T4-3** 人工发布 draft，官网下载区出现 v0.1.0 与旧版本选择（Chrome 渲染验证下载 href）
 - [x] **T4-4** `.\scripts\deploy-site.ps1` 以 cf CLI assets-only 部署到 Worker `wang`（cf 1.0 已移除 legacy Pages 部署）
 - [x] **T4-5** 绑定 `wang.neko233.com`，验证 HTTPS、首页/docs/playground、404
-- [ ] **T4-6** 线上下载 Windows/macOS/Linux 各一次，安装器回滚一次
+- [ ] **T4-6** 线上下载 Windows/macOS/Linux 各一次，安装器回滚一次（Windows 安装 + junction 切换、Linux 静态二进制已实跑；macOS 仅校验归档与 SHA256）
 
 ## 验收命令
 

@@ -1,7 +1,7 @@
 # 提案：v0.2 distribution — 官网、安装器、交叉编译与慢发布
 
 - 变更 ID：`v0-2-distribution`
-- 状态：draft（站点与脚本已落地，Cloudflare 线上验证与首次 Release 待完成）
+- 状态：implemented（`v0.1.0` 已发布，官网与五平台资产线上验证通过）
 - 关联规格：[`../../specs/distribution/spec.md`](../../specs/distribution/spec.md)、[`../../specs/wanglib-packaging/spec.md`](../../specs/wanglib-packaging/spec.md)
 
 ## 1. 为什么现在做
@@ -23,14 +23,14 @@
 3. **安装器**：`scripts/install.ps1`、`scripts/install.sh`；版本目录、`current` 切换、`-List`/`-Use` 回滚、SHA256 校验。
 4. **交叉编译矩阵**：Linux 双架构 musl 静态、Windows MSVC、macOS 双架构；单二进制 8 MiB 预算；静态链接硬校验。
 5. **draft release**：tag 只产 draft；五平台资产、`SHA256SUMS`、安装脚本齐全后才人工 publish。
-6. **Cloudflare Pages**：项目 `wang`、域名 `wang.neko233.com`，只允许 `cf` CLI 部署。
+6. **Cloudflare 静态资产 Worker**：Worker `wang`、域名 `wang.neko233.com`，只允许 `cf` CLI 部署（`cf deploy wang`）。
 
 ## 3. 明确不做（out of scope）
 
 - 不做账号系统、在线包 registry、付费/下载统计。
 - 不提供移动端原生包（Android/iOS）；Wasm 已在浏览器覆盖。
 - 不在本站点内嵌完整书籍；完整规格仍以仓库 `docs/` 与 `openspec/` 为准。
-- 不用 wrangler 或任何 Worker 运行时部署静态站。
+- 不用 wrangler；静态站只走 `cf` CLI 的 assets-only Worker，不引入 SSR/业务 Worker。
 
 ## 4. 影响分析
 
@@ -48,4 +48,4 @@
 - 首次 `v0.1.0` draft 包含五平台资产与 `SHA256SUMS`。
 - Windows 10/11、macOS、Linux 各安装一次，`-List`/`-Use` 回滚成功。
 - `https://wang.neko233.com` 首页、docs、playground、下载链接线上可用。
-- Linux 产物 `ldd` 输出 `not a dynamic executable`。
+- Linux 产物 `file` 输出包含 `statically linked` 或 `static-pie linked`。

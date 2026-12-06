@@ -1,7 +1,7 @@
 # Build and deploy the static site with the cf CLI.
-# Usage: .\scripts\deploy-site.ps1 [-SkipBuild]
+# Usage: .\scripts\deploy-site.ps1 [-SkipBuild] [-SkipReleaseSync]
 [CmdletBinding()]
-param([switch]$SkipBuild)
+param([switch]$SkipBuild, [switch]$SkipReleaseSync)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -10,6 +10,13 @@ try {
     if (-not $SkipBuild) {
         & "$root\scripts\build-site.ps1"
         if ($LASTEXITCODE -ne 0) { throw "site build failed" }
+    }
+
+    if (-not $SkipReleaseSync) {
+        & "$root\scripts\sync-releases.ps1"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "release manifest not refreshed; deploying the existing site/releases.json"
+        }
     }
 
     $stageRoot = Join-Path $root ".deploy"

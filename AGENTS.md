@@ -70,9 +70,9 @@ cargo test
   node tests\wasm_smoke.mjs dist\wasm-tour
   ```
 
-- **站点门禁**：改 `site/` 后必须本地起 HTTP 服务检查首页、`/docs/`、`/playground/` 无 404，并跑 `node tests\site_smoke.mjs`。部署只允许 `cf pages deploy`，禁止 wrangler。
+- **站点门禁**：改 `site/` 后必须本地起 HTTP 服务检查首页、`/docs/`、`/playground/` 无 404，并跑 `node tests\site_smoke.mjs`。部署只允许 `cf` CLI 的 assets-only Worker（`.\scripts\deploy-site.ps1` / `cf deploy wang`），禁止 wrangler；cf 1.0 已移除 legacy Pages 的 `pages deploy`。发布后 `.\scripts\sync-releases.ps1` 刷新 `site/releases.json`，保证 GitHub API 限流时下载区仍可用。
 
-- **交叉编译门禁**：发布前 Linux 必须是 `x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl` 静态产物；Windows 为 `x86_64-pc-windows-msvc`；macOS 同时出 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`。静态验证用 `file` 与 `ldd`，禁止发布依赖 glibc 的 Linux 二进制。
+- **交叉编译门禁**：发布前 Linux 必须是 `x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl` 静态产物；Windows 为 `x86_64-pc-windows-msvc`；macOS 同时出 `aarch64-apple-darwin` 与 `x86_64-apple-darwin`。静态验证用 `file`，必须显示 `statically linked` 或 `static-pie linked`；禁止发布依赖 glibc 的 Linux 二进制。
 - **async 冒烟**：改动语言语义后，`run examples\async.wang` 必须输出 `player = Neko, score = 427` 与 `async/await ok`：
 
   ```powershell
@@ -134,8 +134,8 @@ feat(aot): align native codegen output with interpreter
 
 ## 官网与分发
 
-- 官网源码在 `site/`，静态托管到 Cloudflare Pages，域名 `wang.neko233.com`。
-- 部署工具只允许 `cf` CLI（Cloudflare 官方 CLI）；禁止 wrangler。
+- 官网源码在 `site/`，静态托管到 Cloudflare Workers 静态资产，域名 `wang.neko233.com`；配置在 `deploy/cloudflare.config.ts`。
+- 部署工具只允许 `cf` CLI（Cloudflare 官方 CLI）；禁止 wrangler。cf 1.0 的 `cf pages deploy` 已废弃，使用 `.\scripts\deploy-site.ps1` 或 `cf deploy wang`。
 - 下载源由站点前端自动测速选择 GitHub 直连 / `ghfast.top` / `gh-proxy.com`，并允许手动切换；版本列表来自 GitHub Releases，旧版本必须可选。
 - 安装脚本 `scripts/install.ps1` 与 `scripts/install.sh` 必须保留已安装版本目录，支持 `-List` / `--list` 与 `-Use` / `--use` 回滚。
 - 资产命名固定为 `wang-<version>-<target>.zip`（Windows）或 `.tar.gz`（Unix），安装脚本依赖该命名，不得随意改动。

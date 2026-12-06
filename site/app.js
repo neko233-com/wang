@@ -100,6 +100,19 @@
     el.className = `mirror-status ${kind}`.trim();
   }
 
+  function normalizeReleases(data) {
+    return (Array.isArray(data) ? data : [])
+      .filter((r) => !r.draft)
+      .map((r) => ({ ...r, version: displayVersion(r.tag_name) }))
+      .filter((r) => releaseAssets(r).length > 0 || r.tag_name);
+  }
+
+  async function fetchStaticReleases() {
+    const res = await fetch("releases.json", { cache: "no-store" });
+    if (!res.ok) throw new Error(`releases.json ${res.status}`);
+    return normalizeReleases(await res.json());
+  }
+
   async function loadReleases() {
     const cached = readCache();
     if (cached) {
@@ -111,16 +124,24 @@
       const res = await fetch(API, { headers: { Accept: "application/vnd.github+json" } });
       if (!res.ok) throw new Error(`GitHub API ${res.status}`);
       const data = await res.json();
-      const releases = data
-        .filter((r) => !r.draft)
-        .map((r) => ({ ...r, version: displayVersion(r.tag_name) }))
-        .filter((r) => releaseAssets(r).length > 0 || r.tag_name);
+      const releases = normalizeReleases(data);
       if (!releases.length) throw new Error("no releases");
       state.releases = releases;
       state.loading = false;
       writeCache(releases);
       hydrateVersions();
     } catch (err) {
+      try {
+        const releases = await fetchStaticReleases();
+        if (releases.length) {
+          state.releases = releases;
+          state.loading = false;
+          writeCache(releases);
+          hydrateVersions();
+          setMirrorStatus("GitHub API 不可读，使用站点缓存的版本列表", "warn");
+          return;
+        }
+      } catch { /* no static manifest either */ }
       state.loading = false;
       if (!state.releases.length) {
         state.releases = [{ tag_name: FALLBACK_VERSION, version: FALLBACK_VERSION, assets: [], fallback: true }];
