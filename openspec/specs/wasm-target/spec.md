@@ -1,0 +1,94 @@
+# wasm-target — wasm32 解释器运行时、浏览器包与 C ABI
+
+> 范围：`wang build --target wasm` 打包产物、wang-wasm C ABI 导出、内嵌运行时、bundle.json 模块集、浏览器 Host 桥接、浏览器不支持能力边界；JS SDK 与值映射的未落地项。
+> 不含：解释器 Host 抽象（见 [`../interpreter/spec.md`](../interpreter/spec.md) R5）、原生 AOT（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）、网络能力细节（见 stdlib-network capability）。
+> 实现：`crates/wang-core/src/wasm_bundle.rs`、`crates/wang-wasm/src/lib.rs`、`crates/wang-core/assets/wang_wasm.wasm`、`builtins.rs` 的 wasm32 cfg 分支。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-bundle-artifacts | 打包产物三件套与 bundle.json 模块集 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R2-cabi-exports | C ABI 导出函数与退出码 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R3-runtime-embed | 内嵌运行时与编译路线 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R4-browser-host | index.html 加载、Host 导入与编辑器回写 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R5-unsupported-boundary | 浏览器不支持能力的 cfg 错误边界 | [implemented]（现状边界，截至 2026-12-06） |
+| R6-js-sdk-multi | JS 侧 SDK 稳定化、多入口/多包 | [planned] |
+| R7-value-mapping-opt | JS ↔ Wang 值映射、体积与异常/日志桥接 | [planned] |
+
+---
+
+### R1-bundle-artifacts — 打包产物三件套与 bundle.json 模块集 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+`wang build --target wasm`（`web` 同义）MUST 输出目录三件套：`index.html`、`wang_wasm.wasm`、`bundle.json`；`bundle.json` 结构为 `format: "wang-bundle/1"`、`entry`、`files: [{ name, source }]`，每个模块一条记录、源码内联。
+
+- 依据：`crates/wang-core/src/wasm_bundle.rs`（`build_wasm` 写 `bundle.json`/`wang_wasm.wasm`/`index.html`；`make_bundle` 组装 entry 与 files）、`crates/wang-cli/src/main.rs`（`"wasm" | "web" => wasm_bundle::build_wasm`）
+- 探测命令：`target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>` → 输出 `wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 926 KB)`，目录含三件套。
+- 约束：`-o` 缺省 `build/wasm`；bundle 内源码为 UTF-8 文本，无字节码缓存；多模块工程每个模块进 `files` 列表。
+
+#### 场景
+- **Given** `examples\hello.wang`，**When** 执行上述构建，**Then** `bundle.json` 的 `entry` 为 `hello.wang`，`files[0].source` 为该文件全文；`index.html` 内联了同一份 bundle（转义 `</`）。
+
+### R2-cabi-exports — C ABI 导出函数与退出码 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+wang-wasm 运行时 MUST 导出五个 C ABI 符号：`wang_alloc(len) -> *mut u8`、`wang_free(ptr, len)`、`wang_run(ptr, len) -> i32`（单文件源码）、`wang_run_bundle(ptr, len) -> i32`（bundle JSON）、`wang_abi_version() -> u32`（当前 `1`）。
+
+- 依据：`crates/wang-wasm/src/lib.rs`（五个 `#[no_mangle] pub extern "C"` 函数；`wang_abi_version` 返回常量 `1`）
+- 探测命令：`Select-String crates\wang-wasm\src\lib.rs -Pattern "no_mangle"` 列出全部导出符号。
+- 约束：退出码 `0` 运行成功；`65` 为源码/ bundle 解析或类型检查失败；`1` 为运行期诊断；`70` 为空指针入参。`wang_run` 接收 UTF-8 源码，`wang_run_bundle` 接收 bundle JSON 字符串。
+
+#### 场景
+- **Given** 页面 JS 经 `wang_alloc` 写入 bundle JSON、调用 `wang_run_bundle`，**When** 执行成功，**Then** 返回 `0`；bundle 非法时返回 `65` 并经 stderr 导入打印诊断。
+
+### R3-runtime-embed — 内嵌运行时与编译路线 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+编译路线已冻结为路线 A：解释器（`Vm` + `CheckedProject`）编译到 wasm32，运行时内嵌在产物中；`build_wasm` 优先取外部运行时，缺省回退到 `assets/wang_wasm.wasm` 内嵌副本，用户机器无需 Rust 工具链。
+
+- 依据：`crates/wang-core/src/wasm_bundle.rs`（`EMBEDDED_RUNTIME: include_bytes!("../assets/wang_wasm.wasm")`；`locate_runtime` 依次查 `WANG_WASM_RUNTIME` 环境变量、可执行文件同目录 `wang_wasm.wasm`、`target/wasm32-unknown-unknown/release/wang_wasm.wasm`）
+- 探测命令：`target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>` 后查看 `<dir>\wang_wasm.wasm` 大小（本机约 926 KB / 948910 字节）。
+- 约束：路线 B（wang2cpp + Emscripten）未采用；wasm32 下不依赖 OS 线程，协程与网络在运行时内被排除（见 R5）。
+
+#### 场景
+- **Given** 未设置 `WANG_WASM_RUNTIME` 且无外部 wasm 文件，**When** 打包，**Then** 使用内嵌副本写出 `wang_wasm.wasm`；设置 `WANG_WASM_RUNTIME` 指向另一 wasm 时覆盖内嵌副本。
+
+### R4-browser-host — index.html 加载、Host 导入与编辑器回写 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+产物页面 MUST 通过 `fetch('wang_wasm.wasm')` 实例化运行时，导入 `env.wang_host_print(ptr, len, is_err)` 与 `env.wang_host_now_ms()`；bundle 内联进页面，编辑器初始值取自 entry 模块源码，Run 时把编辑器当前源码回写到 entry 再整体执行 bundle。
+
+- 依据：`crates/wang-core/src/wasm_bundle.rs`（`INDEX_HTML` 模板：`__WANG_BUNDLE__`/`__WANG_ENTRY__`/`__WANG_SOURCE__`/`__WANG_VERSION__` 占位替换；JS 段 `load`/`run`、`wang_alloc`/`wang_run_bundle`/`wang_free` 调用）、`crates/wang-wasm/src/lib.rs`（`WasmHost`：print/eprint 经导入、`now_ms` 取 `wang_host_now_ms`、`read_line` 返回 `None`、`args`/`env` 为空）
+- 探测命令：`python -m http.server -d <dir>` 后打开 `http://localhost:8000`（页面提示 `file://` 被浏览器阻止，必须经 HTTP 提供目录）。
+- 约束：页面 stdout/stderr 经 `wang_host_print` 解码 UTF-8 回显；页面不提供 stdin、环境变量与命令行参数。
+
+#### 场景
+- **Given** 构建出的三件套目录，**When** 经 HTTP 打开页面并按 Run，**Then** 运行时加载 `wang_wasm.wasm`，entry 源码在编辑器中可读，输出回显到右侧面板，退出状态显示 `exit <code>`。
+
+### R5-unsupported-boundary — 浏览器不支持能力的 cfg 错误边界 [implemented]（现状边界，截至 2026-12-06）
+
+wasm32 构建中，网络/WebSocket/文件系统/协程内置函数被 cfg 分支替换为运行期诊断，不提供静默降级：`net.*`/`ws.*` 报 `` `<name>` is not available in the WebAssembly runtime ``；`fs.*` 报 `` `fs.<op>` is not available in the WebAssembly runtime ``；`go` 报 `coroutines are not available in the WebAssembly runtime yet`。
+
+- 依据：`crates/wang-core/src/builtins.rs`（`#[cfg(target_arch = "wasm32")]` 的 `net_call`/`fs_call` 桩）、`crates/wang-core/src/interp.rs`（wasm32 排除 `coroutines`/`net: NetRegistry`，协程报错文案）
+- 探测命令：源码检索 `not available in the WebAssembly runtime` 与 `coroutines are not available` 可定位两条错误分支。
+- 约束：浏览器替代通道（Fetch / WebSocket / IndexedDB / 定时器）尚未接线；`time.sleep_ms` 在 wasm Host 中不得依赖线程；`os.getenv`/`os.args` 取空注入值，语义对齐 [`../interpreter/spec.md`](../interpreter/spec.md) R5。
+
+#### 场景
+- **Given** wasm32 产物中调用 `fs.read_to_string(...)`，**When** 执行，**Then** 运行期诊断含 `fs.<op> is not available in the WebAssembly runtime`；实现浏览器适配后 SHALL 改为经 JS 导入的存储通道。
+
+### R6-js-sdk-multi — JS 侧 SDK 稳定化、多入口/多包 [planned]
+
+目标契约：JS 侧 SHALL 提供稳定 SDK（命名空间、类型声明、初始化/调用/读取输出的封装），支持多入口与多包 bundle 加载，而非单页 playground 内联脚本。
+
+- 依据：`crates/wang-wasm/src/lib.rs`（当前导出为裸 C ABI，无 JS 封装层）、`wasm_bundle.rs`（当前只生成单 entry 页面）
+- 约束：当前 `bundle.json` 只描述一个 entry 模块集；多包加载、版本协商、运行时复用策略在设计稿冻结。
+
+#### 场景（目标）
+- **Given** 独立引入 wang wasm 包的 Web 工程，**When** 经 SDK 初始化并加载一个 bundle，**Then** 可按命名调用 Wang 入口并取得结构化返回值；当前页面脚本仅供本地 playground。
+
+### R7-value-mapping-opt — JS ↔ Wang 值映射、体积与异常/日志桥接 [planned]
+
+目标契约：完善 JS ↔ Wang 值映射表（Void/Bool/Int/UInt/Float/Str/Array/List/Map/Set/Queue/Json/Obj 的双向转换）、线性内存字符串往返、运行时异常与日志的结构化桥接，并给出运行时体积优化方案。
+
+- 依据：`crates/wang-core/src/value.rs`（`Value` 全量）、`crates/wang-wasm/src/lib.rs`（当前跨边界只传 UTF-8 源码或 bundle JSON）
+- 约束：当前跨边界不暴露 Wang 值句柄；Int/UInt 超出 JS 安全整数范围的策略待定；容器与对象跨边界 SHALL 按值快照；异常/trap 当前只回显文本，无分级错误码与日志通道。
+
+#### 场景（目标）
+- **Given** Wang 返回 `Map<string, i32>` 或 `Obj`，**When** 经绑定返回 JS，**Then** JS 侧得到对应原生容器或字段对象；当前只能经字符串/JSON 间接读取。

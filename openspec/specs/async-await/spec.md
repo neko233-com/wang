@@ -1,0 +1,92 @@
+# async-await — `async fn` / `await` 异步模型
+
+> 范围：异步函数声明、`await` 表达式、作用域规则；未来状态机、调度器、组合子、取消超时与跨模块热更续接。
+> 不含：并发执行流（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、值与所有权模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）、热更全局保留（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`checker.rs`、`ast.rs`、`interp.rs`、`codegen.rs`；样例 `examples/async.wang`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-syntax | `async fn`（含类内方法、`async fn main`）与 `await expr` 语法 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R2-sync-eval | v0.1 确定性同步求值：不切线程、不挂起 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R3-scope-rules | `await` 作用域规则与误用诊断 | [implemented] |
+| R4-state-machine-scheduler | 编译期状态机、调度器、对象池 / 零分配 | [planned] |
+| R5-combinators-cancel | Future 组合子、取消与超时 | [planned] |
+| R6-hot-continuation | 跨 `await` 点的模块热更续接 | [planned] |
+
+> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型，对后端热更友好（异步状态不跨越模块版本）。v0.1 只落"语法 + 确定性同步求值"，状态机与调度器属下一里程碑。
+
+---
+
+### R1-syntax — `async fn`（含类内方法、`async fn main`）与 `await expr` 语法 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+`async` / `await` 已进入词法关键字表；`async fn` 可声明自由函数、类内方法与入口 `async fn main`；`await expr` 作为表达式前缀参与嵌套调用。
+
+- 依据：`lexer.rs`（`TokenKind::Async/Await`，关键字映射 `"async"`/`"await"`）、`parser.rs`（函数声明 `is_async`、类方法 `is_async`、`ExprKind::Await` 解析）、`ast.rs`（`FnDecl.is_async`、`ExprKind::Await`）
+- 约束 1：`async fn` 的返回类型按普通函数返回值标注；v0.1 不包装 Future（见 R2）。
+- 约束 2：嵌套 `await` 的结果可作为普通表达式参与算术与传参；语法归属对齐 [`../language-core/spec.md`](../language-core/spec.md) R11。
+
+#### 场景
+- **Given** `examples\async.wang`（类内 `async fn load`、嵌套 `await identity(id*10)`、`async fn main`），**When** 执行 `wang run examples\async.wang`，**Then** stdout 输出 `player = Neko, score = 427` 与 `async/await ok`。
+- **Given** 自由函数、类方法、入口三种 `async fn` 形态，**When** 检查期解析，**Then** 三者均识别为 async 声明，不报错。
+
+### R2-sync-eval — v0.1 确定性同步求值：不切线程、不挂起 [implemented]（截至 2026-12-06 22:10 构建实测）
+
+`await expr` MUST 立即同步求值：解释器与代码生成均把 `Await(inner)` 按普通内层表达式求值；不切换线程、不挂起执行流、不注册回调、不分配 Future 对象。
+
+- 依据：`interp.rs`（`ExprKind::Await(inner) => self.eval(...)`）、`codegen.rs`（`ExprKind::Await(inner) => self.expr(inner)`）
+- 约束 1（强制）：v0.1 的同步 `await` MUST NOT 被描述为异步或并发原语；`await` 在此阶段不产生独立执行流。
+- 约束 2：并发 MUST 仍通过 [`../coroutines/spec.md`](../coroutines/spec.md) 的 `go` 表达；不得用 `await` 替代 `go`。
+- 约束 3：求值结果与直接调用被 await 的函数一致；嵌套 `await` 逐层同步返回，无挂起点。
+
+#### 场景
+- **Given** `async fn fetch_score(id: i32) -> i32 { let base = await identity(id * 10); return base + 7; }`，**When** `await fetch_score(player.id)` 同步求值，**Then** `score = 427`（42×10+7），全程在当前线程顺序执行，不新增线程。
+- **Given** 当前 v0.1 运行时，**When** 代码中出现 `await`，**Then** 不存在挂起队列、调度器句柄或池化状态对象。
+
+### R3-scope-rules — `await` 作用域规则与误用诊断 [implemented]
+
+检查期 MUST 跟踪 `async` 深度：深度为 0 的普通函数内出现 `await` MUST 报错；`await` 一个 `void` 表达式 MUST 报错。
+
+- 依据：`checker.rs`（`async_depth`，进入 async 函数置 1；`ExprKind::Await` 分支两条诊断）
+- 约束 1：普通函数内误用诊断原文固定为 `` `await` is only allowed inside an `async fn` ``。
+- 约束 2：等待无返回值表达式的诊断固定为 `cannot await a `void` expression`。
+- 约束 3：诊断 MUST 携带 span 与调用栈 note，格式对齐 [`../tooling-lsp/spec.md`](../tooling-lsp/spec.md) R2。
+
+#### 场景
+- **Given** 探针文件内容：`fn f() -> i32 { return 1; }` 与普通 `fn main() { let v = await f(); }`，**When** 执行 `wang check <probe.wang>`，**Then** 诊断原文为 `error: \`await\` is only allowed inside an \`async fn\``，并定位到 `await` 的 span。
+- **Given** `await` 一个返回 `void` 的函数，**When** 检查，**Then** 诊断含 `cannot await a `void` expression`。
+
+### R4-state-machine-scheduler — 编译期状态机、调度器、对象池 / 零分配 [planned]
+
+目标契约：`async fn` SHALL 在编译期拆解为状态机（逐 `await` 点保存/恢复局部状态）；运行时提供 Future 抽象与调度器；状态对象走对象池复用，避免每任务堆分配。
+
+- 依据：MainAgent 产品需求（2026-12-06，参照 Rust Future / ETTask）；当前解释器与 AOT 均为直通求值，无状态机生成、无调度器、无池化结构
+- 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
+- 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
+- 约束 3：状态机局部变量布局 MUST 可被 AOT 与解释器两端对齐（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R4）。
+
+#### 场景（目标，当前不成立）
+- **Given** 一个在两个 `await` 点之间持有局部变量的 async fn，**When** 第一个 await 挂起后调度器切换其它任务再恢复，**Then** 局部变量值保留；状态对象从对象池取还，不在堆上长期驻留。
+
+### R5-combinators-cancel — Future 组合子、取消与超时 [planned]
+
+目标契约：SHALL 提供 Future 组合子（并发等待、任一完成、顺序串联）、任务取消与超时；取消 MUST 能在安全点生效，超时 SHALL 释放对应状态。
+
+- 依据：MainAgent 产品需求（2026-12-06）；当前无组合子、取消令牌或超时分支
+- 约束 1：组合子输入输出类型 MUST 通过 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) 的容器/泛型规则表达。
+- 约束 2：取消后未完成的 Future 状态 MUST 回池或随所有权释放，不留悬挂回调。
+
+#### 场景（目标，当前不成立）
+- **Given** 两个 Future，**When** 目标组合子 `all` 等待两者完成，**Then** 全部完成后继续；任一超时取消时，另一任务状态被回收。
+
+### R6-hot-continuation — 跨 `await` 点的模块热更续接 [planned]
+
+目标契约：异步状态 SHALL 不跨越模块版本边界：热更卸载旧模块时，挂起在 await 点的任务局部状态 MUST 被显式处置（取消、保留到安全对象或拒绝热更），不允许旧版本状态机悬挂在新模块上。
+
+- 依据：MainAgent 产品需求（2026-12-06，"异步状态不跨越模块版本"）；当前 v0.1 无挂起点，热更规则见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R4/R6
+- 约束 1：挂起任务持有的旧模块类型引用，与模块卸载的所有权释放规则对齐（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md) R4）。
+- 约束 2：热更进行中遇到挂起任务的策略（等待完成 / 取消 / 拒绝重载）在 changes 设计中定稿；未定稿前 MUST NOT 声称热更兼容 async。
+
+#### 场景（目标，当前不成立）
+- **Given** 一个挂起在 await 点的任务持有旧模块局部状态，**When** 触发模块热更，**Then** 该任务被按约定策略处置，不存在旧版本状态机被新模块代码继续驱动。

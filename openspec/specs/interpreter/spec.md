@@ -1,0 +1,120 @@
+# interpreter — VM 执行、值语义、错误模型与 Host 抽象
+
+> 范围：`Vm` API、运行时值表示、作用域与 `self` 注入、运行期错误与调用栈、Host 注入点、退出码契约。
+> 不含：类型检查（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）、热更保留策略（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、AOT 对齐（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）。
+> 实现：`crates/wang-core/src/interp.rs`、`value.rs`、`host.rs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-vm-api | `Vm` 构造、装载与执行入口 | [implemented] |
+| R2-value-repr | 运行时值全量表示 | [implemented] |
+| R3-scopes-self | 作用域链与 `self` 注入 | [implemented] |
+| R4-error-model | `RuntimeError` 与调用栈 note | [implemented] |
+| R5-host-abstraction | Host 抽象：StdHost / BufferHost | [implemented] |
+| R6-exit-code | `main` 退出码契约 | [implemented] |
+| R7-panic | `panic` / `assert` 失败行为 | [implemented] |
+| R8-coroutine-args | `go` 基础并发与参数可拷贝限制 | [implemented]（基础，截至 2026-12-06 21:25） |
+| R9-semantic-parity | 与 AOT 产物的语义一致 | [implemented]（有验收方式，截至 2026-12-06 构建实测） |
+
+---
+
+### R1-vm-api — `Vm` 构造、装载与执行入口 [implemented]
+
+库代码 MUST 能通过 `Vm::new(host)` 构造虚拟机，`vm.load(project, preserve_hot)` 装载已检查工程，`vm.run()` 执行入口 `main` 并返回 `i32` 退出码；`vm.run_function(module, name, args)` 可按模块与名字直接调用函数；`vm.reload_count` 记录进程内重装次数。
+
+- 依据：`crates/wang-core/src/interp.rs`（`Vm::new`、`Vm::load`、`Vm::run`、`Vm::run_function`、`reload_count: u64`）
+- 约束：未装载程序时 `run` / `run_function` 返回诊断 `no program loaded`；`load` 初始化全局失败时回滚到旧工程状态并返回 `Vec<Diagnostic>`；`preserve_hot` 语义见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R2/R4。
+
+#### 场景
+- **Given** 编译后的 `hello.wang` 工程，**When** `Vm::new(StdHost::with_args(args))` → `load(program, false)` → `run()`，**Then** 退出码 `0`，stdout 含 `hello wang, total = 10`。
+- **Given** 空 VM 未 `load`，**When** 调用 `run()`，**Then** 返回 `no program loaded` 诊断。
+
+### R2-value-repr — 运行时值全量表示 [implemented]
+
+运行时值 MUST 为 `Value` 枚举：`Void`、`Bool(bool)`、`Int(i64)`、`UInt(u64)`、`Float(f64)`、`Str(Rc<str>)`、`Json(Rc<RefCell<serde_json::Value>>)`、`Array`、`List`、`Map`、`Set`、`Queue`、`Obj(Rc<RefCell<Obj>>)`；容器内部为 `Rc<RefCell<..>>` 共享可变结构。
+
+- 依据：`crates/wang-core/src/value.rs`（`Value`、`Obj { key, name, fields }`、`type_name`、`display`）
+- 约束：`Value::Int` 运行期恒为 `i64` 位宽，位宽语义由检查期回绕保证（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R4）；`Map` 内部为 `Vec<(Value, Value)>` 保留插入序；`Queue` 内部为 `VecDeque`；结构体对象 `Obj` 以 `key` 关联类型定义。
+- 约束：相等比较 `values_equal` 为结构化比较，深度上限 32，遇环返回 `false`；当前为引用计数，无循环回收（见 gc-memory capability）。
+
+#### 场景
+- **Given** `let xs = [1, 2, 3];`，**When** 求值并 `reflect.type_of(xs)`，**Then** 返回 `array`；`display()` 渲染为 `[1, 2, 3]`。
+- **Given** `let doc = json.parse(r#"{"a":1}"#);`，**When** 求值，**Then** 持有 `Value::Json`，`type_name()` 为 `json`。
+
+### R3-scopes-self — 作用域链与 `self` 注入 [implemented]
+
+函数/方法调用 MUST 建立作用域栈：方法调用时在栈底作用域注入 `self` 指向接收者；参数按声明顺序绑定到栈底作用域，缺参补 `Void`；块语句 MUST 推入独立作用域、退出时弹出。
+
+- 依据：`crates/wang-core/src/interp.rs`（`call_method`：`scopes[0].insert("self", receiver)`，参数按索引绑定；`exec_block` 推/弹 scope）
+- 约束：变量查找沿作用域链从内到外；未绑定名字报 `unknown variable \`<name>\``；赋值先沿链查找已有绑定，找不到报赋值诊断；方法 MUST NOT 声明显式 `self` 参数（见 language-core R7）。
+
+#### 场景
+- **Given** `class A { n: i32, fn get() -> i32 { return self.n; } }` 与 `new A { n: 7 }`，**When** 调用 `a.get()`，**Then** `self` 指向该对象并返回 `7`。
+- **Given** 块内 `let k = 3;`，**When** 块外引用 `k`，**Then** 报 `unknown variable \`k\``。
+
+### R4-error-model — `RuntimeError` 与调用栈 note [implemented]
+
+运行期错误 MUST 封装为 `RuntimeError { message, module, span, trace: Vec<TraceFrame> }`；诊断渲染 MUST 输出 `error: runtime error: <message>`，并为每个栈帧追加 `note: in \`<fn>\` at <path>:<line>:<col>`。
+
+- 依据：`crates/wang-core/src/interp.rs`（`RuntimeError::new`、`diagnostic`、`TraceFrame`）、`source.rs`（诊断渲染）
+- 约束：除零、未知函数/方法/全局/变量、下标越界、类型不匹配、`break`/`continue` 逃出函数体等均经 `RuntimeError` 抛出；栈帧在调用链上逐帧登记。
+
+#### 场景
+- **Given** `main` 中调用 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error: boom` 与 `note: in \`main\` at` 位置行。
+- **Given** 下标越界 `xs[99]`，**When** 运行，**Then** 诊断含越界 `RuntimeError` 而非 Rust panic 直接崩溃。
+
+### R5-host-abstraction — Host 抽象：StdHost / BufferHost [implemented]
+
+VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`、`sleep_ms`、`read_line`、`args`、`env`、`call_extern`；`StdHost` 对接进程 stdout/stderr/stdin/环境变量；`BufferHost` 捕获输出到内存字符串，供测试与嵌入式场景使用。
+
+- 依据：`crates/wang-core/src/host.rs`（`Host` trait、`StdHost`、`BufferHost { out, err, args, env_vars, now_ms }`、`take_out/take_err`）
+- 约束：`Host` 默认实现：`sleep_ms` 走线程睡眠，`read_line` 走 stdin，`args` 走进程参数，`env` 走环境变量，`call_extern` 拒绝未绑定的 extern 函数并报 `extern function \`<name>\` is not bound by the host`。
+- 约束（BufferHost 限制）：`sleep_ms` 为空操作；`read_line` 恒返回 `None`；环境变量只取注入的 `env_vars`；`now_ms` 取固定字段值；fs/net 能力不在 Host trait 上，由内置函数按目标架构排除（见 [`../wasm-target/spec.md`](../wasm-target/spec.md) R5）。
+
+#### 场景
+- **Given** `BufferHost::new()` 装载 `io.println("hi")` 的程序，**When** `run()` 后 `take_out()`，**Then** 捕获字符串为 `hi\n`（`println` 换行），`err` 为空。
+- **Given** `extern fn native_add(a: i32, b: i32) -> i32` 未被 Host 绑定，**When** 调用，**Then** 报 `extern function \`native_add\` is not bound by the host`。
+
+### R6-exit-code — `main` 退出码契约 [implemented]
+
+`Vm::run()` MUST 以 `main` 返回值作为进程退出码：返回 `Int` / `UInt` 按位转 `i32`；返回其它类型退出码为 `0`；`main` 签名非法或缺失时返回诊断，CLI 以退出码 1 结束。
+
+- 依据：`crates/wang-core/src/interp.rs`（`run`：参数个数校验、`Value::Int/UInt` 转码、其它 → `Ok(0)`）、`crates/wang-cli/src/main.rs`（`cmd_run`：非 0 码 `exit(code)`，错误 `exit(1)`）
+- 约束：`main` 必须零参或一个 `[string]` 参数（见 language-core R13）；退出码负数由 `Int` 转 `i32` 表达；运行期错误不返回退出码，而是诊断 + CLI 退出码 1。
+
+#### 场景
+- **Given** `fn main() -> i32 { return 3; }`，**When** `wang run x.wang`，**Then** 进程退出码为 `3`。
+- **Given** `fn main() { io.println("ok") }`，**When** 运行成功结束，**Then** 退出码 `0`。
+
+### R7-panic — `panic` / `assert` 失败行为 [implemented]
+
+`panic(msg)` MUST 立即抛出携带消息的 `RuntimeError`；`assert(cond)` 条件为假时 MUST 抛出 `assertion failed`；`assert_eq(a, b)` 不等时 MUST 抛出结构化相等比较失败。
+
+- 依据：`crates/wang-core/src/builtins.rs`（`panic`、`assert`、`assert_eq`）
+- 约束：panic 消息按字符串参数渲染；断言失败同样走 R4 的诊断与调用栈渲染；VM 内捕获不到 panic 时由 CLI 打印诊断并退出 1。
+
+#### 场景
+- **Given** `fn main() { panic("boom") }`，**When** 运行，**Then** stderr 含 `runtime error: boom`，退出码非 0。
+- **Given** `assert(1 == 2)`，**When** 运行，**Then** 诊断含 `assertion failed`。
+
+### R8-coroutine-args — `go` 基础并发与参数可拷贝限制 [implemented]（基础，std::thread 级并发，无 join/取消；截至 2026-12-06 21:25 构建实测）
+
+`go f(args)` 语句已可解析并执行：派生任务经 `std::thread::spawn` 在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部句柄；无结构化生命周期、无取消句柄、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
+
+- 依据：`crates/wang-core/src/interp.rs`（`spawn_coroutine`、`coroutines: Vec<JoinHandle<()>>`、`join_coroutines`、`SendValue::from_value`）；探测命令 `target\debug\wang.exe run examples\coroutine.wang`
+- 约束：跨任务传值经 `SendValue` 拷贝，仅覆盖 Void/Bool/Int/UInt/Float/Str/Array/List 嵌套；Map/Set/Queue/Obj/Json 不可跨任务传递（此限制基于源码核对，未逐条实机验证）。wasm32 下 `go` 报 `coroutines are not available in the WebAssembly runtime yet`；线程内为独立 Vm，不共享主流程全局可变状态。
+
+#### 场景
+- **Given** `examples\coroutine.wang`（两个 `go worker(...)`），**When** 执行 `wang run examples\coroutine.wang`，**Then** 依次输出 `main start`、`main spawned 2 coroutines`、两个 worker 交替 tick 与 `done`、`main end`，退出码 `0`；`go work(x)` 传 `Map`（源码推断，未逐条验证）时报错指明参数必须是可拷贝标量或数组。
+
+### R9-semantic-parity — 与 AOT 产物的语义一致 [implemented]（有验收方式，截至 2026-12-06 构建实测）
+
+同一 `.wang` 程序在解释器与 AOT 产物下，确定性 stdout、退出码 MUST 逐字节一致；解释器的类型回绕、字符串插值、容器顺序、JSON/YAML 动态值行为是 AOT 对齐的基准。AOT 已可执行该双跑对比，验收方式见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R4/R6。
+
+- 依据：`crates/wang-core/src/interp.rs`（语义基准）、`crates/wang-core/src/codegen.rs` + `wang2cpp_runtime.hpp`（AOT 对齐实现）；探测命令：`target\debug\wang.exe run examples\tour.wang` 与 `build-aot\tour.exe` 输出对比（命令对见 aot spec R4）。
+- 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`time.now_ms`、随机数）排除在对比外。
+
+#### 场景
+- **Given** `examples\hello.wang`、`examples\class.wang`、`examples\tour.wang`，**When** 分别以解释器与 AOT 产物运行并 diff，**Then** 三次 stdout 逐字节相等、退出码均为 `0`（本机实测 MATCH）；`examples\coroutine.wang` 两端均可跑通，行序随调度变化。

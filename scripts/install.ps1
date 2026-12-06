@@ -1,0 +1,197 @@
+# Wang installer for Windows.
+# Keeps every installed version under %LOCALAPPDATA%\wang\versions and switches
+# the "current" junction. Supports update and rollback without reinstalling.
+[CmdletBinding()]
+param(
+    [string]$Version = "latest",
+    [ValidateSet("auto", "github", "ghfast", "ghproxy")]
+    [string]$Mirror = "auto",
+    [string]$Prefix = (Join-Path $env:LOCALAPPDATA "wang"),
+    [switch]$List,
+    [string]$Use,
+    [switch]$Force
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Repo = "neko233-com/wang"
+$Api = "https://api.github.com/repos/$Repo/releases"
+$Headers = @{ "User-Agent" = "wang-installer"; "Accept" = "application/vnd.github+json" }
+$VersionsDir = Join-Path $Prefix "versions"
+$CurrentLink = Join-Path $Prefix "current"
+$BinDir = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
+
+function Normalize-Version([string]$Value) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
+    return $Value.Trim().TrimStart("v", "V")
+}
+
+function Get-InstalledVersions {
+    if (-not (Test-Path -LiteralPath $VersionsDir)) { return @() }
+    Get-ChildItem -LiteralPath $VersionsDir -Directory |
+        Sort-Object Name -Descending |
+        ForEach-Object { $_.Name.TrimStart("v", "V") }
+}
+
+function Get-CurrentVersion {
+    if (-not (Test-Path -LiteralPath $CurrentLink)) { return $null }
+    $item = Get-Item -LiteralPath $CurrentLink -Force
+    if ($item.Target) {
+        return (Split-Path -Leaf ([string]$item.Target)).TrimStart("v", "V")
+    }
+    return $null
+}
+
+function Switch-Current([string]$Ver) {
+    $dir = Join-Path $VersionsDir ("v" + $Ver)
+    $exe = Join-Path $dir "wang.exe"
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw "版本 v$Ver 未安装：$dir"
+    }
+    if (Test-Path -LiteralPath $CurrentLink) {
+        # cmd rmdir only removes the junction; Remove-Item -Recurse may follow it.
+        cmd /c rmdir "$CurrentLink" | Out-Null
+    }
+    New-Item -ItemType Junction -Path $CurrentLink -Target $dir | Out-Null
+    Write-Host "[wang] current -> v$Ver" -ForegroundColor Green
+}
+
+function Ensure-UserPath {
+    $path = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($null -eq $path) { $path = "" }
+    $entries = $path.Split(";") | Where-Object { $_ -and $_.Trim() -ne "" }
+    if ($entries -notcontains $CurrentLink) {
+        $newPath = (($entries + $CurrentLink) -join ";")
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        Write-Host "[wang] added $CurrentLink to the user PATH (open a new terminal to use it)" -ForegroundColor Yellow
+    }
+    if (($env:Path.Split(";") -notcontains $CurrentLink)) {
+        $env:Path = "$env:Path;$CurrentLink"
+    }
+}
+
+function Show-Versions {
+    $current = Get-CurrentVersion
+    $versions = Get-InstalledVersions
+    if (-not $versions) {
+        Write-Host "没有已安装的版本。运行 install.ps1 安装最新版。" -ForegroundColor Yellow
+        return
+    }
+    foreach ($v in $versions) {
+        $mark = if ($v -eq $current) { "*" } else { " " }
+        Write-Host ("{0} v{1}" -f $mark, $v)
+    }
+    Write-Host "`n使用 -Use vX.Y.Z 切换版本。" -ForegroundColor DarkGray
+}
+
+function Resolve-Release([string]$Requested) {
+    if ($Requested -eq "latest") {
+        return Invoke-RestMethod -Uri "$Api/latest" -Headers $Headers -UseBasicParsing
+    }
+    $v = Normalize-Version $Requested
+    return Invoke-RestMethod -Uri "$Api/tags/v$v" -Headers $Headers -UseBasicParsing
+}
+
+function Mirror-Urls([string]$Url) {
+    switch ($Mirror) {
+        "github"  { return @($Url) }
+        "ghfast"  { return @("https://ghfast.top/$Url") }
+        "ghproxy" { return @("https://gh-proxy.com/$Url") }
+        default   { return @($Url, "https://ghfast.top/$Url", "https://gh-proxy.com/$Url") }
+    }
+}
+
+function Download-File([string]$Url, [string]$OutFile) {
+    $errors = @()
+    foreach ($candidate in (Mirror-Urls $Url)) {
+        try {
+            Write-Host "[wang] downloading $candidate" -ForegroundColor DarkGray
+            Invoke-WebRequest -Uri $candidate -OutFile $OutFile -UseBasicParsing -TimeoutSec 120
+            if ((Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+                return $candidate
+            }
+        } catch {
+            $errors += "$candidate : $($_.Exception.Message)"
+            Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    throw "下载失败。尝试过：`n$($errors -join "`n")"
+}
+
+function Verify-Checksum([string]$File, [string]$FileName, $Release) {
+    $sumAsset = $Release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
+    if (-not $sumAsset) {
+        Write-Host "[wang] release has no SHA256SUMS; skipping checksum" -ForegroundColor Yellow
+        return
+    }
+    $sumFile = Join-Path ([System.IO.Path]::GetTempPath()) ("wang-sums-" + [guid]::NewGuid().ToString("N") + ".txt")
+    try {
+        Download-File $sumAsset.browser_download_url $sumFile | Out-Null
+        $line = Get-Content -LiteralPath $sumFile | Where-Object { $_ -match "\s$([regex]::Escape($FileName))\s*$" } | Select-Object -First 1
+        if (-not $line) { throw "SHA256SUMS 中没有 $FileName" }
+        $expected = ($line -split "\s+")[0].ToLowerInvariant()
+        $actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($expected -ne $actual) { throw "SHA256 校验失败：期望 $expected，实际 $actual" }
+        Write-Host "[wang] sha256 ok" -ForegroundColor Green
+    } finally {
+        Remove-Item -LiteralPath $sumFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($List) { Show-Versions; return }
+if ($Use) {
+    $v = Normalize-Version $Use
+    if (-not (Get-InstalledVersions) -contains $v) { throw "版本 v$v 未安装。先运行 install.ps1 -Version v$v" }
+    Switch-Current $v
+    Ensure-UserPath
+    return
+}
+
+$release = Resolve-Release $Version
+$ver = Normalize-Version $release.tag_name
+if ([string]::IsNullOrWhiteSpace($ver)) { throw "无法解析 Release 版本" }
+
+$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+if ($arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
+    $target = "aarch64-pc-windows-msvc"
+} else {
+    $target = "x86_64-pc-windows-msvc"
+}
+$assetName = "wang-$ver-$target.zip"
+$asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+if (-not $asset) {
+    $available = ($release.assets | ForEach-Object { $_.name }) -join ", "
+    throw "Release v$ver 没有 $assetName。现有文件：$available"
+}
+
+$targetDir = Join-Path $VersionsDir ("v" + $ver)
+if ((Test-Path -LiteralPath (Join-Path $targetDir "wang.exe")) -and -not $Force) {
+    Write-Host "[wang] v$ver 已安装，切换 current。" -ForegroundColor Yellow
+    Switch-Current $ver
+    Ensure-UserPath
+    & (Join-Path $CurrentLink "wang.exe") version
+    return
+}
+
+New-Item -ItemType Directory -Force -Path $VersionsDir | Out-Null
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("wang-install-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+try {
+    $zip = Join-Path $tmp $assetName
+    Download-File $asset.browser_download_url $zip | Out-Null
+    Verify-Checksum $zip $assetName $release
+    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+    $exe = Get-ChildItem -LiteralPath $tmp -Filter "wang.exe" -Recurse | Select-Object -First 1
+    if (-not $exe) { throw "归档中没有 wang.exe" }
+    New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $targetDir "wang.exe") -Force
+    Switch-Current $ver
+    Ensure-UserPath
+    Write-Host "[wang] installed v$ver to $targetDir" -ForegroundColor Green
+    & (Join-Path $CurrentLink "wang.exe") version
+    Write-Host "`n可用版本：`n" -ForegroundColor DarkGray
+    Show-Versions
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}

@@ -1,0 +1,42 @@
+@version("1")
+struct Player {
+    name: string,
+    hp: i32,
+    tags: [string],
+}
+
+fn greet(p: Player) -> string {
+    return "Player({p.name}, hp={p.hp})";
+}
+
+fn main() {
+    let p = new Player { name: "Neko", hp: 100, tags: ["dev", "game"] };
+    io.println(greet(p));
+
+    let xs: List<i32> = list.new();
+    for i in 1..6 {
+        xs.push(i * i);
+    }
+    io.println("list len={xs.len()}");
+
+    let scores: Map<string, i32> = map.new();
+    scores.set("wang", 100);
+    scores.set("go", 90);
+    io.println("wang score={scores.get("wang")} hasGo={scores.has("go")}");
+
+    let seen: Set<string> = set.new();
+    seen.add("a");
+    seen.add("b");
+    io.println("set len={seen.len()} hasA={seen.has("a")}");
+
+    let q: Queue<i32> = queue.new();
+    q.push(1);
+    q.push(2);
+    io.println("queue front={q.peek()} len={q.len()}");
+
+    let doc = json.parse(r#"{"name":"wang","stars":5}"#);
+    io.println("json name={json.as_string(json.get(doc, "name"))} stars={json.as_i64(json.get(doc, "stars"))}");
+
+    let cfg = yaml.parse("engine: wang\nhot: true\n");
+    io.println("yaml engine={json.as_string(json.get(cfg, "engine"))}");
+}

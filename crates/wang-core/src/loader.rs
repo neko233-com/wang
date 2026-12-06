@@ -1,0 +1,262 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::ast::{ImportPath, Item};
+use crate::checker::ModuleUnit;
+use crate::manifest::{self, Manifest, Project};
+use crate::parser;
+use crate::source::{Diagnostic, SourceFile, Span};
+
+pub struct LoadedProject {
+    pub modules: Vec<ModuleUnit>,
+    pub entry: usize,
+    pub root: PathBuf,
+    pub manifest: Manifest,
+    /// All files that should be watched for hot reload (sources + manifests).
+    pub files: Vec<PathBuf>,
+}
+
+pub fn load(project: &Project) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let mut loader = Loader {
+        project,
+        modules: Vec::new(),
+        by_path: HashMap::new(),
+        manifests: HashMap::new(),
+        diagnostics: Vec::new(),
+        files: Vec::new(),
+    };
+    let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
+    loader.manifests.insert(root.clone(), project.manifest.clone());
+    loader.watch(project.root.join("wang.toml"));
+    let entry = loader.load_module(
+        &root,
+        &project.manifest,
+        &project.entry,
+        !project.single_file,
+    );
+    let Some(entry) = entry else {
+        if loader.diagnostics.is_empty() {
+            loader.diagnostics.push(Diagnostic::error_plain(format!(
+                "cannot load entry file {}",
+                project.entry.display()
+            )));
+        }
+        return Err(loader.diagnostics);
+    };
+    if crate::source::has_errors(&loader.diagnostics) {
+        return Err(loader.diagnostics);
+    }
+    Ok(LoadedProject {
+        modules: loader.modules,
+        entry,
+        root,
+        manifest: project.manifest.clone(),
+        files: loader.files,
+    })
+}
+
+struct Loader<'a> {
+    project: &'a Project,
+    modules: Vec<ModuleUnit>,
+    by_path: HashMap<PathBuf, usize>,
+    manifests: HashMap<PathBuf, Manifest>,
+    diagnostics: Vec<Diagnostic>,
+    files: Vec<PathBuf>,
+}
+
+impl<'a> Loader<'a> {
+    fn watch(&mut self, path: PathBuf) {
+        if path.exists() && !self.files.contains(&path) {
+            self.files.push(path);
+        }
+    }
+
+    fn load_module(
+        &mut self,
+        package_root: &Path,
+        manifest: &Manifest,
+        file: &Path,
+        is_dep: bool,
+    ) -> Option<usize> {
+        let canonical = match std::fs::canonicalize(file) {
+            Ok(path) => path,
+            Err(e) => {
+                self.diagnostics.push(Diagnostic::error_plain(format!(
+                    "cannot open {}: {}",
+                    file.display(),
+                    e
+                )));
+                return None;
+            }
+        };
+        if let Some(&id) = self.by_path.get(&canonical) {
+            return Some(id);
+        }
+        let text = match std::fs::read_to_string(&canonical) {
+            Ok(text) => text,
+            Err(e) => {
+                self.diagnostics.push(Diagnostic::error_plain(format!(
+                    "cannot read {}: {}",
+                    canonical.display(),
+                    e
+                )));
+                return None;
+            }
+        };
+        self.watch(canonical.clone());
+        let source = SourceFile::new(canonical.clone(), text);
+        let (ast, mut diagnostics) = parser::parse_file(source.clone());
+        let has_parse_errors = crate::source::has_errors(&diagnostics);
+        self.diagnostics.append(&mut diagnostics);
+        if has_parse_errors {
+            // Still register the module so unrelated imports keep working,
+            // but the loader will fail because diagnostics contain errors.
+        }
+
+        let id = self.modules.len();
+        self.modules.push(ModuleUnit {
+            id,
+            path: canonical.display().to_string(),
+            source: source.clone(),
+            ast,
+            aliases: HashMap::new(),
+            package_root: package_root.to_path_buf(),
+            is_dep,
+        });
+        self.by_path.insert(canonical.clone(), id);
+
+        let imports: Vec<_> = self.modules[id]
+            .ast
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Import(import) => Some(import.clone()),
+                _ => None,
+            })
+            .collect();
+
+        let mut aliases: HashMap<String, usize> = HashMap::new();
+        for import in imports {
+            let alias = match &import.path {
+                ImportPath::File(path) => {
+                    let target = match canonical.parent() {
+                        Some(parent) => parent.join(path),
+                        None => PathBuf::from(path),
+                    };
+                    let Some(target_id) = self.load_module(package_root, manifest, &target, is_dep)
+                    else {
+                        continue;
+                    };
+                    let default_alias = Path::new(path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let alias = import.alias.clone().unwrap_or(default_alias);
+                    if !is_valid_identifier(&alias) {
+                        self.diagnostics.push(Diagnostic::error(
+                            Some(source.clone()),
+                            import.span,
+                            format!(
+                                "invalid import alias `{}`; add `as some_name` after the path",
+                                alias
+                            ),
+                        ));
+                        continue;
+                    }
+                    (alias, target_id)
+                }
+                ImportPath::Package(name) => {
+                    let Some(dep) = manifest.dependencies.get(name).cloned() else {
+                        self.diagnostics.push(Diagnostic::error(
+                            Some(source.clone()),
+                            import.span,
+                            format!(
+                                "package `{}` is not declared in wang.toml [dependencies]",
+                                name
+                            ),
+                        ));
+                        continue;
+                    };
+                    let dep_root = match manifest::resolve_dependency(package_root, &dep) {
+                        Ok(root) => root,
+                        Err(e) => {
+                            self.diagnostics.push(Diagnostic::error(
+                                Some(source.clone()),
+                                import.span,
+                                e,
+                            ));
+                            continue;
+                        }
+                    };
+                    let dep_manifest = match self.manifest_for(&dep_root) {
+                        Ok(manifest) => manifest,
+                        Err(e) => {
+                            self.diagnostics.push(Diagnostic::error(
+                                Some(source.clone()),
+                                import.span,
+                                e,
+                            ));
+                            continue;
+                        }
+                    };
+                    self.watch(dep_root.join("wang.toml"));
+                    let dep_entry = dep_manifest.entry_path(&dep_root);
+                    let Some(dep_id) =
+                        self.load_module(&dep_root, &dep_manifest, &dep_entry, true)
+                    else {
+                        continue;
+                    };
+                    let alias = import.alias.clone().unwrap_or_else(|| name.clone());
+                    if !is_valid_identifier(&alias) {
+                        self.diagnostics.push(Diagnostic::error(
+                            Some(source.clone()),
+                            import.span,
+                            format!("invalid import alias `{}`", alias),
+                        ));
+                        continue;
+                    }
+                    (alias, dep_id)
+                }
+            };
+            if aliases.contains_key(&alias.0) {
+                self.diagnostics.push(Diagnostic::error(
+                    Some(source.clone()),
+                    import.span,
+                    format!("duplicate import alias `{}`", alias.0),
+                ));
+            } else {
+                aliases.insert(alias.0, alias.1);
+            }
+        }
+        self.modules[id].aliases = aliases;
+        let _ = self.project;
+        let _ = Span::default();
+        Some(id)
+    }
+
+    fn manifest_for(&mut self, root: &Path) -> Result<Manifest, String> {
+        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if let Some(manifest) = self.manifests.get(&canonical) {
+            return Ok(manifest.clone());
+        }
+        let manifest = Manifest::load(&canonical)?;
+        self.manifests.insert(canonical, manifest.clone());
+        Ok(manifest)
+    }
+}
+
+fn is_valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first == '_' || first.is_alphabetic()) {
+        return false;
+    }
+    chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+pub fn module_files(modules: &[ModuleUnit]) -> HashSet<PathBuf> {
+    modules.iter().map(|m| PathBuf::from(&m.path)).collect()
+}

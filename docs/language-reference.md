@@ -1,0 +1,684 @@
+# Wang 语言参考手册
+
+> 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
+> 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
+> 源码依据：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`types.rs`、`checker.rs`、`interp.rs`。
+> 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+
+## 1. 文件与包
+
+一个 Wang 程序由一个入口文件和若干被导入的模块组成。
+
+- **单文件模式**：直接把 `.wang` 文件路径交给 `wang run` / `wang check`，文件所在目录作为合成包根，包名取文件 stem。
+- **包模式**：目录下存在 `wang.toml`；或没有 `wang.toml` 但存在 `src/main.wang` / `main.wang`，此时按匿名包处理。
+- 入口由 `wang.toml` 的 `package.entry` 指定，默认 `src/main.wang`。包的字段与依赖规则见 [`./packages.md`](./packages.md)。
+
+最小可运行程序：
+
+```wang
+fn main() {
+    io.println("hello wang");
+}
+```
+
+## 2. 词法
+
+### 2.1 注释
+
+- 行注释：`//` 到行尾。
+- 块注释：`/* ... */`，支持嵌套；未闭合报 `unterminated block comment`。
+
+```wang
+// 这是一行注释
+/* 块注释
+   可以跨多行 */
+```
+
+### 2.2 标识符
+
+标识符以 `_` 或字母开头，后接 `_` 或字母数字。导入别名同样必须是合法标识符（`loader.rs` 的 `is_valid_identifier`）。
+
+### 2.3 数字
+
+- 十进制整数字面量；支持 `0x` 十六进制、`0b` 二进制；数字中间可用 `_` 分隔（词法阶段剔除）。
+- 浮点：带小数点（`.5`、`3.14`）或指数（`1e3`、`2.5E-2`）。
+- `..` 是区间运算符；单个 `.` 后必须跟数字才被当作小数起点，避免与区间冲突。
+
+```wang
+let a = 42;
+let b = 0xFF;
+let c = 0b1010;
+let d = 3.14;
+let e = 1e-3;
+```
+
+### 2.4 字符串与插值
+
+普通字符串 `"..."`：
+
+- 支持转义：`\n` `\t` `\r` `\0` `\\` `\"` `\{` `\}`，以及 Unicode 转义 `\u{...}`。
+- 插值：`{expr}`，花括号内是完整表达式（可调用函数、访问字段、索引）。
+- 插值表达式内可嵌套字符串字面量。
+
+```wang
+let name = "wang";
+let scores: Map<string, i32> = map.new();
+scores.set("wang", 100);
+io.println("hello {name}, score={scores.get("wang")}");
+```
+
+### 2.5 Raw string
+
+Raw string 前缀 `r"..."` 或 `r#"..."#`：**不插值、不处理转义**，适合内嵌 JSON / YAML / shader 片段。`#` 数量决定闭合引号形式。
+
+```wang
+let json = r#"{"name": "wang", "tags": ["dev", "game"]}"#;
+let shader = r"vec3 p = position;";
+```
+
+### 2.6 运算符与标点
+
+除关键字外的词法符号：
+
+```
++  -  *  /  %  ==  !=  <  <=  >  >=  &&  ||  !
+=  +=  -=  *=  /=  %=  ->  .  ,  :  ;  (  )  [  ]  {  }  ..  as
+```
+
+- 逻辑与/或只有 `&&` / `||`；单独的 `&` / `|` 会报错并提示改用 `&&` / `||`。
+- 语句分隔：**表达式语句、`let` / `var` / `return` / `import` 语句必须以 `;` 结尾**。缺分号报错（实机）：`expected \`;\` after expression; found \`}\``；`import` 缺分号报 `expected \`;\` after import; found \`fn\``。
+- 探测命令：`target\debug\wang.exe run examples\hello.wang`（带分号可运行）；把函数体内 `io.println(...)` 后的 `;` 删掉复跑即见上述缺分号报错。
+
+## 3. 关键字表
+
+下表为 `lexer.rs` 全量词法关键字，共 **24** 个。`self` **不是**关键字，它是方法体内隐式绑定的名字。
+
+| 关键字 | 语义 | 状态 |
+|---|---|---|
+| `fn` | 声明函数 / 方法 | `[implemented]` |
+| `async` | 标记异步函数（顶层函数与类内方法均可） | `[implemented]`，见 §13 |
+| `await` | 异步求值表达式前缀，仅在 async 上下文合法 | `[implemented]`，见 §13 |
+| `struct` | 声明结构体（与 `class` 同一 AST 节点，兼容别名） | `[implemented]` |
+| `class` | 声明带行为的实体类型 | `[implemented]` |
+| `extern` | 声明外部函数（无函数体，以 `;` 结束） | `[implemented]` |
+| `pub` | 标记顶层项跨模块可见 | `[implemented]` |
+| `let` | 声明不可变绑定 | `[implemented]` |
+| `var` | 声明可变绑定 | `[implemented]` |
+| `hot` | 标记热更全局（只能搭配 `var`） | `[implemented]`，见 [`./hot-reload.md`](./hot-reload.md) |
+| `if` | 条件分支 | `[implemented]` |
+| `else` | 条件分支否则 | `[implemented]` |
+| `while` | 条件循环 | `[implemented]` |
+| `for` | 区间循环，搭配 `in` | `[implemented]` |
+| `in` | `for` 区间分隔符 | `[implemented]` |
+| `break` | 跳出循环 | `[implemented]` |
+| `continue` | 进入下一轮循环 | `[implemented]` |
+| `return` | 返回函数 | `[implemented]` |
+| `true` | 布尔字面量真 | `[implemented]` |
+| `false` | 布尔字面量假 | `[implemented]` |
+| `new` | 构造结构体实例 | `[implemented]` |
+| `as` | 类型转换关键字（见 §7.6） | `[implemented]` |
+| `import` | 导入文件 / 包 | `[implemented]` |
+| `go` | 协程启动关键字 | `[implemented]`（基础，见 §12） |
+
+**不存在**的关键字：`match` `enum` `impl` `trait` `switch` `nil` `null` `self`。
+
+## 4. 类型系统
+
+### 4.1 原始类型
+
+| 类型 | 说明 |
+|---|---|
+| `void` | 无返回值 / 无结果 |
+| `bool` | 布尔 |
+| `i8` `i16` `i32` `i64` | 有符号整数 |
+| `u8` `u16` `u32` `u64` | 无符号整数 |
+| `f32` `f64` | 浮点 |
+| `string` | UTF-8 字符串 |
+| `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
+
+### 4.2 复合类型
+
+| 写法 | 说明 |
+|---|---|
+| `[T]` | 定长风格数组，字面量 `[1, 2, 3]` |
+| `List<T>` | 可变列表，`list.new()` 构造 |
+| `Map<K, V>` | 键值映射，`map.new()` 构造 |
+| `Set<T>` | 去重集合，`set.new()` 构造 |
+| `Queue<T>` | 先进先出队列，`queue.new()` 构造 |
+| 结构体名 | 用户定义类型，内部以 `m0::Vec2` 形式的全限定键存储 |
+
+### 4.3 字面量类型与泛型边界
+
+- 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
+- 泛型参数仅限**内置容器**；**不支持用户自定义泛型**（`class Box<T>` 解析不接受类型参数）。
+
+```wang
+let xs: List<i32> = list.new();
+let m: Map<string, i32> = map.new();
+```
+
+## 5. 声明
+
+### 5.1 函数
+
+```wang
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+pub fn greet(name: string) -> string {
+    return "hi {name}";
+}
+```
+
+- 参数必须写类型；返回类型用 `-> Type` 标注，无返回值可省略（等价 `void`）。
+- 跨模块导出需要 `pub`（见 §9）。
+
+### 5.2 外部函数 `extern fn`
+
+`extern fn` 没有函数体，声明以分号结束，用于绑定宿主 / 原生能力：
+
+```wang
+extern fn native_add(a: i32, b: i32) -> i32;
+```
+
+### 5.3 类与结构体
+
+`class` 与 `struct` 解析为同一个 AST 节点（`StructDecl`，含 `fields` 与 `methods`）。`struct` 偏纯数据，`class` 偏带行为实体，选择判据见 [`./style-guide.md`](./style-guide.md)。
+
+```wang
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+@component(priority = 10)
+class Player {
+    @json(name = "player_name")
+    name: string,
+    hp: i32,
+
+    fn heal(amount: i32) -> i32 {
+        self.hp += amount;
+        return self.hp;
+    }
+}
+```
+
+### 5.4 字段
+
+- 字段写法 `name: Type`，字段之间用逗号或分号分隔。
+- 字段可挂注解（`FieldDecl.annotations`）。
+- 字段访问：`p.name`；索引访问见 §8.4。
+
+### 5.5 方法 `[implemented]`（缺回归测试）
+
+> 状态：`[implemented]`（截至 2026-12-06 21:25 构建实测；方法相关回归测试尚未入库，不要视为已完全稳定）。
+> 探测命令：`target\debug\wang.exe run examples\class.wang`；方法形参算术复跑见本节示例（`dbl=8`、`add=3`）。
+
+```wang
+class A {
+    n: i32,
+
+    fn describe() -> string {
+        return "A n={self.n}";
+    }
+}
+
+class Calc {
+    n: i32,
+
+    fn dbl(x: i32) -> i32 {
+        return x * 2;
+    }
+
+    fn add(a: i32, b: i32) -> i32 {
+        return a + b;
+    }
+}
+```
+
+规则：
+
+- **隐式 `self`**：方法体内直接可用 `self`，**不写显式 `self` 参数**；把 `self` 列为形参将报错 `` `self` is implicit in methods and cannot be a parameter ``。
+- **方法默认 public**：解析器强制 `method.is_pub = true`，便于包对外暴露行为；方法上即使写 `pub` 也不改变这一点。
+- 方法调用：`a.describe()`；解释器在方法作用域第 0 层注入 `self`（`interp.rs`）。
+- 方法形参参与算术（`x * 2`、`a + b` 等）21:25 构建实测可正常返回；`self.field` 读写、带类型局部变量、字符串拼接均通过。早前的方法形参类型错误已不再复现，但回归测试入库前仍按 `[implemented]（缺回归测试）` 看待。
+
+规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+
+### 5.6 全局变量
+
+```wang
+let CONFIG = 1;              // 全局不可变
+var counter: i32 = 0;        // 全局可变
+hot var hot_cfg: i32 = 0;    // 热更全局，必须 var
+pub var shared: i32 = 0;     // 跨模块可见
+```
+
+- `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
+- hot 全局在热重载时保留旧值，机制与边界见 [`./hot-reload.md`](./hot-reload.md)。
+
+### 5.7 可见性 `pub`
+
+- `pub` 可置于函数、类/结构体、全局变量之前；注解可以出现在 `pub` 前后。
+- 导入语句与导入项不允许 `pub`、不允许挂注解（parser 直接报错）。
+- 跨模块调用私有项会报 `` function `x.y` is private ``。
+
+### 5.8 注解
+
+语法：`@name`、`@name(pos..., k = v, ...)`。注解值只能是 **int / float / string / bool** 四种字面量；注解字符串内不允许插值。
+
+```wang
+@version("1")
+@system(phase = "update", order = 10)
+struct Enemy {
+    @replicated(rate = 20)
+    hp: i32,
+}
+```
+
+可标注目标：class/struct、字段、函数、全局变量（AST 中分别挂在 `StructDecl` / `FieldDecl` / `FnDecl` / `GlobalDecl` 上）。注解在运行期通过 `reflect.*` 读取，见 §10。
+
+## 6. 语句
+
+### 6.1 局部绑定
+
+```wang
+let x = 1;                 // 不可变，类型推断
+var y: i32 = 2;            // 可变，标注类型
+```
+
+- `let` 不可重新赋值；`var` 可变。
+- 类型标注可省略；带标注时按标注类型检查初始化表达式。
+
+### 6.2 赋值与复合赋值
+
+赋值运算符：`=` `+=` `-=` `*=` `/=` `%=`。
+
+```wang
+y = 10;
+y += 1;
+y -= 1;
+y *= 2;
+y /= 2;
+y %= 2;
+```
+
+赋值目标可以是局部变量、字段（`self.hp += amount`）或索引位置。
+
+### 6.3 条件 `if` / `else`
+
+```wang
+if x > 0 {
+    io.println("positive");
+} else if x == 0 {
+    io.println("zero");
+} else {
+    io.println("negative");
+}
+```
+
+条件表达式必须是 `bool`；非布尔条件在检查期报错。
+
+### 6.4 `while` 循环
+
+```wang
+var i: i32 = 0;
+while i < 10 {
+    i += 1;
+}
+```
+
+### 6.5 `for` 区间循环
+
+唯一的 `for` 形态：`for 变量 in 起始..结束 { ... }`，区间**左闭右开**。
+
+```wang
+var sum: i32 = 0;
+for i in 0..5 {
+    sum += i;
+}
+// sum = 0+1+2+3+4 = 10
+```
+
+- **没有** for-each，也不支持 `for x in list`。遍历 List / 数组用索引区间：`for i in 0..xs.len()`。
+
+### 6.6 `break` / `continue` / `return`
+
+```wang
+for i in 0..10 {
+    if i == 3 { continue; }
+    if i == 8 { break; }
+    sum += i;
+}
+
+fn identity(x: i32) -> i32 {
+    return x;
+}
+```
+
+- `return;` 无返回值；`return expr;` 返回表达式。
+- 声明了返回类型的函数必须经由 `return` 给出值。
+
+### 6.7 裸块
+
+`{ ... }` 可作为独立语句块，内部绑定不泄漏到外层：
+
+```wang
+{
+    let t = 1;
+    io.println(t);
+}
+```
+
+## 7. 表达式
+
+### 7.1 字面量与变量
+
+整数、浮点、布尔、字符串、数组字面量；标识符引用局部 / 全局 / 函数名。
+
+### 7.2 一元运算
+
+`-` 取负，`!` 逻辑非：
+
+```wang
+let a = -5;
+let b = !true;
+```
+
+### 7.3 二元运算
+
+算术 `+ - * / %`；相等 `== !=`；比较 `< <= > >=`；逻辑 `&& ||`。
+
+- 整数与浮点不能直接混算，需显式转换；有符号与无符号不能直接混算（检查期报错并提示加 cast）。
+- `+` 可用于字符串拼接。
+
+### 7.4 调用、字段、索引
+
+```wang
+let s = greet("wang");        // 函数调用
+let px = p.x;                 // 字段访问
+let first = xs[0];           // 索引
+```
+
+链式后缀调用按从左到右结合：`xs.get(0).to_string()`。
+
+### 7.5 数组与结构体字面量
+
+```wang
+let nums = [1, 2, 3];
+let p = new Point { x: 1.0, y: 2.0 };
+let q = new alias.Vec2 { x: 0.0, y: 0.0 };   // 带模块前缀
+```
+
+### 7.6 类型转换 `as` `[implemented]`
+
+> 状态：`[implemented]`（解释器 / AOT / Wasm 实测）。`parser.rs` 在 `parse_unary` 末尾循环消费 `as Type`，生成 `ExprKind::Cast`；检查器用 `castable` 校验，解释器 `cast_value` 执行。
+
+```wang
+let f = 7 as f64;      // 7.0
+let i = 3.9 as i32;    // 3
+```
+
+支持数值互转以及 `bool` 与整数之间的转换；不允许无定义的类型组合，检查期报错。AOT 与 Wasm 使用同一条 Cast 分派，输出与解释器一致。
+
+## 8. 运算符优先级
+
+按解析爬升顺序，由低到高：
+
+| 优先级（低 → 高） | 运算符 | 说明 |
+|---|---|---|
+| 1 | `\|\|` | 逻辑或 |
+| 2 | `&&` | 逻辑与 |
+| 3 | `==` `!=` | 相等 / 不等 |
+| 4 | `<` `<=` `>` `>=` | 比较 |
+| 5 | `+` `-` | 加减 / 字符串拼接 |
+| 6 | `*` `/` `%` | 乘除取模 |
+| 7 | `-` `!`（一元） | 取负 / 逻辑非 |
+| 8 | 后缀 `()` `.` `[]` | 调用 / 字段 / 索引 |
+
+区间 `..` 在 `||` 之上单独一层解析，目前只用于 `for` 区间。
+
+```wang
+// 等价于 ((a + b) * c) > 0 && !flag
+if a + b * c > 0 && !flag {
+}
+```
+
+## 9. 模块与 import
+
+### 9.1 文件导入
+
+```wang
+import "helper.wang" as h;      // 指定别名
+import "utils.wang";            // 缺省别名 = 文件 stem（utils）
+```
+
+- 路径相对**当前文件所在目录**解析。
+- 缺省别名取文件名 stem；别名必须是合法标识符。
+- 重复别名报 `duplicate import alias`。
+- **`import` 必须以 `;` 结尾**。
+
+### 9.2 包导入
+
+```wang
+import mylib;
+```
+
+- 包名在当前包 `wang.toml` 的 `[dependencies]` 中声明；未声明报 `` package `x` is not declared in wang.toml [dependencies] ``。
+- 装载的是依赖包自己 `wang.toml` 的 `package.entry` 文件（库包必须把 entry 指到 `src/lib.wang`）。机制详见 [`./packages.md`](./packages.md)。
+
+### 9.3 跨模块使用
+
+```wang
+import "helper.wang" as h;
+
+fn main() {
+    io.println(h.double(6));
+    let p = new h.Point { x: 1.0, y: 2.0 };
+}
+```
+
+## 10. 程序入口
+
+- 入口函数为 `fn main()`，两种合法签名：
+  - `fn main()`：无参数。
+  - `fn main(args: [string])`：接收命令行参数（`wang run -- arg1 arg2` 传入，运行期经 `os.args()` 可取）。
+- 解释器 `Vm::run` 返回 i32 退出码；`main` 签名不合法时报 `` `main` must take zero parameters or one `[string]` parameter ``；入口模块找不到 `main` 时报 `` no `fn main()` found in the entry module ``。
+
+```wang
+fn main(args: [string]) {
+    io.println("argc={args.len()}");
+}
+```
+
+## 11. 注解与反射
+
+注解在编译期保留进工程元数据，运行期通过 `reflect` 命名空间查询（`[implemented]`，依据 `checker.rs` 元数据注册与 `builtins.rs`）。
+
+| 函数 | 用途 |
+|---|---|
+| `reflect.type_of(value)` | 返回值的运行时类型名（字符串） |
+| `reflect.kind(target)` | 返回目标种类：`type` / `method` / 其他 |
+| `reflect.fields(target)` | 返回类型字段名数组 |
+| `reflect.field_type(target, field)` | 返回指定字段的类型名 |
+| `reflect.annotations(target)` | 返回目标挂的注解名数组 |
+| `reflect.has(target, anno)` | 是否存在某注解（bool） |
+| `reflect.get(target, anno, key)` | 取注解命名参数的值（字符串） |
+
+> 源码另提供 `reflect.field_annotations(target, field)` 与 `reflect.field_get(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
+
+反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。
+
+```wang
+@component(priority = 10)
+class Player {
+    name: string,
+    hp: i32,
+}
+
+fn main() {
+    io.println(reflect.kind("Player"));              // type
+    io.println(reflect.get("Player", "component", "priority"));
+    io.println(reflect.has("Player", "component")); // true
+}
+```
+
+## 12. 协程 `go` `[implemented]`（基础）
+
+> 状态：`[implemented]`（基础；截至 2026-12-06 21:25 构建实测）。
+> 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `go worker("hi");` 实测输出 `coro hi`，主流程继续执行。
+
+语法：`go 函数名(实参...);`，在一个独立执行流里启动自由函数调用：
+
+```wang
+fn worker(msg: string) {
+    io.println("coro {msg}");
+}
+
+fn main() {
+    go worker("hi");
+    io.println("main continues");
+}
+```
+
+边界与已知约束：
+
+- 实现是 `std::thread::spawn` 级别的系统线程并发；**没有取消、没有 `join`、没有结构化生命周期**，主流程退出时未结束的启动流随之结束。
+- **不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于线程调度；`examples/coroutine.wang` 中两个 worker 的 tick 交错出现。
+- 被启动函数的 **panic 传播行为未定义**；错误处理语义后续补齐。
+- 等待协程结束目前只能靠 `time.sleep_ms` 之类的观察手段，没有同步原语。
+- 仅支持 Wang 代码内的自由函数；不能 `go` 一个 `extern fn`；wasm 运行时暂不提供协程。
+
+## 13. 异步 async/await
+
+> 状态：`[implemented]`（截至 2026-12-06 构建实测：语法 + 确定性求值）。
+> 规格：[`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)。
+
+### 13.1 可用形态
+
+- `async fn`：顶层异步函数，也可作为类内方法（见 `examples/async.wang` 的 `Player.load`）。
+- `await expr`：异步求值表达式，可嵌套；`await` 的返回值可像普通表达式一样参与后续计算。
+- `async fn main`：入口函数同样可以是 async。
+
+真实可跑示例：`examples/async.wang`
+
+```wang
+class Player {
+    id: i32,
+    name: string,
+
+    async fn load(id: i32) -> Player {
+        return new Player { id: id, name: "Neko" };
+    }
+}
+
+async fn fetch_score(id: i32) -> i32 {
+    let base = await identity(id * 10);
+    return base + 7;
+}
+
+async fn identity(value: i32) -> i32 {
+    return value;
+}
+
+async fn main() {
+    let seed = new Player { id: 0, name: "seed" };
+    let player = await seed.load(42);
+    let score = await fetch_score(player.id);
+    io.println("player = {player.name}, score = {score}");
+    io.println("async/await ok");
+}
+```
+
+探测命令：`target\debug\wang.exe run examples\async.wang`
+
+实测输出：
+
+```text
+player = Neko, score = 427
+async/await ok
+```
+
+### 13.2 求值语义
+
+- 当前 `await` 是**确定性同步求值**：不切换线程、不挂起执行流、不注册回调，语义等价于直接调用该函数并取返回值。
+- **不能**用 `await` 表达并发；并发仍由 `go` 协程表达（见 §12）。同步 `await` 不新增线程、不分配 Future 对象。
+
+### 13.3 合法性约束
+
+- `await` 只允许出现在 async 上下文（async 函数 / async 方法）内；在普通函数里使用报错原文：
+
+```text
+error: `await` is only allowed inside an `async fn`
+```
+
+- 不能 `await` 一个 `void` 表达式（检查期报错 `cannot await a \`void\` expression`）。
+
+### 13.4 后续项（`[planned]`）
+
+- 编译期状态机、调度器与 Future 抽象；对象池复用、零分配的状态对象。
+- Future 组合子、任务取消与超时。
+- 跨 `await` 点的模块热更安全（异步状态不跨越模块版本边界）。
+
+设计参照：C# ETTask、Rust Future；目标是无 GC、可池化、零分配的异步模型，对后端热更友好。
+
+## 14. 测试与任务运行器（基础）
+
+- **`wang test`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：收集挂 `@test` 注解的函数，按 `-j/--jobs` 并发执行。
+  - 探测命令：`target\debug\wang.exe test examples\tests.wang -j 2`
+  - 实测输出：`running 4 test(s) with 2 thread(s)`，逐条 `test <name> ... ok (0 ms)`，末尾 `result: 4 passed, 0 failed, 4 total`。
+- **`wang task`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：读取工程根目录 `wang.tasks.toml`，支持任务依赖与 `{{vars}}` 变量展开。
+  - 探测命令：`target\debug\wang.exe task --list`
+  - 实测输出：列出 `wang.tasks.toml` 中登记的任务名与描述。
+
+## 15. 内存管理现状与目标
+
+### 15.1 现状（截至 2026-12-06 构建实测）
+
+当前运行时全部容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理：无弱引用、无环扫描、无 GC 根遍历；**循环引用必然泄漏**，互持对象 / 自引用容器在作用域退出后不释放。引用计数只在无环时回收。
+
+### 15.2 目标模型（`[planned]`）
+
+目标方向：值类型 + 所有权 / 借用 + 显式堆 / arena 分配；栈上值类型按值拷贝，arena 随区域整体释放，heap 对象按所有权释放。引用计数仅作为过渡实现，长期由该模型取代。
+
+> 规格：[`../openspec/specs/ownership-memory/spec.md`](../openspec/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
+
+## 16. 当前未实现 / 半实现清单
+
+| 能力 | 状态 | 说明 / 依据 |
+|---|---|---|
+| 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/hello.wang`、`examples/tour.wang` 实机通过 |
+| class/struct + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
+| class 方法（隐式 self，形参参与运算） | `[implemented]`（缺回归测试） | 21:25 实测 `dbl=8`、`add=3`，见 §5.5 |
+| 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
+| hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
+| 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
+| `go` 协程 | `[implemented]`（基础） | `std::thread::spawn` 级并发；无取消 / join / 结构化生命周期，见 §12 |
+| `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `go`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
+| AOT / wang2cpp（native） | `[implemented]`（native） | `wang build --target native` 产出可执行文件并跑通 hello/class/coroutine/tour；验收方式为与解释器输出逐值一致，见 [`./packages.md`](./packages.md) |
+| Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
+| 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |
+| Taskfile 式 `wang task` | `[implemented]`（基础） | 根目录 `wang.tasks.toml` + `{{vars}}` 展开，见 §14 |
+| `as` 类型转换 | `[planned]` | 词法有，表达式解析未接线，见 §7.6 |
+| Git tag 包管理 + `wang.lock` | `[implemented]` | `manifest.rs` + `wang get`，见 [`./packages.md`](./packages.md) |
+| TCP / UDP / WebSocket | `[implemented]`（native） | `net.rs` + tungstenite；wasm 下不可用 |
+| JSON / YAML | `[implemented]` | serde_json / serde_yaml |
+| 泛型容器 List/Map/Set/Queue | `[implemented]` | `types.rs` + `builtins.rs` |
+| 用户自定义泛型 | `[planned]` | 解析器不接受类型参数 |
+| 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数、循环引用会泄漏；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
+| LSP / 语法服务器 | `[planned]` | 暂无 |
+
+## 17. 参考命令
+
+```text
+wang run examples/hello.wang
+wang check examples/hello.wang
+wang test examples/tests.wang -j 2
+wang task --list
+wang build examples/hello.wang --target native -o build
+wang version
+```
+
+> 注意：仓库根目录本身不是包（无 `wang.toml`、无 `src/main.wang`），`wang check .` 会失败；检查示例请直接给文件路径。CLI 全量子命令见 [`./packages.md`](./packages.md)。

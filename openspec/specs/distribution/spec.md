@@ -1,0 +1,114 @@
+# distribution — 官网、下载、安装器、交叉编译与发布
+
+> 范围：`site/` 静态站、`wang.neko233.com`、GitHub Releases 下载、GitHub / 镜像自动测速、版本回滚、`scripts/install.*`、五平台交叉编译矩阵、draft release 纪律。
+> 不含：语言语义（见 `language-core` 等）、`.wanglib` 格式（见 `wanglib-packaging`）、包解析（见 `package-registry-git`）。
+> 实现：`site/`、`scripts/install.ps1`、`scripts/install.sh`、`scripts/build-site.ps1`、`.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`、`tests/site_smoke.mjs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-site-pages | 首页 / docs / playground 静态站 | [implemented]（本地 HTTP 验证；线上待部署） |
+| R2-download-selector | 平台 / 架构 / 版本选择与 Release 资产解析 | [implemented] |
+| R3-mirror-auto | GitHub 直连与镜像自动测速、手动切换 | [implemented] |
+| R4-version-rollback | 旧版本选择、已安装版本切换与回滚 | [implemented] |
+| R5-installers | Windows / macOS / Linux 安装器与 SHA256 | [implemented]（脚本落盘；待 Release 后三平台实跑） |
+| R6-cross-matrix | Linux musl / Windows MSVC / macOS 双架构 | [implemented]（workflow 待首次实跑） |
+| R7-draft-release | draft release、五平台齐全后才允许发布 | [implemented]（流程约束） |
+| R8-cf-deploy | Cloudflare Pages + `wang.neko233.com`，仅 cf CLI | [partial]（源码与部署命令就绪，待线上验证） |
+
+---
+
+### R1-site-pages — 静态站页面 [implemented]
+
+站点 MUST 提供 `/`、`/docs/`、`/playground/`、`/404.html`，全部为无构建依赖的静态文件；playground MUST 由真实 `wang-wasm` 运行时驱动，能执行 `tour.wang` 并输出 7 行。
+
+- 依据：`site/index.html`、`site/docs/index.html`、`site/playground/`（`scripts/build-site.ps1` 生成）、`site/404.html`
+- 探测命令：`python -m http.server -d site 8787` 后访问三个路径；`node tests/site_smoke.mjs`
+- 约束：不得用截图冒充 playground；playground 的 `wang_wasm.wasm` 必须由当前源码重建。
+
+#### 场景
+- **Given** `site/playground/`，**When** 启动静态 HTTP 服务并打开 `/playground/`，**Then** 页面能 Run 并输出 tour 的 7 行；`file://` 下明确提示需要 HTTP。
+
+### R2-download-selector — 下载选择器 [implemented]
+
+首页下载区 MUST 读取 `https://api.github.com/repos/neko233-com/wang/releases`，按平台/架构匹配资产名 `wang-<version>-<target>.zip|tar.gz`；Release 不可读时 MUST 显示“待发布”，不得伪造下载链接。
+
+- 依据：`site/app.js`（`TARGETS`、`releaseAssets`、`assetFor`）
+- 探测命令：浏览器打开首页，检查版本下拉、平台 tab、下载按钮 href；断网时按钮指向 Releases 页面。
+- 约束：资产匹配严格按 target；Windows arm64 无产物时回退 x64 并标注。
+
+#### 场景
+- **Given** 一个已发布 Release 含 `wang-0.1.0-x86_64-pc-windows-msvc.zip`，**When** 选择 Windows x64，**Then** 下载按钮 href 指向该资产。
+- **Given** 仓库尚无 Release，**When** 打开首页，**Then** 显示“第一个公开版本正在走发布门禁”，按钮指向 `/releases`，控制台无异常。
+
+### R3-mirror-auto — 镜像自动测速 [implemented]
+
+下载源 MUST 支持 `auto` / `github` / `ghfast` / `ghproxy`；`auto` 对同一资产发起 HEAD 探测并按延迟选择最快源，失败回退 GitHub；选择结果缓存到 localStorage。
+
+- 依据：`site/app.js`（`Mirror-Urls` 对应逻辑、`scheduleProbe`、`probe`）
+- 探测命令：浏览器 Network 面板观察 HEAD 请求；切换手动源后按钮 href 前缀变化。
+- 约束：探测超时 3.6s；不得阻塞页面渲染；镜像 URL 只做前缀拼接，不改写资产路径。
+
+#### 场景
+- **Given** 三个源都可达，**When** 选择“自动测速”，**Then** 状态显示最快源与毫秒数，下载 href 使用该源。
+- **Given** 镜像超时，**When** 自动模式结束，**Then** 回退 GitHub 直连并显示明确状态。
+
+### R4-version-rollback — 版本更新与回滚 [implemented]
+
+页面 MUST 列出 Release 中所有非 draft 版本；安装器 MUST 保留 `versions/v<version>/` 并提供列表与切换命令，回滚不依赖网络。
+
+- 依据：`site/app.js`（`versionSelect`、`hydrateVersions`）、`scripts/install.ps1`（`-List` / `-Use`）、`scripts/install.sh`（`--list` / `--use`）
+- 探测命令：`install.ps1 -List`；`install.ps1 -Use v0.1.0`；`install.sh --list`；`install.sh --use v0.1.0`
+- 约束：切换只改 `current` 指针，不复制、不删除旧版本。
+
+#### 场景
+- **Given** 本机已安装 v0.1.0 与 v0.2.0，**When** 执行 `-Use v0.1.0`，**Then** `wang version` 输出 0.1.0，v0.2.0 目录仍在。
+- **Given** Release 有多个版本，**When** 打开版本下拉，**Then** 每个版本可选，最新版标记 latest。
+
+### R5-installers — 安装器 [implemented]
+
+安装器 MUST 按平台/架构选资产、下载、校验 `SHA256SUMS`、解压、安装到版本目录并切换 current；校验失败 MUST 中止且不切换。
+
+- 依据：`scripts/install.ps1`、`scripts/install.sh`
+- 探测命令：`.\scripts\install.ps1 -Version v0.1.0`；`sh scripts/install.sh --version v0.1.0`
+- 约束：Windows 用 junction，Unix 用 symlink；不自动删除旧版本；不要求管理员权限。
+
+#### 场景
+- **Given** Release 含 `SHA256SUMS`，**When** 安装，**Then** 日志出现 `sha256 ok` 并输出 `wang <version>`。
+- **Given** 校验和不匹配，**When** 安装，**Then** 进程非 0 退出，`current` 保持原版本。
+
+### R6-cross-matrix — 交叉编译矩阵 [implemented]
+
+Release MUST 产出五个 target：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`aarch64-apple-darwin`、`x86_64-apple-darwin`；Linux 产物 MUST 静态链接；单二进制 MUST ≤ 8 MiB。
+
+- 依据：`.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`
+- 探测命令：CI job 的 `file` / `ldd` / size 步骤；本地 `cargo check -p wang-cli --target x86_64-unknown-linux-musl`
+- 约束：任一平台失败即整体失败；不得用 glibc 产物替代 musl。
+
+#### 场景
+- **Given** 打 tag `v0.1.0`，**When** release workflow 完成，**Then** draft 中五个平台资产、`SHA256SUMS`、两个安装脚本齐全。
+- **Given** Linux 产物，**When** 执行 `ldd`，**Then** 输出 `not a dynamic executable`。
+
+### R7-draft-release — 慢发布纪律 [implemented]
+
+Tag MUST 只创建 draft release；在五平台构建、SHA256、安装器实跑、站点验证完成前，MUST NOT publish。已发布资产 MUST NOT 覆盖。
+
+- 依据：`.github/workflows/release.yml`（`draft: true`）、`AGENTS.md` 发布流程、`PLAN.md` §10
+- 探测命令：`gh release list` 显示 draft；人工 publish 后 `gh release view v0.1.0`
+- 约束：发布失败不得用单平台产物补发；回滚通过旧版本或撤回 release。
+
+#### 场景
+- **Given** tag 构建成功，**When** 未完成人工核对，**Then** Release 仍为 draft，官网 API 不把它当作 latest。
+- **Given** 五平台齐全且安装器通过，**When** 人工 publish，**Then** 官网下载区出现该版本。
+
+### R8-cf-deploy — Cloudflare Pages 部署 [partial]
+
+站点 MUST 部署到 Cloudflare Pages 并绑定 `wang.neko233.com`；部署只允许 `cf pages deploy`，禁止 wrangler。
+
+- 依据：`site/`、Cloudflare Pages 项目 `wang`、自定义域 `wang.neko233.com`
+- 探测命令：`cf pages deploy site`；`curl -I https://wang.neko233.com`；浏览器检查首页/docs/playground。
+- 约束：证书与 DNS 由 Cloudflare 管理；部署后必须验证 404、缓存头与下载链接。
+
+#### 场景
+- **Given** `cf auth whoami` 已登录，**When** 部署 `site/`，**Then** `https://wang.neko233.com` 返回 200 且页面为最新内容。

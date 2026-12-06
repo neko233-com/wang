@@ -1,0 +1,18 @@
+fn worker(id: i32, rounds: i32) {
+    var i = 0;
+    while i < rounds {
+        io.println("worker {id} tick {i}");
+        time.sleep_ms(20);
+        i += 1;
+    }
+    io.println("worker {id} done");
+}
+
+fn main() {
+    io.println("main start");
+    go worker(1, 3);
+    go worker(2, 3);
+    io.println("main spawned 2 coroutines");
+    time.sleep_ms(120);
+    io.println("main end");
+}

@@ -1,0 +1,59 @@
+.docs-shell { max-width: 1280px; margin: 0 auto; padding: 116px var(--pad) 90px; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: clamp(36px, 6vw, 80px); }
+.docs-sidebar { position: sticky; top: 100px; align-self: start; border-left: 1px solid var(--line); padding-left: 18px; }
+.docs-side-title { margin: 20px 0 7px; font-family: var(--mono); font-size: 9px; letter-spacing: .14em; color: var(--muted); text-transform: uppercase; }
+.docs-side-title:first-child { margin-top: 0; }
+.docs-sidebar a { display: block; padding: 4px 0; font-size: 11.5px; color: var(--ink-2); }
+.docs-sidebar a:hover { color: var(--acid); }
+.docs-main { min-width: 0; max-width: 880px; }
+.docs-hero { padding-bottom: 54px; border-bottom: 1px solid var(--line); }
+.docs-hero h1 { margin: 0 0 18px; font-size: clamp(46px, 6vw, 76px); line-height: .95; letter-spacing: -.06em; }
+.docs-hero p { margin: 0; max-width: 650px; color: var(--ink-2); font-size: 14px; line-height: 1.8; }
+.docs-hero code, .docs-section code { font-family: var(--mono); color: var(--cyan); font-size: .9em; }
+.docs-section { padding: 46px 0; border-bottom: 1px solid var(--line); scroll-margin-top: 90px; }
+.docs-section h2 { margin: 0 0 16px; font-size: 30px; letter-spacing: -.035em; }
+.docs-section h3 { margin: 30px 0 10px; font-size: 17px; letter-spacing: -.02em; }
+.docs-section p { margin: 0 0 14px; color: var(--ink-2); font-size: 13px; line-height: 1.85; }
+.docs-section .doc-note { color: var(--muted); font-size: 11.5px; border-left: 2px solid var(--line-strong); padding-left: 12px; }
+.docs-section pre { margin: 14px 0 18px; padding: 16px; background: #0b0d10; border: 1px solid var(--line); overflow-x: auto; font-family: var(--mono); font-size: 10.5px; line-height: 1.95; color: var(--ink-2); border-radius: 2px; }
+.docs-section pre code { color: inherit; font-size: inherit; }
+.docs-section pre.term { background: #060708; color: #b9b7ae; border-color: rgba(200,255,77,.16); }
+.docs-section pre .kw { color: #ff8db9; }
+.docs-section pre .type { color: #7fe6ff; }
+.docs-section pre .fn { color: #e8e2a5; }
+.docs-section pre .str { color: #b9e88a; }
+.docs-section pre .num { color: #ffb875; }
+.docs-section pre .bool { color: #ff9f6e; }
+.docs-section pre .anno { color: #c8ff4d; }
+.docs-section pre .comment { color: #5f676d; }
+.docs-section pre .t-out { color: #c9c6bd; }
+.docs-section pre .t-hot { color: var(--acid); }
+.doc-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.doc-card { border: 1px solid var(--line); padding: 14px; }
+.doc-card h4 { margin: 0 0 8px; font-family: var(--mono); font-size: 9px; color: var(--muted); font-weight: 400; }
+.doc-card pre { margin: 0; border: 0; padding: 0; background: none; font-size: 9px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); }
+table { width: 100%; border-collapse: collapse; font-size: 11.5px; min-width: 520px; }
+th, td { text-align: left; padding: 11px 13px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--mono); font-size: 9px; letter-spacing: .08em; color: var(--muted); font-weight: 400; background: rgba(255,255,255,.018); }
+tr:last-child td { border-bottom: 0; }
+td { color: var(--ink-2); }
+td code { font-size: 10px; }
+.tag { display: inline-block; padding: 2px 6px; font-family: var(--mono); font-size: 8px; border: 1px solid var(--line); white-space: nowrap; }
+.tag.done { color: var(--acid); border-color: rgba(200,255,77,.35); }
+.tag.part { color: var(--orange); border-color: rgba(255,179,92,.35); }
+.tag.plan { color: var(--muted); }
+.docs-next { display: flex; gap: 26px; flex-wrap: wrap; padding-top: 34px; font-size: 12px; color: var(--ink); }
+.docs-next a { border-bottom: 1px solid var(--line-strong); padding-bottom: 2px; }
+.docs-next a:hover { color: var(--acid); }
+
+@media (max-width: 900px) {
+  .docs-shell { grid-template-columns: 1fr; padding-top: 98px; }
+  .docs-sidebar { position: static; display: flex; flex-wrap: wrap; gap: 0 18px; border-left: 0; border-bottom: 1px solid var(--line); padding: 0 0 16px; }
+  .docs-side-title { width: 100%; margin: 10px 0 4px; }
+  .docs-sidebar a { font-size: 11px; }
+  .docs-main { max-width: none; }
+}
+@media (max-width: 700px) {
+  .doc-cols { grid-template-columns: 1fr; }
+  .docs-section { padding: 34px 0; }
+}

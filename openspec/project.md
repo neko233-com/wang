@@ -1,0 +1,105 @@
+# Wang — OpenSpec 项目上下文
+
+> 本文件是 Wang 语言规格体系的入口。任何语法、语义、运行时、工具链改动，先改规格，再改代码。
+> 事实来源：`crates/wang-core/src/*` 与 `crates/wang-cli/src/main.rs` 的实际实现（2026-12 基线）。
+
+## 1. 项目是什么
+
+Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后端用同一种语法、同一套标准库、同一套热更模型。
+设计取舍明确吸收 Go（简单、协程、包管理）与 Java（注解即元数据、类即对象）的优点：
+
+- `class` 取代 Go 的 `struct` 概念，`struct` 保留为兼容别名，降低理解成本
+- 注解（`@name(k = v)`）可标在 class / field / fn / global，编译期保留，运行期通过 `reflect.*` 读取
+- 内置容器泛型 `List<T>` / `Map<K, V>` / `Set<T>` / `Queue<T>`
+- 热更是一等公民：`hot var` 全局 + 解释器进程内重载
+- 包管理用 Git tag，不需要自建 registry
+
+## 2. 状态标签（全仓库统一，禁止自造）
+
+| 标签 | 含义 | 判定标准 |
+|---|---|---|
+| `[implemented]` | 已在源码实现且实机可运行 | 有对应源码路径，且能用 `wang run` / `wang check` 复现 |
+| `[partial]` | 已实现但有明确残缺或已知缺陷 | 必须写出残缺项与对应源码位置，禁止只写"基本可用" |
+| `[planned]` | 仅设计/占位 | 允许出现在规格与路线图，禁止在 README/文档里写成已支持 |
+
+当前整体状态见 [`../PLAN.md`](../PLAN.md) 第 2 节与 `docs/roadmap.md`。
+
+## 3. 规格目录约定（capability）
+
+每个 capability 一个目录：`openspec/specs/<capability>/spec.md`。
+capability 之间不重叠；一条需求只归属一个 capability，跨领域行为在依赖方用 "SHALL 遵循 `<capability>`" 引用。
+
+> 2026-12-06 产品方向追加：异步（`async-await`）、`.wanglib` 热更包（`wanglib-packaging`）、无 GC 内存模型（`ownership-memory`）三项。
+> **状态（截至 2026-12-06 22:10 构建实测）**：`async`/`await` 已落语法与确定性求值（状态机/调度器 `[planned]`）；`build-lib` + `.wanglib` 装载/热替换已可用；`ownership-memory` 仍为 `[planned]`（当前 `Rc<RefCell>` 为过渡）。
+
+| # | capability | 覆盖范围 | 主要源码 |
+|---|---|---|---|
+| 1 | `language-core` | 词法、声明、语句、表达式、模块、入口 | `lexer.rs` `parser.rs` `ast.rs` |
+| 2 | `type-system-generics` | 类型、隐式转换、容器泛型、struct 字面量 | `types.rs` `checker.rs` |
+| 3 | `annotations-reflection` | 注解语法、元数据保留、`reflect.*` | `ast.rs` `checker.rs` `builtins.rs` |
+| 4 | `interpreter` | VM 执行、值语义、错误与退出码 | `interp.rs` `value.rs` |
+| 5 | `aot-wang2cpp` | 原生编译、C++ 运行时、语义对齐 | `codegen.rs`、`wang2cpp_runtime.hpp` |
+| 6 | `wasm-target` | wasm32 目标与浏览器包 | `wasm_bundle.rs`、`crates/wang-wasm` |
+| 7 | `hot-reload-modules` | `hot var`、进程内热重载、模块热装卸 | `interp.rs` `loader.rs` `wang-cli/src/main.rs` |
+| 8 | `package-registry-git` | `wang.toml`、git tag 依赖、`wang.lock`、缓存 | `manifest.rs` `loader.rs` |
+| 9 | `stdlib-network` | TCP / UDP / WebSocket | `net.rs` `builtins.rs` |
+| 10 | `stdlib-serialization` | JSON / YAML | `builtins.rs` |
+| 11 | `testing-runner` | `@test` + 并行 `wang test` | `testing.rs` |
+| 12 | `task-runner` | `wang.tasks.toml` + `wang task` | `tasks.rs` |
+| 13 | `coroutines` | `go` 协程模型 | `lexer.rs` `parser.rs` `interp.rs` |
+| 14 | `gc-memory` | 引用计数、循环回收、热更时的对象存活 | `value.rs` `interp.rs` |
+| 15 | `engine-runtime` | 引擎对象模型、系统调度、复制/序列化钩子 | 规划层，基于 `annotations-reflection` |
+| 16 | `tooling-lsp` | CLI、格式化、LSP、编辑器扩展 | `wang-cli/src/main.rs` `editors/vscode` |
+| 17 | `async-await` | `async fn` / `await`、状态机、无 GC 异步 | `ast.rs` `parser.rs` `checker.rs` `interp.rs` |
+| 18 | `wanglib-packaging` | `.wanglib` 包结构、build-lib、装载/卸载语义 | `wanglib.rs` |
+| 19 | `ownership-memory` | 值类型 / 所有权 / 显式堆与 arena，逐步替换引用计数 | `value.rs`（现状 `Rc<RefCell>`） |
+| 20 | `distribution` | 官网、下载、安装器、交叉编译矩阵、draft release | `site/` `scripts/install.*` `.github/workflows/release.yml` |
+
+## 4. 单条需求写法（强制格式）
+
+```
+### R<capability 内序号>-<slug> — 标题 [状态]
+<一句话 MUST/SHALL 陈述，用可判定的动词。>
+
+- 依据：`crates/wang-core/src/xxx.rs`
+- 约束：<边界、异常、错误文案要求>
+
+#### 场景
+- **Given** ... **When** ... **Then** ...
+```
+
+规则：
+
+1. 每条需求必须有唯一编号（如 `R1-lex-keywords`），编号在 capability 内不复用、不重排。
+2. MUST / SHALL 只用于**当前或未来必须成立**的行为；`[planned]` 的需求同样用 SHALL，但必须标 `[planned]`，表示"目标契约"，不得被引用为已实现。
+3. 每个场景必须是可观测的：Given 给输入文件内容，When 给命令，Then 给输出/退出码/诊断文本片段。
+4. 状态必须与源码一致；不确定时降级为 `[partial]` 并写明缺口。
+5. 禁止写"性能优秀""易用"这类不可判定描述；性能需求必须给可测量指标与测量命令。
+6. 变更流程：`openspec/changes/<change-id>/` 下 `proposal.md`（为什么/影响）、`design.md`（怎么做/取舍）、`tasks.md`（可勾选任务，含验收命令），实现完成后归档并把需求合并回 `specs/`。
+
+## 5. 与其它文档的关系
+
+| 文档 | 职责 | 不写什么 |
+|---|---|---|
+| `openspec/specs/**` | 契约：必须成立的行为 | 教程、示例大合集 |
+| `docs/**` | 面向使用者的解释与示例 | 未实现的语法当作已实现 |
+| `PLAN.md` | 执行计划、里程碑、16 路车道 | 单条需求的验收细节 |
+| `AGENTS.md` | 贡献规则、门禁、发布 | 语言语义定义 |
+
+交叉验证：`docs/language-reference.md` 的每个语法点都应能对应到本目录某条需求的编号。
+
+## 6. 验证入口（当前基线，全部实机验证过）
+
+```powershell
+cargo build
+.\target\debug\wang.exe version                       # wang 0.1.0
+.\target\debug\wang.exe run examples\hello.wang       # hello wang, total = 10
+.\target\debug\wang.exe run examples\tour.wang        # 7 行输出
+.\target\debug\wang.exe check examples\hello.wang     # ok: 1 module(s), ...
+```
+
+注意：
+
+- 仓库根目录**不是** Wang 包（没有 `wang.toml`），`wang check .` 会失败；对文件路径或包目录使用。
+- `wang build` / `wang test` / `wang task` 当前是桩，会返回 `... is not implemented yet`，规格中对应需求标 `[planned]`。
+- `cargo fmt --all --check` 当前失败（源码未格式化），不作为门禁。

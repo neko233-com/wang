@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'dev/**'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 门禁定义：
+# AOT 门禁 = 同一 .wang 样本在解释器（wang run）与 AOT 原生产物
+# （wang build --target native）下 stdout 逐字节一致；不一致即硬失败，不做容错。
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Print toolchain versions
+        run: |
+          cargo --version
+          rustc --version
+
+      # TODO: 源码 rustfmt 化后改为硬门禁（去掉 continue-on-error）。
+      # 当前源码尚未 rustfmt 化，`cargo fmt --all --check` 必然失败；
+      # 本步骤只做提示，不能让 CI 因此变红。
+      - name: Rustfmt check (non-blocking)
+        run: cargo fmt --all --check
+        continue-on-error: true
+
+      # Clippy 暂以注释块保留：当前仍有 unused import / unused variable /
+      # dead_code 等 warning，待 warning 清零后开启下面步骤，并追加
+      # `-- -D warnings` 把 clippy 升级为硬门禁。
+      # - name: Clippy
+      #   run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Cargo check
+        run: cargo check --workspace --all-targets
+
+      - name: Cargo build (release)
+        run: cargo build --workspace --release
+
+      - name: Cargo test
+        run: cargo test --workspace --all-targets
+
+  smoke:
+    name: Smoke tests (ubuntu)
+    needs: check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Assert `wang version`
+        run: |
+          out="$(cargo run -p wang-cli -- version 2>/dev/null)"
+          echo "$out"
+          # 不锁定具体版本号，避免升版后误红；只校验格式 wang <semver>
+          echo "$out" | grep -Eq '^wang [0-9]+\.[0-9]+\.[0-9]+$'
+
+      - name: Assert `run examples/hello.wang`
+        run: |
+          out="$(cargo run -p wang-cli -- run examples/hello.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'hello wang, total = 10'
+
+      - name: Assert `run examples/tour.wang`
+        run: |
+          out="$(cargo run -p wang-cli -- run examples/tour.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'Player(Neko, hp=100)'
+          echo "$out" | grep -q 'list len=5'
+          echo "$out" | grep -q 'wang score=100 hasGo=true'
+          echo "$out" | grep -q 'yaml engine=wang'
+
+      - name: Assert `check examples/hello.wang`
+        run: |
+          out="$(cargo run -p wang-cli -- check examples/hello.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'ok: 1 module(s), 1 function(s), 0 struct(s)'
+
+      - name: Assert async/await
+        run: |
+          out="$(cargo run -p wang-cli -- run examples/async.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'player = Neko, score = 427'
+          echo "$out" | grep -q 'async/await ok'
+
+      - name: Assert `.wanglib` build and load
+        run: |
+          cargo run -p wang-cli -- build-lib examples/hotpatch -o dist-lib/hotpatch.wanglib 2>/dev/null
+          out="$(cargo run -p wang-cli -- run dist-lib/hotpatch.wanglib 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q 'server room-42 generation=1'
+
+      - name: Assert WebAssembly bundle runs
+        run: |
+          cargo run -p wang-cli -- build examples/hello.wang --target wasm -o dist-wasm 2>/dev/null
+          test -f dist-wasm/index.html
+          test -f dist-wasm/wang_wasm.wasm
+          node tests/wasm_smoke.mjs dist-wasm
+
+      # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
+      - name: Assert `--emit-cpp` generates hello.cpp
+        run: |
+          cargo run -p wang-cli -- build examples/hello.wang --target native -o dist-cpp --emit-cpp 2>/dev/null
+          test -f dist-cpp/hello.cpp
+
+  aot:
+    name: AOT consistency (ubuntu)
+    needs: check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release CLI
+        run: cargo build --release -p wang-cli
+
+      - name: Ensure C++ compiler
+        run: command -v g++ || (sudo apt-get update && sudo apt-get install -y g++)
+
+      - name: Capture interpreter baseline
+        run: ./target/release/wang run examples/tour.wang > /tmp/interp.txt
+
+      - name: AOT build native binary
+        run: ./target/release/wang build examples/tour.wang --target native -o dist
+
+      - name: Run AOT product and compare stdout
+        run: |
+          bin="$(find dist -maxdepth 2 -type f -perm -u+x | head -n1)"
+          if [ -z "$bin" ]; then
+            echo "::error::no executable AOT binary found under dist/"
+            exit 1
+          fi
+          echo "AOT binary: $bin"
+          "$bin" > /tmp/aot.txt
+          # 硬门禁：解释器与 AOT 产物 stdout 必须逐字节一致；
+          # 有差异即失败，并打印两份输出便于排查。本步骤不设 continue-on-error。
+          if ! diff -u /tmp/interp.txt /tmp/aot.txt; then
+            echo "::error::AOT output differs from interpreter baseline"
+            echo "--- interpreter (/tmp/interp.txt) ---"
+            cat /tmp/interp.txt
+            echo "--- AOT (/tmp/aot.txt) ---"
+            cat /tmp/aot.txt
+            exit 1
+          fi
+
+  docs:
+    name: Required docs audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 仅告警、不失败：文档缺口是提示性问题，不阻断代码门禁；
+      # 补齐对应文件后 warning 自动消失。故步骤末尾固定 exit 0。
+      - name: Warn on missing required files
+        shell: bash
+        run: |
+          for f in \
+            README.md \
+            PLAN.md \
+            AGENTS.md \
+            LICENSE \
+            docs/language-reference.md \
+            openspec/project.md \
+            editors/vscode/package.json; do
+            if [ ! -f "$f" ]; then
+              echo "::warning::missing required file: $f"
+            fi
+          done
+          exit 0

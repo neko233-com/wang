@@ -1,0 +1,310 @@
+# 包与依赖管理
+
+> 源码依据：`crates/wang-core/src/manifest.rs`（清单 / 锁文件 / 缓存解析）、`loader.rs`（包导入装载）、`crates/wang-cli/src/main.rs`（`new` / `add` / `get` / `clean`）。
+> 语言语法见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)。规格见 [`../openspec/specs/package-registry-git/spec.md`](../openspec/specs/package-registry-git/spec.md)。
+
+## 1. `wang.toml` 清单
+
+每个包根目录放一个 `wang.toml`，分 `[package]` 与 `[dependencies]` 两段。
+
+### 1.1 `[package]` 字段
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | 无 | 包名 |
+| `version` | string | 否 | `"0.1.0"` | 语义版本号字符串，当前不做版本约束求解 |
+| `entry` | string | 否 | `"src/main.wang"` | 入口文件相对包根的路径；库包指向 `src/lib.wang` |
+| `description` | string | 否 | `""` | 描述文本 |
+| `authors` | string 数组 | 否 | `[]` | 作者列表 |
+
+示例：
+
+```toml
+[package]
+name = "mygame"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "demo game"
+authors = ["Neko"]
+
+[dependencies]
+```
+
+### 1.2 `[dependencies]` 四种形态
+
+每项依赖是一个内联表，字段 `git` / `tag` / `branch` / `path`。`path` 优先于 `git`，解析时走 `canonicalize`。
+
+| 形态 | 写法 | 说明 |
+|---|---|---|
+| git + tag | `utils = { git = "https://github.com/neko233-com/utils", tag = "v0.2.0" }` | 固定标签，最常用 |
+| git + branch | `netkit = { git = "https://github.com/neko233-com/netkit", branch = "main" }` | 跟踪分支头 |
+| git 无 tag/branch | `raw = { git = "https://github.com/neko233-com/raw" }` | 取仓库默认分支头 |
+| 本地路径 | `shared = { path = "../shared" }` | 本地目录，经 canonicalize 解析 |
+
+```toml
+[dependencies]
+utils  = { git = "https://github.com/neko233-com/utils", tag = "v0.2.0" }
+netkit = { git = "https://github.com/neko233-com/netkit", branch = "main" }
+raw    = { git = "https://github.com/neko233-com/raw" }
+shared = { path = "../shared" }
+```
+
+> CLI `wang add` 当前暴露 `--git` / `--tag` / `--path` / `--project`，没有 `--branch`；branch 依赖需手写进 `wang.toml`。
+
+## 2. 装载规则：导入的是依赖包自己的 entry
+
+`import 包名;` 时，loader 解析出依赖包根，再读取**依赖包自己 `wang.toml` 的 `package.entry`**，装载该文件作为包模块（`loader.rs` 的 `load_module` → `dep_manifest.entry_path`）。
+
+推论：
+
+- **库包必须把 `entry` 指到导出文件**，通常是 `src/lib.wang`；否则导入方会落到可执行入口、拿不到库函数。
+- `wang new --lib` 已按此约定生成：`entry = "src/lib.wang"`，骨架内容是一个 `pub fn answer() -> i32 { 42 }`。
+- 应用包默认 `entry = "src/main.wang"`。
+
+跨模块调用：
+
+```wang
+import utils;
+
+fn main() {
+    io.println(utils.answer());
+}
+```
+
+未在 `[dependencies]` 声明的包名导入报错：`` package `x` is not declared in wang.toml [dependencies] ``。
+
+## 3. `wang.lock`
+
+### 3.1 结构
+
+`wang get` 递归解析全部依赖（含传递依赖）后，在包根写出 `wang.lock`（TOML）：
+
+```toml
+version = 1
+
+[[packages]]
+name = "utils"
+git = "https://github.com/neko233-com/utils"
+tag = "v0.2.0"
+commit = "a1b2c3d4e5f6..."
+
+[[packages]]
+name = "netkit"
+git = "https://github.com/neko233-com/netkit"
+branch = "main"
+commit = "..."
+```
+
+- `version`：锁文件格式版本，当前为 `1`。
+- 每条记录：`name`、可选 `git`、可选 `tag`（branch 依赖记在 `tag` 字段位置）、可选 `commit`。
+- `commit` 通过在缓存副本执行 `git rev-parse HEAD` 取得，作为本次解析的固定锚点。
+
+### 3.2 生成时机
+
+- `wang get [PATH]`：递归克隆 / 解析依赖并写 `wang.lock`。
+- `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
+
+### 3.3 为什么提交 lock
+
+- 同一台机器、同一份源码在不同时间解析时，分支头或无 tag 依赖可能漂移；lock 记录解析时刻的 `commit`，让构建可复现。
+- 协作 / CI 环境按 lock 固定到同一提交，避免“我这边能跑”。
+
+> 注意：`wang new` 生成的 `.gitignore` 模板默认含 `/wang.lock`。若需要按上面的理由提交 lock，请把该行从 `.gitignore` 移除后再入库。
+
+## 4. 包缓存目录
+
+### 4.1 位置
+
+- 环境变量 `WANG_HOME` 优先；未设置时取 `%USERPROFILE%\.wang`（Unix 回退 `$HOME/.wang`）。
+- git 依赖落在 `<WANG_HOME>/pkg/<仓库标识>-<tag|branch|head>`。
+- 仓库标识由 URL 去掉 `https://` / `http://` / `ssh://` 与尾部 `.git`，再把 `/ : \ @` 替换为 `-`；无 tag/branch 时后缀为 `-head`。
+
+### 4.2 克隆行为
+
+- 解析依赖时执行浅克隆：`git clone --depth 1`，带 tag/branch 时追加 `--branch <ref>`。
+- 缓存副本已存在 `.git` 时直接复用，不再联网。
+- `path` 依赖不进缓存，直接 canonicalize 本地路径。
+
+### 4.3 离线复用与清理
+
+- 离线环境：只要缓存目录已有对应副本（`.git` 存在），即可脱离网络装载。
+- 清理：`wang clean` 只删工程内的 `build/` 与 `dist/`，**不碰包缓存**；要清缓存需手动删除 `<WANG_HOME>/pkg/` 下对应目录。
+
+## 5. 版本策略与 tag 漂移
+
+- 当前以 **git tag 作为版本**：解析时假定 tag 指向不可变提交。
+- 风险：tag 被移动 / 覆盖后，浅克隆会取到新指向的提交，本地缓存若已存在则不会自动刷新。
+- 缓解：
+  - lock 记录解析时刻的 `commit`，作为可追溯锚点；
+  - 升级依赖时显式更换 tag，必要时先删对应缓存副本再 `wang get`；
+  - 对稳定性要求高的库，固定到具体 tag 而非分支头。
+- 当前未实现 tag 漂移后的自动比对 / 校验；这是后续规格项。
+
+## 6. 匿名包与单文件模式
+
+无 `wang.toml` 时按以下顺序识别工程（`manifest.rs` 的 `Project::discover`）：
+
+1. 传入路径是**文件**：走单文件模式，包根取文件所在目录，包名取文件 stem，入口即该文件。
+2. 传入路径是**目录**：
+   - 有 `wang.toml`：按清单装载；
+   - 无 `wang.toml` 但存在 `src/main.wang`：匿名包，入口 `src/main.wang`；
+   - 无 `wang.toml` 但存在 `main.wang`：匿名包，入口 `main.wang`；
+   - 都没有：报错 `<root> is not a Wang package: missing wang.toml or src/main.wang`。
+
+单文件示例：
+
+```text
+wang run examples/hello.wang
+wang check examples/hello.wang
+```
+
+## 7. 命令实操
+
+### 7.1 `wang new [PATH] [--lib]`
+
+创建新包骨架（目录必须不存在或为空）：
+
+```text
+wang new mygame
+wang new mylib --lib
+```
+
+预期输出：
+
+```text
+created package at <path>
+created library at <path>
+```
+
+生成内容：
+
+- 应用包：`wang.toml`、`src/main.wang`、`.gitignore`；
+- 库包：`wang.toml`（`entry = "src/lib.wang"`）、`src/lib.wang`、`.gitignore`。
+
+### 7.2 `wang add NAME`
+
+写入一条依赖到 `wang.toml` 的 `[dependencies]`：
+
+```text
+# git + tag
+wang add utils --git https://github.com/neko233-com/utils --tag v0.2.0
+
+# 本地路径
+wang add shared --path ../shared
+
+# 指定工程目录（默认当前目录）
+wang add utils --git https://github.com/neko233-com/utils --tag v0.2.0 --project ./mygame
+```
+
+预期输出：`added dependency \`<name>\``。
+
+### 7.3 `wang get [PATH]`
+
+递归解析并下载依赖，写 `wang.lock`：
+
+```text
+wang get
+wang get ./mygame
+```
+
+预期输出：
+
+```text
+resolved 2 package(s)
+  <缓存或依赖根路径>
+  <缓存或依赖根路径>
+```
+
+### 7.4 `wang clean [PATH]`
+
+删除工程内构建产物目录 `build/`、`dist/`（不删包缓存）：
+
+```text
+wang clean
+```
+
+存在对应目录时输出 `removed <path>/build` / `removed <path>/dist`；不存在则跳过。
+
+### 7.5 其他相关命令
+
+| 命令 | 作用 | 状态（截至 2026-12-06 21:25 构建实测） |
+|---|---|---|
+| `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `os.args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
+| `wang check [PATH]` | 只做解析 + 类型检查，打印 module/function/struct 计数 | `[implemented]` |
+| `wang build-bin [PATH]` | wang2cpp 产出原生可执行文件 | `[implemented]`（native）；探测 `target\debug\wang.exe build-bin examples\hello.wang -o build`，见 §8.2 |
+| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.3 |
+| `wang build [PATH]` | 按 `--target native\|wasm` 分流构建；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle 三件套），见 §8 |
+| `wang test [PATH] [FILTER]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
+| `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
+
+> 仓库根目录当前不是包（无 `wang.toml`、无 `src/main.wang`），对根目录跑 `wang check .` 会失败；检查请直接给文件路径。
+
+## 8. 构建与交付形态
+
+> 状态时间锚点：截至 2026-12-06 构建实测；每条结论附可复制探测命令。
+> 规格：[`../openspec/specs/aot-wang2cpp/spec.md`](../openspec/specs/aot-wang2cpp/spec.md)、[`../openspec/specs/wanglib-packaging/spec.md`](../openspec/specs/wanglib-packaging/spec.md)。
+
+### 8.1 两种交付形态
+
+| 形态 | 说明 | 状态 |
+|---|---|---|
+| 原生二进制（AOT，wang2cpp） | 编译为 C++ 源码后由本机 C++ 编译器产出可执行文件；`examples/hello.wang`、`class.wang`、`coroutine.wang`、`tour.wang` 均已构建跑通 | `[implemented]`（native） |
+| `.wanglib` 库包 | **源码归档 + 解释执行**（非二进制产物）；运行期由解释器装载承载，用于热更替换 | `[implemented]`（打包 + 装载，截至 2026-12-06 22:10 构建实测） |
+
+### 8.2 原生二进制 AOT
+
+构建命令：
+
+```text
+wang build examples/hello.wang --target native -o build
+```
+
+探测命令（2026-12-06 实测）：
+
+```text
+target\debug\wang.exe build examples\hello.wang --target native -o build
+build\hello.exe
+target\debug\wang.exe run examples\hello.wang
+```
+
+实测产物：`build\hello.cpp`、`build\hello.exe`；`hello.exe` 输出 `hello wang, total = 10`，与解释器 `wang run` 输出逐值一致。**验收口径：AOT 产物与解释器对同一程序的输出逐值一致**，不允许两端出现语义偏差。
+
+### 8.3 `.wanglib` 打包、装载与热更语义
+
+`.wanglib` 是源码归档（内含检查后的工程与 ABI 头），运行期由解释执行承载，**不是原生二进制**。
+
+打包 / 装载命令对（2026-12-06 22:10 实测）：
+
+```text
+target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib
+target\debug\wang.exe run build\tour.wanglib
+```
+
+实测输出：
+
+```text
+wanglib: wrote ...tour.wanglib (1 module(s), 1 KB)
+[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)
+Player(Neko, hp=100)
+list len=5
+wang score=100 hasGo=true
+set len=2 hasA=true
+queue front=1 len=2
+json name=wang stars=5
+yaml engine=wang
+```
+
+热更语义：
+
+- 热更时**卸载旧模块集合、装载新模块集合，新代码完全接管**。
+- 热更**不做** C# partial 式局部替换；不存在新旧同名类型在同一运行期共存的情况。旧模块对象在卸载边界按所有权规则处置，不允许悬挂引用进入新模块。
+- 装载 / 替换被拒绝时保留旧模块集合，诊断为 `[wanglib] reload rejected: <原因>`，旧代码继续运行，不进入半新半旧状态。
+- 异步状态不跨越模块版本边界（见 [`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)）。
+
+### 8.4 构建入口命令
+
+| 命令 | 形态 | 状态 |
+|---|---|---|
+| `wang build-bin` | 原生二进制（wang2cpp + 本机 C++ 编译器） | `[implemented]`（native） |
+| `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
+| `wang build` | 按 `--target native\|wasm` 分流；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle：`index.html` / `wang_wasm.wasm` / `bundle.json`） |

@@ -1,0 +1,198 @@
+# 代码风格与可读性指南
+
+> 原则：可读性优先于“写得短”。规则服务于读代码的人，而不是编译器偏好。
+> 语法事实见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)；包管理见 [`./packages.md`](./packages.md)；热重载边界见 [`./hot-reload.md`](./hot-reload.md)。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+
+## 1. 可读性优先
+
+- 先让结构清楚：类型、函数、字段各归其位，再考虑省行数。
+- 命名承担解释职责：名字本身能说清用途，少用无意义的 `a` / `tmp` / `data2`。
+- 复杂表达式先落局部变量，再进入字符串插值或调用参数。
+- 函数只做一件事；过长就按职责拆分。
+
+## 2. 命名约定
+
+| 对象 | 风格 | 示例 |
+|---|---|---|
+| 类型（class / struct） | `PascalCase` | `Player`、`Vec2`、`InventorySlot` |
+| 函数 / 方法 / 字段 / 局部变量 | `snake_case` | `heal`、`player_name`、`current_hp` |
+| 全局常量 | `UPPER_SNAKE_CASE` | `MAX_LEVEL`、`DEFAULT_SPEED` |
+| 注解名 | `snake_case`，可含点分层 | `component`、`system`、`replicated`、`json.name` |
+| 导入别名 | `snake_case`，与文件 stem 一致 | `import "utils.wang" as utils;` |
+
+补充：
+
+- 布尔变量 / 字段用 `is_` / `has_` / `can_` 前缀：`is_alive`、`has_armor`。
+- 集合命名用复数：`tags`、`skills`；队列 / 列表保持类型语义一致。
+- 注解参数键名用 `snake_case`：`phase = "update"`、`order = 10`、`rate = 20`。
+
+## 3. `class` 还是纯字段 `struct`
+
+`class` 与 `struct` 在解析层是同一节点（见语言参考 §5.3），选择取决于**是否携带行为与注解驱动的元数据**。
+
+### 3.1 同一份数据的两种写法
+
+纯数据，只在函数间传递、被读写：
+
+```wang
+struct Vec2 {
+    x: f64,
+    y: f64,
+}
+
+fn len(v: Vec2) -> f64 {
+    return math.sqrt(v.x * v.x + v.y * v.y);
+}
+```
+
+带行为、需要挂注解参与框架调度的实体：
+
+```wang
+@component(priority = 10)
+class Player {
+    name: string,
+    hp: i32,
+
+    fn heal(amount: i32) -> i32 {
+        self.hp += amount;
+        return self.hp;
+    }
+}
+```
+
+### 3.2 选择判据
+
+| 判据 | 用 `struct` | 用 `class` |
+|---|---|---|
+| 只有字段，没有派生行为 | 是 | 否 |
+| 需要方法封装字段变更规则 | 否 | 是 |
+| 需要注解驱动框架（组件、系统、网络同步） | 否 | 是 |
+| 作为值在函数间拷贝 / 组装 | 优先 | 按需 |
+| 状态随生命周期演变、需要内部逻辑 | 否 | 是 |
+
+经验法则：拿不准时先写纯字段 `struct`；当出现“围绕这些字段的一组操作”或“需要被框架按注解扫描”时，再升级为 `class`。
+
+> 方法形参参与算术 21:25 构建实测已可用（`[implemented]`，缺回归测试）；边界见 [`./language-reference.md`](./language-reference.md) §5.5。
+
+## 4. 注解：Java 风格声明 vs Go 结构体标签
+
+Wang 注解是编译期保留进工程元数据、可被 `reflect.*` 查询的声明式标记；与 Go 依赖结构体标签字符串的做法对比如下。
+
+| 维度 | Wang 注解 | Go 结构体标签 |
+|---|---|---|
+| 表达力 | 支持命名参数与位置参数，值为 int / float / string / bool 字面量 | 单个字符串，约定 `key:"value"`，需自行解析 |
+| 可反射 | 编译期登记进元数据，运行期 `reflect.has` / `reflect.get` 查询 | 运行期 `reflect.StructTag.Get` 解析字符串 |
+| 可挂载位置 | class / struct、字段、函数、全局变量 | 以字段为主 |
+| 可嵌套 / 叠加 | 同一目标可叠加多个注解；注解名可分层（`json.name`） | 标签内多键值挤在一个字符串里 |
+| 编译期检查 | 检查器登记注解元数据，可在编译期按目标查询 | 标签对编译器透明，拼写错误要到运行期暴露 |
+
+### 4.1 游戏场景实例
+
+```wang
+// 实体组件：标记一个可被场景管理的节点
+@component
+class Transform {
+    x: f64,
+    y: f64,
+}
+
+// 系统：声明更新阶段与排序顺序
+@system(phase = "update", order = 10)
+fn update_movement(dt: f64) {
+}
+
+// 字段：按固定频率做网络同步
+@replicated(rate = 20)
+hp: i32,
+```
+
+读取方式：
+
+```wang
+io.println(reflect.has("Player", "component"));
+io.println(reflect.get("Player", "component", "priority"));
+```
+
+## 5. 格式规范
+
+### 5.1 缩进与空白
+
+- 缩进 **4 个空格**，不混用 Tab。
+- 一行只做一件事；运算符两侧留空格，逗号后留空格。
+- 顶层项之间空一行；方法 / 字段在类型体内紧凑排列。
+
+### 5.2 import 置顶
+
+- 所有 `import` 集中在文件顶部，不穿插在函数或类型之间。
+- 文件导入与包导入分开排列；别名遵循 §2 命名。
+- 语句必须以 `;` 结尾：表达式语句、`let` / `var` / `return` / `import` 都不例外（见语言参考 §2.6）。
+
+```wang
+import "helper.wang" as helper;
+import mylib;
+
+fn main() {
+}
+```
+
+### 5.3 注解紧贴目标
+
+注解写在被标注项上一行，**不隔空行**，让归属关系一眼可见：
+
+```wang
+// 推荐
+@system(phase = "update", order = 10)
+fn tick() {
+}
+
+// 不推荐：注解和目标之间被空白断开
+@system(phase = "update", order = 10)
+
+fn tick() {
+}
+```
+
+### 5.4 控制流与嵌套
+
+- 避免深层嵌套：能用提前返回 / 继续循环解决的，不要层层 `if` 套 `if`。
+- 分支过长就抽成命名函数，主流程只保留骨架。
+- 循环遍历集合统一用索引区间：**没有 for-each**，写法为 `for i in 0..xs.len()`。
+
+```wang
+var total: i32 = 0;
+for i in 0..xs.len() {
+    total += xs[i];
+}
+```
+
+### 5.5 表达式与插值
+
+- 插值 `{...}` 内只放简单取值；调用链长或含运算时先算成局部变量：
+
+```wang
+// 推荐
+let label = "level {level}";
+io.println("{label}");
+
+// 不推荐：插值里塞复杂表达式
+io.println("level {player.skills.filter(...)...}");
+```
+
+## 6. 反模式清单
+
+1. **在循环里反复 `json.parse` 同一配置**：配置解析一次后存入局部 / 全局，不要每帧、每次请求重复解析文本。
+2. **用 `hot var` 保存不可重建的非幂等状态**：hot 全局用于重载后需要保留、且可安全延续的状态；依赖随机数、外部句柄、单次订阅关系的内容不要标 hot。热更语义见 [`./hot-reload.md`](./hot-reload.md)。
+3. **在方法里做过深计算**：方法只封装字段相关的薄逻辑；复杂规则下沉到全局函数或拆成小步骤。
+4. **依赖 tag 漂移**：不要用分支头或可变 tag 当固定版本；锁定到具体 tag，并让 `wang.lock` 记录 commit，升级时显式换 tag。见 [`./packages.md`](./packages.md) §5。
+5. **滥用可变全局当局部变量**：只在真正跨函数共享的状态上用全局 `var`；函数内临时状态走局部 `let` / `var`，避免全局表膨胀与重载状态混乱。
+6. **单文件堆砌多个不相关类型**：按职责拆成模块文件，用 `import` 引入；一个文件只承载一个内聚的概念。
+7. **深层 `if/else` 链与嵌套回调**：优先提前返回、拆分函数；把分支判断变成查表或独立谓词函数。
+8. **把数组字面量当可变列表用**：`[1, 2, 3]` 是数组字面量；需要追加 / 弹出的动态集合用 `list.new()` 等容器构造器，方法表见 [`./stdlib.md`](./stdlib.md) §12。
+
+## 7. 相关文档
+
+- 语言语法与状态边界：[`./language-reference.md`](./language-reference.md)
+- 包、依赖与锁文件：[`./packages.md`](./packages.md)
+- 标准库函数与方法：[`./stdlib.md`](./stdlib.md)
+- 热重载与 hot 全局：[`./hot-reload.md`](./hot-reload.md)
+- 项目说明：[`../README.md`](../README.md)

@@ -1,0 +1,28 @@
+// async/await v0.1: syntax and deterministic evaluation are real; the
+// allocation-free state machine + scheduler are the next milestone.
+class Player {
+    id: i32,
+    name: string,
+
+    async fn load(id: i32) -> Player {
+        return new Player { id: id, name: "Neko" };
+    }
+}
+
+async fn fetch_score(id: i32) -> i32 {
+    // An await can be nested and its value used like any expression.
+    let base = await identity(id * 10);
+    return base + 7;
+}
+
+async fn identity(value: i32) -> i32 {
+    return value;
+}
+
+async fn main() {
+    let seed = new Player { id: 0, name: "seed" };
+    let player = await seed.load(42);
+    let score = await fetch_score(player.id);
+    io.println("player = {player.name}, score = {score}");
+    io.println("async/await ok");
+}

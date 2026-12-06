@@ -1,0 +1,468 @@
+use crate::source::Span;
+
+pub type ExprId = u32;
+
+#[derive(Debug, Clone, Default)]
+pub struct ModuleAst {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Global(GlobalDecl),
+    Import(ImportDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub is_async: bool,
+    pub annotations: Vec<Annotation>,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeRef>,
+    pub body: Option<Block>,
+    pub span: Span,
+}
+
+impl FnDecl {
+    pub fn is_extern(&self) -> bool {
+        self.body.is_none()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: TypeRef,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub annotations: Vec<Annotation>,
+    pub fields: Vec<FieldDecl>,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDecl {
+    pub name: String,
+    pub annotations: Vec<Annotation>,
+    pub ty: TypeRef,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub mutable: bool,
+    pub hot: bool,
+    pub annotations: Vec<Annotation>,
+    pub ty: Option<TypeRef>,
+    pub init: Option<Expr>,
+    pub span: Span,
+}
+
+/// A compile-time annotation such as `@component` or
+/// `@system(phase = "update", order = 10)`. Annotations are retained in the
+/// binary and exposed through the `reflect` builtin namespace.
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub name: String,
+    pub args: Vec<AnnoArg>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum AnnoArg {
+    Pos(AnnoValue),
+    Named(String, AnnoValue),
+}
+
+#[derive(Debug, Clone)]
+pub enum AnnoValue {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+}
+
+impl AnnoValue {
+    pub fn as_string(&self) -> String {
+        match self {
+            AnnoValue::Int(v) => v.to_string(),
+            AnnoValue::Float(v) => v.to_string(),
+            AnnoValue::Str(s) => s.clone(),
+            AnnoValue::Bool(b) => b.to_string(),
+        }
+    }
+}
+
+impl Annotation {
+    /// Look up a named argument, falling back to positional arguments by
+    /// index (for example `"0"`).
+    pub fn get_arg(&self, key: &str) -> Option<String> {
+        if let Ok(index) = key.parse::<usize>() {
+            let positional: Vec<&AnnoValue> = self
+                .args
+                .iter()
+                .filter_map(|a| match a {
+                    AnnoArg::Pos(v) => Some(v),
+                    AnnoArg::Named(_, _) => None,
+                })
+                .collect();
+            return positional.get(index).map(|v| v.as_string());
+        }
+        for arg in &self.args {
+            if let AnnoArg::Named(name, value) = arg {
+                if name == key {
+                    return Some(value.as_string());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn positional(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .filter_map(|a| match a {
+                AnnoArg::Pos(v) => Some(v.as_string()),
+                AnnoArg::Named(_, _) => None,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: ImportPath,
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportPath {
+    File(String),
+    Package(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeRef {
+    pub kind: TypeRefKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeRefKind {
+    Named {
+        module: Option<String>,
+        name: String,
+        args: Vec<TypeRef>,
+    },
+    Array(Box<TypeRef>),
+}
+
+impl TypeRef {
+    pub fn named(name: impl Into<String>, span: Span) -> Self {
+        Self {
+            kind: TypeRefKind::Named {
+                module: None,
+                name: name.into(),
+                args: Vec::new(),
+            },
+            span,
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match &self.kind {
+            TypeRefKind::Named { module, name, args } => {
+                let base = match module {
+                    Some(m) => format!("{}.{}", m, name),
+                    None => name.clone(),
+                };
+                if args.is_empty() {
+                    base
+                } else {
+                    format!(
+                        "{}<{}>",
+                        base,
+                        args.iter().map(|a| a.display()).collect::<Vec<_>>().join(", ")
+                    )
+                }
+            }
+            TypeRefKind::Array(inner) => format!("[{}]", inner.display()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        name: String,
+        mutable: bool,
+        ty: Option<TypeRef>,
+        init: Expr,
+        span: Span,
+    },
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
+    Expr(Expr),
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    For {
+        var: String,
+        start: Expr,
+        end: Expr,
+        body: Block,
+        span: Span,
+    },
+    Break(Span),
+    Continue(Span),
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Spawn {
+        call: Expr,
+        span: Span,
+    },
+    Block(Block),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Set,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub id: ExprId,
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Vec<StrSeg>),
+    Ident(String),
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Await(Box<Expr>),
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Array(Vec<Expr>),
+    StructLit {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    Cast {
+        expr: Box<Expr>,
+        ty: TypeRef,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum StrSeg {
+    Text(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl ModuleAst {
+    /// Assign globally unique expression ids. Modules are parsed separately,
+    /// so ids start at zero in every file and are rebased here.
+    pub fn renumber(&mut self, next: &mut ExprId) {
+        for item in &mut self.items {
+            match item {
+                Item::Fn(f) => {
+                    if let Some(body) = &mut f.body {
+                        renumber_block(body, next);
+                    }
+                }
+                Item::Struct(s) => {
+                    for method in &mut s.methods {
+                        if let Some(body) = &mut method.body {
+                            renumber_block(body, next);
+                        }
+                    }
+                }
+                Item::Import(_) => {}
+                Item::Global(g) => {
+                    if let Some(init) = &mut g.init {
+                        renumber_expr(init, next);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn renumber_block(block: &mut Block, next: &mut ExprId) {
+    for stmt in &mut block.stmts {
+        match stmt {
+            Stmt::Let { init, .. } => renumber_expr(init, next),
+            Stmt::Assign { target, value, .. } => {
+                renumber_expr(target, next);
+                renumber_expr(value, next);
+            }
+            Stmt::Expr(e) => renumber_expr(e, next),
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                renumber_expr(cond, next);
+                renumber_block(then_block, next);
+                if let Some(b) = else_block {
+                    renumber_block(b, next);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                renumber_expr(cond, next);
+                renumber_block(body, next);
+            }
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                renumber_expr(start, next);
+                renumber_expr(end, next);
+                renumber_block(body, next);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
+            Stmt::Return { value: Some(e), .. } => renumber_expr(e, next),
+            Stmt::Spawn { call, .. } => renumber_expr(call, next),
+            Stmt::Block(b) => renumber_block(b, next),
+        }
+    }
+}
+
+fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
+    expr.id = *next;
+    *next += 1;
+    match &mut expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Ident(_) => {}
+        ExprKind::Str(segs) => {
+            for seg in segs {
+                if let StrSeg::Expr(e) = seg {
+                    renumber_expr(e, next);
+                }
+            }
+        }
+        ExprKind::Unary { expr, .. } => renumber_expr(expr, next),
+        ExprKind::Await(expr) => renumber_expr(expr, next),
+        ExprKind::Binary { left, right, .. } => {
+            renumber_expr(left, next);
+            renumber_expr(right, next);
+        }
+        ExprKind::Range { start, end } => {
+            renumber_expr(start, next);
+            renumber_expr(end, next);
+        }
+        ExprKind::Call { callee, args } => {
+            renumber_expr(callee, next);
+            for arg in args {
+                renumber_expr(arg, next);
+            }
+        }
+        ExprKind::Field { base, .. } => renumber_expr(base, next),
+        ExprKind::Index { base, index } => {
+            renumber_expr(base, next);
+            renumber_expr(index, next);
+        }
+        ExprKind::Array(items) => {
+            for item in items {
+                renumber_expr(item, next);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, e) in fields {
+                renumber_expr(e, next);
+            }
+        }
+        ExprKind::Cast { expr, .. } => renumber_expr(expr, next),
+    }
+}

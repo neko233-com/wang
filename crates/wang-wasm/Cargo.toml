@@ -1,0 +1,16 @@
+[package]
+name = "wang-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WebAssembly runtime for the Wang language"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wang-core = { path = "../wang-core" }
+serde.workspace = true
+serde_json.workspace = true

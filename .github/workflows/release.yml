@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build, e.g. v0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# 发布纪律：
+#   1. tag 只负责产出 draft release，不会直接对用户可见。
+#   2. 人工核对三平台产物、SHA256 与安装脚本后，才把 draft 发布。
+#   3. 任一平台失败即整体失败；禁止用单平台产物冒充完整发布。
+jobs:
+  version:
+    name: Resolve workspace version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract version
+        id: meta
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "wang-cli") | .version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "resolved version: $version"
+
+  test:
+    name: Test workspace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: workspace-test
+      - name: cargo test
+        run: cargo test --workspace
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [version, test]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            cross: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            cross: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cross: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            cross: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            cross: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross (musl static builds)
+        if: matrix.cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --release -p wang-cli --target ${{ matrix.target }}
+          else
+            cargo build --release -p wang-cli --target ${{ matrix.target }}
+          fi
+
+      - name: Verify and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.version.outputs.version }}"
+          target="${{ matrix.target }}"
+          name="wang-${version}-${target}"
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${target}/release/wang.exe" "dist/wang.exe"
+          else
+            cp "target/${target}/release/wang" "dist/wang"
+            strip "dist/wang" 2>/dev/null || true
+            chmod +x "dist/wang"
+          fi
+          size="$(stat -c%s dist/wang 2>/dev/null || stat -f%z dist/wang)"
+          echo "binary size: $size bytes"
+          if [ "$size" -gt 8388608 ]; then
+            echo "::error::binary exceeds 8 MiB size budget: $size bytes"
+            exit 1
+          fi
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ] || [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
+            file dist/wang
+            if ! file dist/wang | grep -q "statically linked"; then
+              echo "::error::Linux artifact is not statically linked"
+              exit 1
+            fi
+            echo "static musl binary verified"
+          fi
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            (cd dist && 7z a "../${name}.zip" wang.exe >/dev/null)
+          else
+            tar -czf "${name}.tar.gz" -C dist wang
+          fi
+          ls -la "${name}".*
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wang-${{ needs.version.outputs.version }}-${{ matrix.target }}
+          path: |
+            *.zip
+            *.tar.gz
+          retention-days: 30
+
+  release:
+    name: Draft GitHub Release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Add installers and checksums
+        run: |
+          set -euo pipefail
+          cp scripts/install.ps1 dist/
+          cp scripts/install.sh dist/
+          cp LICENSE dist/
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -la dist
+          cat dist/SHA256SUMS
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Wang ${{ needs.version.outputs.version }}
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/install.ps1
+            dist/install.sh
+            dist/SHA256SUMS
+            dist/LICENSE
+          generate_release_notes: true
+          draft: true
+          prerelease: false
+          make_latest: false

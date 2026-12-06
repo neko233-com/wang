@@ -1,0 +1,3 @@
+pub fn label() -> string {
+    return "room-42";
+}

@@ -1,0 +1,211 @@
+# language-core — 词法、语法、模块与程序入口
+
+> 范围：`.wang` 源文件的词法结构、顶层声明、语句、表达式、`import`、`fn main` 入口。
+> 不含：类型推断细节（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）、注解语义（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)）、执行语义（见 [`../interpreter/spec.md`](../interpreter/spec.md)）。
+> 实现：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`loader.rs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-file | 源文件与编码 | [implemented] |
+| R2-lex-comments | 注释 | [implemented] |
+| R3-lex-keywords | 关键字集合 | [implemented]（`go` 仅词法） |
+| R4-lex-strings | 字符串、插值、raw string | [implemented] |
+| R5-lex-numbers | 数字字面量 | [implemented] |
+| R6-decl-items | 顶层项 | [implemented] |
+| R7-decl-class | class/struct 与成员 | [implemented] / 方法 [partial] |
+| R8-decl-global | 全局 `let` / `var` / `hot var` | [implemented] |
+| R9-decl-annot | 注解位置 | [implemented] |
+| R10-stmt | 语句集合 | [implemented] |
+| R11-expr | 表达式与优先级 | [implemented] |
+| R12-import | 模块导入 | [implemented] |
+| R13-entry | `fn main` 与退出码 | [implemented] |
+| R14-diagnostics | 诊断格式 | [implemented] |
+| R15-coroutine-stmt | `go` 语句 | [planned] |
+
+---
+
+### R1-file — 源文件与编码 [implemented]
+
+Wang 源文件 MUST 使用扩展名 `.wang`，内容 MUST 为 UTF-8 文本，单文件 MAY 独立运行。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`Project::discover` 单文件模式）、`source.rs`
+- 约束：单文件模式下文件名 stem 作为包名；无 `main` 时报错而非静默成功。
+
+#### 场景
+- **Given** 文件 `examples/hello.wang` 存在且含 `fn main()`，**When** 执行 `wang run examples/hello.wang`，**Then** 退出码 0 且 stdout 含 `hello wang, total = 10`。
+- **Given** 目录 `D` 内有 `.wang` 文件但无 `wang.toml` 也无 `src/main.wang`，**When** 执行 `wang check D`，**Then** 退出码非 0，stderr 含 `is not a Wang package: missing wang.toml or src/main.wang`。
+
+### R2-lex-comments — 注释 [implemented]
+
+实现 MUST 支持 `//` 行注释与 `/* ... */` 块注释，块注释未闭合 MUST 报 `unterminated block comment`。
+
+- 依据：`crates/wang-core/src/lexer.rs`
+- 约束：块注释 MUST 支持跨行；注释内容 MUST NOT 参与语法分析。
+
+#### 场景
+- **Given** 源文件含 `/* a\nb */`，**When** 执行 `wang check`，**Then** 通过且该区间不产生语句。
+- **Given** 源文件末尾有未闭合 `/*`，**When** 执行 `wang check`，**Then** 诊断含 `unterminated block comment`。
+
+### R3-lex-keywords — 关键字集合 [implemented]
+
+词法分析器 MUST 识别且仅识别以下 23 个关键字：
+
+```
+as break class continue else extern false fn for go hot if import in
+let new pub return struct true var while
+```
+
+- 依据：`crates/wang-core/src/lexer.rs`（`Kw` 映射与 `TokenKind::describe`）
+- 约束：`go` 目前仅在词法层标记为关键字，语法层尚未解析（见 R15）；`self` MUST NOT 作为关键字，它是方法体内的隐式绑定名。
+- 约束：`async` / `await` / `match` / `enum` / `nil` MUST NOT 被当作关键字；它们当前是普通标识符。
+
+#### 场景
+- **Given** 标识符 `hot`，**When** 解析为顶层项，**Then** 被识别为热更全局声明而非变量名。
+- **Given** 源码 `let async = 1`，**When** 执行 `wang check`，**Then** 不因关键字冲突报错（`async` 是普通标识符）。
+
+### R4-lex-strings — 字符串、插值、raw string [implemented]
+
+字符串字面量 MUST 支持 `"..."` 形式，其中 `{expr}` MUST 按表达式求值并插入；`r"..."` 与 `r#"..."#` MUST 作为 raw string 处理，既不插值也不处理转义。
+
+- 依据：`crates/wang-core/src/lexer.rs`（`StrPart`）、`ast.rs`（`StrSeg`）
+- 约束：插值表达式 MUST 是完整表达式，允许嵌套调用与嵌套字符串（如 `"{scores.get("wang")}"`）；`{` 后无法构成表达式时 MUST 报词法/语法诊断而非运行期 panic。
+
+#### 场景
+- **Given** `let name = "wang"; io.println("hello {name}")`，**When** 运行，**Then** 输出 `hello wang`。
+- **Given** `let s = r#"{"a":1}"#;`，**When** 运行并 `json.parse(s)`，**Then** 解析成功且 `{` 不被当作插值。
+- **Given** `let s = r"a\nb";`，**When** 输出，**Then** `\n` 保留为两个字符而非换行。
+
+### R5-lex-numbers — 数字字面量 [implemented]
+
+MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST 被识别为区间运算符，不得被解析为小数点。
+
+- 依据：`crates/wang-core/src/lexer.rs`
+- 约束：整数字面量 MUST 在检查期保留 `LitInt` 精度信息，再按目标类型收窄。
+
+#### 场景
+- **Given** `for i in 0..5 { }`，**When** 解析，**Then** 得到 `Range(0, 5)` 且循环执行 5 次。
+- **Given** `let x = 1.5e3;`，**When** 运行并输出，**Then** 值为 `1500`。
+
+### R6-decl-items — 顶层项 [implemented]
+
+模块 MUST 允许且仅允许四类顶层项：`Fn`、`Struct`（含 `class` 写法）、`Global`、`Import`；其它 token 出现在顶层 MUST 报 `` expected an item (`fn`, `struct`, `import`, `let`, `var`, `extern`), found ... ``。
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_item`）、`ast.rs`（`Item`）
+- 约束：`pub` MUST 可出现在注解之前或之后，两种顺序等价。
+
+#### 场景
+- **Given** 顶层出现 `123`，**When** 检查，**Then** 诊断以 `expected an item` 开头并给出实际 token。
+- **Given** `@version(\"1\") pub fn f() {}` 与 `pub @version(\"1\") fn f() {}`，**When** 检查，**Then** 两者都通过且注解都挂在 `f` 上。
+
+### R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
+
+`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type,`）与方法（`fn name(params) -> Ret { ... }`）。
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct`）、`ast.rs`（`StructDecl { fields, methods }`）、`interp.rs`（`call_method` 注入 `self`）
+- 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: i32)` MUST 报 `expected \`:\` after parameter name`。
+- 约束 2：方法 MUST 默认 public（parser 强制 `is_pub = true`），以便包外调用。
+- 约束 3：`self` MUST 在方法体内可用，指向接收者。
+- 约束 4（残缺）：方法参数参与算术运算时当前会失败——`fn dbl(x: i32) -> i32 { return x * 2; }` 运行报 `invalid arithmetic result type \`void\``；`fn add(a: i32, b: i32) -> i32 { return a + b; }` 报 `invalid arithmetic result type \`string\``。可用替代：`return x;`、`self.field` 读取、`let k: i32 = 3; k + m`、调用全局函数、字符串 `+`。
+- 约束 5：类 MUST NOT 支持类型参数（`class Box<T>` 非法）。
+
+#### 场景
+- **Given** `class A { n: i32, fn get() -> i32 { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
+- **Given** `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 当前返回运行期诊断 `invalid arithmetic result type`（该场景为已知缺陷，修复后本场景 MUST 改为返回 `8`）。
+- **Given** `struct P { x: f64, y: f64 }`，**When** 检查，**Then** 与 `class P { x: f64, y: f64 }` 产生相同元数据。
+
+### R8-decl-global — 全局变量与热更全局 [implemented]
+
+顶层 MUST 支持 `let`（不可变）、`var`（可变）、`var` 前加 `hot`（热更保留）三种全局声明，类型标注可选。
+
+- 依据：`crates/wang-core/src/ast.rs`（`GlobalDecl { mutable, hot }`）、`parser.rs`
+- 约束：`hot` MUST 只与 `var` 组合；`hot let` MUST 报 `` `hot` globals must be declared with `var` so their state can be restored ``。
+- 约束：热更语义见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)。
+
+#### 场景
+- **Given** `hot var ticks: i32 = 0;`，**When** 执行 `wang run -w` 并修改其它文件，**Then** `ticks` 值保留（详见 hot-reload 规格）。
+- **Given** `hot let x = 1`，**When** 检查，**Then** 诊断含 `hot` 与 `var` 的错误文案。
+
+### R9-decl-annot — 注解位置 [implemented]
+
+注解 MUST 可出现在 class/struct、字段、函数、全局声明之前，形式为 `@name` 或 `@name(args)`。
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_annotations`）、`ast.rs`（`Annotation`）
+- 约束：参数值仅限 int / float / string / bool；命名参数 `k = v` 与位置参数可混用。
+- 约束：语义（反射读取、校验）见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)。
+
+#### 场景
+- **Given** `@component(order = 10) class Enemy { }`，**When** 运行 `reflect.get("Enemy", "component", "order")`，**Then** 返回 `"10"`。
+- **Given** `@tag("a", 1, true) fn f() {}`，**When** 用 `reflect` 读取位置参数，**Then** 依次得到 `a`、`1`、`true` 的字符串形式。
+
+### R10-stmt — 语句集合 [implemented]
+
+块内 MUST 支持：`let`、`var`、赋值与复合赋值（`= += -= *= /= %=`）、表达式语句、`if/else`、`while`、`for v in a..b`、`break`、`continue`、`return [expr]`、裸块。
+
+- 依据：`crates/wang-core/src/ast.rs`（`Stmt`、`AssignOp`）、`parser.rs`
+- 约束：`for` MUST 只支持 `变量 in 起..止` 形式（左闭右开），MUST NOT 支持 for-each。
+- 约束：语句分隔符 `;` MAY 省略，但 MUST NOT 因此改变语义。
+
+#### 场景
+- **Given** `for i in 1..4 { total += i; }`，**When** 运行，**Then** `total` 增加 `1+2+3`。
+- **Given** `for x in xs { }`（`xs` 为 List），**When** 检查，**Then** 报语法诊断（不支持 for-each）。
+
+### R11-expr — 表达式与优先级 [implemented]
+
+表达式 MUST 支持字面量、标识符、一元 `-`/`!`、二元算术/比较/逻辑、区间、调用、字段访问、下标、数组字面量、`new Type { ... }`、`as` 转换。
+
+- 依据：`crates/wang-core/src/ast.rs`（`ExprKind`）、`parser.rs`（优先级爬升）
+- 约束：优先级从高到低 MUST 为：一元 < 乘除模 < 加减 < 比较 < 相等 < 逻辑与 < 逻辑或；`..` MUST 低于比较。
+- 约束：`new` 的类名 MAY 带模块前缀（`new m.Type { }`）。
+
+#### 场景
+- **Given** `let v = 1 + 2 * 3;`，**When** 运行，**Then** `v == 7`。
+- **Given** `let p = new Point { x: 1.0, y: 2.0 };`，**When** 运行 `io.println(p.x)`，**Then** 输出 `1`。
+- **Given** `let a = [1, 2, 3];`，**When** 运行 `a[1]`，**Then** 得到 `2`。
+
+### R12-import — 模块导入 [implemented]
+
+MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种形式；`import` 语句 MUST 以 `;` 结束。
+
+- 依据：`crates/wang-core/src/loader.rs`（`ImportPath::File` / `ImportPath::Package`）、`parser.rs`
+- 约束 1：文件导入路径 MUST 相对当前文件目录解析；别名缺省 MUST 为文件 stem。
+- 约束 2：包导入 MUST 在 `wang.toml` 的 `[dependencies]` 中存在，否则报 `` package `x` is not declared in wang.toml [dependencies] ``；装载路径 MUST 是该依赖包 `package.entry`。
+- 约束 3：同一文件内重复别名 MUST 报 `duplicate import alias`。
+- 约束 4：缺 `;` MUST 报 `` expected `;` after import ``。
+
+#### 场景
+- **Given** `helper.wang` 含 `pub fn helper() -> i32 { return 42; }` 与 `import "helper.wang" as h;`，**When** 运行 `io.println(h.helper())`，**Then** 输出 `42`。
+- **Given** `import "helper.wang";`（无别名），**When** 调用 `helper.helper()`，**Then** 输出 `42`（别名等于文件 stem）。
+- **Given** `import "helper.wang"` 后直接跟 `pub fn main() {}`，**When** 检查，**Then** 诊断含 `` expected `;` after import ``。
+
+### R13-entry — 程序入口与退出码 [implemented]
+
+`fn main` MUST 接受零参数或一个 `[string]` 参数，返回值 MAY 为整型退出码；VM MUST 以其返回值作为进程退出码。
+
+- 依据：`crates/wang-core/src/interp.rs`（`Vm::run`）、`crates/wang-cli/src/main.rs`（`cmd_run`）
+- 约束：缺失 main MUST 报 `` no `fn main()` found in the entry module ``；参数签名非法 MUST 报 `` `main` must take zero parameters or one `[string]` parameter ``。
+
+#### 场景
+- **Given** 入口模块无 `main`，**When** 运行，**Then** 退出码非 0 且诊断含 `no \`fn main()\` found`。
+- **Given** `fn main(args: [string]) { io.println(args.len()) }`，**When** 执行 `wang run x.wang -- a b`，**Then** 输出 `2`。
+
+### R14-diagnostics — 诊断格式 [implemented]
+
+诊断 MUST 渲染为 `error:`/`warning:` 前缀 + 文件路径 + 行列 + 源码行 + `^` 指示，可选 `note:` 调用栈。
+
+- 依据：`crates/wang-core/src/source.rs`（`render_diagnostics`）
+- 约束：运行时错误 MUST 附带调用栈 note（`in \`Fn\` at path:line:col`）。
+
+#### 场景
+- **Given** 运行期在 `main` 中触发 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
+
+### R15-coroutine-stmt — `go` 语句 [planned]
+
+`go` MUST 作为语句前缀启动一个并发任务（协程），语义对齐 Go 的 `go f(args)`。
+
+- 依据：`crates/wang-core/src/lexer.rs`（仅关键字 `go`）；`parser.rs` 当前报 `expected an expression, found \`go\``
+- 约束：目标契约见 [`../coroutines/spec.md`](../coroutines/spec.md)；在实现前，本需求 MUST NOT 被文档描述为可用。
+
+#### 场景（目标，当前会失败）
+- **Given** `fn work() { io.println("x") } fn main() { go work(); }`，**When** 运行，**Then** 当前诊断含 `expected an expression, found \`go\``；实现后 MUST 输出 `x` 且不阻塞后续语句。

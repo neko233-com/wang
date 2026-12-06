@@ -1,0 +1,7 @@
+import "room.wang" as room;
+
+hot var generation: i32 = 1;
+
+async fn main() {
+    io.println("server {room.label()} generation={generation}");
+}

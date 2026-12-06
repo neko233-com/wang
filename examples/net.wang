@@ -1,0 +1,24 @@
+// TCP + UDP loopback smoke test. WebSocket uses the same handle model via
+// ws.connect / ws.send / ws.recv (see docs/stdlib.md).
+fn main() {
+    let listener = net.tcp_listen("127.0.0.1:0");
+    let addr = net.local_addr(listener);
+    io.println("tcp listen {addr}");
+    let client = net.tcp_connect(addr);
+    let server = net.tcp_accept(listener);
+    net.tcp_send(client, "ping");
+    let got = net.tcp_recv(server, 16);
+    io.println("tcp got={got}");
+    net.close(server);
+    net.close(client);
+    net.close(listener);
+
+    let server_udp = net.udp_bind("127.0.0.1:0");
+    let uaddr = net.local_addr(server_udp);
+    let client_udp = net.udp_bind("127.0.0.1:0");
+    net.udp_send(client_udp, uaddr, "pong");
+    let got_udp = net.udp_recv(server_udp, 16);
+    io.println("udp got={got_udp}");
+    net.close(client_udp);
+    net.close(server_udp);
+}

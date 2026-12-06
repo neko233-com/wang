@@ -1,0 +1,120 @@
+# package-registry-git — `wang.toml`、Git tag 依赖、`wang.lock` 与包缓存
+
+> 范围：包清单字段、依赖四形态、解析与克隆、lock 文件、本地缓存、库包入口装载、CLI 包命令。
+> 不含：文件导入解析规则（见 [`../language-core/spec.md`](../language-core/spec.md) R12）、模块装载内部（见 [`../interpreter/spec.md`](../interpreter/spec.md)）。
+> 实现：`crates/wang-core/src/manifest.rs`、`crates/wang-core/src/loader.rs`、`crates/wang-cli/src/main.rs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-manifest-fields | `[package]` 字段与默认值 | [implemented] |
+| R2-dependency-forms | 依赖四形态与 path 优先 | [implemented] |
+| R3-lock-file | `wang.lock` 结构与写入时机 | [implemented] |
+| R4-cache | 缓存目录与浅克隆命令 | [implemented] |
+| R5-package-entry | 库包 `entry` 装载 | [implemented] |
+| R6-cli-commands | `new` / `add` / `get` / `clean` | [implemented] |
+| R7-offline-reuse | 离线复用缓存与清理 | [implemented] |
+| R8-tag-pinning | tag 不可变性风险与 commit pin | [partial] |
+| R9-branch-support | branch 形态与 CLI 接线 | [partial] |
+
+---
+
+### R1-manifest-fields — `[package]` 字段与默认值 [implemented]
+
+`wang.toml` 的 `[package]` 段 MUST 支持 `name`（必填）、`version`（默认 `0.1.0`）、`entry`（默认 `src/main.wang`）、`description`（默认空串）、`authors`（默认空数组）。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`PackageInfo` 与 `default_version` / `default_entry`）
+- 约束：清单缺失时目录含 `src/main.wang` 或 `main.wang` 可作为匿名包；直接给 `.wang` 文件路径走单文件模式（见 language-core R1）；清单解析错误 MUST 报 `invalid wang.toml: ...`。
+
+#### 场景
+- **Given** 最小 `[package]` 段只写 `name = "demo"`，**When** `wang get` 解析，**Then** `version` 为 `0.1.0`、`entry` 为 `src/main.wang`；`wang new --lib` 生成的库包 entry 为 `src/lib.wang`。
+
+### R2-dependency-forms — 依赖四形态与 path 优先 [implemented]
+
+`[dependencies]` 每项 MUST 支持四种形态：`git` + `tag`、`git` + `branch`、仅 `git`、`path`；`path` 形态 MUST 优先于 `git` 解析，路径经 `canonicalize` 规范化；既无 `path` 也无 `git` MUST 报 `dependency needs either \`git\` or \`path\``。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`Dependency { git, tag, branch, path }`、`resolve_dependency`）
+- 约束：`path` 相对包根目录解析；`git` 形态缺省解析到默认分支（`head`）；`tag` 与 `branch` 同时存在时以 `tag` 优先参与缓存目录命名（实现取 `tag.or(branch)`）。
+
+#### 场景
+- **Given** `mylib = { path = "../mylib" }`，**When** 装载，**Then** 直接规范化本地路径，不触发 `git clone`；既无 `path` 也无 `git` 时诊断含 `dependency needs either`。
+
+### R3-lock-file — `wang.lock` 结构与写入时机 [implemented]
+
+`wang.lock` MUST 为 TOML：`version = 1` + `[[packages]]` 列表，每项含 `name`、`git`、`tag`（或 branch）、`commit`；lock MUST 在 `resolve_all` 递归解析全部依赖后写入包根；无 git 依赖（纯 path）时不写 lock 文件。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`LockFile` / `LockPackage`、`resolve_all` 写入 `wang.lock`、commit 取 `git -C <root> rev-parse HEAD`）
+- 约束：`commit` 仅 git 依赖记录，path 依赖为 `None` 并在序列化时省略；`tag` 字段写入的是 `tag` 或 `branch` 原值；递归依赖经 `visited` 去重，同一缓存根不重复登记。
+
+#### 场景
+- **Given** 一个 git tag 依赖已解析，**When** 执行 `wang get`，**Then** 包根生成 `wang.lock`，内容片段形如：
+```toml
+version = 1
+[[packages]]
+name = "mylib"
+git = "https://github.com/neko233-com/mylib"
+tag = "v0.1.0"
+commit = "..."
+```
+
+### R4-cache — 缓存目录与浅克隆命令 [implemented]
+
+git 依赖 MUST 落到本地缓存：根目录取环境变量 `WANG_HOME`，缺省 `%USERPROFILE%\.wang`（回退 `$HOME/.wang`）；子目录 `pkg/<git 名>-<tag|head>`，git 名去除 `.git` 与协议前缀并把 `/ : \ @` 替换为 `-`；克隆命令 MUST 为 `git clone --depth 1 [--branch <tag|branch>] <git> <target>`。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`wang_home`、`package_cache_dir`、`resolve_dependency` 的 `Command::new("git")`）
+- 约束：缓存目标含 `.git` 时直接复用，不再克隆；克隆失败 MUST 报 `git clone <git> failed: <stderr>`；缓存目录名不含 commit，版本固定由 lock 的 `commit` 承担（见 R8）。
+
+#### 场景
+- **Given** `mylib = { git = "https://github.com/neko233-com/mylib", tag = "v0.1.0" }`，**When** 首次 `wang get`，**Then** 缓存落在 `$WANG_HOME/pkg/github.com-neko233-com-mylib-v0.1.0`，克隆深度为 1。
+
+### R5-package-entry — 库包 `entry` 装载 [implemented]
+
+`import 包名;` MUST 装载该依赖包清单的 `package.entry` 指向文件，而不是依赖包根目录；库包 MUST 把 entry 指到 `src/lib.wang` 才能被其它包导入。
+
+- 依据：`crates/wang-core/src/loader.rs`（包导入分支：`dep_manifest.entry_path(&dep_root)` → `load_module`）、`manifest.rs::Manifest::entry_path`
+- 约束：未在 `wang.toml [dependencies]` 声明的包名报 `` package `<x>` is not declared in wang.toml [dependencies] ``；依赖自身清单加载失败按诊断处理；跨模块调用形式 `别名.fn()`、`new 别名.Type { }`（见 language-core R12）。
+
+#### 场景
+- **Given** 库包 `mylib` 的 `wang.toml` 为 `entry = "src/lib.wang"`，**When** 主包 `import mylib;`，**Then** 装载 `mylib/src/lib.wang` 并可调用其 `pub` 导出项；entry 误指不存在路径时报无法打开该文件的诊断。
+
+### R6-cli-commands — `new` / `add` / `get` / `clean` [implemented]
+
+CLI MUST 提供：`wang new PATH [--lib]`（生成 `wang.toml` + `src/` + `.gitignore`）、`wang add NAME --git <url> [--tag <t>] | --path <p> [--project <dir>]`（追加 `[dependencies]` 条目）、`wang get [PATH]`（递归解析并写 lock，打印 `resolved N package(s)` 与各包路径）、`wang clean [PATH]`（删除 `build/` 与 `dist/`）。
+
+- 依据：`crates/wang-cli/src/main.rs`（`cmd_new` / `cmd_add` / `cmd_get` / `cmd_clean`）
+- 约束：`wang new` 在目标已存在且非空时报 `<path> already exists and is not empty`；`wang add` 写入成功打印 `added dependency \`<name>\``；`.gitignore` 内容为 `/build/`、`/dist/`、`/wang.lock`；`wang add` 当前只写出 `git+tag`、纯 `git` 与 `path` 三种行形式，`branch` 形态需手编 TOML（见 R9）。
+
+#### 场景
+- **Given** 空目录 `demo`，**When** 执行 `wang new demo`，**Then** 生成 `wang.toml`、`src/main.wang`、`.gitignore`，输出 `created package ...`。
+- **Given** 包根存在 `wang.toml`，**When** 执行 `wang add utils --git https://github.com/neko233-com/utils --tag v1.0.0`，**Then** 追加 `utils = { git = "...", tag = "v1.0.0" }` 并打印 `added dependency \`utils\``；`wang get` 打印 `resolved N package(s)` 及各包路径并写 `wang.lock`。
+
+### R7-offline-reuse — 离线复用缓存与清理 [implemented]
+
+缓存目标已存在 `.git` 时 MUST 直接复用本地副本，不要求网络；清理 MUST 经 `wang clean` 删除构建产物目录，包缓存本身不由 `clean` 清除。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`target.join(".git").exists()` 复用分支）、`main.rs::cmd_clean`（仅 `build` / `dist`）
+- 约束：离线复用不校验缓存与远端 tag 是否一致（见 R8）；手动删除 `$WANG_HOME/pkg` 可强制重新克隆；缓存内依赖清单变更会随递归解析重新读取。
+
+#### 场景
+- **Given** 缓存中已有该依赖且断网，**When** 再次 `wang get`，**Then** 直接复用缓存路径，不发起 `git clone`；`wang clean` 只删 `build/` 与 `dist/`，缓存保持不变。
+
+### R8-tag-pinning — tag 不可变性风险与 commit pin [partial]
+
+lock 文件 MUST 记录每个 git 依赖解析时的 `commit`，作为可复现构建的固定锚点；但当前解析不校验 tag 是否移动，也不对比 lock commit 与远端实际指向。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；无 lock 校验/比对分支）
+- 约束（残缺）：tag 被强推移动后，已克隆缓存可能继续提供旧副本，而新克隆取到移动后的提交；lock 中的 `commit` 当前只记录、不在后续解析时强制 checkout 到该 commit；tag 移动检测与 lock 校验为待实现项。
+
+#### 场景
+- **Given** `wang.lock` 已固定 `commit`，**When** 后续在干净缓存上解析，**Then** 当前 SHALL 仍按 tag 克隆默认浅历史；实现 pin 后 SHALL 按 lock commit 检出并在 tag 移动时报诊断。
+
+### R9-branch-support — branch 形态与 CLI 接线 [partial]
+
+清单结构 MUST 允许 `branch` 字段，缓存目录与 lock 字段把 `branch` 当作 tag 的同等待择项；但 `wang add` CLI 当前未提供 `--branch` 写入开关。
+
+- 依据：`crates/wang-core/src/manifest.rs`（`Dependency.branch`、`resolve_dependency` 的 `dep.branch`、lock 中 `tag.or_else(|| branch)`）、`main.rs::cmd_add`（仅 `--git` / `--tag` / `--path`）
+- 约束（残缺）：branch 依赖可手编 `wang.toml` 为 `{ git = "...", branch = "main" }` 并被解析；`wang add` 不会生成 branch 行；分支漂移风险同 R8。
+
+#### 场景
+- **Given** 手编清单 `utils = { git = "https://github.com/neko233-com/utils", branch = "main" }`，**When** `wang get`，**Then** 以 `--branch main` 浅克隆到 `-head` 之外的 branch 缓存目录，lock 记录 branch 名与 commit。

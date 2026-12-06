@@ -1,0 +1,2441 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::ast::*;
+use crate::source::{Diagnostic, SourceFile, Span};
+use crate::types::{FloatTy, IntTy, Type};
+
+pub fn is_builtin_namespace(name: &str) -> bool {
+    matches!(
+        name,
+        "io" | "math" | "time" | "random" | "fs" | "os" | "net" | "ws" | "json" | "yaml"
+            | "reflect" | "list" | "map" | "set" | "queue"
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct ModuleUnit {
+    pub id: usize,
+    pub path: String,
+    pub source: Arc<SourceFile>,
+    pub ast: ModuleAst,
+    pub aliases: HashMap<String, usize>,
+    pub package_root: PathBuf,
+    pub is_dep: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedModule {
+    pub id: usize,
+    pub path: String,
+    pub source: Arc<SourceFile>,
+    pub aliases: HashMap<String, usize>,
+    pub package_root: PathBuf,
+    pub is_dep: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDef {
+    pub key: String,
+    pub module: usize,
+    pub name: String,
+    pub params: Vec<(String, Type)>,
+    pub ret: Type,
+    pub body: Option<Block>,
+    pub annotations: Vec<Annotation>,
+    pub span: Span,
+    pub is_pub: bool,
+    pub is_extern: bool,
+    pub is_async: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDef {
+    pub key: String,
+    pub module: usize,
+    pub name: String,
+    pub fields: Vec<(String, Type, Vec<Annotation>)>,
+    pub annotations: Vec<Annotation>,
+    pub span: Span,
+    pub is_pub: bool,
+}
+
+impl StructDef {
+    pub fn field_type(&self, name: &str) -> Option<&Type> {
+        self.fields
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, t, _)| t)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GlobalDef {
+    pub key: String,
+    pub module: usize,
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub hot: bool,
+    pub annotations: Vec<Annotation>,
+    pub init: Option<Expr>,
+    pub span: Span,
+    pub is_pub: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Res {
+    None,
+    Fn {
+        module: usize,
+        name: String,
+        is_extern: bool,
+    },
+    Builtin {
+        name: String,
+    },
+    Method {
+        name: String,
+    },
+    UserMethod {
+        key: String,
+        owner: String,
+    },
+    Global {
+        module: usize,
+        name: String,
+    },
+    StructCtor {
+        key: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct MetaField {
+    pub name: String,
+    pub ty: Type,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MetaType {
+    pub name: String,
+    pub key: String,
+    pub annotations: Vec<Annotation>,
+    pub fields: Vec<MetaField>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MetaFn {
+    pub name: String,
+    pub key: String,
+    pub module: usize,
+    pub kind: String,
+    pub owner: Option<String>,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MetaGlobal {
+    pub name: String,
+    pub key: String,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Reflection {
+    pub types: Vec<MetaType>,
+    pub functions: Vec<MetaFn>,
+    pub globals: Vec<MetaGlobal>,
+}
+
+impl Reflection {
+    pub fn find_type(&self, name: &str) -> Option<&MetaType> {
+        let name = name.strip_prefix("type:").unwrap_or(name);
+        self.types
+            .iter()
+            .find(|t| t.name == name || t.key == name)
+            .or_else(|| {
+                self.types
+                    .iter()
+                    .find(|t| t.key.rsplit("::").next() == Some(name))
+            })
+    }
+
+    pub fn find_fn(&self, name: &str) -> Option<&MetaFn> {
+        let name = name.strip_prefix("fn:").unwrap_or(name);
+        self.functions
+            .iter()
+            .find(|f| f.name == name || f.key == name)
+    }
+
+    pub fn find_global(&self, name: &str) -> Option<&MetaGlobal> {
+        let name = name.strip_prefix("global:").unwrap_or(name);
+        self.globals
+            .iter()
+            .find(|g| g.name == name || g.key == name)
+    }
+
+    pub fn target_annotations(&self, target: &str) -> Option<&Vec<Annotation>> {
+        if target.starts_with("fn:") {
+            return self.find_fn(target).map(|f| &f.annotations);
+        }
+        if target.starts_with("global:") {
+            return self.find_global(target).map(|g| &g.annotations);
+        }
+        self.find_type(target)
+            .map(|t| &t.annotations)
+            .or_else(|| self.find_fn(target).map(|f| &f.annotations))
+            .or_else(|| self.find_global(target).map(|g| &g.annotations))
+    }
+
+    pub fn has(&self, target: &str, annotation: &str) -> bool {
+        self.target_annotations(target)
+            .map(|annos| annos.iter().any(|a| a.name == annotation))
+            .unwrap_or(false)
+    }
+
+    pub fn get(&self, target: &str, annotation: &str, key: &str) -> String {
+        self.target_annotations(target)
+            .and_then(|annos| annos.iter().find(|a| a.name == annotation))
+            .and_then(|a| a.get_arg(key))
+            .unwrap_or_default()
+    }
+
+    pub fn annotation_names(&self, target: &str) -> Vec<String> {
+        self.target_annotations(target)
+            .map(|annos| annos.iter().map(|a| a.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn fields_of(&self, target: &str) -> Vec<String> {
+        self.find_type(target)
+            .map(|t| t.fields.iter().map(|f| f.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn field_type_of(&self, target: &str, field: &str) -> String {
+        self.find_type(target)
+            .and_then(|t| t.fields.iter().find(|f| f.name == field))
+            .map(|f| f.ty.to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn field_annotations(&self, target: &str, field: &str) -> Vec<String> {
+        self.find_type(target)
+            .and_then(|t| t.fields.iter().find(|f| f.name == field))
+            .map(|f| f.annotations.iter().map(|a| a.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn field_get(&self, target: &str, field: &str, annotation: &str, key: &str) -> String {
+        self.find_type(target)
+            .and_then(|t| t.fields.iter().find(|f| f.name == field))
+            .and_then(|f| f.annotations.iter().find(|a| a.name == annotation))
+            .and_then(|a| a.get_arg(key))
+            .unwrap_or_default()
+    }
+
+    pub fn kind_of(&self, target: &str) -> &'static str {
+        if target.starts_with("fn:") {
+            return match self.find_fn(target) {
+                Some(f) if f.kind == "method" => "method",
+                Some(_) => "fn",
+                None => "",
+            };
+        }
+        if target.starts_with("global:") {
+            return if self.find_global(target).is_some() {
+                "global"
+            } else {
+                ""
+            };
+        }
+        if self.find_type(target).is_some() {
+            "type"
+        } else if let Some(f) = self.find_fn(target) {
+            if f.kind == "method" {
+                "method"
+            } else {
+                "fn"
+            }
+        } else if self.find_global(target).is_some() {
+            "global"
+        } else {
+            ""
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedProject {
+    pub modules: Vec<CheckedModule>,
+    pub entry: usize,
+    pub types: Vec<Type>,
+    pub resolutions: Vec<Res>,
+    pub functions: HashMap<String, FnDef>,
+    pub structs: HashMap<String, StructDef>,
+    pub globals: HashMap<String, GlobalDef>,
+    pub reflection: Reflection,
+}
+
+impl CheckedProject {
+    pub fn main_key(&self) -> Option<String> {
+        let key = format!("m{}::main", self.entry);
+        self.functions.get(&key).map(|f| f.key.clone())
+    }
+}
+
+#[derive(Clone)]
+struct VarInfo {
+    ty: Type,
+    mutable: bool,
+}
+
+pub fn check(mut modules: Vec<ModuleUnit>, entry: usize) -> Result<CheckedProject, Vec<Diagnostic>> {
+    let mut next_id: ExprId = 0;
+    for m in &mut modules {
+        m.ast.renumber(&mut next_id);
+    }
+    let total = next_id as usize;
+    let mut checker = Checker {
+        modules,
+        entry,
+        types: vec![Type::Void; total],
+        resolutions: vec![Res::None; total],
+        functions: HashMap::new(),
+        structs: HashMap::new(),
+        globals: HashMap::new(),
+        diagnostics: Vec::new(),
+        current_module: entry,
+        scopes: Vec::new(),
+        current_ret: Type::Void,
+        loop_depth: 0,
+        in_global_init: false,
+        async_depth: 0,
+    };
+    checker.run();
+    if checker
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == crate::source::Severity::Error)
+    {
+        return Err(checker.diagnostics);
+    }
+    Ok(checker.finish())
+}
+
+struct Checker {
+    modules: Vec<ModuleUnit>,
+    entry: usize,
+    types: Vec<Type>,
+    resolutions: Vec<Res>,
+    functions: HashMap<String, FnDef>,
+    structs: HashMap<String, StructDef>,
+    globals: HashMap<String, GlobalDef>,
+    diagnostics: Vec<Diagnostic>,
+    current_module: usize,
+    scopes: Vec<HashMap<String, VarInfo>>,
+    current_ret: Type,
+    loop_depth: usize,
+    in_global_init: bool,
+    async_depth: usize,
+}
+
+impl Checker {
+    fn run(&mut self) {
+        self.collect_signatures();
+        self.check_globals();
+        self.check_function_bodies();
+    }
+
+    fn file(&self, module: usize) -> Arc<SourceFile> {
+        self.modules[module].source.clone()
+    }
+
+    fn error(&mut self, module: usize, span: Span, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error(Some(self.file(module)), span, message));
+    }
+
+    fn set_type(&mut self, id: ExprId, ty: Type) {
+        if let Some(slot) = self.types.get_mut(id as usize) {
+            *slot = ty;
+        }
+    }
+
+    fn set_res(&mut self, id: ExprId, res: Res) {
+        if let Some(slot) = self.resolutions.get_mut(id as usize) {
+            *slot = res;
+        }
+    }
+
+    fn collect_signatures(&mut self) {
+        let items: Vec<(usize, Item)> = self
+            .modules
+            .iter()
+            .flat_map(|m| m.ast.items.iter().cloned().map(move |i| (m.id, i)))
+            .collect();
+
+        for (mid, item) in items {
+            match item {
+                Item::Struct(decl) => self.register_struct(mid, decl),
+                Item::Fn(decl) => self.register_fn(mid, decl),
+                Item::Global(decl) => self.register_global(mid, decl),
+                Item::Import(_) => {}
+            }
+        }
+    }
+
+    fn register_struct(&mut self, module: usize, decl: StructDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.structs.contains_key(&key) {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate struct `{}` in this module", decl.name),
+            );
+            return;
+        }
+        let mut fields = Vec::new();
+        for field in &decl.fields {
+            if fields.iter().any(|(n, _, _)| n == &field.name) {
+                self.error(
+                    module,
+                    field.span,
+                    format!("duplicate field `{}` in struct `{}`", field.name, decl.name),
+                );
+                continue;
+            }
+            let ty = self.resolve_type(&field.ty, module);
+            if ty == Type::Void {
+                self.error(module, field.span, "struct fields cannot have type `void`");
+            }
+            fields.push((field.name.clone(), ty, field.annotations.clone()));
+        }
+        self.structs.insert(
+            key.clone(),
+            StructDef {
+                key: key.clone(),
+                module,
+                name: decl.name.clone(),
+                fields,
+                annotations: decl.annotations.clone(),
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+        for method in &decl.methods {
+            self.register_method(module, &decl.name, method);
+        }
+    }
+
+    fn register_method(&mut self, module: usize, class: &str, decl: &FnDecl) {
+        let key = format!("m{}::{}::{}", module, class, decl.name);
+        if self.functions.contains_key(&key) {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate method `{}` in class `{}`", decl.name, class),
+            );
+            return;
+        }
+        let mut params = Vec::new();
+        for p in &decl.params {
+            if p.name == "self" {
+                self.error(module, p.span, "`self` is implicit in methods and cannot be a parameter");
+                continue;
+            }
+            if params.iter().any(|(n, _)| n == &p.name) {
+                self.error(
+                    module,
+                    p.span,
+                    format!("duplicate parameter `{}` in method `{}`", p.name, decl.name),
+                );
+                continue;
+            }
+            let ty = self.resolve_type(&p.ty, module);
+            if ty == Type::Void {
+                self.error(module, p.span, "parameters cannot have type `void`");
+            }
+            params.push((p.name.clone(), ty));
+        }
+        let ret = decl
+            .ret
+            .as_ref()
+            .map(|t| self.resolve_type(t, module))
+            .unwrap_or(Type::Void);
+        self.functions.insert(
+            key.clone(),
+            FnDef {
+                key,
+                module,
+                name: format!("{}.{}", class, decl.name),
+                params,
+                ret,
+                body: decl.body.clone(),
+                annotations: decl.annotations.clone(),
+                span: decl.span,
+                is_pub: true,
+                is_extern: decl.body.is_none(),
+                is_async: decl.is_async,
+            },
+        );
+    }
+
+    fn register_fn(&mut self, module: usize, decl: FnDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.functions.contains_key(&key) {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate function `{}` in this module", decl.name),
+            );
+            return;
+        }
+        let mut params = Vec::new();
+        for p in &decl.params {
+            if params.iter().any(|(n, _)| n == &p.name) {
+                self.error(
+                    module,
+                    p.span,
+                    format!("duplicate parameter `{}` in function `{}`", p.name, decl.name),
+                );
+                continue;
+            }
+            let ty = self.resolve_type(&p.ty, module);
+            if ty == Type::Void {
+                self.error(module, p.span, "parameters cannot have type `void`");
+            }
+            params.push((p.name.clone(), ty));
+        }
+        let ret = decl
+            .ret
+            .as_ref()
+            .map(|t| self.resolve_type(t, module))
+            .unwrap_or(Type::Void);
+        let is_extern = decl.body.is_none();
+        if let Some(body) = &decl.body {
+            if let Some(last) = decl.params.last() {
+                let _ = last;
+            }
+            let _ = body;
+        }
+        self.functions.insert(
+            key.clone(),
+            FnDef {
+                key,
+                module,
+                name: decl.name,
+                params,
+                ret,
+                body: decl.body,
+                annotations: decl.annotations,
+                span: decl.span,
+                is_pub: decl.is_pub,
+                is_extern,
+                is_async: decl.is_async,
+            },
+        );
+    }
+
+    fn register_global(&mut self, module: usize, decl: GlobalDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.globals.contains_key(&key) {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate global `{}` in this module", decl.name),
+            );
+            return;
+        }
+        let declared = decl
+            .ty
+            .as_ref()
+            .map(|t| self.resolve_type(t, module));
+        if declared.as_ref() == Some(&Type::Void) {
+            self.error(module, decl.span, "globals cannot have type `void`");
+        }
+        if decl.hot && !decl.mutable {
+            self.error(module, decl.span, "`hot` globals must be mutable");
+        }
+        if declared.is_none() && decl.init.is_none() {
+            self.error(
+                module,
+                decl.span,
+                format!(
+                    "global `{}` needs a type annotation or an initializer",
+                    decl.name
+                ),
+            );
+        }
+        self.globals.insert(
+            key.clone(),
+            GlobalDef {
+                key,
+                module,
+                name: decl.name,
+                ty: declared.unwrap_or(Type::Error),
+                mutable: decl.mutable,
+                hot: decl.hot,
+                annotations: decl.annotations,
+                init: decl.init,
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+    }
+
+    fn check_globals(&mut self) {
+        let mut globals: Vec<GlobalDef> = self.globals.values().cloned().collect();
+        globals.sort_by(|a, b| a.key.cmp(&b.key));
+        // Declared types first so inference can depend on them.
+        globals.sort_by_key(|g| g.ty == Type::Error);
+        for g in globals {
+            self.current_module = g.module;
+            self.scopes.clear();
+            self.in_global_init = true;
+            let has_declared = g.ty != Type::Error;
+            let expected = if has_declared { Some(g.ty.clone()) } else { None };
+            let ty = if let Some(init) = &g.init {
+                self.check_expr(init, expected.as_ref())
+            } else if has_declared {
+                self.defaultable(&g.ty, g.module, g.span);
+                g.ty.clone()
+            } else {
+                Type::Error
+            };
+            if ty == Type::Void {
+                self.error(g.module, g.span, "global initializer cannot produce `void`");
+            }
+            if let Some(global) = self.globals.get_mut(&g.key) {
+                global.ty = if ty == Type::Void { g.ty.clone() } else { settle_literal(ty) };
+            }
+            self.in_global_init = false;
+        }
+    }
+
+    fn defaultable(&mut self, ty: &Type, module: usize, span: Span) {
+        match ty {
+            Type::Void | Type::Error => {}
+            Type::Struct(_) => {
+                self.error(
+                    module,
+                    span,
+                    "a struct global needs an initializer (structs have no default value)",
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn check_function_bodies(&mut self) {
+        let mut fns: Vec<FnDef> = self.functions.values().cloned().collect();
+        fns.sort_by(|a, b| a.key.cmp(&b.key));
+        for f in fns {
+            if f.body.is_none() {
+                continue;
+            }
+            self.current_module = f.module;
+            self.current_ret = f.ret.clone();
+            self.loop_depth = 0;
+            self.in_global_init = false;
+            self.async_depth = usize::from(f.is_async);
+            self.scopes.clear();
+            self.scopes.push(HashMap::new());
+            if let Some((owner, _)) = f.key.rsplit_once("::") {
+                if owner.contains("::") && self.structs.contains_key(owner) {
+                    self.declare("self", Type::Struct(owner.to_string()), false, f.span);
+                }
+            }
+            for (name, ty) in &f.params {
+                self.declare(name, ty.clone(), false, f.span);
+            }
+            let body = f.body.as_ref().unwrap();
+            self.check_block(body, true);
+            if f.ret != Type::Void && !block_returns(body) {
+                self.error(
+                    f.module,
+                    f.span,
+                    format!(
+                        "function `{}` may reach the end without returning `{}`",
+                        f.name, f.ret
+                    ),
+                );
+            }
+            self.scopes.clear();
+        }
+    }
+
+    fn finish(&mut self) -> CheckedProject {
+        let mut reflection = Reflection::default();
+        let mut structs: Vec<StructDef> = self.structs.values().cloned().collect();
+        structs.sort_by(|a, b| a.key.cmp(&b.key));
+        for s in &structs {
+            reflection.types.push(MetaType {
+                name: s.name.clone(),
+                key: s.key.clone(),
+                annotations: s.annotations.clone(),
+                fields: s
+                    .fields
+                    .iter()
+                    .map(|(n, t, a)| MetaField {
+                        name: n.clone(),
+                        ty: t.clone(),
+                        annotations: a.clone(),
+                    })
+                    .collect(),
+            });
+        }
+        let mut fns: Vec<FnDef> = self.functions.values().cloned().collect();
+        fns.sort_by(|a, b| a.key.cmp(&b.key));
+        for f in &fns {
+            let (kind, owner) = match f.key.rsplit_once("::") {
+                Some((prefix, _)) if prefix.contains("::") => (
+                    "method".to_string(),
+                    self.structs
+                        .get(prefix)
+                        .map(|s| s.name.clone())
+                        .or_else(|| prefix.rsplit("::").next().map(str::to_string)),
+                ),
+                _ => ("fn".to_string(), None),
+            };
+            reflection.functions.push(MetaFn {
+                name: f.name.clone(),
+                key: f.key.clone(),
+                module: f.module,
+                kind,
+                owner,
+                annotations: f.annotations.clone(),
+            });
+        }
+        let mut globals: Vec<GlobalDef> = self.globals.values().cloned().collect();
+        globals.sort_by(|a, b| a.key.cmp(&b.key));
+        for g in &globals {
+            reflection.globals.push(MetaGlobal {
+                name: g.name.clone(),
+                key: g.key.clone(),
+                annotations: g.annotations.clone(),
+            });
+        }
+        let modules = self
+            .modules
+            .iter()
+            .map(|m| CheckedModule {
+                id: m.id,
+                path: m.path.clone(),
+                source: m.source.clone(),
+                aliases: m.aliases.clone(),
+                package_root: m.package_root.clone(),
+                is_dep: m.is_dep,
+            })
+            .collect();
+        CheckedProject {
+            modules,
+            entry: self.entry,
+            types: self.types.clone(),
+            resolutions: self.resolutions.clone(),
+            functions: self.functions.clone(),
+            structs: self.structs.clone(),
+            globals: self.globals.clone(),
+            reflection,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Types and symbols
+    // ------------------------------------------------------------------
+
+    fn resolve_type(&mut self, tr: &TypeRef, module: usize) -> Type {
+        match &tr.kind {
+            TypeRefKind::Array(inner) => {
+                let inner_ty = self.resolve_type(inner, module);
+                if inner_ty == Type::Void || inner_ty.is_error() {
+                    Type::Error
+                } else {
+                    Type::Array(Box::new(inner_ty))
+                }
+            }
+            TypeRefKind::Named {
+                module: qualifier,
+                name,
+                args,
+            } => {
+                if !args.is_empty() {
+                    if qualifier.is_some() {
+                        self.error(
+                            module,
+                            tr.span,
+                            "generic arguments are not supported on imported types",
+                        );
+                        return Type::Error;
+                    }
+                    let resolved: Vec<Type> =
+                        args.iter().map(|a| self.resolve_type(a, module)).collect();
+                    if resolved.iter().any(|t| t.is_error() || t == &Type::Void) {
+                        return Type::Error;
+                    }
+                    return match (name.as_str(), resolved.as_slice()) {
+                        ("List", [inner]) => Type::List(Box::new(inner.clone())),
+                        ("Set", [inner]) => Type::Set(Box::new(inner.clone())),
+                        ("Queue", [inner]) => Type::Queue(Box::new(inner.clone())),
+                        ("Map", [key, value]) => {
+                            Type::Map(Box::new(key.clone()), Box::new(value.clone()))
+                        }
+                        ("List", _) => {
+                            self.error(module, tr.span, "`List` takes exactly one type argument");
+                            Type::Error
+                        }
+                        ("Set", _) => {
+                            self.error(module, tr.span, "`Set` takes exactly one type argument");
+                            Type::Error
+                        }
+                        ("Queue", _) => {
+                            self.error(module, tr.span, "`Queue` takes exactly one type argument");
+                            Type::Error
+                        }
+                        ("Map", _) => {
+                            self.error(module, tr.span, "`Map` takes exactly two type arguments");
+                            Type::Error
+                        }
+                        _ => {
+                            self.error(
+                                module,
+                                tr.span,
+                                format!("type `{}` does not accept generic arguments", name),
+                            );
+                            Type::Error
+                        }
+                    };
+                }
+                if let Some(q) = qualifier {
+                    let Some(&target) = self.modules[module].aliases.get(q) else {
+                        self.error(
+                            module,
+                            tr.span,
+                            format!("unknown module alias `{}` in type `{}.{}`", q, q, name),
+                        );
+                        return Type::Error;
+                    };
+                    let key = format!("m{}::{}", target, name);
+                    match self.structs.get(&key) {
+                        Some(s) if s.is_pub => Type::Struct(key),
+                        Some(_) => {
+                            self.error(
+                                module,
+                                tr.span,
+                                format!("struct `{}.{}` is private", q, name),
+                            );
+                            Type::Error
+                        }
+                        None => {
+                            self.error(
+                                module,
+                                tr.span,
+                                format!("module `{}` has no struct `{}`", q, name),
+                            );
+                            Type::Error
+                        }
+                    }
+                } else if let Some(builtin) = Type::from_name(name) {
+                    builtin
+                } else {
+                    let key = format!("m{}::{}", module, name);
+                    if self.structs.contains_key(&key) {
+                        Type::Struct(key)
+                    } else {
+                        self.error(module, tr.span, format!("unknown type `{}`", name));
+                        Type::Error
+                    }
+                }
+            }
+        }
+    }
+
+    fn declare(&mut self, name: &str, ty: Type, mutable: bool, span: Span) {
+        let module = self.current_module;
+        if let Some(scope) = self.scopes.last_mut() {
+            if scope.contains_key(name) {
+                self.error(
+                    module,
+                    span,
+                    format!("variable `{}` is already declared in this scope", name),
+                );
+                return;
+            }
+            scope.insert(name.to_string(), VarInfo { ty, mutable });
+        }
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<&VarInfo> {
+        self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn is_local(&self, name: &str) -> bool {
+        self.lookup_local(name).is_some()
+    }
+
+    fn lookup_global(&self, module: usize, name: &str) -> Option<&GlobalDef> {
+        self.globals.get(&format!("m{}::{}", module, name))
+    }
+
+    fn lookup_struct(&self, key: &str) -> Option<&StructDef> {
+        self.structs.get(key)
+    }
+
+    // ------------------------------------------------------------------
+    // Statements
+    // ------------------------------------------------------------------
+
+    fn check_block(&mut self, block: &Block, new_scope: bool) {
+        if new_scope {
+            self.scopes.push(HashMap::new());
+        }
+        for stmt in &block.stmts {
+            self.check_stmt(stmt);
+        }
+        if new_scope {
+            self.scopes.pop();
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let {
+                name,
+                mutable,
+                ty,
+                init,
+                span,
+            } => {
+                let declared = ty.as_ref().map(|t| self.resolve_type(t, self.current_module));
+                if declared.as_ref() == Some(&Type::Void) {
+                    self.error(self.current_module, *span, "variables cannot have type `void`");
+                }
+                let inferred = self.check_expr(init, declared.as_ref());
+                let final_ty = settle_literal(declared.unwrap_or(inferred));
+                if final_ty == Type::Void {
+                    self.error(
+                        self.current_module,
+                        *span,
+                        "variable initializer cannot produce `void`",
+                    );
+                } else if type_has_infer_error(&final_ty) {
+                    self.error(
+                        self.current_module,
+                        *span,
+                        "cannot infer generic type arguments; add a type annotation such as `List<i32>`",
+                    );
+                }
+                self.declare(name, final_ty, *mutable, *span);
+            }
+            Stmt::Assign {
+                target,
+                op,
+                value,
+                span,
+            } => {
+                let target_ty = self.check_lvalue(target);
+                if *op == AssignOp::Set {
+                    self.check_expr(value, Some(&target_ty));
+                } else {
+                    let value_ty = self.check_expr(value, None);
+                    let op_bin = match op {
+                        AssignOp::Add => BinOp::Add,
+                        AssignOp::Sub => BinOp::Sub,
+                        AssignOp::Mul => BinOp::Mul,
+                        AssignOp::Div => BinOp::Div,
+                        AssignOp::Mod => BinOp::Mod,
+                        AssignOp::Set => unreachable!(),
+                    };
+                    self.check_binary_types(
+                        &target_ty,
+                        &value_ty,
+                        op_bin,
+                        *span,
+                        Some(target),
+                        Some(value),
+                    );
+                    if !target_ty.is_numeric() && target_ty != Type::Str {
+                        self.error(
+                            self.current_module,
+                            *span,
+                            format!("operator `{:?}` cannot be applied to `{}`", op, target_ty),
+                        );
+                    }
+                    self.set_type(target.id, target_ty);
+                }
+            }
+            Stmt::Expr(e) => {
+                self.check_expr(e, None);
+            }
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.check_bool(cond, "if condition");
+                self.check_block(then_block, true);
+                if let Some(else_block) = else_block {
+                    self.check_block(else_block, true);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.check_bool(cond, "while condition");
+                self.loop_depth += 1;
+                self.check_block(body, true);
+                self.loop_depth -= 1;
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                body,
+                span,
+            } => {
+                let st = self.check_expr(start, None);
+                let et = self.check_expr(end, None);
+                let var_ty = match self.numeric_result(start, st, end, et, *span) {
+                    Ok(t) if t.is_int() => t,
+                    Ok(_) => {
+                        self.error(self.current_module, *span, "range bounds must be integers");
+                        Type::Int(IntTy::I32)
+                    }
+                    Err(()) => Type::Int(IntTy::I32),
+                };
+                self.scopes.push(HashMap::new());
+                self.declare(var, var_ty, false, *span);
+                self.loop_depth += 1;
+                self.check_block(body, true);
+                self.loop_depth -= 1;
+                self.scopes.pop();
+            }
+            Stmt::Break(span) => {
+                if self.loop_depth == 0 {
+                    self.error(self.current_module, *span, "`break` outside of a loop");
+                }
+            }
+            Stmt::Continue(span) => {
+                if self.loop_depth == 0 {
+                    self.error(self.current_module, *span, "`continue` outside of a loop");
+                }
+            }
+            Stmt::Return { value, span } => {
+                if self.in_global_init {
+                    self.error(
+                        self.current_module,
+                        *span,
+                        "`return` cannot be used in a global initializer",
+                    );
+                    return;
+                }
+                if self.current_ret == Type::Void {
+                    if let Some(v) = value {
+                        self.check_expr(v, None);
+                        self.error(
+                            self.current_module,
+                            *span,
+                            "this function returns `void` and cannot return a value",
+                        );
+                    }
+                } else if let Some(v) = value {
+                    self.check_expr(v, Some(&self.current_ret.clone()));
+                } else {
+                    self.error(
+                        self.current_module,
+                        *span,
+                        format!("expected a return value of type `{}`", self.current_ret),
+                    );
+                }
+            }
+            Stmt::Spawn { call, span } => {
+                if !matches!(call.kind, ExprKind::Call { .. }) {
+                    self.error(
+                        self.current_module,
+                        *span,
+                        "`go` expects a function call, e.g. `go worker(1);`",
+                    );
+                }
+                self.check_expr(call, None);
+            }
+            Stmt::Block(b) => self.check_block(b, true),
+        }
+    }
+
+    fn check_bool(&mut self, e: &Expr, what: &str) {
+        let ty = self.check_expr(e, Some(&Type::Bool));
+        if ty != Type::Bool && !ty.is_error() {
+            self.error(
+                self.current_module,
+                e.span,
+                format!("{} must be `bool`, found `{}`", what, ty),
+            );
+        }
+    }
+
+    fn check_lvalue(&mut self, e: &Expr) -> Type {
+        let module = self.current_module;
+        match &e.kind {
+            ExprKind::Ident(name) => {
+                if let Some(local) = self.lookup_local(name) {
+                    let ty = local.ty.clone();
+                    if !local.mutable {
+                        self.error(
+                            module,
+                            e.span,
+                            format!("cannot assign to immutable variable `{}`; use `var`", name),
+                        );
+                    }
+                    self.set_type(e.id, ty.clone());
+                    return ty;
+                }
+                if let Some(g) = self.lookup_global(module, name) {
+                    let ty = g.ty.clone();
+                    let mutable = g.mutable;
+                    if !mutable {
+                        self.error(
+                            module,
+                            e.span,
+                            format!("cannot assign to immutable global `{}`", name),
+                        );
+                    }
+                    self.set_res(
+                        e.id,
+                        Res::Global {
+                            module,
+                            name: name.clone(),
+                        },
+                    );
+                    self.set_type(e.id, ty.clone());
+                    return ty;
+                }
+                self.error(module, e.span, format!("unknown variable `{}`", name));
+                Type::Error
+            }
+            ExprKind::Field { base, name } => {
+                if let ExprKind::Ident(alias) = &base.kind {
+                    if !self.is_local(alias) {
+                        if let Some(&target) = self.modules[module].aliases.get(alias) {
+                            let key = format!("m{}::{}", target, name);
+                            if let Some(g) = self.globals.get(&key).cloned() {
+                                if !g.is_pub {
+                                    self.error(
+                                        module,
+                                        e.span,
+                                        format!("global `{}.{}` is private", alias, name),
+                                    );
+                                }
+                                if !g.mutable {
+                                    self.error(
+                                        module,
+                                        e.span,
+                                        format!("cannot assign to immutable global `{}.{}`", alias, name),
+                                    );
+                                }
+                                self.set_res(
+                                    e.id,
+                                    Res::Global {
+                                        module: target,
+                                        name: name.clone(),
+                                    },
+                                );
+                                self.set_type(e.id, g.ty.clone());
+                                return g.ty;
+                            }
+                        }
+                    }
+                }
+                let base_ty = self.check_expr(base, None);
+                if let Type::Struct(key) = &base_ty {
+                    if let Some(field) = self
+                        .lookup_struct(key)
+                        .and_then(|s| s.field_type(name))
+                        .cloned()
+                    {
+                        self.set_type(e.id, field.clone());
+                        return field;
+                    }
+                    self.error(
+                        module,
+                        e.span,
+                        format!("struct `{}` has no field `{}`", base_ty.display_name(), name),
+                    );
+                } else if !base_ty.is_error() {
+                    self.error(module, e.span, "only struct fields can be assigned");
+                }
+                Type::Error
+            }
+            ExprKind::Index { base, index } => {
+                let base_ty = self.check_expr(base, None);
+                self.check_index(index);
+                if let Type::Array(inner) = base_ty {
+                    let ty = *inner;
+                    self.set_type(e.id, ty.clone());
+                    ty
+                } else {
+                    if !base_ty.is_error() {
+                        self.error(module, e.span, "only arrays can be indexed");
+                    }
+                    Type::Error
+                }
+            }
+            _ => {
+                self.error(module, e.span, "expression is not assignable");
+                Type::Error
+            }
+        }
+    }
+
+    fn check_index(&mut self, index: &Expr) {
+        let ty = self.check_expr(index, None);
+        if !ty.is_int() && !ty.is_error() {
+            self.error(
+                self.current_module,
+                index.span,
+                format!("array index must be an integer, found `{}`", ty),
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions
+    // ------------------------------------------------------------------
+
+    fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
+        let actual = self.check_expr_inner(e, expected);
+        if let Some(exp) = expected {
+            self.coerce(e, actual, exp)
+        } else {
+            self.set_type(e.id, actual.clone());
+            actual
+        }
+    }
+
+    fn check_expr_inner(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
+        let module = self.current_module;
+        match &e.kind {
+            ExprKind::Int(v) => Type::LitInt(*v),
+            ExprKind::Float(v) => Type::LitFloat(v.to_bits()),
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Str(segs) => {
+                for seg in segs {
+                    if let StrSeg::Expr(inner) = seg {
+                        let ty = self.check_expr(inner, None);
+                        if ty == Type::Void {
+                            self.error(
+                                module,
+                                inner.span,
+                                "cannot interpolate a `void` expression",
+                            );
+                        }
+                    }
+                }
+                Type::Str
+            }
+            ExprKind::Ident(name) => {
+                if let Some(local) = self.lookup_local(name) {
+                    return local.ty.clone();
+                }
+                if let Some(ty) = self.lookup_global(module, name).map(|g| g.ty.clone()) {
+                    self.set_res(
+                        e.id,
+                        Res::Global {
+                            module,
+                            name: name.clone(),
+                        },
+                    );
+                    return ty;
+                }
+                if self.modules[module].aliases.contains_key(name) {
+                    self.error(
+                        module,
+                        e.span,
+                        format!(
+                            "module `{}` cannot be used as a value; call one of its functions or use `{}.Type`",
+                            name, name
+                        ),
+                    );
+                } else {
+                    self.error(module, e.span, format!("unknown variable `{}`", name));
+                }
+                Type::Error
+            }
+            ExprKind::Await(inner) => {
+                if self.async_depth == 0 {
+                    self.error(
+                        module,
+                        e.span,
+                        "`await` is only allowed inside an `async fn`",
+                    );
+                }
+                let ty = self.check_expr(inner, expected);
+                if ty == Type::Void {
+                    self.error(module, inner.span, "cannot await a `void` expression");
+                }
+                ty
+            }
+            ExprKind::Unary { op, expr } => {
+                let ty = self.check_expr(expr, expected);
+                match op {
+                    UnOp::Neg => {
+                        if !ty.is_numeric() {
+                            if !ty.is_error() {
+                                self.error(
+                                    module,
+                                    e.span,
+                                    format!("unary `-` requires a number, found `{}`", ty),
+                                );
+                            }
+                            Type::Error
+                        } else {
+                            ty
+                        }
+                    }
+                    UnOp::Not => {
+                        if ty != Type::Bool && !ty.is_error() {
+                            self.error(
+                                module,
+                                e.span,
+                                format!("unary `!` requires `bool`, found `{}`", ty),
+                            );
+                            Type::Error
+                        } else {
+                            Type::Bool
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => self.check_binary(e, *op, left, right, expected),
+            ExprKind::Range { start, end } => {
+                self.check_expr(start, None);
+                self.check_expr(end, None);
+                self.error(
+                    module,
+                    e.span,
+                    "ranges are only allowed in `for` loops, e.g. `for i in 0..10`",
+                );
+                Type::Error
+            }
+            ExprKind::Call { callee, args } => self.check_call(e, callee, args),
+            ExprKind::Field { base, name } => {
+                if let ExprKind::Ident(alias) = &base.kind {
+                    if !self.is_local(alias) {
+                        if let Some(&target) = self.modules[module].aliases.get(alias) {
+                            let key = format!("m{}::{}", target, name);
+                            if let Some(g) = self.globals.get(&key).cloned() {
+                                if !g.is_pub {
+                                    self.error(
+                                        module,
+                                        e.span,
+                                        format!("global `{}.{}` is private", alias, name),
+                                    );
+                                }
+                                self.set_res(
+                                    e.id,
+                                    Res::Global {
+                                        module: target,
+                                        name: name.clone(),
+                                    },
+                                );
+                                return g.ty;
+                            }
+                            self.error(
+                                module,
+                                e.span,
+                                format!("module `{}` has no global `{}`", alias, name),
+                            );
+                            return Type::Error;
+                        }
+                    }
+                }
+                let base_ty = self.check_expr(base, None);
+                if let Type::Struct(key) = &base_ty {
+                    if let Some(field) = self
+                        .lookup_struct(key)
+                        .and_then(|s| s.field_type(name))
+                        .cloned()
+                    {
+                        return field;
+                    }
+                    self.error(
+                        module,
+                        e.span,
+                        format!("struct `{}` has no field `{}`", base_ty.display_name(), name),
+                    );
+                } else if !base_ty.is_error() {
+                    self.error(
+                        module,
+                        e.span,
+                        format!("type `{}` has no field `{}`", base_ty, name),
+                    );
+                }
+                Type::Error
+            }
+            ExprKind::Index { base, index } => {
+                let base_ty = self.check_expr(base, None);
+                self.check_index(index);
+                if let Type::Array(inner) = base_ty {
+                    *inner
+                } else {
+                    if !base_ty.is_error() {
+                        self.error(
+                            module,
+                            e.span,
+                            format!("cannot index a value of type `{}`", base_ty),
+                        );
+                    }
+                    Type::Error
+                }
+            }
+            ExprKind::Array(items) => {
+                let (elem_expected, is_list) = match expected {
+                    Some(Type::Array(inner)) => (Some((**inner).clone()), false),
+                    Some(Type::List(inner)) => (Some((**inner).clone()), true),
+                    _ => (None, false),
+                };
+                let mut elem_ty = elem_expected.clone().unwrap_or(Type::Error);
+                let mut first = true;
+                for item in items {
+                    let expected_ref = if first && elem_expected.is_none() {
+                        None
+                    } else if elem_ty.is_error() {
+                        None
+                    } else {
+                        Some(&elem_ty)
+                    };
+                    let ty = self.check_expr(item, expected_ref);
+                    if first {
+                        if elem_expected.is_none() {
+                            elem_ty = ty.clone();
+                        }
+                        first = false;
+                    } else if !elem_ty.is_error() && !ty.is_error() && ty != elem_ty {
+                        // Try to unify literals.
+                        if ty.is_literal() {
+                            self.coerce(item, ty.clone(), &elem_ty);
+                        } else if elem_ty.is_literal() {
+                            elem_ty = ty.clone();
+                        } else {
+                            self.error(
+                                module,
+                                item.span,
+                                format!(
+                                    "array elements must all have the same type: expected `{}`, found `{}`",
+                                    elem_ty, ty
+                                ),
+                            );
+                        }
+                    }
+                }
+                if items.is_empty() && elem_expected.is_none() {
+                    self.error(
+                        module,
+                        e.span,
+                        "cannot infer the type of an empty array; add a type annotation",
+                    );
+                    Type::Error
+                } else if elem_ty == Type::Void || elem_ty.is_error() {
+                    Type::Error
+                } else if is_list {
+                    Type::List(Box::new(elem_ty))
+                } else {
+                    Type::Array(Box::new(elem_ty))
+                }
+            }
+            ExprKind::StructLit {
+                module: qualifier,
+                name,
+                fields,
+            } => {
+                let key = if let Some(q) = qualifier {
+                    if let Some(&target) = self.modules[module].aliases.get(q) {
+                        let key = format!("m{}::{}", target, name);
+                        match self.structs.get(&key) {
+                            Some(s) if s.is_pub => key,
+                            Some(_) => {
+                                self.error(
+                                    module,
+                                    e.span,
+                                    format!("struct `{}.{}` is private", q, name),
+                                );
+                                return Type::Error;
+                            }
+                            None => {
+                                self.error(
+                                    module,
+                                    e.span,
+                                    format!("module `{}` has no struct `{}`", q, name),
+                                );
+                                return Type::Error;
+                            }
+                        }
+                    } else {
+                        self.error(module, e.span, format!("unknown module alias `{}`", q));
+                        return Type::Error;
+                    }
+                } else {
+                    let key = format!("m{}::{}", module, name);
+                    if self.structs.contains_key(&key) {
+                        key
+                    } else {
+                        self.error(module, e.span, format!("unknown struct `{}`", name));
+                        return Type::Error;
+                    }
+                };
+                let def = self.structs.get(&key).cloned().unwrap();
+                let mut seen = Vec::new();
+                for (fname, value) in fields {
+                    if seen.contains(fname) {
+                        self.error(
+                            module,
+                            value.span,
+                            format!("field `{}` is initialized more than once", fname),
+                        );
+                        continue;
+                    }
+                    seen.push(fname.clone());
+                    match def.fields.iter().find(|(n, _, _)| n == fname) {
+                        Some((_, ty, _)) => {
+                            let ty = ty.clone();
+                            self.check_expr(value, Some(&ty));
+                        }
+                        None => {
+                            self.error(
+                                module,
+                                value.span,
+                                format!("struct `{}` has no field `{}`", name, fname),
+                            );
+                        }
+                    }
+                }
+                for (fname, _, _) in &def.fields {
+                    if !seen.contains(fname) {
+                        self.error(
+                            module,
+                            e.span,
+                            format!("missing field `{}` in `{}` literal", fname, name),
+                        );
+                    }
+                }
+                self.set_res(e.id, Res::StructCtor { key: key.clone() });
+                Type::Struct(key)
+            }
+            ExprKind::Cast { expr, ty } => {
+                let target = self.resolve_type(ty, module);
+                let source = self.check_expr(expr, None);
+                if !source.is_error() && !target.is_error() && !castable(&source, &target) {
+                    self.error(
+                        module,
+                        e.span,
+                        format!("cannot cast `{}` to `{}`", source, target),
+                    );
+                }
+                target
+            }
+        }
+    }
+
+    fn coerce(&mut self, e: &Expr, actual: Type, expected: &Type) -> Type {
+        let module = self.current_module;
+        if actual.is_error() || expected.is_error() {
+            self.set_type(e.id, expected.clone());
+            return expected.clone();
+        }
+        match (&actual, expected) {
+            (Type::LitInt(v), Type::Int(t)) => {                if *v < t.min() || *v > t.max() {
+                    self.error(
+                        module,
+                        e.span,
+                        format!("integer literal `{}` does not fit in `{}`", v, t.name()),
+                    );
+                    self.set_type(e.id, expected.clone());
+                    return Type::Error;
+                }
+            }
+            (Type::LitInt(v), Type::UInt(t)) => {
+                if *v < 0 || *v as u64 > t.max() {
+                    self.error(
+                        module,
+                        e.span,
+                        format!("integer literal `{}` does not fit in `{}`", v, t.name()),
+                    );
+                    self.set_type(e.id, expected.clone());
+                    return Type::Error;
+                }
+            }
+            (Type::LitInt(_), Type::Float(t)) => {
+                let _ = t;
+            }
+            (Type::LitFloat(_), Type::Float(_)) => {}
+            (Type::List(inner), Type::List(_)) if inner.is_error() => {}
+            (Type::Set(inner), Type::Set(_)) if inner.is_error() => {}
+            (Type::Queue(inner), Type::Queue(_)) if inner.is_error() => {}
+            (Type::Map(k, v), Type::Map(_, _)) if k.is_error() || v.is_error() => {}
+            (a, b) if a == b => {}
+            (a, b) if assignable(a, b) => {}
+            _ => {
+                self.error(
+                    module,
+                    e.span,
+                    format!("type mismatch: expected `{}`, found `{}`", expected, actual),
+                );
+                self.set_type(e.id, expected.clone());
+                return Type::Error;
+            }
+        }
+        self.set_type(e.id, expected.clone());
+        expected.clone()
+    }
+
+    fn check_binary(
+        &mut self,
+        e: &Expr,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+    ) -> Type {
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.check_expr(left, Some(&Type::Bool));
+                self.check_expr(right, Some(&Type::Bool));
+                return Type::Bool;
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let lt = self.check_expr(left, None);
+                let rt = self.check_expr(right, None);
+                self.check_equality(e.span, &lt, &rt, left, right);
+                return Type::Bool;
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let lt = self.check_expr(left, None);
+                let rt = self.check_expr(right, None);
+                if lt == Type::Str && rt == Type::Str {
+                    return Type::Bool;
+                }
+                if lt == Type::Json || rt == Type::Json {
+                    self.error(
+                        self.current_module,
+                        e.span,
+                        "json values must be compared with `==` or `json.as_*`",
+                    );
+                    return Type::Bool;
+                }
+                if let Err(()) = self.numeric_result(left, lt, right, rt, e.span) {
+                    return Type::Bool;
+                }
+                return Type::Bool;
+            }
+            _ => {}
+        }
+        // Arithmetic. Propagate the expected type to help literals.
+        let operand_expected = expected.filter(|t| t.is_numeric() || **t == Type::Str);
+        let lt = self.check_expr(left, operand_expected);
+        let rt = self.check_expr(right, operand_expected);
+        if op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
+            if lt == Type::Str && rt == Type::Str {
+                return Type::Str;
+            }
+            self.error(
+                self.current_module,
+                e.span,
+                "`+` between strings requires both operands to be strings",
+            );
+            return Type::Error;
+        }
+        match self.numeric_result(left, lt, right, rt, e.span) {
+            Ok(t) => t,
+            Err(()) => Type::Error,
+        }
+    }
+
+    fn check_binary_types(
+        &mut self,
+        left: &Type,
+        right: &Type,
+        op: BinOp,
+        span: Span,
+        _lhs: Option<&Expr>,
+        _rhs: Option<&Expr>,
+    ) {
+        if op == BinOp::Add && *left == Type::Str {
+            if *right != Type::Str {
+                self.error(
+                    self.current_module,
+                    span,
+                    format!("cannot add `{}` to a string; use interpolation", right),
+                );
+            }
+            return;
+        }
+        if !left.is_numeric() || !right.is_numeric() {
+            if !left.is_error() && !right.is_error() {
+                self.error(
+                    self.current_module,
+                    span,
+                    format!("operator requires numbers, found `{}` and `{}`", left, right),
+                );
+            }
+        }
+    }
+
+    fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
+        if lt.is_error() || rt.is_error() {
+            return;
+        }
+        if lt.is_numeric() && rt.is_numeric() {
+            let _ = self.numeric_result(left, lt.clone(), right, rt.clone(), span);
+            return;
+        }
+        if lt == rt {
+            match lt {
+                Type::Void | Type::Error => {
+                    self.error(self.current_module, span, "cannot compare void values");
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.error(
+            self.current_module,
+            span,
+            format!("cannot compare `{}` with `{}`", lt, rt),
+        );
+    }
+
+    fn numeric_result(
+        &mut self,
+        left: &Expr,
+        lt: Type,
+        right: &Expr,
+        rt: Type,
+        span: Span,
+    ) -> Result<Type, ()> {
+        use Type::*;
+        let module = self.current_module;
+        let result = match (&lt, &rt) {
+            (LitInt(a), LitInt(b)) => {
+                let ty = if *a >= i32::MIN as i64
+                    && *a <= i32::MAX as i64
+                    && *b >= i32::MIN as i64
+                    && *b <= i32::MAX as i64
+                {
+                    Type::Int(IntTy::I32)
+                } else {
+                    Type::Int(IntTy::I64)
+                };
+                self.set_type(left.id, ty.clone());
+                self.set_type(right.id, ty.clone());
+                ty
+            }
+            (LitInt(v), Int(t)) => {
+                if *v < t.min() || *v > t.max() {
+                    self.error(module, left.span, format!("literal `{}` does not fit in `{}`", v, t.name()));
+                    return Err(());
+                }
+                self.set_type(left.id, rt.clone());
+                rt.clone()
+            }
+            (Int(t), LitInt(v)) => {
+                if *v < t.min() || *v > t.max() {
+                    self.error(module, right.span, format!("literal `{}` does not fit in `{}`", v, t.name()));
+                    return Err(());
+                }
+                self.set_type(right.id, lt.clone());
+                lt.clone()
+            }
+            (LitInt(v), UInt(t)) => {
+                if *v < 0 || *v as u64 > t.max() {
+                    self.error(module, left.span, format!("literal `{}` does not fit in `{}`", v, t.name()));
+                    return Err(());
+                }
+                self.set_type(left.id, rt.clone());
+                rt.clone()
+            }
+            (UInt(t), LitInt(v)) => {
+                if *v < 0 || *v as u64 > t.max() {
+                    self.error(module, right.span, format!("literal `{}` does not fit in `{}`", v, t.name()));
+                    return Err(());
+                }
+                self.set_type(right.id, lt.clone());
+                lt.clone()
+            }
+            (LitFloat(_), LitFloat(_)) => Type::Float(FloatTy::F64),
+            (LitFloat(_), Float(_)) => {
+                self.set_type(left.id, rt.clone());
+                rt.clone()
+            }
+            (Float(_), LitFloat(_)) => {
+                self.set_type(right.id, lt.clone());
+                lt.clone()
+            }
+            (LitInt(_), Float(_)) => {
+                self.set_type(left.id, rt.clone());
+                rt.clone()
+            }
+            (Float(_), LitInt(_)) => {
+                self.set_type(right.id, lt.clone());
+                lt.clone()
+            }
+            (Int(a), Int(b)) => {
+                if a.bits() >= b.bits() {
+                    self.set_type(right.id, lt.clone());
+                    lt.clone()
+                } else {
+                    self.set_type(left.id, rt.clone());
+                    rt.clone()
+                }
+            }
+            (UInt(a), UInt(b)) => {
+                if a.bits() >= b.bits() {
+                    self.set_type(right.id, lt.clone());
+                    lt.clone()
+                } else {
+                    self.set_type(left.id, rt.clone());
+                    rt.clone()
+                }
+            }
+            (Float(a), Float(b)) => {
+                if *a == FloatTy::F64 || *b == FloatTy::F64 {
+                    let ty = Type::Float(FloatTy::F64);
+                    self.set_type(left.id, ty.clone());
+                    self.set_type(right.id, ty.clone());
+                    ty
+                } else {
+                    Type::Float(FloatTy::F32)
+                }
+            }
+            (Int(_), Float(_)) | (Float(_), Int(_)) | (UInt(_), Float(_)) | (Float(_), UInt(_)) => {
+                self.error(
+                    module,
+                    span,
+                    "cannot mix integer and float operands; add an explicit `as f64`",
+                );
+                return Err(());
+            }
+            (Int(_), UInt(_)) | (UInt(_), Int(_)) => {
+                self.error(
+                    module,
+                    span,
+                    "cannot mix signed and unsigned operands; add an explicit cast",
+                );
+                return Err(());
+            }
+            (Float(_), _) | (_, Float(_)) | (Int(_), _) | (_, Int(_)) | (UInt(_), _) | (_, UInt(_)) => {
+                self.error(
+                    module,
+                    span,
+                    format!("invalid numeric operands `{}` and `{}`", lt, rt),
+                );
+                return Err(());
+            }
+            _ => {
+                self.error(
+                    module,
+                    span,
+                    format!("operator requires numbers, found `{}` and `{}`", lt, rt),
+                );
+                return Err(());
+            }
+        };
+        Ok(result)
+    }
+
+    // ------------------------------------------------------------------
+    // Calls
+    // ------------------------------------------------------------------
+
+    fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
+        let module = self.current_module;
+        if let ExprKind::Field { base, name } = &callee.kind {
+            if let ExprKind::Ident(alias) = &base.kind {
+                if !self.is_local(alias) {
+                    if is_builtin_namespace(alias) && !self.modules[module].aliases.contains_key(alias) {
+                        let full = format!("{}.{}", alias, name);
+                        if let Some(ret) = self.check_builtin(&full, args, callee.span) {
+                            self.set_res(call.id, Res::Builtin { name: full });
+                            return ret;
+                        }
+                        self.error(
+                            module,
+                            callee.span,
+                            format!("builtin namespace `{}` has no function `{}`", alias, name),
+                        );
+                        return Type::Error;
+                    }
+                    if let Some(&target) = self.modules[module].aliases.get(alias) {
+                        let key = format!("m{}::{}", target, name);
+                        if let Some(f) = self.functions.get(&key).cloned() {
+                            if !f.is_pub && target != module {
+                                self.error(
+                                    module,
+                                    callee.span,
+                                    format!("function `{}.{}` is private", alias, name),
+                                );
+                            }
+                            self.check_call_args(&f, args, callee.span);
+                            self.set_res(
+                                call.id,
+                                Res::Fn {
+                                    module: target,
+                                    name: name.clone(),
+                                    is_extern: f.is_extern,
+                                },
+                            );
+                            return f.ret;
+                        }
+                        self.error(
+                            module,
+                            callee.span,
+                            format!("module `{}` has no function `{}`", alias, name),
+                        );
+                        return Type::Error;
+                    }
+                }
+            }
+            let base_ty = self.check_expr(base, None);
+            if base_ty.is_error() {
+                return Type::Error;
+            }
+            if let Type::Struct(key) = &base_ty {
+                let method_key = format!("{}::{}", key, name);
+                if let Some(f) = self.functions.get(&method_key).cloned() {
+                    self.check_call_args(&f, args, callee.span);
+                    self.set_res(
+                        call.id,
+                        Res::UserMethod {
+                            key: method_key,
+                            owner: key.clone(),
+                        },
+                    );
+                    return f.ret;
+                }
+            }
+            if let Some(ret) = self.check_method(base_ty.clone(), name, args, callee.span, call) {
+                return ret;
+            }
+            self.error(
+                module,
+                callee.span,
+                format!("type `{}` has no method `{}`", base_ty, name),
+            );
+            return Type::Error;
+        }
+
+        if let ExprKind::Ident(name) = &callee.kind {
+            let key = format!("m{}::{}", module, name);
+            if let Some(f) = self.functions.get(&key).cloned() {
+                self.check_call_args(&f, args, callee.span);
+                self.set_res(
+                    call.id,
+                    Res::Fn {
+                        module,
+                        name: name.clone(),
+                        is_extern: f.is_extern,
+                    },
+                );
+                return f.ret;
+            }
+            if let Some(ret) = self.check_builtin(name, args, call.span) {
+                self.set_res(
+                    call.id,
+                    Res::Builtin {
+                        name: name.clone(),
+                    },
+                );
+                return ret;
+            }
+            self.error(module, callee.span, format!("unknown function `{}`", name));
+            return Type::Error;
+        }
+
+        let ty = self.check_expr(callee, None);
+        self.error(
+            module,
+            callee.span,
+            format!("expression of type `{}` is not callable", ty),
+        );
+        Type::Error
+    }
+
+    fn check_call_args(&mut self, f: &FnDef, args: &[Expr], span: Span) {
+        if f.params.len() != args.len() {
+            self.error(
+                self.current_module,
+                span,
+                format!(
+                    "function `{}` expects {} argument(s), found {}",
+                    f.name,
+                    f.params.len(),
+                    args.len()
+                ),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if let Some((_, ty)) = f.params.get(i) {
+                let ty = ty.clone();
+                self.check_expr(arg, Some(&ty));
+            } else {
+                self.check_expr(arg, None);
+            }
+        }
+    }
+
+    fn check_method(
+        &mut self,
+        recv: Type,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        call: &Expr,
+    ) -> Option<Type> {
+        let module = self.current_module;
+        let (param_tys, ret): (Vec<Type>, Type) = match &recv {
+            Type::Array(inner) | Type::List(inner) => match name {
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "push" => (vec![(**inner).clone()], Type::Void),
+                "pop" => (vec![], (**inner).clone()),
+                "insert" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
+                "remove" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+                "clear" => (vec![], Type::Void),
+                "contains" => (vec![(**inner).clone()], Type::Bool),
+                "join" if **inner == Type::Str => (vec![Type::Str], Type::Str),
+                _ => return None,
+            },
+            Type::Map(key_ty, value_ty) => match name {
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "set" => (vec![(**key_ty).clone(), (**value_ty).clone()], Type::Void),
+                "get" => (vec![(**key_ty).clone()], (**value_ty).clone()),
+                "get_or" => (
+                    vec![(**key_ty).clone(), (**value_ty).clone()],
+                    (**value_ty).clone(),
+                ),
+                "has" => (vec![(**key_ty).clone()], Type::Bool),
+                "remove" => (vec![(**key_ty).clone()], (**value_ty).clone()),
+                "clear" => (vec![], Type::Void),
+                "keys" => (vec![], Type::Array(key_ty.clone())),
+                "values" => (vec![], Type::Array(value_ty.clone())),
+                _ => return None,
+            },
+            Type::Set(inner) => match name {
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "add" => (vec![(**inner).clone()], Type::Bool),
+                "has" => (vec![(**inner).clone()], Type::Bool),
+                "remove" => (vec![(**inner).clone()], Type::Bool),
+                "clear" => (vec![], Type::Void),
+                "values" => (vec![], Type::Array(inner.clone())),
+                _ => return None,
+            },
+            Type::Queue(inner) => match name {
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "push" | "enqueue" => (vec![(**inner).clone()], Type::Void),
+                "pop" | "dequeue" => (vec![], (**inner).clone()),
+                "peek" => (vec![], (**inner).clone()),
+                "clear" => (vec![], Type::Void),
+                _ => return None,
+            },
+            Type::Str => match name {
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "contains" => (vec![Type::Str], Type::Bool),
+                "starts_with" | "ends_with" => (vec![Type::Str], Type::Bool),
+                "substr" => (vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)], Type::Str),
+                "split" => (vec![Type::Str], Type::Array(Box::new(Type::Str))),
+                "trim" | "to_upper" | "to_lower" => (vec![], Type::Str),
+                "to_int" => (vec![], Type::Int(IntTy::I32)),
+                "to_i64" => (vec![], Type::Int(IntTy::I64)),
+                "to_f64" => (vec![], Type::Float(FloatTy::F64)),
+                "replace" => (vec![Type::Str, Type::Str], Type::Str),
+                "index_of" => (vec![Type::Str], Type::Int(IntTy::I32)),
+                _ => return None,
+            },
+            Type::Json => match name {
+                "get" => (vec![Type::Str], Type::Json),
+                "stringify" | "pretty" | "as_string" | "type_name" => (vec![], Type::Str),
+                "as_i64" => (vec![], Type::Int(IntTy::I64)),
+                "as_f64" => (vec![], Type::Float(FloatTy::F64)),
+                "as_bool" => (vec![], Type::Bool),
+                "len" => (vec![], Type::Int(IntTy::I32)),
+                "keys" => (vec![], Type::Array(Box::new(Type::Str))),
+                "has" => (vec![Type::Str], Type::Bool),
+                "set" => (vec![Type::Str, Type::Json], Type::Void),
+                "push" => (vec![Type::Json], Type::Void),
+                "put" => (vec![Type::Str, Type::Json], Type::Void),
+                "remove" => (vec![Type::Str], Type::Void),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if param_tys.len() != args.len() {
+            self.error(
+                module,
+                span,
+                format!(
+                    "method `{}` expects {} argument(s), found {}",
+                    name,
+                    param_tys.len(),
+                    args.len()
+                ),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if let Some(ty) = param_tys.get(i) {
+                self.check_expr(arg, Some(ty));
+            } else {
+                self.check_expr(arg, None);
+            }
+        }
+        self.set_res(
+            call.id,
+            Res::Method {
+                name: name.to_string(),
+            },
+        );
+        Some(ret)
+    }
+
+    fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
+        let module = self.current_module;
+        let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
+            if params.len() != args.len() {
+                checker.error(
+                    module,
+                    span,
+                    format!(
+                        "`{}` expects {} argument(s), found {}",
+                        name,
+                        params.len(),
+                        args.len()
+                    ),
+                );
+            }
+            for (i, arg) in args.iter().enumerate() {
+                if let Some(ty) = params.get(i) {
+                    checker.check_expr(arg, Some(ty));
+                } else {
+                    checker.check_expr(arg, None);
+                }
+            }
+            ret
+        };
+        let ret = match name {
+            "io.print" | "io.println" | "io.eprintln" => {
+                if args.len() != 1 {
+                    self.error(module, span, format!("`{}` expects one argument", name));
+                }
+                for arg in args {
+                    let ty = self.check_expr(arg, None);
+                    if ty == Type::Void {
+                        self.error(module, arg.span, "cannot print a `void` value");
+                    }
+                }
+                Type::Void
+            }
+            "io.read_line" => simple(self, args, &[], Type::Str),
+            "io.flush" => simple(self, args, &[], Type::Void),
+            "math.abs" | "math.sqrt" | "math.floor" | "math.ceil" | "math.round"
+            | "math.sin" | "math.cos" | "math.tan" | "math.log" | "math.exp" => {
+                simple(self, args, &[Type::Float(FloatTy::F64)], Type::Float(FloatTy::F64))
+            }
+            "math.atan2" | "math.pow" | "math.min" | "math.max" => simple(
+                self,
+                args,
+                &[Type::Float(FloatTy::F64), Type::Float(FloatTy::F64)],
+                Type::Float(FloatTy::F64),
+            ),
+            "math.iabs" | "math.imin" | "math.imax" => {
+                let params = if name == "math.iabs" {
+                    vec![Type::Int(IntTy::I64)]
+                } else {
+                    vec![Type::Int(IntTy::I64), Type::Int(IntTy::I64)]
+                };
+                simple(self, args, &params, Type::Int(IntTy::I64))
+            }
+            "math.pi" | "math.random" => {
+                simple(self, args, &[], Type::Float(FloatTy::F64))
+            }
+            "time.now_ms" => simple(self, args, &[], Type::Int(IntTy::I64)),
+            "time.sleep_ms" => simple(self, args, &[Type::Int(IntTy::I32)], Type::Void),
+            "random.int" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I32), Type::Int(IntTy::I32)],
+                Type::Int(IntTy::I32),
+            ),
+            "random.float" => simple(self, args, &[], Type::Float(FloatTy::F64)),
+            "len" => {
+                if args.len() != 1 {
+                    self.error(module, span, "`len` expects one argument");
+                }
+                if let Some(arg) = args.first() {
+                    let ty = self.check_expr(arg, None);
+                    match ty {
+                        Type::Str | Type::Array(_) | Type::List(_) | Type::Map(_, _) => {}
+                        Type::Set(_) | Type::Queue(_) | Type::Json => {}
+                        other if !other.is_error() => self.error(
+                            module,
+                            arg.span,
+                            format!("`len` expects a string, array or json, found `{}`", other),
+                        ),
+                        _ => {}
+                    }
+                }
+                Type::Int(IntTy::I32)
+            }
+            "to_string" => {
+                if args.len() != 1 {
+                    self.error(module, span, "`to_string` expects one argument");
+                }
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Type::Str
+            }
+            "parse_i32" => simple(self, args, &[Type::Str], Type::Int(IntTy::I32)),
+            "parse_i64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "parse_f64" => simple(self, args, &[Type::Str], Type::Float(FloatTy::F64)),
+            "panic" => simple(self, args, &[Type::Str], Type::Void),
+            "assert" => simple(self, args, &[Type::Bool], Type::Void),
+            "assert_eq" => {
+                if args.len() != 2 {
+                    self.error(module, span, "`assert_eq` expects two arguments");
+                }
+                let lt = args.first().map(|a| self.check_expr(a, None)).unwrap_or(Type::Error);
+                if let Some(rhs) = args.get(1) {
+                    let rt = self.check_expr(rhs, None);
+                    if !lt.is_error() && !rt.is_error() && lt != rt && !(lt.is_numeric() && rt.is_numeric()) {
+                        self.error(
+                            module,
+                            span,
+                            format!("cannot compare `{}` with `{}`", lt, rt),
+                        );
+                    }
+                }
+                Type::Void
+            }
+            "reflect.type_of" => {
+                if args.len() != 1 {
+                    self.error(module, span, "`reflect.type_of` expects one argument");
+                }
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Type::Str
+            }
+            "reflect.kind" => simple(self, args, &[Type::Str], Type::Str),
+            "reflect.fields" => simple(
+                self,
+                args,
+                &[Type::Str],
+                Type::Array(Box::new(Type::Str)),
+            ),
+            "reflect.annotations" => simple(
+                self,
+                args,
+                &[Type::Str],
+                Type::Array(Box::new(Type::Str)),
+            ),
+            "reflect.has" => simple(self, args, &[Type::Str, Type::Str], Type::Bool),
+            "reflect.get" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Str, Type::Str],
+                Type::Str,
+            ),
+            "reflect.field_type" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
+            "reflect.field_annotations" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Str],
+                Type::Array(Box::new(Type::Str)),
+            ),
+            "reflect.field_get" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Str, Type::Str, Type::Str],
+                Type::Str,
+            ),
+            "fs.read_to_string" => simple(self, args, &[Type::Str], Type::Str),
+            "fs.write_string" => simple(self, args, &[Type::Str, Type::Str], Type::Void),
+            "fs.exists" => simple(self, args, &[Type::Str], Type::Bool),
+            "fs.remove" => simple(self, args, &[Type::Str], Type::Void),
+            "fs.create_dir_all" => simple(self, args, &[Type::Str], Type::Void),
+            "fs.list_dir" => simple(
+                self,
+                args,
+                &[Type::Str],
+                Type::Array(Box::new(Type::Str)),
+            ),
+            "fs.cwd" => simple(self, args, &[], Type::Str),
+            "fs.canonicalize" => simple(self, args, &[Type::Str], Type::Str),
+            "os.getenv" => simple(self, args, &[Type::Str], Type::Str),
+            "os.args" => simple(self, args, &[], Type::Array(Box::new(Type::Str))),
+            "os.platform" => simple(self, args, &[], Type::Str),
+            "net.tcp_listen" | "net.tcp_connect" | "net.udp_bind" => {
+                simple(self, args, &[Type::Str], Type::Int(IntTy::I64))
+            }
+            "net.tcp_accept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
+            "net.tcp_send" | "net.udp_send" => {
+                let params = if name == "net.udp_send" {
+                    vec![Type::Int(IntTy::I64), Type::Str, Type::Str]
+                } else {
+                    vec![Type::Int(IntTy::I64), Type::Str]
+                };
+                simple(self, args, &params, Type::Int(IntTy::I32))
+            }
+            "net.tcp_recv" | "net.udp_recv" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
+                Type::Str,
+            ),
+            "net.close" | "ws.close" => {
+                simple(self, args, &[Type::Int(IntTy::I64)], Type::Void)
+            }
+            "net.set_timeout" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
+                Type::Void,
+            ),
+            "net.local_addr" | "net.peer_addr" => {
+                simple(self, args, &[Type::Int(IntTy::I64)], Type::Str)
+            }
+            "ws.connect" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "ws.send" => simple(self, args, &[Type::Int(IntTy::I64), Type::Str], Type::Void),
+            "ws.recv" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Str),
+            "json.parse" => simple(self, args, &[Type::Str], Type::Json),
+            "json.stringify" | "json.pretty" => {
+                simple(self, args, &[Type::Json], Type::Str)
+            }
+            "json.get" => simple(self, args, &[Type::Json, Type::Str], Type::Json),
+            "json.as_string" => simple(self, args, &[Type::Json], Type::Str),
+            "json.as_i64" => simple(self, args, &[Type::Json], Type::Int(IntTy::I64)),
+            "json.as_f64" => simple(
+                self,
+                args,
+                &[Type::Json],
+                Type::Float(FloatTy::F64),
+            ),
+            "json.as_bool" => simple(self, args, &[Type::Json], Type::Bool),
+            "json.type" => simple(self, args, &[Type::Json], Type::Str),
+            "json.len" => simple(self, args, &[Type::Json], Type::Int(IntTy::I32)),
+            "json.keys" => simple(
+                self,
+                args,
+                &[Type::Json],
+                Type::Array(Box::new(Type::Str)),
+            ),
+            "json.has" => simple(self, args, &[Type::Json, Type::Str], Type::Bool),
+            "json.set" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
+            "json.remove" => simple(self, args, &[Type::Json, Type::Str], Type::Void),
+            "json.push" => simple(self, args, &[Type::Json, Type::Json], Type::Void),
+            "json.put" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
+            "json.array" | "json.object" | "json.null" => {
+                simple(self, args, &[], Type::Json)
+            }
+            "json.from_string" => simple(self, args, &[Type::Str], Type::Json),
+            "json.from_i64" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Json),
+            "json.from_f64" => simple(self, args, &[Type::Float(FloatTy::F64)], Type::Json),
+            "json.from_bool" => simple(self, args, &[Type::Bool], Type::Json),
+            "yaml.parse" => simple(self, args, &[Type::Str], Type::Json),
+            "yaml.stringify" => simple(self, args, &[Type::Json], Type::Str),
+            "list.new" => simple(
+                self,
+                args,
+                &[],
+                Type::List(Box::new(Type::Error)),
+            ),
+            "map.new" => simple(
+                self,
+                args,
+                &[],
+                Type::Map(Box::new(Type::Error), Box::new(Type::Error)),
+            ),
+            "set.new" => simple(self, args, &[], Type::Set(Box::new(Type::Error))),
+            "queue.new" => simple(
+                self,
+                args,
+                &[],
+                Type::Queue(Box::new(Type::Error)),
+            ),
+            _ => return None,
+        };
+        Some(ret)
+    }
+}
+
+fn type_has_infer_error(ty: &Type) -> bool {
+    match ty {
+        Type::List(inner) | Type::Set(inner) | Type::Queue(inner) => inner.is_error(),
+        Type::Map(key, value) => key.is_error() || value.is_error(),
+        Type::Array(inner) => type_has_infer_error(inner),
+        _ => false,
+    }
+}
+
+fn assignable(from: &Type, to: &Type) -> bool {    use Type::*;
+    match (from, to) {
+        (a, b) if a == b => true,
+        (Int(a), Int(b)) => a.bits() <= b.bits(),
+        (UInt(a), UInt(b)) => a.bits() <= b.bits(),
+        (Float(FloatTy::F32), Float(FloatTy::F64)) => true,
+        (LitInt(v), Int(t)) => *v >= t.min() && *v <= t.max(),
+        (LitInt(v), UInt(t)) => *v >= 0 && *v as u64 <= t.max(),
+        (LitInt(_), Float(_)) => true,
+        (LitFloat(_), Float(_)) => true,
+        _ => false,
+    }
+}
+
+fn castable(from: &Type, to: &Type) -> bool {
+    if from == to {
+        return true;
+    }
+    if from.is_numeric() && to.is_numeric() {
+        return true;
+    }
+    matches!(
+        (from, to),
+        (Type::Bool, Type::Int(_))
+            | (Type::Bool, Type::UInt(_))
+            | (Type::Int(_), Type::Bool)
+            | (Type::UInt(_), Type::Bool)
+    )
+}
+
+fn settle_literal(ty: Type) -> Type {
+    match ty {
+        Type::LitInt(v) => {
+            if v >= i32::MIN as i64 && v <= i32::MAX as i64 {
+                Type::Int(IntTy::I32)
+            } else {
+                Type::Int(IntTy::I64)
+            }
+        }
+        Type::LitFloat(_) => Type::Float(FloatTy::F64),
+        other => other,
+    }
+}
+
+fn block_returns(block: &Block) -> bool {    for stmt in &block.stmts {
+        if stmt_returns(stmt) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_returns(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } => true,
+        Stmt::If {
+            then_block,
+            else_block: Some(else_block),
+            ..
+        } => block_returns(then_block) && block_returns(else_block),
+        Stmt::Block(b) => block_returns(b),
+        _ => false,
+    }
+}

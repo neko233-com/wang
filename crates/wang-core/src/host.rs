@@ -1,0 +1,152 @@
+use std::io::{self, Write};
+
+use crate::value::Value;
+
+/// The host interface. The interpreter talks to the outside world only
+/// through this trait, which makes it embeddable in a game engine and in
+/// WebAssembly.
+pub trait Host {
+    fn print(&mut self, text: &str);
+    fn eprint(&mut self, text: &str);
+    fn now_ms(&mut self) -> i64;
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    fn read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+            Err(_) => None,
+        }
+    }
+    fn args(&self) -> Vec<String> {
+        std::env::args().skip(1).collect()
+    }
+    fn env(&self, key: &str) -> Option<String> {
+        std::env::var(key).ok()
+    }
+    /// Called for `extern fn` declarations. The default rejects unknown hosts.
+    fn call_extern(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+        Err(format!("extern function `{}` is not bound by the host", name))
+    }
+}
+
+pub struct StdHost {
+    out: Box<dyn Write + Send>,
+    err: Box<dyn Write + Send>,
+    args: Vec<String>,
+}
+
+impl StdHost {
+    pub fn new() -> Self {
+        Self {
+            out: Box::new(io::stdout()),
+            err: Box::new(io::stderr()),
+            args: std::env::args().skip(2).collect(),
+        }
+    }
+
+    pub fn with_args(args: Vec<String>) -> Self {
+        Self {
+            out: Box::new(io::stdout()),
+            err: Box::new(io::stderr()),
+            args,
+        }
+    }
+}
+
+impl Default for StdHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Host for StdHost {
+    fn print(&mut self, text: &str) {
+        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.flush();
+    }
+
+    fn eprint(&mut self, text: &str) {
+        let _ = self.err.write_all(text.as_bytes());
+        let _ = self.err.flush();
+    }
+
+    fn now_ms(&mut self) -> i64 {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    fn read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+            Err(_) => None,
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        self.args.clone()
+    }
+}
+
+/// Host that captures output. Used by tests, the parallel test runner and
+/// the Wasm runtime.
+#[derive(Default)]
+pub struct BufferHost {
+    pub out: String,
+    pub err: String,
+    pub args: Vec<String>,
+    pub env_vars: Vec<(String, String)>,
+    pub now_ms: i64,
+}
+
+impl BufferHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn take_out(&mut self) -> String {
+        std::mem::take(&mut self.out)
+    }
+
+    pub fn take_err(&mut self) -> String {
+        std::mem::take(&mut self.err)
+    }
+}
+
+impl Host for BufferHost {
+    fn print(&mut self, text: &str) {
+        self.out.push_str(text);
+    }
+
+    fn eprint(&mut self, text: &str) {
+        self.err.push_str(text);
+    }
+
+    fn now_ms(&mut self) -> i64 {
+        self.now_ms
+    }
+
+    fn sleep_ms(&mut self, _ms: u64) {}
+
+    fn read_line(&mut self) -> Option<String> {
+        None
+    }
+
+    fn args(&self) -> Vec<String> {
+        self.args.clone()
+    }
+
+    fn env(&self, key: &str) -> Option<String> {
+        self.env_vars
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+}

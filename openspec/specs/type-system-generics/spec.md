@@ -1,0 +1,113 @@
+# type-system-generics — 类型、容器泛型、字面量消解与整数回绕
+
+> 范围：类型名解析、内置容器泛型、字面量类型在检查期的消解、整数收窄与回绕、`new Type { ... }` 字面量字段校验。
+> 不含：词法与声明语法（见 [`../language-core/spec.md`](../language-core/spec.md)）、注解元数据（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)）、运行时值表示（见 [`../interpreter/spec.md`](../interpreter/spec.md)）。
+> 实现：`crates/wang-core/src/types.rs`、`crates/wang-core/src/checker.rs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-primitive-types | 原始类型全表 | [implemented] |
+| R2-container-types | 容器泛型与结构体类型 | [implemented] |
+| R3-literal-types | LitInt / LitFloat 仅检查期存在 | [implemented] |
+| R4-integer-wrap | 整数收窄与回绕语义 | [implemented] |
+| R5-let-inference | `let` 类型推断 | [implemented] |
+| R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
+| R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
+| R8-user-generic-class | 用户自定义泛型 class | [planned] |
+
+---
+
+### R1-primitive-types — 原始类型全表 [implemented]
+
+类型检查器 MUST 接受且仅接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`i8`、`i16`、`i32`、`i64`、`u8`、`u16`、`u32`、`u64`、`f32`、`f64`、`string`、`json`；未列出的名字 MUST 解析为错误类型并产出诊断。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）
+- 约束：`string` 是唯一字符串类型名，`str` / `text` 不是有效类型；`json` 为运行期动态值类型；`void` 不能用作变量类型与参数类型（见 R5 与 language-core R7）。
+
+#### 场景
+- **Given** 源码 `var n: i32 = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
+- **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 诊断报未知类型，`int32` 不在 `from_name` 表内。
+
+### R2-container-types — 容器泛型与结构体类型 [implemented]
+
+类型系统 MUST 支持以下复合类型：数组 `[T]`、`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`，以及结构体类型（内部键为全限定名，形如 `m0::Vec2`）。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::Array/List/Map/Set/Queue/Struct`）、`ast.rs`（`TypeRefKind::Named { args }`）
+- 约束：泛型形参仅限上述内置容器；`Map` 必须有两个类型实参，其余容器必须有一个；结构体类型以 `key`（`模块::名`）登记到 `StructDef`。
+- 约束：容器构造由内置函数 `list.new()` / `map.new()` / `set.new()` / `queue.new()` 产生（见 [`../interpreter/spec.md`](../interpreter/spec.md) 内置方法分派）。
+
+#### 场景
+- **Given** `let xs: List<i32> = list.new();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `i32` 收窄。
+- **Given** `let scores: Map<string, i32> = map.new(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
+- **Given** `struct P { x: f64, y: f64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
+
+### R3-literal-types — LitInt / LitFloat 仅检查期存在 [implemented]
+
+`LitInt(i64)` 与 `LitFloat(u64)` MUST 只在类型检查期间携带字面量精度信息；在进入执行阶段前 MUST 消解为具体的整数/浮点类型，运行时值 MUST NOT 出现字面量类型。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::LitInt/LitFloat`、`is_literal`）、`checker.rs`（`settle_literal`）
+- 约束：无目标类型的整数字面量按 `i64` 收口；浮点按 `f64` 收口；字面量越界按 R4 的回绕/报错规则处理；`Value` 表示中不存在字面量变体（见 [`../interpreter/spec.md`](../interpreter/spec.md) R2）。
+
+#### 场景
+- **Given** `let v = 42;`，**When** 检查，**Then** 初始化表达式的字面量类型在 `declare` 前被 `settle_literal` 消解为 `i64`。
+- **Given** 运行期 `reflect.type_of(1)`，**When** 求值，**Then** 返回 `i64`，不返回字面量文本。
+
+### R4-integer-wrap — 整数收窄与回绕语义 [implemented]
+
+有符号整数 MUST 按目标位宽做二补码回绕：`IntTy::wrap` 依次 `as i8 / as i16 / as i32 as i64`，`i64` 为恒等；无符号整数 MUST 按 `UIntTy::wrap` 回绕，`u64` 为恒等；越界赋值 MUST 按位截断而非 panic。
+
+- 依据：`crates/wang-core/src/types.rs`（`IntTy::wrap`、`UIntTy::wrap`、`wrap_signed`、`wrap_unsigned`）、`checker.rs`（`coerce` 范围比较）
+- 约束：检查期字面量越界按目标类型 `min()/max()` 比较并产出诊断；运行期算术结果由 `wrap` 截断到目标位宽；`f32` 值在热更保留时按 `f32` 精度比对（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R5）。
+
+#### 场景
+- **Given** `var x: i8 = 256;`，**When** 检查并运行，**Then** 存储值经二补码回绕为 `0`（`256 as i8`）。
+- **Given** `var y: u8 = 255; y += 1;`，**When** 运行，**Then** 回绕为 `0`，不触发溢出 panic。
+
+### R5-let-inference — `let` 类型推断 [implemented]
+
+`let` / `var` 声明 MUST 允许省略类型标注；省略时类型由初始化表达式推断得出；标注时 MUST 用标注类型对初始化表达式做检查。
+
+- 依据：`crates/wang-core/src/checker.rs`（`Stmt::Let` 分支：`declared`、`inferred`、`final_ty = settle_literal(...)`）
+- 约束：初始化表达式产出 `void` MUST 报 `variable initializer cannot produce \`void\``；推断不出泛型实参 MUST 报 `cannot infer generic type arguments; add a type annotation such as \`List<i32>\``；变量类型为 `void` MUST 报错。
+- 约束：方法参数参与运算的现状与边界见 R7（曾存在的缺陷已修复，缺回归测试）。
+
+#### 场景
+- **Given** `let name = "wang";`，**When** 运行 `examples\hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
+- **Given** `let xs = list.new();`（无标注），**When** 检查，**Then** 诊断要求补 `List<i32>` 之类的标注，而非静默通过。
+
+### R6-struct-literal — 结构体字面量字段完整性校验 [implemented]
+
+`new Type { f: v, ... }` MUST 校验字段集合：出现结构体不存在的字段 MUST 报 `struct \`<name>\` has no field \`<field>\``；缺少必填字段 MUST 报 `missing field \`<field>\` in \`<name>\` literal`；同一字段重复初始化 MUST 报 `field \`<field>\` is initialized more than once`。
+
+- 依据：`crates/wang-core/src/checker.rs`（`ExprKind::StructLit` 分支：`seen` 查重、`def.fields` 匹配、缺字段遍历）
+- 约束：每个已匹配字段的初始化值 MUST 按字段声明类型 `check_expr`；字段顺序不影响校验；带模块前缀的 `new m.Type { }` 解析规则见 language-core R11。
+
+#### 场景
+- **Given** `class Player { name: string, hp: i32, }` 与 `new Player { name: "Neko" }`，**When** 检查，**Then** 诊断含 `missing field \`hp\` in \`Player\` literal`。
+- **Given** `new Player { name: "Neko", hp: 100, xp: 5 }`，**When** 检查，**Then** 诊断含 `struct \`Player\` has no field \`xp\``。
+- **Given** `new Player { name: "Neko", name: "Dog", hp: 1 }`，**When** 检查，**Then** 诊断含 `field \`name\` is initialized more than once`。
+
+### R7-method-param-ty — 方法参数类型参与运算 [implemented]（截至 2026-12-06 21:25 构建实测，缺回归测试）
+
+方法参数在签名中保留类型标注，运行期按位置绑定值；参数参与 `*` / `+` 等算术运算已可正常求值。早前 `invalid arithmetic result type` 缺陷已修复，但方法相关回归测试尚未入库（交 v0-2 变更），本需求 MUST NOT 描述为已稳定。
+
+- 依据：`crates/wang-core/src/checker.rs`（方法 `params` 收集，`resolve_type`）、`crates/wang-core/src/interp.rs`（`call_method` 按索引绑定参数）
+- 探测命令：`target\debug\wang.exe run examples\class.wang`
+- 约束：回归测试未入库；参数与成员/字面量混用、溢出转换等边界组合未逐条实机验证。language-core R7 曾引用的同一缺陷现已修复，仍以回归测试补齐为准。
+
+#### 场景
+- **Given** 方法 `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: i32, b: i32) -> i32 { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
+- **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
+
+### R8-user-generic-class — 用户自定义泛型 class [planned]
+
+目标契约：语言 SHALL 允许 `class Box<T> { value: T, }` 形式的用户自定义泛型类型，类型实参在实例化时绑定并参与检查。
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 当前只接受 name + `{`，不解析类型参数）
+- 约束：当前 `class Box<T>` 无法通过解析；在实现前，本需求 MUST NOT 被文档描述为可用。内置容器泛型（R2）不属于本需求。
+- 约束：泛型实例化与方法泛型化的边界在本规格只声明目标契约，落地设计走 `openspec/changes/<change-id>/` 流程。
+
+#### 场景（目标，当前会失败）
+- **Given** `class Box<T> { value: T, }`，**When** 解析，**Then** 当前按非法类体报错；实现后 SHALL 允许 `let b = new Box<i32> { value: 1 };` 并检查 `value` 的 `i32` 类型。

@@ -1,0 +1,37 @@
+@test
+fn test_arithmetic() {
+    assert_eq(1 + 2 * 3, 7);
+    assert(10 / 2 == 5);
+}
+
+@test
+fn test_strings() {
+    let name = "wang";
+    assert(name.starts_with("wa"));
+    assert_eq(name.to_upper(), "WANG");
+}
+
+@test
+fn test_containers() {
+    let xs: List<i32> = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    assert_eq(xs.len(), 3);
+    assert_eq(xs.pop(), 3);
+
+    let m: Map<string, i32> = map.new();
+    m.set("a", 1);
+    assert(m.has("a"));
+    assert_eq(m.get("a"), 1);
+}
+
+@test
+fn test_json_yaml() {
+    let doc = json.parse(r#"{"ok":true,"n":3}"#);
+    assert(json.as_bool(json.get(doc, "ok")));
+    assert_eq(json.as_i64(json.get(doc, "n")), 3);
+
+    let cfg = yaml.parse("name: wang\n");
+    assert_eq(json.as_string(json.get(cfg, "name")), "wang");
+}

@@ -1,0 +1,43 @@
+{
+  "name": "wang-lang",
+  "displayName": "Wang",
+  "description": "Syntax highlighting for the Wang programming language (.wang)",
+  "version": "0.1.0",
+  "publisher": "neko233-com",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/neko233-com/wang"
+  },
+  "scripts": {
+    "vscode:prepublish": "echo no-build"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "wang",
+        "aliases": [
+          "Wang",
+          "wang"
+        ],
+        "extensions": [
+          ".wang"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "wang",
+        "scopeName": "source.wang",
+        "path": "./syntaxes/wang.tmLanguage.json"
+      }
+    ]
+  }
+}

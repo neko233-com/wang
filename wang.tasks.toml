@@ -1,0 +1,49 @@
+version = 1
+
+[vars]
+WANG = "target\\debug\\wang.exe"
+
+[tasks.check]
+desc = "Type-check the entire Rust workspace"
+cmds = ["cargo check --workspace"]
+
+[tasks.fmt]
+desc = "Format all Rust sources"
+cmds = ["cargo fmt --all"]
+
+[tasks.build]
+desc = "Build the wang CLI (debug)"
+cmds = ["cargo build -p wang-cli"]
+
+[tasks.test]
+desc = "Run Rust unit tests and the Wang conformance suite"
+deps = ["check", "build"]
+cmds = [
+    "cargo test --workspace",
+    "{{WANG}} test examples\\tests.wang --jobs 8",
+]
+
+[tasks.run]
+desc = "Run examples/tour.wang"
+cmds = ["{{WANG}} run examples\\tour.wang"]
+
+[tasks.build-bin]
+desc = "AOT-build examples/hello.wang into build\\hello.exe"
+cmds = ["{{WANG}} build-bin examples\\hello.wang --out build"]
+
+[tasks.build-lib]
+desc = "Package examples/hotpatch into build\\hotpatch.wanglib"
+deps = ["build"]
+cmds = ["{{WANG}} build-lib examples\\hotpatch --out build"]
+
+[tasks.build-wasm]
+desc = "Build the browser bundle for examples/hello.wang"
+deps = ["build"]
+cmds = ["{{WANG}} build examples\\hello.wang --target wasm --out build\\wasm"]
+
+[tasks.wasm-runtime]
+desc = "Rebuild the embedded wasm runtime asset (release)"
+cmds = [
+    "cargo build -p wang-wasm --target wasm32-unknown-unknown --release",
+    "copy /Y target\\wasm32-unknown-unknown\\release\\wang_wasm.wasm crates\\wang-core\\assets\\wang_wasm.wasm",
+]

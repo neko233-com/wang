@@ -1,0 +1,220 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ast::{ImportPath, Item};
+use crate::checker::CheckedProject;
+use crate::driver::{build_sources_with_links, Build};
+use crate::parser;
+use crate::source::SourceFile;
+
+const MAGIC: &[u8] = b"WANGLIB\x01";
+pub const ABI_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibFile {
+    pub name: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibLink {
+    pub from: String,
+    pub package: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibHeader {
+    pub format: String,
+    pub abi: u32,
+    pub name: String,
+    pub version: String,
+    pub entry: String,
+    pub files: Vec<LibFile>,
+    #[serde(default)]
+    pub links: Vec<LibLink>,
+}
+
+#[derive(Clone)]
+pub struct LibPackage {
+    pub name: String,
+    pub version: String,
+    pub entry: String,
+    pub program: Arc<CheckedProject>,
+}
+
+/// Pack a checked build into a single self-contained `.wanglib` archive.
+/// The archive is source + metadata, so it is loaded by the interpreter and
+/// can be replaced wholesale for hot updates.
+pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
+    let root = build
+        .root
+        .canonicalize()
+        .unwrap_or_else(|_| build.root.clone());
+    let names = module_names(build, &root);
+    let entry = names[build.program.entry].clone();
+
+    let mut files = Vec::new();
+    for module in &build.program.modules {
+        files.push(LibFile {
+            name: names[module.id].clone(),
+            source: module.source.text.clone(),
+        });
+    }
+
+    let mut links = Vec::new();
+    for module in &build.program.modules {
+        let (ast, _) = parser::parse_file(SourceFile::new(
+            PathBuf::from(&names[module.id]),
+            module.source.text.clone(),
+        ));
+        for item in &ast.items {
+            let Item::Import(import) = item else {
+                continue;
+            };
+            let ImportPath::Package(package) = &import.path else {
+                continue;
+            };
+            let alias = import.alias.clone().unwrap_or_else(|| package.clone());
+            let Some(target) = module.aliases.get(&alias) else {
+                continue;
+            };
+            links.push(LibLink {
+                from: names[module.id].clone(),
+                package: package.clone(),
+                to: names[*target].clone(),
+            });
+        }
+    }
+
+    let header = LibHeader {
+        format: "wanglib/1".to_string(),
+        abi: ABI_VERSION,
+        name: build.name.clone(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        entry,
+        files,
+        links,
+    };
+    let json = serde_json::to_vec(&header)
+        .map_err(|e| format!("cannot serialize .wanglib header: {}", e))?;
+
+    let out_path = match out {
+        Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => {
+            path.to_path_buf()
+        }
+        Some(dir) => dir.join(format!("{}.wanglib", build.name)),
+        None => PathBuf::from("build").join(format!("{}.wanglib", build.name)),
+    };
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    let mut bytes = Vec::with_capacity(MAGIC.len() + json.len());
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&json);
+    let temporary = out_path.with_extension("wanglib.tmp");
+    fs::write(&temporary, &bytes)
+        .map_err(|e| format!("cannot write {}: {}", temporary.display(), e))?;
+    fs::rename(&temporary, &out_path)
+        .map_err(|e| format!("cannot replace {}: {}", out_path.display(), e))?;
+
+    println!(
+        "wanglib: wrote {} ({} module(s), {} KB)",
+        out_path.display(),
+        header.files.len(),
+        bytes.len() / 1024
+    );
+    Ok(out_path)
+}
+
+/// Read and type-check a `.wanglib` archive.
+pub fn open(path: &Path) -> Result<LibPackage, String> {
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let header = read_header(&bytes)?;
+    if header.abi != ABI_VERSION {
+        return Err(format!(
+            "{} uses .wanglib ABI {} but this runtime supports ABI {}; rebuild it with `wang build-lib`",
+            path.display(),
+            header.abi,
+            ABI_VERSION
+        ));
+    }
+    let sources: Vec<(String, String)> = header
+        .files
+        .iter()
+        .map(|file| (file.name.clone(), file.source.clone()))
+        .collect();
+    let links: HashMap<(String, String), String> = header
+        .links
+        .iter()
+        .map(|link| ((link.from.clone(), link.package.clone()), link.to.clone()))
+        .collect();
+    let program = build_sources_with_links(&header.entry, &sources, &links)
+        .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
+    Ok(LibPackage {
+        name: header.name,
+        version: header.version,
+        entry: header.entry,
+        program,
+    })
+}
+
+fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {
+    if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+        return Err("not a Wang library (bad WANGLIB magic)".to_string());
+    }
+    let header: LibHeader = serde_json::from_slice(&bytes[MAGIC.len()..])
+        .map_err(|e| format!("invalid .wanglib header: {}", e))?;
+    if header.format != "wanglib/1" {
+        return Err(format!("unsupported .wanglib format `{}`", header.format));
+    }
+    Ok(header)
+}
+
+fn module_names(build: &Build, root: &Path) -> Vec<String> {
+    let mut names = vec![String::new(); build.program.modules.len()];
+    let mut dep_roots: HashMap<PathBuf, String> = HashMap::new();
+    let mut next_dep = 0usize;
+    for module in &build.program.modules {
+        let path = module
+            .source
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| module.source.path.clone());
+        if let Ok(relative) = path.strip_prefix(root) {
+            let name = relative.to_string_lossy().replace('\\', "/");
+            if !name.is_empty() && !name.starts_with("../") {
+                names[module.id] = name;
+                continue;
+            }
+        }
+        let package_root = module
+            .package_root
+            .canonicalize()
+            .unwrap_or_else(|_| module.package_root.clone());
+        let prefix = dep_roots
+            .entry(package_root.clone())
+            .or_insert_with(|| {
+                let prefix = format!("deps/pkg{}", next_dep);
+                next_dep += 1;
+                prefix
+            })
+            .clone();
+        let relative = path
+            .strip_prefix(&package_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .or_else(|| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| format!("module{}", module.id));
+        names[module.id] = format!("{}/{}", prefix, relative);
+    }
+    names
+}

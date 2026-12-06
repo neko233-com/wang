@@ -1,0 +1,28 @@
+@component(priority = 10)
+class Player {
+    @json(name = "player_name")
+    name: string,
+    hp: i32,
+
+    fn heal(amount: i32) -> i32 {
+        self.hp += amount;
+        return self.hp;
+    }
+
+    @command("buff")
+    fn buff(mult: i32) -> i32 {
+        return self.hp * mult;
+    }
+}
+
+fn main() {
+    let p = new Player { name: "Neko", hp: 100 };
+    io.println("heal -> {p.heal(20)}");
+    io.println("buff -> {p.buff(2)}");
+    io.println("kind class = {reflect.kind("Player")}");
+    io.println("kind method = {reflect.kind("Player.heal")}");
+    io.println("class priority = {reflect.get("Player", "component", "priority")}");
+    io.println("field json = {reflect.field_annotations("Player", "name")} name={reflect.field_get("Player", "name", "json", "name")}");
+    io.println("method annos = {reflect.annotations("Player.buff")} has={reflect.has("Player.buff", "command")}");
+    io.println("method command = {reflect.get("Player.buff", "command", "0")}");
+}

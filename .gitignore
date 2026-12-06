@@ -1,0 +1,30 @@
+# Rust 构建产物
+/target/
+
+# wang 构建输出（wang clean 清理的目录）
+/build/
+/build-aot/
+/dist/
+
+# 站点与 Cloudflare 部署暂存
+/.deploy/
+/site/.cloudflare/
+
+# wang.lock：对可执行项目通常提交入库以锁定依赖版本；
+# 库包可按需忽略。默认不忽略，仅在此说明。
+# /wang.lock
+
+# 编辑器临时文件
+*.swp
+*.swo
+*~
+.vscode/*
+!.vscode/extensions.json
+
+# 仓库自带的编辑器集成目录保留入库，不要忽略
+!editors/
+
+# OS 垃圾文件
+.DS_Store
+Thumbs.db
+desktop.ini
