@@ -16,7 +16,9 @@ try {
     $stage = Join-Path $stageRoot "wang"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    Copy-Item "site\*" $stage -Recurse -Force
+    Get-ChildItem -LiteralPath "site" -Force |
+        Where-Object { $_.Name -ne ".cloudflare" } |
+        Copy-Item -Destination $stage -Recurse -Force
     Copy-Item "deploy\cloudflare.config.ts" (Join-Path $stageRoot "cloudflare.config.ts") -Force
 
     # cf resolves the Worker name from the asset directory name; keep it "wang".
