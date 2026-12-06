@@ -260,7 +260,7 @@ impl<'a> Gen<'a> {
 
     fn metadata(&mut self) -> Result<(), String> {
         self.out.push_str("namespace wang {\n");
-        self.out.push_str("static std::string w_meta_kind(const std::string& t) {\n");
+        self.out.push_str("std::string w_meta_kind(const std::string& t) {\n");
         for ty in &self.program.reflection.types {
             let _ = writeln!(
                 self.out,
@@ -287,7 +287,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return \"\";\n}\n\n");
 
         self.out
-            .push_str("static WValue w_meta_fields(const std::string& t) {\n");
+            .push_str("WValue w_meta_fields(const std::string& t) {\n");
         for ty in &self.program.reflection.types {
             let fields: Vec<String> = ty
                 .fields
@@ -304,7 +304,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return w_array({});\n}\n\n");
 
         self.out
-            .push_str("static WValue w_meta_annotations(const std::string& t) {\n");
+            .push_str("WValue w_meta_annotations(const std::string& t) {\n");
         for ty in &self.program.reflection.types {
             let _ = writeln!(
                 self.out,
@@ -332,7 +332,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return w_array({});\n}\n\n");
 
         self.out.push_str(
-            "static bool w_meta_has(const std::string& t, const std::string& a) {\n",
+            "bool w_meta_has(const std::string& t, const std::string& a) {\n",
         );
         for (target, annotations) in self.all_annotations() {
             for anno in annotations {
@@ -347,7 +347,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return false;\n}\n\n");
 
         self.out.push_str(
-            "static std::string w_meta_get(const std::string& t, const std::string& a, const std::string& k) {\n",
+            "std::string w_meta_get(const std::string& t, const std::string& a, const std::string& k) {\n",
         );
         for (target, annotations) in self.all_annotations() {
             for anno in annotations {
@@ -371,7 +371,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return \"\";\n}\n\n");
 
         self.out.push_str(
-            "static std::string w_meta_field_type(const std::string& t, const std::string& f) {\n",
+            "std::string w_meta_field_type(const std::string& t, const std::string& f) {\n",
         );
         for ty in &self.program.reflection.types {
             for field in &ty.fields {
@@ -387,7 +387,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return \"\";\n}\n\n");
 
         self.out.push_str(
-            "static WValue w_meta_field_annotations(const std::string& t, const std::string& f) {\n",
+            "WValue w_meta_field_annotations(const std::string& t, const std::string& f) {\n",
         );
         for ty in &self.program.reflection.types {
             for field in &ty.fields {
@@ -403,7 +403,7 @@ impl<'a> Gen<'a> {
         self.out.push_str("    return w_array({});\n}\n\n");
 
         self.out.push_str(
-            "static std::string w_meta_field_get(const std::string& t, const std::string& f, const std::string& a, const std::string& k) {\n",
+            "std::string w_meta_field_get(const std::string& t, const std::string& f, const std::string& a, const std::string& k) {\n",
         );
         for ty in &self.program.reflection.types {
             for field in &ty.fields {

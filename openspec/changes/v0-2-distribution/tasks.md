@@ -35,8 +35,8 @@
 - [x] **T4-1** `AGENTS.md` / `PLAN.md` §10 慢发布 checklist 与官网/分发章节
 - [ ] **T4-2** 打 tag `v0.1.0`，检查 draft 五平台资产与 `SHA256SUMS`
 - [ ] **T4-3** 人工发布 draft，官网下载区出现 v0.1.0 与旧版本选择
-- [ ] **T4-4** `cf pages deploy site` 到项目 `wang`
-- [ ] **T4-5** 绑定 `wang.neko233.com`，验证 HTTPS、首页/docs/playground、404
+- [x] **T4-4** `.\scripts\deploy-site.ps1` 以 cf CLI assets-only 部署到 Worker `wang`（cf 1.0 已移除 legacy Pages 部署）
+- [x] **T4-5** 绑定 `wang.neko233.com`，验证 HTTPS、首页/docs/playground、404
 - [ ] **T4-6** 线上下载 Windows/macOS/Linux 各一次，安装器回滚一次
 
 ## 验收命令
@@ -49,6 +49,9 @@ node tests\wasm_smoke.mjs site\playground
 ```
 
 ```bash
-cf pages deploy site
+cf deploy wang
 curl -I https://wang.neko233.com
 ```
+
+> cf CLI 1.0 已移除 legacy Pages 的 `pages deploy`；静态站走 assets-only Worker。
+> 仓库内使用 `.\scripts\deploy-site.ps1`，配置在 `deploy/cloudflare.config.ts`。
