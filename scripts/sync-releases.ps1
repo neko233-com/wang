@@ -25,7 +25,9 @@ try {
         }
     }
     if ($out.Count -eq 0) { throw "no published releases" }
-    ConvertTo-Json -InputObject $out -Depth 6 | Set-Content -Encoding utf8 "site\releases.json"
+    $text = ConvertTo-Json -InputObject $out -Depth 6
+    $target = Join-Path $root "site\releases.json"
+    [IO.File]::WriteAllText($target, $text + "`n", [Text.UTF8Encoding]::new($false))
     Write-Host ("[site] releases.json: {0} release(s)" -f $out.Count) -ForegroundColor Green
 } catch {
     Write-Warning "release manifest not refreshed: $($_.Exception.Message)"
