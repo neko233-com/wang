@@ -52,7 +52,7 @@ Wang 是一门面向游戏行业设计的编程语言：客户端与后端同一
 
 ## 安装
 
-Release 提供五个平台的静态单文件：Windows x64、macOS arm64/x64、Linux x64/arm64（musl 静态，不依赖 glibc）。官网 [`wang.neko233.com`](https://wang.neko233.com) 会自动识别平台并从 GitHub / 镜像测速下载。
+Release 提供五个平台的静态单文件：Windows x64、macOS arm64/x64、Linux x64/arm64（musl 静态，不依赖 glibc）。首个公开版本 [`v0.1.0`](https://github.com/neko233-com/wang/releases/tag/v0.1.0) 已发布；官网 [`wang.neko233.com`](https://wang.neko233.com) 会自动识别平台并从 GitHub / 镜像测速下载，GitHub API 限流时回退站点内置 `releases.json`。
 
 ```powershell
 # Windows
@@ -72,7 +72,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --list
 curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0
 ```
 
-安装器保留 `versions/v<version>/`，切换 `current` 即升级或回滚；SHA256 校验失败不切换。交叉编译与发行细节见 [`docs/cross-compilation.md`](docs/cross-compilation.md)，安装细节见 [`docs/install.md`](docs/install.md)。
+安装器保留 `versions/v<version>/`，切换 `current` 即升级或回滚；SHA256 校验失败不切换。交叉编译与发行细节见 [`docs/cross-compilation.md`](docs/cross-compilation.md)，安装细节见 [`docs/install.md`](docs/install.md)。发布后用 `gh workflow run verify-release.yml -f tag=vX.Y.Z` 复验三平台下载、校验、安装与运行。
 
 ## 快速开始（从源码构建）
 

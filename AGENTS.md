@@ -127,7 +127,7 @@ feat(aot): align native codegen output with interpreter
   4. 文档中的特性状态与矩阵一致，无把 `partial` / `planned` 写成已可用
   5. 版本号、CHANGELOG、tag 三者对齐
   6. draft release 中五个平台产物齐全，`SHA256SUMS` 可校验
-  7. Windows / macOS / Linux 安装脚本各实跑一次，`-List` / `--use` 回滚切换成功
+  7. 三平台安装脚本各实跑一次，`-List` / `--use` 回滚切换成功；发布后用 `gh workflow run verify-release.yml -f tag=vX.Y.Z` 复验（Windows x64 / macOS arm64 / Linux x64）
   8. `site/` 首页、docs、playground 与下载版本选择器在 `wang.neko233.com` 验证通过
   9. Linux 产物为静态 musl；三平台产物在 workflow 产物中可见
 - 发布后如需回滚：切换旧版本目录或撤回 release 并重新打 tag；禁止覆盖已发布版本的产物文件。

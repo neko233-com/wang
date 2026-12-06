@@ -12,7 +12,7 @@
 | R2-download-selector | 平台 / 架构 / 版本选择与 Release 资产解析 | [implemented] |
 | R3-mirror-auto | GitHub 直连与镜像自动测速、手动切换 | [implemented] |
 | R4-version-rollback | 旧版本选择、已安装版本切换与回滚 | [implemented] |
-| R5-installers | Windows / macOS / Linux 安装器与 SHA256 | [implemented]（Windows 归档实跑；三平台安装器实跑待补） |
+| R5-installers | Windows / macOS / Linux 安装器与 SHA256 | [implemented]（三平台 CI 实跑安装并运行） |
 | R6-cross-matrix | Linux musl / Windows MSVC / macOS 双架构 | [implemented]（`v0.1.0` 五 job 全绿） |
 | R7-draft-release | draft release、五平台齐全后才允许发布 | [implemented]（`v0.1.0` 已核对并发布） |
 | R8-cf-deploy | Cloudflare Workers 静态资产 + `wang.neko233.com`，仅 cf CLI | [implemented]（线上 HTTPS / docs / playground / 404 通过） |

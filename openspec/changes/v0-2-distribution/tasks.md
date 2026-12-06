@@ -1,7 +1,7 @@
 # 任务：v0-2-distribution
 
 > 勾选规则：任务必须可观察地通过才能勾选；验收命令在仓库根目录执行。
-> `v0.1.0` 已发布；官网、五平台资产与下载区线上验证通过。安装器三平台实跑仍待补 macOS/Linux 完整安装流程。
+> `v0.1.0` 已发布；官网、五平台资产、下载区与三平台安装器线上验证通过（`Verify Release` run 47664685890）。
 
 ## 阶段 1 — 静态站
 
@@ -19,7 +19,7 @@
 - [x] **T2-3** `scripts/install.ps1`：Windows 安装、SHA256、版本目录、junction、`-List` / `-Use`
 - [x] **T2-4** `scripts/install.sh`：macOS/Linux 安装、SHA256、版本目录、symlink、`--list` / `--use`
 - [x] **T2-5** `scripts/build-site.ps1`：重建 wasm → 复制资产 → 重建 CLI → 生成 playground → 复制安装器
-- [ ] **T2-6** 首次 Release 后三平台安装器实跑，回滚切换通过（依赖 T4-2）
+- [x] **T2-6** 首次 Release 后三平台安装器实跑，回滚切换通过（`Verify Release` run 47664685890：Windows x64 / macOS arm64 / Linux x64 均安装并运行；Windows junction 切换本地复测）
 
 ## 阶段 3 — 交叉编译
 
@@ -37,7 +37,7 @@
 - [x] **T4-3** 人工发布 draft，官网下载区出现 v0.1.0 与旧版本选择（Chrome 渲染验证下载 href）
 - [x] **T4-4** `.\scripts\deploy-site.ps1` 以 cf CLI assets-only 部署到 Worker `wang`（cf 1.0 已移除 legacy Pages 部署）
 - [x] **T4-5** 绑定 `wang.neko233.com`，验证 HTTPS、首页/docs/playground、404
-- [ ] **T4-6** 线上下载 Windows/macOS/Linux 各一次，安装器回滚一次（Windows 安装 + junction 切换、Linux 静态二进制已实跑；macOS 仅校验归档与 SHA256）
+- [x] **T4-6** 线上下载 Windows/macOS/Linux 各一次，安装器回滚一次（`Verify Release` run 47664685890 三平台安装并运行；Windows `-Use` 切换回滚通过）
 
 ## 验收命令
 
