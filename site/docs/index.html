@@ -121,7 +121,7 @@ heal -&gt; 120</code></pre>
             <tr><td><code>wang run file.wang</code></td><td>解释执行；<code>--watch</code> 运行中热重载</td></tr>
             <tr><td><code>wang run app.wanglib</code></td><td>装载归档执行；<code>--watch</code> 热替换</td></tr>
             <tr><td><code>wang check</code></td><td>解析 + 类型检查，不执行</td></tr>
-            <tr><td><code>wang build-bin</code></td><td>快速自包含二进制：Wang 运行时 + 内嵌 <code>.wanglib</code>，不依赖 C++ 工具链</td></tr>
+            <tr><td><code>wang build-bin</code></td><td>默认 Cranelift AOT 原生二进制；<code>--vm</code> 旧运行时包，<code>--no-plugins</code> 极致性能</td></tr>
             <tr><td><code>wang build-cpp</code></td><td>wang2cpp → C++ → 平台原生二进制</td></tr>
             <tr><td><code>wang build-lib</code></td><td>打包 <code>.wanglib</code> 源码归档</td></tr>
             <tr><td><code>wang build --target wasm</code></td><td>生成 WebAssembly web bundle</td></tr>
@@ -312,15 +312,22 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
 
       <section id="build" class="docs-section">
         <h2>AOT 与 WebAssembly</h2>
-        <h3>原生二进制</h3>
+        <h3>Cranelift AOT（默认）</h3>
+        <pre><code>wang build-bin examples/hello.wang -o build
+./build/hello
+
+# 高性能网关：编译掉插件 bootstrap
+wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
+        <p>默认 <code>build-bin</code> 把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接。启动不解析源码，不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；未覆盖特性构建期明确报错。</p>
+        <p class="doc-note"><b>插件：</b>默认开启。设置 <code>WANG_PLUGIN</code> 后由伴随的 <code>wang_host</code> 装载/监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>。<code>--no-plugins</code> 会完全移除宿主 bootstrap，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
+        <h3>完整语言面原生二进制</h3>
         <pre><code>wang build-cpp examples/tour.wang -o build
 ./build/tour</code></pre>
-        <p>wang2cpp 生成 C++，调用 MSVC / g++ 链接为平台原生产物。解释器是语义基准：同一示例的 stdout 必须逐字节一致。</p>
-        <h3>快速自包含二进制</h3>
-        <pre><code>wang build-bin examples/tour.wang -o build
-./build/tour</code></pre>
-        <p>复制 Wang 运行时并把 <code>.wanglib</code> 负载追加到文件尾，打包不依赖 wang2cpp 或 C++ 编译器；当前执行仍是 VM，性能敏感场景用 <code>build-cpp</code>。</p>
-        <p class="doc-note"><b>现状（<code>[partial]</code>）：</b>桌面 AOT 二进制可通过伴随的 <code>wang_host</code> 运行时装载/监听 <code>.wanglib</code>，设置 <code>WANG_PLUGIN</code> 即可替换整包业务模块；宿主运行时尚未静态内嵌，签名与活跃帧安全切换待补。</p>
+        <p>wang2cpp 生成 C++，调用 MSVC / g++ 链接为平台原生产物；class、容器、反射、网络等完整语言面走这条。解释器是语义基准：同一示例的 stdout 必须逐字节一致。</p>
+        <h3>旧 VM 包</h3>
+        <pre><code>wang build-bin examples/tour.wang -o build/vm --vm
+./build/vm/tour</code></pre>
+        <p><code>--vm</code> 复制 Wang 运行时并追加 <code>.wanglib</code> 负载；仅用于 AOT 子集之外、又不想引入 C++ 工具链的场景。</p>
         <h3>WebAssembly</h3>
         <pre><code>wang build examples/tour.wang --target wasm -o site/playground
 node tests/wasm_smoke.mjs site/playground</code></pre>

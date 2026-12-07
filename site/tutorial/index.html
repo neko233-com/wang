@@ -277,15 +277,22 @@ fn main() {
         <pre><code># 解释执行，改文件自动热重载
 wang run game.wang --watch
 
-# 自包含二进制：复制运行时 + 内嵌 .wanglib，不依赖 C++ 工具链
+# 默认 Cranelift AOT：直接生成原生机器码，不启动 VM
 wang build-bin game.wang -o dist/game
 
-# 原生 AOT：wang2cpp 生成 C++，再调用平台编译器
+# 高性能网关：编译掉插件 bootstrap
+wang build-bin game.wang -o dist/gateway --no-plugins
+
+# 旧 VM 包：运行时 + 内嵌 .wanglib（AOT 子集之外的程序）
+wang build-bin game.wang -o dist/vm --vm
+
+# 完整语言面的原生 AOT：wang2cpp 生成 C++，再调用平台编译器
 wang build-cpp game.wang -o dist/native
 
 # 源码归档：可被宿主装载、卸载、热替换
 wang build-lib game.wang -o dist/game.wanglib</code></pre>
-        <p><code>build-bin</code> 启动快、分发简单，但内部仍是 Wang VM；需要原生性能时用 <code>build-cpp</code>。两者都可以配合 <code>.wanglib</code> 做业务热修复：宿主监听归档变化，新模块在安全点接管，旧模块卸载，<code>hot var</code> 的值保留。</p>
+        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；class、容器、async 等未覆盖特性会在构建期明确报错，不会静默回退。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。</p>
+        <p>AOT 默认开启热插件：设置 <code>WANG_PLUGIN</code> 后由 <code>wang_host</code> 装载 <code>.wanglib</code> 业务模块；不设置时直接执行 AOT <code>main</code>。追求网关极致性能时加 <code>--no-plugins</code>，二进制里不再有 <code>dlopen</code> 和宿主运行时。</p>
         <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>
       </section>
 

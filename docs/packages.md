@@ -230,7 +230,7 @@ wang clean
 |---|---|---|
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `os.args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH]` | 只做解析 + 类型检查，打印 module/function/struct 计数 | `[implemented]` |
-| `wang build-bin [PATH]` | 复制 Wang 运行时并追加内嵌 `.wanglib` 负载，产出快速自包含二进制；不依赖 wang2cpp / C++ 编译器 | `[implemented]`；探测 `target\debug\wang.exe build-bin examples\hello.wang -o build`，见 §8.2 |
+| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--vm` 保留旧运行时+`.wanglib` 包；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
 | `wang build-cpp [PATH]` | wang2cpp 生成 C++ 并链接原生可执行文件 | `[implemented]`（native）；`--emit-cpp` 可只出 `.cpp`，见 §8.3 |
 | `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH]` | 按 `--target native\|wasm` 分流构建；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle 三件套），见 §8 |
@@ -248,39 +248,42 @@ wang clean
 
 | 形态 | 说明 | 状态 |
 |---|---|---|
-| 快速自包含二进制（`build-bin`） | 复制 Wang 运行时，把编译后的 `.wanglib` 负载和 trailer 追加到文件尾；启动时由运行时装载执行。不调用 wang2cpp，不调用 C++ 编译器 | `[implemented]`（2026-12-07 实测） |
-| 原生二进制（AOT，`build-cpp`） | wang2cpp 生成 C++ 源码，再由本机 C++ 编译器产出可执行文件；`hello`、`class`、`coroutine`、`tour` 等已构建跑通 | `[implemented]`（native） |
-| `.wanglib` 库包 | **源码归档 + 解释执行**（非二进制产物）；运行期由解释器装载承载，用于热更替换 | `[implemented]`（打包 + 装载） |
+| Cranelift AOT（`build-bin`，默认） | `CheckedProject` → Cranelift IR → 目标文件 → C 运行时 → 平台链接；启动不解析源码，不启动 VM | `[implemented: core subset]` |
+| 旧 VM 自包含包（`build-bin --vm`） | 复制 Wang 运行时，把 `.wanglib` 负载和 trailer 追加到文件尾；启动时由 VM 装载执行 | `[implemented]` |
+| 原生二进制（`build-cpp`） | wang2cpp 生成 C++，再由本机 C++ 编译器产出可执行文件；覆盖完整语言面 | `[implemented]`（native） |
+| `.wanglib` 库包 | **源码归档 + 解释执行**；运行期由解释器/宿主装载，用于热替换 | `[implemented]`（打包 + 装载） |
 
-`build-bin` 的性能边界必须说清：它优化的是**打包速度、部署体积形态和单文件交付**，当前执行仍是 Wang VM，不是 wang2cpp 的 AOT 代码生成；追求原生运行性能时使用 `build-cpp`。
+`build-bin` 的默认路径是真正的 AOT，不是“运行时 + 负载”。它编译的是从 `main` 可达的函数，遇到不支持的特性会构建期报错。`--vm` 才是旧的自包含包；需要完整语言面时用 `build-cpp`。
 
-### 8.2 快速自包含二进制（`build-bin`）
-
-构建命令：
+### 8.2 Cranelift AOT（`build-bin`）
 
 ```text
 wang build-bin examples/hello.wang -o build\bin
 build\bin\hello.exe
 ```
 
-实测（2026-12-07）：
+默认插件宿主开启；高性能网关用：
 
 ```text
-target\debug\wang.exe build-bin examples\hello.wang -o build\bin-smoke
-build\bin-smoke\hello.exe
+wang build-bin examples/hello.wang -o build\gateway --no-plugins
 ```
 
-`hello.exe` 输出 `hello wang, total = 10`；`tour.exe` 输出与解释器一致的前 7 行。产物可复制到仓库外独立运行。构建过程只读取当前 `wang` 运行时和 `.wanglib` 字节，不探测 C++ 编译器；把 `CXX` 指向不存在的程序仍能成功构建。
-
-默认包裹当前正在执行的 `wang`（Windows 开发环境即 `target\debug\wang.exe`，约 14 MB；Linux debug 构建可能更大）。发布时建议显式指定 release 运行时：
+旧 VM 包：
 
 ```text
-wang build-bin app.wang -o dist --runtime target\release\wang.exe
+wang build-bin examples/tour.wang -o build\vm --vm
 ```
 
-本机 release CLI 实测（2026-12-07，仅作打包速度参考，不作为跨机器承诺）：`build-bin examples\hello.wang` 约 0.5 秒，`build-cpp examples\hello.wang` 约 10.7 秒（含 MSVC 编译链接）。打包快不等于运行快；运行性能仍以 `build-cpp` 的 AOT 路径为准。
+交叉编译：
 
-trailer 格式：payload + 8 字节小端 payload 长度 + 16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时先检查自身文件尾部；存在合法 trailer 就装载内嵌程序并把后续命令行参数交给 `os.args()`。
+```text
+set TARGET_CC=x86_64-linux-gnu-gcc
+wang build-bin examples/hello.wang -o build/linux --target x86_64-unknown-linux-gnu --no-plugins
+```
+
+实现与支持子集见 [`./aot-cranelift.md`](./aot-cranelift.md)。缓存位于 `<out>/.wang-aot/`：`runtime.c` 与按 triple/插件开关区分的运行时目标文件会复用，用户程序每次重新发射对象文件。
+
+`--vm` 的 trailer 格式仍保留：payload + 8 字节小端 payload 长度 + 16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。仅 `--vm` 路径使用该格式。
 
 ### 8.3 原生二进制 AOT（`build-cpp`）
 
@@ -327,7 +330,7 @@ yaml engine=wang
 
 | 命令 | 形态 | 状态 |
 |---|---|---|
-| `wang build-bin` | 自包含可执行包：Wang 运行时 + 内嵌 `.wanglib` 负载；不依赖 wang2cpp / C++ 编译器 | `[implemented]` |
+| `wang build-bin` | Cranelift AOT 原生二进制；`--vm` 才是运行时+`.wanglib` 旧包 | `[implemented: core subset]` |
 | `wang build-cpp` | wang2cpp 生成 C++ + 本机 C++ 编译器 | `[implemented]`（native） |
 | `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
 | `wang build` | 按 `--target native\|wasm` 分流；`native` 为 `build-cpp` 兼容别名 | native `[implemented]`；wasm `[implemented]`（bundle：`index.html` / `wang_wasm.wasm` / `bundle.json`） |

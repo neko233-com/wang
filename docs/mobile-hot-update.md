@@ -67,5 +67,5 @@ iOS:
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
 - `wang build-cpp` (wang2cpp) remains the path for performance-critical native
-  modules; hot-updated `.wanglib` code is interpreted. `wang build-bin` is a
-  fast self-contained runtime pack, not an AOT performance path.
+  modules; hot-updated `.wanglib` code is interpreted. `wang build-bin` defaults to Cranelift AOT; `--vm` is a
+  legacy self-contained runtime pack, not the default AOT path.

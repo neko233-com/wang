@@ -2,7 +2,7 @@
 
 [Chinese README](README-cn.md)
 
-Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, fast self-contained binaries through `wang build-bin`, true native code through `wang build-cpp` (wang2cpp), WebAssembly for the web, and `.wanglib` modules for business-code hot replacement.
+Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, full-surface native code through `wang build-cpp` (wang2cpp), WebAssembly for the web, and `.wanglib` modules for business-code hot replacement.
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
 - Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
@@ -61,13 +61,31 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 |---|---|---|---|---|
 | Interpreted source | `wang run app.wang` | `wang-core` VM | development, tools, hot reload | `[implemented]` |
 | Watch mode | `wang run app.wang --watch` | VM reload at statement boundary | gameplay/backend iteration | `[implemented]` |
-| Fast self-contained binary | `wang build-bin app.wang` | Wang runtime with an embedded `.wanglib` payload | internal tools, servers, single-file delivery; no C++ toolchain | `[implemented]` |
-| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum runtime performance, engine/backend modules | `[implemented]` |
+| Fast native AOT binary | `wang build-bin app.wang` | Cranelift-generated machine code + small C runtime | servers, gateways, tools, single-file delivery | `[implemented: core subset]` |
+| Legacy VM bundle | `wang build-bin app.wang --vm` | Wang runtime with an embedded `.wanglib` payload | compatibility and maximum language coverage | `[implemented]` |
+| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum coverage of the full language surface | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web builds | `[implemented]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary + `wang_host` runtime | ship AOT, patch business modules | `[partial]` |
 
-`wang build-bin` and `wang build-cpp` are deliberately separate. `build-bin` never invokes wang2cpp or a C++ compiler: it copies the running Wang runtime, appends the compiled `.wanglib` payload plus a trailer, and the runtime executes the embedded program on startup. Packaging is fast and the result is self-contained, but the current execution model is still the Wang VM, so it is **not** an AOT performance claim. `build-cpp` is the wang2cpp path that emits C++ and links a platform-native binary. `wang build --target native` remains a compatibility alias for `build-cpp`.
+`wang build-bin` now has two explicit paths. The default is a real AOT path: Wang is lowered to Cranelift IR, emitted as a native object, and linked with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The first slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts and `io.print*`. Classes, collections, methods, `async`/`await`, `go`, reflection and most standard-library namespaces fail loudly at build time instead of falling back to the VM.
+
+Pass `--vm` to keep the old “runtime + embedded `.wanglib`” bundle when a program uses features the AOT subset does not cover yet. `build-cpp`, which goes through wang2cpp and a C++ compiler, remains the full-surface native path.
+
+### Hot plugins and maximum-performance builds
+
+AOT binaries enable the plugin host by default. At startup, `wang_plugin_bootstrap()` looks for `WANG_PLUGIN`; when set, it loads `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib` and hands the module path to the host. When `WANG_PLUGIN` is unset, the AOT `main` runs directly.
+
+Pass `--no-plugins` to compile out the bootstrap entirely. This is the recommended mode for high-performance gateways and latency-sensitive services: no `dlopen`, no host runtime, no plugin copy step. The trade-off is that the resulting binary cannot load `.wanglib` business modules at runtime.
+
+Cross-compilation uses Cranelift target lookup plus a target C toolchain. Set `TARGET_CC` (for example `x86_64-linux-gnu-gcc`) or `CC_<sanitized-triple>`, then run:
+
+```bash
+wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
+```
+
+Cross builds require `--no-plugins` today because the plugin host is platform-specific. Native builds use MSVC on Windows and the system `cc` on macOS/Linux.
+
 
 ### AOT + hot update: host runtime
 
@@ -359,7 +377,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0
 
 ## Build from source
 
-Requirements: Rust stable, a C++ toolchain for AOT (MSVC on Windows; g++/clang on Unix), and Node.js for Wasm smoke tests.
+Requirements: Rust stable, a C/C++ toolchain (`build-bin` uses MSVC on Windows and `cc` on Unix; `build-cpp` uses MSVC or `c++`), and Node.js for Wasm smoke tests. Cross builds additionally need `TARGET_CC`.
 
 ```powershell
 cargo build
@@ -371,21 +389,25 @@ cargo build
 .\target\debug\wang.exe format examples --check
 ```
 
-Fast self-contained binary (no C++ toolchain):
+Fast native AOT binary (Cranelift; no wang2cpp, no embedded VM):
 
 ```powershell
-.\target\debug\wang.exe build-bin examples\tour.wang -o build
-.\build\tour.exe
+.\target\debug\wang.exe build-bin examples\hello.wang -o build
+.\build\hello.exe
+
+# Maximum-performance gateway build: compile out the plugin bootstrap
+.\target\debug\wang.exe build-bin examples\hello.wang -o build\gateway --no-plugins
+
+# Legacy VM bundle for programs outside the AOT subset
+.\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
 ```
 
-Native wang2cpp AOT:
+Native wang2cpp AOT (full language surface):
 
 ```powershell
 .\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
 .\build\cpp\tour.exe
 ```
-
-`build-bin` wraps the current `wang` executable by default. Pass `--runtime path\to\wang.exe` to wrap a release runtime instead.
 
 Wasm:
 
@@ -411,7 +433,7 @@ WebSocket two-process echo:
 | `wang check [PATH]` | parse + type check | `[implemented]` |
 | `wang format [PATH]` | conservative formatter; `--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib` | `[implemented]` |
-| `wang build-bin [PATH]` | fast self-contained binary; embeds a `.wanglib` payload in the Wang runtime | `[implemented]` |
+| `wang build-bin [PATH]` | Cranelift AOT binary; `--no-plugins`, `--target <triple>`, `--vm` legacy bundle | `[implemented: core subset]` |
 | `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[implemented]` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
@@ -428,7 +450,7 @@ WebSocket two-process echo:
 
 ```text
 wang/
-├── Cargo.toml                  # workspace: wang-core / wang-cli / wang-wasm
+├── Cargo.toml                  # workspace: wang-core / wang-aot / wang-cli / wang-host / wang-wasm
 ├── wang.tasks.toml             # task runner definitions
 ├── .cargo/config.toml          # musl static linking baseline
 ├── crates/
@@ -453,7 +475,9 @@ wang/
 │   │       ├── tasks.rs        # wang.tasks.toml
 │   │       └── wasm_bundle.rs  # Wasm web bundle
 │   ├── wang-cli/src/main.rs    # CLI entry
-│   ├── wang-cli/src/bundle.rs  # build-bin trailer + embedded payload
+│   ├── wang-aot/src/lib.rs     # Cranelift AOT backend (build-bin)
+│   ├── wang-aot/src/runtime.c # native string/print/plugin runtime
+│   ├── wang-cli/src/bundle.rs  # legacy --vm trailer + embedded payload
 │   └── wang-wasm/src/lib.rs    # Wasm ABI exports
 ├── examples/                   # hello, tour, class, coroutine, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...

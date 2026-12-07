@@ -18,10 +18,11 @@ wang build-lib .              -o build/app.wanglib
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
-`wang.pack.json`, but it is a runtime-pack path: it embeds a `.wanglib` payload
-in the Wang executable rather than running the C++ compiler, so the compiler
-flags above do not apply yet. `wang build --target native` is an alias for
-`build-cpp`; `wang build --mode lib` is a convenience alias for `build-lib`.
+`wang.pack.json`. Its default path is Cranelift AOT (`target: "bin-aot"`), not a
+`.wanglib` runtime pack; `--vm` keeps the legacy runtime+payload bundle.
+`--no-plugins` compiles out the hot-plugin bootstrap for maximum gateway
+performance. `wang build --target native` is an alias for `build-cpp`;
+`wang build --mode lib` is a convenience alias for `build-lib`.
 
 Every native or wasm build writes `wang.pack.json` next to the artifact:
 
