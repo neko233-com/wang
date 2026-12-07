@@ -108,12 +108,14 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - `interface` + `implements` + 运行时动态分派，支持跨模块 `module.Interface`。
 - Java 风格注解标 class / field / method / global；`reflect.type_of`、`kind`、`fields`、`annotations`、`has`、`get`、`field_type`、`field_annotations`、`field_get`。
 - `let` / `var`、`if` / `else`、`while`、`for i in 0..n`、`break`、`continue`、`return`。
-- `go` 协程：native 为固定大小 M:N 工作线程池 + 每任务隔离 VM；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。
+- `wang func f(args);` 协程：native 为固定大小 M:N 工作线程池 + 每任务隔离 VM；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。`go` 不是 Wang 关键字。
 - `thread.id` / `thread.available_parallelism` / `thread.yield_now` 运行时探测；wasm 分别返回 `0` / `1` / 协作让出。不开放裸线程创建 `thread.create`。
 - UFCS 扩展方法：首参数接收该类型的自由函数，可直接写成 `value.method(...)`。
 - 数组 / List 支持 LINQ 风格 `where` / `map` / `any` / `all` / `count` / `first`，谓词使用命名函数引用；匿名 lambda 为 `[planned]`。
 - `async fn` / `await` 语法 + 确定性同步求值；真正的状态机、调度器、取消、超时为 `[planned]`。
-- 内置泛型容器：`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`。
+- 内置泛型容器：`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`，以及零包装只读视图 `ReadOnlyList<T>` / `ReadOnlyMap<K, V>` / `ReadOnlySet<T>`。
+- `any` 是显式顶层类型：隐式上转，显式 `as` 下转并做运行期校验；`reflect.is_type` 用于探测。泛型擦除使用独立的内部占位类型。
+- 首字母大写 public，小写模块私有；显式 `pub` 作为小写 API 的逃生口。字段默认公开、直接读写，`readonly` 控制初始化后不可变。
 - `as` 转换、字符串插值、原始字符串、数组。
 - 引用计数 + trial-deletion 循环回收；`gc.collect()` 与自动阈值。
 
@@ -240,17 +242,21 @@ Wang 的官方能力分两种形态。
 | `datetime` | `import datetime;` | 不可变 Joda-Time 风格日期时间、格式化、解析、固定偏移、时长 |
 | `cron` | `import cron;` | 五字段 cron 解析与下一次触发计算 |
 | `cli` | `import cli;` | ANSI/真彩色样式、表格、进度条、Spinner、光标与超链接 |
+| `stopwatch` | `import stopwatch;` | 单调毫秒秒表：链式 start/stop/reset/restart、lap、秒与浮点秒 |
 
 ```wang
 import datetime;
 import cron;
 import cli;
+import stopwatch;
 
 fn main() {
+    let watch = stopwatch.start_new();
     let now = datetime.now();
     io.println(now.format("yyyy-MM-dd HH:mm:ss"));
     io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
     io.println(cli.bold("wang"));
+    io.println(watch.elapsed_ms() >= 0);
 }
 ```
 
@@ -275,7 +281,7 @@ redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 ```powershell
 .\scripts\sync-libraries.ps1          # 克隆缺失仓库
 .\scripts\sync-libraries.ps1 -Pull    # 拉取并快进已有仓库
-wang task test-builtin                # datetime 7 + cron 5 + cli 3
+wang task test-builtin                # datetime 7 + cron 5 + cli 3 + stopwatch 4
 wang task test-libraries              # 21 个外部库测试
 wang task aot-libraries               # 构建并运行内置包与外部库 AOT smoke
 ```
@@ -534,7 +540,7 @@ fn main() {
 
 - `v0.1.0` 是地基，不是生产引擎。
 - AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
-- Wasm 没有网络，也没有并行调度；`go` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
+- Wasm 没有网络，也没有并行调度；`wang func` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
 - `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
 - `app` 打包模式仍是控制台程序，没有窗口/GPU 宿主。
 - Android/iOS 桥接源码已在 `mobile/`；App 仍负责打包、签名与商店审核。平台标记的 `.wanglib` 是热更单元。

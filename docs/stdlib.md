@@ -19,6 +19,7 @@
 | datetime | `import datetime;` | Joda-Time 风格不可变日期时间、格式化、ISO-8601、Duration | [`datetime.md`](./datetime.md) |
 | cron | `import cron;` | 五字段 cron 解析、匹配、`next_after` / `next_matches` | [`cron.md`](./cron.md) |
 | cli | `import cli;` | ANSI/真彩色、表格、进度条、Spinner、光标与超链接 | [`cli.md`](./cli.md) |
+| stopwatch | `import stopwatch;` | 单调毫秒秒表、链式 start/stop/reset/restart、lap、秒与浮点秒 | [`stopwatch.md`](./stopwatch.md) |
 
 内置包源码位于 `crates/wang-core/stdlib/`，注册表为 `crates/wang-core/src/builtin_packages.rs`。外部 Git 库与内置包是两条不同通道：常用基础能力进标准库，可选生态进 `libraries/` 独立仓库。
 

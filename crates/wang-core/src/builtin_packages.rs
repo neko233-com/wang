@@ -30,6 +30,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         version: "0.1.0",
         source: include_str!("../stdlib/cli.wang"),
     },
+    BuiltinPackage {
+        name: "stopwatch",
+        version: "0.1.0",
+        source: include_str!("../stdlib/stopwatch.wang"),
+    },
 ];
 
 pub fn lookup(name: &str) -> Option<&'static BuiltinPackage> {
@@ -53,10 +58,15 @@ mod tests {
         assert!(lookup("datetime").is_some());
         assert!(lookup("cron").is_some());
         assert!(lookup("cli").is_some());
+        assert!(lookup("stopwatch").is_some());
         assert!(lookup("redis").is_none());
         for package in PACKAGES {
             assert!(!package.source.trim().is_empty(), "{}", package.name);
-            assert!(package.source.contains(package.name) || package.name == "datetime");
+            assert!(
+                package.source.contains(package.name)
+                    || package.name == "datetime"
+                    || package.name == "stopwatch"
+            );
         }
     }
 }

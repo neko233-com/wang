@@ -161,7 +161,7 @@ wang task test-libraries
 wang task aot-libraries
 ```
 
-`test-builtin` runs datetime 7, cron 5 and cli 3 tests. `test-libraries` runs
+`test-builtin` runs datetime 7, cron 5, cli 3 and stopwatch 4 tests. `test-libraries` runs
 the 82 external library tests (redis 6, pg 5, mysql 9, cache 7, guava 6, orm 7,
 kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6). `aot-libraries` builds and
 runs the AOT smoke for the built-in packages plus all twelve external

@@ -109,12 +109,15 @@ Implemented and exercised:
 - `interface` + `implements` + runtime dispatch, including cross-module interfaces.
 - Java-style annotations on class/field/method/global; `reflect.type_of`, `kind`, `fields`, `annotations`, `has`, `get`, `field_type`, `field_annotations`, `field_get`.
 - `let` / `var`, `if` / `else`, `while`, `for i in 0..n`, `break`, `continue`, `return`.
-- `go` goroutines: native uses a fixed M:N worker pool with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit.
+- `wang func f(args);` coroutines: native uses a fixed M:N worker pool with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit. `go` is not a Wang keyword.
 - `thread.id`, `thread.available_parallelism`, and `thread.yield_now` for runtime/thread probing; wasm reports `0` / `1` / cooperative yield. There is no raw `thread.create`.
 - UFCS extension methods: a free function whose first parameter accepts the receiver is callable as `value.method(...)`.
 - LINQ-style `where` / `map` / `any` / `all` / `count` / `first` on arrays and lists, using named function references (anonymous lambdas are `[planned]`).
 - `async fn` / `await` syntax with deterministic synchronous evaluation. A real state machine, scheduler, cancellation, and timeouts are `[planned]`.
-- Built-in generic containers: `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`.
+- Built-in generic containers: `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`, plus zero-wrapper read-only views `ReadOnlyList<T>` / `ReadOnlyMap<K, V>` / `ReadOnlySet<T>`.
+- `any` as an explicit top type: implicit upcast, explicit `as` downcast with runtime checks; `reflect.is_type` for probing. Generic type erasure uses a separate internal placeholder.
+- Uppercase names are public, lowercase names are module-private; explicit `pub` remains an escape hatch. Fields are public and directly accessible, with `readonly` for immutability after construction.
+- Built-in `stopwatch` package: chained start/stop/reset/restart, laps, seconds and float seconds.
 - `as` casts, string interpolation, raw strings, arrays.
 - Reference counting plus trial-deletion cycle collection; `gc.collect()` and an automatic threshold.
 
@@ -242,17 +245,21 @@ use the same source.
 | `datetime` | `import datetime;` | Immutable Joda-Time-style date/time, formatting, parsing, fixed offsets, durations |
 | `cron` | `import cron;` | Five-field cron parser and next-occurrence engine |
 | `cli` | `import cli;` | ANSI/truecolor styling, tables, progress bars, spinners, cursor and hyperlink helpers |
+| `stopwatch` | `import stopwatch;` | Monotonic millisecond stopwatch: chained start/stop/reset/restart, laps, seconds and float seconds |
 
 ```wang
 import datetime;
 import cron;
 import cli;
+import stopwatch;
 
 fn main() {
+    let watch = stopwatch.start_new();
     let now = datetime.now();
     io.println(now.format("yyyy-MM-dd HH:mm:ss"));
     io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
     io.println(cli.bold("wang"));
+    io.println(watch.elapsed_ms() >= 0);
 }
 ```
 
@@ -539,7 +546,7 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 
 - `v0.1.0` is a foundation, not a production engine.
 - AOT does not support HTTPS, `wss://`, or `http.serve` over TLS yet; these fail explicitly. AOT supports `net.tcp_*` / `net.udp_*`, `ws.listen` / `ws.accept` / `ws.connect` over `ws://` / `ws.send` / `ws.recv`, `http.get` / `http.post` over `http://`, `http.serve` (literal port + named handler), plus `uuid.*`, `crypto.*`, and the `compress.*` round-trip (stored DEFLATE) in the generated C++ runtime.
-- Wasm has no networking and no parallel scheduling. `go` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
+- Wasm has no networking and no parallel scheduling. `wang func` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
 - `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.
 - `app` packaging mode is still a console binary; no window/GPU host.
 - Android/iOS bridge sources are provided under `mobile/`; the app still owns packaging, signing, and store review. Platform-tagged `.wanglib` is the hot-update unit.
