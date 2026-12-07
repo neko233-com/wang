@@ -364,8 +364,8 @@ int wang_plugin_bootstrap(void) {
     }
     HMODULE handle = LoadLibraryA(path);
     if (handle == NULL) {
+        fprintf(stderr, "wang: cannot load the appended plugin host (error %lu)\n", (unsigned long)GetLastError());
         DeleteFileA(path);
-        fputs("wang: cannot load the appended plugin host\n", stderr);
         return 127;
     }
     (void)MoveFileExA(path, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -395,11 +395,12 @@ int wang_plugin_bootstrap(void) {
         return 127;
     }
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    unlink(path);
     if (handle == NULL) {
-        fputs("wang: cannot load the appended plugin host\n", stderr);
+        fprintf(stderr, "wang: cannot load the appended plugin host: %s\n", dlerror());
+        unlink(path);
         return 127;
     }
+    unlink(path);
 #else
 #if defined(__APPLE__)
     const char *library = "libwang_host.dylib";

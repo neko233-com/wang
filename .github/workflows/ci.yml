@@ -156,7 +156,10 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
           cargo run -p wang-cli -- build-lib examples/tour.wang -o dist-bin/tour.wanglib 2>/dev/null
-          out="$(WANG_PLUGIN="$PWD/dist-bin/tour.wanglib" WANG_PLUGIN_ONCE=1 dist-bin/hello 2>&1)"
+          if ! out="$(WANG_PLUGIN="$PWD/dist-bin/tour.wanglib" WANG_PLUGIN_ONCE=1 dist-bin/hello 2>&1)"; then
+            echo "$out"
+            exit 1
+          fi
           echo "$out"
           echo "$out" | grep -q 'Player(Neko, hp=100)'
           cat > hot-v1.wang <<'EOF'
@@ -265,7 +268,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build CLI
-        run: cargo build -p wang-cli
+        run: cargo build -p wang-cli -p wang-host
 
       - name: Build and extract MSI
         shell: pwsh
@@ -284,6 +287,8 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "msiexec /a failed: $($proc.ExitCode)" }
           $exe = Join-Path $extract "Languages\wang\wang.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "wang.exe missing from MSI at Languages\wang" }
+          $hostDll = Join-Path $extract "Languages\wang\wang_host.dll"
+          if (-not (Test-Path -LiteralPath $hostDll)) { throw "wang_host.dll missing from MSI at Languages\wang" }
           & $exe version
           & $exe run examples/hello.wang
 
