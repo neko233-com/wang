@@ -41,6 +41,7 @@
 | 包依赖 | 临时 lib + `path` 依赖；本地 git 仓库 + `tag = "v0.1.0"` | `path` 与 git tag 两种依赖均输出 `42`，退出码 0 |
 | 热重载 | `wang run app.wang -w`，运行中改源码 | 先输出 `watch v1`，发布新 program 后输出 `watch v2` |
 | 本地 musl 交叉编译 | `cargo build --release -p wang-cli --target x86_64-unknown-linux-musl` | 本机缺 `x86_64-linux-musl-gcc`，无法本地复跑；CI release 负责六目标构建 |
+| Windows MSI | CI `windows-msi` job；本地 WiX 5.0.2 构建 x64 / ARM64 | x64 MSI 在 CI 构建、`msiexec /a` 解包并运行 `wang version` 与 `hello.wang`；ARM64 MSI 本机构建通过 |
 | 官方扩展库 | `wang run examples\stdlib_ext.wang` | uuid v4/v7、SHA-256、Base64、Hex、gzip/zlib 往返通过，输出 `stdlib ext ok` |
 | HTTP 客户端/服务端 | 本地 `python -m http.server` + `http.get`；`https://example.com/`；`postman-echo.com/post`；`http.serve(18081, "hello")` | 本地 200/`hello-http`；HTTPS 200；POST 200，body 非空；服务端返回 200/`hello http` |
 | AOT 标准库 | `wang build --target native` 含 `crypto.sha256` / `uuid.new()` 的程序 | 构建运行成功；SHA-256 `abc` 向量正确，UUID 为 v4 格式 |
