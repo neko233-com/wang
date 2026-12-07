@@ -25,39 +25,35 @@ desc = "Run Rust unit tests and the Wang conformance suite"
 deps = ["check", "build"]
 cmds = [
     "cargo test --workspace",
-    "{{WANG}} test examples\\tests.wang --jobs 8",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cli.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\stopwatch.wang -j 4",
+    "{{WANG}} test examples\\tests.test.wang --jobs 8",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests -j 4",
 ]
 
 [tasks.test-builtin]
 desc = "Run every built-in official package test suite"
 deps = ["build"]
 cmds = [
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cli.wang -j 4",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\stopwatch.wang -j 4",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests -j 4",
 ]
 
 [tasks.test-libraries]
 desc = "Run every external official library test suite"
 deps = ["build"]
 cmds = [
-    "{{WANG}} test libraries\\wang-redis\\tests\\test_redis.wang -j 4",
-    "{{WANG}} test libraries\\wang-mysql\\tests\\test_mysql.wang -j 4",
-    "{{WANG}} test libraries\\wang-cache\\tests\\test_cache.wang -j 4",
-    "{{WANG}} test libraries\\wang-guava\\tests\\test_guava.wang -j 4",
+    "{{WANG}} test libraries\\wang-redis\\tests -j 4",
+    "{{WANG}} test libraries\\wang-mysql\\tests -j 4",
+    "{{WANG}} test libraries\\wang-cache\\tests -j 4",
+    "{{WANG}} test libraries\\wang-guava\\tests -j 4",
     "{{WANG}} test libraries\\wang-orm\\tests -j 4",
-    "{{WANG}} test libraries\\wang-pg\\tests\\test_pg.wang -j 4",
-    "{{WANG}} test libraries\\wang-kafka\\tests\\test_kafka.wang -j 4",
-    "{{WANG}} test libraries\\wang-jwt\\tests\\test_jwt.wang -j 4",
-    "{{WANG}} test libraries\\wang-id\\tests\\test_id.wang -j 4",
-    "{{WANG}} test libraries\\wang-csv\\tests\\test_csv.wang -j 4",
-    "{{WANG}} test libraries\\wang-mail\\tests\\test_mail.wang -j 4",
-    "{{WANG}} test libraries\\wang-prometheus\\tests\\test_prometheus.wang -j 4",
+    "{{WANG}} test libraries\\wang-pg\\tests -j 4",
+    "{{WANG}} test libraries\\wang-kafka\\tests -j 4",
+    "{{WANG}} test libraries\\wang-jwt\\tests -j 4",
+    "{{WANG}} test libraries\\wang-id\\tests -j 4",
+    "{{WANG}} test libraries\\wang-csv\\tests -j 4",
+    "{{WANG}} test libraries\\wang-mail\\tests -j 4",
+    "{{WANG}} test libraries\\wang-prometheus\\tests -j 4",
+    "{{WANG}} test libraries\\wang-bytemsg233\\tests -j 4",
+    "{{WANG}} test libraries\\wang-qcp\\tests -j 4",
 ]
 
 [tasks.aot-libraries]
@@ -92,7 +88,21 @@ cmds = [
     "build\\aot-lib-wang-mail\\smoke.exe",
     "{{WANG}} build-cpp libraries\\wang-prometheus\\tests\\smoke.wang -o build\\aot-lib-wang-prometheus",
     "build\\aot-lib-wang-prometheus\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-bytemsg233\\tests\\smoke.wang -o build\\aot-lib-wang-bytemsg233",
+    "build\\aot-lib-wang-bytemsg233\\wang-bytemsg233.exe",
+    "{{WANG}} build-cpp libraries\\wang-qcp\\tests\\smoke.wang -o build\\aot-lib-wang-qcp",
+    "build\\aot-lib-wang-qcp\\wang-qcp.exe",
 ]
+
+[tasks.test-native]
+desc = "Run every *.test.wang through native AOT binaries (no interpreter fallback)"
+deps = ["build"]
+cmds = ["{{WANG}} test . --native -j 8"]
+
+[tasks.hotswap]
+desc = "Run the plugin v1 -> v2 hot-swap smoke (state migration + rollback)"
+deps = ["build"]
+cmds = ["pwsh -NoProfile -File tests\\hotswap-smoke.ps1"]
 
 [tasks.run]
 desc = "Run examples/tour.wang"

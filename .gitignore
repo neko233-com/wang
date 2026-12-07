@@ -7,6 +7,9 @@
 /dist/
 /dist-wasm-*/
 
+# std.fs 沙箱与测试运行产生的临时目录
+/.wang-tmp/
+
 # MSVC / wang2cpp 中间对象（只应出现在构建目录）
 /*.obj
 
@@ -25,6 +28,9 @@
 /site/.cloudflare/
 /site/playground/wang.pack.json
 /.release-check/
+
+# Android playground：由 scripts/build-apk.ps1 从 site/playground 生成
+/mobile/android/playground/assets/playground/
 
 # wang.lock：对可执行项目通常提交入库以锁定依赖版本；
 # 库包可按需忽略。默认不忽略，仅在此说明。

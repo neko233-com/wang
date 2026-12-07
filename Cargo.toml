@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/wang-core", "crates/wang-cli", "crates/wang-wasm", "crates/wang-host", "crates/wang-aot"]
+members = ["crates/wang-core", "crates/wang-cli", "crates/wang-wasm", "crates/wang-host", "crates/wang-aot", "crates/wang-embed"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/neko233-com/wang"
