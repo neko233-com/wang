@@ -1,0 +1,303 @@
+//! Engine state. Every piece of mutable interpreter state hangs off the
+//! [`WangEngine`]; two engines do not share globals, host registries or output
+//! buffers.
+
+use std::ffi::c_void;
+use std::sync::Arc;
+
+use wang_core::checker::CheckedProject;
+use wang_core::driver::build_sources;
+use wang_core::interp::Vm;
+use wang_core::source::Diagnostic;
+use wang_core::value::Value;
+use wang_core::wanglib;
+
+use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue};
+use crate::host::EmbedHost;
+use crate::values::{abi_to_value, value_to_abi};
+
+#[derive(Default)]
+struct LastDiag {
+    code: i32,
+    module: String,
+    path: String,
+    message: String,
+}
+
+pub struct WangEngine {
+    vm: Vm<EmbedHost>,
+    error_cb: WangErrorCb,
+    error_user: *mut c_void,
+    last: LastDiag,
+    /// Engine-owned scratch for returned strings; valid until the next call.
+    out_str: String,
+}
+
+impl WangEngine {
+    pub fn new(host: EmbedHost, error_cb: WangErrorCb, error_user: *mut c_void) -> Box<Self> {
+        Box::new(WangEngine {
+            vm: Vm::new(host),
+            error_cb,
+            error_user,
+            last: LastDiag::default(),
+            out_str: String::new(),
+        })
+    }
+
+    // ---- diagnostics -----------------------------------------------------
+
+    fn report(&mut self, status: WangStatus, module: &str, path: &str, message: impl Into<String>) {
+        self.last = LastDiag {
+            code: status.as_i32(),
+            module: module.to_string(),
+            path: path.to_string(),
+            message: message.into(),
+        };
+        if let Some(cb) = self.error_cb {
+            let err = crate::abi::WangError {
+                code: status.as_i32(),
+                module: self.last.module.as_ptr() as *const std::ffi::c_char,
+                module_len: self.last.module.len(),
+                path: self.last.path.as_ptr() as *const std::ffi::c_char,
+                path_len: self.last.path.len(),
+                message: self.last.message.as_ptr() as *const std::ffi::c_char,
+                message_len: self.last.message.len(),
+            };
+            // `err` points into `self.last`, alive for this call.
+            cb(self.error_user, &err);
+        }
+    }
+
+    fn report_diagnostics(&mut self, status: WangStatus, diags: &[Diagnostic]) {
+        let (module, path) = diags
+            .first()
+            .map(|d| {
+                let path = d
+                    .file
+                    .as_ref()
+                    .map(|f| f.display_path())
+                    .unwrap_or_default();
+                (String::new(), path)
+            })
+            .unwrap_or_default();
+        let message = wang_core::render_diagnostics(diags);
+
+        self.report(status, &module, &path, message);
+    }
+
+    // ---- compilation / loading -------------------------------------------
+
+    fn compile_source(&mut self, src: &str) -> Result<Arc<CheckedProject>, WangStatus> {
+        match build_sources("main.wang", &[("main.wang".to_string(), src.to_string())]) {
+            Ok(program) => Ok(program),
+            Err(diags) => {
+                self.report_diagnostics(WangStatus::Compile, &diags);
+                Err(WangStatus::Compile)
+            }
+        }
+    }
+
+    /// Compile and run an in-memory source string; `out` receives `main`'s
+    /// return value (void when the program has no `main`).
+    pub fn eval(&mut self, src: &str, out: *mut WangValue) -> WangStatus {
+        let program = match self.compile_source(src) {
+            Ok(program) => program,
+            Err(status) => return status,
+        };
+        if let Err(diags) = self.vm.load(program.clone(), false) {
+            self.report_diagnostics(WangStatus::Compile, &diags);
+            return WangStatus::Compile;
+        }
+        let entry = program.entry;
+        let has_main = program.functions.contains_key(&format!("m{entry}::main"));
+        let result = if has_main {
+            match self.vm.run_function(entry, "main", Vec::new()) {
+                Ok(value) => value,
+                Err(diags) => {
+                    self.report_diagnostics(WangStatus::Runtime, &diags);
+                    return WangStatus::Runtime;
+                }
+            }
+        } else {
+            Value::Void
+        };
+        if out.is_null() {
+            WangStatus::Ok
+        } else {
+            self.write_out(out, &result)
+        }
+    }
+
+    /// Load a `.wanglib` byte image as the initial program.
+    pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
+        let package = match wanglib::open_bytes(bytes) {
+            Ok(package) => package,
+            Err(message) => {
+                self.report(WangStatus::Compile, "", "", message);
+                return WangStatus::Compile;
+            }
+        };
+        if let Err(diags) = self.vm.load(package.program, false) {
+            self.report_diagnostics(WangStatus::Compile, &diags);
+            return WangStatus::Compile;
+        }
+        WangStatus::Ok
+    }
+
+    /// Hot-swap a new `.wanglib` image. On any failure the previous program,
+    /// globals and functions keep serving; the VM rolls back internally.
+    pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
+        let package = match wanglib::open_bytes(bytes) {
+            Ok(package) => package,
+            Err(message) => {
+                self.report(WangStatus::Compile, "", "", message);
+                return WangStatus::Compile;
+            }
+        };
+        match self.vm.load(package.program, true) {
+            Ok(()) => WangStatus::Ok,
+            Err(diags) => {
+                self.report_diagnostics(WangStatus::Runtime, &diags);
+                WangStatus::Runtime
+            }
+        }
+    }
+
+    // ---- calls ------------------------------------------------------------
+
+    fn resolve_module(
+        project: &CheckedProject,
+        name: Option<&str>,
+    ) -> Option<usize> {
+        let name = name.unwrap_or("");
+        if name.is_empty() {
+            return Some(project.entry);
+        }
+        project
+            .modules
+            .iter()
+            .find(|m| {
+                m.path == name
+                    || m.path == format!("{name}.wang")
+                    || m.path.rsplit('/').next() == Some(name)
+                    || m.path.rsplit('/').next() == Some(&format!("{name}.wang"))
+            })
+            .map(|m| m.id)
+    }
+
+    pub fn call(
+        &mut self,
+        module: Option<&str>,
+        func: &str,
+        args: &[WangValue],
+        out: *mut WangValue,
+    ) -> WangStatus {
+        let Some(project) = self.vm.project().cloned() else {
+            self.report(WangStatus::NoFunction, "", "", "no program loaded");
+            return WangStatus::NoFunction;
+        };
+        let Some(module_id) = Self::resolve_module(&project, module) else {
+            self.report(
+                WangStatus::NoFunction,
+                module.unwrap_or(""),
+                "",
+                format!("module `{}` not found", module.unwrap_or("")),
+            );
+            return WangStatus::NoFunction;
+        };
+
+        let key = format!("m{module_id}::{func}");
+        if !project.functions.contains_key(&key) {
+            self.report(
+                WangStatus::NoFunction,
+                module.unwrap_or(""),
+                "",
+                format!("function `{}` not found", func),
+            );
+            return WangStatus::NoFunction;
+        }
+
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            match abi_to_value(arg) {
+                Ok(value) => values.push(value),
+                Err(status) => {
+                    self.report(status, "", "", "argument value is not representable across the ABI");
+                    return status;
+                }
+            }
+        }
+
+        match self.vm.run_function(module_id, func, values) {
+            Ok(value) => self.write_out(out, &value),
+            Err(diags) => {
+                self.report_diagnostics(WangStatus::Runtime, &diags);
+                WangStatus::Runtime
+            }
+        }
+    }
+
+    fn write_out(&mut self, out: *mut WangValue, value: &Value) -> WangStatus {
+        if out.is_null() {
+            return WangStatus::Null;
+        }
+        self.out_str.clear();
+        let abi = value_to_abi(value, &mut self.out_str);
+        // Safety: caller guarantees `out` is a valid WangValue slot.
+        unsafe { *out = abi };
+        match abi.kind {
+            k if k == crate::abi::WangValueKind::Array as i32
+                || k == crate::abi::WangValueKind::Obj as i32
+                || k == crate::abi::WangValueKind::Unsupported as i32 =>
+            {
+                WangStatus::UnsupportedValue
+            }
+            _ => WangStatus::Ok,
+        }
+    }
+
+    // ---- host bindings / config ------------------------------------------
+
+    pub fn register_host_fn(&mut self, name: &str, cb: WangHostFn, user: *mut c_void) {
+        self.vm.host().register(name.to_string(), cb, user);
+    }
+
+    pub fn set_error_cb(&mut self, cb: WangErrorCb, user: *mut c_void) {
+        self.error_cb = cb;
+        self.error_user = user;
+    }
+
+    // ---- test / diagnostics accessors -------------------------------------
+
+    pub fn host_out(&mut self) -> &str {
+        &self.vm.host().out
+    }
+
+    pub fn host_err(&mut self) -> &str {
+        &self.vm.host().err
+    }
+
+    pub fn blocked(&mut self) -> &[String] {
+        &self.vm.host().blocked
+    }
+
+    pub fn reload_count(&self) -> u64 {
+        self.vm.reload_count
+    }
+
+    pub fn last_status(&self) -> i32 {
+        self.last.code
+    }
+
+    pub fn last_message(&self) -> &str {
+        &self.last.message
+    }
+
+    pub fn global(&self, name: &str) -> Option<Value> {
+        self.vm.globals().get(name).cloned()
+    }
+
+    pub fn single_thread(&mut self) -> bool {
+        self.vm.host().single_thread
+    }
+}

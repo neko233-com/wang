@@ -1,0 +1,144 @@
+//! Stable C ABI surface for `wang-embed`.
+//!
+//! All structures here are `repr(C)` so a C/C#/Unity host can lay them out
+//! directly. Strings cross the boundary as pointer + length; NUL termination
+//! is never required. Returned strings are owned by the engine and are valid
+//! until the next call on the same engine handle.
+
+use std::ffi::c_void;
+
+/// Bumped on any incompatible ABI change. 1 = first stable embedding ABI.
+pub const WANG_EMBED_ABI_VERSION: u32 = 1;
+
+/// Status codes returned by every `wang_embed_*` entry point.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WangStatus {
+    /// Call succeeded.
+    Ok = 0,
+    /// A required pointer was null.
+    Null = 1,
+    /// Configuration or argument layout is invalid.
+    Invalid = 2,
+    /// Parse / type-check failed; details are on the error callback.
+    Compile = 3,
+    /// Runtime error while executing Wang code.
+    Runtime = 4,
+    /// Requested module or function does not exist.
+    NoFunction = 5,
+    /// A value could not be mapped across the boundary (container / fn ref).
+    UnsupportedValue = 6,
+    /// A blocking host call was rejected in single-thread mode.
+    Blocking = 7,
+    /// Other internal failure.
+    Unknown = 8,
+}
+
+impl WangStatus {
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WangValueKind {
+    Void = 0,
+    Bool = 1,
+    Int = 2,
+    UInt = 3,
+    Float = 4,
+    Str = 5,
+    /// Array / list / set / queue / map container. Not mapped across v1 ABI.
+    Array = 6,
+    /// Class instance or json value. Not mapped across v1 ABI.
+    Obj = 7,
+    /// Fn reference or other unsupported value.
+    Unsupported = 8,
+}
+
+/// Boundary value. Scalars live inline; strings point into engine-owned memory.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WangValue {
+    pub kind: i32,
+    pub i: i64,
+    pub u: u64,
+    pub f: f64,
+    pub s: *const std::ffi::c_char,
+    pub s_len: usize,
+}
+
+impl Default for WangValue {
+    fn default() -> Self {
+        WangValue {
+            kind: WangValueKind::Void as i32,
+            i: 0,
+            u: 0,
+            f: 0.0,
+            s: std::ptr::null(),
+            s_len: 0,
+        }
+    }
+}
+
+/// Structured diagnostic handed to the host error callback.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WangError {
+    pub code: i32,
+    pub module: *const std::ffi::c_char,
+    pub module_len: usize,
+    pub path: *const std::ffi::c_char,
+    pub path_len: usize,
+    pub message: *const std::ffi::c_char,
+    pub message_len: usize,
+}
+
+/// Host-defined native function invoked from Wang via `extern fn`.
+///
+/// The callback fills `out` and returns a [`WangStatus`] code. String
+/// arguments remain valid for the call duration; a string written into `out`
+/// is copied by the engine before returning to Wang.
+pub type WangHostFn = Option<
+    extern "C" fn(
+        user: *mut c_void,
+        args: *const WangValue,
+        argc: usize,
+        out: *mut WangValue,
+    ) -> i32,
+>;
+
+/// Diagnostic callback. Fires on compile / runtime / binding failures.
+pub type WangErrorCb = Option<extern "C" fn(user: *mut c_void, err: *const WangError)>;
+
+/// Engine construction configuration. Zero-initialize, then fill fields.
+#[repr(C)]
+pub struct WangConfig {
+    /// Sandbox root directory. Null / len 0 = no filesystem sandbox configured.
+    /// FS capability enforcement is currently a placeholder; see docs/embedding.md.
+    pub sandbox_root: *const std::ffi::c_char,
+    pub sandbox_root_len: usize,
+    /// Allow-listed package names. Null / count 0 = builtin packages only.
+    pub allowed_modules: *const *const std::ffi::c_char,
+    pub allowed_count: usize,
+    /// Non-zero = WebGL / single-thread mode: no host blocking calls, cooperative
+    /// degradation. OS-thread coroutine pool gating is still core-side.
+    pub single_thread: i32,
+    pub error_cb: WangErrorCb,
+    pub error_user: *mut c_void,
+}
+
+impl Default for WangConfig {
+    fn default() -> Self {
+        WangConfig {
+            sandbox_root: std::ptr::null(),
+            sandbox_root_len: 0,
+            allowed_modules: std::ptr::null(),
+            allowed_count: 0,
+            single_thread: 0,
+            error_cb: None,
+            error_user: std::ptr::null_mut(),
+        }
+    }
+}
