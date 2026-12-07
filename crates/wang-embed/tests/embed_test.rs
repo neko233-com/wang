@@ -23,6 +23,7 @@ fn archive_bytes(src: &str, name: &str) -> Vec<u8> {
     .expect("fixture source must compile");
     let build = wang_core::driver::Build {
         program,
+        allowed_modules: None,
         files: Vec::new(),
         root: std::path::PathBuf::from("."),
         name: name.to_string(),
