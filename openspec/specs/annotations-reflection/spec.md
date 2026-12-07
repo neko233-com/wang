@@ -43,13 +43,14 @@
 
 ### R3-get-arg — 命名参数与位置参数回退 [implemented]
 
-`Annotation::get_arg(key)` MUST 先尝试把 `key` 解析为 `usize` 索引：命中则返回第 N 个**位置**参数的字符串值；否则按命名参数名查找；都找不到返回 `None`。
+`Annotation::get_arg(key)` MUST 先尝试把 `key` 解析为 `usize` 索引：命中则返回第 N 个**位置**参数的字符串值；否则按命名参数名查找；都找不到返回 `None`。键 `"value"` MUST 优先匹配命名参数 `value = ...`，未命中时回退到第一个位置参数。
 
 - 依据：`crates/wang-core/src/ast.rs`（`Annotation::get_arg`、`positional`）
 - 约束：索引回退只数位置参数，命名参数不占位置序号；命名查找只匹配显式 `name = value`；读取侧 `Reflection::get` 在未命中时返回空串而非报错（见 R5）。
 
 #### 场景
 - **Given** `@system("update", order = 10)`，**When** `get_arg("0")` 返回 `"update"`，`get_arg("order")` 返回 `"10"`，**Then** 位置与命名两条路径均可读。
+- **Given** `@route("/player") class Player { }`，**When** `reflect.get("Player", "route", "value")`，**Then** 返回 `"/player"`。
 - **Given** `@component(order = 10) class Enemy { }`，**When** `reflect.get("Enemy", "component", "order")`，**Then** 返回 `"10"`。
 
 ### R4-meta-retained — 元数据保留到运行期 [implemented]

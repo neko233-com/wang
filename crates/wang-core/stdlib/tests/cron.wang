@@ -1,0 +1,41 @@
+import cron;
+
+@test
+fn step_minutes() {
+    let schedule = cron.parse("*/15 * * * *");
+    assert_eq(schedule.next_after(1704067650000), 1704068100000);
+    assert(schedule.matches_epoch_ms(1704068100000));
+    assert(!schedule.matches_epoch_ms(1704068160000));
+}
+
+@test
+fn weekdays_only() {
+    let schedule = cron.parse("0 9 * * MON-FRI");
+    assert_eq(schedule.next_after(1704067200000), 1704099600000);
+    assert(schedule.matches_epoch_ms(1704099600000));
+    assert(!schedule.matches_date(2024, 1, 6, 9, 0));
+}
+
+@test
+fn monthly_boundary() {
+    let schedule = cron.parse("0 0 1 * *");
+    assert_eq(schedule.next_after(1704067200000), 1706745600000);
+}
+
+@test
+fn names_ranges_and_lists() {
+    let schedule = cron.parse("0,30 8-10 * JAN,MAR MON,WED,FRI");
+    assert(schedule.matches_date(2024, 1, 1, 8, 0));
+    assert(schedule.matches_date(2024, 1, 1, 10, 30));
+    assert(!schedule.matches_date(2024, 1, 2, 8, 0));
+    assert(!schedule.matches_date(2024, 2, 1, 8, 0));
+}
+
+@test
+fn next_n_returns_ordered_matches() {
+    let schedule = cron.parse("0 * * * *");
+    let next = schedule.next_matches(1704067200000, 3);
+    assert_eq(next.len(), 3);
+    assert_eq(next.get(0), 1704067200000 + 3600000);
+    assert(next.get(1) > next.get(0));
+}

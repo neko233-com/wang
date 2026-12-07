@@ -1,0 +1,31 @@
+# Mobile host bridges
+
+These are the source bridges for embedding the Wang runtime in Android and iOS.
+They are intentionally thin: the app owns archive download, SHA-256/signature
+checks, rollback storage, and the dedicated VM thread.
+
+## Android
+
+1. Build the host cdylib for the app ABI, e.g. `cargo ndk -t arm64-v8a build -p wang-host --release`.
+2. Build `mobile/android/wang_host_jni.c` with the NDK and link `libwang_host.so`.
+3. Add `mobile/android/WangHost.kt` to the app, then call `WangHost.run(path)`
+   or `WangHost.runWatch(path)` from a background thread.
+4. Put platform-tagged archives in app-private storage; reject `target != android`.
+
+## iOS
+
+1. Build `wang-host` as a static library for `aarch64-apple-ios` and
+   `aarch64-apple-ios-sim`.
+2. Add `mobile/ios/WangHost.swift` and set
+   `mobile/ios/WangHost-Bridging-Header.h` as the bridging header.
+3. Link `libwang_host.a`; call `WangHost.run` / `WangHost.runWatch` from a
+   dedicated queue.
+4. Load archives only from the bundle or an app-managed container; do not
+   download native code.
+
+## Boundary
+
+The bridge exposes run/watch of a `.wanglib` archive, not arbitrary function
+calls yet. A TypeScript-style `call(function, args)` surface needs value
+marshalling and is not part of ABI 1. iOS/Android store policy still applies;
+Wang does not bypass platform signing or JIT restrictions.

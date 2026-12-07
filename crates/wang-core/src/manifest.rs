@@ -205,6 +205,130 @@ pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, Stri
     Ok(target)
 }
 
+/// Resolve a dependency and, when `wang.lock` pins its commit, force the cache
+/// to that exact commit. A moved tag or a stale clone must not silently change
+/// what the build compiles.
+pub fn resolve_dependency_locked(
+    root: &Path,
+    name: &str,
+    dep: &Dependency,
+) -> Result<PathBuf, String> {
+    let target = resolve_dependency(root, dep)?;
+    let Some(git) = &dep.git else {
+        return Ok(target);
+    };
+    let Some(lock) = load_lock(root) else {
+        return Ok(target);
+    };
+    let Some(commit) = lock
+        .packages
+        .iter()
+        .find(|package| package.name == name && package.git.as_deref() == Some(git.as_str()))
+        .and_then(|package| package.commit.clone())
+    else {
+        return Ok(target);
+    };
+    ensure_commit(&target, &commit)?;
+    Ok(target)
+}
+
+fn load_lock(root: &Path) -> Option<LockFile> {
+    let text = std::fs::read_to_string(root.join("wang.lock")).ok()?;
+    toml::from_str(&text).ok()
+}
+
+fn git_head(repo: &Path) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| format!("cannot run git: {}", e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git rev-parse failed in {}: {}",
+            repo.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn ensure_commit(repo: &Path, commit: &str) -> Result<(), String> {
+    if !repo.join(".git").exists() {
+        return Ok(());
+    }
+    let head = git_head(repo)?;
+    if head == commit {
+        return Ok(());
+    }
+
+    let exists = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "-e", &format!("{}^{{commit}}", commit)])
+        .status()
+        .map_err(|e| format!("cannot run git: {}", e))?
+        .success();
+    if !exists {
+        let fetch = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["fetch", "--tags", "origin"])
+            .output()
+            .map_err(|e| format!("cannot run git: {}", e))?;
+        if !fetch.status.success() {
+            return Err(format!(
+                "cannot fetch pinned commit {} in {}: {}",
+                commit,
+                repo.display(),
+                String::from_utf8_lossy(&fetch.stderr).trim()
+            ));
+        }
+        let still_missing = !Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["cat-file", "-e", &format!("{}^{{commit}}", commit)])
+            .status()
+            .map_err(|e| format!("cannot run git: {}", e))?
+            .success();
+        if still_missing {
+            // A shallow clone may not contain an older pinned commit. Unshallow
+            // once, then require the exact object to exist.
+            let unshallow = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["fetch", "--unshallow", "origin"])
+                .output()
+                .map_err(|e| format!("cannot run git: {}", e))?;
+            if !unshallow.status.success() {
+                return Err(format!(
+                    "cannot fetch pinned commit {} in {}: {}",
+                    commit,
+                    repo.display(),
+                    String::from_utf8_lossy(&unshallow.stderr).trim()
+                ));
+            }
+        }
+    }
+
+    let checkout = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["checkout", "--detach", commit])
+        .output()
+        .map_err(|e| format!("cannot run git: {}", e))?;
+    if !checkout.status.success() {
+        return Err(format!(
+            "cannot checkout pinned commit {} in {}: {}",
+            commit,
+            repo.display(),
+            String::from_utf8_lossy(&checkout.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct LockFile {
     version: u32,
@@ -257,7 +381,7 @@ fn resolve_all_inner(
     lock: &mut Vec<LockPackage>,
 ) -> Result<(), String> {
     for (name, dep) in &manifest.dependencies {
-        let dep_root = resolve_dependency(root, dep)?;
+        let dep_root = resolve_dependency_locked(root, name, dep)?;
         if !visited.insert(dep_root.clone()) {
             continue;
         }

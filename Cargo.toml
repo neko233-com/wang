@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wang-core", "crates/wang-cli", "crates/wang-wasm"]
+members = ["crates/wang-core", "crates/wang-cli", "crates/wang-wasm", "crates/wang-host"]
 
 [workspace.package]
 version = "0.1.0"

@@ -10,8 +10,12 @@ Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后�
 
 - `class` 取代 Go 的 `struct` 概念，`struct` 保留为兼容别名，降低理解成本
 - 注解（`@name(k = v)`）可标在 class / field / fn / global，编译期保留，运行期通过 `reflect.*` 读取
+- `interface` + `implements` 显式契约，调用按运行时类动态分派
 - 内置容器泛型 `List<T>` / `Map<K, V>` / `Set<T>` / `Queue<T>`
-- 热更是一等公民：`hot var` 全局 + 解释器进程内重载
+- 用户自定义泛型类 `class Box<T>` / `class Pair<T, U>`（类型擦除，解释器 + AOT；泛型函数/约束 `[planned]`）
+- 官方 `log` 命名空间：级别过滤、结构化字段、JSON Lines、按大小滚动
+- 热更是一等公民：`hot var` 全局 + 解释器进程内重载 + `.wanglib` 整模块替换
+- Android / iOS 以平台标记 `.wanglib` 作为业务热更交付
 - 包管理用 Git tag，不需要自建 registry
 
 ## 2. 状态标签（全仓库统一，禁止自造）
@@ -29,8 +33,8 @@ Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后�
 每个 capability 一个目录：`openspec/specs/<capability>/spec.md`。
 capability 之间不重叠；一条需求只归属一个 capability，跨领域行为在依赖方用 "SHALL 遵循 `<capability>`" 引用。
 
-> 2026-12-06 产品方向追加：异步（`async-await`）、`.wanglib` 热更包（`wanglib-packaging`）、无 GC 内存模型（`ownership-memory`）三项。
-> **状态（截至 2026-12-06 22:10 构建实测）**：`async`/`await` 已落语法与确定性求值（状态机/调度器 `[planned]`）；`build-lib` + `.wanglib` 装载/热替换已可用；`ownership-memory` 仍为 `[planned]`（当前 `Rc<RefCell>` 为过渡）。
+> 2026-12-06 产品方向追加：异步（`async-await`）、`.wanglib` 热更包（`wanglib-packaging`）、无 GC 内存模型（`ownership-memory`）三项；随后追加接口契约（`interfaces-contracts`）、官方日志（`logging`）、容器工作流（`container-workflows`）、移动端热更（`mobile-hot-update`）、打包模式（`build-profiles`）、性能分析（`profiler`）、在线诊断（`runtime-analysis`）七项，现共 29 个 capability（新增 `stdlib-platform` 与 `aot-plugin-host`：AOT 宿主热更插件目标契约）。
+> **状态（截至 2026-12-06 构建实测）**：`async`/`await` 已落语法与确定性求值（状态机/调度器 `[planned]`）；`build-lib` + `.wanglib` 装载/热替换已可用；`interface` 解释器/AOT 动态分派可用；`log` native/AOT 可用、wasm 仅 console；`wang docker init` 实测、`build/run` 已接线但本机无 Docker；Android/iOS 仅 target 元数据，宿主桥接 `[partial]`；`ownership-memory` 仍为 `[planned]`（当前 `Rc<RefCell>` 为过渡）。
 
 | # | capability | 覆盖范围 | 主要源码 |
 |---|---|---|---|
@@ -54,6 +58,15 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 18 | `wanglib-packaging` | `.wanglib` 包结构、build-lib、装载/卸载语义 | `wanglib.rs` |
 | 19 | `ownership-memory` | 值类型 / 所有权 / 显式堆与 arena，逐步替换引用计数 | `value.rs`（现状 `Rc<RefCell>`） |
 | 20 | `distribution` | 官网、下载、安装器、交叉编译矩阵、draft release | `site/` `scripts/install.*` `.github/workflows/release.yml` |
+| 21 | `interfaces-contracts` | `interface`、`implements`、接口动态分派 | `lexer.rs` `parser.rs` `checker.rs` `interp.rs` `codegen.rs` |
+| 22 | `logging` | `log` 命名空间、级别、结构化字段、滚动文件 | `logging.rs` `builtins.rs` `wang2cpp_runtime.hpp` |
+| 23 | `container-workflows` | `wang docker` 生成与调用 Docker | `wang-cli/src/main.rs` |
+| 24 | `mobile-hot-update` | Android/iOS `.wanglib` target 与平台合规 | `wanglib.rs` `wang-cli/src/main.rs` |
+| 25 | `build-profiles` | `server` / `app` / `lib` 打包模式与元数据 | `wang-cli/src/main.rs` `codegen.rs` |
+| 26 | `profiler` | `wang pprof` 解释器函数级性能分析 | `profiler.rs` `interp.rs` `wang-cli/src/main.rs` |
+| 27 | `runtime-analysis` | `wang analysis` 在线堆/栈/性能/错误分析 | `analysis.rs` `interp.rs` `value.rs` `wang-cli/src/main.rs` |
+| 28 | `stdlib-platform` | `uuid` / `crypto` / `compress` / `http` 客户端 | `builtins.rs` `checker.rs` |
+| 29 | `aot-plugin-host` | AOT 宿主内嵌 VM 与 `.wanglib` 插件槽（目标） | `codegen.rs` `wanglib.rs`（未来 host） |
 
 ## 4. 单条需求写法（强制格式）
 
@@ -101,5 +114,5 @@ cargo build
 注意：
 
 - 仓库根目录**不是** Wang 包（没有 `wang.toml`），`wang check .` 会失败；对文件路径或包目录使用。
-- `wang build` / `wang test` / `wang task` 当前是桩，会返回 `... is not implemented yet`，规格中对应需求标 `[planned]`。
-- `cargo fmt --all --check` 当前失败（源码未格式化），不作为门禁。
+- `wang build` / `wang test` / `wang task` 已可用，不是桩：AOT、并行测试、任务运行器均有实机证据。规格中对应需求按实测状态标注。
+- `cargo fmt --all --check` 当前失败（源码未格式化），不作为门禁；Wang 源码格式化用 `wang format`，禁止缩写 `fmt`。

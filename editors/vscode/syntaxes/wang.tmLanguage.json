@@ -226,6 +226,14 @@
           "match": "\\b(?:class|struct)\\b"
         },
         {
+          "name": "keyword.declaration.interface.wang",
+          "match": "\\binterface\\b"
+        },
+        {
+          "name": "keyword.declaration.implements.wang",
+          "match": "\\bimplements\\b"
+        },
+        {
           "name": "keyword.declaration.import.wang",
           "match": "\\bimport\\b"
         },
@@ -334,7 +342,7 @@
           }
         },
         {
-          "match": "\\b(?:class|struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(?:class|struct|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "entity.name.type.class.wang"

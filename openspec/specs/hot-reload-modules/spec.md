@@ -8,21 +8,21 @@
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-hot-var | `hot var` 声明约束 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R2-preserve-load | `load(program, preserve_hot)` 保留策略 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R3-watch-loop-source | `-w` 源码轮询、重装与日志 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R4-state-fate | 重载后状态命运表 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R5-type-compat | hot 全局类型兼容校验 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R6-wanglib-archive | `.wanglib` 源码归档、打包与装载 | [implemented]（截至 2026-12-06 22:10 构建实测） |
-| R7-wanglib-hot-swap | `.wanglib` 监听替换、失败拒绝并保留旧模块 | [implemented]（基础，截至 2026-12-06 22:10 构建实测） |
+| R1-hot-var | `hot var` 声明约束 | [implemented]（截至 2026-12-06 构建实测） |
+| R2-preserve-load | `load(program, preserve_hot)` 保留策略 | [implemented]（截至 2026-12-06 构建实测） |
+| R3-watch-loop-source | `-w` 源码轮询、重装与日志 | [implemented]（截至 2026-12-06 构建实测） |
+| R4-state-fate | 重载后状态命运表 | [implemented]（截至 2026-12-06 构建实测） |
+| R5-type-compat | hot 全局类型兼容校验 | [implemented]（截至 2026-12-06 构建实测） |
+| R6-wanglib-archive | `.wanglib` 源码归档、打包与装载 | [implemented]（截至 2026-12-06 构建实测） |
+| R7-wanglib-hot-swap | `.wanglib` 监听替换、整模块卸载/装载 | [implemented]（截至 2026-12-06 构建与测试实测） |
 | R8-version-signature-closure | 版本签名与依赖闭包校验 | [planned] |
 | R9-module-incremental | 模块级增量热装卸 | [planned] |
 | R10-aot-hot-reload | AOT / wasm 侧热更 | [planned] |
-| R11-use-cases | 后端 / 客户端热修场景 API | [planned] |
+| R11-use-cases | 后端 / 客户端热修场景 API | [partial]（`.wanglib` 替换机制可用，场景 API 未定义） |
 
 ---
 
-### R1-hot-var — `hot var` 声明约束 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R1-hot-var — `hot var` 声明约束 [implemented]（截至 2026-12-06 构建实测）
 
 顶层热更状态 MUST 声明为 `hot var`；`hot` MUST 只与 `var` 组合，`hot let` MUST 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
 
@@ -31,7 +31,7 @@
 #### 场景
 - **Given** `hot var ticks: i32 = 0;`，**When** `-w` 模式触发一次重载，**Then** `ticks` 旧值被保留（兼容时）；**Given** `hot let x = 1`，**Then** 诊断含 `hot`/`var` 错误文案。
 
-### R2-preserve-load — `load(program, preserve_hot)` 保留策略 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R2-preserve-load — `load(program, preserve_hot)` 保留策略 [implemented]（截至 2026-12-06 构建实测）
 
 `Vm::load(project, preserve_hot)` MUST 在 `preserve_hot = true` 时取出旧全局表中的 `hot` 旧值；类型兼容则写入新工程，否则回退默认值；`false` 时全部按新工程初始化表达式重建。
 
@@ -40,7 +40,7 @@
 #### 场景
 - **Given** 已运行一次的 VM，**When** `load(new_program, true)` 且 hot 全局兼容，**Then** 该全局保留旧值；非 hot 全局按新声明重建。
 
-### R3-watch-loop-source — `-w` 源码轮询、重装与日志 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R3-watch-loop-source — `-w` 源码轮询、重装与日志 [implemented]（截至 2026-12-06 构建实测）
 
 `wang run -w <src.wang>` MUST 首次运行成功后进入监听循环：每 200ms 快照源文件与清单 mtime；变化时重新构建、`vm.load(program, true)` 后再次 `run()`；重载成功打印 `` [wang] reloaded `<n>` module(s) in `<ms>` ms (reload #`<count>`) ``。
 
@@ -49,7 +49,7 @@
 #### 场景
 - **Given** 两文件工程执行 `wang run -w app.wang`，**When** 改第二文件保存、等待 200ms，**Then** stderr 出现 `[wang] reloaded` 行，模块数/耗时/`reload #` 可观测。
 
-### R4-state-fate — 重载后状态命运表 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R4-state-fate — 重载后状态命运表 [implemented]（截至 2026-12-06 构建实测）
 
 | 状态类别 | 重载后命运 |
 |---|---|
@@ -59,11 +59,11 @@
 | 函数 / 结构定义 | 整体替换为新工程函数表与结构表 |
 
 - 依据：`crates/wang-core/src/interp.rs`（`load` 重建 `functions`/`structs`/`globals`、`reload_slot` 语句边界换装）、`main.rs`（重载前上一轮 `run` 已返回）
-- 约束：引用计数下旧对象可能被残留引用持有；循环引用回收不在本 capability 范围。
+- 约束：引用计数即时释放旧对象；旧对象成环时由 `gc.collect()` / 4096 次分配阈值回收（见 [`../gc-memory/spec.md`](../gc-memory/spec.md) R3/R5）。
 #### 场景
 - **Given** 非 hot `var counter` 与 `hot var ticks`，**When** 两次重载间分别累加，**Then** `ticks` 保留，`counter` 每轮回到初始化值。
 
-### R5-type-compat — hot 全局类型兼容校验 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R5-type-compat — hot 全局类型兼容校验 [implemented]（截至 2026-12-06 构建实测）
 
 保留 hot 旧值前 MUST 经 `value_type_matches` 比对新声明类型与旧值种类：布尔对布尔、整数按位宽回绕相等、`f32` 按 `f32` 精度、`f64` 恒匹配、string/json/Array/List/Map/Set/Queue/Obj 按种类匹配；其余不匹配，回退默认值。
 
@@ -72,7 +72,7 @@
 #### 场景
 - **Given** hot 旧值 `i32`、新声明仍 `i32`，**When** 重载，**Then** 保留；新声明改为 `string`，**Then** 回退空串默认值。
 
-### R6-wanglib-archive — `.wanglib` 源码归档、打包与装载 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R6-wanglib-archive — `.wanglib` 源码归档、打包与装载 [implemented]（截至 2026-12-06 构建实测）
 
 `.wanglib` MUST 定位为**源码归档 + 解释执行 + 模块集装载**：包内不存字节码，装载时由解释器重做类型检查并执行；`wang build-lib <src>` 把全部模块源码、entry、包名/版本、import 链接打进单文件；`wang run <file>.wanglib` 读取归档、校验格式与 ABI、重建模块集并运行入口。
 
@@ -87,12 +87,20 @@
 #### 场景
 - **Given** `examples\tour.wang`，**When** 打包后 `run` 该 `.wanglib`，**Then** 日志可读包名/版本/模块数/entry；容器/JSON/YAML 输出与直接 `wang run examples\tour.wang` 一致。
 
-### R7-wanglib-hot-swap — `.wanglib` 监听替换、失败拒绝并保留旧模块 [implemented]（基础，截至 2026-12-06 22:10 构建实测）
+### R7-wanglib-hot-swap — `.wanglib` 监听替换、整模块卸载/装载 [implemented]（截至 2026-12-06 构建与测试实测）
 
 `wang run -w <file>.wanglib` MUST 每 200ms 轮询归档 mtime；替换后重新 `open`：成功则把新工程发布到 `reload_slot`，VM 语句边界换装、重启 `main` 并保留 hot 全局；失败打印 `[wanglib] reload rejected: <message>`，**保留旧模块继续运行**。
 
-- 依据：`crates/wang-cli/src/main.rs`（`cmd_run_lib`：`file_modified` 200ms 轮询、`publish_reload`、成功日志 `[wanglib] unload old + install new: <name> v<version> (<n> module(s)) in <ms> ms`、失败日志 `reload rejected`）、`interp.rs`（`reload_slot`/`publish_reload`/`take_pending_reload`）
+装载语义 MUST 为“卸载旧模块 + 安装新模块”：
+
+- 旧工程的函数表、类型表、非 hot 全局 MUST 整体丢弃；旧模块独有函数 MUST NOT 在新工程中继续可调用。
+- 新工程的函数、类型、全局 MUST 全部装入，新代码完全接管。
+- `hot var` 按 R2/R5 保留旧值；不保留旧模块同名类型供旧调用链共存（不做 C# partial 语义）。
+
+- 依据：`crates/wang-cli/src/main.rs`（`cmd_run_lib`：`file_modified` 200ms 轮询、`publish_reload`、成功日志 `[wanglib] unload old + install new: <name> v<version> (<n> module(s)) in <ms> ms`、失败日志 `reload rejected`）、`interp.rs`（`reload_slot`/`publish_reload`/`take_pending_reload`、`load` 重建函数/结构/全局表）、`crates/wang-core/tests/language.rs::wanglib_reload_unloads_old_module_code`
 - 探测命令：`target\debug\wang.exe run -w <dir>\tour.wanglib`（另一进程重建同名归档覆盖，观察成功/拒绝日志）。
+- 回归证据：第一个 `.wanglib` 定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二个定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2）；断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
+- CLI 实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；同路径替换为 v2 归档后 stderr 打印 `[wanglib] unload old + install new: v2 v0.1.0 ...`，stdout 切到 `v2:1:2`，旧函数不再执行。
 - 约束：半写入窗口由打包侧 `.tmp`+rename 规避；`open` 失败（损坏/ABI 不符/类型诊断）只拒绝本次替换；保留范围同 R2/R5。
 #### 场景
 - **Given** watch 模式运行中的 `.wanglib`，**When** 被可装载新版覆盖，**Then** 出现 `[wanglib] unload old + install new`；**When** 覆盖为损坏/类型错误归档，**Then** 出现 `[wanglib] reload rejected:`，旧模块输出不受影响。
@@ -111,7 +119,7 @@
 目标契约：重载 SHALL 按模块粒度替换符号表，而非全量重解析 + VM 整体重装；需要模块 id、符号表版本、活跃帧保护与两阶段切换，验收为“只重载改动模块，其它模块活跃帧与状态不失效”。
 
 - 依据：`crates/wang-core/src/loader.rs`（一次性装载全部模块）、`interp.rs::load`（整体替换函数/结构表）
-- 约束：当前源码轮询与 `.wanglib` 替换均为全量重装；增量装卸与活跃帧保护策略在 changes 设计稿冻结。
+- 约束：`.wanglib` 整包模块卸载/装载已实现（R7）；当前源码轮询与 `.wanglib` 替换仍以整包 programme 为单位，按单 module 粒度的增量换入与活跃帧保护尚未实现，设计稿在 changes 冻结。
 #### 场景（目标）
 - **Given** 模块 `a.wang`/`b.wang`，**When** 仅改 `a.wang` 触发重载，**Then** `b` 已解析定义与存活对象不被重建；当前两者随全量重装刷新。
 

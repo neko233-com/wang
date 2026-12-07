@@ -15,7 +15,7 @@
 | R5-wasm | wasm32 目标禁用 | [implemented]（拒绝路径） |
 | R6-future | 通道、共享状态、M:N 调度 | [planned] |
 
-> 状态说明：`go` 在当前源码中已解析为 `Stmt::Spawn` 并有原生线程实现；历史基线曾记录为仅词法关键字、parser 报错。本规格按源码描述，能力残缺项逐条标 [partial]；crate 当前被 `codegen.rs:580` 编译错误阻塞，运行行为未在该源码状态下复验。
+> 状态说明：`go` 已解析为 `Stmt::Spawn` 并有原生线程实现，`examples/coroutine.wang` 实跑通过；能力残缺项逐条标 [partial]（无取消 / 结构化生命周期 / 协程池）。`codegen.rs:580` 编译错误已不存在，当前 workspace `cargo check` 通过。
 
 ---
 

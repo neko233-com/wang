@@ -1,15 +1,15 @@
 # stdlib-network — TCP / UDP / WebSocket 标准库
 
-> 范围：`net` 命名空间 12 个函数与 `ws` 命名空间 4 个函数的参数、返回类型、错误语义与资源释放。
+> 范围：`net` 命名空间 12 个函数与 `ws` 命名空间 6 个函数的参数、返回类型、错误语义与资源释放。
 > 不含：异步/协程化调度（见 [`../coroutines/spec.md`](../coroutines/spec.md)）、wasm 目标的网络桥接（见 [`../wasm-target/spec.md`](../wasm-target/spec.md)）。
-> 实现：`crates/wang-core/src/net.rs`、`crates/wang-core/src/builtins.rs::net_call`。
+> 实现：`crates/wang-core/src/net.rs`、`crates/wang-core/src/builtins.rs::net_call`；AOT 实现：`crates/wang-core/src/wang2cpp_runtime.hpp`（`w_net_*` / `w_ws_*`）。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-net-api | `net.*` 12 函数签名与句柄模型 | [implemented]（native only） |
-| R2-ws-api | `ws.*` 4 函数签名 | [implemented]（native only） |
+| R1-net-api | `net.*` 12 函数签名与句柄模型 | [implemented]（native + AOT） |
+| R2-ws-api | `ws.*` 6 函数签名，客户端 + 服务端，`ws/wss` | [implemented]（native + AOT `ws://`；TLS `wss://` 仅 native） |
 | R3-wasm-unavailable | wasm32 目标调用 MUST 失败 | [implemented] |
 | R4-blocking-model | 阻塞式同步调用模型 | [implemented]；异步 [planned] |
 | R5-error-semantics | 连接/超时/句柄错误诊断形式 | [implemented] |
@@ -17,7 +17,7 @@
 
 ---
 
-### R1-net-api — `net.*` 12 函数签名与句柄模型 [implemented]（native only）
+### R1-net-api — `net.*` 12 函数签名与句柄模型 [implemented]（native + AOT）
 
 句柄 MUST 以 `i64`（`Value::Int`）形式暴露给 Wang 代码；底层由 `NetRegistry` 的 `HashMap<i64, NetHandle>` 保管，句柄编号从 1 递增。
 
@@ -45,21 +45,33 @@
 - **Given** native 程序执行 `let l = net.tcp_listen("127.0.0.1:0")`，**When** 求值，**Then** `l` 为正整数句柄；`net.local_addr(l)` 返回形如 `127.0.0.1:port` 的字符串。
 - **Given** 传入非数字句柄 `net.tcp_send("x", "hi")`，**When** 求值，**Then** 诊断含 `expected an integer`。
 
-### R2-ws-api — `ws.*` 4 函数签名 [implemented]（native only）
+### R2-ws-api — `ws.*` 6 函数签名，客户端 + 服务端 [implemented]（native + AOT `ws://`）
 
 | 函数 | 参数 | 返回 |
 |---|---|---|
-| `ws.connect` | `url: string` | WebSocket 句柄 `int` |
+| `ws.listen` | `addr: string` | 监听句柄 `int` |
+| `ws.accept` | `listener: int` | 已完成握手的连接句柄 `int`（阻塞等待） |
+| `ws.connect` | `url: string` | WebSocket 句柄 `int`（`ws://` / `wss://`） |
 | `ws.send` | `handle: int, data: string` | `void`（仅发 `Message::Text`） |
 | `ws.recv` | `handle: int` | 文本 `string`；Binary 帧按 UTF-8 lossy 解码；Close 帧返回空串 |
-| `ws.close` | `handle: int` | `void`（复用 `net.close` 注册表移除） |
+| `ws.close` | `handle: int` | `void`（复用 `net.close` 注册表移除；监听句柄同样可关） |
 
-- 依据：`net.rs::ws_connect/ws_send/ws_recv`、`builtins.rs`（`ws.close` 与 `net.close` 同一分派臂）
-- 约束：`ws.recv` 内部循环自动回 Pong 应答 Ping 帧；遇到 Close 帧返回空串而非错误；`local_addr`/`peer_addr` 对 WS 句柄返回空串。
-- 约束：传输基于 tungstenite 0.24；TLS 握手失败的诊断前缀为 `websocket connect {url}:`。
+- 依据：`net.rs::ws_listen/ws_accept/ws_connect/ws_send/ws_recv`、`NetHandle::WsListener`、`builtins.rs`（`ws.listen` / `ws.accept` 分派；`ws.close` 与 `net.close` 同一分派臂）、`checker.rs` 签名；AOT 为 `wang2cpp_runtime.hpp` 的 `w_ws_*`（仅 `ws://`，`wss://` 显式拒绝）
+- 约束 1：`ws.recv` 内部循环自动回 Pong 应答 Ping 帧；遇到 Close 帧返回空串而非错误；`local_addr`/`peer_addr` 对 WS 连接句柄返回空串，对监听句柄返回本地地址。
+- 约束 2：传输基于 tungstenite 0.24；客户端启用 `rustls-tls-webpki-roots`，并显式安装 `rustls::crypto::ring` provider；`wss://` 用 webpki 根证书校验；握手失败诊断前缀为 `websocket connect {url}:`。
+- 约束 3：`ws.accept` 接受 TCP 连接后调用 `tungstenite::accept` 完成 HTTP Upgrade 握手；握手失败 MUST 返回 `websocket accept on handle {id}: {e}`，不 panic。
+- 约束 4：服务端为阻塞式串行 accept；并发连接需由调用方用 `go` 协程或独立进程处理，当前无内置事件循环。
+
+回归证据：
+
+- `net::tests::websocket_client_roundtrip`：Wang `ws.connect` 连接 std `TcpListener` + tungstenite 服务端，发送 `ping` 并收到回显。
+- `net::tests::websocket_server_roundtrip`：Wang `ws.listen` / `ws.accept` 服务端与 tungstenite 客户端完成 `hello` 回显。
+- CLI 双进程实测：`examples/ws_echo.wang` 服务端输出 `recv=hello`，`examples/ws_client.wang` 客户端输出 `reply=echo:hello`。
+- 公网 TLS 实测：`ws.connect("wss://ws.postman-echo.com/raw")` 发送 `wss-ping` 后 `ws.recv` 返回 `wss-ping`；验证 rustls 证书链与服务端握手路径。
 
 #### 场景
-- **Given** 本地存在 WebSocket 服务，**When** 执行 `let c = ws.connect("ws://127.0.0.1:8080/"); ws.send(c, "hello");`，**Then** 连接与发送成功；`ws.close(c)` 后该句柄不再可用。
+- **Given** 本地存在 WebSocket 服务，**When** 解释器或 AOT 产物执行 `let c = ws.connect("ws://127.0.0.1:8080/"); ws.send(c, "hello");`，**Then** 连接与发送成功；`ws.close(c)` 后该句柄不再可用。
+- **Given** `let l = ws.listen("127.0.0.1:0"); let c = ws.accept(l);`，**When** 客户端完成握手并发送文本，**Then** `ws.recv(c)` 返回该文本，`ws.send(c, ...)` 可回写。
 - **Given** 对不存在的地址调用 `ws.connect("ws://127.0.0.1:1/")`，**When** 求值，**Then** 运行期诊断以 `websocket connect` 开头。
 
 ### R3-wasm-unavailable — wasm32 目标调用 MUST 失败 [implemented]

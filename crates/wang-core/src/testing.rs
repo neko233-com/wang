@@ -11,11 +11,13 @@ use crate::Vm;
 struct TestCase {
     name: String,
     module: usize,
+    skipped: bool,
 }
 
 struct TestResult {
     name: String,
     passed: bool,
+    skipped: bool,
     elapsed_ms: u128,
     output: String,
     error: String,
@@ -47,6 +49,18 @@ pub fn run_tests(
         let Some(f) = program.functions.get(&meta.key) else {
             continue;
         };
+        let skip = meta
+            .annotations
+            .iter()
+            .find(|a| a.name == "skip" || a.name == "Skip" || a.name == "ignore" || a.name == "Ignore");
+        if skip.is_some() {
+            cases.push(TestCase {
+                name: meta.name.clone(),
+                module: f.module,
+                skipped: true,
+            });
+            continue;
+        }
         if !f.params.is_empty() {
             eprintln!(
                 "[wang] skipping `{}`: test functions must take no parameters",
@@ -61,6 +75,7 @@ pub fn run_tests(
         cases.push(TestCase {
             name: meta.name.clone(),
             module: f.module,
+            skipped: false,
         });
     }
 
@@ -69,8 +84,9 @@ pub fn run_tests(
         return Ok(());
     }
 
+    let skipped = cases.iter().filter(|case| case.skipped).count();
     let total = cases.len();
-    let jobs = jobs.max(1).min(total);
+    let jobs = jobs.max(1).min(total.saturating_sub(skipped).max(1));
     println!("running {} test(s) with {} thread(s)", total, jobs);
 
     let queue = Arc::new(Mutex::new(cases));
@@ -88,6 +104,17 @@ pub fn run_tests(
             let Some(case) = case else {
                 break;
             };
+            if case.skipped {
+                results.lock().unwrap().push(TestResult {
+                    name: case.name,
+                    passed: true,
+                    skipped: true,
+                    elapsed_ms: 0,
+                    output: String::new(),
+                    error: String::new(),
+                });
+                continue;
+            }
             let started = Instant::now();
             let mut vm = Vm::new(BufferHost::new());
             let (passed, error) = match vm.load(program.clone(), false) {
@@ -104,6 +131,7 @@ pub fn run_tests(
             results.lock().unwrap().push(TestResult {
                 name: case.name,
                 passed,
+                skipped: false,
                 elapsed_ms,
                 output,
                 error,
@@ -119,7 +147,9 @@ pub fn run_tests(
 
     let mut failed = 0;
     for result in &results {
-        if result.passed {
+        if result.skipped {
+            println!("test {} ... skipped", result.name);
+        } else if result.passed {
             println!("test {} ... ok ({} ms)", result.name, result.elapsed_ms);
         } else {
             failed += 1;
@@ -137,8 +167,9 @@ pub fn run_tests(
     }
 
     println!(
-        "\nresult: {} passed, {} failed, {} total",
-        total - failed,
+        "\nresult: {} passed, {} skipped, {} failed, {} total",
+        total - failed - skipped,
+        skipped,
         failed,
         total
     );

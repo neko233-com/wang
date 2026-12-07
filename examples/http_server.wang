@@ -1,0 +1,7 @@
+fn hello(request: string) -> string {
+    return "hello from wang";
+}
+
+fn main() {
+    http.serve(8080, "hello");
+}

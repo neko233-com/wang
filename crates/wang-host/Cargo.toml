@@ -1,0 +1,13 @@
+[package]
+name = "wang-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+wang-core = { path = "../wang-core" }

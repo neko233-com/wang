@@ -15,7 +15,8 @@
 | R5-let-inference | `let` 类型推断 | [implemented] |
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
-| R8-user-generic-class | 用户自定义泛型 class | [planned] |
+| R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
+| R9-user-generic-function | 用户自定义泛型函数 | [implemented]（类型擦除） |
 
 ---
 
@@ -101,13 +102,28 @@
 - **Given** 方法 `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: i32, b: i32) -> i32 { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
 - **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
 
-### R8-user-generic-class — 用户自定义泛型 class [planned]
+### R8-user-generic-class — 用户自定义泛型 class [implemented]（类型擦除）
 
-目标契约：语言 SHALL 允许 `class Box<T> { value: T, }` 形式的用户自定义泛型类型，类型实参在实例化时绑定并参与检查。
+目标契约：语言 SHALL 允许 `class Box<T>` / `class Pair<T, U>` 形式的用户自定义泛型类型；类型参数在检查期登记、按类型擦除执行，解释器与 AOT MUST 输出一致。
 
-- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 当前只接受 name + `{`，不解析类型参数）
-- 约束：当前 `class Box<T>` 无法通过解析；在实现前，本需求 MUST NOT 被文档描述为可用。内置容器泛型（R2）不属于本需求。
-- 约束：泛型实例化与方法泛型化的边界在本规格只声明目标契约，落地设计走 `openspec/changes/<change-id>/` 流程。
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::Any`）、`interp.rs` / `codegen.rs` 的擦除路径
+- 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `any` 处理。
+- 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
+- 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
 
-#### 场景（目标，当前会失败）
-- **Given** `class Box<T> { value: T, }`，**When** 解析，**Then** 当前按非法类体报错；实现后 SHALL 允许 `let b = new Box<i32> { value: 1 };` 并检查 `value` 的 `i32` 类型。
+#### 场景（当前已通过）
+- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<i32> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `io.println(b.get())`，**Then** 都输出 `42`。
+- **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<i32, i32>`，**Then** 检查与执行成功。
+
+### R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
+
+语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `any`，解释器与 AOT MUST 输出一致。
+
+- 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
+- 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<i32>(...)` 语法。
+- 约束：类型参数约束、trait/interface bound、泛型特化 MUST NOT 描述为已实现。
+- 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
+
+#### 场景（当前已通过）
+- **Given** `fn identity<T>(value: T) -> T { return value; }`，**When** `io.println(identity(42))`，**Then** 输出 `42`。
+- **Given** `fn first<T, U>(left: T, right: U) -> T`，**When** `first(7, "ignored")`，**Then** 返回 `7`，解释器与 AOT 一致。

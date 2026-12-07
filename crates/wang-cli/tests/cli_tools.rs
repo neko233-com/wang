@@ -1,0 +1,193 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn scratch(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock before epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("wang-cli-{name}-{}-{nanos}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clean scratch dir");
+    }
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+fn wang() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_wang"))
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("repo root")
+}
+
+#[test]
+fn pprof_prints_json_report() {
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out = wang()
+        .arg("pprof")
+        .arg(&hello)
+        .arg("--json")
+        .output()
+        .expect("run wang pprof");
+    assert!(
+        out.status.success(),
+        "pprof failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"format\": \"wang-pprof/1\""), "{stdout}");
+    assert!(stdout.contains("\"name\": \"m0::main\""), "{stdout}");
+    assert!(stdout.contains("hello wang"), "{stdout}");
+}
+
+#[test]
+fn build_lib_mode_writes_archive_and_manifest() {
+    let dir = scratch("pack-lib");
+    let archive = dir.join("hotpatch.wanglib");
+    let hotpatch = repo_root().join("examples").join("hotpatch");
+    let out = wang()
+        .arg("build")
+        .arg(&hotpatch)
+        .arg("--mode")
+        .arg("lib")
+        .arg("-o")
+        .arg(&archive)
+        .output()
+        .expect("run wang build --mode lib");
+    assert!(
+        out.status.success(),
+        "build --mode lib failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(archive.is_file(), "archive missing");
+    let manifest =
+        std::fs::read_to_string(archive.with_extension("pack.json")).expect("pack manifest");
+    assert!(manifest.contains("\"mode\": \"lib\""), "{manifest}");
+    assert!(manifest.contains("\"target\": \"wanglib-server\""), "{manifest}");
+
+    let run = wang()
+        .arg("run")
+        .arg(&archive)
+        .output()
+        .expect("run archive");
+    assert!(run.status.success(), "archive does not run: {:?}", run);
+    assert!(
+        String::from_utf8_lossy(&run.stdout).contains("server room-42"),
+        "{:?}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn analysis_json_report_is_single_document() {
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out = wang()
+        .arg("analysis")
+        .arg(&hello)
+        .arg("--json")
+        .arg("--top")
+        .arg("3")
+        .output()
+        .expect("run wang analysis");
+    assert!(
+        out.status.success(),
+        "analysis failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("pure JSON report");
+    assert_eq!(doc["format"], "wang-analysis/1");
+    assert_eq!(doc["status"], "exited");
+    assert!(doc["stdout"].as_str().unwrap_or("").contains("hello wang"));
+    assert!(doc["profile"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .any(|row| row["name"] == "m0::main"));
+}
+
+#[test]
+fn build_rejects_unknown_mode() {
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out = wang()
+        .arg("build")
+        .arg(&hello)
+        .arg("--mode")
+        .arg("nonsense")
+        .output()
+        .expect("run wang build");
+    assert!(!out.status.success(), "unknown mode must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("unknown build mode"), "{stderr}");
+}
+
+#[test]
+fn build_bin_rejects_lib_mode() {
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out = wang()
+        .arg("build-bin")
+        .arg(&hello)
+        .arg("--mode")
+        .arg("lib")
+        .output()
+        .expect("run wang build-bin");
+    assert!(!out.status.success(), "build-bin --mode lib must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("build-lib"), "{stderr}");
+}
+
+#[test]
+fn format_rejects_invalid_source_without_rewriting() {
+    let dir = scratch("format-invalid");
+    let file = dir.join("broken.wang");
+    let original = "fn main() {\nlet a = ;\n}\n";
+    std::fs::write(&file, original).expect("write probe");
+    let out = wang()
+        .arg("format")
+        .arg(&file)
+        .output()
+        .expect("run wang format");
+    assert!(!out.status.success(), "invalid source must fail");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read probe"),
+        original,
+        "formatter must not rewrite unparsable source"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn format_preserves_raw_string_contents() {
+    let dir = scratch("format-raw");
+    let file = dir.join("raw.wang");
+    let original = "fn main() {\n    let s = r#\"line1\n  line2\n      line3\"#;\n    io.println(s);\n}\n";
+    std::fs::write(&file, original).expect("write probe");
+    let out = wang()
+        .arg("format")
+        .arg(&file)
+        .output()
+        .expect("run wang format");
+    assert!(
+        out.status.success(),
+        "format failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read probe"),
+        original,
+        "raw string indentation must be byte-for-byte preserved"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

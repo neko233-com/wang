@@ -1,0 +1,6 @@
+fn main() {
+    log.configure("build/logs/app.log", "debug", 4096, 3);
+    log.info("server started");
+    log.info_fields("player joined", json.parse(r#"{"player":"Neko","level":42}"#));
+    log.warn("low memory");
+}

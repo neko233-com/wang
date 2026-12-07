@@ -1,0 +1,16 @@
+import datetime;
+import cron;
+
+fn main() {
+    let release = datetime.of_at(2026, 12, 7, 9, 30, 0, 480);
+    io.println(release.format("yyyy-MM-dd HH:mm:ss ZZ"));
+    io.println(release.to_iso8601());
+
+    let parsed = datetime.parse_iso("2024-02-29T12:34:56Z");
+    io.println(parsed.to_date_string());
+    io.println(datetime.duration_between(parsed, release).to_days());
+
+    let schedule = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
+    let next = schedule.next_after(release.to_epoch_ms());
+    io.println(datetime.from_epoch_ms_at(next, 480).format("yyyy-MM-dd HH:mm"));
+}

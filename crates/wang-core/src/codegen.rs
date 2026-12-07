@@ -8,7 +8,46 @@ use crate::driver::Build;
 
 const RUNTIME: &str = include_str!("wang2cpp_runtime.hpp");
 
+/// Packaging profile for a native build.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BuildMode {
+    /// Backend service: optimized, no console-specific assumptions.
+    Server,
+    /// Desktop app: optimized, same entry point, app metadata define for
+    /// future native UI integration.
+    App,
+}
+
+impl BuildMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "server" => Ok(Self::Server),
+            "app" => Ok(Self::App),
+            other => Err(format!(
+                "unknown build mode `{}` (use server, app or use `build-lib` for lib)",
+                other
+            )),
+        }
+    }
+
+    fn define(self) -> &'static str {
+        match self {
+            Self::Server => "WANG_MODE_SERVER",
+            Self::App => "WANG_MODE_APP",
+        }
+    }
+}
+
 pub fn build_native(build: &Build, out: Option<&Path>, emit_cpp: bool) -> Result<(), String> {
+    build_native_mode(build, out, emit_cpp, BuildMode::Server)
+}
+
+pub fn build_native_mode(
+    build: &Build,
+    out: Option<&Path>,
+    emit_cpp: bool,
+    mode: BuildMode,
+) -> Result<(), String> {
     let cpp = generate(&build.program)?;
     let dir = out
         .map(|p| p.to_path_buf())
@@ -33,17 +72,18 @@ pub fn build_native(build: &Build, out: Option<&Path>, emit_cpp: bool) -> Result
         })?;
         let bat_path = dir.join(format!("{}.build.bat", stem));
         let bat = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /std:c++17 /EHsc /O2 /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}\\\\\"\r\n",
-            vcvars.display(),
-            cpp_path.display(),
-            exe_path.display(),
-            dir.display()
+            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /std:c++17 /EHsc /O2 /DNDEBUG /D{} /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}.obj\" /link /OPT:REF /OPT:ICF\r\n",
+            plain_path(&vcvars),
+            mode.define(),
+            plain_path(&cpp_path),
+            plain_path(&exe_path),
+            stem
         );
         std::fs::write(&bat_path, bat)
             .map_err(|e| format!("cannot write {}: {}", bat_path.display(), e))?;
         let output = Command::new("cmd")
             .arg("/C")
-            .arg(&bat_path)
+            .arg(plain_path(&bat_path))
             .output()
             .map_err(|e| format!("cannot run MSVC: {}", e))?;
         if !output.status.success() {
@@ -54,6 +94,7 @@ pub fn build_native(build: &Build, out: Option<&Path>, emit_cpp: bool) -> Result
             ));
         }
         println!("wang2cpp: built {}", exe_path.display());
+        copy_host_runtime(&dir);
         return Ok(());
     }
 
@@ -61,13 +102,21 @@ pub fn build_native(build: &Build, out: Option<&Path>, emit_cpp: bool) -> Result
     {
         let exe_path = dir.join(stem);
         let compiler = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
-        let output = Command::new(&compiler)
+        let mut command = Command::new(&compiler);
+        command
             .arg("-std=c++17")
             .arg("-O2")
+            .arg("-DNDEBUG")
+            .arg(format!("-D{}", mode.define()))
             .arg("-pthread")
+            .arg("-s")
             .arg(&cpp_path)
             .arg("-o")
-            .arg(&exe_path)
+            .arg(&exe_path);
+        if cfg!(target_os = "linux") {
+            command.arg("-ldl");
+        }
+        let output = command
             .output()
             .map_err(|e| format!("cannot run {}: {}", compiler, e))?;
         if !output.status.success() {
@@ -77,12 +126,50 @@ pub fn build_native(build: &Build, out: Option<&Path>, emit_cpp: bool) -> Result
             ));
         }
         println!("wang2cpp: built {}", exe_path.display());
+        copy_host_runtime(&dir);
         Ok(())
     }
 }
 
-fn find_vcvars() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
+/// Copy the optional plugin host next to the AOT binary. The AOT executable
+/// still runs standalone when `WANG_PLUGIN` is unset; a `.wanglib` can then be
+/// installed/replaced without recompiling the native binary.
+fn copy_host_runtime(dir: &Path) {
+    let file = if cfg!(target_os = "windows") {
+        "wang_host.dll"
+    } else if cfg!(target_os = "macos") {
+        "libwang_host.dylib"
+    } else {
+        "libwang_host.so"
+    };
+    let source = std::env::var("WANG_HOST_RUNTIME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|parent| parent.join(file)))
+        });
+    if let Some(source) = source.filter(|path| path.is_file()) {
+        let target = dir.join(file);
+        if source != target {
+            if let Err(error) = std::fs::copy(&source, &target) {
+                eprintln!(
+                    "wang2cpp: warning: cannot copy plugin host {}: {}",
+                    source.display(),
+                    error
+                );
+            }
+        }
+    }
+}
+
+fn plain_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+fn find_vcvars() -> Option<PathBuf> {    let mut candidates = Vec::new();
     for root in [
         std::env::var("ProgramFiles").ok(),
         std::env::var("ProgramFiles(x86)").ok(),
@@ -178,6 +265,14 @@ fn fn_name(key: &str) -> String {
     format!("fn_{}", sanitize(key))
 }
 
+fn interface_helper(interface_key: &str, method: &str) -> String {
+    format!(
+        "iface_{}_{}",
+        sanitize(interface_key),
+        sanitize(method)
+    )
+}
+
 fn cpp_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -226,6 +321,7 @@ impl<'a> Gen<'a> {
             );
         }
         self.out.push('\n');
+        self.emit_interface_dispatch()?;
 
         let mut globals: Vec<_> = self.program.globals.values().collect();
         globals.sort_by(|a, b| a.key.cmp(&b.key));
@@ -501,7 +597,72 @@ impl<'a> Gen<'a> {
         } else {
             "std::vector<WValue>{}"
         };
+        self.out.push_str(r#"
+#include <cstdlib>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+static int wang_plugin_bootstrap() {
+    const char* plugin = std::getenv("WANG_PLUGIN");
+    if (plugin == nullptr || *plugin == '\0') {
+        return -1;
+    }
+    const bool once = std::getenv("WANG_PLUGIN_ONCE") != nullptr;
+#ifdef _WIN32
+    HMODULE handle = LoadLibraryA("wang_host.dll");
+    if (handle == nullptr) {
+        std::cerr << "wang: cannot load wang_host.dll next to the AOT binary\n";
+        return 127;
+    }
+    using VersionFn = unsigned int (*)();
+    using RunFn = int (*)(const char*);
+    auto version = reinterpret_cast<VersionFn>(GetProcAddress(handle, "wang_host_abi_version"));
+    if (version == nullptr || version() != 1) {
+        std::cerr << "wang: wang_host.dll ABI mismatch\n";
+        return 127;
+    }
+    auto run = reinterpret_cast<RunFn>(GetProcAddress(
+        handle, once ? "wang_host_run" : "wang_host_run_watch"));
+    if (run == nullptr) {
+        std::cerr << "wang: wang_host.dll has no plugin entry point\n";
+        return 127;
+    }
+    return run(plugin);
+#else
+#ifdef __APPLE__
+    const char* library = "libwang_host.dylib";
+#else
+    const char* library = "libwang_host.so";
+#endif
+    void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr) {
+        std::cerr << "wang: cannot load " << library << " next to the AOT binary\n";
+        return 127;
+    }
+    using VersionFn = unsigned int (*)();
+    using RunFn = int (*)(const char*);
+    auto version = reinterpret_cast<VersionFn>(dlsym(handle, "wang_host_abi_version"));
+    if (version == nullptr || version() != 1) {
+        std::cerr << "wang: " << library << " ABI mismatch\n";
+        return 127;
+    }
+    auto run = reinterpret_cast<RunFn>(dlsym(
+        handle, once ? "wang_host_run" : "wang_host_run_watch"));
+    if (run == nullptr) {
+        std::cerr << "wang: " << library << " has no plugin entry point\n";
+        return 127;
+    }
+    return run(plugin);
+#endif
+}
+
+"#);
         self.out.push_str("\nint main(int argc, char** argv) {\n");
+        self.out.push_str("    int plugin = wang_plugin_bootstrap();\n");
+        self.out.push_str("    if (plugin >= 0) return plugin;\n");
         self.out.push_str("    w_set_args(argc, argv);\n");
         self.out.push_str("    try {\n");
         self.out.push_str("        w_init_globals();\n");
@@ -522,6 +683,54 @@ impl<'a> Gen<'a> {
         self.out.push_str("        return 1;\n");
         self.out.push_str("    }\n");
         self.out.push_str("}\n");
+        Ok(())
+    }
+
+    fn emit_interface_dispatch(&mut self) -> Result<(), String> {
+        let mut interfaces: Vec<_> = self.program.interfaces.values().collect();
+        interfaces.sort_by(|a, b| a.key.cmp(&b.key));
+        for interface in interfaces {
+            for method in &interface.methods {
+                let helper = interface_helper(&interface.key, &method.name);
+                let _ = writeln!(
+                    self.out,
+                    "static WValue {}(const WValue& recv, std::vector<WValue> args) {{",
+                    helper
+                );
+                let mut classes: Vec<_> = self.program.structs.values().collect();
+                classes.sort_by(|a, b| a.key.cmp(&b.key));
+                for class in classes {
+                    if !class.implements.contains(&interface.key) {
+                        continue;
+                    }
+                    let method_key = format!("{}::{}", class.key, method.name);
+                    if !self.program.functions.contains_key(&method_key) {
+                        continue;
+                    }
+                    let _ = writeln!(
+                        self.out,
+                        "    if (recv.cls == {}) {{",
+                        cpp_string(&class.name)
+                    );
+                    self.out
+                        .push_str("        std::vector<WValue> all; all.push_back(recv);\n");
+                    self.out
+                        .push_str("        for (auto& value : args) all.push_back(value);\n");
+                    let _ = writeln!(
+                        self.out,
+                        "        return {}(all);",
+                        fn_name(&method_key)
+                    );
+                    self.out.push_str("    }\n");
+                }
+                let _ = writeln!(
+                    self.out,
+                    "    throw std::runtime_error(\"class `\" + recv.cls + \"` does not implement interface method `{}`\");",
+                    method.name
+                );
+                self.out.push_str("}\n");
+            }
+        }
         Ok(())
     }
 
@@ -726,6 +935,70 @@ impl<'a> Gen<'a> {
                 ))
             }
             Res::Builtin { name } => {
+                if name == "http.serve" {
+                    let port = match args.first().map(|arg| &arg.kind) {
+                        Some(ExprKind::Int(port)) => *port,
+                        _ => {
+                            return Err(
+                                "AOT `http.serve` requires an integer literal port".to_string()
+                            )
+                        }
+                    };
+                    let handler = match args.get(1).map(|arg| &arg.kind) {
+                        Some(ExprKind::Str(segs)) => match segs.first() {
+                            Some(StrSeg::Text(text)) => text.clone(),
+                            _ => {
+                                return Err(
+                                    "AOT `http.serve` requires a literal handler name".to_string()
+                                )
+                            }
+                        },
+                        _ => {
+                            return Err(
+                                "AOT `http.serve` requires a literal handler name".to_string()
+                            )
+                        }
+                    };
+                    let key = self
+                        .program
+                        .functions
+                        .keys()
+                        .find(|key| key.rsplit("::").next() == Some(handler.as_str()))
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!(
+                                "AOT `http.serve` handler `{}` was not found in this program",
+                                handler
+                            )
+                        })?;
+                    return Ok(format!(
+                        "w_http_serve({}, [](const std::string& wang_req) {{ return w_display({}(std::vector<WValue>{{WValue::str(wang_req)}})); }})",
+                        port,
+                        fn_name(&key)
+                    ));
+                }
+                if name.starts_with("mock.") {
+                    return Err(format!(
+                        "builtin `{}` is not available in the AOT backend yet; use the interpreter or `.wanglib` runtime",
+                        name
+                    ));
+                }
+                if name == "http.get" || name == "http.post" {
+                    if let Some(Expr {
+                        kind: ExprKind::Str(segs),
+                        ..
+                    }) = args.first()
+                    {
+                        if let Some(StrSeg::Text(text)) = segs.first() {
+                            if text.trim_start().starts_with("https://") {
+                                return Err(format!(
+                                    "builtin `{}` does not support https:// in the AOT backend yet; use http:// or the interpreter",
+                                    name
+                                ));
+                            }
+                        }
+                    }
+                }
                 let values = self.args(args)?;
                 Ok(format!(
                     "w_builtin({}, std::vector<WValue>{{{}}})",
@@ -761,6 +1034,19 @@ impl<'a> Gen<'a> {
                     "{}(std::vector<WValue>{{{}}})",
                     fn_name(&key),
                     all
+                ))
+            }
+            Res::InterfaceMethod { interface, method } => {
+                let ExprKind::Field { base, .. } = &callee.kind else {
+                    return Err("invalid interface method call".to_string());
+                };
+                let receiver = self.expr(base)?;
+                let values = self.args(args)?;
+                Ok(format!(
+                    "{}({}, std::vector<WValue>{{{}}})",
+                    interface_helper(&interface, &method),
+                    receiver,
+                    values
                 ))
             }
             _ => Err(format!(

@@ -1,0 +1,368 @@
+// wang-cron — deterministic 5-field cron for Wang.
+//
+// Fields: minute hour day-of-month month day-of-week
+// Supports: *, ?, lists, ranges, steps, and month/weekday names.
+// Day-of-week is 0=Sunday .. 6=Saturday (7 is accepted as Sunday).
+//
+// The schedule owns a fixed offset in minutes. Named IANA zones and DST
+// transitions will be layered on top of wang-datetime in a later release.
+
+pub class CronSchedule {
+    expression: string,
+    minutes: List<i64>,
+    hours: List<i64>,
+    days: List<i64>,
+    months: List<i64>,
+    weekdays: List<i64>,
+    dom_star: bool,
+    dow_star: bool,
+    offset_minutes: i32,
+
+    pub fn expression() -> string {
+        return self.expression;
+    }
+
+    pub fn offset() -> i32 {
+        return self.offset_minutes;
+    }
+
+    pub fn with_offset(offset_minutes: i32) -> CronSchedule {
+        return new CronSchedule {
+            expression: self.expression,
+            minutes: self.minutes,
+            hours: self.hours,
+            days: self.days,
+            months: self.months,
+            weekdays: self.weekdays,
+            dom_star: self.dom_star,
+            dow_star: self.dow_star,
+            offset_minutes: offset_minutes
+        };
+    }
+
+    pub fn matches_epoch_ms(epoch_ms: i64) -> bool {
+        let local: i64 = epoch_ms + (self.offset_minutes as i64) * 60000;
+        let days: i64 = floor_div(local, 86400000);
+        let rest: i64 = floor_mod(local, 86400000);
+        let ymd: [i64] = civil_from_days(days);
+        let hour: i64 = rest / 3600000;
+        let minute: i64 = (rest % 3600000) / 60000;
+        return matches_fields(self, ymd[0], ymd[1], ymd[2], hour, minute);
+    }
+
+    pub fn matches_date(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> bool {
+        return matches_fields(self, year, month, day, hour, minute);
+    }
+
+    pub fn next_after(epoch_ms: i64) -> i64 {
+        let current: i64 = floor_div(epoch_ms, 60000);
+        var candidate: i64 = (current + 1) * 60000;
+        let limit: i64 = candidate + 5 * 366 * 24 * 60 * 60000;
+        while candidate <= limit {
+            let local: i64 = candidate + (self.offset_minutes as i64) * 60000;
+            let days: i64 = floor_div(local, 86400000);
+            let rest: i64 = floor_mod(local, 86400000);
+            let ymd: [i64] = civil_from_days(days);
+            let year: i64 = ymd[0];
+            let month: i64 = ymd[1];
+            let day: i64 = ymd[2];
+            let hour: i64 = rest / 3600000;
+            let minute: i64 = (rest % 3600000) / 60000;
+            if !self.months.contains(month) {
+                candidate = start_of_next_month(year, month, self.offset_minutes);
+                continue;
+            }
+            if !matches_day(self, year, month, day) {
+                candidate = start_of_day(days + 1, self.offset_minutes);
+                continue;
+            }
+            if !self.hours.contains(hour) {
+                candidate += (60 - minute) * 60000;
+                continue;
+            }
+            if !self.minutes.contains(minute) {
+                candidate += 60000;
+                continue;
+            }
+            return candidate;
+        }
+        panic("cron: no match within five years for " + self.expression);
+        return 0;
+    }
+
+    pub fn next_matches(epoch_ms: i64, count: i64) -> List<i64> {
+        let out: List<i64> = list.new();
+        var cursor: i64 = epoch_ms;
+        var i: i64 = 0;
+        while i < count {
+            cursor = self.next_after(cursor);
+            out.push(cursor);
+            i += 1;
+        }
+        return out;
+    }
+}
+
+pub fn parse(expression: string) -> CronSchedule {
+    return parse_at(expression, 0);
+}
+
+pub fn parse_at(expression: string, offset_minutes: i32) -> CronSchedule {
+    let fields: List<string> = split_words(expression);
+    if fields.len() != 5 {
+        panic("cron: expected 5 fields (minute hour day month weekday), got " + to_string(fields.len()));
+    }
+    let minutes: List<i64> = parse_field(fields.get(0), 0, 59, "minute");
+    let hours: List<i64> = parse_field(fields.get(1), 0, 23, "hour");
+    let days: List<i64> = parse_field(fields.get(2), 1, 31, "day");
+    let months: List<i64> = parse_field(fields.get(3), 1, 12, "month");
+    let weekdays: List<i64> = parse_field(fields.get(4), 0, 6, "weekday");
+    let dom_star: bool = is_star(fields.get(2));
+    let dow_star: bool = is_star(fields.get(4));
+    return new CronSchedule {
+        expression: expression.trim(),
+        minutes: minutes,
+        hours: hours,
+        days: days,
+        months: months,
+        weekdays: weekdays,
+        dom_star: dom_star,
+        dow_star: dow_star,
+        offset_minutes: offset_minutes
+    };
+}
+
+pub fn next(expression: string, from_epoch_ms: i64) -> i64 {
+    return parse(expression).next_after(from_epoch_ms);
+}
+
+pub fn next_at(expression: string, from_epoch_ms: i64, offset_minutes: i32) -> i64 {
+    return parse_at(expression, offset_minutes).next_after(from_epoch_ms);
+}
+
+pub fn matches(expression: string, epoch_ms: i64) -> bool {
+    return parse(expression).matches_epoch_ms(epoch_ms);
+}
+
+fn matches_fields(schedule: CronSchedule, year: i64, month: i64, day: i64, hour: i64, minute: i64) -> bool {
+    if !schedule.minutes.contains(minute) {
+        return false;
+    }
+    if !schedule.hours.contains(hour) {
+        return false;
+    }
+    if !schedule.months.contains(month) {
+        return false;
+    }
+    return matches_day(schedule, year, month, day);
+}
+
+fn matches_day(schedule: CronSchedule, year: i64, month: i64, day: i64) -> bool {
+    let day_ok: bool = schedule.days.contains(day);
+    let cron_dow: i64 = iso_day_of_week(year, month, day) % 7;
+    let dow_ok: bool = schedule.weekdays.contains(cron_dow);
+    if schedule.dom_star && schedule.dow_star {
+        return true;
+    }
+    if schedule.dom_star {
+        return dow_ok;
+    }
+    if schedule.dow_star {
+        return day_ok;
+    }
+    return day_ok || dow_ok;
+}
+
+fn split_words(expression: string) -> List<string> {
+    let parts: [string] = expression.trim().split(" ");
+    let out: List<string> = list.new();
+    var i: i64 = 0;
+    while i < parts.len() {
+        let part: string = parts[i].trim();
+        if part != "" {
+            out.push(part);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+fn is_star(field: string) -> bool {
+    let value: string = field.trim();
+    return value == "*" || value == "?";
+}
+
+fn parse_field(field: string, min_value: i64, max_value: i64, kind: string) -> List<i64> {
+    let out: List<i64> = list.new();
+    let text: string = field.trim();
+    if text == "*" || text == "?" {
+        var i: i64 = min_value;
+        while i <= max_value {
+            out.push(i);
+            i += 1;
+        }
+        return out;
+    }
+    let segments: [string] = text.split(",");
+    var s: i64 = 0;
+    while s < segments.len() {
+        add_segment(out, segments[s].trim(), min_value, max_value, kind);
+        s += 1;
+    }
+    if out.len() == 0 {
+        panic("cron: empty field `" + field + "`");
+    }
+    return out;
+}
+
+fn add_segment(out: List<i64>, segment: string, min_value: i64, max_value: i64, kind: string) {
+    if segment == "" {
+        return;
+    }
+    var body: string = segment;
+    var step: i64 = 1;
+    if segment.contains("/") {
+        let pieces: [string] = segment.split("/");
+        if pieces.len() != 2 {
+            panic("cron: invalid step `" + segment + "`");
+        }
+        body = pieces[0];
+        step = parse_i64(pieces[1]);
+        if step <= 0 {
+            panic("cron: step must be positive in `" + segment + "`");
+        }
+    }
+    var start: i64 = min_value;
+    var end: i64 = max_value;
+    if body != "*" && body != "?" {
+        if body.contains("-") {
+            let range: [string] = body.split("-");
+            if range.len() != 2 {
+                panic("cron: invalid range `" + segment + "`");
+            }
+            start = atom_value(range[0], kind);
+            end = atom_value(range[1], kind);
+        } else {
+            start = atom_value(body, kind);
+            end = start;
+        }
+    }
+    if start < min_value || end > max_value || start > end {
+        panic("cron: value out of range in `" + segment + "`");
+    }
+    var value: i64 = start;
+    while value <= end {
+        add_unique(out, normalize_value(value, kind));
+        value += step;
+    }
+}
+
+fn add_unique(out: List<i64>, value: i64) {
+    if !out.contains(value) {
+        out.push(value);
+    }
+}
+
+fn normalize_value(value: i64, kind: string) -> i64 {
+    if kind == "weekday" && value == 7 {
+        return 0;
+    }
+    return value;
+}
+
+fn atom_value(token: string, kind: string) -> i64 {
+    let value: string = token.trim().to_upper();
+    if kind == "month" {
+        let names: [string] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+        var i: i64 = 0;
+        while i < 12 {
+            if value == names[i] {
+                return i + 1;
+            }
+            i += 1;
+        }
+    }
+    if kind == "weekday" {
+        let names: [string] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+        var i: i64 = 0;
+        while i < 7 {
+            if value == names[i] {
+                return i;
+            }
+            i += 1;
+        }
+    }
+    if value == "" {
+        panic("cron: empty value in `" + token + "`");
+    }
+    return parse_i64(value);
+}
+
+fn floor_div(value: i64, divisor: i64) -> i64 {
+    var q: i64 = value / divisor;
+    if value % divisor < 0 {
+        q -= 1;
+    }
+    return q;
+}
+
+fn floor_mod(value: i64, divisor: i64) -> i64 {
+    var r: i64 = value % divisor;
+    if r < 0 {
+        r += divisor;
+    }
+    return r;
+}
+
+fn start_of_day(day_number: i64, offset_minutes: i32) -> i64 {
+    return day_number * 86400000 - (offset_minutes as i64) * 60000;
+}
+
+fn start_of_next_month(year: i64, month: i64, offset_minutes: i32) -> i64 {
+    var y: i64 = year;
+    var m: i64 = month + 1;
+    if m > 12 {
+        m = 1;
+        y += 1;
+    }
+    return days_from_civil(y, m, 1) * 86400000 - (offset_minutes as i64) * 60000;
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    var y: i64 = year;
+    if month <= 2 {
+        y = year - 1;
+    }
+    let era: i64 = floor_div(y, 400);
+    let yoe: i64 = y - era * 400;
+    var mp: i64 = month + 9;
+    if month > 2 {
+        mp = month - 3;
+    }
+    let doy: i64 = (153 * mp + 2) / 5 + day - 1;
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+fn civil_from_days(days: i64) -> [i64] {
+    let z: i64 = days + 719468;
+    let era: i64 = floor_div(z, 146097);
+    let doe: i64 = z - era * 146097;
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    var y: i64 = yoe + era * 400;
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: i64 = (5 * doy + 2) / 153;
+    let d: i64 = doy - (153 * mp + 2) / 5 + 1;
+    var m: i64 = mp + 3;
+    if mp >= 10 {
+        m = mp - 9;
+    }
+    if m <= 2 {
+        y += 1;
+    }
+    return [y, m, d];
+}
+
+fn iso_day_of_week(year: i64, month: i64, day: i64) -> i64 {
+    return floor_mod(days_from_civil(year, month, day) + 3, 7) + 1;
+}

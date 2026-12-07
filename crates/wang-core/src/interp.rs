@@ -1,11 +1,12 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use crate::analysis::AnalysisSink;
 use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res, StructDef};
 use crate::host::Host;
+use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
 use crate::types::{FloatTy, Type};
 use crate::value::{values_equal, Obj, Value};
@@ -132,9 +133,13 @@ pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
     globals: HashMap<String, Value>,
+    mocks: HashMap<String, Value>,
     functions: HashMap<String, Rc<FnDef>>,
     structs: HashMap<String, Rc<StructDef>>,
     call_depth: usize,
+    profiler: Option<Profiler>,
+    analysis: Option<AnalysisSink>,
+    analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
     rng_state: u64,
@@ -157,9 +162,13 @@ impl<H: Host> Vm<H> {
             project: None,
             host,
             globals: HashMap::new(),
+            mocks: HashMap::new(),
             functions: HashMap::new(),
             structs: HashMap::new(),
             call_depth: 0,
+            profiler: None,
+            analysis: None,
+            analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
             rng_state: seed | 1,
@@ -172,6 +181,36 @@ impl<H: Host> Vm<H> {
 
     pub fn host(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    /// Mock registry used by tests: replace a named dependency without
+    /// requiring closures or function values.
+    pub fn mock_set(&mut self, name: &str, value: Value) {
+        self.mocks.insert(name.to_string(), value);
+    }
+
+    pub fn mock_get(&self, name: &str) -> Option<Value> {
+        self.mocks.get(name).cloned()
+    }
+
+    pub fn mock_clear(&mut self) {
+        self.mocks.clear();
+    }
+
+    /// Enable the instrumented function profiler for subsequent calls.
+    pub fn enable_profiler(&mut self) {
+        self.profiler = Some(Profiler::new());
+    }
+
+    pub fn profiler(&self) -> Option<&Profiler> {
+        self.profiler.as_ref()
+    }
+
+    /// Attach a thread-safe analysis sink. Enables function profiling and
+    /// publishes stack/heap snapshots while the program runs.
+    pub fn attach_analysis(&mut self, sink: AnalysisSink) {
+        self.enable_profiler();
+        self.analysis = Some(sink);
     }
 
     /// A handle shared with a file watcher. The watcher publishes a newly
@@ -311,6 +350,45 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn run(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        if let Some(sink) = &self.analysis {
+            sink.set_heap(crate::value::heap_live_count());
+        }
+        let result = self.run_inner();
+        if let Some(sink) = &self.analysis {
+            let elapsed_ms = self
+                .profiler
+                .as_ref()
+                .map(|profiler| profiler.elapsed().as_secs_f64() * 1000.0)
+                .unwrap_or(0.0);
+            match &result {
+                Ok(code) => sink.finish(
+                    "exited",
+                    Some(*code as i64),
+                    None,
+                    None,
+                    elapsed_ms,
+                    self.profiler
+                        .as_ref()
+                        .map(|profiler| profiler.report())
+                        .unwrap_or_default(),
+                ),
+                Err(diags) => sink.finish(
+                    "error",
+                    None,
+                    diags.first().map(|diag| diag.message.clone()),
+                    Some(crate::source::render_diagnostics(diags)),
+                    elapsed_ms,
+                    self.profiler
+                        .as_ref()
+                        .map(|profiler| profiler.report())
+                        .unwrap_or_default(),
+                ),
+            }
+        }
+        result
+    }
+
+    fn run_inner(&mut self) -> Result<i32, Vec<Diagnostic>> {
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
@@ -500,7 +578,27 @@ impl<H: Host> Vm<H> {
             scopes[0].insert(name.clone(), value);
         }
         let body = f.body.as_ref().unwrap();
-        let flow = self.exec_block(f.module, &mut scopes, body, false)?;
+        let analysis = self.analysis.clone();
+        if let Some(sink) = &analysis {
+            sink.enter(&f.key);
+        }
+        let profile = self
+            .profiler
+            .is_some()
+            .then(|| (f.key.clone(), std::time::Instant::now()));
+        let flow_result = self.exec_block(f.module, &mut scopes, body, false);
+        if let Some((key, started)) = profile {
+            if let Some(profiler) = self.profiler.as_mut() {
+                profiler.record(&key, started.elapsed());
+            }
+        }
+        if let Some(sink) = &analysis {
+            sink.exit();
+            if sink.calls() % 128 == 0 {
+                sink.set_heap(crate::value::heap_live_count());
+            }
+        }
+        let flow = flow_result?;
         Ok(match flow {
             Flow::Return(v) => v,
             Flow::Normal => Value::Void,
@@ -531,6 +629,14 @@ impl<H: Host> Vm<H> {
                 flow => {
                     result = flow;
                     break;
+                }
+            }
+            if self.analysis.is_some() {
+                self.analysis_stmts = self.analysis_stmts.wrapping_add(1);
+                if self.analysis_stmts % 16 == 0 {
+                    if let Some(sink) = &self.analysis {
+                        sink.set_heap(crate::value::heap_live_count());
+                    }
                 }
             }
         }
@@ -903,6 +1009,31 @@ impl<H: Host> Vm<H> {
                         let values = self.eval_args(module, scopes, args)?;
                         self.call_method(&key, receiver, values, expr.span)
                     }
+                    Res::InterfaceMethod { method, .. } => {
+                        let ExprKind::Field { base, .. } = &callee.kind else {
+                            return Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                "invalid interface method call",
+                            ));
+                        };
+                        let receiver = self.eval(module, scopes, base)?;
+                        let runtime_key = match &receiver {
+                            Value::Obj(obj) => {
+                                let key = obj.borrow().key.clone();
+                                format!("{}::{}", key, method)
+                            }
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    module,
+                                    expr.span,
+                                    "interface method receiver is not a class instance",
+                                ))
+                            }
+                        };
+                        let values = self.eval_args(module, scopes, args)?;
+                        self.call_method(&runtime_key, receiver, values, expr.span)
+                    }
                     _ => Err(RuntimeError::new(
                         module,
                         expr.span,
@@ -939,7 +1070,7 @@ impl<H: Host> Vm<H> {
                 let idx = self.eval(module, scopes, index)?;
                 let i = idx.as_i64().unwrap_or(-1);
                 match target {
-                    Value::Array(items) => {
+                    Value::Array(items) | Value::List(items) => {
                         let items = items.borrow();
                         if i < 0 || i as usize >= items.len() {
                             return Err(RuntimeError::new(
@@ -994,11 +1125,11 @@ impl<H: Host> Vm<H> {
                     };
                     values.push((field_name.clone(), value));
                 }
-                Ok(Value::Obj(Rc::new(RefCell::new(Obj {
+                Ok(Value::obj(Obj {
                     key,
                     name: def.name.clone(),
                     fields: values,
-                }))))
+                }))
             }
             ExprKind::Cast { expr: inner, .. } => {
                 let value = self.eval(module, scopes, inner)?;
@@ -1088,7 +1219,7 @@ impl<H: Host> Vm<H> {
                 let idx = self.eval(module, scopes, index)?;
                 let i = idx.as_i64().unwrap_or(-1);
                 match array {
-                    Value::Array(items) => {
+                    Value::Array(items) | Value::List(items) => {
                         let mut items = items.borrow_mut();
                         if i < 0 || i as usize >= items.len() {
                             return Err(RuntimeError::new(
@@ -1309,11 +1440,12 @@ fn default_value(ty: &Type) -> Value {
         Type::Str => Value::str(""),
         Type::Json => Value::json(serde_json::Value::Null),
         Type::Array(_) => Value::array(Vec::new()),
-        Type::List(_) => Value::List(Rc::new(RefCell::new(Vec::new()))),
-        Type::Map(_, _) => Value::Map(Rc::new(RefCell::new(Vec::new()))),
-        Type::Set(_) => Value::Set(Rc::new(RefCell::new(Vec::new()))),
-        Type::Queue(_) => Value::Queue(Rc::new(RefCell::new(std::collections::VecDeque::new()))),
+        Type::List(_) => Value::list(Vec::new()),
+        Type::Map(_, _) => Value::map(Vec::new()),
+        Type::Set(_) => Value::set(Vec::new()),
+        Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
         Type::Struct(_) => Value::Void,
+        Type::Any => Value::Void,
         Type::LitInt(v) => Value::Int(*v),
         Type::LitFloat(bits) => Value::Float(f64::from_bits(*bits)),
         Type::Error => Value::Void,

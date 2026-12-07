@@ -10,7 +10,8 @@ pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
         "io" | "math" | "time" | "random" | "fs" | "os" | "net" | "ws" | "json" | "yaml"
-            | "reflect" | "list" | "map" | "set" | "queue"
+            | "reflect" | "list" | "map" | "set" | "queue" | "gc" | "log" | "uuid"
+            | "crypto" | "compress" | "http" | "mock"
     )
 }
 
@@ -40,6 +41,7 @@ pub struct FnDef {
     pub key: String,
     pub module: usize,
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<(String, Type)>,
     pub ret: Type,
     pub body: Option<Block>,
@@ -55,6 +57,8 @@ pub struct StructDef {
     pub key: String,
     pub module: usize,
     pub name: String,
+    pub type_params: Vec<String>,
+    pub implements: Vec<String>,
     pub fields: Vec<(String, Type, Vec<Annotation>)>,
     pub annotations: Vec<Annotation>,
     pub span: Span,
@@ -68,6 +72,29 @@ impl StructDef {
             .find(|(n, _, _)| n == name)
             .map(|(_, t, _)| t)
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct InterfaceDef {
+    pub key: String,
+    pub module: usize,
+    pub name: String,
+    pub methods: Vec<FnDef>,
+    pub annotations: Vec<Annotation>,
+    pub span: Span,
+    pub is_pub: bool,
+}
+
+impl InterfaceDef {
+    pub fn method(&self, name: &str) -> Option<&FnDef> {
+        self.methods.iter().find(|method| method.name == name)
+    }
+}
+
+fn types_compatible(left: &Type, right: &Type) -> bool {
+    left == right
+        || matches!(left, Type::Any | Type::Error)
+        || matches!(right, Type::Any | Type::Error)
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +128,10 @@ pub enum Res {
     UserMethod {
         key: String,
         owner: String,
+    },
+    InterfaceMethod {
+        interface: String,
+        method: String,
     },
     Global {
         module: usize,
@@ -276,6 +307,7 @@ pub struct CheckedProject {
     pub resolutions: Vec<Res>,
     pub functions: HashMap<String, FnDef>,
     pub structs: HashMap<String, StructDef>,
+    pub interfaces: HashMap<String, InterfaceDef>,
     pub globals: HashMap<String, GlobalDef>,
     pub reflection: Reflection,
 }
@@ -306,6 +338,7 @@ pub fn check(mut modules: Vec<ModuleUnit>, entry: usize) -> Result<CheckedProjec
         resolutions: vec![Res::None; total],
         functions: HashMap::new(),
         structs: HashMap::new(),
+        interfaces: HashMap::new(),
         globals: HashMap::new(),
         diagnostics: Vec::new(),
         current_module: entry,
@@ -314,6 +347,7 @@ pub fn check(mut modules: Vec<ModuleUnit>, entry: usize) -> Result<CheckedProjec
         loop_depth: 0,
         in_global_init: false,
         async_depth: 0,
+        generic_params: std::collections::HashSet::new(),
     };
     checker.run();
     if checker
@@ -333,6 +367,7 @@ struct Checker {
     resolutions: Vec<Res>,
     functions: HashMap<String, FnDef>,
     structs: HashMap<String, StructDef>,
+    interfaces: HashMap<String, InterfaceDef>,
     globals: HashMap<String, GlobalDef>,
     diagnostics: Vec<Diagnostic>,
     current_module: usize,
@@ -341,6 +376,7 @@ struct Checker {
     loop_depth: usize,
     in_global_init: bool,
     async_depth: usize,
+    generic_params: std::collections::HashSet<String>,
 }
 
 impl Checker {
@@ -378,26 +414,142 @@ impl Checker {
             .flat_map(|m| m.ast.items.iter().cloned().map(move |i| (m.id, i)))
             .collect();
 
+        for (mid, item) in &items {
+            if let Item::Interface(decl) = item {
+                self.register_interface(*mid, decl.clone());
+            }
+        }
         for (mid, item) in items {
             match item {
                 Item::Struct(decl) => self.register_struct(mid, decl),
                 Item::Fn(decl) => self.register_fn(mid, decl),
+                Item::Interface(_) => {}
                 Item::Global(decl) => self.register_global(mid, decl),
                 Item::Import(_) => {}
             }
         }
     }
 
-    fn register_struct(&mut self, module: usize, decl: StructDecl) {
+    fn register_interface(&mut self, module: usize, decl: InterfaceDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.structs.contains_key(&key) {
+        if self.interfaces.contains_key(&key) || self.structs.contains_key(&key) {
             self.error(
                 module,
                 decl.span,
-                format!("duplicate struct `{}` in this module", decl.name),
+                format!("duplicate type `{}` in this module", decl.name),
             );
             return;
         }
+        self.interfaces.insert(
+            key.clone(),
+            InterfaceDef {
+                key: key.clone(),
+                module,
+                name: decl.name.clone(),
+                methods: Vec::new(),
+                annotations: decl.annotations.clone(),
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+
+        let mut methods = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for method in decl.methods {
+            if !seen.insert(method.name.clone()) {
+                self.error(
+                    module,
+                    method.span,
+                    format!("duplicate interface method `{}`", method.name),
+                );
+                continue;
+            }
+            let params = method
+                .params
+                .iter()
+                .map(|param| (param.name.clone(), self.resolve_type(&param.ty, module)))
+                .collect();
+            let ret = method
+                .ret
+                .as_ref()
+                .map(|ty| self.resolve_type(ty, module))
+                .unwrap_or(Type::Void);
+            methods.push(FnDef {
+                key: format!("{}::{}", key, method.name),
+                module,
+                name: method.name,
+                type_params: Vec::new(),
+                params,
+                ret,
+                body: None,
+                annotations: method.annotations,
+                span: method.span,
+                is_pub: true,
+                is_extern: true,
+                is_async: method.is_async,
+            });
+        }
+        if let Some(interface) = self.interfaces.get_mut(&key) {
+            interface.methods = methods;
+        }
+    }
+
+    fn split_qualified(name: &str) -> Option<(&str, &str)> {
+        name.split_once("::").or_else(|| name.split_once('.'))
+    }
+
+    fn named_type_key(&self, module: usize, name: &str) -> Option<String> {
+        if let Some((alias, bare)) = Self::split_qualified(name) {
+            self.modules[module]
+                .aliases
+                .get(alias)
+                .map(|target| format!("m{}::{}", target, bare))
+        } else {
+            Some(format!("m{}::{}", module, name))
+        }
+    }
+
+    fn assignable_to(&self, from: &Type, to: &Type) -> bool {
+        if assignable(from, to) {
+            return true;
+        }
+        match (from, to) {
+            (Type::Struct(class), Type::Struct(interface)) => self
+                .structs
+                .get(class)
+                .map(|def| def.implements.iter().any(|implemented| implemented == interface))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn register_struct(&mut self, module: usize, decl: StructDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate type `{}` in this module", decl.name),
+            );
+            return;
+        }
+        // Register the name before resolving field types so self-referential
+        // classes such as `class Node { children: List<Node> }` resolve.
+        self.structs.insert(
+            key.clone(),
+            StructDef {
+                key: key.clone(),
+                module,
+                name: decl.name.clone(),
+                type_params: decl.type_params.clone(),
+                implements: Vec::new(),
+                fields: Vec::new(),
+                annotations: decl.annotations.clone(),
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+        self.generic_params = decl.type_params.iter().cloned().collect();
         let mut fields = Vec::new();
         for field in &decl.fields {
             if fields.iter().any(|(n, _, _)| n == &field.name) {
@@ -414,12 +566,19 @@ impl Checker {
             }
             fields.push((field.name.clone(), ty, field.annotations.clone()));
         }
+        let implements = decl
+            .implements
+            .iter()
+            .filter_map(|name| self.named_type_key(module, name))
+            .collect();
         self.structs.insert(
             key.clone(),
             StructDef {
                 key: key.clone(),
                 module,
                 name: decl.name.clone(),
+                type_params: decl.type_params.clone(),
+                implements,
                 fields,
                 annotations: decl.annotations.clone(),
                 span: decl.span,
@@ -428,6 +587,68 @@ impl Checker {
         );
         for method in &decl.methods {
             self.register_method(module, &decl.name, method);
+        }
+        self.generic_params.clear();
+        for interface_name in &decl.implements {
+            self.verify_implements(module, &decl.name, interface_name, decl.span);
+        }
+    }
+
+    fn verify_implements(&mut self, module: usize, class: &str, interface_name: &str, span: Span) {
+        let target = if let Some((alias, name)) = Self::split_qualified(interface_name) {
+            match self.modules[module].aliases.get(alias) {
+                Some(target) => format!("m{}::{}", target, name),
+                None => {
+                    self.error(module, span, format!("unknown module alias `{}`", alias));
+                    return;
+                }
+            }
+        } else {
+            format!("m{}::{}", module, interface_name)
+        };
+        let interface = match self.interfaces.get(&target) {
+            Some(interface) => interface.clone(),
+            None => {
+                self.error(
+                    module,
+                    span,
+                    format!("class `{}` implements unknown interface `{}`", class, interface_name),
+                );
+                return;
+            }
+        };
+        for required in &interface.methods {
+            let key = format!("m{}::{}::{}", module, class, required.name);
+            let actual = match self.functions.get(&key) {
+                Some(actual) => actual,
+                None => {
+                    self.error(
+                        module,
+                        span,
+                        format!(
+                            "class `{}` does not implement interface method `{}`",
+                            class, required.name
+                        ),
+                    );
+                    continue;
+                }
+            };
+            let params_match = actual.params.len() == required.params.len()
+                && actual
+                    .params
+                    .iter()
+                    .zip(&required.params)
+                    .all(|((_, a), (_, b))| types_compatible(a, b));
+            if !params_match || !types_compatible(&actual.ret, &required.ret) {
+                self.error(
+                    module,
+                    span,
+                    format!(
+                        "method `{}` signature does not match interface `{}`",
+                        required.name, interface.name
+                    ),
+                );
+            }
         }
     }
 
@@ -441,6 +662,14 @@ impl Checker {
             );
             return;
         }
+        let outer = self.generic_params.clone();
+        let mut method_type_params: Vec<String> = outer.iter().cloned().collect();
+        for param in &decl.type_params {
+            if !method_type_params.contains(param) {
+                method_type_params.push(param.clone());
+            }
+        }
+        self.generic_params = method_type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
             if p.name == "self" {
@@ -466,12 +695,14 @@ impl Checker {
             .as_ref()
             .map(|t| self.resolve_type(t, module))
             .unwrap_or(Type::Void);
+        self.generic_params = outer;
         self.functions.insert(
             key.clone(),
             FnDef {
                 key,
                 module,
                 name: format!("{}.{}", class, decl.name),
+                type_params: method_type_params,
                 params,
                 ret,
                 body: decl.body.clone(),
@@ -494,6 +725,7 @@ impl Checker {
             );
             return;
         }
+        self.generic_params = decl.type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
             if params.iter().any(|(n, _)| n == &p.name) {
@@ -515,6 +747,7 @@ impl Checker {
             .as_ref()
             .map(|t| self.resolve_type(t, module))
             .unwrap_or(Type::Void);
+        self.generic_params.clear();
         let is_extern = decl.body.is_none();
         if let Some(body) = &decl.body {
             if let Some(last) = decl.params.last() {
@@ -528,6 +761,7 @@ impl Checker {
                 key,
                 module,
                 name: decl.name,
+                type_params: decl.type_params,
                 params,
                 ret,
                 body: decl.body,
@@ -639,6 +873,7 @@ impl Checker {
             }
             self.current_module = f.module;
             self.current_ret = f.ret.clone();
+            self.generic_params = f.type_params.iter().cloned().collect();
             self.loop_depth = 0;
             self.in_global_init = false;
             self.async_depth = usize::from(f.is_async);
@@ -738,6 +973,7 @@ impl Checker {
             resolutions: self.resolutions.clone(),
             functions: self.functions.clone(),
             structs: self.structs.clone(),
+            interfaces: self.interfaces.clone(),
             globals: self.globals.clone(),
             reflection,
         }
@@ -762,6 +998,9 @@ impl Checker {
                 name,
                 args,
             } => {
+                if qualifier.is_none() && self.generic_params.contains(name) {
+                    return Type::Any;
+                }
                 if !args.is_empty() {
                     if qualifier.is_some() {
                         self.error(
@@ -800,6 +1039,25 @@ impl Checker {
                             Type::Error
                         }
                         _ => {
+                            if qualifier.is_none() {
+                                let key = format!("m{}::{}", module, name);
+                                if let Some(def) = self.structs.get(&key) {
+                                    if def.type_params.len() == resolved.len() {
+                                        return Type::Struct(key);
+                                    }
+                                    self.error(
+                                        module,
+                                        tr.span,
+                                        format!(
+                                            "struct `{}` expects {} type argument(s), found {}",
+                                            name,
+                                            def.type_params.len(),
+                                            resolved.len()
+                                        ),
+                                    );
+                                    return Type::Error;
+                                }
+                            }
                             self.error(
                                 module,
                                 tr.span,
@@ -829,20 +1087,31 @@ impl Checker {
                             );
                             Type::Error
                         }
-                        None => {
-                            self.error(
-                                module,
-                                tr.span,
-                                format!("module `{}` has no struct `{}`", q, name),
-                            );
-                            Type::Error
-                        }
+                        None => match self.interfaces.get(&key) {
+                            Some(interface) if interface.is_pub => Type::Struct(key),
+                            Some(_) => {
+                                self.error(
+                                    module,
+                                    tr.span,
+                                    format!("interface `{}.{}` is private", q, name),
+                                );
+                                Type::Error
+                            }
+                            None => {
+                                self.error(
+                                    module,
+                                    tr.span,
+                                    format!("module `{}` has no struct or interface `{}`", q, name),
+                                );
+                                Type::Error
+                            }
+                        },
                     }
                 } else if let Some(builtin) = Type::from_name(name) {
                     builtin
                 } else {
                     let key = format!("m{}::{}", module, name);
-                    if self.structs.contains_key(&key) {
+                    if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
                     } else {
                         self.error(module, tr.span, format!("unknown type `{}`", name));
@@ -1170,13 +1439,13 @@ impl Checker {
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);
                 self.check_index(index);
-                if let Type::Array(inner) = base_ty {
+                if let Type::Array(inner) | Type::List(inner) = base_ty {
                     let ty = *inner;
                     self.set_type(e.id, ty.clone());
                     ty
                 } else {
                     if !base_ty.is_error() {
-                        self.error(module, e.span, "only arrays can be indexed");
+                        self.error(module, e.span, "only arrays and lists can be indexed");
                     }
                     Type::Error
                 }
@@ -1376,7 +1645,7 @@ impl Checker {
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);
                 self.check_index(index);
-                if let Type::Array(inner) = base_ty {
+                if let Type::Array(inner) | Type::List(inner) = base_ty {
                     *inner
                 } else {
                     if !base_ty.is_error() {
@@ -1400,7 +1669,7 @@ impl Checker {
                 for item in items {
                     let expected_ref = if first && elem_expected.is_none() {
                         None
-                    } else if elem_ty.is_error() {
+                    } else if elem_ty.is_error() || elem_ty.is_literal() {
                         None
                     } else {
                         Some(&elem_ty)
@@ -1414,9 +1683,33 @@ impl Checker {
                     } else if !elem_ty.is_error() && !ty.is_error() && ty != elem_ty {
                         // Try to unify literals.
                         if ty.is_literal() {
-                            self.coerce(item, ty.clone(), &elem_ty);
+                            if elem_ty.is_literal() {
+                                if elem_ty.is_int() && ty.is_float() {
+                                    elem_ty = settle_literal(ty.clone());
+                                } else if elem_ty.is_float() && ty.is_int() {
+                                    self.coerce(item, ty.clone(), &elem_ty);
+                                } else {
+                                    elem_ty = settle_literal(elem_ty.clone());
+                                    self.set_type(item.id, elem_ty.clone());
+                                }
+                            } else {
+                                self.coerce(item, ty.clone(), &elem_ty);
+                            }
                         } else if elem_ty.is_literal() {
-                            elem_ty = ty.clone();
+                            if elem_ty.is_numeric() && ty.is_numeric() {
+                                elem_ty = ty.clone();
+                            } else {
+                                self.error(
+                                    module,
+                                    item.span,
+                                    format!(
+                                        "array elements must all have the same type: expected `{}`, found `{}`",
+                                        settle_literal(elem_ty.clone()),
+                                        ty
+                                    ),
+                                );
+                                elem_ty = Type::Error;
+                            }
                         } else {
                             self.error(
                                 module,
@@ -1428,6 +1721,9 @@ impl Checker {
                             );
                         }
                     }
+                }
+                if elem_ty.is_literal() {
+                    elem_ty = settle_literal(elem_ty);
                 }
                 if items.is_empty() && elem_expected.is_none() {
                     self.error(
@@ -1574,7 +1870,7 @@ impl Checker {
             (Type::Queue(inner), Type::Queue(_)) if inner.is_error() => {}
             (Type::Map(k, v), Type::Map(_, _)) if k.is_error() || v.is_error() => {}
             (a, b) if a == b => {}
-            (a, b) if assignable(a, b) => {}
+            (a, b) if self.assignable_to(a, b) => {}
             _ => {
                 self.error(
                     module,
@@ -1912,6 +2208,19 @@ impl Checker {
                     );
                     return f.ret;
                 }
+                if let Some(interface) = self.interfaces.get(key).cloned() {
+                    if let Some(method) = interface.method(name).cloned() {
+                        self.check_call_args(&method, args, callee.span);
+                        self.set_res(
+                            call.id,
+                            Res::InterfaceMethod {
+                                interface: key.clone(),
+                                method: name.clone(),
+                            },
+                        );
+                        return method.ret;
+                    }
+                }
             }
             if let Some(ret) = self.check_method(base_ty.clone(), name, args, callee.span, call) {
                 return ret;
@@ -1997,6 +2306,8 @@ impl Checker {
                 "len" => (vec![], Type::Int(IntTy::I32)),
                 "push" => (vec![(**inner).clone()], Type::Void),
                 "pop" => (vec![], (**inner).clone()),
+                "get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+                "set" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
                 "insert" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
                 "remove" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
                 "clear" => (vec![], Type::Void),
@@ -2197,7 +2508,7 @@ impl Checker {
             "parse_f64" => simple(self, args, &[Type::Str], Type::Float(FloatTy::F64)),
             "panic" => simple(self, args, &[Type::Str], Type::Void),
             "assert" => simple(self, args, &[Type::Bool], Type::Void),
-            "assert_eq" => {
+            "assert_eq" | "assert_ne" => {
                 if args.len() != 2 {
                     self.error(module, span, "`assert_eq` expects two arguments");
                 }
@@ -2303,8 +2614,31 @@ impl Checker {
                 simple(self, args, &[Type::Int(IntTy::I64)], Type::Str)
             }
             "ws.connect" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "ws.listen" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "ws.accept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
             "ws.send" => simple(self, args, &[Type::Int(IntTy::I64), Type::Str], Type::Void),
             "ws.recv" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Str),
+            "gc.collect" => simple(self, args, &[], Type::Int(IntTy::I64)),
+            "log.configure" => simple(
+                self,
+                args,
+                &[
+                    Type::Str,
+                    Type::Str,
+                    Type::Int(IntTy::I64),
+                    Type::Int(IntTy::I64),
+                ],
+                Type::Void,
+            ),
+            "log.set_level" => simple(self, args, &[Type::Str], Type::Void),
+            "log.set_format" => simple(self, args, &[Type::Str], Type::Void),
+            "log.level" => simple(self, args, &[], Type::Str),
+            "log.flush" => simple(self, args, &[], Type::Void),
+            "log.trace" | "log.debug" | "log.info" | "log.warn" | "log.error" => {
+                simple(self, args, &[Type::Str], Type::Void)
+            }
+            "log.info_fields" => simple(self, args, &[Type::Str, Type::Json], Type::Void),
+            "log.event" => simple(self, args, &[Type::Str, Type::Str, Type::Json], Type::Void),
             "json.parse" => simple(self, args, &[Type::Str], Type::Json),
             "json.stringify" | "json.pretty" => {
                 simple(self, args, &[Type::Json], Type::Str)
@@ -2360,6 +2694,39 @@ impl Checker {
                 &[],
                 Type::Queue(Box::new(Type::Error)),
             ),
+            "uuid.new" | "uuid.v7" => simple(self, args, &[], Type::Str),
+            "mock.set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),
+            "mock.get" => simple(self, args, &[Type::Str], Type::Str),
+            "mock.get_i64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "mock.get_bool" => simple(self, args, &[Type::Str], Type::Bool),
+            "mock.has" => simple(self, args, &[Type::Str], Type::Bool),
+            "mock.clear" => simple(self, args, &[], Type::Void),
+            "crypto.sha256" | "crypto.sha512" | "crypto.base64_encode"
+            | "crypto.base64_decode" | "crypto.hex_encode" | "crypto.hex_decode"
+            | "compress.gzip_base64" | "compress.gunzip_base64" | "compress.zlib_base64"
+            | "compress.unzlib_base64" => simple(self, args, &[Type::Str], Type::Str),
+            "crypto.hmac_sha256" => {
+                simple(self, args, &[Type::Str, Type::Str], Type::Str)
+            }
+            "crypto.pbkdf2_sha256" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Str, Type::Int(IntTy::I64)],
+                Type::Str,
+            ),
+            "http.method" | "http.path" | "http.query" => {
+                simple(self, args, &[Type::Str], Type::Str)
+            }
+            "http.header" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
+            "http.response" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Str, Type::Str],
+                Type::Str,
+            ),
+            "http.get" => simple(self, args, &[Type::Str], Type::Json),
+            "http.post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
+            "http.serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),
             _ => return None,
         };
         Some(ret)
@@ -2378,6 +2745,7 @@ fn type_has_infer_error(ty: &Type) -> bool {
 fn assignable(from: &Type, to: &Type) -> bool {    use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
+        (_, Any) | (Any, _) => true,
         (Int(a), Int(b)) => a.bits() <= b.bits(),
         (UInt(a), UInt(b)) => a.bits() <= b.bits(),
         (Float(FloatTy::F32), Float(FloatTy::F64)) => true,

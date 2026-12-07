@@ -11,6 +11,7 @@ pub struct ModuleAst {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Interface(InterfaceDecl),
     Global(GlobalDecl),
     Import(ImportDecl),
 }
@@ -20,6 +21,7 @@ pub struct FnDecl {
     pub name: String,
     pub is_pub: bool,
     pub is_async: bool,
+    pub type_params: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub params: Vec<Param>,
     pub ret: Option<TypeRef>,
@@ -45,7 +47,18 @@ pub struct StructDecl {
     pub name: String,
     pub is_pub: bool,
     pub annotations: Vec<Annotation>,
+    pub type_params: Vec<String>,
+    pub implements: Vec<String>,
     pub fields: Vec<FieldDecl>,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub annotations: Vec<Annotation>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }
@@ -107,8 +120,22 @@ impl AnnoValue {
 
 impl Annotation {
     /// Look up a named argument, falling back to positional arguments by
-    /// index (for example `"0"`).
+    /// index (for example `"0"`). The Java-style `"value"` key maps to the
+    /// first positional argument when no named `value` exists.
     pub fn get_arg(&self, key: &str) -> Option<String> {
+        if key == "value" {
+            for arg in &self.args {
+                if let AnnoArg::Named(name, value) = arg {
+                    if name == key {
+                        return Some(value.as_string());
+                    }
+                }
+            }
+            return self.args.iter().find_map(|a| match a {
+                AnnoArg::Pos(v) => Some(v.as_string()),
+                AnnoArg::Named(_, _) => None,
+            });
+        }
         if let Ok(index) = key.parse::<usize>() {
             let positional: Vec<&AnnoValue> = self
                 .args
@@ -367,6 +394,7 @@ impl ModuleAst {
                     }
                 }
                 Item::Import(_) => {}
+                Item::Interface(_) => {}
                 Item::Global(g) => {
                     if let Some(init) = &mut g.init {
                         renumber_expr(init, next);

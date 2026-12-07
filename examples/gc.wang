@@ -1,0 +1,17 @@
+// Cycle collection: `gc.collect()` returns the number of objects reclaimed.
+class Node {
+    children: List<Node>,
+}
+
+fn main() {
+    let kept = new Node { children: list.new() };
+    kept.children.push(kept);
+    io.println("reachable collected={gc.collect()}");
+
+    {
+        let a = new Node { children: list.new() };
+        a.children.push(a);
+    }
+    io.println("cycle collected={gc.collect()}");
+    io.println("kept children={kept.children.len()}");
+}

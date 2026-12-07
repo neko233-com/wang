@@ -161,6 +161,9 @@ impl Parser {
             TokenKind::Struct | TokenKind::Class => {
                 Some(Item::Struct(self.parse_struct(is_pub, annotations)))
             }
+            TokenKind::Interface => {
+                Some(Item::Interface(self.parse_interface(is_pub, annotations)))
+            }
             TokenKind::Import => {
                 if is_pub {
                     self.error(self.prev_span(), "imports cannot be public");
@@ -272,6 +275,7 @@ impl Parser {
             match self.peek() {
                 TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Interface
                 | TokenKind::Import
                 | TokenKind::Extern
                 | TokenKind::Pub
@@ -305,6 +309,20 @@ impl Parser {
 
     fn parse_fn_signature(&mut self, start: Span) -> FnDecl {
         let (name, _) = self.expect_ident("function name");
+        let mut type_params = Vec::new();
+        if self.eat(&TokenKind::Lt).is_some() {
+            loop {
+                let (param, span) = self.expect_ident("type parameter");
+                if type_params.iter().any(|existing| existing == &param) {
+                    self.error(span, format!("duplicate type parameter `{}`", param));
+                }
+                type_params.push(param);
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::Gt, "expected `>` after type parameters");
+        }
         self.expect(&TokenKind::LParen, "expected `(` after function name");
         let mut params = Vec::new();
         if !self.at(&TokenKind::RParen) {
@@ -336,6 +354,7 @@ impl Parser {
             name,
             is_pub: false,
             is_async: false,
+            type_params,
             annotations: Vec::new(),
             params,
             ret,
@@ -351,6 +370,36 @@ impl Parser {
             self.expect(&TokenKind::Struct, "expected `class` or `struct`").span
         };
         let (name, _) = self.expect_ident("class name");
+        let mut type_params = Vec::new();
+        if self.eat(&TokenKind::Lt).is_some() {
+            loop {
+                let (param, span) = self.expect_ident("type parameter");
+                if type_params.iter().any(|existing| existing == &param) {
+                    self.error(span, format!("duplicate type parameter `{}`", param));
+                }
+                type_params.push(param);
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::Gt, "expected `>` after type parameters");
+        }
+        let mut implements = Vec::new();
+        if self.eat(&TokenKind::Implements).is_some() {
+            loop {
+                let (first, _) = self.expect_ident("interface name");
+                let name = if self.eat(&TokenKind::Dot).is_some() {
+                    let (second, _) = self.expect_ident("interface name");
+                    format!("{}.{}", first, second)
+                } else {
+                    first
+                };
+                implements.push(name);
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+        }
         self.expect(&TokenKind::LBrace, "expected `{` after class name");
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -374,13 +423,17 @@ impl Parser {
                 let mut method = self.parse_fn(is_extern, true, member_annotations);
                 method.is_async = is_async;
                 method.is_pub = true;
-                if !member_pub {
-                    // Methods are public by default so packages can expose
-                    // behaviour without extra ceremony.
-                }
+                // Methods are public by default; `pub` is accepted but does not
+                // change visibility. Field visibility is not implemented.
                 methods.push(method);
                 self.eat(&TokenKind::Semi);
                 continue;
+            }
+            if member_pub {
+                self.error(
+                    self.prev_span(),
+                    "fields are public; `pub` is only allowed on classes, functions and globals",
+                );
             }
             let (fname, fspan) = self.expect_ident("field name");
             self.expect(&TokenKind::Colon, "expected `:` after field name");
@@ -406,7 +459,39 @@ impl Parser {
             name,
             is_pub,
             annotations,
+            type_params,
+            implements,
             fields,
+            methods,
+            span: start.join(end),
+        }
+    }
+
+    fn parse_interface(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> InterfaceDecl {
+        let start = self.expect(&TokenKind::Interface, "expected `interface`").span;
+        let (name, _) = self.expect_ident("interface name");
+        self.expect(&TokenKind::LBrace, "expected `{` after interface name");
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let member_annotations = self.parse_annotations();
+            self.eat(&TokenKind::Pub);
+            if self.at(&TokenKind::Async) {
+                self.advance();
+            }
+            let method = self.parse_fn(false, true, member_annotations);
+            if method.body.is_some() {
+                self.error(method.span, "interface methods cannot have a body");
+            }
+            methods.push(method);
+            self.eat(&TokenKind::Semi);
+        }
+        let end = self
+            .expect(&TokenKind::RBrace, "expected `}` after interface body")
+            .span;
+        InterfaceDecl {
+            name,
+            is_pub,
+            annotations,
             methods,
             span: start.join(end),
         }

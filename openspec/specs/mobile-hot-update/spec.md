@@ -1,0 +1,78 @@
+# mobile-hot-update — Android / iOS 热更交付
+
+> 范围：平台标记 `.wanglib`、整模块替换语义、宿主嵌入契约、平台合规边界与当前实机能力。
+> 不含：JNI / Objective-C 桥接实现、下载传输、签名密钥、回滚编排；这些属于宿主应用。
+> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/main.rs`（`--target`）；文档 [`../../../docs/mobile-hot-update.md`](../../../docs/mobile-hot-update.md)。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-targets | 平台标记与归档头 | [implemented] |
+| R2-archive | 源码归档与整模块替换 | [implemented] |
+| R3-host-contract | Android JNI / iOS C ABI 宿主契约 | [partial]（mobile/ 桥接源码 + wang-host ABI；App 打包未代做） |
+| R4-compliance | App Store / Google Play 合规约束 | [implemented]（约束文档化，宿主执行） |
+| R5-boundaries | 当前不承诺项 | [implemented] |
+
+---
+
+### R1-targets — 平台标记与归档头 [implemented]
+
+`wang build-lib --target server|android|ios` MUST 把目标平台写入 `wanglib/1` 归档头；旧归档缺少 `target` MUST 默认按 `server` 读取；未知 target MUST 报错并拒绝打包。
+
+- 依据：`wanglib.rs::LibHeader { target }`、`pack_for`；`main.rs::BuildLib --target`
+- 约束：`android` / `ios` 标记只表示“该归档面向该平台宿主”，不是原生二进制签名。
+- 实测：`wang build-lib examples/tour.wang --target android` 归档头含 `"target":"android"`；`--target windows` 报 `unsupported \`.wanglib\` target`，退出码 1。
+
+#### 场景
+- **Given** 源工程，**When** `wang build-lib . --target ios -o build/game.wanglib`，**Then** 归档头 `target` 为 `ios`，退出码 0。
+- **Given** 旧版无 `target` 归档，**When** 读取，**Then** 按 `server` 处理。
+
+### R2-archive — 源码归档与整模块替换 [implemented]
+
+`.wanglib` MUST 只含源码与元数据，不存原生机器码；加载新归档 MUST 卸载旧工程函数表与类型表、安装新工程；`hot var` 值 MUST 在类型兼容时保留。
+
+- 依据：`wanglib.rs`（`format: "wanglib/1"`、`LibHeader`、`pack`、`open`）、`interp.rs::load(..., true)`、`hot-reload-modules` R7
+- 约束：替换是整模块级，不做函数级增量补丁；旧模块全部函数 MUST 消失。
+- 约束：加载失败 MUST 保留旧可运行状态，不得进入半更新状态。
+- 实测：v1 输出 `a:1:1`，替换 v2 后输出 `b:1:2`；`old_only` 函数消失，`hot var generation` 保留。
+
+#### 场景
+- **Given** 已运行 v1 归档的 VM，**When** 载入 v2 归档，**Then** 旧函数不可调用，新函数可调用，兼容 `hot var` 保留旧值。
+
+### R3-host-contract — Android JNI / iOS C ABI 宿主契约 [partial]
+
+Android 宿主 MUST 以 JNI 嵌入 VM，并把 VM 调用放在非 UI 线程；iOS 宿主 MUST 以静态库 + C/Objective-C 包装层嵌入；宿主 MUST 校验归档哈希并保留上一版本回滚槽；平台 API MUST 留在已签名原生壳内。
+
+- 依据：`docs/mobile-hot-update.md`、`mobile/include/wang_host.h`、`mobile/android/WangHost.kt` + `wang_host_jni.c`、`mobile/ios/WangHost.swift`；`wang-host` 可构建 cdylib/staticlib。移动端二进制需用 Android NDK / Xcode 工具链自行构建
+- 约束：仓库提供桥接源码与 C ABI，App 负责打包、签名、下载与 VM 线程；不得写成“开箱即用”。
+- 约束：`.wanglib` MUST NOT 携带或加载原生动态库。
+- 约束：移动端 VM 必须支持 `unload()` 后再 `load()`，宿主需处理加载失败回滚。
+
+#### 场景（目标）
+- **Given** Android 宿主已集成 JNI，**When** 加载 `android` 标记归档并调用入口函数，**Then** 业务逻辑执行，UI 线程不被阻塞。
+- **Given** iOS 宿主已链接静态库，**When** 加载 `ios` 标记归档，**Then** 通过 `wang_vm_load` / `wang_vm_call` 执行；当前仓库未提供这两个符号的生成物。
+
+### R4-compliance — App Store / Google Play 合规约束 [implemented]
+
+iOS 交付 MUST 遵守 App Store 指南 2.5.2：解释代码不得改变应用主要用途、不得绕过签名；Android 交付 MUST 遵守 Google Play 对受限解释器的要求；`.wanglib` MUST NOT 引入宿主未声明的平台 API。
+
+- 依据：`docs/mobile-hot-update.md` 的 Platform compliance 节
+- 约束：合规判断与上架材料由宿主应用负责；Wang 只保证归档是解释执行的业务源码。
+- 约束：iOS 不得下载可执行原生代码；远程更新只能走解释代码与 Web 内容允许范围。
+
+#### 场景
+- **Given** iOS 宿主下载 `.wanglib` 并解释执行，**When** 归档只包含业务逻辑、不调用私有 API，**Then** 符合 2.5.2 的解释代码边界。
+- **Given** 归档试图携带 `.dylib` / `.so`，**When** 打包或加载，**Then** 拒绝，不把它当业务归档执行。
+
+### R5-boundaries — 当前不承诺项 [implemented]
+
+移动端热更 MUST 被描述为“平台标记归档 + 解释执行 + 宿主集成”，MUST NOT 描述为“已生成移动端运行时”；JNI / Objective-C 桥接、下载器、签名校验器、灰度与回滚编排 MUST 标为宿主侧待办。
+
+- 依据：本规格 M3 状态 `[partial]`；仓库已有 `mobile/android` / `mobile/ios` 桥接源码，但未提供预编译移动端二进制
+- 约束：发布说明不得声称 Android/iOS 可直接运行 `.wanglib` 而无需宿主嵌入。
+- 约束：移动端性能关键路径仍走 AOT；热更代码是解释执行。
+- 约束：新增移动端能力前 MUST 先补本规格与宿主契约测试。
+
+#### 场景
+- **Given** 用户询问“iOS 能否直接下载 `.wanglib` 运行”，**When** 查看当前交付，**Then** 回答需要宿主嵌入 VM 并按平台规则加载，仓库提供 `mobile/` 桥接源码，但仍需 App 用 NDK/Xcode 打包。

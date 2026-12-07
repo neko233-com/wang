@@ -1,0 +1,19 @@
+fn main() {
+    let id = uuid.new();
+    assert_eq(len(id), 36);
+    io.println("uuid=" + id);
+
+    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq(crypto.base64_encode("wang"), "d2FuZw==");
+    assert_eq(crypto.base64_decode("d2FuZw=="), "wang");
+    assert_eq(crypto.hex_encode("wang"), "77616e67");
+    assert_eq(crypto.hex_decode("77616e67"), "wang");
+    assert_eq(crypto.pbkdf2_sha256("password", "salt", 1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+
+    let packed = compress.gzip_base64("hello wang");
+    assert_eq(compress.gunzip_base64(packed), "hello wang");
+    let zlibbed = compress.zlib_base64("hello wang");
+    assert_eq(compress.unzlib_base64(zlibbed), "hello wang");
+
+    io.println("stdlib ext ok");
+}

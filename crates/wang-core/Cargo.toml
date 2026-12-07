@@ -12,6 +12,13 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 serde_yaml = "0.9"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+hex = "0.4"
+flate2 = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tungstenite = "0.24"
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "2.10", default-features = false, features = ["tls"] }

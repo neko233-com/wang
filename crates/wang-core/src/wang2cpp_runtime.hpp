@@ -1,13 +1,21 @@
 // Wang2C++ runtime. Embedded into every generated translation unit so the
 // emitted executable has no dependency on the Wang toolchain.
 #pragma once
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -15,13 +23,27 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/time.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#endif
 
 namespace wang {
 
@@ -61,24 +83,168 @@ struct WValue {
         x.s = std::move(v);
         return x;
     }
-    static WValue array() {
-        WValue x;
-        x.kind = Kind::Array;
-        x.arr = std::make_shared<std::vector<WValue>>();
-        x.cls = "List";
-        return x;
-    }
-    static WValue object(std::string cls_name) {
-        WValue x;
-        x.kind = Kind::Object;
-        x.obj = std::make_shared<std::map<std::string, WValue>>();
-        x.cls = std::move(cls_name);
-        return x;
-    }
+    static WValue array();
+    static WValue object(std::string cls_name);
     bool is_nil() const { return kind == Kind::Nil; }
     bool is_number() const { return kind == Kind::Int || kind == Kind::Float; }
     double number() const { return kind == Kind::Int ? static_cast<double>(i) : f; }
 };
+
+struct WHeapRegistry {
+    std::mutex mu;
+    std::vector<std::weak_ptr<std::vector<WValue>>> arrays;
+    std::vector<std::weak_ptr<std::map<std::string, WValue>>> objects;
+};
+
+inline WHeapRegistry& w_heap() {
+    static WHeapRegistry heap;
+    return heap;
+}
+
+inline void w_track_array(const std::shared_ptr<std::vector<WValue>>& value) {
+    auto& heap = w_heap();
+    std::lock_guard<std::mutex> lock(heap.mu);
+    heap.arrays.push_back(value);
+}
+
+inline void w_track_object(const std::shared_ptr<std::map<std::string, WValue>>& value) {
+    auto& heap = w_heap();
+    std::lock_guard<std::mutex> lock(heap.mu);
+    heap.objects.push_back(value);
+}
+
+inline WValue WValue::array() {
+    WValue x;
+    x.kind = Kind::Array;
+    x.arr = std::make_shared<std::vector<WValue>>();
+    x.cls = "List";
+    w_track_array(x.arr);
+    return x;
+}
+
+inline WValue WValue::object(std::string cls_name) {
+    WValue x;
+    x.kind = Kind::Object;
+    x.obj = std::make_shared<std::map<std::string, WValue>>();
+    x.cls = std::move(cls_name);
+    w_track_object(x.obj);
+    return x;
+}
+
+/// Trial-deletion cycle collector for wang2cpp's shared_ptr heap.
+///
+/// AOT has no automatic threshold sweep; `gc.collect()` is explicit and runs
+/// at a statement boundary. The algorithm mirrors the interpreter: snapshot
+/// live containers (+1 strong ref), count internal edges, mark containers with
+/// external references, clear the rest.
+inline long long w_gc_collect() {
+    struct Node {
+        const void* ptr = nullptr;
+        bool object = false;
+        std::shared_ptr<std::vector<WValue>> arr;
+        std::shared_ptr<std::map<std::string, WValue>> obj;
+    };
+
+    std::vector<Node> nodes;
+    {
+        auto& heap = w_heap();
+        std::lock_guard<std::mutex> lock(heap.mu);
+        heap.arrays.erase(
+            std::remove_if(heap.arrays.begin(), heap.arrays.end(),
+                           [](const auto& weak) { return weak.expired(); }),
+            heap.arrays.end());
+        heap.objects.erase(
+            std::remove_if(heap.objects.begin(), heap.objects.end(),
+                           [](const auto& weak) { return weak.expired(); }),
+            heap.objects.end());
+        nodes.reserve(heap.arrays.size() + heap.objects.size());
+        for (const auto& weak : heap.arrays) {
+            if (auto strong = weak.lock()) {
+                Node node;
+                node.ptr = strong.get();
+                node.arr = std::move(strong);
+                nodes.push_back(std::move(node));
+            }
+        }
+        for (const auto& weak : heap.objects) {
+            if (auto strong = weak.lock()) {
+                Node node;
+                node.ptr = strong.get();
+                node.object = true;
+                node.obj = std::move(strong);
+                nodes.push_back(std::move(node));
+            }
+        }
+    }
+
+    const size_t count = nodes.size();
+    if (count == 0) return 0;
+
+    std::unordered_map<const void*, size_t> by_ptr;
+    by_ptr.reserve(count);
+    for (size_t i = 0; i < count; ++i) by_ptr.emplace(nodes[i].ptr, i);
+
+    auto pointer_of = [](const WValue& value) -> const void* {
+        if (value.kind == WValue::Kind::Array) return value.arr.get();
+        if (value.kind == WValue::Kind::Object) return value.obj.get();
+        return nullptr;
+    };
+
+    std::vector<size_t> internal(count, 0);
+    std::vector<std::vector<size_t>> edges(count);
+    for (size_t i = 0; i < count; ++i) {
+        auto push = [&](const WValue& value) {
+            const void* ptr = pointer_of(value);
+            if (!ptr) return;
+            auto it = by_ptr.find(ptr);
+            if (it != by_ptr.end()) {
+                ++internal[it->second];
+                edges[i].push_back(it->second);
+            }
+        };
+        if (nodes[i].object) {
+            for (const auto& entry : *nodes[i].obj) push(entry.second);
+        } else {
+            for (const auto& value : *nodes[i].arr) push(value);
+        }
+    }
+
+    std::vector<bool> marked(count, false);
+    std::vector<size_t> stack;
+    for (size_t i = 0; i < count; ++i) {
+        long long strong = nodes[i].object ? nodes[i].obj.use_count() : nodes[i].arr.use_count();
+        long long external = strong - 1; // collector snapshot
+        if (external > static_cast<long long>(internal[i])) {
+            marked[i] = true;
+            stack.push_back(i);
+        }
+    }
+    while (!stack.empty()) {
+        size_t index = stack.back();
+        stack.pop_back();
+        for (size_t target : edges[index]) {
+            if (!marked[target]) {
+                marked[target] = true;
+                stack.push_back(target);
+            }
+        }
+    }
+
+    long long collected = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (marked[i]) continue;
+        if (nodes[i].object) {
+            if (!nodes[i].obj->empty()) {
+                nodes[i].obj->clear();
+                ++collected;
+            }
+        } else if (!nodes[i].arr->empty()) {
+            nodes[i].arr->clear();
+            ++collected;
+        }
+    }
+    return collected;
+}
 
 inline std::string w_float_text(double v) {
     std::ostringstream out;
@@ -88,6 +254,11 @@ inline std::string w_float_text(double v) {
     if (text.find('.') != std::string::npos) {
         while (!text.empty() && text.back() == '0') text.pop_back();
         if (!text.empty() && text.back() == '.') text.pop_back();
+    }
+    if (text.find('.') == std::string::npos && text.find('e') == std::string::npos &&
+        text.find('E') == std::string::npos && text != "nan" && text != "inf" &&
+        text != "-inf") {
+        text += ".0";
     }
     return text;
 }
@@ -269,6 +440,39 @@ inline void w_field_set(WValue& object, const std::string& name, WValue value) {
     (*object.obj)[name] = std::move(value);
 }
 
+inline bool w_json_lookup(const WValue& root, const std::string& path, WValue& out) {
+    WValue current = root;
+    size_t i = 0;
+    while (i < path.size()) {
+        if (path[i] == '.') { ++i; continue; }
+        if (path[i] == '[') {
+            const size_t end = path.find(']', i);
+            if (end == std::string::npos) return false;
+            const std::string raw = path.substr(i + 1, end - i - 1);
+            if (current.kind != WValue::Kind::Array) return false;
+            try {
+                const size_t at = static_cast<size_t>(std::stoull(raw));
+                if (at >= current.arr->size()) return false;
+                current = (*current.arr)[at];
+            } catch (...) {
+                return false;
+            }
+            i = end + 1;
+            continue;
+        }
+        const size_t start = i;
+        while (i < path.size() && path[i] != '.' && path[i] != '[') ++i;
+        const std::string key = path.substr(start, i - start);
+        if (key.empty()) continue;
+        if (current.kind != WValue::Kind::Object) return false;
+        auto it = current.obj->find(key);
+        if (it == current.obj->end()) return false;
+        current = it->second;
+    }
+    out = current;
+    return true;
+}
+
 inline long long w_as_int(const WValue& v) {
     if (v.kind == WValue::Kind::Int) return v.i;
     if (v.kind == WValue::Kind::Float) return static_cast<long long>(v.f);
@@ -398,6 +602,21 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
         if (name == "peek") {
             if (recv.arr->empty()) throw std::runtime_error("peek from empty queue");
             return recv.arr->front();
+        }
+        if (name == "get") {
+            long long at = w_as_int(args[0]);
+            if (at < 0 || static_cast<size_t>(at) >= recv.arr->size()) {
+                throw std::runtime_error("get index out of bounds");
+            }
+            return (*recv.arr)[static_cast<size_t>(at)];
+        }
+        if (name == "set") {
+            long long at = w_as_int(args[0]);
+            if (at < 0 || static_cast<size_t>(at) >= recv.arr->size()) {
+                throw std::runtime_error("set index out of bounds");
+            }
+            (*recv.arr)[static_cast<size_t>(at)] = args[1];
+            return WValue::nil();
         }
         if (name == "insert") {
             long long at = w_as_int(args[0]);
@@ -782,6 +1001,1354 @@ std::string w_meta_field_type(const std::string& target, const std::string& fiel
 WValue w_meta_field_annotations(const std::string& target, const std::string& field);
 std::string w_meta_field_get(const std::string& target, const std::string& field, const std::string& annotation, const std::string& key);
 
+inline std::string w_log_normalize(const std::string& level) {
+    std::string value = level;
+    for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (value == "warning") value = "warn";
+    if (value != "trace" && value != "debug" && value != "info" && value != "warn" &&
+        value != "error" && value != "off") {
+        throw std::runtime_error("unknown log level `" + level + "`");
+    }
+    return value;
+}
+
+inline std::string w_log_upper(const std::string& level) {
+    std::string upper = level;
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return upper;
+}
+
+inline int w_log_rank(const std::string& level) {
+    if (level == "trace") return 0;
+    if (level == "debug") return 1;
+    if (level == "info") return 2;
+    if (level == "warn" || level == "warning") return 3;
+    if (level == "error") return 4;
+    return 5;
+}
+
+struct WLoggerState {
+    std::mutex mu;
+    std::string path;
+    std::string level = "info";
+    long long max_bytes = 10 * 1024 * 1024;
+    int max_files = 5;
+    bool json = false;
+};
+
+inline WLoggerState& w_logger() {
+    static WLoggerState state;
+    return state;
+}
+
+inline std::string w_log_timestamp() {
+    using namespace std::chrono;
+    auto now = system_clock::now();
+    std::time_t seconds = system_clock::to_time_t(now);
+    auto millis = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &seconds);
+#else
+    gmtime_r(&seconds, &tm);
+#endif
+    char stamp[40];
+    std::snprintf(stamp, sizeof(stamp), "%04d-%02d-%02dT%02d:%02d:%02d.%03lldZ",
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
+                  tm.tm_sec, static_cast<long long>(millis));
+    return std::string(stamp);
+}
+
+inline std::string w_log_value(const WValue& value) {
+    if (value.kind == WValue::Kind::Str) return "\"" + value.s + "\"";
+    return w_display(value);
+}
+
+inline void w_log_rotate(const std::string& path, int max_files) {
+    if (!std::filesystem::exists(path)) return;
+    for (int i = max_files - 1; i >= 1; --i) {
+        std::string from = path + "." + std::to_string(i);
+        std::string to = path + "." + std::to_string(i + 1);
+        std::error_code ec;
+        if (std::filesystem::exists(from)) std::filesystem::rename(from, to, ec);
+    }
+    if (max_files >= 1) {
+        std::error_code ec;
+        std::filesystem::rename(path, path + ".1", ec);
+    } else {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+}
+
+inline void w_log_write(const std::string& level, const std::string& message,
+                        const WValue* fields) {
+    WLoggerState& state = w_logger();
+    std::lock_guard<std::mutex> lock(state.mu);
+    if (level == "off" || w_log_rank(level) < w_log_rank(state.level)) return;
+    std::string upper = level;
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    std::string line;
+    if (state.json) {
+        std::string out = "{\"time\":\"" + w_json_escape(w_log_timestamp()) + "\",";
+        out += "\"level\":\"" + w_json_escape(upper) + "\",";
+        out += "\"message\":\"" + w_json_escape(message) + "\"";
+        if (fields && fields->kind == WValue::Kind::Object) {
+            out += ",\"fields\":{";
+            bool first = true;
+            for (const auto& [key, value] : *fields->obj) {
+                if (!first) out += ",";
+                first = false;
+                out += "\"" + w_json_escape(key) + "\":" + w_json_write(value, 0, 0);
+            }
+            out += "}";
+        }
+        line = out + "}";
+    } else {
+        line = w_log_timestamp() + " " + upper + "  " + message;
+        if (fields && fields->kind == WValue::Kind::Object) {
+            for (const auto& [key, value] : *fields->obj) {
+                line += " " + key + "=" + w_log_value(value);
+            }
+        }
+    }
+    if (w_log_rank(level) >= 3) w_eprint_text(line + "\n");
+    else w_print_text(line + "\n");
+    if (!state.path.empty()) {
+        std::error_code ec;
+        auto size = std::filesystem::exists(state.path)
+                        ? std::filesystem::file_size(state.path, ec)
+                        : 0;
+        if (!ec && static_cast<long long>(size + line.size() + 1) > state.max_bytes) {
+            w_log_rotate(state.path, state.max_files);
+        }
+        std::ofstream file(state.path, std::ios::app);
+        if (file) file << line << "\n";
+    }
+}
+
+// --- Platform standard library: UUID / crypto -----------------------------
+// These are byte-oriented implementations kept in the generated runtime so an
+// AOT binary has no external crypto library dependency.
+
+inline std::string w_hex_lower(const std::string& bytes) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (unsigned char c : bytes) {
+        out.push_back(digits[c >> 4]);
+        out.push_back(digits[c & 0x0f]);
+    }
+    return out;
+}
+
+inline uint32_t w_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+inline uint64_t w_rotr64(uint64_t x, uint64_t n) { return (x >> n) | (x << (64 - n)); }
+
+inline std::string w_sha1_raw(const std::string& input) {
+    uint32_t h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    std::string message = input;
+    uint64_t bit_length = static_cast<uint64_t>(message.size()) * 8;
+    message.push_back(static_cast<char>(0x80));
+    while ((message.size() % 64) != 56) message.push_back('\0');
+    for (int i = 7; i >= 0; --i) message.push_back(static_cast<char>((bit_length >> (i * 8)) & 0xff));
+    for (size_t offset = 0; offset < message.size(); offset += 64) {
+        uint32_t w[80] = {};
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4])) << 24) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 1])) << 16) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 2])) << 8) |
+                   static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 3]));
+        }
+        for (int i = 16; i < 80; ++i) {
+            uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = (v << 1) | (v >> 31);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+            uint32_t temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = temp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    std::string out(20, '\0');
+    uint32_t digest[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; ++i) {
+        out[i * 4] = static_cast<char>((digest[i] >> 24) & 0xff);
+        out[i * 4 + 1] = static_cast<char>((digest[i] >> 16) & 0xff);
+        out[i * 4 + 2] = static_cast<char>((digest[i] >> 8) & 0xff);
+        out[i * 4 + 3] = static_cast<char>(digest[i] & 0xff);
+    }
+    return out;
+}
+
+inline std::string w_sha256_raw(const std::string& input) {    static const uint32_t k[64] = {
+        0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+        0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+        0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+        0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+        0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+        0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+        0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+        0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+    uint32_t h[8] = {0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+    uint64_t bits = static_cast<uint64_t>(input.size()) * 8u;
+    std::string msg = input;
+    msg.push_back(static_cast<char>(0x80));
+    while (msg.size() % 64 != 56) msg.push_back('\0');
+    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<char>((bits >> (i * 8)) & 0xff));
+    for (size_t off = 0; off < msg.size(); off += 64) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4])) << 24) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 1])) << 16) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 2])) << 8) |
+                   static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 3]));
+        }
+        for (int i = 16; i < 64; ++i) {
+            uint32_t s0 = w_rotr32(w[i - 15], 7) ^ w_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = w_rotr32(w[i - 2], 17) ^ w_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            uint32_t s1 = w_rotr32(e, 6) ^ w_rotr32(e, 11) ^ w_rotr32(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t t1 = hh + s1 + ch + k[i] + w[i];
+            uint32_t s0 = w_rotr32(a, 2) ^ w_rotr32(a, 13) ^ w_rotr32(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = s0 + maj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    std::string out;
+    out.reserve(32);
+    for (uint32_t v : h) {
+        out.push_back(static_cast<char>((v >> 24) & 0xff));
+        out.push_back(static_cast<char>((v >> 16) & 0xff));
+        out.push_back(static_cast<char>((v >> 8) & 0xff));
+        out.push_back(static_cast<char>(v & 0xff));
+    }
+    return out;
+}
+
+inline std::string w_sha512_raw(const std::string& input) {
+    static const uint64_t k[80] = {
+        0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,
+        0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL,0x12835b0145706fbeULL,0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,
+        0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,0x0fc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,
+        0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,
+        0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,0x06ca6351e003826fULL,0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,
+        0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,0x81c2c92e47edaee6ULL,0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,
+        0xd192e819d6ef5218ULL,0xd69906245565a910ULL,0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,
+        0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,
+        0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,
+        0xca273eceea26619cULL,0xd186b8c721c0c207ULL,0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,
+        0x06f067aa72176fbaULL,0x0a637dc5a2c898a6ULL,0x113f9804bef90daeULL,0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL,0x32caab7b40c72493ULL,0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,
+        0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL};
+    uint64_t h[8] = {0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+                     0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL};
+    uint64_t bits = static_cast<uint64_t>(input.size()) * 8u;
+    std::string msg = input;
+    msg.push_back(static_cast<char>(0x80));
+    while (msg.size() % 128 != 112) msg.push_back('\0');
+    for (int i = 15; i >= 8; --i) msg.push_back('\0');
+    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<char>((bits >> (i * 8)) & 0xff));
+    for (size_t off = 0; off < msg.size(); off += 128) {
+        uint64_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            uint64_t v = 0;
+            for (int j = 0; j < 8; ++j) {
+                v = (v << 8) | static_cast<unsigned char>(msg[off + i * 8 + j]);
+            }
+            w[i] = v;
+        }
+        for (int i = 16; i < 80; ++i) {
+            uint64_t s0 = w_rotr64(w[i - 15], 1) ^ w_rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+            uint64_t s1 = w_rotr64(w[i - 2], 19) ^ w_rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 80; ++i) {
+            uint64_t s1 = w_rotr64(e, 14) ^ w_rotr64(e, 18) ^ w_rotr64(e, 41);
+            uint64_t ch = (e & f) ^ ((~e) & g);
+            uint64_t t1 = hh + s1 + ch + k[i] + w[i];
+            uint64_t s0 = w_rotr64(a, 28) ^ w_rotr64(a, 34) ^ w_rotr64(a, 39);
+            uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint64_t t2 = s0 + maj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    std::string out;
+    out.reserve(64);
+    for (uint64_t v : h) {
+        for (int i = 7; i >= 0; --i) out.push_back(static_cast<char>((v >> (i * 8)) & 0xff));
+    }
+    return out;
+}
+
+inline std::string w_sha256_hex(const std::string& input) { return w_hex_lower(w_sha256_raw(input)); }
+inline std::string w_sha512_hex(const std::string& input) { return w_hex_lower(w_sha512_raw(input)); }
+
+inline std::string w_hmac_sha256_raw(const std::string& key, const std::string& message) {
+    const size_t block = 64;
+    std::string k = key.size() > block ? w_sha256_raw(key) : key;
+    k.resize(block, '\0');
+    std::string inner(block, '\0'), outer(block, '\0');
+    for (size_t i = 0; i < block; ++i) {
+        inner[i] = static_cast<char>(static_cast<unsigned char>(k[i]) ^ 0x36);
+        outer[i] = static_cast<char>(static_cast<unsigned char>(k[i]) ^ 0x5c);
+    }
+    return w_sha256_raw(outer + w_sha256_raw(inner + message));
+}
+
+inline std::string w_hmac_sha256_hex(const std::string& key, const std::string& message) {
+    return w_hex_lower(w_hmac_sha256_raw(key, message));
+}
+
+inline std::string w_pbkdf2_sha256_hex(const std::string& password, const std::string& salt, int iterations) {
+    if (iterations <= 0) throw std::runtime_error("crypto.pbkdf2_sha256: iterations must be greater than zero");
+    std::string block_salt = salt;
+    block_salt.push_back('\0');
+    block_salt.push_back('\0');
+    block_salt.push_back('\0');
+    block_salt.push_back('\1');
+    std::string u = w_hmac_sha256_raw(password, block_salt);
+    std::string out = u;
+    for (int i = 1; i < iterations; ++i) {
+        u = w_hmac_sha256_raw(password, u);
+        for (size_t j = 0; j < out.size() && j < u.size(); ++j) {
+            out[j] = static_cast<char>(static_cast<unsigned char>(out[j]) ^ static_cast<unsigned char>(u[j]));
+        }
+    }
+    return w_hex_lower(out);
+}
+
+inline std::string w_base64_encode(const std::string& input) {
+    static const char* table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t i = 0;
+    while (i + 2 < input.size()) {
+        uint32_t v = (static_cast<unsigned char>(input[i]) << 16) |
+                     (static_cast<unsigned char>(input[i + 1]) << 8) |
+                     static_cast<unsigned char>(input[i + 2]);
+        out.push_back(table[(v >> 18) & 63]);
+        out.push_back(table[(v >> 12) & 63]);
+        out.push_back(table[(v >> 6) & 63]);
+        out.push_back(table[v & 63]);
+        i += 3;
+    }
+    if (i < input.size()) {
+        uint32_t v = static_cast<unsigned char>(input[i]) << 16;
+        bool two = i + 1 < input.size();
+        if (two) v |= static_cast<unsigned char>(input[i + 1]) << 8;
+        out.push_back(table[(v >> 18) & 63]);
+        out.push_back(table[(v >> 12) & 63]);
+        out.push_back(two ? table[(v >> 6) & 63] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+inline std::string w_base64_decode(const std::string& input) {
+    auto value = [](unsigned char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::string out;
+    int buf = 0, bits = 0;
+    for (unsigned char c : input) {
+        if (c == '=' || c == '\n' || c == '\r' || c == ' ' || c == '\t') continue;
+        int v = value(c);
+        if (v < 0) throw std::runtime_error("crypto.base64_decode: invalid base64 input");
+        buf = (buf << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((buf >> bits) & 0xff));
+        }
+    }
+    return out;
+}
+
+inline std::string w_hex_decode(const std::string& input) {
+    auto value = [](unsigned char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    if (input.size() % 2 != 0) throw std::runtime_error("crypto.hex_decode: odd-length input");
+    std::string out;
+    for (size_t i = 0; i < input.size(); i += 2) {
+        int hi = value(static_cast<unsigned char>(input[i]));
+        int lo = value(static_cast<unsigned char>(input[i + 1]));
+        if (hi < 0 || lo < 0) throw std::runtime_error("crypto.hex_decode: invalid hex input");
+        out.push_back(static_cast<char>((hi << 4) | lo));
+    }
+    return out;
+}
+
+inline uint32_t w_crc32(const std::string& data) {
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    uint32_t crc = 0xffffffffu;
+    for (unsigned char ch : data) crc = table[(crc ^ ch) & 0xff] ^ (crc >> 8);
+    return crc ^ 0xffffffffu;
+}
+
+inline uint32_t w_adler32(const std::string& data) {
+    uint32_t a = 1, b = 0;
+    for (unsigned char ch : data) {
+        a = (a + ch) % 65521;
+        b = (b + a) % 65521;
+    }
+    return (b << 16) | a;
+}
+
+// Stored (uncompressed) DEFLATE blocks. The result is a valid RFC 1951
+// stream; it trades compression ratio for a dependency-free AOT runtime.
+inline std::string w_deflate_stored(const std::string& data) {
+    std::string out;
+    size_t offset = 0;
+    do {
+        size_t chunk = std::min<size_t>(65535, data.size() - offset);
+        bool final = offset + chunk == data.size();
+        out.push_back(final ? 0x01 : 0x00);
+        out.push_back(static_cast<char>(chunk & 0xff));
+        out.push_back(static_cast<char>((chunk >> 8) & 0xff));
+        uint16_t nlen = static_cast<uint16_t>(~chunk);
+        out.push_back(static_cast<char>(nlen & 0xff));
+        out.push_back(static_cast<char>((nlen >> 8) & 0xff));
+        out.append(data, offset, chunk);
+        offset += chunk;
+    } while (offset < data.size());
+    return out;
+}
+
+inline std::string w_inflate_stored(const std::string& data, size_t offset) {
+    std::string out;
+    bool final = false;
+    while (!final) {
+        if (offset >= data.size()) throw std::runtime_error("compress: truncated deflate stream");
+        unsigned char header = static_cast<unsigned char>(data[offset++]);
+        final = (header & 1) != 0;
+        unsigned type = (header >> 1) & 3;
+        if (type != 0) throw std::runtime_error("compress: only stored deflate blocks are supported in AOT");
+        if (offset + 4 > data.size()) throw std::runtime_error("compress: truncated stored block");
+        unsigned len = static_cast<unsigned char>(data[offset]) |
+                       (static_cast<unsigned char>(data[offset + 1]) << 8);
+        unsigned nlen = static_cast<unsigned char>(data[offset + 2]) |
+                        (static_cast<unsigned char>(data[offset + 3]) << 8);
+        offset += 4;
+        if ((len ^ 0xffffu) != nlen) throw std::runtime_error("compress: stored block length mismatch");
+        if (offset + len > data.size()) throw std::runtime_error("compress: truncated stored block data");
+        out.append(data, offset, len);
+        offset += len;
+    }
+    return out;
+}
+
+inline std::string w_gzip_encode(const std::string& data) {
+    std::string out;
+    const unsigned char header[] = {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03};
+    out.append(reinterpret_cast<const char*>(header), sizeof(header));
+    out += w_deflate_stored(data);
+    uint32_t crc = w_crc32(data);
+    uint32_t size = static_cast<uint32_t>(data.size());
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((crc >> (i * 8)) & 0xff));
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((size >> (i * 8)) & 0xff));
+    return out;
+}
+
+inline std::string w_gzip_decode(const std::string& data) {
+    if (data.size() < 18 || static_cast<unsigned char>(data[0]) != 0x1f ||
+        static_cast<unsigned char>(data[1]) != 0x8b || static_cast<unsigned char>(data[2]) != 0x08) {
+        throw std::runtime_error("compress: invalid gzip header");
+    }
+    size_t offset = 10;
+    unsigned flags = static_cast<unsigned char>(data[3]);
+    if (flags & 4) {
+        if (offset + 2 > data.size()) throw std::runtime_error("compress: truncated gzip extra");
+        unsigned len = static_cast<unsigned char>(data[offset]) |
+                       (static_cast<unsigned char>(data[offset + 1]) << 8);
+        offset += 2 + len;
+    }
+    if (flags & 8) {
+        while (offset < data.size() && data[offset] != '\0') ++offset;
+        ++offset;
+    }
+    if (flags & 16) {
+        while (offset < data.size() && data[offset] != '\0') ++offset;
+        ++offset;
+    }
+    if (flags & 2) offset += 2;
+    return w_inflate_stored(data, offset);
+}
+
+inline std::string w_zlib_encode(const std::string& data) {
+    std::string out;
+    out.push_back(static_cast<char>(0x78));
+    out.push_back(static_cast<char>(0x01));
+    out += w_deflate_stored(data);
+    uint32_t adler = w_adler32(data);
+    for (int i = 3; i >= 0; --i) out.push_back(static_cast<char>((adler >> (i * 8)) & 0xff));
+    return out;
+}
+
+inline std::string w_zlib_decode(const std::string& data) {
+    if (data.size() < 6) throw std::runtime_error("compress: invalid zlib stream");
+    unsigned cmf = static_cast<unsigned char>(data[0]);
+    unsigned flg = static_cast<unsigned char>(data[1]);
+    if ((cmf & 0x0f) != 8 || ((cmf << 8) + flg) % 31 != 0) {
+        throw std::runtime_error("compress: invalid zlib header");
+    }
+    return w_inflate_stored(data, 2);
+}
+
+inline std::string w_http_request(const std::string& url, const std::string& method, const std::string& body) {
+    const std::string prefix = "http://";
+    if (url.rfind(prefix, 0) != 0) {
+        throw std::runtime_error("AOT http currently supports http:// only; https:// needs the interpreter or a TLS host");
+    }
+    std::string rest = url.substr(prefix.size());
+    size_t slash = rest.find('/');
+    std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
+    std::string host = authority;
+    std::string port = "80";
+    size_t colon = authority.rfind(':');
+    if (colon != std::string::npos) {
+        host = authority.substr(0, colon);
+        port = authority.substr(colon + 1);
+    }
+    if (host.empty()) throw std::runtime_error("http: empty host");
+
+#ifdef _WIN32
+    static bool winsock_ready = [] {
+        WSADATA data;
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!winsock_ready) throw std::runtime_error("http: WSAStartup failed");
+#endif
+
+    struct addrinfo hints {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* addresses = nullptr;
+    if (getaddrinfo(host.c_str(), port.c_str(), &hints, &addresses) != 0 || addresses == nullptr) {
+        throw std::runtime_error("http: cannot resolve host `" + host + "`");
+    }
+#ifdef _WIN32
+    SOCKET sock = INVALID_SOCKET;
+#else
+    int sock = -1;
+#endif
+    for (auto* address = addresses; address != nullptr; address = address->ai_next) {
+#ifdef _WIN32
+        sock = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        if (connect(sock, address->ai_addr, static_cast<int>(address->ai_addrlen)) == 0) break;
+        closesocket(sock);
+        sock = INVALID_SOCKET;
+#else
+        sock = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+        if (sock < 0) continue;
+        if (connect(sock, address->ai_addr, address->ai_addrlen) == 0) break;
+        close(sock);
+        sock = -1;
+#endif
+    }
+    freeaddrinfo(addresses);
+#ifdef _WIN32
+    if (sock == INVALID_SOCKET) throw std::runtime_error("http: cannot connect to `" + authority + "`");
+#else
+    if (sock < 0) throw std::runtime_error("http: cannot connect to `" + authority + "`");
+#endif
+
+    std::string request = method + " " + path + " HTTP/1.1\r\nHost: " + authority +
+                          "\r\nConnection: close\r\n";
+    if (method == "POST") {
+        request += "Content-Type: text/plain; charset=utf-8\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\n";
+    }
+    request += "\r\n" + body;
+    size_t sent = 0;
+    while (sent < request.size()) {
+#ifdef _WIN32
+        int n = send(sock, request.data() + sent, static_cast<int>(request.size() - sent), 0);
+#else
+        ssize_t n = send(sock, request.data() + sent, request.size() - sent, 0);
+#endif
+        if (n <= 0) {
+#ifdef _WIN32
+            closesocket(sock);
+#else
+            close(sock);
+#endif
+            throw std::runtime_error("http: send failed");
+        }
+        sent += static_cast<size_t>(n);
+    }
+
+    std::string response;
+    char buffer[8192];
+    while (true) {
+#ifdef _WIN32
+        int n = recv(sock, buffer, sizeof(buffer), 0);
+#else
+        ssize_t n = recv(sock, buffer, sizeof(buffer), 0);
+#endif
+        if (n <= 0) break;
+        response.append(buffer, static_cast<size_t>(n));
+    }
+#ifdef _WIN32
+    closesocket(sock);
+#else
+    close(sock);
+#endif
+    return response;
+}
+
+inline WValue w_http_json(const std::string& url, const std::string& method, const std::string& body) {
+    std::string response = w_http_request(url, method, body);
+    size_t line_end = response.find("\r\n");
+    std::string status_line = line_end == std::string::npos ? response : response.substr(0, line_end);
+    int status = 0;
+    size_t space = status_line.find(' ');
+    if (space != std::string::npos) status = std::atoi(status_line.c_str() + space + 1);
+    size_t body_start = response.find("\r\n\r\n");
+    std::string headers_text = line_end == std::string::npos ? "" :
+        response.substr(line_end + 2, body_start == std::string::npos ? std::string::npos : body_start - line_end - 2);
+    std::string body_text = body_start == std::string::npos ? "" : response.substr(body_start + 4);
+    WValue result = WValue::object("Json");
+    if (!result.obj) result.obj = std::make_shared<std::map<std::string, WValue>>();
+    (*result.obj)["status"] = WValue::integer(status);
+    WValue headers = WValue::object("Json");
+    if (!headers.obj) headers.obj = std::make_shared<std::map<std::string, WValue>>();
+    size_t at = 0;
+    while (at < headers_text.size()) {
+        size_t end = headers_text.find("\r\n", at);
+        std::string line = headers_text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            std::string name = line.substr(0, colon);
+            std::string value = line.substr(colon + 1);
+            while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.erase(value.begin());
+            (*headers.obj)[name] = WValue::str(value);
+        }
+        if (end == std::string::npos) break;
+        at = end + 2;
+    }
+    (*result.obj)["headers"] = headers;
+    (*result.obj)["body"] = WValue::str(body_text);
+    return result;
+}
+
+struct WNetHandle {
+#ifdef _WIN32
+    SOCKET fd = INVALID_SOCKET;
+#else
+    int fd = -1;
+#endif
+    bool udp = false;
+    bool ws = false;
+    bool ws_server = false;
+    std::string ws_buffer;
+    ~WNetHandle() {
+#ifdef _WIN32
+        if (fd == INVALID_SOCKET) return;
+        closesocket(fd);
+#else
+        if (fd < 0) return;
+        close(fd);
+#endif
+    }
+};
+
+inline std::mutex& w_net_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+inline std::map<long long, std::shared_ptr<WNetHandle>>& w_net_handles() {
+    static std::map<long long, std::shared_ptr<WNetHandle>> handles;
+    return handles;
+}
+
+inline long long w_net_next_handle = 1;
+
+inline std::string w_net_error() {
+#ifdef _WIN32
+    return "socket error " + std::to_string(WSAGetLastError());
+#else
+    return std::strerror(errno);
+#endif
+}
+
+inline void w_net_ready() {
+#ifdef _WIN32
+    static bool ready = [] {
+        WSADATA data;
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!ready) throw std::runtime_error("net: WSAStartup failed");
+#endif
+}
+
+inline std::shared_ptr<WNetHandle> w_net_handle(long long id) {
+    std::lock_guard<std::mutex> lock(w_net_mutex());
+    auto it = w_net_handles().find(id);
+    if (it == w_net_handles().end()) throw std::runtime_error("net: invalid handle " + std::to_string(id));
+    return it->second;
+}
+
+inline long long w_net_store(std::shared_ptr<WNetHandle> handle) {
+    std::lock_guard<std::mutex> lock(w_net_mutex());
+    long long id = w_net_next_handle++;
+    w_net_handles()[id] = std::move(handle);
+    return id;
+}
+
+inline void w_net_split_address(const std::string& address, std::string& host, std::string& port) {
+    size_t colon = address.rfind(':');
+    if (colon == std::string::npos) throw std::runtime_error("net: address must be host:port");
+    host = address.substr(0, colon);
+    port = address.substr(colon + 1);
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+        host = host.substr(1, host.size() - 2);
+    }
+}
+
+inline struct addrinfo* w_net_resolve(const std::string& address, int socktype, bool passive) {
+    std::string host, port;
+    w_net_split_address(address, host, port);
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = socktype;
+    hints.ai_flags = passive ? AI_PASSIVE : 0;
+    addrinfo* result = nullptr;
+    int rc = getaddrinfo(host.empty() ? nullptr : host.c_str(), port.c_str(), &hints, &result);
+    if (rc != 0) throw std::runtime_error("net: cannot resolve " + address);
+    return result;
+}
+
+inline std::string w_net_format_address(const sockaddr* address, socklen_t length) {
+    char host[NI_MAXHOST] = {};
+    char service[NI_MAXSERV] = {};
+    if (getnameinfo(address, length, host, sizeof(host), service, sizeof(service),
+                    NI_NUMERICHOST | NI_NUMERICSERV) != 0) {
+        return "";
+    }
+    return std::string(host) + ":" + service;
+}
+
+inline long long w_net_tcp_listen(const std::string& address) {
+    w_net_ready();
+    addrinfo* candidates = w_net_resolve(address, SOCK_STREAM, true);
+    std::shared_ptr<WNetHandle> handle;
+    for (addrinfo* it = candidates; it != nullptr; it = it->ai_next) {
+        auto candidate = std::make_shared<WNetHandle>();
+#ifdef _WIN32
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd == INVALID_SOCKET) continue;
+#else
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd < 0) continue;
+#endif
+        int reuse = 1;
+        setsockopt(candidate->fd, SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+        if (bind(candidate->fd, it->ai_addr, static_cast<socklen_t>(it->ai_addrlen)) == 0 &&
+            listen(candidate->fd, 16) == 0) {
+            handle = candidate;
+            break;
+        }
+#ifdef _WIN32
+        closesocket(candidate->fd);
+#else
+        close(candidate->fd);
+#endif
+#ifdef _WIN32
+        candidate->fd = INVALID_SOCKET;
+#else
+        candidate->fd = -1;
+#endif
+    }
+    freeaddrinfo(candidates);
+    if (!handle) throw std::runtime_error("net.tcp_listen: cannot bind " + address);
+    return w_net_store(handle);
+}
+
+inline long long w_net_tcp_accept(long long listener) {
+    auto server = w_net_handle(listener);
+    auto client = std::make_shared<WNetHandle>();
+#ifdef _WIN32
+    client->fd = accept(server->fd, nullptr, nullptr);
+    if (client->fd == INVALID_SOCKET) throw std::runtime_error("net.tcp_accept: " + w_net_error());
+#else
+    client->fd = accept(server->fd, nullptr, nullptr);
+    if (client->fd < 0) throw std::runtime_error("net.tcp_accept: " + w_net_error());
+#endif
+    return w_net_store(client);
+}
+
+inline long long w_net_tcp_connect(const std::string& address) {
+    w_net_ready();
+    addrinfo* candidates = w_net_resolve(address, SOCK_STREAM, false);
+    std::shared_ptr<WNetHandle> handle;
+    for (addrinfo* it = candidates; it != nullptr; it = it->ai_next) {
+        auto candidate = std::make_shared<WNetHandle>();
+#ifdef _WIN32
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd == INVALID_SOCKET) continue;
+#else
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd < 0) continue;
+#endif
+        if (connect(candidate->fd, it->ai_addr, static_cast<socklen_t>(it->ai_addrlen)) == 0) {
+            handle = candidate;
+            break;
+        }
+#ifdef _WIN32
+        closesocket(candidate->fd);
+#else
+        close(candidate->fd);
+#endif
+#ifdef _WIN32
+        candidate->fd = INVALID_SOCKET;
+#else
+        candidate->fd = -1;
+#endif
+    }
+    freeaddrinfo(candidates);
+    if (!handle) throw std::runtime_error("net.tcp_connect: cannot connect " + address);
+    return w_net_store(handle);
+}
+
+inline long long w_net_tcp_send(long long id, const std::string& data) {
+    auto handle = w_net_handle(id);
+    int sent = static_cast<int>(send(handle->fd, data.data(), static_cast<int>(data.size()), 0));
+    if (sent < 0) throw std::runtime_error("net.tcp_send: " + w_net_error());
+    return sent;
+}
+
+inline std::string w_net_tcp_recv(long long id, long long max_bytes) {
+    auto handle = w_net_handle(id);
+    if (max_bytes < 0) throw std::runtime_error("net.tcp_recv: max must be >= 0");
+    std::string buffer(static_cast<size_t>(max_bytes), '\0');
+    int received = static_cast<int>(recv(handle->fd, buffer.data(), static_cast<int>(buffer.size()), 0));
+    if (received < 0) throw std::runtime_error("net.tcp_recv: " + w_net_error());
+    buffer.resize(static_cast<size_t>(received));
+    return buffer;
+}
+
+inline long long w_net_udp_bind(const std::string& address) {
+    w_net_ready();
+    addrinfo* candidates = w_net_resolve(address, SOCK_DGRAM, true);
+    std::shared_ptr<WNetHandle> handle;
+    for (addrinfo* it = candidates; it != nullptr; it = it->ai_next) {
+        auto candidate = std::make_shared<WNetHandle>();
+        candidate->udp = true;
+#ifdef _WIN32
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd == INVALID_SOCKET) continue;
+#else
+        candidate->fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (candidate->fd < 0) continue;
+#endif
+        if (bind(candidate->fd, it->ai_addr, static_cast<socklen_t>(it->ai_addrlen)) == 0) {
+            handle = candidate;
+            break;
+        }
+#ifdef _WIN32
+        closesocket(candidate->fd);
+#else
+        close(candidate->fd);
+#endif
+#ifdef _WIN32
+        candidate->fd = INVALID_SOCKET;
+#else
+        candidate->fd = -1;
+#endif
+    }
+    freeaddrinfo(candidates);
+    if (!handle) throw std::runtime_error("net.udp_bind: cannot bind " + address);
+    return w_net_store(handle);
+}
+
+inline long long w_net_udp_send(long long id, const std::string& address, const std::string& data) {
+    auto handle = w_net_handle(id);
+    addrinfo* candidates = w_net_resolve(address, SOCK_DGRAM, false);
+    int sent = -1;
+    for (addrinfo* it = candidates; it != nullptr; it = it->ai_next) {
+        sent = static_cast<int>(sendto(handle->fd, data.data(), static_cast<int>(data.size()), 0,
+                                      it->ai_addr, static_cast<socklen_t>(it->ai_addrlen)));
+        if (sent >= 0) break;
+    }
+    freeaddrinfo(candidates);
+    if (sent < 0) throw std::runtime_error("net.udp_send: " + w_net_error());
+    return sent;
+}
+
+inline std::string w_net_udp_recv(long long id, long long max_bytes) {
+    auto handle = w_net_handle(id);
+    if (max_bytes < 0) throw std::runtime_error("net.udp_recv: max must be >= 0");
+    std::string buffer(static_cast<size_t>(max_bytes), '\0');
+    int received = static_cast<int>(recvfrom(handle->fd, buffer.data(), static_cast<int>(buffer.size()), 0,
+                                             nullptr, nullptr));
+    if (received < 0) throw std::runtime_error("net.udp_recv: " + w_net_error());
+    buffer.resize(static_cast<size_t>(received));
+    return buffer;
+}
+
+inline void w_net_set_timeout(long long id, long long milliseconds) {
+    auto handle = w_net_handle(id);
+#ifdef _WIN32
+    DWORD timeout = static_cast<DWORD>(milliseconds);
+    setsockopt(handle->fd, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
+    timeval timeout{};
+    timeout.tv_sec = static_cast<time_t>(milliseconds / 1000);
+    timeout.tv_usec = static_cast<suseconds_t>((milliseconds % 1000) * 1000);
+    setsockopt(handle->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+#endif
+}
+
+inline std::string w_net_local_addr(long long id) {
+    auto handle = w_net_handle(id);
+    sockaddr_storage address{};
+    socklen_t length = sizeof(address);
+    if (getsockname(handle->fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) return "";
+    return w_net_format_address(reinterpret_cast<sockaddr*>(&address), length);
+}
+
+inline std::string w_net_peer_addr(long long id) {
+    auto handle = w_net_handle(id);
+    sockaddr_storage address{};
+    socklen_t length = sizeof(address);
+    if (getpeername(handle->fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) return "";
+    return w_net_format_address(reinterpret_cast<sockaddr*>(&address), length);
+}
+
+inline void w_net_close(long long id) {
+    std::lock_guard<std::mutex> lock(w_net_mutex());
+    if (w_net_handles().erase(id) == 0) {
+        throw std::runtime_error("net: invalid handle " + std::to_string(id));
+    }
+}
+
+inline std::string w_ws_accept_key(const std::string& key) {
+    static const std::string guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    return w_base64_encode(w_sha1_raw(key + guid));
+}
+
+inline std::string w_ws_random_key() {
+    std::random_device device;
+    std::string bytes(16, '\0');
+    for (char& byte : bytes) byte = static_cast<char>(device() & 0xff);
+    return w_base64_encode(bytes);
+}
+
+inline void w_ws_write_all(const std::shared_ptr<WNetHandle>& handle, const std::string& data) {
+    size_t sent = 0;
+    while (sent < data.size()) {
+#ifdef _WIN32
+        int n = send(handle->fd, data.data() + sent, static_cast<int>(data.size() - sent), 0);
+#else
+        ssize_t n = send(handle->fd, data.data() + sent, data.size() - sent, 0);
+#endif
+        if (n <= 0) throw std::runtime_error("ws: send failed");
+        sent += static_cast<size_t>(n);
+    }
+}
+
+inline std::string w_ws_read_until(const std::shared_ptr<WNetHandle>& handle, const std::string& marker) {
+    char buffer[4096];
+    while (handle->ws_buffer.find(marker) == std::string::npos) {
+#ifdef _WIN32
+        int n = recv(handle->fd, buffer, sizeof(buffer), 0);
+#else
+        ssize_t n = recv(handle->fd, buffer, sizeof(buffer), 0);
+#endif
+        if (n <= 0) throw std::runtime_error("ws: connection closed during handshake");
+        handle->ws_buffer.append(buffer, static_cast<size_t>(n));
+    }
+    size_t end = handle->ws_buffer.find(marker) + marker.size();
+    std::string result = handle->ws_buffer.substr(0, end);
+    handle->ws_buffer.erase(0, end);
+    return result;
+}
+
+inline std::string w_ws_read_exact(const std::shared_ptr<WNetHandle>& handle, size_t count) {
+    while (handle->ws_buffer.size() < count) {
+        char buffer[4096];
+        size_t want = std::min(sizeof(buffer), count - handle->ws_buffer.size());
+#ifdef _WIN32
+        int n = recv(handle->fd, buffer, static_cast<int>(want), 0);
+#else
+        ssize_t n = recv(handle->fd, buffer, want, 0);
+#endif
+        if (n <= 0) throw std::runtime_error("ws: connection closed");
+        handle->ws_buffer.append(buffer, static_cast<size_t>(n));
+    }
+    std::string result = handle->ws_buffer.substr(0, count);
+    handle->ws_buffer.erase(0, count);
+    return result;
+}
+
+inline long long w_ws_listen(const std::string& address) {
+    long long id = w_net_tcp_listen(address);
+    auto handle = w_net_handle(id);
+    handle->ws = true;
+    return id;
+}
+
+inline long long w_ws_accept(long long listener) {
+    auto server = w_net_handle(listener);
+    long long id = w_net_tcp_accept(listener);
+    auto handle = w_net_handle(id);
+    handle->ws = true;
+    handle->ws_server = true;
+    std::string request = w_ws_read_until(handle, "\r\n\r\n");
+    std::string key;
+    size_t at = 0;
+    while (at < request.size()) {
+        size_t end = request.find("\r\n", at);
+        std::string line = request.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        std::string lower = line;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower.rfind("sec-websocket-key:", 0) == 0) key = line.substr(18);
+        if (end == std::string::npos) break;
+        at = end + 2;
+    }
+    while (!key.empty() && (key.front() == ' ' || key.front() == '\t')) key.erase(key.begin());
+    while (!key.empty() && (key.back() == '\r' || key.back() == ' ' || key.back() == '\t')) key.pop_back();
+    if (key.empty()) throw std::runtime_error("ws.accept: missing Sec-WebSocket-Key");
+    std::string response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+                           w_ws_accept_key(key) + "\r\n\r\n";
+    w_ws_write_all(handle, response);
+    (void)server;
+    return id;
+}
+
+inline long long w_ws_connect(const std::string& url) {
+    if (url.rfind("ws://", 0) != 0) {
+        throw std::runtime_error("ws.connect: only ws:// is available in the AOT backend yet");
+    }
+    std::string rest = url.substr(5);
+    size_t slash = rest.find('/');
+    std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
+    if (authority.find(':') == std::string::npos) authority += ":80";
+    long long id = w_net_tcp_connect(authority);
+    auto handle = w_net_handle(id);
+    handle->ws = true;
+    handle->ws_server = false;
+    std::string key = w_ws_random_key();
+    std::string host = authority.substr(0, authority.rfind(':'));
+    std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + host +
+                          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key +
+                          "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    w_ws_write_all(handle, request);
+    std::string response = w_ws_read_until(handle, "\r\n\r\n");
+    if (response.find(" 101 ") == std::string::npos) {
+        throw std::runtime_error("ws.connect: server rejected upgrade");
+    }
+    return id;
+}
+
+inline void w_ws_send(long long id, const std::string& payload) {
+    auto handle = w_net_handle(id);
+    if (!handle->ws) throw std::runtime_error("ws.send: handle is not a websocket");
+    std::string frame;
+    frame.push_back(static_cast<char>(0x81));
+    if (payload.size() <= 125) {
+        frame.push_back(static_cast<char>(payload.size()));
+    } else if (payload.size() <= 65535) {
+        frame.push_back(static_cast<char>(126));
+        frame.push_back(static_cast<char>((payload.size() >> 8) & 0xff));
+        frame.push_back(static_cast<char>(payload.size() & 0xff));
+    } else {
+        frame.push_back(static_cast<char>(127));
+        for (int i = 7; i >= 0; --i) frame.push_back(static_cast<char>((payload.size() >> (i * 8)) & 0xff));
+    }
+    if (!handle->ws_server) {
+        frame[1] = static_cast<char>(frame[1] | 0x80);
+        std::random_device device;
+        char mask[4] = {
+            static_cast<char>(device() & 0xff), static_cast<char>(device() & 0xff),
+            static_cast<char>(device() & 0xff), static_cast<char>(device() & 0xff)
+        };
+        frame.append(mask, 4);
+        for (size_t i = 0; i < payload.size(); ++i) {
+            frame.push_back(static_cast<char>(payload[i] ^ mask[i % 4]));
+        }
+    } else {
+        frame += payload;
+    }
+    w_ws_write_all(handle, frame);
+}
+
+inline std::string w_ws_recv(long long id) {
+    auto handle = w_net_handle(id);
+    if (!handle->ws) throw std::runtime_error("ws.recv: handle is not a websocket");
+    while (true) {
+        std::string header = w_ws_read_exact(handle, 2);
+        unsigned char first = static_cast<unsigned char>(header[0]);
+        unsigned char second = static_cast<unsigned char>(header[1]);
+        bool masked = (second & 0x80) != 0;
+        uint64_t length = second & 0x7f;
+        if (length == 126) {
+            std::string ext = w_ws_read_exact(handle, 2);
+            length = (static_cast<uint64_t>(static_cast<unsigned char>(ext[0])) << 8) |
+                     static_cast<unsigned char>(ext[1]);
+        } else if (length == 127) {
+            std::string ext = w_ws_read_exact(handle, 8);
+            length = 0;
+            for (unsigned char byte : ext) length = (length << 8) | byte;
+        }
+        std::string mask;
+        if (masked) mask = w_ws_read_exact(handle, 4);
+        std::string payload = w_ws_read_exact(handle, static_cast<size_t>(length));
+        if (masked) {
+            for (size_t i = 0; i < payload.size(); ++i) {
+                payload[i] = static_cast<char>(payload[i] ^ mask[i % 4]);
+            }
+        }
+        unsigned char opcode = first & 0x0f;
+        if (opcode == 0x8) return "";
+        if (opcode == 0x9) {
+            std::string pong;
+            pong.push_back(static_cast<char>(0x8a));
+            pong.push_back(static_cast<char>(payload.size()));
+            pong += payload;
+            w_ws_write_all(handle, pong);
+            continue;
+        }
+        if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) return payload;
+    }
+}
+
+inline std::pair<std::string, std::string> w_http_request_line(const std::string& request) {
+    size_t end = request.find("\r\n");
+    std::string line = end == std::string::npos ? request : request.substr(0, end);
+    size_t first = line.find(' ');
+    if (first == std::string::npos) return {line, ""};
+    size_t second = line.find(' ', first + 1);
+    std::string target = second == std::string::npos ? line.substr(first + 1)
+                                                     : line.substr(first + 1, second - first - 1);
+    return {line.substr(0, first), target};
+}
+
+inline std::string w_http_request_method(const std::string& request) {
+    return w_http_request_line(request).first;
+}
+
+inline std::string w_http_request_path(const std::string& request) {
+    std::string target = w_http_request_line(request).second;
+    size_t cut = target.find_first_of("?#");
+    return cut == std::string::npos ? target : target.substr(0, cut);
+}
+
+inline std::string w_http_request_query(const std::string& request) {
+    std::string target = w_http_request_line(request).second;
+    size_t start = target.find('?');
+    if (start == std::string::npos) return "";
+    std::string query = target.substr(start + 1);
+    size_t hash = query.find('#');
+    return hash == std::string::npos ? query : query.substr(0, hash);
+}
+
+inline std::string w_http_lower(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+inline std::string w_http_request_header(const std::string& request, const std::string& name) {
+    std::string wanted = w_http_lower(name);
+    size_t pos = request.find("\r\n");
+    while (pos != std::string::npos) {
+        size_t start = pos + 2;
+        size_t end = request.find("\r\n", start);
+        if (end == std::string::npos) break;
+        std::string line = request.substr(start, end - start);
+        if (line.empty()) break;
+        size_t colon = line.find(':');
+        if (colon != std::string::npos && w_http_lower(line.substr(0, colon)) == wanted) {
+            size_t value_start = colon + 1;
+            while (value_start < line.size() && std::isspace(static_cast<unsigned char>(line[value_start]))) ++value_start;
+            return line.substr(value_start);
+        }
+        pos = end;
+    }
+    return "";
+}
+
+inline std::string w_http_response_text(int status, const std::string& content_type, const std::string& body) {
+    const char* reason = "OK";
+    switch (status) {
+        case 201: reason = "Created"; break;
+        case 204: reason = "No Content"; break;
+        case 301: reason = "Moved Permanently"; break;
+        case 302: reason = "Found"; break;
+        case 304: reason = "Not Modified"; break;
+        case 400: reason = "Bad Request"; break;
+        case 401: reason = "Unauthorized"; break;
+        case 403: reason = "Forbidden"; break;
+        case 404: reason = "Not Found"; break;
+        case 405: reason = "Method Not Allowed"; break;
+        case 409: reason = "Conflict"; break;
+        case 429: reason = "Too Many Requests"; break;
+        case 500: reason = "Internal Server Error"; break;
+        case 502: reason = "Bad Gateway"; break;
+        case 503: reason = "Service Unavailable"; break;
+        default: break;
+    }
+    return "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\nContent-Type: " + content_type +
+           "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+}
+
+inline WValue w_http_serve(int port, const std::function<std::string(const std::string&)>& handler) {
+#ifdef _WIN32
+    static bool winsock_ready = [] {
+        WSADATA data;
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!winsock_ready) throw std::runtime_error("http.serve: WSAStartup failed");
+#endif
+#ifdef _WIN32
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    if (server == INVALID_SOCKET) throw std::runtime_error("http.serve: cannot create socket");
+#else
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+    if (server < 0) throw std::runtime_error("http.serve: cannot create socket");
+#endif
+    int reuse = 1;
+    setsockopt(server, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons(static_cast<unsigned short>(port));
+    if (bind(server, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+#ifdef _WIN32
+        closesocket(server);
+#else
+        close(server);
+#endif
+        throw std::runtime_error("http.serve: cannot bind port " + std::to_string(port));
+    }
+    if (listen(server, 16) != 0) {
+#ifdef _WIN32
+        closesocket(server);
+#else
+        close(server);
+#endif
+        throw std::runtime_error("http.serve: cannot listen");
+    }
+    while (true) {
+#ifdef _WIN32
+        SOCKET client = accept(server, nullptr, nullptr);
+        if (client == INVALID_SOCKET) continue;
+#else
+        int client = accept(server, nullptr, nullptr);
+        if (client < 0) continue;
+#endif
+        std::string request;
+        char buffer[8192];
+        while (true) {
+#ifdef _WIN32
+            int n = recv(client, buffer, sizeof(buffer), 0);
+#else
+            ssize_t n = recv(client, buffer, sizeof(buffer), 0);
+#endif
+            if (n <= 0) break;
+            request.append(buffer, static_cast<size_t>(n));
+            if (request.find("\r\n\r\n") != std::string::npos) break;
+        }
+        std::string response;
+        try {
+            response = handler(request);
+        } catch (const std::exception& error) {
+            response = std::string("HTTP/1.1 500 Internal Server Error\r\nContent-Length: ") +
+                       std::to_string(std::strlen(error.what())) + "\r\nConnection: close\r\n\r\n" + error.what();
+        }
+        if (response.rfind("HTTP/", 0) != 0) {
+            response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " +
+                       std::to_string(response.size()) + "\r\nConnection: close\r\n\r\n" + response;
+        }
+        size_t sent = 0;
+        while (sent < response.size()) {
+#ifdef _WIN32
+            int n = send(client, response.data() + sent, static_cast<int>(response.size() - sent), 0);
+            if (n <= 0) break;
+#else
+            ssize_t n = send(client, response.data() + sent, response.size() - sent, 0);
+            if (n <= 0) break;
+#endif
+            sent += static_cast<size_t>(n);
+        }
+#ifdef _WIN32
+        closesocket(client);
+#else
+        close(client);
+#endif
+    }
+    return WValue::nil();
+}
+
+inline std::string w_uuid_string(bool v7) {
+    static thread_local std::mt19937_64 rng([] {
+        std::random_device rd;
+        return (static_cast<uint64_t>(rd()) << 32) ^ rd();
+    }());
+    unsigned char b[16];
+    if (v7) {
+        auto ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        for (int i = 0; i < 6; ++i) b[i] = static_cast<unsigned char>((ms >> ((5 - i) * 8)) & 0xff);
+        for (int i = 6; i < 16; ++i) b[i] = static_cast<unsigned char>(rng() & 0xff);
+        b[6] = static_cast<unsigned char>((b[6] & 0x0f) | 0x70);
+    } else {
+        for (int i = 0; i < 16; ++i) b[i] = static_cast<unsigned char>(rng() & 0xff);
+        b[6] = static_cast<unsigned char>((b[6] & 0x0f) | 0x40);
+    }
+    b[8] = static_cast<unsigned char>((b[8] & 0x3f) | 0x80);
+    std::string hex = w_hex_lower(std::string(reinterpret_cast<char*>(b), 16));
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" +
+           hex.substr(16, 4) + "-" + hex.substr(20, 12);
+}
+
 inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
     if (name == "io.print" || name == "io.println" || name == "io.eprintln") {
@@ -797,6 +2364,48 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         return WValue::str(line);
     }
     if (name == "io.flush") { std::cout.flush(); return WValue::nil(); }
+    if (name == "log.configure") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.path = args.empty() ? std::string() : text(0);
+        state.level = args.size() > 1 ? w_log_normalize(text(1)) : "info";
+        state.max_bytes = args.size() > 2 ? w_as_int(args[2]) : 10 * 1024 * 1024;
+        state.max_files = args.size() > 3 ? static_cast<int>(w_as_int(args[3])) : 5;
+        state.json = false;
+        return WValue::nil();
+    }
+    if (name == "log.set_level") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.level = w_log_normalize(text(0));
+        return WValue::nil();
+    }
+    if (name == "log.set_format") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.json = text(0) == "json";
+        return WValue::nil();
+    }
+    if (name == "log.level") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        return WValue::str(w_log_upper(state.level));
+    }
+    if (name == "log.flush") return WValue::nil();
+    if (name == "log.trace" || name == "log.debug" || name == "log.info" ||
+        name == "log.warn" || name == "log.error") {
+        w_log_write(name.substr(4), text(0), nullptr);
+        return WValue::nil();
+    }
+    if (name == "log.info_fields") {
+        w_log_write("info", text(0), args.size() > 1 ? &args[1] : nullptr);
+        return WValue::nil();
+    }
+    if (name == "log.event") {
+        w_log_write(text(0), args.size() > 1 ? text(1) : std::string(),
+                    args.size() > 2 ? &args[2] : nullptr);
+        return WValue::nil();
+    }
     if (name == "math.abs") return WValue::floating(std::fabs(w_as_double(args[0])));
     if (name == "math.sqrt") return WValue::floating(std::sqrt(w_as_double(args[0])));
     if (name == "math.floor") return WValue::floating(std::floor(w_as_double(args[0])));
@@ -848,6 +2457,23 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "to_string") return WValue::str(text(0));
     if (name == "parse_i32" || name == "parse_i64") return WValue::integer(w_as_int(args[0]));
     if (name == "parse_f64") return WValue::floating(w_as_double(args[0]));
+    if (name == "net.tcp_listen") return WValue::integer(w_net_tcp_listen(text(0)));
+    if (name == "net.tcp_accept") return WValue::integer(w_net_tcp_accept(w_as_int(args[0])));
+    if (name == "net.tcp_connect") return WValue::integer(w_net_tcp_connect(text(0)));
+    if (name == "net.tcp_send") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), text(1)));
+    if (name == "net.tcp_recv") return WValue::str(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "net.udp_bind") return WValue::integer(w_net_udp_bind(text(0)));
+    if (name == "net.udp_send") return WValue::integer(w_net_udp_send(w_as_int(args[0]), text(1), text(2)));
+    if (name == "net.udp_recv") return WValue::str(w_net_udp_recv(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "net.set_timeout") { w_net_set_timeout(w_as_int(args[0]), w_as_int(args[1])); return WValue::nil(); }
+    if (name == "net.local_addr") return WValue::str(w_net_local_addr(w_as_int(args[0])));
+    if (name == "net.peer_addr") return WValue::str(w_net_peer_addr(w_as_int(args[0])));
+    if (name == "net.close" || name == "ws.close") { w_net_close(w_as_int(args[0])); return WValue::nil(); }
+    if (name == "ws.listen") return WValue::integer(w_ws_listen(text(0)));
+    if (name == "ws.accept") return WValue::integer(w_ws_accept(w_as_int(args[0])));
+    if (name == "ws.connect") return WValue::integer(w_ws_connect(text(0)));
+    if (name == "ws.send") { w_ws_send(w_as_int(args[0]), text(1)); return WValue::nil(); }
+    if (name == "ws.recv") return WValue::str(w_ws_recv(w_as_int(args[0])));
     if (name == "panic") throw std::runtime_error(text(0));
     if (name == "assert") {
         if (!w_truth(args[0])) throw std::runtime_error("assertion failed");
@@ -859,6 +2485,12 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         }
         return WValue::nil();
     }
+    if (name == "assert_ne") {
+        if (w_equal(args[0], args[1])) {
+            throw std::runtime_error("assertion failed: `" + w_display(args[0]) + "` == `" + w_display(args[1]) + "`");
+        }
+        return WValue::nil();
+    }
     if (name == "list.new" || name == "set.new" || name == "queue.new") {
         WValue out = WValue::array();
         out.cls = name == "set.new" ? "Set" : (name == "queue.new" ? "Queue" : "List");
@@ -867,10 +2499,14 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "json.parse") return w_json_parse(text(0));
     if (name == "json.stringify") return WValue::str(w_json_write(args[0], 0, 0));
     if (name == "json.pretty") return WValue::str(w_json_write(args[0], 2, 0));
-    if (name == "json.get") return w_field(args[0], text(1));
+    if (name == "json.get") {
+        WValue out;
+        if (w_json_lookup(args[0], text(1), out)) return out;
+        return WValue::nil();
+    }
     if (name == "json.has") {
-        const WValue& json = args[0];
-        return WValue::boolean(json.kind == WValue::Kind::Object && json.obj->count(text(1)) != 0);
+        WValue out;
+        return WValue::boolean(w_json_lookup(args[0], text(1), out));
     }
     if (name == "json.as_string") {
         return WValue::str(args[0].kind == WValue::Kind::Str ? args[0].s : w_display(args[0]));
@@ -898,6 +2534,20 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
             for (const auto& [key, value] : *args[0].obj) out.arr->push_back(WValue::str(key));
         }
         return out;
+    }
+    if (name == "json.push") {
+        if (args[0].kind != WValue::Kind::Array) {
+            throw std::runtime_error("json.push requires an array");
+        }
+        args[0].arr->push_back(args[1]);
+        return WValue::nil();
+    }
+    if (name == "json.put") {
+        if (args[0].kind != WValue::Kind::Object) {
+            throw std::runtime_error("json.put requires an object");
+        }
+        (*args[0].obj)[text(1)] = args[1];
+        return WValue::nil();
     }
     if (name == "json.array") return WValue::array();
     if (name == "json.object") return WValue::object("Json");
@@ -942,6 +2592,28 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         return WValue::nil();
     }
     if (name == "fs.cwd") return WValue::str(std::filesystem::current_path().string());
+    if (name == "gc.collect") return WValue::integer(w_gc_collect());
+    if (name == "uuid.new") return WValue::str(w_uuid_string(false));
+    if (name == "uuid.v7") return WValue::str(w_uuid_string(true));
+    if (name == "crypto.sha256") return WValue::str(w_sha256_hex(text(0)));
+    if (name == "crypto.sha512") return WValue::str(w_sha512_hex(text(0)));
+    if (name == "crypto.hmac_sha256") return WValue::str(w_hmac_sha256_hex(text(0), text(1)));
+    if (name == "crypto.pbkdf2_sha256") return WValue::str(w_pbkdf2_sha256_hex(text(0), text(1), static_cast<int>(w_as_int(args[2]))));
+    if (name == "crypto.base64_encode") return WValue::str(w_base64_encode(text(0)));
+    if (name == "crypto.base64_decode") return WValue::str(w_base64_decode(text(0)));
+    if (name == "crypto.hex_encode") return WValue::str(w_hex_lower(text(0)));
+    if (name == "crypto.hex_decode") return WValue::str(w_hex_decode(text(0)));
+    if (name == "compress.gzip_base64") return WValue::str(w_base64_encode(w_gzip_encode(text(0))));
+    if (name == "compress.gunzip_base64") return WValue::str(w_gzip_decode(w_base64_decode(text(0))));
+    if (name == "compress.zlib_base64") return WValue::str(w_base64_encode(w_zlib_encode(text(0))));
+    if (name == "compress.unzlib_base64") return WValue::str(w_zlib_decode(w_base64_decode(text(0))));
+    if (name == "http.method") return WValue::str(w_http_request_method(text(0)));
+    if (name == "http.path") return WValue::str(w_http_request_path(text(0)));
+    if (name == "http.query") return WValue::str(w_http_request_query(text(0)));
+    if (name == "http.header") return WValue::str(w_http_request_header(text(0), text(1)));
+    if (name == "http.response") return WValue::str(w_http_response_text(static_cast<int>(w_as_int(args[0])), text(1), text(2)));
+    if (name == "http.get") return w_http_json(text(0), "GET", "");
+    if (name == "http.post") return w_http_json(text(0), "POST", text(1));
     throw std::runtime_error("builtin `" + name + "` is not implemented by the wang2cpp runtime yet");
 }
 

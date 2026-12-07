@@ -1,0 +1,845 @@
+// wang-datetime — immutable date/time for Wang.
+//
+// Model:
+//   DateTime = an instant (epoch milliseconds, UTC) + a fixed offset.
+//   Calendar fields are derived from the instant in that offset.
+//
+// This is deliberately not a full IANA tzdb binding. Fixed offsets cover
+// UTC, server timestamps, game events, cron math, and most backend code.
+// Named zones (Asia/Shanghai) and DST rules are on the roadmap.
+
+pub class DateTime {
+    epoch_ms: i64,
+    offset_minutes: i32,
+
+    pub fn to_epoch_ms() -> i64 {
+        return self.epoch_ms;
+    }
+
+    pub fn offset() -> i32 {
+        return self.offset_minutes;
+    }
+
+    pub fn with_offset(offset_minutes: i32) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms, offset_minutes: offset_minutes };
+    }
+
+    pub fn to_utc() -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms, offset_minutes: 0 };
+    }
+
+    pub fn year() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[0];
+    }
+
+    pub fn month() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[1];
+    }
+
+    pub fn day() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[2];
+    }
+
+    pub fn hour() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[3];
+    }
+
+    pub fn minute() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[4];
+    }
+
+    pub fn second() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[5];
+    }
+
+    pub fn millisecond() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return p[6];
+    }
+
+    pub fn day_of_week() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return iso_day_of_week(p[0], p[1], p[2]);
+    }
+
+    pub fn day_of_year() -> i64 {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return days_from_civil(p[0], p[1], p[2]) - days_from_civil(p[0], 1, 1) + 1;
+    }
+
+    pub fn plus_days(days: i64) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms + days * 86400000, offset_minutes: self.offset_minutes };
+    }
+
+    pub fn minus_days(days: i64) -> DateTime {
+        return self.plus_days(-days);
+    }
+
+    pub fn plus_hours(hours: i64) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms + hours * 3600000, offset_minutes: self.offset_minutes };
+    }
+
+    pub fn plus_minutes(minutes: i64) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms + minutes * 60000, offset_minutes: self.offset_minutes };
+    }
+
+    pub fn plus_seconds(seconds: i64) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms + seconds * 1000, offset_minutes: self.offset_minutes };
+    }
+
+    pub fn plus_millis(millis: i64) -> DateTime {
+        return new DateTime { epoch_ms: self.epoch_ms + millis, offset_minutes: self.offset_minutes };
+    }
+
+    pub fn with_date(year: i64, month: i64, day: i64) -> DateTime {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return of_at(year, month, day, p[3], p[4], p[5], self.offset_minutes);
+    }
+
+    pub fn with_time(hour: i64, minute: i64, second: i64) -> DateTime {
+        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+        return of_at(p[0], p[1], p[2], hour, minute, second, self.offset_minutes);
+    }
+
+    pub fn is_before(other: DateTime) -> bool {
+        return self.epoch_ms < other.epoch_ms;
+    }
+
+    pub fn is_after(other: DateTime) -> bool {
+        return self.epoch_ms > other.epoch_ms;
+    }
+
+    pub fn equals(other: DateTime) -> bool {
+        return self.epoch_ms == other.epoch_ms;
+    }
+
+    pub fn format(pattern: string) -> string {
+        return format_datetime(self, pattern);
+    }
+
+    pub fn to_iso8601() -> string {
+        return format_datetime(self, "yyyy-MM-dd'T'HH:mm:ssZZ");
+    }
+
+    pub fn to_date_string() -> string {
+        return format_datetime(self, "yyyy-MM-dd");
+    }
+
+    pub fn to_time_string() -> string {
+        return format_datetime(self, "HH:mm:ss");
+    }
+}
+
+pub class Duration {
+    millis: i64,
+
+    pub fn to_millis() -> i64 {
+        return self.millis;
+    }
+
+    pub fn to_seconds() -> i64 {
+        return self.millis / 1000;
+    }
+
+    pub fn to_minutes() -> i64 {
+        return self.millis / 60000;
+    }
+
+    pub fn to_hours() -> i64 {
+        return self.millis / 3600000;
+    }
+
+    pub fn to_days() -> i64 {
+        return self.millis / 86400000;
+    }
+
+    pub fn plus(other: Duration) -> Duration {
+        return new Duration { millis: self.millis + other.millis };
+    }
+
+    pub fn minus(other: Duration) -> Duration {
+        return new Duration { millis: self.millis - other.millis };
+    }
+
+    pub fn negate() -> Duration {
+        return new Duration { millis: -self.millis };
+    }
+
+    pub fn is_zero() -> bool {
+        return self.millis == 0;
+    }
+
+    pub fn format() -> string {
+        return format_duration(self.millis);
+    }
+}
+
+pub fn now() -> DateTime {
+    return new DateTime { epoch_ms: time.now_ms(), offset_minutes: 0 };
+}
+
+pub fn now_at(offset_minutes: i32) -> DateTime {
+    return new DateTime { epoch_ms: time.now_ms(), offset_minutes: offset_minutes };
+}
+
+pub fn from_epoch_ms(epoch_ms: i64) -> DateTime {
+    return new DateTime { epoch_ms: epoch_ms, offset_minutes: 0 };
+}
+
+pub fn from_epoch_ms_at(epoch_ms: i64, offset_minutes: i32) -> DateTime {
+    return new DateTime { epoch_ms: epoch_ms, offset_minutes: offset_minutes };
+}
+
+pub fn of(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> DateTime {
+    return of_at(year, month, day, hour, minute, second, 0);
+}
+
+pub fn of_at(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, offset_minutes: i32) -> DateTime {
+    let days: i64 = days_from_civil(year, month, day);
+    let local_ms: i64 = days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000;
+    let epoch_ms: i64 = local_ms - (offset_minutes as i64) * 60000;
+    return new DateTime { epoch_ms: epoch_ms, offset_minutes: offset_minutes };
+}
+
+pub fn duration_of_millis(millis: i64) -> Duration {
+    return new Duration { millis: millis };
+}
+
+pub fn duration_of_seconds(seconds: i64) -> Duration {
+    return new Duration { millis: seconds * 1000 };
+}
+
+pub fn duration_between(start: DateTime, end: DateTime) -> Duration {
+    return new Duration { millis: end.epoch_ms - start.epoch_ms };
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+    if year % 400 == 0 {
+        return true;
+    }
+    if year % 100 == 0 {
+        return false;
+    }
+    return year % 4 == 0;
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    if month == 2 {
+        if is_leap_year(year) {
+            return 29;
+        }
+        return 28;
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30;
+    }
+    return 31;
+}
+
+pub fn parse(text: string, pattern: string) -> DateTime {
+    return parse_at(text, pattern, 0);
+}
+
+pub fn parse_at(text: string, pattern: string, default_offset: i32) -> DateTime {
+    let clean: string = text.trim();
+    var year: i64 = 1970;
+    var month: i64 = 1;
+    var day: i64 = 1;
+    var hour: i64 = 0;
+    var minute: i64 = 0;
+    var second: i64 = 0;
+    var milli: i64 = 0;
+    var ampm: i64 = 0;
+    var offset: i32 = default_offset;
+    var pi: i64 = 0;
+    var ti: i64 = 0;
+    let pn: i64 = pattern.len();
+    let tn: i64 = clean.len();
+
+    while pi < pn {
+        if starts_at(pattern, pi, "yyyy") {
+            year = parse_fixed(clean, ti, 4);
+            pi += 4;
+            ti += 4;
+        } else if starts_at(pattern, pi, "yy") {
+            year = 2000 + parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "MMMM") {
+            month = month_from_name(slice_or_empty(clean, ti, 4), true);
+            pi += 4;
+            ti += 4;
+        } else if starts_at(pattern, pi, "MMM") {
+            month = month_from_name(slice_or_empty(clean, ti, 3), false);
+            pi += 3;
+            ti += 3;
+        } else if starts_at(pattern, pi, "MM") {
+            month = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "dd") {
+            day = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "HH") {
+            hour = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "hh") {
+            hour = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "mm") {
+            minute = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "ss") {
+            second = parse_fixed(clean, ti, 2);
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "SSS") {
+            milli = parse_fixed(clean, ti, 3);
+            pi += 3;
+            ti += 3;
+        } else if starts_at(pattern, pi, "SS") {
+            milli = parse_fixed(clean, ti, 2) * 10;
+            pi += 2;
+            ti += 2;
+        } else if starts_at(pattern, pi, "a") {
+            let marker: string = slice_or_empty(clean, ti, 2).to_upper();
+            if marker == "AM" {
+                ampm = 1;
+                ti += 2;
+            } else if marker == "PM" {
+                ampm = 2;
+                ti += 2;
+            }
+            pi += 1;
+        } else if starts_at(pattern, pi, "ZZ") {
+            offset = parse_offset(slice_or_empty(clean, ti, 6));
+            pi += 2;
+            ti += 6;
+        } else if starts_at(pattern, pi, "Z") {
+            if slice_or_empty(clean, ti, 1) == "Z" {
+                offset = 0;
+                ti += 1;
+            } else {
+                offset = parse_offset(slice_or_empty(clean, ti, 5));
+                ti += 5;
+            }
+            pi += 1;
+        } else if starts_at(pattern, pi, "EEEE") {
+            pi += 4;
+            ti += 4;
+        } else if starts_at(pattern, pi, "EEE") {
+            pi += 3;
+            ti += 3;
+        } else if starts_at(pattern, pi, "M") {
+            month = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "d") {
+            day = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "H") {
+            hour = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "h") {
+            hour = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "m") {
+            minute = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "s") {
+            second = parse_variable(clean, ti, 2);
+            pi += 1;
+            ti += digit_count(clean, ti, 2);
+        } else if starts_at(pattern, pi, "S") {
+            milli = parse_variable(clean, ti, 3);
+            pi += 1;
+            ti += digit_count(clean, ti, 3);
+        } else if starts_at(pattern, pi, "'") {
+            let literal: [string] = quoted_literal(pattern, pi);
+            pi = parse_i64(literal[1]) + 1;
+            ti += literal[0].len();
+        } else {
+            let literal: string = slice_or_empty(pattern, pi, 1);
+            if slice_or_empty(clean, ti, 1) == literal {
+                ti += 1;
+            }
+            pi += 1;
+        }
+    }
+    if ampm == 1 && hour == 12 {
+        hour = 0;
+    }
+    if ampm == 2 && hour < 12 {
+        hour += 12;
+    }
+    return of_at(year, month, day, hour, minute, second, offset).plus_millis(milli);
+}
+
+pub fn parse_iso(text: string) -> DateTime {
+    let s: string = text.trim();
+    if s.len() == 10 {
+        return parse(s, "yyyy-MM-dd");
+    }
+    if s.len() < 19 {
+        panic("invalid ISO date: " + s);
+    }
+    let date_part: string = slice_or_empty(s, 0, 10);
+    let sep: string = slice_or_empty(s, 10, 1);
+    let time_part: string = slice_or_empty(s, 11, 8);
+    var offset: i32 = 0;
+    var offset_at: i64 = s.len();
+    var i: i64 = 19;
+    while i < s.len() {
+        let ch: string = slice_or_empty(s, i, 1);
+        if ch == "+" {
+            offset_at = i;
+            break;
+        }
+        if ch == "-" {
+            offset_at = i;
+            break;
+        }
+        if ch == "Z" {
+            offset_at = i;
+            break;
+        }
+        i += 1;
+    }
+    if offset_at < s.len() {
+        let suffix: string = slice_or_empty(s, offset_at, s.len() - offset_at);
+        if suffix == "Z" {
+            offset = 0;
+        } else {
+            offset = parse_offset(suffix);
+        }
+    }
+    let d: DateTime = parse(date_part, "yyyy-MM-dd");
+    var milli: i64 = 0;
+    if sep != "T" && sep != " " {
+        panic("invalid ISO date separator: " + s);
+    }
+    if s.len() >= 20 {
+        let dot: string = slice_or_empty(s, 19, 1);
+        if dot == "." {
+            var j: i64 = 20;
+            var digits: string = "";
+            while j < s.len() && digits.len() < 3 {
+                let ch: string = slice_or_empty(s, j, 1);
+                if ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9" {
+                    digits += ch;
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            while digits.len() < 3 {
+                digits += "0";
+            }
+            milli = parse_i64(digits);
+        }
+    }
+    let hms: DateTime = parse(time_part, "HH:mm:ss");
+    return of_at(d.year(), d.month(), d.day(), hms.hour(), hms.minute(), hms.second(), offset).plus_millis(milli);
+}
+
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    var y: i64 = year;
+    if month <= 2 {
+        y = year - 1;
+    }
+    let era: i64 = floor_div(y, 400);
+    let yoe: i64 = y - era * 400;
+    var mp: i64 = month + 9;
+    if month > 2 {
+        mp = month - 3;
+    }
+    let doy: i64 = (153 * mp + 2) / 5 + day - 1;
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+pub fn civil_from_days(days: i64) -> [i64] {
+    let z: i64 = days + 719468;
+    let era: i64 = floor_div(z, 146097);
+    let doe: i64 = z - era * 146097;
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    var y: i64 = yoe + era * 400;
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: i64 = (5 * doy + 2) / 153;
+    let d: i64 = doy - (153 * mp + 2) / 5 + 1;
+    var m: i64 = mp + 3;
+    if mp >= 10 {
+        m = mp - 9;
+    }
+    if m <= 2 {
+        y += 1;
+    }
+    return [y, m, d];
+}
+
+pub fn floor_div(value: i64, divisor: i64) -> i64 {
+    var q: i64 = value / divisor;
+    if value % divisor < 0 {
+        q -= 1;
+    }
+    return q;
+}
+
+pub fn floor_mod(value: i64, divisor: i64) -> i64 {
+    var r: i64 = value % divisor;
+    if r < 0 {
+        r += divisor;
+    }
+    return r;
+}
+
+fn local_parts(epoch_ms: i64, offset_minutes: i32) -> [i64] {
+    let local_ms: i64 = epoch_ms + (offset_minutes as i64) * 60000;
+    let days: i64 = floor_div(local_ms, 86400000);
+    let ms: i64 = floor_mod(local_ms, 86400000);
+    let ymd: [i64] = civil_from_days(days);
+    let hour: i64 = ms / 3600000;
+    let minute: i64 = (ms % 3600000) / 60000;
+    let second: i64 = (ms % 60000) / 1000;
+    let milli: i64 = ms % 1000;
+    return [ymd[0], ymd[1], ymd[2], hour, minute, second, milli];
+}
+
+fn iso_day_of_week(year: i64, month: i64, day: i64) -> i64 {
+    let days: i64 = days_from_civil(year, month, day);
+    return floor_mod(days + 3, 7) + 1;
+}
+
+fn format_datetime(value: DateTime, pattern: string) -> string {
+    let p: [i64] = local_parts(value.epoch_ms, value.offset_minutes);
+    let year: i64 = p[0];
+    let month: i64 = p[1];
+    let day: i64 = p[2];
+    let hour: i64 = p[3];
+    let minute: i64 = p[4];
+    let second: i64 = p[5];
+    let milli: i64 = p[6];
+    var out: string = "";
+    var i: i64 = 0;
+    let n: i64 = pattern.len();
+    while i < n {
+        if starts_at(pattern, i, "yyyy") {
+            out += pad4(year);
+            i += 4;
+        } else if starts_at(pattern, i, "yy") {
+            out += pad2(floor_mod(year, 100));
+            i += 2;
+        } else if starts_at(pattern, i, "MMMM") {
+            out += month_name(month, true);
+            i += 4;
+        } else if starts_at(pattern, i, "MMM") {
+            out += month_name(month, false);
+            i += 3;
+        } else if starts_at(pattern, i, "MM") {
+            out += pad2(month);
+            i += 2;
+        } else if starts_at(pattern, i, "M") {
+            out += to_string(month);
+            i += 1;
+        } else if starts_at(pattern, i, "dd") {
+            out += pad2(day);
+            i += 2;
+        } else if starts_at(pattern, i, "d") {
+            out += to_string(day);
+            i += 1;
+        } else if starts_at(pattern, i, "HH") {
+            out += pad2(hour);
+            i += 2;
+        } else if starts_at(pattern, i, "H") {
+            out += to_string(hour);
+            i += 1;
+        } else if starts_at(pattern, i, "hh") {
+            out += pad2(twelve_hour(hour));
+            i += 2;
+        } else if starts_at(pattern, i, "h") {
+            out += to_string(twelve_hour(hour));
+            i += 1;
+        } else if starts_at(pattern, i, "mm") {
+            out += pad2(minute);
+            i += 2;
+        } else if starts_at(pattern, i, "m") {
+            out += to_string(minute);
+            i += 1;
+        } else if starts_at(pattern, i, "ss") {
+            out += pad2(second);
+            i += 2;
+        } else if starts_at(pattern, i, "s") {
+            out += to_string(second);
+            i += 1;
+        } else if starts_at(pattern, i, "SSS") {
+            out += pad3(milli);
+            i += 3;
+        } else if starts_at(pattern, i, "SS") {
+            out += pad2(milli / 10);
+            i += 2;
+        } else if starts_at(pattern, i, "S") {
+            out += to_string(milli / 100);
+            i += 1;
+        } else if starts_at(pattern, i, "EEEE") {
+            out += day_name(iso_day_of_week(year, month, day), true);
+            i += 4;
+        } else if starts_at(pattern, i, "EEE") {
+            out += day_name(iso_day_of_week(year, month, day), false);
+            i += 3;
+        } else if starts_at(pattern, i, "E") {
+            out += to_string(iso_day_of_week(year, month, day));
+            i += 1;
+        } else if starts_at(pattern, i, "ZZ") {
+            out += offset_text(value.offset_minutes);
+            i += 2;
+        } else if starts_at(pattern, i, "Z") {
+            out += offset_text_compact(value.offset_minutes);
+            i += 1;
+        } else if starts_at(pattern, i, "a") {
+            if hour < 12 {
+                out += "AM";
+            } else {
+                out += "PM";
+            }
+            i += 1;
+        } else if starts_at(pattern, i, "'") {
+            let literal: [string] = quoted_literal(pattern, i);
+            out += literal[0];
+            i = parse_i64(literal[1]) + 1;
+        } else {
+            out += slice_or_empty(pattern, i, 1);
+            i += 1;
+        }
+    }
+    return out;
+}
+
+fn format_duration(millis: i64) -> string {
+    var value: i64 = millis;
+    var sign: string = "";
+    if value < 0 {
+        sign = "-";
+        value = -value;
+    }
+    let days: i64 = value / 86400000;
+    var rest: i64 = value % 86400000;
+    let hours: i64 = rest / 3600000;
+    rest = rest % 3600000;
+    let minutes: i64 = rest / 60000;
+    rest = rest % 60000;
+    let seconds: i64 = rest / 1000;
+    let millis_part: i64 = rest % 1000;
+    if days > 0 {
+        return sign + to_string(days) + "d " + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
+    }
+    return sign + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
+}
+
+fn pad2(value: i64) -> string {
+    if value < 0 {
+        return "-" + pad2(-value);
+    }
+    if value < 10 {
+        return "0" + to_string(value);
+    }
+    return to_string(value);
+}
+
+fn pad3(value: i64) -> string {
+    if value < 10 {
+        return "00" + to_string(value);
+    }
+    if value < 100 {
+        return "0" + to_string(value);
+    }
+    return to_string(value);
+}
+
+fn pad4(value: i64) -> string {
+    if value < 0 {
+        return "-" + pad4(-value);
+    }
+    if value < 10 {
+        return "000" + to_string(value);
+    }
+    if value < 100 {
+        return "00" + to_string(value);
+    }
+    if value < 1000 {
+        return "0" + to_string(value);
+    }
+    return to_string(value);
+}
+
+fn offset_text(minutes: i32) -> string {
+    var value: i64 = minutes as i64;
+    var sign: string = "+";
+    if value < 0 {
+        sign = "-";
+        value = -value;
+    }
+    return sign + pad2(value / 60) + ":" + pad2(value % 60);
+}
+
+fn offset_text_compact(minutes: i32) -> string {
+    var value: i64 = minutes as i64;
+    var sign: string = "+";
+    if value < 0 {
+        sign = "-";
+        value = -value;
+    }
+    return sign + pad2(value / 60) + pad2(value % 60);
+}
+
+fn parse_offset(text: string) -> i32 {
+    let s: string = text.trim();
+    if s == "" || s == "Z" {
+        return 0;
+    }
+    var sign: i64 = 1;
+    var body: string = s;
+    if s.starts_with("-") {
+        sign = -1;
+        body = s.substr(1, s.len() - 1);
+    } else if s.starts_with("+") {
+        body = s.substr(1, s.len() - 1);
+    }
+    var hours: i64 = 0;
+    var minutes: i64 = 0;
+    if body.contains(":") {
+        let parts: [string] = body.split(":");
+        hours = parse_i64(parts[0]);
+        minutes = parse_i64(parts[1]);
+    } else if body.len() == 4 {
+        hours = parse_i64(body.substr(0, 2));
+        minutes = parse_i64(body.substr(2, 2));
+    } else {
+        hours = parse_i64(body);
+    }
+    return (hours * 60 + minutes) as i32 * (sign as i32);
+}
+
+fn parse_fixed(text: string, start: i64, count: i64) -> i64 {
+    let part: string = slice_or_empty(text, start, count);
+    if part == "" {
+        return 0;
+    }
+    return parse_i64(part);
+}
+
+fn parse_variable(text: string, start: i64, max: i64) -> i64 {
+    let count: i64 = digit_count(text, start, max);
+    return parse_fixed(text, start, count);
+}
+
+fn digit_count(text: string, start: i64, max: i64) -> i64 {
+    var count: i64 = 0;
+    while count < max {
+        let ch: string = slice_or_empty(text, start + count, 1);
+        if ch == "" {
+            break;
+        }
+        if ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9" {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    return count;
+}
+
+fn slice_or_empty(text: string, start: i64, count: i64) -> string {
+    if start < 0 || count < 0 {
+        return "";
+    }
+    if start + count > text.len() {
+        return "";
+    }
+    return text.substr(start as i32, count as i32);
+}
+
+fn starts_at(text: string, start: i64, token: string) -> bool {
+    if start < 0 || start + token.len() > text.len() {
+        return false;
+    }
+    return slice_or_empty(text, start, token.len()) == token;
+}
+
+fn quoted_literal(pattern: string, start: i64) -> [string] {
+    var i: i64 = start + 1;
+    var value: string = "";
+    while i < pattern.len() {
+        let ch: string = slice_or_empty(pattern, i, 1);
+        if ch == "'" {
+            return [value, to_string(i)];
+        }
+        value += ch;
+        i += 1;
+    }
+    return [value, to_string(pattern.len())];
+}
+
+fn month_name(month: i64, full: bool) -> string {
+    let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    if month < 1 || month > 12 {
+        return "";
+    }
+    if full {
+        return full_names[month - 1];
+    }
+    return short_names[month - 1];
+}
+
+fn month_from_name(text: string, full: bool) -> i64 {
+    let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    var i: i64 = 0;
+    while i < 12 {
+        if full {
+            if text == full_names[i] {
+                return i + 1;
+            }
+        } else {
+            if text == short_names[i] {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    return 1;
+}
+
+fn day_name(day: i64, full: bool) -> string {
+    let full_names: [string] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let short_names: [string] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    if day < 1 || day > 7 {
+        return "";
+    }
+    if full {
+        return full_names[day - 1];
+    }
+    return short_names[day - 1];
+}
+
+fn twelve_hour(hour: i64) -> i64 {
+    let h: i64 = hour % 12;
+    if h == 0 {
+        return 12;
+    }
+    return h;
+}

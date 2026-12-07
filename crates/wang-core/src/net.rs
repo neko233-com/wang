@@ -10,6 +10,7 @@ pub enum NetHandle {
     TcpListener(TcpListener),
     TcpStream(TcpStream),
     Udp(UdpSocket),
+    WsListener(TcpListener),
     Ws(Box<WebSocket<MaybeTlsStream<TcpStream>>>),
 }
 
@@ -143,6 +144,7 @@ impl NetRegistry {
     pub fn local_addr(&self, id: i64) -> Result<String, String> {
         match self.handles.get(&id) {
             Some(NetHandle::TcpListener(l)) => l.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
+            Some(NetHandle::WsListener(l)) => l.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
             Some(NetHandle::TcpStream(s)) => s.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
             Some(NetHandle::Udp(u)) => u.local_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
             Some(NetHandle::Ws(_)) => Ok(String::new()),
@@ -154,12 +156,34 @@ impl NetRegistry {
         match self.handles.get(&id) {
             Some(NetHandle::TcpStream(s)) => s.peer_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
             Some(NetHandle::Udp(u)) => u.peer_addr().map(|a| a.to_string()).map_err(|e| e.to_string()),
-            Some(NetHandle::TcpListener(_)) | Some(NetHandle::Ws(_)) => Ok(String::new()),
+            Some(NetHandle::TcpListener(_)) | Some(NetHandle::WsListener(_)) | Some(NetHandle::Ws(_)) => Ok(String::new()),
+            None => Err(format!("unknown network handle {}", id)),
+        }
+    }
+
+    pub fn ws_listen(&mut self, addr: &str) -> Result<i64, String> {
+        let listener = TcpListener::bind(addr).map_err(|e| format!("bind ws {}: {}", addr, e))?;
+        Ok(self.insert(NetHandle::WsListener(listener)))
+    }
+
+    pub fn ws_accept(&mut self, id: i64) -> Result<i64, String> {
+        match self.handles.get(&id) {
+            Some(NetHandle::WsListener(listener)) => {
+                let (stream, _) = listener
+                    .accept()
+                    .map_err(|e| format!("ws accept on handle {}: {}", id, e))?;
+                let _ = stream.set_nodelay(true);
+                let socket = tungstenite::accept(MaybeTlsStream::Plain(stream))
+                    .map_err(|e| format!("websocket accept on handle {}: {}", id, e))?;
+                Ok(self.insert(NetHandle::Ws(Box::new(socket))))
+            }
+            Some(_) => Err(format!("handle {} is not a WebSocket listener", id)),
             None => Err(format!("unknown network handle {}", id)),
         }
     }
 
     pub fn ws_connect(&mut self, url: &str) -> Result<i64, String> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (socket, _response) =
             tungstenite::connect(url).map_err(|e| format!("websocket connect {}: {}", url, e))?;
         Ok(self.insert(NetHandle::Ws(Box::new(socket))))
@@ -200,5 +224,50 @@ impl NetRegistry {
 impl Drop for NetRegistry {
     fn drop(&mut self) {
         self.handles.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    #[test]
+    fn websocket_client_roundtrip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let message = socket.read().unwrap();
+            socket.send(message).unwrap();
+        });
+
+        let mut registry = NetRegistry::new();
+        let handle = registry.ws_connect(&format!("ws://{}", addr)).unwrap();
+        registry.ws_send(handle, "ping").unwrap();
+        assert_eq!(registry.ws_recv(handle).unwrap(), "ping");
+        registry.close(handle).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn websocket_server_roundtrip() {
+        let mut registry = NetRegistry::new();
+        let listener = registry.ws_listen("127.0.0.1:0").unwrap();
+        let addr = registry.local_addr(listener).unwrap();
+        let client = thread::spawn(move || {
+            let (mut socket, _) = tungstenite::connect(format!("ws://{}", addr)).unwrap();
+            socket.send(Message::Text("hello".to_string())).unwrap();
+            let reply = socket.read().unwrap();
+            assert_eq!(reply, Message::Text("hello".to_string()));
+        });
+
+        let handle = registry.ws_accept(listener).unwrap();
+        assert_eq!(registry.ws_recv(handle).unwrap(), "hello");
+        registry.ws_send(handle, "hello").unwrap();
+        registry.close(handle).unwrap();
+        registry.close(listener).unwrap();
+        client.join().unwrap();
     }
 }

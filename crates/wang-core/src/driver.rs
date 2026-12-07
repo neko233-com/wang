@@ -60,6 +60,9 @@ pub fn build_sources_with_links(
     for (name, source) in sources {
         available.insert(normalize_name(name), source.clone());
     }
+    for package in crate::builtin_packages::all() {
+        available.insert(package.name.to_string(), package.source.to_string());
+    }
     let entry_name = normalize_name(entry_name);
     if !available.contains_key(&entry_name) {
         return Err(vec![Diagnostic::error_plain(format!(
@@ -151,7 +154,12 @@ pub fn build_sources_with_links(
                     aliases.insert(alias, target_id);
                 }
                 ImportPath::Package(name) => {
-                    let Some(target) = links.get(&(module_name.clone(), name.clone())) else {
+                    let target = if let Some(target) = links.get(&(module_name.clone(), name.clone()))
+                    {
+                        target.clone()
+                    } else if crate::builtin_packages::lookup(&name).is_some() {
+                        name.clone()
+                    } else {
                         diagnostics.push(Diagnostic::error(
                             Some(source_for_errors.clone()),
                             span,
@@ -163,7 +171,7 @@ pub fn build_sources_with_links(
                         continue;
                     };
                     let Some(target_id) = load(
-                        target,
+                        &target,
                         available,
                         links,
                         modules,

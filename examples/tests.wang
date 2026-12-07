@@ -1,3 +1,6 @@
+import datetime;
+import cron;
+
 @test
 fn test_arithmetic() {
     assert_eq(1 + 2 * 3, 7);
@@ -27,6 +30,14 @@ fn test_containers() {
 }
 
 @test
+fn test_arrays() {
+    let xs = [1, 2, 3];
+    assert_eq(xs[1], 2);
+    let mixed = [1, 2.5, 3];
+    assert(mixed[0] + mixed[1] == 3.5);
+}
+
+@test
 fn test_json_yaml() {
     let doc = json.parse(r#"{"ok":true,"n":3}"#);
     assert(json.as_bool(json.get(doc, "ok")));
@@ -34,4 +45,31 @@ fn test_json_yaml() {
 
     let cfg = yaml.parse("name: wang\n");
     assert_eq(json.as_string(json.get(cfg, "name")), "wang");
+}
+@test
+fn test_assert_ne() {
+    assert_ne(1, 2);
+    assert_ne("wang", "go");
+}
+
+@test
+fn test_datetime_is_builtin() {
+    let leap = datetime.of_at(2024, 2, 29, 12, 34, 56, 480);
+    assert_eq(leap.format("yyyy-MM-dd HH:mm:ss ZZ"), "2024-02-29 12:34:56 +08:00");
+    assert_eq(leap.to_iso8601(), "2024-02-29T12:34:56+08:00");
+    assert_eq(leap.plus_days(1).to_date_string(), "2024-03-01");
+    assert_eq(datetime.parse_iso("2024-02-29T12:34:56Z").to_epoch_ms(), 1709210096000);
+}
+
+@test
+fn test_cron_is_builtin() {
+    let schedule = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
+    assert(schedule.matches_date(2026, 12, 7, 9, 30));
+    assert_eq(schedule.next_after(1796607000000), 1796607900000);
+}
+
+@skip
+@test
+fn test_skipped() {
+    assert(false);
 }

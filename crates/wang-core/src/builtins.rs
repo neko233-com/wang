@@ -1,10 +1,17 @@
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
 
+use base64::Engine as _;
+use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
+use flate2::Compression;
+use hmac::{Hmac, Mac};
 use serde_json::{Map as JsonMap, Value as JsonValue};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, Vm};
+use crate::logging::{self, Level};
 use crate::source::Span;
 use crate::value::{values_equal, Value};
 
@@ -12,6 +19,46 @@ type R<T> = Result<T, RuntimeError>;
 
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
+}
+
+fn emit_log<H: Host>(vm: &mut Vm<H>, level: Level, line: &str) {
+    if line.is_empty() {
+        return;
+    }
+    if level >= Level::Warn {
+        vm.host().eprint(line);
+    } else {
+        vm.host().print(line);
+    }
+}
+
+fn uuid_string<H: Host>(vm: &mut Vm<H>, v7: bool) -> String {
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        let value = vm.random_u64().to_le_bytes();
+        chunk.copy_from_slice(&value);
+    }
+    if v7 {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let stamp = millis.to_be_bytes();
+        bytes[..6].copy_from_slice(&stamp[2..]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    } else {
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    }
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let text = hex::encode(bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &text[..8],
+        &text[8..12],
+        &text[12..16],
+        &text[16..20],
+        &text[20..]
+    )
 }
 
 fn arg(args: &[Value], index: usize, module: usize, span: Span) -> R<Value> {
@@ -39,6 +86,99 @@ fn as_i64(value: &Value, module: usize, span: Span) -> R<i64> {
             format!("expected an integer, found `{}`", value.type_name()),
         )
     })
+}
+
+fn hmac_sha256_bytes(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|e| e.to_string())?;
+    mac.update(message);
+    Ok(mac.finalize().into_bytes().to_vec())
+}
+
+fn pbkdf2_sha256_hex(password: &[u8], salt: &[u8], iterations: u32) -> Result<String, String> {
+    if iterations == 0 {
+        return Err("iterations must be greater than zero".to_string());
+    }
+    let mut block_salt = salt.to_vec();
+    block_salt.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hmac_sha256_bytes(password, &block_salt)?;
+    let mut out = u.clone();
+    for _ in 1..iterations {
+        u = hmac_sha256_bytes(password, &u)?;
+        for (slot, byte) in out.iter_mut().zip(u.iter()) {
+            *slot ^= *byte;
+        }
+    }
+    Ok(hex::encode(out))
+}
+
+fn http_request_line(request: &str) -> (&str, &str) {
+    let line = request.lines().next().unwrap_or_default();
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+    (method, target)
+}
+
+fn http_request_method(request: &str) -> String {
+    http_request_line(request).0.to_string()
+}
+
+fn http_request_path(request: &str) -> String {
+    http_request_line(request)
+        .1
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn http_request_query(request: &str) -> String {
+    let target = http_request_line(request).1;
+    target
+        .split_once('?')
+        .map(|(_, query)| query.split('#').next().unwrap_or_default().to_string())
+        .unwrap_or_default()
+}
+
+fn http_request_header(request: &str, name: &str) -> String {
+    let wanted = name.to_ascii_lowercase();
+    for line in request.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case(&wanted) {
+                return value.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn http_response_text(status: i64, content_type: &str, body: &str) -> String {
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "OK",
+    };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 fn as_f64(value: &Value, module: usize, span: Span) -> R<f64> {
@@ -73,14 +213,101 @@ fn as_json(value: &Value, module: usize, span: Span) -> R<Rc<RefCell<JsonValue>>
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn serve_http<H: Host>(
+    vm: &mut Vm<H>,
+    port: u16,
+    handler: &str,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("0.0.0.0", port))
+        .map_err(|e| err(module, span, format!("http.serve: cannot bind port {}: {}", port, e)))?;
+    for incoming in listener.incoming() {
+        let mut stream = match incoming {
+            Ok(stream) => stream,
+            Err(_) => continue,
+        };
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break None,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                    if raw.len() > 1024 * 1024 {
+                        break None;
+                    }
+                }
+                Err(_) => break None,
+            }
+        };
+        let Some(header_end) = header_end else { continue };
+        let header_text = String::from_utf8_lossy(&raw[..header_end]).to_string();
+        let content_length = header_text
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                if key.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let mut body = raw[header_end..].to_vec();
+        while body.len() < content_length {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => body.extend_from_slice(&buf[..n]),
+                Err(_) => break,
+            }
+        }
+        body.truncate(content_length);
+        let request = format!(
+            "{}{}",
+            header_text,
+            String::from_utf8_lossy(&body)
+        );
+        let response = match vm.run_function(module, handler, vec![Value::str(request)]) {
+            Ok(value) => value.display(),
+            Err(diagnostics) => {
+                let message = diagnostics
+                    .iter()
+                    .map(|d| d.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}", message)
+            }
+        };
+        let response = if response.starts_with("HTTP/") {
+            response
+        } else {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                response.len(),
+                response
+            )
+        };
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    }
+    Ok(Value::Void)
+}
+
 pub fn call_builtin<H: Host>(
     vm: &mut Vm<H>,
     name: &str,
     args: Vec<Value>,
     module: usize,
     span: Span,
-) -> Result<Value, RuntimeError> {
-    match name {
+) -> Result<Value, RuntimeError> {    match name {
         "io.print" | "io.println" | "io.eprintln" => {
             let value = arg(&args, 0, module, span)?;
             let mut text = value.display();
@@ -233,6 +460,19 @@ pub fn call_builtin<H: Host>(
                 ))
             }
         }
+        "assert_ne" => {
+            let a = arg(&args, 0, module, span)?;
+            let b = arg(&args, 1, module, span)?;
+            if !values_equal(&a, &b) {
+                Ok(Value::Void)
+            } else {
+                Err(err(
+                    module,
+                    span,
+                    format!("assertion failed: `{}` == `{}`", a.display(), b.display()),
+                ))
+            }
+        }
         "reflect.type_of" => {
             let value = arg(&args, 0, module, span)?;
             Ok(Value::str(value.type_name()))
@@ -330,8 +570,93 @@ pub fn call_builtin<H: Host>(
         | "net.close" | "net.set_timeout" | "net.local_addr" | "net.peer_addr" => {
             net_call(vm, name, &args, module, span)
         }
-        "ws.connect" | "ws.send" | "ws.recv" | "ws.close" => {
+        "ws.connect" | "ws.listen" | "ws.accept" | "ws.send" | "ws.recv" | "ws.close" => {
             net_call(vm, name, &args, module, span)
+        }
+        "log.configure" => {
+            let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let level_text = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let level = Level::parse(&level_text)
+                .ok_or_else(|| err(module, span, format!("unknown log level `{}`", level_text)))?;
+            let max_bytes = as_i64(&arg(&args, 2, module, span)?, module, span)?;
+            let max_files = as_i64(&arg(&args, 3, module, span)?, module, span)?;
+            #[cfg(target_arch = "wasm32")]
+            if !path.is_empty() {
+                return Err(err(
+                    module,
+                    span,
+                    "log file sink is not available in the WebAssembly runtime",
+                ));
+            }
+            let path = if path.is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(path))
+            };
+            logging::configure(path, level, max_bytes, max_files, false)
+                .map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "log.set_level" => {
+            let level_text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let level = Level::parse(&level_text)
+                .ok_or_else(|| err(module, span, format!("unknown log level `{}`", level_text)))?;
+            logging::set_level(level).map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "log.set_format" => {
+            let format = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let json = match format.as_str() {
+                "json" => true,
+                "text" => false,
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("unknown log format `{}` (use text or json)", other),
+                    ))
+                }
+            };
+            logging::set_json(json).map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "log.level" => Ok(Value::str(logging::level_name())),
+        "log.flush" => Ok(Value::Void),
+        "log.trace" | "log.debug" | "log.info" | "log.warn" | "log.error" => {
+            let level = match name {
+                "log.trace" => Level::Trace,
+                "log.debug" => Level::Debug,
+                "log.info" => Level::Info,
+                "log.warn" => Level::Warn,
+                _ => Level::Error,
+            };
+            let message = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let line = logging::record(level, &message, None).map_err(|e| err(module, span, e))?;
+            emit_log(vm, level, &line);
+            Ok(Value::Void)
+        }
+        "log.info_fields" | "log.event" => {
+            let (level, message, fields) = if name == "log.info_fields" {
+                (
+                    Level::Info,
+                    as_str(&arg(&args, 0, module, span)?, module, span)?,
+                    arg(&args, 1, module, span)?,
+                )
+            } else {
+                let level_text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+                let level = Level::parse(&level_text).ok_or_else(|| {
+                    err(module, span, format!("unknown log level `{}`", level_text))
+                })?;
+                (
+                    level,
+                    as_str(&arg(&args, 1, module, span)?, module, span)?,
+                    arg(&args, 2, module, span)?,
+                )
+            };
+            let line = logging::record(level, &message, Some(&fields))
+                .map_err(|e| err(module, span, e))?;
+            emit_log(vm, level, &line);
+            Ok(Value::Void)
         }
         "json.parse" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -537,12 +862,277 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, format!("cannot serialize yaml: {}", e)))?;
             Ok(Value::str(text))
         }
-        "list.new" => Ok(Value::List(Rc::new(RefCell::new(Vec::new())))),
-        "map.new" => Ok(Value::Map(Rc::new(RefCell::new(Vec::new())))),
-        "set.new" => Ok(Value::Set(Rc::new(RefCell::new(Vec::new())))),
-        "queue.new" => Ok(Value::Queue(Rc::new(RefCell::new(
-            std::collections::VecDeque::new(),
-        )))),
+        "list.new" => Ok(Value::list(Vec::new())),
+        "map.new" => Ok(Value::map(Vec::new())),
+        "set.new" => Ok(Value::set(Vec::new())),
+        "queue.new" => Ok(Value::queue(std::collections::VecDeque::new())),
+        "gc.collect" => {
+            let stats = crate::value::collect_cycles();
+            Ok(Value::Int(stats.collected as i64))
+        }
+        "uuid.new" | "uuid.v7" => Ok(Value::str(uuid_string(vm, name == "uuid.v7"))),
+        "mock.set" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let value = arg(&args, 1, module, span)?;
+            vm.mock_set(&key, value);
+            Ok(Value::Void)
+        }
+        "mock.get" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            match vm.mock_get(&key) {
+                Some(Value::Str(value)) => Ok(Value::Str(value)),
+                Some(_) => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not a string", key),
+                )),
+                None => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not registered", key),
+                )),
+            }
+        }
+        "mock.get_i64" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            match vm.mock_get(&key) {
+                Some(Value::Int(value)) => Ok(Value::Int(value)),
+                Some(_) => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not an integer", key),
+                )),
+                None => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not registered", key),
+                )),
+            }
+        }
+        "mock.get_bool" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            match vm.mock_get(&key) {
+                Some(Value::Bool(value)) => Ok(Value::Bool(value)),
+                Some(_) => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not a bool", key),
+                )),
+                None => Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("mock value `{}` is not registered", key),
+                )),
+            }
+        }
+        "mock.has" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::Bool(vm.mock_get(&key).is_some()))
+        }
+        "mock.clear" => {
+            vm.mock_clear();
+            Ok(Value::Void)
+        }
+        "crypto.sha256" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(hex::encode(Sha256::digest(text.as_bytes()))))
+        }
+        "crypto.sha512" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(hex::encode(Sha512::digest(text.as_bytes()))))
+        }
+        "crypto.hmac_sha256" => {
+            let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let text = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let bytes = hmac_sha256_bytes(key.as_bytes(), text.as_bytes())
+                .map_err(|e| err(module, span, format!("crypto.hmac_sha256: {}", e)))?;
+            Ok(Value::str(hex::encode(bytes)))
+        }
+        "crypto.pbkdf2_sha256" => {
+            let password = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let salt = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let iterations = as_i64(&arg(&args, 2, module, span)?, module, span)?;
+            if iterations <= 0 || iterations > u32::MAX as i64 {
+                return Err(err(
+                    module,
+                    span,
+                    "crypto.pbkdf2_sha256: iterations must be between 1 and 4294967295",
+                ));
+            }
+            let text = pbkdf2_sha256_hex(
+                password.as_bytes(),
+                salt.as_bytes(),
+                iterations as u32,
+            )
+            .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256: {}", e)))?;
+            Ok(Value::str(text))
+        }
+        "crypto.base64_encode" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(
+                base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
+            ))
+        }
+        "crypto.base64_decode" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(text.as_bytes())
+                .map_err(|e| err(module, span, format!("crypto.base64_decode: {}", e)))?;
+            Ok(Value::str(String::from_utf8_lossy(&bytes).to_string()))
+        }
+        "crypto.hex_encode" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(hex::encode(text.as_bytes())))
+        }
+        "crypto.hex_decode" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = hex::decode(text.trim())
+                .map_err(|e| err(module, span, format!("crypto.hex_decode: {}", e)))?;
+            Ok(Value::str(String::from_utf8_lossy(&bytes).to_string()))
+        }
+        "compress.gzip_base64" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder
+                .write_all(text.as_bytes())
+                .map_err(|e| err(module, span, format!("compress.gzip_base64: {}", e)))?;
+            let bytes = encoder
+                .finish()
+                .map_err(|e| err(module, span, format!("compress.gzip_base64: {}", e)))?;
+            Ok(Value::str(
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            ))
+        }
+        "compress.gunzip_base64" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(text.as_bytes())
+                .map_err(|e| err(module, span, format!("compress.gunzip_base64: {}", e)))?;
+            let mut decoder = GzDecoder::new(Vec::new());
+            decoder
+                .write_all(&bytes)
+                .map_err(|e| err(module, span, format!("compress.gunzip_base64: {}", e)))?;
+            let out = decoder
+                .finish()
+                .map_err(|e| err(module, span, format!("compress.gunzip_base64: {}", e)))?;
+            Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
+        }
+        "compress.zlib_base64" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder
+                .write_all(text.as_bytes())
+                .map_err(|e| err(module, span, format!("compress.zlib_base64: {}", e)))?;
+            let bytes = encoder
+                .finish()
+                .map_err(|e| err(module, span, format!("compress.zlib_base64: {}", e)))?;
+            Ok(Value::str(
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            ))
+        }
+        "compress.unzlib_base64" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(text.as_bytes())
+                .map_err(|e| err(module, span, format!("compress.unzlib_base64: {}", e)))?;
+            let mut decoder = ZlibDecoder::new(Vec::new());
+            decoder
+                .write_all(&bytes)
+                .map_err(|e| err(module, span, format!("compress.unzlib_base64: {}", e)))?;
+            let out = decoder
+                .finish()
+                .map_err(|e| err(module, span, format!("compress.unzlib_base64: {}", e)))?;
+            Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
+        }
+        "http.serve" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(err(
+                    module,
+                    span,
+                    "`http.serve` is not available in the WebAssembly runtime",
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let port = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+                if !(1..=65535).contains(&port) {
+                    return Err(err(module, span, "http.serve: port must be in 1..=65535"));
+                }
+                let handler = as_str(&arg(&args, 1, module, span)?, module, span)?;
+                serve_http(vm, port as u16, &handler, module, span)
+            }
+        }
+        "http.method" => {
+            let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(http_request_method(&request)))
+        }
+        "http.path" => {
+            let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(http_request_path(&request)))
+        }
+        "http.query" => {
+            let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(http_request_query(&request)))
+        }
+        "http.header" => {
+            let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let name = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            Ok(Value::str(http_request_header(&request, &name)))
+        }
+        "http.response" => {
+            let status = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let content_type = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let body = as_str(&arg(&args, 2, module, span)?, module, span)?;
+            Ok(Value::str(http_response_text(
+                status,
+                &content_type,
+                &body,
+            )))
+        }
+        "http.get" | "http.post" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(err(
+                    module,
+                    span,
+                    "`http` is not available in the WebAssembly runtime",
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let url = as_str(&arg(&args, 0, module, span)?, module, span)?;
+                let request = if name == "http.post" {
+                    let body = as_str(&arg(&args, 1, module, span)?, module, span)?;
+                    ureq::post(&url)
+                        .set("content-type", "text/plain; charset=utf-8")
+                        .send_string(&body)
+                } else {
+                    ureq::get(&url).call()
+                };
+                let response = match request {
+                    Ok(response) => response,
+                    Err(ureq::Error::Status(_, response)) => response,
+                    Err(e) => {
+                        return Err(err(module, span, format!("{} failed: {}", name, e)));
+                    }
+                };
+                let status = response.status();
+                let mut headers = JsonMap::new();
+                for header in response.headers_names() {
+                    let values = response.all(&header).join(", ");
+                    headers.insert(header, JsonValue::String(values));
+                }
+                let body = response
+                    .into_string()
+                    .map_err(|e| err(module, span, format!("{}: cannot read body: {}", name, e)))?;
+                let mut object = JsonMap::new();
+                object.insert("status".to_string(), JsonValue::from(status));
+                object.insert("headers".to_string(), JsonValue::Object(headers));
+                object.insert("body".to_string(), JsonValue::String(body));
+                Ok(Value::json(JsonValue::Object(object)))
+            }
+        }
         other => Err(err(module, span, format!("unknown builtin `{}`", other))),
     }
 }
@@ -670,6 +1260,24 @@ fn call_list_method(
             items
                 .pop()
                 .ok_or_else(|| err(module, span, "pop from empty list"))
+        }
+        "get" => {
+            let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let items = items.borrow();
+            if index < 0 || index as usize >= items.len() {
+                return Err(err(module, span, "get index out of bounds"));
+            }
+            Ok(items[index as usize].clone())
+        }
+        "set" => {
+            let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let value = arg(&args, 1, module, span)?;
+            let mut items = items.borrow_mut();
+            if index < 0 || index as usize >= items.len() {
+                return Err(err(module, span, "set index out of bounds"));
+            }
+            items[index as usize] = value;
+            Ok(Value::Void)
         }
         "insert" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
@@ -1239,6 +1847,14 @@ fn net_call<H: Host>(
         "ws.connect" => {
             let url = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.ws_connect(&url).map_err(map_err)?))
+        }
+        "ws.listen" => {
+            let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
+            Ok(Value::Int(vm.net.ws_listen(&addr).map_err(map_err)?))
+        }
+        "ws.accept" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            Ok(Value::Int(vm.net.ws_accept(handle).map_err(map_err)?))
         }
         "ws.send" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;

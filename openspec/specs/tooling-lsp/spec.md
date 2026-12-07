@@ -12,39 +12,43 @@
 | R2-diagnostics | 诊断渲染契约 | [implemented] |
 | R3-editor-extension | VSCode 高亮与语言配置 | [implemented] |
 | R4-lsp | LSP 语言服务器 | [planned] |
-| R5-formatter | `wang fmt` 格式化 | [planned] |
+| R5-formatter | `wang format` 格式化 | [implemented] |
 
 ---
 
 ### R1-cli-commands — CLI 子命令全表与状态 [implemented] 为主
 
-CLI 基于 clap 派生，MUST 提供以下 12 个子命令：
+CLI 基于 clap 派生，MUST 提供以下 16 个子命令：
 
 | 子命令 | 参数 | 状态 | 依据 |
 |---|---|---|---|
 | `wang run [PATH]` | `-w/--watch`、`-- args...` | [implemented] | `cmd_run` 解释器执行；watch 进程内重载 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
-| `wang build-bin [PATH]` | `-o`、`--emit-cpp` | [implemented] | 等价 `build --target native`；`codegen.rs` 生成 C++ 并调编译器，产出原生可执行文件（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)） |
-| `wang build-lib [PATH]` | `-o` | [implemented]（截至 2026-12-06 22:10 构建实测） | `cmd_build_lib` → `wanglib::pack` 产出 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
-| `wang build [PATH]` | `--target native\|wasm`、`-o`、`--emit-cpp` | 兼容入口；native/wasm 均 [implemented] | 分流 `codegen::build_native` / `wasm_bundle::build_wasm`；`--target native` 等价 `build-bin`；wasm 产物为 `index.html` / `wang_wasm.wasm` / `bundle.json` |
+| `wang build-bin [PATH]` | `-o`、`--emit-cpp`、`--mode server\|app` | [implemented] | 等价 `build --target native`；`codegen.rs` 按模式生成并编译（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
+| `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios` | [implemented] | `cmd_build_lib` → `wanglib::pack_for` 产出带 target 头的 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
+| `wang build [PATH]` | `--target native\|wasm`、`-o`、`--emit-cpp`、`--mode server\|app\|lib` | 兼容入口；native/wasm 均 [implemented] | 分流 `codegen::build_native_mode` / `wasm_bundle::build_wasm`；`--mode lib` 等价 `build-lib`（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
 | `wang test [PATH] [FILTER]` | `-j/--jobs`（默认 4）、`-v` | [partial] | 见 testing-runner R1–R4 |
 | `wang task [NAME]` | `--list`、`-- args` | [partial] | 见 task-runner R1–R6 |
 | `wang new PATH` | `--lib` | [implemented] | `cmd_new` 生成 `wang.toml`、`src/`、`.gitignore` |
 | `wang get [PATH]` | — | [implemented] | 解析依赖并写 `wang.lock` |
 | `wang add NAME` | `--git`、`--tag`、`--path`、`--project` | [implemented] | 写 `[dependencies]` |
 | `wang clean [PATH]` | — | [implemented] | 删除 `build/`、`dist/` |
+| `wang format [PATH]` | `--check` | [implemented] | 见 R5；命令名 MUST 为 `format`，禁止 `fmt` |
+| `wang docker init\|build\|run` | `--runtime`、`--tag`、`--` | [partial] | init 实测；build/run 已接线，本机无 Docker 未实机 |
+| `wang pprof [PATH]` | `--top N`、`--json` | [implemented] | 解释器函数级 inclusive wall time；见 [`../profiler/spec.md`](../profiler/spec.md) |
+| `wang analysis [PATH]` | `--serve`、`--addr`、`--idle-timeout`、`--top`、`--json` | [implemented]（解释器） | 堆/栈/性能/错误一体报告与 NDJSON 端点；见 [`../runtime-analysis/spec.md`](../runtime-analysis/spec.md) |
 | `wang version` | — | [implemented] | 输出 `wang {CARGO_PKG_VERSION}` |
 
 - 依据：`crates/wang-cli/src/main.rs::Command` 枚举与各 `cmd_*` 函数
 - 约束 1：编译失败时 CLI MUST 先渲染诊断，再以退出码 1 结束；`main` 中非 0 返回码直接 `exit(code)`。
 - 约束 2：`PATH` 缺省为 `.`；仓库根非 Wang 包时 `check .` 失败（见 [`../language-core/spec.md`](../language-core/spec.md) R1），示例命令 MUST 用文件路径或包目录。
-- 约束 3：当前 crate 在 `codegen.rs:580` 有一处类型不匹配编译错误，`build` 的 native 路径未在该源码状态下复验。
+- 约束 3：Windows 上调用 `cl` / `cmd` 前 MUST 去掉 `\\?\` canonicalize 前缀；`/Fo` 参数 MUST 是完整文件名，不得以反斜杠结尾。macOS / Linux 使用 `CXX` 指定的 C++ 编译器。交叉编译宿主 MUST 用 Rust musl 目标。
 
 #### 场景
 - **Given** 已构建二进制，**When** 执行 `wang version`，**Then** stdout 为 `wang 0.1.0`，退出码 0。
 - **Given** `examples\hello.wang`，**When** 执行 `wang check examples\hello.wang`，**Then** stdout 形如 `ok: 1 module(s), ...`，退出码 0。
 - **Given** 执行 `wang run examples\hello.wang`，**When** 运行，**Then** stdout 含 `hello wang, total = 10`。
-- **Given** 执行 `wang build pkg --target wasm`，**When** 到达 wasm 打包分支，**Then** 诊断含 `wasm packaging is not implemented yet`。
+- **Given** 执行 `wang build examples\interface.wang --target wasm -o build\wasm-out`，**When** 打包，**Then** 生成 `index.html` / `wang_wasm.wasm` / `bundle.json`，`node tests\wasm_smoke.mjs` 通过。
 
 ### R2-diagnostics — 诊断渲染契约 [implemented]
 
@@ -93,14 +97,19 @@ CLI 基于 clap 派生，MUST 提供以下 12 个子命令：
 - **Given** 编辑器打开包目录，**When** LSP `initialize` 完成并加载项目，**Then** 诊断通过 `publishDiagnostics` 推送；对已解析标识符触发跳转定义可定位到声明位置。
 - **Given** 输入 `json.`，**When** 目标服务器补全，**Then** 候选含 `parse/stringify/pretty` 等内置函数（当前无此能力）。
 
-### R5-formatter — `wang fmt` 格式化 [planned]
+### R5-formatter — `wang format` 格式化 [implemented]
 
-目标契约：SHALL 提供 `wang fmt [PATH]` 按固定风格格式化 `.wang` 源文件；当前 Rust 侧 `cargo fmt --all --check` 失败（源码未 rustfmt 化），不能作为格式化门禁。
+SHALL 提供 `wang format [PATH]` 按固定风格格式化 `.wang` 源文件；目录递归，跳过 `build` / `dist` / `target` / `.git` / `.deploy`。命令名 MUST 是 `format`，禁止 `fmt` 缩写。
 
-- 依据：`main.rs` 无 `fmt` 子命令；`project.md` 第 6 节记录 `cargo fmt --all --check` 当前失败
-- 约束 1：格式化 MUST 只调整空白、缩进与排版，不改语义；换行/缩进规则在 changes 中定稿。
-- 约束 2：在 `wang fmt` 落地前，CI MUST NOT 把 Rust `cargo fmt` 检查当作 Wang 源码门禁。
-- 约束 3：格式化器输入必须通过完整解析；解析失败时 MUST 报诊断并保持原文件不变。
+- 依据：`crates/wang-core/src/formatter.rs::format_source`；`main.rs::cmd_format`
+- 约束 1：格式化只调整空白、缩进（4 空格）与连续空行，不改表达式、注释内容、字符串内容与 import 顺序。
+- 约束 2：`--check` 只报告不写；存在需要格式化的文件时返回失败退出码。
+- 约束 3：字符串、原始字符串、行注释、块注释中的 `{}` 不计入缩进层级；以多行字符串 / 原始字符串 / 块注释开头的行逐字节保留，不做 trim 或重缩进。
+- 约束 4：写回前必须经 `validate_syntax` 解析；解析失败拒绝格式化并返回非 0，文件不得被改写。格式化结果也必须再次解析通过才允许写回。
+- 约束 5：保留原文件行尾（LF / CRLF），不得把 CRLF 全局归一化，避免改变多行原始字符串内容。
 
-#### 场景（目标，当前不成立）
-- **Given** 排版混乱的 `.wang` 文件，**When** 执行目标 `wang fmt`，**Then** 文件按固定风格重排且语义不变；解析失败时文件不被改写。
+#### 场景
+- **Given** 缩进错误的 `.wang` 文件，**When** 执行 `wang format file.wang`，**Then** 文件按 4 空格缩进重写，字符串、原始字符串与注释原样保留。
+- **Given** 含多行 `r#"..."#` 的文件，**When** 执行 `wang format`，**Then** 字面量内部每行字节不变，运行输出前后一致。
+- **Given** 语法错误文件 `let a = ;`，**When** 执行 `wang format`，**Then** 输出 `refusing to format unparsable source`，退出码非 0，文件内容不变。
+- **Given** 已格式化目录，**When** 执行 `wang format . --check`，**Then** 输出 `0 formatted` 并以 0 退出。

@@ -70,10 +70,10 @@ git 依赖 MUST 落到本地缓存：根目录取环境变量 `WANG_HOME`，缺�
 
 ### R5-package-entry — 库包 `entry` 装载 [implemented]
 
-`import 包名;` MUST 装载该依赖包清单的 `package.entry` 指向文件，而不是依赖包根目录；库包 MUST 把 entry 指到 `src/lib.wang` 才能被其它包导入。
+`import 包名;` MUST 先查内置官方包；未命中时装载该依赖包清单的 `package.entry` 指向文件，而不是依赖包根目录；库包 MUST 把 entry 指到 `src/lib.wang` 才能被其它包导入。
 
-- 依据：`crates/wang-core/src/loader.rs`（包导入分支：`dep_manifest.entry_path(&dep_root)` → `load_module`）、`manifest.rs::Manifest::entry_path`
-- 约束：未在 `wang.toml [dependencies]` 声明的包名报 `` package `<x>` is not declared in wang.toml [dependencies] ``；依赖自身清单加载失败按诊断处理；跨模块调用形式 `别名.fn()`、`new 别名.Type { }`（见 language-core R12）。
+- 依据：`crates/wang-core/src/loader.rs`（内置包分支 `builtin_packages::lookup`；外部包 `dep_manifest.entry_path(&dep_root)` → `load_module`）、`builtin_packages.rs`、`manifest.rs::Manifest::entry_path`
+- 约束：内置包命中时不需要 `wang.toml [dependencies]`；未声明且非内置的包名报 `` package `<x>` is not declared in wang.toml [dependencies] ``；依赖自身清单加载失败按诊断处理；跨模块调用形式 `别名.fn()`、`new 别名.Type { }`（见 language-core R12）。
 
 #### 场景
 - **Given** 库包 `mylib` 的 `wang.toml` 为 `entry = "src/lib.wang"`，**When** 主包 `import mylib;`，**Then** 装载 `mylib/src/lib.wang` 并可调用其 `pub` 导出项；entry 误指不存在路径时报无法打开该文件的诊断。
@@ -99,15 +99,18 @@ CLI MUST 提供：`wang new PATH [--lib]`（生成 `wang.toml` + `src/` + `.giti
 #### 场景
 - **Given** 缓存中已有该依赖且断网，**When** 再次 `wang get`，**Then** 直接复用缓存路径，不发起 `git clone`；`wang clean` 只删 `build/` 与 `dist/`，缓存保持不变。
 
-### R8-tag-pinning — tag 不可变性风险与 commit pin [partial]
+### R8-tag-pinning — tag 不可变性风险与 commit pin [implemented]
 
-lock 文件 MUST 记录每个 git 依赖解析时的 `commit`，作为可复现构建的固定锚点；但当前解析不校验 tag 是否移动，也不对比 lock commit 与远端实际指向。
+lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUST 读取 lock，并在调用方（`wang get` / `wang run` / `wang check` 的依赖装载）中强制缓存检出该 commit。
 
-- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；无 lock 校验/比对分支）
-- 约束（残缺）：tag 被强推移动后，已克隆缓存可能继续提供旧副本，而新克隆取到移动后的提交；lock 中的 `commit` 当前只记录、不在后续解析时强制 checkout 到该 commit；tag 移动检测与 lock 校验为待实现项。
+- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`loader.rs` 依赖解析走 locked 版本）
+- 约束 1：缓存 HEAD 与 lock commit 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`。
+- 约束 2：拿不到 pin commit 时 MUST 报错并中止，不得回退到 tag 当前指向。
+- 约束 3：`wang.lock` 缺失时按 tag 克隆并重写 lock；当前 lock TOML 损坏时按无 lock 处理（后续应收紧为显式诊断）。
 
 #### 场景
-- **Given** `wang.lock` 已固定 `commit`，**When** 后续在干净缓存上解析，**Then** 当前 SHALL 仍按 tag 克隆默认浅历史；实现 pin 后 SHALL 按 lock commit 检出并在 tag 移动时报诊断。
+- **Given** `wang.lock` 已固定 `commit`，**When** tag 被强推移动后再次解析，**Then** 缓存被 checkout 回 lock commit，编译内容不随 tag 漂移。
+- **Given** lock commit 在远端已不可达，**When** 解析，**Then** 输出无法 checkout pin commit 的错误并非 0 退出。
 
 ### R9-branch-support — branch 形态与 CLI 接线 [partial]
 

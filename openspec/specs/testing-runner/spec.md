@@ -13,6 +13,7 @@
 | R3-isolation-parallel | 并行度与每测试 VM 隔离 | [implemented]（2026-12-06 21:21 构建实测） |
 | R4-output-exit | 结果输出、汇总与退出码 | [implemented]（2026-12-06 21:21 构建实测） |
 | R5-gaps | 未覆盖能力（超时、夹具、热全局保留） | [planned] |
+| R6-mock | mock 注册表与接口替身 | [partial] |
 
 > 实测基线：`target\debug\wang.exe`（2026-12-06 21:21 构建）复跑通过；构建门禁以稳定快照为准。已知缺口（无超时/夹具/分组、热全局不保留）见 R5 与各条约束，不作为不可用的理由。
 
@@ -27,7 +28,7 @@
 - 约束：`FILTER` 按测试名子串匹配（`contains`），不是正则、不是全等。
 
 #### 场景
-- **Given** `examples\tests.wang` 含 4 个 `@test` 函数，**When** 执行 `.\target\debug\wang.exe test examples\tests.wang -j 8`，**Then** 首行打印 `running 4 test(s) with 4 thread(s)`（`-j 8` 被钳制到测试总数 4），4 个用例均 `ok`，汇总 `result: 4 passed, 0 failed, 4 total`。
+- **Given** `examples\tests.wang` 含 7 个 `@test` 函数（其中 1 个 `@skip`），**When** 执行 `.\target\debug\wang.exe test examples\tests.wang -j 8`，**Then** 首行打印 `running 7 test(s) with 6 thread(s)`（可运行测试为 6），6 个用例 `ok`、1 个 `skipped`，汇总 `result: 6 passed, 1 skipped, 0 failed, 7 total`。
 - **Given** 执行 `wang test examples\tests.wang json`，**When** 过滤，**Then** 仅运行名含 `json` 的测试函数。
 
 ### R2-discovery — `@test` 函数发现与跳过规则 [implemented]（2026-12-06 21:21 构建实测）
@@ -37,6 +38,7 @@
 - 依据：`testing.rs::run_tests`（注解名匹配、`params.is_empty()`、`is_extern || body.is_none()` 分支）
 - 约束 1：跳过提示文案固定为 `` [wang] skipping `{name}`: test functions must take no parameters `` 与 `` [wang] skipping `{name}`: test function has no body ``。
 - 约束 2：无任何候选时 MUST 打印 `no \`@test\` functions found` 并返回成功。
+- 约束 2b：带 `@skip` / `@ignore` 注解的测试 MUST 计入总数、标记为 `skipped`、不计入失败；其函数体不执行。
 - 约束 3：发现仅依赖反射注解，不扫描文件路径约定（不需要 `tests/` 目录）。
 
 #### 场景
@@ -58,12 +60,12 @@
 
 ### R4-output-exit — 结果输出、汇总与退出码 [implemented]（2026-12-06 21:21 构建实测）
 
-每个测试 MUST 输出一行结果；通过为 `test {name} ... ok ({ms} ms)`，失败为 `test {name} ... FAILED ({ms} ms)`，失败诊断写入 stderr；末尾 MUST 打印 `result: {passed} passed, {failed} failed, {total}`；存在失败时运行器返回错误并以退出码 1 结束，全部通过返回 0。
+每个测试 MUST 输出一行结果；通过为 `test {name} ... ok ({ms} ms)`，跳过为 `test {name} ... skipped`，失败为 `test {name} ... FAILED ({ms} ms)`，失败诊断写入 stderr；末尾 MUST 打印 `result: {passed} passed, {skipped} skipped, {failed} failed, {total}`；存在失败时运行器返回错误并以退出码 1 结束，全部通过返回 0。
 
 - 依据：`testing.rs`（结果按名字排序、`TestResult` 汇总、`Err("{n} test(s) failed")`）、`main.rs`（错误消息打印后 `exit(1)`）
 - 约束 1：`-v` 时通过测试的捕获输出（`BufferHost.out/err`）也 MUST 打印；非 verbose 仅打印失败测试的输出。
 - 约束 2：耗时为 `Instant::now()` 到执行结束的毫秒数；输出顺序按测试名排序，不按完成先后。
-- 约束 3：测试函数返回值忽略；断言失败经 `assert` / `assert_eq` 转为运行期诊断（见 interpreter R7）。
+- 约束 3：测试函数返回值忽略；断言失败经 `assert` / `assert_eq` / `assert_ne` 转为运行期诊断（见 interpreter R7）。
 
 #### 场景
 - **Given** 上述含失败用例的自建包，**When** 执行 `.\target\debug\wang.exe test <pkg> -j 2`，**Then** 通过用例打印 `test adds ... ok (0 ms)`；失败用例 stderr 含 `error: runtime error: assertion failed: \`1\` != \`2\`` 并带调用栈 note；汇总行计数与失败数一致，退出码非 0。
@@ -78,3 +80,16 @@
 
 #### 场景（目标，当前不成立）
 - **Given** 标注 `@timeout(100) fn hang() { time.sleep_ms(5000) }`，**When** 目标运行器执行，**Then** 该测试在 100 ms 后标记超时失败（当前无此机制）。
+
+### R6-mock — mock 注册表与接口替身 [partial]
+
+`mock.set(name, value)` / `mock.get(name)` / `mock.get_i64(name)` / `mock.get_bool(name)` / `mock.has(name)` / `mock.clear()` SHALL 提供按名称替换的测试值注册表，每个测试 VM 独立；未注册或类型不符 MUST 报错。接口替身通过真实类/假类实现同一 `interface` 完成。
+
+- 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.wang`
+- 约束：注册表只替换显式读取的 mock 值，不自动改写函数调用。
+- 约束：自动 mock 生成需要闭包/函数值，仍为 `[planned]`。
+- 约束：AOT 代码生成遇到 `mock.*` MUST 显式拒绝，不得静默生成不可用二进制。
+
+#### 场景
+- **Given** `mock.set("player", "Neko")`，**When** `mock.get("player")`，**Then** 输出 `Neko`；`mock.clear()` 后 `mock.has("player")` 为 `false`。
+- **Given** `examples/mock.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.wang -j 2`，**Then** 3 passed。

@@ -1,0 +1,6 @@
+fn main() {
+    let client = ws.connect("ws://127.0.0.1:18765");
+    ws.send(client, "hello");
+    io.println("reply={ws.recv(client)}");
+    ws.close(client);
+}

@@ -1,0 +1,40 @@
+interface Shape {
+    fn area() -> f64;
+    fn name() -> string;
+}
+
+class Circle implements Shape {
+    radius: f64,
+
+    fn area() -> f64 {
+        return 3.14159 * self.radius * self.radius;
+    }
+
+    fn name() -> string {
+        return "circle";
+    }
+}
+
+class Rect implements Shape {
+    width: f64,
+    height: f64,
+
+    fn area() -> f64 {
+        return self.width * self.height;
+    }
+
+    fn name() -> string {
+        return "rect";
+    }
+}
+
+fn describe(shape: Shape) -> string {
+    return "{shape.name()}:{shape.area()}";
+}
+
+fn main() {
+    let circle: Shape = new Circle { radius: 2.0 };
+    let rect: Shape = new Rect { width: 3.0, height: 4.0 };
+    io.println(describe(circle));
+    io.println(describe(rect));
+}

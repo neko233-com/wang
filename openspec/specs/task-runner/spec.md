@@ -107,4 +107,4 @@ cmds = ["./tools/gen.sh"]
 - 约束 2：无描述的行格式为 `  {name}`；有描述为 `  {name:<20} {desc}`（名字左对齐至 20 字符）。
 
 #### 场景
-- **Given** 根目录 `wang.tasks.toml` 定义 `build / check / fmt / run / test` 五个任务（含 `[vars]` 与 `deps`），**When** 执行 `.\target\debug\wang.exe task --list`，**Then** stdout 首行为 `tasks in ...wang.tasks.toml:`，依次列出上述五个任务，带描述的行含 desc 文本。
+- **Given** 根目录 `wang.tasks.toml` 定义 `build / check / format / run / test` 五个任务（含 `[vars]` 与 `deps`），**When** 执行 `.\target\debug\wang.exe task --list`，**Then** stdout 首行为 `tasks in ...wang.tasks.toml:`，依次列出上述五个任务，带描述的行含 desc 文本。

@@ -1,11 +1,17 @@
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
+use wang_core::analysis::{AnalysisSink, AnalysisState};
 use wang_core::driver::{build, Build};
-use wang_core::host::StdHost;
+use wang_core::formatter::{format_source, validate_syntax};
+use wang_core::host::{BufferHost, StdHost};
 use wang_core::manifest::{self, Project};
 use wang_core::source::render_diagnostics;
 use wang_core::Vm;
@@ -40,6 +46,14 @@ enum Command {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Format Wang sources in place. Use `--check` to verify without writing.
+    Format {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Only report files that would change; does not write.
+        #[arg(long)]
+        check: bool,
+    },
     /// Build a native executable with wang2cpp.
     BuildBin {
         #[arg(default_value = ".")]
@@ -50,6 +64,10 @@ enum Command {
         /// Only emit the generated C++ source, do not compile it.
         #[arg(long)]
         emit_cpp: bool,
+        /// Packaging profile: server or app (lib is produced by `build-lib`
+        /// or `build --mode lib`).
+        #[arg(long, default_value = "server")]
+        mode: String,
     },
     /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
     BuildLib {
@@ -58,6 +76,9 @@ enum Command {
         /// Output file or directory. Defaults to `build/<name>.wanglib`.
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
+        /// Deployment target recorded in the archive: server, android or ios.
+        #[arg(long, default_value = "server")]
+        target: String,
     },
     /// Build a native executable or a WebAssembly web bundle.
     Build {
@@ -72,6 +93,40 @@ enum Command {
         /// Only emit the generated C++ source, do not compile it.
         #[arg(long)]
         emit_cpp: bool,
+        /// Packaging profile: server, app or lib. `lib` writes a `.wanglib`.
+        #[arg(long, default_value = "server")]
+        mode: String,
+    },
+    /// Run a Wang program under the instrumented function profiler.
+    Pprof {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Number of functions to print (0 = all).
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        /// Emit JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Online analysis: heap, live stack, function profile and runtime status.
+    Analysis {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Keep a TCP NDJSON endpoint open while/after the program runs.
+        #[arg(long)]
+        serve: bool,
+        /// TCP address for `--serve`.
+        #[arg(long, default_value = "127.0.0.1:19999")]
+        addr: String,
+        /// Seconds to keep the server alive after the program exits (0 = close).
+        #[arg(long, default_value_t = 30)]
+        idle_timeout: u64,
+        /// Number of functions to print in report mode (0 = all).
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+        /// Emit a single JSON document instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Run `@test` annotated functions in parallel.
     Test {
@@ -124,8 +179,44 @@ enum Command {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Generate and run container workflows through Docker.
+    Docker {
+        #[command(subcommand)]
+        action: DockerAction,
+    },
     /// Print version information.
     Version,
+}
+
+#[derive(Subcommand)]
+enum DockerAction {
+    /// Write a multi-stage Dockerfile and .dockerignore for this package.
+    Init {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Alpine-based runtime image used in the Dockerfile.
+        #[arg(long, default_value = "alpine:3.20")]
+        runtime: String,
+    },
+    /// Build the package image with `docker build`.
+    Build {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Image tag.
+        #[arg(long, short = 't', default_value = "wang-app:latest")]
+        tag: String,
+    },
+    /// Run the package image with `docker run`.
+    Run {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Image tag.
+        #[arg(long, short = 't', default_value = "wang-app:latest")]
+        tag: String,
+        /// Arguments passed to the program.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 fn main() {
@@ -133,18 +224,38 @@ fn main() {
     let result = match cli.command {
         Command::Run { path, watch, args } => cmd_run(&path, watch, args),
         Command::Check { path } => cmd_check(&path),
+        Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildBin {
             path,
             out,
             emit_cpp,
-        } => cmd_build(&path, "native", out.as_deref(), emit_cpp),
-        Command::BuildLib { path, out } => cmd_build_lib(&path, out.as_deref()),
+            mode,
+        } => {
+            if mode == "lib" {
+                Err("`build-bin` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
+            } else {
+                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode)
+            }
+        }
+        Command::BuildLib { path, out, target } => {
+            cmd_build_lib(&path, out.as_deref(), &target)
+        }
         Command::Build {
             path,
             target,
             out,
             emit_cpp,
-        } => cmd_build(&path, &target, out.as_deref(), emit_cpp),
+            mode,
+        } => cmd_build(&path, &target, out.as_deref(), emit_cpp, &mode),
+        Command::Pprof { path, top, json } => cmd_pprof(&path, top, json),
+        Command::Analysis {
+            path,
+            serve,
+            addr,
+            idle_timeout,
+            top,
+            json,
+        } => cmd_analysis(&path, serve, &addr, idle_timeout, top, json),
         Command::Test {
             path,
             filter,
@@ -162,6 +273,11 @@ fn main() {
             project,
         } => cmd_add(&project, &name, git, tag, path),
         Command::Clean { path } => cmd_clean(&path),
+        Command::Docker { action } => match action {
+            DockerAction::Init { path, runtime } => cmd_docker_init(&path, &runtime),
+            DockerAction::Build { path, tag } => cmd_docker_build(&path, &tag),
+            DockerAction::Run { path, tag, args } => cmd_docker_run(&path, &tag, &args),
+        },
         Command::Version => {
             println!("wang {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -318,9 +434,366 @@ fn file_modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-fn cmd_build_lib(path: &Path, out: Option<&Path>) -> Result<(), String> {
+fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str) -> Result<(), String> {
+    let target = target.to_ascii_lowercase();
+    if !matches!(target.as_str(), "server" | "android" | "ios") {
+        return Err(format!(
+            "unsupported `.wanglib` target `{}`; use server, android or ios",
+            target
+        ));
+    }
     let build = compile(path).map_err(|_| "build failed".to_string())?;
-    wang_core::wanglib::pack(&build, out).map(|_| ())
+    let archive = wang_core::wanglib::pack_for(&build, out, &target)?;
+    let manifest = archive.with_extension("pack.json");
+    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target))?;
+    Ok(())
+}
+
+fn profile_rows(state: &AnalysisState, top: usize) -> Vec<serde_json::Value> {
+    let mut entries = state.profile.clone();
+    if top > 0 && entries.len() > top {
+        entries.truncate(top);
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let total_ms = entry.total.as_secs_f64() * 1000.0;
+            let avg_us = if entry.calls == 0 {
+                0.0
+            } else {
+                entry.total.as_secs_f64() * 1_000_000.0 / entry.calls as f64
+            };
+            serde_json::json!({
+                "name": entry.name,
+                "calls": entry.calls,
+                "total_ms": total_ms,
+                "avg_us": avg_us,
+            })
+        })
+        .collect()
+}
+
+fn analysis_json(
+    state: &AnalysisState,
+    top: usize,
+    elapsed_ms: f64,
+    stdout: Option<&str>,
+) -> serde_json::Value {
+    let elapsed = if elapsed_ms > 0.0 {
+        elapsed_ms
+    } else {
+        state.elapsed_ms
+    };
+    let mut doc = serde_json::json!({
+        "format": "wang-analysis/1",
+        "status": state.status,
+        "calls": state.calls,
+        "live_slots": state.live_slots,
+        "stack": state.stack,
+        "exit_code": state.exit_code,
+        "error": state.error,
+        "error_detail": state.error_detail,
+        "elapsed_ms": elapsed,
+        "profile": profile_rows(state, top),
+    });
+    if let Some(stdout) = stdout {
+        doc["stdout"] = serde_json::Value::String(stdout.to_string());
+    }
+    doc
+}
+
+fn analysis_command(
+    line: &str,
+    sink: &AnalysisSink,
+) -> (serde_json::Value, bool) {
+    let command = serde_json::from_str::<serde_json::Value>(line)
+        .ok()
+        .and_then(|value| value.get("cmd").and_then(|cmd| cmd.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    let state = sink.snapshot();
+    let response = match command.as_str() {
+        "snapshot" | "all" => analysis_json(&state, 0, 0.0, None),
+        "heap" => serde_json::json!({
+            "event": "heap",
+            "live_slots": state.live_slots,
+            "calls": state.calls,
+            "updated_ms": state.updated_ms,
+        }),
+        "stack" => serde_json::json!({
+            "event": "stack",
+            "stack": state.stack,
+            "calls": state.calls,
+        }),
+        "profile" => serde_json::json!({
+            "event": "profile",
+            "profile": profile_rows(&state, 0),
+        }),
+        "status" => serde_json::json!({
+            "event": "status",
+            "status": state.status,
+            "calls": state.calls,
+            "exit_code": state.exit_code,
+            "error": state.error,
+            "updated_ms": state.updated_ms,
+        }),
+        "quit" => serde_json::json!({"event": "bye"}),
+        "" => serde_json::json!({"event": "error", "message": "expected {\"cmd\":\"...\"}"}),
+        other => serde_json::json!({
+            "event": "error",
+            "message": format!("unknown command `{other}`; use snapshot|heap|stack|profile|status|quit"),
+        }),
+    };
+    (response, command == "quit")
+}
+
+fn serve_analysis_client(
+    stream: TcpStream,
+    sink: &AnalysisSink,
+    quit: &AtomicBool,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut writer = match stream.try_clone() {
+        Ok(writer) => writer,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        if quit.load(Ordering::Relaxed) {
+            break;
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let (response, should_quit) = analysis_command(line.trim(), sink);
+                let _ = writeln!(
+                    writer,
+                    "{}",
+                    serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string())
+                );
+                let _ = writer.flush();
+                if should_quit {
+                    quit.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn serve_analysis(
+    listener: TcpListener,
+    sink: AnalysisSink,
+    quit: Arc<AtomicBool>,
+) {
+    loop {
+        if quit.load(Ordering::Relaxed) {
+            break;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => serve_analysis_client(stream, &sink, &quit),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn cmd_analysis(
+    path: &Path,
+    serve: bool,
+    addr: &str,
+    idle_timeout: u64,
+    top: usize,
+    json: bool,
+) -> Result<(), String> {
+    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let sink = AnalysisSink::new();
+
+    if serve {
+        let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+        vm.attach_analysis(sink.clone());
+        vm.load(build.program, false)
+            .map_err(|diags| render_diagnostics(&diags))?;
+        let listener = TcpListener::bind(addr)
+            .map_err(|e| format!("cannot listen on {}: {}", addr, e))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("cannot set nonblocking listener: {}", e))?;
+        eprintln!("[analysis] listening on {}", addr);
+        let quit = Arc::new(AtomicBool::new(false));
+        let server_sink = sink.clone();
+        let server_quit = quit.clone();
+        let handle = std::thread::spawn(move || serve_analysis(listener, server_sink, server_quit));
+        let result = vm.run();
+        if let Err(diags) = &result {
+            print_diagnostics(diags);
+        }
+        let wait_start = Instant::now();
+        while idle_timeout > 0
+            && !quit.load(Ordering::Relaxed)
+            && wait_start.elapsed() < Duration::from_secs(idle_timeout)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        quit.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        return match result {
+            Ok(_) => Ok(()),
+            Err(_) => Err("runtime error".to_string()),
+        };
+    }
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(build.program, false)
+        .map_err(|diags| render_diagnostics(&diags))?;
+    let result = vm.run();
+    let stdout = vm.host().take_out();
+    let elapsed_ms = vm
+        .profiler()
+        .map(|profiler| profiler.elapsed().as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    let state = sink.snapshot();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&analysis_json(&state, top, elapsed_ms, Some(&stdout)))
+                .map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", stdout);
+        if !stdout.ends_with('\n') {
+            println!();
+        }
+        println!(
+            "analysis: status={} calls={} live_slots={} exit={:?} elapsed={:.2} ms",
+            state.status, state.calls, state.live_slots, state.exit_code, elapsed_ms
+        );
+        let rows = profile_rows(&state, top);
+        if !rows.is_empty() {
+            println!(
+                "{:<44} {:>10} {:>12} {:>12}",
+                "function", "calls", "total ms", "avg us"
+            );
+            for row in rows {
+                println!(
+                    "{:<44} {:>10} {:>12.3} {:>12.3}",
+                    row["name"].as_str().unwrap_or(""),
+                    row["calls"].as_u64().unwrap_or(0),
+                    row["total_ms"].as_f64().unwrap_or(0.0),
+                    row["avg_us"].as_f64().unwrap_or(0.0)
+                );
+            }
+        }
+        if let Some(error) = &state.error {
+            eprintln!("analysis error: {}", error);
+            if let Some(detail) = &state.error_detail {
+                eprint!("{}", detail);
+            }
+        }
+    }
+
+    match result {
+        Ok(_) => Ok(()),
+        Err(diags) => {
+            if !json {
+                print_diagnostics(&diags);
+            }
+            Err("runtime error".to_string())
+        }
+    }
+}
+
+fn cmd_pprof(path: &Path, top: usize, json: bool) -> Result<(), String> {
+    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+    vm.enable_profiler();
+    vm.load(build.program, false)
+        .map_err(|diags| render_diagnostics(&diags))?;
+    let run_result = vm.run();
+    let profiler = vm
+        .profiler()
+        .ok_or_else(|| "profiler was not enabled".to_string())?;
+    let elapsed_ms = profiler.elapsed().as_secs_f64() * 1000.0;
+    let mut entries = profiler.report();
+    if top > 0 && entries.len() > top {
+        entries.truncate(top);
+    }
+
+    if json {
+        let functions: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                let total_ms = entry.total.as_secs_f64() * 1000.0;
+                let avg_us = if entry.calls == 0 {
+                    0.0
+                } else {
+                    entry.total.as_secs_f64() * 1_000_000.0 / entry.calls as f64
+                };
+                serde_json::json!({
+                    "name": entry.name,
+                    "calls": entry.calls,
+                    "total_ms": total_ms,
+                    "avg_us": avg_us,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "format": "wang-pprof/1",
+            "elapsed_ms": elapsed_ms,
+            "samples": profiler.samples(),
+            "functions": functions,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "profile: {:.2} ms wall, {} call sample(s), {} function(s)",
+            elapsed_ms,
+            profiler.samples(),
+            entries.len()
+        );
+        println!(
+            "{:<44} {:>10} {:>12} {:>12}",
+            "function", "calls", "total ms", "avg us"
+        );
+        for entry in &entries {
+            let total_ms = entry.total.as_secs_f64() * 1000.0;
+            let avg_us = if entry.calls == 0 {
+                0.0
+            } else {
+                entry.total.as_secs_f64() * 1_000_000.0 / entry.calls as f64
+            };
+            println!(
+                "{:<44} {:>10} {:>12.3} {:>12.3}",
+                entry.name, entry.calls, total_ms, avg_us
+            );
+        }
+    }
+
+    match run_result {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(format!("program exited with {code}")),
+        Err(diags) => {
+            print_diagnostics(&diags);
+            Err("runtime error".to_string())
+        }
+    }
 }
 
 fn take_snapshot(files: &[PathBuf]) -> HashMap<PathBuf, Option<SystemTime>> {
@@ -357,13 +830,146 @@ fn cmd_check(path: &Path) -> Result<(), String> {
     }
 }
 
-fn cmd_build(path: &Path, target: &str, out: Option<&Path>, emit_cpp: bool) -> Result<(), String> {
+fn cmd_format(path: &Path, check: bool) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_wang_files(path, &mut files)?;
+    files.sort();
+    if files.is_empty() {
+        println!("no .wang files under {}", path.display());
+        return Ok(());
+    }
+
+    let mut changed = Vec::new();
+    for file in &files {
+        let source = std::fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {}", file.display(), e))?;
+        validate_syntax(file, &source)
+            .map_err(|e| format!("refusing to format unparsable source: {}", e))?;
+        let result = format_source(&source);
+        if result.changed {
+            validate_syntax(file, &result.text).map_err(|e| {
+                format!(
+                    "refusing to write {}: formatted output does not parse: {}",
+                    file.display(),
+                    e
+                )
+            })?;
+        }
+        if !result.changed {
+            continue;
+        }
+        changed.push(file.clone());
+        if check {
+            println!("would format {}", file.display());
+        } else {
+            std::fs::write(file, result.text)
+                .map_err(|e| format!("cannot write {}: {}", file.display(), e))?;
+            println!("formatted {}", file.display());
+        }
+    }
+
+    if check && !changed.is_empty() {
+        return Err(format!(
+            "{} file(s) need `wang format`",
+            changed.len()
+        ));
+    }
+    println!(
+        "{} file(s) checked, {} formatted",
+        files.len(),
+        changed.len()
+    );
+    Ok(())
+}
+
+fn collect_wang_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| format!("cannot access {}: {}", path.display(), e))?;
+    if metadata.is_file() {
+        out.push(path.to_path_buf());
+        return Ok(());
+    }
+    if !metadata.is_dir() {
+        return Err(format!("{} is not a file or directory", path.display()));
+    }
+    for entry in
+        std::fs::read_dir(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?
+    {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let child = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(name.as_ref(), "build" | "dist" | "target" | ".git" | ".deploy") {
+            continue;
+        }
+        if child.is_dir() {
+            collect_wang_files(&child, out)?;
+        } else if child.extension().and_then(|ext| ext.to_str()) == Some("wang") {
+            out.push(child);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_build(
+    path: &Path,
+    target: &str,
+    out: Option<&Path>,
+    emit_cpp: bool,
+    mode: &str,
+) -> Result<(), String> {
+    let mode = mode.to_ascii_lowercase();
+    if mode == "lib" {
+        if !matches!(target, "native") {
+            return Err("lib packaging writes a .wanglib; use --target native".to_string());
+        }
+        return cmd_build_lib(path, out, "server");
+    }
+    let profile = wang_core::codegen::BuildMode::parse(&mode)?;
     let build = compile(path).map_err(|_| "build failed".to_string())?;
     match target {
-        "native" => wang_core::codegen::build_native(&build, out, emit_cpp),
-        "wasm" | "web" => wang_core::wasm_bundle::build_wasm(&build, out),
+        "native" => {
+            wang_core::codegen::build_native_mode(&build, out, emit_cpp, profile)?;
+            if !emit_cpp {
+                let dir = out
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| build.root.join("build"));
+                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "native")?;
+            }
+            Ok(())
+        }
+        "wasm" | "web" => {
+            wang_core::wasm_bundle::build_wasm(&build, out)?;
+            let dir = out
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| build.root.join("build"));
+            write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "wasm")?;
+            Ok(())
+        }
         other => Err(format!("unknown build target `{}` (use native or wasm)", other)),
     }
+}
+
+fn write_pack_manifest(
+    build: &Build,
+    path: &Path,
+    mode: &str,
+    target: &str,
+) -> Result<(), String> {
+    let doc = serde_json::json!({
+        "format": "wang-pack/1",
+        "package": build.name,
+        "mode": mode,
+        "target": target,
+        "source_files": build.files.len(),
+        "entry_module": build.program.entry,
+    });
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
 fn cmd_test(
@@ -384,6 +990,26 @@ fn cmd_task(
     wang_core::tasks::run(path, name, args, list)
 }
 
+fn package_name(raw: &str) -> String {
+    let mut name: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        name.push_str("app");
+    }
+    if name.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+        name.insert(0, '_');
+    }
+    name
+}
+
 fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
     if path.exists() && path.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
         return Err(format!("{} already exists and is not empty", path.display()));
@@ -395,6 +1021,7 @@ fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .unwrap_or("app")
         .to_string();
+    let name = package_name(&name);
     let entry = if lib { "src/lib.wang" } else { "src/main.wang" };
     let manifest = format!(
         "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"{}\"\n\n[dependencies]\n",
@@ -403,16 +1030,16 @@ fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
     std::fs::write(path.join("wang.toml"), manifest)
         .map_err(|e| format!("cannot write wang.toml: {}", e))?;
     let source = if lib {
-        "// Wang library package. Export items with `pub`.\npub fn answer() -> i32 {\n    42\n}\n".to_string()
+        "// Wang library package. Export items with `pub`.\npub fn answer() -> i32 {\n    return 42;\n}\n".to_string()
     } else {
         format!(
-            "fn main() {{\n    io.println(\"hello from {}\")\n}}\n",
+            "fn main() {{\n    io.println(\"hello from {}\");\n}}\n",
             name
         )
     };
     std::fs::write(path.join(entry), source)
         .map_err(|e| format!("cannot write {}: {}", entry, e))?;
-    std::fs::write(path.join(".gitignore"), "/build/\n/dist/\n/wang.lock\n")
+    std::fs::write(path.join(".gitignore"), "/build/\n/dist/\n")
         .map_err(|e| format!("cannot write .gitignore: {}", e))?;
     println!("created {} at {}", if lib { "library" } else { "package" }, path.display());
     Ok(())
@@ -476,6 +1103,96 @@ fn cmd_clean(path: &Path) -> Result<(), String> {
                 .map_err(|e| format!("cannot remove {}: {}", target.display(), e))?;
             println!("removed {}", target.display());
         }
+    }
+    Ok(())
+}
+
+fn cmd_docker_init(path: &Path, runtime: &str) -> Result<(), String> {
+    let project = Project::discover(path)?;
+    let dockerfile = project.root.join("Dockerfile");
+    if dockerfile.exists() {
+        return Err(format!(
+            "{} already exists; refusing to overwrite",
+            dockerfile.display()
+        ));
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let text = format!(
+        r#"# Generated by `wang docker init`.
+# Build:  wang docker build --tag wang-app:latest
+# Run:    wang docker run   --tag wang-app:latest
+FROM {runtime} AS fetch
+ARG WANG_VERSION={version}
+ARG TARGETARCH
+RUN apk add --no-cache curl tar \
+    && case "$TARGETARCH" in arm64) ARCH=aarch64 ;; *) ARCH=x86_64 ;; esac \
+    && curl -fsSL "https://github.com/neko233-com/wang/releases/download/v${{WANG_VERSION}}/wang-${{WANG_VERSION}}-${{ARCH}}-unknown-linux-musl.tar.gz" -o /tmp/wang.tar.gz \
+    && mkdir -p /out \
+    && tar -xzf /tmp/wang.tar.gz -C /out \
+    && find /out -name wang -type f -perm -111 -exec cp {{}} /out/wang \;
+
+FROM {runtime}
+RUN apk add --no-cache ca-certificates
+COPY --from=fetch /out/wang /usr/local/bin/wang
+WORKDIR /app
+COPY . /app
+ENTRYPOINT ["wang", "run", "."]
+"#
+    );
+    std::fs::write(&dockerfile, text)
+        .map_err(|e| format!("cannot write {}: {}", dockerfile.display(), e))?;
+    let ignore = project.root.join(".dockerignore");
+    if !ignore.exists() {
+        std::fs::write(
+            &ignore,
+            "build/\ndist/\ntarget/\n.git/\n.deploy/\n*.wanglib\n",
+        )
+        .map_err(|e| format!("cannot write {}: {}", ignore.display(), e))?;
+    }
+    println!("wrote {}", dockerfile.display());
+    println!("wrote {}", ignore.display());
+    Ok(())
+}
+
+fn docker_root(path: &Path) -> Result<PathBuf, String> {
+    let project = Project::discover(path)?;
+    if !project.root.join("Dockerfile").exists() {
+        return Err(format!(
+            "{} has no Dockerfile; run `wang docker init` first",
+            project.root.display()
+        ));
+    }
+    Ok(project.root)
+}
+
+fn cmd_docker_build(path: &Path, tag: &str) -> Result<(), String> {
+    let root = docker_root(path)?;
+    let status = std::process::Command::new("docker")
+        .current_dir(&root)
+        .arg("build")
+        .arg("-t")
+        .arg(tag)
+        .arg(".")
+        .status()
+        .map_err(|e| format!("cannot run docker: {}", e))?;
+    if !status.success() {
+        return Err(format!("docker build failed with {}", status));
+    }
+    println!("built image {}", tag);
+    Ok(())
+}
+
+fn cmd_docker_run(path: &Path, tag: &str, args: &[String]) -> Result<(), String> {
+    docker_root(path)?;
+    let status = std::process::Command::new("docker")
+        .arg("run")
+        .arg("--rm")
+        .arg(tag)
+        .args(args)
+        .status()
+        .map_err(|e| format!("cannot run docker: {}", e))?;
+    if !status.success() {
+        return Err(format!("docker run failed with {}", status));
     }
     Ok(())
 }

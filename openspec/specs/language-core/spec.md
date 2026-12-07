@@ -107,13 +107,15 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: i32)` MUST 报 `expected \`:\` after parameter name`。
 - 约束 2：方法 MUST 默认 public（parser 强制 `is_pub = true`），以便包外调用。
 - 约束 3：`self` MUST 在方法体内可用，指向接收者。
-- 约束 4（残缺）：方法参数参与算术运算时当前会失败——`fn dbl(x: i32) -> i32 { return x * 2; }` 运行报 `invalid arithmetic result type \`void\``；`fn add(a: i32, b: i32) -> i32 { return a + b; }` 报 `invalid arithmetic result type \`string\``。可用替代：`return x;`、`self.field` 读取、`let k: i32 = 3; k + m`、调用全局函数、字符串 `+`。
-- 约束 5：类 MUST NOT 支持类型参数（`class Box<T>` 非法）。
+- 约束 4：方法形参 MUST 参与算术、比较与字符串拼接；`fn dbl(x: i32) -> i32 { return x * 2; }` 调用 MUST 返回数值。
+- 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
+- 约束 6：字段当前一律 public；字段声明前写 `pub` MUST 报 `fields are public`。方法前的 `pub` 可省略且不改变可见性。
 
 #### 场景
 - **Given** `class A { n: i32, fn get() -> i32 { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
-- **Given** `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 当前返回运行期诊断 `invalid arithmetic result type`（该场景为已知缺陷，修复后本场景 MUST 改为返回 `8`）。
-- **Given** `struct P { x: f64, y: f64 }`，**When** 检查，**Then** 与 `class P { x: f64, y: f64 }` 产生相同元数据。
+- **Given** `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 输出 `8`；回归测试 `class_methods_dispatch_with_field_mutation` 覆盖。
+- **Given** `class P { pub x: i32, }`，**When** 检查，**Then** 报 `fields are public`，不得静默忽略 `pub`。
+- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<i32> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行，**Then** 都输出 `42`。
 
 ### R8-decl-global — 全局变量与热更全局 [implemented]
 
@@ -133,11 +135,13 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 - 依据：`crates/wang-core/src/parser.rs`（`parse_annotations`）、`ast.rs`（`Annotation`）
 - 约束：参数值仅限 int / float / string / bool；命名参数 `k = v` 与位置参数可混用。
+- 约束：`reflect.get(target, anno, "value")` MUST 返回命名 `value` 参数；无命名 `value` 时 MUST 回退到第一个位置参数；数字键 `"0"` / `"1"` 仍按位置读取。
 - 约束：语义（反射读取、校验）见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)。
 
 #### 场景
 - **Given** `@component(order = 10) class Enemy { }`，**When** 运行 `reflect.get("Enemy", "component", "order")`，**Then** 返回 `"10"`。
 - **Given** `@tag("a", 1, true) fn f() {}`，**When** 用 `reflect` 读取位置参数，**Then** 依次得到 `a`、`1`、`true` 的字符串形式。
+- **Given** `@route("/player") class Player { }`，**When** 运行 `reflect.get("Player", "route", "value")`，**Then** 返回 `"/player"`。
 
 ### R10-stmt — 语句集合 [implemented]
 
@@ -158,19 +162,22 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 依据：`crates/wang-core/src/ast.rs`（`ExprKind`）、`parser.rs`（优先级爬升）
 - 约束：优先级从高到低 MUST 为：一元 < 乘除模 < 加减 < 比较 < 相等 < 逻辑与 < 逻辑或；`..` MUST 低于比较。
 - 约束：`new` 的类名 MAY 带模块前缀（`new m.Type { }`）。
+- 约束：无类型标注数组字面量 MUST 按元素统一元素类型；全整数归一 `i32`，含浮点归一 `f64`；`[1, true]` / `[1, "x"]` 这类不可调和组合 MUST 在检查期报 `array elements must all have the same type`。
 
 #### 场景
 - **Given** `let v = 1 + 2 * 3;`，**When** 运行，**Then** `v == 7`。
 - **Given** `let p = new Point { x: 1.0, y: 2.0 };`，**When** 运行 `io.println(p.x)`，**Then** 输出 `1`。
 - **Given** `let a = [1, 2, 3];`，**When** 运行 `a[1]`，**Then** 得到 `2`。
+- **Given** `let a = [1, 2.5, 3];`，**When** 运行 `a[0] + a[1]`，**Then** 得到 `3.5`。
+- **Given** `let a = [1, true];`，**When** 检查，**Then** 报数组元素类型不一致。
 
 ### R12-import — 模块导入 [implemented]
 
 MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种形式；`import` 语句 MUST 以 `;` 结束。
 
-- 依据：`crates/wang-core/src/loader.rs`（`ImportPath::File` / `ImportPath::Package`）、`parser.rs`
+- 依据：`crates/wang-core/src/loader.rs`（`ImportPath::File` / `ImportPath::Package`）、`builtin_packages.rs`、`parser.rs`
 - 约束 1：文件导入路径 MUST 相对当前文件目录解析；别名缺省 MUST 为文件 stem。
-- 约束 2：包导入 MUST 在 `wang.toml` 的 `[dependencies]` 中存在，否则报 `` package `x` is not declared in wang.toml [dependencies] ``；装载路径 MUST 是该依赖包 `package.entry`。
+- 约束 2：包导入 MUST 先查内置官方包（`builtin_packages::lookup(name)`），命中则以 `<wang-stdlib>/<name>.wang` 虚拟路径装载，**不要求** `wang.toml` 声明；未命中再查 `[dependencies]`，缺失时报 `` package `x` is not declared in wang.toml [dependencies] ``；外部依赖装载路径 MUST 是该依赖包 `package.entry`。
 - 约束 3：同一文件内重复别名 MUST 报 `duplicate import alias`。
 - 约束 4：缺 `;` MUST 报 `` expected `;` after import ``。
 
@@ -178,6 +185,7 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - **Given** `helper.wang` 含 `pub fn helper() -> i32 { return 42; }` 与 `import "helper.wang" as h;`，**When** 运行 `io.println(h.helper())`，**Then** 输出 `42`。
 - **Given** `import "helper.wang";`（无别名），**When** 调用 `helper.helper()`，**Then** 输出 `42`（别名等于文件 stem）。
 - **Given** `import "helper.wang"` 后直接跟 `pub fn main() {}`，**When** 检查，**Then** 诊断含 `` expected `;` after import ``。
+- **Given** 空 `wang.toml` 与 `import datetime;`，**When** 运行 `io.println(datetime.is_leap_year(2024))`，**Then** 输出 `true`，且不要求 `[dependencies]` 条目。
 
 ### R13-entry — 程序入口与退出码 [implemented]
 
@@ -200,12 +208,15 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 #### 场景
 - **Given** 运行期在 `main` 中触发 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
 
-### R15-coroutine-stmt — `go` 语句 [planned]
+### R15-coroutine-stmt — `go` 语句 [implemented]（基础）
 
 `go` MUST 作为语句前缀启动一个并发任务（协程），语义对齐 Go 的 `go f(args)`。
 
-- 依据：`crates/wang-core/src/lexer.rs`（仅关键字 `go`）；`parser.rs` 当前报 `expected an expression, found \`go\``
-- 约束：目标契约见 [`../coroutines/spec.md`](../coroutines/spec.md)；在实现前，本需求 MUST NOT 被文档描述为可用。
+- 依据：`crates/wang-core/src/lexer.rs`（`TokenKind::Go`）、`parser.rs`（`Stmt::Spawn`）、`interp.rs`（`std::thread::spawn`，退出前 join）
+- 约束 1：参数限可复制标量、字符串与数组；线程内通过独立 VM 执行。
+- 约束 2：主程序退出前 MUST join 所有已启动协程，避免进程提前结束。
+- 约束 3：wasm 目标 MUST 报 `go is not available on wasm` 类诊断，不静默成功。
+- 约束 4：当前无取消 / 结构化生命周期 / 协程池，属 `[partial]` 边界，见 [`../coroutines/spec.md`](../coroutines/spec.md)。
 
-#### 场景（目标，当前会失败）
-- **Given** `fn work() { io.println("x") } fn main() { go work(); }`，**When** 运行，**Then** 当前诊断含 `expected an expression, found \`go\``；实现后 MUST 输出 `x` 且不阻塞后续语句。
+#### 场景
+- **Given** `fn work() { io.println("x") } fn main() { go work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。

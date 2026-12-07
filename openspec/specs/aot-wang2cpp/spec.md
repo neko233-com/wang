@@ -71,7 +71,7 @@
   build-aot\tour.exe > tour.aot.txt
   diff tour.interp.txt tour.aot.txt
   ```
-- 约束：时序输出（`time.now_ms`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff；解释器已知缺口（无循环 GC、协程无结构化生命周期）不复制为 AOT 行为差异，见 [`../interpreter/spec.md`](../interpreter/spec.md) R9。
+- 约束：时序输出（`time.now_ms`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff；解释器与 AOT 的 GC 均为引用计数 + 显式 `gc.collect()` 循环回收（AOT 无自动阈值），不得再按“无循环 GC”登记。
 #### 场景
 - **Given** `examples\tour.wang`（List/Map/Set/Queue/json/yaml）与 `hello.wang`、`class.wang`，**When** 两端各跑一次并 `diff`，**Then** 输出逐行一致、退出码 `0`（本机实测 MATCH）。
 
@@ -84,19 +84,24 @@
 | `json` / `yaml` 动态值 | [implemented] `wang_rt` 动态值，保留动态访问（tour 实测） |
 | 注解与 `reflect.*`（kind/fields/annotations/has/get/field_*） | [implemented] 静态注册表 + 内嵌运行时（class 实测） |
 | class 字段与方法（隐式 `self`） | [implemented] 成员函数（class 实测） |
+| `interface` / `implements` | [implemented] 每接口方法生成 `if (recv.cls == ...)` 分派助手；`examples\interface.wang` AOT 输出与解释器一致 |
+| 官方日志 `log.*` | [implemented] console + file + 滚动 + JSON Lines；`examples\logging.wang` AOT 输出与解释器一致 |
 | `go` 协程 | [implemented]（基础）`std::thread` 线程表，无 join/取消（coroutine 实测） |
-| GC 循环回收 / 进程内热更 / AOT 侧 `.wanglib` 补丁 / async-await | [planned] 引用计数先行；AOT 产物不支持进程内重载与补丁包（解释器侧 `.wanglib` 见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7）；语言无 `async`/`await` 词法 |
-| Wasm 目标 | [planned] 见 [`../wasm-target/spec.md`](../wasm-target/spec.md) |
-| net / ws / fs | native 下绑定宿主平台 API；浏览器目标另见 wasm-target |
+| GC 循环回收 | [implemented]（显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值 |
+| 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] 桌面 AOT 二进制通过伴随 `wang_host` 运行时装载/监听 `.wanglib`；宿主未静态内嵌，签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
+| async/await | [implemented]（语法 + 确定性同步求值）；无分配状态机/调度器 [planned] |
+| Wasm 目标 | [implemented] 见 [`../wasm-target/spec.md`](../wasm-target/spec.md) |
+| net / ws / fs | [implemented] `fs` 部分绑定宿主文件系统；`net.*` / `ws.*` 已内置 C++ socket 与 WebSocket（`ws://`）；`wss://`/TLS 显式报错，不静默成功 |
+| http / uuid / crypto / compress | [implemented]（TLS 边界）`http://` GET/POST、字面量端口 `http.serve`、UUID、SHA-256/512、HMAC、Base64/Hex、stored DEFLATE；`https://` 显式拒绝 |
 | `extern fn` 宿主绑定 | [planned] 当前生成抛 `extern function ... is not supported by wang2cpp` |
 
 - 依据：`crates/wang-core/src/value.rs`、`builtins.rs`、`codegen.rs`、`wang2cpp_runtime.hpp`；表中 `[planned]` 项 MUST 显式标注，禁止默认静默跳过。
 #### 场景
 - **Given** 调用 `reflect.fields("Player")` 的 `examples\class.wang`，**When** AOT 运行，**Then** 经静态注册表返回与解释器相同的字段名数组。
 
-### R6-acceptance — 四示例 AOT 验收命令清单 [implemented]（截至 2026-12-06 22:10 构建实测）
+### R6-acceptance — 七示例 AOT 验收命令清单 [implemented]（截至 2026-12-06 23:05 构建实测）
 
-验收 MUST 可命令行复现：四个基线示例各做一次 AOT 构建并运行产物，与解释器输出对比；hello/class/tour 逐字节一致、coroutine 仅校验确定性部分即为通过。`wang build-bin <path> -o <dir>` 与 `wang build <path> --target native -o <dir>` 等价，命令清单二选一。
+验收 MUST 可命令行复现：七个基线示例各做一次 AOT 构建并运行产物，与解释器输出对比；hello/class/tour/gc/interface/logging 逐字节一致、coroutine 仅校验确定性部分即为通过。`wang build-bin <path> -o <dir>` 与 `wang build <path> --target native -o <dir>` 等价，命令清单二选一。
 
 - 依据：`crates/wang-cli/src/main.rs`（`build`/`build-bin` 参数：`--target`、`-o`、`--emit-cpp`）；探测命令清单（包根执行；每行一个示例：解释器 → AOT 构建并运行产物）：
   ```
@@ -109,11 +114,11 @@
 #### 场景
 - **Given** 上述四个示例，**When** 各自构建 AOT 产物并与 `wang run` 对比，**Then** hello/class/tour 逐字节一致、退出码 `0`；coroutine 退出码 `0`，输出内容集合一致。
 
-### R7-aot-gate — AOT 构建纳入 CI 门禁 [planned]
+### R7-aot-gate — AOT 构建纳入 CI 门禁 [implemented]
 
-CI 流水线 SHALL 对基线集执行 AOT 构建，并把 AOT 产物输出与解释器输出做 diff，diff 为空才通过；AOT 已可本地跑通，CI 接入为待办。
+CI 流水线 MUST 对基线集执行 AOT 构建，并把 AOT 产物输出与解释器输出做 diff，diff 为空才通过。
 
-- 依据：`.github\workflows\ci.yml`（当前 `check`/`smoke`/`docs` 作业；smoke 仅 `cargo run -p wang-cli -- run` 解释器断言，无 AOT 构建与产物对比步骤，当前不存在 `--target native` 与 diff 作业）
-- 约束：CI 需具备对应平台 C++ 编译器（ubuntu `$CXX` / windows MSVC / macos `clang++`）；协程行序不确定，diff 断言 MUST 排除调度相关输出。
-#### 场景（目标）
-- **Given** 接入后的 CI，**When** 推送触发流水线，**Then** 对 hello/class/tour 执行 AOT 构建并与解释器输出 diff，差异非空则作业失败；当前 CI 尚无该作业。
+- 依据：`.github\workflows\ci.yml` 的 `aot` 作业；release CLI 构建后跑 hello/class/tour/gc/interface/logging，coroutine 做排序集合比对。
+- 约束：CI 需具备 C++ 编译器（ubuntu `g++`）；logging 去掉 ISO 时间戳后 diff；协程行序不确定，MUST 排除调度相关输出。
+#### 场景
+- **Given** 推送触发 CI，**When** `aot` 作业运行，**Then** 七个样例均构建 AOT 产物；六个确定性样例 stdout 逐字节一致，coroutine 事件集合一致；任一差异作业失败。

@@ -34,9 +34,15 @@ pub struct LibHeader {
     pub name: String,
     pub version: String,
     pub entry: String,
+    #[serde(default = "default_target")]
+    pub target: String,
     pub files: Vec<LibFile>,
     #[serde(default)]
     pub links: Vec<LibLink>,
+}
+
+fn default_target() -> String {
+    "server".to_string()
 }
 
 #[derive(Clone)]
@@ -51,6 +57,10 @@ pub struct LibPackage {
 /// The archive is source + metadata, so it is loaded by the interpreter and
 /// can be replaced wholesale for hot updates.
 pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
+    pack_for(build, out, "server")
+}
+
+pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathBuf, String> {
     let root = build
         .root
         .canonicalize()
@@ -97,6 +107,7 @@ pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
         name: build.name.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         entry,
+        target: target.to_string(),
         files,
         links,
     };

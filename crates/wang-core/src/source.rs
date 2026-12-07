@@ -74,7 +74,12 @@ impl SourceFile {
     }
 
     pub fn display_path(&self) -> String {
-        self.path.display().to_string()
+        let text = self.path.display().to_string();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{}", rest)
+        } else {
+            text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+        }
     }
 }
 

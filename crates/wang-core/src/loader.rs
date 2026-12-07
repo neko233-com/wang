@@ -103,8 +103,24 @@ impl<'a> Loader<'a> {
                 return None;
             }
         };
-        self.watch(canonical.clone());
-        let source = SourceFile::new(canonical.clone(), text);
+        self.load_module_source(package_root, manifest, canonical, text, is_dep)
+    }
+
+    /// Load a module from source text. Used for files and for built-in
+    /// packages whose source is embedded in the compiler.
+    fn load_module_source(
+        &mut self,
+        package_root: &Path,
+        manifest: &Manifest,
+        path: PathBuf,
+        text: String,
+        is_dep: bool,
+    ) -> Option<usize> {
+        if let Some(&id) = self.by_path.get(&path) {
+            return Some(id);
+        }
+        self.watch(path.clone());
+        let source = SourceFile::new(path.clone(), text);
         let (ast, mut diagnostics) = parser::parse_file(source.clone());
         let has_parse_errors = crate::source::has_errors(&diagnostics);
         self.diagnostics.append(&mut diagnostics);
@@ -116,14 +132,14 @@ impl<'a> Loader<'a> {
         let id = self.modules.len();
         self.modules.push(ModuleUnit {
             id,
-            path: canonical.display().to_string(),
+            path: path.display().to_string(),
             source: source.clone(),
             ast,
             aliases: HashMap::new(),
             package_root: package_root.to_path_buf(),
             is_dep,
         });
-        self.by_path.insert(canonical.clone(), id);
+        self.by_path.insert(path.clone(), id);
 
         let imports: Vec<_> = self.modules[id]
             .ast
@@ -139,7 +155,7 @@ impl<'a> Loader<'a> {
         for import in imports {
             let alias = match &import.path {
                 ImportPath::File(path) => {
-                    let target = match canonical.parent() {
+                    let target = match source.path.parent() {
                         Some(parent) => parent.join(path),
                         None => PathBuf::from(path),
                     };
@@ -167,56 +183,81 @@ impl<'a> Loader<'a> {
                     (alias, target_id)
                 }
                 ImportPath::Package(name) => {
-                    let Some(dep) = manifest.dependencies.get(name).cloned() else {
-                        self.diagnostics.push(Diagnostic::error(
-                            Some(source.clone()),
-                            import.span,
-                            format!(
-                                "package `{}` is not declared in wang.toml [dependencies]",
-                                name
-                            ),
-                        ));
-                        continue;
-                    };
-                    let dep_root = match manifest::resolve_dependency(package_root, &dep) {
-                        Ok(root) => root,
-                        Err(e) => {
+                    if let Some(package) = crate::builtin_packages::lookup(name) {
+                        let builtin_path =
+                            PathBuf::from(format!("<wang-stdlib>/{}.wang", package.name));
+                        let Some(dep_id) = self.load_module_source(
+                            package_root,
+                            manifest,
+                            builtin_path,
+                            package.source.to_string(),
+                            true,
+                        ) else {
+                            continue;
+                        };
+                        let alias = import.alias.clone().unwrap_or_else(|| name.clone());
+                        if !is_valid_identifier(&alias) {
                             self.diagnostics.push(Diagnostic::error(
                                 Some(source.clone()),
                                 import.span,
-                                e,
+                                format!("invalid import alias `{}`", alias),
                             ));
                             continue;
                         }
-                    };
-                    let dep_manifest = match self.manifest_for(&dep_root) {
-                        Ok(manifest) => manifest,
-                        Err(e) => {
+                        (alias, dep_id)
+                    } else {
+                        let Some(dep) = manifest.dependencies.get(name).cloned() else {
                             self.diagnostics.push(Diagnostic::error(
                                 Some(source.clone()),
                                 import.span,
-                                e,
+                                format!(
+                                    "package `{}` is not declared in wang.toml [dependencies]",
+                                    name
+                                ),
+                            ));
+                            continue;
+                        };
+                        let dep_root =
+                            match manifest::resolve_dependency_locked(package_root, name, &dep) {
+                                Ok(root) => root,
+                                Err(e) => {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        Some(source.clone()),
+                                        import.span,
+                                        e,
+                                    ));
+                                    continue;
+                                }
+                            };
+                        let dep_manifest = match self.manifest_for(&dep_root) {
+                            Ok(manifest) => manifest,
+                            Err(e) => {
+                                self.diagnostics.push(Diagnostic::error(
+                                    Some(source.clone()),
+                                    import.span,
+                                    e,
+                                ));
+                                continue;
+                            }
+                        };
+                        self.watch(dep_root.join("wang.toml"));
+                        let dep_entry = dep_manifest.entry_path(&dep_root);
+                        let Some(dep_id) =
+                            self.load_module(&dep_root, &dep_manifest, &dep_entry, true)
+                        else {
+                            continue;
+                        };
+                        let alias = import.alias.clone().unwrap_or_else(|| name.clone());
+                        if !is_valid_identifier(&alias) {
+                            self.diagnostics.push(Diagnostic::error(
+                                Some(source.clone()),
+                                import.span,
+                                format!("invalid import alias `{}`", alias),
                             ));
                             continue;
                         }
-                    };
-                    self.watch(dep_root.join("wang.toml"));
-                    let dep_entry = dep_manifest.entry_path(&dep_root);
-                    let Some(dep_id) =
-                        self.load_module(&dep_root, &dep_manifest, &dep_entry, true)
-                    else {
-                        continue;
-                    };
-                    let alias = import.alias.clone().unwrap_or_else(|| name.clone());
-                    if !is_valid_identifier(&alias) {
-                        self.diagnostics.push(Diagnostic::error(
-                            Some(source.clone()),
-                            import.span,
-                            format!("invalid import alias `{}`", alias),
-                        ));
-                        continue;
+                        (alias, dep_id)
                     }
-                    (alias, dep_id)
                 }
             };
             if aliases.contains_key(&alias.0) {
