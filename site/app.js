@@ -83,8 +83,18 @@
     return releaseAssets(release).find((asset) => asset.target === target) || null;
   }
 
+  function hasAssetFor(os, arch) {
+    return Boolean(assetFor(os, arch, state.release));
+  }
+
+  function preferredArch(os, desired) {
+    if (hasAssetFor(os, desired)) return desired;
+    if (hasAssetFor(os, "x64")) return "x64";
+    return desired;
+  }
+
   function releaseFor(tag) {
-    return state.releases.find((r) => r.tag === tag) || null;
+    return state.releases.find((r) => r.tag_name === tag || r.tag === tag) || null;
   }
 
   function currentAssetUrl(asset, mirrorKey = state.resolvedMirror) {
@@ -187,11 +197,24 @@
 
   function syncRelease() {
     state.release = releaseFor(state.version) || state.releases[0] || null;
+    state.arch = preferredArch(state.os, state.arch);
     state.asset = assetFor(state.os, state.arch, state.release);
+    syncArchControls();
     renderDownload();
     renderHero();
     renderAssets();
     scheduleProbe();
+  }
+
+  function syncArchControls() {
+    $$(".arch").forEach((btn) => btn.classList.toggle("active", btn.dataset.arch === state.arch));
+    const archSelect = $("#archSelect");
+    if (archSelect) {
+      Array.from(archSelect.options).forEach((opt) => {
+        opt.disabled = opt.value === "arm64" && !hasAssetFor(state.os, "arm64");
+      });
+      archSelect.value = state.arch;
+    }
   }
 
   function renderDownload() {
@@ -341,20 +364,13 @@
   function selectOS(os, source) {
     if (!TARGETS[os]) return;
     state.os = os;
-    if (os === "windows" && state.arch === "arm64") state.arch = "x64";
+    state.arch = preferredArch(os, state.arch);
     $$(".os-tab").forEach((tab) => {
       const active = tab.dataset.os === os;
       tab.classList.toggle("active", active);
       tab.setAttribute("aria-selected", active ? "true" : "false");
     });
-    $$(".arch").forEach((btn) => btn.classList.toggle("active", btn.dataset.arch === state.arch));
-    const archSelect = $("#archSelect");
-    if (archSelect) {
-      Array.from(archSelect.options).forEach((opt) => {
-        opt.disabled = os === "windows" && opt.value === "arm64";
-      });
-      archSelect.value = state.arch;
-    }
+    syncArchControls();
     syncRelease();
     if (source === "hero") {
       // Keep hero and download panel in lockstep.

@@ -260,6 +260,7 @@ img, svg { display: block; }
 .cta-band h3 { margin: 4px 0 8px; font-size: 27px; letter-spacing: -.03em; }
 .cta-band p { margin: 0; font-size: 12px; color: var(--muted); max-width: 560px; }
 .cta-band .section-no { margin-bottom: 8px; }
+.cta-band > code { font-family: var(--mono); font-size: 12px; color: var(--acid); border: 1px solid var(--line); background: #0b0d10; padding: 10px 12px; white-space: nowrap; }
 .btn-ghost span { color: var(--acid); }
 
 .download-section { border-top: 1px solid var(--line); }
