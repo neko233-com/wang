@@ -319,7 +319,7 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
 # 高性能网关：编译掉插件 bootstrap
 wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
         <p>默认 <code>build-bin</code> 把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接。启动不解析源码，不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；未覆盖特性构建期明确报错。</p>
-        <p class="doc-note"><b>插件：</b>默认开启。设置 <code>WANG_PLUGIN</code> 后由伴随的 <code>wang_host</code> 装载/监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>。<code>--no-plugins</code> 会完全移除宿主 bootstrap，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
+        <p class="doc-note"><b>插件：</b>默认开启，宿主直接嵌进可执行文件，产物仍是单文件。设置 <code>WANG_PLUGIN</code> 后按需解压宿主导入并监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>，不解压任何文件。<code>--no-plugins</code> 会连宿主字节一起移除，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
         <h3>完整语言面原生二进制</h3>
         <pre><code>wang build-cpp examples/tour.wang -o build
 ./build/tour</code></pre>
@@ -430,7 +430,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
             <tr><td>官方日志</td><td><span class="tag done">implemented</span></td><td>级别 / JSON Lines / 滚动；native + AOT 文件，wasm console</td></tr>
             <tr><td>wang pprof</td><td><span class="tag done">implemented</span></td><td>解释器 inclusive 调用表；文本 / wang-pprof/1 JSON</td></tr>
             <tr><td>wang analysis</td><td><span class="tag done">implemented</span></td><td>堆槽位 / 函数栈 / profile / 错误诊断；--json 与 TCP NDJSON</td></tr>
-            <tr><td>AOT 宿主插件</td><td><span class="tag part">partial</span></td><td>wang_host 伴随 DLL/so/dylib 装载 + 监听 .wanglib；静态内嵌/签名/活跃帧保护待补</td></tr>
+            <tr><td>AOT 宿主插件</td><td><span class="tag done">implemented</span></td><td>内嵌 wang_host 的单文件 AOT 装载 + 监听 .wanglib；签名/活跃帧保护待补</td></tr>
             <tr><td>server / app / lib 打包</td><td><span class="tag done">implemented</span></td><td>模式编译选项与 wang.pack.json；app 窗口宿主 planned</td></tr>
             <tr><td>wangui 原生 UI</td><td><span class="tag part">partial</span></td><td>独立仓库与 demo 已通；Wang 宿主绑定未实现</td></tr>
             <tr><td>wang docker</td><td><span class="tag part">partial</span></td><td>init / build / run 已接线；Docker 运行未实测</td></tr>
