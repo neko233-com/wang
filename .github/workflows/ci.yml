@@ -147,13 +147,50 @@ jobs:
 
       - name: Assert Cranelift AOT without wang2cpp or a C++ compiler
         run: |
+          cargo build -p wang-host
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
           test -f dist-bin/hello
+          test ! -e dist-bin/libwang_host.so
+          test "$(stat -c%s dist-bin/hello)" -gt 1048576
           out="$(dist-bin/hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
+          cargo run -p wang-cli -- build-lib examples/tour.wang -o dist-bin/tour.wanglib 2>/dev/null
+          out="$(WANG_PLUGIN="$PWD/dist-bin/tour.wanglib" WANG_PLUGIN_ONCE=1 dist-bin/hello 2>&1)"
+          echo "$out"
+          echo "$out" | grep -q 'Player(Neko, hp=100)'
+          cat > hot-v1.wang <<'EOF'
+fn main() {
+    while (true) {
+        io.println("plugin-v1");
+        time.sleep_ms(100);
+    }
+}
+EOF
+          cat > hot-v2.wang <<'EOF'
+fn main() {
+    while (true) {
+        io.println("plugin-v2");
+        time.sleep_ms(100);
+    }
+}
+EOF
+          cargo run -p wang-cli -- build-lib hot-v1.wang -o hot-v1.wanglib 2>/dev/null
+          cargo run -p wang-cli -- build-lib hot-v2.wang -o hot-v2.wanglib 2>/dev/null
+          cp hot-v1.wanglib hot-run.wanglib
+          timeout 6 env WANG_PLUGIN="$PWD/hot-run.wanglib" dist-bin/hello > hot.log 2> hot.err &
+          HOT_PID=$!
+          sleep 1
+          cp hot-v2.wanglib hot-run.wanglib
+          sleep 1
+          wait "$HOT_PID" || true
+          grep -q 'plugin-v1' hot.log
+          grep -q 'plugin-v2' hot.log
+          grep -q 'unload old + install new' hot.err
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-np --no-plugins 2>/dev/null
           test -f dist-bin-np/hello
+          test ! -e dist-bin-np/libwang_host.so
+          test "$(stat -c%s dist-bin-np/hello)" -lt 1048576
           out="$(dist-bin-np/hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'

@@ -118,9 +118,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.cross }}" = "true" ]; then
-            cross build --release -p wang-cli --target ${{ matrix.target }}
+            cross build --release -p wang-cli -p wang-host --target ${{ matrix.target }}
           else
-            cargo build --release -p wang-cli --target ${{ matrix.target }}
+            cargo build --release -p wang-cli -p wang-host --target ${{ matrix.target }}
           fi
 
       - name: Install WiX Toolset
@@ -140,10 +140,19 @@ jobs:
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp "target/${target}/release/wang.exe" "dist/wang.exe"
+            cp "target/${target}/release/wang_host.dll" "dist/wang_host.dll"
           else
             cp "target/${target}/release/wang" "dist/wang"
             strip "dist/wang" 2>/dev/null || true
             chmod +x "dist/wang"
+            if [ -f "target/${target}/release/libwang_host.so" ]; then
+              cp "target/${target}/release/libwang_host.so" "dist/libwang_host.so"
+              strip "dist/libwang_host.so" 2>/dev/null || true
+            fi
+            if [ -f "target/${target}/release/libwang_host.dylib" ]; then
+              cp "target/${target}/release/libwang_host.dylib" "dist/libwang_host.dylib"
+              strip "dist/libwang_host.dylib" 2>/dev/null || true
+            fi
           fi
           size="$(stat -c%s dist/wang 2>/dev/null || stat -f%z dist/wang)"
           echo "binary size: $size bytes"
@@ -171,7 +180,14 @@ jobs:
               deploy/wang.msi.wxs -o "${name}.msi"
             ls -la "${name}.msi"
           else
-            tar -czf "${name}.tar.gz" -C dist wang
+            files=(wang)
+            if [ -f dist/libwang_host.so ]; then
+              files+=(libwang_host.so)
+            fi
+            if [ -f dist/libwang_host.dylib ]; then
+              files+=(libwang_host.dylib)
+            fi
+            tar -czf "${name}.tar.gz" -C dist "${files[@]}"
             ls -la "${name}.tar.gz"
           fi
 

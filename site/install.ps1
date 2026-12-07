@@ -212,6 +212,10 @@ try {
     if (-not $exe) { throw "安装包中没有 wang.exe" }
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $targetDir "wang.exe") -Force
+    $hostDll = Get-ChildItem -LiteralPath $tmp -Filter "wang_host.dll" -Recurse | Select-Object -First 1
+    if ($hostDll) {
+        Copy-Item -LiteralPath $hostDll.FullName -Destination (Join-Path $targetDir "wang_host.dll") -Force
+    }
     Switch-Current $ver
     Ensure-UserPath
     Write-Host "[wang] installed v$ver to $targetDir" -ForegroundColor Green

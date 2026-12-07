@@ -187,6 +187,10 @@ BIN="$(find "$TMP/extract" -type f -name wang | head -n1)"
 [ -n "$BIN" ] || { echo "归档中没有 wang" >&2; exit 1; }
 cp "$BIN" "$PREFIX/versions/v$VER/wang"
 chmod +x "$PREFIX/versions/v$VER/wang"
+HOST_LIB="$(find "$TMP/extract" -type f \( -name 'libwang_host.so' -o -name 'libwang_host.dylib' \) | head -n1)"
+if [ -n "$HOST_LIB" ]; then
+  cp "$HOST_LIB" "$PREFIX/versions/v$VER/$(basename "$HOST_LIB")"
+fi
 switch_current "$VER"
 echo "[wang] installed v$VER to $PREFIX/versions/v$VER"
 "$PREFIX/current/wang" version

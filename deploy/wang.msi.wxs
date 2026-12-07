@@ -30,6 +30,9 @@
       <Component Id="WangExe" Guid="E18CAE08-9DC0-4CCD-8561-8639BFAB7DE4">
         <File Id="WangExeFile" Source="$(var.SourceDir)\wang.exe" KeyPath="yes" />
       </Component>
+      <Component Id="WangHost" Guid="2C7B9F6A-4E31-4B8D-9A52-8F0C1D7E3B64">
+        <File Id="WangHostFile" Source="$(var.SourceDir)\wang_host.dll" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
 
     <Component Id="WangPath" Directory="INSTALLFOLDER" Guid="A7C4E2B1-5D6F-4A8B-9C0D-1E2F3A4B5C6D">
