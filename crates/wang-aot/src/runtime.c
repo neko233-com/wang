@@ -186,6 +186,7 @@ typedef int (*WangRunFn)(const char *);
  * [host bytes][u64 little-endian length]["WANGHOST"]. Nothing is compiled
  * into the object, so the build cache stays small. The trailer is only read
  * when WANG_PLUGIN is set. */
+#include <errno.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
@@ -218,27 +219,33 @@ static int wang_self_path(char *path, size_t cap) {
 static int wang_host_open(unsigned long long *length, FILE **source) {
     char self[4096];
     if (wang_self_path(self, sizeof(self)) != 0) {
+        fprintf(stderr, "wang: cannot resolve the AOT executable: %s\n", strerror(errno));
         return -1;
     }
     FILE *file = fopen(self, "rb");
     if (file == NULL) {
+        fprintf(stderr, "wang: cannot open %s: %s\n", self, strerror(errno));
         return -1;
     }
     unsigned char tail[16];
     if (fseek(file, -16L, SEEK_END) != 0 || fread(tail, 1, sizeof(tail), file) != sizeof(tail)) {
+        fprintf(stderr, "wang: cannot read the AOT trailer from %s\n", self);
         fclose(file);
         return -1;
     }
     if (memcmp(tail + 8, "WANGHOST", 8) != 0) {
+        fputs("wang: no appended plugin host trailer\n", stderr);
         fclose(file);
         return -1;
     }
     unsigned long long len = (unsigned long long)wang_host_le64(tail);
     if (len == 0 || len > 64ULL * 1024ULL * 1024ULL) {
+        fprintf(stderr, "wang: invalid appended host length %llu\n", len);
         fclose(file);
         return -1;
     }
     if (fseek(file, -(long)(16 + len), SEEK_END) != 0) {
+        fputs("wang: cannot seek to the appended plugin host\n", stderr);
         fclose(file);
         return -1;
     }
@@ -317,6 +324,7 @@ static int wang_host_extract(char *path, size_t cap) {
             (unsigned long)time(NULL) + attempt,
             suffix);
         if (n < 0 || (size_t)n >= cap) {
+            fputs("wang: plugin host path is too long\n", stderr);
             fclose(source);
             return -1;
         }
@@ -326,11 +334,13 @@ static int wang_host_extract(char *path, size_t cap) {
         }
     }
     if (fd < 0) {
+        fprintf(stderr, "wang: cannot create plugin host in %s: %s\n", dir, strerror(errno));
         fclose(source);
         return -1;
     }
     FILE *target = fdopen(fd, "wb");
     if (target == NULL) {
+        fprintf(stderr, "wang: cannot open plugin host stream: %s\n", strerror(errno));
         close(fd);
         fclose(source);
         unlink(path);
@@ -340,6 +350,7 @@ static int wang_host_extract(char *path, size_t cap) {
     failed = fclose(target) != 0 || failed;
     fclose(source);
     if (failed) {
+        fprintf(stderr, "wang: cannot write plugin host %s: %s\n", path, strerror(errno));
         unlink(path);
         return -1;
     }
