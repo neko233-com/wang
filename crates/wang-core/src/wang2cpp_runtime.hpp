@@ -717,8 +717,10 @@ inline bool w_channel_ready(const WValue& v) {
 inline WValue w_channel_send(const WValue& v, WValue value, bool blocking) {
     auto state = w_channel_state(v);
     std::unique_lock<std::mutex> lock(state->mu);
+    if (!blocking) {
+        return WValue::boolean(!state->closed && state->queue.size() < state->capacity);
+    }
     if (state->closed) throw std::runtime_error("send on closed channel");
-    if (!blocking && state->queue.size() >= state->capacity) return WValue::boolean(false);
     while (state->queue.size() >= state->capacity) {
         if (state->closed) throw std::runtime_error("send on closed channel");
         w_cancel_check();
@@ -733,13 +735,13 @@ inline WValue w_channel_receive(const WValue& v, bool blocking, bool has_fallbac
     auto state = w_channel_state(v);
     std::unique_lock<std::mutex> lock(state->mu);
     while (state->queue.empty()) {
-        if (state->closed) {
-            if (has_fallback) return fallback;
-            throw std::runtime_error("receive from closed channel");
-        }
         if (!blocking) {
             if (has_fallback) return fallback;
             return WValue::nil();
+        }
+        if (state->closed) {
+            if (has_fallback) return fallback;
+            throw std::runtime_error("receive from closed channel");
         }
         w_cancel_check();
         state->cv.wait_for(lock, std::chrono::milliseconds(5));
