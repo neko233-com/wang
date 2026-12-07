@@ -16,6 +16,8 @@ use wang_core::manifest::{self, Project};
 use wang_core::source::render_diagnostics;
 use wang_core::Vm;
 
+mod bundle;
+
 #[derive(Parser)]
 #[command(
     name = "wang",
@@ -54,8 +56,8 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Build a native executable with wang2cpp.
-    BuildBin {
+    /// Build a native executable with wang2cpp (C++ backend).
+    BuildCpp {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Output directory.
@@ -68,6 +70,22 @@ enum Command {
         /// or `build --mode lib`).
         #[arg(long, default_value = "server")]
         mode: String,
+    },
+    /// Build a self-contained executable without wang2cpp or a C++ toolchain.
+    /// The Wang runtime embeds a `.wanglib` payload.
+    BuildBin {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Output directory.
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+        /// Packaging profile: server or app (metadata only; lib is produced
+        /// by `build-lib` or `build --mode lib`).
+        #[arg(long, default_value = "server")]
+        mode: String,
+        /// Runtime executable to wrap. Defaults to the running wang binary.
+        #[arg(long)]
+        runtime: Option<PathBuf>,
     },
     /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
     BuildLib {
@@ -220,23 +238,46 @@ enum DockerAction {
 }
 
 fn main() {
+    match bundle::embedded_payload() {
+        Ok(Some(payload)) => {
+            let args = std::env::args().skip(1).collect();
+            if let Err(error) = run_embedded(&payload, args) {
+                eprintln!("[wang-bin] {}", error);
+                exit(1);
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("[wang-bin] {}", error);
+            exit(1);
+        }
+    }
+
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Run { path, watch, args } => cmd_run(&path, watch, args),
         Command::Check { path } => cmd_check(&path),
         Command::Format { path, check } => cmd_format(&path, check),
-        Command::BuildBin {
+        Command::BuildCpp {
             path,
             out,
             emit_cpp,
             mode,
         } => {
+            let mode = mode.to_ascii_lowercase();
             if mode == "lib" {
-                Err("`build-bin` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
+                Err("`build-cpp` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
             } else {
                 cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode)
             }
         }
+        Command::BuildBin {
+            path,
+            out,
+            mode,
+            runtime,
+        } => cmd_build_bin(&path, out.as_deref(), &mode, runtime.as_deref()),
         Command::BuildLib { path, out, target } => {
             cmd_build_lib(&path, out.as_deref(), &target)
         }
@@ -410,6 +451,15 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
             }
         });
     }
+    run_vm_once(&mut vm, true)
+}
+
+fn run_embedded(payload: &[u8], args: Vec<String>) -> Result<(), String> {
+    let package = wang_core::wanglib::open_bytes(payload)
+        .map_err(|error| format!("embedded .wanglib: {}", error))?;
+    let mut vm = Vm::new(StdHost::with_args(args));
+    vm.load(package.program.clone(), false)
+        .map_err(|diags| render_diagnostics(&diags))?;
     run_vm_once(&mut vm, true)
 }
 
@@ -908,6 +958,47 @@ fn collect_wang_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
             out.push(child);
         }
     }
+    Ok(())
+}
+
+fn cmd_build_bin(
+    path: &Path,
+    out: Option<&Path>,
+    mode: &str,
+    runtime: Option<&Path>,
+) -> Result<(), String> {
+    let mode = mode.to_ascii_lowercase();
+    if mode == "lib" {
+        return Err(
+            "`build-bin` only supports --mode server or app; use `build-lib` for .wanglib"
+                .to_string(),
+        );
+    }
+    wang_core::codegen::BuildMode::parse(&mode)?;
+    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let payload = wang_core::wanglib::encode_for(&build, &mode)?;
+    let dir = out
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| build.root.join("build"));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    let stem = package_name(&build.name);
+    let file_name = format!("{}{}", stem, std::env::consts::EXE_SUFFIX);
+    let exe_path = dir.join(file_name);
+    let runtime_path = match runtime {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe()
+            .map_err(|e| format!("cannot locate the running wang runtime: {}", e))?,
+    };
+    let size = bundle::write_bundle(&runtime_path, &payload, &exe_path)?;
+    write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin")?;
+    println!(
+        "wang-bin: wrote {} ({} module(s), {} KB, runtime {})",
+        exe_path.display(),
+        build.program.modules.len(),
+        size / 1024,
+        runtime_path.display()
+    );
     Ok(())
 }
 

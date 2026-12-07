@@ -6,8 +6,8 @@ use serde_json::json;
 use crate::driver::Build;
 
 /// The WebAssembly runtime is built from the `wang-wasm` crate. A prebuilt
-/// copy is embedded so `wang build-bin` / `wang build-lib` can produce a web
-/// bundle without a Rust toolchain on the user's machine.
+/// copy is embedded so `wang build --target wasm` can produce a web bundle
+/// without a Rust toolchain on the user's machine.
 const EMBEDDED_RUNTIME: &[u8] = include_bytes!("../assets/wang_wasm.wasm");
 
 pub fn build_wasm(build: &Build, out: Option<&Path>) -> Result<(), String> {

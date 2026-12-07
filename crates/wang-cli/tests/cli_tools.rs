@@ -148,6 +148,49 @@ fn build_bin_rejects_lib_mode() {
 }
 
 #[test]
+fn build_cpp_rejects_lib_mode() {
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out = wang()
+        .arg("build-cpp")
+        .arg(&hello)
+        .arg("--mode")
+        .arg("LIB")
+        .output()
+        .expect("run wang build-cpp");
+    assert!(!out.status.success(), "build-cpp --mode lib must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("build-lib"), "{stderr}");
+}
+
+#[test]
+fn build_bin_outputs_a_standalone_executable() {
+    let dir = scratch("build-bin");
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out_dir = dir.join("out");
+    let build = wang()
+        .arg("build-bin")
+        .arg(&hello)
+        .arg("-o")
+        .arg(&out_dir)
+        .output()
+        .expect("run wang build-bin");
+    assert!(
+        build.status.success(),
+        "build-bin failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let exe = out_dir.join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    assert!(exe.is_file(), "missing {}", exe.display());
+    let run = Command::new(&exe)
+        .current_dir(&dir)
+        .output()
+        .expect("run build-bin output");
+    assert!(run.status.success(), "{:?}", run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello wang, total = 10");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn format_rejects_invalid_source_without_rewriting() {
     let dir = scratch("format-invalid");
     let file = dir.join("broken.wang");

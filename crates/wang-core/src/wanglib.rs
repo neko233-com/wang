@@ -61,6 +61,37 @@ pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathBuf, String> {
+    let bytes = encode_for(build, target)?;
+    let out_path = match out {
+        Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => {
+            path.to_path_buf()
+        }
+        Some(dir) => dir.join(format!("{}.wanglib", build.name)),
+        None => PathBuf::from("build").join(format!("{}.wanglib", build.name)),
+    };
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    let temporary = out_path.with_extension("wanglib.tmp");
+    fs::write(&temporary, &bytes)
+        .map_err(|e| format!("cannot write {}: {}", temporary.display(), e))?;
+    fs::rename(&temporary, &out_path)
+        .map_err(|e| format!("cannot replace {}: {}", out_path.display(), e))?;
+
+    println!(
+        "wanglib: wrote {} ({} module(s), {} KB)",
+        out_path.display(),
+        build.program.modules.len(),
+        bytes.len() / 1024
+    );
+    Ok(out_path)
+}
+
+/// Encode a checked build as a `.wanglib` byte image without printing or
+/// writing a file. Used by `wang build-bin` to append the program to the
+/// runtime executable.
+pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
     let root = build
         .root
         .canonicalize()
@@ -114,45 +145,25 @@ pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathB
     let json = serde_json::to_vec(&header)
         .map_err(|e| format!("cannot serialize .wanglib header: {}", e))?;
 
-    let out_path = match out {
-        Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => {
-            path.to_path_buf()
-        }
-        Some(dir) => dir.join(format!("{}.wanglib", build.name)),
-        None => PathBuf::from("build").join(format!("{}.wanglib", build.name)),
-    };
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
-    }
     let mut bytes = Vec::with_capacity(MAGIC.len() + json.len());
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&json);
-    let temporary = out_path.with_extension("wanglib.tmp");
-    fs::write(&temporary, &bytes)
-        .map_err(|e| format!("cannot write {}: {}", temporary.display(), e))?;
-    fs::rename(&temporary, &out_path)
-        .map_err(|e| format!("cannot replace {}: {}", out_path.display(), e))?;
-
-    println!(
-        "wanglib: wrote {} ({} module(s), {} KB)",
-        out_path.display(),
-        header.files.len(),
-        bytes.len() / 1024
-    );
-    Ok(out_path)
+    Ok(bytes)
 }
 
 /// Read and type-check a `.wanglib` archive.
 pub fn open(path: &Path) -> Result<LibPackage, String> {
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let header = read_header(&bytes)?;
+    open_bytes(&bytes).map_err(|e| format!("{}: {}", path.display(), e))
+}
+
+/// Read and type-check a `.wanglib` byte image (used by embedded binaries).
+pub fn open_bytes(bytes: &[u8]) -> Result<LibPackage, String> {
+    let header = read_header(bytes)?;
     if header.abi != ABI_VERSION {
         return Err(format!(
-            "{} uses .wanglib ABI {} but this runtime supports ABI {}; rebuild it with `wang build-lib`",
-            path.display(),
-            header.abi,
-            ABI_VERSION
+            ".wanglib ABI {} is not supported by this runtime (expected ABI {}); rebuild it with `wang build-lib`",
+            header.abi, ABI_VERSION
         ));
     }
     let sources: Vec<(String, String)> = header
