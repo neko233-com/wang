@@ -47,6 +47,7 @@
       <a href="#interface">interface 契约</a>
       <a href="#annotations">注解与反射</a>
       <a href="#generics">泛型容器</a>
+      <a href="#any-readonly">any 与只读视图</a>
       <a href="#extensions">扩展方法与查询</a>
       <a href="#format">wang format</a>
       <a href="#async">协程与 async</a>
@@ -163,6 +164,7 @@ io.println(<span class="str">"hp={p.hp}"</span>);
         <h2>class 与对象</h2>
         <p>Wang 用 <code>class</code> 统一表达数据与行为，替代 Go 的 struct + 方法组合。字段写在类体顶部，方法用 <code>fn</code>；实例用构造字面量创建。</p>
         <pre><code><span class="kw">class</span> <span class="type">Player</span> {
+    readonly id: <span class="type">int</span>;
     name: <span class="type">string</span>;
     hp: <span class="type">int</span>;
 
@@ -171,8 +173,8 @@ io.println(<span class="str">"hp={p.hp}"</span>);
     }
 }
 
-<span class="kw">let</span> p = <span class="kw">new</span> <span class="type">Player</span> { name: <span class="str">"Neko"</span>, hp: <span class="num">100</span> };</code></pre>
-        <p class="doc-note"><code>struct</code> 保留为兼容别名；新代码只需要学 <code>class</code>。不支持 C# partial。</p>
+<span class="kw">let</span> p = <span class="kw">new</span> <span class="type">Player</span> { id: <span class="num">1</span>, name: <span class="str">"Neko"</span>, hp: <span class="num">100</span> };</code></pre>
+        <p class="doc-note">字段以 <code>;</code> 结束，逗号不再接受；<code>readonly</code> 字段初始化后不可赋值。可见性按首字母：大写 public，小写模块私有；需要暴露小写 API 时显式写 <code>pub</code>。字段默认公开，直接读写，不需要 get/set。<code>struct</code> 保留为兼容别名；新代码只需要学 <code>class</code>。不支持 C# partial。</p>
       </section>
 
       <section id="interface" class="docs-section">
@@ -237,6 +239,22 @@ q.push(<span class="num">1</span>); io.println(<span class="str">"{q.peek()}"</s
 io.println(b.get());</code></pre>
       </section>
 
+      <section id="any-readonly" class="docs-section">
+        <h2>any 与只读视图</h2>
+        <p><code>any</code> 是显式动态类型：装进去不用转换，取出来必须 <code>as</code>，运行期校验真实类型。它不替代泛型，也不允许静默变回具体类型。</p>
+        <pre><code><span class="kw">let</span> boxed: <span class="type">any</span> = <span class="kw">new</span> <span class="type">Player</span> { id: <span class="num">1</span>, name: <span class="str">"Neko"</span>, hp: <span class="num">100</span> };
+<span class="kw">if</span> (reflect.is_type(boxed, <span class="str">"Player"</span>)) {
+    <span class="kw">let</span> player = boxed <span class="kw">as</span> <span class="type">Player</span>;
+    io.println(player.name);
+}
+
+<span class="kw">let</span> xs: <span class="type">List&lt;int&gt;</span> = list.new();
+xs.push(<span class="num">1</span>); xs.push(<span class="num">2</span>);
+<span class="kw">let</span> ro: <span class="type">ReadOnlyList&lt;int&gt;</span> = xs;
+io.println(ro.len()); <span class="comment">// 2；ro.push(...) 编译错误</span></code></pre>
+        <p class="doc-note"><code>ReadOnlyList</code> / <code>ReadOnlyMap</code> / <code>ReadOnlySet</code> 是编译期契约，运行时仍是同一个容器，零包装开销。变异方法在只读类型上直接报错。完整规则见仓库 <code>docs/language-reference.md</code> §4.5–4.6。</p>
+      </section>
+
       <section id="extensions" class="docs-section">
         <h2>扩展方法与集合查询</h2>
         <p>UFCS 扩展：自由函数的第一个参数是接收者类型时，可直接用方法语法调用。不需要声明 <code>extend</code> 块，也不会生成隐式包装。</p>
@@ -267,7 +285,7 @@ wang format examples --check</code></pre>
 
       <section id="async" class="docs-section">
         <h2>协程与 async</h2>
-        <p><code>go f(args);</code> 启动协程，参数限可复制标量、字符串与数组。native 是固定大小工作线程池（M:N，任务数可大于 worker 数），每任务隔离 VM，退出前等待全部任务；阻塞调用会占住 worker，属于运行到完成模型。wasm32 是单线程 FIFO 任务队列，在 <code>time.sleep_ms</code> / <code>thread.yield_now()</code> / 退出时排空。<code>thread.id()</code> 在 wasm 恒为 0，<code>thread.available_parallelism()</code> 恒为 1；不开放裸线程创建。</p>
+        <p><code>wang func f(args);</code> 启动协程，参数限可复制标量、字符串与数组。native 是固定大小工作线程池（M:N，任务数可大于 worker 数），每任务隔离 VM，退出前等待全部任务；阻塞调用会占住 worker，属于运行到完成模型。wasm32 是单线程 FIFO 任务队列，在 <code>time.sleep_ms</code> / <code>thread.yield_now()</code> / 退出时排空。<code>thread.id()</code> 在 wasm 恒为 0，<code>thread.available_parallelism()</code> 恒为 1；不开放裸线程创建。</p>
         <pre><code><span class="kw">async fn</span> <span class="fn">load</span>(id: <span class="type">int</span>) -&gt; <span class="type">Player</span> {
     <span class="kw">let</span> p = <span class="kw">await</span> <span class="type">Player</span>.load(id); <span class="comment">// async 方法</span>
     <span class="kw">return</span> p;
@@ -353,7 +371,7 @@ wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
         <pre><code>wang build examples/tour.wang --target wasm -o site/playground
 node tests/wasm_smoke.mjs site/playground</code></pre>
         <p>产物是自包含 <code>index.html</code> + <code>wang_wasm.wasm</code> + <code>bundle.json</code>。浏览器必须经 HTTP 提供目录，<code>file://</code> 会被拦截。</p>
-        <p>Unity WebGL：每个 Wasm 实例一份单线程 VM，<code>go</code> 为 FIFO 协作队列；接入 ABI 与 StreamingAssets 布局见 <a href="https://github.com/neko233-com/wang/blob/main/docs/unity-webgl.md">docs/unity-webgl.md</a>。</p>
+        <p>Unity WebGL：每个 Wasm 实例一份单线程 VM，<code>wang func</code> 为 FIFO 协作队列；接入 ABI 与 StreamingAssets 布局见 <a href="https://github.com/neko233-com/wang/blob/main/docs/unity-webgl.md">docs/unity-webgl.md</a>。</p>
       </section>
 
       <section id="packages" class="docs-section">
