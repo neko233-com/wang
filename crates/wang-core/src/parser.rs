@@ -444,11 +444,11 @@ impl Parser {
                 ty,
                 span: fspan,
             });
-            if self.eat(&TokenKind::Comma).is_none() && self.eat(&TokenKind::Semi).is_none() {
-                if self.at(&TokenKind::Fn) || self.at(&TokenKind::RBrace) || self.at(&TokenKind::At) {
-                    continue;
-                }
-                self.error(self.peek_span(), "expected `,` or `;` after field");
+            if self.eat(&TokenKind::Semi).is_none() {
+                self.error(
+                    self.peek_span(),
+                    "expected `;` after field; commas are no longer accepted",
+                );
                 break;
             }
         }

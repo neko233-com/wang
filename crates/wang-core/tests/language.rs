@@ -35,6 +35,42 @@ fn main() {
 }
 
 #[test]
+fn class_fields_reject_comma_terminators() {
+    let source = r#"
+class Player {
+    name: string,
+    hp: int;
+}
+fn main() { }
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("comma field must fail");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("expected `;` after field")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn short_type_names_are_rejected() {
+    let source = r#"
+fn main() {
+    let count: i32 = 1;
+}
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("i32 must fail");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("i32")),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn go_style_type_aliases_run() {
     let source = r#"
 fn main() {
@@ -90,7 +126,7 @@ fn main() {
 #[test]
 fn async_await_evaluates_in_order() {
     let source = r#"
-async fn add(a: i32, b: i32) -> i32 {
+async fn add(a: int, b: int) -> int {
     return a + b;
 }
 
@@ -109,7 +145,7 @@ fn annotation_positional_value_is_readable_as_value() {
     let source = r#"
 @route("/player")
 class Player {
-    id: i64,
+    id: int64;
 }
 
 fn main() {
@@ -133,7 +169,7 @@ class Box<T> {
 }
 
 fn main() {
-    let b: Box<i32> = new Box { value: 42 };
+    let b: Box<int> = new Box { value: 42 };
     io.println(b.get());
 }
 "#;
@@ -238,7 +274,7 @@ fn array_literals_reject_incompatible_elements() {
 fn list_index_reads_and_writes() {
     let source = r#"
 fn main() {
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     xs.push(7);
     xs.push(8);
     xs[1] = 9;
@@ -255,15 +291,15 @@ fn cross_module_interface_uses_dot_paths() {
     let files = vec![
         (
             "shape.wang".to_string(),
-            "pub interface Shape {\n    fn area() -> f64;\n}\n".to_string(),
+            "pub interface Shape {\n    fn area() -> float64;\n}\n".to_string(),
         ),
         (
             "main.wang".to_string(),
             r#"import "shape.wang" as shape;
 
 class Circle implements shape.Shape {
-    r: f64,
-    fn area() -> f64 { return 3.0 * self.r * self.r; }
+    r: float64;
+    fn area() -> float64 { return 3.0 * self.r * self.r; }
 }
 
 fn main() {
@@ -284,7 +320,7 @@ fn main() {
 #[test]
 fn analysis_sink_captures_profile_and_errors() {
     let source = r#"
-fn tick(x: i32) -> i32 {
+fn tick(x: int) -> int {
     return x + 1;
 }
 fn main() {
@@ -304,11 +340,14 @@ fn main() {
     assert_eq!(state.status, "exited");
     assert_eq!(state.exit_code, Some(0));
     assert!(state.calls >= 3);
-    assert!(state.profile.iter().any(|entry| entry.name.ends_with("::tick") && entry.calls == 2));
+    assert!(state
+        .profile
+        .iter()
+        .any(|entry| entry.name.ends_with("::tick") && entry.calls == 2));
 
     let bad = r#"
 fn main() {
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     io.println("v={xs[0]}");
 }
 "#;
@@ -321,14 +360,18 @@ fn main() {
     assert!(vm.run().is_err());
     let state = sink.snapshot();
     assert_eq!(state.status, "error");
-    assert!(state.error.as_deref().unwrap_or("").contains("out of bounds"));
+    assert!(state
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("out of bounds"));
     assert!(state.error_detail.as_deref().unwrap_or("").contains("-->"));
 }
 
 #[test]
 fn profiler_records_function_calls() {
     let source = r#"
-fn add(a: i32, b: i32) -> i32 {
+fn add(a: int, b: int) -> int {
     return a + b;
 }
 fn main() {
@@ -361,11 +404,11 @@ fn main() {
 fn interface_values_work_inside_list() {
     let source = r#"
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
 }
 class Circle implements Shape {
-    r: f64,
-    fn area() -> f64 {
+    r: float64;
+    fn area() -> float64 {
         return 3.14159 * self.r * self.r;
     }
 }
@@ -385,12 +428,12 @@ fn main() {
 fn class_methods_dispatch_with_field_mutation() {
     let source = r#"
 class Player {
-    hp: i32,
-    fn heal(amount: i32) -> i32 {
+    hp: int;
+    fn heal(amount: int) -> int {
         self.hp += amount;
         return self.hp;
     }
-    fn buff(mult: i32) -> i32 {
+    fn buff(mult: int) -> int {
         return self.hp * mult;
     }
 }
@@ -409,7 +452,7 @@ fn main() {
 fn class_field_pub_is_rejected() {
     let files = vec![(
         "main.wang".to_string(),
-        "class Player {\n    pub hp: i32,\n}\n\nfn main() { }\n".to_string(),
+        "class Player {\n    pub hp: int;\n}\n\nfn main() { }\n".to_string(),
     )];
     let error = build_sources("main.wang", &files).expect_err("pub field should be rejected");
     assert!(error
@@ -440,7 +483,7 @@ fn wanglib_roundtrip_runs_the_archive() {
     let source = dir.join("main.wang");
     fs::write(
         &source,
-        "hot var generation: i32 = 7;\nfn main() { io.println(\"gen={generation}\"); }\n",
+        "hot var generation: int = 7;\nfn main() { io.println(\"gen={generation}\"); }\n",
     )
     .unwrap();
 
@@ -552,7 +595,7 @@ fn wanglib_reload_unloads_old_module_code() {
 
     fs::write(
         &source,
-        "hot var generation: i32 = 1;\nfn old_only() -> i32 { return 1; }\nfn old_second() -> i32 { return 11; }\nfn main() { io.println(\"a:{generation}:{old_only()}\"); }\n",
+        "hot var generation: int = 1;\nfn old_only() -> int { return 1; }\nfn old_second() -> int { return 11; }\nfn main() { io.println(\"a:{generation}:{old_only()}\"); }\n",
     )
     .unwrap();
     let first = build(&source).expect("first build failed");
@@ -572,7 +615,7 @@ fn wanglib_reload_unloads_old_module_code() {
 
     fs::write(
         &source,
-        "hot var generation: i32 = 2;\nfn new_only() -> i32 { return 2; }\nfn main() { io.println(\"b:{generation}:{new_only()}\"); }\n",
+        "hot var generation: int = 2;\nfn new_only() -> int { return 2; }\nfn main() { io.println(\"b:{generation}:{new_only()}\"); }\n",
     )
     .unwrap();
     let second = build(&source).expect("second build failed");
@@ -614,21 +657,21 @@ fn wanglib_reload_unloads_old_module_code() {
 fn interface_methods_dispatch_on_runtime_class() {
     let source = r#"
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
 }
 
 class Circle implements Shape {
-    radius: f64,
-    fn area() -> f64 { return 3.0 * self.radius * self.radius; }
+    radius: float64;
+    fn area() -> float64 { return 3.0 * self.radius * self.radius; }
 }
 
 class Rect implements Shape {
-    width: f64,
-    height: f64,
-    fn area() -> f64 { return self.width * self.height; }
+    width: float64;
+    height: float64;
+    fn area() -> float64 { return self.width * self.height; }
 }
 
-fn measure(shape: Shape) -> f64 {
+fn measure(shape: Shape) -> float64 {
     return shape.area();
 }
 
@@ -648,20 +691,20 @@ fn main() {
 fn class_missing_interface_method_is_rejected() {
     let source = r#"
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
 }
 
 class Broken implements Shape {
-    radius: f64,
+    radius: float64;
 }
 
 fn main() {}
 "#;
     let files = vec![("main.wang".to_string(), source.to_string())];
     let error = build_sources("main.wang", &files).expect_err("missing method must fail");
-    assert!(error
-        .iter()
-        .any(|diagnostic| diagnostic.message.contains("does not implement interface method")));
+    assert!(error.iter().any(|diagnostic| diagnostic
+        .message
+        .contains("does not implement interface method")));
 }
 
 #[test]

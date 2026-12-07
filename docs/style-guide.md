@@ -78,7 +78,7 @@ while (count < limit) {
 
 括号是普通表达式括号，解释器与 AOT 都按同一语义处理；不加括号仍兼容，但新代码统一加。
 
-类型优先使用 Go 风格全称：`int`、`int32`、`int64`、`uint`、`uint8`、`byte`、`rune`、`float32`、`float64`。`i32` / `i64` / `f64` 等短名继续可用，但新代码不写。
+类型只使用 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float32`、`float64`。`i32` / `i64` / `f64` 等短名已删除，写了会直接报类型错误。
 
 ```wang
 let count: int = 0;

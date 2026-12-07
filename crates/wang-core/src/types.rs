@@ -146,8 +146,8 @@ impl Type {
         Some(match name {
             "void" => Type::Void,
             "bool" => Type::Bool,
-            // Go-style canonical names. The old short names remain accepted so
-            // existing Wang sources and libraries keep compiling.
+            // Canonical Go-style names only. Short forms such as `i32` are
+            // rejected so the language has one spelling per type.
             "int" => Type::Int(IntTy::I64),
             "int8" => Type::Int(IntTy::I8),
             "int16" => Type::Int(IntTy::I16),
@@ -163,16 +163,6 @@ impl Type {
             "float" => Type::Float(FloatTy::F64),
             "float32" => Type::Float(FloatTy::F32),
             "float64" => Type::Float(FloatTy::F64),
-            "i8" => Type::Int(IntTy::I8),
-            "i16" => Type::Int(IntTy::I16),
-            "i32" => Type::Int(IntTy::I32),
-            "i64" => Type::Int(IntTy::I64),
-            "u8" => Type::UInt(UIntTy::U8),
-            "u16" => Type::UInt(UIntTy::U16),
-            "u32" => Type::UInt(UIntTy::U32),
-            "u64" => Type::UInt(UIntTy::U64),
-            "f32" => Type::Float(FloatTy::F32),
-            "f64" => Type::Float(FloatTy::F64),
             "string" => Type::Str,
             "json" => Type::Json,
             _ => return None,
@@ -206,11 +196,7 @@ impl Type {
 
     pub fn display_name(&self) -> String {
         match self {
-            Type::Struct(key) => key
-                .rsplit("::")
-                .next()
-                .unwrap_or(key)
-                .to_string(),
+            Type::Struct(key) => key.rsplit("::").next().unwrap_or(key).to_string(),
             other => other.to_string(),
         }
     }
@@ -266,9 +252,9 @@ mod tests {
     }
 
     #[test]
-    fn short_names_still_resolve_for_compatibility() {
-        assert_eq!(Type::from_name("i32"), Some(Type::Int(IntTy::I32)));
-        assert_eq!(Type::from_name("i64"), Some(Type::Int(IntTy::I64)));
-        assert_eq!(Type::from_name("f64"), Some(Type::Float(FloatTy::F64)));
+    fn short_names_are_rejected() {
+        assert_eq!(Type::from_name("i32"), None);
+        assert_eq!(Type::from_name("i64"), None);
+        assert_eq!(Type::from_name("f64"), None);
     }
 }

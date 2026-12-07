@@ -90,9 +90,9 @@ impl Value {
         match self {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
-            Value::Int(_) => "i64".to_string(),
-            Value::UInt(_) => "u64".to_string(),
-            Value::Float(_) => "f64".to_string(),
+            Value::Int(_) => "int".to_string(),
+            Value::UInt(_) => "uint".to_string(),
+            Value::Float(_) => "float64".to_string(),
             Value::Str(_) => "string".to_string(),
             Value::Json(_) => "json".to_string(),
             Value::Array(_) => "array".to_string(),

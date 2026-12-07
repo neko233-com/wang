@@ -1121,7 +1121,7 @@ fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
     std::fs::write(path.join("wang.toml"), manifest)
         .map_err(|e| format!("cannot write wang.toml: {}", e))?;
     let source = if lib {
-        "// Wang library package. Export items with `pub`.\npub fn answer() -> i32 {\n    return 42;\n}\n".to_string()
+        "// Wang library package. Export items with `pub`.\npub fn answer() -> int32 {\n    return 42;\n}\n".to_string()
     } else {
         format!(
             "fn main() {{\n    io.println(\"hello from {}\");\n}}\n",

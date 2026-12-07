@@ -224,7 +224,7 @@ mod tests {
             "entry": "main.wang",
             "files": [
                 {"name": "main.wang", "source": "import \"math.wang\" as m; fn main() { io.println(m.double(21)); }"},
-                {"name": "math.wang", "source": "pub fn double(v: i32) -> i32 { return v * 2; }"}
+                {"name": "math.wang", "source": "pub fn double(v: int32) -> int32 { return v * 2; }"}
             ]
         }"#;
         assert_eq!(run_bundle(bundle), 0);
