@@ -116,6 +116,20 @@ jobs:
           echo "$out" | grep -q 'player = Neko, score = 427'
           echo "$out" | grep -q 'async/await ok'
 
+      - name: Assert built-in datetime and cron
+        run: |
+          out="$(cargo run -p wang-cli -- run examples/stdlib_datetime_cron.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q '2026-12-07 09:30:00 +08:00'
+          echo "$out" | grep -q '2024-02-29'
+          echo "$out" | grep -q '2026-12-07 09:45'
+
+      - name: Assert Wang test runner
+        run: |
+          out="$(cargo run -p wang-cli -- test examples/tests.wang -j 8 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q '8 passed, 1 skipped, 0 failed, 9 total'
+
       - name: Assert `.wanglib` build and load
         run: |
           cargo run -p wang-cli -- build-lib examples/hotpatch -o dist-lib/hotpatch.wanglib 2>/dev/null
@@ -161,6 +175,13 @@ jobs:
 
       - name: AOT consistency across seven samples
         run: bash scripts/verify-aot.sh ./target/release/wang
+
+      - name: Built-in packages agree between interpreter and AOT
+        run: |
+          ./target/release/wang run examples/stdlib_datetime_cron.wang > /tmp/builtin-interp.txt
+          ./target/release/wang build --target native examples/stdlib_datetime_cron.wang -o dist-aot-builtin
+          ./dist-aot-builtin/stdlib_datetime_cron.exe > /tmp/builtin-aot.txt
+          diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
 
   docs:
     name: Required docs audit
