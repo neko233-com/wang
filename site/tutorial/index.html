@@ -47,8 +47,9 @@
       <a href="#interface">07 interface 与多态</a>
       <p class="docs-side-title">工程化</p>
       <a href="#test">08 测试</a>
-      <a href="#stdlib">09 内置库</a>
-      <a href="#build">10 打包与热更新</a>
+      <a href="#coroutine">09 协程与线程</a>
+      <a href="#stdlib">10 内置库</a>
+      <a href="#build">11 打包与热更新</a>
       <p class="docs-side-title">继续</p>
       <a href="/docs/">完整语言参考</a>
       <a href="/playground/">在线 Playground</a>
@@ -167,6 +168,30 @@ array[1]=2
 players=2
 neko=100</code></pre>
         <p>数组和集合都支持索引；越界访问会报错，不会静默返回空值。需要遍历时仍用 <code>for item in xs</code>。</p>
+
+        <h3>05.1 扩展方法与查询</h3>
+        <p>首参数接收该类型的自由函数，可以直接用方法语法调用；集合还提供 <code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code>，谓词用命名函数引用。</p>
+        <pre><code>fn is_even(n: int) -&gt; bool {
+    return n % 2 == 0;
+}
+
+fn shout(text: string) -&gt; string {
+    return text.to_upper() + "!";
+}
+
+fn main() {
+    let xs: List&lt;int&gt; = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    xs.push(4);
+    io.println(xs.where(is_even));
+    io.println("wang".shout());
+}</code></pre>
+        <pre class="term"><code>$ wang run linq.wang
+[2, 4]
+WANG!</code></pre>
+        <p>当前谓词只能是命名函数；匿名 lambda <code>x =&gt; ...</code> 尚未支持。</p>
       </section>
 
       <section id="class" class="docs-section">
@@ -241,8 +266,28 @@ result: 2 passed, 0 skipped, 0 failed, 2 total</code></pre>
         <p><code>-j</code> 控制并行度；加 <code>@skip</code> 可以临时跳过用例。测试是发布门禁的一部分，改语言语义前先跑一遍。</p>
       </section>
 
+      <section id="coroutine" class="docs-section">
+        <h2>09 · 协程与线程</h2>
+        <p><code>go f(args);</code> 启动一个自由函数。native 下它是独立 OS 线程 + 独立 VM，主流程退出前 join；Wasm / Unity WebGL 下它是单线程 FIFO 任务，在 <code>time.sleep_ms</code>、<code>thread.yield_now()</code> 或退出时执行。</p>
+        <pre><code>fn worker(id: int) {
+    io.println("worker {id} thread={thread.id()}");
+}
+
+fn main() {
+    io.println("main thread={thread.id()} parallel={thread.available_parallelism()}");
+    go worker(1);
+    go worker(2);
+    thread.yield_now();
+}</code></pre>
+        <pre class="term"><code>$ wang run thread.wang
+main thread=1 parallel=16
+worker 2 thread=2
+worker 1 thread=3</code></pre>
+        <p>native 输出顺序由线程调度决定；Wasm 固定按入队顺序。Wasm 中 <code>thread.id()</code> 恒为 0，<code>thread.available_parallelism()</code> 恒为 1，不要用它判断浏览器 Worker 数。</p>
+      </section>
+
       <section id="stdlib" class="docs-section">
-        <h2>09 · 内置库</h2>
+        <h2>10 · 内置库</h2>
         <p><code>datetime</code>、<code>cron</code>、<code>cli</code> 是语言内置库，不需要在 <code>wang.toml</code> 里声明依赖，解释器、AOT 和 Wasm 共享同一套行为。</p>
         <pre><code>import datetime;
 import cron;
@@ -272,7 +317,7 @@ fn main() {
       </section>
 
       <section id="build" class="docs-section">
-        <h2>10 · 打包与热更新</h2>
+        <h2>11 · 打包与热更新</h2>
         <p>开发时直接 <code>run</code>，保存文件后加 <code>--watch</code> 即可在安全点换入新代码；发布时有三种构建路径，按场景选。</p>
         <pre><code># 解释执行，改文件自动热重载
 wang run game.wang --watch
@@ -290,9 +335,14 @@ wang build-bin game.wang -o dist/vm --vm
 wang build-cpp game.wang -o dist/native
 
 # 源码归档：可被宿主装载、卸载、热替换
-wang build-lib game.wang -o dist/game.wanglib</code></pre>
+wang build-lib game.wang -o dist/game.wanglib
+
+# Web / Unity WebGL：单线程 VM + 协作式 go 队列
+wang build game.wang --target wasm -o dist/web
+node tests/wasm_smoke.mjs dist/web</code></pre>
         <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；class、容器、async 等未覆盖特性会在构建期明确报错，不会静默回退。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。</p>
         <p>AOT 默认开启热插件，并把 <code>wang_host</code> 直接嵌进可执行文件，所以产物仍然是单文件：设置 <code>WANG_PLUGIN</code> 后才按需解压宿主并装载 <code>.wanglib</code> 业务模块；不设置时直接执行 AOT <code>main</code>，不解压任何文件。追求网关极致性能时加 <code>--no-plugins</code>，二进制里不再有 <code>dlopen</code>、宿主字节和解释器。</p>
+        <p>Wasm 产物是单线程 VM，<code>go</code> 使用 FIFO 协作队列，适合 Unity WebGL 和浏览器主线程；不要在里面做阻塞式文件、网络或长 CPU 循环。</p>
         <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>
       </section>
 

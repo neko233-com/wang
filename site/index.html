@@ -173,14 +173,14 @@
         <article class="pipeline-node">
           <span class="node-tag">WEB</span>
           <h3>WebAssembly</h3>
-          <p>解释器运行时编到 wasm32，自包含 index.html + bundle。工具、演示、游戏内嵌 UI 都能直接跑。</p>
+          <p>解释器运行时编到 wasm32，自包含 index.html + bundle。单线程 VM + FIFO 协程，Unity WebGL 与浏览器主线程可直接跑。</p>
           <code>wang build game.wang --target wasm</code>
         </article>
       </div>
 
       <div class="proof-grid reveal">
         <div class="proof"><strong>7 / 7</strong><span>tour 示例输出行，解释器与 AOT 逐字节一致</span></div>
-        <div class="proof"><strong>3</strong><span>hello / tour / async 已在 Node wasm 运行时实跑</span></div>
+        <div class="proof"><strong>4</strong><span>hello / tour / async / coroutine 已在 Node wasm 运行时实跑</span></div>
         <div class="proof"><strong>0</strong><span>运行时依赖：静态单文件，拷过去就能执行</span></div>
         <div class="proof"><strong>MIT</strong><span>编译器、运行时、标准库全部开源</span></div>
       </div>
@@ -259,7 +259,11 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
           </div>
           <div class="point">
             <span class="point-icon">↯</span>
-            <div><h3>协程与 async</h3><p><code>go</code> 启动并发任务；<code>async fn</code> / <code>await</code> 表达异步。目标是 C# ETTask 式的无 GC、可池化状态机，当前先落确定性语义。</p></div>
+            <div><h3>协程与 async</h3><p>native 的 <code>go</code> 提交到固定工作线程池（M:N，运行到完成）；Wasm / Unity WebGL 使用单线程 FIFO 协作队列。不开放裸线程创建。<code>async fn</code> / <code>await</code> 先落确定性语义，目标是 C# ETTask 式的无 GC、可池化状态机。</p></div>
+          </div>
+          <div class="point">
+            <span class="point-icon">→</span>
+            <div><h3>扩展方法与集合查询</h3><p>自由函数首参数即接收者，直接写成 <code>value.method()</code>；<code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code> 用命名函数引用，解释器与 AOT 同行为。</p></div>
           </div>
         </div>
       </div>

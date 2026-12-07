@@ -47,6 +47,7 @@
       <a href="#interface">interface 契约</a>
       <a href="#annotations">注解与反射</a>
       <a href="#generics">泛型容器</a>
+      <a href="#extensions">扩展方法与查询</a>
       <a href="#format">wang format</a>
       <a href="#async">协程与 async</a>
       <p class="docs-side-title">运行时</p>
@@ -236,6 +237,26 @@ q.push(<span class="num">1</span>); io.println(<span class="str">"{q.peek()}"</s
 io.println(b.get());</code></pre>
       </section>
 
+      <section id="extensions" class="docs-section">
+        <h2>扩展方法与集合查询</h2>
+        <p>UFCS 扩展：自由函数的第一个参数是接收者类型时，可直接用方法语法调用。不需要声明 <code>extend</code> 块，也不会生成隐式包装。</p>
+        <pre><code><span class="kw">fn</span> <span class="fn">shout</span>(text: <span class="type">string</span>) -&gt; <span class="type">string</span> {
+    <span class="kw">return</span> text.to_upper() + <span class="str">"!"</span>;
+}
+
+io.println(<span class="str">"wang"</span>.shout()); <span class="comment">// WANG!</span></code></pre>
+        <p>数组与 <code>List&lt;T&gt;</code> 支持 <code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code>，谓词是命名函数引用；解释器、wang2cpp AOT 与 Wasm 同一套语义。</p>
+        <pre><code><span class="kw">fn</span> <span class="fn">is_even</span>(n: <span class="type">int</span>) -&gt; <span class="type">bool</span> { <span class="kw">return</span> n % <span class="num">2</span> == <span class="num">0</span>; }
+<span class="kw">fn</span> <span class="fn">double</span>(n: <span class="type">int</span>) -&gt; <span class="type">int</span> { <span class="kw">return</span> n * <span class="num">2</span>; }
+
+<span class="kw">let</span> xs: <span class="type">List&lt;int&gt;</span> = list.new();
+xs.push(<span class="num">1</span>); xs.push(<span class="num">2</span>); xs.push(<span class="num">3</span>); xs.push(<span class="num">4</span>);
+io.println(xs.where(is_even));  <span class="comment">// [2, 4]</span>
+io.println(xs.map(double));     <span class="comment">// [2, 4, 6, 8]</span>
+io.println(xs.count(is_even));  <span class="comment">// 2</span></code></pre>
+        <p class="doc-note">当前只接受命名函数引用，匿名 lambda 为 <code>[planned]</code>；<code>first</code> 在空集合或无匹配时运行期报错。</p>
+      </section>
+
       <section id="format" class="docs-section">
         <h2>wang format</h2>
         <p>官方格式化命令全称是 <code>wang format</code>，不使用 <code>fmt</code> 缩写。默认写回；<code>--check</code> 只报告不写，发现需要格式化的文件时返回非 0。</p>
@@ -246,7 +267,7 @@ wang format examples --check</code></pre>
 
       <section id="async" class="docs-section">
         <h2>协程与 async</h2>
-        <p><code>go f(args);</code> 启动 1:1 OS 线程协程，参数限可复制标量、字符串与数组；主程序退出前 join。wasm 目标不支持协程。</p>
+        <p><code>go f(args);</code> 启动协程，参数限可复制标量、字符串与数组。native 是固定大小工作线程池（M:N，任务数可大于 worker 数），每任务隔离 VM，退出前等待全部任务；阻塞调用会占住 worker，属于运行到完成模型。wasm32 是单线程 FIFO 任务队列，在 <code>time.sleep_ms</code> / <code>thread.yield_now()</code> / 退出时排空。<code>thread.id()</code> 在 wasm 恒为 0，<code>thread.available_parallelism()</code> 恒为 1；不开放裸线程创建。</p>
         <pre><code><span class="kw">async fn</span> <span class="fn">load</span>(id: <span class="type">int</span>) -&gt; <span class="type">Player</span> {
     <span class="kw">let</span> p = <span class="kw">await</span> <span class="type">Player</span>.load(id); <span class="comment">// async 方法</span>
     <span class="kw">return</span> p;
@@ -332,6 +353,7 @@ wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
         <pre><code>wang build examples/tour.wang --target wasm -o site/playground
 node tests/wasm_smoke.mjs site/playground</code></pre>
         <p>产物是自包含 <code>index.html</code> + <code>wang_wasm.wasm</code> + <code>bundle.json</code>。浏览器必须经 HTTP 提供目录，<code>file://</code> 会被拦截。</p>
+        <p>Unity WebGL：每个 Wasm 实例一份单线程 VM，<code>go</code> 为 FIFO 协作队列；接入 ABI 与 StreamingAssets 布局见 <a href="https://github.com/neko233-com/wang/blob/main/docs/unity-webgl.md">docs/unity-webgl.md</a>。</p>
       </section>
 
       <section id="packages" class="docs-section">
@@ -420,7 +442,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
           <tbody>
             <tr><td>解释器 / CLI</td><td><span class="tag done">implemented</span></td><td>run / check / test / task / build-bin / build-cpp / build-lib</td></tr>
             <tr><td>wang2cpp AOT</td><td><span class="tag done">implemented</span></td><td>hello / class / tour / gc / interface / logging / coroutine 已实跑</td></tr>
-            <tr><td>WebAssembly</td><td><span class="tag done">implemented</span></td><td>hello / tour / async Node 实测；浏览器需 HTTP</td></tr>
+            <tr><td>WebAssembly</td><td><span class="tag done">implemented</span></td><td>hello / tour / async / coroutine Node 实测；单线程 FIFO 协程；浏览器需 HTTP</td></tr>
             <tr><td>运行中热重载</td><td><span class="tag done">implemented</span></td><td>安全点整工程换入；.wanglib 整包卸载/装载</td></tr>
             <tr><td>.wanglib</td><td><span class="tag done">implemented</span></td><td>打包 / 装载 / 热替换；旧模块卸载、新模块接管；ABI=1</td></tr>
             <tr><td>注解与反射</td><td><span class="tag done">implemented</span></td><td>class / field / method / global</td></tr>
