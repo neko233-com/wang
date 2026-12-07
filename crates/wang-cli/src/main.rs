@@ -1011,23 +1011,39 @@ fn cmd_build_bin(
     if vm && target.is_some() {
         return Err("`--target` requires the AOT path; `--vm` bundles are host-only".to_string());
     }
-    if !vm {
-        if runtime.is_some() {
-            return Err("`--runtime` only applies to `--vm` bundles; AOT links its own runtime".to_string());
-        }
-        let exe_path = wang_aot::build_bin(&build, out, plugins, target)?;
-        let dir = out
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| build.root.join("build"));
-        write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot")?;
-        println!(
-            "wang-aot: wrote {} ({} module(s), plugins {})",
-            exe_path.display(),
-            build.program.modules.len(),
-            if plugins { "on" } else { "off" }
-        );
-        return Ok(());
+    let mut use_bundle = vm || runtime.is_some();
+    if use_bundle && target.is_some() {
+        return Err("`--target` requires the AOT path; self-contained bundles are host-only".to_string());
     }
+    if !use_bundle {
+        match wang_aot::build_bin(&build, out, plugins, target) {
+            Ok(exe_path) => {
+                let dir = out
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| build.root.join("build"));
+                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot")?;
+                println!(
+                    "wang-aot: wrote {} ({} module(s), plugins {})",
+                    exe_path.display(),
+                    build.program.modules.len(),
+                    if plugins { "on" } else { "off" }
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                if target.is_some() {
+                    return Err(format!(
+                        "AOT cannot build this program for the requested target: {error}"
+                    ));
+                }
+                eprintln!(
+                    "wang-aot: falling back to a self-contained VM bundle ({error})"
+                );
+                use_bundle = true;
+            }
+        }
+    }
+    debug_assert!(use_bundle);
     let payload = wang_core::wanglib::encode_for(&build, &mode)?;
     let dir = out
         .map(|p| p.to_path_buf())

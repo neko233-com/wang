@@ -409,7 +409,7 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
 }
 
 #[test]
-fn build_bin_rejects_unsupported_aot_features_without_vm_fallback() {
+fn build_bin_falls_back_to_vm_bundle_for_unsupported_aot_features() {
     let dir = scratch("build-bin-aot-unsupported");
     let source = dir.join("main.wang");
     std::fs::write(
@@ -425,10 +425,18 @@ fn build_bin_rejects_unsupported_aot_features_without_vm_fallback() {
         .arg(&out_dir)
         .output()
         .expect("run wang build-bin");
-    assert!(!build.status.success(), "class programs must not silently fall back to the VM");
+    assert!(
+        build.status.success(),
+        "the VM fallback must produce a runnable bundle: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
     let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(stderr.contains("AOT does not support"), "{stderr}");
-    assert!(!out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX)).exists());
+    assert!(stderr.contains("falling back"), "{stderr}");
+    let exe = out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    assert!(exe.exists());
+    let run = Command::new(&exe).output().expect("run fallback bundle");
+    assert!(run.status.success(), "{:?}", run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
