@@ -13,6 +13,8 @@ Each row is the median of 3–5 runs after warm-up unless noted. Sizes use MB wi
 | Spawn 1,000 coroutines + one channel send each | 7 ms | 1 ms | 7× slower |
 | Channel ping-pong, 10,000 round trips | 28 ms | 5 ms | 5.6× slower |
 | Channel ping-pong, 200,000 round trips | 604 ms | 123 ms | 4.9× slower |
+| Channel ping-pong, 200,000, `build-cpp` native | 300–313 ms | 123 ms | 2.4–2.5× slower |
+| Spawn 1,000 coroutines + one channel send, `build-cpp` native | 7–9 ms | 1 ms | 7–9× slower |
 | Peak RSS, 200,000 ping-pong | 10.48 MB | 9.74 MB | +0.74 MB |
 | Peak RSS, 1e9 AOT CPU loop | 7.20 MB | 9.03 MB | −1.83 MB |
 | Binary, hello AOT `--no-plugins` | 0.14 MB | 1.59 MB | 11× smaller |
