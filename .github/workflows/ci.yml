@@ -180,7 +180,7 @@ jobs:
         run: |
           ./target/release/wang run examples/stdlib_datetime_cron.wang > /tmp/builtin-interp.txt
           ./target/release/wang build --target native examples/stdlib_datetime_cron.wang -o dist-aot-builtin
-          ./dist-aot-builtin/stdlib_datetime_cron.exe > /tmp/builtin-aot.txt
+          ./dist-aot-builtin/stdlib_datetime_cron > /tmp/builtin-aot.txt
           diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
 
   docs:
