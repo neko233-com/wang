@@ -66,7 +66,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 | native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 追求完整语言覆盖的引擎/后端模块 | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器、playground | `[implemented]` |
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
-| AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | AOT 二进制 + `wang_host` 运行时 | 发布 AOT、热更业务模块 | `[partial]` |
+| AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[implemented: 整模块替换]` |
 
 `wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。首个子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast 和 `io.print*`。class、集合、方法、`async`/`await`、`go`、反射和大多数标准库命名空间会在构建期明确报错，不会静默回退 VM。
 
@@ -74,9 +74,9 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 
 ### 热插件与极致性能
 
-AOT 二进制默认开启插件宿主。启动时 `wang_plugin_bootstrap()` 检查 `WANG_PLUGIN`；设置后加载 `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib`，把模块路径交给宿主。未设置 `WANG_PLUGIN` 时直接执行 AOT `main`。
+AOT 二进制默认开启插件宿主。CLI 在构建时读取当前平台的 `wang_host` 运行时并把它嵌进可执行文件，所以产物仍然只有一个文件：不需要额外分发 `wang_host.dll` / `libwang_host.so`。启动时 `wang_plugin_bootstrap()` 检查 `WANG_PLUGIN`；设置后把内嵌宿主解压到临时文件、加载、把模块路径交给宿主，并在操作系统允许时立即删除临时文件。未设置 `WANG_PLUGIN` 时直接执行 AOT `main`，不会写任何宿主文件。
 
-传 `--no-plugins` 会把 bootstrap 完全编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有宿主运行时、也不会复制插件。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。
+传 `--no-plugins` 会把 bootstrap 和内嵌宿主一起编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有解压、没有解释器、也没有插件负载。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。hello-world 实测：内嵌宿主约 3.6 MiB，`--no-plugins` 约 140 KiB。
 
 交叉编译使用 Cranelift 目标查询加目标 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-gnu-gcc`）或 `CC_<清洗后的 triple>`：
 
@@ -96,9 +96,9 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 4. `hot var` 显式保留需要跨替换的状态。
 5. 同一模块格式既能被解释器装载，也能被 AOT 宿主装载。
 
-当前桌面行为：CLI 构建的 AOT 二进制会随产物复制 `wang_host` 运行时（Windows `wang_host.dll`，Unix `libwang_host.so` / `.dylib`）。设置 `WANG_PLUGIN=/path/module.wanglib` 后，AOT 二进制在启动时通过宿主运行时把 `.wanglib` 装入内嵌 VM，并监听归档变化，整包替换旧模块；`WANG_PLUGIN_ONCE=1` 只跑一次。未设置 `WANG_PLUGIN` 时仍执行编译进去的原生入口。
+当前桌面行为：CLI 构建的 AOT 二进制把匹配的 `wang_host` 运行时追加在自身文件尾部（`[宿主字节][u64 长度]["WANGHOST"]`），交付物仍是一个可执行文件。设置 `WANG_PLUGIN=/path/module.wanglib` 后，按需从尾部解出宿主并加载，把 `.wanglib` 装入 VM，并监听归档变化，整包替换旧模块；`WANG_PLUGIN_ONCE=1` 只跑一次。未设置 `WANG_PLUGIN` 时仍执行编译进去的原生入口。Windows 已实测：运行中的 AOT 宿主先输出 `plugin-v1`，原地替换 `.wanglib` 后同一进程切到 `plugin-v2`，stderr 出现 `unload old + install new`。若构建时 CLI 旁边没有宿主，则回退为在可执行文件旁边查找 `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib`。
 
-边界：宿主运行时目前是可选伴随文件，尚未静态塞进 AOT 二进制；签名与活跃帧安全切换仍待补。Android/iOS 桥接源码在 `mobile/`，App 负责打包与签名。编译器仍会在代码生成阶段拒绝 AOT 不支持的仅解释器标准库调用，而不是生成运行时才失败的二进制。
+边界：内嵌宿主仍然解释执行可替换的 `.wanglib` 业务模块；AOT 的是宿主与引擎。模块签名与活跃帧安全切换仍待补。Android/iOS 桥接源码在 `mobile/`，App 负责打包与签名。编译器仍会在代码生成阶段拒绝 AOT 不支持的仅解释器标准库调用，而不是生成运行时才失败的二进制。
 
 ## 语言能力
 
@@ -518,7 +518,7 @@ fn main() {
 
 权威计划见 `PLAN.md`，条目化路线图见 `docs/roadmap.md`。优先级：
 
-1. **AOT 宿主硬化**：把 `wang_host` 运行时做成单一自包含产物，补签名/ABI 校验与活跃帧安全切换。桌面 `.wanglib` 装载与 watch 替换已可用。
+1. **AOT 宿主硬化**：给内嵌 `wang_host` 负载补签名、收紧 ABI 校验与活跃帧安全切换。桌面 `.wanglib` 装载与 watch 替换已可在单一 AOT 可执行文件内工作。
 2. **无 GC 压力的 async**：无分配状态机、调度器、取消、超时、结构化生命周期。
 3. **语言完整性**：用户泛型、闭包/一等函数、`enum`/`match`、`Result`/`Option`、错误处理。
 4. **标准库深度**：HTTP 路由/streaming、自动 mock 生成、Argon2/bcrypt 适配、流式压缩、`bytes` 类型、AOT 的 TLS `https://` / `wss://`。
@@ -531,7 +531,7 @@ fn main() {
 - `v0.1.0` 是地基，不是生产引擎。
 - AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
 - Wasm 没有网络，也没有真正的 async 调度。
-- `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主运行时目前是伴随 DLL/dylib/so，尚未静态嵌入。
+- `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
 - `app` 打包模式仍是控制台程序，没有窗口/GPU 宿主。
 - Android/iOS 桥接源码已在 `mobile/`；App 仍负责打包、签名与商店审核。平台标记的 `.wanglib` 是热更单元。
 - `wang docker build/run` 已接线，但未在有 Docker 的机器上实测。

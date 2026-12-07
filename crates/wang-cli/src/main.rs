@@ -75,8 +75,8 @@ enum Command {
         no_plugins: bool,
     },
     /// Build a native AOT executable with the Cranelift backend.
-    /// Hot plugins are enabled by default; `--no-plugins` removes the host
-    /// bootstrap for maximum gateway performance.
+    /// The hot-plugin host is embedded by default; `--no-plugins` removes it
+    /// for maximum gateway performance.
     BuildBin {
         #[arg(default_value = ".")]
         path: PathBuf,

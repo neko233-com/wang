@@ -66,7 +66,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 | Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum coverage of the full language surface | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web builds | `[implemented]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
-| AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary + `wang_host` runtime | ship AOT, patch business modules | `[partial]` |
+| AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary with embedded `wang_host` | ship one AOT file, patch business modules | `[implemented: whole-module swap]` |
 
 `wang build-bin` now has two explicit paths. The default is a real AOT path: Wang is lowered to Cranelift IR, emitted as a native object, and linked with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The first slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts and `io.print*`. Classes, collections, methods, `async`/`await`, `go`, reflection and most standard-library namespaces fail loudly at build time instead of falling back to the VM.
 
@@ -74,9 +74,9 @@ Pass `--vm` to keep the old “runtime + embedded `.wanglib`” bundle when a pr
 
 ### Hot plugins and maximum-performance builds
 
-AOT binaries enable the plugin host by default. At startup, `wang_plugin_bootstrap()` looks for `WANG_PLUGIN`; when set, it loads `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib` and hands the module path to the host. When `WANG_PLUGIN` is unset, the AOT `main` runs directly.
+AOT binaries enable the plugin host by default. The CLI reads the platform `wang_host` runtime at build time and embeds it in the executable, so the result is still one file: no `wang_host.dll` / `libwang_host.so` sidecar to ship. At startup, `wang_plugin_bootstrap()` looks for `WANG_PLUGIN`; when set, it extracts the embedded host to a temporary file, loads it, hands over the module path, and removes the temporary file where the OS permits. When `WANG_PLUGIN` is unset, the AOT `main` runs directly and no host file is written.
 
-Pass `--no-plugins` to compile out the bootstrap entirely. This is the recommended mode for high-performance gateways and latency-sensitive services: no `dlopen`, no host runtime, no plugin copy step. The trade-off is that the resulting binary cannot load `.wanglib` business modules at runtime.
+Pass `--no-plugins` to compile out the bootstrap and the embedded host entirely. This is the recommended mode for high-performance gateways and latency-sensitive services: no `dlopen`, no extraction, no interpreter, no plugin payload. The trade-off is that the resulting binary cannot load `.wanglib` business modules at runtime. A hello-world measures about 3.6 MiB with the embedded host and about 140 KiB with `--no-plugins`.
 
 Cross-compilation uses Cranelift target lookup plus a target C toolchain. Set `TARGET_CC` (for example `x86_64-linux-gnu-gcc`) or `CC_<sanitized-triple>`, then run:
 
@@ -97,9 +97,9 @@ The intended production shape is:
 4. `hot var` keeps explicitly selected state across replacement.
 5. The same module format works in the interpreter and inside the AOT host.
 
-Current desktop behavior: an AOT binary built by this CLI can load a `.wanglib` at startup through the `wang_host` runtime (`wang_host.dll` on Windows, `libwang_host.so` / `.dylib` on Unix). Set `WANG_PLUGIN=/path/to/module.wanglib`; the host installs the module in an embedded VM and watches the archive, replacing the whole module when it changes. Set `WANG_PLUGIN_ONCE=1` for a single run. The AOT executable still runs its compiled entry when `WANG_PLUGIN` is unset. `wang build` copies the host runtime next to the output when it is available.
+Current desktop behavior: an AOT binary built by this CLI carries the matching `wang_host` runtime appended to its own file (`[host bytes][u64 length]["WANGHOST"]`), so the deliverable stays one executable. Set `WANG_PLUGIN=/path/to/module.wanglib`; the trailer is extracted and loaded on demand, installs the module in a VM, and watches the archive, replacing the whole module when it changes. Set `WANG_PLUGIN_ONCE=1` for a single run. The AOT executable still runs its compiled entry when `WANG_PLUGIN` is unset. Verified on Windows: a running AOT host printed `plugin-v1`, the `.wanglib` was replaced in place, and the same process switched to `plugin-v2` with `unload old + install new` on stderr. If the CLI cannot find a host at build time, it falls back to looking for `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib` next to the executable.
 
-Boundary: the host runtime is an optional companion file, not yet statically embedded; module signing and active-frame-safe swap remain open. Android/iOS bridge sources are under `mobile/`; the app still packages and signs them. The compiler still rejects interpreter-only standard-library calls in AOT instead of generating a binary that fails at runtime.
+Boundary: the embedded host still interprets the replaceable `.wanglib` module; only the host and engine are AOT. Module signing and active-frame-safe swap remain open. Android/iOS bridge sources are under `mobile/`; the app still packages and signs them. The compiler rejects interpreter-only standard-library calls in AOT instead of generating a binary that fails at runtime.
 
 ## Language surface
 
@@ -523,7 +523,7 @@ Known boundary: `for` currently supports `for i in 0..n` only; there is no for-e
 
 The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. Priorities:
 
-1. **AOT host hardening**: ship the `wang_host` runtime as a single self-contained artifact, add signing/ABI checks and active-frame-safe module swap. Desktop `.wanglib` loading and watch replacement already work.
+1. **AOT host hardening**: sign the embedded `wang_host` payload, tighten ABI checks and add active-frame-safe module swap. Desktop `.wanglib` loading and watch replacement already work from a single AOT executable.
 2. **Async without GC pressure**: allocation-free state machine, scheduler, cancellation, timeouts, structured lifetimes.
 3. **Language completeness**: generic constraints, closures/first-class functions, `enum`/`match`, `Result`/`Option`, error handling.
 4. **Standard library depth**: high-level HTTP routing/streaming, automatic mock generation, Argon2/bcrypt adapters, streaming compression, `bytes` type, and TLS-backed `https://` / `wss://` in AOT.
@@ -536,7 +536,7 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 - `v0.1.0` is a foundation, not a production engine.
 - AOT does not support HTTPS, `wss://`, or `http.serve` over TLS yet; these fail explicitly. AOT supports `net.tcp_*` / `net.udp_*`, `ws.listen` / `ws.accept` / `ws.connect` over `ws://` / `ws.send` / `ws.recv`, `http.get` / `http.post` over `http://`, `http.serve` (literal port + named handler), plus `uuid.*`, `crypto.*`, and the `compress.*` round-trip (stored DEFLATE) in the generated C++ runtime.
 - Wasm has no networking and no real async scheduling.
-- `.wanglib` replacement is whole-module, not per-function. The AOT host runtime is a companion DLL/dylib/so; it is not statically embedded yet.
+- `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.
 - `app` packaging mode is still a console binary; no window/GPU host.
 - Android/iOS bridge sources are provided under `mobile/`; the app still owns packaging, signing, and store review. Platform-tagged `.wanglib` is the hot-update unit.
 - `wang docker build/run` is wired but not verified on a machine with Docker.

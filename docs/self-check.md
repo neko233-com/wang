@@ -17,7 +17,7 @@
 
 本轮同时拆分构建入口：`wang build-cpp` 专指 wang2cpp → C++ → 原生二进制；`wang build-bin` 改为复制执行运行时并追加 `.wanglib` + trailer 的快速自包含包，不再调用 wang2cpp 或 C++ 编译器。`build-bin` 当前执行模型仍是 VM，性能边界已在 README、`docs/aot.md`、`docs/packages.md` 与本文件标注。
 
-站点同时补上了 `wang pprof`、`wang analysis`、server/app/lib 打包模式、独立 `wangui` 仓库入口、UUID/密码学/压缩/HTTP 标准库卡片，以及 AOT 宿主插件（伴随 `wang_host` 运行时）说明。
+站点同时补上了 `wang pprof`、`wang analysis`、server/app/lib 打包模式、独立 `wangui` 仓库入口、UUID/密码学/压缩/HTTP 标准库卡片，以及 AOT 宿主插件（内嵌 `wang_host`、单文件产物）说明。
 
 本轮另落地：AOT 内置 `uuid`/`crypto`（SHA-256/512、HMAC、PBKDF2、Base64、Hex）并与解释器向量对比；`class Box<T>` / `Pair<T, U>` 泛型类在解释器与 AOT 按类型擦除跑通；AOT `http.serve`、TCP/UDP、WebSocket `ws://`、泛型函数、PBKDF2 与 HTTP 路由 helper 已实机验证。
 
@@ -49,7 +49,7 @@
 | HTTP 客户端/服务端 | 本地 `python -m http.server` + `http.get`；`https://example.com/`；`postman-echo.com/post`；`http.serve(18081, "hello")` | 本地 200/`hello-http`；HTTPS 200；POST 200，body 非空；服务端返回 200/`hello http` |
 | AOT 标准库 | `wang build-cpp` 含 `crypto.sha256` / `uuid.new()` 的程序 | 构建运行成功；SHA-256 `abc` 向量正确，UUID 为 v4 格式 |
 | AOT 标准库边界 | `wang build-cpp examples/stdlib_ext.wang`；AOT `http.get("http://127.0.0.1:18082/hello.txt")`；`examples/http_server.wang`；`examples/http_router.wang` | compress 往返与 PBKDF2 向量通过；AOT HTTP 返回 `status=200`/`hello-http`；AOT `http.serve` 编译运行并以 200 返回 `hello from wang`；路由 helper 与解释器逐字节一致 |
-| AOT 宿主插件 | `wang build-cpp examples\hello.wang`；`WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1 hello.exe` | 自动复制 `wang_host.dll`；插件输出 tour 的 7 行，退出码 0；未设置插件时仍跑原生 hello |
+| AOT 宿主插件 | `wang build-bin examples\hello.wang`；`WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1 hello.exe` | 宿主嵌入可执行文件、无伴随 DLL；插件输出 tour 的 7 行，退出码 0；未设置插件时仍跑原生 hello |
 | AOT TCP / UDP | `wang build-cpp examples/net.wang` 后运行 | `tcp got=ping`、`udp got=pong` |
 | AOT WebSocket | AOT `examples/ws_echo.wang` 服务端 + `examples/ws_client.wang` 客户端 | 服务端 `recv=hello`，客户端 `reply=echo:hello`，退出码 0 |
 | AOT 泛型类 | `class Box<T>` / `Pair<T,U>` 编译 native | AOT 输出 `42`，与解释器一致 |

@@ -1155,6 +1155,7 @@ pub fn build_bin(
     let stem = sanitize_file(&build.name);
     let compiler = AotCompiler::new(&build.program, plugins, target)?;
     let object = compiler.compile()?;
+    let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{}.obj", stem)
     } else {
@@ -1169,9 +1170,25 @@ pub fn build_bin(
         ""
     };
     let exe_path = dir.join(format!("{}{}", stem, suffix));
-    link(&obj_path, &exe_path, &dir, plugins, &triple, cross)?;
-    if plugins {
-        copy_host_runtime(&dir);
+    link(
+        &obj_path,
+        &exe_path,
+        &dir,
+        plugins,
+        &triple,
+        cross,
+        host.is_some(),
+    )?;
+    match host {
+        Some(host) => append_host(&exe_path, &host)?,
+        None if plugins => {
+            eprintln!(
+                "wang-aot: warning: plugin host not found next to the CLI; \
+                 the AOT binary will look for it beside the executable"
+            );
+            copy_host_runtime(&dir);
+        }
+        None => {}
     }
     Ok(exe_path)
 }
@@ -1199,6 +1216,7 @@ fn link(
     plugins: bool,
     target: &Triple,
     cross: bool,
+    appended_host: bool,
 ) -> Result<(), String> {
     let cache = dir.join(".wang-aot");
     fs::create_dir_all(&cache)
@@ -1214,13 +1232,21 @@ fn link(
         "o"
     };
     let runtime_obj = cache.join(format!(
-        "runtime_{}_{}.{}",
+        "runtime_{}_{}{}.{}",
         target_label(target),
         if plugins { "plugins" } else { "noplugins" },
+        if appended_host { "_appended" } else { "" },
         obj_ext
     ));
     if !runtime_obj.is_file() {
-        compile_runtime(&runtime_c, &runtime_obj, plugins, target, cross)?;
+        let mut defines = Vec::new();
+        if plugins {
+            defines.push("WANG_PLUGINS");
+        }
+        if appended_host {
+            defines.push("WANG_HOST_APPENDED");
+        }
+        compile_c(&runtime_c, &runtime_obj, &defines, target, cross)?;
     }
 
     if cross {
@@ -1321,10 +1347,10 @@ fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Re
     Ok(())
 }
 
-fn compile_runtime(
+fn compile_c(
     source: &Path,
     object: &Path,
-    plugins: bool,
+    defines: &[&str],
     target: &Triple,
     cross: bool,
 ) -> Result<(), String> {
@@ -1335,8 +1361,8 @@ fn compile_runtime(
             command.arg(format!("--target={}", target));
         }
         command.arg("-O2").arg("-DNDEBUG");
-        if plugins {
-            command.arg("-DWANG_PLUGINS");
+        for define in defines {
+            command.arg(format!("-D{}", define));
         }
         command.arg("-c").arg(source).arg("-o").arg(object);
         let output = command
@@ -1358,7 +1384,10 @@ fn compile_runtime(
             "cannot find Visual Studio vcvars64.bat; install MSVC Build Tools".to_string()
         })?;
         let bat = object.with_extension("build.bat");
-        let define = if plugins { " /DWANG_PLUGINS" } else { "" };
+        let define = defines
+            .iter()
+            .map(|define| format!(" /D{}", define))
+            .collect::<String>();
         let script = format!(
             "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /TC{} /c \"{}\" /Fo:\"{}\"\r\n",
             plain(&vcvars),
@@ -1387,8 +1416,8 @@ fn compile_runtime(
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let mut command = Command::new(&cc);
         command.arg("-O2").arg("-DNDEBUG");
-        if plugins {
-            command.arg("-DWANG_PLUGINS");
+        for define in defines {
+            command.arg(format!("-D{}", define));
         }
         command.arg("-c").arg(source).arg("-o").arg(object);
         let output = command
@@ -1469,23 +1498,51 @@ fn find_vcvars() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn copy_host_runtime(dir: &Path) {
-    let file = if cfg!(windows) {
+fn host_runtime_file() -> &'static str {
+    if cfg!(windows) {
         "wang_host.dll"
     } else if cfg!(target_os = "macos") {
         "libwang_host.dylib"
     } else {
         "libwang_host.so"
-    };
-    let source = std::env::var("WANG_HOST_RUNTIME")
+    }
+}
+
+fn host_runtime_path() -> Option<PathBuf> {
+    let file = host_runtime_file();
+    std::env::var("WANG_HOST_RUNTIME")
         .ok()
         .map(PathBuf::from)
         .or_else(|| {
             std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(|parent| parent.join(file)))
-        });
-    if let Some(source) = source.filter(|path| path.is_file()) {
+        })
+        .filter(|path| path.is_file())
+}
+
+fn append_host(exe: &Path, host: &Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let bytes = fs::read(host)
+        .map_err(|e| format!("cannot read plugin host {}: {}", host.display(), e))?;
+    if bytes.is_empty() {
+        return Err(format!("plugin host {} is empty", host.display()));
+    }
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(exe)
+        .map_err(|e| format!("cannot append plugin host to {}: {}", exe.display(), e))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.write_all(&(bytes.len() as u64).to_le_bytes()))
+        .and_then(|_| file.write_all(b"WANGHOST"))
+        .map_err(|e| format!("cannot append plugin host to {}: {}", exe.display(), e))?;
+    Ok(())
+}
+
+fn copy_host_runtime(dir: &Path) {
+    let file = host_runtime_file();
+    if let Some(source) = host_runtime_path() {
         let target = dir.join(file);
         if source != target {
             if let Err(error) = fs::copy(&source, &target) {

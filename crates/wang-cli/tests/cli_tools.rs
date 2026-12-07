@@ -281,6 +281,38 @@ fn main() {
 }
 
 #[test]
+fn build_bin_appends_the_plugin_host_without_a_sidecar() {
+    let dir = scratch("build-bin-embedded-host");
+    let source = dir.join("main.wang");
+    std::fs::write(&source, "fn main() {\n    io.println(\"embedded\");\n}\n")
+        .expect("write AOT source");
+    let host = dir.join("fake_wang_host.bin");
+    std::fs::write(&host, vec![0x5au8; 4096]).expect("write fake host");
+    let out_dir = dir.join("out");
+    let build = wang()
+        .arg("build-bin")
+        .arg(&source)
+        .arg("-o")
+        .arg(&out_dir)
+        .env("WANG_HOST_RUNTIME", &host)
+        .output()
+        .expect("run wang build-bin");
+    assert!(
+        build.status.success(),
+        "AOT build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(!out_dir.join("wang_host.dll").exists());
+    assert!(!out_dir.join("libwang_host.so").exists());
+    assert!(!out_dir.join("libwang_host.dylib").exists());
+    let exe = out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let run = Command::new(&exe).output().expect("run AOT binary");
+    assert!(run.status.success(), "{:?}", run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "embedded");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn build_bin_rejects_unsupported_aot_features_without_vm_fallback() {
     let dir = scratch("build-bin-aot-unsupported");
     let source = dir.join("main.wang");

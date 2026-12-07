@@ -1,6 +1,6 @@
 # aot-plugin-host — AOT 宿主内嵌 VM 与 `.wanglib` 插件槽
 
-> 状态：`[partial]`。桌面宿主运行时已实现（`crates/wang-host` + AOT bootstrap），移动端与签名/静态嵌入仍为 `[planned]`。
+> 状态：`[partial]`。桌面宿主运行时已实现（`crates/wang-host` + AOT bootstrap），Cranelift `build-bin` 默认把宿主嵌入可执行文件；移动端与签名仍为 `[planned]`。
 > 背景：当前 AOT（wang2cpp）产物是独立原生程序；`.wanglib` 装载/替换只在解释器与宿主嵌入路径可用。要实现“发布 AOT，同时热更业务模块”，AOT 宿主必须内嵌一个与 AOT 语义一致的 VM 插件加载器。
 
 ## 总览
@@ -16,9 +16,9 @@
 ## 已实现（桌面）
 
 - `crates/wang-host` 是 `cdylib`，导出 `wang_host_run` / `wang_host_run_watch` / `wang_host_abi_version`；使用 `wang-core` 的 `Vm`、`StdHost`、`wanglib::open`。
-- `codegen.rs` 生成的 C++ 在 `main` 前检查 `WANG_PLUGIN`：通过 `LoadLibraryA`（Unix `dlopen`）加载同目录的 `wang_host`，校验 ABI，然后安装并运行 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只跑一次，默认 watch。
-- `build_native_mode` 把 `wang_host.dll` / `libwang_host.so` / `.dylib` 复制到 AOT 输出目录（可用 `WANG_HOST_RUNTIME` 覆盖来源）。
-- 实测：AOT `hello.exe` + `WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1` 输出了 tour 的 7 行，退出码 0；未设置插件时仍执行 hello。
+- `wang-aot` 生成的 AOT `main` 在入口检查 `WANG_PLUGIN`：默认把 `wang_host` 字节数组嵌入可执行文件，启动时按需解压并通过 `LoadLibraryA`（Unix `dlopen`）加载，校验 ABI，然后安装并运行 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只跑一次，默认 watch。未设置 `WANG_PLUGIN` 时不解压、不加载宿主。
+- wang2cpp 的 `build_native_mode` 仍把 `wang_host.dll` / `libwang_host.so` / `.dylib` 复制到 AOT 输出目录（可用 `WANG_HOST_RUNTIME` 覆盖来源）。
+- 实测：`build-bin` 默认产出单文件 `hello.exe`（约 3.6 MiB，无伴随 DLL）+ `WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1` 输出了 tour 的 7 行，退出码 0；未设置插件时仍执行 hello。`--no-plugins` 约 140 KiB。
 
 ### R1-slot — AOT 宿主模块槽 [implemented]（桌面）
 

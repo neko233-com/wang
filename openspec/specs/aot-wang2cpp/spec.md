@@ -88,7 +88,7 @@
 | 官方日志 `log.*` | [implemented] console + file + 滚动 + JSON Lines；`examples\logging.wang` AOT 输出与解释器一致 |
 | `go` 协程 | [implemented]（基础）`std::thread` 线程表，无 join/取消（coroutine 实测） |
 | GC 循环回收 | [implemented]（显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值 |
-| 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] 桌面 AOT 二进制通过伴随 `wang_host` 运行时装载/监听 `.wanglib`；宿主未静态内嵌，签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
+| 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] Cranelift `build-bin` 默认把 `wang_host` 嵌入可执行文件并装载/监听 `.wanglib`；wang2cpp 路径仍使用伴随 `wang_host` 运行时。签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
 | async/await | [implemented]（语法 + 确定性同步求值）；无分配状态机/调度器 [planned] |
 | Wasm 目标 | [implemented] 见 [`../wasm-target/spec.md`](../wasm-target/spec.md) |
 | net / ws / fs | [implemented] `fs` 部分绑定宿主文件系统；`net.*` / `ws.*` 已内置 C++ socket 与 WebSocket（`ws://`）；`wss://`/TLS 显式报错，不静默成功 |

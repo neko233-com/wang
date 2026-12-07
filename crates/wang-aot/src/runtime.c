@@ -171,17 +171,211 @@ void wang_panic(const char *ptr, size_t len) {
 #include <windows.h>
 typedef unsigned int (*WangAbiVersionFn)(void);
 typedef int (*WangRunFn)(const char *);
+#else
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <time.h>
+#include <unistd.h>
+typedef unsigned int (*WangAbiVersionFn)(void);
+typedef int (*WangRunFn)(const char *);
+#endif
+
+#ifdef WANG_HOST_APPENDED
+/* The CLI appends the matching host runtime to the AOT executable:
+ * [host bytes][u64 little-endian length]["WANGHOST"]. Nothing is compiled
+ * into the object, so the build cache stays small. The trailer is only read
+ * when WANG_PLUGIN is set. */
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
+static uint64_t wang_host_le64(const unsigned char *p) {
+    uint64_t value = 0;
+    for (int i = 7; i >= 0; --i) {
+        value = (value << 8) | (uint64_t)p[i];
+    }
+    return value;
+}
+
+static int wang_self_path(char *path, size_t cap) {
+#if defined(_WIN32)
+    DWORD n = GetModuleFileNameA(NULL, path, (DWORD)cap);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+#elif defined(__APPLE__)
+    uint32_t size = (uint32_t)cap;
+    return _NSGetExecutablePath(path, &size) == 0 ? 0 : -1;
+#else
+    ssize_t n = readlink("/proc/self/exe", path, cap - 1);
+    if (n <= 0 || (size_t)n >= cap) {
+        return -1;
+    }
+    path[n] = '\0';
+    return 0;
+#endif
+}
+
+static int wang_host_open(unsigned long long *length, FILE **source) {
+    char self[4096];
+    if (wang_self_path(self, sizeof(self)) != 0) {
+        return -1;
+    }
+    FILE *file = fopen(self, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+    unsigned char tail[16];
+    if (fseek(file, -16L, SEEK_END) != 0 || fread(tail, 1, sizeof(tail), file) != sizeof(tail)) {
+        fclose(file);
+        return -1;
+    }
+    if (memcmp(tail + 8, "WANGHOST", 8) != 0) {
+        fclose(file);
+        return -1;
+    }
+    unsigned long long len = (unsigned long long)wang_host_le64(tail);
+    if (len == 0 || len > 64ULL * 1024ULL * 1024ULL) {
+        fclose(file);
+        return -1;
+    }
+    if (fseek(file, -(long)(16 + len), SEEK_END) != 0) {
+        fclose(file);
+        return -1;
+    }
+    *length = len;
+    *source = file;
+    return 0;
+}
+
+static int wang_host_copy(FILE *source, FILE *target, unsigned long long length) {
+    unsigned char buffer[8192];
+    unsigned long long left = length;
+    while (left > 0) {
+        size_t want = left < sizeof(buffer) ? (size_t)left : sizeof(buffer);
+        size_t got = fread(buffer, 1, want, source);
+        if (got != want || fwrite(buffer, 1, got, target) != got) {
+            return -1;
+        }
+        left -= got;
+    }
+    return 0;
+}
+
+#if defined(_WIN32)
+static int wang_host_extract(char *path, size_t cap) {
+    unsigned long long length = 0;
+    FILE *source = NULL;
+    if (wang_host_open(&length, &source) != 0) {
+        return -1;
+    }
+    char dir[MAX_PATH];
+    DWORD used = GetTempPathA((DWORD)sizeof(dir), dir);
+    if (used == 0 || used >= sizeof(dir) || GetTempFileNameA(dir, "wgh", 0, path) == 0) {
+        fclose(source);
+        return -1;
+    }
+    FILE *target = fopen(path, "wb");
+    if (target == NULL) {
+        fclose(source);
+        DeleteFileA(path);
+        return -1;
+    }
+    int failed = wang_host_copy(source, target, length) != 0;
+    failed = fclose(target) != 0 || failed;
+    fclose(source);
+    if (failed) {
+        DeleteFileA(path);
+        return -1;
+    }
+    (void)cap;
+    return 0;
+}
+#else
+static int wang_host_extract(char *path, size_t cap) {
+    unsigned long long length = 0;
+    FILE *source = NULL;
+    if (wang_host_open(&length, &source) != 0) {
+        return -1;
+    }
+    const char *dir = getenv("TMPDIR");
+    if (dir == NULL || *dir == '\0') {
+        dir = "/tmp";
+    }
+#if defined(__APPLE__)
+    const char *suffix = ".dylib";
+#else
+    const char *suffix = ".so";
+#endif
+    int fd = -1;
+    for (unsigned int attempt = 0; attempt < 100; ++attempt) {
+        int n = snprintf(
+            path,
+            cap,
+            "%s/wang-host-%ld-%lu%s",
+            dir,
+            (long)getpid(),
+            (unsigned long)time(NULL) + attempt,
+            suffix);
+        if (n < 0 || (size_t)n >= cap) {
+            fclose(source);
+            return -1;
+        }
+        fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0700);
+        if (fd >= 0) {
+            break;
+        }
+    }
+    if (fd < 0) {
+        fclose(source);
+        return -1;
+    }
+    FILE *target = fdopen(fd, "wb");
+    if (target == NULL) {
+        close(fd);
+        fclose(source);
+        unlink(path);
+        return -1;
+    }
+    int failed = wang_host_copy(source, target, length) != 0;
+    failed = fclose(target) != 0 || failed;
+    fclose(source);
+    if (failed) {
+        unlink(path);
+        return -1;
+    }
+    return 0;
+}
+#endif
+#endif
+
 int wang_plugin_bootstrap(void) {
     const char *plugin = getenv("WANG_PLUGIN");
     if (plugin == NULL || *plugin == '\0') {
         return -1;
     }
     int once = getenv("WANG_PLUGIN_ONCE") != NULL;
+
+#if defined(_WIN32)
+#ifdef WANG_HOST_APPENDED
+    char path[1024];
+    if (wang_host_extract(path, sizeof(path)) != 0) {
+        fputs("wang: cannot extract the appended plugin host\n", stderr);
+        return 127;
+    }
+    HMODULE handle = LoadLibraryA(path);
+    if (handle == NULL) {
+        DeleteFileA(path);
+        fputs("wang: cannot load the appended plugin host\n", stderr);
+        return 127;
+    }
+    (void)MoveFileExA(path, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+#else
     HMODULE handle = LoadLibraryA("wang_host.dll");
     if (handle == NULL) {
         fputs("wang: cannot load wang_host.dll next to the AOT binary\n", stderr);
         return 127;
     }
+#endif
     WangAbiVersionFn version = (WangAbiVersionFn)(void *)GetProcAddress(handle, "wang_host_abi_version");
     if (version == NULL || version() != 1) {
         fputs("wang: wang_host.dll ABI mismatch\n", stderr);
@@ -193,17 +387,20 @@ int wang_plugin_bootstrap(void) {
         return 127;
     }
     return run(plugin);
-}
 #else
-#include <dlfcn.h>
-typedef unsigned int (*WangAbiVersionFn)(void);
-typedef int (*WangRunFn)(const char *);
-int wang_plugin_bootstrap(void) {
-    const char *plugin = getenv("WANG_PLUGIN");
-    if (plugin == NULL || *plugin == '\0') {
-        return -1;
+#ifdef WANG_HOST_APPENDED
+    char path[1024];
+    if (wang_host_extract(path, sizeof(path)) != 0) {
+        fputs("wang: cannot extract the appended plugin host\n", stderr);
+        return 127;
     }
-    int once = getenv("WANG_PLUGIN_ONCE") != NULL;
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    unlink(path);
+    if (handle == NULL) {
+        fputs("wang: cannot load the appended plugin host\n", stderr);
+        return 127;
+    }
+#else
 #if defined(__APPLE__)
     const char *library = "libwang_host.dylib";
 #else
@@ -214,6 +411,7 @@ int wang_plugin_bootstrap(void) {
         fputs("wang: cannot load libwang_host next to the AOT binary\n", stderr);
         return 127;
     }
+#endif
     WangAbiVersionFn version = (WangAbiVersionFn)dlsym(handle, "wang_host_abi_version");
     if (version == NULL || version() != 1) {
         fputs("wang: libwang_host ABI mismatch\n", stderr);
@@ -225,6 +423,6 @@ int wang_plugin_bootstrap(void) {
         return 127;
     }
     return run(plugin);
-}
 #endif
+}
 #endif

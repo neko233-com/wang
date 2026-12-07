@@ -262,7 +262,7 @@ wang build-bin examples/hello.wang -o build\bin
 build\bin\hello.exe
 ```
 
-默认插件宿主开启；高性能网关用：
+默认插件宿主开启，并嵌入可执行文件，产物仍是单文件；设置 `WANG_PLUGIN` 时才按需解压加载。高性能网关用：
 
 ```text
 wang build-bin examples/hello.wang -o build\gateway --no-plugins

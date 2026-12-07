@@ -90,19 +90,21 @@ wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-
 
 AOT 产物默认带 `wang_plugin_bootstrap()`：
 
-1. 读 `WANG_PLUGIN`；未设置时直接执行 AOT `main`。
-2. 设置后加载同目录的 `wang_host.dll` / `libwang_host.so` / `libwang_host.dylib`。
-3. 校验 `wang_host_abi_version == 1`。
-4. 调 `wang_host_run_watch`（默认）或 `wang_host_run`（`WANG_PLUGIN_ONCE`）。
-5. 宿主返回值 `>= 0` 时作为进程退出码，不再执行 AOT `main`。
+1. 构建时读取 CLI 旁边的 `wang_host` 运行时，追加到可执行文件尾部（`[host][u64 长度]["WANGHOST"]`）；不生成巨型 C 数组，构建缓存仍然很小。
+2. 启动时读 `WANG_PLUGIN`；未设置时直接执行 AOT `main`，不解压任何文件。
+3. 设置后把内嵌宿主写到临时文件并加载（Unix 加载后立即 `unlink`；Windows 标记重启删除）。
+4. 校验 `wang_host_abi_version == 1`。
+5. 调 `wang_host_run_watch`（默认）或 `wang_host_run`（`WANG_PLUGIN_ONCE`）。
+6. 宿主返回值 `>= 0` 时作为进程退出码，不再执行 AOT `main`。
 
 `--no-plugins` 会：
 
 - 不声明、不调用 `wang_plugin_bootstrap`；
+- 不读取、不链接宿主字节数组；
 - 用不带 `WANG_PLUGINS` 宏的 `runtime.c` 编译缓存；
 - 不复制 `wang_host` 到输出目录。
 
-这适合高性能网关：没有 `dlopen`，没有宿主运行时，二进制的启动路径只剩 AOT `main`。
+这适合高性能网关：没有 `dlopen`，没有宿主解压，二进制的启动路径只剩 AOT `main`。Windows hello-world 实测：默认内嵌宿主约 3.6 MiB，`--no-plugins` 约 140 KiB。
 
 ### 5.1 插件边界
 
@@ -133,7 +135,8 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 缓存目录：`<out>/.wang-aot/`。
 
 - `runtime.c` 只写一次；
-- 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>.<obj|o>` 缓存，不会每次重编；
+- 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>[_appended].<obj|o>` 缓存，不会每次重编；
+- 宿主以尾部载荷追加，不生成 `host_blob.c` / 巨型目标文件，`.wang-aot` 缓存保持很小；
 - 用户程序每次重新发射 `.obj` / `.o`，再由链接器生成可执行文件；
 - Windows 原生链接使用 MSVC，Unix 使用 `cc`；交叉使用 `TARGET_CC`。
 
@@ -141,8 +144,8 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 | 产物 | 体积 |
 |---|---|
-| `build-bin` hello（插件开启） | 约 112 KiB + `wang_host.dll` |
-| `build-bin` hello（`--no-plugins`） | 约 147 KiB（含更大的运行时/链接布局） |
+| `build-bin` hello（内嵌插件宿主） | 约 3.6 MiB，单文件 |
+| `build-bin` hello（`--no-plugins`） | 约 140 KiB，单文件 |
 | `build-cpp` hello | 约 549 KiB |
 
 体积会随程序、优化和链接器变化；这里只记录量级，不作为跨机器承诺。
@@ -152,6 +155,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 `crates/wang-cli/tests/cli_tools.rs` 覆盖：
 
 - `build-bin` 默认产出可执行文件并与解释器输出一致；
+- 默认构建把插件宿主嵌进可执行文件，不产生 `wang_host` 伴随文件；
 - 递归 + `for` + 字符串插值；
 - 不支持的 `class` 明确失败，且不产出可执行文件；
 - `--vm` 仍能产出 VM 包并运行；
