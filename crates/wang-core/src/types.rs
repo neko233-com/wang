@@ -137,6 +137,12 @@ pub enum Type {
     ReadOnlyList(Box<Type>),
     ReadOnlyMap(Box<Type>, Box<Type>),
     ReadOnlySet(Box<Type>),
+    /// Multi-producer / multi-consumer channel.
+    Channel(Box<Type>),
+    /// Kotlin-style structured concurrency handle.
+    Task,
+    /// Cooperative cancellation token.
+    Cancellation,
     /// Fully qualified struct key, e.g. `m0::Vec2`.
     Struct(String),
     /// Function reference: parameter types and return type.
@@ -177,6 +183,8 @@ impl Type {
             "string" => Type::Str,
             "json" => Type::Json,
             "any" => Type::Any,
+            "Task" => Type::Task,
+            "Cancellation" | "CancellationToken" => Type::Cancellation,
             _ => return None,
         })
     }
@@ -232,6 +240,9 @@ impl fmt::Display for Type {
             Type::ReadOnlyList(inner) => write!(f, "ReadOnlyList<{}>", inner),
             Type::ReadOnlyMap(key, value) => write!(f, "ReadOnlyMap<{}, {}>", key, value),
             Type::ReadOnlySet(inner) => write!(f, "ReadOnlySet<{}>", inner),
+            Type::Channel(inner) => write!(f, "Channel<{}>", inner),
+            Type::Task => write!(f, "Task"),
+            Type::Cancellation => write!(f, "Cancellation"),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
             Type::Fn(params, ret) => {
                 write!(f, "fn(")?;

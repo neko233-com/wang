@@ -1,16 +1,16 @@
-//! Native M:N goroutine scheduler.
+//! Native M:N coroutine scheduler.
 //!
 //! `go` creates a logical task. A fixed pool of OS worker threads (sized to
 //! the machine's available parallelism) pulls tasks from one FIFO queue. This
-//! is deliberately not a 1:1 `std::thread::spawn` per goroutine: a program can
-//! create many more goroutines than cores without creating one OS thread each.
+//! is deliberately not a 1:1 `std::thread::spawn` per coroutine: a program can
+//! create many more coroutines than cores without creating one OS thread each.
 //!
 //! The current execution model is run-to-completion. A task that blocks inside
 //! a host call (for example `time.sleep_ms`) occupies its worker until the call
 //! returns. Wasm uses a separate single-thread FIFO queue in `interp.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
@@ -42,6 +42,8 @@ struct Job {
     module: usize,
     name: String,
     args: Vec<SendValue>,
+    cancel: Option<Arc<AtomicBool>>,
+    task_id: Option<i64>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,6 +85,30 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
+        self.submit_job(program, module, name, args, None, None);
+    }
+
+    pub(crate) fn submit_task(
+        self: &Arc<Self>,
+        program: Arc<CheckedProject>,
+        module: usize,
+        name: String,
+        args: Vec<SendValue>,
+        task_id: i64,
+        cancel: Arc<AtomicBool>,
+    ) {
+        self.submit_job(program, module, name, args, Some(cancel), Some(task_id));
+    }
+
+    fn submit_job(
+        self: &Arc<Self>,
+        program: Arc<CheckedProject>,
+        module: usize,
+        name: String,
+        args: Vec<SendValue>,
+        cancel: Option<Arc<AtomicBool>>,
+        task_id: Option<i64>,
+    ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
             scheduler: self.clone(),
@@ -90,6 +116,8 @@ impl Scheduler {
             module,
             name,
             args,
+            cancel,
+            task_id,
         };
         if self.tx.send(job).is_err() {
             self.finish();
@@ -120,11 +148,22 @@ impl Scheduler {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct FinishGuard(Arc<Scheduler>);
-
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for FinishGuard {
     fn drop(&mut self) {
         self.0.finish();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct TaskFinishGuard(Option<i64>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for TaskFinishGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            crate::builtins::task_finish(id);
+        }
     }
 }
 
@@ -139,23 +178,37 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Job>>>, _state: Arc<State>) {
             }
         };
         let _guard = FinishGuard(job.scheduler.clone());
+        let _task_guard = TaskFinishGuard(job.task_id);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
+            let cancel = job.cancel.clone();
+            if let Some(flag) = &cancel {
+                vm.set_cancel_flag(flag.clone());
+            }
+            let cancelled = || {
+                cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            };
             if let Err(diagnostics) = vm.load(job.program, false) {
-                for diagnostic in diagnostics {
-                    eprintln!("[wang] goroutine load error: {}", diagnostic.message);
+                if !cancelled() {
+                    for diagnostic in diagnostics {
+                        eprintln!("[wang] coroutine load error: {}", diagnostic.message);
+                    }
                 }
                 return;
             }
             let args = job.args.into_iter().map(SendValue::into_value).collect();
             if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
-                for diagnostic in diagnostics {
-                    eprintln!(
-                        "[wang] goroutine `{}` failed: {}",
-                        job.name, diagnostic.message
-                    );
+                if !cancelled() {
+                    for diagnostic in diagnostics {
+                        eprintln!(
+                            "[wang] coroutine `{}` failed: {}",
+                            job.name, diagnostic.message
+                        );
+                    }
                 }
             }
         }));

@@ -1,0 +1,26 @@
+// Channel, Task and cancellation in one program.
+fn producer(ch: Channel<int>) {
+    for i in 0..5 {
+        ch.send(i);
+    }
+    ch.close();
+}
+
+fn main() {
+    let ch: Channel<int> = channel.create(2);
+    let task: Task = task.launch(producer, ch);
+    var total: int64 = 0;
+    while (true) {
+        let value = ch.tryReceive();
+        if (reflect.is_type(value, "void")) {
+            if (ch.isClosed()) {
+                break;
+            }
+            time.sleep_ms(1);
+            continue;
+        }
+        total = total + (value as int64);
+    }
+    let completed = task.join();
+    io.println("total={total} completed={completed}");
+}

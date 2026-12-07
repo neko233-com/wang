@@ -176,9 +176,44 @@
 |---|---|---|---|---|
 | `thread.id` | — | `int64` | 当前逻辑线程 id | native 进程内唯一；wasm32 恒为 `0` |
 | `thread.available_parallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
-| `thread.yield_now` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `go` 队列 |
+| `thread.yield_now` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `wang func` 队列 |
 
 `thread.*` 在 native 解释器与 `build-cpp` AOT 可用；Cranelift `build-bin` 核心子集尚未覆盖，遇到会构建期报错。
+
+### 8.2 `channel`、`task`、`cancel`
+
+这些是语言内置的并发原语，不是外部包；解释器、native 协程池与 wasm 单线程运行时共用同一 API。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `channel.create` / `channel.buffered` | `capacity: int32` | `Channel<T>` | 有界通道，容量至少 1 |
+| `channel.unlimited` | — | `Channel<T>` | 容量 1,000,000 的通道 |
+| `channel.rendezvous` | — | `Channel<T>` | 当前按容量 1 实现 |
+| `channel.select` | `[Channel<T>]` | `int32` | 返回首个就绪下标；不消费值 |
+| `task.launch` | `fn`, `args...` | `Task` | 启动任务 |
+| `task.launch_with` | `CancellationToken`, `fn`, `args...` | `Task` | 绑定令牌启动 |
+| `task.cancel` | `Task` | `bool` | 请求取消 |
+| `task.join` | `Task` | `bool` | 等待结束；正常完成 `true` |
+| `task.is_done` / `task.is_cancelled` | `Task` | `bool` | 状态查询 |
+| `cancel.token` / `cancellation.token` | — | `CancellationToken` | 创建令牌 |
+| `cancel.cancel` / `cancellation.cancel` | `CancellationToken` | `void` | 取消令牌 |
+| `cancel.is_cancelled` / `cancellation.is_cancelled` | `CancellationToken` | `bool` | 查询令牌 |
+
+`Channel<T>` 方法：`send/sendBlocking`、`trySend`、`receive/recv`、`tryReceive/tryRecv`、`receiveOr`、`close`、`isClosed/isClosedForSend/isClosedForReceive`、`len/size`、`capacity`。`Task` 方法：`cancel`、`join/await`、`isDone`、`isCompleted`、`isCancelled`。`CancellationToken` 方法：`cancel`、`isCancelled`、`throwIfCancelled`。
+
+```wang
+fn worker(ch: Channel<int>) {
+    ch.send(41);
+}
+
+fn main() {
+    let ch: Channel<int> = channel.create(1);
+    let task: Task = task.launch(worker, ch);
+    io.println("{ch.receive()} {task.join()}");
+}
+```
+
+边界：负载只支持标量、字符串、数组和 `Channel` / `Task` / `CancellationToken` 句柄；取消是协作式的，循环体需要语句级检查点；wasm 上 `receive` / `join` 不能真正阻塞，无法推进时报错而不是卡死页面。详见 [`language-reference.md` §12.1](./language-reference.md#121-channeltask-与协作取消-implemented解释器--wasm)。
 
 ## 9. `net` 网络（仅 native）
 

@@ -716,6 +716,73 @@ fn main() {
 - 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `wang func` 创建逻辑协程。
 - 线程信息命名空间：`thread.id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`thread.available_parallelism()`（native 返回池大小；wasm 恒为 1）、`thread.yield_now()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
 
+### 12.1 Channel、Task 与协作取消 `[implemented]`（解释器 / wasm）
+
+API 方向是 Kotlin 风格：用工厂函数创建、用方法操作，不暴露底层线程或队列对象。
+
+```wang
+fn worker(ch: Channel<int>) {
+    ch.send(41);
+}
+
+fn main() {
+    let ch: Channel<int> = channel.create(1);
+    let task: Task = task.launch(worker, ch);
+    let value = ch.receive();
+    let completed = task.join();
+    io.println("{value} {completed}");
+}
+```
+
+**Channel<T>**
+
+| 成员 | 语义 |
+|---|---|
+| `channel.create(capacity)` / `channel.buffered(capacity)` | 有界通道，容量至少 1 |
+| `channel.unlimited()` | 近似无界（容量 1,000,000） |
+| `channel.rendezvous()` | 当前按容量 1 实现，不是严格同步交接 |
+| `send(v)` / `sendBlocking(v)` | 队列满时阻塞，直到可写或被取消 |
+| `trySend(v) -> bool` | 不阻塞；失败返回 `false` |
+| `receive()` / `recv()` | 队列空时阻塞；关闭且空时报错 |
+| `tryReceive()` / `tryRecv()` | 不阻塞；无数据返回 `void` |
+| `receiveOr(fallback)` | 无数据时返回默认值 |
+| `close()` | 关闭发送端；已关闭仍可读完剩余值 |
+| `isClosed()` / `isClosedForSend()` / `isClosedForReceive()` | 关闭状态 |
+| `len()` / `size()` / `capacity()` | 当前长度与容量 |
+| `channel.select([a, b, ...])` | 返回第一个就绪通道的下标；只报告就绪，不消费值 |
+
+通道可跨协程传参，也可放进 `[Channel<int>]` 数组。负载支持标量、字符串、数组，以及 `Channel` / `Task` / `CancellationToken` 句柄；普通 `class`、`Map`、`Set` 仍不能跨协程传递。
+
+**Task**
+
+| 成员 | 语义 |
+|---|---|
+| `task.launch(fn, args...)` | 启动一个任务，返回 `Task` |
+| `task.launch_with(token, fn, args...)` | 绑定取消令牌后启动 |
+| `cancel() -> bool` | 请求取消；已完成或已取消返回 `false` |
+| `join()` / `await() -> bool` | 等待结束；正常完成 `true`，被取消 `false` |
+| `isDone()` | 已结束（正常或被取消） |
+| `isCompleted()` | 正常完成且未被取消 |
+| `isCancelled()` | 取消标志已置位 |
+
+**CancellationToken**
+
+`cancel.token()` / `cancellation.token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消全部生效。
+
+**取消语义**
+
+- 协作式取消：worker VM 在执行语句、`while` / `for` 循环、阻塞的 `Channel.send` / `receive` 时检查取消标志；不抢占、不强制终止任意指令。
+- 纯计算且没有任何语句边界的死循环无法被立即打断；在循环体里放 `time.sleep_ms(1)` 或任意语句即可获得检查点。
+- 被取消的任务不打印协程失败日志；`join()` 返回 `false`。
+- wasm 单线程：`join()` 会先排空协作队列；若任务仍无法推进则报“would block”，不会卡死浏览器。`receive()` 在无数据且无可运行协程时同样报错，而不是死等。
+
+**边界**
+
+- `task.launch` 接受模块级函数引用；匿名闭包尚未支持。
+- native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
+- Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
+- Cranelift `build-bin` 核心子集尚不支持 `Channel` / `Task` / `Cancellation`；遇到时会自动回退到自包含 VM 包（`--vm` 路径），完整语义可用但性能是解释器级别。`build-cpp` 同样尚未生成这些运行时类型。
+
 ## 13. 异步 async/await
 
 > 状态：`[implemented]`（截至 2026-12-06 构建实测：语法 + 确定性求值）。
@@ -820,7 +887,7 @@ error: `await` is only allowed inside an `async fn`
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
-| `wang func` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；无取消 / channel / 抢占，见 §12 |
+| `wang func` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
 | AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |

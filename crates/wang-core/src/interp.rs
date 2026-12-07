@@ -2,6 +2,7 @@ use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::analysis::AnalysisSink;
@@ -88,6 +89,10 @@ pub(crate) enum SendValue {
     Float(f64),
     Str(String),
     Array(Vec<SendValue>),
+    /// Opaque runtime handle (channel, task, cancellation token). The object
+    /// identity lives in a process-wide registry; only the numeric id crosses
+    /// the thread boundary.
+    Handle { name: String, id: i64 },
 }
 
 impl SendValue {
@@ -106,6 +111,26 @@ impl SendValue {
                     .map(SendValue::from_value)
                     .collect::<Result<Vec<_>, _>>()?,
             ),
+            Value::Obj(object) => {
+                let object = object.borrow();
+                if matches!(
+                    object.name.as_str(),
+                    "Channel" | "Task" | "CancellationToken"
+                ) {
+                    if let Some((_, Value::Int(id))) =
+                        object.fields.iter().find(|(name, _)| name == "id")
+                    {
+                        return Ok(SendValue::Handle {
+                            name: object.name.clone(),
+                            id: *id,
+                        });
+                    }
+                }
+                return Err(format!(
+                    "coroutine arguments must be copyable scalars or arrays, found `{}`",
+                    object.name
+                ));
+            }
             other => {
                 return Err(format!(
                     "coroutine arguments must be copyable scalars or arrays, found `{}`",
@@ -125,6 +150,11 @@ impl SendValue {
             SendValue::Array(items) => {
                 Value::array(items.into_iter().map(SendValue::into_value).collect())
             }
+            SendValue::Handle { name, id } => Value::obj(crate::value::Obj {
+                key: name.clone(),
+                name,
+                fields: vec![("id".to_string(), Value::Int(id))],
+            }),
         }
     }
 }
@@ -135,6 +165,8 @@ struct WebCoroutine {
     module: usize,
     name: String,
     args: Vec<Value>,
+    task_id: Option<i64>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 pub struct Vm<H: Host> {
@@ -150,6 +182,7 @@ pub struct Vm<H: Host> {
     analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: Option<Arc<crate::scheduler::Scheduler>>,
@@ -185,6 +218,7 @@ impl<H: Host> Vm<H> {
             analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
+            cancel_flag: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             scheduler: None,
@@ -211,6 +245,23 @@ impl<H: Host> Vm<H> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_worker(&mut self) {
         self.in_worker = true;
+    }
+
+    pub(crate) fn set_cancel_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.cancel_flag = Some(flag);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn check_cancelled(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
+        if self.is_cancelled() {
+            return Err(RuntimeError::new(module, span, "coroutine cancelled"));
+        }
+        Ok(())
     }
 
     pub(crate) fn available_parallelism(&self) -> usize {
@@ -550,14 +601,26 @@ impl<H: Host> Vm<H> {
         }
         self.coroutine_running = true;
         while let Some(task) = self.coroutines.pop_front() {
+            let previous_cancel = self.cancel_flag.clone();
+            self.cancel_flag = task.cancel.clone();
             if let Err(diagnostics) = self.run_function(task.module, &task.name, task.args) {
-                for diagnostic in diagnostics {
-                    let line = format!(
-                        "[wang] coroutine `{}` failed: {}\n",
-                        task.name, diagnostic.message
-                    );
-                    self.host().eprint(&line);
+                let cancelled = task
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                if !cancelled {
+                    for diagnostic in diagnostics {
+                        let line = format!(
+                            "[wang] coroutine `{}` failed: {}\n",
+                            task.name, diagnostic.message
+                        );
+                        self.host().eprint(&line);
+                    }
                 }
+            }
+            self.cancel_flag = previous_cancel;
+            if let Some(id) = task.task_id {
+                crate::builtins::task_finish(id);
             }
         }
         self.coroutine_running = false;
@@ -705,6 +768,16 @@ impl<H: Host> Vm<H> {
         }
         let mut result = Flow::Normal;
         for stmt in &block.stmts {
+            if self.is_cancelled() {
+                if push_scope {
+                    scopes.pop();
+                }
+                return Err(RuntimeError::new(
+                    module,
+                    block.span,
+                    "coroutine cancelled",
+                ));
+            }
             match self.exec_stmt(module, scopes, stmt)? {
                 Flow::Normal => {}
                 flow => {
@@ -802,6 +875,7 @@ impl<H: Host> Vm<H> {
             }
             Stmt::While { cond, body, .. } => {
                 loop {
+                    self.check_cancelled(module, cond.span)?;
                     let value = self.eval(module, scopes, cond)?;
                     if !cond_truthy(&value, module, cond.span)? {
                         break;
@@ -829,6 +903,7 @@ impl<H: Host> Vm<H> {
                         let mut i = start_val.as_u64().unwrap_or(0);
                         let end = end_val.as_u64().unwrap_or(0);
                         while i < end {
+                            self.check_cancelled(module, *span)?;
                             scopes.push(HashMap::new());
                             scopes
                                 .last_mut()
@@ -848,6 +923,7 @@ impl<H: Host> Vm<H> {
                         let mut i = start_val.as_i64().unwrap_or(0);
                         let end = end_val.as_i64().unwrap_or(0);
                         while i < end {
+                            self.check_cancelled(module, *span)?;
                             scopes.push(HashMap::new());
                             scopes
                                 .last_mut()
@@ -927,6 +1003,8 @@ impl<H: Host> Vm<H> {
                 module: target_module,
                 name,
                 args,
+                task_id: None,
+                cancel: None,
             });
             Ok(())
         }
@@ -949,6 +1027,70 @@ impl<H: Host> Vm<H> {
             scheduler.submit(program, target_module, name, values);
             Ok(())
         }
+    }
+
+    pub(crate) fn launch_task(
+        &mut self,
+        module: usize,
+        function: Value,
+        args: Vec<Value>,
+        token: Option<Value>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let Value::Fn(target) = function else {
+            return Err(RuntimeError::new(
+                module,
+                span,
+                "`task.launch` expects a function reference",
+            ));
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for value in &args {
+            values.push(
+                SendValue::from_value(value)
+                    .map_err(|message| RuntimeError::new(module, span, message))?,
+            );
+        }
+        let cancel = token.as_ref().and_then(crate::builtins::token_flag_value);
+        let (task_id, flag) = crate::builtins::create_task_state(cancel);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = &values;
+            self.coroutines.push_back(WebCoroutine {
+                module: target.module,
+                name: target.name.clone(),
+                args,
+                task_id: Some(task_id),
+                cancel: Some(flag),
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(program) = self.project.clone() else {
+                return Err(RuntimeError::new(module, span, "no program loaded"));
+            };
+            let scheduler = match &self.scheduler {
+                Some(scheduler) => scheduler.clone(),
+                None => {
+                    let parallelism = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1);
+                    let scheduler = crate::scheduler::Scheduler::new(parallelism);
+                    self.scheduler = Some(scheduler.clone());
+                    scheduler
+                }
+            };
+            scheduler.submit_task(
+                program,
+                target.module,
+                target.name.clone(),
+                values,
+                task_id,
+                flag,
+            );
+            let _ = args;
+        }
+        Ok(crate::builtins::task_object(task_id))
     }
 
     fn expr_type(&self, id: ExprId) -> Type {
@@ -1580,6 +1722,18 @@ fn checked_any_cast(
         Type::Map(_, _) | Type::ReadOnlyMap(_, _) => matches!(value, Value::Map(_)),
         Type::Set(_) | Type::ReadOnlySet(_) => matches!(value, Value::Set(_)),
         Type::Queue(_) => matches!(value, Value::Queue(_)),
+        Type::Channel(_) => match &value {
+            Value::Obj(obj) => obj.borrow().name == "Channel",
+            _ => false,
+        },
+        Type::Task => match &value {
+            Value::Obj(obj) => obj.borrow().name == "Task",
+            _ => false,
+        },
+        Type::Cancellation => match &value {
+            Value::Obj(obj) => obj.borrow().name == "CancellationToken",
+            _ => false,
+        },
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
         Type::Struct(key) => match &value {
             Value::Obj(obj) => {
@@ -1627,6 +1781,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Map(_, _) => Value::map(Vec::new()),
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
+        Type::Channel(_) | Type::Task | Type::Cancellation => Value::Void,
         Type::ReadOnlyList(_) => Value::list(Vec::new()),
         Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
         Type::ReadOnlySet(_) => Value::set(Vec::new()),

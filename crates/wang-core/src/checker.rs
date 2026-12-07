@@ -24,6 +24,10 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "map"
             | "set"
             | "queue"
+            | "channel"
+            | "task"
+            | "cancel"
+            | "cancellation"
             | "gc"
             | "log"
             | "uuid"
@@ -1078,6 +1082,7 @@ impl Checker {
                         ("Set", [inner]) => Type::Set(Box::new(inner.clone())),
                         ("ReadOnlySet", [inner]) => Type::ReadOnlySet(Box::new(inner.clone())),
                         ("Queue", [inner]) => Type::Queue(Box::new(inner.clone())),
+                        ("Channel", [inner]) => Type::Channel(Box::new(inner.clone())),
                         ("Map", [key, value]) => {
                             Type::Map(Box::new(key.clone()), Box::new(value.clone()))
                         }
@@ -1110,6 +1115,10 @@ impl Checker {
                         }
                         ("Queue", _) => {
                             self.error(module, tr.span, "`Queue` takes exactly one type argument");
+                            Type::Error
+                        }
+                        ("Channel", _) => {
+                            self.error(module, tr.span, "`Channel` takes exactly one type argument");
                             Type::Error
                         }
                         ("Map", _) => {
@@ -1988,6 +1997,7 @@ impl Checker {
             (Type::List(inner), Type::List(_)) if inner.is_error() => {}
             (Type::Set(inner), Type::Set(_)) if inner.is_error() => {}
             (Type::Queue(inner), Type::Queue(_)) if inner.is_error() => {}
+            (Type::Channel(inner), Type::Channel(_)) if inner.is_error() => {}
             (Type::Map(k, v), Type::Map(_, _)) if k.is_error() || v.is_error() => {}
             (a, b) if a == b => {}
             (a, b) if self.assignable_to(a, b) => {}
@@ -2589,6 +2599,31 @@ impl Checker {
                 }
                 _ => return None,
             },
+            Type::Channel(inner) => match name {
+                "send" | "sendBlocking" => (vec![(**inner).clone()], Type::Void),
+                "trySend" => (vec![(**inner).clone()], Type::Bool),
+                "receive" | "recv" => (vec![], (**inner).clone()),
+                "tryReceive" | "tryRecv" => (vec![], Type::Any),
+                "receiveOr" => (vec![(**inner).clone()], (**inner).clone()),
+                "close" => (vec![], Type::Void),
+                "isClosed" | "isClosedForSend" | "isClosedForReceive" => (vec![], Type::Bool),
+                "len" | "size" => (vec![], Type::Int(IntTy::I32)),
+                "capacity" => (vec![], Type::Int(IntTy::I32)),
+                _ => return None,
+            },
+            Type::Task => match name {
+                "cancel" => (vec![], Type::Bool),
+                "join" | "await" => (vec![], Type::Bool),
+                "isDone" | "isCompleted" => (vec![], Type::Bool),
+                "isCancelled" => (vec![], Type::Bool),
+                _ => return None,
+            },
+            Type::Cancellation => match name {
+                "cancel" => (vec![], Type::Void),
+                "isCancelled" => (vec![], Type::Bool),
+                "throwIfCancelled" => (vec![], Type::Void),
+                _ => return None,
+            },
             Type::Array(inner) | Type::List(inner) => match name {
                 "len" => (vec![], Type::Int(IntTy::I32)),
                 "push" => (vec![(**inner).clone()], Type::Void),
@@ -2919,6 +2954,57 @@ impl Checker {
                 simple(self, args, &[], Type::Int(IntTy::I64))
             }
             "thread.yield_now" => simple(self, args, &[], Type::Void),
+            "channel.create" | "channel.buffered" | "channel.rendezvous" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I32)],
+                Type::Channel(Box::new(Type::Error)),
+            ),
+            "channel.unlimited" => simple(
+                self,
+                args,
+                &[],
+                Type::Channel(Box::new(Type::Error)),
+            ),
+            "channel.select" => simple(
+                self,
+                args,
+                &[Type::Any],
+                Type::Int(IntTy::I32),
+            ),
+            "task.launch" => {
+                if args.is_empty() {
+                    self.error(module, span, "`task.launch` expects a function and optional args");
+                }
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Type::Task
+            }
+            "task.launch_with" => {
+                if args.len() < 2 {
+                    self.error(
+                        module,
+                        span,
+                        "`task.launch_with` expects a cancellation token, a function and optional args",
+                    );
+                }
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Type::Task
+            }
+            "task.cancel" => simple(self, args, &[Type::Task], Type::Bool),
+            "task.join" => simple(self, args, &[Type::Task], Type::Bool),
+            "task.is_done" => simple(self, args, &[Type::Task], Type::Bool),
+            "task.is_cancelled" => simple(self, args, &[Type::Task], Type::Bool),
+            "cancel.token" | "cancellation.token" => simple(self, args, &[], Type::Cancellation),
+            "cancel.cancel" | "cancellation.cancel" => {
+                simple(self, args, &[Type::Cancellation], Type::Void)
+            }
+            "cancel.is_cancelled" | "cancellation.is_cancelled" => {
+                simple(self, args, &[Type::Cancellation], Type::Bool)
+            }
             "random.int" => simple(
                 self,
                 args,
@@ -3165,7 +3251,9 @@ impl Checker {
 
 fn type_has_infer_error(ty: &Type) -> bool {
     match ty {
-        Type::List(inner) | Type::Set(inner) | Type::Queue(inner) => inner.is_error(),
+        Type::List(inner) | Type::Set(inner) | Type::Queue(inner) | Type::Channel(inner) => {
+            inner.is_error()
+        }
         Type::Map(key, value) => key.is_error() || value.is_error(),
         Type::Array(inner) => type_has_infer_error(inner),
         _ => false,

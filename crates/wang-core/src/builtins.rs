@@ -1,12 +1,15 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::host::Host;
-use crate::interp::{RuntimeError, Vm};
+use crate::interp::{RuntimeError, SendValue, Vm};
 use crate::logging::{self, Level};
 use crate::source::Span;
-use crate::value::{values_equal, FnValue, Value};
+use crate::value::{values_equal, FnValue, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -19,6 +22,546 @@ type R<T> = Result<T, RuntimeError>;
 
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
+}
+
+/// Shared channel state. Payloads are converted to `SendValue` so a channel can
+/// carry values between scheduler workers without sharing `Rc` heaps.
+struct ChannelState {
+    queue: VecDeque<SendValue>,
+    capacity: usize,
+    closed: bool,
+}
+
+struct ChannelSlot {
+    state: Mutex<ChannelState>,
+    ready: Condvar,
+}
+
+fn channel_table() -> &'static Mutex<HashMap<i64, Arc<ChannelSlot>>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<ChannelSlot>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn channel_waker() -> &'static (Mutex<()>, Condvar) {
+    static WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
+    WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()))
+}
+
+fn next_channel_id() -> i64 {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn channel_slot(id: i64) -> Option<Arc<ChannelSlot>> {
+    channel_table()
+        .lock()
+        .expect("channel table poisoned")
+        .get(&id)
+        .cloned()
+}
+
+fn handle_id(value: &Value, expected: &str) -> Option<i64> {
+    let Value::Obj(object) = value else {
+        return None;
+    };
+    let object = object.borrow();
+    if object.name != expected {
+        return None;
+    }
+    object.fields.iter().find_map(|(name, value)| {
+        if name != "id" {
+            return None;
+        }
+        match value {
+            Value::Int(id) => Some(*id),
+            _ => None,
+        }
+    })
+}
+
+fn handle_object(name: &str, id: i64, capacity: i64) -> Value {
+    Value::obj(crate::value::Obj {
+        key: name.to_string(),
+        name: name.to_string(),
+        fields: vec![
+            ("id".to_string(), Value::Int(id)),
+            ("capacity".to_string(), Value::Int(capacity)),
+        ],
+    })
+}
+
+fn wake_channel_waiters() {
+    let (lock, cv) = channel_waker();
+    let _guard = lock.lock().expect("channel waker poisoned");
+    cv.notify_all();
+}
+
+fn wait_channel_change() {
+    let (lock, cv) = channel_waker();
+    let guard = lock.lock().expect("channel waker poisoned");
+    let _ = cv.wait_timeout(guard, std::time::Duration::from_millis(2));
+}
+
+fn channel_send_value<H: Host>(
+    vm: &mut Vm<H>,
+    module: usize,
+    span: Span,
+    id: i64,
+    value: Value,
+) -> R<()> {
+    let slot = channel_slot(id)
+        .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
+    let payload = SendValue::from_value(&value)
+        .map_err(|message| err(module, span, message))?;
+    let mut state = slot.state.lock().expect("channel poisoned");
+    if state.closed {
+        return Err(err(module, span, "channel is closed for send"));
+    }
+    let capacity = state.capacity.max(1);
+    while state.queue.len() >= capacity && !state.closed {
+        if vm.is_cancelled() {
+            return Err(err(module, span, "coroutine cancelled"));
+        }
+        let (next, _) = slot
+            .ready
+            .wait_timeout(state, std::time::Duration::from_millis(5))
+            .expect("channel poisoned");
+        state = next;
+    }
+    if state.closed {
+        return Err(err(module, span, "channel is closed for send"));
+    }
+    state.queue.push_back(payload);
+    drop(state);
+    slot.ready.notify_all();
+    wake_channel_waiters();
+    Ok(())
+}
+
+fn channel_try_recv_value(id: i64) -> Option<SendValue> {
+    let slot = channel_slot(id)?;
+    let mut state = slot.state.lock().expect("channel poisoned");
+    let value = state.queue.pop_front();
+    if value.is_some() {
+        drop(state);
+        slot.ready.notify_all();
+        wake_channel_waiters();
+    }
+    value
+}
+
+fn channel_recv_value<H: Host>(
+    vm: &mut Vm<H>,
+    module: usize,
+    span: Span,
+    id: i64,
+) -> R<Value> {
+    let slot = channel_slot(id)
+        .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
+    loop {
+        vm.check_cancelled(module, span)?;
+        {
+            let mut state = slot.state.lock().expect("channel poisoned");
+            if let Some(value) = state.queue.pop_front() {
+                drop(state);
+                slot.ready.notify_all();
+                wake_channel_waiters();
+                return Ok(value.into_value());
+            }
+            if state.closed {
+                return Err(err(module, span, "channel is closed for receive"));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The WebAssembly runtime is single-threaded. Let queued
+            // coroutines run; if none of them can produce a value, fail
+            // instead of freezing the browser tab.
+            vm.drain_coroutines();
+            if let Some(value) = channel_try_recv_value(id) {
+                return Ok(value.into_value());
+            }
+            {
+                let state = slot.state.lock().expect("channel poisoned");
+                if state.closed {
+                    return Err(err(module, span, "channel is closed for receive"));
+                }
+            }
+            return Err(err(
+                module,
+                span,
+                "channel receive would block on the single-threaded WebAssembly runtime",
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let state = slot.state.lock().expect("channel poisoned");
+            let _ = slot
+                .ready
+                .wait_timeout(state, std::time::Duration::from_millis(5))
+                .expect("channel poisoned");
+        }
+    }
+}
+
+fn channel_close(module: usize, span: Span, id: i64) -> R<()> {
+    let slot = channel_slot(id)
+        .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
+    let mut state = slot.state.lock().expect("channel poisoned");
+    state.closed = true;
+    drop(state);
+    slot.ready.notify_all();
+    wake_channel_waiters();
+    Ok(())
+}
+
+fn channel_len(id: i64) -> Option<usize> {
+    let slot = channel_slot(id)?;
+    let state = slot.state.lock().expect("channel poisoned");
+    Some(state.queue.len())
+}
+
+fn channel_is_closed(id: i64) -> Option<bool> {
+    let slot = channel_slot(id)?;
+    let state = slot.state.lock().expect("channel poisoned");
+    Some(state.closed)
+}
+
+fn channel_ready(id: i64) -> Option<bool> {
+    let slot = channel_slot(id)?;
+    let state = slot.state.lock().expect("channel poisoned");
+    Some(!state.queue.is_empty() || state.closed)
+}
+
+fn channel_capacity(id: i64) -> Option<usize> {
+    let slot = channel_slot(id)?;
+    let state = slot.state.lock().expect("channel poisoned");
+    Some(state.capacity)
+}
+
+/// State of one launched task. The cancellation flag is shared with the worker
+/// VM so `cancel()` can interrupt at the next cooperative checkpoint.
+pub(crate) struct TaskSlot {
+    done: Mutex<bool>,
+    finished: Condvar,
+    flag: Arc<AtomicBool>,
+}
+
+fn task_table() -> &'static Mutex<HashMap<i64, Arc<TaskSlot>>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<TaskSlot>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_task_id() -> i64 {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn create_task_state(flag: Option<Arc<AtomicBool>>) -> (i64, Arc<AtomicBool>) {
+    let id = next_task_id();
+    let flag = flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let slot = Arc::new(TaskSlot {
+        done: Mutex::new(false),
+        finished: Condvar::new(),
+        flag: flag.clone(),
+    });
+    task_table()
+        .lock()
+        .expect("task table poisoned")
+        .insert(id, slot);
+    (id, flag)
+}
+
+pub(crate) fn task_finish(id: i64) {
+    if let Some(slot) = task_table()
+        .lock()
+        .expect("task table poisoned")
+        .get(&id)
+        .cloned()
+    {
+        let mut done = slot.done.lock().expect("task state poisoned");
+        if !*done {
+            *done = true;
+            drop(done);
+            slot.finished.notify_all();
+        }
+    }
+}
+
+fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
+    task_table()
+        .lock()
+        .expect("task table poisoned")
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| err(module, span, format!("unknown task id {id}")))
+}
+
+fn task_is_done(id: i64) -> bool {
+    task_table()
+        .lock()
+        .expect("task table poisoned")
+        .get(&id)
+        .map(|slot| *slot.done.lock().expect("task state poisoned"))
+        .unwrap_or(true)
+}
+
+fn task_is_cancelled(id: i64) -> bool {
+    task_table()
+        .lock()
+        .expect("task table poisoned")
+        .get(&id)
+        .map(|slot| slot.flag.load(Ordering::Relaxed))
+        .unwrap_or(true)
+}
+
+fn task_cancel(id: i64) -> bool {
+    let slot = task_table()
+        .lock()
+        .expect("task table poisoned")
+        .get(&id)
+        .cloned();
+    match slot {
+        Some(slot) if !*slot.done.lock().expect("task state poisoned") => {
+            slot.flag.store(true, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
+    let slot = task_slot(id, module, span)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        vm.drain_coroutines();
+        let done = *slot.done.lock().expect("task state poisoned");
+        if !done {
+            return Err(err(
+                module,
+                span,
+                "task.join would block on the single-threaded WebAssembly runtime",
+            ));
+        }
+        return Ok(!slot.flag.load(Ordering::Relaxed));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut done = slot.done.lock().expect("task state poisoned");
+        while !*done {
+            done = slot.finished.wait(done).expect("task state poisoned");
+        }
+        Ok(!slot.flag.load(Ordering::Relaxed))
+    }
+}
+
+pub(crate) fn task_object(id: i64) -> Value {
+    Value::obj(Obj {
+        key: "Task".to_string(),
+        name: "Task".to_string(),
+        fields: vec![("id".to_string(), Value::Int(id))],
+    })
+}
+
+pub(crate) fn token_flag_value(value: &Value) -> Option<Arc<AtomicBool>> {
+    let id = handle_id(value, "CancellationToken")?;
+    token_table()
+        .lock()
+        .expect("token table poisoned")
+        .get(&id)
+        .cloned()
+}
+
+fn token_object(id: i64) -> Value {
+    Value::obj(Obj {
+        key: "CancellationToken".to_string(),
+        name: "CancellationToken".to_string(),
+        fields: vec![("id".to_string(), Value::Int(id))],
+    })
+}
+
+fn token_flag(id: i64, module: usize, span: Span) -> R<Arc<AtomicBool>> {
+    token_table()
+        .lock()
+        .expect("token table poisoned")
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| err(module, span, format!("unknown cancellation token id {id}")))
+}
+
+fn call_task_method<H: Host>(
+    vm: &mut Vm<H>,
+    name: &str,
+    receiver: &Value,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let id = handle_id(receiver, "Task")
+        .ok_or_else(|| err(module, span, "expected a Task receiver"))?;
+    match name {
+        "cancel" => Ok(Value::Bool(task_cancel(id))),
+        "join" | "await" => Ok(Value::Bool(task_join(vm, id, module, span)?)),
+        "isDone" => Ok(Value::Bool(task_is_done(id))),
+        "isCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id))),
+        "isCancelled" => Ok(Value::Bool(task_is_cancelled(id))),
+        _ => Err(err(module, span, format!("Task has no method `{name}`"))),
+    }
+}
+
+fn call_token_method(
+    name: &str,
+    receiver: &Value,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let id = handle_id(receiver, "CancellationToken")
+        .ok_or_else(|| err(module, span, "expected a CancellationToken receiver"))?;
+    let flag = token_flag(id, module, span)?;
+    match name {
+        "cancel" => {
+            flag.store(true, Ordering::SeqCst);
+            Ok(Value::Void)
+        }
+        "isCancelled" => Ok(Value::Bool(flag.load(Ordering::Relaxed))),
+        "throwIfCancelled" => {
+            if flag.load(Ordering::Relaxed) {
+                Err(err(module, span, "cancellation token was cancelled"))
+            } else {
+                Ok(Value::Void)
+            }
+        }
+        _ => Err(err(
+            module,
+            span,
+            format!("CancellationToken has no method `{name}`"),
+        )),
+    }
+}
+
+fn new_token() -> Value {
+    let id = next_task_id();
+    token_table()
+        .lock()
+        .expect("token table poisoned")
+        .insert(id, Arc::new(AtomicBool::new(false)));
+    token_object(id)
+}
+
+fn call_channel_method<H: Host>(
+    vm: &mut Vm<H>,
+    name: &str,
+    receiver: Value,
+    args: Vec<Value>,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let id = handle_id(&receiver, "Channel")
+        .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
+    match name {
+        "send" | "sendBlocking" => {
+            let value = arg(&args, 0, module, span)?.clone();
+            channel_send_value(vm, module, span, id, value)?;
+            Ok(Value::Void)
+        }
+        "trySend" => {
+            let value = arg(&args, 0, module, span)?.clone();
+            match channel_send_value(vm, module, span, id, value) {
+                Ok(()) => Ok(Value::Bool(true)),
+                Err(_) => Ok(Value::Bool(false)),
+            }
+        }
+        "receive" | "recv" => channel_recv_value(vm, module, span, id),
+        "tryReceive" | "tryRecv" => {
+            Ok(channel_try_recv_value(id)
+                .map(SendValue::into_value)
+                .unwrap_or(Value::Void))
+        }
+        "receiveOr" => {
+            let fallback = arg(&args, 0, module, span)?.clone();
+            Ok(channel_try_recv_value(id)
+                .map(SendValue::into_value)
+                .unwrap_or(fallback))
+        }
+        "close" => {
+            channel_close(module, span, id)?;
+            Ok(Value::Void)
+        }
+        "isClosed" | "isClosedForSend" | "isClosedForReceive" => Ok(Value::Bool(
+            channel_is_closed(id)
+                .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?,
+        )),
+        "len" | "size" => Ok(Value::Int(
+            channel_len(id)
+                .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?
+                as i64,
+        )),
+        "capacity" => Ok(Value::Int(
+            channel_capacity(id)
+                .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?
+                as i64,
+        )),
+        _ => Err(err(module, span, format!("Channel has no method `{name}`"))),
+    }
+}
+
+fn channel_create(capacity: i64) -> Value {
+    let id = next_channel_id();
+    let slot = Arc::new(ChannelSlot {
+        state: Mutex::new(ChannelState {
+            queue: VecDeque::new(),
+            capacity: capacity.max(1) as usize,
+            closed: false,
+        }),
+        ready: Condvar::new(),
+    });
+    channel_table()
+        .lock()
+        .expect("channel table poisoned")
+        .insert(id, slot);
+    handle_object("Channel", id, capacity.max(1))
+}
+
+fn channel_select<H: Host>(
+    vm: &mut Vm<H>,
+    value: &Value,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let _ = &vm;
+    let Value::Array(items) = value else {
+        return Err(err(module, span, "channel.select expects an array of channels"));
+    };
+    let ids: Vec<i64> = items
+        .borrow()
+        .iter()
+        .map(|item| {
+            handle_id(item, "Channel")
+                .ok_or_else(|| err(module, span, "channel.select expects channels"))
+        })
+        .collect::<Result<_, _>>()?;
+    if ids.is_empty() {
+        return Err(err(module, span, "channel.select needs at least one channel"));
+    }
+    loop {
+        for (index, id) in ids.iter().enumerate() {
+            if channel_ready(*id).unwrap_or(false) {
+                return Ok(Value::Int(index as i64));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            vm.drain_coroutines();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            wait_channel_change();
+        }
+    }
 }
 
 /// Zero value for a declared field type, used by `reflect.new`.
@@ -470,6 +1013,49 @@ pub fn call_builtin<H: Host>(
             #[cfg(not(target_arch = "wasm32"))]
             std::thread::yield_now();
             Ok(Value::Void)
+        }
+        "channel.create" | "channel.buffered" => {
+            let capacity = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(channel_create(capacity))
+        }
+        "channel.rendezvous" => {
+            let capacity = args
+                .first()
+                .map(|value| as_i64(value, module, span))
+                .transpose()?
+                .unwrap_or(0);
+            Ok(channel_create(capacity))
+        }
+        "channel.unlimited" => Ok(channel_create(1_000_000)),
+        "channel.select" => {
+            let channels = arg(&args, 0, module, span)?;
+            channel_select(vm, &channels, module, span)
+        }
+        "task.launch" => {
+            let function = arg(&args, 0, module, span)?;
+            let rest = args.iter().skip(1).cloned().collect();
+            vm.launch_task(module, function, rest, None, span)
+        }
+        "task.launch_with" => {
+            let token = arg(&args, 0, module, span)?;
+            let function = arg(&args, 1, module, span)?;
+            let rest = args.iter().skip(2).cloned().collect();
+            vm.launch_task(module, function, rest, Some(token), span)
+        }
+        "task.cancel" => call_task_method(vm, "cancel", &arg(&args, 0, module, span)?, module, span),
+        "task.join" => call_task_method(vm, "join", &arg(&args, 0, module, span)?, module, span),
+        "task.is_done" => {
+            call_task_method(vm, "isDone", &arg(&args, 0, module, span)?, module, span)
+        }
+        "task.is_cancelled" => {
+            call_task_method(vm, "isCancelled", &arg(&args, 0, module, span)?, module, span)
+        }
+        "cancel.token" | "cancellation.token" => Ok(new_token()),
+        "cancel.cancel" | "cancellation.cancel" => {
+            call_token_method("cancel", &arg(&args, 0, module, span)?, module, span)
+        }
+        "cancel.is_cancelled" | "cancellation.is_cancelled" => {
+            call_token_method("isCancelled", &arg(&args, 0, module, span)?, module, span)
         }
         "random.int" => {
             let min = as_i64(&arg(&args, 0, module, span)?, module, span)?;
@@ -1361,6 +1947,23 @@ pub fn call_method<H: Host>(
         Value::Set(set) => call_set_method(name, set, args, module, span),
         Value::Queue(queue) => call_queue_method(name, queue, args, module, span),
         Value::Json(json) => call_json_method(vm, name, json, args, module, span),
+        Value::Obj(object) => {
+            let kind = object.borrow().name.clone();
+            match kind.as_str() {
+                "Channel" => {
+                    call_channel_method(vm, name, Value::Obj(object), args, module, span)
+                }
+                "Task" => call_task_method(vm, name, &Value::Obj(object), module, span),
+                "CancellationToken" => {
+                    call_token_method(name, &Value::Obj(object), module, span)
+                }
+                _ => Err(err(
+                    module,
+                    span,
+                    format!("`{kind}` has no builtin method `{name}`"),
+                )),
+            }
+        }
         other => {
             let _ = vm;
             Err(err(

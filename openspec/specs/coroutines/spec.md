@@ -13,10 +13,10 @@
 | R3-scheduling-model | M:N 工作线程池与隔离 VM | [implemented]（运行到完成；阻塞调用占用 worker） |
 | R4-panic-join | 失败传播、panic 与退出汇合 | [partial] |
 | R5-wasm | wasm32 单线程协作调度 | [implemented]（FIFO，运行到完成） |
-| R6-future | 通道、共享状态、取消 | [planned] |
+| R6-channel-task-cancel | 通道、任务与协作取消 | [implemented]（native / wasm） |
 | R7-thread-info | `thread.id` / `available_parallelism` / `yield_now` | [implemented] |
 
-> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用固定大小的工作线程池（M:N，逻辑协程数可大于 OS 线程数）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。能力残缺项逐条标 [partial]（无取消 / 结构化生命周期 / 通道 / 抢占）。
+> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用固定大小的工作线程池（M:N，逻辑协程数可大于 OS 线程数）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
 
 ---
 
@@ -30,7 +30,7 @@
 - 约束 3：语句形态对齐 `wang func f(args)`；`wang func` 表达式本身不产生可绑定的值。
 
 #### 场景
-- **Given** `fn work(id: i32) { io.println("worker {id} done") } fn main() { wang func work(1); }`，**When** 解析并运行（native），**Then** 独立执行 `work(1)`，主流程不等待其单步返回。
+- **Given** `fn work(id: int32) { io.println("worker {id} done") } fn main() { wang func work(1); }`，**When** 解析并运行（native），**Then** 独立执行 `work(1)`，主流程不等待其单步返回。
 - **Given** `wang func 1 + 2;`，**When** 运行，**Then** 诊断含 `` `wang func` expects a function call ``。
 
 ### R2-spawn-target — 可启动的目标与参数可拷贝限制 [partial]
@@ -39,7 +39,7 @@
 
 - 依据：`interp.rs::spawn_coroutine`（`Res::Fn` 匹配、`is_extern` 分支）、`SendValue::from_value`
 - 约束 1：非自由函数目标报 `` `wang func` currently supports free functions declared in Wang code ``；extern 报 `` `wang func` cannot spawn an `extern fn` ``。
-- 约束 2：可拷贝参数仅限 `Void/Bool/Int/UInt/Float/Str` 与 `Array/List`（递归拷贝元素）；`Map/Set/Queue/Obj/Json` 传入 MUST 报 `coroutine arguments must be copyable scalars or arrays, found \`{type}\``。
+- 约束 2：可拷贝参数包括 `Void/Bool/Int/UInt/Float/Str`、`Array/List`（递归拷贝元素），以及 `Channel` / `Task` / `CancellationToken` 句柄；`Map/Set/Queue/普通 Obj/Json` 传入 MUST 报 `coroutine arguments must be copyable scalars or arrays, found \`{type}\``。
 - 约束 3：数组/列表参数在跨执行流前深拷贝；字符串以 `Rc<str>` 转普通 `String` 后再重建。
 
 #### 场景
@@ -68,15 +68,15 @@ native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的固
 主 `run` 与顶层 `run_function` 结束前 MUST 等待调度器 `pending` 归零；协程内加载失败或函数失败的诊断写入 stderr，不回传主 VM；worker 内 panic MUST 被捕获并打印固定提示，worker 继续服务后续任务。
 
 - 依据：`scheduler.rs::wait` / `FinishGuard` / `catch_unwind`、`interp.rs::join_coroutines`
-- 约束 1：协程加载失败打印 `[wang] goroutine load error: {message}`；函数执行失败打印 `[wang] goroutine \`{name}\` failed: {message}`；两者都不改变主流程返回码。
-- 约束 2：worker 内 panic 打印 `[wang] a goroutine panicked`；MUST NOT 让主进程直接崩溃或让 `pending` 永久不归零。
-- 约束 3（残缺）：主函数返回时 MUST 等待全部协程结束；无“主退出即强制终止协程”的规则，也无取消接口；长时间运行的协程会拖住进程退出。
+- 约束 1：协程加载失败打印 `[wang] coroutine load error: {message}`；函数执行失败打印 `[wang] coroutine \`{name}\` failed: {message}`；两者都不改变主流程返回码。
+- 约束 2：worker 内 panic 打印 `[wang] a coroutine panicked`；MUST NOT 让主进程直接崩溃或让 `pending` 永久不归零。
+- 约束 3（残缺）：主函数返回时 MUST 等待全部协程结束；无“主退出即强制终止协程”的规则；可用 `Task.cancel()` 协作取消，但没有强制终止；长时间运行的协程会拖住进程退出。
 - 约束 4：`wang func` 调用的返回值 MUST 丢弃，不能赋给变量或作为表达式使用。
 - 约束 5：worker 内调用 `run_function` 不递归等待整个调度器，否则父任务占住 worker 等待子任务会造成池饥饿。
 
 #### 场景
 - **Given** 协程函数内 `panic("boom")`，**When** 主函数结束并汇合，**Then** stderr 含 `[wang] a coroutine panicked`，主流程不抛出该 panic。
-- **Given** 协程函数返回一个 i64，**When** `wang func f()` 语句执行，**Then** 返回值被丢弃，主流程拿不到。
+- **Given** 协程函数返回一个 int64，**When** `wang func f()` 语句执行，**Then** 返回值被丢弃，主流程拿不到。
 
 ### R5-wasm — wasm32 单线程协作调度 [implemented]（FIFO，运行到完成）
 
@@ -93,15 +93,22 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 - **Given** `examples/coroutine.wang`，**When** 构建为 wasm bundle 并由 Node 执行，**Then** 两个 worker 的 tick / done 与 `main end` 全部出现，顺序为入队顺序，退出码 0。
 - **Given** `thread.id()` 与 `thread.available_parallelism()` 在 wasm 中调用，**Then** 返回 `0` 与 `1`。
 
-### R6-future — 通道、共享状态、取消 [planned]
+### R6-channel-task-cancel — 通道、任务与协作取消 [implemented]
 
-目标契约 SHALL 提供：`channel` 收发原语与 `select`、协程间安全共享可变状态、协程取消与超时、与阻塞网络调用兼容的让出点。M:N 工作线程池已由 R3 落地；R6 仅保留尚未实现的部分。
+运行时 MUST 提供语言内置的 `Channel<T>`、`Task` 与 `CancellationToken`：Kotlin 风格工厂 + 方法，不暴露裸线程或裸队列。通道 MUST 支持有界容量、阻塞/非阻塞收发、关闭与 `select` 就绪查询；任务 MUST 支持取消与 join；取消 MUST 是协作式的，并在语句、循环与阻塞通道操作处检查。
 
-- 依据：当前源码有工作线程池与 `pending` 汇合，但无线程通道、select 或取消分支
-- 约束：目标 API 形态（`chan T`、`wang func` 表达式返回句柄等）尚未在规格定稿；落地前 MUST NOT 写成可用。
+- 依据：`builtins.rs`（`ChannelState`、`channel_table`、`TaskSlot`、`task_table`、`token_table`、`call_channel_method`、`call_task_method`、`call_token_method`）；`interp.rs`（`SendValue::Handle`、`Vm::launch_task`、`set_cancel_flag`、`check_cancelled`）；`scheduler.rs`（`submit_task`、`TaskFinishGuard`）
+- 约束 1：API 为 `channel.create/buffered/unlimited/rendezvous/select`，`send/sendBlocking/trySend/receive/tryReceive/receiveOr/close/isClosed/len/capacity`，`task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`，`cancel.token/cancel/isCancelled/throwIfCancelled`。
+- 约束 2：`Channel` / `Task` / `CancellationToken` 以 `Obj` 句柄 + 进程级 registry 表示；跨协程传递时只传数字 id，`SendValue::Handle` MUST 保留 `Channel`、`Task`、`CancellationToken` 三类句柄。
+- 约束 3：`capacity == 0` 当前按 1 处理，不是严格 rendezvous；`channel.unlimited()` 容量为 1,000,000；`channel.select` 只返回就绪下标，不消费值。
+- 约束 4：取消 MUST 设置共享 `AtomicBool`；worker VM 在每条语句、`while`/`for` 循环与阻塞 `send`/`receive` 处检查，命中后返回 `coroutine cancelled`。已取消任务 MUST NOT 打印失败日志。
+- 约束 5：native `task.join` 使用 `Condvar` 等待；wasm32 `task.join` 先 `drain_coroutines()`，仍不能完成时报 “would block”，不得卡死浏览器。
+- 约束 6（边界）：通道 registry 不回收；普通 class / Map / Set 负载不能跨协程传递；匿名闭包不能作为 `task.launch` 目标；Cranelift AOT 与 wang2cpp AOT 尚未生成这些运行时类型，`build-bin` 会自动回退到自包含 VM 包。
 
-#### 场景（目标，当前不成立）
-- **Given** `let ch = chan i32; wang func producer(ch); let v = <-ch;`，**When** 目标运行器执行，**Then** 主流程从通道接收值（当前无通道语法与运行时）。
+#### 场景
+- **Given** `fn worker(ch: Channel<int>) { ch.send(41); }` 与 `let t = task.launch(worker, ch);`，**When** 主流程 `ch.receive()`，**Then** 得到 `41`，`t.join()` 为 `true`。
+- **Given** `let token = cancel.token(); let t = task.launch_with(token, spin, token); token.cancel();`，**When** `t.join()`，**Then** 返回 `false`，`t.isCancelled()` 为 `true`。
+- **Given** wasm32 下同一程序，**When** `receive()` 无数据且协作队列已排空，**Then** 报 “would block”，主流程不会冻结。
 
 ### R7-thread-info — 线程探测与让出 [implemented]
 

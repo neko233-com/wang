@@ -1056,3 +1056,107 @@ class Box {
         "{error:?}"
     );
 }
+
+#[test]
+fn channels_pass_values_between_coroutines() {
+    let source = r#"
+fn worker(ch: Channel<int>) {
+    ch.send(41);
+}
+
+fn main() {
+    let ch: Channel<int> = channel.create(1);
+    wang func worker(ch);
+    let value = ch.receive();
+    io.println("{value}");
+    ch.close();
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "41\n");
+}
+
+#[test]
+fn channel_select_reports_the_ready_index() {
+    let source = r#"
+fn main() {
+    let a: Channel<int> = channel.create(1);
+    let b: Channel<int> = channel.create(1);
+    b.send(9);
+    let ready: [Channel<int>] = [a, b];
+    let index = channel.select(ready);
+    io.println("{index}");
+    let value = b.receive();
+    io.println("{value}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "1\n9\n");
+}
+
+#[test]
+fn tasks_join_and_report_completion() {
+    let source = r#"
+fn worker(ch: Channel<int>) {
+    ch.send(7);
+}
+
+fn main() {
+    let ch: Channel<int> = channel.create(1);
+    let task: Task = task.launch(worker, ch);
+    let value = ch.receive();
+    let joined = task.join();
+    io.println("{value} {joined} {task.isDone()} {task.isCompleted()}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "7 true true true\n");
+}
+
+#[test]
+fn task_cancel_interrupts_a_cooperative_loop() {
+    let source = r#"
+fn spin() {
+    while (true) {
+        time.sleep_ms(1);
+    }
+}
+
+fn main() {
+    let task: Task = task.launch(spin);
+    time.sleep_ms(5);
+    let requested = task.cancel();
+    let joined = task.join();
+    io.println("{requested} {joined} {task.isCancelled()}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "true false true\n");
+}
+
+#[test]
+fn cancellation_tokens_cancel_every_task_that_shares_them() {
+    let source = r#"
+fn spin(token: CancellationToken) {
+    while (true) {
+        time.sleep_ms(1);
+    }
+}
+
+fn main() {
+    let token = cancel.token();
+    let task: Task = task.launch_with(token, spin, token);
+    time.sleep_ms(5);
+    token.cancel();
+    let joined = task.join();
+    io.println("{token.isCancelled()} {joined}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "true false\n");
+}

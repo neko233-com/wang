@@ -114,3 +114,32 @@ fn reflect_new_zeroes_fields_and_field_set_writes() {
     assert_eq(probe.id, 7);
     assert_eq(reflect.type_of(probe), "ReflectProbe");
 }
+
+@test
+fn test_channel_round_trip() {
+    let ch: Channel<int> = channel.create(1);
+    wang func channel_worker(ch);
+    assert_eq(ch.receive(), 21);
+    ch.close();
+    assert(ch.isClosed());
+}
+
+fn channel_worker(ch: Channel<int>) {
+    ch.send(21);
+}
+
+@test
+fn test_task_cancel() {
+    let token = cancel.token();
+    let task: Task = task.launch_with(token, task_spin, token);
+    time.sleep_ms(5);
+    token.cancel();
+    assert(!task.join());
+    assert(task.isCancelled());
+}
+
+fn task_spin(token: CancellationToken) {
+    while (true) {
+        time.sleep_ms(1);
+    }
+}
