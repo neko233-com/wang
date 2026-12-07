@@ -8,7 +8,7 @@
 
 - **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。`gc` 与容器方法在 native / wasm 均可用。
 - `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作。
-- 返回列中的 `i64` / `f64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
+- 返回列中的 `int64` / `float64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
 
 ## 0.1 内置官方包
 
@@ -29,9 +29,9 @@
 | `assert` | `cond: bool` | `void` | 条件为假时报 `assertion failed` | 测试 / 前置条件 |
 | `assert_eq` | `a`, `b` | `void` | 两值不等时报 `assertion failed: \`<a>\` != \`<b>\`` | 两侧类型需可比较 |
 | `assert_ne` | `a`, `b` | `void` | 两值相等时报 `assertion failed: \`<a>\` == \`<b>\`` | 两侧类型需可比较 |
-| `parse_i32` | `s: string` | `i32` | 解析为 32 位有符号整数 | 失败报错 `cannot parse ... as i32`；无 `str.` 前缀 |
-| `parse_i64` | `s: string` | `i64` | 解析为 64 位有符号整数 | 失败报错 `cannot parse ... as i64` |
-| `parse_f64` | `s: string` | `f64` | 解析为浮点 | 失败报错 `cannot parse ... as f64` |
+| `parse_i32` | `s: string` | `int32` | 解析为 32 位有符号整数 | 失败报错 `cannot parse ... as int32`；无 `str.` 前缀 |
+| `parse_i64` | `s: string` | `int64` | 解析为 64 位有符号整数 | 失败报错 `cannot parse ... as int64` |
+| `parse_f64` | `s: string` | `float64` | 解析为浮点 | 失败报错 `cannot parse ... as float64` |
 | `to_string` | `v` | `string` | 把任意值按显示形式转字符串 | 等价调用值的 `display` |
 
 测试框架：`@test` + `wang test`，支持 `-j` 并行与 `@skip`；断言用 `assert` / `assert_eq` / `assert_ne` / `panic`。mock 当前有两层：`mock.set/get/has/clear` 按名称替换显式读取的测试值；接口替身用“接口 + 假类”（`examples/mock.wang`）。自动 mock 生成器仍未实现。
@@ -40,7 +40,7 @@
 |---|---|---|---|
 | `mock.set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
 | `mock.get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
-| `mock.get_i64` | `name: string` | `i64` | 读取整数值 |
+| `mock.get_i64` | `name: string` | `int64` | 读取整数值 |
 | `mock.get_bool` | `name: string` | `bool` | 读取布尔值 |
 | `mock.has` | `name: string` | `bool` | 判断是否注册 |
 | `mock.clear` | 无 | `void` | 清空当前 VM 的 mock 表 |
@@ -88,12 +88,12 @@
 | `json.object` | — | `json` | 新建空对象 | |
 | `json.array` | — | `json` | 新建空数组 | |
 | `json.null` | — | `json` | JSON null 值 | |
-| `json.from_i64` | `n: i64` | `json` | 整数包装为 JSON 值 | |
-| `json.from_f64` | `n: f64` | `json` | 浮点包装为 JSON 值 | |
+| `json.from_i64` | `n: int64` | `json` | 整数包装为 JSON 值 | |
+| `json.from_f64` | `n: float64` | `json` | 浮点包装为 JSON 值 | |
 | `json.from_bool` | `b: bool` | `json` | 布尔包装为 JSON 值 | |
 | `json.from_string` | `s: string` | `json` | 字符串包装为 JSON 值 | |
-| `json.as_i64` | `j: json` | `i64` | 取整数；浮点截断，字符串尝试解析 | 非数字报错 |
-| `json.as_f64` | `j: json` | `f64` | 取浮点；字符串尝试解析 | 非数字报错 |
+| `json.as_i64` | `j: json` | `int64` | 取整数；浮点截断，字符串尝试解析 | 非数字报错 |
+| `json.as_f64` | `j: json` | `float64` | 取浮点；字符串尝试解析 | 非数字报错 |
 | `json.as_bool` | `j: json` | `bool` | 取布尔；整数按非零转换 | 非布尔报错 |
 | `json.as_string` | `j: json` | `string` | 取字符串；null 为空串，其他按文本形式 | |
 | `json.get` | `j: json`, `path: string` | `json` | 按路径取值，缺失返回 null | 路径支持 `.key` 与 `[idx]` |
@@ -102,7 +102,7 @@
 | `json.push` | `j: json`, `value: json` | `void` | 追加到数组 | 非数组报 `json.push requires an array` |
 | `json.put` | `j: json`, `key: string`, `value: json` | `void` | 写入对象键值 | 非对象报 `json.put requires an object` |
 | `json.remove` | `j: json`, `path: string` | `void` | 按路径删除 | 根值不可删除 |
-| `json.len` | `j: json` | `i64` | 数组长度 / 对象键数 / 字符串字符数 | 其他类型返回 0 |
+| `json.len` | `j: json` | `int64` | 数组长度 / 对象键数 / 字符串字符数 | 其他类型返回 0 |
 | `json.keys` | `j: json` | `[string]` | 对象键名；数组返回下标字符串 | |
 | `json.type` | `j: json` | `string` | 类型名：`null` `bool` `int` `float` `string` `array` `object` | |
 
@@ -122,10 +122,10 @@
 | `remove` | `path: string` | `void` | 同 `json.remove` |
 | `type_name` | — | `string` | 同 `json.type` |
 | `as_string` | — | `string` | 同 `json.as_string` |
-| `as_i64` | — | `i64` | 同 `json.as_i64` |
-| `as_f64` | — | `f64` | 同 `json.as_f64` |
+| `as_i64` | — | `int64` | 同 `json.as_i64` |
+| `as_f64` | — | `float64` | 同 `json.as_f64` |
 | `as_bool` | — | `bool` | 同 `json.as_bool` |
-| `len` | — | `i64` | 同 `json.len` |
+| `len` | — | `int64` | 同 `json.len` |
 | `keys` | — | `[string]` | 同 `json.keys` |
 
 ## 6. `yaml`
@@ -139,34 +139,34 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `math.pi` | — | `f64` | 圆周率常量 | 无参 |
-| `math.abs` | `x: f64` | `f64` | 浮点绝对值 | |
-| `math.iabs` | `x: i64` | `i64` | 整数绝对值（wrapping abs） | |
-| `math.min` | `a`, `b: f64` | `f64` | 浮点较小值 | |
-| `math.max` | `a`, `b: f64` | `f64` | 浮点较大值 | |
-| `math.imin` | `a`, `b: i64` | `i64` | 整数较小值 | |
-| `math.imax` | `a`, `b: i64` | `i64` | 整数较大值 | |
-| `math.floor` | `x: f64` | `f64` | 向下取整 | |
-| `math.ceil` | `x: f64` | `f64` | 向上取整 | |
-| `math.round` | `x: f64` | `f64` | 四舍五入 | |
-| `math.sqrt` | `x: f64` | `f64` | 平方根 | |
-| `math.pow` | `a`, `b: f64` | `f64` | `a` 的 `b` 次幂 | |
-| `math.exp` | `x: f64` | `f64` | 自然指数 e^x | |
-| `math.log` | `x: f64` | `f64` | 自然对数 ln(x) | |
-| `math.sin` | `x: f64` | `f64` | 正弦 | |
-| `math.cos` | `x: f64` | `f64` | 余弦 | |
-| `math.tan` | `x: f64` | `f64` | 正切 | |
-| `math.atan2` | `y`, `x: f64` | `f64` | 二象限反正切 | |
-| `math.random` | — | `f64` | `[0,1)` 随机浮点 | 与 `random.float` 同源 |
+| `math.pi` | — | `float64` | 圆周率常量 | 无参 |
+| `math.abs` | `x: float64` | `float64` | 浮点绝对值 | |
+| `math.iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
+| `math.min` | `a`, `b: float64` | `float64` | 浮点较小值 | |
+| `math.max` | `a`, `b: float64` | `float64` | 浮点较大值 | |
+| `math.imin` | `a`, `b: int64` | `int64` | 整数较小值 | |
+| `math.imax` | `a`, `b: int64` | `int64` | 整数较大值 | |
+| `math.floor` | `x: float64` | `float64` | 向下取整 | |
+| `math.ceil` | `x: float64` | `float64` | 向上取整 | |
+| `math.round` | `x: float64` | `float64` | 四舍五入 | |
+| `math.sqrt` | `x: float64` | `float64` | 平方根 | |
+| `math.pow` | `a`, `b: float64` | `float64` | `a` 的 `b` 次幂 | |
+| `math.exp` | `x: float64` | `float64` | 自然指数 e^x | |
+| `math.log` | `x: float64` | `float64` | 自然对数 ln(x) | |
+| `math.sin` | `x: float64` | `float64` | 正弦 | |
+| `math.cos` | `x: float64` | `float64` | 余弦 | |
+| `math.tan` | `x: float64` | `float64` | 正切 | |
+| `math.atan2` | `y`, `x: float64` | `float64` | 二象限反正切 | |
+| `math.random` | — | `float64` | `[0,1)` 随机浮点 | 与 `random.float` 同源 |
 
 ## 8. `time` 与 `random`
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `time.now_ms` | — | `i64` | 当前毫秒时间戳 | |
-| `time.sleep_ms` | `ms: i32` | `void` | 阻塞睡眠；负值按 0 处理 | |
-| `random.int` | `min`, `max: i32` | `i64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
-| `random.float` | — | `f64` | `[0,1)` 随机浮点 | |
+| `time.now_ms` | — | `int64` | 当前毫秒时间戳 | |
+| `time.sleep_ms` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | |
+| `random.int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
+| `random.float` | — | `float64` | `[0,1)` 随机浮点 | |
 
 ## 9. `net` 网络（仅 native）
 
@@ -174,18 +174,18 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `net.tcp_listen` | `addr: string` | `i64` | 监听 TCP 地址，返回服务端句柄 | AOT 可用 |
-| `net.tcp_accept` | `server: i64` | `i64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
-| `net.tcp_connect` | `addr: string` | `i64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
-| `net.tcp_send` | `handle: i64`, `data: string` | `i32` | 发送字符串，返回字节数 | AOT 可用 |
-| `net.tcp_recv` | `handle: i64`, `max: i32` | `string` | 接收最多 `max` 字节 | AOT 可用 |
-| `net.udp_bind` | `addr: string` | `i64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
-| `net.udp_send` | `handle: i64`, `addr: string`, `data: string` | `i32` | 向指定地址发送 UDP 数据 | AOT 可用 |
-| `net.udp_recv` | `handle: i64`, `max: i32` | `string` | 接收 UDP 数据报 | AOT 可用 |
-| `net.set_timeout` | `handle: i64`, `ms: i32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
-| `net.local_addr` | `handle: i64` | `string` | 本地地址 | AOT 可用 |
-| `net.peer_addr` | `handle: i64` | `string` | 对端地址 | AOT 可用 |
-| `net.close` | `handle: i64` | `void` | 关闭句柄 | AOT 可用 |
+| `net.tcp_listen` | `addr: string` | `int64` | 监听 TCP 地址，返回服务端句柄 | AOT 可用 |
+| `net.tcp_accept` | `server: int64` | `int64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
+| `net.tcp_connect` | `addr: string` | `int64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
+| `net.tcp_send` | `handle: int64`, `data: string` | `int32` | 发送字符串，返回字节数 | AOT 可用 |
+| `net.tcp_recv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节 | AOT 可用 |
+| `net.udp_bind` | `addr: string` | `int64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
+| `net.udp_send` | `handle: int64`, `addr: string`, `data: string` | `int32` | 向指定地址发送 UDP 数据 | AOT 可用 |
+| `net.udp_recv` | `handle: int64`, `max: int32` | `string` | 接收 UDP 数据报 | AOT 可用 |
+| `net.set_timeout` | `handle: int64`, `ms: int32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
+| `net.local_addr` | `handle: int64` | `string` | 本地地址 | AOT 可用 |
+| `net.peer_addr` | `handle: int64` | `string` | 对端地址 | AOT 可用 |
+| `net.close` | `handle: int64` | `void` | 关闭句柄 | AOT 可用 |
 
 ## 10. `ws` WebSocket（仅 native）
 
@@ -193,12 +193,12 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `ws.listen` | `addr: string` | `i64` | 监听 WebSocket 地址，返回监听句柄 | 服务端；AOT 可用 |
-| `ws.accept` | `listener: i64` | `i64` | 接受连接并完成握手，返回客户端句柄 | 阻塞；AOT 可用 |
-| `ws.connect` | `url: string` | `i64` | 连接 WebSocket 地址，返回句柄 | 支持 `ws://` / `wss://`；AOT 仅 `ws://` |
-| `ws.send` | `handle: i64`, `data: string` | `void` | 发送文本帧 | AOT 可用 |
-| `ws.recv` | `handle: i64` | `string` | 接收文本帧 | 阻塞；AOT 可用 |
-| `ws.close` | `handle: i64` | `void` | 关闭连接或监听器 | 同 `net.close` 分派 |
+| `ws.listen` | `addr: string` | `int64` | 监听 WebSocket 地址，返回监听句柄 | 服务端；AOT 可用 |
+| `ws.accept` | `listener: int64` | `int64` | 接受连接并完成握手，返回客户端句柄 | 阻塞；AOT 可用 |
+| `ws.connect` | `url: string` | `int64` | 连接 WebSocket 地址，返回句柄 | 支持 `ws://` / `wss://`；AOT 仅 `ws://` |
+| `ws.send` | `handle: int64`, `data: string` | `void` | 发送文本帧 | AOT 可用 |
+| `ws.recv` | `handle: int64` | `string` | 接收文本帧 | 阻塞；AOT 可用 |
+| `ws.close` | `handle: int64` | `void` | 关闭连接或监听器 | 同 `net.close` 分派 |
 
 ## 11. `reflect` 反射
 
@@ -229,13 +229,13 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `len` | — | `i64` | 元素个数 |
+| `len` | — | `int64` | 元素个数 |
 | `push` | `v` | `void` | 尾部追加 |
 | `pop` | — | `T` | 弹出尾部元素；空列表报错 |
-| `get` | `index: i32` | `T` | 按下标读取；越界报错 |
-| `set` | `index: i32`, `v` | `void` | 按下标覆盖；越界报错 |
-| `insert` | `index: i32`, `v` | `void` | 在下标处插入；越界报错 |
-| `remove` | `index: i32` | `T` | 按下标删除并返回；越界报错 |
+| `get` | `index: int32` | `T` | 按下标读取；越界报错 |
+| `set` | `index: int32`, `v` | `void` | 按下标覆盖；越界报错 |
+| `insert` | `index: int32`, `v` | `void` | 在下标处插入；越界报错 |
+| `remove` | `index: int32` | `T` | 按下标删除并返回；越界报错 |
 | `clear` | — | `void` | 清空 |
 | `contains` | `v` | `bool` | 是否包含相等元素 |
 | `join` | `sep: string` | `string` | 用分隔符拼接各元素显示形式 | 检查器当前仅对 `List<string>` 放行；运行时支持任意元素 display 拼接 |
@@ -244,7 +244,7 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `len` | — | `i64` | 键值对数 |
+| `len` | — | `int64` | 键值对数 |
 | `set` | `k`, `v` | `void` | 写入键值；存在则覆盖 |
 | `get` | `k` | `V` | 取值；键缺失报错 |
 | `get_or` | `k`, `fallback` | `V` | 取值；缺失返回 `fallback` |
@@ -258,7 +258,7 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `len` | — | `i64` | 元素个数 |
+| `len` | — | `int64` | 元素个数 |
 | `add` | `v` | `bool` | 加入元素；已存在返回 `false` |
 | `has` | `v` | `bool` | 是否包含 |
 | `remove` | `v` | `bool` | 删除元素；不存在返回 `false` |
@@ -269,7 +269,7 @@
 
 | 方法 | 参数 | 返回 | 说明 | 别名 |
 |---|---|---|---|---|
-| `len` | — | `i64` | 元素个数 | |
+| `len` | — | `int64` | 元素个数 | |
 | `push` | `v` | `void` | 队尾入队 | `enqueue` 同义 |
 | `pop` | — | `T` | 队首出队；空队列报错 | `dequeue` 同义 |
 | `peek` | — | `T` | 查看队首；空队列报错 | |
@@ -279,20 +279,20 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `len` | — | `i64` | 字符数（按 Unicode 字符计） |
+| `len` | — | `int64` | 字符数（按 Unicode 字符计） |
 | `contains` | `needle: string` | `bool` | 是否包含子串 |
 | `starts_with` | `needle: string` | `bool` | 是否前缀匹配 |
 | `ends_with` | `needle: string` | `bool` | 是否后缀匹配 |
-| `substr` | `start: i32`, `len: i32` | `string` | 按字符下标截取；负数 / 越界报错 |
+| `substr` | `start: int32`, `len: int32` | `string` | 按字符下标截取；负数 / 越界报错 |
 | `split` | `sep: string` | `[string]` | 分隔为数组；空串按逐字符拆分 |
 | `trim` | — | `string` | 去除首尾空白 |
 | `to_upper` | — | `string` | 转大写 |
 | `to_lower` | — | `string` | 转小写 |
-| `to_int` | — | `i32` | 解析为 i32（同 `parse_i32`） |
-| `to_i64` | — | `i64` | 解析为 i64 |
-| `to_f64` | — | `f64` | 解析为 f64 |
+| `to_int` | — | `int32` | 解析为 int32（同 `parse_i32`） |
+| `to_i64` | — | `int64` | 解析为 int64 |
+| `to_f64` | — | `float64` | 解析为 float64 |
 | `replace` | `from: string`, `to: string` | `string` | 替换全部匹配 |
-| `index_of` | `needle: string` | `i64` | 子串首个字符下标；未找到返回 `-1` |
+| `index_of` | `needle: string` | `int64` | 子串首个字符下标；未找到返回 `-1` |
 
 ## 13. 组合示例
 
@@ -333,12 +333,12 @@ fn main() {
 
 ```wang
 fn main() {
-    var server: i64 = net.tcp_listen("127.0.0.1:9000");
+    var server: int64 = net.tcp_listen("127.0.0.1:9000");
     io.println("listening on 127.0.0.1:9000");
 
-    var count: i32 = 0;
+    var count: int32 = 0;
     while count < 2 {
-        var client: i64 = net.tcp_accept(server);
+        var client: int64 = net.tcp_accept(server);
         var data: string = net.tcp_recv(client, 1024);
         net.tcp_send(client, "echo: " + data);
         net.close(client);
@@ -391,7 +391,7 @@ fn main() {
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `gc.collect` | — | `i64` | 同步执行一次循环回收，返回被清空的堆槽位数 | 每 4096 次容器/对象分配也会自动触发一次 |
+| `gc.collect` | — | `int64` | 同步执行一次循环回收，返回被清空的堆槽位数 | 每 4096 次容器/对象分配也会自动触发一次 |
 
 ```wang
 class Node {
@@ -446,7 +446,7 @@ fn main() {
 | `crypto.sha256(text)` | `string` | `string` | SHA-256 小写十六进制 |
 | `crypto.sha512(text)` | `string` | `string` | SHA-512 小写十六进制 |
 | `crypto.hmac_sha256(key, text)` | `string, string` | `string` | HMAC-SHA-256 小写十六进制 |
-| `crypto.pbkdf2_sha256(password, salt, iterations)` | `string, string, i64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
+| `crypto.pbkdf2_sha256(password, salt, iterations)` | `string, string, int64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
 | `crypto.base64_encode(text)` | `string` | `string` | 标准 Base64 |
 | `crypto.base64_decode(text)` | `string` | `string` | 解码为 UTF-8 字符串；非法 UTF-8 以替换字符呈现 |
 | `crypto.hex_encode(text)` | `string` | `string` | UTF-8 字节转小写十六进制 |
@@ -495,12 +495,12 @@ native 与 AOT 可用；Wasm 显式不支持。返回 `json` 对象：
 |---|---|---|---|
 | `http.get(url)` | `string` | `json` | HTTP/HTTPS GET；跟随重定向；非 2xx 也返回 status/body |
 | `http.post(url, body)` | `string, string` | `json` | `content-type: text/plain; charset=utf-8` |
-| `http.serve(port, handler)` | `i32, string` | `void` | 阻塞式 HTTP/1.1 服务端；每个请求调用 `handler(raw_request) -> string` |
+| `http.serve(port, handler)` | `int32, string` | `void` | 阻塞式 HTTP/1.1 服务端；每个请求调用 `handler(raw_request) -> string` |
 | `http.method(request)` | `string` | `string` | 请求行方法，如 `GET` |
 | `http.path(request)` | `string` | `string` | 请求路径，去掉 query |
 | `http.query(request)` | `string` | `string` | 原始 query 串，不含 `?` |
 | `http.header(request, name)` | `string, string` | `string` | 大小写不敏感读取请求头；缺失返回空串 |
-| `http.response(status, content_type, body)` | `i64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
+| `http.response(status, content_type, body)` | `int64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
 
 ```wang
 fn main() {
