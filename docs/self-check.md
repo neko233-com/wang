@@ -29,7 +29,7 @@
 | 全部测试 | `cargo test --workspace` | 通过；workspace 共 59 个测试 |
 | 格式化 | `wang format . --check` | `53 file(s) checked, 0 formatted` |
 | 示例检查 | `wang check` 逐个跑 `examples/**/*.wang` | 20 个全部通过 |
-| 并行测试 | `wang test examples\tests.wang -j 8` | 8 passed，1 skipped，9 total，8 threads |
+| 并行测试 | `wang test examples\tests.wang -j 8` | 11 passed，1 skipped，12 total，8 threads |
 | 数组字面量 | `let xs = [1, 2, 3]` / `[1, 2.5, 3]` | 解释器输出 `2` / `3.5`；AOT 同输出；新增 core 回归 |
 | 解释器样例 | hello / tour / async / gc / interface / logging | 输出与文档基线一致 |
 | AOT 对齐 | hello / class / tour / gc / interface / logging / generics | 七类 stdout 与解释器逐字节一致 |

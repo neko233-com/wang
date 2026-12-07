@@ -704,7 +704,7 @@ error: `await` is only allowed inside an `async fn`
 
 - **`wang test`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：收集挂 `@test` 注解的函数，按 `-j/--jobs` 并发执行。
   - 探测命令：`target\debug\wang.exe test examples\tests.wang -j 2`
-  - 实测输出：`running 9 test(s) with 8 thread(s)`，逐条 `test <name> ... ok (0 ms)`；`@skip` 显示 `skipped`，末尾 `result: 8 passed, 1 skipped, 0 failed, 9 total`。
+  - 实测输出：`running 12 test(s) with 8 thread(s)`，逐条 `test <name> ... ok (0 ms)`；`@skip` 显示 `skipped`，末尾 `result: 11 passed, 1 skipped, 0 failed, 12 total`。
 - **`wang task`** `[implemented]`（基础）：读取最近的 `wang.tasks.toml`（从当前目录向上查找），支持任务依赖、`{{vars}}` / `{{args}}` 展开与退出码透传；`wang task <name> -- arg1 arg2` 把 `{{args}}` 替换为参数串。
   - 探测命令：`target\debug\wang.exe task --list`
   - 实测输出：列出 `wang.tasks.toml` 中登记的任务名与描述。
