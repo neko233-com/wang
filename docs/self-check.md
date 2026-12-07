@@ -55,7 +55,7 @@
 | 外部官方库 | 5 个库的 `wang test` + AOT smoke | redis 3 / mysql 3 / cache 3 / guava 6 / dborm 6 通过；外部库 AOT smoke 通过（mysql 仅 SQL builder，dborm 仅 pool/session/builder，wire client 均未实现）；redis 真实 TCP mock 在 AOT 下输出 `PONG`/`bar`/`true` |
 | 官方库目录 | `.\scripts\sync-libraries.ps1`；`git -C libraries/<lib> log/tag` | 5 个外部仓库均 `[keep]`，`main` 与 tag 已推送 GitHub；`wang-datetime` / `wang-cron` / `wang-cli` 为冻结镜像，不在同步清单 |
 | 站点 | `node tests/site_smoke.mjs` | `site smoke ok: 3 pages, wasm 1217 KB` |
-| 线上部署 | `.\scripts\deploy-site.ps1` | `cf deploy wang` 成功；Version ID `8629b1ec-df05-4cca-a1bf-3be2e3684501` |
+| 线上部署 | `.\scripts\deploy-site.ps1` | `cf deploy wang` 成功；Version ID `3fd6a5fa-4d1b-4c2d-97a9-8da3c8c87855` |
 | 线上验证 | 请求 `wang.neko233.com` 首页 / docs / playground | 三个页面均 HTTP 200；首页含“内置”、`wang-guava`、`wang-dborm` 与 21 个外部库测试说明 |
 
 ## 3. 仍然缺的能力
