@@ -108,7 +108,7 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - `interface` + `implements` + 运行时动态分派，支持跨模块 `module.Interface`。
 - Java 风格注解标 class / field / method / global；`reflect.type_of`、`kind`、`fields`、`annotations`、`has`、`get`、`field_type`、`field_annotations`、`field_get`。
 - `let` / `var`、`if` / `else`、`while`、`for i in 0..n`、`break`、`continue`、`return`。
-- `wang func f(args);` 协程：native 为固定大小 M:N 工作线程池 + 每任务隔离 VM；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。`go` 不是 Wang 关键字。
+- `wang func f(args);` 协程：native 为可增长 M:N 工作线程池 + 每任务隔离 VM（初始 worker 数取可用并行度，协程在 `task.join` 阻塞时按需扩容，上限 1024）；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。`go` 不是 Wang 关键字。
 - `Channel<T>` / `Task` / `CancellationToken`，Kotlin 风格工厂与方法：`channel.create/buffered/unlimited/rendezvous/select`、`send/trySend/receive/tryReceive/receiveOr/close`、`task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`、`cancel.token/cancel/isCancelled/throwIfCancelled`。取消在语句、循环与阻塞通道操作处协作检查。
 - `thread.id` / `thread.available_parallelism` / `thread.yield_now` 运行时探测；wasm 分别返回 `0` / `1` / 协作让出。不开放裸线程创建 `thread.create`。
 - UFCS 扩展方法：首参数接收该类型的自由函数，可直接写成 `value.method(...)`。

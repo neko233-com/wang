@@ -706,10 +706,10 @@ fn main() {
 边界与已知约束：
 
 - 实现分两套调度：
-  - native：固定大小的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。worker 数取 `available_parallelism()`，至少 1。
+  - native：可增长的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。初始 worker 数取 `available_parallelism()`，至少 1；协程在 `task.join` 阻塞时按需扩容，上限 1024。
   - wasm32：单线程协作式任务队列，`wang func` 只入队；`time.sleep_ms`、`thread.yield_now()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
 - **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
-- **执行模型是运行到完成**：`time.sleep_ms` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或阻塞感知扩容。这不是 Go runtime 的完整 goroutine 调度器。
+- **执行模型是运行到完成**：`time.sleep_ms` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或通用阻塞感知扩容。`task.join` 是唯一会主动扩容的阻塞点。
 - worker 内 panic 会被捕获并打印 `[wang] a coroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
 - 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
 - 仅支持 Wang 代码内的自由函数；不能 `wang func` 一个 `extern fn`。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
@@ -887,7 +887,7 @@ error: `await` is only allowed inside an `async fn`
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
-| `wang func` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
+| `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`task.join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
 | AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |

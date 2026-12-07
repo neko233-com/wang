@@ -14,7 +14,7 @@
   - `hot var` + `wang run -w` 进程内重载 [implemented]；`.wanglib` 整包模块卸载/装载 [implemented]；按单 module 增量 AST 替换 [planned]
   - Git tag 包管理、`wang.lock`、依赖解析 [implemented]
   - native TCP/UDP/WebSocket [implemented]
-  - `wang func` 协程 [implemented]（native 固定工作线程池 M:N，运行到完成；wasm 单线程 FIFO；`Channel` / `Task` / `CancellationToken` 与协作取消已接入）；`wang test` / `wang task` 基础版 [implemented]
+  - `wang func` 协程 [implemented]（native 可增长 M:N 工作池，`task.join` 阻塞时扩容；wasm 单线程 FIFO；`Channel` / `Task` / `CancellationToken` 与协作取消已接入）；`wang test` / `wang task` 基础版 [implemented]
   - class 方法调用链已通；方法参数参与算术已修复，回归测试 `class_methods_dispatch_with_field_mutation` 已入库 [implemented]
   - native AOT / wang2cpp [implemented]：`wang build-cpp` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
   - `wang build-bin` Cranelift AOT [implemented: 核心子集]：`CheckedProject` → Cranelift IR → 原生对象 → C 运行时；`--vm` 保留旧运行时包，`--no-plugins` 支持极致性能网关

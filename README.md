@@ -109,7 +109,7 @@ Implemented and exercised:
 - `interface` + `implements` + runtime dispatch, including cross-module interfaces.
 - Java-style annotations on class/field/method/global; `reflect.type_of`, `kind`, `fields`, `annotations`, `has`, `get`, `field_type`, `field_annotations`, `field_get`.
 - `let` / `var`, `if` / `else`, `while`, `for i in 0..n`, `break`, `continue`, `return`.
-- `wang func f(args);` coroutines: native uses a fixed M:N worker pool with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit. `go` is not a Wang keyword.
+- `wang func f(args);` coroutines: native uses a growable M:N worker pool (initial size = available parallelism, grows up to 1024 when a coroutine blocks in `task.join`) with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit. `go` is not a Wang keyword.
 - `Channel<T>`, `Task`, and `CancellationToken` with Kotlin-style factories and methods: `channel.create/buffered/unlimited/rendezvous/select`, `send/trySend/receive/tryReceive/receiveOr/close`, `task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`, `cancel.token/cancel/isCancelled/throwIfCancelled`. Cancellation is cooperative at statement, loop, and blocking-channel checkpoints.
 - `thread.id`, `thread.available_parallelism`, and `thread.yield_now` for runtime/thread probing; wasm reports `0` / `1` / cooperative yield. There is no raw `thread.create`.
 - UFCS extension methods: a free function whose first parameter accepts the receiver is callable as `value.method(...)`.

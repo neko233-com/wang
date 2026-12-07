@@ -1139,6 +1139,38 @@ fn main() {
 }
 
 #[test]
+fn nested_task_join_grows_the_worker_pool() {
+    let source = r#"
+fn child(ch: Channel<int>) {
+    ch.send(1);
+}
+
+fn parent(ch: Channel<int>) {
+    let task: Task = task.launch(child, ch);
+    if (task.join()) {
+        ch.send(2);
+    }
+}
+
+fn main() {
+    let n = 64;
+    let ch: Channel<int> = channel.unlimited();
+    for i in 0..n {
+        wang func parent(ch);
+    }
+    var sum: int = 0;
+    for i in 0..n * 2 {
+        sum = sum + ch.receive();
+    }
+    io.println("{sum}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "192\n");
+}
+
+#[test]
 fn cancellation_tokens_cancel_every_task_that_shares_them() {
     let source = r#"
 fn spin(token: CancellationToken) {

@@ -352,6 +352,7 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        vm.grow_scheduler();
         let mut done = slot.done.lock().expect("task state poisoned");
         while !*done {
             done = slot.finished.wait(done).expect("task state poisoned");

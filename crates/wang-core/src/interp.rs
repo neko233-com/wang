@@ -247,6 +247,15 @@ impl<H: Host> Vm<H> {
         self.in_worker = true;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn grow_scheduler(&self) {
+        if self.in_worker {
+            if let Some(scheduler) = &self.scheduler {
+                scheduler.grow();
+            }
+        }
+    }
+
     pub(crate) fn set_cancel_flag(&mut self, flag: Arc<AtomicBool>) {
         self.cancel_flag = Some(flag);
     }

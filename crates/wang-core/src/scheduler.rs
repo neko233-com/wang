@@ -31,8 +31,10 @@ struct State {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Scheduler {
     tx: mpsc::Sender<Job>,
+    rx: Arc<Mutex<mpsc::Receiver<Job>>>,
     state: Arc<State>,
     parallelism: usize,
+    workers: AtomicUsize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,24 +60,33 @@ impl Scheduler {
         });
         let rx = Arc::new(Mutex::new(rx));
         for index in 0..parallelism {
-            let rx = rx.clone();
-            let state = state.clone();
-            let _ = std::thread::Builder::new()
-                .name(format!("wang-worker-{index}"))
-                .spawn(move || {
-                    crate::builtins::set_worker_thread_id(index as i64 + 2);
-                    worker_loop(rx, state)
-                });
+            spawn_worker(rx.clone(), state.clone(), index);
         }
         Arc::new(Self {
             tx,
+            rx,
             state,
             parallelism,
+            workers: AtomicUsize::new(parallelism),
         })
     }
 
     pub(crate) fn parallelism(&self) -> usize {
         self.parallelism
+    }
+
+    /// Grow the worker pool when a coroutine blocks in `task.join`. A fixed
+    /// pool can deadlock when every worker is a parent waiting for a child
+    /// that is still queued; Go grows its M set for the same reason.
+    pub(crate) fn grow(&self) {
+        let index = self.workers.fetch_add(1, Ordering::SeqCst);
+        if index >= 1024 {
+            self.workers.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        if !spawn_worker(self.rx.clone(), self.state.clone(), index) {
+            self.workers.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     pub(crate) fn submit(
@@ -165,6 +176,17 @@ impl Drop for TaskFinishGuard {
             crate::builtins::task_finish(id);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_worker(rx: Arc<Mutex<mpsc::Receiver<Job>>>, state: Arc<State>, index: usize) -> bool {
+    std::thread::Builder::new()
+        .name(format!("wang-worker-{index}"))
+        .spawn(move || {
+            crate::builtins::set_worker_thread_id(index as i64 + 2);
+            worker_loop(rx, state)
+        })
+        .is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

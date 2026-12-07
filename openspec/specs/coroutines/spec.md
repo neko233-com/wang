@@ -16,7 +16,7 @@
 | R6-channel-task-cancel | 通道、任务与协作取消 | [implemented]（native / wasm） |
 | R7-thread-info | `thread.id` / `available_parallelism` / `yield_now` | [implemented] |
 
-> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用固定大小的工作线程池（M:N，逻辑协程数可大于 OS 线程数）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
+> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`task.join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
 
 ---
 
@@ -49,7 +49,7 @@
 
 ### R3-scheduling-model — M:N 工作线程池与隔离 VM [implemented]
 
-native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的固定大小工作线程池（M:N）：任务数 MAY 大于 worker 数；worker 数取 `available_parallelism()`，至少为 1。每个任务 MUST 在独立 `Vm<StdHost>` 中重新装载程序；不与主 VM 共享全局表、作用域或可变状态。
+native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:N 工作线程池：任务数 MAY 大于 worker 数；初始 worker 数取 `available_parallelism()`，至少为 1；协程在 `task.join` 阻塞时 MAY 扩容，上限 1024。每个任务 MUST 在独立 `Vm<StdHost>` 中重新装载程序；不与主 VM 共享全局表、作用域或可变状态。
 
 - 依据：`scheduler.rs`（`Scheduler::new`、`submit`、`wait`、`worker_loop`）、`interp.rs::spawn_coroutine` / `join_coroutines`
 - 约束 1：装载 `preserve_hot = false`，协程内看不到主 VM 的 `hot var` 当前值，也不写回主 VM。

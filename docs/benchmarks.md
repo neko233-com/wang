@@ -39,7 +39,7 @@ machine is dominated by process launch, not Wang initialization.
 - **The interpreter is a development and hot-reload runtime, not a compute
   runtime.** A 600× gap on a tight integer loop is expected; keep hot paths in
   AOT or move them into native builtins.
-- **Spawn is relatively cheap** because the scheduler submits to a fixed M:N
+- **Spawn is relatively cheap** because the scheduler submits to a growable M:N
   pool instead of creating an OS thread per task, but every scheduled task
   still constructs and loads a fresh `Vm`. The 1,000-task result includes that
   cost.

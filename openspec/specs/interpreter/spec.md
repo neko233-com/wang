@@ -101,7 +101,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 
 ### R8-coroutine-args — `wang func` 基础并发与参数可拷贝限制 [implemented]（基础，M:N 任务池，无取消；截至 2026-12-07 构建实测）
 
-`wang func f(args)` 语句已可解析并执行：派生任务提交到固定大小 M:N 工作池，在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部任务；无结构化生命周期、无取消句柄、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
+`wang func f(args)` 语句已可解析并执行：派生任务提交到可增长 M:N 工作池，在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部任务；`task.join` 阻塞时按需扩容。无结构化生命周期、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
 
 - 依据：`crates/wang-core/src/interp.rs`（`spawn_coroutine`、`join_coroutines`、`SendValue::from_value`）、`scheduler.rs`；探测命令 `target\debug\wang.exe run examples\coroutine.wang`
 - 约束：跨任务传值经 `SendValue` 拷贝，仅覆盖 Void/Bool/Int/UInt/Float/Str/Array/List 嵌套；Map/Set/Queue/Obj/Json 不可跨任务传递（此限制基于源码核对，未逐条实机验证）。wasm32 下 `wang func` 使用单线程 FIFO 协作队列，不再是“不可用”；线程内为独立 Vm，不共享主流程全局可变状态。
