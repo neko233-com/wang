@@ -222,6 +222,14 @@ jobs:
           test -f dist-wasm/index.html
           test -f dist-wasm/wang_wasm.wasm
           node tests/wasm_smoke.mjs dist-wasm
+          cargo run -p wang-cli -- build examples/coroutine.wang --target wasm -o dist-wasm-coroutine 2>/dev/null
+          node tests/wasm_coroutine_smoke.mjs dist-wasm-coroutine
+          cargo run -p wang-cli -- build examples/web_thread.wang --target wasm -o dist-wasm-web-thread 2>/dev/null
+          node tests/wasm_single_thread_smoke.mjs dist-wasm-web-thread
+          cargo run -p wang-cli -- build examples/linq.wang --target wasm -o dist-wasm-linq 2>/dev/null
+          node tests/wasm_smoke.mjs dist-wasm-linq
+          cargo run -p wang-cli -- build examples/mn.wang --target wasm -o dist-wasm-mn 2>/dev/null
+          node tests/wasm_smoke.mjs dist-wasm-mn
 
       # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
       - name: Assert `--emit-cpp` generates hello.cpp
@@ -265,6 +273,19 @@ jobs:
           ./target/release/wang build-cpp examples/stdlib_cli.wang -o dist-aot-cli
           ./dist-aot-cli/stdlib_cli > /tmp/cli-aot.txt
           diff -u /tmp/cli-interp.txt /tmp/cli-aot.txt
+
+      - name: AOT LINQ and M:N goroutines
+        run: |
+          ./target/release/wang run examples/linq.wang > /tmp/linq-interp.txt
+          ./target/release/wang build-cpp examples/linq.wang -o dist-aot-linq
+          ./dist-aot-linq/linq > /tmp/linq-aot.txt
+          diff -u /tmp/linq-interp.txt /tmp/linq-aot.txt
+          ./target/release/wang build-cpp examples/mn.wang -o dist-aot-mn
+          ./dist-aot-mn/mn > /tmp/mn-aot.txt
+          test "$(grep -c '^worker ' /tmp/mn-aot.txt)" = "32"
+          grep -q '^main end$' /tmp/mn-aot.txt
+          ./target/release/wang build-cpp examples/stdlib_ext.wang -o dist-aot-stdlib
+          ./dist-aot-stdlib/stdlib_ext | grep -q '^stdlib ext ok$'
 
   windows-msi:
     name: Windows MSI packaging
