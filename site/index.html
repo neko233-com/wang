@@ -371,7 +371,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
       <div class="section-head reveal">
         <p class="section-no">05 / 官方能力</p>
         <h2>常用能力内置，<br>可选生态独立成库。</h2>
-        <p class="section-lede">datetime 与 cron 编译进语言，<code>import</code> 即用，不写依赖。其余官方库各自独立 Git 仓库、独立打 tag；主仓库只维护清单和同步脚本，消费方按 Go module 的方式用 <code>git + tag</code> 或 <code>path</code> 引入。</p>
+        <p class="section-lede">datetime、cron 与 cli 编译进语言，<code>import</code> 即用，不写依赖。其余官方库各自独立 Git 仓库、独立打 tag；主仓库只维护清单和同步脚本，消费方按 Go module 的方式用 <code>git + tag</code> 或 <code>path</code> 引入。</p>
       </div>
 
       <div class="stdlib-grid">
@@ -388,8 +388,8 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
           <code>cron.next("*/15 * * * *", epoch_ms)</code>
         </article>
         <article class="std-card reveal">
-          <span class="std-no">03 · 外部库</span>
-          <h3>wang-cli</h3>
+          <span class="std-no">03 · 内置</span>
+          <h3>cli</h3>
           <p>Bubble Tea / Lip Gloss 方向的终端渲染：ANSI 颜色、真彩色、表格、进度条、Spinner、光标与超链接。</p>
           <code>table.add_row(["name", "score"])</code>
         </article>
@@ -425,7 +425,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         </article>
       </div>
 
-      <p class="section-lede">状态说明：datetime 7 + cron 5 的内置包测试通过，解释器 / AOT / Wasm / <code>.wanglib</code> 共用同一份源码。外部库 cli / redis / cache / mysql / guava / dborm 共 24 个测试通过；redis 真实 TCP mock 在 AOT 下已验证；mysql 的 SQL builder、dborm 的 pool/session/builder AOT 通过，但两者的 wire client 都未实现。六个外部库已推送到 GitHub（`main` + tag），消费方可固定 tag、commit 或使用 <code>path</code>。清单与规则见 <code>docs/libraries.md</code>。</p>
+      <p class="section-lede">状态说明：datetime 7 + cron 5 + cli 3 的内置包测试通过，解释器 / AOT / Wasm / <code>.wanglib</code> 共用同一份源码。外部库 redis / cache / mysql / guava / dborm 共 21 个测试通过；redis 真实 TCP mock 在 AOT 下已验证；mysql 的 SQL builder、dborm 的 pool/session/builder AOT 通过，但两者的 wire client 都未实现。五个外部库已推送到 GitHub（`main` + tag），消费方可固定 tag、commit 或使用 <code>path</code>。清单与规则见 <code>docs/libraries.md</code>。</p>
 
       <div class="cta-band reveal">
         <div><p class="section-no">SYNC</p><h3>一条命令拉齐官方库。</h3><p>不是 submodule。已有工作区不被覆盖，缺失远端只警告不破坏本地仓库。</p></div>
@@ -464,7 +464,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
           <div class="dl-info">
             <p class="dl-kicker" id="dlKicker">WINDOWS · X64</p>
             <h3 id="dlTitle">wang v0.1.0</h3>
-            <p id="dlMeta">静态二进制 · .zip · 等待发布信息</p>
+            <p id="dlMeta">Windows MSI · 等待发布信息</p>
           </div>
           <a class="btn btn-primary btn-download" id="downloadBtn" href="https://github.com/neko233-com/wang/releases" target="_blank" rel="noreferrer">
             <span>下载</span>

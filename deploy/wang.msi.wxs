@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Wang"
+      Manufacturer="neko233-com"
+      Version="$(var.Version)"
+      UpgradeCode="62177FD4-EE27-410F-A1FD-F8F04350888F"
+      Scope="perMachine"
+      Compressed="yes">
+
+    <MajorUpgrade AllowDowngrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Wang" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Wang" Level="1">
+      <ComponentGroupRef Id="WangFiles" />
+      <ComponentRef Id="WangPath" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="WangFiles" Directory="INSTALLFOLDER">
+      <Component Id="WangExe" Guid="*">
+        <File Id="WangExeFile" Source="$(var.SourceDir)\wang.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="WangPath" Directory="INSTALLFOLDER" Guid="A7C4E2B1-5D6F-4A8B-9C0D-1E2F3A4B5C6D">
+      <RegistryValue Root="HKLM" Key="Software\neko233\Wang" Name="InstallDir"
+                     Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <Environment Id="WangPathEnv" Name="PATH" Value="[INSTALLFOLDER]"
+                   Permanent="no" Part="last" Action="set" System="yes" />
+    </Component>
+  </Fragment>
+</Wix>

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "published": true,
-  "note": "External libraries are published on GitHub with main branches and tags. datetime and cron are built-in packages embedded in the compiler, not external libraries; legacy copies under libraries/wang-datetime and libraries/wang-cron are frozen mirrors and are not synced.",
+  "note": "External libraries are published on GitHub with main branches and tags. datetime, cron and cli are built-in packages embedded in the compiler, not external libraries; legacy copies under libraries/wang-datetime, libraries/wang-cron and libraries/wang-cli are frozen mirrors and are not synced.",
   "builtin_packages": [
     {
       "name": "datetime",
@@ -20,19 +20,18 @@
       "aot": true,
       "wasm": true,
       "description": "Five-field cron parser, matching, next occurrence, names, lists, ranges, steps"
+    },
+    {
+      "name": "cli",
+      "source": "crates/wang-core/stdlib/cli.wang",
+      "tests": "crates/wang-core/stdlib/tests/cli.wang",
+      "status": "implemented",
+      "aot": true,
+      "wasm": true,
+      "description": "ANSI colors, truecolor, tables, progress bars, spinners, cursor and hyperlink helpers"
     }
   ],
   "libraries": [
-    {
-      "name": "wang-cli",
-      "path": "libraries/wang-cli",
-      "remote": "https://github.com/neko233-com/wang-cli.git",
-      "tag": "v0.1.0",
-      "status": "implemented",
-      "aot": true,
-      "tests": 3,
-      "description": "ANSI colors, tables, progress bars, spinners, terminal helpers"
-    },
     {
       "name": "wang-redis",
       "path": "libraries/wang-redis",

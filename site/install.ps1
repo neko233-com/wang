@@ -161,13 +161,20 @@ if ($arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
 } else {
     $target = "x86_64-pc-windows-msvc"
 }
-$assetName = "wang-$ver-$target.zip"
+$assetName = "wang-$ver-$target.msi"
 $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+$assetKind = "msi"
 if (-not $asset -and $arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
     Write-Host "[wang] 该版本没有 Windows ARM64 资产，回退到 x64（Windows ARM64 通过 x64 仿真运行）。" -ForegroundColor Yellow
     $target = "x86_64-pc-windows-msvc"
+    $assetName = "wang-$ver-$target.msi"
+    $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+}
+if (-not $asset) {
+    # Historical releases before the MSI switch shipped a zip. Keep them usable.
     $assetName = "wang-$ver-$target.zip"
     $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+    $assetKind = "zip"
 }
 if (-not $asset) {
     $available = ($release.assets | ForEach-Object { $_.name }) -join ", "
@@ -187,12 +194,22 @@ New-Item -ItemType Directory -Force -Path $VersionsDir | Out-Null
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("wang-install-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    $zip = Join-Path $tmp $assetName
-    Download-File $asset.browser_download_url $zip | Out-Null
-    Verify-Checksum $zip $assetName $release
-    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
+    $package = Join-Path $tmp $assetName
+    Download-File $asset.browser_download_url $package | Out-Null
+    Verify-Checksum $package $assetName $release
+    if ($assetKind -eq "msi") {
+        $extract = Join-Path $tmp "extract"
+        New-Item -ItemType Directory -Force -Path $extract | Out-Null
+        $msiArgs = @("/a", "`"$package`"", "/qn", "TARGETDIR=`"$extract`"")
+        $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
+        if ($proc.ExitCode -ne 0) {
+            throw "msiexec /a 解包失败，退出码 $($proc.ExitCode)"
+        }
+    } else {
+        Expand-Archive -LiteralPath $package -DestinationPath $tmp -Force
+    }
     $exe = Get-ChildItem -LiteralPath $tmp -Filter "wang.exe" -Recurse | Select-Object -First 1
-    if (-not $exe) { throw "归档中没有 wang.exe" }
+    if (-not $exe) { throw "安装包中没有 wang.exe" }
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Copy-Item -LiteralPath $exe.FullName -Destination (Join-Path $targetDir "wang.exe") -Force
     Switch-Current $ver

@@ -256,7 +256,7 @@ feat(aot): align native codegen output with interpreter
 - 部署工具只允许 `cf` CLI（Cloudflare 官方 CLI）；禁止 wrangler。cf 1.0 的 `cf pages deploy` 已废弃，使用 `.\scripts\deploy-site.ps1` 或 `cf deploy wang`。
 - 下载源由站点前端自动测速选择 GitHub 直连 / `ghfast.top` / `gh-proxy.com`，并允许手动切换；版本列表来自 GitHub Releases，旧版本必须可选。
 - 安装脚本 `scripts/install.ps1` 与 `scripts/install.sh` 必须保留已安装版本目录，支持 `-List` / `--list` 与 `-Use` / `--use` 回滚。
-- 资产命名固定为 `wang-<version>-<target>.zip`（Windows）或 `.tar.gz`（Unix），安装脚本依赖该命名，不得随意改动。
+- Windows 资产固定为 `wang-<version>-<target>.msi`（x64 / ARM64），Unix 为 `.tar.gz`；安装脚本依赖该命名，不得随意改动。MSI 由 WiX v5 按 `deploy/wang.msi.wxs` 生成，安装到 `Program Files\Wang` 并追加系统 PATH；`install.ps1` 用 `msiexec /a` 管理性解包以保留版本目录与 `-Use` 回滚。
 
 ## 禁止清单
 

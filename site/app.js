@@ -70,7 +70,7 @@
 
   function releaseAssets(release) {
     return (release.assets || []).map((asset) => {
-      const m = /^wang-(v?\d+\.\d+\.\d+)-(.+?)\.(zip|tar\.gz)$/.exec(asset.name);
+      const m = /^wang-(v?\d+\.\d+\.\d+)-(.+?)\.(msi|zip|tar\.gz)$/.exec(asset.name);
       if (!m) return null;
       return { ...asset, version: `v${normalizeVersion(m[1])}`, target: m[2], ext: m[3] };
     }).filter(Boolean);

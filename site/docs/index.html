@@ -333,24 +333,25 @@ wang add github.com/neko233-com/wang-ecs@v0.1.0</code></pre>
 
       <section id="libraries" class="docs-section">
         <h2>内置官方包与外部官方库</h2>
-        <p><code>datetime</code> 与 <code>cron</code> 编译进语言，<code>import</code> 即用，不需要 <code>wang.toml</code> 依赖。解释器、AOT、Wasm 与 <code>.wanglib</code> 共用同一份源码：</p>
+        <p><code>datetime</code>、<code>cron</code> 与 <code>cli</code> 编译进语言，<code>import</code> 即用，不需要 <code>wang.toml</code> 依赖。解释器、AOT、Wasm 与 <code>.wanglib</code> 共用同一份源码：</p>
         <pre><code><span class="kw">import</span> datetime;
 <span class="kw">import</span> cron;
+<span class="kw">import</span> cli;
 
 <span class="kw">fn</span> main() {
     <span class="kw">let</span> now = datetime.now();
     io.println(now.format(<span class="str">"yyyy-MM-dd HH:mm:ss"</span>));
     io.println(cron.next(<span class="str">"*/15 * * * *"</span>, now.to_epoch_ms()));
+    io.println(cli.bold(<span class="str">"wang"</span>));
 }</code></pre>
         <p>其余官方库是 <code>libraries/</code> 下的独立 Git 仓库，不是 submodule。主仓库只跟踪清单与同步脚本；库自己拥有 tag、issue 与发布节奏。消费方式与普通 Git 依赖一致：</p>
         <pre><code><span class="comment">// wang.toml</span>
 [dependencies]
-cli = { git = <span class="str">"https://github.com/neko233-com/wang-cli"</span>, tag = <span class="str">"v0.1.0"</span> }
 redis = { git = <span class="str">"https://github.com/neko233-com/wang-redis"</span>, tag = <span class="str">"v0.1.0"</span> }</code></pre>
-        <p>本地开发用 <code>path</code> 依赖。当前外部库：cli（ANSI/表格/进度/Spinner）、redis（RESP2）、cache（TTL）、guava（字符串/集合/限流）、dborm（连接池/Session/Repository，partial）、mysql（SQL builder，wire client 为 partial）。</p>
+        <p>本地开发用 <code>path</code> 依赖。datetime / cron / cli 是内置包，直接 <code>import</code>；当前外部库：redis（RESP2）、cache（TTL）、guava（字符串/集合/限流）、dborm（连接池/Session/Repository，partial）、mysql（SQL builder，wire client 为 partial）。</p>
         <pre><code>.\scripts\sync-libraries.ps1          <span class="comment"># clone missing</span>
 .\scripts\sync-libraries.ps1 -Pull    <span class="comment"># fetch + fast-forward</span></code></pre>
-        <p>datetime 7 + cron 5 的内置包测试通过；cli / redis / cache / guava 的外部库测试与 AOT smoke 已通过；dborm 的 pool/session/builder AOT 通过、mysql 的 SQL builder AOT 通过，但两者的 wire client 在二进制安全传输落地前不可用。完整状态与库规则见 <code>docs/libraries.md</code>。</p>
+        <p>datetime 7 + cron 5 + cli 3 的内置包测试通过；redis / cache / guava 的外部库测试与 AOT smoke 已通过；dborm 的 pool/session/builder AOT 通过、mysql 的 SQL builder AOT 通过，但两者的 wire client 在二进制安全传输落地前不可用。完整状态与库规则见 <code>docs/libraries.md</code>。</p>
       </section>
 
       <section id="platform-stdlib" class="docs-section">

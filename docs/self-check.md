@@ -50,13 +50,13 @@
 | AOT WebSocket | AOT `examples/ws_echo.wang` 服务端 + `examples/ws_client.wang` 客户端 | 服务端 `recv=hello`，客户端 `reply=echo:hello`，退出码 0 |
 | AOT 泛型类 | `class Box<T>` / `Pair<T,U>` 编译 native | AOT 输出 `42`，与解释器一致 |
 | mock | `wang test examples\mock.wang -j 3`；`mock_registry_replaces_values` | 3 passed；`mock.set/get/has/clear` 通过 |
-| 内置官方包 | datetime / cron 的 `wang test` + 解释器 / AOT / Wasm / `.wanglib` | datetime 7 + cron 5 通过；`examples/stdlib_datetime_cron.wang` 解释器与 AOT 输出逐行一致；Wasm smoke 通过 |
+| 内置官方包 | datetime / cron / cli 的 `wang test` + 解释器 / AOT / Wasm / `.wanglib` | datetime 7 + cron 5 + cli 3 通过；`examples/stdlib_datetime_cron.wang` 与 `examples/stdlib_cli.wang` 解释器与 AOT 输出逐行一致；Wasm smoke 通过（含 cli） |
 | Go 风格语法 | `examples\syntax_style.wang` 解释器 + AOT；`cargo test -p wang-core --test language` | 解释器与 AOT 均输出 `alive: Neko`、`count=3 token=255 ratio=1.5`；29 个语言测试通过；class 字段 `;`、`if (cond)`、`int`/`byte`/`float64` 已可用；指针仍 `[planned]` |
-| 外部官方库 | 6 个库的 `wang test` + AOT smoke | cli 3 / redis 3 / mysql 3 / cache 3 / guava 6 / dborm 6 通过；外部库 AOT smoke 通过（mysql 仅 SQL builder，dborm 仅 pool/session/builder，wire client 均未实现）；redis 真实 TCP mock 在 AOT 下输出 `PONG`/`bar`/`true` |
-| 官方库目录 | `.\scripts\sync-libraries.ps1`；`git -C libraries/<lib> log/tag` | 6 个外部仓库均 `[keep]`，`main` 与 tag 已推送 GitHub；`wang-datetime` / `wang-cron` 为冻结镜像，不在同步清单 |
-| 站点 | `node tests/site_smoke.mjs` | `site smoke ok: 3 pages, wasm 1206 KB`（1,235,179 B） |
-| 线上部署 | `.\scripts\deploy-site.ps1` | `cf deploy wang` 成功；Version ID `66f63d95-77f8-4d6f-900b-e456b60af7ef` |
-| 线上验证 | 请求 `wang.neko233.com` 首页 / docs / playground | 三个页面均 HTTP 200；首页含“内置”、`wang-guava`、`wang-dborm` 与 24 个外部库测试说明 |
+| 外部官方库 | 5 个库的 `wang test` + AOT smoke | redis 3 / mysql 3 / cache 3 / guava 6 / dborm 6 通过；外部库 AOT smoke 通过（mysql 仅 SQL builder，dborm 仅 pool/session/builder，wire client 均未实现）；redis 真实 TCP mock 在 AOT 下输出 `PONG`/`bar`/`true` |
+| 官方库目录 | `.\scripts\sync-libraries.ps1`；`git -C libraries/<lib> log/tag` | 5 个外部仓库均 `[keep]`，`main` 与 tag 已推送 GitHub；`wang-datetime` / `wang-cron` / `wang-cli` 为冻结镜像，不在同步清单 |
+| 站点 | `node tests/site_smoke.mjs` | `site smoke ok: 3 pages, wasm 1217 KB` |
+| 线上部署 | `.\scripts\deploy-site.ps1` | `cf deploy wang` 成功；Version ID `8629b1ec-df05-4cca-a1bf-3be2e3684501` |
+| 线上验证 | 请求 `wang.neko233.com` 首页 / docs / playground | 三个页面均 HTTP 200；首页含“内置”、`wang-guava`、`wang-dborm` 与 21 个外部库测试说明 |
 
 ## 3. 仍然缺的能力
 

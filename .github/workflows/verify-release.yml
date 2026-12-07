@@ -95,17 +95,31 @@ jobs:
           $ver = $env:TAG.TrimStart("v")
           $target = "x86_64-pc-windows-msvc"
           $base = "https://github.com/neko233-com/wang/releases/download/$env:TAG"
-          $asset = "wang-$ver-$target.zip"
-          Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $asset
+          $asset = "wang-$ver-$target.msi"
+          try {
+            Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $asset
+          } catch {
+            # Historical releases before the MSI switch.
+            $asset = "wang-$ver-$target.zip"
+            Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $asset
+          }
           Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile SHA256SUMS
           $line = Get-Content SHA256SUMS | Where-Object { $_ -match [regex]::Escape($asset) + '$' }
           $expected = ($line -split '\s+')[0]
           $actual = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
           if ($expected -ne $actual) { throw "sha256 mismatch for $asset" }
-          Expand-Archive $asset -DestinationPath bin -Force
-          & .\bin\wang.exe version
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          if ($asset.EndsWith(".msi")) {
+            $proc = Start-Process msiexec.exe -ArgumentList @("/a", "`"$PWD\$asset`"", "/qn", "TARGETDIR=`"$PWD\bin`"") -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "msiexec /a failed: $($proc.ExitCode)" }
+          } else {
+            Expand-Archive $asset -DestinationPath bin -Force
+          }
+          $exe = Get-ChildItem -LiteralPath bin -Filter wang.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "wang.exe missing from $asset" }
+          & $exe.FullName version
           Set-Content -Encoding utf8 hello.wang 'fn main() { io.println("release ok"); }'
-          & .\bin\wang.exe run hello.wang
+          & $exe.FullName run hello.wang
 
           Invoke-WebRequest -UseBasicParsing https://wang.neko233.com/install.ps1 -OutFile install.ps1
           $env:GITHUB_TOKEN = "${{ github.token }}"

@@ -97,7 +97,7 @@
 - `[partial]` 跨模块 `interface` 文档旧写法清理：`docs/interface.md`、`docs/language-reference.md`、`interfaces-contracts` spec 已统一为 `alias.Interface`；`::` 仅作为检查器兼容输入，不是推荐语法。
 - `[implemented]` 自检修复：诊断 `-->` 路径去掉 Windows `\\?\` 前缀（UNC 保留）；`wang docker init` Dockerfile 按 `TARGETARCH` 选择 x86_64 / aarch64 musl 资产；`wang build-bin --mode lib` 显式拒绝并提示 `build-lib`；无标注数组字面量的数字字面量归一到 `int32` / `float64`，`[1,2,3]` 与 `[1,2.5,3]` 解释器/AOT 一致；注解读取支持 Java 风格 `value` 键映射首个位置参数。
 - `[implemented]` 站点同步：首页补 `pprof` / `analysis` / `wangui` 卡片，docs 补“打包模式”“性能与线上分析”，状态表补四行；`site_smoke` 通过。
-- **仍未完成**：GPU API / 桌面窗口宿主、移动端桥接编译/值编组、async 状态机、泛型约束/单态化、AOT TLS `https`/`wss`、HTTP 高层路由/streaming、自动 mock 生成、`wangui` 的 Wang 绑定、v0.1.1 发布；六个外部库已推送 GitHub `main` 与 tag（MySQL / DBORM 为 `v0.1.0-alpha.1`），`wang-mysql` 与 `wang-dborm` 的 wire client 仍为 `partial`。
+- **仍未完成**：GPU API / 桌面窗口宿主、移动端桥接编译/值编组、async 状态机、泛型约束/单态化、AOT TLS `https`/`wss`、HTTP 高层路由/streaming、自动 mock 生成、`wangui` 的 Wang 绑定、v0.1.1 发布；五个外部库已推送 GitHub `main` 与 tag（MySQL / DBORM 为 `v0.1.0-alpha.1`），`wang-cli` 已内置为 `import cli;`，`wang-mysql` 与 `wang-dborm` 的 wire client 仍为 `partial`。
 
 ### 已关闭的旧硬事实
 

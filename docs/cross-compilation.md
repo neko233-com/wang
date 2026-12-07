@@ -9,8 +9,8 @@
 |---|---|---|---|
 | Linux x86_64 | `x86_64-unknown-linux-musl` | `wang-<ver>-x86_64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
 | Linux arm64 | `aarch64-unknown-linux-musl` | `wang-<ver>-aarch64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
-| Windows x64 | `x86_64-pc-windows-msvc` | `wang-<ver>-x86_64-pc-windows-msvc.zip` | 系统 CRT |
-| Windows ARM64 | `aarch64-pc-windows-msvc` | `wang-<ver>-aarch64-pc-windows-msvc.zip` | 系统 CRT；v0.1.1 起纳入矩阵 |
+| Windows x64 | `x86_64-pc-windows-msvc` | `wang-<ver>-x86_64-pc-windows-msvc.msi` | 系统 CRT |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | `wang-<ver>-aarch64-pc-windows-msvc.msi` | 系统 CRT；v0.1.1 起纳入矩阵 |
 | macOS arm64 | `aarch64-apple-darwin` | `wang-<ver>-aarch64-apple-darwin.tar.gz` | 系统 libc |
 | macOS x64 | `x86_64-apple-darwin` | `wang-<ver>-x86_64-apple-darwin.tar.gz` | 系统 libc |
 
@@ -61,7 +61,8 @@ file dist/wang
 
 ## 5. 资产命名与安装器契约
 
-- 命名固定为 `wang-<version>-<target>.zip`（Windows）或 `.tar.gz`（Unix）。
+- 命名固定为 `wang-<version>-<target>.msi`（Windows）或 `.tar.gz`（Unix）。
+- Windows MSI 由 WiX v5 依据 `deploy/wang.msi.wxs` 生成，x64 与 ARM64 各一个；安装到 `Program Files\Wang` 并追加系统 PATH。`install.ps1` 用 `msiexec /a` 管理性解包到版本目录，保留 `-List` / `-Use` 回滚。
 - Release 同时上传 `install.ps1`、`install.sh`、`SHA256SUMS`、`LICENSE`。
 - 安装器按 target 选择资产，校验 `SHA256SUMS`，安装到 `versions/v<version>/` 后切换 `current`。
 - 旧版本目录永不自动删除；`-Use` / `--use` 即回滚。

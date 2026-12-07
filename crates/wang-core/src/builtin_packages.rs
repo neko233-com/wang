@@ -1,7 +1,8 @@
 //! Official packages that are part of the language, not external Git dependencies.
 //!
-//! The source is embedded into the compiler/VM so `import datetime;` and
-//! `import cron;` work in a fresh project with no `wang.toml` dependency.
+//! The source is embedded into the compiler/VM so `import datetime;`,
+//! `import cron;` and `import cli;` work in a fresh project with no
+//! `wang.toml` dependency.
 //! AOT and Wasm use the same embedded source through the normal loader.
 //!
 //! Only the standard library belongs here. Database clients, UI kits, and other
@@ -23,6 +24,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         name: "cron",
         version: "0.1.0",
         source: include_str!("../stdlib/cron.wang"),
+    },
+    BuiltinPackage {
+        name: "cli",
+        version: "0.1.0",
+        source: include_str!("../stdlib/cli.wang"),
     },
 ];
 
@@ -46,6 +52,7 @@ mod tests {
     fn builtins_are_named_and_non_empty() {
         assert!(lookup("datetime").is_some());
         assert!(lookup("cron").is_some());
+        assert!(lookup("cli").is_some());
         assert!(lookup("redis").is_none());
         for package in PACKAGES {
             assert!(!package.source.trim().is_empty(), "{}", package.name);

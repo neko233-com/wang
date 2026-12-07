@@ -7,7 +7,8 @@
 
 Release 资产命名：
 
-- `wang-<version>-x86_64-pc-windows-msvc.zip`
+- `wang-<version>-x86_64-pc-windows-msvc.msi`
+- `wang-<version>-aarch64-pc-windows-msvc.msi`
 - `wang-<version>-x86_64-apple-darwin.tar.gz`
 - `wang-<version>-aarch64-apple-darwin.tar.gz`
 - `wang-<version>-x86_64-unknown-linux-musl.tar.gz`
@@ -23,6 +24,14 @@ Windows：
 irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
+
+也可以直接运行 Release 里的 Windows MSI（x64 / ARM64）：
+
+```powershell
+msiexec /i .\wang-0.1.0-x86_64-pc-windows-msvc.msi
+```
+
+MSI 安装到 `Program Files\Wang` 并追加系统 PATH；`install.ps1` 仍使用按版本目录 + `current` junction，支持多版本回滚。
 
 macOS / Linux：
 

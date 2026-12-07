@@ -215,15 +215,18 @@ use the same source.
 |---|---|---|
 | `datetime` | `import datetime;` | Immutable Joda-Time-style date/time, formatting, parsing, fixed offsets, durations |
 | `cron` | `import cron;` | Five-field cron parser and next-occurrence engine |
+| `cli` | `import cli;` | ANSI/truecolor styling, tables, progress bars, spinners, cursor and hyperlink helpers |
 
 ```wang
 import datetime;
 import cron;
+import cli;
 
 fn main() {
     let now = datetime.now();
     io.println(now.format("yyyy-MM-dd HH:mm:ss"));
     io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    io.println(cli.bold("wang"));
 }
 ```
 
@@ -232,7 +235,6 @@ vendored here; the parent tracks only the catalog and sync scripts.
 
 | Library | Status | AOT | Purpose |
 |---|---|---|---|
-| [`wang-cli`](https://github.com/neko233-com/wang-cli) | implemented | yes | ANSI colors, tables, progress, spinner, terminal control |
 | [`wang-redis`](https://github.com/neko233-com/wang-redis) | implemented | yes | RESP2 client over TCP, offline RESP codec |
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | yes | In-process TTL cache |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
@@ -243,15 +245,14 @@ Each external library is consumed like a Go module, with a tag or a local path:
 
 ```toml
 [dependencies]
-cli = { git = "https://github.com/neko233-com/wang-cli", tag = "v0.1.0" }
 redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 ```
 
 ```powershell
 .\scripts\sync-libraries.ps1          # clone missing repositories
 .\scripts\sync-libraries.ps1 -Pull    # fetch and fast-forward existing ones
-wang task test-builtin                # datetime 7 + cron 5
-wang task test-libraries              # 24 external library tests
+wang task test-builtin                # datetime 7 + cron 5 + cli 3
+wang task test-libraries              # 21 external library tests
 wang task aot-libraries               # built-in and external AOT smokes
 ```
 
@@ -260,12 +261,12 @@ rules are in `docs/libraries.md`. "Implemented" means tests and both the
 interpreter and AOT smoke pass, not that every planned feature in the library
 README is present.
 
-The six external repositories are live on GitHub with `main` and version tags
+The five external repositories are live on GitHub with `main` and version tags
 (`v0.1.0`, or `v0.1.0-alpha.1` for the partial MySQL and DBORM libraries).
 Consumers can pin a tag, a commit, or a local `path`. The
-`libraries/wang-datetime` and `libraries/wang-cron` directories are frozen
-historical mirrors; the built-in sources under `crates/wang-core/stdlib/` are
-authoritative.
+`libraries/wang-datetime`, `libraries/wang-cron` and `libraries/wang-cli`
+directories are frozen historical mirrors; the built-in sources under
+`crates/wang-core/stdlib/` are authoritative.
 
 ## Hot reload and module replacement
 
@@ -333,7 +334,7 @@ Platform compliance is a hard design constraint:
 - Downloads auto-select GitHub direct or mirrors (`ghfast.top`, `gh-proxy.com`) and keep old versions selectable.
 - Installers keep `versions/v<version>/` and a `current` link, with `--list` / `--use` rollback.
 - Linux release binaries are static musl (`x86_64` and `aarch64`); Windows is MSVC x64/ARM64; macOS is arm64/x64. A release is not published until every gate passes.
-- Release assets are named `wang-<version>-<target>.zip` (Windows) or `.tar.gz` (Unix). Installers depend on this naming.
+- Release assets are named `wang-<version>-<target>.msi` (Windows) or `.tar.gz` (Unix). Installers depend on this naming.
 
 ## Install
 

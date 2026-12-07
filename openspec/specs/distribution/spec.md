@@ -32,14 +32,14 @@
 
 ### R2-download-selector — 下载选择器 [implemented]
 
-首页下载区 MUST 读取 `https://api.github.com/repos/neko233-com/wang/releases`，按平台/架构匹配资产名 `wang-<version>-<target>.zip|tar.gz`；API 不可读时 MUST 回退到站点自带 `releases.json`（发布时同步），只有静态清单也不可用时才显示“待发布”，不得伪造下载链接。
+首页下载区 MUST 读取 `https://api.github.com/repos/neko233-com/wang/releases`，按平台/架构匹配资产名 `wang-<version>-<target>.msi|tar.gz`；API 不可读时 MUST 回退到站点自带 `releases.json`（发布时同步），只有静态清单也不可用时才显示“待发布”，不得伪造下载链接。
 
 - 依据：`site/app.js`（`TARGETS`、`releaseAssets`、`assetFor`、`releases.json` 回退）、`site/releases.json`
 - 探测命令：浏览器打开首页，检查版本下拉、平台 tab、下载按钮 href；阻断 GitHub API 时仍应显示静态清单版本。
 - 约束：资产匹配严格按 target；Windows arm64 无产物时回退 x64 并标注。
 
 #### 场景
-- **Given** 一个已发布 Release 含 `wang-0.1.0-x86_64-pc-windows-msvc.zip`，**When** 选择 Windows x64，**Then** 下载按钮 href 指向该资产。
+- **Given** 一个已发布 Release 含 `wang-0.1.0-x86_64-pc-windows-msvc.msi`，**When** 选择 Windows x64，**Then** 下载按钮 href 指向该资产。
 - **Given** 仓库尚无 Release，**When** 打开首页，**Then** 显示“第一个公开版本正在走发布门禁”，按钮指向 `/releases`，控制台无异常。
 
 ### R3-mirror-auto — 镜像自动测速 [implemented]
@@ -68,7 +68,7 @@
 
 ### R5-installers — 安装器 [implemented]
 
-安装器 MUST 按平台/架构选资产、下载、校验 `SHA256SUMS`、解压、安装到版本目录并切换 current；校验失败 MUST 中止且不切换。
+安装器 MUST 按平台/架构选资产、下载、校验 `SHA256SUMS`、安装到版本目录并切换 current；校验失败 MUST 中止且不切换。Windows MUST 使用 MSI，安装器通过 `msiexec /a` 管理性解包，不要求管理员权限；MSI 直接安装时进入 `Program Files\Wang` 并追加系统 PATH。
 
 - 依据：`scripts/install.ps1`、`scripts/install.sh`
 - 探测命令：`.\scripts\install.ps1 -Version v0.1.0`；`sh scripts/install.sh --version v0.1.0`
@@ -80,19 +80,19 @@
 
 ### R6-cross-matrix — 交叉编译矩阵 [implemented]
 
-Release MUST 产出五个 target：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`aarch64-apple-darwin`、`x86_64-apple-darwin`；Linux 产物 MUST 静态链接；单二进制 MUST ≤ 8 MiB。
+Release MUST 产出六个 target：`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin`、`x86_64-apple-darwin`；Windows 产物 MUST 为 MSI（x64 / ARM64 各一个），Linux 产物 MUST 静态链接；单二进制 MUST ≤ 8 MiB。
 
 - 依据：`.github/workflows/release.yml`、`.cargo/config.toml`、`rust-toolchain.toml`
 - 探测命令：CI job 的 `file` / size 步骤；本地 `cargo check -p wang-cli --target x86_64-unknown-linux-musl`
 - 约束：任一平台失败即整体失败；不得用 glibc 产物替代 musl。
 
 #### 场景
-- **Given** 打 tag `v0.1.0`，**When** release workflow 完成，**Then** draft 中五个平台资产、`SHA256SUMS`、两个安装脚本齐全。
+- **Given** 打 tag `v0.1.1`，**When** release workflow 完成，**Then** draft 中六个平台资产（Windows 为 MSI）、`SHA256SUMS`、两个安装脚本齐全。
 - **Given** Linux 产物，**When** 执行 `file`，**Then** 输出包含 `statically linked` 或 `static-pie linked`。
 
 ### R7-draft-release — 慢发布纪律 [implemented]
 
-Tag MUST 只创建 draft release；在五平台构建、SHA256、安装器实跑、站点验证完成前，MUST NOT publish。已发布资产 MUST NOT 覆盖。
+Tag MUST 只创建 draft release；在六平台构建、SHA256、安装器实跑、站点验证完成前，MUST NOT publish。已发布资产 MUST NOT 覆盖。
 
 - 依据：`.github/workflows/release.yml`（`draft: true`）、`AGENTS.md` 发布流程、`PLAN.md` §10
 - 探测命令：`gh release list` 显示 draft；人工 publish 后 `gh release view v0.1.0`
@@ -100,7 +100,7 @@ Tag MUST 只创建 draft release；在五平台构建、SHA256、安装器实跑
 
 #### 场景
 - **Given** tag 构建成功，**When** 未完成人工核对，**Then** Release 仍为 draft，官网 API 不把它当作 latest。
-- **Given** 五平台齐全且安装器通过，**When** 人工 publish，**Then** 官网下载区出现该版本。
+- **Given** 六平台齐全且安装器通过，**When** 人工 publish，**Then** 官网下载区出现该版本。
 
 ### R8-cf-deploy — Cloudflare Workers 静态资产部署 [implemented]
 

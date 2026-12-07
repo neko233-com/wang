@@ -1,0 +1,373 @@
+// wang-cli — ANSI colors, tables, progress, and small terminal helpers.
+//
+// This is the styling core behind a Bubble Tea-style Wang CLI. It does not
+// pretend to implement a raw-mode event loop: Wang has no first-class function
+// values or terminal raw mode yet. The rendering primitives are stable and
+// usable today from command-line tools and server consoles.
+
+pub fn reset() -> string {
+    return esc() + "[0m";
+}
+
+pub fn bold(text: string) -> string {
+    return esc() + "[1m" + text + reset();
+}
+
+pub fn dim(text: string) -> string {
+    return esc() + "[2m" + text + reset();
+}
+
+pub fn italic(text: string) -> string {
+    return esc() + "[3m" + text + reset();
+}
+
+pub fn underline(text: string) -> string {
+    return esc() + "[4m" + text + reset();
+}
+
+pub fn red(text: string) -> string {
+    return esc() + "[31m" + text + reset();
+}
+
+pub fn green(text: string) -> string {
+    return esc() + "[32m" + text + reset();
+}
+
+pub fn yellow(text: string) -> string {
+    return esc() + "[33m" + text + reset();
+}
+
+pub fn blue(text: string) -> string {
+    return esc() + "[34m" + text + reset();
+}
+
+pub fn magenta(text: string) -> string {
+    return esc() + "[35m" + text + reset();
+}
+
+pub fn cyan(text: string) -> string {
+    return esc() + "[36m" + text + reset();
+}
+
+pub fn gray(text: string) -> string {
+    return esc() + "[90m" + text + reset();
+}
+
+pub fn fg(text: string, color: string) -> string {
+    return esc() + "[" + color_code(color, true) + "m" + text + reset();
+}
+
+pub fn bg(text: string, color: string) -> string {
+    return esc() + "[" + color_code(color, false) + "m" + text + reset();
+}
+
+pub fn rgb_fg(text: string, r: int64, g: int64, b: int64) -> string {
+    return esc() + "[38;2;" + to_string(clamp(r, 0, 255)) + ";" + to_string(clamp(g, 0, 255)) + ";" + to_string(clamp(b, 0, 255)) + "m" + text + reset();
+}
+
+pub fn rgb_bg(text: string, r: int64, g: int64, b: int64) -> string {
+    return esc() + "[48;2;" + to_string(clamp(r, 0, 255)) + ";" + to_string(clamp(g, 0, 255)) + ";" + to_string(clamp(b, 0, 255)) + "m" + text + reset();
+}
+
+pub fn strip_ansi(text: string) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while i < text.len() {
+        let ch: string = text.substr(i as int32, 1);
+        if ch == esc() {
+            i += 1;
+            if i < text.len() && text.substr(i as int32, 1) == "[" {
+                i += 1;
+                while i < text.len() {
+                    let code: string = text.substr(i as int32, 1);
+                    i += 1;
+                    if code == "m" || code == "K" || code == "H" || code == "J" {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out += ch;
+            i += 1;
+        }
+    }
+    return out;
+}
+
+pub fn visible_len(text: string) -> int64 {
+    return strip_ansi(text).len();
+}
+
+pub fn pad_right(text: string, width: int64) -> string {
+    var out: string = text;
+    while visible_len(out) < width {
+        out += " ";
+    }
+    return out;
+}
+
+pub fn pad_left(text: string, width: int64) -> string {
+    var out: string = text;
+    while visible_len(out) < width {
+        out = " " + out;
+    }
+    return out;
+}
+
+pub fn center(text: string, width: int64) -> string {
+    let gap: int64 = width - visible_len(text);
+    if gap <= 0 {
+        return text;
+    }
+    let left: int64 = gap / 2;
+    let right: int64 = gap - left;
+    return repeat(" ", left) + text + repeat(" ", right);
+}
+
+pub fn repeat(text: string, count: int64) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while i < count {
+        out += text;
+        i += 1;
+    }
+    return out;
+}
+
+pub fn clear_screen() -> string {
+    return esc() + "[2J" + esc() + "[H";
+}
+
+pub fn home() -> string {
+    return esc() + "[H";
+}
+
+pub fn move_to(row: int64, column: int64) -> string {
+    return esc() + "[" + to_string(row) + ";" + to_string(column) + "H";
+}
+
+pub fn hide_cursor() -> string {
+    return esc() + "[?25l";
+}
+
+pub fn show_cursor() -> string {
+    return esc() + "[?25h";
+}
+
+pub fn hyperlink(text: string, url: string) -> string {
+    return esc() + "]8;;" + url + esc() + "\\" + text + esc() + "]8;;" + esc() + "\\";
+}
+
+pub class Table {
+    headers: [string];
+    rows: List<string>;
+    border: bool;
+
+    pub fn add_row(cells: [string]) -> void {
+        self.rows.push(join_cells(cells));
+    }
+
+    pub fn render() -> string {
+        let columns: int64 = self.headers.len();
+        let widths: List<int64> = list.new();
+        var i: int64 = 0;
+        while i < columns {
+            widths.push(visible_len(self.headers[i]));
+            i += 1;
+        }
+        var r: int64 = 0;
+        while r < self.rows.len() {
+            let cells: [string] = self.rows.get(r as int32).split(separator());
+            var c: int64 = 0;
+            while c < columns && c < cells.len() {
+                let width: int64 = visible_len(cells[c]);
+                if width > widths.get(c as int32) {
+                    widths.set(c as int32, width);
+                }
+                c += 1;
+            }
+            r += 1;
+        }
+        var out: string = "";
+        if self.border {
+            out += border_line(widths, "+", "+", "+") + "\n";
+        }
+        out += "|";
+        i = 0;
+        while i < columns {
+            out += " " + pad_right(bold(self.headers[i]), widths.get(i as int32)) + " |";
+            i += 1;
+        }
+        out += "\n";
+        if self.border {
+            out += border_line(widths, "+", "+", "+") + "\n";
+        }
+        r = 0;
+        while r < self.rows.len() {
+            let cells: [string] = self.rows.get(r as int32).split(separator());
+            out += "|";
+            i = 0;
+            while i < columns {
+                var cell: string = "";
+                if i < cells.len() {
+                    cell = cells[i];
+                }
+                out += " " + pad_right(cell, widths.get(i as int32)) + " |";
+                i += 1;
+            }
+            out += "\n";
+            r += 1;
+        }
+        if self.border {
+            out += border_line(widths, "+", "+", "+");
+        }
+        return out;
+    }
+
+    pub fn clear() -> void {
+        self.rows.clear();
+    }
+}
+
+pub class Progress {
+    current: int64;
+    total: int64;
+    width: int64;
+    label: string;
+
+    pub fn advance(amount: int64) -> void {
+        self.current += amount;
+        if self.current > self.total {
+            self.current = self.total;
+        }
+    }
+
+    pub fn percent() -> int64 {
+        if self.total <= 0 {
+            return 0;
+        }
+        return self.current * 100 / self.total;
+    }
+
+    pub fn render() -> string {
+        var filled: int64 = 0;
+        if self.total > 0 {
+            filled = self.current * self.width / self.total;
+        }
+        if filled < 0 {
+            filled = 0;
+        }
+        if filled > self.width {
+            filled = self.width;
+        }
+        let bar: string = repeat("█", filled) + repeat("░", self.width - filled);
+        return self.label + " [" + cyan(bar) + "] " + to_string(self.percent()) + "%";
+    }
+}
+
+pub class Spinner {
+    index: int64;
+    label: string;
+
+    pub fn tick() -> string {
+        let frames: [string] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let frame: string = frames[self.index % frames.len()];
+        self.index += 1;
+        return frame + " " + self.label;
+    }
+}
+
+pub fn table(headers: [string], border: bool) -> Table {
+    return new Table { headers: headers, rows: list.new(), border: border };
+}
+
+pub fn progress(total: int64, width: int64, label: string) -> Progress {
+    return new Progress { current: 0, total: total, width: width, label: label };
+}
+
+pub fn spinner(label: string) -> Spinner {
+    return new Spinner { index: 0, label: label };
+}
+
+fn border_line(widths: List<int64>, left: string, middle: string, right: string) -> string {
+    var out: string = left;
+    var i: int64 = 0;
+    while i < widths.len() {
+        if i > 0 {
+            out += middle;
+        }
+        out += repeat("-", widths.get(i as int32) + 2);
+        i += 1;
+    }
+    return out + right;
+}
+
+fn join_cells(cells: [string]) -> string {
+    var out: string = "";
+    var i: int64 = 0;
+    while i < cells.len() {
+        if i > 0 {
+            out += separator();
+        }
+        out += cells[i];
+        i += 1;
+    }
+    return out;
+}
+
+fn separator() -> string {
+    return "\u{001f}";
+}
+
+fn color_code(color: string, foreground: bool) -> string {
+    let name: string = color.trim().to_lower();
+    var base: int64 = 30;
+    if !foreground {
+        base = 40;
+    }
+    if name == "black" {
+        return to_string(base);
+    }
+    if name == "red" {
+        return to_string(base + 1);
+    }
+    if name == "green" {
+        return to_string(base + 2);
+    }
+    if name == "yellow" {
+        return to_string(base + 3);
+    }
+    if name == "blue" {
+        return to_string(base + 4);
+    }
+    if name == "magenta" {
+        return to_string(base + 5);
+    }
+    if name == "cyan" {
+        return to_string(base + 6);
+    }
+    if name == "white" {
+        return to_string(base + 7);
+    }
+    if name == "gray" || name == "grey" {
+        if foreground {
+            return "90";
+        }
+        return "100";
+    }
+    return to_string(base + 7);
+}
+
+fn clamp(value: int64, low: int64, high: int64) -> int64 {
+    if value < low {
+        return low;
+    }
+    if value > high {
+        return high;
+    }
+    return value;
+}
+
+fn esc() -> string {
+    return "\u{001b}";
+}

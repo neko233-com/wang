@@ -214,15 +214,18 @@ Wang 的官方能力分两种形态。
 |---|---|---|
 | `datetime` | `import datetime;` | 不可变 Joda-Time 风格日期时间、格式化、解析、固定偏移、时长 |
 | `cron` | `import cron;` | 五字段 cron 解析与下一次触发计算 |
+| `cli` | `import cli;` | ANSI/真彩色样式、表格、进度条、Spinner、光标与超链接 |
 
 ```wang
 import datetime;
 import cron;
+import cli;
 
 fn main() {
     let now = datetime.now();
     io.println(now.format("yyyy-MM-dd HH:mm:ss"));
     io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    io.println(cli.bold("wang"));
 }
 ```
 
@@ -231,7 +234,6 @@ fn main() {
 
 | 库 | 状态 | AOT | 用途 |
 |---|---|---|---|
-| [`wang-cli`](https://github.com/neko233-com/wang-cli) | implemented | 可用 | ANSI 颜色、表格、进度条、Spinner、终端控制 |
 | [`wang-redis`](https://github.com/neko233-com/wang-redis) | implemented | 可用 | 基于 TCP 的 RESP2 客户端、离线 RESP 编解码 |
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | 可用 | 进程内 TTL 缓存 |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | 可用 | Guava 风格字符串、前置条件、集合、Stopwatch、令牌桶限流 |
@@ -242,15 +244,14 @@ fn main() {
 
 ```toml
 [dependencies]
-cli = { git = "https://github.com/neko233-com/wang-cli", tag = "v0.1.0" }
 redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 ```
 
 ```powershell
 .\scripts\sync-libraries.ps1          # 克隆缺失仓库
 .\scripts\sync-libraries.ps1 -Pull    # 拉取并快进已有仓库
-wang task test-builtin                # datetime 7 + cron 5
-wang task test-libraries              # 24 个外部库测试
+wang task test-builtin                # datetime 7 + cron 5 + cli 3
+wang task test-libraries              # 21 个外部库测试
 wang task aot-libraries               # 构建并运行内置包与外部库 AOT smoke
 ```
 
@@ -258,10 +259,10 @@ wang task aot-libraries               # 构建并运行内置包与外部库 AOT
 `docs/libraries.md`。“implemented”表示测试与解释器/AOT smoke 都通过，不代表库
 README 里所有 planned 项都已实现。
 
-六个外部库已在 GitHub 上线，`main` 与版本 tag 均已推送（`v0.1.0`；partial 的
+五个外部库已在 GitHub 上线，`main` 与版本 tag 均已推送（`v0.1.0`；partial 的
 MySQL / DBORM 为 `v0.1.0-alpha.1`）。消费方可固定 tag、commit 或本地 `path`。
-`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结的历史镜像，
-权威源码在 `crates/wang-core/stdlib/`。
+`libraries/wang-datetime`、`libraries/wang-cron` 与 `libraries/wang-cli` 是冻结的
+历史镜像，权威源码在 `crates/wang-core/stdlib/`。
 
 ## 热重载与模块替换
 
@@ -329,7 +330,7 @@ UI 层刻意不放进 `wang-core`。[`wangui`](https://github.com/neko233-com/wa
 - 下载区自动选择 GitHub 直连或镜像（`ghfast.top`、`gh-proxy.com`），旧版本可选。
 - 安装器保留 `versions/v<version>/` 与 `current` 切换，支持 `--list` / `--use` 回滚。
 - Linux 发布产物为静态 musl（`x86_64`、`aarch64`）；Windows 为 MSVC x64/ARM64；macOS 为 arm64/x64。所有门禁通过前不发布。
-- 资产命名固定为 `wang-<version>-<target>.zip`（Windows）或 `.tar.gz`（Unix），安装器依赖该命名。
+- 资产命名固定为 `wang-<version>-<target>.msi`（Windows）或 `.tar.gz`（Unix），安装器依赖该命名。
 
 ## 安装
 

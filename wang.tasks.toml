@@ -28,6 +28,7 @@ cmds = [
     "{{WANG}} test examples\\tests.wang --jobs 8",
     "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
     "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cli.wang -j 4",
 ]
 
 [tasks.test-builtin]
@@ -36,13 +37,13 @@ deps = ["build"]
 cmds = [
     "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
     "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cli.wang -j 4",
 ]
 
 [tasks.test-libraries]
 desc = "Run every external official library test suite"
 deps = ["build"]
 cmds = [
-    "{{WANG}} test libraries\\wang-cli\\tests\\test_cli.wang -j 4",
     "{{WANG}} test libraries\\wang-redis\\tests\\test_redis.wang -j 4",
     "{{WANG}} test libraries\\wang-mysql\\tests\\test_mysql.wang -j 4",
     "{{WANG}} test libraries\\wang-cache\\tests\\test_cache.wang -j 4",
@@ -56,8 +57,8 @@ deps = ["build"]
 cmds = [
     "{{WANG}} build --target native examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
     "build\\aot-lib-stdlib-datetime-cron\\stdlib_datetime_cron.exe",
-    "{{WANG}} build --target native libraries\\wang-cli\\tests\\smoke.wang -o build\\aot-lib-wang-cli",
-    "build\\aot-lib-wang-cli\\smoke.exe",
+    "{{WANG}} build --target native examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
+    "build\\aot-lib-stdlib-cli\\stdlib_cli.exe",
     "{{WANG}} build --target native libraries\\wang-redis\\tests\\smoke.wang -o build\\aot-lib-wang-redis",
     "build\\aot-lib-wang-redis\\smoke.exe",
     "{{WANG}} build --target native libraries\\wang-mysql\\tests\\smoke.wang -o build\\aot-lib-wang-mysql",

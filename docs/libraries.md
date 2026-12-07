@@ -13,15 +13,18 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 |---|---|---|---|---|
 | `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.wang` | implemented |
 | `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.wang` | implemented |
+| `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.wang` | implemented |
 
 ```wang
 import datetime;
 import cron;
+import cli;
 
 fn main() {
     let now = datetime.now();
     io.println(now.format("yyyy-MM-dd HH:mm:ss"));
     io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    io.println(cli.bold("wang"));
 }
 ```
 
@@ -30,7 +33,7 @@ The registry is `crates/wang-core/src/builtin_packages.rs`. Resolution order for
 dependency. A project file with the same module name wins, which keeps local
 overrides possible.
 
-Details: [`datetime.md`](./datetime.md), [`cron.md`](./cron.md).
+Details: [`datetime.md`](./datetime.md), [`cron.md`](./cron.md), [`cli.md`](./cli.md).
 
 ## 2. External libraries
 
@@ -44,7 +47,7 @@ while consumers pin it through `wang.toml` exactly like a Go module.
 
 ### Why not submodules
 
-A game project may pin `wang-cli@v0.1.0` while another team tracks `main`. A
+A game project may pin `wang-redis@v0.1.0` while another team tracks `main`. A
 submodule records one commit for every consumer and makes switching between
 library versions awkward. A plain Git dependency already supports tags,
 branches, and local paths, so the parent repository only needs a catalog.
@@ -53,7 +56,6 @@ branches, and local paths, so the parent repository only needs a catalog.
 
 | Repository | Tag | Status | Interpreter | AOT | Purpose |
 |---|---|---|---|---|---|
-| `wang-cli` | `v0.1.0` | implemented | yes | yes | ANSI colors, tables, progress, spinner, terminal control |
 | `wang-redis` | `v0.1.0` | implemented | yes | yes | RESP2 client over TCP, offline RESP codec |
 | `wang-cache` | `v0.1.0` | implemented | yes | yes | In-process TTL cache |
 | `wang-guava` | `v0.1.0` | implemented | yes | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
@@ -64,10 +66,10 @@ branches, and local paths, so the parent repository only needs a catalog.
 AOT smoke pass. It does not mean every feature in the library's README is
 present; `partial` and planned items are stated there.
 
-`libraries/wang-datetime` and `libraries/wang-cron` are frozen historical
-mirrors of the built-in packages. They are excluded from the external catalog,
-from `scripts/sync-libraries.*`, and from `wang task test-libraries`. New work
-goes to `crates/wang-core/stdlib/`.
+`libraries/wang-datetime`, `libraries/wang-cron` and `libraries/wang-cli` are
+frozen historical mirrors of built-in packages. They are excluded from the
+external catalog, from `scripts/sync-libraries.*`, and from
+`wang task test-libraries`. New work goes to `crates/wang-core/stdlib/`.
 
 ### Consuming a library
 
@@ -75,7 +77,6 @@ Remote tag:
 
 ```toml
 [dependencies]
-cli = { git = "https://github.com/neko233-com/wang-cli", tag = "v0.1.0" }
 redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 ```
 
@@ -83,7 +84,7 @@ Local checkout during development:
 
 ```toml
 [dependencies]
-cli = { path = "../libraries/wang-cli" }
+redis = { path = "../libraries/wang-redis" }
 ```
 
 ```wang
@@ -119,7 +120,7 @@ The parent repository does not vendor library contents.
 ./scripts/sync-libraries.sh --pull
 ```
 
-Each child directory is a normal Git repository with its own `origin`. The six
+Each child directory is a normal Git repository with its own `origin`. The five
 external repositories are published on GitHub with `main` and version tags;
 consumers can pin a tag, a commit, or a local `path`. A missing remote still
 produces a warning and leaves local work intact.
@@ -149,9 +150,9 @@ wang task test-libraries
 wang task aot-libraries
 ```
 
-`test-builtin` runs datetime 7 and cron 5 tests. `test-libraries` runs the 24
-external library tests. `aot-libraries` builds and runs the AOT smoke for the
-built-in packages plus all six external repositories; the MySQL and DBORM
+`test-builtin` runs datetime 7, cron 5 and cli 3 tests. `test-libraries` runs
+the 21 external library tests. `aot-libraries` builds and runs the AOT smoke for
+the built-in packages plus all five external repositories; the MySQL and DBORM
 smokes cover builders only, not a network connection.
 
 ### Adding a library
@@ -184,6 +185,7 @@ smokes cover builders only, not a network connection.
   fixed offsets; DST and named zones are planned.
 - `cron` implements five fields. Seconds, aliases such as `@daily`, and
   DST-aware scheduling are planned.
-- `wang-cli` provides rendering primitives, not a raw-mode event loop like
-  Bubble Tea's `Program`. Keyboard/mouse input and alternate-screen lifecycle
-  are planned.
+- `wang-cli` moved into the language as `import cli;`. The external
+  `libraries/wang-cli` repository is a frozen mirror. The built-in package
+  provides rendering primitives, not a raw-mode event loop like Bubble Tea's
+  `Program`; keyboard/mouse input and alternate-screen lifecycle are planned.
