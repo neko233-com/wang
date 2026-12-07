@@ -15,6 +15,7 @@
 ## 改动纪律
 
 - 任何语法 / 语义改动必须三处同步：`openspec/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
+- **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），短名 `i64` / `f64` 仅为旧代码兼容；class 字段以 `;` 结束，逗号仅兼容旧代码；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；AOT（wang2cpp）与其他后端必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
 - AOT 现状（截至 2026-12-07 构建实测）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；门禁以稳定快照为准，后端对齐回归不得回退。AOT `net.tcp_*` / `net.udp_*` 与 `ws.*`（`ws://`）已内置 C++ socket/WebSocket 实现并实测；`wss://` / TLS 必须显式报错，不得静默成功。`uuid.*` / `crypto.*` / `compress.*` 已内置 C++ 运行时（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 当前在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
