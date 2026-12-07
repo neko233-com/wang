@@ -358,7 +358,7 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
 
 # 高性能网关：编译掉插件 bootstrap
 wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
-        <p>默认 <code>build-bin</code> 把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接。启动不解析源码，不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；未覆盖特性构建期明确报错。</p>
+        <p>默认 <code>build-bin</code> 把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接。启动不解析源码，不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 跑在可增长 M:N 工作池上。class、容器、async/await、<code>channel.select</code> 等未覆盖特性构建期明确报错，非交叉构建回退 VM 包。</p>
         <p class="doc-note"><b>插件：</b>默认开启，宿主直接嵌进可执行文件，产物仍是单文件。设置 <code>WANG_PLUGIN</code> 后按需解压宿主导入并监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>，不解压任何文件。<code>--no-plugins</code> 会连宿主字节一起移除，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
         <h3>完整语言面原生二进制</h3>
         <pre><code>wang build-cpp examples/tour.wang -o build

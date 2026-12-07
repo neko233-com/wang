@@ -368,7 +368,7 @@ wang build-lib game.wang -o dist/game.wanglib
 # Web / Unity WebGL：单线程 VM + 协作式 wang func 队列
 wang build game.wang --target wasm -o dist/web
 node tests/wasm_smoke.mjs dist/web</code></pre>
-        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值和 <code>io.print*</code>；class、容器、async 等未覆盖特性会在构建期明确报错，不会静默回退。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。</p>
+        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 使用可增长的 M:N 原生工作池。class、容器、async/await、<code>channel.select</code> 等未覆盖特性会在构建期打印原因，非交叉构建回退到自包含 VM 包，<code>--target</code> 交叉构建直接失败。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。</p>
         <p>AOT 默认开启热插件，并把 <code>wang_host</code> 直接嵌进可执行文件，所以产物仍然是单文件：设置 <code>WANG_PLUGIN</code> 后才按需解压宿主并装载 <code>.wanglib</code> 业务模块；不设置时直接执行 AOT <code>main</code>，不解压任何文件。追求网关极致性能时加 <code>--no-plugins</code>，二进制里不再有 <code>dlopen</code>、宿主字节和解释器。</p>
         <p>Wasm 产物是单线程 VM，<code>wang func</code> 使用 FIFO 协作队列，适合 Unity WebGL 和浏览器主线程；不要在里面做阻塞式文件、网络或长 CPU 循环。</p>
         <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>
