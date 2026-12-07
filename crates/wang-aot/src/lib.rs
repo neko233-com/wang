@@ -6,8 +6,9 @@
 //! language features fail at build time instead of silently falling back to
 //! the interpreter.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,14 +20,10 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::{
-    default_libcall_names, DataDescription, FuncId, Linkage, Module,
-};
+use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
-use wang_core::ast::{
-    AssignOp, BinOp, Block as AstBlock, Expr, ExprKind, Stmt, StrSeg, UnOp,
-};
+use wang_core::ast::{AssignOp, BinOp, Block as AstBlock, Expr, ExprKind, Stmt, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::types::Type;
@@ -57,11 +54,12 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str => ClTy::I64,
+        Type::Channel(_) | Type::Task | Type::Cancellation => ClTy::I64,
         other => {
             return Err(format!(
-                "AOT does not support type `{}` yet (supported: void, bool, integers, floats, string)",
-                other
-            ))
+            "AOT does not support type `{}` yet (supported: void, bool, integers, floats, string)",
+            other
+        ))
         }
     }))
 }
@@ -81,15 +79,30 @@ fn symbol_for(key: &str) -> String {
 fn signature_for(f: &FnDef, call_conv: CallConv) -> Result<Signature, String> {
     let mut sig = Signature::new(call_conv);
     for (name, ty) in &f.params {
-        let ct = cl_type(ty)?.ok_or_else(|| {
-            format!("AOT function `{}` has a void parameter `{}`", f.name, name)
-        })?;
+        let ct = cl_type(ty)?
+            .ok_or_else(|| format!("AOT function `{}` has a void parameter `{}`", f.name, name))?;
         sig.params.push(AbiParam::new(ct.ir()));
     }
     if let Some(ct) = cl_type(&f.ret)? {
         sig.returns.push(AbiParam::new(ct.ir()));
     }
     Ok(sig)
+}
+
+fn c_type_for(ty: &Type) -> Result<&'static str, String> {
+    Ok(match ty {
+        Type::Void => "void",
+        Type::Bool => "int8_t",
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "int64_t",
+        Type::Float(_) | Type::LitFloat(_) => "double",
+        Type::Str | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
+        other => {
+            return Err(format!(
+                "AOT task entry cannot marshal parameter type `{}` yet",
+                other
+            ))
+        }
+    })
 }
 
 struct Runtime {
@@ -108,11 +121,40 @@ struct Runtime {
     println_float: FuncId,
     print_bool: FuncId,
     println_bool: FuncId,
+    channel_create: FuncId,
+    channel_send: FuncId,
+    channel_try_send: FuncId,
+    channel_receive: FuncId,
+    channel_try_receive: FuncId,
+    channel_receive_or: FuncId,
+    channel_close: FuncId,
+    channel_closed: FuncId,
+    channel_len: FuncId,
+    channel_capacity: FuncId,
+    task_ctx_new: FuncId,
+    task_spawn: FuncId,
+    task_spawn_detached: FuncId,
+    task_cancel: FuncId,
+    task_join: FuncId,
+    task_done: FuncId,
+    task_completed: FuncId,
+    task_cancelled: FuncId,
+    token_new: FuncId,
+    token_cancel: FuncId,
+    token_cancelled: FuncId,
+    token_check: FuncId,
+    cancel_check: FuncId,
+    sleep_ms: FuncId,
+    now_ms: FuncId,
     plugin: Option<FuncId>,
 }
 
 impl Runtime {
-    fn declare(module: &mut ObjectModule, call_conv: CallConv, plugins: bool) -> Result<Self, String> {
+    fn declare(
+        module: &mut ObjectModule,
+        call_conv: CallConv,
+        plugins: bool,
+    ) -> Result<Self, String> {
         let ptr = module.target_config().pointer_type();
         let mut declare = |name: &str, params: &[ClType], returns: &[ClType]| {
             let mut sig = Signature::new(call_conv);
@@ -142,6 +184,55 @@ impl Runtime {
             println_float: declare("wang_println_float", &[types::F64], &[])?,
             print_bool: declare("wang_print_bool", &[types::I64], &[])?,
             println_bool: declare("wang_println_bool", &[types::I64], &[])?,
+            channel_create: declare("wang_channel_create", &[types::I64], &[types::I64])?,
+            channel_send: declare(
+                "wang_channel_send",
+                &[types::I64, types::I64],
+                &[types::I64],
+            )?,
+            channel_try_send: declare(
+                "wang_channel_try_send",
+                &[types::I64, types::I64],
+                &[types::I64],
+            )?,
+            channel_receive: declare("wang_channel_receive", &[types::I64], &[types::I64])?,
+            channel_try_receive: declare("wang_channel_try_receive", &[types::I64], &[types::I64])?,
+            channel_receive_or: declare(
+                "wang_channel_receive_or",
+                &[types::I64, types::I64],
+                &[types::I64],
+            )?,
+            channel_close: declare("wang_channel_close", &[types::I64], &[types::I64])?,
+            channel_closed: declare("wang_channel_closed", &[types::I64], &[types::I64])?,
+            channel_len: declare("wang_channel_len", &[types::I64], &[types::I64])?,
+            channel_capacity: declare("wang_channel_capacity", &[types::I64], &[types::I64])?,
+            task_ctx_new: declare(
+                "wang_task_ctx_new",
+                &[types::I64, types::I64, types::I64, types::I64, types::I64],
+                &[types::I64],
+            )?,
+            task_spawn: declare(
+                "wang_task_spawn",
+                &[types::I64, types::I64, types::I64],
+                &[types::I64],
+            )?,
+            task_spawn_detached: declare(
+                "wang_task_spawn_detached",
+                &[types::I64, types::I64],
+                &[types::I64],
+            )?,
+            task_cancel: declare("wang_task_cancel", &[types::I64], &[types::I64])?,
+            task_join: declare("wang_task_join", &[types::I64], &[types::I64])?,
+            task_done: declare("wang_task_done", &[types::I64], &[types::I64])?,
+            task_completed: declare("wang_task_completed", &[types::I64], &[types::I64])?,
+            task_cancelled: declare("wang_task_cancelled", &[types::I64], &[types::I64])?,
+            token_new: declare("wang_token_new", &[], &[types::I64])?,
+            token_cancel: declare("wang_token_cancel", &[types::I64], &[types::I64])?,
+            token_cancelled: declare("wang_token_cancelled", &[types::I64], &[types::I64])?,
+            token_check: declare("wang_token_check", &[types::I64], &[types::I64])?,
+            cancel_check: declare("wang_cancel_check", &[], &[types::I64])?,
+            sleep_ms: declare("wang_sleep_ms", &[types::I64], &[])?,
+            now_ms: declare("wang_now_ms", &[], &[types::I64])?,
             plugin: if plugins {
                 Some(declare("wang_plugin_bootstrap", &[], &[types::I32])?)
             } else {
@@ -160,6 +251,7 @@ struct LoopTargets {
 struct FnState {
     scopes: Vec<HashMap<String, Variable>>,
     loops: Vec<LoopTargets>,
+    cancel_block: Option<Block>,
 }
 
 impl FnState {
@@ -167,6 +259,7 @@ impl FnState {
         Self {
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
+            cancel_block: None,
         }
     }
 
@@ -203,10 +296,17 @@ struct AotCompiler<'a> {
     runtime: Runtime,
     reachable: Vec<FnDef>,
     strings: u32,
+    thunks: String,
+    thunk_count: u32,
+    thunk_ids: HashMap<String, FuncId>,
 }
 
 impl<'a> AotCompiler<'a> {
-    fn new(program: &'a CheckedProject, plugins: bool, target: Option<&str>) -> Result<Self, String> {
+    fn new(
+        program: &'a CheckedProject,
+        plugins: bool,
+        target: Option<&str>,
+    ) -> Result<Self, String> {
         let host = Triple::host();
         let target = match target {
             Some(raw) => raw
@@ -258,10 +358,38 @@ impl<'a> AotCompiler<'a> {
                 println_float: FuncId::from_u32(0),
                 print_bool: FuncId::from_u32(0),
                 println_bool: FuncId::from_u32(0),
+                channel_create: FuncId::from_u32(0),
+                channel_send: FuncId::from_u32(0),
+                channel_try_send: FuncId::from_u32(0),
+                channel_receive: FuncId::from_u32(0),
+                channel_try_receive: FuncId::from_u32(0),
+                channel_receive_or: FuncId::from_u32(0),
+                channel_close: FuncId::from_u32(0),
+                channel_closed: FuncId::from_u32(0),
+                channel_len: FuncId::from_u32(0),
+                channel_capacity: FuncId::from_u32(0),
+                task_ctx_new: FuncId::from_u32(0),
+                task_spawn: FuncId::from_u32(0),
+                task_spawn_detached: FuncId::from_u32(0),
+                task_cancel: FuncId::from_u32(0),
+                task_join: FuncId::from_u32(0),
+                task_done: FuncId::from_u32(0),
+                task_completed: FuncId::from_u32(0),
+                task_cancelled: FuncId::from_u32(0),
+                token_new: FuncId::from_u32(0),
+                token_cancel: FuncId::from_u32(0),
+                token_cancelled: FuncId::from_u32(0),
+                token_check: FuncId::from_u32(0),
+                cancel_check: FuncId::from_u32(0),
+                sleep_ms: FuncId::from_u32(0),
+                now_ms: FuncId::from_u32(0),
                 plugin: None,
             },
             reachable: Vec::new(),
             strings: 0,
+            thunks: String::new(),
+            thunk_count: 0,
+            thunk_ids: HashMap::new(),
         };
         compiler.runtime = Runtime::declare(&mut compiler.module, call_conv, plugins)?;
         compiler.reachable = compiler.collect_reachable()?;
@@ -306,14 +434,14 @@ impl<'a> AotCompiler<'a> {
             let sig = signature_for(&f, self.call_conv)?;
             let id = self
                 .module
-                .declare_function(&symbol_for(&f.key), Linkage::Local, &sig)
+                .declare_function(&symbol_for(&f.key), Linkage::Export, &sig)
                 .map_err(|e| format!("cannot declare AOT function `{}`: {}", f.key, e))?;
             self.funcs.insert(f.key.clone(), (id, sig));
         }
         Ok(())
     }
 
-    fn compile(mut self) -> Result<Vec<u8>, String> {
+    fn compile(mut self) -> Result<(Vec<u8>, String), String> {
         let reachable = self.reachable.clone();
         for f in reachable {
             let (func_id, sig) = self
@@ -336,13 +464,15 @@ impl<'a> AotCompiler<'a> {
             }
             self.module
                 .define_function(func_id, &mut ctx)
-                .map_err(|e| format!("cannot define AOT function `{}`: {}", f.key, e))?;
+                .map_err(|e| format!("cannot define AOT function `{}`: {:?}", f.key, e))?;
         }
         self.emit_main()?;
+        let thunks = std::mem::take(&mut self.thunks);
         let product = self.module.finish();
-        product
+        let bytes = product
             .emit()
-            .map_err(|e| format!("cannot emit AOT object: {}", e))
+            .map_err(|e| format!("cannot emit AOT object: {}", e))?;
+        Ok((bytes, thunks))
     }
 
     fn compile_function_body(
@@ -354,6 +484,8 @@ impl<'a> AotCompiler<'a> {
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
+        let cancel_bb = builder.create_block();
+        state.cancel_block = Some(cancel_bb);
         let mut index = 0usize;
         for (name, ty) in &f.params {
             let Some(ct) = cl_type(ty)? else {
@@ -375,15 +507,26 @@ impl<'a> AotCompiler<'a> {
             .map(|inst| builder.func.dfg.insts[inst].opcode().is_terminator())
             .unwrap_or(false);
         if !terminated {
-            if let Some(ct) = cl_type(&f.ret)? {
-                let zero = match ct {
-                    ClTy::F64 => builder.ins().f64const(0.0),
-                    _ => builder.ins().iconst(ct.ir(), 0),
-                };
-                builder.ins().return_(&[zero]);
-            } else {
-                builder.ins().return_(&[]);
-            }
+            self.emit_default_return(builder, &f.ret)?;
+        }
+        builder.switch_to_block(cancel_bb);
+        self.emit_default_return(builder, &f.ret)?;
+        Ok(())
+    }
+
+    fn emit_default_return(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        ty: &Type,
+    ) -> Result<(), String> {
+        if let Some(ct) = cl_type(ty)? {
+            let zero = match ct {
+                ClTy::F64 => builder.ins().f64const(0.0),
+                _ => builder.ins().iconst(ct.ir(), 0),
+            };
+            builder.ins().return_(&[zero]);
+        } else {
+            builder.ins().return_(&[]);
         }
         Ok(())
     }
@@ -430,7 +573,9 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().call(callee, &[])
                 };
                 let code = builder.inst_results(call)[0];
-                let handled = builder.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, code, 0);
+                let handled = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, code, 0);
                 builder.ins().brif(handled, exit_block, &[], run_block, &[]);
                 builder.switch_to_block(exit_block);
                 builder.ins().return_(&[code]);
@@ -485,6 +630,145 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    fn fn_key_of(&self, expr: &Expr) -> Option<String> {
+        match self.program.resolutions.get(expr.id as usize) {
+            Some(Res::Fn { module, name, .. }) | Some(Res::FnRef { module, name }) => {
+                Some(format!("m{}::{}", module, name))
+            }
+            _ => None,
+        }
+    }
+
+    fn call_runtime(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        id: FuncId,
+        args: &[Value],
+    ) -> Option<Value> {
+        let callee = self.module.declare_func_in_func(id, builder.func);
+        let call = builder.ins().call(callee, args);
+        builder.inst_results(call).first().copied()
+    }
+
+    fn task_thunk(&mut self, key: &str) -> Result<FuncId, String> {
+        if let Some(id) = self.thunk_ids.get(key) {
+            return Ok(*id);
+        }
+        let f = self
+            .program
+            .functions
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("AOT cannot find task entry `{}`", key))?;
+        let n = self.thunk_count;
+        self.thunk_count += 1;
+        let name = format!("wang_task_thunk_{}", n);
+        let mut params = Vec::new();
+        let mut call_args = Vec::new();
+        for (i, (_, ty)) in f.params.iter().enumerate() {
+            let cty = c_type_for(ty)?;
+            params.push(format!("{} p{}", cty, i));
+            call_args.push(match cty {
+                "double" => format!("wang_bits_f64(a[{}])", i + 1),
+                "int8_t" => format!("(int8_t)a[{}]", i + 1),
+                _ => format!("a[{}]", i + 1),
+            });
+        }
+        let ret = c_type_for(&f.ret)?;
+        let symbol = symbol_for(key);
+        let proto = format!(
+            "extern {} {}({});\n",
+            ret,
+            symbol,
+            if params.is_empty() {
+                "void".to_string()
+            } else {
+                params.join(", ")
+            }
+        );
+        let call = format!("{}({})", symbol, call_args.join(", "));
+        let body = if ret == "void" {
+            format!("    {}({});\n", symbol, call_args.join(", "))
+        } else {
+            format!("    (void){};\n", call)
+        };
+        self.thunks.push_str(&proto);
+        self.thunks.push_str(&format!(
+            "void {}(void *raw) {{\n    int64_t *a = (int64_t *)raw;\n    (void)raw;\n{} }}\n",
+            name, body
+        ));
+        let ptr = self.module.target_config().pointer_type();
+        let mut sig = Signature::new(self.call_conv);
+        sig.params.push(AbiParam::new(ptr));
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Import, &sig)
+            .map_err(|e| format!("cannot declare AOT task thunk `{}`: {}", name, e))?;
+        self.thunk_ids.insert(key.to_string(), id);
+        Ok(id)
+    }
+
+    fn emit_task_spawn(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        key: &str,
+        args: &[Expr],
+        token: Option<Value>,
+        handle: bool,
+    ) -> Result<Value, String> {
+        if args.len() > 4 {
+            return Err("AOT task launch supports at most 4 arguments".to_string());
+        }
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.expr(builder, state, arg)?);
+        }
+        let zero = builder.ins().iconst(types::I64, 0);
+        let mut ctx_args = vec![builder.ins().iconst(types::I64, values.len() as i64)];
+        for i in 0..4 {
+            ctx_args.push(*values.get(i).unwrap_or(&zero));
+        }
+        let ctx = self
+            .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
+            .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
+        let thunk = self.task_thunk(key)?;
+        let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
+        let ptr = self.module.target_config().pointer_type();
+        let entry = builder.ins().func_addr(ptr, thunk_ref);
+        let token = token.unwrap_or(zero);
+        let id = if handle {
+            self.runtime.task_spawn
+        } else {
+            self.runtime.task_spawn_detached
+        };
+        let spawn_args = if handle {
+            vec![entry, ctx, token]
+        } else {
+            vec![entry, ctx]
+        };
+        self.call_runtime(builder, id, &spawn_args)
+            .ok_or_else(|| "AOT task spawn returned no handle".to_string())
+    }
+
+    fn emit_cancel_check(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+    ) -> Result<(), String> {
+        let Some(cancel_bb) = state.cancel_block else {
+            return Ok(());
+        };
+        let flag = self
+            .call_runtime(builder, self.runtime.cancel_check, &[])
+            .ok_or_else(|| "AOT cancel check returned no value".to_string())?;
+        let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
+        let cont = builder.create_block();
+        builder.ins().brif(cancelled, cancel_bb, &[], cont, &[]);
+        builder.switch_to_block(cont);
+        Ok(())
+    }
+
     fn compile_stmt(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -523,7 +807,14 @@ impl<'a> AotCompiler<'a> {
                         AssignOp::Mod => BinOp::Mod,
                         AssignOp::Set => unreachable!(),
                     };
-                    self.binary(builder, lhs, &self.expr_type(target.id)?, bin, rhs, &self.expr_type(value.id)?)?
+                    self.binary(
+                        builder,
+                        lhs,
+                        &self.expr_type(target.id)?,
+                        bin,
+                        rhs,
+                        &self.expr_type(value.id)?,
+                    )?
                 };
                 builder.def_var(var, result);
             }
@@ -564,6 +855,7 @@ impl<'a> AotCompiler<'a> {
                 let condition = self.expr(builder, state, cond)?;
                 builder.ins().brif(condition, body_bb, &[], exit, &[]);
                 builder.switch_to_block(body_bb);
+                self.emit_cancel_check(builder, state)?;
                 state.loops.push(LoopTargets {
                     break_block: exit,
                     continue_block: header,
@@ -597,11 +889,10 @@ impl<'a> AotCompiler<'a> {
                 builder.switch_to_block(header);
                 let current = builder.use_var(index_var);
                 let limit = builder.use_var(end_var);
-                let condition = builder
-                    .ins()
-                    .icmp(IntCC::SignedLessThan, current, limit);
+                let condition = builder.ins().icmp(IntCC::SignedLessThan, current, limit);
                 builder.ins().brif(condition, body_bb, &[], exit, &[]);
                 builder.switch_to_block(body_bb);
+                self.emit_cancel_check(builder, state)?;
                 state.loops.push(LoopTargets {
                     break_block: exit,
                     continue_block: step_bb,
@@ -643,8 +934,14 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().return_(&[]);
                 }
             }
-            Stmt::Spawn { .. } => {
-                return Err("AOT does not support `go`/spawn yet".to_string());
+            Stmt::Spawn { call, .. } => {
+                let ExprKind::Call { callee: _, args } = &call.kind else {
+                    return Err("`wang func` expects a call".to_string());
+                };
+                let key = self
+                    .fn_key_of(call)
+                    .ok_or_else(|| "AOT `wang func` requires a named function".to_string())?;
+                self.emit_task_spawn(builder, state, &key, args, None, false)?;
             }
             Stmt::Block(block) => {
                 state.push_scope();
@@ -701,9 +998,7 @@ impl<'a> AotCompiler<'a> {
                 let rhs_ty = self.expr_type(right.id)?;
                 self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty)
             }
-            ExprKind::Call { callee, args } => {
-                self.call(builder, state, expr, callee, args)
-            }
+            ExprKind::Call { callee, args } => self.call(builder, state, expr, callee, args),
             ExprKind::Cast { expr: inner, .. } => {
                 let value = self.expr(builder, state, inner)?;
                 let from = self.expr_type(inner.id)?;
@@ -750,13 +1045,128 @@ impl<'a> AotCompiler<'a> {
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
-            Some(Res::Builtin { name }) => {
-                self.builtin_call(builder, state, name, args)
+            Some(Res::Builtin { name }) => self.builtin_call(builder, state, name, args),
+            Some(Res::Method { name }) => {
+                let ExprKind::Field { base, .. } = &_callee.kind else {
+                    return Err("invalid AOT method call".to_string());
+                };
+                let recv_ty = self.expr_type(base.id)?;
+                let receiver = self.expr(builder, state, base)?;
+                match recv_ty {
+                    Type::Channel(_) => self.channel_method(builder, state, name, receiver, args),
+                    Type::Task => self.task_method(builder, name, receiver, args),
+                    Type::Cancellation => self.token_method(builder, name, receiver, args),
+                    other => Err(format!("AOT does not support methods on `{}` yet", other)),
+                }
             }
-            Some(Res::UserMethod { .. }) | Some(Res::Method { .. }) | Some(Res::InterfaceMethod { .. }) => {
-                Err("AOT does not support methods yet".to_string())
+            Some(Res::UserMethod { .. }) | Some(Res::InterfaceMethod { .. }) => {
+                Err("AOT does not support user-defined methods yet".to_string())
             }
             _ => Err("AOT cannot resolve this call target".to_string()),
+        }
+    }
+
+    fn as_bool(&self, builder: &mut FunctionBuilder, value: Value) -> Value {
+        if builder.func.dfg.value_type(value) == types::I64 {
+            builder.ins().ireduce(types::I8, value)
+        } else {
+            value
+        }
+    }
+
+    fn channel_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.expr(builder, state, arg)?);
+        }
+        let zero = builder.ins().iconst(types::I64, 0);
+        let id = match name {
+            "send" | "sendBlocking" => self.runtime.channel_send,
+            "trySend" => self.runtime.channel_try_send,
+            "receive" | "recv" => self.runtime.channel_receive,
+            "tryReceive" | "tryRecv" => self.runtime.channel_try_receive,
+            "receiveOr" => self.runtime.channel_receive_or,
+            "close" => self.runtime.channel_close,
+            "isClosed" | "isClosedForSend" | "isClosedForReceive" => self.runtime.channel_closed,
+            "len" | "size" => self.runtime.channel_len,
+            "capacity" => self.runtime.channel_capacity,
+            _ => return Err(format!("AOT does not support `Channel.{}` yet", name)),
+        };
+        let mut call_args = vec![receiver];
+        call_args.push(*values.first().unwrap_or(&zero));
+        if name == "capacity"
+            || name == "isClosed"
+            || name == "len"
+            || name == "size"
+            || name == "close"
+            || name == "receive"
+            || name == "recv"
+            || name == "tryReceive"
+            || name == "tryRecv"
+        {
+            call_args.truncate(1);
+        }
+        let out = self
+            .call_runtime(builder, id, &call_args)
+            .ok_or_else(|| format!("AOT `Channel.{}` returned no value", name))?;
+        if matches!(
+            name,
+            "trySend" | "isClosed" | "isClosedForSend" | "isClosedForReceive"
+        ) {
+            Ok(self.as_bool(builder, out))
+        } else {
+            Ok(out)
+        }
+    }
+
+    fn task_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        name: &str,
+        receiver: Value,
+        _args: &[Expr],
+    ) -> Result<Value, String> {
+        let id = match name {
+            "cancel" => self.runtime.task_cancel,
+            "join" | "await" => self.runtime.task_join,
+            "isDone" => self.runtime.task_done,
+            "isCompleted" => self.runtime.task_completed,
+            "isCancelled" => self.runtime.task_cancelled,
+            _ => return Err(format!("AOT does not support `Task.{}` yet", name)),
+        };
+        let out = self
+            .call_runtime(builder, id, &[receiver])
+            .ok_or_else(|| format!("AOT `Task.{}` returned no value", name))?;
+        Ok(self.as_bool(builder, out))
+    }
+
+    fn token_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        name: &str,
+        receiver: Value,
+        _args: &[Expr],
+    ) -> Result<Value, String> {
+        let id = match name {
+            "cancel" => self.runtime.token_cancel,
+            "isCancelled" => self.runtime.token_cancelled,
+            "check" | "throwIfCancelled" => self.runtime.token_check,
+            _ => return Err(format!("AOT does not support `Cancellation.{}` yet", name)),
+        };
+        let out = self
+            .call_runtime(builder, id, &[receiver])
+            .ok_or_else(|| format!("AOT `Cancellation.{}` returned no value", name))?;
+        if matches!(name, "cancel" | "isCancelled") {
+            Ok(self.as_bool(builder, out))
+        } else {
+            Ok(out)
         }
     }
 
@@ -767,6 +1177,58 @@ impl<'a> AotCompiler<'a> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
+        if name.starts_with("channel.") {
+            let cap = match name {
+                "channel.create" | "channel.buffered" => {
+                    let value = args
+                        .first()
+                        .ok_or_else(|| "AOT `channel.create` requires a capacity".to_string())?;
+                    self.expr(builder, state, value)?
+                }
+                "channel.unlimited" => builder.ins().iconst(types::I64, 1_000_000),
+                "channel.rendezvous" => builder.ins().iconst(types::I64, 1),
+                other => return Err(format!("AOT does not support `{}` yet", other)),
+            };
+            return self
+                .call_runtime(builder, self.runtime.channel_create, &[cap])
+                .ok_or_else(|| "AOT `channel.create` returned no handle".to_string());
+        }
+        if name == "cancel.token" {
+            return self
+                .call_runtime(builder, self.runtime.token_new, &[])
+                .ok_or_else(|| "AOT `cancel.token` returned no handle".to_string());
+        }
+        if name == "time.sleep_ms" {
+            let value = args
+                .first()
+                .ok_or_else(|| "AOT `time.sleep_ms` requires a duration".to_string())?;
+            let ms = self.expr(builder, state, value)?;
+            self.call_runtime(builder, self.runtime.sleep_ms, &[ms]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "time.now_ms" {
+            return self
+                .call_runtime(builder, self.runtime.now_ms, &[])
+                .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
+        }
+        if name == "task.launch" || name == "task.launch_with" {
+            let fn_pos = if name == "task.launch_with" { 1 } else { 0 };
+            let fn_arg = args
+                .get(fn_pos)
+                .ok_or_else(|| format!("AOT `{}` requires a named function", name))?;
+            let key = self
+                .fn_key_of(fn_arg)
+                .ok_or_else(|| format!("AOT `{}` requires a named function", name))?;
+            let token = if name == "task.launch_with" {
+                let token_expr = args
+                    .first()
+                    .ok_or_else(|| "AOT `task.launch_with` requires a token".to_string())?;
+                Some(self.expr(builder, state, token_expr)?)
+            } else {
+                None
+            };
+            return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, true);
+        }
         let (println, supported) = match name {
             "io.println" => (true, true),
             "io.print" => (false, true),
@@ -845,7 +1307,9 @@ impl<'a> AotCompiler<'a> {
             BinOp::Lt => builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs),
             BinOp::Le => builder.ins().icmp(IntCC::SignedLessThanOrEqual, lhs, rhs),
             BinOp::Gt => builder.ins().icmp(IntCC::SignedGreaterThan, lhs, rhs),
-            BinOp::Ge => builder.ins().icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs),
+            BinOp::Ge => builder
+                .ins()
+                .icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs),
             BinOp::And => builder.ins().band(lhs, rhs),
             BinOp::Or => builder.ins().bor(lhs, rhs),
         })
@@ -860,12 +1324,16 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         match op {
             BinOp::Add => {
-                let callee = self.module.declare_func_in_func(self.runtime.str_concat, builder.func);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.runtime.str_concat, builder.func);
                 let call = builder.ins().call(callee, &[lhs, rhs]);
                 Ok(builder.inst_results(call)[0])
             }
             BinOp::Eq | BinOp::Ne => {
-                let callee = self.module.declare_func_in_func(self.runtime.str_eq, builder.func);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.runtime.str_eq, builder.func);
                 let call = builder.ins().call(callee, &[lhs, rhs]);
                 let eq = builder.inst_results(call)[0];
                 if op == BinOp::Ne {
@@ -875,14 +1343,20 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let callee = self.module.declare_func_in_func(self.runtime.str_cmp, builder.func);
+                let callee = self
+                    .module
+                    .declare_func_in_func(self.runtime.str_cmp, builder.func);
                 let call = builder.ins().call(callee, &[lhs, rhs]);
                 let cmp = builder.inst_results(call)[0];
                 Ok(match op {
                     BinOp::Lt => builder.ins().icmp_imm_s(IntCC::SignedLessThan, cmp, 0),
-                    BinOp::Le => builder.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, cmp, 0),
+                    BinOp::Le => builder
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedLessThanOrEqual, cmp, 0),
                     BinOp::Gt => builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, cmp, 0),
-                    BinOp::Ge => builder.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cmp, 0),
+                    BinOp::Ge => builder
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cmp, 0),
                     _ => unreachable!(),
                 })
             }
@@ -947,9 +1421,11 @@ impl<'a> AotCompiler<'a> {
             },
             (_, Type::Bool) => match from {
                 Type::Bool => Ok(value),
-                Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Float(_) | Type::LitFloat(_) => {
-                    Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0))
-                }
+                Type::Int(_)
+                | Type::UInt(_)
+                | Type::LitInt(_)
+                | Type::Float(_)
+                | Type::LitFloat(_) => Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0)),
                 _ => Err("AOT cannot cast this value to bool".to_string()),
             },
             _ => Err("AOT does not support this cast".to_string()),
@@ -996,19 +1472,23 @@ impl<'a> AotCompiler<'a> {
             Type::Bool => self.runtime.str_from_bool,
             Type::Float(_) | Type::LitFloat(_) => self.runtime.str_from_float,
             Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => self.runtime.str_from_int,
-            _ => {
-                return Err(format!(
-                    "AOT cannot interpolate value of type `{}`",
-                    ty
-                ))
-            }
+            _ => return Err(format!("AOT cannot interpolate value of type `{}`", ty)),
+        };
+        let value = if matches!(ty, Type::Bool) {
+            builder.ins().uextend(types::I64, value)
+        } else {
+            value
         };
         let callee = self.module.declare_func_in_func(func, builder.func);
         let call = builder.ins().call(callee, &[value]);
         Ok(builder.inst_results(call)[0])
     }
 
-    fn make_string(&mut self, builder: &mut FunctionBuilder, bytes: &[u8]) -> Result<Value, String> {
+    fn make_string(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
         let name = format!(".wang.str.{}", self.strings);
         self.strings += 1;
         let data_id = self
@@ -1072,8 +1552,32 @@ fn collect_calls_block(block: &AstBlock, program: &CheckedProject, calls: &mut H
                 collect_calls_expr(end, program, calls);
                 collect_calls_block(body, program, calls);
             }
-            Stmt::Return { value: Some(value), .. } => collect_calls_expr(value, program, calls),
-            Stmt::Spawn { call, .. } => collect_calls_expr(call, program, calls),
+            Stmt::Return {
+                value: Some(value), ..
+            } => collect_calls_expr(value, program, calls),
+            Stmt::Spawn { call, .. } => {
+                if let ExprKind::Call { callee, .. } = &call.kind {
+                    for id in [call.id, callee.id] {
+                        match program.resolutions.get(id as usize) {
+                            Some(Res::Fn { module, name, .. })
+                            | Some(Res::FnRef { module, name }) => {
+                                calls.insert(format!("m{}::{}", module, name));
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let ExprKind::Ident(name) = &callee.kind {
+                        if let Some(key) = program
+                            .functions
+                            .keys()
+                            .find(|key| key.rsplit("::").next() == Some(name.as_str()))
+                        {
+                            calls.insert(key.clone());
+                        }
+                    }
+                }
+                collect_calls_expr(call, program, calls);
+            }
             Stmt::Block(block) => collect_calls_block(block, program, calls),
             Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {}
         }
@@ -1085,6 +1589,18 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut HashSet
         ExprKind::Call { callee, args } => {
             if let Some(Res::Fn { module, name, .. }) = program.resolutions.get(expr.id as usize) {
                 calls.insert(format!("m{}::{}", module, name));
+            }
+            if let Some(Res::Builtin { name }) = program.resolutions.get(expr.id as usize) {
+                if name == "task.launch" || name == "task.launch_with" {
+                    let pos = if name == "task.launch_with" { 1 } else { 0 };
+                    if let Some(arg) = args.get(pos) {
+                        if let Some(Res::FnRef { module, name }) =
+                            program.resolutions.get(arg.id as usize)
+                        {
+                            calls.insert(format!("m{}::{}", module, name));
+                        }
+                    }
+                }
             }
             collect_calls_expr(callee, program, calls);
             for arg in args {
@@ -1150,11 +1666,10 @@ pub fn build_bin(
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let stem = sanitize_file(&build.name);
     let compiler = AotCompiler::new(&build.program, plugins, target)?;
-    let object = compiler.compile()?;
+    let (object, thunks) = compiler.compile()?;
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{}.obj", stem)
@@ -1178,6 +1693,7 @@ pub fn build_bin(
         &triple,
         cross,
         host.is_some(),
+        &thunks,
     )?;
     match host {
         Some(host) => append_host(&exe_path, &host)?,
@@ -1217,25 +1733,35 @@ fn link(
     target: &Triple,
     cross: bool,
     appended_host: bool,
+    thunks: &str,
 ) -> Result<(), String> {
     let cache = dir.join(".wang-aot");
     fs::create_dir_all(&cache)
         .map_err(|e| format!("cannot create AOT cache {}: {}", cache.display(), e))?;
-    let runtime_c = cache.join("runtime.c");
-    if !runtime_c.is_file() {
-        fs::write(&runtime_c, RUNTIME_C)
-            .map_err(|e| format!("cannot write {}: {}", runtime_c.display(), e))?;
-    }
+    let has_thunks = !thunks.trim().is_empty();
+    let mut hasher = DefaultHasher::new();
+    RUNTIME_C.hash(&mut hasher);
+    thunks.hash(&mut hasher);
+    let thunk_hash = hasher.finish();
+    let runtime_c = cache.join(format!("runtime_{:016x}.c", thunk_hash));
+    let source = if has_thunks {
+        format!("{}\n{}", RUNTIME_C, thunks)
+    } else {
+        RUNTIME_C.to_string()
+    };
+    fs::write(&runtime_c, source)
+        .map_err(|e| format!("cannot write {}: {}", runtime_c.display(), e))?;
     let obj_ext = if target.binary_format == BinaryFormat::Coff {
         "obj"
     } else {
         "o"
     };
     let runtime_obj = cache.join(format!(
-        "runtime_{}_{}{}.{}",
+        "runtime_{}_{}{}_{:016x}.{}",
         target_label(target),
         if plugins { "plugins" } else { "noplugins" },
         if appended_host { "_appended" } else { "" },
+        thunk_hash,
         obj_ext
     ));
     if !runtime_obj.is_file() {
@@ -1293,7 +1819,11 @@ fn link(
                 .arg("-o")
                 .arg(exe);
             if cfg!(target_os = "linux") {
-                command.arg("-no-pie").arg("-lm").arg("-ldl").arg("-lpthread");
+                command
+                    .arg("-no-pie")
+                    .arg("-lm")
+                    .arg("-ldl")
+                    .arg("-lpthread");
             }
             let output = command
                 .output()
@@ -1307,7 +1837,10 @@ fn link(
         }
     }
     if !exe.is_file() {
-        return Err(format!("AOT link produced no executable at {}", exe.display()));
+        return Err(format!(
+            "AOT link produced no executable at {}",
+            exe.display()
+        ));
     }
     Ok(())
 }
@@ -1327,7 +1860,11 @@ fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Re
         .arg(exe);
     match target.operating_system {
         OperatingSystem::Linux => {
-            command.arg("-no-pie").arg("-lm").arg("-ldl").arg("-lpthread");
+            command
+                .arg("-no-pie")
+                .arg("-lm")
+                .arg("-ldl")
+                .arg("-lpthread");
         }
         OperatingSystem::Windows => {
             command.arg("-lkernel32");
@@ -1395,8 +1932,7 @@ fn compile_c(
             plain(source),
             plain(object)
         );
-        fs::write(&bat, script)
-            .map_err(|e| format!("cannot write {}: {}", bat.display(), e))?;
+        fs::write(&bat, script).map_err(|e| format!("cannot write {}: {}", bat.display(), e))?;
         let output = Command::new("cmd")
             .arg("/C")
             .arg(plain(&bat))
@@ -1524,8 +2060,8 @@ fn host_runtime_path() -> Option<PathBuf> {
 fn append_host(exe: &Path, host: &Path) -> Result<(), String> {
     use std::io::Write;
 
-    let bytes = fs::read(host)
-        .map_err(|e| format!("cannot read plugin host {}: {}", host.display(), e))?;
+    let bytes =
+        fs::read(host).map_err(|e| format!("cannot read plugin host {}: {}", host.display(), e))?;
     if bytes.is_empty() {
         return Err(format!("plugin host {} is empty", host.display()));
     }

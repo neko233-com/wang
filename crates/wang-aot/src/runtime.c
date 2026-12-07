@@ -10,6 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <setjmp.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 typedef struct WangStr {
     char *data;
@@ -438,3 +446,525 @@ int wang_plugin_bootstrap(void) {
 #endif
 }
 #endif
+
+/* ---- Native channels, tasks and cooperative cancellation -----------------
+ * These are AOT primitives: handles are pointers widened to int64_t. The
+ * generated code calls them directly; no VM or interpreter is involved.
+ */
+typedef struct WToken {
+    volatile int flag;
+} WToken;
+
+#if defined(_WIN32)
+typedef CRITICAL_SECTION WMutex;
+typedef CONDITION_VARIABLE WCond;
+static void w_mutex_init(WMutex *m) { InitializeCriticalSection(m); }
+static void w_mutex_lock(WMutex *m) { EnterCriticalSection(m); }
+static void w_mutex_unlock(WMutex *m) { LeaveCriticalSection(m); }
+static void w_cond_init(WCond *c) { InitializeConditionVariable(c); }
+static void w_cond_wait(WCond *c, WMutex *m, int ms) {
+    SleepConditionVariableCS(c, m, (DWORD)ms);
+}
+static void w_cond_broadcast(WCond *c) { WakeAllConditionVariable(c); }
+#else
+typedef pthread_mutex_t WMutex;
+typedef pthread_cond_t WCond;
+static void w_mutex_init(WMutex *m) { pthread_mutex_init(m, NULL); }
+static void w_mutex_lock(WMutex *m) { pthread_mutex_lock(m); }
+static void w_mutex_unlock(WMutex *m) { pthread_mutex_unlock(m); }
+static void w_cond_init(WCond *c) { pthread_cond_init(c, NULL); }
+static void w_cond_wait(WCond *c, WMutex *m, int ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_cond_timedwait(c, m, &ts);
+}
+static void w_cond_broadcast(WCond *c) { pthread_cond_broadcast(c); }
+#endif
+
+typedef struct WChannel {
+    WMutex mu;
+    WCond cv;
+    int64_t *data;
+    size_t cap;
+    size_t len;
+    size_t head;
+    int closed;
+} WChannel;
+
+typedef struct WTask {
+    WMutex mu;
+    WCond cv;
+    WToken *token;
+    volatile int done;
+    volatile int cancelled;
+    void (*entry)(void *);
+    void *ctx;
+} WTask;
+
+#if defined(_WIN32)
+__declspec(thread) static WTask *wang_current_task = NULL;
+__declspec(thread) static int wang_cancel_pending = 0;
+#else
+static _Thread_local WTask *wang_current_task = NULL;
+static _Thread_local int wang_cancel_pending = 0;
+#endif
+
+static void wang_pool_grow_if_blocked(void);
+
+static void wang_runtime_error(const char *message) {
+    fprintf(stderr, "wang: runtime error: %s\n", message);
+    fflush(stderr);
+    abort();
+}
+
+double wang_bits_f64(int64_t bits) {
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+int64_t wang_channel_create(int64_t capacity) {
+    if (capacity < 1) capacity = 1;
+    if (capacity > 1000000) capacity = 1000000;
+    WChannel *ch = (WChannel *)calloc(1, sizeof(WChannel));
+    if (ch == NULL) wang_runtime_error("out of memory creating channel");
+    ch->cap = (size_t)capacity;
+    ch->data = (int64_t *)calloc(ch->cap, sizeof(int64_t));
+    if (ch->data == NULL) wang_runtime_error("out of memory creating channel buffer");
+    w_mutex_init(&ch->mu);
+    w_cond_init(&ch->cv);
+    return (int64_t)(intptr_t)ch;
+}
+
+static WChannel *wang_channel(int64_t handle) {
+    if (handle == 0) wang_runtime_error("invalid channel handle");
+    return (WChannel *)(intptr_t)handle;
+}
+
+int64_t wang_cancel_check(void) {
+    WTask *task = wang_current_task;
+    if (task != NULL && task->token != NULL && task->token->flag) {
+        wang_cancel_pending = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int64_t wang_channel_send(int64_t handle, int64_t value) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    while (ch->len >= ch->cap) {
+        if (ch->closed) {
+            w_mutex_unlock(&ch->mu);
+            wang_runtime_error("send on closed channel");
+        }
+        if (wang_cancel_check()) {
+            w_mutex_unlock(&ch->mu);
+            return 0;
+        }
+        wang_pool_grow_if_blocked();
+        w_cond_wait(&ch->cv, &ch->mu, 5);
+    }
+    if (ch->closed) {
+        w_mutex_unlock(&ch->mu);
+        wang_runtime_error("send on closed channel");
+    }
+    size_t tail = (ch->head + ch->len) % ch->cap;
+    ch->data[tail] = value;
+    ch->len += 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return 1;
+}
+
+int64_t wang_channel_try_send(int64_t handle, int64_t value) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    if (ch->closed || ch->len >= ch->cap) {
+        w_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    size_t tail = (ch->head + ch->len) % ch->cap;
+    ch->data[tail] = value;
+    ch->len += 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return 1;
+}
+
+int64_t wang_channel_receive(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    while (ch->len == 0) {
+        if (ch->closed) {
+            w_mutex_unlock(&ch->mu);
+            wang_runtime_error("receive from closed channel");
+        }
+        if (wang_cancel_check()) {
+            w_mutex_unlock(&ch->mu);
+            return 0;
+        }
+        wang_pool_grow_if_blocked();
+        w_cond_wait(&ch->cv, &ch->mu, 5);
+    }
+    int64_t value = ch->data[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len -= 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return value;
+}
+
+int64_t wang_channel_try_receive(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    if (ch->len == 0) {
+        w_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    int64_t value = ch->data[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len -= 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return value;
+}
+
+int64_t wang_channel_receive_or(int64_t handle, int64_t fallback) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    if (ch->len == 0) {
+        w_mutex_unlock(&ch->mu);
+        return fallback;
+    }
+    int64_t value = ch->data[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len -= 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return value;
+}
+
+int64_t wang_channel_close(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    ch->closed = 1;
+    w_cond_broadcast(&ch->cv);
+    w_mutex_unlock(&ch->mu);
+    return 1;
+}
+
+int64_t wang_channel_closed(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    int closed = ch->closed;
+    w_mutex_unlock(&ch->mu);
+    return closed ? 1 : 0;
+}
+
+int64_t wang_channel_len(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    w_mutex_lock(&ch->mu);
+    int64_t len = (int64_t)ch->len;
+    w_mutex_unlock(&ch->mu);
+    return len;
+}
+
+int64_t wang_channel_capacity(int64_t handle) {
+    WChannel *ch = wang_channel(handle);
+    return (int64_t)ch->cap;
+}
+
+int64_t wang_token_new(void) {
+    WToken *token = (WToken *)calloc(1, sizeof(WToken));
+    if (token == NULL) wang_runtime_error("out of memory creating cancellation token");
+    return (int64_t)(intptr_t)token;
+}
+
+static WToken *wang_token(int64_t handle) {
+    if (handle == 0) wang_runtime_error("invalid cancellation token");
+    return (WToken *)(intptr_t)handle;
+}
+
+int64_t wang_token_cancel(int64_t handle) {
+    WToken *token = wang_token(handle);
+    int was = token->flag;
+    token->flag = 1;
+    return was ? 0 : 1;
+}
+
+int64_t wang_token_cancelled(int64_t handle) {
+    return wang_token(handle)->flag ? 1 : 0;
+}
+
+int64_t wang_token_check(int64_t handle) {
+    if (wang_token(handle)->flag) return wang_cancel_check();
+    return 0;
+}
+
+static void wang_task_run(WTask *task) {
+    wang_current_task = task;
+    wang_cancel_pending = 0;
+    if (task->token != NULL && task->token->flag) {
+        task->cancelled = 1;
+    } else {
+        task->entry(task->ctx);
+        if (wang_cancel_pending) task->cancelled = 1;
+    }
+    wang_current_task = NULL;
+    wang_cancel_pending = 0;
+    w_mutex_lock(&task->mu);
+    task->done = 1;
+    w_cond_broadcast(&task->cv);
+    w_mutex_unlock(&task->mu);
+}
+
+typedef struct WPoolNode {
+    WTask *task;
+    struct WPoolNode *next;
+} WPoolNode;
+
+typedef struct WPool {
+    WMutex mu;
+    WCond cv;
+    WPoolNode *head;
+    WPoolNode *tail;
+    int idle;
+    int threads;
+    int queued;
+} WPool;
+
+static WPool wang_pool;
+
+#if defined(_WIN32)
+static INIT_ONCE wang_pool_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK wang_pool_init_cb(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once;
+    (void)param;
+    (void)context;
+    w_mutex_init(&wang_pool.mu);
+    w_cond_init(&wang_pool.cv);
+    return TRUE;
+}
+static void wang_pool_init(void) {
+    InitOnceExecuteOnce(&wang_pool_once, wang_pool_init_cb, NULL, NULL);
+}
+#else
+static pthread_once_t wang_pool_once = PTHREAD_ONCE_INIT;
+static void wang_pool_init_cb(void) {
+    w_mutex_init(&wang_pool.mu);
+    w_cond_init(&wang_pool.cv);
+}
+static void wang_pool_init(void) {
+    pthread_once(&wang_pool_once, wang_pool_init_cb);
+}
+#endif
+
+#if defined(_WIN32)
+static DWORD WINAPI wang_pool_worker(LPVOID raw);
+#else
+static void *wang_pool_worker(void *raw);
+#endif
+
+static void wang_pool_spawn_worker_locked(void) {
+    if (wang_pool.threads >= 1024) return;
+    wang_pool.threads += 1;
+#if defined(_WIN32)
+    HANDLE thread = CreateThread(NULL, 0, wang_pool_worker, NULL, 0, NULL);
+    if (thread == NULL) {
+        wang_pool.threads -= 1;
+        return;
+    }
+    CloseHandle(thread);
+#else
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, wang_pool_worker, NULL) != 0) {
+        wang_pool.threads -= 1;
+        return;
+    }
+    pthread_detach(thread);
+#endif
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI wang_pool_worker(LPVOID raw) {
+    (void)raw;
+    for (;;) {
+        w_mutex_lock(&wang_pool.mu);
+        while (wang_pool.head == NULL) {
+            wang_pool.idle += 1;
+            w_cond_wait(&wang_pool.cv, &wang_pool.mu, 1000);
+            wang_pool.idle -= 1;
+        }
+        WPoolNode *node = wang_pool.head;
+        wang_pool.head = node->next;
+        if (wang_pool.head == NULL) wang_pool.tail = NULL;
+        wang_pool.queued -= 1;
+        w_mutex_unlock(&wang_pool.mu);
+        wang_task_run(node->task);
+        free(node);
+    }
+    return 0;
+}
+#else
+static void *wang_pool_worker(void *raw) {
+    (void)raw;
+    for (;;) {
+        w_mutex_lock(&wang_pool.mu);
+        while (wang_pool.head == NULL) {
+            wang_pool.idle += 1;
+            w_cond_wait(&wang_pool.cv, &wang_pool.mu, 1000);
+            wang_pool.idle -= 1;
+        }
+        WPoolNode *node = wang_pool.head;
+        wang_pool.head = node->next;
+        if (wang_pool.head == NULL) wang_pool.tail = NULL;
+        wang_pool.queued -= 1;
+        w_mutex_unlock(&wang_pool.mu);
+        wang_task_run(node->task);
+        free(node);
+    }
+    return NULL;
+}
+#endif
+
+static void wang_pool_submit(WTask *task) {
+    wang_pool_init();
+    WPoolNode *node = (WPoolNode *)calloc(1, sizeof(WPoolNode));
+    if (node == NULL) wang_runtime_error("out of memory queueing task");
+    node->task = task;
+    w_mutex_lock(&wang_pool.mu);
+    if (wang_pool.tail == NULL) {
+        wang_pool.head = node;
+    } else {
+        wang_pool.tail->next = node;
+    }
+    wang_pool.tail = node;
+    wang_pool.queued += 1;
+    if (wang_pool.idle == 0 && wang_pool.threads < 32) {
+        wang_pool_spawn_worker_locked();
+    } else {
+        w_cond_broadcast(&wang_pool.cv);
+    }
+    w_mutex_unlock(&wang_pool.mu);
+}
+
+static void wang_pool_grow_if_blocked(void) {
+    wang_pool_init();
+    w_mutex_lock(&wang_pool.mu);
+    if (wang_pool.idle == 0 && wang_pool.queued > 0) {
+        wang_pool_spawn_worker_locked();
+    }
+    w_mutex_unlock(&wang_pool.mu);
+}
+
+int64_t wang_task_ctx_new(int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    int64_t *ctx = (int64_t *)calloc(5, sizeof(int64_t));
+    if (ctx == NULL) wang_runtime_error("out of memory creating task arguments");
+    ctx[0] = n;
+    ctx[1] = a0;
+    ctx[2] = a1;
+    ctx[3] = a2;
+    ctx[4] = a3;
+    return (int64_t)(intptr_t)ctx;
+}
+
+int64_t wang_task_spawn(int64_t entry, int64_t ctx, int64_t token_handle) {
+    WTask *task = (WTask *)calloc(1, sizeof(WTask));
+    if (task == NULL) wang_runtime_error("out of memory creating task");
+    w_mutex_init(&task->mu);
+    w_cond_init(&task->cv);
+    task->token = token_handle == 0 ? (WToken *)calloc(1, sizeof(WToken)) : wang_token(token_handle);
+    task->entry = (void (*)(void *))(intptr_t)entry;
+    task->ctx = (void *)(intptr_t)ctx;
+    wang_pool_submit(task);
+    return (int64_t)(intptr_t)task;
+}
+
+int64_t wang_task_spawn_detached(int64_t entry, int64_t ctx) {
+    return wang_task_spawn(entry, ctx, 0);
+}
+
+static WTask *wang_task(int64_t handle) {
+    if (handle == 0) wang_runtime_error("invalid task handle");
+    return (WTask *)(intptr_t)handle;
+}
+
+int64_t wang_task_cancel(int64_t handle) {
+    WTask *task = wang_task(handle);
+    if (task->token == NULL) return 0;
+    int was = task->token->flag;
+    task->token->flag = 1;
+    return was ? 0 : 1;
+}
+
+int64_t wang_task_join(int64_t handle) {
+    WTask *task = wang_task(handle);
+    w_mutex_lock(&task->mu);
+    while (!task->done) {
+        if (wang_cancel_check()) {
+            w_mutex_unlock(&task->mu);
+            return 0;
+        }
+        wang_pool_grow_if_blocked();
+        w_cond_wait(&task->cv, &task->mu, 5);
+    }
+    int ok = !task->cancelled;
+    w_mutex_unlock(&task->mu);
+    return ok ? 1 : 0;
+}
+
+int64_t wang_task_done(int64_t handle) {
+    WTask *task = wang_task(handle);
+    w_mutex_lock(&task->mu);
+    int done = task->done;
+    w_mutex_unlock(&task->mu);
+    return done ? 1 : 0;
+}
+
+int64_t wang_task_completed(int64_t handle) {
+    WTask *task = wang_task(handle);
+    w_mutex_lock(&task->mu);
+    int done = task->done && !task->cancelled;
+    w_mutex_unlock(&task->mu);
+    return done ? 1 : 0;
+}
+
+int64_t wang_task_cancelled(int64_t handle) {
+    WTask *task = wang_task(handle);
+    return (task->token != NULL && task->token->flag) ? 1 : 0;
+}
+
+void wang_sleep_ms(int64_t ms) {
+    while (ms > 0) {
+        if (wang_cancel_check()) return;
+        int64_t step = ms > 10 ? 10 : ms;
+#if defined(_WIN32)
+        Sleep((DWORD)step);
+#else
+        usleep((useconds_t)(step * 1000));
+#endif
+        ms -= step;
+    }
+}
+
+int64_t wang_now_ms(void) {
+#if defined(_WIN32)
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER value;
+    value.LowPart = ft.dwLowDateTime;
+    value.HighPart = ft.dwHighDateTime;
+    return (int64_t)(value.QuadPart / 10000ULL - 11644473600000ULL);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}

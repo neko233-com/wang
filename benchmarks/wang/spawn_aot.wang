@@ -1,0 +1,19 @@
+// Cranelift AOT coroutine spawn + channel throughput benchmark.
+fn worker(ch: Channel<int>) {
+    ch.send(1);
+}
+
+fn main() {
+    let n = 1000;
+    let ch: Channel<int> = channel.unlimited();
+    let started = time.now_ms();
+    for i in 0..n {
+        wang func worker(ch);
+    }
+    var sum: int = 0;
+    for i in 0..n {
+        sum = sum + ch.receive();
+    }
+    let elapsed = time.now_ms() - started;
+    io.println("spawn n={n} sum={sum} ms={elapsed}");
+}
