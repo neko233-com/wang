@@ -1,10 +1,11 @@
 //! Self-contained binary bundles for `wang build-bin`.
 //!
 //! The output is the current Wang runtime executable followed by a `.wanglib`
-//! payload and a fixed trailer. No C++ compiler or wang2cpp is involved; the
-//! runtime detects its own trailer at startup and executes the embedded
-//! program. The program still runs on the interpreter, so `build-cpp` remains
-//! the native-performance backend.
+//! payload and a fixed trailer. No C/C++ compiler, linker, wang2cpp or any
+//! sibling runtime file is involved: the bundle only reads `current_exe()`
+//! at startup. The runtime detects its own trailer and executes the embedded
+//! program on the interpreter, so `build-cpp` / the Cranelift native path
+//! remain the native-performance backends.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -170,5 +171,67 @@ mod tests {
         fs::write(&runtime, bytes).unwrap();
         assert!(read_payload(&runtime).is_err());
         let _ = fs::remove_file(&runtime);
+    }
+
+    #[test]
+    fn binary_payload_round_trips_byte_for_byte() {
+        // The payload is an opaque `.wanglib` archive; it may contain NUL
+        // bytes and non-UTF8 data. The bundle must preserve every byte.
+        let runtime = temp_file("runtime.bin");
+        let output = temp_file("app.bin");
+        fs::write(&runtime, b"runtime-image").unwrap();
+        let payload: Vec<u8> = (0..=255u16).map(|v| (v % 256) as u8).collect();
+        write_bundle(&runtime, &payload, &output).unwrap();
+        let found = read_payload(&output).unwrap().expect("payload");
+        assert_eq!(found, payload);
+        let _ = fs::remove_file(&runtime);
+        let _ = fs::remove_file(&output);
+    }
+
+    #[test]
+    fn bundle_refuses_to_overwrite_the_runtime_in_place() {
+        let runtime = temp_file("same.exe");
+        fs::write(&runtime, b"runtime-image").unwrap();
+        let result = write_bundle(&runtime, b"payload", &runtime);
+        assert!(result.is_err(), "in-place bundle must be rejected");
+        let _ = fs::remove_file(&runtime);
+    }
+
+    #[test]
+    fn zero_length_payload_with_magic_is_rejected() {
+        let runtime = temp_file("zero.exe");
+        let mut bytes = b"runtime-image".to_vec();
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(MAGIC);
+        fs::write(&runtime, bytes).unwrap();
+        let err = read_payload(&runtime).unwrap_err();
+        assert!(err.contains("payload length"), "got: {err}");
+        let _ = fs::remove_file(&runtime);
+    }
+
+    #[test]
+    fn bundling_a_bundle_replaces_the_old_trailer() {
+        let runtime = temp_file("runtime.exe");
+        let first = temp_file("first.exe");
+        let second = temp_file("second.exe");
+        fs::write(&runtime, b"runtime-image").unwrap();
+        let first_payload = b"first-payload";
+        write_bundle(&runtime, first_payload, &first).unwrap();
+        let second_payload = b"second-payload-longer";
+        write_bundle(&first, second_payload, &second).unwrap();
+        let found = read_payload(&second).unwrap().expect("payload");
+        assert_eq!(found, second_payload);
+        assert!(read_payload(&second).unwrap().unwrap() != first_payload);
+        let _ = fs::remove_file(&runtime);
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+    }
+
+    #[test]
+    fn trailer_alone_is_not_a_bundle() {
+        let tiny = temp_file("tiny.exe");
+        fs::write(&tiny, &MAGIC[..]).unwrap();
+        assert!(read_payload(&tiny).unwrap().is_none());
+        let _ = fs::remove_file(&tiny);
     }
 }

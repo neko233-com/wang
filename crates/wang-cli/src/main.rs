@@ -9,14 +9,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build, Build};
+use wang_core::driver::{build_project, Build};
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
 use wang_core::manifest::{self, Project};
-use wang_core::source::render_diagnostics;
+use wang_core::source::{render_diagnostics, render_diagnostics_json};
 use wang_core::Vm;
 
 mod bundle;
+mod native_test;
 
 #[derive(Parser)]
 #[command(
@@ -42,11 +43,26 @@ enum Command {
         /// Arguments passed to the program as `os.args()`.
         #[arg(last = true)]
         args: Vec<String>,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Diagnostic output format: `text` (default) or `json`.
+        #[arg(long, default_value = "text")]
+        error_format: String,
     },
     /// Type check without running.
     Check {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Check every member of the surrounding `wang.project.toml` workspace.
+        #[arg(long)]
+        all: bool,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Diagnostic output format: `text` (default) or `json`.
+        #[arg(long, default_value = "text")]
+        error_format: String,
     },
     /// Format Wang sources in place. Use `--check` to verify without writing.
     Format {
@@ -99,6 +115,14 @@ enum Command {
         /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
         #[arg(long)]
         target: Option<String>,
+        /// Backend selection: `auto` (try native AOT, fall back to the vm
+        /// bundle), `native` (AOT only, fail on unavailable), `vm` (bundle
+        /// the runtime plus `.wanglib` payload directly).
+        #[arg(long, default_value = "auto")]
+        backend: String,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
     BuildLib {
@@ -130,6 +154,15 @@ enum Command {
         /// Compile without the hot-plugin host for maximum AOT performance.
         #[arg(long)]
         no_plugins: bool,
+        /// Build every member of the surrounding `wang.project.toml` workspace.
+        #[arg(long)]
+        all: bool,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Diagnostic output format: `text` (default) or `json`.
+        #[arg(long, default_value = "text")]
+        error_format: String,
     },
     /// Run a Wang program under the instrumented function profiler.
     Pprof {
@@ -174,6 +207,16 @@ enum Command {
         /// Print captured output for passing tests too.
         #[arg(long, short = 'v')]
         verbose: bool,
+        /// Test every member of the surrounding `wang.project.toml` workspace.
+        #[arg(long)]
+        all: bool,
+        /// Run `*.test.wang` through a native AOT binary; unsupported
+        /// constructs are counted as unsupported, not failures.
+        #[arg(long)]
+        native: bool,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Run a task from wang.tasks.toml (Taskfile-style CI shortcuts).
     Task {
@@ -190,11 +233,18 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         lib: bool,
+        /// Scaffold template: `default` (minimal package) or `plugin`
+        /// (runnable hot-reload plugin with tests and build hooks).
+        #[arg(long)]
+        template: Option<String>,
     },
     /// Resolve and download git tag dependencies.
     Get {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Refresh lock revisions to the current tag/branch tip.
+        #[arg(long)]
+        update: bool,
     },
     /// Add a git tag dependency to wang.toml.
     Add {
@@ -272,8 +322,12 @@ fn main() {
 
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Run { path, watch, args } => cmd_run(&path, watch, args),
-        Command::Check { path } => cmd_check(&path),
+        Command::Run { path, watch, args, profile, error_format } => {
+            cmd_run(&path, watch, args, profile.as_deref(), &error_format)
+        }
+        Command::Check { path, all, profile, error_format } => {
+            cmd_check(&path, all, profile.as_deref(), &error_format)
+        }
         Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildCpp {
             path,
@@ -286,7 +340,7 @@ fn main() {
             if mode == "lib" {
                 Err("`build-cpp` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
             } else {
-                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode, !no_plugins)
+                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode, !no_plugins, false, None, "text")
             }
         }
         Command::BuildBin {
@@ -297,6 +351,8 @@ fn main() {
             vm,
             no_plugins,
             target,
+            backend,
+            profile,
         } => cmd_build_bin(
             &path,
             out.as_deref(),
@@ -305,6 +361,8 @@ fn main() {
             vm,
             !no_plugins,
             target.as_deref(),
+            &backend,
+            profile.as_deref(),
         ),
         Command::BuildLib { path, out, target } => {
             cmd_build_lib(&path, out.as_deref(), &target)
@@ -316,7 +374,20 @@ fn main() {
             emit_cpp,
             mode,
             no_plugins,
-        } => cmd_build(&path, &target, out.as_deref(), emit_cpp, &mode, !no_plugins),
+            all,
+            profile,
+            error_format,
+        } => cmd_build(
+            &path,
+            &target,
+            out.as_deref(),
+            emit_cpp,
+            &mode,
+            !no_plugins,
+            all,
+            profile.as_deref(),
+            &error_format,
+        ),
         Command::Pprof { path, top, json } => cmd_pprof(&path, top, json),
         Command::Analysis {
             path,
@@ -331,10 +402,21 @@ fn main() {
             filter,
             jobs,
             verbose,
-        } => cmd_test(&path, filter.as_deref(), jobs, verbose),
+            all,
+            native,
+            profile,
+        } => cmd_test(
+            &path,
+            filter.as_deref(),
+            jobs,
+            verbose,
+            all,
+            native,
+            profile.as_deref(),
+        ),
         Command::Task { name, args, list } => cmd_task(&path_of("."), name.as_deref(), &args, list),
-        Command::New { path, lib } => cmd_new(&path, lib),
-        Command::Get { path } => cmd_get(&path),
+        Command::New { path, lib, template } => cmd_new(&path, lib, template.as_deref()),
+        Command::Get { path, update } => cmd_get(&path, update),
         Command::Add {
             name,
             git,
@@ -367,18 +449,32 @@ fn print_diagnostics(diags: &[wang_core::Diagnostic]) {
     eprint!("{}", render_diagnostics(diags));
 }
 
+fn emit_diagnostics(diags: &[wang_core::Diagnostic], error_format: &str) {
+    if error_format == "json" {
+        eprintln!("{}", render_diagnostics_json(diags));
+    } else {
+        print_diagnostics(diags);
+    }
+}
+
 fn compile(path: &Path) -> Result<Build, ()> {
-    match build(path) {
-        Ok(build) => {
-            let warnings: Vec<_> = build
-                .program
-                .modules
-                .iter()
-                .flat_map(|_| Vec::<wang_core::Diagnostic>::new())
-                .collect();
-            let _ = warnings;
-            Ok(build)
+    compile_with(path, None)
+}
+
+fn compile_with(path: &Path, module_profile: Option<&str>) -> Result<Build, ()> {
+    let project = match Project::discover(path) {
+        Ok(project) => project,
+        Err(e) => {
+            eprintln!("{}", e);
+            return Err(());
         }
+    };
+    if let Err(e) = validate_profile(&project, module_profile) {
+        eprintln!("{}", e);
+        return Err(());
+    }
+    match build_project(&project, module_profile) {
+        Ok(build) => Ok(build),
         Err(diags) => {
             print_diagnostics(&diags);
             Err(())
@@ -386,17 +482,54 @@ fn compile(path: &Path) -> Result<Build, ()> {
     }
 }
 
-fn cmd_run(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
+/// Reject an unknown `--profile` name up front; lists the profiles declared
+/// in the manifest's `[modules.profiles]`.
+fn validate_profile(project: &Project, profile: Option<&str>) -> Result<(), String> {
+    let Some(name) = profile else {
+        return Ok(());
+    };
+    if project.manifest.modules.profiles.contains_key(name) {
+        return Ok(());
+    }
+    let available: Vec<&str> = project
+        .manifest
+        .modules
+        .profiles
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    Err(format!(
+        "unknown module profile `{}`; available profiles: {}",
+        name,
+        if available.is_empty() {
+            "(none)".to_string()
+        } else {
+            available.join(", ")
+        }
+    ))
+}
+
+fn cmd_run(
+    path: &Path,
+    watch: bool,
+    args: Vec<String>,
+    module_profile: Option<&str>,
+    error_format: &str,
+) -> Result<(), String> {
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         return cmd_run_lib(path, watch, args);
     }
-    let first_build = compile(path).map_err(|_| "build failed".to_string())?;
+    let first_build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load(first_build.program.clone(), false)
-        .map_err(|diags| render_diagnostics(&diags))?;
+    vm.set_allowed_modules(first_build.allowed_modules.as_ref());
+    if let Err(diags) = vm.load(first_build.program.clone(), false) {
+        emit_diagnostics(&diags, error_format);
+        return Err("runtime error".to_string());
+    }
     if watch {
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
+        let profile_owned = module_profile.map(|s| s.to_string());
         let mut files = first_build.files.clone();
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
@@ -411,7 +544,7 @@ fn cmd_run(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
                     continue;
                 }
                 let reload_start = Instant::now();
-                match build(&watch_path) {
+                match compile_with(&watch_path, profile_owned.as_deref()) {
                     Ok(new_build) => {
                         files = new_build.files.clone();
                         let modules = new_build.program.modules.len();
@@ -422,8 +555,7 @@ fn cmd_run(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
                             reload_start.elapsed().as_millis()
                         );
                     }
-                    Err(diags) => {
-                        print_diagnostics(&diags);
+                    Err(_) => {
                         files = collect_watch_files(&watch_path).unwrap_or(files);
                     }
                 }
@@ -521,6 +653,11 @@ fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str) -> Result<(), St
             target
         ));
     }
+    let project = Project::discover(path)?;
+    with_lifecycle(&project, || cmd_build_lib_inner(path, out, &target))
+}
+
+fn cmd_build_lib_inner(path: &Path, out: Option<&Path>, target: &str) -> Result<(), String> {
     let build = compile(path).map_err(|_| "build failed".to_string())?;
     let archive = wang_core::wanglib::pack_for(&build, out, &target)?;
     let manifest = archive.with_extension("pack.json");
@@ -887,12 +1024,30 @@ fn take_snapshot(files: &[PathBuf]) -> HashMap<PathBuf, Option<SystemTime>> {
 
 fn collect_watch_files(path: &Path) -> Option<Vec<PathBuf>> {
     let project = Project::discover(path).ok()?;
-    let loaded = wang_core::loader::load(&project).ok()?;
+    let loaded = wang_core::loader::load(&project, None).ok()?;
     Some(loaded.files)
 }
 
-fn cmd_check(path: &Path) -> Result<(), String> {
-    match build(path) {
+fn cmd_check(
+    path: &Path,
+    all: bool,
+    module_profile: Option<&str>,
+    error_format: &str,
+) -> Result<(), String> {
+    if !all {
+        return cmd_check_one(path, module_profile, error_format);
+    }
+    run_workspace(path, |member| cmd_check_one(&member.root, module_profile, error_format))
+}
+
+fn cmd_check_one(
+    path: &Path,
+    module_profile: Option<&str>,
+    error_format: &str,
+) -> Result<(), String> {
+    let project = Project::discover(path)?;
+    validate_profile(&project, module_profile)?;
+    match build_project(&project, module_profile) {
         Ok(build) => {
             println!(
                 "ok: {} module(s), {} function(s), {} struct(s)",
@@ -903,7 +1058,7 @@ fn cmd_check(path: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(diags) => {
-            print_diagnostics(&diags);
+            emit_diagnostics(&diags, error_format);
             Err("check failed".to_string())
         }
     }
@@ -998,6 +1153,8 @@ fn cmd_build_bin(
     vm: bool,
     plugins: bool,
     target: Option<&str>,
+    backend: &str,
+    module_profile: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
     if mode == "lib" {
@@ -1007,11 +1164,44 @@ fn cmd_build_bin(
         );
     }
     wang_core::codegen::BuildMode::parse(&mode)?;
-    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let project = Project::discover(path)?;
+    with_lifecycle(&project, || {
+        cmd_build_bin_inner(
+            path,
+            out,
+            &mode,
+            runtime,
+            vm,
+            plugins,
+            target,
+            backend,
+            module_profile,
+        )
+    })
+}
+
+fn cmd_build_bin_inner(
+    path: &Path,
+    out: Option<&Path>,
+    mode: &str,
+    runtime: Option<&Path>,
+    vm: bool,
+    plugins: bool,
+    target: Option<&str>,
+    backend: &str,
+    module_profile: Option<&str>,
+) -> Result<(), String> {
+    let backend = backend.to_ascii_lowercase();
+    if !matches!(backend.as_str(), "auto" | "native" | "vm") {
+        return Err(format!(
+            "unknown build-bin backend `{backend}`; use auto, native or vm"
+        ));
+    }
+    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
     if vm && target.is_some() {
         return Err("`--target` requires the AOT path; `--vm` bundles are host-only".to_string());
     }
-    let mut use_bundle = vm || runtime.is_some();
+    let mut use_bundle = vm || runtime.is_some() || backend == "vm";
     if use_bundle && target.is_some() {
         return Err("`--target` requires the AOT path; self-contained bundles are host-only".to_string());
     }
@@ -1036,9 +1226,25 @@ fn cmd_build_bin(
                         "AOT cannot build this program for the requested target: {error}"
                     ));
                 }
-                eprintln!(
-                    "wang-aot: falling back to a self-contained VM bundle ({error})"
-                );
+                if backend == "native" {
+                    let mut message = format!("native AOT backend failed: {error}");
+                    if let Some(suggestion) = error.suggestion() {
+                        message.push_str(&format!("\n  suggestion: {suggestion}"));
+                    }
+                    message.push_str(
+                        "\n  hint: re-run with `--backend auto` to fall back to the vm \
+                         bundle, or `--backend vm` to bundle directly",
+                    );
+                    return Err(message);
+                }
+                // Only toolchain problems are degradable; an unsupported
+                // feature or config error must surface loudly instead of
+                // being hidden behind an interpreter bundle.
+                if !error.is_degradable_to_vm() {
+                    return Err(format!("native AOT backend failed: {error}"));
+                }
+                eprintln!("[wang] build-bin: native AOT unavailable: {error}");
+                eprintln!("[wang] build-bin: falling back to the vm bundle backend");
                 use_bundle = true;
             }
         }
@@ -1077,6 +1283,42 @@ fn cmd_build(
     emit_cpp: bool,
     mode: &str,
     plugins: bool,
+    all: bool,
+    module_profile: Option<&str>,
+    _error_format: &str,
+) -> Result<(), String> {
+    if !all {
+        return cmd_build_one(path, target, out, emit_cpp, mode, plugins, module_profile);
+    }
+    run_workspace(path, |member| {
+        cmd_build_one(&member.root, target, out, emit_cpp, mode, plugins, module_profile)
+    })
+}
+
+fn cmd_build_one(
+    path: &Path,
+    target: &str,
+    out: Option<&Path>,
+    emit_cpp: bool,
+    mode: &str,
+    plugins: bool,
+    module_profile: Option<&str>,
+) -> Result<(), String> {
+    let project = Project::discover(path)?;
+    validate_profile(&project, module_profile)?;
+    with_lifecycle(&project, || {
+        cmd_build_inner(path, target, out, emit_cpp, mode, plugins, module_profile)
+    })
+}
+
+fn cmd_build_inner(
+    path: &Path,
+    target: &str,
+    out: Option<&Path>,
+    emit_cpp: bool,
+    mode: &str,
+    plugins: bool,
+    module_profile: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
     if mode == "lib" {
@@ -1086,7 +1328,7 @@ fn cmd_build(
         return cmd_build_lib(path, out, "server");
     }
     let profile = wang_core::codegen::BuildMode::parse(&mode)?;
-    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
     match target {
         "native" => {
             wang_core::codegen::build_native_mode_with_plugins(&build, out, emit_cpp, profile, plugins)?;
@@ -1137,8 +1379,152 @@ fn cmd_test(
     filter: Option<&str>,
     jobs: usize,
     verbose: bool,
+    all: bool,
+    native: bool,
+    module_profile: Option<&str>,
 ) -> Result<(), String> {
-    wang_core::testing::run_tests(path, filter, jobs, verbose)
+    if !all {
+        return cmd_test_one(path, filter, jobs, verbose, native, module_profile);
+    }
+    run_workspace(path, |member| {
+        cmd_test_one(&member.root, filter, jobs, verbose, native, module_profile)
+    })
+}
+
+fn cmd_test_one(
+    path: &Path,
+    filter: Option<&str>,
+    jobs: usize,
+    verbose: bool,
+    native: bool,
+    module_profile: Option<&str>,
+) -> Result<(), String> {
+    let _ = module_profile;
+    let runner = if native {
+        native_test::run
+    } else {
+        wang_core::testing::run_tests
+    };
+    // A directory holds test files that are each discovered against their own
+    // package root; do not gate the whole directory behind a single package
+    // manifest. Only a real package gets lifecycle hooks; otherwise hand the
+    // path straight to the test runner's own recursive discovery.
+    match Project::discover(path) {
+        Ok(project) => with_lifecycle(&project, || runner(path, filter, jobs, verbose)),
+        Err(_) => runner(path, filter, jobs, verbose),
+    }
+}
+
+/// Run `op` against every workspace member when `wang.project.toml` exists;
+/// otherwise run the single discovered package. Prints per-member status and a
+/// summary line; any member failure yields a non-zero exit.
+fn run_workspace(
+    path: &Path,
+    op: impl Fn(&Project) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(workspace) = wang_core::project::discover(path)? else {
+        let project = Project::discover(path)?;
+        return op(&project);
+    };
+    if workspace.members.is_empty() {
+        println!("workspace: no members found in {}", workspace.root.display());
+        return Ok(());
+    }
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+    for member in &workspace.members {
+        let rel = member
+            .root
+            .strip_prefix(&workspace.root)
+            .unwrap_or(member.root.as_path());
+        match op(member) {
+            Ok(()) => {
+                ok += 1;
+                println!("member {} ({}) ... ok", member.name(), rel.display());
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!(
+                    "member {} ({}) ... failed: {}",
+                    member.name(),
+                    rel.display(),
+                    error
+                );
+            }
+        }
+    }
+    println!(
+        "workspace: {} member(s), {} ok, {} failed",
+        workspace.members.len(),
+        ok,
+        failed
+    );
+    if failed > 0 {
+        return Err(format!("workspace: {failed} member(s) failed"));
+    }
+    Ok(())
+}
+
+/// Execute one declared `[build]` hook script through the interpreter. A
+/// non-zero main return or a runtime error aborts the surrounding operation.
+fn run_hook(project: &Project, phase: &str, rel: &str) -> Result<(), String> {
+    let script = project.root.join(rel);
+    if !script.exists() {
+        return Err(format!(
+            "build hook `{phase}`: script not found: {}",
+            script.display()
+        ));
+    }
+    let build = match compile(&script) {
+        Ok(build) => build,
+        Err(()) => return Err(format!("build hook `{phase}` failed to compile: {rel}")),
+    };
+    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+    vm.load(build.program.clone(), false)
+        .map_err(|diags| render_diagnostics(&diags))?;
+    match vm.run() {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(format!(
+            "build hook `{phase}` exited with code {code}: {rel}"
+        )),
+        Err(diags) => {
+            print_diagnostics(&diags);
+            Err(format!("build hook `{phase}` runtime error: {rel}"))
+        }
+    }
+}
+
+/// Wrap a build/test/pack operation with the package's `[build]` lifecycle
+/// hooks: `before` runs first, `after` on success, `on_fail` when the main
+/// operation fails. Hook failures abort the operation; an `on_fail` failure
+/// does not mask the original error.
+fn with_lifecycle<F>(project: &Project, op: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let hooks = project.manifest.build.as_ref();
+    if let Some(before) = hooks.and_then(|h| h.before.as_deref()) {
+        if let Err(error) = run_hook(project, "before", before) {
+            if let Some(on_fail) = hooks.and_then(|h| h.on_fail.as_deref()) {
+                let _ = run_hook(project, "on_fail", on_fail);
+            }
+            return Err(error);
+        }
+    }
+    match op() {
+        Ok(()) => {
+            if let Some(after) = hooks.and_then(|h| h.after.as_deref()) {
+                run_hook(project, "after", after)?;
+            }
+            Ok(())
+        }
+        Err(original) => {
+            if let Some(on_fail) = hooks.and_then(|h| h.on_fail.as_deref()) {
+                let _ = run_hook(project, "on_fail", on_fail);
+            }
+            Err(original)
+        }
+    }
 }
 
 fn cmd_task(
@@ -1170,10 +1556,23 @@ fn package_name(raw: &str) -> String {
     name
 }
 
-fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
+fn cmd_new(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String> {
+    match template.unwrap_or("default") {
+        "default" | "app" => scaffold_default(path, lib),
+        "plugin" => scaffold_plugin(path),
+        other => Err(format!("unknown template `{other}`; use default or plugin")),
+    }
+}
+
+fn ensure_empty_target(path: &Path) -> Result<(), String> {
     if path.exists() && path.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
         return Err(format!("{} already exists and is not empty", path.display()));
     }
+    Ok(())
+}
+
+fn scaffold_default(path: &Path, lib: bool) -> Result<(), String> {
+    ensure_empty_target(path)?;
     std::fs::create_dir_all(path.join("src"))
         .map_err(|e| format!("cannot create {}: {}", path.display(), e))?;
     let name = path
@@ -1205,9 +1604,77 @@ fn cmd_new(path: &Path, lib: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_get(path: &Path) -> Result<(), String> {
+/// Scaffold a runnable hot-reload plugin: workspace descriptor, package
+/// manifest with build hooks, entry, hot-swappable module, `*.test.wang`
+/// suite and lifecycle hook scripts.
+fn scaffold_plugin(path: &Path) -> Result<(), String> {
+    ensure_empty_target(path)?;
+    for dir in ["src", "tests", "scripts"] {
+        std::fs::create_dir_all(path.join(dir))
+            .map_err(|_e| format!("cannot create {dir}: {}", path.display()))?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("plugin")
+        .to_string();
+    let name = package_name(&name);
+
+    std::fs::write(
+        path.join("wang.project.toml"),
+        "# Workspace descriptor: lists member packages inside this repository.\n[workspace]\nmembers = [\".\"]\n",
+    )
+    .map_err(|e| format!("cannot write wang.project.toml: {}", e))?;
+
+    std::fs::write(
+        path.join("wang.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.wang\"\ndescription = \"Wang plugin scaffold\"\n\n[build]\nbefore = \"scripts/before.wang\"\nafter = \"scripts/after.wang\"\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write wang.toml: {}", e))?;
+
+    std::fs::write(
+        path.join("src").join("main.wang"),
+        format!(
+            "import \"plugin.wang\" as plugin;\n\nfn main() {{\n    io.println(\"plugin {name} ready: {{plugin.greeting()}}\");\n}}\n"
+        ),
+    )
+    .map_err(|e| format!("cannot write src/main.wang: {}", e))?;
+
+    std::fs::write(
+        path.join("src").join("plugin.wang"),
+        "// Hot-reloadable module: edit this file and reload the plugin to swap it in.\nhot var revision: int32 = 1;\n\npub fn greeting() -> string {\n    return \"hot-reloadable plugin (revision={revision})\";\n}\n",
+    )
+    .map_err(|e| format!("cannot write src/plugin.wang: {}", e))?;
+
+    std::fs::write(
+        path.join("tests").join("main.test.wang"),
+        "import \"../src/plugin.wang\" as plugin;\n\n@test\nfn greeting_is_non_empty() {\n    assert(plugin.greeting() != \"\");\n}\n",
+    )
+    .map_err(|e| format!("cannot write tests/main.test.wang: {}", e))?;
+
+    std::fs::write(
+        path.join("scripts").join("before.wang"),
+        "fn main() {\n    io.println(\"[hook] before build\");\n}\n",
+    )
+    .map_err(|e| format!("cannot write scripts/before.wang: {}", e))?;
+
+    std::fs::write(
+        path.join("scripts").join("after.wang"),
+        "fn main() {\n    io.println(\"[hook] after build\");\n}\n",
+    )
+    .map_err(|e| format!("cannot write scripts/after.wang: {}", e))?;
+
+    std::fs::write(path.join(".gitignore"), "/build/\n/dist/\n")
+        .map_err(|e| format!("cannot write .gitignore: {}", e))?;
+    println!("created plugin at {}", path.display());
+    Ok(())
+}
+
+fn cmd_get(path: &Path, update: bool) -> Result<(), String> {
     let project = Project::discover(path)?;
-    let packages = manifest::resolve_all(&project)?;
+    let packages = manifest::resolve_all(&project, update)?;
     println!("resolved {} package(s)", packages.len());
     for package in packages {
         println!("  {}", package.display());

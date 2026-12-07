@@ -409,7 +409,7 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
 }
 
 #[test]
-fn build_bin_falls_back_to_vm_bundle_for_unsupported_aot_features() {
+fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
     let dir = scratch("build-bin-aot-unsupported");
     let source = dir.join("main.wang");
     std::fs::write(
@@ -417,24 +417,42 @@ fn build_bin_falls_back_to_vm_bundle_for_unsupported_aot_features() {
         "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    io.println(p.hp);\n}\n",
     )
     .expect("write unsupported source");
-    let out_dir = dir.join("out");
-    let build = wang()
+    for backend in ["native", "auto"] {
+        let out_dir = dir.join(format!("out-{backend}"));
+        let build = wang()
+            .arg("build-bin")
+            .arg(&source)
+            .arg("-o")
+            .arg(&out_dir)
+            .arg("--backend")
+            .arg(backend)
+            .output()
+            .expect("run wang build-bin");
+        assert!(
+            !build.status.success(),
+            "unsupported feature must fail loudly under {backend}"
+        );
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(stderr.contains("native AOT backend failed"), "{stderr}");
+    }
+    // The explicit vm backend still bundles the interpreter directly.
+    let vm_dir = dir.join("out-vm");
+    let vm = wang()
         .arg("build-bin")
         .arg(&source)
         .arg("-o")
-        .arg(&out_dir)
+        .arg(&vm_dir)
+        .arg("--backend")
+        .arg("vm")
         .output()
-        .expect("run wang build-bin");
+        .expect("run wang build-bin --backend vm");
     assert!(
-        build.status.success(),
-        "the VM fallback must produce a runnable bundle: {}",
-        String::from_utf8_lossy(&build.stderr)
+        vm.status.success(),
+        "vm bundle failed: {}",
+        String::from_utf8_lossy(&vm.stderr)
     );
-    let stderr = String::from_utf8_lossy(&build.stderr);
-    assert!(stderr.contains("falling back"), "{stderr}");
-    let exe = out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
-    assert!(exe.exists());
-    let run = Command::new(&exe).output().expect("run fallback bundle");
+    let exe = vm_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let run = Command::new(&exe).output().expect("run vm bundle");
     assert!(run.status.success(), "{:?}", run);
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1");
     let _ = std::fs::remove_dir_all(&dir);

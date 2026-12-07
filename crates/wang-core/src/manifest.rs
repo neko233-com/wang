@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,11 +33,87 @@ pub struct Dependency {
     pub path: Option<String>,
 }
 
+/// Lifecycle hooks declared in `[build]` of `wang.toml`. Each value is a
+/// relative path to a Wang script executed by the interpreter; shell commands
+/// are intentionally not supported.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct BuildHooks {
+    /// Script run before the build/test/pack operation.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// Script run after the operation completes successfully.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Script run when the main operation fails.
+    #[serde(default)]
+    pub on_fail: Option<String>,
+}
+
+/// One named module profile: an allow list and a deny list that override the
+/// default `[modules]` section when selected via `--profile <name>`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ModuleProfile {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+/// Module capability gate declared in `[modules]` of `wang.toml`.
+///
+/// Resolution rules: `deny` always wins over `allow`; a named profile replaces
+/// the default allow list and unions its deny list with the base deny list; a
+/// module absent from every active allow list is treated as disabled.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ModulePolicy {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ModuleProfile>,
+}
+
+impl ModulePolicy {
+    /// A policy with no allow/deny/profiles is the open default: it must not
+    /// restrict any module, so existing packages keep compiling.
+    pub fn is_default(&self) -> bool {
+        self.allow.is_empty() && self.deny.is_empty() && self.profiles.is_empty()
+    }
+
+    /// Modules permitted under the selected profile (after deny subtraction).
+    pub fn effective_allow(&self, profile: Option<&str>) -> BTreeSet<String> {
+        let allow: BTreeSet<String> = match profile.and_then(|name| self.profiles.get(name)) {
+            Some(profile) => profile.allow.iter().cloned().collect(),
+            None => self.allow.iter().cloned().collect(),
+        };
+        let mut deny: BTreeSet<String> = self.deny.iter().cloned().collect();
+        if let Some(profile) = profile.and_then(|name| self.profiles.get(name)) {
+            for module in &profile.deny {
+                deny.insert(module.clone());
+            }
+        }
+        allow.into_iter().filter(|module| !deny.contains(module)).collect()
+    }
+
+    /// Whether `module` may be loaded/called under the selected profile.
+    pub fn is_allowed(&self, module: &str, profile: Option<&str>) -> bool {
+        if self.is_default() {
+            return true;
+        }
+        self.effective_allow(profile).contains(module)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Manifest {
     pub package: PackageInfo,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
+    #[serde(default)]
+    pub build: Option<BuildHooks>,
+    #[serde(default)]
+    pub modules: ModulePolicy,
 }
 
 impl Manifest {
@@ -58,6 +134,8 @@ impl Manifest {
                 authors: Vec::new(),
             },
             dependencies: BTreeMap::new(),
+            build: None,
+            modules: ModulePolicy::default(),
         }
     }
 
@@ -84,7 +162,7 @@ impl Project {
         let metadata = std::fs::metadata(path)
             .map_err(|e| format!("cannot open {}: {}", path.display(), e))?;
         if metadata.is_file() {
-            let root = path
+            let start = path
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."));
@@ -98,14 +176,46 @@ impl Project {
                 .and_then(|s| s.to_str())
                 .unwrap_or("main.wang")
                 .to_string();
-            let mut manifest = Manifest::synthetic(&name, &file_name);
-            manifest.package.entry = file_name;
-            return Ok(Project {
-                root,
-                entry: path.to_path_buf(),
-                manifest,
-                single_file: true,
-            });
+            // Walk upward for the nearest `wang.toml` so files nested inside a
+            // package (for example `tests/*.test.wang`) inherit its
+            // `[dependencies]` instead of getting an empty synthetic manifest.
+            let mut dir = start.clone();
+            let mut attached: Option<(PathBuf, Manifest)> = None;
+            loop {
+                let candidate = dir.join("wang.toml");
+                if candidate.exists() {
+                    if let Ok(manifest) = Manifest::load(&dir) {
+                        attached = Some((dir.clone(), manifest));
+                    }
+                    break;
+                }
+                if !dir.pop() {
+                    break;
+                }
+            }
+            return match attached {
+                Some((root, mut manifest)) => {
+                    // Keep the invoked file as the entry; the root manifest
+                    // supplies package metadata and dependencies.
+                    manifest.package.entry = file_name.clone();
+                    Ok(Project {
+                        root,
+                        entry: path.to_path_buf(),
+                        manifest,
+                        single_file: true,
+                    })
+                }
+                None => {
+                    let mut manifest = Manifest::synthetic(&name, &file_name);
+                    manifest.package.entry = file_name;
+                    Ok(Project {
+                        root: start,
+                        entry: path.to_path_buf(),
+                        manifest,
+                        single_file: true,
+                    })
+                }
+            };
         }
         let root = path.to_path_buf();
         let manifest_path = root.join("wang.toml");
@@ -140,6 +250,11 @@ impl Project {
 
     pub fn name(&self) -> &str {
         &self.manifest.package.name
+    }
+
+    /// Whether a module may be used under the selected `--profile` name.
+    pub fn is_module_allowed(&self, module: &str, profile: Option<&str>) -> bool {
+        self.manifest.modules.is_allowed(module, profile)
     }
 }
 
@@ -207,16 +322,22 @@ pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, Stri
 
 /// Resolve a dependency and, when `wang.lock` pins its commit, force the cache
 /// to that exact commit. A moved tag or a stale clone must not silently change
-/// what the build compiles.
+/// what the build compiles. When `update` is set, refresh to the current
+/// tag/branch tip instead of keeping the pinned revision.
 pub fn resolve_dependency_locked(
     root: &Path,
     name: &str,
     dep: &Dependency,
+    update: bool,
 ) -> Result<PathBuf, String> {
     let target = resolve_dependency(root, dep)?;
     let Some(git) = &dep.git else {
         return Ok(target);
     };
+    if update {
+        refresh_to_tip(&target, dep.tag.as_deref().or(dep.branch.as_deref()))?;
+        return Ok(target);
+    }
     let Some(lock) = load_lock(root) else {
         return Ok(target);
     };
@@ -229,7 +350,73 @@ pub fn resolve_dependency_locked(
         return Ok(target);
     };
     ensure_commit(&target, &commit)?;
+    // The declared tag/branch may have moved since the lock was written.
+    // Warn but keep the pinned revision; advancing requires `wang get --update`.
+    let reference = dep.tag.as_deref().or(dep.branch.as_deref());
+    if let Some(tip) = reference.and_then(|r| ref_tip(&target, r)) {
+        if tip != commit {
+            eprintln!(
+                "[wang] lock: `{}` reference `{}` moved; keeping pinned commit {} (use `wang get --update` to advance)",
+                name,
+                reference.unwrap_or_default(),
+                commit
+            );
+        }
+    }
     Ok(target)
+}
+
+/// Fetch remote refs and detach to the current tag/branch tip (or HEAD).
+/// Used by `wang get --update` to deliberately advance past a pinned commit.
+fn refresh_to_tip(repo: &Path, reference: Option<&str>) -> Result<(), String> {
+    if !repo.join(".git").exists() {
+        return Ok(());
+    }
+    let fetch = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fetch", "--tags", "origin"])
+        .output()
+        .map_err(|e| format!("cannot run git: {}", e))?;
+    if !fetch.status.success() {
+        return Err(format!(
+            "cannot fetch tags in {}: {}",
+            repo.display(),
+            String::from_utf8_lossy(&fetch.stderr).trim()
+        ));
+    }
+    let rev = reference.unwrap_or("HEAD");
+    let checkout = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["checkout", "--detach", rev])
+        .output()
+        .map_err(|e| format!("cannot run git: {}", e))?;
+    if !checkout.status.success() {
+        return Err(format!(
+            "cannot checkout {} in {}: {}",
+            rev,
+            repo.display(),
+            String::from_utf8_lossy(&checkout.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
+    if !repo.join(".git").exists() {
+        return None;
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", &format!("{}^{{commit}}", reference)])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn load_lock(root: &Path) -> Option<LockFile> {
@@ -349,13 +536,20 @@ struct LockPackage {
 
 /// Clone every dependency (recursively) and write `wang.lock` with commit
 /// pins. Public tags need no registry and no authentication.
-pub fn resolve_all(project: &Project) -> Result<Vec<PathBuf>, String> {
+///
+/// When `update` is `false` (plain `wang get`), an existing lock entry keeps
+/// its pinned `commit` even if the tag has drifted; only `wang get --update`
+/// refreshes revisions to the current tag/branch tip.
+pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, String> {
+    let existing = load_lock(&project.root);
     let mut visited = HashSet::new();
     let mut packages = Vec::new();
     let mut lock = Vec::new();
     resolve_all_inner(
         &project.root,
         &project.manifest,
+        existing.as_ref(),
+        update,
         &mut visited,
         &mut packages,
         &mut lock,
@@ -376,25 +570,35 @@ pub fn resolve_all(project: &Project) -> Result<Vec<PathBuf>, String> {
 fn resolve_all_inner(
     root: &Path,
     manifest: &Manifest,
+    existing_lock: Option<&LockFile>,
+    update: bool,
     visited: &mut HashSet<PathBuf>,
     packages: &mut Vec<PathBuf>,
     lock: &mut Vec<LockPackage>,
 ) -> Result<(), String> {
     for (name, dep) in &manifest.dependencies {
-        let dep_root = resolve_dependency_locked(root, name, dep)?;
+        let dep_root = resolve_dependency_locked(root, name, dep, update)?;
         if !visited.insert(dep_root.clone()) {
             continue;
         }
         let dep_manifest = Manifest::load(&dep_root)?;
         let commit = if dep.git.is_some() {
-            Command::new("git")
-                .arg("-C")
-                .arg(&dep_root)
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            let head = git_head(&dep_root).ok();
+            if !update {
+                let pinned = existing_lock
+                    .and_then(|lock| {
+                        lock.packages
+                            .iter()
+                            .find(|package| {
+                                package.name.as_str() == name.as_str()
+                                    && package.git.as_deref() == dep.git.as_deref()
+                            })
+                            .and_then(|package| package.commit.clone())
+                    });
+                pinned.or(head)
+            } else {
+                head
+            }
         } else {
             None
         };
@@ -405,7 +609,15 @@ fn resolve_all_inner(
             commit,
         });
         packages.push(dep_root.clone());
-        resolve_all_inner(&dep_root, &dep_manifest, visited, packages, lock)?;
+        resolve_all_inner(
+            &dep_root,
+            &dep_manifest,
+            existing_lock,
+            update,
+            visited,
+            packages,
+            lock,
+        )?;
     }
     Ok(())
 }
