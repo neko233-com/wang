@@ -59,6 +59,7 @@
   - 引擎运行时：引擎对象模型、系统调度、复制/序列化钩子、注解驱动的引擎绑定（基于反射元数据）
   - 模块级热装卸落地：模块 id、符号表版本、活跃帧保护、两阶段切换（见 [`./hot-reload.md`](./hot-reload.md) 第 4 节）
   - AOT 宿主插件：AOT 二进制内嵌 VM 插件槽，装载/卸载 `.wanglib`，`hot var` 状态迁移与签名校验（见 `openspec/specs/aot-plugin-host/spec.md`，`[planned]`）
+  - Go 风格指针：`*T`、`&value`、`*pointer` 与 `nil` 的 GC 追踪、生命周期和三后端一致性先出规格再实现；落地前共享可变对象用 class 引用语义
   - wasm 后端跑通 `tour.wang`：stdlib 在 wasm 下裁剪可用面，`net`/`ws`/`fs` 返回后端不可用诊断
   - 格式化、工程检查、发布脚本等工具链补全
 - **退出条件（可观察）**：

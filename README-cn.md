@@ -99,6 +99,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 - 闭包 / 一等函数为 `[planned]`。
 - `enum` + `match`、`Result`/`Option`、完整错误处理模型为 `[planned]`。
 - 所有权/借用/arena 为 `[planned]`；当前运行时是 `Rc<RefCell<...>>` + 循环回收。
+- Go 风格指针（`*T`、`&value`、`*pointer`）为 `[planned]`；当前用 class 的引用语义承载共享可变对象。
 - 按设计不支持 `partial` class。
 
 ## 注解与反射
@@ -109,15 +110,15 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 @route("/player")
 class Player {
     @column("player_id")
-    id: i64,
+    id: int64;
 
     @json("display_name")
-    name: string,
+    name: string;
 }
 
 fn main() {
     io.println(reflect.get("Player", "route", "value")); // /player
-    io.println(reflect.field_type("Player", "id"));       // i64
+    io.println(reflect.field_type("Player", "id"));       // int64
 }
 ```
 
@@ -449,8 +450,8 @@ wang/
 ```wang
 @version("1")
 class Player {
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 }
 
 fn greet(p: Player) -> string {
@@ -461,7 +462,7 @@ fn main() {
     let p = new Player { name: "Neko", hp: 100 };
     io.println(greet(p));
 
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     for i in 1..6 {
         xs.push(i * i);
     }

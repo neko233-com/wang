@@ -16,6 +16,60 @@ fn run_source(source: &str) -> (i32, String) {
 }
 
 #[test]
+fn class_fields_accept_semicolon_terminators() {
+    let source = r#"
+class Player {
+    name: string;
+    hp: int;
+    mana: float64;
+}
+
+fn main() {
+    let player = new Player { name: "Neko", hp: 100, mana: 12.5 };
+    io.println("{player.name} {player.hp} {player.mana}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "Neko 100 12.5\n");
+}
+
+#[test]
+fn go_style_type_aliases_run() {
+    let source = r#"
+fn main() {
+    let count: int = 42;
+    let small: byte = 255;
+    let rune_value: rune = 65;
+    let ratio: float64 = 1.5;
+    io.println("{count} {small} {rune_value} {ratio}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "42 255 65 1.5\n");
+}
+
+#[test]
+fn parenthesized_conditions_are_accepted() {
+    let source = r#"
+fn main() {
+    var count: int = 0;
+    if (1 == 1) {
+        count += 1;
+    }
+    while (count < 3) {
+        count += 1;
+    }
+    io.println(count);
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "3\n");
+}
+
+#[test]
 fn builtin_datetime_and_cron_need_no_dependency() {
     let source = r#"
 import datetime;

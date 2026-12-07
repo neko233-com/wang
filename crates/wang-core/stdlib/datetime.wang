@@ -9,18 +9,18 @@
 // Named zones (Asia/Shanghai) and DST rules are on the roadmap.
 
 pub class DateTime {
-    epoch_ms: i64,
-    offset_minutes: i32,
+    epoch_ms: int64;
+    offset_minutes: int32;
 
-    pub fn to_epoch_ms() -> i64 {
+    pub fn to_epoch_ms() -> int64 {
         return self.epoch_ms;
     }
 
-    pub fn offset() -> i32 {
+    pub fn offset() -> int32 {
         return self.offset_minutes;
     }
 
-    pub fn with_offset(offset_minutes: i32) -> DateTime {
+    pub fn with_offset(offset_minutes: int32) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms, offset_minutes: offset_minutes };
     }
 
@@ -28,82 +28,82 @@ pub class DateTime {
         return new DateTime { epoch_ms: self.epoch_ms, offset_minutes: 0 };
     }
 
-    pub fn year() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn year() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[0];
     }
 
-    pub fn month() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn month() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[1];
     }
 
-    pub fn day() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn day() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[2];
     }
 
-    pub fn hour() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn hour() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[3];
     }
 
-    pub fn minute() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn minute() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[4];
     }
 
-    pub fn second() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn second() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[5];
     }
 
-    pub fn millisecond() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn millisecond() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return p[6];
     }
 
-    pub fn day_of_week() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn day_of_week() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return iso_day_of_week(p[0], p[1], p[2]);
     }
 
-    pub fn day_of_year() -> i64 {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn day_of_year() -> int64 {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return days_from_civil(p[0], p[1], p[2]) - days_from_civil(p[0], 1, 1) + 1;
     }
 
-    pub fn plus_days(days: i64) -> DateTime {
+    pub fn plus_days(days: int64) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + days * 86400000, offset_minutes: self.offset_minutes };
     }
 
-    pub fn minus_days(days: i64) -> DateTime {
+    pub fn minus_days(days: int64) -> DateTime {
         return self.plus_days(-days);
     }
 
-    pub fn plus_hours(hours: i64) -> DateTime {
+    pub fn plus_hours(hours: int64) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + hours * 3600000, offset_minutes: self.offset_minutes };
     }
 
-    pub fn plus_minutes(minutes: i64) -> DateTime {
+    pub fn plus_minutes(minutes: int64) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + minutes * 60000, offset_minutes: self.offset_minutes };
     }
 
-    pub fn plus_seconds(seconds: i64) -> DateTime {
+    pub fn plus_seconds(seconds: int64) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + seconds * 1000, offset_minutes: self.offset_minutes };
     }
 
-    pub fn plus_millis(millis: i64) -> DateTime {
+    pub fn plus_millis(millis: int64) -> DateTime {
         return new DateTime { epoch_ms: self.epoch_ms + millis, offset_minutes: self.offset_minutes };
     }
 
-    pub fn with_date(year: i64, month: i64, day: i64) -> DateTime {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn with_date(year: int64, month: int64, day: int64) -> DateTime {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return of_at(year, month, day, p[3], p[4], p[5], self.offset_minutes);
     }
 
-    pub fn with_time(hour: i64, minute: i64, second: i64) -> DateTime {
-        let p: [i64] = local_parts(self.epoch_ms, self.offset_minutes);
+    pub fn with_time(hour: int64, minute: int64, second: int64) -> DateTime {
+        let p: [int64] = local_parts(self.epoch_ms, self.offset_minutes);
         return of_at(p[0], p[1], p[2], hour, minute, second, self.offset_minutes);
     }
 
@@ -137,25 +137,25 @@ pub class DateTime {
 }
 
 pub class Duration {
-    millis: i64,
+    millis: int64;
 
-    pub fn to_millis() -> i64 {
+    pub fn to_millis() -> int64 {
         return self.millis;
     }
 
-    pub fn to_seconds() -> i64 {
+    pub fn to_seconds() -> int64 {
         return self.millis / 1000;
     }
 
-    pub fn to_minutes() -> i64 {
+    pub fn to_minutes() -> int64 {
         return self.millis / 60000;
     }
 
-    pub fn to_hours() -> i64 {
+    pub fn to_hours() -> int64 {
         return self.millis / 3600000;
     }
 
-    pub fn to_days() -> i64 {
+    pub fn to_days() -> int64 {
         return self.millis / 86400000;
     }
 
@@ -184,34 +184,34 @@ pub fn now() -> DateTime {
     return new DateTime { epoch_ms: time.now_ms(), offset_minutes: 0 };
 }
 
-pub fn now_at(offset_minutes: i32) -> DateTime {
+pub fn now_at(offset_minutes: int32) -> DateTime {
     return new DateTime { epoch_ms: time.now_ms(), offset_minutes: offset_minutes };
 }
 
-pub fn from_epoch_ms(epoch_ms: i64) -> DateTime {
+pub fn from_epoch_ms(epoch_ms: int64) -> DateTime {
     return new DateTime { epoch_ms: epoch_ms, offset_minutes: 0 };
 }
 
-pub fn from_epoch_ms_at(epoch_ms: i64, offset_minutes: i32) -> DateTime {
+pub fn from_epoch_ms_at(epoch_ms: int64, offset_minutes: int32) -> DateTime {
     return new DateTime { epoch_ms: epoch_ms, offset_minutes: offset_minutes };
 }
 
-pub fn of(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> DateTime {
+pub fn of(year: int64, month: int64, day: int64, hour: int64, minute: int64, second: int64) -> DateTime {
     return of_at(year, month, day, hour, minute, second, 0);
 }
 
-pub fn of_at(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, offset_minutes: i32) -> DateTime {
-    let days: i64 = days_from_civil(year, month, day);
-    let local_ms: i64 = days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000;
-    let epoch_ms: i64 = local_ms - (offset_minutes as i64) * 60000;
+pub fn of_at(year: int64, month: int64, day: int64, hour: int64, minute: int64, second: int64, offset_minutes: int32) -> DateTime {
+    let days: int64 = days_from_civil(year, month, day);
+    let local_ms: int64 = days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000;
+    let epoch_ms: int64 = local_ms - (offset_minutes as int64) * 60000;
     return new DateTime { epoch_ms: epoch_ms, offset_minutes: offset_minutes };
 }
 
-pub fn duration_of_millis(millis: i64) -> Duration {
+pub fn duration_of_millis(millis: int64) -> Duration {
     return new Duration { millis: millis };
 }
 
-pub fn duration_of_seconds(seconds: i64) -> Duration {
+pub fn duration_of_seconds(seconds: int64) -> Duration {
     return new Duration { millis: seconds * 1000 };
 }
 
@@ -219,7 +219,7 @@ pub fn duration_between(start: DateTime, end: DateTime) -> Duration {
     return new Duration { millis: end.epoch_ms - start.epoch_ms };
 }
 
-pub fn is_leap_year(year: i64) -> bool {
+pub fn is_leap_year(year: int64) -> bool {
     if year % 400 == 0 {
         return true;
     }
@@ -229,7 +229,7 @@ pub fn is_leap_year(year: i64) -> bool {
     return year % 4 == 0;
 }
 
-pub fn days_in_month(year: i64, month: i64) -> i64 {
+pub fn days_in_month(year: int64, month: int64) -> int64 {
     if month == 2 {
         if is_leap_year(year) {
             return 29;
@@ -246,21 +246,21 @@ pub fn parse(text: string, pattern: string) -> DateTime {
     return parse_at(text, pattern, 0);
 }
 
-pub fn parse_at(text: string, pattern: string, default_offset: i32) -> DateTime {
+pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTime {
     let clean: string = text.trim();
-    var year: i64 = 1970;
-    var month: i64 = 1;
-    var day: i64 = 1;
-    var hour: i64 = 0;
-    var minute: i64 = 0;
-    var second: i64 = 0;
-    var milli: i64 = 0;
-    var ampm: i64 = 0;
-    var offset: i32 = default_offset;
-    var pi: i64 = 0;
-    var ti: i64 = 0;
-    let pn: i64 = pattern.len();
-    let tn: i64 = clean.len();
+    var year: int64 = 1970;
+    var month: int64 = 1;
+    var day: int64 = 1;
+    var hour: int64 = 0;
+    var minute: int64 = 0;
+    var second: int64 = 0;
+    var milli: int64 = 0;
+    var ampm: int64 = 0;
+    var offset: int32 = default_offset;
+    var pi: int64 = 0;
+    var ti: int64 = 0;
+    let pn: int64 = pattern.len();
+    let tn: int64 = clean.len();
 
     while pi < pn {
         if starts_at(pattern, pi, "yyyy") {
@@ -400,9 +400,9 @@ pub fn parse_iso(text: string) -> DateTime {
     let date_part: string = slice_or_empty(s, 0, 10);
     let sep: string = slice_or_empty(s, 10, 1);
     let time_part: string = slice_or_empty(s, 11, 8);
-    var offset: i32 = 0;
-    var offset_at: i64 = s.len();
-    var i: i64 = 19;
+    var offset: int32 = 0;
+    var offset_at: int64 = s.len();
+    var i: int64 = 19;
     while i < s.len() {
         let ch: string = slice_or_empty(s, i, 1);
         if ch == "+" {
@@ -428,14 +428,14 @@ pub fn parse_iso(text: string) -> DateTime {
         }
     }
     let d: DateTime = parse(date_part, "yyyy-MM-dd");
-    var milli: i64 = 0;
+    var milli: int64 = 0;
     if sep != "T" && sep != " " {
         panic("invalid ISO date separator: " + s);
     }
     if s.len() >= 20 {
         let dot: string = slice_or_empty(s, 19, 1);
         if dot == "." {
-            var j: i64 = 20;
+            var j: int64 = 20;
             var digits: string = "";
             while j < s.len() && digits.len() < 3 {
                 let ch: string = slice_or_empty(s, j, 1);
@@ -456,32 +456,32 @@ pub fn parse_iso(text: string) -> DateTime {
     return of_at(d.year(), d.month(), d.day(), hms.hour(), hms.minute(), hms.second(), offset).plus_millis(milli);
 }
 
-pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    var y: i64 = year;
+pub fn days_from_civil(year: int64, month: int64, day: int64) -> int64 {
+    var y: int64 = year;
     if month <= 2 {
         y = year - 1;
     }
-    let era: i64 = floor_div(y, 400);
-    let yoe: i64 = y - era * 400;
-    var mp: i64 = month + 9;
+    let era: int64 = floor_div(y, 400);
+    let yoe: int64 = y - era * 400;
+    var mp: int64 = month + 9;
     if month > 2 {
         mp = month - 3;
     }
-    let doy: i64 = (153 * mp + 2) / 5 + day - 1;
-    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let doy: int64 = (153 * mp + 2) / 5 + day - 1;
+    let doe: int64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + doe - 719468;
 }
 
-pub fn civil_from_days(days: i64) -> [i64] {
-    let z: i64 = days + 719468;
-    let era: i64 = floor_div(z, 146097);
-    let doe: i64 = z - era * 146097;
-    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    var y: i64 = yoe + era * 400;
-    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp: i64 = (5 * doy + 2) / 153;
-    let d: i64 = doy - (153 * mp + 2) / 5 + 1;
-    var m: i64 = mp + 3;
+pub fn civil_from_days(days: int64) -> [int64] {
+    let z: int64 = days + 719468;
+    let era: int64 = floor_div(z, 146097);
+    let doe: int64 = z - era * 146097;
+    let yoe: int64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    var y: int64 = yoe + era * 400;
+    let doy: int64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: int64 = (5 * doy + 2) / 153;
+    let d: int64 = doy - (153 * mp + 2) / 5 + 1;
+    var m: int64 = mp + 3;
     if mp >= 10 {
         m = mp - 9;
     }
@@ -491,51 +491,51 @@ pub fn civil_from_days(days: i64) -> [i64] {
     return [y, m, d];
 }
 
-pub fn floor_div(value: i64, divisor: i64) -> i64 {
-    var q: i64 = value / divisor;
+pub fn floor_div(value: int64, divisor: int64) -> int64 {
+    var q: int64 = value / divisor;
     if value % divisor < 0 {
         q -= 1;
     }
     return q;
 }
 
-pub fn floor_mod(value: i64, divisor: i64) -> i64 {
-    var r: i64 = value % divisor;
+pub fn floor_mod(value: int64, divisor: int64) -> int64 {
+    var r: int64 = value % divisor;
     if r < 0 {
         r += divisor;
     }
     return r;
 }
 
-fn local_parts(epoch_ms: i64, offset_minutes: i32) -> [i64] {
-    let local_ms: i64 = epoch_ms + (offset_minutes as i64) * 60000;
-    let days: i64 = floor_div(local_ms, 86400000);
-    let ms: i64 = floor_mod(local_ms, 86400000);
-    let ymd: [i64] = civil_from_days(days);
-    let hour: i64 = ms / 3600000;
-    let minute: i64 = (ms % 3600000) / 60000;
-    let second: i64 = (ms % 60000) / 1000;
-    let milli: i64 = ms % 1000;
+fn local_parts(epoch_ms: int64, offset_minutes: int32) -> [int64] {
+    let local_ms: int64 = epoch_ms + (offset_minutes as int64) * 60000;
+    let days: int64 = floor_div(local_ms, 86400000);
+    let ms: int64 = floor_mod(local_ms, 86400000);
+    let ymd: [int64] = civil_from_days(days);
+    let hour: int64 = ms / 3600000;
+    let minute: int64 = (ms % 3600000) / 60000;
+    let second: int64 = (ms % 60000) / 1000;
+    let milli: int64 = ms % 1000;
     return [ymd[0], ymd[1], ymd[2], hour, minute, second, milli];
 }
 
-fn iso_day_of_week(year: i64, month: i64, day: i64) -> i64 {
-    let days: i64 = days_from_civil(year, month, day);
+fn iso_day_of_week(year: int64, month: int64, day: int64) -> int64 {
+    let days: int64 = days_from_civil(year, month, day);
     return floor_mod(days + 3, 7) + 1;
 }
 
 fn format_datetime(value: DateTime, pattern: string) -> string {
-    let p: [i64] = local_parts(value.epoch_ms, value.offset_minutes);
-    let year: i64 = p[0];
-    let month: i64 = p[1];
-    let day: i64 = p[2];
-    let hour: i64 = p[3];
-    let minute: i64 = p[4];
-    let second: i64 = p[5];
-    let milli: i64 = p[6];
+    let p: [int64] = local_parts(value.epoch_ms, value.offset_minutes);
+    let year: int64 = p[0];
+    let month: int64 = p[1];
+    let day: int64 = p[2];
+    let hour: int64 = p[3];
+    let minute: int64 = p[4];
+    let second: int64 = p[5];
+    let milli: int64 = p[6];
     var out: string = "";
-    var i: i64 = 0;
-    let n: i64 = pattern.len();
+    var i: int64 = 0;
+    let n: int64 = pattern.len();
     while i < n {
         if starts_at(pattern, i, "yyyy") {
             out += pad4(year);
@@ -628,28 +628,28 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
     return out;
 }
 
-fn format_duration(millis: i64) -> string {
-    var value: i64 = millis;
+fn format_duration(millis: int64) -> string {
+    var value: int64 = millis;
     var sign: string = "";
     if value < 0 {
         sign = "-";
         value = -value;
     }
-    let days: i64 = value / 86400000;
-    var rest: i64 = value % 86400000;
-    let hours: i64 = rest / 3600000;
+    let days: int64 = value / 86400000;
+    var rest: int64 = value % 86400000;
+    let hours: int64 = rest / 3600000;
     rest = rest % 3600000;
-    let minutes: i64 = rest / 60000;
+    let minutes: int64 = rest / 60000;
     rest = rest % 60000;
-    let seconds: i64 = rest / 1000;
-    let millis_part: i64 = rest % 1000;
+    let seconds: int64 = rest / 1000;
+    let millis_part: int64 = rest % 1000;
     if days > 0 {
         return sign + to_string(days) + "d " + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
     }
     return sign + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
 }
 
-fn pad2(value: i64) -> string {
+fn pad2(value: int64) -> string {
     if value < 0 {
         return "-" + pad2(-value);
     }
@@ -659,7 +659,7 @@ fn pad2(value: i64) -> string {
     return to_string(value);
 }
 
-fn pad3(value: i64) -> string {
+fn pad3(value: int64) -> string {
     if value < 10 {
         return "00" + to_string(value);
     }
@@ -669,7 +669,7 @@ fn pad3(value: i64) -> string {
     return to_string(value);
 }
 
-fn pad4(value: i64) -> string {
+fn pad4(value: int64) -> string {
     if value < 0 {
         return "-" + pad4(-value);
     }
@@ -685,8 +685,8 @@ fn pad4(value: i64) -> string {
     return to_string(value);
 }
 
-fn offset_text(minutes: i32) -> string {
-    var value: i64 = minutes as i64;
+fn offset_text(minutes: int32) -> string {
+    var value: int64 = minutes as int64;
     var sign: string = "+";
     if value < 0 {
         sign = "-";
@@ -695,8 +695,8 @@ fn offset_text(minutes: i32) -> string {
     return sign + pad2(value / 60) + ":" + pad2(value % 60);
 }
 
-fn offset_text_compact(minutes: i32) -> string {
-    var value: i64 = minutes as i64;
+fn offset_text_compact(minutes: int32) -> string {
+    var value: int64 = minutes as int64;
     var sign: string = "+";
     if value < 0 {
         sign = "-";
@@ -705,12 +705,12 @@ fn offset_text_compact(minutes: i32) -> string {
     return sign + pad2(value / 60) + pad2(value % 60);
 }
 
-fn parse_offset(text: string) -> i32 {
+fn parse_offset(text: string) -> int32 {
     let s: string = text.trim();
     if s == "" || s == "Z" {
         return 0;
     }
-    var sign: i64 = 1;
+    var sign: int64 = 1;
     var body: string = s;
     if s.starts_with("-") {
         sign = -1;
@@ -718,8 +718,8 @@ fn parse_offset(text: string) -> i32 {
     } else if s.starts_with("+") {
         body = s.substr(1, s.len() - 1);
     }
-    var hours: i64 = 0;
-    var minutes: i64 = 0;
+    var hours: int64 = 0;
+    var minutes: int64 = 0;
     if body.contains(":") {
         let parts: [string] = body.split(":");
         hours = parse_i64(parts[0]);
@@ -730,10 +730,10 @@ fn parse_offset(text: string) -> i32 {
     } else {
         hours = parse_i64(body);
     }
-    return (hours * 60 + minutes) as i32 * (sign as i32);
+    return (hours * 60 + minutes) as int32 * (sign as int32);
 }
 
-fn parse_fixed(text: string, start: i64, count: i64) -> i64 {
+fn parse_fixed(text: string, start: int64, count: int64) -> int64 {
     let part: string = slice_or_empty(text, start, count);
     if part == "" {
         return 0;
@@ -741,13 +741,13 @@ fn parse_fixed(text: string, start: i64, count: i64) -> i64 {
     return parse_i64(part);
 }
 
-fn parse_variable(text: string, start: i64, max: i64) -> i64 {
-    let count: i64 = digit_count(text, start, max);
+fn parse_variable(text: string, start: int64, max: int64) -> int64 {
+    let count: int64 = digit_count(text, start, max);
     return parse_fixed(text, start, count);
 }
 
-fn digit_count(text: string, start: i64, max: i64) -> i64 {
-    var count: i64 = 0;
+fn digit_count(text: string, start: int64, max: int64) -> int64 {
+    var count: int64 = 0;
     while count < max {
         let ch: string = slice_or_empty(text, start + count, 1);
         if ch == "" {
@@ -762,25 +762,25 @@ fn digit_count(text: string, start: i64, max: i64) -> i64 {
     return count;
 }
 
-fn slice_or_empty(text: string, start: i64, count: i64) -> string {
+fn slice_or_empty(text: string, start: int64, count: int64) -> string {
     if start < 0 || count < 0 {
         return "";
     }
     if start + count > text.len() {
         return "";
     }
-    return text.substr(start as i32, count as i32);
+    return text.substr(start as int32, count as int32);
 }
 
-fn starts_at(text: string, start: i64, token: string) -> bool {
+fn starts_at(text: string, start: int64, token: string) -> bool {
     if start < 0 || start + token.len() > text.len() {
         return false;
     }
     return slice_or_empty(text, start, token.len()) == token;
 }
 
-fn quoted_literal(pattern: string, start: i64) -> [string] {
-    var i: i64 = start + 1;
+fn quoted_literal(pattern: string, start: int64) -> [string] {
+    var i: int64 = start + 1;
     var value: string = "";
     while i < pattern.len() {
         let ch: string = slice_or_empty(pattern, i, 1);
@@ -793,7 +793,7 @@ fn quoted_literal(pattern: string, start: i64) -> [string] {
     return [value, to_string(pattern.len())];
 }
 
-fn month_name(month: i64, full: bool) -> string {
+fn month_name(month: int64, full: bool) -> string {
     let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     if month < 1 || month > 12 {
@@ -805,10 +805,10 @@ fn month_name(month: i64, full: bool) -> string {
     return short_names[month - 1];
 }
 
-fn month_from_name(text: string, full: bool) -> i64 {
+fn month_from_name(text: string, full: bool) -> int64 {
     let full_names: [string] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let short_names: [string] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    var i: i64 = 0;
+    var i: int64 = 0;
     while i < 12 {
         if full {
             if text == full_names[i] {
@@ -824,7 +824,7 @@ fn month_from_name(text: string, full: bool) -> i64 {
     return 1;
 }
 
-fn day_name(day: i64, full: bool) -> string {
+fn day_name(day: int64, full: bool) -> string {
     let full_names: [string] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     let short_names: [string] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     if day < 1 || day > 7 {
@@ -836,8 +836,8 @@ fn day_name(day: i64, full: bool) -> string {
     return short_names[day - 1];
 }
 
-fn twelve_hour(hour: i64) -> i64 {
-    let h: i64 = hour % 12;
+fn twelve_hour(hour: int64) -> int64 {
+    let h: int64 = hour % 12;
     if h == 0 {
         return 12;
     }

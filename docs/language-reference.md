@@ -62,7 +62,7 @@ let e = 1e-3;
 
 ```wang
 let name = "wang";
-let scores: Map<string, i32> = map.new();
+let scores: Map<string, int> = map.new();
 scores.set("wang", 100);
 io.println("hello {name}, score={scores.get("wang")}");
 ```
@@ -130,11 +130,15 @@ let shader = r"vec3 p = position;";
 |---|---|
 | `void` | 无返回值 / 无结果 |
 | `bool` | 布尔 |
-| `i8` `i16` `i32` `i64` | 有符号整数 |
-| `u8` `u16` `u32` `u64` | 无符号整数 |
-| `f32` `f64` | 浮点 |
+| `int` `int8` `int16` `int32` `int64` | 有符号整数；`int` 为 64 位 |
+| `uint` `uint8` `uint16` `uint32` `uint64` | 无符号整数；`uint` 为 64 位 |
+| `byte` | `uint8` 的别名 |
+| `rune` | `int32` 的别名，表示 Unicode 码点 |
+| `float` `float32` `float64` | 浮点；`float` 为 64 位 |
 | `string` | UTF-8 字符串 |
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
+
+`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 是兼容短名，仍可解析；新代码统一写全称。短名与全称指向同一内部类型，不产生额外开销。
 
 ### 4.2 复合类型
 
@@ -151,11 +155,11 @@ let shader = r"vec3 p = position;";
 
 - 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
 - 泛型类支持 `class Box<T>` / `class Pair<T, U>`，泛型函数支持 `fn identity<T>(value: T) -> T`；解释器与 AOT 都按类型擦除执行；泛型字段/参数/返回值在检查期视为 `any`。
-- 泛型函数的类型实参由调用实参推断，不支持显式 `identity<i32>(...)` 写法；类型参数约束与单态化仍为 `[planned]`；内置容器 `List/Map/Set/Queue` 有独立类型参数。
+- 泛型函数的类型实参由调用实参推断，不支持显式 `identity<int>(...)` 写法；类型参数约束与单态化仍为 `[planned]`；内置容器 `List/Map/Set/Queue` 有独立类型参数。
 
 ```wang
 class Box<T> {
-    value: T,
+    value: T;
 
     fn get() -> T {
         return self.value;
@@ -171,22 +175,30 @@ fn first<T, U>(left: T, right: U) -> T {
 }
 
 fn main() {
-    let b: Box<i32> = new Box { value: 42 };
+    let b: Box<int> = new Box { value: 42 };
     io.println(b.get());
     io.println(identity(42));
     io.println(first(7, "ignored"));
 
-    let xs: List<i32> = list.new();
-    let m: Map<string, i32> = map.new();
+    let xs: List<int> = list.new();
+    let m: Map<string, int> = map.new();
 }
 ```
+
+### 4.4 指针 `[planned]`
+
+Go 风格指针 `*T`、取址 `&value`、解引用 `*pointer` 与 `new(T)` **尚未实现**，不得在文档、库 API 或发布说明里写成可用。
+
+这不是补一条语法就能完成：Wang 现状是 GC 管理、无 `nil` 的语言，指针要同时回答四个问题——本地变量取址后的生命周期、`nil` 如何表示、GC 如何追踪指向栈/堆的引用、AOT/Wasm 三后端如何保持一致。直接把 Go 指针语义塞进现有 VM 会产生“写指针不改变原变量”之类的假语义。
+
+在指针模型定稿前，推荐用 `class` 的引用语义承载共享可变对象；需要显式可空时用 `Option<T>` 风格的类或哨兵值。指针设计属于独立规格，落地前保持 `[planned]`。
 
 ## 5. 声明
 
 ### 5.1 函数
 
 ```wang
-fn add(a: i32, b: i32) -> i32 {
+fn add(a: int, b: int) -> int {
     return a + b;
 }
 
@@ -203,7 +215,7 @@ pub fn greet(name: string) -> string {
 `extern fn` 没有函数体，声明以分号结束，用于绑定宿主 / 原生能力：
 
 ```wang
-extern fn native_add(a: i32, b: i32) -> i32;
+extern fn native_add(a: int, b: int) -> int;
 ```
 
 ### 5.3 类与结构体
@@ -212,22 +224,24 @@ extern fn native_add(a: i32, b: i32) -> i32;
 
 ```wang
 class Point {
-    x: f64,
-    y: f64,
+    x: float64;
+    y: float64;
 }
 
 @component(priority = 10)
 class Player {
     @json(name = "player_name")
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 
-    fn heal(amount: i32) -> i32 {
+    fn heal(amount: int) -> int {
         self.hp += amount;
         return self.hp;
     }
 }
 ```
+
+字段声明以 `;` 结束；旧代码的 `,` 仍被解析器接受，但新代码与文档统一用 `;`。
 
 自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node> }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
 
@@ -235,18 +249,18 @@ class Player {
 
 ```wang
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
 }
 
 class Circle implements Shape {
-    radius: f64,
+    radius: float64;
 
-    fn area() -> f64 {
+    fn area() -> float64 {
         return 3.14159 * self.radius * self.radius;
     }
 }
 
-fn measure(shape: Shape) -> f64 {
+fn measure(shape: Shape) -> float64 {
     return shape.area();
 }
 ```
@@ -272,7 +286,7 @@ fn measure(shape: Shape) -> f64 {
 
 ```wang
 class A {
-    n: i32,
+    n: int;
 
     fn describe() -> string {
         return "A n={self.n}";
@@ -280,13 +294,13 @@ class A {
 }
 
 class Calc {
-    n: i32,
+    n: int;
 
-    fn dbl(x: i32) -> i32 {
+    fn dbl(x: int) -> int {
         return x * 2;
     }
 
-    fn add(a: i32, b: i32) -> i32 {
+    fn add(a: int, b: int) -> int {
         return a + b;
     }
 }
@@ -305,9 +319,9 @@ class Calc {
 
 ```wang
 let CONFIG = 1;              // 全局不可变
-var counter: i32 = 0;        // 全局可变
-hot var hot_cfg: i32 = 0;    // 热更全局，必须 var
-pub var shared: i32 = 0;     // 跨模块可见
+var counter: int = 0;        // 全局可变
+hot var hot_cfg: int = 0;    // 热更全局，必须 var
+pub var shared: int = 0;     // 跨模块可见
 ```
 
 - `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
@@ -328,7 +342,7 @@ pub var shared: i32 = 0;     // 跨模块可见
 @system(phase = "update", order = 10)
 struct Enemy {
     @replicated(rate = 20)
-    hp: i32,
+    hp: int;
 }
 ```
 
@@ -340,7 +354,7 @@ struct Enemy {
 
 ```wang
 let x = 1;                 // 不可变，类型推断
-var y: i32 = 2;            // 可变，标注类型
+var y: int = 2;            // 可变，标注类型
 ```
 
 - `let` 不可重新赋值；`var` 可变。
@@ -378,7 +392,7 @@ if x > 0 {
 ### 6.4 `while` 循环
 
 ```wang
-var i: i32 = 0;
+var i: int = 0;
 while i < 10 {
     i += 1;
 }
@@ -389,7 +403,7 @@ while i < 10 {
 唯一的 `for` 形态：`for 变量 in 起始..结束 { ... }`，区间**左闭右开**。
 
 ```wang
-var sum: i32 = 0;
+var sum: int = 0;
 for i in 0..5 {
     sum += i;
 }
@@ -408,7 +422,7 @@ for i in 0..10 {
     sum += i;
 }
 
-fn identity(x: i32) -> i32 {
+fn identity(x: int) -> int {
     return x;
 }
 ```
@@ -467,15 +481,15 @@ let p = new Point { x: 1.0, y: 2.0 };
 let q = new alias.Vec2 { x: 0.0, y: 0.0 };   // 带模块前缀
 ```
 
-无类型标注时，数组按元素统一推断：全整数为 `[i32]`，含浮点为 `[f64]`；`[1, 2.5, 3]` 合法，`[1, true]` 在检查期报类型不一致。需要固定元素类型时显式标注：`let xs: [f64] = [1, 2, 3];`。
+无类型标注时，数组按元素统一推断：全整数为 `[int]`，含浮点为 `[float64]`；`[1, 2.5, 3]` 合法，`[1, true]` 在检查期报类型不一致。需要固定元素类型时显式标注：`let xs: [float64] = [1, 2, 3];`。
 
 ### 7.6 类型转换 `as` `[implemented]`
 
 > 状态：`[implemented]`（解释器 / AOT / Wasm 实测）。`parser.rs` 在 `parse_unary` 末尾循环消费 `as Type`，生成 `ExprKind::Cast`；检查器用 `castable` 校验，解释器 `cast_value` 执行。
 
 ```wang
-let f = 7 as f64;      // 7.0
-let i = 3.9 as i32;    // 3
+let f = 7 as float64;      // 7.0
+let i = 3.9 as int;    // 3
 ```
 
 支持数值互转以及 `bool` 与整数之间的转换；不允许无定义的类型组合，检查期报错。AOT 与 Wasm 使用同一条 Cast 分派，输出与解释器一致。
@@ -542,7 +556,7 @@ fn main() {
 - 入口函数为 `fn main()`，两种合法签名：
   - `fn main()`：无参数。
   - `fn main(args: [string])`：接收命令行参数（`wang run -- arg1 arg2` 传入，运行期经 `os.args()` 可取）。
-- 解释器 `Vm::run` 返回 i32 退出码；`main` 签名不合法时报 `` `main` must take zero parameters or one `[string]` parameter ``；入口模块找不到 `main` 时报 `` no `fn main()` found in the entry module ``。
+- 解释器 `Vm::run` 返回 int 退出码；`main` 签名不合法时报 `` `main` must take zero parameters or one `[string]` parameter ``；入口模块找不到 `main` 时报 `` no `fn main()` found in the entry module ``。
 
 ```wang
 fn main(args: [string]) {
@@ -571,8 +585,8 @@ fn main(args: [string]) {
 ```wang
 @component(priority = 10)
 class Player {
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 }
 
 fn main() {
@@ -623,20 +637,20 @@ fn main() {
 
 ```wang
 class Player {
-    id: i32,
-    name: string,
+    id: int;
+    name: string;
 
-    async fn load(id: i32) -> Player {
+    async fn load(id: int) -> Player {
         return new Player { id: id, name: "Neko" };
     }
 }
 
-async fn fetch_score(id: i32) -> i32 {
+async fn fetch_score(id: int) -> int {
     let base = await identity(id * 10);
     return base + 7;
 }
 
-async fn identity(value: i32) -> i32 {
+async fn identity(value: int) -> int {
     return value;
 }
 

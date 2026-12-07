@@ -146,6 +146,23 @@ impl Type {
         Some(match name {
             "void" => Type::Void,
             "bool" => Type::Bool,
+            // Go-style canonical names. The old short names remain accepted so
+            // existing Wang sources and libraries keep compiling.
+            "int" => Type::Int(IntTy::I64),
+            "int8" => Type::Int(IntTy::I8),
+            "int16" => Type::Int(IntTy::I16),
+            "int32" => Type::Int(IntTy::I32),
+            "int64" => Type::Int(IntTy::I64),
+            "uint" => Type::UInt(UIntTy::U64),
+            "uint8" => Type::UInt(UIntTy::U8),
+            "uint16" => Type::UInt(UIntTy::U16),
+            "uint32" => Type::UInt(UIntTy::U32),
+            "uint64" => Type::UInt(UIntTy::U64),
+            "byte" => Type::UInt(UIntTy::U8),
+            "rune" => Type::Int(IntTy::I32),
+            "float" => Type::Float(FloatTy::F64),
+            "float32" => Type::Float(FloatTy::F32),
+            "float64" => Type::Float(FloatTy::F64),
             "i8" => Type::Int(IntTy::I8),
             "i16" => Type::Int(IntTy::I16),
             "i32" => Type::Int(IntTy::I32),
@@ -230,4 +247,28 @@ pub fn wrap_signed(ty: IntTy, value: i64) -> i64 {
 
 pub fn wrap_unsigned(ty: UIntTy, value: u64) -> u64 {
     ty.wrap(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_style_type_aliases_resolve() {
+        assert_eq!(Type::from_name("int"), Some(Type::Int(IntTy::I64)));
+        assert_eq!(Type::from_name("int32"), Some(Type::Int(IntTy::I32)));
+        assert_eq!(Type::from_name("int64"), Some(Type::Int(IntTy::I64)));
+        assert_eq!(Type::from_name("uint"), Some(Type::UInt(UIntTy::U64)));
+        assert_eq!(Type::from_name("byte"), Some(Type::UInt(UIntTy::U8)));
+        assert_eq!(Type::from_name("rune"), Some(Type::Int(IntTy::I32)));
+        assert_eq!(Type::from_name("float"), Some(Type::Float(FloatTy::F64)));
+        assert_eq!(Type::from_name("float64"), Some(Type::Float(FloatTy::F64)));
+    }
+
+    #[test]
+    fn short_names_still_resolve_for_compatibility() {
+        assert_eq!(Type::from_name("i32"), Some(Type::Int(IntTy::I32)));
+        assert_eq!(Type::from_name("i64"), Some(Type::Int(IntTy::I64)));
+        assert_eq!(Type::from_name("f64"), Some(Type::Float(FloatTy::F64)));
+    }
 }

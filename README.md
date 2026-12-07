@@ -99,6 +99,7 @@ Known language gaps:
 - Closures / first-class functions are `[planned]`.
 - `enum` + `match`, `Result`/`Option`, and a full error-handling model are `[planned]`.
 - Ownership/borrowing/arenas are `[planned]`; the current runtime is `Rc<RefCell<...>>` plus cycle collection.
+- Go-style pointers (`*T`, `&value`, `*pointer`) are `[planned]`; shared mutable objects use class reference semantics today.
 - No `partial` classes, by design.
 
 ## Annotations and reflection
@@ -109,15 +110,15 @@ Annotations are stored as metadata and read at runtime. They are intended for ga
 @route("/player")
 class Player {
     @column("player_id")
-    id: i64,
+    id: int64;
 
     @json("display_name")
-    name: string,
+    name: string;
 }
 
 fn main() {
     io.println(reflect.get("Player", "route", "value")); // /player
-    io.println(reflect.field_type("Player", "id"));       // i64
+    io.println(reflect.field_type("Player", "id"));       // int64
 }
 ```
 
@@ -453,8 +454,8 @@ wang/
 ```wang
 @version("1")
 class Player {
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 }
 
 fn greet(p: Player) -> string {
@@ -465,7 +466,7 @@ fn main() {
     let p = new Player { name: "Neko", hp: 100 };
     io.println(greet(p));
 
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     for i in 1..6 {
         xs.push(i * i);
     }

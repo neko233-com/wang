@@ -30,15 +30,15 @@
 
 Wang 用 `class` 作为唯一的数据类型概念，替代 Go 的 `struct` 理解负担：字段、方法、注解都挂在同一个 `class` 上。`struct` 关键字保留为兼容写法，解析结果与 `class` 相同，但新代码统一写 `class`。
 
-纯数据类：
+纯数据类（字段以 `;` 结束，逗号仅为旧代码兼容）：
 
 ```wang
 class Vec2 {
-    x: f64,
-    y: f64,
+    x: float64;
+    y: float64;
 }
 
-fn len(v: Vec2) -> f64 {
+fn len(v: Vec2) -> float64 {
     return math.sqrt(v.x * v.x + v.y * v.y);
 }
 ```
@@ -48,10 +48,10 @@ fn len(v: Vec2) -> f64 {
 ```wang
 @component(priority = 10)
 class Player {
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 
-    fn heal(amount: i32) -> i32 {
+    fn heal(amount: int) -> int {
         self.hp += amount;
         return self.hp;
     }
@@ -61,6 +61,32 @@ class Player {
 选择判据只剩一条：**是数据或实体，就用 `class`**。需要方法就加方法，需要框架扫描就加注解；不再在 `class` / `struct` 之间做语义选择。
 
 > 方法形参参与算术已可用；边界见 [`./language-reference.md`](./language-reference.md) §5.5。
+
+## 3.1 条件写括号，类型写全称
+
+`if` / `while` 的条件统一加括号，读起来先看到边界，再看条件本身：
+
+```wang
+if (player.hp > 0) {
+    io.println("alive");
+}
+
+while (count < limit) {
+    count += 1;
+}
+```
+
+括号是普通表达式括号，解释器与 AOT 都按同一语义处理；不加括号仍兼容，但新代码统一加。
+
+类型优先使用 Go 风格全称：`int`、`int32`、`int64`、`uint`、`uint8`、`byte`、`rune`、`float32`、`float64`。`i32` / `i64` / `f64` 等短名继续可用，但新代码不写。
+
+```wang
+let count: int = 0;
+let ratio: float64 = 1.5;
+let token: byte = 255;
+```
+
+指针 `*T` / `&value` 尚未实现，见 [`./language-reference.md`](./language-reference.md) §4.4；不要在文档或库 API 里提前写成可用。
 
 ## 4. 注解：Java 风格声明 vs Go 结构体标签
 
@@ -80,18 +106,20 @@ Wang 注解是编译期保留进工程元数据、可被 `reflect.*` 查询的�
 // 实体组件：标记一个可被场景管理的节点
 @component
 class Transform {
-    x: f64,
-    y: f64,
+    x: float64;
+    y: float64;
 }
 
 // 系统：声明更新阶段与排序顺序
 @system(phase = "update", order = 10)
-fn update_movement(dt: f64) {
+fn update_movement(dt: float64) {
 }
 
 // 字段：按固定频率做网络同步
-@replicated(rate = 20)
-hp: i32,
+class Enemy {
+    @replicated(rate = 20)
+    hp: int;
+}
 ```
 
 读取方式：
@@ -147,7 +175,7 @@ fn tick() {
 - 循环遍历集合统一用索引区间：**没有 for-each**，写法为 `for i in 0..xs.len()`。
 
 ```wang
-var total: i32 = 0;
+var total: int = 0;
 for i in 0..xs.len() {
     total += xs[i];
 }

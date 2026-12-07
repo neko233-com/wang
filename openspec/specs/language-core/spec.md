@@ -14,6 +14,7 @@
 | R4-lex-strings | 字符串、插值、raw string | [implemented] |
 | R5-lex-numbers | 数字字面量 | [implemented] |
 | R6-decl-items | 顶层项 | [implemented] |
+| R6a-type-names | Go 风格类型名与短名兼容 | [implemented] |
 | R7-decl-class | class/struct 与成员 | [implemented] / 方法 [partial] |
 | R8-decl-global | 全局 `let` / `var` / `hot var` | [implemented] |
 | R9-decl-annot | 注解位置 | [implemented] |
@@ -99,23 +100,39 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - **Given** 顶层出现 `123`，**When** 检查，**Then** 诊断以 `expected an item` 开头并给出实际 token。
 - **Given** `@version(\"1\") pub fn f() {}` 与 `pub @version(\"1\") fn f() {}`，**When** 检查，**Then** 两者都通过且注解都挂在 `f` 上。
 
-### R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
+### R6a-type-names — Go 风格类型名 [implemented]
 
-`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type,`）与方法（`fn name(params) -> Ret { ... }`）。
+类型名 MUST 接受 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`。`int` / `uint` / `float` MUST 分别映射到 64 位有符号、64 位无符号、64 位浮点；`byte` MUST 映射到 `uint8`；`rune` MUST 映射到 `int32`。
 
-- 依据：`crates/wang-core/src/parser.rs`（`parse_struct`）、`ast.rs`（`StructDecl { fields, methods }`）、`interp.rs`（`call_method` 注入 `self`）
-- 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: i32)` MUST 报 `expected \`:\` after parameter name`。
-- 约束 2：方法 MUST 默认 public（parser 强制 `is_pub = true`），以便包外调用。
-- 约束 3：`self` MUST 在方法体内可用，指向接收者。
-- 约束 4：方法形参 MUST 参与算术、比较与字符串拼接；`fn dbl(x: i32) -> i32 { return x * 2; }` 调用 MUST 返回数值。
-- 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
-- 约束 6：字段当前一律 public；字段声明前写 `pub` MUST 报 `fields are public`。方法前的 `pub` 可省略且不改变可见性。
+短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST 继续解析，以保证旧代码与旧库可编译；短名与全称指向同一内部类型。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）、`checker.rs`（`resolve_type`）
+- 约束：别名不得产生运行时包装或额外分配；解释器、AOT、Wasm 必须同行为。
+- 约束：`int` 不是“平台位宽”动态类型，当前固定为 64 位，避免 AOT/Wasm 目标差异。
 
 #### 场景
-- **Given** `class A { n: i32, fn get() -> i32 { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
-- **Given** `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 输出 `8`；回归测试 `class_methods_dispatch_with_field_mutation` 覆盖。
-- **Given** `class P { pub x: i32, }`，**When** 检查，**Then** 报 `fields are public`，不得静默忽略 `pub`。
-- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<i32> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行，**Then** 都输出 `42`。
+- **Given** `let count: int = 42;` 与 `let small: byte = 255;`，**When** 运行并输出，**Then** 分别得到 `42` 与 `255`。
+- **Given** `let x: i32 = 7; let y: int32 = 7;`，**When** 检查，**Then** 两者类型一致，可互相赋值。
+- **Given** `let p: *int = &count;`，**When** 检查，**Then** 报未知类型；指针仍为 `[planned]`，见 [`../../docs/language-reference.md`](../../docs/language-reference.md) §4.4。
+
+### R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
+
+`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 接受 `;`；`,` MUST 继续接受以兼容旧代码，但文档与新代码统一用 `;`。
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct`）、`ast.rs`（`StructDecl { fields, methods }`）、`interp.rs`（`call_method` 注入 `self`）
+- 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: int)` MUST 报 `expected \`:\` after parameter name`。
+- 约束 2：方法 MUST 默认 public（parser 强制 `is_pub = true`），以便包外调用。
+- 约束 3：`self` MUST 在方法体内可用，指向接收者。
+- 约束 4：方法形参 MUST 参与算术、比较与字符串拼接；`fn dbl(x: int) -> int { return x * 2; }` 调用 MUST 返回数值。
+- 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
+- 约束 6：字段当前一律 public；字段声明前写 `pub` MUST 报 `fields are public`。方法前的 `pub` 可省略且不改变可见性。
+- 约束 7：字段声明以 `;` 结束；缺分隔符时 MUST 报 `` expected `,` or `;` after field ``（错误文案保留两种符号以说明兼容性）。
+
+#### 场景
+- **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
+- **Given** `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 输出 `8`；回归测试 `class_methods_dispatch_with_field_mutation` 覆盖。
+- **Given** `class P { pub x: int; }`，**When** 检查，**Then** 报 `fields are public`，不得静默忽略 `pub`。
+- **Given** `class Box<T> { value: T; fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行，**Then** 都输出 `42`。
 
 ### R8-decl-global — 全局变量与热更全局 [implemented]
 
@@ -150,6 +167,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 依据：`crates/wang-core/src/ast.rs`（`Stmt`、`AssignOp`）、`parser.rs`
 - 约束：`for` MUST 只支持 `变量 in 起..止` 形式（左闭右开），MUST NOT 支持 for-each。
 - 约束：语句分隔符 `;` MAY 省略，但 MUST NOT 因此改变语义。
+- 约束：`if` / `while` 条件 MUST 接受括号形式（`if (cond) { }`、`while (cond) { }`）；括号是普通表达式括号，不得改变优先级或语义。文档与新代码统一写括号，不写括号仍兼容。
 
 #### 场景
 - **Given** `for i in 1..4 { total += i; }`，**When** 运行，**Then** `total` 增加 `1+2+3`。
@@ -162,7 +180,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 依据：`crates/wang-core/src/ast.rs`（`ExprKind`）、`parser.rs`（优先级爬升）
 - 约束：优先级从高到低 MUST 为：一元 < 乘除模 < 加减 < 比较 < 相等 < 逻辑与 < 逻辑或；`..` MUST 低于比较。
 - 约束：`new` 的类名 MAY 带模块前缀（`new m.Type { }`）。
-- 约束：无类型标注数组字面量 MUST 按元素统一元素类型；全整数归一 `i32`，含浮点归一 `f64`；`[1, true]` / `[1, "x"]` 这类不可调和组合 MUST 在检查期报 `array elements must all have the same type`。
+- 约束：无类型标注数组字面量 MUST 按元素统一元素类型；全整数归一 `int32`，含浮点归一 `float64`；`[1, true]` / `[1, "x"]` 这类不可调和组合 MUST 在检查期报 `array elements must all have the same type`。
 
 #### 场景
 - **Given** `let v = 1 + 2 * 3;`，**When** 运行，**Then** `v == 7`。

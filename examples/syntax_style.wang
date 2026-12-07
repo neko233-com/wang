@@ -1,0 +1,20 @@
+class Player {
+    name: string;
+    hp: int;
+    ratio: float64;
+}
+
+fn main() {
+    let player: Player = new Player { name: "Neko", hp: 100, ratio: 1.5 };
+    if (player.hp > 0) {
+        io.println("alive: {player.name}");
+    }
+
+    var count: int = 0;
+    while (count < 3) {
+        count += 1;
+    }
+
+    let token: byte = 255;
+    io.println("count={count} token={token} ratio={player.ratio}");
+}
