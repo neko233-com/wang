@@ -287,6 +287,28 @@ impl Parser {
         value
     }
 
+    /// Recover after a malformed class/struct member: skip tokens up to the
+    /// next member boundary so one bad field does not cascade into a pile of
+    /// unrelated diagnostics.
+    fn synchronize_member(&mut self) {
+        while !self.at_eof() {
+            match self.peek() {
+                TokenKind::RBrace
+                | TokenKind::Fn
+                | TokenKind::Extern
+                | TokenKind::Async
+                | TokenKind::At => return,
+                TokenKind::Semi | TokenKind::Comma => {
+                    self.advance();
+                    return;
+                }
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+    }
+
     fn synchronize_item(&mut self) {
         while !self.at_eof() {
             match self.peek() {
@@ -463,11 +485,16 @@ impl Parser {
                 span: fspan,
             });
             if self.eat(&TokenKind::Semi).is_none() {
-                self.error(
-                    self.peek_span(),
-                    "expected `;` after field; commas are no longer accepted",
-                );
-                break;
+                if self.at(&TokenKind::Comma) {
+                    self.error(
+                        self.peek_span(),
+                        "field separator must be `;`, not `,`",
+                    );
+                    self.advance();
+                } else {
+                    self.error(self.peek_span(), "expected `;` after field");
+                }
+                self.synchronize_member();
             }
         }
         let end = self

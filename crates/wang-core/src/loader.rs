@@ -16,7 +16,7 @@ pub struct LoadedProject {
     pub files: Vec<PathBuf>,
 }
 
-pub fn load(project: &Project) -> Result<LoadedProject, Vec<Diagnostic>> {
+pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut loader = Loader {
         project,
         modules: Vec::new(),
@@ -24,6 +24,7 @@ pub fn load(project: &Project) -> Result<LoadedProject, Vec<Diagnostic>> {
         manifests: HashMap::new(),
         diagnostics: Vec::new(),
         files: Vec::new(),
+        profile,
     };
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     loader.manifests.insert(root.clone(), project.manifest.clone());
@@ -62,6 +63,7 @@ struct Loader<'a> {
     manifests: HashMap<PathBuf, Manifest>,
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
+    profile: Option<&'a str>,
 }
 
 impl<'a> Loader<'a> {
@@ -183,6 +185,36 @@ impl<'a> Loader<'a> {
                     (alias, target_id)
                 }
                 ImportPath::Package(name) => {
+                    // Compiler-provided builtin packages bypass the project
+                    // module policy; the gate applies to external packages only.
+                    let is_builtin = crate::builtin_packages::lookup(name).is_some();
+                    if !is_builtin
+                        && !self.project.manifest.modules.is_default()
+                        && !self.project.manifest.modules.is_allowed(name, self.profile)
+                    {
+                        let allowed = self
+                            .project
+                            .manifest
+                            .modules
+                            .effective_allow(self.profile)
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.diagnostics.push(
+                            Diagnostic::error_code(
+                                Some(source.clone()),
+                                import.span,
+                                "E_MODULE_DENIED",
+                                format!(
+                                    "module `{}` is not allowed under profile `{}`",
+                                    name,
+                                    self.profile.unwrap_or("default")
+                                ),
+                            )
+                            .with_note(format!("allowed modules: {}", allowed)),
+                        );
+                        continue;
+                    }
                     if let Some(package) = crate::builtin_packages::lookup(name) {
                         let builtin_path =
                             PathBuf::from(format!("<wang-stdlib>/{}.wang", package.name));
@@ -218,7 +250,7 @@ impl<'a> Loader<'a> {
                             continue;
                         };
                         let dep_root =
-                            match manifest::resolve_dependency_locked(package_root, name, &dep) {
+                            match manifest::resolve_dependency_locked(package_root, name, &dep, false) {
                                 Ok(root) => root,
                                 Err(e) => {
                                     self.diagnostics.push(Diagnostic::error(

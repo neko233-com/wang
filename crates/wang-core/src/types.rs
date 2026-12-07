@@ -293,5 +293,6 @@ mod tests {
         assert_eq!(Type::from_name("i32"), None);
         assert_eq!(Type::from_name("i64"), None);
         assert_eq!(Type::from_name("f64"), None);
+        assert_eq!(Type::from_name("u32"), None);
     }
 }

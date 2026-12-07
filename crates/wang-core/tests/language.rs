@@ -48,7 +48,9 @@ fn main() { }
     assert!(
         error
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("expected `;` after field")),
+            .any(|diagnostic| diagnostic
+                .message
+                .contains("field separator must be `;`")),
         "{error:?}"
     );
 }
@@ -65,7 +67,13 @@ fn main() {
     assert!(
         error
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("i32")),
+            .any(|diagnostic| diagnostic.message.contains("`i32`")),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`int32`")),
         "{error:?}"
     );
 }

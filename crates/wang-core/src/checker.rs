@@ -6,6 +6,24 @@ use crate::ast::*;
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, IntTy, Type};
 
+/// Suggest the canonical Go-style full spelling for a rejected short type
+/// name, e.g. `i64` -> `int64`. Returns `None` for unknown names.
+fn full_type_spelling(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "i8" => "int8",
+        "i16" => "int16",
+        "i32" => "int32",
+        "i64" => "int64",
+        "u8" => "uint8",
+        "u16" => "uint16",
+        "u32" => "uint32",
+        "u64" => "uint64",
+        "f32" => "float32",
+        "f64" => "float64",
+        _ => return None,
+    })
+}
+
 pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
@@ -35,6 +53,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "compress"
             | "http"
             | "mock"
+            | "sys"
     )
 }
 
@@ -361,6 +380,7 @@ struct VarInfo {
 pub fn check(
     mut modules: Vec<ModuleUnit>,
     entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
     let mut next_id: ExprId = 0;
     for m in &mut modules {
@@ -384,6 +404,7 @@ pub fn check(
         in_global_init: false,
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
+        allowed: allowed.cloned(),
     };
     checker.run();
     if checker
@@ -406,6 +427,7 @@ struct Checker {
     interfaces: HashMap<String, InterfaceDef>,
     globals: HashMap<String, GlobalDef>,
     diagnostics: Vec<Diagnostic>,
+    allowed: Option<std::collections::BTreeSet<String>>,
     current_module: usize,
     scopes: Vec<HashMap<String, VarInfo>>,
     current_ret: Type,
@@ -429,6 +451,21 @@ impl Checker {
     fn error(&mut self, module: usize, span: Span, message: impl Into<String>) {
         self.diagnostics
             .push(Diagnostic::error(Some(self.file(module)), span, message));
+    }
+
+    fn error_code(
+        &mut self,
+        module: usize,
+        span: Span,
+        code: &str,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(Diagnostic::error_code(
+            Some(self.file(module)),
+            span,
+            code,
+            message,
+        ));
     }
 
     fn set_type(&mut self, id: ExprId, ty: Type) {
@@ -1201,7 +1238,13 @@ impl Checker {
                     if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
                     } else {
-                        self.error(module, tr.span, format!("unknown type `{}`", name));
+                        let message = match full_type_spelling(name) {
+                            Some(full) => {
+                                format!("unknown type `{}`; use the full name `{}`", name, full)
+                            }
+                            None => format!("unknown type `{}`", name),
+                        };
+                        self.error(module, tr.span, message);
                         Type::Error
                     }
                 }
@@ -2305,6 +2348,20 @@ impl Checker {
                     if is_builtin_namespace(alias)
                         && !self.modules[module].aliases.contains_key(alias)
                     {
+                        if let Some(allowed) = &self.allowed {
+                            if !allowed.contains(alias) {
+                                self.error_code(
+                                    module,
+                                    callee.span,
+                                    "E_MODULE_DENIED",
+                                    format!(
+                                        "builtin module `{}` is disabled by the project module policy",
+                                        alias
+                                    ),
+                                );
+                                return Type::Error;
+                            }
+                        }
                         let full = format!("{}.{}", alias, name);
                         if let Some(ret) = self.check_builtin(&full, args, callee.span) {
                             self.set_res(call.id, Res::Builtin { name: full });
@@ -3243,6 +3300,12 @@ impl Checker {
             "http.get" => simple(self, args, &[Type::Str], Type::Json),
             "http.post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
             "http.serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),
+            name if name.starts_with("sys.") => {
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Type::Json
+            }
             _ => return None,
         };
         Some(ret)

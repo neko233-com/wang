@@ -3092,6 +3092,35 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "http.response") return WValue::str(w_http_response_text(static_cast<int>(w_as_int(args[0])), text(1), text(2)));
     if (name == "http.get") return w_http_json(text(0), "GET", "");
     if (name == "http.post") return w_http_json(text(0), "POST", text(1));
+    if (name == "sys.fs_read_text") {
+        std::ifstream in(text(0), std::ios::binary);
+        WValue o = WValue::object("Json");
+        if (!in) {
+            (*o.obj)["ok"] = WValue::boolean(false);
+            (*o.obj)["kind"] = WValue::str("NotFound");
+            (*o.obj)["message"] = WValue::str("cannot open file");
+            (*o.obj)["path"] = WValue::str(text(0));
+            (*o.obj)["value"] = WValue::nil();
+            return o;
+        }
+        std::ostringstream out;
+        out << in.rdbuf();
+        (*o.obj)["ok"] = WValue::boolean(true);
+        (*o.obj)["kind"] = WValue::str("");
+        (*o.obj)["message"] = WValue::str("");
+        (*o.obj)["path"] = WValue::str("");
+        (*o.obj)["value"] = WValue::str(out.str());
+        return o;
+    }
+    if (name == "sys.os_args") {
+        WValue o = WValue::object("Json");
+        (*o.obj)["ok"] = WValue::boolean(true);
+        (*o.obj)["kind"] = WValue::str("");
+        (*o.obj)["message"] = WValue::str("");
+        (*o.obj)["path"] = WValue::str("");
+        (*o.obj)["value"] = WValue::array();
+        return o;
+    }
     throw std::runtime_error("builtin `" + name + "` is not implemented by the wang2cpp runtime yet");
 }
 

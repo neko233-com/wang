@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -169,6 +170,22 @@ struct WebCoroutine {
     cancel: Option<Arc<AtomicBool>>,
 }
 
+/// Builtin namespaces referenced by the checked program, deduplicated and
+/// sorted. Used by the runtime capability assertion.
+fn referenced_modules(project: &CheckedProject) -> Vec<String> {
+    let mut modules: Vec<String> = project
+        .resolutions
+        .iter()
+        .filter_map(|res| match res {
+            Res::Builtin { name } => name.split('.').next().map(|ns| ns.to_string()),
+            _ => None,
+        })
+        .collect();
+    modules.sort();
+    modules.dedup();
+    modules
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -178,6 +195,7 @@ pub struct Vm<H: Host> {
     structs: HashMap<String, Rc<StructDef>>,
     call_depth: usize,
     profiler: Option<Profiler>,
+    profiler_tag: String,
     analysis: Option<AnalysisSink>,
     analysis_stmts: u64,
     pub reload_count: u64,
@@ -194,6 +212,8 @@ pub struct Vm<H: Host> {
     coroutine_running: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) net: NetRegistry,
+    /// Modules permitted by the project policy. `None` = unrestricted.
+    allowed_modules: Option<BTreeSet<String>>,
 }
 
 impl<H: Host> Vm<H> {
@@ -214,6 +234,7 @@ impl<H: Host> Vm<H> {
             structs: HashMap::new(),
             call_depth: 0,
             profiler: None,
+            profiler_tag: "main".to_string(),
             analysis: None,
             analysis_stmts: 0,
             reload_count: 0,
@@ -230,7 +251,14 @@ impl<H: Host> Vm<H> {
             coroutine_running: false,
             #[cfg(not(target_arch = "wasm32"))]
             net: NetRegistry::new(),
+            allowed_modules: None,
         }
+    }
+
+    /// Inject the project's permitted module set. `None` leaves the VM
+    /// unrestricted (open default policy).
+    pub fn set_allowed_modules(&mut self, allowed: Option<&BTreeSet<String>>) {
+        self.allowed_modules = allowed.cloned();
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -303,9 +331,19 @@ impl<H: Host> Vm<H> {
         self.mocks.clear();
     }
 
+    /// Tag this VM's profiler samples (e.g. `worker-0`). Called by the
+    /// scheduler before a worker job runs.
+    pub fn set_profiler_tag(&mut self, tag: impl Into<String>) {
+        self.profiler_tag = tag.into();
+    }
+
     /// Enable the instrumented function profiler for subsequent calls.
+    ///
+    /// Attaches to the process-level shared sink so samples recorded by
+    /// scheduler worker VMs are merged into the same report.
     pub fn enable_profiler(&mut self) {
-        self.profiler = Some(Profiler::new());
+        let shared = crate::profiler::activate_global();
+        self.profiler = Some(Profiler::attach(shared, self.profiler_tag.clone()));
     }
 
     pub fn profiler(&self) -> Option<&Profiler> {
@@ -404,14 +442,54 @@ impl<H: Host> Vm<H> {
             let default = default_value(&global.ty);
             if preserve_hot && global.hot {
                 if let Some(old) = preserved.get(key) {
-                    if value_type_matches(&project, key, old) {
-                        globals.insert(key.clone(), old.clone());
-                        preserved_keys.push(key.clone());
-                        continue;
+                    match migrate_hot_value(&project, &global.ty, old, &global.name) {
+                        Ok(migrated) => {
+                            globals.insert(key.clone(), migrated);
+                            preserved_keys.push(key.clone());
+                            continue;
+                        }
+                        Err(message) => {
+                            // Schema mismatch: reject the whole swap and roll the
+                            // VM back to the old project so it keeps serving.
+                            self.project = old_project;
+                            self.globals = old_globals;
+                            self.functions = old_functions;
+                            self.structs = old_structs;
+                            self.reload_count = old_reloads;
+                            return Err(vec![Diagnostic::error_plain(message)]);
+                        }
                     }
                 }
             }
             globals.insert(key.clone(), default);
+        }
+
+        // Runtime capability backstop: every module referenced by the loaded
+        // program must be within the permitted set. Violations abort the load
+        // with a structured diagnostic; this is not a warning.
+        if let Some(allowed) = &self.allowed_modules {
+            let mut denied: Vec<String> = referenced_modules(&project)
+                .into_iter()
+                .filter(|module| !allowed.contains(module))
+                .collect();
+            denied.sort();
+            denied.dedup();
+            if !denied.is_empty() {
+                self.project = old_project;
+                self.globals = old_globals;
+                self.functions = old_functions;
+                self.structs = old_structs;
+                self.reload_count = old_reloads;
+                return Err(vec![Diagnostic::error_code(
+                    None,
+                    Span::default(),
+                    "E_MODULE_DENIED",
+                    format!(
+                        "runtime module capability violation: module(s) {} are not allowed",
+                        denied.join(", ")
+                    ),
+                )]);
+            }
         }
 
         self.project = Some(project.clone());
@@ -735,14 +813,23 @@ impl<H: Host> Vm<H> {
         if let Some(sink) = &analysis {
             sink.enter(&f.key);
         }
-        let profile = self
-            .profiler
-            .is_some()
-            .then(|| (f.key.clone(), std::time::Instant::now()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let profiling = self.profiler.is_some()
+            || (self.in_worker && crate::profiler::global_active());
+        #[cfg(target_arch = "wasm32")]
+        let profiling = self.profiler.is_some();
+        let profile = profiling.then(|| (f.key.clone(), std::time::Instant::now()));
+        if crate::profiler::otel_enabled() {
+            let otel = crate::profiler::otel_global();
+            otel.counter_inc("wang.invocations", 1, Vec::new());
+        }
         let flow_result = self.exec_block(f.module, &mut scopes, body, false);
         if let Some((key, started)) = profile {
+            let elapsed = started.elapsed();
             if let Some(profiler) = self.profiler.as_mut() {
-                profiler.record(&key, started.elapsed());
+                profiler.record(&key, elapsed);
+            } else if let Some(shared) = crate::profiler::global() {
+                Profiler::record_shared(&shared, &self.profiler_tag, &key, elapsed);
             }
         }
         if let Some(sink) = &analysis {
@@ -816,14 +903,21 @@ impl<H: Host> Vm<H> {
         stmt: &Stmt,
     ) -> Result<Flow, RuntimeError> {
         if let Some(program) = self.take_pending_reload() {
-            if let Err(diagnostics) = self.load(program, true) {
-                let message = diagnostics
-                    .first()
-                    .map(|d| d.message.clone())
-                    .unwrap_or_else(|| "hot reload failed".to_string());
-                return Err(RuntimeError::new(0, Span::default(), message));
+            match self.load(program, true) {
+                Ok(_) => return Err(RuntimeError::hot_reload()),
+                Err(diagnostics) => {
+                    let message = diagnostics
+                        .first()
+                        .map(|d| d.message.clone())
+                        .unwrap_or_else(|| "hot reload failed".to_string());
+                    self.host.eprint(&format!(
+                        "[wang] hot-swap rejected: {}; old module kept serving",
+                        message
+                    ));
+                    // The bad program is discarded; `load` already rolled the
+                    // VM back to the old project. Continue the old module.
+                }
             }
-            return Err(RuntimeError::hot_reload());
         }
         match stmt {
             Stmt::Let { name, init, .. } => {
@@ -1803,28 +1897,156 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
-fn value_type_matches(project: &CheckedProject, key: &str, value: &Value) -> bool {
-    let Some(def) = project.globals.get(key) else {
-        return false;
+/// Migrate a preserved hot value onto the v2 schema.
+///
+/// Returns the migrated value on success. `Err` names the exact incompatible
+/// slot (`<global>.<field>`) and the expected vs found types; the caller rolls
+/// the whole VM back and keeps the old module serving.
+fn migrate_hot_value(
+    project: &CheckedProject,
+    ty: &Type,
+    old: &Value,
+    path: &str,
+) -> Result<Value, String> {
+    match (ty, old) {
+        (Type::Bool, Value::Bool(_)) => Ok(old.clone()),
+        (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
+        (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
+        (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
+            Ok(old.clone())
+        }
+        (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),
+        (Type::Str, Value::Str(_)) => Ok(old.clone()),
+        (Type::Json, Value::Json(_)) => Ok(old.clone()),
+        (Type::Any, _) | (Type::TypeParam, _) => Ok(old.clone()),
+        (Type::Array(elem), Value::Array(items)) => {
+            let borrowed = items.borrow();
+            let mut out = Vec::with_capacity(borrowed.len());
+            for item in borrowed.iter() {
+                out.push(migrate_hot_value(project, elem, item, path)?);
+            }
+            Ok(Value::array(out))
+        }
+        (Type::List(elem), Value::List(items)) | (Type::List(elem), Value::Array(items)) => {
+            let borrowed = items.borrow();
+            let mut out = Vec::with_capacity(borrowed.len());
+            for item in borrowed.iter() {
+                out.push(migrate_hot_value(project, elem, item, path)?);
+            }
+            Ok(Value::list(out))
+        }
+        (Type::ReadOnlyList(elem), Value::List(items))
+        | (Type::ReadOnlyList(elem), Value::Array(items)) => {
+            let borrowed = items.borrow();
+            let mut out = Vec::with_capacity(borrowed.len());
+            for item in borrowed.iter() {
+                out.push(migrate_hot_value(project, elem, item, path)?);
+            }
+            Ok(Value::list(out))
+        }
+        (Type::Map(k, v), Value::Map(entries)) => {
+            let borrowed = entries.borrow();
+            let mut out = Vec::with_capacity(borrowed.len());
+            for (key, value) in borrowed.iter() {
+                let migrated_key = migrate_hot_value(project, k, key, &format!("{path}.<key>"))?;
+                let migrated_value = migrate_hot_value(project, v, value, path)?;
+                out.push((migrated_key, migrated_value));
+            }
+            Ok(Value::map(out))
+        }
+        (Type::ReadOnlyMap(k, v), Value::Map(entries)) => {
+            let borrowed = entries.borrow();
+            let mut out = Vec::with_capacity(borrowed.len());
+            for (key, value) in borrowed.iter() {
+                let migrated_key = migrate_hot_value(project, k, key, &format!("{path}.<key>"))?;
+                let migrated_value = migrate_hot_value(project, v, value, path)?;
+                out.push((migrated_key, migrated_value));
+            }
+            Ok(Value::map(out))
+        }
+        (Type::Set(_), Value::Set(_)) | (Type::ReadOnlySet(_), Value::Set(_)) => Ok(old.clone()),
+        (Type::Queue(_), Value::Queue(_)) => Ok(old.clone()),
+        (Type::Struct(key), Value::Obj(object)) => {
+            migrate_object(project, key, object, path)
+        }
+        _ => Err(format!(
+            "`{path}`: expected {}, found {}",
+            ty,
+            old.type_name()
+        )),
+    }
+}
+
+/// Field-level migration for a class instance: keep fields that still exist by
+/// name, recursively migrate them, fill new fields with the type zero value or
+/// their `@default` annotation, and log dropped fields.
+fn migrate_object(
+    project: &CheckedProject,
+    key: &str,
+    object: &Rc<RefCell<Obj>>,
+    path: &str,
+) -> Result<Value, String> {
+    let old = object.borrow();
+    let Some(def) = project.structs.get(key) else {
+        return Err(format!(
+            "`{path}`: class `{}` was removed or renamed between versions",
+            old.name
+        ));
     };
-    match (&def.ty, value) {
-        (Type::Bool, Value::Bool(_)) => true,
-        (Type::Int(t), Value::Int(v)) => *v == t.wrap(*v),
-        (Type::UInt(t), Value::UInt(v)) => *v == t.wrap(*v),
-        (Type::Float(FloatTy::F32), Value::Float(v)) => *v == (*v as f32) as f64,
-        (Type::Float(FloatTy::F64), Value::Float(_)) => true,
-        (Type::Str, Value::Str(_)) => true,
-        (Type::Json, Value::Json(_)) => true,
-        (Type::Array(_), Value::Array(_)) => true,
-        (Type::List(_), Value::List(_)) | (Type::List(_), Value::Array(_)) => true,
-        (Type::ReadOnlyList(_), Value::List(_)) | (Type::ReadOnlyList(_), Value::Array(_)) => true,
-        (Type::Map(_, _), Value::Map(_)) => true,
-        (Type::ReadOnlyMap(_, _), Value::Map(_)) => true,
-        (Type::Set(_), Value::Set(_)) => true,
-        (Type::ReadOnlySet(_), Value::Set(_)) => true,
-        (Type::Queue(_), Value::Queue(_)) => true,
-        (Type::Any, _) | (Type::TypeParam, _) => true,
-        (Type::Struct(_), Value::Obj(_)) => true,
-        _ => false,
+    let mut fields: Vec<(String, Value)> = Vec::new();
+    for (name, fty, annos) in &def.fields {
+        let migrated = match old.get(name) {
+            Some(old_field) => {
+                migrate_hot_value(project, fty, old_field, &format!("{path}.{name}"))?
+            }
+            None => field_default(fty, annos, &format!("{path}.{name}"))?,
+        };
+        fields.push((name.clone(), migrated));
+    }
+    for (name, _) in &old.fields {
+        if !def.fields.iter().any(|(n, _, _)| n == name) {
+            eprintln!("[wang] hot-swap: dropped field {}", name);
+        }
+    }
+    Ok(Value::obj(Obj {
+        key: key.to_string(),
+        name: def.name.clone(),
+        fields,
+    }))
+}
+
+/// Zero value for a new field, overridden by a `@default(<literal>)` annotation.
+fn field_default(ty: &Type, annos: &[Annotation], path: &str) -> Result<Value, String> {
+    let Some(anno) = annos.iter().find(|a| a.name == "default") else {
+        return Ok(default_value(ty));
+    };
+    let literal = anno.args.iter().find_map(|arg| match arg {
+        AnnoArg::Pos(value) => Some(value),
+        AnnoArg::Named(name, value) if name == "value" => Some(value),
+        _ => None,
+    });
+    let Some(literal) = literal else {
+        return Ok(default_value(ty));
+    };
+    value_from_annotation(ty, literal, path)
+}
+
+fn value_from_annotation(
+    ty: &Type,
+    literal: &AnnoValue,
+    path: &str,
+) -> Result<Value, String> {
+    match (ty, literal) {
+        (Type::Bool, AnnoValue::Bool(b)) => Ok(Value::Bool(*b)),
+        (Type::Int(_), AnnoValue::Int(i)) => Ok(Value::Int(*i)),
+        (Type::UInt(_), AnnoValue::Int(i)) => Ok(Value::UInt(*i as u64)),
+        (Type::Float(_), AnnoValue::Float(f)) => Ok(Value::Float(*f)),
+        (Type::Float(_), AnnoValue::Int(i)) => Ok(Value::Float(*i as f64)),
+        (Type::Str, AnnoValue::Str(s)) => Ok(Value::str(s.clone())),
+        _ => Err(format!(
+            "`{path}`: @default literal `{}` does not match field type {}",
+            literal.as_string(),
+            ty
+        )),
     }
 }

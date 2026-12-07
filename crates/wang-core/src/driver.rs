@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +11,9 @@ use crate::source::{Diagnostic, SourceFile};
 
 pub struct Build {
     pub program: Arc<CheckedProject>,
+    /// Modules permitted by the project policy under the selected profile.
+    /// `None` means unrestricted (open default policy).
+    pub allowed_modules: Option<BTreeSet<String>>,
     /// Source files and manifests that participate in this build.
     pub files: Vec<PathBuf>,
     pub root: PathBuf,
@@ -20,17 +23,20 @@ pub struct Build {
 
 pub fn build(path: &Path) -> Result<Build, Vec<Diagnostic>> {
     let project = Project::discover(path).map_err(|e| vec![Diagnostic::error_plain(e)])?;
-    build_project(&project)
+    build_project(&project, None)
 }
 
-pub fn build_project(project: &Project) -> Result<Build, Vec<Diagnostic>> {
-    let loaded = loader::load(project)?;
+pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, Vec<Diagnostic>> {
+    let loaded = loader::load(project, profile)?;
     let files = loaded.files.clone();
     let root = loaded.root.clone();
     let name = loaded.manifest.package.name.clone();
-    let program = checker::check(loaded.modules, loaded.entry)?;
+    let allowed = project.manifest.modules.effective_allow(profile);
+    let allowed_arg = (!project.manifest.modules.is_default()).then_some(&allowed);
+    let program = checker::check(loaded.modules, loaded.entry, allowed_arg)?;
     Ok(Build {
         program: Arc::new(program),
+        allowed_modules: allowed_arg.cloned(),
         files,
         root,
         name,
@@ -204,7 +210,7 @@ pub fn build_sources_with_links(
     if crate::source::has_errors(&diagnostics) {
         return Err(diagnostics);
     }
-    checker::check(modules, entry).map(Arc::new)
+    checker::check(modules, entry, None).map(Arc::new)
 }
 
 fn normalize_name(name: &str) -> String {

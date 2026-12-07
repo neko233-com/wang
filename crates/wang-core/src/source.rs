@@ -96,6 +96,9 @@ pub struct Diagnostic {
     pub file: Option<Arc<SourceFile>>,
     pub span: Option<Span>,
     pub notes: Vec<String>,
+    /// Stable machine-readable error code (for example `E_MODULE_DENIED`).
+    /// `None` for diagnostics without a registered code.
+    pub code: Option<String>,
 }
 
 impl Diagnostic {
@@ -106,6 +109,23 @@ impl Diagnostic {
             file,
             span: Some(span),
             notes: Vec::new(),
+            code: None,
+        }
+    }
+
+    pub fn error_code(
+        file: Option<Arc<SourceFile>>,
+        span: Span,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: Severity::Error,
+            message: message.into(),
+            file,
+            span: Some(span),
+            notes: Vec::new(),
+            code: Some(code.to_string()),
         }
     }
 
@@ -116,6 +136,7 @@ impl Diagnostic {
             file: None,
             span: None,
             notes: Vec::new(),
+            code: None,
         }
     }
 
@@ -126,6 +147,7 @@ impl Diagnostic {
             file,
             span: Some(span),
             notes: Vec::new(),
+            code: None,
         }
     }
 
@@ -140,7 +162,12 @@ impl Diagnostic {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-        out.push_str(&format!("{}: {}\n", label, self.message));
+        let code = self
+            .code
+            .as_deref()
+            .map(|c| format!("[{}] ", c))
+            .unwrap_or_default();
+        out.push_str(&format!("{}: {}{}\n", label, code, self.message));
         if let (Some(file), Some(span)) = (&self.file, self.span) {
             let (line, col) = file.line_col(span.start);
             out.push_str(&format!(
@@ -172,6 +199,42 @@ impl Diagnostic {
         }
         out
     }
+}
+
+/// One machine-readable JSON record for this diagnostic. Output is
+/// deterministic: field order and note order are fixed.
+impl Diagnostic {
+    pub fn json_line(&self) -> String {
+        let (line, column, end_line, end_column) = match (&self.file, self.span) {
+            (Some(file), Some(span)) => {
+                let (l, c) = file.line_col(span.start);
+                let (el, ec) = file.line_col(span.end);
+                (Some(l), Some(c), Some(el), Some(ec))
+            }
+            _ => (None, None, None, None),
+        };
+        let file = self.file.as_ref().map(|f| f.display_path());
+        let severity = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        let value = serde_json::json!({
+            "code": self.code,
+            "severity": severity,
+            "message": self.message,
+            "file": file,
+            "line": line,
+            "column": column,
+            "end_line": end_line,
+            "end_column": end_column,
+            "notes": self.notes,
+        });
+        value.to_string()
+    }
+}
+
+pub fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
+    diags.iter().map(|d| d.json_line()).collect::<Vec<_>>().join("\n")
 }
 
 pub fn has_errors(diags: &[Diagnostic]) -> bool {
