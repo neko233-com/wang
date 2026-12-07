@@ -11,6 +11,7 @@ const required = [
   "app.js",
   "docs/index.html",
   "docs/docs.css",
+  "tutorial/index.html",
   "playground/index.html",
   "playground/wang_wasm.wasm",
   "playground/bundle.json",
@@ -32,7 +33,7 @@ for (const rel of required) {
   }
 }
 
-const pages = ["index.html", "docs/index.html", "404.html"];
+const pages = ["index.html", "docs/index.html", "tutorial/index.html", "404.html"];
 for (const page of pages) {
   const path = join(root, page);
   if (!existsSync(path)) continue;

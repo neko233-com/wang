@@ -31,6 +31,7 @@
       <a href="#stdlib">标准库</a>
       <a href="#libraries">官方库</a>
       <a href="#download">下载</a>
+      <a href="/tutorial/">教程</a>
       <a href="/docs/">文档</a>
     </nav>
     <div class="header-actions">
@@ -497,7 +498,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
       <div class="install-grid">
         <div class="install-card reveal">
           <div class="install-head"><span>Windows · PowerShell</span><button class="copy-btn" data-copy="#winInstall">复制</button></div>
-          <pre id="winInstall"><code># 安装最新版
+          <pre id="winInstall"><code># 安装最新版（默认 C:\Languages\wang）
 irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1
 
@@ -522,7 +523,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0</code></p
         </div>
       </div>
 
-      <p class="download-footnote">Linux 产物使用 musl 静态链接，不依赖 glibc；macOS 与 Windows 产物为对应平台原生二进制。所有 Release 附带 <code>SHA256SUMS</code>，安装脚本会校验后再切换版本。</p>
+      <p class="download-footnote">Windows 默认安装到 <code>C:\Languages\wang\</code>（首次安装需管理员权限），MSI 与 PowerShell 安装器使用同一路径。Linux 产物使用 musl 静态链接，不依赖 glibc；macOS 与 Windows 产物为对应平台原生二进制。所有 Release 附带 <code>SHA256SUMS</code>，安装脚本会校验后再切换版本。</p>
     </section>
 
     <section class="section final-cta">
@@ -530,7 +531,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0</code></p
       <h2 class="reveal">下一款游戏，<br>用同一门语言写完。</h2>
       <div class="final-actions reveal">
         <a class="btn btn-primary" href="#download">下载 Wang</a>
-        <a class="btn btn-ghost" href="/docs/">阅读文档</a>
+        <a class="btn btn-ghost" href="/tutorial/">新手教程</a>
         <a class="text-link" href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer">GitHub <span>↗</span></a>
       </div>
     </section>
@@ -543,7 +544,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0</code></p
     </div>
     <div class="footer-cols">
       <div><h4>产品</h4><a href="#runtime">执行模型</a><a href="#reload">热重载</a><a href="#stdlib">标准库</a><a href="#libraries">官方库</a><a href="#download">下载</a><a href="/playground/">Playground</a></div>
-      <div><h4>文档</h4><a href="/docs/">快速开始</a><a href="/docs/#language">语言参考</a><a href="/docs/#packages">包管理</a><a href="https://github.com/neko233-com/wang/tree/main/openspec" target="_blank" rel="noreferrer">OpenSpec</a></div>
+      <div><h4>文档</h4><a href="/tutorial/">新手教程</a><a href="/docs/">快速开始</a><a href="/docs/#language">语言参考</a><a href="/docs/#packages">包管理</a><a href="https://github.com/neko233-com/wang/tree/main/openspec" target="_blank" rel="noreferrer">OpenSpec</a></div>
       <div><h4>项目</h4><a href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer">Wang 源码</a><a href="https://github.com/neko233-com/wangui" target="_blank" rel="noreferrer">wangui UI</a><a href="https://github.com/neko233-com/wang/releases" target="_blank" rel="noreferrer">Releases</a><a href="https://github.com/neko233-com/wang/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a></div>
     </div>
     <div class="footer-bottom"><span>© 2026 neko233-com</span><span>made with Rust · 由 Wang 驱动文档与示例</span><span id="footerVersion">v0.1.0</span></div>

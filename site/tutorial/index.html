@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wang 教程 — 从第一行到热更新</title>
+  <meta name="description" content="Wang 语言新手教程：安装、变量、控制流、函数、集合、class、interface、测试、内置库、AOT 打包与热重载。">
+  <meta name="theme-color" content="#08090b">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/docs/docs.css">
+</head>
+<body class="docs-body">
+  <div class="noise" aria-hidden="true"></div>
+
+  <header class="site-header scrolled">
+    <a class="brand" href="/" aria-label="Wang 首页">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6l6.5 20L16 10l6.5 16L29 6" fill="none" stroke="currentColor" stroke-width="3.2"/></svg>
+      <span>WANG</span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="/#runtime">运行时</a>
+      <a href="/#reload">热重载</a>
+      <a href="/#language">语言</a>
+      <a href="/#stdlib">标准库</a>
+      <a href="/#libraries">官方库</a>
+      <a href="/#download">下载</a>
+      <a href="/tutorial/" aria-current="page">教程</a>
+      <a href="/docs/">文档</a>
+    </nav>
+    <div class="header-actions">
+      <a class="version-pill" href="/#download"><span class="dot"></span> v0.1.0</a>
+      <a class="gh-link" href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer" aria-label="GitHub">GitHub ↗</a>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="docs-sidebar" aria-label="教程目录">
+      <p class="docs-side-title">入门</p>
+      <a href="#install">01 安装与运行</a>
+      <a href="#variables">02 变量与类型</a>
+      <a href="#control">03 条件与循环</a>
+      <a href="#functions">04 函数</a>
+      <p class="docs-side-title">组织数据</p>
+      <a href="#collections">05 数组与集合</a>
+      <a href="#class">06 class 与对象</a>
+      <a href="#interface">07 interface 与多态</a>
+      <p class="docs-side-title">工程化</p>
+      <a href="#test">08 测试</a>
+      <a href="#stdlib">09 内置库</a>
+      <a href="#build">10 打包与热更新</a>
+      <p class="docs-side-title">继续</p>
+      <a href="/docs/">完整语言参考</a>
+      <a href="/playground/">在线 Playground</a>
+    </aside>
+
+    <main class="docs-main">
+      <div class="docs-hero">
+        <p class="section-no">WANG TUTORIAL · 30 MIN</p>
+        <h1>Wang 快速入门</h1>
+        <p>从第一行输出到可热更新的原生二进制。每节都有可运行代码和预期输出，按顺序读即可，不需要先学 Rust 或 C++。</p>
+      </div>
+
+      <section id="install" class="docs-section">
+        <h2>01 · 安装与运行</h2>
+        <p>Windows 默认安装到 <code>C:\Languages\wang\</code>，安装器会把当前版本链接到 <code>current</code> 并加入用户 PATH。首次写入 <code>C:\Languages</code> 需要管理员权限；也可以用 <code>-Prefix</code> 安装到其他目录。macOS 与 Linux 使用同一个 Release 的静态二进制。</p>
+        <div class="doc-cols">
+          <div class="doc-card"><h4>Windows · PowerShell</h4><pre><code>irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
+.\install.ps1
+wang version</code></pre></div>
+          <div class="doc-card"><h4>macOS / Linux</h4><pre><code>curl -fsSL https://wang.neko233.com/install.sh | sh
+wang version</code></pre></div>
+        </div>
+        <p>新建 <code>hello.wang</code>：</p>
+        <pre><code>fn main() {
+    io.println("hello wang");
+}</code></pre>
+        <pre class="term"><code>$ wang run hello.wang
+hello wang</code></pre>
+        <p>入口固定是 <code>fn main()</code>，所有语句以 <code>;</code> 结尾。先别急着看语法全集，下一节直接写变量。</p>
+      </section>
+
+      <section id="variables" class="docs-section">
+        <h2>02 · 变量与类型</h2>
+        <p><code>let</code> 不可变，<code>var</code> 可变。类型名采用 Go 风格全称：<code>int</code>、<code>int64</code>、<code>byte</code>、<code>float64</code>、<code>string</code>、<code>bool</code>。类型可以省略，让编译器推断。</p>
+        <pre><code>fn main() {
+    let name: string = "Neko";
+    var hp: int = 100;
+    let ratio: float64 = 1.5;
+    let token: byte = 255;
+
+    hp += 20;
+    io.println("{name} hp={hp} ratio={ratio} token={token}");
+}</code></pre>
+        <pre class="term"><code>$ wang run vars.wang
+Neko hp=120 ratio=1.5 token=255</code></pre>
+        <p><code>hot var</code> 是热重载变量：模块被替换时，它的值会保留，适合放版本号、开关和累计计数。</p>
+      </section>
+
+      <section id="control" class="docs-section">
+        <h2>03 · 条件与循环</h2>
+        <p>条件必须带括号，代码块用花括号。范围 <code>0..5</code> 表示左闭右开，循环变量不需要声明类型。</p>
+        <pre><code>fn main() {
+    for i in 0..5 {
+        if (i % 2 == 0) {
+            io.println("even {i}");
+        } else {
+            io.println("odd {i}");
+        }
+    }
+
+    var count: int = 0;
+    while (count &lt; 3) {
+        count += 1;
+    }
+    io.println("count={count}");
+}</code></pre>
+        <pre class="term"><code>$ wang run control.wang
+even 0
+odd 1
+even 2
+odd 3
+even 4
+count=3</code></pre>
+        <p>写条件时始终加括号，不要依赖省略写法；这也是 <code>wang format</code> 保持的风格。</p>
+      </section>
+
+      <section id="functions" class="docs-section">
+        <h2>04 · 函数</h2>
+        <p>参数和返回值都写类型。没有返回值时可以省略 <code>-&gt;</code>。字符串插值用 <code>{变量}</code>，不需要拼接。</p>
+        <pre><code>fn add(a: int, b: int) -&gt; int {
+    return a + b;
+}
+
+fn greet(name: string) -&gt; string {
+    return "hello {name}";
+}
+
+fn main() {
+    let total = add(40, 2);
+    io.println(greet("wang"));
+    io.println("total={total}");
+}</code></pre>
+        <pre class="term"><code>$ wang run functions.wang
+hello wang
+total=42</code></pre>
+      </section>
+
+      <section id="collections" class="docs-section">
+        <h2>05 · 数组与集合</h2>
+        <p>固定长度用数组字面量 <code>[1, 2, 3]</code>。需要动态增删时用 <code>List&lt;T&gt;</code>，需要键值对时用 <code>Map&lt;K, V&gt;</code>，两者都通过官方内置的 <code>list</code> / <code>map</code> 命名空间创建。</p>
+        <pre><code>fn main() {
+    let xs = [1, 2, 3];
+    io.println("array[1]={xs[1]}");
+
+    let players: List&lt;string&gt; = list.new();
+    players.push("Neko");
+    players.push("Mika");
+    io.println("players={players.len()}");
+
+    let scores: Map&lt;string, int&gt; = map.new();
+    scores.set("Neko", 100);
+    io.println("neko={scores.get("Neko")}");
+}</code></pre>
+        <pre class="term"><code>$ wang run collections.wang
+array[1]=2
+players=2
+neko=100</code></pre>
+        <p>数组和集合都支持索引；越界访问会报错，不会静默返回空值。需要遍历时仍用 <code>for item in xs</code>。</p>
+      </section>
+
+      <section id="class" class="docs-section">
+        <h2>06 · class 与对象</h2>
+        <p>字段以分号 <code>;</code> 结束，方法写在 class 内部。构造对象用 <code>new 类名 { 字段: 值 }</code>，<code>self</code> 指向当前实例。</p>
+        <pre><code>class Player {
+    name: string;
+    hp: int;
+
+    fn heal(amount: int) -&gt; int {
+        self.hp += amount;
+        return self.hp;
+    }
+}
+
+fn main() {
+    let p: Player = new Player { name: "Neko", hp: 100 };
+    io.println("{p.name} -&gt; {p.heal(20)}");
+}</code></pre>
+        <pre class="term"><code>$ wang run player.wang
+Neko -&gt; 120</code></pre>
+        <p>字段名后写 <code>;</code>，不要写逗号。构造器字面量里的字段之间才用逗号分隔。</p>
+      </section>
+
+      <section id="interface" class="docs-section">
+        <h2>07 · interface 与多态</h2>
+        <p>interface 只描述方法签名，class 用 <code>implements</code> 实现。函数参数写成接口类型后，可以接收任意实现类，运行时分派到具体方法。</p>
+        <pre><code>interface Shape {
+    fn area() -&gt; float64;
+    fn name() -&gt; string;
+}
+
+class Rect implements Shape {
+    width: float64;
+    height: float64;
+
+    fn area() -&gt; float64 {
+        return self.width * self.height;
+    }
+
+    fn name() -&gt; string {
+        return "rect";
+    }
+}
+
+fn main() {
+    let shape: Shape = new Rect { width: 3.0, height: 4.0 };
+    io.println("{shape.name()}:{shape.area()}");
+}</code></pre>
+        <pre class="term"><code>$ wang run shape.wang
+rect:12.0</code></pre>
+        <p>把 <code>i32</code> 之类的值传给 <code>Shape</code> 参数会在编译期被拒绝，错误信息会直接给出期望类型和实际类型。</p>
+      </section>
+
+      <section id="test" class="docs-section">
+        <h2>08 · 测试</h2>
+        <p>给函数加 <code>@test</code>，用 <code>assert</code>、<code>assert_eq</code>、<code>assert_ne</code> 断言。测试文件本身也是普通 <code>.wang</code> 文件，可以直接被解释器执行。</p>
+        <pre><code>@test
+fn test_math() {
+    assert_eq(1 + 2 * 3, 7);
+    assert(10 / 2 == 5);
+}
+
+@test
+fn test_strings() {
+    let name = "wang";
+    assert(name.starts_with("wa"));
+    assert_eq(name.to_upper(), "WANG");
+}</code></pre>
+        <pre class="term"><code>$ wang test tests.wang -j 8
+result: 2 passed, 0 skipped, 0 failed, 2 total</code></pre>
+        <p><code>-j</code> 控制并行度；加 <code>@skip</code> 可以临时跳过用例。测试是发布门禁的一部分，改语言语义前先跑一遍。</p>
+      </section>
+
+      <section id="stdlib" class="docs-section">
+        <h2>09 · 内置库</h2>
+        <p><code>datetime</code>、<code>cron</code>、<code>cli</code> 是语言内置库，不需要在 <code>wang.toml</code> 里声明依赖，解释器、AOT 和 Wasm 共享同一套行为。</p>
+        <pre><code>import datetime;
+import cron;
+import cli;
+
+fn main() {
+    let release = datetime.of_at(2026, 12, 7, 9, 30, 0, 480);
+    io.println(release.format("yyyy-MM-dd HH:mm:ss ZZ"));
+
+    let job = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
+    let next = job.next_after(release.to_epoch_ms());
+    io.println(datetime.from_epoch_ms_at(next, 480).format("HH:mm"));
+
+    let table = cli.table(["name", "score"], true);
+    table.add_row(["Neko", "100"]);
+    io.println(cli.strip_ansi(table.render()));
+}</code></pre>
+        <pre class="term"><code>$ wang run builtin.wang
+2026-12-07 09:30:00 +08:00
+09:45
++------+-------+
+| name | score |
++------+-------+
+| Neko | 100   |
++------+-------+</code></pre>
+        <p><code>datetime</code> 是不可变日期时间，支持 UTC、固定偏移、ISO 解析、格式化和时长运算；<code>cron</code> 是五字段日历调度，不逐分钟扫描；<code>cli</code> 提供 ANSI 颜色、表格、进度条和 Spinner。</p>
+      </section>
+
+      <section id="build" class="docs-section">
+        <h2>10 · 打包与热更新</h2>
+        <p>开发时直接 <code>run</code>，保存文件后加 <code>--watch</code> 即可在安全点换入新代码；发布时有三种构建路径，按场景选。</p>
+        <pre><code># 解释执行，改文件自动热重载
+wang run game.wang --watch
+
+# 自包含二进制：复制运行时 + 内嵌 .wanglib，不依赖 C++ 工具链
+wang build-bin game.wang -o dist/game
+
+# 原生 AOT：wang2cpp 生成 C++，再调用平台编译器
+wang build-cpp game.wang -o dist/native
+
+# 源码归档：可被宿主装载、卸载、热替换
+wang build-lib game.wang -o dist/game.wanglib</code></pre>
+        <p><code>build-bin</code> 启动快、分发简单，但内部仍是 Wang VM；需要原生性能时用 <code>build-cpp</code>。两者都可以配合 <code>.wanglib</code> 做业务热修复：宿主监听归档变化，新模块在安全点接管，旧模块卸载，<code>hot var</code> 的值保留。</p>
+        <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>
+      </section>
+
+      <div class="docs-next">
+        <a href="/docs/">完整语言参考 →</a>
+        <a href="/playground/">在浏览器里运行 →</a>
+        <a href="https://github.com/neko233-com/wang/tree/main/examples" target="_blank" rel="noreferrer">更多示例 ↗</a>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-brand"><a class="brand" href="/"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6l6.5 20L16 10l6.5 16L29 6" fill="none" stroke="currentColor" stroke-width="3.2"/></svg><span>WANG</span></a><p>为游戏客户端与后端设计的一门语言。</p></div>
+    <div class="footer-cols"><div><h4>学习</h4><a href="/tutorial/">快速入门</a><a href="/docs/">语言参考</a><a href="/playground/">Playground</a><a href="/#download">下载</a></div><div><h4>运行时</h4><a href="/#runtime">执行模型</a><a href="/#reload">热重载</a><a href="/docs/#packaging">打包模式</a><a href="https://github.com/neko233-com/wang/tree/main/openspec" target="_blank" rel="noreferrer">OpenSpec</a></div><div><h4>项目</h4><a href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer">Wang 源码</a><a href="https://github.com/neko233-com/wangui" target="_blank" rel="noreferrer">wangui UI</a><a href="https://github.com/neko233-com/wang/releases" target="_blank" rel="noreferrer">Releases</a><a href="https://github.com/neko233-com/wang/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a></div></div>
+    <div class="footer-bottom"><span>© 2026 neko233-com</span><span>wang.neko233.com</span><span>v0.1.0</span></div>
+  </footer>
+</body>
+</html>
