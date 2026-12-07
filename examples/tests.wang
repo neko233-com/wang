@@ -101,7 +101,7 @@ fn sha1_matches_rfc3174_vector() {
 
 @test
 fn reflect_new_zeroes_fields_and_field_set_writes() {
-    let probe: ReflectProbe = reflect.new("ReflectProbe");
+    let probe: ReflectProbe = reflect.new("ReflectProbe") as ReflectProbe;
     assert_eq(probe.id, 0);
     assert_eq(probe.name, "");
     assert(!probe.alive);

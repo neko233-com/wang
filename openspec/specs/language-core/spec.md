@@ -51,15 +51,15 @@ Wang 源文件 MUST 使用扩展名 `.wang`，内容 MUST 为 UTF-8 文本，单
 
 ### R3-lex-keywords — 关键字集合 [implemented]
 
-词法分析器 MUST 识别且仅识别以下 23 个关键字：
+词法分析器 MUST 识别且仅识别以下 24 个关键字：
 
 ```
-as break class continue else extern false fn for go hot if import in
-let new pub return struct true var while
+as break class continue else extern false fn for hot if import in
+let new pub readonly return struct true var wang while
 ```
 
 - 依据：`crates/wang-core/src/lexer.rs`（`Kw` 映射与 `TokenKind::describe`）
-- 约束：`go` 目前仅在词法层标记为关键字，语法层尚未解析（见 R15）；`self` MUST NOT 作为关键字，它是方法体内的隐式绑定名。
+- 约束：`wang` 是协程关键字，固定语法 `wang func fn(args);`；`func` 是上下文标记而非关键字；`go` MUST NOT 作为关键字。`self` MUST NOT 作为关键字，它是方法体内的隐式绑定名。
 - 约束：`async` / `await` / `match` / `enum` / `nil` MUST NOT 被当作关键字；它们当前是普通标识符。
 
 #### 场景
@@ -117,16 +117,16 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 ### R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
 
-`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 接受 `;`；`,` MUST 继续接受以兼容旧代码，但文档与新代码统一用 `;`。
+`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;` 或 `readonly name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 只接受 `;`；`,` MUST 报 `` expected `;` after field ``，不再兼容旧代码。
 
 - 依据：`crates/wang-core/src/parser.rs`（`parse_struct`）、`ast.rs`（`StructDecl { fields, methods }`）、`interp.rs`（`call_method` 注入 `self`）
 - 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: int)` MUST 报 `expected \`:\` after parameter name`。
-- 约束 2：方法 MUST 默认 public（parser 强制 `is_pub = true`），以便包外调用。
+- 约束 2：方法可见性按名称首字母：大写 public，小写模块私有；跨模块调用小写方法 MUST 报 `method ... is private`。显式 `pub` 可把小写方法提升为 public，作为逃生口。
 - 约束 3：`self` MUST 在方法体内可用，指向接收者。
 - 约束 4：方法形参 MUST 参与算术、比较与字符串拼接；`fn dbl(x: int) -> int { return x * 2; }` 调用 MUST 返回数值。
 - 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
-- 约束 6：字段当前一律 public；字段声明前写 `pub` MUST 报 `fields are public`。方法前的 `pub` 可省略且不改变可见性。
-- 约束 7：字段声明以 `;` 结束；缺分隔符时 MUST 报 `` expected `,` or `;` after field ``（错误文案保留两种符号以说明兼容性）。
+- 约束 6：字段一律 public；字段声明前写 `pub` MUST 报 `fields are public`。字段前可写 `readonly`，初始化后不可赋值（见 type-system-generics R11）。
+- 约束 7：字段声明以 `;` 结束；缺分隔符时 MUST 报 `` expected `;` after field ``；逗号不再接受。
 
 #### 场景
 - **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
@@ -226,15 +226,16 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 #### 场景
 - **Given** 运行期在 `main` 中触发 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
 
-### R15-coroutine-stmt — `go` 语句 [implemented]（基础）
+### R15-coroutine-stmt — `wang func` 语句 [implemented]（基础）
 
-`go` MUST 作为语句前缀启动一个并发任务（协程），语义对齐 Go 的 `go f(args)`。
+`wang func` MUST 作为语句前缀启动一个并发任务（协程）；`wang` 是唯一关键字，`func` 是固定标记，MUST NOT 使用 `go` 关键字。
 
-- 依据：`crates/wang-core/src/lexer.rs`（`TokenKind::Go`）、`parser.rs`（`Stmt::Spawn`）、`interp.rs`（`std::thread::spawn`，退出前 join）
-- 约束 1：参数限可复制标量、字符串与数组；线程内通过独立 VM 执行。
+- 依据：`crates/wang-core/src/lexer.rs`（`TokenKind::Wang`）、`parser.rs`（`TokenKind::Wang` 分支、`Stmt::Spawn`）、`interp.rs`（M:N 调度提交，退出前 join）
+- 约束 1：参数限可复制标量、字符串与数组；任务内通过独立 VM 执行。
 - 约束 2：主程序退出前 MUST join 所有已启动协程，避免进程提前结束。
-- 约束 3：wasm 目标 MUST 报 `go is not available on wasm` 类诊断，不静默成功。
-- 约束 4：当前无取消 / 结构化生命周期 / 协程池，属 `[partial]` 边界，见 [`../coroutines/spec.md`](../coroutines/spec.md)。
+- 约束 3：wasm 目标 MUST 使用单线程 FIFO 协作队列，不得报“不可用”或静默丢弃任务。
+- 约束 4：当前无取消 / 结构化生命周期 / 抢占，属 `[partial]` 边界，见 [`../coroutines/spec.md`](../coroutines/spec.md)。
 
 #### 场景
-- **Given** `fn work() { io.println("x") } fn main() { go work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
+- **Given** `fn work() { io.println("x") } fn main() { wang func work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
+- **Given** `go work();`，**When** 解析，**Then** 报错，`go` 不再是关键字。

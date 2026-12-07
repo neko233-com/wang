@@ -118,7 +118,8 @@ let shader = r"vec3 p = position;";
 | `new` | 构造结构体实例 | `[implemented]` |
 | `as` | 类型转换关键字（见 §7.6） | `[implemented]` |
 | `import` | 导入文件 / 包 | `[implemented]` |
-| `go` | 协程启动关键字 | `[implemented]`（基础，见 §12） |
+| `wang` | 协程启动关键字，固定组合为 `wang func fn(args);` | `[implemented]`（基础，见 §12） |
+| `readonly` | 只读字段修饰符（见 §5.4） | `[implemented]` |
 
 **不存在**的关键字：`match` `enum` `impl` `trait` `switch` `nil` `null` `self`。
 
@@ -137,6 +138,7 @@ let shader = r"vec3 p = position;";
 | `float` `float32` `float64` | 浮点；`float` 为 64 位 |
 | `string` | UTF-8 字符串 |
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
+| `any` | 顶层动态类型：任何值可隐式装入，取出必须显式 `as` 下转 |
 
 类型名只有表中列出的全称。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 已从语言中删除，不再解析，也不保留兼容别名。`build-bin`、解释器与 AOT 使用同一套类型名。
 
@@ -149,6 +151,9 @@ let shader = r"vec3 p = position;";
 | `Map<K, V>` | 键值映射，`map.new()` 构造 |
 | `Set<T>` | 去重集合，`set.new()` 构造 |
 | `Queue<T>` | 先进先出队列，`queue.new()` 构造 |
+| `ReadOnlyList<T>` | 只读列表契约；`List<T>` / `[T]` 可赋值进来，拒绝 `push/pop/set/insert/remove/clear` |
+| `ReadOnlyMap<K, V>` | 只读映射契约；`Map<K, V>` 可赋值进来，拒绝 `set/remove/clear` |
+| `ReadOnlySet<T>` | 只读集合契约；`Set<T>` 可赋值进来，拒绝 `add/remove/clear` |
 | 结构体名 | 用户定义类型，内部以 `m0::Vec2` 形式的全限定键存储 |
 
 ### 4.3 字面量类型与泛型边界
@@ -192,6 +197,65 @@ Go 风格指针 `*T`、取址 `&value`、解引用 `*pointer` 与 `new(T)` **尚
 这不是补一条语法就能完成：Wang 现状是 GC 管理、无 `nil` 的语言，指针要同时回答四个问题——本地变量取址后的生命周期、`nil` 如何表示、GC 如何追踪指向栈/堆的引用、AOT/Wasm 三后端如何保持一致。直接把 Go 指针语义塞进现有 VM 会产生“写指针不改变原变量”之类的假语义。
 
 在指针模型定稿前，推荐用 `class` 的引用语义承载共享可变对象；需要显式可空时用 `Option<T>` 风格的类或哨兵值。指针设计属于独立规格，落地前保持 `[planned]`。
+
+### 4.5 `any` 动态类型 `[implemented]`
+
+`any` 是显式的顶层动态类型，不是泛型擦除的内部占位符。规则：
+
+- 任何具体类型可隐式赋给 `any`：`let boxed: any = player;`
+- `any` 不能隐式流回具体类型：`let hp: int = boxed;` 是类型错误。
+- 下转必须显式 `as`：`let player = boxed as Player;`
+- 下转在运行时校验真实类型。类型不匹配时解释器、AOT、Wasm 都抛 `cannot cast ...`，不会静默变成 `0` 或空值。
+- 下转前可用 `reflect.type_of(value)` 或 `reflect.is_type(value, "Player")` 探测。
+
+```wang
+class Player {
+    name: string;
+}
+
+fn main() {
+    let boxed: any = new Player { name: "Neko" };
+    if (reflect.is_type(boxed, "Player")) {
+        let player = boxed as Player;
+        io.println(player.name);
+    }
+
+    let number: any = 41;
+    io.println((number as int) + 1);
+}
+```
+
+`reflect.is_type` 支持原始类型名、`List` / `Map` / `Set` / `Queue`、`ReadOnly*`、类名、接口名与 `"any"`。接口判断按类的 `implements` 声明，不做结构化匹配。
+
+泛型内部的类型擦除占位符是 `Type::TypeParam`，与用户可见的 `any` 分离；泛型函数/类仍按原语义双向兼容，不会因为 `any` 严格化而破坏。
+
+### 4.6 只读集合接口 `[implemented]`
+
+`ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>` 是内建只读契约类型。它们不复制底层容器，只限制调用面：
+
+```wang
+fn average(values: ReadOnlyList<int>) -> float64 {
+    var total: int = 0;
+    for i in 0..values.len() {
+        total += values[i];
+    }
+    return total as float64 / values.len() as float64;
+}
+
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(10);
+    xs.push(20);
+    let view: ReadOnlyList<int> = xs;
+    io.println(average(view));
+}
+```
+
+- `List<T>` / `[T]` 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
+- 读取面：`len/get/contains/join/where/map/any/all/count/first` 与索引 `values[i]`。
+- `push/pop/set/insert/remove/clear` 在只读类型上直接编译错误：`mutates a ReadOnlyList`。
+- `ReadOnlyMap` 保留 `len/get/get_or/has/keys/values`；`ReadOnlySet` 保留 `len/has/values`。
+- 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
 
 ## 5. 声明
 
@@ -274,10 +338,13 @@ fn measure(shape: Shape) -> float64 {
 
 ### 5.4 字段
 
-- 字段写法 `name: Type`，每个字段以分号 `;` 结束；旧代码的逗号仍被解析器接受，但新代码统一用 `;`。
+- 字段写法 `name: Type`，每个字段以分号 `;` 结束。逗号 `,` 不再接受，报 `` expected `;` after field ``。
 - 字段可挂注解（`FieldDecl.annotations`）。
 - 字段访问：`p.name`；索引访问见 §8.4。
-- 字段与方法当前一律公开；字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略且不改变可见性。
+- 字段默认公开，直接读写，不需要 `getX()/setX()`。字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略。
+- 不可变字段写 `readonly name: Type;`。`new Class { ... }` 初始化允许赋值，之后任何赋值（含复合赋值）检查期报 `field ... is readonly`。
+- `readonly` 是编译期约束；需要对外暴露只读视图时优先用 `ReadOnlyList` / `ReadOnlyMap` / `ReadOnlySet` 或返回副本。
+
 
 ### 5.5 方法 `[implemented]`
 
@@ -327,11 +394,24 @@ pub var shared: int = 0;     // 跨模块可见
 - `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
 - hot 全局在热重载时保留旧值，机制与边界见 [`./hot-reload.md`](./hot-reload.md)。
 
-### 5.7 可见性 `pub`
+### 5.7 可见性：大写 public / 小写 private
 
-- `pub` 可置于函数、类/结构体、全局变量之前；注解可以出现在 `pub` 前后。
+- 顶层函数、类/结构体、接口、全局变量的首字母大写即 public；首字母小写即模块私有。
+- 方法同样按名称首字母判断；同模块内可调用私有方法，跨模块调用报 `` method `Box.hidden` is private ``。
+- 小写 API 需要跨模块暴露时，显式写 `pub` 作为逃生口（内置包 `datetime.now`、`stopwatch.create` 这类小写入口就用 `pub`）。
+- 字段不参与大小写可见性：字段默认公开，用 `readonly` 控制可变性。
+- `pub` 可置于函数、类/结构体、接口、全局变量之前；注解可以出现在 `pub` 前后。
 - 导入语句与导入项不允许 `pub`、不允许挂注解（parser 直接报错）。
-- 跨模块调用私有项会报 `` function `x.y` is private ``。
+- 跨模块调用私有函数报 `` function `x.y` is private ``。
+
+```wang
+// 同一模块内都可见；main.wang 里只能调用 ExportedApi / Player。
+fn ExportedApi() -> int { return 1; }
+fn module_private() -> int { return 2; }
+
+pub fn lowercase_but_public() -> int { return 3; }
+```
+
 
 ### 5.8 注解
 
@@ -494,6 +574,15 @@ let i = 3.9 as int;    // 3
 
 支持数值互转以及 `bool` 与整数之间的转换；不允许无定义的类型组合，检查期报错。AOT 与 Wasm 使用同一条 Cast 分派，输出与解释器一致。
 
+`any` 的下转是特例：检查期只要求目标类型可转换，运行期必须校验真实类型。解释器 `checked_any_cast`、AOT `w_cast_checked` / `w_cast_object` / `w_cast_interface`、Wasm 同一套 `cast_value` 路径，三者失败都抛 `cannot cast ...`。`any` 上转不需要 `as`，直接赋值即可。
+
+```wang
+let boxed: any = 42;
+let n = boxed as int;        // ok
+// let s = boxed as string;  // runtime error: cannot cast ...
+```
+
+
 ## 8. 运算符优先级
 
 按解析爬升顺序，由低到高：
@@ -596,12 +685,12 @@ fn main() {
 }
 ```
 
-## 12. 协程 `go` `[implemented]`（基础）
+## 12. 协程 `wang func` `[implemented]`（基础）
 
 > 状态：`[implemented]`（基础；截至 2026-12-07 构建实测）。
-> 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `go worker("hi");` 实测输出 `coro hi`，主流程继续执行。
+> 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `wang func worker("hi");` 实测输出 `coro hi`，主流程继续执行。
 
-语法：`go 函数名(实参...);`，在一个独立执行流里启动自由函数调用：
+语法：`wang func 函数名(实参...);`，在一个独立执行流里启动自由函数调用。`func` 是固定标记，`wang` 是唯一协程关键字；不存在 `go` 关键字。
 
 ```wang
 fn worker(msg: string) {
@@ -609,7 +698,7 @@ fn worker(msg: string) {
 }
 
 fn main() {
-    go worker("hi");
+    wang func worker("hi");
     io.println("main continues");
 }
 ```
@@ -617,14 +706,14 @@ fn main() {
 边界与已知约束：
 
 - 实现分两套调度：
-  - native：固定大小的工作线程池（M:N），`go` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。worker 数取 `available_parallelism()`，至少 1。
-  - wasm32：单线程协作式任务队列，`go` 只入队；`time.sleep_ms`、`thread.yield_now()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
+  - native：固定大小的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。worker 数取 `available_parallelism()`，至少 1。
+  - wasm32：单线程协作式任务队列，`wang func` 只入队；`time.sleep_ms`、`thread.yield_now()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
 - **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
 - **执行模型是运行到完成**：`time.sleep_ms` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或阻塞感知扩容。这不是 Go runtime 的完整 goroutine 调度器。
-- worker 内 panic 会被捕获并打印 `[wang] a goroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
+- worker 内 panic 会被捕获并打印 `[wang] a coroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
 - 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
-- 仅支持 Wang 代码内的自由函数；不能 `go` 一个 `extern fn`。匿名 `go func() { ... }()` 依赖闭包，当前未支持。
-- 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `go` 创建逻辑协程。
+- 仅支持 Wang 代码内的自由函数；不能 `wang func` 一个 `extern fn`。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
+- 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `wang func` 创建逻辑协程。
 - 线程信息命名空间：`thread.id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`thread.available_parallelism()`（native 返回池大小；wasm 恒为 1）、`thread.yield_now()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
 
 ## 13. 异步 async/await
@@ -731,8 +820,8 @@ error: `await` is only allowed inside an `async fn`
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
-| `go` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；无取消 / channel / 抢占，见 §12 |
-| `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `go`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
+| `wang func` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；无取消 / channel / 抢占，见 §12 |
+| `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
 | AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
 | 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |

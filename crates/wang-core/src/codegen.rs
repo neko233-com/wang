@@ -63,8 +63,7 @@ pub fn build_native_mode_with_plugins(
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
     let stem = sanitize_file(&build.name);
     let cpp_path = dir.join(format!("{}.cpp", stem));
     std::fs::write(&cpp_path, cpp)
@@ -184,7 +183,8 @@ fn plain_path(path: &Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-fn find_vcvars() -> Option<PathBuf> {    let mut candidates = Vec::new();
+fn find_vcvars() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
     for root in [
         std::env::var("ProgramFiles").ok(),
         std::env::var("ProgramFiles(x86)").ok(),
@@ -281,11 +281,7 @@ fn fn_name(key: &str) -> String {
 }
 
 fn interface_helper(interface_key: &str, method: &str) -> String {
-    format!(
-        "iface_{}_{}",
-        sanitize(interface_key),
-        sanitize(method)
-    )
+    format!("iface_{}_{}", sanitize(interface_key), sanitize(method))
 }
 
 /// C++ expression for a field's zero value, used by generated `w_meta_new`.
@@ -295,13 +291,21 @@ fn cpp_zero_value(ty: &Type) -> &'static str {
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "WValue::integer(0)",
         Type::Float(_) | Type::LitFloat(_) => "WValue::floating(0.0)",
         Type::Str => "WValue::str(\"\")",
-        Type::Json | Type::Array(_) | Type::List(_) | Type::Map(_, _) | Type::Set(_)
-        | Type::Queue(_) => "WValue::array()",
+        Type::Json
+        | Type::Array(_)
+        | Type::List(_)
+        | Type::Map(_, _)
+        | Type::Set(_)
+        | Type::Queue(_)
+        | Type::ReadOnlyList(_)
+        | Type::ReadOnlyMap(_, _)
+        | Type::ReadOnlySet(_) => "WValue::array()",
         _ => "WValue::nil()",
     }
 }
 
-fn cpp_string(value: &str) -> String {    let mut out = String::with_capacity(value.len() + 2);
+fn cpp_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
         match c {
@@ -395,7 +399,8 @@ impl<'a> Gen<'a> {
 
     fn metadata(&mut self) -> Result<(), String> {
         self.out.push_str("namespace wang {\n");
-        self.out.push_str("std::string w_meta_kind(const std::string& t) {\n");
+        self.out
+            .push_str("std::string w_meta_kind(const std::string& t) {\n");
         for ty in &self.program.reflection.types {
             let _ = writeln!(
                 self.out,
@@ -489,9 +494,8 @@ impl<'a> Gen<'a> {
         }
         self.out.push_str("    return w_array({});\n}\n\n");
 
-        self.out.push_str(
-            "bool w_meta_has(const std::string& t, const std::string& a) {\n",
-        );
+        self.out
+            .push_str("bool w_meta_has(const std::string& t, const std::string& a) {\n");
         for (target, annotations) in self.all_annotations() {
             for anno in annotations {
                 let _ = writeln!(
@@ -586,6 +590,25 @@ impl<'a> Gen<'a> {
             }
         }
         self.out.push_str("    return \"\";\n}\n\n");
+
+        self.out.push_str("void w_register_interfaces() {\n");
+        for (key, interface) in &self.program.interfaces {
+            let classes = self
+                .program
+                .structs
+                .values()
+                .filter(|def| def.implements.iter().any(|i| i == key))
+                .map(|def| cpp_string(&def.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                self.out,
+                "    w_iface_table()[{}] = {{{}}};",
+                cpp_string(&interface.name),
+                classes
+            );
+        }
+        self.out.push_str("}\n\n");
         self.out.push_str("}  // namespace wang\n\n");
         Ok(())
     }
@@ -660,7 +683,8 @@ impl<'a> Gen<'a> {
             "std::vector<WValue>{}"
         };
         if self.plugins {
-        self.out.push_str(r#"
+            self.out.push_str(
+                r#"
 #include <cstdlib>
 #ifdef _WIN32
 #include <windows.h>
@@ -722,11 +746,14 @@ static int wang_plugin_bootstrap() {
 #endif
 }
 
-"#);
+"#,
+            );
         }
         self.out.push_str("\nint main(int argc, char** argv) {\n");
+        self.out.push_str("    w_register_interfaces();\n");
         if self.plugins {
-            self.out.push_str("    int plugin = wang_plugin_bootstrap();\n");
+            self.out
+                .push_str("    int plugin = wang_plugin_bootstrap();\n");
             self.out.push_str("    if (plugin >= 0) return plugin;\n");
         }
         self.out.push_str("    w_set_args(argc, argv);\n");
@@ -742,7 +769,8 @@ static int wang_plugin_bootstrap() {
         self.out.push_str(
             "        return result.kind == WValue::Kind::Int ? static_cast<int>(result.i) : 0;\n",
         );
-        self.out.push_str("    } catch (const std::exception& e) {\n");
+        self.out
+            .push_str("    } catch (const std::exception& e) {\n");
         self.out.push_str("        w_join_all();\n");
         self.out
             .push_str("        std::cerr << \"wang: runtime error: \" << e.what() << \"\\n\";\n");
@@ -782,11 +810,7 @@ static int wang_plugin_bootstrap() {
                         .push_str("        std::vector<WValue> all; all.push_back(recv);\n");
                     self.out
                         .push_str("        for (auto& value : args) all.push_back(value);\n");
-                    let _ = writeln!(
-                        self.out,
-                        "        return {}(all);",
-                        fn_name(&method_key)
-                    );
+                    let _ = writeln!(self.out, "        return {}(all);", fn_name(&method_key));
                     self.out.push_str("    }\n");
                 }
                 let _ = writeln!(
@@ -815,10 +839,7 @@ static int wang_plugin_bootstrap() {
                 let _ = writeln!(self.out, "{}WValue {} = {};", pad, local(name), value);
             }
             Stmt::Assign {
-                target,
-                op,
-                value,
-                ..
+                target, op, value, ..
             } => {
                 let rhs = self.expr(value)?;
                 match &target.kind {
@@ -900,7 +921,7 @@ static int wang_plugin_bootstrap() {
             }
             Stmt::Spawn { call, .. } => {
                 let ExprKind::Call { callee, args } = &call.kind else {
-                    return Err("`go` expects a call".to_string());
+                    return Err("`wang func` expects a call".to_string());
                 };
                 let call_code = self.call(call.id, callee, args)?;
                 let _ = writeln!(
@@ -1032,8 +1053,7 @@ static int wang_plugin_bootstrap() {
 
     fn fn_ref_key(&self, arg: &Expr) -> Result<String, String> {
         if let ExprKind::Ident(_) = &arg.kind {
-            if let Some(Res::FnRef { module, name }) =
-                self.program.resolutions.get(arg.id as usize)
+            if let Some(Res::FnRef { module, name }) = self.program.resolutions.get(arg.id as usize)
             {
                 return Ok(format!("m{}::{}", module, name));
             }
@@ -1041,7 +1061,13 @@ static int wang_plugin_bootstrap() {
         Err("AOT LINQ predicates must be named module functions, e.g. `is_adult`".to_string())
     }
 
-    fn call(&mut self, call_id: crate::ast::ExprId, callee: &Expr, args: &[Expr]) -> Result<String, String> {        let resolved = self
+    fn call(
+        &mut self,
+        call_id: crate::ast::ExprId,
+        callee: &Expr,
+        args: &[Expr],
+    ) -> Result<String, String> {
+        let resolved = self
             .program
             .resolutions
             .get(call_id as usize)
@@ -1182,11 +1208,7 @@ static int wang_plugin_bootstrap() {
                 } else {
                     format!("{}, {}", receiver, values)
                 };
-                Ok(format!(
-                    "{}(std::vector<WValue>{{{}}})",
-                    fn_name(&key),
-                    all
-                ))
+                Ok(format!("{}(std::vector<WValue>{{{}}})", fn_name(&key), all))
             }
             Res::InterfaceMethod { interface, method } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
@@ -1248,12 +1270,10 @@ static int wang_plugin_bootstrap() {
                 Some(Res::Global { module, name }) => {
                     global_name(&format!("m{}::{}", module, name))
                 }
-                Some(Res::FnRef { .. }) => {
-                    return Err(
-                        "function references are only supported as LINQ arguments in the AOT backend"
-                            .to_string(),
-                    )
-                }
+                Some(Res::FnRef { .. }) => return Err(
+                    "function references are only supported as LINQ arguments in the AOT backend"
+                        .to_string(),
+                ),
                 _ => local(name),
             },
             ExprKind::Await(inner) => self.expr(inner)?,
@@ -1312,25 +1332,54 @@ static int wang_plugin_bootstrap() {
                     .get(&key)
                     .map(|s| s.name.clone())
                     .unwrap_or_else(|| "Object".to_string());
-                let mut code = format!(
-                    "([&]() {{ WValue __o = w_object({}); ",
-                    cpp_string(&name)
-                );
+                let mut code = format!("([&]() {{ WValue __o = w_object({}); ", cpp_string(&name));
                 for (field, value) in fields {
                     let value = self.expr(value)?;
-                    let _ = write!(
-                        code,
-                        "w_field_set(__o, {}, {}); ",
-                        cpp_string(field),
-                        value
-                    );
+                    let _ = write!(code, "w_field_set(__o, {}, {}); ", cpp_string(field), value);
                 }
                 code.push_str("return __o; })()");
                 code
             }
             ExprKind::Cast { expr: inner, ty } => {
                 let value = self.expr(inner)?;
-                format!("w_cast({}, {})", value, cpp_string(&ty_name(ty)))
+                let source = self.program.types.get(inner.id as usize).cloned();
+                let target = self.program.types.get(expr.id as usize).cloned();
+                if matches!(source, Some(crate::types::Type::Any)) {
+                    match target {
+                        Some(crate::types::Type::Struct(key))
+                            if self.program.interfaces.contains_key(&key) =>
+                        {
+                            let classes = self
+                                .program
+                                .structs
+                                .values()
+                                .filter(|def| def.implements.iter().any(|i| i == &key))
+                                .map(|def| cpp_string(&def.name))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(
+                                "w_cast_interface({}, {}, {{{}}})",
+                                value,
+                                cpp_string(self.program.interfaces[&key].name.as_str()),
+                                classes
+                            )
+                        }
+                        Some(crate::types::Type::Struct(key)) => format!(
+                            "w_cast_object({}, {})",
+                            value,
+                            cpp_string(
+                                self.program
+                                    .structs
+                                    .get(&key)
+                                    .map(|def| def.name.as_str())
+                                    .unwrap_or(key.as_str())
+                            )
+                        ),
+                        _ => format!("w_cast_checked({}, {})", value, cpp_string(&ty_name(ty))),
+                    }
+                } else {
+                    format!("w_cast({}, {})", value, cpp_string(&ty_name(ty)))
+                }
             }
         })
     }

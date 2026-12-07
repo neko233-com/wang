@@ -14,7 +14,7 @@
   - `hot var` + `wang run -w` 进程内重载 [implemented]；`.wanglib` 整包模块卸载/装载 [implemented]；按单 module 增量 AST 替换 [planned]
   - Git tag 包管理、`wang.lock`、依赖解析 [implemented]
   - native TCP/UDP/WebSocket [implemented]
-  - `go` 协程基础版 [implemented]（native 固定工作线程池 M:N，运行到完成；wasm 单线程 FIFO；无取消 / channel / 抢占）；`wang test` / `wang task` 基础版 [implemented]
+  - `wang func` 协程基础版 [implemented]（native 固定工作线程池 M:N，运行到完成；wasm 单线程 FIFO；无取消 / channel / 抢占）；`wang test` / `wang task` 基础版 [implemented]
   - class 方法调用链已通；方法参数参与算术已修复，回归测试 `class_methods_dispatch_with_field_mutation` 已入库 [implemented]
   - native AOT / wang2cpp [implemented]：`wang build-cpp` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
   - `wang build-bin` Cranelift AOT [implemented: 核心子集]：`CheckedProject` → Cranelift IR → 原生对象 → C 运行时；`--vm` 保留旧运行时包，`--no-plugins` 支持极致性能网关
@@ -27,7 +27,7 @@
   - class 方法与字段语义对齐；扩充方法/字段/接口的回归覆盖
   - 用户自定义泛型：`class Box<T>` / `class Pair<T, U>` 与泛型函数已有解释器/AOT 类型擦除基线；类型参数约束、单态化仍待补规格与测试
   - 表达式与语句覆盖补全（遍历形态、错误诊断质量）；检查期诊断可直接被编辑器消费
-  - `go` 协程完善：调度、值传递、生命周期与取消（基础版已在 v0.1 落地）
+  - `wang func` 协程完善：调度、值传递、生命周期与取消（基础版已在 v0.1 落地）
   - `wang test` / `wang task` 完善：用例隔离、filter/verbose、输出捕获（基础版已在 v0.1 落地）
   - 平台标准库：UUID / 密码学 / 压缩 / HTTP 客户端已落地解释器与 wasm 纯计算面；AOT 已接入 uuid/crypto/compress（stored DEFLATE）、`http://` 客户端/`http.serve`、TCP/UDP 与 `ws://` WebSocket；https/wss 仍显式拒绝；最小 HTTP 服务端已落地，路由/streaming、Argon2/bcrypt、自动 mock 仍 `[planned]`
   - GC 基线已定型：引用计数即时回收 + trial-deletion 循环收集器，`gc.collect` / 4096 次分配阈值；热更对象存活规则写入规格
@@ -35,7 +35,7 @@
   - 方法算术样例输出与规格一致，且有回归用例锁定
   - 泛型类与泛型函数在解释器与 AOT 跑通（类型擦除）；约束/单态化仍待补
   - `wang test <路径>` 并行跑通 `@test` 函数并输出通过/失败计数
-  - 并发样例（`go` 启动自由函数）在 native 解释器内可运行、可回收
+  - 并发样例（`wang func` 启动自由函数）在 native 解释器内可运行、可回收
   - 差异测试套件覆盖核心内置函数，解释器输出与规格样例一致
 
 ### v0.5 — 热更包 / wasm MVP 达成，剩余基线与状态机 [planned]
@@ -94,7 +94,7 @@
 | 语言 | 容器泛型 List/Map/Set/Queue | implemented | 完善 | 已设计 | 复用 | 冻结 |
 | 语言 | JSON / YAML | implemented | 完善 | 受限 | 复用 | 冻结 |
 | 语言 | 注解与反射 | implemented | 完善 | 受限 | 复用 | 冻结 |
-| 语言 | `go` 协程 | implemented（基础） | 完善调度/生命周期 | 复用 | 复用 | 稳定 |
+| 语言 | `wang func` 协程 | implemented（基础） | 完善调度/生命周期 | 复用 | 复用 | 稳定 |
 | 语言 | async/await | implemented（语法 + 确定性同步求值） | 无分配状态机/调度器 planned | 复用 | 稳定 | — |
 | 运行时 | 引用计数 + 循环回收 | implemented | 完善基准 | 受限 | 复用 | 稳定 |
 | 运行时 | `hot var` 进程内重载 | implemented | 完善 | — | 模块级装卸 | 稳定 |

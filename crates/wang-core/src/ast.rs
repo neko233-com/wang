@@ -66,6 +66,7 @@ pub struct InterfaceDecl {
 #[derive(Debug, Clone)]
 pub struct FieldDecl {
     pub name: String,
+    pub readonly: bool,
     pub annotations: Vec<Annotation>,
     pub ty: TypeRef,
     pub span: Span,
@@ -222,7 +223,10 @@ impl TypeRef {
                     format!(
                         "{}<{}>",
                         base,
-                        args.iter().map(|a| a.display()).collect::<Vec<_>>().join(", ")
+                        args.iter()
+                            .map(|a| a.display())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )
                 }
             }
@@ -449,10 +453,7 @@ fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
     expr.id = *next;
     *next += 1;
     match &mut expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Ident(_) => {}
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {}
         ExprKind::Str(segs) => {
             for seg in segs {
                 if let StrSeg::Expr(e) = seg {

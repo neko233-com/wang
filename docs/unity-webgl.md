@@ -7,7 +7,7 @@
 
 - 每个 WebAssembly 实例一份 `thread_local` VM，运行在浏览器主线程 / Unity WebGL 主线程。
 - 不启用 `SharedArrayBuffer`，不链接 pthread，不创建 Worker。
-- `go f(args)` 入 FIFO 延迟队列；`time.sleep_ms`、`thread.yield_now()`、脚本退出时排空。
+- `wang func f(args)` 入 FIFO 延迟队列；`time.sleep_ms`、`thread.yield_now()`、脚本退出时排空。
 - 任务是运行到完成的协作任务，不抢占。长循环必须自己分片并调用 `thread.yield_now()`，否则 Unity 主线程会卡住。
 - `thread.id()` 恒为 `0`，`thread.available_parallelism()` 恒为 `1`。
 - `fs` / `net` / `ws` 在 Wasm 中显式报错；资源加载走 Unity `UnityWebRequest`，再经宿主桥注入脚本。

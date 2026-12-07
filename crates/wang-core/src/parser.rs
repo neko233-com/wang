@@ -12,6 +12,18 @@ pub fn parse_file(file: Arc<SourceFile>) -> (ModuleAst, Vec<Diagnostic>) {
     (ast, parser.diagnostics)
 }
 
+/// Go-style default visibility: a capitalized declaration is exported.
+/// `pub` remains an explicit escape hatch for lowercase API names such as
+/// `datetime.now`.
+fn exported_name(name: &str, explicit_pub: bool) -> bool {
+    explicit_pub
+        || name
+            .chars()
+            .next()
+            .map(|c| c.is_uppercase())
+            .unwrap_or(false)
+}
+
 struct Parser {
     file: Arc<SourceFile>,
     tokens: Vec<Token>,
@@ -212,7 +224,10 @@ impl Parser {
                         );
                     if named {
                         let (key, _) = self.expect_ident("annotation argument name");
-                        self.expect(&TokenKind::Eq, "expected `=` after annotation argument name");
+                        self.expect(
+                            &TokenKind::Eq,
+                            "expected `=` after annotation argument name",
+                        );
                         let value = self.parse_anno_value();
                         args.push(AnnoArg::Named(key, value));
                     } else {
@@ -222,14 +237,13 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RParen, "expected `)` after annotation arguments");
+                self.expect(
+                    &TokenKind::RParen,
+                    "expected `)` after annotation arguments",
+                );
             }
             let span = start.join(self.prev_span());
-            annotations.push(Annotation {
-                name,
-                args,
-                span,
-            });
+            annotations.push(Annotation { name, args, span });
             let _ = name_span;
         }
         annotations
@@ -247,7 +261,10 @@ impl Parser {
                     match part {
                         StrPart::Text(t) => text.push_str(&t),
                         StrPart::Expr(_, _) => {
-                            self.error(token.span, "annotation strings cannot contain interpolation");
+                            self.error(
+                                token.span,
+                                "annotation strings cannot contain interpolation",
+                            );
                         }
                     }
                 }
@@ -279,6 +296,7 @@ impl Parser {
                 | TokenKind::Import
                 | TokenKind::Extern
                 | TokenKind::Pub
+                | TokenKind::Readonly
                 | TokenKind::Let
                 | TokenKind::Var
                 | TokenKind::Hot => return,
@@ -292,7 +310,7 @@ impl Parser {
     fn parse_fn(&mut self, is_extern: bool, is_pub: bool, annotations: Vec<Annotation>) -> FnDecl {
         let start = self.expect(&TokenKind::Fn, "expected `fn`").span;
         let mut decl = self.parse_fn_signature(start);
-        decl.is_pub = is_pub;
+        decl.is_pub = exported_name(&decl.name, is_pub);
         decl.annotations = annotations;
         if is_extern {
             self.expect(&TokenKind::Semi, "expected `;` after extern declaration");
@@ -367,7 +385,8 @@ impl Parser {
         let start = if self.at(&TokenKind::Class) {
             self.advance().span
         } else {
-            self.expect(&TokenKind::Struct, "expected `class` or `struct`").span
+            self.expect(&TokenKind::Struct, "expected `class` or `struct`")
+                .span
         };
         let (name, _) = self.expect_ident("class name");
         let mut type_params = Vec::new();
@@ -406,9 +425,7 @@ impl Parser {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let member_annotations = self.parse_annotations();
             let member_pub = self.eat(&TokenKind::Pub).is_some();
-            if self.at(&TokenKind::Fn)
-                || self.at(&TokenKind::Extern)
-                || self.at(&TokenKind::Async)
+            if self.at(&TokenKind::Fn) || self.at(&TokenKind::Extern) || self.at(&TokenKind::Async)
             {
                 let mut is_extern = false;
                 if self.at(&TokenKind::Extern) {
@@ -420,11 +437,10 @@ impl Parser {
                     self.advance();
                     is_async = true;
                 }
-                let mut method = self.parse_fn(is_extern, true, member_annotations);
+                let mut method = self.parse_fn(is_extern, member_pub, member_annotations);
                 method.is_async = is_async;
-                method.is_pub = true;
-                // Methods are public by default; `pub` is accepted but does not
-                // change visibility. Field visibility is not implemented.
+                // Capitalized methods are public by default; lowercase methods
+                // stay module-private unless explicitly marked `pub`.
                 methods.push(method);
                 self.eat(&TokenKind::Semi);
                 continue;
@@ -435,11 +451,13 @@ impl Parser {
                     "fields are public; `pub` is only allowed on classes, functions and globals",
                 );
             }
+            let readonly = self.eat(&TokenKind::Readonly).is_some();
             let (fname, fspan) = self.expect_ident("field name");
             self.expect(&TokenKind::Colon, "expected `:` after field name");
             let ty = self.parse_type();
             fields.push(FieldDecl {
                 name: fname,
+                readonly,
                 annotations: member_annotations,
                 ty,
                 span: fspan,
@@ -456,8 +474,8 @@ impl Parser {
             .expect(&TokenKind::RBrace, "expected `}` after class body")
             .span;
         StructDecl {
-            name,
-            is_pub,
+            name: name.clone(),
+            is_pub: exported_name(&name, is_pub),
             annotations,
             type_params,
             implements,
@@ -468,17 +486,19 @@ impl Parser {
     }
 
     fn parse_interface(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> InterfaceDecl {
-        let start = self.expect(&TokenKind::Interface, "expected `interface`").span;
+        let start = self
+            .expect(&TokenKind::Interface, "expected `interface`")
+            .span;
         let (name, _) = self.expect_ident("interface name");
         self.expect(&TokenKind::LBrace, "expected `{` after interface name");
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let member_annotations = self.parse_annotations();
-            self.eat(&TokenKind::Pub);
+            let member_pub = self.eat(&TokenKind::Pub).is_some();
             if self.at(&TokenKind::Async) {
                 self.advance();
             }
-            let method = self.parse_fn(false, true, member_annotations);
+            let method = self.parse_fn(false, member_pub, member_annotations);
             if method.body.is_some() {
                 self.error(method.span, "interface methods cannot have a body");
             }
@@ -489,8 +509,8 @@ impl Parser {
             .expect(&TokenKind::RBrace, "expected `}` after interface body")
             .span;
         InterfaceDecl {
-            name,
-            is_pub,
+            name: name.clone(),
+            is_pub: exported_name(&name, is_pub),
             annotations,
             methods,
             span: start.join(end),
@@ -588,8 +608,8 @@ impl Parser {
             );
         }
         GlobalDecl {
-            name,
-            is_pub,
+            name: name.clone(),
+            is_pub: exported_name(&name, is_pub),
             mutable,
             hot,
             annotations,
@@ -604,7 +624,10 @@ impl Parser {
             let start = self.advance().span;
             let inner = self.parse_type();
             let end = self
-                .expect(&TokenKind::RBracket, "expected `]` after array element type")
+                .expect(
+                    &TokenKind::RBracket,
+                    "expected `]` after array element type",
+                )
                 .span;
             return TypeRef {
                 kind: TypeRefKind::Array(Box::new(inner)),
@@ -680,11 +703,21 @@ impl Parser {
                 self.expect(&TokenKind::Semi, "expected `;` after `continue`");
                 Some(Stmt::Continue(span))
             }
-            TokenKind::Go => {
+            TokenKind::Wang => {
                 let span = self.advance().span;
+                if matches!(self.peek(), TokenKind::Ident(name) if name == "func") {
+                    let next_is_call = self
+                        .tokens
+                        .get(self.pos + 1)
+                        .map(|token| matches!(token.kind, TokenKind::LParen))
+                        .unwrap_or(false);
+                    if !next_is_call {
+                        self.advance();
+                    }
+                }
                 let call = self.parse_expression();
                 let end = self
-                    .expect(&TokenKind::Semi, "expected `;` after `go` coroutine")
+                    .expect(&TokenKind::Semi, "expected `;` after `wang func` coroutine")
                     .span;
                 Some(Stmt::Spawn {
                     call,
@@ -776,11 +809,14 @@ impl Parser {
                     kind: ExprKind::Int(0),
                     span: range.span,
                 };
-                (Box::new(dummy), Box::new(Expr {
-                    id: self.alloc_id(),
-                    kind: ExprKind::Int(0),
-                    span: range.span,
-                }))
+                (
+                    Box::new(dummy),
+                    Box::new(Expr {
+                        id: self.alloc_id(),
+                        kind: ExprKind::Int(0),
+                        span: range.span,
+                    }),
+                )
             }
         };
         let body = self.parse_block();
@@ -1177,7 +1213,8 @@ impl Parser {
     }
 
     fn parse_interpolation(&mut self, raw: &str, span: Span) -> Option<Expr> {
-        let (tokens, mut diags) = lexer::lex_range(self.file.clone(), span.start as usize, span.end as usize);
+        let (tokens, mut diags) =
+            lexer::lex_range(self.file.clone(), span.start as usize, span.end as usize);
         let mut sub = Parser::new(self.file.clone(), tokens);
         sub.next_id = self.next_id;
         sub.diagnostics.append(&mut diags);

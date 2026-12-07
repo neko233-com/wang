@@ -132,12 +132,21 @@ pub enum Type {
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
     Queue(Box<Type>),
+    /// Read-only view of a list or array. Values are still backed by the same
+    /// runtime container, but the checker rejects mutating methods.
+    ReadOnlyList(Box<Type>),
+    ReadOnlyMap(Box<Type>, Box<Type>),
+    ReadOnlySet(Box<Type>),
     /// Fully qualified struct key, e.g. `m0::Vec2`.
     Struct(String),
     /// Function reference: parameter types and return type.
     Fn(Vec<Type>, Box<Type>),
-    /// Type parameter erasure boundary; accepts any value.
+    /// Explicit top type: every value is assignable to `any`, but `any` only
+    /// flows back to a concrete type through a checked `as` cast.
     Any,
+    /// Internal generic erasure boundary. Unlike `any`, it is intentionally
+    /// compatible in both directions so generic code stays ergonomic.
+    TypeParam,
     LitInt(i64),
     LitFloat(u64),
     Error,
@@ -167,6 +176,7 @@ impl Type {
             "float64" => Type::Float(FloatTy::F64),
             "string" => Type::Str,
             "json" => Type::Json,
+            "any" => Type::Any,
             _ => return None,
         })
     }
@@ -219,6 +229,9 @@ impl fmt::Display for Type {
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),
             Type::Queue(inner) => write!(f, "Queue<{}>", inner),
+            Type::ReadOnlyList(inner) => write!(f, "ReadOnlyList<{}>", inner),
+            Type::ReadOnlyMap(key, value) => write!(f, "ReadOnlyMap<{}, {}>", key, value),
+            Type::ReadOnlySet(inner) => write!(f, "ReadOnlySet<{}>", inner),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
             Type::Fn(params, ret) => {
                 write!(f, "fn(")?;
@@ -231,6 +244,7 @@ impl fmt::Display for Type {
                 write!(f, ") -> {}", ret)
             }
             Type::Any => write!(f, "any"),
+            Type::TypeParam => write!(f, "<generic>"),
             Type::LitInt(v) => write!(f, "{}", v),
             Type::LitFloat(bits) => write!(f, "{}", f64::from_bits(*bits)),
             Type::Error => write!(f, "<error>"),

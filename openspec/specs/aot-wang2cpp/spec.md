@@ -86,7 +86,7 @@
 | class 字段与方法（隐式 `self`） | [implemented] 成员函数（class 实测） |
 | `interface` / `implements` | [implemented] 每接口方法生成 `if (recv.cls == ...)` 分派助手；`examples\interface.wang` AOT 输出与解释器一致 |
 | 官方日志 `log.*` | [implemented] console + file + 滚动 + JSON Lines；`examples\logging.wang` AOT 输出与解释器一致 |
-| `go` 协程 | [implemented]（基础）`std::thread` 线程表，无 join/取消（coroutine 实测） |
+| `wang func` 协程 | [implemented]（基础）固定 M:N 工作线程池，无取消（coroutine 实测） |
 | GC 循环回收 | [implemented]（显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值 |
 | 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] Cranelift `build-bin` 默认把 `wang_host` 嵌入可执行文件并装载/监听 `.wanglib`；wang2cpp 路径仍使用伴随 `wang_host` 运行时。签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
 | async/await | [implemented]（语法 + 确定性同步求值）；无分配状态机/调度器 [planned] |

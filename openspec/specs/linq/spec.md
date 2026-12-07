@@ -19,7 +19,7 @@
 
 - 依据：`Type::Fn`、`Value::Fn`、`Res::FnRef`、`checker.rs` 的 `Ident` 分支、`interp.rs` 的 `Ident` 分支。
 - 约束：函数引用只用于把函数作为参数传递；`let f = is_even;` 可构造，但当前调用 `f(x)` 不是通用能力。
-- 约束：`go` 的参数仍走 `SendValue`，函数引用不是可拷贝协程参数。
+- 约束：`wang func` 的参数仍走 `SendValue`，函数引用不是可拷贝协程参数。
 
 ### R2-query-methods — 集合查询方法 [implemented]
 

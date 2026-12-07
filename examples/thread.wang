@@ -4,7 +4,7 @@ fn worker(id: int) {
 
 fn main() {
     io.println("main thread={thread.id()} parallelism={thread.available_parallelism()}");
-    go worker(1);
-    go worker(2);
+    wang func worker(1);
+    wang func worker(2);
     thread.yield_now();
 }

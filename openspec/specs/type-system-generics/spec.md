@@ -17,12 +17,15 @@
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
 | R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
 | R9-user-generic-function | 用户自定义泛型函数 | [implemented]（类型擦除） |
+| R10-any | 顶层 `any` 与显式下转 | [implemented] |
+| R11-readonly-field | `readonly` 字段 | [implemented] |
+| R12-read-only-collections | `ReadOnlyList/Map/Set` 契约 | [implemented] |
 
 ---
 
 ### R1-primitive-types — 原始类型全表 [implemented]
 
-类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`；短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST 继续兼容，并与全称指向同一内部类型。未列出的名字 MUST 解析为错误类型并产出诊断。
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 继续解析；它们不再有兼容别名。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）
 - 约束：`string` 是唯一字符串类型名，`str` / `text` 不是有效类型；`json` 为运行期动态值类型；`void` 不能用作变量类型与参数类型（见 R5 与 language-core R7）。
@@ -33,7 +36,7 @@
 
 ### R2-container-types — 容器泛型与结构体类型 [implemented]
 
-类型系统 MUST 支持以下复合类型：数组 `[T]`、`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`，以及结构体类型（内部键为全限定名，形如 `m0::Vec2`）。
+类型系统 MUST 支持以下复合类型：数组 `[T]`、`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`、`ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>`，以及结构体类型（内部键为全限定名，形如 `m0::Vec2`）。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::Array/List/Map/Set/Queue/Struct`）、`ast.rs`（`TypeRefKind::Named { args }`）
 - 约束：泛型形参仅限上述内置容器；`Map` 必须有两个类型实参，其余容器必须有一个；结构体类型以 `key`（`模块::名`）登记到 `StructDef`。
@@ -106,8 +109,8 @@
 
 目标契约：语言 SHALL 允许 `class Box<T>` / `class Pair<T, U>` 形式的用户自定义泛型类型；类型参数在检查期登记、按类型擦除执行，解释器与 AOT MUST 输出一致。
 
-- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::Any`）、`interp.rs` / `codegen.rs` 的擦除路径
-- 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `any` 处理。
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `codegen.rs` 的擦除路径
+- 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `Type::TypeParam`（内部擦除占位）处理，用户可见的 `any` 是另一条显式动态类型路径，不得混用。
 - 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
 - 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
 
@@ -117,12 +120,63 @@
 
 ### R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
 
-语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `any`，解释器与 AOT MUST 输出一致。
+语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `Type::TypeParam`，解释器与 AOT MUST 输出一致。
 
 - 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
 - 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<int>(...)` 语法。
 - 约束：类型参数约束、trait/interface bound、泛型特化 MUST NOT 描述为已实现。
 - 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
+
+### R10-any — 顶层 `any` 与显式下转 [implemented]
+
+语言 SHALL 把 `any` 作为用户可写的顶层动态类型：
+
+- 任意类型 MUST 可隐式赋给 `any`。
+- `any` MUST NOT 隐式赋给具体类型；必须写 `value as T`。
+- `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。
+- `reflect.is_type(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
+- 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`codegen.rs`（`w_cast_checked` / `w_cast_object` / `w_cast_interface`）、`builtins.rs`（`reflect.is_type`）
+- 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
+
+#### 场景
+- **Given** `let boxed: any = 42; let n = boxed as int;`，**When** 运行，**Then** `n == 42`。
+- **Given** `let boxed: any = 42; let s = boxed as string;`，**When** 运行，**Then** 解释器与 AOT 都报 `cannot cast`。
+- **Given** `let boxed: any = new Circle { ... };` 且 `Circle implements Shape`，**When** `boxed as Shape` 并调用接口方法，**Then** 动态分派成功，`reflect.is_type(boxed, "Shape")` 为 `true`。
+
+### R11-readonly-field — `readonly` 字段 [implemented]
+
+class 字段 SHALL 支持 `readonly name: Type;`：
+
+- `new Class { ... }` MUST 允许初始化 readonly 字段。
+- 初始化后任何赋值/复合赋值 MUST 在检查期报 `field ... is readonly`。
+- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。反射 `reflect.field_set` 的 readonly 拒绝尚未实现，属于已知边界。
+
+- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）
+- 回归：`readonly_fields_are_immutable_after_construction`。
+
+#### 场景
+- **Given** `class Player { readonly id: int; }` 与 `new Player { id: 7 }`，**When** 读取 `p.id`，**Then** 得到 `7`。
+- **Given** 同上，**When** `p.id = 9;`，**Then** 检查期报 `field \`id\` is readonly`。
+
+### R12-read-only-collections — 只读集合契约 [implemented]
+
+语言 SHALL 提供 `ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>` 作为内建只读契约：
+
+- `List<T>` / `[T]` MUST 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
+- 只读类型 MUST 暴露读取/查询方法，MUST 拒绝 `push/pop/set/insert/remove/clear`（Map 的 `set/remove/clear`，Set 的 `add/remove/clear`），错误文本 MUST 含 `ReadOnlyList` / `ReadOnlyMap` / `ReadOnlySet` 与 `mutates`。
+- 运行时 MUST 复用同一个 `List/Map/Set` 值，不增加包装；AOT 与 Wasm 同一行为。
+- 只读契约是内建类型，不是用户可声明的 `interface`；用户可声明接口仍走 `interface` 语法。
+
+- 依据：`types.rs`（`ReadOnlyList/Map/Set`）、`checker.rs`（`assignable`、`check_method` 只读表、索引读取、`check_linq_method`）、`interp.rs` / `codegen.rs` 默认值
+- 回归：`read_only_collections_expose_queries_but_reject_mutation`。
+
+#### 场景
+- **Given** `let xs: List<int> = list.new(); let ro: ReadOnlyList<int> = xs;`，**When** `ro.len()` / `ro.where(is_even)`，**Then** 查询成功。
+- **Given** 同上，**When** `ro.push(4);`，**Then** 检查期报 `mutates a ReadOnlyList`。
+- **Given** `Map<string, int>` 赋给 `ReadOnlyMap<string, int>`，**When** `set` / `remove` / `clear`，**Then** 检查期拒绝；`get/has/keys/values` 可用。
+
 
 #### 场景（当前已通过）
 - **Given** `fn identity<T>(value: T) -> T { return value; }`，**When** `io.println(identity(42))`，**Then** 输出 `42`。

@@ -102,7 +102,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 | 反射 `reflect.*` | 已可用 | 类型/字段/注解元数据来自静态注册表；`class.wang` 反射样例产物与解释器一致；运行期动态反射覆盖面有限 |
 | 注解 | 已可用 | 写入静态反射表，不参与运行时代码生成 |
 | `extern fn` | `[partial]` | 解析与检查保留声明；AOT 代码生成遇到 `extern` 当前显式报错，不静默生成 |
-| `go` 协程 | 已可用 | `coroutine.wang` / `mn.wang` 产物跑通；C++ 运行时固定工作线程池（M:N，运行到完成），退出前 `w_join_all`；无取消 / 抢占 |
+| `wang func` 协程 | 已可用 | `coroutine.wang` / `mn.wang` 产物跑通；C++ 运行时固定工作线程池（M:N，运行到完成），退出前 `w_join_all`；无取消 / 抢占 |
 | GC / 内存回收 | 已可用（显式） | `WValue` 使用 `shared_ptr` 容器；`gc.collect()` 在 C++ 运行时执行 trial-deletion 循环回收，实测 `examples\gc.wang` AOT 输出与解释器一致（`reachable collected=0` / `cycle collected=2`）。AOT 无自动阈值清扫；循环垃圾只在显式 `gc.collect()` 时清；不移动/压缩 |
 | `expr as Type` 强转 | `[implemented]` | `7 as float64` → `7.0`、`3.9 as int32` → `3`；解释器与 AOT 产物实测一致 |
 | Wasm 目标 | `[implemented]` | `--target wasm` 独立产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`）；见 [`./wasm.md`](./wasm.md) |
@@ -116,6 +116,9 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 - **差异测试**：同一组 `.wang` 样例分别经 `wang run`（解释器）与 AOT 产物执行，标准输出、退出码、报错诊断做 diff；样例覆盖算术、容器、字符串插值、JSON/YAML、反射调用。
 - **错误一致性**：类型检查错误由共享 checker 产出，两条路径一致；运行期错误（除零、越界、未知符号、外部绑定失败）的消息文本与位置信息要求对齐，AOT 不得只抛原生 C++ 异常而丢失 Wang 侧位置。
 - **数值一致性**：整型溢出按解释器的 wrapping 规则；浮点 NaN / Inf 展示与 `display()` 对齐。
+- **`any` 下转一致性**：`any -> 具体类型` 在 AOT 走 `w_cast_checked`（原始/容器）、`w_cast_object`（class）、`w_cast_interface`(interface + 生成类的 `implements` 表）；失败消息与解释器同为 `cannot cast ...`。`reflect.is_type` 在 AOT 读取同一张接口实现表，接口判断与解释器对齐。
+- **只读与 readonly 边界**：`readonly` 字段、`ReadOnlyList/Map/Set` 的变异拒绝都在共享 checker 完成，AOT 不会拿到非法程序；运行时容器仍是原生 `List/Map/Set`，不增加包装层。
+
 
 ## 5. 验收：逐值一致（门禁标准）
 

@@ -534,23 +534,89 @@ inline WValue w_cast(const WValue& v, const std::string& ty) {
         if (v.kind == WValue::Kind::Str) return WValue::boolean(v.s == "true");
         return WValue::boolean(false);
     }
-    if (ty == "f32" || ty == "f64") return WValue::floating(w_as_double(v));
+    if (ty == "float" || ty == "f32" || ty == "f64" || ty == "float32" || ty == "float64") {
+        return WValue::floating(w_as_double(v));
+    }
     if (ty == "string") return WValue::str(w_display(v));
-    if (ty.rfind("i", 0) == 0 && ty.size() > 1) {
+    if (ty == "int" || ty == "i8" || ty == "i16" || ty == "i32" || ty == "i64" ||
+        ty == "int8" || ty == "int16" || ty == "int32" || ty == "int64" || ty == "rune") {
         long long n = w_as_int(v);
-        if (ty == "i8") n = static_cast<int8_t>(n);
-        else if (ty == "i16") n = static_cast<int16_t>(n);
-        else if (ty == "i32") n = static_cast<int32_t>(n);
+        if (ty == "i8" || ty == "int8") n = static_cast<int8_t>(n);
+        else if (ty == "i16" || ty == "int16") n = static_cast<int16_t>(n);
+        else if (ty == "i32" || ty == "int32" || ty == "rune") n = static_cast<int32_t>(n);
         return WValue::integer(n);
     }
-    if (ty.rfind("u", 0) == 0 && ty.size() > 1) {
+    if (ty == "uint" || ty == "u8" || ty == "u16" || ty == "u32" || ty == "u64" ||
+        ty == "uint8" || ty == "uint16" || ty == "uint32" || ty == "uint64" || ty == "byte") {
         unsigned long long n = static_cast<unsigned long long>(w_as_int(v));
-        if (ty == "u8") n = static_cast<uint8_t>(n);
-        else if (ty == "u16") n = static_cast<uint16_t>(n);
-        else if (ty == "u32") n = static_cast<uint32_t>(n);
+        if (ty == "u8" || ty == "uint8" || ty == "byte") n = static_cast<uint8_t>(n);
+        else if (ty == "u16" || ty == "uint16") n = static_cast<uint16_t>(n);
+        else if (ty == "u32" || ty == "uint32") n = static_cast<uint32_t>(n);
         return WValue::integer(static_cast<long long>(n));
     }
     return v;
+}
+
+inline WValue w_cast_fail(const WValue& v, const std::string& ty) {
+    throw std::runtime_error("cannot cast `any` holding `" + w_display(v) + "` to `" + ty + "`");
+}
+
+inline WValue w_cast_checked(const WValue& v, const std::string& ty) {
+    if (ty == "bool") {
+        if (v.kind == WValue::Kind::Bool) return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "string") {
+        if (v.kind == WValue::Kind::Str) return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "float" || ty == "f32" || ty == "f64" || ty == "float32" || ty == "float64") {
+        if (v.kind == WValue::Kind::Float) return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "int" || ty == "i8" || ty == "i16" || ty == "i32" || ty == "i64" ||
+        ty == "int8" || ty == "int16" || ty == "int32" || ty == "int64" || ty == "rune" ||
+        ty == "uint" || ty == "u8" || ty == "u16" || ty == "u32" || ty == "u64" ||
+        ty == "uint8" || ty == "uint16" || ty == "uint32" || ty == "uint64" || ty == "byte") {
+        if (v.kind != WValue::Kind::Int) return w_cast_fail(v, ty);
+        return w_cast(v, ty);
+    }
+    if (ty == "array" || ty == "List" || ty == "ReadOnlyList") {
+        if (v.kind == WValue::Kind::Array) return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "Map" || ty == "ReadOnlyMap") {
+        if (v.kind == WValue::Kind::Object && v.cls == "Map") return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "Set" || ty == "ReadOnlySet") {
+        if (v.kind == WValue::Kind::Array && v.cls == "Set") return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "Queue") {
+        if (v.kind == WValue::Kind::Array && v.cls == "Queue") return v;
+        return w_cast_fail(v, ty);
+    }
+    if (ty == "json" || ty == "Json") return v;
+    return v;
+}
+
+inline WValue w_cast_object(const WValue& v, const std::string& cls) {
+    if (v.kind == WValue::Kind::Object && v.cls == cls) return v;
+    return w_cast_fail(v, cls);
+}
+
+inline WValue w_cast_interface(
+    const WValue& v,
+    const std::string& interface_name,
+    std::initializer_list<const char*> classes
+) {
+    if (v.kind == WValue::Kind::Object) {
+        for (const char* cls : classes) {
+            if (v.cls == cls) return v;
+        }
+    }
+    return w_cast_fail(v, interface_name);
 }
 
 inline WValue w_method(const WValue& recv, const std::string& name, std::vector<WValue> args) {
@@ -2380,6 +2446,51 @@ inline std::string w_value_type_name(const WValue& v) {
     return "";
 }
 
+/// Interface -> implementing class names, populated by generated code.
+inline std::map<std::string, std::vector<std::string>>& w_iface_table() {
+    static std::map<std::string, std::vector<std::string>> table;
+    return table;
+}
+
+inline bool w_reflect_is_type(const WValue& v, const std::string& target) {
+    if (target == "any") return true;
+    if (target == "void") return v.kind == WValue::Kind::Nil;
+    if (target == "bool") return v.kind == WValue::Kind::Bool;
+    if (target == "string") return v.kind == WValue::Kind::Str;
+    if (target == "float" || target == "float32" || target == "float64" || target == "f32" || target == "f64") {
+        return v.kind == WValue::Kind::Float;
+    }
+    if (target == "int" || target == "int8" || target == "int16" || target == "int32" ||
+        target == "int64" || target == "uint" || target == "uint8" || target == "uint16" ||
+        target == "uint32" || target == "uint64" || target == "byte" || target == "rune" ||
+        target == "i8" || target == "i16" || target == "i32" || target == "i64" ||
+        target == "u8" || target == "u16" || target == "u32" || target == "u64") {
+        return v.kind == WValue::Kind::Int;
+    }
+    if (target == "array" || target == "List" || target == "ReadOnlyList") {
+        return v.kind == WValue::Kind::Array;
+    }
+    if (target == "Map" || target == "ReadOnlyMap") {
+        return v.kind == WValue::Kind::Object && v.cls == "Map";
+    }
+    if (target == "Set" || target == "ReadOnlySet") {
+        return v.kind == WValue::Kind::Array && v.cls == "Set";
+    }
+    if (target == "Queue") return v.kind == WValue::Kind::Array && v.cls == "Queue";
+    if (target == "json" || target == "Json") {
+        return (v.kind == WValue::Kind::Object && v.cls == "Json") ||
+               (v.kind == WValue::Kind::Array && v.cls == "JsonArray");
+    }
+    if (v.kind == WValue::Kind::Object && v.cls == target) return true;
+    auto it = w_iface_table().find(target);
+    if (it != w_iface_table().end() && v.kind == WValue::Kind::Object) {
+        for (const auto& cls : it->second) {
+            if (v.cls == cls) return true;
+        }
+    }
+    return false;
+}
+
 inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
     if (name == "io.print" || name == "io.println" || name == "io.eprintln") {
@@ -2615,6 +2726,9 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     }
     if (name == "reflect.new") return w_meta_new(text(0));
     if (name == "reflect.type_of") return WValue::str(w_value_type_name(args[0]));
+    if (name == "reflect.is_type") {
+        return WValue::boolean(w_reflect_is_type(args[0], text(1)));
+    }
     if (name == "reflect.field_set") {
         if (args[0].kind != WValue::Kind::Object) throw std::runtime_error("reflect.field_set expects an object");
         auto& fields = *args[0].obj;

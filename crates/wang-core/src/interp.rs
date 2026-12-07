@@ -54,11 +54,9 @@ impl RuntimeError {
     }
 
     pub fn diagnostic(&self, project: &CheckedProject) -> Diagnostic {
-        let file = project
-            .modules
-            .get(self.module)
-            .map(|m| m.source.clone());
-        let mut diag = Diagnostic::error(file, self.span, format!("runtime error: {}", self.message));
+        let file = project.modules.get(self.module).map(|m| m.source.clone());
+        let mut diag =
+            Diagnostic::error(file, self.span, format!("runtime error: {}", self.message));
         for frame in &self.trace {
             if let Some(m) = project.modules.get(frame.module) {
                 let (line, col) = m.source.line_col(frame.span.start);
@@ -278,7 +276,10 @@ impl<H: Host> Vm<H> {
     }
 
     fn take_pending_reload(&mut self) -> Option<Arc<CheckedProject>> {
-        self.reload_slot.lock().ok().and_then(|mut slot| slot.take())
+        self.reload_slot
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     pub fn project(&self) -> Option<&Arc<CheckedProject>> {
@@ -448,10 +449,7 @@ impl<H: Host> Vm<H> {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
             let key = project.main_key().ok_or_else(|| {
-                let file = project
-                    .modules
-                    .get(project.entry)
-                    .map(|m| m.source.clone());
+                let file = project.modules.get(project.entry).map(|m| m.source.clone());
                 vec![Diagnostic::error(
                     file,
                     Span::default(),
@@ -619,9 +617,10 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         call_span: Span,
     ) -> Result<Value, RuntimeError> {
-        let f = self.functions.get(key).cloned().ok_or_else(|| {
-            RuntimeError::new(0, call_span, format!("unknown method `{}`", key))
-        })?;
+        let f =
+            self.functions.get(key).cloned().ok_or_else(|| {
+                RuntimeError::new(0, call_span, format!("unknown method `{}`", key))
+            })?;
         if self.call_depth >= 512 {
             return Err(RuntimeError::new(
                 f.module,
@@ -831,10 +830,10 @@ impl<H: Host> Vm<H> {
                         let end = end_val.as_u64().unwrap_or(0);
                         while i < end {
                             scopes.push(HashMap::new());
-                            scopes.last_mut().unwrap().insert(
-                                var.clone(),
-                                Value::UInt(u.wrap(i)),
-                            );
+                            scopes
+                                .last_mut()
+                                .unwrap()
+                                .insert(var.clone(), Value::UInt(u.wrap(i)));
                             let flow = self.exec_block(module, scopes, body, true)?;
                             scopes.pop();
                             match flow {
@@ -892,7 +891,7 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(
                 module,
                 span,
-                "`go` expects a function call",
+                "`wang func` expects a function call",
             ));
         };
         let Res::Fn {
@@ -904,22 +903,21 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(
                 module,
                 span,
-                "`go` currently supports free functions declared in Wang code",
+                "`wang func` currently supports free functions declared in Wang code",
             ));
         };
         if is_extern {
             return Err(RuntimeError::new(
                 module,
                 span,
-                "`go` cannot spawn an `extern fn`",
+                "`wang func` cannot spawn an `extern fn`",
             ));
         }
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             let value = self.eval(module, scopes, arg)?;
-            let value = SendValue::from_value(&value).map_err(|e| {
-                RuntimeError::new(module, arg.span, e)
-            })?;
+            let value = SendValue::from_value(&value)
+                .map_err(|e| RuntimeError::new(module, arg.span, e))?;
             values.push(value);
         }
         #[cfg(target_arch = "wasm32")]
@@ -1006,7 +1004,11 @@ impl<H: Host> Vm<H> {
                 if let Res::FnRef { module, name } = self.resolution(expr.id) {
                     return Ok(Value::fn_ref(module, name));
                 }
-                Err(RuntimeError::new(module, expr.span, format!("unknown variable `{}`", name)))
+                Err(RuntimeError::new(
+                    module,
+                    expr.span,
+                    format!("unknown variable `{}`", name),
+                ))
             }
             ExprKind::Await(inner) => self.eval(module, scopes, inner),
             ExprKind::Unary { op, expr: inner } => {
@@ -1175,11 +1177,7 @@ impl<H: Host> Vm<H> {
                             return Err(RuntimeError::new(
                                 module,
                                 expr.span,
-                                format!(
-                                    "array index {} out of bounds (length {})",
-                                    i,
-                                    items.len()
-                                ),
+                                format!("array index {} out of bounds (length {})", i, items.len()),
                             ));
                         }
                         Ok(items[i as usize].clone())
@@ -1231,13 +1229,26 @@ impl<H: Host> Vm<H> {
                 }))
             }
             ExprKind::Cast { expr: inner, .. } => {
+                let source_ty = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.types.get(inner.id as usize))
+                    .cloned();
                 let value = self.eval(module, scopes, inner)?;
-                cast_value(value, &ty, module, expr.span)
+                cast_value(
+                    value,
+                    &ty,
+                    source_ty.as_ref(),
+                    self.project.as_deref(),
+                    module,
+                    expr.span,
+                )
             }
         }
     }
 
-    fn eval_args(        &mut self,
+    fn eval_args(
+        &mut self,
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
         args: &[Expr],
@@ -1324,11 +1335,7 @@ impl<H: Host> Vm<H> {
                             return Err(RuntimeError::new(
                                 module,
                                 target.span,
-                                format!(
-                                    "array index {} out of bounds (length {})",
-                                    i,
-                                    items.len()
-                                ),
+                                format!("array index {} out of bounds (length {})", i, items.len()),
                             ));
                         }
                         items[i as usize] = value;
@@ -1370,11 +1377,9 @@ impl<H: Host> Vm<H> {
                     (Value::Str(a), Value::Str(b)) => a.cmp(b),
                     (Value::Int(a), Value::Int(b)) => a.cmp(b),
                     (Value::UInt(a), Value::UInt(b)) => a.cmp(b),
-                    (Value::Float(a), Value::Float(b)) => {
-                        a.partial_cmp(b).ok_or_else(|| {
-                            RuntimeError::new(module, span, "cannot compare NaN")
-                        })?
-                    }
+                    (Value::Float(a), Value::Float(b)) => a
+                        .partial_cmp(b)
+                        .ok_or_else(|| RuntimeError::new(module, span, "cannot compare NaN"))?,
                     _ => {
                         return Err(RuntimeError::new(
                             module,
@@ -1510,7 +1515,17 @@ fn float_value(v: f64, ty: &Type) -> Value {
     }
 }
 
-fn cast_value(value: Value, ty: &Type, module: usize, span: Span) -> Result<Value, RuntimeError> {
+fn cast_value(
+    value: Value,
+    ty: &Type,
+    source: Option<&Type>,
+    project: Option<&CheckedProject>,
+    module: usize,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    if matches!(source, Some(Type::Any)) {
+        return checked_any_cast(value, ty, project, module, span);
+    }
     match ty {
         Type::Int(int_ty) => Ok(Value::Int(int_ty.wrap(value.as_i64().unwrap_or(0)))),
         Type::UInt(uint_ty) => Ok(Value::UInt(uint_ty.wrap(value.as_u64().unwrap_or(0)))),
@@ -1529,6 +1544,75 @@ fn cast_value(value: Value, ty: &Type, module: usize, span: Span) -> Result<Valu
     }
 }
 
+/// A cast out of `any` is a real runtime type assertion. Never silently turn a
+/// mismatched dynamic value into a zero value or an unrelated object.
+fn checked_any_cast(
+    value: Value,
+    ty: &Type,
+    project: Option<&CheckedProject>,
+    module: usize,
+    span: Span,
+) -> Result<Value, RuntimeError> {
+    let ok = match ty {
+        Type::Any | Type::TypeParam => true,
+        Type::Void => matches!(value, Value::Void),
+        Type::Bool => matches!(value, Value::Bool(_)),
+        Type::Int(target) => match &value {
+            Value::Int(v) => *v == target.wrap(*v),
+            Value::UInt(v) => *v <= target.max() as u64,
+            _ => false,
+        },
+        Type::UInt(target) => match &value {
+            Value::UInt(v) => *v == target.wrap(*v),
+            Value::Int(v) => *v >= 0 && *v as u64 <= target.max(),
+            _ => false,
+        },
+        Type::Float(target) => match &value {
+            Value::Float(v) => *target == FloatTy::F64 || *v == (*v as f32) as f64,
+            _ => false,
+        },
+        Type::Str => matches!(value, Value::Str(_)),
+        Type::Json => matches!(value, Value::Json(_)),
+        Type::Array(_) => matches!(value, Value::Array(_)),
+        Type::List(_) | Type::ReadOnlyList(_) => {
+            matches!(value, Value::List(_) | Value::Array(_))
+        }
+        Type::Map(_, _) | Type::ReadOnlyMap(_, _) => matches!(value, Value::Map(_)),
+        Type::Set(_) | Type::ReadOnlySet(_) => matches!(value, Value::Set(_)),
+        Type::Queue(_) => matches!(value, Value::Queue(_)),
+        Type::Fn(_, _) => matches!(value, Value::Fn(_)),
+        Type::Struct(key) => match &value {
+            Value::Obj(obj) => {
+                let obj = obj.borrow();
+                match project {
+                    Some(project) if project.structs.contains_key(key) => obj.key == *key,
+                    Some(project) if project.interfaces.contains_key(key) => project
+                        .structs
+                        .get(&obj.key)
+                        .map(|def| def.implements.iter().any(|implemented| implemented == key))
+                        .unwrap_or(false),
+                    _ => false,
+                }
+            }
+            _ => false,
+        },
+        Type::LitInt(_) | Type::LitFloat(_) | Type::Error => true,
+    };
+    if ok {
+        Ok(value)
+    } else {
+        Err(RuntimeError::new(
+            module,
+            span,
+            format!(
+                "cannot cast `any` holding `{}` to `{}`",
+                value.type_name(),
+                ty
+            ),
+        ))
+    }
+}
+
 fn default_value(ty: &Type) -> Value {
     match ty {
         Type::Void => Value::Void,
@@ -1543,9 +1627,12 @@ fn default_value(ty: &Type) -> Value {
         Type::Map(_, _) => Value::map(Vec::new()),
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
+        Type::ReadOnlyList(_) => Value::list(Vec::new()),
+        Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
+        Type::ReadOnlySet(_) => Value::set(Vec::new()),
         Type::Struct(_) => Value::Void,
         Type::Fn(_, _) => Value::Void,
-        Type::Any => Value::Void,
+        Type::Any | Type::TypeParam => Value::Void,
         Type::LitInt(v) => Value::Int(*v),
         Type::LitFloat(bits) => Value::Float(f64::from_bits(*bits)),
         Type::Error => Value::Void,
@@ -1566,9 +1653,13 @@ fn value_type_matches(project: &CheckedProject, key: &str, value: &Value) -> boo
         (Type::Json, Value::Json(_)) => true,
         (Type::Array(_), Value::Array(_)) => true,
         (Type::List(_), Value::List(_)) | (Type::List(_), Value::Array(_)) => true,
+        (Type::ReadOnlyList(_), Value::List(_)) | (Type::ReadOnlyList(_), Value::Array(_)) => true,
         (Type::Map(_, _), Value::Map(_)) => true,
+        (Type::ReadOnlyMap(_, _), Value::Map(_)) => true,
         (Type::Set(_), Value::Set(_)) => true,
+        (Type::ReadOnlySet(_), Value::Set(_)) => true,
         (Type::Queue(_), Value::Queue(_)) => true,
+        (Type::Any, _) | (Type::TypeParam, _) => true,
         (Type::Struct(_), Value::Obj(_)) => true,
         _ => false,
     }

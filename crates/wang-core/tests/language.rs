@@ -740,14 +740,14 @@ fn main() {
 }
 
 #[test]
-fn go_accepts_scalar_arguments_and_joins_before_exit() {
+fn wang_func_accepts_scalar_arguments_and_joins_before_exit() {
     let source = r#"
 fn worker(id: int) {
     time.sleep_ms(10);
 }
 
 fn main() {
-    go worker(1);
+    wang func worker(1);
     io.println("main done");
 }
 "#;
@@ -828,6 +828,214 @@ fn main() {
         error
             .iter()
             .any(|diagnostic| diagnostic.message.contains("expects a predicate")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn any_requires_an_explicit_downcast() {
+    let source = r#"
+class Player {
+    name: string;
+}
+
+fn main() {
+    let player: any = new Player { name: "Neko" };
+    io.println(reflect.is_type(player, "Player"));
+    let typed = player as Player;
+    io.println(typed.name);
+
+    let number: any = 41;
+    io.println((number as int) + 1);
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "true\nNeko\n42\n");
+}
+
+#[test]
+fn any_does_not_flow_back_implicitly() {
+    let source = r#"
+fn main() {
+    let boxed: any = 42;
+    let value: int = boxed;
+}
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("any must not narrow implicitly");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("expected `int64`, found `any`")),
+        "{error:?}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "cannot cast")]
+fn any_downcast_is_checked_at_runtime() {
+    let source = r#"
+fn main() {
+    let boxed: any = 42;
+    let text = boxed as string;
+}
+"#;
+    let _ = run_source(source);
+}
+
+#[test]
+fn readonly_fields_are_immutable_after_construction() {
+    let ok = r#"
+class Player {
+    readonly id: int;
+    name: string;
+}
+
+fn main() {
+    let p = new Player { id: 7, name: "Neko" };
+    io.println("{p.id} {p.name}");
+}
+"#;
+    let (code, out) = run_source(ok);
+    assert_eq!(code, 0);
+    assert_eq!(out, "7 Neko\n");
+
+    let bad = r#"
+class Player {
+    readonly id: int;
+}
+
+fn main() {
+    let p = new Player { id: 7 };
+    p.id = 9;
+}
+"#;
+    let files = vec![("main.wang".to_string(), bad.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("readonly assignment must fail");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("is readonly")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn read_only_collections_expose_queries_but_reject_mutation() {
+    let ok = r#"
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    let ro: ReadOnlyList<int> = xs;
+    io.println(ro.len());
+    io.println(ro.where(is_even));
+}
+"#;
+    let (code, out) = run_source(ok);
+    assert_eq!(code, 0);
+    assert_eq!(out, "3\n[2]\n");
+
+    let bad = r#"
+fn main() {
+    let xs: List<int> = list.new();
+    let ro: ReadOnlyList<int> = xs;
+    ro.push(4);
+}
+"#;
+    let files = vec![("main.wang".to_string(), bad.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("ReadOnlyList must reject push");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("ReadOnlyList")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn uppercase_names_are_public_and_lowercase_names_are_private() {
+    let files = vec![
+        (
+            "main.wang".to_string(),
+            r#"
+import "lib.wang" as lib;
+
+fn main() {
+    io.println(lib.PublicApi());
+    io.println(lib.hiddenApi());
+}
+"#
+            .to_string(),
+        ),
+        (
+            "lib.wang".to_string(),
+            r#"
+fn PublicApi() -> int {
+    return 1;
+}
+
+fn hiddenApi() -> int {
+    return 2;
+}
+"#
+            .to_string(),
+        ),
+    ];
+    let error = build_sources("main.wang", &files).expect_err("lowercase function must be private");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("is private")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn lowercase_methods_are_private_across_modules() {
+    let files = vec![
+        (
+            "main.wang".to_string(),
+            r#"
+import "lib.wang" as lib;
+
+fn main() {
+    let box = new lib.Box { value: 1 };
+    io.println(box.ReadValue());
+    io.println(box.hidden());
+}
+"#
+            .to_string(),
+        ),
+        (
+            "lib.wang".to_string(),
+            r#"
+class Box {
+    value: int;
+
+    fn ReadValue() -> int {
+        return self.value;
+    }
+
+    fn hidden() -> int {
+        return 0;
+    }
+}
+"#
+            .to_string(),
+        ),
+    ];
+    let error = build_sources("main.wang", &files).expect_err("lowercase method must be private");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("is private")),
         "{error:?}"
     );
 }

@@ -136,8 +136,8 @@ const result = rt.call('score', [10, 20]);
 | `net.tcp_*` / `net.udp_*` | 不编译 `net` 模块；调用进入 `net_call` wasm32 桩，报错 `` `<name>` is not available in the WebAssembly runtime `` | `lib.rs` cfg；`builtins.rs` `net_call` | 浏览器内用 `fetch` / `WebSocket` 经 JS 桥实现，脚本侧经 extern 或包装命名空间调用 |
 | `ws.listen` / `ws.accept` / `ws.connect` / `ws.send` / `ws.recv` / `ws.close` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
 | `fs.read_to_string` / `write_string` / `exists` / `remove` / `create_dir_all` / `list_dir` / `cwd` / `canonicalize` | 进入 `fs_call` wasm32 桩，报错 `` `fs.<op>` is not available in the WebAssembly runtime `` | `builtins.rs` `fs_call` | 预置资源打进产物清单，经 JS 侧文件表/`fetch` 读取；持久化用 IndexedDB |
-| `time.sleep_ms` | 不阻塞浏览器主线程；作为协作让出点，先排空 `go` 任务队列，再调用宿主空实现。**不保证真实等待时长** | `builtins.rs` `time.sleep_ms`；`interp.rs` `drain_coroutines` | 需要真实延迟时由 JS 调度并在下一帧重新进入 |
-| `go` 协程 | 单线程 FIFO 协作队列：`go` 只入队，`time.sleep_ms` / `thread.yield_now()` / 程序退出时排空；任务运行到完成，不抢占、不并行 | `interp.rs` `spawn_coroutine` / `drain_coroutines` | Unity WebGL / 浏览器主线程可直接使用；CPU 密集任务需自行分片 |
+| `time.sleep_ms` | 不阻塞浏览器主线程；作为协作让出点，先排空 `wang func` 任务队列，再调用宿主空实现。**不保证真实等待时长** | `builtins.rs` `time.sleep_ms`；`interp.rs` `drain_coroutines` | 需要真实延迟时由 JS 调度并在下一帧重新进入 |
+| `wang func` 协程 | 单线程 FIFO 协作队列：`wang func` 只入队，`time.sleep_ms` / `thread.yield_now()` / 程序退出时排空；任务运行到完成，不抢占、不并行 | `interp.rs` `spawn_coroutine` / `drain_coroutines` | Unity WebGL / 浏览器主线程可直接使用；CPU 密集任务需自行分片 |
 | `thread.id` / `thread.available_parallelism` | 分别恒为 `0` / `1` | `builtins.rs` | 用于单线程能力探测，不暴露浏览器 Worker 数 |
 | 原生线程 / 进程环境变量直读 | 不可用 | `host.rs` 默认实现读进程环境 | 由 JS 注入受控参数表 |
 
@@ -148,7 +148,7 @@ const result = rt.call('score', [10, 20]);
 Wasm 目标固定为单线程 VM，不创建 `std::thread`、不申请 SharedArrayBuffer、不假设 pthread：
 
 - 每个 WebAssembly 实例一份 `thread_local` VM；Unity WebGL 与浏览器页面主线程直接调用导出 ABI。
-- `go f(args)` 是**延迟任务**，不是 OS 线程。任务按 FIFO 入队，首个协作让出点开始执行。
+- `wang func f(args)` 是**延迟任务**，不是 OS 线程。任务按 FIFO 入队，首个协作让出点开始执行。
 - `time.sleep_ms(ms)` 不阻塞页面，只排空当前 `go` 队列；`thread.yield_now()` 提供显式让出点。任务内部再次 `go` 时，新任务追加到队尾。
 - 同一时刻只有一个 Wang 执行栈。任务运行到完成，不抢占；CPU 密集任务必须自行拆分并插入 `thread.yield_now()`，否则会占满浏览器主线程。
 - `thread.id()` 恒为 `0`，`thread.available_parallelism()` 恒为 `1`，用于脚本探测单线程环境。

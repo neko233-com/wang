@@ -64,7 +64,7 @@ wang-wasm 运行时 MUST 导出五个 C ABI 符号：`wang_alloc(len) -> *mut u8
 
 ### R5-unsupported-boundary — 浏览器不支持能力的 cfg 错误边界 [implemented]（现状边界，截至 2026-12-07）
 
-wasm32 构建中，网络 / WebSocket / 文件系统内置函数被 cfg 分支替换为运行期诊断，不提供静默降级：`net.*`/`ws.*` 报 `` `<name>` is not available in the WebAssembly runtime ``；`fs.*` 报 `` `fs.<op>` is not available in the WebAssembly runtime ``。`go` 不再报错，改为单线程 FIFO 延迟任务，由 `time.sleep_ms` / `thread.yield_now()` / 退出排空；`thread.id()` 返回 `0`，`thread.available_parallelism()` 返回 `1`。
+wasm32 构建中，网络 / WebSocket / 文件系统内置函数被 cfg 分支替换为运行期诊断，不提供静默降级：`net.*`/`ws.*` 报 `` `<name>` is not available in the WebAssembly runtime ``；`fs.*` 报 `` `fs.<op>` is not available in the WebAssembly runtime ``。`wang func` 不再报错，改为单线程 FIFO 延迟任务，由 `time.sleep_ms` / `thread.yield_now()` / 退出排空；`thread.id()` 返回 `0`，`thread.available_parallelism()` 返回 `1`。
 
 - 依据：`crates/wang-core/src/builtins.rs`（`#[cfg(target_arch = "wasm32")]` 的 `net_call`/`fs_call` 桩）、`crates/wang-core/src/interp.rs`（`WebCoroutine` / `drain_coroutines`）
 - 探测命令：`wang build examples/coroutine.wang --target wasm -o build/wasm-coroutine` 后跑 `node tests/wasm_coroutine_smoke.mjs build/wasm-coroutine`
@@ -72,7 +72,7 @@ wasm32 构建中，网络 / WebSocket / 文件系统内置函数被 cfg 分支�
 
 #### 场景
 - **Given** wasm32 产物中调用 `fs.read_to_string(...)`，**When** 执行，**Then** 运行期诊断含 `fs.<op> is not available in the WebAssembly runtime`；实现浏览器适配后 SHALL 改为经 JS 导入的存储通道。
-- **Given** wasm32 产物中执行 `go worker(...); time.sleep_ms(...)`，**When** 运行，**Then** 任务在单线程 FIFO 队列中执行，不得创建线程或阻塞页面；`thread.id()` 为 `0`、并行度为 `1`。
+- **Given** wasm32 产物中执行 `wang func worker(...); time.sleep_ms(...)`，**When** 运行，**Then** 任务在单线程 FIFO 队列中执行，不得创建线程或阻塞页面；`thread.id()` 为 `0`、并行度为 `1`。
 
 ### R6-js-sdk-multi — JS 侧 SDK 稳定化、多入口/多包 [planned]
 

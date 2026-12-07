@@ -2,6 +2,11 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
 
+use crate::host::Host;
+use crate::interp::{RuntimeError, Vm};
+use crate::logging::{self, Level};
+use crate::source::Span;
+use crate::value::{values_equal, FnValue, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -9,11 +14,6 @@ use hmac::{Hmac, Mac};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
-use crate::host::Host;
-use crate::interp::{RuntimeError, Vm};
-use crate::logging::{self, Level};
-use crate::source::Span;
-use crate::value::{values_equal, FnValue, Value};
 
 type R<T> = Result<T, RuntimeError>;
 
@@ -35,6 +35,9 @@ fn default_value_of(ty: &crate::types::Type) -> Value {
         Type::Map(_, _) => Value::map(Vec::new()),
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
+        Type::ReadOnlyList(_) => Value::list(Vec::new()),
+        Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
+        Type::ReadOnlySet(_) => Value::set(Vec::new()),
         _ => Value::Void,
     }
 }
@@ -246,17 +249,15 @@ fn as_fn(value: &Value, module: usize, span: Span) -> R<Rc<FnValue>> {
         other => Err(err(
             module,
             span,
-            format!("expected a function reference, found `{}`", other.type_name()),
+            format!(
+                "expected a function reference, found `{}`",
+                other.type_name()
+            ),
         )),
     }
 }
 
-fn call_fn_bool<H: Host>(
-    vm: &mut Vm<H>,
-    f: &FnValue,
-    args: Vec<Value>,
-    span: Span,
-) -> R<bool> {
+fn call_fn_bool<H: Host>(vm: &mut Vm<H>, f: &FnValue, args: Vec<Value>, span: Span) -> R<bool> {
     let value = vm.call_function(f.module, &f.name, args, span)?;
     as_bool(&value, f.module, span)
 }
@@ -283,8 +284,13 @@ fn serve_http<H: Host>(
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let listener = TcpListener::bind(("0.0.0.0", port))
-        .map_err(|e| err(module, span, format!("http.serve: cannot bind port {}: {}", port, e)))?;
+    let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| {
+        err(
+            module,
+            span,
+            format!("http.serve: cannot bind port {}: {}", port, e),
+        )
+    })?;
     for incoming in listener.incoming() {
         let mut stream = match incoming {
             Ok(stream) => stream,
@@ -307,7 +313,9 @@ fn serve_http<H: Host>(
                 Err(_) => break None,
             }
         };
-        let Some(header_end) = header_end else { continue };
+        let Some(header_end) = header_end else {
+            continue;
+        };
         let header_text = String::from_utf8_lossy(&raw[..header_end]).to_string();
         let content_length = header_text
             .lines()
@@ -329,11 +337,7 @@ fn serve_http<H: Host>(
             }
         }
         body.truncate(content_length);
-        let request = format!(
-            "{}{}",
-            header_text,
-            String::from_utf8_lossy(&body)
-        );
+        let request = format!("{}{}", header_text, String::from_utf8_lossy(&body));
         let response = match vm.run_function(module, handler, vec![Value::str(request)]) {
             Ok(value) => value.display(),
             Err(diagnostics) => {
@@ -366,7 +370,8 @@ pub fn call_builtin<H: Host>(
     args: Vec<Value>,
     module: usize,
     span: Span,
-) -> Result<Value, RuntimeError> {    match name {
+) -> Result<Value, RuntimeError> {
+    match name {
         "io.print" | "io.println" | "io.eprintln" => {
             let value = arg(&args, 0, module, span)?;
             let mut text = value.display();
@@ -382,16 +387,36 @@ pub fn call_builtin<H: Host>(
         }
         "io.read_line" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),
         "io.flush" => Ok(Value::Void),
-        "math.abs" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.abs())),
-        "math.sqrt" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.sqrt())),
-        "math.floor" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.floor())),
-        "math.ceil" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.ceil())),
-        "math.round" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.round())),
-        "math.sin" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.sin())),
-        "math.cos" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.cos())),
-        "math.tan" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.tan())),
-        "math.log" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.ln())),
-        "math.exp" => Ok(Value::Float(as_f64(&arg(&args, 0, module, span)?, module, span)?.exp())),
+        "math.abs" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.abs(),
+        )),
+        "math.sqrt" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.sqrt(),
+        )),
+        "math.floor" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.floor(),
+        )),
+        "math.ceil" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.ceil(),
+        )),
+        "math.round" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.round(),
+        )),
+        "math.sin" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.sin(),
+        )),
+        "math.cos" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.cos(),
+        )),
+        "math.tan" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.tan(),
+        )),
+        "math.log" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.ln(),
+        )),
+        "math.exp" => Ok(Value::Float(
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.exp(),
+        )),
         "math.atan2" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
@@ -412,7 +437,9 @@ pub fn call_builtin<H: Host>(
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Float(a.max(b)))
         }
-        "math.iabs" => Ok(Value::Int(as_i64(&arg(&args, 0, module, span)?, module, span)?.wrapping_abs())),
+        "math.iabs" => Ok(Value::Int(
+            as_i64(&arg(&args, 0, module, span)?, module, span)?.wrapping_abs(),
+        )),
         "math.imin" => {
             let a = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_i64(&arg(&args, 1, module, span)?, module, span)?;
@@ -435,12 +462,8 @@ pub fn call_builtin<H: Host>(
             vm.host().sleep_ms(ms.max(0) as u64);
             Ok(Value::Void)
         }
-        "thread.id" => {
-            Ok(Value::Int(thread_id()))
-        }
-        "thread.available_parallelism" => {
-            Ok(Value::Int(vm.available_parallelism() as i64))
-        }
+        "thread.id" => Ok(Value::Int(thread_id())),
+        "thread.available_parallelism" => Ok(Value::Int(vm.available_parallelism() as i64)),
         "thread.yield_now" => {
             #[cfg(target_arch = "wasm32")]
             vm.drain_coroutines();
@@ -528,11 +551,7 @@ pub fn call_builtin<H: Host>(
                 Err(err(
                     module,
                     span,
-                    format!(
-                        "assertion failed: `{}` != `{}`",
-                        a.display(),
-                        b.display()
-                    ),
+                    format!("assertion failed: `{}` != `{}`", a.display(), b.display()),
                 ))
             }
         }
@@ -552,6 +571,29 @@ pub fn call_builtin<H: Host>(
         "reflect.type_of" => {
             let value = arg(&args, 0, module, span)?;
             Ok(Value::str(value.type_name()))
+        }
+        "reflect.is_type" => {
+            let value = arg(&args, 0, module, span)?;
+            let target = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            if target == "any" || value.type_name() == target {
+                return Ok(Value::Bool(true));
+            }
+            if let (Value::Obj(obj), Some(project)) = (&value, vm.project()) {
+                let obj = obj.borrow();
+                let is_interface = project.interfaces.values().any(|def| def.name == target);
+                if is_interface {
+                    if let Some(def) = project.structs.get(&obj.key) {
+                        return Ok(Value::Bool(def.implements.iter().any(|implemented| {
+                            project
+                                .interfaces
+                                .get(implemented)
+                                .map(|interface| interface.name == target)
+                                .unwrap_or(false)
+                        })));
+                    }
+                }
+            }
+            Ok(Value::Bool(false))
         }
         "reflect.kind" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -682,10 +724,8 @@ pub fn call_builtin<H: Host>(
         "os.platform" => Ok(Value::str(std::env::consts::OS)),
         "net.tcp_listen" | "net.tcp_accept" | "net.tcp_connect" | "net.tcp_send"
         | "net.tcp_send_hex" | "net.tcp_recv" | "net.tcp_recv_hex" | "net.udp_bind"
-        | "net.udp_send" | "net.udp_recv" | "net.close" | "net.set_timeout"
-        | "net.local_addr" | "net.peer_addr" => {
-            net_call(vm, name, &args, module, span)
-        }
+        | "net.udp_send" | "net.udp_recv" | "net.close" | "net.set_timeout" | "net.local_addr"
+        | "net.peer_addr" => net_call(vm, name, &args, module, span),
         "ws.connect" | "ws.listen" | "ws.accept" | "ws.send" | "ws.recv" | "ws.close" => {
             net_call(vm, name, &args, module, span)
         }
@@ -814,16 +854,14 @@ pub fn call_builtin<H: Host>(
             let new_value = as_json(&arg(&args, 2, module, span)?, module, span)?;
             let value = new_value.borrow().clone();
             let segments = parse_json_path(&path);
-            json_set(&mut json.borrow_mut(), &segments, value)
-                .map_err(|e| err(module, span, e))?;
+            json_set(&mut json.borrow_mut(), &segments, value).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
         "json.remove" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let path = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
-            json_remove(&mut json.borrow_mut(), &segments)
-                .map_err(|e| err(module, span, e))?;
+            json_remove(&mut json.borrow_mut(), &segments).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
         "json.as_string" => {
@@ -1082,12 +1120,8 @@ pub fn call_builtin<H: Host>(
                     "crypto.pbkdf2_sha256: iterations must be between 1 and 4294967295",
                 ));
             }
-            let text = pbkdf2_sha256_hex(
-                password.as_bytes(),
-                salt.as_bytes(),
-                iterations as u32,
-            )
-            .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256: {}", e)))?;
+            let text = pbkdf2_sha256_hex(password.as_bytes(), salt.as_bytes(), iterations as u32)
+                .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256: {}", e)))?;
             Ok(Value::str(text))
         }
         // Hex-in / hex-out crypto for binary wire protocols (Postgres SCRAM,
@@ -1250,11 +1284,7 @@ pub fn call_builtin<H: Host>(
             let status = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let content_type = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let body = as_str(&arg(&args, 2, module, span)?, module, span)?;
-            Ok(Value::str(http_response_text(
-                status,
-                &content_type,
-                &body,
-            )))
+            Ok(Value::str(http_response_text(status, &content_type, &body)))
         }
         "http.get" | "http.post" => {
             #[cfg(target_arch = "wasm32")]
@@ -1355,7 +1385,11 @@ fn call_string_method(
             let start = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let len = as_i64(&arg(&args, 1, module, span)?, module, span)?;
             if start < 0 || len < 0 {
-                return Err(err(module, span, "substr start and length must be non-negative"));
+                return Err(err(
+                    module,
+                    span,
+                    "substr start and length must be non-negative",
+                ));
             }
             let chars: Vec<char> = text.chars().collect();
             let start = start as usize;
@@ -1404,7 +1438,11 @@ fn call_string_method(
                 None => Ok(Value::Int(-1)),
             }
         }
-        _ => Err(err(module, span, format!("string has no method `{}`", name))),
+        _ => Err(err(
+            module,
+            span,
+            format!("string has no method `{}`", name),
+        )),
     }
 }
 
@@ -1426,10 +1464,7 @@ fn call_list_method<H: Host>(
     };
     match name {
         "where" | "any" | "all" | "count" | "first" | "map" => {
-            let predicate = args
-                .first()
-                .map(|v| as_fn(v, module, span))
-                .transpose()?;
+            let predicate = args.first().map(|v| as_fn(v, module, span)).transpose()?;
             let snapshot = items.borrow().clone();
             match name {
                 "where" => {
@@ -1624,7 +1659,11 @@ fn call_map_method(
             if let Some(pos) = map.iter().position(|(k, _)| values_equal(k, &key)) {
                 Ok(map.remove(pos).1)
             } else {
-                Err(err(module, span, format!("key `{}` not found", key.display())))
+                Err(err(
+                    module,
+                    span,
+                    format!("key `{}` not found", key.display()),
+                ))
             }
         }
         "clear" => {
@@ -1753,8 +1792,7 @@ fn call_json_method<H: Host>(
             let new_value = as_json(&arg(&args, 1, module, span)?, module, span)?;
             let value = new_value.borrow().clone();
             let segments = parse_json_path(&path);
-            json_set(&mut json.borrow_mut(), &segments, value)
-                .map_err(|e| err(module, span, e))?;
+            json_set(&mut json.borrow_mut(), &segments, value).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
         "push" => {
@@ -1785,8 +1823,7 @@ fn call_json_method<H: Host>(
         "remove" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
-            json_remove(&mut json.borrow_mut(), &segments)
-                .map_err(|e| err(module, span, e))?;
+            json_remove(&mut json.borrow_mut(), &segments).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
         "as_string" | "as_i64" | "as_f64" | "as_bool" | "type_name" | "len" | "keys" => {
@@ -2060,7 +2097,9 @@ fn net_call<H: Host>(
         "net.tcp_send" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.tcp_send(handle, &data).map_err(map_err)? as i64))
+            Ok(Value::Int(
+                vm.net.tcp_send(handle, &data).map_err(map_err)? as i64
+            ))
         }
         "net.tcp_send_hex" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
@@ -2068,13 +2107,15 @@ fn net_call<H: Host>(
             let data = hex::decode(encoded.trim())
                 .map_err(|e| err(module, span, format!("net.tcp_send_hex: {}", e)))?;
             Ok(Value::Int(
-                vm.net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64
+                vm.net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64,
             ))
         }
         "net.tcp_recv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
-            Ok(Value::str(vm.net.tcp_recv(handle, max as i32).map_err(map_err)?))
+            Ok(Value::str(
+                vm.net.tcp_recv(handle, max as i32).map_err(map_err)?,
+            ))
         }
         "net.tcp_recv_hex" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
@@ -2097,7 +2138,9 @@ fn net_call<H: Host>(
         "net.udp_recv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
-            Ok(Value::str(vm.net.udp_recv(handle, max as i32).map_err(map_err)?))
+            Ok(Value::str(
+                vm.net.udp_recv(handle, max as i32).map_err(map_err)?,
+            ))
         }
         "net.close" | "ws.close" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
@@ -2140,7 +2183,11 @@ fn net_call<H: Host>(
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.ws_recv(handle).map_err(map_err)?))
         }
-        _ => Err(err(module, span, format!("unknown network function `{}`", name))),
+        _ => Err(err(
+            module,
+            span,
+            format!("unknown network function `{}`", name),
+        )),
     }
 }
 

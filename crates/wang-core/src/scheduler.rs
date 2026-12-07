@@ -149,11 +149,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Job>>>, _state: Arc<State>) {
                 }
                 return;
             }
-            let args = job
-                .args
-                .into_iter()
-                .map(SendValue::into_value)
-                .collect();
+            let args = job.args.into_iter().map(SendValue::into_value).collect();
             if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
                 for diagnostic in diagnostics {
                     eprintln!(
@@ -164,7 +160,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Job>>>, _state: Arc<State>) {
             }
         }));
         if result.is_err() {
-            eprintln!("[wang] a goroutine panicked");
+            eprintln!("[wang] a coroutine panicked");
         }
     }
 }

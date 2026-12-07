@@ -13,12 +13,13 @@ pub enum TokenKind {
     Class,
     Interface,
     Implements,
-    Go,
+    Wang,
     Async,
     Await,
     Import,
     As,
     Pub,
+    Readonly,
     Extern,
     Let,
     Var,
@@ -89,12 +90,13 @@ impl TokenKind {
             TokenKind::Class => "class",
             TokenKind::Interface => "interface",
             TokenKind::Implements => "implements",
-            TokenKind::Go => "go",
+            TokenKind::Wang => "wang",
             TokenKind::Async => "async",
             TokenKind::Await => "await",
             TokenKind::Import => "import",
             TokenKind::As => "as",
             TokenKind::Pub => "pub",
+            TokenKind::Readonly => "readonly",
             TokenKind::Extern => "extern",
             TokenKind::Let => "let",
             TokenKind::Var => "var",
@@ -348,12 +350,13 @@ impl Lexer {
             "class" => TokenKind::Class,
             "interface" => TokenKind::Interface,
             "implements" => TokenKind::Implements,
-            "go" => TokenKind::Go,
+            "wang" => TokenKind::Wang,
             "async" => TokenKind::Async,
             "await" => TokenKind::Await,
             "import" => TokenKind::Import,
             "as" => TokenKind::As,
             "pub" => TokenKind::Pub,
+            "readonly" => TokenKind::Readonly,
             "extern" => TokenKind::Extern,
             "let" => TokenKind::Let,
             "var" => TokenKind::Var,
@@ -389,7 +392,8 @@ impl Lexer {
                             break;
                         }
                     }
-                    let raw: String = self.slice(digits_start, self.pos)
+                    let raw: String = self
+                        .slice(digits_start, self.pos)
                         .chars()
                         .filter(|c| *c != '_')
                         .collect();
@@ -418,7 +422,8 @@ impl Lexer {
                             break;
                         }
                     }
-                    let raw: String = self.slice(digits_start, self.pos)
+                    let raw: String = self
+                        .slice(digits_start, self.pos)
                         .chars()
                         .filter(|c| *c != '_')
                         .collect();
@@ -466,7 +471,10 @@ impl Lexer {
         // Exponent.
         if matches!(self.peek(), Some('e') | Some('E')) {
             let mut look = self.pos + 1;
-            if matches!(self.file.text.as_bytes().get(self.base + look), Some(b'+') | Some(b'-')) {
+            if matches!(
+                self.file.text.as_bytes().get(self.base + look),
+                Some(b'+') | Some(b'-')
+            ) {
                 look += 1;
             }
             if self
@@ -491,7 +499,8 @@ impl Lexer {
                 }
             }
         }
-        let raw: String = self.slice(start, self.pos)
+        let raw: String = self
+            .slice(start, self.pos)
             .chars()
             .filter(|c| *c != '_')
             .collect();
@@ -550,7 +559,10 @@ impl Lexer {
         let mut text = String::new();
         loop {
             let Some(ch) = self.peek() else {
-                self.error(Span::new(self.abs(start), self.abs(self.pos)), "unterminated string literal");
+                self.error(
+                    Span::new(self.abs(start), self.abs(self.pos)),
+                    "unterminated string literal",
+                );
                 break;
             };
             match ch {
@@ -561,7 +573,10 @@ impl Lexer {
                 '\\' => {
                     self.bump();
                     let Some(esc) = self.bump() else {
-                        self.error(Span::new(self.abs(start), self.abs(self.pos)), "unterminated escape sequence");
+                        self.error(
+                            Span::new(self.abs(start), self.abs(self.pos)),
+                            "unterminated escape sequence",
+                        );
                         break;
                     };
                     match esc {

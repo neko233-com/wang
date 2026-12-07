@@ -50,7 +50,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 10 | `stdlib-serialization` | JSON / YAML | `builtins.rs` |
 | 11 | `testing-runner` | `@test` + 并行 `wang test` | `testing.rs` |
 | 12 | `task-runner` | `wang.tasks.toml` + `wang task` | `tasks.rs` |
-| 13 | `coroutines` | `go` 协程模型 | `lexer.rs` `parser.rs` `interp.rs` |
+| 13 | `coroutines` | `wang func` 协程模型 | `lexer.rs` `parser.rs` `interp.rs` |
 | 14 | `gc-memory` | 引用计数、循环回收、热更时的对象存活 | `value.rs` `interp.rs` |
 | 15 | `engine-runtime` | 引擎对象模型、系统调度、复制/序列化钩子 | 规划层，基于 `annotations-reflection` |
 | 16 | `tooling-lsp` | CLI、格式化、LSP、编辑器扩展 | `wang-cli/src/main.rs` `editors/vscode` |
