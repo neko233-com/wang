@@ -46,11 +46,11 @@
       "name": "wang-mysql",
       "path": "libraries/wang-mysql",
       "remote": "https://github.com/neko233-com/wang-mysql.git",
-      "tag": "v0.2.0-alpha.2",
+      "tag": "v0.3.0-alpha.1",
       "status": "partial",
       "aot": "partial",
-      "tests": 7,
-      "description": "SQL builders (join/group by/having, batch insert, upsert, placeholder binding) and MySQL protocol groundwork; wire client awaits binary-safe bytes"
+      "tests": 9,
+      "description": "MySQL wire client (handshake, native/caching_sha2 fast auth, COM_QUERY text results) plus SQL builders"
     },
     {
       "name": "wang-cache",
@@ -73,14 +73,24 @@
       "description": "Guava-style strings, preconditions, collections, stopwatch, token-bucket rate limiter"
     },
     {
-      "name": "wang-dborm",
-      "path": "libraries/wang-dborm",
-      "remote": "https://github.com/neko233-com/wang-dborm.git",
-      "tag": "v0.1.0-alpha.1",
+      "name": "wang-orm",
+      "path": "libraries/wang-orm",
+      "remote": "https://github.com/neko233-com/wang-orm.git",
+      "tag": "v0.2.0-alpha.1",
       "status": "partial",
-      "aot": "builder/pool yes; wire no",
-      "tests": 6,
-      "description": "Connection pool, sessions, repository SQL builder; in-memory driver only until binary-safe wire lands"
+      "aot": true,
+      "tests": 7,
+      "description": "Metadata-driven ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over wang-pg/wang-mysql, raw SQL"
+    },
+    {
+      "name": "wang-pg",
+      "path": "libraries/wang-pg",
+      "remote": "https://github.com/neko233-com/wang-pg.git",
+      "tag": "v0.1.0",
+      "status": "partial",
+      "aot": true,
+      "tests": 5,
+      "description": "PostgreSQL wire client: startup, SCRAM-SHA-256, simple query text results; no TLS or extended protocol"
     },
     {
       "name": "wang-kafka",

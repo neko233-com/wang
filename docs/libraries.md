@@ -63,8 +63,9 @@ branches, and local paths, so the parent repository only needs a catalog.
 | `wang-redis` | `v0.2.0` | implemented | yes | yes | RESP2 client over TCP: strings, hashes, lists, keys, scan, pipeline, offline RESP codec |
 | `wang-cache` | `v0.2.0` | implemented | yes | yes | In-process TTL cache with optional LRU capacity |
 | `wang-guava` | `v0.1.0` | implemented | yes | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
-| `wang-dborm` | `v0.1.0-alpha.1` | partial | yes (pool/builders) | yes (pool/builders) | Connection pool, sessions, repository SQL builder; in-memory driver until a binary-safe wire lands |
-| `wang-mysql` | `v0.2.0-alpha.2` | partial | yes (builders) | yes (builders); no (wire) | SQL builders (join/group by/having, batch insert, upsert, placeholders) and protocol groundwork; wire client waits for binary-safe transport |
+| `wang-orm` | `v0.2.0-alpha.1` | partial | yes (DDL/CRUD/memory) | yes (DDL/CRUD/memory) | Metadata-driven ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over pg/mysql, raw SQL; no relations or lazy loading |
+| `wang-pg` | `v0.1.0` | partial | yes | yes | PostgreSQL wire client: startup, SCRAM-SHA-256, simple query text results; no TLS or extended protocol |
+| `wang-mysql` | `v0.3.0-alpha.1` | partial | yes | yes | MySQL wire client: handshake, native / caching_sha2 fast auth, COM_QUERY text results; plus SQL builders |
 | `wang-kafka` | `v0.1.0-alpha.1` | partial | yes (codec) | yes (codec) | Kafka wire codec: primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
 | `wang-jwt` | `v0.1.0` | implemented | yes | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
 | `wang-id` | `v0.1.0` | implemented | yes | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
@@ -131,7 +132,7 @@ The parent repository does not vendor library contents.
 ```
 
 Each child directory is a normal Git repository with its own `origin`. The
-eleven external repositories are published on GitHub with `main` and version
+eleven external repositories are published on GitHub with `main` and version; `wang-pg` and `wang-orm` are local-only until their first authorized push,
 tags; consumers can pin a tag, a commit, or a local `path`. A missing remote
 still produces a warning and leaves local work intact.
 
@@ -161,11 +162,13 @@ wang task aot-libraries
 ```
 
 `test-builtin` runs datetime 7, cron 5 and cli 3 tests. `test-libraries` runs
-the 74 external library tests (redis 6, mysql 7, cache 7, guava 6, dborm 6,
+the 82 external library tests (redis 6, pg 5, mysql 9, cache 7, guava 6, orm 7,
 kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6). `aot-libraries` builds and
-runs the AOT smoke for the built-in packages plus all eleven external
-repositories; the MySQL, DBORM and Kafka smokes cover codecs and builders only,
-not a network connection.
+runs the AOT smoke for the built-in packages plus all twelve external
+repositories; the wang-pg, wang-mysql and wang-orm smokes cover codecs, SQL
+generation and offline auth vectors, not a live connection. A real Postgres
+loopback was run manually against `wang-pg` and `wang-orm` on 2026-12-07; no
+MySQL server was available locally.
 
 Smoke programs must print newline-free payloads (hex, numbers, labels) when
 they carry CRLF. Three backend gaps are known and deliberately avoided rather
@@ -197,13 +200,17 @@ than hidden:
 - `wang-guava` is string/collection helpers plus a deterministic token bucket.
   It is in-process and not a distributed limiter; `camel_to_snake` is
   ASCII-oriented, not full Unicode case mapping.
-- `wang-dborm` has no network driver. `Connection.execute` records SQL in
-  memory; the pool/session/repository contract is stable, but do not claim a
-  usable MySQL/Postgres ORM until a binary-safe wire client passes loopback
-  AOT tests.
-- `wang-mysql` has no wire client yet. MySQL's handshake and result packets are
-  binary; `net.tcp_recv` returns a lossy UTF-8 `String`, so a correct client
-  needs a binary-safe `bytes` type or a native host extension.
+- `wang-pg` speaks the v3 simple-query protocol over plain TCP with SCRAM-SHA-256
+  and no channel binding. TLS, the extended protocol (binary parameters),
+  `COPY`, `LISTEN` and pooling are not implemented. Every value arrives as text.
+- `wang-mysql` speaks protocol 10 with `mysql_native_password` and the
+  `caching_sha2_password` fast-auth path only. A server demanding full
+  authentication is rejected explicitly; prepared statements, TLS, compression
+  and pooling are not implemented.
+- `wang-orm` is metadata-driven, not annotation-driven: Wang has no source-level
+  attribute reflection, so entities are declared with a builder. It generates
+  DDL/CRUD SQL and runs it through `wang-pg`/`wang-mysql`, but has no relations,
+  lazy loading, dirty checking, identity map or cascades. `sync` is add-only.
 - `wang-redis` covers the RESP2 commands used by the library (strings, hashes,
   lists, keys, scan, pipeline). RESP3, cluster, Sentinel, transactions, Lua,
   Pub/Sub receive loops, connection pools, and binary-safe values are planned.
@@ -236,3 +243,4 @@ than hidden:
   `libraries/wang-cli` repository is a frozen mirror. The built-in package
   provides rendering primitives, not a raw-mode event loop like Bubble Tea's
   `Program`; keyboard/mouse input and alternate-screen lifecycle are planned.
+

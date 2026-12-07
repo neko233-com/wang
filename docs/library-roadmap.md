@@ -3,7 +3,16 @@
 > 回答"接下来做哪些官方库、按什么顺序、哪些现在做不了"。
 > 目录事实以 `libraries/libraries.json` 与 `docs/libraries.md` 为准；本文只排优先级与范围。
 > 状态标签：`[implemented]` / `[partial]` / `[planned]` / `[blocked]`。
-> 基线：2026-12-07，外部库 11 个。
+> 基线：2026-12-07，外部库 12 个。
+>
+> **2026-12-07 回写**：B1（`net.tcp_send_hex` / `net.tcp_recv_hex`）、B2
+> （`reflect.new` / `reflect.field_set`）与 `crypto.sha1` 已落地，解释器与 AOT
+> 双端一致。`wang-pg v0.1.0` 已发布（SCRAM-SHA-256 + 简单查询）。
+> `wang-mysql v0.3.0-alpha.1` 已有 wire client（native password 与
+> caching_sha2 fast auth；full auth 需 TLS/RSA，显式拒绝）。
+> `wang-dborm` 已改名升级为 `wang-orm v0.2.0-alpha.1`：元数据 DSL、DDL、
+> 只增迁移、CRUD SQL、pg/mysql 会话与原生 SQL。本文下方 `[planned]` 段落中，
+> 3.1 / 3.2 / 3.3 按此口径阅读，其余仍未开工。
 
 ## 1. 口径
 
