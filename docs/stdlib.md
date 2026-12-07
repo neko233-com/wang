@@ -165,9 +165,19 @@
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
 | `time.now_ms` | — | `int64` | 当前毫秒时间戳 | |
-| `time.sleep_ms` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | |
+| `time.sleep_ms` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | native 真睡眠；wasm32 只作协作让出点，不保证时长 |
 | `random.int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
 | `random.float` | — | `float64` | `[0,1)` 随机浮点 | |
+
+### 8.1 `thread` 线程探测
+
+| 函数 | 参数 | 返回 | 说明 | 备注 |
+|---|---|---|---|---|
+| `thread.id` | — | `int64` | 当前逻辑线程 id | native 进程内唯一；wasm32 恒为 `0` |
+| `thread.available_parallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
+| `thread.yield_now` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `go` 队列 |
+
+`thread.*` 在 native 解释器与 `build-cpp` AOT 可用；Cranelift `build-bin` 核心子集尚未覆盖，遇到会构建期报错。
 
 ## 9. `net` 网络（仅 native）
 
@@ -179,7 +189,9 @@
 | `net.tcp_accept` | `server: int64` | `int64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
 | `net.tcp_connect` | `addr: string` | `int64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
 | `net.tcp_send` | `handle: int64`, `data: string` | `int32` | 发送字符串，返回字节数 | AOT 可用 |
-| `net.tcp_recv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节 | AOT 可用 |
+| `net.tcp_send_hex` | `handle: int64`, `hex: string` | `int32` | 发送十六进制表示的原始字节；用于二进制协议（Postgres/MySQL/Kafka） | AOT 可用 |
+| `net.tcp_recv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节（非 UTF-8 会被替换） | AOT 可用 |
+| `net.tcp_recv_hex` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节并返回小写十六进制，字节精确保留 | AOT 可用 |
 | `net.udp_bind` | `addr: string` | `int64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
 | `net.udp_send` | `handle: int64`, `addr: string`, `data: string` | `int32` | 向指定地址发送 UDP 数据 | AOT 可用 |
 | `net.udp_recv` | `handle: int64`, `max: int32` | `string` | 接收 UDP 数据报 | AOT 可用 |
@@ -216,6 +228,8 @@
 | `reflect.get` | `target: string`, `anno: string`, `key: string` | `string` | 取注解命名参数值；位置参数以 `"0"` `"1"` 为键 | |
 | `reflect.field_annotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
 | `reflect.field_get` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
+| `reflect.new` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
+| `reflect.field_set` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
 
 ## 12. 容器构造函数
 
@@ -240,6 +254,11 @@
 | `clear` | — | `void` | 清空 |
 | `contains` | `v` | `bool` | 是否包含相等元素 |
 | `join` | `sep: string` | `string` | 用分隔符拼接各元素显示形式 | 检查器当前仅对 `List<string>` 放行；运行时支持任意元素 display 拼接 |
+| `where` | `fn(T) -> bool` | 同容器 `T` | 过滤；谓词必须是命名函数引用 |
+| `map` | `fn(T) -> R` | 同容器 `R` | 逐元素映射 |
+| `any` / `all` | `fn(T) -> bool` | `bool` | 是否存在 / 是否全部满足 |
+| `count` | 无 / `fn(T) -> bool` | `int32` | 长度或匹配数 |
+| `first` | 无 / `fn(T) -> bool` | `T` | 首个元素 / 首个匹配；空或未命中报错 |
 
 ### 12.2 `Map<K, V>` 方法
 
@@ -444,6 +463,11 @@ fn main() {
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
+| `crypto.sha1(text)` | `string` | `string` | SHA-1 小写十六进制；仅用于 MySQL 等遗留协议，不要用于新密码存储 |
+| `crypto.sha1_hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-1 十六进制；二进制协议用 |
+| `crypto.sha256_hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-256 十六进制 |
+| `crypto.hmac_sha256_hex(key_hex, msg_hex)` | `string, string` | `string` | 原始字节的 HMAC-SHA-256，输入输出均为十六进制 |
+| `crypto.pbkdf2_sha256_hex(password_hex, salt_hex, iterations)` | `string, string, int64` | `string` | 原始字节的 PBKDF2-HMAC-SHA-256；SCRAM/MySQL 认证用 |
 | `crypto.sha256(text)` | `string` | `string` | SHA-256 小写十六进制 |
 | `crypto.sha512(text)` | `string` | `string` | SHA-512 小写十六进制 |
 | `crypto.hmac_sha256(key, text)` | `string, string` | `string` | HMAC-SHA-256 小写十六进制 |

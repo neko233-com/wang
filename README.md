@@ -109,7 +109,10 @@ Implemented and exercised:
 - `interface` + `implements` + runtime dispatch, including cross-module interfaces.
 - Java-style annotations on class/field/method/global; `reflect.type_of`, `kind`, `fields`, `annotations`, `has`, `get`, `field_type`, `field_annotations`, `field_get`.
 - `let` / `var`, `if` / `else`, `while`, `for i in 0..n`, `break`, `continue`, `return`.
-- `go` coroutines (thread-backed baseline).
+- `go` goroutines: native uses a fixed M:N worker pool with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit.
+- `thread.id`, `thread.available_parallelism`, and `thread.yield_now` for runtime/thread probing; wasm reports `0` / `1` / cooperative yield. There is no raw `thread.create`.
+- UFCS extension methods: a free function whose first parameter accepts the receiver is callable as `value.method(...)`.
+- LINQ-style `where` / `map` / `any` / `all` / `count` / `first` on arrays and lists, using named function references (anonymous lambdas are `[planned]`).
 - `async fn` / `await` syntax with deterministic synchronous evaluation. A real state machine, scheduler, cancellation, and timeouts are `[planned]`.
 - Built-in generic containers: `List<T>`, `Map<K, V>`, `Set<T>`, `Queue<T>`.
 - `as` casts, string interpolation, raw strings, arrays.
@@ -188,6 +191,7 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 | `compress` | gzip/zlib via Base64 | yes | yes | yes (stored DEFLATE) |
 | `http` | HTTP/HTTPS client + blocking HTTP/1.1 server | yes | error | `[partial]` AOT `http://` client and `http.serve` |
 | `gc` | explicit cycle collection | yes | yes | yes |
+| `thread` | `id`, `available_parallelism`, `yield_now` | yes | yes (`0` / `1` / FIFO yield) | yes (`build-cpp`) |
 
 `uuid.new` / `uuid.v7` currently use the VM's process RNG, **not a CSPRNG**. Do not use them for secrets, tokens, or security-sensitive identifiers; CSPRNG-backed UUIDs are `[planned]`.
 
@@ -479,7 +483,7 @@ wang/
 │   ├── wang-aot/src/runtime.c # native string/print/plugin runtime
 │   ├── wang-cli/src/bundle.rs  # legacy --vm trailer + embedded payload
 │   └── wang-wasm/src/lib.rs    # Wasm ABI exports
-├── examples/                   # hello, tour, class, coroutine, tests, async, gc, interface, logging, ws...
+├── examples/                   # hello, tour, class, coroutine, mn, linq, thread, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...
 ├── libraries/                  # catalog + independent official library repos (not submodules)
 ├── openspec/                   # capability specs + change proposals
@@ -535,7 +539,7 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 
 - `v0.1.0` is a foundation, not a production engine.
 - AOT does not support HTTPS, `wss://`, or `http.serve` over TLS yet; these fail explicitly. AOT supports `net.tcp_*` / `net.udp_*`, `ws.listen` / `ws.accept` / `ws.connect` over `ws://` / `ws.send` / `ws.recv`, `http.get` / `http.post` over `http://`, `http.serve` (literal port + named handler), plus `uuid.*`, `crypto.*`, and the `compress.*` round-trip (stored DEFLATE) in the generated C++ runtime.
-- Wasm has no networking and no real async scheduling.
+- Wasm has no networking and no parallel scheduling. `go` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
 - `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.
 - `app` packaging mode is still a console binary; no window/GPU host.
 - Android/iOS bridge sources are provided under `mobile/`; the app still owns packaging, signing, and store review. Platform-tagged `.wanglib` is the hot-update unit.
@@ -557,6 +561,7 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 - `docs/pprof.md` — function profiling.
 - `docs/analysis.md` — runtime analysis and NDJSON endpoint.
 - `docs/wasm.md` — Wasm bundle and JS API.
+- `docs/unity-webgl.md` — Unity WebGL single-thread VM integration.
 - `docs/hot-reload.md` — watch reload and `.wanglib` replacement.
 - `docs/cross-compilation.md` — six-target release matrix.
 - `docs/self-check.md` — the latest deep self-check and known gaps.

@@ -108,7 +108,10 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - `interface` + `implements` + 运行时动态分派，支持跨模块 `module.Interface`。
 - Java 风格注解标 class / field / method / global；`reflect.type_of`、`kind`、`fields`、`annotations`、`has`、`get`、`field_type`、`field_annotations`、`field_get`。
 - `let` / `var`、`if` / `else`、`while`、`for i in 0..n`、`break`、`continue`、`return`。
-- `go` 协程（线程级基础版）。
+- `go` 协程：native 为固定大小 M:N 工作线程池 + 每任务隔离 VM；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。
+- `thread.id` / `thread.available_parallelism` / `thread.yield_now` 运行时探测；wasm 分别返回 `0` / `1` / 协作让出。不开放裸线程创建 `thread.create`。
+- UFCS 扩展方法：首参数接收该类型的自由函数，可直接写成 `value.method(...)`。
+- 数组 / List 支持 LINQ 风格 `where` / `map` / `any` / `all` / `count` / `first`，谓词使用命名函数引用；匿名 lambda 为 `[planned]`。
 - `async fn` / `await` 语法 + 确定性同步求值；真正的状态机、调度器、取消、超时为 `[planned]`。
 - 内置泛型容器：`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`。
 - `as` 转换、字符串插值、原始字符串、数组。
@@ -187,6 +190,7 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 | `compress` | gzip / zlib（Base64 承载） | 可用 | 可用 | 可用（stored DEFLATE） |
 | `http` | HTTP/HTTPS 客户端 + 阻塞 HTTP/1.1 服务端 | 可用 | 报错 | `[partial]` AOT `http://` 客户端与 `http.serve` |
 | `gc` | 显式循环回收 | 可用 | 可用 | 可用 |
+| `thread` | `id`、`available_parallelism`、`yield_now` | 可用 | 可用（`0` / `1` / FIFO 让出） | 可用（`build-cpp`） |
 
 `uuid.new` / `uuid.v7` 当前使用 VM 进程内随机源，**不是密码学安全随机源（CSPRNG）**。不要用于密钥、令牌或安全敏感标识；CSPRNG 版本为 `[planned]`。
 
@@ -474,7 +478,7 @@ wang/
 │   ├── wang-aot/src/runtime.c # 原生字符串/打印/插件运行时
 │   ├── wang-cli/src/bundle.rs  # 旧 --vm trailer + 内嵌负载
 │   └── wang-wasm/src/lib.rs    # Wasm ABI 导出
-├── examples/                   # hello、tour、class、coroutine、tests、async、gc、interface、logging、ws...
+├── examples/                   # hello、tour、class、coroutine、mn、linq、thread、tests、async、gc、interface、logging、ws...
 ├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...
 ├── libraries/                  # 清单 + 独立官方库仓库（非 submodule）
 ├── openspec/                   # capability 规格 + change 提案
@@ -530,7 +534,7 @@ fn main() {
 
 - `v0.1.0` 是地基，不是生产引擎。
 - AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
-- Wasm 没有网络，也没有真正的 async 调度。
+- Wasm 没有网络，也没有并行调度；`go` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
 - `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
 - `app` 打包模式仍是控制台程序，没有窗口/GPU 宿主。
 - Android/iOS 桥接源码已在 `mobile/`；App 仍负责打包、签名与商店审核。平台标记的 `.wanglib` 是热更单元。
@@ -552,6 +556,7 @@ fn main() {
 - `docs/pprof.md` — 函数性能分析。
 - `docs/analysis.md` — 运行时分析与 NDJSON 端点。
 - `docs/wasm.md` — Wasm bundle 与 JS API。
+- `docs/unity-webgl.md` — Unity WebGL 单线程 VM 接入。
 - `docs/hot-reload.md` — watch 热重载与 `.wanglib` 替换。
 - `docs/cross-compilation.md` — 六目标发布矩阵。
 - `docs/self-check.md` — 最近一次深度自检与剩余缺口。

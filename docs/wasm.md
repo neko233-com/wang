@@ -136,11 +136,25 @@ const result = rt.call('score', [10, 20]);
 | `net.tcp_*` / `net.udp_*` | 不编译 `net` 模块；调用进入 `net_call` wasm32 桩，报错 `` `<name>` is not available in the WebAssembly runtime `` | `lib.rs` cfg；`builtins.rs` `net_call` | 浏览器内用 `fetch` / `WebSocket` 经 JS 桥实现，脚本侧经 extern 或包装命名空间调用 |
 | `ws.listen` / `ws.accept` / `ws.connect` / `ws.send` / `ws.recv` / `ws.close` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
 | `fs.read_to_string` / `write_string` / `exists` / `remove` / `create_dir_all` / `list_dir` / `cwd` / `canonicalize` | 进入 `fs_call` wasm32 桩，报错 `` `fs.<op>` is not available in the WebAssembly runtime `` | `builtins.rs` `fs_call` | 预置资源打进产物清单，经 JS 侧文件表/`fetch` 读取；持久化用 IndexedDB |
-| `time.sleep_ms` | 宿主 `sleep_ms` 默认实现基于线程睡眠，wasm32 无线程睡眠语义；BufferHost 式宿主为空操作。**行为与 native 不一致**：脚本不得依赖阻塞时长 | `host.rs`；`builtins.rs` `time.sleep_ms` | 异步延迟由 JS 调度；脚本侧避免在热路径上调用 |
-| `go` 协程 | wasm32 下直接报错：`coroutines are not available in the WebAssembly runtime yet`；native 解释器侧基础 `go` 已可用（`std::thread` 级，无 join/取消） | `interp.rs` `spawn_coroutine` | wasm 侧待并发模型定稿后再映射；首期 wasm 脚本为单线程执行 |
+| `time.sleep_ms` | 不阻塞浏览器主线程；作为协作让出点，先排空 `go` 任务队列，再调用宿主空实现。**不保证真实等待时长** | `builtins.rs` `time.sleep_ms`；`interp.rs` `drain_coroutines` | 需要真实延迟时由 JS 调度并在下一帧重新进入 |
+| `go` 协程 | 单线程 FIFO 协作队列：`go` 只入队，`time.sleep_ms` / `thread.yield_now()` / 程序退出时排空；任务运行到完成，不抢占、不并行 | `interp.rs` `spawn_coroutine` / `drain_coroutines` | Unity WebGL / 浏览器主线程可直接使用；CPU 密集任务需自行分片 |
+| `thread.id` / `thread.available_parallelism` | 分别恒为 `0` / `1` | `builtins.rs` | 用于单线程能力探测，不暴露浏览器 Worker 数 |
 | 原生线程 / 进程环境变量直读 | 不可用 | `host.rs` 默认实现读进程环境 | 由 JS 注入受控参数表 |
 
 > 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。`gc.collect` 与自动阈值回收同样可用；wasm 单线程下 `HEAP` 仍是线程本地（每个 wasm 实例一份）。
+
+### 5.1 Web / Unity WebGL 单线程模型
+
+Wasm 目标固定为单线程 VM，不创建 `std::thread`、不申请 SharedArrayBuffer、不假设 pthread：
+
+- 每个 WebAssembly 实例一份 `thread_local` VM；Unity WebGL 与浏览器页面主线程直接调用导出 ABI。
+- `go f(args)` 是**延迟任务**，不是 OS 线程。任务按 FIFO 入队，首个协作让出点开始执行。
+- `time.sleep_ms(ms)` 不阻塞页面，只排空当前 `go` 队列；`thread.yield_now()` 提供显式让出点。任务内部再次 `go` 时，新任务追加到队尾。
+- 同一时刻只有一个 Wang 执行栈。任务运行到完成，不抢占；CPU 密集任务必须自行拆分并插入 `thread.yield_now()`，否则会占满浏览器主线程。
+- `thread.id()` 恒为 `0`，`thread.available_parallelism()` 恒为 `1`，用于脚本探测单线程环境。
+- 脚本退出前 `drain_coroutines` 会执行完队列；未完成任务的错误写入 stderr，不改变主流程返回码。
+
+Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 StreamingAssets，用 `.jslib` 包装 `wang_alloc` / `wang_run_bundle` / `wang_free`，输出经 `wang_host_print` 回到 C# 或页面。具体 ABI 见第 2 节；不要在 WebGL 上调用 `fs` / `net` / `ws`，这些路径会显式报错。
 
 ## 6. 与其他目标的关系
 
@@ -150,10 +164,12 @@ const result = rt.call('score', [10, 20]);
 
 ## 7. 验收现状
 
-已达成（2026-12-06 22:10 实测）：
+已达成（2026-12-07 实测）：
 
 1. `wang build --target wasm examples\hello.wang -o dist` 退出码 0，产出 `index.html` / `wang_wasm.wasm` / `bundle.json` 三件套。
 2. 产物可由静态 HTTP 服务加载（CLI 输出给出 `python -m http.server` 预览命令）。
+3. `examples\coroutine.wang` 在 Node Wasm 冒烟中完整执行：两个 `go` 任务在 `time.sleep_ms` 让出点按 FIFO 运行，输出全部 worker tick / done 与 `main end`。
+4. `tests\wasm_coroutine_smoke.mjs` 断言单线程协程输出；`tests\wasm_smoke.mjs` 继续覆盖 hello/tour。
 
 仍待验 `[planned]`：
 

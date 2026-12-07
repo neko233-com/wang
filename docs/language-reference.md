@@ -598,7 +598,7 @@ fn main() {
 
 ## 12. 协程 `go` `[implemented]`（基础）
 
-> 状态：`[implemented]`（基础；截至 2026-12-06 21:25 构建实测）。
+> 状态：`[implemented]`（基础；截至 2026-12-07 构建实测）。
 > 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `go worker("hi");` 实测输出 `coro hi`，主流程继续执行。
 
 语法：`go 函数名(实参...);`，在一个独立执行流里启动自由函数调用：
@@ -616,11 +616,16 @@ fn main() {
 
 边界与已知约束：
 
-- 实现是 `std::thread::spawn` 级别的系统线程并发；**没有取消、没有 `join`、没有结构化生命周期**，主流程退出时未结束的启动流随之结束。
-- **不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于线程调度；`examples/coroutine.wang` 中两个 worker 的 tick 交错出现。
-- 被启动函数的 **panic 传播行为未定义**；错误处理语义后续补齐。
-- 等待协程结束目前只能靠 `time.sleep_ms` 之类的观察手段，没有同步原语。
-- 仅支持 Wang 代码内的自由函数；不能 `go` 一个 `extern fn`；wasm 运行时暂不提供协程。
+- 实现分两套调度：
+  - native：固定大小的工作线程池（M:N），`go` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。worker 数取 `available_parallelism()`，至少 1。
+  - wasm32：单线程协作式任务队列，`go` 只入队；`time.sleep_ms`、`thread.yield_now()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
+- **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
+- **执行模型是运行到完成**：`time.sleep_ms` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或阻塞感知扩容。这不是 Go runtime 的完整 goroutine 调度器。
+- worker 内 panic 会被捕获并打印 `[wang] a goroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
+- 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
+- 仅支持 Wang 代码内的自由函数；不能 `go` 一个 `extern fn`。匿名 `go func() { ... }()` 依赖闭包，当前未支持。
+- 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `go` 创建逻辑协程。
+- 线程信息命名空间：`thread.id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`thread.available_parallelism()`（native 返回池大小；wasm 恒为 1）、`thread.yield_now()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
 
 ## 13. 异步 async/await
 
@@ -726,7 +731,7 @@ error: `await` is only allowed inside an `async fn`
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
-| `go` 协程 | `[implemented]`（基础） | `std::thread::spawn` 级并发；无取消 / join / 结构化生命周期，见 §12 |
+| `go` 协程 | `[implemented]`（基础） | native 为固定工作线程池 M:N（运行到完成，阻塞调用占用 worker）；wasm32 为单线程 FIFO 协作队列；无取消 / channel / 抢占，见 §12 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `go`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
 | AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
@@ -741,7 +746,75 @@ error: `await` is only allowed inside an `async fn`
 | 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数 + trial-deletion 循环回收（`gc.collect` / 4096 次分配自动清扫）；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
 | LSP / 语法服务器 | `[planned]` | 暂无 |
 
-## 17. 参考命令
+## 17. 扩展方法与集合查询
+
+### 17.1 扩展方法（UFCS）
+
+扩展方法用普通自由函数声明，第一个参数是接收者类型；调用时写成普通方法：
+
+```wang
+class Player {
+    name: string;
+}
+
+fn greet(player: Player) -> string {
+    return "hi " + player.name;
+}
+
+fn shout(text: string) -> string {
+    return text.to_upper() + "!";
+}
+
+fn main() {
+    let p = new Player { name: "Neko" };
+    io.println(p.greet());
+    io.println("wang".shout());
+}
+```
+
+解析顺序：内置方法 → 结构体 / 接口方法 → 扩展函数。当前模块优先；其他模块的扩展必须是 `pub`；同优先级多个候选报歧义。没有 `extend Type { ... }` 声明块。
+
+### 17.2 集合查询
+
+`Array<T>` / `List<T>` 支持：
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `where` | `fn(T) -> bool` | 同容器 `T` |
+| `map` | `fn(T) -> R` | 同容器 `R` |
+| `any` / `all` | `fn(T) -> bool` | `bool` |
+| `count` | 无 / `fn(T) -> bool` | `int` |
+| `first` | 无 / `fn(T) -> bool` | `T` |
+
+```wang
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn square(n: int) -> int {
+    return n * n;
+}
+
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    xs.push(4);
+    let evens = xs.where(is_even);
+    io.println(evens);
+    io.println(evens.map(square));
+    io.println(xs.count(is_even));
+}
+```
+
+边界：
+
+- 谓词是**命名函数引用**，不是匿名 lambda；`xs.where(x => x > 0)` 当前不支持（闭包 `[planned]`）。
+- 函数引用不可捕获局部变量，不能作为 `go` 参数。
+- `build-cpp` 会把命名谓词内联为循环；`build-bin`（Cranelift）尚不支持 `List` 与函数值。
+
+## 18. 参考命令
 
 ```text
 wang run examples/hello.wang

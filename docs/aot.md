@@ -102,7 +102,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 | 反射 `reflect.*` | 已可用 | 类型/字段/注解元数据来自静态注册表；`class.wang` 反射样例产物与解释器一致；运行期动态反射覆盖面有限 |
 | 注解 | 已可用 | 写入静态反射表，不参与运行时代码生成 |
 | `extern fn` | `[partial]` | 解析与检查保留声明；AOT 代码生成遇到 `extern` 当前显式报错，不静默生成 |
-| `go` 协程 | 已可用 | `coroutine.wang` 产物跑通；1:1 线程级调度，无 join/取消；AOT 线程池与生命周期映射待做 |
+| `go` 协程 | 已可用 | `coroutine.wang` / `mn.wang` 产物跑通；C++ 运行时固定工作线程池（M:N，运行到完成），退出前 `w_join_all`；无取消 / 抢占 |
 | GC / 内存回收 | 已可用（显式） | `WValue` 使用 `shared_ptr` 容器；`gc.collect()` 在 C++ 运行时执行 trial-deletion 循环回收，实测 `examples\gc.wang` AOT 输出与解释器一致（`reachable collected=0` / `cycle collected=2`）。AOT 无自动阈值清扫；循环垃圾只在显式 `gc.collect()` 时清；不移动/压缩 |
 | `expr as Type` 强转 | `[implemented]` | `7 as float64` → `7.0`、`3.9 as int32` → `3`；解释器与 AOT 产物实测一致 |
 | Wasm 目标 | `[implemented]` | `--target wasm` 独立产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`）；见 [`./wasm.md`](./wasm.md) |
