@@ -252,7 +252,7 @@
 | R15 | `.wanglib` ABI 不兼容装载：字段/方法/布局变化后旧实例绑定新模块 | 装载后类型错位、调用失败、脏状态 | 中 | `.wanglib` 带 ABI 版本与校验和；装载前校验，不兼容则拒绝并报明确诊断；卸载旧模块后全量接管，不留共存绑定 | 装载报 ABI 版本不符；旧对象方法分派到新模块；字段读取错位 |
 | R16 | 体积目标被语法糖拖大：反射、注解、语法糖膨胀 AOT 产物 | 后端/客户端产物超标，违背"接近 Go"目标 | 中 | 建体积回归基线（R 节 v0.8 测量命令）；按功能裁剪未使用元数据；禁止靠砍泛型/反射换体积；每版对比基线 | AOT 产物相对 Go 对照持续上涨；未引用的反射/注解被打入产物 |
 
-## 6. 并行开发车道（31 条：①–⑳ 保留，新增 ㉑–㉛；并发上限 16）
+## 6. 并行开发车道（32 条：①–⑳ 保留，新增 ㉑–㉜；并发上限 16）
 
 **公共契约文件**（不得被单车道独占；变更必须先写/改 spec，串行排队）：`ast.rs`、`parser.rs`、`checker.rs`、`builtins.rs`、`manifest.rs`、`lib.rs`（模块注册表）、`main.rs`（CLI 命令接线）。其余文件按下表独占。
 
@@ -289,6 +289,7 @@
 | LX-29 | 可观测性 | `wang pprof` inclusive 调用表；`wang analysis` 堆槽位/栈/profile/错误快照；TCP NDJSON 供 agent 流式读取 | `profiler.rs`、`analysis.rs`、`docs/pprof.md`、`docs/analysis.md`、`openspec/specs/profiler/`、`openspec/specs/runtime-analysis/` | LX-05 | 解释器性能与线上诊断 | `[implemented]` 基础版；AOT/wasm 未插桩，heap 只有存活槽位数，不是字节/RSS | `wang pprof examples\tour.wang --json`；`wang analysis examples\hello.wang --json`；`--serve` 查询 `status/heap/quit` |
 | LX-30 | 构建 profile | server / app / lib 三种交付模式、`WANG_MODE_*`、`wang.pack.json`、链接裁剪 | `codegen.rs` 的 `BuildMode`、`crates/wang-cli/src/main.rs`（契约排队） | LX-07、LX-19 | 场景化产物与可追溯打包元数据 | `[implemented]`；app 仍是控制台程序，窗口/GPU 宿主 `[planned]`；`build-bin --mode lib` 已拒绝 | server/app 产物输出一致；`wang.pack.json` 的 mode/target 正确；`build --mode lib` 出 `.wanglib` |
 | LX-31 | wangui 原生 UI | mygo 思想的独立 UI/framebuffer 库；窗口、矩形、文本、按钮、纵向堆叠；三平台 CI | `github.com/neko233-com/wangui`（独立仓库，不占 wang 文件所有权） | 无（与 LX-16 解耦） | Wang 官方 UI 宿主库 | `[partial]`；Rust 库 + demo + 截图 + 三平台 CI success（run 47682596737）已通；Wang 绑定、布局引擎、输入控件、wgpu 未实现 | `cargo test` / `cargo build --example demo --release`；CI 三平台 success |
+| LX-32 | 第三方库生态（后端优先） | Postgres 驱动、Hibernate 风格 ORM、MongoDB、Kafka client、NATS/RabbitMQ、ES/ClickHouse；每个库独立 Git 仓库 | `docs/library-roadmap.md`（独占文档）、`libraries/libraries.json`；各库目录归各自仓库 | LX-10（网络）、LX-15（反射）；二进制协议另需 B1 hex 传输 | 可独立 clone、解释器/AOT 双通的后端库 | `[planned]`；现有 11 库已交付（74 tests，AOT 全绿）；下一批按路线图 W1–W8 推进，前置为 `net.tcp_*_hex` 与 `reflect.new`/`field_set` | `wang task test-libraries`；`wang task aot-libraries`；每个库独立 repo + tag + README 状态
 
 ### 车道依赖顺序与调度规则
 
@@ -310,8 +311,9 @@
   - LX-26：依赖 LX-04（运行时）与 LX-07（AOT）完成后入队。
   - LX-27：依赖 LX-19（构建入口）完成后入队；容器构建验证需要 Docker 主机。
   - LX-28：依赖 LX-18（wanglib 格式）完成后入队；宿主桥接由应用侧集成。
+  - LX-32：外部库生态，仓库独立，随时可与主线并行；二进制协议库（Kafka/Mongo/RabbitMQ）先做 B1 `net.tcp_*_hex`，ORM 先做 B2 `reflect.new`/`field_set`；两者属 LX-10/LX-15 的契约改动，需 spec 排队。
 
-**调度规则**：并发上限 16 个 sub agent；共 31 条车道排队执行。每轮只调度"依赖全部完成且无契约冲突"的就绪车道；超出 16 并发上限时，未入队车道在队列等待空位；契约文件相关改动串行排队，不占用并发额度做并行修改。16 路并行是上限，不是必须凑满；发布收口阶段只允许单线程复核。
+**调度规则**：并发上限 16 个 sub agent；共 32 条车道排队执行。每轮只调度"依赖全部完成且无契约冲突"的就绪车道；超出 16 并发上限时，未入队车道在队列等待空位；契约文件相关改动串行排队，不占用并发额度做并行修改。16 路并行是上限，不是必须凑满；发布收口阶段只允许单线程复核。
 
 ## 7. 并行执行协议
 

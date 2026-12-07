@@ -49,6 +49,12 @@ cmds = [
     "{{WANG}} test libraries\\wang-cache\\tests\\test_cache.wang -j 4",
     "{{WANG}} test libraries\\wang-guava\\tests\\test_guava.wang -j 4",
     "{{WANG}} test libraries\\wang-dborm\\tests\\test_dborm.wang -j 4",
+    "{{WANG}} test libraries\\wang-kafka\\tests\\test_kafka.wang -j 4",
+    "{{WANG}} test libraries\\wang-jwt\\tests\\test_jwt.wang -j 4",
+    "{{WANG}} test libraries\\wang-id\\tests\\test_id.wang -j 4",
+    "{{WANG}} test libraries\\wang-csv\\tests\\test_csv.wang -j 4",
+    "{{WANG}} test libraries\\wang-mail\\tests\\test_mail.wang -j 4",
+    "{{WANG}} test libraries\\wang-prometheus\\tests\\test_prometheus.wang -j 4",
 ]
 
 [tasks.aot-libraries]
@@ -69,6 +75,18 @@ cmds = [
     "build\\aot-lib-wang-guava\\smoke.exe",
     "{{WANG}} build-cpp libraries\\wang-dborm\\tests\\smoke.wang -o build\\aot-lib-wang-dborm",
     "build\\aot-lib-wang-dborm\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-kafka\\tests\\smoke.wang -o build\\aot-lib-wang-kafka",
+    "build\\aot-lib-wang-kafka\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-jwt\\tests\\smoke.wang -o build\\aot-lib-wang-jwt",
+    "build\\aot-lib-wang-jwt\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-id\\tests\\smoke.wang -o build\\aot-lib-wang-id",
+    "build\\aot-lib-wang-id\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-csv\\tests\\smoke.wang -o build\\aot-lib-wang-csv",
+    "build\\aot-lib-wang-csv\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-mail\\tests\\smoke.wang -o build\\aot-lib-wang-mail",
+    "build\\aot-lib-wang-mail\\smoke.exe",
+    "{{WANG}} build-cpp libraries\\wang-prometheus\\tests\\smoke.wang -o build\\aot-lib-wang-prometheus",
+    "build\\aot-lib-wang-prometheus\\smoke.exe",
 ]
 
 [tasks.run]

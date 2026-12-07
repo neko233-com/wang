@@ -2,6 +2,10 @@
 
 Wang delivers official capability through two channels.
 
+Future libraries (Postgres, ORM, MongoDB, Kafka client, message queues) and their
+blocking prerequisites are planned in
+[`library-roadmap.md`](./library-roadmap.md).
+
 ## 1. Built-in packages
 
 Built-in packages are embedded in the compiler and VM with `include_str!`. They
@@ -56,11 +60,17 @@ branches, and local paths, so the parent repository only needs a catalog.
 
 | Repository | Tag | Status | Interpreter | AOT | Purpose |
 |---|---|---|---|---|---|
-| `wang-redis` | `v0.1.0` | implemented | yes | yes | RESP2 client over TCP, offline RESP codec |
-| `wang-cache` | `v0.1.0` | implemented | yes | yes | In-process TTL cache |
+| `wang-redis` | `v0.2.0` | implemented | yes | yes | RESP2 client over TCP: strings, hashes, lists, keys, scan, pipeline, offline RESP codec |
+| `wang-cache` | `v0.2.0` | implemented | yes | yes | In-process TTL cache with optional LRU capacity |
 | `wang-guava` | `v0.1.0` | implemented | yes | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | `wang-dborm` | `v0.1.0-alpha.1` | partial | yes (pool/builders) | yes (pool/builders) | Connection pool, sessions, repository SQL builder; in-memory driver until a binary-safe wire lands |
-| `wang-mysql` | `v0.1.0-alpha.1` | partial | yes (builders) | no (wire) | SQL builders and protocol groundwork; wire client waits for binary-safe transport |
+| `wang-mysql` | `v0.2.0-alpha.2` | partial | yes (builders) | yes (builders); no (wire) | SQL builders (join/group by/having, batch insert, upsert, placeholders) and protocol groundwork; wire client waits for binary-safe transport |
+| `wang-kafka` | `v0.1.0-alpha.1` | partial | yes (codec) | yes (codec) | Kafka wire codec: primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
+| `wang-jwt` | `v0.1.0` | implemented | yes | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
+| `wang-id` | `v0.1.0` | implemented | yes | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
+| `wang-csv` | `v0.1.0` | implemented | yes | yes | RFC 4180 CSV parse/stringify: quoted fields, CRLF, BOM, object rows |
+| `wang-mail` | `v0.1.0` | implemented | yes | yes | MIME message builder (RFC 2047 header, base64 body, dot stuffing) and SMTP commands |
+| `wang-prometheus` | `v0.1.0` | implemented | yes | yes | Prometheus text-format registry: counters, gauges, histograms, labels |
 
 "Implemented" means the listed surface has tests and both the interpreter and
 AOT smoke pass. It does not mean every feature in the library's README is
@@ -120,10 +130,10 @@ The parent repository does not vendor library contents.
 ./scripts/sync-libraries.sh --pull
 ```
 
-Each child directory is a normal Git repository with its own `origin`. The five
-external repositories are published on GitHub with `main` and version tags;
-consumers can pin a tag, a commit, or a local `path`. A missing remote still
-produces a warning and leaves local work intact.
+Each child directory is a normal Git repository with its own `origin`. The
+eleven external repositories are published on GitHub with `main` and version
+tags; consumers can pin a tag, a commit, or a local `path`. A missing remote
+still produces a warning and leaves local work intact.
 
 ### Library rules
 
@@ -151,9 +161,25 @@ wang task aot-libraries
 ```
 
 `test-builtin` runs datetime 7, cron 5 and cli 3 tests. `test-libraries` runs
-the 21 external library tests. `aot-libraries` builds and runs the AOT smoke for
-the built-in packages plus all five external repositories; the MySQL and DBORM
-smokes cover builders only, not a network connection.
+the 74 external library tests (redis 6, mysql 7, cache 7, guava 6, dborm 6,
+kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6). `aot-libraries` builds and
+runs the AOT smoke for the built-in packages plus all eleven external
+repositories; the MySQL, DBORM and Kafka smokes cover codecs and builders only,
+not a network connection.
+
+Smoke programs must print newline-free payloads (hex, numbers, labels) when
+they carry CRLF. Three backend gaps are known and deliberately avoided rather
+than hidden:
+
+- AOT stdout on Windows translates `\n` to CRLF (and turns an existing `\r\n`
+  into `\r\r\n`), so a byte diff of raw wire frames fails even when the library
+  bytes are correct.
+- The interpreter prints a JSON string value with quotes; AOT prints it bare.
+  Smoke output therefore goes through `json.as_string` / `json.as_i64`.
+- `string.substr` is character-indexed in the interpreter and byte-indexed in
+  AOT. Libraries that parse byte-length protocols keep their slicing on ASCII
+  (hex, base64, CRLF headers), and `wang-mail`'s ASCII check walks the hex form
+  instead of slicing multibyte text.
 
 ### Adding a library
 
@@ -178,9 +204,30 @@ smokes cover builders only, not a network connection.
 - `wang-mysql` has no wire client yet. MySQL's handshake and result packets are
   binary; `net.tcp_recv` returns a lossy UTF-8 `String`, so a correct client
   needs a binary-safe `bytes` type or a native host extension.
-- `wang-redis` covers RESP2 commands used by the library; RESP3, cluster,
-  Sentinel, transactions, Lua, connection pools, and binary-safe values are
-  planned.
+- `wang-redis` covers the RESP2 commands used by the library (strings, hashes,
+  lists, keys, scan, pipeline). RESP3, cluster, Sentinel, transactions, Lua,
+  Pub/Sub receive loops, connection pools, and binary-safe values are planned.
+  Keys are encoded as raw strings, so untrusted keys must be validated.
+- `wang-cache` is in-process only: no cross-process locking, no persistence, no
+  background sweeper. Expiry is lazy and the empty string is the missing
+  sentinel.
+- `wang-kafka` ships the wire codec, not a client. `net.tcp_recv` returns a
+  lossy UTF-8 `String`, so broker responses containing record batches would be
+  corrupted; a real client needs a binary-safe `bytes` value or a hex
+  transport. `wss://`-style TLS is not involved, but SASL is not implemented.
+- `wang-jwt` implements HS256 only. RS/ES/EdDSA algorithms and JWKS fetching are
+  planned; verification compares signatures in constant time but does not
+  enforce `nbf`, and callers must check `exp` with `is_expired`.
+- `wang-id` generates Snowflake IDs in-process. Node IDs are not coordinated
+  across machines; two processes with the same node ID on the same clock will
+  collide by design.
+- `wang-csv` targets RFC 4180 text. It reads whole files as strings; there is no
+  streaming reader, and delimiter/quote characters are fixed to `,` and `"`.
+- `wang-mail` builds MIME messages and speaks enough SMTP to send them. It does
+  not implement STARTTLS, OAuth2, attachments, or MIME multipart parsing.
+- `wang-prometheus` renders the text exposition format. It is a registry, not an
+  HTTP endpoint: serve `registry.render()` from your own handler, and there is
+  no pushgateway or OpenMetrics protobuf support.
 - `datetime` does not embed the IANA time-zone database. It supports UTC and
   fixed offsets; DST and named zones are planned.
 - `cron` implements five fields. Seconds, aliases such as `@daily`, and

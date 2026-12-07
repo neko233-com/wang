@@ -36,31 +36,31 @@
       "name": "wang-redis",
       "path": "libraries/wang-redis",
       "remote": "https://github.com/neko233-com/wang-redis.git",
-      "tag": "v0.1.0",
+      "tag": "v0.2.0",
       "status": "implemented",
       "aot": true,
-      "tests": 3,
-      "description": "RESP2 Redis client for native Wang: strings, hashes, lists, publish, auth, select"
+      "tests": 6,
+      "description": "RESP2 Redis client for native Wang: strings, hashes, lists, keys, scan, pipeline, auth, select"
     },
     {
       "name": "wang-mysql",
       "path": "libraries/wang-mysql",
       "remote": "https://github.com/neko233-com/wang-mysql.git",
-      "tag": "v0.1.0-alpha.1",
+      "tag": "v0.2.0-alpha.2",
       "status": "partial",
       "aot": "partial",
-      "tests": 3,
-      "description": "SQL builders and MySQL protocol groundwork; builders pass AOT, wire client awaits binary-safe bytes"
+      "tests": 7,
+      "description": "SQL builders (join/group by/having, batch insert, upsert, placeholder binding) and MySQL protocol groundwork; wire client awaits binary-safe bytes"
     },
     {
       "name": "wang-cache",
       "path": "libraries/wang-cache",
       "remote": "https://github.com/neko233-com/wang-cache.git",
-      "tag": "v0.1.0",
+      "tag": "v0.2.0",
       "status": "implemented",
       "aot": true,
-      "tests": 3,
-      "description": "Small in-process TTL cache for game backends and tests"
+      "tests": 7,
+      "description": "In-process TTL cache with optional LRU capacity, peek, eviction and hit-rate counters"
     },
     {
       "name": "wang-guava",
@@ -81,6 +81,66 @@
       "aot": "builder/pool yes; wire no",
       "tests": 6,
       "description": "Connection pool, sessions, repository SQL builder; in-memory driver only until binary-safe wire lands"
+    },
+    {
+      "name": "wang-kafka",
+      "path": "libraries/wang-kafka",
+      "remote": "https://github.com/neko233-com/wang-kafka.git",
+      "tag": "v0.1.0-alpha.1",
+      "status": "partial",
+      "aot": true,
+      "tests": 10,
+      "description": "Kafka wire codec: big-endian/varint primitives, CRC32C, request frames (ApiVersions, Metadata, Produce, Fetch), record batch v2, response decoding; no TCP client"
+    },
+    {
+      "name": "wang-jwt",
+      "path": "libraries/wang-jwt",
+      "remote": "https://github.com/neko233-com/wang-jwt.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 5,
+      "description": "JWT HS256 signing, verification and claims helpers with a self-contained base64url codec"
+    },
+    {
+      "name": "wang-id",
+      "path": "libraries/wang-id",
+      "remote": "https://github.com/neko233-com/wang-id.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 6,
+      "description": "Snowflake IDs (41/10/12), deterministic clock injection, rollback clamping, parse helpers and Base62"
+    },
+    {
+      "name": "wang-csv",
+      "path": "libraries/wang-csv",
+      "remote": "https://github.com/neko233-com/wang-csv.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 7,
+      "description": "RFC 4180 CSV parse/stringify, quoted fields, CRLF and BOM handling, object rows"
+    },
+    {
+      "name": "wang-mail",
+      "path": "libraries/wang-mail",
+      "remote": "https://github.com/neko233-com/wang-mail.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 8,
+      "description": "MIME message builder (RFC 2047 subject, base64 body, dot stuffing) and SMTP client commands"
+    },
+    {
+      "name": "wang-prometheus",
+      "path": "libraries/wang-prometheus",
+      "remote": "https://github.com/neko233-com/wang-prometheus.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 6,
+      "description": "Prometheus text-format registry: counters, gauges, histograms, labels, deterministic render"
     }
   ]
 }

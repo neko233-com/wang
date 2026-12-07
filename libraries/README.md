@@ -38,22 +38,32 @@ Git tags (and local paths), so each library is consumed like a Go module.
 
 | Repository | Tag | Status | AOT | Purpose |
 |---|---|---|---|---|
-| `wang-redis` | `v0.1.0` | implemented | yes | RESP2 client for native Wang; offline codec and live TCP path tested |
-| `wang-mysql` | `v0.1.0-alpha.1` | partial | builder yes; wire no | SQL builders and protocol groundwork; wire client blocked on binary-safe bytes |
-| `wang-cache` | `v0.1.0` | implemented | yes | In-process TTL cache |
+| `wang-redis` | `v0.2.0` | implemented | yes | RESP2 client for native Wang: strings, hashes, lists, keys, scan, pipeline; offline codec and live TCP path tested |
+| `wang-mysql` | `v0.2.0-alpha.2` | partial | builder yes; wire no | SQL builders (join/group by/having, batch insert, upsert, placeholder binding) and protocol groundwork; wire client blocked on binary-safe bytes |
+| `wang-cache` | `v0.2.0` | implemented | yes | In-process TTL cache with optional LRU capacity, peek and hit-rate counters |
 | `wang-guava` | `v0.1.0` | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | `wang-dborm` | `v0.1.0-alpha.1` | partial | pool/builder yes; wire no | Connection pool, sessions, repository SQL builder; in-memory driver only |
+| `wang-kafka` | `v0.1.0-alpha.1` | partial | yes (codec) | Kafka wire codec: big-endian/varint primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
+| `wang-jwt` | `v0.1.0` | implemented | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
+| `wang-id` | `v0.1.0` | implemented | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
+| `wang-csv` | `v0.1.0` | implemented | yes | RFC 4180 CSV parse/stringify with quoted fields, CRLF and BOM handling |
+| `wang-mail` | `v0.1.0` | implemented | yes | MIME message builder and SMTP client commands over native TCP |
+| `wang-prometheus` | `v0.1.0` | implemented | yes | Prometheus text-format registry: counters, gauges, histograms, labels |
 
-Test totals: redis 3, mysql 3, cache 3, guava 6, dborm 6 — 21 external library
-tests. Built-in package tests add datetime 7, cron 5 and cli 3. AOT smokes pass
-for every `implemented` external library; Redis is also verified against a live
-TCP mock under AOT. `wang-dborm` AOT covers the pool, session and SQL builder,
-not a network driver.
+Test totals: redis 6, mysql 7, cache 7, guava 6, dborm 6, kafka 10, jwt 5,
+id 6, csv 7, mail 8, prometheus 6 — 74 external library tests. Built-in
+package tests add datetime 7, cron 5 and cli 3. AOT smokes pass for every
+external library and match the interpreter byte for byte. `wang-dborm` AOT
+covers the pool, session and SQL builder, not a network driver.
 
-The GitHub remotes listed above are live and track `main`; tags `v0.1.0` (or
-`v0.1.0-alpha.1` for the partial MySQL and DBORM libraries) are pushed. A
-consumer can pin either a tag or a commit, or use a local `path` while
-developing.
+`wang-kafka` is `partial` for one reason: `net.tcp_recv` returns a lossy UTF-8
+`String`, so a real broker connection would corrupt binary record batches. The
+codec is complete and tested against captured frame layouts; a client lands only
+after Wang grows a binary-safe `bytes` value or a hex transport.
+
+The GitHub remotes listed above are live and track `main`; each repository's
+tag matches the table. A consumer can pin either a tag or a commit, or use a
+local `path` while developing.
 
 ## Sync
 
