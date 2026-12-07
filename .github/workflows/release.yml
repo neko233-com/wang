@@ -35,7 +35,7 @@ jobs:
           echo "resolved version: $version"
 
   test:
-    name: Test workspace
+    name: Release gates
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,8 +45,22 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: workspace-test
+      - name: Ensure C++ compiler
+        run: command -v g++ || (sudo apt-get update && sudo apt-get install -y g++)
       - name: cargo test
         run: cargo test --workspace
+      - name: cargo build release CLI
+        run: cargo build --release -p wang-cli
+      - name: Wang conformance tests
+        run: ./target/release/wang test examples/tests.wang -j 8
+      - name: AOT consistency across seven samples
+        run: bash scripts/verify-aot.sh ./target/release/wang
+      - name: Wasm bundle smoke
+        run: |
+          ./target/release/wang build examples/tour.wang --target wasm -o dist-wasm
+          node tests/wasm_smoke.mjs dist-wasm
+      - name: Site smoke
+        run: node tests/site_smoke.mjs
 
   build:
     name: Build ${{ matrix.target }}
@@ -64,6 +78,9 @@ jobs:
             cross: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            cross: false
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
             cross: false
           - os: macos-latest
             target: aarch64-apple-darwin

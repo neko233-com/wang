@@ -163,6 +163,12 @@ if ($arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
 }
 $assetName = "wang-$ver-$target.zip"
 $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+if (-not $asset -and $arch -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
+    Write-Host "[wang] 该版本没有 Windows ARM64 资产，回退到 x64（Windows ARM64 通过 x64 仿真运行）。" -ForegroundColor Yellow
+    $target = "x86_64-pc-windows-msvc"
+    $assetName = "wang-$ver-$target.zip"
+    $asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+}
 if (-not $asset) {
     $available = ($release.assets | ForEach-Object { $_.name }) -join ", "
     throw "Release v$ver 没有 $assetName。现有文件：$available"

@@ -159,31 +159,8 @@ jobs:
       - name: Ensure C++ compiler
         run: command -v g++ || (sudo apt-get update && sudo apt-get install -y g++)
 
-      - name: Capture interpreter baseline
-        run: ./target/release/wang run examples/tour.wang > /tmp/interp.txt
-
-      - name: AOT build native binary
-        run: ./target/release/wang build examples/tour.wang --target native -o dist
-
-      - name: Run AOT product and compare stdout
-        run: |
-          bin="$(find dist -maxdepth 2 -type f -perm -u+x | head -n1)"
-          if [ -z "$bin" ]; then
-            echo "::error::no executable AOT binary found under dist/"
-            exit 1
-          fi
-          echo "AOT binary: $bin"
-          "$bin" > /tmp/aot.txt
-          # 硬门禁：解释器与 AOT 产物 stdout 必须逐字节一致；
-          # 有差异即失败，并打印两份输出便于排查。本步骤不设 continue-on-error。
-          if ! diff -u /tmp/interp.txt /tmp/aot.txt; then
-            echo "::error::AOT output differs from interpreter baseline"
-            echo "--- interpreter (/tmp/interp.txt) ---"
-            cat /tmp/interp.txt
-            echo "--- AOT (/tmp/aot.txt) ---"
-            cat /tmp/aot.txt
-            exit 1
-          fi
+      - name: AOT consistency across seven samples
+        run: bash scripts/verify-aot.sh ./target/release/wang
 
   docs:
     name: Required docs audit

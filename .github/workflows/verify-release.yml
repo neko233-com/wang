@@ -7,11 +7,40 @@ on:
         description: Release tag to verify
         required: true
         default: v0.1.0
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
+  assets:
+    name: Verify asset matrix
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check six expected assets in SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          base="https://github.com/neko233-com/wang/releases/download/${TAG}"
+          curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
+          targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin"
+          if [ "$TAG" = "v0.1.0" ]; then
+            echo "::warning::v0.1.0 predates Windows ARM64; verifying five assets"
+          else
+            targets="$targets aarch64-pc-windows-msvc"
+          fi
+          for target in $targets; do
+            if ! grep -q "  wang-${ver}-${target}\." SHA256SUMS; then
+              echo "::error::missing asset for ${target} in SHA256SUMS"
+              exit 1
+            fi
+          done
+          echo "all expected target assets present"
+
   unix:
     name: Verify ${{ matrix.os }}
     strategy:
@@ -20,7 +49,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Download, checksum, run, install
@@ -57,7 +86,7 @@ jobs:
     name: Verify windows-latest
     runs-on: windows-latest
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: Download, checksum, run, install
         shell: pwsh
