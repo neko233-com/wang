@@ -147,9 +147,9 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 | 产物 | 体积 |
 |---|---|
-| `build-bin` hello（内嵌插件宿主） | 约 3.6 MiB，单文件 |
-| `build-bin` hello（`--no-plugins`） | 约 140 KiB，单文件 |
-| `build-cpp` hello | 约 549 KiB |
+| `build-bin` hello（内嵌插件宿主） | 约 3.48 MB，单文件 |
+| `build-bin` hello（`--no-plugins`） | 约 0.14 MB，单文件 |
+| `build-cpp` hello | 约 0.54 MB |
 
 体积会随程序、优化和链接器变化；这里只记录量级，不作为跨机器承诺。
 
