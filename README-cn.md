@@ -68,15 +68,15 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[implemented: 整模块替换]` |
 
-`wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。首个子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast 和 `io.print*`。class、集合、方法、`async`/`await`、`wang func`、反射和大多数标准库命名空间会在构建期明确报错，此时 `build-bin` 会打印原因并自动回退到自包含 VM 包（等价于 `--vm`），保证 `Channel` / `Task` 程序也能产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链。
+`wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。原生子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast、`io.print*`、`time.*`、`wang func`、`task.launch`、`Channel<T>`、`Task`、`Cancellation` 与协作取消。Channel 和 Task 跑在可增长的 M:N 原生工作池上，不是每个任务一条 OS 线程。class、集合、方法、`async`/`await`、`channel.select`、反射和大多数标准库命名空间会在构建期明确报错。
 
-传 `--vm` 可强制使用“运行时 + 内嵌 `.wanglib`”包。`build-cpp` 走 wang2cpp + C++ 编译器，是完整语言面的原生路径，现已覆盖 `Channel<T>`、`Task`、`CancellationToken`、`wang func` 以及带协作取消的 `task.launch` / `launch_with`。Cranelift 子集拒绝某个本机构建时，`build-bin` 会打印原因并回退到自包含 VM 包，程序仍产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链；交叉构建（`--target`）不回退，直接以 AOT 原因失败，因为 bundle 只能运行在宿主平台。
+传 `--vm` 可强制使用“运行时 + 内嵌 `.wanglib`”包。`build-cpp` 走 wang2cpp + C++ 编译器，仍是 class、集合、反射等完整语言面的原生路径。Cranelift 子集拒绝某个本机构建时，`build-bin` 会打印原因并回退到自包含 VM 包，程序仍产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链；交叉构建（`--target`）不回退，直接以 AOT 原因失败，因为 bundle 只能运行在宿主平台。
 
 ### 热插件与极致性能
 
 AOT 二进制默认开启插件宿主。CLI 在构建时读取当前平台的 `wang_host` 运行时并把它嵌进可执行文件，所以产物仍然只有一个文件：不需要额外分发 `wang_host.dll` / `libwang_host.so`。启动时 `wang_plugin_bootstrap()` 检查 `WANG_PLUGIN`；设置后把内嵌宿主解压到临时文件、加载、把模块路径交给宿主，并在操作系统允许时立即删除临时文件。未设置 `WANG_PLUGIN` 时直接执行 AOT `main`，不会写任何宿主文件。
 
-传 `--no-plugins` 会把 bootstrap 和内嵌宿主一起编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有解压、没有解释器、也没有插件负载。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。hello-world 实测：内嵌宿主约 3.6 MiB，`--no-plugins` 约 140 KiB。
+传 `--no-plugins` 会把 bootstrap 和内嵌宿主一起编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有解压、没有解释器、也没有插件负载。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。hello-world 实测：内嵌宿主约 3.48 MB，`--no-plugins` 约 0.14 MB。
 
 交叉编译使用 Cranelift 目标查询加目标 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-gnu-gcc`）或 `CC_<清洗后的 triple>`：
 

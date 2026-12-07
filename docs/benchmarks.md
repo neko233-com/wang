@@ -15,6 +15,8 @@ Each row is the median of 3–5 runs after warm-up unless noted. Sizes use MB wi
 | Channel ping-pong, 200,000 round trips | 604 ms | 123 ms | 4.9× slower |
 | Channel ping-pong, 200,000, `build-cpp` native | 300–313 ms | 123 ms | 2.4–2.5× slower |
 | Spawn 1,000 coroutines + one channel send, `build-cpp` native | 7–9 ms | 1 ms | 7–9× slower |
+| Channel ping-pong, 200,000, `build-bin` Cranelift AOT | 137–141 ms | 123 ms | 1.1–1.15× slower |
+| Spawn 1,000 coroutines + one channel send, `build-bin` Cranelift AOT | 7–9 ms | 1 ms | 7–9× slower |
 | Peak RSS, 200,000 ping-pong | 10.48 MB | 9.74 MB | +0.74 MB |
 | Peak RSS, 1e9 AOT CPU loop | 7.20 MB | 9.03 MB | −1.83 MB |
 | Binary, hello AOT `--no-plugins` | 0.14 MB | 1.59 MB | 11× smaller |
@@ -44,12 +46,11 @@ machine is dominated by process launch, not Wang initialization.
 - **AOT binaries are smaller than Go** when plugins are disabled. The plugin
   host is the price of hot-loading; gateways that do not need it should build
   with `--no-plugins`.
-- **Cranelift AOT does not support Channel/Task/Cancellation yet.** `build-bin`
-  detects that and falls back to the self-contained VM bundle; the fallback
-  preserves semantics at interpreter speed and needs no C++/Rust toolchain at
-  build time. `build-cpp` (wang2cpp) now has native Channel/Task/Cancellation
-  and is the path for full-surface native concurrency; it is not used for the
-  Go comparison above because it requires a C++ compiler at build time.
+- **Cranelift AOT now lowers Channel/Task/Cancellation natively.** `build-bin`
+  no longer falls back for these primitives; `wang func` and `task.launch` run on
+  the AOT runtime's M:N worker pool, and blocking channel/task waits participate
+  in cooperative cancellation. `build-cpp` remains the full-language path when
+  `class`, collections or reflection are required.
 
 ## Reproduce
 
@@ -67,6 +68,10 @@ go build -trimpath -ldflags "-s -w" -o benchmarks\go\bin\cpu.exe benchmarks\go\c
 # AOT (needs MSVC on PATH; use vcvars64.bat)
 target\release\wang.exe build-bin benchmarks\wang\cpu_aot_big.wang -o build\bench-cpu-aot-big --no-plugins
 .\build\bench-cpu-aot-big\cpu_aot_big.exe
+target\release\wang.exe build-bin benchmarks\wang\pingpong_aot.wang -o build\bench-aot-pingpong --no-plugins
+.\build\bench-aot-pingpong\pingpong_aot.exe
+target\release\wang.exe build-bin benchmarks\wang\spawn_aot.wang -o build\bench-aot-spawn --no-plugins
+.\build\bench-aot-spawn\spawn_aot.exe
 ```
 
 `benchmarks\run.ps1` runs the interpreter and Go rows and prints a table; AOT

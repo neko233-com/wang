@@ -53,18 +53,21 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 字符串：`+`、`==` / `!=`、`<` / `<=` / `>` / `>=`；插值中的 `int` / `uint` / `float` / `bool` / `string` 会转字符串。
 - 内建：`io.print`、`io.println`，支持 `string` / 整数 / 浮点 / `bool`。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
+- `wang func`、`task.launch`、`task.launch_with`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
+- 协作取消：`cancel.token`、`token.cancel`、`task.cancel`、`task.join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
+- AOT 任务使用固定上限的 M:N 工作线程池（默认最多 32 个热线程，阻塞时按需增长到 1024），不再为每个 `wang func` 创建一条 OS 线程。
 - 原生 `main(int argc, char** argv)` 包装器。
 
 ### 3.2 明确不支持（构建期报告原因）
 
 - `class` / `struct` / `interface`、字段访问、方法调用、构造字面量。
 - `List` / `Map` / `Set` / `Queue` / 数组 / 索引。
-- `async` / `await`、`wang func` / spawn、`Channel` / `Task` / `Cancellation`、协程调度。
-- 全局可变变量、反射、注解读取。
-- 除 `io.print*` 外的大多数内置库命名空间。
+- `async` / `await`；`channel.select`、反射、注解读取。
+- 全局可变变量。
+- 除 `io.print*`、`time.*`、`channel.*`、`task.*`、`cancel.*` 外的多数内置库命名空间。
 - `main(args: [string])`。
 
-遇到不支持的特性时，编译器打印 `AOT does not support ...` 的具体原因。非交叉的 `build-bin` 随后回退到自包含 VM 包（stderr 明确提示）；`--target` 交叉构建直接失败；`--vm` 可在一开始就强制 bundle。完整语言面原生编译用 `build-cpp`，它已覆盖 `Channel` / `Task` / `Cancellation`。
+遇到不支持的特性时，编译器打印 `AOT does not support ...` 的具体原因。非交叉的 `build-bin` 随后回退到自包含 VM 包（stderr 明确提示）；`--target` 交叉构建直接失败；`--vm` 可在一开始就强制 bundle。`build-cpp` 仍是完整语言面的原生路径（需要 C++ 工具链）。
 
 ## 4. 命令
 
@@ -134,8 +137,8 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 缓存目录：`<out>/.wang-aot/`。
 
-- `runtime.c` 只写一次；
-- 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>[_appended].<obj|o>` 缓存，不会每次重编；
+- 运行时 C 源按 `runtime_<hash>.c` 写一次；hash 同时覆盖 `runtime.c` 与任务 thunk，改运行时或改签名会自动失效；
+- 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>[_appended]_<hash>.<obj|o>` 缓存，不会每次重编；
 - 宿主以尾部载荷追加，不生成 `host_blob.c` / 巨型目标文件，`.wang-aot` 缓存保持很小；
 - 用户程序每次重新发射 `.obj` / `.o`，再由链接器生成可执行文件；
 - Windows 原生链接使用 MSVC，Unix 使用 `cc`；交叉使用 `TARGET_CC`。
@@ -157,7 +160,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 - `build-bin` 默认产出可执行文件并与解释器输出一致；
 - 默认构建把插件宿主嵌进可执行文件，不产生 `wang_host` 伴随文件；
 - 递归 + `for` + 字符串插值；
-- 不支持的 `class` 明确失败，且不产出可执行文件；
+- 不支持的 `class` 会打印原因并回退到自包含 VM 包（非 `--target`）；
 - `--vm` 仍能产出 VM 包并运行；
 - `build-bin --mode lib` 拒绝；
 - `build-cpp --no-plugins` 不复制宿主。
