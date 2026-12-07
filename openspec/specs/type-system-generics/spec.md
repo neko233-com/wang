@@ -22,13 +22,13 @@
 
 ### R1-primitive-types — 原始类型全表 [implemented]
 
-类型检查器 MUST 接受且仅接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`i8`、`i16`、`i32`、`i64`、`u8`、`u16`、`u32`、`u64`、`f32`、`f64`、`string`、`json`；未列出的名字 MUST 解析为错误类型并产出诊断。
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`；短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST 继续兼容，并与全称指向同一内部类型。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）
 - 约束：`string` 是唯一字符串类型名，`str` / `text` 不是有效类型；`json` 为运行期动态值类型；`void` 不能用作变量类型与参数类型（见 R5 与 language-core R7）。
 
 #### 场景
-- **Given** 源码 `var n: i32 = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
+- **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
 - **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 诊断报未知类型，`int32` 不在 `from_name` 表内。
 
 ### R2-container-types — 容器泛型与结构体类型 [implemented]
@@ -40,27 +40,27 @@
 - 约束：容器构造由内置函数 `list.new()` / `map.new()` / `set.new()` / `queue.new()` 产生（见 [`../interpreter/spec.md`](../interpreter/spec.md) 内置方法分派）。
 
 #### 场景
-- **Given** `let xs: List<i32> = list.new();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `i32` 收窄。
-- **Given** `let scores: Map<string, i32> = map.new(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
-- **Given** `struct P { x: f64, y: f64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
+- **Given** `let xs: List<int> = list.new();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
+- **Given** `let scores: Map<string, int> = map.new(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
+- **Given** `struct P { x: float64, y: float64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
 
 ### R3-literal-types — LitInt / LitFloat 仅检查期存在 [implemented]
 
-`LitInt(i64)` 与 `LitFloat(u64)` MUST 只在类型检查期间携带字面量精度信息；在进入执行阶段前 MUST 消解为具体的整数/浮点类型，运行时值 MUST NOT 出现字面量类型。
+`LitInt(int64)` 与 `LitFloat(u64)` MUST 只在类型检查期间携带字面量精度信息；在进入执行阶段前 MUST 消解为具体的整数/浮点类型，运行时值 MUST NOT 出现字面量类型。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::LitInt/LitFloat`、`is_literal`）、`checker.rs`（`settle_literal`）
-- 约束：无目标类型的整数字面量按 `i64` 收口；浮点按 `f64` 收口；字面量越界按 R4 的回绕/报错规则处理；`Value` 表示中不存在字面量变体（见 [`../interpreter/spec.md`](../interpreter/spec.md) R2）。
+- 约束：无目标类型的整数字面量按 `int64` 收口；浮点按 `float64` 收口；字面量越界按 R4 的回绕/报错规则处理；`Value` 表示中不存在字面量变体（见 [`../interpreter/spec.md`](../interpreter/spec.md) R2）。
 
 #### 场景
-- **Given** `let v = 42;`，**When** 检查，**Then** 初始化表达式的字面量类型在 `declare` 前被 `settle_literal` 消解为 `i64`。
-- **Given** 运行期 `reflect.type_of(1)`，**When** 求值，**Then** 返回 `i64`，不返回字面量文本。
+- **Given** `let v = 42;`，**When** 检查，**Then** 初始化表达式的字面量类型在 `declare` 前被 `settle_literal` 消解为 `int64`。
+- **Given** 运行期 `reflect.type_of(1)`，**When** 求值，**Then** 返回 `int64`，不返回字面量文本。
 
 ### R4-integer-wrap — 整数收窄与回绕语义 [implemented]
 
-有符号整数 MUST 按目标位宽做二补码回绕：`IntTy::wrap` 依次 `as i8 / as i16 / as i32 as i64`，`i64` 为恒等；无符号整数 MUST 按 `UIntTy::wrap` 回绕，`u64` 为恒等；越界赋值 MUST 按位截断而非 panic。
+有符号整数 MUST 按目标位宽做二补码回绕：`IntTy::wrap` 依次 `as i8 / as i16 / as int as int64`，`int64` 为恒等；无符号整数 MUST 按 `UIntTy::wrap` 回绕，`u64` 为恒等；越界赋值 MUST 按位截断而非 panic。
 
 - 依据：`crates/wang-core/src/types.rs`（`IntTy::wrap`、`UIntTy::wrap`、`wrap_signed`、`wrap_unsigned`）、`checker.rs`（`coerce` 范围比较）
-- 约束：检查期字面量越界按目标类型 `min()/max()` 比较并产出诊断；运行期算术结果由 `wrap` 截断到目标位宽；`f32` 值在热更保留时按 `f32` 精度比对（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R5）。
+- 约束：检查期字面量越界按目标类型 `min()/max()` 比较并产出诊断；运行期算术结果由 `wrap` 截断到目标位宽；`float32` 值在热更保留时按 `float32` 精度比对（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R5）。
 
 #### 场景
 - **Given** `var x: i8 = 256;`，**When** 检查并运行，**Then** 存储值经二补码回绕为 `0`（`256 as i8`）。
@@ -71,12 +71,12 @@
 `let` / `var` 声明 MUST 允许省略类型标注；省略时类型由初始化表达式推断得出；标注时 MUST 用标注类型对初始化表达式做检查。
 
 - 依据：`crates/wang-core/src/checker.rs`（`Stmt::Let` 分支：`declared`、`inferred`、`final_ty = settle_literal(...)`）
-- 约束：初始化表达式产出 `void` MUST 报 `variable initializer cannot produce \`void\``；推断不出泛型实参 MUST 报 `cannot infer generic type arguments; add a type annotation such as \`List<i32>\``；变量类型为 `void` MUST 报错。
+- 约束：初始化表达式产出 `void` MUST 报 `variable initializer cannot produce \`void\``；推断不出泛型实参 MUST 报 `cannot infer generic type arguments; add a type annotation such as \`List<int>\``；变量类型为 `void` MUST 报错。
 - 约束：方法参数参与运算的现状与边界见 R7（曾存在的缺陷已修复，缺回归测试）。
 
 #### 场景
 - **Given** `let name = "wang";`，**When** 运行 `examples\hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
-- **Given** `let xs = list.new();`（无标注），**When** 检查，**Then** 诊断要求补 `List<i32>` 之类的标注，而非静默通过。
+- **Given** `let xs = list.new();`（无标注），**When** 检查，**Then** 诊断要求补 `List<int>` 之类的标注，而非静默通过。
 
 ### R6-struct-literal — 结构体字面量字段完整性校验 [implemented]
 
@@ -86,7 +86,7 @@
 - 约束：每个已匹配字段的初始化值 MUST 按字段声明类型 `check_expr`；字段顺序不影响校验；带模块前缀的 `new m.Type { }` 解析规则见 language-core R11。
 
 #### 场景
-- **Given** `class Player { name: string, hp: i32, }` 与 `new Player { name: "Neko" }`，**When** 检查，**Then** 诊断含 `missing field \`hp\` in \`Player\` literal`。
+- **Given** `class Player { name: string, hp: int, }` 与 `new Player { name: "Neko" }`，**When** 检查，**Then** 诊断含 `missing field \`hp\` in \`Player\` literal`。
 - **Given** `new Player { name: "Neko", hp: 100, xp: 5 }`，**When** 检查，**Then** 诊断含 `struct \`Player\` has no field \`xp\``。
 - **Given** `new Player { name: "Neko", name: "Dog", hp: 1 }`，**When** 检查，**Then** 诊断含 `field \`name\` is initialized more than once`。
 
@@ -99,7 +99,7 @@
 - 约束：回归测试未入库；参数与成员/字面量混用、溢出转换等边界组合未逐条实机验证。language-core R7 曾引用的同一缺陷现已修复，仍以回归测试补齐为准。
 
 #### 场景
-- **Given** 方法 `fn dbl(x: i32) -> i32 { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: i32, b: i32) -> i32 { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
+- **Given** 方法 `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: int, b: int) -> int { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
 - **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
 
 ### R8-user-generic-class — 用户自定义泛型 class [implemented]（类型擦除）
@@ -112,15 +112,15 @@
 - 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
 
 #### 场景（当前已通过）
-- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<i32> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `io.println(b.get())`，**Then** 都输出 `42`。
-- **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<i32, i32>`，**Then** 检查与执行成功。
+- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `io.println(b.get())`，**Then** 都输出 `42`。
+- **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<int, int>`，**Then** 检查与执行成功。
 
 ### R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
 
 语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `any`，解释器与 AOT MUST 输出一致。
 
 - 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
-- 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<i32>(...)` 语法。
+- 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<int>(...)` 语法。
 - 约束：类型参数约束、trait/interface bound、泛型特化 MUST NOT 描述为已实现。
 - 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
 

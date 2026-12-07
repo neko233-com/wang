@@ -51,7 +51,7 @@
 - 约束：变量查找沿作用域链从内到外；未绑定名字报 `unknown variable \`<name>\``；赋值先沿链查找已有绑定，找不到报赋值诊断；方法 MUST NOT 声明显式 `self` 参数（见 language-core R7）。
 
 #### 场景
-- **Given** `class A { n: i32, fn get() -> i32 { return self.n; } }` 与 `new A { n: 7 }`，**When** 调用 `a.get()`，**Then** `self` 指向该对象并返回 `7`。
+- **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `new A { n: 7 }`，**When** 调用 `a.get()`，**Then** `self` 指向该对象并返回 `7`。
 - **Given** 块内 `let k = 3;`，**When** 块外引用 `k`，**Then** 报 `unknown variable \`k\``。
 
 ### R4-error-model — `RuntimeError` 与调用栈 note [implemented]
@@ -75,7 +75,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 
 #### 场景
 - **Given** `BufferHost::new()` 装载 `io.println("hi")` 的程序，**When** `run()` 后 `take_out()`，**Then** 捕获字符串为 `hi\n`（`println` 换行），`err` 为空。
-- **Given** `extern fn native_add(a: i32, b: i32) -> i32` 未被 Host 绑定，**When** 调用，**Then** 报 `extern function \`native_add\` is not bound by the host`。
+- **Given** `extern fn native_add(a: int, b: int) -> int` 未被 Host 绑定，**When** 调用，**Then** 报 `extern function \`native_add\` is not bound by the host`。
 
 ### R6-exit-code — `main` 退出码契约 [implemented]
 
@@ -85,7 +85,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 - 约束：`main` 必须零参或一个 `[string]` 参数（见 language-core R13）；退出码负数由 `Int` 转 `i32` 表达；运行期错误不返回退出码，而是诊断 + CLI 退出码 1。
 
 #### 场景
-- **Given** `fn main() -> i32 { return 3; }`，**When** `wang run x.wang`，**Then** 进程退出码为 `3`。
+- **Given** `fn main() -> int { return 3; }`，**When** `wang run x.wang`，**Then** 进程退出码为 `3`。
 - **Given** `fn main() { io.println("ok") }`，**When** 运行成功结束，**Then** 退出码 `0`。
 
 ### R7-panic — `panic` / `assert` 失败行为 [implemented]
