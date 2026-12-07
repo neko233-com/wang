@@ -272,7 +272,7 @@ build\bin-smoke\hello.exe
 
 `hello.exe` 输出 `hello wang, total = 10`；`tour.exe` 输出与解释器一致的前 7 行。产物可复制到仓库外独立运行。构建过程只读取当前 `wang` 运行时和 `.wanglib` 字节，不探测 C++ 编译器；把 `CXX` 指向不存在的程序仍能成功构建。
 
-默认包裹当前正在执行的 `wang`（开发环境即 `target\debug\wang.exe`，约 14 MB）。发布时建议显式指定 release 运行时：
+默认包裹当前正在执行的 `wang`（Windows 开发环境即 `target\debug\wang.exe`，约 14 MB；Linux debug 构建可能更大）。发布时建议显式指定 release 运行时：
 
 ```text
 wang build-bin app.wang -o dist --runtime target\release\wang.exe
