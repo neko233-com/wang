@@ -1,6 +1,6 @@
 // Cycle collection: `gc.collect()` returns the number of objects reclaimed.
 class Node {
-    children: List<Node>,
+    children: List<Node>;
 }
 
 fn main() {

@@ -1,16 +1,16 @@
 @component(priority = 10)
 class Player {
     @json(name = "player_name")
-    name: string,
-    hp: i32,
+    name: string;
+    hp: int;
 
-    fn heal(amount: i32) -> i32 {
+    fn heal(amount: int) -> int {
         self.hp += amount;
         return self.hp;
     }
 
     @command("buff")
-    fn buff(mult: i32) -> i32 {
+    fn buff(mult: int) -> int {
         return self.hp * mult;
     }
 }

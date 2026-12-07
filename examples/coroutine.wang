@@ -1,4 +1,4 @@
-fn worker(id: i32, rounds: i32) {
+fn worker(id: int, rounds: int) {
     var i = 0;
     while i < rounds {
         io.println("worker {id} tick {i}");

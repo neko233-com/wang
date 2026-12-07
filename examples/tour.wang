@@ -1,8 +1,8 @@
 @version("1")
-struct Player {
-    name: string,
-    hp: i32,
-    tags: [string],
+class Player {
+    name: string;
+    hp: int;
+    tags: [string];
 }
 
 fn greet(p: Player) -> string {
@@ -13,13 +13,13 @@ fn main() {
     let p = new Player { name: "Neko", hp: 100, tags: ["dev", "game"] };
     io.println(greet(p));
 
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     for i in 1..6 {
         xs.push(i * i);
     }
     io.println("list len={xs.len()}");
 
-    let scores: Map<string, i32> = map.new();
+    let scores: Map<string, int> = map.new();
     scores.set("wang", 100);
     scores.set("go", 90);
     io.println("wang score={scores.get("wang")} hasGo={scores.has("go")}");
@@ -29,7 +29,7 @@ fn main() {
     seen.add("b");
     io.println("set len={seen.len()} hasA={seen.has("a")}");
 
-    let q: Queue<i32> = queue.new();
+    let q: Queue<int> = queue.new();
     q.push(1);
     q.push(2);
     io.println("queue front={q.peek()} len={q.len()}");

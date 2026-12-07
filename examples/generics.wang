@@ -8,7 +8,7 @@ fn first<T, U>(left: T, right: U) -> T {
 }
 
 class Holder<T> {
-    value: T,
+    value: T;
 
     fn get() -> T {
         return self.value;
@@ -20,7 +20,7 @@ fn main() {
     let text = identity("neko");
     let first_value = first(7, "ignored");
     let holder = new Holder { value: 9 };
-    io.println("identity i32 = {number}");
+    io.println("identity int = {number}");
     io.println("identity string = {text}");
     io.println("first = {first_value}");
     io.println("holder = {holder.get()}");

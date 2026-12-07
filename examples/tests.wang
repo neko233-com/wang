@@ -16,14 +16,14 @@ fn test_strings() {
 
 @test
 fn test_containers() {
-    let xs: List<i32> = list.new();
+    let xs: List<int> = list.new();
     xs.push(1);
     xs.push(2);
     xs.push(3);
     assert_eq(xs.len(), 3);
     assert_eq(xs.pop(), 3);
 
-    let m: Map<string, i32> = map.new();
+    let m: Map<string, int> = map.new();
     m.set("a", 1);
     assert(m.has("a"));
     assert_eq(m.get("a"), 1);

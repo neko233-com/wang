@@ -1,6 +1,6 @@
 fn main() {
     let name = "wang";
-    var total: i32 = 0;
+    var total: int = 0;
     for i in 0..5 {
         total += i;
     }

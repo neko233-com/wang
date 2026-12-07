@@ -1,12 +1,12 @@
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
     fn name() -> string;
 }
 
 class Circle implements Shape {
-    radius: f64,
+    radius: float64;
 
-    fn area() -> f64 {
+    fn area() -> float64 {
         return 3.14159 * self.radius * self.radius;
     }
 
@@ -16,10 +16,10 @@ class Circle implements Shape {
 }
 
 class Rect implements Shape {
-    width: f64,
-    height: f64,
+    width: float64;
+    height: float64;
 
-    fn area() -> f64 {
+    fn area() -> float64 {
         return self.width * self.height;
     }
 

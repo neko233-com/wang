@@ -1,21 +1,21 @@
 // async/await v0.1: syntax and deterministic evaluation are real; the
 // allocation-free state machine + scheduler are the next milestone.
 class Player {
-    id: i32,
-    name: string,
+    id: int;
+    name: string;
 
-    async fn load(id: i32) -> Player {
+    async fn load(id: int) -> Player {
         return new Player { id: id, name: "Neko" };
     }
 }
 
-async fn fetch_score(id: i32) -> i32 {
+async fn fetch_score(id: int) -> int {
     // An await can be nested and its value used like any expression.
     let base = await identity(id * 10);
     return base + 7;
 }
 
-async fn identity(value: i32) -> i32 {
+async fn identity(value: int) -> int {
     return value;
 }
 

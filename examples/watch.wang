@@ -1,6 +1,6 @@
 // Run with: wang run examples/watch.wang --watch
 // Edit the println text while it is running to see the new code take over.
-hot var generation: i32 = 1;
+hot var generation: int = 1;
 
 fn main() {
     while true {
