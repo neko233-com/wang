@@ -697,6 +697,18 @@ pub fn call_builtin<H: Host>(
             let Value::Obj(handle) = &obj else {
                 return Err(err(module, span, "reflect.field_set expects an object"));
             };
+            let class_name = handle.borrow().name.clone();
+            if let Some(project) = vm.project() {
+                if let Some(def) = project
+                    .structs
+                    .values()
+                    .find(|def| def.name == class_name.as_str())
+                {
+                    if def.readonly_fields.iter().any(|name| *name == field) {
+                        return Err(err(module, span, format!("field `{field}` is readonly")));
+                    }
+                }
+            }
             let mut borrowed = handle.borrow_mut();
             match borrowed.fields.iter_mut().find(|(name, _)| *name == field) {
                 Some(slot) => {

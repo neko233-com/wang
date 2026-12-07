@@ -446,6 +446,23 @@ inline void w_field_set(WValue& object, const std::string& name, WValue value) {
     (*object.obj)[name] = std::move(value);
 }
 
+/// Class -> readonly field names, populated by generated code.
+inline std::map<std::string, std::map<std::string, bool>>& w_readonly_table() {
+    static std::map<std::string, std::map<std::string, bool>> table;
+    return table;
+}
+
+inline void w_field_set_checked(WValue& object, const std::string& name, WValue value) {
+    if (object.kind != WValue::Kind::Object) {
+        throw std::runtime_error("cannot assign a field of `" + w_type_name(object) + "`");
+    }
+    auto cls = w_readonly_table().find(object.cls);
+    if (cls != w_readonly_table().end() && cls->second.count(name)) {
+        throw std::runtime_error("field `" + name + "` is readonly");
+    }
+    (*object.obj)[name] = std::move(value);
+}
+
 inline bool w_json_lookup(const WValue& root, const std::string& path, WValue& out) {
     WValue current = root;
     size_t i = 0;
@@ -2734,7 +2751,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         auto& fields = *args[0].obj;
         auto it = fields.find(text(1));
         if (it == fields.end()) return WValue::boolean(false);
-        it->second = args[2];
+        w_field_set_checked(args[0], text(1), args[2]);
         return WValue::boolean(true);
     }
     if (name == "os.platform") {

@@ -922,6 +922,23 @@ fn main() {
 }
 
 #[test]
+#[should_panic(expected = "is readonly")]
+fn readonly_fields_cannot_be_mutated_through_reflect() {
+    let source = r#"
+class Player {
+    readonly id: int;
+}
+
+fn main() {
+    let p = new Player { id: 7 };
+    reflect.field_set(p, "id", 9);
+}
+"#;
+    let (code, _out) = run_source(source);
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn read_only_collections_expose_queries_but_reject_mutation() {
     let ok = r#"
 fn is_even(n: int) -> bool {

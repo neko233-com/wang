@@ -178,11 +178,13 @@ fn copy_host_runtime(dir: &Path) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn plain_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_vcvars() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     for root in [
@@ -609,6 +611,21 @@ impl<'a> Gen<'a> {
             );
         }
         self.out.push_str("}\n\n");
+
+        self.out.push_str("void w_register_readonly_fields() {\n");
+        let mut classes: Vec<_> = self.program.structs.values().collect();
+        classes.sort_by(|a, b| a.name.cmp(&b.name));
+        for class in classes {
+            for field in &class.readonly_fields {
+                let _ = writeln!(
+                    self.out,
+                    "    w_readonly_table()[{}][{}] = true;",
+                    cpp_string(&class.name),
+                    cpp_string(field)
+                );
+            }
+        }
+        self.out.push_str("}\n\n");
         self.out.push_str("}  // namespace wang\n\n");
         Ok(())
     }
@@ -751,6 +768,7 @@ static int wang_plugin_bootstrap() {
         }
         self.out.push_str("\nint main(int argc, char** argv) {\n");
         self.out.push_str("    w_register_interfaces();\n");
+        self.out.push_str("    w_register_readonly_fields();\n");
         if self.plugins {
             self.out
                 .push_str("    int plugin = wang_plugin_bootstrap();\n");
@@ -869,7 +887,7 @@ static int wang_plugin_bootstrap() {
                         if *op == AssignOp::Set {
                             let _ = writeln!(
                                 self.out,
-                                "{}w_field_set({}, {}, {});",
+                                "{}w_field_set_checked({}, {}, {});",
                                 pad,
                                 object,
                                 cpp_string(name),
@@ -878,7 +896,7 @@ static int wang_plugin_bootstrap() {
                         } else {
                             let _ = writeln!(
                                 self.out,
-                                "{}w_field_set({}, {}, w_bin('{}', w_field({}, {}), {}));",
+                                "{}w_field_set_checked({}, {}, w_bin('{}', w_field({}, {}), {}));",
                                 pad,
                                 object,
                                 cpp_string(name),

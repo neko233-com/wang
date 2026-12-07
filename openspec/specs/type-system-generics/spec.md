@@ -151,10 +151,10 @@ class 字段 SHALL 支持 `readonly name: Type;`：
 
 - `new Class { ... }` MUST 允许初始化 readonly 字段。
 - 初始化后任何赋值/复合赋值 MUST 在检查期报 `field ... is readonly`。
-- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。反射 `reflect.field_set` 的 readonly 拒绝尚未实现，属于已知边界。
+- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。`reflect.field_set` 在解释器与 AOT 生成代码中也会拒绝 readonly 字段，与直接赋值一致。
 
-- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）
-- 回归：`readonly_fields_are_immutable_after_construction`。
+- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）、`builtins.rs` / `wang2cpp_runtime.hpp`（反射写入校验）
+- 回归：`readonly_fields_are_immutable_after_construction`、`readonly_fields_cannot_be_mutated_through_reflect`。
 
 #### 场景
 - **Given** `class Player { readonly id: int; }` 与 `new Player { id: 7 }`，**When** 读取 `p.id`，**Then** 得到 `7`。
