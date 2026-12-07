@@ -94,10 +94,10 @@ curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0</code></p
         <p>所有语句以 <code>;</code> 结尾。入口是 <code>fn main()</code> 或 <code>async fn main()</code>。</p>
         <pre><code><span class="anno">@component</span>(priority = <span class="num">10</span>)
 <span class="kw">class</span> <span class="type">Player</span> {
-    name: <span class="type">string</span>,
-    hp: <span class="type">i32</span>,
+    name: <span class="type">string</span>;
+    hp: <span class="type">int</span>;
 
-    <span class="kw">fn</span> <span class="fn">heal</span>(amount: <span class="type">i32</span>) -&gt; <span class="type">i32</span> {
+    <span class="kw">fn</span> <span class="fn">heal</span>(amount: <span class="type">int</span>) -&gt; <span class="type">int</span> {
         self.hp += amount;
         <span class="kw">return</span> self.hp;
     }
@@ -138,17 +138,17 @@ heal -&gt; 120</code></pre>
         <pre><code><span class="comment">// 变量：let 不可变，var 可变，hot var 跨热重载保留</span>
 <span class="kw">let</span> maxLevel = <span class="num">60</span>;
 <span class="kw">var</span> tick = <span class="num">0</span>;
-<span class="kw">hot var</span> generation: <span class="type">i32</span> = <span class="num">1</span>;
+<span class="kw">hot var</span> generation: <span class="type">int</span> = <span class="num">1</span>;
 
 <span class="comment">// 控制流</span>
 <span class="kw">for</span> i <span class="kw">in</span> <span class="num">0</span>..<span class="num">10</span> {
-    <span class="kw">if</span> i % <span class="num">2</span> == <span class="num">0</span> { io.println(<span class="str">"even {i}"</span>); }
+    <span class="kw">if</span> (i % <span class="num">2</span> == <span class="num">0</span>) { io.println(<span class="str">"even {i}"</span>); }
 }
 
 <span class="comment">// 字符串插值、原始字符串、强制转换</span>
 io.println(<span class="str">"hp={p.hp}"</span>);
 <span class="kw">let</span> doc = json.parse(<span class="str">r#"{"name":"wang"}"#</span>);
-<span class="kw">let</span> ratio = <span class="num">7</span> <span class="kw">as</span> <span class="type">f64</span>;
+<span class="kw">let</span> ratio = <span class="num">7</span> <span class="kw">as</span> <span class="type">float64</span>;
 
 <span class="comment">// 模块</span>
 <span class="kw">import</span> <span class="str">"room.wang"</span> <span class="kw">as</span> room;
@@ -159,10 +159,10 @@ io.println(<span class="str">"hp={p.hp}"</span>);
         <h2>class 与对象</h2>
         <p>Wang 用 <code>class</code> 统一表达数据与行为，替代 Go 的 struct + 方法组合。字段写在类体顶部，方法用 <code>fn</code>；实例用构造字面量创建。</p>
         <pre><code><span class="kw">class</span> <span class="type">Player</span> {
-    name: <span class="type">string</span>,
-    hp: <span class="type">i32</span>,
+    name: <span class="type">string</span>;
+    hp: <span class="type">int</span>;
 
-    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">i32</span>) -&gt; <span class="type">i32</span> {
+    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">int</span>) -&gt; <span class="type">int</span> {
         <span class="kw">return</span> self.hp * mult;
     }
 }
@@ -175,15 +175,15 @@ io.println(<span class="str">"hp={p.hp}"</span>);
         <h2>interface 契约</h2>
         <p>接口是名义契约：类必须显式 <code>implements</code>，编译器校验每个方法的参数与返回类型；调用按运行时类分派。</p>
         <pre><code><span class="kw">interface</span> <span class="type">Shape</span> {
-    <span class="kw">fn</span> <span class="fn">area</span>() -&gt; <span class="type">f64</span>;
+    <span class="kw">fn</span> <span class="fn">area</span>() -&gt; <span class="type">float64</span>;
 }
 
 <span class="kw">class</span> <span class="type">Circle</span> <span class="kw">implements</span> <span class="type">Shape</span> {
-    radius: <span class="type">f64</span>,
-    <span class="kw">fn</span> <span class="fn">area</span>() -&gt; <span class="type">f64</span> { <span class="kw">return</span> <span class="num">3.14159</span> * self.radius * self.radius; }
+    radius: <span class="type">float64</span>;
+    <span class="kw">fn</span> <span class="fn">area</span>() -&gt; <span class="type">float64</span> { <span class="kw">return</span> <span class="num">3.14159</span> * self.radius * self.radius; }
 }
 
-<span class="kw">fn</span> <span class="fn">measure</span>(shape: <span class="type">Shape</span>) -&gt; <span class="type">f64</span> { <span class="kw">return</span> shape.area(); }</code></pre>
+<span class="kw">fn</span> <span class="fn">measure</span>(shape: <span class="type">Shape</span>) -&gt; <span class="type">float64</span> { <span class="kw">return</span> shape.area(); }</code></pre>
         <p class="doc-note">解释器与 wang2cpp 都支持；接口方法不能带函数体，接口不能 <code>new</code>。完整规则见仓库 <code>docs/interface.md</code>。</p>
       </section>
 
@@ -193,10 +193,10 @@ io.println(<span class="str">"hp={p.hp}"</span>);
         <pre><code><span class="anno">@component</span>(priority = <span class="num">10</span>)
 <span class="kw">class</span> <span class="type">Player</span> {
     <span class="anno">@json</span>(name = <span class="str">"player_name"</span>)
-    name: <span class="type">string</span>,
+    name: <span class="type">string</span>;
 
     <span class="anno">@command</span>(<span class="str">"buff"</span>)
-    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">i32</span>) -&gt; <span class="type">i32</span> { <span class="kw">return</span> self.hp * mult; }
+    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">int</span>) -&gt; <span class="type">int</span> { <span class="kw">return</span> self.hp * mult; }
 }
 
 reflect.kind(<span class="str">"Player"</span>);                    <span class="comment">// "type"</span>
@@ -209,27 +209,27 @@ reflect.field_get(<span class="str">"Player"</span>, <span class="str">"name"</s
       <section id="generics" class="docs-section">
         <h2>泛型容器</h2>
         <p>四个常用容器是语言内置，不需要先写集合库；类型参数在创建时确定。</p>
-        <pre><code><span class="kw">let</span> xs: <span class="type">List&lt;i32&gt;</span> = list.new();
+        <pre><code><span class="kw">let</span> xs: <span class="type">List&lt;int&gt;</span> = list.new();
 xs.push(<span class="num">1</span>); xs.push(<span class="num">4</span>);
 
-<span class="kw">let</span> scores: <span class="type">Map&lt;string, i32&gt;</span> = map.new();
+<span class="kw">let</span> scores: <span class="type">Map&lt;string, int&gt;</span> = map.new();
 scores.set(<span class="str">"wang"</span>, <span class="num">100</span>);
 
 <span class="kw">let</span> seen: <span class="type">Set&lt;string&gt;</span> = set.new();
 seen.add(<span class="str">"a"</span>);
 
-<span class="kw">let</span> q: <span class="type">Queue&lt;i32&gt;</span> = queue.new();
+<span class="kw">let</span> q: <span class="type">Queue&lt;int&gt;</span> = queue.new();
 q.push(<span class="num">1</span>); io.println(<span class="str">"{q.peek()}"</span>);</code></pre>
         <p class="doc-note">内置容器泛型已可用；<code>class Box&lt;T&gt;</code> / <code>Pair&lt;T, U&gt;</code> 与泛型函数 <code>fn identity&lt;T&gt;(value: T) -&gt; T</code> 按类型擦除在解释器与 AOT 运行。约束与单态化仍在路线图中。</p>
         <pre><code><span class="kw">class</span> <span class="type">Box&lt;T&gt;</span> {
-    value: T,
+    value: T;
 
     fn get() -&gt; T {
         <span class="kw">return</span> self.value;
     }
 }
 
-<span class="kw">let</span> b: <span class="type">Box&lt;i32&gt;</span> = <span class="kw">new</span> Box { value: <span class="num">42</span> };
+<span class="kw">let</span> b: <span class="type">Box&lt;int&gt;</span> = <span class="kw">new</span> Box { value: <span class="num">42</span> };
 io.println(b.get());</code></pre>
       </section>
 
@@ -244,7 +244,7 @@ wang format examples --check</code></pre>
       <section id="async" class="docs-section">
         <h2>协程与 async</h2>
         <p><code>go f(args);</code> 启动 1:1 OS 线程协程，参数限可复制标量、字符串与数组；主程序退出前 join。wasm 目标不支持协程。</p>
-        <pre><code><span class="kw">async fn</span> <span class="fn">load</span>(id: <span class="type">i32</span>) -&gt; <span class="type">Player</span> {
+        <pre><code><span class="kw">async fn</span> <span class="fn">load</span>(id: <span class="type">int</span>) -&gt; <span class="type">Player</span> {
     <span class="kw">let</span> p = <span class="kw">await</span> <span class="type">Player</span>.load(id); <span class="comment">// async 方法</span>
     <span class="kw">return</span> p;
 }
@@ -259,10 +259,10 @@ wang format examples --check</code></pre>
       <section id="hot-reload" class="docs-section">
         <h2>热重载</h2>
         <p><code>--watch</code> 启动后台重建线程。变更后新 program 进入 reload slot；VM 在下一条语句的安全点取到它，整工程换入并重新进入 <code>main</code>。旧栈帧回卷丢弃，不是等进程退出后重跑。</p>
-        <pre><code><span class="kw">hot var</span> generation: <span class="type">i32</span> = <span class="num">1</span>;
+        <pre><code><span class="kw">hot var</span> generation: <span class="type">int</span> = <span class="num">1</span>;
 
 <span class="kw">async fn</span> <span class="fn">main</span>() {
-    <span class="kw">while</span> <span class="bool">true</span> {
+    <span class="kw">while</span> (<span class="bool">true</span>) {
         io.println(<span class="str">"gen={generation}"</span>);
         time.sleep_ms(<span class="num">1000</span>);
     }

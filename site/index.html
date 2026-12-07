@@ -98,11 +98,11 @@
           <pre class="code" id="codePlayer"><code><span class="ln">1</span><span class="anno">@component</span>(priority = <span class="num">10</span>)
 <span class="ln">2</span><span class="kw">class</span> <span class="type">Player</span> {
 <span class="ln">3</span>    <span class="anno">@json</span>(name = <span class="str">"player_name"</span>)
-<span class="ln">4</span>    name: <span class="type">string</span>,
-<span class="ln">5</span>    hp: <span class="type">i32</span>,
+<span class="ln">4</span>    name: <span class="type">string</span>;
+<span class="ln">5</span>    hp: <span class="type">int</span>;
 <span class="ln">6</span>
 <span class="ln">7</span>    <span class="anno">@command</span>(<span class="str">"buff"</span>)
-<span class="ln">8</span>    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">i32</span>) -&gt; <span class="type">i32</span> {
+<span class="ln">8</span>    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">int</span>) -&gt; <span class="type">int</span> {
 <span class="ln">9</span>        <span class="kw">return</span> self.hp * mult;
 <span class="ln">10</span>    }
 <span class="ln">11</span>}
@@ -115,10 +115,10 @@
 <span class="ln">18</span>}</code></pre>
           <pre class="code hidden" id="codeServer"><code><span class="ln">1</span><span class="kw">import</span> <span class="str">"room.wang"</span> <span class="kw">as</span> room;
 <span class="ln">2</span>
-<span class="ln">3</span><span class="kw">hot var</span> generation: <span class="type">i32</span> = <span class="num">1</span>;
+<span class="ln">3</span><span class="kw">hot var</span> generation: <span class="type">int</span> = <span class="num">1</span>;
 <span class="ln">4</span>
 <span class="ln">5</span><span class="kw">async fn</span> <span class="fn">main</span>() {
-<span class="ln">6</span>    <span class="kw">while</span> <span class="bool">true</span> {
+<span class="ln">6</span>    <span class="kw">while</span> (<span class="bool">true</span>) {
 <span class="ln">7</span>        io.println(
 <span class="ln">8</span>          <span class="str">"room={room.label()} gen={generation}"</span>
 <span class="ln">9</span>        );
@@ -231,11 +231,11 @@
           <pre class="code"><code><span class="anno">@component</span>(priority = <span class="num">10</span>)
 <span class="kw">class</span> <span class="type">Player</span> {
     <span class="anno">@json</span>(name = <span class="str">"player_name"</span>)
-    name: <span class="type">string</span>,
-    hp: <span class="type">i32</span>,
+    name: <span class="type">string</span>;
+    hp: <span class="type">int</span>;
 
     <span class="anno">@command</span>(<span class="str">"buff"</span>)
-    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">i32</span>) -&gt; <span class="type">i32</span> {
+    <span class="kw">fn</span> <span class="fn">buff</span>(mult: <span class="type">int</span>) -&gt; <span class="type">int</span> {
         <span class="kw">return</span> self.hp * mult;
     }
 }
@@ -264,9 +264,9 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
       </div>
 
       <div class="syntax-strip reveal">
-        <div><span class="syntax-k">变量</span><code>let hp = 100;  var tick = 0;  hot var gen: i32 = 1;</code></div>
-        <div><span class="syntax-k">容器</span><code>let xs: List&lt;i32&gt; = list.new();  xs.push(1);</code></div>
-        <div><span class="syntax-k">转换</span><code>7 as f64   // 7.0      3.9 as i32  // 3</code></div>
+        <div><span class="syntax-k">变量</span><code>let hp = 100;  var tick = 0;  hot var gen: int = 1;</code></div>
+        <div><span class="syntax-k">容器</span><code>let xs: List&lt;int&gt; = list.new();  xs.push(1);</code></div>
+        <div><span class="syntax-k">转换</span><code>7 as float64   // 7.0      3.9 as int  // 3</code></div>
         <div><span class="syntax-k">包</span><code>import "room.wang" as room;   import github.com/neko233-com/ecs;</code></div>
       </div>
     </section>
