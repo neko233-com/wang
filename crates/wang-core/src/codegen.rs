@@ -966,6 +966,7 @@ static int wang_plugin_bootstrap() {
             Stmt::While { cond, body, .. } => {
                 let cond = self.expr(cond)?;
                 let _ = writeln!(self.out, "{}while (w_truth({})) {{", pad, cond);
+                let _ = writeln!(self.out, "{}    w_cancel_check();", pad);
                 self.block(body, indent + 1)?;
                 let _ = writeln!(self.out, "{}}}", pad);
             }
@@ -991,6 +992,7 @@ static int wang_plugin_bootstrap() {
                     local(var),
                     index
                 );
+                let _ = writeln!(self.out, "{}    w_cancel_check();", pad);
                 self.block(body, indent + 1)?;
                 let _ = writeln!(self.out, "{}}}", pad);
             }
@@ -1106,6 +1108,28 @@ static int wang_plugin_bootstrap() {
                 ))
             }
             Res::Builtin { name } => {
+                if name == "task.launch" || name == "task.launch_with" {
+                    let fn_pos = if name == "task.launch_with" { 1 } else { 0 };
+                    let fn_arg = args.get(fn_pos).ok_or_else(|| {
+                        format!("AOT `{}` requires a named function argument", name)
+                    })?;
+                    let key = self.fn_ref_key(fn_arg)?;
+                    let values = self.args(&args[fn_pos + 1..])?;
+                    let lambda = format!(
+                        "[=]() mutable {{ w_init_globals(); (void){}(std::vector<WValue>{{{}}}); }}",
+                        fn_name(&key),
+                        values
+                    );
+                    if name == "task.launch_with" {
+                        let token = self.expr(
+                            args.first().ok_or_else(|| {
+                                "AOT `task.launch_with` requires a cancellation token".to_string()
+                            })?,
+                        )?;
+                        return Ok(format!("w_task_launch_with({}, {})", token, lambda));
+                    }
+                    return Ok(format!("w_task_launch({})", lambda));
+                }
                 if name == "http.serve" {
                     let port = match args.first().map(|arg| &arg.kind) {
                         Some(ExprKind::Int(port)) => *port,

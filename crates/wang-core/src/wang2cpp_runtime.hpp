@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <chrono>
 #include <condition_variable>
 #include <ctime>
@@ -636,7 +637,267 @@ inline WValue w_cast_interface(
     return w_cast_fail(v, interface_name);
 }
 
+// ---- Channels, tasks and cooperative cancellation -------------------------
+// AOT uses the same value model as the interpreter: Channel/Task/Cancellation
+// are heap objects with a registry id. Payloads are copied WValue handles.
+struct WCancelled {};
+
+inline thread_local std::shared_ptr<std::atomic<bool>> w_task_cancel_flag;
+
+inline void w_cancel_check() {
+    if (w_task_cancel_flag && w_task_cancel_flag->load(std::memory_order_acquire)) {
+        throw WCancelled{};
+    }
+}
+
+inline void w_spawn(std::function<void()> fn);
+
+struct WChannelState {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<WValue> queue;
+    size_t capacity = 1;
+    bool closed = false;
+};
+
+inline std::mutex& w_channel_registry_mu() {
+    static std::mutex mu;
+    return mu;
+}
+
+inline std::map<long long, std::shared_ptr<WChannelState>>& w_channel_registry() {
+    static std::map<long long, std::shared_ptr<WChannelState>> table;
+    return table;
+}
+
+inline long long w_next_channel_id() {
+    static std::atomic<long long> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+inline long long w_object_int_field(const WValue& v, const char* field) {
+    if (v.kind != WValue::Kind::Object || !v.obj) return 0;
+    auto it = v.obj->find(field);
+    if (it == v.obj->end()) return 0;
+    return w_as_int(it->second);
+}
+
+inline std::shared_ptr<WChannelState> w_channel_state(const WValue& v) {
+    long long id = w_object_int_field(v, "id");
+    std::lock_guard<std::mutex> lock(w_channel_registry_mu());
+    auto it = w_channel_registry().find(id);
+    if (it == w_channel_registry().end()) {
+        throw std::runtime_error("channel handle is no longer registered");
+    }
+    return it->second;
+}
+
+inline WValue w_channel_new(long long capacity) {
+    if (capacity < 1) capacity = 1;
+    if (capacity > 1000000) capacity = 1000000;
+    auto state = std::make_shared<WChannelState>();
+    state->capacity = static_cast<size_t>(capacity);
+    long long id = w_next_channel_id();
+    {
+        std::lock_guard<std::mutex> lock(w_channel_registry_mu());
+        w_channel_registry()[id] = state;
+    }
+    WValue out = WValue::object("Channel");
+    (*out.obj)["id"] = WValue::integer(id);
+    (*out.obj)["capacity"] = WValue::integer(capacity);
+    return out;
+}
+
+inline bool w_channel_ready(const WValue& v) {
+    auto state = w_channel_state(v);
+    std::lock_guard<std::mutex> lock(state->mu);
+    return !state->queue.empty() || state->closed;
+}
+
+inline WValue w_channel_send(const WValue& v, WValue value, bool blocking) {
+    auto state = w_channel_state(v);
+    std::unique_lock<std::mutex> lock(state->mu);
+    if (state->closed) throw std::runtime_error("send on closed channel");
+    if (!blocking && state->queue.size() >= state->capacity) return WValue::boolean(false);
+    while (state->queue.size() >= state->capacity) {
+        if (state->closed) throw std::runtime_error("send on closed channel");
+        w_cancel_check();
+        state->cv.wait_for(lock, std::chrono::milliseconds(5));
+    }
+    state->queue.push_back(std::move(value));
+    state->cv.notify_all();
+    return WValue::boolean(true);
+}
+
+inline WValue w_channel_receive(const WValue& v, bool blocking, bool has_fallback, WValue fallback) {
+    auto state = w_channel_state(v);
+    std::unique_lock<std::mutex> lock(state->mu);
+    while (state->queue.empty()) {
+        if (state->closed) {
+            if (has_fallback) return fallback;
+            throw std::runtime_error("receive from closed channel");
+        }
+        if (!blocking) {
+            if (has_fallback) return fallback;
+            return WValue::nil();
+        }
+        w_cancel_check();
+        state->cv.wait_for(lock, std::chrono::milliseconds(5));
+    }
+    WValue out = std::move(state->queue.front());
+    state->queue.pop_front();
+    state->cv.notify_all();
+    return out;
+}
+
+inline std::mutex& w_token_registry_mu() {
+    static std::mutex mu;
+    return mu;
+}
+
+inline std::map<long long, std::shared_ptr<std::atomic<bool>>>& w_token_registry() {
+    static std::map<long long, std::shared_ptr<std::atomic<bool>>> table;
+    return table;
+}
+
+inline WValue w_token_new() {
+    static std::atomic<long long> next{1};
+    long long id = next.fetch_add(1, std::memory_order_relaxed);
+    auto flag = std::make_shared<std::atomic<bool>>(false);
+    {
+        std::lock_guard<std::mutex> lock(w_token_registry_mu());
+        w_token_registry()[id] = flag;
+    }
+    WValue out = WValue::object("CancellationToken");
+    (*out.obj)["id"] = WValue::integer(id);
+    return out;
+}
+
+inline std::shared_ptr<std::atomic<bool>> w_token_flag(const WValue& v) {
+    long long id = w_object_int_field(v, "id");
+    std::lock_guard<std::mutex> lock(w_token_registry_mu());
+    auto it = w_token_registry().find(id);
+    if (it == w_token_registry().end()) {
+        throw std::runtime_error("cancellation token handle is no longer registered");
+    }
+    return it->second;
+}
+
+struct WTaskState {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+    bool cancelled = false;
+    std::shared_ptr<std::atomic<bool>> flag =
+        std::make_shared<std::atomic<bool>>(false);
+};
+
+inline std::mutex& w_task_registry_mu() {
+    static std::mutex mu;
+    return mu;
+}
+
+inline std::map<long long, std::shared_ptr<WTaskState>>& w_task_registry() {
+    static std::map<long long, std::shared_ptr<WTaskState>> table;
+    return table;
+}
+
+inline std::shared_ptr<WTaskState> w_task_state(const WValue& v) {
+    long long id = w_object_int_field(v, "id");
+    std::lock_guard<std::mutex> lock(w_task_registry_mu());
+    auto it = w_task_registry().find(id);
+    if (it == w_task_registry().end()) {
+        throw std::runtime_error("task handle is no longer registered");
+    }
+    return it->second;
+}
+
+inline WValue w_task_new(const std::shared_ptr<WTaskState>& state) {
+    static std::atomic<long long> next{1};
+    long long id = next.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(w_task_registry_mu());
+        w_task_registry()[id] = state;
+    }
+    WValue out = WValue::object("Task");
+    (*out.obj)["id"] = WValue::integer(id);
+    return out;
+}
+
+inline WValue w_task_launch(std::function<void()> fn);
+inline WValue w_task_launch_with(WValue token, std::function<void()> fn);
+
 inline WValue w_method(const WValue& recv, const std::string& name, std::vector<WValue> args) {
+    if (recv.kind == WValue::Kind::Object && recv.cls == "Channel") {
+        auto state = w_channel_state(recv);
+        if (name == "send" || name == "sendBlocking") {
+            return w_channel_send(recv, args.empty() ? WValue::nil() : args[0], true);
+        }
+        if (name == "trySend") {
+            return w_channel_send(recv, args.empty() ? WValue::nil() : args[0], false);
+        }
+        if (name == "receive" || name == "recv") {
+            return w_channel_receive(recv, true, false, WValue::nil());
+        }
+        if (name == "tryReceive" || name == "tryRecv") {
+            return w_channel_receive(recv, false, false, WValue::nil());
+        }
+        if (name == "receiveOr") {
+            return w_channel_receive(recv, false, true, args.empty() ? WValue::nil() : args[0]);
+        }
+        if (name == "close") {
+            std::lock_guard<std::mutex> lock(state->mu);
+            state->closed = true;
+            state->cv.notify_all();
+            return WValue::nil();
+        }
+        if (name == "isClosed" || name == "isClosedForSend" || name == "isClosedForReceive") {
+            std::lock_guard<std::mutex> lock(state->mu);
+            return WValue::boolean(state->closed);
+        }
+        if (name == "len" || name == "size") {
+            std::lock_guard<std::mutex> lock(state->mu);
+            return WValue::integer(static_cast<long long>(state->queue.size()));
+        }
+        if (name == "capacity") {
+            return WValue::integer(static_cast<long long>(state->capacity));
+        }
+    }
+    if (recv.kind == WValue::Kind::Object && recv.cls == "Task") {
+        auto state = w_task_state(recv);
+        if (name == "cancel") {
+            bool was = state->flag->exchange(true, std::memory_order_acq_rel);
+            return WValue::boolean(!was);
+        }
+        if (name == "join" || name == "await") {
+            std::unique_lock<std::mutex> lock(state->mu);
+            state->cv.wait(lock, [&state]() { return state->done; });
+            return WValue::boolean(!state->cancelled);
+        }
+        if (name == "isDone" || name == "isCompleted" || name == "isCancelled") {
+            std::lock_guard<std::mutex> lock(state->mu);
+            if (name == "isDone") return WValue::boolean(state->done);
+            if (name == "isCancelled") {
+                return WValue::boolean(state->cancelled ||
+                    state->flag->load(std::memory_order_acquire));
+            }
+            return WValue::boolean(state->done && !state->cancelled);
+        }
+    }
+    if (recv.kind == WValue::Kind::Object && recv.cls == "CancellationToken") {
+        auto flag = w_token_flag(recv);
+        if (name == "cancel") {
+            bool was = flag->exchange(true, std::memory_order_acq_rel);
+            return WValue::boolean(!was);
+        }
+        if (name == "isCancelled") {
+            return WValue::boolean(flag->load(std::memory_order_acquire));
+        }
+        if (name == "check") {
+            if (flag->load(std::memory_order_acquire)) throw WCancelled{};
+            return WValue::nil();
+        }
+    }
     if (recv.kind == WValue::Kind::Array) {
         if (recv.cls == "Set") {
             if (name == "len") return WValue::integer(static_cast<long long>(recv.arr->size()));
@@ -2605,6 +2866,27 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         std::this_thread::yield();
         return WValue::nil();
     }
+    if (name == "channel.create" || name == "channel.buffered") {
+        return w_channel_new(args.empty() ? 1 : w_as_int(args[0]));
+    }
+    if (name == "channel.unlimited") return w_channel_new(1000000);
+    if (name == "channel.rendezvous") return w_channel_new(1);
+    if (name == "channel.select") {
+        if (args.empty() || args[0].kind != WValue::Kind::Array) {
+            throw std::runtime_error("channel.select expects an array of channels");
+        }
+        for (size_t i = 0; i < args[0].arr->size(); ++i) {
+            if (w_channel_ready((*args[0].arr)[i])) {
+                return WValue::integer(static_cast<long long>(i));
+            }
+        }
+        return WValue::integer(-1);
+    }
+    if (name == "cancel.token") return w_token_new();
+    if (name == "task.launch" || name == "task.launch_with") {
+        throw std::runtime_error(
+            "task.launch must receive a named function in AOT; pass `worker` directly, not a closure");
+    }
     if (name == "random.int") {
         static std::mt19937_64 rng(std::random_device{}());
         long long lo = w_as_int(args[0]);
@@ -2872,6 +3154,44 @@ inline void w_spawn(std::function<void()> fn) {
         pool.jobs.push(std::move(fn));
     }
     pool.cv.notify_one();
+}
+
+inline WValue w_task_launch_with(std::shared_ptr<std::atomic<bool>> flag,
+                                 std::function<void()> fn) {
+    auto state = std::make_shared<WTaskState>();
+    state->flag = std::move(flag);
+    WValue handle = w_task_new(state);
+    w_spawn([state, fn = std::move(fn)]() mutable {
+        w_task_cancel_flag = state->flag;
+        bool cancelled = false;
+        try {
+            fn();
+        } catch (const WCancelled&) {
+            cancelled = true;
+        } catch (const std::exception& e) {
+            cancelled = state->flag->load(std::memory_order_acquire);
+            if (!cancelled) std::cerr << "[wang] task failed: " << e.what() << std::endl;
+        } catch (...) {
+            cancelled = state->flag->load(std::memory_order_acquire);
+            if (!cancelled) std::cerr << "[wang] task failed" << std::endl;
+        }
+        w_task_cancel_flag.reset();
+        {
+            std::lock_guard<std::mutex> lock(state->mu);
+            state->cancelled = cancelled || state->flag->load(std::memory_order_acquire);
+            state->done = true;
+        }
+        state->cv.notify_all();
+    });
+    return handle;
+}
+
+inline WValue w_task_launch(std::function<void()> fn) {
+    return w_task_launch_with(std::make_shared<std::atomic<bool>>(false), std::move(fn));
+}
+
+inline WValue w_task_launch_with(WValue token, std::function<void()> fn) {
+    return w_task_launch_with(w_token_flag(token), std::move(fn));
 }
 
 inline void w_join_all() {
