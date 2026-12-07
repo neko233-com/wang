@@ -11,10 +11,10 @@ pub enum IntTy {
 impl IntTy {
     pub fn name(self) -> &'static str {
         match self {
-            IntTy::I8 => "i8",
-            IntTy::I16 => "i16",
-            IntTy::I32 => "i32",
-            IntTy::I64 => "i64",
+            IntTy::I8 => "int8",
+            IntTy::I16 => "int16",
+            IntTy::I32 => "int32",
+            IntTy::I64 => "int64",
         }
     }
 
@@ -66,10 +66,10 @@ pub enum UIntTy {
 impl UIntTy {
     pub fn name(self) -> &'static str {
         match self {
-            UIntTy::U8 => "u8",
-            UIntTy::U16 => "u16",
-            UIntTy::U32 => "u32",
-            UIntTy::U64 => "u64",
+            UIntTy::U8 => "uint8",
+            UIntTy::U16 => "uint16",
+            UIntTy::U32 => "uint32",
+            UIntTy::U64 => "uint64",
         }
     }
 
@@ -110,8 +110,8 @@ pub enum FloatTy {
 impl FloatTy {
     pub fn name(self) -> &'static str {
         match self {
-            FloatTy::F32 => "f32",
-            FloatTy::F64 => "f64",
+            FloatTy::F32 => "float32",
+            FloatTy::F64 => "float64",
         }
     }
 }

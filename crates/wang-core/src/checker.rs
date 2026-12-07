@@ -1194,7 +1194,7 @@ impl Checker {
                     self.error(
                         self.current_module,
                         *span,
-                        "cannot infer generic type arguments; add a type annotation such as `List<i32>`",
+                        "cannot infer generic type arguments; add a type annotation such as `List<int>`",
                     );
                 }
                 self.declare(name, final_ty, *mutable, *span);
@@ -2107,7 +2107,7 @@ impl Checker {
                 self.error(
                     module,
                     span,
-                    "cannot mix integer and float operands; add an explicit `as f64`",
+                    "cannot mix integer and float operands; add an explicit `as float64`",
                 );
                 return Err(());
             }
