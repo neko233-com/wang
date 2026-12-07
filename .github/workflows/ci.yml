@@ -124,6 +124,14 @@ jobs:
           echo "$out" | grep -q '2024-02-29'
           echo "$out" | grep -q '2026-12-07 09:45'
 
+      - name: Assert built-in cli
+        run: |
+          out="$(cargo run -p wang-cli -- run examples/stdlib_cli.wang 2>/dev/null)"
+          echo "$out"
+          echo "$out" | grep -q '| Neko | 100   |'
+          echo "$out" | grep -q 'build \['
+          echo "$out" | grep -q 'loading'
+
       - name: Assert Wang test runner
         run: |
           out="$(cargo run -p wang-cli -- test examples/tests.wang -j 8 2>/dev/null)"
@@ -182,6 +190,47 @@ jobs:
           ./target/release/wang build --target native examples/stdlib_datetime_cron.wang -o dist-aot-builtin
           ./dist-aot-builtin/stdlib_datetime_cron > /tmp/builtin-aot.txt
           diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
+          ./target/release/wang run examples/stdlib_cli.wang > /tmp/cli-interp.txt
+          ./target/release/wang build --target native examples/stdlib_cli.wang -o dist-aot-cli
+          ./dist-aot-cli/stdlib_cli > /tmp/cli-aot.txt
+          diff -u /tmp/cli-interp.txt /tmp/cli-aot.txt
+
+  windows-msi:
+    name: Windows MSI packaging
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI
+        run: cargo build -p wang-cli
+
+      - name: Build and extract MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool install --global wix --version 5.0.2
+          $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq "wang-cli" }).version
+          New-Item -ItemType Directory -Force out | Out-Null
+          & $wix build -arch x64 -d Version=$version -d SourceDir="$PWD\target\debug" deploy\wang.msi.wxs -o out\wang-x64.msi
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+          $extract = "$PWD\out\extract"
+          New-Item -ItemType Directory -Force $extract | Out-Null
+          $proc = Start-Process msiexec.exe -ArgumentList @("/a", "`"$PWD\out\wang-x64.msi`"", "/qn", "TARGETDIR=`"$extract`"") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "msiexec /a failed: $($proc.ExitCode)" }
+          $exe = Get-ChildItem -LiteralPath $extract -Filter wang.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "wang.exe missing from MSI" }
+          & $exe.FullName version
+          & $exe.FullName run examples/hello.wang
 
   docs:
     name: Required docs audit

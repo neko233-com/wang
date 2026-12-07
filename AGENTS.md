@@ -243,7 +243,7 @@ feat(aot): align native codegen output with interpreter
   3. AOT 与解释器 stdout 逐字节一致；Wasm Node 冒烟通过；`wang pprof` 与 server/app/lib 打包冒烟通过
   4. 文档中的特性状态与矩阵一致，无把 `partial` / `planned` 写成已可用
   5. 版本号、CHANGELOG、tag 三者对齐
-  6. draft release 中六目标产物齐全（v0.1.0 为五平台，Windows ARM64 待 v0.1.1），`SHA256SUMS` 可校验
+  6. draft release 中六目标产物齐全（Windows 为 x64 / ARM64 两个 MSI；v0.1.0 为五平台 zip 历史产物），`SHA256SUMS` 可校验
   7. 三平台安装脚本各实跑一次，`-List` / `--use` 回滚切换成功；发布后用 `gh workflow run verify-release.yml -f tag=vX.Y.Z` 复验（Windows x64 / macOS arm64 / Linux x64，发布事件也会自动触发）
   8. `site/` 首页、docs、playground 与下载版本选择器在 `wang.neko233.com` 验证通过
   9. Linux 产物为静态 musl；三平台产物在 workflow 产物中可见
