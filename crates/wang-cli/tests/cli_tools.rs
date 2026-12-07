@@ -234,3 +234,96 @@ fn format_preserves_raw_string_contents() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_bin_aot_compiles_recursion_and_control_flow() {
+    let dir = scratch("build-bin-aot-flow");
+    let source = dir.join("main.wang");
+    std::fs::write(
+        &source,
+        r#"fn fib(n: int) -> int {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    var total = 0;
+    for i in 0..5 {
+        total += i;
+    }
+    io.println("fib={fib(10)} total={total}");
+}
+"#,
+    )
+    .expect("write AOT source");
+    let out_dir = dir.join("out");
+    let build = wang()
+        .arg("build-bin")
+        .arg(&source)
+        .arg("-o")
+        .arg(&out_dir)
+        .arg("--no-plugins")
+        .output()
+        .expect("run wang build-bin");
+    assert!(
+        build.status.success(),
+        "AOT build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let exe = out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let run = Command::new(&exe).output().expect("run AOT binary");
+    assert!(run.status.success(), "{:?}", run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "fib=55 total=10");
+    assert!(!out_dir.join("wang_host.dll").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_bin_rejects_unsupported_aot_features_without_vm_fallback() {
+    let dir = scratch("build-bin-aot-unsupported");
+    let source = dir.join("main.wang");
+    std::fs::write(
+        &source,
+        "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    io.println(p.hp);\n}\n",
+    )
+    .expect("write unsupported source");
+    let out_dir = dir.join("out");
+    let build = wang()
+        .arg("build-bin")
+        .arg(&source)
+        .arg("-o")
+        .arg(&out_dir)
+        .output()
+        .expect("run wang build-bin");
+    assert!(!build.status.success(), "class programs must not silently fall back to the VM");
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(stderr.contains("AOT does not support"), "{stderr}");
+    assert!(!out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX)).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_bin_vm_flag_keeps_the_embedded_bundle() {
+    let dir = scratch("build-bin-vm");
+    let hello = repo_root().join("examples").join("hello.wang");
+    let out_dir = dir.join("out");
+    let build = wang()
+        .arg("build-bin")
+        .arg(&hello)
+        .arg("-o")
+        .arg(&out_dir)
+        .arg("--vm")
+        .output()
+        .expect("run wang build-bin --vm");
+    assert!(
+        build.status.success(),
+        "VM bundle failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let exe = out_dir.join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    let run = Command::new(&exe).output().expect("run VM bundle");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello wang, total = 10");
+    let _ = std::fs::remove_dir_all(&dir);
+}

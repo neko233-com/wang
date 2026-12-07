@@ -1,0 +1,16 @@
+[package]
+name = "wang-aot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wang-core = { path = "../wang-core" }
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+cranelift-native.workspace = true
+target-lexicon.workspace = true

@@ -48,7 +48,17 @@ pub fn build_native_mode(
     emit_cpp: bool,
     mode: BuildMode,
 ) -> Result<(), String> {
-    let cpp = generate(&build.program)?;
+    build_native_mode_with_plugins(build, out, emit_cpp, mode, true)
+}
+
+pub fn build_native_mode_with_plugins(
+    build: &Build,
+    out: Option<&Path>,
+    emit_cpp: bool,
+    mode: BuildMode,
+    plugins: bool,
+) -> Result<(), String> {
+    let cpp = generate_with_plugins(&build.program, plugins)?;
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
@@ -94,7 +104,9 @@ pub fn build_native_mode(
             ));
         }
         println!("wang2cpp: built {}", exe_path.display());
-        copy_host_runtime(&dir);
+        if plugins {
+            copy_host_runtime(&dir);
+        }
         return Ok(());
     }
 
@@ -113,7 +125,7 @@ pub fn build_native_mode(
             .arg(&cpp_path)
             .arg("-o")
             .arg(&exe_path);
-        if cfg!(target_os = "linux") {
+        if cfg!(target_os = "linux") && plugins {
             command.arg("-ldl");
         }
         let output = command
@@ -126,7 +138,9 @@ pub fn build_native_mode(
             ));
         }
         println!("wang2cpp: built {}", exe_path.display());
-        copy_host_runtime(&dir);
+        if plugins {
+            copy_host_runtime(&dir);
+        }
         Ok(())
     }
 }
@@ -294,12 +308,18 @@ fn cpp_string(value: &str) -> String {
 struct Gen<'a> {
     program: &'a CheckedProject,
     out: String,
+    plugins: bool,
 }
 
 pub fn generate(program: &CheckedProject) -> Result<String, String> {
+    generate_with_plugins(program, true)
+}
+
+pub fn generate_with_plugins(program: &CheckedProject, plugins: bool) -> Result<String, String> {
     let mut gen = Gen {
         program,
         out: String::new(),
+        plugins,
     };
     gen.emit()?;
     Ok(gen.out)
@@ -597,6 +617,7 @@ impl<'a> Gen<'a> {
         } else {
             "std::vector<WValue>{}"
         };
+        if self.plugins {
         self.out.push_str(r#"
 #include <cstdlib>
 #ifdef _WIN32
@@ -660,9 +681,12 @@ static int wang_plugin_bootstrap() {
 }
 
 "#);
+        }
         self.out.push_str("\nint main(int argc, char** argv) {\n");
-        self.out.push_str("    int plugin = wang_plugin_bootstrap();\n");
-        self.out.push_str("    if (plugin >= 0) return plugin;\n");
+        if self.plugins {
+            self.out.push_str("    int plugin = wang_plugin_bootstrap();\n");
+            self.out.push_str("    if (plugin >= 0) return plugin;\n");
+        }
         self.out.push_str("    w_set_args(argc, argv);\n");
         self.out.push_str("    try {\n");
         self.out.push_str("        w_init_globals();\n");

@@ -70,9 +70,13 @@ enum Command {
         /// or `build --mode lib`).
         #[arg(long, default_value = "server")]
         mode: String,
+        /// Compile without the hot-plugin host for maximum AOT performance.
+        #[arg(long)]
+        no_plugins: bool,
     },
-    /// Build a self-contained executable without wang2cpp or a C++ toolchain.
-    /// The Wang runtime embeds a `.wanglib` payload.
+    /// Build a native AOT executable with the Cranelift backend.
+    /// Hot plugins are enabled by default; `--no-plugins` removes the host
+    /// bootstrap for maximum gateway performance.
     BuildBin {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -86,6 +90,15 @@ enum Command {
         /// Runtime executable to wrap. Defaults to the running wang binary.
         #[arg(long)]
         runtime: Option<PathBuf>,
+        /// Keep the legacy VM bundle (runtime + embedded `.wanglib`).
+        #[arg(long)]
+        vm: bool,
+        /// Compile without the hot-plugin host for maximum AOT performance.
+        #[arg(long)]
+        no_plugins: bool,
+        /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
+        #[arg(long)]
+        target: Option<String>,
     },
     /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
     BuildLib {
@@ -114,6 +127,9 @@ enum Command {
         /// Packaging profile: server, app or lib. `lib` writes a `.wanglib`.
         #[arg(long, default_value = "server")]
         mode: String,
+        /// Compile without the hot-plugin host for maximum AOT performance.
+        #[arg(long)]
+        no_plugins: bool,
     },
     /// Run a Wang program under the instrumented function profiler.
     Pprof {
@@ -264,12 +280,13 @@ fn main() {
             out,
             emit_cpp,
             mode,
+            no_plugins,
         } => {
             let mode = mode.to_ascii_lowercase();
             if mode == "lib" {
                 Err("`build-cpp` only supports --mode server or app; use `build-lib` for .wanglib".to_string())
             } else {
-                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode)
+                cmd_build(&path, "native", out.as_deref(), emit_cpp, &mode, !no_plugins)
             }
         }
         Command::BuildBin {
@@ -277,7 +294,18 @@ fn main() {
             out,
             mode,
             runtime,
-        } => cmd_build_bin(&path, out.as_deref(), &mode, runtime.as_deref()),
+            vm,
+            no_plugins,
+            target,
+        } => cmd_build_bin(
+            &path,
+            out.as_deref(),
+            &mode,
+            runtime.as_deref(),
+            vm,
+            !no_plugins,
+            target.as_deref(),
+        ),
         Command::BuildLib { path, out, target } => {
             cmd_build_lib(&path, out.as_deref(), &target)
         }
@@ -287,7 +315,8 @@ fn main() {
             out,
             emit_cpp,
             mode,
-        } => cmd_build(&path, &target, out.as_deref(), emit_cpp, &mode),
+            no_plugins,
+        } => cmd_build(&path, &target, out.as_deref(), emit_cpp, &mode, !no_plugins),
         Command::Pprof { path, top, json } => cmd_pprof(&path, top, json),
         Command::Analysis {
             path,
@@ -966,6 +995,9 @@ fn cmd_build_bin(
     out: Option<&Path>,
     mode: &str,
     runtime: Option<&Path>,
+    vm: bool,
+    plugins: bool,
+    target: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
     if mode == "lib" {
@@ -976,6 +1008,26 @@ fn cmd_build_bin(
     }
     wang_core::codegen::BuildMode::parse(&mode)?;
     let build = compile(path).map_err(|_| "build failed".to_string())?;
+    if vm && target.is_some() {
+        return Err("`--target` requires the AOT path; `--vm` bundles are host-only".to_string());
+    }
+    if !vm {
+        if runtime.is_some() {
+            return Err("`--runtime` only applies to `--vm` bundles; AOT links its own runtime".to_string());
+        }
+        let exe_path = wang_aot::build_bin(&build, out, plugins, target)?;
+        let dir = out
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| build.root.join("build"));
+        write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot")?;
+        println!(
+            "wang-aot: wrote {} ({} module(s), plugins {})",
+            exe_path.display(),
+            build.program.modules.len(),
+            if plugins { "on" } else { "off" }
+        );
+        return Ok(());
+    }
     let payload = wang_core::wanglib::encode_for(&build, &mode)?;
     let dir = out
         .map(|p| p.to_path_buf())
@@ -1008,6 +1060,7 @@ fn cmd_build(
     out: Option<&Path>,
     emit_cpp: bool,
     mode: &str,
+    plugins: bool,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
     if mode == "lib" {
@@ -1020,7 +1073,7 @@ fn cmd_build(
     let build = compile(path).map_err(|_| "build failed".to_string())?;
     match target {
         "native" => {
-            wang_core::codegen::build_native_mode(&build, out, emit_cpp, profile)?;
+            wang_core::codegen::build_native_mode_with_plugins(&build, out, emit_cpp, profile, plugins)?;
             if !emit_cpp {
                 let dir = out
                     .map(|p| p.to_path_buf())

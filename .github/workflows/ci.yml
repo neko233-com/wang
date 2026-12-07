@@ -145,11 +145,21 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'server room-42 generation=1'
 
-      - name: Assert self-contained `build-bin` without a C++ compiler
+      - name: Assert Cranelift AOT without wang2cpp or a C++ compiler
         run: |
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
           test -f dist-bin/hello
           out="$(dist-bin/hello)"
+          echo "$out"
+          echo "$out" | grep -q 'hello wang, total = 10'
+          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-np --no-plugins 2>/dev/null
+          test -f dist-bin-np/hello
+          out="$(dist-bin-np/hello)"
+          echo "$out"
+          echo "$out" | grep -q 'hello wang, total = 10'
+          cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-vm --vm 2>/dev/null
+          test -f dist-bin-vm/hello
+          out="$(dist-bin-vm/hello)"
           echo "$out"
           echo "$out" | grep -q 'hello wang, total = 10'
 
