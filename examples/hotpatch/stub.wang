@@ -1,0 +1,6 @@
+// Native AOT stub: when WANG_PLUGIN is unset this main runs; when the plugin
+// host bootstraps a .wanglib, control is delegated to the plugin and this
+// body never runs.
+fn main() {
+    io.println("stub");
+}

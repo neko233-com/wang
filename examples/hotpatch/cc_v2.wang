@@ -1,0 +1,41 @@
+// Concurrent drill v2: `owner` dropped, `level` added (@default 3), `compute`
+// reimplemented, `bonus` added. `counter` and `hp` carry over from v1.
+class Room {
+    hp: int;
+    @default(3)
+    level: int;
+}
+
+hot var counter: int = 0;
+hot var room: Room = new Room { hp: 0, level: 3 };
+
+fn compute(id: int, round: int) -> int {
+    return id * 2000 + round;
+}
+
+fn bonus() -> int {
+    return 11;
+}
+
+fn worker(id: int) {
+    var r = 0;
+    while r < 5 {
+        let v = compute(id, r);
+        io.println("worker {id} cc-v2 round={r} v={v} bonus={bonus()}");
+        time.sleep_ms(10);
+        r += 1;
+    }
+}
+
+fn main() {
+    var i = 0;
+    while true {
+        counter += 1;
+        wang func worker(1);
+        wang func worker(2);
+        wang func worker(3);
+        io.println("cc main v2 i={i} counter={counter} hp={room.hp} level={room.level}");
+        time.sleep_ms(80);
+        i += 1;
+    }
+}

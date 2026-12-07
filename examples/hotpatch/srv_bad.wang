@@ -1,0 +1,21 @@
+// Server drill bad: `counter` changes int -> string. Rejected at load; v2
+// keeps answering every queued request.
+hot var counter: string = "x";
+hot var listener: int = 0;
+
+fn handle(req: string) -> string {
+    return "bad";
+}
+
+fn main() {
+    if listener == 0 {
+        listener = net.tcp_listen("127.0.0.1:18101");
+    }
+    while true {
+        let conn = net.tcp_accept(listener);
+        let req = net.tcp_recv(conn, 4096);
+        let resp = handle(req);
+        net.tcp_send(conn, resp);
+        net.close(conn);
+    }
+}

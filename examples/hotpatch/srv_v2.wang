@@ -1,0 +1,24 @@
+// Server drill v2: business body rewritten (`level` added, echo dropped),
+// `counter` and the listener handle carry over from v1.
+hot var counter: int = 0;
+hot var level: int = 5;
+hot var listener: int = 0;
+
+fn handle(req: string) -> string {
+    counter += 1;
+    level += 1;
+    return "v2 c={counter} level={level}";
+}
+
+fn main() {
+    if listener == 0 {
+        listener = net.tcp_listen("127.0.0.1:18101");
+    }
+    while true {
+        let conn = net.tcp_accept(listener);
+        let req = net.tcp_recv(conn, 4096);
+        let resp = handle(req);
+        net.tcp_send(conn, resp);
+        net.close(conn);
+    }
+}

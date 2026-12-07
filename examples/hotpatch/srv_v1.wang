@@ -1,0 +1,23 @@
+// Server drill v1: a long-running TCP echo service whose business body lives
+// in the plugin. The listener handle is a hot var, so the swapped-in main can
+// reuse the same bound socket instead of rebinding after a restart.
+hot var counter: int = 0;
+hot var listener: int = 0;
+
+fn handle(req: string) -> string {
+    counter += 1;
+    return "v1 c={counter} echo={req}";
+}
+
+fn main() {
+    if listener == 0 {
+        listener = net.tcp_listen("127.0.0.1:18101");
+    }
+    while true {
+        let conn = net.tcp_accept(listener);
+        let req = net.tcp_recv(conn, 4096);
+        let resp = handle(req);
+        net.tcp_send(conn, resp);
+        net.close(conn);
+    }
+}

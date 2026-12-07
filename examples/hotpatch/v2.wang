@@ -1,0 +1,27 @@
+// Hot-swap fixture v2: `owner` dropped, `level` added with @default(3),
+// `describe` reimplemented, `extra` added. `hp` and `counter` carry over.
+class Room {
+    hp: int;
+    @default(3)
+    level: int;
+}
+
+hot var counter: int = 99;
+hot var room: Room = new Room { hp: 0, level: 3 };
+
+fn describe() -> string {
+    return "v2-room";
+}
+
+fn extra() -> int {
+    return 7;
+}
+
+fn main() {
+    while true {
+        counter += 1;
+        room.hp += 5;
+        io.println("v2 c={counter} hp={room.hp} level={room.level} label={describe()} extra={extra()}");
+        time.sleep_ms(300);
+    }
+}

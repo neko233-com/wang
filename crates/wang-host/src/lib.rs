@@ -8,7 +8,9 @@
 //! C ABI:
 //! - `wang_host_run(path)` — install and run once.
 //! - `wang_host_run_watch(path)` — install and watch the file, replacing the
-//!   whole module in-process when the archive changes.
+//!   whole module in-process when the archive changes. Schema-incompatible
+//!   archives are rejected at load time; the VM rolls back and the old module
+//!   keeps serving in the same process.
 //! - `wang_host_version()` — ABI version, `1`.
 
 use std::ffi::CStr;
@@ -81,7 +83,7 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
                             package.name, package.version, modules
                         ));
                     }
-                    Err(error) => report(format!("reload rejected: {}", error)),
+                    Err(error) => report(format!("hot-swap rejected: {}", error)),
                 }
             }
         });

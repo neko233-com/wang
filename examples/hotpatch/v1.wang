@@ -1,0 +1,22 @@
+// Hot-swap fixture v1: scalar counter + Room instance with `hp` and `owner`.
+// Run under a watch host; replace the archive with v2 to migrate state.
+class Room {
+    hp: int;
+    owner: string;
+}
+
+hot var counter: int = 0;
+hot var room: Room = new Room { hp: 100, owner: "neko" };
+
+fn describe() -> string {
+    return "v1-room";
+}
+
+fn main() {
+    while true {
+        counter += 1;
+        room.hp += 5;
+        io.println("v1 c={counter} hp={room.hp} owner={room.owner} label={describe()}");
+        time.sleep_ms(300);
+    }
+}

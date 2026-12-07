@@ -1,0 +1,38 @@
+// Concurrent drill v1: worker coroutines hammer the business function while
+// the watcher swaps the archive. Each scheduler job owns a VM loaded from the
+// program snapshot captured at submit time, so an in-flight job finishes v1
+// code; jobs submitted after the boundary swap run v2.
+class Room {
+    hp: int;
+    owner: string;
+}
+
+hot var counter: int = 0;
+hot var room: Room = new Room { hp: 100, owner: "neko" };
+
+fn compute(id: int, round: int) -> int {
+    return id * 1000 + round;
+}
+
+fn worker(id: int) {
+    var r = 0;
+    while r < 5 {
+        let v = compute(id, r);
+        io.println("worker {id} cc-v1 round={r} v={v}");
+        time.sleep_ms(10);
+        r += 1;
+    }
+}
+
+fn main() {
+    var i = 0;
+    while true {
+        counter += 1;
+        wang func worker(1);
+        wang func worker(2);
+        wang func worker(3);
+        io.println("cc main v1 i={i} counter={counter} hp={room.hp} owner={room.owner}");
+        time.sleep_ms(80);
+        i += 1;
+    }
+}

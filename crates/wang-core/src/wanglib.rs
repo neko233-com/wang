@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::ast::{ImportPath, Item};
 use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
+use crate::manifest::ModulePolicy;
 use crate::parser;
 use crate::source::SourceFile;
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibFile {
@@ -39,6 +40,14 @@ pub struct LibHeader {
     pub files: Vec<LibFile>,
     #[serde(default)]
     pub links: Vec<LibLink>,
+    /// External module / package capabilities this archive imports. The host
+    /// validates this set against its active allow list before installation.
+    #[serde(default)]
+    pub required: Vec<String>,
+    /// Baked snapshot of the building project's `[modules]` policy. A default
+    /// (empty) policy is unrestricted; a host may override it at load time.
+    #[serde(default)]
+    pub policy: ModulePolicy,
 }
 
 fn default_target() -> String {
@@ -51,6 +60,8 @@ pub struct LibPackage {
     pub version: String,
     pub entry: String,
     pub program: Arc<CheckedProject>,
+    pub required: Vec<String>,
+    pub policy: ModulePolicy,
 }
 
 /// Pack a checked build into a single self-contained `.wanglib` archive.
@@ -108,6 +119,7 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
     }
 
     let mut links = Vec::new();
+    let mut required: Vec<String> = Vec::new();
     for module in &build.program.modules {
         let (ast, _) = parser::parse_file(SourceFile::new(
             PathBuf::from(&names[module.id]),
@@ -120,6 +132,9 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
             let ImportPath::Package(package) = &import.path else {
                 continue;
             };
+            if !required.contains(package) {
+                required.push(package.clone());
+            }
             let alias = import.alias.clone().unwrap_or_else(|| package.clone());
             let Some(target) = module.aliases.get(&alias) else {
                 continue;
@@ -141,6 +156,8 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
         target: target.to_string(),
         files,
         links,
+        required,
+        policy: ModulePolicy::default(),
     };
     let json = serde_json::to_vec(&header)
         .map_err(|e| format!("cannot serialize .wanglib header: {}", e))?;
@@ -178,12 +195,40 @@ pub fn open_bytes(bytes: &[u8]) -> Result<LibPackage, String> {
         .collect();
     let program = build_sources_with_links(&header.entry, &sources, &links)
         .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
-    Ok(LibPackage {
+    let package = LibPackage {
         name: header.name,
         version: header.version,
         entry: header.entry,
         program,
-    })
+        required: header.required,
+        policy: header.policy,
+    };
+    package.check_capabilities(None, None)?;
+    Ok(package)
+}
+
+impl LibPackage {
+    /// Validate that every required module is permitted by the active policy.
+    /// A `host_policy` override replaces the archive-baked snapshot; `profile`
+    /// selects a named `[modules.profiles]` entry. Returns the first disallowed
+    /// capability with the offending module name and profile label.
+    pub fn check_capabilities(
+        &self,
+        host_policy: Option<&ModulePolicy>,
+        profile: Option<&str>,
+    ) -> Result<(), String> {
+        let policy = host_policy.unwrap_or(&self.policy);
+        let label = profile.unwrap_or("default");
+        for module in &self.required {
+            if !policy.is_allowed(module, profile) {
+                return Err(format!(
+                    "module {} not allowed by profile {}",
+                    module, label
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {

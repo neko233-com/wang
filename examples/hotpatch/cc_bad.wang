@@ -1,0 +1,15 @@
+// Concurrent drill bad: `hp` changes int -> string. The swap must be rejected
+// under load; v2 keeps serving and no worker or main frame may crash.
+class Room {
+    hp: string;
+}
+
+hot var counter: int = 0;
+hot var room: Room = new Room { hp: "x" };
+
+fn main() {
+    while true {
+        io.println("cc-bad");
+        time.sleep_ms(80);
+    }
+}
