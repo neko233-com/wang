@@ -380,6 +380,19 @@ irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1 -Use v0.1.0
 ```
 
+Local MSI packaging does not depend on GitHub Actions. Build the CLI for x64 or
+ARM64 first, then run:
+
+```powershell
+.\scripts\build-msi.ps1 -Arch x64
+.\scripts\build-msi.ps1 -Arch arm64 -SourceDir target\aarch64-pc-windows-msvc\release
+```
+
+The script writes `dist\wang-<version>-<target>.msi`, matching `install.ps1`.
+It requires WiX 5 (`dotnet tool install --global wix --version 5.0.2`) and the
+selected `SourceDir` must contain `wang.exe` and `wang_host.dll` for that
+architecture.
+
 ```sh
 # macOS / Linux
 curl -fsSL https://wang.neko233.com/install.sh | sh

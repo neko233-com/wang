@@ -374,6 +374,15 @@ irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1 -Use v0.1.0
 ```
 
+本地 MSI 打包不依赖 GitHub Actions：先构建对应架构的 CLI，再执行：
+
+```powershell
+.\scripts\build-msi.ps1 -Arch x64
+.\scripts\build-msi.ps1 -Arch arm64 -SourceDir target\aarch64-pc-windows-msvc\release
+```
+
+脚本输出 `dist\wang-<version>-<target>.msi`，与 `install.ps1` 的命名一致；需要 WiX 5（`dotnet tool install --global wix --version 5.0.2`），且 `SourceDir` 中必须有该架构的 `wang.exe` 与 `wang_host.dll`。
+
 ```sh
 # macOS / Linux
 curl -fsSL https://wang.neko233.com/install.sh | sh
