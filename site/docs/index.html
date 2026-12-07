@@ -285,7 +285,8 @@ wang format examples --check</code></pre>
 
       <section id="async" class="docs-section">
         <h2>协程与 async</h2>
-        <p><code>wang func f(args);</code> 启动协程，参数限可复制标量、字符串与数组。native 是固定大小工作线程池（M:N，任务数可大于 worker 数），每任务隔离 VM，退出前等待全部任务；阻塞调用会占住 worker，属于运行到完成模型。wasm32 是单线程 FIFO 任务队列，在 <code>time.sleep_ms</code> / <code>thread.yield_now()</code> / 退出时排空。<code>thread.id()</code> 在 wasm 恒为 0，<code>thread.available_parallelism()</code> 恒为 1；不开放裸线程创建。</p>
+        <p><code>wang func f(args);</code> 启动协程，参数支持可复制标量、字符串、数组，以及 <code>Channel</code> / <code>Task</code> / <code>CancellationToken</code> 句柄。native 是固定大小工作线程池（M:N，任务数可大于 worker 数），每任务隔离 VM，退出前等待全部任务；阻塞调用会占住 worker，属于运行到完成模型。wasm32 是单线程 FIFO 任务队列，在 <code>time.sleep_ms</code> / <code>thread.yield_now()</code> / 退出时排空。<code>thread.id()</code> 在 wasm 恒为 0，<code>thread.available_parallelism()</code> 恒为 1；不开放裸线程创建。</p>
+        <p><code>Channel&lt;T&gt;</code> 提供 <code>send</code> / <code>receive</code> / <code>trySend</code> / <code>tryReceive</code> / <code>receiveOr</code> / <code>close</code> / <code>select</code>；<code>task.launch</code> / <code>launch_with</code> 返回 <code>Task</code>，支持 <code>join</code>、<code>cancel</code>、<code>isDone</code>、<code>isCancelled</code>。取消是协作式的，在语句、循环和阻塞通道操作处检查。</p>
         <pre><code><span class="kw">async fn</span> <span class="fn">load</span>(id: <span class="type">int</span>) -&gt; <span class="type">Player</span> {
     <span class="kw">let</span> p = <span class="kw">await</span> <span class="type">Player</span>.load(id); <span class="comment">// async 方法</span>
     <span class="kw">return</span> p;

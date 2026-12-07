@@ -295,6 +295,19 @@ main thread=1 parallel=16
 worker 2 thread=2
 worker 1 thread=3</code></pre>
         <p>native 输出顺序由线程调度决定；Wasm 固定按入队顺序。Wasm 中 <code>thread.id()</code> 恒为 0，<code>thread.available_parallelism()</code> 恒为 1，不要用它判断浏览器 Worker 数。</p>
+        <h3>Channel、Task 与取消</h3>
+        <p><code>Channel&lt;T&gt;</code> 是 Kotlin 风格的通道：<code>channel.create(capacity)</code>、<code>send</code> / <code>receive</code>、<code>trySend</code> / <code>tryReceive</code>、<code>close</code>。跨协程可以传标量、字符串、数组，也可以传 <code>Channel</code> / <code>Task</code> / <code>CancellationToken</code> 句柄。</p>
+        <pre><code>fn worker(ch: Channel&lt;int&gt;) {
+    ch.send(41);
+}
+
+fn main() {
+    let ch: Channel&lt;int&gt; = channel.create(1);
+    wang func worker(ch);
+    io.println("got {ch.receive()}");
+    ch.close();
+}</code></pre>
+        <p><code>task.launch(fn, args...)</code> 返回 <code>Task</code>；<code>join()</code> 等待完成，<code>cancel()</code> 请求协作取消。取消会在语句、循环和阻塞通道操作处检查，不抢占、不强杀。Wasm 是单线程，<code>receive</code> / <code>join</code> 无法推进时会明确报错，而不是卡死浏览器。</p>
       </section>
 
       <section id="stdlib" class="docs-section">
