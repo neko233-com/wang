@@ -26,6 +26,8 @@ deps = ["check", "build"]
 cmds = [
     "cargo test --workspace",
     "{{WANG}} test examples\\tests.wang --jobs 8",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
 ]
 
 [tasks.test-builtin]
