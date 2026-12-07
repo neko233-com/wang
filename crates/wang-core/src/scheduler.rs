@@ -184,13 +184,17 @@ fn spawn_worker(rx: Arc<Mutex<mpsc::Receiver<Job>>>, state: Arc<State>, index: u
         .name(format!("wang-worker-{index}"))
         .spawn(move || {
             crate::builtins::set_worker_thread_id(index as i64 + 2);
-            worker_loop(rx, state)
+            worker_loop(rx, state, index)
         })
         .is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Job>>>, _state: Arc<State>) {
+fn worker_loop(
+    rx: Arc<Mutex<mpsc::Receiver<Job>>>,
+    _state: Arc<State>,
+    index: usize,
+) {
     loop {
         let job = {
             let receiver = rx.lock().expect("scheduler receiver poisoned");
@@ -205,6 +209,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Job>>>, _state: Arc<State>) {
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
+            vm.set_profiler_tag(format!("worker-{index}"));
             let cancel = job.cancel.clone();
             if let Some(flag) = &cancel {
                 vm.set_cancel_flag(flag.clone());
