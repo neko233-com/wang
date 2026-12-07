@@ -68,9 +68,9 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[implemented: 整模块替换]` |
 
-`wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。首个子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast 和 `io.print*`。class、集合、方法、`async`/`await`、`go`、反射和大多数标准库命名空间会在构建期明确报错，不会静默回退 VM。
+`wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。首个子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast 和 `io.print*`。class、集合、方法、`async`/`await`、`wang func`、反射和大多数标准库命名空间会在构建期明确报错，此时 `build-bin` 会打印原因并自动回退到自包含 VM 包（等价于 `--vm`），保证 `Channel` / `Task` 程序也能产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链。
 
-传 `--vm` 可保留旧的“运行时 + 内嵌 `.wanglib`”包，用于 AOT 子集尚未覆盖的程序。`build-cpp` 走 wang2cpp + C++ 编译器，仍是完整语言面的原生路径。
+传 `--vm` 可显式保留旧的“运行时 + 内嵌 `.wanglib`”包，用于 AOT 子集尚未覆盖的程序。`build-cpp` 走 wang2cpp + C++ 编译器，仍是完整语言面的原生路径。
 
 ### 热插件与极致性能
 
@@ -109,6 +109,7 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - Java 风格注解标 class / field / method / global；`reflect.type_of`、`kind`、`fields`、`annotations`、`has`、`get`、`field_type`、`field_annotations`、`field_get`。
 - `let` / `var`、`if` / `else`、`while`、`for i in 0..n`、`break`、`continue`、`return`。
 - `wang func f(args);` 协程：native 为固定大小 M:N 工作线程池 + 每任务隔离 VM；wasm32 为单线程 FIFO 任务队列，在 `time.sleep_ms`、`thread.yield_now()` 与退出时排空。`go` 不是 Wang 关键字。
+- `Channel<T>` / `Task` / `CancellationToken`，Kotlin 风格工厂与方法：`channel.create/buffered/unlimited/rendezvous/select`、`send/trySend/receive/tryReceive/receiveOr/close`、`task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`、`cancel.token/cancel/isCancelled/throwIfCancelled`。取消在语句、循环与阻塞通道操作处协作检查。
 - `thread.id` / `thread.available_parallelism` / `thread.yield_now` 运行时探测；wasm 分别返回 `0` / `1` / 协作让出。不开放裸线程创建 `thread.create`。
 - UFCS 扩展方法：首参数接收该类型的自由函数，可直接写成 `value.method(...)`。
 - 数组 / List 支持 LINQ 风格 `where` / `map` / `any` / `all` / `count` / `first`，谓词使用命名函数引用；匿名 lambda 为 `[planned]`。
@@ -552,6 +553,7 @@ fn main() {
 
 - `docs/language-reference.md` — 语法、类型、语句、表达式。
 - `docs/stdlib.md` — 标准库签名与示例。
+- `docs/benchmarks.md` — Wang vs Go：AOT 计算、协程、Channel、内存与二进制体积。
 - `docs/libraries.md` — 官方库清单、依赖写法与边界。
 - `docs/aot.md` — wang2cpp 与 native 边界。
 - `docs/interface.md` — interface 与动态分派。

@@ -1,0 +1,9 @@
+fn main() {
+    let n = 10000000;
+    var sum: int64 = 0;
+    let start = time.now_ms();
+    for i in 0..n {
+        sum = sum * 31 + i;
+    }
+    io.println("aot cpu sum={sum} ms={time.now_ms() - start}");
+}

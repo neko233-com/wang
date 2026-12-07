@@ -70,7 +70,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 
 `wang build-bin` now has two explicit paths. The default is a real AOT path: Wang is lowered to Cranelift IR, emitted as a native object, and linked with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The first slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts and `io.print*`. Classes, collections, methods, `async`/`await`, `go`, reflection and most standard-library namespaces fail loudly at build time instead of falling back to the VM.
 
-Pass `--vm` to keep the old “runtime + embedded `.wanglib`” bundle when a program uses features the AOT subset does not cover yet. `build-cpp`, which goes through wang2cpp and a C++ compiler, remains the full-surface native path.
+Pass `--vm` to keep the old “runtime + embedded `.wanglib`” bundle when a program uses features the AOT subset does not cover yet. `build-cpp`, which goes through wang2cpp and a C++ compiler, remains the full-surface native path. When the AOT subset rejects a program, `build-bin` now prints the reason and automatically falls back to the self-contained VM bundle, so a `Channel`/`Task` program still produces one runnable executable with no C++ or Rust toolchain involved at build time.
 
 ### Hot plugins and maximum-performance builds
 
@@ -110,6 +110,7 @@ Implemented and exercised:
 - Java-style annotations on class/field/method/global; `reflect.type_of`, `kind`, `fields`, `annotations`, `has`, `get`, `field_type`, `field_annotations`, `field_get`.
 - `let` / `var`, `if` / `else`, `while`, `for i in 0..n`, `break`, `continue`, `return`.
 - `wang func f(args);` coroutines: native uses a fixed M:N worker pool with an isolated VM per task; wasm32 uses a single-threaded FIFO task queue drained at `time.sleep_ms`, `thread.yield_now()`, and exit. `go` is not a Wang keyword.
+- `Channel<T>`, `Task`, and `CancellationToken` with Kotlin-style factories and methods: `channel.create/buffered/unlimited/rendezvous/select`, `send/trySend/receive/tryReceive/receiveOr/close`, `task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`, `cancel.token/cancel/isCancelled/throwIfCancelled`. Cancellation is cooperative at statement, loop, and blocking-channel checkpoints.
 - `thread.id`, `thread.available_parallelism`, and `thread.yield_now` for runtime/thread probing; wasm reports `0` / `1` / cooperative yield. There is no raw `thread.create`.
 - UFCS extension methods: a free function whose first parameter accepts the receiver is callable as `value.method(...)`.
 - LINQ-style `where` / `map` / `any` / `all` / `count` / `first` on arrays and lists, using named function references (anonymous lambdas are `[planned]`).
@@ -558,6 +559,7 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 
 - `docs/language-reference.md` — syntax, types, statements, expressions.
 - `docs/stdlib.md` — standard library signatures and examples.
+- `docs/benchmarks.md` — Wang vs Go: AOT compute, coroutines, channels, memory and binary size.
 - `docs/libraries.md` — official library catalog, dependency syntax, and boundaries.
 - `docs/aot.md` — wang2cpp and native boundaries.
 - `docs/interface.md` — interfaces and dynamic dispatch.
