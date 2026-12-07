@@ -31,7 +31,7 @@ irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 msiexec /i .\wang-0.1.0-x86_64-pc-windows-msvc.msi
 ```
 
-MSI 安装到 `Program Files\Wang` 并追加系统 PATH；`install.ps1` 仍使用按版本目录 + `current` junction，支持多版本回滚。
+MSI 安装到 `C:\Languages\wang` 并追加系统 PATH；`install.ps1` 使用同一默认路径，按版本目录 + `current` junction 管理，支持多版本回滚。写入 `C:\Languages` 需要管理员权限，或安装时用 `-Prefix` 指定其他目录。
 
 macOS / Linux：
 
@@ -41,7 +41,7 @@ curl -fsSL https://wang.neko233.com/install.sh | sh
 
 安装器默认根目录：
 
-- Windows：`%LOCALAPPDATA%\wang`
+- Windows：`C:\Languages\wang`
 - macOS / Linux：`~/.local/share/wang`
 
 每次安装进入 `versions/v<version>/`，`current` 指向当前版本；Unix 另在 `~/.local/bin/wang` 建软链。

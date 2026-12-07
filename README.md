@@ -4,7 +4,8 @@
 
 Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, fast self-contained binaries through `wang build-bin`, true native code through `wang build-cpp` (wang2cpp), WebAssembly for the web, and `.wanglib` modules for business-code hot replacement.
 
-Website and downloads: [wang.neko233.com](https://wang.neko233.com)
+- Website and downloads: [wang.neko233.com](https://wang.neko233.com)
+- Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 
 > Status: `v0.1.0` foundation. The interpreter, native AOT, Wasm bundle, `.wanglib`, Git packages, annotations/reflection, interfaces, logging, TCP/UDP/WebSocket, JSON/YAML, containers, parallel tests, tasks, Docker scaffolding, `pprof`, and `analysis` are real and exercised. Anything marked `[planned]` or `[partial]` is not production-ready. Do not treat this README as a promise that every target is complete.
 
@@ -342,7 +343,7 @@ Platform compliance is a hard design constraint:
 ## Install
 
 ```powershell
-# Windows
+# Windows (default: C:\Languages\wang)
 irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1
 .\install.ps1 -List

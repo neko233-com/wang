@@ -4,7 +4,8 @@
 
 Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 打快速自包含二进制，用 `wang build-cpp`（wang2cpp）出真正原生代码，Web 端打包 WebAssembly，业务代码用 `.wanglib` 做模块级热替换。
 
-官网与下载：[wang.neko233.com](https://wang.neko233.com)
+- 官网与下载：[wang.neko233.com](https://wang.neko233.com)
+- 新手教程：[wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 
 > 状态：`v0.1.0` 是地基版本。解释器、native AOT、Wasm bundle、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。标 `[planned]` / `[partial]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
 
@@ -338,7 +339,7 @@ UI 层刻意不放进 `wang-core`。[`wangui`](https://github.com/neko233-com/wa
 ## 安装
 
 ```powershell
-# Windows
+# Windows（默认 C:\Languages\wang）
 irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 .\install.ps1
 .\install.ps1 -List

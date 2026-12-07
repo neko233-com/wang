@@ -11,8 +11,12 @@
     <MajorUpgrade AllowDowngrades="yes" />
     <MediaTemplate EmbedCab="yes" />
 
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Wang" />
+    <Property Id="ROOTDRIVE" Value="C:\" />
+
+    <StandardDirectory Id="TARGETDIR">
+      <Directory Id="LANGUAGESFOLDER" Name="Languages">
+        <Directory Id="INSTALLFOLDER" Name="wang" />
+      </Directory>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Wang" Level="1">
@@ -23,7 +27,7 @@
 
   <Fragment>
     <ComponentGroup Id="WangFiles" Directory="INSTALLFOLDER">
-      <Component Id="WangExe" Guid="*">
+      <Component Id="WangExe" Guid="E18CAE08-9DC0-4CCD-8561-8639BFAB7DE4">
         <File Id="WangExeFile" Source="$(var.SourceDir)\wang.exe" KeyPath="yes" />
       </Component>
     </ComponentGroup>

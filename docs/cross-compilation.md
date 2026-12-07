@@ -62,7 +62,7 @@ file dist/wang
 ## 5. 资产命名与安装器契约
 
 - 命名固定为 `wang-<version>-<target>.msi`（Windows）或 `.tar.gz`（Unix）。
-- Windows MSI 由 WiX v5 依据 `deploy/wang.msi.wxs` 生成，x64 与 ARM64 各一个；安装到 `Program Files\Wang` 并追加系统 PATH。`install.ps1` 用 `msiexec /a` 管理性解包到版本目录，保留 `-List` / `-Use` 回滚。
+- Windows MSI 由 WiX v5 依据 `deploy/wang.msi.wxs` 生成，x64 与 ARM64 各一个；安装到 `C:\Languages\wang` 并追加系统 PATH。`install.ps1` 使用同一默认路径，用 `msiexec /a` 管理性解包到版本目录，保留 `-List` / `-Use` 回滚。
 - Release 同时上传 `install.ps1`、`install.sh`、`SHA256SUMS`、`LICENSE`。
 - 安装器按 target 选择资产，校验 `SHA256SUMS`，安装到 `versions/v<version>/` 后切换 `current`。
 - 旧版本目录永不自动删除；`-Use` / `--use` 即回滚。

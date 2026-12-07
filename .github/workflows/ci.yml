@@ -235,10 +235,10 @@ jobs:
           New-Item -ItemType Directory -Force $extract | Out-Null
           $proc = Start-Process msiexec.exe -ArgumentList @("/a", "`"$PWD\out\wang-x64.msi`"", "/qn", "TARGETDIR=`"$extract`"") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "msiexec /a failed: $($proc.ExitCode)" }
-          $exe = Get-ChildItem -LiteralPath $extract -Filter wang.exe -Recurse | Select-Object -First 1
-          if (-not $exe) { throw "wang.exe missing from MSI" }
-          & $exe.FullName version
-          & $exe.FullName run examples/hello.wang
+          $exe = Join-Path $extract "Languages\wang\wang.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "wang.exe missing from MSI at Languages\wang" }
+          & $exe version
+          & $exe run examples/hello.wang
 
   docs:
     name: Required docs audit
@@ -265,3 +265,6 @@ jobs:
             fi
           done
           exit 0
+
+      - name: Site smoke
+        run: node tests/site_smoke.mjs

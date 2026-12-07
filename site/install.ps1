@@ -1,12 +1,12 @@
 # Wang installer for Windows.
-# Keeps every installed version under %LOCALAPPDATA%\wang\versions and switches
+# Keeps every installed version under C:\Languages\wang\versions and switches
 # the "current" junction. Supports update and rollback without reinstalling.
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
     [ValidateSet("auto", "github", "ghfast", "ghproxy")]
     [string]$Mirror = "auto",
-    [string]$Prefix = (Join-Path $env:LOCALAPPDATA "wang"),
+    [string]$Prefix = (Join-Path $env:SystemDrive "Languages\wang"),
     [switch]$List,
     [string]$Use,
     [switch]$Force
