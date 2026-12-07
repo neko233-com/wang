@@ -253,7 +253,7 @@ const INDEX_HTML: &str = r##"<!doctype html>
   <section class="panel">
     <div class="panel-head"><span class="dot"></span><span>stdout / stderr</span><span class="status" id="exit"></span></div>
     <pre id="output" class="out">Press Run to execute this bundle inside the WebAssembly runtime.
-Coroutines, sockets and files are unavailable in the browser sandbox.</pre>
+Coroutines run cooperatively on the page thread; sockets and files are unavailable in the browser sandbox.</pre>
   </section>
 </main>
 <script>
