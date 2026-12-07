@@ -18,13 +18,14 @@
 
 ### R1-cli-commands — CLI 子命令全表与状态 [implemented] 为主
 
-CLI 基于 clap 派生，MUST 提供以下 16 个子命令：
+CLI 基于 clap 派生，MUST 提供以下子命令：
 
 | 子命令 | 参数 | 状态 | 依据 |
 |---|---|---|---|
 | `wang run [PATH]` | `-w/--watch`、`-- args...` | [implemented] | `cmd_run` 解释器执行；watch 进程内重载 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
-| `wang build-bin [PATH]` | `-o`、`--emit-cpp`、`--mode server\|app` | [implemented] | 等价 `build --target native`；`codegen.rs` 按模式生成并编译（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
+| `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--runtime PATH` | [implemented] | `cmd_build_bin`；复制运行时并追加 `.wanglib` + trailer，不调用 wang2cpp / C++ 编译器（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R7） |
+| `wang build-cpp [PATH]` | `-o`、`--emit-cpp`、`--mode server\|app` | [implemented] | `cmd_build` 的 native 路径；wang2cpp 生成 C++ 并调用宿主编译器（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
 | `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios` | [implemented] | `cmd_build_lib` → `wanglib::pack_for` 产出带 target 头的 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
 | `wang build [PATH]` | `--target native\|wasm`、`-o`、`--emit-cpp`、`--mode server\|app\|lib` | 兼容入口；native/wasm 均 [implemented] | 分流 `codegen::build_native_mode` / `wasm_bundle::build_wasm`；`--mode lib` 等价 `build-lib`（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
 | `wang test [PATH] [FILTER]` | `-j/--jobs`（默认 4）、`-v` | [partial] | 见 testing-runner R1–R4 |

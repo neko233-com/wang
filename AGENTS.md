@@ -78,7 +78,7 @@ cargo test
 
   ```powershell
   .\target\debug\wang.exe run examples\tour.wang
-  .\target\debug\wang.exe build --target native examples\tour.wang -o dist
+  .\target\debug\wang.exe build-cpp examples\tour.wang -o dist
   .\dist\tour.exe
   ```
 
@@ -86,7 +86,7 @@ cargo test
 
   ```powershell
   .\target\debug\wang.exe run examples\gc.wang
-  .\target\debug\wang.exe build --target native examples\gc.wang -o build\aot-gc
+  .\target\debug\wang.exe build-cpp examples\gc.wang -o build\aot-gc
   .\build\aot-gc\gc.exe
   ```
 
@@ -96,10 +96,10 @@ cargo test
 
   ```powershell
   .\target\debug\wang.exe run examples\interface.wang
-  .\target\debug\wang.exe build --target native examples\interface.wang -o build\aot-interface
+  .\target\debug\wang.exe build-cpp examples\interface.wang -o build\aot-interface
   .\build\aot-interface\interface.exe
   .\target\debug\wang.exe run examples\logging.wang
-  .\target\debug\wang.exe build --target native examples\logging.wang -o build\aot-logging
+  .\target\debug\wang.exe build-cpp examples\logging.wang -o build\aot-logging
   .\build\aot-logging\logging.exe
   ```
 
@@ -168,19 +168,30 @@ cargo test
 
 - **`.wanglib` 卸载冒烟**：`cargo test -p wang-core --test language wanglib_reload_unloads_old_module_code` 必须通过；该测试断言旧模块函数消失、新模块函数可用、`hot var` 值保留。
 
-- **构建入口**：`build-bin` 出原生二进制；`build-lib` 出 `.wanglib` 源码归档；`build` 保留 `--target native|wasm` 兼容入口。`build` / `build-bin` 的 `--mode server|app` 只影响编译 define、链接选项与 `wang.pack.json`；`build --mode lib` 等价 `build-lib`。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`，不得静默产出归档。文档不得把三者混写。
+- **构建入口**：`build-bin` 出快速自包含二进制（复制 Wang 运行时 + 内嵌 `.wanglib` 负载，不调用 wang2cpp / C++ 编译器）；`build-cpp` 才是 wang2cpp → C++ → 平台原生二进制；`build-lib` 出 `.wanglib` 源码归档；`build` 保留 `--target native|wasm` 兼容入口，`--target native` 等同 `build-cpp`。`build-cpp` 的 `--mode server|app` 影响编译 define、链接选项与 `wang.pack.json`；`build-bin` 的 `--mode server|app` 当前只写入 `wang.pack.json`，不得声称有 AOT 优化。`build --mode lib` 等价 `build-lib`。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`，不得静默产出归档。文档不得把四者混写。
 - **打包模式冒烟**：改动构建链路后必须验证 server / app / lib 三种产物：
 
   ```powershell
-  .\target\debug\wang.exe build examples\hello.wang --mode server -o build\pack-server
-  .\target\debug\wang.exe build examples\hello.wang --mode app -o build\pack-app
+  .\target\debug\wang.exe build-cpp examples\hello.wang --mode server -o build\pack-server
+  .\target\debug\wang.exe build-cpp examples\hello.wang --mode app -o build\pack-app
   .\build\pack-server\hello.exe
   .\build\pack-app\hello.exe
-  .\target\debug\wang.exe build examples\hotpatch --mode lib -o build\pack-lib.wanglib
+  .\target\debug\wang.exe build-lib examples\hotpatch -o build\pack-lib.wanglib
   .\target\debug\wang.exe run build\pack-lib.wanglib
   ```
 
   server 与 app 的 stdout 必须一致（`hello wang, total = 10`）；lib 必须输出 `server room-42 generation=1`；三者均应生成 `wang.pack.json` / `<stem>.pack.json`。
+
+- **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后必须验证无 C++ 工具链路径：
+
+  ```powershell
+  $env:CXX = 'definitely-not-a-compiler'
+  .\target\debug\wang.exe build-bin examples\hello.wang -o build\bin-smoke
+  .\build\bin-smoke\hello.exe
+  Remove-Item Env:CXX
+  ```
+
+  必须输出 `hello wang, total = 10`；`build-bin` 不得调用 `cl.exe` / `c++`，不得依赖源码目录，产物复制到仓库外仍可运行。
 
 - **`wang pprof` 冒烟**：改动解释器调用链后必须验证：
 
@@ -261,7 +272,7 @@ feat(aot): align native codegen output with interpreter
 ## 禁止清单
 
 - 不得引入未在 spec 中声明的语法糖。
-- 不得把 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin`/`build-lib`、引用计数 + 循环回收器、`wang pprof`、server/app/lib 打包模式已落地，但其边界（无 async 调度器、无按单 module 增量 AST 替换、无所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
+- 不得把 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin`（运行时内嵌包，非 AOT）/`build-lib`、引用计数 + 循环回收器、`wang pprof`、server/app/lib 打包模式已落地，但其边界（无 async 调度器、无按单 module 增量 AST 替换、无所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
 - 不得让 `extern` 声明或未知注解静默失败：未实现 / 未识别项必须显式报错。
 - 不得在 stdlib 新增命名空间而不更新 `docs/stdlib.md`。
 - 不得把 `libraries/` 改成 submodule，或把子库内容提交进主仓库。

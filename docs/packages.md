@@ -230,8 +230,9 @@ wang clean
 |---|---|---|
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `os.args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH]` | 只做解析 + 类型检查，打印 module/function/struct 计数 | `[implemented]` |
-| `wang build-bin [PATH]` | wang2cpp 产出原生可执行文件 | `[implemented]`（native）；探测 `target\debug\wang.exe build-bin examples\hello.wang -o build`，见 §8.2 |
-| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.3 |
+| `wang build-bin [PATH]` | 复制 Wang 运行时并追加内嵌 `.wanglib` 负载，产出快速自包含二进制；不依赖 wang2cpp / C++ 编译器 | `[implemented]`；探测 `target\debug\wang.exe build-bin examples\hello.wang -o build`，见 §8.2 |
+| `wang build-cpp [PATH]` | wang2cpp 生成 C++ 并链接原生可执行文件 | `[implemented]`（native）；`--emit-cpp` 可只出 `.cpp`，见 §8.3 |
+| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH]` | 按 `--target native\|wasm` 分流构建；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle 三件套），见 §8 |
 | `wang test [PATH] [FILTER]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
@@ -243,32 +244,54 @@ wang clean
 > 状态时间锚点：截至 2026-12-06 构建实测；每条结论附可复制探测命令。
 > 规格：[`../openspec/specs/aot-wang2cpp/spec.md`](../openspec/specs/aot-wang2cpp/spec.md)、[`../openspec/specs/wanglib-packaging/spec.md`](../openspec/specs/wanglib-packaging/spec.md)。
 
-### 8.1 两种交付形态
+### 8.1 三种交付形态
 
 | 形态 | 说明 | 状态 |
 |---|---|---|
-| 原生二进制（AOT，wang2cpp） | 编译为 C++ 源码后由本机 C++ 编译器产出可执行文件；`examples/hello.wang`、`class.wang`、`coroutine.wang`、`tour.wang` 均已构建跑通 | `[implemented]`（native） |
-| `.wanglib` 库包 | **源码归档 + 解释执行**（非二进制产物）；运行期由解释器装载承载，用于热更替换 | `[implemented]`（打包 + 装载，截至 2026-12-06 22:10 构建实测） |
+| 快速自包含二进制（`build-bin`） | 复制 Wang 运行时，把编译后的 `.wanglib` 负载和 trailer 追加到文件尾；启动时由运行时装载执行。不调用 wang2cpp，不调用 C++ 编译器 | `[implemented]`（2026-12-07 实测） |
+| 原生二进制（AOT，`build-cpp`） | wang2cpp 生成 C++ 源码，再由本机 C++ 编译器产出可执行文件；`hello`、`class`、`coroutine`、`tour` 等已构建跑通 | `[implemented]`（native） |
+| `.wanglib` 库包 | **源码归档 + 解释执行**（非二进制产物）；运行期由解释器装载承载，用于热更替换 | `[implemented]`（打包 + 装载） |
 
-### 8.2 原生二进制 AOT
+`build-bin` 的性能边界必须说清：它优化的是**打包速度、部署体积形态和单文件交付**，当前执行仍是 Wang VM，不是 wang2cpp 的 AOT 代码生成；追求原生运行性能时使用 `build-cpp`。
+
+### 8.2 快速自包含二进制（`build-bin`）
 
 构建命令：
 
 ```text
-wang build examples/hello.wang --target native -o build
+wang build-bin examples/hello.wang -o build\bin
+build\bin\hello.exe
 ```
 
-探测命令（2026-12-06 实测）：
+实测（2026-12-07）：
 
 ```text
-target\debug\wang.exe build examples\hello.wang --target native -o build
-build\hello.exe
-target\debug\wang.exe run examples\hello.wang
+target\debug\wang.exe build-bin examples\hello.wang -o build\bin-smoke
+build\bin-smoke\hello.exe
 ```
 
-实测产物：`build\hello.cpp`、`build\hello.exe`；`hello.exe` 输出 `hello wang, total = 10`，与解释器 `wang run` 输出逐值一致。**验收口径：AOT 产物与解释器对同一程序的输出逐值一致**，不允许两端出现语义偏差。
+`hello.exe` 输出 `hello wang, total = 10`；`tour.exe` 输出与解释器一致的前 7 行。产物可复制到仓库外独立运行。构建过程只读取当前 `wang` 运行时和 `.wanglib` 字节，不探测 C++ 编译器；把 `CXX` 指向不存在的程序仍能成功构建。
 
-### 8.3 `.wanglib` 打包、装载与热更语义
+默认包裹当前正在执行的 `wang`（开发环境即 `target\debug\wang.exe`，约 14 MB）。发布时建议显式指定 release 运行时：
+
+```text
+wang build-bin app.wang -o dist --runtime target\release\wang.exe
+```
+
+本机 release CLI 实测（2026-12-07，仅作打包速度参考，不作为跨机器承诺）：`build-bin examples\hello.wang` 约 0.5 秒，`build-cpp examples\hello.wang` 约 10.7 秒（含 MSVC 编译链接）。打包快不等于运行快；运行性能仍以 `build-cpp` 的 AOT 路径为准。
+
+trailer 格式：payload + 8 字节小端 payload 长度 + 16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时先检查自身文件尾部；存在合法 trailer 就装载内嵌程序并把后续命令行参数交给 `os.args()`。
+
+### 8.3 原生二进制 AOT（`build-cpp`）
+
+```text
+wang build-cpp examples/hello.wang -o build\cpp
+wang build-cpp examples/hello.wang --emit-cpp -o build\cpp
+```
+
+`--emit-cpp` 只生成 C++ 源码；不带该参数时继续调用平台链接器。`wang build --target native` 保留为 `build-cpp` 的兼容别名。验收口径不变：AOT 产物与解释器对同一程序的输出逐值一致。
+
+### 8.4 `.wanglib` 打包、装载与热更语义
 
 `.wanglib` 是源码归档（内含检查后的工程与 ABI 头），运行期由解释执行承载，**不是原生二进制**。
 
@@ -300,10 +323,11 @@ yaml engine=wang
 - 装载 / 替换被拒绝时保留旧模块集合，诊断为 `[wanglib] reload rejected: <原因>`，旧代码继续运行，不进入半新半旧状态。
 - 异步状态不跨越模块版本边界（见 [`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)）。
 
-### 8.4 构建入口命令
+### 8.5 构建入口命令
 
 | 命令 | 形态 | 状态 |
 |---|---|---|
-| `wang build-bin` | 原生二进制（wang2cpp + 本机 C++ 编译器） | `[implemented]`（native） |
+| `wang build-bin` | 自包含可执行包：Wang 运行时 + 内嵌 `.wanglib` 负载；不依赖 wang2cpp / C++ 编译器 | `[implemented]` |
+| `wang build-cpp` | wang2cpp 生成 C++ + 本机 C++ 编译器 | `[implemented]`（native） |
 | `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
-| `wang build` | 按 `--target native\|wasm` 分流；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle：`index.html` / `wang_wasm.wasm` / `bundle.json`） |
+| `wang build` | 按 `--target native\|wasm` 分流；`native` 为 `build-cpp` 兼容别名 | native `[implemented]`；wasm `[implemented]`（bundle：`index.html` / `wang_wasm.wasm` / `bundle.json`） |

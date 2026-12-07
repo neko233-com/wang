@@ -66,5 +66,6 @@ iOS:
   and Objective-C host bridges are application code and are not generated yet.
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
-- AOT (`build-bin`) remains the path for performance-critical native modules;
-  hot-updated `.wanglib` code is interpreted.
+- `wang build-cpp` (wang2cpp) remains the path for performance-critical native
+  modules; hot-updated `.wanglib` code is interpreted. `wang build-bin` is a
+  fast self-contained runtime pack, not an AOT performance path.

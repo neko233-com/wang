@@ -462,7 +462,7 @@ fn main() {
 }
 ```
 
-AOT 已内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex 的 C++ 实现；`wang build --target native` 可生成原生二进制。实现位于 `wang2cpp_runtime.hpp`，不依赖外部 crypto 库。PBKDF2 用于口令派生；Argon2/bcrypt 适配仍为 `[planned]`，需要额外实现或绑定。
+AOT 已内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex 的 C++ 实现；`wang build-cpp` 可生成原生二进制。实现位于 `wang2cpp_runtime.hpp`，不依赖外部 crypto 库。PBKDF2 用于口令派生；Argon2/bcrypt 适配仍为 `[planned]`，需要额外实现或绑定。
 
 ## 17. `compress` 压缩
 

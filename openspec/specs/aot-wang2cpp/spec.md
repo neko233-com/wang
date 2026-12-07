@@ -1,14 +1,14 @@
 # aot-wang2cpp — 原生编译（wang2cpp）、内嵌运行时与语义对齐
 
-> 范围：`wang build --target native` 工具链、CheckedProject → C++17 → 可执行文件链路、Wang 到 C++ 的映射子集、解释器/AOT 一致性验收、CI 门禁。
-> 不含：解释器执行细节（见 [`../interpreter/spec.md`](../interpreter/spec.md)）、Wasm 路线（见 [`../wasm-target/spec.md`](../wasm-target/spec.md)）、类型检查（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）。
-> 实现：`crates/wang-core/src/codegen.rs`、`crates/wang-core/src/wang2cpp_runtime.hpp`、`crates/wang-cli/src/main.rs`（`build` 接线）。
+> 范围：`wang build-cpp` 工具链、CheckedProject → C++17 → 可执行文件链路、Wang 到 C++ 的映射子集、解释器/AOT 一致性验收、CI 门禁。`wang build --target native` 保留为兼容别名。
+> 不含：`wang build-bin` 的运行时内嵌包（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md)）、解释器执行细节（见 [`../interpreter/spec.md`](../interpreter/spec.md)）、Wasm 路线（见 [`../wasm-target/spec.md`](../wasm-target/spec.md)）、类型检查（见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md)）。
+> 实现：`crates/wang-core/src/codegen.rs`、`crates/wang-core/src/wang2cpp_runtime.hpp`、`crates/wang-cli/src/main.rs`（`build-cpp` 与 `build` 的 native 分支）。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-aot-pipeline | native 构建链路：build-bin / build --target native 双入口，源码生成 + 宿主编译器出可执行文件 | [implemented]（截至 2026-12-06 22:10 构建实测） |
+| R1-aot-pipeline | native 构建链路：`build-cpp` / `build --target native` 入口，源码生成 + 宿主编译器出可执行文件 | [implemented]（截至 2026-12-07 构建实测） |
 | R2-target-pipeline | CheckedProject → C++17 + 内嵌运行时 → 编译器 → 可执行文件 | [implemented]（截至 2026-12-06 22:10 构建实测） |
 | R3-mapping | 语言构造到 C++ 的完整映射契约 | [planned] |
 | R4-semantic-parity | 解释器/AOT 输出逐值一致与 diff 验收 | [implemented]（有验收方式） |
@@ -20,18 +20,18 @@
 
 ### R1-aot-pipeline — native 构建链路：源码生成 + 宿主编译器出可执行文件 [implemented]（截至 2026-12-06 22:10 构建实测）
 
-`wang build-bin <path>` 与 `wang build <path> --target native` MUST 走同一链路：从已检查工程生成 C++17 源码，并调用宿主 C++ 编译器（Windows 走 MSVC `cl`，其它平台走 `$CXX`，默认 `c++`）产出原生可执行文件；`--emit-cpp` MUST 仅落盘 `.cpp`，不调用编译器。
+`wang build-cpp <path>` 与 `wang build <path> --target native` MUST 走同一链路：从已检查工程生成 C++17 源码，并调用宿主 C++ 编译器（Windows 走 MSVC `cl`，其它平台走 `$CXX`，默认 `c++`）产出原生可执行文件；`--emit-cpp` MUST 仅落盘 `.cpp`，不调用编译器。`wang build-bin` MUST NOT 进入本链路。
 
-- 依据：`crates/wang-cli/src/main.rs`（`Command::BuildBin` 与 `Command::Build` 的 `"native"` 分支均调 `cmd_build(&path, "native", ...)`）、`crates/wang-core/src/codegen.rs`（`build_native`：`generate` → 写 `.cpp` → 非 `emit_cpp` 时写 `.build.bat`/调用编译器 → 输出可执行文件）
+- 依据：`crates/wang-cli/src/main.rs`（`Command::BuildCpp` 与 `Command::Build` 的 `"native"` 分支均调 `cmd_build(&path, "native", ...)`）、`crates/wang-core/src/codegen.rs`（`build_native`：`generate` → 写 `.cpp` → 非 `emit_cpp` 时写 `.build.bat`/调用编译器 → 输出可执行文件）
 - 探测命令（包根执行）：
   ```
-  target\debug\wang.exe build-bin examples\hello.wang -o build-aot
-  target\debug\wang.exe build examples\hello.wang --target native --emit-cpp -o build-aot
+  target\debug\wang.exe build-cpp examples\hello.wang -o build-aot
+  target\debug\wang.exe build-cpp examples\hello.wang --emit-cpp -o build-aot
   ```
-  `build-bin` 与 `build --target native` 等价，产出 `hello.exe`（退出码 `0`）；`--emit-cpp` 仅产出 `hello.cpp`，不产生可执行文件。
+  `build-cpp` 与 `build --target native` 等价，产出 `hello.exe`（退出码 `0`）；`--emit-cpp` 仅产出 `hello.cpp`，不产生可执行文件。
 - 约束：`-o` 缺省包内 `build/`；找不到 vcvars 报 `cannot find Visual Studio vcvars64.bat; install MSVC Build Tools or use --emit-cpp`；编译器失败经 `C++ compilation failed:` 包裹。当前为本地工具链打通状态，MUST NOT 表述为“生产可用/稳定”，跨平台编译器覆盖度仍需逐个验证。
 #### 场景
-- **Given** `examples\hello.wang`，**When** 执行 `wang build-bin examples\hello.wang -o build-aot`，**Then** 产出 `hello.exe`，运行输出 `hello wang, total = 10`；带 `--emit-cpp` 时不产生可执行文件。
+- **Given** `examples\hello.wang`，**When** 执行 `wang build-cpp examples\hello.wang -o build-aot`，**Then** 产出 `hello.exe`，运行输出 `hello wang, total = 10`；带 `--emit-cpp` 时不产生可执行文件。
 
 ### R2-target-pipeline — CheckedProject → C++17 + 内嵌运行时 → 编译器 → 可执行文件 [implemented]（截至 2026-12-06 22:10 构建实测）
 
@@ -101,14 +101,14 @@
 
 ### R6-acceptance — 七示例 AOT 验收命令清单 [implemented]（截至 2026-12-06 23:05 构建实测）
 
-验收 MUST 可命令行复现：七个基线示例各做一次 AOT 构建并运行产物，与解释器输出对比；hello/class/tour/gc/interface/logging 逐字节一致、coroutine 仅校验确定性部分即为通过。`wang build-bin <path> -o <dir>` 与 `wang build <path> --target native -o <dir>` 等价，命令清单二选一。
+验收 MUST 可命令行复现：七个基线示例各做一次 AOT 构建并运行产物，与解释器输出对比；hello/class/tour/gc/interface/logging 逐字节一致、coroutine 仅校验确定性部分即为通过。`wang build-cpp <path> -o <dir>` 与 `wang build <path> --target native -o <dir>` 等价，命令清单二选一。`wang build-bin` 的运行时内嵌包不参与本验收。
 
-- 依据：`crates/wang-cli/src/main.rs`（`build`/`build-bin` 参数：`--target`、`-o`、`--emit-cpp`）；探测命令清单（包根执行；每行一个示例：解释器 → AOT 构建并运行产物）：
+- 依据：`crates/wang-cli/src/main.rs`（`build-cpp` / `build` 参数：`--target`、`-o`、`--emit-cpp`）；探测命令清单（包根执行；每行一个示例：解释器 → AOT 构建并运行产物）：
   ```
-  target\debug\wang.exe run examples\hello.wang; target\debug\wang.exe build examples\hello.wang --target native -o build-aot; build-aot\hello.exe
-  target\debug\wang.exe run examples\class.wang; target\debug\wang.exe build examples\class.wang --target native -o build-aot; build-aot\class.exe
-  target\debug\wang.exe run examples\coroutine.wang; target\debug\wang.exe build examples\coroutine.wang --target native -o build-aot; build-aot\coroutine.exe
-  target\debug\wang.exe run examples\tour.wang; target\debug\wang.exe build examples\tour.wang --target native -o build-aot; build-aot\tour.exe
+  target\debug\wang.exe run examples\hello.wang; target\debug\wang.exe build-cpp examples\hello.wang -o build-aot; build-aot\hello.exe
+  target\debug\wang.exe run examples\class.wang; target\debug\wang.exe build-cpp examples\class.wang -o build-aot; build-aot\class.exe
+  target\debug\wang.exe run examples\coroutine.wang; target\debug\wang.exe build-cpp examples\coroutine.wang -o build-aot; build-aot\coroutine.exe
+  target\debug\wang.exe run examples\tour.wang; target\debug\wang.exe build-cpp examples\tour.wang -o build-aot; build-aot\tour.exe
   ```
 - 约束：不得以“编译通过”作为唯一标准，MUST 双跑对比输出。本机 22:10 前实测：tour 的 `tour.exe` 输出与解释器 7 行一致；hello/class/tour 逐字节一致、coroutine 两端跑通，行序随调度变化。
 #### 场景

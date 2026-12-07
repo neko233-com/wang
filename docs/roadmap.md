@@ -16,8 +16,9 @@
   - native TCP/UDP/WebSocket [implemented]
   - `go` 协程基础版 [implemented]（`std::thread` 级并发，无 join/取消）；`wang test` / `wang task` 基础版 [implemented]
   - class 方法调用链已通；方法参数参与算术已修复，回归测试 `class_methods_dispatch_with_field_mutation` 已入库 [implemented]
-  - native AOT / wang2cpp [implemented]：`--target native` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
-- **退出条件（已满足）**：`wang run examples\hello.wang` 与 `examples\tour.wang` 实机通过；`wang check <文件>` 输出模块/函数/结构体计数；`wang build --target native examples\tour.wang -o dist` 产出 `tour.exe` 且输出与解释器 diff 为空。
+  - native AOT / wang2cpp [implemented]：`wang build-cpp` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
+  - `wang build-bin` 快速自包含二进制 [implemented]：复制 Wang 运行时并内嵌 `.wanglib` 负载，不依赖 wang2cpp / C++ 编译器；当前执行仍是 VM，原生后端 [planned]
+- **退出条件（已满足）**：`wang run examples\hello.wang` 与 `examples\tour.wang` 实机通过；`wang check <文件>` 输出模块/函数/结构体计数；`wang build-cpp examples\tour.wang -o dist` 产出 `tour.exe` 且输出与解释器 diff 为空。
 
 ### v0.3 — 语言补全 [planned]
 

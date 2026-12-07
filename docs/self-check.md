@@ -15,6 +15,8 @@
 6. **`wang analysis` 长驻业务堆计数长期为 0**：`live_slots` 之前只在 `Vm::invoke` 每 128 次刷新，主循环只调用 builtin 时永远不刷新。现在启用 analysis 后每 16 条语句采样一次堆槽位；`examples` 的 1000 次 push 探针可从 `0` 变为 `1`（槽位数，不是元素数）。
 7. **`uuid` 引入 `wasm-bindgen` 依赖，破坏独立 wasm 运行时**：改为使用 VM 自带的 `random_u64` 生成 UUID 字节，移除 `uuid` crate；wasm bundle 不再出现 `__wbindgen_placeholder__` 导入，Node 冒烟恢复。
 
+本轮同时拆分构建入口：`wang build-cpp` 专指 wang2cpp → C++ → 原生二进制；`wang build-bin` 改为复制执行运行时并追加 `.wanglib` + trailer 的快速自包含包，不再调用 wang2cpp 或 C++ 编译器。`build-bin` 当前执行模型仍是 VM，性能边界已在 README、`docs/aot.md`、`docs/packages.md` 与本文件标注。
+
 站点同时补上了 `wang pprof`、`wang analysis`、server/app/lib 打包模式、独立 `wangui` 仓库入口、UUID/密码学/压缩/HTTP 标准库卡片，以及 AOT 宿主插件（伴随 `wang_host` 运行时）说明。
 
 本轮另落地：AOT 内置 `uuid`/`crypto`（SHA-256/512、HMAC、PBKDF2、Base64、Hex）并与解释器向量对比；`class Box<T>` / `Pair<T, U>` 泛型类在解释器与 AOT 按类型擦除跑通；AOT `http.serve`、TCP/UDP、WebSocket `ws://`、泛型函数、PBKDF2 与 HTTP 路由 helper 已实机验证。
@@ -24,8 +26,8 @@
 | 检查 | 命令 | 结果 |
 |---|---|---|
 | workspace 编译 | `cargo check --workspace` | 通过 |
-| 全部测试 | `cargo test --workspace` | 通过；core 25 个语言回归 + 11 个单元、CLI 7 个工具回归 + 2 个脚手架、Wasm 2 个，共 47 个 |
-| 格式化 | `wang format . --check` | `50 file(s) checked, 0 formatted` |
+| 全部测试 | `cargo test --workspace` | 通过；workspace 共 59 个测试 |
+| 格式化 | `wang format . --check` | `53 file(s) checked, 0 formatted` |
 | 示例检查 | `wang check` 逐个跑 `examples/**/*.wang` | 20 个全部通过 |
 | 并行测试 | `wang test examples\tests.wang -j 8` | 8 passed，1 skipped，9 total，8 threads |
 | 数组字面量 | `let xs = [1, 2, 3]` / `[1, 2.5, 3]` | 解释器输出 `2` / `3.5`；AOT 同输出；新增 core 回归 |
@@ -35,7 +37,8 @@
 | Wasm | hello / tour / async + `node tests/wasm_smoke.mjs` | 三例均 `wang wasm ok (abi 1)` |
 | `wang pprof` | `wang pprof examples\tour.wang --top 5`、`--json` | 文本表与 `wang-pprof/1` 均正常 |
 | `wang analysis` | `--json`；`--serve 127.0.0.1:19997` 查询 status/heap/quit | 单 JSON 文档；NDJSON 返回 `status` / `heap` / `bye` |
-| server/app 打包 | `wang build examples\hello.wang --mode server/app` | 两个 exe 均输出 `hello wang, total = 10`，`wang.pack.json` 的 `mode` 正确 |
+| server/app 打包 | `wang build-cpp examples\hello.wang --mode server/app` | 两个 exe 均输出 `hello wang, total = 10`，`wang.pack.json` 的 `mode` 正确 |
+| `build-bin` | `CXX` 指向不存在程序时 `wang build-bin examples\hello.wang`；复制产物到仓库外运行；`examples\hotpatch` 两模块 | 全部通过；`hello.exe` / `hotpatch.exe` 独立运行，未调用 C++ 编译器 |
 | lib 打包 | `wang build --mode lib`；`wang build-lib --target server/android/ios` | 归档可运行；三种 target 写入成功；未知 target 拒绝 |
 | docker | 临时包内 `wang docker init` | 生成 Dockerfile 与 `.dockerignore`；拒绝覆盖已有 Dockerfile |
 | 包依赖 | 临时 lib + `path` 依赖；本地 git 仓库 + `tag = "v0.1.0"` | `path` 与 git tag 两种依赖均输出 `42`，退出码 0 |
@@ -44,10 +47,10 @@
 | Windows MSI | CI `windows-msi` job；本地 WiX 5.0.2 构建 x64 / ARM64 | x64 MSI 在 CI 构建、`msiexec /a` 解包并运行 `wang version` 与 `hello.wang`；ARM64 MSI 本机构建通过 |
 | 官方扩展库 | `wang run examples\stdlib_ext.wang` | uuid v4/v7、SHA-256、Base64、Hex、gzip/zlib 往返通过，输出 `stdlib ext ok` |
 | HTTP 客户端/服务端 | 本地 `python -m http.server` + `http.get`；`https://example.com/`；`postman-echo.com/post`；`http.serve(18081, "hello")` | 本地 200/`hello-http`；HTTPS 200；POST 200，body 非空；服务端返回 200/`hello http` |
-| AOT 标准库 | `wang build --target native` 含 `crypto.sha256` / `uuid.new()` 的程序 | 构建运行成功；SHA-256 `abc` 向量正确，UUID 为 v4 格式 |
-| AOT 标准库边界 | `wang build --target native examples/stdlib_ext.wang`；AOT `http.get("http://127.0.0.1:18082/hello.txt")`；`examples/http_server.wang`；`examples/http_router.wang` | compress 往返与 PBKDF2 向量通过；AOT HTTP 返回 `status=200`/`hello-http`；AOT `http.serve` 编译运行并以 200 返回 `hello from wang`；路由 helper 与解释器逐字节一致 |
-| AOT 宿主插件 | `wang build --target native examples\hello.wang`；`WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1 hello.exe` | 自动复制 `wang_host.dll`；插件输出 tour 的 7 行，退出码 0；未设置插件时仍跑原生 hello |
-| AOT TCP / UDP | `wang build --target native examples/net.wang` 后运行 | `tcp got=ping`、`udp got=pong` |
+| AOT 标准库 | `wang build-cpp` 含 `crypto.sha256` / `uuid.new()` 的程序 | 构建运行成功；SHA-256 `abc` 向量正确，UUID 为 v4 格式 |
+| AOT 标准库边界 | `wang build-cpp examples/stdlib_ext.wang`；AOT `http.get("http://127.0.0.1:18082/hello.txt")`；`examples/http_server.wang`；`examples/http_router.wang` | compress 往返与 PBKDF2 向量通过；AOT HTTP 返回 `status=200`/`hello-http`；AOT `http.serve` 编译运行并以 200 返回 `hello from wang`；路由 helper 与解释器逐字节一致 |
+| AOT 宿主插件 | `wang build-cpp examples\hello.wang`；`WANG_PLUGIN=tour.wanglib WANG_PLUGIN_ONCE=1 hello.exe` | 自动复制 `wang_host.dll`；插件输出 tour 的 7 行，退出码 0；未设置插件时仍跑原生 hello |
+| AOT TCP / UDP | `wang build-cpp examples/net.wang` 后运行 | `tcp got=ping`、`udp got=pong` |
 | AOT WebSocket | AOT `examples/ws_echo.wang` 服务端 + `examples/ws_client.wang` 客户端 | 服务端 `recv=hello`，客户端 `reply=echo:hello`，退出码 0 |
 | AOT 泛型类 | `class Box<T>` / `Pair<T,U>` 编译 native | AOT 输出 `42`，与解释器一致 |
 | mock | `wang test examples\mock.wang -j 3`；`mock_registry_replaces_values` | 3 passed；`mock.set/get/has/clear` 通过 |

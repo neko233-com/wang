@@ -4,22 +4,24 @@ Wang uses one command surface for three delivery shapes. The profile is
 explicit, recorded in build metadata, and never guessed from the source.
 
 ```powershell
-wang build . --mode server -o build/server
-wang build . --mode app    -o build/app
-wang build . --mode lib    -o build/app.wanglib
+wang build-cpp . --mode server -o build/server
+wang build-cpp . --mode app    -o build/app
+wang build-lib .              -o build/app.wanglib
 ```
 
 ## Profiles
 
 | Mode | Output | Compiler / archive settings | Intended use |
 |---|---|---|---|
-| `server` | native executable | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_SERVER`, linker dead-code folding (`/OPT:REF /OPT:ICF` on MSVC) | TCP/UDP/WebSocket services, headless workers |
-| `app` | native executable | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_APP`, same linker folding | Desktop clients; the define is reserved for the native window/GPU host |
+| `server` | native executable (`build-cpp`) | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_SERVER`, linker dead-code folding (`/OPT:REF /OPT:ICF` on MSVC) | TCP/UDP/WebSocket services, headless workers |
+| `app` | native executable (`build-cpp`) | C++17, `-O2`, `-DNDEBUG`, `-DWANG_MODE_APP`, same linker folding | Desktop clients; the define is reserved for the native window/GPU host |
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
-`wang build-bin` accepts the same `--mode server|app`; `wang build-lib` remains
-the dedicated archive command. `wang build --mode lib` is a convenience alias
-that calls the same packer.
+`wang build-bin` accepts `--mode server|app` and records it in
+`wang.pack.json`, but it is a runtime-pack path: it embeds a `.wanglib` payload
+in the Wang executable rather than running the C++ compiler, so the compiler
+flags above do not apply yet. `wang build --target native` is an alias for
+`build-cpp`; `wang build --mode lib` is a convenience alias for `build-lib`.
 
 Every native or wasm build writes `wang.pack.json` next to the artifact:
 

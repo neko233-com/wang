@@ -119,7 +119,8 @@ heal -&gt; 120</code></pre>
             <tr><td><code>wang run file.wang</code></td><td>解释执行；<code>--watch</code> 运行中热重载</td></tr>
             <tr><td><code>wang run app.wanglib</code></td><td>装载归档执行；<code>--watch</code> 热替换</td></tr>
             <tr><td><code>wang check</code></td><td>解析 + 类型检查，不执行</td></tr>
-            <tr><td><code>wang build-bin</code></td><td>wang2cpp → C++ → 平台原生二进制</td></tr>
+            <tr><td><code>wang build-bin</code></td><td>快速自包含二进制：Wang 运行时 + 内嵌 <code>.wanglib</code>，不依赖 C++ 工具链</td></tr>
+            <tr><td><code>wang build-cpp</code></td><td>wang2cpp → C++ → 平台原生二进制</td></tr>
             <tr><td><code>wang build-lib</code></td><td>打包 <code>.wanglib</code> 源码归档</td></tr>
             <tr><td><code>wang build --target wasm</code></td><td>生成 WebAssembly web bundle</td></tr>
             <tr><td><code>wang build --mode server|app|lib</code></td><td>按交付场景选择打包模式</td></tr>
@@ -310,9 +311,13 @@ wang build-lib . --target ios -o build/ios/game.wanglib</code></pre>
       <section id="build" class="docs-section">
         <h2>AOT 与 WebAssembly</h2>
         <h3>原生二进制</h3>
-        <pre><code>wang build-bin examples/tour.wang -o build
+        <pre><code>wang build-cpp examples/tour.wang -o build
 ./build/tour</code></pre>
         <p>wang2cpp 生成 C++，调用 MSVC / g++ 链接为平台原生产物。解释器是语义基准：同一示例的 stdout 必须逐字节一致。</p>
+        <h3>快速自包含二进制</h3>
+        <pre><code>wang build-bin examples/tour.wang -o build
+./build/tour</code></pre>
+        <p>复制 Wang 运行时并把 <code>.wanglib</code> 负载追加到文件尾，打包不依赖 wang2cpp 或 C++ 编译器；当前执行仍是 VM，性能敏感场景用 <code>build-cpp</code>。</p>
         <p class="doc-note"><b>现状（<code>[partial]</code>）：</b>桌面 AOT 二进制可通过伴随的 <code>wang_host</code> 运行时装载/监听 <code>.wanglib</code>，设置 <code>WANG_PLUGIN</code> 即可替换整包业务模块；宿主运行时尚未静态内嵌，签名与活跃帧安全切换待补。</p>
         <h3>WebAssembly</h3>
         <pre><code>wang build examples/tour.wang --target wasm -o site/playground
@@ -404,7 +409,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
         <div class="table-wrap"><table>
           <thead><tr><th>能力</th><th>状态</th><th>说明</th></tr></thead>
           <tbody>
-            <tr><td>解释器 / CLI</td><td><span class="tag done">implemented</span></td><td>run / check / test / task / build-bin / build-lib</td></tr>
+            <tr><td>解释器 / CLI</td><td><span class="tag done">implemented</span></td><td>run / check / test / task / build-bin / build-cpp / build-lib</td></tr>
             <tr><td>wang2cpp AOT</td><td><span class="tag done">implemented</span></td><td>hello / class / tour / gc / interface / logging / coroutine 已实跑</td></tr>
             <tr><td>WebAssembly</td><td><span class="tag done">implemented</span></td><td>hello / tour / async Node 实测；浏览器需 HTTP</td></tr>
             <tr><td>运行中热重载</td><td><span class="tag done">implemented</span></td><td>安全点整工程换入；.wanglib 整包卸载/装载</td></tr>

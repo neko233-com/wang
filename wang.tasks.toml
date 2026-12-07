@@ -55,19 +55,19 @@ cmds = [
 desc = "Build and run AOT smoke tests for built-in packages and external libraries"
 deps = ["build"]
 cmds = [
-    "{{WANG}} build --target native examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
+    "{{WANG}} build-cpp examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
     "build\\aot-lib-stdlib-datetime-cron\\stdlib_datetime_cron.exe",
-    "{{WANG}} build --target native examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
+    "{{WANG}} build-cpp examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
     "build\\aot-lib-stdlib-cli\\stdlib_cli.exe",
-    "{{WANG}} build --target native libraries\\wang-redis\\tests\\smoke.wang -o build\\aot-lib-wang-redis",
+    "{{WANG}} build-cpp libraries\\wang-redis\\tests\\smoke.wang -o build\\aot-lib-wang-redis",
     "build\\aot-lib-wang-redis\\smoke.exe",
-    "{{WANG}} build --target native libraries\\wang-mysql\\tests\\smoke.wang -o build\\aot-lib-wang-mysql",
+    "{{WANG}} build-cpp libraries\\wang-mysql\\tests\\smoke.wang -o build\\aot-lib-wang-mysql",
     "build\\aot-lib-wang-mysql\\smoke.exe",
-    "{{WANG}} build --target native libraries\\wang-cache\\tests\\smoke.wang -o build\\aot-lib-wang-cache",
+    "{{WANG}} build-cpp libraries\\wang-cache\\tests\\smoke.wang -o build\\aot-lib-wang-cache",
     "build\\aot-lib-wang-cache\\smoke.exe",
-    "{{WANG}} build --target native libraries\\wang-guava\\tests\\smoke.wang -o build\\aot-lib-wang-guava",
+    "{{WANG}} build-cpp libraries\\wang-guava\\tests\\smoke.wang -o build\\aot-lib-wang-guava",
     "build\\aot-lib-wang-guava\\smoke.exe",
-    "{{WANG}} build --target native libraries\\wang-dborm\\tests\\smoke.wang -o build\\aot-lib-wang-dborm",
+    "{{WANG}} build-cpp libraries\\wang-dborm\\tests\\smoke.wang -o build\\aot-lib-wang-dborm",
     "build\\aot-lib-wang-dborm\\smoke.exe",
 ]
 
@@ -76,13 +76,13 @@ desc = "Run examples/tour.wang"
 cmds = ["{{WANG}} run examples\\tour.wang"]
 
 [tasks.build-bin]
-desc = "AOT-build examples/hello.wang into build\\hello.exe"
-cmds = ["{{WANG}} build-bin examples\\hello.wang --out build"]
+desc = "Pack examples/hello.wang into a self-contained build\\hello.exe (no C++ toolchain)"
+cmds = ["{{WANG}} build-bin examples\\hello.wang -o build"]
 
 [tasks.build-lib]
 desc = "Package examples/hotpatch into build\\hotpatch.wanglib"
 deps = ["build"]
-cmds = ["{{WANG}} build-lib examples\\hotpatch --out build"]
+cmds = ["{{WANG}} build-lib examples\\hotpatch -o build"]
 
 [tasks.build-wasm]
 desc = "Build the browser bundle for examples/hello.wang"

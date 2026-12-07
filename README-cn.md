@@ -2,7 +2,7 @@
 
 [English README](README.md)
 
-Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，发布期用 `wang2cpp` 编译原生二进制，Web 端打包 WebAssembly，业务代码用 `.wanglib` 做模块级热替换。
+Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 打快速自包含二进制，用 `wang build-cpp`（wang2cpp）出真正原生代码，Web 端打包 WebAssembly，业务代码用 `.wanglib` 做模块级热替换。
 
 官网与下载：[wang.neko233.com](https://wang.neko233.com)
 
@@ -60,10 +60,13 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 |---|---|---|---|---|
 | 解释执行 | `wang run app.wang` | `wang-core` VM | 开发、工具、热重载 | `[implemented]` |
 | watch 热重载 | `wang run app.wang --watch` | 语句安全点换入新 program | gameplay / 后端迭代 | `[implemented]` |
-| native AOT | `wang build-bin app.wang` / `wang build --target native` | 生成 C++ + 平台链接器 | 发布客户端/服务端 | `[implemented]` |
+| 快速自包含二进制 | `wang build-bin app.wang` | Wang 运行时 + 内嵌 `.wanglib` 负载 | 内部工具、服务端、单文件交付；不依赖 C++ 工具链 | `[implemented]` |
+| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 追求最高运行性能、引擎/后端模块 | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器、playground | `[implemented]` |
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | AOT 二进制 + `wang_host` 运行时 | 发布 AOT、热更业务模块 | `[partial]` |
+
+`wang build-bin` 与 `wang build-cpp` 是两条独立路径。`build-bin` 不调用 wang2cpp，也不调用 C++ 编译器：它复制当前 Wang 运行时，把编译后的 `.wanglib` 负载和 trailer 追加到文件尾，运行时启动时装载并执行内嵌程序。打包快、产物自包含，但当前执行模型仍是 Wang VM，**不是 AOT 性能承诺**。`build-cpp` 才是 wang2cpp 生成 C++ 并链接平台原生二进制的路径；`wang build --target native` 保留为 `build-cpp` 的兼容别名。
 
 ### AOT + 热更：宿主运行时
 
@@ -363,12 +366,21 @@ cargo build
 .\target\debug\wang.exe format examples --check
 ```
 
-AOT：
+快速自包含二进制（不依赖 C++ 工具链）：
 
 ```powershell
 .\target\debug\wang.exe build-bin examples\tour.wang -o build
 .\build\tour.exe
 ```
+
+native wang2cpp AOT：
+
+```powershell
+.\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
+.\build\cpp\tour.exe
+```
+
+`build-bin` 默认包裹当前 `wang` 可执行文件；传 `--runtime path\to\wang.exe` 可改用 release 运行时。
 
 Wasm：
 
@@ -394,7 +406,8 @@ WebSocket 双进程回显：
 | `wang check [PATH]` | 解析 + 类型检查 | `[implemented]` |
 | `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib` | `[implemented]` |
-| `wang build-bin [PATH]` | native AOT 二进制 | `[implemented]` |
+| `wang build-bin [PATH]` | 快速自包含二进制；把 `.wanglib` 负载嵌进 Wang 运行时 | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[implemented]` |
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
@@ -435,6 +448,7 @@ wang/
 │   │       ├── tasks.rs        # wang.tasks.toml
 │   │       └── wasm_bundle.rs  # Wasm bundle
 │   ├── wang-cli/src/main.rs    # CLI 入口
+│   ├── wang-cli/src/bundle.rs  # build-bin trailer + 内嵌负载
 │   └── wang-wasm/src/lib.rs    # Wasm ABI 导出
 ├── examples/                   # hello、tour、class、coroutine、tests、async、gc、interface、logging、ws...
 ├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...

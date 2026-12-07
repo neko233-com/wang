@@ -1,46 +1,64 @@
-# wanglib-packaging — 原生二进制与 `.wanglib` 热更包交付形态
+# wanglib-packaging — 自包含二进制、原生二进制与 `.wanglib` 热更包交付形态
 
-> 范围：两种交付物（原生二进制 / `.wanglib`）、构建入口命令、包结构、装载与整模块接管、校验边界与热更约束。
+> 范围：三种交付物（`build-bin` 自包含运行时包 / `build-cpp` 原生二进制 / `.wanglib`）、构建入口命令、包结构、装载与整模块接管、校验边界与热更约束。
 > 不含：AOT 代码生成细节（见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md)）、进程内热更规则（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、包依赖解析（见 [`../package-registry-git/spec.md`](../package-registry-git/spec.md)）。
-> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/main.rs`（`BuildBin`/`BuildLib`/`Build`、`cmd_build_lib`、`cmd_run_lib`）。
+> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/bundle.rs`、`crates/wang-cli/src/main.rs`（`BuildBin`/`BuildCpp`/`BuildLib`/`Build`、`cmd_build_bin`、`run_embedded`、`cmd_build_lib`、`cmd_run_lib`）。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-delivery-forms | 原生二进制与 `.wanglib` 两种交付形态 | [implemented]（打包 + 装载，截至 2026-12-06 22:10 实测）；native 二进制见 aot 规格 |
-| R2-cli-entry | `build-bin` / `build-lib` / `build` 命令关系 | [implemented] |
+| R1-delivery-forms | 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 | [implemented]（打包 + 装载，截至 2026-12-07 实测）；native 二进制见 aot 规格 |
+| R2-cli-entry | `build-bin` / `build-cpp` / `build-lib` / `build` 命令关系 | [implemented] |
 | R3-package-layout | `.wanglib` 源码归档结构 | [implemented] |
 | R4-load-takeover | 运行中整工程替换：卸载旧 + 新代码接管 + 重新进入 main | [implemented]（截至 2026-12-06 22:10 实测） |
 | R5-validation | 魔数 / 格式 / ABI 版本校验；签名、依赖闭包哈希、字段布局兼容 | 基础校验 [implemented]；签名 / 依赖闭包 / 字段布局 [planned] |
 | R6-hot-constraints | 热更包内存边界与 AOT 侧热更 | [planned] |
+| R7-build-bin | 自包含二进制 trailer、内嵌装载、运行时选择与性能边界 | [implemented]（2026-12-07 实测） |
 
 ---
 
-### R1-delivery-forms — 原生二进制与 `.wanglib` 两种交付形态 [implemented]（打包 + 装载，截至 2026-12-06 22:10 实测）
+### R1-delivery-forms — 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 [implemented]（截至 2026-12-07 实测）
 
-构建产物分两种形态：原生二进制（经 AOT 生成独立可执行文件，细节见 aot-wang2cpp 规格）；`.wanglib` 包——**源码归档**（非二进制产物），由解释器装载，用于业务代码热更。
+构建产物分三种形态：`build-bin` 自包含二进制（复制 Wang 运行时并内嵌 `.wanglib` 负载，启动时由运行时解释执行）；原生二进制（经 `build-cpp` / wang2cpp 生成独立可执行文件，细节见 aot-wang2cpp 规格）；`.wanglib` 包——**源码归档**（非二进制产物），由解释器装载，用于业务代码热更。
 
-- 依据：`wanglib.rs` 注释（"source + metadata, loaded by the interpreter, replaced wholesale"）；`main.rs::cmd_build_lib` → `wanglib::pack`
+- 依据：`bundle.rs`（`write_bundle` / `embedded_payload`）；`wanglib.rs` 注释（"source + metadata, loaded by the interpreter, replaced wholesale"）；`main.rs::cmd_build_bin` → `bundle::write_bundle`
 - 约束 1：`.wanglib` 内保存模块源码文本与元数据，装载时重新解析与类型检查，不保存机器码或 AOT 产物。
-- 约束 2：两种形态输入均为同一 `CheckedProject`，产物差异在打包阶段，不在类型检查阶段。
+- 约束 2：三种形态输入均为同一 `CheckedProject`，产物差异在打包阶段，不在类型检查阶段。
+- 约束 3：`build-bin` MUST NOT 调用 wang2cpp 或 C++ 编译器；其执行性能是 VM 级别，MUST NOT 表述为 AOT 性能。
 
 #### 场景
 - **Given** 包 `examples\tour.wang`，**When** 执行 `wang build-lib examples\tour.wang -o <dir>\tour.wanglib`，**Then** stdout 输出 `wanglib: wrote <dir>\tour.wanglib (1 module(s), 1 KB)`。
 - **Given** 上述 `.wanglib`，**When** 执行 `wang run <dir>\tour.wanglib`，**Then** 装载并运行，stderr 打印 `[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)`，stdout 输出程序正常结果。
 
-### R2-cli-entry — `build-bin` / `build-lib` / `build` 命令关系 [implemented]
+### R2-cli-entry — `build-bin` / `build-cpp` / `build-lib` / `build` 命令关系 [implemented]
 
-CLI MUST 提供 `wang build-bin`（产出原生二进制）与 `wang build-lib`（产出 `.wanglib`）；`wang build` 保留为兼容入口，按 `--target native|wasm` 分流。
+CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp`（wang2cpp 原生二进制）与 `wang build-lib`（产出 `.wanglib`）；`wang build` 保留为兼容入口，按 `--target native|wasm` 分流，`native` 等同 `build-cpp`。
 
-- 依据：`main.rs::Command`（`BuildBin`、`BuildLib`、`Build`）、`cmd_build`、`cmd_build_lib`
-- 约束 1：`build-bin` 等价 `build --target native`（`codegen::build_native`）；`build-lib` 走 `wanglib::pack`，不经过 AOT 代码生成。
+- 依据：`main.rs::Command`（`BuildBin`、`BuildCpp`、`BuildLib`、`Build`）、`cmd_build_bin`、`cmd_build`、`cmd_build_lib`
+- 约束 1：`build-bin` 不经过 `codegen::build_native`；它编码 `.wanglib` 负载后写入运行时副本尾部。`build-cpp` 等价 `build --target native`，走 `codegen::build_native`；`build-lib` 走 `wanglib::pack`，不经过 AOT 代码生成。
 - 约束 2：`build --target wasm|web` 走 `wasm_bundle`，产出 `index.html` / `wang_wasm.wasm` / `bundle.json`（见 aot 规格 R1）；`build` 作为兼容别名的归属在文档中注明。
 - 约束 3：`build-lib` 输出缺省为 `build/<name>.wanglib`；`-o` 给目录时按包名补全扩展名，给 `.wanglib` 文件时直接采用。
+- 约束 4：`build-bin --mode lib` MUST 显式失败并提示 `build-lib`；`build-bin --mode server|app` 当前只写入清单，不产生 AOT 编译差异。
+- 约束 5：`build-bin` 默认包裹当前运行的 `wang` 可执行文件；`--runtime <PATH>` 可指定发布运行时。产物 MUST 在仓库外独立运行，不依赖源码目录。
 
 #### 场景
 - **Given** 包目录 `pkg`，**When** 执行 `wang build-lib pkg -o out/app.wanglib`，**Then** 在 `out/app.wanglib` 产出源码归档。
-- **Given** 执行 `wang --help`，**When** 查看子命令列表，**Then** 依次含 `run / check / build-bin / build-lib / build / test / task / new / get / add / clean / version`。
+- **Given** `examples\hello.wang`，**When** 执行 `wang build-bin examples\hello.wang -o out`，**Then** 产出 `out\hello.exe`，运行输出 `hello wang, total = 10`；将 `CXX` 指向不存在的程序仍应构建成功。
+- **Given** 执行 `wang --help`，**When** 查看子命令列表，**Then** 含 `run / check / build-bin / build-cpp / build-lib / build / test / task / new / get / add / clean / version`。
+
+### R7-build-bin — 自包含二进制 trailer 与内嵌装载 [implemented]（2026-12-07 实测）
+
+`build-bin` 产物 MUST 为合法宿主可执行文件；在文件尾部追加 payload、8 字节小端 payload 长度、16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时 MUST 先检查自身尾部：magic 与长度合法则装载内嵌程序，把剩余命令行参数交给 `os.args()`，不再进入 CLI 解析；无 trailer 时保持普通 CLI 行为；magic 命中但长度非法 MUST 报错退出，不得静默回退到 CLI。
+
+- 依据：`bundle.rs::write_bundle` / `embedded_payload`；`main.rs::run_embedded`
+- 约束 1：写入 MUST 先写临时文件再 rename，失败不得留下半成品覆盖旧产物。
+- 约束 2：trailer 校验 MUST 同时验证 magic 与长度不越界；损坏 payload 报错退出，不得静默执行空程序。
+- 约束 3：内嵌程序 MUST 支持多模块工程与 `import`（`examples\hotpatch` 两模块实测通过）。
+- 约束 4：当前 payload 固定；运行中替换内嵌程序属 [planned]，外部 `.wanglib` 热更仍按 R4 的装载语义。
+
+#### 场景
+- **Given** 构建出的 `hello.exe`，**When** 复制到仓库外目录执行，**Then** 输出 `hello wang, total = 10`，退出码 `0`。
 
 ### R3-package-layout — `.wanglib` 源码归档结构 [implemented]
 
@@ -51,11 +69,11 @@ CLI MUST 提供 `wang build-bin`（产出原生二进制）与 `wang build-lib`�
 - 约束 2：`files` 保存各模块源码文本；`links` 记录包导入别名到模块的映射，供装载时重建模块链接。
 - 约束 3：打包先写 `.wanglib.tmp` 再原子 rename；写入失败 MUST 保留原文件。
 - 约束 4：当前头内无独立"注解元数据区"——注解元数据随源码解析后由反射提供（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md) R4）；独立元数据区属后续扩展。
-- 约束 5：`pack` 同时打包文件 import 与 package 依赖；`links` 记录包导入别名到模块的映射。git tag 依赖端到端已验证：源码 `import plugin;` → `build-lib` → `run` 输出 `plugin-v1`；同包 `build-bin` AOT 路径同样通过。
+- 约束 5：`pack` 同时打包文件 import 与 package 依赖；`links` 记录包导入别名到模块的映射。git tag 依赖端到端已验证：源码 `import plugin;` → `build-lib` → `run` 输出 `plugin-v1`；同包 `build-cpp` 原生路径同样通过。
 
 #### 场景
 - **Given** 一个 `.wanglib` 文件，**When** 目标装载器打开并读头，**Then** 可读出包名、版本、入口、模块源码与链接表；缺字段或魔数错误 MUST 判定为包损坏。
-- **Given** 包内 `import plugin;` 引用 git tag 依赖，**When** 执行 `wang build-lib <pkg> -o out/app.wanglib` 后 `wang run out\app.wanglib`，**Then** 输出 `plugin-v1`；`wang build-bin <pkg>` 的 AOT 产物运行结果一致。
+- **Given** 包内 `import plugin;` 引用 git tag 依赖，**When** 执行 `wang build-lib <pkg> -o out/app.wanglib` 后 `wang run out\app.wanglib`，**Then** 输出 `plugin-v1`；`wang build-cpp <pkg>` 的原生产物运行结果一致。
 
 ### R4-load-takeover — 运行中整工程替换：卸载旧 + 新代码接管 + 重新进入 main [implemented]（截至 2026-12-06 22:10 实测）
 
@@ -93,7 +111,7 @@ CLI MUST 提供 `wang build-bin`（产出原生二进制）与 `wang build-lib`�
 
 - 依据：MainAgent 产品需求（2026-12-06）；所有权与回收现状见 [`../gc-memory/spec.md`](../gc-memory/spec.md) R3/R4、[`../ownership-memory/spec.md`](../ownership-memory/spec.md) R4
 - 约束 1：热更包 MUST NOT 依赖进程内残留的旧模块私有状态跨版本存活。
-- 约束 2：当前热更路径仅覆盖解释器装载的 `.wanglib`；原生二进制（build-bin/AOT）运行中替换属 [planned]。
+- 约束 2：当前热更路径仅覆盖解释器装载的 `.wanglib`；`build-cpp` 原生二进制运行中替换、`build-bin` 内嵌 payload 替换均属 [planned]。
 
 #### 场景（目标，当前不成立）
 - **Given** 旧模块卸载时持有若干堆对象与一个挂起协程，**When** 新包接管，**Then** 旧模块对象按 arena/所有权规则释放，协程被取消或安全等待，无旧版本悬挂引用。

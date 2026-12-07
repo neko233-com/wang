@@ -1,28 +1,29 @@
 # AOT：wang2cpp 原生编译
 
-> 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build --target native` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。本文记录现状、架构、支持子集、语义对齐与验收门禁。
+> 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
+> `wang build-bin` 是另一条路径：复制 Wang 运行时并内嵌 `.wanglib` 负载，不调用 wang2cpp，也不调用 C++ 编译器；它是快速自包含打包，当前执行仍是 VM，不是本文的 AOT 性能路径。
 > 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `openspec/specs/aot-wang2cpp/spec.md`（规划路径）。
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
 - **代码生成**：`crates/wang-core/src/codegen.rs` 遍历 `CheckedProject` 产出单文件 C++17 源码；`build_native` 先落 `<name>.cpp`，`--emit-cpp` 到此返回，否则在 Windows 下定位 `vcvars64.bat` 调 `cl.exe` 编译链接，Unix 下用 `CXX`（默认 `c++`）。
 - **运行时**：`crates/wang-core/src/wang2cpp_runtime.hpp` 随生成的翻译单元一起编译，产物不依赖 Wang 工具链。
-- CLI 参数接线见 `crates/wang-cli/src/main.rs` `cmd_build`（`--target native|wasm`、`-o`、`--emit-cpp`）。
+- CLI 参数接线见 `crates/wang-cli/src/main.rs` `cmd_build` / `Command::BuildCpp`（`--emit-cpp`、`-o`、`--mode`）；`wang build --target native` 复用同一路径。
 
 探测命令：
 
 ```powershell
 # 只生成 C++ 源码（审阅用，不调用编译器）
-.\target\debug\wang.exe build examples\hello.wang --target native --emit-cpp -o <dir>
+.\target\debug\wang.exe build-cpp examples\hello.wang --emit-cpp -o <dir>
 
 # 一条命令产出原生可执行文件
-.\target\debug\wang.exe build examples\tour.wang --target native -o dist
+.\target\debug\wang.exe build-cpp examples\tour.wang -o dist
 ```
 
 本机实测（2026-12-06）：
 
 - emit-cpp 输出 `wang2cpp: generated <dir>\hello.cpp`，退出码 0，cpp 非空；
-- `hello` / `class`（含反射）/ `coroutine` / `tour`（含 JSON/YAML）/ `gc` / `interface` / `logging` 七个样例 `--target native` 均产出 `.exe`，构建退出码 0；
+- `hello` / `class`（含反射）/ `coroutine` / `tour`（含 JSON/YAML）/ `gc` / `interface` / `logging` 七个样例 `build-cpp` 均产出 `.exe`，构建退出码 0；
 - 产物运行输出与 `wang run <样例>` 逐行一致（tour 7 行、class 10 行、interface 2 行、logging 3 行；判空方法见第 5 节）。`coroutine` 允许线程交错顺序不同，按每个 worker 的事件序列与事件集合比对。
 - Windows 路径修复：`cl` 不再接收 `\\?\` 前缀，`/Fo` 指向具体 `.obj`；此前会报 `The system cannot find the path specified`。
 

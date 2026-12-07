@@ -170,7 +170,7 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | 诊断结构与文本渲染 | `[implemented]` | `source.rs` | 编辑器可直接消费 `span` |
 | `extern fn` 宿主绑定 | `[implemented]` | `host.rs` `call_extern` | 默认拒绝，需宿主实现 |
 | 自定义 Host 接入引擎日志/资源包 | `[implemented]` 机制 | `host.rs` | 具体引擎适配由嵌入方实现 |
-| AOT 原生产物（命令行） | `[implemented]（截至 2026-12-06 构建实测）` | `codegen.rs` + `crates/wang-core/runtime/` | `wang build --target native <file>.wang -o dist` 产出可执行文件；`Vm` 解释执行与 AOT 产物 stdout 逐值一致。AOT 运行时随生成代码内嵌（`crates/wang-core/runtime/`），接口仍在稳定化；C++ 侧嵌入 API 仍 `[planned]`。详见 [`./aot.md`](./aot.md) |
+| AOT 原生产物（命令行） | `[implemented]（截至 2026-12-06 构建实测）` | `codegen.rs` + `crates/wang-core/runtime/` | `wang build-cpp <file>.wang -o dist` 产出可执行文件；`Vm` 解释执行与 AOT 产物 stdout 逐值一致。AOT 运行时随生成代码内嵌（`crates/wang-core/runtime/`），接口仍在稳定化；C++ 侧嵌入 API 仍 `[planned]`。详见 [`./aot.md`](./aot.md) |
 | 解释器编入 wasm32 | `[implemented]`（MVP 产物） | `wasm_bundle.rs` 打包已出三件套；浏览器内逐值一致待验 | 见 [`./wasm.md`](./wasm.md) |
 | wasm C ABI 导出（`wang_run` / `wang_run_bundle` / `wang_alloc` / `wang_free` / `wang_abi_version`） | `[implemented]` 骨架 | `wang-wasm/src/lib.rs`；已随产物打包，浏览器内运行验证待补 | 内存与字符串方案见第 4 节 |
 | `wang_call` / `wang_compile` 导出 | `[planned]` | 单函数调用与句柄复用未实现 | 见第 4 节 |

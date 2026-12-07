@@ -2,7 +2,7 @@
 
 [Chinese README](README-cn.md)
 
-Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, native binaries through `wang2cpp` (AOT), WebAssembly for the web, and `.wanglib` modules for business-code hot replacement.
+Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, fast self-contained binaries through `wang build-bin`, true native code through `wang build-cpp` (wang2cpp), WebAssembly for the web, and `.wanglib` modules for business-code hot replacement.
 
 Website and downloads: [wang.neko233.com](https://wang.neko233.com)
 
@@ -60,10 +60,13 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 |---|---|---|---|---|
 | Interpreted source | `wang run app.wang` | `wang-core` VM | development, tools, hot reload | `[implemented]` |
 | Watch mode | `wang run app.wang --watch` | VM reload at statement boundary | gameplay/backend iteration | `[implemented]` |
-| Native AOT | `wang build-bin app.wang` / `wang build --target native` | generated C++ + platform linker | shipping clients and servers | `[implemented]` |
+| Fast self-contained binary | `wang build-bin app.wang` | Wang runtime with an embedded `.wanglib` payload | internal tools, servers, single-file delivery; no C++ toolchain | `[implemented]` |
+| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum runtime performance, engine/backend modules | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web builds | `[implemented]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary + `wang_host` runtime | ship AOT, patch business modules | `[partial]` |
+
+`wang build-bin` and `wang build-cpp` are deliberately separate. `build-bin` never invokes wang2cpp or a C++ compiler: it copies the running Wang runtime, appends the compiled `.wanglib` payload plus a trailer, and the runtime executes the embedded program on startup. Packaging is fast and the result is self-contained, but the current execution model is still the Wang VM, so it is **not** an AOT performance claim. `build-cpp` is the wang2cpp path that emits C++ and links a platform-native binary. `wang build --target native` remains a compatibility alias for `build-cpp`.
 
 ### AOT + hot update: host runtime
 
@@ -367,12 +370,21 @@ cargo build
 .\target\debug\wang.exe format examples --check
 ```
 
-AOT:
+Fast self-contained binary (no C++ toolchain):
 
 ```powershell
 .\target\debug\wang.exe build-bin examples\tour.wang -o build
 .\build\tour.exe
 ```
+
+Native wang2cpp AOT:
+
+```powershell
+.\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
+.\build\cpp\tour.exe
+```
+
+`build-bin` wraps the current `wang` executable by default. Pass `--runtime path\to\wang.exe` to wrap a release runtime instead.
 
 Wasm:
 
@@ -398,7 +410,8 @@ WebSocket two-process echo:
 | `wang check [PATH]` | parse + type check | `[implemented]` |
 | `wang format [PATH]` | conservative formatter; `--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib` | `[implemented]` |
-| `wang build-bin [PATH]` | native AOT binary | `[implemented]` |
+| `wang build-bin [PATH]` | fast self-contained binary; embeds a `.wanglib` payload in the Wang runtime | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[implemented]` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |
@@ -439,6 +452,7 @@ wang/
 │   │       ├── tasks.rs        # wang.tasks.toml
 │   │       └── wasm_bundle.rs  # Wasm web bundle
 │   ├── wang-cli/src/main.rs    # CLI entry
+│   ├── wang-cli/src/bundle.rs  # build-bin trailer + embedded payload
 │   └── wang-wasm/src/lib.rs    # Wasm ABI exports
 ├── examples/                   # hello, tour, class, coroutine, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...
