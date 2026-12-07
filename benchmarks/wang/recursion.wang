@@ -1,0 +1,15 @@
+// Recursive fib(30); fib(22) as in-process warm-up.
+// Output line: recursion fib30=<v> warm=<v> ms=<ms>
+fn fib(n: int) -> int64 {
+    if (n < 2) {
+        return n as int64;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    let warm = fib(22);
+    let start = time.now_ms();
+    let result = fib(30);
+    io.println("recursion fib30={result} warm={warm} ms={time.now_ms() - start}");
+}

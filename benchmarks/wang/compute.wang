@@ -1,0 +1,18 @@
+// Warm-up round inside the process, then one timed round.
+// Default n=100,000,000. The interpreter row runs a scaled-down generated copy.
+// Output line: compute n=<n> sum=<sum> acc=<acc> ms=<ms>
+fn main() {
+    var n: int64 = 100000000;
+    var sum: int64 = 0;
+    var acc: float64 = 0.0;
+    for i in 0..100000 {
+        sum = sum * 31 + (i % 10007);
+        acc += i as float64 * 0.5;
+    }
+    let start = time.now_ms();
+    for i in 0..n {
+        sum = sum * 31 + (i % 10007);
+        acc += i as float64 * 0.5;
+    }
+    io.println("compute n={n} sum={sum} acc={acc} ms={time.now_ms() - start}");
+}

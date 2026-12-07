@@ -1,8 +1,0 @@
-fn main() {
-    let n = 1000000000;
-    var sum: int64 = 0;
-    for i in 0..n {
-        sum = sum * 31 + i;
-    }
-    io.println("{sum}");
-}

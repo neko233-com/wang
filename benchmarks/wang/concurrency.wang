@@ -1,0 +1,26 @@
+// One echo task, N channel round trips; mirror of the Go goroutine channel bench.
+// Default n=100,000. The interpreter row runs a scaled-down generated copy.
+// Output line: concurrency n=<n> ms=<ms>
+fn echo(inbox: Channel<int>, outbox: Channel<int>) {
+    while (true) {
+        let value = inbox.receive();
+        if (value < 0) {
+            break;
+        }
+        outbox.send(value);
+    }
+}
+
+fn main() {
+    var n: int64 = 100000;
+    let inbox: Channel<int> = channel.create(1);
+    let outbox: Channel<int> = channel.create(1);
+    wang func echo(inbox, outbox);
+    let start = time.now_ms();
+    for i in 0..n {
+        inbox.send(i);
+        let value = outbox.receive();
+    }
+    inbox.send(-1);
+    io.println("concurrency n={n} ms={time.now_ms() - start}");
+}

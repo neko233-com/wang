@@ -1,0 +1,26 @@
+// JSON stringify -> parse round trip, read back one field.
+// Default n=10,000. The interpreter row runs a scaled-down generated copy.
+// Output line: json n=<n> total=<total> ms=<ms>
+fn main() {
+    var n: int64 = 10000;
+    let doc = json.object();
+    json.put(doc, "name", json.from_string("wang"));
+    json.put(doc, "version", json.from_i64(1));
+    let tags = json.array();
+    json.push(tags, json.from_string("dev"));
+    json.push(tags, json.from_string("game"));
+    json.put(doc, "tags", tags);
+    var total: int64 = 0;
+    for i in 0..100 {
+        let t = json.stringify(doc);
+        let back = json.parse(t);
+        total += json.as_i64(json.get(back, "version"));
+    }
+    let start = time.now_ms();
+    for i in 0..n {
+        let t = json.stringify(doc);
+        let back = json.parse(t);
+        total += json.as_i64(json.get(back, "version"));
+    }
+    io.println("json n={n} total={total} ms={time.now_ms() - start}");
+}

@@ -1,0 +1,25 @@
+import "mod01.wang" as mod01;
+import "mod02.wang" as mod02;
+import "mod03.wang" as mod03;
+import "mod04.wang" as mod04;
+import "mod05.wang" as mod05;
+import "mod06.wang" as mod06;
+import "mod07.wang" as mod07;
+import "mod08.wang" as mod08;
+import "mod09.wang" as mod09;
+import "mod10.wang" as mod10;
+
+fn main() {
+    var total: int64 = 0;
+total += mod01.add(1, 1);
+total += mod02.add(2, 2);
+total += mod03.add(3, 3);
+total += mod04.add(4, 4);
+total += mod05.add(5, 5);
+total += mod06.add(6, 6);
+total += mod07.add(7, 7);
+total += mod08.add(8, 8);
+total += mod09.add(9, 9);
+total += mod10.add(10, 10);
+    io.println("total={total} modules=10");
+}

@@ -1,0 +1,36 @@
+// P worker tasks on two shared channels (MPMC). Main sends P*M messages and
+// receives P*M replies. Constants P / M are substituted per level by run.ps1.
+// Output line: conc_p P=<P> M=<M> back=<back> ms=<ms>
+fn echo(inbox: Channel<int>, outbox: Channel<int>) {
+    while (true) {
+        let value = inbox.receive();
+        if (value < 0) {
+            break;
+        }
+        outbox.send(value);
+    }
+}
+
+fn main() {
+    var P: int64 = 2;
+    var M: int64 = 5000;
+    let inbox: Channel<int> = channel.unlimited();
+    let outbox: Channel<int> = channel.unlimited();
+    for i in 0..P {
+        wang func echo(inbox, outbox);
+    }
+    let total: int64 = P * M;
+    let start = time.now_ms();
+    for i in 0..total {
+        inbox.send(i);
+    }
+    var back: int64 = 0;
+    for i in 0..total {
+        let v = outbox.receive();
+        back += v;
+    }
+    for i in 0..P {
+        inbox.send(-1);
+    }
+    io.println("conc_p P={P} M={M} back={back} ms={time.now_ms() - start}");
+}

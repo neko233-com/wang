@@ -1,0 +1,7 @@
+pub fn add(a: int, b: int) -> int64 {
+    return (a + b) as int64;
+}
+
+pub fn scale(x: int) -> int64 {
+    return x as int64 * 31;
+}

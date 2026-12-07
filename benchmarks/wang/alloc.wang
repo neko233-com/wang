@@ -1,0 +1,26 @@
+// Allocation churn: each iteration creates a short-lived string, List and Map.
+// Closure allocation is not supported by the language yet (closures [planned]);
+// this workload measures object/string churn only.
+// Default n=200,000. Output line: alloc n=<n> sink=<sink> ms=<ms>
+fn main() {
+    var n: int64 = 200000;
+    var sink: int64 = 0;
+    for i in 0..2000 {
+        let xs: List<int> = list.new();
+        let m: Map<string, int> = map.new();
+        let s = "item-{i}";
+        xs.push(i);
+        m.set(s, i);
+        sink += xs[0] + m.get(s);
+    }
+    let start = time.now_ms();
+    for i in 0..n {
+        let xs: List<int> = list.new();
+        let m: Map<string, int> = map.new();
+        let s = "item-{i}";
+        xs.push(i);
+        m.set(s, i);
+        sink += xs[0] + m.get(s);
+    }
+    io.println("alloc n={n} sink={sink} ms={time.now_ms() - start}");
+}
