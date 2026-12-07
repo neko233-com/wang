@@ -1,0 +1,201 @@
+import fs;
+import os;
+
+@test
+fn read_write_roundtrip() {
+    let dir = fs.temp_dir("rw");
+    let path = fs.join(dir, "a.txt");
+    fs.write_text(path, "hello wang");
+    assert_eq(fs.read_text(path), "hello wang");
+
+    let hex = crypto.hex_encode("wang");
+    fs.write_bytes(fs.join(dir, "b.bin"), hex);
+    assert_eq(fs.read_bytes(fs.join(dir, "b.bin")), hex);
+}
+
+@test
+fn append_text_accumulates() {
+    let dir = fs.temp_dir("append");
+    let path = fs.join(dir, "log.txt");
+    fs.write_text(path, "one");
+    fs.append_text(path, "two");
+    assert_eq(fs.read_text(path), "onetwo");
+}
+
+@test
+fn atomic_write_leaves_target_complete() {
+    let dir = fs.temp_dir("atomic");
+    let path = fs.join(dir, "target.txt");
+    fs.write_text(path, "v1");
+    fs.write_text_atomic(path, "v2");
+    assert_eq(fs.read_text(path), "v2");
+    // No leftover temporary file beside the target.
+    let entries = fs.walk(dir);
+    var i: int64 = 0;
+    while i < entries.len() {
+        let name: string = entries.get(i as int32);
+        assert(!name.contains(".tmp-"));
+        i += 1;
+    }
+}
+
+@test
+fn traversal_dot_dot_is_rejected() {
+    let result = fs.read_text_result("../secret");
+    assert(!json.as_bool(json.get(result, "ok")));
+    assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+}
+
+@test
+fn absolute_path_escape_is_rejected() {
+    var outside: string = "";
+    if os.platform() == "windows" {
+        outside = "C:/Windows";
+    } else {
+        outside = "/etc";
+    }
+    let result = fs.read_text_result(outside);
+    assert(!json.as_bool(json.get(result, "ok")));
+    assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+}
+
+@test
+fn symlink_escape_is_rejected() {
+    let dir = fs.temp_dir("symlink");
+    let link = fs.join(dir, "escape.link");
+    let made = fs.symlink_result("..", link);
+    if json.as_bool(json.get(made, "ok")) {
+        let meta = fs.lstat(link);
+        assert(json.as_bool(json.get(meta, "is_symlink")));
+        let result = fs.read_text_result(link);
+        assert(!json.as_bool(json.get(result, "ok")));
+        assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+    }
+}
+
+@test
+fn unauthorized_delete_is_rejected_by_default() {
+    // `delete` starts revoked; removal must be denied and leave the file in place.
+    let dir = fs.temp_dir("cap");
+    let path = fs.join(dir, "kept.txt");
+    fs.write_text(path, "keep me");
+    let remove_result = sys_remove(path);
+    assert(!json.as_bool(json.get(remove_result, "ok")));
+    assert_eq(json.as_string(json.get(remove_result, "kind")), "PermissionDenied");
+    assert(fs.exists(path));
+}
+
+fn sys_remove(path: string) -> json {
+    return sys.fs_remove(path);
+}
+
+@test
+fn streaming_eight_megabytes_roundtrips() {
+    let dir = fs.temp_dir("stream");
+    let path = fs.join(dir, "big.bin");
+    let block = "0123456789abcdef";
+    let writer = fs.open_writer(path);
+    var chunk: int64 = 0;
+    while chunk < 128 {
+        var inner: int64 = 0;
+        var piece: string = "";
+        while inner < 4096 {
+            piece += block;
+            inner += 1;
+        }
+        writer.write_chunk(piece);
+        chunk += 1;
+    }
+    writer.close();
+
+    let meta = fs.stat(path, false);
+    assert_eq(json.as_i64(json.get(meta, "size")), 8388608);
+
+    let reader = fs.open_reader(path);
+    var total: int64 = 0;
+    var chunks: int64 = 0;
+    var data: string = reader.read_chunk(65536);
+    while !reader.is_eof() {
+        total += data.len();
+        chunks += 1;
+        data = reader.read_chunk(65536);
+    }
+    reader.close();
+    assert_eq(total, 8388608);
+    assert_eq(chunks, 128);
+}
+
+@test
+fn rename_overwrites_existing_target() {
+    let dir = fs.temp_dir("rename");
+    let from = fs.join(dir, "a.txt");
+    let to = fs.join(dir, "b.txt");
+    fs.write_text(from, "from");
+    fs.write_text(to, "to");
+    fs.rename(from, to);
+    assert(!fs.exists(from));
+    assert_eq(fs.read_text(to), "from");
+}
+
+@test
+fn walk_lists_sorted_relative_paths() {
+    let dir = fs.temp_dir("walk");
+    fs.mkdir_all(fs.join(dir, "sub"));
+    fs.write_text(fs.join(dir, "a.txt"), "a");
+    fs.write_text(fs.join(fs.join(dir, "sub"), "b.txt"), "b");
+    let entries = fs.walk(dir);
+    assert_eq(entries.len(), 3);
+    assert_eq(entries.get(0), "a.txt");
+    assert_eq(entries.get(1), "sub");
+    assert_eq(entries.get(2), "sub/b.txt");
+}
+
+@test
+fn error_kinds_are_classified() {
+    let dir = fs.temp_dir("errors");
+    let missing = fs.join(dir, "missing.txt");
+    let not_found = fs.read_text_result(missing);
+    assert_eq(json.as_string(json.get(not_found, "kind")), "NotFound");
+
+    fs.mkdir(fs.join(dir, "dup"));
+    let dup = sys_mkdir(fs.join(dir, "dup"));
+    assert_eq(json.as_string(json.get(dup, "kind")), "AlreadyExists");
+
+    let bad_hex = sys_write_bytes(fs.join(dir, "x.bin"), "zz");
+    assert_eq(json.as_string(json.get(bad_hex, "kind")), "InvalidPath");
+}
+
+fn sys_mkdir(path: string) -> json {
+    return sys.fs_mkdir(path);
+}
+
+fn sys_write_bytes(path: string, hex: string) -> json {
+    return sys.fs_write_bytes(path, hex);
+}
+
+@test
+fn path_helpers_normalize_and_join() {
+    let normalized = fs.normalize("a/./b/../c");
+    assert(!normalized.contains("."));
+    let joined = fs.join("dir", "file.txt");
+    assert(joined.contains("file.txt"));
+    if os.platform() == "windows" {
+        assert(fs.is_absolute("C:/Windows"));
+    } else {
+        assert(fs.is_absolute("/etc"));
+    }
+    assert(!fs.is_absolute("relative/path"));
+}
+
+@test
+fn case_sensitivity_matches_platform() {
+    let dir = fs.temp_dir("case");
+    let path = fs.join(dir, "Case.txt");
+    fs.write_text(path, "x");
+    let lower = fs.join(dir, "case.txt");
+    if os.platform() == "windows" {
+        assert(fs.exists(lower));
+    } else {
+        assert(!fs.exists(lower));
+    }
+}

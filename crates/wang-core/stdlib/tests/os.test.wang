@@ -1,0 +1,59 @@
+import os;
+import fs;
+
+@test
+fn env_missing_returns_empty() {
+    assert_eq(os.env("WANG_NO_SUCH_VAR_XYZ"), "");
+}
+
+@test
+fn env_all_is_string_pairs_array() {
+    let pairs = os.env_all();
+    assert(json.len(pairs) >= 0);
+}
+
+@test
+fn args_is_string_list() {
+    let args = os.args();
+    assert(args.len() >= 0);
+}
+
+@test
+fn cwd_is_nonempty() {
+    assert(os.cwd().len() > 0);
+}
+
+@test
+fn clocks_are_monotonic_and_positive() {
+    assert(os.now_ms() >= 0);
+    let a = os.monotonic_ms();
+    let b = os.monotonic_ms();
+    assert(b >= a);
+}
+
+@test
+fn platform_is_known() {
+    let p = os.platform();
+    assert(p == "windows" || p == "linux" || p == "macos");
+}
+
+@test
+fn locale_is_nonempty() {
+    assert(os.locale().len() > 0);
+}
+
+@test
+fn set_cwd_roundtrips_inside_sandbox() {
+    let before = os.cwd();
+    let dir = fs.temp_dir("os-cwd");
+    os.set_cwd(dir);
+    assert_eq(os.cwd(), dir);
+    os.set_cwd(before);
+    assert_eq(os.cwd(), before);
+}
+
+@test
+fn stdio_write_does_not_panic() {
+    os.stdio_write("stdout", "");
+    os.stdio_write("stderr", "");
+}

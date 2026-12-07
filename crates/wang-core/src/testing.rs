@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -23,12 +23,152 @@ struct TestResult {
     error: String,
 }
 
+/// Per-file aggregated counters returned to the directory-mode driver.
+#[derive(Default, Clone, Copy)]
+struct FileStats {
+    passed: usize,
+    skipped: usize,
+    failed: usize,
+    total: usize,
+}
+
+/// Directory names that test discovery never recurses into.
+const SKIPPED_DIR_NAMES: [&str; 6] = [
+    "target",
+    "build",
+    "dist",
+    "node_modules",
+    ".git",
+    ".worktrees",
+];
+
+fn skipped_dir(name: &str) -> bool {
+    SKIPPED_DIR_NAMES.contains(&name) || name.starts_with("build-")
+}
+
+/// Recursively collect `*.test.wang` files under `root`.
+///
+/// - `root` is a file: returns that file verbatim (single-file backward
+///   compatibility, suffix not enforced).
+/// - `root` is a directory: walks recursively, skipping `target`, `build`,
+///   `build-*`, `dist`, `node_modules`, `.git`, `.worktrees`; results are
+///   sorted by path string and deduplicated.
+pub fn discover_test_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    if !root.exists() {
+        return Err(format!("path not found: {}", root.display()));
+    }
+    if root.is_file() {
+        return Ok(vec![root.to_path_buf()]);
+    }
+    let mut out = Vec::new();
+    walk_dir(root, &mut out)?;
+    out.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
+    out.dedup();
+    Ok(out)
+}
+
+fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read directory {}: {}", dir.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("directory entry error: {e}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if skipped_dir(&name) {
+                continue;
+            }
+            walk_dir(&path, out)?;
+        } else {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".test.wang") {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn relative_label(root: &Path, file: &Path) -> String {
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
 pub fn run_tests(
     path: &Path,
     filter: Option<&str>,
     jobs: usize,
     verbose: bool,
 ) -> Result<(), String> {
+    let files = discover_test_files(path)?;
+
+    // Single-file mode: keep the historical output shape exactly.
+    if path.is_file() {
+        let (stats, _) = run_one_file(&files[0], filter, jobs, verbose, None)?;
+        if stats.total > 0 {
+            print_summary(stats);
+        }
+        return if stats.failed == 0 {
+            Ok(())
+        } else {
+            Err(format!("{} test(s) failed", stats.failed))
+        };
+    }
+
+    if files.is_empty() {
+        println!("no *.test.wang files found");
+        return Ok(());
+    }
+
+    let mut total = FileStats::default();
+    let mut any_failed = false;
+
+    for file in &files {
+        let label = relative_label(path, file);
+        println!("== {} ==", label);
+        match run_one_file(file, filter, jobs, verbose, Some(&label)) {
+            Ok((stats, _)) => {
+                total.passed += stats.passed;
+                total.skipped += stats.skipped;
+                total.failed += stats.failed;
+                total.total += stats.total;
+                if stats.failed > 0 {
+                    any_failed = true;
+                }
+            }
+            Err(err) => {
+                any_failed = true;
+                total.failed += 1;
+                total.total += 1;
+                eprintln!("{err}");
+                println!("test {} ... FAILED (build)", label);
+            }
+        }
+    }
+
+    print_summary(total);
+    if any_failed {
+        Err(format!("{} test(s) failed", total.failed))
+    } else {
+        Ok(())
+    }
+}
+
+fn print_summary(stats: FileStats) {
+    println!(
+        "\nresult: {} passed, {} skipped, {} failed, {} total",
+        stats.passed, stats.skipped, stats.failed, stats.total
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_one_file(
+    path: &Path,
+    filter: Option<&str>,
+    jobs: usize,
+    verbose: bool,
+    prefix: Option<&str>,
+) -> Result<(FileStats, Vec<TestResult>), String> {
     let build = build(path).map_err(|diags| render_diagnostics(&diags))?;
     let program = build.program.clone();
 
@@ -49,10 +189,9 @@ pub fn run_tests(
         let Some(f) = program.functions.get(&meta.key) else {
             continue;
         };
-        let skip = meta
-            .annotations
-            .iter()
-            .find(|a| a.name == "skip" || a.name == "Skip" || a.name == "ignore" || a.name == "Ignore");
+        let skip = meta.annotations.iter().find(|a| {
+            a.name == "skip" || a.name == "Skip" || a.name == "ignore" || a.name == "Ignore"
+        });
         if skip.is_some() {
             cases.push(TestCase {
                 name: meta.name.clone(),
@@ -79,9 +218,17 @@ pub fn run_tests(
         });
     }
 
+    let label = |name: &str| match prefix {
+        Some(prefix) => format!("{prefix}::{name}"),
+        None => name.to_string(),
+    };
+
     if cases.is_empty() {
-        println!("no `@test` functions found");
-        return Ok(());
+        match prefix {
+            Some(label) => println!("no tests in {label}"),
+            None => println!("no `@test` functions found"),
+        }
+        return Ok((FileStats::default(), Vec::new()));
     }
 
     let skipped = cases.iter().filter(|case| case.skipped).count();
@@ -147,13 +294,14 @@ pub fn run_tests(
 
     let mut failed = 0;
     for result in &results {
+        let display = label(&result.name);
         if result.skipped {
-            println!("test {} ... skipped", result.name);
+            println!("test {display} ... skipped");
         } else if result.passed {
-            println!("test {} ... ok ({} ms)", result.name, result.elapsed_ms);
+            println!("test {display} ... ok ({} ms)", result.elapsed_ms);
         } else {
             failed += 1;
-            println!("test {} ... FAILED ({} ms)", result.name, result.elapsed_ms);
+            println!("test {display} ... FAILED ({} ms)", result.elapsed_ms);
             if !result.error.is_empty() {
                 eprintln!("{}", result.error);
             }
@@ -166,16 +314,11 @@ pub fn run_tests(
         }
     }
 
-    println!(
-        "\nresult: {} passed, {} skipped, {} failed, {} total",
-        total - failed - skipped,
+    let stats = FileStats {
+        passed: total - failed - skipped,
         skipped,
         failed,
-        total
-    );
-    if failed == 0 {
-        Ok(())
-    } else {
-        Err(format!("{} test(s) failed", failed))
-    }
+        total,
+    };
+    Ok((stats, results))
 }
