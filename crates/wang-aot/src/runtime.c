@@ -239,7 +239,7 @@ static int wang_host_open(unsigned long long *length, FILE **source) {
         return -1;
     }
     unsigned long long len = (unsigned long long)wang_host_le64(tail);
-    if (len == 0 || len > 64ULL * 1024ULL * 1024ULL) {
+    if (len == 0 || len > 512ULL * 1024ULL * 1024ULL) {
         fprintf(stderr, "wang: invalid appended host length %llu\n", len);
         fclose(file);
         return -1;

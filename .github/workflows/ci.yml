@@ -147,7 +147,7 @@ jobs:
 
       - name: Assert Cranelift AOT without wang2cpp or a C++ compiler
         run: |
-          cargo build -p wang-host
+          CARGO_PROFILE_DEV_DEBUG=0 cargo build -p wang-host
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
           test -f dist-bin/hello
           test ! -e dist-bin/libwang_host.so
@@ -269,6 +269,8 @@ jobs:
 
       - name: Build CLI
         run: cargo build -p wang-cli -p wang-host
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
 
       - name: Build and extract MSI
         shell: pwsh
