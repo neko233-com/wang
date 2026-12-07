@@ -4,13 +4,106 @@
  * strings, printing and optional hot-plugin bootstrap. Keep this file
  * dependency-free so every target only needs a C compiler/linker driver.
  */
+#if defined(WANG_FREESTANDING)
+/* Freestanding build for the in-tree PE linker: NO CRT headers, no libc
+ * references. Only the Win32 kernel32 primitives listed below are imported.
+ * This branch covers the hello-scale native subset; unused runtime surface is
+ * defined as a no-op stub so the linker can resolve every declared symbol.
+ */
+typedef unsigned char fs_u8;
+typedef unsigned int fs_u32;
+typedef int fs_i32;
+typedef long long fs_i64;
+typedef unsigned long long fs_u64;
+typedef fs_u64 fs_size_t;
+typedef void *fs_ptr;
+typedef const void *fs_cptr;
+typedef void *fs_handle;
+typedef unsigned long fs_dword;
+typedef int fs_bool;
+
+/* Minimal kernel32 prototypes (no <windows.h>). x64 calls ignore convention. */
+extern fs_handle GetStdHandle(fs_dword nStdHandle);
+extern fs_bool WriteFile(fs_handle h, fs_cptr buf, fs_dword len, fs_dword *written, fs_ptr overlapped);
+extern fs_ptr VirtualAlloc(fs_ptr addr, fs_size_t size, fs_dword alloc_type, fs_dword protect);
+extern fs_bool VirtualFree(fs_ptr addr, fs_size_t size, fs_dword free_type);
+extern void ExitProcess(fs_u32 code);
+
+#define FS_STD_OUTPUT ((fs_dword)0xFFFFFFF5) /* -11 */
+#define FS_MEM_COMMIT 0x1000
+#define FS_MEM_RESERVE 0x2000
+#define FS_PAGE_READWRITE 4
+#define FS_MEM_RELEASE 0x8000
+
+static fs_ptr fs_arena = 0;
+static fs_size_t fs_arena_len = 0;
+static fs_size_t fs_arena_used = 0;
+
+static fs_ptr fs_alloc(fs_size_t n) {
+    n = (n + 15u) & ~(fs_size_t)15u;
+    if (fs_arena_used + n > fs_arena_len) {
+        fs_size_t want = fs_arena_len == 0 ? 65536u : fs_arena_len * 2u;
+        while (want < fs_arena_used + n) {
+            want *= 2u;
+        }
+        fs_ptr block = VirtualAlloc(0, want, FS_MEM_COMMIT | FS_MEM_RESERVE, FS_PAGE_READWRITE);
+        if (block == 0) {
+            return 0;
+        }
+        fs_arena = block;
+        fs_arena_len = want;
+        fs_arena_used = 0;
+    }
+    fs_ptr r = (fs_u8 *)fs_arena + fs_arena_used;
+    fs_arena_used += n;
+    return r;
+}
+
+static void *wang_memcpy(void *dst, const void *src, fs_size_t n) {
+    fs_u8 *d = (fs_u8 *)dst;
+    const fs_u8 *s = (const fs_u8 *)src;
+    for (fs_size_t i = 0; i < n; ++i) {
+        d[i] = s[i];
+    }
+    return dst;
+}
+
+static void wang_memset(void *dst, int c, fs_size_t n) {
+    fs_u8 *d = (fs_u8 *)dst;
+    for (fs_size_t i = 0; i < n; ++i) {
+        d[i] = (fs_u8)c;
+    }
+}
+
+static fs_size_t wang_strlen(const char *s) {
+    fs_size_t n = 0;
+    while (s[n] != '\0') {
+        ++n;
+    }
+    return n;
+}
+
+static void fs_write(const char *ptr, fs_size_t len) {
+    if (ptr == 0 || len == 0) {
+        return;
+    }
+    fs_handle h = GetStdHandle(FS_STD_OUTPUT);
+    fs_dword written = 0;
+    WriteFile(h, ptr, (fs_dword)len, &written, 0);
+}
+
+typedef struct WangStr {
+    char *data;
+    fs_size_t len;
+} WangStr;
+
+#else
 #define _CRT_SECURE_NO_WARNINGS 1
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <setjmp.h>
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -23,7 +116,213 @@ typedef struct WangStr {
     char *data;
     size_t len;
 } WangStr;
+#endif
 
+#if defined(WANG_FREESTANDING)
+/* ---- freestanding implementation (hello-scale subset) ------------------ */
+
+static WangStr *fs_str_alloc(fs_size_t len) {
+    WangStr *s = (WangStr *)fs_alloc(sizeof(WangStr));
+    if (s == 0) {
+        return 0;
+    }
+    s->data = (char *)fs_alloc(len + 1u);
+    if (s->data == 0) {
+        return 0;
+    }
+    s->len = len;
+    s->data[len] = '\0';
+    return s;
+}
+
+WangStr *wang_str_new(const char *ptr, fs_size_t len) {
+    WangStr *s = fs_str_alloc(len);
+    if (s == 0) {
+        return 0;
+    }
+    if (len != 0 && ptr != 0) {
+        wang_memcpy(s->data, ptr, len);
+    }
+    return s;
+}
+
+WangStr *wang_str_concat(const WangStr *a, const WangStr *b) {
+    fs_size_t alen = a == 0 ? 0 : a->len;
+    fs_size_t blen = b == 0 ? 0 : b->len;
+    WangStr *s = fs_str_alloc(alen + blen);
+    if (s == 0) {
+        return 0;
+    }
+    if (alen != 0) {
+        wang_memcpy(s->data, a->data, alen);
+    }
+    if (blen != 0) {
+        wang_memcpy(s->data + alen, b->data, blen);
+    }
+    return s;
+}
+
+WangStr *wang_str_from_int(fs_i64 value) {
+    char buf[32];
+    fs_i64 v = value;
+    fs_size_t i = sizeof(buf);
+    fs_bool neg = v < 0;
+    if (neg) {
+        v = -v;
+    }
+    buf[--i] = '\0';
+    if (v == 0) {
+        buf[--i] = '0';
+    }
+    while (v > 0 && i > 0) {
+        buf[--i] = (char)('0' + (unsigned)(v % 10));
+        v /= 10;
+    }
+    if (neg && i > 0) {
+        buf[--i] = '-';
+    }
+    return wang_str_new(buf + i, wang_strlen(buf + i));
+}
+
+WangStr *wang_str_from_float(double value) {
+    (void)value;
+    return wang_str_new("0", 1);
+}
+
+WangStr *wang_str_from_bool(fs_i64 value) {
+    return value != 0 ? wang_str_new("true", 4) : wang_str_new("false", 5);
+}
+
+fs_i64 wang_str_eq(const WangStr *a, const WangStr *b) {
+    fs_size_t alen = a == 0 ? 0 : a->len;
+    fs_size_t blen = b == 0 ? 0 : b->len;
+    if (alen != blen) {
+        return 0;
+    }
+    if (alen == 0) {
+        return 1;
+    }
+    for (fs_size_t i = 0; i < alen; ++i) {
+        if (a->data[i] != b->data[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+fs_i64 wang_str_cmp(const WangStr *a, const WangStr *b) {
+    fs_size_t alen = a == 0 ? 0 : a->len;
+    fs_size_t blen = b == 0 ? 0 : b->len;
+    fs_size_t common = alen < blen ? alen : blen;
+    for (fs_size_t i = 0; i < common; ++i) {
+        if (a->data[i] < b->data[i]) {
+            return -1;
+        }
+        if (a->data[i] > b->data[i]) {
+            return 1;
+        }
+    }
+    if (alen == blen) {
+        return 0;
+    }
+    return alen < blen ? -1 : 1;
+}
+
+void wang_print_str(const WangStr *s) {
+    if (s != 0 && s->len != 0) {
+        fs_write(s->data, s->len);
+    }
+}
+
+void wang_println_str(const WangStr *s) {
+    wang_print_str(s);
+    fs_write("\n", 1);
+}
+
+void wang_print_int(fs_i64 value) {
+    WangStr *s = wang_str_from_int(value);
+    wang_print_str(s);
+}
+
+void wang_println_int(fs_i64 value) {
+    WangStr *s = wang_str_from_int(value);
+    wang_println_str(s);
+}
+
+void wang_print_float(double value) {
+    (void)value;
+}
+
+void wang_println_float(double value) {
+    fs_write("0.0\n", 4);
+}
+
+void wang_print_bool(fs_i64 value) {
+    fs_write(value != 0 ? "true" : "false", value != 0 ? 4 : 5);
+}
+
+void wang_println_bool(fs_i64 value) {
+    fs_write(value != 0 ? "true\n" : "false\n", value != 0 ? 5 : 6);
+}
+
+/* Unused in the hello subset: defined as stubs so every declared symbol
+ * resolves. Channels/tasks/tokens are not functional under freestanding v1. */
+fs_i64 wang_channel_create(fs_i64 c) { (void)c; return 0; }
+fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) { (void)h; (void)v; return 0; }
+fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) { (void)h; (void)v; return 0; }
+fs_i64 wang_channel_receive(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_channel_try_receive(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_channel_receive_or(fs_i64 h, fs_i64 fb) { (void)h; return fb; }
+fs_i64 wang_channel_close(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_channel_closed(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_channel_len(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_channel_capacity(fs_i64 h) { (void)h; return 0; }
+fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
+    (void)n; (void)a0; (void)a1; (void)a2; (void)a3; return 0;
+}
+fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) { (void)e; (void)ctx; (void)tok; return 0; }
+fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) { (void)e; (void)ctx; return 0; }
+fs_i64 wang_task_cancel(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_task_join(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_task_done(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_task_completed(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_task_cancelled(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_token_new(void) { return 0; }
+fs_i64 wang_token_cancel(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_token_cancelled(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_token_check(fs_i64 h) { (void)h; return 0; }
+fs_i64 wang_cancel_check(void) { return 0; }
+void wang_sleep_ms(fs_i64 ms) { (void)ms; }
+fs_i64 wang_now_ms(void) { return 0; }
+
+void wang_fail(const char *ptr, fs_size_t len) {
+    fs_write("wang: ", 6);
+    fs_write(ptr, len);
+    fs_write("\n", 1);
+    ExitProcess(1);
+}
+
+fs_i64 wang_test_run(const char *name, void (*fn)(void)) {
+    (void)name; (void)fn; return 1;
+}
+
+WangStr *wang_hex_encode(const WangStr *s) { (void)s; return wang_str_new("", 0); }
+WangStr *wang_hex_decode(const WangStr *s) { (void)s; return wang_str_new("", 0); }
+
+/* Plugin host extraction/loading is out of scope for the freestanding slice.
+ * The generated wrapper proceeds to `main` only when the bootstrap returns a
+ * negative value (no host handled); real host binding lands with the plugin
+ * phase of the in-tree linker. */
+fs_i32 wang_plugin_bootstrap(void) { return -1; }
+
+/* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
+extern fs_i32 main(fs_i32, char **);
+void mainCRTStartup(void) {
+    fs_i32 code = main(0, (char **)0);
+    ExitProcess((fs_u32)code);
+}
+
+#else
 static WangStr *wang_str_alloc(size_t len) {
     WangStr *s = (WangStr *)malloc(sizeof(WangStr));
     if (s == NULL) {
@@ -89,6 +388,42 @@ WangStr *wang_str_from_float(double value) {
 
 WangStr *wang_str_from_bool(int64_t value) {
     return value != 0 ? wang_str_new("true", 4) : wang_str_new("false", 5);
+}
+
+static int wang_hex_nibble(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+WangStr *wang_hex_encode(const WangStr *s) {
+    size_t len = s == NULL ? 0 : s->len;
+    WangStr *out = wang_str_alloc(len * 2);
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; i++) {
+        unsigned char b = (unsigned char)s->data[i];
+        out->data[2 * i] = digits[b >> 4];
+        out->data[2 * i + 1] = digits[b & 15];
+    }
+    out->data[2 * len] = '\0';
+    return out;
+}
+
+WangStr *wang_hex_decode(const WangStr *s) {
+    size_t len = s == NULL ? 0 : s->len;
+    size_t max = len / 2;
+    WangStr *out = wang_str_alloc(max);
+    size_t n = 0;
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        int hi = wang_hex_nibble((unsigned char)s->data[i]);
+        int lo = wang_hex_nibble((unsigned char)s->data[i + 1]);
+        if (hi < 0 || lo < 0) continue;
+        out->data[n++] = (char)((hi << 4) | lo);
+    }
+    out->len = n;
+    out->data[n] = '\0';
+    return out;
 }
 
 int64_t wang_str_eq(const WangStr *a, const WangStr *b) {
@@ -172,6 +507,58 @@ void wang_panic(const char *ptr, size_t len) {
     fputc('\n', stderr);
     fflush(stderr);
     abort();
+}
+
+static volatile int wang_test_active = 0;
+static volatile int wang_test_failed = 0;
+static char wang_test_msg[1024];
+
+/* Assertion / panic failure entry from compiled Wang code. Inside a test
+ * binary the diagnostic and failure flag are recorded; execution returns
+ * normally to the harness wrapper (the native model has no exceptions to
+ * unwind). Outside a test binary this preserves the historical abort.
+ */
+void wang_fail(const char *ptr, size_t len) {
+    if (wang_test_active) {
+        size_t n = len;
+        if (n >= sizeof(wang_test_msg)) {
+            n = sizeof(wang_test_msg) - 1;
+        }
+        if (ptr != NULL && n != 0) {
+            memcpy(wang_test_msg, ptr, n);
+        }
+        wang_test_msg[n] = '\0';
+        wang_test_failed = 1;
+        return;
+    }
+    fputs("wang: ", stderr);
+    if (ptr != NULL && len != 0) {
+        fwrite(ptr, 1, len, stderr);
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    abort();
+}
+
+/* Per-case wrapper called from the test harness main. Returns 0 when the
+ * case passed, 1 when it recorded a failure.
+ */
+int wang_test_run(const char *name, void (*fn)(void)) {
+    wang_test_msg[0] = '\0';
+    wang_test_failed = 0;
+    wang_test_active = 1;
+    fn();
+    wang_test_active = 0;
+    if (wang_test_failed) {
+        fprintf(stderr, "%s\n", wang_test_msg);
+        fflush(stderr);
+        printf("test %s ... FAILED\n", name);
+        fflush(stdout);
+        return 1;
+    }
+    printf("test %s ... ok\n", name);
+    fflush(stdout);
+    return 0;
 }
 
 #ifdef WANG_PLUGINS
@@ -968,3 +1355,4 @@ int64_t wang_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
 }
+#endif /* !defined(WANG_FREESTANDING) */

@@ -7,6 +7,8 @@
 //! the interpreter.
 
 use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -28,7 +30,121 @@ use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::types::Type;
 
+mod linker;
+
 const RUNTIME_C: &str = include_str!("runtime.c");
+
+/// Why a native `build-bin` build failed.
+///
+/// The CLI uses [`AotError::is_degradable_to_vm`] to decide whether the
+/// zero-toolchain interpreter bundle may be produced. Classification is
+/// structural; callers MUST NOT guess it from error text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AotErrorKind {
+    /// The source uses a language feature the native backend cannot compile.
+    ///
+    /// NOT degradable: the gap is real and hiding it behind an interpreter
+    /// bundle would mask a native-backend limitation. The CLI must surface
+    /// this error; an explicit `--vm` flag chosen before the build may
+    /// still produce a VM bundle.
+    UnsupportedFeature,
+    /// No C compiler / linker / MSVC environment could be located.
+    ///
+    /// Degradable: the VM bundle embeds the interpreter and needs no host
+    /// toolchain at all.
+    ToolchainMissing,
+    /// The toolchain was found, but the compile/link command failed.
+    ///
+    /// Degradable; the CLI should still forward the toolchain stderr.
+    ToolchainFailure,
+    /// Failure inside wang's own in-tree linker / artifact writer.
+    ///
+    /// NOT degradable: this is an unfinished piece or a bug in wang, not a
+    /// missing host toolchain. Falling back to a VM bundle would hide the
+    /// defect, so the CLI must surface it loudly.
+    LinkerInternal,
+    /// Invalid target, bad configuration, or unrelated I/O failure.
+    Config,
+}
+
+/// Structured native-build failure with an optional actionable suggestion.
+#[derive(Clone, Debug)]
+pub struct AotError {
+    kind: AotErrorKind,
+    message: String,
+    suggestion: Option<String>,
+}
+
+impl AotError {
+    pub fn new(kind: AotErrorKind, message: impl Into<String>, suggestion: Option<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            suggestion,
+        }
+    }
+
+    /// A language feature the native backend cannot compile.
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new(AotErrorKind::UnsupportedFeature, message, None)
+    }
+
+    /// A missing compiler / linker / SDK, with remediation steps.
+    pub fn toolchain_missing(message: impl Into<String>, suggestion: impl Into<String>) -> Self {
+        Self::new(
+            AotErrorKind::ToolchainMissing,
+            message,
+            Some(suggestion.into()),
+        )
+    }
+
+    /// The located toolchain failed during compile/link.
+    pub fn toolchain_failure(message: impl Into<String>) -> Self {
+        Self::new(AotErrorKind::ToolchainFailure, message, None)
+    }
+
+    /// Failure of wang's own in-tree linker / native artifact writer.
+    pub fn linker_internal(message: impl Into<String>) -> Self {
+        Self::new(AotErrorKind::LinkerInternal, message, None)
+    }
+
+    /// Invalid target / configuration / I/O failure.
+    pub fn config(message: impl Into<String>) -> Self {
+        Self::new(AotErrorKind::Config, message, None)
+    }
+
+    pub fn kind(&self) -> AotErrorKind {
+        self.kind
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
+    }
+
+    /// Whether the CLI may fall back to the zero-toolchain VM bundle.
+    ///
+    /// Only toolchain problems are degradable; an unsupported language
+    /// feature or a configuration error must fail the native build loudly.
+    pub fn is_degradable_to_vm(&self) -> bool {
+        matches!(self.kind, AotErrorKind::ToolchainMissing | AotErrorKind::ToolchainFailure)
+    }
+}
+
+impl fmt::Display for AotError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)?;
+        if let Some(suggestion) = &self.suggestion {
+            write!(f, "\n\n{}", suggestion)?;
+        }
+        Ok(())
+    }
+}
+
+impl Error for AotError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClTy {
@@ -146,6 +262,10 @@ struct Runtime {
     cancel_check: FuncId,
     sleep_ms: FuncId,
     now_ms: FuncId,
+    fail: FuncId,
+    test_run: FuncId,
+    hex_encode: FuncId,
+    hex_decode: FuncId,
     plugin: Option<FuncId>,
 }
 
@@ -233,6 +353,10 @@ impl Runtime {
             cancel_check: declare("wang_cancel_check", &[], &[types::I64])?,
             sleep_ms: declare("wang_sleep_ms", &[types::I64], &[])?,
             now_ms: declare("wang_now_ms", &[], &[types::I64])?,
+            fail: declare("wang_fail", &[ptr, types::I64], &[])?,
+            test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
+            hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
+            hex_decode: declare("wang_hex_decode", &[ptr], &[ptr])?,
             plugin: if plugins {
                 Some(declare("wang_plugin_bootstrap", &[], &[types::I32])?)
             } else {
@@ -299,6 +423,8 @@ struct AotCompiler<'a> {
     thunks: String,
     thunk_count: u32,
     thunk_ids: HashMap<String, FuncId>,
+    test_mode: bool,
+    test_entries: Vec<(String, String)>,
 }
 
 impl<'a> AotCompiler<'a> {
@@ -306,7 +432,9 @@ impl<'a> AotCompiler<'a> {
         program: &'a CheckedProject,
         plugins: bool,
         target: Option<&str>,
+        test_entries: Vec<(String, String)>,
     ) -> Result<Self, String> {
+        let test_mode = !test_entries.is_empty();
         let host = Triple::host();
         let target = match target {
             Some(raw) => raw
@@ -383,6 +511,10 @@ impl<'a> AotCompiler<'a> {
                 cancel_check: FuncId::from_u32(0),
                 sleep_ms: FuncId::from_u32(0),
                 now_ms: FuncId::from_u32(0),
+                fail: FuncId::from_u32(0),
+                test_run: FuncId::from_u32(0),
+                hex_encode: FuncId::from_u32(0),
+                hex_decode: FuncId::from_u32(0),
                 plugin: None,
             },
             reachable: Vec::new(),
@@ -390,6 +522,8 @@ impl<'a> AotCompiler<'a> {
             thunks: String::new(),
             thunk_count: 0,
             thunk_ids: HashMap::new(),
+            test_mode,
+            test_entries,
         };
         compiler.runtime = Runtime::declare(&mut compiler.module, call_conv, plugins)?;
         compiler.reachable = compiler.collect_reachable()?;
@@ -398,12 +532,17 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn collect_reachable(&self) -> Result<Vec<FnDef>, String> {
-        let main = self
-            .program
-            .main_key()
-            .ok_or_else(|| "AOT requires a `main` function".to_string())?;
+        let roots: Vec<String> = if self.test_mode {
+            self.test_entries.iter().map(|(key, _)| key.clone()).collect()
+        } else {
+            let main = self
+                .program
+                .main_key()
+                .ok_or_else(|| "AOT requires a `main` function".to_string())?;
+            vec![main]
+        };
         let mut seen = HashSet::new();
-        let mut queue = vec![main];
+        let mut queue = roots;
         while let Some(key) = queue.pop() {
             if !seen.insert(key.clone()) {
                 continue;
@@ -466,7 +605,11 @@ impl<'a> AotCompiler<'a> {
                 .define_function(func_id, &mut ctx)
                 .map_err(|e| format!("cannot define AOT function `{}`: {:?}", f.key, e))?;
         }
-        self.emit_main()?;
+        if self.test_mode {
+            self.emit_test_main()?;
+        } else {
+            self.emit_main()?;
+        }
         let thunks = std::mem::take(&mut self.thunks);
         let product = self.module.finish();
         let bytes = product
@@ -612,6 +755,58 @@ impl<'a> AotCompiler<'a> {
         self.module
             .define_function(main_id, &mut ctx)
             .map_err(|e| format!("cannot define native main: {}", e))?;
+        Ok(())
+    }
+
+    /// Emit the test-harness `main`: call every selected `@test` function
+    /// through the C runtime's per-case isolation wrapper, OR-ing the
+    /// per-case status into the process exit code.
+    fn emit_test_main(&mut self) -> Result<(), String> {
+        let ptr = self.module.target_config().pointer_type();
+        let mut sig = Signature::new(self.call_conv);
+        sig.params.push(AbiParam::new(types::I32));
+        sig.params.push(AbiParam::new(ptr));
+        sig.returns.push(AbiParam::new(types::I32));
+        let main_id = self
+            .module
+            .declare_function("main", Linkage::Export, &sig)
+            .map_err(|e| format!("cannot declare native test main: {}", e))?;
+        let mut ctx = Context::new();
+        ctx.func = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, main_id.as_u32()),
+            sig.clone(),
+        );
+        let mut func_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+
+            let mut acc = builder.ins().iconst(types::I32, 0);
+            let test_run_id = self.runtime.test_run;
+            let entries = self.test_entries.clone();
+            for (key, name) in &entries {
+                let (func_id, _) = self
+                    .funcs
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| format!("AOT test function `{}` was not declared", key))?;
+                let callee_ref = self.module.declare_func_in_func(func_id, builder.func);
+                let fn_addr = builder.ins().func_addr(ptr, callee_ref);
+                let name_ptr = self.make_c_str(&mut builder, name.as_bytes())?;
+                let run = self.module.declare_func_in_func(test_run_id, builder.func);
+                let call = builder.ins().call(run, &[name_ptr, fn_addr]);
+                let status = builder.inst_results(call)[0];
+                acc = builder.ins().bor(acc, status);
+            }
+            builder.ins().return_(&[acc]);
+            builder.seal_all_blocks();
+            builder.finalize(self.module.target_config());
+        }
+        self.module
+            .define_function(main_id, &mut ctx)
+            .map_err(|e| format!("cannot define native test main: {}", e))?;
         Ok(())
     }
 
@@ -1229,6 +1424,71 @@ impl<'a> AotCompiler<'a> {
             };
             return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, true);
         }
+        if name == "crypto.hex_encode" || name == "crypto.hex_decode" {
+            let Some(arg) = args.first() else {
+                return Err(format!("AOT `{}` requires one string argument", name));
+            };
+            let value = self.expr(builder, state, arg)?;
+            let ty = self.expr_type(arg.id)?;
+            if !matches!(ty, Type::Str) {
+                return Err(format!(
+                    "AOT `{}` expects a string argument, got `{}`",
+                    name, ty
+                ));
+            }
+            let id = if name == "crypto.hex_encode" {
+                self.runtime.hex_encode
+            } else {
+                self.runtime.hex_decode
+            };
+            return self
+                .call_runtime(builder, id, &[value])
+                .ok_or_else(|| format!("AOT `{}` returned no value", name));
+        }
+        if name == "assert" {
+            let Some(cond_arg) = args.first() else {
+                return Err("AOT `assert` requires a condition".to_string());
+            };
+            let cond_value = self.expr(builder, state, cond_arg)?;
+            let cond = self.as_bool(builder, cond_value);
+            let fail_block = builder.create_block();
+            let cont = builder.create_block();
+            builder.ins().brif(cond, cont, &[], fail_block, &[]);
+            builder.switch_to_block(fail_block);
+            self.emit_fail(builder, "assertion failed")?;
+            builder.ins().jump(cont, &[]);
+            builder.switch_to_block(cont);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "assert_eq" || name == "assert_ne" {
+            if args.len() != 2 {
+                return Err(format!("AOT `{}` takes two arguments", name));
+            }
+            let lhs = self.expr(builder, state, &args[0])?;
+            let rhs = self.expr(builder, state, &args[1])?;
+            let lhs_ty = self.expr_type(args[0].id)?;
+            let rhs_ty = self.expr_type(args[1].id)?;
+            let eq = self.binary(builder, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty)?;
+            let eq_bool = self.as_bool(builder, eq);
+            let fail_when = if name == "assert_eq" {
+                builder.ins().icmp_imm_s(IntCC::Equal, eq_bool, 0)
+            } else {
+                builder.ins().icmp_imm_s(IntCC::NotEqual, eq_bool, 0)
+            };
+            let fail_block = builder.create_block();
+            let cont = builder.create_block();
+            builder.ins().brif(fail_when, fail_block, &[], cont, &[]);
+            builder.switch_to_block(fail_block);
+            let message = if name == "assert_eq" {
+                "assertion failed: values are not equal"
+            } else {
+                "assertion failed: values are equal"
+            };
+            self.emit_fail(builder, message)?;
+            builder.ins().jump(cont, &[]);
+            builder.switch_to_block(cont);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
         let (println, supported) = match name {
             "io.println" => (true, true),
             "io.print" => (false, true),
@@ -1516,6 +1776,39 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.inst_results(call)[0])
     }
 
+    /// Declare a null-terminated C string in the object and return its raw
+    /// pointer (no `WangStr` wrapper). Used for test names and diagnostics.
+    fn make_c_str(&mut self, builder: &mut FunctionBuilder, bytes: &[u8]) -> Result<Value, String> {
+        let name = format!(".wang.test.name.{}", self.strings);
+        self.strings += 1;
+        let data_id = self
+            .module
+            .declare_data(&name, Linkage::Local, false, false)
+            .map_err(|e| format!("cannot declare AOT string data: {}", e))?;
+        let mut desc = DataDescription::new();
+        let mut data = bytes.to_vec();
+        data.push(0);
+        desc.define(data.into_boxed_slice());
+        self.module
+            .define_data(data_id, &desc)
+            .map_err(|e| format!("cannot define AOT string data: {}", e))?;
+        let global = self.module.declare_data_in_func(data_id, builder.func);
+        let ptr_ty = self.module.target_config().pointer_type();
+        Ok(builder.ins().symbol_value(ptr_ty, global))
+    }
+
+    /// Record an assertion/panic diagnostic and unwind the current test case
+    /// back to the harness wrapper. Outside a test binary the runtime aborts.
+    fn emit_fail(&mut self, builder: &mut FunctionBuilder, message: &str) -> Result<(), String> {
+        let ptr = self.make_c_str(builder, message.as_bytes())?;
+        let len = builder
+            .ins()
+            .iconst(self.module.target_config().pointer_type(), message.len() as i64);
+        let callee = self.module.declare_func_in_func(self.runtime.fail, builder.func);
+        builder.ins().call(callee, &[ptr, len]);
+        Ok(())
+    }
+
     fn expr_type(&self, id: u32) -> Result<Type, String> {
         self.program
             .types
@@ -1653,28 +1946,29 @@ pub fn build_bin(
     out: Option<&Path>,
     plugins: bool,
     target: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AotError> {
     let host = Triple::host();
     let triple = match target {
         Some(raw) => raw
             .parse::<Triple>()
-            .map_err(|e| format!("invalid AOT target `{}`: {}", raw, e))?,
+            .map_err(|e| AotError::config(format!("invalid AOT target `{}`: {}", raw, e)))?,
         None => host.clone(),
     };
     let cross = triple != host;
     if cross && plugins {
-        return Err(
-            "cross builds require `--no-plugins` unless a target plugin host is provided"
-                .to_string(),
-        );
+        return Err(AotError::config(
+            "cross builds require `--no-plugins` unless a target plugin host is provided",
+        ));
     }
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)))?;
     let stem = sanitize_file(&build.name);
-    let compiler = AotCompiler::new(&build.program, plugins, target)?;
-    let (object, thunks) = compiler.compile()?;
+    let compiler = AotCompiler::new(&build.program, plugins, target, Vec::new())
+        .map_err(AotError::unsupported)?;
+    let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{}.obj", stem)
@@ -1683,7 +1977,7 @@ pub fn build_bin(
     };
     let obj_path = dir.join(obj_name);
     fs::write(&obj_path, object)
-        .map_err(|e| format!("cannot write {}: {}", obj_path.display(), e))?;
+        .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
     let suffix = if triple.operating_system == OperatingSystem::Windows {
         ".exe"
     } else {
@@ -1701,7 +1995,8 @@ pub fn build_bin(
         &thunks,
     )?;
     match host {
-        Some(host) => append_host(&exe_path, &host)?,
+        Some(host) => append_host(&exe_path, &host)
+            .map_err(|e| AotError::config(format!("cannot append plugin host: {}", e)))?,
         None if plugins => {
             eprintln!(
                 "wang-aot: warning: plugin host not found next to the CLI; \
@@ -1711,6 +2006,84 @@ pub fn build_bin(
         }
         None => {}
     }
+    Ok(exe_path)
+}
+
+fn annotation_is_test(name: &str) -> bool {
+    matches!(name, "test" | "Test")
+}
+
+fn annotation_is_skip(name: &str) -> bool {
+    matches!(name, "skip" | "Skip" | "ignore" | "Ignore")
+}
+
+/// Mirror `wang_core::testing`'s selection rules: `@test`/`@Test` annotated,
+/// no parameters, non-extern, with a body; `@skip`/`@ignore` excluded.
+fn select_tests(program: &CheckedProject) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for meta in &program.reflection.functions {
+        if !meta.annotations.iter().any(|a| annotation_is_test(&a.name)) {
+            continue;
+        }
+        if meta.annotations.iter().any(|a| annotation_is_skip(&a.name)) {
+            continue;
+        }
+        let Some(f) = program.functions.get(&meta.key) else {
+            continue;
+        };
+        if !f.params.is_empty() || f.is_extern || f.body.is_none() {
+            continue;
+        }
+        out.push((meta.key.clone(), meta.name.clone()));
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// Compile every eligible `@test` function of `build` into one native
+/// executable. Its `main` runs the cases sequentially and prints
+/// `test <name> ... ok` / `test <name> ... FAILED`; exit code 0 when all
+/// pass, 1 otherwise.
+///
+/// Unsupported language features surface as
+/// [`AotErrorKind::UnsupportedFeature`]; there is no silent interpreter
+/// fallback.
+pub fn build_test_bin(build: &Build, out_dir: &Path) -> Result<PathBuf, AotError> {
+    let entries = select_tests(&build.program);
+    if entries.is_empty() {
+        return Err(AotError::config("no eligible `@test` functions found"));
+    }
+    fs::create_dir_all(out_dir)
+        .map_err(|e| AotError::config(format!("cannot create {}: {}", out_dir.display(), e)))?;
+    let stem = sanitize_file(&build.name);
+    let compiler = AotCompiler::new(&build.program, false, None, entries)
+        .map_err(AotError::unsupported)?;
+    let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
+    let triple = Triple::host();
+    let obj_name = if triple.binary_format == BinaryFormat::Coff {
+        format!("{stem}.obj")
+    } else {
+        format!("{stem}.o")
+    };
+    let obj_path = out_dir.join(obj_name);
+    fs::write(&obj_path, object)
+        .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
+    let suffix = if triple.operating_system == OperatingSystem::Windows {
+        ".exe"
+    } else {
+        ""
+    };
+    let exe_path = out_dir.join(format!("{stem}{suffix}"));
+    link(
+        &obj_path,
+        &exe_path,
+        out_dir,
+        false,
+        &triple,
+        false,
+        false,
+        &thunks,
+    )?;
     Ok(exe_path)
 }
 
@@ -1739,10 +2112,19 @@ fn link(
     cross: bool,
     appended_host: bool,
     thunks: &str,
-) -> Result<(), String> {
+) -> Result<(), AotError> {
+    let debug_cc = std::env::var("WANG_AOT_CC").is_ok();
+    let self_link_ok = !debug_cc
+        && !cross
+        && target.operating_system == OperatingSystem::Windows
+        && target.architecture == target_lexicon::Architecture::X86_64;
+    if self_link_ok {
+        linker::self_link(obj, exe, target)?;
+        return Ok(());
+    }
     let cache = dir.join(".wang-aot");
     fs::create_dir_all(&cache)
-        .map_err(|e| format!("cannot create AOT cache {}: {}", cache.display(), e))?;
+        .map_err(|e| AotError::config(format!("cannot create AOT cache {}: {}", cache.display(), e)))?;
     let has_thunks = !thunks.trim().is_empty();
     let mut hasher = DefaultHasher::new();
     RUNTIME_C.hash(&mut hasher);
@@ -1755,7 +2137,7 @@ fn link(
         RUNTIME_C.to_string()
     };
     fs::write(&runtime_c, source)
-        .map_err(|e| format!("cannot write {}: {}", runtime_c.display(), e))?;
+        .map_err(|e| AotError::config(format!("cannot write {}: {}", runtime_c.display(), e)))?;
     let obj_ext = if target.binary_format == BinaryFormat::Coff {
         "obj"
     } else {
@@ -1785,9 +2167,7 @@ fn link(
     } else {
         #[cfg(windows)]
         {
-            let vcvars = find_vcvars().ok_or_else(|| {
-                "cannot find Visual Studio vcvars64.bat; install MSVC Build Tools".to_string()
-            })?;
+            let vcvars = find_vcvars()?;
             let bat = cache.join("link.bat");
             let script = format!(
                 "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /DNDEBUG \"{}\" \"{}\" /Fe:\"{}\"\r\n",
@@ -1797,18 +2177,18 @@ fn link(
                 plain(exe)
             );
             fs::write(&bat, script)
-                .map_err(|e| format!("cannot write {}: {}", bat.display(), e))?;
+                .map_err(|e| AotError::config(format!("cannot write {}: {}", bat.display(), e)))?;
             let output = Command::new("cmd")
                 .arg("/C")
                 .arg(plain(&bat))
                 .output()
-                .map_err(|e| format!("cannot run MSVC linker: {}", e))?;
+                .map_err(|e| AotError::toolchain_failure(format!("cannot run MSVC linker: {}", e)))?;
             if !output.status.success() {
-                return Err(format!(
+                return Err(AotError::toolchain_failure(format!(
                     "AOT link failed:\n{}{}",
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
-                ));
+                )));
             }
         }
 
@@ -1832,25 +2212,25 @@ fn link(
             }
             let output = command
                 .output()
-                .map_err(|e| format!("cannot run {}: {}", cc, e))?;
+                .map_err(|e| spawn_error(&cc, &e, "C linker", Some(host_cc_suggestion(&cc))))?;
             if !output.status.success() {
-                return Err(format!(
+                return Err(AotError::toolchain_failure(format!(
                     "AOT link failed:\n{}",
                     String::from_utf8_lossy(&output.stderr)
-                ));
+                )));
             }
         }
     }
     if !exe.is_file() {
-        return Err(format!(
+        return Err(AotError::toolchain_failure(format!(
             "AOT link produced no executable at {}",
             exe.display()
-        ));
+        )));
     }
     Ok(())
 }
 
-fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Result<(), String> {
+fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Result<(), AotError> {
     let cc = target_cc(target);
     let mut command = Command::new(&cc);
     if cc.contains("clang") {
@@ -1876,15 +2256,24 @@ fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Re
         }
         _ => {}
     }
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run cross linker {}: {} (set TARGET_CC)", cc, e))?;
+    let output = command.output().map_err(|e| {
+        spawn_error(
+            &cc,
+            &e,
+            "cross linker",
+            Some(format!(
+                "set TARGET_CC (or CC_{}) to a {} C linker",
+                target_label(target),
+                target
+            )),
+        )
+    })?;
     if !output.status.success() {
-        return Err(format!(
+        return Err(AotError::toolchain_failure(format!(
             "AOT cross link for {} failed:\n{}",
             target,
             String::from_utf8_lossy(&output.stderr)
-        ));
+        )));
     }
     Ok(())
 }
@@ -1895,7 +2284,7 @@ fn compile_c(
     defines: &[&str],
     target: &Triple,
     cross: bool,
-) -> Result<(), String> {
+) -> Result<(), AotError> {
     if cross {
         let cc = target_cc(target);
         let mut command = Command::new(&cc);
@@ -1907,24 +2296,31 @@ fn compile_c(
             command.arg(format!("-D{}", define));
         }
         command.arg("-c").arg(source).arg("-o").arg(object);
-        let output = command
-            .output()
-            .map_err(|e| format!("cannot run cross C compiler {}: {} (set TARGET_CC)", cc, e))?;
+        let output = command.output().map_err(|e| {
+            spawn_error(
+                &cc,
+                &e,
+                "cross C compiler",
+                Some(format!(
+                    "set TARGET_CC (or CC_{}) to a {} C compiler",
+                    target_label(target),
+                    target
+                )),
+            )
+        })?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(AotError::toolchain_failure(format!(
                 "AOT cross runtime build for {} failed:\n{}",
                 target,
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
         return Ok(());
     }
 
     #[cfg(windows)]
     {
-        let vcvars = find_vcvars().ok_or_else(|| {
-            "cannot find Visual Studio vcvars64.bat; install MSVC Build Tools".to_string()
-        })?;
+        let vcvars = find_vcvars()?;
         let bat = object.with_extension("build.bat");
         let define = defines
             .iter()
@@ -1937,18 +2333,19 @@ fn compile_c(
             plain(source),
             plain(object)
         );
-        fs::write(&bat, script).map_err(|e| format!("cannot write {}: {}", bat.display(), e))?;
+        fs::write(&bat, script)
+            .map_err(|e| AotError::config(format!("cannot write {}: {}", bat.display(), e)))?;
         let output = Command::new("cmd")
             .arg("/C")
             .arg(plain(&bat))
             .output()
-            .map_err(|e| format!("cannot run MSVC runtime build: {}", e))?;
+            .map_err(|e| AotError::toolchain_failure(format!("cannot run MSVC runtime build: {}", e)))?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(AotError::toolchain_failure(format!(
                 "AOT runtime build failed:\n{}{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
     }
 
@@ -1963,12 +2360,12 @@ fn compile_c(
         command.arg("-c").arg(source).arg("-o").arg(object);
         let output = command
             .output()
-            .map_err(|e| format!("cannot run {}: {}", cc, e))?;
+            .map_err(|e| spawn_error(&cc, &e, "C compiler", Some(host_cc_suggestion(&cc))))?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(AotError::toolchain_failure(format!(
                 "AOT runtime build failed:\n{}",
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
     }
     Ok(())
@@ -2019,24 +2416,114 @@ fn plain(path: &Path) -> String {
     text.strip_prefix("\\\\?\\").unwrap_or(&text).to_string()
 }
 
-fn find_vcvars() -> Option<PathBuf> {
-    let vswhere = PathBuf::from(std::env::var("ProgramFiles(x86)").ok()?)
+fn spawn_error(
+    cc: &str,
+    e: &std::io::Error,
+    role: &str,
+    suggestion: Option<String>,
+) -> AotError {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => AotError::toolchain_missing(
+            format!("cannot find {role} `{cc}`: {e}"),
+            suggestion.unwrap_or_else(|| host_cc_suggestion(cc)),
+        ),
+        _ => AotError::toolchain_failure(format!("cannot run {role} `{cc}`: {e}")),
+    }
+}
+
+fn host_cc_suggestion(cc: &str) -> String {
+    #[cfg(windows)]
+    {
+        let _ = cc;
+        windows_msvc_suggestion()
+    }
+    #[cfg(not(windows))]
+    {
+        format!(
+            "Install a C compiler providing `{cc}`, or set the `CC` environment variable to one.\n\
+             Zero-toolchain alternative: build the interpreter bundle explicitly with `wang build-bin <file> --vm`."
+        )
+    }
+}
+
+#[cfg(windows)]
+fn windows_msvc_suggestion() -> String {
+    "native backend needs an MSVC C/C++ toolchain. Probes checked, in order:\n\
+     1. `WANG_MSVC` environment variable (a vcvars64.bat path, or a Visual Studio root)\n\
+     2. vswhere.exe -> latest installed Visual Studio\n\
+     3. default VS 2022/2019 install roots under `C:\\Program Files\\Microsoft Visual Studio`\n\
+     Fix either:\n\
+       - Install Visual Studio 2022 Build Tools with the \"Desktop development with C++\" workload; or\n\
+       - Set `WANG_MSVC` to your vcvars64.bat, e.g.\n\
+           $env:WANG_MSVC = \"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\"\n\
+     Zero-toolchain alternative: build the interpreter bundle explicitly with `wang build-bin <file> --vm` (no compiler required)."
+        .to_string()
+}
+
+/// Locate `vcvars64.bat` for the host MSVC toolchain.
+///
+/// Resolution order: explicit `WANG_MSVC` override → vswhere → default VS
+/// install roots. Failure carries an actionable remediation suggestion.
+fn find_vcvars() -> Result<PathBuf, AotError> {
+    if let Ok(raw) = std::env::var("WANG_MSVC") {
+        let raw = raw.trim();
+        if !raw.is_empty() {
+            let candidate = PathBuf::from(raw);
+            let resolved = if candidate.is_file() {
+                Some(candidate)
+            } else {
+                let joined = candidate.join("VC/Auxiliary/Build/vcvars64.bat");
+                joined.is_file().then_some(joined)
+            };
+            return match resolved {
+                Some(path) => Ok(path),
+                None => Err(AotError::toolchain_missing(
+                    format!("WANG_MSVC points to `{raw}` but no vcvars64.bat was found there"),
+                    windows_msvc_suggestion(),
+                )),
+            };
+        }
+    }
+
+    let program_files = std::env::var("ProgramFiles(x86)")
+        .or_else(|_| std::env::var("ProgramFiles"))
+        .unwrap_or_default();
+    let vswhere = PathBuf::from(program_files)
         .join("Microsoft Visual Studio")
         .join("Installer")
         .join("vswhere.exe");
-    if !vswhere.is_file() {
-        return None;
+    if vswhere.is_file() {
+        if let Ok(output) = Command::new(vswhere)
+            .args(["-latest", "-property", "installationPath"])
+            .output()
+        {
+            let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !root.is_empty() {
+                let path = PathBuf::from(root).join("VC/Auxiliary/Build/vcvars64.bat");
+                if path.is_file() {
+                    return Ok(path);
+                }
+            }
+        }
     }
-    let output = Command::new(vswhere)
-        .args(["-latest", "-property", "installationPath"])
-        .output()
-        .ok()?;
-    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if root.is_empty() {
-        return None;
+
+    for year in ["2022", "2019"] {
+        for edition in ["Community", "Professional", "Enterprise", "BuildTools"] {
+            let path = PathBuf::from("C:/Program Files/Microsoft Visual Studio")
+                .join(year)
+                .join(edition)
+                .join("VC/Auxiliary/Build/vcvars64.bat");
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
     }
-    let path = PathBuf::from(root).join("VC/Auxiliary/Build/vcvars64.bat");
-    path.is_file().then_some(path)
+
+    Err(AotError::toolchain_missing(
+        "cannot locate an MSVC vcvars64.bat (vswhere found no installation, and no default VS 2022/2019 root exists)",
+        windows_msvc_suggestion(),
+    ))
 }
 
 fn host_runtime_file() -> &'static str {
@@ -2094,5 +2581,20 @@ fn copy_host_runtime(dir: &Path) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_annotation_recognizes_case_variants() {
+        assert!(annotation_is_test("test"));
+        assert!(annotation_is_test("Test"));
+        assert!(!annotation_is_test("skip"));
+        assert!(annotation_is_skip("skip"));
+        assert!(annotation_is_skip("Ignore"));
+        assert!(!annotation_is_skip("test"));
     }
 }
