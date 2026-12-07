@@ -40,7 +40,7 @@
 - `[implemented]` async / await（v0.1 语义）：`async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 均可用；`await` 只能出现在 `async fn` 内，否则报 `` `await` is only allowed inside an `async fn` ``；当前为**确定性同步求值**（不切线程、不挂起）。状态机 / 调度器 / 池化零分配 / 取消超时 `[planned]`（`parser.rs`、`interp.rs`；`wang run examples\async.wang` → `async/await ok`）。
 - `[implemented]` `.wanglib` 热更包：`wang build-lib examples\tour.wang -o <dir>\tour.wanglib` → `wanglib: wrote ... (1 module(s), 1 KB)`；`wang run <dir>\tour.wanglib` → `[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)` 后正常输出并监听文件替换（失败报 `[wanglib] reload rejected: ...` 且保留旧模块）。`.wanglib` 是**源码归档 + 解释执行**，不是二进制；版本/签名/ABI 校验、AOT 侧热更 `[planned]`。
 - `[implemented]` `build-bin` / `build-lib` 构建入口：`wang --help` 已列出；`build-bin` → 原生二进制，`build-lib` → `.wanglib`；`build` 保留 `--target native|wasm` 分流（`crates/wang-cli/src/main.rs`）。
-- `[implemented]` `as` 强转：`7 as f64` → `7.0`、`3.9 as i32` → `3`；parser 后缀 `as` + `ExprKind::Cast`，解释器 / AOT / Wasm 通过（`parser.rs`）。
+- `[implemented]` `as` 强转：`7 as float64` → `7.0`、`3.9 as int32` → `3`；parser 后缀 `as` + `ExprKind::Cast`，解释器 / AOT / Wasm 通过（`parser.rs`）。
 - `[implemented]（擦除）` 用户自定义泛型：`class Box<T>` / `class Pair<T, U>` 与 `fn identity<T>` 解释器/AOT 类型擦除；约束/单态化仍 planned；内置 `List/Map/Set/Queue` 已可用；LSP 服务端、编辑器语义高亮（VSCode TextMate 高亮已交付）。
 - `[implemented]` 官网与分发：`site/` 静态站（首页 / docs / playground / 下载版本选择器）、Cloudflare Workers 静态资产域名 `wang.neko233.com`；下载自动测速 GitHub / ghfast / gh-proxy。
 - `[implemented]` 安装、升级、回滚：`scripts/install.ps1` / `install.sh` 保留版本目录，支持 `-List` / `-Use` 与 `--list` / `--use`。
@@ -95,7 +95,7 @@
 - `[implemented]` `http.serve(port, handler)`：native 解释器最小 HTTP/1.1 服务端，handler 收原始请求、返回响应；本机 18081 实测 200/`hello http`。
 - `[planned]` AOT 宿主插件 ABI：AOT 二进制内嵌 VM 插件槽、`.wanglib` 装载/卸载、状态迁移与签名校验；当前 `.wanglib` 热替换只在解释器/宿主嵌入路径可用。
 - `[partial]` 跨模块 `interface` 文档旧写法清理：`docs/interface.md`、`docs/language-reference.md`、`interfaces-contracts` spec 已统一为 `alias.Interface`；`::` 仅作为检查器兼容输入，不是推荐语法。
-- `[implemented]` 自检修复：诊断 `-->` 路径去掉 Windows `\\?\` 前缀（UNC 保留）；`wang docker init` Dockerfile 按 `TARGETARCH` 选择 x86_64 / aarch64 musl 资产；`wang build-bin --mode lib` 显式拒绝并提示 `build-lib`；无标注数组字面量的数字字面量归一到 `i32` / `f64`，`[1,2,3]` 与 `[1,2.5,3]` 解释器/AOT 一致；注解读取支持 Java 风格 `value` 键映射首个位置参数。
+- `[implemented]` 自检修复：诊断 `-->` 路径去掉 Windows `\\?\` 前缀（UNC 保留）；`wang docker init` Dockerfile 按 `TARGETARCH` 选择 x86_64 / aarch64 musl 资产；`wang build-bin --mode lib` 显式拒绝并提示 `build-lib`；无标注数组字面量的数字字面量归一到 `int32` / `float64`，`[1,2,3]` 与 `[1,2.5,3]` 解释器/AOT 一致；注解读取支持 Java 风格 `value` 键映射首个位置参数。
 - `[implemented]` 站点同步：首页补 `pprof` / `analysis` / `wangui` 卡片，docs 补“打包模式”“性能与线上分析”，状态表补四行；`site_smoke` 通过。
 - **仍未完成**：GPU API / 桌面窗口宿主、移动端桥接编译/值编组、async 状态机、泛型约束/单态化、AOT TLS `https`/`wss`、HTTP 高层路由/streaming、自动 mock 生成、`wangui` 的 Wang 绑定、v0.1.1 发布；六个外部库已推送 GitHub `main` 与 tag（MySQL / DBORM 为 `v0.1.0-alpha.1`），`wang-mysql` 与 `wang-dborm` 的 wire client 仍为 `partial`。
 
@@ -142,7 +142,7 @@
   - `cargo run -p wang-cli -- test examples\tests.wang -j 16` → 退出码 0，汇总 `N passed, 0 failed`；`-v` 可看到通过用例捕获输出；二次运行结果一致无竞态。
   - `cargo run -p wang-cli -- run examples\class.wang` → 稳定输出 `heal -> 120`、`buff -> 240`，无类型报错；对应回归用例入库。
   - `cargo run -p wang-cli -- run examples\coroutine.wang` → 两协程交错跑完退出，无死锁/panic；join/取消语义有对应用例。
-  - async 用例：`async fn f() -> i32 { return 42; }` + `let v = await f();` → 输出 `42`；线程数探针/`os` 探针佐证未新增线程。
+  - async 用例：`async fn f() -> int { return 42; }` + `let v = await f();` → 输出 `42`；线程数探针/`os` 探针佐证未新增线程。
   - `cargo run -p wang-cli -- run -w examples\hot.wang`：修改源文件后进程内重载，`hot var` 值保留；两次重载间 `reload_count` 递增。
   - `cargo fmt --all --check` 退出码 0。
 
