@@ -55,16 +55,16 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
 - 原生 `main(int argc, char** argv)` 包装器。
 
-### 3.2 明确不支持（构建期报错，不回退 VM）
+### 3.2 明确不支持（构建期报告原因）
 
 - `class` / `struct` / `interface`、字段访问、方法调用、构造字面量。
 - `List` / `Map` / `Set` / `Queue` / 数组 / 索引。
-- `async` / `await`、`go` / `spawn`、协程调度。
+- `async` / `await`、`wang func` / spawn、`Channel` / `Task` / `Cancellation`、协程调度。
 - 全局可变变量、反射、注解读取。
 - 除 `io.print*` 外的大多数内置库命名空间。
 - `main(args: [string])`。
 
-遇到不支持的特性时，编译器返回 `AOT does not support ...`，不会静默生成一个“看起来能跑”的 VM 包。需要完整语言面时用 `build-cpp`；需要旧行为时显式加 `--vm`。
+遇到不支持的特性时，编译器打印 `AOT does not support ...` 的具体原因。非交叉的 `build-bin` 随后回退到自包含 VM 包（stderr 明确提示）；`--target` 交叉构建直接失败；`--vm` 可在一开始就强制 bundle。完整语言面原生编译用 `build-cpp`，它已覆盖 `Channel` / `Task` / `Cancellation`。
 
 ## 4. 命令
 

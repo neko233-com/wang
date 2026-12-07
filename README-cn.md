@@ -51,7 +51,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 3. **注解是元数据，不是宏。** `@name(key = value)` 可标 class / field / method / global；`reflect.*` 读取。不做编译期代码生成。
 4. **开放 Git 依赖，不需要私人 registry。** 依赖就是机器能访问的 Git 仓库：公网 GitHub、内网 GitLab、Gitea、本地 path 都行；支持 tag / branch / path。
 5. **多后端，一套语义。** 解释器是基准；AOT 与 Wasm 必须对齐。差异是 bug，不是“后端特性”。
-6. **平台边界必须显式。** AOT 或 Wasm 做不到的能力必须报错，禁止静默回退。
+6. **平台边界必须显式。** AOT 或 Wasm 无法降低某个构造时，构建必须打印具体原因。`build-bin` 随后要么失败，要么在非交叉构建中回退到自包含 VM 包；回退信息始终出现在 stderr，绝不静默。
 7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
 8. **不要隐藏 GC 停顿。** 当前是引用计数 + trial-deletion 循环回收；长期向值类型、所有权/借用、arena 收敛。
 
@@ -70,7 +70,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 
 `wang build-bin` 现在有两条明确路径。默认是真正的 AOT：Wang 被降到 Cranelift IR，发射为目标文件，再与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。首个子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast 和 `io.print*`。class、集合、方法、`async`/`await`、`wang func`、反射和大多数标准库命名空间会在构建期明确报错，此时 `build-bin` 会打印原因并自动回退到自包含 VM 包（等价于 `--vm`），保证 `Channel` / `Task` 程序也能产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链。
 
-传 `--vm` 可显式保留旧的“运行时 + 内嵌 `.wanglib`”包，用于 AOT 子集尚未覆盖的程序。`build-cpp` 走 wang2cpp + C++ 编译器，仍是完整语言面的原生路径。
+传 `--vm` 可强制使用“运行时 + 内嵌 `.wanglib`”包。`build-cpp` 走 wang2cpp + C++ 编译器，是完整语言面的原生路径，现已覆盖 `Channel<T>`、`Task`、`CancellationToken`、`wang func` 以及带协作取消的 `task.launch` / `launch_with`。Cranelift 子集拒绝某个本机构建时，`build-bin` 会打印原因并回退到自包含 VM 包，程序仍产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链；交叉构建（`--target`）不回退，直接以 AOT 原因失败，因为 bundle 只能运行在宿主平台。
 
 ### 热插件与极致性能
 

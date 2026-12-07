@@ -781,7 +781,7 @@ fn main() {
 - `task.launch` 接受模块级函数引用；匿名闭包尚未支持。
 - native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
 - Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
-- Cranelift `build-bin` 核心子集尚不支持 `Channel` / `Task` / `Cancellation`；遇到时会自动回退到自包含 VM 包（`--vm` 路径），完整语义可用但性能是解释器级别。`build-cpp` 同样尚未生成这些运行时类型。
+- Cranelift `build-bin` 核心子集尚不支持 `Channel` / `Task` / `Cancellation`；遇到时会自动回退到自包含 VM 包（`--vm` 路径），完整语义可用但性能是解释器级别。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
 
 ## 13. 异步 async/await
 

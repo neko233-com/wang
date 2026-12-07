@@ -42,9 +42,12 @@ machine is dominated by process launch, not Wang initialization.
 - **AOT binaries are smaller than Go** when plugins are disabled. The plugin
   host is the price of hot-loading; gateways that do not need it should build
   with `--no-plugins`.
-- **AOT does not support Channel/Task/Cancellation yet.** `build-bin` detects
-  that and falls back to the self-contained VM bundle; the fallback preserves
-  semantics at interpreter speed and needs no C++/Rust toolchain at runtime.
+- **Cranelift AOT does not support Channel/Task/Cancellation yet.** `build-bin`
+  detects that and falls back to the self-contained VM bundle; the fallback
+  preserves semantics at interpreter speed and needs no C++/Rust toolchain at
+  build time. `build-cpp` (wang2cpp) now has native Channel/Task/Cancellation
+  and is the path for full-surface native concurrency; it is not used for the
+  Go comparison above because it requires a C++ compiler at build time.
 
 ## Reproduce
 
