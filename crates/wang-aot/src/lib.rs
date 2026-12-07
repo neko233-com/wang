@@ -219,8 +219,9 @@ impl<'a> AotCompiler<'a> {
         flag_builder
             .set("use_colocated_libcalls", "false")
             .map_err(|e| e.to_string())?;
+        let pic = target.binary_format != BinaryFormat::Coff;
         flag_builder
-            .set("is_pic", "false")
+            .set("is_pic", if pic { "true" } else { "false" })
             .map_err(|e| e.to_string())?;
         let isa_builder = if cross {
             cranelift_codegen::isa::lookup(target.clone())
