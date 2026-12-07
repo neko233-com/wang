@@ -14,7 +14,7 @@ concurrency:
 
 # 门禁定义：
 # AOT 门禁 = 同一 .wang 样本在解释器（wang run）与 AOT 原生产物
-# （wang build --target native）下 stdout 逐字节一致；不一致即硬失败，不做容错。
+# （wang build-cpp）下 stdout 逐字节一致；不一致即硬失败，不做容错。
 
 jobs:
   check:
@@ -145,6 +145,14 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'server room-42 generation=1'
 
+      - name: Assert self-contained `build-bin` without a C++ compiler
+        run: |
+          CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin 2>/dev/null
+          test -f dist-bin/hello
+          out="$(dist-bin/hello)"
+          echo "$out"
+          echo "$out" | grep -q 'hello wang, total = 10'
+
       - name: Assert WebAssembly bundle runs
         run: |
           cargo run -p wang-cli -- build examples/hello.wang --target wasm -o dist-wasm 2>/dev/null
@@ -155,7 +163,7 @@ jobs:
       # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
       - name: Assert `--emit-cpp` generates hello.cpp
         run: |
-          cargo run -p wang-cli -- build examples/hello.wang --target native -o dist-cpp --emit-cpp 2>/dev/null
+          cargo run -p wang-cli -- build-cpp examples/hello.wang -o dist-cpp --emit-cpp 2>/dev/null
           test -f dist-cpp/hello.cpp
 
   aot:
@@ -187,11 +195,11 @@ jobs:
       - name: Built-in packages agree between interpreter and AOT
         run: |
           ./target/release/wang run examples/stdlib_datetime_cron.wang > /tmp/builtin-interp.txt
-          ./target/release/wang build --target native examples/stdlib_datetime_cron.wang -o dist-aot-builtin
+          ./target/release/wang build-cpp examples/stdlib_datetime_cron.wang -o dist-aot-builtin
           ./dist-aot-builtin/stdlib_datetime_cron > /tmp/builtin-aot.txt
           diff -u /tmp/builtin-interp.txt /tmp/builtin-aot.txt
           ./target/release/wang run examples/stdlib_cli.wang > /tmp/cli-interp.txt
-          ./target/release/wang build --target native examples/stdlib_cli.wang -o dist-aot-cli
+          ./target/release/wang build-cpp examples/stdlib_cli.wang -o dist-aot-cli
           ./dist-aot-cli/stdlib_cli > /tmp/cli-aot.txt
           diff -u /tmp/cli-interp.txt /tmp/cli-aot.txt
 

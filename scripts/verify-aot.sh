@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 for sample in hello class tour gc interface logging; do
   echo "== $sample =="
   "$cli" run "examples/$sample.wang" > "$tmp/$sample.interp"
-  "$cli" build "examples/$sample.wang" --target native -o "$tmp/dist-$sample" >/dev/null
+  "$cli" build-cpp "examples/$sample.wang" -o "$tmp/dist-$sample" >/dev/null
   bin="$(find "$tmp/dist-$sample" -maxdepth 2 -type f -perm -u+x | head -n1)"
   if [ -z "$bin" ]; then
     echo "::error::no executable AOT binary for $sample"
@@ -32,7 +32,7 @@ done
 
 echo "== coroutine =="
 "$cli" run examples/coroutine.wang > "$tmp/coroutine.interp"
-"$cli" build examples/coroutine.wang --target native -o "$tmp/dist-coroutine" >/dev/null
+"$cli" build-cpp examples/coroutine.wang -o "$tmp/dist-coroutine" >/dev/null
 bin="$(find "$tmp/dist-coroutine" -maxdepth 2 -type f -perm -u+x | head -n1)"
 if [ -z "$bin" ]; then
   echo "::error::no executable AOT binary for coroutine"
