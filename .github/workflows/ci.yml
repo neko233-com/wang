@@ -160,21 +160,21 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'Player(Neko, hp=100)'
           cat > hot-v1.wang <<'EOF'
-fn main() {
-    while (true) {
-        io.println("plugin-v1");
-        time.sleep_ms(100);
-    }
-}
-EOF
+          fn main() {
+              while (true) {
+                  io.println("plugin-v1");
+                  time.sleep_ms(100);
+              }
+          }
+          EOF
           cat > hot-v2.wang <<'EOF'
-fn main() {
-    while (true) {
-        io.println("plugin-v2");
-        time.sleep_ms(100);
-    }
-}
-EOF
+          fn main() {
+              while (true) {
+                  io.println("plugin-v2");
+                  time.sleep_ms(100);
+              }
+          }
+          EOF
           cargo run -p wang-cli -- build-lib hot-v1.wang -o hot-v1.wanglib 2>/dev/null
           cargo run -p wang-cli -- build-lib hot-v2.wang -o hot-v2.wanglib 2>/dev/null
           cp hot-v1.wanglib hot-run.wanglib
