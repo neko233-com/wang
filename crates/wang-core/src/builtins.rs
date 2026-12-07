@@ -1,9 +1,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
@@ -1305,6 +1308,16 @@ pub fn call_builtin<H: Host>(
                 None => Ok(Value::Bool(false)),
             }
         }
+        name if name.starts_with("sys.") => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                sys_call_native(vm, name, &args, module, span)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                sys_call_wasm(vm, name, &args, module, span)
+            }
+        }
         "fs.read_to_string" => fs_call(vm, "read_to_string", &args, module, span),
         "fs.write_string" => fs_call(vm, "write_string", &args, module, span),
         "fs.exists" => fs_call(vm, "exists", &args, module, span),
@@ -2597,6 +2610,912 @@ fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
             None => Ok(()),
         }
     }
+}
+
+// ============================================================================
+// `sys.*` — sandboxed filesystem / OS primitives backing the `fs` and `os`
+// official packages. These are the low-level Rust hooks; the Wang-facing
+// API lives in `stdlib/fs.wang` and `stdlib/os.wang`.
+//
+// Every call returns a JSON envelope:
+//   { "ok": bool, "kind": string, "message": string, "path": string, "value": json }
+// `kind` is one of: "" (success), NotFound, PermissionDenied, AlreadyExists,
+// InvalidPath, SandboxViolation, IoError, Unsupported.
+// ============================================================================
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+trait HostFs: Send + Sync {
+    fn read_text(&self, path: &str) -> Result<String, String>;
+    fn write_text(&self, path: &str, text: &str) -> Result<(), String>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SysState {
+    root: PathBuf,
+    cap_read: bool,
+    cap_write: bool,
+    cap_delete: bool,
+    cap_traverse: bool,
+    streams: HashMap<i64, StreamSlot>,
+    locks: HashMap<i64, LockSlot>,
+    #[allow(dead_code)]
+    host_fs: Option<Arc<dyn HostFs>>,
+    next_id: i64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum StreamSlot {
+    Reader(File),
+    Writer(File),
+    Append(File),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct LockSlot {
+    path: String,
+    #[allow(dead_code)]
+    file: Option<File>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_state() -> &'static Mutex<SysState> {
+    static SYS: OnceLock<Mutex<SysState>> = OnceLock::new();
+    SYS.get_or_init(|| {
+        let root = std::env::var("WANG_SANDBOX")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Mutex::new(SysState {
+            root,
+            cap_read: true,
+            cap_write: true,
+            cap_delete: false,
+            cap_traverse: true,
+            streams: HashMap::new(),
+            locks: HashMap::new(),
+            host_fs: None,
+            next_id: 1,
+        })
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum Cap {
+    Read,
+    Write,
+    Delete,
+    Traverse,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SysErr {
+    kind: &'static str,
+    message: String,
+    path: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<RuntimeError> for SysErr {
+    fn from(e: RuntimeError) -> Self {
+        SysErr {
+            kind: "InvalidPath",
+            message: e.message,
+            path: String::new(),
+        }
+    }
+}
+
+fn json_obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
+    let mut map = JsonMap::new();
+    for (key, value) in pairs {
+        map.insert(key.to_string(), value);
+    }
+    JsonValue::Object(map)
+}
+
+fn sys_ok(value: JsonValue) -> Value {
+    Value::json(json_obj(vec![
+        ("ok", JsonValue::Bool(true)),
+        ("kind", JsonValue::String(String::new())),
+        ("message", JsonValue::String(String::new())),
+        ("path", JsonValue::String(String::new())),
+        ("value", value),
+    ]))
+}
+
+fn sys_err_value(kind: &str, message: String, path: String) -> Value {
+    Value::json(json_obj(vec![
+        ("ok", JsonValue::Bool(false)),
+        ("kind", JsonValue::String(kind.to_string())),
+        ("message", JsonValue::String(message)),
+        ("path", JsonValue::String(path)),
+        ("value", JsonValue::Null),
+    ]))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn map_io_err(e: &std::io::Error, path: &str) -> SysErr {
+    use std::io::ErrorKind::*;
+    let kind = match e.kind() {
+        NotFound => "NotFound",
+        PermissionDenied => "PermissionDenied",
+        AlreadyExists => "AlreadyExists",
+        _ => "IoError",
+    };
+    SysErr {
+        kind,
+        message: e.to_string(),
+        path: path.to_string(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clean_extended(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn canonical_root(root: &Path) -> PathBuf {
+    clean_extended(&fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+#[cfg(windows)]
+fn component_eq(a: &Component, b: &Component) -> bool {
+    let a = a.as_os_str().to_string_lossy();
+    let b = b.as_os_str().to_string_lossy();
+    a.eq_ignore_ascii_case(&b)
+}
+
+#[cfg(not(windows))]
+fn component_eq(a: &Component, b: &Component) -> bool {
+    a == b
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn path_starts_with(child: &Path, root: &Path) -> bool {
+    let mut child = child.components();
+    let mut root = root.components();
+    loop {
+        match root.next() {
+            None => return true,
+            Some(rc) => match child.next() {
+                None => return false,
+                Some(cc) => {
+                    if !component_eq(&cc, &rc) {
+                        return false;
+                    }
+                }
+            },
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lexical_normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve(
+    state: &SysState,
+    input: &str,
+    follow: bool,
+) -> Result<PathBuf, SysErr> {
+    let raw = input.trim().to_string();
+    if raw.is_empty() {
+        return Err(SysErr {
+            kind: "InvalidPath",
+            message: "empty path".to_string(),
+            path: raw.clone(),
+        });
+    }
+    // Strip the Windows extended-length prefix before normalization; the
+    // prefix alone must not be able to bypass containment checks.
+    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(raw.as_str());
+    let p = Path::new(cleaned);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        state.root.join(cleaned)
+    };
+    let normalized = lexical_normalize(&candidate);
+    let root_canon = canonical_root(&state.root);
+    if !path_starts_with(&normalized, &root_canon) {
+        return Err(SysErr {
+            kind: "SandboxViolation",
+            message: format!("path `{raw}` escapes the sandbox root"),
+            path: raw.clone(),
+        });
+    }
+    if follow {
+        if normalized.exists() {
+            let real = clean_extended(&fs::canonicalize(&normalized).map_err(|e| map_io_err(&e, &raw))?);
+            if !path_starts_with(&real, &root_canon) {
+                return Err(SysErr {
+                    kind: "SandboxViolation",
+                    message: format!("symlink `{raw}` escapes the sandbox root"),
+                    path: raw.clone(),
+                });
+            }
+            return Ok(real);
+        }
+    } else {
+        let root_lexical = lexical_normalize(&state.root);
+        let mut ancestor = normalized.parent();
+        while let Some(a) = ancestor {
+            // Stop once the lexical ancestor leaves the root; parents of the
+            // root are legitimately outside the sandbox and must not be checked.
+            if !path_starts_with(a, &root_lexical) {
+                break;
+            }
+            if a.exists() {
+                let real_a = clean_extended(&fs::canonicalize(a).map_err(|e| map_io_err(&e, &raw))?);
+                if !path_starts_with(&real_a, &root_canon) {
+                    return Err(SysErr {
+                        kind: "SandboxViolation",
+                        message: format!("ancestor of `{raw}` escapes the sandbox root"),
+                        path: raw.clone(),
+                    });
+                }
+                break;
+            }
+            ancestor = a.parent();
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn require_cap(state: &SysState, cap: Cap, path: &str) -> Result<(), SysErr> {
+    let allowed = match cap {
+        Cap::Read => state.cap_read,
+        Cap::Write => state.cap_write,
+        Cap::Delete => state.cap_delete,
+        Cap::Traverse => state.cap_traverse,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        let name = match cap {
+            Cap::Read => "read",
+            Cap::Write => "write",
+            Cap::Delete => "delete",
+            Cap::Traverse => "traverse",
+        };
+        Err(SysErr {
+            kind: "PermissionDenied",
+            message: format!("operation requires the `{name}` capability"),
+            path: path.to_string(),
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stat_value(path: &Path, follow: bool) -> Result<JsonValue, SysErr> {
+    let raw = path.to_string_lossy().to_string();
+    let meta = if follow {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    }
+    .map_err(|e| map_io_err(&e, &raw))?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    #[cfg(windows)]
+    let permissions: u32 = if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o644
+    };
+    #[cfg(unix)]
+    let permissions: u32 = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode()
+    };
+    let ft = meta.file_type();
+    Ok(json_obj(vec![
+        ("size", JsonValue::from(meta.len())),
+        ("is_file", JsonValue::Bool(ft.is_file())),
+        ("is_dir", JsonValue::Bool(ft.is_dir())),
+        ("is_symlink", JsonValue::Bool(ft.is_symlink())),
+        ("modified", JsonValue::from(modified)),
+        ("permissions", JsonValue::from(permissions)),
+    ]))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_walk(dir: &Path, root: &Path, out: &mut Vec<JsonValue>) -> Result<(), SysErr> {
+    let read = fs::read_dir(dir).map_err(|e| map_io_err(&e, &dir.to_string_lossy()))?;
+    let mut entries: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for entry in entries {
+        let rel = entry
+            .strip_prefix(root)
+            .unwrap_or(&entry)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push(JsonValue::String(rel));
+        if entry.is_dir() {
+            sys_walk(&entry, root, out)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn monotonic_base() -> Instant {
+    static BASE: OnceLock<Instant> = OnceLock::new();
+    *BASE.get_or_init(Instant::now)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_call_native<H: Host>(
+    vm: &mut Vm<H>,
+    op: &str,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let mut state = sys_state().lock().unwrap();
+    let arg_str = |i: usize| -> R<String> {
+        as_str(&arg(args, i, module, span)?, module, span)
+    };
+    let result: Result<Value, SysErr> = (|| -> Result<Value, SysErr> {
+        match op {
+            // ---- path helpers -------------------------------------------------
+            "sys.fs_normalize" => {
+                let input = arg_str(0)?;
+                let resolved = resolve(&state, &input, false)?;
+                Ok(sys_ok(JsonValue::String(resolved.to_string_lossy().to_string())))
+            }
+            "sys.fs_join" => {
+                let a = arg_str(0)?;
+                let b = arg_str(1)?;
+                let joined = lexical_normalize(&Path::new(&state.root).join(a).join(b));
+                Ok(sys_ok(JsonValue::String(joined.to_string_lossy().to_string())))
+            }
+            "sys.fs_is_absolute" => {
+                let input = arg_str(0)?;
+                Ok(sys_ok(JsonValue::Bool(Path::new(&input).is_absolute())))
+            }
+            "sys.fs_root" => Ok(sys_ok(JsonValue::String(
+                state.root.to_string_lossy().to_string(),
+            ))),
+            "sys.fs_set_root" => {
+                let input = arg_str(0)?;
+                let p = fs::canonicalize(&input).map_err(|e| map_io_err(&e, &input))?;
+                if !p.exists() {
+                    return Err(SysErr {
+                        kind: "NotFound",
+                        message: "sandbox root does not exist".to_string(),
+                        path: input,
+                    });
+                }
+                state.root = p.clone();
+                Ok(sys_ok(JsonValue::String(p.to_string_lossy().to_string())))
+            }
+
+            // ---- read / write -------------------------------------------------
+            "sys.fs_read_text" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Read, &input)?;
+                let path = resolve(&state, &input, true)?;
+                let text = fs::read_to_string(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::String(text)))
+            }
+            "sys.fs_read_bytes" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Read, &input)?;
+                let path = resolve(&state, &input, true)?;
+                let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::String(hex::encode(bytes))))
+            }
+            "sys.fs_write_text" => {
+                let input = arg_str(0)?;
+                let text = arg_str(1)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                fs::write(&path, text).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_write_bytes" => {
+                let input = arg_str(0)?;
+                let hex = arg_str(1)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let bytes = hex::decode(hex.trim()).map_err(|e| SysErr {
+                    kind: "InvalidPath",
+                    message: format!("invalid hex payload: {e}"),
+                    path: input.clone(),
+                })?;
+                let path = resolve(&state, &input, false)?;
+                fs::write(&path, bytes).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_append_text" => {
+                let input = arg_str(0)?;
+                let text = arg_str(1)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(|e| map_io_err(&e, &input))?;
+                file.write_all(text.as_bytes()).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_write_text_atomic" => {
+                let input = arg_str(0)?;
+                let text = arg_str(1)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                let parent = path.parent().ok_or_else(|| SysErr {
+                    kind: "InvalidPath",
+                    message: "file has no parent directory".to_string(),
+                    path: input.clone(),
+                })?;
+                fs::create_dir_all(parent).map_err(|e| map_io_err(&e, &input))?;
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let tmp = parent.join(format!(
+                    ".{}.tmp-{}-{}",
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file"),
+                    stamp,
+                    state.next_id
+                ));
+                state.next_id += 1;
+                {
+                    let mut file = File::create(&tmp).map_err(|e| map_io_err(&e, &input))?;
+                    file.write_all(text.as_bytes())
+                        .map_err(|e| map_io_err(&e, &input))?;
+                    file.sync_all().map_err(|e| map_io_err(&e, &input))?;
+                }
+                fs::rename(&tmp, &path).map_err(|e| {
+                    let _ = fs::remove_file(&tmp);
+                    map_io_err(&e, &input)
+                })?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- streaming ----------------------------------------------------
+            "sys.fs_open_reader" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Read, &input)?;
+                let path = resolve(&state, &input, true)?;
+                let file = File::open(&path).map_err(|e| map_io_err(&e, &input))?;
+                let id = state.next_id;
+                state.next_id += 1;
+                state.streams.insert(id, StreamSlot::Reader(file));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "sys.fs_open_writer" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                let file = File::create(&path).map_err(|e| map_io_err(&e, &input))?;
+                let id = state.next_id;
+                state.next_id += 1;
+                state.streams.insert(id, StreamSlot::Writer(file));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "sys.fs_open_append" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(|e| map_io_err(&e, &input))?;
+                let id = state.next_id;
+                state.next_id += 1;
+                state.streams.insert(id, StreamSlot::Append(file));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "sys.fs_read_chunk" => {
+                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
+                    kind: "InvalidPath",
+                    message: "unknown reader/writer handle".to_string(),
+                    path: String::new(),
+                })?;
+                let StreamSlot::Reader(file) = slot else {
+                    return Err(SysErr {
+                        kind: "InvalidPath",
+                        message: "handle is not a reader".to_string(),
+                        path: String::new(),
+                    });
+                };
+                let mut buf = vec![0u8; (max.max(1) as usize).min(1 << 20)];
+                let n = file.read(&mut buf).map_err(|e| SysErr {
+                    kind: "IoError",
+                    message: e.to_string(),
+                    path: String::new(),
+                })?;
+                let eof = n == 0;
+                buf.truncate(n);
+                Ok(sys_ok(json_obj(vec![
+                    ("data", JsonValue::String(String::from_utf8_lossy(&buf).to_string())),
+                    ("eof", JsonValue::Bool(eof)),
+                ])))
+            }
+            "sys.fs_write_chunk" => {
+                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let data = arg_str(1)?;
+                let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
+                    kind: "InvalidPath",
+                    message: "unknown reader/writer handle".to_string(),
+                    path: String::new(),
+                })?;
+                match slot {
+                    StreamSlot::Writer(file) | StreamSlot::Append(file) => {
+                        file.write_all(data.as_bytes()).map_err(|e| SysErr {
+                            kind: "IoError",
+                            message: e.to_string(),
+                            path: String::new(),
+                        })?;
+                        Ok(sys_ok(JsonValue::from(data.len() as i64)))
+                    }
+                    StreamSlot::Reader(_) => Err(SysErr {
+                        kind: "InvalidPath",
+                        message: "handle is not a writer".to_string(),
+                        path: String::new(),
+                    }),
+                }
+            }
+            "sys.fs_close" => {
+                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                state.streams.remove(&handle);
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- metadata -----------------------------------------------------
+            "sys.fs_stat" => {
+                let input = arg_str(0)?;
+                let follow = as_bool(&arg(args, 1, module, span)?, module, span)?;
+                require_cap(&state, Cap::Read, &input)?;
+                let path = resolve(&state, &input, follow)?;
+                Ok(sys_ok(stat_value(&path, follow)?))
+            }
+            "sys.fs_exists" => {
+                let input = arg_str(0)?;
+                let path = resolve(&state, &input, false);
+                Ok(sys_ok(JsonValue::Bool(path.map(|p| p.exists()).unwrap_or(false))))
+            }
+
+            // ---- directories --------------------------------------------------
+            "sys.fs_mkdir" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                fs::create_dir(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_mkdir_all" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                fs::create_dir_all(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_remove" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Delete, &input)?;
+                let path = resolve(&state, &input, false)?;
+                if path.is_dir() {
+                    fs::remove_dir(&path)
+                } else {
+                    fs::remove_file(&path)
+                }
+                .map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_remove_all" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Delete, &input)?;
+                let path = resolve(&state, &input, false)?;
+                if path.is_dir() {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                }
+                .map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_rename" => {
+                let from = arg_str(0)?;
+                let to = arg_str(1)?;
+                require_cap(&state, Cap::Write, &from)?;
+                require_cap(&state, Cap::Write, &to)?;
+                let from_path = resolve(&state, &from, false)?;
+                let to_path = resolve(&state, &to, false)?;
+                fs::rename(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_copy" => {
+                let from = arg_str(0)?;
+                let to = arg_str(1)?;
+                require_cap(&state, Cap::Read, &from)?;
+                require_cap(&state, Cap::Write, &to)?;
+                let from_path = resolve(&state, &from, true)?;
+                let to_path = resolve(&state, &to, false)?;
+                fs::copy(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_walk" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Traverse, &input)?;
+                let dir = resolve(&state, &input, false)?;
+                let mut out = Vec::new();
+                sys_walk(&dir, &dir, &mut out)?;
+                Ok(sys_ok(JsonValue::Array(out)))
+            }
+            "sys.fs_temp_dir" => {
+                let prefix = arg_str(0)?;
+                require_cap(&state, Cap::Write, "")?;
+                let base = state.root.join(".wang-tmp");
+                fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let dir = base.join(format!("{prefix}-{stamp}-{}", state.next_id));
+                state.next_id += 1;
+                fs::create_dir(&dir).map_err(|e| map_io_err(&e, ""))?;
+                Ok(sys_ok(JsonValue::String(dir.to_string_lossy().to_string())))
+            }
+            "sys.fs_create_temp" => {
+                let prefix = arg_str(0)?;
+                require_cap(&state, Cap::Write, "")?;
+                let base = state.root.join(".wang-tmp");
+                fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let file = base.join(format!("{prefix}-{stamp}-{}", state.next_id));
+                state.next_id += 1;
+                File::create(&file).map_err(|e| map_io_err(&e, ""))?;
+                Ok(sys_ok(JsonValue::String(file.to_string_lossy().to_string())))
+            }
+            "sys.fs_symlink" => {
+                let target = arg_str(0)?;
+                let link = arg_str(1)?;
+                require_cap(&state, Cap::Write, &link)?;
+                let link_path = resolve(&state, &link, false)?;
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&target, &link_path)
+                        .map_err(|e| map_io_err(&e, &link))?;
+                }
+                #[cfg(windows)]
+                {
+                    let target_is_dir = Path::new(&target).is_dir();
+                    if target_is_dir {
+                        std::os::windows::fs::symlink_dir(&target, &link_path)
+                    } else {
+                        std::os::windows::fs::symlink_file(&target, &link_path)
+                    }
+                    .map_err(|e| map_io_err(&e, &link))?;
+                }
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- locks --------------------------------------------------------
+            "sys.fs_lock_exclusive" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                // Process-local advisory lock only. Cross-process OS file locks
+                // are [partial] on this toolchain: the slot keeps the file open
+                // as a hold, but no flock/LockFileEx is taken yet.
+                if state.locks.values().any(|slot| slot.path == input) {
+                    return Err(SysErr {
+                        kind: "AlreadyExists",
+                        message: format!("`{input}` is already locked"),
+                        path: input.clone(),
+                    });
+                }
+                let file = File::create(&path).map_err(|e| map_io_err(&e, &input))?;
+                let id = state.next_id;
+                state.next_id += 1;
+                state.locks.insert(
+                    id,
+                    LockSlot {
+                        path: input.clone(),
+                        file: Some(file),
+                    },
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "sys.fs_unlock" => {
+                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                state.locks.remove(&handle);
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- capabilities -------------------------------------------------
+            "sys.fs_grant" => {
+                let cap = arg_str(0)?;
+                match cap.as_str() {
+                    "read" => state.cap_read = true,
+                    "write" => state.cap_write = true,
+                    "delete" => state.cap_delete = true,
+                    "traverse" => state.cap_traverse = true,
+                    "all" => {
+                        state.cap_read = true;
+                        state.cap_write = true;
+                        state.cap_delete = true;
+                        state.cap_traverse = true;
+                    }
+                    other => {
+                        return Err(SysErr {
+                            kind: "InvalidPath",
+                            message: format!("unknown capability `{other}`"),
+                            path: String::new(),
+                        })
+                    }
+                }
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_revoke" => {
+                let cap = arg_str(0)?;
+                match cap.as_str() {
+                    "read" => state.cap_read = false,
+                    "write" => state.cap_write = false,
+                    "delete" => state.cap_delete = false,
+                    "traverse" => state.cap_traverse = false,
+                    "all" => {
+                        state.cap_read = false;
+                        state.cap_write = false;
+                        state.cap_delete = false;
+                        state.cap_traverse = false;
+                    }
+                    other => {
+                        return Err(SysErr {
+                            kind: "InvalidPath",
+                            message: format!("unknown capability `{other}`"),
+                            path: String::new(),
+                        })
+                    }
+                }
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.fs_caps" => {
+                let mut caps = Vec::new();
+                if state.cap_read {
+                    caps.push(JsonValue::String("read".to_string()));
+                }
+                if state.cap_write {
+                    caps.push(JsonValue::String("write".to_string()));
+                }
+                if state.cap_delete {
+                    caps.push(JsonValue::String("delete".to_string()));
+                }
+                if state.cap_traverse {
+                    caps.push(JsonValue::String("traverse".to_string()));
+                }
+                Ok(sys_ok(JsonValue::Array(caps)))
+            }
+
+            // ---- os -----------------------------------------------------------
+            "sys.os_env" => {
+                let name = arg_str(0)?;
+                Ok(sys_ok(JsonValue::String(vm.host().env(&name).unwrap_or_default())))
+            }
+            "sys.os_env_all" => {
+                let mut pairs = Vec::new();
+                for (k, v) in std::env::vars() {
+                    pairs.push(JsonValue::Array(vec![
+                        JsonValue::String(k),
+                        JsonValue::String(v),
+                    ]));
+                }
+                Ok(sys_ok(JsonValue::Array(pairs)))
+            }
+            "sys.os_args" => {
+                let args: Vec<JsonValue> = vm
+                    .host()
+                    .args()
+                    .into_iter()
+                    .map(JsonValue::String)
+                    .collect();
+                Ok(sys_ok(JsonValue::Array(args)))
+            }
+            "sys.os_cwd" => {
+                let cwd = std::env::current_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                Ok(sys_ok(JsonValue::String(cwd)))
+            }
+            "sys.os_set_cwd" => {
+                let input = arg_str(0)?;
+                let path = resolve(&state, &input, false)?;
+                std::env::set_current_dir(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.os_exit" => {
+                let code = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                std::process::exit(code as i32);
+            }
+            "sys.os_now_ms" => Ok(sys_ok(JsonValue::from(vm.host().now_ms()))),
+            "sys.os_monotonic_ms" => {
+                let elapsed = monotonic_base().elapsed();
+                Ok(sys_ok(JsonValue::from(elapsed.as_millis() as i64)))
+            }
+            "sys.os_locale" => {
+                let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                    .iter()
+                    .find_map(|k| std::env::var(k).ok())
+                    .unwrap_or_else(|| "C".to_string());
+                Ok(sys_ok(JsonValue::String(locale)))
+            }
+            "sys.os_stdio_write" => {
+                let stream = arg_str(0)?;
+                let text = arg_str(1)?;
+                if stream == "stderr" {
+                    vm.host().eprint(&text);
+                } else {
+                    vm.host().print(&text);
+                }
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "sys.os_platform" => Ok(sys_ok(JsonValue::String(std::env::consts::OS.to_string()))),
+
+            other => Err(SysErr {
+                kind: "IoError",
+                message: format!("unknown sys primitive `{other}`"),
+                path: String::new(),
+            }),
+        }
+    })();
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => Ok(sys_err_value(e.kind, e.message, e.path)),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sys_call_wasm<H: Host>(
+    _vm: &mut Vm<H>,
+    op: &str,
+    _args: &[Value],
+    _module: usize,
+    _span: Span,
+) -> R<Value> {
+    Ok(sys_err_value(
+        "Unsupported",
+        format!("`{op}` is not available in the WebAssembly runtime"),
+        String::new(),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

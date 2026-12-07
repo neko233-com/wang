@@ -184,6 +184,20 @@ const INDEX_HTML: &str = r##"<!doctype html>
   @media (max-width: 900px) {
     main { grid-template-columns: 1fr; height: auto; }
   }
+  @media (max-width: 700px) {
+    header { padding: 12px 14px; gap: 10px; }
+    header .chip { display: none; }
+    header .sub { display: none; }
+    main { padding: 10px; gap: 10px; }
+    .panel { border-radius: 10px; }
+    .panel-head { padding: 9px 11px; }
+    .editor-wrap { min-height: 42vh; }
+    .editor-wrap #highlight,
+    .editor-wrap textarea { padding: 12px; font-size: 12px; line-height: 1.55; }
+    pre { min-height: 220px; padding: 12px; }
+    .toolbar { padding: 9px 11px; }
+    button { padding: 8px 14px; }
+  }
   .panel {
     background: linear-gradient(180deg, rgba(24, 31, 44, .92), rgba(15, 20, 30, .92));
     border: 1px solid var(--line); border-radius: 14px;
@@ -202,6 +216,22 @@ const INDEX_HTML: &str = r##"<!doctype html>
     border: 0; outline: 0; padding: 16px; background: transparent; color: var(--text);
     font: inherit; line-height: 1.6; tab-size: 4;
   }
+  .editor-wrap { position: relative; flex: 1; min-height: 320px; }
+  .editor-wrap #highlight,
+  .editor-wrap textarea {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    margin: 0; padding: 16px; font: inherit; line-height: 1.6; tab-size: 4;
+    white-space: pre-wrap; word-break: break-word; overflow: auto;
+  }
+  .editor-wrap #highlight {
+    z-index: 1; background: transparent; color: var(--text);
+    pointer-events: none; overflow: hidden;
+  }
+  .editor-wrap textarea {
+    z-index: 2; min-height: 0; background: transparent; color: transparent;
+    caret-color: var(--text); border: 0; outline: 0; resize: none;
+  }
+  .editor-wrap textarea::selection { background: rgba(121, 192, 255, .26); }
   .toolbar {
     display: flex; gap: 8px; align-items: center;
     padding: 10px 12px; border-top: 1px solid var(--line);
@@ -228,6 +258,7 @@ const INDEX_HTML: &str = r##"<!doctype html>
   .status.running { color: var(--accent-2); }
   .status.failed { color: var(--danger); }
 </style>
+<link rel="stylesheet" href="/assets/wang-highlight.css">
 </head>
 <body>
 <header>
@@ -243,7 +274,10 @@ const INDEX_HTML: &str = r##"<!doctype html>
 <main>
   <section class="panel">
     <div class="panel-head"><span class="dot green"></span><span>__WANG_ENTRY__</span><span class="status" id="status">ready</span></div>
-    <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    <div class="editor-wrap">
+      <pre id="highlight" class="hl-wang" aria-hidden="true" data-hl="off"></pre>
+      <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Wang source editor"></textarea>
+    </div>
     <div class="toolbar">
       <button id="run">Run</button>
       <button id="reset" class="secondary">Reset</button>
@@ -256,15 +290,30 @@ const INDEX_HTML: &str = r##"<!doctype html>
 Coroutines run cooperatively on the page thread; sockets and files are unavailable in the browser sandbox.</pre>
   </section>
 </main>
+<script src="/assets/wang-highlight.js"></script>
 <script>
 const bundle = __WANG_BUNDLE__;
 const entry = "__WANG_ENTRY__";
 const initialSource = __WANG_SOURCE__;
 const editor = document.getElementById('editor');
+const highlightEl = document.getElementById('highlight');
 const output = document.getElementById('output');
 const status = document.getElementById('status');
 const exitLabel = document.getElementById('exit');
 editor.value = initialSource;
+
+function paintEditor() {
+  if (!window.WangHighlight) return;
+  highlightEl.innerHTML = WangHighlight.highlight(editor.value);
+}
+function syncEditorScroll() {
+  highlightEl.scrollTop = editor.scrollTop;
+  highlightEl.scrollLeft = editor.scrollLeft;
+}
+paintEditor();
+editor.addEventListener('input', paintEditor);
+editor.addEventListener('scroll', syncEditorScroll, { passive: true });
+window.addEventListener('resize', syncEditorScroll);
 
 let wasm = null;
 let memory = null;
@@ -339,6 +388,7 @@ function run() {
 document.getElementById('run').addEventListener('click', run);
 document.getElementById('reset').addEventListener('click', () => {
   editor.value = initialSource;
+  paintEditor();
   output.textContent = 'Reset. Press Run to execute again.\n';
   exitLabel.textContent = '';
   setStatus('ready', 'ok');

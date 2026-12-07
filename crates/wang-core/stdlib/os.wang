@@ -1,0 +1,74 @@
+// wang-os — process environment, arguments, clocks and stdio bridge.
+//
+// `set_cwd` is sandbox-checked: the target must resolve inside the fs sandbox
+// root. Environment variables are read through the host so embedders can
+// inject a fake environment (see the host `env` hook).
+
+fn envelope_value(result: json) -> json {
+    return json.get(result, "value");
+}
+
+fn expect_ok(result: json) -> json {
+    if !json.as_bool(json.get(result, "ok")) {
+        panic("[" + json.as_string(json.get(result, "kind")) + "] "
+            + json.as_string(json.get(result, "message")));
+    }
+    return envelope_value(result);
+}
+
+pub fn env(name: string) -> string {
+    return json.as_string(expect_ok(sys.os_env(name)));
+}
+
+// Returns a JSON array of `[key, value]` pairs.
+pub fn env_all() -> json {
+    return expect_ok(sys.os_env_all());
+}
+
+pub fn args() -> List<string> {
+    let arr = expect_ok(sys.os_args());
+    let out: List<string> = list.new();
+    let n: int64 = json.len(arr);
+    var i: int64 = 0;
+    while i < n {
+        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        i += 1;
+    }
+    return out;
+}
+
+pub fn cwd() -> string {
+    return json.as_string(expect_ok(sys.os_cwd()));
+}
+
+pub fn set_cwd(path: string) -> void {
+    expect_ok(sys.os_set_cwd(path));
+}
+
+// Terminates the host process with the given exit code. Intended for CLI
+// entry points only; tests must never call this.
+pub fn exit(code: int64) -> void {
+    sys.os_exit(code);
+}
+
+pub fn now_ms() -> int64 {
+    return json.as_i64(expect_ok(sys.os_now_ms()));
+}
+
+// Monotonic millisecond clock; never goes backwards, unrelated to wall time.
+pub fn monotonic_ms() -> int64 {
+    return json.as_i64(expect_ok(sys.os_monotonic_ms()));
+}
+
+pub fn locale() -> string {
+    return json.as_string(expect_ok(sys.os_locale()));
+}
+
+// `stream` is `"stdout"` (default) or `"stderr"`.
+pub fn stdio_write(stream: string, text: string) -> void {
+    expect_ok(sys.os_stdio_write(stream, text));
+}
+
+pub fn platform() -> string {
+    return json.as_string(expect_ok(sys.os_platform()));
+}

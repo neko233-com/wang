@@ -1,0 +1,254 @@
+// wang-fs — sandboxed cross-platform filesystem.
+//
+// All paths are resolved against the VM sandbox root (process cwd or the
+// `WANG_SANDBOX` environment variable). Traversal escapes (`..`, absolute
+// paths, `\\?\` prefixes, UNC paths, symlink redirects) are rejected with a
+// `SandboxViolation` envelope before any syscall touches the disk.
+//
+// Binary payloads use lowercase hex strings (same convention as `crypto.hex_*`);
+// there is no dedicated bytes type in the language yet.
+//
+// Error model: each `sys.*` primitive returns a JSON envelope
+//   { "ok": bool, "kind": string, "message": string, "path": string, "value": json }
+// This package exposes both fallible result envelopes (the `*_result`
+// functions) and panic-style helpers that raise a runtime error carrying the
+// `[kind]` prefix on failure.
+
+fn envelope_ok(result: json) -> bool {
+    return json.as_bool(json.get(result, "ok"));
+}
+
+fn envelope_kind(result: json) -> string {
+    return json.as_string(json.get(result, "kind"));
+}
+
+fn envelope_message(result: json) -> string {
+    return json.as_string(json.get(result, "message"));
+}
+
+fn envelope_path(result: json) -> string {
+    return json.as_string(json.get(result, "path"));
+}
+
+fn envelope_value(result: json) -> json {
+    return json.get(result, "value");
+}
+
+fn expect_ok(result: json) -> json {
+    if !envelope_ok(result) {
+        panic("[" + envelope_kind(result) + "] " + envelope_message(result) + ": " + envelope_path(result));
+    }
+    return envelope_value(result);
+}
+
+// ---- path helpers -----------------------------------------------------------
+
+pub fn normalize(path: string) -> string {
+    return json.as_string(expect_ok(sys.fs_normalize(path)));
+}
+
+pub fn join(a: string, b: string) -> string {
+    return json.as_string(expect_ok(sys.fs_join(a, b)));
+}
+
+pub fn is_absolute(path: string) -> bool {
+    return json.as_bool(expect_ok(sys.fs_is_absolute(path)));
+}
+
+pub fn root() -> string {
+    return json.as_string(expect_ok(sys.fs_root()));
+}
+
+// Test / host hook: repoint the sandbox root to an existing directory.
+// Not part of the user-facing stable API for application code.
+pub fn set_root_for_test(path: string) -> string {
+    return json.as_string(expect_ok(sys.fs_set_root(path)));
+}
+
+// ---- read / write -----------------------------------------------------------
+
+pub fn read_text_result(path: string) -> json {
+    return sys.fs_read_text(path);
+}
+
+pub fn read_text(path: string) -> string {
+    return json.as_string(expect_ok(sys.fs_read_text(path)));
+}
+
+pub fn read_bytes(path: string) -> string {
+    return json.as_string(expect_ok(sys.fs_read_bytes(path)));
+}
+
+pub fn write_text(path: string, text: string) -> void {
+    expect_ok(sys.fs_write_text(path, text));
+}
+
+pub fn write_bytes(path: string, hex: string) -> void {
+    expect_ok(sys.fs_write_bytes(path, hex));
+}
+
+pub fn append_text(path: string, text: string) -> void {
+    expect_ok(sys.fs_append_text(path, text));
+}
+
+// Same-directory temp file + rename. On Windows the rename replaces an
+// existing target; a crash between temp write and rename leaves the temp
+// file behind and never corrupts the original target.
+pub fn write_text_atomic(path: string, text: string) -> void {
+    expect_ok(sys.fs_write_text_atomic(path, text));
+}
+
+// ---- streaming --------------------------------------------------------------
+
+pub class Reader {
+    handle: int64;
+    eof: bool;
+
+    pub fn read_chunk(max: int64) -> string {
+        let value = expect_ok(sys.fs_read_chunk(self.handle, max));
+        self.eof = json.as_bool(json.get(value, "eof"));
+        return json.as_string(json.get(value, "data"));
+    }
+
+    pub fn is_eof() -> bool {
+        return self.eof;
+    }
+
+    pub fn close() -> void {
+        expect_ok(sys.fs_close(self.handle));
+    }
+}
+
+pub class Writer {
+    handle: int64;
+
+    pub fn write_chunk(data: string) -> int64 {
+        return json.as_i64(expect_ok(sys.fs_write_chunk(self.handle, data)));
+    }
+
+    pub fn close() -> void {
+        expect_ok(sys.fs_close(self.handle));
+    }
+}
+
+pub fn open_reader(path: string) -> Reader {
+    let handle = json.as_i64(expect_ok(sys.fs_open_reader(path)));
+    return new Reader { handle: handle, eof: false };
+}
+
+pub fn open_writer(path: string) -> Writer {
+    let handle = json.as_i64(expect_ok(sys.fs_open_writer(path)));
+    return new Writer { handle: handle };
+}
+
+pub fn open_append(path: string) -> Writer {
+    let handle = json.as_i64(expect_ok(sys.fs_open_append(path)));
+    return new Writer { handle: handle };
+}
+
+// ---- metadata ---------------------------------------------------------------
+
+// `follow = true` resolves symlinks; `false` uses lstat semantics and reports
+// the link itself via `is_symlink`.
+pub fn stat(path: string, follow: bool) -> json {
+    return expect_ok(sys.fs_stat(path, follow));
+}
+
+pub fn lstat(path: string) -> json {
+    return stat(path, false);
+}
+
+pub fn exists(path: string) -> bool {
+    return json.as_bool(expect_ok(sys.fs_exists(path)));
+}
+
+// ---- directories ------------------------------------------------------------
+
+pub fn mkdir(path: string) -> void {
+    expect_ok(sys.fs_mkdir(path));
+}
+
+pub fn mkdir_all(path: string) -> void {
+    expect_ok(sys.fs_mkdir_all(path));
+}
+
+pub fn remove(path: string) -> void {
+    expect_ok(sys.fs_remove(path));
+}
+
+pub fn remove_all(path: string) -> void {
+    expect_ok(sys.fs_remove_all(path));
+}
+
+pub fn rename(from: string, to: string) -> void {
+    expect_ok(sys.fs_rename(from, to));
+}
+
+pub fn copy(from: string, to: string) -> void {
+    expect_ok(sys.fs_copy(from, to));
+}
+
+pub fn walk(path: string) -> List<string> {
+    let arr = expect_ok(sys.fs_walk(path));
+    let out: List<string> = list.new();
+    let n: int64 = json.len(arr);
+    var i: int64 = 0;
+    while i < n {
+        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        i += 1;
+    }
+    return out;
+}
+
+pub fn temp_dir(prefix: string) -> string {
+    return json.as_string(expect_ok(sys.fs_temp_dir(prefix)));
+}
+
+pub fn create_temp(prefix: string) -> string {
+    return json.as_string(expect_ok(sys.fs_create_temp(prefix)));
+}
+
+pub fn symlink(target: string, link: string) -> void {
+    expect_ok(sys.fs_symlink(target, link));
+}
+
+pub fn symlink_result(target: string, link: string) -> json {
+    return sys.fs_symlink(target, link);
+}
+
+// ---- locks -------------------------------------------------------------------
+
+// Process-local advisory exclusive lock. Cross-process OS file locking is
+// [partial] on the current toolchain: the slot holds the file open but no
+// flock / LockFileEx is taken yet.
+pub fn lock_exclusive(path: string) -> int64 {
+    return json.as_i64(expect_ok(sys.fs_lock_exclusive(path)));
+}
+
+pub fn unlock(handle: int64) -> void {
+    expect_ok(sys.fs_unlock(handle));
+}
+
+// ---- capabilities ------------------------------------------------------------
+
+// Capabilities: `read`, `write`, `delete`, `traverse`, `all`.
+// Default: `read` + `write` + `traverse`; `delete` starts revoked.
+pub fn grant(cap: string) -> void {
+    expect_ok(sys.fs_grant(cap));
+}
+
+pub fn revoke(cap: string) -> void {
+    expect_ok(sys.fs_revoke(cap));
+}
+
+pub fn caps() -> List<string> {
+    let arr = expect_ok(sys.fs_caps());
+    let out: List<string> = list.new();
+    let n: int64 = json.len(arr);
+    var i: int64 = 0;
+    while i < n {
+        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        i += 1;
+    }
+    return out;
+}
