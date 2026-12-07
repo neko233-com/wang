@@ -10,7 +10,7 @@
 1. **Windows 诊断路径带 `\\?\` 前缀**：`wang check` 的 `-->` 行现在输出 `C:\...`，不会是 `\\?\C:\...`；UNC 路径保留为 `\\server\share`。
 2. **`wang docker init` 的 Dockerfile 只拉 x86_64**：加入 Docker `TARGETARCH` 分支，`arm64` 自动拉 `aarch64-unknown-linux-musl`。
 3. **`wang build-bin --mode lib` 静默产出 `.wanglib`**：现在显式拒绝，并提示改用 `build-lib`；`build --mode lib` 仍保留。
-4. **无类型标注数组字面量无法统一数字字面量**：`let xs = [1, 2, 3]` 之前被推断成 `Array<1>` 并报 `expected 1, found 2`；现在同类型整数/浮点字面量会归一到 `i32` / `f64`，混合 `[1, 2.5]` 归一到 `f64`，解释器与 AOT 输出一致。新增回归 `untyped_array_literals_unify_integer_and_float_elements`。
+4. **无类型标注数组字面量无法统一数字字面量**：`let xs = [1, 2, 3]` 之前被推断成 `Array<1>` 并报 `expected 1, found 2`；现在同类型整数/浮点字面量会归一到 `int` / `float64`，混合 `[1, 2.5]` 归一到 `float64`，解释器与 AOT 输出一致。新增回归 `untyped_array_literals_unify_integer_and_float_elements`。
 5. **注解位置参数只能用 `"0"` 读取**：Java 风格 `@route("/player")` 现在可用 `reflect.get("Player", "route", "value")` 读取；带命名 `value` 时仍优先命名参数。新增回归 `annotation_positional_value_is_readable_as_value`。
 6. **`wang analysis` 长驻业务堆计数长期为 0**：`live_slots` 之前只在 `Vm::invoke` 每 128 次刷新，主循环只调用 builtin 时永远不刷新。现在启用 analysis 后每 16 条语句采样一次堆槽位；`examples` 的 1000 次 push 探针可从 `0` 变为 `1`（槽位数，不是元素数）。
 7. **`uuid` 引入 `wasm-bindgen` 依赖，破坏独立 wasm 运行时**：改为使用 VM 自带的 `random_u64` 生成 UUID 字节，移除 `uuid` crate；wasm bundle 不再出现 `__wbindgen_placeholder__` 导入，Node 冒烟恢复。

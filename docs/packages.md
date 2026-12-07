@@ -60,7 +60,7 @@ shared = { path = "../shared" }
 推论：
 
 - **库包必须把 `entry` 指到导出文件**，通常是 `src/lib.wang`；否则导入方会落到可执行入口、拿不到库函数。
-- `wang new --lib` 已按此约定生成：`entry = "src/lib.wang"`，骨架内容是 `pub fn answer() -> i32 { return 42; }`，可直接 `check`。
+- `wang new --lib` 已按此约定生成：`entry = "src/lib.wang"`，骨架内容是 `pub fn answer() -> int { return 42; }`，可直接 `check`。
 - 应用包默认 `entry = "src/main.wang"`。
 
 跨模块调用：

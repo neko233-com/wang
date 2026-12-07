@@ -56,7 +56,7 @@ CheckedProject（checker.rs 产出）
 | 顶层函数 | 命名空间内自由函数 |
 | 全局 `var` / `let` | 命名空间级变量；hot 全局由运行时表托管以支持热更 |
 | 内置容器 `List<T>` / `Map<K,V>` / `Set<T>` / `Queue<T>` | `wang_rt` 提供的包装类型，内部用智能指针持有 |
-| 原始类型 `i8/i16/i32/i64/u8/../f32/f64/bool/string` | 对应固定宽度整型、`float`/`double`、`bool`、`wang_rt::String` |
+| 原始类型 `int8/int16/int32/int64/uint8/../float32/float64/bool/string` | 对应固定宽度整型、`float`/`double`、`bool`、`wang_rt::String` |
 | `json` 动态值 | `wang_rt::Json`（包装 JSON 动态节点） |
 | 注解 `@name(k = v)` | 编译期写入静态反射表，运行期经 `reflect.*` 读取 |
 | `extern fn` | 声明为 C++ 外部链接函数，由宿主侧绑定实现 |
@@ -103,7 +103,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 | `extern fn` | `[partial]` | 解析与检查保留声明；AOT 代码生成遇到 `extern` 当前显式报错，不静默生成 |
 | `go` 协程 | 已可用 | `coroutine.wang` 产物跑通；1:1 线程级调度，无 join/取消；AOT 线程池与生命周期映射待做 |
 | GC / 内存回收 | 已可用（显式） | `WValue` 使用 `shared_ptr` 容器；`gc.collect()` 在 C++ 运行时执行 trial-deletion 循环回收，实测 `examples\gc.wang` AOT 输出与解释器一致（`reachable collected=0` / `cycle collected=2`）。AOT 无自动阈值清扫；循环垃圾只在显式 `gc.collect()` 时清；不移动/压缩 |
-| `expr as Type` 强转 | `[implemented]` | `7 as f64` → `7.0`、`3.9 as i32` → `3`；解释器与 AOT 产物实测一致 |
+| `expr as Type` 强转 | `[implemented]` | `7 as float64` → `7.0`、`3.9 as int32` → `3`；解释器与 AOT 产物实测一致 |
 | Wasm 目标 | `[implemented]` | `--target wasm` 独立产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`）；见 [`./wasm.md`](./wasm.md) |
 | `.wanglib` 热更包 | `[implemented]` | `wang build-lib <file>.wang -o <pkg>.wanglib` 产出热更包；`wang run <pkg>.wanglib` 装载运行（实测 tour 7 行）。包版本/签名校验与模块级替换协议仍在收敛；见第 6 节与 [`./hot-reload.md`](./hot-reload.md) |
 | async/await | `[implemented]`（语法 + 确定性求值） | `async fn` / `await` 可解析并同步求值（实测 `async.wang` 输出 `player = Neko, score = 427`）；无分配的状态机与调度器仍 `[planned]`。AOT 侧随解释器语义跟进 |

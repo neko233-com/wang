@@ -5,14 +5,14 @@ They are nominal: declaration is explicit, not Go-style structural typing.
 
 ```wang
 interface Shape {
-    fn area() -> f64;
+    fn area() -> float64;
     fn name() -> string;
 }
 
 class Circle implements Shape {
-    radius: f64,
+    radius: float64;
 
-    fn area() -> f64 {
+    fn area() -> float64 {
         return 3.14159 * self.radius * self.radius;
     }
 

@@ -16,8 +16,8 @@
 - 普通 `var` / `let` 全局不是 hot，重载时按非 hot 处理（见第 2 节）。
 
 ```wang
-hot var hp: i32 = 100;      // 热更保留
-var tick: i32 = 0;          // 非 hot，重载重置
+hot var hp: int = 100;      // 热更保留
+var tick: int = 0;          // 非 hot，重载重置
 let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式重建
 ```
 
@@ -32,7 +32,7 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 3. 初始化失败时回滚：旧工程、旧全局表、旧函数表、旧结构体表与旧 `reload_count` 全部恢复，本次重装不生效。
 4. `reload_count` 在旧工程存在的前提下每次成功 `load` 加 1；首次加载不计数。
 
-类型匹配判定（`value_type_matches`）覆盖：`bool`、各宽度整型/无符号型、`f32`/`f64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，回退默认值。
+类型匹配判定（`value_type_matches`）覆盖：`bool`、各宽度整型/无符号型、`float32`/`float64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，回退默认值。
 
 ### 1.3 CLI 文件监听与运行中整工程换入
 
@@ -88,8 +88,8 @@ CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一�
 
 | 状态位置 | 示例 | 重载（`preserve_hot = true`）时的命运 | 依据 |
 |---|---|---|---|
-| hot 全局 | `hot var hp: i32 = 100;` | 类型匹配则保留旧值，跳过初始化；不匹配回退默认值 | `interp.rs` `load` / `value_type_matches` |
-| 非 hot 可变全局 | `var tick: i32 = 0;` | 重置为类型默认值，重新执行初始化表达式 | `interp.rs` `load` |
+| hot 全局 | `hot var hp: int = 100;` | 类型匹配则保留旧值，跳过初始化；不匹配回退默认值 | `interp.rs` `load` / `value_type_matches` |
+| 非 hot 可变全局 | `var tick: int = 0;` | 重置为类型默认值，重新执行初始化表达式 | `interp.rs` `load` |
 | 不可变全局 | `let MAX_LEVEL = 60;` | 重载后按新工程的初始化表达式重建，不保留旧值 | `interp.rs` `load` |
 | 局部变量 | 函数体内 `let k = 3;` / `var y = 2;` | 不跨重载保留；换入后从新 `main` 重新开始，旧栈帧在安全点回卷时丢弃 | `interp.rs` 作用域表；`Vm::run` reload 分支 |
 | 方法栈 / 在途调用帧 | 正在执行的函数调用链 | 在语句安全点检测到新 program 后，当前调用链以 reload 标记回卷并丢弃；不会出现旧帧继续执行旧函数体的长期共存 | `interp.rs` `exec_stmt` / `run`；watcher `publish_reload` |
@@ -194,7 +194,7 @@ CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一�
 1. 准备一个单文件脚本 `hot.wang`：
 
 ```wang
-hot var counter: i32 = 0;
+hot var counter: int = 0;
 var log: string = "boot";
 
 fn main() {
@@ -221,6 +221,6 @@ tick = 2, log = edited
 4. 核对行为：
    - `counter`（hot）跨重载累加：第二次为 2，第三次为 3；
    - `log`（非 hot）每次重载回到新文件中的初始值；
-   - 再改 `hot var counter` 的类型（例如改成 `f64`），类型不匹配，保留路径失效，计数回退默认值。
+   - 再改 `hot var counter` 的类型（例如改成 `float64`），类型不匹配，保留路径失效，计数回退默认值。
 
 5. 验证失败回滚：在脚本里写一个初始化即报错的全局（如除零），重载时旧工程状态不被替换，诊断通过 `render_diagnostics` 输出。

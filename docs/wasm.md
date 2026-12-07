@@ -104,8 +104,8 @@ const result = rt.call('score', [10, 20]);
 |---|---|---|
 | `void` | `undefined` | 无返回值 |
 | `bool` | `boolean` | 直传 |
-| `i8/i16/i32/i64/u8/..` | `number` | 超出 `number` 安全整数范围的大整数后续考虑 BigInt |
-| `f32/f64` | `number` | NaN / Inf 按 JS 对应值 |
+| `int8/int16/int32/int64/uint8/..` | `number` | 超出 `number` 安全整数范围的大整数后续考虑 BigInt |
+| `float32/float64` | `number` | NaN / Inf 按 JS 对应值 |
 | `string` | `string` | 经线性内存拷贝 |
 | `json` | 任意 JSON 值（对象/数组/标量） | 透传 JSON 结构 |
 | `List` / 数组 | `Array` | 按元素转换 |

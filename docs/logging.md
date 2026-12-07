@@ -14,7 +14,7 @@ Wang 把日志作为语言标准库的一等能力，而不是第三方包。API
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `log.configure` | `path: string`, `level: string`, `max_bytes: i64`, `max_files: i64` | `void` | 初始化文件 sink。`path` 为空表示仅 console；`max_bytes <= 0` 用 10 MiB；`max_files <= 0` 用 5 |
+| `log.configure` | `path: string`, `level: string`, `max_bytes: int64`, `max_files: int64` | `void` | 初始化文件 sink。`path` 为空表示仅 console；`max_bytes <= 0` 用 10 MiB；`max_files <= 0` 用 5 |
 | `log.set_level` | `level: string` | `void` | 动态调整级别 |
 | `log.level` | — | `string` | 当前级别名（`INFO` 等） |
 | `log.set_format` | `format: string` | `void` | `text` 或 `json` |
