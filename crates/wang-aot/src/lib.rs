@@ -1261,6 +1261,11 @@ impl<'a> AotCompiler<'a> {
                 ))
             }
         };
+        let value = if matches!(ty, Type::Bool) {
+            builder.ins().uextend(types::I64, value)
+        } else {
+            value
+        };
         let callee = self.module.declare_func_in_func(func, builder.func);
         builder.ins().call(callee, &[value]);
         Ok(builder.ins().iconst(types::I64, 0))
