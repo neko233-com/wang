@@ -102,7 +102,7 @@ AOT 产物默认带 `wang_plugin_bootstrap()`：
 - 不声明、不调用 `wang_plugin_bootstrap`；
 - 不读取、不链接宿主字节数组；
 - 用不带 `WANG_PLUGINS` 宏的 `runtime.c` 编译缓存；
-- 不复制 `wang_host` 到输出目录。
+- 不复制、不追加 `wang_host` 到可执行文件或输出目录。
 
 这适合高性能网关：没有 `dlopen`，没有宿主解压，二进制的启动路径只剩 AOT `main`。Windows hello-world 实测：默认内嵌宿主约 3.6 MiB，`--no-plugins` 约 140 KiB。
 
