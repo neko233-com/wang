@@ -64,6 +64,19 @@ jobs:
       - name: Cargo test
         run: cargo test --workspace --all-targets
 
+      - name: AOT plugin smoke (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo build --release -p wang-cli -p wang-host
+          rm -rf /tmp/wang-aot-macos
+          target/release/wang build-bin examples/hello.wang -o /tmp/wang-aot-macos
+          test ! -e /tmp/wang-aot-macos/libwang_host.dylib
+          target/release/wang build-lib examples/tour.wang -o /tmp/wang-aot-macos/tour.wanglib
+          out="$(WANG_PLUGIN=/tmp/wang-aot-macos/tour.wanglib WANG_PLUGIN_ONCE=1 /tmp/wang-aot-macos/hello 2>&1)"
+          echo "$out"
+          echo "$out" | grep -q 'Player(Neko, hp=100)'
+
   smoke:
     name: Smoke tests (ubuntu)
     needs: check
