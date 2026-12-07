@@ -26,7 +26,7 @@
 
 - 官方能力分两条通道：**内置官方包**与**外部官方库**。
 - `datetime`、`cron` 等每个项目都需要的官方能力是**内置包**：源码在 `crates/wang-core/stdlib/<name>.wang`，注册在 `crates/wang-core/src/builtin_packages.rs`，经 `include_str!` 编译进二进制。`import <name>;` 不写 `wang.toml` 依赖，解释器 / native AOT / Wasm / `.wanglib` 必须同行为。
-- 新增内置包必须同步：`builtin_packages.rs`、`crates/wang-core/stdlib/tests/<name>.wang`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.wang` 至少一个用例，并跑解释器 + AOT + Wasm 冒烟。
+- 新增内置包必须同步：`builtin_packages.rs`、`crates/wang-core/stdlib/tests/<name>.test.wang`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
 - `libraries/` 下每个**外部库**是独立 Git 仓库，不是 submodule，也不是主仓库源码；`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结历史镜像，不再开发。
 - 主仓库只跟踪 `libraries/README.md`、`libraries/libraries.json` 与 `scripts/sync-libraries.*`；`.gitignore` 用 `/libraries/*` 排除库内容。
 - 每个外部库必须有自己的 `wang.toml`（`entry = "src/lib.wang"`）、`tests/`、README 与 `vMAJOR.MINOR.PATCH` tag。
@@ -48,7 +48,7 @@
 - 禁止事项：
   - 不得跨车道修改对方独占文件；确需改动先协调归属车道。
   - 不得在公共契约上做不兼容改名 / 删字段而不更新全部引用。
-  - 不得在 `tests/` 目录下新建 `.wang` 用例（测试用例由测试车道维护）。
+  - Wang 测试用例文件必须命名为 `*.test.wang`，禁止再用 `tests.wang` / `test_*.wang` 之类的约定；测试发现由文件名后缀驱动。
 
 ## 质量门禁
 
@@ -62,14 +62,35 @@ cargo test
 - `cargo check --workspace` 必须通过。
 - `cargo test` 必须通过。
 - **官方库门禁**：改动 `crates/wang-core/stdlib/`、`builtin_packages.rs` 后跑 `wang task test-builtin`；改动 `libraries/` 或 AOT runtime 后跑 `wang task test-libraries` 与 `wang task aot-libraries`；单库命令见 `docs/libraries.md`。`wang-mysql` 的 wire client 未实现前不得声称 AOT 网络可用。
-- **Wang 一致性测试已可用**：`wang test` 基础版落地，`@test` 函数收集与 `-j` 并行已通；改动语言语义后应跑：
+- **Wang 一致性测试已可用**：`wang test` 支持单文件与目录入参；目录会递归发现 `*.test.wang`（跳过 `target/`、`build*/`、`dist/`、`node_modules/`、`.git/`、`.worktrees/`）。改动语言语义后应跑：
 
   ```powershell
-  .\target\debug\wang.exe test examples\tests.wang -j 8
+  .\target\debug\wang.exe test examples -j 8
+  .\target\debug\wang.exe test . -j 8
   ```
 
+  单文件模式仍兼容（`wang test examples\tests.test.wang -j 8`）。目录模式下测试名为 `<相对路径>::<函数名>`，末尾仍是一行 `result: N passed, M skipped, K failed, T total`。
+
+- **原生 AOT 测试（`wang test --native`）**：用 Cranelift 原生二进制跑同一批 `*.test.wang`，不支持的构造显式报 `native: <file> unsupported: <原因>` 并计入 unsupported，不静默回退解释器。详细语义见 `docs/aot-cranelift.md`。
+
 - **任务运行器已可用**：`wang task` 基础版落地，读根目录 `wang.tasks.toml`；可用 `wang task check`、`wang task build`、`wang task test` 代替手敲对应命令（`wang task test` 内含 Rust 测试 + Wang 一致性套件）。
+- **多项目工作区已可用**：根目录 `wang.project.toml` 的 `[workspace] members = ["apps/*", "libs/foo"]`（支持单段 `*` 通配、相对路径）会递归发现嵌套 Wang 项目（每个含 `wang.toml`）；`wang check --all` / `wang build --all` / `wang test --all` 逐个成员执行，打印 `member <name> (<rel>) ... ok|failed` 与 `workspace: N member(s), X ok, Y failed`，任一失败退出码非 0。没有 `wang.project.toml` 时行为与单包完全一致。规格 `openspec/specs/task-runner/spec.md`，文档 `docs/project.md`。`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 暂不支持 `--all`，不得写成已支持。
+- **构建生命周期钩子已可用**：`wang.toml` 的 `[build] before/after/on_fail` 指向 `.wang` 文件，由解释器执行（不塞外部 shell 命令）；before 失败即中止并透传退出码，on_fail 失败不覆盖原始错误。挂载点：build（含 native）/ test / build-bin / build-lib，`check` 不挂钩子。
+- **`wang new --template plugin`** 生成可运行插件工程（含 `wang.project.toml`、`wang.toml`、`src/`、`scripts/`、`tests/*.test.wang`），生成后 `wang run` 与 `wang test` 直接可用。
+- **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。仍为 `[planned]` 的边界：嵌套 struct 新字段零值为 `Void`、`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态（宿主路径走 `build-cpp`）。规格 `openspec/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
+
+- **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
+
+- **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
+
+- **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除（tree-shake）与产物符号证明仍为 `[planned]`，接口为 `Build::prune_modules(&HashSet<String>)`。
+
+- **嵌入 ABI（Unity/宿主）**：`crates/wang-embed` 导出 `wang_embed_*`（Abi v1，9 个函数：init/shutdown/eval/load_bytecode/call/register_host_fn/hot_reload/set_error_cb/abi_version）。无全局可变状态、可多实例、`shutdown+init` 即 domain reload；`single_thread=true` 下线程池与阻塞 API 降级为协作调度并返回明确错误码。`[planned]`：容器/实例值跨边界、真 Unity WebGL 构建。ABI 表见 `docs/embedding.md`。
+
+- **可观测性**：`wang pprof <file> --json` 输出 `wang-pprof/1`；profiler sink 需跨 worker 聚合（单 Vm 隔离会丢 worker 帧）。AOT 产物目前无插桩（`[blocked]`），接入点设计见 `docs/observability.md`。
 - **Rust fmt / clippy 当前非门禁**：`cargo fmt --all --check` 当前失败，源码尚未 rustfmt 化；不得在文档或 CI 中声称 `cargo fmt` 通过。Wang 源码格式化命令统一为 `wang format`，已实现且 `wang format . --check` 通过；禁止新增 `fmt` 子命令或 `[tasks.fmt]`。后续计划：先补 Rust 格式化并单独提交一次纯格式改动，再将 `cargo fmt --all --check` 与 `cargo clippy --workspace -- -D warnings` 收紧为门禁。
+- **build-bin 双后端**：`wang build-bin` 有 `--backend auto|native|vm`（默认 `auto`）。`native` 是 Cranelift 原生产物（依赖 MSVC 链接器，体积约 0.14 MB，无插件）；`vm` 是自包含 VM 包（零工具链依赖，约 25.48 MB）。`auto` 只在工具链缺失类错误时降级，并**必须**打印 `[wang] build-bin: native AOT unavailable: <原因>` 与 `[wang] build-bin: falling back to the vm bundle backend` 两行；语言特性不支持（`UnsupportedFeature`）在 native / auto 下都必须硬失败，不得被解释器包掩盖。免 C 链接器的原生链接仍为 `[blocked]`（实测证据见 `docs/aot-cranelift.md`）。
+
 - **AOT 构建已纳入门禁**：改动代码后需确认 native AOT 仍可构建，且与解释器输出一致。一键脚本（Linux/macOS/CI；七个样例）：
   ```bash
   bash scripts/verify-aot.sh ./target/release/wang
@@ -107,7 +128,7 @@ cargo test
 
 - **Windows AOT 路径约束**：wang2cpp 调用 MSVC 时不得把 `\\?\` 前缀路径传给 `cl` 或 `.build.bat`；`/Fo` 必须指向具体 `.obj`，不能以反斜杠结尾。当前 `plain_path` 已处理，回退会重新导致 `The system cannot find the path specified`。诊断与 `SourceFile::display_path` 同样必须去掉 `\\?\` 前缀，UNC 保留为 `\\server\share`。
 
-- **Wasm 门禁**：改动 parser / checker / interp 后必须重建 `wang-wasm` 并把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm`，再重建 CLI；否则产物仍跑旧语言。冒烟命令：
+- **Wasm 门禁（自 2026-12-07 起降级为可选）**：wasm 目标不再作为提交门禁，本轮起默认不跑；只有显式改 `crates/wang-wasm` 或 wasm 资产时才需要重建 `wang-wasm` 并把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm` 再重建 CLI。文档与站点必须把 wasm 标为 `[experimental]`，不得作为主推能力。
 
   ```powershell
   .\target\debug\wang.exe build examples\tour.wang --target wasm -o dist\wasm-tour

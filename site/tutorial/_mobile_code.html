@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>mobile tutorial</title>
+<link rel="stylesheet" href="../styles.css"><link rel="stylesheet" href="../docs/docs.css"><link rel="stylesheet" href="../assets/wang-highlight.css"></head>
+<body class="docs-body"><div class="noise"></div><div class="docs-shell" style="display:block"><main class="docs-main"><section id="collections" class="docs-section">
+        <h2>05 · 数组与集合</h2>
+        <p>固定长度用数组字面量 <code>[1, 2, 3]</code>。需要动态增删时用 <code>List&lt;T&gt;</code>，需要键值对时用 <code>Map&lt;K, V&gt;</code>，两者都通过官方内置的 <code>list</code> / <code>map</code> 命名空间创建。</p>
+        <pre><code>fn main() {
+    let xs = [1, 2, 3];
+    io.println("array[1]={xs[1]}");
+
+    let players: List&lt;string&gt; = list.new();
+    players.push("Neko");
+    players.push("Mika");
+    io.println("players={players.len()}");
+
+    let scores: Map&lt;string, int&gt; = map.new();
+    scores.set("Neko", 100);
+    io.println("neko={scores.get("Neko")}");
+}</code></pre>
+        <pre class="term"><code>$ wang run collections.wang
+array[1]=2
+players=2
+neko=100</code></pre>
+        <p>数组和集合都支持索引；越界访问会报错，不会静默返回空值。需要遍历时仍用 <code>for item in xs</code>。</p>
+
+        <h3>05.1 扩展方法与查询</h3>
+        <p>首参数接收该类型的自由函数，可以直接用方法语法调用；集合还提供 <code>where</code> / <code>map</code> / <code>any</code> / <code>all</code> / <code>count</code> / <code>first</code>，谓词用命名函数引用。</p>
+        <pre><code>fn is_even(n: int) -&gt; bool {
+    return n % 2 == 0;
+}
+
+fn shout(text: string) -&gt; string {
+    return text.to_upper() + "!";
+}
+
+fn main() {
+    let xs: List&lt;int&gt; = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    xs.push(4);
+    io.println(xs.where(is_even));
+    io.println("wang".shout());
+}</code></pre>
+        <pre class="term"><code>$ wang run linq.wang
+[2, 4]
+WANG!</code></pre>
+        <p>当前谓词只能是命名函数；匿名 lambda <code>x =&gt; ...</code> 尚未支持。</p>
+      </section></main></div><script src="../assets/wang-highlight.js"></script></body></html>

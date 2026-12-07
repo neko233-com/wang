@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>mobile code</title>
+<link rel="stylesheet" href="../styles.css"><link rel="stylesheet" href="docs.css"><link rel="stylesheet" href="../assets/wang-highlight.css"></head>
+<body class="docs-body"><div class="noise"></div><div class="docs-shell" style="display:block"><main class="docs-main"><section id="generics" class="docs-section">
+        <h2>泛型容器</h2>
+        <p>四个常用容器是语言内置，不需要先写集合库；类型参数在创建时确定。</p>
+        <pre><code><span class="kw">let</span> xs: <span class="type">List&lt;int&gt;</span> = list.new();
+xs.push(<span class="num">1</span>); xs.push(<span class="num">4</span>);
+
+<span class="kw">let</span> scores: <span class="type">Map&lt;string, int&gt;</span> = map.new();
+scores.set(<span class="str">"wang"</span>, <span class="num">100</span>);
+
+<span class="kw">let</span> seen: <span class="type">Set&lt;string&gt;</span> = set.new();
+seen.add(<span class="str">"a"</span>);
+
+<span class="kw">let</span> q: <span class="type">Queue&lt;int&gt;</span> = queue.new();
+q.push(<span class="num">1</span>); io.println(<span class="str">"{q.peek()}"</span>);</code></pre>
+        <p class="doc-note">内置容器泛型已可用；<code>class Box&lt;T&gt;</code> / <code>Pair&lt;T, U&gt;</code> 与泛型函数 <code>fn identity&lt;T&gt;(value: T) -&gt; T</code> 按类型擦除在解释器与 AOT 运行。约束与单态化仍在路线图中。</p>
+        <pre><code><span class="kw">class</span> <span class="type">Box&lt;T&gt;</span> {
+    value: T;
+
+    fn get() -&gt; T {
+        <span class="kw">return</span> self.value;
+    }
+}
+
+<span class="kw">let</span> b: <span class="type">Box&lt;int&gt;</span> = <span class="kw">new</span> Box { value: <span class="num">42</span> };
+io.println(b.get());</code></pre>
+      </section></main></div><script src="../assets/wang-highlight.js"></script></body></html>

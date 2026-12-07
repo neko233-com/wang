@@ -140,7 +140,7 @@ let shader = r"vec3 p = position;";
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
 | `any` | 顶层动态类型：任何值可隐式装入，取出必须显式 `as` 下转 |
 
-类型名只有表中列出的全称。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 已从语言中删除，不再解析，也不保留兼容别名。`build-bin`、解释器与 AOT 使用同一套类型名。
+类型名只有表中列出的全称。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 等短名不解析，检查期报 `unknown type` 并提示对应全称（如 `i64` → `int64`）。`build-bin`、解释器与 AOT 使用同一套类型解析。
 
 ### 4.2 复合类型
 
@@ -338,7 +338,7 @@ fn measure(shape: Shape) -> float64 {
 
 ### 5.4 字段
 
-- 字段写法 `name: Type`，每个字段以分号 `;` 结束。逗号 `,` 不再接受，报 `` expected `;` after field ``。
+- 字段写法 `name: Type`，每个字段以分号 `;` 结束。字段位置写逗号 `,` 报 `field separator must be \`;\`, not \`,\``；缺结束符报 `` expected `;` after field ``。
 - 字段可挂注解（`FieldDecl.annotations`）。
 - 字段访问：`p.name`；索引访问见 §8.4。
 - 字段默认公开，直接读写，不需要 `getX()/setX()`。字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略。
@@ -561,6 +561,8 @@ let p = new Point { x: 1.0, y: 2.0 };
 let q = new alias.Vec2 { x: 0.0, y: 0.0 };   // 带模块前缀
 ```
 
+字面量条目之间用逗号 `,` 分隔。
+
 无类型标注时，数组按元素统一推断：全整数为 `[int]`，含浮点为 `[float64]`；`[1, 2.5, 3]` 合法，`[1, true]` 在检查期报类型不一致。需要固定元素类型时显式标注：`let xs: [float64] = [1, 2, 3];`。
 
 ### 7.6 类型转换 `as` `[implemented]`
@@ -781,7 +783,7 @@ fn main() {
 - `task.launch` 接受模块级函数引用；匿名闭包尚未支持。
 - native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
 - Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
-- Cranelift `build-bin` 核心子集尚不支持 `Channel` / `Task` / `Cancellation`；遇到时会自动回退到自包含 VM 包（`--vm` 路径），完整语义可用但性能是解释器级别。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
+- Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `task.launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。仍不支持的语言构造返回结构化的 `UnsupportedFeature`：`--backend auto` 会打印一行原因并显式降级到自包含 VM 包（`--backend vm`），`--backend native` 直接失败，不会静默产出解释器级产物。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
 
 ## 13. 异步 async/await
 

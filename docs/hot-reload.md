@@ -26,13 +26,15 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 `Vm::load(project, preserve_hot)` 在 `preserve_hot = true` 时（`interp.rs`）：
 
 1. 先克隆旧工程的全局表；旧工程中 `hot = true` 的全局进入候选保留集。
-2. 遍历新工程全局：
-   - hot 全局：若旧值存在且类型匹配（`value_type_matches`），保留旧值并**跳过初始化表达式**；类型不匹配则回退默认值。
+2. 遍历新工程全局，逐个经 `migrate_hot_value` 迁移：
+   - 标量种类/位宽匹配：保留旧值，**跳过初始化表达式**。
+   - class 实例 / List / Map：按字段名递归迁移（见 §1.6）。
+   - 任一槽位类型不兼容：**拒绝本次换装**，VM 整体回滚到旧工程/旧全局/旧函数表/旧结构表/旧 `reload_count`，旧模块继续服务；诊断命名冲突槽位与 expected/found 类型。
    - 非 hot 全局：取类型默认值，再执行初始化表达式。
-3. 初始化失败时回滚：旧工程、旧全局表、旧函数表、旧结构体表与旧 `reload_count` 全部恢复，本次重装不生效。
+3. 初始化失败时同样回滚：旧工程、旧全局表、旧函数表、旧结构体表与旧 `reload_count` 全部恢复，本次重装不生效。
 4. `reload_count` 在旧工程存在的前提下每次成功 `load` 加 1；首次加载不计数。
 
-类型匹配判定（`value_type_matches`）覆盖：`bool`、各宽度整型/无符号型、`float32`/`float64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，回退默认值。
+类型匹配判定覆盖：`bool`、各宽度整型/无符号型、`float32`/`float64`、`string`、`json`、数组、`List`、`Map`、`Set`、`Queue`、结构体对象；其余组合不匹配，拒绝换装（不再静默回退默认值）。完整判定矩阵见规格 R5c：整型拓宽保留、收窄须值能往返 `wrap`，`float64→float32` 须值能往返精度，跨种类（int↔float、int↔string、bool↔其他）一律拒绝。
 
 ### 1.3 CLI 文件监听与运行中整工程换入
 
@@ -69,26 +71,107 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 [wanglib] unload old + install new: <name> v<version> (N module(s)) in MS ms
 ```
 
-4. 归档损坏或 ABI 不匹配时打印 `[wanglib] reload rejected: ...`，旧模块继续运行。
+4. 归档损坏、ABI 不匹配或 capability 被拒时 watcher 打印 `[wang-host] hot-swap rejected: ...`，旧模块继续运行。
+5. 归档可装载但 schema 不兼容（字段/标量类型冲突、类被删除或重命名）时，VM 装载阶段回滚，打印 `` [wang] hot-swap rejected: `<全局>.<字段>`: expected <v2 类型>, found <旧类型>; old module kept serving ``；坏工程被丢弃，旧模块在原循环里继续跑，进程不重启。
 
 `vm.load(new_program, true)` 的实际装载语义：
 
 - 旧工程的函数表、类型表、非 hot 全局全部丢弃；旧模块独有的函数在新工程中不可见。
-- 新工程的函数、类型、全局全部装入；新代码完全接管。
-- `hot var` 按 §1.2 的类型匹配规则保留旧值。
+- 新工程的函数、类型、全局全部装入；新代码完全接管；方法改实现/新增/删除随整包 AST 替换生效。
+- `hot var` 按 §1.2 / §1.6 迁移；不兼容时整体拒绝回滚，不留半更新 VM。
 - 不做 C# `partial` 式新旧同名类型共存，也不保留旧模块函数供旧调用链继续执行。
 
 回归测试 `crates/wang-core/tests/language.rs::wanglib_reload_unloads_old_module_code` 验证：第一个 `.wanglib` 定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二个 `.wanglib` 定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2），并断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
 
-CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一路径替换为 v2 归档后，stderr 打印 `[wanglib] unload old + install new: v2 v0.1.0 ...`，stdout 切到 `v2:1:2`（`generation` 保留 1，新函数返回 2），旧函数不再执行。
+### 1.6 字段级 schema 迁移 [implemented]（2026-12-07 实测）
 
-`.wanglib` 是源码归档 + 解释执行，不是二进制；ABI 当前为 1，magic 为 `WANGLIB\x01` 后接 JSON header（entry/files/links）。
+`hot var` 持有 class 实例时，换包按**字段名**递归迁移，不整对象丢弃：
+
+| v1 → v2 变更 | 迁移行为 |
+|---|---|
+| 保留同名兼容字段 | 旧值递归迁移，跳过 v2 初始化表达式 |
+| 新增字段 | 取类型零值；字段带 `@default(<literal>)` 时取注解值 |
+| 删除字段 | 丢弃；stderr 打印 `` [wang] hot-swap: dropped field <name> `` |
+| 字段类型不兼容 | 拒绝换装 + 回滚，诊断命名字段与 expected/found 类型 |
+| 类被删除/重命名 | 拒绝换装 + 回滚 |
+
+List/Array 元素、Map 键值按容器元素类型递归迁移；Set/Queue/Json 种类匹配即沿用。
+
+示例（`examples/hotpatch/`）：v1 `Room { hp: int; owner: string }` → v2 `Room { hp: int; @default(3) level: int }`。端到端实测换装后 v2 行：
+
+```text
+v2 c=4 hp=120 level=3 label=v2-room extra=7
+```
+
+`hp=120` 由 v1 旧值累加而来，`level=3` 取 `@default(3)`，`owner` 已丢弃；stderr：
+
+```text
+[wang] hot-swap: dropped field owner
+```
+
+不兼容包（`hp` 由 int 改 string）拒绝证据（stderr 原文）：
+
+```text
+[wang] hot-swap rejected: `room.hp`: expected string, found int; old module kept serving
+```
+
+此时 stdout 不出现坏包的 `bad` 输出，v2 继续服务，进程 PID 不变。
+
+### 1.7 插件宿主与体积对比 [implemented 于 wang2cpp 路径；build-bin LLVM 后端 blocked]
+
+- AOT 二进制默认内嵌/旁置插件宿主；`WANG_PLUGIN` 存在时引导 `wang_host.dll`（Windows）/ `libwang_host.dylib` / `libwang_host.so` 装载 `.wanglib`，`WANG_PLUGIN_ONCE=1` 只装一次，默认 watch。
+- `--no-plugins` 不旁置宿主，无插件引导代码路径。
+- 2026-12-07 debug 构建实测（`examples/hotpatch/stub.wang`，`build-cpp`）：
+
+| 产物 | exe | 宿主 | 合计 |
+|---|---|---|---|
+| 默认（含宿主） | 0.54 MB | 8.75 MB（wang_host.dll，debug） | 9.29 MB |
+| `--no-plugins` | 0.54 MB | 无 | 0.54 MB |
+
+> [blocked] `build-bin` 的 LLVM/native 后端在当前仓库命中无关限制 “AOT does not support mutable globals yet”（AOT 车道并行改动中）；上表体积与插件引导来自 `build-cpp`（wang2cpp）路径。VM bundle（`--vm`/runtime 回退）不内嵌宿主，不读 `WANG_PLUGIN`。
+
+`.wanglib` 是源码归档 + 解释执行，不是二进制；ABI 当前为 2，magic 为 `WANGLIB\x01` 后接 JSON header（entry/files/links/required/policy）。
+
+### 1.8 并发换装安全 [implemented 于单解释线程模型]（2026-12-08 并发压测实测）
+
+- 新 program 只在语句安全点被取走：当前在途帧（含已接受连接的处理体）跑完旧代码后才落新版本，VM 不存在半切换状态。
+- 调度器 job 在提交时刻快照 `program` Arc：在飞 job 加载自己的快照跑旧代码，提交于换装之后的 job 才跑新版本。
+- 待装载程序存于互斥槽；`load` 同步完成——成功才整体替换工程/全局/函数/结构表，失败整体回滚；装载失败只打 stderr 诊断，不 panic 终止进程。
+- 边界：VM 为单解释线程，没有 OS 线程共享同一 VM；外部并发请求由连接/运行时模型驱动；async 调度器仍属 [planned]。网络句柄等宿主资源不随迁移自动重建，长驻服务把监听句柄放进 `hot var` 跨 `main` 重启保留。
+
+并发压测脚本 `tests\hotswap-concurrent.ps1`：3 个 worker job 持续调用插件业务函数，期间 v1 → v2 换装，再覆盖不兼容包；断言在飞 v1 job 跑完旧快照、新 job 跑 v2、无 panic/无失败 job、hot 计数延续、bad 被拒绝后 v2 继续服务。
+
+### 1.9 常驻服务动态切业务插件实测 [implemented 解释器 VM + AOT 宿主路径]（2026-12-08 端到端实测）
+
+`tests\hotswap-server.ps1`：长跑 TCP 回环服务，业务体在插件内；3 个 runspace 客户端持续发请求，中途 v1 → v2，再覆盖不兼容 bad 包。实测统计（debug 构建）：
+
+| 阶段 | 断言 |
+|---|---|
+| v1 基线 | 响应带 `v1` 标签，hot 计数累加 |
+| 换装 v2 | 响应切到 `v2` 标签；计数从 v1 延续（不重置）；进程 PID 不变 |
+| 覆盖 bad | 拒绝诊断命名冲突槽位；v2 继续应答；bad 不产生任何响应 |
+| 全程 | 最终失败请求数为 0 |
+
+fixture：`examples/hotpatch/srv_v1.wang` / `srv_v2.wang` / `srv_bad.wang`。服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
+
+### 1.10 插件 capability gating [implemented 装载链路]（2026-12-08 实测）
+
+`.wanglib` header 记录归档 `required`（打包时从包导入收集的所需模块集合）与构建工程的 `[modules]` 策略快照 `policy`。装载前校验 `required ⊆ policy`（`allow` 列表 + `deny` 优先，规则同 `[modules]` 清单模型）；任一所需模块不在生效 allow 集合即拒绝装载：
+
+```text
+[wang-host] hot-swap rejected: <plugin.wanglib>: module gpu not allowed by profile default
+```
+
+- 拒绝走既有回滚路径：坏工程不发布，旧模块继续服务，进程不重启。
+- 策略默认取归档内烘焙快照；`LibPackage::check_capabilities(host_policy, profile)` 可由宿主传入工程清单覆盖。宿主侧传入本工程 manifest 仍属 pending（当前 AOT/嵌入宿主未携带工程清单）。
+- header 加字段属破坏变更，`.wanglib` ABI 升至 2；旧 ABI 1 归档装载时显式拒绝。
+- 实测：`tests/hotswap-smoke.ps1` 第三档 gate 归档（`required=["gpu"]`、`allow=["core"]`）被拒绝，v2 继续服务；单测 `crates/wang-core/tests/wanglib_gate.rs` 覆盖默认策略放行、allow 外拒绝、宿主策略覆盖、`open_bytes` 拒绝四例。
 
 ## 2. 语义边界：重载时各类状态的命运
 
 | 状态位置 | 示例 | 重载（`preserve_hot = true`）时的命运 | 依据 |
 |---|---|---|---|
-| hot 全局 | `hot var hp: int = 100;` | 类型匹配则保留旧值，跳过初始化；不匹配回退默认值 | `interp.rs` `load` / `value_type_matches` |
+| hot 全局 | `hot var hp: int = 100;` | 兼容则按 §1.6 迁移保留，跳过初始化；不兼容拒绝换装并回滚，旧模块继续服务 | `interp.rs` `load` / `migrate_hot_value` |
 | 非 hot 可变全局 | `var tick: int = 0;` | 重置为类型默认值，重新执行初始化表达式 | `interp.rs` `load` |
 | 不可变全局 | `let MAX_LEVEL = 60;` | 重载后按新工程的初始化表达式重建，不保留旧值 | `interp.rs` `load` |
 | 局部变量 | 函数体内 `let k = 3;` / `var y = 2;` | 不跨重载保留；换入后从新 `main` 重新开始，旧栈帧在安全点回卷时丢弃 | `interp.rs` 作用域表；`Vm::run` reload 分支 |
@@ -104,7 +187,7 @@ CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一�
 
 - **可复制、可比较**：保留路径只做类型匹配与值克隆，不做深序列化；容器内若持有循环引用，克隆行为受 `Rc<RefCell<..>>` 引用计数约束。
 - **幂等**：重载后脚本从 `main` 重新进入，hot 变量承载的是跨轮次必须延续的状态（血量、累计计数、缓存）；不承载只能在单次运行内推导的临时量。
-- **类型稳定**：热修时不要改 hot 变量的类型；改类型会命中"不匹配 → 回退默认值"，等于状态清零。
+- **类型稳定**：热修时不要改 hot 变量的类型；改类型会命中"不兼容 → 拒绝换装 + 回滚"，旧模块继续服务但新版装不上，需要走重启或迁移钩子。
 
 ### 3.2 版本化迁移钩子 [planned]
 
@@ -184,8 +267,9 @@ CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一�
 | 函数体修改（签名不变） | 兼容，允许热更（当前实现为整工程替换；模块级替换见第 4 节） |
 | 新增函数 / 新增可选字段 | 兼容，校验通过后可热更 |
 | 修改函数参数类型 / 返回类型 | 不兼容，拒绝热更，需重启或迁移钩子 |
-| 删除/重命名字段、改变字段类型 | 不兼容，拒绝热更，旧存档/对象需迁移 |
-| hot 全局改类型 | 不兼容；当前实现回退默认值，规划走 `@hot_migrate` |
+| 删除/重命名字段 | 删除字段兼容：旧值丢弃并记 dropped 行；重名字段按不兼容处理 | 字段改名按新字段+删除字段对待 |
+| 改变字段类型 | 不兼容，拒绝热更并回滚，旧模块继续服务；需重启或迁移钩子 |
+| hot 全局改类型 | 不兼容；拒绝换装 + 回滚，规划走 `@hot_migrate` |
 
 ## 6. 实操：验证进程内热重载
 
@@ -221,6 +305,6 @@ tick = 2, log = edited
 4. 核对行为：
    - `counter`（hot）跨重载累加：第二次为 2，第三次为 3；
    - `log`（非 hot）每次重载回到新文件中的初始值；
-   - 再改 `hot var counter` 的类型（例如改成 `float64`），类型不匹配，保留路径失效，计数回退默认值。
+   - 再改 `hot var counter` 的类型（例如改成 `float64`），类型不匹配，本次换装被拒绝并回滚，旧模块继续服务。
 
-5. 验证失败回滚：在脚本里写一个初始化即报错的全局（如除零），重载时旧工程状态不被替换，诊断通过 `render_diagnostics` 输出。
+5. 验证失败回滚：把替换包改成字段类型冲突（见 `examples/hotpatch/bad.wang`），装载被拒绝，旧工程状态不被替换，诊断通过 stderr 的 `hot-swap rejected` 行输出。端到端一键脚本：`pwsh tests\hotswap-smoke.ps1`。并发压测与常驻服务换装分别走 `pwsh tests\hotswap-concurrent.ps1`、`pwsh tests\hotswap-server.ps1`（三者均退出码 0 全绿）。

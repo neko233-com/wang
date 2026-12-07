@@ -30,7 +30,7 @@
 
 Wang 用 `class` 作为唯一的数据类型概念，替代 Go 的 `struct` 理解负担：字段、方法、注解都挂在同一个 `class` 上。`struct` 关键字保留为兼容写法，解析结果与 `class` 相同，但新代码统一写 `class`。
 
-纯数据类（字段以 `;` 结束，逗号仅为旧代码兼容）：
+纯数据类（字段以 `;` 结束）：
 
 ```wang
 class Vec2 {
@@ -78,7 +78,7 @@ while (count < limit) {
 
 括号是普通表达式括号，解释器与 AOT 都按同一语义处理；不加括号仍兼容，但新代码统一加。
 
-类型只使用 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float32`、`float64`。`i32` / `i64` / `f64` 等短名已删除，写了会直接报类型错误。
+类型只使用 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float32`、`float64`。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 等短名不解析，检查期报 `unknown type` 并提示对应全称，不要写短名。
 
 ```wang
 let count: int = 0;

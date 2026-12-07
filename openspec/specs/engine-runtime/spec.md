@@ -14,6 +14,7 @@
 | R4-serde-hooks | 组件序列化/反序列化钩子 | [planned] |
 | R5-world-lifecycle | 世界/场景生命周期与实体管理 | [planned] |
 | R6-reflection-only | 不得依赖反射之外的魔法 | [planned] |
+| R7-embed-abi | 嵌入宿主版本化 C ABI | [partial] |
 
 > 本 capability 全部为目标契约；落地前 MUST NOT 在文档或 README 中写成已支持。所有注解参数经 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md) R8 约定的 `reflect.*` 读取。
 
@@ -87,3 +88,20 @@
 
 #### 场景（目标）
 - **Given** 引擎注册表初始化，**When** 遍历 `Reflection.types/functions` 读取注解，**Then** 全部组件/系统/复制信息来自反射元数据，无编译器注入的隐藏表。
+
+### R7-embed-abi — 嵌入宿主版本化 C ABI [partial]
+
+目标契约：嵌入层 SHALL 提供版本化稳定 C ABI：句柄化引擎实例、eval / call / 归档加载 / 热更 / 宿主函数绑定 / 诊断回调；实例状态不跨句柄共享；`shutdown` 后重建不得残留旧全局与热变量。
+
+- 依据：`crates/wang-embed/`；ABI 表与错误码见 [`../../../docs/embedding.md`](../../../docs/embedding.md) 第 6 节
+- 约束 1：ABI 布局不兼容变更 MUST 提升 `wang_embed_abi_version`；v1 为唯一口径，不做历史兼容层。
+- 约束 2：跨边界字符串 MUST 以指针 + 长度传递；错误 MUST 经诊断回调给出 `code / module / path / message` 结构化字段，不得靠 panic 冒泡跨边界。
+- 约束 3：容器、class 实例、json、fn 引用跨边界为 `[planned]`；v1 返回不支持错误码，MUST NOT 隐式扁平化。
+- 约束 4：单线程模式 MUST 不阻塞宿主线程；OS 线程协程池 gating 与 wasm32 协作调度队列属于 core 侧后续项。
+- 已落地（宿主模拟测试）：多实例隔离、domain reload、结构化错误回调、宿主函数绑定、热更成功 / 失败回滚、单线程 host 阻塞降级。
+- 未落地：容器值映射、FS 沙箱路径 capability 拦截、WebGL wasm 宿主桥接与浏览器内逐值一致验证。
+
+#### 场景（已落地）
+- **Given** 两个引擎实例交错调用各自脚本，**When** 分别查询同名函数，**Then** 各自返回本实例结果，函数表 / 全局 / 输出缓冲互不串扰。
+- **Given** 实例 A 已加载脚本并调用成功，**When** `shutdown` 后新建实例 B，**Then** B 上调用 A 的函数返回 `NO_FUNCTION`，旧全局不可见。
+- **Given** 载入 schema 不兼容的热更归档，**When** 热更被拒绝，**Then** 旧程序继续服务，旧函数仍可调用。

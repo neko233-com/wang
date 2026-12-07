@@ -25,6 +25,7 @@ try {
 
     Copy-Item "scripts\install.ps1" "site\install.ps1" -Force
     Copy-Item "scripts\install.sh" "site\install.sh" -Force
+    Copy-Item "install.cmd" "site\install.cmd" -Force
     Copy-Item "LICENSE" "site\LICENSE" -Force
 
     # Add a small way back to the marketing site on the generated playground.

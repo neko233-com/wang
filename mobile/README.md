@@ -12,6 +12,24 @@ checks, rollback storage, and the dedicated VM thread.
    or `WangHost.runWatch(path)` from a background thread.
 4. Put platform-tagged archives in app-private storage; reject `target != android`.
 
+### Offline playground APK
+
+`mobile/android/playground` is a standalone WebView shell around the same
+`wang build --target wasm` playground used by the website. It serves
+`index.html`, `wang_wasm.wasm` and the highlight assets from APK assets through
+`WebViewClient.shouldInterceptRequest`, so it works offline and needs no
+`INTERNET` permission.
+
+```powershell
+# JDK 17 + Android SDK 35 (platform + build-tools 35.0.0)
+.\scripts\build-apk.ps1 -Jdk "C:\path\to\jdk-17"
+# -> dist\wang-playground.apk (debug-signed, side-loadable)
+```
+
+If `target\debug\wang.exe` is missing, the script reuses the committed
+`site\playground` bundle. `-SkipAssets` reuses an existing
+`mobile\android\playground\assets\playground` tree.
+
 ## iOS
 
 1. Build `wang-host` as a static library for `aarch64-apple-ios` and

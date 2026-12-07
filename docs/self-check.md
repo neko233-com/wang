@@ -29,7 +29,7 @@
 | 全部测试 | `cargo test --workspace` | 通过；workspace 共 59 个测试 |
 | 格式化 | `wang format . --check` | `53 file(s) checked, 0 formatted` |
 | 示例检查 | `wang check` 逐个跑 `examples/**/*.wang` | 20 个全部通过 |
-| 并行测试 | `wang test examples\tests.wang -j 8` | 11 passed，1 skipped，12 total，8 threads |
+| 并行测试 | `wang test examples\tests.test.wang -j 8` | 13 passed，1 skipped，14 total |
 | 数组字面量 | `let xs = [1, 2, 3]` / `[1, 2.5, 3]` | 解释器输出 `2` / `3.5`；AOT 同输出；新增 core 回归 |
 | 解释器样例 | hello / tour / async / gc / interface / logging | 输出与文档基线一致 |
 | AOT 对齐 | hello / class / tour / gc / interface / logging / generics | 七类 stdout 与解释器逐字节一致 |
@@ -53,8 +53,8 @@
 | AOT TCP / UDP | `wang build-cpp examples/net.wang` 后运行 | `tcp got=ping`、`udp got=pong` |
 | AOT WebSocket | AOT `examples/ws_echo.wang` 服务端 + `examples/ws_client.wang` 客户端 | 服务端 `recv=hello`，客户端 `reply=echo:hello`，退出码 0 |
 | AOT 泛型类 | `class Box<T>` / `Pair<T,U>` 编译 native | AOT 输出 `42`，与解释器一致 |
-| mock | `wang test examples\mock.wang -j 3`；`mock_registry_replaces_values` | 3 passed；`mock.set/get/has/clear` 通过 |
-| 内置官方包 | datetime / cron / cli / stopwatch 的 `wang test` + 解释器 / AOT / Wasm / `.wanglib` | datetime 7 + cron 5 + cli 3 + stopwatch 4 通过；`examples/stdlib_datetime_cron.wang` 与 `examples/stdlib_cli.wang` 解释器与 AOT 输出逐行一致；Wasm smoke 通过（含 cli） |
+| mock | `wang test examples\mock.test.wang -j 3`；`mock_registry_replaces_values` | 3 passed；`mock.set/get/has/clear` 通过 |
+| 内置官方包 | `wang test crates\wang-core\stdlib\tests -j 4` 递归发现 datetime / cron / cli / stopwatch 的 `*.test.wang` + 解释器 / AOT / Wasm / `.wanglib` | datetime 7 + cron 5 + cli 3 + stopwatch 4 通过；`examples/stdlib_datetime_cron.wang` 与 `examples/stdlib_cli.wang` 解释器与 AOT 输出逐行一致；Wasm smoke 通过（含 cli） |
 | Go 风格语法 | `examples\syntax_style.wang` 解释器 + AOT；`cargo test -p wang-core --test language` | 解释器与 AOT 均输出 `alive: Neko`、`count=3 token=255 ratio=1.5`；43 个语言测试通过；class 字段 `;`、`if (cond)`、`int`/`byte`/`float64`、`any`、`readonly`、只读集合已可用；指针仍 `[planned]` |
 | 外部官方库 | 5 个库的 `wang test` + AOT smoke | redis 3 / mysql 3 / cache 3 / guava 6 / dborm 6 通过；外部库 AOT smoke 通过（mysql 仅 SQL builder，dborm 仅 pool/session/builder，wire client 均未实现）；redis 真实 TCP mock 在 AOT 下输出 `PONG`/`bar`/`true` |
 | 官方库目录 | `.\scripts\sync-libraries.ps1`；`git -C libraries/<lib> log/tag` | 5 个外部仓库均 `[keep]`，`main` 与 tag 已推送 GitHub；`wang-datetime` / `wang-cron` / `wang-cli` 为冻结镜像，不在同步清单 |
@@ -74,7 +74,7 @@
 | AOT `net.*` / `ws.*` | `[implemented]`（`ws://`） | TCP/UDP 与 WebSocket 客户端/服务端已内置 C++ 实现；`wss://`/TLS 仍拒绝 |
 | AOT `compress.*` / `http.*` | `[partial]`（TLS 边界） | compress 已内置 stored DEFLATE 往返；`http.get/post` 与 `http.serve` 支持 `http://`；`https://`/TLS 仍拒绝；uuid/crypto 已内置 C++ 运行时 |
 | HTTP 路由 / streaming / HTTP/2 | `[planned]` | `http.serve` 只有单连接串行 handler，没有路由、streaming、HTTP/2 |
-| 一等公民 mock 库 | `[planned]` | 当前支持 `assert` / `assert_eq` / `assert_ne`、`@skip` 与“接口 + 假类”替换（`examples/mock.wang`）；自动 mock 生成需闭包/函数值 |
+| 一等公民 mock 库 | `[planned]` | 当前支持 `assert` / `assert_eq` / `assert_ne`、`@skip` 与“接口 + 假类”替换（`examples/mock.test.wang`）；自动 mock 生成需闭包/函数值 |
 | CSPRNG UUID | `[planned]` | `uuid.new` / `uuid.v7` 当前用 VM 进程 RNG，不是密码学安全随机源 |
 | Wasm 网络 / 协程 | `[planned]` | wasm 只保证纯计算与 console 日志 |
 | Android / iOS 宿主桥接 | `[partial]` | target-tagged `.wanglib` 已通；`mobile/android` Kotlin+JNI C、`mobile/ios` Swift 桥接源码已提供；NDK/Xcode 打包与签名由 App 负责 |

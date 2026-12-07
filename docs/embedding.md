@@ -75,7 +75,7 @@ pub fn load(
 - `program`：`Build.program` 的克隆（`Arc`，廉价共享）。
 - `preserve_hot`：是否在重装时保留 `hot var` 全局的旧值。
   - `false`：全部全局按类型取默认值，再执行各自的初始化表达式。CLI 首次 `wang run` 用的就是 `false`。
-  - `true`：旧工程中标记为 `hot` 的全局，若旧值与新工程类型匹配（`value_type_matches`），则保留旧值并跳过其初始化表达式；非 hot 全局一律重置。类型不匹配时回退为默认值。细节与边界见 [`./hot-reload.md`](./hot-reload.md)。
+  - `true`：旧工程中标记为 `hot` 的全局按字段名递归迁移到新 schema（标量按类型匹配，class 实例逐字段迁移，新字段取零值或 `@default`）；兼容则保留旧值并跳过其初始化表达式，非 hot 全局一律重置。任一槽位类型不匹配时本次 `load` 整体回滚并返回诊断，旧工程继续服务。细节与边界见 [`./hot-reload.md`](./hot-reload.md)。
 
 ### 1.4 `reload_count`、退出码与单函数调用
 
@@ -175,3 +175,82 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | wasm C ABI 导出（`wang_run` / `wang_run_bundle` / `wang_alloc` / `wang_free` / `wang_abi_version`） | `[implemented]` 骨架 | `wang-wasm/src/lib.rs`；已随产物打包，浏览器内运行验证待补 | 内存与字符串方案见第 4 节 |
 | `wang_call` / `wang_compile` 导出 | `[planned]` | 单函数调用与句柄复用未实现 | 见第 4 节 |
 | 引擎原生函数批量注册表 | `[planned]` | 目前仅逐个 `call_extern` 分派 | 后续随引擎运行时落地 |
+
+## 6. 稳定 C ABI 嵌入层（`wang-embed`）
+
+> 代码：`crates/wang-embed/`（`cdylib` + `staticlib` + `rlib`）。面向 Unity / 原生宿主 / 移动 App 的稳定边界；ABI 版本号 `wang_embed_abi_version()`，当前为 **1**。头文件与 C# 包装样例见 [`../examples/embed/`](../examples/embed/)。
+> 状态标签：`[implemented]` / `[partial]` / `[planned]`。Rust 侧嵌入 API 仍见第 1–3 节；本节只描述跨语言 C ABI。
+
+### 6.1 设计约束
+
+- **无全局可变状态**：引擎状态（全局表、函数表、宿主注册表、输出缓冲、错误回调）全部挂在 `WangEngine*` 句柄上。两个实例在同一线程交错调用互不串状态（测试 `two_instances_are_isolated`）。解释器实例非线程安全，宿主应按线程绑定句柄；core 层 channel / task / logger 注册表是进程级 OnceLock 表，不属于引擎实例状态。
+- **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后 `wang_embed_init` 的新实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
+- **字符串边界**：所有跨边界字符串为指针 + 长度，不依赖 NUL 结尾；返回字符串由引擎持有，在下一次同句柄调用前有效。
+- **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
+- **值映射**：v1 ABI 只映射标量与字符串；容器（array/list/map/set/queue）、class 实例、json、fn 引用返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
+
+### 6.2 ABI 函数表
+
+| 函数 | 入参 | 返回 | 状态 |
+|---|---|---|---|
+| `wang_embed_abi_version()` | — | `uint32` ABI 版本 | `[implemented]` |
+| `wang_embed_init(cfg)` | `const WangConfig*`（可为 null） | `WangEngine*`；配置非法返回 null | `[implemented]` |
+| `wang_embed_shutdown(engine)` | `WangEngine*` | void；彻底释放，可再次 init | `[implemented]` |
+| `wang_embed_eval(engine, src, src_len, out)` | 源码字节段；`WangValue* out`（可空） | `int32` 状态码；`out` 接 `main` 返回值 | `[implemented]` |
+| `wang_embed_load_bytecode(engine, buf, len)` | `.wanglib` 归档镜像字节段 | `int32` 状态码 | `[implemented]` |
+| `wang_embed_call(engine, module, module_len, func, func_len, args, argc, out)` | 模块名（可空 = 入口模块）、函数名、参数数组；`args` 可空当 `argc == 0` | `int32` 状态码；`out` 接返回值 | `[implemented]` |
+| `wang_embed_register_host_fn(engine, name, name_len, fn, user)` | `extern fn` 名、`WangHostFn` 回调、`user` 指针 | `int32` 状态码 | `[implemented]` |
+| `wang_embed_hot_reload(engine, buf, len)` | 新 `.wanglib` 镜像 | `int32` 状态码；失败保留旧程序服务 | `[implemented]` |
+| `wang_embed_set_error_cb(engine, cb, user)` | 诊断回调、`user` 指针 | void | `[implemented]` |
+
+### 6.3 错误码
+
+| 码 | 名称 | 含义 |
+|---|---|---|
+| 0 | `WANG_OK` | 成功 |
+| 1 | `WANG_ERR_NULL` | 必需指针为空 |
+| 2 | `WANG_ERR_INVALID` | 配置或参数布局非法（如非 UTF-8 字符串） |
+| 3 | `WANG_ERR_COMPILE` | 解析 / 类型检查失败 |
+| 4 | `WANG_ERR_RUNTIME` | 执行期错误；含热更 schema 不兼容回滚 |
+| 5 | `WANG_ERR_NO_FUNCTION` | 模块或函数不存在 |
+| 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值类型不可映射（容器 / 实例 / fn 引用） |
+| 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
+| 8 | `WANG_ERR_UNKNOWN` | 其他内部失败 |
+
+### 6.4 `WangConfig` 字段
+
+| 字段 | 类型 | 含义 | 状态 |
+|---|---|---|---|
+| `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]` 占位：已存储；`fs.*` 路径 capability 校验待 FS 车道落地 |
+| `allowed_modules` / `allowed_count` | 字符串数组 | 允许的包名白名单；空 = 仅内置包 | `[partial]` 占位：已存储；导入拦截待落地 |
+| `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`time.sleep_ms`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
+| `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
+
+### 6.5 单线程 / WebGL 语义
+
+- `single_thread = 1` 时：`sleep_ms` 不再阻塞宿主线程，降级为空操作并在引擎侧记录一条违规；`read_line` 返回空；不读取进程环境变量。
+- 含 channel 的小程序在宿主模拟测试中跑通，事件顺序确定（测试 `single_thread_runs_channel_program_and_degrades_sleep`）。
+- **未落地** `[planned]`：wasm32 协作调度队列（`go` / `task.launch` 在浏览器单线程下的 FIFO 排空）；真 Unity WebGL 构建产物与 JS 宿主桥接 `[blocked]`，需要 wasm 目标链路补齐后实测。
+- 低分配：1000 次重复 `call` 后存活堆槽位与工作集不线性增长（测试 `repeated_calls_do_not_leak_heap`，实测数据见发布报告）。
+
+### 6.6 Unity 接入步骤
+
+1. 按目标平台 `cargo build -p wang-embed --release`，原生库放入 `Assets/Plugins/<平台>/`。
+2. 引入 `examples/embed/WangEmbed.cs`；启动时 `Create(singleThread: false)`，每脚本上下文一个实例，不跨线程共享。
+3. 业务代码打成 `.wanglib` 经 `LoadBytecode` 加载；热更走 `HotReload`，失败自动保留旧版。
+4. 引擎能力（实体查询、音效、UI）经 `RegisterHostFn` 绑定到 Wang `extern fn`。
+5. 场景退出 `Dispose()`；需要重置全局状态时销毁实例再新建（domain reload）。
+
+### 6.7 嵌入能力 × 状态（wang-embed 层）
+
+| 能力 | 状态 | 依据 | 备注 |
+|---|---|---|---|
+| 句柄化多实例、实例间隔离 | `[implemented]` | `engine.rs`；测试 `two_instances_are_isolated` | 句柄非线程安全 |
+| domain reload（shutdown + init 重置） | `[implemented]` | 测试 `domain_reload_drops_old_state` | 旧全局 / 函数不可见 |
+| 结构化错误回调、确定性诊断 | `[implemented]` | `abi.rs` `WangError`；测试 `error_callback_receives_compile_and_runtime_diagnostics` | 同输入同诊断 |
+| 宿主函数注册与回调 | `[implemented]` | `host.rs` `call_extern`；测试 `host_function_registered_and_called` | 逐个名字绑定 |
+| 归档加载与整包热更回滚 | `[implemented]` | `wanglib::open_bytes` + `load(..., true)`；测试 `hot_reload_swaps_and_rolls_back_on_failure` | 失败保留旧版 |
+| 单线程阻塞降级 | `[partial]` | `EmbedHost::sleep_ms` 降级 + `blocked` 记录 | 协程线程池 gating 待 core |
+| 容器 / 实例值跨边界 | `[planned]` | v1 仅标量 + 字符串 | 后续以 JSON 为边界补齐 |
+| FS 沙箱路径 capability | `[partial]` 占位 | 配置字段已存 | 待 FS 车道 |
+| WebGL wasm 宿主桥接 | `[blocked]` | 依赖 wasm 目标链路 | 需浏览器内逐值一致验证 |

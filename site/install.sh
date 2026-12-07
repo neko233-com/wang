@@ -25,8 +25,8 @@ Usage: install.sh [options]
 
 Examples:
   curl -fsSL https://wang.neko233.com/install.sh | sh
-  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v0.1.0
-  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0
+  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.0
+  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
 EOF
 }
 

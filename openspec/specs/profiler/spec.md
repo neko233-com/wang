@@ -11,6 +11,8 @@
 | R1-instrumentation | 解释器函数级 inclusive 采样 | [implemented] |
 | R2-cli | `wang pprof` 文本与 JSON 输出 | [implemented] |
 | R3-boundaries | 采样语义与边界 | [implemented] |
+| R4-worker-aggregation | 跨 worker 共享 sink 聚合 | [implemented] |
+| R5-otel-bridge | OTel 事件接口与 OTLP/JSON 序列化 | [partial] |
 
 ---
 
@@ -51,3 +53,27 @@ profiler MUST 是 opt-in 的解释器能力；普通 `wang run` MUST NOT 启用�
 #### 场景
 - **Given** `wang run examples/hello.wang`，**When** 观察输出，**Then** 不出现 `profile:` 行。
 - **Given** `wang pprof` 文档，**When** 描述输出，**Then** 使用 "inclusive wall time"，不写成 "CPU profile"。
+
+### R4-worker-aggregation — 跨 worker 共享 sink 聚合 [implemented]
+
+profiler MUST 使用进程级共享 sink：入口 VM 启用 profiler 时安装共享状态，调度器 worker VM 将样本写入同一聚合状态，并按 `main` / `worker-<index>` 打标。报告中的调用计数与 inclusive 时间 MUST 合并所有 tag。
+
+- 依据：`profiler.rs::activate_global/global/Profiler::attach/record_shared`；`interp.rs` invoke 挂钩的 global 回退分支；`scheduler.rs::worker_loop` 的 `set_profiler_tag`
+- 约束：非 worker VM 在未启用 profiler 时 MUST NOT 回退写入全局 sink（避免测试/嵌入场景跨 VM 串数据）。
+- 约束：JSON 必须保持 `wang-pprof/1` 既有字段；core 侧 `workers()` / `worker_samples()` 暴露分 tag 计数，CLI JSON 顶层 `workers` 字段由 CLI 车道补齐。
+- 约束：每个 `enable_profiler()` 安装新的共享 inner；旧 VM 持有的 `Arc` 保活，保证同进程多次运行隔离。
+
+#### 场景
+- **Given** 4 个 `wang func worker(...)` 任务各调一次 `compute`，**When** `wang pprof --json`，**Then** `m0::worker` 与 `m0::compute` 的 `calls` 均为 4，`m0::main` 为 1，`samples = 9`。
+
+### R5-otel-bridge — OTel 事件接口与 OTLP/JSON 序列化 [partial]
+
+core MUST 提供默认关闭的轻量事件 sink：span start/end、counter、histogram；禁用时 MUST 只做 relaxed atomic 判断、不分配。sink MUST 能序列化为与 `wang-otel::otlp_json` 同构的 OTLP-ish JSON（`resource` / `metrics[]` / `spans[]`）。
+
+- 依据：`profiler.rs::OtelSink`、`otel_global/otel_enabled`；`interp.rs` invoke 的 `wang.invocations` counter 挂钩
+- 约束：网络导出（collector 连接、批量、重试、TLS）MUST 标 `[planned]`/`[partial]`，core 侧只做序列化，不得打开 socket。
+- 约束：Wang 语言侧 meter/tracer 对象由 `wang-otel` 库承接；core 不新增 `otel.*` 内置命名空间（内置命名空间改动走 builtins 车道）。
+- 约束：AOT 产物当前无 OTel 插桩；接入点设计记录在车道报告，代码实现归 AOT 车道。
+
+#### 场景
+- **Given** 启用 sink 后写入一个 counter 与一个 span，**When** `export_json()`，**Then** 文档含 `resource.service.name = "wang"`、counter 条目与 span 条目，且可被 `serde_json` 解析。

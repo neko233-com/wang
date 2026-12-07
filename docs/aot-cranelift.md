@@ -1,8 +1,26 @@
 # Cranelift AOT：`wang build-bin`
 
-> 状态：**[implemented: core subset]**。`wang build-bin` 默认走 Cranelift AOT，不再内嵌 `.wanglib`，不再启动 VM。旧行为保留为 `wang build-bin --vm`。
+> 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend auto|native|vm` 选择，默认 `auto`。
 >
-> `wang build-cpp`（wang2cpp → C++）仍是覆盖完整语言面的原生后端，见 [`./aot.md`](./aot.md)。本文只描述 `crates/wang-aot`。
+> `wang build-cpp`（wang2cpp → C++）仍是覆盖完整语言面的原生后端，见 [`./aot.md`](./aot.md)。本文只描述 `crates/wang-aot` 与 `crates/wang-cli/src/bundle.rs`。
+
+## 0. 两条后端路径与边界
+
+| 维度 | native 后端（Cranelift AOT） | vm 后端（自包含 bundle） |
+|---|---|---|
+| 产物 | 单文件原生可执行文件 | 当前 `wang` 运行时副本 + 尾部 `.wanglib` 载荷 + 固定 trailer |
+| 执行方式 | 机器码直跑，无解释器 | 启动时读 trailer，负载交给内置 VM 解释执行 |
+| 工具链依赖 | 宿主 C/C++ 工具链：Windows 走 MSVC（`vcvars64.bat` → `cl`），其它平台走 `cc` / `$CC`，交叉走 `TARGET_CC` | **零工具链**：不调用任何编译器、链接器，也不依赖同目录运行时文件；只读取 `current_exe()` |
+| 语言覆盖 | 本文 3.1 子集；3.2 特性构建期报错 | 完整语言面（与解释器一致） |
+| 性能定位 | 接近原生；无解释器分派与堆值装箱成本 | 解释器级别；启动与内存成本等于运行时本身 |
+| 产物体积（本机 debug，hello，见 §7） | 0.14 MB（`--no-plugins`）/ 8.91 MB（内嵌宿主） | 25.48 MB（内嵌整个 debug 运行时） |
+| 失败语义 | 见 §3.2 与 §8：错误结构化分类；只有工具链问题允许降级，特性缺失/配置错误必须显式失败 | 不触发原生代码生成；打包失败按 IO/归档错误上报 |
+
+**禁止静默降级**：native 失败后不会偷偷换成 vm bundle。CLI 依据 `wang_aot::AotError::is_degradable_to_vm()` 判定：
+
+- `auto`：仅当错误属于工具链缺失/工具链执行失败时，才提示并降级到 vm bundle；特性缺失、目标无效、配置错误直接失败。
+- `native`：native 失败一律显式报错，不降级。
+- `vm`：跳过 native，直接打 bundle。
 
 ## 1. 为什么单独写 Cranelift 后端
 
@@ -38,6 +56,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 | `crates/wang-aot/src/lib.rs` | 可达函数收集、签名、表达式/语句 lowering、`main` 包装、对象发射、链接 |
 | `crates/wang-aot/src/runtime.c` | `WangStr`、字符串拼接/格式化、`io.print*`、panic、插件 bootstrap |
 | `crates/wang-cli/src/main.rs` | `build-bin` 参数与 AOT/`--vm` 分流 |
+| `crates/wang-cli/src/native_test.rs` | `wang test --native`：测试发现、`build_test_bin` 调用、结果解析与汇总 |
 | `crates/wang-core/src/checker.rs` | 共享的 `CheckedProject`、`FnDef`、`Res` |
 
 ## 3. 当前支持子集
@@ -52,6 +71,8 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 表达式：整数、浮点、布尔、字符串字面量、字符串插值 `"{expr}"`、变量、一元 `-` / `!`、算术、比较、`&&` / `||`、cast、函数调用。
 - 字符串：`+`、`==` / `!=`、`<` / `<=` / `>` / `>=`；插值中的 `int` / `uint` / `float` / `bool` / `string` 会转字符串。
 - 内建：`io.print`、`io.println`，支持 `string` / 整数 / 浮点 / `bool`。
+- 断言：`assert(cond)`、`assert_eq(a, b)`、`assert_ne(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
+- 编码：`crypto.hex_encode(string) -> string`（小写 hex）、`crypto.hex_decode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
 - `wang func`、`task.launch`、`task.launch_with`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
 - 协作取消：`cancel.token`、`token.cancel`、`task.cancel`、`task.join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
@@ -67,27 +88,149 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 除 `io.print*`、`time.*`、`channel.*`、`task.*`、`cancel.*` 外的多数内置库命名空间。
 - `main(args: [string])`。
 
-遇到不支持的特性时，编译器打印 `AOT does not support ...` 的具体原因。非交叉的 `build-bin` 随后回退到自包含 VM 包（stderr 明确提示）；`--target` 交叉构建直接失败；`--vm` 可在一开始就强制 bundle。`build-cpp` 仍是完整语言面的原生路径（需要 C++ 工具链）。
+遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或走 `build-cpp`（wang2cpp，完整语言面，需要 C++ 工具链）。`--target` 交叉构建失败同样直接上报。
+
+### 3.3 错误分类（供 CLI 判定是否降级）
+
+`wang_aot::build_bin` 返回 [`AotError`](../crates/wang-aot/src/lib.rs)，结构化分类，不靠匹配错误字符串：
+
+| `AotErrorKind` | 含义 | 可降级到 vm bundle | 附带修复建议 |
+|---|---|---|---|
+| `UnsupportedFeature` | 源码用了 native 后端不支持的语言特性 | 否 | 无 |
+| `ToolchainMissing` | 找不到 C 编译器 / 链接器 / MSVC 环境 | 是 | 有（安装命令或环境变量设置） |
+| `ToolchainFailure` | 工具链已找到，但编译/链接命令失败 | 是 | 转发工具链 stderr |
+| `Config` | 目标三元组非法、路径/IO 等配置问题 | 否 | 无 |
+
+判定方法：`error.is_degradable_to_vm()`；取分类：`error.kind()`；取可执行建议：`error.suggestion()`。CLI 侧禁止再用错误文本猜分类（旧的字符串匹配 `aot_error_kind` 已废弃）。
 
 ## 4. 命令
 
 ```powershell
-# 默认：Cranelift AOT
+# 默认（auto）：先试 native，仅工具链问题才提示并降级 vm bundle
 wang build-bin examples\hello.wang -o build
 .\build\hello.exe
 
+# 只走 native：失败直接报错，不降级
+wang build-bin examples\hello.wang --backend native -o build\native
+
+# 直接打 vm bundle（零工具链，解释执行）
+wang build-bin examples\tour.wang --backend vm -o build\vm
+
 # 高性能网关：编译掉插件 bootstrap
 wang build-bin examples\hello.wang -o build\gateway --no-plugins
-
-# 旧 VM 包（运行时 + 内嵌 .wanglib）
-wang build-bin examples\tour.wang -o build\vm --vm
 
 # 交叉编译（需要目标 C 工具链）
 $env:TARGET_CC = "x86_64-linux-gnu-gcc"
 wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-gnu --no-plugins
 ```
 
-`--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`。
+`--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。
+
+### 4.1 工具链探测（Windows）
+
+native 链接/编译按以下顺序定位 MSVC 环境：
+
+1. 环境变量 `WANG_MSVC`：可直接指向 `vcvars64.bat`，或指向 Visual Studio 安装根目录（自动拼接 `VC/Auxiliary/Build/vcvars64.bat`）；
+2. `vswhere.exe`（`ProgramFiles(x86)\Microsoft Visual Studio\Installer\vswhere.exe`）取最新安装；
+3. 默认 VS 2022/2019 安装根（Community / Professional / Enterprise / BuildTools）。
+
+三者都找不到时返回 `ToolchainMissing`，建议文本给出安装「Desktop development with C++」工作负载或设置 `WANG_MSVC` 的具体命令。非 Windows 探测 `CC`（默认 `cc`）；交叉构建探测 `TARGET_CC` → `CC_<triple>` → `cc`。
+
+### 4.2 `wang test --native`：用原生 AOT 二进制跑测试
+
+解释器测试跑在 VM 里；`--native` 路径把每个 `*.test.wang` 编成**一个**原生测试可执行文件，`main` 依次调用选中的 `@test` 函数，不经过解释器，也不静默回退 VM。
+
+库 API（`crates/wang-aot/src/lib.rs`）：
+
+```rust
+pub fn build_test_bin(
+    build: &wang_core::driver::Build,
+    out_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, AotError>
+```
+
+用例选择规则与解释器测试器一致：
+
+- 注解 `@test` / `@Test`；`@skip` / `@ignore` 排除；
+- 跳过带参数、`extern`、无函数体的函数；
+- 按函数名排序，只编译从这些用例可达的函数（测试文件不需要 `main`）。
+
+产物与输出：
+
+- 每个文件一个原生 exe，落在系统临时目录 `<temp>/wang-native-tests/<stem>-<hash>/`（Windows 为 `%TEMP%\wang-native-tests\`，不依赖 CWD，不污染源码树）；子目录名含源文件绝对路径的 FNV 哈希，不同文件并发也不会写到同一目录；
+- 构建失败时半成品 `.exe` / `.obj` / `.wang-aot` 缓存目录当场删除，不留半个产物；文件跑完后临时目录一并清理；
+- 二进制逐用例打印 `test <name> ... ok` 或 `test <name> ... FAILED`，失败诊断写到 stderr；
+- 退出码：全部通过 0；有用例失败 1。
+
+断言与失败语义：
+
+- `assert` / `assert_eq` / `assert_ne` 失败时，运行时记录诊断与失败标志并**正常返回**；native 模型没有异常展开，失败点之后的语句仍会执行（切片限制，不等同解释器的抛异常回退）。
+- 非测试二进制里调用失败入口仍按历史行为 `abort()`。
+- 文件用了后端不支持的特性时，`build_test_bin` 返回 `UnsupportedFeature`，**不产出可用二进制**；CLI 测试器把这类文件计入 `unsupported`，不算测试失败。
+
+CLI 侧汇总（`crates/wang-cli/src/native_test.rs`，由 CLI 车道接线 `wang test --native`）：
+
+```text
+native: X passed, Y failed, Z unsupported, N file(s)
+```
+
+- `X` / `Y`：二进制输出里的 `ok` / `FAILED` 用例数；进程退出码非零也计失败；
+- `Z`：解析检查失败或 `UnsupportedFeature` 的文件数；工具链缺失/链接失败属于真实构建错误，直接报错中止，不计入 `unsupported`；
+- `filter` 按用例名子串过滤；`-v` 透传被测程序 stdout。
+
+已知限制（本轮切片）：
+
+- 用例在单个原生进程内**顺序**执行；`-j` 并行参数被接受但忽略；
+- 断言比较只覆盖整数 / 浮点 / `bool` / `string`；容器、数组、类型相等不在支持面；
+- `panic` 内建仍未支持；测试文件若 import 复杂内置包，整文件归为 `unsupported`。
+
+## 原生测试覆盖率（2026-12-07 普查）
+
+普查命令（仓库根，debug CLI）：
+
+```powershell
+.\target\debug\wang.exe test . --native -j 8
+```
+
+扫描范围：仓库内全部 `*.test.wang`（stdlib 测试 + examples + libraries 镜像）；每个文件在 native 后端独立构建并运行，首个不支持点即归类为 unsupported。
+
+### 总体数字
+
+| 口径 | 文件数 | passed | failed | unsupported |
+|---|---|---|---|---|
+| 普查基线（补 hex 之前） | 24 | 0 | 0 | 24 |
+| 复测（补 `crypto.hex_encode/hex_decode` 之后） | 24 | 0 | 0 | 24 |
+
+### unsupported 原因归类（基线）
+
+| 类别 | 数量 | 说明 |
+|---|---|---|
+| 类型缺失 | 22 | `cl_type` 拒绝非标量 / 非字符串类型（容器、JSON 值、具名结构体、数组） |
+| builtin 缺失 | 2 | `mock.set`、`crypto.hex_encode` |
+| 构造缺失 | 0 | 本轮无此类首错 |
+| 其它 | 0 | 本轮无此类首错 |
+
+### 类型缺失 Top 榜
+
+| 类型 / 原因 | 次数 | 代表文件 |
+|---|---|---|
+| `json` 动态值 | 5 | `test_csv`、`test_jwt`、`test_kafka`、`test_prometheus`、`test_redis` |
+| `List<int64>` | 3 | `cron.test`、`test_bmsg`、`test_cron` |
+| `DateTime` | 3 | `datetime.test`、`tests.test`、`test_datetime` |
+| `[string]` 数组 | 2 | `test_guava`、`test_mysql` |
+| `Progress` | 2 | `cli.test`、`test_cli` |
+| 其它具名类型（`Stopwatch` / `LegacyPoint` / `Cache` / `Snowflake` / `Message` / `Dialect` / `Packet`） | 7 | 各 1 个文件 |
+
+### builtin 缺失
+
+| builtin | 次数 | 代表文件 | 复测状态 |
+|---|---|---|---|
+| `mock.set` | 1 | `mock.test.wang` | 未补：依赖 class/interface 与 VM 注册表，属类型系统面 |
+| `crypto.hex_encode` | 1 | `test_pg.test.wang` | 已补；复测该文件错误推进到下一层「mutable globals」 |
+
+### 结论
+
+当前 Cranelift native 后端能原生跑通的，是**只含标量算术 / 比较 / 字符串、`io.print*` 与断言、不碰容器/类/外部值类型**的程序；仓库内真实业务测试文件全部卡在类型系统面（容器、JSON 值、具名结构体、数组）。builtin 缺口是次要矛盾——补单个标量 builtin 不会翻转任何整文件，因为其后仍被类型缺口阻塞。类型系统面（容器 / JSON / 类 / 数组）是覆盖率的主要瓶颈。
 
 ## 5. 插件：默认开启，可编译关闭
 
@@ -107,7 +250,7 @@ AOT 产物默认带 `wang_plugin_bootstrap()`：
 - 用不带 `WANG_PLUGINS` 宏的 `runtime.c` 编译缓存；
 - 不复制、不追加 `wang_host` 到可执行文件或输出目录。
 
-这适合高性能网关：没有 `dlopen`，没有宿主解压，二进制的启动路径只剩 AOT `main`。Windows hello-world 实测：默认内嵌宿主约 3.6 MiB，`--no-plugins` 约 140 KiB。
+这适合高性能网关：没有 `dlopen`，没有宿主解压，二进制的启动路径只剩 AOT `main`。本机 debug 实测：内嵌宿主 8.91 MB，`--no-plugins` 0.14 MB（见 §7）。
 
 ### 5.1 插件边界
 
@@ -143,38 +286,129 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 - 用户程序每次重新发射 `.obj` / `.o`，再由链接器生成可执行文件；
 - Windows 原生链接使用 MSVC，Unix 使用 `cc`；交叉使用 `TARGET_CC`。
 
-本机实测（Windows x64，release CLI，2026-12-07）：
+本机实测（Windows x64，debug CLI，2026-12-07，`examples/hello.wang`）：
 
-| 产物 | 体积 |
-|---|---|
-| `build-bin` hello（内嵌插件宿主） | 约 3.48 MB，单文件 |
-| `build-bin` hello（`--no-plugins`） | 约 0.14 MB，单文件 |
-| `build-cpp` hello | 约 0.54 MB |
+| 产物 | 体积 | 说明 |
+|---|---|---|
+| vm bundle `hello.exe` | 25.48 MB | 内嵌整个 debug `wang` 运行时 + `.wanglib` 载荷 |
+| native `hello.exe`（plugins on） | 8.91 MB | 尾部追加 `wang_host.dll`（8.75 MB） |
+| native `hello.exe`（`--no-plugins`） | 0.14 MB | 无宿主、无 CRT 动态依赖 |
+| 缓存内 `runtime_*.obj` | 0.05 MB（53.94 KB） | 基础 C 运行时目标文件，按 hash 复用 |
 
-体积会随程序、优化和链接器变化；这里只记录量级，不作为跨机器承诺。
+体积会随程序、优化级别和链接器变化；debug 运行时本身远大于 release，这里只记录本机量级，不作为跨机器承诺。
 
-## 8. 测试
+## 8. 链接路径调研：native 能否不经 C 编译器
+
+目标：在没有 MSVC/`cl` 的机器上也能链接出 native 产物。三条路径均已评估，结论如下。
+
+### 8.1 发布期预编译 `runtime_<target>.o`，`include_bytes!` 内嵌，运行时只链接 —— `[blocked]`
+
+- 思路：CI 发布时按目标三元组把 `runtime.c` 预编译成 `.obj/.o`，CLI 内嵌字节；用户机器省掉 C 编译，只剩链接。
+- 实测基础运行时目标文件仅 0.05 MB（53.94 KB），体积可行。
+- 阻塞点：
+  1. 任务 thunk 是**每程序生成的 C 胶水**（`wang_task_thunk_N(void *raw)` 调 extern Cranelift 符号），签名随程序变，无法预编译；只要程序用 `task.launch`，仍需 C 编译器编 thunk，或把 thunk 改由 Cranelift 直接发射成第二个目标文件（较大重构）。
+  2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库纪律禁止把二进制资产直接提交主仓库。
+- 降级方案：保持现状（用户机 C 编译器编 runtime，缓存复用）；无工具链时走 vm bundle。
+
+### 8.2 自带 `lld-link` —— `[blocked]`
+
+- rustup 工具链内 `gcc-ld/lld-link.exe` 仅 0.32 MB，但实测脱离 `rust-lld.exe` 启动即报错：`lld-wrapper: error running rust-lld child process: 系统找不到指定的文件`。它是 wrapper shim，不是独立链接器；独立 LLD 需另从 LLVM release 取并 vendoring 进 CLI（本机未安装，未测体积，不写数字）。
+- 残留依赖：即便换成 LLD 链接，MSVC CRT 导入库（`libvcruntime`/`libcmt`）与 Windows SDK 导入库（`kernel32.lib` 等，位于 `Windows Kits\10\Lib\<sdk>\um\x64`）仍必须在 `LIB` 路径上；没有 VS/SDK 的机器链接照样失败。
+- 降级方案：现状 vcvars → `cl` 链路；vm bundle。
+
+### 8.3 复用 rustc 自带 `rust-lld` —— `[blocked]`
+
+- 实测 `rust-lld.exe` 116.91 MB（122,592,768 字节），不可内嵌进 CLI；同样依赖 MSVC/SDK 导入库。体积不可接受，排除。
+
+### 8.4 结论
+
+当前 native 后端在 Windows 上仍要求本机存在 MSVC 工具链（VS Build Tools 或 SDK）；「零工具链出 native 二进制」三条路径本轮均未落地。零工具链可用的只有 vm bundle（§0）。正面自研路线见 §8.5。
+
+### 8.5 自研静态链接器路线（目标机零工具链） `[partial]`
+
+目标：目标机不装 MSVC / cc / Rust；产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接。全目标覆盖：Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。
+
+**现状（2026-12-08 本机实测）**：Win x64 **hello 切片已端到端跑通**。自研链接器模块 `crates/wang-aot/src/linker/{mod,coff}.rs`，`link()` 在未设 `WANG_AOT_CC=1`、非交叉编译且 Windows x64 时走 `self_link`，不探测 MSVC、不写 `.bat`、不调 `cmd`；`WANG_AOT_CC=1` 保留旧 cl/cc 调试链路。干净 PATH（仅 `C:\Windows\System32`）下 `wang build-bin examples/hello.wang -o build/selflink --backend native --no-plugins` 出 exe，运行输出 `hello wang, total = 10`、退出 0，体积 0.01 MB；`cargo test -p wang-aot` 2 passed、`cargo test -p wang-cli` 17+2 passed。内部链接器错误归类 `AotErrorKind::LinkerInternal`，**不可降级 VM**（缺陷必须显式暴露）。
+
+**目标状态表**：
+
+| 目标 | 格式 | 自研链接 | 运行时 freestanding | 证据 / 阻塞 |
+|---|---|---|---|---|
+| Windows x64 | PE32+ | `[implemented]`（hello 切片） | `[implemented]`（hello 子集） | 干净 PATH 自链 hello 输出 `hello wang, total = 10` 退出 0。关键修复：产物无基址重定位段，文件头置 `RELOCS_STRIPPED`、关 `DYNAMIC_BASE`，强制按首选基址 `0x140000000` 映射；此前 loader 重定位到非首选基址导致绝对 VA 失效、运行期 `0xC0000005`。`tour.wang`/`gc.wang` 在代码生成阶段被类型系统拒绝（struct 等），非链接器阻塞；plugins 宿主提取/加载未实现，`wang_plugin_bootstrap` 桩返回 -1 交回 main。 |
+| Windows ARM64 | PE32+ | `[blocked]` | `[blocked]` | 同上 + ARM64 PE 重定位（`ARM64_RELOC_BRANCH26/ADDENDUM64/…`）；本机无 ARM64 原生验证环境 |
+| Linux x86_64-musl | ELF64 | `[blocked]` | `[blocked]` | 需 ELF 合并 + `R_X86_64_PC32/PLT32/64` + 直接 syscall；本机非 Linux，须 CI/容器验证，不伪造 |
+| Linux aarch64-musl | ELF64 | `[blocked]` | `[blocked]` | ARM64 ELF 重定位；须 CI 验证 |
+| macOS x64 | Mach-O 64 | `[blocked]` | `[blocked]` | Mach-O 头 / 装载命令 / `X86_64_RELOC_*`；须 macOS 验证 |
+| macOS ARM64 | Mach-O 64 | `[blocked]` | `[blocked]` | `ARM64_RELOC_*`；须 macOS 验证 |
+
+**A. 运行时去 CRT 清单（当前 `runtime.c` 依赖面）**：
+
+- 堆：`malloc/calloc/free` → 平台原语（Windows `VirtualAlloc/VirtualFree`；Linux `mmap/munmap`；macOS `mmap`）自建 bump / 分区堆。
+- IO：`stdout/stderr`、`fwrite/fputs/fputc/printf/snprintf/fflush`、文件 `fopen/fread/fwrite/fclose/fseek` → `WriteFile` / `write` 系统调用；数字转字符串手写。
+- 字符串：`memcpy/memcmp/memset/strchr/strcmp/strerror` 手写内联。
+- 线程 / 同步：Windows 已直接用 kernel32（`CreateThread` / `CRITICAL_SECTION` / `CONDITION_VARIABLE`）；非 Windows 去 pthread → Linux `clone` + `futex`（macOS 方案暂缺，阻塞）。
+- TLS：`__declspec(thread)` / `_Thread_local` 在 freestanding 下由链接器分配 TLS 目录。
+- 插件段（`dlopen` / `GetProcAddress` / 自解析 trailer）：`--no-plugins` 路径先裁掉；plugins 模式随链接器二期。
+- 入口：自写启动桩（`mainCRTStartup` / `_start`），调生成的 `main` 后 `ExitProcess` / 退出 syscall；不依赖 CRT 启动代码。
+- 约束：运行时源文件不得出现 `<stdio.h>` / `<stdlib.h>` / `<pthread.h>` / `<dlfcn.h>` 等 CRT 头。
+
+**B. 链接器组件（每格式）**：
+
+1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
+2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
+3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
+4. 运行时目标文件预编译：dev 期本机 `cl /Zl /GS- /DWANG_FREESTANDING` 预编译 `.obj` 内嵌 `crates/wang-aot/assets/`；发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+
+**C. 落地顺序**：
+
+1. **Windows x64 纵向切片**：`hello.wang` 已在干净 PATH（无 `cl/cc/rustc/lld`）下自链运行、与解释器逐字节一致；`tour.wang`/`gc.wang` 待类型系统放开后同口径验证。
+2. **Linux x86_64-musl 静态 ELF**：能产出，`file` 显示 `statically linked`；本机无 Linux，须 CI/容器验证。
+3. **ARM64（Win/Linux/macOS）与 macOS x64**：先列确切阻塞（缺哪段重定位 / 哪段启动代码），再逐项补。
+
+**D. 兼容**：
+
+- 旧 `cl` / `cc` 路径保留为显式调试选项；默认路径切到自研链接器后不得再有静默降级。
+- 内部链接器错误归类 `LinkerInternal`，不可降级 VM。
+
+**阻塞点与降级**：
+
+- Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② plugins-on 的宿主提取与 `LoadLibrary`/`dlopen` 绑定未在 freestanding 实现；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
+- 降级：`WANG_AOT_CC=1` 走旧宿主 C 工具链 debug 路径；无工具链时显式 `--vm` 出 bundle。自研链接器缺陷归 `LinkerInternal`，不静默降级。
+- thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `task.launch` 程序仍需 C 编译。
+
+## 9. 测试
 
 `crates/wang-cli/tests/cli_tools.rs` 覆盖：
 
 - `build-bin` 默认产出可执行文件并与解释器输出一致；
 - 默认构建把插件宿主嵌进可执行文件，不产生 `wang_host` 伴随文件；
 - 递归 + `for` + 字符串插值；
-- 不支持的 `class` 会打印原因并回退到自包含 VM 包（非 `--target`）；
-- `--vm` 仍能产出 VM 包并运行；
+- 不支持的 `class` 在 `native`/`auto` 后端显式失败，不静默降级出 VM 包；
+- `--backend vm` 仍能产出 VM 包并运行；
 - `build-bin --mode lib` 拒绝；
 - `build-cpp --no-plugins` 不复制宿主。
+
+`crates/wang-cli/src/bundle.rs` 单测覆盖：载荷逐字节往返（含非 UTF8/ NUL 二进制）、纯运行时无载荷、损坏 trailer 拒绝、零长度载荷拒绝、bundle 套 bundle 替换旧 trailer、trailer 单独存在不构成 bundle、运行时与产物同路径拒绝。
+
+原生测试链路本机实测（2026-12-07，Windows x64，VS2022）：
+
+- 通过用例：`test add_and_compare ... ok`、`test string_equal ... ok`，退出 0；
+- 失败用例：stderr `assertion failed`，stdout `test fails_on_purpose ... FAILED`，退出 1；
+- 不支持用例（数组）：`UnsupportedFeature: AOT does not support type `[int32]` yet`，不产出二进制；
+- 目录汇总：`native: 2 passed, 1 failed, 1 unsupported, 3 file(s)`。
+
+临时本机 harness（需 MSVC）在验证后已从 `crates/wang-aot/tests/` 移除，避免无工具链的 CI 被卡住；`wang-aot` 常驻单测只覆盖纯函数注解判定。
 
 AOT 语义回归命令：
 
 ```powershell
-cargo test -p wang-cli --test cli_tools
-cargo test --workspace
+cargo test -p wang-aot -p wang-cli
+cargo check --workspace
 ```
 
-新增 AOT 特性时，至少补一个“解释器输出 == AOT 输出”的用例；错误路径要断言构建失败，而不是只看退出码。
+新增 AOT 特性时，至少补一个“解释器输出 == AOT 输出”的用例；错误路径要断言构建失败与错误分类，而不是只看退出码。
 
-## 9. 后续
+## 10. 后续
 
 - `main(args: [string])` 与 `os.args()`；
 - 类/字段/方法/容器；

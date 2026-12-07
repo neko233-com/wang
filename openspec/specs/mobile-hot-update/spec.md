@@ -44,10 +44,11 @@
 
 Android 宿主 MUST 以 JNI 嵌入 VM，并把 VM 调用放在非 UI 线程；iOS 宿主 MUST 以静态库 + C/Objective-C 包装层嵌入；宿主 MUST 校验归档哈希并保留上一版本回滚槽；平台 API MUST 留在已签名原生壳内。
 
-- 依据：`docs/mobile-hot-update.md`、`mobile/include/wang_host.h`、`mobile/android/WangHost.kt` + `wang_host_jni.c`、`mobile/ios/WangHost.swift`；`wang-host` 可构建 cdylib/staticlib。移动端二进制需用 Android NDK / Xcode 工具链自行构建
+- 依据：`docs/mobile-hot-update.md`、`docs/embedding.md` 第 6 节、`crates/wang-embed/`（稳定 C ABI，`cdylib` + `staticlib` + `rlib`：句柄化实例、eval / call / 归档加载 / 热更 / 宿主函数绑定 / 诊断回调）、`mobile/include/wang_host.h`、`mobile/android/WangHost.kt` + `wang_host_jni.c`、`mobile/ios/WangHost.swift`；旧 `wang-host` 同样可构建 cdylib/staticlib。移动端二进制需用 Android NDK / Xcode 工具链自行构建
 - 约束：仓库提供桥接源码与 C ABI，App 负责打包、签名、下载与 VM 线程；不得写成“开箱即用”。
 - 约束：`.wanglib` MUST NOT 携带或加载原生动态库。
-- 约束：移动端 VM 必须支持 `unload()` 后再 `load()`，宿主需处理加载失败回滚。
+- 约束：移动端 VM 必须支持 `unload()` 后再 `load()`（对应 `wang_embed_shutdown` + `wang_embed_init` 的 domain reload），宿主需处理加载失败回滚；`wang_embed_hot_reload` 失败时旧程序继续服务。
+- 约束：wang-embed 句柄非线程安全；移动端调用必须放在宿主指定的单一线程上，UI 线程不得阻塞。
 
 #### 场景（目标）
 - **Given** Android 宿主已集成 JNI，**When** 加载 `android` 标记归档并调用入口函数，**Then** 业务逻辑执行，UI 线程不被阻塞。

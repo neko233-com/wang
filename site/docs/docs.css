@@ -27,10 +27,10 @@
 .docs-section pre .comment { color: #5f676d; }
 .docs-section pre .t-out { color: #c9c6bd; }
 .docs-section pre .t-hot { color: var(--acid); }
-.doc-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.doc-card { border: 1px solid var(--line); padding: 14px; }
+.doc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.doc-card { border: 1px solid var(--line); padding: 14px; min-width: 0; }
 .doc-card h4 { margin: 0 0 8px; font-family: var(--mono); font-size: 9px; color: var(--muted); font-weight: 400; }
-.doc-card pre { margin: 0; border: 0; padding: 0; background: none; font-size: 9px; }
+.doc-card pre { margin: 0; border: 0; padding: 0; background: none; font-size: 9px; overflow-x: auto; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); }
 table { width: 100%; border-collapse: collapse; font-size: 11.5px; min-width: 520px; }
 th, td { text-align: left; padding: 11px 13px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -47,13 +47,13 @@ td code { font-size: 10px; }
 .docs-next a:hover { color: var(--acid); }
 
 @media (max-width: 900px) {
-  .docs-shell { grid-template-columns: 1fr; padding-top: 98px; }
-  .docs-sidebar { position: static; display: flex; flex-wrap: wrap; gap: 0 18px; border-left: 0; border-bottom: 1px solid var(--line); padding: 0 0 16px; }
+  .docs-shell { grid-template-columns: minmax(0, 1fr); padding-top: 98px; }
+  .docs-sidebar { position: static; display: flex; flex-wrap: wrap; gap: 0 18px; border-left: 0; border-bottom: 1px solid var(--line); padding: 0 0 16px; min-width: 0; max-width: 100%; }
   .docs-side-title { width: 100%; margin: 10px 0 4px; }
-  .docs-sidebar a { font-size: 11px; }
-  .docs-main { max-width: none; }
+  .docs-sidebar a { font-size: 11px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .docs-main { max-width: none; min-width: 0; }
 }
 @media (max-width: 700px) {
-  .doc-cols { grid-template-columns: 1fr; }
+  .doc-cols { grid-template-columns: minmax(0, 1fr); }
   .docs-section { padding: 34px 0; }
 }

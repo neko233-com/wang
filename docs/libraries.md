@@ -58,20 +58,37 @@ branches, and local paths, so the parent repository only needs a catalog.
 
 ### Catalog
 
+Entries marked `local-only` have no reachable GitHub remote yet: there is no published tag, and the current version lives in that library's own `wang.toml`.
+
 | Repository | Tag | Status | Interpreter | AOT | Purpose |
 |---|---|---|---|---|---|
-| `wang-redis` | `v0.2.0` | implemented | yes | yes | RESP2 client over TCP: strings, hashes, lists, keys, scan, pipeline, offline RESP codec |
-| `wang-cache` | `v0.2.0` | implemented | yes | yes | In-process TTL cache with optional LRU capacity |
+| `wang-redis` | `v0.1.0` | implemented | yes | yes | RESP2 client over TCP: strings, hashes, lists, keys, scan, pipeline, offline RESP codec |
+| `wang-cache` | `v0.1.0` | implemented | yes | yes | In-process TTL cache with optional LRU capacity |
 | `wang-guava` | `v0.1.0` | implemented | yes | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
-| `wang-orm` | `v0.2.0-alpha.1` | partial | yes (DDL/CRUD/memory) | yes (DDL/CRUD/memory) | Metadata-driven ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over pg/mysql, raw SQL; no relations or lazy loading |
-| `wang-pg` | `v0.1.0` | partial | yes | yes | PostgreSQL wire client: startup, SCRAM-SHA-256, simple query text results; no TLS or extended protocol |
-| `wang-mysql` | `v0.3.0-alpha.1` | partial | yes | yes | MySQL wire client: handshake, native / caching_sha2 fast auth, COM_QUERY text results; plus SQL builders |
-| `wang-kafka` | `v0.1.0-alpha.1` | partial | yes (codec) | yes (codec) | Kafka wire codec: primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
-| `wang-jwt` | `v0.1.0` | implemented | yes | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
-| `wang-id` | `v0.1.0` | implemented | yes | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
-| `wang-csv` | `v0.1.0` | implemented | yes | yes | RFC 4180 CSV parse/stringify: quoted fields, CRLF, BOM, object rows |
-| `wang-mail` | `v0.1.0` | implemented | yes | yes | MIME message builder (RFC 2047 header, base64 body, dot stuffing) and SMTP commands |
-| `wang-prometheus` | `v0.1.0` | implemented | yes | yes | Prometheus text-format registry: counters, gauges, histograms, labels |
+| `wang-orm` | local-only | partial | yes (DDL/CRUD/memory) | yes (DDL/CRUD/memory) | Metadata-driven ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over pg/mysql, raw SQL; no relations or lazy loading |
+| `wang-pg` | local-only | partial | yes | yes | PostgreSQL wire client: startup, SCRAM-SHA-256, simple query text results; no TLS or extended protocol |
+| `wang-mysql` | `v0.1.0-alpha.1` | partial | yes | yes | MySQL wire client: handshake, native / caching_sha2 fast auth, COM_QUERY text results; plus SQL builders |
+| `wang-kafka` | local-only | partial | yes (codec) | yes (codec) | Kafka wire codec: primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
+| `wang-jwt` | local-only | implemented | yes | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
+| `wang-id` | local-only | implemented | yes | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
+| `wang-csv` | local-only | implemented | yes | yes | RFC 4180 CSV parse/stringify: quoted fields, CRLF, BOM, object rows |
+| `wang-mail` | local-only | implemented | yes | yes | MIME message builder (RFC 2047 header, base64 body, dot stuffing) and SMTP commands |
+| `wang-prometheus` | local-only | implemented | yes | yes | Prometheus text-format registry: counters, gauges, histograms, labels |
+| `wang-bytemsg233` | local-only | partial | yes | yes | bytemsg233 wire subset: varint, zigzag, field header, length-delimited strings/bytes, fixed32/64; no schema compiler or codegen |
+| `wang-qcp` | local-only | partial | yes | yes | QCP packet frame codec aligned to qcp-lib-go with CRC32 IEEE; UDP transport, ARQ, session and multi-path blocked |
+| `wang-url` | local-only | implemented | yes | yes | URL parse/build, percent escape/unescape and query encoding/decoding |
+| `wang-base64` | local-only | implemented | yes | yes | Standard and URL-safe Base64 codec with shape validation |
+| `wang-semver` | local-only | implemented | yes | yes | Semantic version parse, compare and validity check |
+| `wang-retry` | local-only | implemented | yes | yes | Exponential/linear backoff planning with optional jitter; does not sleep |
+| `wang-pool` | local-only | implemented | yes | yes | Generic idle/leased object pool with FIFO handout and idle/leased accounting |
+| `wang-ringbuffer` | local-only | implemented | yes | yes | Fixed-capacity overwrite ring buffer, FIFO pop/peek |
+| `wang-bloom` | local-only | implemented | yes | yes | Bloom filter, configurable capacity and false-positive rate |
+| `wang-validation` | local-only | implemented | yes | yes | Email/URL/phone/numeric/range validators and validation result records |
+| `wang-log` | local-only | implemented | yes | yes | In-memory structured logger, levels, derived fields and record formatters |
+| `wang-otel` | local-only | partial | yes | yes | OTEL metrics (counter/gauge/histogram) and spans with OTLP-ish JSON serializer; OTLP network export blocked |
+| `wang-timeutil` | local-only | implemented | yes | yes | Duration parse/format, leap-year and days-in-month helpers |
+| `wang-uuid` | local-only | implemented | yes | yes | UUID shape validation, version/variant inspection and generator wrappers |
+| `wang-http` | local-only | partial | yes | yes | Request/response builders, segment router and descriptors; offline-testable, no live socket |
 
 "Implemented" means the listed surface has tests and both the interpreter and
 AOT smoke pass. It does not mean every feature in the library's README is
@@ -132,9 +149,10 @@ The parent repository does not vendor library contents.
 ```
 
 Each child directory is a normal Git repository with its own `origin`. The
-eleven external repositories are published on GitHub with `main` and version; `wang-pg` and `wang-orm` are local-only until their first authorized push,
-tags; consumers can pin a tag, a commit, or a local `path`. A missing remote
-still produces a warning and leaves local work intact.
+external repositories published on GitHub carry `main` and a version tag; the
+rest are local-only until their first authorized push. Consumers can pin a tag,
+a commit, or a local `path`. A missing remote still produces a warning and
+leaves local work intact.
 
 ### Library rules
 
@@ -162,11 +180,13 @@ wang task aot-libraries
 ```
 
 `test-builtin` runs datetime 7, cron 5, cli 3 and stopwatch 4 tests. `test-libraries` runs
-the 82 external library tests (redis 6, pg 5, mysql 9, cache 7, guava 6, orm 7,
-kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6). `aot-libraries` builds and
-runs the AOT smoke for the built-in packages plus all twelve external
-repositories; the wang-pg, wang-mysql and wang-orm smokes cover codecs, SQL
-generation and offline auth vectors, not a live connection. A real Postgres
+the 154 external library tests: the existing 97 (redis 6, pg 5, mysql 9, cache 7,
+guava 6, orm 7, kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6, bytemsg233 11,
+qcp 4) plus 57 new offline utilities (url 5, base64 5, semver 5, retry 4, pool 3,
+ringbuffer 4, bloom 3, validation 5, log 4, otel 5, timeutil 4, uuid 4, http 6).
+`aot-libraries` builds and runs the AOT smoke for the built-in packages plus all
+external repositories; the wang-pg, wang-mysql and wang-orm smokes cover codecs,
+SQL generation and offline auth vectors, not a live connection. A real Postgres
 loopback was run manually against `wang-pg` and `wang-orm` on 2026-12-07; no
 MySQL server was available locally.
 
@@ -235,6 +255,31 @@ than hidden:
 - `wang-prometheus` renders the text exposition format. It is a registry, not an
   HTTP endpoint: serve `registry.render()` from your own handler, and there is
   no pushgateway or OpenMetrics protobuf support.
+- `wang-otel` is the generic telemetry entry point. It keeps the OTEL signal
+  model (metrics + traces) and serializes collected data to OTLP-ish JSON. It
+  does not speak the OTLP HTTP/gRPC wire protocol: `export_http` is a
+  `[partial]` stub that records the intended endpoint without opening a socket.
+  Division of labor with `wang-prometheus`: `wang-prometheus` renders the
+  Prometheus text exposition format for pull scrapers; `wang-otel` owns the
+  counter/gauge/histogram and span model that would later ship to an OTLP
+  collector.
+- `wang-http` builds request/response text and matches segment routes only. It
+  has no connection pool, timeout, retry, middleware chain, HTTP/2, streaming or
+  TLS; actual I/O goes through the builtin `http` client/serve at the caller.
+- `wang-url`, `wang-base64`, `wang-semver`, `wang-retry`, `wang-pool`,
+  `wang-ringbuffer`, `wang-bloom`, `wang-validation`, `wang-log`,
+  `wang-timeutil` and `wang-uuid` are pure in-process helpers: no network,
+  persistence, background sweeper or cross-process coordination. The builtin
+  `uuid.new()` / `uuid.v7()` is not a CSPRNG; `wang-uuid` validates and
+  inspects shapes but does not add cryptographic randomness.
+- `wang-bytemsg233` is a Wang-side runtime subset of the bytemsg233 Go wire
+  format, not the official toolchain. It covers varint/zigzag/field header/
+  length-delimited/fixed32/64 frames; packed/delta/bitset/string-list blocks,
+  schema parsing and codegen are out of scope.
+- `wang-qcp` implements only the QCP packet frame (header, SeqID/PathID/
+  Priority, CRC32 IEEE) aligned to `qcp-lib-go`. UDP transport, ARQ/Fast NACK,
+  0-RTT resume, anti-replay, connection migration, multi-path selection and
+  control/dispatch frames are blocked; see `libraries/wang-qcp/README.md`.
 - `datetime` does not embed the IANA time-zone database. It supports UTC and
   fixed offsets; DST and named zones are planned.
 - `cron` implements five fields. Seconds, aliases such as `@daily`, and

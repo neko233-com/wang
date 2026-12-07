@@ -1,6 +1,15 @@
-# Wang installer for Windows.
+﻿# Wang installer for Windows.
 # Keeps every installed version under C:\Languages\wang\versions and switches
 # the "current" junction. Supports update and rollback without reinstalling.
+#
+# Entrypoints:
+#   - install.cmd (next to this script in a release/site package): double-click
+#     or run from CMD; it launches this script with -ExecutionPolicy Bypass.
+#   - PowerShell one-liner that bypasses the default Restricted policy:
+#       powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+#
+# A Restricted/AllSigned policy blocks the script at load time, before any line
+# below runs; that block cannot be undone from inside this script.
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
@@ -14,6 +23,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# --- ExecutionPolicy self-check ---------------------------------------------
+# If we got here, this process was allowed to load the script. Still surface the
+# policy so a user whose own shell refuses can copy the one-line bypass. The
+# Security module can fail to autoload under some hosts; skip the hint then.
+$EffectivePolicy = ""
+try { $EffectivePolicy = (Get-ExecutionPolicy -ErrorAction Stop) } catch { $EffectivePolicy = "" }
+if ($EffectivePolicy -in @("Restricted", "AllSigned")) {
+    Write-Host ""
+    Write-Host "[wang] PowerShell ExecutionPolicy is '$EffectivePolicy'." -ForegroundColor Yellow
+    Write-Host "Directly running .\install.ps1 is blocked before the script starts." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "Run it with a one-shot bypass instead:" -ForegroundColor Yellow
+    Write-Host '  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1' -ForegroundColor Green
+    Write-Host ""
+    Write-Host "Or download and run in one line:" -ForegroundColor Yellow
+    Write-Host '  powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"' -ForegroundColor Green
+    Write-Host ""
+}
 
 $Repo = "neko233-com/wang"
 $Api = "https://api.github.com/repos/$Repo/releases"

@@ -3,14 +3,22 @@
 > 回答"接下来做哪些官方库、按什么顺序、哪些现在做不了"。
 > 目录事实以 `libraries/libraries.json` 与 `docs/libraries.md` 为准；本文只排优先级与范围。
 > 状态标签：`[implemented]` / `[partial]` / `[planned]` / `[blocked]`。
-> 基线：2026-12-07，外部库 12 个。
+> 基线：2026-12-07，外部库 14 个（12 个既有 + `wang-bytemsg233` / `wang-qcp` 两个子集库）。
+>
+> **2026-12-08 回写**：离线可测的通用工具库已铺到 13 个（url / base64 /
+> semver / retry / pool / ringbuffer / bloom / validation / log / otel /
+> timeutil / uuid / http），外部库合计 27 个；单测 169 全绿，抽样 AOT
+> 与解释器逐字节一致。`wang-otel` 落地最小 metrics + span 模型与 OTLP-ish
+> JSON 序列化，OTLP 网络导出仍为 `[partial]`；`wang-http` 只做构建/路由，
+> 不开 socket。下方 §6 原 `wang-otel [planned]` 按此口径改为 `[partial]`。
 >
 > **2026-12-07 回写**：B1（`net.tcp_send_hex` / `net.tcp_recv_hex`）、B2
 > （`reflect.new` / `reflect.field_set`）与 `crypto.sha1` 已落地，解释器与 AOT
-> 双端一致。`wang-pg v0.1.0` 已发布（SCRAM-SHA-256 + 简单查询）。
-> `wang-mysql v0.3.0-alpha.1` 已有 wire client（native password 与
+> 双端一致。`wang-pg`、`wang-orm` 代码在本地目录，但远端 404，目前为
+> local-only，无已发布 tag。
+> `wang-mysql v0.1.0-alpha.1` 已有 wire client（native password 与
 > caching_sha2 fast auth；full auth 需 TLS/RSA，显式拒绝）。
-> `wang-dborm` 已改名升级为 `wang-orm v0.2.0-alpha.1`：元数据 DSL、DDL、
+> `wang-dborm` 已改名升级为 `wang-orm`：元数据 DSL、DDL、
 > 只增迁移、CRUD SQL、pg/mysql 会话与原生 SQL。本文下方 `[planned]` 段落中，
 > 3.1 / 3.2 / 3.3 按此口径阅读，其余仍未开工。
 
@@ -36,6 +44,34 @@
 | B3 | TLS（`https://` / `wss://`） | AOT 与 stdlib 目前显式拒绝。S3、Mongo Atlas、云 Kafka、ES Cloud 全卡这里 | 大 | 远期，不在本路线图内承诺 |
 
 B1 的替代方案是语言级 `bytes` 值；改动面大（值类型、GC、三后端、序列化），不建议为了库去动。先用 hex 承载，库内部统一 `Writer`/`Reader` 处理 hex，等 `bytes` 立项再换底层。
+
+### 2.1 已落地的离线工具库（2026-12-08）
+
+下列库不依赖活服务、不发网络，单测与 AOT 冒烟均已通过；状态以
+`libraries/libraries.json` 为准。
+
+| 库 | 状态 | 范围 |
+|---|---|---|
+| `wang-url` | `[implemented]` | URL 解析/构建、百分号转义、query 编解码 |
+| `wang-base64` | `[implemented]` | 标准 / URL-safe Base64 编解码与形态校验 |
+| `wang-semver` | `[implemented]` | 语义版本解析、比较、合法性校验 |
+| `wang-retry` | `[implemented]` | 指数/线性退避策略规划，可选 jitter；不 sleep |
+| `wang-pool` | `[implemented]` | 通用空闲/借出对象池，FIFO 发放与计数 |
+| `wang-ringbuffer` | `[implemented]` | 定容量覆盖式环形缓冲，FIFO pop/peek |
+| `wang-bloom` | `[implemented]` | 布隆过滤器，容量与误报率可配 |
+| `wang-validation` | `[implemented]` | 邮箱/URL/手机号/数值/区间等校验器与结果记录 |
+| `wang-log` | `[implemented]` | 内存结构化日志，级别、派生字段、记录格式化 |
+| `wang-otel` | `[partial]` | metrics + span 模型与 OTLP-ish JSON；网络导出 blocked |
+| `wang-timeutil` | `[implemented]` | 时长解析/格式化、闰年、月天数 |
+| `wang-uuid` | `[implemented]` | UUID 形态校验、版本/变体判断、生成器封装 |
+| `wang-http` | `[partial]` | 请求/响应构建、分段路由、描述符；不开 socket |
+
+候选清单中本轮**未落地**的项（`[planned]`，未建空壳仓库）：
+
+- `wang-lru`、`wang-skiplist`：通用缓存淘汰与有序跳表，待排期。
+- `wang-toml`、`wang-yaml`：配置解析；内置已有 `yaml` 命名空间，独立库待评估是否重复。
+- `wang-metrics`：指标面由 `wang-otel` 的 counter/gauge/histogram 覆盖，不单列。
+- 雪花 ID：由既有 `wang-id` 覆盖，不另建 `wang-snowflake`。
 
 ## 3. 第一批：数据访问（最高优先）
 
@@ -151,7 +187,7 @@ pub class Player {
 |---|---|---|---|
 | `wang-protobuf` v0.1 | `[planned]`，依赖 B1 | wire format 编解码（varint/zigzag/length-delimited）；首版用手写 descriptor，不解析 `.proto` | 4–5 天 |
 | `wang-password` v0.1 | `[planned]` | 封装 `crypto.pbkdf2_sha256`（已有）+ 盐 + 常量时间比较；bcrypt 要 Blowfish、argon2 要 BLAKE2b，均无，明确不做 | 1–2 天 |
-| `wang-otel` v0.1 | `[planned]` | W3C `traceparent` 解析/生成、OTLP/HTTP JSON 导出、span 上下文；不做自动埋点 | 3 天 |
+| `wang-otel` v0.1 | `[partial]` | 已落地 counter/gauge/histogram、span start/end、OTLP-ish JSON 序列化；W3C `traceparent` 上下文、OTLP/HTTP 网络导出、自动埋点仍未做 | 已落地最小面，导出后续补 |
 | `wang-s3` v0.1 | `[blocked]` | SigV4 用现有 HMAC-SHA256 可算，但 S3 只走 HTTPS；等 B3 | 3–4 天（TLS 后） |
 
 ## 7. 明确不做 / 暂缓
@@ -197,3 +233,14 @@ build\aot-<lib>\smoke.exe
 1. `wang-orm` 新建仓库，还是把 `wang-dborm` 升格改名？建议新建，dborm 保持底层。
 2. 数据库优先 Postgres（可行）还是硬啃 MySQL（要先加 SHA1 或 TLS）？建议 Postgres。
 3. 是否批准 B1 / B2 两个核心小改动？它们是 Kafka、Mongo、ORM 的前置，不做就只能停在 codec。
+
+## 11. 第三方 Go / 多语言仓库结论（2026-12-07 审计）
+
+`neko233-com/bytemsg233` 与 `neko233-com/qcp` 都**没有 `wang.toml`，不是 Wang 库**，不能直接 `import`；下文不得写成“已接入官方仓库”。
+
+| 上游仓库 | 语言/形态 | Wang 侧落地 | 状态 |
+|---|---|---|---|
+| `bytemsg233` | Go：`.bmsg.json` DSL + 代码生成 + `pkg/binary` 编解码 | `libraries/wang-bytemsg233`：varint/zigzag/field header/length-delimited/fixed32/64 子集 + 往返测试 | `partial`：运行时编解码子集；无 schema 编译、无 codegen |
+| `qcp` | 多语言 submodule 仓库；参考实现 `qcp-lib-go`，核心 `qcp-core` 未在探针中初始化 | `libraries/wang-qcp`：Packet 帧头 + CRC32 IEEE 编解码，对齐 Go 参考 `Marshal/Unmarshal` | `partial`：仅帧编解码；UDP 传输、ARQ/Fast NACK、0-RTT resume、防重放、连接迁移、多路径、控制帧全部 `blocked`，解锁计划见库 README |
+
+阻塞共性：QCP 是 UDP 可靠协议，解释器侧尚无二进制安全的 UDP 收发原语；在 `bytes` 值或 UDP hex 传输落地前，客户端状态机不立项。bytemsg233 的块负载（packed/delta/bitset/string-list）与 DSL 解析列为后续可选子集。

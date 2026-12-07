@@ -5,7 +5,7 @@
   const API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
   const CACHE_KEY = "wang.releases.v1";
   const MIRROR_KEY = "wang.mirror.v1";
-  const FALLBACK_VERSION = "v0.1.0";
+  const FALLBACK_VERSION = "v1.0.0";
 
   const TARGETS = {
     windows: {
@@ -279,7 +279,7 @@
     }
     if (install) {
       install.textContent = state.os === "windows"
-        ? "irm https://wang.neko233.com/install.ps1 | iex"
+        ? 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\\install.ps1"'
         : "curl -fsSL https://wang.neko233.com/install.sh | sh";
     }
   }

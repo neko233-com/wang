@@ -15,7 +15,7 @@
 | R5-package-entry | 库包 `entry` 装载 | [implemented] |
 | R6-cli-commands | `new` / `add` / `get` / `clean` | [implemented] |
 | R7-offline-reuse | 离线复用缓存与清理 | [implemented] |
-| R8-tag-pinning | tag 不可变性风险与 commit pin | [partial] |
+| R8-tag-pinning | tag 不可变性风险与 commit pin | [implemented] |
 | R9-branch-support | branch 形态与 CLI 接线 | [partial] |
 
 ---
@@ -80,7 +80,7 @@ git 依赖 MUST 落到本地缓存：根目录取环境变量 `WANG_HOME`，缺�
 
 ### R6-cli-commands — `new` / `add` / `get` / `clean` [implemented]
 
-CLI MUST 提供：`wang new PATH [--lib]`（生成 `wang.toml` + `src/` + `.gitignore`）、`wang add NAME --git <url> [--tag <t>] | --path <p> [--project <dir>]`（追加 `[dependencies]` 条目）、`wang get [PATH]`（递归解析并写 lock，打印 `resolved N package(s)` 与各包路径）、`wang clean [PATH]`（删除 `build/` 与 `dist/`）。
+CLI MUST 提供：`wang new PATH [--lib]`（生成 `wang.toml` + `src/` + `.gitignore`）、`wang add NAME --git <url> [--tag <t>] | --path <p> [--project <dir>]`（追加 `[dependencies]` 条目）、`wang get [PATH] [--update]`（递归解析并写 lock，打印 `resolved N package(s)` 与各包路径；`--update` 刷新 rev 到当前 tip）、`wang clean [PATH]`（删除 `build/` 与 `dist/`）。
 
 - 依据：`crates/wang-cli/src/main.rs`（`cmd_new` / `cmd_add` / `cmd_get` / `cmd_clean`）
 - 约束：`wang new` 在目标已存在且非空时报 `<path> already exists and is not empty`；`wang add` 写入成功打印 `added dependency \`<name>\``；`.gitignore` 内容为 `/build/`、`/dist/`、`/wang.lock`；`wang add` 当前只写出 `git+tag`、纯 `git` 与 `path` 三种行形式，`branch` 形态需手编 TOML（见 R9）。
@@ -103,14 +103,18 @@ CLI MUST 提供：`wang new PATH [--lib]`（生成 `wang.toml` + `src/` + `.giti
 
 lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUST 读取 lock，并在调用方（`wang get` / `wang run` / `wang check` 的依赖装载）中强制缓存检出该 commit。
 
-- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`loader.rs` 依赖解析走 locked 版本）
+- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`refresh_to_tip` 供 `--update` 前进；`loader.rs` 依赖解析走 locked 版本）
 - 约束 1：缓存 HEAD 与 lock commit 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`。
 - 约束 2：拿不到 pin commit 时 MUST 报错并中止，不得回退到 tag 当前指向。
 - 约束 3：`wang.lock` 缺失时按 tag 克隆并重写 lock；当前 lock TOML 损坏时按无 lock 处理（后续应收紧为显式诊断）。
+- 约束 4：普通 `wang get`（未带 `--update`）MUST 保留既有 lock 条目的 `commit`，重写 lock 时沿用旧 rev；缓存检出与 lock 记录都不得被漂移后的 tag / 分支头覆盖。
+- 约束 5：`wang get --update` MUST 先 `git fetch --tags origin` 再 detach 到当前 tag/branch tip，并用新 HEAD 重写 lock rev。
+- 约束 6：声明的 tag/branch 指向与 lock commit 不一致时，MUST 打印一条 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍保持 lock commit；仅 `--update` 允许前进。
 
 #### 场景
-- **Given** `wang.lock` 已固定 `commit`，**When** tag 被强推移动后再次解析，**Then** 缓存被 checkout 回 lock commit，编译内容不随 tag 漂移。
+- **Given** `wang.lock` 已固定 `commit`，**When** tag 被强推移动后再次普通 `wang get`，**Then** 缓存被 checkout 回 lock commit，lock 记录仍是旧 rev，编译内容不随 tag 漂移。
 - **Given** lock commit 在远端已不可达，**When** 解析，**Then** 输出无法 checkout pin commit 的错误并非 0 退出。
+- **Given** lock 已固定旧 commit，**When** 执行 `wang get --update`，**Then** 缓存 detach 到 tag/branch 当前 tip，lock 重写为新 HEAD。
 
 ### R9-branch-support — branch 形态与 CLI 接线 [partial]
 
@@ -121,3 +125,12 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 
 #### 场景
 - **Given** 手编清单 `utils = { git = "https://github.com/neko233-com/utils", branch = "main" }`，**When** `wang get`，**Then** 以 `--branch main` 浅克隆到 `-head` 之外的 branch 缓存目录，lock 记录 branch 名与 commit。
+
+### 审计实测备注（2026-12-07，lane-libs 报告）
+
+- **branch 形态实测通过**：手编 TOML `{ git = "...", branch = "main" }` 可被解析、浅克隆、写 lock 并在解释器与 AOT 跑通；`wang add` 仍不生成 branch 行（R9 残缺保留）。
+- **tag 快照与现行语法存在代差**：部分已发布远程 tag 的库源码仍用旧的逗号字段分隔写法，现行解析器显式拒绝（`expected ';' after field`）。此类 tag 依赖能完成克隆/检出/写 lock，但编译失败；`main` 分支源码已刷新到 `;` 写法。消费方在 tag 修复前应锁 branch 或本地 `path`。
+- **lock 重写口径已收紧（2026-12-08）**：普通 `wang get` 重写 lock 时沿用既有 lock 的 `commit`，不再用漂移后的 HEAD 覆盖；`wang get --update` 才 fetch 并 detach 到 tag/branch tip 后刷新 rev。本地 tag ref 缺失时漂移告警为 best-effort，不影响 pin 语义。
+- **依赖名匹配口径**：lock 条目按 `name + git` 双键匹配；path 依赖不写 commit。
+- **清单 local-only 口径**：`libraries/libraries.json` 中远端 404 或尚未推送的条目 MUST 标 `"local_only": true` 且 `"tag": null`；版本号只写在库自身 `wang.toml`，清单不得登记远端不存在的假 tag。
+- **2026-12-08 离线工具库登记**：新增 13 个不依赖活服务的外部库（url / base64 / semver / retry / pool / ringbuffer / bloom / validation / log / otel / timeutil / uuid / http），各自 `wang.toml` 均 `entry = "src/lib.wang"`；在授权推送前一律按 local-only 登记，`tag` 为 `null`。`wang-otel` 与 `wang-http` 为 `partial`：前者只序列化 OTLP-ish JSON、不开网络导出；后者只做请求/路由构建、不开 socket。

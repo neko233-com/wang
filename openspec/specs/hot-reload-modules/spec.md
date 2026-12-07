@@ -12,9 +12,10 @@
 | R2-preserve-load | `load(program, preserve_hot)` 保留策略 | [implemented]（截至 2026-12-06 构建实测） |
 | R3-watch-loop-source | `-w` 源码轮询、重装与日志 | [implemented]（截至 2026-12-06 构建实测） |
 | R4-state-fate | 重载后状态命运表 | [implemented]（截至 2026-12-06 构建实测） |
-| R5-type-compat | hot 全局类型兼容校验 | [implemented]（截至 2026-12-06 构建实测） |
+| R5-type-compat | hot 全局类型兼容校验 | [implemented]（2026-12-07 构建与端到端实测；不兼容即拒绝+回滚） |
+| R5b-schema-migrate | 字段级 schema 迁移（新增/删除/递归迁移/@default） | [implemented]（2026-12-07 单测 + `.wanglib` 端到端实测） |
 | R6-wanglib-archive | `.wanglib` 源码归档、打包与装载 | [implemented]（截至 2026-12-06 构建实测） |
-| R7-wanglib-hot-swap | `.wanglib` 监听替换、整模块卸载/装载 | [implemented]（截至 2026-12-06 构建与测试实测） |
+| R7-wanglib-hot-swap | `.wanglib` 监听替换、整模块卸载/装载、失败回滚 | [implemented]（2026-12-07 构建与测试实测；拒绝时装载回滚、旧模块继续服务） |
 | R8-version-signature-closure | 版本签名与依赖闭包校验 | [planned] |
 | R9-module-incremental | 模块级增量热装卸 | [planned] |
 | R10-aot-hot-reload | AOT / wasm 侧热更 | [planned] |
@@ -33,7 +34,7 @@
 
 ### R2-preserve-load — `load(program, preserve_hot)` 保留策略 [implemented]（截至 2026-12-06 构建实测）
 
-`Vm::load(project, preserve_hot)` MUST 在 `preserve_hot = true` 时取出旧全局表中的 `hot` 旧值；类型兼容则写入新工程，否则回退默认值；`false` 时全部按新工程初始化表达式重建。
+`Vm::load(project, preserve_hot)` MUST 在 `preserve_hot = true` 时取出旧全局表中的 `hot` 旧值；经 R5/R5b 迁移成功则写入新工程，任一槽位不兼容则整体回滚旧工程/全局/函数/结构表并返回诊断；`false` 时全部按新工程初始化表达式重建。
 
 - 依据：`crates/wang-core/src/interp.rs`（`preserved` 收集、`preserved_keys` 跳过初始化、失败回滚旧工程/全局/函数/结构表与 `reload_count`）
 - 约束：hot 旧值跳过新初始化表达式；装载失败整体回滚，不留半更新 VM；`reload_count` 首次装载不计入。
@@ -53,7 +54,7 @@
 
 | 状态类别 | 重载后命运 |
 |---|---|
-| `hot var` 全局 | 兼容时保留旧值；不兼容回退默认值（R5） |
+| `hot var` 全局 | 兼容时按 R5/R5b 迁移保留；不兼容拒绝本次热更并回滚（R5） |
 | 普通 `let` / `var` 全局 | 不保留，按新工程初始化表达式重建 |
 | 局部变量 / 活跃调用帧 | 不保留；重载在语句边界换装，无按帧保护（见 R9） |
 | 函数 / 结构定义 | 整体替换为新工程函数表与结构表 |
@@ -63,14 +64,56 @@
 #### 场景
 - **Given** 非 hot `var counter` 与 `hot var ticks`，**When** 两次重载间分别累加，**Then** `ticks` 保留，`counter` 每轮回到初始化值。
 
-### R5-type-compat — hot 全局类型兼容校验 [implemented]（截至 2026-12-06 构建实测）
+### R5-type-compat — hot 全局类型兼容校验 [implemented]（2026-12-07 构建与端到端实测）
 
-保留 hot 旧值前 MUST 经 `value_type_matches` 比对新声明类型与旧值种类：布尔对布尔、整数按位宽回绕相等、`f32` 按 `f32` 精度、`f64` 恒匹配、string/json/Array/List/Map/Set/Queue/Obj 按种类匹配；其余不匹配，回退默认值。
+保留 hot 旧值前 MUST 比对新声明类型与旧值种类：布尔对布尔、整数按位宽回绕相等、`f32` 按 `f32` 精度、`f64` 恒匹配、string/json/Array/List/Map/Set/Queue/Obj 按种类匹配；其余不匹配。
 
-- 依据：`crates/wang-core/src/interp.rs`（`value_type_matches` 各分支、`default_value`）
-- 约束：不兼容时静默回退默认值、不中断重载；无诊断警告；`List` 与 `Array` 互认；Obj 仅校验种类不校验字段结构。
+- **不兼容裁决**：类型不兼容 MUST 拒绝本次热更，`Vm::load` 整体回滚到旧工程/旧全局/旧函数表/旧结构表/旧 `reload_count`，旧模块继续服务；诊断 MUST 命名冲突槽位（`<全局>.<字段>`）与 expected/found 类型，文案形如 `` `room.hp`: expected string, found int ``。
+- 依据：`crates/wang-core/src/interp.rs`（`migrate_hot_value` 标量分支、`load` 回滚分支）
+- 约束：不再静默回退默认值；标量改类型、字段改类型、类被删除/重命名均属拒绝情形。
 #### 场景
-- **Given** hot 旧值 `i32`、新声明仍 `i32`，**When** 重载，**Then** 保留；新声明改为 `string`，**Then** 回退空串默认值。
+- **Given** hot 旧值 `i32`、新声明仍 `i32`，**When** 重载，**Then** 保留；新声明改为 `string`，**Then** 装载被拒绝，旧值与旧代码继续运行，stderr 出现 `hot-swap rejected` 与类型诊断。
+
+### R5b-schema-migrate — 字段级 schema 迁移 [implemented]（2026-12-07 单测 + `.wanglib` 端到端实测）
+
+`hot var` 持有 class 实例 / List / Map 时，MUST 按字段名递归迁移，而非整对象丢弃：
+
+- **class 实例**：按字段名匹配；同名兼容字段递归迁移；v2 新增字段取类型零值，或字段上 `@default(<literal>)` 注解值（注解字面量与字段类型不匹配时拒绝）；v2 删除的字段丢弃，并打印一行 `` [wang] hot-swap: dropped field <name> ``；字段类型不兼容 → 拒绝 + 回滚 + 确切诊断；类在 v2 被删除或重命名 → 拒绝。
+- **List / Array**：元素按元素类型递归迁移；**Map**：键与值分别递归迁移；**Set / Queue / Json**：种类匹配即沿用。
+- 迁移发生在装载阶段、新工程初始化表达式执行之前；被保留的字段跳过 v2 初始化表达式。
+
+- 依据：`crates/wang-core/src/interp.rs`（`migrate_object`、`field_default`、`value_from_annotation`）、`crates/wang-core/tests/hotswap.rs`、`examples/hotpatch/v1.wang` / `v2.wang`
+- 约束：新增字段无 `@default` 时取 `default_value(ty)`；struct 类型新字段当前零值为 `Void`（嵌套对象字段的构造迁移属 [planned]）；不做引用身份保持，迁移产物为克隆。
+#### 场景
+- **Given** v1 `Room { hp: int; owner: string }`，**When** 换入 v2 `Room { hp: int; @default(3) level: int }`，**Then** `hp` 旧值保留、`level=3`、`owner` 丢弃并打印 dropped field 行；**Given** v2 `hp: string`，**Then** 拒绝且 v1 继续服务。
+
+### R5c-migration-matrix — 字段/标量迁移矩阵 [implemented]（2026-12-08 单测实测）
+
+判定在装载阶段逐槽位进行；任一槽位不兼容即整体拒绝 + 回滚（R5），不做部分迁移。
+
+| 旧 → 新 | 判定 | 处置 |
+|---|---|---|
+| `bool` → `bool` | 种类相同 | 保留 |
+| 整型同宽度（`int`/`int8`…`int64`、对应 `uint`） | 旧值在目标宽度内往返 | 保留；收窄越界即拒绝 |
+| 整型拓宽（如 `int32` → `int64`） | 旧值落在新宽度内 | 保留 |
+| 整型收窄（如 `int64` → `int32`） | 值能经目标宽度 `wrap` 往返 | 保留；不能往返则拒绝 |
+| 有符号 ↔ 无符号 | 不跨符号判定 | 拒绝 |
+| `float32` → `float64` | 种类相同 | 保留 |
+| `float64` → `float32` | 值能往返 `float32` | 保留；越界/精度丢失则拒绝 |
+| `string` → `string` | 种类相同 | 保留 |
+| 跨种类：`int`↔`float`、`int`↔`string`、`bool`↔其他 | 种类不同 | 拒绝 |
+| `List`/`Array` 元素 | 元素递归兼容 | 保留；任一元素不兼容则拒绝 |
+| `Map` 键/值 | 键值递归兼容 | 保留；键或值不兼容则拒绝 |
+| `Set` / `Queue` / `Json` | 种类匹配 | 沿用；不匹配拒绝 |
+| class 实例 | 按字段名递归，字段规则同上 | 保留；冲突字段拒绝 |
+| 新增方法 | 整函数表替换 | 新版本可调用 |
+| 删除方法 | 整函数表替换 | 新版本中该函数不存在；旧帧回卷后不再解析到它 |
+| 业务函数整体改写（签名不变） | 整表替换 | 允许；调用方按新实现执行 |
+| 包 `version` 大版本跃迁 | 当前仅作展示元数据 | 不参与兼容性门禁；schema 兼容才允许换装（版本门禁属 R8 planned） |
+
+- 依据：`crates/wang-core/src/interp.rs`（`migrate_hot_value` 整型/浮点分支）、`crates/wang-core/tests/hotswap.rs::hotswap_migrates_v1_to_v3_schema` / `hotswap_rejects_narrowing_out_of_range` / `hotswap_rejects_int_to_float`
+#### 场景
+- **Given** v1 `code: int32 = 7`、`price: float32 = 1.5`、字段 `owner`，**When** 换入 v3 `code: int64`、`price: float64`、新字段 `sku: string`，**Then** 拓宽值保留、`owner` 丢弃、`sku` 取零值；**Given** `int64 = 3_000_000_000` 收窄到 `int32`，**Then** 拒绝且旧值保留；**Given** `int` 改 `float64`，**Then** 跨种类拒绝。
 
 ### R6-wanglib-archive — `.wanglib` 源码归档、打包与装载 [implemented]（截至 2026-12-06 构建实测）
 
@@ -87,23 +130,25 @@
 #### 场景
 - **Given** `examples\tour.wang`，**When** 打包后 `run` 该 `.wanglib`，**Then** 日志可读包名/版本/模块数/entry；容器/JSON/YAML 输出与直接 `wang run examples\tour.wang` 一致。
 
-### R7-wanglib-hot-swap — `.wanglib` 监听替换、整模块卸载/装载 [implemented]（截至 2026-12-06 构建与测试实测）
+### R7-wanglib-hot-swap — `.wanglib` 监听替换、整模块卸载/装载、失败回滚 [implemented]（2026-12-07 构建与测试实测）
 
-`wang run -w <file>.wanglib` MUST 每 200ms 轮询归档 mtime；替换后重新 `open`：成功则把新工程发布到 `reload_slot`，VM 语句边界换装、重启 `main` 并保留 hot 全局；失败打印 `[wanglib] reload rejected: <message>`，**保留旧模块继续运行**。
+`wang run -w <file>.wanglib` 与 AOT `WANG_PLUGIN` 宿主 MUST 每 200ms 轮询归档 mtime；替换后重新 `open`：成功则把新工程发布到 `reload_slot`，VM 语句边界换装、重启 `main` 并按 R5/R5b 迁移 hot 状态；失败分两层处理：
+
+- `open` 失败（损坏/ABI 不符/类型诊断）：watcher 打印 `[wanglib] reload rejected: <message>`，不发布新工程。
+- 装载阶段迁移/初始化失败：`Vm::load` 内部回滚到旧工程，VM 在安全点丢弃坏工程，打印 `[wang] hot-swap rejected: <diagnostic>; old module kept serving`，**旧模块继续运行当前循环，不重启进程、不回卷旧 main**。
 
 装载语义 MUST 为“卸载旧模块 + 安装新模块”：
 
 - 旧工程的函数表、类型表、非 hot 全局 MUST 整体丢弃；旧模块独有函数 MUST NOT 在新工程中继续可调用。
-- 新工程的函数、类型、全局 MUST 全部装入，新代码完全接管。
-- `hot var` 按 R2/R5 保留旧值；不保留旧模块同名类型供旧调用链共存（不做 C# partial 语义）。
+- 新工程的函数、类型、全局 MUST 全部装入，新代码完全接管；方法改实现/新增/删除随整包 AST 替换生效（回归测试覆盖）。
+- `hot var` 按 R5/R5b 迁移；不兼容时整体拒绝回滚，不留半更新 VM。
 
-- 依据：`crates/wang-cli/src/main.rs`（`cmd_run_lib`：`file_modified` 200ms 轮询、`publish_reload`、成功日志 `[wanglib] unload old + install new: <name> v<version> (<n> module(s)) in <ms> ms`、失败日志 `reload rejected`）、`interp.rs`（`reload_slot`/`publish_reload`/`take_pending_reload`、`load` 重建函数/结构/全局表）、`crates/wang-core/tests/language.rs::wanglib_reload_unloads_old_module_code`
-- 探测命令：`target\debug\wang.exe run -w <dir>\tour.wanglib`（另一进程重建同名归档覆盖，观察成功/拒绝日志）。
-- 回归证据：第一个 `.wanglib` 定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二个定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2）；断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
-- CLI 实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；同路径替换为 v2 归档后 stderr 打印 `[wanglib] unload old + install new: v2 v0.1.0 ...`，stdout 切到 `v2:1:2`，旧函数不再执行。
-- 约束：半写入窗口由打包侧 `.tmp`+rename 规避；`open` 失败（损坏/ABI 不符/类型诊断）只拒绝本次替换；保留范围同 R2/R5。
+- 依据：`crates/wang-cli/src/main.rs`（`cmd_run_lib` watch 循环）、`interp.rs`（`reload_slot`/`publish_reload`/`take_pending_reload`、`load` 回滚、拒绝分支 eprint）、`crates/wang-host/src/lib.rs`（`wang_host_run_watch`）、`crates/wang-core/tests/hotswap.rs`、`tests/hotswap-smoke.ps1`
+- 探测命令：`pwsh tests\hotswap-smoke.ps1`（构建 v1/v2/bad 三个 `.wanglib`，经 AOT 宿主进程换装：v1 累积 → v2 字段迁移 → bad 拒绝回滚）。
+- 回归证据：单测 `hotswap_migrates_scalar_and_object_fields`（标量+对象字段保留、新字段 `@default`、旧字段丢弃、旧函数卸载/新函数安装）、`hotswap_rejects_field_type_conflict_and_keeps_v1_serving`（字段冲突拒绝后 v1 继续服务）、`hotswap_rejects_scalar_type_change`（标量冲突拒绝）；端到端冒烟实测 v2 行 `v2 c=4 hp=120 level=3 label=v2-room extra=7`，bad 包 stderr `` [wang] hot-swap rejected: `room.hp`: expected string, found int; old module kept serving ``，进程 PID 不变。
+- 约束：半写入窗口由打包侧 `.tmp`+rename 规避；拒绝后 watcher 继续监控，下次可装载新版仍可换装。
 #### 场景
-- **Given** watch 模式运行中的 `.wanglib`，**When** 被可装载新版覆盖，**Then** 出现 `[wanglib] unload old + install new`；**When** 覆盖为损坏/类型错误归档，**Then** 出现 `[wanglib] reload rejected:`，旧模块输出不受影响。
+- **Given** watch 模式运行中的 `.wanglib`，**When** 被可装载新版覆盖，**Then** 出现 `[wanglib] unload old + install new`；**When** 覆盖为 schema 不兼容归档，**Then** 出现 `hot-swap rejected` 诊断，旧模块输出不受影响、进程不重启。
 
 ### R8-version-signature-closure — 版本签名与依赖闭包校验 [planned]
 
@@ -140,3 +185,33 @@
 - 约束：当前只在解释器进程内生效；补丁包格式、版本回执与回滚协议尚未定义。
 #### 场景（目标）
 - **Given** 运行中的后端服务把数值配置声明为 `hot var`，**When** 配置脚本重载，**Then** 配置值保留并按新逻辑重读；战斗函数定义替换为新版本。
+
+### R12-reload-concurrency — 换装并发安全 [implemented 于单解释线程模型]（2026-12-08 并发压测实测）
+
+- **边界生效**：新 program 只在语句安全点被取走；当前在途帧（含已接受连接的处理体）跑完旧代码后才落新版本，不出现半切换 VM。
+- **任务快照隔离**：调度器提交 job 时捕获 `program` Arc；在飞 job 加载自己的快照跑旧代码，提交于换装之后的 job 才跑新版本。
+- **原子装载**：待装载程序存于互斥槽；`Vm::load` 同步完成——成功才整体替换 project/globals/functions/structs，失败整体回滚；装载失败只走 `eprint` 诊断，不 panic 终止进程。
+- 约束：VM 为单解释线程，没有 OS 线程共享同一 VM；外部并发请求由连接/运行时模型驱动；无 async 调度器（planned）。网络句柄等宿主资源不随迁移自动重建，长驻服务把监听句柄放进 `hot var` 以跨 `main` 重启保留。
+#### 场景
+- **Given** N 个 job 持续调用插件业务函数，**When** 换装 v1 → v2 且随后覆盖一个不兼容包，**Then** 在飞旧 job 完成旧快照、新 job 跑 v2，无 panic/无失败 job，不兼容包被拒绝后 v2 继续服务。证据：`tests/hotswap-concurrent.ps1`、`crates/wang-core/tests/hotswap.rs`。
+
+### R13-service-drill — 常驻服务动态切业务插件实测 [implemented 于解释器 VM + AOT 宿主路径]（2026-12-08 端到端实测）
+
+- 长跑服务进程的业务体位于插件；压测客户端持续发请求，中途换装 v1 → v2，再覆盖不兼容 bad 包。验收 MUST 满足：
+  - 切换期间最终失败请求数为 0（客户端对瞬时边界可做一次幂等重试）；
+  - 换装后业务返回值/标签变为新版本；hot var 计数延续而非重置；
+  - 进程 PID 不变；不兼容包被拒绝后旧版本继续应答，bad 包不产生任何响应。
+- 证据脚本：`tests/hotswap-server.ps1`（TCP 回环服务，3 并发 runspace 客户端；统计 total/ok/fail/v1/v2/bad/other）；fixture `examples/hotpatch/srv_v1.wang` / `srv_v2.wang` / `srv_bad.wang`。
+- 约束：服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
+
+### R14-plugin-capability-gating — 插件所需模块集合与装载前校验 [implemented 于 .wanglib 装载链路]（2026-12-08 实测）
+
+`.wanglib` header MUST 携带归档所需模块集合 `required: Vec<String>`（打包时从包导入收集）与构建工程 `[modules]` 策略快照 `policy: ModulePolicy`；装载前 MUST 校验 `required ⊆ policy`（`ModulePolicy::is_allowed(module, profile)`，规则同 module-gating M2）。
+
+- **拒绝裁决**：任一所需模块不在生效 allow 集合（或命中 deny）→ 拒绝装载，诊断形如 `module <X> not allowed by profile <Y>`（无 profile 时标签为 `default`）；热更路径下旧模块继续服务，不发布新工程，复用 R5/R7 回滚路径。
+- **策略来源**：默认用归档内烘焙的策略快照；`LibPackage::check_capabilities(host_policy, profile)` 允许宿主进程传入覆盖策略。宿主侧传入本工程清单属后续接线（当前 AOT/嵌入宿主未携带工程 manifest）。
+- **ABI**：header 增加字段属破坏变更，`wanglib::ABI_VERSION` 升至 2；旧 ABI 1 归档在装载时显式拒绝。
+- 依据：`crates/wang-core/src/wanglib.rs`（`LibHeader.required` / `policy`、`LibPackage::check_capabilities`、`open_bytes` 校验）、`crates/wang-host/src/lib.rs`（watch 拒绝日志 `hot-swap rejected: ...`，导出签名未改）。
+- 测试：`crates/wang-core/tests/wanglib_gate.rs`（默认策略放行、allow 外模块拒绝、宿主策略覆盖、`open_bytes` 拒绝四例）；端到端：`tests/hotswap-smoke.ps1` 第三档 gate 归档（声明所需 `gpu`，策略仅 allow `core`）→ 拒绝且 v2 继续服务。
+#### 场景
+- **Given** 归档 `required = ["gpu"]`、策略 `allow = ["core"]`，**When** 装载或热更换入，**Then** 诊断 `module gpu not allowed by profile default`，旧模块继续服务；**Given** 默认空策略，**Then** 所需模块全部放行。

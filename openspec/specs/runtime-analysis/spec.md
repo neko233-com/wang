@@ -72,6 +72,7 @@
 
 - 依据：`AnalysisSink` 的 `Mutex<AnalysisState>`；`Vm` 仅解释器持有；`cmd_analysis` 仅走 `Vm`
 - 约束：heap 是容器/对象槽位数，不是 RSS/字节数；profile 是 inclusive wall time。
+- 约束：`AnalysisSink` 读取的 profile 与 `wang pprof` 共用进程级共享 sink，worker VM 帧已聚合；分 tag 计数见 profiler R4。
 - 约束：TCP 无鉴权、无 TLS；文档 MUST 提示只绑定 loopback 或可信网络。
 - 约束：不得把 `wang analysis` 当作 AOT 产物的线上诊断；AOT 需要单独的调试信息与采样方案。
 

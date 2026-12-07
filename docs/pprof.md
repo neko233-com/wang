@@ -23,6 +23,19 @@ m0::greet                                             1        0.011       11.50
 JSON output uses `"format": "wang-pprof/1"` and contains `elapsed_ms`,
 `samples`, and a `functions` array with `name`, `calls`, `total_ms`, `avg_us`.
 
+## Cross-worker aggregation
+
+The profiler sink is process-level. The entry VM activates a shared sink;
+every scheduler worker VM (`wang func`, `task.launch`) records into the same
+aggregated state, tagged `main` or `worker-<index>`. Worker coroutine frames
+are merged into the report instead of being dropped by per-VM isolation.
+
+- Call counts and inclusive time are summed across all tags.
+- Core exposes `Profiler::workers()` (distinct tags) and
+  `Profiler::worker_samples()` (per-tag counts). A top-level `workers` field
+  in the CLI JSON is pending the CLI lane; the existing `wang-pprof/1` fields
+  remain unchanged.
+
 ## Semantics and limits
 
 - Profiling is opt-in; normal `wang run` has no timing instrumentation.

@@ -5,6 +5,8 @@
 
 官方库（datetime / cron / cli / redis / cache / mysql）不是 submodule，也不是主仓库源码；它们各自是独立 Git 仓库，消费时按本文的 `git + tag` 或 `path` 依赖写法引入。
 
+多项目工作区（`wang.project.toml`）、构建生命周期钩子与 `--template` 模板见 [`./project.md`](./project.md)。
+
 ## 1. `wang.toml` 清单
 
 每个包根目录放一个 `wang.toml`，分 `[package]` 与 `[dependencies]` 两段。
@@ -32,7 +34,26 @@ authors = ["Neko"]
 [dependencies]
 ```
 
-### 1.2 `[dependencies]` 四种形态
+### 1.2 `[build]` 生命周期钩子
+
+`wang.toml` 可选 `[build]` 段，声明由解释器在构建 / 测试 / 打包前后执行的 Wang 脚本（不支持外部 shell 命令）：
+
+```toml
+[build]
+before = "scripts/before.wang"
+after = "scripts/after.wang"
+on_fail = "scripts/on_fail.wang"
+```
+
+| 字段 | 说明 |
+|---|---|
+| `before` | 主操作前执行；失败即中止 |
+| `after` | 主操作成功后执行；失败按操作失败处理 |
+| `on_fail` | 主操作失败后执行；失败不覆盖原始错误 |
+
+钩子脚本 `fn main()` 返回非零整数或运行时报错即失败，退出码透传。挂载点：`build`、`test`、`build-bin`、`build-lib`；`check` 不挂钩子。完整语义见 [`./project.md`](./project.md) §2。
+
+### 1.3 `[dependencies]` 四种形态
 
 每项依赖是一个内联表，字段 `git` / `tag` / `branch` / `path`。`path` 优先于 `git`，解析时走 `canonicalize`。
 
@@ -101,9 +122,12 @@ commit = "..."
 - 每条记录：`name`、可选 `git`、可选 `tag`（branch 依赖记在 `tag` 字段位置）、可选 `commit`。
 - `commit` 通过在缓存副本执行 `git rev-parse HEAD` 取得，作为本次解析的固定锚点。
 
-### 3.2 生成时机
+### 3.2 生成时机与锁定语义
 
 - `wang get [PATH]`：递归克隆 / 解析依赖并写 `wang.lock`。
+- `wang get --update [PATH]`：把所有 git 依赖刷新到当前 tag/branch tip 后重写 lock。
+- 普通 `wang get` 已存在 lock 时：保留 lock 里钉住的 `commit`，不随 tag / 分支漂移；解析阶段先按 lock commit 检出，重写 lock 时沿用旧 rev。
+- tag / 分支指向与 lock commit 不一致时：打印 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍以 lock commit 为准；要前进到新 tip 必须显式 `wang get --update`。
 - `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
 
 ### 3.3 为什么提交 lock
@@ -136,7 +160,7 @@ commit = "..."
 
 - 解析时读取工程根 `wang.lock`：对 `git` 依赖，若 lock 中记录了同名、同 URL 的 `commit`，必须把缓存 checkout 到该 commit 才允许编译。
 - 缓存当前 HEAD 与 pin 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`；拿不到该 commit 直接报错，不静默使用 tag 新指向。
-- tag 被移动：lock 的 commit 仍是唯一构建依据；要升级必须显式改 `wang.toml` 的 tag 并删除/刷新 `wang.lock`。
+- tag 被移动：lock 的 commit 仍是唯一构建依据；普通 `wang get` 不会把依赖带到 tag 新指向，只有 `wang get --update` 才刷新 rev（或手改 `wang.toml` 的 tag 后删 lock 重新解析）。
 - lock 只记录已解析依赖；缺失时按 tag 克隆并重新写 lock。lock 损坏（TOML 解析失败）时当前按无 lock 处理，后续应收紧为显式诊断。
 
 ## 6. 匿名包与单文件模式
@@ -157,15 +181,18 @@ wang run examples/hello.wang
 wang check examples/hello.wang
 ```
 
+文件入参会从所在目录向上查找最近的 `wang.toml`；命中则继承该包清单的 `[dependencies]`（入口仍为被调用文件本身），便于 `tests/*.test.wang` 这类嵌套文件解析 sibling / path 依赖；找不到 `wang.toml` 时才退回匿名合成清单。
+
 ## 7. 命令实操
 
-### 7.1 `wang new [PATH] [--lib]`
+### 7.1 `wang new [PATH] [--lib] [--template default|plugin]`
 
 创建新包骨架（目录必须不存在或为空）：
 
 ```text
 wang new mygame
 wang new mylib --lib
+wang new myplugin --template plugin
 ```
 
 预期输出：
@@ -173,12 +200,14 @@ wang new mylib --lib
 ```text
 created package at <path>
 created library at <path>
+created plugin at <path>
 ```
 
 生成内容：
 
 - 应用包：`wang.toml`、`src/main.wang`、`.gitignore`；
-- 库包：`wang.toml`（`entry = "src/lib.wang"`）、`src/lib.wang`、`.gitignore`。
+- 库包：`wang.toml`（`entry = "src/lib.wang"`）、`src/lib.wang`、`.gitignore`；
+- `plugin` 模板：`wang.project.toml`、`wang.toml`、`src/main.wang`、`src/plugin.wang`、`tests/main.test.wang`、钩子脚本；生成后 `wang test` 与 `wang run` 直接可用。测试文件后缀固定为 `*.test.wang`。
 
 ### 7.2 `wang add NAME`
 
@@ -204,6 +233,7 @@ wang add utils --git https://github.com/neko233-com/utils --tag v0.2.0 --project
 ```text
 wang get
 wang get ./mygame
+wang get --update   # 刷新到当前 tag/branch tip 后重写 lock
 ```
 
 预期输出：
@@ -229,12 +259,13 @@ wang clean
 | 命令 | 作用 | 状态（截至 2026-12-06 21:25 构建实测） |
 |---|---|---|
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `os.args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
-| `wang check [PATH]` | 只做解析 + 类型检查，打印 module/function/struct 计数 | `[implemented]` |
-| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--vm` 保留旧运行时+`.wanglib` 包；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
+| `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
+| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend auto\|native\|vm` 选后端；`--vm` 为 `--backend vm` 旧别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
 | `wang build-cpp [PATH]` | wang2cpp 生成 C++ 并链接原生可执行文件 | `[implemented]`（native）；`--emit-cpp` 可只出 `.cpp`，见 §8.3 |
 | `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH]` | 按 `--target native\|wasm` 分流构建；参数含 `--target`、`-o`、`--emit-cpp` | native `[implemented]`；wasm `[implemented]`（bundle 三件套），见 §8 |
-| `wang test [PATH] [FILTER]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
+| `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
+| `wang build [PATH] [--all]` | 按 `--target native\|wasm` 分流；`--all` 遍历工作区成员并汇总 | native `[implemented]`；wasm `[implemented]` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
 
 > 仓库根目录当前不是包（无 `wang.toml`、无 `src/main.wang`），对根目录跑 `wang check .` 会失败；检查请直接给文件路径。
@@ -273,6 +304,8 @@ wang build-bin examples/hello.wang -o build\gateway --no-plugins
 ```text
 wang build-bin examples/tour.wang -o build\vm --vm
 ```
+
+后端选择 `--backend auto|native|vm`（默认 `auto`）：`auto` 先试原生 AOT，工具链类失败才降级 VM 包并打印 `[wang] build-bin: native AOT unavailable: ...` 与 `[wang] build-bin: falling back to the vm bundle backend`；`native` 失败即非 0 退出并附修复建议；`vm` 直出解释器包。不支持的语言特性与配置错误不降级，显式报错。详见 [`./project.md`](./project.md) §4。
 
 交叉编译：
 

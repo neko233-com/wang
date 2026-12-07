@@ -102,22 +102,23 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 ### R6a-type-names — Go 风格类型名 [implemented]
 
-类型名 MUST 接受 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`。`int` / `uint` / `float` MUST 分别映射到 64 位有符号、64 位无符号、64 位浮点；`byte` MUST 映射到 `uint8`；`rune` MUST 映射到 `int32`。
+类型名 MUST 只接受 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`。`int` / `uint` / `float` MUST 分别映射到 64 位有符号、64 位无符号、64 位浮点；`byte` MUST 映射到 `uint8`；`rune` MUST 映射到 `int32`。
 
-短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST 继续解析，以保证旧代码与旧库可编译；短名与全称指向同一内部类型。
+短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；检查期 MUST 报 `unknown type`，诊断里给出对应全称（如 `i64` → `int64`）。语言不保留短名兼容别名。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）、`checker.rs`（`resolve_type`）
-- 约束：别名不得产生运行时包装或额外分配；解释器、AOT、Wasm 必须同行为。
+- 约束：`byte` / `rune` 别名不得产生运行时包装或额外分配；解释器、AOT、Wasm 必须同行为。
 - 约束：`int` 不是“平台位宽”动态类型，当前固定为 64 位，避免 AOT/Wasm 目标差异。
+- 约束：`wang format` 不重写类型名拼写；类型名保持源码原样。
 
 #### 场景
 - **Given** `let count: int = 42;` 与 `let small: byte = 255;`，**When** 运行并输出，**Then** 分别得到 `42` 与 `255`。
-- **Given** `let x: i32 = 7; let y: int32 = 7;`，**When** 检查，**Then** 两者类型一致，可互相赋值。
+- **Given** `let count: i32 = 1;`，**When** 检查，**Then** 报 `unknown type \`i32\``，并提示全称 `int32`。
 - **Given** `let p: *int = &count;`，**When** 检查，**Then** 报未知类型；指针仍为 `[planned]`，见 [`../../docs/language-reference.md`](../../docs/language-reference.md) §4.4。
 
 ### R7-decl-class — class / struct 与成员 [implemented]，方法体内运算 [partial]
 
-`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;` 或 `readonly name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 只接受 `;`；`,` MUST 报 `` expected `;` after field ``，不再兼容旧代码。
+`class` 与 `struct` MUST 解析为同一 AST 节点 `StructDecl`；类体内 MUST 支持字段（`name: Type;` 或 `readonly name: Type;`）与方法（`fn name(params) -> Ret { ... }`）。字段分隔符 MUST 只接受 `;`；字段位置写 `,` MUST 报 `field separator must be \`;\`, not \`,\``。结构体字面量 `new T { f: v, ... }` 条目之间用 `,` 分隔。
 
 - 依据：`crates/wang-core/src/parser.rs`（`parse_struct`）、`ast.rs`（`StructDecl { fields, methods }`）、`interp.rs`（`call_method` 注入 `self`）
 - 约束 1：方法 MUST NOT 声明显式 `self` 参数；写 `fn m(self, x: int)` MUST 报 `expected \`:\` after parameter name`。
@@ -126,13 +127,14 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 约束 4：方法形参 MUST 参与算术、比较与字符串拼接；`fn dbl(x: int) -> int { return x * 2; }` 调用 MUST 返回数值。
 - 约束 5：类 MAY 声明类型参数（`class Box<T>`、`class Pair<T, U>`）；类型擦除语义，解释器与 AOT 都必须可运行。泛型函数语法与检查见 [`../type-system-generics/spec.md`](../type-system-generics/spec.md) R9；约束/单态化不在本次范围。
 - 约束 6：字段一律 public；字段声明前写 `pub` MUST 报 `fields are public`。字段前可写 `readonly`，初始化后不可赋值（见 type-system-generics R11）。
-- 约束 7：字段声明以 `;` 结束；缺分隔符时 MUST 报 `` expected `;` after field ``；逗号不再接受。
+- 约束 7：字段声明以 `;` 结束；缺分隔符或写逗号 MUST 报成员级诊断（`expected \`;\` after field` / `field separator must be \`;\`, not \`,\``），并在成员级做错误恢复，不得级联出一串无关诊断。
 
 #### 场景
 - **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
 - **Given** `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 输出 `8`；回归测试 `class_methods_dispatch_with_field_mutation` 覆盖。
 - **Given** `class P { pub x: int; }`，**When** 检查，**Then** 报 `fields are public`，不得静默忽略 `pub`。
 - **Given** `class Box<T> { value: T; fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行，**Then** 都输出 `42`。
+- **Given** `class P { x: int, y: int; }`，**When** 检查，**Then** 字段位置的 `,` 报 `field separator must be \`;\`, not \`,\``，且只产出成员级诊断，不级联无关错误。
 
 ### R8-decl-global — 全局变量与热更全局 [implemented]
 

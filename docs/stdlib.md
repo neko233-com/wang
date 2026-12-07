@@ -20,6 +20,8 @@
 | cron | `import cron;` | 五字段 cron 解析、匹配、`next_after` / `next_matches` | [`cron.md`](./cron.md) |
 | cli | `import cli;` | ANSI/真彩色、表格、进度条、Spinner、光标与超链接 | [`cli.md`](./cli.md) |
 | stopwatch | `import stopwatch;` | 单调毫秒秒表、链式 start/stop/reset/restart、lap、秒与浮点秒 | [`stopwatch.md`](./stopwatch.md) |
+| fs | `import fs;` | 沙箱化跨平台文件系统：读写、流式、元数据、目录遍历、原子写、能力令牌 | [`fs.md`](./fs.md) |
+| os | `import os;` | 环境变量、参数、cwd、时钟、locale、stdio 桥接、平台名 | [`os.md`](./os.md) |
 
 内置包源码位于 `crates/wang-core/stdlib/`，注册表为 `crates/wang-core/src/builtin_packages.rs`。外部 Git 库与内置包是两条不同通道：常用基础能力进标准库，可选生态进 `libraries/` 独立仓库。
 
@@ -58,6 +60,8 @@
 | `io.read_line` | — | `string` | 读取一行；EOF 返回空串 | |
 
 ## 3. `fs` 文件系统（仅 native）
+
+> 新代码请用内置包 `import fs;`（见 [`fs.md`](./fs.md)）：带沙箱根、能力令牌、错误分类与流式读写。下表是早期底层 builtin，行为保持不变，未做沙箱约束。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|

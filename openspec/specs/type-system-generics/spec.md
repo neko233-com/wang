@@ -25,7 +25,7 @@
 
 ### R1-primitive-types — 原始类型全表 [implemented]
 
-类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 继续解析；它们不再有兼容别名。未列出的名字 MUST 解析为错误类型并产出诊断。
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）
 - 约束：`string` 是唯一字符串类型名，`str` / `text` 不是有效类型；`json` 为运行期动态值类型；`void` 不能用作变量类型与参数类型（见 R5 与 language-core R7）。

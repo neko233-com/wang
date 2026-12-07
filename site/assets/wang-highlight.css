@@ -1,0 +1,215 @@
+/* wang-highlight.css — token + theme palette for wang-highlight.js
+ * Default palette: VSCode Dark+ (Kotlin semantic scopes).
+ * Load after styles.css / docs.css so code blocks adopt the active theme.
+ */
+
+pre.hl-wang,
+pre.hl-wang code {
+  color: var(--hl-fg);
+}
+
+:root {
+  --hl-fg: #d4d4d4;
+  --hl-com: #6a9955;
+  --hl-str: #ce9178;
+  --hl-esc: #d7ba7d;
+  --hl-num: #b5cea8;
+  --hl-kw: #569cd6;
+  --hl-ctl: #c586c0;
+  --hl-type: #4ec9b0;
+  --hl-cls: #4ec9b0;
+  --hl-fn: #dcdcaa;
+  --hl-ns: #4fc1ff;
+  --hl-ann: #4ec9b0;
+  --hl-prop: #9cdcfe;
+  --hl-bool: #569cd6;
+  --hl-self: #569cd6;
+  --hl-op: #d4d4d4;
+  --hl-punc: #9b9b9b;
+  --hl-ln: #4a4f57;
+}
+
+[data-hl-theme="vscode"] {
+  --hl-fg: #d4d4d4;
+  --hl-com: #6a9955;
+  --hl-str: #ce9178;
+  --hl-esc: #d7ba7d;
+  --hl-num: #b5cea8;
+  --hl-kw: #569cd6;
+  --hl-ctl: #c586c0;
+  --hl-type: #4ec9b0;
+  --hl-cls: #4ec9b0;
+  --hl-fn: #dcdcaa;
+  --hl-ns: #4fc1ff;
+  --hl-ann: #4ec9b0;
+  --hl-prop: #9cdcfe;
+  --hl-bool: #569cd6;
+  --hl-self: #569cd6;
+  --hl-op: #d4d4d4;
+  --hl-punc: #9b9b9b;
+  --hl-ln: #4a4f57;
+}
+
+[data-hl-theme="jetbrains"] {
+  --hl-fg: #a9b7c6;
+  --hl-com: #7f848e;
+  --hl-str: #6aab73;
+  --hl-esc: #cc7832;
+  --hl-num: #2aacb8;
+  --hl-kw: #cf8e6d;
+  --hl-ctl: #cf8e6d;
+  --hl-type: #a9b7c6;
+  --hl-cls: #a9b7c6;
+  --hl-fn: #56a8f5;
+  --hl-ns: #9876aa;
+  --hl-ann: #b3ae60;
+  --hl-prop: #c8a2ff;
+  --hl-bool: #cf8e6d;
+  --hl-self: #94558d;
+  --hl-op: #a9b7c6;
+  --hl-punc: #a9b7c6;
+  --hl-ln: #606366;
+}
+
+[data-hl-theme="monokai"] {
+  --hl-fg: #f8f8f2;
+  --hl-com: #75715e;
+  --hl-str: #e6db74;
+  --hl-esc: #ae81ff;
+  --hl-num: #ae81ff;
+  --hl-kw: #f92672;
+  --hl-ctl: #f92672;
+  --hl-type: #66d9ef;
+  --hl-cls: #a6e22e;
+  --hl-fn: #a6e22e;
+  --hl-ns: #66d9ef;
+  --hl-ann: #a6e22e;
+  --hl-prop: #fd971f;
+  --hl-bool: #ae81ff;
+  --hl-self: #f92672;
+  --hl-op: #f92672;
+  --hl-punc: #f8f8f2;
+  --hl-ln: #5a5953;
+}
+
+[data-hl-theme="github"] {
+  --hl-fg: #c9d1d9;
+  --hl-com: #8b949e;
+  --hl-str: #a5d6ff;
+  --hl-esc: #79c0ff;
+  --hl-num: #79c0ff;
+  --hl-kw: #ff7b72;
+  --hl-ctl: #ff7b72;
+  --hl-type: #ffa657;
+  --hl-cls: #ffa657;
+  --hl-fn: #d2a8ff;
+  --hl-ns: #79c0ff;
+  --hl-ann: #d2a8ff;
+  --hl-prop: #7ee787;
+  --hl-bool: #79c0ff;
+  --hl-self: #79c0ff;
+  --hl-op: #ff7b72;
+  --hl-punc: #c9d1d9;
+  --hl-ln: #484f58;
+}
+
+.hl-wang .hl-com { color: var(--hl-com); }
+.hl-wang .hl-str { color: var(--hl-str); }
+.hl-wang .hl-esc { color: var(--hl-esc); }
+.hl-wang .hl-num { color: var(--hl-num); }
+.hl-wang .hl-kw { color: var(--hl-kw); }
+.hl-wang .hl-ctl { color: var(--hl-ctl); }
+.hl-wang .hl-type { color: var(--hl-type); }
+.hl-wang .hl-cls { color: var(--hl-cls); }
+.hl-wang .hl-fn { color: var(--hl-fn); }
+.hl-wang .hl-ns { color: var(--hl-ns); }
+.hl-wang .hl-ann { color: var(--hl-ann); }
+.hl-wang .hl-prop { color: var(--hl-prop); }
+.hl-wang .hl-bool { color: var(--hl-bool); }
+.hl-wang .hl-self { color: var(--hl-self); }
+.hl-wang .hl-op { color: var(--hl-op); }
+.hl-wang .hl-punc { color: var(--hl-punc); }
+
+pre.hl-wang .ln,
+.hl-wang .ln {
+  color: var(--hl-ln);
+}
+
+/* Theme dock */
+.hl-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong, #2a2d33);
+  border-radius: 3px;
+  background: rgba(9, 10, 12, .88);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .32);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px;
+  color: var(--muted, #8a8f98);
+}
+.hl-dock-label {
+  letter-spacing: .12em;
+  color: var(--muted, #8a8f98);
+  opacity: .75;
+}
+.hl-dock .hl-select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink, #e8e6e0);
+  font: inherit;
+  padding: 0 14px 0 0;
+  cursor: pointer;
+  outline: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 5px) 55%, 100% 55%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+.hl-dock .hl-select:hover { color: var(--acid, #c8ff4d); }
+.hl-dock .hl-select option { background: #101216; color: #e8e6e0; }
+@media (max-width: 700px) {
+  .hl-dock { right: 10px; bottom: 10px; font-size: 9px; padding: 6px 8px; }
+
+  /* Mobile: keep code legible, let long lines scroll inside the block. */
+  .docs-section pre,
+  pre.hl-wang {
+    padding: 12px 13px;
+    font-size: 11.5px;
+    line-height: 1.78;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    text-size-adjust: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+  .docs-section pre code,
+  pre.hl-wang code { font-size: inherit; }
+  .doc-card pre {
+    padding: 0;
+    font-size: 9.5px;
+    line-height: 1.7;
+  }
+  pre.hl-wang::-webkit-scrollbar { height: 5px; }
+  pre.hl-wang::-webkit-scrollbar-thumb { background: #2a2f36; border-radius: 3px; }
+}
+
+@media (max-width: 760px) {
+  .hero .code {
+    padding: 14px 10px 18px;
+    font-size: 10.5px;
+    line-height: 1.8;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media print {
+  .hl-dock { display: none; }
+}

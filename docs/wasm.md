@@ -1,9 +1,11 @@
-# Wasm 目标与浏览器加载
+# Wasm 目标与浏览器加载（可选能力）
 
-> 现状 **`[implemented]（2026-12-06 Node 实测）`**：`--target wasm` 产出自包含 web bundle（`index.html` + `wang_wasm.wasm` + `bundle.json`，解释器运行时内嵌）；页面自带 JS 加载器真实执行，`node tests/wasm_smoke.mjs` 跑通 hello/tour/async。稳定的 `WangRuntime` 公共 JS API 与多目标优化仍为 `[planned]`。
+> 状态口径：Wasm 在本仓库是**可选 / 实验性目标**，不是主推交付路径；本轮不维护
+> 兼容性与体积优化。下列记录反映 2026-12-06 Node 实测过的产物形态，后续改动以
+> 解释器 / native AOT 为准。`[planned]` 的部分是目标设计，不得当作已有能力。
 > 嵌入 API 见 [`./embedding.md`](./embedding.md)；原生 AOT 见 [`./aot.md`](./aot.md)；规格归属 `openspec/specs/wasm-target/spec.md`（规划路径）。
 
-## 1. 现状 [implemented]（截至 2026-12-06 22:10 构建实测）
+## 1. 现状 [experimental：可选，本轮不维护]（截至 2026-12-06 22:10 构建实测）
 
 探测命令：
 

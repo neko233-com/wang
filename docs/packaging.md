@@ -18,11 +18,27 @@ wang build-lib .              -o build/app.wanglib
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
-`wang.pack.json`. Its default path is Cranelift AOT (`target: "bin-aot"`), not a
-`.wanglib` runtime pack; `--vm` keeps the legacy runtime+payload bundle.
+`wang.pack.json`. It has two backends, selected by `--backend auto|native|vm`
+(default `auto`):
+
+- **native** — Cranelift AOT object + host toolchain link (`target: "bin-aot"`).
+  Requires an MSVC / C toolchain on the build machine.
+- **vm** — legacy runtime + embedded `.wanglib` payload bundle (`target: "bin"`).
+  Zero toolchain; the program still runs on the interpreter.
+
 `--no-plugins` compiles out the hot-plugin bootstrap for maximum gateway
 performance. `wang build --target native` is an alias for `build-cpp`;
 `wang build --mode lib` is a convenience alias for `build-lib`.
+
+### Backend failure semantics
+
+`build-bin` MUST NOT silently degrade from native to the vm bundle. The native
+backend returns a typed `AotError`; only `ToolchainMissing` /
+`ToolchainFailure` are degradable. An `UnsupportedFeature` or `Config` error
+fails the build loudly. `--backend native` never degrades; `--backend vm`
+skips native entirely. In `auto` mode a toolchain problem may fall back to
+the vm bundle, with the reason printed on stderr. See
+[`aot-cranelift.md`](aot-cranelift.md) §0 and §3.3.
 
 Every native or wasm build writes `wang.pack.json` next to the artifact:
 
@@ -49,6 +65,9 @@ not change runtime behavior.
   windowing works.
 - `lib` is source-interpreted. It is not a native static library and cannot hide
   source from the archive.
+- The vm bundle embeds the whole `wang` runtime beside the `.wanglib` payload,
+  so its size tracks the runtime binary; it needs no compiler, linker or
+  sibling runtime file at build or run time.
 - `--emit-cpp` writes the generated C++ and skips the compiler; it also skips
   `wang.pack.json` because no artifact is produced.
 - Cross-compilation still follows [`cross-compilation.md`](cross-compilation.md):

@@ -14,6 +14,8 @@
 | R4-deps-topo | 依赖执行、去重与循环检测 | [implemented]（2026-12-06 21:21 构建实测） |
 | R5-execution | 命令执行、失败即停与环境变量 | [implemented]（2026-12-06 21:21 构建实测） |
 | R6-list | `--list` 输出格式 | [implemented]（2026-12-06 21:21 构建实测） |
+| R7-workspace | `--all` 工作区成员发现、逐个执行与汇总 | [implemented]（2026-12-07 构建实测） |
+| R8-build-hooks | `[build]` before / after / on_fail 生命周期钩子 | [implemented]（2026-12-07 构建实测） |
 
 > 实测基线：`target\debug\wang.exe`（2026-12-06 21:21 构建）复跑通过；构建门禁以稳定快照为准。已知缺口（CLI 查找起点固定 `.`、无 Wang 脚本式任务体）见各条约束，不作为不可用的理由。
 
@@ -108,3 +110,31 @@ cmds = ["./tools/gen.sh"]
 
 #### 场景
 - **Given** 根目录 `wang.tasks.toml` 定义 `build / check / format / run / test` 五个任务（含 `[vars]` 与 `deps`），**When** 执行 `.\target\debug\wang.exe task --list`，**Then** stdout 首行为 `tasks in ...wang.tasks.toml:`，依次列出上述五个任务，带描述的行含 desc 文本。
+
+### R7-workspace — `--all` 工作区成员发现与汇总 [implemented]（2026-12-07 构建实测）
+
+`check` / `build` / `test` MUST 支持 `--all`：从给定路径向上查找 `wang.project.toml`，解析 `[workspace] members`（相对路径；`*` 匹配单段目录名），递归收集每个成员目录下含 `wang.toml` 的嵌套项目，逐个执行对应操作。
+
+- 依据：`crates/wang-core/src/project.rs::discover` / `load_file` / `collect_projects`；CLI 包装在 `crates/wang-cli/src/main.rs::run_workspace`。
+- 约束 1：每个成员打印 `member <name> (<rel>) ... ok` 或 `... failed: <原因>`；末尾打印 `workspace: <N> member(s), <M> ok, <K> failed`。
+- 约束 2：任一成员失败 MUST 使命令退出码非 0；其余成员继续执行。
+- 约束 3：未命中 `wang.project.toml` 时 MUST 退化为单包行为，与无工作区时完全一致。
+- 约束 4（边界）：工作区不做成员依赖拓扑排序；`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 不提供 `--all`。
+
+#### 场景
+- **Given** 仓库根有 `wang.project.toml`，`members = ["apps/*"]`，`apps/hello` 与 `apps/nested/inner` 各含 `wang.toml`，**When** 执行 `wang check --all`，**Then** 逐个打印两个成员 `ok`，汇总行为 `workspace: 2 member(s), 2 ok, 0 failed`，退出码 0。
+- **Given** 某成员编译失败，**When** 执行 `wang test --all`，**Then** 该成员标记 `failed`，汇总行 `failed` 计数 ≥ 1，退出码非 0。
+
+### R8-build-hooks — `[build]` 生命周期钩子 [implemented]（2026-12-07 构建实测）
+
+`wang.toml` 的可选 `[build]` 段 MUST 支持 `before` / `after` / `on_fail` 三个 Wang 脚本相对路径；钩子由解释器在 build / test / pack 前后执行。
+
+- 依据：`crates/wang-core/src/manifest.rs::BuildHooks`；CLI 包装 `main.rs::with_lifecycle` / `run_hook`。
+- 约束 1：`before` 在主操作前执行，失败即中止；`after` 在主操作成功后执行；`on_fail` 在主操作失败后执行，其失败不覆盖原始错误。
+- 约束 2：钩子脚本 `fn main()` 返回非零整数或运行时报错即失败，退出码透传；钩子脚本缺失 MUST 显式报错。
+- 约束 3：MUST NOT 支持外部 shell 命令；钩子只能是 Wang 源码文件。
+- 约束 4：挂载点为 `build`（含 `build-cpp` / `build` native）、`test`、`build-bin`、`build-lib`；`check` 不挂钩子。
+
+#### 场景
+- **Given** 包 `[build] before = "scripts/before.wang"`，钩子 `return 1`，**When** 执行 `wang build`，**Then** 输出 `build hook \`before\` exited with code 1`，退出码非 0，不进入主构建。
+- **Given** 钩子恢复为成功脚本，**When** 重新构建，**Then** before / after 依次执行，构建成功。

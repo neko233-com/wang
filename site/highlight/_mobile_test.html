@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>代码高亮主题 — Wang</title>
+  <meta name="description" content="Wang 官网代码高亮：零依赖 JS 实现，默认 VSCode Kotlin 配色，支持 JetBrains Darcula、Monokai、GitHub Dark 主题。">
+  <meta name="theme-color" content="#08090b">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../docs/docs.css">
+  <link rel="stylesheet" href="../assets/wang-highlight.css">
+  <style>
+    .hl-page { max-width: 1120px; margin: 0 auto; padding: 118px var(--pad) 90px; }
+    .hl-hero { padding-bottom: 40px; border-bottom: 1px solid var(--line); }
+    .hl-hero h1 { margin: 0 0 16px; font-size: clamp(40px, 5.4vw, 66px); line-height: .98; letter-spacing: -.055em; }
+    .hl-hero p { margin: 0; max-width: 680px; color: var(--ink-2); font-size: 13.5px; line-height: 1.85; }
+    .hl-hero code { font-family: var(--mono); color: var(--cyan); font-size: .92em; }
+    .theme-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+    .theme-btn { border: 1px solid var(--line-strong); background: transparent; color: var(--muted); font-family: var(--mono); font-size: 10px; padding: 7px 11px; border-radius: 2px; }
+    .theme-btn:hover { color: var(--ink); border-color: var(--ink-2); }
+    .theme-btn.active { color: #0a0b0d; background: var(--acid); border-color: var(--acid); }
+    .hl-section { padding: 44px 0; border-bottom: 1px solid var(--line); }
+    .hl-section h2 { margin: 0 0 16px; font-size: 28px; letter-spacing: -.035em; }
+    .hl-section p { color: var(--ink-2); font-size: 13px; line-height: 1.85; margin: 0 0 14px; max-width: 760px; }
+    .hl-section p code, .hl-section li code { font-family: var(--mono); color: var(--cyan); font-size: .92em; }
+    .hl-page pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 22px; }
+    .theme-card { border: 1px solid var(--line); background: #0b0d10; min-width: 0; }
+    .theme-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
+    .theme-card-head strong { font-family: var(--mono); font-size: 10px; letter-spacing: .04em; color: var(--ink); font-weight: 500; }
+    .theme-card-head span { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+    .theme-card pre { margin: 0; padding: 14px 14px 16px; overflow-x: auto; font-family: var(--mono); font-size: 10px; line-height: 1.9; background: transparent; border: 0; max-width: 100%; }
+    .hl-demo-code { margin: 0 0 10px; }
+    .hl-note { color: var(--muted); font-size: 11.5px; }
+    .hl-list { margin: 0 0 8px; padding-left: 18px; color: var(--ink-2); font-size: 13px; line-height: 1.9; }
+    @media (max-width: 820px) { .theme-grid { grid-template-columns: minmax(0, 1fr); } .hl-page { padding-top: 100px; } }
+  </style>
+</head>
+<body class="docs-body">
+  <div class="noise" aria-hidden="true"></div>
+
+  <header class="site-header scrolled">
+    <a class="brand" href="../" aria-label="Wang 首页">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6l6.5 20L16 10l6.5 16L29 6" fill="none" stroke="currentColor" stroke-width="3.2"/></svg>
+      <span>WANG</span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="../#runtime">运行时</a>
+      <a href="../#reload">热重载</a>
+      <a href="../#language">语言</a>
+      <a href="../#stdlib">标准库</a>
+      <a href="../#libraries">官方库</a>
+      <a href="../#download">下载</a>
+      <a href="../tutorial/">教程</a>
+      <a href="../docs/">文档</a>
+    </nav>
+    <div class="header-actions">
+      <a class="version-pill" href="../#download"><span class="dot"></span> v1.0.0</a>
+      <a class="gh-link" href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer" aria-label="GitHub">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main class="hl-page">
+    <div class="hl-hero">
+      <p class="section-no">SYNTAX HIGHLIGHT</p>
+      <h1>代码高亮</h1>
+      <p>站点自带的 <code>wang-highlight.js</code> 是一个零依赖的浏览器端 Wang 词法高亮器，未压缩 0.02 MB。配色按 Kotlin 的语义 scope 切分：关键字、控制流、原始类型、类名、函数、内置命名空间、注解、字符串、数字、<code>self</code>。默认主题是 VSCode Dark+ 的 Kotlin 配色，另提供 JetBrains Darcula、Monokai、GitHub Dark。右下角可切换站点主题，选择会记在 <code>localStorage</code>；也可以用 <code>?hl=jetbrains</code> 直接分享固定主题的链接。</p>
+      <div class="theme-actions" role="group" aria-label="切换站点高亮主题">
+        <button class="theme-btn" data-pick-theme="vscode">VSCode · Kotlin</button>
+        <button class="theme-btn" data-pick-theme="jetbrains">JetBrains Darcula</button>
+        <button class="theme-btn" data-pick-theme="monokai">Monokai</button>
+        <button class="theme-btn" data-pick-theme="github">GitHub Dark</button>
+      </div>
+    </div>
+
+    <section class="hl-section">
+      <h2>同一段 Wang，四种配色</h2>
+      <p>四个卡片固定各自的主题，方便直接对比；页面上方的按钮和右下角的 dock 只改站点默认主题。</p>
+      <div class="theme-grid">
+        <div class="theme-card">
+          <div class="theme-card-head"><strong>VSCode Dark+ · Kotlin</strong><span>default</span></div>
+          <pre class="hl-demo-code" data-hl-theme="vscode"><code data-lang="wang">@component(priority = 10)
+class Player implements Combat {
+    readonly id: int;
+    hp: int = 100;
+
+    @command("buff")
+    fn buff(mult: int) -&gt; int {
+        // 热重载后字段值保留
+        return self.hp * mult;
+    }
+}
+
+async fn main() {
+    let p = new Player { id: 1, hp: 120 };
+    io.println("player={p.name} hp={p.hp}");
+}</code></pre>
+        </div>
+        <div class="theme-card">
+          <div class="theme-card-head"><strong>JetBrains Darcula · Kotlin</strong><span>IDE 经典</span></div>
+          <pre class="hl-demo-code" data-hl-theme="jetbrains"><code data-lang="wang">@component(priority = 10)
+class Player implements Combat {
+    readonly id: int;
+    hp: int = 100;
+
+    @command("buff")
+    fn buff(mult: int) -&gt; int {
+        // 热重载后字段值保留
+        return self.hp * mult;
+    }
+}
+
+async fn main() {
+    let p = new Player { id: 1, hp: 120 };
+    io.println("player={p.name} hp={p.hp}");
+}</code></pre>
+        </div>
+        <div class="theme-card">
+          <div class="theme-card-head"><strong>Monokai</strong><span>高对比</span></div>
+          <pre class="hl-demo-code" data-hl-theme="monokai"><code data-lang="wang">@component(priority = 10)
+class Player implements Combat {
+    readonly id: int;
+    hp: int = 100;
+
+    @command("buff")
+    fn buff(mult: int) -&gt; int {
+        // 热重载后字段值保留
+        return self.hp * mult;
+    }
+}
+
+async fn main() {
+    let p = new Player { id: 1, hp: 120 };
+    io.println("player={p.name} hp={p.hp}");
+}</code></pre>
+        </div>
+        <div class="theme-card">
+          <div class="theme-card-head"><strong>GitHub Dark</strong><span>代码块风格</span></div>
+          <pre class="hl-demo-code" data-hl-theme="github"><code data-lang="wang">@component(priority = 10)
+class Player implements Combat {
+    readonly id: int;
+    hp: int = 100;
+
+    @command("buff")
+    fn buff(mult: int) -&gt; int {
+        // 热重载后字段值保留
+        return self.hp * mult;
+    }
+}
+
+async fn main() {
+    let p = new Player { id: 1, hp: 120 };
+    io.println("player={p.name} hp={p.hp}");
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="hl-section">
+      <h2>怎么用</h2>
+      <p>引入两个静态文件即可，页面加载后自动扫描 <code>pre &gt; code</code>。用 <code>data-lang="wang"</code> 或 <code>class="language-wang"</code> 显式声明；终端输出、shell 片段这类非 Wang 代码块会被自动跳过，也可以用 <code>data-hl="off"</code> 强制关闭。</p>
+      <pre data-hl="off"><code>&lt;link rel="stylesheet" href="../assets/wang-highlight.css"&gt;
+&lt;script src="../assets/wang-highlight.js" defer&gt;&lt;/script&gt;
+
+&lt;pre&gt;&lt;code data-lang="wang"&gt;fn main() {
+    io.println("hello");
+}&lt;/code&gt;&lt;/pre&gt;</code></pre>
+      <p>需要手动控制时，直接调 API：</p>
+      <pre data-hl="off"><code>WangHighlight.highlight(source, { lineNumbers: true }); // 返回 HTML
+WangHighlight.apply(root);                              // 扫描并高亮
+WangHighlight.setTheme("jetbrains");                    // 切换主题
+WangHighlight.themes;                                   // [{ id, label, note }, ...]</code></pre>
+    </section>
+
+    <section class="hl-section">
+      <h2>样式映射</h2>
+      <ul class="hl-list">
+        <li><code>hl-kw</code> 声明与存储关键字：<code>fn</code> <code>class</code> <code>let</code> <code>hot</code> <code>new</code></li>
+        <li><code>hl-ctl</code> 控制流：<code>if</code> <code>for</code> <code>return</code> <code>await</code> <code>as</code></li>
+        <li><code>hl-type</code> 原始与容器类型：<code>int</code> <code>string</code> <code>List&lt;T&gt;</code></li>
+        <li><code>hl-fn</code> 函数声明与调用，<code>hl-ns</code> 内置命名空间，<code>hl-ann</code> 注解</li>
+        <li><code>hl-str</code> / <code>hl-esc</code> / <code>hl-num</code> / <code>hl-bool</code> / <code>hl-self</code> / <code>hl-prop</code></li>
+      </ul>
+      <p class="hl-note">配色由 CSS 变量驱动（<code>--hl-kw</code> 等），在任意容器上写 <code>data-hl-theme</code> 即可局部换肤；新增主题只需要补一组变量。</p>
+    </section>
+
+    <div class="docs-next">
+      <a href="../docs/">完整语言参考 →</a>
+      <a href="../playground/">在浏览器里运行 →</a>
+      <a href="../tutorial/">新手教程 →</a>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand"><a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6l6.5 20L16 10l6.5 16L29 6" fill="none" stroke="currentColor" stroke-width="3.2"/></svg><span>WANG</span></a><p>为游戏客户端与后端设计的一门语言。</p></div>
+    <div class="footer-cols"><div><h4>学习</h4><a href="../tutorial/">快速入门</a><a href="../docs/">语言参考</a><a href="../highlight/">代码高亮</a><a href="../playground/">Playground</a></div><div><h4>项目</h4><a href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer">Wang 源码</a><a href="https://github.com/neko233-com/wang/releases" target="_blank" rel="noreferrer">Releases</a><a href="https://github.com/neko233-com/wangui" target="_blank" rel="noreferrer">wangui UI</a></div></div>
+    <div class="footer-bottom"><span>© 2026 neko233-com</span><span>wang.neko233.com</span><span>v1.0.0</span></div>
+  </footer>
+
+  <script src="../assets/wang-highlight.js" defer></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-pick-theme]"));
+      function sync() {
+        var active = window.WangHighlight ? WangHighlight.getTheme() : "vscode";
+        buttons.forEach(function (btn) {
+          var on = btn.getAttribute("data-pick-theme") === active;
+          btn.classList.toggle("active", on);
+          btn.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+      }
+      buttons.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (window.WangHighlight) WangHighlight.setTheme(btn.getAttribute("data-pick-theme"));
+        });
+      });
+      document.addEventListener("wang:hl-theme", sync);
+      sync();
+    });
+  </script>
+<script>window.addEventListener('load',function(){var bad=[].slice.call(document.querySelectorAll('body *')).map(function(e){var r=e.getBoundingClientRect();return {e:e,r:r};}).filter(function(x){return x.r.right>innerWidth+2&&x.r.width>0;}).sort(function(a,b){return b.r.right-a.r.right;}).slice(0,5).map(function(x){return x.e.tagName.toLowerCase()+'.'+(x.e.className||'')+'['+Math.round(x.r.left)+','+Math.round(x.r.width)+']';});document.title='W='+innerWidth+' SW='+document.documentElement.scrollWidth+' :: '+bad.join(' | ');});</script></body>
+</html>
+

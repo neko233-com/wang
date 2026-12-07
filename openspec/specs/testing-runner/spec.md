@@ -14,6 +14,7 @@
 | R4-output-exit | 结果输出、汇总与退出码 | [implemented]（2026-12-06 21:21 构建实测） |
 | R5-gaps | 未覆盖能力（超时、夹具、热全局保留） | [planned] |
 | R6-mock | mock 注册表与接口替身 | [partial] |
+| R7-file-convention | `*.test.wang` 命名约定与目录递归发现 | [implemented]（2026-12-07 构建实测） |
 
 > 实测基线：`target\debug\wang.exe`（2026-12-06 21:21 构建）复跑通过；构建门禁以稳定快照为准。已知缺口（无超时/夹具/分组、热全局不保留）见 R5 与各条约束，不作为不可用的理由。
 
@@ -28,8 +29,8 @@
 - 约束：`FILTER` 按测试名子串匹配（`contains`），不是正则、不是全等。
 
 #### 场景
-- **Given** `examples\tests.wang` 含 7 个 `@test` 函数（其中 1 个 `@skip`），**When** 执行 `.\target\debug\wang.exe test examples\tests.wang -j 8`，**Then** 首行打印 `running 7 test(s) with 6 thread(s)`（可运行测试为 6），6 个用例 `ok`、1 个 `skipped`，汇总 `result: 6 passed, 1 skipped, 0 failed, 7 total`。
-- **Given** 执行 `wang test examples\tests.wang json`，**When** 过滤，**Then** 仅运行名含 `json` 的测试函数。
+- **Given** `examples\tests.test.wang` 含 14 个 `@test` 函数（其中 1 个 `@skip`），**When** 执行 `.\target\debug\wang.exe test examples\tests.test.wang -j 8`，**Then** 首行打印 `running 14 test(s) with 8 thread(s)`（可运行测试为 13，线程数钳制到 `-j 8`），13 个用例 `ok`、1 个 `skipped`，汇总 `result: 13 passed, 1 skipped, 0 failed, 14 total`。
+- **Given** 执行 `wang test examples\tests.test.wang json`，**When** 过滤，**Then** 仅运行名含 `json` 的测试函数。
 
 ### R2-discovery — `@test` 函数发现与跳过规则 [implemented]（2026-12-06 21:21 构建实测）
 
@@ -39,11 +40,12 @@
 - 约束 1：跳过提示文案固定为 `` [wang] skipping `{name}`: test functions must take no parameters `` 与 `` [wang] skipping `{name}`: test function has no body ``。
 - 约束 2：无任何候选时 MUST 打印 `no \`@test\` functions found` 并返回成功。
 - 约束 2b：带 `@skip` / `@ignore` 注解的测试 MUST 计入总数、标记为 `skipped`、不计入失败；其函数体不执行。
-- 约束 3：发现仅依赖反射注解，不扫描文件路径约定（不需要 `tests/` 目录）。
+- 约束 3：函数级发现仅依赖反射注解；文件级发现按 R7 的 `*.test.wang` 命名约定递归扫描。单文件入参不校验后缀，直接编译该文件。
 
 #### 场景
 - **Given** 源码含 `@test fn f(a: i32) { }`，**When** 运行测试，**Then** stderr 含 `test functions must take no parameters`，该函数不计入总数。
-- **Given** 包内没有任何 `@test` 函数，**When** 运行 `wang test <pkg>`，**Then** stdout 含 `no \`@test\` functions found`，退出码 0。
+- **Given** 单文件内没有任何 `@test` 函数，**When** 运行 `wang test <file>.test.wang`，**Then** stdout 含 `no \`@test\` functions found`，退出码 0。
+- **Given** 目录内某个 `*.test.wang` 没有 `@test` 函数，**When** 目录模式运行，**Then** 该文件打印 `no tests in <file>`，不计入失败。
 
 ### R3-isolation-parallel — 并行度与每测试 VM 隔离 [implemented]（2026-12-06 21:21 构建实测）
 
@@ -69,7 +71,7 @@
 
 #### 场景
 - **Given** 上述含失败用例的自建包，**When** 执行 `.\target\debug\wang.exe test <pkg> -j 2`，**Then** 通过用例打印 `test adds ... ok (0 ms)`；失败用例 stderr 含 `error: runtime error: assertion failed: \`1\` != \`2\`` 并带调用栈 note；汇总行计数与失败数一致，退出码非 0。
-- **Given** 全部通过的 `examples\tests.wang`，**When** 运行，**Then** 退出码 0，汇总行 `0 failed`。
+- **Given** 全部通过的 `examples\tests.test.wang`，**When** 运行，**Then** 退出码 0，汇总行 `0 failed`。
 
 ### R5-gaps — 未覆盖能力 [planned]
 
@@ -85,11 +87,28 @@
 
 `mock.set(name, value)` / `mock.get(name)` / `mock.get_i64(name)` / `mock.get_bool(name)` / `mock.has(name)` / `mock.clear()` SHALL 提供按名称替换的测试值注册表，每个测试 VM 独立；未注册或类型不符 MUST 报错。接口替身通过真实类/假类实现同一 `interface` 完成。
 
-- 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.wang`
+- 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.test.wang`
 - 约束：注册表只替换显式读取的 mock 值，不自动改写函数调用。
 - 约束：自动 mock 生成需要闭包/函数值，仍为 `[planned]`。
 - 约束：AOT 代码生成遇到 `mock.*` MUST 显式拒绝，不得静默生成不可用二进制。
 
 #### 场景
 - **Given** `mock.set("player", "Neko")`，**When** `mock.get("player")`，**Then** 输出 `Neko`；`mock.clear()` 后 `mock.has("player")` 为 `false`。
-- **Given** `examples/mock.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.wang -j 2`，**Then** 3 passed。
+- **Given** `examples/mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.test.wang -j 2`，**Then** 3 passed。
+
+### R7-file-convention — `*.test.wang` 命名约定与目录递归发现 [implemented]（2026-12-07 构建实测）
+
+测试文件 MUST 命名为 `*.test.wang`；`wang test <PATH>` 入参为目录时 MUST 递归收集所有后缀 `.test.wang` 的文件，跳过 `target`、`build`、`build-*`、`dist`、`node_modules`、`.git`、`.worktrees` 目录；结果按路径字符串排序并去重。
+
+- 依据：`testing.rs::discover_test_files`（单文件直返、目录递归 `walk_dir`、`skipped_dir` 黑名单、排序 + `dedup`）、`run_tests` 目录模式逐文件编译运行并聚合汇总。
+- 约束 1：单文件入参行为与历史完全一致——不校验后缀，测试名不带文件前缀，空候选打印 `no \`@test\` functions found`。
+- 约束 2：目录模式下每个发现文件单独编译运行；测试名输出为 `<相对入参根路径>::<函数名>`；按文件分段输出（段首 `== <relpath> ==`）。
+- 约束 3：目录模式下某文件没有 `@test` 函数 MUST 打印 `no tests in <file>`，不计入失败；目录里没有任何 `*.test.wang` 文件 MUST 打印 `no *.test.wang files found` 且退出码 0。
+- 约束 4：目录模式末尾仍打印一行全局汇总 `result: N passed, M skipped, K failed, T total`，计数跨文件聚合；任一文件编译失败或用例失败即退出码非 0。
+- 约束 5：`smoke.wang` 等 AOT 冒烟程序不属于 `*.test.wang`，不被测试运行器发现。
+
+#### 场景
+- **Given** 临时目录含嵌套 `a.test.wang`、`sub/b.test.wang` 与 `target/x.test.wang`、`build/y.test.wang`，**When** `discover_test_files(root)`，**Then** 仅返回 `a.test.wang` 与 `sub/b.test.wang`，顺序按路径字符串排序。
+- **Given** `examples\` 目录，**When** `.\target\debug\wang.exe test examples -j 8`，**Then** 逐段运行 `tests.test.wang` 与 `mock.test.wang`，全局汇总聚合两文件用例数，退出码 0。
+- **Given** 空目录，**When** `wang test <dir>`，**Then** 打印 `no *.test.wang files found`，退出码 0。
+- **Given** 仓库根目录，**When** `.\target\debug\wang.exe test . -j 8`，**Then** 递归发现全部 `*.test.wang`（examples、stdlib/tests、libraries 各库 tests），跳过 `target`/`build`/`dist` 等产物目录。

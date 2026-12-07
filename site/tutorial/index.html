@@ -9,6 +9,7 @@
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/docs/docs.css">
+  <link rel="stylesheet" href="/assets/wang-highlight.css">
 </head>
 <body class="docs-body">
   <div class="noise" aria-hidden="true"></div>
@@ -29,7 +30,7 @@
       <a href="/docs/">文档</a>
     </nav>
     <div class="header-actions">
-      <a class="version-pill" href="/#download"><span class="dot"></span> v0.1.0</a>
+      <a class="version-pill" href="/#download"><span class="dot"></span> v1.0.0</a>
       <a class="gh-link" href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer" aria-label="GitHub">GitHub ↗</a>
     </div>
   </header>
@@ -66,8 +67,8 @@
         <h2>01 · 安装与运行</h2>
         <p>Windows 默认安装到 <code>C:\Languages\wang\</code>，安装器会把当前版本链接到 <code>current</code> 并加入用户 PATH。首次写入 <code>C:\Languages</code> 需要管理员权限；也可以用 <code>-Prefix</code> 安装到其他目录。macOS 与 Linux 使用同一个 Release 的静态二进制。</p>
         <div class="doc-cols">
-          <div class="doc-card"><h4>Windows · PowerShell</h4><pre><code>irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
-.\install.ps1
+          <div class="doc-card"><h4>Windows · PowerShell</h4><pre><code># 一行安装：绕过默认 ExecutionPolicy（仅当前进程 Bypass）
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
 wang version</code></pre></div>
           <div class="doc-card"><h4>macOS / Linux</h4><pre><code>curl -fsSL https://wang.neko233.com/install.sh | sh
 wang version</code></pre></div>
@@ -83,7 +84,7 @@ hello wang</code></pre>
 
       <section id="variables" class="docs-section">
         <h2>02 · 变量与类型</h2>
-        <p><code>let</code> 不可变，<code>var</code> 可变。类型名采用 Go 风格全称：<code>int</code>、<code>int64</code>、<code>byte</code>、<code>float64</code>、<code>string</code>、<code>bool</code>。类型可以省略，让编译器推断。</p>
+        <p><code>let</code> 不可变，<code>var</code> 可变。类型名采用 Go 风格全称：<code>int</code>、<code>int64</code>、<code>uint</code>、<code>byte</code>、<code>float64</code>、<code>string</code>、<code>bool</code>；<code>i32</code> / <code>i64</code> / <code>f64</code> 短名不接受。类型可以省略，让编译器推断。</p>
         <pre><code>fn main() {
     let name: string = "Neko";
     var hp: int = 100;
@@ -214,7 +215,7 @@ fn main() {
 }</code></pre>
         <pre class="term"><code>$ wang run player.wang
 Neko -&gt; 120</code></pre>
-        <p>字段名后写 <code>;</code>，不要写逗号。构造器字面量里的字段之间才用逗号分隔。<code>readonly</code> 字段初始化后不可赋值；可见性按首字母：大写 public，小写模块私有，小写 API 要跨模块时显式写 <code>pub</code>。字段默认公开，不需要写 get/set。</p>
+        <p>字段名后只认 <code>;</code> 结束，逗号分隔字段写法不接受；构造器字面量里的条目之间用逗号分隔。<code>readonly</code> 字段初始化后不可赋值；可见性按首字母：大写 public，小写模块私有，小写 API 要跨模块时显式写 <code>pub</code>。字段默认公开，不需要写 get/set。格式化命令是 <code>wang format</code>。</p>
         <pre><code>let boxed: any = p;                 // 任何值都能装入
 if (reflect.is_type(boxed, "Player")) {
     let same = boxed as Player;     // 取出必须显式 as
@@ -259,7 +260,7 @@ rect:12.0</code></pre>
 
       <section id="test" class="docs-section">
         <h2>08 · 测试</h2>
-        <p>给函数加 <code>@test</code>，用 <code>assert</code>、<code>assert_eq</code>、<code>assert_ne</code> 断言。测试文件本身也是普通 <code>.wang</code> 文件，可以直接被解释器执行。</p>
+        <p>给函数加 <code>@test</code>，用 <code>assert</code>、<code>assert_eq</code>、<code>assert_ne</code> 断言。测试文件命名为 <code>*.test.wang</code>，本身也是普通 Wang 文件，可以直接被解释器执行。</p>
         <pre><code>@test
 fn test_math() {
     assert_eq(1 + 2 * 3, 7);
@@ -272,9 +273,9 @@ fn test_strings() {
     assert(name.starts_with("wa"));
     assert_eq(name.to_upper(), "WANG");
 }</code></pre>
-        <pre class="term"><code>$ wang test tests.wang -j 8
+        <pre class="term"><code>$ wang test hello.test.wang -j 8
 result: 2 passed, 0 skipped, 0 failed, 2 total</code></pre>
-        <p><code>-j</code> 控制并行度；加 <code>@skip</code> 可以临时跳过用例。测试是发布门禁的一部分，改语言语义前先跑一遍。</p>
+        <p><code>-j</code> 控制并行度；加 <code>@skip</code> 可以临时跳过用例。<code>wang test --native</code> 用原生 AOT 二进制跑测试，降低不了的构造计入 <code>unsupported</code> 且不回退解释器；当前仓库 24 个测试文件在原生后端全部 unsupported（Cranelift 仅支持标量类型）。测试是发布门禁的一部分，改语言语义前先跑一遍。</p>
       </section>
 
       <section id="coroutine" class="docs-section">
@@ -365,12 +366,12 @@ wang build-cpp game.wang -o dist/native
 # 源码归档：可被宿主装载、卸载、热替换
 wang build-lib game.wang -o dist/game.wanglib
 
-# Web / Unity WebGL：单线程 VM + 协作式 wang func 队列
+# Web / Unity WebGL（可选实验目标，本轮不维护）：单线程 VM + 协作式 wang func 队列
 wang build game.wang --target wasm -o dist/web
 node tests/wasm_smoke.mjs dist/web</code></pre>
-        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 使用可增长的 M:N 原生工作池。class、容器、async/await、<code>channel.select</code> 等未覆盖特性会在构建期打印原因，非交叉构建回退到自包含 VM 包，<code>--target</code> 交叉构建直接失败。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。</p>
+        <p><code>build-bin</code> 默认走 Cranelift AOT，覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 使用可增长的 M:N 原生工作池。class、容器、async/await、<code>channel.select</code> 等未覆盖特性会在构建期打印原因，非交叉构建回退到自包含 VM 包，<code>--target</code> 交叉构建直接失败。需要完整语言面时用 <code>build-cpp</code>，需要旧行为时加 <code>--vm</code>。自研链接器进行中：native 仍链接宿主 C 工具链，Windows x64 干净 PATH 硬验收尚未达成；零工具链交付是 <code>vm</code> 包（约 25.48 MB），native <code>--no-plugins</code> 约 0.14 MB。</p>
         <p>AOT 默认开启热插件，并把 <code>wang_host</code> 直接嵌进可执行文件，所以产物仍然是单文件：设置 <code>WANG_PLUGIN</code> 后才按需解压宿主并装载 <code>.wanglib</code> 业务模块；不设置时直接执行 AOT <code>main</code>，不解压任何文件。追求网关极致性能时加 <code>--no-plugins</code>，二进制里不再有 <code>dlopen</code>、宿主字节和解释器。</p>
-        <p>Wasm 产物是单线程 VM，<code>wang func</code> 使用 FIFO 协作队列，适合 Unity WebGL 和浏览器主线程；不要在里面做阻塞式文件、网络或长 CPU 循环。</p>
+        <p>Wasm 是可选实验目标，产物为单线程 VM，<code>wang func</code> 使用 FIFO 协作队列；不要在里面做阻塞式文件、网络或长 CPU 循环。兼容性与体积优化本轮不维护。</p>
         <p>桌面 app 可用独立的 <code>wangui</code> 原生 UI 库；游戏服务端用 <code>--mode server</code>，桌面应用用 <code>--mode app</code>。具体参数见 <a href="/docs/#packaging">打包模式</a>。</p>
       </section>
 
@@ -385,7 +386,9 @@ node tests/wasm_smoke.mjs dist/web</code></pre>
   <footer class="site-footer">
     <div class="footer-brand"><a class="brand" href="/"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6l6.5 20L16 10l6.5 16L29 6" fill="none" stroke="currentColor" stroke-width="3.2"/></svg><span>WANG</span></a><p>为游戏客户端与后端设计的一门语言。</p></div>
     <div class="footer-cols"><div><h4>学习</h4><a href="/tutorial/">快速入门</a><a href="/docs/">语言参考</a><a href="/playground/">Playground</a><a href="/#download">下载</a></div><div><h4>运行时</h4><a href="/#runtime">执行模型</a><a href="/#reload">热重载</a><a href="/docs/#packaging">打包模式</a><a href="https://github.com/neko233-com/wang/tree/main/openspec" target="_blank" rel="noreferrer">OpenSpec</a></div><div><h4>项目</h4><a href="https://github.com/neko233-com/wang" target="_blank" rel="noreferrer">Wang 源码</a><a href="https://github.com/neko233-com/wangui" target="_blank" rel="noreferrer">wangui UI</a><a href="https://github.com/neko233-com/wang/releases" target="_blank" rel="noreferrer">Releases</a><a href="https://github.com/neko233-com/wang/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a></div></div>
-    <div class="footer-bottom"><span>© 2026 neko233-com</span><span>wang.neko233.com</span><span>v0.1.0</span></div>
+    <div class="footer-bottom"><span>© 2026 neko233-com</span><span>wang.neko233.com</span><span>v1.0.0</span></div>
   </footer>
+
+  <script src="/assets/wang-highlight.js" defer></script>
 </body>
 </html>

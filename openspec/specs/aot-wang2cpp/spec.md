@@ -15,6 +15,11 @@
 | R5-feature-matrix | AOT 特性支持子集 | [implemented]（子集实测；未落地项见表内标注） |
 | R6-acceptance | 四示例 AOT 验收命令清单 | [implemented]（截至 2026-12-06 22:10 构建实测） |
 | R7-aot-gate | AOT 构建纳入 CI 门禁 | [planned] |
+| R8-build-bin-backend | `build-bin` 双后端选择、结构化错误分类与禁止静默降级 | [implemented]（2026-12-07 本机实测；错误分类在 `wang-aot`，后端分流在 CLI） |
+| R9-native-link-no-cc | 不经 C 编译器的 native 链接路径 | [blocked]（三条路径评估完毕，均未落地；降级方案为 vm bundle） |
+| R10-cranelift-hex | Cranelift build-bin 子集内 `crypto.hex_encode` / `crypto.hex_decode` | [partial]（2026-12-08 本机实测标量往返；解码器对非法 hex 静默跳过字节对，与解释器报错有差异） |
+| R11-in-tree-linker | wang 自研静态链接器：合并目标文件、解析符号、应用重定位、自写 PE32+/ELF64/Mach-O 头，零宿主链接器 | [partial]（2026-12-08 Win x64 **hello 切片已端到端跑通**：`crates/wang-aot/src/linker/{mod,coff}.rs` 实现 COFF 解析/合并/符号解析/重定位/kernel32 导入表/PE32+ 头合成；干净 PATH 下 `build-bin --backend native --no-plugins` 出 exe，输出 `hello wang, total = 10` 退出 0。ELF/Mach-O/ARM64/macOS 仍 `[blocked]`。详见 `docs/aot-cranelift.md` §8.5） |
+| R12-freestanding-runtime | 运行时去 CRT：平台原语堆/IO/线程/TLS + 自写启动桩，不链接 libc/CRT/导入库 | [partial]（`runtime.c` 的 `WANG_FREESTANDING` 分支：`VirtualAlloc` bump 堆、`WriteFile` 输出、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup` 启动桩；channel/task/now 与 `wang_plugin_bootstrap`（返回 -1，交回 main）为 no-op 桩；freestanding obj 已内嵌资产并被自链接 exe 端到端验证。Linux/macOS 启动与线程仍 `[blocked]`） |
 
 ---
 
@@ -122,3 +127,63 @@ CI 流水线 MUST 对基线集执行 AOT 构建，并把 AOT 产物输出与解�
 - 约束：CI 需具备 C++ 编译器（ubuntu `g++`）；logging 去掉 ISO 时间戳后 diff；协程行序不确定，MUST 排除调度相关输出。
 #### 场景
 - **Given** 推送触发 CI，**When** `aot` 作业运行，**Then** 七个样例均构建 AOT 产物；六个确定性样例 stdout 逐字节一致，coroutine 事件集合一致；任一差异作业失败。
+
+### R8-build-bin-backend — `build-bin` 双后端、结构化错误与禁止静默降级 [implemented]（2026-12-07 本机实测）
+
+`wang build-bin` MUST 提供两条互斥后端：**native**（Cranelift 发射目标文件 + 宿主工具链链接原生可执行文件）与 **vm**（当前运行时副本 + 尾部 `.wanglib` 载荷 + 固定 trailer，解释执行）。后端选择经 `--backend auto|native|vm`，默认 `auto`。
+
+- 错误分类：`wang-aot` MUST 返回结构化 `AotError`（`AotErrorKind`：`UnsupportedFeature` / `ToolchainMissing` / `ToolchainFailure` / `Config`），MUST 提供 `is_degradable_to_vm()`、`kind()`、`suggestion()`；分类基于类型而非错误文本匹配。
+- 降级规则：只有 `ToolchainMissing` / `ToolchainFailure` 允许在 `auto` 后端下降级到 vm bundle；`UnsupportedFeature` 与 `Config` MUST 显式失败，禁止藏进解释器包。`--backend native` 一律不降级；`--backend vm` 跳过 native 直接打包。
+- 工具链探测（Windows）：`WANG_MSVC` 环境变量（`vcvars64.bat` 或 VS 根目录）→ vswhere → 默认 VS 2022/2019 安装根；缺失时错误文本 MUST 给出可执行修复（安装「Desktop development with C++」工作负载，或设置 `WANG_MSVC` 的具体命令）。
+- vm bundle MUST 独立于工具链：构建与运行都不调用编译器/链接器，不依赖同目录运行时文件；`bundle.rs` 单测覆盖载荷往返、损坏/零长度 trailer、bundle 套 bundle、同路径拒绝。
+- 依据：`crates/wang-aot/src/lib.rs`（`build_bin` / `AotError` / `find_vcvars`）、`crates/wang-cli/src/bundle.rs`（`write_bundle` / `read_payload`）、`crates/wang-cli/src/main.rs`（`--backend` 分流，CLI 车道所有权）。
+- 实测：本机 VS2022 已装、`cl` 不在 PATH；`hello.wang` native 产物 stdout 与解释器逐字节一致（`hello wang, total = 10`，diff 为空）；`tour.wang` 在 native 报 `UnsupportedFeature` 且不产出 bundle；假 `CXX`/`CC` 下 `--backend vm` 打包并运行正常。
+#### 场景
+- **Given** 一个仅用 native 子集的 `.wang`，**When** `wang build-bin <file>`（默认 auto），**Then** 产出 native 可执行文件，stdout 与 `wang run` 逐字节一致。
+- **Given** 源码使用 native 不支持的特性（如 `class`/容器），**When** native 构建，**Then** 返回 `UnsupportedFeature`，`is_degradable_to_vm() == false`，CLI 显式报错且不生成 vm bundle。
+- **Given** 机器上找不到 C 工具链，**When** `auto` 后端构建，**Then** 报 `ToolchainMissing` 并带修复建议；仅此类错误允许降级 vm bundle。
+
+### R9-native-link-no-cc — 不经 C 编译器的 native 链接路径 [blocked]
+
+目标是在没有 MSVC/`cl` 的机器上链接出 native 产物。三条候选路径均已评估，本轮均未落地，MUST NOT 写成已支持：
+
+1. **发布期预编译 `runtime_<target>.o` 内嵌**（`include_bytes!`）：基础运行时目标文件本机实测 0.05 MB，体积可行；但任务 thunk 为每程序生成的 C 胶水，无法预编译；且需为全部发布目标携带预编译对象并对齐 ABI。阻塞：thunk 重构 + 二进制资产入库责任。
+2. **自带 `lld-link`**：rustup 内 `gcc-ld/lld-link.exe` 0.32 MB 实测为 wrapper shim，脱离 `rust-lld.exe`（116.91 MB）即启动失败；独立 LLVM `lld-link` 需另行 vendoring。残留依赖：MSVC CRT 与 Windows SDK 导入库仍须在 `LIB` 路径上。阻塞：vendoring 决策 + SDK 依赖未消。
+3. **复用 rustc 自带 `rust-lld`**：实测 116.91 MB（122,592,768 字节），不可内嵌；同样依赖 MSVC/SDK 导入库。体积不可接受，排除。
+
+- 降级方案：保持现状（用户机 C 编译器编译 runtime，缓存复用）；无工具链需求时走 vm bundle。重新启用本路线前，须先解决 thunk 发射方式与跨目标对象分发，并补实测体积与链接验证。
+
+### R10-cranelift-hex — Cranelift 子集内的 hex 编解码 [partial]（2026-12-08 本机实测）
+
+Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内建 `crypto.hex_encode(string) -> string`（小写 hex）与 `crypto.hex_decode(string) -> string`；二者经 `runtime.c` 的 `wang_hex_encode` / `wang_hex_decode` 实现，不引入类型系统改动。
+
+- 依据：`crates/wang-aot/src/lib.rs`（`Runtime.hex_encode/hex_decode` 声明与 `builtin_call` 分支）、`crates/wang-aot/src/runtime.c`（`wang_hex_nibble` / `wang_hex_encode` / `wang_hex_decode`）。
+- 实测：`crypto.hex_encode("foobar") == "666f6f626172"`、`crypto.hex_decode("666f6f626172") == "foobar"`、`hex_encode("") == ""`，native 测试二进制退出 0。
+- 已知差异（`[partial]` 原因）：native 解码器遇到非法 hex 字符时跳过该字节对；解释器 `crypto.hex_decode` 对非法输入返回诊断错误。标量合法输入两端一致。
+- 边界：仅字符串入参；非字符串参数构建期报 `UnsupportedFeature`。其余 crypto 内建（sha/hmac/base64/pbkdf2 等）在 Cranelift 子集内仍未支持。
+#### 场景
+- **Given** 一个仅调用 `crypto.hex_encode` / `crypto.hex_decode` 的 `@test`，**When** 经 `wang test --native` 构建运行，**Then** 标量往返结果与解释器一致，退出码 0。
+
+### R11-in-tree-linker — wang 自研静态链接器 [partial]（Win x64 hello 切片已跑通；其余目标 blocked）
+
+目标：目标机不装 MSVC / cc / Rust，产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接，覆盖 Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。链接器 MUST 不 shell out 到 `cl`/`cc`/`lld`/`link`，不得静默降级；内部缺陷归 `AotErrorKind::LinkerInternal`，**不可降级 VM**。
+
+- 依据：`crates/wang-aot/src/linker/mod.rs`（`self_link(code_obj, exe, target)` 入口；仅放行 Win X86_64，其余 `UnsupportedFeature`；`WANG_AOT_CC=1` 保留旧 cl 调试开关）；`crates/wang-aot/src/linker/coff.rs`（COFF 手解析、节合并、符号解析、`ADDR64/ADDR32NB/REL32/REL32_n/SECREL` 重定位、kernel32 导入表、PE32+ 头合成）；`crates/wang-aot/src/lib.rs`（`LinkerInternal` 变体与 `linker_internal()` 构造器；`link()` 顶部按环境与目标路由 `self_link`）。
+- 已验证（2026-12-08 Win x64，干净 PATH `C:\Windows\System32`）：`wang build-bin examples/hello.wang -o build/selflink --backend native --no-plugins` 出 exe，运行输出 `hello wang, total = 10`、退出 0，体积 0.01 MB；`cargo test -p wang-aot` 2 passed、`cargo test -p wang-cli` 17+2 passed。
+- 修复要点：产物不含基址重定位段，文件头置 `IMAGE_FILE_RELOCS_STRIPPED`、`DllCharacteristics` 关 `DYNAMIC_BASE`，强制 loader 按首选基址 `0x140000000` 映射，`ADDR64`/`movabs` 绝对 VA 才成立；此前 loader 重定位到非首选基址导致绝对地址失效、运行期 `0xC0000005`。
+- 切片边界：`tour.wang`/`gc.wang` 在 native **代码生成阶段**即被类型系统拒绝（`AOT does not support type 'Player' yet` 等），不是链接器阻塞；链接器当前只覆盖标量 + 字符串的 hello 子集。plugins-on 产物的 `wang_plugin_bootstrap` 由 freestanding 桩返回 -1 交回 main，宿主提取/加载未实现。
+- 待实现组件：ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`；自写 ELF64/Mach-O 头；Linux/macOS 直接 syscall，无动态依赖。
+- 落地顺序：Windows x64 纵向切片先行；Linux x86_64-musl 其次（`file` 显示 statically linked，须 CI/容器验证）；ARM64 与 macOS x64 按阻塞清单逐项补。本机无 Linux/macOS/ARM64 验证环境，跨目标结论须以 CI 实测为准，禁止伪造。
+- 关联阻塞：每程序生成的 C thunk 须改由 Cranelift 直接发射成第二个目标文件（见 R9 阻塞点 1），否则 `task.launch` 程序仍需 C 编译。
+#### 场景（目标）
+- **Given** 干净 PATH（无 `cl/cc/rustc/lld`）与一个 native 子集 `.wang`，**When** `wang build-bin <file> --backend native --no-plugins`，**Then** wang 自链接产出原生 exe；`hello` 已逐字节一致；`tour/gc` 待类型系统放开后验证。
+
+### R12-freestanding-runtime — 运行时去 CRT [partial]（Win x64 hello 子集，已端到端验证）
+
+原生运行时 MUST 不链接任何 libc/CRT/导入库：内存走平台原语（Windows `VirtualAlloc/VirtualFree`；Linux `mmap/munmap`；macOS `mmap`）；IO 走 `WriteFile` / `write` 系统调用；线程与同步在 Linux 用 `clone`+`futex`（macOS 方案待补）；入口自写启动桩（`mainCRTStartup` / `_start`），不依赖 CRT 启动代码。运行时源文件不得出现 `<stdio.h>`/`<stdlib.h>`/`<pthread.h>`/`<dlfcn.h>` 等 CRT 头。
+
+- 现状：`crates/wang-aot/src/runtime.c` 以 `WANG_FREESTANDING` 编译开关分两支；freestanding 分支不 include 任何 CRT 头，含 `VirtualAlloc` bump/arena 分配（替换 hello 所需字符串/装箱/列表头分配路径，未覆盖路径须显式报错）、`GetStdHandle`+`WriteFile` 的 `io.println/print`、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup`（调 `main` 后 `ExitProcess`）；channel/task/token/now/sleep/test_run/hex 为 no-op 桩；`wang_plugin_bootstrap` 返回 -1（无宿主处理，交回 main）。CRT 分支（`!WANG_FREESTANDING`）保留原 `malloc/stdio/mem*/pthread` 实现供旧 cl 链路。
+- 已验证：freestanding obj 内嵌为 `crates/wang-aot/assets/runtime-fs-x64-windows.obj`，经 R11 自研链接器产出的 hello exe 端到端运行输出 `hello wang, total = 10`、退出 0。
+- 边界：插件段（`dlopen`/`GetProcAddress`/自解析 trailer）随链接器二期；Linux `mmap` 堆 / `write` syscall / `clone`+`futex`、macOS 方案尚未落地；跨目标 obj 须 CI 按 target 分表预编译。
+#### 场景（目标）
+- **Given** 自链接产出的 native exe，**When** 检查其导入依赖，**Then** Windows 仅导入 kernel32/ntdll 若干函数；Linux/macOS 无动态库依赖；运行时不调用任何 CRT 启动例程。

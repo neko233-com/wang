@@ -62,10 +62,11 @@ CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp
 
 ### R3-package-layout — `.wanglib` 源码归档结构 [implemented]
 
-`.wanglib` 文件 MUST 以魔数 `WANGLIB\x01` 开头，其后为 JSON 头；头内至少包含格式标识、ABI 版本、包名、版本、入口、模块文件表与链接表。
+`.wanglib` 文件 MUST 以魔数 `WANGLIB\x01` 开头，其后为 JSON 头；头内至少包含格式标识、ABI 版本、包名、版本、入口、模块文件表、链接表、所需模块集合与打包策略快照。
 
 - 依据：`wanglib.rs::LibHeader` / `LibFile` / `LibLink` / `pack`
-- 约束 1：头字段：`format = "wanglib/1"`、`abi: u32`（`ABI_VERSION = 1`）、`name`、`version`、`entry`、`files: [{ name, source }]`、`links: [{ from, package, to }]`。
+- 约束 1：头字段：`format = "wanglib/1"`、`abi: u32`（`ABI_VERSION = 2`）、`name`、`version`、`entry`、`files: [{ name, source }]`、`links: [{ from, package, to }]`、`required: [String]`（所需模块集合）、`policy: ModulePolicy`（打包工程 `[modules]` 策略快照，空策略=unrestricted）。
+- 约束 1a：ABI 2 增加 `required` / `policy` 字段；ABI 1 归档装载时显式拒绝。装载前 capability 校验见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R14。
 - 约束 2：`files` 保存各模块源码文本；`links` 记录包导入别名到模块的映射，供装载时重建模块链接。
 - 约束 3：打包先写 `.wanglib.tmp` 再原子 rename；写入失败 MUST 保留原文件。
 - 约束 4：当前头内无独立"注解元数据区"——注解元数据随源码解析后由反射提供（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md) R4）；独立元数据区属后续扩展。
@@ -82,7 +83,7 @@ CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp
 - 依据：`main.rs::cmd_run` / `cmd_run_lib`（watcher 线程 200 ms 轮询、`publish_reload`）、`interp.rs`（`reload_slot` / `publish_reload` / `take_pending_reload`、`exec_stmt` 安全点、`load(program, true)`、`RuntimeError::hot_reload`、`run()` 循环 `continue` 重入 main）、`wanglib.rs::open`
 - 约束 1：整工程整包接管，MUST NOT 做 C# `partial class` 式局部替换，不存在新旧版本同名类型在同一进程内共存；同名类型、函数、全局接管后指向新版本定义。
 - 约束 2：安全点在每条语句处；回卷丢弃旧调用栈，不存在旧栈帧继续跑旧代码；旧版本引用的处置对齐所有权规则（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md) R3）。
-- 约束 3：`load(new, true)` 保留 `hot var` 值；类型不匹配的热全局回退默认值（规则见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R2/R5）。
+- 约束 3：`load(new, true)` 保留 `hot var` 值并按字段名迁移；类型不匹配的热全局 MUST 拒绝整包装载、旧模块继续服务（不回退默认值；规则见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R2/R5）。
 - 约束 4：装载失败时旧模块保持运行——源码侧 `load` 失败回滚旧 project/globals/functions/structs；watch 轮询打开归档失败打印 `[wanglib] reload rejected: {message}`，不卸载、不半接管。
 
 #### 场景（源码 watch）
