@@ -10,6 +10,16 @@
 # MSVC / wang2cpp 中间对象（只应出现在构建目录）
 /*.obj
 
+# benchmark binaries and captured output
+/benchmarks/go/bin/
+/benchmarks/**/*.exe
+/benchmarks/**/*.out
+/benchmarks/**/*.log
+
+# local package/build manifests emitted next to probe programs
+/wang.pack.json
+/*.wangbin.tmp
+
 # 站点与 Cloudflare 部署暂存
 /.deploy/
 /site/.cloudflare/
