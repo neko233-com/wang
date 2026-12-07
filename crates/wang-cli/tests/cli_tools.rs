@@ -28,6 +28,102 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
+fn run_coroutine_example_joins_both_workers() {
+    let source = repo_root().join("examples").join("coroutine.wang");
+    let out = wang()
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run coroutine example");
+    assert!(
+        out.status.success(),
+        "coroutine failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "main start",
+        "worker 1 tick 0",
+        "worker 1 tick 1",
+        "worker 1 tick 2",
+        "worker 1 done",
+        "worker 2 tick 0",
+        "worker 2 tick 1",
+        "worker 2 tick 2",
+        "worker 2 done",
+        "main end",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected:?}: {stdout}");
+    }
+}
+
+#[test]
+fn run_linq_example_filters_and_maps() {
+    let source = repo_root().join("examples").join("linq.wang");
+    let out = wang()
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run linq example");
+    assert!(
+        out.status.success(),
+        "linq failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.replace("\r\n", "\n").trim(),
+        "[2, 4]\n[4, 16]\ntrue\nfalse\n2\n2\nWANG!"
+    );
+}
+
+#[test]
+fn run_mn_example_completes_more_goroutines_than_workers() {
+    let source = repo_root().join("examples").join("mn.wang");
+    let out = wang()
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run M:N example");
+    assert!(
+        out.status.success(),
+        "M:N failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let workers = stdout
+        .lines()
+        .filter(|line| line.starts_with("worker "))
+        .count();
+    assert_eq!(workers, 32, "{stdout}");
+    assert!(stdout.contains("main end"), "{stdout}");
+}
+
+#[test]
+fn run_thread_example_reports_distinct_workers() {
+    let source = repo_root().join("examples").join("thread.wang");
+    let out = wang()
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run thread example");
+    assert!(
+        out.status.success(),
+        "thread failed: stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("main thread="), "{stdout}");
+    assert!(stdout.contains("parallelism="), "{stdout}");
+    assert!(stdout.contains("worker 1 thread="), "{stdout}");
+    assert!(stdout.contains("worker 2 thread="), "{stdout}");
+}
+
+#[test]
 fn pprof_prints_json_report() {
     let hello = repo_root().join("examples").join("hello.wang");
     let out = wang()

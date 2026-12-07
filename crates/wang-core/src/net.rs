@@ -67,10 +67,16 @@ impl NetRegistry {
     }
 
     pub fn tcp_send(&mut self, id: i64, data: &str) -> Result<i32, String> {
+        self.tcp_send_bytes(id, data.as_bytes())
+    }
+
+    /// Byte-exact send. Protocol clients (Postgres, MySQL, Kafka) frame their
+    /// own bytes and cannot go through `&str`.
+    pub fn tcp_send_bytes(&mut self, id: i64, data: &[u8]) -> Result<i32, String> {
         match self.handles.get_mut(&id) {
             Some(NetHandle::TcpStream(stream)) => {
                 stream
-                    .write_all(data.as_bytes())
+                    .write_all(data)
                     .map_err(|e| format!("send on handle {}: {}", id, e))?;
                 stream.flush().map_err(|e| e.to_string())?;
                 Ok(data.len() as i32)
@@ -81,13 +87,20 @@ impl NetRegistry {
     }
 
     pub fn tcp_recv(&mut self, id: i64, max: i32) -> Result<String, String> {
+        let bytes = self.tcp_recv_bytes(id, max)?;
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// Byte-exact receive. Unlike `tcp_recv`, invalid UTF-8 is preserved.
+    pub fn tcp_recv_bytes(&mut self, id: i64, max: i32) -> Result<Vec<u8>, String> {
         match self.handles.get_mut(&id) {
             Some(NetHandle::TcpStream(stream)) => {
                 let mut buf = vec![0u8; max.clamp(1, 16 * 1024 * 1024) as usize];
                 let n = stream
                     .read(&mut buf)
                     .map_err(|e| format!("recv on handle {}: {}", id, e))?;
-                Ok(String::from_utf8_lossy(&buf[..n]).to_string())
+                buf.truncate(n);
+                Ok(buf)
             }
             Some(_) => Err(format!("handle {} is not a TCP stream", id)),
             None => Err(format!("unknown network handle {}", id)),

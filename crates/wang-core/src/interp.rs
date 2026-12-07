@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -81,7 +83,7 @@ enum Flow {
 }
 
 #[derive(Clone, Debug)]
-enum SendValue {
+pub(crate) enum SendValue {
     Void,
     Bool(bool),
     Int(i64),
@@ -91,7 +93,7 @@ enum SendValue {
 }
 
 impl SendValue {
-    fn from_value(value: &Value) -> Result<Self, String> {
+    pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
         Ok(match value {
             Value::Void => SendValue::Void,
             Value::Bool(v) => SendValue::Bool(*v),
@@ -115,7 +117,7 @@ impl SendValue {
         })
     }
 
-    fn into_value(self) -> Value {
+    pub(crate) fn into_value(self) -> Value {
         match self {
             SendValue::Void => Value::Void,
             SendValue::Bool(v) => Value::Bool(v),
@@ -127,6 +129,14 @@ impl SendValue {
             }
         }
     }
+}
+
+/// A deferred `go` task for the single-threaded WebAssembly runtime.
+#[cfg(target_arch = "wasm32")]
+struct WebCoroutine {
+    module: usize,
+    name: String,
+    args: Vec<Value>,
 }
 
 pub struct Vm<H: Host> {
@@ -144,7 +154,13 @@ pub struct Vm<H: Host> {
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
-    coroutines: Vec<std::thread::JoinHandle<()>>,
+    scheduler: Option<Arc<crate::scheduler::Scheduler>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    in_worker: bool,
+    #[cfg(target_arch = "wasm32")]
+    coroutines: VecDeque<WebCoroutine>,
+    #[cfg(target_arch = "wasm32")]
+    coroutine_running: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) net: NetRegistry,
 }
@@ -173,7 +189,13 @@ impl<H: Host> Vm<H> {
             reload_slot: Arc::new(Mutex::new(None)),
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
-            coroutines: Vec::new(),
+            scheduler: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            in_worker: false,
+            #[cfg(target_arch = "wasm32")]
+            coroutines: VecDeque::new(),
+            #[cfg(target_arch = "wasm32")]
+            coroutine_running: false,
             #[cfg(not(target_arch = "wasm32"))]
             net: NetRegistry::new(),
         }
@@ -181,6 +203,32 @@ impl<H: Host> Vm<H> {
 
     pub fn host(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn attach_scheduler(&mut self, scheduler: Arc<crate::scheduler::Scheduler>) {
+        self.scheduler = Some(scheduler);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_worker(&mut self) {
+        self.in_worker = true;
+    }
+
+    pub(crate) fn available_parallelism(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(scheduler) = &self.scheduler {
+                return scheduler.parallelism();
+            }
+            return std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            1
+        }
     }
 
     /// Mock registry used by tests: replace a named dependency without
@@ -310,6 +358,12 @@ impl<H: Host> Vm<H> {
         self.structs = structs;
         self.globals = globals;
         self.reload_count = old_reloads + u64::from(old_project.is_some());
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Pending Web tasks point at the old project's module/function
+            // indices. A reload replaces the project, so drop the old queue.
+            self.coroutines.clear();
+        }
 
         let mut init_globals: Vec<_> = project.globals.values().cloned().collect();
         init_globals.sort_by(|a, b| {
@@ -475,15 +529,43 @@ impl<H: Host> Vm<H> {
     fn join_coroutines(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            for handle in self.coroutines.drain(..) {
-                if handle.join().is_err() {
-                    eprintln!("[wang] a coroutine panicked");
-                }
+            if self.in_worker {
+                return;
             }
+            if let Some(scheduler) = &self.scheduler {
+                scheduler.wait();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.drain_coroutines();
         }
     }
 
-    fn call_function(
+    /// Run deferred WebAssembly `go` tasks on the only available thread.
+    /// `time.sleep_ms` and `thread.yield_now()` call this at cooperative
+    /// yield points; `run`/`run_function` also drain at exit.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn drain_coroutines(&mut self) {
+        if self.coroutine_running {
+            return;
+        }
+        self.coroutine_running = true;
+        while let Some(task) = self.coroutines.pop_front() {
+            if let Err(diagnostics) = self.run_function(task.module, &task.name, task.args) {
+                for diagnostic in diagnostics {
+                    let line = format!(
+                        "[wang] coroutine `{}` failed: {}\n",
+                        task.name, diagnostic.message
+                    );
+                    self.host().eprint(&line);
+                }
+            }
+        }
+        self.coroutine_running = false;
+    }
+
+    pub(crate) fn call_function(
         &mut self,
         module: usize,
         name: &str,
@@ -842,34 +924,31 @@ impl<H: Host> Vm<H> {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (target_module, name, values);
-            return Err(RuntimeError::new(
-                module,
-                span,
-                "coroutines are not available in the WebAssembly runtime yet",
-            ));
+            let args = values.into_iter().map(SendValue::into_value).collect();
+            self.coroutines.push_back(WebCoroutine {
+                module: target_module,
+                name,
+                args,
+            });
+            Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
-            let handle = std::thread::spawn(move || {
-                let mut vm = Vm::<crate::host::StdHost>::new(crate::host::StdHost::new());
-                if let Err(diags) = vm.load(program, false) {
-                    for diag in diags {
-                        eprintln!("[wang] coroutine load error: {}", diag.message);
-                    }
-                    return;
+            let scheduler = match &self.scheduler {
+                Some(scheduler) => scheduler.clone(),
+                None => {
+                    let parallelism = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1);
+                    let scheduler = crate::scheduler::Scheduler::new(parallelism);
+                    self.scheduler = Some(scheduler.clone());
+                    scheduler
                 }
-                let args = values.into_iter().map(SendValue::into_value).collect();
-                if let Err(diags) = vm.run_function(target_module, &name, args) {
-                    for diag in diags {
-                        eprintln!("[wang] coroutine `{}` failed: {}", name, diag.message);
-                    }
-                }
-            });
-            self.coroutines.push(handle);
+            };
+            scheduler.submit(program, target_module, name, values);
             Ok(())
         }
     }
@@ -921,9 +1000,13 @@ impl<H: Host> Vm<H> {
                     }
                 }
                 let key = format!("m{}::{}", module, name);
-                self.globals.get(&key).cloned().ok_or_else(|| {
-                    RuntimeError::new(module, expr.span, format!("unknown variable `{}`", name))
-                })
+                if let Some(value) = self.globals.get(&key) {
+                    return Ok(value.clone());
+                }
+                if let Res::FnRef { module, name } = self.resolution(expr.id) {
+                    return Ok(Value::fn_ref(module, name));
+                }
+                Err(RuntimeError::new(module, expr.span, format!("unknown variable `{}`", name)))
             }
             ExprKind::Await(inner) => self.eval(module, scopes, inner),
             ExprKind::Unary { op, expr: inner } => {
@@ -1008,6 +1091,22 @@ impl<H: Host> Vm<H> {
                         let receiver = self.eval(module, scopes, base)?;
                         let values = self.eval_args(module, scopes, args)?;
                         self.call_method(&key, receiver, values, expr.span)
+                    }
+                    Res::Extension {
+                        module: target,
+                        name,
+                    } => {
+                        let ExprKind::Field { base, .. } = &callee.kind else {
+                            return Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                "invalid extension call",
+                            ));
+                        };
+                        let receiver = self.eval(module, scopes, base)?;
+                        let mut values = vec![receiver];
+                        values.extend(self.eval_args(module, scopes, args)?);
+                        self.call_function(target, &name, values, expr.span)
                     }
                     Res::InterfaceMethod { method, .. } => {
                         let ExprKind::Field { base, .. } = &callee.kind else {
@@ -1445,6 +1544,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
         Type::Struct(_) => Value::Void,
+        Type::Fn(_, _) => Value::Void,
         Type::Any => Value::Void,
         Type::LitInt(v) => Value::Int(*v),
         Type::LitFloat(bits) => Value::Float(f64::from_bits(*bits)),

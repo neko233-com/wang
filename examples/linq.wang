@@ -1,0 +1,28 @@
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn square(n: int) -> int {
+    return n * n;
+}
+
+fn shout(text: string) -> string {
+    return text.to_upper() + "!";
+}
+
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    xs.push(4);
+
+    let evens = xs.where(is_even);
+    io.println(evens);
+    io.println(evens.map(square));
+    io.println(xs.any(is_even));
+    io.println(xs.all(is_even));
+    io.println(xs.count(is_even));
+    io.println(xs.first(is_even));
+    io.println("wang".shout());
+}

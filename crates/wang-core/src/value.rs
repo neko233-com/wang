@@ -24,6 +24,13 @@ impl Obj {
     }
 }
 
+/// A non-capturing reference to a module-level function.
+#[derive(Clone, Debug)]
+pub struct FnValue {
+    pub module: usize,
+    pub name: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
@@ -39,6 +46,7 @@ pub enum Value {
     Set(Rc<RefCell<Vec<Value>>>),
     Queue(Rc<RefCell<std::collections::VecDeque<Value>>>),
     Obj(Rc<RefCell<Obj>>),
+    Fn(Rc<FnValue>),
 }
 
 impl Value {
@@ -82,6 +90,13 @@ impl Value {
         Value::Obj(handle)
     }
 
+    pub fn fn_ref(module: usize, name: impl Into<String>) -> Value {
+        Value::Fn(Rc::new(FnValue {
+            module,
+            name: name.into(),
+        }))
+    }
+
     pub fn json(value: JsonValue) -> Value {
         Value::Json(Rc::new(RefCell::new(value)))
     }
@@ -101,6 +116,7 @@ impl Value {
             Value::Set(_) => "set".to_string(),
             Value::Queue(_) => "queue".to_string(),
             Value::Obj(obj) => obj.borrow().name.clone(),
+            Value::Fn(_) => "fn".to_string(),
         }
     }
 
@@ -150,6 +166,7 @@ impl Value {
                     .collect();
                 format!("{} {{ {} }}", obj.name, inner.join(", "))
             }
+            Value::Fn(f) => format!("<fn {}>", f.name),
         }
     }
 
@@ -571,6 +588,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
                         .unwrap_or(false)
                 })
         }
+        (Value::Fn(a), Value::Fn(b)) => a.module == b.module && a.name == b.name,
         _ => false,
     }
 }

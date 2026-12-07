@@ -14,6 +14,7 @@ pub mod logging;
 pub mod manifest;
 pub mod parser;
 pub mod profiler;
+pub mod scheduler;
 pub mod source;
 pub mod tasks;
 pub mod testing;

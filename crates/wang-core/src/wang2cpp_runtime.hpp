@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include <condition_variable>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -46,6 +49,9 @@
 #endif
 
 namespace wang {
+
+inline thread_local long long w_worker_id = 1;
+inline size_t w_pool_size();
 
 struct WValue {
     enum class Kind { Nil, Bool, Int, Float, Str, Array, Object };
@@ -589,6 +595,11 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
             if (name == "clear") { recv.arr->clear(); return WValue::nil(); }
         }
         if (name == "len") return WValue::integer(static_cast<long long>(recv.arr->size()));
+        if (name == "count" && args.empty()) return WValue::integer(static_cast<long long>(recv.arr->size()));
+        if (name == "first" && args.empty()) {
+            if (recv.arr->empty()) throw std::runtime_error("`first` on an empty list");
+            return recv.arr->front();
+        }
         if (name == "push" || name == "enqueue") {
             recv.arr->push_back(args.empty() ? WValue::nil() : args[0]);
             return WValue::nil();
@@ -1000,6 +1011,8 @@ std::string w_meta_get(const std::string& target, const std::string& annotation,
 std::string w_meta_field_type(const std::string& target, const std::string& field);
 WValue w_meta_field_annotations(const std::string& target, const std::string& field);
 std::string w_meta_field_get(const std::string& target, const std::string& field, const std::string& annotation, const std::string& key);
+/// Zero-initialised instance for `reflect.new`; emitted per program.
+WValue w_meta_new(const std::string& target);
 
 inline std::string w_log_normalize(const std::string& level) {
     std::string value = level;
@@ -1145,48 +1158,6 @@ inline std::string w_hex_lower(const std::string& bytes) {
 inline uint32_t w_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
 inline uint64_t w_rotr64(uint64_t x, uint64_t n) { return (x >> n) | (x << (64 - n)); }
 
-inline std::string w_sha1_raw(const std::string& input) {
-    uint32_t h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
-    std::string message = input;
-    uint64_t bit_length = static_cast<uint64_t>(message.size()) * 8;
-    message.push_back(static_cast<char>(0x80));
-    while ((message.size() % 64) != 56) message.push_back('\0');
-    for (int i = 7; i >= 0; --i) message.push_back(static_cast<char>((bit_length >> (i * 8)) & 0xff));
-    for (size_t offset = 0; offset < message.size(); offset += 64) {
-        uint32_t w[80] = {};
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4])) << 24) |
-                   (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 1])) << 16) |
-                   (static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 2])) << 8) |
-                   static_cast<uint32_t>(static_cast<unsigned char>(message[offset + i * 4 + 3]));
-        }
-        for (int i = 16; i < 80; ++i) {
-            uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
-            w[i] = (v << 1) | (v >> 31);
-        }
-        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
-        for (int i = 0; i < 80; ++i) {
-            uint32_t f, k;
-            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999; }
-            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
-            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
-            else { f = b ^ c ^ d; k = 0xCA62C1D6; }
-            uint32_t temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
-            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = temp;
-        }
-        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
-    }
-    std::string out(20, '\0');
-    uint32_t digest[5] = {h0, h1, h2, h3, h4};
-    for (int i = 0; i < 5; ++i) {
-        out[i * 4] = static_cast<char>((digest[i] >> 24) & 0xff);
-        out[i * 4 + 1] = static_cast<char>((digest[i] >> 16) & 0xff);
-        out[i * 4 + 2] = static_cast<char>((digest[i] >> 8) & 0xff);
-        out[i * 4 + 3] = static_cast<char>(digest[i] & 0xff);
-    }
-    return out;
-}
-
 inline std::string w_sha256_raw(const std::string& input) {    static const uint32_t k[64] = {
         0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
         0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
@@ -1305,6 +1276,48 @@ inline std::string w_sha512_raw(const std::string& input) {
 inline std::string w_sha256_hex(const std::string& input) { return w_hex_lower(w_sha256_raw(input)); }
 inline std::string w_sha512_hex(const std::string& input) { return w_hex_lower(w_sha512_raw(input)); }
 
+// SHA-1 is required by MySQL's mysql_native_password handshake. Do not use it
+// for new password storage.
+inline std::string w_sha1_raw(const std::string& data) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    std::string msg = data;
+    const uint64_t bit_len = static_cast<uint64_t>(data.size()) * 8u;
+    msg.push_back(static_cast<char>(0x80));
+    while (msg.size() % 64 != 56) msg.push_back('\0');
+    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<char>((bit_len >> (i * 8)) & 0xff));
+    for (size_t off = 0; off < msg.size(); off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4])) << 24) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 1])) << 16) |
+                   (static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 2])) << 8) |
+                   static_cast<uint32_t>(static_cast<unsigned char>(msg[off + i * 4 + 3]));
+        }
+        for (int i = 16; i < 80; ++i) {
+            uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = (v << 1) | (v >> 31);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            uint32_t tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    std::string out;
+    const uint32_t h[5] = {h0, h1, h2, h3, h4};
+    for (uint32_t v : h) {
+        for (int i = 3; i >= 0; --i) out.push_back(static_cast<char>((v >> (i * 8)) & 0xff));
+    }
+    return out;
+}
+inline std::string w_sha1_hex(const std::string& input) { return w_hex_lower(w_sha1_raw(input)); }
+
 inline std::string w_hmac_sha256_raw(const std::string& key, const std::string& message) {
     const size_t block = 64;
     std::string k = key.size() > block ? w_sha256_raw(key) : key;
@@ -1321,7 +1334,7 @@ inline std::string w_hmac_sha256_hex(const std::string& key, const std::string& 
     return w_hex_lower(w_hmac_sha256_raw(key, message));
 }
 
-inline std::string w_pbkdf2_sha256_hex(const std::string& password, const std::string& salt, int iterations) {
+inline std::string w_pbkdf2_sha256_raw(const std::string& password, const std::string& salt, int iterations) {
     if (iterations <= 0) throw std::runtime_error("crypto.pbkdf2_sha256: iterations must be greater than zero");
     std::string block_salt = salt;
     block_salt.push_back('\0');
@@ -1336,7 +1349,11 @@ inline std::string w_pbkdf2_sha256_hex(const std::string& password, const std::s
             out[j] = static_cast<char>(static_cast<unsigned char>(out[j]) ^ static_cast<unsigned char>(u[j]));
         }
     }
-    return w_hex_lower(out);
+    return out;
+}
+
+inline std::string w_pbkdf2_sha256_hex(const std::string& password, const std::string& salt, int iterations) {
+    return w_hex_lower(w_pbkdf2_sha256_raw(password, salt, iterations));
 }
 
 inline std::string w_base64_encode(const std::string& input) {
@@ -2349,6 +2366,20 @@ inline std::string w_uuid_string(bool v7) {
            hex.substr(16, 4) + "-" + hex.substr(20, 12);
 }
 
+/// Best-effort type name for `reflect.type_of` on non-object values.
+inline std::string w_value_type_name(const WValue& v) {
+    switch (v.kind) {
+        case WValue::Kind::Nil: return "void";
+        case WValue::Kind::Bool: return "bool";
+        case WValue::Kind::Int: return "int";
+        case WValue::Kind::Float: return "float64";
+        case WValue::Kind::Str: return "string";
+        case WValue::Kind::Array: return "array";
+        case WValue::Kind::Object: return v.cls;
+    }
+    return "";
+}
+
 inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
     if (name == "io.print" || name == "io.println" || name == "io.eprintln") {
@@ -2436,6 +2467,16 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         std::this_thread::sleep_for(std::chrono::milliseconds(std::max<long long>(0, w_as_int(args[0]))));
         return WValue::nil();
     }
+    if (name == "thread.id") {
+        return WValue::integer(w_worker_id);
+    }
+    if (name == "thread.available_parallelism") {
+        return WValue::integer(static_cast<long long>(w_pool_size()));
+    }
+    if (name == "thread.yield_now") {
+        std::this_thread::yield();
+        return WValue::nil();
+    }
     if (name == "random.int") {
         static std::mt19937_64 rng(std::random_device{}());
         long long lo = w_as_int(args[0]);
@@ -2461,7 +2502,9 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "net.tcp_accept") return WValue::integer(w_net_tcp_accept(w_as_int(args[0])));
     if (name == "net.tcp_connect") return WValue::integer(w_net_tcp_connect(text(0)));
     if (name == "net.tcp_send") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), text(1)));
+    if (name == "net.tcp_send_hex") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), w_hex_decode(text(1))));
     if (name == "net.tcp_recv") return WValue::str(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "net.tcp_recv_hex") return WValue::str(w_hex_lower(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1]))));
     if (name == "net.udp_bind") return WValue::integer(w_net_udp_bind(text(0)));
     if (name == "net.udp_send") return WValue::integer(w_net_udp_send(w_as_int(args[0]), text(1), text(2)));
     if (name == "net.udp_recv") return WValue::str(w_net_udp_recv(w_as_int(args[0]), w_as_int(args[1])));
@@ -2546,7 +2589,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         if (args[0].kind != WValue::Kind::Object) {
             throw std::runtime_error("json.put requires an object");
         }
-        (*args[0].obj)[text(1)] = args[1];
+        (*args[0].obj)[text(1)] = args[2];
         return WValue::nil();
     }
     if (name == "json.array") return WValue::array();
@@ -2569,6 +2612,16 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "reflect.field_annotations") return w_meta_field_annotations(text(0), text(1));
     if (name == "reflect.field_get") {
         return WValue::str(w_meta_field_get(text(0), text(1), text(2), text(3)));
+    }
+    if (name == "reflect.new") return w_meta_new(text(0));
+    if (name == "reflect.type_of") return WValue::str(w_value_type_name(args[0]));
+    if (name == "reflect.field_set") {
+        if (args[0].kind != WValue::Kind::Object) throw std::runtime_error("reflect.field_set expects an object");
+        auto& fields = *args[0].obj;
+        auto it = fields.find(text(1));
+        if (it == fields.end()) return WValue::boolean(false);
+        it->second = args[2];
+        return WValue::boolean(true);
     }
     if (name == "os.platform") {
 #if defined(_WIN32)
@@ -2596,6 +2649,16 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "uuid.new") return WValue::str(w_uuid_string(false));
     if (name == "uuid.v7") return WValue::str(w_uuid_string(true));
     if (name == "crypto.sha256") return WValue::str(w_sha256_hex(text(0)));
+    if (name == "crypto.sha1") return WValue::str(w_sha1_hex(text(0)));
+    if (name == "crypto.sha1_hex") return WValue::str(w_hex_lower(w_sha1_raw(w_hex_decode(text(0)))));
+    if (name == "crypto.sha256_hex") return WValue::str(w_hex_lower(w_sha256_raw(w_hex_decode(text(0)))));
+    if (name == "crypto.hmac_sha256_hex") {
+        return WValue::str(w_hex_lower(w_hmac_sha256_raw(w_hex_decode(text(0)), w_hex_decode(text(1)))));
+    }
+    if (name == "crypto.pbkdf2_sha256_hex") {
+        return WValue::str(w_hex_lower(w_pbkdf2_sha256_raw(
+            w_hex_decode(text(0)), w_hex_decode(text(1)), static_cast<int>(w_as_int(args[2])))));
+    }
     if (name == "crypto.sha512") return WValue::str(w_sha512_hex(text(0)));
     if (name == "crypto.hmac_sha256") return WValue::str(w_hmac_sha256_hex(text(0), text(1)));
     if (name == "crypto.pbkdf2_sha256") return WValue::str(w_pbkdf2_sha256_hex(text(0), text(1), static_cast<int>(w_as_int(args[2]))));
@@ -2617,18 +2680,75 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     throw std::runtime_error("builtin `" + name + "` is not implemented by the wang2cpp runtime yet");
 }
 
-inline std::vector<std::thread>& w_threads() {
-    static std::vector<std::thread> threads;
-    return threads;
+struct WPool {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::condition_variable done_cv;
+    std::queue<std::function<void()>> jobs;
+    std::vector<std::thread> workers;
+    std::atomic<long long> pending{0};
+    bool started = false;
+
+    void start() {
+        if (started) return;
+        started = true;
+        unsigned count = std::thread::hardware_concurrency();
+        if (count == 0) count = 1;
+        for (unsigned i = 0; i < count; ++i) {
+            workers.emplace_back([this, i]() {
+                w_worker_id = static_cast<long long>(i) + 2;
+                for (;;) {
+                    std::function<void()> job;
+                    {
+                        std::unique_lock<std::mutex> lock(mu);
+                        cv.wait(lock, [this]() { return !jobs.empty(); });
+                        job = std::move(jobs.front());
+                        jobs.pop();
+                    }
+                    try {
+                        job();
+                    } catch (const std::exception& e) {
+                        std::cerr << "[wang] goroutine failed: " << e.what() << std::endl;
+                    } catch (...) {
+                        std::cerr << "[wang] goroutine failed" << std::endl;
+                    }
+                    if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                        std::lock_guard<std::mutex> lock(mu);
+                        done_cv.notify_all();
+                    }
+                }
+            });
+        }
+    }
+
+    size_t size() const { return workers.size(); }
+};
+
+inline WPool& w_pool() {
+    static WPool* pool = new WPool();
+    static std::once_flag once;
+    std::call_once(once, [](WPool& p) { p.start(); }, *pool);
+    return *pool;
 }
 
-inline void w_spawn(std::function<void()> fn) { w_threads().emplace_back(std::move(fn)); }
+inline size_t w_pool_size() { return w_pool().size(); }
+
+inline void w_spawn(std::function<void()> fn) {
+    auto& pool = w_pool();
+    pool.pending.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(pool.mu);
+        pool.jobs.push(std::move(fn));
+    }
+    pool.cv.notify_one();
+}
 
 inline void w_join_all() {
-    for (auto& thread : w_threads()) {
-        if (thread.joinable()) thread.join();
-    }
-    w_threads().clear();
+    auto& pool = w_pool();
+    std::unique_lock<std::mutex> lock(pool.mu);
+    pool.done_cv.wait(lock, [&pool]() {
+        return pool.pending.load(std::memory_order_acquire) == 0;
+    });
 }
 
 inline std::vector<std::string> w_args;

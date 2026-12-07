@@ -5,6 +5,7 @@ use std::process::Command;
 use crate::ast::{AnnoArg, Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, UnOp};
 use crate::checker::{CheckedProject, Res};
 use crate::driver::Build;
+use crate::types::Type;
 
 const RUNTIME: &str = include_str!("wang2cpp_runtime.hpp");
 
@@ -287,8 +288,20 @@ fn interface_helper(interface_key: &str, method: &str) -> String {
     )
 }
 
-fn cpp_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
+/// C++ expression for a field's zero value, used by generated `w_meta_new`.
+fn cpp_zero_value(ty: &Type) -> &'static str {
+    match ty {
+        Type::Bool => "WValue::boolean(false)",
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "WValue::integer(0)",
+        Type::Float(_) | Type::LitFloat(_) => "WValue::floating(0.0)",
+        Type::Str => "WValue::str(\"\")",
+        Type::Json | Type::Array(_) | Type::List(_) | Type::Map(_, _) | Type::Set(_)
+        | Type::Queue(_) => "WValue::array()",
+        _ => "WValue::nil()",
+    }
+}
+
+fn cpp_string(value: &str) -> String {    let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
         match c {
@@ -346,7 +359,13 @@ impl<'a> Gen<'a> {
         let mut globals: Vec<_> = self.program.globals.values().collect();
         globals.sort_by(|a, b| a.key.cmp(&b.key));
         for g in &globals {
-            let _ = writeln!(self.out, "static WValue {};", global_name(&g.key));
+            // Each coroutine runs in its own OS thread with an isolated VM in
+            // the interpreter, so generated globals are per-thread too.
+            let _ = writeln!(
+                self.out,
+                "thread_local static WValue {};",
+                global_name(&g.key)
+            );
         }
         self.out.push('\n');
 
@@ -418,6 +437,29 @@ impl<'a> Gen<'a> {
             );
         }
         self.out.push_str("    return w_array({});\n}\n\n");
+
+        // reflect.new: zero-initialised instance per class. Field defaults are
+        // resolved here so the runtime needs no type table of its own.
+        self.out
+            .push_str("WValue w_meta_new(const std::string& t) {\n");
+        for ty in &self.program.reflection.types {
+            let _ = writeln!(
+                self.out,
+                "    if (t == {}) {{ WValue o = w_object({});",
+                cpp_string(&ty.name),
+                cpp_string(&ty.name)
+            );
+            for field in &ty.fields {
+                let _ = writeln!(
+                    self.out,
+                    "        w_field_set(o, {}, {});",
+                    cpp_string(&field.name),
+                    cpp_zero_value(&field.ty)
+                );
+            }
+            self.out.push_str("        return o; }\n");
+        }
+        self.out.push_str("    return WValue::nil();\n}\n\n");
 
         self.out
             .push_str("WValue w_meta_annotations(const std::string& t) {\n");
@@ -863,7 +905,7 @@ static int wang_plugin_bootstrap() {
                 let call_code = self.call(call.id, callee, args)?;
                 let _ = writeln!(
                     self.out,
-                    "{}w_spawn([=]() {{ (void)({}); }});",
+                    "{}w_spawn([=]() {{ w_init_globals(); (void)({}); }});",
                     pad, call_code
                 );
             }
@@ -937,8 +979,69 @@ static int wang_plugin_bootstrap() {
         Ok(())
     }
 
-    fn call(&mut self, call_id: crate::ast::ExprId, callee: &Expr, args: &[Expr]) -> Result<String, String> {
-        let resolved = self
+    /// Lower `list.where(pred)` and friends without first-class function
+    /// values in AOT. The predicate must be a named module function.
+    fn linq_call(
+        &mut self,
+        name: &str,
+        base: &Expr,
+        args: &[Expr],
+    ) -> Result<Option<String>, String> {
+        if args.is_empty() {
+            return Ok(None);
+        }
+        let predicate = self.fn_ref_key(&args[0])?;
+        let recv = self.expr(base)?;
+        let pred = fn_name(&predicate);
+        let call = format!("{}(std::vector<WValue>{{wang_linq_item}})", pred);
+        let out = match name {
+            "where" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; WValue wang_linq_out = WValue::array(); \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) wang_linq_out.arr->push_back(wang_linq_item); }} \
+                 return wang_linq_out; }})()"
+            ),
+            "map" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; WValue wang_linq_out = WValue::array(); \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ wang_linq_out.arr->push_back({call}); }} \
+                 return wang_linq_out; }})()"
+            ),
+            "any" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) return WValue::boolean(true); }} \
+                 return WValue::boolean(false); }})()"
+            ),
+            "all" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (!w_truth({call})) return WValue::boolean(false); }} \
+                 return WValue::boolean(true); }})()"
+            ),
+            "count" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; long long wang_linq_n = 0; \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) ++wang_linq_n; }} \
+                 return WValue::integer(wang_linq_n); }})()"
+            ),
+            "first" => format!(
+                "([&]() {{ WValue wang_linq_src = {recv}; \
+                 for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) return wang_linq_item; }} \
+                 throw std::runtime_error(\"first found no matching element\"); }})()"
+            ),
+            _ => return Ok(None),
+        };
+        Ok(Some(out))
+    }
+
+    fn fn_ref_key(&self, arg: &Expr) -> Result<String, String> {
+        if let ExprKind::Ident(_) = &arg.kind {
+            if let Some(Res::FnRef { module, name }) =
+                self.program.resolutions.get(arg.id as usize)
+            {
+                return Ok(format!("m{}::{}", module, name));
+            }
+        }
+        Err("AOT LINQ predicates must be named module functions, e.g. `is_adult`".to_string())
+    }
+
+    fn call(&mut self, call_id: crate::ast::ExprId, callee: &Expr, args: &[Expr]) -> Result<String, String> {        let resolved = self
             .program
             .resolutions
             .get(call_id as usize)
@@ -1034,6 +1137,14 @@ static int wang_plugin_bootstrap() {
                 let ExprKind::Field { base, .. } = &callee.kind else {
                     return Err("invalid method call".to_string());
                 };
+                if matches!(
+                    name.as_str(),
+                    "where" | "map" | "any" | "all" | "count" | "first"
+                ) {
+                    if let Some(out) = self.linq_call(&name, base, args)? {
+                        return Ok(out);
+                    }
+                }
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
                 Ok(format!(
@@ -1041,6 +1152,23 @@ static int wang_plugin_bootstrap() {
                     receiver,
                     cpp_string(&name),
                     values
+                ))
+            }
+            Res::Extension { module, name } => {
+                let ExprKind::Field { base, .. } = &callee.kind else {
+                    return Err("invalid extension call".to_string());
+                };
+                let receiver = self.expr(base)?;
+                let values = self.args(args)?;
+                let all = if values.is_empty() {
+                    receiver
+                } else {
+                    format!("{}, {}", receiver, values)
+                };
+                Ok(format!(
+                    "{}(std::vector<WValue>{{{}}})",
+                    fn_name(&format!("m{}::{}", module, name)),
+                    all
                 ))
             }
             Res::UserMethod { key, .. } => {
@@ -1119,6 +1247,12 @@ static int wang_plugin_bootstrap() {
             ExprKind::Ident(name) => match self.program.resolutions.get(expr.id as usize) {
                 Some(Res::Global { module, name }) => {
                     global_name(&format!("m{}::{}", module, name))
+                }
+                Some(Res::FnRef { .. }) => {
+                    return Err(
+                        "function references are only supported as LINQ arguments in the AOT backend"
+                            .to_string(),
+                    )
                 }
                 _ => local(name),
             },

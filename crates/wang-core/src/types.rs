@@ -134,6 +134,8 @@ pub enum Type {
     Queue(Box<Type>),
     /// Fully qualified struct key, e.g. `m0::Vec2`.
     Struct(String),
+    /// Function reference: parameter types and return type.
+    Fn(Vec<Type>, Box<Type>),
     /// Type parameter erasure boundary; accepts any value.
     Any,
     LitInt(i64),
@@ -218,6 +220,16 @@ impl fmt::Display for Type {
             Type::Set(inner) => write!(f, "Set<{}>", inner),
             Type::Queue(inner) => write!(f, "Queue<{}>", inner),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
+            Type::Fn(params, ret) => {
+                write!(f, "fn(")?;
+                for (i, p) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", p)?;
+                }
+                write!(f, ") -> {}", ret)
+            }
             Type::Any => write!(f, "any"),
             Type::LitInt(v) => write!(f, "{}", v),
             Type::LitFloat(bits) => write!(f, "{}", f64::from_bits(*bits)),

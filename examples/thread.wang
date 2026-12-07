@@ -1,0 +1,10 @@
+fn worker(id: int) {
+    io.println("worker {id} thread={thread.id()}");
+}
+
+fn main() {
+    io.println("main thread={thread.id()} parallelism={thread.available_parallelism()}");
+    go worker(1);
+    go worker(2);
+    thread.yield_now();
+}

@@ -9,7 +9,7 @@ use crate::types::{FloatTy, IntTy, Type};
 pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
-        "io" | "math" | "time" | "random" | "fs" | "os" | "net" | "ws" | "json" | "yaml"
+        "io" | "math" | "time" | "thread" | "random" | "fs" | "os" | "net" | "ws" | "json" | "yaml"
             | "reflect" | "list" | "map" | "set" | "queue" | "gc" | "log" | "uuid"
             | "crypto" | "compress" | "http" | "mock"
     )
@@ -118,6 +118,15 @@ pub enum Res {
         module: usize,
         name: String,
         is_extern: bool,
+    },
+    /// Reference to a module-level function used as a value.
+    FnRef {
+        module: usize,
+        name: String,
+    },
+    Extension {
+        module: usize,
+        name: String,
     },
     Builtin {
         name: String,
@@ -1517,6 +1526,20 @@ impl Checker {
                     );
                     return ty;
                 }
+                let fn_key = format!("m{}::{}", module, name);
+                if let Some(f) = self.functions.get(&fn_key).cloned() {
+                    self.set_res(
+                        e.id,
+                        Res::FnRef {
+                            module,
+                            name: name.clone(),
+                        },
+                    );
+                    return Type::Fn(
+                        f.params.iter().map(|(_, ty)| ty.clone()).collect(),
+                        Box::new(f.ret),
+                    );
+                }
                 if self.modules[module].aliases.contains_key(name) {
                     self.error(
                         module,
@@ -2225,6 +2248,9 @@ impl Checker {
             if let Some(ret) = self.check_method(base_ty.clone(), name, args, callee.span, call) {
                 return ret;
             }
+            if let Some(ret) = self.check_extension(&base_ty, name, args, callee.span, call) {
+                return ret;
+            }
             self.error(
                 module,
                 callee.span,
@@ -2292,6 +2318,87 @@ impl Checker {
         }
     }
 
+    /// Resolve `value.method(args)` to a module-level free function whose
+    /// first parameter accepts `recv`. This is the language's extension
+    /// mechanism; there is no separate `extend` declaration.
+    fn check_extension(
+        &mut self,
+        recv: &Type,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        call: &Expr,
+    ) -> Option<Type> {
+        let module = self.current_module;
+        let mut local = Vec::new();
+        let mut imported = Vec::new();
+        for f in self.functions.values() {
+            if f.name != name || f.params.is_empty() {
+                continue;
+            }
+            let key_parts = f.key.split("::").count();
+            if key_parts != 2 {
+                continue;
+            }
+            if !assignable(recv, &f.params[0].1) {
+                continue;
+            }
+            if f.module == module {
+                local.push(f.clone());
+            } else if f.is_pub {
+                imported.push(f.clone());
+            }
+        }
+        let candidates = if !local.is_empty() {
+            local
+        } else {
+            imported
+        };
+        let f = match candidates.len() {
+            0 => return None,
+            1 => candidates.into_iter().next().unwrap(),
+            _ => {
+                self.error(
+                    module,
+                    span,
+                    format!(
+                        "ambiguous extension method `{}` for type `{}`: multiple candidates",
+                        name, recv
+                    ),
+                );
+                return Some(Type::Error);
+            }
+        };
+        if f.params.len() - 1 != args.len() {
+            self.error(
+                module,
+                span,
+                format!(
+                    "extension `{}` expects {} argument(s), found {}",
+                    name,
+                    f.params.len() - 1,
+                    args.len()
+                ),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            if let Some((_, ty)) = f.params.get(i + 1) {
+                let ty = ty.clone();
+                self.check_expr(arg, Some(&ty));
+            } else {
+                self.check_expr(arg, None);
+            }
+        }
+        self.set_res(
+            call.id,
+            Res::Extension {
+                module: f.module,
+                name: f.name.clone(),
+            },
+        );
+        Some(f.ret)
+    }
+
     fn check_method(
         &mut self,
         recv: Type,
@@ -2301,6 +2408,11 @@ impl Checker {
         call: &Expr,
     ) -> Option<Type> {
         let module = self.current_module;
+        if matches!(name, "where" | "map" | "any" | "all" | "count" | "first") {
+            if let Type::Array(inner) | Type::List(inner) = &recv {
+                return Some(self.check_linq_method(&recv, inner, name, args, span, call));
+            }
+        }
         let (param_tys, ret): (Vec<Type>, Type) = match &recv {
             Type::Array(inner) | Type::List(inner) => match name {
                 "len" => (vec![], Type::Int(IntTy::I32)),
@@ -2406,6 +2518,161 @@ impl Checker {
         Some(ret)
     }
 
+    fn check_linq_method(
+        &mut self,
+        recv: &Type,
+        inner: &Type,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        call: &Expr,
+    ) -> Type {
+        let module = self.current_module;
+        let make_container = |item: Type| match recv {
+            Type::Array(_) => Type::Array(Box::new(item)),
+            _ => Type::List(Box::new(item)),
+        };
+        let set_method = |checker: &mut Checker| {
+            checker.set_res(
+                call.id,
+                Res::Method {
+                    name: name.to_string(),
+                },
+            );
+        };
+        match name {
+            "where" | "any" | "all" => {
+                if args.len() != 1 {
+                    self.error(
+                        module,
+                        span,
+                        format!("method `{}` expects 1 argument, found {}", name, args.len()),
+                    );
+                    set_method(self);
+                    return Type::Bool;
+                }
+                let actual = self.check_expr(&args[0], None);
+                if !actual.is_error() {
+                    let ok = match &actual {
+                        Type::Fn(params, ret) => {
+                            params.len() == 1
+                                && assignable(inner, &params[0])
+                                && **ret == Type::Bool
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        self.error(
+                            module,
+                            args[0].span,
+                            format!(
+                                "`{}` expects a predicate `fn({}) -> bool`, found `{}`",
+                                name, inner, actual
+                            ),
+                        );
+                    }
+                }
+                set_method(self);
+                if name == "where" {
+                    make_container(inner.clone())
+                } else {
+                    Type::Bool
+                }
+            }
+            "map" => {
+                if args.len() != 1 {
+                    self.error(
+                        module,
+                        span,
+                        format!("method `map` expects 1 argument, found {}", args.len()),
+                    );
+                    set_method(self);
+                    return make_container(Type::Error);
+                }
+                let actual = self.check_expr(&args[0], None);
+                set_method(self);
+                match actual {
+                    Type::Fn(params, ret) if params.len() == 1 && assignable(inner, &params[0]) => {
+                        make_container(*ret)
+                    }
+                    Type::Error => make_container(Type::Error),
+                    other => {
+                        self.error(
+                            module,
+                            args[0].span,
+                            format!(
+                                "`map` expects a function `fn({}) -> R`, found `{}`",
+                                inner, other
+                            ),
+                        );
+                        make_container(Type::Error)
+                    }
+                }
+            }
+            "count" => {
+                if args.len() > 1 {
+                    self.error(module, span, "method `count` expects 0 or 1 argument");
+                }
+                if let Some(arg) = args.first() {
+                    let actual = self.check_expr(arg, None);
+                    if !actual.is_error() {
+                        let ok = match &actual {
+                            Type::Fn(params, ret) => {
+                                params.len() == 1
+                                    && assignable(inner, &params[0])
+                                    && **ret == Type::Bool
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            self.error(
+                                module,
+                                arg.span,
+                                format!(
+                                    "`count` expects a predicate `fn({}) -> bool`, found `{}`",
+                                    inner, actual
+                                ),
+                            );
+                        }
+                    }
+                }
+                set_method(self);
+                Type::Int(IntTy::I32)
+            }
+            "first" => {
+                if args.len() > 1 {
+                    self.error(module, span, "method `first` expects 0 or 1 argument");
+                }
+                if let Some(arg) = args.first() {
+                    let actual = self.check_expr(arg, None);
+                    if !actual.is_error() {
+                        let ok = match &actual {
+                            Type::Fn(params, ret) => {
+                                params.len() == 1
+                                    && assignable(inner, &params[0])
+                                    && **ret == Type::Bool
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            self.error(
+                                module,
+                                arg.span,
+                                format!(
+                                    "`first` expects a predicate `fn({}) -> bool`, found `{}`",
+                                    inner, actual
+                                ),
+                            );
+                        }
+                    }
+                }
+                set_method(self);
+                inner.clone()
+            }
+            _ => Type::Error,
+        }
+    }
+
     fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
@@ -2468,6 +2735,10 @@ impl Checker {
             }
             "time.now_ms" => simple(self, args, &[], Type::Int(IntTy::I64)),
             "time.sleep_ms" => simple(self, args, &[Type::Int(IntTy::I32)], Type::Void),
+            "thread.id" | "thread.available_parallelism" => {
+                simple(self, args, &[], Type::Int(IntTy::I64))
+            }
+            "thread.yield_now" => simple(self, args, &[], Type::Void),
             "random.int" => simple(
                 self,
                 args,
@@ -2567,6 +2838,12 @@ impl Checker {
                 &[Type::Str, Type::Str, Type::Str, Type::Str],
                 Type::Str,
             ),
+            // Dynamic instance construction; the concrete type is named at
+            // runtime, so the checker can only say "some object".
+            "reflect.new" => simple(self, args, &[Type::Str], Type::Any),
+            "reflect.field_set" => {
+                simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Bool)
+            }
             "fs.read_to_string" => simple(self, args, &[Type::Str], Type::Str),
             "fs.write_string" => simple(self, args, &[Type::Str, Type::Str], Type::Void),
             "fs.exists" => simple(self, args, &[Type::Str], Type::Bool),
@@ -2587,7 +2864,7 @@ impl Checker {
                 simple(self, args, &[Type::Str], Type::Int(IntTy::I64))
             }
             "net.tcp_accept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
-            "net.tcp_send" | "net.udp_send" => {
+            "net.tcp_send" | "net.tcp_send_hex" | "net.udp_send" => {
                 let params = if name == "net.udp_send" {
                     vec![Type::Int(IntTy::I64), Type::Str, Type::Str]
                 } else {
@@ -2595,7 +2872,7 @@ impl Checker {
                 };
                 simple(self, args, &params, Type::Int(IntTy::I32))
             }
-            "net.tcp_recv" | "net.udp_recv" => simple(
+            "net.tcp_recv" | "net.tcp_recv_hex" | "net.udp_recv" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
@@ -2701,14 +2978,15 @@ impl Checker {
             "mock.get_bool" => simple(self, args, &[Type::Str], Type::Bool),
             "mock.has" => simple(self, args, &[Type::Str], Type::Bool),
             "mock.clear" => simple(self, args, &[], Type::Void),
-            "crypto.sha256" | "crypto.sha512" | "crypto.base64_encode"
+            "crypto.sha256" | "crypto.sha512" | "crypto.sha1" | "crypto.sha1_hex"
+            | "crypto.sha256_hex" | "crypto.base64_encode"
             | "crypto.base64_decode" | "crypto.hex_encode" | "crypto.hex_decode"
             | "compress.gzip_base64" | "compress.gunzip_base64" | "compress.zlib_base64"
             | "compress.unzlib_base64" => simple(self, args, &[Type::Str], Type::Str),
-            "crypto.hmac_sha256" => {
+            "crypto.hmac_sha256" | "crypto.hmac_sha256_hex" => {
                 simple(self, args, &[Type::Str, Type::Str], Type::Str)
             }
-            "crypto.pbkdf2_sha256" => simple(
+            "crypto.pbkdf2_sha256" | "crypto.pbkdf2_sha256_hex" => simple(
                 self,
                 args,
                 &[Type::Str, Type::Str, Type::Int(IntTy::I64)],

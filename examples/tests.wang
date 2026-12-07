@@ -73,3 +73,44 @@ fn test_cron_is_builtin() {
 fn test_skipped() {
     assert(false);
 }
+@test
+fn test_json_put_keeps_nested_values() {
+    let inner = json.array();
+    json.push(inner, json.from_string("x"));
+    let outer = json.object();
+    json.put(outer, "items", inner);
+    json.put(outer, "count", json.from_i64(1));
+    assert_eq(json.len(json.get(outer, "items")), 1);
+    assert_eq(json.as_string(json.get(outer, "items[0]")), "x");
+    assert_eq(json.as_i64(json.get(outer, "count")), 1);
+}
+
+class ReflectProbe {
+    id: int64;
+    name: string;
+    alive: bool;
+    score: float64;
+    tags: List<string>;
+}
+
+@test
+fn sha1_matches_rfc3174_vector() {
+    assert_eq(crypto.sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    assert_eq(crypto.sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+}
+
+@test
+fn reflect_new_zeroes_fields_and_field_set_writes() {
+    let probe: ReflectProbe = reflect.new("ReflectProbe");
+    assert_eq(probe.id, 0);
+    assert_eq(probe.name, "");
+    assert(!probe.alive);
+    assert_eq(probe.score, 0.0);
+    assert_eq(probe.tags.len(), 0);
+    assert(reflect.field_set(probe, "name", "Neko"));
+    assert(reflect.field_set(probe, "id", 7));
+    assert(!reflect.field_set(probe, "missing", 1));
+    assert_eq(probe.name, "Neko");
+    assert_eq(probe.id, 7);
+    assert_eq(reflect.type_of(probe), "ReflectProbe");
+}

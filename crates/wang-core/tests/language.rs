@@ -722,3 +722,112 @@ fn main() {
     assert_eq!(code, 0);
     assert_eq!(out, "Neko\ntrue\nfalse\n");
 }
+
+#[test]
+fn thread_builtins_report_a_valid_runtime() {
+    let source = r#"
+fn main() {
+    let id = thread.id();
+    let parallel = thread.available_parallelism();
+    thread.yield_now();
+    io.println(id >= 0);
+    io.println(parallel >= 1);
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "true\ntrue\n");
+}
+
+#[test]
+fn go_accepts_scalar_arguments_and_joins_before_exit() {
+    let source = r#"
+fn worker(id: int) {
+    time.sleep_ms(10);
+}
+
+fn main() {
+    go worker(1);
+    io.println("main done");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "main done\n");
+}
+
+#[test]
+fn linq_methods_filter_map_and_aggregate() {
+    let source = r#"
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn square(n: int) -> int {
+    return n * n;
+}
+
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    xs.push(4);
+    let evens = xs.where(is_even);
+    io.println(evens);
+    io.println(evens.map(square));
+    io.println(xs.any(is_even));
+    io.println(xs.all(is_even));
+    io.println(xs.count(is_even));
+    io.println(xs.first(is_even));
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "[2, 4]\n[4, 16]\ntrue\nfalse\n2\n2\n");
+}
+
+#[test]
+fn extension_functions_use_uniform_call_syntax() {
+    let source = r#"
+class Player {
+    name: string;
+}
+
+fn greet(player: Player) -> string {
+    return "hi " + player.name;
+}
+
+fn shout(text: string) -> string {
+    return text.to_upper() + "!";
+}
+
+fn main() {
+    let p = new Player { name: "Neko" };
+    io.println(p.greet());
+    io.println("wang".shout());
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "hi Neko\nWANG!\n");
+}
+
+#[test]
+fn linq_requires_a_function_reference() {
+    let source = r#"
+fn main() {
+    let xs: List<int> = list.new();
+    xs.push(1);
+    io.println(xs.where(1));
+}
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("non-function predicate must fail");
+    assert!(
+        error
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("expects a predicate")),
+        "{error:?}"
+    );
+}

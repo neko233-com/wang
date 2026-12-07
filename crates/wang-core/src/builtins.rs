@@ -7,18 +7,56 @@ use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
 use hmac::{Hmac, Mac};
 use serde_json::{Map as JsonMap, Value as JsonValue};
+use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
-
 use crate::host::Host;
 use crate::interp::{RuntimeError, Vm};
 use crate::logging::{self, Level};
 use crate::source::Span;
-use crate::value::{values_equal, Value};
+use crate::value::{values_equal, FnValue, Value};
 
 type R<T> = Result<T, RuntimeError>;
 
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
+}
+
+/// Zero value for a declared field type, used by `reflect.new`.
+fn default_value_of(ty: &crate::types::Type) -> Value {
+    use crate::types::Type;
+    match ty {
+        Type::Bool => Value::Bool(false),
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => Value::Int(0),
+        Type::Float(_) | Type::LitFloat(_) => Value::Float(0.0),
+        Type::Str => Value::str(""),
+        Type::Json => Value::json(JsonValue::Null),
+        Type::Array(_) => Value::array(Vec::new()),
+        Type::List(_) => Value::list(Vec::new()),
+        Type::Map(_, _) => Value::map(Vec::new()),
+        Type::Set(_) => Value::set(Vec::new()),
+        Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
+        _ => Value::Void,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static WORKER_ID: std::cell::Cell<i64> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_worker_thread_id(id: i64) {
+    WORKER_ID.with(|slot| slot.set(id));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn thread_id() -> i64 {
+    WORKER_ID.with(|slot| slot.get())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn thread_id() -> i64 {
+    0
 }
 
 fn emit_log<H: Host>(vm: &mut Vm<H>, level: Level, line: &str) {
@@ -202,6 +240,27 @@ fn as_bool(value: &Value, module: usize, span: Span) -> R<bool> {
     }
 }
 
+fn as_fn(value: &Value, module: usize, span: Span) -> R<Rc<FnValue>> {
+    match value {
+        Value::Fn(f) => Ok(f.clone()),
+        other => Err(err(
+            module,
+            span,
+            format!("expected a function reference, found `{}`", other.type_name()),
+        )),
+    }
+}
+
+fn call_fn_bool<H: Host>(
+    vm: &mut Vm<H>,
+    f: &FnValue,
+    args: Vec<Value>,
+    span: Span,
+) -> R<bool> {
+    let value = vm.call_function(f.module, &f.name, args, span)?;
+    as_bool(&value, f.module, span)
+}
+
 fn as_json(value: &Value, module: usize, span: Span) -> R<Rc<RefCell<JsonValue>>> {
     match value {
         Value::Json(v) => Ok(v.clone()),
@@ -369,7 +428,24 @@ pub fn call_builtin<H: Host>(
         "time.now_ms" => Ok(Value::Int(vm.host().now_ms())),
         "time.sleep_ms" => {
             let ms = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            // The browser VM has no blocking sleep. Use the call as a
+            // cooperative yield point for deferred `go` tasks instead.
+            #[cfg(target_arch = "wasm32")]
+            vm.drain_coroutines();
             vm.host().sleep_ms(ms.max(0) as u64);
+            Ok(Value::Void)
+        }
+        "thread.id" => {
+            Ok(Value::Int(thread_id()))
+        }
+        "thread.available_parallelism" => {
+            Ok(Value::Int(vm.available_parallelism() as i64))
+        }
+        "thread.yield_now" => {
+            #[cfg(target_arch = "wasm32")]
+            vm.drain_coroutines();
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::yield_now();
             Ok(Value::Void)
         }
         "random.int" => {
@@ -549,6 +625,45 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::str(value))
         }
+        // Dynamic construction for mappers and ORMs. Every field starts at its
+        // zero value; callers fill the object with `reflect.field_set`.
+        "reflect.new" => {
+            let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let Some(project) = vm.project() else {
+                return Err(err(module, span, "reflect.new needs a loaded project"));
+            };
+            let def = project
+                .structs
+                .values()
+                .find(|s| s.name == target)
+                .ok_or_else(|| err(module, span, format!("unknown type `{}`", target)))?;
+            let fields: Vec<(String, Value)> = def
+                .fields
+                .iter()
+                .map(|(name, ty, _)| (name.clone(), default_value_of(ty)))
+                .collect();
+            Ok(Value::obj(crate::value::Obj {
+                key: def.key.clone(),
+                name: def.name.clone(),
+                fields,
+            }))
+        }
+        "reflect.field_set" => {
+            let obj = arg(&args, 0, module, span)?;
+            let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let value = arg(&args, 2, module, span)?;
+            let Value::Obj(handle) = &obj else {
+                return Err(err(module, span, "reflect.field_set expects an object"));
+            };
+            let mut borrowed = handle.borrow_mut();
+            match borrowed.fields.iter_mut().find(|(name, _)| *name == field) {
+                Some(slot) => {
+                    slot.1 = value;
+                    Ok(Value::Bool(true))
+                }
+                None => Ok(Value::Bool(false)),
+            }
+        }
         "fs.read_to_string" => fs_call(vm, "read_to_string", &args, module, span),
         "fs.write_string" => fs_call(vm, "write_string", &args, module, span),
         "fs.exists" => fs_call(vm, "exists", &args, module, span),
@@ -566,8 +681,9 @@ pub fn call_builtin<H: Host>(
         )),
         "os.platform" => Ok(Value::str(std::env::consts::OS)),
         "net.tcp_listen" | "net.tcp_accept" | "net.tcp_connect" | "net.tcp_send"
-        | "net.tcp_recv" | "net.udp_bind" | "net.udp_send" | "net.udp_recv"
-        | "net.close" | "net.set_timeout" | "net.local_addr" | "net.peer_addr" => {
+        | "net.tcp_send_hex" | "net.tcp_recv" | "net.tcp_recv_hex" | "net.udp_bind"
+        | "net.udp_send" | "net.udp_recv" | "net.close" | "net.set_timeout"
+        | "net.local_addr" | "net.peer_addr" => {
             net_call(vm, name, &args, module, span)
         }
         "ws.connect" | "ws.listen" | "ws.accept" | "ws.send" | "ws.recv" | "ws.close" => {
@@ -937,6 +1053,13 @@ pub fn call_builtin<H: Host>(
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(hex::encode(Sha256::digest(text.as_bytes()))))
         }
+        // SHA-1 exists for wire protocols that still mandate it (MySQL
+        // mysql_native_password, some legacy signatures). It is not a safe
+        // choice for new password storage; use pbkdf2_sha256 for that.
+        "crypto.sha1" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::str(hex::encode(Sha1::digest(text.as_bytes()))))
+        }
         "crypto.sha512" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(hex::encode(Sha512::digest(text.as_bytes()))))
@@ -965,6 +1088,49 @@ pub fn call_builtin<H: Host>(
                 iterations as u32,
             )
             .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256: {}", e)))?;
+            Ok(Value::str(text))
+        }
+        // Hex-in / hex-out crypto for binary wire protocols (Postgres SCRAM,
+        // MySQL native password). Inputs are raw bytes, not UTF-8 text.
+        "crypto.sha1_hex" | "crypto.sha256_hex" => {
+            let encoded = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = hex::decode(encoded.trim())
+                .map_err(|e| err(module, span, format!("{}: {}", name, e)))?;
+            if name == "crypto.sha1_hex" {
+                Ok(Value::str(hex::encode(Sha1::digest(&bytes))))
+            } else {
+                Ok(Value::str(hex::encode(Sha256::digest(&bytes))))
+            }
+        }
+        "crypto.hmac_sha256_hex" => {
+            let key_hex = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let msg_hex = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let key = hex::decode(key_hex.trim())
+                .map_err(|e| err(module, span, format!("crypto.hmac_sha256_hex: {}", e)))?;
+            let msg = hex::decode(msg_hex.trim())
+                .map_err(|e| err(module, span, format!("crypto.hmac_sha256_hex: {}", e)))?;
+            let mut mac = Hmac::<Sha256>::new_from_slice(&key)
+                .map_err(|e| err(module, span, format!("crypto.hmac_sha256_hex: {}", e)))?;
+            mac.update(&msg);
+            Ok(Value::str(hex::encode(mac.finalize().into_bytes())))
+        }
+        "crypto.pbkdf2_sha256_hex" => {
+            let password_hex = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let salt_hex = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let iterations = as_i64(&arg(&args, 2, module, span)?, module, span)?;
+            if iterations <= 0 || iterations > u32::MAX as i64 {
+                return Err(err(
+                    module,
+                    span,
+                    "crypto.pbkdf2_sha256_hex: iterations must be between 1 and 4294967295",
+                ));
+            }
+            let password = hex::decode(password_hex.trim())
+                .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256_hex: {}", e)))?;
+            let salt = hex::decode(salt_hex.trim())
+                .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256_hex: {}", e)))?;
+            let text = pbkdf2_sha256_hex(&password, &salt, iterations as u32)
+                .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256_hex: {}", e)))?;
             Ok(Value::str(text))
         }
         "crypto.base64_encode" => {
@@ -1147,8 +1313,8 @@ pub fn call_method<H: Host>(
 ) -> Result<Value, RuntimeError> {
     match receiver {
         Value::Str(text) => call_string_method(name, text, args, module, span),
-        Value::Array(items) => call_list_method(name, items, args, module, span),
-        Value::List(items) => call_list_method(name, items, args, module, span),
+        Value::Array(items) => call_list_method(vm, name, items, args, module, span, false),
+        Value::List(items) => call_list_method(vm, name, items, args, module, span, true),
         Value::Map(map) => call_map_method(name, map, args, module, span),
         Value::Set(set) => call_set_method(name, set, args, module, span),
         Value::Queue(queue) => call_queue_method(name, queue, args, module, span),
@@ -1242,14 +1408,107 @@ fn call_string_method(
     }
 }
 
-fn call_list_method(
+fn call_list_method<H: Host>(
+    vm: &mut Vm<H>,
     name: &str,
     items: Rc<RefCell<Vec<Value>>>,
     args: Vec<Value>,
     module: usize,
     span: Span,
+    make_list: bool,
 ) -> R<Value> {
+    let make = |values: Vec<Value>| {
+        if make_list {
+            Value::list(values)
+        } else {
+            Value::array(values)
+        }
+    };
     match name {
+        "where" | "any" | "all" | "count" | "first" | "map" => {
+            let predicate = args
+                .first()
+                .map(|v| as_fn(v, module, span))
+                .transpose()?;
+            let snapshot = items.borrow().clone();
+            match name {
+                "where" => {
+                    let predicate = predicate.ok_or_else(|| {
+                        err(module, span, "`where` expects one predicate function")
+                    })?;
+                    let mut out = Vec::new();
+                    for item in snapshot {
+                        if call_fn_bool(vm, &predicate, vec![item.clone()], span)? {
+                            out.push(item);
+                        }
+                    }
+                    Ok(make(out))
+                }
+                "map" => {
+                    let transform = predicate
+                        .ok_or_else(|| err(module, span, "`map` expects one transform function"))?;
+                    let mut out = Vec::new();
+                    for item in snapshot {
+                        out.push(vm.call_function(
+                            transform.module,
+                            &transform.name,
+                            vec![item],
+                            span,
+                        )?);
+                    }
+                    Ok(make(out))
+                }
+                "any" => {
+                    let predicate = predicate
+                        .ok_or_else(|| err(module, span, "`any` expects one predicate function"))?;
+                    for item in snapshot {
+                        if call_fn_bool(vm, &predicate, vec![item], span)? {
+                            return Ok(Value::Bool(true));
+                        }
+                    }
+                    Ok(Value::Bool(false))
+                }
+                "all" => {
+                    let predicate = predicate
+                        .ok_or_else(|| err(module, span, "`all` expects one predicate function"))?;
+                    for item in snapshot {
+                        if !call_fn_bool(vm, &predicate, vec![item], span)? {
+                            return Ok(Value::Bool(false));
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                }
+                "count" => {
+                    if let Some(predicate) = predicate {
+                        let mut count = 0i64;
+                        for item in snapshot {
+                            if call_fn_bool(vm, &predicate, vec![item], span)? {
+                                count += 1;
+                            }
+                        }
+                        Ok(Value::Int(count))
+                    } else {
+                        Ok(Value::Int(snapshot.len() as i64))
+                    }
+                }
+                "first" => {
+                    if let Some(predicate) = predicate {
+                        for item in snapshot {
+                            if call_fn_bool(vm, &predicate, vec![item.clone()], span)? {
+                                return Ok(item);
+                            }
+                        }
+                        Err(err(module, span, "`first` found no matching element"))
+                    } else {
+                        snapshot
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| err(module, span, "`first` on an empty list"))
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
         "len" => Ok(Value::Int(items.borrow().len() as i64)),
         "push" => {
             items.borrow_mut().push(arg(&args, 0, module, span)?);
@@ -1803,10 +2062,25 @@ fn net_call<H: Host>(
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_send(handle, &data).map_err(map_err)? as i64))
         }
+        "net.tcp_send_hex" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let encoded = as_str(&arg(args, 1, module, span)?, module, span)?;
+            let data = hex::decode(encoded.trim())
+                .map_err(|e| err(module, span, format!("net.tcp_send_hex: {}", e)))?;
+            Ok(Value::Int(
+                vm.net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64
+            ))
+        }
         "net.tcp_recv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(vm.net.tcp_recv(handle, max as i32).map_err(map_err)?))
+        }
+        "net.tcp_recv_hex" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
+            let bytes = vm.net.tcp_recv_bytes(handle, max as i32).map_err(map_err)?;
+            Ok(Value::str(hex::encode(bytes)))
         }
         "net.udp_bind" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;

@@ -4,6 +4,7 @@ fn main() {
     io.println("uuid=" + id);
 
     assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq(crypto.sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
     assert_eq(crypto.base64_encode("wang"), "d2FuZw==");
     assert_eq(crypto.base64_decode("d2FuZw=="), "wang");
     assert_eq(crypto.hex_encode("wang"), "77616e67");
