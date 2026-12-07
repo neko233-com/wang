@@ -1,0 +1,109 @@
+# Wang official libraries
+
+Wang has two delivery channels for official capability:
+
+1. **Built-in packages** embedded in the compiler and VM. `import datetime;` and
+   `import cron;` work in any project with no `wang.toml` dependency, and the
+   same source runs in the interpreter, native AOT, Wasm, and `.wanglib`.
+2. **External libraries** as independent Git repositories. These are optional,
+   versioned with tags, and consumed like Go modules.
+
+## Built-in packages
+
+| Package | Import | Source | Tests | Status |
+|---|---|---|---|---|
+| datetime | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.wang` | implemented; interpreter/AOT/Wasm |
+| cron | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.wang` | implemented; interpreter/AOT/Wasm |
+
+Built-in packages are registered in `crates/wang-core/src/builtin_packages.rs`.
+They are not listed in the external catalog and are not cloned by
+`scripts/sync-libraries.*`. The old `libraries/wang-datetime` and
+`libraries/wang-cron` directories are frozen historical mirrors; do not add new
+features there.
+
+Docs: [`docs/datetime.md`](../docs/datetime.md), [`docs/cron.md`](../docs/cron.md).
+
+## External library catalog
+
+These are **independent Git repositories**, not submodules. The parent Wang
+repository only tracks this catalog and the sync scripts. Each child directory
+owns its own `.git`, tags, release cadence, and issues.
+
+Why not submodules: a game project may pin `wang-cli@v0.1.0` while another team
+tracks `main`; submodules make that awkward. `wang.toml` already supports public
+Git tags (and local paths), so each library is consumed like a Go module.
+
+| Repository | Tag | Status | AOT | Purpose |
+|---|---|---|---|---|
+| `wang-cli` | `v0.1.0` | implemented | yes | ANSI colors, tables, progress, spinner, terminal control |
+| `wang-redis` | `v0.1.0` | implemented | yes | RESP2 client for native Wang; offline codec and live TCP path tested |
+| `wang-mysql` | `v0.1.0-alpha.1` | partial | builder yes; wire no | SQL builders and protocol groundwork; wire client blocked on binary-safe bytes |
+| `wang-cache` | `v0.1.0` | implemented | yes | In-process TTL cache |
+| `wang-guava` | `v0.1.0` | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
+| `wang-dborm` | `v0.1.0-alpha.1` | partial | pool/builder yes; wire no | Connection pool, sessions, repository SQL builder; in-memory driver only |
+
+Test totals: cli 3, redis 3, mysql 3, cache 3, guava 6, dborm 6 — 24 external
+library tests. Built-in package tests add datetime 7 and cron 5. AOT smokes pass
+for every `implemented` external library; Redis is also verified against a live
+TCP mock under AOT. `wang-dborm` AOT covers the pool, session and SQL builder,
+not a network driver.
+
+The GitHub remotes listed above are live and track `main`; tags `v0.1.0` (or
+`v0.1.0-alpha.1` for the partial MySQL and DBORM libraries) are pushed. A
+consumer can pin either a tag or a commit, or use a local `path` while
+developing.
+
+## Sync
+
+```powershell
+# Clone missing repositories, leave existing worktrees untouched.
+.\scripts\sync-libraries.ps1
+
+# Fetch and fast-forward existing repositories.
+.\scripts\sync-libraries.ps1 -Pull
+```
+
+```bash
+./scripts/sync-libraries.sh
+./scripts/sync-libraries.sh --pull
+```
+
+The remotes are `github.com/neko233-com/<name>`. If a remote does not exist yet,
+the script warns and leaves the local repository intact; use `-Strict` to fail.
+
+## Using an external library
+
+A consuming project declares a public Git tag, exactly like Go:
+
+```toml
+[dependencies]
+cli = { git = "https://github.com/neko233-com/wang-cli", tag = "v0.1.0" }
+redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
+```
+
+```wang
+import cli;
+import redis;
+
+fn main() {
+    io.println(cli.bold("wang"));
+}
+```
+
+For local development use a path dependency instead:
+
+```toml
+[dependencies]
+cli = { path = "../libraries/wang-cli" }
+```
+
+## Rules for library repos
+
+- Each repository has its own `wang.toml` with `entry = "src/lib.wang"`.
+- Tests live under `tests/` and must be runnable with `wang test tests/<file>.wang -j 4`.
+- Never import a sibling library through a relative path in production code.
+  Use a declared Git/path dependency so the repo stays independently cloneable.
+- A library that cannot work yet must say `partial` or `planned` in its README
+  and in this catalog. No silent success.
+- A capability that every Wang project needs belongs in `crates/wang-core/stdlib/`
+  as a built-in package, not in an external repository.

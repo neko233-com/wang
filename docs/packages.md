@@ -1,7 +1,9 @@
 # 包与依赖管理
 
 > 源码依据：`crates/wang-core/src/manifest.rs`（清单 / 锁文件 / 缓存解析）、`loader.rs`（包导入装载）、`crates/wang-cli/src/main.rs`（`new` / `add` / `get` / `clean`）。
-> 语言语法见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)。规格见 [`../openspec/specs/package-registry-git/spec.md`](../openspec/specs/package-registry-git/spec.md)。
+> 语言语法见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)。内置官方包与外部官方库清单、消费方式见 [`./libraries.md`](./libraries.md)。规格见 [`../openspec/specs/package-registry-git/spec.md`](../openspec/specs/package-registry-git/spec.md)。
+
+官方库（datetime / cron / cli / redis / cache / mysql）不是 submodule，也不是主仓库源码；它们各自是独立 Git 仓库，消费时按本文的 `git + tag` 或 `path` 依赖写法引入。
 
 ## 1. `wang.toml` 清单
 
@@ -58,7 +60,7 @@ shared = { path = "../shared" }
 推论：
 
 - **库包必须把 `entry` 指到导出文件**，通常是 `src/lib.wang`；否则导入方会落到可执行入口、拿不到库函数。
-- `wang new --lib` 已按此约定生成：`entry = "src/lib.wang"`，骨架内容是一个 `pub fn answer() -> i32 { 42 }`。
+- `wang new --lib` 已按此约定生成：`entry = "src/lib.wang"`，骨架内容是 `pub fn answer() -> i32 { return 42; }`，可直接 `check`。
 - 应用包默认 `entry = "src/main.wang"`。
 
 跨模块调用：
@@ -109,7 +111,7 @@ commit = "..."
 - 同一台机器、同一份源码在不同时间解析时，分支头或无 tag 依赖可能漂移；lock 记录解析时刻的 `commit`，让构建可复现。
 - 协作 / CI 环境按 lock 固定到同一提交，避免“我这边能跑”。
 
-> 注意：`wang new` 生成的 `.gitignore` 模板默认含 `/wang.lock`。若需要按上面的理由提交 lock，请把该行从 `.gitignore` 移除后再入库。
+> `wang new` 生成的 `.gitignore` 默认不忽略 `wang.lock`；应用与库都应提交 lock，保证依赖 commit 可复现。若项目确实不需要锁定，可显式把 `/wang.lock` 加入 `.gitignore`，并在发布说明中标注。
 
 ## 4. 包缓存目录
 
@@ -132,13 +134,10 @@ commit = "..."
 
 ## 5. 版本策略与 tag 漂移
 
-- 当前以 **git tag 作为版本**：解析时假定 tag 指向不可变提交。
-- 风险：tag 被移动 / 覆盖后，浅克隆会取到新指向的提交，本地缓存若已存在则不会自动刷新。
-- 缓解：
-  - lock 记录解析时刻的 `commit`，作为可追溯锚点；
-  - 升级依赖时显式更换 tag，必要时先删对应缓存副本再 `wang get`；
-  - 对稳定性要求高的库，固定到具体 tag 而非分支头。
-- 当前未实现 tag 漂移后的自动比对 / 校验；这是后续规格项。
+- 解析时读取工程根 `wang.lock`：对 `git` 依赖，若 lock 中记录了同名、同 URL 的 `commit`，必须把缓存 checkout 到该 commit 才允许编译。
+- 缓存当前 HEAD 与 pin 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`；拿不到该 commit 直接报错，不静默使用 tag 新指向。
+- tag 被移动：lock 的 commit 仍是唯一构建依据；要升级必须显式改 `wang.toml` 的 tag 并删除/刷新 `wang.lock`。
+- lock 只记录已解析依赖；缺失时按 tag 克隆并重新写 lock。lock 损坏（TOML 解析失败）时当前按无 lock 处理，后续应收紧为显式诊断。
 
 ## 6. 匿名包与单文件模式
 

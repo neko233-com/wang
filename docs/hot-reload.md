@@ -57,7 +57,7 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 
 `Vm.reload_count: u64`（pub 字段）记录成功换入次数。嵌入方可读取它判断脚本是否发生过热更，或在日志中关联第几次热修。
 
-### 1.5 `.wanglib` 热替换
+### 1.5 `.wanglib` 整模块热替换 [implemented]
 
 `wang run app.wanglib --watch` 使用同一套安全点机制，区别只在加载源：
 
@@ -70,6 +70,17 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 ```
 
 4. 归档损坏或 ABI 不匹配时打印 `[wanglib] reload rejected: ...`，旧模块继续运行。
+
+`vm.load(new_program, true)` 的实际装载语义：
+
+- 旧工程的函数表、类型表、非 hot 全局全部丢弃；旧模块独有的函数在新工程中不可见。
+- 新工程的函数、类型、全局全部装入；新代码完全接管。
+- `hot var` 按 §1.2 的类型匹配规则保留旧值。
+- 不做 C# `partial` 式新旧同名类型共存，也不保留旧模块函数供旧调用链继续执行。
+
+回归测试 `crates/wang-core/tests/language.rs::wanglib_reload_unloads_old_module_code` 验证：第一个 `.wanglib` 定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二个 `.wanglib` 定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2），并断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
+
+CLI 双版本实测：`wang run app.wanglib -w` 先输出 `v1:1:1`；把同一路径替换为 v2 归档后，stderr 打印 `[wanglib] unload old + install new: v2 v0.1.0 ...`，stdout 切到 `v2:1:2`（`generation` 保留 1，新函数返回 2），旧函数不再执行。
 
 `.wanglib` 是源码归档 + 解释执行，不是二进制；ABI 当前为 1，magic 为 `WANGLIB\x01` 后接 JSON header（entry/files/links）。
 
@@ -103,13 +114,15 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 - 钩子链按版本顺序执行；无法迁移的值回退默认值并产生诊断。
 - 该能力依赖第 4 节的模块级元数据与反射表（`checker.rs` 的 `Reflection`）落地。
 
-## 4. 模块装载/卸载设计 [planned]
+## 4. 模块装载/卸载设计 [基础实现 completed，按模块增量 planned]
 
-### 4.1 现状：全量重建 + VM 重装
+### 4.1 现状：整包模块替换已实现，CLI 监听为全量重建
 
-当前 `wang run -w` 每次检测到变化都调用 `build(path)`：`loader::load` 从入口文件开始**重新解析全部模块**，checker 重新检查整个工程，再由 VM 在语句安全点整体替换函数表、结构体表、全局表并重启 `main`。这套机制已经是“卸载旧模块 + 安装新模块”的整工程版本，但没有“只替换变化模块”的增量路径，也没有旧模块析构与引用失效检测。
+`.wanglib` 路径已实现“旧模块卸载 + 新模块安装”的整包替换（§1.5）：`vm.load(new_program, true)` 丢弃旧函数表/类型表/非 hot 全局，装入新工程，`hot var` 保留。回归测试断言旧模块独有函数消失、新模块函数可调用。
 
-### 4.2 目标设计：按模块增量装卸
+`wang run -w` 每次检测到变化仍调用 `build(path)`：`loader::load` 从入口文件开始**重新解析全部模块**，checker 重新检查整个工程，再由 VM 在语句安全点整体替换函数表、结构体表、全局表并重启 `main`。这条路径是整工程重建，不是按单 module 粒度的 AST 局部替换，也没有旧模块析构回调与跨模块引用失效检测。
+
+### 4.2 目标设计：按模块增量装卸（在整包替换之上）
 
 > 以下为规划方案 [planned]，对应 `openspec/specs/hot-reload-modules/spec.md`。
 

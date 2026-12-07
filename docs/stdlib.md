@@ -6,9 +6,20 @@
 
 ## 0. 可用性约定
 
-- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。
+- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。`gc` 与容器方法在 native / wasm 均可用。
 - `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作。
 - 返回列中的 `i64` / `f64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
+
+## 0.1 内置官方包
+
+以下包编译进编译器与 VM，`import` 即用，**不需要 `wang.toml` 依赖**，解释器 / native AOT / Wasm / `.wanglib` 共用同一份 Wang 源码：
+
+| 包 | 导入 | 说明 | 文档 |
+|---|---|---|---|
+| datetime | `import datetime;` | Joda-Time 风格不可变日期时间、格式化、ISO-8601、Duration | [`datetime.md`](./datetime.md) |
+| cron | `import cron;` | 五字段 cron 解析、匹配、`next_after` / `next_matches` | [`cron.md`](./cron.md) |
+
+内置包源码位于 `crates/wang-core/stdlib/`，注册表为 `crates/wang-core/src/builtin_packages.rs`。外部 Git 库与内置包是两条不同通道：常用基础能力进标准库，可选生态进 `libraries/` 独立仓库。
 
 ## 1. 全局函数（无命名空间前缀）
 
@@ -17,10 +28,22 @@
 | `panic` | `msg: string` | `void` | 直接抛出运行时错误 | 用于不可恢复状态 |
 | `assert` | `cond: bool` | `void` | 条件为假时报 `assertion failed` | 测试 / 前置条件 |
 | `assert_eq` | `a`, `b` | `void` | 两值不等时报 `assertion failed: \`<a>\` != \`<b>\`` | 两侧类型需可比较 |
+| `assert_ne` | `a`, `b` | `void` | 两值相等时报 `assertion failed: \`<a>\` == \`<b>\`` | 两侧类型需可比较 |
 | `parse_i32` | `s: string` | `i32` | 解析为 32 位有符号整数 | 失败报错 `cannot parse ... as i32`；无 `str.` 前缀 |
 | `parse_i64` | `s: string` | `i64` | 解析为 64 位有符号整数 | 失败报错 `cannot parse ... as i64` |
 | `parse_f64` | `s: string` | `f64` | 解析为浮点 | 失败报错 `cannot parse ... as f64` |
 | `to_string` | `v` | `string` | 把任意值按显示形式转字符串 | 等价调用值的 `display` |
+
+测试框架：`@test` + `wang test`，支持 `-j` 并行与 `@skip`；断言用 `assert` / `assert_eq` / `assert_ne` / `panic`。mock 当前有两层：`mock.set/get/has/clear` 按名称替换显式读取的测试值；接口替身用“接口 + 假类”（`examples/mock.wang`）。自动 mock 生成器仍未实现。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `mock.set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
+| `mock.get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
+| `mock.get_i64` | `name: string` | `i64` | 读取整数值 |
+| `mock.get_bool` | `name: string` | `bool` | 读取布尔值 |
+| `mock.has` | `name: string` | `bool` | 判断是否注册 |
+| `mock.clear` | 无 | `void` | 清空当前 VM 的 mock 表 |
 
 ## 2. `io` 输入输出
 
@@ -151,29 +174,31 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `net.tcp_listen` | `addr: string` | `i64` | 监听 TCP 地址，返回服务端句柄 | |
-| `net.tcp_accept` | `server: i64` | `i64` | 接受连接，返回客户端句柄 | 阻塞 |
-| `net.tcp_connect` | `addr: string` | `i64` | 主动连接 TCP 地址，返回句柄 | |
-| `net.tcp_send` | `handle: i64`, `data: string` | `i32` | 发送字符串，返回字节数 | |
-| `net.tcp_recv` | `handle: i64`, `max: i32` | `string` | 接收最多 `max` 字节 | |
-| `net.udp_bind` | `addr: string` | `i64` | 绑定 UDP 地址，返回句柄 | |
-| `net.udp_send` | `handle: i64`, `addr: string`, `data: string` | `i32` | 向指定地址发送 UDP 数据 | |
-| `net.udp_recv` | `handle: i64`, `max: i32` | `string` | 接收 UDP 数据报 | |
-| `net.set_timeout` | `handle: i64`, `ms: i32` | `void` | 为句柄设置超时（毫秒） | |
-| `net.local_addr` | `handle: i64` | `string` | 本地地址 | |
-| `net.peer_addr` | `handle: i64` | `string` | 对端地址 | |
-| `net.close` | `handle: i64` | `void` | 关闭句柄 | |
+| `net.tcp_listen` | `addr: string` | `i64` | 监听 TCP 地址，返回服务端句柄 | AOT 可用 |
+| `net.tcp_accept` | `server: i64` | `i64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
+| `net.tcp_connect` | `addr: string` | `i64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
+| `net.tcp_send` | `handle: i64`, `data: string` | `i32` | 发送字符串，返回字节数 | AOT 可用 |
+| `net.tcp_recv` | `handle: i64`, `max: i32` | `string` | 接收最多 `max` 字节 | AOT 可用 |
+| `net.udp_bind` | `addr: string` | `i64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
+| `net.udp_send` | `handle: i64`, `addr: string`, `data: string` | `i32` | 向指定地址发送 UDP 数据 | AOT 可用 |
+| `net.udp_recv` | `handle: i64`, `max: i32` | `string` | 接收 UDP 数据报 | AOT 可用 |
+| `net.set_timeout` | `handle: i64`, `ms: i32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
+| `net.local_addr` | `handle: i64` | `string` | 本地地址 | AOT 可用 |
+| `net.peer_addr` | `handle: i64` | `string` | 对端地址 | AOT 可用 |
+| `net.close` | `handle: i64` | `void` | 关闭句柄 | AOT 可用 |
 
 ## 10. `ws` WebSocket（仅 native）
 
-基于 tungstenite；wasm 运行时不可用。
+基于 tungstenite；`ws://` 与 `wss://`（rustls + webpki roots）均可用；wasm 运行时不可用。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `ws.connect` | `url: string` | `i64` | 连接 WebSocket 地址，返回句柄 | |
-| `ws.send` | `handle: i64`, `data: string` | `void` | 发送文本帧 | |
-| `ws.recv` | `handle: i64` | `string` | 接收文本帧 | 阻塞 |
-| `ws.close` | `handle: i64` | `void` | 关闭连接 | 同 `net.close` 分派 |
+| `ws.listen` | `addr: string` | `i64` | 监听 WebSocket 地址，返回监听句柄 | 服务端；AOT 可用 |
+| `ws.accept` | `listener: i64` | `i64` | 接受连接并完成握手，返回客户端句柄 | 阻塞；AOT 可用 |
+| `ws.connect` | `url: string` | `i64` | 连接 WebSocket 地址，返回句柄 | 支持 `ws://` / `wss://`；AOT 仅 `ws://` |
+| `ws.send` | `handle: i64`, `data: string` | `void` | 发送文本帧 | AOT 可用 |
+| `ws.recv` | `handle: i64` | `string` | 接收文本帧 | 阻塞；AOT 可用 |
+| `ws.close` | `handle: i64` | `void` | 关闭连接或监听器 | 同 `net.close` 分派 |
 
 ## 11. `reflect` 反射
 
@@ -207,6 +232,8 @@
 | `len` | — | `i64` | 元素个数 |
 | `push` | `v` | `void` | 尾部追加 |
 | `pop` | — | `T` | 弹出尾部元素；空列表报错 |
+| `get` | `index: i32` | `T` | 按下标读取；越界报错 |
+| `set` | `index: i32`, `v` | `void` | 按下标覆盖；越界报错 |
 | `insert` | `index: i32`, `v` | `void` | 在下标处插入；越界报错 |
 | `remove` | `index: i32` | `T` | 按下标删除并返回；越界报错 |
 | `clear` | — | `void` | 清空 |
@@ -327,3 +354,175 @@ fn main() {
 ```text
 wang check echo.wang
 ```
+
+### 13.4 WebSocket 双进程回显（仅 native 构建）
+
+服务端 `examples/ws_echo.wang`：
+
+```wang
+fn main() {
+    let listener = ws.listen("127.0.0.1:18765");
+    io.println("ws server listening");
+    let client = ws.accept(listener);
+    let message = ws.recv(client);
+    io.println("recv={message}");
+    ws.send(client, "echo:{message}");
+    ws.close(client);
+    ws.close(listener);
+}
+```
+
+客户端 `examples/ws_client.wang`：
+
+```wang
+fn main() {
+    let client = ws.connect("ws://127.0.0.1:18765");
+    ws.send(client, "hello");
+    io.println("reply={ws.recv(client)}");
+    ws.close(client);
+}
+```
+
+先启动服务端，再运行客户端；实测客户端输出 `reply=echo:hello`，服务端输出 `recv=hello`。公网 TLS 把 URL 换成 `wss://...` 即可，证书根由 webpki roots 校验；已用 `wss://ws.postman-echo.com/raw` 实测 `wss-ping` 回显。
+
+## 14. `gc` 内存回收
+
+引用计数即时回收无环垃圾；循环引用由 trial-deletion 收集器清扫。收集器只处理容器/对象槽位，不扫描栈，不做 STW 全堆标记。
+
+| 函数 | 参数 | 返回 | 说明 | 备注 |
+|---|---|---|---|---|
+| `gc.collect` | — | `i64` | 同步执行一次循环回收，返回被清空的堆槽位数 | 每 4096 次容器/对象分配也会自动触发一次 |
+
+```wang
+class Node {
+    children: List<Node>,
+}
+
+fn main() {
+    let kept = new Node { children: list.new() };
+    kept.children.push(kept);
+    io.println("reachable collected={gc.collect()}"); // 0
+
+    {
+        let a = new Node { children: list.new() };
+        a.children.push(a);
+    }
+    io.println("cycle collected={gc.collect()}"); // 2：Node 与内部 List 各计一个槽位
+    io.println("kept children={kept.children.len()}"); // 1
+}
+```
+
+实测 `wang run examples/gc.wang` 输出：
+
+```text
+reachable collected=0
+cycle collected=2
+kept children=1
+```
+
+边界：收集器不移动对象，不压缩堆；显式调用是同步的，大堆上单次耗时随存活槽位数增长。追求更低延迟时优先减少循环引用，或把 `gc.collect()` 放在加载/切场景等安全点。
+## 15. `uuid`
+
+| 函数 | 参数 | 返回 | 说明 | AOT |
+|---|---|---|---|---|
+| `uuid.new` | — | `string` | RFC 4122 UUID v4（随机） | 支持 |
+| `uuid.v7` | — | `string` | 时间有序 UUID v7 | 支持 |
+
+```wang
+fn main() {
+    io.println(uuid.new());
+    io.println(uuid.v7());
+}
+```
+
+> 随机源说明：解释器使用 VM 的进程内 `random_u64()`，AOT 使用 `std::mt19937_64`；两者都**不是 CSPRNG**，不要用于密钥、令牌或安全敏感标识。CSPRNG 接入前，安全场景请用 `crypto` 提供的哈希/HMAC 另行构造。
+
+## 16. `crypto` 密码学基础
+
+仅覆盖可组合的基础原语，不替代专用密码库；密码哈希（Argon2/bcrypt）仍为规划项。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `crypto.sha256(text)` | `string` | `string` | SHA-256 小写十六进制 |
+| `crypto.sha512(text)` | `string` | `string` | SHA-512 小写十六进制 |
+| `crypto.hmac_sha256(key, text)` | `string, string` | `string` | HMAC-SHA-256 小写十六进制 |
+| `crypto.pbkdf2_sha256(password, salt, iterations)` | `string, string, i64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
+| `crypto.base64_encode(text)` | `string` | `string` | 标准 Base64 |
+| `crypto.base64_decode(text)` | `string` | `string` | 解码为 UTF-8 字符串；非法 UTF-8 以替换字符呈现 |
+| `crypto.hex_encode(text)` | `string` | `string` | UTF-8 字节转小写十六进制 |
+| `crypto.hex_decode(text)` | `string` | `string` | 十六进制转 UTF-8 字符串 |
+
+```wang
+fn main() {
+    io.println(crypto.sha256("abc"));
+    io.println(crypto.base64_encode("wang"));
+    io.println(crypto.hmac_sha256("key", "data"));
+    io.println(crypto.pbkdf2_sha256("password", "salt", 100000));
+}
+```
+
+AOT 已内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex 的 C++ 实现；`wang build --target native` 可生成原生二进制。实现位于 `wang2cpp_runtime.hpp`，不依赖外部 crypto 库。PBKDF2 用于口令派生；Argon2/bcrypt 适配仍为 `[planned]`，需要额外实现或绑定。
+
+## 17. `compress` 压缩
+
+二进制结果统一用 Base64 字符串承载，避免语言层引入未定义的 `bytes` 类型；解压返回 UTF-8 字符串（非法字节以替换字符呈现）。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `compress.gzip_base64(text)` | `string` | `string` | gzip 压缩后 Base64 |
+| `compress.gunzip_base64(text)` | `string` | `string` | Base64 gzip 解压 |
+| `compress.zlib_base64(text)` | `string` | `string` | zlib 压缩后 Base64 |
+| `compress.unzlib_base64(text)` | `string` | `string` | Base64 zlib 解压 |
+
+```wang
+fn main() {
+    let packed = compress.gzip_base64("hello wang");
+    io.println(compress.gunzip_base64(packed));
+}
+```
+
+AOT 已支持 `compress.*` 的 gzip/zlib 往返（stored DEFLATE；不解析外部压缩块）。
+
+## 18. `http` 客户端与服务端
+
+native 与 AOT 可用；Wasm 显式不支持。返回 `json` 对象：
+
+```json
+{"status": 200, "headers": {"content-type": "text/plain"}, "body": "..."}
+```
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `http.get(url)` | `string` | `json` | HTTP/HTTPS GET；跟随重定向；非 2xx 也返回 status/body |
+| `http.post(url, body)` | `string, string` | `json` | `content-type: text/plain; charset=utf-8` |
+| `http.serve(port, handler)` | `i32, string` | `void` | 阻塞式 HTTP/1.1 服务端；每个请求调用 `handler(raw_request) -> string` |
+| `http.method(request)` | `string` | `string` | 请求行方法，如 `GET` |
+| `http.path(request)` | `string` | `string` | 请求路径，去掉 query |
+| `http.query(request)` | `string` | `string` | 原始 query 串，不含 `?` |
+| `http.header(request, name)` | `string, string` | `string` | 大小写不敏感读取请求头；缺失返回空串 |
+| `http.response(status, content_type, body)` | `i64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
+
+```wang
+fn main() {
+    let r = http.get("https://example.com/");
+    io.println("status={json.as_i64(json.get(r, "status"))}");
+    io.println(json.as_string(json.get(r, "body")));
+}
+```
+
+`http.serve` 是阻塞式 HTTP/1.1 最小服务端：handler 收到原始请求文本（含请求行、头、正文），返回完整 HTTP 响应文本；返回非 `HTTP/` 开头的内容会自动包成 200 文本响应。`http.method/path/query/header/response` 提供基础路由与响应构造；没有路由表、中间件、连接池、超时、streaming 或 HTTP/2。`examples/http_router.wang` 是按路径分发的示例。
+
+```wang
+fn handle(request: string) -> string {
+    if http.path(request) == "/health" {
+        return http.response(200, "text/plain", "ok");
+    }
+    return http.response(404, "text/plain", "not found");
+}
+
+fn main() {
+    http.serve(8080, "handle");
+}
+```
+
+边界：客户端 GET/POST 在 native 解释器可用；AOT 支持 `http://` 的 GET/POST、`http.serve` 与路由 helper（端口必须为整数字面量，handler 必须同程序声明；TLS/`https://` 仍拒绝）；Wasm 返回不可用诊断。TLS 使用 rustls + webpki roots。

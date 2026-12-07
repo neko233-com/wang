@@ -7,8 +7,13 @@ WANG = "target\\debug\\wang.exe"
 desc = "Type-check the entire Rust workspace"
 cmds = ["cargo check --workspace"]
 
-[tasks.fmt]
-desc = "Format all Rust sources"
+[tasks.format]
+desc = "Format all Wang sources with wang format"
+deps = ["build"]
+cmds = ["{{WANG}} format ."]
+
+[tasks.format-rust]
+desc = "Format all Rust sources with cargo fmt"
 cmds = ["cargo fmt --all"]
 
 [tasks.build]
@@ -21,6 +26,46 @@ deps = ["check", "build"]
 cmds = [
     "cargo test --workspace",
     "{{WANG}} test examples\\tests.wang --jobs 8",
+]
+
+[tasks.test-builtin]
+desc = "Run every built-in official package test suite"
+deps = ["build"]
+cmds = [
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\datetime.wang -j 4",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests\\cron.wang -j 4",
+]
+
+[tasks.test-libraries]
+desc = "Run every external official library test suite"
+deps = ["build"]
+cmds = [
+    "{{WANG}} test libraries\\wang-cli\\tests\\test_cli.wang -j 4",
+    "{{WANG}} test libraries\\wang-redis\\tests\\test_redis.wang -j 4",
+    "{{WANG}} test libraries\\wang-mysql\\tests\\test_mysql.wang -j 4",
+    "{{WANG}} test libraries\\wang-cache\\tests\\test_cache.wang -j 4",
+    "{{WANG}} test libraries\\wang-guava\\tests\\test_guava.wang -j 4",
+    "{{WANG}} test libraries\\wang-dborm\\tests\\test_dborm.wang -j 4",
+]
+
+[tasks.aot-libraries]
+desc = "Build and run AOT smoke tests for built-in packages and external libraries"
+deps = ["build"]
+cmds = [
+    "{{WANG}} build --target native examples\\stdlib_datetime_cron.wang -o build\\aot-lib-stdlib-datetime-cron",
+    "build\\aot-lib-stdlib-datetime-cron\\stdlib_datetime_cron.exe",
+    "{{WANG}} build --target native libraries\\wang-cli\\tests\\smoke.wang -o build\\aot-lib-wang-cli",
+    "build\\aot-lib-wang-cli\\smoke.exe",
+    "{{WANG}} build --target native libraries\\wang-redis\\tests\\smoke.wang -o build\\aot-lib-wang-redis",
+    "build\\aot-lib-wang-redis\\smoke.exe",
+    "{{WANG}} build --target native libraries\\wang-mysql\\tests\\smoke.wang -o build\\aot-lib-wang-mysql",
+    "build\\aot-lib-wang-mysql\\smoke.exe",
+    "{{WANG}} build --target native libraries\\wang-cache\\tests\\smoke.wang -o build\\aot-lib-wang-cache",
+    "build\\aot-lib-wang-cache\\smoke.exe",
+    "{{WANG}} build --target native libraries\\wang-guava\\tests\\smoke.wang -o build\\aot-lib-wang-guava",
+    "build\\aot-lib-wang-guava\\smoke.exe",
+    "{{WANG}} build --target native libraries\\wang-dborm\\tests\\smoke.wang -o build\\aot-lib-wang-dborm",
+    "build\\aot-lib-wang-dborm\\smoke.exe",
 ]
 
 [tasks.run]
@@ -45,5 +90,5 @@ cmds = ["{{WANG}} build examples\\hello.wang --target wasm --out build\\wasm"]
 desc = "Rebuild the embedded wasm runtime asset (release)"
 cmds = [
     "cargo build -p wang-wasm --target wasm32-unknown-unknown --release",
-    "copy /Y target\\wasm32-unknown-unknown\\release\\wang_wasm.wasm crates\\wang-core\\assets\\wang_wasm.wasm",
+    "node -e \"require('fs').copyFileSync('target/wasm32-unknown-unknown/release/wang_wasm.wasm','crates/wang-core/assets/wang_wasm.wasm')\"",
 ]

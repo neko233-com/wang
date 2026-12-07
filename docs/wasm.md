@@ -14,7 +14,7 @@
 实测输出：
 
 ```text
-wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 926 KB)
+wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 1141 KB)
 wang wasm: serve it with `python -m http.server -d <dir>` and open http://localhost:8000
 ```
 
@@ -23,7 +23,7 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 | 产物 | 用途 |
 |---|---|
 | `index.html` | 页面加载入口：实例化 wasm、加载 `bundle.json` 与 `wang_wasm.wasm`，提供控制台/输出挂载点 |
-| `wang_wasm.wasm` | 编译后的解释器运行时（路线 ①，解释器 + checker + loader + builtins 整体编入 wasm32），当前内嵌运行时约 926 KB |
+| `wang_wasm.wasm` | 编译后的解释器运行时（路线 ①，解释器 + checker + loader + builtins 整体编入 wasm32），当前内嵌运行时约 1142 KB |
 | `bundle.json` | 模块集清单：`{"format": "wang-bundle/1", "entry": "<入口模块>", "files": [{"name": "...", "source": "..."}]}`，描述本次打包的全部 Wang 源码 |
 
 ### 1.1 `wang-wasm` C ABI 导出
@@ -134,13 +134,13 @@ const result = rt.call('score', [10, 20]);
 | 能力 | wasm32 现状 | 源码依据 | 浏览器替代 |
 |---|---|---|---|
 | `net.tcp_*` / `net.udp_*` | 不编译 `net` 模块；调用进入 `net_call` wasm32 桩，报错 `` `<name>` is not available in the WebAssembly runtime `` | `lib.rs` cfg；`builtins.rs` `net_call` | 浏览器内用 `fetch` / `WebSocket` 经 JS 桥实现，脚本侧经 extern 或包装命名空间调用 |
-| `ws.connect` / `ws.send` / `ws.recv` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
+| `ws.listen` / `ws.accept` / `ws.connect` / `ws.send` / `ws.recv` / `ws.close` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
 | `fs.read_to_string` / `write_string` / `exists` / `remove` / `create_dir_all` / `list_dir` / `cwd` / `canonicalize` | 进入 `fs_call` wasm32 桩，报错 `` `fs.<op>` is not available in the WebAssembly runtime `` | `builtins.rs` `fs_call` | 预置资源打进产物清单，经 JS 侧文件表/`fetch` 读取；持久化用 IndexedDB |
 | `time.sleep_ms` | 宿主 `sleep_ms` 默认实现基于线程睡眠，wasm32 无线程睡眠语义；BufferHost 式宿主为空操作。**行为与 native 不一致**：脚本不得依赖阻塞时长 | `host.rs`；`builtins.rs` `time.sleep_ms` | 异步延迟由 JS 调度；脚本侧避免在热路径上调用 |
 | `go` 协程 | wasm32 下直接报错：`coroutines are not available in the WebAssembly runtime yet`；native 解释器侧基础 `go` 已可用（`std::thread` 级，无 join/取消） | `interp.rs` `spawn_coroutine` | wasm 侧待并发模型定稿后再映射；首期 wasm 脚本为单线程执行 |
 | 原生线程 / 进程环境变量直读 | 不可用 | `host.rs` 默认实现读进程环境 | 由 JS 注入受控参数表 |
 
-> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。
+> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。`gc.collect` 与自动阈值回收同样可用；wasm 单线程下 `HEAP` 仍是线程本地（每个 wasm 实例一份）。
 
 ## 6. 与其他目标的关系
 

@@ -5,8 +5,8 @@
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
-- **代码生成**：`crates/wang-core/src/codegen.rs` 遍历 `CheckedProject` 产出 C++17 源码；`build_native` 先落 `<name>.cpp`，`--emit-cpp` 到此返回，否则在 Windows 下定位 `vcvars64.bat` 调 `cl.exe` 编译链接。
-- **运行时**：`crates/wang-core/runtime/` 的 C++ 运行时随 AOT 打通；待办为运行时接口稳定化与补测试。
+- **代码生成**：`crates/wang-core/src/codegen.rs` 遍历 `CheckedProject` 产出单文件 C++17 源码；`build_native` 先落 `<name>.cpp`，`--emit-cpp` 到此返回，否则在 Windows 下定位 `vcvars64.bat` 调 `cl.exe` 编译链接，Unix 下用 `CXX`（默认 `c++`）。
+- **运行时**：`crates/wang-core/src/wang2cpp_runtime.hpp` 随生成的翻译单元一起编译，产物不依赖 Wang 工具链。
 - CLI 参数接线见 `crates/wang-cli/src/main.rs` `cmd_build`（`--target native|wasm`、`-o`、`--emit-cpp`）。
 
 探测命令：
@@ -22,8 +22,9 @@
 本机实测（2026-12-06）：
 
 - emit-cpp 输出 `wang2cpp: generated <dir>\hello.cpp`，退出码 0，cpp 非空；
-- `hello` / `class`（含反射）/ `coroutine` / `tour`（含 JSON/YAML）四个样例 `--target native` 均产出 `.exe`，构建退出码 0；
-- 产物运行输出与 `wang run <样例>` 逐行一致（tour 7 行、class 10 行；判空方法见第 5 节）。
+- `hello` / `class`（含反射）/ `coroutine` / `tour`（含 JSON/YAML）/ `gc` / `interface` / `logging` 七个样例 `--target native` 均产出 `.exe`，构建退出码 0；
+- 产物运行输出与 `wang run <样例>` 逐行一致（tour 7 行、class 10 行、interface 2 行、logging 3 行；判空方法见第 5 节）。`coroutine` 允许线程交错顺序不同，按每个 worker 的事件序列与事件集合比对。
+- Windows 路径修复：`cl` 不再接收 `\\?\` 前缀，`/Fo` 指向具体 `.obj`；此前会报 `The system cannot find the path specified`。
 
 口径：native 后端已打通；不写"生产可用 / 稳定"，样例之外的行为以差异测试为准。当前覆盖最完整的可执行后端仍是解释器 `wang run`。
 
@@ -87,20 +88,26 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 | 顶层函数、`if` / `while` / `for in 0..n` / `break` / `continue` / `return` | 已可用 | 直接映射为对应的 C++ 控制流 |
 | 原始算术与比较运算 | 已可用 | 整型按宽度包装/截断，除零行为与解释器对齐 |
 | `struct` / `class` 字段、构造字面量 | 已可用 | 字段映射成员；结构体对象由运行时表持有 |
-| 方法调用（隐式 self） | 已可用 | 解释器侧方法参数参与算术已修复；AOT 方法生成为包装函数；方法算术回归测试待入库 |
+| 方法调用（隐式 self） | 已可用 | 方法生成为接收 `std::vector<WValue>` 的包装函数；`interface.wang` 覆盖虚分派 |
+| `interface` / `implements` | 已可用 | 每个接口方法生成 `if (recv.cls == "Class")` 分派助手，覆盖全部实现类；未知类抛运行期错误 |
+| 官方日志 `log.*` | 已可用 | `WLoggerState` 提供级别过滤、文本/JSON Lines、滚动文件；`logging.wang` 产物与解释器输出一致 |
+| `net.*` / `ws.*` | 已可用（`ws://`） | `wang2cpp_runtime.hpp` 内置 TCP/UDP socket 与 WebSocket 握手/帧编解码；`wss://` 与 TLS 仍显式拒绝 |
+| `compress.*` | 支持（stored DEFLATE 往返） | `wang2cpp_runtime.hpp` 内置 gzip/zlib 头、CRC32、Adler32 与 stored block；不支持接收外部压缩的 deflate 数据 |
+| `crypto.*` | 已可用 | `wang2cpp_runtime.hpp` 内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex；与解释器向量一致 |
+| `http.get` / `http.post` | 支持 `http://`（AOT 内置 socket 客户端） | `https://` 仍在代码生成阶段显式拒绝；`http.serve` 支持整数字面量端口 + 同程序命名 handler 的阻塞 HTTP/1.1 服务端；`http.method/path/query/header/response` 路由 helper 已对齐解释器 |
 | 字符串插值 `"{expr}"` | 已可用 | 编译期展开为逐段拼接，调用运行时字符串格式化；raw string `r"..."` 原样落盘 |
-| `json` 动态类型 / JSON / YAML | 已可用 | 动态节点经 `wang_rt::Json` 包装；动态字段访问走运行时分派，不能全部静态消除；tour 的 json/yaml 两行产物与解释器一致 |
+| `json` 动态类型 / JSON / YAML | 已可用 | 动态节点经 `wang_rt::Json` 包装；动态字段访问走运行时分派，不能全部静态消除；tour 的 json/yaml 两行产物与解释器一致。`json.get/has` 支持 `a.b` 与 `[0]` 路径，`json.push` / `json.put` 可变更数组与对象；`wang-redis` 的数组回复在 AOT 下已实跑 |
 | `List` / `Map` / `Set` / `Queue` | 已可用 | 容器包装类型；泛型参数在检查期已确定，按具体类型实例化 |
 | 反射 `reflect.*` | 已可用 | 类型/字段/注解元数据来自静态注册表；`class.wang` 反射样例产物与解释器一致；运行期动态反射覆盖面有限 |
 | 注解 | 已可用 | 写入静态反射表，不参与运行时代码生成 |
 | `extern fn` | `[partial]` | 解析与检查保留声明；AOT 代码生成遇到 `extern` 当前显式报错，不静默生成 |
 | `go` 协程 | 已可用 | `coroutine.wang` 产物跑通；1:1 线程级调度，无 join/取消；AOT 线程池与生命周期映射待做 |
-| GC / 内存回收 | 受限 | 解释器当前为 `Rc<RefCell<..>>` 引用计数，无循环回收；AOT 沿用同一模型（智能指针 + 循环检测策略），不引入第二套内存模型 |
+| GC / 内存回收 | 已可用（显式） | `WValue` 使用 `shared_ptr` 容器；`gc.collect()` 在 C++ 运行时执行 trial-deletion 循环回收，实测 `examples\gc.wang` AOT 输出与解释器一致（`reachable collected=0` / `cycle collected=2`）。AOT 无自动阈值清扫；循环垃圾只在显式 `gc.collect()` 时清；不移动/压缩 |
 | `expr as Type` 强转 | `[implemented]` | `7 as f64` → `7.0`、`3.9 as i32` → `3`；解释器与 AOT 产物实测一致 |
 | Wasm 目标 | `[implemented]` | `--target wasm` 独立产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`）；见 [`./wasm.md`](./wasm.md) |
 | `.wanglib` 热更包 | `[implemented]` | `wang build-lib <file>.wang -o <pkg>.wanglib` 产出热更包；`wang run <pkg>.wanglib` 装载运行（实测 tour 7 行）。包版本/签名校验与模块级替换协议仍在收敛；见第 6 节与 [`./hot-reload.md`](./hot-reload.md) |
 | async/await | `[implemented]`（语法 + 确定性求值） | `async fn` / `await` 可解析并同步求值（实测 `async.wang` 输出 `player = Neko, score = 427`）；无分配的状态机与调度器仍 `[planned]`。AOT 侧随解释器语义跟进 |
-| 用户自定义泛型 `class Box<T>` | 不支持 | 解释器解析期即不支持；AOT 不单独补齐 |
+| 用户自定义泛型 | `[implemented]（擦除）` | `class Box<T>` 与泛型函数 `fn identity<T>(...)` 在解释器/AOT 按类型擦除运行；约束、单态化未实现 |
 
 ## 4. 与解释器的语义对齐
 
@@ -144,7 +151,7 @@ diff interp.txt aot.txt
 - **编译期成本**：AOT 在构建期完成类型检查与代码生成；检查期发现的问题与解释器一致，但运行期动态分派（`json`、反射）仍保留运行时开销。
 - **二进制体积**：每个模块生成 C++ 源码，模板化容器与运行时库链接后体积大于解释器单文件。体积目标"接近 Go"作为待测指标：同一功能 Wang AOT 产物与 Go 程序对照测量，靠简化语法实现，不靠砍泛型/反射；基线测量命令见 [`../PLAN.md`](../PLAN.md) v0.8 节。
 - **热更形态不同**：解释器路径的进程内重载见 [`./hot-reload.md`](./hot-reload.md)。AOT 下函数体被编译进原生代码，不能像解释器那样替换符号表；热更只能是**模块级动态库 / `.wanglib` 替换**：兼容变更（函数体修改、新增函数）以重编译模块替换，旧模块在途帧退出后卸载；签名变更、字段增删属于不兼容变更，需重启进程。`.wanglib` 打包与装载已可用（`build-lib` + `run *.wanglib` 实测通过）；包版本/签名校验、ABI 兼容拒绝与模块级替换协议仍在收敛，规格见 `../openspec/specs/wanglib-packaging/spec.md`（规划路径）；模块标识、符号表版本、活跃帧保护设计见 [`./hot-reload.md`](./hot-reload.md) 第 4 节。
-- **平台覆盖**：首期目标 Windows（MSVC）；`clang`、macOS/Linux 支持随直连编译器路径补齐。
+- **平台覆盖**：Windows 用 MSVC（`vcvars64.bat` + `cl`）；Linux/macOS 用 `CXX` 或默认 `c++`，需要本机 C++17 编译器。交叉编译 AOT 产物尚未编排；发布二进制本身由 Rust musl 工具链交叉构建，不依赖 AOT。
 - **残余风险**：方法算术缺回归测试；复杂容器 / JSON / 外部绑定样例覆盖待补；运行时接口尚未稳定化。
 
 ## 7. 剩余验收项（v0.5）[planned]

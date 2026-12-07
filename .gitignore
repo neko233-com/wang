@@ -5,15 +5,26 @@
 /build/
 /build-aot/
 /dist/
+/dist-wasm-*/
+
+# MSVC / wang2cpp 中间对象（只应出现在构建目录）
+/*.obj
 
 # 站点与 Cloudflare 部署暂存
 /.deploy/
 /site/.cloudflare/
+/site/playground/wang.pack.json
 /.release-check/
 
 # wang.lock：对可执行项目通常提交入库以锁定依赖版本；
 # 库包可按需忽略。默认不忽略，仅在此说明。
 # /wang.lock
+
+# 独立官方库仓库：每个子目录有自己的 .git，不是 submodule。
+# 父仓库只跟踪目录清单与同步脚本。
+/libraries/*
+!/libraries/README.md
+!/libraries/libraries.json
 
 # 编辑器临时文件
 *.swp

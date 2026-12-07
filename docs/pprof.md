@@ -1,0 +1,42 @@
+# `wang pprof`
+
+`wang pprof` runs a Wang program under the interpreter's built-in function
+profiler. It is an inclusive-time profiler: every `Vm::invoke` records one
+sample for the function, so recursive calls are counted per invocation and a
+caller's total includes callees.
+
+```powershell
+wang pprof .
+wang pprof examples\tour.wang --top 10
+wang pprof examples\tour.wang --json
+```
+
+Text output:
+
+```
+profile: 0.79 ms wall, 2 call sample(s), 2 function(s)
+function                                          calls     total ms       avg us
+m0::main                                              1        0.701      700.900
+m0::greet                                             1        0.011       11.500
+```
+
+JSON output uses `"format": "wang-pprof/1"` and contains `elapsed_ms`,
+`samples`, and a `functions` array with `name`, `calls`, `total_ms`, `avg_us`.
+
+## Semantics and limits
+
+- Profiling is opt-in; normal `wang run` has no timing instrumentation.
+- Samples are wall-clock inclusive time, not CPU time. A blocking `sleep_ms`
+  inside a function is counted in that function.
+- Builtins are not separate rows; time spent in a builtin is attributed to the
+  Wang function that called it.
+- The profiler has no sampling thread and no allocation call stacks. It answers
+  "which Wang function is slow", not "which source line allocated".
+- `--top 0` prints every profiled function. `--json` is intended for CI artifacts
+  and external tooling.
+
+## Related
+
+- Call depth limit and runtime errors: [`language-reference.md`](language-reference.md)
+- AOT parity: the profiler is interpreter-only today; wang2cpp output is not
+  instrumented.

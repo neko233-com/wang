@@ -150,11 +150,35 @@ let shader = r"vec3 p = position;";
 ### 4.3 字面量类型与泛型边界
 
 - 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
-- 泛型参数仅限**内置容器**；**不支持用户自定义泛型**（`class Box<T>` 解析不接受类型参数）。
+- 泛型类支持 `class Box<T>` / `class Pair<T, U>`，泛型函数支持 `fn identity<T>(value: T) -> T`；解释器与 AOT 都按类型擦除执行；泛型字段/参数/返回值在检查期视为 `any`。
+- 泛型函数的类型实参由调用实参推断，不支持显式 `identity<i32>(...)` 写法；类型参数约束与单态化仍为 `[planned]`；内置容器 `List/Map/Set/Queue` 有独立类型参数。
 
 ```wang
-let xs: List<i32> = list.new();
-let m: Map<string, i32> = map.new();
+class Box<T> {
+    value: T,
+
+    fn get() -> T {
+        return self.value;
+    }
+}
+
+fn identity<T>(value: T) -> T {
+    return value;
+}
+
+fn first<T, U>(left: T, right: U) -> T {
+    return left;
+}
+
+fn main() {
+    let b: Box<i32> = new Box { value: 42 };
+    io.println(b.get());
+    io.println(identity(42));
+    io.println(first(7, "ignored"));
+
+    let xs: List<i32> = list.new();
+    let m: Map<string, i32> = map.new();
+}
 ```
 
 ## 5. 声明
@@ -184,10 +208,10 @@ extern fn native_add(a: i32, b: i32) -> i32;
 
 ### 5.3 类与结构体
 
-`class` 与 `struct` 解析为同一个 AST 节点（`StructDecl`，含 `fields` 与 `methods`）。`struct` 偏纯数据，`class` 偏带行为实体，选择判据见 [`./style-guide.md`](./style-guide.md)。
+`class` 与 `struct` 解析为同一个 AST 节点（`StructDecl`，含 `fields` 与 `methods`）。Wang 统一用 `class` 作为数据类型概念，`struct` 是兼容写法；新代码全部写 `class`，见 [`./style-guide.md`](./style-guide.md)。
 
 ```wang
-struct Point {
+class Point {
     x: f64,
     y: f64,
 }
@@ -205,16 +229,46 @@ class Player {
 }
 ```
 
+自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node> }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
+
+#### 5.3.1 接口 `interface` 与 `implements`
+
+```wang
+interface Shape {
+    fn area() -> f64;
+}
+
+class Circle implements Shape {
+    radius: f64,
+
+    fn area() -> f64 {
+        return 3.14159 * self.radius * self.radius;
+    }
+}
+
+fn measure(shape: Shape) -> f64 {
+    return shape.area();
+}
+```
+
+- 接口方法只写签名，带函数体是编译错误。
+- `implements A, B` 支持多个接口；跨模块写 `alias.Interface`。
+- 类必须实现接口声明的全部方法，参数与返回类型必须一致。
+- 只有显式 `implements` 的类值才能赋给接口参数；这是名义接口，不是 Go 的结构化匹配。
+- 接口调用按运行时类动态分派；解释器与 wang2cpp 都支持。
+- 接口不能 `new`，没有字段。完整规则见 [`./interface.md`](./interface.md)。
+
 ### 5.4 字段
 
 - 字段写法 `name: Type`，字段之间用逗号或分号分隔。
 - 字段可挂注解（`FieldDecl.annotations`）。
 - 字段访问：`p.name`；索引访问见 §8.4。
+- 字段与方法当前一律公开；字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略且不改变可见性。
 
-### 5.5 方法 `[implemented]`（缺回归测试）
+### 5.5 方法 `[implemented]`
 
-> 状态：`[implemented]`（截至 2026-12-06 21:25 构建实测；方法相关回归测试尚未入库，不要视为已完全稳定）。
-> 探测命令：`target\debug\wang.exe run examples\class.wang`；方法形参算术复跑见本节示例（`dbl=8`、`add=3`）。
+> 状态：`[implemented]`（2026-12-06 回归测试 `class_methods_dispatch_with_field_mutation` 已入库，覆盖 `self.field` 修改和连续方法调用）。
+> 探测命令：`target\debug\wang.exe run examples\class.wang`；回归测试见 `crates/wang-core/tests/language.rs`。
 
 ```wang
 class A {
@@ -243,7 +297,7 @@ class Calc {
 - **隐式 `self`**：方法体内直接可用 `self`，**不写显式 `self` 参数**；把 `self` 列为形参将报错 `` `self` is implicit in methods and cannot be a parameter ``。
 - **方法默认 public**：解析器强制 `method.is_pub = true`，便于包对外暴露行为；方法上即使写 `pub` 也不改变这一点。
 - 方法调用：`a.describe()`；解释器在方法作用域第 0 层注入 `self`（`interp.rs`）。
-- 方法形参参与算术（`x * 2`、`a + b` 等）21:25 构建实测可正常返回；`self.field` 读写、带类型局部变量、字符串拼接均通过。早前的方法形参类型错误已不再复现，但回归测试入库前仍按 `[implemented]（缺回归测试）` 看待。
+- 方法形参参与算术（`x * 2`、`a + b` 等）实机通过；`self.field` 读写、带类型局部变量、字符串拼接均通过，且已由回归测试覆盖。
 
 规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
 
@@ -343,6 +397,7 @@ for i in 0..5 {
 ```
 
 - **没有** for-each，也不支持 `for x in list`。遍历 List / 数组用索引区间：`for i in 0..xs.len()`。
+- 下标 `xs[i]` 适用于数组与 `List<T>`（读 / 写均可）；`Map` 用 `get` / `set` 方法。
 
 ### 6.6 `break` / `continue` / `return`
 
@@ -411,6 +466,8 @@ let nums = [1, 2, 3];
 let p = new Point { x: 1.0, y: 2.0 };
 let q = new alias.Vec2 { x: 0.0, y: 0.0 };   // 带模块前缀
 ```
+
+无类型标注时，数组按元素统一推断：全整数为 `[i32]`，含浮点为 `[f64]`；`[1, 2.5, 3]` 合法，`[1, true]` 在检查期报类型不一致。需要固定元素类型时显式标注：`let xs: [f64] = [1, 2, 3];`。
 
 ### 7.6 类型转换 `as` `[implemented]`
 
@@ -505,7 +562,7 @@ fn main(args: [string]) {
 | `reflect.field_type(target, field)` | 返回指定字段的类型名 |
 | `reflect.annotations(target)` | 返回目标挂的注解名数组 |
 | `reflect.has(target, anno)` | 是否存在某注解（bool） |
-| `reflect.get(target, anno, key)` | 取注解命名参数的值（字符串） |
+| `reflect.get(target, anno, key)` | 取注解命名参数的值（字符串）；`"value"` 回退到首个位置参数 |
 
 > 源码另提供 `reflect.field_annotations(target, field)` 与 `reflect.field_get(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
 
@@ -628,8 +685,8 @@ error: `await` is only allowed inside an `async fn`
 
 - **`wang test`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：收集挂 `@test` 注解的函数，按 `-j/--jobs` 并发执行。
   - 探测命令：`target\debug\wang.exe test examples\tests.wang -j 2`
-  - 实测输出：`running 4 test(s) with 2 thread(s)`，逐条 `test <name> ... ok (0 ms)`，末尾 `result: 4 passed, 0 failed, 4 total`。
-- **`wang task`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：读取工程根目录 `wang.tasks.toml`，支持任务依赖与 `{{vars}}` 变量展开。
+  - 实测输出：`running 9 test(s) with 8 thread(s)`，逐条 `test <name> ... ok (0 ms)`；`@skip` 显示 `skipped`，末尾 `result: 8 passed, 1 skipped, 0 failed, 9 total`。
+- **`wang task`** `[implemented]`（基础）：读取最近的 `wang.tasks.toml`（从当前目录向上查找），支持任务依赖、`{{vars}}` / `{{args}}` 展开与退出码透传；`wang task <name> -- arg1 arg2` 把 `{{args}}` 替换为参数串。
   - 探测命令：`target\debug\wang.exe task --list`
   - 实测输出：列出 `wang.tasks.toml` 中登记的任务名与描述。
 
@@ -637,7 +694,7 @@ error: `await` is only allowed inside an `async fn`
 
 ### 15.1 现状（截至 2026-12-06 构建实测）
 
-当前运行时全部容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理：无弱引用、无环扫描、无 GC 根遍历；**循环引用必然泄漏**，互持对象 / 自引用容器在作用域退出后不释放。引用计数只在无环时回收。
+当前运行时容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理，并配一个线程本地 trial-deletion 循环收集器：登记 `Array/List/Map/Set/Queue/Obj` 的 `Weak`，按 `Rc::strong_count - 1` 与内部边计数判定根，标记可达对象后清空不可达环容器。`gc.collect()` 可显式触发，分配计数达到 4096 时自动清扫一次；若发现存活容器正被借用，本轮整体跳过，避免误清 live child。无环对象仍由引用计数即时回收；不压缩、不移动对象，也不宣称 tracing GC。
 
 ### 15.2 目标模型（`[planned]`）
 
@@ -651,23 +708,23 @@ error: `await` is only allowed inside an `async fn`
 |---|---|---|
 | 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/hello.wang`、`examples/tour.wang` 实机通过 |
 | class/struct + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
-| class 方法（隐式 self，形参参与运算） | `[implemented]`（缺回归测试） | 21:25 实测 `dbl=8`、`add=3`，见 §5.5 |
+| class 方法（隐式 self，形参参与运算） | `[implemented]` | 21:25 实测 `dbl=8`、`add=3`，回归测试 `class_methods_dispatch_with_field_mutation`，见 §5.5 |
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
 | `go` 协程 | `[implemented]`（基础） | `std::thread::spawn` 级并发；无取消 / join / 结构化生命周期，见 §12 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `go`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
-| AOT / wang2cpp（native） | `[implemented]`（native） | `wang build --target native` 产出可执行文件并跑通 hello/class/coroutine/tour；验收方式为与解释器输出逐值一致，见 [`./packages.md`](./packages.md) |
+| AOT / wang2cpp（native） | `[implemented]`（native） | `wang build --target native` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md) |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
 | 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |
-| Taskfile 式 `wang task` | `[implemented]`（基础） | 根目录 `wang.tasks.toml` + `{{vars}}` 展开，见 §14 |
-| `as` 类型转换 | `[planned]` | 词法有，表达式解析未接线，见 §7.6 |
+| Taskfile 式 `wang task` | `[implemented]`（基础） | 根目录 `wang.tasks.toml` + `{{vars}}` / `{{args}}` 展开，任意子目录向上定位，见 §14 |
+| `as` 类型转换 | `[implemented]` | 解释器 / AOT / Wasm 实测，见 §7.6 |
 | Git tag 包管理 + `wang.lock` | `[implemented]` | `manifest.rs` + `wang get`，见 [`./packages.md`](./packages.md) |
 | TCP / UDP / WebSocket | `[implemented]`（native） | `net.rs` + tungstenite；wasm 下不可用 |
 | JSON / YAML | `[implemented]` | serde_json / serde_yaml |
 | 泛型容器 List/Map/Set/Queue | `[implemented]` | `types.rs` + `builtins.rs` |
-| 用户自定义泛型 | `[planned]` | 解析器不接受类型参数 |
-| 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数、循环引用会泄漏；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
+| 用户自定义泛型 | `[implemented]（擦除）` | `class Box<T>` / `Pair<T, U>` 与 `fn identity<T>` 解释器/AOT 类型擦除；约束/单态化未实现 |
+| 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数 + trial-deletion 循环回收（`gc.collect` / 4096 次分配自动清扫）；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
 | LSP / 语法服务器 | `[planned]` | 暂无 |
 
 ## 17. 参考命令

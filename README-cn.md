@@ -1,0 +1,527 @@
+# Wang
+
+[English README](README.md)
+
+Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，发布期用 `wang2cpp` 编译原生二进制，Web 端打包 WebAssembly，业务代码用 `.wanglib` 做模块级热替换。
+
+官网与下载：[wang.neko233.com](https://wang.neko233.com)
+
+> 状态：`v0.1.0` 是地基版本。解释器、native AOT、Wasm bundle、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。标 `[planned]` / `[partial]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
+
+## 为什么要有 Wang
+
+游戏团队通常要为同一个能力付两遍成本：
+
+- **C# + Unity** 迭代和工具链好，但 IL2CPP 构建慢，热更需要再挂一套 Lua / HybridCLR / ILRuntime，AOT 产物和热更路径是两个世界。
+- **Go** 静态二进制小、构建快、语法简单、后端并发强，但没有 Java 式注解/反射元数据，没有内置模块热替换，也没有游戏客户端/引擎叙事。
+- **Lua** 热更好，但动态类型、无 JIT 时性能弱，大型工程维护困难。
+- **Rust** 控制力和性能强，但迭代速度与 gameplay 代码的人机工学不是它的优先级。
+
+Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**的写法，补上 Java/C# 那种**注解元数据**，并让**热替换、AOT、解释执行、WebAssembly 成为同一门语言的四种形态**，而不是四条互不相干的管线。
+
+一句话定位：**C# 进行 Go 化**。用 `class` 代替 Go 的 `struct` 概念，但用法和 Go 一样简单；不支持 C# `partial`；不引入框架专属魔法；不为了热更再学第二门脚本语言。
+
+## Wang 面向的领域
+
+### 1. 游戏客户端
+
+- 面向桌面与移动端的 AOT 原生二进制，运行时体积小。
+- 解释器 + `.wanglib` 支撑开发期热重载与业务层热修复。
+- Java 风格注解可标在 class / field / method / global 上，`reflect.*` 在运行时读取，用于对象注册、序列化、UI 绑定、编辑器工具。
+- UI/GPU 层不污染语言核心：独立仓库 [`wangui`](https://github.com/neko233-com/wangui) 提供即时模式 framebuffer UI；Wang 宿主绑定仍为 `[planned]`。
+- iOS/Android 打包目标与平台合规是语言的一级设计约束，不是事后补丁。
+
+### 2. 游戏后端
+
+- 内置 TCP、UDP、WebSocket，长驻服务不需要额外网络框架。
+- 内置 JSON、YAML；官方 `log` 支持级别、结构化字段、JSON Lines、按大小滚动。
+- 业务模块以 `.wanglib` 发布，可卸载旧模块、装载新模块，进程不退出；`hot var` 跨替换保留指定状态。
+- `wang pprof` 与 `wang analysis` 提供函数耗时、存活堆槽位、实时栈、错误详情，以及逐行 JSON 端点，方便 agent 或 sidecar 流式分析。
+- `server` / `app` / `lib` 三种打包模式，分别面向服务、桌面程序、热更模块。
+
+### 3. 引擎与工具链野心
+
+长期目标不是“给 Unity 挂一门脚本语言”，而是让 Wang 能描述引擎对象、系统、序列化与 gameplay 代码，同时不牺牲迭代速度。这是多年方向，不是 v0.1 的既成事实。当前仓库刻意把窗口/GPU/引擎代码挡在 `wang-core` 之外。
+
+## 设计原则
+
+1. **语法小、可读性高。** 一个声明尽量只有一种显然写法，避免 C# 级仪式感。
+2. **`class` 是唯一对象声明。** 概念上替代 Go `struct`，字段访问和构造保持简单；不支持 `partial`。
+3. **注解是元数据，不是宏。** `@name(key = value)` 可标 class / field / method / global；`reflect.*` 读取。不做编译期代码生成。
+4. **开放 Git 依赖，不需要私人 registry。** 依赖就是机器能访问的 Git 仓库：公网 GitHub、内网 GitLab、Gitea、本地 path 都行；支持 tag / branch / path。
+5. **多后端，一套语义。** 解释器是基准；AOT 与 Wasm 必须对齐。差异是 bug，不是“后端特性”。
+6. **平台边界必须显式。** AOT 或 Wasm 做不到的能力必须报错，禁止静默回退。
+7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
+8. **不要隐藏 GC 停顿。** 当前是引用计数 + trial-deletion 循环回收；长期向值类型、所有权/借用、arena 收敛。
+
+## 执行与打包模型
+
+| 形态 | 命令 | 运行时 | 适用 | 状态 |
+|---|---|---|---|---|
+| 解释执行 | `wang run app.wang` | `wang-core` VM | 开发、工具、热重载 | `[implemented]` |
+| watch 热重载 | `wang run app.wang --watch` | 语句安全点换入新 program | gameplay / 后端迭代 | `[implemented]` |
+| native AOT | `wang build-bin app.wang` / `wang build --target native` | 生成 C++ + 平台链接器 | 发布客户端/服务端 | `[implemented]` |
+| Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器、playground | `[implemented]` |
+| 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
+| AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | AOT 二进制 + `wang_host` 运行时 | 发布 AOT、热更业务模块 | `[partial]` |
+
+### AOT + 热更：宿主运行时
+
+目标生产形态：
+
+1. 引擎或后端按平台编译为 AOT。
+2. 业务代码以 `.wanglib` 模块发布。
+3. 宿主持有模块槽，卸载旧模块、安装新模块，进程不重启。
+4. `hot var` 显式保留需要跨替换的状态。
+5. 同一模块格式既能被解释器装载，也能被 AOT 宿主装载。
+
+当前桌面行为：CLI 构建的 AOT 二进制会随产物复制 `wang_host` 运行时（Windows `wang_host.dll`，Unix `libwang_host.so` / `.dylib`）。设置 `WANG_PLUGIN=/path/module.wanglib` 后，AOT 二进制在启动时通过宿主运行时把 `.wanglib` 装入内嵌 VM，并监听归档变化，整包替换旧模块；`WANG_PLUGIN_ONCE=1` 只跑一次。未设置 `WANG_PLUGIN` 时仍执行编译进去的原生入口。
+
+边界：宿主运行时目前是可选伴随文件，尚未静态塞进 AOT 二进制；签名与活跃帧安全切换仍待补。Android/iOS 桥接源码在 `mobile/`，App 负责打包与签名。编译器仍会在代码生成阶段拒绝 AOT 不支持的仅解释器标准库调用，而不是生成运行时才失败的二进制。
+
+## 语言能力
+
+已实现并实机验证：
+
+- `fn`、`class`、字段、隐式 `self` 方法、`new Class { ... }`。
+- `interface` + `implements` + 运行时动态分派，支持跨模块 `module.Interface`。
+- Java 风格注解标 class / field / method / global；`reflect.type_of`、`kind`、`fields`、`annotations`、`has`、`get`、`field_type`、`field_annotations`、`field_get`。
+- `let` / `var`、`if` / `else`、`while`、`for i in 0..n`、`break`、`continue`、`return`。
+- `go` 协程（线程级基础版）。
+- `async fn` / `await` 语法 + 确定性同步求值；真正的状态机、调度器、取消、超时为 `[planned]`。
+- 内置泛型容器：`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`。
+- `as` 转换、字符串插值、原始字符串、数组。
+- 引用计数 + trial-deletion 循环回收；`gc.collect()` 与自动阈值。
+
+已知缺口：
+
+- `class Box<T>` / `class Pair<T, U>` 与泛型函数 `fn identity<T>(value: T) -> T` 按类型擦除在解释器与 AOT 运行；约束与单态化特化为 `[planned]`。
+- 闭包 / 一等函数为 `[planned]`。
+- `enum` + `match`、`Result`/`Option`、完整错误处理模型为 `[planned]`。
+- 所有权/借用/arena 为 `[planned]`；当前运行时是 `Rc<RefCell<...>>` + 循环回收。
+- 按设计不支持 `partial` class。
+
+## 注解与反射
+
+注解保存为元数据，运行时读取。目标场景：游戏对象注册、路由表、序列化提示、编辑器工具、后端 handler。
+
+```wang
+@route("/player")
+class Player {
+    @column("player_id")
+    id: i64,
+
+    @json("display_name")
+    name: string,
+}
+
+fn main() {
+    io.println(reflect.get("Player", "route", "value")); // /player
+    io.println(reflect.field_type("Player", "id"));       // i64
+}
+```
+
+`reflect.get(type, annotation, key)` 支持命名参数，也支持 Java 风格的 `"value"` 回退到第一个位置参数。
+
+## 开放的 Git 包管理
+
+Wang 不需要中央 registry。一个包就是一个 Git 仓库 + tag / branch / path。公网 GitHub、内网 Git 服务、本地 checkout 都可作为依赖。
+
+```toml
+[package]
+name = "game_server"
+version = "0.1.0"
+entry = "src/main.wang"
+
+[dependencies]
+mathlib = { git = "https://github.com/example/mathlib", tag = "v0.2.0" }
+internal = { git = "ssh://git@git.internal.example/game/shared.git", branch = "main" }
+local = { path = "../shared" }
+```
+
+```powershell
+wang get          # 递归解析并写 wang.lock
+wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
+```
+
+`wang.lock` 锁定解析后的 commit。解析器刻意保持简单透明：没有私服、没有不透明 registry 协议。“绝对自由”的另一面是：用户对自己引入的仓库负信任责任。
+
+## 标准库
+
+标准库按平台拆分；完整签名与边界见 `docs/stdlib.md`。
+
+| 命名空间 | 能力 | native 解释器 | Wasm | AOT |
+|---|---|---|---|---|
+| `io` | 打印、读行、flush | 可用 | 可用 | 可用 |
+| `fs` | 文件/目录 | 可用 | 报错 | 可用 |
+| `os` | env、args、platform | 可用 | 部分 | 可用 |
+| `json` / `yaml` | 解析、序列化、路径访问 | 可用 | 可用 | 可用 |
+| `net` | TCP / UDP | 可用 | 报错 | 可用 |
+| `ws` | WebSocket 客户端/服务端（`ws://`） | 可用 | 报错 | 可用（`ws://`） |
+| `reflect` | 注解/类型元数据 | 可用 | 可用 | 可用 |
+| `log` | 级别、JSON Lines、滚动文件 | 可用 | 仅 console | 可用 |
+| `uuid` | UUID v4 / v7 | 可用 | 可用 | 可用 |
+| `crypto` | SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex | 可用 | 可用 | 可用 |
+| `compress` | gzip / zlib（Base64 承载） | 可用 | 可用 | 可用（stored DEFLATE） |
+| `http` | HTTP/HTTPS 客户端 + 阻塞 HTTP/1.1 服务端 | 可用 | 报错 | `[partial]` AOT `http://` 客户端与 `http.serve` |
+| `gc` | 显式循环回收 | 可用 | 可用 | 可用 |
+
+`uuid.new` / `uuid.v7` 当前使用 VM 进程内随机源，**不是密码学安全随机源（CSPRNG）**。不要用于密钥、令牌或安全敏感标识；CSPRNG 版本为 `[planned]`。
+
+### 测试与 mock
+
+`wang test` 自动发现 `@test` 函数并并行执行；`@skip` 可跳过测试且不算失败。当前断言面是 `assert`、`assert_eq`、`assert_ne`、`panic`。`mock.set/get/has/clear` 提供每个 VM 独立的值注册表；接口替换负责行为替身。自动 mock 生成仍为 `[planned]`，因为它需要函数值/闭包。
+
+当前支持的 mock 模式是接口替换：真实类和假类实现同一个 `interface`，测试注入假类。`examples/mock.wang` 现在可直接跑。
+
+```wang
+interface Greeter { fn greet(name: string) -> string; }
+
+class FakeGreeter implements Greeter {
+    fn greet(name: string) -> string { return "fake:{name}"; }
+}
+
+@test
+fn mock_replaces_dependency() {
+    let greeter: Greeter = new FakeGreeter {};
+    assert_eq(greeter.greet("wang"), "fake:wang");
+}
+```
+
+### 官方日志
+
+`log` 是官方命名空间，不是第三方包。支持 `trace/debug/info/warn/error`、结构化字段、JSON Lines、按大小滚动。native 解释器与 AOT 的文件/console 行为一致；Wasm 仅 console。
+
+### HTTP 与密码学边界
+
+`http.get` / `http.post` 当前返回：
+
+```json
+{"status": 200, "headers": {"content-type": "text/plain"}, "body": "..."}
+```
+
+它是基于 rustls 的 HTTP/1.1 客户端，支持重定向。`http.serve(port, "handler")` 是阻塞式 HTTP/1.1 服务端：命名的 handler 收到原始请求文本，返回完整响应或返回 body 由运行时包成 200 文本响应。解释器与 AOT 都支持；AOT 要求端口为整数字面量、handler 在同一程序内声明。提供基础路由 helper（`http.method/path/query/header/response`）；暂无路由表、连接池调参、streaming、HTTP/2。`crypto` 覆盖可组合基础原语，并提供 PBKDF2-HMAC-SHA-256 口令派生；Argon2/bcrypt 适配为 `[planned]`。`compress` 用 Base64 字符串承载二进制，因为语言还没有一等公民 `bytes` 类型。
+
+## 官方库
+
+Wang 的官方能力分两种形态。
+
+**内置官方包**编译进编译器与 VM，`import` 即用，不需要 `wang.toml` 依赖；
+解释器、native AOT、Wasm 与 `.wanglib` 共用同一份源码。
+
+| 包 | 导入 | 用途 |
+|---|---|---|
+| `datetime` | `import datetime;` | 不可变 Joda-Time 风格日期时间、格式化、解析、固定偏移、时长 |
+| `cron` | `import cron;` | 五字段 cron 解析与下一次触发计算 |
+
+```wang
+import datetime;
+import cron;
+
+fn main() {
+    let now = datetime.now();
+    io.println(now.format("yyyy-MM-dd HH:mm:ss"));
+    io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+}
+```
+
+**外部官方库**是独立 Git 仓库，不是 submodule，也不 vendor 进主仓库；主仓库
+只跟踪目录清单与同步脚本。
+
+| 库 | 状态 | AOT | 用途 |
+|---|---|---|---|
+| [`wang-cli`](https://github.com/neko233-com/wang-cli) | implemented | 可用 | ANSI 颜色、表格、进度条、Spinner、终端控制 |
+| [`wang-redis`](https://github.com/neko233-com/wang-redis) | implemented | 可用 | 基于 TCP 的 RESP2 客户端、离线 RESP 编解码 |
+| [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | 可用 | 进程内 TTL 缓存 |
+| [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | 可用 | Guava 风格字符串、前置条件、集合、Stopwatch、令牌桶限流 |
+| [`wang-dborm`](https://github.com/neko233-com/wang-dborm) | partial | 连接池/builder 可用；wire 未实现 | 连接池、Session、Repository SQL builder；仅内存驱动 |
+| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | builder 可用；wire 未实现 | SQL builder 与协议地基；wire client 等二进制安全传输 |
+
+每个外部库都按 Go module 的方式消费，可写 tag 或本地路径：
+
+```toml
+[dependencies]
+cli = { git = "https://github.com/neko233-com/wang-cli", tag = "v0.1.0" }
+redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
+```
+
+```powershell
+.\scripts\sync-libraries.ps1          # 克隆缺失仓库
+.\scripts\sync-libraries.ps1 -Pull    # 拉取并快进已有仓库
+wang task test-builtin                # datetime 7 + cron 5
+wang task test-libraries              # 24 个外部库测试
+wang task aot-libraries               # 构建并运行内置包与外部库 AOT smoke
+```
+
+目录清单在 `libraries/libraries.json`；用法、状态与库规则见
+`docs/libraries.md`。“implemented”表示测试与解释器/AOT smoke 都通过，不代表库
+README 里所有 planned 项都已实现。
+
+六个外部库已在 GitHub 上线，`main` 与版本 tag 均已推送（`v0.1.0`；partial 的
+MySQL / DBORM 为 `v0.1.0-alpha.1`）。消费方可固定 tag、commit 或本地 `path`。
+`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结的历史镜像，
+权威源码在 `crates/wang-core/stdlib/`。
+
+## 热重载与模块替换
+
+两套机制：
+
+1. **整工程 watch 热重载**：`wang run app.wang --watch` 文件变化后重建，在语句边界换入新 program；`hot var` 全局跨重载保留。
+2. **`.wanglib` 模块替换**：`wang build-lib` 写源码归档；以替换语义装载时，卸载旧模块函数/类型，安装新模块，新代码完全接管；`hot var` 值保留。
+
+```powershell
+wang run app.wang --watch
+wang build-lib examples/hotpatch -o build/hotpatch.wanglib
+wang run build/hotpatch.wanglib
+```
+
+设计边界：替换是**整模块**，不是 C# `partial` 式新旧同名类型共存，也还不是按函数粒度替换 AST。模块被替换后旧函数消失——这是刻意选择，让热更行为可理解。
+
+## 打包模式
+
+```powershell
+wang build app.wang --mode server -o build/server
+wang build app.wang --mode app    -o build/app
+wang build app.wang --mode lib    -o build/app.wanglib
+```
+
+- `server`：服务向 native 构建；`WANG_MODE_SERVER`，优化链接。
+- `app`：桌面程序向 native 构建；`WANG_MODE_APP`。窗口/GPU 宿主尚未接线，当前仍是控制台程序。
+- `lib`：输出 `.wanglib` 源码归档，用于热替换。
+
+每次 native/Wasm 构建写 `wang.pack.json`；`.wanglib` 写 `<stem>.pack.json`，包含 package、mode、target、source_files、entry_module。
+
+## 可观测性
+
+```powershell
+wang pprof examples/tour.wang --top 8
+wang pprof examples/tour.wang --json
+wang analysis examples/tour.wang --json
+wang analysis app.wang --serve --addr 127.0.0.1:19999 --idle-timeout 60
+```
+
+- `wang pprof`：按函数统计 inclusive wall time；仅解释器；不是 CPU 采样。
+- `wang analysis`：状态、存活堆槽位、实时函数栈、profile、错误详情、捕获的 stdout；`--serve` 暴露逐行 JSON 命令（`snapshot`、`heap`、`stack`、`profile`、`status`、`quit`）。
+- 堆计数是容器/对象槽位，不是 RSS/字节数。
+- AOT/Wasm 尚未暴露这些端点。
+
+## UI 与 GPU
+
+UI 层刻意不放进 `wang-core`。[`wangui`](https://github.com/neko233-com/wangui) 是独立 Rust crate，提供 32-bit framebuffer、即时模式图元、按钮、标签、60 fps 窗口循环；已有 demo 与 Windows/Linux/macOS CI。Wang 宿主绑定与 wgpu/WebGPU 后端为 `[planned]`。
+
+目标是做一个 MyGo 精神的小型、可 hack 官方 UI/GPU 库：足够做工具和游戏 UI，但不把语言运行时变成引擎。
+
+## 移动端：Android 与 iOS
+
+`wang build-lib --target android|ios` 会把平台元数据写进 `.wanglib` 头。桥接源码在 `mobile/android`（Kotlin + JNI C）与 `mobile/ios`（Swift + bridging header），走 `wang-host` C ABI；App 需用 NDK/Xcode 构建，嵌入 VM，并实现模块安装、签名与回滚。
+
+平台合规是硬约束：
+
+- **Android** 允许在平台/Play 政策范围内动态加载代码；宿主仍需处理签名、存储、更新完整性。
+- **iOS** 不允许 JIT，并限制下载可执行代码。任何 `.wanglib` 热更都必须符合 App Store 对解释型脚本、随包/签名资源的规定；每种发行模式都需要法务/产品评审。Wang 不绕过平台政策。
+- 安全默认值是：AOT 主程序 + 本地签名业务模块；远程补丁分发必须按目标商店当期规则评估。
+
+## 官网、分发与交叉编译
+
+- 官网：[wang.neko233.com](https://wang.neko233.com)，Cloudflare Workers 静态资产。
+- 部署只允许 `cf` CLI；本仓库禁用 `wrangler`。
+- 下载区自动选择 GitHub 直连或镜像（`ghfast.top`、`gh-proxy.com`），旧版本可选。
+- 安装器保留 `versions/v<version>/` 与 `current` 切换，支持 `--list` / `--use` 回滚。
+- Linux 发布产物为静态 musl（`x86_64`、`aarch64`）；Windows 为 MSVC x64/ARM64；macOS 为 arm64/x64。所有门禁通过前不发布。
+- 资产命名固定为 `wang-<version>-<target>.zip`（Windows）或 `.tar.gz`（Unix），安装器依赖该命名。
+
+## 安装
+
+```powershell
+# Windows
+irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
+.\install.ps1
+.\install.ps1 -List
+.\install.ps1 -Use v0.1.0
+```
+
+```sh
+# macOS / Linux
+curl -fsSL https://wang.neko233.com/install.sh | sh
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --list
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v0.1.0
+```
+
+## 从源码构建
+
+环境：Rust stable；AOT 需要 C++ 工具链（Windows MSVC；Unix g++/clang）；Wasm 冒烟需要 Node.js。
+
+```powershell
+cargo build
+.\target\debug\wang.exe version
+.\target\debug\wang.exe run examples\hello.wang
+.\target\debug\wang.exe run examples\tour.wang
+.\target\debug\wang.exe check examples\hello.wang
+.\target\debug\wang.exe test examples\tests.wang -j 8
+.\target\debug\wang.exe format examples --check
+```
+
+AOT：
+
+```powershell
+.\target\debug\wang.exe build-bin examples\tour.wang -o build
+.\build\tour.exe
+```
+
+Wasm：
+
+```powershell
+.\target\debug\wang.exe build examples\tour.wang --target wasm -o build\wasm
+node tests\wasm_smoke.mjs build\wasm
+```
+
+WebSocket 双进程回显：
+
+```powershell
+# 终端 A
+.\target\debug\wang.exe run examples\ws_echo.wang
+# 终端 B
+.\target\debug\wang.exe run examples\ws_client.wang
+```
+
+## CLI
+
+| 命令 | 用途 | 状态 |
+|---|---|---|
+| `wang run [PATH]` | 解释执行；`-w/--watch` | `[implemented]` |
+| `wang check [PATH]` | 解析 + 类型检查 | `[implemented]` |
+| `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
+| `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib` | `[implemented]` |
+| `wang build-bin [PATH]` | native AOT 二进制 | `[implemented]` |
+| `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
+| `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
+| `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
+| `wang test [PATH] [FILTER]` | `@test` 发现；`-j` | `[implemented]` |
+| `wang task [NAME]` | `wang.tasks.toml` 运行器 | `[implemented]` |
+| `wang new PATH` | 脚手架 | `[implemented]` |
+| `wang get` / `wang add` | Git 依赖解析 | `[implemented]` |
+| `wang clean` | 清理 build/dist | `[implemented]` |
+| `wang docker init/build/run` | 容器工作流 | `[partial]`（`build/run` 未在 Docker 机器实测） |
+| `wang version` | 版本 | `[implemented]` |
+
+## 仓库结构
+
+```text
+wang/
+├── Cargo.toml                  # workspace: wang-core / wang-cli / wang-wasm
+├── wang.tasks.toml             # 任务运行器定义
+├── .cargo/config.toml          # musl 静态链接基线
+├── crates/
+│   ├── wang-core/
+│   │   └── src/
+│   │       ├── lexer.rs        # 词法、字符串、注解
+│   │       ├── ast.rs          # AST + 注解元数据
+│   │       ├── parser.rs       # 解析器（公共契约）
+│   │       ├── checker.rs      # 类型检查 + 反射元数据
+│   │       ├── interp.rs       # VM、reload、profiler/analysis 钩子
+│   │       ├── builtins.rs     # 标准库分派
+│   │       ├── codegen.rs      # wang2cpp：生成 C++ 并链接 native
+│   │       ├── wang2cpp_runtime.hpp
+│   │       ├── wanglib.rs      # .wanglib 打包/打开
+│   │       ├── manifest.rs     # wang.toml / wang.lock / Git 缓存
+│   │       ├── net.rs          # TCP/UDP/WebSocket
+│   │       ├── logging.rs      # 官方日志
+│   │       ├── profiler.rs     # pprof 采样
+│   │       ├── analysis.rs     # 运行时分析
+│   │       ├── formatter.rs    # wang format
+│   │       ├── testing.rs      # 并行 @test
+│   │       ├── tasks.rs        # wang.tasks.toml
+│   │       └── wasm_bundle.rs  # Wasm bundle
+│   ├── wang-cli/src/main.rs    # CLI 入口
+│   └── wang-wasm/src/lib.rs    # Wasm ABI 导出
+├── examples/                   # hello、tour、class、coroutine、tests、async、gc、interface、logging、ws...
+├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...
+├── libraries/                  # 清单 + 独立官方库仓库（非 submodule）
+├── openspec/                   # capability 规格 + change 提案
+├── site/                       # 官网、文档页、Wasm playground
+├── scripts/                    # 安装器、站点构建/部署、AOT 验证
+├── deploy/                     # Cloudflare Worker 静态资产配置
+└── editors/                    # VS Code 语法高亮
+```
+
+## 最小示例
+
+```wang
+@version("1")
+class Player {
+    name: string,
+    hp: i32,
+}
+
+fn greet(p: Player) -> string {
+    return "Player({p.name}, hp={p.hp})";
+}
+
+fn main() {
+    let p = new Player { name: "Neko", hp: 100 };
+    io.println(greet(p));
+
+    let xs: List<i32> = list.new();
+    for i in 1..6 {
+        xs.push(i * i);
+    }
+    io.println("list len={xs.len()}");
+
+    let doc = json.parse(r#"{"name":"wang","stars":5}"#);
+    io.println("json name={json.as_string(json.get(doc, "name"))}");
+}
+```
+
+已知边界：`for` 当前只支持 `for i in 0..n`，没有 for-each；泛型类（`class Box<T>`）与泛型函数（`fn identity<T>(value: T) -> T`）按类型擦除在解释器与 AOT 工作，约束尚未开放，内置容器已泛型化。
+
+## 状态与路线图
+
+权威计划见 `PLAN.md`，条目化路线图见 `docs/roadmap.md`。优先级：
+
+1. **AOT 宿主硬化**：把 `wang_host` 运行时做成单一自包含产物，补签名/ABI 校验与活跃帧安全切换。桌面 `.wanglib` 装载与 watch 替换已可用。
+2. **无 GC 压力的 async**：无分配状态机、调度器、取消、超时、结构化生命周期。
+3. **语言完整性**：用户泛型、闭包/一等函数、`enum`/`match`、`Result`/`Option`、错误处理。
+4. **标准库深度**：HTTP 路由/streaming、自动 mock 生成、Argon2/bcrypt 适配、流式压缩、`bytes` 类型、AOT 的 TLS `https://` / `wss://`。
+5. **引擎/UI**：`wangui` 的 Wang 绑定、wgpu/WebGPU、移动端 surface。
+6. **移动端**：编译现有 JNI/Swift 桥接，补值编组，并保持热更模型合规。
+7. **质量**：更多回归测试；树准备好后把 Rust 格式化/clippy 收紧为门禁。
+
+## 已知限制（不要忽略）
+
+- `v0.1.0` 是地基，不是生产引擎。
+- AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
+- Wasm 没有网络，也没有真正的 async 调度。
+- `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主运行时目前是伴随 DLL/dylib/so，尚未静态嵌入。
+- `app` 打包模式仍是控制台程序，没有窗口/GPU 宿主。
+- Android/iOS 桥接源码已在 `mobile/`；App 仍负责打包、签名与商店审核。平台标记的 `.wanglib` 是热更单元。
+- `wang docker build/run` 已接线，但未在有 Docker 的机器上实测。
+- 用户泛型、闭包、enum、`Result`/`Option`、所有权/借用尚未实现。
+- formatter 是保守的按行规范化，不是完整 AST pretty-printer。
+
+## 文档索引
+
+- `docs/language-reference.md` — 语法、类型、语句、表达式。
+- `docs/stdlib.md` — 标准库签名与示例。
+- `docs/libraries.md` — 官方库清单、依赖写法与边界。
+- `docs/aot.md` — wang2cpp 与 native 边界。
+- `docs/interface.md` — interface 与动态分派。
+- `docs/logging.md` — 官方日志。
+- `docs/docker.md` — 容器工作流。
+- `docs/mobile-hot-update.md` — Android/iOS `.wanglib` 契约。
+- `docs/packaging.md` — server/app/lib 模式与 `wang.pack.json`。
+- `docs/pprof.md` — 函数性能分析。
+- `docs/analysis.md` — 运行时分析与 NDJSON 端点。
+- `docs/wasm.md` — Wasm bundle 与 JS API。
+- `docs/hot-reload.md` — watch 热重载与 `.wanglib` 替换。
+- `docs/cross-compilation.md` — 六目标发布矩阵。
+- `docs/self-check.md` — 最近一次深度自检与剩余缺口。
+- `openspec/project.md` — 范围、约束、capability 地图。
+- `openspec/specs/<capability>/spec.md` — 规范行为。
+- `openspec/specs/stdlib-platform/spec.md` — UUID/密码学/压缩/HTTP 签名与平台边界。
+- `openspec/specs/aot-plugin-host/spec.md` — AOT 宿主插件契约（桌面运行时已实现，硬化待补）。
+
+## License
+
+MIT，版权所有 (c) 2026 neko233-com。详见 `LICENSE`。
+
+仓库：https://github.com/neko233-com/wang

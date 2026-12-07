@@ -137,7 +137,7 @@ let value = vm.run_function(0, "score", args)?;
 
 **现状核对：**
 
-- 产物打包 `[implemented]`：探测命令 `.\target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>`，实测输出 `wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 926 KB)`，退出码 0；产物三件套 `index.html`（页面入口）、`wang_wasm.wasm`（内嵌解释器运行时）、`bundle.json`（模块集清单：`format` / `entry` / `files`）。
+- 产物打包 `[implemented]`：探测命令 `.\target\debug\wang.exe build examples\hello.wang --target wasm -o <dir>`，实测输出 `wang wasm: wrote <dir> (bundle: 1 module(s), runtime: 1141 KB)`，退出码 0；产物三件套 `index.html`（页面入口）、`wang_wasm.wasm`（内嵌解释器运行时）、`bundle.json`（模块集清单：`format` / `entry` / `files`）。
 - C ABI `[implemented]` 骨架：`crates/wang-wasm/src/lib.rs` 导出下列函数（`crate-type = ["cdylib", "rlib"]`，依赖 `wang-core` / `serde` / `serde_json`）。内部 `WasmHost` 把 `print` / `eprint` 经 wasm import `wang_host_print` 回调宿主，时钟经 `wang_host_now_ms`；VM 为 `thread_local` 单例；无文件系统，入口走 `driver::build_sources`（内存源码表）。
 
 | 导出函数 | 状态 | 职责 |

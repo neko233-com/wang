@@ -10,6 +10,7 @@
 | Linux x86_64 | `x86_64-unknown-linux-musl` | `wang-<ver>-x86_64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
 | Linux arm64 | `aarch64-unknown-linux-musl` | `wang-<ver>-aarch64-unknown-linux-musl.tar.gz` | 无（静态 musl） |
 | Windows x64 | `x86_64-pc-windows-msvc` | `wang-<ver>-x86_64-pc-windows-msvc.zip` | 系统 CRT |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | `wang-<ver>-aarch64-pc-windows-msvc.zip` | 系统 CRT；v0.1.1 起纳入矩阵 |
 | macOS arm64 | `aarch64-apple-darwin` | `wang-<ver>-aarch64-apple-darwin.tar.gz` | 系统 libc |
 | macOS x64 | `x86_64-apple-darwin` | `wang-<ver>-x86_64-apple-darwin.tar.gz` | 系统 libc |
 
@@ -43,8 +44,8 @@ CI 的 `release.yml` 已使用 `cross` 构建两个 musl target；本地不要�
 
 ## 3. 体积预算
 
-- 单个 CLI 二进制（strip 后）不得超过 **8 MiB**，CI 会硬失败。
-- 不引入 HTTP / TLS / 异步运行时等大依赖来完成安装器；升级与下载交给 shell / PowerShell 脚本。
+- 单个 CLI 二进制（strip 后）不得超过 **8 MiB**，CI 会硬失败。当前 Windows release 实测 7.73 MiB（8,105,472 B，含内嵌 wasm、tungstenite + rustls/ring，以及 sha2/hmac/base64/hex/flate2/ureq 等平台库）。
+- 安装器脚本本身不引入 HTTP / TLS / 异步运行时依赖；升级与下载交给 shell / PowerShell 脚本。语言内置 `ws` 为支持 `wss://` 使用 tungstenite + rustls(ring)，属运行时预算的一部分。
 - 内嵌 `wang_wasm.wasm` 约 0.9 MiB，是当前二进制体积的主要固定成本。
 - 变更后记录 `Get-Item target\release\wang.exe | Select-Object Length` 或 `ls -lh`，异常增长需要在 PR 说明。
 
@@ -68,7 +69,7 @@ file dist/wang
 ## 6. CI 与发布纪律
 
 - `.github/workflows/release.yml` 由 tag `v*` 或手动 `workflow_dispatch` 触发。
-- 工作流只创建 **draft release**；五个平台全部成功、SHA256 生成后才允许人工发布。
+- 工作流只创建 **draft release**；六个目标全部成功、SHA256 生成后才允许人工发布。`v0.1.0` 实际发布五个目标（无 Windows ARM64）；Windows ARM64 自下一版起纳入矩阵，未实跑前不得宣称已发布。
 - 任一平台失败即整体失败；不得只发布可用平台。
 - 发布前必须完成 `AGENTS.md` 的完整 checklist，尤其是三平台安装脚本实跑与官网下载验证。
 - 已发布版本的资产不允许覆盖；回滚通过安装器切旧版本或撤回 release 后重打 tag。

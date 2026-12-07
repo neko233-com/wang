@@ -1,0 +1,87 @@
+{
+  "version": 2,
+  "published": true,
+  "note": "External libraries are published on GitHub with main branches and tags. datetime and cron are built-in packages embedded in the compiler, not external libraries; legacy copies under libraries/wang-datetime and libraries/wang-cron are frozen mirrors and are not synced.",
+  "builtin_packages": [
+    {
+      "name": "datetime",
+      "source": "crates/wang-core/stdlib/datetime.wang",
+      "tests": "crates/wang-core/stdlib/tests/datetime.wang",
+      "status": "implemented",
+      "aot": true,
+      "wasm": true,
+      "description": "Immutable Joda-Time-style date/time, formatting, parsing, fixed-offset zones, durations"
+    },
+    {
+      "name": "cron",
+      "source": "crates/wang-core/stdlib/cron.wang",
+      "tests": "crates/wang-core/stdlib/tests/cron.wang",
+      "status": "implemented",
+      "aot": true,
+      "wasm": true,
+      "description": "Five-field cron parser, matching, next occurrence, names, lists, ranges, steps"
+    }
+  ],
+  "libraries": [
+    {
+      "name": "wang-cli",
+      "path": "libraries/wang-cli",
+      "remote": "https://github.com/neko233-com/wang-cli.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 3,
+      "description": "ANSI colors, tables, progress bars, spinners, terminal helpers"
+    },
+    {
+      "name": "wang-redis",
+      "path": "libraries/wang-redis",
+      "remote": "https://github.com/neko233-com/wang-redis.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 3,
+      "description": "RESP2 Redis client for native Wang: strings, hashes, lists, publish, auth, select"
+    },
+    {
+      "name": "wang-mysql",
+      "path": "libraries/wang-mysql",
+      "remote": "https://github.com/neko233-com/wang-mysql.git",
+      "tag": "v0.1.0-alpha.1",
+      "status": "partial",
+      "aot": "partial",
+      "tests": 3,
+      "description": "SQL builders and MySQL protocol groundwork; builders pass AOT, wire client awaits binary-safe bytes"
+    },
+    {
+      "name": "wang-cache",
+      "path": "libraries/wang-cache",
+      "remote": "https://github.com/neko233-com/wang-cache.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 3,
+      "description": "Small in-process TTL cache for game backends and tests"
+    },
+    {
+      "name": "wang-guava",
+      "path": "libraries/wang-guava",
+      "remote": "https://github.com/neko233-com/wang-guava.git",
+      "tag": "v0.1.0",
+      "status": "implemented",
+      "aot": true,
+      "tests": 6,
+      "description": "Guava-style strings, preconditions, collections, stopwatch, token-bucket rate limiter"
+    },
+    {
+      "name": "wang-dborm",
+      "path": "libraries/wang-dborm",
+      "remote": "https://github.com/neko233-com/wang-dborm.git",
+      "tag": "v0.1.0-alpha.1",
+      "status": "partial",
+      "aot": "builder/pool yes; wire no",
+      "tests": 6,
+      "description": "Connection pool, sessions, repository SQL builder; in-memory driver only until binary-safe wire lands"
+    }
+  ]
+}
