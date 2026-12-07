@@ -25,7 +25,7 @@
 |---|---|---|
 | workspace 编译 | `cargo check --workspace` | 通过 |
 | 全部测试 | `cargo test --workspace` | 通过；core 25 个语言回归 + 11 个单元、CLI 7 个工具回归 + 2 个脚手架、Wasm 2 个，共 47 个 |
-| 格式化 | `wang format examples --check` | `20 file(s) checked, 0 formatted` |
+| 格式化 | `wang format . --check` | `50 file(s) checked, 0 formatted` |
 | 示例检查 | `wang check` 逐个跑 `examples/**/*.wang` | 20 个全部通过 |
 | 并行测试 | `wang test examples\tests.wang -j 8` | 8 passed，1 skipped，9 total，8 threads |
 | 数组字面量 | `let xs = [1, 2, 3]` / `[1, 2.5, 3]` | 解释器输出 `2` / `3.5`；AOT 同输出；新增 core 回归 |

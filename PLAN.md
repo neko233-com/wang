@@ -52,7 +52,7 @@
 
 ### 2026-12-06 自检增量（本轮新增，未发版）
 
-- `[implemented]` `wang format`：`formatter.rs` 保守格式化；命令名禁止 `fmt`；`wang format examples --check` → `20 file(s) checked, 0 formatted`。
+- `[implemented]` `wang format`：`formatter.rs` 保守格式化；命令名禁止 `fmt`；`wang format . --check` → `50 file(s) checked, 0 formatted`。
 - `[implemented]` 官方 `log`：`logging.rs` + AOT `WLoggerState`；native/AOT console + file + 滚动 + JSON Lines，wasm console。
 - `[implemented]` `interface` / `implements`：lexer/parser/checker/interp/codegen 全链路；解释器与 AOT 动态分派；回归覆盖 dispatch、缺方法拒绝、`List<Shape>` 接口值（`tests/language.rs`）。
 - `[implemented]` `.wanglib` target：`build-lib --target server|android|ios` 写入归档头；未知 target 拒绝。
