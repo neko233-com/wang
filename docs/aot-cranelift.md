@@ -240,6 +240,39 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 当前 Cranelift native 后端能原生跑通的，是**只含标量算术 / 比较 / 字符串、`io.print*` 与断言、不碰容器/类/外部值类型**的程序；仓库内真实业务测试文件全部卡在类型系统面（容器、JSON 值、具名结构体、数组）。builtin 缺口是次要矛盾——补单个标量 builtin 不会翻转任何整文件，因为其后仍被类型缺口阻塞。类型系统面（容器 / JSON / 类 / 数组）是覆盖率的主要瓶颈。
 
+### 原生测试覆盖率（2026-12-10 复测：sys.fs / sys.os 下沉）
+
+> 上一节 2026-12-09 的“4 个 unsupported”仍是历史口径。本节为当前实测，命令 `wang test <file> --native`。
+
+`sys.fs_*` / `sys.os_*` 已从“报 unsupported”改为在 `runtime_types.c` 里有实现（46 个 opcode 走
+`wang_sys_dispatch`），逐文件结果：
+
+| 文件 | 结果 | 说明 |
+|---|---|---|
+| `crates/wang-core/stdlib/tests/fs.test.wang` | 8 passed / 1 AV | `streaming_eight_megabytes_roundtrips` 崩在 `fs.open_writer` 的 Writer 类封装上（`sys.fs_open_writer` 直接调用正常，返回句柄 1） |
+| `crates/wang-core/stdlib/tests/os.test.wang` | 5 passed / 1 AV | 剩余一项同样是包装层而非 opcode |
+| `examples/tests.test.wang` | 0 passed / 1 次 `0xC0000139` | 该文件用 `task.*` 启动协程：`wang_task_thunk_N` 只存在于拼进 runtime 翻译单元的 C 文本里，自研链接器没有 C 编译步骤，于是变成未解析导入 |
+
+本轮同时修掉的运行时/链接器缺陷：
+
+- **PE 基址必须钉死**：生成代码里大量 ADDR32 绝对地址（静态变量、字符串字面量、数据），而 `.reloc` 只带 ADDR64
+条目。原先带 `DYNAMIC_BASE` 且可重定位，加载器一旦改基址，所有 ADDR32 都指向旧基址 —— 表现为“写进未映射页”的
+随机 AV（同一份源码不同构建崩在不同语句）。现在固定 `IMAGE_FILE_RELOCS_STRIPPED`、不开 `DYNAMIC_BASE`。
+- **导入表按 DLL 分块**：所有 DLL 共用一条 thunk 数组时，kernel32 会解析到 ws2_32 的名字 → `0xC0000139`。
+现在每个 DLL 各自一份 ILT/IAT，各自 8 字节 null 结尾；`IDATA_RESERVE` 提到 0x2000 且溢出直接报错。
+- **`fs.append_text` / `fs.open_append`**：`GENERIC_WRITE + OPEN_ALWAYS` 从偏移 0 覆盖原内容（实测 `hello wang`
+变 `!ello wang`），改用 `FILE_APPEND_DATA`（0x4）追加到 EOF。
+- **`sys.fs_temp_dir`**：与解释器对齐为 `<root>/.wang-tmp/<prefix>-<stamp>-<id>`，用堆缓冲 + 纯循环拼路径
+（不再依赖 `t_sys_copy` 这类可能被 MSVC 内联掉、因而不进目标文件的小静态函数）。
+
+已知边界（未完成，别写成已支持）：
+
+- 自研链接器路径不支持 `task.spawn`（需把 thunk 改成 Cranelift 直接生成，或让自研路径也落 C 编译）。
+- Writer / Reader 这类把句柄包进类实例的 stdlib 封装在 native 下仍 AV，`sys.*` 裸调用正常。
+- `net.tcp_connect` 仍无 AOT 实现（`test_orm.test.wang` 侧 unsupported）。
+- 密集 `switch` 的 32 位跳转表仍不可用（链接器不重定位该表），新写 C 一律用 if 链。
+
+
 ### 原生测试覆盖率（2026-12-09 复测）
 
 > 上面的 2026-12-07 普查与“结论”仅作历史基线，已过时。当前口径如下，命令 `wang test . --native -j 8`：**48 个文件，197 passed，0 failed，4 unsupported**。
