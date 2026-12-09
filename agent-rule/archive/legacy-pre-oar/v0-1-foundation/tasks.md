@@ -11,7 +11,7 @@
 
 ## 阶段 1 — 契约（OpenSpec）
 
-- [x] **T1-1** `openspec/project.md`：三态标签、19 个 capability 索引、单条需求格式、验证入口
+- [x] **T1-1** `agent-rule/project.md`：三态标签、19 个 capability 索引、单条需求格式、验证入口
 - [x] **T1-2** `specs/language-core/spec.md`（R1–R15）
 - [x] **T1-3** `specs/{type-system-generics,annotations-reflection,interpreter,aot-wang2cpp,wasm-target,hot-reload-modules,package-registry-git}`
 - [x] **T1-4** `specs/{stdlib-network,stdlib-serialization,testing-runner,task-runner,coroutines,gc-memory,engine-runtime,tooling-lsp}`
@@ -27,7 +27,7 @@
 - [x] **T2-4** `docs/{language-reference,packages,stdlib,style-guide}.md`
 - [x] **T2-5** `docs/{embedding,hot-reload,aot,wasm,roadmap}.md`
 - [x] **T2-6** 文档同步 2026-12-06 第三次基线（22:10 构建实测）：AOT / wasm 打包 / `.wanglib` 装载 / `build-bin`·`build-lib` / `async`·`await` 全部 `[implemented]`；关键字 24 个；`as` 与 async 状态机/调度器仍 `[planned]`
-- [x] **T2-7** 交叉链接自检：`README.md`、`PLAN.md`、`docs/**`、`openspec/**`、`editors/**` 内相对链接无死链
+- [x] **T2-7** 交叉链接自检：`README.md`、`PLAN.md`、`docs/**`、`agent-rule/**`、`editors/**` 内相对链接无死链
   - 实测：全仓 37 个 `.md`（排除 `target/`）相对链接扫描 0 命中 MISSING
 
 ## 阶段 3 — 工具链
@@ -52,7 +52,7 @@
   - 实测：仅剩否定句与"已作废"条目，无正向虚假声明
 - [x] **T5-2** 回归：`run hello` / `run tour` / `test examples\tests.wang -j 8` / `task --list` 四条重跑，输出不变
   - 实测：`hello wang, total = 10`；tour 7 行；`4 passed, 0 failed, 4 total`；task 列表正常
-- [ ] **T5-3** 输出改动文件清单（`README.md PLAN.md AGENTS.md LICENSE .gitignore docs/ openspec/ editors/ .github/`）
+- [ ] **T5-3** 输出改动文件清单（`README.md PLAN.md AGENTS.md LICENSE .gitignore docs/ agent-rule/ editors/ .github/`）
 
 ## 阶段 6 — 2026-12-06 产品方向（T6-1/3/4/7 已落地并实测；其余仍 `[planned]`）
 

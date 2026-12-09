@@ -51,7 +51,7 @@ interpreter.
 | Workload | Go peak MB | Wang AOT peak MB | Wang interpreter peak MB (scaled n) | Binary size AOT / Go |
 |---|---:|---:|---:|---:|
 | integer/float loop, accumulate + modulo | 9.63 | 8.08 | 10.31 (n=10,000,000) | 0.14 / 1.59 |
-| string concat + interpolation (naive) | 515.75 | 54,786.15 | 10.62 (n=10,000) | 0.14 / 1.59 |
+| string concat + interpolation (naive) | 515.75 | 258.19 Priv / 145.75 WS (n=1,000,000, clean `link.exe` reference; self-linker blocked on large-image PE, see RSS notes) | 10.62 (n=10,000) | 0.14 / 1.59 |
 | List/Map insert + lookup | 64.14 | [unsupported: List/Map] | 17.73 (n=100,000) | — / 1.59 |
 | recursive fib(30), call density | 9.01 | 7.26 | 10.49 (n=30) | 0.14 / 1.59 |
 | channel round trips, one echo task | 9.76 | 8.11 | 10.65 (n=10,000) | 0.14 / 1.59 |
@@ -60,12 +60,23 @@ interpreter.
 
 RSS notes:
 
-- `strings` AOT peak 54,786.15 MB is a real runtime observation, not a
-  measurement artifact: a dedicated memory rerun showed PrivateBytes ≈ 75.6 GB
-  and working set ≈ 56.9 GB on the same workload. The naive repeated-concat
-  path creates string churn that the AOT string path does not reclaim; this is a
-  runtime issue to fix in the string/GC path, and the workload is deliberately
-  worst-case (quadratic copies on both sides).
+- `strings` AOT — this round (shared free-list heap + temporary release):
+  the types-side allocator no longer owns a private bump arena; it allocates on
+  the fs free-list heap through `wang_rt_alloc`/`wang_rt_free`, and the
+  interpolation lowering releases only this-round `concat`/`to_string`
+  temporaries (variables, parameters and borrowed constants are retained).
+  A paired string free (`wang_rt_free_str`) returns both the header block and
+  its byte buffer to the lists.
+  - **[self-link blocked]** the in-tree self-linker emits a bad PE once `.text`
+    crosses a page boundary and its RVA collides with `.rdata` (`create fail
+    193`, later `0xC0000005`); small images (`""+"x"`, hello, 100k interp) link
+    and run clean. The same objs linked by a clean vcvars `link.exe` run fine,
+    so the blocker is the self-linker PE section layout, not the obj/ABI/heap.
+  - Clean `link.exe` reference (debug, `GetProcessMemoryInfo`): n=1,000,000
+    strings → Priv 258.19 MB / WS 145.75 MB, exit 0; pure interpolation n=1e6
+    → Priv 129.93 MB / WS 114.34 MB, exit 0; n=10,000,000 strings → Priv
+    2053.70 MB / WS 1492.89 MB, exit 0, no OOM. The 1e7 retained accumulator
+    dominates; the per-iteration temporary churn is recycled.
 - Go `strings` 515.75 MB is the same quadratic churn measured on the Go side.
 - Very short processes (fib, json) may under-sample the peak because polling
   starts after process launch.

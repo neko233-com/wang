@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "language": "en",
+  "profile": "software",
+  "dirs": {
+    "specs": "specs",
+    "changes": "changes",
+    "archive": "archive"
+  }
+}

@@ -426,25 +426,35 @@ Platform compliance is a hard design constraint:
 
 ## Install
 
-Windows PowerShell's default `Restricted` policy blocks `.ps1` before any line runs;
-bypass it for the one process only (do not change the global policy):
+Windows PowerShell's default `Restricted` policy blocks a directly-run `.ps1`
+before any line runs; bypass it for the one process only (do not change the global
+policy). Double-clicking `install.ps1` itself is blocked — use ① or ②; ③ skips the
+PowerShell script entirely.
 
-```powershell
-# One line, downloads and runs under a per-process Bypass
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
+**① `install.cmd` (CMD or double-click entrypoint; Bypass is internal to the process)**
 
-# Or use the install.cmd entrypoint shipped next to the script (CMD / double-click)
+```cmd
+install.cmd
 install.cmd -List
 install.cmd -Use v1.0.0
 ```
 
+**② One-shot Bypass command (no pre-downloaded script required)**
+
 ```powershell
-# Already downloaded; run with a one-shot Bypass
-irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
+
+# Already downloaded: run with a one-shot Bypass
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 .\install.ps1 -List
 .\install.ps1 -Use v1.0.0
 ```
+
+**③ MSI installer**
+
+Download the Release MSI for your architecture:
+`wang-1.0.0-x86_64-pc-windows-msvc.msi` (x64) or
+`wang-1.0.0-aarch64-pc-windows-msvc.msi` (ARM64, status below).
 
 Local MSI packaging does not depend on GitHub Actions. Build the CLI for x64 or
 ARM64 first, then run:
@@ -459,10 +469,17 @@ The `SourceDir` must contain `wang.exe` and `wang_host.dll` for that architectur
 WiX resolves from `-WixPath` / `WANG_WIX` / PATH / the dotnet tools folder / Program
 Files installs, or a portable tree under `<repo>\tools\wix*\...`. A portable .NET
 runtime can live under `<repo>\tools\dotnet*`; the script points `DOTNET_ROOT` at it
-automatically. The x64 MSI (`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`) built and verified via the portable WiX 5 +
-.NET 8 runtime on 2026-12-07 (4.57 MB; `msiexec /a` extract, extracted `wang.exe --version` printed the workspace version,
-`hello wang, total = 10`). ARM64 remains `[blocked]`: no Rust `aarch64-pc-windows-msvc`
-target, no arm64 MSVC linker/CRT or SDK libs on this machine. See `docs/install.md` §3.
+automatically. The x64 MSI (`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`) built and
+verified via portable WiX 5.0.2 + .NET 8.0.34 on 2026-12-08: **4.84 MB**
+(5,070,848 bytes), SHA256
+`4A620BE7FEFAFA18A7A5B0A9E9FD88523415FF23DB112C160030F3ED1E4A58A1`; `msiexec /a`
+extract, extracted `wang.exe --version` → `wang 1.0.0`, `hello wang, total = 10`.
+ARM64 MSI (`dist\wang-1.0.0-aarch64-pc-windows-msvc.msi`, **4.46 MB** / 4,673,536
+bytes, SHA256 `19B3E5B4061D4601DFB03B1100BB621118C8C37AEBA8C02013B8D355F8E5F295`)
+was built with a portable LLVM 19.1.7 (no admin); `msiexec /a` extract succeeds and
+the PE header is `Machine = 0xAA64` (ARM64), Subsystem 3. It was **not executed on
+this x64 host** — runtime verification needs an ARM64 Windows machine. See
+`docs/install.md` §3.
 
 ```sh
 # macOS / Linux
@@ -578,7 +595,7 @@ wang/
 ├── examples/                   # hello, tour, class, coroutine, mn, linq, thread, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...
 ├── libraries/                  # catalog + independent official library repos (not submodules)
-├── openspec/                   # capability specs + change proposals
+├── agent-rule/                   # capability specs + change proposals
 ├── site/                       # website, docs page, Wasm playground
 ├── scripts/                    # installers, site build/deploy, AOT verification
 ├── deploy/                     # Cloudflare Worker static-assets config
@@ -658,10 +675,10 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 - `docs/hot-reload.md` — watch reload and `.wanglib` replacement.
 - `docs/cross-compilation.md` — six-target release matrix.
 - `docs/self-check.md` — the latest deep self-check and known gaps.
-- `openspec/project.md` — scope, constraints, capability map.
-- `openspec/specs/<capability>/spec.md` — normative behavior.
-- `openspec/specs/stdlib-platform/spec.md` — UUID/crypto/compress/http signatures and platform boundaries.
-- `openspec/specs/aot-plugin-host/spec.md` — the AOT-host plugin contract (desktop runtime implemented; hardening planned).
+- `agent-rule/project.md` — scope, constraints, capability map.
+- `agent-rule/specs/<capability>/spec.md` — normative behavior.
+- `agent-rule/specs/stdlib-platform/spec.md` — UUID/crypto/compress/http signatures and platform boundaries.
+- `agent-rule/specs/aot-plugin-host/spec.md` — the AOT-host plugin contract (desktop runtime implemented; hardening planned).
 
 ## License
 

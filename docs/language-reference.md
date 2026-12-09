@@ -3,7 +3,7 @@
 > 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
 > 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
 > 源码依据：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`types.rs`、`checker.rs`、`interp.rs`。
-> 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+> 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../agent-rule/specs/language-core/spec.md`](../agent-rule/specs/language-core/spec.md)。
 
 ## 1. 文件与包
 
@@ -380,7 +380,7 @@ class Calc {
 - 方法调用：`a.describe()`；解释器在方法作用域第 0 层注入 `self`（`interp.rs`）。
 - 方法形参参与算术（`x * 2`、`a + b` 等）实机通过；`self.field` 读写、带类型局部变量、字符串拼接均通过，且已由回归测试覆盖。
 
-规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+规格见 [`../agent-rule/specs/language-core/spec.md`](../agent-rule/specs/language-core/spec.md)。
 
 ### 5.6 全局变量
 
@@ -788,7 +788,7 @@ fn main() {
 ## 13. 异步 async/await
 
 > 状态：`[implemented]`（截至 2026-12-06 构建实测：语法 + 确定性求值）。
-> 规格：[`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)。
+> 规格：[`../agent-rule/specs/async-await/spec.md`](../agent-rule/specs/async-await/spec.md)。
 
 ### 13.1 可用形态
 
@@ -877,7 +877,7 @@ error: `await` is only allowed inside an `async fn`
 
 目标方向：值类型 + 所有权 / 借用 + 显式堆 / arena 分配；栈上值类型按值拷贝，arena 随区域整体释放，heap 对象按所有权释放。引用计数仅作为过渡实现，长期由该模型取代。
 
-> 规格：[`../openspec/specs/ownership-memory/spec.md`](../openspec/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
+> 规格：[`../agent-rule/specs/ownership-memory/spec.md`](../agent-rule/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
 
 ## 16. 当前未实现 / 半实现清单
 

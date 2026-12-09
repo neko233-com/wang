@@ -1,7 +1,7 @@
 # 热重载与模块装卸
 
 > 状态口径：`[implemented]` 的部分有源码依据且可复现；`[planned]` 的部分是目标设计，不得当作已有能力。
-> 嵌入 API 见 [`./embedding.md`](./embedding.md)；规格目录约定见 `../openspec/specs/hot-reload-modules/spec.md`（规划路径）。
+> 嵌入 API 见 [`./embedding.md`](./embedding.md)；规格目录约定见 `../agent-rule/specs/hot-reload-modules/spec.md`（规划路径）。
 
 ## 1. 已实现机制 [implemented]
 
@@ -207,7 +207,7 @@ fixture：`examples/hotpatch/srv_v1.wang` / `srv_v2.wang` / `srv_bad.wang`。服
 
 ### 4.2 目标设计：按模块增量装卸（在整包替换之上）
 
-> 以下为规划方案 [planned]，对应 `openspec/specs/hot-reload-modules/spec.md`。
+> 以下为规划方案 [planned]，对应 `agent-rule/specs/hot-reload-modules/spec.md`。
 
 **模块标识与符号表版本**
 

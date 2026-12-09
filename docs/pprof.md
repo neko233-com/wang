@@ -9,7 +9,11 @@ caller's total includes callees.
 wang pprof .
 wang pprof examples\tour.wang --top 10
 wang pprof examples\tour.wang --json
+wang pprof examples\tour.wang --json --sample-rate 0.2
 ```
+
+`--sample-rate <rate>`（默认 1.0）确定性抽样：保留 `1/ceil(1/rate)` 次调用，
+其余在锁外直接跳过；JSON 里 `skipped` 给出被跳过的调用数。
 
 Text output:
 
@@ -31,10 +35,9 @@ aggregated state, tagged `main` or `worker-<index>`. Worker coroutine frames
 are merged into the report instead of being dropped by per-VM isolation.
 
 - Call counts and inclusive time are summed across all tags.
-- Core exposes `Profiler::workers()` (distinct tags) and
-  `Profiler::worker_samples()` (per-tag counts). A top-level `workers` field
-  in the CLI JSON is pending the CLI lane; the existing `wang-pprof/1` fields
-  remain unchanged.
+- CLI JSON emits `workers` (distinct tag count) and `worker_samples`
+  (per-tag counts: `main`, `worker-<index>`); core exposes the same through
+  `Profiler::workers()` / `worker_samples()`.
 
 ## Semantics and limits
 

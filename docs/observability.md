@@ -12,12 +12,12 @@ library. This page states what is implemented per backend; anything marked
 | Function-level inclusive wall-time sampling | Yes, merged across scheduler workers | No instrumentation | No | `[implemented]` (interpreter only) |
 | `wang pprof` text report | Yes | n/a | n/a | `[implemented]` |
 | `wang pprof --json` (`wang-pprof/1`) | Yes, aggregated call tree + counts | n/a | n/a | `[implemented]` |
-| Per-worker sample breakdown (`workers`, per-tag counts) | Core sink exposes `Profiler::workers()` / `worker_samples()`; CLI JSON field pending CLI lane | n/a | n/a | `[partial]` |
-| OTel counter / gauge / histogram (in-memory) | Core `OtelSink` + `wang-otel` library classes | No | No | `[partial]` |
-| OTel span start/end/attributes | Core `OtelSink` + `wang-otel` `Tracer`/`Span` | No | No | `[partial]` |
-| OTLP/JSON serialization | Yes, shape matches `wang-otel::otlp_json` (`resource` / `metrics[]` / `spans[]`) | n/a | n/a | `[implemented]` (serialization only) |
-| OTLP collector network export | Not implemented; `export_http` records endpoint + `status: "partial"`, opens no socket | n/a | n/a | `[planned]` |
-| AOT function instrumentation | Interface/entry-point design only; code owned by the AOT lane | Not implemented | n/a | `[denied-by-ownership]` |
+| Per-worker sample breakdown (`workers`, per-tag counts) | Core sink `Profiler::workers()` / `worker_samples()`; CLI JSON emits `workers` + `worker_samples` | n/a | n/a | `[implemented]` |
+| OTel counter / gauge / histogram (in-memory) | Core `OtelSink` + `wang-otel` library classes | No | No | `[implemented]` (in-memory) |
+| OTel span start/end/attributes | Core `OtelSink` + `wang-otel` `Tracer`/`Span` | No | No | `[implemented]` (in-memory) |
+| OTLP/JSON serialization | Yes, shape matches `wang-otel::otlp_json` (`resource` / `metrics[]` / `spans[]`) | n/a | n/a | `[implemented]` |
+| OTLP collector network export | Native: HTTP/1.1 POST `/v1/metrics`、`/v1/traces`（OTLP/JSON，裸 TCP）；`export_http` 返回两个状态码 | n/a | n/a | `[implemented]` (native only; no batch/retry/TLS) |
+| AOT function instrumentation | Recorder source `deploy/aot/wang_aot_profile.{h,c}`; codegen prologue + linker obj injection owned by the AOT lane | Source delivered, not wired | n/a | `[blocked:ownership]` |
 | Allocation call stacks / line-level profiling | Not implemented anywhere | Not implemented | Not implemented | `[planned]` |
 
 ## pprof cross-worker aggregation
@@ -31,10 +31,10 @@ state. Samples are tagged `main` or `worker-<index>`, so frames started by
 - Reported entries merge all tags: call counts and inclusive time are summed
   across the main VM and workers.
 - The JSON document keeps the `wang-pprof/1` format: `format`, `elapsed_ms`,
-  `samples`, `functions[]` (`name`, `calls`, `total_ms`, `avg_us`).
-- The per-worker breakdown is available on the core `Profiler` handle
-  (`workers()`, `worker_samples()`); emitting a top-level `workers` object in
-  the CLI JSON is tracked under the CLI lane.
+  `samples`, `skipped`, `workers`, `worker_samples`, `functions[]`
+  (`name`, `calls`, `total_ms`, `avg_us`).
+- The per-worker breakdown is emitted in the CLI JSON: `workers` is the number
+  of distinct tags, `worker_samples` maps `main` / `worker-<index>` to counts.
 
 ### Sample
 
@@ -42,19 +42,21 @@ Four `wang func worker(...)` jobs each call `compute(...)`:
 
 ```json
 {
-  "elapsed_ms": 12.26,
+  "elapsed_ms": 16.51,
   "format": "wang-pprof/1",
   "functions": [
-    { "name": "m0::worker", "calls": 4, "total_ms": 37.03, "avg_us": 9257.85 },
-    { "name": "m0::compute", "calls": 4, "total_ms": 36.36, "avg_us": 9090.53 },
-    { "name": "m0::main", "calls": 1, "total_ms": 0.51, "avg_us": 506.60 }
+    { "name": "m0::worker", "calls": 4, "total_ms": 61.16, "avg_us": 15289.03 },
+    { "name": "m0::main", "calls": 1, "total_ms": 0.63, "avg_us": 629.20 }
   ],
-  "samples": 9
+  "samples": 5,
+  "skipped": 0,
+  "workers": 5,
+  "worker_samples": { "main": 1, "worker-0": 1, "worker-10": 1, "worker-14": 1, "worker-2": 1 }
 }
 ```
 
-`samples = 4 worker + 4 compute + 1 main`, matching the four concurrent
-jobs.
+`samples = 4 worker + 1 main`, matching the four concurrent jobs;
+`workers = 5` keeps the main VM and four worker tags visible.
 
 ## OTel bridge
 
@@ -77,9 +79,10 @@ sink is enabled.
 
 Wang code uses the official `wang-otel` library for the public meter/tracer
 model: `Meter.counter/gauge/histogram`, `Tracer.start_span`, `Span.set_attr`,
-`otlp_json`, and the `[partial]` `export_http`. The core sink mirrors the same
-JSON schema so a future builtin bridge can forward interpreter events into
-the library model without a format translation layer.
+`otlp_json`, and `export_http` (native `http.post` to `/v1/metrics` and
+`/v1/traces`). The core sink mirrors the same JSON schema so a builtin bridge
+can forward interpreter events into the library model without a format
+translation layer.
 
 ### Minimal program
 
@@ -126,8 +129,9 @@ Serialized payload (single line, pretty-printed here):
   `sleep_ms` is charged to that function.
 - Builtins are not separate rows; their time is attributed to the calling
   Wang function.
-- The OTel sink is in-memory only. No exporter, collector connection,
-  batching, retry, or TLS exists yet.
+- The OTel sink is in-memory until `export_http` pushes it. Native HTTP/JSON
+  export exists; there is no batching, retry, TLS, gRPC, or collector-side
+  tail sampling yet.
 - AOT binaries carry no profiling or telemetry instrumentation today. The
   planned insertion points (entry/exit trampoline, shared sink symbol) are
   recorded in the lane report; the AOT lane owns that implementation.
@@ -136,5 +140,5 @@ Serialized payload (single line, pretty-printed here):
 ## Related
 
 - [`pprof.md`](pprof.md) — `wang pprof` usage and sampling semantics
-- [`runtime-analysis`](../openspec/specs/runtime-analysis/spec.md) — `wang analysis` heap/stack snapshots
+- [`runtime-analysis`](../agent-rule/specs/runtime-analysis/spec.md) — `wang analysis` heap/stack snapshots
 - [`libraries.md`](libraries.md) — official library list (`wang-otel`, `wang-prometheus`)

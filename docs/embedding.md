@@ -187,7 +187,7 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 - **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后 `wang_embed_init` 的新实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
 - **字符串边界**：所有跨边界字符串为指针 + 长度，不依赖 NUL 结尾；返回字符串由引擎持有，在下一次同句柄调用前有效。
 - **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
-- **值映射**：v1 ABI 只映射标量与字符串；容器（array/list/map/set/queue）、class 实例、json、fn 引用返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
+- **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。json、fn 引用仍返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
 
 ### 6.2 ABI 函数表
 
@@ -216,6 +216,7 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值类型不可映射（容器 / 实例 / fn 引用） |
 | 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
 | 8 | `WANG_ERR_UNKNOWN` | 其他内部失败 |
+| 9 | `WANG_ERR_STALE_HANDLE` | 句柄已释放 / 跨引擎 / 引擎销毁后使用；确定性错误，不崩溃 |
 
 ### 6.4 `WangConfig` 字段
 
@@ -251,6 +252,6 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | 宿主函数注册与回调 | `[implemented]` | `host.rs` `call_extern`；测试 `host_function_registered_and_called` | 逐个名字绑定 |
 | 归档加载与整包热更回滚 | `[implemented]` | `wanglib::open_bytes` + `load(..., true)`；测试 `hot_reload_swaps_and_rolls_back_on_failure` | 失败保留旧版 |
 | 单线程阻塞降级 | `[partial]` | `EmbedHost::sleep_ms` 降级 + `blocked` 记录 | 协程线程池 gating 待 core |
-| 容器 / 实例值跨边界 | `[planned]` | v1 仅标量 + 字符串 | 后续以 JSON 为边界补齐 |
+| 容器 / 实例值跨边界 | `[implemented]` | `values_abi.rs` + 13 个 `wang_embed_value_*` 导出；测试 list/map/obj 往返、句柄回传 Wang、1e4 释放不泄漏 | 句柄引擎本地；宿主必须释放；陈旧句柄返 `WANG_ERR_STALE_HANDLE` |
 | FS 沙箱路径 capability | `[partial]` 占位 | 配置字段已存 | 待 FS 车道 |
 | WebGL wasm 宿主桥接 | `[blocked]` | 依赖 wasm 目标链路 | 需浏览器内逐值一致验证 |

@@ -1,7 +1,7 @@
 # 多项目工作区、构建钩子与工程模板
 
 > 源码依据：`crates/wang-core/src/project.rs`（工作区发现）、`crates/wang-core/src/manifest.rs`（`[build]` 钩子配置）、`crates/wang-cli/src/main.rs`（`--all`、生命周期包装、`new --template`、`build-bin --backend`）。
-> 包与依赖规则见 [`./packages.md`](./packages.md)；任务运行器见 [`./libraries.md`](./libraries.md) 与 [`../openspec/specs/task-runner/spec.md`](../openspec/specs/task-runner/spec.md)。
+> 包与依赖规则见 [`./packages.md`](./packages.md)；任务运行器见 [`./libraries.md`](./libraries.md) 与 [`../agent-rule/specs/task-runner/spec.md`](../agent-rule/specs/task-runner/spec.md)。
 
 状态锚点：2026-12-07 debug 构建实测；下文标注 `[implemented]` 的条目均在本机跑通。
 
@@ -162,7 +162,7 @@ allow = ["core", "http", "db", "otel"]
 
 诊断机器可读：`check` / `run` 支持 `--error-format json`，每条诊断一行 JSON（`code` / `severity` / `message` / `file` / `line` / `column` / `end_line` / `end_column` / `notes`）；默认文本格式不变，同一输入两次 JSON 逐字节一致。
 
-> 边界（截至 2026-12-08）：反射按字符串名取禁用模块、静态可达性裁剪、AOT 代码剔除、builtins 全量注册表枚举、`.wanglib` 装载前校验均未接线，见 [`../openspec/specs/module-gating/spec.md`](../openspec/specs/module-gating/spec.md)。当前不要把该能力当成已生效的运行时安全边界。
+> 边界（截至 2026-12-08）：反射按字符串名取禁用模块、静态可达性裁剪、AOT 代码剔除、builtins 全量注册表枚举、`.wanglib` 装载前校验均未接线，见 [`../agent-rule/specs/module-gating/spec.md`](../agent-rule/specs/module-gating/spec.md)。当前不要把该能力当成已生效的运行时安全边界。
 
 ## 6. 已知缺口
 

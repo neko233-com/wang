@@ -1,7 +1,7 @@
 # 代码风格与可读性指南
 
 > 原则：可读性优先于“写得短”。规则服务于读代码的人，而不是编译器偏好。
-> 语法事实见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)；包管理见 [`./packages.md`](./packages.md)；热重载边界见 [`./hot-reload.md`](./hot-reload.md)。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
+> 语法事实见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)；包管理见 [`./packages.md`](./packages.md)；热重载边界见 [`./hot-reload.md`](./hot-reload.md)。规格见 [`../agent-rule/specs/language-core/spec.md`](../agent-rule/specs/language-core/spec.md)。
 
 ## 1. 可读性优先
 

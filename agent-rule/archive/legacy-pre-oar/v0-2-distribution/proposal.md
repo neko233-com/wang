@@ -29,7 +29,7 @@
 
 - 不做账号系统、在线包 registry、付费/下载统计。
 - 不提供移动端原生包（Android/iOS）；Wasm 已在浏览器覆盖。
-- 不在本站点内嵌完整书籍；完整规格仍以仓库 `docs/` 与 `openspec/` 为准。
+- 不在本站点内嵌完整书籍；完整规格仍以仓库 `docs/` 与 `agent-rule/` 为准。
 - 不用 wrangler；静态站只走 `cf` CLI 的 assets-only Worker，不引入 SSR/业务 Worker。
 
 ## 4. 影响分析

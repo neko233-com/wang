@@ -3,7 +3,7 @@
 > 状态口径：Wasm 在本仓库是**可选 / 实验性目标**，不是主推交付路径；本轮不维护
 > 兼容性与体积优化。下列记录反映 2026-12-06 Node 实测过的产物形态，后续改动以
 > 解释器 / native AOT 为准。`[planned]` 的部分是目标设计，不得当作已有能力。
-> 嵌入 API 见 [`./embedding.md`](./embedding.md)；原生 AOT 见 [`./aot.md`](./aot.md)；规格归属 `openspec/specs/wasm-target/spec.md`（规划路径）。
+> 嵌入 API 见 [`./embedding.md`](./embedding.md)；原生 AOT 见 [`./aot.md`](./aot.md)；规格归属 `agent-rule/specs/wasm-target/spec.md`（规划路径）。
 
 ## 1. 现状 [experimental：可选，本轮不维护]（截至 2026-12-06 22:10 构建实测）
 

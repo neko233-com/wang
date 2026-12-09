@@ -88,6 +88,14 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 除 `io.print*`、`time.*`、`channel.*`、`task.*`、`cancel.*` 外的多数内置库命名空间。
 - `main(args: [string])`。
 
+#### 3.2.1 GC 模型差异（by-design，不是 unsupported）
+
+AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追踪（tracing）GC**：不扫描栈/堆引用、不做 mark-and-sweep、也不移动存活对象。因此 `gc.collect()` 在 native 侧是**空操作**，解释器里"回收不可达对象、打断循环引用（cycle）"的语义在 AOT 下**不适用**。
+
+- 与解释器一致的部分：`reachable`/存活对象计数、子对象保留等断言在两端口径相同。
+- 不一致的部分：`cycle collected`（环引用回收）在 AOT 恒为 0/空，这是**设计差异**，不是未实现的 GC 功能，也不应被归类为 `unsupported`。
+- 测试口径：涉及环回收的用例在 native 下按 by-design 标注，不得静默过滤；若要验证 tracing GC 行为，请走解释器（`--backend vm`）。
+
 遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或走 `build-cpp`（wang2cpp，完整语言面，需要 C++ 工具链）。`--target` 交叉构建失败同样直接上报。
 
 ### 3.3 错误分类（供 CLI 判定是否降级）
@@ -232,6 +240,29 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 当前 Cranelift native 后端能原生跑通的，是**只含标量算术 / 比较 / 字符串、`io.print*` 与断言、不碰容器/类/外部值类型**的程序；仓库内真实业务测试文件全部卡在类型系统面（容器、JSON 值、具名结构体、数组）。builtin 缺口是次要矛盾——补单个标量 builtin 不会翻转任何整文件，因为其后仍被类型缺口阻塞。类型系统面（容器 / JSON / 类 / 数组）是覆盖率的主要瓶颈。
 
+### 原生测试覆盖率（2026-12-09 复测）
+
+> 上面的 2026-12-07 普查与“结论”仅作历史基线，已过时。当前口径如下，命令 `wang test . --native -j 8`：**48 个文件，197 passed，0 failed，4 unsupported**。
+
+本轮已落地（均实机跑通）：
+
+- **JSON 数值 / 布尔 / 浮点**：槽字低两位打标（`10` 整数、`11` 布尔），浮点走 tag=6 的堆盒。旧实现用“地址落在用户空间就是指针”的启发式，任何 ≥ 65536 的 JSON 整数都会被当指针解引用，`{"iat":1700000000}` 直接 AV。
+- **`crypto.hmac_sha256_hex` / `crypto.pbkdf2_sha256_hex`**：入参按十六进制解码，与解释器语义一致；此前把十六进制文本当原始字节，Postgres SCRAM 静默算错。
+- **interface 动态派发**：构造对象时写入 FNV-1a 类型 tag（`WangObj.type_id`），调用点按所有实现类做 tag 比较链分派；`collect_calls_expr` 同步把所有实现方法纳入可达集。
+- **`http.response`、`sys.os_cwd`、`mock.set/get/has/clear`**（键按内容比较）、真实 `time.now_ms` / `time.sleep_ms`。
+
+仍为 unsupported（逐文件，首个缺口即整文件归类）：
+
+| 文件 | 缺口 |
+| --- | --- |
+| `fs.test.wang` | `sys.fs_*` 整个沙箱文件系统面（读写、流式句柄、walk、能力位） |
+| `os.test.wang` | `sys.os_env` 等 os 面，且依赖 `fs.temp_dir` |
+| `tests.test.wang` | `reflect.new` / `reflect.field_set` 需要运行期类型描述表 |
+| `test_orm.test.wang` | `net.tcp_connect`（ws2_32 客户端） |
+
+镜像基址同时从 `0x1_4000_0000` 下移到 `0x0040_0000`：MSVC 把密集 `switch` 降级为 `.rdata` 跳转表（`IMAGE_REL_AMD64_ADDR32`，32 位绝对重定位），4 GiB 以上的基址无法编码，旧基址下首个间接跳转即 AV。`gc.collect()` 在 AOT 切片仍返回 0，差异见 §3.2.1。
+
+
 ## 5. 插件：默认开启，可编译关闭
 
 AOT 产物默认带 `wang_plugin_bootstrap()`：
@@ -328,18 +359,18 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 目标：目标机不装 MSVC / cc / Rust；产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接。全目标覆盖：Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。
 
-**现状（2026-12-08 本机实测）**：Win x64 **hello 切片已端到端跑通**。自研链接器模块 `crates/wang-aot/src/linker/{mod,coff}.rs`，`link()` 在未设 `WANG_AOT_CC=1`、非交叉编译且 Windows x64 时走 `self_link`，不探测 MSVC、不写 `.bat`、不调 `cmd`；`WANG_AOT_CC=1` 保留旧 cl/cc 调试链路。干净 PATH（仅 `C:\Windows\System32`）下 `wang build-bin examples/hello.wang -o build/selflink --backend native --no-plugins` 出 exe，运行输出 `hello wang, total = 10`、退出 0，体积 0.01 MB；`cargo test -p wang-aot` 2 passed、`cargo test -p wang-cli` 17+2 passed。内部链接器错误归类 `AotErrorKind::LinkerInternal`，**不可降级 VM**（缺陷必须显式暴露）。
+**现状（2026-12-08 本机实测）**：自研链接器模块 `crates/wang-aot/src/linker/{mod,coff,elf,macho}.rs`。Win x64 可重定位 PE32+ 切片在干净 PATH 下自链运行，输出 `hello wang, total = 10`、退出 0；Linux x86_64 静态 ELF 演示在云主机实跑 `wang elf static ok`、退出 0，`file` 标 `statically linked`；Mach-O x64 骨架可被 `file` 识别为 64-bit x86_64 executable（无 macOS 环境，未执行）。`cargo test -p wang-aot` 6 passed（hello 自链、多 obj 去重、缺运行时报修复提示、ELF/Mach-O 头结构校验）。内部链接器错误归类 `AotErrorKind::LinkerInternal`，**不可降级 VM**。
 
 **目标状态表**：
 
 | 目标 | 格式 | 自研链接 | 运行时 freestanding | 证据 / 阻塞 |
 |---|---|---|---|---|
-| Windows x64 | PE32+ | `[implemented]`（hello 切片） | `[implemented]`（hello 子集） | 干净 PATH 自链 hello 输出 `hello wang, total = 10` 退出 0。关键修复：产物无基址重定位段，文件头置 `RELOCS_STRIPPED`、关 `DYNAMIC_BASE`，强制按首选基址 `0x140000000` 映射；此前 loader 重定位到非首选基址导致绝对 VA 失效、运行期 `0xC0000005`。`tour.wang`/`gc.wang` 在代码生成阶段被类型系统拒绝（struct 等），非链接器阻塞；plugins 宿主提取/加载未实现，`wang_plugin_bootstrap` 桩返回 -1 交回 main。 |
-| Windows ARM64 | PE32+ | `[blocked]` | `[blocked]` | 同上 + ARM64 PE 重定位（`ARM64_RELOC_BRANCH26/ADDENDUM64/…`）；本机无 ARM64 原生验证环境 |
-| Linux x86_64-musl | ELF64 | `[blocked]` | `[blocked]` | 需 ELF 合并 + `R_X86_64_PC32/PLT32/64` + 直接 syscall；本机非 Linux，须 CI/容器验证，不伪造 |
-| Linux aarch64-musl | ELF64 | `[blocked]` | `[blocked]` | ARM64 ELF 重定位；须 CI 验证 |
-| macOS x64 | Mach-O 64 | `[blocked]` | `[blocked]` | Mach-O 头 / 装载命令 / `X86_64_RELOC_*`；须 macOS 验证 |
-| macOS ARM64 | Mach-O 64 | `[blocked]` | `[blocked]` | `ARM64_RELOC_*`；须 macOS 验证 |
+| Windows x64 | PE32+ | `[implemented: relocatable]` | `[implemented]`（hello 子集） | 多 obj 列表（code + runtime + 预留 types obj）、多节合并（`.text/.rdata/.data/.pdata/.xdata/.reloc/.idata`）、导入按 DLL 分组：少数已知名固定到 `ws2_32/user32/advapi32/bcrypt/ntdll`，**其余未定义符号兜底 `kernel32.dll`**（无预设白名单硬拒；导出存在性推迟到 loader 校验）；COMDAT 同名去重、长名字符串表、`.reloc` BASERELOC DIR64 可重定位镜像。默认 relocatable（带基址重定位目录、开 `DYNAMIC_BASE`）。**`WANG_AOT_RELOC=off`（stripped 镜像）已降级为不受支持的内部调试开关**：本机启动返回 `193`（无效 Win32 应用），头字段尚未定位到损坏点；不要在产物路径依赖该模式，不保证可运行。 |
+| Windows ARM64 | PE32+ | `[blocked]` | `[blocked]` | 缺 ARM64 COFF 机器类型识别、`ARM64_RELOC_*` 重定位；本机无 ARM64 硬件 / ARM64 PE 验证环境。 |
+| Linux x86_64-musl | ELF64 | `[partial: writer + syscall demo]` | `[blocked]` | 静态 ELF64 写出器已落地（ELF 头 / 3 个 PT_LOAD / `.text/.rodata/.data/.bss/.shstrtab`），直 `write`/`exit` syscall 演示在云主机 x86_64 Debian 实跑 `wang elf static ok`、退出 0，`file`：`ELF 64-bit LSB executable, x86-64, statically linked, stripped`。**阻塞**：Cranelift ELF 对象读取、`R_X86_64_PC32/PLT32/64` 重定位应用、Linux freestanding syscall 运行时 obj 尚未落地。 |
+| Linux aarch64-musl | ELF64 | `[blocked]` | `[blocked]` | 缺 AArch64 ELF 头 / 程序头 / `R_AARCH64_*` 重定位；云主机无 `qemu-aarch64`，本机无 ARM64 硬件。 |
+| macOS x64 | Mach-O 64 | `[partial: skeleton]` | `[blocked]` | 骨架写出器：MH_MAGIC_64、`LC_SEGMENT_64`（`__TEXT/__text`）、`LC_MAIN`；Linux `file` 识别 `Mach-O 64-bit x86_64 executable`。**未执行验证**：无 macOS 主机 / 交叉工具链；缺 `X86_64_RELOC_*`、真实装载段对齐与 dyld 校验。 |
+| macOS ARM64 | Mach-O 64 | `[blocked]` | `[blocked]` | 缺 ARM64 Mach-O 头 / `ARM64_RELOC_*`；无 macOS 环境。 |
 
 **A. 运行时去 CRT 清单（当前 `runtime.c` 依赖面）**：
 
@@ -357,7 +388,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
 2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
 3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
-4. 运行时目标文件预编译：dev 期本机 `cl /Zl /GS- /DWANG_FREESTANDING` 预编译 `.obj` 内嵌 `crates/wang-aot/assets/`；发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`（存在时加 `runtime_types.c`）到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；obj **不入库**（`git rm --cached` + `.gitignore`），构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
 
 **C. 落地顺序**：
 

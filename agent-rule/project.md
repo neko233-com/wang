@@ -1,3 +1,11 @@
+# Wang — 项目上下文（OpenAgentRule）
+
+> 本文件是 Wang 规格体系的入口与团队约定，oar sync 永不覆盖。任何语法、语义、运行时、工具链改动，先改规格，再改代码。
+> 目录映射（gent-rule/project.json）：gent-rule/specs/<capability>/spec.md 为基线规范，gent-rule/changes/<id>/ 为活跃变更，gent-rule/archive/ 为归档；gent-rule/archive/legacy-pre-oar/ 保留迁移前的历史提案。
+> 域包：software（证据：主 screenshot/video，验证 log/build；本项目以 cargo test 与 wang test 原始输出为准）。
+> 未来规划：语言 2.0 与 BlackEngine 游戏引擎路线见 [../PLAN-2.0.md](../PLAN-2.0.md)。
+
+---
 # Wang — OpenSpec 项目上下文
 
 > 本文件是 Wang 语言规格体系的入口。任何语法、语义、运行时、工具链改动，先改规格，再改代码。

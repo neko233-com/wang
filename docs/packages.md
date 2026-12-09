@@ -1,7 +1,7 @@
 # 包与依赖管理
 
 > 源码依据：`crates/wang-core/src/manifest.rs`（清单 / 锁文件 / 缓存解析）、`loader.rs`（包导入装载）、`crates/wang-cli/src/main.rs`（`new` / `add` / `get` / `clean`）。
-> 语言语法见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)。内置官方包与外部官方库清单、消费方式见 [`./libraries.md`](./libraries.md)。规格见 [`../openspec/specs/package-registry-git/spec.md`](../openspec/specs/package-registry-git/spec.md)。
+> 语言语法见 [`./language-reference.md`](./language-reference.md)；标准库见 [`./stdlib.md`](./stdlib.md)。内置官方包与外部官方库清单、消费方式见 [`./libraries.md`](./libraries.md)。规格见 [`../agent-rule/specs/package-registry-git/spec.md`](../agent-rule/specs/package-registry-git/spec.md)。
 
 官方库（datetime / cron / cli / redis / cache / mysql）不是 submodule，也不是主仓库源码；它们各自是独立 Git 仓库，消费时按本文的 `git + tag` 或 `path` 依赖写法引入。
 
@@ -273,7 +273,7 @@ wang clean
 ## 8. 构建与交付形态
 
 > 状态时间锚点：截至 2026-12-06 构建实测；每条结论附可复制探测命令。
-> 规格：[`../openspec/specs/aot-wang2cpp/spec.md`](../openspec/specs/aot-wang2cpp/spec.md)、[`../openspec/specs/wanglib-packaging/spec.md`](../openspec/specs/wanglib-packaging/spec.md)。
+> 规格：[`../agent-rule/specs/aot-wang2cpp/spec.md`](../agent-rule/specs/aot-wang2cpp/spec.md)、[`../agent-rule/specs/wanglib-packaging/spec.md`](../agent-rule/specs/wanglib-packaging/spec.md)。
 
 ### 8.1 三种交付形态
 
@@ -357,7 +357,7 @@ yaml engine=wang
 - 热更时**卸载旧模块集合、装载新模块集合，新代码完全接管**。
 - 热更**不做** C# partial 式局部替换；不存在新旧同名类型在同一运行期共存的情况。旧模块对象在卸载边界按所有权规则处置，不允许悬挂引用进入新模块。
 - 装载 / 替换被拒绝时保留旧模块集合，诊断为 `[wanglib] reload rejected: <原因>`，旧代码继续运行，不进入半新半旧状态。
-- 异步状态不跨越模块版本边界（见 [`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)）。
+- 异步状态不跨越模块版本边界（见 [`../agent-rule/specs/async-await/spec.md`](../agent-rule/specs/async-await/spec.md)）。
 
 ### 8.5 构建入口命令
 

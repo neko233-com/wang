@@ -413,25 +413,33 @@ UI 层刻意不放进 `wang-core`。[`wangui`](https://github.com/neko233-com/wa
 
 ## 安装
 
-Windows 默认 `Restricted` 策略会在脚本加载前拦截 `.ps1`；只用一次性 Bypass，
-不要改全局策略：
+Windows 默认 `Restricted` 策略会在脚本加载前拦截直接运行的 `.ps1`；只用一次性
+Bypass，不要改全局策略。**直接双击 `install.ps1` 会被拦住**，请用 ① 或 ②；③ 不经过
+PowerShell 脚本。
 
-```powershell
-# 一行命令：下载并以单进程 Bypass 执行
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
+**① `install.cmd`（CMD 或双击入口；Bypass 仅限当前进程）**
 
-# 或用随包附带的 install.cmd 入口（CMD / 双击）
+```cmd
+install.cmd
 install.cmd -List
 install.cmd -Use v1.0.0
 ```
 
+**② 一行 Bypass 命令（无需先下载脚本）**
+
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://wang.neko233.com/install.ps1 -OutFile install.ps1; .\install.ps1"
+
 # 已下载脚本：一次性 Bypass 执行
-irm https://wang.neko233.com/install.ps1 -OutFile install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 .\install.ps1 -List
 .\install.ps1 -Use v1.0.0
 ```
+
+**③ MSI 安装包**
+
+从 Release 下载对应架构 MSI：`wang-1.0.0-x86_64-pc-windows-msvc.msi`（x64）或
+`wang-1.0.0-aarch64-pc-windows-msvc.msi`（ARM64，状态见下）。
 
 本地 MSI 打包不依赖 GitHub Actions：先构建对应架构的 CLI，再执行：
 
@@ -444,10 +452,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 中必须有该架构的 `wang.exe` 与 `wang_host.dll`。WiX 解析顺序：`-WixPath` / `WANG_WIX`
 环境变量 / PATH / dotnet 工具目录 / Program Files 安装，或仓库内便携树
 `<repo>\tools\wix*\...`；便携 .NET 运行时放在 `<repo>\tools\dotnet*` 下时脚本自动
-设置 `DOTNET_ROOT`。2026-12-07 本机实测：x64 MSI（`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`）经便携 WiX 5 + .NET 8 运行时出包
-并验证通过（4.57 MB；`msiexec /a` 解包，解出的 `wang.exe --version` 打印工作区版本，
-`hello wang, total = 10`）。ARM64 仍 `[blocked]`：本机无 Rust `aarch64-pc-windows-msvc`
-target，也无 arm64 MSVC 链接器/CRT 与 SDK 库；见 `docs/install.md` §3。
+设置 `DOTNET_ROOT`。2026-12-08 本机实测：x64 MSI（`dist\wang-1.0.0-x86_64-pc-windows-msvc.msi`）
+经便携 WiX 5.0.2 + .NET 8.0.34 出包并验证通过：**4.84 MB**（5,070,848 字节），
+SHA256 `4A620BE7FEFAFA18A7A5B0A9E9FD88523415FF23DB112C160030F3ED1E4A58A1`；
+`msiexec /a` 解包，解出的 `wang.exe --version` → `wang 1.0.0`，`hello wang, total = 10`。
+ARM64 MSI（`dist\wang-1.0.0-aarch64-pc-windows-msvc.msi`，**4.46 MB** / 4,673,536
+字节，SHA256 `19B3E5B4061D4601DFB03B1100BB621118C8C37AEBA8C02013B8D355F8E5F295`）
+已用便携 LLVM 19.1.7（免提权）出包；`msiexec /a` 解包成功，PE 头
+`Machine = 0xAA64`（ARM64）、Subsystem 3。本机为 x64 主机，**未执行**该 ARM64 二进制；
+运行时验证需 ARM64 Windows 机器。见 `docs/install.md` §3。
 
 ```sh
 # macOS / Linux
@@ -563,7 +576,7 @@ wang/
 ├── examples/                   # hello、tour、class、coroutine、mn、linq、thread、tests、async、gc、interface、logging、ws...
 ├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...
 ├── libraries/                  # 清单 + 独立官方库仓库（非 submodule）
-├── openspec/                   # capability 规格 + change 提案
+├── agent-rule/                   # capability 规格 + change 提案
 ├── site/                       # 官网、文档页、Wasm playground
 ├── scripts/                    # 安装器、站点构建/部署、AOT 验证
 ├── deploy/                     # Cloudflare Worker 静态资产配置
@@ -643,10 +656,10 @@ fn main() {
 - `docs/hot-reload.md` — watch 热重载与 `.wanglib` 替换。
 - `docs/cross-compilation.md` — 六目标发布矩阵。
 - `docs/self-check.md` — 最近一次深度自检与剩余缺口。
-- `openspec/project.md` — 范围、约束、capability 地图。
-- `openspec/specs/<capability>/spec.md` — 规范行为。
-- `openspec/specs/stdlib-platform/spec.md` — UUID/密码学/压缩/HTTP 签名与平台边界。
-- `openspec/specs/aot-plugin-host/spec.md` — AOT 宿主插件契约（桌面运行时已实现，硬化待补）。
+- `agent-rule/project.md` — 范围、约束、capability 地图。
+- `agent-rule/specs/<capability>/spec.md` — 规范行为。
+- `agent-rule/specs/stdlib-platform/spec.md` — UUID/密码学/压缩/HTTP 签名与平台边界。
+- `agent-rule/specs/aot-plugin-host/spec.md` — AOT 宿主插件契约（桌面运行时已实现，硬化待补）。
 
 ## License
 

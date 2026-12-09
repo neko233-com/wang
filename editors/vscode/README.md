@@ -55,7 +55,7 @@ Wang 语言（`.wang`）的语法高亮扩展。零运行时依赖，仅提供 T
 ## 说明
 
 - `self` 不是关键字：方法体内由解释器隐式注入，扩展不归入关键字，单独归入 `variable.language.self.wang`。
-- `async` / `await` 按目标语法高亮（词法与语义实现见 `openspec/specs/async-await`，当前 `[planned]`），因此编辑器可能比编译器更早认识这两个词。
+- `async` / `await` 按目标语法高亮（词法与语义实现见 `agent-rule/specs/async-await`，当前 `[planned]`），因此编辑器可能比编译器更早认识这两个词。
 
 ## 安装
 
@@ -94,7 +94,7 @@ vsce package
 ## 已知限制
 
 - 无 LSP：没有代码补全、跳转定义、重命名、悬停文档与实时诊断。
-- `.wanglib` 是编译产物（二进制），不作为源码高亮；相关命令见 `docs/packages.md` 与 `openspec/specs/wanglib-packaging/spec.md`（`[planned]`）。
+- `.wanglib` 是编译产物（二进制），不作为源码高亮；相关命令见 `docs/packages.md` 与 `agent-rule/specs/wanglib-packaging/spec.md`（`[planned]`）。
 - `async` / `await` 为前瞻性高亮：编译器词法与语义尚未实现（`[planned]`），编辑器先按目标语法着色。
 - 插值表达式内部仅做基础高亮，嵌套调用与方法链不做完整语法解析。
 - 语法高亮基于正则，不做语义级着色（未使用类型信息）。

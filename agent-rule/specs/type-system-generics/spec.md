@@ -112,7 +112,7 @@
 - 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `codegen.rs` 的擦除路径
 - 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `Type::TypeParam`（内部擦除占位）处理，用户可见的 `any` 是另一条显式动态类型路径，不得混用。
 - 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
-- 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
+- 约束：泛型实例化仍走 `agent-rule/changes/<change-id>/` 流程扩展。
 
 #### 场景（当前已通过）
 - **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `io.println(b.get())`，**Then** 都输出 `42`。

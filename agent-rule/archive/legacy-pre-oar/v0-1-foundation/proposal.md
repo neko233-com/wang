@@ -20,7 +20,7 @@
 
 ## 2. 变更内容（in scope）
 
-1. **规格体系**：`openspec/project.md` + 16 个 capability 规格，每条需求带 `[implemented] / [partial] / [planned]` 与源码依据。
+1. **规格体系**：`agent-rule/project.md` + 16 个 capability 规格，每条需求带 `[implemented] / [partial] / [planned]` 与源码依据。
 2. **使用者文档**：`README.md`、`PLAN.md`、`AGENTS.md`、`docs/` 九篇（语言参考、包管理、标准库、风格、嵌入、热更、AOT、Wasm、路线图）。
 3. **编辑器**：`editors/vscode` 零依赖语法高亮扩展（TextMate + language-configuration）。
 4. **交付流水线**：`.github/workflows/ci.yml`（三平台 check/build/test + smoke 断言）、`release.yml`（tag 触发四目标产物）。
@@ -48,7 +48,7 @@
 | # | 验收项 | 命令 / 观察 |
 |---|---|---|
 | A1 | 语言主干未被破坏 | `wang run examples\hello.wang` 输出 `hello wang, total = 10`；`wang run examples\tour.wang` 输出 7 行 |
-| A2 | 规格完整 | `openspec/specs/` 下 16 个 capability 目录各有 `spec.md`，每条需求有状态标签与源码依据 |
+| A2 | 规格完整 | `agent-rule/specs/` 下 16 个 capability 目录各有 `spec.md`，每条需求有状态标签与源码依据 |
 | A3 | 文档可交叉跳转 | `docs/` 九篇互相链接的相对路径全部存在 |
 | A4 | 编辑器可加载 | `editors/vscode/package.json`、`language-configuration.json`、`syntaxes/wang.tmLanguage.json` 均能被 JSON 解析器解析，且 grammar 的 `#include` 全部有对应 repository 键 |
 | A5 | CI 可用 | `ci.yml` 在 ubuntu/windows/macos 上 `cargo check/build/test` 通过；smoke 断言 hello 与 tour 输出 |

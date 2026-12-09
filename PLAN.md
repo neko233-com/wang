@@ -5,6 +5,8 @@
 > 唯一目标：以最短路径把 Wang 做到可交付的 1.0.0：**纯 Wang AOT、插件大版本热更、跨平台单文件、内存/性能接近 Go、agent 可高速迭代**。
 >
 > 不做的：历史兼容、旧语法别名、为了“看起来完整”而保留的 VM 回退、GitHub Actions、未经确认的 release/tag。
+>
+> 未来规划见 [`PLAN-2.0.md`](./PLAN-2.0.md)：BlackEngine 引擎、无 GC 模式、模块裁切、DLL import、Go 对等加密库、HybridCLR 式热更。本文件只负责 1.0 交付，2.0 能力不得提前当成已支持。
 
 ---
 
@@ -176,7 +178,7 @@ pwsh benchmarks\run.ps1 -SkipInterpreter
 
 - `crates/wang-core/src/loader.rs`、`wanglib.rs`、`interp.rs` 热更段。
 - `crates/wang-aot` 的插件宿主/装载槽。
-- `openspec/specs/hot-reload-modules/spec.md`、`docs/hot-reload.md`。
+- `agent-rule/specs/hot-reload-modules/spec.md`、`docs/hot-reload.md`。
 
 必须：
 

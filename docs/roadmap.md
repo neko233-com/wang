@@ -1,7 +1,7 @@
 # Wang 路线图
 
-> 本图是**能力演进视图**：按阶段列出要达到的能力与可观察的退出条件。执行计划、人手与车道划分见 [`../PLAN.md`](../PLAN.md)；单条需求契约在 `openspec/specs/**`，源码事实基线以 `crates/wang-core/src/` 与 `crates/wang-cli/src/main.rs` 为准。
-> 状态标签：`[implemented]` / `[partial]` / `[planned]`，与 [`../openspec/project.md`](../openspec/project.md) 第 2 节一致。
+> 本图是**能力演进视图**：按阶段列出要达到的能力与可观察的退出条件。执行计划、人手与车道划分见 [`../PLAN.md`](../PLAN.md)；2.0 方向（BlackEngine、无 GC、模块裁切、DLL import、Go 对等加密、HybridCLR 式热更）见 [`../PLAN-2.0.md`](../PLAN-2.0.md)；单条需求契约在 `agent-rule/specs/**`，源码事实基线以 `crates/wang-core/src/` 与 `crates/wang-cli/src/main.rs` 为准。
+> 状态标签：`[implemented]` / `[partial]` / `[planned]`，与 [`../agent-rule/project.md`](../agent-rule/project.md) 第 2 节一致。
 
 ## 1. 阶段时间轴
 
@@ -59,7 +59,7 @@
 - **关键能力**：
   - 引擎运行时：引擎对象模型、系统调度、复制/序列化钩子、注解驱动的引擎绑定（基于反射元数据）
   - 模块级热装卸落地：模块 id、符号表版本、活跃帧保护、两阶段切换（见 [`./hot-reload.md`](./hot-reload.md) 第 4 节）
-  - AOT 宿主插件：AOT 二进制内嵌 VM 插件槽，装载/卸载 `.wanglib`，`hot var` 状态迁移与签名校验（见 `openspec/specs/aot-plugin-host/spec.md`，`[planned]`）
+  - AOT 宿主插件：AOT 二进制内嵌 VM 插件槽，装载/卸载 `.wanglib`，`hot var` 状态迁移与签名校验（见 `agent-rule/specs/aot-plugin-host/spec.md`，`[planned]`）
   - Go 风格指针：`*T`、`&value`、`*pointer` 与 `nil` 的 GC 追踪、生命周期和三后端一致性先出规格再实现；落地前共享可变对象用 class 引用语义
   - wasm 后端跑通 `tour.wang`：stdlib 在 wasm 下裁剪可用面，`net`/`ws`/`fs` 返回后端不可用诊断
   - 格式化、工程检查、发布脚本等工具链补全
@@ -133,4 +133,4 @@
 | [`../PLAN.md`](../PLAN.md) | 执行计划：里程碑排序、工作车道、任务拆解、依赖关系与当前进度 | 单条能力的语义细节、长期版本承诺 |
 | 本文件（`docs/roadmap.md`） | 能力演进：每个阶段要达到什么、退出条件如何观察、能力落在哪个版本 | 任务分配、排期日期、车道细节 |
 
-两者冲突时，执行节奏以 `PLAN.md` 为准；能力口径以 `openspec/specs/**` 与源码为准。
+两者冲突时，执行节奏以 `PLAN.md` 为准；能力口径以 `agent-rule/specs/**` 与源码为准。

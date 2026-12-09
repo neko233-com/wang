@@ -2,7 +2,7 @@
 
 > 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。
-> 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `openspec/specs/aot-wang2cpp/spec.md`（规划路径）。
+> 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `agent-rule/specs/aot-wang2cpp/spec.md`（规划路径）。
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
@@ -112,7 +112,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 
 ## 4. 与解释器的语义对齐
 
-- **唯一语义源**：语法、类型规则、内置函数行为以 `openspec/specs/**` 规格为准；解释器与 AOT 都是规格的实现，不允许 AOT 自行定义一套差异语义。
+- **唯一语义源**：语法、类型规则、内置函数行为以 `agent-rule/specs/**` 规格为准；解释器与 AOT 都是规格的实现，不允许 AOT 自行定义一套差异语义。
 - **差异测试**：同一组 `.wang` 样例分别经 `wang run`（解释器）与 AOT 产物执行，标准输出、退出码、报错诊断做 diff；样例覆盖算术、容器、字符串插值、JSON/YAML、反射调用。
 - **错误一致性**：类型检查错误由共享 checker 产出，两条路径一致；运行期错误（除零、越界、未知符号、外部绑定失败）的消息文本与位置信息要求对齐，AOT 不得只抛原生 C++ 异常而丢失 Wang 侧位置。
 - **数值一致性**：整型溢出按解释器的 wrapping 规则；浮点 NaN / Inf 展示与 `display()` 对齐。
@@ -154,7 +154,7 @@ diff interp.txt aot.txt
 
 - **编译期成本**：AOT 在构建期完成类型检查与代码生成；检查期发现的问题与解释器一致，但运行期动态分派（`json`、反射）仍保留运行时开销。
 - **二进制体积**：每个模块生成 C++ 源码，模板化容器与运行时库链接后体积大于解释器单文件。体积目标"接近 Go"作为待测指标：同一功能 Wang AOT 产物与 Go 程序对照测量，靠简化语法实现，不靠砍泛型/反射；基线测量命令见 [`../PLAN.md`](../PLAN.md) v0.8 节。
-- **热更形态不同**：解释器路径的进程内重载见 [`./hot-reload.md`](./hot-reload.md)。AOT 下函数体被编译进原生代码，不能像解释器那样替换符号表；热更只能是**模块级动态库 / `.wanglib` 替换**：兼容变更（函数体修改、新增函数）以重编译模块替换，旧模块在途帧退出后卸载；签名变更、字段增删属于不兼容变更，需重启进程。`.wanglib` 打包与装载已可用（`build-lib` + `run *.wanglib` 实测通过）；包版本/签名校验、ABI 兼容拒绝与模块级替换协议仍在收敛，规格见 `../openspec/specs/wanglib-packaging/spec.md`（规划路径）；模块标识、符号表版本、活跃帧保护设计见 [`./hot-reload.md`](./hot-reload.md) 第 4 节。
+- **热更形态不同**：解释器路径的进程内重载见 [`./hot-reload.md`](./hot-reload.md)。AOT 下函数体被编译进原生代码，不能像解释器那样替换符号表；热更只能是**模块级动态库 / `.wanglib` 替换**：兼容变更（函数体修改、新增函数）以重编译模块替换，旧模块在途帧退出后卸载；签名变更、字段增删属于不兼容变更，需重启进程。`.wanglib` 打包与装载已可用（`build-lib` + `run *.wanglib` 实测通过）；包版本/签名校验、ABI 兼容拒绝与模块级替换协议仍在收敛，规格见 `../agent-rule/specs/wanglib-packaging/spec.md`（规划路径）；模块标识、符号表版本、活跃帧保护设计见 [`./hot-reload.md`](./hot-reload.md) 第 4 节。
 - **平台覆盖**：Windows 用 MSVC（`vcvars64.bat` + `cl`）；Linux/macOS 用 `CXX` 或默认 `c++`，需要本机 C++17 编译器。交叉编译 AOT 产物尚未编排；发布二进制本身由 Rust musl 工具链交叉构建，不依赖 AOT。
 - **残余风险**：方法算术缺回归测试；复杂容器 / JSON / 外部绑定样例覆盖待补；运行时接口尚未稳定化。
 

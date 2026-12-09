@@ -18,7 +18,7 @@
 | R8-build-bin-backend | `build-bin` 双后端选择、结构化错误分类与禁止静默降级 | [implemented]（2026-12-07 本机实测；错误分类在 `wang-aot`，后端分流在 CLI） |
 | R9-native-link-no-cc | 不经 C 编译器的 native 链接路径 | [blocked]（三条路径评估完毕，均未落地；降级方案为 vm bundle） |
 | R10-cranelift-hex | Cranelift build-bin 子集内 `crypto.hex_encode` / `crypto.hex_decode` | [partial]（2026-12-08 本机实测标量往返；解码器对非法 hex 静默跳过字节对，与解释器报错有差异） |
-| R11-in-tree-linker | wang 自研静态链接器：合并目标文件、解析符号、应用重定位、自写 PE32+/ELF64/Mach-O 头，零宿主链接器 | [partial]（2026-12-08 Win x64 **hello 切片已端到端跑通**：`crates/wang-aot/src/linker/{mod,coff}.rs` 实现 COFF 解析/合并/符号解析/重定位/kernel32 导入表/PE32+ 头合成；干净 PATH 下 `build-bin --backend native --no-plugins` 出 exe，输出 `hello wang, total = 10` 退出 0。ELF/Mach-O/ARM64/macOS 仍 `[blocked]`。详见 `docs/aot-cranelift.md` §8.5） |
+| R11-in-tree-linker | wang 自研静态链接器：合并目标文件、解析符号、应用重定位、自写 PE32+/ELF64/Mach-O 头，零宿主链接器 | [partial]（2026-12-08：Win x64 可重定位 PE32+ hello 切片端到端跑通；N obj / 多 DLL 导入 / COMDAT 去重 / 长符号名 / `.reloc` 可重定位；Linux x86_64 静态 ELF 演示云主机实跑 `statically linked`；Mach-O x64 骨架结构识别。ELF obj 读取与重定位、ARM64、macOS 执行仍 `[blocked]`。详见 `docs/aot-cranelift.md` §8.5） |
 | R12-freestanding-runtime | 运行时去 CRT：平台原语堆/IO/线程/TLS + 自写启动桩，不链接 libc/CRT/导入库 | [partial]（`runtime.c` 的 `WANG_FREESTANDING` 分支：`VirtualAlloc` bump 堆、`WriteFile` 输出、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup` 启动桩；channel/task/now 与 `wang_plugin_bootstrap`（返回 -1，交回 main）为 no-op 桩；freestanding obj 已内嵌资产并被自链接 exe 端到端验证。Linux/macOS 启动与线程仍 `[blocked]`） |
 
 ---
@@ -76,7 +76,9 @@
   build-aot\tour.exe > tour.aot.txt
   diff tour.interp.txt tour.aot.txt
   ```
-- 约束：时序输出（`time.now_ms`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff；解释器与 AOT 的 GC 均为引用计数 + 显式 `gc.collect()` 循环回收（AOT 无自动阈值），不得再按“无循环 GC”登记。
+- 约束：时序输出（`time.now_ms`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff；wang2cpp AOT 与解释器一致为引用计数 + 显式 `gc.collect()` 循环回收（AOT 无自动阈值），不得再按“无循环 GC”登记。
+
+> **后端区分（GC 语义）**：本 spec 的“GC 循环回收 / trial-deletion”结论只适用于 **wang2cpp（C++17 内嵌运行时）** 后端。**Cranelift `wang-aot` 后端**走 bump arena / 所有权模型，**没有 tracing GC**：不扫描引用、不做 mark-sweep、不移动存活对象；其 `gc.collect()` 是**空操作**，环引用（cycle）回收语义在该后端**不适用**。因此 `examples\gc.wang` 中 `cycle collected` 在 Cranelift 下恒为 0/空，属**设计差异（by-design）**，不是未实现的 GC 功能，也不计为 `unsupported`；tracing GC 行为须以解释器（`--backend vm`）为准。
 #### 场景
 - **Given** `examples\tour.wang`（List/Map/Set/Queue/json/yaml）与 `hello.wang`、`class.wang`，**When** 两端各跑一次并 `diff`，**Then** 输出逐行一致、退出码 `0`（本机实测 MATCH）。
 
@@ -92,7 +94,7 @@
 | `interface` / `implements` | [implemented] 每接口方法生成 `if (recv.cls == ...)` 分派助手；`examples\interface.wang` AOT 输出与解释器一致 |
 | 官方日志 `log.*` | [implemented] console + file + 滚动 + JSON Lines；`examples\logging.wang` AOT 输出与解释器一致 |
 | `wang func` 协程 | [implemented]（基础）固定 M:N 工作线程池，无取消（coroutine 实测） |
-| GC 循环回收 | [implemented]（显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值 |
+| GC 循环回收 | [implemented]（仅 wang2cpp，显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值。**Cranelift `wang-aot` 后端无 tracing GC，`gc.collect()` 为空操作、环回收不适用（见上“后端区分”）** |
 | 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] Cranelift `build-bin` 默认把 `wang_host` 嵌入可执行文件并装载/监听 `.wanglib`；wang2cpp 路径仍使用伴随 `wang_host` 运行时。签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
 | async/await | [implemented]（语法 + 确定性同步求值）；无分配状态机/调度器 [planned] |
 | Wasm 目标 | [implemented] 见 [`../wasm-target/spec.md`](../wasm-target/spec.md) |
@@ -168,12 +170,13 @@ Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内
 
 目标：目标机不装 MSVC / cc / Rust，产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接，覆盖 Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。链接器 MUST 不 shell out 到 `cl`/`cc`/`lld`/`link`，不得静默降级；内部缺陷归 `AotErrorKind::LinkerInternal`，**不可降级 VM**。
 
-- 依据：`crates/wang-aot/src/linker/mod.rs`（`self_link(code_obj, exe, target)` 入口；仅放行 Win X86_64，其余 `UnsupportedFeature`；`WANG_AOT_CC=1` 保留旧 cl 调试开关）；`crates/wang-aot/src/linker/coff.rs`（COFF 手解析、节合并、符号解析、`ADDR64/ADDR32NB/REL32/REL32_n/SECREL` 重定位、kernel32 导入表、PE32+ 头合成）；`crates/wang-aot/src/lib.rs`（`LinkerInternal` 变体与 `linker_internal()` 构造器；`link()` 顶部按环境与目标路由 `self_link`）。
-- 已验证（2026-12-08 Win x64，干净 PATH `C:\Windows\System32`）：`wang build-bin examples/hello.wang -o build/selflink --backend native --no-plugins` 出 exe，运行输出 `hello wang, total = 10`、退出 0，体积 0.01 MB；`cargo test -p wang-aot` 2 passed、`cargo test -p wang-cli` 17+2 passed。
-- 修复要点：产物不含基址重定位段，文件头置 `IMAGE_FILE_RELOCS_STRIPPED`、`DllCharacteristics` 关 `DYNAMIC_BASE`，强制 loader 按首选基址 `0x140000000` 映射，`ADDR64`/`movabs` 绝对 VA 才成立；此前 loader 重定位到非首选基址导致绝对地址失效、运行期 `0xC0000005`。
-- 切片边界：`tour.wang`/`gc.wang` 在 native **代码生成阶段**即被类型系统拒绝（`AOT does not support type 'Player' yet` 等），不是链接器阻塞；链接器当前只覆盖标量 + 字符串的 hello 子集。plugins-on 产物的 `wang_plugin_bootstrap` 由 freestanding 桩返回 -1 交回 main，宿主提取/加载未实现。
-- 待实现组件：ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`；自写 ELF64/Mach-O 头；Linux/macOS 直接 syscall，无动态依赖。
-- 落地顺序：Windows x64 纵向切片先行；Linux x86_64-musl 其次（`file` 显示 statically linked，须 CI/容器验证）；ARM64 与 macOS x64 按阻塞清单逐项补。本机无 Linux/macOS/ARM64 验证环境，跨目标结论须以 CI 实测为准，禁止伪造。
+- 依据：`crates/wang-aot/src/linker/mod.rs`（`self_link(code_obj, exe, target)` 入口；Win X86_64 → COFF，Linux X86_64 → ELF 写出器，其余 `UnsupportedFeature`；`WANG_AOT_CC=1` 保留旧 cl 调试开关）；`coff.rs`（N 个 COFF obj 列表、节映射 `.text/.rdata/.data/.pdata/.xdata/.reloc/.idata`、COMDAT 同名去重、长名字符串表、按 DLL 分组导入 kernel32/ws2_32/user32、`ADDR64/ADDR32NB/REL32/REL32_1..5/SECREL/SECTION` 重定位、`.reloc` DIR64、PE32+ 头合成、内建 libcall 本地桩）；`elf.rs`（ELF64 静态写出器 + 直 syscall 演示）；`macho.rs`（Mach-O 64 x86_64 骨架）；`crates/wang-aot/src/lib.rs`（`LinkerInternal` 变体与 `linker_internal()` 构造器；`link()` 顶部按环境与目标路由 `self_link`）。
+- 链接正确性不变量（2026-12-08 修复并回归）：输入节声明的 `IMAGE_SCN_ALIGN_*` 必须落在合并后的 chunk 边界上（否则 MSVC `.text$mn` / `.rdata` 贡献错位，运行期 AV）；折叠进 `.data` 的 `.bss` 贡献各自保留自己的 span，不得共用同一偏移；`.reloc` 每块的 `SizeOfBlock` 必须包含 4 字节尾部填充（loader 按它前进，漏算会让后续块全部失步、静默丢弃剩余基址重定位）；COFF 把 addend 写在被重定位字段里，`ADDR64/ADDR32/ADDR32NB/REL32*/SECREL` 都必须把它折进符号值（`.pdata` 的 `EndAddress = func + size`、静态数组元素 `sym + index * stride` 都依赖它）；`REL32_N` 从字段末尾再过 N 字节起算（`cmp byte ptr [rip+d], imm8` 到 P+5、`mov qword ptr [rip+d], imm32` 到 P+8）；`.pdata` 必须按 `BeginAddress` 升序（OS 二分查找）。以上各有 `crates/wang-aot/src/linker/coff.rs` 的 `reloc_fixup_test` 单测覆盖。
+- 已验证（2026-12-08）：Win x64 干净 PATH 下自链 hello 输出 `hello wang, total = 10`、退出 0；多 obj 列表（code + runtime + 重复 runtime 去重）运行通过；`cargo test -p wang-aot` 12 passed（含 4 个链接器回归单测）；`build-bin` 三段 probe（纯输出 / 无循环 / 带循环）× plugins on/off 共 6 个产物各连跑 25 次全绿、输出逐次一致；产物结构校验 `build/peverify.py` 确认 `.reloc` 块按 `SizeOfBlock` 恰好走完整个目录且页有序、`.pdata` 全部 `BeginAddress < EndAddress` 且升序。Linux x86_64 静态 ELF 演示在云主机实跑 `wang elf static ok`、退出 0，`file` 标 `statically linked`；Mach-O x64 骨架被 `file` 识别为 64-bit x86_64 executable（未执行）。
+- 两种 PE 镜像策略：默认 relocatable（基址重定位目录 + `DYNAMIC_BASE`）；`WANG_AOT_RELOC=off` 出 stripped 镜像（`RELOCS_STRIPPED`、关 `DYNAMIC_BASE`、锁首选基址 `0x140000000`）。遗留：stripped 镜像在本机启动返回 193，未隔离是基址预留占用还是头字段问题；relocatable 默认路径已验证。
+- 切片边界：`tour.wang`/`gc.wang`/`interface.wang`/`logging.wang` 在 native **代码生成阶段**即被类型系统拒绝（struct/class/List/Map 等），不是链接器阻塞；链接器当前只覆盖标量 + 字符串的 hello 子集。plugins-on 产物的 `wang_plugin_bootstrap` 由 freestanding 桩返回 -1 交回 main，宿主提取/加载未实现。
+- 待实现组件：Cranelift ELF 对象读取与 `R_X86_64_PC32/PLT32/64`、AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*` 与真实装载段校验；Linux freestanding syscall 运行时 obj；ARM64 PE/ELF/Mach-O。
+- 落地顺序：Windows x64 relocatable 切片已跑通；Linux x86_64 ELF 写出器 + syscall 演示已实跑；ARM64 与 macOS 按阻塞清单逐项补。本机/云主机无 macOS、无 ARM64 硬件与 qemu-aarch64，跨目标结论须以 CI 实测为准，禁止伪造。
 - 关联阻塞：每程序生成的 C thunk 须改由 Cranelift 直接发射成第二个目标文件（见 R9 阻塞点 1），否则 `task.launch` 程序仍需 C 编译。
 #### 场景（目标）
 - **Given** 干净 PATH（无 `cl/cc/rustc/lld`）与一个 native 子集 `.wang`，**When** `wang build-bin <file> --backend native --no-plugins`，**Then** wang 自链接产出原生 exe；`hello` 已逐字节一致；`tour/gc` 待类型系统放开后验证。
@@ -183,7 +186,7 @@ Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内
 原生运行时 MUST 不链接任何 libc/CRT/导入库：内存走平台原语（Windows `VirtualAlloc/VirtualFree`；Linux `mmap/munmap`；macOS `mmap`）；IO 走 `WriteFile` / `write` 系统调用；线程与同步在 Linux 用 `clone`+`futex`（macOS 方案待补）；入口自写启动桩（`mainCRTStartup` / `_start`），不依赖 CRT 启动代码。运行时源文件不得出现 `<stdio.h>`/`<stdlib.h>`/`<pthread.h>`/`<dlfcn.h>` 等 CRT 头。
 
 - 现状：`crates/wang-aot/src/runtime.c` 以 `WANG_FREESTANDING` 编译开关分两支；freestanding 分支不 include 任何 CRT 头，含 `VirtualAlloc` bump/arena 分配（替换 hello 所需字符串/装箱/列表头分配路径，未覆盖路径须显式报错）、`GetStdHandle`+`WriteFile` 的 `io.println/print`、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup`（调 `main` 后 `ExitProcess`）；channel/task/token/now/sleep/test_run/hex 为 no-op 桩；`wang_plugin_bootstrap` 返回 -1（无宿主处理，交回 main）。CRT 分支（`!WANG_FREESTANDING`）保留原 `malloc/stdio/mem*/pthread` 实现供旧 cl 链路。
-- 已验证：freestanding obj 内嵌为 `crates/wang-aot/assets/runtime-fs-x64-windows.obj`，经 R11 自研链接器产出的 hello exe 端到端运行输出 `hello wang, total = 10`、退出 0。
+- 已验证：freestanding obj 由 `scripts/build-aot-runtime.ps1` 固定参数可复现编译（`/Brepro`，两次构建 SHA256 一致），构建期经 `build.rs` 扫描 `assets/` 内嵌；obj 不入库（`git rm --cached` + `.gitignore`），缺失时链接期报修复命令、不回退 link.exe/VM。经 R11 自研链接器产出的 hello exe 端到端运行输出 `hello wang, total = 10`、退出 0。
 - 边界：插件段（`dlopen`/`GetProcAddress`/自解析 trailer）随链接器二期；Linux `mmap` 堆 / `write` syscall / `clone`+`futex`、macOS 方案尚未落地；跨目标 obj 须 CI 按 target 分表预编译。
 #### 场景（目标）
 - **Given** 自链接产出的 native exe，**When** 检查其导入依赖，**Then** Windows 仅导入 kernel32/ntdll 若干函数；Linux/macOS 无动态库依赖；运行时不调用任何 CRT 启动例程。
