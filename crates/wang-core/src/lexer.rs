@@ -362,6 +362,8 @@ impl Lexer {
             "readonly" => TokenKind::Readonly,
             "extern" => TokenKind::Extern,
             "let" => TokenKind::Let,
+            // Kotlin-style alias: `val` is an immutable binding, identical to `let`.
+            "val" => TokenKind::Let,
             "var" => TokenKind::Var,
             "hot" => TokenKind::Hot,
             "if" => TokenKind::If,

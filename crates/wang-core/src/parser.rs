@@ -196,7 +196,7 @@ impl Parser {
                 self.error(
                     span,
                     format!(
-                        "expected an item (`fn`, `struct`, `import`, `let`, `var`, `extern`), found {}",
+                        "expected an item (`fn`, `struct`, `import`, `let`, `val`, `var`, `extern`), found {}",
                         other.describe()
                     ),
                 );
@@ -688,7 +688,7 @@ impl Parser {
                 false
             }
             _ => {
-                self.error(self.peek_span(), "expected `let` or `var`");
+                self.error(self.peek_span(), "expected `let`/`val` or `var`");
                 self.advance();
                 false
             }

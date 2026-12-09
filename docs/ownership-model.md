@@ -20,6 +20,22 @@ Rust 的心智负担主要来自三件事：
 
 ---
 
+## 1.5 可变性用 `val` / `var` 表达，不用 `&mut`
+
+Kotlin 的 `val` / `var` 已经把可变性表达清楚了，Wang 直接沿用：
+
+```wang
+val hp = 100;        // 不可变绑定（= let）
+var state = new Ctx { n: 0 };   // 可变绑定
+```
+
+- `val` 是 `let` 的别名，AST 与检查器完全一致；`wang format` 不改写关键字，两种写法都原样保留。
+- 没有任何位置的 `&mut`：可变性只存在于**绑定**（`var`）和**参数修饰**（`var`，`[planned]`）。
+- 对比 Rust：`let mut x = Foo; foo(&mut x);` → Wang `var x = Foo; reset(x);`（`reset(var c: Ctx)` 声明可变借用）。
+- 对比 Kotlin：`val`/`var` 一样；额外多了“单所有者”的移动规则，防止无 GC 下的悬垂。
+
+---
+
 ## 2. 五条规则（全部）
 
 1. **每个对象只有一个所有者。** `let b = a;` 把所有权从 `a` 移到 `b`，此后 `a` 失效。

@@ -1200,3 +1200,31 @@ fn main() {
     assert_eq!(code, 0);
     assert_eq!(out, "true false\n");
 }
+
+#[test]
+fn val_is_an_immutable_binding_like_let() {
+    let source = r#"
+fn main() {
+    val hp = 100;
+    val name = "Neko";
+    io.println("{name} {hp}");
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "Neko 100\n");
+}
+
+#[test]
+fn val_rejects_reassignment() {
+    let source = r#"
+fn main() {
+    val x = 1;
+    x = 2;
+}
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let err = build_sources("main.wang", &files).expect_err("val must be assignable only once");
+    let text = err.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("immutable"), "unexpected diagnostics: {text}");
+}

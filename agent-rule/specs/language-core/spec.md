@@ -24,6 +24,7 @@
 | R13-entry | `fn main` 与退出码 | [implemented] |
 | R14-diagnostics | 诊断格式 | [implemented] |
 | R15-coroutine-stmt | `go` 语句 | [planned] |
+| R16-val-alias | `val` 作为 `let` 的关键字别名（不可变绑定） | [implemented] |
 
 ---
 
@@ -51,11 +52,11 @@ Wang 源文件 MUST 使用扩展名 `.wang`，内容 MUST 为 UTF-8 文本，单
 
 ### R3-lex-keywords — 关键字集合 [implemented]
 
-词法分析器 MUST 识别且仅识别以下 24 个关键字：
+词法分析器 MUST 识别且仅识别以下 25 个关键字：
 
 ```
 as break class continue else extern false fn for hot if import in
-let new pub readonly return struct true var wang while
+let new pub readonly return struct true val var wang while
 ```
 
 - 依据：`crates/wang-core/src/lexer.rs`（`Kw` 映射与 `TokenKind::describe`）
@@ -241,3 +242,19 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 #### 场景
 - **Given** `fn work() { io.println("x") } fn main() { wang func work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
 - **Given** `go work();`，**When** 解析，**Then** 报错，`go` 不再是关键字。
+
+
+### R16-val-alias — `val` 作为 `let` 的关键字别名 [implemented]
+
+`val` MUST 被词法分析为 `TokenKind::Let`，与 `let` 产生完全相同的 AST（`Stmt::Let { mutable: false }`）与检查结果；MUST NOT 引入第二套绑定语义。
+
+- 依据：`crates/wang-core/src/lexer.rs` 关键字映射 `"val" => TokenKind::Let`；`crates/wang-core/src/parser.rs` 的 `parse_let(false)` 路径。
+- 约束 1：`val` 与 `let` 一样不可重新赋值，重赋值 MUST 报 `cannot assign to immutable variable ...; use var`。
+- 约束 2：可变性只存在于绑定（`var`）与参数修饰（`var`，`[planned]`）；Wang MUST NOT 引入 `&` / `&mut` 引用语法。
+- 约束 3：`wang format` 只归一缩进与空行，不重写关键字；`val` / `let` 按作者写法保留，格式化不得改变语义。
+- 约束 4：顶层 `val` 视为不可变全局（同 `let`）；`hot` 仍只能搭配 `var`。
+
+#### 场景
+- **Given** `fn main() { val hp = 100; io.println(\"{hp}\"); }`，**When** 运行，**Then** 输出 `100`。
+- **Given** `val x = 1; x = 2;`，**When** `wang check`，**Then** 报错信息含 `immutable`。
+- 测试：`crates/wang-core/tests/language.rs::val_is_an_immutable_binding_like_let`、`val_rejects_reassignment`。

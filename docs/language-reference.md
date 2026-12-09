@@ -103,6 +103,7 @@ let shader = r"vec3 p = position;";
 | `extern` | 声明外部函数（无函数体，以 `;` 结束） | `[implemented]` |
 | `pub` | 标记顶层项跨模块可见 | `[implemented]` |
 | `let` | 声明不可变绑定 | `[implemented]` |
+| `val` | `let` 的同义关键字（Kotlin 风格），不可变绑定 | `[implemented]` |
 | `var` | 声明可变绑定 | `[implemented]` |
 | `hot` | 标记热更全局（只能搭配 `var`） | `[implemented]`，见 [`./hot-reload.md`](./hot-reload.md) |
 | `if` | 条件分支 | `[implemented]` |
@@ -434,11 +435,14 @@ struct Enemy {
 
 ```wang
 let x = 1;                 // 不可变，类型推断
+val name = "Neko";         // 与 let 完全等价（Kotlin 风格别名）
 var y: int = 2;            // 可变，标注类型
 ```
 
-- `let` 不可重新赋值；`var` 可变。
+- `let` / `val` 不可重新赋值；`var` 可变。`val` 是 `let` 的关键字别名，AST 与检查器完全相同（`Stmt::Let { mutable: false }`）。
+- 可变性在**绑定**上，不在值或引用上：Wang 没有 `&` / `&mut`，也不允许把“借用”存下来；需要可变写 `var`，需要转移所有权直接赋值。
 - 类型标注可省略；带标注时按标注类型检查初始化表达式。
+- `wang format` 只做缩进/空行归一，不重写关键字：写成 `val` 就保留 `val`，写成 `let` 就保留 `let`。
 
 ### 6.2 赋值与复合赋值
 
