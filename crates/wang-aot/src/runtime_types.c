@@ -2612,3 +2612,1262 @@ int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h)
     return (int64_t)(intptr_t)s;
 }
 
+
+
+
+/* ------------------------------------------------------------------ */
+/* sys.* runtime for the AOT backend (filesystem / os / sockets)       */
+/*                                                                     */
+/* The interpreter implements `sys.fs_*`, `sys.os_*` in Rust            */
+/* (crates/wang-core/src/builtins.rs). Native builds need the same      */
+/* envelopes without a Rust runtime, so the primitives are reimplemented */
+/* here over kernel32. Semantics mirrored from the interpreter:         */
+/*   - every primitive returns { ok, kind, message, path, value }       */
+/*   - paths resolve against the sandbox root (cwd at first use)        */
+/*   - `..` / absolute escapes / symlink redirects -> SandboxViolation  */
+/*   - capabilities: read/write/traverse granted, delete revoked        */
+/* ------------------------------------------------------------------ */
+
+typedef struct TWangStr t_sys_wstr;
+
+extern void *CreateFileA(const char *name, unsigned long access, unsigned long share,
+                         void *sec, unsigned long disp, unsigned long flags, void *tmpl);
+extern int ReadFile(void *h, void *buf, unsigned long n, unsigned long *got, void *ov);
+extern int WriteFile(void *h, const void *buf, unsigned long n, unsigned long *put, void *ov);
+extern int CloseHandle(void *h);
+extern int DeleteFileA(const char *p);
+extern int RemoveDirectoryA(const char *p);
+extern int CreateDirectoryA(const char *p, void *sec);
+extern int MoveFileExA(const char *from, const char *to, unsigned long flags);
+extern int CopyFileA(const char *from, const char *to, int fail_if_exists);
+extern unsigned long GetFileAttributesA(const char *p);
+extern unsigned long GetCurrentDirectoryA(unsigned long n, char *b);
+extern unsigned long GetTempPathA(unsigned long n, char *b);
+extern int SetCurrentDirectoryA(const char *p);
+extern unsigned long GetEnvironmentVariableA(const char *n, char *b, unsigned long cap);
+extern char *GetEnvironmentStringsA(void);
+extern int FreeEnvironmentStringsA(char *p);
+extern unsigned long long GetTickCount64(void);
+extern void GetSystemTimeAsFileTime(void *ft);
+extern void *GetStdHandle(unsigned long which);
+extern void ExitProcess(unsigned int code);
+extern void *FindFirstFileA(const char *spec, void *data);
+extern int FindNextFileA(void *h, void *data);
+extern int FindClose(void *h);
+extern int CreateSymbolicLinkA(const char *link, const char *target, unsigned long flags);
+extern unsigned long GetLastError(void);
+extern int GetFileSizeEx(void *h, void *out);
+extern unsigned long GetLastError(void);
+extern int GetFileSizeEx(void *h, void *out);
+
+#define T_SYS_MAX_HANDLES 64
+#define T_SYS_PATH 1024
+#define T_FILE_ATTRIBUTE_DIRECTORY 0x10ul
+#define T_FILE_ATTRIBUTE_REPARSE 0x400ul
+#define T_INVALID_ATTRIBUTES 0xFFFFFFFFul
+
+static void *t_sys_handles[T_SYS_MAX_HANDLES];
+static char t_sys_root[T_SYS_PATH];
+static int t_sys_root_ready = 0;
+static int t_sys_cap_read = 1;
+static int t_sys_cap_write = 1;
+static int t_sys_cap_delete = 0;
+static int t_sys_cap_traverse = 1;
+static int64_t t_sys_next_id = 1;
+
+static int64_t t_sys_len(const char *s) {
+    int64_t n = 0;
+    if (s != 0) {
+        while (s[n] != 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+static char *t_sys_newbuf(void) { return (char *)t_alloc((t_u64)T_SYS_PATH); }
+static void t_sys_copy(char *dst, int64_t cap, const char *src) {
+    int64_t i = 0;
+    if (cap <= 0) {
+        return;
+    }
+    while (src != 0 && src[i] != 0 && i + 1 < cap) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = 0;
+}
+
+
+static int t_sys_lower(int c) {
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A' + 'a';
+    }
+    return c;
+}
+
+static int t_sys_is_sep(char c) { return c == '\\' || c == '/'; }
+
+static int t_sys_abs(const char *p) {
+    if (p == 0 || p[0] == 0) {
+        return 0;
+    }
+    if (t_sys_is_sep(p[0])) {
+        return 1;
+    }
+    if (p[0] != 0 && p[1] == ':') {
+        return 1;
+    }
+    return 0;
+}
+
+static int t_sys_eq_ci(const char *a, const char *b, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) {
+        if (t_sys_lower((unsigned char)a[i]) != t_sys_lower((unsigned char)b[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Lexically normalize `in` into `out` (drive + "\a\b"). Returns 0, or -1 when
+ * `..` climbs above the drive root. */
+static int t_sys_norm(const char *in, char *out, int64_t cap) {
+    int64_t o = 0;
+    int64_t i = 0;
+    if (cap < 4) {
+        return -1;
+    }
+    if (in[0] != 0 && in[1] == ':') {
+        out[o++] = in[0];
+        out[o++] = ':';
+        i = 2;
+    }
+    while (t_sys_is_sep(in[i])) {
+        ++i;
+    }
+    out[o++] = '\\';
+    int64_t seg_start = o;
+    while (in[i] != 0) {
+        while (t_sys_is_sep(in[i])) {
+            ++i;
+        }
+        if (in[i] == 0) {
+            break;
+        }
+        int64_t s = i;
+        while (in[i] != 0 && !t_sys_is_sep(in[i])) {
+            ++i;
+        }
+        int64_t n = i - s;
+        if (n == 1 && in[s] == '.') {
+            continue;
+        }
+        if (n == 2 && in[s] == '.' && in[s + 1] == '.') {
+            if (o <= seg_start) {
+                return -1;
+            }
+            /* drop the trailing separator then the previous segment */
+            --o;
+            while (o > seg_start && out[o - 1] != '\\') {
+                --o;
+            }
+            out[o] = 0;
+            continue;
+        }
+        if (o > 1 && out[o - 1] != '\\') {
+            out[o++] = '\\';
+        }
+        if (o + n + 1 >= cap) {
+            return -1;
+        }
+        for (int64_t k = 0; k < n; ++k) {
+            out[o++] = in[s + k];
+        }
+        out[o] = 0;
+    }
+    out[o] = 0;
+    if (o == 0) {
+        out[o++] = '\\';
+        out[o] = 0;
+    }
+    return 0;
+}
+
+static const char *t_sys_root_ptr(void) {
+    if (!t_sys_root_ready) {
+        static char tmp[T_SYS_PATH];
+        unsigned long n = GetCurrentDirectoryA(T_SYS_PATH - 1, tmp);
+        if (n == 0 || n >= T_SYS_PATH) {
+            tmp[0] = 0;
+        }
+        tmp[n < T_SYS_PATH ? n : T_SYS_PATH - 1] = 0;
+        t_sys_norm(tmp, t_sys_root, T_SYS_PATH);
+        t_sys_root_ready = 1;
+    }
+    return t_sys_root;
+}
+
+static int64_t t_sys_str(const char *s, int64_t n) {
+    return (int64_t)(intptr_t)t_wstr_new(s, n);
+}
+
+static slot_t t_sys_ok(slot_t value) { return t_env_map(1, "", "", "", value); }
+
+static slot_t t_sys_err(const char *kind, const char *message, const char *path) {
+    return t_env_map(0, kind, message, path != 0 ? path : "", 0);
+}
+
+static const char *t_sys_kind_of_error(unsigned long e) {
+    if (e == 2 || e == 3) return "NotFound";
+    if (e == 5) return "PermissionDenied";
+    if (e == 32) return "PermissionDenied";
+    if (e == 80 || e == 183) return "AlreadyExists";
+    if (e == 87 || e == 123 || e == 161 || e == 267 || e == 206) return "InvalidPath";
+    if (e == 112) return "IoError";
+    return "IoError";
+}
+
+static unsigned long t_sys_last_error(void) { return GetLastError(); }
+
+static slot_t t_sys_io_err(const char *path) {
+    unsigned long e = t_sys_last_error();
+    return t_sys_err(t_sys_kind_of_error(e), "filesystem operation failed", path);
+}
+
+/* Resolve a user path against the sandbox root. Returns 0 on success. On failure
+ * stores an envelope in `*err`. */
+static int t_sys_resolve(const char *input, char *out, slot_t *err) {
+    char *tmp = (char *)t_alloc((t_u64)T_SYS_PATH);
+    char *joined = (char *)t_alloc((t_u64)T_SYS_PATH);
+    char *root_norm = (char *)t_alloc((t_u64)T_SYS_PATH);
+    char *probe = (char *)t_alloc((t_u64)T_SYS_PATH);
+    const char *raw = input != 0 ? input : "";
+    int64_t len = t_sys_len(raw);
+    while (len > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
+        ++raw;
+        --len;
+    }
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) {
+        --len;
+    }
+    if (len == 0) {
+        *err = t_sys_err("InvalidPath", "empty path", "");
+        return -1;
+    }
+    t_sys_copy(tmp, T_SYS_PATH, raw);
+    tmp[len] = 0;
+    if (tmp[0] == '\\' && tmp[1] == '\\' && tmp[2] == '?' && tmp[3] == '\\') {
+        t_sys_copy(tmp, T_SYS_PATH, tmp + 4);
+    }
+    if (t_sys_abs(tmp)) {
+        t_sys_copy(joined, T_SYS_PATH, tmp);
+    } else {
+        t_sys_copy(joined, T_SYS_PATH, t_sys_root_ptr());
+        int64_t at = t_sys_len(joined);
+        if (at + 1 < T_SYS_PATH) {
+            joined[at++] = '\\';
+            joined[at] = 0;
+            t_sys_copy(joined + at, T_SYS_PATH - at, tmp);
+        }
+    }
+    if (t_sys_norm(joined, out, T_SYS_PATH) != 0) {
+        *err = t_sys_err("SandboxViolation", "path escapes the sandbox root", input);
+        return -1;
+    }
+    t_sys_norm(t_sys_root_ptr(), root_norm, T_SYS_PATH);
+    int64_t rn = t_sys_len(root_norm);
+    if (rn > 3 && root_norm[rn - 1] == '\\') {
+        --rn;
+    }
+    int inside = 0;
+    if (t_sys_len(out) >= rn && t_sys_eq_ci(out, root_norm, rn)) {
+        inside = (out[rn] == 0 || out[rn] == '\\');
+    }
+    if (!inside) {
+        *err = t_sys_err("SandboxViolation", "path escapes the sandbox root", input);
+        return -1;
+    }
+    if (!t_sys_cap_traverse) {
+        *err = t_sys_err("PermissionDenied", "traverse capability is revoked", input);
+        return -1;
+    }
+    /* Reject symlink / reparse redirects anywhere below the root. */
+    t_sys_copy(probe, T_SYS_PATH, out);
+    int64_t start = rn + 1;
+    for (int64_t i = start; probe[i] != 0; ++i) {
+        if (probe[i] != '\\') {
+            continue;
+        }
+        char saved = probe[i];
+        probe[i] = 0;
+        unsigned long attrs = GetFileAttributesA(probe);
+        probe[i] = saved;
+        if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0) {
+            *err = t_sys_err("SandboxViolation", "symlink escapes the sandbox root", input);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static slot_t t_sys_need(int cap, const char *path) {
+    if (cap == 0 && !t_sys_cap_read) {
+        return t_sys_err("PermissionDenied", "read capability is revoked", path);
+    }
+    if (cap == 1 && !t_sys_cap_write) {
+        return t_sys_err("PermissionDenied", "write capability is revoked", path);
+    }
+    if (cap == 2 && !t_sys_cap_delete) {
+        return t_sys_err("PermissionDenied", "delete capability is revoked", path);
+    }
+    return 0;
+}
+
+static int64_t t_sys_handle_add(void *h) {
+    if (h == 0 || h == (void *)(intptr_t)-1) {
+        return -1;
+    }
+    for (int64_t i = 0; i < T_SYS_MAX_HANDLES; ++i) {
+        if (t_sys_handles[i] == 0) {
+            t_sys_handles[i] = h;
+            return i + 1;
+        }
+    }
+    CloseHandle(h);
+    return -1;
+}
+
+static void *t_sys_handle_get(int64_t id) {
+    if (id <= 0 || id > T_SYS_MAX_HANDLES) {
+        return 0;
+    }
+    return t_sys_handles[id - 1];
+}
+
+static void t_sys_handle_drop(int64_t id) {
+    if (id >= 1 && id <= T_SYS_MAX_HANDLES) {
+        t_sys_handles[id - 1] = 0;
+    }
+}
+
+static char *t_sys_read_all(const char *path, int64_t *out_len) {
+    void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
+    if (h == (void *)(intptr_t)-1 || h == 0) {
+        return 0;
+    }
+    int64_t cap = 4096;
+    int64_t len = 0;
+    char *buf = (char *)t_alloc((t_u64)cap + 1u);
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            int64_t next = cap * 2;
+            char *grown = (char *)t_alloc((t_u64)next + 1u);
+            for (int64_t i = 0; i < len; ++i) {
+                grown[i] = buf[i];
+            }
+            buf = grown;
+            cap = next;
+        }
+        unsigned long got = 0;
+        if (!ReadFile(h, buf + len, 4096ul, &got, 0) || got == 0) {
+            break;
+        }
+        len += (int64_t)got;
+    }
+    CloseHandle(h);
+    buf[len] = 0;
+    *out_len = len;
+    return buf;
+}
+
+static int t_sys_write_all(const char *path, const char *data, int64_t n, int append) {
+    // Appending must use FILE_APPEND_DATA: with GENERIC_WRITE + OPEN_ALWAYS the
+    // file pointer starts at 0 and the write silently replaces the prefix.
+    unsigned long access = append ? 0x4ul : 0x40000000ul;
+    unsigned long disp = append ? 4ul : 2ul; /* OPEN_ALWAYS : CREATE_ALWAYS */
+    void *h = CreateFileA(path, access, 7ul, 0, disp, 0x80ul, 0);
+    if (h == (void *)(intptr_t)-1 || h == 0) {
+        return -1;
+    }
+    int64_t off = 0;
+    while (off < n) {
+        unsigned long put = 0;
+        unsigned long chunk = (unsigned long)(n - off > 65536 ? 65536 : n - off);
+        if (!WriteFile(h, data + off, chunk, &put, 0) || put == 0) {
+            CloseHandle(h);
+            return -1;
+        }
+        off += (int64_t)put;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+static const char *t_hex_digits = "0123456789abcdef";
+
+static int64_t t_sys_hex_enc(const unsigned char *in, int64_t n) {
+    char *buf = (char *)t_alloc((t_u64)n * 2u + 1u);
+    for (int64_t i = 0; i < n; ++i) {
+        buf[i * 2] = t_hex_digits[(in[i] >> 4) & 0xF];
+        buf[i * 2 + 1] = t_hex_digits[in[i] & 0xF];
+    }
+    buf[n * 2] = 0;
+    return t_sys_str(buf, n * 2);
+}
+
+static int t_sys_hex_val(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int t_sys_hex_dec(const char *s, int64_t n, unsigned char *out) {
+    if ((n & 1) != 0) {
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i += 2) {
+        int hi = t_sys_hex_val((unsigned char)s[i]);
+        int lo = t_sys_hex_val((unsigned char)s[i + 1]);
+        if (hi < 0 || lo < 0) {
+            return -1;
+        }
+        out[i / 2] = (unsigned char)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int64_t t_sys_now_ms(void) {
+    unsigned long long ft[2];
+    ft[0] = 0;
+    ft[1] = 0;
+    GetSystemTimeAsFileTime(ft);
+    /* 100ns ticks since 1601-01-01 -> ms since 1970-01-01 */
+    uint64_t ticks = (uint64_t)ft[0] | ((uint64_t)ft[1] << 32);
+    if (ticks < 116444736000000000ull) {
+        return 0;
+    }
+    return (int64_t)((ticks - 116444736000000000ull) / 10000ull);
+}
+
+static slot_t t_sys_stat_value(const char *path, int follow) {
+    unsigned long attrs = GetFileAttributesA(path);
+    if (attrs == T_INVALID_ATTRIBUTES) {
+        return t_sys_io_err(path);
+    }
+    (void)follow;
+    slot_t m = (slot_t)(intptr_t)wang_map_new();
+    int64_t size = 0;
+    int is_dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
+    int is_link = (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0;
+    if (!is_dir) {
+        void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
+        if (h != (void *)(intptr_t)-1 && h != 0) {
+            unsigned long long pair[2];
+            pair[0] = 0;
+            pair[1] = 0;
+            if (GetFileSizeEx(h, pair)) {
+                size = (int64_t)pair[0];
+            }
+            CloseHandle(h);
+        }
+    }
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("size", 4), t_json_int(size));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("is_file", 7),
+                  t_json_bool(!is_dir && !is_link));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("is_dir", 6), t_json_bool(is_dir));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("is_symlink", 10), t_json_bool(is_link));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("modified", 8),
+                  t_json_int(t_sys_now_ms()));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("permissions", 11), t_json_int(0644));
+    return t_sys_ok(m);
+}
+
+/* ---- walk ---------------------------------------------------------- */
+
+typedef struct {
+    char **items;
+    int64_t len;
+    int64_t cap;
+} t_sys_list;
+
+static void t_sys_list_push(t_sys_list *l, char *s) {
+    if (l->len == l->cap) {
+        int64_t next = l->cap == 0 ? 16 : l->cap * 2;
+        char **grown = (char **)t_alloc((t_u64)next * sizeof(char *));
+        for (int64_t i = 0; i < l->len; ++i) {
+            grown[i] = l->items[i];
+        }
+        l->items = grown;
+        l->cap = next;
+    }
+    l->items[l->len++] = s;
+}
+
+static int t_sys_str_cmp(const char *a, const char *b) {
+    int64_t i = 0;
+    while (a[i] != 0 && a[i] == b[i]) {
+        ++i;
+    }
+    return (int)((unsigned char)a[i]) - (int)((unsigned char)b[i]);
+}
+
+static void t_sys_list_sort(t_sys_list *l) {
+    for (int64_t i = 1; i < l->len; ++i) {
+        char *key = l->items[i];
+        int64_t j = i - 1;
+        while (j >= 0 && t_sys_str_cmp(l->items[j], key) > 0) {
+            l->items[j + 1] = l->items[j];
+            --j;
+        }
+        l->items[j + 1] = key;
+    }
+}
+
+static int t_sys_walk_into(const char *dir, const char *rel, t_sys_list *out, int depth) {
+    if (depth > 24) {
+        return 0;
+    }
+    static char spec[T_SYS_PATH];
+    t_sys_copy(spec, T_SYS_PATH, dir);
+    int64_t at = t_sys_len(spec);
+    if (at + 3 >= T_SYS_PATH) {
+        return -1;
+    }
+    spec[at++] = '\\';
+    spec[at++] = '*';
+    spec[at] = 0;
+    unsigned char data[592];
+    for (int64_t i = 0; i < 592; ++i) {
+        data[i] = 0;
+    }
+    void *h = FindFirstFileA(spec, data);
+    if (h == (void *)(intptr_t)-1 || h == 0) {
+        return -1;
+    }
+    for (;;) {
+        const char *name = (const char *)(data + 44);
+        unsigned long attrs = *(unsigned long *)data;
+        int skip = (name[0] == '.' && name[1] == 0) || (name[0] == '.' && name[1] == '.' && name[2] == 0);
+        if (!skip) {
+            static char child[T_SYS_PATH];
+            static char child_rel[T_SYS_PATH];
+            t_sys_copy(child, T_SYS_PATH, dir);
+            int64_t c = t_sys_len(child);
+            child[c++] = '\\';
+            t_sys_copy(child + c, T_SYS_PATH - c, name);
+            if (rel[0] == 0) {
+                t_sys_copy(child_rel, T_SYS_PATH, name);
+            } else {
+                t_sys_copy(child_rel, T_SYS_PATH, rel);
+                int64_t r = t_sys_len(child_rel);
+                child_rel[r++] = '/';
+                t_sys_copy(child_rel + r, T_SYS_PATH - r, name);
+            }
+            char *stored = (char *)t_alloc((t_u64)t_sys_len(child_rel) + 1u);
+            t_sys_copy(stored, t_sys_len(child_rel) + 1, child_rel);
+            t_sys_list_push(out, stored);
+            if ((attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                (attrs & T_FILE_ATTRIBUTE_REPARSE) == 0) {
+                t_sys_walk_into(child, child_rel, out, depth + 1);
+            }
+        }
+        if (!FindNextFileA(h, data)) {
+            break;
+        }
+    }
+    FindClose(h);
+    return 0;
+}
+
+/* ---- dispatch ------------------------------------------------------ */
+
+enum {
+    T_SYS_FS_NORMALIZE = 1,
+    T_SYS_FS_JOIN,
+    T_SYS_FS_IS_ABS,
+    T_SYS_FS_ROOT,
+    T_SYS_FS_SET_ROOT,
+    T_SYS_FS_READ_TEXT,
+    T_SYS_FS_READ_BYTES,
+    T_SYS_FS_WRITE_TEXT,
+    T_SYS_FS_WRITE_BYTES,
+    T_SYS_FS_APPEND_TEXT,
+    T_SYS_FS_WRITE_TEXT_ATOMIC,
+    T_SYS_FS_OPEN_READER,
+    T_SYS_FS_OPEN_WRITER,
+    T_SYS_FS_OPEN_APPEND,
+    T_SYS_FS_READ_CHUNK,
+    T_SYS_FS_WRITE_CHUNK,
+    T_SYS_FS_CLOSE,
+    T_SYS_FS_STAT,
+    T_SYS_FS_EXISTS,
+    T_SYS_FS_MKDIR,
+    T_SYS_FS_MKDIR_ALL,
+    T_SYS_FS_REMOVE,
+    T_SYS_FS_REMOVE_ALL,
+    T_SYS_FS_RENAME,
+    T_SYS_FS_COPY,
+    T_SYS_FS_WALK,
+    T_SYS_FS_TEMP_DIR,
+    T_SYS_FS_CREATE_TEMP,
+    T_SYS_FS_SYMLINK,
+    T_SYS_FS_LOCK,
+    T_SYS_FS_UNLOCK,
+    T_SYS_FS_GRANT,
+    T_SYS_FS_REVOKE,
+    T_SYS_FS_CAPS,
+    T_SYS_OS_ENV,
+    T_SYS_OS_ENV_ALL,
+    T_SYS_OS_ARGS,
+    T_SYS_OS_CWD,
+    T_SYS_OS_SET_CWD,
+    T_SYS_OS_NOW_MS,
+    T_SYS_OS_MONOTONIC_MS,
+    T_SYS_OS_PLATFORM,
+    T_SYS_OS_LOCALE,
+    T_SYS_OS_STDIO_WRITE,
+    T_SYS_OS_EXIT
+};
+
+static t_sys_wstr *t_sys_arg_str(slot_t a) { return (t_sys_wstr *)(intptr_t)a; }
+
+slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
+    (void)c;
+    static char path[T_SYS_PATH];
+    slot_t err = 0;
+    t_sys_wstr *sa = t_sys_arg_str(a);
+    t_sys_wstr *sb = t_sys_arg_str(b);
+
+    if (op == T_SYS_FS_NORMALIZE) {
+        {
+            static char out[T_SYS_PATH];
+            if (t_sys_norm(sa != 0 ? sa->data : "", out, T_SYS_PATH) != 0) {
+                return t_sys_err("InvalidPath", "cannot normalize path", sa != 0 ? sa->data : "");
+            }
+            return t_sys_ok(t_sys_str(out, t_sys_len(out)));
+        }
+    }
+    else if (op == T_SYS_FS_JOIN) {
+        {
+            static char out[T_SYS_PATH];
+            const char *x = sa != 0 ? sa->data : "";
+            const char *y = sb != 0 ? sb->data : "";
+            t_sys_copy(out, T_SYS_PATH, x);
+            int64_t n = t_sys_len(out);
+            if (n > 0 && !t_sys_is_sep(out[n - 1]) && y[0] != 0) {
+                out[n++] = '\\';
+            }
+            t_sys_copy(out + n, T_SYS_PATH - n, y);
+            return t_sys_ok(t_sys_str(out, t_sys_len(out)));
+        }
+    }
+    else if (op == T_SYS_FS_IS_ABS) {
+            return t_sys_ok(t_json_bool(t_sys_abs(sa != 0 ? sa->data : "")));
+    }
+    else if (op == T_SYS_FS_ROOT) {
+            return t_sys_ok(t_sys_str(t_sys_root_ptr(), t_sys_len(t_sys_root_ptr())));
+    }
+    else if (op == T_SYS_FS_SET_ROOT) {
+        {
+            const char *p = sa != 0 ? sa->data : "";
+            static char norm[T_SYS_PATH];
+            if (t_sys_norm(p, norm, T_SYS_PATH) != 0) {
+                return t_sys_err("InvalidPath", "cannot normalize path", p);
+            }
+            if (GetFileAttributesA(norm) == T_INVALID_ATTRIBUTES) {
+                return t_sys_err("NotFound", "sandbox root does not exist", p);
+            }
+            t_sys_copy(t_sys_root, T_SYS_PATH, norm);
+            t_sys_root_ready = 1;
+            return t_sys_ok(t_sys_str(t_sys_root, t_sys_len(t_sys_root)));
+        }
+    }
+    else if (op == T_SYS_FS_READ_TEXT || op == T_SYS_FS_READ_BYTES) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            slot_t cap_err = t_sys_need(0, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            int64_t len = 0;
+            char *data = t_sys_read_all(path, &len);
+            if (data == 0) {
+                return t_sys_io_err(raw);
+            }
+            if (op == T_SYS_FS_READ_BYTES) {
+                return t_sys_ok(t_sys_hex_enc((const unsigned char *)data, len));
+            }
+            return t_sys_ok(t_sys_str(data, len));
+        }
+    }
+    else if (op == T_SYS_FS_WRITE_TEXT || op == T_SYS_FS_APPEND_TEXT || op == T_SYS_FS_WRITE_TEXT_ATOMIC || op == T_SYS_FS_WRITE_BYTES) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            slot_t cap_err = t_sys_need(1, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            if (op == T_SYS_FS_WRITE_BYTES) {
+                const char *hex = sb != 0 ? sb->data : "";
+                int64_t hl = sb != 0 ? (int64_t)sb->len : 0;
+                int64_t dl = hl / 2;
+                unsigned char *bytes = (unsigned char *)t_alloc((t_u64)dl + 1u);
+                if (t_sys_hex_dec(hex, hl, bytes) != 0) {
+                    return t_sys_err("InvalidPath", "payload is not valid lowercase hex", raw);
+                }
+                if (t_sys_write_all(path, (const char *)bytes, dl, 0) != 0) {
+                    return t_sys_io_err(raw);
+                }
+                return t_sys_ok(0);
+            }
+            const char *text = sb != 0 ? sb->data : "";
+            int64_t tn = sb != 0 ? (int64_t)sb->len : 0;
+            if (op == T_SYS_FS_WRITE_TEXT_ATOMIC) {
+                static char tmp_path[T_SYS_PATH];
+                t_sys_copy(tmp_path, T_SYS_PATH, path);
+                int64_t at = t_sys_len(tmp_path);
+                char suffix[32];
+                int64_t s = 0;
+                suffix[s++] = '.';
+                suffix[s++] = 't';
+                suffix[s++] = 'm';
+                suffix[s++] = 'p';
+                suffix[s++] = '-';
+                int64_t id = t_sys_next_id++;
+                char digits[24];
+                int64_t d = 0;
+                if (id == 0) {
+                    digits[d++] = '0';
+                }
+                while (id > 0) {
+                    digits[d++] = (char)('0' + (id % 10));
+                    id /= 10;
+                }
+                while (d > 0) {
+                    suffix[s++] = digits[--d];
+                }
+                suffix[s] = 0;
+                t_sys_copy(tmp_path + at, T_SYS_PATH - at, suffix);
+                if (t_sys_write_all(tmp_path, text, tn, 0) != 0) {
+                    return t_sys_io_err(raw);
+                }
+                if (!MoveFileExA(tmp_path, path, 1ul)) {
+                    DeleteFileA(tmp_path);
+                    return t_sys_io_err(raw);
+                }
+                return t_sys_ok(0);
+            }
+            int append = op == T_SYS_FS_APPEND_TEXT;
+            if (t_sys_write_all(path, text, tn, append) != 0) {
+                return t_sys_io_err(raw);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_OPEN_READER || op == T_SYS_FS_OPEN_WRITER || op == T_SYS_FS_OPEN_APPEND) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            slot_t cap_err = t_sys_need(op == T_SYS_FS_OPEN_READER ? 0 : 1, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            void *h;
+            if (op == T_SYS_FS_OPEN_READER) {
+                h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
+            } else {
+                // FILE_APPEND_DATA (0x4) makes every WriteFile land at EOF:
+                // GENERIC_WRITE + OPEN_ALWAYS would seek to 0 and overwrite.
+                unsigned long access = op == T_SYS_FS_OPEN_APPEND ? 0x4ul : 0x40000000ul;
+                h = CreateFileA(path, access, 7ul, 0,
+                                op == T_SYS_FS_OPEN_WRITER ? 2ul : 4ul, 0x80ul, 0);
+            }
+            if (h == (void *)(intptr_t)-1 || h == 0) {
+                return t_sys_io_err(raw);
+            }
+            int64_t id = t_sys_handle_add(h);
+            if (id < 0) {
+                return t_sys_err("IoError", "too many open handles", raw);
+            }
+            return t_sys_ok(t_json_int(id));
+        }
+    }
+    else if (op == T_SYS_FS_READ_CHUNK) {
+        {
+            int64_t id = (int64_t)a;
+            int64_t max = (int64_t)b;
+            if (max <= 0) {
+                max = 65536;
+            }
+            void *h = t_sys_handle_get(id);
+            if (h == 0) {
+                return t_sys_err("InvalidPath", "handle is closed", "");
+            }
+            char *buf = (char *)t_alloc((t_u64)max + 1u);
+            unsigned long got = 0;
+            if (!ReadFile(h, buf, (unsigned long)max, &got, 0)) {
+                return t_sys_io_err("");
+            }
+            buf[got] = 0;
+            slot_t m = (slot_t)(intptr_t)wang_map_new();
+            wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("data", 4), t_sys_str(buf, (int64_t)got));
+            wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("eof", 3), t_json_bool(got == 0));
+            return t_sys_ok(m);
+        }
+    }
+    else if (op == T_SYS_FS_WRITE_CHUNK) {
+        {
+            int64_t id = (int64_t)a;
+            void *h = t_sys_handle_get(id);
+            if (h == 0) {
+                return t_sys_err("InvalidPath", "handle is closed", "");
+            }
+            int64_t n = sb != 0 ? (int64_t)sb->len : 0;
+            unsigned long put = 0;
+            if (n > 0 && (!WriteFile(h, sb->data, (unsigned long)n, &put, 0))) {
+                return t_sys_io_err("");
+            }
+            return t_sys_ok(t_json_int((int64_t)put));
+        }
+    }
+    else if (op == T_SYS_FS_CLOSE) {
+        {
+            int64_t id = (int64_t)a;
+            void *h = t_sys_handle_get(id);
+            if (h != 0) {
+                CloseHandle(h);
+                t_sys_handle_drop(id);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_STAT || op == T_SYS_FS_EXISTS || op == T_SYS_FS_WALK) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            slot_t cap_err = t_sys_need(0, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                if (op == T_SYS_FS_EXISTS) {
+                    return t_sys_ok(t_json_bool(0));
+                }
+                return err;
+            }
+            if (op == T_SYS_FS_STAT) {
+                return t_sys_stat_value(path, (int)b != 0);
+            }
+            if (op == T_SYS_FS_EXISTS) {
+                return t_sys_ok(t_json_bool(GetFileAttributesA(path) != T_INVALID_ATTRIBUTES));
+            }
+            t_sys_list list;
+            list.items = 0;
+            list.len = 0;
+            list.cap = 0;
+            if (t_sys_walk_into(path, "", &list, 0) != 0) {
+                return t_sys_io_err(raw);
+            }
+            t_sys_list_sort(&list);
+            slot_t arr = (slot_t)(intptr_t)wang_list_new();
+            for (int64_t i = 0; i < list.len; ++i) {
+                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new(list.items[i],
+                                                                 t_sys_len(list.items[i])));
+            }
+            return t_sys_ok(arr);
+        }
+    }
+    else if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            int is_delete = op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL;
+            slot_t cap_err = t_sys_need(is_delete ? 2 : 1, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL) {
+                if (op == T_SYS_FS_MKDIR) {
+                    if (!CreateDirectoryA(path, 0)) {
+                        unsigned long e = t_sys_last_error();
+                        if (e == 183) {
+                            return t_sys_err("AlreadyExists", "directory already exists", raw);
+                        }
+                        return t_sys_io_err(raw);
+                    }
+                } else {
+                    /* create every missing prefix */
+                    static char build[T_SYS_PATH];
+                    t_sys_copy(build, T_SYS_PATH, path);
+                    for (int64_t i = 3; build[i] != 0; ++i) {
+                        if (build[i] == '\\') {
+                            build[i] = 0;
+                            CreateDirectoryA(build, 0);
+                            build[i] = '\\';
+                        }
+                    }
+                    if (!CreateDirectoryA(path, 0)) {
+                        unsigned long e = t_sys_last_error();
+                        if (e != 183) {
+                            return t_sys_io_err(raw);
+                        }
+                    }
+                }
+                return t_sys_ok(0);
+            }
+            unsigned long attrs = GetFileAttributesA(path);
+            if (attrs == T_INVALID_ATTRIBUTES) {
+                return t_sys_io_err(raw);
+            }
+            int dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (is_delete) {
+                if (op == T_SYS_FS_REMOVE_ALL) {
+                    if (dir) {
+                        t_sys_list list;
+                        list.items = 0;
+                        list.len = 0;
+                        list.cap = 0;
+                        t_sys_walk_into(path, "", &list, 0);
+                        /* delete deepest first */
+                        t_sys_list_sort(&list);
+                        for (int64_t i = list.len - 1; i >= 0; --i) {
+                            static char full[T_SYS_PATH];
+                            t_sys_copy(full, T_SYS_PATH, path);
+                            int64_t at = t_sys_len(full);
+                            full[at++] = '\\';
+                            t_sys_copy(full + at, T_SYS_PATH - at, list.items[i]);
+                            unsigned long fa = GetFileAttributesA(full);
+                            if (fa != T_INVALID_ATTRIBUTES && (fa & T_FILE_ATTRIBUTE_DIRECTORY)) {
+                                RemoveDirectoryA(full);
+                            } else {
+                                DeleteFileA(full);
+                            }
+                        }
+                    }
+                }
+                int ok = dir ? RemoveDirectoryA(path) : DeleteFileA(path);
+                if (!ok) {
+                    return t_sys_io_err(raw);
+                }
+                return t_sys_ok(0);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_RENAME || op == T_SYS_FS_COPY) {
+        {
+            const char *from = sa != 0 ? sa->data : "";
+            const char *to = sb != 0 ? sb->data : "";
+            slot_t cap_err = t_sys_need(1, from);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            static char dst[T_SYS_PATH];
+            if (t_sys_resolve(from, path, &err) != 0) {
+                return err;
+            }
+            if (t_sys_resolve(to, dst, &err) != 0) {
+                return err;
+            }
+            if (op == T_SYS_FS_RENAME) {
+                if (!MoveFileExA(path, dst, 1ul)) {
+                    return t_sys_io_err(from);
+                }
+            } else {
+                if (!CopyFileA(path, dst, 0)) {
+                    return t_sys_io_err(from);
+                }
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_TEMP_DIR || op == T_SYS_FS_CREATE_TEMP) {
+        {
+            slot_t cap_err = t_sys_need(1, "");
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            // Interpreter parity: `<root>\.wang-tmp\<prefix>-<stamp>-<id>`.
+            // Built with plain loops over a heap buffer so the branch does not
+            // depend on t_sys_copy being emitted as a standalone function.
+            const char *root = t_sys_root_ptr();
+            char *name = t_sys_newbuf();
+            int64_t n = 0;
+            int64_t i = 0;
+            while (root[i] != 0 && n + 1 < T_SYS_PATH) {
+                name[n] = root[i];
+                ++n;
+                ++i;
+            }
+            const char *base_sfx = "\\" ".wang-tmp";
+            i = 0;
+            while (base_sfx[i] != 0 && n + 1 < T_SYS_PATH) {
+                name[n] = base_sfx[i];
+                ++n;
+                ++i;
+            }
+            name[n] = 0;
+            CreateDirectoryA(name, 0);
+            if (n + 1 < T_SYS_PATH) {
+                name[n] = '\\';
+                ++n;
+                name[n] = 0;
+            }
+            const char *prefix = sa != 0 ? sa->data : "tmp";
+            i = 0;
+            while (prefix[i] != 0 && n + 1 < T_SYS_PATH) {
+                name[n] = prefix[i];
+                ++n;
+                ++i;
+                name[n] = 0;
+            }
+            int64_t value = (int64_t)GetTickCount64();
+            int64_t pass = 0;
+            while (pass < 2) {
+                char digits[24];
+                int64_t d = 0;
+                if (n + 1 < T_SYS_PATH) {
+                    name[n] = '-';
+                    ++n;
+                    name[n] = 0;
+                }
+                if (value == 0) {
+                    digits[d] = '0';
+                    ++d;
+                }
+                while (value > 0 && d < 23) {
+                    digits[d] = (char)('0' + (value % 10));
+                    ++d;
+                    value /= 10;
+                }
+                while (d > 0 && n + 1 < T_SYS_PATH) {
+                    --d;
+                    name[n] = digits[d];
+                    ++n;
+                    name[n] = 0;
+                }
+                value = t_sys_next_id++;
+                ++pass;
+            }
+            if (op == T_SYS_FS_TEMP_DIR) {
+                if (!CreateDirectoryA(name, 0)) {
+                    return t_sys_io_err(prefix);
+                }
+            } else {
+                void *h = CreateFileA(name, 0x40000000ul, 7ul, 0, 2ul, 0x80ul, 0);
+                if (h == (void *)(intptr_t)-1 || h == 0) {
+                    return t_sys_io_err(prefix);
+                }
+                CloseHandle(h);
+            }
+            return t_sys_ok(t_sys_str(name, t_sys_len(name)));
+        }
+    }
+    else if (op == T_SYS_FS_SYMLINK) {
+        {
+            const char *target = sa != 0 ? sa->data : "";
+            const char *link = sb != 0 ? sb->data : "";
+            slot_t cap_err = t_sys_need(1, link);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(link, path, &err) != 0) {
+                return err;
+            }
+            unsigned long flags = 0;
+            static char target_path[T_SYS_PATH];
+            if (t_sys_resolve(target, target_path, &err) == 0) {
+                unsigned long attrs = GetFileAttributesA(target_path);
+                if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_DIRECTORY)) {
+                    flags = 1ul; /* SYMBOLIC_LINK_FLAG_DIRECTORY */
+                }
+            }
+            if (!CreateSymbolicLinkA(path, target, flags)) {
+                return t_sys_io_err(link);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_LOCK) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            slot_t cap_err = t_sys_need(1, raw);
+            if (cap_err != 0) {
+                return cap_err;
+            }
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            void *h = CreateFileA(path, 0x40000000ul, 7ul, 0, 4ul, 0x80ul, 0);
+            if (h == (void *)(intptr_t)-1 || h == 0) {
+                return t_sys_io_err(raw);
+            }
+            int64_t id = t_sys_handle_add(h);
+            if (id < 0) {
+                return t_sys_err("IoError", "too many open handles", raw);
+            }
+            return t_sys_ok(t_json_int(id));
+        }
+    }
+    else if (op == T_SYS_FS_UNLOCK) {
+        {
+            int64_t id = (int64_t)a;
+            void *h = t_sys_handle_get(id);
+            if (h != 0) {
+                CloseHandle(h);
+                t_sys_handle_drop(id);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_GRANT || op == T_SYS_FS_REVOKE) {
+        {
+            const char *cap = sa != 0 ? sa->data : "";
+            int on = op == T_SYS_FS_GRANT;
+            if (t_sys_len(cap) == 3 && cap[0] == 'a' && cap[1] == 'l' && cap[2] == 'l') {
+                t_sys_cap_read = on;
+                t_sys_cap_write = on;
+                t_sys_cap_delete = on;
+                t_sys_cap_traverse = on;
+                return t_sys_ok(0);
+            }
+            if (t_sys_len(cap) == 4 && cap[0] == 'r' && cap[1] == 'e' && cap[2] == 'a' && cap[3] == 'd') {
+                t_sys_cap_read = on;
+                return t_sys_ok(0);
+            }
+            if (t_sys_len(cap) == 5 && cap[0] == 'w') {
+                t_sys_cap_write = on;
+                return t_sys_ok(0);
+            }
+            if (t_sys_len(cap) == 6 && cap[0] == 'd') {
+                t_sys_cap_delete = on;
+                return t_sys_ok(0);
+            }
+            if (t_sys_len(cap) == 8 && cap[0] == 't') {
+                t_sys_cap_traverse = on;
+                return t_sys_ok(0);
+            }
+            return t_sys_err("InvalidPath", "unknown capability", cap);
+        }
+    }
+    else if (op == T_SYS_FS_CAPS) {
+        {
+            slot_t arr = (slot_t)(intptr_t)wang_list_new();
+            if (t_sys_cap_read) {
+                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new("read", 4));
+            }
+            if (t_sys_cap_write) {
+                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new("write", 5));
+            }
+            if (t_sys_cap_delete) {
+                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new("delete", 6));
+            }
+            if (t_sys_cap_traverse) {
+                wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new("traverse", 8));
+            }
+            return t_sys_ok(arr);
+        }
+    }
+    else if (op == T_SYS_OS_ENV) {
+        {
+            const char *name = sa != 0 ? sa->data : "";
+            static char buf[T_SYS_PATH];
+            unsigned long n = GetEnvironmentVariableA(name, buf, T_SYS_PATH);
+            if (n == 0 || n >= T_SYS_PATH) {
+                return t_sys_ok(t_sys_str("", 0));
+            }
+            buf[n] = 0;
+            return t_sys_ok(t_sys_str(buf, (int64_t)n));
+        }
+    }
+    else if (op == T_SYS_OS_ENV_ALL) {
+        {
+            slot_t arr = (slot_t)(intptr_t)wang_list_new();
+            char *block = GetEnvironmentStringsA();
+            if (block != 0) {
+                const char *p = block;
+                while (p[0] != 0) {
+                    int64_t n = t_sys_len(p);
+                    wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new(p, n));
+                    p += n + 1;
+                }
+                FreeEnvironmentStringsA(block);
+            }
+            return t_sys_ok(arr);
+        }
+    }
+    else if (op == T_SYS_OS_ARGS) {
+            return t_sys_ok((slot_t)wang_os_args());
+    }
+    else if (op == T_SYS_OS_CWD) {
+        {
+            slot_t env = (slot_t)wang_os_cwd();
+            return env;
+        }
+    }
+    else if (op == T_SYS_OS_SET_CWD) {
+        {
+            const char *raw = sa != 0 ? sa->data : "";
+            if (t_sys_resolve(raw, path, &err) != 0) {
+                return err;
+            }
+            if (!SetCurrentDirectoryA(path)) {
+                return t_sys_io_err(raw);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_OS_NOW_MS) {
+            return t_sys_ok(t_json_int(t_sys_now_ms()));
+    }
+    else if (op == T_SYS_OS_MONOTONIC_MS) {
+            return t_sys_ok(t_json_int((int64_t)GetTickCount64()));
+    }
+    else if (op == T_SYS_OS_PLATFORM) {
+            return t_sys_ok(t_sys_str("windows", 7));
+    }
+    else if (op == T_SYS_OS_LOCALE) {
+        {
+            char buf[64];
+            unsigned long n = GetEnvironmentVariableA("LANG", buf, 64);
+            if (n == 0 || n >= 64) {
+                t_sys_copy(buf, 64, "en-US");
+                n = 5;
+            }
+            buf[n] = 0;
+            return t_sys_ok(t_sys_str(buf, (int64_t)n));
+        }
+    }
+    else if (op == T_SYS_OS_STDIO_WRITE) {
+        {
+            const char *stream = sa != 0 ? sa->data : "";
+            int64_t n = sb != 0 ? (int64_t)sb->len : 0;
+            unsigned long which = (stream[0] == 's' && stream[1] == 't' && stream[2] == 'd' && stream[3] == 'e')
+                                      ? (unsigned long)-12
+                                      : (unsigned long)-11;
+            void *h = GetStdHandle(which);
+            if (h != 0 && n > 0) {
+                unsigned long put = 0;
+                WriteFile(h, sb->data, (unsigned long)n, &put, 0);
+            }
+            return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_OS_EXIT) {
+            ExitProcess((unsigned int)a);
+            return 0;
+    }
+    else {
+            return t_sys_err("IoError", "unknown sys operation", "");
+    }}

@@ -42,6 +42,7 @@ const IMAGE_FILE_LOCAL_SYMS_STRIPPED: u16 = 0x0008;
 const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001;
 const IMAGE_FILE_LARGE_ADDRESS_AWARE: u16 = 0x0020;
 
+const IDATA_RESERVE: u32 = 0x2000;
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x4000_0040;
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
@@ -684,7 +685,7 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
 
     // Lay out section RVA bases. `.idata` is filled after this pass, so reserve
     // a fixed upper bound up front; the runtime data lives in that reservation.
-    let idata_reserve: u32 = 0x800;
+    let idata_reserve: u32 = IDATA_RESERVE;
     // `.reloc` blocks are also built after this pass; reserve one page so it
     // cannot collapse onto the following section's RVA.
     let reloc_reserve: u32 = 0x400;
@@ -701,7 +702,7 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
             // end of the section. The loader zero-fills past SizeOfRawData.
             sec.span_end.max(sec.data.len() as u32)
         } else if name == ".idata" {
-            idata_reserve
+            IDATA_RESERVE
         } else if name == ".reloc" {
             reloc_reserve
         } else {
@@ -1002,19 +1003,7 @@ fn build_import_data(
         buf.push(0);
     }
 
-    // ILT / IAT share one 8-byte-aligned array, plus the null terminator.
-    while buf.len() % 8 != 0 {
-        buf.push(0);
-    }
-    let ilt_rva = base + buf.len() as u32;
-    for (ii, rva) in name_rva.iter().enumerate() {
-        buf.extend_from_slice(&(*rva as u64).to_le_bytes());
-        imports[ii].iat_rva = ilt_rva + ii as u32 * 8;
-    }
-    buf.extend_from_slice(&0u64.to_le_bytes());
-    idata.iat_rva = ilt_rva;
-
-    // Group descriptors by DLL, in first-appearance order.
+    // Group by DLL, in first-appearance order.
     let mut dll_order: Vec<&'static str> = Vec::new();
     let mut dll_members: HashMap<&str, Vec<usize>> = HashMap::new();
     for (ii, imp) in imports.iter().enumerate() {
@@ -1024,8 +1013,39 @@ fn build_import_data(
         dll_members.entry(imp.dll).or_default().push(ii);
     }
 
-    let mut desc_rva: Vec<u32> = Vec::new();
+    // Per-DLL import lookup table (read-only name thunks) followed by per-DLL
+    // IAT (the slots the loader patches). The loader walks each array until a
+    // null entry, so every DLL needs its own terminated block: a single shared
+    // array that interleaves libraries hands kernel32 the name of a ws2_32
+    // export and the process dies with STATUS_ENTRYPOINT_NOT_FOUND.
+    let mut dll_ilt: Vec<u32> = Vec::with_capacity(dll_order.len());
     for dll in &dll_order {
+        while buf.len() % 8 != 0 {
+            buf.push(0);
+        }
+        dll_ilt.push(base + buf.len() as u32);
+        for &ii in dll_members.get(*dll).unwrap() {
+            buf.extend_from_slice(&(name_rva[ii] as u64).to_le_bytes());
+        }
+        buf.extend_from_slice(&0u64.to_le_bytes());
+    }
+
+    let mut dll_iat: Vec<u32> = Vec::with_capacity(dll_order.len());
+    for dll in &dll_order {
+        while buf.len() % 8 != 0 {
+            buf.push(0);
+        }
+        dll_iat.push(base + buf.len() as u32);
+        for &ii in dll_members.get(*dll).unwrap() {
+            imports[ii].iat_rva = base + buf.len() as u32;
+            buf.extend_from_slice(&(name_rva[ii] as u64).to_le_bytes());
+        }
+        buf.extend_from_slice(&0u64.to_le_bytes());
+    }
+    idata.iat_rva = dll_iat.first().copied().unwrap_or(0);
+
+    let mut desc_rva: Vec<u32> = Vec::new();
+    for (di, dll) in dll_order.iter().enumerate() {
         // DLL name, 2-byte aligned.
         while buf.len() % 2 == 1 {
             buf.push(0);
@@ -1034,22 +1054,28 @@ fn build_import_data(
         buf.extend_from_slice(dll.as_bytes());
         buf.push(0);
 
-        // One descriptor per DLL. Thunk pointers per member are already in the
-        // shared ILT/IAT array; descriptor FirstThunk points at that DLL's
-        // first slot.
-        let members = dll_members.get(*dll).unwrap();
-        let first = members[0];
         desc_rva.push(base + buf.len() as u32);
-        buf.extend_from_slice(&imports[first].iat_rva.to_le_bytes()); // OriginalFirstThunk
+        buf.extend_from_slice(&dll_ilt[di].to_le_bytes()); // OriginalFirstThunk
         buf.extend_from_slice(&0u32.to_le_bytes()); // TimeDateStamp
         buf.extend_from_slice(&0u32.to_le_bytes()); // ForwarderChain
         buf.extend_from_slice(&dll_rva.to_le_bytes()); // Name
-        buf.extend_from_slice(&imports[first].iat_rva.to_le_bytes()); // FirstThunk
+        buf.extend_from_slice(&dll_iat[di].to_le_bytes()); // FirstThunk
     }
     // Null terminator descriptor.
     buf.extend_from_slice(&[0u8; 20]);
 
     idata.data = buf;
+    // The section RVA was reserved before the table contents were known; a
+    // larger import set must fail loudly instead of silently running past the
+    // reservation into unmapped space (the loader then reports
+    // STATUS_ENTRYPOINT_NOT_FOUND on a garbage name).
+    if idata.data.len() as u32 > IDATA_RESERVE {
+        return Err(AotError::linker_internal(format!(
+            "import table needs {} bytes but only {} are reserved",
+            idata.data.len(),
+            IDATA_RESERVE
+        )));
+    }
     idata.desc_rva = desc_rva.first().copied().unwrap_or(0);
     Ok(())
 }
@@ -1155,16 +1181,19 @@ fn write_pe(
     image[fh + 12..fh + 16].copy_from_slice(&0u32.to_le_bytes());
     image[fh + 16..fh + 18].copy_from_slice(&opt_hdr_size.to_le_bytes());
 
-    // File characteristics. In relocatable mode the base-relocation directory
-    // lets the loader rebase the image; in stripped mode we keep DYNAMIC_BASE
-    // off and pin the preferred base (the historical hello fix).
+    // File characteristics. The generated code embeds many absolute 32-bit
+    // addresses (switch-free if-chains still take ADDR32 references to statics,
+    // string literals and data), but .reloc only carries ADDR64 entries. A
+    // DYNAMIC_BASE image that the loader actually rebases therefore leaves every
+    // ADDR32 value pointing at the old base, which silently corrupts data
+    // pointers (observed as writes into unmapped pages). Pin the image instead:
+    // mark relocations stripped so the loader maps it at IMAGE_BASE.
     let mut chars = IMAGE_FILE_EXECUTABLE_IMAGE
         | IMAGE_FILE_LARGE_ADDRESS_AWARE
         | IMAGE_FILE_LINE_NUMS_STRIPPED
-        | IMAGE_FILE_LOCAL_SYMS_STRIPPED;
-    if !relocatable {
-        chars |= IMAGE_FILE_RELOCS_STRIPPED;
-    }
+        | IMAGE_FILE_LOCAL_SYMS_STRIPPED
+        | IMAGE_FILE_RELOCS_STRIPPED;
+    let _ = relocatable;
     image[fh + 18..fh + 20].copy_from_slice(&chars.to_le_bytes());
 
     let oh = 0x58;
@@ -1180,8 +1209,9 @@ fn write_pe(
     put32(&mut image, oh + 56, image_size(out, &order)); // SizeOfImage
     put32(&mut image, oh + 60, headers_size); // SizeOfHeaders
     put16(&mut image, oh + 68, IMAGE_SUBSYSTEM_WINDOWS_CUI); // Subsystem
-    // NX compat; enable DYNAMIC_BASE only when a reloc directory is present.
-    let dll_chars: u16 = 0x100 | if relocatable { 0x0040 } else { 0 };
+    // NX compat only: never advertise DYNAMIC_BASE (see the characteristics
+    // note above — ADDR32 references are not covered by the reloc directory).
+    let dll_chars: u16 = 0x100;
     put16(&mut image, oh + 70, dll_chars);
     put64(&mut image, oh + 72, 0x100000); // StackReserve
     put64(&mut image, oh + 80, 0x1000); // StackCommit
@@ -1195,7 +1225,11 @@ fn write_pe(
         put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8, idata.desc_rva);
         put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8 + 4, (20 * (dll_count(imports) + 1)) as u32);
         put32(&mut image, dir + IMAGE_DIRECTORY_IAT * 8, idata.iat_rva);
-        put32(&mut image, dir + IMAGE_DIRECTORY_IAT * 8 + 4, imports.len() as u32 * 8);
+        put32(
+            &mut image,
+            dir + IMAGE_DIRECTORY_IAT * 8 + 4,
+            ((imports.len() + dll_count(imports)) * 8) as u32,
+        );
     }
 
     let reloc_sec = out.get(".reloc").unwrap();
