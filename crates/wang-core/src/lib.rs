@@ -26,6 +26,7 @@ pub mod wanglib;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+pub mod ownership;
 
 pub use checker::{check, CheckedProject, ModuleUnit};
 pub use analysis::{AnalysisSink, AnalysisState};

@@ -1,0 +1,101 @@
+# Wang 所有权模型（owned 模式，无 GC）
+
+> 状态：`[partial]`。静态检查 v0 已落地：`wang check <path> --ownership` 报 `E_MOVE_USE`（use-after-move），测试见 `crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
+> 运行时 arena、`take`/`clone` 语法、借用逃逸检查仍为 `[planned]`，见 `agent-rule/specs/gc-free-mode/spec.md`。
+> 目标：给游戏引擎与超高性能系统用，**没有 GC 停顿**，但比 Rust 心智负担低。
+
+---
+
+## 1. 为什么不照抄 Rust
+
+Rust 的心智负担主要来自三件事：
+
+| Rust 的机制 | 代价 | Wang 的替代 |
+| --- | --- | --- |
+| 显式生命周期 `'a` | 每个含引用的类型/函数都要标注 | **不要引用类型**。对象只有“所有权”一种形态，区域由编译器推断 |
+| `&` / `&mut` 到处出现 | 调用点全是符号噪音 | **参数默认借用（只读）**，写操作显式标 `var` |
+| `&mut` 独占 + NLL 借用检查 | 借用跨语句、跨结构体字段时难推理 | 借用**不跨语句存活**，不能存进字段/容器；需要长生命周期就转移所有权 |
+
+结论：Wang 不引入引用类型。要么拥有（`let a = obj`），要么临时借来看一眼（调用参数）。没有第三种。
+
+---
+
+## 2. 五条规则（全部）
+
+1. **每个对象只有一个所有者。** `let b = a;` 把所有权从 `a` 移到 `b`，此后 `a` 失效。
+2. **参数默认借用，不转移。** `fn draw(s: Sprite)` 里 `s` 是只读视图；调用方仍然拥有它。要拿走，写 `fn consume(take s: Sprite)`（`[planned]` 语法）。
+3. **借用不跨语句。** 借来的东西不能存进字段、容器、闭包或返回值；编译器报 `E_BORROW_ESCAPE`。需要留下就转移所有权。
+4. **返回即转移。** `return local` 把所有权交给调用方，不需要任何标注。
+5. **arena 是作用域，不是堆。** `arena { ... }` 内分配的所有对象在块结束时整体释放（O(1) 指针回退），不能逃逸；要逃逸写 `escape(value)` 做一次深拷贝。
+
+没有第 6 条。没有生命周期参数，没有 `'static`，没有 borrow checker 的“这个借用活了多久”。
+
+---
+
+## 3. 写法对照
+
+```wang
+// 所有
+let a = new Ctx { n: 0 };
+let b = a;          // 移动：a 之后不可用
+b.n = 1;            // ok
+
+// 借用（默认）
+fn tick(c: Ctx) { }  // c 只读借用，不消耗
+tick(b);             // b 仍可用
+
+// 需要可变借用
+fn reset(var c: Ctx) { c.n = 0; }   // [planned]
+reset(b);                            // 独占借用，调用期间不能再用 b
+
+// 需要留下引用 → 直接转移
+let owned = b;       // b 失效，owned 拥有
+
+// 每帧 arena（引擎热路径）
+arena frame {
+    let v = new Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+    // ... 本帧所有临时对象
+}   // 整块释放，零 GC
+```
+
+Rust 里需要写 `fn tick<'a>(c: &'a Ctx)`，Wang 里什么都不用写。
+
+---
+
+## 4. 诊断码
+
+| 码 | 含义 | 状态 |
+| --- | --- | --- |
+| `E_MOVE_USE` | 使用已移动的值 | 已实现（v0，`--ownership`） |
+| `E_BORROW_ESCAPE` | 借用逃逸（存字段/容器/返回值/跨 yield） | 预留，未触发 |
+| `E_ALLOC_IN_NOGC` | `#nogc` 函数里出现无法证明走 arena 的隐式分配 | 规划 |
+| `E_ARENA_ESCAPE` | arena 内对象逃逸出作用域 | 规划 |
+
+v0 的保守策略：`if` 分支里发生移动，汇合后一律视为已移动（宁可多报，不放过 use-after-move）。参数不参与移动判定。
+
+---
+
+## 5. 引擎怎么用
+
+| 层 | 模式 | 说明 |
+| --- | --- | --- |
+| 帧内热路径（ECS 更新、粒子、动画采样） | `#nogc` + 帧 arena | 每帧一个 arena，块结束整体释放；禁止堆分配 |
+| 资源/句柄（纹理、网格、音频） | 单一所有者 + 句柄池 | `Res<T>` 句柄是整数，不参与所有权；真实对象由资源管理器独占 |
+| 编辑器 / UI / 工具 | 托管模式（GC） | 开发期不追求确定性，写得快 |
+| 热更模块 | 解释执行 + 所有权规则同语义 | 模块卸载时整块 arena 释放，天然无悬垂 |
+
+性能门禁（`PLAN-2.0.md` §5）：`--gc=off` 下 10 万实体、每帧 1 万次更新，p99 帧时间 ≤ 托管模式 50%，`gc.collect` 调用 0 次。
+
+---
+
+## 6. 实现路线
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| v0 | `wang check --ownership`：`let b = a` 移动 + use-after-move 检测 + 测试 | `[implemented]` 2026-12-09 |
+| v1 | `take` / `var` 参数修饰、`clone` 显式深拷贝、借用逃逸检查 | `[planned]` |
+| v2 | 解释器 arena 分配器、`arena { }` 语句、`E_ALLOC_IN_NOGC` | `[planned]` |
+| v3 | AOT 侧 arena + 零分配验证（`wang bench --alloc`） | `[planned]` |
+| v4 | `#nogc` 模块默认开启，BlackEngine 热路径迁移 | `[planned]` |
+
+默认模式不变：引用计数 + 循环回收。owned 模式是显式选择，不破坏现有代码。

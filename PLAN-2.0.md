@@ -112,6 +112,12 @@ oar ship <id> --fast        # 跑 project.json 的 ship.steps，成功即归档
 
 ## 5. 无 GC 模式：为引擎准备的确定性内存
 
+设计细则见 [`docs/ownership-model.md`](./docs/ownership-model.md)；契约见 `agent-rule/specs/gc-free-mode/spec.md` N1–N9。
+
+一句话模型：**单一所有者 + 参数默认借用 + 借用不跨语句 + arena 作用域**。不引入 Rust 的生命周期标注与 `&`/`&mut` 语法噪音，规则只有 5 条。
+
+状态：`wang check --ownership` v0 已落地（`E_MOVE_USE` + CLI 测试）；`take`/`var`/`clone`、arena 运行时、`E_ALLOC_IN_NOGC` 为 `[planned]`。
+
 引擎不能接受“某帧 GC 跑了 8 ms”。方案是**双模式同语义**：
 
 | 模式 | 语法 / 开关 | 语义 |

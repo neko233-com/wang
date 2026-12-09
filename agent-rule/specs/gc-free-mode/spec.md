@@ -15,6 +15,8 @@
 | N5-boundary | `@gc` 逃逸与 arena→GC 深拷贝 | [planned] |
 | N6-determinism | 每帧分配量可测、帧时间可预测 | [planned] |
 | N7-parity | 同源码在两种模式下行为一致（除分配策略） | [planned] |
+| N8-ownership | 单一所有者 + 借用默认的所有权模型（`--ownership`） | [partial]（v0：`E_MOVE_USE`） |
+| N9-clone-take | `clone` 显式深拷贝、`take` / `var` 参数修饰 | [planned] |
 
 ## 约束
 
@@ -24,3 +26,19 @@
 - **N7** 同一 `.wang` 的 stdout MUST 在两种模式下逐字节一致；差异只允许出现在分配统计接口。
 - **N6** `wang bench --alloc` MUST 输出每帧 alloc/free 字节数与峰值；确定性回归超过 5% 视为失败。
 - **逃生舱**：`@gc` 函数回托管模式，跨边界值 MUST 深拷贝，禁止 arena 指针逃逸到 GC 堆。
+
+## N8 — 所有权模型（单一所有者，无生命周期标注）
+
+设计参考见 `docs/ownership-model.md`。MUST 满足：
+
+1. **不引入引用类型**：对象只有“所有者”一种形态，区域由分析推断；禁止要求用户写生命周期参数。
+2. **移动可见**：`let b = a;` / `a = b` 把所有权从 `a` 移到 `b`，`a` 之后使用 MUST 报 `E_MOVE_USE`（含 span 与 name），不得运行期 panic。
+3. **参数默认借用**：函数参数是只读借用，传参不转移所有权；可变借用需 `var` 修饰（v1）。
+4. **借用不跨语句**：借用存入字段/容器/返回值/闭包 MUST 报 `E_BORROW_ESCAPE`（v1），不得产生悬垂。
+5. **返回即转移**：`return local` 把所有权交给调用方，无需标注。
+6. **保守合并**：控制流分支内的移动在汇合后视为已移动；allowed to over-report, never under-report.
+7. **opt-in**：默认模式（引用计数 + 循环回收）行为不变；`--ownership` 只做静态检查，不改变运行语义。
+
+证据：`crates/wang-core/src/ownership.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
+状态：v0 `[implemented]`（E_MOVE_USE）；`take` / `var` / `clone` / `E_BORROW_ESCAPE` 为 `[planned]`。
+

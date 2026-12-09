@@ -63,6 +63,9 @@ enum Command {
         /// Diagnostic output format: `text` (default) or `json`.
         #[arg(long, default_value = "text")]
         error_format: String,
+        /// Analyze the program under the single-owner (no-GC) model.
+        #[arg(long)]
+        ownership: bool,
     },
     /// Format Wang sources in place. Use `--check` to verify without writing.
     Format {
@@ -329,8 +332,8 @@ fn main() {
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
-        Command::Check { path, all, profile, error_format } => {
-            cmd_check(&path, all, profile.as_deref(), &error_format)
+        Command::Check { path, all, profile, error_format, ownership } => {
+            cmd_check(&path, all, profile.as_deref(), &error_format, ownership)
         }
         Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildCpp {
@@ -1045,17 +1048,21 @@ fn cmd_check(
     all: bool,
     module_profile: Option<&str>,
     error_format: &str,
+    ownership: bool,
 ) -> Result<(), String> {
     if !all {
-        return cmd_check_one(path, module_profile, error_format);
+        return cmd_check_one(path, module_profile, error_format, ownership);
     }
-    run_workspace(path, |member| cmd_check_one(&member.root, module_profile, error_format))
+    run_workspace(path, |member| {
+        cmd_check_one(&member.root, module_profile, error_format, ownership)
+    })
 }
 
 fn cmd_check_one(
     path: &Path,
     module_profile: Option<&str>,
     error_format: &str,
+    ownership: bool,
 ) -> Result<(), String> {
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
@@ -1067,6 +1074,17 @@ fn cmd_check_one(
                 build.program.functions.len(),
                 build.program.structs.len()
             );
+            if ownership {
+                let diags = wang_core::ownership::check(&build.program);
+                if !diags.is_empty() {
+                    emit_diagnostics(&diags, error_format);
+                    return Err(format!(
+                        "ownership check failed: {} violation(s)",
+                        diags.len()
+                    ));
+                }
+                println!("ownership: ok (single-owner model)");
+            }
             Ok(())
         }
         Err(diags) => {

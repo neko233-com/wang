@@ -500,3 +500,47 @@ fn build_bin_vm_flag_keeps_the_embedded_bundle() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hello wang, total = 10");
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn ownership_check_flags_use_after_move() {
+    let dir = scratch("ownership");
+    let bad = dir.join("bad.wang");
+    std::fs::write(
+        &bad,
+        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    io.println(\"{touch(a)}\");\n}\n",
+    )
+    .expect("write bad.wang");
+    let out = wang()
+        .arg("check")
+        .arg(&bad)
+        .arg("--ownership")
+        .output()
+        .expect("run wang check --ownership");
+    assert!(!out.status.success(), "expected owned-mode violation to fail");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("E_MOVE_USE"), "missing E_MOVE_USE: {text}");
+
+    let good = dir.join("good.wang");
+    std::fs::write(
+        &good,
+        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    io.println(\"{touch(b)}\");\n}\n",
+    )
+    .expect("write good.wang");
+    let ok = wang()
+        .arg("check")
+        .arg(&good)
+        .arg("--ownership")
+        .output()
+        .expect("run wang check --ownership");
+    assert!(
+        ok.status.success(),
+        "clean program rejected: {}{}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("ownership: ok"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
