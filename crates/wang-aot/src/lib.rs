@@ -33,6 +33,7 @@ use wang_core::types::Type;
 mod linker;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
+const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
 
 /// Why a native `build-bin` build failed.
 ///
@@ -163,6 +164,27 @@ impl ClTy {
     }
 }
 
+/// Types that AOT passes around as a 64-bit handle (pointer to a runtime
+/// object). Scalars stay unboxed inside the generated code.
+fn is_handle_type(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::List(_)
+            | Type::Map(_, _)
+            | Type::Set(_)
+            | Type::Queue(_)
+            | Type::Array(_)
+            | Type::ReadOnlyList(_)
+            | Type::ReadOnlyMap(_, _)
+            | Type::ReadOnlySet(_)
+            | Type::Json
+            | Type::Any
+            | Type::TypeParam
+            | Type::Fn(_, _)
+    )
+}
+
 fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
@@ -171,9 +193,10 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str => ClTy::I64,
         Type::Channel(_) | Type::Task | Type::Cancellation => ClTy::I64,
+        other if is_handle_type(other) => ClTy::I64,
         other => {
             return Err(format!(
-            "AOT does not support type `{}` yet (supported: void, bool, integers, floats, string)",
+            "AOT does not support type `{}` yet (supported: void, bool, integers, floats, string, objects, containers)",
             other
         ))
         }
@@ -192,8 +215,16 @@ fn symbol_for(key: &str) -> String {
     out
 }
 
+fn is_method_key(key: &str) -> bool {
+    key.split("::").count() == 3
+}
+
 fn signature_for(f: &FnDef, call_conv: CallConv) -> Result<Signature, String> {
     let mut sig = Signature::new(call_conv);
+    if is_method_key(&f.key) {
+        // The receiver (`self`) is an implicit first parameter.
+        sig.params.push(AbiParam::new(types::I64));
+    }
     for (name, ty) in &f.params {
         let ct = cl_type(ty)?
             .ok_or_else(|| format!("AOT function `{}` has a void parameter `{}`", f.name, name))?;
@@ -212,6 +243,7 @@ fn c_type_for(ty: &Type) -> Result<&'static str, String> {
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "int64_t",
         Type::Float(_) | Type::LitFloat(_) => "double",
         Type::Str | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
+        other if is_handle_type(other) => "int64_t",
         other => {
             return Err(format!(
                 "AOT task entry cannot marshal parameter type `{}` yet",
@@ -224,6 +256,8 @@ fn c_type_for(ty: &Type) -> Result<&'static str, String> {
 struct Runtime {
     str_new: FuncId,
     str_concat: FuncId,
+    str_concat_imm: FuncId,
+    rt_free: FuncId,
     str_from_int: FuncId,
     str_from_float: FuncId,
     str_from_bool: FuncId,
@@ -266,7 +300,91 @@ struct Runtime {
     test_run: FuncId,
     hex_encode: FuncId,
     hex_decode: FuncId,
+    math_pow: FuncId,
+    math_log: FuncId,
+    sha256_text: FuncId,
+    sha1_text: FuncId,
+    sha256_bytes: FuncId,
+    sha1_bytes: FuncId,
+    hmac_sha256: FuncId,
+    hmac_sha256_hex: FuncId,
+    pbkdf2_sha256: FuncId,
+    pbkdf2_sha256_hex: FuncId,
+    fs_mkdir: FuncId,
+    os_cwd: FuncId,
+    http_response: FuncId,
+    os_args: FuncId,
+    b64_encode: FuncId,
+    b64_decode: FuncId,
+    uuid_new: FuncId,
+    uuid_v7: FuncId,
     plugin: Option<FuncId>,
+    obj_new: FuncId,
+    obj_get: FuncId,
+    obj_set: FuncId,
+    obj_set_type: FuncId,
+    obj_type: FuncId,
+    list_new: FuncId,
+    list_push: FuncId,
+    list_pop: FuncId,
+    list_get: FuncId,
+    list_set: FuncId,
+    list_len: FuncId,
+    list_insert: FuncId,
+    list_remove: FuncId,
+    list_contains: FuncId,
+    list_clear: FuncId,
+    map_new: FuncId,
+    map_set: FuncId,
+    map_get: FuncId,
+    map_has: FuncId,
+    map_remove: FuncId,
+    map_len: FuncId,
+    map_keys: FuncId,
+    set_new: FuncId,
+    set_add: FuncId,
+    set_has: FuncId,
+    set_remove: FuncId,
+    set_len: FuncId,
+    queue_new: FuncId,
+    queue_push: FuncId,
+    queue_pop: FuncId,
+    queue_peek: FuncId,
+    queue_len: FuncId,
+    mock_set: FuncId,
+    mock_get: FuncId,
+    mock_has: FuncId,
+    mock_clear: FuncId,
+    gc_collect: FuncId,
+    f64_bits: FuncId,
+    bits_f64: FuncId,
+    json_parse: FuncId,
+    json_get: FuncId,
+    json_set: FuncId,
+    json_type: FuncId,
+    json_stringify: FuncId,
+    json_get_path: FuncId,
+    json_from_i64: FuncId,
+    json_as_i64: FuncId,
+    json_from_bool: FuncId,
+    json_as_bool: FuncId,
+    json_from_f64: FuncId,
+    json_as_f64: FuncId,
+    yaml_parse: FuncId,
+    str_len: FuncId,
+    str_contains: FuncId,
+    str_starts: FuncId,
+    str_ends: FuncId,
+    str_index_of: FuncId,
+    str_substr: FuncId,
+    str_replace: FuncId,
+    str_upper: FuncId,
+    str_lower: FuncId,
+    str_trim: FuncId,
+    str_split: FuncId,
+    str_to_i64: FuncId,
+    str_to_f64: FuncId,
+    panic_str: FuncId,
 }
 
 impl Runtime {
@@ -291,6 +409,8 @@ impl Runtime {
         Ok(Self {
             str_new: declare("wang_str_new", &[ptr, ptr], &[ptr])?,
             str_concat: declare("wang_str_concat", &[ptr, ptr], &[ptr])?,
+            str_concat_imm: declare("wang_str_concat_imm", &[ptr, ptr], &[ptr])?,
+            rt_free: declare("wang_rt_free_str", &[ptr], &[])?,
             str_from_int: declare("wang_str_from_int", &[types::I64], &[ptr])?,
             str_from_float: declare("wang_str_from_float", &[types::F64], &[ptr])?,
             str_from_bool: declare("wang_str_from_bool", &[types::I64], &[ptr])?,
@@ -357,18 +477,121 @@ impl Runtime {
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
             hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
             hex_decode: declare("wang_hex_decode", &[ptr], &[ptr])?,
+            math_pow: declare("wang_math_pow", &[types::F64, types::F64], &[types::F64])?,
+            math_log: declare("wang_math_log", &[types::F64], &[types::F64])?,
+            sha256_text: declare("wang_sha256_hex", &[ptr], &[ptr])?,
+            sha1_text: declare("wang_sha1_hex", &[ptr], &[ptr])?,
+            sha256_bytes: declare("wang_sha256_hex_bytes", &[ptr], &[ptr])?,
+            sha1_bytes: declare("wang_sha1_hex_bytes", &[ptr], &[ptr])?,
+            hmac_sha256: declare("wang_hmac_sha256_hex", &[ptr, ptr], &[ptr])?,
+            hmac_sha256_hex: declare("wang_hmac_sha256_hex_bytes", &[ptr, ptr], &[ptr])?,
+            pbkdf2_sha256: declare("wang_pbkdf2_sha256_hex", &[ptr, ptr, types::I64], &[ptr])?,
+            pbkdf2_sha256_hex: declare(
+                "wang_pbkdf2_sha256_hex_bytes",
+                &[ptr, ptr, types::I64],
+                &[ptr],
+            )?,
+            fs_mkdir: declare("wang_fs_mkdir", &[ptr], &[types::I64])?,
+            os_cwd: declare("wang_os_cwd", &[], &[types::I64])?,
+            http_response: declare(
+                "wang_http_response",
+                &[types::I64, ptr, ptr],
+                &[ptr],
+            )?,
+            os_args: declare("wang_os_args", &[], &[ptr])?,
+            b64_encode: declare("wang_b64_encode", &[ptr], &[ptr])?,
+            b64_decode: declare("wang_b64_decode", &[ptr], &[ptr])?,
+            uuid_new: declare("wang_uuid_new", &[], &[ptr])?,
+            uuid_v7: declare("wang_uuid_v7", &[], &[ptr])?,
             plugin: if plugins {
                 Some(declare("wang_plugin_bootstrap", &[], &[types::I32])?)
             } else {
                 None
             },
+            obj_new: declare("wang_obj_new", &[types::I64], &[ptr])?,
+            obj_get: declare("wang_obj_get", &[ptr, types::I64], &[types::I64])?,
+            obj_set: declare("wang_obj_set", &[ptr, types::I64, types::I64], &[])?,
+            obj_set_type: declare("wang_obj_set_type", &[ptr, types::I64], &[ptr])?,
+            obj_type: declare("wang_obj_type", &[ptr], &[types::I64])?,
+            list_new: declare("wang_list_new", &[], &[ptr])?,
+            list_push: declare("wang_list_push", &[ptr, types::I64], &[])?,
+            list_pop: declare("wang_list_pop", &[ptr], &[types::I64])?,
+            list_get: declare("wang_list_get", &[ptr, types::I64], &[types::I64])?,
+            list_set: declare("wang_list_set", &[ptr, types::I64, types::I64], &[])?,
+            list_len: declare("wang_list_len", &[ptr], &[types::I64])?,
+            list_insert: declare("wang_list_insert", &[ptr, types::I64, types::I64], &[])?,
+            list_remove: declare("wang_list_remove", &[ptr, types::I64], &[types::I64])?,
+            list_contains: declare("wang_list_contains", &[ptr, types::I64, types::I64], &[types::I64])?,
+            list_clear: declare("wang_list_clear", &[ptr], &[])?,
+            map_new: declare("wang_map_new", &[], &[ptr])?,
+            map_set: declare("wang_map_set", &[ptr, types::I64, types::I64, types::I64], &[])?,
+            map_get: declare("wang_map_get", &[ptr, types::I64, types::I64], &[types::I64])?,
+            map_has: declare("wang_map_has", &[ptr, types::I64, types::I64], &[types::I64])?,
+            map_remove: declare("wang_map_remove", &[ptr, types::I64, types::I64], &[types::I64])?,
+            map_len: declare("wang_map_len", &[ptr], &[types::I64])?,
+            map_keys: declare("wang_map_keys", &[ptr], &[types::I64])?,
+            set_new: declare("wang_set_new", &[], &[ptr])?,
+            set_add: declare("wang_set_add", &[ptr, types::I64, types::I64], &[types::I64])?,
+            set_has: declare("wang_set_has", &[ptr, types::I64, types::I64], &[types::I64])?,
+            set_remove: declare("wang_set_remove", &[ptr, types::I64, types::I64], &[types::I64])?,
+            set_len: declare("wang_set_len", &[ptr], &[types::I64])?,
+            queue_new: declare("wang_queue_new", &[], &[ptr])?,
+            queue_push: declare("wang_queue_push", &[ptr, types::I64], &[])?,
+            queue_pop: declare("wang_queue_pop", &[ptr], &[types::I64])?,
+            queue_peek: declare("wang_queue_peek", &[ptr], &[types::I64])?,
+            queue_len: declare("wang_queue_len", &[ptr], &[types::I64])?,
+            mock_set: declare("wang_mock_set", &[ptr, types::I64], &[])?,
+            mock_get: declare("wang_mock_get", &[ptr], &[types::I64])?,
+            mock_has: declare("wang_mock_has", &[ptr], &[types::I64])?,
+            mock_clear: declare("wang_mock_clear", &[], &[])?,
+            gc_collect: declare("wang_gc_collect", &[], &[types::I64])?,
+            f64_bits: declare("wang_f64_bits", &[types::F64], &[types::I64])?,
+            bits_f64: declare("wang_bits_f64", &[types::I64], &[types::F64])?,
+            json_parse: declare("wang_json_parse", &[ptr], &[ptr])?,
+            json_get: declare("wang_json_get", &[ptr, ptr], &[types::I64])?,
+            json_set: declare("wang_json_set", &[ptr, ptr, types::I64], &[])?,
+            json_type: declare("wang_json_type", &[types::I64], &[ptr])?,
+            json_stringify: declare("wang_json_stringify", &[types::I64], &[ptr])?,
+            json_get_path: declare("wang_json_get_path", &[ptr, ptr], &[types::I64])?,
+            json_from_i64: declare("wang_json_from_i64", &[types::I64], &[types::I64])?,
+            json_as_i64: declare("wang_json_as_i64", &[types::I64], &[types::I64])?,
+            json_from_bool: declare("wang_json_from_bool", &[types::I64], &[types::I64])?,
+            json_as_bool: declare("wang_json_as_bool", &[types::I64], &[types::I64])?,
+            json_from_f64: declare("wang_json_from_f64", &[types::F64], &[types::I64])?,
+            json_as_f64: declare("wang_json_as_f64", &[types::I64], &[types::F64])?,
+            yaml_parse: declare("wang_yaml_parse", &[ptr], &[ptr])?,
+            str_len: declare("wang_str_len", &[ptr], &[types::I64])?,
+            str_contains: declare("wang_str_contains", &[ptr, ptr], &[types::I64])?,
+            str_starts: declare("wang_str_starts", &[ptr, ptr], &[types::I64])?,
+            str_ends: declare("wang_str_ends", &[ptr, ptr], &[types::I64])?,
+            str_index_of: declare("wang_str_index_of", &[ptr, ptr], &[types::I64])?,
+            str_substr: declare("wang_str_substr", &[ptr, types::I64, types::I64], &[ptr])?,
+            str_replace: declare("wang_str_replace", &[ptr, ptr, ptr], &[ptr])?,
+            str_upper: declare("wang_str_upper", &[ptr], &[ptr])?,
+            str_lower: declare("wang_str_lower", &[ptr], &[ptr])?,
+            str_trim: declare("wang_str_trim", &[ptr], &[ptr])?,
+            str_split: declare("wang_str_split", &[ptr, ptr], &[types::I64])?,
+            str_to_i64: declare("wang_str_to_i64", &[ptr], &[types::I64])?,
+            str_to_f64: declare("wang_str_to_f64", &[ptr], &[types::F64])?,
+            panic_str: declare("wang_panic_str", &[ptr], &[])?,
         })
     }
 }
 
+/// Stable 63-bit type id for a struct/class key. The low bit is cleared so the
+/// value never collides with a tagged json slot, and it is recorded both when
+/// the object is constructed and when interface dispatch compares receivers.
+fn type_id_of(key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash & 0x7FFF_FFFF_FFFF_FFFE
+}
+
 #[derive(Clone, Copy)]
-struct LoopTargets {
-    break_block: Block,
+struct LoopTargets {    break_block: Block,
     continue_block: Block,
 }
 
@@ -473,6 +696,8 @@ impl<'a> AotCompiler<'a> {
             runtime: Runtime {
                 str_new: FuncId::from_u32(0),
                 str_concat: FuncId::from_u32(0),
+                str_concat_imm: FuncId::from_u32(0),
+                rt_free: FuncId::from_u32(0),
                 str_from_int: FuncId::from_u32(0),
                 str_from_float: FuncId::from_u32(0),
                 str_from_bool: FuncId::from_u32(0),
@@ -515,7 +740,91 @@ impl<'a> AotCompiler<'a> {
                 test_run: FuncId::from_u32(0),
                 hex_encode: FuncId::from_u32(0),
                 hex_decode: FuncId::from_u32(0),
+                math_pow: FuncId::from_u32(0),
+                math_log: FuncId::from_u32(0),
+                sha256_text: FuncId::from_u32(0),
+                sha1_text: FuncId::from_u32(0),
+                sha256_bytes: FuncId::from_u32(0),
+                sha1_bytes: FuncId::from_u32(0),
+                hmac_sha256: FuncId::from_u32(0),
+                hmac_sha256_hex: FuncId::from_u32(0),
+                pbkdf2_sha256: FuncId::from_u32(0),
+                pbkdf2_sha256_hex: FuncId::from_u32(0),
+                fs_mkdir: FuncId::from_u32(0),
+                os_cwd: FuncId::from_u32(0),
+                http_response: FuncId::from_u32(0),
+                os_args: FuncId::from_u32(0),
+                b64_encode: FuncId::from_u32(0),
+                b64_decode: FuncId::from_u32(0),
+                uuid_new: FuncId::from_u32(0),
+                uuid_v7: FuncId::from_u32(0),
                 plugin: None,
+                obj_new: FuncId::from_u32(0),
+                obj_get: FuncId::from_u32(0),
+                obj_set: FuncId::from_u32(0),
+                obj_set_type: FuncId::from_u32(0),
+                obj_type: FuncId::from_u32(0),
+                list_new: FuncId::from_u32(0),
+                list_push: FuncId::from_u32(0),
+                list_pop: FuncId::from_u32(0),
+                list_get: FuncId::from_u32(0),
+                list_set: FuncId::from_u32(0),
+                list_len: FuncId::from_u32(0),
+                list_insert: FuncId::from_u32(0),
+                list_remove: FuncId::from_u32(0),
+                list_contains: FuncId::from_u32(0),
+                list_clear: FuncId::from_u32(0),
+                map_new: FuncId::from_u32(0),
+                map_set: FuncId::from_u32(0),
+                map_get: FuncId::from_u32(0),
+                map_has: FuncId::from_u32(0),
+                map_remove: FuncId::from_u32(0),
+                map_len: FuncId::from_u32(0),
+                map_keys: FuncId::from_u32(0),
+                set_new: FuncId::from_u32(0),
+                set_add: FuncId::from_u32(0),
+                set_has: FuncId::from_u32(0),
+                set_remove: FuncId::from_u32(0),
+                set_len: FuncId::from_u32(0),
+                queue_new: FuncId::from_u32(0),
+                queue_push: FuncId::from_u32(0),
+                queue_pop: FuncId::from_u32(0),
+                queue_peek: FuncId::from_u32(0),
+                queue_len: FuncId::from_u32(0),
+                mock_set: FuncId::from_u32(0),
+                mock_get: FuncId::from_u32(0),
+                mock_has: FuncId::from_u32(0),
+                mock_clear: FuncId::from_u32(0),
+                gc_collect: FuncId::from_u32(0),
+                f64_bits: FuncId::from_u32(0),
+                bits_f64: FuncId::from_u32(0),
+                json_parse: FuncId::from_u32(0),
+                json_get: FuncId::from_u32(0),
+                json_set: FuncId::from_u32(0),
+                json_type: FuncId::from_u32(0),
+                json_stringify: FuncId::from_u32(0),
+                json_get_path: FuncId::from_u32(0),
+                json_from_i64: FuncId::from_u32(0),
+                json_as_i64: FuncId::from_u32(0),
+                json_from_bool: FuncId::from_u32(0),
+                json_as_bool: FuncId::from_u32(0),
+                json_from_f64: FuncId::from_u32(0),
+                json_as_f64: FuncId::from_u32(0),
+                yaml_parse: FuncId::from_u32(0),
+                str_len: FuncId::from_u32(0),
+                str_contains: FuncId::from_u32(0),
+                str_starts: FuncId::from_u32(0),
+                str_ends: FuncId::from_u32(0),
+                str_index_of: FuncId::from_u32(0),
+                str_substr: FuncId::from_u32(0),
+                str_replace: FuncId::from_u32(0),
+                str_upper: FuncId::from_u32(0),
+                str_lower: FuncId::from_u32(0),
+                str_trim: FuncId::from_u32(0),
+                str_split: FuncId::from_u32(0),
+                str_to_i64: FuncId::from_u32(0),
+                str_to_f64: FuncId::from_u32(0),
+                panic_str: FuncId::from_u32(0),
             },
             reachable: Vec::new(),
             strings: 0,
@@ -629,7 +938,13 @@ impl<'a> AotCompiler<'a> {
         builder.switch_to_block(entry);
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
+        let method = is_method_key(&f.key);
         let mut index = 0usize;
+        if method {
+            let self_var = state.bind(builder, "self", ClTy::I64);
+            builder.def_var(self_var, builder.block_params(entry)[0]);
+            index = 1;
+        }
         for (name, ty) in &f.params {
             let Some(ct) = cl_type(ty)? else {
                 continue;
@@ -841,7 +1156,23 @@ impl<'a> AotCompiler<'a> {
         args: &[Value],
     ) -> Option<Value> {
         let callee = self.module.declare_func_in_func(id, builder.func);
-        let call = builder.ins().call(callee, args);
+        let sigref = builder.func.dfg.ext_funcs[callee].signature;
+        let sig = &builder.func.dfg.signatures[sigref];
+        let want: Vec<types::Type> = sig.params.iter().map(|p| p.value_type).collect();
+        let mut widened = Vec::with_capacity(args.len());
+        for (i, &arg) in args.iter().enumerate() {
+            let want_ty = want.get(i).copied().unwrap_or(types::I64);
+            let got = builder.func.dfg.value_type(arg);
+            let v = if got == types::I8 && want_ty == types::I64 {
+                builder.ins().uextend(types::I64, arg)
+            } else if got == types::I64 && want_ty == types::I8 {
+                builder.ins().ireduce(types::I8, arg)
+            } else {
+                arg
+            };
+            widened.push(v);
+        }
+        let call = builder.ins().call(callee, &widened);
         builder.inst_results(call).first().copied()
     }
 
@@ -978,40 +1309,133 @@ impl<'a> AotCompiler<'a> {
                 };
                 let value = self.expr(builder, state, init)?;
                 let var = state.bind(builder, name, ct);
-                builder.def_var(var, value);
+                let stored = self.coerce(builder, value, ct);
+                builder.def_var(var, stored);
             }
             Stmt::Assign {
                 target, op, value, ..
             } => {
-                let ExprKind::Ident(name) = &target.kind else {
-                    return Err("AOT only supports assignment to local variables".to_string());
-                };
-                let Some(var) = state.lookup(name) else {
-                    return Err(format!("AOT cannot assign unknown variable `{}`", name));
-                };
-                let rhs = self.expr(builder, state, value)?;
-                let result = if *op == AssignOp::Set {
-                    rhs
-                } else {
-                    let lhs = builder.use_var(var);
-                    let bin = match op {
-                        AssignOp::Add => BinOp::Add,
-                        AssignOp::Sub => BinOp::Sub,
-                        AssignOp::Mul => BinOp::Mul,
-                        AssignOp::Div => BinOp::Div,
-                        AssignOp::Mod => BinOp::Mod,
-                        AssignOp::Set => unreachable!(),
-                    };
-                    self.binary(
-                        builder,
-                        lhs,
-                        &self.expr_type(target.id)?,
-                        bin,
-                        rhs,
-                        &self.expr_type(value.id)?,
-                    )?
-                };
-                builder.def_var(var, result);
+                match &target.kind {
+                    ExprKind::Ident(name) => {
+                        let Some(var) = state.lookup(name) else {
+                            return Err(format!("AOT cannot assign unknown variable `{}`", name));
+                        };
+                        let target_ct = cl_type(&self.expr_type(target.id)?)?
+                            .unwrap_or(ClTy::I64);
+                        // `out = out + rhs`: the left operand is the owned local being
+                        // reassigned, so reuse its buffer in place (str_concat frees the
+                        // old left when it grows). Anything else keeps the non-destructive
+                        // concat so borrowed/constant left operands are not freed.
+                        let self_add = matches!(&value.kind,
+                            ExprKind::Binary { op: BinOp::Add, left, .. }
+                            if matches!(left.kind, ExprKind::Ident(ref n) if n == name));
+                        let result = if *op == AssignOp::Set && !self_add {
+                            self.expr(builder, state, value)?
+                        } else {
+                            let lhs = builder.use_var(var);
+                            let (bin, rhs) = if *op == AssignOp::Set {
+                                let ExprKind::Binary { right, .. } = &value.kind else {
+                                    return Err("internal: self-add RHS mismatch".to_string());
+                                };
+                                (BinOp::Add, self.expr(builder, state, right)?)
+                            } else {
+                                let bin = match op {
+                                    AssignOp::Add => BinOp::Add,
+                                    AssignOp::Sub => BinOp::Sub,
+                                    AssignOp::Mul => BinOp::Mul,
+                                    AssignOp::Div => BinOp::Div,
+                                    AssignOp::Mod => BinOp::Mod,
+                                    AssignOp::Set => unreachable!(),
+                                };
+                                (bin, self.expr(builder, state, value)?)
+                            };
+                            self.binary(
+                                builder,
+                                lhs,
+                                &self.expr_type(target.id)?,
+                                bin,
+                                rhs,
+                                &self.expr_type(value.id)?,
+                                true,
+                            )?
+                        };
+                        let stored = self.coerce(builder, result, target_ct);
+                        builder.def_var(var, stored);
+                    }
+                    ExprKind::Field { base, name } => {
+                        let obj = self.expr(builder, state, base)?;
+                        let base_ty = self.expr_type(base.id)?;
+                        let Type::Struct(key) = base_ty else {
+                            return Err(format!("AOT field write on non-struct `{}`", base_ty));
+                        };
+                        let def_idx = self.struct_field_index(&key, name)?;
+                        let field_ty = self.struct_field_type(&key, name);
+                        let idx_v = builder.ins().iconst(types::I64, def_idx as i64);
+                        let cur_slot = self
+                            .call_runtime(builder, self.runtime.obj_get, &[obj, idx_v])
+                            .ok_or_else(|| "AOT obj_get returned no slot".to_string())?;
+                        let cur = self.value_from_slot(builder, cur_slot, &field_ty);
+                        let rhs = self.expr(builder, state, value)?;
+                        let rhs_ty = self.expr_type(value.id)?;
+                        let result = if *op == AssignOp::Set {
+                            rhs
+                        } else {
+                            let bin = match op {
+                                AssignOp::Add => BinOp::Add,
+                                AssignOp::Sub => BinOp::Sub,
+                                AssignOp::Mul => BinOp::Mul,
+                                AssignOp::Div => BinOp::Div,
+                                AssignOp::Mod => BinOp::Mod,
+                                AssignOp::Set => unreachable!(),
+                            };
+                            self.binary(builder, cur, &field_ty, bin, rhs, &rhs_ty, false)?
+                        };
+                        let slot = self.slot_from_value(builder, result, &field_ty);
+                        self.call_runtime(
+                            builder,
+                            self.runtime.obj_set,
+                            &[obj, idx_v, slot],
+                        );
+                    }
+                    ExprKind::Index { base, index } => {
+                        let h = self.expr(builder, state, base)?;
+                        let i = self.expr(builder, state, index)?;
+                        let base_ty = self.expr_type(base.id)?;
+                        let inner = match &base_ty {
+                            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => {
+                                (**t).clone()
+                            }
+                            other => {
+                                return Err(format!(
+                                    "AOT index write on non-list/array `{}`",
+                                    other
+                                ))
+                            }
+                        };
+                        let cur_slot = self
+                            .call_runtime(builder, self.runtime.list_get, &[h, i])
+                            .ok_or_else(|| "AOT list_get returned no slot".to_string())?;
+                        let cur = self.value_from_slot(builder, cur_slot, &inner);
+                        let rhs = self.expr(builder, state, value)?;
+                        let rhs_ty = self.expr_type(value.id)?;
+                        let result = if *op == AssignOp::Set {
+                            rhs
+                        } else {
+                            let bin = match op {
+                                AssignOp::Add => BinOp::Add,
+                                AssignOp::Sub => BinOp::Sub,
+                                AssignOp::Mul => BinOp::Mul,
+                                AssignOp::Div => BinOp::Div,
+                                AssignOp::Mod => BinOp::Mod,
+                                AssignOp::Set => unreachable!(),
+                            };
+                            self.binary(builder, cur, &inner, bin, rhs, &rhs_ty, false)?
+                        };
+                        let slot = self.slot_from_value(builder, result, &inner);
+                        self.call_runtime(builder, self.runtime.list_set, &[h, i, slot]);
+                    }
+                    _ => return Err("AOT only supports assignment to locals, fields and indexes".to_string()),
+                }
             }
             Stmt::Expr(expr) => {
                 self.expr(builder, state, expr)?;
@@ -1022,7 +1446,8 @@ impl<'a> AotCompiler<'a> {
                 else_block,
                 ..
             } => {
-                let condition = self.expr(builder, state, cond)?;
+                let raw = self.expr(builder, state, cond)?;
+                let condition = self.as_bool(builder, raw);
                 let then_bb = builder.create_block();
                 let else_bb = builder.create_block();
                 let merge_bb = builder.create_block();
@@ -1047,7 +1472,8 @@ impl<'a> AotCompiler<'a> {
                 let exit = builder.create_block();
                 builder.ins().jump(header, &[]);
                 builder.switch_to_block(header);
-                let condition = self.expr(builder, state, cond)?;
+                let raw = self.expr(builder, state, cond)?;
+                let condition = self.as_bool(builder, raw);
                 builder.ins().brif(condition, body_bb, &[], exit, &[]);
                 builder.switch_to_block(body_bb);
                 self.emit_cancel_check(builder, state)?;
@@ -1123,8 +1549,12 @@ impl<'a> AotCompiler<'a> {
             }
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
-                    let value = self.expr(builder, state, value)?;
-                    builder.ins().return_(&[value]);
+                    let raw = self.expr(builder, state, value)?;
+                    let out = match self.expr_type(value.id)? {
+                        Type::Bool => self.as_bool(builder, raw),
+                        _ => raw,
+                    };
+                    builder.ins().return_(&[out]);
                 } else {
                     builder.ins().return_(&[]);
                 }
@@ -1156,6 +1586,9 @@ impl<'a> AotCompiler<'a> {
         let ty = self.expr_type(expr.id)?;
         match &expr.kind {
             ExprKind::Int(value) => Ok(builder.ins().iconst(types::I64, *value)),
+            ExprKind::EnumVariant { value, .. } => {
+                Ok(builder.ins().iconst(types::I64, *value))
+            }
             ExprKind::Float(value) => Ok(builder.ins().f64const(*value)),
             ExprKind::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
             ExprKind::Str(segments) => self.string_value(builder, state, segments),
@@ -1164,8 +1597,25 @@ impl<'a> AotCompiler<'a> {
                     return Ok(builder.use_var(var));
                 }
                 match self.program.resolutions.get(expr.id as usize) {
-                    Some(Res::Global { .. }) => {
-                        Err("AOT does not support mutable globals yet".to_string())
+                    Some(Res::Global { module, name }) => {
+                        let key = format!("m{module}::{name}");
+                        let def = self
+                            .program
+                            .globals
+                            .get(&key)
+                            .ok_or_else(|| format!("AOT cannot resolve global `{}`", name))?;
+                        if def.mutable {
+                            return Err(
+                                "AOT does not support mutable (`var`) globals yet: no global \
+                                 slot backing store; mutable state needs a global slot array \
+                                 plus one-time init lowering"
+                                    .to_string(),
+                            );
+                        }
+                        match &def.init {
+                            Some(init) => self.expr(builder, state, init),
+                            None => Err(format!("AOT global `{}` has no initializer", name)),
+                        }
                     }
                     _ => Err(format!("AOT cannot resolve variable `{}`", name)),
                 }
@@ -1178,8 +1628,13 @@ impl<'a> AotCompiler<'a> {
                         _ => Ok(builder.ins().ineg(value)),
                     },
                     UnOp::Not => {
-                        let one = builder.ins().iconst(types::I8, 1);
-                        Ok(builder.ins().bxor(value, one))
+                        let wide = if builder.func.dfg.value_type(value) == types::I8 {
+                            builder.ins().uextend(types::I64, value)
+                        } else {
+                            value
+                        };
+                        let one = builder.ins().iconst(types::I64, 1);
+                        Ok(builder.ins().bxor(wide, one))
                     }
                 }
             }
@@ -1191,7 +1646,7 @@ impl<'a> AotCompiler<'a> {
                 let rhs = self.expr(builder, state, right)?;
                 let lhs_ty = self.expr_type(left.id)?;
                 let rhs_ty = self.expr_type(right.id)?;
-                self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty)
+                self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty, false)
             }
             ExprKind::Call { callee, args } => self.call(builder, state, expr, callee, args),
             ExprKind::Cast { expr: inner, .. } => {
@@ -1202,11 +1657,159 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Await(_) => Err("AOT does not support `await` yet".to_string()),
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
-            ExprKind::Field { .. } => Err("AOT does not support field access yet".to_string()),
-            ExprKind::Index { .. } => Err("AOT does not support indexing yet".to_string()),
-            ExprKind::Array(_) => Err("AOT does not support arrays yet".to_string()),
-            ExprKind::StructLit { .. } => Err("AOT does not support classes yet".to_string()),
+            ExprKind::Field { base, name } => self.field_access(builder, state, base, name),
+            ExprKind::Index { base, index } => self.index_access(builder, state, base, index),
+            ExprKind::Array(items) => self.array_literal(builder, state, items),
+            ExprKind::StructLit { fields, .. } => self.struct_lit(builder, state, expr, fields),
         }
+    }
+
+    fn struct_field_count(&self, key: &str) -> usize {
+        self.program
+            .structs
+            .get(key)
+            .map(|def| def.fields.len())
+            .unwrap_or(0)
+    }
+
+    fn struct_field_index(&self, key: &str, name: &str) -> Result<usize, String> {
+        let def = self
+            .program
+            .structs
+            .get(key)
+            .ok_or_else(|| format!("AOT cannot find struct `{}`", key))?;
+        def.fields
+            .iter()
+            .position(|(n, _, _)| n == name)
+            .ok_or_else(|| format!("AOT struct `{}` has no field `{}`", def.name, name))
+    }
+
+    fn struct_field_type(&self, key: &str, name: &str) -> Type {
+        self.program
+            .structs
+            .get(key)
+            .and_then(|def| def.field_type(name).cloned())
+            .unwrap_or(Type::Void)
+    }
+
+    fn slot_from_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: Value,
+        ty: &Type,
+    ) -> Value {
+        match ty {
+            Type::Float(_) | Type::LitFloat(_) => self
+                .call_runtime(builder, self.runtime.f64_bits, &[value])
+                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
+            _ => value,
+        }
+    }
+
+    fn value_from_slot(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        slot: Value,
+        ty: &Type,
+    ) -> Value {
+        match ty {
+            Type::Float(_) | Type::LitFloat(_) => self
+                .call_runtime(builder, self.runtime.bits_f64, &[slot])
+                .unwrap_or_else(|| builder.ins().f64const(0.0)),
+            Type::Bool => builder.ins().ireduce(types::I8, slot),
+            _ => slot,
+        }
+    }
+
+    fn struct_lit(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        expr: &Expr,
+        fields: &[(String, Expr)],
+    ) -> Result<Value, String> {
+        let key = match self.program.resolutions.get(expr.id as usize) {
+            Some(Res::StructCtor { key }) => key.clone(),
+            _ => return Err("AOT cannot resolve struct literal".to_string()),
+        };
+        let def_count = self.struct_field_count(&key);
+        let count = builder.ins().iconst(types::I64, def_count as i64);
+        let obj = self
+            .call_runtime(builder, self.runtime.obj_new, &[count])
+            .ok_or_else(|| "AOT obj_new returned no handle".to_string())?;
+        // Stamp the concrete type so interface dispatch can recognise it.
+        let type_id = builder.ins().iconst(types::I64, type_id_of(&key) as i64);
+        let obj = self
+            .call_runtime(builder, self.runtime.obj_set_type, &[obj, type_id])
+            .unwrap_or(obj);
+        for (fname, value_expr) in fields {
+            let idx = self.struct_field_index(&key, fname)?;
+            let v = self.expr(builder, state, value_expr)?;
+            let ty = self.expr_type(value_expr.id)?;
+            let slot = self.slot_from_value(builder, v, &ty);
+            let idx_v = builder.ins().iconst(types::I64, idx as i64);
+            self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
+        }
+        Ok(obj)
+    }
+
+    fn field_access(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        base: &Expr,
+        name: &str,
+    ) -> Result<Value, String> {
+        let base_ty = self.expr_type(base.id)?;
+        let obj = self.expr(builder, state, base)?;
+        let Type::Struct(key) = base_ty else {
+            return Err(format!("AOT field access on non-struct `{}`", base_ty));
+        };
+        let idx = self.struct_field_index(&key, name)?;
+        let idx_v = builder.ins().iconst(types::I64, idx as i64);
+        let slot = self
+            .call_runtime(builder, self.runtime.obj_get, &[obj, idx_v])
+            .ok_or_else(|| "AOT obj_get returned no slot".to_string())?;
+        let field_ty = self.struct_field_type(&key, name);
+        Ok(self.value_from_slot(builder, slot, &field_ty))
+    }
+
+    fn index_access(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        base: &Expr,
+        index: &Expr,
+    ) -> Result<Value, String> {
+        let base_ty = self.expr_type(base.id)?;
+        let h = self.expr(builder, state, base)?;
+        let i = self.expr(builder, state, index)?;
+        let inner = match &base_ty {
+            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
+            other => return Err(format!("AOT indexing only supports lists/arrays, got `{}`", other)),
+        };
+        let slot = self
+            .call_runtime(builder, self.runtime.list_get, &[h, i])
+            .ok_or_else(|| "AOT list_get returned no slot".to_string())?;
+        Ok(self.value_from_slot(builder, slot, &inner))
+    }
+
+    fn array_literal(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        items: &[Expr],
+    ) -> Result<Value, String> {
+        let h = self
+            .call_runtime(builder, self.runtime.list_new, &[])
+            .ok_or_else(|| "AOT list_new returned no handle".to_string())?;
+        for item in items {
+            let v = self.expr(builder, state, item)?;
+            let ty = self.expr_type(item.id)?;
+            let slot = self.slot_from_value(builder, v, &ty);
+            self.call_runtime(builder, self.runtime.list_push, &[h, slot]);
+        }
+        Ok(h)
     }
 
     fn call(
@@ -1229,8 +1832,14 @@ impl<'a> AotCompiler<'a> {
                     return Err(format!("AOT call arity mismatch for `{}`", key));
                 }
                 let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(self.expr(builder, state, arg)?);
+                for (i, arg) in args.iter().enumerate() {
+                    let v = self.expr(builder, state, arg)?;
+                    let expected = sig
+                        .params
+                        .get(i)
+                        .map(|p| p.value_type)
+                        .unwrap_or(types::I64);
+                    values.push(self.coerce_sig_arg(builder, v, expected));
                 }
                 let callee = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder.ins().call(callee, &values);
@@ -1251,11 +1860,133 @@ impl<'a> AotCompiler<'a> {
                     Type::Channel(_) => self.channel_method(builder, state, name, receiver, args),
                     Type::Task => self.task_method(builder, name, receiver, args),
                     Type::Cancellation => self.token_method(builder, name, receiver, args),
+                    Type::List(_) | Type::Array(_) | Type::ReadOnlyList(_) => {
+                        self.list_method(builder, state, name, receiver, &recv_ty, args)
+                    }
+                    Type::Map(_, _) => {
+                        self.map_method(builder, state, name, receiver, &recv_ty, args)
+                    }
+                    Type::Set(_) => self.set_method(builder, state, name, receiver, &recv_ty, args),
+                    Type::Queue(_) => {
+                        self.queue_method(builder, state, name, receiver, &recv_ty, args)
+                    }
+                    Type::Str => self.string_method(builder, state, name, receiver, args),
                     other => Err(format!("AOT does not support methods on `{}` yet", other)),
                 }
             }
-            Some(Res::UserMethod { .. }) | Some(Res::InterfaceMethod { .. }) => {
-                Err("AOT does not support user-defined methods yet".to_string())
+            Some(Res::UserMethod { key, .. }) => {
+                let ExprKind::Field { base, .. } = &_callee.kind else {
+                    return Err("invalid AOT method call".to_string());
+                };
+                let (func_id, sig) = self
+                    .funcs
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| format!("AOT method `{}` was not compiled", key))?;
+                let receiver = self.expr(builder, state, base)?;
+                let mut values = Vec::with_capacity(args.len() + 1);
+                values.push(receiver);
+                for (i, arg) in args.iter().enumerate() {
+                    let v = self.expr(builder, state, arg)?;
+                    let expected = sig
+                        .params
+                        .get(i + 1)
+                        .map(|p| p.value_type)
+                        .unwrap_or(types::I64);
+                    values.push(self.coerce_sig_arg(builder, v, expected));
+                }
+                if sig.params.len() != values.len() {
+                    return Err(format!("AOT method arity mismatch for `{}`", key));
+                }
+                let callee = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(callee, &values);
+                Ok(builder
+                    .inst_results(call)
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
+            }
+            Some(Res::InterfaceMethod { interface, method }) => {
+                let ExprKind::Field { base, .. } = &_callee.kind else {
+                    return Err("invalid AOT interface method call".to_string());
+                };
+                let receiver = self.expr(builder, state, base)?;
+                let tag = self
+                    .call_runtime(builder, self.runtime.obj_type, &[receiver])
+                    .ok_or_else(|| "AOT obj_type returned no value".to_string())?;
+                // Every class that implements the interface, paired with the
+                // concrete method that satisfies it.
+                let mut candidates: Vec<(u64, String, FuncId, Signature)> = Vec::new();
+                for (key, def) in &self.program.structs {
+                    if !def.implements.iter().any(|i| i == interface) {
+                        continue;
+                    }
+                    let method_key = format!("{}::{}", key, method);
+                    if let Some((id, sig)) = self.funcs.get(&method_key) {
+                        candidates.push((type_id_of(key), method_key, *id, sig.clone()));
+                    }
+                }
+                if candidates.is_empty() {
+                    return Err(format!(
+                        "AOT found no implementation of `{}::{}`",
+                        interface, method
+                    ));
+                }
+                let ret_ty = candidates[0]
+                    .3
+                    .returns
+                    .first()
+                    .map(|p| p.value_type)
+                    .unwrap_or(types::I64);
+                let mut values = vec![receiver];
+                for (i, arg) in args.iter().enumerate() {
+                    let v = self.expr(builder, state, arg)?;
+                    let expected = candidates[0]
+                        .3
+                        .params
+                        .get(i + 1)
+                        .map(|p| p.value_type)
+                        .unwrap_or(types::I64);
+                    values.push(self.coerce_sig_arg(builder, v, expected));
+                }
+                let zero = if ret_ty == types::F64 {
+                    builder.ins().f64const(0.0)
+                } else {
+                    builder.ins().iconst(ret_ty, 0)
+                };
+                let merge = builder.create_block();
+                builder.append_block_param(merge, ret_ty);
+                let last = candidates.len() - 1;
+                for (i, (type_id, method_key, func_id, sig)) in candidates.iter().enumerate() {
+                    let then_block = builder.create_block();
+                    let next_block = builder.create_block();
+                    let id = builder.ins().iconst(types::I64, *type_id as i64);
+                    let eq = builder.ins().icmp(IntCC::Equal, tag, id);
+                    builder
+                        .ins()
+                        .brif(eq, then_block, &[], next_block, &[]);
+                    builder.switch_to_block(then_block);
+                    let callee = self.module.declare_func_in_func(*func_id, builder.func);
+                    if sig.params.len() != values.len() {
+                        return Err(format!(
+                            "AOT interface method `{}` arity mismatch",
+                            method_key
+                        ));
+                    }
+                    let call = builder.ins().call(callee, &values);
+                    let result = builder
+                        .inst_results(call)
+                        .first()
+                        .copied()
+                        .unwrap_or(zero);
+                    builder.ins().jump(merge, &[BlockArg::Value(result)]);
+                    builder.switch_to_block(next_block);
+                    if i == last {
+                        builder.ins().jump(merge, &[BlockArg::Value(zero)]);
+                    }
+                }
+                builder.switch_to_block(merge);
+                Ok(builder.block_params(merge)[0])
             }
             _ => Err("AOT cannot resolve this call target".to_string()),
         }
@@ -1266,6 +1997,64 @@ impl<'a> AotCompiler<'a> {
             builder.ins().ireduce(types::I8, value)
         } else {
             value
+        }
+    }
+
+    /// Widen a boolean value to an i64 ABI slot. Slot reads already return an
+    /// i64; literal/comparison booleans are I8 and must be zero-extended.
+    fn bool_widen(&self, builder: &mut FunctionBuilder, value: Value) -> Value {
+        if builder.func.dfg.value_type(value) == types::I64 {
+            value
+        } else {
+            builder.ins().uextend(types::I64, value)
+        }
+    }
+
+    /// Store a value into an I64 local slot: zero-extend any I8 source.
+    fn store_slot(&self, builder: &mut FunctionBuilder, value: Value) -> Value {
+        if builder.func.dfg.value_type(value) == types::I8 {
+            builder.ins().uextend(types::I64, value)
+        } else {
+            value
+        }
+    }
+
+    /// Convert an argument to the cranelift type the callee signature expects,
+    /// reinterpreting f64 <-> i64 slot bits across the ABI boundary.
+    fn coerce_sig_arg(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: Value,
+        expected: types::Type,
+    ) -> Value {
+        let vt = builder.func.dfg.value_type(value);
+        if vt == expected {
+            return value;
+        }
+        match (vt, expected) {
+            (types::F64, types::I64) => self
+                .call_runtime(builder, self.runtime.f64_bits, &[value])
+                .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
+            (types::I64, types::F64) => self
+                .call_runtime(builder, self.runtime.bits_f64, &[value])
+                .unwrap_or_else(|| builder.ins().f64const(0.0)),
+            _ => value,
+        }
+    }
+
+    /// Coerce a freshly computed value to the local variable's declared type.
+    fn coerce(&mut self, builder: &mut FunctionBuilder, value: Value, ct: ClTy) -> Value {
+        match ct {
+            ClTy::I8 => self.as_bool(builder, value),
+            ClTy::F64 => {
+                if builder.func.dfg.value_type(value) == types::F64 {
+                    value
+                } else {
+                    self.call_runtime(builder, self.runtime.bits_f64, &[value])
+                        .unwrap_or_else(|| builder.ins().f64const(0.0))
+                }
+            }
+            ClTy::I64 => self.store_slot(builder, value),
         }
     }
 
@@ -1365,6 +2154,256 @@ impl<'a> AotCompiler<'a> {
         }
     }
 
+    fn eval_args(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        args: &[Expr],
+    ) -> Result<Vec<Value>, String> {
+        let mut out = Vec::with_capacity(args.len());
+        for arg in args {
+            out.push(self.expr(builder, state, arg)?);
+        }
+        Ok(out)
+    }
+
+    fn slot_tag(ty: &Type) -> i64 {
+        match ty {
+            Type::Str => 1,
+            t if is_handle_type(t) => 2,
+            _ => 0,
+        }
+    }
+
+    /// Equality tag for the collection's key/element type, not the receiver
+    /// handle itself.
+    fn coll_key_tag(ty: &Type) -> i64 {
+        let inner = match ty {
+            Type::Map(k, _) | Type::ReadOnlyMap(k, _) => Some(k.as_ref()),
+            Type::List(t)
+            | Type::Array(t)
+            | Type::Set(t)
+            | Type::Queue(t)
+            | Type::ReadOnlyList(t)
+            | Type::ReadOnlySet(t) => Some(t.as_ref()),
+            _ => None,
+        };
+        inner.map_or(0, Self::slot_tag)
+    }
+
+    fn list_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        recv_ty: &Type,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let vals = self.eval_args(builder, state, args)?;
+        let zero = builder.ins().iconst(types::I64, 0);
+        match name {
+            "len" => self
+                .call_runtime(builder, self.runtime.list_len, &[receiver])
+                .ok_or_else(|| "AOT list_len returned no value".to_string()),
+            "push" => {
+                let ty = self.expr_type(args[0].id)?;
+                let slot = self.slot_from_value(builder, vals[0], &ty);
+                self.call_runtime(builder, self.runtime.list_push, &[receiver, slot]);
+                Ok(zero)
+            }
+            "pop" => self
+                .call_runtime(builder, self.runtime.list_pop, &[receiver])
+                .ok_or_else(|| "AOT list_pop returned no value".to_string()),
+            "get" => {
+                let inner = match recv_ty {
+                    Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
+                    other => Type::Any,
+                };
+                let slot = self
+                    .call_runtime(builder, self.runtime.list_get, &[receiver, vals[0]])
+                    .ok_or_else(|| "AOT list_get returned no value".to_string())?;
+                Ok(self.value_from_slot(builder, slot, &inner))
+            }
+            "set" => {
+                let ty = self.expr_type(args[1].id)?;
+                let slot = self.slot_from_value(builder, vals[1], &ty);
+                self.call_runtime(builder, self.runtime.list_set, &[receiver, vals[0], slot]);
+                Ok(zero)
+            }
+            "insert" => {
+                let ty = self.expr_type(args[1].id)?;
+                let slot = self.slot_from_value(builder, vals[1], &ty);
+                self.call_runtime(builder, self.runtime.list_insert, &[receiver, vals[0], slot]);
+                Ok(zero)
+            }
+            "remove" => self
+                .call_runtime(builder, self.runtime.list_remove, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT list_remove returned no value".to_string()),
+            "contains" => {
+                let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
+                self.call_runtime(builder, self.runtime.list_contains, &[receiver, vals[0], tag])
+                    .ok_or_else(|| "AOT list_contains returned no value".to_string())
+            }
+            "clear" => {
+                self.call_runtime(builder, self.runtime.list_clear, &[receiver]);
+                Ok(zero)
+            }
+            other => Err(format!("AOT does not support `List.{}` yet", other)),
+        }
+    }
+
+    fn map_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        recv_ty: &Type,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let vals = self.eval_args(builder, state, args)?;
+        let zero = builder.ins().iconst(types::I64, 0);
+        let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
+        match name {
+            "len" => self
+                .call_runtime(builder, self.runtime.map_len, &[receiver])
+                .ok_or_else(|| "AOT map_len returned no value".to_string()),
+            "keys" => self
+                .call_runtime(builder, self.runtime.map_keys, &[receiver])
+                .ok_or_else(|| "AOT map_keys returned no value".to_string()),
+            "set" => {
+                let ty = self.expr_type(args[1].id)?;
+                let slot = self.slot_from_value(builder, vals[1], &ty);
+                self.call_runtime(builder, self.runtime.map_set, &[receiver, vals[0], slot, tag]);
+                Ok(zero)
+            }
+            "get" => self
+                .call_runtime(builder, self.runtime.map_get, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT map_get returned no value".to_string()),
+            "get_or" => self
+                .call_runtime(builder, self.runtime.map_get, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT map_get returned no value".to_string()),
+            "has" => self
+                .call_runtime(builder, self.runtime.map_has, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT map_has returned no value".to_string()),
+            "remove" => self
+                .call_runtime(builder, self.runtime.map_remove, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT map_remove returned no value".to_string()),
+            other => Err(format!("AOT does not support `Map.{}` yet", other)),
+        }
+    }
+
+    fn set_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        recv_ty: &Type,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let vals = self.eval_args(builder, state, args)?;
+        let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
+        match name {
+            "len" => self
+                .call_runtime(builder, self.runtime.set_len, &[receiver])
+                .ok_or_else(|| "AOT set_len returned no value".to_string()),
+            "add" => self
+                .call_runtime(builder, self.runtime.set_add, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT set_add returned no value".to_string()),
+            "has" => self
+                .call_runtime(builder, self.runtime.set_has, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT set_has returned no value".to_string()),
+            "remove" => self
+                .call_runtime(builder, self.runtime.set_remove, &[receiver, vals[0], tag])
+                .ok_or_else(|| "AOT set_remove returned no value".to_string()),
+            other => Err(format!("AOT does not support `Set.{}` yet", other)),
+        }
+    }
+
+    fn queue_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        _recv_ty: &Type,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let vals = self.eval_args(builder, state, args)?;
+        let zero = builder.ins().iconst(types::I64, 0);
+        match name {
+            "len" => self
+                .call_runtime(builder, self.runtime.queue_len, &[receiver])
+                .ok_or_else(|| "AOT queue_len returned no value".to_string()),
+            "push" | "enqueue" => {
+                self.call_runtime(builder, self.runtime.queue_push, &[receiver, vals[0]]);
+                Ok(zero)
+            }
+            "pop" | "dequeue" => self
+                .call_runtime(builder, self.runtime.queue_pop, &[receiver])
+                .ok_or_else(|| "AOT queue_pop returned no value".to_string()),
+            "peek" => self
+                .call_runtime(builder, self.runtime.queue_peek, &[receiver])
+                .ok_or_else(|| "AOT queue_peek returned no value".to_string()),
+            other => Err(format!("AOT does not support `Queue.{}` yet", other)),
+        }
+    }
+
+    fn string_method(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        name: &str,
+        receiver: Value,
+        args: &[Expr],
+    ) -> Result<Value, String> {
+        let vals = self.eval_args(builder, state, args)?;
+        match name {
+            "len" => self
+                .call_runtime(builder, self.runtime.str_len, &[receiver])
+                .ok_or_else(|| "AOT str_len returned no value".to_string()),
+            "contains" => self
+                .call_runtime(builder, self.runtime.str_contains, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT str_contains returned no value".to_string()),
+            "starts_with" => self
+                .call_runtime(builder, self.runtime.str_starts, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT str_starts returned no value".to_string()),
+            "ends_with" => self
+                .call_runtime(builder, self.runtime.str_ends, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT str_ends returned no value".to_string()),
+            "index_of" => self
+                .call_runtime(builder, self.runtime.str_index_of, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT str_index_of returned no value".to_string()),
+            "substr" => self
+                .call_runtime(builder, self.runtime.str_substr, &[receiver, vals[0], vals[1]])
+                .ok_or_else(|| "AOT str_substr returned no value".to_string()),
+            "replace" => self
+                .call_runtime(builder, self.runtime.str_replace, &[receiver, vals[0], vals[1]])
+                .ok_or_else(|| "AOT str_replace returned no value".to_string()),
+            "to_upper" => self
+                .call_runtime(builder, self.runtime.str_upper, &[receiver])
+                .ok_or_else(|| "AOT str_upper returned no value".to_string()),
+            "to_lower" => self
+                .call_runtime(builder, self.runtime.str_lower, &[receiver])
+                .ok_or_else(|| "AOT str_lower returned no value".to_string()),
+            "trim" => self
+                .call_runtime(builder, self.runtime.str_trim, &[receiver])
+                .ok_or_else(|| "AOT str_trim returned no value".to_string()),
+            "split" => self
+                .call_runtime(builder, self.runtime.str_split, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT str_split returned no value".to_string()),
+            "to_int" | "to_i64" => self
+                .call_runtime(builder, self.runtime.str_to_i64, &[receiver])
+                .ok_or_else(|| "AOT str_to_i64 returned no value".to_string()),
+            "to_f64" => self
+                .call_runtime(builder, self.runtime.str_to_f64, &[receiver])
+                .ok_or_else(|| "AOT str_to_f64 returned no value".to_string()),
+            other => Err(format!("AOT does not support `string.{}` yet", other)),
+        }
+    }
+
     fn builtin_call(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -1372,6 +2411,243 @@ impl<'a> AotCompiler<'a> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
+        if name == "list.new" || name == "map.new" || name == "set.new" || name == "queue.new" {
+            let id = match name {
+                "list.new" => self.runtime.list_new,
+                "map.new" => self.runtime.map_new,
+                "set.new" => self.runtime.set_new,
+                _ => self.runtime.queue_new,
+            };
+            return self
+                .call_runtime(builder, id, &[])
+                .ok_or_else(|| format!("AOT `{}` returned no handle", name));
+        }
+        if name == "gc.collect" {
+            return self
+                .call_runtime(builder, self.runtime.gc_collect, &[])
+                .ok_or_else(|| "AOT `gc.collect` returned no value".to_string());
+        }
+        if name == "sys.os_args" {
+            return self
+                .call_runtime(builder, self.runtime.os_args, &[])
+                .ok_or_else(|| "AOT `sys.os_args` returned no value".to_string());
+        }
+        if name == "sys.os_cwd" {
+            return self
+                .call_runtime(builder, self.runtime.os_cwd, &[])
+                .ok_or_else(|| "AOT `sys.os_cwd` returned no value".to_string());
+        }
+        if name == "http.response" {
+            let status = self.expr(builder, state, &args[0])?;
+            let content_type = self.expr(builder, state, &args[1])?;
+            let body = self.expr(builder, state, &args[2])?;
+            return self
+                .call_runtime(
+                    builder,
+                    self.runtime.http_response,
+                    &[status, content_type, body],
+                )
+                .ok_or_else(|| "AOT `http.response` returned no value".to_string());
+        }
+        if name == "sys.fs_mkdir" {
+            let path = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.fs_mkdir, &[path])
+                .ok_or_else(|| "AOT `sys.fs_mkdir` returned no value".to_string());
+        }
+        if name == "mock.set" {
+            let key = self.expr(builder, state, &args[0])?;
+            let value = self.expr(builder, state, &args[1])?;
+            self.call_runtime(builder, self.runtime.mock_set, &[key, value]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "mock.get" || name == "mock.get_i64" || name == "mock.get_bool" {
+            let key = self.expr(builder, state, &args[0])?;
+            let out = self
+                .call_runtime(builder, self.runtime.mock_get, &[key])
+                .ok_or_else(|| "AOT `mock.get` returned no value".to_string())?;
+            if name == "mock.get_bool" {
+                return Ok(self.as_bool(builder, out));
+            }
+            return Ok(out);
+        }
+        if name == "mock.has" {
+            let key = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.mock_has, &[key])
+                .ok_or_else(|| "AOT `mock.has` returned no value".to_string());
+        }
+        if name == "mock.clear" {
+            self.call_runtime(builder, self.runtime.mock_clear, &[]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "json.parse" {
+            let s = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_parse, &[s])
+                .ok_or_else(|| "AOT `json.parse` returned no handle".to_string());
+        }
+        if name == "json.get" {
+            let doc = self.expr(builder, state, &args[0])?;
+            let key = self.expr(builder, state, &args[1])?;
+            return self
+                .call_runtime(builder, self.runtime.json_get_path, &[doc, key])
+                .ok_or_else(|| "AOT `json.get` returned no value".to_string());
+        }
+        if name == "json.type" {
+            let slot = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_type, &[slot])
+                .ok_or_else(|| "AOT `json.type` returned no value".to_string());
+        }
+        if name == "json.stringify" {
+            let slot = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_stringify, &[slot])
+                .ok_or_else(|| "AOT `json.stringify` returned no value".to_string());
+        }
+        if name == "json.set" {
+            let doc = self.expr(builder, state, &args[0])?;
+            let key = self.expr(builder, state, &args[1])?;
+            let val = self.expr(builder, state, &args[2])?;
+            self.call_runtime(builder, self.runtime.json_set, &[doc, key, val]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "json.as_string" {
+            return self.expr(builder, state, &args[0]);
+        }
+        if name == "json.as_i64" {
+            let v = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_as_i64, &[v])
+                .ok_or_else(|| "AOT `json.as_i64` returned no value".to_string());
+        }
+        if name == "json.from_string" {
+            return self.expr(builder, state, &args[0]);
+        }
+        if name == "json.from_i64" {
+            let v = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_from_i64, &[v])
+                .ok_or_else(|| "AOT `json.from_i64` returned no value".to_string());
+        }
+        if name == "json.from_bool" {
+            let v = self.expr(builder, state, &args[0])?;
+            let v = self.bool_widen(builder, v);
+            return self
+                .call_runtime(builder, self.runtime.json_from_bool, &[v])
+                .ok_or_else(|| "AOT `json.from_bool` returned no value".to_string());
+        }
+        if name == "json.from_f64" {
+            let v = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_from_f64, &[v])
+                .ok_or_else(|| "AOT `json.from_f64` returned no value".to_string());
+        }
+        if name == "json.as_f64" {
+            let v = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.json_as_f64, &[v])
+                .ok_or_else(|| "AOT `json.as_f64` returned no value".to_string());
+        }
+        if name == "json.has" {
+            let doc = self.expr(builder, state, &args[0])?;
+            let key = self.expr(builder, state, &args[1])?;
+            let one = builder.ins().iconst(types::I64, 1);
+            return self
+                .call_runtime(builder, self.runtime.map_has, &[doc, key, one])
+                .ok_or_else(|| "AOT map_has returned no value".to_string());
+        }
+        if name == "json.keys" {
+            let doc = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.map_keys, &[doc])
+                .ok_or_else(|| "AOT map_keys returned no value".to_string());
+        }
+        if name == "math.imin" || name == "math.imin_i64" {
+            let a = self.expr(builder, state, &args[0])?;
+            let b = self.expr(builder, state, &args[1])?;
+            let lt = builder.ins().icmp(IntCC::SignedLessThan, a, b);
+            return Ok(builder.ins().select(lt, a, b));
+        }
+        if name == "json.as_bool" {
+            let v = self.expr(builder, state, &args[0])?;
+            let b = self
+                .call_runtime(builder, self.runtime.json_as_bool, &[v])
+                .ok_or_else(|| "AOT `json.as_bool` returned no value".to_string())?;
+            return Ok(self.as_bool(builder, b));
+        }
+        if name == "panic" {
+            let v = self.expr(builder, state, &args[0])?;
+            self.call_runtime(builder, self.runtime.panic_str, &[v]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "to_string" {
+            let v = self.expr(builder, state, &args[0])?;
+            let ty = self.expr_type(args[0].id)?;
+            return match ty {
+                Type::Str => Ok(v),
+                Type::Float(_) | Type::LitFloat(_) => self
+                    .call_runtime(builder, self.runtime.str_from_float, &[v])
+                    .ok_or_else(|| "AOT str_from_float returned no value".to_string()),
+                Type::Bool => {
+                    let w = self.bool_widen(builder, v);
+                    self.call_runtime(builder, self.runtime.str_from_bool, &[w])
+                        .ok_or_else(|| "AOT str_from_bool returned no value".to_string())
+                }
+                _ => self
+                    .call_runtime(builder, self.runtime.str_from_int, &[v])
+                    .ok_or_else(|| "AOT str_from_int returned no value".to_string()),
+            };
+        }
+        if name == "json.len" {
+            let doc = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.map_len, &[doc])
+                .ok_or_else(|| "AOT json.len returned no value".to_string());
+        }
+        if name == "json.array" {
+            return self
+                .call_runtime(builder, self.runtime.list_new, &[])
+                .ok_or_else(|| "AOT json.array returned no handle".to_string());
+        }
+        if name == "json.object" {
+            return self
+                .call_runtime(builder, self.runtime.map_new, &[])
+                .ok_or_else(|| "AOT json.object returned no handle".to_string());
+        }
+        if name == "json.put" {
+            let doc = self.expr(builder, state, &args[0])?;
+            let key = self.expr(builder, state, &args[1])?;
+            let val = self.expr(builder, state, &args[2])?;
+            let one = builder.ins().iconst(types::I64, 1);
+            self.call_runtime(builder, self.runtime.map_set, &[doc, key, val, one]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "json.push" {
+            let doc = self.expr(builder, state, &args[0])?;
+            let val = self.expr(builder, state, &args[1])?;
+            self.call_runtime(builder, self.runtime.list_push, &[doc, val]);
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "parse_i64" || name == "parse_i32" {
+            let s = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.str_to_i64, &[s])
+                .ok_or_else(|| "AOT parse_i64 returned no value".to_string());
+        }
+        if name == "parse_f64" {
+            let s = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.str_to_f64, &[s])
+                .ok_or_else(|| "AOT parse_f64 returned no value".to_string());
+        }
+        if name == "yaml.parse" {
+            let s = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.yaml_parse, &[s])
+                .ok_or_else(|| "AOT `yaml.parse` returned no handle".to_string());
+        }
         if name.starts_with("channel.") {
             let cap = match name {
                 "channel.create" | "channel.buffered" => {
@@ -1445,6 +2721,82 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[value])
                 .ok_or_else(|| format!("AOT `{}` returned no value", name));
         }
+        if name == "math.pow" {
+            let a = self.expr(builder, state, &args[0])?;
+            let b = self.expr(builder, state, &args[1])?;
+            return self
+                .call_runtime(builder, self.runtime.math_pow, &[a, b])
+                .ok_or_else(|| "AOT `math.pow` returned no value".to_string());
+        }
+        if name == "math.log" {
+            let a = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.math_log, &[a])
+                .ok_or_else(|| "AOT `math.log` returned no value".to_string());
+        }
+        if matches!(
+            name,
+            "crypto.sha256"
+                | "crypto.sha1"
+                | "crypto.sha256_hex"
+                | "crypto.sha1_hex"
+                | "crypto.base64_encode"
+                | "crypto.base64_decode"
+        ) {
+            let Some(arg) = args.first() else {
+                return Err(format!("AOT `{}` requires one argument", name));
+            };
+            let value = self.expr(builder, state, arg)?;
+            let id = match name {
+                "crypto.sha256" => self.runtime.sha256_text,
+                "crypto.sha1" => self.runtime.sha1_text,
+                "crypto.sha256_hex" => self.runtime.sha256_bytes,
+                "crypto.sha1_hex" => self.runtime.sha1_bytes,
+                "crypto.base64_encode" => self.runtime.b64_encode,
+                _ => self.runtime.b64_decode,
+            };
+            return self
+                .call_runtime(builder, id, &[value])
+                .ok_or_else(|| format!("AOT `{}` returned no value", name));
+        }
+        if name == "crypto.hmac_sha256" || name == "crypto.hmac_sha256_hex" {
+            let key = self.expr(builder, state, &args[0])?;
+            let msg = self.expr(builder, state, &args[1])?;
+            let id = if name == "crypto.hmac_sha256_hex" {
+                self.runtime.hmac_sha256_hex
+            } else {
+                self.runtime.hmac_sha256
+            };
+            return self
+                .call_runtime(builder, id, &[key, msg])
+                .ok_or_else(|| "AOT `crypto.hmac_sha256` returned no value".to_string());
+        }
+        if name == "crypto.pbkdf2_sha256" || name == "crypto.pbkdf2_sha256_hex" {
+            let pw = self.expr(builder, state, &args[0])?;
+            let salt = self.expr(builder, state, &args[1])?;
+            let iters = self.expr(builder, state, &args[2])?;
+            let id = if name == "crypto.pbkdf2_sha256_hex" {
+                self.runtime.pbkdf2_sha256_hex
+            } else {
+                self.runtime.pbkdf2_sha256
+            };
+            return self
+                .call_runtime(builder, id, &[pw, salt, iters])
+                .ok_or_else(|| "AOT `crypto.pbkdf2_sha256_hex` returned no value".to_string());
+        }
+        if name == "json.null" {
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
+        if name == "uuid.new" || name == "uuid.v7" {
+            let id = if name == "uuid.v7" {
+                self.runtime.uuid_v7
+            } else {
+                self.runtime.uuid_new
+            };
+            return self
+                .call_runtime(builder, id, &[])
+                .ok_or_else(|| "AOT `uuid.new` returned no value".to_string());
+        }
         if name == "assert" {
             let Some(cond_arg) = args.first() else {
                 return Err("AOT `assert` requires a condition".to_string());
@@ -1468,7 +2820,7 @@ impl<'a> AotCompiler<'a> {
             let rhs = self.expr(builder, state, &args[1])?;
             let lhs_ty = self.expr_type(args[0].id)?;
             let rhs_ty = self.expr_type(args[1].id)?;
-            let eq = self.binary(builder, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty)?;
+            let eq = self.binary(builder, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?;
             let eq_bool = self.as_bool(builder, eq);
             let fail_when = if name == "assert_eq" {
                 builder.ins().icmp_imm_s(IntCC::Equal, eq_bool, 0)
@@ -1522,7 +2874,7 @@ impl<'a> AotCompiler<'a> {
             }
         };
         let value = if matches!(ty, Type::Bool) {
-            builder.ins().uextend(types::I64, value)
+            self.bool_widen(builder, value)
         } else {
             value
         };
@@ -1539,9 +2891,10 @@ impl<'a> AotCompiler<'a> {
         op: BinOp,
         rhs: Value,
         _rhs_ty: &Type,
+        inplace: bool,
     ) -> Result<Value, String> {
         if matches!(lhs_ty, Type::Str) {
-            return self.string_binary(builder, lhs, op, rhs);
+            return self.string_binary(builder, lhs, op, rhs, inplace);
         }
         if matches!(lhs_ty, Type::Float(_) | Type::LitFloat(_)) {
             return Ok(match op {
@@ -1586,12 +2939,16 @@ impl<'a> AotCompiler<'a> {
         lhs: Value,
         op: BinOp,
         rhs: Value,
+        inplace: bool,
     ) -> Result<Value, String> {
         match op {
             BinOp::Add => {
                 let callee = self
                     .module
-                    .declare_func_in_func(self.runtime.str_concat, builder.func);
+                    .declare_func_in_func(
+                        if inplace { self.runtime.str_concat } else { self.runtime.str_concat_imm },
+                        builder.func,
+                    );
                 let call = builder.ins().call(callee, &[lhs, rhs]);
                 Ok(builder.inst_results(call)[0])
             }
@@ -1638,6 +2995,7 @@ impl<'a> AotCompiler<'a> {
         op: BinOp,
     ) -> Result<Value, String> {
         let lhs = self.expr(builder, state, left)?;
+        let lhs = self.as_bool(builder, lhs);
         let rhs_block = builder.create_block();
         let end_block = builder.create_block();
         builder.append_block_param(end_block, types::I8);
@@ -1652,6 +3010,7 @@ impl<'a> AotCompiler<'a> {
         }
         builder.switch_to_block(rhs_block);
         let rhs = self.expr(builder, state, right)?;
+        let rhs = self.as_bool(builder, rhs);
         builder.ins().jump(end_block, &[BlockArg::Value(rhs)]);
         builder.switch_to_block(end_block);
         Ok(builder.block_params(end_block)[0])
@@ -1671,16 +3030,24 @@ impl<'a> AotCompiler<'a> {
                     Ok(builder.ins().fcvt_from_sint(types::F64, value))
                 }
                 Type::Bool => {
-                    let wide = builder.ins().uextend(types::I64, value);
+                    let wide = self.bool_widen(builder, value);
                     Ok(builder.ins().fcvt_from_sint(types::F64, wide))
                 }
                 _ => Err("AOT cannot cast this value to float".to_string()),
             },
             (_, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => {
-                    Ok(builder.ins().fcvt_to_sint(types::I64, value))
+                    // Saturating, never trapping. The interpreter's
+                    // `float as int` follows IEEE "convert with saturation":
+                    // NaN -> 0, +/-inf and out-of-range -> i64::MIN /
+                    // i64::MAX. The trapping `fcvt_to_sint` instead raised
+                    // a fault the moment a cast saw a NaN (bloom's
+                    // `m as int64` divides 0/0 when math.log is stubbed),
+                    // taking the whole process down with 0xC00000FD before a
+                    // single test line reached stdout.
+                    Ok(builder.ins().fcvt_to_sint_sat(types::I64, value))
                 }
-                Type::Bool => Ok(builder.ins().uextend(types::I64, value)),
+                Type::Bool => Ok(self.bool_widen(builder, value)),
                 Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => Ok(value),
                 _ => Err("AOT cannot cast this value to int".to_string()),
             },
@@ -1693,6 +3060,10 @@ impl<'a> AotCompiler<'a> {
                 | Type::LitFloat(_) => Ok(builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0)),
                 _ => Err("AOT cannot cast this value to bool".to_string()),
             },
+            (Type::Any, Type::Str) => Ok(value),
+            (Type::Any, Type::Float(_) | Type::LitFloat(_)) => Ok(value),
+            (Type::Any, Type::Int(_) | Type::UInt(_) | Type::LitInt(_)) => Ok(value),
+            (Type::Any, Type::Bool) => Ok(self.as_bool(builder, value)),
             _ => Err("AOT does not support this cast".to_string()),
         }
     }
@@ -1705,25 +3076,45 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let mut acc: Option<Value> = None;
         for segment in segments {
-            let part = match segment {
-                StrSeg::Text(text) => self.make_string(builder, text.as_bytes()),
+            let (part, part_temp) = match segment {
+                StrSeg::Text(text) => (self.make_string(builder, text.as_bytes())?, true),
                 StrSeg::Expr(expr) => {
                     let value = self.expr(builder, state, expr)?;
-                    Ok(self.to_string(builder, value, &self.expr_type(expr.id)?)?)
+                    let ty = self.expr_type(expr.id)?;
+                    if matches!(ty, Type::Str) {
+                        // Existing variable/parameter: owned outside this
+                        // lowering, must not be released here.
+                        (value, false)
+                    } else {
+                        (self.to_string(builder, value, &ty)?, true)
+                    }
                 }
             };
             acc = Some(match acc {
-                None => part?,
+                None => part,
                 Some(previous) => {
                     let callee = self
                         .module
-                        .declare_func_in_func(self.runtime.str_concat, builder.func);
-                    let call = builder.ins().call(callee, &[previous, part?]);
-                    builder.inst_results(call)[0]
+                        .declare_func_in_func(self.runtime.str_concat_imm, builder.func);
+                    let call = builder.ins().call(callee, &[previous, part]);
+                    let result = builder.inst_results(call)[0];
+                    // Release only this lowering's own temporaries. The result
+                    // and any passthrough source string stay live.
+                    self.free_rt(builder, previous);
+                    if part_temp {
+                        self.free_rt(builder, part);
+                    }
+                    result
                 }
             });
         }
         acc.map_or_else(|| self.make_string(builder, b""), Ok)
+    }
+
+    /// Release a heap string/handle produced on the shared runtime heap.
+    fn free_rt(&mut self, builder: &mut FunctionBuilder, value: Value) {
+        let callee = self.module.declare_func_in_func(self.runtime.rt_free, builder.func);
+        builder.ins().call(callee, &[value]);
     }
 
     fn to_string(
@@ -1740,7 +3131,7 @@ impl<'a> AotCompiler<'a> {
             _ => return Err(format!("AOT cannot interpolate value of type `{}`", ty)),
         };
         let value = if matches!(ty, Type::Bool) {
-            builder.ins().uextend(types::I64, value)
+            self.bool_widen(builder, value)
         } else {
             value
         };
@@ -1888,6 +3279,21 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut HashSet
             if let Some(Res::Fn { module, name, .. }) = program.resolutions.get(expr.id as usize) {
                 calls.insert(format!("m{}::{}", module, name));
             }
+            if let Some(Res::UserMethod { key, .. }) = program.resolutions.get(expr.id as usize) {
+                calls.insert(key.clone());
+            }
+            if let Some(Res::InterfaceMethod { interface, method }) =
+                program.resolutions.get(expr.id as usize)
+            {
+                // Dispatch is a compile-time chain over every implementer, so
+                // all of their methods must be compiled even though the source
+                // only names the interface.
+                for (key, def) in &program.structs {
+                    if def.implements.iter().any(|i| i == interface) {
+                        calls.insert(format!("{}::{}", key, method));
+                    }
+                }
+            }
             if let Some(Res::Builtin { name }) = program.resolutions.get(expr.id as usize) {
                 if name == "task.launch" || name == "task.launch_with" {
                     let pos = if name == "task.launch_with" { 1 } else { 0 };
@@ -1938,7 +3344,11 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut HashSet
                 }
             }
         }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {}
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Ident(_)
+        | ExprKind::EnumVariant { .. } => {}
     }
 }
 pub fn build_bin(
@@ -2161,19 +3571,29 @@ fn link(
         }
         compile_c(&runtime_c, &runtime_obj, &defines, target, cross)?;
     }
+    /* Lane-owned type/runtime helpers: separate obj until the in-tree
+     * self-linker merges multiple objects. */
+    let rt_types_c = cache.join("runtime_types.c");
+    fs::write(&rt_types_c, RUNTIME_TYPES_C)
+        .map_err(|e| AotError::config(format!("cannot write {}: {}", rt_types_c.display(), e)))?;
+    let rt_types_obj = cache.join(format!("runtime_types.{}", obj_ext));
+    if !rt_types_obj.is_file() {
+        compile_c(&rt_types_c, &rt_types_obj, &[], target, cross)?;
+    }
 
     if cross {
-        cross_link(obj, exe, &runtime_obj, target)?;
+        cross_link(obj, exe, &runtime_obj, &rt_types_obj, target)?;
     } else {
         #[cfg(windows)]
         {
             let vcvars = find_vcvars()?;
             let bat = cache.join("link.bat");
             let script = format!(
-                "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /DNDEBUG \"{}\" \"{}\" /Fe:\"{}\"\r\n",
+                "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /DNDEBUG \"{}\" \"{}\" \"{}\" /Fe:\"{}\"\r\n",
                 plain(&vcvars),
                 plain(obj),
                 plain(&runtime_obj),
+                plain(&rt_types_obj),
                 plain(exe)
             );
             fs::write(&bat, script)
@@ -2201,6 +3621,7 @@ fn link(
                 .arg("-DNDEBUG")
                 .arg(obj)
                 .arg(&runtime_obj)
+                .arg(&rt_types_obj)
                 .arg("-o")
                 .arg(exe);
             if cfg!(target_os = "linux") {
@@ -2230,7 +3651,13 @@ fn link(
     Ok(())
 }
 
-fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Result<(), AotError> {
+fn cross_link(
+    obj: &Path,
+    exe: &Path,
+    runtime_obj: &Path,
+    rt_types_obj: &Path,
+    target: &Triple,
+) -> Result<(), AotError> {
     let cc = target_cc(target);
     let mut command = Command::new(&cc);
     if cc.contains("clang") {
@@ -2241,6 +3668,7 @@ fn cross_link(obj: &Path, exe: &Path, runtime_obj: &Path, target: &Triple) -> Re
         .arg("-DNDEBUG")
         .arg(obj)
         .arg(runtime_obj)
+        .arg(rt_types_obj)
         .arg("-o")
         .arg(exe);
     match target.operating_system {

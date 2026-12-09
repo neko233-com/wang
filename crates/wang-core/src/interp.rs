@@ -1255,6 +1255,7 @@ impl<H: Host> Vm<H> {
                     format!("unknown variable `{}`", name),
                 ))
             }
+            ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
             ExprKind::Await(inner) => self.eval(module, scopes, inner),
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.eval(module, scopes, inner)?;
@@ -1838,6 +1839,7 @@ fn checked_any_cast(
             _ => false,
         },
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
+        Type::Enum(_) => matches!(value, Value::Int(_) | Value::UInt(_)),
         Type::Struct(key) => match &value {
             Value::Obj(obj) => {
                 let obj = obj.borrow();
@@ -1888,7 +1890,7 @@ fn default_value(ty: &Type) -> Value {
         Type::ReadOnlyList(_) => Value::list(Vec::new()),
         Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
         Type::ReadOnlySet(_) => Value::set(Vec::new()),
-        Type::Struct(_) => Value::Void,
+        Type::Struct(_) | Type::Enum(_) => Value::Void,
         Type::Fn(_, _) => Value::Void,
         Type::Any | Type::TypeParam => Value::Void,
         Type::LitInt(v) => Value::Int(*v),

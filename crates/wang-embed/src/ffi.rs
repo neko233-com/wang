@@ -4,7 +4,8 @@
 use std::ffi::{c_char, c_void};
 
 use crate::abi::{
-    WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WANG_EMBED_ABI_VERSION,
+    WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueKind,
+    WANG_EMBED_ABI_VERSION,
 };
 use crate::engine::WangEngine;
 use crate::host::EmbedHost;
@@ -213,4 +214,348 @@ pub extern "C" fn wang_embed_set_error_cb(
     if let Ok(engine) = unsafe { engine_mut(engine) } {
         engine.set_error_cb(cb, user);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-boundary container / class-instance values.
+//
+// Handles are engine-local. The host must release every handle it takes; the
+// engine also drops every entry on shutdown. Stale / released handles return
+// `WANG_ERR_STALE_HANDLE` deterministically.
+
+/// Read an ABI argument: either a scalar or a registry handle.
+unsafe fn resolve_arg(
+    engine: &WangEngine,
+    arg: &WangValue,
+) -> Result<wang_core::value::Value, WangStatus> {
+    if arg.kind == crate::abi::WangValueKind::Handle as i32 {
+        engine.value_get(arg.u).cloned()
+    } else {
+        crate::values::abi_to_value(arg)
+    }
+}
+
+/// Create an empty `List` owned by the engine.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_new_list(
+    engine: *mut WangEngine,
+    out: *mut u64,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let handle = engine.value_register(wang_core::value::Value::list(Vec::new()));
+    // Safety: `out` points to a valid slot.
+    unsafe { *out = handle };
+    WangStatus::Ok.as_i32()
+}
+
+/// Create an empty `Map` owned by the engine.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_new_map(
+    engine: *mut WangEngine,
+    out: *mut u64,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let handle = engine.value_register(wang_core::value::Value::map(Vec::new()));
+    unsafe { *out = handle };
+    WangStatus::Ok.as_i32()
+}
+
+/// Create an empty class instance. `class_name` may be empty.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_new_obj(
+    engine: *mut WangEngine,
+    class_name: *const c_char,
+    class_name_len: usize,
+    out: *mut u64,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let name = match unsafe { read_str(class_name, class_name_len) } {
+        Ok(name) => name,
+        Err(status) => return status.as_i32(),
+    };
+    let handle = engine.value_register(crate::values_abi::new_obj(name));
+    unsafe { *out = handle };
+    WangStatus::Ok.as_i32()
+}
+
+/// Kind of the referenced value (`WangValueKind`). Stale handles report void.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_kind(
+    engine: *mut WangEngine,
+    handle: u64,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(_) => return WangValueKind::Void as i32,
+    };
+    match engine.value_get(handle) {
+        Ok(value) => {
+            let mut scratch = String::new();
+            crate::values::value_to_abi(value, &mut scratch).kind
+        }
+        Err(_) => WangValueKind::Void as i32,
+    }
+}
+
+/// Number of elements / pairs / fields in the referenced container.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_len(
+    engine: *mut WangEngine,
+    handle: u64,
+    out_len: *mut usize,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out_len.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    match engine.value_len(handle) {
+        Ok(len) => {
+            unsafe { *out_len = len };
+            WangStatus::Ok.as_i32()
+        }
+        Err(status) => status.as_i32(),
+    }
+}
+
+/// Read a sequence element by ordinal.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_get_index(
+    engine: *mut WangEngine,
+    handle: u64,
+    index: usize,
+    out: *mut WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let value = match engine.value_get(handle) {
+        Ok(value) => value,
+        Err(status) => return status.as_i32(),
+    };
+    match crate::values_abi::value_get_index(value, index) {
+        Ok(item) => write_value_out(engine, out, &item).as_i32(),
+        Err(status) => status.as_i32(),
+    }
+}
+
+/// Read a map pair or class field by name.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_get_key(
+    engine: *mut WangEngine,
+    handle: u64,
+    key: *const c_char,
+    key_len: usize,
+    out: *mut WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let key = match unsafe { read_str(key, key_len) } {
+        Ok(key) => key,
+        Err(status) => return status.as_i32(),
+    };
+    let value = match engine.value_get(handle) {
+        Ok(value) => value,
+        Err(status) => return status.as_i32(),
+    };
+    match crate::values_abi::value_get_key(value, key) {
+        Ok(item) => write_value_out(engine, out, &item).as_i32(),
+        Err(status) => status.as_i32(),
+    }
+}
+
+/// Write a sequence element by ordinal.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_set_index(
+    engine: *mut WangEngine,
+    handle: u64,
+    index: usize,
+    item: *const WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if item.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let item = match unsafe { resolve_arg(engine, &*item) } {
+        Ok(item) => item,
+        Err(status) => return status.as_i32(),
+    };
+    let target = match engine.value_get_mut(handle) {
+        Ok(target) => target,
+        Err(status) => return status.as_i32(),
+    };
+    crate::values_abi::value_set_index(target, index, item)
+        .map_or_else(|s| s.as_i32(), |_| WangStatus::Ok.as_i32())
+}
+
+/// Insert/replace a map pair or class field.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_set_key(
+    engine: *mut WangEngine,
+    handle: u64,
+    key: *const c_char,
+    key_len: usize,
+    item: *const WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if item.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let key = match unsafe { read_str(key, key_len) } {
+        Ok(key) => key,
+        Err(status) => return status.as_i32(),
+    };
+    let item = match unsafe { resolve_arg(engine, &*item) } {
+        Ok(item) => item,
+        Err(status) => return status.as_i32(),
+    };
+    let target = match engine.value_get_mut(handle) {
+        Ok(target) => target,
+        Err(status) => return status.as_i32(),
+    };
+    crate::values_abi::value_set_key(target, key, item)
+        .map_or_else(|s| s.as_i32(), |_| WangStatus::Ok.as_i32())
+}
+
+/// Append to a sequence.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_push(
+    engine: *mut WangEngine,
+    handle: u64,
+    item: *const WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if item.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let item = match unsafe { resolve_arg(engine, &*item) } {
+        Ok(item) => item,
+        Err(status) => return status.as_i32(),
+    };
+    let target = match engine.value_get_mut(handle) {
+        Ok(target) => target,
+        Err(status) => return status.as_i32(),
+    };
+    crate::values_abi::value_push(target, item)
+        .map_or_else(|s| s.as_i32(), |_| WangStatus::Ok.as_i32())
+}
+
+/// Iterate a container. `cursor` starts at 0 and is advanced by one per hit.
+/// Returns `WANG_ERR_INVALID` past the end; otherwise `out_key` / `out_val`
+/// receive the entry (key ordinal string for sequences, stored pair for
+/// maps / objects).
+#[no_mangle]
+pub extern "C" fn wang_embed_value_next(
+    engine: *mut WangEngine,
+    handle: u64,
+    cursor: *mut usize,
+    out_key: *mut WangValue,
+    out_val: *mut WangValue,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    if cursor.is_null() || out_key.is_null() || out_val.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let current = unsafe { *cursor };
+    let value = match engine.value_get(handle) {
+        Ok(value) => value,
+        Err(status) => return status.as_i32(),
+    };
+    let Some((key, item)) = crate::values_abi::value_next(value, current) else {
+        return WangStatus::Invalid.as_i32();
+    };
+    let status = write_value_out(engine, out_key, &key);
+    if status != WangStatus::Ok {
+        return status.as_i32();
+    }
+    let status = write_value_out(engine, out_val, &item);
+    if status != WangStatus::Ok {
+        return status.as_i32();
+    }
+    unsafe { *cursor = current + 1 };
+    WangStatus::Ok.as_i32()
+}
+
+/// Release a host-side handle. Twice on the same handle is a stale error.
+#[no_mangle]
+pub extern "C" fn wang_embed_value_release(
+    engine: *mut WangEngine,
+    handle: u64,
+) -> i32 {
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    match engine.value_release(handle) {
+        Ok(()) => WangStatus::Ok.as_i32(),
+        Err(status) => status.as_i32(),
+    }
+}
+
+/// Handle of the most recent container / object result; 0 when the last
+/// result was a scalar or void.
+#[no_mangle]
+pub extern "C" fn wang_embed_result_handle(engine: *mut WangEngine) -> u64 {
+    match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine.result_handle(),
+        Err(_) => 0,
+    }
+}
+
+/// Serialize a value into the caller's `WangValue` slot using the engine
+/// scratch buffer.
+fn write_value_out(
+    engine: &mut WangEngine,
+    out: *mut WangValue,
+    value: &wang_core::value::Value,
+) -> WangStatus {
+    if out.is_null() {
+        return WangStatus::Null;
+    }
+    engine.clear_out_str();
+    let abi = crate::values::value_to_abi(value, engine.out_str_scratch());
+    // Safety: caller guarantees `out` is a valid slot.
+    unsafe { *out = abi };
+    WangStatus::Ok
 }

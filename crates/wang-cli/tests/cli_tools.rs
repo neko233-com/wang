@@ -410,11 +410,19 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
 
 #[test]
 fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
+    // Probe selection: the native AOT backend has no reflection runtime, so
+    // `reflect.new` (which needs reflected type metadata to construct an
+    // object at runtime) has no Cranelift lowering. It is a stable
+    // unsupported feature: it must fail loudly under `--backend native` and
+    // `--backend auto` instead of being silently hidden behind a VM bundle.
+    // (Earlier probes `class` instances and `math.pow` are now lowered and
+    // were swapped out once implemented; do not leave a feature unimplemented
+    // just to keep this probe green.)
     let dir = scratch("build-bin-aot-unsupported");
     let source = dir.join("main.wang");
     std::fs::write(
         &source,
-        "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    io.println(p.hp);\n}\n",
+        "fn main() {\n    let p = reflect.new(\"ReflectProbe\");\n    io.println(p);\n}\n",
     )
     .expect("write unsupported source");
     for backend in ["native", "auto"] {
@@ -434,12 +442,19 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
         );
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert!(stderr.contains("native AOT backend failed"), "{stderr}");
+        assert!(stderr.contains("does not support"), "{stderr}");
     }
     // The explicit vm backend still bundles the interpreter directly.
+    let vm_source = dir.join("vm.wang");
+    std::fs::write(
+        &vm_source,
+        "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    io.println(p.hp);\n}\n",
+    )
+    .expect("write vm source");
     let vm_dir = dir.join("out-vm");
     let vm = wang()
         .arg("build-bin")
-        .arg(&source)
+        .arg(&vm_source)
         .arg("-o")
         .arg(&vm_dir)
         .arg("--backend")
@@ -451,7 +466,11 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
         "vm bundle failed: {}",
         String::from_utf8_lossy(&vm.stderr)
     );
-    let exe = vm_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let exe = vm_dir.join(format!(
+        "{}{}",
+        vm_source.file_stem().unwrap().to_string_lossy(),
+        std::env::consts::EXE_SUFFIX
+    ));
     let run = Command::new(&exe).output().expect("run vm bundle");
     assert!(run.status.success(), "{:?}", run);
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1");

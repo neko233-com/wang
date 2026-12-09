@@ -253,22 +253,82 @@ inline long long w_gc_collect() {
     return collected;
 }
 
-inline std::string w_float_text(double v) {
-    std::ostringstream out;
-    out.precision(15);
-    out << v;
-    std::string text = out.str();
-    if (text.find('.') != std::string::npos) {
-        while (!text.empty() && text.back() == '0') text.pop_back();
-        if (!text.empty() && text.back() == '.') text.pop_back();
+// Expand "1.5e+20" / "1e-07" into the positional form the interpreter
+// produces: Rust's `{}` for f64 never uses an exponent.
+inline std::string w_expand_exponent(std::string text) {
+    size_t e = text.find_first_of("eE");
+    if (e == std::string::npos) {
+        return text;
     }
-    if (text.find('.') == std::string::npos && text.find('e') == std::string::npos &&
-        text.find('E') == std::string::npos && text != "nan" && text != "inf" &&
-        text != "-inf") {
-        text += ".0";
+    int exp10 = std::atoi(text.c_str() + (long)e + 1);
+    std::string mant = text.substr(0, e);
+    bool neg = false;
+    if (!mant.empty() && (mant[0] == '-' || mant[0] == '+')) {
+        neg = mant[0] == '-';
+        mant.erase(0, 1);
     }
-    return text;
+    std::string digits;
+    int point;
+    size_t dot = mant.find('.');
+    if (dot == std::string::npos) {
+        digits = mant;
+        point = (int)digits.size() + exp10;
+    } else {
+        std::string ip = mant.substr(0, dot);
+        std::string fp = mant.substr(dot + 1);
+        point = (int)ip.size() + exp10;
+        digits = ip + fp;
+    }
+    size_t first = digits.find_first_not_of('0');
+    if (first == std::string::npos) {
+        return neg ? "-0" : "0";
+    }
+    if (first > 0) {
+        point -= (int)first;
+        digits.erase(0, first);
+    }
+    std::string out;
+    if (point <= 0) {
+        out = "0." + std::string((size_t)(-point), '0') + digits;
+    } else if (point >= (int)digits.size()) {
+        out = digits + std::string((size_t)(point - (int)digits.size()), '0');
+    } else {
+        out = digits.substr(0, (size_t)point) + "." + digits.substr((size_t)point);
+    }
+    return neg ? "-" + out : out;
 }
+
+// format_float() from crates/wang-core/src/value.rs, byte for byte: NaN/Inf
+// spellings, one fractional digit for integral magnitudes below 1e16, and
+// otherwise the shortest decimal that round-trips to the same double.
+inline std::string w_float_text(double v) {
+    if (std::isnan(v)) return "NaN";
+    if (std::isinf(v)) return v < 0 ? "-Inf" : "Inf";
+    if (std::fabs(v) < 1e16 && std::trunc(v) == v) {
+        std::ostringstream out;
+        out << std::fixed;
+        out.precision(1);
+        out << v;
+        return out.str();
+    }
+    for (int prec = 1; prec <= 17; ++prec) {
+        std::ostringstream out;
+        out.precision(prec);
+        out << v;
+        std::string text = out.str();
+        const char *begin = text.c_str();
+        char *end = 0;
+        double back = std::strtod(begin, &end);
+        if (end != begin && *end == '\0' && back == v) {
+            return w_expand_exponent(text);
+        }
+    }
+    std::ostringstream out;
+    out.precision(17);
+    out << v;
+    return w_expand_exponent(out.str());
+}
+
 
 inline std::string w_display(const WValue& v);
 
@@ -1110,8 +1170,23 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
     throw std::runtime_error("type `" + w_type_name(recv) + "` has no method `" + name + "`");
 }
 
-inline void w_print_text(const std::string& text) { std::cout << text; std::cout.flush(); }
-inline void w_eprint_text(const std::string& text) { std::cerr << text; std::cerr.flush(); }
+/* Raw byte write to stdout(1)/stderr(2). Bypasses the C++ iostream / C
+ * stdio text mode so a literal `\n` reaches the pipe/console as LF instead
+ * of being translated to CRLF on Windows, matching the interpreter output.
+ */
+inline void w_write_raw(int fd, const std::string& text) {
+    if (text.empty()) return;
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    DWORD written = 0;
+    WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+#else
+    write(fd, text.data(), text.size());
+#endif
+}
+
+inline void w_print_text(const std::string& text) { w_write_raw(1, text); }
+inline void w_eprint_text(const std::string& text) { w_write_raw(2, text); }
 
 inline WValue w_args_array();
 
@@ -2785,7 +2860,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         if (!std::getline(std::cin, line)) return WValue::str("");
         return WValue::str(line);
     }
-    if (name == "io.flush") { std::cout.flush(); return WValue::nil(); }
+    if (name == "io.flush") { return WValue::nil(); }
     if (name == "log.configure") {
         WLoggerState& state = w_logger();
         std::lock_guard<std::mutex> lock(state.mu);
@@ -3152,9 +3227,9 @@ struct WPool {
                     try {
                         job();
                     } catch (const std::exception& e) {
-                        std::cerr << "[wang] goroutine failed: " << e.what() << std::endl;
+                        w_write_raw(2, std::string("[wang] goroutine failed: ") + e.what() + "\n");
                     } catch (...) {
-                        std::cerr << "[wang] goroutine failed" << std::endl;
+                        w_write_raw(2, "[wang] goroutine failed\n");
                     }
                     if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                         std::lock_guard<std::mutex> lock(mu);
@@ -3201,10 +3276,10 @@ inline WValue w_task_launch_with(std::shared_ptr<std::atomic<bool>> flag,
             cancelled = true;
         } catch (const std::exception& e) {
             cancelled = state->flag->load(std::memory_order_acquire);
-            if (!cancelled) std::cerr << "[wang] task failed: " << e.what() << std::endl;
+            if (!cancelled) w_write_raw(2, std::string("[wang] task failed: ") + e.what() + "\n");
         } catch (...) {
             cancelled = state->flag->load(std::memory_order_acquire);
-            if (!cancelled) std::cerr << "[wang] task failed" << std::endl;
+            if (!cancelled) w_write_raw(2, "[wang] task failed\n");
         }
         w_task_cancel_flag.reset();
         {

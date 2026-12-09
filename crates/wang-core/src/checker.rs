@@ -108,6 +108,23 @@ pub struct StructDef {
     pub is_pub: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct EnumDef {
+    pub key: String,
+    pub module: usize,
+    pub name: String,
+    pub variants: Vec<EnumVariant>,
+    pub annotations: Vec<Annotation>,
+    pub span: Span,
+    pub is_pub: bool,
+}
+
+impl EnumDef {
+    pub fn variant(&self, name: &str) -> Option<&EnumVariant> {
+        self.variants.iter().find(|v| v.name == name)
+    }
+}
+
 impl StructDef {
     pub fn field_type(&self, name: &str) -> Option<&Type> {
         self.fields
@@ -360,6 +377,7 @@ pub struct CheckedProject {
     pub functions: HashMap<String, FnDef>,
     pub structs: HashMap<String, StructDef>,
     pub interfaces: HashMap<String, InterfaceDef>,
+    pub enums: HashMap<String, EnumDef>,
     pub globals: HashMap<String, GlobalDef>,
     pub reflection: Reflection,
 }
@@ -395,6 +413,7 @@ pub fn check(
         functions: HashMap::new(),
         structs: HashMap::new(),
         interfaces: HashMap::new(),
+        enums: HashMap::new(),
         globals: HashMap::new(),
         diagnostics: Vec::new(),
         current_module: entry,
@@ -425,6 +444,7 @@ struct Checker {
     functions: HashMap<String, FnDef>,
     structs: HashMap<String, StructDef>,
     interfaces: HashMap<String, InterfaceDef>,
+    enums: HashMap<String, EnumDef>,
     globals: HashMap<String, GlobalDef>,
     diagnostics: Vec<Diagnostic>,
     allowed: Option<std::collections::BTreeSet<String>>,
@@ -495,11 +515,79 @@ impl Checker {
         for (mid, item) in items {
             match item {
                 Item::Struct(decl) => self.register_struct(mid, decl),
+                Item::Enum(decl) => self.register_enum(mid, decl),
                 Item::Fn(decl) => self.register_fn(mid, decl),
                 Item::Interface(_) => {}
                 Item::Global(decl) => self.register_global(mid, decl),
                 Item::Import(_) => {}
             }
+        }
+    }
+
+    fn register_enum(&mut self, module: usize, decl: EnumDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.structs.contains_key(&key)
+            || self.interfaces.contains_key(&key)
+            || self.enums.contains_key(&key)
+        {
+            self.error(
+                module,
+                decl.span,
+                format!("duplicate type `{}` in this module", decl.name),
+            );
+            return;
+        }
+        let mut seen_names = std::collections::HashSet::new();
+        let mut seen_values = std::collections::HashSet::new();
+        for variant in &decl.variants {
+            if !seen_names.insert(variant.name.clone()) {
+                self.error(
+                    module,
+                    variant.span,
+                    format!("duplicate enum variant `{}` in `{}`", variant.name, decl.name),
+                );
+            }
+            if !seen_values.insert(variant.value) {
+                self.error(
+                    module,
+                    variant.span,
+                    format!(
+                        "duplicate enum value `{}` for variant `{}` in `{}`; values must be unique",
+                        variant.value, variant.name, decl.name
+                    ),
+                );
+            }
+        }
+        self.enums.insert(
+            key.clone(),
+            EnumDef {
+                key,
+                module,
+                name: decl.name.clone(),
+                variants: decl.variants,
+                annotations: decl.annotations,
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+    }
+
+    fn check_enum_access(
+        &mut self,
+        e: &EnumDef,
+        variant: &str,
+        _base_span: Span,
+        variant_span: Span,
+    ) -> Type {
+        if e.variant(variant).is_some() {
+            Type::Enum(e.key.clone())
+        } else {
+            self.error(
+                e.module,
+                variant_span,
+                format!("enum `{}` has no variant `{}`", e.name, variant),
+            );
+            Type::Error
         }
     }
 
@@ -1072,6 +1160,7 @@ impl Checker {
             functions: self.functions.clone(),
             structs: self.structs.clone(),
             interfaces: self.interfaces.clone(),
+            enums: self.enums.clone(),
             globals: self.globals.clone(),
             reflection,
         }
@@ -1201,6 +1290,18 @@ impl Checker {
                         return Type::Error;
                     };
                     let key = format!("m{}::{}", target, name);
+                    if let Some(e) = self.enums.get(&key) {
+                        return if e.is_pub {
+                            Type::Enum(key)
+                        } else {
+                            self.error(
+                                module,
+                                tr.span,
+                                format!("enum `{}.{}` is private", q, name),
+                            );
+                            Type::Error
+                        };
+                    }
                     match self.structs.get(&key) {
                         Some(s) if s.is_pub => Type::Struct(key),
                         Some(_) => {
@@ -1235,6 +1336,18 @@ impl Checker {
                     builtin
                 } else {
                     let key = format!("m{}::{}", module, name);
+                    if let Some(e) = self.enums.get(&key) {
+                        return if e.is_pub {
+                            Type::Enum(key)
+                        } else {
+                            self.error(
+                                module,
+                                tr.span,
+                                format!("enum `{}` is private", name),
+                            );
+                            Type::Error
+                        };
+                    }
                     if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
                     } else {
@@ -1755,9 +1868,15 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(e, callee, args),
             ExprKind::Field { base, name } => {
+                let expr_id = e.id;
                 if let ExprKind::Ident(alias) = &base.kind {
                     if !self.is_local(alias) {
                         if let Some(&target) = self.modules[module].aliases.get(alias) {
+                            let enum_key = format!("m{}::{}", target, name);
+                            if let Some(def) = self.enums.get(&enum_key).cloned() {
+                                let span = def.span;
+                                return self.check_enum_access(&def, name, span, span);
+                            }
                             let key = format!("m{}::{}", target, name);
                             if let Some(g) = self.globals.get(&key).cloned() {
                                 if !g.is_pub {
@@ -1786,6 +1905,28 @@ impl Checker {
                     }
                 }
                 let base_ty = self.check_expr(base, None);
+                if let Type::Enum(enum_key) = &base_ty {
+                    if let Some(e) = self.enums.get(enum_key) {
+                        let Some(variant_def) = e.variant(name) else {
+                            self.error(
+                                e.module,
+                                e.span,
+                                format!("enum `{}` has no variant `{}`", e.name, name),
+                            );
+                            return Type::Error;
+                        };
+                        let derived = Expr {
+                            id: expr_id,
+                            kind: ExprKind::EnumVariant {
+                                enum_key: e.key.clone(),
+                                variant: name.clone(),
+                                value: variant_def.value,
+                            },
+                            span: e.span,
+                        };
+                        return self.check_expr(&derived, expected);
+                    }
+                }
                 if let Type::Struct(key) = &base_ty {
                     if let Some(field) = self
                         .lookup_struct(key)
@@ -1811,6 +1952,15 @@ impl Checker {
                     );
                 }
                 Type::Error
+            }
+            ExprKind::EnumVariant { enum_key, variant, value } => {
+                if let Some(def) = self.enums.get(enum_key) {
+                    let _ = (def, variant, value);
+                    self.set_type(e.id, Type::Enum(enum_key.clone()));
+                    Type::Enum(enum_key.clone())
+                } else {
+                    Type::Error
+                }
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.check_expr(base, None);

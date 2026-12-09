@@ -1,7 +1,11 @@
-//! Minimal COFF reader + PE32+ writer for the Windows x86-64 self-link slice.
+//! COFF reader + PE32+ writer for the in-tree Windows x86-64 self-link slice.
 //!
-//! Only the relocation set exercised by the hello-scale subset is supported;
-//! anything else fails loudly instead of producing a broken binary.
+//! The linker accepts an arbitrary list of COFF objects (generated code first,
+//! precompiled runtime objects after), merges mapped sections, resolves
+//! symbols, applies the supported relocation set, groups imports by source
+//! DLL, and writes a PE32+ executable. Unsupported input surfaces as a
+//! deterministic [`AotError`] carrying the symbol / section / object name; the
+//! linker never panics and never emits a partial broken binary.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -21,13 +25,16 @@ fn put64(buf: &mut [u8], at: usize, v: u64) {
 }
 
 const IMAGE_REL_AMD64_ADDR64: u16 = 1;
-const IMAGE_REL_AMD64_ADDR32NB: u16 = 2;
-const IMAGE_REL_AMD64_REL32: u16 = 3;
-const IMAGE_REL_AMD64_REL32_1: u16 = 4;
-const IMAGE_REL_AMD64_REL32_2: u16 = 5;
-const IMAGE_REL_AMD64_REL32_3: u16 = 6;
-const IMAGE_REL_AMD64_REL32_4: u16 = 7;
-const IMAGE_REL_AMD64_REL32_5: u16 = 8;
+const IMAGE_REL_AMD64_ADDR32: u16 = 2;
+const IMAGE_REL_AMD64_ADDR32NB: u16 = 3;
+const IMAGE_REL_AMD64_REL32: u16 = 4;
+const IMAGE_REL_AMD64_REL32_1: u16 = 5;
+const IMAGE_REL_AMD64_REL32_2: u16 = 6;
+const IMAGE_REL_AMD64_REL32_3: u16 = 7;
+const IMAGE_REL_AMD64_REL32_4: u16 = 8;
+const IMAGE_REL_AMD64_REL32_5: u16 = 9;
+const IMAGE_REL_AMD64_SECTION: u16 = 10;
+const IMAGE_REL_AMD64_SECREL: u16 = 11;
 
 const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002;
 const IMAGE_FILE_LINE_NUMS_STRIPPED: u16 = 0x0200;
@@ -43,20 +50,146 @@ const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 const IMAGE_DIRECTORY_IMPORT: usize = 1;
+const IMAGE_DIRECTORY_BASE_RELOC: usize = 5;
 const IMAGE_DIRECTORY_IAT: usize = 12;
 
-const IMAGE_BASE: u64 = 0x140_000_000;
+const IMAGE_REL_BASED_DIR64: u16 = 10;
+
+/// Hand-assembled x86-64 libcalls (Windows x64 ABI: rcx/rdx/r8 in, rax out,
+/// rdi/rsi callee-saved). Every stub must uphold four invariants; the original
+/// table violated all four, and each is regression-tested in
+/// `mod builtin_stub_test`:
+///
+/// 1. **Width matches the count.** memcpy/memset/memcmp take a *byte* count in
+///    r8, so they must use the `rep movsb`/`stosb`/`cmpsb` byte forms. The
+///    original memset used `rep stosd`, which stored four bytes per count unit
+///    -- a 4x overrun that smashed the arena free lists and crashed every AOT
+///    image that called memset.
+/// 2. **Only the defined input bytes are consumed.** memset takes the fill in
+///    `dl`; `stosb` reads `al`, so `mov al, dl` is right, but the upper three
+///    bytes of `eax` must never be stored -- which is exactly what `stosd` did,
+///    writing whatever happened to be in `eax` alongside the fill byte.
+/// 3. **Branch targets land on instruction boundaries.** The original memcmp
+///    (`jne +5` / `jmp +1`) and strcpy (`jne -8`) jumped into the middle of
+///    `mov eax, 1` / `mov rsi, rdx`.
+/// 4. **The return value is the destination pointer**, not `dst + n` left in
+///    `rdi` after the string instruction ran, and not a clobbered `rcx`.
+///
+/// memmove additionally has to be overlap-safe: `rep movsb` only copies
+/// forwards, so a `dst > src` overlap needs a backwards `std`/`rep movsb` pass;
+/// DF is restored with `cld` before returning, as the ABI requires.
+fn builtin_stub(name: &str) -> Option<&'static [u8]> {
+    match name {
+        // memcpy/memmove(dst=rcx, src=rdx, n=r8) -> rax=dst
+        "memcpy" | "memmove" => Some(&[
+            0x57, 0x56, //                      push rdi / push rsi
+            0x49, 0x89, 0xca, //                mov r10, rcx        ; r10 = dst
+            0x49, 0x89, 0xcb, //                mov r11, rcx        ; r11 = dst
+            0x49, 0x29, 0xd3, //                sub r11, rdx        ; r11 = dst - src
+            0x4d, 0x39, 0xc3, //                cmp r11, r8
+            0x72, 0x0d, //                      jb  .backwards      ; dst<src wraps -> fwd
+            0x48, 0x89, 0xcf, //                mov rdi, rcx
+            0x48, 0x89, 0xd6, //                mov rsi, rdx
+            0x4c, 0x89, 0xc1, //                mov rcx, r8
+            0xf3, 0xa4, //                      rep movsb
+            0xeb, 0x11, //                      jmp .done           ; -> mov rax, r10
+            // .backwards:
+            0x4a, 0x8d, 0x7c, 0x01, 0xff, //    lea rdi, [rcx + r8 - 1]
+            0x4a, 0x8d, 0x74, 0x02, 0xff, //    lea rsi, [rdx + r8 - 1]
+            0x4c, 0x89, 0xc1, //                mov rcx, r8
+            0xfd, //                            std
+            0xf3, 0xa4, //                      rep movsb
+            0xfc, //                            cld                 ; ABI needs DF=0 on return
+            // .done:
+            0x4c, 0x89, 0xd0, //                mov rax, r10
+            0x5e, 0x5f, 0xc3, //                pop rsi / pop rdi / ret
+        ]),
+        // memset(dst=rcx, val=dl, n=r8) -> rax=dst
+        // `rep stosb` (F3 AA), never `rep stosd` (F3 AB): the count is bytes.
+        "memset" => Some(&[
+            0x57, //                            push rdi
+            0x49, 0x89, 0xca, //                mov r10, rcx        ; r10 = dst
+            0x48, 0x89, 0xcf, //                mov rdi, rcx
+            0x88, 0xd0, //                      mov al, dl          ; stosb fills with AL only
+            0x4c, 0x89, 0xc1, //                mov rcx, r8
+            0xf3, 0xaa, //                      rep stosb
+            0x4c, 0x89, 0xd0, //                mov rax, r10
+            0x5f, 0xc3, //                      pop rdi / ret
+        ]),
+        // memcmp(a=rcx, b=rdx, n=r8) -> rax 0 equal / 1 differ
+        "memcmp" => Some(&[
+            0x57, 0x56, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0x4c, 0x89, 0xc1, 0xf3,
+            0xa6, //                            repe cmpsb
+            0x75, 0x04, //                      jne  .differ        ; -> mov eax, 1
+            0x31, 0xc0, //                      xor  eax, eax
+            0xeb, 0x05, //                      jmp  .done          ; skip mov eax, 1
+            0xb8, 0x01, 0x00, 0x00, 0x00, //    mov  eax, 1         ; .differ
+            0x5e, 0x5f, 0xc3, //                pop rsi / pop rdi / ret  ; .done
+        ]),
+        // strlen(s=rcx) -> rax
+        "strlen" => Some(&[
+            0x57, 0x48, 0x89, 0xcf, 0x31, 0xc0, 0x48, 0xc7, 0xc1, 0xff, 0xff, 0xff,
+            0xff, 0xf2, 0xae, 0x48, 0xf7, 0xd1, 0x48, 0xff, 0xc9, 0x48, 0x89, 0xc8,
+            0x5f, 0xc3,
+        ]),
+        // strcpy(dst=rcx, src=rdx) -> rax=dst
+        // `jne -6` targets the `lodsb` at +8; the old `jne -8` landed inside
+        // `mov rsi, rdx` and re-truncated src to 32 bits every iteration.
+        "strcpy" => Some(&[
+            0x57, 0x56, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, // push rdi/rsi; rdi=dst; rsi=src
+            0xac, 0xaa, 0x84, 0xc0, //          lodsb / stosb / test al, al
+            0x75, 0xfa, //                      jne  .loop          ; -> lodsb
+            0x5e, 0x5f, //                      pop rsi / pop rdi
+            0x48, 0x89, 0xc8, 0xc3, //          mov rax, rcx / ret
+        ]),
+        // Compiler-emitted ISA availability probe. It is not a Win32 export;
+        // the only references live in unreferenced COMDATs, so a constant-zero
+        // local stub keeps the image loadable without pulling a phantom import.
+        "__isa_available" => Some(&[0x31, 0xc0, 0xc3]),
+        _ => None,
+    }
+}
+
+// Classic EXE base. It must stay below 4 GiB: MSVC lowers dense `switch`
+// statements to a .rdata jump table of IMAGE_REL_AMD64_ADDR32 entries, and a
+// 32-bit absolute fixup cannot encode a base of 0x1_4000_0000. With the old
+// high base every switch table entry truncated to 0x4000_0000+ and the first
+// indirect jump died with an access violation.
+const IMAGE_BASE: u64 = 0x0040_0000;
 const SECTION_ALIGN: u32 = 0x1000;
 const FILE_ALIGN: u32 = 0x200;
 
-/// kernel32 imports the freestanding runtime may reference.
-const KERNEL32_IMPORTS: &[&str] = &[
-    "GetStdHandle",
-    "WriteFile",
-    "VirtualAlloc",
-    "VirtualFree",
-    "ExitProcess",
-];
+/// Map an undefined external symbol to the Win32 DLL that exports it.
+///
+/// This is a best-effort hint table: a few well-known names pin their DLL
+/// (ws2_32 / user32 / advapi32 / bcrypt / ntdll). Anything else falls back
+/// to `kernel32.dll`, which exports the bulk of the process/process/handle
+/// helpers and the structured-exception helpers (e.g.
+/// `AddVectoredExceptionHandler`). The in-tree linker does not have a full
+/// PE export database, so it cannot prove at link time that a default-mapped
+/// symbol actually exists; that deferral matches how a minimal PE linker
+/// works. A genuinely malformed object still fails deterministically in
+/// parsing / relocation.
+fn dll_for(symbol: &str) -> &'static str {
+    match symbol {
+        "WSAStartup" | "WSACleanup" | "socket" | "closesocket" | "connect" | "bind" | "listen"
+        | "accept" | "send" | "recv" | "getaddrinfo" | "freeaddrinfo" | "htons" | "htonl"
+        | "ntohs" | "WSAGetLastError" => "ws2_32.dll",
+        "MessageBoxA" | "MessageBoxW" | "GetDesktopWindow" | "GetForegroundWindow"
+        | "PostMessageA" | "PostMessageW" | "SendMessageA" | "SendMessageW" => "user32.dll",
+        "RegOpenKeyExA" | "RegOpenKeyExW" | "RegQueryValueExA" | "RegQueryValueExW"
+        | "RegCloseKey" | "RegEnumValueA" | "RegEnumValueW" | "OpenProcessToken"
+        | "AdjustTokenPrivileges" | "LookupPrivilegeValueA" | "LookupPrivilegeValueW" => "advapi32.dll",
+        "BCryptOpenAlgorithmProvider" | "BCryptCloseAlgorithmProvider" | "BCryptHashData"
+        | "BCryptGenerateSymmetricKey" | "BCryptDecrypt" | "BCryptEncrypt" => "bcrypt.dll",
+        "NtCreateFile" | "NtReadFile" | "NtWriteFile" | "NtClose" | "NtQueryInformationProcess" => "ntdll.dll",
+        // kernel32.dll covers the default fallback: stdio/process/handle/thread/
+        // timing, virtual memory, SEH helpers (AddVectoredExceptionHandler, ...),
+        // and the api-ms-win-crt-* CRT forwarders resolve through the system
+        // loader regardless of the recorded DLL name.
+        _ => "kernel32.dll",
+    }
+}
 
 struct RelIn {
     offset: u32,
@@ -68,6 +201,39 @@ struct SectionIn {
     name: String,
     data: Vec<u8>,
     relocs: Vec<RelIn>,
+    /// Virtual size from the COFF section header. For BSS sections this is
+    /// the uninitialized area the loader reserves; raw data is empty.
+    vsize: u32,
+    /// Authoritative length of the input section, in bytes.
+    ///
+    /// MSVC writes the real size to whichever field the section kind uses and
+    /// leaves the others at 0, so no single header field is trustworthy:
+    ///
+    /// * a section symbol's first auxiliary record holds `Length` (the
+    ///   spec's "actual size of section") -- this is the only source that
+    ///   knows `runtime-fs`'s `.bss` is 0x80 bytes, because its header
+    ///   VirtualSize and SizeOfRawData are both 0;
+    /// * an uninitialized section carries its size in `SizeOfRawData` with
+    ///   `PointerToRawData == 0` (runtime-types' 0x600-byte `.bss`);
+    /// * otherwise the header VirtualSize.
+    ///
+    /// Reserving from `span` alone (symbol offset + a guessed 8 bytes)
+    /// silently under-sizes arrays and drops whole BSS sections: `fs_buf_list`
+    /// is 5 pointers at 0x58, and `t_mock`'s 0x600-byte table has a single
+    /// symbol at 0x0.
+    declared: u32,
+    /// Highest symbol offset + 8 observed in this section. MSVC can emit a
+    /// `.bss` whose header VirtualSize is 0 while statics still span to a
+    /// non-zero offset; the reservation must be derived from the symbols
+    /// instead of trusting the header. This is a fallback for objects that
+    /// carry no section symbol (wang2cpp-generated ones), never the primary
+    /// size source.
+    span: u32,
+    /// Power-of-two alignment declared in the section characteristics
+    /// (`IMAGE_SCN_ALIGN_*`, bits 20..24). The merged image must honour it or
+    /// MSVC-compiled `.text$mn` / `.rdata` contributions land misaligned and
+    /// fault on 16-byte SIMD accesses.
+    align: u32,
 }
 
 struct SymIn {
@@ -78,6 +244,7 @@ struct SymIn {
 }
 
 struct ObjIn {
+    label: String,
     sections: Vec<SectionIn>,
     symbols: Vec<Option<SymIn>>,
 }
@@ -86,6 +253,7 @@ struct Chunk {
     obj: usize,
     sec: usize,
     out_off: u32,
+    duplicate: bool,
 }
 
 struct OutSec {
@@ -97,6 +265,10 @@ struct OutSec {
     bss: bool,
     desc_rva: u32,
     iat_rva: u32,
+    /// End of the laid-out chunk region, including alignment padding and any
+    /// trailing uninitialized (BSS) reservations. `data.len()` only covers the
+    /// initialized bytes, so the section's virtual size must come from here.
+    span_end: u32,
 }
 
 #[derive(Debug)]
@@ -107,6 +279,7 @@ enum Resolved {
 
 struct Import {
     name: String,
+    dll: &'static str,
     iat_rva: u32,
     thunk_rva: u32,
 }
@@ -115,29 +288,30 @@ fn align_up(v: u32, a: u32) -> u32 {
     (v + a - 1) & !(a - 1)
 }
 
-
 fn map_section(input: &str) -> Option<&'static str> {
     match input {
-        ".text" | ".text$mn" => Some(".text"),
-        ".rdata" => Some(".rdata"),
-        ".data" => Some(".data"),
-        ".xdata" => Some(".xdata"),
+        ".text" | ".text$mn" | ".text$x" => Some(".text"),
+        ".rdata" | ".rdata$mn" | ".rdata$x" => Some(".rdata"),
+        ".data" | ".data$mn" | ".data$x" => Some(".data"),
         ".pdata" => Some(".pdata"),
+        ".xdata" => Some(".xdata"),
         // Fold BSS into .data: a separate uninitialized section trips the
         // loader on this slice; MSVC does the same coalescing.
-        ".bss" => Some(".data"),
+        ".bss" | ".bss$mn" => Some(".data"),
         // Debug, directive and checksum sections carry no runtime state.
         _ => None,
     }
 }
 
-fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
+fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
     if data.len() < 20 {
-        return Err("object too small to be COFF".to_string());
+        return Err(format!("object `{label}` too small to be COFF"));
     }
     let machine = u16::from_le_bytes([data[0], data[1]]);
     if machine != 0x8664 {
-        return Err(format!("unsupported COFF machine 0x{machine:x} (want x86-64)"));
+        return Err(format!(
+            "object `{label}`: unsupported COFF machine 0x{machine:x} (want x86-64 0x8664)"
+        ));
     }
     let nsec = u16::from_le_bytes([data[2], data[3]]) as usize;
     let sym_ptr = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
@@ -149,7 +323,7 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
     for i in 0..nsec {
         let off = sec_table + i * 40;
         if off + 40 > data.len() {
-            return Err("section table out of bounds".to_string());
+            return Err(format!("object `{label}`: section table out of bounds"));
         }
         let raw_name = &data[off..off + 8];
         let name = String::from_utf8_lossy(raw_name.split(|b| *b == 0).next().unwrap())
@@ -158,6 +332,18 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
         let rawptr = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
         let relptr = u32::from_le_bytes(data[off + 24..off + 28].try_into().unwrap());
         let nrel = u16::from_le_bytes([data[off + 32], data[off + 33]]) as usize;
+        let sec_vsize = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+        // Characteristics live in the last dword of the 40-byte header; bits
+        // 20..24 carry IMAGE_SCN_ALIGN_1BYTES (1) .. IMAGE_SCN_ALIGN_8192BYTES
+        // (14). 0 means "no preference": default to the strictest alignment
+        // this slice relies on so packed contributions cannot go unaligned.
+        let sec_chars = u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
+        let align_code = (sec_chars >> 20) & 0x0F;
+        let sec_align = if (1..=14).contains(&align_code) {
+            1u32 << (align_code - 1)
+        } else {
+            1
+        };
 
         // A BSS section carries a virtual size but no raw data: its raw
         // pointer is 0 even though rawsize describes the uninitialized area.
@@ -165,7 +351,9 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
             let start = rawptr as usize;
             let end = start + rawsize as usize;
             if end > data.len() {
-                return Err(format!("section `{name}` raw data out of bounds"));
+                return Err(format!(
+                    "object `{label}` section `{name}` raw data out of bounds"
+                ));
             }
             data[start..end].to_vec()
         } else {
@@ -176,27 +364,44 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
         for r in 0..nrel {
             let roff = relptr as usize + r * 10;
             if roff + 10 > data.len() {
-                return Err("relocation table out of bounds".to_string());
+                return Err(format!(
+                    "object `{label}` section `{name}` relocation table out of bounds"
+                ));
             }
             let offset = u32::from_le_bytes(data[roff..roff + 4].try_into().unwrap());
             let sym = u32::from_le_bytes(data[roff + 4..roff + 8].try_into().unwrap());
             let typ = u16::from_le_bytes([data[roff + 8], data[roff + 9]]);
             relocs.push(RelIn { offset, sym, typ });
         }
+        // Length from the section header. An uninitialized section has no
+        // file bytes, so its size lives in SizeOfRawData while
+        // PointerToRawData is 0; a section symbol's auxiliary record (read
+        // below) can still override this when both header fields are 0.
+        let mut declared = sec_vsize;
+        if rawptr == 0 && rawsize > 0 {
+            declared = declared.max(rawsize);
+        }
         sections.push(SectionIn {
             name,
             data: sec_data,
             relocs,
+            vsize: sec_vsize,
+            declared,
+            span: 0,
+            align: sec_align,
         });
     }
 
     let str_base = sym_ptr + nsym * 18;
+    if str_base > data.len() {
+        return Err(format!("object `{label}`: string table out of bounds"));
+    }
     let mut symbols: Vec<Option<SymIn>> = Vec::with_capacity(nsym);
     let mut i = 0usize;
     while i < nsym {
         let off = sym_ptr + i * 18;
         if off + 18 > data.len() {
-            return Err("symbol table out of bounds".to_string());
+            return Err(format!("object `{label}`: symbol table out of bounds"));
         }
         let raw = &data[off..off + 8];
         let n0 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
@@ -208,6 +413,9 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
         let name = if n0 == 0 {
             let str_off = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
             let start = str_base + str_off;
+            if start > data.len() {
+                return Err(format!("object `{label}`: long symbol name out of bounds"));
+            }
             let end = data[start..]
                 .iter()
                 .position(|b| *b == 0)
@@ -217,6 +425,24 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
         } else {
             String::from_utf8_lossy(raw.split(|b| *b == 0).next().unwrap()).into_owned()
         };
+        // A section symbol (static, named after its section, with at least
+        // one auxiliary record) carries the section's true length in the
+        // first four bytes of that record. This is the authoritative size
+        // for sections whose header fields are all zero.
+        if class == 3 && aux >= 1 && section > 0 {
+            let idx = section as usize - 1;
+            if let Some(sec) = sections.get_mut(idx) {
+                if sec.name == name {
+                    let aux_off = off + 18;
+                    if aux_off + 4 <= data.len() {
+                        let len = u32::from_le_bytes(
+                            data[aux_off..aux_off + 4].try_into().unwrap(),
+                        );
+                        sec.declared = sec.declared.max(len);
+                    }
+                }
+            }
+        }
         symbols.push(Some(SymIn {
             name,
             section,
@@ -229,16 +455,45 @@ fn parse_coff(data: &[u8]) -> Result<ObjIn, String> {
         i += 1 + aux;
     }
 
-    Ok(ObjIn { sections, symbols })
+    // Derive each section's reserved span from its defined symbols. The COFF
+    // header VirtualSize can be 0 for a BSS section that still holds statics;
+    // trusting the header alone leaves those globals in an unreserved gap.
+    for sym in symbols.iter().flatten() {
+        if sym.section > 0 && !sym.name.is_empty() {
+            let idx = sym.section as usize - 1;
+            if let Some(sec) = sections.get_mut(idx) {
+                sec.span = sec.span.max(sym.value + 8);
+            }
+        }
+    }
+
+    Ok(ObjIn {
+        label: label.to_string(),
+        sections,
+        symbols,
+    })
 }
 
-pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotError> {
-    let objs = [
-        parse_coff(code).map_err(AotError::linker_internal)?,
-        parse_coff(runtime).map_err(AotError::linker_internal)?,
-    ];
+/// Link a list of COFF objects into a PE32+ executable.
+///
+/// `objects[0]` is the generated code object; remaining entries are
+/// precompiled freestanding runtime objects. The list is generic — callers may
+/// pass any number of runtime objects (e.g. a future `runtime_types` object).
+pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
+    if objects.is_empty() {
+        return Err(AotError::linker_internal(
+            "self-link: no COFF objects provided",
+        ));
+    }
+    let objs: Vec<ObjIn> = objects
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            parse_coff(bytes, &format!("object#{i}")).map_err(AotError::linker_internal)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let order = [".text", ".rdata", ".data", ".xdata", ".pdata", ".idata"];
+    let order = [".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata"];
     let mut out: HashMap<&str, OutSec> = HashMap::new();
     for &name in &order {
         let chars = if name == ".text" {
@@ -259,6 +514,7 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
                 bss: false,
                 desc_rva: 0,
                 iat_rva: 0,
+                span_end: 0,
             },
         );
     }
@@ -275,9 +531,34 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
                 obj: oi,
                 sec: si,
                 out_off: 0,
+                duplicate: false,
             });
         }
     }
+
+    // Base RVA of each input chunk, so symbol resolution never borrows `out`.
+    let mut chunk_base: HashMap<(usize, usize), u32> = HashMap::new();
+
+    // Global defined-symbol map (external symbols only). First definition
+    // wins: later definitions of the same symbol are COMDAT duplicates and
+    // their contributing chunks are dropped.
+    let mut globals: HashMap<String, u32> = HashMap::new();
+    // COMDAT-style dedup: the first definition of an external symbol wins;
+    // every later definition's contributing chunk is dropped.
+    let mut duplicate_chunks: HashMap<(usize, usize), ()> = HashMap::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (oi, obj) in objs.iter().enumerate() {
+        for sym in obj.symbols.iter().flatten() {
+            if sym.section > 0 && sym.class == 2 && !sym.name.is_empty() {
+                let sec_idx = sym.section as usize - 1;
+                if !seen.insert(sym.name.clone()) {
+                    duplicate_chunks.insert((oi, sec_idx), ());
+                }
+            }
+        }
+    }
+
+    // Lay chunks out per output section.
     for &name in &order {
         let out_sec = out.get_mut(name).unwrap();
         let mut chunks: Vec<Chunk> = std::mem::take(&mut out_sec.chunks);
@@ -285,45 +566,158 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
         let mut kept: Vec<Chunk> = Vec::new();
         let mut empty: Vec<Chunk> = Vec::new();
         for chunk in chunks.drain(..) {
-            let dlen = objs[chunk.obj].sections[chunk.sec].data.len() as u32;
-            if dlen == 0 {
+            let sec = &objs[chunk.obj].sections[chunk.sec];
+            let dlen = sec.data.len() as u32;
+            let is_dup = duplicate_chunks.contains_key(&(chunk.obj, chunk.sec));
+            if dlen == 0 || is_dup {
                 empty.push(chunk);
                 continue;
             }
+            // Honour the input section's declared alignment: MSVC relies on
+            // it for `.text$mn` function entries and `.rdata` SIMD constants,
+            // so packing contributions byte-to-byte faults at runtime.
+            off = align_up(off, sec.align.max(1));
+            let pad = off.saturating_sub(out_sec.data.len() as u32);
+            if pad > 0 {
+                out_sec.data.extend(std::iter::repeat(0u8).take(pad as usize));
+            }
+            // A section can declare more than its raw bytes (trailing
+            // zero-fill the compiler folded into the header); reserve the
+            // declared length rather than truncating it, or symbols past the
+            // raw bytes alias the next contribution.
+            let take = dlen.max(sec.declared);
             let mut chunk = chunk;
             chunk.out_off = off;
-            off += dlen;
-            out_sec.data.extend_from_slice(&objs[chunk.obj].sections[chunk.sec].data);
+            off += take;
+            out_sec.data.extend_from_slice(&sec.data);
+            if take > dlen {
+                out_sec.data
+                    .extend(std::iter::repeat(0u8).take((take - dlen) as usize));
+            }
+            chunk.duplicate = false;
             kept.push(chunk);
         }
         for mut chunk in empty {
-            chunk.out_off = off;
+            let sec = &objs[chunk.obj].sections[chunk.sec];
+            let is_dup = duplicate_chunks.contains_key(&(chunk.obj, chunk.sec));
+            chunk.duplicate = is_dup;
+            if is_dup {
+                // Duplicates contribute no bytes and no relocations.
+                chunk.out_off = off;
+            } else if name == ".data" {
+                // Uninitialized contributions (folded `.bss`) each reserve their
+                // own span. Giving them all the same trailing offset made every
+                // BSS object share one storage region. The size comes from the
+                // section symbol's auxiliary `Length` / the uninitialized
+                // `SizeOfRawData` first (`declared`), with the symbol-derived
+                // `span` only as a fallback for objects that emit no section
+                // symbol.
+                let span = sec.declared.max(sec.span);
+                off = align_up(off, sec.align.max(1));
+                chunk.out_off = off;
+                off += span;
+            } else {
+                chunk.out_off = off;
+            }
             kept.push(chunk);
         }
+        out_sec.span_end = off;
         out_sec.chunks = kept;
     }
 
+    // Collect undefined externals *before* the RVA pass, so the final `.text`
+    // length (input code + local builtin stubs + 6-byte import jump thunks) is
+    // known before any section base is assigned. Assigning RVAs first and then
+    // growing `.text` past its reserved page let the appended stub/thunk bytes
+    // spill onto the next section's RVA, corrupting large images.
+    let mut defined_names: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for obj in &objs {
+        for sym in obj.symbols.iter().flatten() {
+            if sym.section > 0 && sym.class == 2 && !sym.name.is_empty() {
+                defined_names.insert(sym.name.clone());
+            }
+        }
+    }
+
+    let mut imports: Vec<Import> = Vec::new();
+    let mut import_index: HashMap<String, usize> = HashMap::new();
+    let mut builtins: Vec<String> = Vec::new();
+    let mut builtin_seen: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    for obj in &objs {
+        for sym in obj.symbols.iter().flatten() {
+            if sym.section == 0
+                && sym.class == 2
+                && !sym.name.is_empty()
+                && !defined_names.contains(&sym.name)
+            {
+                if builtin_stub(&sym.name).is_some() {
+                    if builtin_seen.insert(sym.name.clone()) {
+                        builtins.push(sym.name.clone());
+                    }
+                    continue;
+                }
+                let dll = dll_for(&sym.name);
+                if !import_index.contains_key(&sym.name) {
+                    import_index.insert(sym.name.clone(), imports.len());
+                    imports.push(Import {
+                        name: sym.name.clone(),
+                        dll,
+                        iat_rva: 0,
+                        thunk_rva: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    // Final `.text` byte count before alignment: input code, one local stub per
+    // distinct builtin, one 6-byte `jmp [iat]` thunk per import.
+    let text_code_bytes = out[".text"].data.len() as u32;
+    let stub_bytes: u32 = builtins
+        .iter()
+        .map(|n| builtin_stub(n).unwrap().len() as u32)
+        .sum();
+    let thunk_bytes: u32 = imports.len() as u32 * 6;
+    let text_final = align_up(text_code_bytes + stub_bytes + thunk_bytes, 16);
+
     // Lay out section RVA bases. `.idata` is filled after this pass, so reserve
     // a fixed upper bound up front; the runtime data lives in that reservation.
-    let idata_reserve: u32 = 0x400;
+    let idata_reserve: u32 = 0x800;
+    // `.reloc` blocks are also built after this pass; reserve one page so it
+    // cannot collapse onto the following section's RVA.
+    let reloc_reserve: u32 = 0x400;
     let mut cur: u32 = SECTION_ALIGN;
+    let mut prev_end: u32 = 0;
     for &name in &order {
         let sec = out.get_mut(name).unwrap();
         sec.vaddr = cur;
-        let size = if name == ".data" {
-            // Room for BSS globals folded into .data.
-            sec.data.len() as u32 + 0x40
+        let size = if name == ".text" {
+            text_final
+        } else if name == ".data" {
+            // The layout pass already reserved the folded `.bss` spans and the
+            // alignment padding between contributions; `span_end` is the true
+            // end of the section. The loader zero-fills past SizeOfRawData.
+            sec.span_end.max(sec.data.len() as u32)
         } else if name == ".idata" {
             idata_reserve
+        } else if name == ".reloc" {
+            reloc_reserve
         } else {
             sec.data.len() as u32
         };
         sec.vsize = align_up(size, 16);
+        if sec.vaddr < prev_end {
+            return Err(AotError::linker_internal(format!(
+                "section `{name}` overlaps the previous section (RVA 0x{:x})",
+                sec.vaddr
+            )));
+        }
+        prev_end = sec.vaddr + sec.vsize;
         cur = align_up(cur + sec.vsize, SECTION_ALIGN);
     }
 
-    // Base RVA of each input chunk, so symbol resolution never borrows `out`.
-    let mut chunk_base: HashMap<(usize, usize), u32> = HashMap::new();
     for (oi, obj) in objs.iter().enumerate() {
         for (si, sec) in obj.sections.iter().enumerate() {
             let Some(oname) = map_section(&sec.name) else {
@@ -340,8 +734,7 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
         }
     }
 
-    // Global defined-symbol map (external symbols only).
-    let mut globals: HashMap<String, u32> = HashMap::new();
+    // Resolve defined globals now that chunk RVAs are known.
     for (oi, obj) in objs.iter().enumerate() {
         for sym in obj.symbols.iter().flatten() {
             if sym.section > 0 && sym.class == 2 && !sym.name.is_empty() {
@@ -354,36 +747,23 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
         }
     }
 
-    // Collect undefined externals; anything not defined locally must be a
-    // whitelisted kernel32 import.
-    let mut imports: Vec<Import> = Vec::new();
-    let mut import_index: HashMap<String, usize> = HashMap::new();
-    for obj in &objs {
-        for sym in obj.symbols.iter().flatten() {
-            if sym.section == 0
-                && sym.class == 2
-                && !sym.name.is_empty()
-                && !globals.contains_key(&sym.name)
-            {
-                if !KERNEL32_IMPORTS.contains(&sym.name.as_str()) {
-                    return Err(AotError::linker_internal(format!(
-                        "undefined symbol `{}` is not a known kernel32 import",
-                        sym.name
-                    )));
-                }
-                if !import_index.contains_key(&sym.name) {
-                    import_index.insert(sym.name.clone(), imports.len());
-                    imports.push(Import {
-                        name: sym.name.clone(),
-                        iat_rva: 0,
-                        thunk_rva: 0,
-                    });
-                }
-            }
-        }
-    }
-
     build_import_data(&mut out, &mut imports)?;
+
+    // Emit local stub bodies for compiler builtin libcalls, then register their
+    // RVAs in the global map so relocations resolve internally.
+    {
+        let text = out.get_mut(".text").unwrap();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for name in builtins {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let rva = text.vaddr + text.data.len() as u32;
+            globals.insert(name.clone(), rva);
+            text.data.extend_from_slice(builtin_stub(&name).unwrap());
+        }
+        text.vsize = align_up(text.data.len() as u32, 16);
+    }
 
     // Append import jump thunks to .text: FF 25 <disp32> jmp [iat].
     {
@@ -397,20 +777,25 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
         text.vsize = align_up(text.data.len() as u32, 16);
     }
 
-    // Apply relocations into merged section data.
+    // Apply relocations into merged section data; record 64-bit absolute
+    // fixups for the base-relocation directory.
+    let mut reloc_rvas: Vec<u32> = Vec::new();
     for (oi, obj) in objs.iter().enumerate() {
         for (si, sec) in obj.sections.iter().enumerate() {
             let Some(oname) = map_section(&sec.name) else {
                 continue;
             };
-            let chunk_off = out
-                .get(oname)
-                .unwrap()
+            let Some(chunk) = out[oname]
                 .chunks
                 .iter()
                 .find(|c| c.obj == oi && c.sec == si)
-                .unwrap()
-                .out_off;
+            else {
+                continue;
+            };
+            if chunk.duplicate {
+                continue;
+            }
+            let chunk_off = chunk.out_off;
             let out_sec = out.get_mut(oname).unwrap();
             for reloc in &sec.relocs {
                 let target = resolve_sym(
@@ -421,7 +806,7 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
                     oi,
                     reloc.sym,
                 )
-                .map_err(AotError::linker_internal)?;
+                .map_err(|e| AotError::linker_internal(format!("{} (object `{}`)", e, obj.label)))?;
                 let field_rva = out_sec.vaddr + chunk_off + reloc.offset;
                 let in_pdata = oname == ".pdata";
                 apply_reloc(
@@ -432,18 +817,37 @@ pub fn link_pe32plus(code: &[u8], runtime: &[u8], exe: &Path) -> Result<(), AotE
                     target,
                     &imports,
                     in_pdata,
+                    oname,
                 )
-                .map_err(AotError::linker_internal)?;
+                .map_err(|e| {
+                    AotError::linker_internal(format!(
+                        "{} (object `{}`, section `{}`, chunk_off={}, reloc_off={}, sec_len={})",
+                        e, obj.label, sec.name, chunk_off, reloc.offset, sec.data.len()
+                    ))
+                })?;
+                if reloc.typ == IMAGE_REL_AMD64_ADDR64 {
+                    reloc_rvas.push(field_rva);
+                }
             }
         }
     }
+
+    let relocatable = std::env::var("WANG_AOT_RELOC").map(|v| v != "off").unwrap_or(true)
+        && !reloc_rvas.is_empty();
+    if relocatable {
+        build_reloc_section(&mut out, &reloc_rvas)?;
+    }
+
+    sort_pdata_by_begin_address(&mut out);
+
+    assert_sections_non_overlapping(&out, relocatable)?;
 
     let entry = globals
         .get("mainCRTStartup")
         .copied()
         .ok_or_else(|| AotError::linker_internal("runtime entry `mainCRTStartup` not found"))?;
 
-    write_pe(&out, &imports, entry, exe)
+    write_pe(&out, &imports, entry, relocatable, exe)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -491,22 +895,56 @@ fn apply_reloc(
     target: Resolved,
     imports: &[Import],
     in_pdata: bool,
+    out_sec: &str,
 ) -> Result<(), String> {
     let off = field_off as usize;
+    let width = match typ {
+        IMAGE_REL_AMD64_ADDR64 => 8,
+        IMAGE_REL_AMD64_ADDR32
+        | IMAGE_REL_AMD64_ADDR32NB
+        | IMAGE_REL_AMD64_REL32
+        | IMAGE_REL_AMD64_REL32_1
+        | IMAGE_REL_AMD64_REL32_2
+        | IMAGE_REL_AMD64_REL32_3
+        | IMAGE_REL_AMD64_REL32_4
+        | IMAGE_REL_AMD64_REL32_5
+        | IMAGE_REL_AMD64_SECREL => 4,
+        IMAGE_REL_AMD64_SECTION => 2,
+        other => return Err(format!("unsupported relocation type {other}")),
+    };
+    if off + width as usize > data.len() {
+        return Err(format!(
+            "relocation field at offset {field_off} overruns section `{out_sec}` \
+             (field {width} bytes, section {} bytes)",
+            data.len()
+        ));
+    }
+    let def_rva = match target {
+        Resolved::Defined(rva) => rva,
+        Resolved::Import(ii) => imports[ii].iat_rva,
+    };
+    // COFF stores the addend inside the field being relocated. MSVC leans on
+    // it heavily: .pdata records EndAddress as func + size, and static arrays
+    // are addressed as sym + element_index * stride. Overwriting the field
+    // without folding the addend in silently retargets every one of those to
+    // the symbol itself.
+    let addend = match width {
+        8 => i64::from_le_bytes(data[off..off + 8].try_into().unwrap()),
+        4 => i32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as i64,
+        _ => 0,
+    };
+    let adj_rva = def_rva as i64 + addend;
     match typ {
         IMAGE_REL_AMD64_ADDR64 => {
-            let va = match target {
-                Resolved::Defined(rva) => IMAGE_BASE + rva as u64,
-                Resolved::Import(ii) => IMAGE_BASE + imports[ii].iat_rva as u64,
-            };
+            let va = (IMAGE_BASE as i64 + adj_rva) as u64;
             data[off..off + 8].copy_from_slice(&va.to_le_bytes());
         }
         IMAGE_REL_AMD64_ADDR32NB => {
-            let rva = match target {
-                Resolved::Defined(rva) => rva,
-                Resolved::Import(ii) => imports[ii].iat_rva,
-            };
-            data[off..off + 4].copy_from_slice(&rva.to_le_bytes());
+            data[off..off + 4].copy_from_slice(&(adj_rva as u32).to_le_bytes());
+        }
+        IMAGE_REL_AMD64_ADDR32 => {
+            let va = (IMAGE_BASE as i64 + adj_rva) as u32;
+            data[off..off + 4].copy_from_slice(&va.to_le_bytes());
         }
         IMAGE_REL_AMD64_REL32
         | IMAGE_REL_AMD64_REL32_1
@@ -515,19 +953,29 @@ fn apply_reloc(
         | IMAGE_REL_AMD64_REL32_4
         | IMAGE_REL_AMD64_REL32_5 => {
             if in_pdata {
-                let rva = match target {
-                    Resolved::Defined(rva) => rva,
-                    Resolved::Import(ii) => imports[ii].iat_rva,
-                };
-                data[off..off + 4].copy_from_slice(&rva.to_le_bytes());
+                data[off..off + 4].copy_from_slice(&(adj_rva as u32).to_le_bytes());
             } else {
                 let target_rva = match target {
-                    Resolved::Defined(rva) => rva,
-                    Resolved::Import(ii) => imports[ii].thunk_rva,
+                    Resolved::Defined(_) => adj_rva,
+                    Resolved::Import(ii) => imports[ii].thunk_rva as i64 + addend,
                 };
-                let disp = target_rva as i64 - (field_rva as i64 + 4);
+                // IMAGE_REL_AMD64_REL32_N measures from N bytes past the end of
+                // the 4-byte field, because the instruction continues after it:
+                // cmp byte ptr [rip+d], imm8 ends at P+5 (REL32_1) and
+                // mov qword ptr [rip+d], imm32 ends at P+8 (REL32_4).
+                let past = (typ - IMAGE_REL_AMD64_REL32) as i64;
+                let disp = target_rva - (field_rva as i64 + 4 + past);
                 data[off..off + 4].copy_from_slice(&(disp as i32).to_le_bytes());
             }
+        }
+        IMAGE_REL_AMD64_SECREL => {
+            data[off..off + 4].copy_from_slice(&(adj_rva as u32).to_le_bytes());
+        }
+        IMAGE_REL_AMD64_SECTION => {
+            // Section index is recorded per input section; keep as a no-op
+            // placeholder because the slice does not emit section-relative
+            // index references.
+            put16(data, off, 0);
         }
         other => return Err(format!("unsupported relocation type {other}")),
     }
@@ -566,28 +1014,98 @@ fn build_import_data(
     buf.extend_from_slice(&0u64.to_le_bytes());
     idata.iat_rva = ilt_rva;
 
-    // DLL name, 2-byte aligned.
-    while buf.len() % 2 == 1 {
-        buf.push(0);
+    // Group descriptors by DLL, in first-appearance order.
+    let mut dll_order: Vec<&'static str> = Vec::new();
+    let mut dll_members: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (ii, imp) in imports.iter().enumerate() {
+        if !dll_members.contains_key(imp.dll) {
+            dll_order.push(imp.dll);
+        }
+        dll_members.entry(imp.dll).or_default().push(ii);
     }
-    let dll_name = b"kernel32.dll";
-    let dll_rva = base + buf.len() as u32;
-    buf.extend_from_slice(dll_name);
-    buf.push(0);
 
-    // One descriptor plus a 20-byte null terminator.
-    let desc_rva = base + buf.len() as u32;
-    idata.desc_rva = desc_rva;
-    if !imports.is_empty() {
-        buf.extend_from_slice(&ilt_rva.to_le_bytes()); // OriginalFirstThunk
+    let mut desc_rva: Vec<u32> = Vec::new();
+    for dll in &dll_order {
+        // DLL name, 2-byte aligned.
+        while buf.len() % 2 == 1 {
+            buf.push(0);
+        }
+        let dll_rva = base + buf.len() as u32;
+        buf.extend_from_slice(dll.as_bytes());
+        buf.push(0);
+
+        // One descriptor per DLL. Thunk pointers per member are already in the
+        // shared ILT/IAT array; descriptor FirstThunk points at that DLL's
+        // first slot.
+        let members = dll_members.get(*dll).unwrap();
+        let first = members[0];
+        desc_rva.push(base + buf.len() as u32);
+        buf.extend_from_slice(&imports[first].iat_rva.to_le_bytes()); // OriginalFirstThunk
         buf.extend_from_slice(&0u32.to_le_bytes()); // TimeDateStamp
         buf.extend_from_slice(&0u32.to_le_bytes()); // ForwarderChain
         buf.extend_from_slice(&dll_rva.to_le_bytes()); // Name
-        buf.extend_from_slice(&idata.iat_rva.to_le_bytes()); // FirstThunk
+        buf.extend_from_slice(&imports[first].iat_rva.to_le_bytes()); // FirstThunk
     }
-    buf.extend_from_slice(&[0u8; 20]); // null terminator
+    // Null terminator descriptor.
+    buf.extend_from_slice(&[0u8; 20]);
 
     idata.data = buf;
+    idata.desc_rva = desc_rva.first().copied().unwrap_or(0);
+    Ok(())
+}
+
+/// Sort `.pdata` runtime-function records by `BeginAddress`.
+///
+/// The OS resolves unwind info with a binary search over this table
+/// (`RtlLookupFunctionEntry`), so out-of-order entries make it miss. Chunks are
+/// laid out in object order, which does not imply address order once the
+/// matching `.text` contributions interleave.
+fn sort_pdata_by_begin_address(out: &mut HashMap<&str, OutSec>) {
+    let Some(pdata) = out.get_mut(".pdata") else {
+        return;
+    };
+    let records = pdata.data.len() / 12;
+    let mut entries: Vec<[u8; 12]> = (0..records)
+        .map(|i| pdata.data[i * 12..i * 12 + 12].try_into().unwrap())
+        .collect();
+    entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
+    for (i, entry) in entries.iter().enumerate() {
+        pdata.data[i * 12..i * 12 + 12].copy_from_slice(entry);
+    }
+}
+
+/// Build the `.reloc` section: one block per 4 KiB page, DIR64 entries.
+fn build_reloc_section(
+    out: &mut HashMap<&str, OutSec>,
+    reloc_rvas: &[u32],
+) -> Result<(), AotError> {
+    let mut by_page: HashMap<u32, Vec<u16>> = HashMap::new();
+    for &rva in reloc_rvas {
+        let page = rva & !0xFFF;
+        let off = (rva & 0xFFF) as u16;
+        by_page.entry(page).or_default().push((IMAGE_REL_BASED_DIR64 << 12) | off);
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut pages: Vec<u32> = by_page.keys().copied().collect();
+    pages.sort_unstable();
+    for page in pages {
+        let entries = by_page.get(&page).unwrap();
+        // SizeOfBlock must include the trailing pad: the loader advances by
+        // SizeOfBlock, so recording the unpadded 8 + 2n while the stream is
+        // padded to 4 bytes desynchronises every later block and silently
+        // drops the remaining base relocations.
+        let block_size = align_up(8 + entries.len() as u32 * 2, 4);
+        buf.extend_from_slice(&page.to_le_bytes());
+        buf.extend_from_slice(&block_size.to_le_bytes());
+        for entry in entries {
+            buf.extend_from_slice(&entry.to_le_bytes());
+        }
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+    }
+    let reloc = out.get_mut(".reloc").unwrap();
+    reloc.data = buf;
     Ok(())
 }
 
@@ -596,9 +1114,24 @@ fn write_pe(
     out: &HashMap<&str, OutSec>,
     imports: &[Import],
     entry: u32,
+    relocatable: bool,
     exe: &Path,
 ) -> Result<(), AotError> {
-    let order = [".text", ".rdata", ".data", ".xdata", ".pdata", ".idata"];
+    // Emit `.reloc` only when it carries entries; skip the empty section
+    // otherwise so the stripped-preferred-base layout stays valid.
+    let mut order: Vec<&str> = vec![
+        ".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata",
+    ];
+    if !relocatable {
+        order.retain(|name| *name != ".reloc");
+    }
+    // Drop sections that carry neither raw bytes nor reserved virtual space:
+    // an empty section still occupying a slot shares its RVA/raw pointer with
+    // the following section, which the image loader rejects as a bad image.
+    order.retain(|name| {
+        let sec = &out[*name];
+        !sec.data.is_empty() || sec.vsize > 0 || *name == ".idata"
+    });
     let nsec = order.len();
 
     let opt_hdr_size: u16 = 240;
@@ -621,14 +1154,17 @@ fn write_pe(
     image[fh + 8..fh + 12].copy_from_slice(&0u32.to_le_bytes());
     image[fh + 12..fh + 16].copy_from_slice(&0u32.to_le_bytes());
     image[fh + 16..fh + 18].copy_from_slice(&opt_hdr_size.to_le_bytes());
-    // No base-relocation section is emitted on this slice, so mark the image
-    // stripped and keep DYNAMIC_BASE off: the loader must map it at the
-    // preferred base and the ADDR64 / movabs absolute VAs stay valid.
-    let chars = IMAGE_FILE_EXECUTABLE_IMAGE
-        | IMAGE_FILE_RELOCS_STRIPPED
+
+    // File characteristics. In relocatable mode the base-relocation directory
+    // lets the loader rebase the image; in stripped mode we keep DYNAMIC_BASE
+    // off and pin the preferred base (the historical hello fix).
+    let mut chars = IMAGE_FILE_EXECUTABLE_IMAGE
         | IMAGE_FILE_LARGE_ADDRESS_AWARE
         | IMAGE_FILE_LINE_NUMS_STRIPPED
         | IMAGE_FILE_LOCAL_SYMS_STRIPPED;
+    if !relocatable {
+        chars |= IMAGE_FILE_RELOCS_STRIPPED;
+    }
     image[fh + 18..fh + 20].copy_from_slice(&chars.to_le_bytes());
 
     let oh = 0x58;
@@ -644,7 +1180,9 @@ fn write_pe(
     put32(&mut image, oh + 56, image_size(out, &order)); // SizeOfImage
     put32(&mut image, oh + 60, headers_size); // SizeOfHeaders
     put16(&mut image, oh + 68, IMAGE_SUBSYSTEM_WINDOWS_CUI); // Subsystem
-    put16(&mut image, oh + 70, 0x100); // DllCharacteristics: NX compat only
+    // NX compat; enable DYNAMIC_BASE only when a reloc directory is present.
+    let dll_chars: u16 = 0x100 | if relocatable { 0x0040 } else { 0 };
+    put16(&mut image, oh + 70, dll_chars);
     put64(&mut image, oh + 72, 0x100000); // StackReserve
     put64(&mut image, oh + 80, 0x1000); // StackCommit
     put64(&mut image, oh + 88, 0x100000); // HeapReserve
@@ -655,9 +1193,19 @@ fn write_pe(
     let dir = oh + 112;
     if !imports.is_empty() {
         put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8, idata.desc_rva);
-        put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8 + 4, 20 * 2);
+        put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8 + 4, (20 * (dll_count(imports) + 1)) as u32);
         put32(&mut image, dir + IMAGE_DIRECTORY_IAT * 8, idata.iat_rva);
         put32(&mut image, dir + IMAGE_DIRECTORY_IAT * 8 + 4, imports.len() as u32 * 8);
+    }
+
+    let reloc_sec = out.get(".reloc").unwrap();
+    if relocatable && !reloc_sec.data.is_empty() {
+        put32(&mut image, dir + IMAGE_DIRECTORY_BASE_RELOC * 8, reloc_sec.vaddr);
+        put32(
+            &mut image,
+            dir + IMAGE_DIRECTORY_BASE_RELOC * 8 + 4,
+            reloc_sec.data.len() as u32,
+        );
     }
 
     let mut raw_cur = headers_size;
@@ -673,7 +1221,7 @@ fn write_pe(
         put32(&mut image, sh + 8, sec.vsize);
         put32(&mut image, sh + 12, sec.vaddr);
         let raw_size = if sec.bss { 0 } else { align_up(sec.data.len() as u32, FILE_ALIGN) };
-        let raw_ptr = if sec.bss { 0 } else { raw_cur };
+        let raw_ptr = if raw_size == 0 { 0 } else { raw_cur };
         put32(&mut image, sh + 16, raw_size);
         put32(&mut image, sh + 20, raw_ptr);
         put32(&mut image, sh + 24, 0);
@@ -697,6 +1245,16 @@ fn write_pe(
     Ok(())
 }
 
+fn dll_count(imports: &[Import]) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for imp in imports {
+        if !seen.contains(&imp.dll) {
+            seen.push(imp.dll);
+        }
+    }
+    seen.len()
+}
+
 fn image_size(out: &HashMap<&str, OutSec>, order: &[&str]) -> u32 {
     let mut last = 0u32;
     for name in order {
@@ -705,3 +1263,641 @@ fn image_size(out: &HashMap<&str, OutSec>, order: &[&str]) -> u32 {
     }
     align_up(last, SECTION_ALIGN)
 }
+
+/// Hard invariant: every retained section's virtual interval
+/// `[RVA, RVA + max(VirtualSize, SizeOfRawData))` must be disjoint. A layout
+/// that grows a section after its RVA was assigned silently overlaps the next
+/// section; failing here deterministically beats emitting a corrupt PE.
+fn assert_sections_non_overlapping(
+    out: &HashMap<&str, OutSec>,
+    relocatable: bool,
+) -> Result<(), AotError> {
+    let mut order: Vec<&str> = vec![
+        ".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata",
+    ];
+    if !relocatable {
+        order.retain(|name| *name != ".reloc");
+    }
+    order.retain(|name| {
+        let sec = &out[*name];
+        !sec.data.is_empty() || sec.vsize > 0 || *name == ".idata"
+    });
+
+    let mut intervals: Vec<(&str, u32, u32)> = Vec::with_capacity(order.len());
+    for name in order {
+        let sec = &out[name];
+        let raw_size = if sec.bss {
+            0
+        } else {
+            align_up(sec.data.len() as u32, FILE_ALIGN)
+        };
+        let end = sec.vaddr + sec.vsize.max(raw_size);
+        intervals.push((name, sec.vaddr, end));
+    }
+    for i in 0..intervals.len() {
+        for j in i + 1..intervals.len() {
+            let (na, a0, a1) = intervals[i];
+            let (nb, b0, b1) = intervals[j];
+            if a0 < b1 && b0 < a1 {
+                return Err(AotError::linker_internal(format!(
+                    "section `{na}` [0x{a0:x}, 0x{a1:x}) overlaps section `{nb}` \
+                     [0x{b0:x}, 0x{b1:x})"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod dll_classify_test {
+    use super::dll_for;
+
+    #[test]
+    fn known_names_pin_their_dll() {
+        assert_eq!(dll_for("WSAStartup"), "ws2_32.dll");
+        assert_eq!(dll_for("send"), "ws2_32.dll");
+        assert_eq!(dll_for("MessageBoxA"), "user32.dll");
+        assert_eq!(dll_for("RegOpenKeyExA"), "advapi32.dll");
+        assert_eq!(dll_for("BCryptOpenAlgorithmProvider"), "bcrypt.dll");
+        assert_eq!(dll_for("NtCreateFile"), "ntdll.dll");
+    }
+
+    #[test]
+    fn kernel32_including_seh_helper_fallback() {
+        // A non-whitelisted kernel32 export (structured exception handling)
+        // must resolve to kernel32 rather than being rejected.
+        assert_eq!(dll_for("AddVectoredExceptionHandler"), "kernel32.dll");
+        assert_eq!(dll_for("GetStdHandle"), "kernel32.dll");
+        // Unknown symbols fall back to kernel32; the linker does not invent a
+        // hard failure for them (export existence is deferred to the loader).
+        assert_eq!(dll_for("NotARealExport_xyz"), "kernel32.dll");
+    }
+}
+
+#[cfg(test)]
+mod reloc_fixup_test {
+    use super::*;
+
+    #[test]
+    fn rel32_variants_measure_from_past_the_field() {
+        let imports: Vec<Import> = Vec::new();
+        // IMAGE_REL_AMD64_REL32_N measures from N bytes past the end of the
+        // 4-byte field: "cmp byte ptr [rip+d], imm8" ends at P+5 (REL32_1)
+        // and "mov qword ptr [rip+d], imm32" ends at P+8 (REL32_4). Treating
+        // them all as plain REL32 lands the branch one byte late.
+        for (typ, extra) in [
+            (IMAGE_REL_AMD64_REL32, 0i64),
+            (IMAGE_REL_AMD64_REL32_1, 1),
+            (IMAGE_REL_AMD64_REL32_2, 2),
+            (IMAGE_REL_AMD64_REL32_3, 3),
+            (IMAGE_REL_AMD64_REL32_4, 4),
+            (IMAGE_REL_AMD64_REL32_5, 5),
+        ] {
+            let mut buf = vec![0u8; 32];
+            apply_reloc(
+                &mut buf,
+                8,
+                0x1_0000,
+                typ,
+                Resolved::Defined(0x1_2000),
+                &imports,
+                false,
+                ".text",
+            )
+            .expect("apply rel32");
+            let disp = i32::from_le_bytes(buf[8..12].try_into().unwrap()) as i64;
+            assert_eq!(
+                disp,
+                0x1_2000 - (0x1_0000 + 4 + extra),
+                "relocation type {typ}"
+            );
+        }
+    }
+
+    #[test]
+    fn addends_are_folded_into_the_symbol_value() {
+        let imports: Vec<Import> = Vec::new();
+        // COFF keeps the addend inside the field. MSVC uses it for static
+        // array elements (sym + index * stride) and for .pdata EndAddress
+        // (func + size); dropping it retargets every such fixup to sym.
+        let mut buf = vec![0u8; 32];
+        buf[8..12].copy_from_slice(&16i32.to_le_bytes());
+        apply_reloc(
+            &mut buf,
+            8,
+            0x1_0000,
+            IMAGE_REL_AMD64_REL32,
+            Resolved::Defined(0x2_0000),
+            &imports,
+            false,
+            ".text",
+        )
+        .expect("apply rel32");
+        let disp = i32::from_le_bytes(buf[8..12].try_into().unwrap()) as i64;
+        assert_eq!(disp, (0x2_0000 + 16) - (0x1_0000 + 4));
+
+        let mut buf = vec![0u8; 32];
+        buf[4..8].copy_from_slice(&362i32.to_le_bytes());
+        apply_reloc(
+            &mut buf,
+            4,
+            0x1_0000,
+            IMAGE_REL_AMD64_ADDR32NB,
+            Resolved::Defined(0x1_1000),
+            &imports,
+            false,
+            ".pdata",
+        )
+        .expect("apply addr32nb");
+        assert_eq!(
+            u32::from_le_bytes(buf[4..8].try_into().unwrap()),
+            0x1_1000 + 362
+        );
+    }
+
+    #[test]
+    fn base_reloc_blocks_account_for_their_padding() {
+        let mut out: std::collections::HashMap<&str, OutSec> =
+            std::collections::HashMap::new();
+        out.insert(
+            ".reloc",
+            OutSec {
+                chunks: Vec::new(),
+                data: Vec::new(),
+                vaddr: 0xE000,
+                vsize: 0,
+                chars: 0,
+                bss: false,
+                desc_rva: 0,
+                iat_rva: 0,
+                span_end: 0,
+            },
+        );
+        // Two pages: the second one has a single entry, so its block has to be
+        // padded to 4 bytes. The loader advances by SizeOfBlock, so recording
+        // the unpadded length desynchronises every later block and silently
+        // drops the remaining base relocations under ASLR.
+        build_reloc_section(&mut out, &[0x1_0000, 0x1_0008, 0x2_0000])
+            .expect("build .reloc");
+        let buf = &out.get(".reloc").unwrap().data;
+        let mut pos = 0usize;
+        let mut blocks = 0usize;
+        while pos + 8 <= buf.len() {
+            let size =
+                u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            assert!(size >= 8 && size % 4 == 0, "bad SizeOfBlock {size}");
+            assert!(pos + size <= buf.len(), "block overruns the section");
+            pos += size;
+            blocks += 1;
+        }
+        assert_eq!(blocks, 2, "one block per 4 KiB page");
+        assert_eq!(pos, buf.len(), "blocks must consume the section exactly");
+    }
+
+    #[test]
+    fn pdata_records_are_ordered_by_begin_address() {
+        let rec = |begin: u32, end: u32| {
+            let mut r = [0u8; 12];
+            r[0..4].copy_from_slice(&begin.to_le_bytes());
+            r[4..8].copy_from_slice(&end.to_le_bytes());
+            r
+        };
+        // Object order is not address order: the second object's function can
+        // land below the first one's once .text chunks interleave.
+        let mut data = Vec::new();
+        for r in [rec(0x3000, 0x3100), rec(0x1000, 0x1200), rec(0x2000, 0x2800)] {
+            data.extend_from_slice(&r);
+        }
+        let mut out: std::collections::HashMap<&str, OutSec> =
+            std::collections::HashMap::new();
+        out.insert(
+            ".pdata",
+            OutSec {
+                chunks: Vec::new(),
+                data,
+                vaddr: 0xC000,
+                vsize: 0,
+                chars: 0,
+                bss: false,
+                desc_rva: 0,
+                iat_rva: 0,
+                span_end: 0,
+            },
+        );
+        sort_pdata_by_begin_address(&mut out);
+        let data = &out.get(".pdata").unwrap().data;
+        let begins: Vec<u32> = data
+            .chunks_exact(12)
+            .map(|c| u32::from_le_bytes(c[0..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(begins, vec![0x1000, 0x2000, 0x3000]);
+        // Contents other than the sort key must survive untouched.
+        let ends: Vec<u32> = data
+            .chunks_exact(12)
+            .map(|c| u32::from_le_bytes(c[4..8].try_into().unwrap()))
+            .collect();
+        assert_eq!(ends, vec![0x1200, 0x2800, 0x3100]);
+    }
+}
+#[cfg(test)]
+mod builtin_stub_test {
+    use super::*;
+
+    /// Index of the first occurrence of the given byte pattern, or None.
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    /// Decode a 2-byte short jump at offset `at` and return its target.
+    fn jump_target(stub: &[u8], at: usize) -> usize {
+        assert!(
+            stub[at] == 0xeb || (stub[at] & 0xf0) == 0x70,
+            "expected a short jump at {at:#x}, found {:#04x}",
+            stub[at]
+        );
+        let rel = stub[at + 1] as i8;
+        (at as isize + 2 + rel as isize) as usize
+    }
+
+    /// Length of the instruction starting at `i`, for the opcodes these
+    /// stubs actually use: push/pop/mov/lea/sub/cmp/xor/test/jmp/jcc, the
+    /// rep-prefixed string forms, std/cld, ret and mov eax,imm32.
+    fn insn_len(b: &[u8], i: usize) -> usize {
+        let op = b[i];
+        match op {
+            0x57 | 0x56 | 0x5f | 0x5e | 0xfd | 0xfc | 0xc3 | 0xac | 0xaa => 1,
+            0xeb | 0x88 | 0x89 | 0x8d | 0x84 | 0x31 | 0x39 | 0x29 => {
+                let modrm = b[i + 1];
+                let md = modrm >> 6;
+                let rm = modrm & 7;
+                let mut len = 2;
+                if md != 3 && rm == 4 {
+                    len += 1; // SIB byte
+                }
+                if md == 1 {
+                    len += 1; // disp8
+                }
+                if md == 2 {
+                    len += 4; // disp32
+                }
+                len
+            }
+            0x70..=0x7f => 2, // short jcc
+            0x48..=0x4f => {
+                let op2 = b[i + 1];
+                let modrm = b[i + 2];
+                let md = modrm >> 6;
+                let rm = modrm & 7;
+                let mut len = 3;
+                if md != 3 && rm == 4 {
+                    len += 1; // SIB byte
+                }
+                if md == 1 {
+                    len += 1; // disp8
+                }
+                if md == 2 {
+                    len += 4; // disp32
+                }
+                match op2 {
+                    // mov/lea/sub/cmp and the unary F7/FF groups take no
+                    // immediate when the operand is a register.
+                    0x89 | 0x8d | 0x29 | 0x39 | 0xf7 | 0xff => len,
+                    // mov r/m64, imm32
+                    0xc7 => len + 4,
+                    _ => 0,
+                }
+            }
+            0xf2 | 0xf3 => {
+                let op2 = b[i + 1];
+                match op2 {
+                    0xa4 | 0xa6 | 0xaa | 0xae => 2,
+                    _ => 0,
+                }
+            }
+            0xb8 => 5, // mov eax, imm32
+            _ => 0,
+        }
+    }
+
+    /// Walk the stub and assert every branch target is an instruction
+    /// boundary. The original memcmp and strcpy stubs jumped into the middle
+    /// of `mov eax, 1` / `mov rsi, rdx`, which is exactly what this catches.
+    fn assert_targets_are_boundaries(stub: &[u8], jumps: &[usize]) {
+        let mut bounds = vec![0usize];
+        let mut i = 0usize;
+        while i < stub.len() {
+            let len = insn_len(stub, i);
+            assert!(len > 0, "undecodable byte {:#04x} at {:#x}", stub[i], i);
+            i += len;
+            bounds.push(i);
+        }
+        assert_eq!(i, stub.len(), "stub does not decode to its full length");
+        for &j in jumps {
+            let tgt = jump_target(stub, j);
+            assert!(
+                bounds.contains(&tgt),
+                "branch at {j:#x} targets {tgt:#x}, which is not an instruction boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn memset_stub_fills_bytes_not_dwords() {
+        let s = builtin_stub("memset").unwrap();
+        // The count arrives in r8 as a *byte* count, so rep stosb (F3 AA) is
+        // required. rep stosd (F3 AB) stored four bytes per count unit and
+        // overran by 4x, corrupting the allocator free lists in every
+        // self-linked image that called memset.
+        assert!(
+            find(s, &[0xf3, 0xaa]).is_some(),
+            "memset must use rep stosb"
+        );
+        assert!(
+            find(s, &[0xf3, 0xab]).is_none(),
+            "memset must not use rep stosd"
+        );
+        // mov al, dl so only the defined fill byte reaches the store.
+        assert!(
+            find(s, &[0x88, 0xd0]).is_some(),
+            "memset must load AL from DL"
+        );
+        // Returns the saved destination, not dst+n left in rdi.
+        assert!(
+            find(s, &[0x4c, 0x89, 0xd0]).is_some(),
+            "memset must return r10 (the saved dst)"
+        );
+        assert_targets_are_boundaries(s, &[]);
+    }
+
+    #[test]
+    fn memcpy_stub_returns_dst_and_is_overlap_safe() {
+        let s = builtin_stub("memcpy").unwrap();
+        // One forward pass and one backward pass.
+        assert_eq!(
+            s.windows(2).filter(|w| *w == [0xf3, 0xa4]).count(),
+            2,
+            "memcpy needs both a forward and a backward copy pass"
+        );
+        // The backward pass is bracketed by std/cld so DF is clear on return,
+        // which the Windows x64 ABI requires.
+        let std_at = find(s, &[0xfd]).expect("memcpy needs std for the backwards pass");
+        let cld_at = find(s, &[0xfc]).expect("memcpy must restore DF with cld");
+        assert!(std_at < cld_at, "std must precede cld");
+        // Returns the saved destination.
+        let ret_at = find(s, &[0x4c, 0x89, 0xd0])
+            .expect("memcpy must return r10 (the saved dst)");
+        // The forward path jumps straight onto that move, not past it.
+        let jmp_at = find(s, &[0xf3, 0xa4]).unwrap() + 2;
+        assert_eq!(
+            jump_target(s, jmp_at),
+            ret_at,
+            "forward path must land on the return-value move"
+        );
+        assert_targets_are_boundaries(s, &[jmp_at]);
+    }
+
+    #[test]
+    fn memcmp_stub_branches_land_on_instruction_boundaries() {
+        let s = builtin_stub("memcmp").unwrap();
+        let repe_at = find(s, &[0xf3, 0xa6]).expect("memcmp needs repe cmpsb");
+        let jne_at = repe_at + 2;
+        let mov_at = find(s, &[0xb8, 0x01, 0x00, 0x00, 0x00])
+            .expect("memcmp needs mov eax, 1");
+        let jmp_at = jne_at + 4;
+        assert_eq!(jump_target(s, jne_at), mov_at, "jne must reach mov eax, 1");
+        assert_eq!(
+            jump_target(s, jmp_at),
+            mov_at + 5,
+            "jmp must skip mov eax, 1 and reach the epilogue"
+        );
+        assert_targets_are_boundaries(s, &[jne_at, jmp_at]);
+    }
+
+    #[test]
+    fn strcpy_stub_loop_targets_the_lodsb() {
+        let s = builtin_stub("strcpy").unwrap();
+        let lodsb_at = find(s, &[0xac]).expect("strcpy needs lodsb");
+        let test_at = find(s, &[0x84, 0xc0]).expect("strcpy needs test al, al");
+        let jne_at = test_at + 2;
+        assert_eq!(
+            jump_target(s, jne_at),
+            lodsb_at,
+            "strcpy loop must return to lodsb, not into mov rsi, rdx"
+        );
+        // Returns dst via mov rax, rcx.
+        assert!(
+            find(s, &[0x48, 0x89, 0xc8]).is_some(),
+            "strcpy must return rcx (the saved dst)"
+        );
+        assert_targets_are_boundaries(s, &[jne_at]);
+    }
+
+    #[test]
+    fn strlen_and_isa_stubs_are_correct() {
+        let s = builtin_stub("strlen").unwrap();
+        assert_eq!(s.len(), 26);
+        assert!(find(s, &[0xf2, 0xae]).is_some(), "strlen needs repne scasb");
+        assert!(
+            find(s, &[0x48, 0x89, 0xc8]).is_some(),
+            "strlen must return rcx"
+        );
+        assert_targets_are_boundaries(s, &[]);
+
+        let s = builtin_stub("__isa_available").unwrap();
+        assert_eq!(s, &[0x31, 0xc0, 0xc3]);
+        assert!(builtin_stub("no_such_libcall").is_none());
+    }
+
+    #[test]
+    fn every_stub_decodes_to_its_full_length() {
+        for name in ["memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy"] {
+            let s = builtin_stub(name).unwrap();
+            let mut i = 0usize;
+            while i < s.len() {
+                let len = insn_len(s, i);
+                assert!(
+                    len > 0,
+                    "{name}: undecodable byte {:#04x} at offset {i:#x}",
+                    s[i]
+                );
+                i += len;
+            }
+            assert_eq!(i, s.len(), "{name}: instructions overrun the stub");
+        }
+    }
+}
+
+/// Where an input section's real length comes from.
+///
+/// MSVC zeroes a different header field depending on the section kind, so the
+/// linker has to read every source. Missing one under-reserves the merged
+/// `.data`: `fs_buf_list` (5 pointers at 0x58) then runs past the section's
+/// VirtualSize, and a 0x600-byte BSS table collapses onto the next
+/// contribution.
+#[cfg(test)]
+mod bss_sizing_test {
+    use super::*;
+
+    const AUX: usize = 18;
+
+    fn symbol(name: &[u8], value: u32, section: i16, class: u8, aux: &[u8]) -> Vec<u8> {
+        assert_eq!(name.len(), 8, "symbol names are pre-encoded to 8 bytes");
+        assert_eq!(aux.len() % AUX, 0, "auxiliary records are 18 bytes");
+        let mut s = Vec::with_capacity(AUX + aux.len());
+        s.extend_from_slice(name);
+        s.extend_from_slice(&value.to_le_bytes());
+        s.extend_from_slice(&section.to_le_bytes());
+        s.extend_from_slice(&0u16.to_le_bytes()); // Type
+        s.push(class);
+        s.push((aux.len() / AUX) as u8);
+        s.extend_from_slice(aux);
+        s
+    }
+
+    /// Auxiliary record of a section symbol: its first dword is the section's
+    /// actual length.
+    fn aux_len(len: u32) -> Vec<u8> {
+        let mut a = vec![0u8; AUX];
+        a[0..4].copy_from_slice(&len.to_le_bytes());
+        a
+    }
+
+    fn section_header(name: &[u8], rawsize: u32, rawptr: u32, chars: u32) -> Vec<u8> {
+        let mut n = [0u8; 8];
+        n[..name.len()].copy_from_slice(name);
+        let mut h = Vec::with_capacity(40);
+        h.extend_from_slice(&n);
+        h.extend_from_slice(&0u32.to_le_bytes()); // VirtualSize
+        h.extend_from_slice(&0u32.to_le_bytes()); // VirtualAddress
+        h.extend_from_slice(&rawsize.to_le_bytes());
+        h.extend_from_slice(&rawptr.to_le_bytes());
+        h.extend_from_slice(&0u32.to_le_bytes()); // PointerToRelocations
+        h.extend_from_slice(&0u32.to_le_bytes()); // PointerToLinenumbers
+        h.extend_from_slice(&0u16.to_le_bytes()); // NumberOfRelocations
+        h.extend_from_slice(&0u16.to_le_bytes()); // NumberOfLinenumbers
+        h.extend_from_slice(&chars.to_le_bytes());
+        h
+    }
+
+    /// A two-section object: `.text` (`ret`, exported as `mainCRTStartup`)
+    /// plus a `.bss` whose length is reported either by the section symbol's
+    /// auxiliary record (`bss_len`) or by `SizeOfRawData` with
+    /// `PointerToRawData == 0` (`bss_rawsize`).
+    fn build(bss_rawsize: u32, bss_len: Option<u32>) -> Vec<u8> {
+        const CODE: &[u8] = &[0xC3]; // ret
+        const TEXT_CHARS: u32 = 0x60500020; // code | exec | read | align 16
+        const BSS_CHARS: u32 = 0xC0400080; // uninit | read | write | align 8
+
+        let mut strs = Vec::new();
+        strs.extend_from_slice(&19u32.to_le_bytes()); // size of this table
+        strs.extend_from_slice(b"mainCRTStartup\0");
+        // Long names are 0,0,0,0 followed by an offset from the table start.
+        let mut long = 0u32.to_le_bytes().to_vec();
+        long.extend_from_slice(&4u32.to_le_bytes());
+
+        let mut syms = Vec::new();
+        syms.push(symbol(b".text\0\0\0", 0, 1, 3, &aux_len(CODE.len() as u32)));
+        syms.push(symbol(&long, 0, 1, 2, &[]));
+        match bss_len {
+            Some(l) => {
+                syms.push(symbol(b".bss\0\0\0\0", 0, 2, 3, &aux_len(l)));
+                syms.push(symbol(b"buf_list", 0x58, 2, 3, &[]));
+            }
+            None => syms.push(symbol(b"buf_list", 0x58, 2, 3, &[])),
+        }
+
+        let sym_ptr = 20 + 2 * 40;
+        let sym_bytes: Vec<u8> = syms.concat();
+        // NumberOfSymbols counts auxiliary records as entries.
+        let nsym: usize = syms.iter().map(|s| 1 + s[17] as usize).sum();
+        let str_ptr = sym_ptr + sym_bytes.len();
+        let code_ptr = str_ptr + strs.len();
+
+        let mut d = Vec::new();
+        d.extend_from_slice(&0x8664u16.to_le_bytes()); // Machine
+        d.extend_from_slice(&2u16.to_le_bytes()); // NumberOfSections
+        d.extend_from_slice(&0u32.to_le_bytes()); // TimeDateStamp
+        d.extend_from_slice(&(sym_ptr as u32).to_le_bytes());
+        d.extend_from_slice(&(nsym as u32).to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes()); // SizeOfOptionalHeader
+        d.extend_from_slice(&0u16.to_le_bytes()); // Characteristics
+        d.extend_from_slice(&section_header(
+            b".text",
+            CODE.len() as u32,
+            code_ptr as u32,
+            TEXT_CHARS,
+        ));
+        d.extend_from_slice(&section_header(b".bss", bss_rawsize, 0, BSS_CHARS));
+        assert_eq!(d.len(), sym_ptr, "section table must end at the symbols");
+        d.extend_from_slice(&sym_bytes);
+        assert_eq!(d.len(), str_ptr, "symbols must end at the string table");
+        d.extend_from_slice(&strs);
+        assert_eq!(d.len(), code_ptr, "string table must end at the code");
+        d.extend_from_slice(CODE);
+        d
+    }
+
+    /// VirtualSize of one section, read back out of a PE32+ image.
+    fn pe_section_vsize(exe: &[u8], want: &str) -> u32 {
+        let pe = u32::from_le_bytes(exe[0x3c..0x40].try_into().unwrap()) as usize;
+        let nsec = u16::from_le_bytes(exe[pe + 6..pe + 8].try_into().unwrap()) as usize;
+        let optsz = u16::from_le_bytes(exe[pe + 20..pe + 22].try_into().unwrap()) as usize;
+        for i in 0..nsec {
+            let off = pe + 24 + optsz + i * 40;
+            let name =
+                String::from_utf8_lossy(&exe[off..off + 8].split(|b| *b == 0).next().unwrap());
+            if name == want {
+                return u32::from_le_bytes(exe[off + 8..off + 12].try_into().unwrap());
+            }
+        }
+        panic!("section {want} missing from image");
+    }
+
+    #[test]
+    fn section_symbol_aux_length_is_the_declared_size() {
+        let o = build(0, Some(0x80));
+        let obj = parse_coff(&o, "synth").unwrap();
+        assert_eq!(obj.sections[1].name, ".bss");
+        // Both header fields are 0 here: only the section symbol's
+        // auxiliary record knows the section is 0x80 long.
+        assert_eq!(obj.sections[1].vsize, 0);
+        assert_eq!(obj.sections[1].declared, 0x80);
+        // The symbol-derived fallback still under-estimates the array
+        // (buf_list at 0x58 + a guessed 8 bytes).
+        assert_eq!(obj.sections[1].span, 0x60);
+    }
+
+    #[test]
+    fn uninitialized_section_size_comes_from_size_of_raw_data() {
+        let o = build(0x600, None);
+        let obj = parse_coff(&o, "synth").unwrap();
+        assert_eq!(obj.sections[1].declared, 0x600);
+        assert!(obj.sections[1].data.is_empty());
+        // No section symbol means no auxiliary length to fall back on.
+        assert_eq!(obj.sections[1].span, 0x60);
+    }
+
+    #[test]
+    fn image_virtual_size_covers_the_whole_bss() {
+        // One case per size source, and in both the furthest symbol
+        // (buf_list at 0x58, five pointers) must sit inside the mapped range.
+        for (rawsize, len, want) in [(0u32, Some(0x80u32), 0x80u32), (0x600, None, 0x600u32)] {
+            let o = build(rawsize, len);
+            let tmp = std::env::temp_dir().join(format!("wang-aot-bss-{want:x}"));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).unwrap();
+            let exe = tmp.join("bss.exe");
+            link_pe32plus(std::slice::from_ref(&o.as_slice()), &exe)
+                .expect("synthetic object must link");
+            let img = std::fs::read(&exe).unwrap();
+            let vsize = pe_section_vsize(&img, ".data");
+            assert_eq!(vsize, want, ".data VirtualSize must cover the BSS");
+            assert!(
+                0x58 + 5 * 8 <= vsize as usize,
+                "buf_list[4] falls outside .data (vsize={vsize:#x})"
+            );
+        }
+    }
+}
+

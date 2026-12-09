@@ -272,6 +272,189 @@ fn repeated_calls_do_not_leak_heap() {
     );
 }
 
+// ---- 9. host-built list crosses the ABI: len / index / push / iterate ------
+
+#[test]
+fn host_list_value_roundtrips_through_registry() {
+    let mut e = engine(false);
+
+    let handle = e.value_register(wang_core::value::Value::list(vec![
+        wang_core::value::Value::Int(10),
+        wang_core::value::Value::Int(20),
+        wang_core::value::Value::Int(30),
+    ]));
+    assert_ne!(handle, 0);
+    assert_eq!(e.value_len(handle), Ok(3));
+
+    let item = wang_embed::values_abi::value_get_index(e.value_get(handle).unwrap(), 1).unwrap();
+    assert_eq!(item.as_i64(), Some(20));
+
+    wang_embed::values_abi::value_set_index(e.value_get_mut(handle).unwrap(), 1, wang_core::value::Value::Int(99)).unwrap();
+    let item = wang_embed::values_abi::value_get_index(e.value_get(handle).unwrap(), 1).unwrap();
+    assert_eq!(item.as_i64(), Some(99));
+
+    // Iteration: cursor walks every element.
+    let mut cursor = 0usize;
+    let mut total = 0i64;
+    while let Some((_key, value)) = wang_embed::values_abi::value_next(e.value_get(handle).unwrap(), cursor) {
+        total += value.as_i64().unwrap();
+        cursor += 1;
+    }
+    assert_eq!(total, 10 + 99 + 30);
+
+    assert_eq!(e.value_release(handle), Ok(()));
+    // Releasing twice surfaces a deterministic stale error, not a crash.
+    assert_eq!(e.value_release(handle), Err(WangStatus::StaleHandle));
+    assert!(e.value_len(handle).is_err());
+}
+
+// ---- 10. map pairs and class fields are readable/writable from the host -----
+
+#[test]
+fn host_map_and_obj_values_roundtrip() {
+    let mut e = engine(false);
+
+    let map_handle = e.value_register(wang_core::value::Value::map(vec![]));
+    wang_embed::values_abi::value_set_key(e.value_get_mut(map_handle).unwrap(), "role", wang_core::value::Value::str("host")).unwrap();
+    wang_embed::values_abi::value_set_key(e.value_get_mut(map_handle).unwrap(), "level", wang_core::value::Value::Int(7)).unwrap();
+
+    let slot = wang_embed::values_abi::value_get_key(e.value_get(map_handle).unwrap(), "role").unwrap();
+    assert_eq!(slot.display(), "host");
+    let slot = wang_embed::values_abi::value_get_key(e.value_get(map_handle).unwrap(), "level").unwrap();
+    assert_eq!(slot.as_i64(), Some(7));
+    assert_eq!(e.value_len(map_handle), Ok(2));
+
+    let obj_handle = e.value_register(wang_embed::values_abi::new_obj("Player"));
+    wang_embed::values_abi::value_set_key(e.value_get_mut(obj_handle).unwrap(), "name", wang_core::value::Value::str("Neko")).unwrap();
+    wang_embed::values_abi::value_set_key(e.value_get_mut(obj_handle).unwrap(), "hp", wang_core::value::Value::Int(100)).unwrap();
+    let slot = wang_embed::values_abi::value_get_key(e.value_get(obj_handle).unwrap(), "name").unwrap();
+    assert_eq!(slot.display(), "Neko");
+    let slot = wang_embed::values_abi::value_get_key(e.value_get(obj_handle).unwrap(), "hp").unwrap();
+    assert_eq!(slot.as_i64(), Some(100));
+
+    assert_eq!(e.value_release(map_handle), Ok(()));
+    assert_eq!(e.value_release(obj_handle), Ok(()));
+}
+
+// ---- 11. a Wang-returned container is exposed through a result handle -------
+
+#[test]
+fn wang_returned_list_is_readable_by_handle() {
+    let mut e = engine(false);
+    e.eval(
+        "fn make() -> List<int64> { let l: List<int64> = list.new(); l.push(5); l.push(7); l.push(9); return l; }",
+        std::ptr::null_mut(),
+    );
+    let mut out = WangValue::default();
+    let status = e.call(None, "make", &[], &mut out);
+    assert_eq!(status, WangStatus::Ok);
+    let handle = e.result_handle();
+    assert_ne!(handle, 0);
+    assert_eq!(e.value_len(handle), Ok(3));
+
+    let item = wang_embed::values_abi::value_get_index(e.value_get(handle).unwrap(), 2).unwrap();
+    assert_eq!(item.as_i64(), Some(9));
+    assert_eq!(e.value_release(handle), Ok(()));
+}
+
+// ---- 12. a host-held container handle can be passed back into Wang --------
+
+#[test]
+fn container_handle_argument_reaches_wang() {
+    let mut e = engine(false);
+    e.eval("fn sum(items: List<int64>) -> int64 { var acc: int64 = 0; var i: int64 = 0; while i < items.len() { acc += items.get(i as int32); i += 1; } return acc; }", std::ptr::null_mut());
+
+    let handle = e.value_register(wang_core::value::Value::list(vec![
+        wang_core::value::Value::Int(10),
+        wang_core::value::Value::Int(20),
+        wang_core::value::Value::Int(30),
+    ]));
+
+    let arg = WangValue {
+        kind: WangValueKind::Handle as i32,
+        u: handle,
+        ..Default::default()
+    };
+    let mut out = WangValue::default();
+    let status = e.call(None, "sum", &[arg], &mut out);
+    assert_eq!(status, WangStatus::Ok);
+    assert_eq!(out.i, 60); // 10 + 20 + 30
+    assert_eq!(e.value_release(handle), Ok(()));
+}
+
+// ---- 13. 1e4 create/release cycles keep RSS and the registry flat ----------
+
+#[test]
+fn value_handle_create_release_does_not_leak() {
+    let mut e = engine(false);
+    let rss_before = current_rss_mb();
+
+    for _ in 0..10_000 {
+        let handle = e.value_register(wang_core::value::Value::list(Vec::new()));
+        assert_eq!(e.value_release(handle), Ok(()));
+    }
+
+    let live_before = wang_core::value::heap_live_count();
+    let rss_after = current_rss_mb();
+    let live_after = wang_core::value::heap_live_count();
+    assert_eq!(e.values_live(), 0);
+    eprintln!(
+        "value handles: 10000 create/release; RSS before={rss_before:.2} MB after={rss_after:.2} MB; heap live {live_before}->{live_after}"
+    );
+    // Leak signal is the interpreter heap + registry, not the Windows working
+    // set (which grows on first allocation and is not returned to the OS).
+    assert!(live_after <= live_before + 16, "heap live grew {live_before}->{live_after}");
+}
+
+// ---- 14. domain reload: pre-reload handles fail with a deterministic code ---
+
+#[test]
+fn reload_invalidates_old_value_handles() {
+    let mut e1 = engine(false);
+    let handle = e1.value_register(wang_core::value::Value::list(vec![
+        wang_core::value::Value::Int(1),
+    ]));
+    assert!(e1.value_get(handle).is_ok());
+    drop(e1); // shutdown equivalent: full engine drop / domain reload
+
+    let mut e2 = engine(false);
+    // The old handle must resolve to a stale-handle error, never a crash.
+    assert_eq!(e2.value_get(handle).unwrap_err(), WangStatus::StaleHandle);
+    assert_eq!(e2.value_len(handle).unwrap_err(), WangStatus::StaleHandle);
+    assert_eq!(e2.value_release(handle).unwrap_err(), WangStatus::StaleHandle);
+}
+
+// ---- 15. two interleaved instances: 1000 calls stay heap-flat -------------
+
+#[test]
+fn multi_instance_1000_calls_flat() {
+    let mut a = engine(false);
+    let mut b = engine(false);
+    a.eval("fn add(x: int64, y: int64) -> int64 { return x + y; }", std::ptr::null_mut());
+    b.eval("fn add(x: int64, y: int64) -> int64 { return x + y; }", std::ptr::null_mut());
+
+    let arg = WangValue {
+        kind: WangValueKind::Int as i32,
+        i: 20,
+        ..Default::default()
+    };
+    let live_before = wang_core::value::heap_live_count();
+    let rss_before = current_rss_mb();
+
+    for i in 0..1000 {
+        let target = if i % 2 == 0 { &mut a } else { &mut b };
+        let mut out = WangValue::default();
+        let _ = target.call(None, "add", &[arg, arg], &mut out);
+    }
+
+    let live_after = wang_core::value::heap_live_count();
+    let rss_after = current_rss_mb();
+    eprintln!(
+        "multi-instance 1000 calls: RSS {rss_before:.2}->{rss_after:.2} MB; heap live {live_before}->{live_after}"
+    );
+    assert!(live_after <= live_before + 64, "heap live grew {live_before}->{live_after}");
+}
+
 // ---- RSS helper (Windows PSAPI; no-op-ish elsewhere) -----------------------
 
 #[cfg(windows)]

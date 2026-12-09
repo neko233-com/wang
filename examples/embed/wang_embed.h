@@ -33,7 +33,8 @@ typedef enum {
     WANG_ERR_NO_FUNCTION = 5,
     WANG_ERR_UNSUPPORTED_VALUE = 6,
     WANG_ERR_BLOCKING = 7,
-    WANG_ERR_UNKNOWN = 8
+    WANG_ERR_UNKNOWN = 8,
+    WANG_ERR_STALE_HANDLE = 9
 } wang_status_t;
 
 typedef enum {
@@ -45,8 +46,12 @@ typedef enum {
     WANG_KIND_STR = 5,
     WANG_KIND_ARRAY = 6,
     WANG_KIND_OBJ = 7,
-    WANG_KIND_UNSUPPORTED = 8
+    WANG_KIND_UNSUPPORTED = 8,
+    WANG_KIND_HANDLE = 9
 } wang_value_kind_t;
+
+/* Opaque host-side reference to an engine-owned container / class instance. */
+typedef uint64_t wang_value_handle_t;
 
 typedef struct {
     int32_t kind;
@@ -121,6 +126,64 @@ int32_t wang_embed_hot_reload(WangEngine* engine, const uint8_t* buf, size_t len
 
 /* Replace the diagnostic callback. */
 void wang_embed_set_error_cb(WangEngine* engine, WangErrorCb cb, void* user);
+
+/* ---- Cross-boundary container / class-instance values ---------------------
+ *
+ * Handles are engine-local. The host MUST release every handle it takes with
+ * `wang_embed_value_release`; the engine also drops every entry on shutdown.
+ * Released / foreign handles return WANG_ERR_STALE_HANDLE deterministically.
+ */
+
+/* Create an empty list owned by the engine. */
+int32_t wang_embed_value_new_list(WangEngine* engine, uint64_t* out);
+
+/* Create an empty map owned by the engine. */
+int32_t wang_embed_value_new_map(WangEngine* engine, uint64_t* out);
+
+/* Create an empty class instance. `class_name` may be NULL / empty. */
+int32_t wang_embed_value_new_obj(WangEngine* engine,
+                                 const char* class_name, size_t class_name_len,
+                                 uint64_t* out);
+
+/* Kind of the referenced value (wang_value_kind_t). Stale handles report void. */
+int32_t wang_embed_value_kind(WangEngine* engine, uint64_t handle);
+
+/* Number of elements / pairs / fields in the container. */
+int32_t wang_embed_value_len(WangEngine* engine, uint64_t handle, size_t* out_len);
+
+/* Read a sequence element by ordinal. */
+int32_t wang_embed_value_get_index(WangEngine* engine, uint64_t handle,
+                                   size_t index, WangValue* out);
+
+/* Read a map pair or class field by name. */
+int32_t wang_embed_value_get_key(WangEngine* engine, uint64_t handle,
+                                 const char* key, size_t key_len, WangValue* out);
+
+/* Write a sequence element by ordinal. */
+int32_t wang_embed_value_set_index(WangEngine* engine, uint64_t handle,
+                                   size_t index, const WangValue* item);
+
+/* Insert/replace a map pair or class field. */
+int32_t wang_embed_value_set_key(WangEngine* engine, uint64_t handle,
+                                 const char* key, size_t key_len,
+                                 const WangValue* item);
+
+/* Append to a sequence (array / list / set / queue). */
+int32_t wang_embed_value_push(WangEngine* engine, uint64_t handle,
+                              const WangValue* item);
+
+/* Iterate a container. `cursor` starts at 0; one entry per call. Past the end
+ * the call returns WANG_ERR_INVALID. Sequences yield the ordinal string as the
+ * key; maps / objects yield the stored pair. */
+int32_t wang_embed_value_next(WangEngine* engine, uint64_t handle,
+                              size_t* cursor, WangValue* out_key, WangValue* out_val);
+
+/* Release a host-side handle. Twice on the same handle = stale-handle error. */
+int32_t wang_embed_value_release(WangEngine* engine, uint64_t handle);
+
+/* Handle of the most recent container / object result; 0 when the last result
+ * was a scalar or void. */
+uint64_t wang_embed_result_handle(WangEngine* engine);
 
 #ifdef __cplusplus
 }

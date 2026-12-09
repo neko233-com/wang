@@ -156,3 +156,18 @@ fn task_spin(token: CancellationToken) {
         time.sleep_ms(1);
     }
 }
+
+// Regression: repeated concatenation must retain the appended bytes and not
+// corrupt the previous binding when the AOT runtime recycles the left operand.
+@test
+fn test_string_concat_churn() {
+    var s: string = "";
+    var i: int64 = 0;
+    while i < 64 {
+        s = s + "ab";
+        i += 1;
+    }
+    assert_eq(s.len(), 128);
+    assert(s.starts_with("ab"));
+    assert(s.ends_with("ab"));
+}

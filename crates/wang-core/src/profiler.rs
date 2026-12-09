@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ pub struct ProfileEntry {
 /// enabled, and worker VMs record into the same inner state so coroutine
 /// frames are not lost to per-VM isolation.
 #[derive(Debug)]
-pub struct SharedInner {
+struct SharedInner {
     started: Instant,
     entries: HashMap<String, ProfileEntry>,
     samples: u64,
@@ -38,7 +39,7 @@ impl SharedInner {
         }
     }
 
-    fn record(&mut self, tag: &str, name: &str, elapsed: Duration) {
+    fn commit(&mut self, tag: &str, name: &str, elapsed: Duration) {
         self.samples += 1;
         *self.worker_samples.entry(tag.to_string()).or_insert(0) += 1;
         let entry = self.entries.entry(name.to_string()).or_insert_with(|| ProfileEntry {
@@ -51,8 +52,49 @@ impl SharedInner {
     }
 }
 
+/// Shared sink state. Counters used by the sampling gate are lock-free
+/// atomics so skipped invocations never take the report mutex.
+#[derive(Debug)]
+pub struct SharedProfilerState {
+    inner: Mutex<SharedInner>,
+    seq: AtomicU64,
+    skipped: AtomicU64,
+    /// f64 bit-cast; set once before concurrent recording starts.
+    sample_rate: AtomicU64,
+}
+
+impl SharedProfilerState {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(SharedInner::new()),
+            seq: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
+            sample_rate: AtomicU64::new(1.0f64.to_bits()),
+        }
+    }
+
+    fn rate(&self) -> f64 {
+        f64::from_bits(self.sample_rate.load(Ordering::Relaxed))
+    }
+
+    /// Sampling gate, lock-free. Returns true when this invocation must be
+    /// committed to the report. Skipped calls never take the report lock.
+    fn should_keep(&self) -> bool {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let rate = self.rate();
+        if rate < 1.0 {
+            let every = (1.0 / rate.max(f64::MIN_POSITIVE)).ceil() as u64;
+            if every > 1 && seq % every != 1 {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Thread-safe handle to the aggregated profiler state.
-pub type SharedProfiler = Arc<Mutex<SharedInner>>;
+pub type SharedProfiler = Arc<SharedProfilerState>;
 
 static GLOBAL: Mutex<Option<SharedProfiler>> = Mutex::new(None);
 
@@ -62,7 +104,7 @@ static GLOBAL: Mutex<Option<SharedProfiler>> = Mutex::new(None);
 /// holds its own `Arc` to the old inner state, so per-run isolation is kept
 /// even when several VMs run in the same process (tests, embeddings).
 pub fn activate_global() -> SharedProfiler {
-    let shared = Arc::new(Mutex::new(SharedInner::new()));
+    let shared = Arc::new(SharedProfilerState::new());
     let mut guard = GLOBAL.lock().expect("profiler global poisoned");
     *guard = Some(shared.clone());
     shared
@@ -106,7 +148,7 @@ impl Profiler {
     /// Own, isolated profiler state (tests and non-shared embeddings).
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(SharedInner::new())),
+            inner: Arc::new(SharedProfilerState::new()),
             tag: "main".to_string(),
         }
     }
@@ -120,8 +162,11 @@ impl Profiler {
     }
 
     pub fn record(&mut self, name: &str, elapsed: Duration) {
-        let mut guard = self.inner.lock().expect("profiler poisoned");
-        guard.record(&self.tag, name, elapsed);
+        if !self.inner.should_keep() {
+            return;
+        }
+        let mut guard = self.inner.inner.lock().expect("profiler poisoned");
+        guard.commit(&self.tag, name, elapsed);
     }
 
     /// Record directly into a shared sink from a worker VM that has no owned
@@ -132,12 +177,28 @@ impl Profiler {
         name: &str,
         elapsed: Duration,
     ) {
-        let mut guard = inner.lock().expect("profiler poisoned");
-        guard.record(tag, name, elapsed);
+        if !inner.should_keep() {
+            return;
+        }
+        let mut guard = inner.inner.lock().expect("profiler poisoned");
+        guard.commit(tag, name, elapsed);
+    }
+
+    /// Set the deterministic down-sampling rate on the shared sink.
+    pub fn set_sample_rate(&self, rate: f64) {
+        self.inner
+            .sample_rate
+            .store(rate.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Invocations skipped by down-sampling since activation.
+    pub fn skipped(&self) -> u64 {
+        self.inner.skipped.load(Ordering::Relaxed)
     }
 
     pub fn elapsed(&self) -> Duration {
         self.inner
+            .inner
             .lock()
             .expect("profiler poisoned")
             .started
@@ -145,12 +206,13 @@ impl Profiler {
     }
 
     pub fn samples(&self) -> u64 {
-        self.inner.lock().expect("profiler poisoned").samples
+        self.inner.inner.lock().expect("profiler poisoned").samples
     }
 
     /// Number of distinct VM/worker tags that recorded at least one sample.
     pub fn workers(&self) -> usize {
         self.inner
+            .inner
             .lock()
             .expect("profiler poisoned")
             .worker_samples
@@ -160,6 +222,7 @@ impl Profiler {
     /// Per-tag sample counts (`main`, `worker-0`, ...).
     pub fn worker_samples(&self) -> HashMap<String, u64> {
         self.inner
+            .inner
             .lock()
             .expect("profiler poisoned")
             .worker_samples
@@ -169,6 +232,7 @@ impl Profiler {
     /// Entries sorted by inclusive time, longest first, then by call count.
     pub fn report(&self) -> Vec<ProfileEntry> {
         let mut entries: Vec<_> = self
+            .inner
             .inner
             .lock()
             .expect("profiler poisoned")
@@ -192,8 +256,9 @@ impl Profiler {
 // Lightweight in-memory event interface: span start/end, counter increments
 // and histogram observations. The sink is disabled by default; when disabled
 // every recording call is a single relaxed atomic load and does no allocation.
-// Network export to a collector is `[partial]`: only OTLP/JSON serialization
-// is implemented here, matching the shape produced by the `wang-otel`
+// Network export: `export_http` opens a bare TCP HTTP/1.1 connection and POSTs
+// the OTLP/JSON payload to `/v1/metrics` and `/v1/traces` (native only; no
+// batch, retry, TLS or gRPC). The payload shape matches the `wang-otel`
 // library (`otlp_json`).
 
 #[derive(Clone, Debug, Default)]
@@ -317,14 +382,9 @@ impl OtelSink {
             .push(value);
     }
 
-    /// Serialize collected events into an OTLP-ish JSON document.
-    ///
-    /// Shape mirrors `wang-otel`'s `otlp_json`: `resource`, `metrics[]`,
-    /// `spans[]`. This is serialization only; no collector connection is
-    /// opened (`[partial]` for network export).
-    pub fn export_json(&self) -> String {
+    /// Serialize collected metrics into the OTLP/JSON metrics payload array.
+    pub fn metrics_json(&self) -> String {
         let inner = self.inner.lock().expect("otel sink poisoned");
-
         let mut metrics = Vec::new();
         for (name, value) in &inner.counters {
             let mut entry = json!({
@@ -357,7 +417,12 @@ impl OtelSink {
                 },
             }));
         }
+        serde_json::to_string(&metrics).unwrap_or_else(|_| "[]".to_string())
+    }
 
+    /// Serialize collected spans into the OTLP/JSON traces payload array.
+    pub fn spans_json(&self) -> String {
+        let inner = self.inner.lock().expect("otel sink poisoned");
         let spans: Vec<Value> = inner
             .spans
             .iter()
@@ -377,7 +442,16 @@ impl OtelSink {
                 })
             })
             .collect();
+        serde_json::to_string(&spans).unwrap_or_else(|_| "[]".to_string())
+    }
 
+    /// Serialize the full document (`resource`, `metrics[]`, `spans[]`) for
+    /// inspection / debug dumps.
+    pub fn export_json(&self) -> String {
+        let metrics: Value =
+            serde_json::from_str(&self.metrics_json()).unwrap_or(Value::Array(Vec::new()));
+        let spans: Value =
+            serde_json::from_str(&self.spans_json()).unwrap_or(Value::Array(Vec::new()));
         let doc = json!({
             "resource": { "service.name": "wang" },
             "metrics": metrics,
@@ -385,6 +459,66 @@ impl OtelSink {
         });
         serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
     }
+
+    /// Push collected signals to an OTLP collector over plain HTTP/1.1.
+    ///
+    /// Metrics go to `{endpoint}/v1/metrics`, spans to `{endpoint}/v1/traces`.
+    /// Returns `(metrics_status, traces_status)` collector HTTP codes. There is
+    /// no retry or batching; the caller drives collection.
+    pub fn export_http(&self, endpoint: &str) -> Result<(u16, u16), String> {
+        let metrics = self.metrics_json();
+        let spans = self.spans_json();
+        let metrics_status = post_json(endpoint, "/v1/metrics", &metrics)?;
+        let traces_status = post_json(endpoint, "/v1/traces", &spans)?;
+        Ok((metrics_status, traces_status))
+    }
+}
+
+/// Parse `http://host:port[/base]` into host, port and base path.
+fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String), String> {
+    let rest = endpoint
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// OTLP endpoints are supported".to_string())?;
+    let mut parts = rest.splitn(2, '/');
+    let hostport = parts.next().unwrap_or("");
+    let base_path = parts.next().unwrap_or("").to_string();
+    if hostport.is_empty() {
+        return Err("empty collector host".to_string());
+    }
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((host, port)) => (
+            host.to_string(),
+            port.parse::<u16>().map_err(|_| format!("bad port in `{hostport}`"))?,
+        ),
+        None => (hostport.to_string(), 4318u16),
+    };
+    Ok((host, port, base_path))
+}
+
+/// POST one OTLP/JSON payload and return the collector status code.
+fn post_json(endpoint: &str, path: &str, body: &str) -> Result<u16, String> {
+    let (host, port, base_path) = parse_endpoint(endpoint)?;
+    let addr = format!("{host}:{port}");
+    let mut stream = std::net::TcpStream::connect(&addr)
+        .map_err(|e| format!("connect {addr}: {e}"))?;
+    let request = format!(
+        "POST {base_path}{path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
+        len = body.len(),
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("write request: {e}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("read response: {e}"))?;
+    let status = response
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "collector returned an unparseable response".to_string())?;
+    Ok(status)
 }
 
 static OTEL_GLOBAL: Mutex<Option<OtelSink>> = Mutex::new(None);

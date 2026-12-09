@@ -30,6 +30,7 @@ namespace WangEmbed
         UnsupportedValue = 6,
         Blocking = 7,
         Unknown = 8,
+        StaleHandle = 9,
     }
 
     public enum WangValueKind : int
@@ -43,6 +44,15 @@ namespace WangEmbed
         Array = 6,
         Obj = 7,
         Unsupported = 8,
+        Handle = 9,
+    }
+
+    /// Opaque host-side reference to an engine-owned container or instance.
+    public readonly struct WangValueHandle
+    {
+        public ulong Id { get; }
+        public WangValueHandle(ulong id) => Id = id;
+        public static implicit operator ulong(WangValueHandle h) => h.Id;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -173,6 +183,53 @@ namespace WangEmbed
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern void wang_embed_set_error_cb(
             IntPtr engine, WangErrorCbDelegate cb, IntPtr user);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_new_list(IntPtr engine, out ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_new_map(IntPtr engine, out ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_new_obj(
+            IntPtr engine, IntPtr name, nuint nameLen, out ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_kind(IntPtr engine, ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_len(IntPtr engine, ulong handle, out nuint len);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_get_index(
+            IntPtr engine, ulong handle, nuint index, ref WangValue outValue);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_get_key(
+            IntPtr engine, ulong handle, IntPtr key, nuint keyLen, ref WangValue outValue);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_set_index(
+            IntPtr engine, ulong handle, nuint index, ref WangValue item);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_set_key(
+            IntPtr engine, ulong handle, IntPtr key, nuint keyLen, ref WangValue item);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_push(
+            IntPtr engine, ulong handle, ref WangValue item);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_next(
+            IntPtr engine, ulong handle, ref nuint cursor,
+            ref WangValue outKey, ref WangValue outVal);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int wang_embed_value_release(IntPtr engine, ulong handle);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        public static extern ulong wang_embed_result_handle(IntPtr engine);
     }
 
     /// <summary>
@@ -305,6 +362,117 @@ namespace WangEmbed
             if (cb != null) _keptDelegates.Add(cb);
             Native.wang_embed_set_error_cb(_handle, cb, IntPtr.Zero);
         }
+
+        // ---- Container / instance value handles ----------------------------
+
+        public WangStatus NewList(out WangValueHandle handle)
+        {
+            ulong id;
+            var status = (WangStatus)Native.wang_embed_value_new_list(_handle, out id);
+            handle = new WangValueHandle(id);
+            return status;
+        }
+
+        public WangStatus NewMap(out WangValueHandle handle)
+        {
+            ulong id;
+            var status = (WangStatus)Native.wang_embed_value_new_map(_handle, out id);
+            handle = new WangValueHandle(id);
+            return status;
+        }
+
+        public WangStatus NewObj(string? className, out WangValueHandle handle)
+        {
+            ulong id;
+            IntPtr namePtr = IntPtr.Zero;
+            nuint nameLen = 0;
+            if (!string.IsNullOrEmpty(className))
+            {
+                var bytes = System.Text.Encoding.UTF8.GetBytes(className);
+                namePtr = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, namePtr, bytes.Length);
+                nameLen = (nuint)bytes.Length;
+            }
+            try
+            {
+                var status = (WangStatus)Native.wang_embed_value_new_obj(_handle, namePtr, nameLen, out id);
+                handle = new WangValueHandle(id);
+                return status;
+            }
+            finally
+            {
+                if (namePtr != IntPtr.Zero) Marshal.FreeHGlobal(namePtr);
+            }
+        }
+
+        public int ValueKind(WangValueHandle handle) =>
+            Native.wang_embed_value_kind(_handle, handle.Id);
+
+        public WangStatus ValueLen(WangValueHandle handle, out long len)
+        {
+            nuint raw;
+            var status = (WangStatus)Native.wang_embed_value_len(_handle, handle.Id, out raw);
+            len = (long)raw;
+            return status;
+        }
+
+        public WangStatus GetIndex(WangValueHandle handle, long index, out WangValue value)
+        {
+            value = WangValue.Void;
+            return (WangStatus)Native.wang_embed_value_get_index(
+                _handle, handle.Id, (nuint)index, ref value);
+        }
+
+        public WangStatus GetKey(WangValueHandle handle, string key, out WangValue value)
+        {
+            value = WangValue.Void;
+            var bytes = System.Text.Encoding.UTF8.GetBytes(key);
+            var ptr = Marshal.AllocHGlobal(bytes.Length);
+            try
+            {
+                Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                return (WangStatus)Native.wang_embed_value_get_key(
+                    _handle, handle.Id, ptr, (nuint)bytes.Length, ref value);
+            }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+
+        public WangStatus SetIndex(WangValueHandle handle, long index, WangValue item) =>
+            (WangStatus)Native.wang_embed_value_set_index(_handle, handle.Id, (nuint)index, ref item);
+
+        public WangStatus SetKey(WangValueHandle handle, string key, WangValue item)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(key);
+            var ptr = Marshal.AllocHGlobal(bytes.Length);
+            try
+            {
+                Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                return (WangStatus)Native.wang_embed_value_set_key(
+                    _handle, handle.Id, ptr, (nuint)bytes.Length, ref item);
+            }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
+
+        public WangStatus Push(WangValueHandle handle, WangValue item) =>
+            (WangStatus)Native.wang_embed_value_push(_handle, handle.Id, ref item);
+
+        public WangStatus Next(WangValueHandle handle, ref long cursor,
+                               out WangValue key, out WangValue value)
+        {
+            key = WangValue.Void;
+            value = WangValue.Void;
+            nuint c = (nuint)cursor;
+            var status = (WangStatus)Native.wang_embed_value_next(
+                _handle, handle.Id, ref c, ref key, ref value);
+            cursor = (long)c;
+            return status;
+        }
+
+        public WangStatus Release(WangValueHandle handle) =>
+            (WangStatus)Native.wang_embed_value_release(_handle, handle.Id);
+
+        /// Handle of the most recent container / object result; 0 when none.
+        public ulong ResultHandle => Native.wang_embed_result_handle(_handle);
 
         public void Dispose()
         {

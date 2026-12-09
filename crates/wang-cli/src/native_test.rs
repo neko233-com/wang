@@ -134,6 +134,13 @@ pub fn run(
         if !output.status.success() && !file_failed {
             failed += 1;
             file_failed = true;
+            // The binary died without printing a `... FAILED` line: an abort,
+            // stack overflow or hard crash. Report the raw status so the
+            // failure is attributable instead of looking like a bare count.
+            eprintln!(
+                "native: {label} exited with {} without reporting a failed case",
+                output.status
+            );
         }
 
         if verbose {
@@ -144,7 +151,13 @@ pub fn run(
         } else if !stderr.is_empty() {
             eprintln!("{stderr}");
         }
-        clean_dir(&dir);
+        if file_failed {
+            // Keep the scratch dir for a failing file so the produced binary
+            // can be re-run under a debugger; successes never leave debris.
+            eprintln!("native: artifacts kept at {}", dir.display());
+        } else {
+            clean_dir(&dir);
+        }
         let _ = file_failed;
     }
 

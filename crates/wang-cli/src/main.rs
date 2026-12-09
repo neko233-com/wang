@@ -174,6 +174,10 @@ enum Command {
         /// Emit JSON instead of a table.
         #[arg(long)]
         json: bool,
+        /// Record one invocation out of `1/rate` (1.0 = every call; 0.2 = one
+        /// in five). Cuts recursive-hot-path overhead at the cost of counts.
+        #[arg(long, default_value_t = 1.0)]
+        sample_rate: f64,
     },
     /// Online analysis: heap, live stack, function profile and runtime status.
     Analysis {
@@ -388,7 +392,9 @@ fn main() {
             profile.as_deref(),
             &error_format,
         ),
-        Command::Pprof { path, top, json } => cmd_pprof(&path, top, json),
+        Command::Pprof { path, top, json, sample_rate } => {
+            cmd_pprof(&path, top, json, sample_rate)
+        }
         Command::Analysis {
             path,
             serve,
@@ -933,10 +939,13 @@ fn cmd_analysis(
     }
 }
 
-fn cmd_pprof(path: &Path, top: usize, json: bool) -> Result<(), String> {
+fn cmd_pprof(path: &Path, top: usize, json: bool, sample_rate: f64) -> Result<(), String> {
     let build = compile(path).map_err(|_| "build failed".to_string())?;
     let mut vm = Vm::new(StdHost::with_args(Vec::new()));
     vm.enable_profiler();
+    if let Some(profiler) = vm.profiler() {
+        profiler.set_sample_rate(sample_rate);
+    }
     vm.load(build.program, false)
         .map_err(|diags| render_diagnostics(&diags))?;
     let run_result = vm.run();
@@ -971,6 +980,9 @@ fn cmd_pprof(path: &Path, top: usize, json: bool) -> Result<(), String> {
             "format": "wang-pprof/1",
             "elapsed_ms": elapsed_ms,
             "samples": profiler.samples(),
+            "skipped": profiler.skipped(),
+            "workers": profiler.workers(),
+            "worker_samples": profiler.worker_samples(),
             "functions": functions,
         });
         println!(

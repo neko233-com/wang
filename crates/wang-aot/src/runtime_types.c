@@ -1,0 +1,2614 @@
+/* AOT runtime object/container types for the Wang Cranelift backend.
+ *
+ * This file owns the heap handles lowered by the AOT type-system lane:
+ * struct/class instances, lists/arrays, maps, sets, queues, the test-only
+ * mock registry and float slot reinterpreting helpers. Allocations go
+ * through the shared fs free-list heap (`wang_rt_alloc`/`wang_rt_free`), so
+ * released temporaries are recycled rather than retained in a private bump.
+ *
+ * Slot encoding (64-bit int64_t bit pattern, passed across the C ABI):
+ *   - int/bool : raw integer bits (bool 0/1)
+ *   - string   : WangStr* (see runtime.c layout)
+ *   - handle   : pointer to one of the structs below
+ *   - float    : raw IEEE-754 bits, round-tripped through wang_f64_bits /
+ *                wang_bits_f64
+ *
+ * Tag for structural equality (passed from generated code):
+ *   0 = scalar int, 1 = string, 2 = opaque handle (pointer identity)
+ */
+
+#if defined(WANG_FREESTANDING)
+typedef unsigned char t_u8;
+typedef long long t_i64;
+typedef unsigned long long t_u64;
+typedef void *t_ptr;
+typedef const void *t_cptr;
+
+extern t_ptr wang_rt_alloc(t_u64 size);
+extern void wang_rt_free(t_ptr p);
+extern void wang_fail(const char *ptr, t_i64 len);
+
+/* All types-side strings/containers live on the shared fs free-list heap;
+ * the bump arena is gone so released temporaries are recycled. */
+static t_ptr t_alloc(t_u64 n) {
+    return wang_rt_alloc(n);
+}
+
+static void t_free(t_ptr p) {
+    wang_rt_free(p);
+}
+
+static void t_copy(void *dst, const void *src, t_u64 n) {
+    t_u8 *d = (t_u8 *)dst;
+    const t_u8 *s = (const t_u8 *)src;
+    for (t_u64 i = 0; i < n; ++i) {
+        d[i] = s[i];
+    }
+}
+
+static void t_zero(void *dst, t_u64 n) {
+    t_u8 *d = (t_u8 *)dst;
+    for (t_u64 i = 0; i < n; ++i) {
+        d[i] = 0;
+    }
+}
+
+typedef t_i64 slot_t;
+
+/* Freestanding branch has no <stdint.h>; define the ABI widths used below. */
+typedef long long int64_t;
+typedef unsigned long long uint64_t;
+typedef long long intptr_t;
+typedef unsigned int uint32_t;
+typedef unsigned char uint8_t;
+
+#else
+#define _CRT_SECURE_NO_WARNINGS 1
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int64_t slot_t;
+
+typedef int64_t t_i64;
+typedef uint64_t t_u64;
+typedef void *t_ptr;
+
+static void *t_alloc(uint64_t n) {
+    void *p = malloc((size_t)n);
+    if (p == NULL) {
+        abort();
+    }
+    return p;
+}
+#endif
+
+/* Mirrors runtime.c WangStr: data, len, cap. */
+typedef struct TWangStr {
+    char *data;
+#if defined(WANG_FREESTANDING)
+    t_u64 len;
+    t_u64 cap;
+#else
+    size_t len;
+    size_t cap;
+#endif
+} TWangStr;
+
+typedef struct WangObj {
+    int64_t field_count;
+    slot_t *slots;
+    int64_t type_id; /* stable FNV-1a of the class/struct key; 0 = untyped */
+} WangObj;
+
+typedef struct WangSeq {
+    int64_t tag; /* 2 = JSON array / list */
+    int64_t len;
+    int64_t cap;
+    int64_t head; /* ring head, used by the queue only */
+    slot_t *items;
+} WangSeq;
+
+typedef struct WangMapEntry {
+    slot_t key;
+    slot_t val;
+} WangMapEntry;
+
+typedef struct WangMap {
+    int64_t tag; /* 1 = JSON object / map */
+    int64_t len;
+    int64_t cap;
+    WangMapEntry *entries;
+} WangMap;
+
+/* JSON value kinds (slot classification). */
+enum {
+    T_JSON_NULL = 0,
+    T_JSON_OBJECT = 1,
+    T_JSON_ARRAY = 2,
+    T_JSON_STR = 3,
+    T_JSON_NUM = 4,
+    T_JSON_BOOL = 5,
+    T_JSON_FLOAT = 6
+};
+
+/* ------------------------------------------------------------------ */
+/* shared helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+static int t_slot_eq(slot_t a, slot_t b, int64_t tag) {
+    if (tag == 1) {
+        const TWangStr *sa = (const TWangStr *)(intptr_t)a;
+        const TWangStr *sb = (const TWangStr *)(intptr_t)b;
+        if (sa == 0 || sb == 0) {
+            return a == b;
+        }
+        if (sa->len != sb->len) {
+            return 0;
+        }
+#if defined(WANG_FREESTANDING)
+        for (t_u64 i = 0; i < sa->len; ++i) {
+            if (sa->data[i] != sb->data[i]) {
+                return 0;
+            }
+        }
+        return 1;
+#else
+        return memcmp(sa->data, sb->data, sa->len) == 0;
+#endif
+    }
+    return a == b;
+}
+
+/* Grow a slot array; returns the (possibly relocated) item pointer. */
+static slot_t *t_slot_grow(slot_t *old, int64_t old_cap, int64_t new_cap) {
+#if defined(WANG_FREESTANDING)
+    slot_t *n = (slot_t *)t_alloc((t_u64)new_cap * sizeof(slot_t));
+    if (n == 0) {
+        return old;
+    }
+    if (old != 0) {
+        t_copy(n, old, (t_u64)old_cap * sizeof(slot_t));
+    }
+    return n;
+#else
+    slot_t *n = (slot_t *)realloc(old, (size_t)new_cap * sizeof(slot_t));
+    return n == NULL ? old : n;
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* struct / class instances                                            */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_obj_new(int64_t field_count) {
+    if (field_count < 0) {
+        field_count = 0;
+    }
+    WangObj *obj = (WangObj *)t_alloc(sizeof(WangObj));
+    if (obj == 0) {
+        return 0;
+    }
+    obj->field_count = field_count;
+    obj->type_id = 0;
+    obj->slots = field_count > 0
+        ? (slot_t *)t_alloc((t_u64)field_count * sizeof(slot_t))
+        : 0;
+#if defined(WANG_FREESTANDING)
+    if (obj->slots != 0) {
+        t_zero(obj->slots, (t_u64)field_count * sizeof(slot_t));
+    }
+#else
+    for (int64_t i = 0; i < field_count; ++i) {
+        obj->slots[i] = 0;
+    }
+#endif
+    return (int64_t)(intptr_t)obj;
+}
+
+int64_t wang_obj_set_type(int64_t obj, int64_t type_id) {
+    WangObj *o = (WangObj *)(intptr_t)obj;
+    if (o != 0) {
+        o->type_id = type_id;
+    }
+    return obj;
+}
+
+int64_t wang_obj_type(int64_t obj) {
+    WangObj *o = (WangObj *)(intptr_t)obj;
+    return o == 0 ? 0 : o->type_id;
+}
+
+slot_t wang_obj_get(int64_t obj, int64_t idx) {
+    WangObj *o = (WangObj *)(intptr_t)obj;
+    if (o == 0 || o->slots == 0 || idx < 0 || idx >= o->field_count) {
+        return 0;
+    }
+    return o->slots[idx];
+}
+
+void wang_obj_set(int64_t obj, int64_t idx, slot_t slot) {
+    WangObj *o = (WangObj *)(intptr_t)obj;
+    if (o == 0 || o->slots == 0 || idx < 0 || idx >= o->field_count) {
+        return;
+    }
+    o->slots[idx] = slot;
+}
+
+/* ------------------------------------------------------------------ */
+/* list / array                                                        */
+/* ------------------------------------------------------------------ */
+
+static WangSeq *t_seq_alloc(int64_t cap) {
+    WangSeq *s = (WangSeq *)t_alloc(sizeof(WangSeq));
+    if (s == 0) {
+        return 0;
+    }
+    s->tag = 2;
+    s->len = 0;
+    s->cap = cap;
+    s->head = 0;
+    s->items = (slot_t *)t_alloc((t_u64)cap * sizeof(slot_t));
+#if defined(WANG_FREESTANDING)
+    t_zero(s->items, (t_u64)cap * sizeof(slot_t));
+#else
+    for (int64_t i = 0; i < cap; ++i) {
+        s->items[i] = 0;
+    }
+#endif
+    return s;
+}
+
+int64_t wang_list_new(void) {
+    WangSeq *s = t_seq_alloc(4);
+    return s == 0 ? 0 : (int64_t)(intptr_t)s;
+}
+
+static void t_seq_grow(WangSeq *s) {
+    if (s->len < s->cap) {
+        return;
+    }
+    int64_t new_cap = s->cap * 2;
+    slot_t *items = t_slot_grow(s->items, s->cap, new_cap);
+    s->items = items;
+    s->cap = new_cap;
+    for (int64_t i = s->len; i < s->cap; ++i) {
+        s->items[i] = 0;
+    }
+}
+
+void wang_list_push(int64_t h, slot_t slot) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    t_seq_grow(s);
+    s->items[s->len++] = slot;
+}
+
+void wang_list_clear(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    s->len = 0;
+    s->head = 0;
+}
+
+slot_t wang_list_pop(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->len <= 0) {
+        return 0;
+    }
+    return s->items[--s->len];
+}
+
+slot_t wang_list_get(int64_t h, int64_t i) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
+        return 0;
+    }
+    return s->items[i];
+}
+
+void wang_list_set(int64_t h, int64_t i, slot_t slot) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
+        return;
+    }
+    s->items[i] = slot;
+}
+
+int64_t wang_list_len(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    return s == 0 ? 0 : s->len;
+}
+
+void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || i < 0 || i > s->len) {
+        return;
+    }
+    t_seq_grow(s);
+    for (int64_t j = s->len; j > i; --j) {
+        s->items[j] = s->items[j - 1];
+    }
+    s->items[i] = slot;
+    ++s->len;
+}
+
+slot_t wang_list_remove(int64_t h, int64_t i) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || i < 0 || i >= s->len) {
+        return 0;
+    }
+    slot_t out = s->items[i];
+    for (int64_t j = i; j + 1 < s->len; ++j) {
+        s->items[j] = s->items[j + 1];
+    }
+    --s->len;
+    return out;
+}
+
+int64_t wang_list_contains(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    for (int64_t i = 0; i < s->len; ++i) {
+        if (t_slot_eq(s->items[i], slot, tag)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* map                                                                 */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_map_new(void) {
+    WangMap *m = (WangMap *)t_alloc(sizeof(WangMap));
+    if (m == 0) {
+        return 0;
+    }
+    m->tag = 1;
+    m->len = 0;
+    m->cap = 8;
+    m->entries = (WangMapEntry *)t_alloc(8 * sizeof(WangMapEntry));
+#if defined(WANG_FREESTANDING)
+    t_zero(m->entries, 8 * sizeof(WangMapEntry));
+#else
+    for (int64_t i = 0; i < 8; ++i) {
+        m->entries[i].key = 0;
+        m->entries[i].val = 0;
+    }
+#endif
+    return (int64_t)(intptr_t)m;
+}
+
+static int t_map_find(WangMap *m, slot_t key, int64_t tag) {
+    for (int64_t i = 0; i < m->len; ++i) {
+        if (t_slot_eq(m->entries[i].key, key, tag)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static WangMapEntry *t_map_grow(WangMap *m) {
+    if (m->len < m->cap) {
+        return m->entries;
+    }
+    int64_t new_cap = m->cap * 2;
+#if defined(WANG_FREESTANDING)
+    WangMapEntry *n =
+        (WangMapEntry *)t_alloc((t_u64)new_cap * sizeof(WangMapEntry));
+    if (n == 0) {
+        return m->entries;
+    }
+    t_copy(n, m->entries, (t_u64)m->cap * sizeof(WangMapEntry));
+#else
+    WangMapEntry *n = (WangMapEntry *)realloc(
+        m->entries, (size_t)new_cap * sizeof(WangMapEntry));
+    if (n == NULL) {
+        return m->entries;
+    }
+#endif
+    m->entries = n;
+    m->cap = new_cap;
+    return n;
+}
+
+void wang_map_set(int64_t h, slot_t key, slot_t val, int64_t tag) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return;
+    }
+    int hit = t_map_find(m, key, tag);
+    if (hit >= 0) {
+        m->entries[hit].val = val;
+        return;
+    }
+    t_map_grow(m);
+    m->entries[m->len].key = key;
+    m->entries[m->len].val = val;
+    ++m->len;
+}
+
+slot_t wang_map_get(int64_t h, slot_t key, int64_t tag) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return 0;
+    }
+    int hit = t_map_find(m, key, tag);
+    return hit >= 0 ? m->entries[hit].val : 0;
+}
+
+int64_t wang_map_has(int64_t h, slot_t key, int64_t tag) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return 0;
+    }
+    return t_map_find(m, key, tag) >= 0 ? 1 : 0;
+}
+
+slot_t wang_map_remove(int64_t h, slot_t key, int64_t tag) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return 0;
+    }
+    int hit = t_map_find(m, key, tag);
+    if (hit < 0) {
+        return 0;
+    }
+    slot_t out = m->entries[hit].val;
+    for (int64_t j = hit; j + 1 < m->len; ++j) {
+        m->entries[j] = m->entries[j + 1];
+    }
+    --m->len;
+    return out;
+}
+
+int64_t wang_map_len(int64_t h) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    return m == 0 ? 0 : m->len;
+}
+
+int64_t wang_map_keys(int64_t h) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    int64_t list = wang_list_new();
+    if (m == 0) {
+        return list;
+    }
+    for (int64_t i = 0; i < m->len; ++i) {
+        wang_list_push(list, m->entries[i].key);
+    }
+    return list;
+}
+
+/* ------------------------------------------------------------------ */
+/* set                                                                 */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_set_new(void) {
+    return wang_list_new();
+}
+
+int64_t wang_set_add(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    if (wang_list_contains(h, slot, tag)) {
+        return 0;
+    }
+    t_seq_grow(s);
+    s->items[s->len++] = slot;
+    return 1;
+}
+
+int64_t wang_set_has(int64_t h, slot_t slot, int64_t tag) {
+    return wang_list_contains(h, slot, tag);
+}
+
+int64_t wang_set_remove(int64_t h, slot_t slot, int64_t tag) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    for (int64_t i = 0; i < s->len; ++i) {
+        if (t_slot_eq(s->items[i], slot, tag)) {
+            wang_list_remove(h, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t wang_set_len(int64_t h) {
+    return wang_list_len(h);
+}
+
+/* ------------------------------------------------------------------ */
+/* queue (ring over WangSeq)                                           */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_queue_new(void) {
+    WangSeq *s = t_seq_alloc(4);
+    return s == 0 ? 0 : (int64_t)(intptr_t)s;
+}
+
+void wang_queue_push(int64_t h, slot_t slot) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    t_seq_grow(s);
+    int64_t tail = (s->head + s->len) % s->cap;
+    s->items[tail] = slot;
+    ++s->len;
+}
+
+slot_t wang_queue_pop(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->len <= 0) {
+        return 0;
+    }
+    slot_t out = s->items[s->head];
+    s->head = (s->head + 1) % s->cap;
+    --s->len;
+    return out;
+}
+
+slot_t wang_queue_peek(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->len <= 0) {
+        return 0;
+    }
+    return s->items[s->head];
+}
+
+int64_t wang_queue_len(int64_t h) {
+    return wang_list_len(h);
+}
+
+/* ------------------------------------------------------------------ */
+/* mock registry (test builtin only)                                   */
+/* ------------------------------------------------------------------ */
+
+#define T_MOCK_CAP 64
+
+typedef struct TMockEntry {
+    int64_t key;   /* WangStr* */
+    slot_t value;
+    int used;
+} TMockEntry;
+
+static TMockEntry t_mock[T_MOCK_CAP];
+
+static int t_mock_find(int64_t key) {
+    for (int i = 0; i < T_MOCK_CAP; ++i) {
+        /* Keys are Wang strings: compare by contents. Comparing the raw
+         * handles made `mock.set("a", ..)` invisible to `mock.get("a")`
+         * whenever the two literals were distinct allocations. */
+        if (t_mock[i].used && t_slot_eq(t_mock[i].key, key, 1)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void wang_mock_set(int64_t key, slot_t value) {
+    int hit = t_mock_find(key);
+    if (hit >= 0) {
+        t_mock[hit].value = value;
+        return;
+    }
+    for (int i = 0; i < T_MOCK_CAP; ++i) {
+        if (!t_mock[i].used) {
+            t_mock[i].used = 1;
+            t_mock[i].key = key;
+            t_mock[i].value = value;
+            return;
+        }
+    }
+}
+
+slot_t wang_mock_get(int64_t key) {
+    int hit = t_mock_find(key);
+    return hit >= 0 ? t_mock[hit].value : 0;
+}
+
+int64_t wang_mock_has(int64_t key) {
+    return t_mock_find(key) >= 0 ? 1 : 0;
+}
+
+void wang_mock_clear(void) {
+    for (int i = 0; i < T_MOCK_CAP; ++i) {
+        t_mock[i].used = 0;
+        t_mock[i].key = 0;
+        t_mock[i].value = 0;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* minimal JSON / YAML object parser (flat one-level objects only)       */
+/*                                                                      */
+/* The AOT slice lowers JSON documents to a WangMap handle. Nested      */
+/* objects/arrays are stored as a null slot; full JSON value trees and  */
+/* JSON serialization are still an interpreter-side capability.         */
+/* ------------------------------------------------------------------ */
+
+static TWangStr *t_wstr_new(const char *src, int64_t len) {
+    TWangStr *s = (TWangStr *)t_alloc(sizeof(TWangStr));
+    if (s == 0) {
+        return 0;
+    }
+    s->data = (char *)t_alloc((t_u64)len + 1u);
+    if (len > 0 && src != 0) {
+#if defined(WANG_FREESTANDING)
+        t_copy(s->data, src, (t_u64)len);
+#else
+        memcpy(s->data, src, (size_t)len);
+#endif
+    }
+    s->data[len] = '\0';
+    s->len = (t_u64)len;
+    s->cap = (t_u64)len;
+    return s;
+}
+
+/* Non-destructive concat: allocates a fresh string and copies both operands;
+ * neither source WangStr is mutated or freed. Runtime.c's `wang_str_concat`
+ * consumes (frees) its left operand, which is wrong for borrowed strings
+ * (parameters, constants) used as the left hand side of `+`. */
+int64_t wang_str_concat_imm(int64_t ah, int64_t bh) {
+    TWangStr *a = (TWangStr *)(intptr_t)ah;
+    TWangStr *b = (TWangStr *)(intptr_t)bh;
+    int64_t al = a == 0 ? 0 : (int64_t)a->len;
+    int64_t bl = b == 0 ? 0 : (int64_t)b->len;
+    int64_t n = al + bl;
+    TWangStr *s = (TWangStr *)t_alloc(sizeof(TWangStr));
+    if (s == 0) {
+        return 0;
+    }
+    s->data = (char *)t_alloc((t_u64)n + 1u);
+    if (al > 0 && a->data != 0) {
+#if defined(WANG_FREESTANDING)
+        t_copy(s->data, a->data, (t_u64)al);
+#else
+        memcpy(s->data, a->data, (size_t)al);
+#endif
+    }
+    if (bl > 0 && b->data != 0) {
+#if defined(WANG_FREESTANDING)
+        t_copy(s->data + al, b->data, (t_u64)bl);
+#else
+        memcpy(s->data + al, b->data, (size_t)bl);
+#endif
+    }
+    s->data[n] = '\0';
+    s->len = (t_u64)n;
+    s->cap = (t_u64)n;
+    return (int64_t)(intptr_t)s;
+}
+
+/* JSON number/boolean slot encoders (defined with the slot classifier below;
+ * the parser needs them earlier). */
+static slot_t t_json_int(int64_t v);
+static slot_t t_json_bool(int b);
+
+typedef struct TJsonParser {
+    const char *p;
+    int64_t len;
+    int64_t i;
+} TJsonParser;
+
+static void jp_ws(TJsonParser *j) {
+    while (j->i < j->len) {
+        char c = j->p[j->i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            ++j->i;
+        } else {
+            break;
+        }
+    }
+}
+
+static slot_t jp_string(TJsonParser *j) {
+    if (j->i >= j->len || j->p[j->i] != '"') {
+        return 0;
+    }
+    ++j->i;
+    char buf[256];
+    int64_t n = 0;
+    while (j->i < j->len && j->p[j->i] != '"') {
+        char c = j->p[j->i++];
+        if (c == '\\' && j->i < j->len) {
+            char e = j->p[j->i++];
+            switch (e) {
+                case 'n': c = '\n'; break;
+                case 't': c = '\t'; break;
+                case 'r': c = '\r'; break;
+                case '"': c = '"'; break;
+                case '\\': c = '\\'; break;
+                case '/': c = '/'; break;
+                case 'u': c = '?'; break;
+                default: c = e; break;
+            }
+        }
+        if (n < 255) {
+            buf[n++] = c;
+        }
+    }
+    if (j->i < j->len) {
+        ++j->i; /* closing quote */
+    }
+    TWangStr *s = t_wstr_new(buf, n);
+    return (slot_t)(intptr_t)s;
+}
+
+static slot_t jp_number(TJsonParser *j) {
+    int64_t start = j->i;
+    if (j->p[j->i] == '-') {
+        ++j->i;
+    }
+    while (j->i < j->len && j->p[j->i] >= '0' && j->p[j->i] <= '9') {
+        ++j->i;
+    }
+    /* Fractional part is truncated to an integer in this slice. */
+    while (j->i < j->len &&
+           (j->p[j->i] >= '0' && j->p[j->i] <= '9' || j->p[j->i] == '.' ||
+            j->p[j->i] == 'e' || j->p[j->i] == 'E' || j->p[j->i] == '+' ||
+            j->p[j->i] == '-')) {
+        ++j->i;
+    }
+    int64_t v = 0;
+    int64_t k = start;
+    int neg = 0;
+    if (k < j->len && j->p[k] == '-') {
+        neg = 1;
+        ++k;
+    }
+    while (k < j->i && j->p[k] >= '0' && j->p[k] <= '9') {
+        v = v * 10 + (j->p[k] - '0');
+        ++k;
+    }
+    return t_json_int(neg ? -v : v);
+}
+
+static slot_t jp_object(TJsonParser *j);
+static slot_t jp_array(TJsonParser *j);
+
+static slot_t jp_value(TJsonParser *j) {
+    jp_ws(j);
+    if (j->i >= j->len) {
+        return 0;
+    }
+    char c = j->p[j->i];
+    if (c == '"') {
+        return jp_string(j);
+    }
+    if (c == '{') {
+        return jp_object(j);
+    }
+    if (c == '[') {
+        return jp_array(j);
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        return jp_number(j);
+    }
+    if (j->i + 4 <= j->len && j->p[j->i] == 't') {
+        j->i += 4;
+        return t_json_bool(1);
+    }
+    if (j->i + 5 <= j->len && j->p[j->i] == 'f') {
+        j->i += 5;
+        return t_json_bool(0);
+    }
+    if (j->i + 4 <= j->len && j->p[j->i] == 'n') {
+        j->i += 4;
+        return 0;
+    }
+    ++j->i;
+    return 0;
+}
+
+static slot_t jp_object(TJsonParser *j) {
+    int64_t map = wang_map_new();
+    if (j->i < j->len && j->p[j->i] == '{') {
+        ++j->i;
+    }
+    for (;;) {
+        jp_ws(j);
+        if (j->i >= j->len || j->p[j->i] == '}') {
+            break;
+        }
+        slot_t key = jp_string(j);
+        jp_ws(j);
+        if (j->i < j->len && j->p[j->i] == ':') {
+            ++j->i;
+        }
+        slot_t val = jp_value(j);
+        wang_map_set(map, key, val, 1);
+        jp_ws(j);
+        if (j->i < j->len && j->p[j->i] == ',') {
+            ++j->i;
+        }
+    }
+    if (j->i < j->len && j->p[j->i] == '}') {
+        ++j->i;
+    }
+    return (slot_t)(intptr_t)(intptr_t)map;
+}
+
+static slot_t jp_array(TJsonParser *j) {
+    int64_t seq = wang_list_new();
+    if (j->i < j->len && j->p[j->i] == '[') {
+        ++j->i;
+    }
+    for (;;) {
+        jp_ws(j);
+        if (j->i >= j->len || j->p[j->i] == ']') {
+            break;
+        }
+        slot_t val = jp_value(j);
+        wang_list_push(seq, val);
+        jp_ws(j);
+        if (j->i < j->len && j->p[j->i] == ',') {
+            ++j->i;
+        }
+    }
+    if (j->i < j->len && j->p[j->i] == ']') {
+        ++j->i;
+    }
+    return (slot_t)(intptr_t)(intptr_t)seq;
+}
+
+int64_t wang_json_parse(int64_t str_handle) {
+    TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
+    int64_t empty = wang_map_new();
+    if (doc == 0 || doc->data == 0) {
+        return empty;
+    }
+    TJsonParser j;
+    j.p = doc->data;
+    j.len = (int64_t)doc->len;
+    j.i = 0;
+    jp_ws(&j);
+    if (j.i >= j.len) {
+        return empty;
+    }
+    if (j.p[j.i] == '[') {
+        return (int64_t)jp_array(&j);
+    }
+    if (j.p[j.i] == '{') {
+        int64_t map = wang_map_new();
+        ++j.i;
+        for (;;) {
+            jp_ws(&j);
+            if (j.i >= j.len || j.p[j.i] == '}') {
+                break;
+            }
+            slot_t key = jp_string(&j);
+            jp_ws(&j);
+            if (j.i < j.len && j.p[j.i] == ':') {
+                ++j.i;
+            }
+            slot_t val = jp_value(&j);
+            wang_map_set(map, key, val, 1);
+            jp_ws(&j);
+            if (j.i < j.len && j.p[j.i] == ',') {
+                ++j.i;
+            }
+        }
+        return map;
+    }
+    return empty;
+}
+
+/* ---- slot classification ----
+ *
+ * JSON numbers and booleans are boxed in the slot word itself: heap handles
+ * are 16-byte aligned (low two bits 00), so the low two bits carry a tag for
+ * the value kinds that would otherwise be ambiguous with a pointer.
+ *
+ *   low bits 00 : pointer to WangStr / WangMap (tag 1) / WangSeq (tag 2) /
+ *                 float box (tag 6), or 0 for JSON null
+ *   low bits 01 : unboxed stray integer (not produced by json.from_i64)
+ *   low bits 10 : JSON integer, value = arithmetic shift right by 2
+ *   low bits 11 : JSON boolean, value = (bits >> 2) & 1
+ *
+ * The old heuristic ("values in the user-space pointer range are pointers")
+ * misread every JSON integer >= 65536 as a pointer and dereferenced it, which
+ * is exactly how `{"iat":1700000000}` crashed the JWT tests with an AV.
+ */
+
+#define T_JSON_INT_BITS 2
+#define T_JSON_BOOL_BITS 3
+
+static slot_t t_json_int(int64_t v) {
+    return (slot_t)(((uint64_t)v << 2) | (uint64_t)T_JSON_INT_BITS);
+}
+
+static int64_t t_json_int_value(slot_t s) {
+    return (int64_t)s >> 2;
+}
+
+static slot_t t_json_bool(int b) {
+    return (slot_t)(((uint64_t)(b != 0 ? 1u : 0u) << 2) | (uint64_t)T_JSON_BOOL_BITS);
+}
+
+typedef struct TJsonFloat {
+    int64_t tag; /* 6 */
+    double value;
+} TJsonFloat;
+
+static int t_json_kind(slot_t s) {
+    if (s == 0) {
+        return T_JSON_NULL;
+    }
+    uint64_t u = (uint64_t)(int64_t)s;
+    switch (u & 3u) {
+        case T_JSON_INT_BITS:
+            return T_JSON_NUM;
+        case T_JSON_BOOL_BITS:
+            return T_JSON_BOOL;
+        case 1u:
+            return T_JSON_NUM;
+        default:
+            break;
+    }
+    int64_t tag = *(int64_t *)(intptr_t)s;
+    if (tag == 1) {
+        return T_JSON_OBJECT;
+    }
+    if (tag == 2) {
+        return T_JSON_ARRAY;
+    }
+    if (tag == 6) {
+        return T_JSON_FLOAT;
+    }
+    return T_JSON_STR;
+}
+
+int64_t wang_json_from_i64(int64_t v) {
+    return t_json_int(v);
+}
+
+int64_t wang_json_as_i64(int64_t s) {
+    if (s == 0) {
+        return 0;
+    }
+    uint64_t u = (uint64_t)s;
+    if ((u & 3u) == T_JSON_INT_BITS) {
+        return t_json_int_value((slot_t)s);
+    }
+    if ((u & 3u) == T_JSON_BOOL_BITS) {
+        return (int64_t)((u >> 2) & 1u);
+    }
+    if ((u & 3u) == 1u) {
+        return s;
+    }
+    if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
+        return (int64_t)((TJsonFloat *)(intptr_t)s)->value;
+    }
+    return 0;
+}
+
+int64_t wang_json_from_bool(int64_t b) {
+    return t_json_bool(b != 0);
+}
+
+int64_t wang_json_as_bool(int64_t s) {
+    if (s == 0) {
+        return 0;
+    }
+    uint64_t u = (uint64_t)s;
+    if ((u & 3u) == T_JSON_BOOL_BITS) {
+        return (int64_t)((u >> 2) & 1u);
+    }
+    if ((u & 3u) == T_JSON_INT_BITS) {
+        return t_json_int_value((slot_t)s) != 0 ? 1 : 0;
+    }
+    if ((u & 3u) == 1u) {
+        return s != 0 ? 1 : 0;
+    }
+    return t_json_kind((slot_t)s) != T_JSON_NULL ? 1 : 0;
+}
+
+int64_t wang_json_from_f64(double v) {
+    TJsonFloat *f = (TJsonFloat *)t_alloc(sizeof(TJsonFloat));
+    f->tag = 6;
+    f->value = v;
+    return (int64_t)(intptr_t)f;
+}
+
+double wang_json_as_f64(int64_t s) {
+    if (s == 0) {
+        return 0.0;
+    }
+    uint64_t u = (uint64_t)s;
+    if ((u & 3u) == T_JSON_INT_BITS) {
+        return (double)t_json_int_value((slot_t)s);
+    }
+    if ((u & 3u) == T_JSON_BOOL_BITS) {
+        return (double)((u >> 2) & 1u);
+    }
+    if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
+        return ((TJsonFloat *)(intptr_t)s)->value;
+    }
+    return 0.0;
+}
+
+int64_t wang_json_type(int64_t slot) {
+    const char *k;
+    int64_t n;
+    switch (t_json_kind((slot_t)slot)) {
+        case T_JSON_OBJECT:
+            k = "object"; n = 6; break;
+        case T_JSON_ARRAY:
+            k = "array"; n = 5; break;
+        case T_JSON_STR:
+            k = "string"; n = 6; break;
+        case T_JSON_BOOL:
+            k = "boolean"; n = 7; break;
+        case T_JSON_NULL:
+            k = "null"; n = 4; break;
+        default:
+            k = "number"; n = 6; break;
+    }
+    return (int64_t)(intptr_t)t_wstr_new(k, n);
+}
+
+/* ---- recursive JSON stringify ---- */
+
+typedef struct {
+    char *d;
+    int64_t len;
+    int64_t cap;
+} TStrBuf;
+
+static void t_buf_reserve(TStrBuf *b, int64_t need) {
+    if (b->d != 0 && need <= b->cap) {
+        return;
+    }
+    int64_t nc = b->cap * 2;
+    if (nc < need) {
+        nc = need;
+    }
+#if defined(WANG_FREESTANDING)
+    char *nd = (char *)t_alloc((t_u64)nc);
+    if (b->d != 0) {
+        t_copy(nd, b->d, (t_u64)b->len);
+    }
+#else
+    char *nd = (char *)realloc(b->d, (size_t)nc);
+#endif
+    b->d = nd;
+    b->cap = nc;
+}
+
+static void t_buf_putc(TStrBuf *b, char c) {
+    t_buf_reserve(b, b->len + 1);
+    b->d[b->len++] = c;
+}
+
+static void t_buf_puts(TStrBuf *b, const char *s, int64_t n) {
+    t_buf_reserve(b, b->len + n);
+#if defined(WANG_FREESTANDING)
+    t_copy(b->d + b->len, s, (t_u64)n);
+#else
+    memcpy(b->d + b->len, s, (size_t)n);
+#endif
+    b->len += n;
+}
+
+static void t_j_write(TStrBuf *b, slot_t s);
+
+static void t_j_write_str(TStrBuf *b, const char *data, int64_t n) {
+    t_buf_putc(b, '"');
+    for (int64_t i = 0; i < n; ++i) {
+        char c = data[i];
+        if (c == '"' || c == '\\') {
+            t_buf_putc(b, '\\');
+            t_buf_putc(b, c);
+        } else if (c == '\n') {
+            t_buf_puts(b, "\\n", 2);
+        } else if (c == '\r') {
+            t_buf_puts(b, "\\r", 2);
+        } else if (c == '\t') {
+            t_buf_puts(b, "\\t", 2);
+        } else if ((unsigned char)c < 0x20) {
+            char esc[7];
+            int e = 0;
+            esc[e++] = '\\'; esc[e++] = 'u';
+            static const char *h = "0123456789abcdef";
+            esc[e++] = h[((unsigned char)c >> 4) & 0xF];
+            esc[e++] = h[(unsigned char)c & 0xF];
+            esc[e++] = '0'; esc[e++] = '0';
+            t_buf_puts(b, esc, e);
+        } else {
+            t_buf_putc(b, c);
+        }
+    }
+    t_buf_putc(b, '"');
+}
+
+static void t_j_write_num(TStrBuf *b, int64_t v) {
+    char tmp[24];
+    int64_t i = 24;
+    int neg = v < 0;
+    uint64_t u = (uint64_t)(neg ? -v : v);
+    if (u == 0) {
+        t_buf_putc(b, '0');
+        return;
+    }
+    while (u > 0) {
+        tmp[--i] = (char)('0' + (u % 10));
+        u /= 10;
+    }
+    if (neg) {
+        tmp[--i] = '-';
+    }
+    t_buf_puts(b, tmp + i, 24 - i);
+}
+
+static void t_j_write(TStrBuf *b, slot_t s) {
+    switch (t_json_kind(s)) {
+        case T_JSON_OBJECT: {
+            WangMap *m = (WangMap *)(intptr_t)s;
+            t_buf_putc(b, '{');
+            for (int64_t i = 0; i < m->len; ++i) {
+                if (i > 0) {
+                    t_buf_putc(b, ',');
+                }
+                TWangStr *ks = (TWangStr *)(intptr_t)m->entries[i].key;
+                if (ks != 0) {
+                    t_j_write_str(b, ks->data, (int64_t)ks->len);
+                }
+                t_buf_putc(b, ':');
+                t_j_write(b, m->entries[i].val);
+            }
+            t_buf_putc(b, '}');
+            break;
+        }
+        case T_JSON_ARRAY: {
+            WangSeq *q = (WangSeq *)(intptr_t)s;
+            t_buf_putc(b, '[');
+            for (int64_t i = 0; i < q->len; ++i) {
+                if (i > 0) {
+                    t_buf_putc(b, ',');
+                }
+                t_j_write(b, q->items[i]);
+            }
+            t_buf_putc(b, ']');
+            break;
+        }
+        case T_JSON_STR: {
+            TWangStr *str = (TWangStr *)(intptr_t)s;
+            t_j_write_str(b, str->data, (int64_t)str->len);
+            break;
+        }
+        case T_JSON_NULL:
+            t_buf_puts(b, "null", 4);
+            break;
+        case T_JSON_BOOL:
+            if (wang_json_as_bool((int64_t)s) != 0) {
+                t_buf_puts(b, "true", 4);
+            } else {
+                t_buf_puts(b, "false", 5);
+            }
+            break;
+        case T_JSON_FLOAT: {
+            extern void *wang_str_from_float(double value);
+            TWangStr *fs = (TWangStr *)wang_str_from_float(wang_json_as_f64((int64_t)s));
+            if (fs != 0) {
+                t_buf_puts(b, fs->data, (int64_t)fs->len);
+            } else {
+                t_buf_puts(b, "0.0", 3);
+            }
+            break;
+        }
+        default:
+            t_j_write_num(b, wang_json_as_i64((int64_t)s));
+            break;
+    }
+}
+
+int64_t wang_json_stringify(int64_t slot) {
+    TStrBuf b = {0, 0, 0};
+    t_j_write(&b, (slot_t)slot);
+    TWangStr *out = t_wstr_new(b.d != 0 ? b.d : "", b.len);
+    return (int64_t)(intptr_t)out;
+}
+
+/* ---- path-aware get: supports `a.b[i].c` ---- */
+
+static slot_t t_path_map_get(slot_t cur, const char *key, int64_t n) {
+    WangMap *m = (WangMap *)(intptr_t)cur;
+    if (m == 0) {
+        return 0;
+    }
+    for (int64_t i = 0; i < m->len; ++i) {
+        TWangStr *ks = (TWangStr *)(intptr_t)m->entries[i].key;
+        if (ks == 0) {
+            continue;
+        }
+        if ((int64_t)ks->len == n) {
+            int64_t eq = 1;
+#if defined(WANG_FREESTANDING)
+            for (int64_t k = 0; k < n; ++k) {
+                if (ks->data[k] != key[k]) { eq = 0; break; }
+            }
+#else
+            if (memcmp(ks->data, key, (size_t)n) != 0) { eq = 0; }
+#endif
+            if (eq) {
+                return m->entries[i].val;
+            }
+        }
+    }
+    return 0;
+}
+
+slot_t wang_json_get_path(int64_t doc, int64_t key_handle) {
+    TWangStr *k = (TWangStr *)(intptr_t)key_handle;
+    slot_t cur = (slot_t)doc;
+    if (k == 0 || k->data == 0) {
+        return cur;
+    }
+    const char *p = k->data;
+    int64_t n = (int64_t)k->len;
+    int64_t i = 0;
+    while (i < n) {
+        if (p[i] == '.') {
+            ++i;
+            continue;
+        }
+        if (p[i] == '[') {
+            ++i;
+            int64_t idx = 0;
+            while (i < n && p[i] >= '0' && p[i] <= '9') {
+                idx = idx * 10 + (p[i] - '0');
+                ++i;
+            }
+            if (i < n && p[i] == ']') {
+                ++i;
+            }
+            cur = wang_list_get((int64_t)cur, idx);
+            continue;
+        }
+        int64_t start = i;
+        while (i < n && p[i] != '.' && p[i] != '[') {
+            ++i;
+        }
+        cur = t_path_map_get(cur, p + start, i - start);
+    }
+    return cur;
+}
+
+slot_t wang_json_get(int64_t doc, int64_t key) {
+    return wang_map_get(doc, key, 1);
+}
+
+void wang_json_set(int64_t doc, int64_t key, slot_t val) {
+    wang_map_set(doc, key, val, 1);
+}
+
+int64_t wang_yaml_parse(int64_t str_handle) {
+    TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
+    int64_t map = wang_map_new();
+    if (doc == 0 || doc->data == 0) {
+        return map;
+    }
+    const char *p = doc->data;
+    int64_t len = (int64_t)doc->len;
+    int64_t line_start = 0;
+    for (int64_t i = 0; i <= len; ++i) {
+        if (i == len || p[i] == '\n') {
+            int64_t ls = line_start;
+            int64_t le = i;
+            while (ls < le && (p[ls] == ' ' || p[ls] == '\t')) {
+                ++ls;
+            }
+            while (le > ls && (p[le - 1] == ' ' || p[le - 1] == '\r' || p[le - 1] == '\t')) {
+                --le;
+            }
+            if (ls < le && p[ls] != '#') {
+                int64_t colon = -1;
+                for (int64_t k = ls; k < le; ++k) {
+                    if (p[k] == ':') {
+                        colon = k;
+                        break;
+                    }
+                }
+                if (colon > ls) {
+                    int64_t ks = ls;
+                    int64_t ke = colon;
+                    while (ke > ks && (p[ke - 1] == ' ' || p[ke - 1] == '\t')) {
+                        --ke;
+                    }
+                    int64_t vs = colon + 1;
+                    while (vs < le && (p[vs] == ' ' || p[vs] == '\t')) {
+                        ++vs;
+                    }
+                    int64_t ve = le;
+                    while (ve > vs && (p[ve - 1] == ' ' || p[ve - 1] == '\t')) {
+                        --ve;
+                    }
+                    slot_t key = (slot_t)(intptr_t)t_wstr_new(p + ks, ke - ks);
+                    /* value: quoted string, bool, int, else string */
+                    slot_t val;
+                    if (vs < ve && p[vs] == '"') {
+                        int64_t qs = vs + 1;
+                        int64_t qe = ve - 1;
+                        val = (slot_t)(intptr_t)t_wstr_new(p + qs, qe - qs);
+                    } else if (ve - vs == 4 && p[vs] == 't') {
+                        val = 1;
+                    } else if (ve - vs == 5 && p[vs] == 'f') {
+                        val = 0;
+                    } else {
+                        int64_t n = 0;
+                        int64_t k = vs;
+                        int neg = 0;
+                        if (k < ve && p[k] == '-') {
+                            neg = 1;
+                            ++k;
+                        }
+                        int is_num = k < ve;
+                        while (k < ve) {
+                            if (p[k] < '0' || p[k] > '9') {
+                                is_num = 0;
+                                break;
+                            }
+                            n = n * 10 + (p[k] - '0');
+                            ++k;
+                        }
+                        if (is_num) {
+                            val = neg ? -n : n;
+                        } else {
+                            val = (slot_t)(intptr_t)t_wstr_new(p + vs, ve - vs);
+                        }
+                    }
+                    wang_map_set(map, key, val, 1);
+                }
+            }
+            line_start = i + 1;
+        }
+    }
+    return map;
+}
+
+/* ------------------------------------------------------------------ */
+/* string methods (mirror runtime.c WangStr layout)                      */
+/* ------------------------------------------------------------------ */
+
+static const char *t_sdata(TWangStr *s) { return s == 0 ? 0 : s->data; }
+static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
+
+static int64_t t_find(const char *hay, int64_t hlen, const char *needle,
+                      int64_t nlen) {
+    if (nlen <= 0) {
+        return 0;
+    }
+    if (hlen < nlen) {
+        return -1;
+    }
+    for (int64_t i = 0; i <= hlen - nlen; ++i) {
+        int64_t j = 0;
+        while (j < nlen && hay[i + j] == needle[j]) {
+            ++j;
+        }
+        if (j == nlen) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int t_cp_len(unsigned char c) {
+    if ((c & 0x80) == 0) {
+        return 1;
+    }
+    if ((c & 0xE0) == 0xC0) {
+        return 2;
+    }
+    if ((c & 0xF0) == 0xE0) {
+        return 3;
+    }
+    if ((c & 0xF8) == 0xF0) {
+        return 4;
+    }
+    return 1;
+}
+
+static int64_t t_cp_count(const char *d, int64_t n) {
+    int64_t c = 0;
+    int64_t i = 0;
+    while (i < n) {
+        int k = t_cp_len((unsigned char)d[i]);
+        if (k > n - i) {
+            k = (int)(n - i);
+        }
+        i += k;
+        ++c;
+    }
+    return c;
+}
+
+/* Byte offset after `idx` Unicode scalars (clamped to n). */
+static int64_t t_cp_offset(const char *d, int64_t n, int64_t idx) {
+    int64_t i = 0;
+    int64_t c = 0;
+    while (i < n && c < idx) {
+        int k = t_cp_len((unsigned char)d[i]);
+        if (k > n - i) {
+            k = (int)(n - i);
+        }
+        i += k;
+        ++c;
+    }
+    return i;
+}
+
+int64_t wang_str_len(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    return t_cp_count(s->data, (int64_t)s->len);
+}
+
+int64_t wang_str_contains(int64_t a, int64_t b) {
+    const char *ha = t_sdata((TWangStr *)(intptr_t)a);
+    const char *nb = t_sdata((TWangStr *)(intptr_t)b);
+    if (ha == 0 || nb == 0) {
+        return 0;
+    }
+    return t_find(ha, t_slen((TWangStr *)(intptr_t)a), nb,
+                 t_slen((TWangStr *)(intptr_t)b)) >= 0
+               ? 1
+               : 0;
+}
+
+int64_t wang_str_starts(int64_t a, int64_t b) {
+    TWangStr *sa = (TWangStr *)(intptr_t)a;
+    TWangStr *sb = (TWangStr *)(intptr_t)b;
+    if (sa == 0 || sb == 0) {
+        return 0;
+    }
+    if ((int64_t)sb->len > (int64_t)sa->len) {
+        return 0;
+    }
+#if defined(WANG_FREESTANDING)
+    for (t_u64 i = 0; i < sb->len; ++i) {
+        if (sa->data[i] != sb->data[i]) {
+            return 0;
+        }
+    }
+    return 1;
+#else
+    return memcmp(sa->data, sb->data, sb->len) == 0;
+#endif
+}
+
+int64_t wang_str_ends(int64_t a, int64_t b) {
+    TWangStr *sa = (TWangStr *)(intptr_t)a;
+    TWangStr *sb = (TWangStr *)(intptr_t)b;
+    if (sa == 0 || sb == 0) {
+        return 0;
+    }
+    if ((int64_t)sb->len > (int64_t)sa->len) {
+        return 0;
+    }
+    int64_t off = (int64_t)sa->len - (int64_t)sb->len;
+#if defined(WANG_FREESTANDING)
+    for (t_u64 i = 0; i < sb->len; ++i) {
+        if (sa->data[off + i] != sb->data[i]) {
+            return 0;
+        }
+    }
+    return 1;
+#else
+    return memcmp(sa->data + off, sb->data, sb->len) == 0;
+#endif
+}
+
+int64_t wang_str_index_of(int64_t a, int64_t b) {
+    const char *ha = t_sdata((TWangStr *)(intptr_t)a);
+    const char *nb = t_sdata((TWangStr *)(intptr_t)b);
+    if (ha == 0 || nb == 0) {
+        return -1;
+    }
+    int64_t hit = t_find(ha, t_slen((TWangStr *)(intptr_t)a), nb,
+                         t_slen((TWangStr *)(intptr_t)b));
+    if (hit < 0) {
+        return -1;
+    }
+    return t_cp_count(ha, hit);
+}
+
+int64_t wang_str_substr(int64_t h, int64_t start, int64_t len) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    int64_t total_b = (int64_t)s->len;
+    int64_t total_c = t_cp_count(s->data, total_b);
+    if (start < 0) {
+        start = 0;
+    }
+    if (start > total_c) {
+        start = total_c;
+    }
+    if (len < 0 || start + len > total_c) {
+        len = total_c - start;
+    }
+    int64_t b0 = t_cp_offset(s->data, total_b, start);
+    int64_t b1 = t_cp_offset(s->data, total_b, start + len);
+    return (int64_t)(intptr_t)t_wstr_new(s->data + b0, b1 - b0);
+}
+
+int64_t wang_str_replace(int64_t h, int64_t old, int64_t new) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    TWangStr *so = (TWangStr *)(intptr_t)old;
+    TWangStr *sn = (TWangStr *)(intptr_t)new;
+    if (s == 0 || so == 0 || sn == 0 || so->len == 0) {
+        return h;
+    }
+    /* Build into a growable CRT buffer; freestanding uses a fixed 4 KiB. */
+#if defined(WANG_FREESTANDING)
+    char out[4096];
+    int64_t cap = 4096;
+#else
+    size_t cap = (size_t)s->len + 1;
+    char *out = (char *)malloc(cap);
+#endif
+    int64_t olen = (int64_t)so->len;
+    int64_t nlen = (int64_t)sn->len;
+    int64_t w = 0;
+    int64_t i = 0;
+    int64_t slen = (int64_t)s->len;
+    while (i < slen) {
+        int64_t hit = t_find(s->data + i, slen - i, so->data, olen);
+        if (hit < 0) {
+            int64_t rest = slen - i;
+#if !defined(WANG_FREESTANDING)
+            if ((size_t)w + rest + 1 > cap) {
+                cap = (size_t)(w + rest + 16);
+                out = (char *)realloc(out, cap);
+            }
+#endif
+            for (int64_t k = 0; k < rest; ++k) {
+                out[w++] = s->data[i + k];
+            }
+            break;
+        }
+        int64_t abs = i + hit;
+        while (i < abs) {
+            out[w++] = s->data[i++];
+        }
+#if !defined(WANG_FREESTANDING)
+        if ((size_t)w + (size_t)nlen + 1 > cap) {
+            cap = (size_t)(w + nlen + 16);
+            out = (char *)realloc(out, cap);
+        }
+#endif
+        for (int64_t k = 0; k < nlen; ++k) {
+            out[w++] = sn->data[k];
+        }
+        i = abs + olen;
+    }
+    int64_t result = (int64_t)(intptr_t)t_wstr_new(out, w);
+#if !defined(WANG_FREESTANDING)
+    free(out);
+#endif
+    return result;
+}
+
+static int t_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+int64_t wang_str_upper(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    TWangStr *r = t_wstr_new(s->data, (int64_t)s->len);
+    if (r == 0) {
+        return 0;
+    }
+    for (t_u64 i = 0; i < r->len; ++i) {
+        char c = r->data[i];
+        if (c >= 'a' && c <= 'z') {
+            r->data[i] = (char)(c - 32);
+        }
+    }
+    return (int64_t)(intptr_t)r;
+}
+
+int64_t wang_str_lower(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    TWangStr *r = t_wstr_new(s->data, (int64_t)s->len);
+    if (r == 0) {
+        return 0;
+    }
+    for (t_u64 i = 0; i < r->len; ++i) {
+        char c = r->data[i];
+        if (c >= 'A' && c <= 'Z') {
+            r->data[i] = (char)(c + 32);
+        }
+    }
+    return (int64_t)(intptr_t)r;
+}
+
+int64_t wang_str_trim(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0;
+    }
+    int64_t l = 0;
+    int64_t r = (int64_t)s->len;
+    while (l < r && t_is_space(s->data[l])) {
+        ++l;
+    }
+    while (r > l && t_is_space(s->data[r - 1])) {
+        --r;
+    }
+    return (int64_t)(intptr_t)t_wstr_new(s->data + l, r - l);
+}
+
+int64_t wang_str_split(int64_t h, int64_t sep) {
+    int64_t list = wang_list_new();
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    TWangStr *ss = (TWangStr *)(intptr_t)sep;
+    if (s == 0) {
+        return list;
+    }
+    if (ss == 0 || ss->len == 0) {
+        int64_t i = 0;
+        int64_t slen = (int64_t)s->len;
+        while (i < slen) {
+            int k = t_cp_len((unsigned char)s->data[i]);
+            if (k > slen - i) {
+                k = (int)(slen - i);
+            }
+            wang_list_push(list,
+                           (int64_t)(intptr_t)t_wstr_new(s->data + i, k));
+            i += k;
+        }
+        return list;
+    }
+    int64_t slen = (int64_t)s->len;
+    int64_t plen = (int64_t)ss->len;
+    int64_t i = 0;
+    while (i <= slen) {
+        int64_t hit = t_find(s->data + i, slen - i, ss->data, plen);
+        int64_t end = hit < 0 ? slen : i + hit;
+        wang_list_push(list, (int64_t)(intptr_t)t_wstr_new(s->data + i, end - i));
+        if (hit < 0) {
+            break;
+        }
+        i = end + plen;
+    }
+    return list;
+}
+
+int64_t wang_str_to_i64(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0 || s->data == 0) {
+        return 0;
+    }
+    int64_t i = 0;
+    int64_t len = (int64_t)s->len;
+    while (i < len && t_is_space(s->data[i])) {
+        ++i;
+    }
+    int neg = 0;
+    if (i < len && (s->data[i] == '-' || s->data[i] == '+')) {
+        neg = s->data[i] == '-';
+        ++i;
+    }
+    int64_t v = 0;
+    while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
+        v = v * 10 + (s->data[i] - '0');
+        ++i;
+    }
+    return neg ? -v : v;
+}
+
+double wang_str_to_f64(int64_t h) {
+    int64_t i64 = wang_str_to_i64(h);
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) {
+        return 0.0;
+    }
+    const char *dot = 0;
+    for (int64_t k = 0; k < (int64_t)s->len; ++k) {
+        if (s->data[k] == '.') {
+            dot = s->data + k;
+            break;
+        }
+    }
+    if (dot == 0) {
+        return (double)i64;
+    }
+    double frac = 0.0;
+    double scale = 10.0;
+    for (const char *p = dot + 1; *p >= '0' && *p <= '9'; ++p) {
+        frac += (*p - '0') / scale;
+        scale *= 10.0;
+    }
+    double whole = i64 < 0 ? -(double)(-i64) : (double)i64;
+    return whole + (i64 < 0 ? -frac : frac);
+}
+
+/* ------------------------------------------------------------------ */
+/* panic forwarder. runtime.c owns wang_fail; this bridge accepts a     */
+/* WangStr handle and forwards its data/len.                           */
+/* ------------------------------------------------------------------ */
+
+extern void wang_fail(const char *ptr, int64_t len);
+
+void wang_panic_str(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0 || s->data == 0) {
+        wang_fail("", 0);
+        return;
+    }
+    wang_fail(s->data, (int64_t)s->len);
+}
+
+/* ------------------------------------------------------------------ */
+/* GC hook. The freestanding bump arena has no reachability tracking.  */
+/* Cycle reclamation needs a root/RC runtime (see lane report); this    */
+/* stub reports zero collected and never frees.                        */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_gc_collect(void) {
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* float slot reinterpretation (IEEE-754 bits <-> int64)                */
+/* ------------------------------------------------------------------ */
+
+int64_t wang_f64_bits(double value) {
+    union {
+        double f;
+        int64_t i;
+    } u;
+    u.f = value;
+    return u.i;
+}
+
+#if defined(WANG_FREESTANDING)
+/* runtime.c's CRT branch already exports wang_bits_f64; the freestanding
+ * build does not, so this slice provides it there only. */
+double wang_bits_f64(int64_t bits) {
+    union {
+        double f;
+        int64_t i;
+    } u;
+    u.i = bits;
+    return u.f;
+}
+#endif
+
+/* ------------------------------------------------------------------ */
+/* crypto: SHA-256 / SHA-1 / HMAC-SHA256 / base64 (self-contained)      */
+/* ------------------------------------------------------------------ */
+
+static int t_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + c - 'a';
+    if (c >= 'A' && c <= 'F') return 10 + c - 'A';
+    return -1;
+}
+
+static int t_hex_decode(const char *src, int64_t len, unsigned char *out,
+                        int64_t cap) {
+    int64_t n = 0;
+    for (int64_t i = 0; i + 1 < len; i += 2) {
+        int hi = t_hex_nibble(src[i]);
+        int lo = t_hex_nibble(src[i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        if (n >= cap) return -1;
+        out[n++] = (unsigned char)((hi << 4) | lo);
+    }
+    return (int)n;
+}
+
+static void t_to_hex(const unsigned char *in, int64_t n, char *out) {
+    static const char *h = "0123456789abcdef";
+    for (int64_t i = 0; i < n; ++i) {
+        out[2 * i] = h[(in[i] >> 4) & 0xF];
+        out[2 * i + 1] = h[in[i] & 0xF];
+    }
+    out[2 * n] = '\0';
+}
+
+static uint32_t t_rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+static const uint32_t t_k256[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+static void t_sha256_compress(uint32_t h[8], const unsigned char block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[4 * i] << 24) |
+               ((uint32_t)block[4 * i + 1] << 16) |
+               ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = t_rotr(w[i - 15], 7) ^ t_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = t_rotr(w[i - 2], 17) ^ t_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5],
+             g = h[6], hh = h[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = t_rotr(e, 6) ^ t_rotr(e, 11) ^ t_rotr(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = hh + S1 + ch + t_k256[i] + w[i];
+        uint32_t S0 = t_rotr(a, 2) ^ t_rotr(a, 13) ^ t_rotr(a, 22);
+        uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + mj;
+        hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f;
+    h[6] += g; h[7] += hh;
+}
+
+static void t_sha256(const unsigned char *data, int64_t len, unsigned char out[32]) {
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    uint64_t bitlen = (uint64_t)len * 8;
+    int64_t processed = 0;
+    unsigned char block[64];
+    /* Full 64-byte blocks, no padding. */
+    while (len - processed >= 64) {
+        t_sha256_compress(h, data + processed);
+        processed += 64;
+    }
+    /* Final block(s): remainder || 0x80 || zero pad || 64-bit big-endian length. */
+    int64_t rem = len - processed;
+    for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
+    block[rem] = 0x80;
+    for (int64_t i = rem + 1; i < 56; ++i) block[i] = 0;
+    if (rem >= 56) {
+        for (int i = 56; i < 64; ++i) block[i] = 0;
+        t_sha256_compress(h, block);
+        for (int i = 0; i < 56; ++i) block[i] = 0;
+    }
+    for (int i = 0; i < 8; ++i) block[56 + i] =
+        (unsigned char)(bitlen >> (56 - 8 * i));
+    t_sha256_compress(h, block);
+    for (int i = 0; i < 8; ++i) {
+        out[4 * i] = (unsigned char)(h[i] >> 24);
+        out[4 * i + 1] = (unsigned char)(h[i] >> 16);
+        out[4 * i + 2] = (unsigned char)(h[i] >> 8);
+        out[4 * i + 3] = (unsigned char)h[i];
+    }
+}
+
+static void t_sha1_compress(uint32_t h[5], const unsigned char block[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[4 * i] << 24) |
+               ((uint32_t)block[4 * i + 1] << 16) |
+               ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+    }
+    for (int i = 16; i < 80; ++i) {
+        uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (v << 1) | (v >> 31);
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        uint32_t t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+static void t_sha1(const unsigned char *data, int64_t len, unsigned char out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    uint64_t bitlen = (uint64_t)len * 8;
+    int64_t processed = 0;
+    unsigned char block[64];
+    while (len - processed >= 64) {
+        t_sha1_compress(h, data + processed);
+        processed += 64;
+    }
+    int64_t rem = len - processed;
+    for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
+    block[rem] = 0x80;
+    for (int64_t i = rem + 1; i < 56; ++i) block[i] = 0;
+    if (rem >= 56) {
+        for (int i = 56; i < 64; ++i) block[i] = 0;
+        t_sha1_compress(h, block);
+        for (int i = 0; i < 56; ++i) block[i] = 0;
+    }
+    for (int i = 0; i < 8; ++i) block[56 + i] =
+        (unsigned char)(bitlen >> (56 - 8 * i));
+    t_sha1_compress(h, block);
+    out[0] = (unsigned char)(h[0] >> 24); out[1] = (unsigned char)(h[0] >> 16);
+    out[2] = (unsigned char)(h[0] >> 8); out[3] = (unsigned char)h[0];
+    out[4] = (unsigned char)(h[1] >> 24); out[5] = (unsigned char)(h[1] >> 16);
+    out[6] = (unsigned char)(h[1] >> 8); out[7] = (unsigned char)h[1];
+    out[8] = (unsigned char)(h[2] >> 24); out[9] = (unsigned char)(h[2] >> 16);
+    out[10] = (unsigned char)(h[2] >> 8); out[11] = (unsigned char)h[2];
+    out[12] = (unsigned char)(h[3] >> 24); out[13] = (unsigned char)(h[3] >> 16);
+    out[14] = (unsigned char)(h[3] >> 8); out[15] = (unsigned char)h[3];
+    out[16] = (unsigned char)(h[4] >> 24); out[17] = (unsigned char)(h[4] >> 16);
+    out[18] = (unsigned char)(h[4] >> 8); out[19] = (unsigned char)h[4];
+}
+
+static void t_hmac_sha256(const unsigned char *key, int64_t klen,
+                          const unsigned char *msg, int64_t mlen,
+                          unsigned char out[32]) {
+    unsigned char k[64], ipad[64], opad[64];
+    int64_t i;
+    for (i = 0; i < 64; ++i) k[i] = 0;
+    if (klen > 64) {
+        unsigned char kh[32];
+        t_sha256(key, klen, kh);
+        for (i = 0; i < 32; ++i) k[i] = kh[i];
+    } else {
+        for (i = 0; i < klen; ++i) k[i] = key[i];
+    }
+    for (i = 0; i < 64; ++i) {
+        ipad[i] = k[i] ^ 0x36;
+        opad[i] = k[i] ^ 0x5C;
+    }
+    unsigned char inner[1024];
+    for (i = 0; i < 64; ++i) inner[i] = ipad[i];
+    int64_t inner_len = 64;
+    for (i = 0; i < mlen && inner_len < (int64_t)sizeof(inner); ++i)
+        inner[inner_len++] = msg[i];
+    unsigned char ih[32];
+    t_sha256(inner, inner_len, ih);
+    unsigned char outer[96];
+    for (i = 0; i < 64; ++i) outer[i] = opad[i];
+    for (i = 0; i < 32; ++i) outer[64 + i] = ih[i];
+    t_sha256(outer, 96, out);
+}
+
+static TWangStr *t_hex_str(const unsigned char *digest, int64_t n) {
+    char *buf = (char *)t_alloc((t_u64)n * 2 + 1u);
+    t_to_hex(digest, n, buf);
+    TWangStr *s = (TWangStr *)t_alloc(sizeof(TWangStr));
+    s->data = buf;
+    s->len = (t_u64)(n * 2);
+    s->cap = (t_u64)(n * 2);
+    return s;
+}
+
+int64_t wang_sha256_hex(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) return (int64_t)(intptr_t)t_hex_str((const unsigned char *)"", 0);
+    unsigned char d[32];
+    t_sha256((const unsigned char *)s->data, (int64_t)s->len, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 32);
+}
+
+int64_t wang_sha1_hex(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0) return (int64_t)(intptr_t)t_hex_str((const unsigned char *)"", 0);
+    unsigned char d[20];
+    t_sha1((const unsigned char *)s->data, (int64_t)s->len, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 20);
+}
+
+int64_t wang_sha256_hex_bytes(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    unsigned char bytes[256];
+    int64_t n = 0;
+    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, 256);
+    if (n < 0) n = 0;
+    unsigned char d[32];
+    t_sha256(bytes, n, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 32);
+}
+
+int64_t wang_sha1_hex_bytes(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    unsigned char bytes[256];
+    int64_t n = 0;
+    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, 256);
+    if (n < 0) n = 0;
+    unsigned char d[20];
+    t_sha1(bytes, n, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 20);
+}
+
+int64_t wang_hmac_sha256_hex(int64_t key_h, int64_t msg_h) {
+    TWangStr *k = (TWangStr *)(intptr_t)key_h;
+    TWangStr *m = (TWangStr *)(intptr_t)msg_h;
+    const unsigned char *kd = k ? (const unsigned char *)k->data : (const unsigned char *)"";
+    const unsigned char *md = m ? (const unsigned char *)m->data : (const unsigned char *)"";
+    int64_t kl = k ? (int64_t)k->len : 0;
+    int64_t ml = m ? (int64_t)m->len : 0;
+    unsigned char d[32];
+    t_hmac_sha256(kd, kl, md, ml, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 32);
+}
+
+int64_t wang_pbkdf2_sha256_hex(int64_t pw_h, int64_t salt_h, int64_t iterations) {
+    TWangStr *pw = (TWangStr *)(intptr_t)pw_h;
+    TWangStr *salt = (TWangStr *)(intptr_t)salt_h;
+    const unsigned char *pd = pw ? (const unsigned char *)pw->data : (const unsigned char *)"";
+    const unsigned char *sd = salt ? (const unsigned char *)salt->data : (const unsigned char *)"";
+    int64_t pl = pw ? (int64_t)pw->len : 0;
+    int64_t sl = salt ? (int64_t)salt->len : 0;
+    if (iterations < 1) {
+        iterations = 1;
+    }
+    int64_t bs_len = sl + 4;
+    unsigned char *bs = (unsigned char *)t_alloc((t_u64)bs_len);
+#if defined(WANG_FREESTANDING)
+    t_copy(bs, sd, (t_u64)sl);
+#else
+    memcpy(bs, sd, (size_t)sl);
+#endif
+    bs[sl] = 0;
+    bs[sl + 1] = 0;
+    bs[sl + 2] = 0;
+    bs[sl + 3] = 1; /* block index 1, big-endian */
+    unsigned char u[32];
+    unsigned char out[32];
+    t_hmac_sha256(pd, pl, bs, bs_len, u);
+    for (int i = 0; i < 32; ++i) {
+        out[i] = u[i];
+    }
+    for (int64_t it = 1; it < iterations; ++it) {
+        t_hmac_sha256(pd, pl, u, 32, u);
+        for (int i = 0; i < 32; ++i) {
+            out[i] ^= u[i];
+        }
+    }
+    return (int64_t)(intptr_t)t_hex_str(out, 32);
+}
+
+/* Hex-in / hex-out HMAC and PBKDF2, matching the interpreter's
+ * `crypto.hmac_sha256_hex` / `crypto.pbkdf2_sha256_hex`: the arguments are hex
+ * text and are decoded to raw bytes before hashing. The non-`_hex` variants
+ * above hash the UTF-8 bytes directly. Feeding hex text to the raw-bytes
+ * routine produced a wrong-but-plausible MAC, which is silent corruption for
+ * wire protocols (Postgres SCRAM). */
+static int64_t t_hex_into(const TWangStr *s, unsigned char **out) {
+    int64_t n = s == 0 ? 0 : (int64_t)s->len;
+    int64_t bytes = n / 2;
+    unsigned char *buf = (unsigned char *)t_alloc((t_u64)(bytes + 1));
+    int64_t got = 0;
+    if (s != 0 && bytes > 0) {
+        got = t_hex_decode(s->data, n, buf, bytes);
+        if (got < 0) {
+            got = 0;
+        }
+    }
+    *out = buf;
+    return got;
+}
+
+int64_t wang_hmac_sha256_hex_bytes(int64_t key_h, int64_t msg_h) {
+    unsigned char *kd = 0;
+    unsigned char *md = 0;
+    int64_t kl = t_hex_into((const TWangStr *)(intptr_t)key_h, &kd);
+    int64_t ml = t_hex_into((const TWangStr *)(intptr_t)msg_h, &md);
+    unsigned char d[32];
+    t_hmac_sha256(kd, kl, md, ml, d);
+    return (int64_t)(intptr_t)t_hex_str(d, 32);
+}
+
+int64_t wang_pbkdf2_sha256_hex_bytes(int64_t pw_h, int64_t salt_h, int64_t iterations) {
+    unsigned char *pd = 0;
+    unsigned char *sd = 0;
+    int64_t pl = t_hex_into((const TWangStr *)(intptr_t)pw_h, &pd);
+    int64_t sl = t_hex_into((const TWangStr *)(intptr_t)salt_h, &sd);
+    if (iterations < 1) {
+        iterations = 1;
+    }
+    int64_t bs_len = sl + 4;
+    unsigned char *bs = (unsigned char *)t_alloc((t_u64)(bs_len + 1));
+#if defined(WANG_FREESTANDING)
+    t_copy(bs, sd, (t_u64)sl);
+#else
+    memcpy(bs, sd, (size_t)sl);
+#endif
+    bs[sl] = 0;
+    bs[sl + 1] = 0;
+    bs[sl + 2] = 0;
+    bs[sl + 3] = 1;
+    unsigned char u[32];
+    unsigned char out[32];
+    t_hmac_sha256(pd, pl, bs, bs_len, u);
+    for (int i = 0; i < 32; ++i) {
+        out[i] = u[i];
+    }
+    for (int64_t it = 1; it < iterations; ++it) {
+        t_hmac_sha256(pd, pl, u, 32, u);
+        for (int i = 0; i < 32; ++i) {
+            out[i] ^= u[i];
+        }
+    }
+    return (int64_t)(intptr_t)t_hex_str(out, 32);
+}
+
+/* Minimal sys bindings. CreateDirectoryA from kernel32; argv is not captured
+ * by the AOT entry, so os_args yields an empty list. */
+extern int CreateDirectoryA(const char *path, void *sec);
+
+int64_t wang_fs_mkdir(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (s == 0 || s->data == 0) {
+        return -1;
+    }
+    int ok = CreateDirectoryA(s->data, 0);
+    return ok != 0 ? 1 : 0;
+}
+
+int64_t wang_os_args(void) {
+    return wang_list_new();
+}
+
+static const char *t_b64 =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+int64_t wang_b64_encode(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    int64_t n = s == 0 ? 0 : (int64_t)s->len;
+    const unsigned char *in = s ? (const unsigned char *)s->data : (const unsigned char *)"";
+    int64_t out_len = ((n + 2) / 3) * 4;
+    char *buf = (char *)t_alloc((t_u64)out_len + 1u);
+    int64_t o = 0, i = 0;
+    while (i + 3 <= n) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        buf[o++] = t_b64[(v >> 18) & 0x3F];
+        buf[o++] = t_b64[(v >> 12) & 0x3F];
+        buf[o++] = t_b64[(v >> 6) & 0x3F];
+        buf[o++] = t_b64[v & 0x3F];
+        i += 3;
+    }
+    int64_t rem = n - i;
+    if (rem == 1) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        buf[o++] = t_b64[(v >> 18) & 0x3F];
+        buf[o++] = t_b64[(v >> 12) & 0x3F];
+        buf[o++] = '='; buf[o++] = '=';
+    } else if (rem == 2) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+        buf[o++] = t_b64[(v >> 18) & 0x3F];
+        buf[o++] = t_b64[(v >> 12) & 0x3F];
+        buf[o++] = t_b64[(v >> 6) & 0x3F];
+        buf[o++] = '=';
+    }
+    buf[o] = '\0';
+    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
+    out->data = buf;
+    out->len = (t_u64)o;
+    out->cap = (t_u64)o;
+    return (int64_t)(intptr_t)out;
+}
+
+static int t_b64_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+int64_t wang_b64_decode(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    int64_t n = s == 0 ? 0 : (int64_t)s->len;
+    const char *in = s ? s->data : "";
+    unsigned char *buf = (unsigned char *)t_alloc((t_u64)n + 1u);
+    int64_t o = 0;
+    int acc = 0, bits = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        char c = in[i];
+        if (c == '=') break;
+        int v = t_b64_val(c);
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            buf[o++] = (unsigned char)((acc >> bits) & 0xFF);
+        }
+    }
+    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
+    out->data = (char *)buf;
+    out->len = (t_u64)o;
+    out->cap = (t_u64)o;
+    return (int64_t)(intptr_t)out;
+}
+
+#if defined(WANG_FREESTANDING)
+/* ------------------------------------------------------------------ */
+/* freestanding IEEE-754 math: no libm, no CRT                        */
+/* ------------------------------------------------------------------ */
+
+static double t_bits_d(uint64_t b) {
+    union { double f; uint64_t u; } u;
+    u.u = b;
+    return u.f;
+}
+
+static uint64_t t_d_bits(double v) {
+    union { double f; uint64_t u; } u;
+    u.f = v;
+    return u.u;
+}
+
+static int t_nan_d(double v) { return v != v; }
+
+static int t_inf_d(double v) {
+    return (t_d_bits(v) & 0x7FFFFFFFFFFFFFFFULL) == 0x7FF0000000000000ULL;
+}
+
+static int t_finite_d(double v) {
+    return (t_d_bits(v) & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
+}
+
+static double t_pos_inf_d(void) { return t_bits_d(0x7FF0000000000000ULL); }
+static double t_neg_inf_d(void) { return t_bits_d(0xFFF0000000000000ULL); }
+static double t_nan_val(void) { return t_bits_d(0x7FF8000000000000ULL); }
+
+/* v = m * 2^e with m in [1, 2); v must be finite and non-zero. */
+static void t_split_d(double v, double *pm, int *pe) {
+    uint64_t b = t_d_bits(v);
+    int biased = (int)((b >> 52) & 0x7FF);
+    int base = 0;
+    if (biased == 0) {
+        v *= 4503599627370496.0; /* 2^52, exact: normalises a subnormal */
+        base = -52;
+        b = t_d_bits(v);
+        biased = (int)((b >> 52) & 0x7FF);
+    }
+    *pm = t_bits_d((b & 0x800FFFFFFFFFFFFFULL) | 0x3FF0000000000000ULL);
+    *pe = biased - 1023 + base;
+}
+
+#define T_LN2 0.69314718055994530941723212145818
+
+/* ln2 with the low 32 significand bits cleared, so n * hi is exact for
+ * every |n| <= 1075 (21 significant bits + 11). */
+static double t_ln2_hi(void) { return t_bits_d(0x3FE62E4200000000ULL); }
+
+/* The rest of ln2. Using `T_LN2 - hi` instead drops ln2's own rounding error
+ * (2.3e-17 per unit of exponent, i.e. up to 0.25 ulp once |e| approaches
+ * 1075), which is exactly the 1-ULP drift seen against the interpreter. */
+static const double t_ln2_lo = 4.7493250390316726e-07;
+
+/* ln(m) + e*ln2 with a single final rounding: e*hi is exact and Fast2Sum
+ * recovers the rounding of ln(m) + e*hi instead of discarding it. */
+static double t_ln_scale(double ln_m, int e) {
+    double n = (double)e;
+    double x = ln_m;
+    double y = n * t_ln2_hi();
+    double ax = x < 0.0 ? -x : x;
+    double ay = y < 0.0 ? -y : y;
+    double big = ax >= ay ? x : y;
+    double small = ax >= ay ? y : x;
+    double s = big + small;
+    double err = (big - (s - small)) + (small - (s - big));
+    return s + (err + n * t_ln2_lo);
+}
+
+/* natural log; matches C log() / Rust f64::ln() on every special value */
+static double t_ln(double x) {
+    double m, y, y2, sum, term;
+    int e, k;
+    if (t_nan_d(x)) return x;
+    if (x < 0.0) return t_nan_val();
+    if (x == 0.0) return t_neg_inf_d();
+    if (t_inf_d(x)) return t_pos_inf_d();
+    t_split_d(x, &m, &e);
+    /* ln(m) = 2 * atanh((m-1)/(m+1)); |y| <= 1/3 so the series is fast. */
+    y = (m - 1.0) / (m + 1.0);
+    y2 = y * y;
+    sum = y;
+    term = y;
+    for (k = 3; k <= 63; k += 2) {
+        double t;
+        term *= y2;
+        t = term / (double)k;
+        sum += t;
+        if (t == 0.0) break;
+        if ((t < 0.0 ? -t : t) < 1e-20 * (sum < 0.0 ? -sum : sum)) break;
+    }
+    return t_ln_scale(2.0 * sum, e);
+}
+
+/* scale m by 2^n, including the denormal tail */
+static double t_ldexp(double m, int n) {
+    uint64_t b;
+    long long e;
+    uint64_t M;
+    if (m == 0.0) return m;
+    b = t_d_bits(m);
+    e = (long long)((b >> 52) & 0x7FF);
+    if (e == 0) {
+        /* subnormal input: normalise first, then pay the 2^52 back */
+        m *= 4503599627370496.0;
+        n -= 52;
+        b = t_d_bits(m);
+        e = (long long)((b >> 52) & 0x7FF);
+        if (e == 0) return 0.0;
+    }
+    e += n;
+    if (e >= 2047) return t_pos_inf_d();
+    M = (b & 0xFFFFFFFFFFFFFULL) | (1ULL << 52);
+    if (e >= 1) {
+        /* normal result: only the exponent field moves, so this is exact */
+        return t_bits_d((b & 0x8000000000000000ULL) | ((uint64_t)e << 52) |
+                        (M & 0xFFFFFFFFFFFFFULL));
+    }
+    /* e <= 0: the result is subnormal. value = M * 2^(e-1075) has to be
+     * re-expressed as m * 2^-1074, i.e. right-shifted by (1 - e) with
+     * round-half-up, because the low bits no longer fit. */
+    {
+        int shift = (int)(1 - e);
+        uint64_t m2;
+        if (shift >= 64) return 0.0;
+        m2 = M >> shift;
+        if (((M >> (shift - 1)) & 1u) != 0) m2 += 1;
+        if (m2 >= (1ULL << 52)) {
+            /* rounding carried into the smallest normal */
+            return t_bits_d((b & 0x8000000000000000ULL) | (1ULL << 52));
+        }
+        return t_bits_d((b & 0x8000000000000000ULL) | m2);
+    }
+}
+
+/* exp(z) with range reduction z = n*ln2 + r and a Taylor series in r */
+static double t_exp(double z) {
+    double hi, lo, r, sum, term;
+    long long n;
+    int i;
+    if (t_nan_d(z)) return z;
+    if (z > 709.782712893385) return t_pos_inf_d();
+    if (z < -745.1332191019411) return 0.0;
+    if (t_inf_d(z)) return z > 0.0 ? t_pos_inf_d() : 0.0;
+    n = (long long)(z / T_LN2 >= 0.0 ? z / T_LN2 + 0.5 : z / T_LN2 - 0.5);
+    hi = t_ln2_hi();
+    lo = t_ln2_lo;
+    r = (z - (double)n * hi) - (double)n * lo;
+    sum = 1.0;
+    term = 1.0;
+    for (i = 1; i <= 24; ++i) {
+        term *= r / (double)i;
+        sum += term;
+        if (term == 0.0) break;
+    }
+    return t_ldexp(sum, (int)n);
+}
+
+/* a^b for a >= 0, b finite and non-zero */
+static double t_pow_pos(double a, double b) {
+    if (a == 1.0) return 1.0;
+    if (a == 0.0) return b > 0.0 ? 0.0 : t_pos_inf_d();
+    if (t_inf_d(b)) return ((a > 1.0) == (b > 0.0)) ? t_pos_inf_d() : 0.0;
+    if (t_inf_d(a)) return b > 0.0 ? t_pos_inf_d() : 0.0;
+    if (t_finite_d(a) && b >= -1023.0 && b <= 1023.0 && b == (double)(int64_t)b) {
+        int64_t n = (int64_t)b;
+        double r = 1.0;
+        double base = a;
+        uint64_t un = (uint64_t)(n < 0 ? -n : n);
+        while (un != 0) {
+            if ((un & 1u) != 0) r *= base;
+            un >>= 1;
+            if (un != 0) base *= base;
+        }
+        if (n < 0) r = 1.0 / r;
+        /* An intermediate overflow only happens when the true result is
+         * already out of range; fall back to exp/log for the rest. */
+        if (t_finite_d(r)) return r;
+    }
+    return t_exp(b * t_ln(a));
+}
+
+static int t_is_int(double b) {
+    if (t_nan_d(b) || t_inf_d(b)) return 0;
+    if (b >= -9007199254740992.0 && b <= 9007199254740992.0) {
+        return b == (double)(int64_t)b;
+    }
+    return 1; /* every finite double with |b| > 2^53 is a whole number */
+}
+
+static int t_is_odd_int(double b) {
+    if (!t_is_int(b)) return 0;
+    if (b < 0.0) b = -b;
+    if (b > 9007199254740992.0) return 0; /* >= 2^53: always even */
+    return ((int64_t)b & 1) != 0;
+}
+
+/* pow(a, b) with IEEE-754 / C99 edge cases, so it agrees with the
+ * interpreter's f64::powf on every special value. */
+static double t_pow(double a, double b) {
+    if (b == 0.0) return 1.0; /* pow(x, +-0) is 1 even for x = NaN */
+    if (a == 1.0) return 1.0; /* pow(1, y) is 1 even for y = NaN */
+    if (t_nan_d(a) || t_nan_d(b)) return t_nan_val();
+    if (a == 0.0) {
+        /* signed-zero base: the sign only survives an odd integer power */
+        int odd = t_is_odd_int(b);
+        int aneg = (t_d_bits(a) >> 63) != 0;
+        if (b > 0.0) return (aneg && odd) ? -0.0 : 0.0;
+        return (aneg && odd) ? t_neg_inf_d() : t_pos_inf_d();
+    }
+    if (a < 0.0) {
+        double r;
+        if (t_inf_d(b)) return a == -1.0 ? 1.0 : t_nan_val();
+        if (!t_is_int(b)) return t_nan_val();
+        r = t_pow_pos(-a, b);
+        return t_is_odd_int(b) ? -r : r;
+    }
+    return t_pow_pos(a, b);
+}
+#endif
+
+double wang_math_pow(double a, double b) {
+#if defined(WANG_FREESTANDING)
+    return t_pow(a, b);
+#else
+    extern double pow(double, double);
+    return pow(a, b);
+#endif
+}
+
+double wang_math_log(double a) {
+#if defined(WANG_FREESTANDING)
+    return t_ln(a);
+#else
+    extern double log(double);
+    return log(a);
+#endif
+}
+
+static int64_t t_uuid(int version) {
+    unsigned char u[16];
+#if defined(WANG_FREESTANDING)
+    for (int i = 0; i < 16; ++i) u[i] = (unsigned char)((i * 2654435761u) >> (i % 8));
+#else
+    for (int i = 0; i < 16; ++i) u[i] = (unsigned char)rand();
+#endif
+    u[6] = (unsigned char)((u[6] & 0x0F) | ((unsigned char)version << 4));
+    u[8] = (unsigned char)((u[8] & 0x3F) | 0x80);
+    char buf[37];
+    static const char *h = "0123456789abcdef";
+    int o = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) buf[o++] = '-';
+        buf[o++] = h[(u[i] >> 4) & 0xF];
+        buf[o++] = h[u[i] & 0xF];
+    }
+    buf[o] = '\0';
+    TWangStr *s = (TWangStr *)t_alloc(sizeof(TWangStr));
+    s->data = (char *)t_alloc(37u);
+    for (int i = 0; i <= 36; ++i) s->data[i] = buf[i];
+    s->len = 36;
+    s->cap = 36;
+    return (int64_t)(intptr_t)s;
+}
+
+int64_t wang_uuid_new(void) { return t_uuid(4); }
+
+int64_t wang_uuid_v7(void) { return t_uuid(7); }
+
+/* ------------------------------------------------------------------ */
+/* sys env envelopes + http.response                                   */
+/* ------------------------------------------------------------------ */
+
+static int64_t t_strlen_(const char *s) {
+    int64_t n = 0;
+    if (s != 0) {
+        while (s[n] != 0) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+static slot_t t_env_map(int ok, const char *kind, const char *message, const char *path,
+                        slot_t value) {
+    slot_t m = (slot_t)(intptr_t)wang_map_new();
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("ok", 2), t_json_bool(ok));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("kind", 4),
+                  (slot_t)(intptr_t)t_wstr_new(kind, (int64_t)t_strlen_(kind)));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("message", 7),
+                  (slot_t)(intptr_t)t_wstr_new(message, (int64_t)t_strlen_(message)));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("path", 4),
+                  (slot_t)(intptr_t)t_wstr_new(path, (int64_t)t_strlen_(path)));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("value", 5), value);
+    return m;
+}
+
+int64_t wang_os_cwd(void) {
+    char buf[1024];
+    buf[0] = 0;
+#if defined(WANG_FREESTANDING)
+    extern unsigned long GetCurrentDirectoryA(unsigned long size, char *buf);
+    unsigned long n = GetCurrentDirectoryA(1023, buf);
+    if (n == 0) {
+        return t_env_map(0, "IoError", "cannot read current directory", "", 0);
+    }
+    buf[n < 1023 ? n : 1023] = 0;
+#else
+    if (getcwd(buf, sizeof(buf)) == 0) {
+        buf[0] = 0;
+    }
+#endif
+    return t_env_map(1, "", "", buf, (slot_t)(intptr_t)t_wstr_new(buf, (int64_t)t_strlen_(buf)));
+}
+
+static const char *t_http_reason(int64_t status) {
+    /* if-chain, not a switch: MSVC lowers a dense switch to a .rdata jump
+     * table of 32-bit absolute offsets, and the in-tree PE linker only
+     * relocates 64-bit absolute/relative fixups in data. A jump table there
+     * produced an untreated relocation and crashed the first http.response. */
+    if (status == 200) return "OK";
+    if (status == 201) return "Created";
+    if (status == 204) return "No Content";
+    if (status == 301) return "Moved Permanently";
+    if (status == 302) return "Found";
+    if (status == 304) return "Not Modified";
+    if (status == 400) return "Bad Request";
+    if (status == 401) return "Unauthorized";
+    if (status == 403) return "Forbidden";
+    if (status == 404) return "Not Found";
+    if (status == 405) return "Method Not Allowed";
+    if (status == 409) return "Conflict";
+    if (status == 429) return "Too Many Requests";
+    if (status == 500) return "Internal Server Error";
+    if (status == 502) return "Bad Gateway";
+    if (status == 503) return "Service Unavailable";
+    return "OK";
+}
+int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h) {
+    extern void *wang_str_concat(void *a, void *b);
+    extern void *wang_str_from_int(int64_t v);
+    TWangStr *ct = (TWangStr *)(intptr_t)content_type;
+    TWangStr *body = (TWangStr *)(intptr_t)body_h;
+    TWangStr *s = t_wstr_new("HTTP/1.1 ", 9);
+    s = (TWangStr *)wang_str_concat(s, wang_str_from_int(status));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new(" ", 1));
+    s = (TWangStr *)wang_str_concat(
+        s, t_wstr_new(t_http_reason(status), t_strlen_(t_http_reason(status))));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Type: ", 17));
+    if (ct != 0) {
+        s = (TWangStr *)wang_str_concat(s, ct);
+    }
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nContent-Length: ", 19));
+    s = (TWangStr *)wang_str_concat(
+        s, wang_str_from_int(body != 0 ? (int64_t)body->len : 0));
+    s = (TWangStr *)wang_str_concat(s, t_wstr_new("\r\nConnection: close\r\n\r\n", 25));
+    if (body != 0) {
+        s = (TWangStr *)wang_str_concat(s, body);
+    }
+    return (int64_t)(intptr_t)s;
+}
+

@@ -1,0 +1,162 @@
+<#
+.SYNOPSIS
+    Reproducible precompile of the freestanding AOT runtime objects (P2.10).
+
+.DESCRIPTION
+    Probes the MSVC vcvars environment, compiles `runtime.c` (and
+    `runtime_types.c` when present) with fixed freestanding flags to COFF
+    objects under `crates/wang-aot/assets/`, and prints each object's SHA256.
+
+    The target machine needs no C compiler: `wang` links the embedded objects.
+    This script runs only at dev / CI build time to (re)produce those assets.
+
+    Fixed compile flags (do not loosen without updating the digest baseline in
+    docs/aot-cranelift.md §8.5):
+      /nologo /O2 /GS- /Zl /TC /DWANG_FREESTANDING /c
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\build-aot-runtime.ps1
+#>
+
+[CmdletBinding()]
+param(
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$srcDir = Join-Path $repoRoot 'crates\wang-aot\src'
+$assetDir = Join-Path $repoRoot 'crates\wang-aot\assets'
+
+$sources = @(
+    [pscustomobject]@{
+        Source = Join-Path $srcDir 'runtime.c'
+        Object = Join-Path $assetDir 'runtime-fs-x64-windows.obj'
+    }
+)
+$typesSource = Join-Path $srcDir 'runtime_types.c'
+if (Test-Path -LiteralPath $typesSource) {
+    $sources += [pscustomobject]@{
+        Source = $typesSource
+        Object = Join-Path $assetDir 'runtime-types-x64-windows.obj'
+    }
+}
+
+function Find-Vcvars {
+    if ($env:WANG_MSVC) {
+        $candidate = $env:WANG_MSVC.Trim()
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        $joined = Join-Path $candidate 'VC\Auxiliary\Build\vcvars64.bat'
+        if (Test-Path -LiteralPath $joined -PathType Leaf) { return $joined }
+        throw "WANG_MSVC points to '$candidate' but no vcvars64.bat was found there."
+    }
+
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) {
+        $vswhere = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
+    }
+    if (Test-Path -LiteralPath $vswhere) {
+        $install = & $vswhere -latest -property installationPath 2>$null | Select-Object -First 1
+        if ($install) {
+            $bat = Join-Path $install 'VC\Auxiliary\Build\vcvars64.bat'
+            if (Test-Path -LiteralPath $bat) { return $bat }
+        }
+    }
+
+    $roots = @(
+        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community",
+        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional",
+        "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise",
+        "${env:ProgramFiles}\Microsoft Visual Studio\2022\BuildTools",
+        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2019\Community"
+    )
+    foreach ($root in $roots) {
+        if (-not $root) { continue }
+        $bat = Join-Path $root 'VC\Auxiliary\Build\vcvars64.bat'
+        if (Test-Path -LiteralPath $bat) { return $bat }
+    }
+
+    throw "MSVC vcvars64.bat not found. Install VS2022 Build Tools (or set WANG_MSVC to a VC install path)."
+}
+
+$vcvars = Find-Vcvars
+Write-Host "[build-aot-runtime] vcvars: $vcvars"
+
+New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+
+# /Brepro: reproducible COFF (no TimeDateStamp, no embedded build hash).
+$clFlags = '/nologo /O2 /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
+
+# The freestanding runtime object also needs the real x64 `__chkstk`/`_chkstk`
+# guard-page probe intrinsic (assembled from chkstk.asm). The in-tree linker
+# embeds a single precompiled object per runtime lane, so the asm object is
+# COFF-merged into the freestanding runtime object by scripts/merge_chkstk.py.
+$chkstkAsm = Join-Path $srcDir 'chkstk.asm'
+$fsObj = ($sources | Where-Object { $_.Source -like '*runtime.c' }).Object
+
+foreach ($entry in $sources) {
+    if (-not (Test-Path -LiteralPath $entry.Source)) {
+        throw "runtime source missing: $($entry.Source)"
+    }
+    Write-Host "[build-aot-runtime] compiling $($entry.Source)"
+
+    # Drive cl through a temp .bat that calls vcvars first, mirroring the
+    # Windows AOT link path. /Fo points at the concrete .obj file.
+    $bat = Join-Path $env:TEMP ("wang-runtime-{0}.bat" -f [guid]::NewGuid().ToString('N'))
+    $script = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl $clFlags /c `"$($entry.Source)`" /Fo:`"$($entry.Object)`"`r`n"
+    Set-Content -LiteralPath $bat -Value $script -Encoding ASCII
+
+    try {
+        $output = & cmd /C $bat
+        if ($LASTEXITCODE -ne 0) {
+            $output | ForEach-Object { Write-Host $_ }
+            throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)"
+        }
+    } finally {
+        Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not (Test-Path -LiteralPath $entry.Object)) {
+        throw "expected object not produced: $($entry.Object)"
+    }
+    $hash = (Get-FileHash -LiteralPath $entry.Object -Algorithm SHA256).Hash.ToLower()
+    $sizeMB = [math]::Round((Get-Item -LiteralPath $entry.Object).Length / 1MB, 2)
+    if ($sizeMB -lt 0.01) { $sizeMB = 0.01 }
+    Write-Host ("[build-aot-runtime] {0}`n  sha256: {1}`n  size:   {2} MB" -f `
+        $entry.Object, $hash, $sizeMB)
+}
+
+# Assemble the chkstk intrinsic and merge it into the freestanding runtime obj.
+if (Test-Path -LiteralPath $chkstkAsm) {
+    $chkstkTmp = Join-Path $env:TEMP ("wang-chkstk-{0}.obj" -f [guid]::NewGuid().ToString('N'))
+    $mergeBat = Join-Path $env:TEMP ("wang-asm-{0}.bat" -f [guid]::NewGuid().ToString('N'))
+    $asmScript = "@echo off`r`ncall `"$vcvars`" >nul`r`nml64 /nologo /c /Fo`"$chkstkTmp`" `"$chkstkAsm`"`r`n"
+    Set-Content -LiteralPath $mergeBat -Value $asmScript -Encoding ASCII
+    try {
+        $asmOut = & cmd /C $mergeBat
+        if ($LASTEXITCODE -ne 0) {
+            $asmOut | ForEach-Object { Write-Host $_ }
+            throw "ml64 failed for chkstk.asm (exit $LASTEXITCODE)"
+        }
+    } finally {
+        Remove-Item -LiteralPath $mergeBat -Force -ErrorAction SilentlyContinue
+    }
+
+    $merger = Join-Path $repoRoot 'scripts\merge_chkstk.py'
+    $mergeOut = & python $merger $fsObj $chkstkTmp $fsObj 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $mergeOut | ForEach-Object { Write-Host $_ }
+        throw "chkstk COFF merge failed (exit $LASTEXITCODE)"
+    }
+    $mergeOut | ForEach-Object { Write-Host "  $_" }
+    Remove-Item -LiteralPath $chkstkTmp -Force -ErrorAction SilentlyContinue
+
+    $hash = (Get-FileHash -LiteralPath $fsObj -Algorithm SHA256).Hash.ToLower()
+    $sizeMB = [math]::Round((Get-Item -LiteralPath $fsObj).Length / 1MB, 2)
+    if ($sizeMB -lt 0.01) { $sizeMB = 0.01 }
+    Write-Host ("[build-aot-runtime] merged chkstk into {0}`n  sha256: {1}`n  size:   {2} MB" -f `
+        $fsObj, $hash, $sizeMB)
+}
+
+Write-Host '[build-aot-runtime] done.'

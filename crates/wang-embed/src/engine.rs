@@ -12,9 +12,10 @@ use wang_core::source::Diagnostic;
 use wang_core::value::Value;
 use wang_core::wanglib;
 
-use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue};
+use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle};
 use crate::host::EmbedHost;
 use crate::values::{abi_to_value, value_to_abi};
+use crate::values_abi::ValueRegistry;
 
 #[derive(Default)]
 struct LastDiag {
@@ -31,6 +32,11 @@ pub struct WangEngine {
     last: LastDiag,
     /// Engine-owned scratch for returned strings; valid until the next call.
     out_str: String,
+    /// Cross-boundary container / instance handles.
+    values: ValueRegistry,
+    /// Handle of the most recent container/obj result; 0 when the last result
+    /// was a scalar / void.
+    last_handle: WangValueHandle,
 }
 
 impl WangEngine {
@@ -41,6 +47,8 @@ impl WangEngine {
             error_user,
             last: LastDiag::default(),
             out_str: String::new(),
+            values: ValueRegistry::default(),
+            last_handle: 0,
         })
     }
 
@@ -219,13 +227,24 @@ impl WangEngine {
 
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
-            match abi_to_value(arg) {
-                Ok(value) => values.push(value),
-                Err(status) => {
-                    self.report(status, "", "", "argument value is not representable across the ABI");
-                    return status;
+            let value = if arg.kind == crate::abi::WangValueKind::Handle as i32 {
+                match self.values.get(arg.u) {
+                    Ok(value) => value.clone(),
+                    Err(status) => {
+                        self.report(status, "", "", "argument value handle is stale");
+                        return status;
+                    }
                 }
-            }
+            } else {
+                match abi_to_value(arg) {
+                    Ok(value) => value,
+                    Err(status) => {
+                        self.report(status, "", "", "argument value is not representable across the ABI");
+                        return status;
+                    }
+                }
+            };
+            values.push(value);
         }
 
         match self.vm.run_function(module_id, func, values) {
@@ -246,14 +265,67 @@ impl WangEngine {
         // Safety: caller guarantees `out` is a valid WangValue slot.
         unsafe { *out = abi };
         match abi.kind {
-            k if k == crate::abi::WangValueKind::Array as i32
-                || k == crate::abi::WangValueKind::Obj as i32
-                || k == crate::abi::WangValueKind::Unsupported as i32 =>
-            {
+            k if k == crate::abi::WangValueKind::Unsupported as i32 => {
                 WangStatus::UnsupportedValue
             }
-            _ => WangStatus::Ok,
+            k if k == crate::abi::WangValueKind::Array as i32
+                || k == crate::abi::WangValueKind::Obj as i32 =>
+            {
+                // Promote the interpreter-side value into the host registry so
+                // the host can drill into the container through value handles.
+                self.last_handle = self.values.register(value.clone());
+                WangStatus::Ok
+            }
+            _ => {
+                self.last_handle = 0;
+                WangStatus::Ok
+            }
         }
+    }
+
+    /// Handle for the most recent container/obj result; 0 when none.
+    pub fn result_handle(&self) -> WangValueHandle {
+        self.last_handle
+    }
+
+    // ---- registry accessors used by the value ABI --------------------------
+
+    pub fn value_register(&mut self, value: Value) -> WangValueHandle {
+        self.values.register(value)
+    }
+
+    pub fn value_get(&self, handle: WangValueHandle) -> Result<&Value, WangStatus> {
+        self.values.get(handle)
+    }
+
+    pub fn value_get_mut(
+        &mut self,
+        handle: WangValueHandle,
+    ) -> Result<&mut Value, WangStatus> {
+        self.values.get_mut(handle)
+    }
+
+    pub fn value_release(&mut self, handle: WangValueHandle) -> Result<(), WangStatus> {
+        self.values.release(handle)
+    }
+
+    pub fn value_len(&self, handle: WangValueHandle) -> Result<usize, WangStatus> {
+        self.values.len(handle)
+    }
+
+    /// Number of unreleased host-side value entries (leak diagnostics).
+    pub fn values_live(&self) -> usize {
+        self.values.live_count()
+    }
+
+    /// Clear the returned-string scratch buffer before serializing a value.
+    pub fn clear_out_str(&mut self) {
+        self.out_str.clear();
+    }
+
+    /// Mutable scratch buffer for serialized returned strings.
+    pub fn out_str_scratch(&mut self) -> &mut String {
+        &mut self.out_str
     }
 
     // ---- host bindings / config ------------------------------------------

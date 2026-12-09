@@ -145,6 +145,9 @@ pub enum Type {
     Cancellation,
     /// Fully qualified struct key, e.g. `m0::Vec2`.
     Struct(String),
+    /// Fully qualified enum key, e.g. `m0::Color`. Values are carried as
+    /// plain integers; the checker enforces the closed set at the boundary.
+    Enum(String),
     /// Function reference: parameter types and return type.
     Fn(Vec<Type>, Box<Type>),
     /// Explicit top type: every value is assignable to `any`, but `any` only
@@ -244,6 +247,7 @@ impl fmt::Display for Type {
             Type::Task => write!(f, "Task"),
             Type::Cancellation => write!(f, "Cancellation"),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
+            Type::Enum(key) => write!(f, "enum {}", key.rsplit("::").next().unwrap_or(key)),
             Type::Fn(params, ret) => {
                 write!(f, "fn(")?;
                 for (i, p) in params.iter().enumerate() {

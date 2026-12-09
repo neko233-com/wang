@@ -32,6 +32,9 @@ pub enum WangStatus {
     Blocking = 7,
     /// Other internal failure.
     Unknown = 8,
+    /// A value handle was released, belongs to another engine, or its engine
+    /// was shut down. Deterministic error; never a crash.
+    StaleHandle = 9,
 }
 
 impl WangStatus {
@@ -55,7 +58,17 @@ pub enum WangValueKind {
     Obj = 7,
     /// Fn reference or other unsupported value.
     Unsupported = 8,
+    /// Boundary reference to an engine-owned container / class instance. The
+    /// handle id lives in `u`; resolved through the value registry.
+    Handle = 9,
 }
+
+/// Opaque host-side reference to an engine-owned container or class instance.
+///
+/// Ownership: the entry stays alive until the host calls
+/// `wang_embed_value_release` or the engine shuts down. Handles are not
+/// valid across engines and must not be used after release.
+pub type WangValueHandle = u64;
 
 /// Boundary value. Scalars live inline; strings point into engine-owned memory.
 #[repr(C)]

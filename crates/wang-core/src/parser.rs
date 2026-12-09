@@ -173,6 +173,9 @@ impl Parser {
             TokenKind::Struct | TokenKind::Class => {
                 Some(Item::Struct(self.parse_struct(is_pub, annotations)))
             }
+            TokenKind::Enum => {
+                Some(Item::Enum(self.parse_enum(is_pub, annotations)))
+            }
             TokenKind::Interface => {
                 Some(Item::Interface(self.parse_interface(is_pub, annotations)))
             }
@@ -314,6 +317,7 @@ impl Parser {
             match self.peek() {
                 TokenKind::Fn
                 | TokenKind::Struct
+                | TokenKind::Enum
                 | TokenKind::Interface
                 | TokenKind::Import
                 | TokenKind::Extern
@@ -512,8 +516,83 @@ impl Parser {
         }
     }
 
-    fn parse_interface(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> InterfaceDecl {
+    fn parse_enum(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> EnumDecl {
         let start = self
+            .expect(&TokenKind::Enum, "expected `enum`")
+            .span;
+        let (name, _) = self.expect_ident("enum name");
+        self.expect(&TokenKind::LBrace, "expected `{` after enum name");
+        let mut variants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let (variant_name, variant_span) = self.expect_ident("enum variant name");
+            if self.at(&TokenKind::Comma) || self.at(&TokenKind::RBrace) {
+                self.error(
+                    variant_span,
+                    format!(
+                        "enum variant `{}` must declare an explicit integer value, e.g. `{} = 0`; implicit auto-increment is not allowed",
+                        variant_name, variant_name
+                    ),
+                );
+            }
+            let value = if self.eat(&TokenKind::Eq).is_some() {
+                self.parse_enum_value()
+            } else {
+                0
+            };
+            variants.push(EnumVariant {
+                name: variant_name,
+                value,
+                span: variant_span,
+            });
+            if self.eat(&TokenKind::Comma).is_none() {
+                if self.at(&TokenKind::RBrace) {
+                    break;
+                }
+                self.error(self.peek_span(), "expected `,` between enum variants");
+                self.synchronize_item();
+                break;
+            }
+        }
+        let end = self
+            .expect(&TokenKind::RBrace, "expected `}` after enum body")
+            .span;
+        EnumDecl {
+            name: name.clone(),
+            is_pub: exported_name(&name, is_pub),
+            annotations,
+            variants,
+            span: start.join(end),
+        }
+    }
+
+    fn parse_enum_value(&mut self) -> i64 {
+        let token = self.advance();
+        match token.kind {
+            TokenKind::Int(v) => v,
+            TokenKind::Minus => {
+                let next = self.advance();
+                match next.kind {
+                    TokenKind::Int(v) => v.wrapping_neg(),
+                    other => {
+                        self.error(
+                            next.span,
+                            format!("expected an integer literal after `-`, found {}", other.describe()),
+                        );
+                        0
+                    }
+                }
+            }
+            other => {
+                self.error(
+                    token.span,
+                    format!("enum variant value must be an integer literal, found {}", other.describe()),
+                );
+                0
+            }
+        }
+    }
+
+    fn parse_interface(&mut self, is_pub: bool, annotations: Vec<Annotation>) -> InterfaceDecl {        let start = self
             .expect(&TokenKind::Interface, "expected `interface`")
             .span;
         let (name, _) = self.expect_ident("interface name");

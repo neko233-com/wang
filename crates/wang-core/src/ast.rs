@@ -11,9 +11,30 @@ pub struct ModuleAst {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Enum(EnumDecl),
     Interface(InterfaceDecl),
     Global(GlobalDecl),
     Import(ImportDecl),
+}
+
+/// Java/C#-style closed enumeration. Every variant must carry an explicit
+/// integer literal (`Red = 0`); implicit `= previous + 1` is intentionally
+/// rejected at compile time. Variant names and variant numeric values must
+/// both be unique inside the declaration.
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub is_pub: bool,
+    pub annotations: Vec<Annotation>,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub value: i64,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -334,6 +355,13 @@ pub enum ExprKind {
         base: Box<Expr>,
         name: String,
     },
+    /// `EnumName.Variant`: a resolved closed-set constant carrying its integer
+    /// tag and the owning enum's fully qualified key.
+    EnumVariant {
+        enum_key: String,
+        variant: String,
+        value: i64,
+    },
     Index {
         base: Box<Expr>,
         index: Box<Expr>,
@@ -399,6 +427,7 @@ impl ModuleAst {
                 }
                 Item::Import(_) => {}
                 Item::Interface(_) => {}
+                Item::Enum(_) => {}
                 Item::Global(g) => {
                     if let Some(init) = &mut g.init {
                         renumber_expr(init, next);
@@ -478,6 +507,7 @@ fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
             }
         }
         ExprKind::Field { base, .. } => renumber_expr(base, next),
+        ExprKind::EnumVariant { .. } => {}
         ExprKind::Index { base, index } => {
             renumber_expr(base, next);
             renumber_expr(index, next);

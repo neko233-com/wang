@@ -290,7 +290,7 @@ fn interface_helper(interface_key: &str, method: &str) -> String {
 fn cpp_zero_value(ty: &Type) -> &'static str {
     match ty {
         Type::Bool => "WValue::boolean(false)",
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "WValue::integer(0)",
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => "WValue::integer(0)",
         Type::Float(_) | Type::LitFloat(_) => "WValue::floating(0.0)",
         Type::Str => "WValue::str(\"\")",
         Type::Json
@@ -1318,6 +1318,7 @@ static int wang_plugin_bootstrap() {
                 ),
                 _ => local(name),
             },
+            ExprKind::EnumVariant { value, .. } => format!("WValue::int({})", value),
             ExprKind::Await(inner) => self.expr(inner)?,
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.expr(inner)?;
