@@ -174,7 +174,8 @@ const FILE_ALIGN: u32 = 0x200;
 fn dll_for(symbol: &str) -> &'static str {
     match symbol {
         "WSAStartup" | "WSACleanup" | "socket" | "closesocket" | "connect" | "bind" | "listen"
-        | "accept" | "send" | "recv" | "getaddrinfo" | "freeaddrinfo" | "htons" | "htonl"
+        | "accept" | "send" | "recv" | "sendto" | "recvfrom" | "setsockopt" | "getsockname"
+        | "getpeername" | "inet_ntop" | "getaddrinfo" | "freeaddrinfo" | "htons" | "htonl"
         | "ntohs" | "WSAGetLastError" => "ws2_32.dll",
         "MessageBoxA" | "MessageBoxW" | "GetDesktopWindow" | "GetForegroundWindow"
         | "PostMessageA" | "PostMessageW" | "SendMessageA" | "SendMessageW" => "user32.dll",
@@ -866,6 +867,14 @@ fn resolve_sym(
         .get(sym_idx as usize)
         .and_then(|s| s.as_ref())
         .ok_or_else(|| format!("relocation symbol index {sym_idx} out of range"))?;
+    // `__ImageBase` is an anchor, not the C char defined in runtime.c. MSVC
+    // emits `lea reg, [rip+__ImageBase]` and then addresses statics as
+    // `reg + RVA` (ADDR32NB), so the symbol must resolve to RVA 0. Binding it
+    // to the .data variable instead made `t_sys_handles[id-1]` compute
+    // 0x413044 + 0x13B08 and die with an access violation.
+    if sym.name == "__ImageBase" {
+        return Ok(Resolved::Defined(0));
+    }
     if sym.section > 0 {
         let base = chunk_base
             .get(&(oi, sym.section as usize - 1))
@@ -1045,20 +1054,30 @@ fn build_import_data(
     idata.iat_rva = dll_iat.first().copied().unwrap_or(0);
 
     let mut desc_rva: Vec<u32> = Vec::new();
-    for (di, dll) in dll_order.iter().enumerate() {
-        // DLL name, 2-byte aligned.
+    // DLL names must be laid out *before* the descriptor array: the loader
+    // walks descriptors with a fixed 20-byte stride from the import directory
+    // RVA, so interleaving a name between two descriptors shifts every later
+    // entry and its imports are never resolved. With one DLL the misparse was
+    // invisible; the second DLL (ws2_32) then kept its link-time name RVAs in
+    // the IAT and the first `call WSAStartup` jumped into the import table.
+    let mut dll_rva: Vec<u32> = Vec::with_capacity(dll_order.len());
+    for dll in dll_order.iter() {
         while buf.len() % 2 == 1 {
             buf.push(0);
         }
-        let dll_rva = base + buf.len() as u32;
+        dll_rva.push(base + buf.len() as u32);
         buf.extend_from_slice(dll.as_bytes());
         buf.push(0);
-
+    }
+    for (di, _dll) in dll_order.iter().enumerate() {
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
         desc_rva.push(base + buf.len() as u32);
         buf.extend_from_slice(&dll_ilt[di].to_le_bytes()); // OriginalFirstThunk
         buf.extend_from_slice(&0u32.to_le_bytes()); // TimeDateStamp
         buf.extend_from_slice(&0u32.to_le_bytes()); // ForwarderChain
-        buf.extend_from_slice(&dll_rva.to_le_bytes()); // Name
+        buf.extend_from_slice(&dll_rva[di].to_le_bytes()); // Name
         buf.extend_from_slice(&dll_iat[di].to_le_bytes()); // FirstThunk
     }
     // Null terminator descriptor.

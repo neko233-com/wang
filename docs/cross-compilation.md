@@ -74,3 +74,55 @@ file dist/wang
 - 任一平台失败即整体失败；不得只发布可用平台。
 - 发布前必须完成 `AGENTS.md` 的完整 checklist，尤其是三平台安装脚本实跑与官网下载验证。
 - 已发布版本的资产不允许覆盖；回滚通过安装器切旧版本或撤回 release 后重打 tag。
+
+## 7. Wang 程序的 AOT 交叉编译
+
+前六节是"编译器本体"的发布矩阵；这里是"用户写的 `.wang` 程序"如何出其它平台的可执行文件。
+
+### 7.1 两条通道
+
+| 通道 | 命令 | 中间产物 | 链接 |
+|---|---|---|---|
+| Cranelift（默认） | `wang build-bin --target <t>` | Cranelift 目标 `.obj`/`.o` + 用交叉 cc 编译的 `runtime.c`/`runtime_types.c` | 目标平台 `cc` |
+| wang2cpp | `wang build-cpp --target <t>` | 生成的 C++ 源码 | 目标平台 `c++` |
+
+Windows x64 是唯一零外部工具链目标：Cranelift 产物由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`。
+
+### 7.2 目标短名
+
+`wang targets` 打印内置短名、三元组与"本机是否已配交叉编译器"。
+
+```
+wang targets
+wang build-bin examples\hello.wang --target linux --no-plugins -o build\linux
+```
+
+短名：`windows` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组（任意 `target-lexicon` 可解析写法）。
+
+### 7.3 指定交叉 C 编译器
+
+查找顺序：`CC_<triple，- 与 . 换成 _>` → `TARGET_CC` → `CC`。
+
+```powershell
+$env:TARGET_CC = "C:\llvm\bin\clang.exe"
+$env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-clang.cmd"
+$env:CC_aarch64_apple_ios = "xcrun --sdk iphoneos clang"
+```
+
+编译器路径含 `clang` 时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-gnu-gcc`）不需要额外参数。链接参数按目标自动追加：Linux `-no-pie -lm -ldl -lpthread`，Android `-no-pie`。
+
+交叉构建必须带 `--no-plugins`，跨架构复用宿主插件 ABI 会被显式拒绝，不会静默降级。
+
+### 7.4 交叉目标的运行时边界（不得写成已支持）
+
+- `net.*` 的 Cranelift 运行时目前只有 Windows/winsock2 实现。交叉到 Linux/macOS/Android/iOS 时，`net.*` 在运行期返回 `net: sockets are not wired for this target yet`（不崩、不假装成功）。这些平台联网暂时走 wang2cpp 通道。
+- `ws.*` 只有 wang2cpp 通道有实现；Cranelift 通道调用即编译期报不支持。
+- `https://` / `wss://` 在所有 AOT 通道显式拒绝，错误文本含 `not available in the AOT backend yet`。
+- 交叉产物不含宿主插件、不含 profiler 插桩。
+
+### 7.5 常见报错
+
+- `cannot find cross C compiler 'cc'`：没配 `TARGET_CC`/`CC_<triple>`；提示会带它实际查找的变量名。
+- `cross builds require --no-plugins`：补 `--no-plugins`。
+- `AOT cannot build this program for the requested target: <原因>`：特性或运行时在目标平台缺失。
+

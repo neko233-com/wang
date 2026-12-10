@@ -16,7 +16,8 @@ use std::process::Command;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, InstBuilder, Signature, Type as ClType, UserFuncName, Value,
+    types, AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, Signature, Type as ClType, UserFuncName,
+    Value,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -213,6 +214,22 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "sys.os_locale" => (43, 0),
         "sys.os_stdio_write" => (44, 2),
         "sys.os_exit" => (45, 1),
+        // Sockets: the dispatcher mirrors the interpreter's `net.*` surface so
+        // the same program runs natively instead of failing to compile.
+        "net.tcp_connect" => (46, 1),
+        "net.tcp_listen" => (47, 1),
+        "net.tcp_accept" => (48, 1),
+        "net.tcp_send" => (49, 2),
+        "net.tcp_send_hex" => (50, 2),
+        "net.tcp_recv" => (51, 2),
+        "net.tcp_recv_hex" => (52, 2),
+        "net.close" => (53, 1),
+        "net.set_timeout" => (54, 2),
+        "net.local_addr" => (55, 1),
+        "net.peer_addr" => (56, 1),
+        "net.udp_bind" => (57, 1),
+        "net.udp_send" => (58, 3),
+        "net.udp_recv" => (59, 2),
         _ => return None,
     })
 }
@@ -655,9 +672,14 @@ struct LoopTargets {    break_block: Block,
 }
 
 struct FnState {
-    scopes: Vec<HashMap<String, Variable>>,
+    scopes: Vec<HashMap<String, (Variable, Type)>>,
     loops: Vec<LoopTargets>,
     cancel_block: Option<Block>,
+    /// String/handle values this statement lowering allocated itself (string
+    /// literals and interpolation results). They are freed as soon as a
+    /// consuming operation copies them, so loops no longer accumulate one
+    /// dead temporary per iteration.
+    temps: HashSet<Value>,
 }
 
 impl FnState {
@@ -666,6 +688,7 @@ impl FnState {
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             cancel_block: None,
+            temps: HashSet::new(),
         }
     }
 
@@ -673,15 +696,34 @@ impl FnState {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name).copied())
+            .find_map(|scope| scope.get(name).map(|(var, _)| *var))
+    }
+
+    /// Declared Wang type of a local, used where the checker left a node untyped
+    /// (for example the receiver passed straight to `reflect.field_set`).
+    fn lookup_type(&self, name: &str) -> Option<Type> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).map(|(_, ty)| ty.clone()))
     }
 
     fn bind(&mut self, builder: &mut FunctionBuilder, name: &str, ty: ClTy) -> Variable {
+        self.bind_typed(builder, name, ty, Type::Void)
+    }
+
+    fn bind_typed(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        name: &str,
+        ty: ClTy,
+        wang_ty: Type,
+    ) -> Variable {
         let var = builder.declare_var(ty.ir());
         self.scopes
             .last_mut()
             .expect("function scope")
-            .insert(name.to_string(), var);
+            .insert(name.to_string(), (var, wang_ty));
         var
     }
 
@@ -719,9 +761,7 @@ impl<'a> AotCompiler<'a> {
         let test_mode = !test_entries.is_empty();
         let host = Triple::host();
         let target = match target {
-            Some(raw) => raw
-                .parse::<Triple>()
-                .map_err(|e| format!("invalid AOT target `{}`: {}", raw, e))?,
+            Some(raw) => parse_target(raw)?,
             None => host.clone(),
         };
         let cross = target != host;
@@ -1195,6 +1235,7 @@ impl<'a> AotCompiler<'a> {
             if is_terminated(builder) {
                 break;
             }
+            state.temps.clear();
             self.compile_stmt(builder, state, stmt)?;
         }
         Ok(())
@@ -1246,50 +1287,71 @@ impl<'a> AotCompiler<'a> {
             .get(key)
             .cloned()
             .ok_or_else(|| format!("AOT cannot find task entry `{}`", key))?;
+        let (target, _) = self
+            .funcs
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("AOT task entry `{}` was not declared", key))?;
         let n = self.thunk_count;
         self.thunk_count += 1;
         let name = format!("wang_task_thunk_{}", n);
-        let mut params = Vec::new();
-        let mut call_args = Vec::new();
-        for (i, (_, ty)) in f.params.iter().enumerate() {
-            let cty = c_type_for(ty)?;
-            params.push(format!("{} p{}", cty, i));
-            call_args.push(match cty {
-                "double" => format!("wang_bits_f64(a[{}])", i + 1),
-                "int8_t" => format!("(int8_t)a[{}]", i + 1),
-                _ => format!("a[{}]", i + 1),
-            });
-        }
-        let ret = c_type_for(&f.ret)?;
-        let symbol = symbol_for(key);
-        let proto = format!(
-            "extern {} {}({});\n",
-            ret,
-            symbol,
-            if params.is_empty() {
-                "void".to_string()
-            } else {
-                params.join(", ")
-            }
-        );
-        let call = format!("{}({})", symbol, call_args.join(", "));
-        let body = if ret == "void" {
-            format!("    {}({});\n", symbol, call_args.join(", "))
-        } else {
-            format!("    (void){};\n", call)
-        };
-        self.thunks.push_str(&proto);
-        self.thunks.push_str(&format!(
-            "void {}(void *raw) {{\n    int64_t *a = (int64_t *)raw;\n    (void)raw;\n{} }}\n",
-            name, body
-        ));
         let ptr = self.module.target_config().pointer_type();
         let mut sig = Signature::new(self.call_conv);
         sig.params.push(AbiParam::new(ptr));
+        // Defined in this object: the in-tree linker has no C compilation step,
+        // so emitting the trampoline as C text (the old `thunks` string) left
+        // `wang_task_thunk_N` as an unresolved import and the image refused to
+        // load with 0xC0000139.
         let id = self
             .module
-            .declare_function(&name, Linkage::Import, &sig)
+            .declare_function(&name, Linkage::Local, &sig)
             .map_err(|e| format!("cannot declare AOT task thunk `{}`: {}", name, e))?;
+        let mut ctx = Context::new();
+        ctx.func = cranelift_codegen::ir::Function::with_name_signature(
+            UserFuncName::user(0, id.as_u32()),
+            sig,
+        );
+        let mut func_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            let raw = builder.block_params(block)[0];
+            let mut args = Vec::new();
+            for (i, (_, ty)) in f.params.iter().enumerate() {
+                let ct = cl_type(ty)?
+                    .ok_or_else(|| format!("AOT task entry `{}` has a void parameter", key))?
+                    .ir();
+                let bits = builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    raw,
+                    ((i as i32) + 1) * 8,
+                );
+                let value = match ct {
+                    types::I64 => bits,
+                    types::I8 => builder.ins().ireduce(types::I8, bits),
+                    types::F64 => builder.ins().bitcast(types::F64, MemFlagsData::new(), bits),
+                    other => {
+                        return Err(format!(
+                            "AOT task entry `{}` cannot marshal parameter type {:?}",
+                            key, other
+                        ))
+                    }
+                };
+                args.push(value);
+            }
+            let tref = self.module.declare_func_in_func(target, builder.func);
+            builder.ins().call(tref, &args);
+            builder.ins().return_(&[]);
+            builder.seal_all_blocks();
+            builder.finalize(self.module.target_config());
+        }
+        self.module
+            .define_function(id, &mut ctx)
+            .map_err(|e| format!("cannot define AOT task thunk `{}`: {:?}", name, e))?;
         self.thunk_ids.insert(key.to_string(), id);
         Ok(id)
     }
@@ -1368,7 +1430,7 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT cannot bind a void value".to_string());
                 };
                 let value = self.expr(builder, state, init)?;
-                let var = state.bind(builder, name, ct);
+                let var = state.bind_typed(builder, name, ct, ty.clone());
                 let stored = self.coerce(builder, value, ct);
                 builder.def_var(var, stored);
             }
@@ -1409,7 +1471,7 @@ impl<'a> AotCompiler<'a> {
                                 };
                                 (bin, self.expr(builder, state, value)?)
                             };
-                            self.binary(
+                            let result = self.binary(
                                 builder,
                                 lhs,
                                 &self.expr_type(target.id)?,
@@ -1417,7 +1479,11 @@ impl<'a> AotCompiler<'a> {
                                 rhs,
                                 &self.expr_type(value.id)?,
                                 true,
-                            )?
+                            )?;
+                            if state.temps.remove(&rhs) {
+                                self.free_rt(builder, rhs);
+                            }
+                            result
                         };
                         let stored = self.coerce(builder, result, target_ct);
                         builder.def_var(var, stored);
@@ -1651,7 +1717,11 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Float(value) => Ok(builder.ins().f64const(*value)),
             ExprKind::Bool(value) => Ok(builder.ins().iconst(types::I8, i64::from(*value))),
-            ExprKind::Str(segments) => self.string_value(builder, state, segments),
+            ExprKind::Str(segments) => {
+                let value = self.string_value(builder, state, segments)?;
+                state.temps.insert(value);
+                Ok(value)
+            }
             ExprKind::Ident(name) => {
                 if let Some(var) = state.lookup(name) {
                     return Ok(builder.use_var(var));
@@ -1706,7 +1776,20 @@ impl<'a> AotCompiler<'a> {
                 let rhs = self.expr(builder, state, right)?;
                 let lhs_ty = self.expr_type(left.id)?;
                 let rhs_ty = self.expr_type(right.id)?;
-                self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty, false)
+                let result = self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty, false)?;
+                if matches!(lhs_ty, Type::Str) && *op == BinOp::Add {
+                    // `a + b` on strings copies into a fresh buffer, so any
+                    // operand this lowering allocated itself is dead once the
+                    // call returns. Operands that came from a variable are
+                    // borrowed and stay untouched.
+                    for operand in [lhs, rhs] {
+                        if state.temps.remove(&operand) {
+                            self.free_rt(builder, operand);
+                        }
+                    }
+                    state.temps.insert(result);
+                }
+                Ok(result)
             }
             ExprKind::Call { callee, args } => self.call(builder, state, expr, callee, args),
             ExprKind::Cast { expr: inner, .. } => {
@@ -2604,21 +2687,36 @@ impl<'a> AotCompiler<'a> {
                 .values()
                 .find(|def| def.name == struct_name)
                 .map(|def| def.key.clone())
-                .ok_or_else(|| format!("AOT `reflect.new` cannot find struct `{struct_name}`"))?;
+                .ok_or_else(|| {
+                    // A struct that is not part of the compiled program cannot be
+                    // materialised at all — that is a backend capability gap, not a
+                    // user typo, so it is reported as unsupported rather than as a
+                    // config error (the CLI must not degrade it to the vm bundle).
+                    format!("AOT does not support `reflect.new` for struct `{struct_name}` (not compiled into this program)")
+                })?;
             return self.default_struct(builder, &key);
         }
         if name == "reflect.field_set" {
             if args.len() != 3 {
                 return Err("AOT `reflect.field_set` expects 3 arguments".to_string());
             }
-            let obj_ty = self.expr_type(args[0].id)?;
+            let mut obj_ty = self.expr_type(args[0].id)?;
+            // The checker leaves a bare identifier argument untyped, so fall
+            // back to the declared type of the local it names.
+            if !matches!(obj_ty, Type::Struct(_)) {
+                if let ExprKind::Ident(name) = &args[0].kind {
+                    if let Some(declared) = state.lookup_type(name) {
+                        obj_ty = declared;
+                    }
+                }
+            }
             let field = literal_string(&args[1]);
             let obj = self.expr(builder, state, &args[0])?;
             let value = self.expr(builder, state, &args[2])?;
             let value_ty = self.expr_type(args[2].id)?;
             let slot = self.slot_from_value(builder, value, &value_ty);
-            if let (Type::Struct(key), Some(field)) = (&obj_ty, field) {
-                if let Ok(idx) = self.struct_field_index(key, &field) {
+            if let (Type::Struct(key), Some(field)) = (&obj_ty, field.as_ref()) {
+                if let Ok(idx) = self.struct_field_index(key, field) {
                     let idx_v = builder.ins().iconst(types::I64, idx as i64);
                     self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
                     return Ok(builder.ins().iconst(types::I8, 1));
@@ -3600,9 +3698,9 @@ pub fn build_bin(
 ) -> Result<PathBuf, AotError> {
     let host = Triple::host();
     let triple = match target {
-        Some(raw) => raw
-            .parse::<Triple>()
-            .map_err(|e| AotError::config(format!("invalid AOT target `{}`: {}", raw, e)))?,
+        Some(raw) => {
+            parse_target(raw).map_err(|e| AotError::config(e))?
+        }
         None => host.clone(),
     };
     let cross = triple != host;
@@ -4040,6 +4138,26 @@ fn compile_c(
     Ok(())
 }
 
+/// Accepts a full LLVM-style triple or a short platform name. The short form
+/// picks the architecture the platform actually ships today, so `--target
+/// android` means `aarch64-linux-android` instead of forcing every caller to
+/// spell a triple.
+fn parse_target(raw: &str) -> Result<Triple, String> {
+    let text = match raw {
+        "windows" | "win" | "win64" => "x86_64-pc-windows-msvc",
+        "windows-arm64" | "win-arm64" => "aarch64-pc-windows-msvc",
+        "linux" => "x86_64-unknown-linux-gnu",
+        "linux-arm64" => "aarch64-unknown-linux-gnu",
+        "macos" | "darwin" | "osx" => "aarch64-apple-darwin",
+        "macos-x64" => "x86_64-apple-darwin",
+        "android" => "aarch64-linux-android",
+        "android-x64" => "x86_64-linux-android",
+        "ios" => "aarch64-apple-ios",
+        other => other,
+    };
+    text.parse::<Triple>()
+        .map_err(|e| format!("invalid AOT target `{}`: {}", raw, e))
+}
 fn target_label(target: &Triple) -> String {
     target
         .to_string()

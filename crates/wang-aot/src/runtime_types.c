@@ -3228,21 +3228,276 @@ enum {
     T_SYS_OS_PLATFORM,
     T_SYS_OS_LOCALE,
     T_SYS_OS_STDIO_WRITE,
-    T_SYS_OS_EXIT
+    T_SYS_OS_EXIT,
+    T_SYS_NET_CONNECT,
+    T_SYS_NET_LISTEN,
+    T_SYS_NET_ACCEPT,
+    T_SYS_NET_SEND,
+    T_SYS_NET_SEND_HEX,
+    T_SYS_NET_RECV,
+    T_SYS_NET_RECV_HEX,
+    T_SYS_NET_CLOSE,
+    T_SYS_NET_SET_TIMEOUT,
+    T_SYS_NET_LOCAL_ADDR,
+    T_SYS_NET_PEER_ADDR,
+    T_SYS_NET_UDP_BIND,
+    T_SYS_NET_UDP_SEND,
+    T_SYS_NET_UDP_RECV
 };
+
+#if defined(_WIN32)
+/* ---- sockets -----------------------------------------------------------
+ * `net.*` mirrors the interpreter: handles and byte counts stay integers,
+ * `recv*` returns a string, and failures raise through `wang_fail` (a test
+ * records the message and continues, a release build exits non-zero). No CRT:
+ * winsock2 is imported directly and buffers come from the shared arena. */
+extern int WSAStartup(unsigned short version, void *data);
+extern int WSAGetLastError(void);
+extern unsigned long long socket(int af, int type, int protocol);
+extern int closesocket(unsigned long long s);
+extern int connect(unsigned long long s, const void *name, int namelen);
+extern int send(unsigned long long s, const char *buf, int len, int flags);
+extern int recv(unsigned long long s, char *buf, int len, int flags);
+extern int sendto(unsigned long long s, const char *buf, int len, int flags, const void *to, int tolen);
+extern int recvfrom(unsigned long long s, char *buf, int len, int flags, void *from, int *fromlen);
+extern int bind(unsigned long long s, const void *name, int namelen);
+extern int listen(unsigned long long s, int backlog);
+extern unsigned long long accept(unsigned long long s, void *addr, int *addrlen);
+extern int setsockopt(unsigned long long s, int level, int optname, const char *optval, int optlen);
+extern int getsockname(unsigned long long s, void *name, int *namelen);
+extern int getpeername(unsigned long long s, void *name, int *namelen);
+extern int getaddrinfo(const char *node, const char *service, const void *hints, void **res);
+extern void freeaddrinfo(void *res);
+extern const char *inet_ntop(int af, const void *addr, char *dst, int size);
+
+#define T_NET_MAX_HANDLES 64
+#define T_AF_INET 2
+#define T_SOCK_STREAM 1
+#define T_SOCK_DGRAM 2
+#define T_SOL_SOCKET 0xFFFF
+#define T_SO_RCVTIMEO 0x1006
+#define T_SO_SNDTIMEO 0x1005
+#define T_NET_INVALID (~0ULL)
+
+static unsigned long long t_net_handles[T_NET_MAX_HANDLES];
+static int t_net_ready = 0;
+
+static void t_net_fail(const char *what) {
+    wang_fail(what, t_sys_len(what));
+}
+
+static int t_net_init(void) {
+    if (!t_net_ready) {
+        unsigned char data[512];
+        for (int i = 0; i < 512; ++i) {
+            data[i] = 0;
+        }
+        if (WSAStartup((unsigned short)0x0202, data) != 0) {
+            return -1;
+        }
+        t_net_ready = 1;
+    }
+    return 0;
+}
+
+static int64_t t_net_add(unsigned long long s) {
+    for (int64_t i = 0; i < T_NET_MAX_HANDLES; ++i) {
+        if (t_net_handles[i] == 0) {
+            t_net_handles[i] = s;
+            return i + 1;
+        }
+    }
+    closesocket(s);
+    return -1;
+}
+
+static unsigned long long t_net_get(int64_t id) {
+    if (id <= 0 || id > T_NET_MAX_HANDLES) {
+        return 0;
+    }
+    return t_net_handles[id - 1];
+}
+
+static void t_net_drop(int64_t id) {
+    if (id >= 1 && id <= T_NET_MAX_HANDLES) {
+        t_net_handles[id - 1] = 0;
+    }
+}
+
+/* Splits the interpreter's `host:port` form. IPv6 literals are not part of the
+ * current `net.*` contract in either backend, so the last colon wins. */
+static int t_net_split(const char *spec, char *host, int hcap, char *port, int pcap) {
+    int n = (int)t_sys_len(spec);
+    int cut = -1;
+    for (int i = 0; i < n; ++i) {
+        if (spec[i] == ':') {
+            cut = i;
+        }
+    }
+    if (cut <= 0 || cut >= n - 1) {
+        return -1;
+    }
+    int hl = cut;
+    if (hl >= hcap) {
+        hl = hcap - 1;
+    }
+    for (int i = 0; i < hl; ++i) {
+        host[i] = spec[i];
+    }
+    host[hl] = 0;
+    int pl = n - cut - 1;
+    if (pl >= pcap) {
+        pl = pcap - 1;
+    }
+    for (int i = 0; i < pl; ++i) {
+        port[i] = spec[cut + 1 + i];
+    }
+    port[pl] = 0;
+    return 0;
+}
+
+/* Resolves to a sockaddr_in (16 bytes) using getaddrinfo, which keeps hostname
+ * connects working exactly like the interpreter's ToSocketAddrs path. */
+static int t_net_resolve(const char *spec, int socktype, char *addr_out, int *len_out) {
+    char host[256];
+    char port[16];
+    if (t_net_split(spec, host, 256, port, 16) != 0) {
+        return -1;
+    }
+    unsigned char hints[48];
+    for (int i = 0; i < 48; ++i) {
+        hints[i] = 0;
+    }
+    *(int *)(hints + 4) = T_AF_INET;
+    *(int *)(hints + 8) = socktype;
+    void *res = 0;
+    if (getaddrinfo(host, port, hints, &res) != 0 || res == 0) {
+        return -1;
+    }
+    int alen = *(int *)((char *)res + 16);
+    void *sa = *(void **)((char *)res + 32);
+    if (sa == 0 || alen <= 0) {
+        freeaddrinfo(res);
+        return -1;
+    }
+    if (alen > 16) {
+        alen = 16;
+    }
+    for (int i = 0; i < alen; ++i) {
+        addr_out[i] = ((char *)sa)[i];
+    }
+    *len_out = alen;
+    freeaddrinfo(res);
+    return 0;
+}
+
+static slot_t t_net_addr_str(unsigned long long s, int peer) {
+    char sa[16];
+    for (int i = 0; i < 16; ++i) {
+        sa[i] = 0;
+    }
+    int len = 16;
+    int rc = peer ? getpeername(s, sa, &len) : getsockname(s, sa, &len);
+    if (rc != 0) {
+        t_net_fail(peer ? "net: peer_addr failed" : "net: local_addr failed");
+        return 0;
+    }
+    char ip[46];
+    if (inet_ntop(T_AF_INET, sa + 4, ip, 46) == 0) {
+        t_net_fail("net: inet_ntop failed");
+        return 0;
+    }
+    int plen = (int)(unsigned char)sa[2] * 256 + (int)(unsigned char)sa[3];
+    char out[64];
+    int n = 0;
+    while (ip[n] != 0 && n < 46) {
+        out[n] = ip[n];
+        ++n;
+    }
+    out[n++] = ':';
+    char digits[8];
+    int m = 0;
+    if (plen == 0) {
+        digits[m++] = '0';
+    }
+    while (plen > 0) {
+        digits[m++] = (char)('0' + (plen % 10));
+        plen /= 10;
+    }
+    while (m > 0) {
+        out[n++] = digits[--m];
+    }
+    return (slot_t)t_sys_str(out, (int64_t)n);
+}
+
+static int t_net_hex_digit(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+static char *t_net_hex_decode(const char *src, int64_t *out_len) {
+    int64_t n = t_sys_len(src);
+    char *out = (char *)t_alloc((t_u64)(n / 2 + 1));
+    if (out == 0) {
+        return 0;
+    }
+    int64_t k = 0;
+    int half = -1;
+    for (int64_t i = 0; i < n; ++i) {
+        char ch = src[i];
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+            continue;
+        }
+        int d = t_net_hex_digit(ch);
+        if (d < 0) {
+            return 0;
+        }
+        if (half < 0) {
+            half = d;
+        } else {
+            out[k++] = (char)(half * 16 + d);
+            half = -1;
+        }
+    }
+    if (half >= 0) {
+        return 0;
+    }
+    *out_len = k;
+    return out;
+}
+
+static slot_t t_net_hex_encode(const char *src, int64_t n) {
+    static const char digits[17] = "0123456789abcdef";
+    char *out = (char *)t_alloc((t_u64)(n * 2 + 1));
+    if (out == 0) {
+        t_net_fail("net: out of memory");
+        return 0;
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        out[i * 2] = digits[ch >> 4];
+        out[i * 2 + 1] = digits[ch & 15];
+    }
+    return (slot_t)t_sys_str(out, n * 2);
+}
+
+#endif /* _WIN32 sockets */
 
 static t_sys_wstr *t_sys_arg_str(slot_t a) { return (t_sys_wstr *)(intptr_t)a; }
 
 slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)c;
-    static char path[T_SYS_PATH];
+    char path[T_SYS_PATH];
     slot_t err = 0;
     t_sys_wstr *sa = t_sys_arg_str(a);
     t_sys_wstr *sb = t_sys_arg_str(b);
+    t_sys_wstr *sc = t_sys_arg_str(c);
 
     if (op == T_SYS_FS_NORMALIZE) {
         {
-            static char out[T_SYS_PATH];
+            char out[T_SYS_PATH];
             if (t_sys_norm(sa != 0 ? sa->data : "", out, T_SYS_PATH) != 0) {
                 return t_sys_err("InvalidPath", "cannot normalize path", sa != 0 ? sa->data : "");
             }
@@ -3251,7 +3506,7 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_FS_JOIN) {
         {
-            static char out[T_SYS_PATH];
+            char out[T_SYS_PATH];
             const char *x = sa != 0 ? sa->data : "";
             const char *y = sb != 0 ? sb->data : "";
             t_sys_copy(out, T_SYS_PATH, x);
@@ -3868,6 +4123,228 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             ExitProcess((unsigned int)a);
             return 0;
     }
+#if defined(_WIN32)
+    else if (op == T_SYS_NET_CONNECT || op == T_SYS_NET_LISTEN || op == T_SYS_NET_UDP_BIND) {
+        {
+            const char *spec = sa != 0 ? sa->data : "";
+            char addr[16];
+            int len = 0;
+            int socktype = op == T_SYS_NET_UDP_BIND ? T_SOCK_DGRAM : T_SOCK_STREAM;
+            if (t_net_init() != 0) {
+                t_net_fail("net: WSAStartup failed");
+                return 0;
+            }
+            if (t_net_resolve(spec, socktype, addr, &len) != 0) {
+                t_net_fail("net: cannot resolve address");
+                return 0;
+            }
+            unsigned long long s = socket(T_AF_INET, socktype, 0);
+            if (s == T_NET_INVALID) {
+                t_net_fail("net: socket() failed");
+                return 0;
+            }
+            if (op == T_SYS_NET_CONNECT) {
+                if (connect(s, addr, len) != 0) {
+                    closesocket(s);
+                    t_net_fail("net: connect failed");
+                    return 0;
+                }
+            } else if (bind(s, addr, len) != 0) {
+                closesocket(s);
+                t_net_fail("net: bind failed");
+                return 0;
+            }
+            if (op == T_SYS_NET_LISTEN && listen(s, 64) != 0) {
+                closesocket(s);
+                t_net_fail("net: listen failed");
+                return 0;
+            }
+            int64_t id = t_net_add(s);
+            if (id < 0) {
+                t_net_fail("net: too many open sockets");
+                return 0;
+            }
+            return (slot_t)id;
+        }
+    }
+    else if (op == T_SYS_NET_ACCEPT) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: accept on a closed handle");
+                return 0;
+            }
+            char addr[16];
+            for (int i = 0; i < 16; ++i) {
+                addr[i] = 0;
+            }
+            int len = 16;
+            unsigned long long c = accept(s, addr, &len);
+            if (c == T_NET_INVALID) {
+                t_net_fail("net: accept failed");
+                return 0;
+            }
+            int64_t id = t_net_add(c);
+            if (id < 0) {
+                t_net_fail("net: too many open sockets");
+                return 0;
+            }
+            return (slot_t)id;
+        }
+    }
+    else if (op == T_SYS_NET_SEND || op == T_SYS_NET_SEND_HEX) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: send on a closed handle");
+                return 0;
+            }
+            const char *data = sb != 0 ? sb->data : "";
+            int64_t n = sb != 0 ? (int64_t)sb->len : 0;
+            if (op == T_SYS_NET_SEND_HEX) {
+                char *decoded = t_net_hex_decode(data, &n);
+                if (decoded == 0) {
+                    t_net_fail("net: tcp_send_hex expects hex digits");
+                    return 0;
+                }
+                data = decoded;
+            }
+            int64_t sent = 0;
+            while (sent < n) {
+                int put = send(s, data + sent, (int)(n - sent), 0);
+                if (put <= 0) {
+                    t_net_fail("net: send failed");
+                    return (slot_t)sent;
+                }
+                sent += put;
+            }
+            return (slot_t)sent;
+        }
+    }
+    else if (op == T_SYS_NET_RECV || op == T_SYS_NET_RECV_HEX) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: recv on a closed handle");
+                return 0;
+            }
+            int64_t max = (int64_t)b;
+            if (max <= 0) {
+                max = 65536;
+            }
+            char *buf = (char *)t_alloc((t_u64)max + 1);
+            if (buf == 0) {
+                t_net_fail("net: out of memory");
+                return 0;
+            }
+            int got = recv(s, buf, (int)max, 0);
+            if (got < 0) {
+                t_net_fail("net: recv failed");
+                return 0;
+            }
+            if (op == T_SYS_NET_RECV_HEX) {
+                return t_net_hex_encode(buf, (int64_t)got);
+            }
+            return (slot_t)t_sys_str(buf, (int64_t)got);
+        }
+    }
+    else if (op == T_SYS_NET_CLOSE) {
+        {
+            int64_t id = (int64_t)a;
+            unsigned long long s = t_net_get(id);
+            if (s != 0) {
+                closesocket(s);
+                t_net_drop(id);
+            }
+            return 0;
+        }
+    }
+    else if (op == T_SYS_NET_SET_TIMEOUT) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: set_timeout on a closed handle");
+                return 0;
+            }
+            unsigned int ms = (unsigned int)b;
+            if (ms == 0) {
+                ms = 1;
+            }
+            setsockopt(s, T_SOL_SOCKET, T_SO_RCVTIMEO, (const char *)&ms, 4);
+            setsockopt(s, T_SOL_SOCKET, T_SO_SNDTIMEO, (const char *)&ms, 4);
+            return 0;
+        }
+    }
+    else if (op == T_SYS_NET_LOCAL_ADDR || op == T_SYS_NET_PEER_ADDR) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: address lookup on a closed handle");
+                return 0;
+            }
+            return t_net_addr_str(s, op == T_SYS_NET_PEER_ADDR);
+        }
+    }
+    else if (op == T_SYS_NET_UDP_SEND) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: udp_send on a closed handle");
+                return 0;
+            }
+            const char *spec = sb != 0 ? sb->data : "";
+            const char *data = sc != 0 ? sc->data : "";
+            int64_t n = sc != 0 ? (int64_t)sc->len : 0;
+            char addr[16];
+            int len = 0;
+            if (t_net_resolve(spec, T_SOCK_DGRAM, addr, &len) != 0) {
+                t_net_fail("net: udp_send cannot resolve address");
+                return 0;
+            }
+            int put = sendto(s, data, (int)n, 0, addr, len);
+            if (put < 0) {
+                t_net_fail("net: udp_send failed");
+                return 0;
+            }
+            return (slot_t)put;
+        }
+    }
+    else if (op == T_SYS_NET_UDP_RECV) {
+        {
+            unsigned long long s = t_net_get((int64_t)a);
+            if (s == 0) {
+                t_net_fail("net: udp_recv on a closed handle");
+                return 0;
+            }
+            int64_t max = (int64_t)b;
+            if (max <= 0) {
+                max = 65536;
+            }
+            char *buf = (char *)t_alloc((t_u64)max + 1);
+            if (buf == 0) {
+                t_net_fail("net: out of memory");
+                return 0;
+            }
+            char from[16];
+            for (int i = 0; i < 16; ++i) {
+                from[i] = 0;
+            }
+            int from_len = 16;
+            int got = recvfrom(s, buf, (int)max, 0, from, &from_len);
+            if (got < 0) {
+                t_net_fail("net: udp_recv failed");
+                return 0;
+            }
+            return (slot_t)t_sys_str(buf, (int64_t)got);
+        }
+    }
+#else
+    else if (op >= T_SYS_NET_CONNECT && op <= T_SYS_NET_UDP_RECV) {
+        const char *netmsg = "net: sockets are not wired for this target yet";
+        wang_fail(netmsg, t_sys_len(netmsg));
+        return 0;
+    }
+#endif
     else {
             return t_sys_err("IoError", "unknown sys operation", "");
     }}

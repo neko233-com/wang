@@ -13,12 +13,14 @@
 
 改动某能力前，先读完对应 spec；spec 缺失或与源码冲突时，先补 spec 再写代码。
 
-## 开发流程：OpenAgentRule（取代 OpenSpec）
+## 开发流程：OAR 可选，语言本身不依赖它
 
-- 全局规则 `C:\Users\14170\.agent-rule`，项目规则 `agent-rule/`（`project.json` / `project.md` / `specs` / `changes` / `archive`）。`openspec/` 已删除，任何路径引用一律用 `agent-rule/`。
-- 默认快路：`oar start <id> --capability <cap> --scope "<glob>"` → 改代码 → 跑门禁 → `oar ship <id> --fast`。只有跨模块/高风险/需评审备选方案才 `oar propose --full`。
-- 并行车道先用 `--scope` 声明文件归属，`oar graph --strict` 查重叠与依赖环。
-- 交付前：`oar sync --check`、`oar validate --all`、`oar graph --strict`、`oar doctor` 必须全过。
+- **解耦前提**：`oar`（OpenAgentRule）只是可选的规格/变更工具，不是语言的一部分。`cargo`、`wang` 子命令、CI 与发布脚本**不得**调用 `oar`；机器上没装 `oar` 时所有门禁照常可跑。
+- 脚手架用语言自带命令：`wang new <dir> [--lib] [--template default|plugin]`，或往已有目录（例如刚 `git init` 的目录）里生成工程用 `wang init [dir] [--lib] [--template plugin]`。
+- 想用 OAR 管规格时：全局规则 `C:\Users\14170\.agent-rule`，项目规则 `agent-rule/`（`project.json` / `project.md` / `specs` / `changes` / `archive`）。`openspec/` 已删除，路径引用一律用 `agent-rule/`。
+- 用 OAR 时的快路：`oar start <id> --capability <cap> --scope "<glob>"` → 改代码 → 跑门禁 → `oar ship <id> --fast`；跨模块/高风险/需评审备选方案才 `oar propose --full`。
+- 并行车道用 `--scope` 声明文件归属，`oar graph --strict` 查重叠与依赖环（仅在采用 OAR 时）。
+- 采用 OAR 时交付前跑 `oar sync --check`、`oar validate --all`、`oar graph --strict`、`oar doctor`；这些命令不是语言仓库的构建前置条件。
 
 ## 改动纪律
 
@@ -26,7 +28,8 @@
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），短名 `i64` / `f64` 仅为旧代码兼容；class 字段以 `;` 结束，逗号仅兼容旧代码；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；AOT（wang2cpp）与其他后端必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
-- AOT 现状（截至 2026-12-07 构建实测）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；门禁以稳定快照为准，后端对齐回归不得回退。AOT `net.tcp_*` / `net.udp_*` 与 `ws.*`（`ws://`）已内置 C++ socket/WebSocket 实现并实测；`wss://` / TLS 必须显式报错，不得静默成功。`uuid.*` / `crypto.*` / `compress.*` 已内置 C++ 运行时（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 当前在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
+- AOT 现状（截至 2026-12-10 构建实测；`wang test . --native` 228 passed / 0 failed / 38 files，与解释器套件同数）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；`wang test . --native` 覆盖 `*.test.wang`，`stdlib/tests` 全绿。Cranelift 自研 PE 链接器路径已支持：`task.spawn`（Cranelift 直出 thunk + `CreateThread`，堆分配加临界区，多线程安全）、`net.tcp_connect/tcp_send/tcp_recv/tcp_send_hex/tcp_recv_hex/tcp_listen/tcp_accept/net.close/net.set_timeout/net.local_addr/net.peer_addr/udp_bind/udp_send/udp_recv`（winsock2 + `getaddrinfo`，本机回环实测 echo 通过）、`channel.*` 有界队列、`task.cancel`/`token.cancel`（取消在 sleep/通道阻塞点自杀式退出线程）。`wss://` / TLS 必须显式报错，不得静默成功；`ws.*` 目前仍只在 wang2cpp 路径可用，自研链接器路径调用会显式报未实现。`uuid.*` / `crypto.*` / `compress.*` 已内置（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
+- **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
 - 新增内置函数 / 命名空间：先在 `docs/stdlib.md` 登记签名与行为，再实现。
 - 报错文案是接口的一部分：改错误提示前检查是否被测试或文档引用。
 

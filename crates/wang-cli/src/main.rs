@@ -245,6 +245,19 @@ enum Command {
         #[arg(long)]
         template: Option<String>,
     },
+    /// Scaffold a package into an existing directory (keeps `.git` and other
+    /// files already there; `wang new` insists on an empty path).
+    Init {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        lib: bool,
+        /// Scaffold template: `default` (minimal package) or `plugin`
+        #[arg(long)]
+        template: Option<String>,
+    },
+    /// List AOT build targets and whether a cross C compiler is configured.
+    Targets,
     /// Resolve and download git tag dependencies.
     Get {
         #[arg(default_value = ".")]
@@ -425,6 +438,8 @@ fn main() {
         ),
         Command::Task { name, args, list } => cmd_task(&path_of("."), name.as_deref(), &args, list),
         Command::New { path, lib, template } => cmd_new(&path, lib, template.as_deref()),
+        Command::Init { path, lib, template } => cmd_init(&path, lib, template.as_deref()),
+        Command::Targets => cmd_targets(),
         Command::Get { path, update } => cmd_get(&path, update),
         Command::Add {
             name,
@@ -1588,21 +1603,88 @@ fn package_name(raw: &str) -> String {
 
 fn cmd_new(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String> {
     match template.unwrap_or("default") {
-        "default" | "app" => scaffold_default(path, lib),
-        "plugin" => scaffold_plugin(path),
+        "default" | "app" => scaffold_default(path, lib, false),
+        "plugin" => scaffold_plugin(path, false),
         other => Err(format!("unknown template `{other}`; use default or plugin")),
     }
 }
 
-fn ensure_empty_target(path: &Path) -> Result<(), String> {
-    if path.exists() && path.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
+/// `wang init`: same scaffold as `wang new`, but allowed in a directory that
+/// already holds files (a fresh `git init` leaves `.git` behind, which `new`
+/// treats as non-empty). Refuses only when a `wang.toml` is already present.
+fn cmd_init(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String> {
+    if path.join("wang.toml").exists() {
+        return Err(format!("{} already contains a wang.toml", path.display()));
+    }
+    std::fs::create_dir_all(path).map_err(|e| format!("cannot create {}: {}", path.display(), e))?;
+    match template.unwrap_or("default") {
+        "default" | "app" => scaffold_default(path, lib, true),
+        "plugin" => scaffold_plugin(path, true),
+        other => Err(format!("unknown template `{other}`; use default or plugin")),
+    }
+}
+
+fn cmd_targets() -> Result<(), String> {
+    // Short names mirror wang-aot::parse_target, so what is printed here is
+    // exactly what `--target <name>` accepts.
+    let targets: [(&str, &str, &str); 10] = [
+        ("windows", "x86_64-pc-windows-msvc", "host / in-tree PE linker"),
+        ("windows-arm64", "aarch64-pc-windows-msvc", "cross C compiler"),
+        ("linux", "x86_64-unknown-linux-gnu", "cross C compiler"),
+        ("linux-arm64", "aarch64-unknown-linux-gnu", "cross C compiler"),
+        ("macos", "aarch64-apple-darwin", "cross C compiler"),
+        ("macos-x64", "x86_64-apple-darwin", "cross C compiler"),
+        ("android", "aarch64-linux-android", "cross C compiler + NDK"),
+        ("android-x64", "x86_64-linux-android", "cross C compiler + NDK"),
+        ("ios", "aarch64-apple-ios", "cross C compiler + Xcode"),
+        ("wasm", "wasm32-unknown-unknown", "separate `wang build --target wasm`"),
+    ];
+    let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    println!("wang targets (host {})", host);
+    println!("{:<14} {:<30} {}", "name", "triple", "toolchain");
+    for (name, triple, toolchain) in targets {
+        let ready = if toolchain.starts_with("host") {
+            "ready".to_string()
+        } else if toolchain.starts_with("separate") {
+            "see note".to_string()
+        } else {
+            match cross_compiler_for(triple) {
+                Some(cc) => format!("ready: {cc}"),
+                None => "missing compiler".to_string(),
+            }
+        };
+        println!("{:<14} {:<30} {} ({})", name, triple, ready, toolchain);
+    }
+    println!();
+    println!("set TARGET_CC (or CC_<triple with _>) to point at a cross C compiler,");
+    println!("e.g. TARGET_CC=clang or CC_aarch64_linux_android=$NDK/.../aarch64-linux-android21-clang");
+    Ok(())
+}
+
+fn cross_compiler_for(triple: &str) -> Option<String> {
+    let key = format!("CC_{}", triple.replace('-', "_").replace('.', "_"));
+    for name in [key.as_str(), "TARGET_CC", "CC"] {
+        if let Ok(value) = std::env::var(name) {
+            if !value.trim().is_empty() {
+                return Some(format!("{name}={value}"));
+            }
+        }
+    }
+    None
+}
+
+fn ensure_empty_target(path: &Path, allow_existing: bool) -> Result<(), String> {
+    if !allow_existing
+        && path.exists()
+        && path.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false)
+    {
         return Err(format!("{} already exists and is not empty", path.display()));
     }
     Ok(())
 }
 
-fn scaffold_default(path: &Path, lib: bool) -> Result<(), String> {
-    ensure_empty_target(path)?;
+fn scaffold_default(path: &Path, lib: bool, allow_existing: bool) -> Result<(), String> {
+    ensure_empty_target(path, allow_existing)?;
     std::fs::create_dir_all(path.join("src"))
         .map_err(|e| format!("cannot create {}: {}", path.display(), e))?;
     let name = path
@@ -1637,8 +1719,8 @@ fn scaffold_default(path: &Path, lib: bool) -> Result<(), String> {
 /// Scaffold a runnable hot-reload plugin: workspace descriptor, package
 /// manifest with build hooks, entry, hot-swappable module, `*.test.wang`
 /// suite and lifecycle hook scripts.
-fn scaffold_plugin(path: &Path) -> Result<(), String> {
-    ensure_empty_target(path)?;
+fn scaffold_plugin(path: &Path, allow_existing: bool) -> Result<(), String> {
+    ensure_empty_target(path, allow_existing)?;
     for dir in ["src", "tests", "scripts"] {
         std::fs::create_dir_all(path.join(dir))
             .map_err(|_e| format!("cannot create {dir}: {}", path.display()))?;

@@ -182,7 +182,7 @@
 | `thread.available_parallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
 | `thread.yield_now` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `wang func` 队列 |
 
-`thread.*` 在 native 解释器与 `build-cpp` AOT 可用；Cranelift `build-bin` 核心子集尚未覆盖，遇到会构建期报错。
+`thread.*` 在 native 解释器、`build-cpp` AOT 与 Cranelift `build-bin`（Windows x64）可用；`thread.spawn` 走 Win32 `CreateThread`，堆分配带临界区，跨线程安全。
 
 ### 8.2 `channel`、`task`、`cancel`
 
@@ -222,6 +222,7 @@ fn main() {
 ## 9. `net` 网络（仅 native）
 
 句柄（handle）为整数标识；`net.close` 释放句柄。wasm 运行时整组不可用。
+AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前只在 Windows x64 有 winsock2 实现，交叉到其它平台时这些函数在运行期返回 `net: sockets are not wired for this target yet`（详见 `docs/cross-compilation.md` 7.4）。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|

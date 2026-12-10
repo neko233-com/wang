@@ -472,6 +472,49 @@ cargo check --workspace
 
 新增 AOT 特性时，至少补一个“解释器输出 == AOT 输出”的用例；错误路径要断言构建失败与错误分类，而不是只看退出码。
 
+## 9.5 自研 PE 链接器阶段的四个坑（2026-12-10 实测）
+
+这一阶段的四条结论都是实测踩出来的，改动 `runtime.c` / `runtime_types.c` / `linker/coff.rs` 时不要回退。
+
+1. **`task.spawn` 的 thunk 必须在模块内生成**。早先靠 C 侧导出 `wang_task_thunk_N`，自研链接器没有 C 编译步骤，这些符号变成未解析导入，link 直接失败；走 `cl` 又撞 `wang_rt_free_str` 的 LNK2001。正解是用 `Context` + `FunctionBuilder` 在模块里定义 `Linkage::Local` 的 thunk：从 `raw + 8*(i+1)` 取参数，按 `cl_type` 做 `ireduce(I8)` / `bitcast(F64)` 后调目标函数。注意 cranelift 0.138 里 `MemFlags` 是 interned handle，`load`/`bitcast` 要传 `MemFlagsData`。
+2. **freestanding 段必须自带线程实现**。`runtime.c` 里真正的线程代码在 `#ifndef WANG_FREESTANDING` 分支，而自研链接器只吃 freestanding obj；不补就会静默走 no-op stub，协程一个 worker 都不跑。现在 freestanding 段用 Win32 `CreateThread`/`WaitForSingleObject` 实现 `wang_task_ctx_new`/`spawn`/`join`/`done`，`cancel` 仍为 0（无协作取消）。
+3. **多线程下堆必须加锁**。全局 bump arena + free list 无锁，两个 worker 并发分配会写坏堆（表现为第二 tick 就 AV）。`InterlockedCompareExchange` 作自旋锁在 x64 上不可行——MSVC 内联它、kernel32 不导出该名字，进程直接 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`。改用 `InitializeCriticalSection`/`EnterCriticalSection`/`LeaveCriticalSection` + 64 字节静态 `RTL_CRITICAL_SECTION` 缓冲，原函数改名 `*_unlocked` 再包锁。
+4. **`__ImageBase` 必须解析为 RVA 0**。MSVC 对静态数组用 `lea reg,[rip+__ImageBase]` + `ADDR32NB`(RVA) 寻址；链接器若把 `__ImageBase` 当成 `runtime.c` 里那个同名 C 变量（`.data` 里的地址），`t_sys_handles[id-1]` 会算成 `基址 + 0x13B08 + id*8`，必然 AV。现象很有欺骗性：单独调 `sys.fs_close(h)` 必崩，加两行打印又"自愈"。修法是在 `resolve_sym()` 开头特判 `__ImageBase → Defined(0)`。
+5. **导入目录里 DLL 名必须整体先写**。原实现把 DLL 名字符串和 20 字节 descriptor 交错追加（name0, desc0, name1, desc1…），加载器按固定 20 字节步长遍历，第二个 DLL 的 descriptor 落到名字串中间 → 该 DLL 的导入永不解析，IAT 里留着链接期写的 name RVA，第一次 `call WSAStartup` 就跳到 `.idata` 里 AV。现在先写全部 DLL 名，再连续写描述符数组（4 字节对齐）+ 20 字节 NULL 终止符。
+
+### 跳转表
+
+MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早先受高基址（`0x1_4000_0000`）截断影响不可用。现在基址固定 `0x400000` 且 ADDR32 按 VA 重定位，理论上已可用；`t_json_kind`/base64 等 4-case switch 路径在各 native 用例中未再崩溃。仍保守：新增 C 侧密集 switch 先用 if 链，等专门探针覆盖后再放开。
+
+### 当前 native 覆盖面（2026-12-10）
+
+- `wang test . --native -j 8`：228 passed, 0 failed, 0 unsupported, 38 file(s)，与解释器套件同数。
+- `wang test crates\wang-core\stdlib\tests --native`：41 passed, 0 failed, 0 unsupported, 6 file(s)。
+- 有界 `channel`（create/send/try_send/receive/try_receive/receive_or/close/closed/len/capacity）在 freestanding 段落地：每通道独立临界区 + 1 ms 轮询，不需要 CRT 条件变量。
+- `task.cancel` / `token.cancel` 从 no-op 变成真语义：token 是共享 arena 上的 64 位标志，任务在 `time.sleep_ms` 与通道阻塞点轮询；被取消的任务自行 `ExitThread` 并把 `done` 置位，`task.join()` 立刻返回，不再死锁（此前 `examples/tests.test.wang` 会挂在这里）。
+- `reflect.field_set` 对裸标识符接收者可用：checker 不给调用实参节点写类型时，回退到 `FnState` 记录的字面声明类型。
+- `fs.open_writer` / `Writer.write_chunk` / `Reader.read_chunk` 等把句柄包进类实例的封装，native 与解释器输出一致。
+- `net.*` 全量（TCP connect/listen/accept/send/recv + hex 变体、UDP、timeout、local/peer addr、close）本机回环 echo 端到端通过；仅 Windows/winsock2，交叉目标见 `docs/cross-compilation.md` 7.4。
+- `task.spawn` 多线程在 `examples/coroutine.wang` native 下全部 worker 事件可达（交错顺序不保证）。
+
+### 内存与释放（2026-12-10 实测，`WANG_AOT_MEMSTATS=1`）
+
+探针：`while i < 200000 { let s = "x" + "{i}"; total += s.len(); }`，native 构建。
+
+| 状态 | alloc_bytes | free_bytes | cur_bytes | peak_bytes |
+|---|---|---|---|---|
+| 加临时串回收前 | 67,200,336 | 224 | 67,200,112 | 67,200,336 |
+| 加临时串回收后 | 48,000,336 | 44,800,224 | 3,200,112 | 3,200,336 |
+
+做法：`FnState.temps` 记录"本次语句 lowering 自己分配出来的字符串"（字面量、插值结果、concat 结果）。字符串 `a + b` 一定会拷进新缓冲区，所以两个操作数里属于本次 lowering 的那些在 call 返回后即可 `wang_rt_free_str`；`s = s + rhs` 的 in-place 路径同样释放 rhs 临时值。来自变量的操作数是借用，绝不释放。
+
+剩余 3.2 MB 是"每个迭代把新串存进同一个局部变量、旧值无人回收"的部分——`let` 重绑定的槽值回收需要逃逸分析/ARC，当前 `[partial]`，见 `PLAN-2.0.md`。
+
+性能对照（Windows x64，debug CLI，同机同参）：
+
+- 计算密集探针：native 96 ms vs 解释器 1,179 ms（约 12 倍）。
+- `examples/tour.wang`：native 74–79 ms vs 解释器 75–98 ms——两者都被进程启动与容器/json/yaml 初始化主导，stdout 逐字节一致。
+
 ## 10. 后续
 
 - `main(args: [string])` 与 `os.args()`；

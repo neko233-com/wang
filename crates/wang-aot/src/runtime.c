@@ -125,7 +125,7 @@ static int fs_size_class(fs_size_t n) {
     return 4;
 }
 
-static fs_ptr fs_alloc_raw(fs_size_t n, int kind) {
+static fs_ptr fs_alloc_raw_unlocked(fs_size_t n, int kind) {
     n = (n + 15u) & ~(fs_size_t)15u;
     int c0 = fs_size_class(n);
     if (kind == 1 && c0 < FS_FREELIST_CLASSES - 1) {
@@ -171,7 +171,7 @@ static fs_ptr fs_alloc_raw(fs_size_t n, int kind) {
     return (fs_ptr)(h + 1);
 }
 
-static void fs_free(fs_ptr ptr) {
+static void fs_free_unlocked(fs_ptr ptr) {
     if (ptr == 0) {
         return;
     }
@@ -190,6 +190,44 @@ static void fs_free(fs_ptr ptr) {
     fs_record_free(sizeof(FsHdr) + h->size);
 }
 
+/* The bump arena + free lists are process-global state, so worker threads
+ * (`wang func`) racing on allocation corrupted it and crashed on the second
+ * tick. Serialize allocation with a kernel32 spin lock; the critical sections
+ * here are a handful of pointer writes, so spinning beats a mutex. */
+/* kernel32 exports the critical-section pair on x64 (the Interlocked*
+ * intrinsics are inlined by MSVC and not exported, which is what tripped
+ * STATUS_ENTRYPOINT_NOT_FOUND). 64 bytes covers RTL_CRITICAL_SECTION. */
+extern void InitializeCriticalSection(fs_ptr cs);
+extern void EnterCriticalSection(fs_ptr cs);
+extern void LeaveCriticalSection(fs_ptr cs);
+
+static fs_u64 fs_heap_cs[8];
+
+static void fs_heap_enter(void) {
+    static volatile fs_i32 ready = 0;
+    if (ready == 0) {
+        InitializeCriticalSection(fs_heap_cs);
+        ready = 1;
+    }
+    EnterCriticalSection(fs_heap_cs);
+}
+
+static void fs_heap_leave(void) {
+    LeaveCriticalSection(fs_heap_cs);
+}
+
+static fs_ptr fs_alloc_raw(fs_size_t n, int kind) {
+    fs_heap_enter();
+    fs_ptr p = fs_alloc_raw_unlocked(n, kind);
+    fs_heap_leave();
+    return p;
+}
+
+static void fs_free(fs_ptr ptr) {
+    fs_heap_enter();
+    fs_free_unlocked(ptr);
+    fs_heap_leave();
+}
 /* Shared heap entry points used by runtime_types.c: the types-side strings
  * and containers allocate on the same free-list arena as the fs side, so
  * temporaries released back here are recycled by a later allocation instead
@@ -1072,31 +1110,412 @@ void wang_println_bool(fs_i64 value) {
 
 /* Unused in the hello subset: defined as stubs so every declared symbol
  * resolves. Channels/tasks/tokens are not functional under freestanding v1. */
-fs_i64 wang_channel_create(fs_i64 c) { (void)c; return 0; }
-fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) { (void)h; (void)v; return 0; }
-fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) { (void)h; (void)v; return 0; }
-fs_i64 wang_channel_receive(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_channel_try_receive(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_channel_receive_or(fs_i64 h, fs_i64 fb) { (void)h; return fb; }
-fs_i64 wang_channel_close(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_channel_closed(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_channel_len(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_channel_capacity(fs_i64 h) { (void)h; return 0; }
-fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
-    (void)n; (void)a0; (void)a1; (void)a2; (void)a3; return 0;
+/* Bounded channels. The hosted runtime uses a condvar; freestanding keeps the
+ * same semantics with a per-channel critical section plus 1 ms polling, which
+ * needs no CRT and matches the interpreter for send/receive/close ordering. */
+void wang_fail(const char *ptr, fs_size_t len);
+static int fs_task_should_stop(void);
+extern void InitializeCriticalSection(fs_ptr cs);
+extern void EnterCriticalSection(fs_ptr cs);
+extern void LeaveCriticalSection(fs_ptr cs);
+
+typedef struct FsChan {
+    fs_i64 cap;
+    fs_i64 len;
+    fs_i64 head;
+    volatile fs_i64 closed;
+    volatile fs_i64 cancelled_ok;
+    fs_i64 *data;
+    fs_i64 cs[8]; /* opaque RTL_CRITICAL_SECTION (40 bytes, 8-aligned) */
+} FsChan;
+
+static FsChan *fs_chan(fs_i64 h) { return (FsChan *)(fs_size_t)h; }
+
+fs_i64 wang_channel_create(fs_i64 c) {
+    if (c < 1) {
+        c = 1;
+    }
+    if (c > 1000000) {
+        c = 1000000;
+    }
+    FsChan *ch = (FsChan *)wang_rt_alloc(sizeof(FsChan));
+    if (ch == 0) {
+        return 0;
+    }
+    ch->cap = c;
+    ch->len = 0;
+    ch->head = 0;
+    ch->closed = 0;
+    ch->cancelled_ok = 0;
+    ch->data = (fs_i64 *)wang_rt_alloc((fs_size_t)c * sizeof(fs_i64));
+    if (ch->data == 0) {
+        wang_rt_free(ch);
+        return 0;
+    }
+    InitializeCriticalSection((fs_ptr)ch->cs);
+    return (fs_i64)(fs_size_t)ch;
 }
-fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) { (void)e; (void)ctx; (void)tok; return 0; }
-fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) { (void)e; (void)ctx; return 0; }
-fs_i64 wang_task_cancel(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_task_join(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_task_done(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_task_completed(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_task_cancelled(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_token_new(void) { return 0; }
-fs_i64 wang_token_cancel(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_token_cancelled(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_token_check(fs_i64 h) { (void)h; return 0; }
-fs_i64 wang_cancel_check(void) { return 0; }
+
+fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    fs_i64 ok = 0;
+    EnterCriticalSection((fs_ptr)ch->cs);
+    if (!ch->closed && ch->len < ch->cap) {
+        ch->data[(ch->head + ch->len) % ch->cap] = v;
+        ch->len += 1;
+        ok = 1;
+    }
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return ok;
+}
+
+fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    for (;;) {
+        if (wang_channel_try_send(h, v)) {
+            return 1;
+        }
+        EnterCriticalSection((fs_ptr)ch->cs);
+        fs_i64 closed = ch->closed;
+        LeaveCriticalSection((fs_ptr)ch->cs);
+        if (closed) {
+            const char *msg = "send on closed channel";
+            wang_fail(msg, 24);
+            return 0;
+        }
+        if (fs_task_should_stop()) {
+            return 0;
+        }
+        Sleep(1);
+    }
+}
+
+fs_i64 wang_channel_try_receive(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    fs_i64 value = 0;
+    EnterCriticalSection((fs_ptr)ch->cs);
+    if (ch->len > 0) {
+        value = ch->data[ch->head];
+        ch->head = (ch->head + 1) % ch->cap;
+        ch->len -= 1;
+    }
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return value;
+}
+
+fs_i64 wang_channel_receive(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    for (;;) {
+        EnterCriticalSection((fs_ptr)ch->cs);
+        if (ch->len > 0) {
+            fs_i64 value = ch->data[ch->head];
+            ch->head = (ch->head + 1) % ch->cap;
+            ch->len -= 1;
+            LeaveCriticalSection((fs_ptr)ch->cs);
+            return value;
+        }
+        fs_i64 closed = ch->closed;
+        LeaveCriticalSection((fs_ptr)ch->cs);
+        if (closed) {
+            return 0;
+        }
+        if (fs_task_should_stop()) {
+            return 0;
+        }
+        Sleep(1);
+    }
+}
+
+fs_i64 wang_channel_receive_or(fs_i64 h, fs_i64 fb) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return fb;
+    }
+    fs_i64 got = 0;
+    EnterCriticalSection((fs_ptr)ch->cs);
+    fs_i64 has = ch->len > 0;
+    if (has) {
+        got = ch->data[ch->head];
+        ch->head = (ch->head + 1) % ch->cap;
+        ch->len -= 1;
+    }
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return has ? got : fb;
+}
+
+fs_i64 wang_channel_close(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    EnterCriticalSection((fs_ptr)ch->cs);
+    ch->closed = 1;
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return 1;
+}
+
+fs_i64 wang_channel_closed(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    EnterCriticalSection((fs_ptr)ch->cs);
+    fs_i64 closed = ch->closed;
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return closed;
+}
+
+fs_i64 wang_channel_len(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    if (ch == 0) {
+        return 0;
+    }
+    EnterCriticalSection((fs_ptr)ch->cs);
+    fs_i64 len = ch->len;
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return len;
+}
+
+fs_i64 wang_channel_capacity(fs_i64 h) {
+    FsChan *ch = fs_chan(h);
+    return ch == 0 ? 0 : ch->cap;
+}
+/* Threaded tasks. These used to be no-op stubs so `wang func f(...)` silently
+ * dropped the worker body: the freestanding object is what the in-tree linker
+ * consumes, so the hosted implementation below never ran in native builds.
+ * CreateThread needs no CRT, and the per-task record lives on the shared
+ * free-list arena (`wang_rt_alloc`), so nothing here pulls in libc. */
+extern fs_handle CreateThread(fs_ptr sa, fs_size_t stack, fs_ptr start, fs_ptr param, fs_dword flags, fs_dword *tid);
+extern fs_dword WaitForSingleObject(fs_handle h, fs_dword ms);
+extern fs_bool CloseHandle(fs_handle h);
+
+typedef void (*fs_task_entry)(fs_ptr);
+
+typedef struct FsTaskRec {
+    fs_handle thread;
+    fs_task_entry entry;
+    fs_ptr ctx;
+    volatile fs_i32 done;
+    volatile fs_i32 cancelled;
+    fs_i64 tok; /* cancellation token pointer, 0 when the task has none */
+    fs_i32 detached;
+} FsTaskRec;
+
+/* Cancellation is cooperative in the interpreter (the scheduler aborts a task
+ * at safe points). Native tasks are real OS threads, so the equivalent safe
+ * point is the blocking primitives: a cancelled task terminates its own thread
+ * the next time it sleeps or checks its token. The current record is kept in a
+ * Win32 TLS slot because several workers run at once. */
+extern fs_dword TlsAlloc(void);
+extern fs_bool TlsSetValue(fs_dword slot, fs_ptr value);
+extern fs_ptr TlsGetValue(fs_dword slot);
+extern void ExitThread(fs_dword code);
+static fs_dword fs_task_tls = 0xFFFFFFFFu;
+
+static FsTaskRec *fs_cur_task(void) {
+    if (fs_task_tls == 0xFFFFFFFFu) {
+        return 0;
+    }
+    return (FsTaskRec *)TlsGetValue(fs_task_tls);
+}
+
+static int fs_task_token_cancelled(FsTaskRec *t) {
+    if (t == 0 || t->tok == 0) {
+        return 0;
+    }
+    return *(volatile fs_i64 *)(fs_size_t)t->tok != 0;
+}
+
+static void fs_task_abort(FsTaskRec *t) {
+    t->cancelled = 1;
+    t->done = 1;
+    if (fs_task_tls != 0xFFFFFFFFu) {
+        TlsSetValue(fs_task_tls, (fs_ptr)0);
+    }
+    if (t->detached) {
+        if (t->thread != 0) {
+            CloseHandle(t->thread);
+        }
+        if (t->ctx != 0) {
+            wang_rt_free(t->ctx);
+        }
+        wang_rt_free(t);
+    }
+    ExitThread(0);
+}
+
+/* True when the running task must stop right now. */
+static int fs_task_should_stop(void) {
+    FsTaskRec *t = fs_cur_task();
+    if (t == 0) {
+        return 0;
+    }
+    if (t->cancelled || fs_task_token_cancelled(t)) {
+        fs_task_abort(t);
+        return 1;
+    }
+    return 0;
+}
+
+static fs_dword fs_task_tramp(fs_ptr raw);
+
+fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
+    fs_i64 *ctx = (fs_i64 *)wang_rt_alloc(5 * sizeof(fs_i64));
+    if (ctx == 0) {
+        return 0;
+    }
+    ctx[0] = n;
+    ctx[1] = a0;
+    ctx[2] = a1;
+    ctx[3] = a2;
+    ctx[4] = a3;
+    return (fs_ptr)ctx;
+}
+
+static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok) {
+    FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
+    if (t == 0) {
+        return 0;
+    }
+    t->entry = (fs_task_entry)(fs_size_t)entry;
+    t->ctx = ctx;
+    t->done = 0;
+    t->cancelled = 0;
+    t->tok = tok;
+    t->detached = detached;
+    t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
+    if (t->thread == 0) {
+        wang_rt_free(t);
+        return 0;
+    }
+    return (fs_i64)(fs_size_t)t;
+}
+
+fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok);
+}
+
+fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) {
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 1, 0);
+}
+
+fs_i64 wang_task_cancel(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    if (t == 0) {
+        return 0;
+    }
+    t->cancelled = 1;
+    return 1;
+}
+
+fs_i64 wang_task_join(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    if (t == 0) {
+        return 0;
+    }
+    if (t->thread != 0) {
+        WaitForSingleObject(t->thread, 0xFFFFFFFFu);
+        CloseHandle(t->thread);
+        t->thread = 0;
+    }
+    return 0;
+}
+
+fs_i64 wang_task_done(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    return t == 0 ? 0 : t->done;
+}
+
+fs_i64 wang_task_completed(fs_i64 h) { return wang_task_done(h); }
+
+fs_i64 wang_task_cancelled(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    if (t == 0) {
+        return 0;
+    }
+    return (t->cancelled || fs_task_token_cancelled(t)) ? 1 : 0;
+}
+
+static fs_dword fs_task_tramp(fs_ptr raw) {
+    FsTaskRec *t = (FsTaskRec *)raw;
+    if (fs_task_tls == 0xFFFFFFFFu) {
+        fs_task_tls = TlsAlloc();
+    }
+    if (fs_task_tls != 0xFFFFFFFFu) {
+        TlsSetValue(fs_task_tls, (fs_ptr)t);
+    }
+    t->entry(t->ctx);
+    t->done = 1;
+    if (fs_task_tls != 0xFFFFFFFFu) {
+        TlsSetValue(fs_task_tls, (fs_ptr)0);
+    }
+    if (t->detached) {
+        CloseHandle(t->thread);
+        wang_rt_free(t->ctx);
+        wang_rt_free(t);
+    }
+    return 0;
+}
+
+/* A token is a single 64-bit flag on the shared arena: 0 = live, 1 = cancelled.
+ * Every task launched with it polls the flag at its blocking safe points. */
+fs_i64 wang_token_new(void) {
+    fs_i64 *flag = (fs_i64 *)wang_rt_alloc(sizeof(fs_i64));
+    if (flag == 0) {
+        return 0;
+    }
+    *flag = 0;
+    return (fs_i64)(fs_size_t)flag;
+}
+
+fs_i64 wang_token_cancel(fs_i64 h) {
+    if (h == 0) {
+        return 0;
+    }
+    *(volatile fs_i64 *)(fs_size_t)h = 1;
+    return 1;
+}
+
+fs_i64 wang_token_cancelled(fs_i64 h) {
+    if (h == 0) {
+        return 0;
+    }
+    return *(volatile fs_i64 *)(fs_size_t)h != 0 ? 1 : 0;
+}
+
+fs_i64 wang_token_check(fs_i64 h) {
+    if (h == 0) {
+        return 0;
+    }
+    if (*(volatile fs_i64 *)(fs_size_t)h != 0) {
+        FsTaskRec *t = fs_cur_task();
+        if (t != 0) {
+            fs_task_abort(t);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+fs_i64 wang_cancel_check(void) {
+    FsTaskRec *t = fs_cur_task();
+    if (t == 0) {
+        return 0;
+    }
+    return fs_task_should_stop() ? 1 : 0;
+}
 /* Real wall clock and sleep. These used to be no-op stubs, so every AOT
  * program that timed its own work printed `ms=0` and every `time.sleep_ms`
  * returned immediately. GetSystemTimeAsFileTime is a VDSO-fast kernel32 call
@@ -1106,6 +1525,11 @@ void wang_sleep_ms(fs_i64 ms) {
         fs_i64 step = ms > 10 ? 10 : ms;
         Sleep((fs_dword)step);
         ms -= step;
+        /* Cancellation safe point: the task ends itself here, which is what
+         * the interpreter does at scheduler yield points. */
+        if (fs_task_should_stop()) {
+            return;
+        }
     }
 }
 
