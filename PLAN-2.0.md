@@ -162,6 +162,8 @@ extern "dwmapi.dll" fn DwmExtendFrameIntoClientArea(hwnd: void*, margins: void*)
 
 ## 7. BlackEngine：引擎本体
 
+**当前状态（2026-12-10）**：仓库已落地在 `C:\Users\14170\Desktop\Code\neko233-Projects\BlackEngine`（首次提交 `BlackEngine@e53e5eb`，尚无 remote），含纯 Wang kernel 骨架——固定步长调度、`Vec3/Transform/Entity/Camera`、层可见性 + near/far 剔除的 draw 列表、3 个 `@test`；`wang run` 与 `wang build-bin --backend native --no-plugins` 输出逐字节一致。渲染后端、资源管线、宿主窗口仍是 `[planned]`，见该仓 `docs/architecture.md`。
+
 | 项 | 决定 |
 | --- | --- |
 | 仓库 | `github.com/neko233-com/BlackEngine`，**独立 Git 仓库，不是 submodule**；wang 仓库只通过 `wang.toml` 的 `git + tag` 依赖消费 |
