@@ -1,0 +1,5 @@
+running 2 test(s) with 1 thread(s)
+test test_add ... ok (<ms>)
+test test_second ... ok (<ms>)
+
+result: 2 passed, 0 skipped, 0 failed, 2 total

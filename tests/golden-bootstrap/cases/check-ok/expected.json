@@ -1,0 +1,26 @@
+{
+  "description": "The checker accepts a class, a function and a call; the interpreter then runs it.",
+  "input": "input.wang",
+  "invocations": [
+    {
+      "name": "check",
+      "args": [
+        "check",
+        "<input>"
+      ],
+      "exit": 0,
+      "stdout": "check.stdout.txt",
+      "stderr": null
+    },
+    {
+      "name": "run",
+      "args": [
+        "run",
+        "<input>"
+      ],
+      "exit": 0,
+      "stdout": "run.stdout.txt",
+      "stderr": null
+    }
+  ]
+}

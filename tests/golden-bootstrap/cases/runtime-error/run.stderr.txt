@@ -1,0 +1,8 @@
+error: runtime error: get index out of bounds
+  --> <case>/input.wang:3:16
+  |
+3 |     io.println(xs.get(3));
+  |                ^^^^^^^^^
+  = note: in `main` at <case>/input.wang:1:1
+
+runtime error

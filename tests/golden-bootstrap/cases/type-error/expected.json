@@ -1,0 +1,16 @@
+{
+  "description": "A type mismatch is reported by the checker with a stable diagnostic.",
+  "input": "input.wang",
+  "invocations": [
+    {
+      "name": "check",
+      "args": [
+        "check",
+        "<input>"
+      ],
+      "exit": 1,
+      "stdout": null,
+      "stderr": "check.stderr.txt"
+    }
+  ]
+}

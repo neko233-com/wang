@@ -1,0 +1,4 @@
+fn main() {
+    let xs: List<int> = list.new();
+    io.println(xs.get(3));
+}

@@ -1,0 +1,16 @@
+{
+  "description": "A malformed declaration produces stable parser diagnostics.",
+  "input": "input.wang",
+  "invocations": [
+    {
+      "name": "check",
+      "args": [
+        "check",
+        "<input>"
+      ],
+      "exit": 1,
+      "stdout": null,
+      "stderr": "check.stderr.txt"
+    }
+  ]
+}

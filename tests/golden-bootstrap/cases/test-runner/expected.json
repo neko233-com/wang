@@ -1,0 +1,18 @@
+{
+  "description": "The test runner discovers and executes @test functions; durations are normalised.",
+  "input": "input.test.wang",
+  "invocations": [
+    {
+      "name": "test",
+      "args": [
+        "test",
+        "<input>",
+        "-j",
+        "1"
+      ],
+      "exit": 0,
+      "stdout": "test.stdout.txt",
+      "stderr": null
+    }
+  ]
+}
