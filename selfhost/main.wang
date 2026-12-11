@@ -1,0 +1,21 @@
+// selfhost: a verifiable Wang-in-Wang subset interpreter.
+// Usage: wang run selfhost/main.wang -- <subset-script.wang>
+
+import os;
+import fs;
+import "lexer.wang" as lex;
+import "parser.wang" as parser;
+import "eval.wang" as eval;
+
+fn main(args: [string]) {
+    let a = os.args();
+    if (a.len() < 1) {
+        io.println("usage: wang run selfhost/main.wang -- <subset-script.wang>");
+        return;
+    }
+    let path = a.get(0);
+    let src = fs.read_text(path);
+    let stmts = parser.parse_program(src);
+    let result = eval.eval_program(stmts);
+    io.println(to_string(result));
+}

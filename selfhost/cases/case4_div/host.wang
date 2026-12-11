@@ -1,0 +1,4 @@
+fn main() {
+    let n = 20 / 3;
+    io.println(n);
+}

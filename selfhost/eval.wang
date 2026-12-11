@@ -1,0 +1,69 @@
+// selfhost subset evaluator: integer arithmetic + variables.
+// Simulation is a pure (program, env) -> value function: no wall clock,
+// no randomness, no global mutable state.
+
+import "lexer.wang" as lex;
+import "parser.wang" as parser;
+
+fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>) -> int64 {
+    let stack: List<int64> = list.new();
+    var i: int32 = 0;
+    while (i < rpn.len()) {
+        let t = rpn.get(i);
+        if (lex.is_num(t)) {
+            stack.push(t.text.to_i64());
+        } else if (lex.is_ident(t)) {
+            if (!env.has(t.text)) {
+                panic("selfhost eval: undefined variable '" + t.text + "'");
+            }
+            stack.push(env.get(t.text));
+        } else if (lex.is_sym(t, "+")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            stack.push(a + b);
+        } else if (lex.is_sym(t, "-")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            stack.push(a - b);
+        } else if (lex.is_sym(t, "*")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            stack.push(a * b);
+        } else if (lex.is_sym(t, "/")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            if (b == 0) {
+                panic("selfhost eval: division by zero");
+            }
+            stack.push(a / b);
+        } else {
+            panic("selfhost eval: bad token '" + t.text + "'");
+        }
+        i += 1;
+    }
+    if (stack.len() != 1) {
+        panic("selfhost eval: malformed expression");
+    }
+    return stack.get(0);
+}
+
+// Returns the value of the last bare expression, or the early `return` value.
+// A `let` statement itself produces no value.
+pub fn eval_program(stmts: List<parser.Stmt>) -> int64 {
+    let env: Map<string, int64> = map.new();
+    var result: int64 = 0;
+    var i: int32 = 0;
+    while (i < stmts.len()) {
+        let s = stmts.get(i);
+        let v = eval_rpn(s.rpn, env);
+        if (s.kind == 1) {
+            env.set(s.name, v);
+        } else if (s.kind == 2) {
+            return v;
+        } else {
+            result = v;
+        }
+        i += 1;
+    }
+    return result;
+}

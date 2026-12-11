@@ -1,0 +1,29 @@
+// Golden tests for the selfhost subset interpreter.
+import "../selfhost/parser.wang" as parser;
+import "../selfhost/eval.wang" as eval;
+
+fn runSrc(src: string) -> int64 {
+    let stmts = parser.parse_program(src);
+    return eval.eval_program(stmts);
+}
+
+@test
+fn selfhost_arith() {
+    assert_eq(runSrc("1+2*3"), 7);
+}
+
+@test
+fn selfhost_let_vars() {
+    assert_eq(runSrc("let a = 2; let b = 3; a + b"), 5);
+}
+
+@test
+fn selfhost_nested_parens() {
+    assert_eq(runSrc("let x = (1 + 2) * (10 - 4); return x;"), 18);
+}
+
+@test
+fn selfhost_precedence_and_div() {
+    assert_eq(runSrc("let n = 20 / 3; n"), 6);
+    assert_eq(runSrc("10 - 2 - 3"), 5);
+}

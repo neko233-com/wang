@@ -1,0 +1,89 @@
+// selfhost subset lexer.
+// Grammar surface: integers, identifiers, + - * / ( ) = ; and the
+// keywords "let" / "return" (lexed as plain identifiers, parsed as keywords).
+// Token kinds: 1 = number, 2 = identifier, 3 = symbol, 4 = EOF.
+
+pub class Token {
+    kind: int32;
+    text: string;
+}
+
+fn is_digit(c: string) -> bool {
+    return "0123456789".contains(c);
+}
+
+fn is_letter(c: string) -> bool {
+    if (c.len() != 1) {
+        return false;
+    }
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".contains(c);
+}
+
+pub fn is_num(t: Token) -> bool {
+    return t.kind == 1;
+}
+
+pub fn is_ident(t: Token) -> bool {
+    return t.kind == 2;
+}
+
+pub fn is_sym(t: Token, s: string) -> bool {
+    return t.kind == 3 && t.text == s;
+}
+
+pub fn is_eof(t: Token) -> bool {
+    return t.kind == 4;
+}
+
+// Returns tokens plus a trailing EOF token. Whitespace is skipped.
+// Any character outside the subset is rejected explicitly (no silent skip).
+pub fn tokenize(src: string) -> List<Token> {
+    let out: List<Token> = list.new();
+    var i: int32 = 0;
+    let n: int32 = src.len() as int32;
+    while (i < n) {
+        let c = src.substr(i, 1);
+        if (c == " " || c == "\t" || c == "\n" || c == "\r") {
+            i += 1;
+            continue;
+        }
+        if (is_digit(c)) {
+            var j: int32 = i;
+            var text = "";
+            while (j < n) {
+                let d = src.substr(j, 1);
+                if (!is_digit(d)) {
+                    break;
+                }
+                text = text + d;
+                j += 1;
+            }
+            out.push(new Token { kind: 1, text: text });
+            i = j;
+            continue;
+        }
+        if (is_letter(c)) {
+            var j: int32 = i;
+            var text = "";
+            while (j < n) {
+                let d = src.substr(j, 1);
+                if (!is_letter(d) && !is_digit(d)) {
+                    break;
+                }
+                text = text + d;
+                j += 1;
+            }
+            out.push(new Token { kind: 2, text: text });
+            i = j;
+            continue;
+        }
+        if (c == "+" || c == "-" || c == "*" || c == "/" || c == "(" || c == ")" || c == "=" || c == ";") {
+            out.push(new Token { kind: 3, text: c });
+            i += 1;
+            continue;
+        }
+        panic("selfhost lexer: unsupported character '" + c + "' at " + to_string(i));
+    }
+    out.push(new Token { kind: 4, text: "" });
+    return out;
+}

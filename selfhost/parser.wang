@@ -1,0 +1,105 @@
+// selfhost subset parser: recursive descent -> Reverse Polish Notation.
+// Keeping expressions as flat token lists avoids recursive class fields,
+// which need a non-null placeholder in Wang.
+//
+// Statement kinds: 1 = let, 2 = return, 3 = bare expression.
+
+import "lexer.wang" as lex;
+
+pub class Stmt {
+    kind: int32;
+    name: string;
+    rpn: List<lex.Token>;
+}
+
+pub class Parser {
+    toks: List<lex.Token>;
+    pos: int32;
+
+    pub fn peek() -> lex.Token {
+        return self.toks.get(self.pos);
+    }
+
+    pub fn bump() -> lex.Token {
+        let t = self.toks.get(self.pos);
+        self.pos += 1;
+        return t;
+    }
+
+    pub fn expect_sym(s: string) {
+        let t = self.peek();
+        if (!lex.is_sym(t, s)) {
+            panic("selfhost parser: expected '" + s + "' at token " + to_string(self.pos) + ", found '" + t.text + "'");
+        }
+        self.bump();
+    }
+
+    pub fn parse_expr(out: List<lex.Token>) {
+        self.parse_term(out);
+        while (lex.is_sym(self.peek(), "+") || lex.is_sym(self.peek(), "-")) {
+            let op = self.bump();
+            self.parse_term(out);
+            out.push(op);
+        }
+    }
+
+    pub fn parse_term(out: List<lex.Token>) {
+        self.parse_factor(out);
+        while (lex.is_sym(self.peek(), "*") || lex.is_sym(self.peek(), "/")) {
+            let op = self.bump();
+            self.parse_factor(out);
+            out.push(op);
+        }
+    }
+
+    pub fn parse_factor(out: List<lex.Token>) {
+        let t = self.peek();
+        if (lex.is_num(t) || lex.is_ident(t)) {
+            out.push(self.bump());
+            return;
+        }
+        if (lex.is_sym(t, "(")) {
+            self.bump();
+            self.parse_expr(out);
+            self.expect_sym(")");
+            return;
+        }
+        panic("selfhost parser: unexpected token '" + t.text + "' at " + to_string(self.pos));
+    }
+}
+
+pub fn parse_program(src: string) -> List<Stmt> {
+    let p = new Parser { toks: lex.tokenize(src), pos: 0 };
+    let stmts: List<Stmt> = list.new();
+    while (!lex.is_eof(p.peek())) {
+        let t = p.peek();
+        if (lex.is_ident(t) && t.text == "let") {
+            p.bump();
+            let name = p.bump();
+            if (!lex.is_ident(name)) {
+                panic("selfhost parser: expected identifier after let");
+            }
+            p.expect_sym("=");
+            let rpn: List<lex.Token> = list.new();
+            p.parse_expr(rpn);
+            p.expect_sym(";");
+            stmts.push(new Stmt { kind: 1, name: name.text, rpn: rpn });
+            continue;
+        }
+        if (lex.is_ident(t) && t.text == "return") {
+            p.bump();
+            let rpn: List<lex.Token> = list.new();
+            p.parse_expr(rpn);
+            p.expect_sym(";");
+            stmts.push(new Stmt { kind: 2, name: "", rpn: rpn });
+            continue;
+        }
+        let rpn: List<lex.Token> = list.new();
+        p.parse_expr(rpn);
+        if (lex.is_sym(p.peek(), ";")) {
+            p.bump();
+        }
+        stmts.push(new Stmt { kind: 3, name: "", rpn: rpn });
+    }
+    return stmts;
+}
