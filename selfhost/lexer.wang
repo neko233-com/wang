@@ -1,14 +1,20 @@
 // selfhost subset lexer.
-// Token kinds: 1 = number, 2 = identifier, 3 = symbol, 4 = EOF, 5 = call.
-// Keywords ("let" / "return" / "if" / "else" / "while" / "fn" / "use")
-// are lexed as plain identifiers and recognised by the parser.
-// Two-character symbols: <= >= == !=. Single-character symbols:
-// + - * / ( ) { } = ; , < > ! .
+// Token kinds:
+//   1 = number, 2 = identifier, 3 = symbol, 4 = EOF, 5 = call,
+//   6 = string literal, 7 = field access, 8 = struct-literal field name,
+//   9 = struct construct, 10 = builtin construct, 11 = method call.
+// Keywords ("let" / "var" / "return" / "if" / "else" / "while" / "fn" /
+// "struct" / "new") are lexed as plain identifiers and recognised by parser.
+// Type annotations are lexed as ':' + identifier ('->' + identifier for a
+// return type); the parser skips them. No type checking in this subset.
+// Two-character symbols: <= >= == != ->. Single-character symbols:
+// + - * / ( ) { } = ; , < > ! : .
 
 pub class Token {
     kind: int32;
     text: string;
-    // aux carries the argument count for call tokens (kind 5); 0 otherwise.
+    // aux carries the argument count for call (5) and method-call (11)
+    // tokens, the field count for struct construct (9); 0 otherwise.
     aux: int32;
 }
 
@@ -43,18 +49,44 @@ pub fn is_eof(t: Token) -> bool {
     return t.kind == 4;
 }
 
+pub fn is_str(t: Token) -> bool {
+    return t.kind == 6;
+}
+
+pub fn is_field(t: Token) -> bool {
+    return t.kind == 7;
+}
+
+pub fn is_field_name(t: Token) -> bool {
+    return t.kind == 8;
+}
+
+pub fn is_struct_ctor(t: Token) -> bool {
+    return t.kind == 9;
+}
+
+pub fn is_builtin_ctor(t: Token) -> bool {
+    return t.kind == 10;
+}
+
+pub fn is_method(t: Token) -> bool {
+    return t.kind == 11;
+}
+
 fn is_two_char_symbol(s: string) -> bool {
-    return s == "<=" || s == ">=" || s == "==" || s == "!=";
+    return s == "<=" || s == ">=" || s == "==" || s == "!=" || s == "->";
 }
 
 fn is_one_char_symbol(s: string) -> bool {
     return s == "+" || s == "-" || s == "*" || s == "/" || s == "(" || s == ")" ||
            s == "\{" || s == "\}" || s == "=" || s == ";" || s == "," ||
-           s == "<" || s == ">" || s == "!";
+           s == "<" || s == ">" || s == "!" || s == ":" || s == ".";
 }
 
 // Returns tokens plus a trailing EOF token. Whitespace and // line comments
-// are skipped. Any character outside the subset is rejected explicitly.
+// are skipped. String literals are a feasible subset: "..." with no escape
+// sequences and no embedded quote or newline. Any character outside the
+// subset is rejected explicitly.
 pub fn tokenize(src: string) -> List<Token> {
     let out: List<Token> = list.new();
     var i: int32 = 0;
@@ -68,6 +100,26 @@ pub fn tokenize(src: string) -> List<Token> {
         if (c == "/" && i + 1 < n && src.substr(i + 1, 1) == "/") {
             while (i < n && src.substr(i, 1) != "\n") {
                 i += 1;
+            }
+            continue;
+        }
+        if (c == "\"") {
+            var j: int32 = i + 1;
+            while (j < n) {
+                let d = src.substr(j, 1);
+                if (d == "\"") {
+                    let text = src.substr(i + 1, j - i - 1);
+                    out.push(new Token { kind: 6, text: text, aux: 0 });
+                    i = j + 1;
+                    break;
+                }
+                if (d == "\n" || d == "\\") {
+                    panic("selfhost lexer: string literal must be single-line and escape-free at " + to_string(i));
+                }
+                j += 1;
+            }
+            if (j >= n) {
+                panic("selfhost lexer: unterminated string literal at " + to_string(i));
             }
             continue;
         }

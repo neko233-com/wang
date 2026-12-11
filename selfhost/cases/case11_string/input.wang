@@ -1,0 +1,8 @@
+// String literals: assignment, concat, comparison and function argument.
+fn tag(s) {
+    if (s == "ab") { return 1; }
+    return 0;
+}
+let a = "a";
+let b = "b";
+tag(a + b) + tag("ab") - tag("zz")

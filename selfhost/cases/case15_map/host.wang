@@ -1,0 +1,10 @@
+fn main() {
+    let m: Map<string, int64> = map.new();
+    m.set("a", 7);
+    m.set("b", 5);
+    var h: int64 = 0;
+    if (m.has("z")) { h = 1; }
+    let n: Map<int64, int64> = map.new();
+    n.set(3, 4);
+    io.println(to_string(m.get("a") + m.get("b") + h + n.get(3)));
+}

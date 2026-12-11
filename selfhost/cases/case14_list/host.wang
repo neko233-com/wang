@@ -1,0 +1,6 @@
+fn main() {
+    let xs: List<int64> = list.new();
+    xs.push(4);
+    xs.push(6);
+    io.println(to_string(xs.get(0) + xs.get(1) + xs.len()));
+}

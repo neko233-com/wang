@@ -2,29 +2,158 @@
 // Pure (program, explicit env) evaluation: no global var, no wall clock,
 // no randomness. Step budget bounds every loop and every statement, so a
 // non-terminating subset program fails deterministically instead of hanging.
+//
+// Values are tagged: int64, string, list, map, struct instance, plus an
+// internal field-name marker used by struct-literal construction. Lists,
+// maps and struct instances are heap objects reached by reference, so
+// push/set mutate the value held by every binding that points at them.
 
 import "lexer.wang" as lex;
 import "parser.wang" as parser;
+
+pub class Value {
+    // 1 = int, 2 = string, 3 = list, 4 = map, 5 = struct instance,
+    // 6 = struct-literal field-name marker.
+    tag: int32;
+    i: int64;
+    s: string;
+    items: List<Value>;
+    entries: Map<string, Value>;
+    fields: Map<string, Value>;
+    type_name: string;
+}
+
+fn blank(tag: int32) -> Value {
+    return new Value {
+        tag: tag,
+        i: 0,
+        s: "",
+        items: list.new(),
+        entries: map.new(),
+        fields: map.new(),
+        type_name: "",
+    };
+}
+
+fn new_int(v: int64) -> Value {
+    let out = blank(1);
+    out.i = v;
+    return out;
+}
+
+fn new_str(v: string) -> Value {
+    let out = blank(2);
+    out.s = v;
+    return out;
+}
+
+fn new_list() -> Value {
+    return blank(3);
+}
+
+fn new_map() -> Value {
+    return blank(4);
+}
+
+fn new_struct(name: string) -> Value {
+    let out = blank(5);
+    out.type_name = name;
+    return out;
+}
+
+fn new_fname(name: string) -> Value {
+    let out = blank(6);
+    out.s = name;
+    return out;
+}
+
+fn as_int(v: Value) -> int64 {
+    if (v.tag == 1) {
+        return v.i;
+    }
+    return 0;
+}
+
+fn as_text(v: Value) -> string {
+    if (v.tag == 2) {
+        return v.s;
+    }
+    return to_string(v.i);
+}
+
+fn truthy(v: Value) -> int32 {
+    if (v.tag == 1) {
+        if (v.i != 0) { return 1; }
+        return 0;
+    }
+    if (v.tag == 2) {
+        if (v.s.len() != 0) { return 1; }
+        return 0;
+    }
+    if (v.tag == 3) {
+        if (v.items.len() != 0) { return 1; }
+        return 0;
+    }
+    if (v.tag == 4) {
+        if (v.entries.len() != 0) { return 1; }
+        return 0;
+    }
+    return 1;
+}
+
+fn as_key(v: Value) -> string {
+    if (v.tag == 1) {
+        return "i:" + to_string(v.i);
+    }
+    if (v.tag == 2) {
+        return "s:" + v.s;
+    }
+    panic("selfhost eval: map key must be an int or a string");
+    return "";
+}
+
+fn value_eq(a: Value, b: Value) -> int32 {
+    if (a.tag != b.tag) {
+        return 0;
+    }
+    if (a.tag == 1) {
+        if (a.i == b.i) { return 1; }
+        return 0;
+    }
+    if (a.tag == 2) {
+        if (a.s == b.s) { return 1; }
+        return 0;
+    }
+    panic("selfhost eval: unsupported equality for this value kind");
+    return 0;
+}
 
 pub class Flow {
     returned: int32;
     value: int64;
     steps: int32;
     overflow: int32;
+    vval: Value;
 }
 
 class EvalResult {
-    value: int64;
+    vval: Value;
     steps: int32;
     overflow: int32;
 }
 
-fn new_flow(returned: int32, value: int64, steps: int32, overflow: int32) -> Flow {
-    return new Flow { returned: returned, value: value, steps: steps, overflow: overflow };
+fn new_flow(returned: int32, vval: Value, steps: int32, overflow: int32) -> Flow {
+    return new Flow {
+        returned: returned,
+        value: as_int(vval),
+        steps: steps,
+        overflow: overflow,
+        vval: vval,
+    };
 }
 
-fn new_eval(value: int64, steps: int32, overflow: int32) -> EvalResult {
-    return new EvalResult { value: value, steps: steps, overflow: overflow };
+fn new_eval(vval: Value, steps: int32, overflow: int32) -> EvalResult {
+    return new EvalResult { vval: vval, steps: steps, overflow: overflow };
 }
 
 fn tick(steps: int32, limit: int32) -> int32 {
@@ -42,18 +171,68 @@ fn over(steps: int32, limit: int32) -> int32 {
     return 0;
 }
 
-fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>, funcs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> EvalResult {
-    let stack: List<int64> = list.new();
+// Method dispatch for list/map values. Returns a Value so every method
+// call leaves exactly one stack entry (mutators yield integer 0).
+fn call_method(name: string, obj: Value, args: List<Value>) -> Value {
+    if (name == "push") {
+        if (obj.tag != 3) { panic("selfhost eval: push requires a list"); }
+        if (args.len() != 1) { panic("selfhost eval: push expects 1 argument"); }
+        obj.items.push(args.get(0));
+        return new_int(0);
+    }
+    if (name == "get") {
+        if (obj.tag == 3) {
+            if (args.len() != 1) { panic("selfhost eval: list get expects 1 argument"); }
+            let iv = args.get(0);
+            let idx = iv.i as int32;
+            if (idx < 0 || idx >= obj.items.len()) { panic("selfhost eval: list index out of bounds"); }
+            return obj.items.get(idx);
+        }
+        if (obj.tag == 4) {
+            if (args.len() != 1) { panic("selfhost eval: map get expects 1 argument"); }
+            let key = as_key(args.get(0));
+            if (!obj.entries.has(key)) { panic("selfhost eval: map key not found"); }
+            return obj.entries.get(key);
+        }
+        panic("selfhost eval: get requires a list or a map");
+    }
+    if (name == "set") {
+        if (obj.tag != 4) { panic("selfhost eval: set requires a map"); }
+        if (args.len() != 2) { panic("selfhost eval: map set expects 2 arguments"); }
+        let key = as_key(args.get(0));
+        obj.entries.set(key, args.get(1));
+        return new_int(0);
+    }
+    if (name == "len") {
+        if (obj.tag == 3) { return new_int(obj.items.len()); }
+        if (obj.tag == 4) { return new_int(obj.entries.len()); }
+        if (obj.tag == 2) { return new_int(obj.s.len()); }
+        panic("selfhost eval: len requires a list, map or string");
+    }
+    if (name == "has") {
+        if (obj.tag != 4) { panic("selfhost eval: has requires a map"); }
+        if (args.len() != 1) { panic("selfhost eval: has expects 1 argument"); }
+        if (obj.entries.has(as_key(args.get(0)))) { return new_int(1); }
+        return new_int(0);
+    }
+    panic("selfhost eval: unknown method '" + name + "'");
+    return new_int(0);
+}
+
+fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> EvalResult {
+    let stack: List<Value> = list.new();
     var st: int32 = steps;
     var i: int32 = 0;
     while (i < rpn.len()) {
         st = tick(st, limit);
         if (st > limit) {
-            return new_eval(0, st, 1);
+            return new_eval(new_int(0), st, 1);
         }
         let t = rpn.get(i);
         if (lex.is_num(t)) {
-            stack.push(t.text.to_i64());
+            stack.push(new_int(t.text.to_i64()));
+        } else if (lex.is_str(t)) {
+            stack.push(new_str(t.text));
         } else if (lex.is_ident(t)) {
             if (!env.has(t.text)) {
                 panic("selfhost eval: undefined variable '" + t.text + "'");
@@ -71,73 +250,135 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>, funcs: Map<string, pa
             if (depth >= 8) {
                 panic("selfhost eval: call depth exceeded; recursion is not in the subset");
             }
-            let local: Map<string, int64> = map.new();
+            let local: Map<string, Value> = map.new();
             var k: int32 = argc - 1;
             while (k >= 0) {
                 local.set(f.args.get(k), stack.pop());
                 k -= 1;
             }
-            let sub = exec_block(f.body, local, funcs, st, limit, depth + 1);
+            let sub = exec_block(f.body, local, funcs, structs, st, limit, depth + 1);
             if (sub.overflow == 1) {
-                return new_eval(0, sub.steps, 1);
+                return new_eval(new_int(0), sub.steps, 1);
             }
-            stack.push(sub.value);
+            stack.push(sub.vval);
             st = sub.steps;
+        } else if (lex.is_field(t)) {
+            let obj = stack.pop();
+            if (obj.tag != 5) {
+                panic("selfhost eval: field access requires a struct instance");
+            }
+            if (!obj.fields.has(t.text)) {
+                panic("selfhost eval: no field '" + t.text + "' on struct '" + obj.type_name + "'");
+            }
+            stack.push(obj.fields.get(t.text));
+        } else if (lex.is_field_name(t)) {
+            stack.push(new_fname(t.text));
+        } else if (lex.is_struct_ctor(t)) {
+            if (!structs.has(t.text)) {
+                panic("selfhost eval: unknown struct '" + t.text + "'");
+            }
+            let def = structs.get(t.text);
+            let obj = new_struct(t.text);
+            var k: int32 = t.aux - 1;
+            while (k >= 0) {
+                let v = stack.pop();
+                let fv = stack.pop();
+                if (fv.tag != 6) {
+                    panic("selfhost eval: malformed struct literal");
+                }
+                var ok: int32 = 0;
+                var q: int32 = 0;
+                while (q < def.args.len()) {
+                    if (def.args.get(q) == fv.s) { ok = 1; }
+                    q += 1;
+                }
+                if (ok == 0) {
+                    panic("selfhost eval: struct '" + t.text + "' has no field '" + fv.s + "'");
+                }
+                obj.fields.set(fv.s, v);
+                k -= 1;
+            }
+            stack.push(obj);
+        } else if (lex.is_builtin_ctor(t)) {
+            if (t.text == "list") {
+                stack.push(new_list());
+            } else if (t.text == "map") {
+                stack.push(new_map());
+            } else {
+                panic("selfhost eval: unknown builtin constructor '" + t.text + "'");
+            }
+        } else if (lex.is_method(t)) {
+            let argc: int32 = t.aux;
+            let args: List<Value> = list.new();
+            var k: int32 = argc - 1;
+            while (k >= 0) {
+                args.push(stack.pop());
+                k -= 1;
+            }
+            let obj = stack.pop();
+            // args were popped in reverse; restore source order.
+            let ordered: List<Value> = list.new();
+            var q: int32 = 0;
+            while (q < argc) {
+                ordered.push(args.get(argc - 1 - q));
+                q += 1;
+            }
+            stack.push(call_method(t.text, obj, ordered));
         } else if (lex.is_sym(t, "+")) {
             let b = stack.pop();
             let a = stack.pop();
-            stack.push(a + b);
+            if (a.tag == 2 || b.tag == 2) {
+                stack.push(new_str(as_text(a) + as_text(b)));
+            } else {
+                stack.push(new_int(a.i + b.i));
+            }
         } else if (lex.is_sym(t, "-")) {
             let b = stack.pop();
             let a = stack.pop();
-            stack.push(a - b);
+            stack.push(new_int(a.i - b.i));
         } else if (lex.is_sym(t, "*")) {
             let b = stack.pop();
             let a = stack.pop();
-            stack.push(a * b);
+            stack.push(new_int(a.i * b.i));
         } else if (lex.is_sym(t, "/")) {
             let b = stack.pop();
             let a = stack.pop();
-            if (b == 0) {
+            if (b.i == 0) {
                 panic("selfhost eval: division by zero");
             }
-            stack.push(a / b);
+            stack.push(new_int(a.i / b.i));
         } else if (lex.is_sym(t, "==")) {
             let b = stack.pop();
             let a = stack.pop();
-            var r: int64 = 0;
-            if (a == b) { r = 1; }
-            stack.push(r);
+            stack.push(new_int(value_eq(a, b)));
         } else if (lex.is_sym(t, "!=")) {
             let b = stack.pop();
             let a = stack.pop();
-            var r: int64 = 0;
-            if (a != b) { r = 1; }
-            stack.push(r);
+            stack.push(new_int(1 - value_eq(a, b)));
         } else if (lex.is_sym(t, "<")) {
             let b = stack.pop();
             let a = stack.pop();
             var r: int64 = 0;
-            if (a < b) { r = 1; }
-            stack.push(r);
+            if (a.i < b.i) { r = 1; }
+            stack.push(new_int(r));
         } else if (lex.is_sym(t, "<=")) {
             let b = stack.pop();
             let a = stack.pop();
             var r: int64 = 0;
-            if (a <= b) { r = 1; }
-            stack.push(r);
+            if (a.i <= b.i) { r = 1; }
+            stack.push(new_int(r));
         } else if (lex.is_sym(t, ">")) {
             let b = stack.pop();
             let a = stack.pop();
             var r: int64 = 0;
-            if (a > b) { r = 1; }
-            stack.push(r);
+            if (a.i > b.i) { r = 1; }
+            stack.push(new_int(r));
         } else if (lex.is_sym(t, ">=")) {
             let b = stack.pop();
             let a = stack.pop();
             var r: int64 = 0;
-            if (a >= b) { r = 1; }
-            stack.push(r);
+            if (a.i >= b.i) { r = 1; }
+            stack.push(new_int(r));
         } else {
             panic("selfhost eval: bad token '" + t.text + "'");
         }
@@ -149,63 +390,63 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>, funcs: Map<string, pa
     return new_eval(stack.get(0), st, 0);
 }
 
-fn exec_block(body: List<parser.Node>, env: Map<string, int64>, funcs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
-    var result: int64 = 0;
+fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
+    var result: Value = new_int(0);
     var st: int32 = steps;
     var i: int32 = 0;
     while (i < body.len()) {
         st = tick(st, limit);
         if (st > limit) {
-            return new_flow(0, 0, st, 1);
+            return new_flow(0, new_int(0), st, 1);
         }
         let n = body.get(i);
         if (n.kind == 1) {
-            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
-            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
-            env.set(n.name, r.value);
+            let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, new_int(0), r.steps, 1); }
+            env.set(n.name, r.vval);
             st = r.steps;
         } else if (n.kind == 2) {
-            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
-            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
-            return new_flow(1, r.value, r.steps, 0);
+            let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, new_int(0), r.steps, 1); }
+            return new_flow(1, r.vval, r.steps, 0);
         } else if (n.kind == 3) {
-            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
-            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
-            result = r.value;
+            let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, new_int(0), r.steps, 1); }
+            result = r.vval;
             st = r.steps;
         } else if (n.kind == 4) {
-            let c = eval_rpn(n.cond, env, funcs, st, limit, depth);
-            if (c.overflow == 1) { return new_flow(0, 0, c.steps, 1); }
+            let c = eval_rpn(n.cond, env, funcs, structs, st, limit, depth);
+            if (c.overflow == 1) { return new_flow(0, new_int(0), c.steps, 1); }
             st = c.steps;
             var branch = n.alt;
-            if (c.value != 0) { branch = n.body; }
-            let sub = exec_block(branch, env, funcs, st, limit, depth);
-            if (sub.overflow == 1) { return new_flow(0, 0, sub.steps, 1); }
+            if (truthy(c.vval) == 1) { branch = n.body; }
+            let sub = exec_block(branch, env, funcs, structs, st, limit, depth);
+            if (sub.overflow == 1) { return new_flow(0, new_int(0), sub.steps, 1); }
             st = sub.steps;
             if (sub.returned == 1) {
-                return new_flow(1, sub.value, st, 0);
+                return new_flow(1, sub.vval, st, 0);
             }
-            result = sub.value;
+            result = sub.vval;
         } else if (n.kind == 5) {
             while (true) {
                 st = tick(st, limit);
                 if (st > limit) {
-                    return new_flow(0, 0, st, 1);
+                    return new_flow(0, new_int(0), st, 1);
                 }
-                let c = eval_rpn(n.cond, env, funcs, st, limit, depth);
-                if (c.overflow == 1) { return new_flow(0, 0, c.steps, 1); }
+                let c = eval_rpn(n.cond, env, funcs, structs, st, limit, depth);
+                if (c.overflow == 1) { return new_flow(0, new_int(0), c.steps, 1); }
                 st = c.steps;
-                if (c.value == 0) { break; }
-                let sub = exec_block(n.body, env, funcs, st, limit, depth);
-                if (sub.overflow == 1) { return new_flow(0, 0, sub.steps, 1); }
+                if (truthy(c.vval) == 0) { break; }
+                let sub = exec_block(n.body, env, funcs, structs, st, limit, depth);
+                if (sub.overflow == 1) { return new_flow(0, new_int(0), sub.steps, 1); }
                 st = sub.steps;
                 if (sub.returned == 1) {
-                    return new_flow(1, sub.value, st, 0);
+                    return new_flow(1, sub.vval, st, 0);
                 }
-                result = sub.value;
+                result = sub.vval;
             }
-        } else if (n.kind == 6) {
-            // Function definitions are hoisted by eval_program_ex; skip here.
+        } else if (n.kind == 6 || n.kind == 7) {
+            // Function/struct definitions are hoisted by eval_program_ex.
         } else {
             panic("selfhost eval: bad statement kind");
         }
@@ -216,6 +457,7 @@ fn exec_block(body: List<parser.Node>, env: Map<string, int64>, funcs: Map<strin
 
 pub fn eval_program_ex(stmts: List<parser.Node>, limit: int32) -> Flow {
     let funcs: Map<string, parser.Node> = map.new();
+    let structs: Map<string, parser.Node> = map.new();
     var i: int32 = 0;
     while (i < stmts.len()) {
         let n = stmts.get(i);
@@ -224,11 +466,16 @@ pub fn eval_program_ex(stmts: List<parser.Node>, limit: int32) -> Flow {
                 panic("selfhost eval: duplicate function '" + n.name + "'");
             }
             funcs.set(n.name, n);
+        } else if (n.kind == 7) {
+            if (structs.has(n.name)) {
+                panic("selfhost eval: duplicate struct '" + n.name + "'");
+            }
+            structs.set(n.name, n);
         }
         i += 1;
     }
-    let env: Map<string, int64> = map.new();
-    return exec_block(stmts, env, funcs, 0, limit, 0);
+    let env: Map<string, Value> = map.new();
+    return exec_block(stmts, env, funcs, structs, 0, limit, 0);
 }
 
 pub fn eval_program(stmts: List<parser.Node>) -> int64 {

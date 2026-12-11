@@ -1,0 +1,5 @@
+// list.new / push / get / len.
+let xs = list.new();
+xs.push(4);
+xs.push(6);
+xs.get(0) + xs.get(1) + xs.len()

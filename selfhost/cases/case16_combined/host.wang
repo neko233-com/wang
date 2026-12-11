@@ -1,0 +1,16 @@
+struct Bag {
+    name: string;
+    xs: List<int64>;
+    scores: Map<string, int64>;
+}
+fn total(b: Bag) -> int64 {
+    return b.xs.get(0) + b.scores.get(b.name);
+}
+fn main() {
+    let xs: List<int64> = list.new();
+    xs.push(3);
+    let sc: Map<string, int64> = map.new();
+    sc.set("n", 9);
+    let bag = new Bag { name: "n", xs: xs, scores: sc };
+    io.println(to_string(total(bag)));
+}

@@ -1,0 +1,8 @@
+struct Point {
+    x: int64;
+    label: string;
+}
+fn main() {
+    let p = new Point { x: 7, label: "hi" };
+    if (p.label == "hi") { io.println(to_string(p.x)); } else { io.println("0"); }
+}

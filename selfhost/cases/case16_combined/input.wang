@@ -1,0 +1,15 @@
+// All new features together: struct holding list + map, typed fn arg.
+struct Bag {
+    name: string;
+    xs: List<int64>;
+    scores: Map<string, int64>;
+}
+fn total(b: Bag) -> int64 {
+    return b.xs.get(0) + b.scores.get(b.name);
+}
+let xs = list.new();
+xs.push(3);
+let sc = map.new();
+sc.set("n", 9);
+let bag = new Bag { name: "n", xs: xs, scores: sc };
+total(bag)
