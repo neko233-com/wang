@@ -3099,7 +3099,4 @@ int64_t wang_now_ms(void) {
 #endif /* !defined(WANG_FREESTANDING) */
 
 
-/* Collectors were removed (gc-memory R3/R5). No automatic reclamation exists;
- * this runtime stub exists only to satisfy the AOT import and reports zero. */
-long long wang_gc_collect(void) { return 0; }
 
