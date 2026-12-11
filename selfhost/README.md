@@ -1,105 +1,87 @@
-
 # selfhost — verifiable Wang-in-Wang subset interpreter
 
-Status: **subset only, NOT a self-hosted Wang compiler.** No AOT, no
-`build/selfhost/wang.exe`, no fixed-point stage-2/stage-3 bootstrap. It runs
-small arithmetic scripts via the Rust-hosted `wang.exe` and is verified
-against that same host on a golden corpus.
+Status: **subset interpreter, NOT a self-hosted Wang compiler.** No
+`build/selfhost/wang.exe`, no fixed-point stage-2/stage-3 bootstrap, no AOT of
+the interpreted source. Full contract: [`docs/selfhost.md`](../docs/selfhost.md).
 
 ## What it implements
 
-- `lexer.wang` — decimal integers, identifiers, `+ - * / ( ) = ;`, `let` /
-  `return` keywords; whitespace skipped; unsupported characters error out.
-- `parser.wang` — recursive descent for expressions (`+ -` lower precedence
-  than `* /`, parentheses) plus `let name = expr;`, `return expr;` and
-  bare expression statements. Expressions become flat RPN token lists.
-- `eval.wang` — integer arithmetic (`int64`) and variables in a local
-  `Map<string, int64>`; no globals, clock or randomness.
-- `main.wang` — entry point: `os.args()` for the script path,
-  `fs.read_text` to load it, prints one result line.
+- `lexer.wang` — integers, identifiers, `+ - * / ( ) { } = ; , < > <= >= == != !`,
+  `//` comments; explicit error on unsupported characters.
+- `parser.wang` — `let`, `return`, `if`/`else`, bounded `while`, `fn`
+  definitions/calls, comparisons, precedence, parentheses → `Node` tree with
+  flat RPN expressions.
+- `eval.wang` — pure `(program, env) -> value` evaluation in `int64`; only
+  local `Map`/`List`, step budget (100,000 default), call depth cap 8,
+  no globals, no clock, no randomness.
+- `modules.wang` — explicit-path source merge and `use "relative.wang";`
+  text-level includes (depth cap 8). Not Wang's real import semantics.
+- `main.wang` — `os.args()` → load/merge → parse → eval → one result line.
 
-Value returned: the early `return` value, else the last bare expression.
-A `let` statement alone yields no value (result starts at `0`).
+Values: early `return` value, else last executed bare expression; `let`-only
+programs produce `0`. Conditions: `0` false, nonzero true. Functions see only
+their parameters; top-level `fn`s are hoisted; no recursion/closures.
 
 ## Run
 
-From the Wang repository root (`target/debug/wang.exe` must exist):
+From the Wang repository root (`target/debug/wang.exe` required):
 
 ```powershell
 $w = ".\target\debug\wang.exe"
 & $w check selfhost\main.wang
-& $w run selfhost\main.wang -- selfhost\cases\case1_arith\input.wang   # 7
-& $w run selfhost\main.wang -- selfhost\cases\case3_nested\input.wang # 18
+& $w run selfhost\main.wang -- selfhost\cases\case7_func\input.wang   # 14
+& $w run selfhost\main.wang -- selfhost\cases\case9_module\input.wang # 21
 powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\runner.ps1"
 ```
 
-Direct `& .\selfhost\runner.ps1` is blocked by this machine's PowerShell
-execution policy; use the `-ExecutionPolicy Bypass` form.
+Direct `& .\selfhost\runner.ps1` is blocked by this machine's execution
+policy; use `-ExecutionPolicy Bypass`.
 
 ## Golden corpus
 
-Each `selfhost/cases/<name>/` holds:
+Each `selfhost/cases/<name>/` has `input.wang` (subset), `host.wang`
+(equivalent full Wang program), `expected.txt`. `runner.ps1` requires
+`selfhost == host == expected` and exit 0 on both sides.
 
-- `input.wang` — subset program consumed by the selfhost interpreter.
-- `host.wang` — equivalent full Wang program consumed by `wang run`
-  (the same computation wrapped in `fn main() { io.println(...); }`).
-- `expected.txt` — the single expected output line.
+| Case | Feature | Result |
+|---|---|---|
+| case1_arith | arithmetic | 7 |
+| case2_let | let variables | 5 |
+| case3_nested | parentheses | 18 |
+| case4_div | division | 6 |
+| case5_ifelse | if/else + comparisons | 14 |
+| case6_while | bounded while | 10 |
+| case7_func | fn + call + return | 14 |
+| case8_nested_call | nested calls (depth 2) | 25 |
+| case9_module | `use` text include | 21 |
 
-`runner.ps1` runs both representations of every case and requires
-`selfhost == host == expected.txt` plus exit code 0 on both sides.
-That is the cross-validation: identical observable stdout from the
-Wang-in-Wang interpreter and the Rust-hosted compiler.
+Step-budget overflow, merge purity and comparison operators are covered by
+in-memory tests instead (a non-terminating host program cannot be a golden).
 
-## Wang test suite
+## Test suites
 
 ```powershell
-$w = ".\target\debug\wang.exe"
 & $w test tests\selfhost_gate.test.wang -j 1
 & $w test tests\selfhost_gate.test.wang -j 1 --native
+& $w test tests\selfhost_extended.test.wang -j 1
+& $w test tests\selfhost_extended.test.wang -j 1 --native
 ```
 
-Tests call `parser.parse_program` / `eval.eval_program` directly on inline
-sources. The native run passed all 4 tests with 0 unsupported.
+## Acceptance gates
 
-## Verified evidence (2026-12-11, target/debug/wang.exe)
-
-```text
-wang check selfhost\main.wang
-  -> ok: 6 module(s), 78 function(s), 5 struct(s)   [exit 0]
-
-wang run selfhost\main.wang -- selfhost/cases/case1_arith/input.wang -> 7
-wang run selfhost\main.wang -- selfhost/cases/case2_let/input.wang   -> 5
-wang run selfhost\main.wang -- selfhost/cases/case3_nested/input.wang -> 18
-wang run selfhost\main.wang -- selfhost/cases/case4_div/input.wang   -> 6
-
-wang run selfhost/cases/case1_arith/host.wang -> 7
-wang run selfhost/cases/case2_let/host.wang   -> 5
-wang run selfhost/cases/case3_nested/host.wang -> 18
-wang run selfhost/cases/case4_div/host.wang   -> 6
-
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\runner.ps1"
-  -> PASS case1_arith selfhost=7 host=7 expected=7
-  -> PASS case2_let selfhost=5 host=5 expected=5
-  -> PASS case3_nested selfhost=18 host=18 expected=18
-  -> PASS case4_div selfhost=6 host=6 expected=6
-  -> result: 4 passed, 0 failed, 4 total   [exit 0]
-
-wang test tests\selfhost_gate.test.wang -j 1
-  -> result: 4 passed, 0 skipped, 0 failed, 4 total   [exit 0]
-wang test tests\selfhost_gate.test.wang -j 1 --native
-  -> native: 4 passed, 0 failed, 0 unsupported, 1 file(s)   [exit 0]
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\zero_gc.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\prune_modules.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\collector_logging.ps1"
 ```
 
-## Explicitly missing (not a complete compiler)
+All three PASS as of 2026-12-11. Details, including unverified items, in
+`selfhost/gates/README.md` and `selfhost/gates/collector_logging.md`.
 
-- Functions, calls, parameters, closures, recursion.
-- `if` / `else` / `while` / `for`, comparisons, booleans, logical ops.
-- Types other than `int64`: no floats, strings-as-values, lists-as-values
-  in the interpreted language, structs/classes, generics, casts.
-- AOT / native backend of the interpreted program; no `build-bin`,
-  `build-cpp`, `build-lib` for selfhost output.
-- Modules / imports in the interpreted language; `import` here only wires
-  the interpreter's own Wang source files together.
-- Real compiler surfaces: `check`, diagnostics with spans, `test`, hot
-  reload, `.wanglib`, Wasm, stdlib parity.
-- No fixed-point (stage 2 == stage 3) self-host proof.
+## Explicitly not implemented
+
+Real compiler surfaces (`check` diagnostics with spans, `test`, `.wanglib`,
+Wasm, hot reload), `break`/`continue`, unary minus, chained comparisons,
+floats/strings/lists-as-values, classes/methods, closures/recursion, AOT of
+interpreted programs, and any fixed-point self-host proof. Module support is
+explicit-path flat merge plus text includes, not Wang `import` semantics.

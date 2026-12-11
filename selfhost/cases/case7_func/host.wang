@@ -1,0 +1,7 @@
+fn add(a: int64, b: int64) -> int64 {
+    return a + b;
+}
+fn main() {
+    let x: int64 = add(3, 4);
+    io.println(to_string(x * 2));
+}

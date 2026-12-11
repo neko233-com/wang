@@ -1,14 +1,56 @@
-// selfhost subset evaluator: integer arithmetic + variables.
-// Simulation is a pure (program, env) -> value function: no wall clock,
-// no randomness, no global mutable state.
+// selfhost subset evaluator.
+// Pure (program, explicit env) evaluation: no global var, no wall clock,
+// no randomness. Step budget bounds every loop and every statement, so a
+// non-terminating subset program fails deterministically instead of hanging.
 
 import "lexer.wang" as lex;
 import "parser.wang" as parser;
 
-fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>) -> int64 {
+pub class Flow {
+    returned: int32;
+    value: int64;
+    steps: int32;
+    overflow: int32;
+}
+
+class EvalResult {
+    value: int64;
+    steps: int32;
+    overflow: int32;
+}
+
+fn new_flow(returned: int32, value: int64, steps: int32, overflow: int32) -> Flow {
+    return new Flow { returned: returned, value: value, steps: steps, overflow: overflow };
+}
+
+fn new_eval(value: int64, steps: int32, overflow: int32) -> EvalResult {
+    return new EvalResult { value: value, steps: steps, overflow: overflow };
+}
+
+fn tick(steps: int32, limit: int32) -> int32 {
+    let s = steps + 1;
+    if (s > limit) {
+        return limit + 1;
+    }
+    return s;
+}
+
+fn over(steps: int32, limit: int32) -> int32 {
+    if (steps > limit) {
+        return 1;
+    }
+    return 0;
+}
+
+fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>, funcs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> EvalResult {
     let stack: List<int64> = list.new();
+    var st: int32 = steps;
     var i: int32 = 0;
     while (i < rpn.len()) {
+        st = tick(st, limit);
+        if (st > limit) {
+            return new_eval(0, st, 1);
+        }
         let t = rpn.get(i);
         if (lex.is_num(t)) {
             stack.push(t.text.to_i64());
@@ -17,6 +59,30 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>) -> int64 {
                 panic("selfhost eval: undefined variable '" + t.text + "'");
             }
             stack.push(env.get(t.text));
+        } else if (lex.is_call(t)) {
+            if (!funcs.has(t.text)) {
+                panic("selfhost eval: undefined function '" + t.text + "'");
+            }
+            let f = funcs.get(t.text);
+            let argc: int32 = t.aux;
+            if (f.args.len() != argc) {
+                panic("selfhost eval: function '" + t.text + "' expects " + to_string(f.args.len()) + " argument(s), got " + to_string(argc));
+            }
+            if (depth >= 8) {
+                panic("selfhost eval: call depth exceeded; recursion is not in the subset");
+            }
+            let local: Map<string, int64> = map.new();
+            var k: int32 = argc - 1;
+            while (k >= 0) {
+                local.set(f.args.get(k), stack.pop());
+                k -= 1;
+            }
+            let sub = exec_block(f.body, local, funcs, st, limit, depth + 1);
+            if (sub.overflow == 1) {
+                return new_eval(0, sub.steps, 1);
+            }
+            stack.push(sub.value);
+            st = sub.steps;
         } else if (lex.is_sym(t, "+")) {
             let b = stack.pop();
             let a = stack.pop();
@@ -36,6 +102,42 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>) -> int64 {
                 panic("selfhost eval: division by zero");
             }
             stack.push(a / b);
+        } else if (lex.is_sym(t, "==")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a == b) { r = 1; }
+            stack.push(r);
+        } else if (lex.is_sym(t, "!=")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a != b) { r = 1; }
+            stack.push(r);
+        } else if (lex.is_sym(t, "<")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a < b) { r = 1; }
+            stack.push(r);
+        } else if (lex.is_sym(t, "<=")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a <= b) { r = 1; }
+            stack.push(r);
+        } else if (lex.is_sym(t, ">")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a > b) { r = 1; }
+            stack.push(r);
+        } else if (lex.is_sym(t, ">=")) {
+            let b = stack.pop();
+            let a = stack.pop();
+            var r: int64 = 0;
+            if (a >= b) { r = 1; }
+            stack.push(r);
         } else {
             panic("selfhost eval: bad token '" + t.text + "'");
         }
@@ -44,26 +146,95 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, int64>) -> int64 {
     if (stack.len() != 1) {
         panic("selfhost eval: malformed expression");
     }
-    return stack.get(0);
+    return new_eval(stack.get(0), st, 0);
 }
 
-// Returns the value of the last bare expression, or the early `return` value.
-// A `let` statement itself produces no value.
-pub fn eval_program(stmts: List<parser.Stmt>) -> int64 {
-    let env: Map<string, int64> = map.new();
+fn exec_block(body: List<parser.Node>, env: Map<string, int64>, funcs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
     var result: int64 = 0;
+    var st: int32 = steps;
     var i: int32 = 0;
-    while (i < stmts.len()) {
-        let s = stmts.get(i);
-        let v = eval_rpn(s.rpn, env);
-        if (s.kind == 1) {
-            env.set(s.name, v);
-        } else if (s.kind == 2) {
-            return v;
+    while (i < body.len()) {
+        st = tick(st, limit);
+        if (st > limit) {
+            return new_flow(0, 0, st, 1);
+        }
+        let n = body.get(i);
+        if (n.kind == 1) {
+            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
+            env.set(n.name, r.value);
+            st = r.steps;
+        } else if (n.kind == 2) {
+            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
+            return new_flow(1, r.value, r.steps, 0);
+        } else if (n.kind == 3) {
+            let r = eval_rpn(n.rpn, env, funcs, st, limit, depth);
+            if (r.overflow == 1) { return new_flow(0, 0, r.steps, 1); }
+            result = r.value;
+            st = r.steps;
+        } else if (n.kind == 4) {
+            let c = eval_rpn(n.cond, env, funcs, st, limit, depth);
+            if (c.overflow == 1) { return new_flow(0, 0, c.steps, 1); }
+            st = c.steps;
+            var branch = n.alt;
+            if (c.value != 0) { branch = n.body; }
+            let sub = exec_block(branch, env, funcs, st, limit, depth);
+            if (sub.overflow == 1) { return new_flow(0, 0, sub.steps, 1); }
+            st = sub.steps;
+            if (sub.returned == 1) {
+                return new_flow(1, sub.value, st, 0);
+            }
+            result = sub.value;
+        } else if (n.kind == 5) {
+            while (true) {
+                st = tick(st, limit);
+                if (st > limit) {
+                    return new_flow(0, 0, st, 1);
+                }
+                let c = eval_rpn(n.cond, env, funcs, st, limit, depth);
+                if (c.overflow == 1) { return new_flow(0, 0, c.steps, 1); }
+                st = c.steps;
+                if (c.value == 0) { break; }
+                let sub = exec_block(n.body, env, funcs, st, limit, depth);
+                if (sub.overflow == 1) { return new_flow(0, 0, sub.steps, 1); }
+                st = sub.steps;
+                if (sub.returned == 1) {
+                    return new_flow(1, sub.value, st, 0);
+                }
+                result = sub.value;
+            }
+        } else if (n.kind == 6) {
+            // Function definitions are hoisted by eval_program_ex; skip here.
         } else {
-            result = v;
+            panic("selfhost eval: bad statement kind");
         }
         i += 1;
     }
-    return result;
+    return new_flow(0, result, st, over(st, limit));
+}
+
+pub fn eval_program_ex(stmts: List<parser.Node>, limit: int32) -> Flow {
+    let funcs: Map<string, parser.Node> = map.new();
+    var i: int32 = 0;
+    while (i < stmts.len()) {
+        let n = stmts.get(i);
+        if (n.kind == 6) {
+            if (funcs.has(n.name)) {
+                panic("selfhost eval: duplicate function '" + n.name + "'");
+            }
+            funcs.set(n.name, n);
+        }
+        i += 1;
+    }
+    let env: Map<string, int64> = map.new();
+    return exec_block(stmts, env, funcs, 0, limit, 0);
+}
+
+pub fn eval_program(stmts: List<parser.Node>) -> int64 {
+    let f = eval_program_ex(stmts, 100000);
+    if (f.overflow == 1) {
+        panic("selfhost eval: step budget exceeded (100000)");
+    }
+    return f.value;
 }

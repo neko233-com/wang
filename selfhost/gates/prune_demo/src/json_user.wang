@@ -1,0 +1,5 @@
+// References json: kept in default build; refused when pruned/denied.
+fn main() {
+    let doc = json.parse(r#"{"n":7}"#);
+    io.println(to_string(doc.get("n")));
+}

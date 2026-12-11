@@ -1,0 +1,3 @@
+// subset: text-level include (minimal module model)
+use "mod_helper.wang";
+triple(7)

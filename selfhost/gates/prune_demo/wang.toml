@@ -1,0 +1,24 @@
+[package]
+name = "prune_demo"
+version = "0.1.0"
+entry = "src/main.wang"
+
+[dependencies]
+
+# Capability demo for module gating. Base policy allows every namespace used
+# by the stdlib wrappers below; named profiles remove one namespace each.
+[modules]
+allow = ["core", "io", "os", "fs", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+deny = []
+
+[modules.profiles.nojson]
+allow = ["core", "io", "os", "fs", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+deny = ["json"]
+
+[modules.profiles.nofs]
+allow = ["core", "io", "os", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+deny = ["fs"]
+
+[modules.profiles.noos]
+allow = ["core", "io", "fs", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+deny = ["os"]

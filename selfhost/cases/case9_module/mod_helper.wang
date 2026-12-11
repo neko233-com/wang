@@ -1,0 +1,4 @@
+// included by input.wang via `use` (subset text-level include)
+fn triple(n) {
+    return n * 3;
+}

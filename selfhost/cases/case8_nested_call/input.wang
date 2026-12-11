@@ -1,0 +1,8 @@
+// subset: nested calls (depth 2), no recursion
+fn square(n) {
+    return n * n;
+}
+fn sum2(a, b) {
+    return a + b;
+}
+sum2(square(3), square(4))

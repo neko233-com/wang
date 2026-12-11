@@ -1,0 +1,74 @@
+// selfhost minimal module model. NOT Wang's real `import`: no namespaces,
+// no dependency graph, no symbol resolution. Sources are explicitly listed
+// by path and flat-merged into one program; an optional line directive
+// `use "relative.wang";` is a text-level include, resolved against the
+// including file's directory (depth-capped, no cycle detection).
+
+import fs;
+
+// Concatenate sources in order with a newline separator. Pure function:
+// no I/O, no global state. Duplicate declarations are not checked here;
+// the evaluator rejects duplicate function names.
+pub fn merge_sources(sources: List<string>) -> string {
+    var out: string = "";
+    var i: int32 = 0;
+    while (i < sources.len()) {
+        out = out + sources.get(i);
+        if (!out.ends_with("\n")) {
+            out = out + "\n";
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// Directory part of a path, without trailing slash. Empty when no separator.
+pub fn dirname(path: string) -> string {
+    var last: int32 = -1;
+    var i: int32 = 0;
+    while (i < path.len()) {
+        let c = path.substr(i, 1);
+        if (c == "/" || c == "\\") { last = i; }
+        i += 1;
+    }
+    if (last < 0) { return ""; }
+    return path.substr(0, last);
+}
+
+fn join_path(base: string, rel: string) -> string {
+    if (base == "") { return rel; }
+    return base + "/" + rel;
+}
+
+fn resolve_depth(src: string, base: string, depth: int32) -> string {
+    if (depth > 8) {
+        panic("selfhost modules: include depth exceeded (possible cycle)");
+    }
+    let lines = src.split("\n");
+    var out: string = "";
+    var i: int32 = 0;
+    while (i < lines.len()) {
+        let line = lines.get(i);
+        let trimmed = line.trim();
+        if (trimmed.starts_with("use \"") && trimmed.ends_with("\";") && trimmed.len() > 7) {
+            let rel = trimmed.substr(5, trimmed.len() - 7);
+            let full = join_path(base, rel);
+            let body = fs.read_text(full);
+            out = out + resolve_depth(body, dirname(full), depth + 1);
+        } else {
+            out = out + line + "\n";
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// Expand every `use "path";` line against `base`. Pure except for the
+// explicit file reads; depth-capped at 8.
+pub fn resolve_includes(src: string, base: string) -> string {
+    return resolve_depth(src, base, 0);
+}
+
+pub fn load_path(path: string) -> string {
+    return fs.read_text(path);
+}

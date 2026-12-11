@@ -1,0 +1,4 @@
+// No json reference: must build under --prune=json and --profile nojson.
+fn main() {
+    io.println("prune-demo-plain");
+}

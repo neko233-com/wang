@@ -1,0 +1,7 @@
+// References os: AOT-supported, so the module is kept in artifact.
+import os;
+
+fn main() {
+    let a = os.args();
+    io.println(to_string(a.len()));
+}

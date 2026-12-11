@@ -1,11 +1,15 @@
 // selfhost subset lexer.
-// Grammar surface: integers, identifiers, + - * / ( ) = ; and the
-// keywords "let" / "return" (lexed as plain identifiers, parsed as keywords).
-// Token kinds: 1 = number, 2 = identifier, 3 = symbol, 4 = EOF.
+// Token kinds: 1 = number, 2 = identifier, 3 = symbol, 4 = EOF, 5 = call.
+// Keywords ("let" / "return" / "if" / "else" / "while" / "fn" / "use")
+// are lexed as plain identifiers and recognised by the parser.
+// Two-character symbols: <= >= == !=. Single-character symbols:
+// + - * / ( ) { } = ; , < > ! .
 
 pub class Token {
     kind: int32;
     text: string;
+    // aux carries the argument count for call tokens (kind 5); 0 otherwise.
+    aux: int32;
 }
 
 fn is_digit(c: string) -> bool {
@@ -31,12 +35,26 @@ pub fn is_sym(t: Token, s: string) -> bool {
     return t.kind == 3 && t.text == s;
 }
 
+pub fn is_call(t: Token) -> bool {
+    return t.kind == 5;
+}
+
 pub fn is_eof(t: Token) -> bool {
     return t.kind == 4;
 }
 
-// Returns tokens plus a trailing EOF token. Whitespace is skipped.
-// Any character outside the subset is rejected explicitly (no silent skip).
+fn is_two_char_symbol(s: string) -> bool {
+    return s == "<=" || s == ">=" || s == "==" || s == "!=";
+}
+
+fn is_one_char_symbol(s: string) -> bool {
+    return s == "+" || s == "-" || s == "*" || s == "/" || s == "(" || s == ")" ||
+           s == "\{" || s == "\}" || s == "=" || s == ";" || s == "," ||
+           s == "<" || s == ">" || s == "!";
+}
+
+// Returns tokens plus a trailing EOF token. Whitespace and // line comments
+// are skipped. Any character outside the subset is rejected explicitly.
 pub fn tokenize(src: string) -> List<Token> {
     let out: List<Token> = list.new();
     var i: int32 = 0;
@@ -45,6 +63,12 @@ pub fn tokenize(src: string) -> List<Token> {
         let c = src.substr(i, 1);
         if (c == " " || c == "\t" || c == "\n" || c == "\r") {
             i += 1;
+            continue;
+        }
+        if (c == "/" && i + 1 < n && src.substr(i + 1, 1) == "/") {
+            while (i < n && src.substr(i, 1) != "\n") {
+                i += 1;
+            }
             continue;
         }
         if (is_digit(c)) {
@@ -58,7 +82,7 @@ pub fn tokenize(src: string) -> List<Token> {
                 text = text + d;
                 j += 1;
             }
-            out.push(new Token { kind: 1, text: text });
+            out.push(new Token { kind: 1, text: text, aux: 0 });
             i = j;
             continue;
         }
@@ -73,17 +97,25 @@ pub fn tokenize(src: string) -> List<Token> {
                 text = text + d;
                 j += 1;
             }
-            out.push(new Token { kind: 2, text: text });
+            out.push(new Token { kind: 2, text: text, aux: 0 });
             i = j;
             continue;
         }
-        if (c == "+" || c == "-" || c == "*" || c == "/" || c == "(" || c == ")" || c == "=" || c == ";") {
-            out.push(new Token { kind: 3, text: c });
+        if (i + 1 < n) {
+            let two = src.substr(i, 2);
+            if (is_two_char_symbol(two)) {
+                out.push(new Token { kind: 3, text: two, aux: 0 });
+                i += 2;
+                continue;
+            }
+        }
+        if (is_one_char_symbol(c)) {
+            out.push(new Token { kind: 3, text: c, aux: 0 });
             i += 1;
             continue;
         }
         panic("selfhost lexer: unsupported character '" + c + "' at " + to_string(i));
     }
-    out.push(new Token { kind: 4, text: "" });
+    out.push(new Token { kind: 4, text: "", aux: 0 });
     return out;
 }

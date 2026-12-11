@@ -1,0 +1,5 @@
+// subset: if / else with comparisons
+let a = 2;
+let b = 7;
+if (a > 5) { a } else { a + 1 }
+if (b > 5) { b * 2 } else { b }

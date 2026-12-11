@@ -1,0 +1,9 @@
+fn main() {
+    var i: int64 = 0;
+    var sum: int64 = 0;
+    while (i < 5) {
+        sum += i;
+        i += 1;
+    }
+    io.println(to_string(sum));
+}

@@ -1,0 +1,8 @@
+fn main() {
+    let a: int64 = 2;
+    let b: int64 = 7;
+    var out: int64 = 0;
+    if (a > 5) { out = a; } else { out = a + 1; }
+    if (b > 5) { out = b * 2; } else { out = b; }
+    io.println(to_string(out));
+}
