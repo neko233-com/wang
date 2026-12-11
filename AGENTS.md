@@ -2,6 +2,12 @@
 
 本文件面向后续 AI 与人类贡献者。改动前先读，遵守可执行命令与边界。事实口径以仓库内规格与实机验证为准；不确定的能力标 `[planned]`，不得写成已可用。
 
+## Shell 规范（2026-12-11）
+
+- 所有命令、脚本、文档一律使用 **pwsh（PowerShell 7）**，不使用 Windows PowerShell 5.1 的 `powershell.exe`。
+- 本机已实测 `pwsh 7.7.1`；缺失时安装：`winget install --id Microsoft.PowerShell --source winget`。
+- 调用脚本统一用 `pwsh -NoProfile -File ./path/script.ps1`；内联命令用 `pwsh -NoProfile -Command "..."`。
+
 ## 开工前必读顺序
 
 1. `README.md` — 项目定位、特性矩阵、CLI 与目录结构

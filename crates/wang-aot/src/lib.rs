@@ -2754,7 +2754,7 @@ impl<'a> AotCompiler<'a> {
                 ])
                 .ok_or_else(|| format!("AOT `{name}` returned no value"));
         }
-        if name == "Sys.OsArgs" {
+        if name == "Sys.OsArgs" || name == "Os.Args" {
             return self
                 .call_runtime(builder, self.runtime.os_args, &[])
                 .ok_or_else(|| "AOT `sys.os_args` returned no value".to_string());
