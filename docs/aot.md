@@ -166,3 +166,13 @@ diff interp.txt aot.txt
 2. **async 状态机/调度器**：`async fn` / `await` 的无分配状态机、续接与调度；当前仅语法 + 确定性求值。
 3. **`.wanglib` 版本/签名**：包 ABI 版本与校验和；装载前校验，不兼容则拒绝并报诊断；模块级替换的新旧帧保护。
 4. **差异测试套件**：覆盖核心内置函数；错误诊断在两条路径一致。
+
+## `--fast-compile`（2026-12-11）
+
+`wang build-bin <src> --backend native --no-plugins --fast-compile` 关闭 Cranelift 优化器与 verifier（`opt_level=none`、`enable_verifier=false`），以运行期性能换取编译速度。默认仍为完整优化。
+
+实测（本机 debug CLI，`selfhost/parse_only.wang`，5 模块）：普通 298/265/259 ms，fast 239/236/226 ms，约 **16% 编译提速**；两份产物对 `lexer.wang` / `main.wang` 的摘要输出逐字节一致（SHA256 `D49445…` / `0F2E1F…`）。
+
+阶段计时设 `WANG_AOT_TIMING=1` 输出：front-end ≈25 ms，aot-new ≈3 ms，codegen ≈176 ms（fast ≈143 ms），write-obj <1 ms，link ≈26 ms。codegen 是主要瓶颈。
+
+注意：fast 产物运行更慢，只适合迭代调试；发布构建不要开。

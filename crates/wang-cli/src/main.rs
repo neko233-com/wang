@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -123,6 +123,9 @@ enum Command {
         /// the runtime plus `.wanglib` payload directly).
         #[arg(long, default_value = "auto")]
         backend: String,
+        /// Disable Cranelift optimizations for faster compilation (slower runtime).
+        #[arg(long)]
+        fast_compile: bool,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -372,6 +375,7 @@ fn main() {
             no_plugins,
             target,
             backend,
+            fast_compile,
             profile,
         } => cmd_build_bin(
             &path,
@@ -382,6 +386,7 @@ fn main() {
             !no_plugins,
             target.as_deref(),
             &backend,
+            fast_compile,
             profile.as_deref(),
         ),
         Command::BuildLib { path, out, target } => {
@@ -1199,6 +1204,7 @@ fn cmd_build_bin(
     plugins: bool,
     target: Option<&str>,
     backend: &str,
+    fast_compile: bool,
     module_profile: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
@@ -1220,6 +1226,7 @@ fn cmd_build_bin(
             plugins,
             target,
             backend,
+            fast_compile,
             module_profile,
         )
     })
@@ -1234,6 +1241,7 @@ fn cmd_build_bin_inner(
     plugins: bool,
     target: Option<&str>,
     backend: &str,
+    fast_compile: bool,
     module_profile: Option<&str>,
 ) -> Result<(), String> {
     let backend = backend.to_ascii_lowercase();
@@ -1242,7 +1250,11 @@ fn cmd_build_bin_inner(
             "unknown build-bin backend `{backend}`; use auto, native or vm"
         ));
     }
+    let timing = std::env::var("WANG_AOT_TIMING").is_ok();
+    let t0 = std::time::Instant::now();
     let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+    if timing { eprintln!("[timing] front-end={:?}", t0.elapsed()); }
+    let t1 = std::time::Instant::now();
     if vm && target.is_some() {
         return Err("`--target` requires the AOT path; `--vm` bundles are host-only".to_string());
     }
@@ -1251,8 +1263,9 @@ fn cmd_build_bin_inner(
         return Err("`--target` requires the AOT path; self-contained bundles are host-only".to_string());
     }
     if !use_bundle {
-        match wang_aot::build_bin(&build, out, plugins, target) {
+        match wang_aot::build_bin_fast(&build, out, plugins, target, fast_compile) {
             Ok(exe_path) => {
+                if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
                 let dir = out
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| build.root.join("build"));
@@ -1704,7 +1717,7 @@ fn scaffold_default(path: &Path, lib: bool, allow_existing: bool) -> Result<(), 
         "// Wang library package. Export items with `pub`.\npub fn answer() -> int32 {\n    return 42;\n}\n".to_string()
     } else {
         format!(
-            "fn main() {{\n    io.println(\"hello from {}\");\n}}\n",
+            "fn main() {{\n    Io.Println(\"hello from {}\");\n}}\n",
             name
         )
     };
@@ -1749,7 +1762,7 @@ fn scaffold_plugin(path: &Path, allow_existing: bool) -> Result<(), String> {
     std::fs::write(
         path.join("src").join("main.wang"),
         format!(
-            "import \"plugin.wang\" as plugin;\n\nfn main() {{\n    io.println(\"plugin {name} ready: {{plugin.greeting()}}\");\n}}\n"
+            "import \"plugin.wang\" as plugin;\n\nfn main() {{\n    Io.Println(\"plugin {name} ready: {{plugin.greeting()}}\");\n}}\n"
         ),
     )
     .map_err(|e| format!("cannot write src/main.wang: {}", e))?;
@@ -1768,13 +1781,13 @@ fn scaffold_plugin(path: &Path, allow_existing: bool) -> Result<(), String> {
 
     std::fs::write(
         path.join("scripts").join("before.wang"),
-        "fn main() {\n    io.println(\"[hook] before build\");\n}\n",
+        "fn main() {\n    Io.Println(\"[hook] before build\");\n}\n",
     )
     .map_err(|e| format!("cannot write scripts/before.wang: {}", e))?;
 
     std::fs::write(
         path.join("scripts").join("after.wang"),
-        "fn main() {\n    io.println(\"[hook] after build\");\n}\n",
+        "fn main() {\n    Io.Println(\"[hook] after build\");\n}\n",
     )
     .map_err(|e| format!("cannot write scripts/after.wang: {}", e))?;
 

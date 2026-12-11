@@ -755,6 +755,7 @@ impl<'a> AotCompiler<'a> {
         plugins: bool,
         target: Option<&str>,
         test_entries: Vec<(String, String)>,
+        fast_compile: bool,
     ) -> Result<Self, String> {
         let test_mode = !test_entries.is_empty();
         let host = Triple::host();
@@ -764,6 +765,12 @@ impl<'a> AotCompiler<'a> {
         };
         let cross = target != host;
         let mut flag_builder = settings::builder();
+        if fast_compile {
+            flag_builder
+                .set("opt_level", "none")
+                .map_err(|e| e.to_string())?;
+            let _ = flag_builder.set("enable_verifier", "false");
+        }
         flag_builder
             .set("use_colocated_libcalls", "false")
             .map_err(|e| e.to_string())?;
@@ -3695,6 +3702,16 @@ pub fn build_bin(
     plugins: bool,
     target: Option<&str>,
 ) -> Result<PathBuf, AotError> {
+    build_bin_fast(build, out, plugins, target, false)
+}
+
+pub fn build_bin_fast(
+    build: &Build,
+    out: Option<&Path>,
+    plugins: bool,
+    target: Option<&str>,
+    fast_compile: bool,
+) -> Result<PathBuf, AotError> {
     let host = Triple::host();
     let triple = match target {
         Some(raw) => {
@@ -3714,9 +3731,14 @@ pub fn build_bin(
     fs::create_dir_all(&dir)
         .map_err(|e| AotError::config(format!("cannot create {}: {}", dir.display(), e)))?;
     let stem = sanitize_file(&build.name);
-    let compiler = AotCompiler::new(&build.program, plugins, target, Vec::new())
+    let timing = std::env::var("WANG_AOT_TIMING").is_ok();
+    let ta = std::time::Instant::now();
+    let compiler = AotCompiler::new(&build.program, plugins, target, Vec::new(), fast_compile)
         .map_err(AotError::unsupported)?;
+    if timing { eprintln!("[timing] aot-new={:?}", ta.elapsed()); }
+    let tb = std::time::Instant::now();
     let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
+    if timing { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{}.obj", stem)
@@ -3724,6 +3746,7 @@ pub fn build_bin(
         format!("{}.o", stem)
     };
     let obj_path = dir.join(obj_name);
+    let tc = std::time::Instant::now();
     fs::write(&obj_path, object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
     let suffix = if triple.operating_system == OperatingSystem::Windows {
@@ -3731,7 +3754,9 @@ pub fn build_bin(
     } else {
         ""
     };
+    if timing { eprintln!("[timing] write-obj={:?}", tc.elapsed()); }
     let exe_path = dir.join(format!("{}{}", stem, suffix));
+    let td = std::time::Instant::now();
     link(
         &obj_path,
         &exe_path,
@@ -3742,6 +3767,7 @@ pub fn build_bin(
         host.is_some(),
         &thunks,
     )?;
+    if timing { eprintln!("[timing] link={:?}", td.elapsed()); }
     match host {
         Some(host) => append_host(&exe_path, &host)
             .map_err(|e| AotError::config(format!("cannot append plugin host: {}", e)))?,
@@ -3804,7 +3830,7 @@ pub fn build_test_bin(build: &Build, out_dir: &Path) -> Result<PathBuf, AotError
     fs::create_dir_all(out_dir)
         .map_err(|e| AotError::config(format!("cannot create {}: {}", out_dir.display(), e)))?;
     let stem = sanitize_file(&build.name);
-    let compiler = AotCompiler::new(&build.program, false, None, entries)
+    let compiler = AotCompiler::new(&build.program, false, None, entries, false)
         .map_err(AotError::unsupported)?;
     let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
     let triple = Triple::host();
