@@ -92,5 +92,9 @@ rg -n "wang_log_record" crates\wang-aot\src\log_runtime.c
 # void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *a0, ...);
 ```
 
-No runnable command exists for the missing key-order / native-fields features;
-they are recorded as `[partial]` / `[planned]`, not as PASS.
+Actual acceptance commands were added to `collector_logging.ps1` on
+2026-12-11: a pinned-clock json logging fixture (`selfhost/gates/fixtures/log_accept.wang`) is run twice under the interpreter and once as a native AOT binary; all three produce SHA256
+`8851CC65D907853EA9392B9AD142A2858A42B79ADBDBE6DB35D93E7FA08598F7`.
+Repeated `wang run examples/gc.wang` prints the same `reachable children=1`
+line. No runnable command exists for the missing key-order / native-fields
+features; they are recorded as `[partial]` / `[planned]`, not as PASS.

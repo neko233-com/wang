@@ -2,7 +2,10 @@
 
 Status: **subset interpreter, NOT a self-hosted Wang compiler.** It parses and
 evaluates a small integer language written in Wang, hosted by the Rust
-`wang.exe`. No AOT of the interpreted program, no stage-2/stage-3 fixed point.
+`wang.exe`. No AOT of the interpreted program. Verified fixed points are the
+bootstrap identity (stage 1 interpreted == stage 2 native AOT == full-Wang
+host, 10/10 goldens) and a stage-3 meta-interpretation identity (case10).
+True compiler self-hosting is `[blocked]` — see section below.
 
 Owner lane: `selfhost/**`, `tests/selfhost_gate.test.wang`,
 `tests/selfhost_extended.test.wang`, `docs/selfhost.md`. No `crates/` edits.
@@ -170,3 +173,37 @@ See `selfhost/gates/collector_logging.md` and
 4. Step budget is a hard limit, not an incremental scheduler or fuel API.
 5. `M5` symbol-level prune proof and collector/log long-term items are
    `[planned]` / 未验证 as recorded above.
+## Stage model and fixed-point gates (2026-12-11)
+
+| Stage | Meaning | Status |
+|---|---|---|
+| 0 | Subset-language golden programs (10 cases) | done |
+| 1 | Rust `wang.exe` hosting `selfhost/main.wang`, interpreting a case | done |
+| 2 | `wang build-bin selfhost/main.wang --backend native`, same cases | done |
+| FP-1 | stage1 == stage2 == host.wang == expected, all 10 cases | done (`selfhost/gates/stage_fixedpoint.ps1`) |
+| FP-2 / stage 3 | a subset-language meta-interpreter (`case10_meta_interp`) decodes and runs a core-instruction tape; stage1/stage2 agree and double-run is stable | done |
+| stage N compiler fixed point | compiler compiles its own full-Wang source to a binary that rebuilds it bit-identically | `[blocked]` — subset grammar has no `import`/struct/`var`/`List`, so it cannot parse `selfhost/*.wang`; language mismatch, not an untested gate |
+
+Core-instruction encoding (case10): 2 decimal digits per instruction,
+least-significant instruction first; `op = ins/10`, `arg = ins - (ins/10)*10`
+(the subset has no `%`). Ops 0=PUSH, 1=ADD, 2=SUB, 3=MUL, 4=DIV, 9=HALT.
+Tape `99321403` computes `(3+4)*2 = 14`.
+
+Observed: `FP-1 bootstrap identity: 10/10`, `FP-2 meta-interpretation identity + double run [14]`, gate `PASS`.
+
+## Collector / logging acceptance (2026-12-11)
+
+`selfhost/gates/collector_logging.ps1` now runs real commands, not only a source
+survey:
+
+- interpreter logging fixture double run → identical SHA256
+  `8851CC65D907853EA9392B9AD142A2858A42B79ADBDBE6DB35D93E7FA08598F7`;
+- native AOT build of the same fixture → same SHA256 (cross-backend byte identity);
+- `log.test.wang` 5/5 interpreter and 5/5 native;
+- repeated `wang run examples/gc.wang` → identical output
+  `reachable children=1 | plain len=2`; legacy collector symbols absent from
+  `crates/` (0 hits).
+
+Gaps remain explicitly `[partial]`/`[planned]`: structured-field key order,
+native `info_fields`/`event` (no fields handle in `wang_log_record`), cycle
+reclamation (leak-by-design), ownership/arena and `--gc=off`.

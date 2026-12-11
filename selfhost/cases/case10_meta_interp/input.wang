@@ -1,0 +1,21 @@
+// Stage-3 meta-interpretation golden.
+// A subset-language program that interprets an encoded "core" program.
+// Core instruction tape: 2 decimal digits per instruction, least-significant
+// instruction first. op = ins/10, arg = ins - (ins/10)*10 (no % in subset).
+//   op 0=PUSH arg, 1=ADD, 2=SUB, 3=MUL, 4=DIV, 9=HALT
+// Tape for (3+4)*2 = 14: PUSH3(03), ADD4(14), MUL2(32), HALT(99)
+//   -> digits 03 14 32 99 (LSD first) -> 99321403
+let tape = 99321403;
+let acc = 0;
+while (1) {
+    let ins = tape - (tape / 100) * 100;
+    let tape = tape / 100;
+    let op = ins / 10;
+    let arg = ins - (ins / 10) * 10;
+    if (op == 9) { return acc; }
+    if (op == 0) { let acc = arg; }
+    if (op == 1) { let acc = acc + arg; }
+    if (op == 2) { let acc = acc - arg; }
+    if (op == 3) { let acc = acc * arg; }
+    if (op == 4) { let acc = acc / arg; }
+}

@@ -34,6 +34,40 @@ foreach ($mode in @(@(), @("--native"))) {
     Report ($LASTEXITCODE -eq 0) "log.test.wang $tag [$($out -join ' | ')]"
 }
 
+# Actual logging acceptance: a real program, pinned clock, json format, two
+# interpreter runs + one native AOT run must be byte-identical (SHA256).
+$fixture = "selfhost\gates\fixtures\log_accept.wang"
+$tmpA = Join-Path $env:TEMP "opencode\log-accept-a.log"
+$tmpB = Join-Path $env:TEMP "opencode\log-accept-b.log"
+$tmpC = Join-Path $env:TEMP "opencode\log-accept-native.log"
+foreach ($p in @($tmpA, $tmpB, $tmpC)) { if (Test-Path $p) { Remove-Item -Force $p } }
+$iA = & $WangBin run $fixture -- $tmpA 2>&1
+$cA = $LASTEXITCODE
+$iB = & $WangBin run $fixture -- $tmpB 2>&1
+$cB = $LASTEXITCODE
+$shaA = if (Test-Path $tmpA) { (Get-FileHash $tmpA -Algorithm SHA256).Hash } else { "MISSING" }
+$shaB = if (Test-Path $tmpB) { (Get-FileHash $tmpB -Algorithm SHA256).Hash } else { "MISSING" }
+Report ($cA -eq 0 -and $cB -eq 0 -and $shaA -eq $shaB -and $shaA -ne "MISSING") "logging interp double run SHA256 identical [$shaA]"
+
+$nativeDir = Join-Path $env:TEMP "opencode\log-accept-native"
+if (Test-Path $nativeDir) { Remove-Item -Recurse -Force $nativeDir }
+New-Item -ItemType Directory -Path $nativeDir -Force | Out-Null
+$nb = & $WangBin build-bin $fixture --backend native --no-plugins -o $nativeDir 2>&1
+$nc = $LASTEXITCODE
+$exe = @(Get-ChildItem -Path $nativeDir -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1)
+if ($exe.Count -eq 1) {
+    & $exe[0].FullName $tmpC 2>&1 | Out-Null
+    $runC = $LASTEXITCODE
+} else { $runC = 1 }
+$shaC = if (Test-Path $tmpC) { (Get-FileHash $tmpC -Algorithm SHA256).Hash } else { "MISSING" }
+Report ($nc -eq 0 -and $runC -eq 0 -and $shaC -eq $shaA -and $shaC -ne "MISSING") "logging native AOT == interpreter SHA256 [$shaC]"
+
+# Collector acceptance: repeated real runs of gc.wang must print the same
+# reachable-field count (no collection occurs; leak-by-design is documented).
+$g1 = & $WangBin run examples\gc.wang 2>&1
+$g2 = & $WangBin run examples\gc.wang 2>&1
+Report ($LASTEXITCODE -eq 0 -and (($g1 -join " ") -eq ($g2 -join " "))) "collector behaviour deterministic across runs [$($g1 -join ' | ')]"
+
 Write-Output "GAPS (read-only):"
 Write-Output "  collector: cycle collection removed ([removed]); cycles are leak-by-design until ownership/arena S1/S2/S3 -> [planned]/unverified"
 Write-Output "  logging: info_fields/event key order not preserved (serde_json::Map / std::map sorted) -> [partial]"

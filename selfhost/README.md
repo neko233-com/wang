@@ -1,8 +1,13 @@
 # selfhost — verifiable Wang-in-Wang subset interpreter
 
 Status: **subset interpreter, NOT a self-hosted Wang compiler.** No
-`build/selfhost/wang.exe`, no fixed-point stage-2/stage-3 bootstrap, no AOT of
-the interpreted source. Full contract: [`docs/selfhost.md`](../docs/selfhost.md).
+`build/selfhost/wang.exe`, no AOT of the interpreted source. A stage-1/2
+bootstrap-identity fixed point IS verified (10/10 goldens; stage1 hosted
+interpreter == stage2 native AOT == full-Wang host == expected), plus a
+stage-3 meta-interpretation identity (case10). True compiler self-hosting
+(stage-N bit-identical rebuild of the compiler's own full-Wang source) remains
+`[blocked]` by subset-vs-Wang language mismatch. Full contract:
+[`docs/selfhost.md`](../docs/selfhost.md).
 
 ## What it implements
 
@@ -37,6 +42,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\runner.ps1"
 Direct `& .\selfhost\runner.ps1` is blocked by this machine's execution
 policy; use `-ExecutionPolicy Bypass`.
 
+Fixed-point / collector / logging gates (all read-only except temp files):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\stage_fixedpoint.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\collector_logging.ps1"
+```
+
+`stage_fixedpoint.ps1` builds native AOT of `main.wang` and asserts, for every
+golden case, `stage1 (Rust-hosted) == stage2 (native AOT) == host == expected`,
+then re-runs the meta case for stage-3 identity. `collector_logging.ps1` runs a
+real pinned-clock logging fixture in both backends and byte-compares SHA256,
+plus repeated `gc.wang` runs.
+
 ## Golden corpus
 
 Each `selfhost/cases/<name>/` has `input.wang` (subset), `host.wang`
@@ -54,6 +72,7 @@ Each `selfhost/cases/<name>/` has `input.wang` (subset), `host.wang`
 | case7_func | fn + call + return | 14 |
 | case8_nested_call | nested calls (depth 2) | 25 |
 | case9_module | `use` text include | 21 |
+| case10_meta_interp | stage-3 meta-interpreter (decodes a core-instruction tape) | 14 |
 
 Step-budget overflow, merge purity and comparison operators are covered by
 in-memory tests instead (a non-terminating host program cannot be a golden).

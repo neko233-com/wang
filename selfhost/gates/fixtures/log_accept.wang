@@ -1,0 +1,21 @@
+// Logging acceptance fixture: deterministic output under a pinned clock.
+// Usage: wang run <this> -- <output-path>
+import fs;
+import os;
+
+fn main() {
+    let args = os.args();
+    if (args.len() < 1) {
+        io.println("usage: log_accept.wang <output-path>");
+        return;
+    }
+    let path = args.get(0);
+    log.set_clock(1765372800000);
+    log.configure(path, "info", 10485760, 7);
+    log.set_appender("file");
+    log.set_format("json");
+    log.set_logger("accept");
+    log.info("player \{\} scored \{\}", "Neko", 427);
+    log.warn("disk pressure \{\}%", 91);
+    log.flush();
+}
