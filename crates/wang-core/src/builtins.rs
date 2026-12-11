@@ -4103,6 +4103,7 @@ fn sys_call_sync<H: Host>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sys_call_native<H: Host>(
     vm: &mut Vm<H>,
     op: &str,
@@ -4797,19 +4798,88 @@ fn sys_call_native<H: Host>(
     }
 }
 
+/// Files written by Wang code running inside WebAssembly live in this
+/// in-memory store. The browser sandbox has no real filesystem; the host can
+/// pull generated artifacts out through `wasm_fs_len` / `wasm_fs_take`.
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WASM_FS: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_fs_len(path: &str) -> usize {
+    WASM_FS.with(|fs| fs.borrow().get(path).map_or(0, Vec::len))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_fs_take(path: &str) -> Option<Vec<u8>> {
+    WASM_FS.with(|fs| fs.borrow_mut().remove(path))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn sys_call_wasm<H: Host>(
     _vm: &mut Vm<H>,
     op: &str,
-    _args: &[Value],
-    _module: usize,
-    _span: Span,
+    args: &[Value],
+    module: usize,
+    span: Span,
 ) -> R<Value> {
-    Ok(sys_err_value(
-        "Unsupported",
-        format!("`{op}` is not available in the WebAssembly runtime"),
-        String::new(),
-    ))
+    let arg_str = |i: usize| -> R<String> { as_str(&arg(args, i, module, span)?, module, span) };
+    match op {
+        "Sys.FsMkdir" | "Sys.FsMkdirAll" => Ok(sys_ok(JsonValue::Null)),
+        "Sys.FsExists" => {
+            let path = arg_str(0)?;
+            let exists = WASM_FS.with(|fs| fs.borrow().contains_key(&path));
+            Ok(sys_ok(JsonValue::Bool(exists)))
+        }
+        "Sys.FsWriteBytes" => {
+            let path = arg_str(0)?;
+            let hex = arg_str(1)?;
+            let bytes = hex::decode(hex.trim())
+                .map_err(|e| err(module, span, format!("invalid hex payload: {e}")))?;
+            WASM_FS.with(|fs| {
+                fs.borrow_mut().insert(path, bytes);
+            });
+            Ok(sys_ok(JsonValue::Null))
+        }
+        "Sys.FsReadBytes" => {
+            let path = arg_str(0)?;
+            match WASM_FS.with(|fs| fs.borrow().get(&path).cloned()) {
+                Some(bytes) => Ok(sys_ok(JsonValue::String(hex::encode(bytes)))),
+                None => Ok(sys_err_value(
+                    "NotFound",
+                    format!("file not found: {path}"),
+                    path,
+                )),
+            }
+        }
+        "Sys.FsWriteText" => {
+            let path = arg_str(0)?;
+            let text = arg_str(1)?;
+            WASM_FS.with(|fs| {
+                fs.borrow_mut().insert(path, text.into_bytes());
+            });
+            Ok(sys_ok(JsonValue::Null))
+        }
+        "Sys.FsReadText" => {
+            let path = arg_str(0)?;
+            match WASM_FS.with(|fs| fs.borrow().get(&path).cloned()) {
+                Some(bytes) => Ok(sys_ok(JsonValue::String(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ))),
+                None => Ok(sys_err_value(
+                    "NotFound",
+                    format!("file not found: {path}"),
+                    path,
+                )),
+            }
+        }
+        other => Ok(sys_err_value(
+            "Unsupported",
+            format!("`{other}` is not available in the WebAssembly runtime"),
+            String::new(),
+        )),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5196,6 +5266,21 @@ fn net_call<H: Host>(
             format!("unknown network function `{}`", name),
         )),
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn net_call<H: Host>(
+    _vm: &mut Vm<H>,
+    name: &str,
+    _args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    Err(err(
+        module,
+        span,
+        format!("`{name}` is not available in the WebAssembly runtime"),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

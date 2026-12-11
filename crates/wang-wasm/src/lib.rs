@@ -208,6 +208,49 @@ pub extern "C" fn wang_abi_version() -> u32 {
     1
 }
 
+/// Size in bytes of a file produced by Wang code in the in-memory wasm FS.
+/// Returns 0 when the path is invalid or the file does not exist.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn wang_fs_len(path_ptr: *const u8, path_len: usize) -> usize {
+    if path_ptr.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(path_ptr, path_len) };
+    match std::str::from_utf8(bytes) {
+        Ok(path) => wang_core::builtins::wasm_fs_len(path),
+        Err(_) => 0,
+    }
+}
+
+/// Copy a produced file out of the wasm FS into a caller-owned buffer.
+/// Returns the number of bytes actually written.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn wang_fs_take(
+    path_ptr: *const u8,
+    path_len: usize,
+    dst: *mut u8,
+    dst_len: usize,
+) -> usize {
+    if path_ptr.is_null() || dst.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(path_ptr, path_len) };
+    let path = match std::str::from_utf8(bytes) {
+        Ok(path) => path,
+        Err(_) => return 0,
+    };
+    match wang_core::builtins::wasm_fs_take(path) {
+        Some(data) => {
+            let n = data.len().min(dst_len);
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), dst, n) }
+            n
+        }
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

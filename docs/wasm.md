@@ -39,6 +39,8 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 | `wang_run(ptr: *const u8, len: usize) -> i32` | 接收 UTF-8 源码字节段，检查并运行，返回退出码（诊断经回调输出） |
 | `wang_run_bundle(ptr: *const u8, len: usize) -> i32` | 接收 bundle JSON 字节段，按多文件工程运行 |
 | `wang_abi_version() -> u32` | ABI 版本号，当前为 1 |
+| `wang_fs_len(path_ptr, path_len) -> usize` | 查询 wasm 内存中虚拟文件系统里生成文件的字节数 |
+| `wang_fs_take(path_ptr, path_len, dst, dst_len) -> usize` | 把生成文件拷进宿主缓冲区，返回实际字节数；每个文件只能取一次 |
 
 ### 1.2 仍属 `[planned]` 的部分
 
@@ -156,7 +158,7 @@ Wasm 目标固定为单线程 VM，不创建 `std::thread`、不申请 SharedArr
 - `Thread.Id()` 恒为 `0`，`Thread.AvailableParallelism()` 恒为 `1`，用于脚本探测单线程环境。
 - 脚本退出前 `drain_coroutines` 会执行完队列；未完成任务的错误写入 stderr，不改变主流程返回码。
 
-Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 StreamingAssets，用 `.jslib` 包装 `wang_alloc` / `wang_run_bundle` / `wang_free`，输出经 `wang_host_print` 回到 C# 或页面。具体 ABI 见第 2 节；不要在 WebGL 上调用 `fs` / `net` / `ws`，这些路径会显式报错。
+Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 StreamingAssets，用 `.jslib` 包装 `wang_alloc` / `wang_run_bundle` / `wang_free`，输出经 `wang_host_print` 回到 C# 或页面。具体 ABI 见第 2 节；`net` / `ws` 在 WebGL 上仍会显式报错。`fs` 写入落在 wasm 内存虚拟文件系统里，用 `wang_fs_len` / `wang_fs_take` 取出，不落宿主机磁盘。
 
 ## 6. 与其他目标的关系
 
