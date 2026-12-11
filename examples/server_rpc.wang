@@ -1,0 +1,23 @@
+// Parameterized RPC demo: `add` method takes two i64 little-endian params
+// (16 bytes) and replies with one i64 little-endian sum (8 bytes). Run:
+//   wang run examples/server_rpc.wang
+
+import server;
+
+fn main() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "add");
+    let addr = server.addr(srv);
+    Io.Println("listen={addr}");
+
+    let client = server.rpc_client(addr);
+    let params: bytes = Sys.ServerPackI64(40, 2);
+    let reply = client.call(params);
+    let sum = Sys.ServerUnpackI64(reply);
+
+    Io.Println("40 + 2 = {sum}");
+
+    client.close();
+    let drain_us = server.shutdown(srv, 1000);
+    Io.Println("shutdown drain={drain_us} us");
+}

@@ -9,7 +9,7 @@ hot var room: Room = new Room { hp: "x" };
 
 fn main() {
     while true {
-        io.println("cc-bad");
-        time.sleep_ms(80);
+        Io.Println("cc-bad");
+        Time.SleepMs(80);
     }
 }

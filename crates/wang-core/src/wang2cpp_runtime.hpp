@@ -97,35 +97,11 @@ struct WValue {
     double number() const { return kind == Kind::Int ? static_cast<double>(i) : f; }
 };
 
-struct WHeapRegistry {
-    std::mutex mu;
-    std::vector<std::weak_ptr<std::vector<WValue>>> arrays;
-    std::vector<std::weak_ptr<std::map<std::string, WValue>>> objects;
-};
-
-inline WHeapRegistry& w_heap() {
-    static WHeapRegistry heap;
-    return heap;
-}
-
-inline void w_track_array(const std::shared_ptr<std::vector<WValue>>& value) {
-    auto& heap = w_heap();
-    std::lock_guard<std::mutex> lock(heap.mu);
-    heap.arrays.push_back(value);
-}
-
-inline void w_track_object(const std::shared_ptr<std::map<std::string, WValue>>& value) {
-    auto& heap = w_heap();
-    std::lock_guard<std::mutex> lock(heap.mu);
-    heap.objects.push_back(value);
-}
-
 inline WValue WValue::array() {
     WValue x;
     x.kind = Kind::Array;
     x.arr = std::make_shared<std::vector<WValue>>();
     x.cls = "List";
-    w_track_array(x.arr);
     return x;
 }
 
@@ -134,123 +110,7 @@ inline WValue WValue::object(std::string cls_name) {
     x.kind = Kind::Object;
     x.obj = std::make_shared<std::map<std::string, WValue>>();
     x.cls = std::move(cls_name);
-    w_track_object(x.obj);
     return x;
-}
-
-/// Trial-deletion cycle collector for wang2cpp's shared_ptr heap.
-///
-/// AOT has no automatic threshold sweep; `gc.collect()` is explicit and runs
-/// at a statement boundary. The algorithm mirrors the interpreter: snapshot
-/// live containers (+1 strong ref), count internal edges, mark containers with
-/// external references, clear the rest.
-inline long long w_gc_collect() {
-    struct Node {
-        const void* ptr = nullptr;
-        bool object = false;
-        std::shared_ptr<std::vector<WValue>> arr;
-        std::shared_ptr<std::map<std::string, WValue>> obj;
-    };
-
-    std::vector<Node> nodes;
-    {
-        auto& heap = w_heap();
-        std::lock_guard<std::mutex> lock(heap.mu);
-        heap.arrays.erase(
-            std::remove_if(heap.arrays.begin(), heap.arrays.end(),
-                           [](const auto& weak) { return weak.expired(); }),
-            heap.arrays.end());
-        heap.objects.erase(
-            std::remove_if(heap.objects.begin(), heap.objects.end(),
-                           [](const auto& weak) { return weak.expired(); }),
-            heap.objects.end());
-        nodes.reserve(heap.arrays.size() + heap.objects.size());
-        for (const auto& weak : heap.arrays) {
-            if (auto strong = weak.lock()) {
-                Node node;
-                node.ptr = strong.get();
-                node.arr = std::move(strong);
-                nodes.push_back(std::move(node));
-            }
-        }
-        for (const auto& weak : heap.objects) {
-            if (auto strong = weak.lock()) {
-                Node node;
-                node.ptr = strong.get();
-                node.object = true;
-                node.obj = std::move(strong);
-                nodes.push_back(std::move(node));
-            }
-        }
-    }
-
-    const size_t count = nodes.size();
-    if (count == 0) return 0;
-
-    std::unordered_map<const void*, size_t> by_ptr;
-    by_ptr.reserve(count);
-    for (size_t i = 0; i < count; ++i) by_ptr.emplace(nodes[i].ptr, i);
-
-    auto pointer_of = [](const WValue& value) -> const void* {
-        if (value.kind == WValue::Kind::Array) return value.arr.get();
-        if (value.kind == WValue::Kind::Object) return value.obj.get();
-        return nullptr;
-    };
-
-    std::vector<size_t> internal(count, 0);
-    std::vector<std::vector<size_t>> edges(count);
-    for (size_t i = 0; i < count; ++i) {
-        auto push = [&](const WValue& value) {
-            const void* ptr = pointer_of(value);
-            if (!ptr) return;
-            auto it = by_ptr.find(ptr);
-            if (it != by_ptr.end()) {
-                ++internal[it->second];
-                edges[i].push_back(it->second);
-            }
-        };
-        if (nodes[i].object) {
-            for (const auto& entry : *nodes[i].obj) push(entry.second);
-        } else {
-            for (const auto& value : *nodes[i].arr) push(value);
-        }
-    }
-
-    std::vector<bool> marked(count, false);
-    std::vector<size_t> stack;
-    for (size_t i = 0; i < count; ++i) {
-        long long strong = nodes[i].object ? nodes[i].obj.use_count() : nodes[i].arr.use_count();
-        long long external = strong - 1; // collector snapshot
-        if (external > static_cast<long long>(internal[i])) {
-            marked[i] = true;
-            stack.push_back(i);
-        }
-    }
-    while (!stack.empty()) {
-        size_t index = stack.back();
-        stack.pop_back();
-        for (size_t target : edges[index]) {
-            if (!marked[target]) {
-                marked[target] = true;
-                stack.push_back(target);
-            }
-        }
-    }
-
-    long long collected = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (marked[i]) continue;
-        if (nodes[i].object) {
-            if (!nodes[i].obj->empty()) {
-                nodes[i].obj->clear();
-                ++collected;
-            }
-        } else if (!nodes[i].arr->empty()) {
-            nodes[i].arr->clear();
-            ++collected;
-        }
-    }
-    return collected;
 }
 
 // Expand "1.5e+20" / "1e-07" into the positional form the interpreter
@@ -892,54 +752,54 @@ inline WValue w_task_launch_with(WValue token, std::function<void()> fn);
 inline WValue w_method(const WValue& recv, const std::string& name, std::vector<WValue> args) {
     if (recv.kind == WValue::Kind::Object && recv.cls == "Channel") {
         auto state = w_channel_state(recv);
-        if (name == "send" || name == "sendBlocking") {
+        if (name == "Send" || name == "SendBlocking") {
             return w_channel_send(recv, args.empty() ? WValue::nil() : args[0], true);
         }
-        if (name == "trySend") {
+        if (name == "TrySend") {
             return w_channel_send(recv, args.empty() ? WValue::nil() : args[0], false);
         }
-        if (name == "receive" || name == "recv") {
+        if (name == "Receive" || name == "Recv") {
             return w_channel_receive(recv, true, false, WValue::nil());
         }
-        if (name == "tryReceive" || name == "tryRecv") {
+        if (name == "TryReceive" || name == "TryRecv") {
             return w_channel_receive(recv, false, false, WValue::nil());
         }
-        if (name == "receiveOr") {
+        if (name == "ReceiveOr") {
             return w_channel_receive(recv, false, true, args.empty() ? WValue::nil() : args[0]);
         }
-        if (name == "close") {
+        if (name == "Close") {
             std::lock_guard<std::mutex> lock(state->mu);
             state->closed = true;
             state->cv.notify_all();
             return WValue::nil();
         }
-        if (name == "isClosed" || name == "isClosedForSend" || name == "isClosedForReceive") {
+        if (name == "IsClosed" || name == "IsClosedForSend" || name == "IsClosedForReceive") {
             std::lock_guard<std::mutex> lock(state->mu);
             return WValue::boolean(state->closed);
         }
-        if (name == "len" || name == "size") {
+        if (name == "Len" || name == "Size") {
             std::lock_guard<std::mutex> lock(state->mu);
             return WValue::integer(static_cast<long long>(state->queue.size()));
         }
-        if (name == "capacity") {
+        if (name == "Capacity") {
             return WValue::integer(static_cast<long long>(state->capacity));
         }
     }
     if (recv.kind == WValue::Kind::Object && recv.cls == "Task") {
         auto state = w_task_state(recv);
-        if (name == "cancel") {
+        if (name == "Cancel") {
             bool was = state->flag->exchange(true, std::memory_order_acq_rel);
             return WValue::boolean(!was);
         }
-        if (name == "join" || name == "await") {
+        if (name == "Join" || name == "Await") {
             std::unique_lock<std::mutex> lock(state->mu);
             state->cv.wait(lock, [&state]() { return state->done; });
             return WValue::boolean(!state->cancelled);
         }
-        if (name == "isDone" || name == "isCompleted" || name == "isCancelled") {
+        if (name == "IsDone" || name == "IsCompleted" || name == "IsCancelled") {
             std::lock_guard<std::mutex> lock(state->mu);
-            if (name == "isDone") return WValue::boolean(state->done);
-            if (name == "isCancelled") {
+            if (name == "IsDone") return WValue::boolean(state->done);
+            if (name == "IsCancelled") {
                 return WValue::boolean(state->cancelled ||
                     state->flag->load(std::memory_order_acquire));
             }
@@ -948,11 +808,11 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
     }
     if (recv.kind == WValue::Kind::Object && recv.cls == "CancellationToken") {
         auto flag = w_token_flag(recv);
-        if (name == "cancel") {
+        if (name == "Cancel") {
             bool was = flag->exchange(true, std::memory_order_acq_rel);
             return WValue::boolean(!was);
         }
-        if (name == "isCancelled") {
+        if (name == "IsCancelled") {
             return WValue::boolean(flag->load(std::memory_order_acquire));
         }
         if (name == "check") {
@@ -962,72 +822,72 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
     }
     if (recv.kind == WValue::Kind::Array) {
         if (recv.cls == "Set") {
-            if (name == "len") return WValue::integer(static_cast<long long>(recv.arr->size()));
-            if (name == "add") {
+            if (name == "Len") return WValue::integer(static_cast<long long>(recv.arr->size()));
+            if (name == "Add") {
                 WValue value = args.empty() ? WValue::nil() : args[0];
                 for (const auto& item : *recv.arr) if (w_equal(item, value)) return WValue::boolean(false);
                 recv.arr->push_back(value);
                 return WValue::boolean(true);
             }
-            if (name == "has") {
+            if (name == "Has") {
                 for (const auto& item : *recv.arr) if (w_equal(item, args[0])) return WValue::boolean(true);
                 return WValue::boolean(false);
             }
-            if (name == "remove") {
+            if (name == "Remove") {
                 for (auto it = recv.arr->begin(); it != recv.arr->end(); ++it) {
                     if (w_equal(*it, args[0])) { recv.arr->erase(it); return WValue::boolean(true); }
                 }
                 return WValue::boolean(false);
             }
-            if (name == "clear") { recv.arr->clear(); return WValue::nil(); }
-            if (name == "values") return recv;
+            if (name == "Clear") { recv.arr->clear(); return WValue::nil(); }
+            if (name == "Values") return recv;
         }
         if (recv.cls == "Queue") {
-            if (name == "len") return WValue::integer(static_cast<long long>(recv.arr->size()));
-            if (name == "push" || name == "enqueue") {
+            if (name == "Len") return WValue::integer(static_cast<long long>(recv.arr->size()));
+            if (name == "Push" || name == "Enqueue") {
                 recv.arr->push_back(args.empty() ? WValue::nil() : args[0]);
                 return WValue::nil();
             }
-            if (name == "pop" || name == "dequeue") {
+            if (name == "Pop" || name == "Dequeue") {
                 if (recv.arr->empty()) throw std::runtime_error("pop from empty queue");
                 WValue out = recv.arr->front();
                 recv.arr->erase(recv.arr->begin());
                 return out;
             }
-            if (name == "peek") {
+            if (name == "Peek") {
                 if (recv.arr->empty()) throw std::runtime_error("peek from empty queue");
                 return recv.arr->front();
             }
-            if (name == "clear") { recv.arr->clear(); return WValue::nil(); }
+            if (name == "Clear") { recv.arr->clear(); return WValue::nil(); }
         }
-        if (name == "len") return WValue::integer(static_cast<long long>(recv.arr->size()));
-        if (name == "count" && args.empty()) return WValue::integer(static_cast<long long>(recv.arr->size()));
-        if (name == "first" && args.empty()) {
+        if (name == "Len") return WValue::integer(static_cast<long long>(recv.arr->size()));
+        if (name == "Count" && args.empty()) return WValue::integer(static_cast<long long>(recv.arr->size()));
+        if (name == "First" && args.empty()) {
             if (recv.arr->empty()) throw std::runtime_error("`first` on an empty list");
             return recv.arr->front();
         }
-        if (name == "push" || name == "enqueue") {
+        if (name == "Push" || name == "Enqueue") {
             recv.arr->push_back(args.empty() ? WValue::nil() : args[0]);
             return WValue::nil();
         }
-        if (name == "pop" || name == "dequeue") {
+        if (name == "Pop" || name == "Dequeue") {
             if (recv.arr->empty()) throw std::runtime_error("pop from empty list");
             WValue out = recv.arr->back();
             recv.arr->pop_back();
             return out;
         }
-        if (name == "peek") {
+        if (name == "Peek") {
             if (recv.arr->empty()) throw std::runtime_error("peek from empty queue");
             return recv.arr->front();
         }
-        if (name == "get") {
+        if (name == "Get") {
             long long at = w_as_int(args[0]);
             if (at < 0 || static_cast<size_t>(at) >= recv.arr->size()) {
                 throw std::runtime_error("get index out of bounds");
             }
             return (*recv.arr)[static_cast<size_t>(at)];
         }
-        if (name == "set") {
+        if (name == "Set") {
             long long at = w_as_int(args[0]);
             if (at < 0 || static_cast<size_t>(at) >= recv.arr->size()) {
                 throw std::runtime_error("set index out of bounds");
@@ -1035,13 +895,13 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
             (*recv.arr)[static_cast<size_t>(at)] = args[1];
             return WValue::nil();
         }
-        if (name == "insert") {
+        if (name == "Insert") {
             long long at = w_as_int(args[0]);
             at = std::clamp<long long>(at, 0, static_cast<long long>(recv.arr->size()));
             recv.arr->insert(recv.arr->begin() + at, args[1]);
             return WValue::nil();
         }
-        if (name == "remove") {
+        if (name == "Remove") {
             long long at = w_as_int(args[0]);
             if (at < 0 || static_cast<size_t>(at) >= recv.arr->size()) {
                 throw std::runtime_error("remove index out of bounds");
@@ -1050,12 +910,12 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
             recv.arr->erase(recv.arr->begin() + at);
             return out;
         }
-        if (name == "clear") { recv.arr->clear(); return WValue::nil(); }
-        if (name == "contains") {
+        if (name == "Clear") { recv.arr->clear(); return WValue::nil(); }
+        if (name == "Contains") {
             for (const auto& item : *recv.arr) if (w_equal(item, args[0])) return WValue::boolean(true);
             return WValue::boolean(false);
         }
-        if (name == "join") {
+        if (name == "Join") {
             std::string out;
             std::string sep = args.empty() ? "" : w_display(args[0]);
             for (size_t n = 0; n < recv.arr->size(); ++n) {
@@ -1067,52 +927,52 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
     }
     if (recv.kind == WValue::Kind::Object && recv.cls == "Map") {
         auto& map = *recv.obj;
-        if (name == "len") return WValue::integer(static_cast<long long>(map.size()));
-        if (name == "set" || name == "put") {
+        if (name == "Len") return WValue::integer(static_cast<long long>(map.size()));
+        if (name == "Set" || name == "Put") {
             map[w_display(args[0])] = args[1];
             return WValue::nil();
         }
-        if (name == "get" || name == "get_or") {
+        if (name == "Get" || name == "GetOr") {
             auto it = map.find(w_display(args[0]));
             if (it != map.end()) return it->second;
-            if (name == "get_or") return args[1];
+            if (name == "GetOr") return args[1];
             throw std::runtime_error("map has no key `" + w_display(args[0]) + "`");
         }
-        if (name == "has") return WValue::boolean(map.count(w_display(args[0])) != 0);
-        if (name == "remove") {
+        if (name == "Has") return WValue::boolean(map.count(w_display(args[0])) != 0);
+        if (name == "Remove") {
             auto it = map.find(w_display(args[0]));
             if (it == map.end()) throw std::runtime_error("map has no key");
             WValue out = it->second;
             map.erase(it);
             return out;
         }
-        if (name == "clear") { map.clear(); return WValue::nil(); }
-        if (name == "keys" || name == "values") {
+        if (name == "Clear") { map.clear(); return WValue::nil(); }
+        if (name == "Keys" || name == "Values") {
             WValue out = WValue::array();
             for (const auto& [key, value] : map) {
-                out.arr->push_back(name == "keys" ? WValue::str(key) : value);
+                out.arr->push_back(name == "Keys" ? WValue::str(key) : value);
             }
             return out;
         }
     }
     if (recv.kind == WValue::Kind::Str) {
         const std::string& s = recv.s;
-        if (name == "len") return WValue::integer(static_cast<long long>(s.size()));
-        if (name == "contains") return WValue::boolean(s.find(w_display(args[0])) != std::string::npos);
-        if (name == "starts_with") return WValue::boolean(s.rfind(w_display(args[0]), 0) == 0);
-        if (name == "ends_with") {
+        if (name == "Len") return WValue::integer(static_cast<long long>(s.size()));
+        if (name == "Contains") return WValue::boolean(s.find(w_display(args[0])) != std::string::npos);
+        if (name == "StartsWith") return WValue::boolean(s.rfind(w_display(args[0]), 0) == 0);
+        if (name == "EndsWith") {
             std::string suffix = w_display(args[0]);
             return WValue::boolean(s.size() >= suffix.size() &&
                 s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0);
         }
-        if (name == "substr") {
+        if (name == "Substr") {
             long long start = w_as_int(args[0]);
             long long len = w_as_int(args[1]);
             if (start < 0) start = 0;
             if (len < 0) len = 0;
             return WValue::str(s.substr(static_cast<size_t>(start), static_cast<size_t>(len)));
         }
-        if (name == "split") {
+        if (name == "Split") {
             std::string sep = w_display(args[0]);
             WValue out = WValue::array();
             if (sep.empty()) {
@@ -1131,25 +991,25 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
             }
             return out;
         }
-        if (name == "trim") {
+        if (name == "Trim") {
             size_t begin = s.find_first_not_of(" \t\r\n");
             size_t end = s.find_last_not_of(" \t\r\n");
             if (begin == std::string::npos) return WValue::str("");
             return WValue::str(s.substr(begin, end - begin + 1));
         }
-        if (name == "to_upper") {
+        if (name == "ToUpper") {
             std::string out = s;
             std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::toupper(c); });
             return WValue::str(out);
         }
-        if (name == "to_lower") {
+        if (name == "ToLower") {
             std::string out = s;
             std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::tolower(c); });
             return WValue::str(out);
         }
-        if (name == "to_int" || name == "to_i64") return WValue::integer(w_as_int(recv));
-        if (name == "to_f64") return WValue::floating(w_as_double(recv));
-        if (name == "replace") {
+        if (name == "ToInt" || name == "ToI64") return WValue::integer(w_as_int(recv));
+        if (name == "ToF64") return WValue::floating(w_as_double(recv));
+        if (name == "Replace") {
             std::string from = w_display(args[0]);
             std::string to = w_display(args[1]);
             std::string out = s;
@@ -1162,7 +1022,7 @@ inline WValue w_method(const WValue& recv, const std::string& name, std::vector<
             }
             return WValue::str(out);
         }
-        if (name == "index_of") {
+        if (name == "IndexOf") {
             size_t at = s.find(w_display(args[0]));
             return WValue::integer(at == std::string::npos ? -1 : static_cast<long long>(at));
         }
@@ -1461,13 +1321,21 @@ inline int w_log_rank(const std::string& level) {
     return 5;
 }
 
+enum WLogAppender { W_LOG_CONSOLE = 0, W_LOG_FILE = 1, W_LOG_BOTH = 2 };
+
 struct WLoggerState {
     std::mutex mu;
     std::string path;
     std::string level = "info";
-    long long max_bytes = 10 * 1024 * 1024;
-    int max_files = 5;
+    long long max_bytes = 10LL * 1024 * 1024;
+    int max_files = 7;
+    long long max_lines = 0;
     bool json = false;
+    int appender = W_LOG_BOTH;
+    std::string logger = "app";
+    /// Fixed clock in epoch milliseconds; `-1` reads the host clock.
+    long long clock_ms = -1;
+    long long lines = 0;
 };
 
 inline WLoggerState& w_logger() {
@@ -1475,89 +1343,189 @@ inline WLoggerState& w_logger() {
     return state;
 }
 
-inline std::string w_log_timestamp() {
-    using namespace std::chrono;
-    auto now = system_clock::now();
-    std::time_t seconds = system_clock::to_time_t(now);
-    auto millis = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
-    std::tm tm{};
-#if defined(_WIN32)
-    gmtime_s(&tm, &seconds);
-#else
-    gmtime_r(&seconds, &tm);
-#endif
-    char stamp[40];
-    std::snprintf(stamp, sizeof(stamp), "%04d-%02d-%02dT%02d:%02d:%02d.%03lldZ",
-                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
-                  tm.tm_sec, static_cast<long long>(millis));
-    return std::string(stamp);
+inline bool w_log_enabled(const std::string& level) {
+    WLoggerState& state = w_logger();
+    std::lock_guard<std::mutex> lock(state.mu);
+    return state.level != "off" && w_log_rank(level) >= w_log_rank(state.level);
 }
 
-inline std::string w_log_value(const WValue& value) {
-    if (value.kind == WValue::Kind::Str) return "\"" + value.s + "\"";
-    return w_display(value);
+/// Proleptic Gregorian (UTC) civil date from days since 1970-01-01, matching
+/// the interpreter's `civil_from_days`.
+inline void w_log_civil(long long days, int& year, int& month, int& day) {
+    long long y = 1970;
+    while (true) {
+        bool leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        long long yd = leap ? 366 : 365;
+        if (days < yd) break;
+        days -= yd;
+        y += 1;
+    }
+    int md[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int m = 0;
+    while (true) {
+        int dim = md[m];
+        bool leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        if (m == 1 && leap) dim = 29;
+        if (days < dim) break;
+        days -= dim;
+        m += 1;
+    }
+    year = static_cast<int>(y);
+    month = m + 1;
+    day = static_cast<int>(days) + 1;
 }
 
-inline void w_log_rotate(const std::string& path, int max_files) {
-    if (!std::filesystem::exists(path)) return;
-    for (int i = max_files - 1; i >= 1; --i) {
-        std::string from = path + "." + std::to_string(i);
-        std::string to = path + "." + std::to_string(i + 1);
-        std::error_code ec;
-        if (std::filesystem::exists(from)) std::filesystem::rename(from, to, ec);
+/// Returns `(full ISO stamp, date YYYY-MM-DD)`.
+inline std::pair<std::string, std::string> w_log_stamp(long long ms) {
+    if (ms < 0) ms = 0;
+    long long seconds = ms / 1000;
+    long long millis = ms % 1000;
+    long long days = seconds / 86400;
+    long long day_seconds = seconds % 86400;
+    int year, month, day;
+    w_log_civil(days, year, month, day);
+    int hour = static_cast<int>(day_seconds / 3600);
+    int minute = static_cast<int>((day_seconds % 3600) / 60);
+    int second = static_cast<int>(day_seconds % 60);
+    char full[40];
+    std::snprintf(full, sizeof(full), "%04d-%02d-%02dT%02d:%02d:%02d.%03lldZ",
+                  year, month, day, hour, minute, second, millis);
+    char date[16];
+    std::snprintf(date, sizeof(date), "%04d-%02d-%02d", year, month, day);
+    return {std::string(full), std::string(date)};
+}
+
+/// Substitute `{}` placeholders with the display form of each argument. The
+/// placeholder count must equal the argument count; a mismatch raises.
+inline std::string w_log_format(const std::string& tpl,
+                                const std::vector<WValue>& vals) {
+    std::size_t placeholders = 0;
+    for (std::size_t i = 0; i + 1 < tpl.size(); ++i) {
+        if (tpl[i] == '{' && tpl[i + 1] == '}') placeholders += 1;
     }
-    if (max_files >= 1) {
-        std::error_code ec;
-        std::filesystem::rename(path, path + ".1", ec);
-    } else {
-        std::error_code ec;
-        std::filesystem::remove(path, ec);
+    if (placeholders != vals.size()) {
+        throw std::runtime_error("log message has " + std::to_string(placeholders) +
+                                 " placeholder(s) `{}` but " +
+                                 std::to_string(vals.size()) + " argument(s)");
     }
+    std::string out;
+    std::size_t idx = 0;
+    std::size_t i = 0;
+    while (i < tpl.size()) {
+        if (i + 1 < tpl.size() && tpl[i] == '{' && tpl[i + 1] == '}') {
+            out += w_display(vals[idx++]);
+            i += 2;
+        } else {
+            out += tpl[i++];
+        }
+    }
+    return out;
+}
+
+inline std::string w_log_json_str(const std::string& text) {
+    return "\"" + w_json_escape(text) + "\"";
+}
+
+/// Rotated file name: `<stem>-<date>.<N><ext>`.
+inline std::string w_log_numbered(const std::string& path, int index,
+                                  const std::string& date) {
+    std::filesystem::path p(path);
+    std::string stem = p.stem().string();
+    std::string ext = p.extension().string();
+    std::string name = stem + "-" + date + "." + std::to_string(index) + ext;
+    auto parent = p.parent_path();
+    if (parent.empty()) return name;
+    return (parent / name).string();
+}
+
+inline void w_log_rotate(const std::string& path, int max_files,
+                         const std::string& date) {
+    int retain = max_files < 1 ? 1 : max_files;
+    std::error_code ec;
+    std::string oldest = w_log_numbered(path, retain, date);
+    if (std::filesystem::exists(oldest, ec)) std::filesystem::remove(oldest, ec);
+    for (int index = retain - 1; index >= 1; --index) {
+        std::string from = w_log_numbered(path, index, date);
+        std::string to = w_log_numbered(path, index + 1, date);
+        if (std::filesystem::exists(from, ec)) std::filesystem::rename(from, to, ec);
+    }
+    std::string first = w_log_numbered(path, 1, date);
+    if (std::filesystem::exists(path, ec)) std::filesystem::rename(path, first, ec);
 }
 
 inline void w_log_write(const std::string& level, const std::string& message,
                         const WValue* fields) {
     WLoggerState& state = w_logger();
-    std::lock_guard<std::mutex> lock(state.mu);
-    if (level == "off" || w_log_rank(level) < w_log_rank(state.level)) return;
+    long long clock_ms;
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        if (state.level == "off" || w_log_rank(level) < w_log_rank(state.level)) return;
+        clock_ms = state.clock_ms;
+    }
+    long long ms = clock_ms >= 0 ? clock_ms
+        : static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+    auto parts = w_log_stamp(ms);
+    std::string stamp = parts.first;
+    std::string date = parts.second;
+
     std::string upper = level;
     for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
     std::string line;
-    if (state.json) {
-        std::string out = "{\"time\":\"" + w_json_escape(w_log_timestamp()) + "\",";
-        out += "\"level\":\"" + w_json_escape(upper) + "\",";
-        out += "\"message\":\"" + w_json_escape(message) + "\"";
-        if (fields && fields->kind == WValue::Kind::Object) {
-            out += ",\"fields\":{";
-            bool first = true;
-            for (const auto& [key, value] : *fields->obj) {
-                if (!first) out += ",";
-                first = false;
-                out += "\"" + w_json_escape(key) + "\":" + w_json_write(value, 0, 0);
+    {
+        std::lock_guard<std::mutex> lock(state.mu);
+        if (state.json) {
+            std::string fields_json = "null";
+            if (fields) fields_json = w_json_write(*fields, 0, 0);
+            std::string body;
+            auto field = [&](const std::string& key, const std::string& value) {
+                if (!body.empty()) body += ",";
+                body += w_log_json_str(key) + ":" + value;
+            };
+            field("timestamp", w_log_json_str(stamp));
+            field("level", w_log_json_str(upper));
+            field("logger", w_log_json_str(state.logger));
+            field("message", w_log_json_str(message));
+            field("fields", fields_json);
+            field("stack", "null");
+            field("code", "null");
+            field("span", "null");
+            line = "{" + body + "}\n";
+        } else {
+            std::string lv = upper;
+            while (lv.size() < 5) lv += ' ';
+            line = stamp + " " + lv + " [" + state.logger + "] " + message + "\n";
+        }
+
+        bool to_console = state.appender == W_LOG_CONSOLE || state.appender == W_LOG_BOTH;
+        bool to_file = state.appender == W_LOG_FILE || state.appender == W_LOG_BOTH;
+
+        if (to_console) {
+            if (w_log_rank(level) >= 3) w_eprint_text(line);
+            else w_print_text(line);
+        }
+        if (to_file && !state.path.empty()) {
+            std::filesystem::path p(state.path);
+            std::error_code ec;
+            if (auto parent = p.parent_path(); !parent.empty()) {
+                std::filesystem::create_directories(parent, ec);
             }
-            out += "}";
-        }
-        line = out + "}";
-    } else {
-        line = w_log_timestamp() + " " + upper + "  " + message;
-        if (fields && fields->kind == WValue::Kind::Object) {
-            for (const auto& [key, value] : *fields->obj) {
-                line += " " + key + "=" + w_log_value(value);
+            auto size = std::filesystem::exists(p, ec)
+                            ? std::filesystem::file_size(p, ec)
+                            : static_cast<std::uintmax_t>(0);
+            bool size_roll = size > 0 &&
+                             static_cast<long long>(size + line.size()) > state.max_bytes;
+            bool count_roll = state.max_lines > 0 && state.lines >= state.max_lines;
+            if (size_roll || count_roll) {
+                w_log_rotate(state.path, state.max_files, date);
+                state.lines = 0;
             }
+            std::ofstream file(state.path, std::ios::app | std::ios::binary);
+            if (file) file << line;
+            state.lines += 1;
         }
-    }
-    if (w_log_rank(level) >= 3) w_eprint_text(line + "\n");
-    else w_print_text(line + "\n");
-    if (!state.path.empty()) {
-        std::error_code ec;
-        auto size = std::filesystem::exists(state.path)
-                        ? std::filesystem::file_size(state.path, ec)
-                        : 0;
-        if (!ec && static_cast<long long>(size + line.size() + 1) > state.max_bytes) {
-            w_log_rotate(state.path, state.max_files);
-        }
-        std::ofstream file(state.path, std::ios::app);
-        if (file) file << line << "\n";
     }
 }
 
@@ -2808,7 +2776,7 @@ inline std::map<std::string, std::vector<std::string>>& w_iface_table() {
 }
 
 inline bool w_reflect_is_type(const WValue& v, const std::string& target) {
-    if (target == "any") return true;
+    if (target == "Any") return true;
     if (target == "void") return v.kind == WValue::Kind::Nil;
     if (target == "bool") return v.kind == WValue::Kind::Bool;
     if (target == "string") return v.kind == WValue::Kind::Str;
@@ -2848,107 +2816,152 @@ inline bool w_reflect_is_type(const WValue& v, const std::string& target) {
 
 inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
-    if (name == "io.print" || name == "io.println" || name == "io.eprintln") {
+    if (name == "Io.Print" || name == "Io.Println" || name == "Io.Eprintln") {
         std::string out = text(0);
-        if (name != "io.print") out += "\n";
-        if (name == "io.eprintln") w_eprint_text(out);
+        if (name != "Io.Print") out += "\n";
+        if (name == "Io.Eprintln") w_eprint_text(out);
         else w_print_text(out);
         return WValue::nil();
     }
-    if (name == "io.read_line") {
+    if (name == "Io.ReadLine") {
         std::string line;
         if (!std::getline(std::cin, line)) return WValue::str("");
         return WValue::str(line);
     }
-    if (name == "io.flush") { return WValue::nil(); }
-    if (name == "log.configure") {
+    if (name == "Io.Flush") { return WValue::nil(); }
+    if (name == "Log.Configure") {
         WLoggerState& state = w_logger();
         std::lock_guard<std::mutex> lock(state.mu);
         state.path = args.empty() ? std::string() : text(0);
         state.level = args.size() > 1 ? w_log_normalize(text(1)) : "info";
-        state.max_bytes = args.size() > 2 ? w_as_int(args[2]) : 10 * 1024 * 1024;
-        state.max_files = args.size() > 3 ? static_cast<int>(w_as_int(args[3])) : 5;
+        state.max_bytes = args.size() > 2 && w_as_int(args[2]) > 0
+                              ? w_as_int(args[2])
+                              : 10LL * 1024 * 1024;
+        state.max_files = args.size() > 3 && w_as_int(args[3]) > 0
+                              ? static_cast<int>(w_as_int(args[3]))
+                              : 7;
         state.json = false;
+        // appender / logger / count-based policy / injected clock survive.
         return WValue::nil();
     }
-    if (name == "log.set_level") {
+    if (name == "Log.SetLevel") {
         WLoggerState& state = w_logger();
         std::lock_guard<std::mutex> lock(state.mu);
         state.level = w_log_normalize(text(0));
         return WValue::nil();
     }
-    if (name == "log.set_format") {
+    if (name == "Log.SetFormat") {
         WLoggerState& state = w_logger();
         std::lock_guard<std::mutex> lock(state.mu);
-        state.json = text(0) == "json";
+        std::string fmt = text(0);
+        for (char& c : fmt) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (fmt == "json") state.json = true;
+        else if (fmt == "pattern" || fmt == "text") state.json = false;
+        else throw std::runtime_error("unknown log format `" + text(0) +
+                                      "` (use pattern, text or json)");
         return WValue::nil();
     }
-    if (name == "log.level") {
+    if (name == "Log.SetAppender") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        std::string ap = text(0);
+        if (ap == "console") state.appender = W_LOG_CONSOLE;
+        else if (ap == "file") state.appender = W_LOG_FILE;
+        else if (ap == "both") state.appender = W_LOG_BOTH;
+        else throw std::runtime_error("unknown log appender `" + text(0) +
+                                      "` (use console, file or both)");
+        return WValue::nil();
+    }
+    if (name == "Log.SetLogger") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.logger = text(0);
+        return WValue::nil();
+    }
+    if (name == "Log.SetMaxLines") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.max_lines = w_as_int(args[0]);
+        if (state.max_lines < 0) state.max_lines = 0;
+        return WValue::nil();
+    }
+    if (name == "Log.SetClock") {
+        WLoggerState& state = w_logger();
+        std::lock_guard<std::mutex> lock(state.mu);
+        long long ms = w_as_int(args[0]);
+        state.clock_ms = ms < 0 ? -1 : ms;
+        return WValue::nil();
+    }
+    if (name == "Log.Level") {
         WLoggerState& state = w_logger();
         std::lock_guard<std::mutex> lock(state.mu);
         return WValue::str(w_log_upper(state.level));
     }
-    if (name == "log.flush") return WValue::nil();
-    if (name == "log.trace" || name == "log.debug" || name == "log.info" ||
-        name == "log.warn" || name == "log.error") {
-        w_log_write(name.substr(4), text(0), nullptr);
+    if (name == "Log.Flush") return WValue::nil();
+    if (name == "Log.Trace" || name == "Log.Debug" || name == "Log.Info" ||
+        name == "Log.Warn" || name == "Log.Error") {
+        std::string level = name.substr(4);
+        if (!w_log_enabled(level)) return WValue::nil();
+        std::vector<WValue> rest(args.begin() + 1, args.end());
+        std::string message = w_log_format(text(0), rest);
+        w_log_write(level, message, nullptr);
         return WValue::nil();
     }
-    if (name == "log.info_fields") {
+    if (name == "Log.InfoFields") {
         w_log_write("info", text(0), args.size() > 1 ? &args[1] : nullptr);
         return WValue::nil();
     }
-    if (name == "log.event") {
+    if (name == "Log.Event") {
         w_log_write(text(0), args.size() > 1 ? text(1) : std::string(),
                     args.size() > 2 ? &args[2] : nullptr);
         return WValue::nil();
     }
-    if (name == "math.abs") return WValue::floating(std::fabs(w_as_double(args[0])));
-    if (name == "math.sqrt") return WValue::floating(std::sqrt(w_as_double(args[0])));
-    if (name == "math.floor") return WValue::floating(std::floor(w_as_double(args[0])));
-    if (name == "math.ceil") return WValue::floating(std::ceil(w_as_double(args[0])));
-    if (name == "math.round") return WValue::floating(std::round(w_as_double(args[0])));
-    if (name == "math.sin") return WValue::floating(std::sin(w_as_double(args[0])));
-    if (name == "math.cos") return WValue::floating(std::cos(w_as_double(args[0])));
-    if (name == "math.tan") return WValue::floating(std::tan(w_as_double(args[0])));
-    if (name == "math.log") return WValue::floating(std::log(w_as_double(args[0])));
-    if (name == "math.exp") return WValue::floating(std::exp(w_as_double(args[0])));
-    if (name == "math.atan2") return WValue::floating(std::atan2(w_as_double(args[0]), w_as_double(args[1])));
-    if (name == "math.pow") return WValue::floating(std::pow(w_as_double(args[0]), w_as_double(args[1])));
-    if (name == "math.min") return WValue::floating(std::min(w_as_double(args[0]), w_as_double(args[1])));
-    if (name == "math.max") return WValue::floating(std::max(w_as_double(args[0]), w_as_double(args[1])));
-    if (name == "math.iabs") return WValue::integer(std::llabs(w_as_int(args[0])));
-    if (name == "math.imin") return WValue::integer(std::min(w_as_int(args[0]), w_as_int(args[1])));
-    if (name == "math.imax") return WValue::integer(std::max(w_as_int(args[0]), w_as_int(args[1])));
-    if (name == "math.pi") return WValue::floating(3.14159265358979323846);
-    if (name == "math.random") {
+    if (name == "Math.Abs") return WValue::floating(std::fabs(w_as_double(args[0])));
+    if (name == "Math.Sqrt") return WValue::floating(std::sqrt(w_as_double(args[0])));
+    if (name == "Math.Floor") return WValue::floating(std::floor(w_as_double(args[0])));
+    if (name == "Math.Ceil") return WValue::floating(std::ceil(w_as_double(args[0])));
+    if (name == "Math.Round") return WValue::floating(std::round(w_as_double(args[0])));
+    if (name == "Math.Sin") return WValue::floating(std::sin(w_as_double(args[0])));
+    if (name == "Math.Cos") return WValue::floating(std::cos(w_as_double(args[0])));
+    if (name == "Math.Tan") return WValue::floating(std::tan(w_as_double(args[0])));
+    if (name == "Math.Log") return WValue::floating(std::log(w_as_double(args[0])));
+    if (name == "Math.Exp") return WValue::floating(std::exp(w_as_double(args[0])));
+    if (name == "Math.Atan2") return WValue::floating(std::atan2(w_as_double(args[0]), w_as_double(args[1])));
+    if (name == "Math.Pow") return WValue::floating(std::pow(w_as_double(args[0]), w_as_double(args[1])));
+    if (name == "Math.Min") return WValue::floating(std::min(w_as_double(args[0]), w_as_double(args[1])));
+    if (name == "Math.Max") return WValue::floating(std::max(w_as_double(args[0]), w_as_double(args[1])));
+    if (name == "Math.Iabs") return WValue::integer(std::llabs(w_as_int(args[0])));
+    if (name == "Math.Imin") return WValue::integer(std::min(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "Math.Imax") return WValue::integer(std::max(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "Math.Pi") return WValue::floating(3.14159265358979323846);
+    if (name == "Math.Random") {
         static std::mt19937_64 rng(std::random_device{}());
         return WValue::floating(std::uniform_real_distribution<double>(0.0, 1.0)(rng));
     }
-    if (name == "time.now_ms") {
+    if (name == "Time.NowMs") {
         auto now = std::chrono::system_clock::now().time_since_epoch();
         return WValue::integer(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
     }
-    if (name == "time.sleep_ms") {
+    if (name == "Time.SleepMs") {
         std::this_thread::sleep_for(std::chrono::milliseconds(std::max<long long>(0, w_as_int(args[0]))));
         return WValue::nil();
     }
-    if (name == "thread.id") {
+    if (name == "Thread.Id") {
         return WValue::integer(w_worker_id);
     }
-    if (name == "thread.available_parallelism") {
+    if (name == "Thread.AvailableParallelism") {
         return WValue::integer(static_cast<long long>(w_pool_size()));
     }
-    if (name == "thread.yield_now") {
+    if (name == "Thread.YieldNow") {
         std::this_thread::yield();
         return WValue::nil();
     }
-    if (name == "channel.create" || name == "channel.buffered") {
+    if (name == "Channel.Create" || name == "Channel.Buffered") {
         return w_channel_new(args.empty() ? 1 : w_as_int(args[0]));
     }
-    if (name == "channel.unlimited") return w_channel_new(1000000);
-    if (name == "channel.rendezvous") return w_channel_new(1);
-    if (name == "channel.select") {
+    if (name == "Channel.Unlimited") return w_channel_new(1000000);
+    if (name == "Channel.Rendezvous") return w_channel_new(1);
+    if (name == "Channel.Select") {
         if (args.empty() || args[0].kind != WValue::Kind::Array) {
             throw std::runtime_error("channel.select expects an array of channels");
         }
@@ -2959,92 +2972,92 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         }
         return WValue::integer(-1);
     }
-    if (name == "cancel.token") return w_token_new();
-    if (name == "task.launch" || name == "task.launch_with") {
+    if (name == "Cancel.Token") return w_token_new();
+    if (name == "Task.Launch" || name == "Task.LaunchWith") {
         throw std::runtime_error(
             "task.launch must receive a named function in AOT; pass `worker` directly, not a closure");
     }
-    if (name == "random.int") {
+    if (name == "Random.Int") {
         static std::mt19937_64 rng(std::random_device{}());
         long long lo = w_as_int(args[0]);
         long long hi = w_as_int(args[1]);
         if (hi <= lo) return WValue::integer(lo);
         return WValue::integer(std::uniform_int_distribution<long long>(lo, hi - 1)(rng));
     }
-    if (name == "random.float") {
+    if (name == "Random.Float") {
         static std::mt19937_64 rng(std::random_device{}());
         return WValue::floating(std::uniform_real_distribution<double>(0.0, 1.0)(rng));
     }
-    if (name == "len") {
+    if (name == "Len") {
         WValue v = args[0];
         if (v.kind == WValue::Kind::Array) return WValue::integer(static_cast<long long>(v.arr->size()));
         if (v.kind == WValue::Kind::Str) return WValue::integer(static_cast<long long>(v.s.size()));
         if (v.kind == WValue::Kind::Object) return WValue::integer(static_cast<long long>(v.obj->size()));
         throw std::runtime_error("len() expects a string, array, map or object");
     }
-    if (name == "to_string") return WValue::str(text(0));
-    if (name == "parse_i32" || name == "parse_i64") return WValue::integer(w_as_int(args[0]));
-    if (name == "parse_f64") return WValue::floating(w_as_double(args[0]));
-    if (name == "net.tcp_listen") return WValue::integer(w_net_tcp_listen(text(0)));
-    if (name == "net.tcp_accept") return WValue::integer(w_net_tcp_accept(w_as_int(args[0])));
-    if (name == "net.tcp_connect") return WValue::integer(w_net_tcp_connect(text(0)));
-    if (name == "net.tcp_send") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), text(1)));
-    if (name == "net.tcp_send_hex") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), w_hex_decode(text(1))));
-    if (name == "net.tcp_recv") return WValue::str(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1])));
-    if (name == "net.tcp_recv_hex") return WValue::str(w_hex_lower(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1]))));
-    if (name == "net.udp_bind") return WValue::integer(w_net_udp_bind(text(0)));
-    if (name == "net.udp_send") return WValue::integer(w_net_udp_send(w_as_int(args[0]), text(1), text(2)));
-    if (name == "net.udp_recv") return WValue::str(w_net_udp_recv(w_as_int(args[0]), w_as_int(args[1])));
-    if (name == "net.set_timeout") { w_net_set_timeout(w_as_int(args[0]), w_as_int(args[1])); return WValue::nil(); }
-    if (name == "net.local_addr") return WValue::str(w_net_local_addr(w_as_int(args[0])));
-    if (name == "net.peer_addr") return WValue::str(w_net_peer_addr(w_as_int(args[0])));
-    if (name == "net.close" || name == "ws.close") { w_net_close(w_as_int(args[0])); return WValue::nil(); }
-    if (name == "ws.listen") return WValue::integer(w_ws_listen(text(0)));
-    if (name == "ws.accept") return WValue::integer(w_ws_accept(w_as_int(args[0])));
-    if (name == "ws.connect") return WValue::integer(w_ws_connect(text(0)));
-    if (name == "ws.send") { w_ws_send(w_as_int(args[0]), text(1)); return WValue::nil(); }
-    if (name == "ws.recv") return WValue::str(w_ws_recv(w_as_int(args[0])));
-    if (name == "panic") throw std::runtime_error(text(0));
-    if (name == "assert") {
+    if (name == "ToString") return WValue::str(text(0));
+    if (name == "ParseI32" || name == "ParseI64") return WValue::integer(w_as_int(args[0]));
+    if (name == "ParseF64") return WValue::floating(w_as_double(args[0]));
+    if (name == "Net.TcpListen") return WValue::integer(w_net_tcp_listen(text(0)));
+    if (name == "Net.TcpAccept") return WValue::integer(w_net_tcp_accept(w_as_int(args[0])));
+    if (name == "Net.TcpConnect") return WValue::integer(w_net_tcp_connect(text(0)));
+    if (name == "Net.TcpSend") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), text(1)));
+    if (name == "Net.TcpSendHex") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), w_hex_decode(text(1))));
+    if (name == "Net.TcpRecv") return WValue::str(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "Net.TcpRecvHex") return WValue::str(w_hex_lower(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1]))));
+    if (name == "Net.UdpBind") return WValue::integer(w_net_udp_bind(text(0)));
+    if (name == "Net.UdpSend") return WValue::integer(w_net_udp_send(w_as_int(args[0]), text(1), text(2)));
+    if (name == "Net.UdpRecv") return WValue::str(w_net_udp_recv(w_as_int(args[0]), w_as_int(args[1])));
+    if (name == "Net.SetTimeout") { w_net_set_timeout(w_as_int(args[0]), w_as_int(args[1])); return WValue::nil(); }
+    if (name == "Net.LocalAddr") return WValue::str(w_net_local_addr(w_as_int(args[0])));
+    if (name == "Net.PeerAddr") return WValue::str(w_net_peer_addr(w_as_int(args[0])));
+    if (name == "Net.Close" || name == "WebsocketDisconnect") { w_net_close(w_as_int(args[0])); return WValue::nil(); }
+    if (name == "WebsocketListen") return WValue::integer(w_ws_listen(text(0)));
+    if (name == "WebsocketAccept") return WValue::integer(w_ws_accept(w_as_int(args[0])));
+    if (name == "WebsocketConnect") return WValue::integer(w_ws_connect(text(0)));
+    if (name == "WebsocketSend") { w_ws_send(w_as_int(args[0]), text(1)); return WValue::nil(); }
+    if (name == "WebsocketRecv") return WValue::str(w_ws_recv(w_as_int(args[0])));
+    if (name == "Panic") throw std::runtime_error(text(0));
+    if (name == "Assert") {
         if (!w_truth(args[0])) throw std::runtime_error("assertion failed");
         return WValue::nil();
     }
-    if (name == "assert_eq") {
+    if (name == "AssertEq") {
         if (!w_equal(args[0], args[1])) {
             throw std::runtime_error("assertion failed: `" + w_display(args[0]) + "` != `" + w_display(args[1]) + "`");
         }
         return WValue::nil();
     }
-    if (name == "assert_ne") {
+    if (name == "AssertNe") {
         if (w_equal(args[0], args[1])) {
             throw std::runtime_error("assertion failed: `" + w_display(args[0]) + "` == `" + w_display(args[1]) + "`");
         }
         return WValue::nil();
     }
-    if (name == "list.new" || name == "set.new" || name == "queue.new") {
+    if (name == "List.New" || name == "Set.New" || name == "Queue.New") {
         WValue out = WValue::array();
-        out.cls = name == "set.new" ? "Set" : (name == "queue.new" ? "Queue" : "List");
+        out.cls = name == "Set.New" ? "Set" : (name == "Queue.New" ? "Queue" : "List");
         return out;
     }
-    if (name == "json.parse") return w_json_parse(text(0));
-    if (name == "json.stringify") return WValue::str(w_json_write(args[0], 0, 0));
-    if (name == "json.pretty") return WValue::str(w_json_write(args[0], 2, 0));
-    if (name == "json.get") {
+    if (name == "Json.Parse") return w_json_parse(text(0));
+    if (name == "Json.Stringify") return WValue::str(w_json_write(args[0], 0, 0));
+    if (name == "Json.Pretty") return WValue::str(w_json_write(args[0], 2, 0));
+    if (name == "Json.Get") {
         WValue out;
         if (w_json_lookup(args[0], text(1), out)) return out;
         return WValue::nil();
     }
-    if (name == "json.has") {
+    if (name == "Json.Has") {
         WValue out;
         return WValue::boolean(w_json_lookup(args[0], text(1), out));
     }
-    if (name == "json.as_string") {
+    if (name == "Json.AsString") {
         return WValue::str(args[0].kind == WValue::Kind::Str ? args[0].s : w_display(args[0]));
     }
-    if (name == "json.as_i64") return WValue::integer(w_as_int(args[0]));
-    if (name == "json.as_f64") return WValue::floating(w_as_double(args[0]));
-    if (name == "json.as_bool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
-    if (name == "json.type") {
+    if (name == "Json.AsI64") return WValue::integer(w_as_int(args[0]));
+    if (name == "Json.AsF64") return WValue::floating(w_as_double(args[0]));
+    if (name == "Json.AsBool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
+    if (name == "Json.Type") {
         if (args[0].is_nil()) return WValue::str("null");
         if (args[0].kind == WValue::Kind::Bool) return WValue::str("bool");
         if (args[0].is_number()) return WValue::str("number");
@@ -3052,60 +3065,60 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         if (args[0].kind == WValue::Kind::Array) return WValue::str("array");
         return WValue::str("object");
     }
-    if (name == "json.len") {
+    if (name == "Json.Len") {
         if (args[0].kind == WValue::Kind::Array) return WValue::integer(static_cast<long long>(args[0].arr->size()));
         if (args[0].kind == WValue::Kind::Object) return WValue::integer(static_cast<long long>(args[0].obj->size()));
         if (args[0].kind == WValue::Kind::Str) return WValue::integer(static_cast<long long>(args[0].s.size()));
         return WValue::integer(0);
     }
-    if (name == "json.keys") {
+    if (name == "Json.Keys") {
         WValue out = WValue::array();
         if (args[0].kind == WValue::Kind::Object) {
             for (const auto& [key, value] : *args[0].obj) out.arr->push_back(WValue::str(key));
         }
         return out;
     }
-    if (name == "json.push") {
+    if (name == "Json.Push") {
         if (args[0].kind != WValue::Kind::Array) {
             throw std::runtime_error("json.push requires an array");
         }
         args[0].arr->push_back(args[1]);
         return WValue::nil();
     }
-    if (name == "json.put") {
+    if (name == "Json.Put") {
         if (args[0].kind != WValue::Kind::Object) {
             throw std::runtime_error("json.put requires an object");
         }
         (*args[0].obj)[text(1)] = args[2];
         return WValue::nil();
     }
-    if (name == "json.array") return WValue::array();
-    if (name == "json.object") return WValue::object("Json");
-    if (name == "json.null") return WValue::nil();
-    if (name == "json.from_string") return args[0];
-    if (name == "json.from_i64") return WValue::integer(w_as_int(args[0]));
-    if (name == "json.from_f64") return WValue::floating(w_as_double(args[0]));
-    if (name == "json.from_bool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
-    if (name == "yaml.parse") return w_yaml_parse(text(0));
-    if (name == "yaml.stringify") return WValue::str(w_json_write(args[0], 0, 0));
-    if (name == "map.new") return WValue::object("Map");
-    if (name == "os.args") return w_args_array();
-    if (name == "reflect.kind") return WValue::str(w_meta_kind(text(0)));
-    if (name == "reflect.fields") return w_meta_fields(text(0));
-    if (name == "reflect.annotations") return w_meta_annotations(text(0));
-    if (name == "reflect.has") return WValue::boolean(w_meta_has(text(0), text(1)));
-    if (name == "reflect.get") return WValue::str(w_meta_get(text(0), text(1), text(2)));
-    if (name == "reflect.field_type") return WValue::str(w_meta_field_type(text(0), text(1)));
-    if (name == "reflect.field_annotations") return w_meta_field_annotations(text(0), text(1));
-    if (name == "reflect.field_get") {
+    if (name == "Json.Array") return WValue::array();
+    if (name == "Json.Object") return WValue::object("Json");
+    if (name == "Json.Null") return WValue::nil();
+    if (name == "Json.FromString") return args[0];
+    if (name == "Json.FromI64") return WValue::integer(w_as_int(args[0]));
+    if (name == "Json.FromF64") return WValue::floating(w_as_double(args[0]));
+    if (name == "Json.FromBool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
+    if (name == "Yaml.Parse") return w_yaml_parse(text(0));
+    if (name == "Yaml.Stringify") return WValue::str(w_json_write(args[0], 0, 0));
+    if (name == "Map.New") return WValue::object("Map");
+    if (name == "Os.Args") return w_args_array();
+    if (name == "Reflect.Kind") return WValue::str(w_meta_kind(text(0)));
+    if (name == "Reflect.Fields") return w_meta_fields(text(0));
+    if (name == "Reflect.Annotations") return w_meta_annotations(text(0));
+    if (name == "Reflect.Has") return WValue::boolean(w_meta_has(text(0), text(1)));
+    if (name == "Reflect.Get") return WValue::str(w_meta_get(text(0), text(1), text(2)));
+    if (name == "Reflect.FieldType") return WValue::str(w_meta_field_type(text(0), text(1)));
+    if (name == "Reflect.FieldAnnotations") return w_meta_field_annotations(text(0), text(1));
+    if (name == "Reflect.FieldGet") {
         return WValue::str(w_meta_field_get(text(0), text(1), text(2), text(3)));
     }
-    if (name == "reflect.new") return w_meta_new(text(0));
-    if (name == "reflect.type_of") return WValue::str(w_value_type_name(args[0]));
-    if (name == "reflect.is_type") {
+    if (name == "Reflect.New") return w_meta_new(text(0));
+    if (name == "Reflect.TypeOf") return WValue::str(w_value_type_name(args[0]));
+    if (name == "Reflect.IsType") {
         return WValue::boolean(w_reflect_is_type(args[0], text(1)));
     }
-    if (name == "reflect.field_set") {
+    if (name == "Reflect.FieldSet") {
         if (args[0].kind != WValue::Kind::Object) throw std::runtime_error("reflect.field_set expects an object");
         auto& fields = *args[0].obj;
         auto it = fields.find(text(1));
@@ -3113,7 +3126,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         w_field_set_checked(args[0], text(1), args[2]);
         return WValue::boolean(true);
     }
-    if (name == "os.platform") {
+    if (name == "Os.Platform") {
 #if defined(_WIN32)
         return WValue::str("windows");
 #elif defined(__APPLE__)
@@ -3122,52 +3135,51 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         return WValue::str("linux");
 #endif
     }
-    if (name == "fs.exists") return WValue::boolean(std::filesystem::exists(text(0)));
-    if (name == "fs.read_to_string") {
+    if (name == "Fs.Exists") return WValue::boolean(std::filesystem::exists(text(0)));
+    if (name == "Fs.ReadToString") {
         std::ifstream in(text(0), std::ios::binary);
         std::ostringstream out;
         out << in.rdbuf();
         return WValue::str(out.str());
     }
-    if (name == "fs.write_string") {
+    if (name == "Fs.WriteString") {
         std::ofstream out(text(0), std::ios::binary);
         out << text(1);
         return WValue::nil();
     }
-    if (name == "fs.cwd") return WValue::str(std::filesystem::current_path().string());
-    if (name == "gc.collect") return WValue::integer(w_gc_collect());
-    if (name == "uuid.new") return WValue::str(w_uuid_string(false));
-    if (name == "uuid.v7") return WValue::str(w_uuid_string(true));
-    if (name == "crypto.sha256") return WValue::str(w_sha256_hex(text(0)));
-    if (name == "crypto.sha1") return WValue::str(w_sha1_hex(text(0)));
-    if (name == "crypto.sha1_hex") return WValue::str(w_hex_lower(w_sha1_raw(w_hex_decode(text(0)))));
-    if (name == "crypto.sha256_hex") return WValue::str(w_hex_lower(w_sha256_raw(w_hex_decode(text(0)))));
-    if (name == "crypto.hmac_sha256_hex") {
+    if (name == "Fs.Cwd") return WValue::str(std::filesystem::current_path().string());
+    if (name == "Uuid.New") return WValue::str(w_uuid_string(false));
+    if (name == "Uuid.V7") return WValue::str(w_uuid_string(true));
+    if (name == "Crypto.Sha256") return WValue::str(w_sha256_hex(text(0)));
+    if (name == "Crypto.Sha1") return WValue::str(w_sha1_hex(text(0)));
+    if (name == "Crypto.Sha1Hex") return WValue::str(w_hex_lower(w_sha1_raw(w_hex_decode(text(0)))));
+    if (name == "Crypto.Sha256Hex") return WValue::str(w_hex_lower(w_sha256_raw(w_hex_decode(text(0)))));
+    if (name == "Crypto.HmacSha256Hex") {
         return WValue::str(w_hex_lower(w_hmac_sha256_raw(w_hex_decode(text(0)), w_hex_decode(text(1)))));
     }
-    if (name == "crypto.pbkdf2_sha256_hex") {
+    if (name == "Crypto.Pbkdf2Sha256Hex") {
         return WValue::str(w_hex_lower(w_pbkdf2_sha256_raw(
             w_hex_decode(text(0)), w_hex_decode(text(1)), static_cast<int>(w_as_int(args[2])))));
     }
-    if (name == "crypto.sha512") return WValue::str(w_sha512_hex(text(0)));
-    if (name == "crypto.hmac_sha256") return WValue::str(w_hmac_sha256_hex(text(0), text(1)));
-    if (name == "crypto.pbkdf2_sha256") return WValue::str(w_pbkdf2_sha256_hex(text(0), text(1), static_cast<int>(w_as_int(args[2]))));
-    if (name == "crypto.base64_encode") return WValue::str(w_base64_encode(text(0)));
-    if (name == "crypto.base64_decode") return WValue::str(w_base64_decode(text(0)));
-    if (name == "crypto.hex_encode") return WValue::str(w_hex_lower(text(0)));
-    if (name == "crypto.hex_decode") return WValue::str(w_hex_decode(text(0)));
-    if (name == "compress.gzip_base64") return WValue::str(w_base64_encode(w_gzip_encode(text(0))));
-    if (name == "compress.gunzip_base64") return WValue::str(w_gzip_decode(w_base64_decode(text(0))));
-    if (name == "compress.zlib_base64") return WValue::str(w_base64_encode(w_zlib_encode(text(0))));
-    if (name == "compress.unzlib_base64") return WValue::str(w_zlib_decode(w_base64_decode(text(0))));
-    if (name == "http.method") return WValue::str(w_http_request_method(text(0)));
-    if (name == "http.path") return WValue::str(w_http_request_path(text(0)));
-    if (name == "http.query") return WValue::str(w_http_request_query(text(0)));
-    if (name == "http.header") return WValue::str(w_http_request_header(text(0), text(1)));
-    if (name == "http.response") return WValue::str(w_http_response_text(static_cast<int>(w_as_int(args[0])), text(1), text(2)));
-    if (name == "http.get") return w_http_json(text(0), "GET", "");
-    if (name == "http.post") return w_http_json(text(0), "POST", text(1));
-    if (name == "sys.fs_read_text") {
+    if (name == "Crypto.Sha512") return WValue::str(w_sha512_hex(text(0)));
+    if (name == "Crypto.HmacSha256") return WValue::str(w_hmac_sha256_hex(text(0), text(1)));
+    if (name == "Crypto.Pbkdf2Sha256") return WValue::str(w_pbkdf2_sha256_hex(text(0), text(1), static_cast<int>(w_as_int(args[2]))));
+    if (name == "Crypto.Base64Encode") return WValue::str(w_base64_encode(text(0)));
+    if (name == "Crypto.Base64Decode") return WValue::str(w_base64_decode(text(0)));
+    if (name == "Crypto.HexEncode") return WValue::str(w_hex_lower(text(0)));
+    if (name == "Crypto.HexDecode") return WValue::str(w_hex_decode(text(0)));
+    if (name == "Compress.GzipBase64") return WValue::str(w_base64_encode(w_gzip_encode(text(0))));
+    if (name == "Compress.GunzipBase64") return WValue::str(w_gzip_decode(w_base64_decode(text(0))));
+    if (name == "Compress.ZlibBase64") return WValue::str(w_base64_encode(w_zlib_encode(text(0))));
+    if (name == "Compress.UnzlibBase64") return WValue::str(w_zlib_decode(w_base64_decode(text(0))));
+    if (name == "Http.Method") return WValue::str(w_http_request_method(text(0)));
+    if (name == "Http.Path") return WValue::str(w_http_request_path(text(0)));
+    if (name == "Http.Query") return WValue::str(w_http_request_query(text(0)));
+    if (name == "Http.Header") return WValue::str(w_http_request_header(text(0), text(1)));
+    if (name == "Http.Response") return WValue::str(w_http_response_text(static_cast<int>(w_as_int(args[0])), text(1), text(2)));
+    if (name == "Http.Get") return w_http_json(text(0), "GET", "");
+    if (name == "Http.Post") return w_http_json(text(0), "POST", text(1));
+    if (name == "Sys.FsReadText") {
         std::ifstream in(text(0), std::ios::binary);
         WValue o = WValue::object("Json");
         if (!in) {
@@ -3187,7 +3199,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         (*o.obj)["value"] = WValue::str(out.str());
         return o;
     }
-    if (name == "sys.os_args") {
+    if (name == "Sys.OsArgs") {
         WValue o = WValue::object("Json");
         (*o.obj)["ok"] = WValue::boolean(true);
         (*o.obj)["kind"] = WValue::str("");

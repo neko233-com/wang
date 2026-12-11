@@ -1,18 +1,18 @@
 fn worker(id: int, rounds: int) {
     var i = 0;
     while i < rounds {
-        io.println("worker {id} tick {i}");
-        time.sleep_ms(20);
+        Io.Println("worker {id} tick {i}");
+        Time.SleepMs(20);
         i += 1;
     }
-    io.println("worker {id} done");
+    Io.Println("worker {id} done");
 }
 
 fn main() {
-    io.println("main start");
+    Io.Println("main start");
     wang func worker(1, 3);
     wang func worker(2, 3);
-    io.println("main spawned 2 coroutines");
-    time.sleep_ms(120);
-    io.println("main end");
+    Io.Println("main spawned 2 coroutines");
+    Time.SleepMs(120);
+    Io.Println("main end");
 }

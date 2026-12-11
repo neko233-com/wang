@@ -1,0 +1,196 @@
+// wang-io — stream/handle-centric IO facade layered on the sandboxed `fs` package.
+//
+// Relationship to `fs` (no dual semantics):
+//   - `fs` (`crates/wang-core/stdlib/fs.wang`) is the sandboxed filesystem package:
+//     path containment, capability tokens, metadata, directories, atomic writes.
+//   - `io` (this package) is the handle/stream facade over the SAME `sys.*`
+//     primitives: open / read / write / seek / close plus gather-scatter helpers.
+//     It adds no second sandbox and no second error model; every call still flows
+//     through the sys.* JSON envelope and inherits `SandboxViolation` /
+//     `PermissionDenied` classification from `fs`.
+//
+// Binary payloads follow the fs convention: strings carry UTF-8 text; raw bytes
+// use lowercase hex (`crypto.hex_*` / `fs.read_bytes`); the language has no bytes
+// type yet.
+
+fn envelope_ok(result: json) -> bool {
+    return Json.AsBool(Json.Get(result, "ok"));
+}
+
+fn envelope_value(result: json) -> json {
+    return Json.Get(result, "value");
+}
+
+fn expect_ok(result: json) -> json {
+    if !envelope_ok(result) {
+        Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
+            + Json.AsString(Json.Get(result, "message")) + ": "
+            + Json.AsString(Json.Get(result, "path")));
+    }
+    return envelope_value(result);
+}
+
+// ---- synchronous handle API --------------------------------------------------
+
+pub class Handle {
+    handle: int64;
+    mode: string;
+
+    pub fn read(max: int64) -> string {
+        let value = expect_ok(Sys.FsReadChunk(self.handle, max));
+        return Json.AsString(Json.Get(value, "data"));
+    }
+
+    pub fn write(data: string) -> int64 {
+        return Json.AsI64(expect_ok(Sys.FsWriteChunk(self.handle, data)));
+    }
+
+    // whence: 0 = seek from start, 1 = from current position, 2 = from end.
+    pub fn seek(offset: int64, whence: int64) -> int64 {
+        return Json.AsI64(expect_ok(Sys.FsSeek(self.handle, offset, whence)));
+    }
+
+    pub fn close() -> void {
+        expect_ok(Sys.FsClose(self.handle));
+    }
+}
+
+// mode: "r" read, "w" truncating write, "a" append, "rw" read-write.
+pub fn open(path: string, mode: string) -> Handle {
+    var h: int64 = 0;
+    if mode == "r" {
+        h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
+    }
+    if mode == "w" {
+        h = Json.AsI64(expect_ok(Sys.FsOpenWriter(path)));
+    }
+    if mode == "a" {
+        h = Json.AsI64(expect_ok(Sys.FsOpenAppend(path)));
+    }
+    if mode == "rw" {
+        // No dedicated read-write slot exists yet; the reader slot is reused so
+        // callers can spell read-write intent explicitly. True O_RDWR open is
+        // [planned] alongside the lock and VFS hooks.
+        h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
+    }
+    if mode != "r" && mode != "w" && mode != "a" && mode != "rw" {
+        Panic("io.open: unknown mode `" + mode + "` (r|w|a|rw)");
+    }
+    return new Handle { handle: h, mode: mode };
+}
+
+pub fn read(handle: Handle, max: int64) -> string {
+    return handle.read(max);
+}
+
+pub fn write(handle: Handle, data: string) -> int64 {
+    return handle.write(data);
+}
+
+pub fn seek(handle: Handle, offset: int64, whence: int64) -> int64 {
+    return handle.seek(offset, whence);
+}
+
+pub fn close(handle: Handle) -> void {
+    handle.close();
+}
+
+// Whole-file helpers over the same sandboxed sys primitives.
+pub fn read_all(path: string) -> string {
+    return Json.AsString(expect_ok(Sys.FsReadText(path)));
+}
+
+pub fn write_all(path: string, data: string) -> void {
+    expect_ok(Sys.FsWriteText(path, data));
+}
+
+// ---- scatter / gather -------------------------------------------------------
+
+// [partial] gather write: concatenates all segments into one buffer and issues a
+// single write_all call. A real scatter `writev(2)` iovec syscall has no portable
+// Rust std wrapper yet; segments are aggregated at one write call site, not handed
+// to the kernel as separate iovecs. Returns the total bytes written.
+pub fn writev(handle: Handle, buffers: List<string>) -> int64 {
+    var aggregated: string = "";
+    var i: int64 = 0;
+    let n: int64 = buffers.Len();
+    while i < n {
+        aggregated += buffers.Get(i as int32);
+        i += 1;
+    }
+    return handle.write(aggregated);
+}
+
+// [partial] scatter read: fills each capacity slot with a sequential read. This
+// issues one read syscall per segment; a single-call `readv(2)` iovec fill is
+// [planned]. Returns one string per segment.
+pub fn readv(handle: Handle, caps: List<int64>) -> List<string> {
+    let out: List<string> = List.New();
+    var i: int64 = 0;
+    let n: int64 = caps.Len();
+    while i < n {
+        out.Push(handle.read(caps.Get(i as int32)));
+        i += 1;
+    }
+    return out;
+}
+
+// ---- "async" surface ----------------------------------------------------------
+//
+// !!! The `async_*` names mirror a planned async IO API, but every function here
+// is **synchronous evaluation**, aligned with Wang's current async/await baseline:
+// no scheduler, no state machine, no background thread. The call blocks the
+// calling flow until the syscall returns; it is NOT non-blocking IO. Real async
+// (thread pool / completion ports / readiness queues) is [planned]. Do not build
+// concurrency assumptions on these wrappers.
+
+pub fn async_read(path: string) -> string {
+    return read_all(path);
+}
+
+pub fn async_write(path: string, data: string) -> void {
+    write_all(path, data);
+}
+
+pub fn async_read_all(path: string) -> string {
+    return read_all(path);
+}
+
+pub fn async_write_all(path: string, data: string) -> void {
+    write_all(path, data);
+}
+
+// ---- file watch ([partial] polling) ------------------------------------------
+
+// [partial] Polling watch primitives. Change detection is size + mtime only;
+// content hash is not compared.
+//
+// Limits:
+//   - No OS event subscription: no FSEvents / ReadDirectoryChangesW / inotify.
+//   - No background thread and no inline watch loop in this revision: callers
+//     drive their own loop over `watch_poll` (or wire a background task later).
+//   - Per-round cost is one `stat` syscall; measured CPU cost over 10 000 polls
+//     is recorded in docs/io.md.
+//   - A blocking `watch(path, cb, interval)` loop with user-supplied change
+//     callback is [planned]; callback invocation needs a named-function host
+//     hook that does not exist on the Wang layer yet.
+pub fn watch_snapshot(path: string) -> json {
+    return expect_ok(Sys.FsStat(path, false));
+}
+
+// Compare a previous snapshot against the current one. Returns
+// `{changed: bool, current: <stat json>}`.
+pub fn watch_poll(path: string, prev: json) -> json {
+    let cur = watch_snapshot(path);
+    var changed: bool = false;
+    if Json.AsI64(Json.Get(prev, "size")) != Json.AsI64(Json.Get(cur, "size")) {
+        changed = true;
+    }
+    if Json.AsI64(Json.Get(prev, "modified")) != Json.AsI64(Json.Get(cur, "modified")) {
+        changed = true;
+    }
+    let out = Json.Object();
+    Json.Set(out, "changed", Json.FromBool(changed));
+    Json.Set(out, "current", cur);
+    return out;
+}

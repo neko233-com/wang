@@ -3,5 +3,5 @@ fn main() {
     let a = 3;
     let b = 4;
     let c = 2;
-    io.println(to_string((a + b) * c));
+    Io.Println(ToString((a + b) * c));
 }

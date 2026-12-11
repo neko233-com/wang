@@ -1036,32 +1036,32 @@ static int wang_plugin_bootstrap() {
         let pred = fn_name(&predicate);
         let call = format!("{}(std::vector<WValue>{{wang_linq_item}})", pred);
         let out = match name {
-            "where" => format!(
+            "Where" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; WValue wang_linq_out = WValue::array(); \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) wang_linq_out.arr->push_back(wang_linq_item); }} \
                  return wang_linq_out; }})()"
             ),
-            "map" => format!(
+            "Map" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; WValue wang_linq_out = WValue::array(); \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ wang_linq_out.arr->push_back({call}); }} \
                  return wang_linq_out; }})()"
             ),
-            "any" => format!(
+            "Any" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) return WValue::boolean(true); }} \
                  return WValue::boolean(false); }})()"
             ),
-            "all" => format!(
+            "All" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (!w_truth({call})) return WValue::boolean(false); }} \
                  return WValue::boolean(true); }})()"
             ),
-            "count" => format!(
+            "Count" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; long long wang_linq_n = 0; \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) ++wang_linq_n; }} \
                  return WValue::integer(wang_linq_n); }})()"
             ),
-            "first" => format!(
+            "First" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; \
                  for (const auto& wang_linq_item : *wang_linq_src.arr) {{ if (w_truth({call})) return wang_linq_item; }} \
                  throw std::runtime_error(\"first found no matching element\"); }})()"
@@ -1108,8 +1108,8 @@ static int wang_plugin_bootstrap() {
                 ))
             }
             Res::Builtin { name } => {
-                if name == "task.launch" || name == "task.launch_with" {
-                    let fn_pos = if name == "task.launch_with" { 1 } else { 0 };
+                if name == "Task.Launch" || name == "Task.LaunchWith" {
+                    let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };
                     let fn_arg = args.get(fn_pos).ok_or_else(|| {
                         format!("AOT `{}` requires a named function argument", name)
                     })?;
@@ -1120,7 +1120,7 @@ static int wang_plugin_bootstrap() {
                         fn_name(&key),
                         values
                     );
-                    if name == "task.launch_with" {
+                    if name == "Task.LaunchWith" {
                         let token = self.expr(
                             args.first().ok_or_else(|| {
                                 "AOT `task.launch_with` requires a cancellation token".to_string()
@@ -1130,7 +1130,7 @@ static int wang_plugin_bootstrap() {
                     }
                     return Ok(format!("w_task_launch({})", lambda));
                 }
-                if name == "http.serve" {
+                if name == "Http.Serve" {
                     let port = match args.first().map(|arg| &arg.kind) {
                         Some(ExprKind::Int(port)) => *port,
                         _ => {
@@ -1172,13 +1172,13 @@ static int wang_plugin_bootstrap() {
                         fn_name(&key)
                     ));
                 }
-                if name.starts_with("mock.") {
+                if name.starts_with("Mock.") {
                     return Err(format!(
                         "builtin `{}` is not available in the AOT backend yet; use the interpreter or `.wanglib` runtime",
                         name
                     ));
                 }
-                if name == "http.get" || name == "http.post" {
+                if name == "Http.Get" || name == "Http.Post" {
                     if let Some(Expr {
                         kind: ExprKind::Str(segs),
                         ..
@@ -1207,7 +1207,7 @@ static int wang_plugin_bootstrap() {
                 };
                 if matches!(
                     name.as_str(),
-                    "where" | "map" | "any" | "all" | "count" | "first"
+                    "Where" | "Map" | "Any" | "All" | "Count" | "First"
                 ) {
                     if let Some(out) = self.linq_call(&name, base, args)? {
                         return Ok(out);
@@ -1295,6 +1295,9 @@ static int wang_plugin_bootstrap() {
             ExprKind::Int(v) => format!("WValue::integer({})", v),
             ExprKind::Float(v) => format!("WValue::floating({:?})", v),
             ExprKind::Bool(v) => format!("WValue::boolean({})", v),
+            ExprKind::BytesLit(_) => {
+                return Err("byte[] literal is not supported by the C++ backend".to_string())
+            }
             ExprKind::Str(segments) => {
                 if segments.len() == 1 {
                     if let StrSeg::Text(text) = &segments[0] {

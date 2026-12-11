@@ -3,24 +3,24 @@
 // Output line: json n=<n> total=<total> ms=<ms>
 fn main() {
     var n: int64 = 10000;
-    let doc = json.object();
-    json.put(doc, "name", json.from_string("wang"));
-    json.put(doc, "version", json.from_i64(1));
-    let tags = json.array();
-    json.push(tags, json.from_string("dev"));
-    json.push(tags, json.from_string("game"));
-    json.put(doc, "tags", tags);
+    let doc = Json.Object();
+    Json.Put(doc, "name", Json.FromString("wang"));
+    Json.Put(doc, "version", Json.FromI64(1));
+    let tags = Json.Array();
+    Json.Push(tags, Json.FromString("dev"));
+    Json.Push(tags, Json.FromString("game"));
+    Json.Put(doc, "tags", tags);
     var total: int64 = 0;
     for i in 0..100 {
-        let t = json.stringify(doc);
-        let back = json.parse(t);
-        total += json.as_i64(json.get(back, "version"));
+        let t = Json.Stringify(doc);
+        let back = Json.Parse(t);
+        total += Json.AsI64(Json.Get(back, "version"));
     }
-    let start = time.now_ms();
+    let start = Time.NowMs();
     for i in 0..n {
-        let t = json.stringify(doc);
-        let back = json.parse(t);
-        total += json.as_i64(json.get(back, "version"));
+        let t = Json.Stringify(doc);
+        let back = Json.Parse(t);
+        total += Json.AsI64(Json.Get(back, "version"));
     }
-    io.println("json n={n} total={total} ms={time.now_ms() - start}");
+    Io.Println("json n={n} total={total} ms={Time.NowMs() - start}");
 }

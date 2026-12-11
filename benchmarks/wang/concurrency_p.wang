@@ -3,34 +3,34 @@
 // Output line: conc_p P=<P> M=<M> back=<back> ms=<ms>
 fn echo(inbox: Channel<int>, outbox: Channel<int>) {
     while (true) {
-        let value = inbox.receive();
+        let value = inbox.Receive();
         if (value < 0) {
             break;
         }
-        outbox.send(value);
+        outbox.Send(value);
     }
 }
 
 fn main() {
     var P: int64 = 2;
     var M: int64 = 5000;
-    let inbox: Channel<int> = channel.unlimited();
-    let outbox: Channel<int> = channel.unlimited();
+    let inbox: Channel<int> = Channel.Unlimited();
+    let outbox: Channel<int> = Channel.Unlimited();
     for i in 0..P {
         wang func echo(inbox, outbox);
     }
     let total: int64 = P * M;
-    let start = time.now_ms();
+    let start = Time.NowMs();
     for i in 0..total {
-        inbox.send(i);
+        inbox.Send(i);
     }
     var back: int64 = 0;
     for i in 0..total {
-        let v = outbox.receive();
+        let v = outbox.Receive();
         back += v;
     }
     for i in 0..P {
-        inbox.send(-1);
+        inbox.Send(-1);
     }
-    io.println("conc_p P={P} M={M} back={back} ms={time.now_ms() - start}");
+    Io.Println("conc_p P={P} M={M} back={back} ms={Time.NowMs() - start}");
 }

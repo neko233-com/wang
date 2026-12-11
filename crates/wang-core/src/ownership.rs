@@ -230,6 +230,7 @@ fn check_expr(
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
+        | ExprKind::BytesLit(_)
         | ExprKind::EnumVariant { .. } => {}
         ExprKind::Str(segments) => {
             for seg in segments {

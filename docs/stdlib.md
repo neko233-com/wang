@@ -6,8 +6,8 @@
 
 ## 0. 可用性约定
 
-- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。`gc` 与容器方法在 native / wasm 均可用。
-- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作。
+- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。容器方法在 native / wasm 均可用；运行时无 `gc` 命名空间（收集器已拆，见 §14）。
+- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。独立保序模型 `json_order` 已落地但尚未接入语言内建，见 [`./json.md`](./json.md)。
 - 返回列中的 `int64` / `float64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
 
 ## 0.1 内置官方包
@@ -21,7 +21,10 @@
 | cli | `import cli;` | ANSI/真彩色、表格、进度条、Spinner、光标与超链接 | [`cli.md`](./cli.md) |
 | stopwatch | `import stopwatch;` | 单调毫秒秒表、链式 start/stop/reset/restart、lap、秒与浮点秒 | [`stopwatch.md`](./stopwatch.md) |
 | fs | `import fs;` | 沙箱化跨平台文件系统：读写、流式、元数据、目录遍历、原子写、能力令牌 | [`fs.md`](./fs.md) |
+| io | `import io;` | 句柄/流 IO 门面：open/read/write/seek/close、整文件读写、gather/scatter、轮询 watch 原语；叠在 `fs` 同一套 `sys.*` 沙箱原语之上 | [`io.md`](./io.md) |
 | os | `import os;` | 环境变量、参数、cwd、时钟、locale、stdio 桥接、平台名 | [`os.md`](./os.md) |
+| sync | `import sync;` | 语言原生并发原语：Mutex/RwLock/Semaphore/CondVar/Once/WaitGroup/Barrier + AtomicI64/AtomicBool；解释器单线程语义，native 真线程 | [`sync.md`](./sync.md) |
+| server | `import server;` | 线程化 TCP 服务 + 长度前缀二进制 RPC（echo / add）；集群原语 `[planned]` | [`server.md`](./server.md) |
 
 内置包源码位于 `crates/wang-core/stdlib/`，注册表为 `crates/wang-core/src/builtin_packages.rs`。外部 Git 库与内置包是两条不同通道：常用基础能力进标准库，可选生态进 `libraries/` 独立仓库。
 
@@ -38,26 +41,52 @@
 | `parse_f64` | `s: string` | `float64` | 解析为浮点 | 失败报错 `cannot parse ... as float64` |
 | `to_string` | `v` | `string` | 把任意值按显示形式转字符串 | 等价调用值的 `display` |
 
-测试框架：`@test` + `wang test`，支持 `-j` 并行与 `@skip`；断言用 `assert` / `assert_eq` / `assert_ne` / `panic`。mock 当前有两层：`mock.set/get/has/clear` 按名称替换显式读取的测试值；接口替身用“接口 + 假类”（`examples/mock.wang`）。自动 mock 生成器仍未实现。
+测试框架：`@test` + `wang test`，支持 `-j` 并行与 `@skip`；断言用 `assert` / `assert_eq` / `assert_ne` / `panic`。mock 当前有两层：`Mock.Set/get/has/clear` 按名称替换显式读取的测试值；接口替身用“接口 + 假类”（`examples/mock.wang`）。自动 mock 生成器仍未实现。
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `mock.set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
-| `mock.get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
-| `mock.get_i64` | `name: string` | `int64` | 读取整数值 |
-| `mock.get_bool` | `name: string` | `bool` | 读取布尔值 |
-| `mock.has` | `name: string` | `bool` | 判断是否注册 |
-| `mock.clear` | 无 | `void` | 清空当前 VM 的 mock 表 |
+| `Mock.Set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
+| `Mock.Get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
+| `Mock.GetI64` | `name: string` | `int64` | 读取整数值 |
+| `Mock.GetBool` | `name: string` | `bool` | 读取布尔值 |
+| `Mock.Has` | `name: string` | `bool` | 判断是否注册 |
+| `Mock.Clear` | 无 | `void` | 清空当前 VM 的 mock 表 |
 
 ## 2. `io` 输入输出
 
+### 2.1 内置 stdio 函数（无需 import）
+
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `io.print` | `v` | `void` | 输出到标准输出，**不换行** | |
-| `io.println` | `v` | `void` | 输出到标准输出，末尾换行 | |
-| `io.eprintln` | `v` | `void` | 输出到标准错误，末尾换行 | |
-| `io.flush` | — | `void` | 刷新输出缓冲 | |
-| `io.read_line` | — | `string` | 读取一行；EOF 返回空串 | |
+| `Io.Print` | `v` | `void` | 输出到标准输出，**不换行** | |
+| `Io.Println` | `v` | `void` | 输出到标准输出，末尾换行 | |
+| `Io.Eprintln` | `v` | `void` | 输出到标准错误，末尾换行 | |
+| `Io.Flush` | — | `void` | 刷新输出缓冲 | |
+| `Io.ReadLine` | — | `string` | 读取一行；EOF 返回空串 | |
+
+### 2.2 `io` 内置包（`import io;`，句柄/流门面）
+
+> 与 `fs` 的关系：`fs` 是沙箱文件系统包（路径 containment、能力令牌、元数据、目录、原子写）；`io` 是叠在**同一套 `sys.*` 原语**之上的句柄/流门面，不做第二套沙箱、不做第二套错误分类。越界仍返回 `SandboxViolation`，未授权仍返回 `PermissionDenied`。详见 [`io.md`](./io.md)。
+
+| 函数 | 参数 | 返回 | 状态 | 说明 |
+|---|---|---|---|---|
+| `io.open` | `path: string, mode: string` | `Handle` | [implemented] | 模式 `r` / `w` / `a` / `rw`；`rw` 暂复用 reader 槽位 |
+| `io.read` | `handle: Handle, max: int64` | `string` | [implemented] | 读最多 `max` 字节（UTF-8 有损替换） |
+| `io.write` | `handle: Handle, data: string` | `int64` | [implemented] | 写一段，返回字节数 |
+| `io.seek` | `handle: Handle, offset: int64, whence: int64` | `int64` | [implemented] | `whence`：0=起点，1=当前，2=末尾；返回新位置 |
+| `io.close` | `handle: Handle` | `void` | [implemented] | 关闭句柄 |
+| `io.read_all` | `path: string` | `string` | [implemented] | 整文件读为 UTF-8 字符串 |
+| `io.write_all` | `path: string, data: string` | `void` | [implemented] | 覆盖写整文件 |
+| `io.writev` | `handle: Handle, buffers: List<string>` | `int64` | [partial] | 聚合多段后一次 `write_all`；非真实 `writev(2)` iovec 散射 |
+| `io.readv` | `handle: Handle, caps: List<int64>` | `List<string>` | [partial] | 逐段顺序读；每段一次 read 调用，非单次 `readv(2)` |
+| `io.async_read` / `io.async_read_all` | `path: string` | `string` | [implemented]（**同步求值**） | 与 `read_all` 等价；无调度器、无状态机、无后台线程，阻塞调用流 |
+| `io.async_write` / `io.async_write_all` | `path: string, data: string` | `void` | [implemented]（**同步求值**） | 与 `write_all` 等价；同上，禁止当非阻塞 IO 用 |
+| `io.watch_snapshot` | `path: string` | `json` | [partial] | 取 `{size, modified, ...}` 快照（包装 `fs.stat`） |
+| `io.watch_poll` | `path: string, prev: json` | `json` | [partial] | 对比上一快照，返回 `{changed: bool, current}`；只比 size+mtime |
+
+> **watch 边界**：无 OS 事件订阅（无 FSEvents / ReadDirectoryChangesW / inotify），无后台线程；调用方自己驱动轮询循环。带回调的阻塞 `watch(path, cb, interval)` 循环为 `[planned]`。10 000 次轮询的实测 CPU 成本见 [`io.md`](./io.md)。
+>
+> **异步边界**：`async_*` 只是命名对齐未来异步 IO 的同步包装；Wang 当前 `async/await` 基线就是确定性同步求值（见 [language-reference.md](./language-reference.md) §12.1），真实线程池 / 完成端口 / 就绪队列为 `[planned]`。
 
 ## 3. `fs` 文件系统（仅 native）
 
@@ -65,22 +94,65 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `fs.read_to_string` | `path: string` | `string` | 整文件读为字符串 | wasm 不可用 |
-| `fs.write_string` | `path: string`, `text: string` | `void` | 写字符串到文件 | wasm 不可用 |
-| `fs.exists` | `path: string` | `bool` | 路径是否存在 | wasm 不可用 |
-| `fs.remove` | `path: string` | `void` | 删除文件；目录递归删除 | wasm 不可用 |
-| `fs.create_dir_all` | `path: string` | `void` | 递归创建目录 | wasm 不可用 |
-| `fs.list_dir` | `path: string` | `[string]` | 目录条目文件名，已排序 | wasm 不可用 |
-| `fs.cwd` | — | `string` | 当前工作目录 | wasm 不可用 |
-| `fs.canonicalize` | `path: string` | `string` | 规范化绝对路径 | wasm 不可用 |
+| `Fs.ReadToString` | `path: string` | `string` | 整文件读为字符串 | wasm 不可用 |
+| `Fs.WriteString` | `path: string`, `text: string` | `void` | 写字符串到文件 | wasm 不可用 |
+| `Fs.Exists` | `path: string` | `bool` | 路径是否存在 | wasm 不可用 |
+| `Fs.Remove` | `path: string` | `void` | 删除文件；目录递归删除 | wasm 不可用 |
+| `Fs.CreateDirAll` | `path: string` | `void` | 递归创建目录 | wasm 不可用 |
+| `Fs.ListDir` | `path: string` | `[string]` | 目录条目文件名，已排序 | wasm 不可用 |
+| `Fs.Cwd` | — | `string` | 当前工作目录 | wasm 不可用 |
+| `Fs.Canonicalize` | `path: string` | `string` | 规范化绝对路径 | wasm 不可用 |
 
 ## 4. `os` 运行环境
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `os.getenv` | `key: string` | `string` | 读环境变量；未设置返回空串 | |
-| `os.args` | — | `[string]` | 命令行参数 | 与 `fn main(args: [string])` 同源 |
-| `os.platform` | — | `string` | 操作系统标识（`std::env::consts::OS`） | 如 `windows` / `linux` / `macos` |
+| `Os.Getenv` | `key: string` | `string` | 读环境变量；未设置返回空串 | |
+| `Os.Args` | — | `[string]` | 命令行参数，不含启动器 | 解释器 `skip(2)`、native 产物 `skip(1)`；详见 [`os.md`](./os.md) |
+| `Os.Platform` | — | `string` | 操作系统标识（`std::env::consts::OS`） | 如 `windows` / `linux` / `macos` |
+
+## 4.1 `ptr` 原生内存（FFI 配套）
+
+> 仅用于 `extern "dll"` 绑定与 COM 出参；指针不被 GC 移动或回收，分配缓冲必须配对 `Ptr.Free`。语义与错误文本见 [`ffi.md`](./ffi.md) §4/§5。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `Ptr.Null` | — | `ptr` | 空指针 `0` |
+| `Ptr.Alloc` | `n: int64` | `ptr` | 分配 `n` 字节零初始化可写缓冲；调用方负责 `Ptr.Free` |
+| `Ptr.Free` | `p: ptr` | `void` | 释放 `Ptr.Alloc` 缓冲；二次 free / 非本分配报错 |
+| `Ptr.Add` | `p: ptr`, `n: int64` | `ptr` | 指针字节偏移算术 |
+| `Ptr.Cast` | `p: ptr` | `ptr` | 显式指针位宽转换，不做类型检查 |
+| `Ptr.IsNull` | `p: ptr` | `bool` | `p == 0` |
+| `Ptr.LoadU8` | `p: ptr` | `int64` | 读 1 字节无符号值 |
+| `Ptr.LoadI32` | `p: ptr` | `int64` | 32 位读 |
+| `Ptr.StoreI32` | `p: ptr`, `v: int64` | `void` | 32 位写 |
+| `Ptr.LoadI64` | `p: ptr` | `int64` | 64 位读 |
+| `Ptr.StoreI64` | `p: ptr`, `v: int64` | `void` | 64 位写 |
+| `Ptr.LoadF64` | `p: ptr` | `float64` | 64 位浮点读 |
+| `Ptr.StoreF64` | `p: ptr`, `v: float64` | `void` | 64 位浮点写 |
+| `Ptr.LoadPtr` | `p: ptr` | `ptr` | 读指针槽（COM vtable 取值用） |
+| `Ptr.StorePtr` | `p: ptr`, `v: ptr` | `void` | 写指针槽 |
+| `Ptr.Resolve` | `dll: string`, `fn: string` | `ptr` | 解析 DLL 导出符号到裸地址；缺库 / 缺符号退出 1 |
+| `Ptr.CallI32` | `fn: ptr`, `a0..a13: int/ptr` | `int64` | 裸函数指针调用，返回 32 位整型 |
+| `Ptr.CallI64` | `fn: ptr`, `a0..a13: int/ptr` | `int64` | 裸函数指针调用，返回 64 位整型 |
+| `Ptr.CallPtr` | `fn: ptr`, `a0..a13: int/ptr` | `ptr` | 裸函数指针调用，返回指针 |
+| `Ptr.CallF64` | `fn: ptr`, `a0..a13: float64` | `float64` | 裸函数指针调用，浮点通道 |
+| `Ptr.CallVoid` | `fn: ptr`, `a0..a13: int/ptr` | `void` | 裸函数指针调用，无返回值 |
+| `Ptr.ReadCstr` | `p: ptr` | `string` | 读 NUL 结尾 UTF-8/ASCII 缓冲 |
+| `Ptr.ToCstr` | `s: string` | `ptr` | 拷贝字符串并追加 NUL，返回 C 串指针 |
+| `Ptr.ReadWide` | `p: ptr` | `string` | 读 NUL 结尾 UTF-16 缓冲（native AOT 暂不支持） |
+
+## 4.2 `lib` 动态库句柄（FFI 配套）
+
+> 跨平台动态库加载门面：Windows `LoadLibraryW`/`GetProcAddress`/`FreeLibrary`，
+> Linux/Android/macOS `dlopen`/`dlsym`/`dlclose`。`lib.*` 当前仅解释器侧可用；
+> native AOT 的 `extern "dll"` 绑定走运行时解析器（`wang_ffi_resolve`）。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `Lib.Open` | `name: string` | `ptr` | 打开（或复用缓存）动态库句柄；缺库报错含库名与平台明细 |
+| `Lib.Sym` | `lib: ptr`, `name: string` | `ptr` | 解析符号地址；缺符号报错含符号名与库名 |
+| `Lib.Close` | `lib: ptr` | `void` | 释放句柄；空句柄报错 |
 
 ## 5. `json`
 
@@ -88,29 +160,29 @@
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `json.parse` | `text: string` | `json` | 解析 JSON 文本 | 非法 JSON 报 `invalid json: ...` |
-| `json.stringify` | `j: json` | `string` | 压缩序列化为字符串 | |
-| `json.pretty` | `j: json` | `string` | 带缩进序列化 | |
-| `json.object` | — | `json` | 新建空对象 | |
-| `json.array` | — | `json` | 新建空数组 | |
-| `json.null` | — | `json` | JSON null 值 | |
-| `json.from_i64` | `n: int64` | `json` | 整数包装为 JSON 值 | |
-| `json.from_f64` | `n: float64` | `json` | 浮点包装为 JSON 值 | |
-| `json.from_bool` | `b: bool` | `json` | 布尔包装为 JSON 值 | |
-| `json.from_string` | `s: string` | `json` | 字符串包装为 JSON 值 | |
-| `json.as_i64` | `j: json` | `int64` | 取整数；浮点截断，字符串尝试解析 | 非数字报错 |
-| `json.as_f64` | `j: json` | `float64` | 取浮点；字符串尝试解析 | 非数字报错 |
-| `json.as_bool` | `j: json` | `bool` | 取布尔；整数按非零转换 | 非布尔报错 |
-| `json.as_string` | `j: json` | `string` | 取字符串；null 为空串，其他按文本形式 | |
-| `json.get` | `j: json`, `path: string` | `json` | 按路径取值，缺失返回 null | 路径支持 `.key` 与 `[idx]` |
-| `json.has` | `j: json`, `path: string` | `bool` | 路径是否存在 | |
-| `json.set` | `j: json`, `path: string`, `value: json` | `void` | 按路径写值；沿途自动补对象/数组 | |
-| `json.push` | `j: json`, `value: json` | `void` | 追加到数组 | 非数组报 `json.push requires an array` |
-| `json.put` | `j: json`, `key: string`, `value: json` | `void` | 写入对象键值 | 非对象报 `json.put requires an object` |
-| `json.remove` | `j: json`, `path: string` | `void` | 按路径删除 | 根值不可删除 |
-| `json.len` | `j: json` | `int64` | 数组长度 / 对象键数 / 字符串字符数 | 其他类型返回 0 |
-| `json.keys` | `j: json` | `[string]` | 对象键名；数组返回下标字符串 | |
-| `json.type` | `j: json` | `string` | 类型名：`null` `bool` `int` `float` `string` `array` `object` | |
+| `Json.Parse` | `text: string` | `json` | 解析 JSON 文本 | 非法 JSON 报 `invalid json: ...` |
+| `Json.Stringify` | `j: json` | `string` | 压缩序列化为字符串 | |
+| `Json.Pretty` | `j: json` | `string` | 带缩进序列化 | |
+| `Json.Object` | — | `json` | 新建空对象 | |
+| `Json.Array` | — | `json` | 新建空数组 | |
+| `Json.Null` | — | `json` | JSON null 值 | |
+| `Json.FromI64` | `n: int64` | `json` | 整数包装为 JSON 值 | |
+| `Json.FromF64` | `n: float64` | `json` | 浮点包装为 JSON 值 | |
+| `Json.FromBool` | `b: bool` | `json` | 布尔包装为 JSON 值 | |
+| `Json.FromString` | `s: string` | `json` | 字符串包装为 JSON 值 | |
+| `Json.AsI64` | `j: json` | `int64` | 取整数；浮点截断，字符串尝试解析 | 非数字报错 |
+| `Json.AsF64` | `j: json` | `float64` | 取浮点；字符串尝试解析 | 非数字报错 |
+| `Json.AsBool` | `j: json` | `bool` | 取布尔；整数按非零转换 | 非布尔报错 |
+| `Json.AsString` | `j: json` | `string` | 取字符串；null 为空串，其他按文本形式 | |
+| `Json.Get` | `j: json`, `path: string` | `json` | 按路径取值，缺失返回 null | 路径支持 `.key` 与 `[idx]` |
+| `Json.Has` | `j: json`, `path: string` | `bool` | 路径是否存在 | |
+| `Json.Set` | `j: json`, `path: string`, `value: json` | `void` | 按路径写值；沿途自动补对象/数组 | |
+| `Json.Push` | `j: json`, `value: json` | `void` | 追加到数组 | 非数组报 `Json.Push requires an array` |
+| `Json.Put` | `j: json`, `key: string`, `value: json` | `void` | 写入对象键值 | 非对象报 `Json.Put requires an object` |
+| `Json.Remove` | `j: json`, `path: string` | `void` | 按路径删除 | 根值不可删除 |
+| `Json.Len` | `j: json` | `int64` | 数组长度 / 对象键数 / 字符串字符数 | 其他类型返回 0 |
+| `Json.Keys` | `j: json` | `[string]` | 对象键名；数组返回下标字符串 | |
+| `Json.Type` | `j: json` | `string` | 类型名：`null` `bool` `int` `float` `string` `array` `object` | |
 
 ### 5.2 json 值方法
 
@@ -118,69 +190,89 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `stringify` | — | `string` | 同 `json.stringify` |
-| `pretty` | — | `string` | 同 `json.pretty` |
-| `get` | `path: string` | `json` | 同 `json.get` |
-| `has` | `path: string` | `bool` | 同 `json.has` |
-| `set` | `path: string`, `value: json` | `void` | 同 `json.set` |
-| `push` | `value: json` | `void` | 同 `json.push` |
-| `put` | `key: string`, `value: json` | `void` | 同 `json.put` |
-| `remove` | `path: string` | `void` | 同 `json.remove` |
-| `type_name` | — | `string` | 同 `json.type` |
-| `as_string` | — | `string` | 同 `json.as_string` |
-| `as_i64` | — | `int64` | 同 `json.as_i64` |
-| `as_f64` | — | `float64` | 同 `json.as_f64` |
-| `as_bool` | — | `bool` | 同 `json.as_bool` |
-| `len` | — | `int64` | 同 `json.len` |
-| `keys` | — | `[string]` | 同 `json.keys` |
+| `stringify` | — | `string` | 同 `Json.Stringify` |
+| `pretty` | — | `string` | 同 `Json.Pretty` |
+| `get` | `path: string` | `json` | 同 `Json.Get` |
+| `has` | `path: string` | `bool` | 同 `Json.Has` |
+| `set` | `path: string`, `value: json` | `void` | 同 `Json.Set` |
+| `push` | `value: json` | `void` | 同 `Json.Push` |
+| `put` | `key: string`, `value: json` | `void` | 同 `Json.Put` |
+| `remove` | `path: string` | `void` | 同 `Json.Remove` |
+| `type_name` | — | `string` | 同 `Json.Type` |
+| `as_string` | — | `string` | 同 `Json.AsString` |
+| `as_i64` | — | `int64` | 同 `Json.AsI64` |
+| `as_f64` | — | `float64` | 同 `Json.AsF64` |
+| `as_bool` | — | `bool` | 同 `Json.AsBool` |
+| `len` | — | `int64` | 同 `Json.Len` |
+| `keys` | — | `[string]` | 同 `Json.Keys` |
 
 ## 6. `yaml`
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `yaml.parse` | `text: string` | `json` | 解析 YAML；内部先转 serde_yaml 再转 JSON 值 | 非法 YAML 报 `invalid yaml: ...` |
-| `yaml.stringify` | `j: json` | `string` | 把 JSON 值序列化为 YAML 文本 | |
+| `Yaml.Parse` | `text: string` | `json` | 解析 YAML；内部先转 serde_yaml 再转 JSON 值 | 非法 YAML 报 `invalid yaml: ...` |
+| `Yaml.Stringify` | `j: json` | `string` | 把 JSON 值序列化为 YAML 文本 | |
 
 ## 7. `math`
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `math.pi` | — | `float64` | 圆周率常量 | 无参 |
-| `math.abs` | `x: float64` | `float64` | 浮点绝对值 | |
-| `math.iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
-| `math.min` | `a`, `b: float64` | `float64` | 浮点较小值 | |
-| `math.max` | `a`, `b: float64` | `float64` | 浮点较大值 | |
-| `math.imin` | `a`, `b: int64` | `int64` | 整数较小值 | |
-| `math.imax` | `a`, `b: int64` | `int64` | 整数较大值 | |
-| `math.floor` | `x: float64` | `float64` | 向下取整 | |
-| `math.ceil` | `x: float64` | `float64` | 向上取整 | |
-| `math.round` | `x: float64` | `float64` | 四舍五入 | |
-| `math.sqrt` | `x: float64` | `float64` | 平方根 | |
-| `math.pow` | `a`, `b: float64` | `float64` | `a` 的 `b` 次幂 | |
-| `math.exp` | `x: float64` | `float64` | 自然指数 e^x | |
-| `math.log` | `x: float64` | `float64` | 自然对数 ln(x) | |
-| `math.sin` | `x: float64` | `float64` | 正弦 | |
-| `math.cos` | `x: float64` | `float64` | 余弦 | |
-| `math.tan` | `x: float64` | `float64` | 正切 | |
-| `math.atan2` | `y`, `x: float64` | `float64` | 二象限反正切 | |
-| `math.random` | — | `float64` | `[0,1)` 随机浮点 | 与 `random.float` 同源 |
+| `Math.Pi` | — | `float64` | 圆周率常量 | 无参 |
+| `Math.Abs` | `x: float64` | `float64` | 浮点绝对值 | |
+| `Math.Iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
+| `Math.Min` | `a`, `b: float64` | `float64` | 浮点较小值 | |
+| `Math.Max` | `a`, `b: float64` | `float64` | 浮点较大值 | |
+| `Math.Imin` | `a`, `b: int64` | `int64` | 整数较小值 | |
+| `Math.Imax` | `a`, `b: int64` | `int64` | 整数较大值 | |
+| `Math.Floor` | `x: float64` | `float64` | 向下取整 | |
+| `Math.Ceil` | `x: float64` | `float64` | 向上取整 | |
+| `Math.Round` | `x: float64` | `float64` | 四舍五入 | |
+| `Math.Sqrt` | `x: float64` | `float64` | 平方根 | |
+| `Math.Pow` | `a`, `b: float64` | `float64` | `a` 的 `b` 次幂 | |
+| `Math.Exp` | `x: float64` | `float64` | 自然指数 e^x | |
+| `Math.Log` | `x: float64` | `float64` | 自然对数 ln(x) | |
+| `Math.Sin` | `x: float64` | `float64` | 正弦 | |
+| `Math.Cos` | `x: float64` | `float64` | 余弦 | |
+| `Math.Tan` | `x: float64` | `float64` | 正切 | |
+| `Math.Atan2` | `y`, `x: float64` | `float64` | 二象限反正切 | |
+| `Math.Random` | — | `float64` | `[0,1)` 随机浮点 | 与 `Random.Float` 同源；native AOT 显式报 unsupported |
+
+> Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（经 msvcrt/libm，入参按解释器口径转 double、返回浮点），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random` 在 native AOT 仍显式报 unsupported。
+
+## 7.5 `log` 日志
+
+详见 [`logging.md`](./logging.md)。解释器端 [implemented]；wang2cpp 与 Cranelift native 均已镜像最小面（四级/占位符/双格式/固定时钟/条数滚动/二进制写），file appender 下三端逐字节对齐；大小滚动、console 镜像、结构化字段为 [partial]/[planned]。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `Log.Trace/debug/info/warn/error` | `template: string, ...args` | `void` | `{}` 占位符依次替换参数；占位符数与参数数不符运行期报错 |
+| `Log.InfoFields` | `message: string, fields: json` | `void` | 带结构化字段 |
+| `Log.Event` | `level, message: string, fields: json` | `void` | 指定级别记录 |
+| `Log.Configure` | `path, level: string, max_bytes, max_files: int64` | `void` | 文件路径、级别、大小上限、保留份数 |
+| `Log.SetFormat` | `"pattern" \| "json"` | `void` | 输出格式 |
+| `Log.SetAppender` | `"console" \| "file" \| "both"` | `void` | 输出 sink |
+| `Log.SetLogger` | `name: string` | `void` | `%logger` 名 |
+| `Log.SetMaxLines` | `n: int64` | `void` | 条数滚动阈值，0 关闭 |
+| `Log.SetClock` | `ms: int64` | `void` | 测试固定时钟；负值恢复宿主时钟 |
+| `Log.Level` | — | `string` | 当前级别名 |
 
 ## 8. `time` 与 `random`
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `time.now_ms` | — | `int64` | 当前毫秒时间戳 | |
-| `time.sleep_ms` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | native 真睡眠；wasm32 只作协作让出点，不保证时长 |
-| `random.int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
-| `random.float` | — | `float64` | `[0,1)` 随机浮点 | |
+| `Time.NowMs` | — | `int64` | 当前毫秒时间戳 | |
+| `Time.NowUs` | — | `int64` | 进程启动起的单调微秒数（native 基于 `Instant`；wasm32 退化为毫秒×1000） | |
+| `Time.SleepMs` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | native 真睡眠；wasm32 只作协作让出点，不保证时长 |
+| `Random.Int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
+| `Random.Float` | — | `float64` | `[0,1)` 随机浮点 | |
 
 ### 8.1 `thread` 线程探测
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `thread.id` | — | `int64` | 当前逻辑线程 id | native 进程内唯一；wasm32 恒为 `0` |
-| `thread.available_parallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
-| `thread.yield_now` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `wang func` 队列 |
+| `Thread.Id` | — | `int64` | 当前逻辑线程 id | native 进程内唯一；wasm32 恒为 `0` |
+| `Thread.AvailableParallelism` | — | `int64` | 可用并行度 | native 取系统值，取不到返回 `1`；wasm32 恒为 `1` |
+| `Thread.YieldNow` | — | `void` | 让出当前线程 | native 调用 OS yield；wasm32 排空 `wang func` 队列 |
 
 `thread.*` 在 native 解释器、`build-cpp` AOT 与 Cranelift `build-bin`（Windows x64）可用；`thread.spawn` 走 Win32 `CreateThread`，堆分配带临界区，跨线程安全。
 
@@ -190,18 +282,18 @@
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `channel.create` / `channel.buffered` | `capacity: int32` | `Channel<T>` | 有界通道，容量至少 1 |
-| `channel.unlimited` | — | `Channel<T>` | 容量 1,000,000 的通道 |
-| `channel.rendezvous` | — | `Channel<T>` | 当前按容量 1 实现 |
-| `channel.select` | `[Channel<T>]` | `int32` | 返回首个就绪下标；不消费值 |
-| `task.launch` | `fn`, `args...` | `Task` | 启动任务 |
-| `task.launch_with` | `CancellationToken`, `fn`, `args...` | `Task` | 绑定令牌启动 |
-| `task.cancel` | `Task` | `bool` | 请求取消 |
-| `task.join` | `Task` | `bool` | 等待结束；正常完成 `true` |
-| `task.is_done` / `task.is_cancelled` | `Task` | `bool` | 状态查询 |
-| `cancel.token` / `cancellation.token` | — | `CancellationToken` | 创建令牌 |
-| `cancel.cancel` / `cancellation.cancel` | `CancellationToken` | `void` | 取消令牌 |
-| `cancel.is_cancelled` / `cancellation.is_cancelled` | `CancellationToken` | `bool` | 查询令牌 |
+| `Channel.Create` / `Channel.Buffered` | `capacity: int32` | `Channel<T>` | 有界通道，容量至少 1 |
+| `Channel.Unlimited` | — | `Channel<T>` | 容量 1,000,000 的通道 |
+| `Channel.Rendezvous` | — | `Channel<T>` | 当前按容量 1 实现 |
+| `Channel.Select` | `[Channel<T>]` | `int32` | 返回首个就绪下标；不消费值 |
+| `Task.Launch` | `fn`, `args...` | `Task` | 启动任务 |
+| `Task.LaunchWith` | `CancellationToken`, `fn`, `args...` | `Task` | 绑定令牌启动 |
+| `Task.Cancel` | `Task` | `bool` | 请求取消 |
+| `Task.Join` | `Task` | `bool` | 等待结束；正常完成 `true` |
+| `Task.IsDone` / `Task.IsCancelled` | `Task` | `bool` | 状态查询 |
+| `Cancel.Token` / `Cancellation.Token` | — | `CancellationToken` | 创建令牌 |
+| `Cancel.Cancel` / `Cancellation.Cancel` | `CancellationToken` | `void` | 取消令牌 |
+| `Cancel.IsCancelled` / `Cancellation.IsCancelled` | `CancellationToken` | `bool` | 查询令牌 |
 
 `Channel<T>` 方法：`send/sendBlocking`、`trySend`、`receive/recv`、`tryReceive/tryRecv`、`receiveOr`、`close`、`isClosed/isClosedForSend/isClosedForReceive`、`len/size`、`capacity`。`Task` 方法：`cancel`、`join/await`、`isDone`、`isCompleted`、`isCancelled`。`CancellationToken` 方法：`cancel`、`isCancelled`、`throwIfCancelled`。
 
@@ -211,35 +303,70 @@ fn worker(ch: Channel<int>) {
 }
 
 fn main() {
-    let ch: Channel<int> = channel.create(1);
-    let task: Task = task.launch(worker, ch);
-    io.println("{ch.receive()} {task.join()}");
+    let ch: Channel<int> = Channel.Create(1);
+    let task: Task = Task.Launch(worker, ch);
+    Io.Println("{ch.receive()} {Task.Join()}");
 }
 ```
 
 边界：负载只支持标量、字符串、数组和 `Channel` / `Task` / `CancellationToken` 句柄；取消是协作式的，循环体需要语句级检查点；wasm 上 `receive` / `join` 不能真正阻塞，无法推进时报错而不是卡死页面。详见 [`language-reference.md` §12.1](./language-reference.md#121-channeltask-与协作取消-implemented解释器--wasm)。
 
+### 8.3 `rc` / `arc` / `weak` / `arena` 显式所有权原语
+
+无 tracing GC 的单一引用计数模型。`rc<T>` 为单线程强引用，`arc<T>` 为跨线程原子强引用，`weak<T>` 为可升级弱引用，`arena` 为帧级 bump 分配、`end()` 一次性释放。详见 [`ownership.md`](./ownership.md)。
+
+| 函数 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `Rc.New` | `value: T` | `rc<T>` | 单线程强引用句柄 |
+| `Arc.New` | `value: T`（标量/字符串/数组） | `arc<T>` | 跨线程原子强引用；可变容器与对象句柄不可放入 |
+| `Arena.Begin` | — | `arena` | 开启一帧 |
+
+`rc<T>` / `arc<T>` 方法：`clone()`（计数 +1）、`get()`（取内层值）、`strong_count()`、`downgrade()`（产生 `weak<T>`）。`weak<T>` 方法：`upgrade()`（存活返回强引用，已释放返回空）、`strong_count()`。`arena` 方法：`alloc(value)`（返回槽位句柄）、`end()`（整帧释放）、`Len()`。`arenaref<T>` 方法：`get()`。
+
+边界：强引用互持形成的环是设计内泄漏，直到进程或 arena 销毁；`weak<T>` 是唯一内置断环手段；`rc<T>` 不能隐式传给 `arc<T>` 参数（检查期报错）；本轮无借用检查器（属后续切片）。
+
 ## 9. `net` 网络（仅 native）
 
-句柄（handle）为整数标识；`net.close` 释放句柄。wasm 运行时整组不可用。
+句柄（handle）为整数标识；`Net.Close` 释放句柄。wasm 运行时整组不可用。
 AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前只在 Windows x64 有 winsock2 实现，交叉到其它平台时这些函数在运行期返回 `net: sockets are not wired for this target yet`（详见 `docs/cross-compilation.md` 7.4）。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `net.tcp_listen` | `addr: string` | `int64` | 监听 TCP 地址，返回服务端句柄 | AOT 可用 |
-| `net.tcp_accept` | `server: int64` | `int64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
-| `net.tcp_connect` | `addr: string` | `int64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
-| `net.tcp_send` | `handle: int64`, `data: string` | `int32` | 发送字符串，返回字节数 | AOT 可用 |
-| `net.tcp_send_hex` | `handle: int64`, `hex: string` | `int32` | 发送十六进制表示的原始字节；用于二进制协议（Postgres/MySQL/Kafka） | AOT 可用 |
-| `net.tcp_recv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节（非 UTF-8 会被替换） | AOT 可用 |
-| `net.tcp_recv_hex` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节并返回小写十六进制，字节精确保留 | AOT 可用 |
-| `net.udp_bind` | `addr: string` | `int64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
-| `net.udp_send` | `handle: int64`, `addr: string`, `data: string` | `int32` | 向指定地址发送 UDP 数据 | AOT 可用 |
-| `net.udp_recv` | `handle: int64`, `max: int32` | `string` | 接收 UDP 数据报 | AOT 可用 |
-| `net.set_timeout` | `handle: int64`, `ms: int32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
-| `net.local_addr` | `handle: int64` | `string` | 本地地址 | AOT 可用 |
-| `net.peer_addr` | `handle: int64` | `string` | 对端地址 | AOT 可用 |
-| `net.close` | `handle: int64` | `void` | 关闭句柄 | AOT 可用 |
+| `Net.TcpListen` | `addr: string` | `int64` | 监听 TCP 地址，返回服务端句柄 | AOT 可用 |
+| `Net.TcpAccept` | `server: int64` | `int64` | 接受连接，返回客户端句柄 | 阻塞；AOT 可用 |
+| `Net.TcpConnect` | `addr: string` | `int64` | 主动连接 TCP 地址，返回句柄 | AOT 可用 |
+| `Net.TcpSend` | `handle: int64`, `data: string` | `int32` | 发送字符串，返回字节数 | AOT 可用 |
+| `Net.TcpSendHex` | `handle: int64`, `hex: string` | `int32` | 发送十六进制表示的原始字节；用于二进制协议（Postgres/MySQL/Kafka） | AOT 可用 |
+| `Net.TcpRecv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节（非 UTF-8 会被替换） | AOT 可用 |
+| `Net.TcpRecvHex` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节并返回小写十六进制，字节精确保留 | AOT 可用 |
+| `Net.TcpSendBytes` | `handle: int64`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出，零拷贝，返回发送字节数 | 解释器；native AOT [blocked] |
+| `Net.TcpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入调用方预分配缓冲的 `[off, off+len)` 窗口，返回实际读取字节数；对端干净关闭返回 0 | 解释器；native AOT [blocked] |
+| `Net.UdpSendBytes` | `handle: int64`, `addr: string`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出 UDP 数据报，零拷贝 | 解释器；native AOT [blocked] |
+| `Net.UdpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入缓冲窗口，返回实际接收字节数 | 解释器；native AOT [blocked] |
+| `Net.UdpBind` | `addr: string` | `int64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
+| `Net.UdpSend` | `handle: int64`, `addr: string`, `data: string` | `int32` | 向指定地址发送 UDP 数据 | AOT 可用 |
+| `Net.UdpRecv` | `handle: int64`, `max: int32` | `string` | 接收 UDP 数据报 | AOT 可用 |
+| `Net.SetTimeout` | `handle: int64`, `ms: int32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
+| `Net.LocalAddr` | `handle: int64` | `string` | 本地地址 | AOT 可用 |
+| `Net.PeerAddr` | `handle: int64` | `string` | 对端地址 | AOT 可用 |
+| `Net.Close` | `handle: int64` | `void` | 关闭句柄 | AOT 可用 |
+
+## 9.5 `server` 服务端与二进制 RPC（仅 native 解释器）
+
+线程化 TCP 服务（acceptor + 每连接 worker OS 线程）+ 长度前缀二进制帧 RPC，复用上表零拷贝字节通路。集群发现 / 心跳 / 成员变更为 `[planned]` 接口冻结。完整 API、线格式、超时/取消、优雅关闭与压测见 [`server.md`](./server.md)。
+
+| 函数 | 参数 | 返回 | 说明 | 备注 |
+|---|---|---|---|---|
+| `server.bind` | `addr: string` | `int64` | 绑定监听地址，返回句柄 | 解释器；native AOT [blocked]（`byte[]` lowering） |
+| `server.start` | `handle: int64`, `mode: string` | `void` | 起 acceptor/worker；`mode` ∈ `echo` / `add` | 同上 |
+| `server.shutdown` | `handle: int64`, `drain_ms: int64` | `int64` | 停止接受 → 排空 → 强关；返回关闭耗时 µs | 同上 |
+| `server.count` | `handle: int64` | `int64` | 在途连接数 | 同上 |
+| `server.addr` | `handle: int64` | `string` | 本地绑定地址 | 同上 |
+| `server.failures` | `handle: int64` | `int64` | OS 拒绝派生 worker 线程的次数 | 同上 |
+| `server.frame` | `payload: byte[]` | `byte[]` | u32 LE 长度前缀封帧 | 同上 |
+| `server.frame_len` | `header: byte[]` | `int64` | 读 4 字节 LE 长度 | 同上 |
+| `server.pack_i64` | `a: int64`, `b: int64` | `byte[]` | 16 字节 i64 LE 对（`add` 入参） | 同上 |
+| `server.unpack_i64` | `reply: byte[]` | `int64` | 读前 8 字节 i64 LE | 同上 |
 
 ## 10. `ws` WebSocket（仅 native）
 
@@ -247,12 +374,12 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `ws.listen` | `addr: string` | `int64` | 监听 WebSocket 地址，返回监听句柄 | 服务端；AOT 可用 |
-| `ws.accept` | `listener: int64` | `int64` | 接受连接并完成握手，返回客户端句柄 | 阻塞；AOT 可用 |
-| `ws.connect` | `url: string` | `int64` | 连接 WebSocket 地址，返回句柄 | 支持 `ws://` / `wss://`；AOT 仅 `ws://` |
-| `ws.send` | `handle: int64`, `data: string` | `void` | 发送文本帧 | AOT 可用 |
-| `ws.recv` | `handle: int64` | `string` | 接收文本帧 | 阻塞；AOT 可用 |
-| `ws.close` | `handle: int64` | `void` | 关闭连接或监听器 | 同 `net.close` 分派 |
+| `WebsocketListen` | `addr: string` | `int64` | 监听 WebSocket 地址，返回监听句柄 | 服务端；AOT 可用 |
+| `WebsocketAccept` | `listener: int64` | `int64` | 接受连接并完成握手，返回客户端句柄 | 阻塞；AOT 可用 |
+| `WebsocketConnect` | `url: string` | `int64` | 连接 WebSocket 地址，返回句柄 | 支持 `ws://` / `wss://`；AOT 仅 `ws://` |
+| `WebsocketSend` | `handle: int64`, `data: string` | `void` | 发送文本帧 | AOT 可用 |
+| `WebsocketRecv` | `handle: int64` | `string` | 接收文本帧 | 阻塞；AOT 可用 |
+| `WebsocketDisconnect` | `handle: int64` | `void` | 关闭连接或监听器 | 同 `Net.Close` 分派 |
 
 ## 11. `reflect` 反射
 
@@ -260,26 +387,26 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `reflect.type_of` | `value` | `string` | 值的运行时类型名 | |
-| `reflect.kind` | `target: string` | `string` | 目标种类：`type` / `method` 等 | |
-| `reflect.fields` | `target: string` | `[string]` | 类型字段名数组 | |
-| `reflect.field_type` | `target: string`, `field: string` | `string` | 指定字段的类型名 | |
-| `reflect.annotations` | `target: string` | `[string]` | 目标挂的注解名数组 | |
-| `reflect.has` | `target: string`, `anno: string` | `bool` | 是否存在某注解 | |
-| `reflect.get` | `target: string`, `anno: string`, `key: string` | `string` | 取注解命名参数值；位置参数以 `"0"` `"1"` 为键 | |
-| `reflect.field_annotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
-| `reflect.field_get` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
-| `reflect.new` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
-| `reflect.field_set` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
+| `Reflect.TypeOf` | `value` | `string` | 值的运行时类型名 | |
+| `Reflect.Kind` | `target: string` | `string` | 目标种类：`type` / `method` 等 | |
+| `Reflect.Fields` | `target: string` | `[string]` | 类型字段名数组 | |
+| `Reflect.FieldType` | `target: string`, `field: string` | `string` | 指定字段的类型名 | |
+| `Reflect.Annotations` | `target: string` | `[string]` | 目标挂的注解名数组 | |
+| `Reflect.Has` | `target: string`, `anno: string` | `bool` | 是否存在某注解 | |
+| `Reflect.Get` | `target: string`, `anno: string`, `key: string` | `string` | 取注解命名参数值；位置参数以 `"0"` `"1"` 为键 | |
+| `Reflect.FieldAnnotations` | `target: string`, `field: string` | `[string]` | 字段级注解名数组 | 源码补充，见 `examples/class.wang` |
+| `Reflect.FieldGet` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
+| `Reflect.New` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
+| `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
 
 ## 12. 容器构造函数
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
-| `list.new()` | `List<T>` | 新建空列表 |
-| `map.new()` | `Map<K, V>` | 新建空映射 |
-| `set.new()` | `Set<T>` | 新建空集合 |
-| `queue.new()` | `Queue<T>` | 新建空队列 |
+| `List.New()` | `List<T>` | 新建空列表 |
+| `Map.New()` | `Map<K, V>` | 新建空映射 |
+| `Set.New()` | `Set<T>` | 新建空集合 |
+| `Queue.New()` | `Queue<T>` | 新建空队列 |
 
 ### 12.1 `List<T>` 方法
 
@@ -294,7 +421,7 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 | `remove` | `index: int32` | `T` | 按下标删除并返回；越界报错 |
 | `clear` | — | `void` | 清空 |
 | `contains` | `v` | `bool` | 是否包含相等元素 |
-| `join` | `sep: string` | `string` | 用分隔符拼接各元素显示形式 | 检查器当前仅对 `List<string>` 放行；运行时支持任意元素 display 拼接 |
+| `join` | `sep: string` | `string` | 用分隔符拼接各元素显示形式 | 检查器当前仅对 `List<string>` 放行；native AOT 已实现 `List<string>` 拼接（一次性预分配、线性构造）；运行时支持任意元素 display 拼接 |
 | `where` | `fn(T) -> bool` | 同容器 `T` | 过滤；谓词必须是命名函数引用 |
 | `map` | `fn(T) -> R` | 同容器 `R` | 逐元素映射 |
 | `any` / `all` | `fn(T) -> bool` | `bool` | 是否存在 / 是否全部满足 |
@@ -354,6 +481,27 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 | `to_f64` | — | `float64` | 解析为 float64 |
 | `replace` | `from: string`, `to: string` | `string` | 替换全部匹配 |
 | `index_of` | `needle: string` | `int64` | 子串首个字符下标；未找到返回 `-1` |
+| `as_bytes` | — | `byte[]` | 拷贝为字节序列；详见 [`bytes.md`](./bytes.md) |
+
+## 12.6 `byte[]` 与 `memview`
+
+> 详见 [`bytes.md`](./bytes.md)。解释器一等字节序列；native AOT 尚未 lowering，遇到即显式 `unsupported`，不回退解释器。
+
+| 函数 / 方法 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `Bytes.New(n)` | `n: int32` | `byte[]` | 零填充新建字节缓冲 |
+| `Bytes.FromString(s)` | `s: string` | `byte[]` | 拷贝字符串为字节序列 |
+| `b.len()` | — | `int32` | 字节数 |
+| `b[i]` / `b.get(i)` | `i: int32` | `int32` | 读字节（`0..=255`）；越界报错 |
+| `b[i] = v` / `b.set(i, v)` | `i: int32`, `v: int32` | `void` | 写字节；越界报错 |
+| `b.slice(a, b)` | `a: int32`, `b: int32` | `byte[]` | 左闭右开拷贝切片；越界报错 |
+| `b.view()` | — | `memview` | 整缓冲零拷贝视图 |
+| `b.as_string()` | — | `string` | UTF-8 解码；非法 UTF-8 报错，不替换字符 |
+| `v.len()` | — | `int32` | 视图窗口长度 |
+| `v.get(i)` / `v[i]` | `i: int32` | `int32` | 读视图窗口 |
+| `v.set(i, x)` / `v[i] = x` | `i: int32`, `x: int32` | `void` | 写穿透到底层 buffer |
+| `v.sub(a, b)` | `a: int32`, `b: int32` | `memview` | 子窗口零拷贝视图；越界报错 |
+| `Crypto.HexDecodeBytes(hex)` | `hex: string` | `byte[]` | 十六进制解码为字节序列 |
 
 ## 13. 组合示例
 
@@ -362,15 +510,15 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 ```wang
 fn main() {
     let text = r#"{"name": "wang", "stars": 5, "tags": ["dev", "game"]}"#;
-    let cfg = json.parse(text);
+    let cfg = Json.Parse(text);
 
-    io.println("name={json.as_string(json.get(cfg, "name"))}");
-    io.println("stars={json.as_i64(json.get(cfg, "stars"))}");
+    Io.Println("name={Json.AsString(Json.Get(cfg, "name"))}");
+    Io.Println("stars={Json.AsI64(Json.Get(cfg, "stars"))}");
 
-    json.put(cfg, "version", json.from_string("0.1.0"));
-    json.set(cfg, "stars", json.from_i64(6));
+    Json.Put(cfg, "version", Json.FromString("0.1.0"));
+    Json.Set(cfg, "stars", Json.FromI64(6));
 
-    io.println(json.pretty(cfg));
+    Io.Println(Json.Pretty(cfg));
 }
 ```
 
@@ -378,13 +526,13 @@ fn main() {
 
 ```wang
 fn main() {
-    let doc = yaml.parse("engine: wang\nhot: true\nratio: 1.5\n");
-    io.println("engine={json.as_string(json.get(doc, "engine"))}");
-    io.println("ratio={json.as_f64(json.get(doc, "ratio"))}");
+    let doc = Yaml.Parse("engine: wang\nhot: true\nratio: 1.5\n");
+    Io.Println("engine={Json.AsString(Json.Get(doc, "engine"))}");
+    Io.Println("ratio={Json.AsF64(Json.Get(doc, "ratio"))}");
 
-    let out = json.object();
-    json.put(out, "engine", json.from_string("wang"));
-    io.println(yaml.stringify(out));
+    let out = Json.Object();
+    Json.Put(out, "engine", Json.FromString("wang"));
+    Io.Println(Yaml.Stringify(out));
 }
 ```
 
@@ -394,19 +542,19 @@ fn main() {
 
 ```wang
 fn main() {
-    var server: int64 = net.tcp_listen("127.0.0.1:9000");
-    io.println("listening on 127.0.0.1:9000");
+    var server: int64 = Net.TcpListen("127.0.0.1:9000");
+    Io.Println("listening on 127.0.0.1:9000");
 
     var count: int32 = 0;
     while count < 2 {
-        var client: int64 = net.tcp_accept(server);
-        var data: string = net.tcp_recv(client, 1024);
-        net.tcp_send(client, "echo: " + data);
-        net.close(client);
+        var client: int64 = Net.TcpAccept(server);
+        var data: string = Net.TcpRecv(client, 1024);
+        Net.TcpSend(client, "echo: " + data);
+        Net.Close(client);
         count += 1;
     }
 
-    net.close(server);
+    Net.Close(server);
 }
 ```
 
@@ -422,14 +570,14 @@ wang check echo.wang
 
 ```wang
 fn main() {
-    let listener = ws.listen("127.0.0.1:18765");
-    io.println("ws server listening");
-    let client = ws.accept(listener);
-    let message = ws.recv(client);
-    io.println("recv={message}");
-    ws.send(client, "echo:{message}");
-    ws.close(client);
-    ws.close(listener);
+    let listener = WebsocketListen("127.0.0.1:18765");
+    Io.Println("ws server listening");
+    let client = WebsocketAccept(listener);
+    let message = WebsocketRecv(client);
+    Io.Println("recv={message}");
+    WebsocketSend(client, "echo:{message}");
+    WebsocketDisconnect(client);
+    WebsocketDisconnect(listener);
 }
 ```
 
@@ -437,22 +585,18 @@ fn main() {
 
 ```wang
 fn main() {
-    let client = ws.connect("ws://127.0.0.1:18765");
-    ws.send(client, "hello");
-    io.println("reply={ws.recv(client)}");
-    ws.close(client);
+    let client = WebsocketConnect("ws://127.0.0.1:18765");
+    WebsocketSend(client, "hello");
+    Io.Println("reply={WebsocketRecv(client)}");
+    WebsocketDisconnect(client);
 }
 ```
 
 先启动服务端，再运行客户端；实测客户端输出 `reply=echo:hello`，服务端输出 `recv=hello`。公网 TLS 把 URL 换成 `wss://...` 即可，证书根由 webpki roots 校验；已用 `wss://ws.postman-echo.com/raw` 实测 `wss-ping` 回显。
 
-## 14. `gc` 内存回收
+## 14. 内存回收（引用计数，无收集器）
 
-引用计数即时回收无环垃圾；循环引用由 trial-deletion 收集器清扫。收集器只处理容器/对象槽位，不扫描栈，不做 STW 全堆标记。
-
-| 函数 | 参数 | 返回 | 说明 | 备注 |
-|---|---|---|---|---|
-| `gc.collect` | — | `int64` | 同步执行一次循环回收，返回被清空的堆槽位数 | 每 4096 次容器/对象分配也会自动触发一次 |
+容器/对象经 `Rc<RefCell<..>>` 引用计数管理：无环垃圾在最后一个强引用释放时即时析构。S0 已拆除 trial-deletion 循环收集器、4096 次分配阈值自动清扫与 `gc.collect` 内置函数；源码调用 `gc.collect()` 在 check 阶段按未知内置报错。互相引用形成的环是**设计内泄漏**，存活至进程结束；环策略（弱引用 / 帧 arena / 所有权检查）属后续切片。
 
 ```wang
 class Node {
@@ -460,39 +604,42 @@ class Node {
 }
 
 fn main() {
-    let kept = new Node { children: list.new() };
+    let kept = new Node { children: List.New() };
     kept.children.push(kept);
-    io.println("reachable collected={gc.collect()}"); // 0
+    Io.Println("reachable children={kept.children.len()}"); // 1
 
     {
-        let a = new Node { children: list.new() };
-        a.children.push(a);
+        let a = new Node { children: List.New() };
+        a.children.push(a); // 自环，不被回收（leak by design）
     }
-    io.println("cycle collected={gc.collect()}"); // 2：Node 与内部 List 各计一个槽位
-    io.println("kept children={kept.children.len()}"); // 1
+
+    let plain: List<int> = List.New();
+    plain.push(1);
+    plain.push(2);
+    Io.Println("plain len={plain.len()}"); // 2
 }
 ```
 
 实测 `wang run examples/gc.wang` 输出：
 
 ```text
-reachable collected=0
-cycle collected=2
-kept children=1
+reachable children=1
+plain len=2
 ```
 
-边界：收集器不移动对象，不压缩堆；显式调用是同步的，大堆上单次耗时随存活槽位数增长。追求更低延迟时优先减少循环引用，或把 `gc.collect()` 放在加载/切场景等安全点。
+边界：运行时不扫描栈/堆引用、不做 mark-sweep、不移动或压缩对象；避免在长期运行的对象图中制造环引用。wang2cpp 后端仍保留旧 `w_gc_collect` trial-deletion 实现，属待对齐遗留（`[blocked]`），不得写成三端一致。
+
 ## 15. `uuid`
 
 | 函数 | 参数 | 返回 | 说明 | AOT |
 |---|---|---|---|---|
-| `uuid.new` | — | `string` | RFC 4122 UUID v4（随机） | 支持 |
-| `uuid.v7` | — | `string` | 时间有序 UUID v7 | 支持 |
+| `Uuid.New` | — | `string` | RFC 4122 UUID v4（随机） | 支持 |
+| `Uuid.V7` | — | `string` | 时间有序 UUID v7 | 支持 |
 
 ```wang
 fn main() {
-    io.println(uuid.new());
-    io.println(uuid.v7());
+    Io.Println(Uuid.New());
+    Io.Println(Uuid.V7());
 }
 ```
 
@@ -504,26 +651,26 @@ fn main() {
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `crypto.sha1(text)` | `string` | `string` | SHA-1 小写十六进制；仅用于 MySQL 等遗留协议，不要用于新密码存储 |
-| `crypto.sha1_hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-1 十六进制；二进制协议用 |
-| `crypto.sha256_hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-256 十六进制 |
-| `crypto.hmac_sha256_hex(key_hex, msg_hex)` | `string, string` | `string` | 原始字节的 HMAC-SHA-256，输入输出均为十六进制 |
-| `crypto.pbkdf2_sha256_hex(password_hex, salt_hex, iterations)` | `string, string, int64` | `string` | 原始字节的 PBKDF2-HMAC-SHA-256；SCRAM/MySQL 认证用 |
-| `crypto.sha256(text)` | `string` | `string` | SHA-256 小写十六进制 |
-| `crypto.sha512(text)` | `string` | `string` | SHA-512 小写十六进制 |
-| `crypto.hmac_sha256(key, text)` | `string, string` | `string` | HMAC-SHA-256 小写十六进制 |
-| `crypto.pbkdf2_sha256(password, salt, iterations)` | `string, string, int64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
-| `crypto.base64_encode(text)` | `string` | `string` | 标准 Base64 |
-| `crypto.base64_decode(text)` | `string` | `string` | 解码为 UTF-8 字符串；非法 UTF-8 以替换字符呈现 |
-| `crypto.hex_encode(text)` | `string` | `string` | UTF-8 字节转小写十六进制 |
-| `crypto.hex_decode(text)` | `string` | `string` | 十六进制转 UTF-8 字符串 |
+| `Crypto.Sha1(text)` | `string` | `string` | SHA-1 小写十六进制；仅用于 MySQL 等遗留协议，不要用于新密码存储 |
+| `Crypto.Sha1Hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-1 十六进制；二进制协议用 |
+| `Crypto.Sha256Hex(hex)` | `string` | `string` | 输入十六进制原始字节，输出 SHA-256 十六进制 |
+| `Crypto.HmacSha256Hex(key_hex, msg_hex)` | `string, string` | `string` | 原始字节的 HMAC-SHA-256，输入输出均为十六进制 |
+| `Crypto.Pbkdf2Sha256Hex(password_hex, salt_hex, iterations)` | `string, string, int64` | `string` | 原始字节的 PBKDF2-HMAC-SHA-256；SCRAM/MySQL 认证用 |
+| `Crypto.Sha256(text)` | `string` | `string` | SHA-256 小写十六进制 |
+| `Crypto.Sha512(text)` | `string` | `string` | SHA-512 小写十六进制 |
+| `Crypto.HmacSha256(key, text)` | `string, string` | `string` | HMAC-SHA-256 小写十六进制 |
+| `Crypto.Pbkdf2Sha256(password, salt, iterations)` | `string, string, int64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
+| `Crypto.Base64Encode(text)` | `string` | `string` | 标准 Base64 |
+| `Crypto.Base64Decode(text)` | `string` | `string` | 解码为 UTF-8 字符串；非法 UTF-8 以替换字符呈现 |
+| `Crypto.HexEncode(text)` | `string` | `string` | UTF-8 字节转小写十六进制 |
+| `Crypto.HexDecode(text)` | `string` | `string` | 十六进制转 UTF-8 字符串 |
 
 ```wang
 fn main() {
-    io.println(crypto.sha256("abc"));
-    io.println(crypto.base64_encode("wang"));
-    io.println(crypto.hmac_sha256("key", "data"));
-    io.println(crypto.pbkdf2_sha256("password", "salt", 100000));
+    Io.Println(Crypto.Sha256("abc"));
+    Io.Println(Crypto.Base64Encode("wang"));
+    Io.Println(Crypto.HmacSha256("key", "data"));
+    Io.Println(Crypto.Pbkdf2Sha256("password", "salt", 100000));
 }
 ```
 
@@ -535,15 +682,15 @@ AOT 已内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex �
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `compress.gzip_base64(text)` | `string` | `string` | gzip 压缩后 Base64 |
-| `compress.gunzip_base64(text)` | `string` | `string` | Base64 gzip 解压 |
-| `compress.zlib_base64(text)` | `string` | `string` | zlib 压缩后 Base64 |
-| `compress.unzlib_base64(text)` | `string` | `string` | Base64 zlib 解压 |
+| `Compress.GzipBase64(text)` | `string` | `string` | gzip 压缩后 Base64 |
+| `Compress.GunzipBase64(text)` | `string` | `string` | Base64 gzip 解压 |
+| `Compress.ZlibBase64(text)` | `string` | `string` | zlib 压缩后 Base64 |
+| `Compress.UnzlibBase64(text)` | `string` | `string` | Base64 zlib 解压 |
 
 ```wang
 fn main() {
-    let packed = compress.gzip_base64("hello wang");
-    io.println(compress.gunzip_base64(packed));
+    let packed = Compress.GzipBase64("hello wang");
+    Io.Println(Compress.GunzipBase64(packed));
 }
 ```
 
@@ -559,36 +706,36 @@ native 与 AOT 可用；Wasm 显式不支持。返回 `json` 对象：
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `http.get(url)` | `string` | `json` | HTTP/HTTPS GET；跟随重定向；非 2xx 也返回 status/body |
-| `http.post(url, body)` | `string, string` | `json` | `content-type: text/plain; charset=utf-8` |
-| `http.serve(port, handler)` | `int32, string` | `void` | 阻塞式 HTTP/1.1 服务端；每个请求调用 `handler(raw_request) -> string` |
-| `http.method(request)` | `string` | `string` | 请求行方法，如 `GET` |
-| `http.path(request)` | `string` | `string` | 请求路径，去掉 query |
-| `http.query(request)` | `string` | `string` | 原始 query 串，不含 `?` |
-| `http.header(request, name)` | `string, string` | `string` | 大小写不敏感读取请求头；缺失返回空串 |
-| `http.response(status, content_type, body)` | `int64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
+| `Http.Get(url)` | `string` | `json` | HTTP/HTTPS GET；跟随重定向；非 2xx 也返回 status/body |
+| `Http.Post(url, body)` | `string, string` | `json` | `content-type: text/plain; charset=utf-8` |
+| `Http.Serve(port, handler)` | `int32, string` | `void` | 阻塞式 HTTP/1.1 服务端；每个请求调用 `handler(raw_request) -> string` |
+| `Http.Method(request)` | `string` | `string` | 请求行方法，如 `GET` |
+| `Http.Path(request)` | `string` | `string` | 请求路径，去掉 query |
+| `Http.Query(request)` | `string` | `string` | 原始 query 串，不含 `?` |
+| `Http.Header(request, name)` | `string, string` | `string` | 大小写不敏感读取请求头；缺失返回空串 |
+| `Http.Response(status, content_type, body)` | `int64, string, string` | `string` | 构造完整 HTTP/1.1 响应，自动写 `Content-Length` |
 
 ```wang
 fn main() {
-    let r = http.get("https://example.com/");
-    io.println("status={json.as_i64(json.get(r, "status"))}");
-    io.println(json.as_string(json.get(r, "body")));
+    let r = Http.Get("https://example.com/");
+    Io.Println("status={Json.AsI64(Json.Get(r, "status"))}");
+    Io.Println(Json.AsString(Json.Get(r, "body")));
 }
 ```
 
-`http.serve` 是阻塞式 HTTP/1.1 最小服务端：handler 收到原始请求文本（含请求行、头、正文），返回完整 HTTP 响应文本；返回非 `HTTP/` 开头的内容会自动包成 200 文本响应。`http.method/path/query/header/response` 提供基础路由与响应构造；没有路由表、中间件、连接池、超时、streaming 或 HTTP/2。`examples/http_router.wang` 是按路径分发的示例。
+`Http.Serve` 是阻塞式 HTTP/1.1 最小服务端：handler 收到原始请求文本（含请求行、头、正文），返回完整 HTTP 响应文本；返回非 `HTTP/` 开头的内容会自动包成 200 文本响应。`Http.Method/path/query/header/response` 提供基础路由与响应构造；没有路由表、中间件、连接池、超时、streaming 或 HTTP/2。`examples/http_router.wang` 是按路径分发的示例。
 
 ```wang
 fn handle(request: string) -> string {
-    if http.path(request) == "/health" {
-        return http.response(200, "text/plain", "ok");
+    if Http.Path(request) == "/health" {
+        return Http.Response(200, "text/plain", "ok");
     }
-    return http.response(404, "text/plain", "not found");
+    return Http.Response(404, "text/plain", "not found");
 }
 
 fn main() {
-    http.serve(8080, "handle");
+    Http.Serve(8080, "handle");
 }
 ```
 
-边界：客户端 GET/POST 在 native 解释器可用；AOT 支持 `http://` 的 GET/POST、`http.serve` 与路由 helper（端口必须为整数字面量，handler 必须同程序声明；TLS/`https://` 仍拒绝）；Wasm 返回不可用诊断。TLS 使用 rustls + webpki roots。
+边界：客户端 GET/POST 在 native 解释器可用；AOT 支持 `http://` 的 GET/POST、`Http.Serve` 与路由 helper（端口必须为整数字面量，handler 必须同程序声明；TLS/`https://` 仍拒绝）；Wasm 返回不可用诊断。TLS 使用 rustls + webpki roots。

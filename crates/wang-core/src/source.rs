@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A byte range inside a source file.
@@ -74,13 +74,24 @@ impl SourceFile {
     }
 
     pub fn display_path(&self) -> String {
-        let text = self.path.display().to_string();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{}", rest)
-        } else {
-            text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
-        }
+        plain_path(&self.path).to_string_lossy().to_string()
     }
+}
+
+/// Strip the Windows `\\?\` device prefix from a path. UNC paths are restored
+/// to their `\\server\share` form; everything else keeps its textual form.
+///
+/// This is the shared prefix-stripping routine for the wasm bundle serializer
+/// and diagnostics, so a `\\?\` prefix never leaks into a module key or a
+/// displayed path.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let text = path.display().to_string();
+    let cleaned = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+    };
+    PathBuf::from(cleaned)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

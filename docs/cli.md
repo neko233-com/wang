@@ -24,18 +24,18 @@
 import cli;
 
 fn main() {
-    io.println(cli.bold(cli.cyan("wang")));
+    Io.Println(cli.bold(cli.cyan("wang")));
 
     let table = cli.table(["name", "score"], true);
     table.add_row(["Neko", "100"]);
     table.add_row(["Mika", "98"]);
-    io.println(table.render());
+    Io.Println(table.render());
 
     let bar = cli.progress(10, 20, "build");
     bar.advance(3);
-    io.println(bar.render());
+    Io.Println(bar.render());
 
-    io.println(cli.spinner("loading").tick());
+    Io.Println(cli.spinner("loading").tick());
 }
 ```
 

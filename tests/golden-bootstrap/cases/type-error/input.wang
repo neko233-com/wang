@@ -1,4 +1,4 @@
 fn main() {
     let x: int = "not an int";
-    io.println(x);
+    Io.Println(x);
 }

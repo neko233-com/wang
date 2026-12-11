@@ -41,6 +41,21 @@ fn clean_dir(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Kill a stray leftover native test executable by image name.
+///
+/// A previous run that kept its scratch dir for debugging can still have the
+/// old `.exe` alive (e.g. a spinning reader worker). On the next pass the
+/// linker cannot overwrite the locked PE (`os error 32`). Sending a terminate
+/// signal by image name, then clearing the directory, unblocks the rebuild.
+/// Failure to find the image is expected and ignored.
+fn kill_image(exe_name: &str) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", exe_name])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 /// Run discovered test files through the native AOT backend.
 ///
 /// Output mirrors the interpreter runner: the native binary prints
@@ -93,25 +108,40 @@ pub fn run(
         }
 
         let dir = scratch_dir(file, &label);
+        let exe_name = format!("{}.exe", sanitize_file(&label));
+        // Clear any debris from a prior pass before linking: a kept-and-still
+        // running old exe holds its PE open and makes the next link fail with
+        // `os error 32` (sharing violation).
+        kill_image(&exe_name);
+        clean_dir(&dir);
 
         let exe = match wang_aot::build_test_bin(&build, &dir) {
             Ok(exe) => exe,
             Err(error) => {
-                // Drop any half-written object / exe left by the failed build;
-                // the runner never keeps partial native artifacts around.
-                clean_dir(&dir);
-                // A language-feature gap is "unsupported"; toolchain/config
-                // failures are real build errors and abort the run loudly.
                 if matches!(
                     error.kind(),
                     wang_aot::AotErrorKind::UnsupportedFeature
                 ) {
+                    // Drop any half-written object / exe left by the failed build;
+                    // the runner never keeps partial native artifacts around.
+                    clean_dir(&dir);
                     unsupported += 1;
                     attempted += 1;
                     println!("native: {label} unsupported: {error}");
                     continue;
                 }
-                return Err(format!("native AOT build failed for {label}: {error}"));
+                // A non-feature failure is most often a transient file lock on
+                // the scratch exe. Kill the stray image, wipe the dir and retry
+                // once before treating it as a real build error.
+                kill_image(&exe_name);
+                clean_dir(&dir);
+                match wang_aot::build_test_bin(&build, &dir) {
+                    Ok(exe) => exe,
+                    Err(second) => {
+                        clean_dir(&dir);
+                        return Err(format!("native AOT build failed for {label}: {second}"));
+                    }
+                }
             }
         };
 

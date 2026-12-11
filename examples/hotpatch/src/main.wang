@@ -3,5 +3,5 @@ import "room.wang" as room;
 hot var generation: int32 = 1;
 
 async fn main() {
-    io.println("server {room.label()} generation={generation}");
+    Io.Println("server {room.label()} generation={generation}");
 }

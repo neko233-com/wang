@@ -12,8 +12,8 @@
 > JSON 序列化，OTLP 网络导出仍为 `[partial]`；`wang-http` 只做构建/路由，
 > 不开 socket。下方 §6 原 `wang-otel [planned]` 按此口径改为 `[partial]`。
 >
-> **2026-12-07 回写**：B1（`net.tcp_send_hex` / `net.tcp_recv_hex`）、B2
-> （`reflect.new` / `reflect.field_set`）与 `crypto.sha1` 已落地，解释器与 AOT
+> **2026-12-07 回写**：B1（`Net.TcpSendHex` / `Net.TcpRecvHex`）、B2
+> （`Reflect.New` / `Reflect.FieldSet`）与 `Crypto.Sha1` 已落地，解释器与 AOT
 > 双端一致。`wang-pg`、`wang-orm` 代码在本地目录，但远端 404，目前为
 > local-only，无已发布 tag。
 > `wang-mysql v0.1.0-alpha.1` 已有 wire client（native password 与
@@ -39,8 +39,8 @@
 
 | 编号 | 能力 | 为什么卡 | 量级 | 建议 |
 |---|---|---|---|---|
-| B1 | `net.tcp_send_hex` / `net.tcp_recv_hex` | `net.tcp_send/recv` 传 UTF-8 String，BSON、AMQP、Kafka record batch 会被替换字符破坏。AOT 字符串本身是字节串，只有解释器坏，属陷阱 | 2–3 天 | **先做**。纯新增内置，不动类型系统；spec + docs + 双后端测试三处同步 |
-| B2 | `reflect.new(type_name)` + `reflect.field_set(obj, name, value)` | 现在只有 `reflect.field_get`，没有动态构造和写字段。ORM 无法把结果行水合（hydrate）成实体实例；Wang 又没有函数值，传不了 per-entity 工厂 | 1–2 天 | **做 wang-orm 前必须做**。同属反射补齐，AOT 侧要一起实现 |
+| B1 | `Net.TcpSendHex` / `Net.TcpRecvHex` | `Net.TcpSend/recv` 传 UTF-8 String，BSON、AMQP、Kafka record batch 会被替换字符破坏。AOT 字符串本身是字节串，只有解释器坏，属陷阱 | 2–3 天 | **先做**。纯新增内置，不动类型系统；spec + docs + 双后端测试三处同步 |
+| B2 | `Reflect.New(type_name)` + `Reflect.FieldSet(obj, name, value)` | 现在只有 `Reflect.FieldGet`，没有动态构造和写字段。ORM 无法把结果行水合（hydrate）成实体实例；Wang 又没有函数值，传不了 per-entity 工厂 | 1–2 天 | **做 wang-orm 前必须做**。同属反射补齐，AOT 侧要一起实现 |
 | B3 | TLS（`https://` / `wss://`） | AOT 与 stdlib 目前显式拒绝。S3、Mongo Atlas、云 Kafka、ES Cloud 全卡这里 | 大 | 远期，不在本路线图内承诺 |
 
 B1 的替代方案是语言级 `bytes` 值；改动面大（值类型、GC、三后端、序列化），不建议为了库去动。先用 hex 承载，库内部统一 `Writer`/`Reader` 处理 hex，等 `bytes` 立项再换底层。
@@ -77,7 +77,7 @@ B1 的替代方案是语言级 `bytes` 值；改动面大（值类型、GC、三
 
 ### 3.1 `wang-pg` v0.1 — Postgres 驱动 `[planned，3–5 天]`
 
-**为什么先于 MySQL**：Postgres 的 simple query 协议全程文本（启动包、查询、RowDescription、DataRow 都是纯文本或长度前缀的文本），今天的 `net.tcp_*` 就能跑；认证用 SCRAM-SHA-256，`crypto.sha256` / `hmac_sha256` / `pbkdf2_sha256` 都已具备，不用加核心内置。
+**为什么先于 MySQL**：Postgres 的 simple query 协议全程文本（启动包、查询、RowDescription、DataRow 都是纯文本或长度前缀的文本），今天的 `net.tcp_*` 就能跑；认证用 SCRAM-SHA-256，`Crypto.Sha256` / `hmac_sha256` / `pbkdf2_sha256` 都已具备，不用加核心内置。
 
 MySQL 反过来：`mysql_native_password` 要 SHA1（crypto 没有），`caching_sha2_password` 首次 full auth 要 RSA 公钥加密或 TLS。所以 MySQL wire **现在做不了**，见 3.3。
 
@@ -101,7 +101,7 @@ MySQL 反过来：`mysql_native_password` 要 SHA1（crypto 没有），`caching
 - `wang-dborm` 保持底层：连接池、Session 骨架、SQL 拼装、方言接口
 - `wang-orm` 在其上做：实体元数据、DDL 生成、水合、Repository、迁移文本
 
-实体与注解（`reflect.fields` / `field_type` / `field_annotations` 已可用）：
+实体与注解（`Reflect.Fields` / `field_type` / `field_annotations` 已可用）：
 
 ```wang
 @table("game_player")
@@ -132,7 +132,7 @@ pub class Player {
 | CRUD | 是 | `session.save` / `find` / `delete` / `update`；`save` 走 `INSERT ... ON CONFLICT` 或先查后插由方言决定 |
 | 查询 | 是 | 链式 `where/order/limit/offset`；条件仍是字符串（和 dborm 一致），不造 HQL |
 | 原生 SQL | 是 | `session.raw(sql, params) -> [json]`，结果按列名映射到实体字段 |
-| 水合 | 是 | `reflect.new` + `field_set`（依赖 B2）；列名→字段名按注解映射，未知列进 `extras` |
+| 水合 | 是 | `Reflect.New` + `field_set`（依赖 B2）；列名→字段名按注解映射，未知列进 `extras` |
 | 关联 | 最小 | 只有 `@many_to_one` 外键字段，不自动 join、不懒加载；集合用显式查询 |
 | 事务 | 是（薄） | `session.begin/commit/rollback`，底层驱动有才启用 |
 | 池 | 复用 | 直接用 `wang-dborm` 的 `ConnectionPool` |
@@ -147,7 +147,7 @@ pub class Player {
 
 卡点写清楚，避免无效投入：
 
-- `mysql_native_password` 需要 SHA1，`crypto` 只有 SHA-256/512、HMAC、PBKDF2。要么加 `crypto.sha1`（协议要求，不是安全推荐），要么放弃该认证方式。
+- `mysql_native_password` 需要 SHA1，`crypto` 只有 SHA-256/512、HMAC、PBKDF2。要么加 `Crypto.Sha1`（协议要求，不是安全推荐），要么放弃该认证方式。
 - `caching_sha2_password` 快速认证要缓存，首次 full auth 要 RSA-OAEP 加密密码或 TLS；两者都没有。
 
 解锁条件（任一）：核心加 SHA1 内置、或 TLS 落地、或只支持"服务端已缓存 + 非首次"的窄路径。在此之前 `wang-mysql` 保持 `partial`：只做 SQL builder。
@@ -186,7 +186,7 @@ pub class Player {
 | 库 | 状态 | 卡点 / 范围 | 量级 |
 |---|---|---|---|
 | `wang-protobuf` v0.1 | `[planned]`，依赖 B1 | wire format 编解码（varint/zigzag/length-delimited）；首版用手写 descriptor，不解析 `.proto` | 4–5 天 |
-| `wang-password` v0.1 | `[planned]` | 封装 `crypto.pbkdf2_sha256`（已有）+ 盐 + 常量时间比较；bcrypt 要 Blowfish、argon2 要 BLAKE2b，均无，明确不做 | 1–2 天 |
+| `wang-password` v0.1 | `[planned]` | 封装 `Crypto.Pbkdf2Sha256`（已有）+ 盐 + 常量时间比较；bcrypt 要 Blowfish、argon2 要 BLAKE2b，均无，明确不做 | 1–2 天 |
 | `wang-otel` v0.1 | `[partial]` | 已落地 counter/gauge/histogram、span start/end、OTLP-ish JSON 序列化；W3C `traceparent` 上下文、OTLP/HTTP 网络导出、自动埋点仍未做 | 已落地最小面，导出后续补 |
 | `wang-s3` v0.1 | `[blocked]` | SigV4 用现有 HMAC-SHA256 可算，但 S3 只走 HTTPS；等 B3 | 3–4 天（TLS 后） |
 
@@ -205,7 +205,7 @@ pub class Player {
 | 周 | 内容 |
 |---|---|
 | W1 | B1 hex 传输（核心，2–3d）→ `wang-pg` v0.1（3–5d） |
-| W2 | B2 reflect.new/field_set（1–2d）→ `wang-orm` 元数据 + DDL + 快照测试 |
+| W2 | B2 Reflect.New/field_set（1–2d）→ `wang-orm` 元数据 + DDL + 快照测试 |
 | W3 | `wang-orm` CRUD + 原生 SQL + Postgres 回环；发 v0.1 |
 | W4 | `wang-kafka` v0.2 真 client（produce/fetch） |
 | W5 | Kafka consumer group + `wang-mongodb` BSON/OP_MSG |

@@ -1,5 +1,5 @@
 fn worker(id: int) {
-    io.println("worker {id} thread={thread.id()}");
+    Io.Println("worker {id} thread={Thread.Id()}");
 }
 
 fn main() {
@@ -8,5 +8,5 @@ fn main() {
         wang func worker(i);
         i = i + 1;
     }
-    io.println("main end");
+    Io.Println("main end");
 }

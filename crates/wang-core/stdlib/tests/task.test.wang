@@ -1,0 +1,18 @@
+// Task lifecycle parity: launch a worker that sends a value on a channel,
+// receive it, then join. join MUST report completion (true) and the shared
+// value MUST be visible after join. Native used to return a constant false
+// without waiting on the thread.
+
+fn worker(ch: Channel<int>) {
+    ch.Send(41);
+}
+
+@test
+fn launch_join_completes_and_state_visible() {
+    let ch: Channel<int> = Channel.Create(1);
+    let t: Task = Task.Launch(worker, ch);
+    let value = ch.Receive();
+    Assert(value == 41);
+    let joined = t.Join();
+    Assert(joined == true);
+}

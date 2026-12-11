@@ -18,8 +18,8 @@ fn worker(id: int) {
     var r = 0;
     while r < 5 {
         let v = compute(id, r);
-        io.println("worker {id} cc-v1 round={r} v={v}");
-        time.sleep_ms(10);
+        Io.Println("worker {id} cc-v1 round={r} v={v}");
+        Time.SleepMs(10);
         r += 1;
     }
 }
@@ -31,8 +31,8 @@ fn main() {
         wang func worker(1);
         wang func worker(2);
         wang func worker(3);
-        io.println("cc main v1 i={i} counter={counter} hp={room.hp} owner={room.owner}");
-        time.sleep_ms(80);
+        Io.Println("cc main v1 i={i} counter={counter} hp={room.hp} owner={room.owner}");
+        Time.SleepMs(80);
         i += 1;
     }
 }

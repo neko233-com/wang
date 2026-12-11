@@ -3,5 +3,5 @@ fn hello(request: string) -> string {
 }
 
 fn main() {
-    http.serve(8080, "hello");
+    Http.Serve(8080, "hello");
 }

@@ -7,7 +7,7 @@ use wang_core::wanglib::{LibPackage, ABI_VERSION};
 fn package(required: Vec<String>, policy: ModulePolicy) -> LibPackage {
     let program = build_sources(
         "main.wang",
-        &[("main.wang".to_string(), "fn main() { io.println(\"ok\"); }".to_string())],
+        &[("main.wang".to_string(), "fn main() { Io.Println(\"ok\"); }".to_string())],
     )
     .expect("fixture must compile");
     LibPackage {
@@ -33,7 +33,7 @@ fn open_policy(allow: Vec<&str>, required: &[&str]) -> Result<Vec<u8>, String> {
         "version": "0.1.0",
         "entry": "main.wang",
         "target": "server",
-        "files": [{ "name": "main.wang", "source": "fn main() { io.println(\"ok\"); }" }],
+        "files": [{ "name": "main.wang", "source": "fn main() { Io.Println(\"ok\"); }" }],
         "links": [],
         "required": required,
         "policy": policy,

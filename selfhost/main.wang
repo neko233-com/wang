@@ -12,20 +12,20 @@ import "modules.wang" as modules;
 
 fn main() {
     let a = os.args();
-    if (a.len() < 1) {
-        io.println("usage: wang run selfhost/main.wang -- <subset-script.wang> [more.wang ...]");
+    if (a.Len() < 1) {
+        Io.Println("usage: wang run selfhost/main.wang -- <subset-script.wang> [more.wang ...]");
         return;
     }
-    let sources: List<string> = list.new();
+    let sources: List<string> = List.New();
     var i: int32 = 0;
-    while (i < a.len()) {
-        let path = a.get(i);
+    while (i < a.Len()) {
+        let path = a.Get(i);
         let src = modules.load_path(path);
-        sources.push(modules.resolve_includes(src, modules.dirname(path)));
+        sources.Push(modules.resolve_includes(src, modules.dirname(path)));
         i += 1;
     }
     let merged = modules.merge_sources(sources);
     let stmts = parser.parse_program(merged);
     let result = eval.eval_program(stmts);
-    io.println(to_string(result));
+    Io.Println(ToString(result));
 }

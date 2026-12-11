@@ -1,8 +1,8 @@
 # gc-free-mode — 引擎热路径的无 GC 内存模式
 
 > 范围：`--gc=off` / `#nogc` 模块开关、arena 分配、零隐式分配检查、与托管模式的边界与同语义保证。
-> 不含：托管模式的引用计数与循环回收（见 [`../gc-memory/spec.md`](../gc-memory/spec.md)）、所有权/借用长期模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
-> 实现：规划层。当前仅托管模式（Rc + trial-deletion），无 arena。
+> 不含：托管模式的引用计数（见 [`../gc-memory/spec.md`](../gc-memory/spec.md)）、所有权/借用长期模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
+> 实现：规划层。当前仅托管模式（Rc 引用计数，无收集器），无 arena。
 
 ## 总览
 
@@ -37,7 +37,7 @@
 4. **借用不跨语句**：借用存入字段/容器/返回值/闭包 MUST 报 `E_BORROW_ESCAPE`（v1），不得产生悬垂。
 5. **返回即转移**：`return local` 把所有权交给调用方，无需标注。
 6. **保守合并**：控制流分支内的移动在汇合后视为已移动；allowed to over-report, never under-report.
-7. **opt-in**：默认模式（引用计数 + 循环回收）行为不变；`--ownership` 只做静态检查，不改变运行语义。
+7. **opt-in**：默认模式（引用计数即时回收，无收集器）行为不变；`--ownership` 只做静态检查，不改变运行语义。
 
 证据：`crates/wang-core/src/ownership.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
 状态：v0 `[implemented]`（E_MOVE_USE）；`take` / `var` / `clone` / `E_BORROW_ESCAPE` 为 `[planned]`。

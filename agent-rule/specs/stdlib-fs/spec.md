@@ -95,7 +95,7 @@ Wang 层 panic 风格函数失败时抛出 `[kind] message: path`；需要代码
 
 - **native 解释器**：R1–R5 全量可用。
 - **Wasm**：fs / os 原语返回 `Unsupported`；不直连本机文件系统。
-- **AOT（wang2cpp）**：仅 `sys.fs_read_text` 与 `sys.os_args` 为 smoke 最小实现；其余 `sys.*` 在 C++ 运行时抛 `not implemented`，不得宣传为已支持。
+- **AOT（wang2cpp）**：仅 `Sys.FsReadText` 与 `Sys.OsArgs` 为 smoke 最小实现；其余 `sys.*` 在 C++ 运行时抛 `not implemented`，不得宣传为已支持。
 - **跨进程文件锁**：[partial] 当前为进程内咨询锁，未接 `flock` / `LockFileEx`。
 - **宿主 VFS**：预留 `HostFs` 注入点；Web / Unity 场景 MUST 走宿主虚拟文件系统，未注入时不得直连真实磁盘。
 - **locale 系统 API**：[partial] 未接 Windows `GetUserDefaultLocaleName` / macOS 原生 locale。

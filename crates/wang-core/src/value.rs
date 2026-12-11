@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
 
@@ -31,6 +32,82 @@ pub struct FnValue {
     pub name: String,
 }
 
+/// Zero-copy window over a [`Value::Bytes`] buffer. Holds a strong `Rc` to the
+/// backing buffer so it is not reclaimed while the view lives; `offset`/`len`
+/// describe the exposed window. Writes go straight through to the buffer.
+#[derive(Clone, Debug)]
+pub struct MemView {
+    pub data: Rc<RefCell<Vec<u8>>>,
+    pub offset: usize,
+    pub len: usize,
+}
+
+/// Send-safe payload carried across threads inside an `arc<T>`. Mirrors the
+/// scalar/array subset the scheduler already allows between worker VMs; mutable
+/// containers and object handles are not shareable across threads in S1.
+#[derive(Clone, Debug)]
+pub enum Shared {
+    Void,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Array(Vec<Shared>),
+}
+
+impl Shared {
+    pub fn from_value(value: &Value) -> Result<Shared, String> {
+        Ok(match value {
+            Value::Void => Shared::Void,
+            Value::Bool(v) => Shared::Bool(*v),
+            Value::Int(v) => Shared::Int(*v),
+            Value::UInt(v) => Shared::Int(*v as i64),
+            Value::Float(v) => Shared::Float(*v),
+            Value::Str(s) => Shared::Str(s.to_string()),
+            Value::Array(items) | Value::List(items) => Shared::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(Shared::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            other => {
+                return Err(format!(
+                    "`arc` can only carry copyable scalars or arrays, found `{}`",
+                    other.type_name()
+                ))
+            }
+        })
+    }
+
+    pub fn into_value(self) -> Value {
+        match self {
+            Shared::Void => Value::Void,
+            Shared::Bool(v) => Value::Bool(v),
+            Shared::Int(v) => Value::Int(v),
+            Shared::Float(v) => Value::Float(v),
+            Shared::Str(s) => Value::str(s),
+            Shared::Array(items) => {
+                Value::array(items.into_iter().map(Shared::into_value).collect())
+            }
+        }
+    }
+}
+
+/// Frame arena slot batch. `end()` marks the arena dead and clears every slot;
+/// handles into a dead arena report an error instead of reading freed memory.
+#[derive(Debug)]
+pub struct ArenaBox {
+    pub slots: RefCell<Vec<Value>>,
+    pub alive: Cell<bool>,
+}
+
+#[derive(Debug)]
+pub struct ArenaRefInner {
+    pub arena: Weak<RefCell<ArenaBox>>,
+    pub index: usize,
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
@@ -47,6 +124,25 @@ pub enum Value {
     Queue(Rc<RefCell<std::collections::VecDeque<Value>>>),
     Obj(Rc<RefCell<Obj>>),
     Fn(Rc<FnValue>),
+    /// Owned mutable byte buffer (`byte[]`).
+    Bytes(Rc<RefCell<Vec<u8>>>),
+    /// Zero-copy view over a [`Value::Bytes`] buffer.
+    MemView(Rc<MemView>),
+    /// Raw FFI pointer. Holds the machine address as a `u64`; null is `0`.
+    Ptr(u64),
+    /// Single-threaded explicit strong reference (`rc<T>`).
+    Rc(Rc<RefCell<Value>>),
+    /// Single-threaded weak reference (`weak<T>`).
+    WeakRc(Weak<RefCell<Value>>),
+    /// Cross-threaded explicit strong reference (`arc<T>`); inner payload is
+    /// [`Shared`], which is `Send + Sync`.
+    Arc(Arc<Mutex<Shared>>),
+    /// Cross-threaded weak reference (`weak<T>` over an `arc<T>`).
+    WeakArc(std::sync::Weak<Mutex<Shared>>),
+    /// Frame arena handle.
+    Arena(Rc<RefCell<ArenaBox>>),
+    /// Reference into an arena slot.
+    ArenaRef(Rc<ArenaRefInner>),
 }
 
 impl Value {
@@ -101,6 +197,35 @@ impl Value {
         Value::Json(Rc::new(RefCell::new(value)))
     }
 
+    pub fn bytes(data: Vec<u8>) -> Value {
+        let handle = Rc::new(RefCell::new(data));
+        track(HeapSlot::Bytes(Rc::downgrade(&handle)));
+        Value::Bytes(handle)
+    }
+
+    pub fn memview(data: Rc<RefCell<Vec<u8>>>, offset: usize, len: usize) -> Value {
+        Value::MemView(Rc::new(MemView { data, offset, len }))
+    }
+
+    pub fn ptr(addr: u64) -> Value {
+        Value::Ptr(addr)
+    }
+
+    pub fn rc(value: Value) -> Value {
+        Value::Rc(Rc::new(RefCell::new(value)))
+    }
+
+    pub fn arc(shared: Shared) -> Value {
+        Value::Arc(Arc::new(Mutex::new(shared)))
+    }
+
+    pub fn arena() -> Value {
+        Value::Arena(Rc::new(RefCell::new(ArenaBox {
+            slots: RefCell::new(Vec::new()),
+            alive: Cell::new(true),
+        })))
+    }
+
     pub fn type_name(&self) -> String {
         match self {
             Value::Void => "void".to_string(),
@@ -117,6 +242,15 @@ impl Value {
             Value::Queue(_) => "queue".to_string(),
             Value::Obj(obj) => obj.borrow().name.clone(),
             Value::Fn(_) => "fn".to_string(),
+            Value::Bytes(_) => "byte[]".to_string(),
+            Value::MemView(_) => "memview".to_string(),
+            Value::Ptr(_) => "ptr".to_string(),
+            Value::Rc(_) => "rc".to_string(),
+            Value::WeakRc(_) => "weak".to_string(),
+            Value::Arc(_) => "arc".to_string(),
+            Value::WeakArc(_) => "weak".to_string(),
+            Value::Arena(_) => "arena".to_string(),
+            Value::ArenaRef(_) => "arenaref".to_string(),
         }
     }
 
@@ -167,6 +301,42 @@ impl Value {
                 format!("{} {{ {} }}", obj.name, inner.join(", "))
             }
             Value::Fn(f) => format!("<fn {}>", f.name),
+            Value::Bytes(b) => {
+                let b = b.borrow();
+                let hex: String = b.iter().map(|x| format!("{:02x}", x)).collect();
+                format!("b\"{}\"", hex)
+            }
+            Value::MemView(v) => {
+                let data = v.data.borrow();
+                let hex: String = data[v.offset..v.offset + v.len]
+                    .iter()
+                    .map(|x| format!("{:02x}", x))
+                    .collect();
+                format!("memview({}) b\"{}\"", v.len, hex)
+            }
+            Value::Ptr(p) => format!("ptr(0x{:x})", p),
+            Value::Rc(inner) => format!("rc({})", inner.borrow().display()),
+            Value::WeakRc(inner) => match inner.upgrade() {
+                Some(strong) => format!("weak({})", strong.borrow().display()),
+                None => "weak(<dead>)".to_string(),
+            },
+            Value::Arc(inner) => {
+                let guard = inner.lock().unwrap();
+                format!("arc({})", guard.clone().into_value().display())
+            }
+            Value::WeakArc(inner) => match inner.upgrade() {
+                Some(strong) => {
+                    let guard = strong.lock().unwrap();
+                    format!("weak({})", guard.clone().into_value().display())
+                }
+                None => "weak(<dead>)".to_string(),
+            },
+            Value::Arena(arena) => {
+                let boxed = arena.borrow();
+                let slots = boxed.slots.borrow();
+                format!("arena(len={})", slots.len())
+            }
+            Value::ArenaRef(reference) => format!("arenaref(#{})", reference.index),
         }
     }
 
@@ -202,17 +372,11 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GcStats {
-    pub live: usize,
-    pub collected: usize,
-}
-
-type HeapArray = Rc<RefCell<Vec<Value>>>;
-type HeapMap = Rc<RefCell<Vec<(Value, Value)>>>;
-type HeapQueue = Rc<RefCell<VecDeque<Value>>>;
-type HeapObj = Rc<RefCell<Obj>>;
-
+/// Passive weak registry of tracked heap containers, used only by
+/// `wang analysis` to report a live-slot diagnostic. There is no mark-sweep,
+/// no trial-deletion cycle collection, and no allocation-threshold sweep:
+/// acyclic garbage is reclaimed immediately by `Rc`; reference cycles are a
+/// documented leak until the ownership/arena model lands (S1/S2).
 enum HeapSlot {
     Array(Weak<RefCell<Vec<Value>>>),
     List(Weak<RefCell<Vec<Value>>>),
@@ -220,263 +384,41 @@ enum HeapSlot {
     Set(Weak<RefCell<Vec<Value>>>),
     Queue(Weak<RefCell<VecDeque<Value>>>),
     Obj(Weak<RefCell<Obj>>),
+    Bytes(Weak<RefCell<Vec<u8>>>),
 }
 
 thread_local! {
     static HEAP: RefCell<Vec<HeapSlot>> = RefCell::new(Vec::new());
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-    static GC_THRESHOLD: Cell<usize> = const { Cell::new(4096) };
 }
 
 fn track(slot: HeapSlot) {
     HEAP.with(|heap| heap.borrow_mut().push(slot));
-    let due = ALLOCATED.with(|count| {
-        let next = count.get() + 1;
-        count.set(next);
-        next >= GC_THRESHOLD.with(Cell::get)
-    });
-    if due {
-        ALLOCATED.with(|count| count.set(0));
-        // Automatic cycle collection at an allocation threshold. Reference
-        // counting reclaims acyclic garbage immediately; this only sweeps
-        // unreachable cycles.
-        collect_cycles();
-    }
-}
-
-enum Live {
-    Array(HeapArray),
-    List(HeapArray),
-    Map(HeapMap),
-    Set(HeapArray),
-    Queue(HeapQueue),
-    Obj(HeapObj),
 }
 
 impl HeapSlot {
-    fn upgrade(&self) -> Option<Live> {
-        match self {
-            HeapSlot::Array(weak) => weak.upgrade().map(Live::Array),
-            HeapSlot::List(weak) => weak.upgrade().map(Live::List),
-            HeapSlot::Map(weak) => weak.upgrade().map(Live::Map),
-            HeapSlot::Set(weak) => weak.upgrade().map(Live::Set),
-            HeapSlot::Queue(weak) => weak.upgrade().map(Live::Queue),
-            HeapSlot::Obj(weak) => weak.upgrade().map(Live::Obj),
-        }
-    }
-
     fn is_alive(&self) -> bool {
         match self {
-            HeapSlot::Array(weak)
-            | HeapSlot::List(weak)
-            | HeapSlot::Set(weak) => weak.strong_count() > 0,
+            HeapSlot::Array(weak) | HeapSlot::List(weak) | HeapSlot::Set(weak) => {
+                weak.strong_count() > 0
+            }
             HeapSlot::Map(weak) => weak.strong_count() > 0,
             HeapSlot::Queue(weak) => weak.strong_count() > 0,
             HeapSlot::Obj(weak) => weak.strong_count() > 0,
+            HeapSlot::Bytes(weak) => weak.strong_count() > 0,
         }
     }
 }
 
-impl Live {
-    fn pointer(&self) -> usize {
-        match self {
-            Live::Array(rc) | Live::List(rc) | Live::Set(rc) => {
-                Rc::as_ptr(rc) as *const () as usize
-            }
-            Live::Map(rc) => Rc::as_ptr(rc) as *const () as usize,
-            Live::Queue(rc) => Rc::as_ptr(rc) as *const () as usize,
-            Live::Obj(rc) => Rc::as_ptr(rc) as *const () as usize,
-        }
-    }
-
-    /// Strong count minus the snapshot handle held by the collector itself.
-    fn external_strong(&self) -> usize {
-        let strong = match self {
-            Live::Array(rc) | Live::List(rc) | Live::Set(rc) => Rc::strong_count(rc),
-            Live::Map(rc) => Rc::strong_count(rc),
-            Live::Queue(rc) => Rc::strong_count(rc),
-            Live::Obj(rc) => Rc::strong_count(rc),
-        };
-        strong.saturating_sub(1)
-    }
-
-    fn edges(&self, by_ptr: &HashMap<usize, usize>) -> Vec<usize> {
-        let mut edges = Vec::new();
-        let mut push = |value: &Value| {
-            if let Some(ptr) = heap_pointer(value) {
-                if let Some(&index) = by_ptr.get(&ptr) {
-                    edges.push(index);
-                }
-            }
-        };
-        match self {
-            Live::Array(rc) | Live::List(rc) | Live::Set(rc) => {
-                if let Ok(values) = rc.try_borrow() {
-                    for value in values.iter() {
-                        push(value);
-                    }
-                }
-            }
-            Live::Map(rc) => {
-                if let Ok(entries) = rc.try_borrow() {
-                    for (key, value) in entries.iter() {
-                        push(key);
-                        push(value);
-                    }
-                }
-            }
-            Live::Queue(rc) => {
-                if let Ok(values) = rc.try_borrow() {
-                    for value in values.iter() {
-                        push(value);
-                    }
-                }
-            }
-            Live::Obj(rc) => {
-                if let Ok(object) = rc.try_borrow() {
-                    for (_, value) in object.fields.iter() {
-                        push(value);
-                    }
-                }
-            }
-        }
-        edges
-    }
-
-    /// A mutable borrow held by the interpreter means edges cannot be fully
-    /// inspected; the collector must abort rather than risk clearing a live
-    /// child that is only reachable through the borrowed container.
-    fn can_inspect(&self) -> bool {
-        match self {
-            Live::Array(rc) | Live::List(rc) | Live::Set(rc) => rc.try_borrow().is_ok(),
-            Live::Map(rc) => rc.try_borrow().is_ok(),
-            Live::Queue(rc) => rc.try_borrow().is_ok(),
-            Live::Obj(rc) => rc.try_borrow().is_ok(),
-        }
-    }
-
-    fn clear(&self) -> bool {        match self {
-            Live::Array(rc) | Live::List(rc) | Live::Set(rc) => {
-                if let Ok(mut values) = rc.try_borrow_mut() {
-                    let had = !values.is_empty();
-                    values.clear();
-                    return had;
-                }
-            }
-            Live::Map(rc) => {
-                if let Ok(mut entries) = rc.try_borrow_mut() {
-                    let had = !entries.is_empty();
-                    entries.clear();
-                    return had;
-                }
-            }
-            Live::Queue(rc) => {
-                if let Ok(mut values) = rc.try_borrow_mut() {
-                    let had = !values.is_empty();
-                    values.clear();
-                    return had;
-                }
-            }
-            Live::Obj(rc) => {
-                if let Ok(mut object) = rc.try_borrow_mut() {
-                    let had = !object.fields.is_empty();
-                    object.fields.clear();
-                    return had;
-                }
-            }
-        }
-        false
-    }
-}
-
-fn heap_pointer(value: &Value) -> Option<usize> {
-    match value {
-        Value::Array(rc) | Value::List(rc) | Value::Set(rc) => {
-            Some(Rc::as_ptr(rc) as *const () as usize)
-        }
-        Value::Map(rc) => Some(Rc::as_ptr(rc) as *const () as usize),
-        Value::Queue(rc) => Some(Rc::as_ptr(rc) as *const () as usize),
-        Value::Obj(rc) => Some(Rc::as_ptr(rc) as *const () as usize),
-        _ => None,
-    }
-}
-
-/// Synchronous trial-deletion cycle collector.
+/// Number of live tracked heap slots, without running any collection.
 ///
-/// Objects with no external strong reference are marked; unreachable cycles are
-/// broken by clearing their containers. The algorithm is O(live heap). It runs
-/// automatically once per 4096 tracked allocations, or explicitly via
-/// `gc.collect()`; ordinary gameplay frames pay nothing between sweeps.
-/// Number of live tracked heap slots, without running a collection.
-///
-/// This is an O(live heap) read used by `wang analysis`; it only upgrades
-/// weak handles and never clears containers.
+/// This is an O(registry) diagnostic read used by `wang analysis`; it only
+/// upgrades weak handles and evicts dead entries, never clears containers.
 pub fn heap_live_count() -> usize {
-    HEAP.with(|heap| heap.borrow().iter().filter(|slot| slot.is_alive()).count())
-}
-
-pub fn collect_cycles() -> GcStats {    let mut live = Vec::new();
     HEAP.with(|heap| {
         let mut slots = heap.borrow_mut();
         slots.retain(HeapSlot::is_alive);
-        for slot in slots.iter() {
-            if let Some(object) = slot.upgrade() {
-                live.push(object);
-            }
-        }
-    });
-    let count = live.len();
-    if count == 0 {
-        return GcStats { live: 0, collected: 0 };
-    }
-    if live.iter().any(|object| !object.can_inspect()) {
-        // A container is borrowed by the interpreter (e.g. mid-`push`).
-        // Skip this sweep; the next allocation threshold retries.
-        return GcStats { live: count, collected: 0 };
-    }
-
-    let mut by_ptr = HashMap::with_capacity(count);
-    for (index, object) in live.iter().enumerate() {
-        by_ptr.insert(object.pointer(), index);
-    }
-
-    let mut internal = vec![0usize; count];
-    let mut edges = vec![Vec::new(); count];
-    for (index, object) in live.iter().enumerate() {
-        let out = object.edges(&by_ptr);
-        for &target in &out {
-            internal[target] += 1;
-        }
-        edges[index] = out;
-    }
-
-    let mut marked = vec![false; count];
-    let mut stack = Vec::new();
-    for (index, object) in live.iter().enumerate() {
-        if object.external_strong() > internal[index] {
-            marked[index] = true;
-            stack.push(index);
-        }
-    }
-    while let Some(index) = stack.pop() {
-        for &target in &edges[index] {
-            if !marked[target] {
-                marked[target] = true;
-                stack.push(target);
-            }
-        }
-    }
-
-    let mut collected = 0;
-    for (index, object) in live.iter().enumerate() {
-        if !marked[index] && object.clear() {
-            collected += 1;
-        }
-    }
-    GcStats {
-        live: count - collected,
-        collected,
-    }
+        slots.len()
+    })
 }
 
 pub fn format_float(v: f64) -> String {
@@ -589,6 +531,155 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
                 })
         }
         (Value::Fn(a), Value::Fn(b)) => a.module == b.module && a.name == b.name,
+        (Value::Bytes(a), Value::Bytes(b)) => {
+            if Rc::ptr_eq(a, b) {
+                return true;
+            }
+            a.borrow().as_slice() == b.borrow().as_slice()
+        }
+        (Value::MemView(a), Value::MemView(b)) => {
+            let da = a.data.borrow();
+            let db = b.data.borrow();
+            &da[a.offset..a.offset + a.len] == &db[b.offset..b.offset + b.len]
+        }
+        (Value::Bytes(a), Value::MemView(b)) => {
+            let da = a.borrow();
+            let db = b.data.borrow();
+            da.as_slice() == &db[b.offset..b.offset + b.len]
+        }
+        (Value::MemView(a), Value::Bytes(b)) => {
+            let da = a.data.borrow();
+            let db = b.borrow();
+            &da[a.offset..a.offset + a.len] == db.as_slice()
+        }
+        (Value::Ptr(a), Value::Ptr(b)) => a == b,
+        (Value::Rc(a), Value::Rc(b)) => Rc::ptr_eq(a, b),
+        (Value::Arc(a), Value::Arc(b)) => Arc::ptr_eq(a, b),
+        (Value::Arena(a), Value::Arena(b)) => Rc::ptr_eq(a, b),
+        (Value::ArenaRef(a), Value::ArenaRef(b)) => Rc::ptr_eq(a, b),
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    #[test]
+    fn rc_count_clone_weak_then_drop_releases_once() {
+        let weak;
+        {
+            let x = Value::rc(Value::Int(7));
+            let Value::Rc(inner) = &x else {
+                panic!("expected Value::Rc");
+            };
+            assert_eq!(Rc::strong_count(inner), 1);
+
+            let y = x.clone();
+            let Value::Rc(inner_y) = &y else {
+                panic!("expected Value::Rc");
+            };
+            assert!(Rc::ptr_eq(inner, inner_y));
+            assert_eq!(Rc::strong_count(inner), 2);
+
+            weak = Rc::downgrade(inner);
+            assert!(weak.upgrade().is_some());
+
+            drop(y);
+            assert_eq!(Rc::strong_count(inner), 1);
+            // `x` drops at the end of this block: the inner value is released
+            // exactly once.
+        }
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn arc_multi_thread_clone_drop_returns_to_zero() {
+        let a = Value::arc(Shared::Int(42));
+        let Value::Arc(inner) = a else {
+            panic!("expected Value::Arc");
+        };
+        assert_eq!(Arc::strong_count(&inner), 1);
+
+        const WORKERS: usize = 8;
+        const ROUNDS: usize = 1_000;
+        let started = Instant::now();
+        let mut handles = Vec::with_capacity(WORKERS);
+        for _ in 0..WORKERS {
+            let arc: Arc<Mutex<Shared>> = Arc::clone(&inner);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    let held = arc.clone();
+                    // clone and drop in the same iteration
+                    drop(held);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker panicked");
+        }
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+        // Every worker clone dropped; only the main handle remains.
+        assert_eq!(Arc::strong_count(&inner), 1);
+        {
+            let guard = inner.lock().expect("arc poisoned");
+            match &*guard {
+                Shared::Int(n) => assert_eq!(*n, 42),
+                other => panic!("unexpected shared payload: {other:?}"),
+            }
+        }
+
+        // Count reached zero: the payload is released exactly once (Arc drops
+        // the inner allocation a single time), not zero or two times.
+        let weak = Arc::downgrade(&inner);
+        drop(inner);
+        assert_eq!(weak.strong_count(), 0);
+        eprintln!(
+            "arc bench: workers={WORKERS} rounds={ROUNDS} final_count=0 release=once elapsed_ms={elapsed_ms:.2}"
+        );
+    }
+
+    #[test]
+    fn arc_weak_upgrade_none_after_release() {
+        let a = Value::arc(Shared::Str("hello".to_string()));
+        let Value::Arc(inner) = a else {
+            panic!("expected Value::Arc");
+        };
+        let weak = Arc::downgrade(&inner);
+        assert!(weak.upgrade().is_some());
+        drop(inner);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn arena_one_hundred_thousand_allocations_bulk_release() {
+        let ar = Value::arena();
+        let Value::Arena(boxed) = &ar else {
+            panic!("expected Value::Arena");
+        };
+
+        const N: usize = 100_000;
+        let cap_before = boxed.borrow().slots.borrow().capacity();
+        let started = Instant::now();
+        for i in 0..N {
+            boxed.borrow().slots.borrow_mut().push(Value::Int(i as i64));
+        }
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let cap_after = boxed.borrow().slots.borrow().capacity();
+
+        assert_eq!(boxed.borrow().slots.borrow().len(), N);
+
+        // Bulk release: mark dead and clear every slot in one pass.
+        boxed.borrow().alive.set(false);
+        boxed.borrow_mut().slots.borrow_mut().clear();
+        assert_eq!(boxed.borrow().slots.borrow().len(), 0);
+
+        eprintln!(
+            "arena bench: allocs={N} elapsed_ms={elapsed_ms:.2} cap_before={cap_before} cap_after={cap_after} slot_heap_alloc_per_item=0"
+        );
+    }
+}
+

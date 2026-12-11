@@ -82,7 +82,7 @@ fn describe() -> string { return "v1-room"; }
 fn main() {
     counter += 1;
     room.hp += 5;
-    io.println("v1 c={counter} hp={room.hp} owner={room.owner} label={describe()}");
+    Io.Println("v1 c={counter} hp={room.hp} owner={room.owner} label={describe()}");
 }
 "#;
 
@@ -102,7 +102,7 @@ fn describe() -> string { return "v2-room"; }
 fn main() {
     counter += 1;
     room.hp += 5;
-    io.println("v2 c={counter} hp={room.hp} level={room.level} label={describe()} extra={extra()}");
+    Io.Println("v2 c={counter} hp={room.hp} level={room.level} label={describe()} extra={extra()}");
 }
 "#;
 
@@ -176,7 +176,7 @@ hot var counter: int = 0;
 hot var room: Room = new Room { hp: "x" };
 
 fn main() {
-    io.println("bad");
+    Io.Println("bad");
 }
 "#;
 
@@ -219,7 +219,7 @@ hot var counter: string = "x";
 hot var room: Room = new Room { hp: 100, owner: "neko" };
 
 fn main() {
-    io.println("bad");
+    Io.Println("bad");
 }
 "#;
 
@@ -250,7 +250,7 @@ fn describe() -> string { return "v1"; }
 fn main() {
     counter += 1;
     item.code += 1;
-    io.println("v1 code={item.code} price={item.price} owner={item.owner} d={describe()}");
+    Io.Println("v1 code={item.code} price={item.price} owner={item.owner} d={describe()}");
 }
 "#;
 
@@ -269,7 +269,7 @@ fn catalog() -> int { return 42; }
 
 fn main() {
     counter += 1;
-    io.println("v3 code={item.code} price={item.price} sku={item.sku} d={describe()} catalog={catalog()}");
+    Io.Println("v3 code={item.code} price={item.price} sku={item.sku} d={describe()} catalog={catalog()}");
 }
 "#;
 
@@ -314,11 +314,11 @@ fn hotswap_migrates_v1_to_v3_schema() {
 fn hotswap_rejects_narrowing_out_of_range() {
     const NARROW_V1: &str = r#"
 hot var counter: int64 = 3000000000;
-fn main() { io.println("v1 counter={counter}"); }
+fn main() { Io.Println("v1 counter={counter}"); }
 "#;
     const NARROW_V3: &str = r#"
 hot var counter: int32 = 0;
-fn main() { io.println("v3 counter={counter}"); }
+fn main() { Io.Println("v3 counter={counter}"); }
 "#;
 
     let mut vm = Vm::new(BufferHost::new());
@@ -341,11 +341,11 @@ fn main() { io.println("v3 counter={counter}"); }
 fn hotswap_rejects_int_to_float() {
     const KIND_V1: &str = r#"
 hot var counter: int = 5;
-fn main() { io.println("v1 counter={counter}"); }
+fn main() { Io.Println("v1 counter={counter}"); }
 "#;
     const KIND_V3: &str = r#"
 hot var counter: float64 = 0.0;
-fn main() { io.println("v3 counter={counter}"); }
+fn main() { Io.Println("v3 counter={counter}"); }
 "#;
 
     let mut vm = Vm::new(BufferHost::new());

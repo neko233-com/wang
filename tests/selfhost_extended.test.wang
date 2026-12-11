@@ -18,54 +18,54 @@ fn runLimited(src: string, limit: int32) -> eval.Flow {
 
 @test
 fn ext_if_else_both_branches() {
-    assert_eq(runSrc("let a = 2; let b = 7; if (a > 5) \{ a \} else \{ a + 1 \} if (b > 5) \{ b * 2 \} else \{ b \}"), 14);
+    AssertEq(runSrc("let a = 2; let b = 7; if (a > 5) \{ a \} else \{ a + 1 \} if (b > 5) \{ b * 2 \} else \{ b \}"), 14);
 }
 
 @test
 fn ext_all_comparisons() {
-    assert_eq(runSrc("(1 <= 1) + (2 != 3) + (3 == 4) + (5 >= 6)"), 2);
-    assert_eq(runSrc("if (2 < 3) \{ 11 \} else \{ 22 \}"), 11);
+    AssertEq(runSrc("(1 <= 1) + (2 != 3) + (3 == 4) + (5 >= 6)"), 2);
+    AssertEq(runSrc("if (2 < 3) \{ 11 \} else \{ 22 \}"), 11);
 }
 
 @test
 fn ext_while_bounded() {
-    assert_eq(runSrc("let i = 0; let s = 0; while (i < 5) \{ let s = s + i; let i = i + 1; \} s"), 10);
+    AssertEq(runSrc("let i = 0; let s = 0; while (i < 5) \{ let s = s + i; let i = i + 1; \} s"), 10);
 }
 
 @test
 fn ext_function_call_and_early_return() {
-    assert_eq(runSrc("fn add(a, b) \{ return a + b; \} add(3, 4) * 2"), 14);
-    assert_eq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(20)"), 1);
-    assert_eq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(2)"), 0);
+    AssertEq(runSrc("fn add(a, b) \{ return a + b; \} add(3, 4) * 2"), 14);
+    AssertEq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(20)"), 1);
+    AssertEq(runSrc("fn pick(n) \{ if (n > 10) \{ return 1; \} return 0; \} pick(2)"), 0);
 }
 
 @test
 fn ext_nested_calls() {
-    assert_eq(runSrc("fn square(n) \{ return n * n; \} fn sum2(a, b) \{ return a + b; \} sum2(square(3), square(4))"), 25);
+    AssertEq(runSrc("fn square(n) \{ return n * n; \} fn sum2(a, b) \{ return a + b; \} sum2(square(3), square(4))"), 25);
 }
 
 @test
 fn ext_step_budget_bounds_infinite_loop() {
     let f = runLimited("while (1) \{ \}", 5);
-    assert_eq(f.overflow, 1);
-    assert(f.steps > 5);
+    AssertEq(f.overflow, 1);
+    Assert(f.steps > 5);
     let g = runLimited("let i = 0; while (i < 3) \{ let i = i + 1; \} i", 100);
-    assert_eq(g.overflow, 0);
-    assert_eq(g.value, 3);
+    AssertEq(g.overflow, 0);
+    AssertEq(g.value, 3);
 }
 
 @test
 fn ext_merge_sources_is_pure() {
-    let parts: List<string> = list.new();
-    parts.push("fn inc(n) \{ return n + 1; \}\n");
-    parts.push("inc(41)\n");
+    let parts: List<string> = List.New();
+    parts.Push("fn inc(n) \{ return n + 1; \}\n");
+    parts.Push("inc(41)\n");
     let src = modules.merge_sources(parts);
-    assert_eq(runSrc(src), 42);
+    AssertEq(runSrc(src), 42);
 }
 
 @test
 fn ext_arithmetic_regression() {
-    assert_eq(runSrc("1+2*3"), 7);
-    assert_eq(runSrc("let n = 20 / 3; n"), 6);
-    assert_eq(runSrc("10 - 2 - 3"), 5);
+    AssertEq(runSrc("1+2*3"), 7);
+    AssertEq(runSrc("let n = 20 / 3; n"), 6);
+    AssertEq(runSrc("10 - 2 - 3"), 5);
 }

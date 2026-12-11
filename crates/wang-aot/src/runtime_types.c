@@ -295,6 +295,46 @@ void wang_list_clear(int64_t h) {
     s->head = 0;
 }
 
+/* Join a List<string> with `sep`. Slots mirror WangStr* (data/len/cap), so a
+ * null slot contributes an empty string. The accumulator is sized in one
+ * pass to stay linear (no repeated growing concatenation). */
+int64_t wang_list_join(int64_t h, int64_t sep_h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    TWangStr *sep = (TWangStr *)(intptr_t)sep_h;
+    int64_t n = s == 0 ? 0 : s->len;
+    int64_t seplen = sep == 0 ? 0 : (int64_t)sep->len;
+
+    int64_t total = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        TWangStr *v = (TWangStr *)(intptr_t)s->items[i];
+        total += v == 0 ? 0 : (int64_t)v->len;
+        if (i > 0) {
+            total += seplen;
+        }
+    }
+
+    TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
+    out->data = (char *)t_alloc((t_u64)total + 1u);
+    out->len = (t_u64)total;
+    out->cap = (t_u64)total;
+
+    int64_t off = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        if (i > 0) {
+            t_copy(out->data + off, sep->data, (t_u64)seplen);
+            off += seplen;
+        }
+        TWangStr *v = (TWangStr *)(intptr_t)s->items[i];
+        int64_t vl = v == 0 ? 0 : (int64_t)v->len;
+        if (vl > 0) {
+            t_copy(out->data + off, v->data, (t_u64)vl);
+        }
+        off += vl;
+    }
+    out->data[total] = '\0';
+    return (int64_t)(intptr_t)out;
+}
+
 slot_t wang_list_pop(int64_t h) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->len <= 0) {
@@ -322,6 +362,141 @@ void wang_list_set(int64_t h, int64_t i, slot_t slot) {
 int64_t wang_list_len(int64_t h) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     return s == 0 ? 0 : s->len;
+}
+
+/* ------------------------------------------------------------------ */
+/* S1 ownership handles: rc / weak / arena (single-threaded native)    */
+/*                                                                     */
+/* The native AOT has no scope destructor, so `strong` is a manual     */
+/* counter bumped on explicit clone; release-once lifecycle stays     */
+/* the interpreter/Rust unit-test responsibility. `arc<T>` stays       */
+/* unsupported in this backend.                                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct WangRc {
+    slot_t value;
+    int64_t strong;
+} WangRc;
+
+typedef struct WangWeak {
+    WangRc *rc; /* NULL once released; native has no scope drop hook */
+} WangWeak;
+
+typedef struct WangArenaRef {
+    WangSeq *arena;
+    int64_t index;
+} WangArenaRef;
+
+int64_t wang_rc_new(slot_t value) {
+    WangRc *r = (WangRc *)t_alloc(sizeof(WangRc));
+    if (r == 0) {
+        return 0;
+    }
+    r->value = value;
+    r->strong = 1;
+    return (int64_t)(intptr_t)r;
+}
+
+int64_t wang_rc_clone(int64_t h) {
+    WangRc *r = (WangRc *)(intptr_t)h;
+    if (r != 0) {
+        r->strong++;
+    }
+    return h;
+}
+
+slot_t wang_rc_get(int64_t h) {
+    WangRc *r = (WangRc *)(intptr_t)h;
+    return r == 0 ? 0 : r->value;
+}
+
+int64_t wang_rc_count(int64_t h) {
+    WangRc *r = (WangRc *)(intptr_t)h;
+    if (r == 0) {
+        return 0;
+    }
+    /* Mirror the interpreter: the method-call receiver copy is a short-lived
+     * strong handle held for the call, so `strong_count` observes one extra
+     * live copy. Native has no separate counted receiver clone, hence +1. */
+    return r->strong + 1;
+}
+
+int64_t wang_rc_downgrade(int64_t h) {
+    WangRc *r = (WangRc *)(intptr_t)h;
+    WangWeak *w = (WangWeak *)t_alloc(sizeof(WangWeak));
+    if (w == 0) {
+        return 0;
+    }
+    w->rc = r;
+    return (int64_t)(intptr_t)w;
+}
+
+int64_t wang_weak_upgrade(int64_t h) {
+    WangWeak *w = (WangWeak *)(intptr_t)h;
+    if (w == 0 || w->rc == 0) {
+        return 0;
+    }
+    w->rc->strong++;
+    return (int64_t)(intptr_t)w->rc;
+}
+
+int64_t wang_weak_count(int64_t h) {
+    WangWeak *w = (WangWeak *)(intptr_t)h;
+    if (w == 0 || w->rc == 0) {
+        return 0;
+    }
+    return w->rc->strong;
+}
+
+int64_t wang_arena_new(void) {
+    WangSeq *s = t_seq_alloc(4);
+    if (s == 0) {
+        return 0;
+    }
+    s->tag = 9; /* arena alive */
+    return (int64_t)(intptr_t)s;
+}
+
+int64_t wang_arena_alloc(int64_t h, slot_t value) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0 || s->tag != 9) {
+        return 0;
+    }
+    t_seq_grow(s);
+    int64_t idx = s->len;
+    s->items[s->len++] = value;
+    WangArenaRef *ref = (WangArenaRef *)t_alloc(sizeof(WangArenaRef));
+    if (ref == 0) {
+        return 0;
+    }
+    ref->arena = s;
+    ref->index = idx;
+    return (int64_t)(intptr_t)ref;
+}
+
+void wang_arena_end(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    s->tag = 0;
+    s->len = 0;
+}
+
+int64_t wang_arena_len(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    return (s == 0 || s->tag != 9) ? 0 : s->len;
+}
+
+slot_t wang_arena_ref_get(int64_t h) {
+    WangArenaRef *ref = (WangArenaRef *)(intptr_t)h;
+    if (ref == 0 || ref->arena == 0 || ref->arena->tag != 9) {
+        return 0;
+    }
+    if (ref->index < 0 || ref->index >= ref->arena->len) {
+        return 0;
+    }
+    return ref->arena->items[ref->index];
 }
 
 void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
@@ -1105,6 +1280,39 @@ static void t_buf_puts(TStrBuf *b, const char *s, int64_t n) {
     b->len += n;
 }
 
+/* Byte lexicographic order of two JSON object keys, mirroring serde_json's
+ * default BTreeMap<String> ordering. Null keys sort before any real key. */
+static int t_json_key_ord(slot_t ka, slot_t kb) {
+    const TWangStr *sa = (const TWangStr *)(intptr_t)ka;
+    const TWangStr *sb = (const TWangStr *)(intptr_t)kb;
+    if (sa == 0 && sb == 0) {
+        return 0;
+    }
+    if (sa == 0) {
+        return -1;
+    }
+    if (sb == 0) {
+        return 1;
+    }
+    int64_t la = (int64_t)sa->len;
+    int64_t lb = (int64_t)sb->len;
+    int64_t n = la < lb ? la : lb;
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned char ca = (unsigned char)sa->data[i];
+        unsigned char cb = (unsigned char)sb->data[i];
+        if (ca != cb) {
+            return ca < cb ? -1 : 1;
+        }
+    }
+    if (la < lb) {
+        return -1;
+    }
+    if (la > lb) {
+        return 1;
+    }
+    return 0;
+}
+
 static void t_j_write(TStrBuf *b, slot_t s);
 
 static void t_j_write_str(TStrBuf *b, const char *data, int64_t n) {
@@ -1224,6 +1432,93 @@ int64_t wang_json_stringify(int64_t slot) {
     return (int64_t)(intptr_t)out;
 }
 
+static void t_j_write_indent(TStrBuf *b, int depth) {
+    for (int i = 0; i < depth; ++i) {
+        t_buf_puts(b, "  ", 2);
+    }
+}
+
+/* Pretty-printed JSON, byte-compatible with serde_json::to_string_pretty:
+   two-space indent, `: ` separator, newline after `{`/`[` and before the
+   closing brace/bracket; empty containers stay on one line as `{}` / `[]`. */
+static void t_j_write_pretty(TStrBuf *b, slot_t s, int depth) {
+    switch (t_json_kind(s)) {
+        case T_JSON_OBJECT: {
+            WangMap *m = (WangMap *)(intptr_t)s;
+            if (m->len == 0) {
+                t_buf_puts(b, "{}", 2);
+                break;
+            }
+            int64_t n = m->len;
+            int64_t *order = (int64_t *)t_alloc((t_u64)(n * sizeof(int64_t)));
+            for (int64_t i = 0; i < n; ++i) {
+                order[i] = i;
+            }
+            /* Insertion sort ascending by key, matching serde_json's sorted
+             * object keys. The underlying map keeps insertion order. */
+            for (int64_t i = 1; i < n; ++i) {
+                int64_t cur = order[i];
+                int64_t j = i - 1;
+                while (j >= 0 && t_json_key_ord(m->entries[order[j]].key, m->entries[cur].key) > 0) {
+                    order[j + 1] = order[j];
+                    --j;
+                }
+                order[j + 1] = cur;
+            }
+            t_buf_putc(b, '{');
+            for (int64_t i = 0; i < n; ++i) {
+                int64_t e = order[i];
+                TWangStr *ks = (TWangStr *)(intptr_t)m->entries[e].key;
+                t_buf_putc(b, '\n');
+                t_j_write_indent(b, depth + 1);
+                if (ks != 0) {
+                    t_j_write_str(b, ks->data, (int64_t)ks->len);
+                }
+                t_buf_puts(b, ": ", 2);
+                t_j_write_pretty(b, m->entries[e].val, depth + 1);
+                if (i < n - 1) {
+                    t_buf_putc(b, ',');
+                }
+            }
+            t_buf_putc(b, '\n');
+            t_j_write_indent(b, depth);
+            t_buf_putc(b, '}');
+            t_free(order);
+            break;
+        }
+        case T_JSON_ARRAY: {
+            WangSeq *q = (WangSeq *)(intptr_t)s;
+            if (q->len == 0) {
+                t_buf_puts(b, "[]", 2);
+                break;
+            }
+            t_buf_putc(b, '[');
+            for (int64_t i = 0; i < q->len; ++i) {
+                t_buf_putc(b, '\n');
+                t_j_write_indent(b, depth + 1);
+                t_j_write_pretty(b, q->items[i], depth + 1);
+                if (i < q->len - 1) {
+                    t_buf_putc(b, ',');
+                }
+            }
+            t_buf_putc(b, '\n');
+            t_j_write_indent(b, depth);
+            t_buf_putc(b, ']');
+            break;
+        }
+        default:
+            t_j_write(b, s);
+            break;
+    }
+}
+
+int64_t wang_json_pretty(int64_t slot) {
+    TStrBuf b = {0, 0, 0};
+    t_j_write_pretty(&b, (slot_t)slot, 0);
+    TWangStr *out = t_wstr_new(b.d != 0 ? b.d : "", b.len);
+    return (int64_t)(intptr_t)out;
+}
+
 /* ---- path-aware get: supports `a.b[i].c` ---- */
 
 static slot_t t_path_map_get(slot_t cur, const char *key, int64_t n) {
@@ -1289,12 +1584,204 @@ slot_t wang_json_get_path(int64_t doc, int64_t key_handle) {
     return cur;
 }
 
+int64_t wang_json_has_path(int64_t doc, int64_t key_handle) {
+    TWangStr *k = (TWangStr *)(intptr_t)key_handle;
+    slot_t cur = (slot_t)doc;
+    int64_t i = 0;
+    int64_t n;
+    const char *p;
+    if (k == 0 || k->data == 0) {
+        return 0;
+    }
+    p = k->data;
+    n = (int64_t)k->len;
+    while (i < n) {
+        if (p[i] == '.') {
+            ++i;
+            continue;
+        }
+        if (p[i] == '[') {
+            int64_t idx = 0;
+            ++i;
+            while (i < n && p[i] >= '0' && p[i] <= '9') {
+                idx = idx * 10 + (p[i] - '0');
+                ++i;
+            }
+            if (i < n && p[i] == ']') {
+                ++i;
+            }
+            if (t_json_kind(cur) != T_JSON_ARRAY || idx >= wang_list_len((int64_t)cur)) {
+                return 0;
+            }
+            cur = wang_list_get((int64_t)cur, idx);
+            continue;
+        }
+        {
+            int64_t start = i;
+            TWangStr *sk;
+            while (i < n && p[i] != '.' && p[i] != '[') {
+                ++i;
+            }
+            if (t_json_kind(cur) != T_JSON_OBJECT) {
+                return 0;
+            }
+            sk = t_wstr_new(p + start, i - start);
+            if (!wang_map_has((int64_t)cur, (slot_t)(intptr_t)sk, 1)) {
+                return 0;
+            }
+            cur = wang_map_get((int64_t)cur, (slot_t)(intptr_t)sk, 1);
+        }
+    }
+    return 1;
+}
+
 slot_t wang_json_get(int64_t doc, int64_t key) {
     return wang_map_get(doc, key, 1);
 }
 
 void wang_json_set(int64_t doc, int64_t key, slot_t val) {
-    wang_map_set(doc, key, val, 1);
+    TWangStr *k = (TWangStr *)(intptr_t)key;
+    slot_t cur = (slot_t)doc;
+    int64_t i = 0;
+    int64_t n;
+    const char *p;
+    if (k == 0 || k->data == 0) {
+        wang_map_set(doc, key, val, 1);
+        return;
+    }
+    p = k->data;
+    n = (int64_t)k->len;
+    while (i < n) {
+        int64_t j;
+        if (p[i] == '.') {
+            ++i;
+            continue;
+        }
+        if (p[i] == '[') {
+            int64_t idx = 0;
+            ++i;
+            while (i < n && p[i] >= '0' && p[i] <= '9') {
+                idx = idx * 10 + (p[i] - '0');
+                ++i;
+            }
+            if (i < n && p[i] == ']') {
+                ++i;
+            }
+            if (t_json_kind(cur) != T_JSON_ARRAY) {
+                return;
+            }
+            while (wang_list_len((int64_t)cur) <= idx) {
+                wang_list_push((int64_t)cur, 0);
+            }
+            j = i;
+            while (j < n && p[j] == '.') {
+                ++j;
+            }
+            if (j >= n) {
+                wang_list_set((int64_t)cur, idx, val);
+                return;
+            }
+            {
+                slot_t child = wang_list_get((int64_t)cur, idx);
+                slot_t nc = (slot_t)wang_map_new();
+                if (p[j] == '[') {
+                    nc = (slot_t)wang_list_new();
+                }
+                if (t_json_kind(child) != t_json_kind(nc)) {
+                    wang_list_set((int64_t)cur, idx, nc);
+                    child = nc;
+                }
+                cur = child;
+            }
+            continue;
+        }
+        {
+            int64_t start = i;
+            TWangStr *sk;
+            while (i < n && p[i] != '.' && p[i] != '[') {
+                ++i;
+            }
+            sk = t_wstr_new(p + start, i - start);
+            j = i;
+            while (j < n && p[j] == '.') {
+                ++j;
+            }
+            if (j >= n) {
+                wang_map_set((int64_t)cur, (slot_t)(intptr_t)sk, val, 1);
+                return;
+            }
+            {
+                slot_t child = wang_map_get((int64_t)cur, (slot_t)(intptr_t)sk, 1);
+                slot_t nc = (slot_t)wang_map_new();
+                if (p[j] == '[') {
+                    nc = (slot_t)wang_list_new();
+                }
+                if (t_json_kind(child) != t_json_kind(nc)) {
+                    wang_map_set((int64_t)cur, (slot_t)(intptr_t)sk, nc, 1);
+                    child = nc;
+                }
+                cur = child;
+            }
+        }
+    }
+}
+
+int64_t wang_json_remove(int64_t doc, int64_t key) {
+    TWangStr *k = (TWangStr *)(intptr_t)key;
+    slot_t cur = (slot_t)doc;
+    slot_t parent = cur;
+    int64_t mode = 0; /* 0 none, 1 map key, 2 list index */
+    int64_t key_start = 0;
+    int64_t key_len = 0;
+    int64_t list_idx = 0;
+    int64_t i = 0;
+    int64_t n;
+    const char *p;
+    if (k == 0 || k->data == 0) {
+        return 0;
+    }
+    p = k->data;
+    n = (int64_t)k->len;
+    while (i < n) {
+        if (p[i] == '.') {
+            ++i;
+            continue;
+        }
+        parent = cur;
+        if (p[i] == '[') {
+            int64_t idx = 0;
+            ++i;
+            while (i < n && p[i] >= '0' && p[i] <= '9') {
+                idx = idx * 10 + (p[i] - '0');
+                ++i;
+            }
+            if (i < n && p[i] == ']') {
+                ++i;
+            }
+            cur = wang_list_get((int64_t)cur, idx);
+            mode = 2;
+            list_idx = idx;
+            continue;
+        }
+        {
+            int64_t start = i;
+            while (i < n && p[i] != '.' && p[i] != '[') {
+                ++i;
+            }
+            cur = t_path_map_get(cur, p + start, i - start);
+            mode = 1;
+            key_start = start;
+            key_len = i - start;
+        }
+    }
+    if (mode == 1) {
+        TWangStr *rk = t_wstr_new(p + key_start, key_len);
+        return (int64_t)wang_map_remove((int64_t)parent, (slot_t)(intptr_t)rk, 1);
+    }
+    if (mode == 2) {
+        return (int64_t)wang_list_remove((int64_t)parent, list_idx);
+    }
+    return 0;
 }
 
 int64_t wang_yaml_parse(int64_t str_handle) {
@@ -1724,29 +2211,37 @@ int64_t wang_str_to_i64(int64_t h) {
 }
 
 double wang_str_to_f64(int64_t h) {
-    int64_t i64 = wang_str_to_i64(h);
     TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0) {
+    if (s == 0 || s->data == 0) {
         return 0.0;
     }
-    const char *dot = 0;
-    for (int64_t k = 0; k < (int64_t)s->len; ++k) {
-        if (s->data[k] == '.') {
-            dot = s->data + k;
-            break;
-        }
+    int64_t i = 0;
+    int64_t len = (int64_t)s->len;
+    while (i < len && t_is_space(s->data[i])) {
+        ++i;
     }
-    if (dot == 0) {
-        return (double)i64;
+    int neg = 0;
+    if (i < len && (s->data[i] == '-' || s->data[i] == '+')) {
+        neg = s->data[i] == '-';
+        ++i;
+    }
+    double whole = 0.0;
+    while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
+        whole = whole * 10.0 + (s->data[i] - '0');
+        ++i;
     }
     double frac = 0.0;
     double scale = 10.0;
-    for (const char *p = dot + 1; *p >= '0' && *p <= '9'; ++p) {
-        frac += (*p - '0') / scale;
-        scale *= 10.0;
+    if (i < len && s->data[i] == '.') {
+        ++i;
+        while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
+            frac += (s->data[i] - '0') / scale;
+            scale *= 10.0;
+            ++i;
+        }
     }
-    double whole = i64 < 0 ? -(double)(-i64) : (double)i64;
-    return whole + (i64 < 0 ? -frac : frac);
+    double v = whole + frac;
+    return neg ? -v : v;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1763,16 +2258,6 @@ void wang_panic_str(int64_t h) {
         return;
     }
     wang_fail(s->data, (int64_t)s->len);
-}
-
-/* ------------------------------------------------------------------ */
-/* GC hook. The freestanding bump arena has no reachability tracking.  */
-/* Cycle reclamation needs a root/RC runtime (see lane report); this    */
-/* stub reports zero collected and never frees.                        */
-/* ------------------------------------------------------------------ */
-
-int64_t wang_gc_collect(void) {
-    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2156,9 +2641,11 @@ int64_t wang_pbkdf2_sha256_hex_bytes(int64_t pw_h, int64_t salt_h, int64_t itera
     return (int64_t)(intptr_t)t_hex_str(out, 32);
 }
 
-/* Minimal sys bindings. CreateDirectoryA from kernel32; argv is not captured
- * by the AOT entry, so os_args yields an empty list. */
+/* Minimal sys bindings. CreateDirectoryA from kernel32. */
 extern int CreateDirectoryA(const char *path, void *sec);
+#if defined(_WIN32)
+extern const char *GetCommandLineA(void);
+#endif
 
 int64_t wang_fs_mkdir(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
@@ -2169,8 +2656,50 @@ int64_t wang_fs_mkdir(int64_t h) {
     return ok != 0 ? 1 : 0;
 }
 
+/* `os.args()` mirrors the interpreter: only script/product arguments are
+ * exposed, never the launcher executable. The interpreter skips its own exe
+ * and the script path (skip(2)); a native AOT product has only its own exe as
+ * argv[0], so it skips just that one entry (skip(1)).
+ *
+ * The freestanding PE entry receives no argc/argv, so on Windows we re-parse
+ * the raw process command line with a quote-aware tokenizer, drop token 0
+ * (the exe path) and push the rest. Non-Windows freestanding/hosted lanes keep
+ * an empty list until their command-line source is wired. */
+#if defined(_WIN32)
+static void t_args_collect(slot_t list) {
+    const char *cmd = GetCommandLineA();
+    if (cmd == 0) {
+        return;
+    }
+    int argc = 0;
+    while (*cmd != 0) {
+        while (*cmd == ' ' || *cmd == '\t') { ++cmd; }
+        if (*cmd == 0) { break; }
+        char buf[1024];
+        int bi = 0;
+        int in_quote = 0;
+        while (*cmd != 0 && (in_quote || (*cmd != ' ' && *cmd != '\t'))) {
+            if (*cmd == '"') { in_quote = !in_quote; ++cmd; continue; }
+            if (bi < 1023) { buf[bi++] = *cmd; }
+            ++cmd;
+        }
+        buf[bi] = 0;
+        if (argc >= 1) {
+            wang_list_push(list, (slot_t)(intptr_t)t_wstr_new(buf, bi));
+        }
+        ++argc;
+    }
+}
+#endif
+
 int64_t wang_os_args(void) {
-    return wang_list_new();
+    slot_t list = (slot_t)(intptr_t)wang_list_new();
+#if defined(_WIN32)
+    t_args_collect(list);
+#else
+    /* Command-line capture not wired on this lane yet. */
+#endif
+    return (int64_t)list;
 }
 
 static const char *t_b64 =
@@ -2489,6 +3018,64 @@ double wang_math_log(double a) {
 #endif
 }
 
+/* Freestanding: the self-written PE linker records these as msvcrt.dll
+ * imports (see linker/coff.rs dll_for); non-free links the host libm/CRT. */
+double wang_math_sqrt(double a) {
+    extern double sqrt(double);
+    return sqrt(a);
+}
+double wang_math_sin(double a) {
+    extern double sin(double);
+    return sin(a);
+}
+double wang_math_cos(double a) {
+    extern double cos(double);
+    return cos(a);
+}
+double wang_math_tan(double a) {
+    extern double tan(double);
+    return tan(a);
+}
+double wang_math_floor(double a) {
+    extern double floor(double);
+    return floor(a);
+}
+double wang_math_ceil(double a) {
+    extern double ceil(double);
+    return ceil(a);
+}
+double wang_math_exp(double a) {
+    extern double exp(double);
+    return exp(a);
+}
+double wang_math_abs(double a) {
+    extern double fabs(double);
+    return fabs(a);
+}
+double wang_math_atan2(double y, double x) {
+    extern double atan2(double, double);
+    return atan2(y, x);
+}
+double wang_math_min(double a, double b) { return a < b ? a : b; }
+double wang_math_max(double a, double b) { return a > b ? a : b; }
+
+/* Rust f64::round rounds half away from zero; msvcrt does not export
+ * `round`, so implement it locally. */
+double wang_math_round(double a) {
+    if (a != a) {
+        return a; /* NaN */
+    }
+    if (a >= 0.0) {
+        double r = floor(a + 0.5);
+        return r;
+    }
+    double r = ceil(a - 0.5);
+    if (r == 0.0) {
+        return -0.0; /* keep the negative zero sign */
+    }
+    return r;
+}
+
 static int64_t t_uuid(int version) {
     unsigned char u[16];
 #if defined(WANG_FREESTANDING)
@@ -2659,6 +3246,44 @@ extern unsigned long GetLastError(void);
 extern int GetFileSizeEx(void *h, void *out);
 extern unsigned long GetLastError(void);
 extern int GetFileSizeEx(void *h, void *out);
+extern int SetFilePointerEx(void *h, long long dist, long long *new_pos, unsigned long method);
+extern int GetFileTime(void *h, void *creation, void *access, void *last_write);
+
+/* std.sync plain primitives implemented in `sync_runtime.c`. */
+extern int64_t syncrt_mutex_new(void);
+extern int syncrt_mutex_lock(int64_t id, int64_t timeout_ms);
+extern void syncrt_mutex_unlock(int64_t id);
+extern int64_t syncrt_rwlock_new(void);
+extern int syncrt_rlock(int64_t id, int64_t timeout_ms);
+extern int syncrt_wlock(int64_t id, int64_t timeout_ms);
+extern void syncrt_runlock(int64_t id);
+extern void syncrt_wunlock(int64_t id);
+extern int64_t syncrt_sem_new(int64_t permits);
+extern int syncrt_sem_acquire(int64_t id, int64_t timeout_ms);
+extern void syncrt_sem_release(int64_t id, int64_t n);
+extern int64_t syncrt_cond_new(void);
+extern int syncrt_cond_wait(int64_t cond_id, int64_t mutex_id, int64_t timeout_ms);
+extern void syncrt_cond_signal(int64_t id);
+extern void syncrt_cond_broadcast(int64_t id);
+extern int64_t syncrt_once_new(void);
+extern int syncrt_once_enter(int64_t id);
+extern int syncrt_once_done(int64_t id);
+extern int64_t syncrt_wg_new(void);
+extern void syncrt_wg_add(int64_t id, int64_t delta);
+extern void syncrt_wg_done(int64_t id);
+extern int syncrt_wg_wait(int64_t id, int64_t timeout_ms);
+extern int64_t syncrt_barrier_new(int64_t parties);
+extern int64_t syncrt_barrier_wait(int64_t id, int64_t timeout_ms);
+extern int64_t syncrt_atom_i64_new(int64_t v);
+extern int64_t syncrt_atom_i64_load(int64_t id);
+extern void syncrt_atom_i64_store(int64_t id, int64_t v);
+extern int64_t syncrt_atom_i64_add(int64_t id, int64_t delta);
+extern int64_t syncrt_atom_i64_sub(int64_t id, int64_t delta);
+extern int syncrt_atom_i64_cas(int64_t id, int64_t expected, int64_t desired);
+extern int64_t syncrt_atom_bool_new(int64_t v);
+extern int64_t syncrt_atom_bool_load(int64_t id);
+extern void syncrt_atom_bool_store(int64_t id, int64_t v);
+extern int syncrt_atom_bool_cas(int64_t id, int64_t expected, int64_t desired);
 
 #define T_SYS_MAX_HANDLES 64
 #define T_SYS_PATH 1024
@@ -3059,6 +3684,7 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
     (void)follow;
     slot_t m = (slot_t)(intptr_t)wang_map_new();
     int64_t size = 0;
+    int64_t mtime = 0;
     int is_dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
     int is_link = (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0;
     if (!is_dir) {
@@ -3070,6 +3696,15 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
             if (GetFileSizeEx(h, pair)) {
                 size = (int64_t)pair[0];
             }
+            unsigned long long last_write[2];
+            last_write[0] = 0;
+            last_write[1] = 0;
+            if (GetFileTime(h, 0, 0, last_write)) {
+                uint64_t ticks = (uint64_t)last_write[0] | ((uint64_t)last_write[1] << 32);
+                if (ticks >= 116444736000000000ull) {
+                    mtime = (int64_t)((ticks - 116444736000000000ull) / 10000ull);
+                }
+            }
             CloseHandle(h);
         }
     }
@@ -3079,7 +3714,7 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
     wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("is_dir", 6), t_json_bool(is_dir));
     wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("is_symlink", 10), t_json_bool(is_link));
     wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("modified", 8),
-                  t_json_int(t_sys_now_ms()));
+                  t_json_int(mtime));
     wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("permissions", 11), t_json_int(0644));
     return t_sys_ok(m);
 }
@@ -3242,7 +3877,9 @@ enum {
     T_SYS_NET_PEER_ADDR,
     T_SYS_NET_UDP_BIND,
     T_SYS_NET_UDP_SEND,
-    T_SYS_NET_UDP_RECV
+    T_SYS_NET_UDP_RECV,
+    T_SYS_FS_SEEK,
+    T_SYS_EXEC
 };
 
 #if defined(_WIN32)
@@ -3487,6 +4124,278 @@ static slot_t t_net_hex_encode(const char *src, int64_t n) {
 
 static t_sys_wstr *t_sys_arg_str(slot_t a) { return (t_sys_wstr *)(intptr_t)a; }
 
+/* std.sync bridge: wrap plain sync_runtime.c results in sys envelopes. */
+static slot_t t_sys_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
+    int64_t ai = (int64_t)a;
+    int64_t bi = (int64_t)b;
+    int64_t ci = (int64_t)c;
+    switch (op) {
+        case 100: return t_sys_ok(t_json_int(syncrt_mutex_new()));
+        case 101: return t_sys_ok(t_json_bool(syncrt_mutex_lock(ai, bi)));
+        case 102: syncrt_mutex_unlock(ai); return t_sys_ok(0);
+        case 103: return t_sys_ok(t_json_int(syncrt_rwlock_new()));
+        case 104: return t_sys_ok(t_json_bool(syncrt_rlock(ai, bi)));
+        case 105: return t_sys_ok(t_json_bool(syncrt_wlock(ai, bi)));
+        case 106: syncrt_runlock(ai); return t_sys_ok(0);
+        case 107: syncrt_wunlock(ai); return t_sys_ok(0);
+        case 108: return t_sys_ok(t_json_int(syncrt_sem_new(ai)));
+        case 109: return t_sys_ok(t_json_bool(syncrt_sem_acquire(ai, bi)));
+        case 110: syncrt_sem_release(ai, bi); return t_sys_ok(0);
+        case 111: return t_sys_ok(t_json_int(syncrt_cond_new()));
+        case 112: return t_sys_ok(t_json_bool(syncrt_cond_wait(ai, bi, ci)));
+        case 113: syncrt_cond_signal(ai); return t_sys_ok(0);
+        case 114: syncrt_cond_broadcast(ai); return t_sys_ok(0);
+        case 115: return t_sys_ok(t_json_int(syncrt_once_new()));
+        case 116: return t_sys_ok(t_json_bool(syncrt_once_enter(ai)));
+        case 117: return t_sys_ok(t_json_bool(syncrt_once_done(ai)));
+        case 118: return t_sys_ok(t_json_int(syncrt_wg_new()));
+        case 119: syncrt_wg_add(ai, bi); return t_sys_ok(0);
+        case 120: syncrt_wg_done(ai); return t_sys_ok(0);
+        case 121: return t_sys_ok(t_json_bool(syncrt_wg_wait(ai, bi)));
+        case 122: return t_sys_ok(t_json_int(syncrt_barrier_new(ai)));
+        case 123: return t_sys_ok(t_json_int(syncrt_barrier_wait(ai, bi)));
+        case 124: return t_sys_ok(t_json_int(syncrt_atom_i64_new(ai)));
+        case 125: return t_sys_ok(t_json_int(syncrt_atom_i64_load(ai)));
+        case 126: syncrt_atom_i64_store(ai, bi); return t_sys_ok(0);
+        case 127: return t_sys_ok(t_json_int(syncrt_atom_i64_add(ai, bi)));
+        case 128: return t_sys_ok(t_json_int(syncrt_atom_i64_sub(ai, bi)));
+        case 129: return t_sys_ok(t_json_bool(syncrt_atom_i64_cas(ai, bi, ci)));
+        case 130: return t_sys_ok(t_json_int(syncrt_atom_bool_new(ai)));
+        case 131: return t_sys_ok(t_json_bool(syncrt_atom_bool_load(ai)));
+        case 132: syncrt_atom_bool_store(ai, bi); return t_sys_ok(0);
+        case 133: return t_sys_ok(t_json_bool(syncrt_atom_bool_cas(ai, bi, ci)));
+        default: return t_sys_err("InvalidState", "unknown sync operation", "");
+    }
+}
+
+#if defined(_WIN32)
+/* ---- process exec -----------------------------------------------------
+ * sys.exec(program, argv, cwd) mirrors the interpreter return shape: a bare
+ * { code, stdout, stderr } object, NOT the ok/value envelope, because the
+ * stdlib os.exec wrapper forwards it unchanged. argv is a List<string> handle.
+ * The child gets CREATE_NO_WINDOW and piped stdout/stderr; both pipes are
+ * drained while the process runs so a chatty child cannot deadlock us. */
+
+typedef struct {
+    unsigned long cb;
+    char *lpReserved;
+    char *lpDesktop;
+    char *lpTitle;
+    unsigned long dwX;
+    unsigned long dwY;
+    unsigned long dwXSize;
+    unsigned long dwYSize;
+    unsigned long dwXCountChars;
+    unsigned long dwYCountChars;
+    unsigned long dwFillAttribute;
+    unsigned long dwFlags;
+    unsigned short wShowWindow;
+    unsigned short cbReserved2;
+    unsigned char *lpReserved2;
+    void *hStdInput;
+    void *hStdOutput;
+    void *hStdError;
+} TStartupInfoA;
+
+typedef struct {
+    void *hProcess;
+    void *hThread;
+    unsigned long dwProcessId;
+    unsigned long dwThreadId;
+} TProcessInfo;
+
+typedef struct {
+    unsigned long nLength;
+    void *lpSecurityDescriptor;
+    int bInheritHandle;
+} TSecAttr;
+
+extern int CreatePipe(void **readp, void **writep, TSecAttr *sa, unsigned long size);
+extern int SetHandleInformation(void *h, unsigned long mask, unsigned long flags);
+extern int CreateProcessA(const char *app, char *cmd, void *psec, void *tsec, int inherit,
+                          unsigned long flags, void *env, const char *cwd,
+                          TStartupInfoA *si, TProcessInfo *pi);
+extern int PeekNamedPipe(void *h, void *buf, unsigned long n, unsigned long *read,
+                         unsigned long *avail, unsigned long *left);
+extern unsigned long WaitForSingleObject(void *h, unsigned long ms);
+extern int GetExitCodeProcess(void *h, unsigned long *code);
+
+#define T_EXEC_MAX (16 * 1024 * 1024)
+
+typedef struct {
+    char *data;
+    int64_t len;
+    int64_t cap;
+} TExecBuf;
+
+static void t_exec_buf_init(TExecBuf *b) {
+    b->cap = 4096;
+    b->len = 0;
+    b->data = (char *)t_alloc((t_u64)b->cap);
+    b->data[0] = 0;
+}
+
+static void t_exec_buf_grow(TExecBuf *b, int64_t need) {
+    int64_t ncap;
+    char *nd;
+    if (b->len + need + 1 <= b->cap) {
+        return;
+    }
+    ncap = b->cap;
+    while (b->len + need + 1 > ncap) {
+        ncap = ncap * 2;
+    }
+    nd = (char *)t_alloc((t_u64)ncap);
+    t_copy(nd, b->data, (t_u64)b->len);
+    t_free(b->data);
+    b->data = nd;
+    b->cap = ncap;
+}
+
+static void t_exec_buf_add(TExecBuf *b, const char *src, int64_t n) {
+    if (n <= 0) {
+        return;
+    }
+    t_exec_buf_grow(b, n);
+    t_copy(b->data + b->len, src, (t_u64)n);
+    b->len += n;
+    b->data[b->len] = 0;
+}
+
+static void t_exec_quote(TExecBuf *cmd, const char *s) {
+    int64_t i = 0;
+    t_exec_buf_add(cmd, "\"", 1);
+    while (s[i] != 0) {
+        if (s[i] == '"') {
+            t_exec_buf_add(cmd, "\\\"", 2);
+        } else {
+            t_exec_buf_add(cmd, s + i, 1);
+        }
+        ++i;
+    }
+    t_exec_buf_add(cmd, "\"", 1);
+}
+
+static void t_exec_drain(void *h, TExecBuf *b) {
+    char tmp[4096];
+    while (b->len < T_EXEC_MAX) {
+        unsigned long avail = 0;
+        unsigned long got = 0;
+        unsigned long want = 0;
+        if (!PeekNamedPipe(h, 0, 0, 0, &avail, 0) || avail == 0) {
+            return;
+        }
+        want = avail > (unsigned long)sizeof(tmp) ? (unsigned long)sizeof(tmp) : avail;
+        if (!ReadFile(h, tmp, want, &got, 0) || got == 0) {
+            return;
+        }
+        t_exec_buf_add(b, tmp, (int64_t)got);
+    }
+}
+
+static slot_t t_exec_result(int64_t code, const char *out, const char *err) {
+    int64_t m = wang_map_new();
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("code", 4), t_json_int(code));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("stdout", 6), t_sys_str(out, t_sys_len(out)));
+    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("stderr", 6), t_sys_str(err, t_sys_len(err)));
+    return (slot_t)m;
+}
+
+static slot_t t_sys_exec(slot_t a, slot_t b, slot_t c) {
+    t_sys_wstr *prog = (t_sys_wstr *)(intptr_t)a;
+    t_sys_wstr *cwd = (t_sys_wstr *)(intptr_t)c;
+    TExecBuf cmd;
+    TExecBuf out;
+    TExecBuf err;
+    TSecAttr sa;
+    TStartupInfoA si;
+    TProcessInfo pi;
+    void *out_rd;
+    void *out_wr;
+    void *err_rd;
+    void *err_wr;
+    int ok;
+    int64_t argc;
+    int64_t i;
+    unsigned long code;
+    slot_t r;
+    const char *wd;
+
+    if (prog == 0) {
+        return t_exec_result(-1, "", "sys.exec: program is not a string");
+    }
+    t_exec_buf_init(&cmd);
+    t_exec_quote(&cmd, prog->data);
+    argc = wang_list_len(b);
+    for (i = 0; i < argc; ++i) {
+        t_sys_wstr *w = (t_sys_wstr *)(intptr_t)wang_list_get(b, i);
+        t_exec_buf_add(&cmd, " ", 1);
+        if (w == 0) {
+            t_exec_quote(&cmd, "");
+        } else {
+            t_exec_quote(&cmd, w->data);
+        }
+    }
+
+    sa.nLength = (unsigned long)sizeof(sa);
+    sa.lpSecurityDescriptor = 0;
+    sa.bInheritHandle = 1;
+    out_rd = 0; out_wr = 0; err_rd = 0; err_wr = 0;
+    if (!CreatePipe(&out_rd, &out_wr, &sa, 0) || !CreatePipe(&err_rd, &err_wr, &sa, 0)) {
+        t_free(cmd.data);
+        return t_exec_result(-1, "", "sys.exec: CreatePipe failed");
+    }
+    SetHandleInformation(out_rd, 1, 0);
+    SetHandleInformation(err_rd, 1, 0);
+
+    t_zero(&si, (t_u64)sizeof(si));
+    si.cb = (unsigned long)sizeof(si);
+    si.dwFlags = 0x00000100; /* STARTF_USESTDHANDLES */
+    si.hStdInput = 0;
+    si.hStdOutput = out_wr;
+    si.hStdError = err_wr;
+    t_zero(&pi, (t_u64)sizeof(pi));
+
+    wd = 0;
+    if (cwd != 0 && cwd->len > 0) {
+        wd = cwd->data;
+    }
+    ok = CreateProcessA(0, cmd.data, 0, 0, 1, 0x08000000 /* CREATE_NO_WINDOW */, 0, wd, &si, &pi);
+    CloseHandle(out_wr);
+    CloseHandle(err_wr);
+    t_exec_buf_init(&out);
+    t_exec_buf_init(&err);
+
+    if (!ok) {
+        CloseHandle(out_rd);
+        CloseHandle(err_rd);
+        t_free(cmd.data);
+        t_free(out.data);
+        t_free(err.data);
+        return t_exec_result(-1, "", "sys.exec: CreateProcess failed");
+    }
+
+    while (WaitForSingleObject(pi.hProcess, 10) != 0) {
+        t_exec_drain(out_rd, &out);
+        t_exec_drain(err_rd, &err);
+    }
+    t_exec_drain(out_rd, &out);
+    t_exec_drain(err_rd, &err);
+
+    code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(out_rd);
+    CloseHandle(err_rd);
+    t_free(cmd.data);
+    r = t_exec_result((int64_t)code, out.data, err.data);
+    t_free(out.data);
+    t_free(err.data);
+    return r;
+}
+#endif
+
 slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)c;
     char path[T_SYS_PATH];
@@ -3495,7 +4404,10 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     t_sys_wstr *sb = t_sys_arg_str(b);
     t_sys_wstr *sc = t_sys_arg_str(c);
 
-    if (op == T_SYS_FS_NORMALIZE) {
+    if (op == T_SYS_EXEC) {
+        return t_sys_exec(a, b, c);
+    }
+    else if (op == T_SYS_FS_NORMALIZE) {
         {
             char out[T_SYS_PATH];
             if (t_sys_norm(sa != 0 ? sa->data : "", out, T_SYS_PATH) != 0) {
@@ -3704,6 +4616,29 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
                 t_sys_handle_drop(id);
             }
             return t_sys_ok(0);
+        }
+    }
+    else if (op == T_SYS_FS_SEEK) {
+        {
+            int64_t id = (int64_t)a;
+            int64_t offset = (int64_t)b;
+            int64_t whence = (int64_t)c;
+            void *h = t_sys_handle_get(id);
+            if (h == 0) {
+                return t_sys_err("InvalidPath", "handle is closed", "");
+            }
+            unsigned long method;
+            if (whence == 0) { method = 0ul; }        /* FILE_BEGIN */
+            else if (whence == 1) { method = 1ul; }   /* FILE_CURRENT */
+            else if (whence == 2) { method = 2ul; }   /* FILE_END */
+            else {
+                return t_sys_err("InvalidPath", "unknown seek whence (0=set, 1=cur, 2=end)", "");
+            }
+            long long new_pos = 0;
+            if (!SetFilePointerEx(h, (long long)offset, &new_pos, method)) {
+                return t_sys_io_err("");
+            }
+            return t_sys_ok(t_json_int((int64_t)new_pos));
         }
     }
     else if (op == T_SYS_FS_STAT || op == T_SYS_FS_EXISTS || op == T_SYS_FS_WALK) {
@@ -4345,6 +5280,9 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
         return 0;
     }
 #endif
+    else if (op >= 100 && op <= 133) {
+        return t_sys_sync(op, a, b, c);
+    }
     else {
             return t_sys_err("IoError", "unknown sys operation", "");
     }}

@@ -1,20 +1,20 @@
 fn main() {
-    let id = uuid.new();
-    assert_eq(len(id), 36);
-    io.println("uuid=" + id);
+    let id = Uuid.New();
+    AssertEq(Len(id), 36);
+    Io.Println("uuid=" + id);
 
-    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    assert_eq(crypto.sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
-    assert_eq(crypto.base64_encode("wang"), "d2FuZw==");
-    assert_eq(crypto.base64_decode("d2FuZw=="), "wang");
-    assert_eq(crypto.hex_encode("wang"), "77616e67");
-    assert_eq(crypto.hex_decode("77616e67"), "wang");
-    assert_eq(crypto.pbkdf2_sha256("password", "salt", 1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    AssertEq(Crypto.Sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    AssertEq(Crypto.Sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    AssertEq(Crypto.Base64Encode("wang"), "d2FuZw==");
+    AssertEq(Crypto.Base64Decode("d2FuZw=="), "wang");
+    AssertEq(Crypto.HexEncode("wang"), "77616e67");
+    AssertEq(Crypto.HexDecode("77616e67"), "wang");
+    AssertEq(Crypto.Pbkdf2Sha256("password", "salt", 1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
 
-    let packed = compress.gzip_base64("hello wang");
-    assert_eq(compress.gunzip_base64(packed), "hello wang");
-    let zlibbed = compress.zlib_base64("hello wang");
-    assert_eq(compress.unzlib_base64(zlibbed), "hello wang");
+    let packed = Compress.GzipBase64("hello wang");
+    AssertEq(Compress.GunzipBase64(packed), "hello wang");
+    let zlibbed = Compress.ZlibBase64("hello wang");
+    AssertEq(Compress.UnzlibBase64(zlibbed), "hello wang");
 
-    io.println("stdlib ext ok");
+    Io.Println("stdlib ext ok");
 }

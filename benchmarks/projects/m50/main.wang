@@ -101,5 +101,5 @@ total += mod47.add(47, 47);
 total += mod48.add(48, 48);
 total += mod49.add(49, 49);
 total += mod50.add(50, 50);
-    io.println("total={total} modules=50");
+    Io.Println("total={total} modules=50");
 }

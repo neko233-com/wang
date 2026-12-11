@@ -4,7 +4,7 @@ hot var generation: int = 1;
 
 fn main() {
     while true {
-        io.println("watch gen={generation}");
-        time.sleep_ms(1000);
+        Io.Println("watch gen={generation}");
+        Time.SleepMs(1000);
     }
 }

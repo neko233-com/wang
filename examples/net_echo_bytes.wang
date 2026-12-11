@@ -1,0 +1,39 @@
+// Zero-copy byte TCP echo roundtrip. Run:
+//   wang run examples/net_echo_bytes.wang
+//
+// Client sends b"hello" through `net.tcp_send_bytes`; the server reads it
+// straight into a preallocated `byte[]` via `net.tcp_recv_into`, echoes it
+// back through a `memview` slice, and the client compares byte by byte.
+//
+// Interpreter-only: the native AOT backend does not lower byte[]/memview yet
+// (see docs/net.md §边界).
+fn main() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+    let client = Net.TcpConnect(addr);
+    let server = Net.TcpAccept(listener);
+
+    let sent: bytes = b"hello";
+    let n_send = Net.TcpSendBytes(client, sent);
+
+    let recv: bytes = Bytes.New(16);
+    let n_recv = Net.TcpRecvInto(server, recv, 0, 16);
+    let back: memview = recv.View().Sub(0, n_recv);
+    Net.TcpSendBytes(server, back);
+
+    let reply: bytes = Bytes.New(16);
+    let n_reply = Net.TcpRecvInto(client, reply, 0, 16);
+
+    var ok = true;
+    for i in 0..n_reply {
+        if reply[i] != sent[i] {
+            ok = false;
+        }
+    }
+
+    Io.Println("listen={addr}");
+    Io.Println("sent={n_send} recv={n_recv} reply={n_reply} match={ok}");
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+}

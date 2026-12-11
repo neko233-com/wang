@@ -42,6 +42,20 @@ if (Test-Path -LiteralPath $typesSource) {
         Object = Join-Path $assetDir 'runtime-types-x64-windows.obj'
     }
 }
+$syncSource = Join-Path $srcDir 'sync_runtime.c'
+if (Test-Path -LiteralPath $syncSource) {
+    $sources += [pscustomobject]@{
+        Source = $syncSource
+        Object = Join-Path $assetDir 'runtime-sync-x64-windows.obj'
+    }
+}
+$logSource = Join-Path $srcDir 'log_runtime.c'
+if (Test-Path -LiteralPath $logSource) {
+    $sources += [pscustomobject]@{
+        Source = $logSource
+        Object = Join-Path $assetDir 'runtime-log-x64-windows.obj'
+    }
+}
 
 function Find-Vcvars {
     if ($env:WANG_MSVC) {
@@ -93,7 +107,7 @@ $clFlags = '/nologo /O2 /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
 # embeds a single precompiled object per runtime lane, so the asm object is
 # COFF-merged into the freestanding runtime object by scripts/merge_chkstk.py.
 $chkstkAsm = Join-Path $srcDir 'chkstk.asm'
-$fsObj = ($sources | Where-Object { $_.Source -like '*runtime.c' }).Object
+$fsObj = ($sources | Where-Object { [System.IO.Path]::GetFileName($_.Source) -eq 'runtime.c' }).Object
 
 foreach ($entry in $sources) {
     if (-not (Test-Path -LiteralPath $entry.Source)) {

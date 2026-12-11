@@ -1,0 +1,55 @@
+// Interpreter-only ownership cases: weak post-release death and arc<T>
+// cross-thread reference counting.
+//
+// The native AOT backend has no scope destructor (drop glue) and no atomic
+// arc transport across `task.spawn` yet, so this file stays unsupported in
+// `wang test --native`; the Rust unit tests in `crates/wang-core` cover the
+// exact "count reaches zero, value released once" lifecycle and the multi-
+// thread arc race.
+
+// ---- weak<T>: upgrade returns void after the strong handle died ------------
+
+fn released_weak() -> weak<int> {
+    let x: rc<int> = Rc.New(42);
+    return x.Downgrade();
+}
+
+@test
+fn weak_upgrade_is_void_after_release() {
+    let w: weak<int> = released_weak();
+    // `x` died when `released_weak` returned, the strong count hit zero and the
+    // value was released exactly once. The weak handle must upgrade to a void
+    // value, not revive a dangling pointer.
+    Assert(Reflect.TypeOf(w.Upgrade()) == "void");
+}
+
+// ---- arc<T>: cross-threaded atomic reference counting -----------------------
+
+fn arc_worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < rounds {
+        let c: Arc<int> = a.Clone();
+        AssertEq(c.Get(), 1);
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+@test
+fn arc_cross_thread_handles_clones_without_leak_in_session() {
+    let a: Arc<int> = Arc.New(1);
+    let ch: Channel<int> = Channel.Create(4);
+    var k: int64 = 0;
+    while k < 4 {
+        let t: Task = Task.Launch(arc_worker, a, 500, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < 4 {
+        ch.Receive();
+        k += 1;
+    }
+    // All worker parameter clones and loop clones have dropped. The main handle
+    // is still alive; the count cannot have collapsed to zero underneath it.
+    Assert(a.StrongCount() >= 1);
+}

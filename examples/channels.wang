@@ -1,26 +1,26 @@
 // Channel, Task and cancellation in one program.
 fn producer(ch: Channel<int>) {
     for i in 0..5 {
-        ch.send(i);
+        ch.Send(i);
     }
-    ch.close();
+    ch.Close();
 }
 
 fn main() {
-    let ch: Channel<int> = channel.create(2);
-    let task: Task = task.launch(producer, ch);
+    let ch: Channel<int> = Channel.Create(2);
+    let task: Task = Task.Launch(producer, ch);
     var total: int64 = 0;
     while (true) {
-        let value = ch.tryReceive();
-        if (reflect.is_type(value, "void")) {
-            if (ch.isClosed()) {
+        let value = ch.TryReceive();
+        if (Reflect.IsType(value, "void")) {
+            if (ch.IsClosed()) {
                 break;
             }
-            time.sleep_ms(1);
+            Time.SleepMs(1);
             continue;
         }
         total = total + (value as int64);
     }
-    let completed = task.join();
-    io.println("total={total} completed={completed}");
+    let completed = task.Join();
+    Io.Println("total={total} completed={completed}");
 }

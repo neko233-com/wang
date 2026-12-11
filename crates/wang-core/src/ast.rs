@@ -47,6 +47,9 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub ret: Option<TypeRef>,
     pub body: Option<Block>,
+    /// DLL name bound by an `extern "kernel32.dll" { ... }` block; `None` for
+    /// a bare `extern fn` and for ordinary functions.
+    pub dll: Option<String>,
     pub span: Span,
 }
 
@@ -332,6 +335,8 @@ pub enum ExprKind {
     Float(f64),
     Bool(bool),
     Str(Vec<StrSeg>),
+    /// `b"..."` byte literal: owned buffer of raw bytes.
+    BytesLit(Vec<u8>),
     Ident(String),
     Unary {
         op: UnOp,
@@ -482,7 +487,8 @@ fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
     expr.id = *next;
     *next += 1;
     match &mut expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => {}
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_)
+        | ExprKind::BytesLit(_) => {}
         ExprKind::Str(segs) => {
             for seg in segs {
                 if let StrSeg::Expr(e) = seg {

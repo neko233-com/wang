@@ -310,7 +310,7 @@ fn format_rejects_invalid_source_without_rewriting() {
 fn format_preserves_raw_string_contents() {
     let dir = scratch("format-raw");
     let file = dir.join("raw.wang");
-    let original = "fn main() {\n    let s = r#\"line1\n  line2\n      line3\"#;\n    io.println(s);\n}\n";
+    let original = "fn main() {\n    let s = r#\"line1\n  line2\n      line3\"#;\n    Io.Println(s);\n}\n";
     std::fs::write(&file, original).expect("write probe");
     let out = wang()
         .arg("format")
@@ -349,7 +349,7 @@ fn main() {
     for i in 0..5 {
         total += i;
     }
-    io.println("fib={fib(10)} total={total}");
+    Io.Println("fib={fib(10)} total={total}");
 }
 "#,
     )
@@ -380,7 +380,7 @@ fn main() {
 fn build_bin_appends_the_plugin_host_without_a_sidecar() {
     let dir = scratch("build-bin-embedded-host");
     let source = dir.join("main.wang");
-    std::fs::write(&source, "fn main() {\n    io.println(\"embedded\");\n}\n")
+    std::fs::write(&source, "fn main() {\n    Io.Println(\"embedded\");\n}\n")
         .expect("write AOT source");
     let host = dir.join("fake_wang_host.bin");
     std::fs::write(&host, vec![0x5au8; 4096]).expect("write fake host");
@@ -422,7 +422,7 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
     let source = dir.join("main.wang");
     std::fs::write(
         &source,
-        "fn main() {\n    let p = reflect.new(\"ReflectProbe\");\n    io.println(p);\n}\n",
+        "fn main() {\n    let p = Reflect.New(\"ReflectProbe\");\n    Io.Println(p);\n}\n",
     )
     .expect("write unsupported source");
     for backend in ["native", "auto"] {
@@ -448,7 +448,7 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
     let vm_source = dir.join("vm.wang");
     std::fs::write(
         &vm_source,
-        "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    io.println(p.hp);\n}\n",
+        "class Player {\n    hp: int;\n}\n\nfn main() {\n    let p = new Player { hp: 1 };\n    Io.Println(p.hp);\n}\n",
     )
     .expect("write vm source");
     let vm_dir = dir.join("out-vm");
@@ -506,7 +506,7 @@ fn ownership_check_flags_use_after_move() {
     let bad = dir.join("bad.wang");
     std::fs::write(
         &bad,
-        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    io.println(\"{touch(a)}\");\n}\n",
+        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    Io.Println(\"{touch(a)}\");\n}\n",
     )
     .expect("write bad.wang");
     let out = wang()
@@ -526,7 +526,7 @@ fn ownership_check_flags_use_after_move() {
     let good = dir.join("good.wang");
     std::fs::write(
         &good,
-        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    io.println(\"{touch(b)}\");\n}\n",
+        "class Ctx {\n    n: int;\n}\n\nfn touch(c: Ctx) -> int {\n    return 1;\n}\n\nfn main() {\n    var a = new Ctx { n: 0 };\n    var b = a;\n    Io.Println(\"{touch(b)}\");\n}\n",
     )
     .expect("write good.wang");
     let ok = wang()

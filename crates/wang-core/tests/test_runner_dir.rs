@@ -27,20 +27,20 @@ fn write_file(root: &std::path::Path, rel: &str, body: &str) {
 const OK_SOURCE: &str = r#"
 @test
 fn ok_case() {
-    assert(1 + 1 == 2);
+    Assert(1 + 1 == 2);
 }
 
 @skip
 @test
 fn skipped_case() {
-    assert(false);
+    Assert(false);
 }
 "#;
 
 const OK_SOURCE_B: &str = r#"
 @test
 fn other_ok() {
-    assert("wang".len() == 4);
+    Assert("wang".Len() == 4);
 }
 "#;
 
@@ -50,7 +50,7 @@ fn directory_mode_runs_each_discovered_file_and_succeeds() {
     write_file(&root, "a.test.wang", OK_SOURCE);
     write_file(&root, "sub/b.test.wang", OK_SOURCE_B);
     // Non-test Wang file must be ignored by discovery.
-    write_file(&root, "smoke.wang", "fn main() { io.println(\"hi\") }\n");
+    write_file(&root, "smoke.wang", "fn main() { Io.Println(\"hi\") }\n");
     // Skipped build output directory.
     write_file(&root, "target/c.test.wang", OK_SOURCE);
 
@@ -95,7 +95,7 @@ fn failing_test_returns_error() {
         r#"
 @test
 fn bad_case() {
-    assert(1 == 2);
+    Assert(1 == 2);
 }
 "#,
     );

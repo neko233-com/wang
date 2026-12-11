@@ -7,22 +7,22 @@ fn square(n: int) -> int {
 }
 
 fn shout(text: string) -> string {
-    return text.to_upper() + "!";
+    return text.ToUpper() + "!";
 }
 
 fn main() {
-    let xs: List<int> = list.new();
-    xs.push(1);
-    xs.push(2);
-    xs.push(3);
-    xs.push(4);
+    let xs: List<int> = List.New();
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(3);
+    xs.Push(4);
 
-    let evens = xs.where(is_even);
-    io.println(evens);
-    io.println(evens.map(square));
-    io.println(xs.any(is_even));
-    io.println(xs.all(is_even));
-    io.println(xs.count(is_even));
-    io.println(xs.first(is_even));
-    io.println("wang".shout());
+    let evens = xs.Where(is_even);
+    Io.Println(evens);
+    Io.Println(evens.Map(square));
+    Io.Println(xs.Any(is_even));
+    Io.Println(xs.All(is_even));
+    Io.Println(xs.Count(is_even));
+    Io.Println(xs.First(is_even));
+    Io.Println("wang".shout());
 }

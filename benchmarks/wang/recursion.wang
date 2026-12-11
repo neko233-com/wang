@@ -9,7 +9,7 @@ fn fib(n: int) -> int64 {
 
 fn main() {
     let warm = fib(22);
-    let start = time.now_ms();
+    let start = Time.NowMs();
     let result = fib(30);
-    io.println("recursion fib30={result} warm={warm} ms={time.now_ms() - start}");
+    Io.Println("recursion fib30={result} warm={warm} ms={Time.NowMs() - start}");
 }

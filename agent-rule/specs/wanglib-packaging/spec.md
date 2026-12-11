@@ -49,7 +49,7 @@ CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp
 
 ### R7-build-bin — 自包含二进制 trailer 与内嵌装载 [implemented]（2026-12-07 实测）
 
-`build-bin` 产物 MUST 为合法宿主可执行文件；在文件尾部追加 payload、8 字节小端 payload 长度、16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时 MUST 先检查自身尾部：magic 与长度合法则装载内嵌程序，把剩余命令行参数交给 `os.args()`，不再进入 CLI 解析；无 trailer 时保持普通 CLI 行为；magic 命中但长度非法 MUST 报错退出，不得静默回退到 CLI。
+`build-bin` 产物 MUST 为合法宿主可执行文件；在文件尾部追加 payload、8 字节小端 payload 长度、16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时 MUST 先检查自身尾部：magic 与长度合法则装载内嵌程序，把剩余命令行参数交给 `Os.Args()`，不再进入 CLI 解析；无 trailer 时保持普通 CLI 行为；magic 命中但长度非法 MUST 报错退出，不得静默回退到 CLI。
 
 - 依据：`bundle.rs::write_bundle` / `embedded_payload`；`main.rs::run_embedded`
 - 约束 1：写入 MUST 先写临时文件再 rename，失败不得留下半成品覆盖旧产物。
@@ -87,7 +87,7 @@ CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp
 - 约束 4：装载失败时旧模块保持运行——源码侧 `load` 失败回滚旧 project/globals/functions/structs；watch 轮询打开归档失败打印 `[wanglib] reload rejected: {message}`，不卸载、不半接管。
 
 #### 场景（源码 watch）
-- **Given** `tick.wang` 内含 `while true { io.println("tick v1"); }`，**When** 执行 `wang run tick.wang --watch` 后把源码改为 `tick v2` 并保存，**Then** stdout 连续出现新代码输出；stderr 依次为 `[wang] watching 1 file(s); press Ctrl+C to stop` 与 `[wang] published new program (1 module(s)) in 2 ms`。
+- **Given** `tick.wang` 内含 `while true { Io.Println("tick v1"); }`，**When** 执行 `wang run tick.wang --watch` 后把源码改为 `tick v2` 并保存，**Then** stdout 连续出现新代码输出；stderr 依次为 `[wang] watching 1 file(s); press Ctrl+C to stop` 与 `[wang] published new program (1 module(s)) in 2 ms`。
 
 #### 场景（`.wanglib` watch）
 - **Given** 进程以 `wang run tour.wanglib --watch` 运行并监听替换，**When** 用新归档覆盖该 `.wanglib` 且打开成功，**Then** stderr 打印 `[wanglib] unload old + install new: tour v<ver> (<n> module(s)) in <ms> ms`，新代码完全接管，`hot var` 值保留。

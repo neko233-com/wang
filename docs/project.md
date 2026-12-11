@@ -79,7 +79,7 @@ on_fail = "scripts/on_fail.wang"
 
 ```wang
 fn main() {
-    io.println("[hook] before build");
+    Io.Println("[hook] before build");
 }
 ```
 
@@ -87,7 +87,7 @@ fn main() {
 
 ```wang
 fn main() -> int {
-    io.println("[hook] failing on purpose");
+    Io.Println("[hook] failing on purpose");
     return 1;
 }
 ```
@@ -135,7 +135,7 @@ wang run             # 解释执行入口
 - 不支持的语言特性（`UnsupportedFeature`）与配置错误（`Config`）**不降级**：`auto` 与 `native` 一样显式报错，避免用解释器包掩盖原生后端缺口。
 - `--target` 交叉编译仍只走 AOT 路径；bundle 产物仅限本机。
 
-## 5. 模块能力开关 `[modules]`（check 拒绝 + VM 装载回查已落地，裁剪待接线）
+## 5. 模块能力开关 `[modules]`（check 拒绝 + VM 装载回查 + native AOT 裁剪已落地）
 
 `wang.toml` 可声明允许 / 拒绝的模块集合，用于按 profile 限制可用模块：
 
@@ -160,9 +160,13 @@ allow = ["core", "http", "db", "otel"]
 
 运行时回查：VM 装载完成后比对程序引用的模块集合 ⊆ 允许集合；越界返回结构化 `E_MODULE_DENIED` 诊断并终止，不打印警告继续跑。`wang run` 从构建结果注入允许集合；宿主嵌入 / `.wanglib` 装载路径由 host 车道接入同一接口。
 
+native AOT 裁剪（2026-12-10 实测）：`build-bin --backend native` 把清单 `[modules].deny`（含选中 profile 的 `deny` 并集）连同 CLI `--prune=<name>,...` 一起作为裁剪集合注入 `Build.pruned_modules`。AOT 后端按模块可达性处理：被裁模块的用户函数体、模块全局 / 静态数据不发射；可达扫描一旦碰到被裁模块的函数，或代码生成碰到被裁 builtin 命名空间调用，**编译期直接报错**（不生成调用、不拖到链接期崩）。`--profile` 透传不变。VM bundle（`--backend vm` / `build-lib`）不做代码剔除，仍走 check 拒绝 + VM 装载回查。
+
+> 边界：native 产物里运行时 thunk 注册表（`wang_<ns>_*` 导入符号）目前仍一次性声明全量；按命名空间裁剪这份注册表枚举随 M6 全量注册表一起落地。当前裁剪保证的是“Wang 侧被裁模块代码 / 数据不进产物、引用编译期拒绝”，不等于全部运行时绑定符号都已从导入表摘掉。
+
 诊断机器可读：`check` / `run` 支持 `--error-format json`，每条诊断一行 JSON（`code` / `severity` / `message` / `file` / `line` / `column` / `end_line` / `end_column` / `notes`）；默认文本格式不变，同一输入两次 JSON 逐字节一致。
 
-> 边界（截至 2026-12-08）：反射按字符串名取禁用模块、静态可达性裁剪、AOT 代码剔除、builtins 全量注册表枚举、`.wanglib` 装载前校验均未接线，见 [`../agent-rule/specs/module-gating/spec.md`](../agent-rule/specs/module-gating/spec.md)。当前不要把该能力当成已生效的运行时安全边界。
+> 边界（截至 2026-12-10）：反射按字符串名取禁用模块、builtins 全量注册表枚举（含 native 运行时 thunk 按命名空间摘导入符号）、`.wanglib` 装载前校验仍未接线，见 [`../agent-rule/specs/module-gating/spec.md`](../agent-rule/specs/module-gating/spec.md)。native AOT 的 Wang 侧模块代码 / 数据裁剪与引用编译期拒绝已落地；当前不要把该能力当成已生效的运行时安全边界。
 
 ## 6. 已知缺口
 

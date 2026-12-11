@@ -33,6 +33,8 @@ extern fs_bool DeleteFileA(fs_cptr name);
 extern void GetSystemTimeAsFileTime(fs_ptr ft);
 extern void Sleep(fs_dword ms);
 extern void ExitProcess(fs_u32 code);
+extern fs_handle LoadLibraryA(fs_cptr name);
+extern fs_ptr GetProcAddress(fs_handle module, fs_cptr name);
 
 #define FS_STD_OUTPUT ((fs_dword)0xFFFFFFF5) /* -11 */
 #define FS_STD_ERROR ((fs_dword)0xFFFFFFF4)  /* -12 */
@@ -370,6 +372,7 @@ typedef struct WangStr {
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#include <dlfcn.h>
 #endif
 
 /* stdout/stderr are put in binary mode once so a literal `\n` reaches the
@@ -445,6 +448,112 @@ static void rt_report_memstats(void) {
             (unsigned long long)rt_stat_cur,
             (unsigned long long)rt_stat_peak);
 }
+
+#if defined(_WIN32)
+void *wang_ffi_resolve(const char *dll, const char *fn) {
+    static HMODULE cache[16];
+    static const char *cache_name[16];
+    static int cache_n = 0;
+    HMODULE h = NULL;
+    int i;
+    for (i = 0; i < cache_n; ++i) {
+        if (strcmp(cache_name[i], dll) == 0) {
+            h = cache[i];
+            break;
+        }
+    }
+    if (h == NULL) {
+        h = LoadLibraryA(dll);
+        if (h == NULL) {
+            fprintf(stderr, "wang: ffi: cannot open library \"%s\": error %lu\n", dll,
+                    (unsigned long)GetLastError());
+            exit(1);
+        }
+        if (cache_n < 16) {
+            cache[cache_n] = h;
+            cache_name[cache_n] = dll;
+            cache_n++;
+        }
+    }
+    void *p = (void *)GetProcAddress(h, fn);
+    if (p == NULL) {
+        fprintf(stderr, "wang: ffi: cannot resolve `%s` in library \"%s\"\n", fn, dll);
+        exit(1);
+    }
+    return p;
+}
+#else
+void *wang_ffi_resolve(const char *dll, const char *fn) {
+    static void *cache[16];
+    static const char *cache_name[16];
+    static int cache_n = 0;
+    void *h = NULL;
+    int i;
+    for (i = 0; i < cache_n; ++i) {
+        if (strcmp(cache_name[i], dll) == 0) {
+            h = cache[i];
+            break;
+        }
+    }
+    if (h == NULL) {
+        h = dlopen(dll, RTLD_NOW | RTLD_LOCAL);
+        if (h == NULL) {
+            const char *detail = dlerror();
+            fprintf(stderr, "wang: ffi: cannot open library \"%s\": %s\n",
+                    dll, detail ? detail : "unknown loader error");
+            exit(1);
+        }
+        if (cache_n < 16) {
+            cache[cache_n] = h;
+            cache_name[cache_n] = dll;
+            cache_n++;
+        }
+    }
+    void *p = dlsym(h, fn);
+    if (p == NULL) {
+        fprintf(stderr, "wang: ffi: cannot resolve `%s` in library \"%s\"\n", fn, dll);
+        exit(1);
+    }
+    return p;
+}
+#endif
+#if defined(_WIN32)
+static void *ptr_owner[256];
+static int ptr_n = 0;
+void *wang_ptr_alloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (p != NULL) {
+        memset(p, 0, n ? n : 1);
+    }
+    if (p != NULL && ptr_n < 256) {
+        ptr_owner[ptr_n] = p;
+        ptr_n++;
+    }
+    return p;
+}
+void wang_ptr_free(void *p) {
+    int i;
+    if (p == NULL) {
+        fprintf(stderr, "wang: ptr.free: null pointer\n");
+        exit(1);
+    }
+    for (i = 0; i < ptr_n; ++i) {
+        if (ptr_owner[i] == p) {
+            break;
+        }
+    }
+    if (i == ptr_n) {
+        fprintf(stderr, "wang: ptr.free: pointer not owned (double free or dangling)\n");
+        exit(1);
+    }
+    ptr_owner[i] = ptr_owner[ptr_n - 1];
+    ptr_n--;
+    free(p);
+}
+#else
+void *wang_ptr_alloc(size_t n) { (void)n; return NULL; }
+void wang_ptr_free(void *p) { (void)p; }
+#endif
 #endif
 
 /* ---------------------------------------------------------------------
@@ -927,6 +1036,80 @@ WangStr *wang_str_new(const char *ptr, fs_size_t len) {
     if (len != 0 && ptr != 0) {
         wang_memcpy(s->data, ptr, len);
     }
+    return s;
+}
+
+/* Read a NUL-terminated C buffer into a Wang string. Used by ptr.read_cstr. */
+WangStr *wang_ptr_read_cstr(const char *p) {
+    fs_size_t len = 0;
+    if (p == 0) {
+        return fs_str_alloc(0);
+    }
+    while (p[len] != '\0') {
+        len++;
+    }
+    WangStr *s = fs_str_alloc(len);
+    if (s == 0) {
+        return 0;
+    }
+    if (len != 0) {
+        wang_memcpy(s->data, p, len);
+    }
+    return s;
+}
+
+/* ptr.read_wide: decode a NUL-terminated UTF-16LE wide string into a Wang
+ * string. Pure scalar decoding (no CRT/wide-char API) so it works in the
+ * freestanding subset too. Valid surrogate pairs compose to their code point;
+ * lone/invalid surrogates become U+FFFD. Mirrors from_utf16_lossy. */
+WangStr *wang_ptr_read_wide(const void *p) {
+    typedef unsigned short fs_u16;
+    const fs_u16 *w = (const fs_u16 *)p;
+    fs_size_t units = 0, i, k;
+    if (p == 0) {
+        return fs_str_alloc(0);
+    }
+    while (w[units] != 0) {
+        units++;
+    }
+    WangStr *s = fs_str_alloc_cap(units * 4u, units * 4u);
+    if (s == 0) {
+        return 0;
+    }
+    k = 0;
+    for (i = 0; i < units; i++) {
+        fs_u16 u = w[i];
+        fs_u32 cp;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+                cp = 0x10000 + (((fs_u32)(u - 0xD800)) << 10) + (w[i + 1] - 0xDC00);
+                i++;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            cp = 0xFFFD;
+        } else {
+            cp = u;
+        }
+        if (cp <= 0x7Fu) {
+            s->data[k++] = (char)cp;
+        } else if (cp <= 0x7FFu) {
+            s->data[k++] = (char)(0xC0 | (cp >> 6));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else if (cp <= 0xFFFFu) {
+            s->data[k++] = (char)(0xE0 | (cp >> 12));
+            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else {
+            s->data[k++] = (char)(0xF0 | (cp >> 18));
+            s->data[k++] = (char)(0x80 | ((cp >> 12) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        }
+    }
+    s->len = k;
+    s->data[k] = '\0';
     return s;
 }
 
@@ -1430,7 +1613,9 @@ fs_i64 wang_task_join(fs_i64 h) {
         CloseHandle(t->thread);
         t->thread = 0;
     }
-    return 0;
+    /* Mirrors the interpreter: join blocks until completion, then reports
+     * success unless the task was cancelled (record flag or token flag). */
+    return (t->done && !t->cancelled && !fs_task_token_cancelled(t)) ? 1 : 0;
 }
 
 fs_i64 wang_task_done(fs_i64 h) {
@@ -1654,6 +1839,103 @@ WangStr *wang_hex_decode(const WangStr *s) {
     return out;
 }
 
+static int wang_strcmp(const char *a, const char *b) {
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return (int)(*a - *b);
+}
+
+#define FS_FFI_MAX_DLL 16
+static fs_handle g_ffi_dll[FS_FFI_MAX_DLL];
+static const char *g_ffi_dll_name[FS_FFI_MAX_DLL];
+static int g_ffi_dll_n = 0;
+
+static void fs_err_write(const char *s) {
+    fs_write_to(FS_STD_ERROR, s, wang_strlen(s));
+}
+
+/* Resolve an FFI symbol: cache the DLL handle, load on first use, abort with
+ * the DLL/function name when either the DLL or the export is missing. The
+ * generated thunk calls this once before an indirect call; the returned pointer
+ * is the raw C function address. */
+fs_ptr wang_ffi_resolve(const char *dll, const char *fn) {
+    fs_handle h = 0;
+    int i;
+    for (i = 0; i < g_ffi_dll_n; ++i) {
+        if (wang_strcmp(g_ffi_dll_name[i], dll) == 0) {
+            h = g_ffi_dll[i];
+            break;
+        }
+    }
+    if (h == 0) {
+        h = LoadLibraryA(dll);
+        if (h == 0) {
+            fs_err_write("wang: cannot load DLL `");
+            fs_err_write(dll);
+            fs_err_write("`\n");
+            ExitProcess(1);
+        }
+        if (g_ffi_dll_n < FS_FFI_MAX_DLL) {
+            g_ffi_dll[g_ffi_dll_n] = h;
+            g_ffi_dll_name[g_ffi_dll_n] = dll;
+            g_ffi_dll_n++;
+        }
+    }
+    fs_ptr p = GetProcAddress(h, fn);
+    if (p == 0) {
+        fs_err_write("wang: cannot resolve `");
+        fs_err_write(fn);
+        fs_err_write("` in DLL `");
+        fs_err_write(dll);
+        fs_err_write("`\n");
+        ExitProcess(1);
+    }
+    return p;
+}
+
+/* Owned-pointer table for ptr.alloc / ptr.free. A null free, a double free or
+ * freeing a foreign (FFI-provided) address aborts with an explicit message. */
+#define FS_PTR_MAX 256
+static fs_ptr g_ptr_owner[FS_PTR_MAX];
+static int g_ptr_n = 0;
+
+static int g_ptr_index(fs_ptr p) {
+    int i;
+    for (i = 0; i < g_ptr_n; ++i) {
+        if (g_ptr_owner[i] == p) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fs_ptr wang_ptr_alloc(fs_size_t n) {
+    fs_ptr p = VirtualAlloc(0, n, FS_MEM_COMMIT | FS_MEM_RESERVE, FS_PAGE_READWRITE);
+    if (p != 0 && g_ptr_n < FS_PTR_MAX) {
+        g_ptr_owner[g_ptr_n] = p;
+        g_ptr_n++;
+    }
+    return p;
+}
+
+void wang_ptr_free(fs_ptr p) {
+    int i;
+    if (p == 0) {
+        fs_err_write("wang: ptr.free: null pointer\n");
+        ExitProcess(1);
+    }
+    i = g_ptr_index(p);
+    if (i < 0) {
+        fs_err_write("wang: ptr.free: pointer not owned by the allocator (double free or dangling)\n");
+        ExitProcess(1);
+    }
+    g_ptr_owner[i] = g_ptr_owner[g_ptr_n - 1];
+    g_ptr_n--;
+    VirtualFree(p, 0, FS_MEM_RELEASE);
+}
+
 /* Hot-plugin bootstrap for the freestanding slice.
  *
  * `WANG_PLUGIN` unset/empty -> return -1 so the wrapper proceeds to `main`.
@@ -1717,6 +1999,71 @@ WangStr *wang_str_new(const char *ptr, size_t len) {
     if (len != 0 && ptr != NULL) {
         memcpy(s->data, ptr, len);
     }
+    return s;
+}
+
+WangStr *wang_ptr_read_cstr(const char *p) {
+    size_t len = 0;
+    if (p == NULL) {
+        return wang_str_alloc(0);
+    }
+    while (p[len] != '\0') {
+        len++;
+    }
+    WangStr *s = wang_str_alloc(len);
+    if (len != 0) {
+        memcpy(s->data, p, len);
+    }
+    return s;
+}
+
+/* Read a NUL-terminated UTF-16LE wide string into a Wang string (ptr.read_wide).
+ * Mirrors the interpreter's from_utf16_lossy: valid surrogate pairs compose to
+ * their code point; lone/invalid surrogates become U+FFFD. */
+WangStr *wang_ptr_read_wide(const void *p) {
+    const uint16_t *w = (const uint16_t *)p;
+    size_t units = 0, i, k;
+    if (p == NULL) {
+        return wang_str_alloc(0);
+    }
+    while (w[units] != 0) {
+        units++;
+    }
+    WangStr *s = wang_str_alloc_cap(units * 4u, units * 4u);
+    k = 0;
+    for (i = 0; i < units; i++) {
+        uint16_t u = w[i];
+        uint32_t cp;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+                cp = 0x10000 + (((uint32_t)(u - 0xD800)) << 10) + (w[i + 1] - 0xDC00);
+                i++;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            cp = 0xFFFD;
+        } else {
+            cp = u;
+        }
+        if (cp <= 0x7Fu) {
+            s->data[k++] = (char)cp;
+        } else if (cp <= 0x7FFu) {
+            s->data[k++] = (char)(0xC0 | (cp >> 6));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else if (cp <= 0xFFFFu) {
+            s->data[k++] = (char)(0xE0 | (cp >> 12));
+            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else {
+            s->data[k++] = (char)(0xF0 | (cp >> 18));
+            s->data[k++] = (char)(0x80 | ((cp >> 12) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
+        }
+    }
+    s->len = k;
+    s->data[k] = '\0';
     return s;
 }
 
@@ -2750,3 +3097,9 @@ int64_t wang_now_ms(void) {
 #endif
 }
 #endif /* !defined(WANG_FREESTANDING) */
+
+
+/* Collectors were removed (gc-memory R3/R5). No automatic reclamation exists;
+ * this runtime stub exists only to satisfy the AOT import and reports zero. */
+long long wang_gc_collect(void) { return 0; }
+

@@ -1,10 +1,10 @@
 fn main() {
-    let m: Map<string, int64> = map.new();
-    m.set("a", 7);
-    m.set("b", 5);
+    let m: Map<string, int64> = Map.New();
+    m.Set("a", 7);
+    m.Set("b", 5);
     var h: int64 = 0;
-    if (m.has("z")) { h = 1; }
-    let n: Map<int64, int64> = map.new();
-    n.set(3, 4);
-    io.println(to_string(m.get("a") + m.get("b") + h + n.get(3)));
+    if (m.Has("z")) { h = 1; }
+    let n: Map<int64, int64> = Map.New();
+    n.Set(3, 4);
+    Io.Println(ToString(m.Get("a") + m.Get("b") + h + n.Get(3)));
 }

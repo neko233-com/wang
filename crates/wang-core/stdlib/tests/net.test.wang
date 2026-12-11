@@ -1,0 +1,71 @@
+@test
+fn tcp_byte_echo_roundtrip() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+    let client = Net.TcpConnect(addr);
+    let server = Net.TcpAccept(listener);
+
+    let sent: bytes = b"hello";
+    let n_send = Net.TcpSendBytes(client, sent);
+    AssertEq(n_send, 5);
+
+    let recv: bytes = Bytes.New(16);
+    let n_recv = Net.TcpRecvInto(server, recv, 0, 16);
+    AssertEq(n_recv, 5);
+    let back: memview = recv.View().Sub(0, n_recv);
+    Net.TcpSendBytes(server, back);
+
+    let reply: bytes = Bytes.New(16);
+    let n_reply = Net.TcpRecvInto(client, reply, 0, 16);
+    AssertEq(n_reply, 5);
+    AssertEq(reply[0], 104);
+    AssertEq(reply[4], 111);
+
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+}
+
+@test
+fn tcp_recv_into_partial_window() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+    let client = Net.TcpConnect(addr);
+    let server = Net.TcpAccept(listener);
+
+    let sent: bytes = b"abcd";
+    Net.TcpSendBytes(client, sent);
+
+    // Read only the first 2 bytes into an offset window.
+    let recv: bytes = Bytes.New(8);
+    let n = Net.TcpRecvInto(server, recv, 2, 2);
+    AssertEq(n, 2);
+    AssertEq(recv[2], 97);
+    AssertEq(recv[3], 98);
+    // untouched head/tail stay zero
+    AssertEq(recv[0], 0);
+    AssertEq(recv[4], 0);
+
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+}
+
+@test
+fn udp_byte_roundtrip() {
+    let server = Net.UdpBind("127.0.0.1:0");
+    let addr = Net.LocalAddr(server);
+    let client = Net.UdpBind("127.0.0.1:0");
+
+    let msg: bytes = b"ping";
+    Net.UdpSendBytes(client, addr, msg);
+
+    let dst: bytes = Bytes.New(16);
+    let n = Net.UdpRecvInto(server, dst, 0, 16);
+    AssertEq(n, 4);
+    AssertEq(dst[0], 112);
+    AssertEq(dst[3], 103);
+
+    Net.Close(server);
+    Net.Close(client);
+}

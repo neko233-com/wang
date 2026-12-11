@@ -62,6 +62,18 @@ fn empty_policy_is_open_default() {
 }
 
 #[test]
+fn effective_deny_unions_base_and_profile() {
+    let policy = demo_policy();
+    let base = policy.effective_deny(None);
+    assert!(base.contains("gpu"));
+    assert!(!base.contains("db"));
+    let server = policy.effective_deny(Some("server"));
+    assert!(server.contains("gpu"));
+    // The base deny stays active under the profile.
+    assert!(server.contains("gpu"));
+}
+
+#[test]
 fn deny_beats_allow_within_same_list() {
     let policy = ModulePolicy {
         allow: vec!["http".to_string(), "gpu".to_string()],

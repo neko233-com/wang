@@ -1,0 +1,24 @@
+fn main() {
+    let o = Json.Order.New();
+    Json.Order.Set(o, "b", 1);
+    Json.Order.Set(o, "a", 2);
+    Json.Order.Set(o, "c", 3);
+    Json.Order.Set(o, "b", 10);
+    let keys = Json.Order.Keys(o);
+    Io.Println(keys.Len());
+    Io.Println(keys.Get(0));
+    Io.Println(keys.Get(1));
+    Io.Println(keys.Get(2));
+    Io.Println(Json.Order.AsI64(Json.Order.Get(o, "b")));
+    Json.Order.Remove(o, "a");
+    let k2 = Json.Order.Keys(o);
+    Io.Println(k2.Len());
+    Io.Println(k2.Get(0));
+    Io.Println(k2.Get(1));
+
+    let src = r#"{"pi":3.14,"tags":["one","two"],"ok":true}"#;
+    let p = Json.Order.Parse(src);
+    Io.Println(Json.Order.AsF64(Json.Order.Get(p, "pi")));
+    Io.Println(Json.Order.Stringify(Json.Order.Get(p, "tags")));
+    Io.Println(Json.Order.AsBool(Json.Order.Get(p, "ok")));
+}

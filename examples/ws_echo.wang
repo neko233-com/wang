@@ -1,10 +1,10 @@
 fn main() {
-    let listener = ws.listen("127.0.0.1:18765");
-    io.println("ws server listening");
-    let client = ws.accept(listener);
-    let message = ws.recv(client);
-    io.println("recv={message}");
-    ws.send(client, "echo:{message}");
-    ws.close(client);
-    ws.close(listener);
+    let listener = WebsocketListen("127.0.0.1:18765");
+    Io.Println("ws server listening");
+    let client = WebsocketAccept(listener);
+    let message = WebsocketRecv(client);
+    Io.Println("recv={message}");
+    WebsocketSend(client, "echo:{message}");
+    WebsocketDisconnect(client);
+    WebsocketDisconnect(listener);
 }

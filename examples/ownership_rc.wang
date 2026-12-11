@@ -1,0 +1,20 @@
+// rc<T>: single-threaded strong reference. The last strong handle to leave
+// scope releases the inner value exactly once. weak<T> is the only built-in
+// way to break a reference cycle.
+//
+//   wang run examples/ownership_rc.wang
+
+fn main() {
+    let a: rc<int> = Rc.New(100);
+    let b: rc<int> = a.Clone();
+    Io.Println("a = {a.Get()}, b = {b.Get()}, strong = {a.StrongCount()}");
+
+    let w: weak<int> = a.Downgrade();
+    let revived: rc<int> = w.Upgrade();
+    Io.Println("weak upgrade -> {revived.Get()}");
+
+    // A cycle of strong handles (a -> c -> a) leaks until the process dies;
+    // there is no tracing GC. To break such a cycle, store the back-pointer
+    // as a weak<T> instead of a second strong rc<T>.
+    Io.Println("rc sample ok");
+}

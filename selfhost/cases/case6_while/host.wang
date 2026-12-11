@@ -5,5 +5,5 @@ fn main() {
         sum += i;
         i += 1;
     }
-    io.println(to_string(sum));
+    Io.Println(ToString(sum));
 }

@@ -181,11 +181,11 @@ pub class Duration {
 }
 
 pub fn now() -> DateTime {
-    return new DateTime { epoch_ms: time.now_ms(), offset_minutes: 0 };
+    return new DateTime { epoch_ms: Time.NowMs(), offset_minutes: 0 };
 }
 
 pub fn now_at(offset_minutes: int32) -> DateTime {
-    return new DateTime { epoch_ms: time.now_ms(), offset_minutes: offset_minutes };
+    return new DateTime { epoch_ms: Time.NowMs(), offset_minutes: offset_minutes };
 }
 
 pub fn from_epoch_ms(epoch_ms: int64) -> DateTime {
@@ -247,7 +247,7 @@ pub fn parse(text: string, pattern: string) -> DateTime {
 }
 
 pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTime {
-    let clean: string = text.trim();
+    let clean: string = text.Trim();
     var year: int64 = 1970;
     var month: int64 = 1;
     var day: int64 = 1;
@@ -259,8 +259,8 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
     var offset: int32 = default_offset;
     var pi: int64 = 0;
     var ti: int64 = 0;
-    let pn: int64 = pattern.len();
-    let tn: int64 = clean.len();
+    let pn: int64 = pattern.Len();
+    let tn: int64 = clean.Len();
 
     while pi < pn {
         if starts_at(pattern, pi, "yyyy") {
@@ -312,7 +312,7 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
             pi += 2;
             ti += 2;
         } else if starts_at(pattern, pi, "a") {
-            let marker: string = slice_or_empty(clean, ti, 2).to_upper();
+            let marker: string = slice_or_empty(clean, ti, 2).ToUpper();
             if marker == "AM" {
                 ampm = 1;
                 ti += 2;
@@ -370,8 +370,8 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
             ti += digit_count(clean, ti, 3);
         } else if starts_at(pattern, pi, "'") {
             let literal: [string] = quoted_literal(pattern, pi);
-            pi = parse_i64(literal[1]) + 1;
-            ti += literal[0].len();
+            pi = ParseI64(literal[1]) + 1;
+            ti += literal[0].Len();
         } else {
             let literal: string = slice_or_empty(pattern, pi, 1);
             if slice_or_empty(clean, ti, 1) == literal {
@@ -390,20 +390,20 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
 }
 
 pub fn parse_iso(text: string) -> DateTime {
-    let s: string = text.trim();
-    if s.len() == 10 {
+    let s: string = text.Trim();
+    if s.Len() == 10 {
         return parse(s, "yyyy-MM-dd");
     }
-    if s.len() < 19 {
-        panic("invalid ISO date: " + s);
+    if s.Len() < 19 {
+        Panic("invalid ISO date: " + s);
     }
     let date_part: string = slice_or_empty(s, 0, 10);
     let sep: string = slice_or_empty(s, 10, 1);
     let time_part: string = slice_or_empty(s, 11, 8);
     var offset: int32 = 0;
-    var offset_at: int64 = s.len();
+    var offset_at: int64 = s.Len();
     var i: int64 = 19;
-    while i < s.len() {
+    while i < s.Len() {
         let ch: string = slice_or_empty(s, i, 1);
         if ch == "+" {
             offset_at = i;
@@ -419,8 +419,8 @@ pub fn parse_iso(text: string) -> DateTime {
         }
         i += 1;
     }
-    if offset_at < s.len() {
-        let suffix: string = slice_or_empty(s, offset_at, s.len() - offset_at);
+    if offset_at < s.Len() {
+        let suffix: string = slice_or_empty(s, offset_at, s.Len() - offset_at);
         if suffix == "Z" {
             offset = 0;
         } else {
@@ -430,14 +430,14 @@ pub fn parse_iso(text: string) -> DateTime {
     let d: DateTime = parse(date_part, "yyyy-MM-dd");
     var milli: int64 = 0;
     if sep != "T" && sep != " " {
-        panic("invalid ISO date separator: " + s);
+        Panic("invalid ISO date separator: " + s);
     }
-    if s.len() >= 20 {
+    if s.Len() >= 20 {
         let dot: string = slice_or_empty(s, 19, 1);
         if dot == "." {
             var j: int64 = 20;
             var digits: string = "";
-            while j < s.len() && digits.len() < 3 {
+            while j < s.Len() && digits.Len() < 3 {
                 let ch: string = slice_or_empty(s, j, 1);
                 if ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9" {
                     digits += ch;
@@ -446,10 +446,10 @@ pub fn parse_iso(text: string) -> DateTime {
                     break;
                 }
             }
-            while digits.len() < 3 {
+            while digits.Len() < 3 {
                 digits += "0";
             }
-            milli = parse_i64(digits);
+            milli = ParseI64(digits);
         }
     }
     let hms: DateTime = parse(time_part, "HH:mm:ss");
@@ -535,7 +535,7 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
     let milli: int64 = p[6];
     var out: string = "";
     var i: int64 = 0;
-    let n: int64 = pattern.len();
+    let n: int64 = pattern.Len();
     while i < n {
         if starts_at(pattern, i, "yyyy") {
             out += pad4(year);
@@ -553,37 +553,37 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
             out += pad2(month);
             i += 2;
         } else if starts_at(pattern, i, "M") {
-            out += to_string(month);
+            out += ToString(month);
             i += 1;
         } else if starts_at(pattern, i, "dd") {
             out += pad2(day);
             i += 2;
         } else if starts_at(pattern, i, "d") {
-            out += to_string(day);
+            out += ToString(day);
             i += 1;
         } else if starts_at(pattern, i, "HH") {
             out += pad2(hour);
             i += 2;
         } else if starts_at(pattern, i, "H") {
-            out += to_string(hour);
+            out += ToString(hour);
             i += 1;
         } else if starts_at(pattern, i, "hh") {
             out += pad2(twelve_hour(hour));
             i += 2;
         } else if starts_at(pattern, i, "h") {
-            out += to_string(twelve_hour(hour));
+            out += ToString(twelve_hour(hour));
             i += 1;
         } else if starts_at(pattern, i, "mm") {
             out += pad2(minute);
             i += 2;
         } else if starts_at(pattern, i, "m") {
-            out += to_string(minute);
+            out += ToString(minute);
             i += 1;
         } else if starts_at(pattern, i, "ss") {
             out += pad2(second);
             i += 2;
         } else if starts_at(pattern, i, "s") {
-            out += to_string(second);
+            out += ToString(second);
             i += 1;
         } else if starts_at(pattern, i, "SSS") {
             out += pad3(milli);
@@ -592,7 +592,7 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
             out += pad2(milli / 10);
             i += 2;
         } else if starts_at(pattern, i, "S") {
-            out += to_string(milli / 100);
+            out += ToString(milli / 100);
             i += 1;
         } else if starts_at(pattern, i, "EEEE") {
             out += day_name(iso_day_of_week(year, month, day), true);
@@ -601,7 +601,7 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
             out += day_name(iso_day_of_week(year, month, day), false);
             i += 3;
         } else if starts_at(pattern, i, "E") {
-            out += to_string(iso_day_of_week(year, month, day));
+            out += ToString(iso_day_of_week(year, month, day));
             i += 1;
         } else if starts_at(pattern, i, "ZZ") {
             out += offset_text(value.offset_minutes);
@@ -619,7 +619,7 @@ fn format_datetime(value: DateTime, pattern: string) -> string {
         } else if starts_at(pattern, i, "'") {
             let literal: [string] = quoted_literal(pattern, i);
             out += literal[0];
-            i = parse_i64(literal[1]) + 1;
+            i = ParseI64(literal[1]) + 1;
         } else {
             out += slice_or_empty(pattern, i, 1);
             i += 1;
@@ -644,7 +644,7 @@ fn format_duration(millis: int64) -> string {
     let seconds: int64 = rest / 1000;
     let millis_part: int64 = rest % 1000;
     if days > 0 {
-        return sign + to_string(days) + "d " + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
+        return sign + ToString(days) + "d " + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
     }
     return sign + pad2(hours) + ":" + pad2(minutes) + ":" + pad2(seconds) + "." + pad3(millis_part);
 }
@@ -654,19 +654,19 @@ fn pad2(value: int64) -> string {
         return "-" + pad2(-value);
     }
     if value < 10 {
-        return "0" + to_string(value);
+        return "0" + ToString(value);
     }
-    return to_string(value);
+    return ToString(value);
 }
 
 fn pad3(value: int64) -> string {
     if value < 10 {
-        return "00" + to_string(value);
+        return "00" + ToString(value);
     }
     if value < 100 {
-        return "0" + to_string(value);
+        return "0" + ToString(value);
     }
-    return to_string(value);
+    return ToString(value);
 }
 
 fn pad4(value: int64) -> string {
@@ -674,15 +674,15 @@ fn pad4(value: int64) -> string {
         return "-" + pad4(-value);
     }
     if value < 10 {
-        return "000" + to_string(value);
+        return "000" + ToString(value);
     }
     if value < 100 {
-        return "00" + to_string(value);
+        return "00" + ToString(value);
     }
     if value < 1000 {
-        return "0" + to_string(value);
+        return "0" + ToString(value);
     }
-    return to_string(value);
+    return ToString(value);
 }
 
 fn offset_text(minutes: int32) -> string {
@@ -706,29 +706,29 @@ fn offset_text_compact(minutes: int32) -> string {
 }
 
 fn parse_offset(text: string) -> int32 {
-    let s: string = text.trim();
+    let s: string = text.Trim();
     if s == "" || s == "Z" {
         return 0;
     }
     var sign: int64 = 1;
     var body: string = s;
-    if s.starts_with("-") {
+    if s.StartsWith("-") {
         sign = -1;
-        body = s.substr(1, s.len() - 1);
-    } else if s.starts_with("+") {
-        body = s.substr(1, s.len() - 1);
+        body = s.Substr(1, s.Len() - 1);
+    } else if s.StartsWith("+") {
+        body = s.Substr(1, s.Len() - 1);
     }
     var hours: int64 = 0;
     var minutes: int64 = 0;
-    if body.contains(":") {
-        let parts: [string] = body.split(":");
-        hours = parse_i64(parts[0]);
-        minutes = parse_i64(parts[1]);
-    } else if body.len() == 4 {
-        hours = parse_i64(body.substr(0, 2));
-        minutes = parse_i64(body.substr(2, 2));
+    if body.Contains(":") {
+        let parts: [string] = body.Split(":");
+        hours = ParseI64(parts[0]);
+        minutes = ParseI64(parts[1]);
+    } else if body.Len() == 4 {
+        hours = ParseI64(body.Substr(0, 2));
+        minutes = ParseI64(body.Substr(2, 2));
     } else {
-        hours = parse_i64(body);
+        hours = ParseI64(body);
     }
     return (hours * 60 + minutes) as int32 * (sign as int32);
 }
@@ -738,7 +738,7 @@ fn parse_fixed(text: string, start: int64, count: int64) -> int64 {
     if part == "" {
         return 0;
     }
-    return parse_i64(part);
+    return ParseI64(part);
 }
 
 fn parse_variable(text: string, start: int64, max: int64) -> int64 {
@@ -766,31 +766,31 @@ fn slice_or_empty(text: string, start: int64, count: int64) -> string {
     if start < 0 || count < 0 {
         return "";
     }
-    if start + count > text.len() {
+    if start + count > text.Len() {
         return "";
     }
-    return text.substr(start as int32, count as int32);
+    return text.Substr(start as int32, count as int32);
 }
 
 fn starts_at(text: string, start: int64, token: string) -> bool {
-    if start < 0 || start + token.len() > text.len() {
+    if start < 0 || start + token.Len() > text.Len() {
         return false;
     }
-    return slice_or_empty(text, start, token.len()) == token;
+    return slice_or_empty(text, start, token.Len()) == token;
 }
 
 fn quoted_literal(pattern: string, start: int64) -> [string] {
     var i: int64 = start + 1;
     var value: string = "";
-    while i < pattern.len() {
+    while i < pattern.Len() {
         let ch: string = slice_or_empty(pattern, i, 1);
         if ch == "'" {
-            return [value, to_string(i)];
+            return [value, ToString(i)];
         }
         value += ch;
         i += 1;
     }
-    return [value, to_string(pattern.len())];
+    return [value, ToString(pattern.Len())];
 }
 
 fn month_name(month: int64, full: bool) -> string {

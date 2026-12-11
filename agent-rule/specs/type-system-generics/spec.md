@@ -40,11 +40,11 @@
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::Array/List/Map/Set/Queue/Struct`）、`ast.rs`（`TypeRefKind::Named { args }`）
 - 约束：泛型形参仅限上述内置容器；`Map` 必须有两个类型实参，其余容器必须有一个；结构体类型以 `key`（`模块::名`）登记到 `StructDef`。
-- 约束：容器构造由内置函数 `list.new()` / `map.new()` / `set.new()` / `queue.new()` 产生（见 [`../interpreter/spec.md`](../interpreter/spec.md) 内置方法分派）。
+- 约束：容器构造由内置函数 `List.New()` / `Map.New()` / `Set.New()` / `Queue.New()` 产生（见 [`../interpreter/spec.md`](../interpreter/spec.md) 内置方法分派）。
 
 #### 场景
-- **Given** `let xs: List<int> = list.new();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
-- **Given** `let scores: Map<string, int> = map.new(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
+- **Given** `let xs: List<int> = List.New();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
+- **Given** `let scores: Map<string, int> = Map.New(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
 - **Given** `struct P { x: float64, y: float64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
 
 ### R3-literal-types — LitInt / LitFloat 仅检查期存在 [implemented]
@@ -56,7 +56,7 @@
 
 #### 场景
 - **Given** `let v = 42;`，**When** 检查，**Then** 初始化表达式的字面量类型在 `declare` 前被 `settle_literal` 消解为 `int64`。
-- **Given** 运行期 `reflect.type_of(1)`，**When** 求值，**Then** 返回 `int64`，不返回字面量文本。
+- **Given** 运行期 `Reflect.TypeOf(1)`，**When** 求值，**Then** 返回 `int64`，不返回字面量文本。
 
 ### R4-integer-wrap — 整数收窄与回绕语义 [implemented]
 
@@ -79,7 +79,7 @@
 
 #### 场景
 - **Given** `let name = "wang";`，**When** 运行 `examples\hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
-- **Given** `let xs = list.new();`（无标注），**When** 检查，**Then** 诊断要求补 `List<int>` 之类的标注，而非静默通过。
+- **Given** `let xs = List.New();`（无标注），**When** 检查，**Then** 诊断要求补 `List<int>` 之类的标注，而非静默通过。
 
 ### R6-struct-literal — 结构体字面量字段完整性校验 [implemented]
 
@@ -115,7 +115,7 @@
 - 约束：泛型实例化仍走 `agent-rule/changes/<change-id>/` 流程扩展。
 
 #### 场景（当前已通过）
-- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `io.println(b.get())`，**Then** 都输出 `42`。
+- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `Io.Println(b.get())`，**Then** 都输出 `42`。
 - **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<int, int>`，**Then** 检查与执行成功。
 
 ### R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
@@ -134,16 +134,16 @@
 - 任意类型 MUST 可隐式赋给 `any`。
 - `any` MUST NOT 隐式赋给具体类型；必须写 `value as T`。
 - `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。
-- `reflect.is_type(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
+- `Reflect.IsType(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
 - 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
 
-- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`codegen.rs`（`w_cast_checked` / `w_cast_object` / `w_cast_interface`）、`builtins.rs`（`reflect.is_type`）
+- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`codegen.rs`（`w_cast_checked` / `w_cast_object` / `w_cast_interface`）、`builtins.rs`（`Reflect.IsType`）
 - 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
 
 #### 场景
 - **Given** `let boxed: any = 42; let n = boxed as int;`，**When** 运行，**Then** `n == 42`。
 - **Given** `let boxed: any = 42; let s = boxed as string;`，**When** 运行，**Then** 解释器与 AOT 都报 `cannot cast`。
-- **Given** `let boxed: any = new Circle { ... };` 且 `Circle implements Shape`，**When** `boxed as Shape` 并调用接口方法，**Then** 动态分派成功，`reflect.is_type(boxed, "Shape")` 为 `true`。
+- **Given** `let boxed: any = new Circle { ... };` 且 `Circle implements Shape`，**When** `boxed as Shape` 并调用接口方法，**Then** 动态分派成功，`Reflect.IsType(boxed, "Shape")` 为 `true`。
 
 ### R11-readonly-field — `readonly` 字段 [implemented]
 
@@ -151,7 +151,7 @@ class 字段 SHALL 支持 `readonly name: Type;`：
 
 - `new Class { ... }` MUST 允许初始化 readonly 字段。
 - 初始化后任何赋值/复合赋值 MUST 在检查期报 `field ... is readonly`。
-- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。`reflect.field_set` 在解释器与 AOT 生成代码中也会拒绝 readonly 字段，与直接赋值一致。
+- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。`Reflect.FieldSet` 在解释器与 AOT 生成代码中也会拒绝 readonly 字段，与直接赋值一致。
 
 - 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）、`builtins.rs` / `wang2cpp_runtime.hpp`（反射写入校验）
 - 回归：`readonly_fields_are_immutable_after_construction`、`readonly_fields_cannot_be_mutated_through_reflect`。
@@ -173,11 +173,11 @@ class 字段 SHALL 支持 `readonly name: Type;`：
 - 回归：`read_only_collections_expose_queries_but_reject_mutation`。
 
 #### 场景
-- **Given** `let xs: List<int> = list.new(); let ro: ReadOnlyList<int> = xs;`，**When** `ro.len()` / `ro.where(is_even)`，**Then** 查询成功。
+- **Given** `let xs: List<int> = List.New(); let ro: ReadOnlyList<int> = xs;`，**When** `ro.len()` / `ro.where(is_even)`，**Then** 查询成功。
 - **Given** 同上，**When** `ro.push(4);`，**Then** 检查期报 `mutates a ReadOnlyList`。
 - **Given** `Map<string, int>` 赋给 `ReadOnlyMap<string, int>`，**When** `set` / `remove` / `clear`，**Then** 检查期拒绝；`get/has/keys/values` 可用。
 
 
 #### 场景（当前已通过）
-- **Given** `fn identity<T>(value: T) -> T { return value; }`，**When** `io.println(identity(42))`，**Then** 输出 `42`。
+- **Given** `fn identity<T>(value: T) -> T { return value; }`，**When** `Io.Println(identity(42))`，**Then** 输出 `42`。
 - **Given** `fn first<T, U>(left: T, right: U) -> T`，**When** `first(7, "ignored")`，**Then** 返回 `7`，解释器与 AOT 一致。

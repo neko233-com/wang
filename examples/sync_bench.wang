@@ -1,0 +1,137 @@
+// std.sync concurrency micro-benchmark.
+//   wang run examples/sync_bench.wang            (interpreter)
+//
+// Scale knobs are fixed so both backends run the same workload.
+// The interpreter is cooperative-scheduled; its numbers are a correctness
+// cross-check, NOT a throughput baseline.
+
+import os;
+
+fn i64v(r: json) -> int64 { return Json.AsI64(Json.Get(r, "value")); }
+fn boolv(r: json) -> bool { return Json.AsBool(Json.Get(r, "value")); }
+
+fn cas_worker(atom: int64, rounds: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < rounds {
+        var cur: int64 = i64v(Sys.SyncAtomI64Load(atom, "seq_cst"));
+        var ok: bool = boolv(Sys.SyncAtomI64Cas(atom, cur, cur + 1, "seq_cst"));
+        while ok == false {
+            cur = i64v(Sys.SyncAtomI64Load(atom, "seq_cst"));
+            ok = boolv(Sys.SyncAtomI64Cas(atom, cur, cur + 1, "seq_cst"));
+        }
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+fn mutex_worker(mh: int64, counter: int64, rounds: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < rounds {
+        Sys.SyncMutexLock(mh, 1000);
+        i64v(Sys.SyncAtomI64Add(counter, 1, "seq_cst"));
+        Sys.SyncMutexUnlock(mh);
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+fn reader_worker(rw: int64, stop: int64, ch: Channel<int>) {
+    while boolv(Sys.SyncAtomBoolLoad(stop, "seq_cst")) == false {
+        Sys.SyncRlock(rw, 500);
+        Sys.SyncRunlock(rw);
+    }
+    ch.Send(1);
+}
+
+fn main() {
+    let WORKERS: int64 = 8;
+    let ROUNDS_PER_WORKER: int64 = 20000;
+    let REPEAT: int64 = 5;
+
+    var k: int64 = 0;
+    var mismatches: int64 = 0;
+    var t0: int64 = os.now_ms();
+    var rep: int64 = 0;
+    while rep < REPEAT {
+        let atom: int64 = i64v(Sys.SyncAtomI64New(0));
+        let ch: Channel<int> = Channel.Create(8);
+        k = 0;
+        while k < WORKERS {
+            let t: Task = Task.Launch(cas_worker, atom, ROUNDS_PER_WORKER, ch);
+            k += 1;
+        }
+        k = 0;
+        while k < WORKERS {
+            ch.Receive();
+            k += 1;
+        }
+        if i64v(Sys.SyncAtomI64Load(atom, "seq_cst")) != WORKERS * ROUNDS_PER_WORKER {
+            mismatches += 1;
+        }
+        rep += 1;
+    }
+    var cas_ms: int64 = os.now_ms() - t0;
+    var cas_ops: int64 = WORKERS * ROUNDS_PER_WORKER * REPEAT;
+    var cas_ops_per_s: int64 = 0;
+    if cas_ms > 0 {
+        cas_ops_per_s = (cas_ops * 1000) / cas_ms;
+    }
+    Io.Println("metric1 cas_rounds={REPEAT} mismatches={mismatches} expect={WORKERS * ROUNDS_PER_WORKER}");
+
+    // Metric 2: mutex counter, multithreaded equals single-threaded.
+    let mh: int64 = i64v(Sys.SyncMutexNew());
+    let counter: int64 = i64v(Sys.SyncAtomI64New(0));
+    let ch2: Channel<int> = Channel.Create(8);
+    k = 0;
+    while k < WORKERS {
+        let t: Task = Task.Launch(mutex_worker, mh, counter, ROUNDS_PER_WORKER, ch2);
+        k += 1;
+    }
+    k = 0;
+    while k < WORKERS {
+        ch2.Receive();
+        k += 1;
+    }
+    var mt: int64 = i64v(Sys.SyncAtomI64Load(counter, "seq_cst"));
+    var single: int64 = WORKERS * ROUNDS_PER_WORKER;
+    var match: int64 = 0;
+    if mt == single { match = 1; }
+    Io.Println("metric2 mutex_counter={mt} single_threaded={single} match={match}");
+
+    // Metric 3: rwlock, 8 readers + 1 writer, writer max wait.
+    let rwh: int64 = i64v(Sys.SyncRwlockNew());
+    let stop: int64 = i64v(Sys.SyncAtomBoolNew(false));
+    let ch3: Channel<int> = Channel.Create(8);
+    k = 0;
+    while k < WORKERS {
+        let t: Task = Task.Launch(reader_worker, rwh, stop, ch3);
+        k += 1;
+    }
+    var w0: int64 = os.now_ms();
+    var got: bool = boolv(Sys.SyncWlock(rwh, 1000));
+    var writer_wait: int64 = os.now_ms() - w0;
+    var got_i: int64 = 0;
+    if got { got_i = 1; }
+    Sys.SyncWunlock(rwh);
+    Sys.SyncAtomBoolStore(stop, true, "seq_cst");
+    k = 0;
+    while k < WORKERS {
+        ch3.Receive();
+        k += 1;
+    }
+    Io.Println("metric3 rwlock_writer_got={got_i} writer_wait_ms={writer_wait}");
+
+    // Metric 4: self-relock must time out, not hang.
+    let dm: int64 = i64v(Sys.SyncMutexNew());
+    boolv(Sys.SyncMutexLock(dm, 1000));
+    var d0: int64 = os.now_ms();
+    var relocked: bool = boolv(Sys.SyncMutexLock(dm, 200));
+    var relock_ms: int64 = os.now_ms() - d0;
+    var relock_i: int64 = 0;
+    if relocked { relock_i = 1; }
+    Sys.SyncMutexUnlock(dm);
+    Io.Println("metric4 relock_got={relock_i} relock_ms={relock_ms} timeout_ms=200");
+
+    // Metric 5: throughput summary for the CAS workload.
+    Io.Println("metric5 cas_ops={cas_ops} cas_ms={cas_ms} cas_ops_per_s={cas_ops_per_s}");
+}

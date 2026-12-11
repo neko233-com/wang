@@ -44,7 +44,7 @@ fn read_str(out: &WangValue) -> String {
 fn eval_runs_main_and_captures_output() {
     let mut e = engine(false);
     let status = e.eval(
-        "fn main() { io.println(\"hello embed\"); }",
+        "fn main() { Io.Println(\"hello embed\"); }",
         std::ptr::null_mut(),
     );
     assert_eq!(status, WangStatus::Ok);
@@ -74,7 +74,7 @@ fn two_instances_are_isolated() {
     // Output buffers are per-engine too.
     let mut c = engine(false);
     let mut d = engine(false);
-    c.eval("fn main() { io.println(\"from-c\"); }", std::ptr::null_mut());
+    c.eval("fn main() { Io.Println(\"from-c\"); }", std::ptr::null_mut());
     assert!(c.host_out().contains("from-c"));
     assert!(d.host_out().is_empty());
 }
@@ -219,7 +219,7 @@ fn single_thread_runs_channel_program_and_degrades_sleep() {
     let mut e = engine(true);
     assert!(e.single_thread());
 
-    let src = "fn ping() -> int64 {\n    let ch: Channel<int64> = channel.create(2);\n    ch.send(1);\n    ch.send(2);\n    let a = ch.tryReceive();\n    let b = ch.tryReceive();\n    return (a as int64) + (b as int64);\n}";
+    let src = "fn ping() -> int64 {\n    let ch: Channel<int64> = Channel.Create(2);\n    ch.Send(1);\n    ch.Send(2);\n    let a = ch.TryReceive();\n    let b = ch.TryReceive();\n    return (a as int64) + (b as int64);\n}";
     e.eval(src, std::ptr::null_mut());
     let mut out = WangValue::default();
     let status = e.call(None, "ping", &[], &mut out);
@@ -228,7 +228,7 @@ fn single_thread_runs_channel_program_and_degrades_sleep() {
 
     // sleep_ms must not block the host thread in single-thread mode.
     let start = Instant::now();
-    let status = e.eval("fn main() { time.sleep_ms(80); }", std::ptr::null_mut());
+    let status = e.eval("fn main() { Time.SleepMs(80); }", std::ptr::null_mut());
     let elapsed = start.elapsed();
     assert_eq!(status, WangStatus::Ok);
     assert!(elapsed.as_millis() < 80, "elapsed {elapsed:?}");
@@ -342,7 +342,7 @@ fn host_map_and_obj_values_roundtrip() {
 fn wang_returned_list_is_readable_by_handle() {
     let mut e = engine(false);
     e.eval(
-        "fn make() -> List<int64> { let l: List<int64> = list.new(); l.push(5); l.push(7); l.push(9); return l; }",
+        "fn make() -> List<int64> { let l: List<int64> = List.New(); l.Push(5); l.Push(7); l.Push(9); return l; }",
         std::ptr::null_mut(),
     );
     let mut out = WangValue::default();
@@ -362,7 +362,7 @@ fn wang_returned_list_is_readable_by_handle() {
 #[test]
 fn container_handle_argument_reaches_wang() {
     let mut e = engine(false);
-    e.eval("fn sum(items: List<int64>) -> int64 { var acc: int64 = 0; var i: int64 = 0; while i < items.len() { acc += items.get(i as int32); i += 1; } return acc; }", std::ptr::null_mut());
+    e.eval("fn sum(items: List<int64>) -> int64 { var acc: int64 = 0; var i: int64 = 0; while i < items.Len() { acc += items.Get(i as int32); i += 1; } return acc; }", std::ptr::null_mut());
 
     let handle = e.value_register(wang_core::value::Value::list(vec![
         wang_core::value::Value::Int(10),

@@ -1,0 +1,25 @@
+// Frame arena: bump allocation for short-lived data. `end()` releases every
+// slot of the frame in one pass; handles into a released arena report an error
+// instead of reading freed memory.
+//
+//   wang run examples/ownership_arena.wang
+
+fn main() {
+    let frame = Arena.Begin();
+    let r0: arenaref<string> = frame.Alloc("tmp-a");
+    let r1: arenaref<string> = frame.Alloc("tmp-b");
+    Io.Println("len = {frame.Len()}, r0 = {r0.Get()}, r1 = {r1.Get()}");
+
+    // Nested frames release in LIFO order.
+    {
+        let inner = Arena.Begin();
+        inner.Alloc(1);
+        Io.Println("inner len = {inner.Len()}");
+        inner.End();
+    }
+
+    frame.End();
+    Io.Println("after end len = {frame.Len()}");
+    // r0.get() after end() is a runtime error: the slot was released.
+    Io.Println("arena sample ok");
+}

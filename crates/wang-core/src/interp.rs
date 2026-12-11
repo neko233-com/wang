@@ -94,6 +94,9 @@ pub(crate) enum SendValue {
     /// identity lives in a process-wide registry; only the numeric id crosses
     /// the thread boundary.
     Handle { name: String, id: i64 },
+    /// Cross-thread strong reference (`arc<T>`). The `Arc` itself is
+    /// `Send + Sync`; the inner payload is the Send-safe [`Shared`] subset.
+    Arc(std::sync::Arc<std::sync::Mutex<crate::value::Shared>>),
 }
 
 impl SendValue {
@@ -132,6 +135,7 @@ impl SendValue {
                     object.name
                 ));
             }
+            Value::Arc(inner) => SendValue::Arc(inner.clone()),
             other => {
                 return Err(format!(
                     "coroutine arguments must be copyable scalars or arrays, found `{}`",
@@ -156,6 +160,7 @@ impl SendValue {
                 name,
                 fields: vec![("id".to_string(), Value::Int(id))],
             }),
+            SendValue::Arc(inner) => Value::Arc(inner),
         }
     }
 }
@@ -725,6 +730,9 @@ impl<H: Host> Vm<H> {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
         if f.is_extern {
+            if f.dll.is_some() {
+                return crate::ffi::call_dll(&f, &args, call_span);
+            }
             return self
                 .host
                 .call_extern(&f.name, &args)
@@ -1077,6 +1085,7 @@ impl<H: Host> Vm<H> {
             module: target_module,
             name,
             is_extern,
+            dll: _,
         } = self.resolution(call.id)
         else {
             return Err(RuntimeError::new(
@@ -1236,6 +1245,7 @@ impl<H: Host> Vm<H> {
                 }
                 Ok(Value::str(out))
             }
+            ExprKind::BytesLit(data) => Ok(Value::bytes(data.clone())),
             ExprKind::Ident(name) => {
                 for scope in scopes.iter().rev() {
                     if let Some(value) = scope.get(name) {
@@ -1428,6 +1438,31 @@ impl<H: Host> Vm<H> {
                         }
                         Ok(items[i as usize].clone())
                     }
+                    Value::Bytes(data) => {
+                        let d = data.borrow();
+                        if i < 0 || i as usize >= d.len() {
+                            return Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                format!("byte[] index {} out of bounds (length {})", i, d.len()),
+                            ));
+                        }
+                        Ok(Value::Int(d[i as usize] as i64))
+                    }
+                    Value::MemView(view) => {
+                        let d = view.data.borrow();
+                        if i < 0 || i as usize >= view.len {
+                            return Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                format!(
+                                    "memview index {} out of bounds (view length {})",
+                                    i, view.len
+                                ),
+                            ));
+                        }
+                        Ok(Value::Int(d[view.offset + i as usize] as i64))
+                    }
                     other => Err(RuntimeError::new(
                         module,
                         expr.span,
@@ -1585,6 +1620,35 @@ impl<H: Host> Vm<H> {
                             ));
                         }
                         items[i as usize] = value;
+                        Ok(())
+                    }
+                    Value::Bytes(data) => {
+                        let mut d = data.borrow_mut();
+                        if i < 0 || i as usize >= d.len() {
+                            return Err(RuntimeError::new(
+                                module,
+                                target.span,
+                                format!("byte[] index {} out of bounds (length {})", i, d.len()),
+                            ));
+                        }
+                        let byte = value.as_u64().unwrap_or(0) as u8;
+                        d[i as usize] = byte;
+                        Ok(())
+                    }
+                    Value::MemView(view) => {
+                        let mut d = view.data.borrow_mut();
+                        if i < 0 || i as usize >= view.len {
+                            return Err(RuntimeError::new(
+                                module,
+                                target.span,
+                                format!(
+                                    "memview index {} out of bounds (view length {})",
+                                    i, view.len
+                                ),
+                            ));
+                        }
+                        let byte = value.as_u64().unwrap_or(0) as u8;
+                        d[view.offset + i as usize] = byte;
                         Ok(())
                     }
                     other => Err(RuntimeError::new(
@@ -1819,6 +1883,9 @@ fn checked_any_cast(
         },
         Type::Str => matches!(value, Value::Str(_)),
         Type::Json => matches!(value, Value::Json(_)),
+        Type::Bytes => matches!(value, Value::Bytes(_)),
+        Type::MemView => matches!(value, Value::MemView(_)),
+        Type::Ptr => matches!(value, Value::Ptr(_)),
         Type::Array(_) => matches!(value, Value::Array(_)),
         Type::List(_) | Type::ReadOnlyList(_) => {
             matches!(value, Value::List(_) | Value::Array(_))
@@ -1830,6 +1897,11 @@ fn checked_any_cast(
             Value::Obj(obj) => obj.borrow().name == "Channel",
             _ => false,
         },
+        Type::Rc(_) => matches!(value, Value::Rc(_)),
+        Type::Arc(_) => matches!(value, Value::Arc(_)),
+        Type::Weak(_) => matches!(value, Value::WeakRc(_) | Value::WeakArc(_)),
+        Type::Arena => matches!(value, Value::Arena(_)),
+        Type::ArenaRef(_) => matches!(value, Value::ArenaRef(_)),
         Type::Task => match &value {
             Value::Obj(obj) => obj.borrow().name == "Task",
             _ => false,
@@ -1881,12 +1953,18 @@ fn default_value(ty: &Type) -> Value {
         Type::Float(_) => Value::Float(0.0),
         Type::Str => Value::str(""),
         Type::Json => Value::json(serde_json::Value::Null),
+        Type::Bytes => Value::bytes(Vec::new()),
+        Type::MemView => Value::Void,
+        Type::Ptr => Value::Void,
         Type::Array(_) => Value::array(Vec::new()),
         Type::List(_) => Value::list(Vec::new()),
         Type::Map(_, _) => Value::map(Vec::new()),
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
         Type::Channel(_) | Type::Task | Type::Cancellation => Value::Void,
+        Type::Rc(_) | Type::Arc(_) | Type::Weak(_) | Type::Arena | Type::ArenaRef(_) => {
+            Value::Void
+        }
         Type::ReadOnlyList(_) => Value::list(Vec::new()),
         Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
         Type::ReadOnlySet(_) => Value::set(Vec::new()),
@@ -1968,6 +2046,11 @@ fn migrate_hot_value(
         }
         (Type::Set(_), Value::Set(_)) | (Type::ReadOnlySet(_), Value::Set(_)) => Ok(old.clone()),
         (Type::Queue(_), Value::Queue(_)) => Ok(old.clone()),
+        (Type::Rc(_), Value::Rc(_))
+        | (Type::Arc(_), Value::Arc(_))
+        | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_))
+        | (Type::Arena, Value::Arena(_))
+        | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
         (Type::Struct(key), Value::Obj(object)) => {
             migrate_object(project, key, object, path)
         }

@@ -1,73 +1,75 @@
 import datetime;
 import cron;
 import fs;
+import io;
 import os;
+import server;
 
 @test
 fn test_arithmetic() {
-    assert_eq(1 + 2 * 3, 7);
-    assert(10 / 2 == 5);
+    AssertEq(1 + 2 * 3, 7);
+    Assert(10 / 2 == 5);
 }
 
 @test
 fn test_strings() {
     let name = "wang";
-    assert(name.starts_with("wa"));
-    assert_eq(name.to_upper(), "WANG");
+    Assert(name.StartsWith("wa"));
+    AssertEq(name.ToUpper(), "WANG");
 }
 
 @test
 fn test_containers() {
-    let xs: List<int> = list.new();
-    xs.push(1);
-    xs.push(2);
-    xs.push(3);
-    assert_eq(xs.len(), 3);
-    assert_eq(xs.pop(), 3);
+    let xs: List<int> = List.New();
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(3);
+    AssertEq(xs.Len(), 3);
+    AssertEq(xs.Pop(), 3);
 
-    let m: Map<string, int> = map.new();
-    m.set("a", 1);
-    assert(m.has("a"));
-    assert_eq(m.get("a"), 1);
+    let m: Map<string, int> = Map.New();
+    m.Set("a", 1);
+    Assert(m.Has("a"));
+    AssertEq(m.Get("a"), 1);
 }
 
 @test
 fn test_arrays() {
     let xs = [1, 2, 3];
-    assert_eq(xs[1], 2);
+    AssertEq(xs[1], 2);
     let mixed = [1, 2.5, 3];
-    assert(mixed[0] + mixed[1] == 3.5);
+    Assert(mixed[0] + mixed[1] == 3.5);
 }
 
 @test
 fn test_json_yaml() {
-    let doc = json.parse(r#"{"ok":true,"n":3}"#);
-    assert(json.as_bool(json.get(doc, "ok")));
-    assert_eq(json.as_i64(json.get(doc, "n")), 3);
+    let doc = Json.Parse(r#"{"ok":true,"n":3}"#);
+    Assert(Json.AsBool(Json.Get(doc, "ok")));
+    AssertEq(Json.AsI64(Json.Get(doc, "n")), 3);
 
-    let cfg = yaml.parse("name: wang\n");
-    assert_eq(json.as_string(json.get(cfg, "name")), "wang");
+    let cfg = Yaml.Parse("name: wang\n");
+    AssertEq(Json.AsString(Json.Get(cfg, "name")), "wang");
 }
 @test
 fn test_assert_ne() {
-    assert_ne(1, 2);
-    assert_ne("wang", "go");
+    AssertNe(1, 2);
+    AssertNe("wang", "go");
 }
 
 @test
 fn test_datetime_is_builtin() {
     let leap = datetime.of_at(2024, 2, 29, 12, 34, 56, 480);
-    assert_eq(leap.format("yyyy-MM-dd HH:mm:ss ZZ"), "2024-02-29 12:34:56 +08:00");
-    assert_eq(leap.to_iso8601(), "2024-02-29T12:34:56+08:00");
-    assert_eq(leap.plus_days(1).to_date_string(), "2024-03-01");
-    assert_eq(datetime.parse_iso("2024-02-29T12:34:56Z").to_epoch_ms(), 1709210096000);
+    AssertEq(leap.format("yyyy-MM-dd HH:mm:ss ZZ"), "2024-02-29 12:34:56 +08:00");
+    AssertEq(leap.to_iso8601(), "2024-02-29T12:34:56+08:00");
+    AssertEq(leap.plus_days(1).to_date_string(), "2024-03-01");
+    AssertEq(datetime.parse_iso("2024-02-29T12:34:56Z").to_epoch_ms(), 1709210096000);
 }
 
 @test
 fn test_cron_is_builtin() {
     let schedule = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
-    assert(schedule.matches_date(2026, 12, 7, 9, 30));
-    assert_eq(schedule.next_after(1796607000000), 1796607900000);
+    Assert(schedule.matches_date(2026, 12, 7, 9, 30));
+    AssertEq(schedule.next_after(1796607000000), 1796607900000);
 }
 
 @test
@@ -75,27 +77,27 @@ fn test_fs_os_smoke() {
     let dir = fs.temp_dir("smoke");
     let path = fs.join(dir, "note.txt");
     fs.write_text(path, "wang");
-    assert_eq(fs.read_text(path), "wang");
-    assert(fs.exists(path));
-    assert(os.cwd().len() > 0);
-    assert(os.platform() == "windows" || os.platform() == "linux" || os.platform() == "macos");
+    AssertEq(fs.read_text(path), "wang");
+    Assert(fs.exists(path));
+    Assert(os.cwd().Len() > 0);
+    Assert(os.platform() == "windows" || os.platform() == "linux" || os.platform() == "macos");
 }
 
 @skip
 @test
 fn test_skipped() {
-    assert(false);
+    Assert(false);
 }
 @test
 fn test_json_put_keeps_nested_values() {
-    let inner = json.array();
-    json.push(inner, json.from_string("x"));
-    let outer = json.object();
-    json.put(outer, "items", inner);
-    json.put(outer, "count", json.from_i64(1));
-    assert_eq(json.len(json.get(outer, "items")), 1);
-    assert_eq(json.as_string(json.get(outer, "items[0]")), "x");
-    assert_eq(json.as_i64(json.get(outer, "count")), 1);
+    let inner = Json.Array();
+    Json.Push(inner, Json.FromString("x"));
+    let outer = Json.Object();
+    Json.Put(outer, "items", inner);
+    Json.Put(outer, "count", Json.FromI64(1));
+    AssertEq(Json.Len(Json.Get(outer, "items")), 1);
+    AssertEq(Json.AsString(Json.Get(outer, "items[0]")), "x");
+    AssertEq(Json.AsI64(Json.Get(outer, "count")), 1);
 }
 
 class ReflectProbe {
@@ -108,52 +110,52 @@ class ReflectProbe {
 
 @test
 fn sha1_matches_rfc3174_vector() {
-    assert_eq(crypto.sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
-    assert_eq(crypto.sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    AssertEq(Crypto.Sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    AssertEq(Crypto.Sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
 }
 
 @test
 fn reflect_new_zeroes_fields_and_field_set_writes() {
-    let probe: ReflectProbe = reflect.new("ReflectProbe") as ReflectProbe;
-    assert_eq(probe.id, 0);
-    assert_eq(probe.name, "");
-    assert(!probe.alive);
-    assert_eq(probe.score, 0.0);
-    assert_eq(probe.tags.len(), 0);
-    assert(reflect.field_set(probe, "name", "Neko"));
-    assert(reflect.field_set(probe, "id", 7));
-    assert(!reflect.field_set(probe, "missing", 1));
-    assert_eq(probe.name, "Neko");
-    assert_eq(probe.id, 7);
-    assert_eq(reflect.type_of(probe), "ReflectProbe");
+    let probe: ReflectProbe = Reflect.New("ReflectProbe") as ReflectProbe;
+    AssertEq(probe.id, 0);
+    AssertEq(probe.name, "");
+    Assert(!probe.alive);
+    AssertEq(probe.score, 0.0);
+    AssertEq(probe.tags.Len(), 0);
+    Assert(Reflect.FieldSet(probe, "name", "Neko"));
+    Assert(Reflect.FieldSet(probe, "id", 7));
+    Assert(!Reflect.FieldSet(probe, "missing", 1));
+    AssertEq(probe.name, "Neko");
+    AssertEq(probe.id, 7);
+    AssertEq(Reflect.TypeOf(probe), "ReflectProbe");
 }
 
 @test
 fn test_channel_round_trip() {
-    let ch: Channel<int> = channel.create(1);
+    let ch: Channel<int> = Channel.Create(1);
     wang func channel_worker(ch);
-    assert_eq(ch.receive(), 21);
-    ch.close();
-    assert(ch.isClosed());
+    AssertEq(ch.Receive(), 21);
+    ch.Close();
+    Assert(ch.IsClosed());
 }
 
 fn channel_worker(ch: Channel<int>) {
-    ch.send(21);
+    ch.Send(21);
 }
 
 @test
 fn test_task_cancel() {
-    let token = cancel.token();
-    let task: Task = task.launch_with(token, task_spin, token);
-    time.sleep_ms(5);
-    token.cancel();
-    assert(!task.join());
-    assert(task.isCancelled());
+    let token = Cancel.Token();
+    let task: Task = Task.LaunchWith(token, task_spin, token);
+    Time.SleepMs(5);
+    token.Cancel();
+    Assert(!task.Join());
+    Assert(task.IsCancelled());
 }
 
 fn task_spin(token: CancellationToken) {
     while (true) {
-        time.sleep_ms(1);
+        Time.SleepMs(1);
     }
 }
 
@@ -167,7 +169,36 @@ fn test_string_concat_churn() {
         s = s + "ab";
         i += 1;
     }
-    assert_eq(s.len(), 128);
-    assert(s.starts_with("ab"));
-    assert(s.ends_with("ab"));
+    AssertEq(s.Len(), 128);
+    Assert(s.StartsWith("ab"));
+    Assert(s.EndsWith("ab"));
+}
+
+@test
+fn test_io_handle_roundtrip() {
+    let dir = fs.temp_dir("io-smoke");
+    let path = fs.join(dir, "smoke.txt");
+    let h = io.open(path, "w");
+    io.write(h, "io ");
+    io.write(h, "smoke");
+    io.close(h);
+    AssertEq(io.read_all(path), "io smoke");
+
+    let r = io.open(path, "r");
+    io.seek(r, 3, 0);
+    AssertEq(io.read(r, 16), "smoke");
+    io.close(r);
+}
+
+@test
+fn test_server_echo_smoke() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    let payload: bytes = b"smoke";
+    let reply = client.call(payload);
+    AssertEq(reply.Len(), 5);
+    AssertEq(reply[0], 115);
+    client.close();
+    server.shutdown(srv, 1000);
 }

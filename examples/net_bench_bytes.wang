@@ -1,0 +1,146 @@
+// Zero-copy byte socket throughput + latency benchmark. Run:
+//   wang run examples/net_bench_bytes.wang
+//
+// All numbers below come from the **interpreter** (the native AOT backend does
+// not lower byte[]/memview yet, see docs/net.md §边界). Loopback only.
+//
+// Modes:
+//   - bytes-reuse : fixed preallocated buffers reused every chunk (zero-copy path)
+//   - bytes-alloc : a new byte[] is allocated per chunk (proxy allocation cost)
+//   - hex-legacy  : legacy tcp_send_hex / tcp_recv_hex string/hex path
+//
+// Latency: 64 B ping-pong, 1000 samples, P50/P99 in microseconds.
+
+let CHUNK = 65536;
+let MIB = 1048576;
+
+fn fill_pattern(p: bytes) {
+    for i in 0..p.Len() {
+        p[i] = 32 + (i % 94);
+    }
+}
+
+fn mbps(bytes_moved: int64, us: int64) -> float64 {
+    if us <= 0 {
+        return 0.0;
+    }
+    let mb = bytes_moved as float64 / 1048576.0;
+    let sec = us as float64 / 1000000.0;
+    return mb / sec;
+}
+
+// New byte path, reused buffers (the zero-copy happy path).
+fn bench_bytes_reuse(client: int64, server: int64, pattern: bytes, size: int64, chunk: int64) -> int64 {
+    var dst: bytes = Bytes.New(chunk);
+    var dst2: bytes = Bytes.New(chunk);
+    var loops = size / chunk;
+    var t0 = Time.NowUs();
+    for k in 0..loops {
+        Net.TcpSendBytes(client, pattern.View());
+        var rn = Net.TcpRecvInto(server, dst, 0, chunk);
+        Net.TcpSendBytes(server, dst.View().Sub(0, rn));
+        Net.TcpRecvInto(client, dst2, 0, chunk);
+    }
+    return Time.NowUs() - t0;
+}
+
+// New byte path, fresh buffer allocated per chunk (allocation proxy metric).
+fn bench_bytes_alloc(client: int64, server: int64, pattern: bytes, size: int64, chunk: int64) -> int64 {
+    var dst: bytes = Bytes.New(chunk);
+    var dst2: bytes = Bytes.New(chunk);
+    var loops = size / chunk;
+    var t0 = Time.NowUs();
+    for k in 0..loops {
+        var q: bytes = pattern.Slice(0, chunk as int32);
+        Net.TcpSendBytes(client, q);
+        var rn = Net.TcpRecvInto(server, dst, 0, chunk);
+        Net.TcpSendBytes(server, dst.View().Sub(0, rn));
+        Net.TcpRecvInto(client, dst2, 0, chunk);
+    }
+    return Time.NowUs() - t0;
+}
+
+// Legacy hex-string path: hex encode on send, hex decode on recv.
+fn bench_hex_legacy(client: int64, server: int64, pattern: bytes, size: int64, chunk: int64) -> int64 {
+    var loops = size / chunk;
+    var t0 = Time.NowUs();
+    for k in 0..loops {
+        let text: string = pattern.AsString();
+        let hex: string = Crypto.HexEncode(text);
+        Net.TcpSendHex(client, hex);
+        let back1: string = Net.TcpRecvHex(server, (chunk * 2) as int32);
+        Net.TcpSendHex(server, back1);
+        Net.TcpRecvHex(client, (chunk * 2) as int32);
+    }
+    return Time.NowUs() - t0;
+}
+
+fn sort_list(a: List<int64>, n: int32) {
+    var i: int32 = 1;
+    while i < n {
+        var key = a.Get(i);
+        var j: int32 = i - 1;
+        while j >= 0 && a.Get(j) > key {
+            a.Set(j + 1, a.Get(j));
+            j = j - 1;
+        }
+        a.Set(j + 1, key);
+        i = i + 1;
+    }
+}
+
+fn main() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+    let client = Net.TcpConnect(addr);
+    let server = Net.TcpAccept(listener);
+
+    var pattern: bytes = Bytes.New(CHUNK);
+    fill_pattern(pattern);
+
+    var sizes: List<int64> = List.New();
+    sizes.Push(MIB);
+    sizes.Push(8 * MIB);
+    sizes.Push(64 * MIB);
+
+    for s in 0..sizes.Len() {
+        let size = sizes.Get(s);
+        let mib = size / MIB;
+
+        let us_reuse = bench_bytes_reuse(client, server, pattern, size, CHUNK);
+        let mbps_reuse = mbps(2 * size, us_reuse);
+
+        let us_alloc = bench_bytes_alloc(client, server, pattern, size, CHUNK);
+        let mbps_alloc = mbps(2 * size, us_alloc);
+
+        let us_hex = bench_hex_legacy(client, server, pattern, size, CHUNK);
+        let mbps_hex = mbps(2 * size, us_hex);
+
+        Io.Println("size={mib}MiB chunk={CHUNK}");
+        Io.Println("  bytes-reuse: {us_reuse} us, {mbps_reuse} MB/s");
+        Io.Println("  bytes-alloc: {us_alloc} us, {mbps_alloc} MB/s");
+        Io.Println("  hex-legacy : {us_hex} us, {mbps_hex} MB/s");
+    }
+
+    // ---- 64 B RTT latency, 1000 samples ----
+    var samples: List<int64> = List.New();
+    var small: bytes = Bytes.New(64);
+    var dst: bytes = Bytes.New(64);
+    var n = 1000;
+    for i in 0..n {
+        var t0 = Time.NowUs();
+        Net.TcpSendBytes(client, small.View());
+        var rn = Net.TcpRecvInto(server, dst, 0, 64);
+        Net.TcpSendBytes(server, dst.View().Sub(0, rn));
+        Net.TcpRecvInto(client, dst, 0, 64);
+        samples.Push(Time.NowUs() - t0);
+    }
+    sort_list(samples, n as int32);
+    var p50 = samples.Get((n / 2) as int32);
+    var p99 = samples.Get((n * 99 / 100) as int32);
+    Io.Println("latency 64B samples={n} P50={p50} us P99={p99} us");
+
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+}

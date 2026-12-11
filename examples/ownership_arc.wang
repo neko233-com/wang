@@ -1,0 +1,37 @@
+// arc<T>: cross-threaded atomic reference count. An arc handle can be passed
+// through task.launch; clones are counted atomically and drop on every thread.
+//
+//   wang run examples/ownership_arc.wang
+
+import os;
+
+fn arc_worker(a: Arc<int>, rounds: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < rounds {
+        let c: Arc<int> = a.Clone();
+        i += 1;
+    }
+    ch.Send(a.StrongCount());
+}
+
+fn main() {
+    let workers: int64 = 8;
+    let rounds: int64 = 1000;
+    let a: Arc<int> = Arc.New(1);
+    let ch: Channel<int> = Channel.Create(8);
+
+    let t0: int64 = os.now_ms();
+    var k: int64 = 0;
+    while k < workers {
+        let t: Task = Task.Launch(arc_worker, a, rounds, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < workers {
+        ch.Receive();
+        k += 1;
+    }
+    let ms: int64 = os.now_ms() - t0;
+
+    Io.Println("arc bench workers={workers} rounds={rounds} clones={workers * rounds} main_count={a.StrongCount()} elapsed_ms={ms}");
+}

@@ -1,0 +1,18 @@
+// json.order: build an object, updating an existing key keeps its original
+// position; remove keeps the remaining keys in order.
+fn main() {
+    let cfg = Json.Order.New();
+    Json.Order.Set(cfg, "host", "127.0.0.1");
+    Json.Order.Set(cfg, "port", 7770);
+    Json.Order.Set(cfg, "debug", true);
+    // Updating an existing key keeps its original position.
+    Json.Order.Set(cfg, "port", 7771);
+    let keys = Json.Order.Keys(cfg);
+    Io.Println("config keys:");
+    for i in 0..keys.Len() {
+        Io.Println("  " + keys.Get(i));
+    }
+    Json.Order.Remove(cfg, "debug");
+    Io.Println("after remove:");
+    Io.Println(Json.Order.Stringify(cfg));
+}

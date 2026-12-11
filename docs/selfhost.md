@@ -83,7 +83,7 @@ lists; blocks are `List<Node>`.
 | `selfhost/parser.wang` | `Node` AST, recursive descent, RPN expressions |
 | `selfhost/eval.wang` | `Flow`, bounded pure eval, explicit env/func Maps |
 | `selfhost/modules.wang` | merge, `use` include expansion, path loading |
-| `selfhost/main.wang` | CLI entry (`os.args()` → load → parse → eval → print) |
+| `selfhost/main.wang` | CLI entry (`Os.Args()` → load → parse → eval → print) |
 | `selfhost/cases/case1..9` | golden corpus (input / host / expected) |
 | `selfhost/runner.ps1` | selfhost == host == expected comparator |
 | `tests/selfhost_gate.test.wang` | original 4 in-memory tests |
@@ -133,7 +133,7 @@ cannot be a golden).
 ```
 
 `main()` takes no parameters (AOT entry rule); all input comes from
-`os.args()`. Interpreter sources contain no top-level `var` / `let`; every
+`Os.Args()`. Interpreter sources contain no top-level `var` / `let`; every
 mutable object is a local `Map`/`List` threaded through parameters. Three
 fresh native processes plus one interpreter run agree on six cases. Script:
 `selfhost/gates/zero_gc.ps1` → PASS.
@@ -147,7 +147,7 @@ fresh native processes plus one interpreter run agree on six cases. Script:
 - `os_user.wang --prune=os` fails at build time:
   `AOT: module 'os' is pruned ... reachable function 'm1::args' cannot be linked`.
 - `json_user.wang --prune=json` fails:
-  `builtin module 'json' is pruned ... reference to 'json.parse' cannot be compiled`.
+  `builtin module 'json' is pruned ... reference to 'Json.Parse' cannot be compiled`.
 - `check json_user.wang --profile nojson` → `[E_MODULE_DENIED]` with span.
 - Artifact sizes: keep 126,976 B vs pruned 125,952 B (delta 1,024 B).
 

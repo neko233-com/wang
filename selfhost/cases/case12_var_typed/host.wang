@@ -4,5 +4,5 @@ fn scale(n: int64, k: int64) -> int64 {
 fn main() {
     var x: int64 = 3;
     var y: int64 = scale(x, 4);
-    if (y > 10) { io.println(to_string(y)); } else { io.println("0"); }
+    if (y > 10) { Io.Println(ToString(y)); } else { Io.Println("0"); }
 }

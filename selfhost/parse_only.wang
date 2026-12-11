@@ -20,8 +20,8 @@ import "parser.wang" as parser;
 fn count_nodes(nodes: List<parser.Node>) -> int32 {
     var c: int32 = 0;
     var i: int32 = 0;
-    while (i < nodes.len()) {
-        let n = nodes.get(i);
+    while (i < nodes.Len()) {
+        let n = nodes.Get(i);
         c += 1;
         c += count_nodes(n.body);
         c += count_nodes(n.alt);
@@ -33,8 +33,8 @@ fn count_nodes(nodes: List<parser.Node>) -> int32 {
 fn count_kind(nodes: List<parser.Node>, kind: int32) -> int32 {
     var c: int32 = 0;
     var i: int32 = 0;
-    while (i < nodes.len()) {
-        let n = nodes.get(i);
+    while (i < nodes.Len()) {
+        let n = nodes.Get(i);
         if (n.kind == kind) { c += 1; }
         c += count_kind(n.body, kind);
         c += count_kind(n.alt, kind);
@@ -46,8 +46,8 @@ fn count_kind(nodes: List<parser.Node>, kind: int32) -> int32 {
 fn count_strings(toks: List<lex.Token>) -> int32 {
     var c: int32 = 0;
     var i: int32 = 0;
-    while (i < toks.len()) {
-        if (lex.is_str(toks.get(i))) { c += 1; }
+    while (i < toks.Len()) {
+        if (lex.is_str(toks.Get(i))) { c += 1; }
         i += 1;
     }
     return c;
@@ -60,14 +60,14 @@ fn string_hash(toks: List<lex.Token>) -> int64 {
                         "GHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz\{\}~\n\t\r\0";
     var h: int64 = 2166136261;
     var i: int32 = 0;
-    while (i < toks.len()) {
-        let t = toks.get(i);
+    while (i < toks.Len()) {
+        let t = toks.Get(i);
         if (lex.is_str(t)) {
             let s = t.text;
             var j: int32 = 0;
-            while (j < s.len()) {
-                let c = s.substr(j, 1);
-                var code: int64 = alpha.index_of(c);
+            while (j < s.Len()) {
+                let c = s.Substr(j, 1);
+                var code: int64 = alpha.IndexOf(c);
                 if (code < 0) { code = 255; }
                 h = h + code;
                 h = h * 16777619;
@@ -84,15 +84,15 @@ fn string_hash(toks: List<lex.Token>) -> int64 {
 }
 
 fn summary_of(toks: List<lex.Token>, nodes: List<parser.Node>) -> string {
-    return "tokens=" + to_string(toks.len()) +
-           " stmts=" + to_string(count_nodes(nodes)) +
-           " funcs=" + to_string(count_kind(nodes, 6)) +
-           " structs=" + to_string(count_kind(nodes, 7)) +
-           " strings=" + to_string(count_strings(toks)) +
-           " strhash=" + to_string(string_hash(toks));
+    return "tokens=" + ToString(toks.Len()) +
+           " stmts=" + ToString(count_nodes(nodes)) +
+           " funcs=" + ToString(count_kind(nodes, 6)) +
+           " structs=" + ToString(count_kind(nodes, 7)) +
+           " strings=" + ToString(count_strings(toks)) +
+           " strhash=" + ToString(string_hash(toks));
 }
 
-pub fn token_count(src: string) -> int32 { return lex.tokenize(src).len(); }
+pub fn token_count(src: string) -> int32 { return lex.tokenize(src).Len(); }
 pub fn stmt_count(src: string) -> int32 {
     let nodes = parser.parse_program(src);
     return count_nodes(nodes);
@@ -120,22 +120,22 @@ pub fn summarize(src: string) -> string {
 
 fn main() {
     let a = os.args();
-    if (a.len() < 1) {
-        io.println("usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]");
+    if (a.Len() < 1) {
+        Io.Println("usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]");
         return;
     }
     var i: int32 = 0;
-    while (i < a.len()) {
-        let path = a.get(i);
+    while (i < a.Len()) {
+        let path = a.Get(i);
         let src = fs.read_text(path);
         // Inline the parse_program loop: one fewer host call frame, which
         // matters for the interpreter's shallow stack.
         let p = new parser.Parser { toks: lex.tokenize(src), pos: 0 };
-        let stmts: List<parser.Node> = list.new();
+        let stmts: List<parser.Node> = List.New();
         while (!lex.is_eof(p.peek())) {
-            stmts.push(parser.parse_stmt(p));
+            stmts.Push(parser.parse_stmt(p));
         }
-        io.println("parse_only " + path + " " + summary_of(lex.tokenize(src), stmts));
+        Io.Println("parse_only " + path + " " + summary_of(lex.tokenize(src), stmts));
         i += 1;
     }
 }

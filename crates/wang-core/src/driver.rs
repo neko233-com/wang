@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,11 +14,24 @@ pub struct Build {
     /// Modules permitted by the project policy under the selected profile.
     /// `None` means unrestricted (open default policy).
     pub allowed_modules: Option<BTreeSet<String>>,
+    /// Modules stripped from the AOT product: the manifest `deny` set under
+    /// the selected profile, unioned with any caller-supplied prune list.
+    /// The AOT backend skips their function bodies, module init and static
+    /// data; a reference to one is a compile-time error, never a link error.
+    pub pruned_modules: BTreeSet<String>,
     /// Source files and manifests that participate in this build.
     pub files: Vec<PathBuf>,
     pub root: PathBuf,
     pub name: String,
     pub single_file: bool,
+}
+
+impl Build {
+    /// Record additional modules to prune from the AOT product. Unioned
+    /// with the manifest deny set already captured at build time.
+    pub fn prune_modules(&mut self, modules: &HashSet<String>) {
+        self.pruned_modules.extend(modules.iter().cloned());
+    }
 }
 
 pub fn build(path: &Path) -> Result<Build, Vec<Diagnostic>> {
@@ -33,10 +46,12 @@ pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, 
     let name = loaded.manifest.package.name.clone();
     let allowed = project.manifest.modules.effective_allow(profile);
     let allowed_arg = (!project.manifest.modules.is_default()).then_some(&allowed);
+    let pruned = project.manifest.modules.effective_deny(profile);
     let program = checker::check(loaded.modules, loaded.entry, allowed_arg)?;
     Ok(Build {
         program: Arc::new(program),
         allowed_modules: allowed_arg.cloned(),
+        pruned_modules: pruned,
         files,
         root,
         name,

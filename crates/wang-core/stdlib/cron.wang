@@ -68,7 +68,7 @@ pub class CronSchedule {
             let day: int64 = ymd[2];
             let hour: int64 = rest / 3600000;
             let minute: int64 = (rest % 3600000) / 60000;
-            if !self.months.contains(month) {
+            if !self.months.Contains(month) {
                 candidate = start_of_next_month(year, month, self.offset_minutes);
                 continue;
             }
@@ -76,27 +76,27 @@ pub class CronSchedule {
                 candidate = start_of_day(days + 1, self.offset_minutes);
                 continue;
             }
-            if !self.hours.contains(hour) {
+            if !self.hours.Contains(hour) {
                 candidate += (60 - minute) * 60000;
                 continue;
             }
-            if !self.minutes.contains(minute) {
+            if !self.minutes.Contains(minute) {
                 candidate += 60000;
                 continue;
             }
             return candidate;
         }
-        panic("cron: no match within five years for " + self.expression);
+        Panic("cron: no match within five years for " + self.expression);
         return 0;
     }
 
     pub fn next_matches(epoch_ms: int64, count: int64) -> List<int64> {
-        let out: List<int64> = list.new();
+        let out: List<int64> = List.New();
         var cursor: int64 = epoch_ms;
         var i: int64 = 0;
         while i < count {
             cursor = self.next_after(cursor);
-            out.push(cursor);
+            out.Push(cursor);
             i += 1;
         }
         return out;
@@ -109,18 +109,18 @@ pub fn parse(expression: string) -> CronSchedule {
 
 pub fn parse_at(expression: string, offset_minutes: int32) -> CronSchedule {
     let fields: List<string> = split_words(expression);
-    if fields.len() != 5 {
-        panic("cron: expected 5 fields (minute hour day month weekday), got " + to_string(fields.len()));
+    if fields.Len() != 5 {
+        Panic("cron: expected 5 fields (minute hour day month weekday), got " + ToString(fields.Len()));
     }
-    let minutes: List<int64> = parse_field(fields.get(0), 0, 59, "minute");
-    let hours: List<int64> = parse_field(fields.get(1), 0, 23, "hour");
-    let days: List<int64> = parse_field(fields.get(2), 1, 31, "day");
-    let months: List<int64> = parse_field(fields.get(3), 1, 12, "month");
-    let weekdays: List<int64> = parse_field(fields.get(4), 0, 6, "weekday");
-    let dom_star: bool = is_star(fields.get(2));
-    let dow_star: bool = is_star(fields.get(4));
+    let minutes: List<int64> = parse_field(fields.Get(0), 0, 59, "minute");
+    let hours: List<int64> = parse_field(fields.Get(1), 0, 23, "hour");
+    let days: List<int64> = parse_field(fields.Get(2), 1, 31, "day");
+    let months: List<int64> = parse_field(fields.Get(3), 1, 12, "month");
+    let weekdays: List<int64> = parse_field(fields.Get(4), 0, 6, "weekday");
+    let dom_star: bool = is_star(fields.Get(2));
+    let dow_star: bool = is_star(fields.Get(4));
     return new CronSchedule {
-        expression: expression.trim(),
+        expression: expression.Trim(),
         minutes: minutes,
         hours: hours,
         days: days,
@@ -145,22 +145,22 @@ pub fn matches(expression: string, epoch_ms: int64) -> bool {
 }
 
 fn matches_fields(schedule: CronSchedule, year: int64, month: int64, day: int64, hour: int64, minute: int64) -> bool {
-    if !schedule.minutes.contains(minute) {
+    if !schedule.minutes.Contains(minute) {
         return false;
     }
-    if !schedule.hours.contains(hour) {
+    if !schedule.hours.Contains(hour) {
         return false;
     }
-    if !schedule.months.contains(month) {
+    if !schedule.months.Contains(month) {
         return false;
     }
     return matches_day(schedule, year, month, day);
 }
 
 fn matches_day(schedule: CronSchedule, year: int64, month: int64, day: int64) -> bool {
-    let day_ok: bool = schedule.days.contains(day);
+    let day_ok: bool = schedule.days.Contains(day);
     let cron_dow: int64 = iso_day_of_week(year, month, day) % 7;
-    let dow_ok: bool = schedule.weekdays.contains(cron_dow);
+    let dow_ok: bool = schedule.weekdays.Contains(cron_dow);
     if schedule.dom_star && schedule.dow_star {
         return true;
     }
@@ -174,13 +174,13 @@ fn matches_day(schedule: CronSchedule, year: int64, month: int64, day: int64) ->
 }
 
 fn split_words(expression: string) -> List<string> {
-    let parts: [string] = expression.trim().split(" ");
-    let out: List<string> = list.new();
+    let parts: [string] = expression.Trim().Split(" ");
+    let out: List<string> = List.New();
     var i: int64 = 0;
-    while i < parts.len() {
-        let part: string = parts[i].trim();
+    while i < parts.Len() {
+        let part: string = parts[i].Trim();
         if part != "" {
-            out.push(part);
+            out.Push(part);
         }
         i += 1;
     }
@@ -188,29 +188,29 @@ fn split_words(expression: string) -> List<string> {
 }
 
 fn is_star(field: string) -> bool {
-    let value: string = field.trim();
+    let value: string = field.Trim();
     return value == "*" || value == "?";
 }
 
 fn parse_field(field: string, min_value: int64, max_value: int64, kind: string) -> List<int64> {
-    let out: List<int64> = list.new();
-    let text: string = field.trim();
+    let out: List<int64> = List.New();
+    let text: string = field.Trim();
     if text == "*" || text == "?" {
         var i: int64 = min_value;
         while i <= max_value {
-            out.push(i);
+            out.Push(i);
             i += 1;
         }
         return out;
     }
-    let segments: [string] = text.split(",");
+    let segments: [string] = text.Split(",");
     var s: int64 = 0;
-    while s < segments.len() {
-        add_segment(out, segments[s].trim(), min_value, max_value, kind);
+    while s < segments.Len() {
+        add_segment(out, segments[s].Trim(), min_value, max_value, kind);
         s += 1;
     }
-    if out.len() == 0 {
-        panic("cron: empty field `" + field + "`");
+    if out.Len() == 0 {
+        Panic("cron: empty field `" + field + "`");
     }
     return out;
 }
@@ -221,24 +221,24 @@ fn add_segment(out: List<int64>, segment: string, min_value: int64, max_value: i
     }
     var body: string = segment;
     var step: int64 = 1;
-    if segment.contains("/") {
-        let pieces: [string] = segment.split("/");
-        if pieces.len() != 2 {
-            panic("cron: invalid step `" + segment + "`");
+    if segment.Contains("/") {
+        let pieces: [string] = segment.Split("/");
+        if pieces.Len() != 2 {
+            Panic("cron: invalid step `" + segment + "`");
         }
         body = pieces[0];
-        step = parse_i64(pieces[1]);
+        step = ParseI64(pieces[1]);
         if step <= 0 {
-            panic("cron: step must be positive in `" + segment + "`");
+            Panic("cron: step must be positive in `" + segment + "`");
         }
     }
     var start: int64 = min_value;
     var end: int64 = max_value;
     if body != "*" && body != "?" {
-        if body.contains("-") {
-            let range: [string] = body.split("-");
-            if range.len() != 2 {
-                panic("cron: invalid range `" + segment + "`");
+        if body.Contains("-") {
+            let range: [string] = body.Split("-");
+            if range.Len() != 2 {
+                Panic("cron: invalid range `" + segment + "`");
             }
             start = atom_value(range[0], kind);
             end = atom_value(range[1], kind);
@@ -248,7 +248,7 @@ fn add_segment(out: List<int64>, segment: string, min_value: int64, max_value: i
         }
     }
     if start < min_value || end > max_value || start > end {
-        panic("cron: value out of range in `" + segment + "`");
+        Panic("cron: value out of range in `" + segment + "`");
     }
     var value: int64 = start;
     while value <= end {
@@ -258,8 +258,8 @@ fn add_segment(out: List<int64>, segment: string, min_value: int64, max_value: i
 }
 
 fn add_unique(out: List<int64>, value: int64) {
-    if !out.contains(value) {
-        out.push(value);
+    if !out.Contains(value) {
+        out.Push(value);
     }
 }
 
@@ -271,7 +271,7 @@ fn normalize_value(value: int64, kind: string) -> int64 {
 }
 
 fn atom_value(token: string, kind: string) -> int64 {
-    let value: string = token.trim().to_upper();
+    let value: string = token.Trim().ToUpper();
     if kind == "month" {
         let names: [string] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
         var i: int64 = 0;
@@ -293,9 +293,9 @@ fn atom_value(token: string, kind: string) -> int64 {
         }
     }
     if value == "" {
-        panic("cron: empty value in `" + token + "`");
+        Panic("cron: empty value in `" + token + "`");
     }
-    return parse_i64(value);
+    return ParseI64(value);
 }
 
 fn floor_div(value: int64, divisor: int64) -> int64 {

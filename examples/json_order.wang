@@ -1,0 +1,16 @@
+// json.order: parse preserves insertion order and the object round-trips idempotently.
+fn main() {
+    let src = r#"{"b":1,"a":2,"nested":{"y":9,"x":8},"tags":["one","two"],"pi":3.14,"ok":true,"emoji":"你好 🎮"}"#;
+    let o = Json.Order.Parse(src);
+    let keys = Json.Order.Keys(o);
+    Io.Println("top-level keys:");
+    for i in 0..keys.Len() {
+        Io.Println("  " + keys.Get(i));
+    }
+    let once = Json.Order.Stringify(o);
+    let twice = Json.Order.Stringify(Json.Order.Parse(once));
+    Io.Println("round-trip stable:");
+    Io.Println(once == twice);
+    Io.Println("pi:");
+    Io.Println(Json.Order.AsF64(Json.Order.Get(o, "pi")));
+}

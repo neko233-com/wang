@@ -35,6 +35,6 @@ fn describe(shape: Shape) -> string {
 fn main() {
     let circle: Shape = new Circle { radius: 2.0 };
     let rect: Shape = new Rect { width: 3.0, height: 4.0 };
-    io.println(describe(circle));
-    io.println(describe(rect));
+    Io.Println(describe(circle));
+    Io.Println(describe(rect));
 }

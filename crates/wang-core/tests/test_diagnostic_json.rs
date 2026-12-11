@@ -2,7 +2,7 @@ use wang_core::source::{Diagnostic, SourceFile, Span};
 
 #[test]
 fn json_line_is_deterministic_and_carries_location() {
-    let file = SourceFile::new("main.wang", "let v = json.parse(x);\n");
+    let file = SourceFile::new("main.wang", "let v = Json.Parse(x);\n");
     let diag = Diagnostic::error_code(
         Some(file.clone()),
         Span::new(8, 12),

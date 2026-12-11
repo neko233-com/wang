@@ -28,9 +28,9 @@ fn blank(tag: int32) -> Value {
         tag: tag,
         i: 0,
         s: "",
-        items: list.new(),
-        entries: map.new(),
-        fields: map.new(),
+        items: List.New(),
+        entries: Map.New(),
+        fields: Map.New(),
         type_name: "",
     };
 }
@@ -78,7 +78,7 @@ fn as_text(v: Value) -> string {
     if (v.tag == 2) {
         return v.s;
     }
-    return to_string(v.i);
+    return ToString(v.i);
 }
 
 fn truthy(v: Value) -> int32 {
@@ -87,15 +87,15 @@ fn truthy(v: Value) -> int32 {
         return 0;
     }
     if (v.tag == 2) {
-        if (v.s.len() != 0) { return 1; }
+        if (v.s.Len() != 0) { return 1; }
         return 0;
     }
     if (v.tag == 3) {
-        if (v.items.len() != 0) { return 1; }
+        if (v.items.Len() != 0) { return 1; }
         return 0;
     }
     if (v.tag == 4) {
-        if (v.entries.len() != 0) { return 1; }
+        if (v.entries.Len() != 0) { return 1; }
         return 0;
     }
     return 1;
@@ -103,12 +103,12 @@ fn truthy(v: Value) -> int32 {
 
 fn as_key(v: Value) -> string {
     if (v.tag == 1) {
-        return "i:" + to_string(v.i);
+        return "i:" + ToString(v.i);
     }
     if (v.tag == 2) {
         return "s:" + v.s;
     }
-    panic("selfhost eval: map key must be an int or a string");
+    Panic("selfhost eval: map key must be an int or a string");
     return "";
 }
 
@@ -124,7 +124,7 @@ fn value_eq(a: Value, b: Value) -> int32 {
         if (a.s == b.s) { return 1; }
         return 0;
     }
-    panic("selfhost eval: unsupported equality for this value kind");
+    Panic("selfhost eval: unsupported equality for this value kind");
     return 0;
 }
 
@@ -175,235 +175,235 @@ fn over(steps: int32, limit: int32) -> int32 {
 // call leaves exactly one stack entry (mutators yield integer 0).
 fn call_method(name: string, obj: Value, args: List<Value>) -> Value {
     if (name == "push") {
-        if (obj.tag != 3) { panic("selfhost eval: push requires a list"); }
-        if (args.len() != 1) { panic("selfhost eval: push expects 1 argument"); }
-        obj.items.push(args.get(0));
+        if (obj.tag != 3) { Panic("selfhost eval: push requires a list"); }
+        if (args.Len() != 1) { Panic("selfhost eval: push expects 1 argument"); }
+        obj.items.Push(args.Get(0));
         return new_int(0);
     }
     if (name == "get") {
         if (obj.tag == 3) {
-            if (args.len() != 1) { panic("selfhost eval: list get expects 1 argument"); }
-            let iv = args.get(0);
+            if (args.Len() != 1) { Panic("selfhost eval: list get expects 1 argument"); }
+            let iv = args.Get(0);
             let idx = iv.i as int32;
-            if (idx < 0 || idx >= obj.items.len()) { panic("selfhost eval: list index out of bounds"); }
-            return obj.items.get(idx);
+            if (idx < 0 || idx >= obj.items.Len()) { Panic("selfhost eval: list index out of bounds"); }
+            return obj.items.Get(idx);
         }
         if (obj.tag == 4) {
-            if (args.len() != 1) { panic("selfhost eval: map get expects 1 argument"); }
-            let key = as_key(args.get(0));
-            if (!obj.entries.has(key)) { panic("selfhost eval: map key not found"); }
-            return obj.entries.get(key);
+            if (args.Len() != 1) { Panic("selfhost eval: map get expects 1 argument"); }
+            let key = as_key(args.Get(0));
+            if (!obj.entries.Has(key)) { Panic("selfhost eval: map key not found"); }
+            return obj.entries.Get(key);
         }
-        panic("selfhost eval: get requires a list or a map");
+        Panic("selfhost eval: get requires a list or a map");
     }
     if (name == "set") {
-        if (obj.tag != 4) { panic("selfhost eval: set requires a map"); }
-        if (args.len() != 2) { panic("selfhost eval: map set expects 2 arguments"); }
-        let key = as_key(args.get(0));
-        obj.entries.set(key, args.get(1));
+        if (obj.tag != 4) { Panic("selfhost eval: set requires a map"); }
+        if (args.Len() != 2) { Panic("selfhost eval: map set expects 2 arguments"); }
+        let key = as_key(args.Get(0));
+        obj.entries.Set(key, args.Get(1));
         return new_int(0);
     }
     if (name == "len") {
-        if (obj.tag == 3) { return new_int(obj.items.len()); }
-        if (obj.tag == 4) { return new_int(obj.entries.len()); }
-        if (obj.tag == 2) { return new_int(obj.s.len()); }
-        panic("selfhost eval: len requires a list, map or string");
+        if (obj.tag == 3) { return new_int(obj.items.Len()); }
+        if (obj.tag == 4) { return new_int(obj.entries.Len()); }
+        if (obj.tag == 2) { return new_int(obj.s.Len()); }
+        Panic("selfhost eval: len requires a list, map or string");
     }
     if (name == "has") {
-        if (obj.tag != 4) { panic("selfhost eval: has requires a map"); }
-        if (args.len() != 1) { panic("selfhost eval: has expects 1 argument"); }
-        if (obj.entries.has(as_key(args.get(0)))) { return new_int(1); }
+        if (obj.tag != 4) { Panic("selfhost eval: has requires a map"); }
+        if (args.Len() != 1) { Panic("selfhost eval: has expects 1 argument"); }
+        if (obj.entries.Has(as_key(args.Get(0)))) { return new_int(1); }
         return new_int(0);
     }
-    panic("selfhost eval: unknown method '" + name + "'");
+    Panic("selfhost eval: unknown method '" + name + "'");
     return new_int(0);
 }
 
 fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> EvalResult {
-    let stack: List<Value> = list.new();
+    let stack: List<Value> = List.New();
     var st: int32 = steps;
     var i: int32 = 0;
-    while (i < rpn.len()) {
+    while (i < rpn.Len()) {
         st = tick(st, limit);
         if (st > limit) {
             return new_eval(new_int(0), st, 1);
         }
-        let t = rpn.get(i);
+        let t = rpn.Get(i);
         if (lex.is_num(t)) {
-            stack.push(new_int(t.text.to_i64()));
+            stack.Push(new_int(t.text.ToI64()));
         } else if (lex.is_str(t)) {
-            stack.push(new_str(t.text));
+            stack.Push(new_str(t.text));
         } else if (lex.is_ident(t)) {
-            if (!env.has(t.text)) {
-                panic("selfhost eval: undefined variable '" + t.text + "'");
+            if (!env.Has(t.text)) {
+                Panic("selfhost eval: undefined variable '" + t.text + "'");
             }
-            stack.push(env.get(t.text));
+            stack.Push(env.Get(t.text));
         } else if (lex.is_call(t)) {
-            if (!funcs.has(t.text)) {
-                panic("selfhost eval: undefined function '" + t.text + "'");
+            if (!funcs.Has(t.text)) {
+                Panic("selfhost eval: undefined function '" + t.text + "'");
             }
-            let f = funcs.get(t.text);
+            let f = funcs.Get(t.text);
             let argc: int32 = t.aux;
-            if (f.args.len() != argc) {
-                panic("selfhost eval: function '" + t.text + "' expects " + to_string(f.args.len()) + " argument(s), got " + to_string(argc));
+            if (f.args.Len() != argc) {
+                Panic("selfhost eval: function '" + t.text + "' expects " + ToString(f.args.Len()) + " argument(s), got " + ToString(argc));
             }
             if (depth >= 8) {
-                panic("selfhost eval: call depth exceeded; recursion is not in the subset");
+                Panic("selfhost eval: call depth exceeded; recursion is not in the subset");
             }
-            let local: Map<string, Value> = map.new();
+            let local: Map<string, Value> = Map.New();
             var k: int32 = argc - 1;
             while (k >= 0) {
-                local.set(f.args.get(k), stack.pop());
+                local.Set(f.args.Get(k), stack.Pop());
                 k -= 1;
             }
             let sub = exec_block(f.body, local, funcs, structs, st, limit, depth + 1);
             if (sub.overflow == 1) {
                 return new_eval(new_int(0), sub.steps, 1);
             }
-            stack.push(sub.vval);
+            stack.Push(sub.vval);
             st = sub.steps;
         } else if (lex.is_field(t)) {
-            let obj = stack.pop();
+            let obj = stack.Pop();
             if (obj.tag != 5) {
-                panic("selfhost eval: field access requires a struct instance");
+                Panic("selfhost eval: field access requires a struct instance");
             }
-            if (!obj.fields.has(t.text)) {
-                panic("selfhost eval: no field '" + t.text + "' on struct '" + obj.type_name + "'");
+            if (!obj.fields.Has(t.text)) {
+                Panic("selfhost eval: no field '" + t.text + "' on struct '" + obj.type_name + "'");
             }
-            stack.push(obj.fields.get(t.text));
+            stack.Push(obj.fields.Get(t.text));
         } else if (lex.is_field_name(t)) {
-            stack.push(new_fname(t.text));
+            stack.Push(new_fname(t.text));
         } else if (lex.is_struct_ctor(t)) {
-            if (!structs.has(t.text)) {
-                panic("selfhost eval: unknown struct '" + t.text + "'");
+            if (!structs.Has(t.text)) {
+                Panic("selfhost eval: unknown struct '" + t.text + "'");
             }
-            let def = structs.get(t.text);
+            let def = structs.Get(t.text);
             let obj = new_struct(t.text);
             var k: int32 = t.aux - 1;
             while (k >= 0) {
-                let v = stack.pop();
-                let fv = stack.pop();
+                let v = stack.Pop();
+                let fv = stack.Pop();
                 if (fv.tag != 6) {
-                    panic("selfhost eval: malformed struct literal");
+                    Panic("selfhost eval: malformed struct literal");
                 }
                 var ok: int32 = 0;
                 var q: int32 = 0;
-                while (q < def.args.len()) {
-                    if (def.args.get(q) == fv.s) { ok = 1; }
+                while (q < def.args.Len()) {
+                    if (def.args.Get(q) == fv.s) { ok = 1; }
                     q += 1;
                 }
                 if (ok == 0) {
-                    panic("selfhost eval: struct '" + t.text + "' has no field '" + fv.s + "'");
+                    Panic("selfhost eval: struct '" + t.text + "' has no field '" + fv.s + "'");
                 }
-                obj.fields.set(fv.s, v);
+                obj.fields.Set(fv.s, v);
                 k -= 1;
             }
-            stack.push(obj);
+            stack.Push(obj);
         } else if (lex.is_builtin_ctor(t)) {
             if (t.text == "list") {
-                stack.push(new_list());
+                stack.Push(new_list());
             } else if (t.text == "map") {
-                stack.push(new_map());
+                stack.Push(new_map());
             } else {
-                panic("selfhost eval: unknown builtin constructor '" + t.text + "'");
+                Panic("selfhost eval: unknown builtin constructor '" + t.text + "'");
             }
         } else if (lex.is_method(t)) {
             let argc: int32 = t.aux;
-            let args: List<Value> = list.new();
+            let args: List<Value> = List.New();
             var k: int32 = argc - 1;
             while (k >= 0) {
-                args.push(stack.pop());
+                args.Push(stack.Pop());
                 k -= 1;
             }
-            let obj = stack.pop();
+            let obj = stack.Pop();
             // args were popped in reverse; restore source order.
-            let ordered: List<Value> = list.new();
+            let ordered: List<Value> = List.New();
             var q: int32 = 0;
             while (q < argc) {
-                ordered.push(args.get(argc - 1 - q));
+                ordered.Push(args.Get(argc - 1 - q));
                 q += 1;
             }
-            stack.push(call_method(t.text, obj, ordered));
+            stack.Push(call_method(t.text, obj, ordered));
         } else if (lex.is_sym(t, "+")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             if (a.tag == 2 || b.tag == 2) {
-                stack.push(new_str(as_text(a) + as_text(b)));
+                stack.Push(new_str(as_text(a) + as_text(b)));
             } else {
-                stack.push(new_int(a.i + b.i));
+                stack.Push(new_int(a.i + b.i));
             }
         } else if (lex.is_sym(t, "-")) {
-            let b = stack.pop();
-            let a = stack.pop();
-            stack.push(new_int(a.i - b.i));
+            let b = stack.Pop();
+            let a = stack.Pop();
+            stack.Push(new_int(a.i - b.i));
         } else if (lex.is_sym(t, "*")) {
-            let b = stack.pop();
-            let a = stack.pop();
-            stack.push(new_int(a.i * b.i));
+            let b = stack.Pop();
+            let a = stack.Pop();
+            stack.Push(new_int(a.i * b.i));
         } else if (lex.is_sym(t, "/")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             if (b.i == 0) {
-                panic("selfhost eval: division by zero");
+                Panic("selfhost eval: division by zero");
             }
-            stack.push(new_int(a.i / b.i));
+            stack.Push(new_int(a.i / b.i));
         } else if (lex.is_sym(t, "==")) {
-            let b = stack.pop();
-            let a = stack.pop();
-            stack.push(new_int(value_eq(a, b)));
+            let b = stack.Pop();
+            let a = stack.Pop();
+            stack.Push(new_int(value_eq(a, b)));
         } else if (lex.is_sym(t, "!=")) {
-            let b = stack.pop();
-            let a = stack.pop();
-            stack.push(new_int(1 - value_eq(a, b)));
+            let b = stack.Pop();
+            let a = stack.Pop();
+            stack.Push(new_int(1 - value_eq(a, b)));
         } else if (lex.is_sym(t, "<")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             var r: int64 = 0;
             if (a.i < b.i) { r = 1; }
-            stack.push(new_int(r));
+            stack.Push(new_int(r));
         } else if (lex.is_sym(t, "<=")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             var r: int64 = 0;
             if (a.i <= b.i) { r = 1; }
-            stack.push(new_int(r));
+            stack.Push(new_int(r));
         } else if (lex.is_sym(t, ">")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             var r: int64 = 0;
             if (a.i > b.i) { r = 1; }
-            stack.push(new_int(r));
+            stack.Push(new_int(r));
         } else if (lex.is_sym(t, ">=")) {
-            let b = stack.pop();
-            let a = stack.pop();
+            let b = stack.Pop();
+            let a = stack.Pop();
             var r: int64 = 0;
             if (a.i >= b.i) { r = 1; }
-            stack.push(new_int(r));
+            stack.Push(new_int(r));
         } else {
-            panic("selfhost eval: bad token '" + t.text + "'");
+            Panic("selfhost eval: bad token '" + t.text + "'");
         }
         i += 1;
     }
-    if (stack.len() != 1) {
-        panic("selfhost eval: malformed expression");
+    if (stack.Len() != 1) {
+        Panic("selfhost eval: malformed expression");
     }
-    return new_eval(stack.get(0), st, 0);
+    return new_eval(stack.Get(0), st, 0);
 }
 
 fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
     var result: Value = new_int(0);
     var st: int32 = steps;
     var i: int32 = 0;
-    while (i < body.len()) {
+    while (i < body.Len()) {
         st = tick(st, limit);
         if (st > limit) {
             return new_flow(0, new_int(0), st, 1);
         }
-        let n = body.get(i);
+        let n = body.Get(i);
         if (n.kind == 1) {
             let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
             if (r.overflow == 1) { return new_flow(0, new_int(0), r.steps, 1); }
-            env.set(n.name, r.vval);
+            env.Set(n.name, r.vval);
             st = r.steps;
         } else if (n.kind == 2) {
             let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
@@ -448,7 +448,7 @@ fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<strin
         } else if (n.kind == 6 || n.kind == 7) {
             // Function/struct definitions are hoisted by eval_program_ex.
         } else {
-            panic("selfhost eval: bad statement kind");
+            Panic("selfhost eval: bad statement kind");
         }
         i += 1;
     }
@@ -456,32 +456,32 @@ fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<strin
 }
 
 pub fn eval_program_ex(stmts: List<parser.Node>, limit: int32) -> Flow {
-    let funcs: Map<string, parser.Node> = map.new();
-    let structs: Map<string, parser.Node> = map.new();
+    let funcs: Map<string, parser.Node> = Map.New();
+    let structs: Map<string, parser.Node> = Map.New();
     var i: int32 = 0;
-    while (i < stmts.len()) {
-        let n = stmts.get(i);
+    while (i < stmts.Len()) {
+        let n = stmts.Get(i);
         if (n.kind == 6) {
-            if (funcs.has(n.name)) {
-                panic("selfhost eval: duplicate function '" + n.name + "'");
+            if (funcs.Has(n.name)) {
+                Panic("selfhost eval: duplicate function '" + n.name + "'");
             }
-            funcs.set(n.name, n);
+            funcs.Set(n.name, n);
         } else if (n.kind == 7) {
-            if (structs.has(n.name)) {
-                panic("selfhost eval: duplicate struct '" + n.name + "'");
+            if (structs.Has(n.name)) {
+                Panic("selfhost eval: duplicate struct '" + n.name + "'");
             }
-            structs.set(n.name, n);
+            structs.Set(n.name, n);
         }
         i += 1;
     }
-    let env: Map<string, Value> = map.new();
+    let env: Map<string, Value> = Map.New();
     return exec_block(stmts, env, funcs, structs, 0, limit, 0);
 }
 
 pub fn eval_program(stmts: List<parser.Node>) -> int64 {
     let f = eval_program_ex(stmts, 100000);
     if (f.overflow == 1) {
-        panic("selfhost eval: step budget exceeded (100000)");
+        Panic("selfhost eval: step budget exceeded (100000)");
     }
     return f.value;
 }

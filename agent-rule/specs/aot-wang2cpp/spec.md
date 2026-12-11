@@ -17,9 +17,14 @@
 | R7-aot-gate | AOT 构建纳入 CI 门禁 | [planned] |
 | R8-build-bin-backend | `build-bin` 双后端选择、结构化错误分类与禁止静默降级 | [implemented]（2026-12-07 本机实测；错误分类在 `wang-aot`，后端分流在 CLI） |
 | R9-native-link-no-cc | 不经 C 编译器的 native 链接路径 | [blocked]（三条路径评估完毕，均未落地；降级方案为 vm bundle） |
-| R10-cranelift-hex | Cranelift build-bin 子集内 `crypto.hex_encode` / `crypto.hex_decode` | [partial]（2026-12-08 本机实测标量往返；解码器对非法 hex 静默跳过字节对，与解释器报错有差异） |
+| R10-cranelift-hex | Cranelift build-bin 子集内 `Crypto.HexEncode` / `Crypto.HexDecode` | [partial]（2026-12-08 本机实测标量往返；解码器对非法 hex 静默跳过字节对，与解释器报错有差异） |
 | R11-in-tree-linker | wang 自研静态链接器：合并目标文件、解析符号、应用重定位、自写 PE32+/ELF64/Mach-O 头，零宿主链接器 | [partial]（2026-12-08：Win x64 可重定位 PE32+ hello 切片端到端跑通；N obj / 多 DLL 导入 / COMDAT 去重 / 长符号名 / `.reloc` 可重定位；Linux x86_64 静态 ELF 演示云主机实跑 `statically linked`；Mach-O x64 骨架结构识别。ELF obj 读取与重定位、ARM64、macOS 执行仍 `[blocked]`。详见 `docs/aot-cranelift.md` §8.5） |
 | R12-freestanding-runtime | 运行时去 CRT：平台原语堆/IO/线程/TLS + 自写启动桩，不链接 libc/CRT/导入库 | [partial]（`runtime.c` 的 `WANG_FREESTANDING` 分支：`VirtualAlloc` bump 堆、`WriteFile` 输出、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup` 启动桩；channel/task/now 与 `wang_plugin_bootstrap`（返回 -1，交回 main）为 no-op 桩；freestanding obj 已内嵌资产并被自链接 exe 端到端验证。Linux/macOS 启动与线程仍 `[blocked]`） |
+| R14-native-args | Cranelift build-bin native 产物 `Os.Args()` 命令行透传：解释器 `skip(2)`，native `skip(1)` | [implemented]（2026-12-10 Windows x64 本机实测；Linux/macOS freestanding 命令行捕获未接线，native 返回空列表） |
+| R15-extern-unbound | 未绑定 `extern fn` native 编译期显式报错（带函数名），禁止零值桩 | [implemented]（2026-12-10 Windows x64 本机实测；FnRef 传参路径未单独拦截） |
+| R16-task-join | native `Task.Join()` 完成才返回 true，共享状态可见 | [implemented]（2026-12-10 Windows x64 本机实测；取消轮询为既有部分实现） |
+| R17-module-globals | native 顶层 `var`/`let` 模块级全局：装载时一次性求值入槽，跨函数持久，持有对象共享同一实例 | [implemented]（2026-12-10 Windows x64 本机实测；不支持懒初始化，重载 hot 保留见解释器语义） |
+| R18-ffi-dll-import | `extern "dll" { fn ... }` 库绑定：native 装载期 `LoadLibraryW`/`GetProcAddress` 解析符号并按 Win64 ABI thunk 调用；配套 `ptr` 类型与 `ptr.*` 内置 | [partial]（2026-12-10：语法 / `Type::Ptr` / `Value::Ptr` / 跨面 dll 字段 / 两侧 `ptr.*` 内置 / 解释器 DLL 绑定已落地，解释器 kernel32 + 两个反例实测通过；Cranelift thunk 代码已接线，native 端到端被并发车道在途的 `sync_runtime.c` 缺 obj 阻塞。详见 `docs/ffi.md` §8） |
 
 ---
 
@@ -76,9 +81,13 @@
   build-aot\tour.exe > tour.aot.txt
   diff tour.interp.txt tour.aot.txt
   ```
-- 约束：时序输出（`time.now_ms`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff；wang2cpp AOT 与解释器一致为引用计数 + 显式 `gc.collect()` 循环回收（AOT 无自动阈值），不得再按“无循环 GC”登记。
+- 约束：时序输出（`Time.NowMs`、随机数）与 `go` 协程行序（线程调度）不参与逐字节 diff。GC 口径见下“后端区分”：解释器 S0 已拆除收集器，wang2cpp 遗留 trial-deletion 待对齐拆除，Cranelift 无 GC 符号。
 
-> **后端区分（GC 语义）**：本 spec 的“GC 循环回收 / trial-deletion”结论只适用于 **wang2cpp（C++17 内嵌运行时）** 后端。**Cranelift `wang-aot` 后端**走 bump arena / 所有权模型，**没有 tracing GC**：不扫描引用、不做 mark-sweep、不移动存活对象；其 `gc.collect()` 是**空操作**，环引用（cycle）回收语义在该后端**不适用**。因此 `examples\gc.wang` 中 `cycle collected` 在 Cranelift 下恒为 0/空，属**设计差异（by-design）**，不是未实现的 GC 功能，也不计为 `unsupported`；tracing GC 行为须以解释器（`--backend vm`）为准。
+> **后端区分（GC 语义，S0 后）**：
+> - **解释器（`--backend vm`）**：引用计数即时回收无环垃圾；trial-deletion 循环收集器、4096 分配阈值自动清扫、`gc.collect` 内置函数均已移除；环引用为设计内泄漏。
+> - **wang2cpp（C++17 内嵌运行时）**：仍保留旧 `w_gc_collect` trial-deletion 实现，属 **`[blocked]` 待对齐遗留**，本轮未改动其行为；不得再登记为“与解释器一致的循环回收”，待后续切片拆除。
+> - **Cranelift `wang-aot`**：走 bump arena / 所有权模型，**没有 tracing GC**，不扫描引用、不做 mark-sweep、不移动存活对象；`wang_gc_collect` 桩与 Runtime 接线已删除，产物中不出现 collector 符号；环回收语义不适用。
+> - `examples\gc.wang` 新口径只打印可达对象字段数与无环容器长度，不再打印收集槽位数；旧 `cycle collected` 输出已废弃。
 #### 场景
 - **Given** `examples\tour.wang`（List/Map/Set/Queue/json/yaml）与 `hello.wang`、`class.wang`，**When** 两端各跑一次并 `diff`，**Then** 输出逐行一致、退出码 `0`（本机实测 MATCH）。
 
@@ -94,17 +103,17 @@
 | `interface` / `implements` | [implemented] 每接口方法生成 `if (recv.cls == ...)` 分派助手；`examples\interface.wang` AOT 输出与解释器一致 |
 | 官方日志 `log.*` | [implemented] console + file + 滚动 + JSON Lines；`examples\logging.wang` AOT 输出与解释器一致 |
 | `wang func` 协程 | [implemented]（基础）固定 M:N 工作线程池，无取消（coroutine 实测） |
-| GC 循环回收 | [implemented]（仅 wang2cpp，显式）C++ 运行时 trial-deletion；`gc.collect()` 实测 `examples\gc.wang` 与解释器输出一致；AOT 无自动阈值。**Cranelift `wang-aot` 后端无 tracing GC，`gc.collect()` 为空操作、环回收不适用（见上“后端区分”）** |
+| GC 循环回收 | **解释器 [removed]**：收集器/阈值/`gc.collect` 已拆，环为设计内泄漏。**wang2cpp [blocked]**：遗留 `w_gc_collect` trial-deletion 待对齐拆除。**Cranelift `wang-aot` [removed]**：无 collector 符号、无 `wang_gc_collect` 桩，环回收不适用（见上“后端区分”） |
 | 进程内热更 / AOT 侧 `.wanglib` 补丁 | [partial] Cranelift `build-bin` 默认把 `wang_host` 嵌入可执行文件并装载/监听 `.wanglib`；wang2cpp 路径仍使用伴随 `wang_host` 运行时。签名/活跃帧保护待补（解释器侧见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6/R7） |
 | async/await | [implemented]（语法 + 确定性同步求值）；无分配状态机/调度器 [planned] |
 | Wasm 目标 | [implemented] 见 [`../wasm-target/spec.md`](../wasm-target/spec.md) |
 | net / ws / fs | [implemented] `fs` 部分绑定宿主文件系统；`net.*` / `ws.*` 已内置 C++ socket 与 WebSocket（`ws://`）；`wss://`/TLS 显式报错，不静默成功 |
-| http / uuid / crypto / compress | [implemented]（TLS 边界）`http://` GET/POST、字面量端口 `http.serve`、UUID、SHA-256/512、HMAC、Base64/Hex、stored DEFLATE；`https://` 显式拒绝 |
+| http / uuid / crypto / compress | [implemented]（TLS 边界）`http://` GET/POST、字面量端口 `Http.Serve`、UUID、SHA-256/512、HMAC、Base64/Hex、stored DEFLATE；`https://` 显式拒绝 |
 | `extern fn` 宿主绑定 | [planned] 当前生成抛 `extern function ... is not supported by wang2cpp` |
 
 - 依据：`crates/wang-core/src/value.rs`、`builtins.rs`、`codegen.rs`、`wang2cpp_runtime.hpp`；表中 `[planned]` 项 MUST 显式标注，禁止默认静默跳过。
 #### 场景
-- **Given** 调用 `reflect.fields("Player")` 的 `examples\class.wang`，**When** AOT 运行，**Then** 经静态注册表返回与解释器相同的字段名数组。
+- **Given** 调用 `Reflect.Fields("Player")` 的 `examples\class.wang`，**When** AOT 运行，**Then** 经静态注册表返回与解释器相同的字段名数组。
 
 ### R6-acceptance — 七示例 AOT 验收命令清单 [implemented]（截至 2026-12-06 23:05 构建实测）
 
@@ -157,14 +166,14 @@ CI 流水线 MUST 对基线集执行 AOT 构建，并把 AOT 产物输出与解�
 
 ### R10-cranelift-hex — Cranelift 子集内的 hex 编解码 [partial]（2026-12-08 本机实测）
 
-Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内建 `crypto.hex_encode(string) -> string`（小写 hex）与 `crypto.hex_decode(string) -> string`；二者经 `runtime.c` 的 `wang_hex_encode` / `wang_hex_decode` 实现，不引入类型系统改动。
+Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内建 `Crypto.HexEncode(string) -> string`（小写 hex）与 `Crypto.HexDecode(string) -> string`；二者经 `runtime.c` 的 `wang_hex_encode` / `wang_hex_decode` 实现，不引入类型系统改动。
 
 - 依据：`crates/wang-aot/src/lib.rs`（`Runtime.hex_encode/hex_decode` 声明与 `builtin_call` 分支）、`crates/wang-aot/src/runtime.c`（`wang_hex_nibble` / `wang_hex_encode` / `wang_hex_decode`）。
-- 实测：`crypto.hex_encode("foobar") == "666f6f626172"`、`crypto.hex_decode("666f6f626172") == "foobar"`、`hex_encode("") == ""`，native 测试二进制退出 0。
-- 已知差异（`[partial]` 原因）：native 解码器遇到非法 hex 字符时跳过该字节对；解释器 `crypto.hex_decode` 对非法输入返回诊断错误。标量合法输入两端一致。
+- 实测：`Crypto.HexEncode("foobar") == "666f6f626172"`、`Crypto.HexDecode("666f6f626172") == "foobar"`、`hex_encode("") == ""`，native 测试二进制退出 0。
+- 已知差异（`[partial]` 原因）：native 解码器遇到非法 hex 字符时跳过该字节对；解释器 `Crypto.HexDecode` 对非法输入返回诊断错误。标量合法输入两端一致。
 - 边界：仅字符串入参；非字符串参数构建期报 `UnsupportedFeature`。其余 crypto 内建（sha/hmac/base64/pbkdf2 等）在 Cranelift 子集内仍未支持。
 #### 场景
-- **Given** 一个仅调用 `crypto.hex_encode` / `crypto.hex_decode` 的 `@test`，**When** 经 `wang test --native` 构建运行，**Then** 标量往返结果与解释器一致，退出码 0。
+- **Given** 一个仅调用 `Crypto.HexEncode` / `Crypto.HexDecode` 的 `@test`，**When** 经 `wang test --native` 构建运行，**Then** 标量往返结果与解释器一致，退出码 0。
 
 ### R11-in-tree-linker — wang 自研静态链接器 [partial]（Win x64 hello 切片已跑通；其余目标 blocked）
 
@@ -177,7 +186,7 @@ Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内
 - 切片边界：`tour.wang`/`gc.wang`/`interface.wang`/`logging.wang` 在 native **代码生成阶段**即被类型系统拒绝（struct/class/List/Map 等），不是链接器阻塞；链接器当前只覆盖标量 + 字符串的 hello 子集。plugins-on 产物的 `wang_plugin_bootstrap` 由 freestanding 桩返回 -1 交回 main，宿主提取/加载未实现。
 - 待实现组件：Cranelift ELF 对象读取与 `R_X86_64_PC32/PLT32/64`、AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*` 与真实装载段校验；Linux freestanding syscall 运行时 obj；ARM64 PE/ELF/Mach-O。
 - 落地顺序：Windows x64 relocatable 切片已跑通；Linux x86_64 ELF 写出器 + syscall 演示已实跑；ARM64 与 macOS 按阻塞清单逐项补。本机/云主机无 macOS、无 ARM64 硬件与 qemu-aarch64，跨目标结论须以 CI 实测为准，禁止伪造。
-- 关联阻塞：每程序生成的 C thunk 须改由 Cranelift 直接发射成第二个目标文件（见 R9 阻塞点 1），否则 `task.launch` 程序仍需 C 编译。
+- 关联阻塞：每程序生成的 C thunk 须改由 Cranelift 直接发射成第二个目标文件（见 R9 阻塞点 1），否则 `Task.Launch` 程序仍需 C 编译。
 #### 场景（目标）
 - **Given** 干净 PATH（无 `cl/cc/rustc/lld`）与一个 native 子集 `.wang`，**When** `wang build-bin <file> --backend native --no-plugins`，**Then** wang 自链接产出原生 exe；`hello` 已逐字节一致；`tour/gc` 待类型系统放开后验证。
 
@@ -185,8 +194,71 @@ Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持纯标量字符串内
 
 原生运行时 MUST 不链接任何 libc/CRT/导入库：内存走平台原语（Windows `VirtualAlloc/VirtualFree`；Linux `mmap/munmap`；macOS `mmap`）；IO 走 `WriteFile` / `write` 系统调用；线程与同步在 Linux 用 `clone`+`futex`（macOS 方案待补）；入口自写启动桩（`mainCRTStartup` / `_start`），不依赖 CRT 启动代码。运行时源文件不得出现 `<stdio.h>`/`<stdlib.h>`/`<pthread.h>`/`<dlfcn.h>` 等 CRT 头。
 
-- 现状：`crates/wang-aot/src/runtime.c` 以 `WANG_FREESTANDING` 编译开关分两支；freestanding 分支不 include 任何 CRT 头，含 `VirtualAlloc` bump/arena 分配（替换 hello 所需字符串/装箱/列表头分配路径，未覆盖路径须显式报错）、`GetStdHandle`+`WriteFile` 的 `io.println/print`、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup`（调 `main` 后 `ExitProcess`）；channel/task/token/now/sleep/test_run/hex 为 no-op 桩；`wang_plugin_bootstrap` 返回 -1（无宿主处理，交回 main）。CRT 分支（`!WANG_FREESTANDING`）保留原 `malloc/stdio/mem*/pthread` 实现供旧 cl 链路。
+- 现状：`crates/wang-aot/src/runtime.c` 以 `WANG_FREESTANDING` 编译开关分两支；freestanding 分支不 include 任何 CRT 头，含 `VirtualAlloc` bump/arena 分配（替换 hello 所需字符串/装箱/列表头分配路径，未覆盖路径须显式报错）、`GetStdHandle`+`WriteFile` 的 `Io.Println/print`、手写 `memcpy/memset/strlen`、自写 `mainCRTStartup`（调 `main` 后 `ExitProcess`）；channel/task/token/now/sleep/test_run/hex 为 no-op 桩；`wang_plugin_bootstrap` 返回 -1（无宿主处理，交回 main）。CRT 分支（`!WANG_FREESTANDING`）保留原 `malloc/stdio/mem*/pthread` 实现供旧 cl 链路。
 - 已验证：freestanding obj 由 `scripts/build-aot-runtime.ps1` 固定参数可复现编译（`/Brepro`，两次构建 SHA256 一致），构建期经 `build.rs` 扫描 `assets/` 内嵌；obj 不入库（`git rm --cached` + `.gitignore`），缺失时链接期报修复命令、不回退 link.exe/VM。经 R11 自研链接器产出的 hello exe 端到端运行输出 `hello wang, total = 10`、退出 0。
 - 边界：插件段（`dlopen`/`GetProcAddress`/自解析 trailer）随链接器二期；Linux `mmap` 堆 / `write` syscall / `clone`+`futex`、macOS 方案尚未落地；跨目标 obj 须 CI 按 target 分表预编译。
 #### 场景（目标）
-- **Given** 自链接产出的 native exe，**When** 检查其导入依赖，**Then** Windows 仅导入 kernel32/ntdll 若干函数；Linux/macOS 无动态库依赖；运行时不调用任何 CRT 启动例程。
+- **Given** 自链接产出的 native exe，**When** 检查其导入依赖，**Then** Windows 仅导入 kernel32/ntdll 若干函数与 msvcrt 数学入口（`sqrt/sin/cos/...`，见 R13）；Linux/macOS 无动态库依赖；运行时不调用任何 CRT 启动例程。
+
+### R13-cranelift-math-list-join — Cranelift 子集内 `math.*` 浮点函数与 `List<string>.join` [implemented]（2026-12-10 本机实测）
+
+Cranelift `build-bin` / `build_test_bin` 后端 MUST 支持解释器已暴露的 `math.*` 浮点函数：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。`List<string>.join(sep)` MUST 用分隔符拼接元素。
+
+- 依据：`crates/wang-aot/src/lib.rs`（`Runtime` 字段声明、`builtin_call` 浮点分派与 `coerce_f64`、`list_method` 的 `join` 分支）；`crates/wang-aot/src/runtime_types.c`（`wang_math_*` 包装、`wang_list_join` 一次性预分配线性构造）；`crates/wang-aot/src/linker/coff.rs`（math 符号映射 `msvcrt.dll`）。
+- 实测：同一份 `.wang` 解释器与 `build-bin --backend native` 产物 stdout 逐字节一致；`math.test.wang` 两个用例在解释器与 `--native` 均通过。解释器套件 `230 passed, 1 skipped, 0 failed, 231 total`；native 套件 `230 passed, 0 failed, 0 unsupported, 39 file(s)`。
+- 性能：640×360 级（691200 字节对）：预热后稳态直拼 `"00"` ×691200（约 1.38 MB）native 约 124–168 ms，list+join 拼 1.32 MB hex 约 458–494 ms（debug CLI；冷启动首跑偏高），线性无 O(n²) 退化；join 一次性预分配总长度，不做反复增长拼接。
+- 边界（仍显式报错，不静默回退解释器）：`Math.Random` 在 Cranelift 子集内不支持；`Math.Asin` / `Math.Acos` / `Math.Hypot` 解释器未暴露，AOT 显式报 unsupported。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 由整数比较/取绝对值代码生成分支支持。非 `List<string>` 元素的 display 拼接不在本 R 范围。
+
+#### 场景
+- **Given** 一个调用上述 `math.*` 与 `parts.join(", ")` 的 `@test`，**When** 经 `wang test --native` 构建运行，**Then** 结果与解释器一致，退出码 0。
+- **Given** 调用 `Math.Random` / `Math.Iabs` 的程序，**When** native 构建，**Then** 返回 `UnsupportedFeature`，不产出 VM 包。
+
+### R14-native-args — native 产物 `Os.Args()` 命令行透传 [implemented]（2026-12-10 Windows x64 本机实测）
+
+`Os.Args()` MUST 暴露传给脚本/产物的参数，不含启动器可执行文件。解释器进程 argv 为 `[wang.exe, script.wang, ...]`，`Os.Args()` 取 `skip(2)`；native AOT 产物进程 argv 为 `[product.exe, ...]`，`Os.Args()` 取 `skip(1)`。两条口径都排除启动器，剩余参数个数与内容一致。
+
+- 依据：`crates/wang-core/src/host.rs`（`StdHost::new()` 收集 `std::env::args().skip(2)`）；`crates/wang-aot/src/runtime_types.c`（`wang_os_args`：Windows freestanding 经 `GetCommandLineA` 引号感知重解析命令行、丢弃 token 0；其余 lane 返回空列表）；`crates/wang-aot/src/lib.rs`（`Sys.OsArgs` 路由到 `wang_os_args`）。
+- 实测：`examples/args_smoke.wang` 解释器 `wang run -- --mode bench` 与 `build-bin --backend native` 产物 `args_smoke.exe --mode bench` 均输出 `argc=2`、`argv[0]=--mode`、`argv[1]=bench`；裸跑均 `argc=0`。`os.test.wang::args_is_string_list` 在解释器与 `--native` 下只断言“返回 List、元素可读为 string”，不依赖外部传参。
+- 边界：Windows freestanding 命令行经 ANSI 命令行重解析，非 ASCII 参数按 ANSI 基线处理；Linux/macOS freestanding 命令行捕获未接线，native 产物此时返回空列表，随对应启动链路落地。CLI 侧 `wang run script.wang --mode x` 仍须写 `-- --mode x` 透传（parity gap，见 `docs/os.md`）。
+
+#### 场景
+- **Given** `examples/args_smoke.wang` 以 `--mode bench` 启动，**When** 分别经解释器与 native 产物运行，**Then** 两边 `argc` 与每个 `argv[i]` 逐值一致。
+- **Given** 一个不转发任何参数的 `@test` 调 `Os.Args()`，**When** 经 `wang test --native` 构建运行，**Then** 不 panic，返回空或元素为 string 的 List。
+
+### R15-extern-unbound — 未绑定 `extern fn` 显式报错，禁止零值桩 [implemented]（2026-12-10 Windows x64 本机实测）
+
+native 后端遇到一个未被宿主绑定的 `extern fn` MUST 在编译期（调用点）显式报错，错误文本携带函数名；不得把该声明编译成返回 `0`/空值的桩，也不得在运行期静默给零值兜底。这与解释器（`extern function `<name>` is not bound by the host`）和 wang2cpp（调用时抛异常）对齐。
+
+- 依据：`crates/wang-aot/src/lib.rs` 调用分派 `Res::Fn { is_extern }` 分支先判 `is_extern` 并返回 `extern function `<name>` is not bound by the host`；`declare_functions` / `compile` 跳过 extern 声明，避免零返回桩。
+- 实测：`build/parity/src/r02_extern.wang`（声明 `extern fn native_add` 并直接调用）`build-bin --backend native` 退出码 1，输出 `native AOT backend failed: extern function `native_add` is not bound by the host`，不产出可执行桩。Rust 回归用例 `extern_unbound_fails_with_function_name` 断言错误文本含函数名与未绑定原因。
+- 边界：仅覆盖直接调用；以函数值（`FnRef`）形式传递未绑定 extern 的路径尚未单独拦截。
+
+#### 场景
+- **Given** 一个声明未绑定 extern 并在 `main` 中调用它的程序，**When** native 构建，**Then** 构建失败，错误信息含该 extern 函数名，不生成零值兜底产物。
+
+### R16-task-join — native `Task.Join()` 完成语义与解释器对齐 [implemented]（2026-12-10 Windows x64 本机实测）
+
+`Task.Join()` MUST 阻塞到任务结束，然后按“完成且未取消”返回 `true`，被取消才返回 `false`；不得恒返 `false`。join 返回后主任务读到的共享状态（经通道传递）必须可见。
+
+- 依据：`crates/wang-aot/src/runtime.c` `wang_task_join`：`WaitForSingleObject` 等待线程结束后，返回 `done && !cancelled && !token-cancelled` ? 1 : 0；解释器 `builtins.rs::task_join` 等待 `done` 后返回 `!flag`（取消标志）。
+- 实测：`build/parity/src/p15_channel.wang` 与 `crates/wang-core/stdlib/tests/task.test.wang::launch_join_completes_and_state_visible`：worker 经通道发送 41，join 后 `value=41 joined=true`，native 复测 3/3 一致，解释器同值。
+- 边界：取消语义（token 轮询）在 freestanding 段为既有部分实现；join 不复制任务返回值，只报告完成状态。
+
+#### 场景
+- **Given** 一个 spawn 后向通道发送共享值的任务，**When** 主任务 `receive` 后 `join()`，**Then** join 返回 `true`，通道收到的值与解释器一致。
+
+### R17-module-globals — native 顶层 `var`/`let` 模块级全局对齐解释器 [implemented]（2026-12-10 Windows x64 本机实测）
+
+顶层 `var` 是模块级可变全局，跨函数调用持久；顶层 `let` 持有的对象在 native 下与解释器一致地共享同一实例（可对其调用可变方法）。native 必须为每个全局分配一个 8 字节槽位，在**装载期**按解释器排序口径（key 排序）一次性求值 initializer 并落槽；用户代码（`main` / 测试用例）运行前初始化完成。禁止首次访问时懒初始化——那会让两个执行面在“初始化副作用顺序 / 容器是否每次重建”上分叉。
+
+- 依据：`crates/wang-aot/src/lib.rs`：`global_slots`/`global_defs`/`global_data` 收集全局并声明可写数据块；`emit_global_init` 生成 `__wang_global_init`，在 main 与测试入口之前调用；`global_load`/`global_store` 经槽位读写；`Stmt::Assign` 的 Ident 分支识别 `Res::Global` 并写槽。解释器侧 `interp.rs` 装载期按排序求值 initializer 写入 `globals` map，读/写均查该 map。
+- 实测：
+  - 计数器：`var counter = 0`，`bump()` 内 `counter += 1`，main 调 3 次，解释器与 native 均输出 `3`。
+  - 容器：`var table = List.New()`，一个函数 push、另一个函数读 `Len()`，两端均为 `2`；槽位持有同一容器句柄，访问不重建容器。
+  - 性能：256 项查表、100 万次 `table.get(k % 256)`，debug 构建解释器 `acc=127500000 ms=4274`，native `acc=127500000 ms=4`（同一 acc 证明读到的是持久表，不是每次新建空容器）。
+- 回归：`crates/wang-core/stdlib/tests/global.test.wang::mutable_global_persists_across_calls`、`container_global_shared_across_functions`，解释器与 `--native` 均通过。
+- 边界：`hot` 全局在模块重载时保留旧值的语义属解释器热更路径；native 单进程一次性装载，未实现按模块增量替换。initializer 引用尚未求值的后置全局时，顺序与解释器排序口径一致。
+
+#### 场景
+- **Given** 顶层 `var counter = 0` 与 `fn bump() { counter += 1 }`，**When** main 连续调用 3 次后读取，**Then** native 与解释器都得到 `3`。
+- **Given** 顶层 `var table = List.New()`，一个函数 push、另一个函数读长度，**When** 两端运行，**Then** 长度一致且读到的是同一容器。

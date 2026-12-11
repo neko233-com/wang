@@ -1,0 +1,12 @@
+// Logger placeholder + layout demo. The clock is pinned so the output is
+// reproducible; drop `log.set_clock` in production to use the host clock.
+fn main() {
+    Log.SetClock(1765372800000);
+    Log.SetLogger("shop");
+
+    Log.Info("player \{} scored \{}", "Neko", 427);
+    Log.Warn("disk pressure \{}%", 91);
+
+    Log.SetFormat("json");
+    Log.Info("player \{} scored \{}", "Neko", 427);
+}

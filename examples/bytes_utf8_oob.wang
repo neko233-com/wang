@@ -1,0 +1,8 @@
+fn main() {
+    let b: bytes = Bytes.New(3);
+    b[0] = 255;
+    b[1] = 254;
+    b[2] = 65;
+    let s: string = b.AsString();
+    Io.Println(s);
+}

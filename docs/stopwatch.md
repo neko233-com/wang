@@ -2,7 +2,7 @@
 
 `stopwatch` 是内置官方包，`import stopwatch;` 不需要 `wang.toml` 依赖。解释器、native AOT、Wasm 与 `.wanglib` 共用同一份源码。
 
-时钟源是 `time.now_ms()`，用于业务计时、请求耗时、帧耗时分段。它不是高精度基准时钟，不用于科学测量。
+时钟源是 `Time.NowMs()`，用于业务计时、请求耗时、帧耗时分段。它不是高精度基准时钟，不用于科学测量。
 
 ## API
 
@@ -12,10 +12,10 @@ import stopwatch;
 fn main() {
     let watch = stopwatch.start_new();
     // ... work ...
-    io.println(watch.elapsed_ms());
-    io.println(watch.elapsed_float_seconds());
+    Io.Println(watch.elapsed_ms());
+    Io.Println(watch.elapsed_float_seconds());
     watch.stop();
-    io.println(watch.is_running());
+    Io.Println(watch.is_running());
 }
 ```
 

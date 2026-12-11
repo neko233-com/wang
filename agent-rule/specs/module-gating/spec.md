@@ -11,8 +11,8 @@
 | M1-manifest-model | `[modules]` allow/deny/profiles 清单结构 | [implemented] |
 | M2-policy-resolution | deny 优先、profile 覆盖、未列即禁用的解析语义 | [implemented] |
 | M3-check-rejection | 禁用模块在 check 阶段结构化报错 | [implemented]（部分：import 与 builtin 命名空间调用；反射按名取 / 插件 manifest 仍 planned） |
-| M4-reachability-prune | 入口静态可达性扫描 + 未用禁用模块不进产物 | [planned] |
-| M5-artifact-proof | 产物符号 / 字符串扫描证明禁用模块未进入产物 | [planned] |
+| M4-reachability-prune | 入口静态可达性扫描 + 未用禁用模块不进产物 | [implemented]（部分：Wang 模块函数体 / 全局 / 静态数据剔除 + 引用编译期拒绝；运行时 thunk 注册表按命名空间裁剪仍 planned） |
+| M5-artifact-proof | 产物符号 / 字符串扫描证明禁用模块未进入产物 | [implemented]（部分：对象符号表 / 字符串扫描方法落地；全量 thunk 注册表摘符号随 M6） |
 | M6-runtime-capability | VM 启动校验引用模块集合 ⊆ 允许集合，越界结构化拒绝 | [implemented]（VM 装载回查；完整注册表枚举仍 planned） |
 | M7-plugin-gating | `.wanglib` manifest 声明所需模块，装载前校验 | [implemented 装载链路；宿主工程策略覆盖 pending] |
 
@@ -59,20 +59,27 @@
 - 插件 manifest 声明所需模块：随 M7 插件车道接入。
 
 - 错误文案是接口一部分：拒绝时带模块名、引用位置与允许列表（note: `allowed modules: ...`）。
-- 实测：`--profile web` 下 `http.get(...)` 报 `builtin module \`http\` is disabled...`（span 指向调用处）；默认策略下 `json.parse(x)` 同样报错；空策略（无 `[modules]` 段）整体放行，不限制任何模块。
+- 实测：`--profile web` 下 `Http.Get(...)` 报 `builtin module \`http\` is disabled...`（span 指向调用处）；默认策略下 `Json.Parse(x)` 同样报错；空策略（无 `[modules]` 段）整体放行，不限制任何模块。
 
-### M4-reachability-prune — 可达性裁剪 [planned]
+### M4-reachability-prune — 可达性裁剪 [implemented]（部分）
 
-构建期 MUST 从入口函数做静态可达性扫描；不可达且被禁用的模块代码不进入产物。
+构建期从入口 `main` 做静态可达性 BFS；被禁用（裁剪）模块的代码 MUST 不进入 native 产物。
 
-- 与 AOT 车道约定接口（待 AOT 实现）：`Build::prune_modules(&HashSet<String>)` —— CLI / core 把裁剪后保留的用户模块集合传入；AOT 侧据此剔除对应代码。本车道**不得**改动 `crates/wang-aot/**`。
-- 解释器 / VM bundle 侧：裁剪边界另行约定，不得宣称已做代码剔除。
+- 接口已落地：`Build::prune_modules(&HashSet<String>)` 把裁剪名单 union 进 `Build.pruned_modules`；清单 `[modules].deny`（含 profile deny 并集）由 `ModulePolicy::effective_deny(profile)` 透出，CLI `--prune=<name>,...` 追加同名集合。
+- AOT 后端（`wang-aot`）据此：跳过被裁模块的用户函数体；被裁模块的全局 / 静态数据从 `.wang.globals` 与 load-time 初始化剔除；可达扫描命中被裁模块函数、或代码生成碰到被裁 builtin 命名空间调用，MUST 编译期报错（不生成调用、不拖到链接期崩），错误带模块名与引用符号。
+- 命名匹配：用户文件 / stdlib 模块按源码路径文件名 stem 匹配；builtin 命名空间按调用全名（`<ns>.<fn>`）的前缀匹配。
+- 仍 planned：运行时 thunk 注册表（`wang_<ns>_*` 导入符号）按命名空间裁剪；解释器 / VM bundle 不做代码剔除，不得宣称已剔除。
 
-### M5-artifact-proof — 产物证明 [planned]
+#### 场景
+- **Given** `--prune=json` 且程序调用 `Json.Parse`，**When** `build-bin --backend native`，**Then** 编译期报 `AOT: builtin module \`json\` is pruned ... reference to \`Json.Parse\` cannot be compiled`，退出非 0，不回退 vm bundle。
+- **Given** 清单 `[modules] deny=["json"]`，**When** `build-bin --backend native`，**Then** check 阶段报 `E_MODULE_DENIED`（带模块名 + span）；未被引用的被裁模块代码 / 数据不进 native 产物。
 
-裁剪生效后，必须能扫描产物（PE / ELF 符号 + 字符串）确认被禁用模块名与其 builtin 绑定字符串不出现。
+### M5-artifact-proof — 产物证明 [implemented]（部分）
 
-- 验收脚本（待写）：`tests/module-prune.ps1`，流程为 build → dumpbin / `findstr`（或等价字符串扫描）→ 断言禁用模块标识缺失；附裁剪前后产物体积对比（MB，两位小数）。
+裁剪生效后，MUST 能扫描产物证明被裁模块的 Wang 侧标识不出现。
+
+- 方法：解析生成的 COFF/ELF 对象符号表（`wang_m<id>_<fn>` 用户函数符号），或对 `.obj` / 最终可执行文件做可打印字符串扫描，比对裁前 / 裁后产物；体积按 MB 两位小数记录裁前 / 裁后 / 差值。
+- 边界：当前运行时 thunk 注册表仍一次性声明全量，未用绑定符号未必从导入表摘除；符号证明以 Wang 侧用户函数符号、模块全局与初始化为准。全量 thunk 注册表枚举 / 摘符号随 M6 落地。
 
 ### M6-runtime-capability — 运行时 capability 断言 [implemented]（部分）
 
@@ -118,7 +125,7 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 ## 跨车道接口备忘
 
 - core 已暴露：`Project::is_module_allowed(module: &str, profile: Option<&str>) -> bool`；`ModulePolicy::effective_allow(profile) -> BTreeSet<String>`。
-- 待 AOT 车道实现：`Build::prune_modules(&HashSet<String>)`（按保留模块集合剔除代码）。
+- 已接入：`Build::prune_modules(&HashSet<String>)`（裁剪集合 union 进 `Build.pruned_modules`）；AOT 后端按可达性剔除被裁模块函数 / 全局 / 静态数据，引用编译期拒绝。遗留：运行时 thunk 注册表按命名空间摘符号。
 - 已接入：loader 导入判定、checker builtin 命名空间调用判定（M3 主体）；VM 装载回查（M6）。
 - 待反射 / 运行时车道：反射按名取禁用模块的拦截；集中登记 builtin 命名空间 / stdlib 包 / 反射模块全量注册表。
 - 待 host / 插件车道：宿主嵌入与 `.wanglib` 装载路径调用 `Vm::set_allowed_modules(...)`；`.wanglib` 装载前 capability 校验（M7）。

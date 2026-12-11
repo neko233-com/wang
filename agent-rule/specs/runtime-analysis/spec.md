@@ -22,7 +22,7 @@
 
 - 依据：`analysis.rs::AnalysisSink::enter/exit/set_heap/finish`；`interp.rs::Vm::invoke`；`value.rs::heap_live_count`
 - 约束：`enter` 在函数体执行前压栈，`exit` 在函数体结束或报错后弹栈；栈 MUST 以最外层函数在前。
-- 约束：堆计数 MUST 用 `heap_live_count()` 的弱引用存活判定，不得为采样强制触发循环回收。
+- 约束：堆计数 MUST 用 `heap_live_count()` 的弱引用存活判定；运行时已无收集器，采样只读注册表、不清容器、不触发回收。
 - 约束：采样锁不得跨越用户代码执行；不得在持锁时调用 VM。
 
 #### 场景

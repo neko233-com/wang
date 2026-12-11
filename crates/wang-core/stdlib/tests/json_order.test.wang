@@ -1,0 +1,58 @@
+// Order-preserving `json.order` tests. Objects keep insertion order; the legacy
+// sorted `json.*` namespace is unchanged.
+
+@test
+fn parse_preserves_insertion_order() {
+    let o = Json.Order.Parse(r#"{"b":1,"a":2}"#);
+    let keys = Json.Order.Keys(o);
+    AssertEq(keys.Len(), 2);
+    AssertEq(keys.Get(0), "b");
+    AssertEq(keys.Get(1), "a");
+    AssertEq(Json.Order.AsI64(Json.Order.Get(o, "b")), 1);
+    AssertEq(Json.Order.AsI64(Json.Order.Get(o, "a")), 2);
+    Assert(Json.Order.Has(o, "b"));
+    Assert(!Json.Order.Has(o, "zz"));
+    AssertEq(Json.Order.Stringify(o), r#"{"b":1,"a":2}"#);
+}
+
+@test
+fn set_keeps_position_and_remove_keeps_order() {
+    let o = Json.Order.New();
+    Json.Order.Set(o, "b", 1);
+    Json.Order.Set(o, "a", 2);
+    Json.Order.Set(o, "c", 3);
+    // Updating an existing key keeps its original position.
+    Json.Order.Set(o, "b", 10);
+    let keys = Json.Order.Keys(o);
+    AssertEq(keys.Len(), 3);
+    AssertEq(keys.Get(0), "b");
+    AssertEq(keys.Get(1), "a");
+    AssertEq(keys.Get(2), "c");
+    AssertEq(Json.Order.AsI64(Json.Order.Get(o, "b")), 10);
+
+    Json.Order.Remove(o, "a");
+    let keys2 = Json.Order.Keys(o);
+    AssertEq(keys2.Len(), 2);
+    AssertEq(keys2.Get(0), "b");
+    AssertEq(keys2.Get(1), "c");
+}
+
+@test
+fn nested_array_numbers_and_escapes_round_trip() {
+    let src = r#"{"b":1,"nested":{"y":9,"x":8},"tags":["one","two"],"pi":3.14,"ok":true,"quote":"he said \"hi\"","tab":"a\tb","emoji":"你好 🎮"}"#;
+    let o = Json.Order.Parse(src);
+    let once = Json.Order.Stringify(o);
+    let twice = Json.Order.Stringify(Json.Order.Parse(once));
+    AssertEq(once, twice);
+
+    let nested = Json.Order.Get(o, "nested");
+    let nk = Json.Order.Keys(nested);
+    AssertEq(nk.Get(0), "y");
+    AssertEq(nk.Get(1), "x");
+
+    let tags = Json.Order.Get(o, "tags");
+    AssertEq(Json.Order.Stringify(tags), r#"["one","two"]"#);
+
+    AssertEq(Json.Order.AsF64(Json.Order.Get(o, "pi")), 3.14);
+    Assert(Json.Order.AsBool(Json.Order.Get(o, "ok")));
+}

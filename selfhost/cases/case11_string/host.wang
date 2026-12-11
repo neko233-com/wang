@@ -5,5 +5,5 @@ fn tag(s: string) -> int64 {
 fn main() {
     let a = "a";
     let b = "b";
-    io.println(to_string(tag(a + b) + tag("ab") - tag("zz")));
+    Io.Println(ToString(tag(a + b) + tag("ab") - tag("zz")));
 }

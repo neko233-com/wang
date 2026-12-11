@@ -111,7 +111,7 @@ fn main() {
     // 1. Compile an in-memory source and run its `main`.
     step("1", "eval source; main prints its boot line");
     let status = engine.eval(
-        "fn greet() -> string { return \"hello webgl\"; }\nfn main() { io.println(\"webgl harness boot ok\"); }",
+        "fn greet() -> string { return \"hello webgl\"; }\nfn main() { Io.Println(\"webgl harness boot ok\"); }",
         std::ptr::null_mut(),
     );
     if status != WangStatus::Ok {
@@ -185,7 +185,7 @@ fn main() {
 
     // 5. Single-thread degradations: sleep must not block; channel degrades sync.
     let start = Instant::now();
-    let status = engine.eval("fn main() { time.sleep_ms(80); }", std::ptr::null_mut());
+    let status = engine.eval("fn main() { Time.SleepMs(80); }", std::ptr::null_mut());
     let elapsed = start.elapsed();
     if status != WangStatus::Ok {
         fail("degraded sleep program failed");
@@ -202,7 +202,7 @@ fn main() {
         fail("sleep did not degrade as required for single-thread mode");
     }
 
-    let ping_src = "fn ping() -> int64 { let ch: Channel<int64> = channel.create(2); ch.send(1); ch.send(2); let a = ch.tryReceive(); let b = ch.tryReceive(); return (a as int64) + (b as int64); }";
+    let ping_src = "fn ping() -> int64 { let ch: Channel<int64> = Channel.Create(2); ch.Send(1); ch.Send(2); let a = ch.TryReceive(); let b = ch.TryReceive(); return (a as int64) + (b as int64); }";
     if engine.eval(ping_src, std::ptr::null_mut()) != WangStatus::Ok {
         fail("channel ping source failed to compile");
     }

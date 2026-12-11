@@ -97,14 +97,15 @@ fn locate_runtime() -> Option<Vec<u8>> {
 }
 
 fn make_bundle(build: &Build) -> Result<serde_json::Value, String> {
-    let root = build
+    let raw_root = build
         .root
         .canonicalize()
         .unwrap_or_else(|_| build.root.clone());
-    let entry = module_name(&build.program.modules[build.program.entry], &root);
+    let base_root = bundle_root(&raw_root, &build.program.modules);
+    let entry = module_name(&build.program.modules[build.program.entry], &base_root);
     let mut files = Vec::new();
     for module in &build.program.modules {
-        let name = module_name(module, &root);
+        let name = module_name(module, &base_root);
         files.push(json!({
             "name": name,
             "source": module.source.text,
@@ -117,18 +118,79 @@ fn make_bundle(build: &Build) -> Result<serde_json::Value, String> {
     }))
 }
 
-fn module_name(module: &crate::checker::CheckedModule, root: &Path) -> String {
-    let path = &module.source.path;
-    if let Ok(relative) = path.strip_prefix(root) {
+/// Pick the reference directory bundle keys are made relative to. The project
+/// root normally wins, but when it is empty or does not prefix any local module
+/// (for example a nested entry file whose discovery did not resolve a root),
+/// fall back to the longest shared parent directory of the local modules so a
+/// bundle key never leaks a host absolute path or drive letter.
+fn bundle_root(
+    raw_root: &Path,
+    modules: &[crate::checker::CheckedModule],
+) -> PathBuf {
+    let plain_root = crate::source::plain_path(raw_root);
+    let local: Vec<PathBuf> = modules
+        .iter()
+        .map(|m| crate::source::plain_path(&m.source.path))
+        .filter(|p| !p.starts_with("<wang-stdlib>"))
+        .collect();
+    if !plain_root.as_os_str().is_empty()
+        && !local.is_empty()
+        && local.iter().all(|p| p.starts_with(&plain_root))
+    {
+        return plain_root;
+    }
+    common_parent(&local).unwrap_or(plain_root)
+}
+
+/// Longest common ancestor directory of a list of paths.
+fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut iter = paths.iter();
+    let first = iter.next()?.components();
+    let mut common: Vec<_> = first.collect();
+    for path in iter {
+        let parts: Vec<_> = path.components().collect();
+        let mut k = 0;
+        while k < common.len() && k < parts.len() && common[k] == parts[k] {
+            k += 1;
+        }
+        common.truncate(k);
+        if common.is_empty() {
+            return None;
+        }
+    }
+    if common.is_empty() {
+        None
+    } else {
+        Some(common.iter().collect())
+    }
+}
+
+/// Resolve a module's on-disk path to the logical bundle key: a forward-slash
+/// path relative to the project root, with any Windows `\\?\` device prefix
+/// stripped. Builtin `<wang-stdlib>/...` labels are kept verbatim. If the path
+/// does not sit under the root (a dependency outside the project), only the
+/// file name is used so the key never leaks a host absolute path or a drive
+/// letter.
+fn relative_module_key(root: &Path, raw_path: &Path, fallback: &str) -> String {
+    let plain_root = crate::source::plain_path(root);
+    let plain = crate::source::plain_path(raw_path);
+    if plain.starts_with("<wang-stdlib>") {
+        return plain.to_string_lossy().to_string();
+    }
+    if let Ok(relative) = plain.strip_prefix(&plain_root) {
         let name = relative.to_string_lossy().replace('\\', "/");
         if !name.is_empty() && !name.starts_with("../") {
             return name;
         }
     }
-    path.file_name()
+    plain.file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(&module.path)
+        .unwrap_or(fallback)
         .to_string()
+}
+
+fn module_name(module: &crate::checker::CheckedModule, root: &Path) -> String {
+    relative_module_key(root, &module.source.path, &module.path)
 }
 
 const INDEX_HTML: &str = r##"<!doctype html>
@@ -409,3 +471,73 @@ load();
 </body>
 </html>
 "##;
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn relative_key_strips_device_prefix() {
+        let root = Path::new(r"C:\proj\BlackEngine");
+        let raw = Path::new(r"\\?\C:\proj\BlackEngine\src\core\bmath.wang");
+        let key = relative_module_key(root, raw, "bmath.wang");
+        assert_eq!(key, "src/core/bmath.wang");
+        assert!(!key.starts_with(r"\\?\"));
+        assert!(!key.contains(':'));
+    }
+
+    #[test]
+    fn relative_key_keeps_stdlib_label() {
+        let root = Path::new(r"C:\proj\BlackEngine");
+        let raw = Path::new(r"<wang-stdlib>/fs.wang");
+        let key = relative_module_key(root, raw, "fs.wang");
+        assert_eq!(key, "<wang-stdlib>/fs.wang");
+    }
+
+    #[test]
+    fn relative_key_drops_absolute_path_for_external_dep() {
+        let root = Path::new(r"C:\proj\BlackEngine");
+        let raw = Path::new(r"\\?\C:\other\dep\lib.wang");
+        let key = relative_module_key(root, raw, "lib.wang");
+        assert_eq!(key, "lib.wang");
+        assert!(!key.contains(':'));
+    }
+
+    #[test]
+    fn relative_key_unc_keeps_share_semantics() {
+        let root = Path::new(r"\\server\share\proj");
+        let raw = Path::new(r"\\?\UNC\server\share\proj\src\a.wang");
+        let key = relative_module_key(root, raw, "a.wang");
+        assert_eq!(key, "src/a.wang");
+    }
+
+    #[test]
+    fn common_parent_finds_shared_directory() {
+        let paths = vec![
+            PathBuf::from(r"C:\proj\BlackEngine\src\web\demo_web.wang"),
+            PathBuf::from(r"C:\proj\BlackEngine\src\core\bmath.wang"),
+            PathBuf::from(r"C:\proj\BlackEngine\src\render\pipeline.wang"),
+        ];
+        let parent = common_parent(&paths).unwrap();
+        assert_eq!(parent, PathBuf::from(r"C:\proj\BlackEngine\src"));
+    }
+
+    #[test]
+    fn empty_root_falls_back_to_common_parent_keys() {
+        // Simulate the discovered-root-is-empty case: the base root is the common
+        // parent, so keys are still relative and carry no drive letter.
+        let local = vec![
+            PathBuf::from(r"\\?\C:\proj\BlackEngine\src\web\demo_web.wang"),
+            PathBuf::from(r"\\?\C:\proj\BlackEngine\src\core\bmath.wang"),
+        ];
+        let base = common_parent(&local).unwrap();
+        let k1 = relative_module_key(&base, &local[0], "demo_web.wang");
+        let k2 = relative_module_key(&base, &local[1], "bmath.wang");
+        assert_eq!(k1, "web/demo_web.wang");
+        assert_eq!(k2, "core/bmath.wang");
+        assert!(!k1.contains(':'));
+        assert!(!k2.contains(':'));
+    }
+}

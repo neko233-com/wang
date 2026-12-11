@@ -1,0 +1,84 @@
+import io;
+import fs;
+
+@test
+fn literal_has_decoded_bytes() {
+    let b: bytes = b"abc";
+    AssertEq(b.Len(), 3);
+    AssertEq(b[0], 97);
+    AssertEq(b[1], 98);
+    AssertEq(b[2], 99);
+    AssertEq(Reflect.TypeOf(b), "byte[]");
+}
+
+@test
+fn index_write_muts_buffer() {
+    let b: bytes = b"abc";
+    b[1] = 120;
+    AssertEq(b[1], 120);
+    AssertEq(b[0], 97);
+    AssertEq(b[2], 99);
+}
+
+@test
+fn slice_is_independent_copy() {
+    let b: bytes = b"abcdef";
+    let part = b.Slice(2, 5);
+    AssertEq(part.Len(), 3);
+    AssertEq(part[0], 99);
+    AssertEq(part[2], 101);
+    part[0] = 120;
+    // original buffer untouched
+    AssertEq(b[2], 99);
+}
+
+@test
+fn memview_writes_through_to_buffer() {
+    let b: bytes = b"abcdef";
+    let v: memview = b.View();
+    let w: memview = v.Sub(2, 5);
+    AssertEq(w.Len(), 3);
+    w.Set(0, 120);
+    // write-through: original buffer, parent view and child view all see it
+    AssertEq(b[2], 120);
+    AssertEq(v[2], 120);
+    AssertEq(w[0], 120);
+}
+
+@test
+fn string_round_trips_through_bytes() {
+    let text = "héllo wang";
+    let b: bytes = text.AsBytes();
+    let back: string = b.AsString();
+    AssertEq(back, text);
+}
+
+@test
+fn hex_decode_bytes_and_encode_round_trip() {
+    let b: bytes = b"wang";
+    let encoded: string = Crypto.HexEncode(b.AsString());
+    AssertEq(encoded, "77616e67");
+    let back: bytes = Crypto.HexDecodeBytes(encoded);
+    AssertEq(back, b);
+}
+
+@test
+fn fs_byte_buffer_round_trip() {
+    let dir = fs.temp_dir("bytes-roundtrip");
+    let path = fs.join(dir, "payload.bin");
+    let b: bytes = b"0123456789";
+    fs.write_byte_buf(path, b);
+    let back: bytes = fs.read_byte_buf(path);
+    AssertEq(back.Len(), b.Len());
+    AssertEq(back, b);
+}
+
+@test
+fn bytes_new_zero_fills() {
+    let b: bytes = Bytes.New(4);
+    AssertEq(b.Len(), 4);
+    AssertEq(b[0], 0);
+    AssertEq(b[3], 0);
+    b[3] = 255;
+    AssertEq(b[3], 255);
+}

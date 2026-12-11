@@ -15,7 +15,7 @@ fn program() -> Arc<CheckedProject> {
         "main.wang",
         &[(
             "main.wang".to_string(),
-            "fn main() { io.println(\"hi\"); }".to_string(),
+            "fn main() { Io.Println(\"hi\"); }".to_string(),
         )],
     )
     .expect("in-memory build failed")

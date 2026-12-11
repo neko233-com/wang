@@ -1,0 +1,121 @@
+// Deterministic logger tests. The clock is pinned before every case so the
+// emitted timestamp and rotated file names are stable across repeated runs.
+import fs;
+
+fn fresh_log_dir(tag: string) -> string {
+    return fs.temp_dir("log-" + tag);
+}
+
+@test
+fn placeholders_substitute_in_pattern_layout() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("placeholder");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetFormat("pattern");
+
+    Log.Info("player \{\} scored \{\}", "Neko", 427);
+
+    let text = fs.read_text(path);
+    Assert(text.Contains("player Neko scored 427"));
+    Assert(text.Contains("INFO"));
+    Assert(text.Contains("Z"));
+}
+
+@test
+fn json_layout_emits_fixed_field_set() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("json");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetFormat("json");
+
+    Log.Warn("disk pressure \{}%", 91);
+
+    let text = fs.read_text(path);
+    Assert(text.Contains("\"timestamp\""));
+    Assert(text.Contains("\"level\":\"WARN\""));
+    Assert(text.Contains("\"logger\""));
+    Assert(text.Contains("\"message\""));
+    Assert(text.Contains("\"fields\""));
+    Assert(text.Contains("\"stack\""));
+    Assert(text.Contains("\"code\""));
+    Assert(text.Contains("\"span\""));
+}
+
+@test
+fn count_based_rotation_publishes_fixed_sequence() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("rotate");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetMaxLines(2);
+
+    Log.Info("line \{}", 1);
+    Log.Info("line \{}", 2);
+    Log.Info("line \{}", 3);
+
+    let files = fs.walk(dir);
+    var rotated: bool = false;
+    var i: int64 = 0;
+    let n: int64 = files.Len();
+    while i < n {
+        let name = files.Get(i as int32);
+        if name.Contains("app-") && name.Contains(".log") {
+            rotated = true;
+        }
+        i += 1;
+    }
+    Assert(rotated);
+}
+
+@test
+fn size_based_rotation_respects_byte_budget() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("size");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 128, 2);
+    Log.SetAppender("file");
+
+    var i: int64 = 0;
+    while i < 12 {
+        Log.Info("size roll line \{\}", i);
+        i += 1;
+    }
+
+    let files = fs.walk(dir);
+    let n: int64 = files.Len();
+    var count: int64 = 0;
+    var j: int64 = 0;
+    while j < n {
+        let name = files.Get(j as int32);
+        if name.EndsWith(".log") || name.Contains(".log.") {
+            let full = fs.join(dir, name);
+            let meta = fs.stat(full, false);
+            let size = Json.AsI64(Json.Get(meta, "size"));
+            Assert(size <= 128);
+            count += 1;
+        }
+        j += 1;
+    }
+    Assert(count >= 2);
+}
+
+@test
+fn level_gate_filters_below_threshold() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("level");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "warn", 10485760, 7);
+    Log.SetAppender("file");
+
+    Log.Debug("hidden debug line");
+    Log.Error("visible error line");
+
+    let text = fs.read_text(path);
+    Assert(!text.Contains("hidden debug line"));
+    Assert(text.Contains("visible error line"));
+}

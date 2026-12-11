@@ -21,7 +21,7 @@ fn main() {
     while true {
         counter += 1;
         room.hp += 5;
-        io.println("v2 c={counter} hp={room.hp} level={room.level} label={describe()} extra={extra()}");
-        time.sleep_ms(300);
+        Io.Println("v2 c={counter} hp={room.hp} level={room.level} label={describe()} extra={extra()}");
+        Time.SleepMs(300);
     }
 }

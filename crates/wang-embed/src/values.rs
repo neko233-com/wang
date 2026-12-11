@@ -40,6 +40,15 @@ pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
         }
         Value::Obj(_) | Value::Json(_) => out.kind = WangValueKind::Obj as i32,
         Value::Fn(_) => out.kind = WangValueKind::Unsupported as i32,
+        Value::Bytes(_) | Value::MemView(_) | Value::Ptr(_) => {
+            out.kind = WangValueKind::Unsupported as i32
+        }
+        Value::Rc(_)
+        | Value::WeakRc(_)
+        | Value::Arc(_)
+        | Value::WeakArc(_)
+        | Value::Arena(_)
+        | Value::ArenaRef(_) => out.kind = WangValueKind::Unsupported as i32,
     }
     out
 }

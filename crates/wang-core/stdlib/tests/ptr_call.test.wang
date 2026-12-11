@@ -1,0 +1,34 @@
+// `ptr.resolve` + raw `ptr.call_i32` parity against a kernel32 export.
+// The raw indirect-call result must match the direct extern thunk result.
+
+extern "kernel32.dll" {
+    fn GetCurrentProcessId() -> int;
+}
+
+@test
+fn raw_call_matches_direct_extern() {
+    let fn_ptr = Ptr.Resolve("kernel32.dll", "GetCurrentProcessId");
+    Assert(!Ptr.IsNull(fn_ptr));
+    let via_raw = Ptr.CallI32(fn_ptr);
+    let via_thunk = GetCurrentProcessId();
+    AssertEq(via_raw, via_thunk);
+    Assert(via_raw > 0);
+}
+
+@test
+fn cstr_roundtrip() {
+    let p = Ptr.ToCstr("hello-wang");
+    Assert(!Ptr.IsNull(p));
+    let s = Ptr.ReadCstr(p);
+    AssertEq(s, "hello-wang");
+}
+
+@test
+fn load_u8_roundtrip() {
+    let p = Ptr.Alloc(4);
+    Ptr.StoreI32(p, 0x4030201); // little-endian bytes 01 02 03 04
+    let b0 = Ptr.LoadU8(p);
+    let b1 = Ptr.LoadU8(Ptr.Add(p, 1));
+    AssertEq(b0, 1);
+    AssertEq(b1, 2);
+}

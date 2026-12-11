@@ -8,7 +8,7 @@ import datetime;
 
 fn main() {
     let now = datetime.now();
-    io.println(now.format("yyyy-MM-dd HH:mm:ss"));
+    Io.Println(now.format("yyyy-MM-dd HH:mm:ss"));
 }
 ```
 

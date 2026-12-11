@@ -1,0 +1,31 @@
+// Module-level mutable globals parity: a top-level `var` persists across
+// function calls; a top-level global holding a container shares the same object.
+// The Cranelift native backend used to reject mutable globals at build time
+// (`cannot assign unknown variable`) and rebuild immutable globals on every
+// access.
+
+var counter: int = 0;
+var table: List<int> = List.New();
+
+fn bump() {
+    counter += 1;
+}
+
+fn add() {
+    table.Push(7);
+}
+
+@test
+fn mutable_global_persists_across_calls() {
+    counter = 0;
+    bump();
+    bump();
+    bump();
+    Assert(counter == 3);
+}
+
+@test
+fn container_global_shared_across_functions() {
+    add();
+    Assert(table.Len() == 1);
+}

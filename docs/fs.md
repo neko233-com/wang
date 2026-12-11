@@ -65,9 +65,11 @@
 |---|---|---|
 | `read_text` | `(path: string) -> string` | 整文件读为 UTF-8 字符串 |
 | `read_text_result` | `(path: string) -> json` | 读文本，返回错误信封 |
-| `read_bytes` | `(path: string) -> string` | 整文件读为小写 hex 字符串 |
+| `read_bytes` | `(path: string) -> string` | 整文件读为小写 hex 字符串（旧 hex 通路，保留兼容） |
+| `read_byte_buf` | `(path: string) -> byte[]` | 整文件读为原始字节序列，不经 hex / UTF-8 有损转换 |
 | `write_text` | `(path: string, text: string) -> void` | 覆盖写文本 |
-| `write_bytes` | `(path: string, hex: string) -> void` | 覆盖写 hex 解码后的字节 |
+| `write_bytes` | `(path: string, hex: string) -> void` | 覆盖写 hex 解码后的字节（旧 hex 通路，保留兼容） |
+| `write_byte_buf` | `(path: string, data: byte[]) -> void` | 覆盖写原始字节序列 |
 | `append_text` | `(path: string, text: string) -> void` | 追加文本 |
 | `write_text_atomic` | `(path: string, text: string) -> void` | 同目录临时文件 + rename 覆盖；中断不留损坏目标 |
 
@@ -145,12 +147,12 @@ import fs;
 fn main() {
     fs.write_text("notes.txt", "hello wang");
     let text = fs.read_text("notes.txt");
-    io.println(text);
+    Io.Println(text);
 
     let entries = fs.walk(".");
     var i: int64 = 0;
     while i < entries.len() {
-        io.println(entries.get(i as int32));
+        Io.Println(entries.get(i as int32));
         i += 1;
     }
 }

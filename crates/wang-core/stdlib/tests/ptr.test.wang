@@ -1,0 +1,39 @@
+// `ptr.*` raw-pointer helpers parity: allocation, integer/float/pointer
+// round-trips, arithmetic, cast and null check. Negative paths (null deref,
+// double free, missing DLL export) are exercised by standalone probes under
+// `build/` because the test runner has no try/catch to recover from an error.
+
+@test
+fn ptr_i32_roundtrip() {
+    let p = Ptr.Alloc(16);
+    Assert(!Ptr.IsNull(p));
+    Ptr.StoreI32(p, 42);
+    AssertEq(Ptr.LoadI32(p), 42);
+    Ptr.Free(p);
+}
+
+@test
+fn ptr_i64_f64_ptr_roundtrip() {
+    let p = Ptr.Alloc(32);
+    Ptr.StoreI64(p, 1234567890123);
+    AssertEq(Ptr.LoadI64(p), 1234567890123);
+
+    let f = Ptr.Add(p, 8);
+    Ptr.StoreF64(f, 3.5);
+    AssertEq(Ptr.LoadF64(f), 3.5);
+
+    let q = Ptr.Add(p, 16);
+    Ptr.StorePtr(q, p);
+    AssertEq(Ptr.LoadPtr(q), p);
+    Ptr.Free(p);
+}
+
+@test
+fn ptr_add_cast_is_null() {
+    let p = Ptr.Alloc(8);
+    let o = Ptr.Add(p, 4);
+    Assert(Ptr.IsNull(Ptr.Null()));
+    Assert(!Ptr.IsNull(o));
+    AssertEq(Ptr.Cast(o), o);
+    Ptr.Free(p);
+}

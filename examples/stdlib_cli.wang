@@ -4,11 +4,11 @@ fn main() {
     let table = cli.table(["name", "score"], true);
     table.add_row(["Neko", "100"]);
     table.add_row(["Mika", "98"]);
-    io.println(cli.strip_ansi(table.render()));
+    Io.Println(cli.strip_ansi(table.render()));
 
     let bar = cli.progress(10, 20, "build");
     bar.advance(3);
-    io.println(cli.strip_ansi(bar.render()));
+    Io.Println(cli.strip_ansi(bar.render()));
 
-    io.println(cli.strip_ansi(cli.spinner("loading").tick()));
+    Io.Println(cli.strip_ansi(cli.spinner("loading").tick()));
 }

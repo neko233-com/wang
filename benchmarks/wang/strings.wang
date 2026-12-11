@@ -8,9 +8,9 @@ fn main() {
     for i in 0..1000 {
         out = out + "item-{tag}-{i}";
     }
-    let start = time.now_ms();
+    let start = Time.NowMs();
     for i in 0..n {
         out = out + "item-{tag}-{i}";
     }
-    io.println("strings n={n} ms={time.now_ms() - start}");
+    Io.Println("strings n={n} ms={Time.NowMs() - start}");
 }

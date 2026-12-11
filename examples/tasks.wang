@@ -2,22 +2,22 @@
 fn ticker(name: string, token: CancellationToken) {
     var i = 0;
     while (true) {
-        if (token.isCancelled()) {
-            io.println("{name} stopped at {i}");
+        if (token.IsCancelled()) {
+            Io.Println("{name} stopped at {i}");
             break;
         }
         i = i + 1;
-        time.sleep_ms(1);
+        Time.SleepMs(1);
     }
 }
 
 fn main() {
-    let token = cancel.token();
-    let a: Task = task.launch_with(token, ticker, "a", token);
-    let b: Task = task.launch_with(token, ticker, "b", token);
-    time.sleep_ms(20);
-    token.cancel();
-    let joined_a = a.join();
-    let joined_b = b.join();
-    io.println("joined={joined_a},{joined_b} cancelled={token.isCancelled()}");
+    let token = Cancel.Token();
+    let a: Task = Task.LaunchWith(token, ticker, "a", token);
+    let b: Task = Task.LaunchWith(token, ticker, "b", token);
+    Time.SleepMs(20);
+    token.Cancel();
+    let joined_a = a.Join();
+    let joined_b = b.Join();
+    Io.Println("joined={joined_a},{joined_b} cancelled={token.IsCancelled()}");
 }

@@ -283,7 +283,7 @@ var log: string = "boot";
 
 fn main() {
     counter += 1;
-    io.println("tick = {counter}, log = {log}");
+    Io.Println("tick = {counter}, log = {log}");
 }
 ```
 

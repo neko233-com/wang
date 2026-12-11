@@ -4,5 +4,5 @@ fn main() {
     for i in 0..5 {
         total += i;
     }
-    io.println("hello {name}, total = {total}");
+    Io.Println("hello {name}, total = {total}");
 }

@@ -20,12 +20,12 @@ pub class Token {
 }
 
 fn is_digit(c: string) -> bool {
-    return "0123456789".contains(c);
+    return "0123456789".Contains(c);
 }
 
 fn is_letter(c: string) -> bool {
-    if (c.len() != 1) { return false; }
-    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".contains(c);
+    if (c.Len() != 1) { return false; }
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".Contains(c);
 }
 
 pub fn is_num(t: Token) -> bool { return t.kind == 1; }
@@ -65,7 +65,7 @@ fn escape_char(e: string, at: int32) -> string {
     if (e == "\"") { return "\""; }
     if (e == "\{") { return "\{"; }
     if (e == "\}") { return "\}"; }
-    panic("selfhost lexer: unsupported string escape '\\" + e + "' at " + to_string(at));
+    Panic("selfhost lexer: unsupported string escape '\\" + e + "' at " + ToString(at));
     return "";
 }
 
@@ -75,24 +75,24 @@ fn scan_string(src: string, i: int32, out: List<Token>) -> int32 {
     var j: int32 = i + 1;
     var text: string = "";
     var closed: int32 = 0;
-    while (j < src.len()) {
-        let d = src.substr(j, 1);
+    while (j < src.Len()) {
+        let d = src.Substr(j, 1);
         if (d == "\"") {
-            out.push(new Token { kind: 6, text: text, aux: 0 });
+            out.Push(new Token { kind: 6, text: text, aux: 0 });
             closed = 1;
             j += 1;
             break;
         }
         if (d == "\n") {
-            panic("selfhost lexer: unterminated string literal at " + to_string(i));
+            Panic("selfhost lexer: unterminated string literal at " + ToString(i));
         }
         if (d == "\\") {
-            if (j + 1 >= src.len()) {
-                panic("selfhost lexer: dangling string escape at " + to_string(j));
+            if (j + 1 >= src.Len()) {
+                Panic("selfhost lexer: dangling string escape at " + ToString(j));
             }
-            let e = src.substr(j + 1, 1);
+            let e = src.Substr(j + 1, 1);
             if (e == "u") {
-                panic("selfhost lexer: unicode escape is not supported at " + to_string(j));
+                Panic("selfhost lexer: unicode escape is not supported at " + ToString(j));
             }
             text = text + escape_char(e, j);
             j += 2;
@@ -102,7 +102,7 @@ fn scan_string(src: string, i: int32, out: List<Token>) -> int32 {
         j += 1;
     }
     if (closed == 0) {
-        panic("selfhost lexer: unterminated string literal at " + to_string(i));
+        Panic("selfhost lexer: unterminated string literal at " + ToString(i));
     }
     return j;
 }
@@ -110,42 +110,42 @@ fn scan_string(src: string, i: int32, out: List<Token>) -> int32 {
 fn scan_number(src: string, i: int32, out: List<Token>) -> int32 {
     var j: int32 = i;
     var text: string = "";
-    while (j < src.len()) {
-        let d = src.substr(j, 1);
+    while (j < src.Len()) {
+        let d = src.Substr(j, 1);
         if (!is_digit(d)) { break; }
         text = text + d;
         j += 1;
     }
-    out.push(new Token { kind: 1, text: text, aux: 0 });
+    out.Push(new Token { kind: 1, text: text, aux: 0 });
     return j;
 }
 
 fn scan_ident(src: string, i: int32, out: List<Token>) -> int32 {
     var j: int32 = i;
     var text: string = "";
-    while (j < src.len()) {
-        let d = src.substr(j, 1);
+    while (j < src.Len()) {
+        let d = src.Substr(j, 1);
         if (!is_letter(d) && !is_digit(d)) { break; }
         text = text + d;
         j += 1;
     }
-    out.push(new Token { kind: 2, text: text, aux: 0 });
+    out.Push(new Token { kind: 2, text: text, aux: 0 });
     return j;
 }
 
 // Returns tokens plus a trailing EOF token. Whitespace and // line comments
 // are skipped. Any character outside the subset is rejected explicitly.
 pub fn tokenize(src: string) -> List<Token> {
-    let out: List<Token> = list.new();
+    let out: List<Token> = List.New();
     var i: int32 = 0;
-    while (i < src.len()) {
-        let c = src.substr(i, 1);
+    while (i < src.Len()) {
+        let c = src.Substr(i, 1);
         if (c == " " || c == "\t" || c == "\n" || c == "\r") {
             i += 1;
             continue;
         }
-        if (c == "/" && i + 1 < src.len() && src.substr(i + 1, 1) == "/") {
-            while (i < src.len() && src.substr(i, 1) != "\n") {
+        if (c == "/" && i + 1 < src.Len() && src.Substr(i + 1, 1) == "/") {
+            while (i < src.Len() && src.Substr(i, 1) != "\n") {
                 i += 1;
             }
             continue;
@@ -162,21 +162,21 @@ pub fn tokenize(src: string) -> List<Token> {
             i = scan_ident(src, i, out);
             continue;
         }
-        if (i + 1 < src.len()) {
-            let two = src.substr(i, 2);
+        if (i + 1 < src.Len()) {
+            let two = src.Substr(i, 2);
             if (is_two_char_symbol(two)) {
-                out.push(new Token { kind: 3, text: two, aux: 0 });
+                out.Push(new Token { kind: 3, text: two, aux: 0 });
                 i += 2;
                 continue;
             }
         }
         if (is_one_char_symbol(c)) {
-            out.push(new Token { kind: 3, text: c, aux: 0 });
+            out.Push(new Token { kind: 3, text: c, aux: 0 });
             i += 1;
             continue;
         }
-        panic("selfhost lexer: unsupported character '" + c + "' at " + to_string(i));
+        Panic("selfhost lexer: unsupported character '" + c + "' at " + ToString(i));
     }
-    out.push(new Token { kind: 4, text: "", aux: 0 });
+    out.Push(new Token { kind: 4, text: "", aux: 0 });
     return out;
 }

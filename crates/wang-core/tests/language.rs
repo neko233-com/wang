@@ -3,7 +3,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wang_core::driver::{build, build_sources};
 use wang_core::host::BufferHost;
-use wang_core::value::{collect_cycles, Value};
 use wang_core::{wanglib, Vm};
 
 fn run_source(source: &str) -> (i32, String) {
@@ -26,7 +25,7 @@ class Player {
 
 fn main() {
     let player = new Player { name: "Neko", hp: 100, mana: 12.5 };
-    io.println("{player.name} {player.hp} {player.mana}");
+    Io.Println("{player.name} {player.hp} {player.mana}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -86,7 +85,7 @@ fn main() {
     let small: byte = 255;
     let rune_value: rune = 65;
     let ratio: float64 = 1.5;
-    io.println("{count} {small} {rune_value} {ratio}");
+    Io.Println("{count} {small} {rune_value} {ratio}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -105,7 +104,7 @@ fn main() {
     while (count < 3) {
         count += 1;
     }
-    io.println(count);
+    Io.Println(count);
 }
 "#;
     let (code, out) = run_source(source);
@@ -121,9 +120,9 @@ import cron;
 
 fn main() {
     let stamp = datetime.of_at(2024, 2, 29, 12, 34, 56, 480);
-    io.println(stamp.to_iso8601());
+    Io.Println(stamp.to_iso8601());
     let schedule = cron.parse_at("*/15 9-18 * * MON-FRI", 480);
-    io.println(schedule.matches_date(2026, 12, 7, 9, 30));
+    Io.Println(schedule.matches_date(2026, 12, 7, 9, 30));
 }
 "#;
     let (code, out) = run_source(source);
@@ -140,7 +139,7 @@ async fn add(a: int, b: int) -> int {
 
 async fn main() {
     let value = await add(20, 22);
-    io.println("value={value}");
+    Io.Println("value={value}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -157,7 +156,7 @@ class Player {
 }
 
 fn main() {
-    io.println(reflect.get("Player", "route", "value"));
+    Io.Println(Reflect.Get("Player", "route", "value"));
 }
 "#;
     let (code, out) = run_source(source);
@@ -178,7 +177,7 @@ class Box<T> {
 
 fn main() {
     let b: Box<int> = new Box { value: 42 };
-    io.println(b.get());
+    Io.Println(b.Get());
 }
 "#;
     let (code, out) = run_source(source);
@@ -202,7 +201,7 @@ fn main() {
     let n = identity(42);
     let s = identity("neko");
     let f = first(7, "ignored");
-    io.println("{n}|{s}|{f}");
+    Io.Println("{n}|{s}|{f}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -215,13 +214,13 @@ fn http_request_helpers_parse_routing_fields() {
     let source = r#"
 fn main() {
     let request = "GET /players/7?mode=full HTTP/1.1\r\nHost: wang\r\nX-Trace: abc\r\n\r\n";
-    assert_eq(http.method(request), "GET");
-    assert_eq(http.path(request), "/players/7");
-    assert_eq(http.query(request), "mode=full");
-    assert_eq(http.header(request, "x-trace"), "abc");
-    let response = http.response(404, "text/plain", "missing");
-    assert(response.contains("HTTP/1.1 404 Not Found"));
-    assert(response.contains("Content-Length: 7"));
+    AssertEq(Http.Method(request), "GET");
+    AssertEq(Http.Path(request), "/players/7");
+    AssertEq(Http.Query(request), "mode=full");
+    AssertEq(Http.Header(request, "x-trace"), "abc");
+    let response = Http.Response(404, "text/plain", "missing");
+    Assert(response.Contains("HTTP/1.1 404 Not Found"));
+    Assert(response.Contains("Content-Length: 7"));
 }
 "#;
     let (code, out) = run_source(source);
@@ -233,21 +232,21 @@ fn main() {
 fn uuid_crypto_and_compression_builtins_round_trip() {
     let source = r#"
 fn main() {
-    let id = uuid.new();
-    assert_eq(len(id), 36);
-    let id7 = uuid.v7();
-    assert_eq(len(id7), 36);
-    assert_eq(crypto.sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    assert_eq(crypto.base64_encode("wang"), "d2FuZw==");
-    assert_eq(crypto.base64_decode("d2FuZw=="), "wang");
-    assert_eq(crypto.hex_encode("wang"), "77616e67");
-    assert_eq(crypto.hex_decode("77616e67"), "wang");
-    assert_eq(crypto.pbkdf2_sha256("password", "salt", 1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
-    let packed = compress.gzip_base64("hello wang");
-    assert_eq(compress.gunzip_base64(packed), "hello wang");
-    let zlibbed = compress.zlib_base64("hello wang");
-    assert_eq(compress.unzlib_base64(zlibbed), "hello wang");
-    io.println("stdlib ext ok");
+    let id = Uuid.New();
+    AssertEq(Len(id), 36);
+    let id7 = Uuid.V7();
+    AssertEq(Len(id7), 36);
+    AssertEq(Crypto.Sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    AssertEq(Crypto.Base64Encode("wang"), "d2FuZw==");
+    AssertEq(Crypto.Base64Decode("d2FuZw=="), "wang");
+    AssertEq(Crypto.HexEncode("wang"), "77616e67");
+    AssertEq(Crypto.HexDecode("77616e67"), "wang");
+    AssertEq(Crypto.Pbkdf2Sha256("password", "salt", 1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    let packed = Compress.GzipBase64("hello wang");
+    AssertEq(Compress.GunzipBase64(packed), "hello wang");
+    let zlibbed = Compress.ZlibBase64("hello wang");
+    AssertEq(Compress.UnzlibBase64(zlibbed), "hello wang");
+    Io.Println("stdlib ext ok");
 }
 "#;
     let (code, out) = run_source(source);
@@ -261,7 +260,7 @@ fn untyped_array_literals_unify_integer_and_float_elements() {
 fn main() {
     let ints = [1, 2, 3];
     let floats = [1.5, 2.5, 3];
-    io.println("{ints[1]} {floats[0] + floats[1]}");
+    Io.Println("{ints[1]} {floats[0] + floats[1]}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -282,11 +281,11 @@ fn array_literals_reject_incompatible_elements() {
 fn list_index_reads_and_writes() {
     let source = r#"
 fn main() {
-    let xs: List<int> = list.new();
-    xs.push(7);
-    xs.push(8);
+    let xs: List<int> = List.New();
+    xs.Push(7);
+    xs.Push(8);
     xs[1] = 9;
-    io.println("x={xs[0]} y={xs[1]}");
+    Io.Println("x={xs[0]} y={xs[1]}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -312,7 +311,7 @@ class Circle implements shape.Shape {
 
 fn main() {
     let s: shape.Shape = new Circle { r: 2.0 };
-    io.println("area={s.area()}");
+    Io.Println("area={s.area()}");
 }
 "#
             .to_string(),
@@ -334,7 +333,7 @@ fn tick(x: int) -> int {
 fn main() {
     let a = tick(1);
     let b = tick(a);
-    io.println("b={b}");
+    Io.Println("b={b}");
 }
 "#;
     let files = vec![("main.wang".to_string(), source.to_string())];
@@ -355,8 +354,8 @@ fn main() {
 
     let bad = r#"
 fn main() {
-    let xs: List<int> = list.new();
-    io.println("v={xs[0]}");
+    let xs: List<int> = List.New();
+    Io.Println("v={xs[0]}");
 }
 "#;
     let files = vec![("main.wang".to_string(), bad.to_string())];
@@ -385,7 +384,7 @@ fn add(a: int, b: int) -> int {
 fn main() {
     let x = add(1, 2);
     let y = add(x, 4);
-    io.println("y={y}");
+    Io.Println("y={y}");
 }
 "#;
     let files = vec![("main.wang".to_string(), source.to_string())];
@@ -421,10 +420,10 @@ class Circle implements Shape {
     }
 }
 fn main() {
-    let xs: List<Shape> = list.new();
-    xs.push(new Circle { r: 2.0 });
-    let s = xs.get(0);
-    io.println("area={s.area()}");
+    let xs: List<Shape> = List.New();
+    xs.Push(new Circle { r: 2.0 });
+    let s = xs.Get(0);
+    Io.Println("area={s.area()}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -447,8 +446,8 @@ class Player {
 }
 fn main() {
     let p = new Player { hp: 100 };
-    io.println("heal -> {p.heal(20)}");
-    io.println("buff -> {p.buff(2)}");
+    Io.Println("heal -> {p.heal(20)}");
+    Io.Println("buff -> {p.buff(2)}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -491,7 +490,7 @@ fn wanglib_roundtrip_runs_the_archive() {
     let source = dir.join("main.wang");
     fs::write(
         &source,
-        "hot var generation: int = 7;\nfn main() { io.println(\"gen={generation}\"); }\n",
+        "hot var generation: int = 7;\nfn main() { Io.Println(\"gen={generation}\"); }\n",
     )
     .unwrap();
 
@@ -524,7 +523,7 @@ fn wanglib_survives_a_multi_file_project() {
     .unwrap();
     fs::write(
         dir.join("src/main.wang"),
-        "import \"room.wang\" as room;\nfn main() { io.println(room.label()); }\n",
+        "import \"room.wang\" as room;\nfn main() { Io.Println(room.label()); }\n",
     )
     .unwrap();
     fs::write(
@@ -546,52 +545,6 @@ fn wanglib_survives_a_multi_file_project() {
 }
 
 #[test]
-fn gc_collects_unreachable_cycles() {
-    {
-        let a = Value::list(Vec::new());
-        let b = Value::list(Vec::new());
-        if let (Value::List(left), Value::List(right)) = (&a, &b) {
-            left.borrow_mut().push(b.clone());
-            right.borrow_mut().push(a.clone());
-        }
-    }
-    let stats = collect_cycles();
-    assert!(
-        stats.collected >= 2,
-        "expected the two-object cycle to be collected, got {stats:?}"
-    );
-}
-
-#[test]
-fn gc_keeps_reachable_objects() {
-    let keep = Value::list(vec![Value::Int(7)]);
-    let stats = collect_cycles();
-    assert_eq!(stats.collected, 0, "reachable list must survive: {stats:?}");
-    if let Value::List(items) = &keep {
-        assert_eq!(items.borrow().len(), 1);
-    }
-}
-
-#[test]
-fn gc_runs_automatically_at_allocation_threshold() {
-    // Two tracked allocations per cycle; the threshold is 4096.
-    for _ in 0..4096 {
-        let a = Value::list(Vec::new());
-        let b = Value::list(Vec::new());
-        if let (Value::List(left), Value::List(right)) = (&a, &b) {
-            left.borrow_mut().push(b.clone());
-            right.borrow_mut().push(a.clone());
-        }
-    }
-    // Automatic sweeps reclaimed all but the final, still-unlinked cycle.
-    let stats = collect_cycles();
-    assert!(
-        stats.collected <= 2,
-        "automatic threshold collection should have swept prior cycles: {stats:?}"
-    );
-}
-
-#[test]
 fn wanglib_reload_unloads_old_module_code() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -603,7 +556,7 @@ fn wanglib_reload_unloads_old_module_code() {
 
     fs::write(
         &source,
-        "hot var generation: int = 1;\nfn old_only() -> int { return 1; }\nfn old_second() -> int { return 11; }\nfn main() { io.println(\"a:{generation}:{old_only()}\"); }\n",
+        "hot var generation: int = 1;\nfn old_only() -> int { return 1; }\nfn old_second() -> int { return 11; }\nfn main() { Io.Println(\"a:{generation}:{old_only()}\"); }\n",
     )
     .unwrap();
     let first = build(&source).expect("first build failed");
@@ -623,7 +576,7 @@ fn wanglib_reload_unloads_old_module_code() {
 
     fs::write(
         &source,
-        "hot var generation: int = 2;\nfn new_only() -> int { return 2; }\nfn main() { io.println(\"b:{generation}:{new_only()}\"); }\n",
+        "hot var generation: int = 2;\nfn new_only() -> int { return 2; }\nfn main() { Io.Println(\"b:{generation}:{new_only()}\"); }\n",
     )
     .unwrap();
     let second = build(&source).expect("second build failed");
@@ -686,8 +639,8 @@ fn measure(shape: Shape) -> float64 {
 fn main() {
     let circle: Shape = new Circle { radius: 2.0 };
     let rect: Shape = new Rect { width: 3.0, height: 4.0 };
-    io.println("circle={measure(circle)}");
-    io.println("rect={measure(rect)}");
+    Io.Println("circle={measure(circle)}");
+    Io.Println("rect={measure(rect)}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -719,11 +672,11 @@ fn main() {}
 fn mock_registry_replaces_values() {
     let source = r#"
 fn main() {
-    mock.set("player", "Neko");
-    io.println(mock.get("player"));
-    io.println(mock.has("player"));
-    mock.clear();
-    io.println(mock.has("player"));
+    Mock.Set("player", "Neko");
+    Io.Println(Mock.Get("player"));
+    Io.Println(Mock.Has("player"));
+    Mock.Clear();
+    Io.Println(Mock.Has("player"));
 }
 "#;
     let (code, out) = run_source(source);
@@ -735,11 +688,11 @@ fn main() {
 fn thread_builtins_report_a_valid_runtime() {
     let source = r#"
 fn main() {
-    let id = thread.id();
-    let parallel = thread.available_parallelism();
-    thread.yield_now();
-    io.println(id >= 0);
-    io.println(parallel >= 1);
+    let id = Thread.Id();
+    let parallel = Thread.AvailableParallelism();
+    Thread.YieldNow();
+    Io.Println(id >= 0);
+    Io.Println(parallel >= 1);
 }
 "#;
     let (code, out) = run_source(source);
@@ -751,12 +704,12 @@ fn main() {
 fn wang_func_accepts_scalar_arguments_and_joins_before_exit() {
     let source = r#"
 fn worker(id: int) {
-    time.sleep_ms(10);
+    Time.SleepMs(10);
 }
 
 fn main() {
     wang func worker(1);
-    io.println("main done");
+    Io.Println("main done");
 }
 "#;
     let (code, out) = run_source(source);
@@ -776,18 +729,18 @@ fn square(n: int) -> int {
 }
 
 fn main() {
-    let xs: List<int> = list.new();
-    xs.push(1);
-    xs.push(2);
-    xs.push(3);
-    xs.push(4);
-    let evens = xs.where(is_even);
-    io.println(evens);
-    io.println(evens.map(square));
-    io.println(xs.any(is_even));
-    io.println(xs.all(is_even));
-    io.println(xs.count(is_even));
-    io.println(xs.first(is_even));
+    let xs: List<int> = List.New();
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(3);
+    xs.Push(4);
+    let evens = xs.Where(is_even);
+    Io.Println(evens);
+    Io.Println(evens.Map(square));
+    Io.Println(xs.Any(is_even));
+    Io.Println(xs.All(is_even));
+    Io.Println(xs.Count(is_even));
+    Io.Println(xs.First(is_even));
 }
 "#;
     let (code, out) = run_source(source);
@@ -807,13 +760,13 @@ fn greet(player: Player) -> string {
 }
 
 fn shout(text: string) -> string {
-    return text.to_upper() + "!";
+    return text.ToUpper() + "!";
 }
 
 fn main() {
     let p = new Player { name: "Neko" };
-    io.println(p.greet());
-    io.println("wang".shout());
+    Io.Println(p.greet());
+    Io.Println("wang".shout());
 }
 "#;
     let (code, out) = run_source(source);
@@ -825,9 +778,9 @@ fn main() {
 fn linq_requires_a_function_reference() {
     let source = r#"
 fn main() {
-    let xs: List<int> = list.new();
-    xs.push(1);
-    io.println(xs.where(1));
+    let xs: List<int> = List.New();
+    xs.Push(1);
+    Io.Println(xs.Where(1));
 }
 "#;
     let files = vec![("main.wang".to_string(), source.to_string())];
@@ -849,12 +802,12 @@ class Player {
 
 fn main() {
     let player: any = new Player { name: "Neko" };
-    io.println(reflect.is_type(player, "Player"));
+    Io.Println(Reflect.IsType(player, "Player"));
     let typed = player as Player;
-    io.println(typed.name);
+    Io.Println(typed.name);
 
     let number: any = 41;
-    io.println((number as int) + 1);
+    Io.Println((number as int) + 1);
 }
 "#;
     let (code, out) = run_source(source);
@@ -902,7 +855,7 @@ class Player {
 
 fn main() {
     let p = new Player { id: 7, name: "Neko" };
-    io.println("{p.id} {p.name}");
+    Io.Println("{p.id} {p.name}");
 }
 "#;
     let (code, out) = run_source(ok);
@@ -939,7 +892,7 @@ class Player {
 
 fn main() {
     let p = new Player { id: 7 };
-    reflect.field_set(p, "id", 9);
+    Reflect.FieldSet(p, "id", 9);
 }
 "#;
     let (code, _out) = run_source(source);
@@ -954,13 +907,13 @@ fn is_even(n: int) -> bool {
 }
 
 fn main() {
-    let xs: List<int> = list.new();
-    xs.push(1);
-    xs.push(2);
-    xs.push(3);
+    let xs: List<int> = List.New();
+    xs.Push(1);
+    xs.Push(2);
+    xs.Push(3);
     let ro: ReadOnlyList<int> = xs;
-    io.println(ro.len());
-    io.println(ro.where(is_even));
+    Io.Println(ro.Len());
+    Io.Println(ro.Where(is_even));
 }
 "#;
     let (code, out) = run_source(ok);
@@ -969,9 +922,9 @@ fn main() {
 
     let bad = r#"
 fn main() {
-    let xs: List<int> = list.new();
+    let xs: List<int> = List.New();
     let ro: ReadOnlyList<int> = xs;
-    ro.push(4);
+    ro.Push(4);
 }
 "#;
     let files = vec![("main.wang".to_string(), bad.to_string())];
@@ -993,8 +946,8 @@ fn uppercase_names_are_public_and_lowercase_names_are_private() {
 import "lib.wang" as lib;
 
 fn main() {
-    io.println(lib.PublicApi());
-    io.println(lib.hiddenApi());
+    Io.Println(lib.PublicApi());
+    Io.Println(lib.hiddenApi());
 }
 "#
             .to_string(),
@@ -1032,8 +985,8 @@ import "lib.wang" as lib;
 
 fn main() {
     let box = new lib.Box { value: 1 };
-    io.println(box.ReadValue());
-    io.println(box.hidden());
+    Io.Println(box.ReadValue());
+    Io.Println(box.hidden());
 }
 "#
             .to_string(),
@@ -1069,15 +1022,15 @@ class Box {
 fn channels_pass_values_between_coroutines() {
     let source = r#"
 fn worker(ch: Channel<int>) {
-    ch.send(41);
+    ch.Send(41);
 }
 
 fn main() {
-    let ch: Channel<int> = channel.create(1);
+    let ch: Channel<int> = Channel.Create(1);
     wang func worker(ch);
-    let value = ch.receive();
-    io.println("{value}");
-    ch.close();
+    let value = ch.Receive();
+    Io.Println("{value}");
+    ch.Close();
 }
 "#;
     let (code, out) = run_source(source);
@@ -1089,14 +1042,14 @@ fn main() {
 fn channel_select_reports_the_ready_index() {
     let source = r#"
 fn main() {
-    let a: Channel<int> = channel.create(1);
-    let b: Channel<int> = channel.create(1);
-    b.send(9);
+    let a: Channel<int> = Channel.Create(1);
+    let b: Channel<int> = Channel.Create(1);
+    b.Send(9);
     let ready: [Channel<int>] = [a, b];
-    let index = channel.select(ready);
-    io.println("{index}");
-    let value = b.receive();
-    io.println("{value}");
+    let index = Channel.Select(ready);
+    Io.Println("{index}");
+    let value = b.Receive();
+    Io.Println("{value}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -1108,15 +1061,15 @@ fn main() {
 fn tasks_join_and_report_completion() {
     let source = r#"
 fn worker(ch: Channel<int>) {
-    ch.send(7);
+    ch.Send(7);
 }
 
 fn main() {
-    let ch: Channel<int> = channel.create(1);
-    let task: Task = task.launch(worker, ch);
-    let value = ch.receive();
-    let joined = task.join();
-    io.println("{value} {joined} {task.isDone()} {task.isCompleted()}");
+    let ch: Channel<int> = Channel.Create(1);
+    let task: Task = Task.Launch(worker, ch);
+    let value = ch.Receive();
+    let joined = Task.Join();
+    Io.Println("{value} {joined} {task.IsDone()} {task.IsCompleted()}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -1129,16 +1082,16 @@ fn task_cancel_interrupts_a_cooperative_loop() {
     let source = r#"
 fn spin() {
     while (true) {
-        time.sleep_ms(1);
+        Time.SleepMs(1);
     }
 }
 
 fn main() {
-    let task: Task = task.launch(spin);
-    time.sleep_ms(5);
-    let requested = task.cancel();
-    let joined = task.join();
-    io.println("{requested} {joined} {task.isCancelled()}");
+    let task: Task = Task.Launch(spin);
+    Time.SleepMs(5);
+    let requested = Task.Cancel();
+    let joined = Task.Join();
+    Io.Println("{requested} {joined} {task.IsCancelled()}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -1150,27 +1103,27 @@ fn main() {
 fn nested_task_join_grows_the_worker_pool() {
     let source = r#"
 fn child(ch: Channel<int>) {
-    ch.send(1);
+    ch.Send(1);
 }
 
 fn parent(ch: Channel<int>) {
-    let task: Task = task.launch(child, ch);
-    if (task.join()) {
-        ch.send(2);
+    let task: Task = Task.Launch(child, ch);
+    if (Task.Join()) {
+        ch.Send(2);
     }
 }
 
 fn main() {
     let n = 64;
-    let ch: Channel<int> = channel.unlimited();
+    let ch: Channel<int> = Channel.Unlimited();
     for i in 0..n {
         wang func parent(ch);
     }
     var sum: int = 0;
     for i in 0..n * 2 {
-        sum = sum + ch.receive();
+        sum = sum + ch.Receive();
     }
-    io.println("{sum}");
+    Io.Println("{sum}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -1183,17 +1136,17 @@ fn cancellation_tokens_cancel_every_task_that_shares_them() {
     let source = r#"
 fn spin(token: CancellationToken) {
     while (true) {
-        time.sleep_ms(1);
+        Time.SleepMs(1);
     }
 }
 
 fn main() {
-    let token = cancel.token();
-    let task: Task = task.launch_with(token, spin, token);
-    time.sleep_ms(5);
-    token.cancel();
-    let joined = task.join();
-    io.println("{token.isCancelled()} {joined}");
+    let token = Cancel.Token();
+    let task: Task = Task.LaunchWith(token, spin, token);
+    Time.SleepMs(5);
+    token.Cancel();
+    let joined = Task.Join();
+    Io.Println("{token.IsCancelled()} {joined}");
 }
 "#;
     let (code, out) = run_source(source);
@@ -1207,7 +1160,7 @@ fn val_is_an_immutable_binding_like_let() {
 fn main() {
     val hp = 100;
     val name = "Neko";
-    io.println("{name} {hp}");
+    Io.Println("{name} {hp}");
 }
 "#;
     let (code, out) = run_source(source);

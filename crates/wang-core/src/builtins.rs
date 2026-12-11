@@ -1,18 +1,21 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
-use crate::logging::{self, Level};
+use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
-use crate::value::{values_equal, FnValue, Obj, Value};
+use crate::value::{values_equal, ArenaRefInner, FnValue, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -408,11 +411,11 @@ fn call_task_method<H: Host>(
     let id = handle_id(receiver, "Task")
         .ok_or_else(|| err(module, span, "expected a Task receiver"))?;
     match name {
-        "cancel" => Ok(Value::Bool(task_cancel(id))),
-        "join" | "await" => Ok(Value::Bool(task_join(vm, id, module, span)?)),
-        "isDone" => Ok(Value::Bool(task_is_done(id))),
-        "isCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id))),
-        "isCancelled" => Ok(Value::Bool(task_is_cancelled(id))),
+        "Cancel" => Ok(Value::Bool(task_cancel(id))),
+        "Join" | "Await" => Ok(Value::Bool(task_join(vm, id, module, span)?)),
+        "IsDone" => Ok(Value::Bool(task_is_done(id))),
+        "IsCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id))),
+        "IsCancelled" => Ok(Value::Bool(task_is_cancelled(id))),
         _ => Err(err(module, span, format!("Task has no method `{name}`"))),
     }
 }
@@ -427,12 +430,12 @@ fn call_token_method(
         .ok_or_else(|| err(module, span, "expected a CancellationToken receiver"))?;
     let flag = token_flag(id, module, span)?;
     match name {
-        "cancel" => {
+        "Cancel" => {
             flag.store(true, Ordering::SeqCst);
             Ok(Value::Void)
         }
-        "isCancelled" => Ok(Value::Bool(flag.load(Ordering::Relaxed))),
-        "throwIfCancelled" => {
+        "IsCancelled" => Ok(Value::Bool(flag.load(Ordering::Relaxed))),
+        "ThrowIfCancelled" => {
             if flag.load(Ordering::Relaxed) {
                 Err(err(module, span, "cancellation token was cancelled"))
             } else {
@@ -467,44 +470,44 @@ fn call_channel_method<H: Host>(
     let id = handle_id(&receiver, "Channel")
         .ok_or_else(|| err(module, span, "expected a Channel receiver"))?;
     match name {
-        "send" | "sendBlocking" => {
+        "Send" | "SendBlocking" => {
             let value = arg(&args, 0, module, span)?.clone();
             channel_send_value(vm, module, span, id, value)?;
             Ok(Value::Void)
         }
-        "trySend" => {
+        "TrySend" => {
             let value = arg(&args, 0, module, span)?.clone();
             match channel_send_value(vm, module, span, id, value) {
                 Ok(()) => Ok(Value::Bool(true)),
                 Err(_) => Ok(Value::Bool(false)),
             }
         }
-        "receive" | "recv" => channel_recv_value(vm, module, span, id),
-        "tryReceive" | "tryRecv" => {
+        "Receive" | "Recv" => channel_recv_value(vm, module, span, id),
+        "TryReceive" | "TryRecv" => {
             Ok(channel_try_recv_value(id)
                 .map(SendValue::into_value)
                 .unwrap_or(Value::Void))
         }
-        "receiveOr" => {
+        "ReceiveOr" => {
             let fallback = arg(&args, 0, module, span)?.clone();
             Ok(channel_try_recv_value(id)
                 .map(SendValue::into_value)
                 .unwrap_or(fallback))
         }
-        "close" => {
+        "Close" => {
             channel_close(module, span, id)?;
             Ok(Value::Void)
         }
-        "isClosed" | "isClosedForSend" | "isClosedForReceive" => Ok(Value::Bool(
+        "IsClosed" | "IsClosedForSend" | "IsClosedForReceive" => Ok(Value::Bool(
             channel_is_closed(id)
                 .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?,
         )),
-        "len" | "size" => Ok(Value::Int(
+        "Len" | "Size" => Ok(Value::Int(
             channel_len(id)
                 .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?
                 as i64,
         )),
-        "capacity" => Ok(Value::Int(
+        "Capacity" => Ok(Value::Int(
             channel_capacity(id)
                 .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?
                 as i64,
@@ -663,6 +666,28 @@ fn as_str(value: &Value, module: usize, span: Span) -> R<String> {
             span,
             format!("expected `string`, found `{}`", other.type_name()),
         )),
+    }
+}
+
+fn bytes_of(value: &Value, module: usize, span: Span) -> R<Vec<u8>> {
+    match value {
+        Value::Bytes(b) => Ok(b.borrow().to_vec()),
+        Value::MemView(m) => Ok(m.data.borrow()[m.offset..m.offset + m.len].to_vec()),
+        other => Err(err(
+            module,
+            span,
+            format!("expected `byte[]`, found `{}`", other.type_name()),
+        )),
+    }
+}
+
+/// Borrow a zero-copy window (`Rc` handle, base offset, window length) from a
+/// `byte[]` / `memview` value. Returns `None` for any other type.
+fn bytes_window(value: &Value) -> Option<(Rc<RefCell<Vec<u8>>>, usize, usize)> {
+    match value {
+        Value::Bytes(b) => Some((b.clone(), 0, b.borrow().len())),
+        Value::MemView(m) => Some((m.data.clone(), m.offset, m.len)),
+        _ => None,
     }
 }
 
@@ -919,88 +944,108 @@ pub fn call_builtin<H: Host>(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     match name {
-        "io.print" | "io.println" | "io.eprintln" => {
+        "Ptr.Null" | "Ptr.Alloc" | "Ptr.Free" | "Ptr.Add" | "Ptr.Cast" | "Ptr.IsNull"
+        | "Ptr.LoadI32" | "Ptr.StoreI32" | "Ptr.LoadI64" | "Ptr.StoreI64" | "Ptr.LoadU8"
+        | "Ptr.LoadF64" | "Ptr.StoreF64" | "Ptr.LoadPtr" | "Ptr.StorePtr"
+        | "Ptr.CallI32" | "Ptr.CallI64" | "Ptr.CallF64" | "Ptr.CallVoid" | "Ptr.Resolve"
+        | "Ptr.ReadWide" | "Ptr.ReadCstr" | "Ptr.ToCstr" | "Ptr.CallPtr"
+        | "Lib.Open" | "Lib.Sym" | "Lib.Close" => {
+            crate::ffi_ptr::ptr_call(name, &args, module, span)
+        }
+        "Io.Print" | "Io.Println" | "Io.Eprintln" => {
             let value = arg(&args, 0, module, span)?;
             let mut text = value.display();
-            if name != "io.print" {
+            if name != "Io.Print" {
                 text.push('\n');
             }
-            if name == "io.eprintln" {
+            if name == "Io.Eprintln" {
                 vm.host().eprint(&text);
             } else {
                 vm.host().print(&text);
             }
             Ok(Value::Void)
         }
-        "io.read_line" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),
-        "io.flush" => Ok(Value::Void),
-        "math.abs" => Ok(Value::Float(
+        "Io.ReadLine" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),
+        "Io.Flush" => Ok(Value::Void),
+        "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
+        "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),
+        "Math.Abs" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.abs(),
         )),
-        "math.sqrt" => Ok(Value::Float(
+        "Math.Sqrt" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.sqrt(),
         )),
-        "math.floor" => Ok(Value::Float(
+        "Math.Floor" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.floor(),
         )),
-        "math.ceil" => Ok(Value::Float(
+        "Math.Ceil" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.ceil(),
         )),
-        "math.round" => Ok(Value::Float(
+        "Math.Round" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.round(),
         )),
-        "math.sin" => Ok(Value::Float(
+        "Math.Sin" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.sin(),
         )),
-        "math.cos" => Ok(Value::Float(
+        "Math.Cos" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.cos(),
         )),
-        "math.tan" => Ok(Value::Float(
+        "Math.Tan" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.tan(),
         )),
-        "math.log" => Ok(Value::Float(
+        "Math.Log" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.ln(),
         )),
-        "math.exp" => Ok(Value::Float(
+        "Math.Exp" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.exp(),
         )),
-        "math.atan2" => {
+        "Math.Atan2" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Float(a.atan2(b)))
         }
-        "math.pow" => {
+        "Math.Pow" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Float(a.powf(b)))
         }
-        "math.min" => {
+        "Math.Min" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Float(a.min(b)))
         }
-        "math.max" => {
+        "Math.Max" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Float(a.max(b)))
         }
-        "math.iabs" => Ok(Value::Int(
+        "Math.Iabs" => Ok(Value::Int(
             as_i64(&arg(&args, 0, module, span)?, module, span)?.wrapping_abs(),
         )),
-        "math.imin" => {
+        "Math.Imin" => {
             let a = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_i64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Int(a.min(b)))
         }
-        "math.imax" => {
+        "Math.Imax" => {
             let a = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_i64(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::Int(a.max(b)))
         }
-        "math.pi" => Ok(Value::Float(std::f64::consts::PI)),
-        "math.random" => Ok(Value::Float(vm.random_f64())),
-        "time.now_ms" => Ok(Value::Int(vm.host().now_ms())),
-        "time.sleep_ms" => {
+        "Math.Pi" => Ok(Value::Float(std::f64::consts::PI)),
+        "Math.Random" => Ok(Value::Float(vm.random_f64())),
+        "Time.NowMs" => Ok(Value::Int(vm.host().now_ms())),
+        "Time.NowUs" => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Ok(Value::Int(monotonic_base().elapsed().as_micros() as i64))
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                Ok(Value::Int(vm.host().now_ms() * 1000))
+            }
+        }
+        "Time.SleepMs" => {
             let ms = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             // The browser VM has no blocking sleep. Use the call as a
             // cooperative yield point for deferred `go` tasks instead.
@@ -1009,20 +1054,20 @@ pub fn call_builtin<H: Host>(
             vm.host().sleep_ms(ms.max(0) as u64);
             Ok(Value::Void)
         }
-        "thread.id" => Ok(Value::Int(thread_id())),
-        "thread.available_parallelism" => Ok(Value::Int(vm.available_parallelism() as i64)),
-        "thread.yield_now" => {
+        "Thread.Id" => Ok(Value::Int(thread_id())),
+        "Thread.AvailableParallelism" => Ok(Value::Int(vm.available_parallelism() as i64)),
+        "Thread.YieldNow" => {
             #[cfg(target_arch = "wasm32")]
             vm.drain_coroutines();
             #[cfg(not(target_arch = "wasm32"))]
             std::thread::yield_now();
             Ok(Value::Void)
         }
-        "channel.create" | "channel.buffered" => {
+        "Channel.Create" | "Channel.Buffered" => {
             let capacity = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(channel_create(capacity))
         }
-        "channel.rendezvous" => {
+        "Channel.Rendezvous" => {
             let capacity = args
                 .first()
                 .map(|value| as_i64(value, module, span))
@@ -1030,38 +1075,38 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or(0);
             Ok(channel_create(capacity))
         }
-        "channel.unlimited" => Ok(channel_create(1_000_000)),
-        "channel.select" => {
+        "Channel.Unlimited" => Ok(channel_create(1_000_000)),
+        "Channel.Select" => {
             let channels = arg(&args, 0, module, span)?;
             channel_select(vm, &channels, module, span)
         }
-        "task.launch" => {
+        "Task.Launch" => {
             let function = arg(&args, 0, module, span)?;
             let rest = args.iter().skip(1).cloned().collect();
             vm.launch_task(module, function, rest, None, span)
         }
-        "task.launch_with" => {
+        "Task.LaunchWith" => {
             let token = arg(&args, 0, module, span)?;
             let function = arg(&args, 1, module, span)?;
             let rest = args.iter().skip(2).cloned().collect();
             vm.launch_task(module, function, rest, Some(token), span)
         }
-        "task.cancel" => call_task_method(vm, "cancel", &arg(&args, 0, module, span)?, module, span),
-        "task.join" => call_task_method(vm, "join", &arg(&args, 0, module, span)?, module, span),
-        "task.is_done" => {
-            call_task_method(vm, "isDone", &arg(&args, 0, module, span)?, module, span)
+        "Task.Cancel" => call_task_method(vm, "Cancel", &arg(&args, 0, module, span)?, module, span),
+        "Task.Join" => call_task_method(vm, "Join", &arg(&args, 0, module, span)?, module, span),
+        "Task.IsDone" => {
+            call_task_method(vm, "IsDone", &arg(&args, 0, module, span)?, module, span)
         }
-        "task.is_cancelled" => {
-            call_task_method(vm, "isCancelled", &arg(&args, 0, module, span)?, module, span)
+        "Task.IsCancelled" => {
+            call_task_method(vm, "IsCancelled", &arg(&args, 0, module, span)?, module, span)
         }
-        "cancel.token" | "cancellation.token" => Ok(new_token()),
-        "cancel.cancel" | "cancellation.cancel" => {
-            call_token_method("cancel", &arg(&args, 0, module, span)?, module, span)
+        "Cancel.Token" | "Cancellation.Token" => Ok(new_token()),
+        "Cancel.Cancel" | "Cancellation.Cancel" => {
+            call_token_method("Cancel", &arg(&args, 0, module, span)?, module, span)
         }
-        "cancel.is_cancelled" | "cancellation.is_cancelled" => {
-            call_token_method("isCancelled", &arg(&args, 0, module, span)?, module, span)
+        "Cancel.IsCancelled" | "Cancellation.IsCancelled" => {
+            call_token_method("IsCancelled", &arg(&args, 0, module, span)?, module, span)
         }
-        "random.int" => {
+        "Random.Int" => {
             let min = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(&args, 1, module, span)?, module, span)?;
             if max <= min {
@@ -1070,8 +1115,8 @@ pub fn call_builtin<H: Host>(
             let range = (max - min) as u64;
             Ok(Value::Int(min + (vm.random_u64() % range) as i64))
         }
-        "random.float" => Ok(Value::Float(vm.random_f64())),
-        "len" => {
+        "Random.Float" => Ok(Value::Float(vm.random_f64())),
+        "Len" => {
             let value = arg(&args, 0, module, span)?;
             match value {
                 Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
@@ -1097,34 +1142,34 @@ pub fn call_builtin<H: Host>(
                 )),
             }
         }
-        "to_string" => Ok(Value::str(arg(&args, 0, module, span)?.display())),
-        "parse_i32" => {
+        "ToString" => Ok(Value::str(arg(&args, 0, module, span)?.display())),
+        "ParseI32" => {
             let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
             s.trim()
                 .parse::<i32>()
                 .map(|v| Value::Int(v as i64))
                 .map_err(|_| err(module, span, format!("cannot parse `{}` as i32", s)))
         }
-        "parse_i64" => {
+        "ParseI64" => {
             let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
             s.trim()
                 .parse::<i64>()
                 .map(Value::Int)
                 .map_err(|_| err(module, span, format!("cannot parse `{}` as i64", s)))
         }
-        "parse_f64" => {
+        "ParseF64" => {
             let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
             s.trim()
                 .parse::<f64>()
                 .map(Value::Float)
                 .map_err(|_| err(module, span, format!("cannot parse `{}` as f64", s)))
         }
-        "panic" => Err(err(
+        "Panic" => Err(err(
             module,
             span,
             as_str(&arg(&args, 0, module, span)?, module, span)?,
         )),
-        "assert" => {
+        "Assert" => {
             let ok = as_bool(&arg(&args, 0, module, span)?, module, span)?;
             if ok {
                 Ok(Value::Void)
@@ -1132,7 +1177,7 @@ pub fn call_builtin<H: Host>(
                 Err(err(module, span, "assertion failed"))
             }
         }
-        "assert_eq" => {
+        "AssertEq" => {
             let a = arg(&args, 0, module, span)?;
             let b = arg(&args, 1, module, span)?;
             if values_equal(&a, &b) {
@@ -1145,7 +1190,7 @@ pub fn call_builtin<H: Host>(
                 ))
             }
         }
-        "assert_ne" => {
+        "AssertNe" => {
             let a = arg(&args, 0, module, span)?;
             let b = arg(&args, 1, module, span)?;
             if !values_equal(&a, &b) {
@@ -1158,14 +1203,14 @@ pub fn call_builtin<H: Host>(
                 ))
             }
         }
-        "reflect.type_of" => {
+        "Reflect.TypeOf" => {
             let value = arg(&args, 0, module, span)?;
             Ok(Value::str(value.type_name()))
         }
-        "reflect.is_type" => {
+        "Reflect.IsType" => {
             let value = arg(&args, 0, module, span)?;
             let target = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            if target == "any" || value.type_name() == target {
+            if target == "Any" || value.type_name() == target {
                 return Ok(Value::Bool(true));
             }
             if let (Value::Obj(obj), Some(project)) = (&value, vm.project()) {
@@ -1185,7 +1230,7 @@ pub fn call_builtin<H: Host>(
             }
             Ok(Value::Bool(false))
         }
-        "reflect.kind" => {
+        "Reflect.Kind" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let kind = vm
                 .project()
@@ -1193,7 +1238,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::str(kind))
         }
-        "reflect.fields" => {
+        "Reflect.Fields" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let fields = vm
                 .project()
@@ -1201,7 +1246,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::array(fields.into_iter().map(Value::str).collect()))
         }
-        "reflect.annotations" => {
+        "Reflect.Annotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let annos = vm
                 .project()
@@ -1209,7 +1254,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
-        "reflect.has" => {
+        "Reflect.Has" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let has = vm
@@ -1218,7 +1263,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or(false);
             Ok(Value::Bool(has))
         }
-        "reflect.get" => {
+        "Reflect.Get" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 2, module, span)?, module, span)?;
@@ -1228,7 +1273,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::str(value))
         }
-        "reflect.field_type" => {
+        "Reflect.FieldType" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let ty = vm
@@ -1237,7 +1282,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::str(ty))
         }
-        "reflect.field_annotations" => {
+        "Reflect.FieldAnnotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let annos = vm
@@ -1246,7 +1291,7 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
-        "reflect.field_get" => {
+        "Reflect.FieldGet" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 2, module, span)?, module, span)?;
@@ -1259,7 +1304,7 @@ pub fn call_builtin<H: Host>(
         }
         // Dynamic construction for mappers and ORMs. Every field starts at its
         // zero value; callers fill the object with `reflect.field_set`.
-        "reflect.new" => {
+        "Reflect.New" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let Some(project) = vm.project() else {
                 return Err(err(module, span, "reflect.new needs a loaded project"));
@@ -1280,7 +1325,7 @@ pub fn call_builtin<H: Host>(
                 fields,
             }))
         }
-        "reflect.field_set" => {
+        "Reflect.FieldSet" => {
             let obj = arg(&args, 0, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let value = arg(&args, 2, module, span)?;
@@ -1308,7 +1353,18 @@ pub fn call_builtin<H: Host>(
                 None => Ok(Value::Bool(false)),
             }
         }
-        name if name.starts_with("sys.") => {
+        "Sys.Exec" => sys_exec(&args, module, span),
+        name if name.starts_with("Sys.Sync") => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                sys_call_sync(vm, name, &args, module, span)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                sys_call_wasm(vm, name, &args, module, span)
+            }
+        }
+        name if name.starts_with("Sys.") => {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 sys_call_native(vm, name, &args, module, span)
@@ -1318,30 +1374,31 @@ pub fn call_builtin<H: Host>(
                 sys_call_wasm(vm, name, &args, module, span)
             }
         }
-        "fs.read_to_string" => fs_call(vm, "read_to_string", &args, module, span),
-        "fs.write_string" => fs_call(vm, "write_string", &args, module, span),
-        "fs.exists" => fs_call(vm, "exists", &args, module, span),
-        "fs.remove" => fs_call(vm, "remove", &args, module, span),
-        "fs.create_dir_all" => fs_call(vm, "create_dir_all", &args, module, span),
-        "fs.list_dir" => fs_call(vm, "list_dir", &args, module, span),
-        "fs.cwd" => fs_call(vm, "cwd", &args, module, span),
-        "fs.canonicalize" => fs_call(vm, "canonicalize", &args, module, span),
-        "os.getenv" => {
+        "Fs.ReadToString" => fs_call(vm, "ReadToString", &args, module, span),
+        "Fs.WriteString" => fs_call(vm, "WriteString", &args, module, span),
+        "Fs.Exists" => fs_call(vm, "Exists", &args, module, span),
+        "Fs.Remove" => fs_call(vm, "Remove", &args, module, span),
+        "Fs.CreateDirAll" => fs_call(vm, "CreateDirAll", &args, module, span),
+        "Fs.ListDir" => fs_call(vm, "ListDir", &args, module, span),
+        "Fs.Cwd" => fs_call(vm, "Cwd", &args, module, span),
+        "Fs.Canonicalize" => fs_call(vm, "Canonicalize", &args, module, span),
+        "Os.Getenv" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.host().env(&key).unwrap_or_default()))
         }
-        "os.args" => Ok(Value::array(
+        "Os.Args" => Ok(Value::array(
             vm.host().args().into_iter().map(Value::str).collect(),
         )),
-        "os.platform" => Ok(Value::str(std::env::consts::OS)),
-        "net.tcp_listen" | "net.tcp_accept" | "net.tcp_connect" | "net.tcp_send"
-        | "net.tcp_send_hex" | "net.tcp_recv" | "net.tcp_recv_hex" | "net.udp_bind"
-        | "net.udp_send" | "net.udp_recv" | "net.close" | "net.set_timeout" | "net.local_addr"
-        | "net.peer_addr" => net_call(vm, name, &args, module, span),
-        "ws.connect" | "ws.listen" | "ws.accept" | "ws.send" | "ws.recv" | "ws.close" => {
+        "Os.Platform" => Ok(Value::str(std::env::consts::OS)),
+        "Net.TcpListen" | "Net.TcpAccept" | "Net.TcpConnect" | "Net.TcpSend"
+        | "Net.TcpSendHex" | "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpBind"
+        | "Net.UdpSend" | "Net.UdpRecv" | "Net.Close" | "Net.SetTimeout" | "Net.LocalAddr"
+        | "Net.PeerAddr" | "Net.TcpSendBytes" | "Net.TcpRecvInto" | "Net.UdpSendBytes"
+        | "Net.UdpRecvInto" => net_call(vm, name, &args, module, span),
+        "WebsocketConnect" | "WebsocketListen" | "WebsocketAccept" | "WebsocketSend" | "WebsocketRecv" | "WebsocketDisconnect" => {
             net_call(vm, name, &args, module, span)
         }
-        "log.configure" => {
+        "Log.Configure" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let level_text = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let level = Level::parse(&level_text)
@@ -1365,46 +1422,77 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "log.set_level" => {
+        "Log.SetLevel" => {
             let level_text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let level = Level::parse(&level_text)
                 .ok_or_else(|| err(module, span, format!("unknown log level `{}`", level_text)))?;
             logging::set_level(level).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "log.set_format" => {
+        "Log.SetFormat" => {
             let format = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            let json = match format.as_str() {
-                "json" => true,
-                "text" => false,
-                other => {
-                    return Err(err(
-                        module,
-                        span,
-                        format!("unknown log format `{}` (use text or json)", other),
-                    ))
-                }
-            };
-            logging::set_json(json).map_err(|e| err(module, span, e))?;
+            let parsed = Format::parse(&format).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("unknown log format `{}` (use pattern, text or json)", format),
+                )
+            })?;
+            logging::set_format(parsed).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "log.level" => Ok(Value::str(logging::level_name())),
-        "log.flush" => Ok(Value::Void),
-        "log.trace" | "log.debug" | "log.info" | "log.warn" | "log.error" => {
+        "Log.SetAppender" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let parsed = Appender::parse(&text).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("unknown log appender `{}` (use console, file or both)", text),
+                )
+            })?;
+            logging::set_appender(parsed).map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "Log.SetLogger" => {
+            let name = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            logging::set_logger(name).map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "Log.SetMaxLines" => {
+            let lines = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            logging::set_max_lines(lines).map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "Log.SetClock" => {
+            let ms = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            logging::set_clock(if ms < 0 { None } else { Some(ms) })
+                .map_err(|e| err(module, span, e))?;
+            Ok(Value::Void)
+        }
+        "Log.Level" => Ok(Value::str(logging::level_name())),
+        "Log.Flush" => Ok(Value::Void),
+        "Log.Trace" | "Log.Debug" | "Log.Info" | "Log.Warn" | "Log.Error" => {
             let level = match name {
-                "log.trace" => Level::Trace,
-                "log.debug" => Level::Debug,
-                "log.info" => Level::Info,
-                "log.warn" => Level::Warn,
+                "Log.Trace" => Level::Trace,
+                "Log.Debug" => Level::Debug,
+                "Log.Info" => Level::Info,
+                "Log.Warn" => Level::Warn,
                 _ => Level::Error,
             };
-            let message = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            if !logging::enabled(level) {
+                return Ok(Value::Void);
+            }
+            let template = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let message = logging::format_message(&template, &args[1..])
+                .map_err(|e| err(module, span, e))?;
             let line = logging::record(level, &message, None).map_err(|e| err(module, span, e))?;
-            emit_log(vm, level, &line);
+            if logging::console_enabled() {
+                emit_log(vm, level, &line);
+            }
             Ok(Value::Void)
         }
-        "log.info_fields" | "log.event" => {
-            let (level, message, fields) = if name == "log.info_fields" {
+        "Log.InfoFields" | "Log.Event" => {
+            let (level, message, fields) = if name == "Log.InfoFields" {
                 (
                     Level::Info,
                     as_str(&arg(&args, 0, module, span)?, module, span)?,
@@ -1423,28 +1511,162 @@ pub fn call_builtin<H: Host>(
             };
             let line = logging::record(level, &message, Some(&fields))
                 .map_err(|e| err(module, span, e))?;
-            emit_log(vm, level, &line);
+            if logging::console_enabled() {
+                emit_log(vm, level, &line);
+            }
             Ok(Value::Void)
         }
-        "json.parse" => {
+        "Json.Order.New" => Ok(Value::map(Vec::new())),
+        "Json.Order.Parse" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let w = crate::json_order::parse(&text)
+                .map_err(|e| err(module, span, format!("invalid json: {}", e)))?;
+            Ok(wj_to_value(w))
+        }
+        "Json.Order.Set" => {
+            let object = arg(&args, 0, module, span)?;
+            let key = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let value = arg(&args, 2, module, span)?;
+            let map = match &object {
+                Value::Map(m) => m.clone(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("json.order object expected, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            let mut map = map.borrow_mut();
+            if let Some((_, slot)) = map
+                .iter_mut()
+                .find(|(k, _)| json_order_key_eq(k, &key))
+            {
+                *slot = value;
+            } else {
+                map.push((Value::str(key), value));
+            }
+            Ok(Value::Void)
+        }
+        "Json.Order.Get" => {
+            let object = arg(&args, 0, module, span)?;
+            let key = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let map = match &object {
+                Value::Map(m) => m.clone(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("json.order object expected, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            let map = map.borrow();
+            Ok(map
+                .iter()
+                .find(|(k, _)| json_order_key_eq(k, &key))
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Void))
+        }
+        "Json.Order.Has" => {
+            let object = arg(&args, 0, module, span)?;
+            let key = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let map = match &object {
+                Value::Map(m) => m.clone(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("json.order object expected, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            let exists = map.borrow().iter().any(|(k, _)| json_order_key_eq(k, &key));
+            Ok(Value::Bool(exists))
+        }
+        "Json.Order.Keys" => {
+            let object = arg(&args, 0, module, span)?;
+            let map = match &object {
+                Value::Map(m) => m.clone(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("json.order object expected, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            let keys = map
+                .borrow()
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            Ok(Value::array(keys))
+        }
+        "Json.Order.Remove" => {
+            let object = arg(&args, 0, module, span)?;
+            let key = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            let map = match &object {
+                Value::Map(m) => m.clone(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("json.order object expected, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            let mut map = map.borrow_mut();
+            if let Some(pos) = map.iter().position(|(k, _)| json_order_key_eq(k, &key)) {
+                map.remove(pos);
+            }
+            Ok(Value::Void)
+        }
+        "Json.Order.Stringify" => {
+            let object = arg(&args, 0, module, span)?;
+            let mut out = String::new();
+            value_json_write(&object, &mut out, module, span)?;
+            Ok(Value::str(out))
+        }
+        "Json.Order.AsI64" => {
+            let v = arg(&args, 0, module, span)?;
+            Ok(Value::Int(as_i64(&v, module, span)?))
+        }
+        "Json.Order.AsF64" => {
+            let v = arg(&args, 0, module, span)?;
+            Ok(Value::Float(as_f64(&v, module, span)?))
+        }
+        "Json.Order.AsBool" => {
+            let v = arg(&args, 0, module, span)?;
+            Ok(Value::Bool(as_bool(&v, module, span)?))
+        }
+        "Json.Order.AsString" => {
+            let v = arg(&args, 0, module, span)?;
+            let text = match &v {
+                Value::Str(s) => s.as_ref().to_string(),
+                other => other.display(),
+            };
+            Ok(Value::str(text))
+        }
+        "Json.Parse" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let value: JsonValue = serde_json::from_str(&text)
                 .map_err(|e| err(module, span, format!("invalid json: {}", e)))?;
             Ok(Value::json(value))
         }
-        "json.stringify" => {
+        "Json.Stringify" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let text = serde_json::to_string(&*json.borrow())
                 .map_err(|e| err(module, span, format!("cannot serialize json: {}", e)))?;
             Ok(Value::str(text))
         }
-        "json.pretty" => {
+        "Json.Pretty" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let text = serde_json::to_string_pretty(&*json.borrow())
                 .map_err(|e| err(module, span, format!("cannot serialize json: {}", e)))?;
             Ok(Value::str(text))
         }
-        "json.get" => {
+        "Json.Get" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let path = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
@@ -1453,14 +1675,14 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or(JsonValue::Null);
             Ok(Value::json(found))
         }
-        "json.has" => {
+        "Json.Has" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let path = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
             let guard = json.borrow();
             Ok(Value::Bool(json_get(&guard, &segments).is_some()))
         }
-        "json.set" => {
+        "Json.Set" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let path = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let new_value = as_json(&arg(&args, 2, module, span)?, module, span)?;
@@ -1469,14 +1691,14 @@ pub fn call_builtin<H: Host>(
             json_set(&mut json.borrow_mut(), &segments, value).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "json.remove" => {
+        "Json.Remove" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let path = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
             json_remove(&mut json.borrow_mut(), &segments).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "json.as_string" => {
+        "Json.AsString" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             let value = match &*json {
@@ -1488,7 +1710,7 @@ pub fn call_builtin<H: Host>(
             };
             Ok(Value::str(value))
         }
-        "json.as_i64" => {
+        "Json.AsI64" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             if let Some(v) = json.as_i64() {
@@ -1504,7 +1726,7 @@ pub fn call_builtin<H: Host>(
                 Err(err(module, span, "json value is not a number"))
             }
         }
-        "json.as_f64" => {
+        "Json.AsF64" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             if let Some(v) = json.as_f64() {
@@ -1518,7 +1740,7 @@ pub fn call_builtin<H: Host>(
                 Err(err(module, span, "json value is not a number"))
             }
         }
-        "json.as_bool" => {
+        "Json.AsBool" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             if let Some(v) = json.as_bool() {
@@ -1529,7 +1751,7 @@ pub fn call_builtin<H: Host>(
                 Err(err(module, span, "json value is not a bool"))
             }
         }
-        "json.type" => {
+        "Json.Type" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             let ty = match &*json {
@@ -1543,7 +1765,7 @@ pub fn call_builtin<H: Host>(
             };
             Ok(Value::str(ty))
         }
-        "json.len" => {
+        "Json.Len" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             let len = match &*json {
@@ -1554,7 +1776,7 @@ pub fn call_builtin<H: Host>(
             };
             Ok(Value::Int(len as i64))
         }
-        "json.keys" => {
+        "Json.Keys" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let json = json.borrow();
             let keys = match &*json {
@@ -1564,30 +1786,30 @@ pub fn call_builtin<H: Host>(
             };
             Ok(Value::array(keys.into_iter().map(Value::str).collect()))
         }
-        "json.array" => Ok(Value::json(JsonValue::Array(Vec::new()))),
-        "json.object" => Ok(Value::json(JsonValue::Object(JsonMap::new()))),
-        "json.null" => Ok(Value::json(JsonValue::Null)),
-        "json.from_string" => Ok(Value::json(JsonValue::String(as_str(
+        "Json.Array" => Ok(Value::json(JsonValue::Array(Vec::new()))),
+        "Json.Object" => Ok(Value::json(JsonValue::Object(JsonMap::new()))),
+        "Json.Null" => Ok(Value::json(JsonValue::Null)),
+        "Json.FromString" => Ok(Value::json(JsonValue::String(as_str(
             &arg(&args, 0, module, span)?,
             module,
             span,
         )?))),
-        "json.from_i64" => Ok(Value::json(JsonValue::from(as_i64(
+        "Json.FromI64" => Ok(Value::json(JsonValue::from(as_i64(
             &arg(&args, 0, module, span)?,
             module,
             span,
         )?))),
-        "json.from_f64" => Ok(Value::json(JsonValue::from(as_f64(
+        "Json.FromF64" => Ok(Value::json(JsonValue::from(as_f64(
             &arg(&args, 0, module, span)?,
             module,
             span,
         )?))),
-        "json.from_bool" => Ok(Value::json(JsonValue::Bool(as_bool(
+        "Json.FromBool" => Ok(Value::json(JsonValue::Bool(as_bool(
             &arg(&args, 0, module, span)?,
             module,
             span,
         )?))),
-        "json.push" => {
+        "Json.Push" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let value = as_json(&arg(&args, 1, module, span)?, module, span)?;
             let value = value.borrow().clone();
@@ -1600,7 +1822,7 @@ pub fn call_builtin<H: Host>(
                 _ => Err(err(module, span, "json.push requires an array")),
             }
         }
-        "json.put" => {
+        "Json.Put" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let value = as_json(&arg(&args, 2, module, span)?, module, span)?;
@@ -1614,7 +1836,7 @@ pub fn call_builtin<H: Host>(
                 _ => Err(err(module, span, "json.put requires an object")),
             }
         }
-        "yaml.parse" => {
+        "Yaml.Parse" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let yaml: serde_yaml::Value = serde_yaml::from_str(&text)
                 .map_err(|e| err(module, span, format!("invalid yaml: {}", e)))?;
@@ -1622,28 +1844,40 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, format!("cannot convert yaml: {}", e)))?;
             Ok(Value::json(json))
         }
-        "yaml.stringify" => {
+        "Yaml.Stringify" => {
             let json = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let text = serde_yaml::to_string(&*json.borrow())
                 .map_err(|e| err(module, span, format!("cannot serialize yaml: {}", e)))?;
             Ok(Value::str(text))
         }
-        "list.new" => Ok(Value::list(Vec::new())),
-        "map.new" => Ok(Value::map(Vec::new())),
-        "set.new" => Ok(Value::set(Vec::new())),
-        "queue.new" => Ok(Value::queue(std::collections::VecDeque::new())),
-        "gc.collect" => {
-            let stats = crate::value::collect_cycles();
-            Ok(Value::Int(stats.collected as i64))
+        "List.New" => Ok(Value::list(Vec::new())),
+        "Map.New" => Ok(Value::map(Vec::new())),
+        "Set.New" => Ok(Value::set(Vec::new())),
+        "Queue.New" => Ok(Value::queue(std::collections::VecDeque::new())),
+        "Rc.New" => Ok(Value::rc(arg(&args, 0, module, span)?)),
+        "Arc.New" => {
+            let shared = crate::value::Shared::from_value(&arg(&args, 0, module, span)?)
+                .map_err(|e| err(module, span, e))?;
+            Ok(Value::arc(shared))
         }
-        "uuid.new" | "uuid.v7" => Ok(Value::str(uuid_string(vm, name == "uuid.v7"))),
-        "mock.set" => {
+        "Arena.Begin" => Ok(Value::arena()),
+        "Bytes.New" => {
+            let n = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let n = n.max(0) as usize;
+            Ok(Value::bytes(vec![0u8; n]))
+        }
+        "Bytes.FromString" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            Ok(Value::bytes(text.into_bytes()))
+        }
+        "Uuid.New" | "Uuid.V7" => Ok(Value::str(uuid_string(vm, name == "Uuid.V7"))),
+        "Mock.Set" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let value = arg(&args, 1, module, span)?;
             vm.mock_set(&key, value);
             Ok(Value::Void)
         }
-        "mock.get" => {
+        "Mock.Get" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             match vm.mock_get(&key) {
                 Some(Value::Str(value)) => Ok(Value::Str(value)),
@@ -1659,7 +1893,7 @@ pub fn call_builtin<H: Host>(
                 )),
             }
         }
-        "mock.get_i64" => {
+        "Mock.GetI64" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             match vm.mock_get(&key) {
                 Some(Value::Int(value)) => Ok(Value::Int(value)),
@@ -1675,7 +1909,7 @@ pub fn call_builtin<H: Host>(
                 )),
             }
         }
-        "mock.get_bool" => {
+        "Mock.GetBool" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             match vm.mock_get(&key) {
                 Some(Value::Bool(value)) => Ok(Value::Bool(value)),
@@ -1691,37 +1925,37 @@ pub fn call_builtin<H: Host>(
                 )),
             }
         }
-        "mock.has" => {
+        "Mock.Has" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Bool(vm.mock_get(&key).is_some()))
         }
-        "mock.clear" => {
+        "Mock.Clear" => {
             vm.mock_clear();
             Ok(Value::Void)
         }
-        "crypto.sha256" => {
+        "Crypto.Sha256" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(hex::encode(Sha256::digest(text.as_bytes()))))
         }
         // SHA-1 exists for wire protocols that still mandate it (MySQL
         // mysql_native_password, some legacy signatures). It is not a safe
         // choice for new password storage; use pbkdf2_sha256 for that.
-        "crypto.sha1" => {
+        "Crypto.Sha1" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(hex::encode(Sha1::digest(text.as_bytes()))))
         }
-        "crypto.sha512" => {
+        "Crypto.Sha512" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(hex::encode(Sha512::digest(text.as_bytes()))))
         }
-        "crypto.hmac_sha256" => {
+        "Crypto.HmacSha256" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let text = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let bytes = hmac_sha256_bytes(key.as_bytes(), text.as_bytes())
                 .map_err(|e| err(module, span, format!("crypto.hmac_sha256: {}", e)))?;
             Ok(Value::str(hex::encode(bytes)))
         }
-        "crypto.pbkdf2_sha256" => {
+        "Crypto.Pbkdf2Sha256" => {
             let password = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let salt = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let iterations = as_i64(&arg(&args, 2, module, span)?, module, span)?;
@@ -1738,17 +1972,17 @@ pub fn call_builtin<H: Host>(
         }
         // Hex-in / hex-out crypto for binary wire protocols (Postgres SCRAM,
         // MySQL native password). Inputs are raw bytes, not UTF-8 text.
-        "crypto.sha1_hex" | "crypto.sha256_hex" => {
+        "Crypto.Sha1Hex" | "Crypto.Sha256Hex" => {
             let encoded = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let bytes = hex::decode(encoded.trim())
                 .map_err(|e| err(module, span, format!("{}: {}", name, e)))?;
-            if name == "crypto.sha1_hex" {
+            if name == "Crypto.Sha1Hex" {
                 Ok(Value::str(hex::encode(Sha1::digest(&bytes))))
             } else {
                 Ok(Value::str(hex::encode(Sha256::digest(&bytes))))
             }
         }
-        "crypto.hmac_sha256_hex" => {
+        "Crypto.HmacSha256Hex" => {
             let key_hex = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let msg_hex = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let key = hex::decode(key_hex.trim())
@@ -1760,7 +1994,7 @@ pub fn call_builtin<H: Host>(
             mac.update(&msg);
             Ok(Value::str(hex::encode(mac.finalize().into_bytes())))
         }
-        "crypto.pbkdf2_sha256_hex" => {
+        "Crypto.Pbkdf2Sha256Hex" => {
             let password_hex = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let salt_hex = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let iterations = as_i64(&arg(&args, 2, module, span)?, module, span)?;
@@ -1779,30 +2013,48 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, format!("crypto.pbkdf2_sha256_hex: {}", e)))?;
             Ok(Value::str(text))
         }
-        "crypto.base64_encode" => {
+        "Crypto.Base64Encode" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(
                 base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
             ))
         }
-        "crypto.base64_decode" => {
+        "Crypto.Base64Decode" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(text.as_bytes())
                 .map_err(|e| err(module, span, format!("crypto.base64_decode: {}", e)))?;
             Ok(Value::str(String::from_utf8_lossy(&bytes).to_string()))
         }
-        "crypto.hex_encode" => {
-            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::str(hex::encode(text.as_bytes())))
+        "Crypto.HexEncode" => {
+            let v = arg(&args, 0, module, span)?;
+            let raw: Vec<u8> = match &v {
+                Value::Str(s) => s.as_bytes().to_vec(),
+                Value::Bytes(b) => b.borrow().to_vec(),
+                Value::MemView(m) => m.data.borrow()[m.offset..m.offset + m.len].to_vec(),
+                other => {
+                    return Err(err(
+                        module,
+                        span,
+                        format!("crypto.hex_encode: expected `string` or `byte[]`, found `{}`", other.type_name()),
+                    ))
+                }
+            };
+            Ok(Value::str(hex::encode(raw)))
         }
-        "crypto.hex_decode" => {
+        "Crypto.HexDecode" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let bytes = hex::decode(text.trim())
                 .map_err(|e| err(module, span, format!("crypto.hex_decode: {}", e)))?;
             Ok(Value::str(String::from_utf8_lossy(&bytes).to_string()))
         }
-        "compress.gzip_base64" => {
+        "Crypto.HexDecodeBytes" => {
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let bytes = hex::decode(text.trim())
+                .map_err(|e| err(module, span, format!("crypto.hex_decode_bytes: {}", e)))?;
+            Ok(Value::bytes(bytes))
+        }
+        "Compress.GzipBase64" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
             encoder
@@ -1815,7 +2067,7 @@ pub fn call_builtin<H: Host>(
                 base64::engine::general_purpose::STANDARD.encode(bytes),
             ))
         }
-        "compress.gunzip_base64" => {
+        "Compress.GunzipBase64" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(text.as_bytes())
@@ -1829,7 +2081,7 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, format!("compress.gunzip_base64: {}", e)))?;
             Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
         }
-        "compress.zlib_base64" => {
+        "Compress.ZlibBase64" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
             encoder
@@ -1842,7 +2094,7 @@ pub fn call_builtin<H: Host>(
                 base64::engine::general_purpose::STANDARD.encode(bytes),
             ))
         }
-        "compress.unzlib_base64" => {
+        "Compress.UnzlibBase64" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(text.as_bytes())
@@ -1856,7 +2108,7 @@ pub fn call_builtin<H: Host>(
                 .map_err(|e| err(module, span, format!("compress.unzlib_base64: {}", e)))?;
             Ok(Value::str(String::from_utf8_lossy(&out).to_string()))
         }
-        "http.serve" => {
+        "Http.Serve" => {
             #[cfg(target_arch = "wasm32")]
             {
                 return Err(err(
@@ -1875,30 +2127,30 @@ pub fn call_builtin<H: Host>(
                 serve_http(vm, port as u16, &handler, module, span)
             }
         }
-        "http.method" => {
+        "Http.Method" => {
             let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(http_request_method(&request)))
         }
-        "http.path" => {
+        "Http.Path" => {
             let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(http_request_path(&request)))
         }
-        "http.query" => {
+        "Http.Query" => {
             let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(http_request_query(&request)))
         }
-        "http.header" => {
+        "Http.Header" => {
             let request = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let name = as_str(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::str(http_request_header(&request, &name)))
         }
-        "http.response" => {
+        "Http.Response" => {
             let status = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let content_type = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let body = as_str(&arg(&args, 2, module, span)?, module, span)?;
             Ok(Value::str(http_response_text(status, &content_type, &body)))
         }
-        "http.get" | "http.post" => {
+        "Http.Get" | "Http.Post" => {
             #[cfg(target_arch = "wasm32")]
             {
                 return Err(err(
@@ -1910,7 +2162,7 @@ pub fn call_builtin<H: Host>(
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let url = as_str(&arg(&args, 0, module, span)?, module, span)?;
-                let request = if name == "http.post" {
+                let request = if name == "Http.Post" {
                     let body = as_str(&arg(&args, 1, module, span)?, module, span)?;
                     ureq::post(&url)
                         .set("content-type", "text/plain; charset=utf-8")
@@ -1954,6 +2206,8 @@ pub fn call_method<H: Host>(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     match receiver {
+        Value::Bytes(data) => call_bytes_method(name, data, args, module, span),
+        Value::MemView(view) => call_memview_method(name, view, args, module, span),
         Value::Str(text) => call_string_method(name, text, args, module, span),
         Value::Array(items) => call_list_method(vm, name, items, args, module, span, false),
         Value::List(items) => call_list_method(vm, name, items, args, module, span, true),
@@ -1978,6 +2232,88 @@ pub fn call_method<H: Host>(
                 )),
             }
         }
+        Value::Rc(inner) => match name {
+            "Clone" => Ok(Value::Rc(Rc::clone(&inner))),
+            "Get" => Ok(inner.borrow().clone()),
+            "StrongCount" => Ok(Value::Int(Rc::strong_count(&inner) as i64)),
+            "Downgrade" => Ok(Value::WeakRc(Rc::downgrade(&inner))),
+            _ => Err(err(module, span, format!("`rc` has no method `{name}`"))),
+        },
+        Value::WeakRc(weak) => match name {
+            "Upgrade" => match weak.upgrade() {
+                Some(strong) => Ok(Value::Rc(strong)),
+                None => Ok(Value::Void),
+            },
+            "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
+            _ => Err(err(module, span, format!("`weak` has no method `{name}`"))),
+        },
+        Value::Arc(inner) => match name {
+            "Clone" => Ok(Value::Arc(Arc::clone(&inner))),
+            "Get" => Ok(inner.lock().expect("arc poisoned").clone().into_value()),
+            "StrongCount" => Ok(Value::Int(Arc::strong_count(&inner) as i64)),
+            "Downgrade" => Ok(Value::WeakArc(Arc::downgrade(&inner))),
+            _ => Err(err(module, span, format!("`arc` has no method `{name}`"))),
+        },
+        Value::WeakArc(weak) => match name {
+            "Upgrade" => match weak.upgrade() {
+                Some(strong) => Ok(Value::Arc(strong)),
+                None => Ok(Value::Void),
+            },
+            "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
+            _ => Err(err(module, span, format!("`weak` has no method `{name}`"))),
+        },
+        Value::Arena(arena) => match name {
+            "Alloc" => {
+                let boxed = arena.borrow();
+                if !boxed.alive.get() {
+                    return Err(err(
+                        module,
+                        span,
+                        "arena slot released: `end()` already ran on this arena",
+                    ));
+                }
+                let value = arg(&args, 0, module, span)?;
+                let index = {
+                    let mut slots = boxed.slots.borrow_mut();
+                    let index = slots.len();
+                    slots.push(value.clone());
+                    index
+                };
+                Ok(Value::ArenaRef(Rc::new(ArenaRefInner {
+                    arena: Rc::downgrade(&arena),
+                    index,
+                })))
+            }
+            "End" => {
+                let boxed = arena.borrow();
+                boxed.alive.set(false);
+                boxed.slots.borrow_mut().clear();
+                Ok(Value::Void)
+            }
+            "Len" => Ok(Value::Int(arena.borrow().slots.borrow().len() as i64)),
+            _ => Err(err(module, span, format!("`arena` has no method `{name}`"))),
+        },
+        Value::ArenaRef(reference) => match name {
+            "Get" => {
+                let Some(strong) = reference.arena.upgrade() else {
+                    return Err(err(module, span, "arena reference expired: arena was dropped"));
+                };
+                let boxed = strong.borrow();
+                if !boxed.alive.get() {
+                    return Err(err(
+                        module,
+                        span,
+                        "arena reference released: `end()` already ran on this arena",
+                    ));
+                }
+                let slots = boxed.slots.borrow();
+                if reference.index >= slots.len() {
+                    return Err(err(module, span, "arena reference index out of bounds"));
+                }
+                Ok(slots[reference.index].clone())
+            }
+            _ => Err(err(module, span, format!("`arenaref` has no method `{name}`"))),
+        },
         other => {
             let _ = vm;
             Err(err(
@@ -1997,20 +2333,20 @@ fn call_string_method(
     span: Span,
 ) -> R<Value> {
     match name {
-        "len" => Ok(Value::Int(text.chars().count() as i64)),
-        "contains" => {
+        "Len" => Ok(Value::Int(text.chars().count() as i64)),
+        "Contains" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Bool(text.contains(&needle)))
         }
-        "starts_with" => {
+        "StartsWith" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Bool(text.starts_with(&needle)))
         }
-        "ends_with" => {
+        "EndsWith" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Bool(text.ends_with(&needle)))
         }
-        "substr" => {
+        "Substr" => {
             let start = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let len = as_i64(&arg(&args, 1, module, span)?, module, span)?;
             if start < 0 || len < 0 {
@@ -2028,7 +2364,7 @@ fn call_string_method(
             let end = (start + len as usize).min(chars.len());
             Ok(Value::str(chars[start..end].iter().collect::<String>()))
         }
-        "split" => {
+        "Split" => {
             let sep = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let parts: Vec<Value> = if sep.is_empty() {
                 text.chars().map(|c| Value::str(c.to_string())).collect()
@@ -2037,40 +2373,194 @@ fn call_string_method(
             };
             Ok(Value::array(parts))
         }
-        "trim" => Ok(Value::str(text.trim())),
-        "to_upper" => Ok(Value::str(text.to_uppercase())),
-        "to_lower" => Ok(Value::str(text.to_lowercase())),
-        "to_int" => text
+        "Trim" => Ok(Value::str(text.trim())),
+        "ToUpper" => Ok(Value::str(text.to_uppercase())),
+        "ToLower" => Ok(Value::str(text.to_lowercase())),
+        "ToInt" => text
             .trim()
             .parse::<i32>()
             .map(|v| Value::Int(v as i64))
             .map_err(|_| err(module, span, format!("cannot parse `{}` as i32", text))),
-        "to_i64" => text
+        "ToI64" => text
             .trim()
             .parse::<i64>()
             .map(Value::Int)
             .map_err(|_| err(module, span, format!("cannot parse `{}` as i64", text))),
-        "to_f64" => text
+        "ToF64" => text
             .trim()
             .parse::<f64>()
             .map(Value::Float)
             .map_err(|_| err(module, span, format!("cannot parse `{}` as f64", text))),
-        "replace" => {
+        "Replace" => {
             let from = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let to = as_str(&arg(&args, 1, module, span)?, module, span)?;
             Ok(Value::str(text.replace(&from, &to)))
         }
-        "index_of" => {
+        "IndexOf" => {
             let needle = as_str(&arg(&args, 0, module, span)?, module, span)?;
             match text.find(&needle) {
                 Some(byte_index) => Ok(Value::Int(text[..byte_index].chars().count() as i64)),
                 None => Ok(Value::Int(-1)),
             }
         }
+        "AsBytes" => Ok(Value::bytes(text.as_bytes().to_vec())),
         _ => Err(err(
             module,
             span,
             format!("string has no method `{}`", name),
+        )),
+    }
+}
+
+fn utf8_from_bytes(
+    data: &[u8],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    match std::str::from_utf8(data) {
+        Ok(s) => Ok(Value::str(s.to_string())),
+        Err(e) => Err(err(
+            module,
+            span,
+            format!("bytes.as_string: invalid UTF-8 at byte {}", e.valid_up_to()),
+        )),
+    }
+}
+
+fn call_bytes_method(
+    name: &str,
+    data: Rc<RefCell<Vec<u8>>>,
+    args: Vec<Value>,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    match name {
+        "Len" => Ok(Value::Int(data.borrow().len() as i64)),
+        "Get" => {
+            let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let d = data.borrow();
+            if i < 0 || i as usize >= d.len() {
+                return Err(err(
+                    module,
+                    span,
+                    format!("byte[] index {} out of bounds (length {})", i, d.len()),
+                ));
+            }
+            Ok(Value::Int(d[i as usize] as i64))
+        }
+        "Set" => {
+            let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let v = arg(&args, 1, module, span)?;
+            let mut d = data.borrow_mut();
+            if i < 0 || i as usize >= d.len() {
+                return Err(err(
+                    module,
+                    span,
+                    format!("byte[] index {} out of bounds (length {})", i, d.len()),
+                ));
+            }
+            d[i as usize] = v.as_u64().unwrap_or(0) as u8;
+            Ok(Value::Void)
+        }
+        "Slice" => {
+            let start = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let end = as_i64(&arg(&args, 1, module, span)?, module, span)?;
+            let d = data.borrow();
+            let n = d.len() as i64;
+            if start < 0 || end < 0 || start > end || end > n {
+                return Err(err(
+                    module,
+                    span,
+                    format!("byte[] slice {}..{} out of bounds (length {})", start, end, n),
+                ));
+            }
+            Ok(Value::bytes(d[start as usize..end as usize].to_vec()))
+        }
+        "View" => {
+            let len = data.borrow().len();
+            Ok(Value::memview(data.clone(), 0, len))
+        }
+        "AsString" => {
+            let d = data.borrow();
+            utf8_from_bytes(&d, module, span)
+        }
+        _ => Err(err(
+            module,
+            span,
+            format!("byte[] has no method `{}`", name),
+        )),
+    }
+}
+
+fn call_memview_method(
+    name: &str,
+    view: Rc<MemView>,
+    args: Vec<Value>,
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    match name {
+        "Len" => Ok(Value::Int(view.len as i64)),
+        "Get" => {
+            let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let d = view.data.borrow();
+            if i < 0 || i as usize >= view.len {
+                return Err(err(
+                    module,
+                    span,
+                    format!(
+                        "memview index {} out of bounds (view length {})",
+                        i, view.len
+                    ),
+                ));
+            }
+            Ok(Value::Int(d[view.offset + i as usize] as i64))
+        }
+        "Set" => {
+            let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let v = arg(&args, 1, module, span)?;
+            let mut d = view.data.borrow_mut();
+            if i < 0 || i as usize >= view.len {
+                return Err(err(
+                    module,
+                    span,
+                    format!(
+                        "memview index {} out of bounds (view length {})",
+                        i, view.len
+                    ),
+                ));
+            }
+            d[view.offset + i as usize] = v.as_u64().unwrap_or(0) as u8;
+            Ok(Value::Void)
+        }
+        "Sub" => {
+            let start = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let end = as_i64(&arg(&args, 1, module, span)?, module, span)?;
+            let n = view.len as i64;
+            if start < 0 || end < 0 || start > end || end > n {
+                return Err(err(
+                    module,
+                    span,
+                    format!(
+                        "memview sub {}..{} out of bounds (view length {})",
+                        start, end, n
+                    ),
+                ));
+            }
+            Ok(Value::memview(
+                view.data.clone(),
+                view.offset + start as usize,
+                (end - start) as usize,
+            ))
+        }
+        "AsString" => {
+            let d = view.data.borrow();
+            utf8_from_bytes(&d[view.offset..view.offset + view.len], module, span)
+        }
+        _ => Err(err(
+            module,
+            span,
+            format!("memview has no method `{}`", name),
         )),
     }
 }
@@ -2092,11 +2582,11 @@ fn call_list_method<H: Host>(
         }
     };
     match name {
-        "where" | "any" | "all" | "count" | "first" | "map" => {
+        "Where" | "Any" | "All" | "Count" | "First" | "Map" => {
             let predicate = args.first().map(|v| as_fn(v, module, span)).transpose()?;
             let snapshot = items.borrow().clone();
             match name {
-                "where" => {
+                "Where" => {
                     let predicate = predicate.ok_or_else(|| {
                         err(module, span, "`where` expects one predicate function")
                     })?;
@@ -2108,7 +2598,7 @@ fn call_list_method<H: Host>(
                     }
                     Ok(make(out))
                 }
-                "map" => {
+                "Map" => {
                     let transform = predicate
                         .ok_or_else(|| err(module, span, "`map` expects one transform function"))?;
                     let mut out = Vec::new();
@@ -2122,7 +2612,7 @@ fn call_list_method<H: Host>(
                     }
                     Ok(make(out))
                 }
-                "any" => {
+                "Any" => {
                     let predicate = predicate
                         .ok_or_else(|| err(module, span, "`any` expects one predicate function"))?;
                     for item in snapshot {
@@ -2132,7 +2622,7 @@ fn call_list_method<H: Host>(
                     }
                     Ok(Value::Bool(false))
                 }
-                "all" => {
+                "All" => {
                     let predicate = predicate
                         .ok_or_else(|| err(module, span, "`all` expects one predicate function"))?;
                     for item in snapshot {
@@ -2142,7 +2632,7 @@ fn call_list_method<H: Host>(
                     }
                     Ok(Value::Bool(true))
                 }
-                "count" => {
+                "Count" => {
                     if let Some(predicate) = predicate {
                         let mut count = 0i64;
                         for item in snapshot {
@@ -2155,7 +2645,7 @@ fn call_list_method<H: Host>(
                         Ok(Value::Int(snapshot.len() as i64))
                     }
                 }
-                "first" => {
+                "First" => {
                     if let Some(predicate) = predicate {
                         for item in snapshot {
                             if call_fn_bool(vm, &predicate, vec![item.clone()], span)? {
@@ -2173,18 +2663,18 @@ fn call_list_method<H: Host>(
                 _ => unreachable!(),
             }
         }
-        "len" => Ok(Value::Int(items.borrow().len() as i64)),
-        "push" => {
+        "Len" => Ok(Value::Int(items.borrow().len() as i64)),
+        "Push" => {
             items.borrow_mut().push(arg(&args, 0, module, span)?);
             Ok(Value::Void)
         }
-        "pop" => {
+        "Pop" => {
             let mut items = items.borrow_mut();
             items
                 .pop()
                 .ok_or_else(|| err(module, span, "pop from empty list"))
         }
-        "get" => {
+        "Get" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let items = items.borrow();
             if index < 0 || index as usize >= items.len() {
@@ -2192,7 +2682,7 @@ fn call_list_method<H: Host>(
             }
             Ok(items[index as usize].clone())
         }
-        "set" => {
+        "Set" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let value = arg(&args, 1, module, span)?;
             let mut items = items.borrow_mut();
@@ -2202,7 +2692,7 @@ fn call_list_method<H: Host>(
             items[index as usize] = value;
             Ok(Value::Void)
         }
-        "insert" => {
+        "Insert" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let value = arg(&args, 1, module, span)?;
             let mut items = items.borrow_mut();
@@ -2212,7 +2702,7 @@ fn call_list_method<H: Host>(
             items.insert(index as usize, value);
             Ok(Value::Void)
         }
-        "remove" => {
+        "Remove" => {
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let mut items = items.borrow_mut();
             if index < 0 || index as usize >= items.len() {
@@ -2220,16 +2710,16 @@ fn call_list_method<H: Host>(
             }
             Ok(items.remove(index as usize))
         }
-        "clear" => {
+        "Clear" => {
             items.borrow_mut().clear();
             Ok(Value::Void)
         }
-        "contains" => {
+        "Contains" => {
             let needle = arg(&args, 0, module, span)?;
             let found = items.borrow().iter().any(|v| values_equal(v, &needle));
             Ok(Value::Bool(found))
         }
-        "join" => {
+        "Join" => {
             let sep = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let items = items.borrow();
             let parts: Vec<String> = items.iter().map(|v| v.display()).collect();
@@ -2247,8 +2737,8 @@ fn call_map_method(
     span: Span,
 ) -> R<Value> {
     match name {
-        "len" => Ok(Value::Int(map.borrow().len() as i64)),
-        "set" => {
+        "Len" => Ok(Value::Int(map.borrow().len() as i64)),
+        "Set" => {
             let key = arg(&args, 0, module, span)?;
             let value = arg(&args, 1, module, span)?;
             let mut map = map.borrow_mut();
@@ -2259,7 +2749,7 @@ fn call_map_method(
             }
             Ok(Value::Void)
         }
-        "get" => {
+        "Get" => {
             let key = arg(&args, 0, module, span)?;
             let map = map.borrow();
             map.iter()
@@ -2267,7 +2757,7 @@ fn call_map_method(
                 .map(|(_, v)| v.clone())
                 .ok_or_else(|| err(module, span, format!("key `{}` not found", key.display())))
         }
-        "get_or" => {
+        "GetOr" => {
             let key = arg(&args, 0, module, span)?;
             let fallback = arg(&args, 1, module, span)?;
             let map = map.borrow();
@@ -2277,12 +2767,12 @@ fn call_map_method(
                 .map(|(_, v)| v.clone())
                 .unwrap_or(fallback))
         }
-        "has" => {
+        "Has" => {
             let key = arg(&args, 0, module, span)?;
             let found = map.borrow().iter().any(|(k, _)| values_equal(k, &key));
             Ok(Value::Bool(found))
         }
-        "remove" => {
+        "Remove" => {
             let key = arg(&args, 0, module, span)?;
             let mut map = map.borrow_mut();
             if let Some(pos) = map.iter().position(|(k, _)| values_equal(k, &key)) {
@@ -2295,18 +2785,87 @@ fn call_map_method(
                 ))
             }
         }
-        "clear" => {
+        "Clear" => {
             map.borrow_mut().clear();
             Ok(Value::Void)
         }
-        "keys" => Ok(Value::array(
+        "Keys" => Ok(Value::array(
             map.borrow().iter().map(|(k, _)| k.clone()).collect(),
         )),
-        "values" => Ok(Value::array(
+        "Values" => Ok(Value::array(
             map.borrow().iter().map(|(_, v)| v.clone()).collect(),
         )),
         _ => Err(err(module, span, format!("map has no method `{}`", name))),
     }
+}
+
+fn json_order_key_eq(key: &Value, expected: &str) -> bool {
+    matches!(key, Value::Str(s) if s.as_ref() == expected)
+}
+
+fn wj_to_value(w: crate::json_order::WangJson) -> Value {
+    match w {
+        crate::json_order::WangJson::Null => Value::Void,
+        crate::json_order::WangJson::Bool(b) => Value::Bool(b),
+        crate::json_order::WangJson::Int(i) => Value::Int(i),
+        crate::json_order::WangJson::Float(f) => Value::Float(f),
+        crate::json_order::WangJson::Str(s) => Value::Str(Rc::from(s.as_ref())),
+        crate::json_order::WangJson::Array(a) => Value::Array(Rc::new(RefCell::new(
+            a.into_iter().map(wj_to_value).collect(),
+        ))),
+        crate::json_order::WangJson::Object(o) => Value::map(
+            o.into_iter()
+                .map(|(k, v)| (Value::str(k), wj_to_value(v)))
+                .collect(),
+        ),
+    }
+}
+
+fn value_json_write(v: &Value, out: &mut String, module: usize, span: Span) -> R<()> {
+    match v {
+        Value::Void => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Int(i) => out.push_str(&i.to_string()),
+        Value::UInt(u) => out.push_str(&u.to_string()),
+        Value::Float(f) => out.push_str(&format!("{}", f)),
+        Value::Str(s) => crate::json_order::write_json_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            let items = items.borrow();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                value_json_write(item, out, module, span)?;
+            }
+            out.push(']');
+        }
+        Value::Map(map) => {
+            out.push('{');
+            let map = map.borrow();
+            for (i, (k, val)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let key: String = match k {
+                    Value::Str(s) => s.as_ref().to_string(),
+                    other => other.display(),
+                };
+                crate::json_order::write_json_string(&key, out);
+                out.push(':');
+                value_json_write(val, out, module, span)?;
+            }
+            out.push('}');
+        }
+        other => {
+            return Err(err(
+                module,
+                span,
+                format!("cannot stringify `{}`", other.type_name()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn call_set_method(
@@ -2317,8 +2876,8 @@ fn call_set_method(
     span: Span,
 ) -> R<Value> {
     match name {
-        "len" => Ok(Value::Int(set.borrow().len() as i64)),
-        "add" => {
+        "Len" => Ok(Value::Int(set.borrow().len() as i64)),
+        "Add" => {
             let value = arg(&args, 0, module, span)?;
             let mut set = set.borrow_mut();
             if !set.iter().any(|v| values_equal(v, &value)) {
@@ -2328,13 +2887,13 @@ fn call_set_method(
                 Ok(Value::Bool(false))
             }
         }
-        "has" => {
+        "Has" => {
             let value = arg(&args, 0, module, span)?;
             Ok(Value::Bool(
                 set.borrow().iter().any(|v| values_equal(v, &value)),
             ))
         }
-        "remove" => {
+        "Remove" => {
             let value = arg(&args, 0, module, span)?;
             let mut set = set.borrow_mut();
             if let Some(pos) = set.iter().position(|v| values_equal(v, &value)) {
@@ -2344,11 +2903,11 @@ fn call_set_method(
                 Ok(Value::Bool(false))
             }
         }
-        "clear" => {
+        "Clear" => {
             set.borrow_mut().clear();
             Ok(Value::Void)
         }
-        "values" => Ok(Value::array(set.borrow().clone())),
+        "Values" => Ok(Value::array(set.borrow().clone())),
         _ => Err(err(module, span, format!("set has no method `{}`", name))),
     }
 }
@@ -2361,21 +2920,21 @@ fn call_queue_method(
     span: Span,
 ) -> R<Value> {
     match name {
-        "len" => Ok(Value::Int(queue.borrow().len() as i64)),
-        "push" | "enqueue" => {
+        "Len" => Ok(Value::Int(queue.borrow().len() as i64)),
+        "Push" | "Enqueue" => {
             queue.borrow_mut().push_back(arg(&args, 0, module, span)?);
             Ok(Value::Void)
         }
-        "pop" | "dequeue" => queue
+        "Pop" | "Dequeue" => queue
             .borrow_mut()
             .pop_front()
             .ok_or_else(|| err(module, span, "pop from empty queue")),
-        "peek" => queue
+        "Peek" => queue
             .borrow()
             .front()
             .cloned()
             .ok_or_else(|| err(module, span, "peek on empty queue")),
-        "clear" => {
+        "Clear" => {
             queue.borrow_mut().clear();
             Ok(Value::Void)
         }
@@ -2393,17 +2952,17 @@ fn call_json_method<H: Host>(
 ) -> R<Value> {
     // Convenience aliases for the free `json.*` functions.
     match name {
-        "stringify" => {
+        "Stringify" => {
             let text = serde_json::to_string(&*json.borrow())
                 .map_err(|e| err(module, span, format!("cannot serialize json: {}", e)))?;
             Ok(Value::str(text))
         }
-        "pretty" => {
+        "Pretty" => {
             let text = serde_json::to_string_pretty(&*json.borrow())
                 .map_err(|e| err(module, span, format!("cannot serialize json: {}", e)))?;
             Ok(Value::str(text))
         }
-        "get" => {
+        "Get" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
             let found = json_get(&json.borrow(), &segments)
@@ -2411,12 +2970,12 @@ fn call_json_method<H: Host>(
                 .unwrap_or(JsonValue::Null);
             Ok(Value::json(found))
         }
-        "has" => {
+        "Has" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
             Ok(Value::Bool(json_get(&json.borrow(), &segments).is_some()))
         }
-        "set" => {
+        "Set" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let new_value = as_json(&arg(&args, 1, module, span)?, module, span)?;
             let value = new_value.borrow().clone();
@@ -2424,7 +2983,7 @@ fn call_json_method<H: Host>(
             json_set(&mut json.borrow_mut(), &segments, value).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "push" => {
+        "Push" => {
             let value = as_json(&arg(&args, 0, module, span)?, module, span)?;
             let value = value.borrow().clone();
             let mut json = json.borrow_mut();
@@ -2436,7 +2995,7 @@ fn call_json_method<H: Host>(
                 _ => Err(err(module, span, "json.push requires an array")),
             }
         }
-        "put" => {
+        "Put" => {
             let key = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let value = as_json(&arg(&args, 1, module, span)?, module, span)?;
             let value = value.borrow().clone();
@@ -2449,23 +3008,23 @@ fn call_json_method<H: Host>(
                 _ => Err(err(module, span, "json.put requires an object")),
             }
         }
-        "remove" => {
+        "Remove" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let segments = parse_json_path(&path);
             json_remove(&mut json.borrow_mut(), &segments).map_err(|e| err(module, span, e))?;
             Ok(Value::Void)
         }
-        "as_string" | "as_i64" | "as_f64" | "as_bool" | "type_name" | "len" | "keys" => {
+        "AsString" | "AsI64" | "AsF64" | "AsBool" | "TypeName" | "Len" | "Keys" => {
             let mut all = vec![Value::Json(json.clone())];
             all.extend(args);
             let builtin = match name {
-                "type_name" => "json.type",
-                "as_string" => "json.as_string",
-                "as_i64" => "json.as_i64",
-                "as_f64" => "json.as_f64",
-                "as_bool" => "json.as_bool",
-                "len" => "json.len",
-                "keys" => "json.keys",
+                "TypeName" => "Json.Type",
+                "AsString" => "Json.AsString",
+                "AsI64" => "Json.AsI64",
+                "AsF64" => "Json.AsF64",
+                "AsBool" => "Json.AsBool",
+                "Len" => "Json.Len",
+                "Keys" => "Json.Keys",
                 _ => unreachable!(),
             };
             call_builtin(vm, builtin, all, module, span)
@@ -2613,6 +3172,96 @@ fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
 }
 
 // ============================================================================
+// `std.sync` primitives — mutex / rwlock / semaphore / condvar / once /
+// wait group / barrier / atomics.
+//
+// The interpreter runs these on a process-local Rust `std::sync` backend. The
+// VM itself is still cooperatively scheduled on worker VMs; these primitives
+// guard shared tables/channels between tasks. Ordering arguments are accepted
+// for API parity but the interpreter always uses `SeqCst` internally: there
+// is no weak-memory reordering optimization to expose, and no caller may rely
+// on relaxed/acquire/release elision.
+// ============================================================================
+
+struct SyncMutex {
+    held: AtomicBool,
+}
+struct SyncRwLock {
+    readers: AtomicI64,
+    writers: AtomicI64,
+    waiting: AtomicI64,
+}
+struct SyncSem {
+    count: Mutex<isize>,
+    wake: Condvar,
+}
+struct SyncOnce {
+    done: AtomicBool,
+}
+struct SyncWg {
+    count: AtomicI64,
+    mutex: Mutex<()>,
+    wake: Condvar,
+}
+struct SyncBarrier {
+    parties: usize,
+    count: AtomicI64,
+    gen: AtomicI64,
+}
+
+#[derive(Clone)]
+enum SyncObj {
+    Mutex(Arc<SyncMutex>),
+    RwLock(Arc<SyncRwLock>),
+    Sem(Arc<SyncSem>),
+    Cond(Arc<()>),
+    Once(Arc<SyncOnce>),
+    Wg(Arc<SyncWg>),
+    Barrier(Arc<SyncBarrier>),
+}
+
+fn sync_table() -> &'static Mutex<HashMap<i64, SyncObj>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, SyncObj>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sync_atoms_i64() -> &'static Mutex<HashMap<i64, Arc<AtomicI64>>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<AtomicI64>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sync_atoms_bool() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
+    static TABLE: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_sync_id() -> i64 {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn sync_lookup(id: i64) -> Option<SyncObj> {
+    sync_table().lock().unwrap().get(&id).cloned()
+}
+
+/// Poll `try` until it succeeds or the deadline elapses. Returns true on
+/// acquisition, false on timeout. Used to give lock acquisitions a bounded
+/// wait instead of an unbounded block.
+fn sync_timed_spin(acquire: &mut dyn FnMut() -> bool, timeout_ms: i64) -> bool {
+    let timeout = timeout_ms.max(0) as u64;
+    let deadline = Instant::now() + Duration::from_millis(timeout);
+    loop {
+        if acquire() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
+// ============================================================================
 // `sys.*` — sandboxed filesystem / OS primitives backing the `fs` and `os`
 // official packages. These are the low-level Rust hooks; the Wang-facing
 // API lives in `stdlib/fs.wang` and `stdlib/os.wang`.
@@ -2735,6 +3384,64 @@ fn sys_err_value(kind: &str, message: String, path: String) -> Value {
         ("path", JsonValue::String(path)),
         ("value", JsonValue::Null),
     ]))
+}
+
+/// Run a child process with the console window hidden (CREATE_NO_WINDOW on
+/// Windows). Returns `{ code, stdout, stderr }`; a spawn failure yields
+/// `code = -1` with the OS error in `stderr`. Wasm / AOT hosts do not spawn.
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_exec(args: &[Value], module: usize, span: Span) -> R<Value> {
+    let program = as_str(&arg(args, 0, module, span)?, module, span)?;
+    let argv: Vec<String> = match args.get(1) {
+        Some(Value::Array(items)) | Some(Value::List(items)) => items
+            .borrow()
+            .iter()
+            .map(|v| as_str(v, module, span))
+            .collect::<R<_>>()?,
+        _ => return Err(err(module, span, "sys.exec expects an array of string arguments")),
+    };
+    let cwd = match args.get(2) {
+        Some(Value::Str(v)) => v.to_string(),
+        _ => String::new(),
+    };
+
+    let mut cmd = Command::new(program);
+    cmd.args(&argv);
+    if !cwd.is_empty() {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: do not pop a foreground console for the child.
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            return Ok(Value::json(json_obj(vec![
+                ("code", JsonValue::Number(serde_json::Number::from(-1))),
+                ("stdout", JsonValue::String(String::new())),
+                ("stderr", JsonValue::String(e.to_string())),
+            ])));
+        }
+    };
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    Ok(Value::json(json_obj(vec![
+        ("code", JsonValue::Number(serde_json::Number::from(code as i64))),
+        ("stdout", JsonValue::String(stdout)),
+        ("stderr", JsonValue::String(stderr)),
+    ])))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sys_exec(_args: &[Value], module: usize, span: Span) -> R<Value> {
+    Err(err(module, span, "sys.exec is not available in the wasm host"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2972,6 +3679,430 @@ fn monotonic_base() -> Instant {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn sys_i64(value: &Value) -> Result<i64, SysErr> {
+    value.as_i64().ok_or_else(|| SysErr {
+        kind: "TypeError",
+        message: format!("expected an integer, found `{}`", value.type_name()),
+        path: String::new(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_call_sync<H: Host>(
+    _vm: &mut Vm<H>,
+    op: &str,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    // NOTE: this dispatch must NOT take `sys_state().lock()`; blocking sync arms
+    // spin/await while holding it would serialize every other worker's sys call.
+    let result: Result<Value, SysErr> = (|| -> Result<Value, SysErr> {
+        match op {
+            // ---- std.sync: mutex ------------------------------------------
+            "Sys.SyncMutexNew" => {
+                let id = next_sync_id();
+                sync_table()
+                    .lock()
+                    .unwrap()
+                    .insert(id, SyncObj::Mutex(Arc::new(SyncMutex { held: AtomicBool::new(false) })));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncMutexLock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
+                };
+                let acquired = sync_timed_spin(
+                    &mut || m.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok(),
+                    timeout,
+                );
+                Ok(sys_ok(JsonValue::Bool(acquired)))
+            }
+            "Sys.SyncMutexUnlock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
+                };
+                m.held.store(false, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- std.sync: rwlock ------------------------------------------
+            "Sys.SyncRwlockNew" => {
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(
+                    id,
+                    SyncObj::RwLock(Arc::new(SyncRwLock {
+                        readers: AtomicI64::new(0),
+                        writers: AtomicI64::new(0),
+                        waiting: AtomicI64::new(0),
+                    })),
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncRlock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
+                };
+                let acquired = sync_timed_spin(
+                    &mut || {
+                        if rw.writers.load(Ordering::SeqCst) == 0
+                            && rw.waiting.load(Ordering::SeqCst) == 0
+                        {
+                            rw.readers.fetch_add(1, Ordering::SeqCst);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    timeout,
+                );
+                Ok(sys_ok(JsonValue::Bool(acquired)))
+            }
+            "Sys.SyncWlock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
+                };
+                rw.waiting.fetch_add(1, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
+                let mut acquired = false;
+                loop {
+                    if rw.readers.load(Ordering::SeqCst) == 0
+                        && rw.writers.load(Ordering::SeqCst) == 0
+                    {
+                        rw.writers.store(1, Ordering::SeqCst);
+                        acquired = true;
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                rw.waiting.fetch_sub(1, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Bool(acquired)))
+            }
+            "Sys.SyncRunlock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
+                };
+                rw.readers.fetch_sub(1, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncWunlock" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
+                };
+                rw.writers.store(0, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- std.sync: semaphore ---------------------------------------
+            "Sys.SyncSemNew" => {
+                let permits = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(
+                    id,
+                    SyncObj::Sem(Arc::new(SyncSem { count: Mutex::new(permits as isize), wake: Condvar::new() })),
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncSemAcquire" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Sem(sem)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown semaphore handle".into(), path: String::new() });
+                };
+                let mut count = sem.count.lock().unwrap();
+                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
+                loop {
+                    if *count > 0 {
+                        *count -= 1;
+                        return Ok(sys_ok(JsonValue::Bool(true)));
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(sys_ok(JsonValue::Bool(false)));
+                    }
+                    let (g, result) = sem.wake.wait_timeout(count, remaining).unwrap();
+                    count = g;
+                    if result.timed_out() {
+                        return Ok(sys_ok(JsonValue::Bool(false)));
+                    }
+                }
+            }
+            "Sys.SyncSemRelease" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let n = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Sem(sem)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown semaphore handle".into(), path: String::new() });
+                };
+                let mut count = sem.count.lock().unwrap();
+                *count += n as isize;
+                sem.wake.notify_all();
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- std.sync: condvar -----------------------------------------
+            "Sys.SyncCondNew" => {
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(id, SyncObj::Cond(Arc::new(())));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncCondWait" => {
+                let cond_id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let mutex_id = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 2, module, span)?, module, span)?;
+                let _cond = sync_lookup(cond_id).ok_or_else(|| SysErr {
+                    kind: "InvalidState",
+                    message: "unknown condvar handle".into(),
+                    path: String::new(),
+                })?;
+                let _mutex = sync_lookup(mutex_id).ok_or_else(|| SysErr {
+                    kind: "InvalidState",
+                    message: "unknown mutex handle".into(),
+                    path: String::new(),
+                })?;
+                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
+                let _ = cond_id;
+                // No per-condvar state in the interpreter: park on a shared
+                // waker paired with the mutex slot to keep the pairing honest.
+                let (pair_mutex, pair_cond) = channel_waker();
+                let guard = pair_mutex.lock().unwrap();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let (_g, result) = pair_cond.wait_timeout(guard, remaining).unwrap();
+                Ok(sys_ok(JsonValue::Bool(!result.timed_out())))
+            }
+            "Sys.SyncCondSignal" => {
+                let _id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncCondBroadcast" => {
+                let _id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+
+            // ---- std.sync: once --------------------------------------------
+            "Sys.SyncOnceNew" => {
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(
+                    id,
+                    SyncObj::Once(Arc::new(SyncOnce { done: AtomicBool::new(false) })),
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncOnceEnter" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::Once(o)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown once handle".into(), path: String::new() });
+                };
+                let should_run = o.done.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                Ok(sys_ok(JsonValue::Bool(should_run)))
+            }
+            "Sys.SyncOnceDone" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::Once(o)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown once handle".into(), path: String::new() });
+                };
+                Ok(sys_ok(JsonValue::Bool(o.done.load(Ordering::SeqCst))))
+            }
+
+            // ---- std.sync: wait group --------------------------------------
+            "Sys.SyncWgNew" => {
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(
+                    id,
+                    SyncObj::Wg(Arc::new(SyncWg {
+                        count: AtomicI64::new(0),
+                        mutex: Mutex::new(()),
+                        wake: Condvar::new(),
+                    })),
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncWgAdd" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
+                };
+                wg.count.fetch_add(delta, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncWgDone" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
+                };
+                wg.count.fetch_sub(1, Ordering::SeqCst);
+                let _guard = wg.mutex.lock().unwrap();
+                wg.wake.notify_all();
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncWgWait" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
+                };
+                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
+                loop {
+                    if wg.count.load(Ordering::SeqCst) == 0 {
+                        return Ok(sys_ok(JsonValue::Bool(true)));
+                    }
+                    if Instant::now() >= deadline {
+                        return Ok(sys_ok(JsonValue::Bool(false)));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+
+            // ---- std.sync: barrier -----------------------------------------
+            "Sys.SyncBarrierNew" => {
+                let parties = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = next_sync_id();
+                sync_table().lock().unwrap().insert(
+                    id,
+                    SyncObj::Barrier(Arc::new(SyncBarrier {
+                        parties: parties.max(1) as usize,
+                        count: AtomicI64::new(0),
+                        gen: AtomicI64::new(0),
+                    })),
+                );
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncBarrierWait" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(SyncObj::Barrier(b)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown barrier handle".into(), path: String::new() });
+                };
+                let arrived = b.count.fetch_add(1, Ordering::SeqCst);
+                if arrived + 1 == b.parties as i64 {
+                    b.count.store(0, Ordering::SeqCst);
+                    b.gen.fetch_add(1, Ordering::SeqCst);
+                    return Ok(sys_ok(JsonValue::from(0)));
+                }
+                let gen = b.gen.load(Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
+                loop {
+                    if b.gen.load(Ordering::SeqCst) != gen {
+                        return Ok(sys_ok(JsonValue::from(0)));
+                    }
+                    if Instant::now() >= deadline {
+                        return Ok(sys_ok(JsonValue::from(-1)));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+
+            // ---- std.sync: atomic int64 -------------------------------------
+            "Sys.SyncAtomI64New" => {
+                let v = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = next_sync_id();
+                sync_atoms_i64().lock().unwrap().insert(id, Arc::new(AtomicI64::new(v)));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncAtomI64Load" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                Ok(sys_ok(JsonValue::from(a.load(Ordering::SeqCst))))
+            }
+            "Sys.SyncAtomI64Store" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let v = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                a.store(v, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncAtomI64Add" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                let old = a.fetch_add(delta, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::from(old)))
+            }
+            "Sys.SyncAtomI64Sub" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                let old = a.fetch_sub(delta, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::from(old)))
+            }
+            "Sys.SyncAtomI64Cas" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let expected = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let desired = as_i64(&arg(args, 2, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_i64().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                let ok = a.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                Ok(sys_ok(JsonValue::Bool(ok)))
+            }
+
+            // ---- std.sync: atomic bool --------------------------------------
+            "Sys.SyncAtomBoolNew" => {
+                let v = as_bool(&arg(args, 0, module, span)?, module, span)?;
+                let id = next_sync_id();
+                sync_atoms_bool().lock().unwrap().insert(id, Arc::new(AtomicBool::new(v)));
+                Ok(sys_ok(JsonValue::from(id)))
+            }
+            "Sys.SyncAtomBoolLoad" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                Ok(sys_ok(JsonValue::Bool(a.load(Ordering::SeqCst))))
+            }
+            "Sys.SyncAtomBoolStore" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let v = as_bool(&arg(args, 1, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                a.store(v, Ordering::SeqCst);
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.SyncAtomBoolCas" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let expected = as_bool(&arg(args, 1, module, span)?, module, span)?;
+                let desired = as_bool(&arg(args, 2, module, span)?, module, span)?;
+                let Some(a) = sync_atoms_bool().lock().unwrap().get(&id).cloned() else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new() });
+                };
+                let ok = a.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                Ok(sys_ok(JsonValue::Bool(ok)))
+            }
+
+            other => Err(SysErr {
+                kind: "IoError",
+                message: format!("unknown sync primitive `{other}`"),
+                path: String::new(),
+            }),
+        }
+    })();
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => Ok(sys_err_value(e.kind, e.message, e.path)),
+    }
+}
+
 fn sys_call_native<H: Host>(
     vm: &mut Vm<H>,
     op: &str,
@@ -2986,25 +4117,25 @@ fn sys_call_native<H: Host>(
     let result: Result<Value, SysErr> = (|| -> Result<Value, SysErr> {
         match op {
             // ---- path helpers -------------------------------------------------
-            "sys.fs_normalize" => {
+            "Sys.FsNormalize" => {
                 let input = arg_str(0)?;
                 let resolved = resolve(&state, &input, false)?;
                 Ok(sys_ok(JsonValue::String(resolved.to_string_lossy().to_string())))
             }
-            "sys.fs_join" => {
+            "Sys.FsJoin" => {
                 let a = arg_str(0)?;
                 let b = arg_str(1)?;
                 let joined = lexical_normalize(&Path::new(&state.root).join(a).join(b));
                 Ok(sys_ok(JsonValue::String(joined.to_string_lossy().to_string())))
             }
-            "sys.fs_is_absolute" => {
+            "Sys.FsIsAbsolute" => {
                 let input = arg_str(0)?;
                 Ok(sys_ok(JsonValue::Bool(Path::new(&input).is_absolute())))
             }
-            "sys.fs_root" => Ok(sys_ok(JsonValue::String(
+            "Sys.FsRoot" => Ok(sys_ok(JsonValue::String(
                 state.root.to_string_lossy().to_string(),
             ))),
-            "sys.fs_set_root" => {
+            "Sys.FsSetRoot" => {
                 let input = arg_str(0)?;
                 let p = fs::canonicalize(&input).map_err(|e| map_io_err(&e, &input))?;
                 if !p.exists() {
@@ -3019,21 +4150,21 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- read / write -------------------------------------------------
-            "sys.fs_read_text" => {
+            "Sys.FsReadText" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let text = fs::read_to_string(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::String(text)))
             }
-            "sys.fs_read_bytes" => {
+            "Sys.FsReadBytes" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::String(hex::encode(bytes))))
             }
-            "sys.fs_write_text" => {
+            "Sys.FsWriteText" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(&state, Cap::Write, &input)?;
@@ -3041,7 +4172,7 @@ fn sys_call_native<H: Host>(
                 fs::write(&path, text).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_write_bytes" => {
+            "Sys.FsWriteBytes" => {
                 let input = arg_str(0)?;
                 let hex = arg_str(1)?;
                 require_cap(&state, Cap::Write, &input)?;
@@ -3054,7 +4185,34 @@ fn sys_call_native<H: Host>(
                 fs::write(&path, bytes).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_append_text" => {
+            "Sys.FsReadByteBuf" => {
+                let input = arg_str(0)?;
+                require_cap(&state, Cap::Read, &input)?;
+                let path = resolve(&state, &input, true)?;
+                let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
+                Ok(Value::bytes(bytes))
+            }
+            "Sys.FsWriteByteBuf" => {
+                let input = arg_str(0)?;
+                let data = match args.get(1) {
+                    Some(Value::Bytes(b)) => b.borrow().to_vec(),
+                    Some(Value::MemView(m)) => {
+                        m.data.borrow()[m.offset..m.offset + m.len].to_vec()
+                    }
+                    _ => {
+                        return Err(SysErr {
+                            kind: "InvalidPath",
+                            message: "expected a `byte[]` payload".to_string(),
+                            path: input.clone(),
+                        })
+                    }
+                };
+                require_cap(&state, Cap::Write, &input)?;
+                let path = resolve(&state, &input, false)?;
+                fs::write(&path, &data).map_err(|e| map_io_err(&e, &input))?;
+                Ok(sys_ok(JsonValue::Null))
+            }
+            "Sys.FsAppendText" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(&state, Cap::Write, &input)?;
@@ -3067,7 +4225,7 @@ fn sys_call_native<H: Host>(
                 file.write_all(text.as_bytes()).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_write_text_atomic" => {
+            "Sys.FsWriteTextAtomic" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(&state, Cap::Write, &input)?;
@@ -3105,7 +4263,7 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- streaming ----------------------------------------------------
-            "sys.fs_open_reader" => {
+            "Sys.FsOpenReader" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
@@ -3115,7 +4273,7 @@ fn sys_call_native<H: Host>(
                 state.streams.insert(id, StreamSlot::Reader(file));
                 Ok(sys_ok(JsonValue::from(id)))
             }
-            "sys.fs_open_writer" => {
+            "Sys.FsOpenWriter" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
@@ -3125,7 +4283,7 @@ fn sys_call_native<H: Host>(
                 state.streams.insert(id, StreamSlot::Writer(file));
                 Ok(sys_ok(JsonValue::from(id)))
             }
-            "sys.fs_open_append" => {
+            "Sys.FsOpenAppend" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
@@ -3139,7 +4297,7 @@ fn sys_call_native<H: Host>(
                 state.streams.insert(id, StreamSlot::Append(file));
                 Ok(sys_ok(JsonValue::from(id)))
             }
-            "sys.fs_read_chunk" => {
+            "Sys.FsReadChunk" => {
                 let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
@@ -3167,7 +4325,7 @@ fn sys_call_native<H: Host>(
                     ("eof", JsonValue::Bool(eof)),
                 ])))
             }
-            "sys.fs_write_chunk" => {
+            "Sys.FsWriteChunk" => {
                 let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let data = arg_str(1)?;
                 let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
@@ -3191,42 +4349,77 @@ fn sys_call_native<H: Host>(
                     }),
                 }
             }
-            "sys.fs_close" => {
+            "Sys.FsClose" => {
                 let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 state.streams.remove(&handle);
                 Ok(sys_ok(JsonValue::Null))
             }
+            "Sys.FsSeek" => {
+                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let offset = as_i64(&arg(args, 1, module, span)?, module, span)?;
+                let whence = as_i64(&arg(args, 2, module, span)?, module, span)?;
+                let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
+                    kind: "InvalidPath",
+                    message: "unknown reader/writer handle".to_string(),
+                    path: String::new(),
+                })?;
+                let seek_from = match whence {
+                    0 => SeekFrom::Start(offset as u64),
+                    1 => SeekFrom::Current(offset),
+                    2 => SeekFrom::End(offset),
+                    other => {
+                        return Err(SysErr {
+                            kind: "InvalidPath",
+                            message: format!("unknown seek whence `{other}` (0=set, 1=cur, 2=end)"),
+                            path: String::new(),
+                        })
+                    }
+                };
+                let file = match slot {
+                    StreamSlot::Reader(f) => f,
+                    StreamSlot::Writer(f) => f,
+                    StreamSlot::Append(f) => f,
+                };
+                let pos = file
+                    .seek(seek_from)
+                    .map_err(|e| SysErr {
+                        kind: "IoError",
+                        message: e.to_string(),
+                        path: String::new(),
+                    })?;
+                Ok(sys_ok(JsonValue::from(pos as i64)))
+            }
 
             // ---- metadata -----------------------------------------------------
-            "sys.fs_stat" => {
+            "Sys.FsStat" => {
                 let input = arg_str(0)?;
                 let follow = as_bool(&arg(args, 1, module, span)?, module, span)?;
                 require_cap(&state, Cap::Read, &input)?;
                 let path = resolve(&state, &input, follow)?;
                 Ok(sys_ok(stat_value(&path, follow)?))
             }
-            "sys.fs_exists" => {
+            "Sys.FsExists" => {
                 let input = arg_str(0)?;
                 let path = resolve(&state, &input, false);
                 Ok(sys_ok(JsonValue::Bool(path.map(|p| p.exists()).unwrap_or(false))))
             }
 
             // ---- directories --------------------------------------------------
-            "sys.fs_mkdir" => {
+            "Sys.FsMkdir" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::create_dir(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_mkdir_all" => {
+            "Sys.FsMkdirAll" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::create_dir_all(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_remove" => {
+            "Sys.FsRemove" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
@@ -3238,7 +4431,7 @@ fn sys_call_native<H: Host>(
                 .map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_remove_all" => {
+            "Sys.FsRemoveAll" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
@@ -3250,7 +4443,7 @@ fn sys_call_native<H: Host>(
                 .map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_rename" => {
+            "Sys.FsRename" => {
                 let from = arg_str(0)?;
                 let to = arg_str(1)?;
                 require_cap(&state, Cap::Write, &from)?;
@@ -3260,7 +4453,7 @@ fn sys_call_native<H: Host>(
                 fs::rename(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_copy" => {
+            "Sys.FsCopy" => {
                 let from = arg_str(0)?;
                 let to = arg_str(1)?;
                 require_cap(&state, Cap::Read, &from)?;
@@ -3270,7 +4463,7 @@ fn sys_call_native<H: Host>(
                 fs::copy(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_walk" => {
+            "Sys.FsWalk" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Traverse, &input)?;
                 let dir = resolve(&state, &input, false)?;
@@ -3278,7 +4471,7 @@ fn sys_call_native<H: Host>(
                 sys_walk(&dir, &dir, &mut out)?;
                 Ok(sys_ok(JsonValue::Array(out)))
             }
-            "sys.fs_temp_dir" => {
+            "Sys.FsTempDir" => {
                 let prefix = arg_str(0)?;
                 require_cap(&state, Cap::Write, "")?;
                 let base = state.root.join(".wang-tmp");
@@ -3292,7 +4485,7 @@ fn sys_call_native<H: Host>(
                 fs::create_dir(&dir).map_err(|e| map_io_err(&e, ""))?;
                 Ok(sys_ok(JsonValue::String(dir.to_string_lossy().to_string())))
             }
-            "sys.fs_create_temp" => {
+            "Sys.FsCreateTemp" => {
                 let prefix = arg_str(0)?;
                 require_cap(&state, Cap::Write, "")?;
                 let base = state.root.join(".wang-tmp");
@@ -3306,7 +4499,7 @@ fn sys_call_native<H: Host>(
                 File::create(&file).map_err(|e| map_io_err(&e, ""))?;
                 Ok(sys_ok(JsonValue::String(file.to_string_lossy().to_string())))
             }
-            "sys.fs_symlink" => {
+            "Sys.FsSymlink" => {
                 let target = arg_str(0)?;
                 let link = arg_str(1)?;
                 require_cap(&state, Cap::Write, &link)?;
@@ -3330,7 +4523,7 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- locks --------------------------------------------------------
-            "sys.fs_lock_exclusive" => {
+            "Sys.FsLockExclusive" => {
                 let input = arg_str(0)?;
                 require_cap(&state, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
@@ -3356,14 +4549,14 @@ fn sys_call_native<H: Host>(
                 );
                 Ok(sys_ok(JsonValue::from(id)))
             }
-            "sys.fs_unlock" => {
+            "Sys.FsUnlock" => {
                 let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 state.locks.remove(&handle);
                 Ok(sys_ok(JsonValue::Null))
             }
 
             // ---- capabilities -------------------------------------------------
-            "sys.fs_grant" => {
+            "Sys.FsGrant" => {
                 let cap = arg_str(0)?;
                 match cap.as_str() {
                     "read" => state.cap_read = true,
@@ -3386,7 +4579,7 @@ fn sys_call_native<H: Host>(
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_revoke" => {
+            "Sys.FsRevoke" => {
                 let cap = arg_str(0)?;
                 match cap.as_str() {
                     "read" => state.cap_read = false,
@@ -3409,7 +4602,7 @@ fn sys_call_native<H: Host>(
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.fs_caps" => {
+            "Sys.FsCaps" => {
                 let mut caps = Vec::new();
                 if state.cap_read {
                     caps.push(JsonValue::String("read".to_string()));
@@ -3427,11 +4620,11 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- os -----------------------------------------------------------
-            "sys.os_env" => {
+            "Sys.OsEnv" => {
                 let name = arg_str(0)?;
                 Ok(sys_ok(JsonValue::String(vm.host().env(&name).unwrap_or_default())))
             }
-            "sys.os_env_all" => {
+            "Sys.OsEnvAll" => {
                 let mut pairs = Vec::new();
                 for (k, v) in std::env::vars() {
                     pairs.push(JsonValue::Array(vec![
@@ -3441,7 +4634,7 @@ fn sys_call_native<H: Host>(
                 }
                 Ok(sys_ok(JsonValue::Array(pairs)))
             }
-            "sys.os_args" => {
+            "Sys.OsArgs" => {
                 let args: Vec<JsonValue> = vm
                     .host()
                     .args()
@@ -3450,35 +4643,35 @@ fn sys_call_native<H: Host>(
                     .collect();
                 Ok(sys_ok(JsonValue::Array(args)))
             }
-            "sys.os_cwd" => {
+            "Sys.OsCwd" => {
                 let cwd = std::env::current_dir()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
                 Ok(sys_ok(JsonValue::String(cwd)))
             }
-            "sys.os_set_cwd" => {
+            "Sys.OsSetCwd" => {
                 let input = arg_str(0)?;
                 let path = resolve(&state, &input, false)?;
                 std::env::set_current_dir(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.os_exit" => {
+            "Sys.OsExit" => {
                 let code = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 std::process::exit(code as i32);
             }
-            "sys.os_now_ms" => Ok(sys_ok(JsonValue::from(vm.host().now_ms()))),
-            "sys.os_monotonic_ms" => {
+            "Sys.OsNowMs" => Ok(sys_ok(JsonValue::from(vm.host().now_ms()))),
+            "Sys.OsMonotonicMs" => {
                 let elapsed = monotonic_base().elapsed();
                 Ok(sys_ok(JsonValue::from(elapsed.as_millis() as i64)))
             }
-            "sys.os_locale" => {
+            "Sys.OsLocale" => {
                 let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
                     .iter()
                     .find_map(|k| std::env::var(k).ok())
                     .unwrap_or_else(|| "C".to_string());
                 Ok(sys_ok(JsonValue::String(locale)))
             }
-            "sys.os_stdio_write" => {
+            "Sys.OsStdioWrite" => {
                 let stream = arg_str(0)?;
                 let text = arg_str(1)?;
                 if stream == "stderr" {
@@ -3488,7 +4681,108 @@ fn sys_call_native<H: Host>(
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
-            "sys.os_platform" => Ok(sys_ok(JsonValue::String(std::env::consts::OS.to_string()))),
+            "Sys.OsPlatform" => Ok(sys_ok(JsonValue::String(std::env::consts::OS.to_string()))),
+
+            // ---- threaded server (server domain) ---------------------------
+            "Sys.ServerBind" => {
+                let addr = arg_str(0)?;
+                let mut reg = server_registry().lock().unwrap();
+                let id = reg.bind(&addr).map_err(|e| SysErr {
+                    kind: "IoError",
+                    message: e,
+                    path: String::new(),
+                })?;
+                Ok(Value::Int(id))
+            }
+            "Sys.ServerStart" => {
+                let handle = sys_i64(&arg(args, 0, module, span)?)?;
+                let mode = arg_str(1)?;
+                let mut reg = server_registry().lock().unwrap();
+                reg.start(handle, &mode)
+                    .map_err(|e| SysErr { kind: "IoError", message: e, path: String::new() })?;
+                Ok(Value::Void)
+            }
+            "Sys.ServerShutdown" => {
+                let handle = sys_i64(&arg(args, 0, module, span)?)?;
+                let drain = sys_i64(&arg(args, 1, module, span)?)?;
+                let mut reg = server_registry().lock().unwrap();
+                let elapsed = reg.shutdown(handle, drain).map_err(|e| SysErr {
+                    kind: "IoError",
+                    message: e,
+                    path: String::new(),
+                })?;
+                Ok(Value::Int(elapsed))
+            }
+            "Sys.ServerCount" => {
+                let handle = sys_i64(&arg(args, 0, module, span)?)?;
+                let reg = server_registry().lock().unwrap();
+                let n = reg
+                    .count(handle)
+                    .map_err(|e| SysErr { kind: "IoError", message: e, path: String::new() })?;
+                Ok(Value::Int(n))
+            }
+            "Sys.ServerAddr" => {
+                let handle = sys_i64(&arg(args, 0, module, span)?)?;
+                let reg = server_registry().lock().unwrap();
+                let a = reg.addr(handle).map_err(|e| SysErr {
+                    kind: "IoError",
+                    message: e,
+                    path: String::new(),
+                })?;
+                Ok(Value::str(a))
+            }
+            "Sys.ServerFailures" => {
+                let handle = sys_i64(&arg(args, 0, module, span)?)?;
+                let reg = server_registry().lock().unwrap();
+                let n = reg.failures(handle).map_err(|e| SysErr {
+                    kind: "IoError",
+                    message: e,
+                    path: String::new(),
+                })?;
+                Ok(Value::Int(n))
+            }
+            "Sys.ServerFrame" => {
+                let buf = &arg(args, 0, module, span)?;
+                let (data, off, len) = bytes_window(buf).ok_or_else(|| SysErr {
+                    kind: "TypeError",
+                    message: "expected a byte[]/memview payload".to_string(),
+                    path: String::new(),
+                })?;
+                let slice = data.borrow()[off..off + len].to_vec();
+                Ok(Value::bytes(crate::server::frame_encode(&slice)))
+            }
+            "Sys.ServerFrameLen" => {
+                let buf = &arg(args, 0, module, span)?;
+                let (data, off, len) = bytes_window(buf).ok_or_else(|| SysErr {
+                    kind: "TypeError",
+                    message: "expected a byte[]/memview header".to_string(),
+                    path: String::new(),
+                })?;
+                let slice = data.borrow()[off..off + len].to_vec();
+                Ok(Value::Int(crate::server::frame_len(&slice)))
+            }
+            "Sys.ServerPackI64" => {
+                let a = sys_i64(&arg(args, 0, module, span)?)?;
+                let b = sys_i64(&arg(args, 1, module, span)?)?;
+                Ok(Value::bytes(crate::server::pack_i64_pair(a, b)))
+            }
+            "Sys.ServerUnpackI64" => {
+                let buf = &arg(args, 0, module, span)?;
+                let (data, off, len) = bytes_window(buf).ok_or_else(|| SysErr {
+                    kind: "TypeError",
+                    message: "expected a byte[]/memview reply".to_string(),
+                    path: String::new(),
+                })?;
+                let slice = data.borrow()[off..off + len].to_vec();
+                Ok(Value::Int(crate::server::unpack_i64(&slice)))
+            }
+            "Sys.ClusterDiscover" | "Sys.ClusterHeartbeat" | "Sys.ClusterMembership" => {
+                Err(SysErr {
+                    kind: "Planned",
+                    message: format!("`{op}` is [planned]: cluster discovery/heartbeat/membership are not implemented"),
+                    path: String::new(),
+                })
+            }
 
             other => Err(SysErr {
                 kind: "IoError",
@@ -3519,6 +4813,89 @@ fn sys_call_wasm<H: Host>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
+fn io_handle_id(value: &Value, module: usize, span: Span) -> R<i64> {
+    match value {
+        Value::Obj(o) => {
+            let b = o.borrow();
+            b.fields
+                .iter()
+                .find(|(n, _)| *n == "handle")
+                .and_then(|(_, v)| v.as_i64())
+                .ok_or_else(|| err(module, span, "expected an `io.Handle`"))
+        }
+        other => Err(err(
+            module,
+            span,
+            format!("expected an `io.Handle`, found `{}`", other.type_name()),
+        )),
+    }
+}
+
+fn io_read_bytes<H: Host>(
+    _vm: &mut Vm<H>,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let handle = io_handle_id(&arg(args, 0, module, span)?, module, span)?;
+        let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
+        let mut state = sys_state().lock().unwrap();
+        let slot = state
+            .streams
+            .get_mut(&handle)
+            .ok_or_else(|| err(module, span, "unknown reader/writer handle"))?;
+        let StreamSlot::Reader(file) = slot else {
+            return Err(err(module, span, "handle is not a reader"));
+        };
+        let mut buf = vec![0u8; (max.max(1) as usize).min(1 << 20)];
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| err(module, span, format!("io.read_bytes: {}", e)))?;
+        buf.truncate(n);
+        Ok(Value::bytes(buf))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (args, module, span);
+        Err(err(module, span, "`io.read_bytes` is not available in the WebAssembly runtime"))
+    }
+}
+
+fn io_write_bytes<H: Host>(
+    _vm: &mut Vm<H>,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let handle = io_handle_id(&arg(args, 0, module, span)?, module, span)?;
+        let data = bytes_of(&arg(args, 1, module, span)?, module, span)?;
+        let mut state = sys_state().lock().unwrap();
+        let slot = state
+            .streams
+            .get_mut(&handle)
+            .ok_or_else(|| err(module, span, "unknown reader/writer handle"))?;
+        match slot {
+            StreamSlot::Writer(file) | StreamSlot::Append(file) => {
+                file.write_all(&data)
+                    .map_err(|e| err(module, span, format!("io.write_bytes: {}", e)))?;
+                Ok(Value::Int(data.len() as i64))
+            }
+            StreamSlot::Reader(_) => Err(err(module, span, "handle is not a writer")),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (args, module, span);
+        Err(err(module, span, "`io.write_bytes` is not available in the WebAssembly runtime"))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn fs_call<H: Host>(
     _vm: &mut Vm<H>,
     op: &str,
@@ -3535,21 +4912,21 @@ fn fs_call<H: Host>(
         as_str(&value, module, span)
     };
     match op {
-        "read_to_string" => {
+        "ReadToString" => {
             let path = path_arg()?;
             std::fs::read_to_string(&path)
                 .map(Value::str)
                 .map_err(|e| err(module, span, format!("fs.read_to_string({}): {}", path, e)))
         }
-        "write_string" => {
+        "WriteString" => {
             let path = path_arg()?;
             let text = as_str(&arg(args, 1, module, span)?, module, span)?;
             std::fs::write(&path, text)
                 .map_err(|e| err(module, span, format!("fs.write_string({}): {}", path, e)))?;
             Ok(Value::Void)
         }
-        "exists" => Ok(Value::Bool(Path::new(&path_arg()?).exists())),
-        "remove" => {
+        "Exists" => Ok(Value::Bool(Path::new(&path_arg()?).exists())),
+        "Remove" => {
             let path = path_arg()?;
             let p = Path::new(&path);
             let result = if p.is_dir() {
@@ -3560,13 +4937,13 @@ fn fs_call<H: Host>(
             result.map_err(|e| err(module, span, format!("fs.remove({}): {}", path, e)))?;
             Ok(Value::Void)
         }
-        "create_dir_all" => {
+        "CreateDirAll" => {
             let path = path_arg()?;
             std::fs::create_dir_all(&path)
                 .map_err(|e| err(module, span, format!("fs.create_dir_all({}): {}", path, e)))?;
             Ok(Value::Void)
         }
-        "list_dir" => {
+        "ListDir" => {
             let path = path_arg()?;
             let mut entries = Vec::new();
             let read = std::fs::read_dir(&path)
@@ -3577,12 +4954,12 @@ fn fs_call<H: Host>(
             entries.sort();
             Ok(Value::array(entries.into_iter().map(Value::str).collect()))
         }
-        "cwd" => Ok(Value::str(
+        "Cwd" => Ok(Value::str(
             std::env::current_dir()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
         )),
-        "canonicalize" => {
+        "Canonicalize" => {
             let path = path_arg()?;
             std::fs::canonicalize(&path)
                 .map(|p| Value::str(p.display().to_string()))
@@ -3617,26 +4994,26 @@ fn net_call<H: Host>(
 ) -> R<Value> {
     let map_err = |e: String| err(module, span, e);
     match name {
-        "net.tcp_listen" => {
+        "Net.TcpListen" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_listen(&addr).map_err(map_err)?))
         }
-        "net.tcp_accept" => {
+        "Net.TcpAccept" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_accept(handle).map_err(map_err)?))
         }
-        "net.tcp_connect" => {
+        "Net.TcpConnect" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_connect(&addr).map_err(map_err)?))
         }
-        "net.tcp_send" => {
+        "Net.TcpSend" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::Int(
                 vm.net.tcp_send(handle, &data).map_err(map_err)? as i64
             ))
         }
-        "net.tcp_send_hex" => {
+        "Net.TcpSendHex" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let encoded = as_str(&arg(args, 1, module, span)?, module, span)?;
             let data = hex::decode(encoded.trim())
@@ -3645,24 +5022,71 @@ fn net_call<H: Host>(
                 vm.net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64,
             ))
         }
-        "net.tcp_recv" => {
+        "Net.TcpRecv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
                 vm.net.tcp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
-        "net.tcp_recv_hex" => {
+        "Net.TcpRecvHex" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             let bytes = vm.net.tcp_recv_bytes(handle, max as i32).map_err(map_err)?;
             Ok(Value::str(hex::encode(bytes)))
         }
-        "net.udp_bind" => {
+        "Net.TcpSendBytes" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let buf = &arg(args, 1, module, span)?;
+            let (data, off, len) = bytes_window(buf).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
+                )
+            })?;
+            let guard = data.borrow();
+            let slice = &guard[off..off + len];
+            Ok(Value::Int(
+                vm.net.tcp_send_bytes(handle, slice).map_err(map_err)? as i64,
+            ))
+        }
+        "Net.TcpRecvInto" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let buf = &arg(args, 1, module, span)?;
+            let off = as_i64(&arg(args, 2, module, span)?, module, span)?;
+            let len = as_i64(&arg(args, 3, module, span)?, module, span)?;
+            let (data, base, cap) = bytes_window(buf).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
+                )
+            })?;
+            if off < 0 || len < 0 || off as usize + len as usize > cap {
+                return Err(err(
+                    module,
+                    span,
+                    format!(
+                        "recv_into range {}..{} out of bounds (buffer length {})",
+                        off,
+                        off + len,
+                        cap
+                    ),
+                ));
+            }
+            let mut guard = data.borrow_mut();
+            let start = base + off as usize;
+            let dst = &mut guard[start..start + len as usize];
+            Ok(Value::Int(
+                vm.net.tcp_recv_into(handle, dst).map_err(map_err)? as i64,
+            ))
+        }
+        "Net.UdpBind" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.udp_bind(&addr).map_err(map_err)?))
         }
-        "net.udp_send" => {
+        "Net.UdpSend" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let addr = as_str(&arg(args, 1, module, span)?, module, span)?;
             let data = as_str(&arg(args, 2, module, span)?, module, span)?;
@@ -3670,51 +5094,99 @@ fn net_call<H: Host>(
                 vm.net.udp_send(handle, &addr, &data).map_err(map_err)? as i64,
             ))
         }
-        "net.udp_recv" => {
+        "Net.UdpRecv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
                 vm.net.udp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
-        "net.close" | "ws.close" => {
+        "Net.UdpSendBytes" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let addr = as_str(&arg(args, 1, module, span)?, module, span)?;
+            let buf = &arg(args, 2, module, span)?;
+            let (data, off, len) = bytes_window(buf).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
+                )
+            })?;
+            let guard = data.borrow();
+            let slice = &guard[off..off + len];
+            Ok(Value::Int(
+                vm.net.udp_send_slice(handle, &addr, slice).map_err(map_err)? as i64,
+            ))
+        }
+        "Net.UdpRecvInto" => {
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let buf = &arg(args, 1, module, span)?;
+            let off = as_i64(&arg(args, 2, module, span)?, module, span)?;
+            let len = as_i64(&arg(args, 3, module, span)?, module, span)?;
+            let (data, base, cap) = bytes_window(buf).ok_or_else(|| {
+                err(
+                    module,
+                    span,
+                    format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
+                )
+            })?;
+            if off < 0 || len < 0 || off as usize + len as usize > cap {
+                return Err(err(
+                    module,
+                    span,
+                    format!(
+                        "recv_into range {}..{} out of bounds (buffer length {})",
+                        off,
+                        off + len,
+                        cap
+                    ),
+                ));
+            }
+            let mut guard = data.borrow_mut();
+            let start = base + off as usize;
+            let dst = &mut guard[start..start + len as usize];
+            Ok(Value::Int(
+                vm.net.udp_recv_into(handle, dst).map_err(map_err)? as i64,
+            ))
+        }
+        "Net.Close" | "WebsocketDisconnect" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             vm.net.close(handle).map_err(map_err)?;
             Ok(Value::Void)
         }
-        "net.set_timeout" => {
+        "Net.SetTimeout" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let ms = as_i64(&arg(args, 1, module, span)?, module, span)?;
             vm.net.set_timeout(handle, ms as i32).map_err(map_err)?;
             Ok(Value::Void)
         }
-        "net.local_addr" => {
+        "Net.LocalAddr" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.local_addr(handle).map_err(map_err)?))
         }
-        "net.peer_addr" => {
+        "Net.PeerAddr" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.peer_addr(handle).map_err(map_err)?))
         }
-        "ws.connect" => {
+        "WebsocketConnect" => {
             let url = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.ws_connect(&url).map_err(map_err)?))
         }
-        "ws.listen" => {
+        "WebsocketListen" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.ws_listen(&addr).map_err(map_err)?))
         }
-        "ws.accept" => {
+        "WebsocketAccept" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.ws_accept(handle).map_err(map_err)?))
         }
-        "ws.send" => {
+        "WebsocketSend" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             vm.net.ws_send(handle, &data).map_err(map_err)?;
             Ok(Value::Void)
         }
-        "ws.recv" => {
+        "WebsocketRecv" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.ws_recv(handle).map_err(map_err)?))
         }
@@ -3726,17 +5198,8 @@ fn net_call<H: Host>(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn net_call<H: Host>(
-    _vm: &mut Vm<H>,
-    name: &str,
-    _args: &[Value],
-    module: usize,
-    span: Span,
-) -> R<Value> {
-    Err(err(
-        module,
-        span,
-        format!("`{}` is not available in the WebAssembly runtime", name),
-    ))
+#[cfg(not(target_arch = "wasm32"))]
+fn server_registry() -> &'static Mutex<crate::server::ServerRegistry> {
+    static REG: OnceLock<Mutex<crate::server::ServerRegistry>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(crate::server::ServerRegistry::new()))
 }

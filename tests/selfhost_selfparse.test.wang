@@ -25,38 +25,38 @@ fn selfparse_token_extensions() {
     var at: int32 = 0;
     var escaped: int32 = 0;
     var i: int32 = 0;
-    while (i < toks.len()) {
-        let t = toks.get(i);
+    while (i < toks.Len()) {
+        let t = toks.Get(i);
         if (lex.is_sym(t, "&&")) { and += 1; }
         if (lex.is_sym(t, "[")) { bracket += 1; }
         if (lex.is_sym(t, "@")) { at += 1; }
         if (lex.is_str(t) && t.text == "a\nb") { escaped += 1; }
         i += 1;
     }
-    assert(and == 1);
-    assert(bracket == 1);
-    assert(at == 1);
-    assert(escaped == 1);
+    Assert(and == 1);
+    Assert(bracket == 1);
+    Assert(at == 1);
+    Assert(escaped == 1);
 }
 
 @test
 fn selfparse_ast_summary() {
     let src = snippet();
     let nodes = parser.parse_program(src);
-    assert(nodes.len() == 8);
-    assert_eq(po.token_count(src), 90);
-    assert_eq(po.stmt_count(src), 14);
-    assert_eq(po.func_count(src), 1);
-    assert_eq(po.struct_count(src), 1);
-    assert_eq(po.string_count(src), 3);
+    Assert(nodes.Len() == 8);
+    AssertEq(po.token_count(src), 90);
+    AssertEq(po.stmt_count(src), 14);
+    AssertEq(po.func_count(src), 1);
+    AssertEq(po.struct_count(src), 1);
+    AssertEq(po.string_count(src), 3);
     let expected = "tokens=90 stmts=14 funcs=1 structs=1 strings=3 strhash=2779151551";
-    assert_eq(po.summarize(src), expected);
-    assert_eq(po.summarize(src), expected);
-    assert_eq(po.string_summary_hash(src), 2779151551);
+    AssertEq(po.summarize(src), expected);
+    AssertEq(po.summarize(src), expected);
+    AssertEq(po.string_summary_hash(src), 2779151551);
 }
 
 @test
 fn selfparse_eval_boundary() {
     let nodes = parser.parse_program("let a = 1; a + 2");
-    assert_eq(eval.eval_program(nodes), 3);
+    AssertEq(eval.eval_program(nodes), 3);
 }

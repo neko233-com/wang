@@ -1,14 +1,14 @@
 fn handle(request: string) -> string {
-    let path = http.path(request);
+    let path = Http.Path(request);
     if path == "/health" {
-        return http.response(200, "text/plain", "ok");
+        return Http.Response(200, "text/plain", "ok");
     }
     if path == "/players" {
-        return http.response(200, "application/json", r#"{"players":[]}"#);
+        return Http.Response(200, "application/json", r#"{"players":[]}"#);
     }
-    return http.response(404, "text/plain", "not found");
+    return Http.Response(404, "text/plain", "not found");
 }
 
 fn main() {
-    http.serve(18084, "handle");
+    Http.Serve(18084, "handle");
 }

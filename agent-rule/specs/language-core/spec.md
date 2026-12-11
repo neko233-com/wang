@@ -75,8 +75,8 @@ let new pub readonly return struct true val var wang while
 - 约束：插值表达式 MUST 是完整表达式，允许嵌套调用与嵌套字符串（如 `"{scores.get("wang")}"`）；`{` 后无法构成表达式时 MUST 报词法/语法诊断而非运行期 panic。
 
 #### 场景
-- **Given** `let name = "wang"; io.println("hello {name}")`，**When** 运行，**Then** 输出 `hello wang`。
-- **Given** `let s = r#"{"a":1}"#;`，**When** 运行并 `json.parse(s)`，**Then** 解析成功且 `{` 不被当作插值。
+- **Given** `let name = "wang"; Io.Println("hello {name}")`，**When** 运行，**Then** 输出 `hello wang`。
+- **Given** `let s = r#"{"a":1}"#;`，**When** 运行并 `Json.Parse(s)`，**Then** 解析成功且 `{` 不被当作插值。
 - **Given** `let s = r"a\nb";`，**When** 输出，**Then** `\n` 保留为两个字符而非换行。
 
 ### R5-lex-numbers — 数字字面量 [implemented]
@@ -131,7 +131,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 - 约束 7：字段声明以 `;` 结束；缺分隔符或写逗号 MUST 报成员级诊断（`expected \`;\` after field` / `field separator must be \`;\`, not \`,\``），并在成员级做错误恢复，不得级联出一串无关诊断。
 
 #### 场景
-- **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `io.println("v={a.get()}")`，**Then** 输出 `v=7`。
+- **Given** `class A { n: int; fn get() -> int { return self.n; } }` 与 `let a = new A { n: 7 };`，**When** 运行 `Io.Println("v={a.get()}")`，**Then** 输出 `v=7`。
 - **Given** `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 输出 `8`；回归测试 `class_methods_dispatch_with_field_mutation` 覆盖。
 - **Given** `class P { pub x: int; }`，**When** 检查，**Then** 报 `fields are public`，不得静默忽略 `pub`。
 - **Given** `class Box<T> { value: T; fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行，**Then** 都输出 `42`。
@@ -155,13 +155,13 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 - 依据：`crates/wang-core/src/parser.rs`（`parse_annotations`）、`ast.rs`（`Annotation`）
 - 约束：参数值仅限 int / float / string / bool；命名参数 `k = v` 与位置参数可混用。
-- 约束：`reflect.get(target, anno, "value")` MUST 返回命名 `value` 参数；无命名 `value` 时 MUST 回退到第一个位置参数；数字键 `"0"` / `"1"` 仍按位置读取。
+- 约束：`Reflect.Get(target, anno, "value")` MUST 返回命名 `value` 参数；无命名 `value` 时 MUST 回退到第一个位置参数；数字键 `"0"` / `"1"` 仍按位置读取。
 - 约束：语义（反射读取、校验）见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)。
 
 #### 场景
-- **Given** `@component(order = 10) class Enemy { }`，**When** 运行 `reflect.get("Enemy", "component", "order")`，**Then** 返回 `"10"`。
+- **Given** `@component(order = 10) class Enemy { }`，**When** 运行 `Reflect.Get("Enemy", "component", "order")`，**Then** 返回 `"10"`。
 - **Given** `@tag("a", 1, true) fn f() {}`，**When** 用 `reflect` 读取位置参数，**Then** 依次得到 `a`、`1`、`true` 的字符串形式。
-- **Given** `@route("/player") class Player { }`，**When** 运行 `reflect.get("Player", "route", "value")`，**Then** 返回 `"/player"`。
+- **Given** `@route("/player") class Player { }`，**When** 运行 `Reflect.Get("Player", "route", "value")`，**Then** 返回 `"/player"`。
 
 ### R10-stmt — 语句集合 [implemented]
 
@@ -187,7 +187,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 #### 场景
 - **Given** `let v = 1 + 2 * 3;`，**When** 运行，**Then** `v == 7`。
-- **Given** `let p = new Point { x: 1.0, y: 2.0 };`，**When** 运行 `io.println(p.x)`，**Then** 输出 `1`。
+- **Given** `let p = new Point { x: 1.0, y: 2.0 };`，**When** 运行 `Io.Println(p.x)`，**Then** 输出 `1`。
 - **Given** `let a = [1, 2, 3];`，**When** 运行 `a[1]`，**Then** 得到 `2`。
 - **Given** `let a = [1, 2.5, 3];`，**When** 运行 `a[0] + a[1]`，**Then** 得到 `3.5`。
 - **Given** `let a = [1, true];`，**When** 检查，**Then** 报数组元素类型不一致。
@@ -203,10 +203,10 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - 约束 4：缺 `;` MUST 报 `` expected `;` after import ``。
 
 #### 场景
-- **Given** `helper.wang` 含 `pub fn helper() -> i32 { return 42; }` 与 `import "helper.wang" as h;`，**When** 运行 `io.println(h.helper())`，**Then** 输出 `42`。
+- **Given** `helper.wang` 含 `pub fn helper() -> i32 { return 42; }` 与 `import "helper.wang" as h;`，**When** 运行 `Io.Println(h.helper())`，**Then** 输出 `42`。
 - **Given** `import "helper.wang";`（无别名），**When** 调用 `helper.helper()`，**Then** 输出 `42`（别名等于文件 stem）。
 - **Given** `import "helper.wang"` 后直接跟 `pub fn main() {}`，**When** 检查，**Then** 诊断含 `` expected `;` after import ``。
-- **Given** 空 `wang.toml` 与 `import datetime;`，**When** 运行 `io.println(datetime.is_leap_year(2024))`，**Then** 输出 `true`，且不要求 `[dependencies]` 条目。
+- **Given** 空 `wang.toml` 与 `import datetime;`，**When** 运行 `Io.Println(datetime.is_leap_year(2024))`，**Then** 输出 `true`，且不要求 `[dependencies]` 条目。
 
 ### R13-entry — 程序入口与退出码 [implemented]
 
@@ -217,7 +217,7 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 
 #### 场景
 - **Given** 入口模块无 `main`，**When** 运行，**Then** 退出码非 0 且诊断含 `no \`fn main()\` found`。
-- **Given** `fn main(args: [string]) { io.println(args.len()) }`，**When** 执行 `wang run x.wang -- a b`，**Then** 输出 `2`。
+- **Given** `fn main(args: [string]) { Io.Println(args.len()) }`，**When** 执行 `wang run x.wang -- a b`，**Then** 输出 `2`。
 
 ### R14-diagnostics — 诊断格式 [implemented]
 
@@ -227,7 +227,7 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - 约束：运行时错误 MUST 附带调用栈 note（`in \`Fn\` at path:line:col`）。
 
 #### 场景
-- **Given** 运行期在 `main` 中触发 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
+- **Given** 运行期在 `main` 中触发 `Panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error` 与 `in \`main\` at`。
 
 ### R15-coroutine-stmt — `wang func` 语句 [implemented]（基础）
 
@@ -240,7 +240,7 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - 约束 4：当前无取消 / 结构化生命周期 / 抢占，属 `[partial]` 边界，见 [`../coroutines/spec.md`](../coroutines/spec.md)。
 
 #### 场景
-- **Given** `fn work() { io.println("x") } fn main() { wang func work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
+- **Given** `fn work() { Io.Println("x") } fn main() { wang func work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
 - **Given** `go work();`，**When** 解析，**Then** 报错，`go` 不再是关键字。
 
 
@@ -255,6 +255,6 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - 约束 4：顶层 `val` 视为不可变全局（同 `let`）；`hot` 仍只能搭配 `var`。
 
 #### 场景
-- **Given** `fn main() { val hp = 100; io.println(\"{hp}\"); }`，**When** 运行，**Then** 输出 `100`。
+- **Given** `fn main() { val hp = 100; Io.Println(\"{hp}\"); }`，**When** 运行，**Then** 输出 `100`。
 - **Given** `val x = 1; x = 2;`，**When** `wang check`，**Then** 报错信息含 `immutable`。
 - 测试：`crates/wang-core/tests/language.rs::val_is_an_immutable_binding_like_let`、`val_rejects_reassignment`。

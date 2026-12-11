@@ -9,13 +9,13 @@ fn handle(req: string) -> string {
 
 fn main() {
     if listener == 0 {
-        listener = net.tcp_listen("127.0.0.1:18101");
+        listener = Net.TcpListen("127.0.0.1:18101");
     }
     while true {
-        let conn = net.tcp_accept(listener);
-        let req = net.tcp_recv(conn, 4096);
+        let conn = Net.TcpAccept(listener);
+        let req = Net.TcpRecv(conn, 4096);
         let resp = handle(req);
-        net.tcp_send(conn, resp);
-        net.close(conn);
+        Net.TcpSend(conn, resp);
+        Net.Close(conn);
     }
 }

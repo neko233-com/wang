@@ -82,7 +82,7 @@ python -m http.server -d <dir>
 const rt = await WangRuntime.init({ args: [] });
 
 // 直接运行脚本源码，返回退出码；print/eprint 输出经回调或缓冲取出
-const code = rt.run('fn main() { io.println("hello wang") }');
+const code = rt.run('fn main() { Io.Println("hello wang") }');
 
 // 调用脚本中的单函数，参数与返回值经 JSON 传递
 const result = rt.call('score', [10, 20]);
@@ -136,14 +136,14 @@ const result = rt.call('score', [10, 20]);
 | 能力 | wasm32 现状 | 源码依据 | 浏览器替代 |
 |---|---|---|---|
 | `net.tcp_*` / `net.udp_*` | 不编译 `net` 模块；调用进入 `net_call` wasm32 桩，报错 `` `<name>` is not available in the WebAssembly runtime `` | `lib.rs` cfg；`builtins.rs` `net_call` | 浏览器内用 `fetch` / `WebSocket` 经 JS 桥实现，脚本侧经 extern 或包装命名空间调用 |
-| `ws.listen` / `ws.accept` / `ws.connect` / `ws.send` / `ws.recv` / `ws.close` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
-| `fs.read_to_string` / `write_string` / `exists` / `remove` / `create_dir_all` / `list_dir` / `cwd` / `canonicalize` | 进入 `fs_call` wasm32 桩，报错 `` `fs.<op>` is not available in the WebAssembly runtime `` | `builtins.rs` `fs_call` | 预置资源打进产物清单，经 JS 侧文件表/`fetch` 读取；持久化用 IndexedDB |
-| `time.sleep_ms` | 不阻塞浏览器主线程；作为协作让出点，先排空 `wang func` 任务队列，再调用宿主空实现。**不保证真实等待时长** | `builtins.rs` `time.sleep_ms`；`interp.rs` `drain_coroutines` | 需要真实延迟时由 JS 调度并在下一帧重新进入 |
-| `wang func` 协程 | 单线程 FIFO 协作队列：`wang func` 只入队，`time.sleep_ms` / `thread.yield_now()` / 程序退出时排空；任务运行到完成，不抢占、不并行 | `interp.rs` `spawn_coroutine` / `drain_coroutines` | Unity WebGL / 浏览器主线程可直接使用；CPU 密集任务需自行分片 |
-| `thread.id` / `thread.available_parallelism` | 分别恒为 `0` / `1` | `builtins.rs` | 用于单线程能力探测，不暴露浏览器 Worker 数 |
+| `WebsocketListen` / `WebsocketAccept` / `WebsocketConnect` / `WebsocketSend` / `WebsocketRecv` / `WebsocketDisconnect` | 同 `net_call` 桩，不可用 | `builtins.rs` `net_call` | JS `WebSocket` 桥接 |
+| `Fs.ReadToString` / `write_string` / `exists` / `remove` / `create_dir_all` / `list_dir` / `cwd` / `canonicalize` | 进入 `fs_call` wasm32 桩，报错 `` `fs.<op>` is not available in the WebAssembly runtime `` | `builtins.rs` `fs_call` | 预置资源打进产物清单，经 JS 侧文件表/`fetch` 读取；持久化用 IndexedDB |
+| `Time.SleepMs` | 不阻塞浏览器主线程；作为协作让出点，先排空 `wang func` 任务队列，再调用宿主空实现。**不保证真实等待时长** | `builtins.rs` `Time.SleepMs`；`interp.rs` `drain_coroutines` | 需要真实延迟时由 JS 调度并在下一帧重新进入 |
+| `wang func` 协程 | 单线程 FIFO 协作队列：`wang func` 只入队，`Time.SleepMs` / `Thread.YieldNow()` / 程序退出时排空；任务运行到完成，不抢占、不并行 | `interp.rs` `spawn_coroutine` / `drain_coroutines` | Unity WebGL / 浏览器主线程可直接使用；CPU 密集任务需自行分片 |
+| `Thread.Id` / `Thread.AvailableParallelism` | 分别恒为 `0` / `1` | `builtins.rs` | 用于单线程能力探测，不暴露浏览器 Worker 数 |
 | 原生线程 / 进程环境变量直读 | 不可用 | `host.rs` 默认实现读进程环境 | 由 JS 注入受控参数表 |
 
-> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。`gc.collect` 与自动阈值回收同样可用；wasm 单线程下 `HEAP` 仍是线程本地（每个 wasm 实例一份）。
+> 说明：`json` / `yaml` / `math` / `random` / 容器与字符串方法不依赖原生线程或文件系统，路线 ① 下随解释器编入 wasm32，行为与 native 解释器对齐。S0 后无收集器、无 `gc.collect`、无分配阈值自动清扫；`HEAP` 弱槽注册表仍是线程本地（每个 wasm 实例一份），仅供 `wang analysis` 读存活诊断。
 
 ### 5.1 Web / Unity WebGL 单线程模型
 
@@ -151,9 +151,9 @@ Wasm 目标固定为单线程 VM，不创建 `std::thread`、不申请 SharedArr
 
 - 每个 WebAssembly 实例一份 `thread_local` VM；Unity WebGL 与浏览器页面主线程直接调用导出 ABI。
 - `wang func f(args)` 是**延迟任务**，不是 OS 线程。任务按 FIFO 入队，首个协作让出点开始执行。
-- `time.sleep_ms(ms)` 不阻塞页面，只排空当前 `go` 队列；`thread.yield_now()` 提供显式让出点。任务内部再次 `go` 时，新任务追加到队尾。
-- 同一时刻只有一个 Wang 执行栈。任务运行到完成，不抢占；CPU 密集任务必须自行拆分并插入 `thread.yield_now()`，否则会占满浏览器主线程。
-- `thread.id()` 恒为 `0`，`thread.available_parallelism()` 恒为 `1`，用于脚本探测单线程环境。
+- `Time.SleepMs(ms)` 不阻塞页面，只排空当前 `go` 队列；`Thread.YieldNow()` 提供显式让出点。任务内部再次 `go` 时，新任务追加到队尾。
+- 同一时刻只有一个 Wang 执行栈。任务运行到完成，不抢占；CPU 密集任务必须自行拆分并插入 `Thread.YieldNow()`，否则会占满浏览器主线程。
+- `Thread.Id()` 恒为 `0`，`Thread.AvailableParallelism()` 恒为 `1`，用于脚本探测单线程环境。
 - 脚本退出前 `drain_coroutines` 会执行完队列；未完成任务的错误写入 stderr，不改变主流程返回码。
 
 Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 StreamingAssets，用 `.jslib` 包装 `wang_alloc` / `wang_run_bundle` / `wang_free`，输出经 `wang_host_print` 回到 C# 或页面。具体 ABI 见第 2 节；不要在 WebGL 上调用 `fs` / `net` / `ws`，这些路径会显式报错。
@@ -170,7 +170,7 @@ Unity WebGL 接入方式：把 `wang_wasm.wasm` 与 `bundle.json` 作为 Streami
 
 1. `wang build --target wasm examples\hello.wang -o dist` 退出码 0，产出 `index.html` / `wang_wasm.wasm` / `bundle.json` 三件套。
 2. 产物可由静态 HTTP 服务加载（CLI 输出给出 `python -m http.server` 预览命令）。
-3. `examples\coroutine.wang` 在 Node Wasm 冒烟中完整执行：两个 `go` 任务在 `time.sleep_ms` 让出点按 FIFO 运行，输出全部 worker tick / done 与 `main end`。
+3. `examples\coroutine.wang` 在 Node Wasm 冒烟中完整执行：两个 `go` 任务在 `Time.SleepMs` 让出点按 FIFO 运行，输出全部 worker tick / done 与 `main end`。
 4. `tests\wasm_coroutine_smoke.mjs` 断言单线程协程输出；`tests\wasm_smoke.mjs` 继续覆盖 hello/tour。
 
 仍待验 `[planned]`：

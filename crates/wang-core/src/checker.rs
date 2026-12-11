@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::ast::*;
 use crate::source::{Diagnostic, SourceFile, Span};
-use crate::types::{FloatTy, IntTy, Type};
+use crate::types::{FloatTy, IntTy, Type, UIntTy};
 
 /// Suggest the canonical Go-style full spelling for a rejected short type
 /// name, e.g. `i64` -> `int64`. Returns `None` for unknown names.
@@ -27,34 +27,62 @@ fn full_type_spelling(name: &str) -> Option<&'static str> {
 pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
-        "io" | "math"
-            | "time"
-            | "thread"
-            | "random"
-            | "fs"
-            | "os"
-            | "net"
-            | "ws"
-            | "json"
-            | "yaml"
-            | "reflect"
-            | "list"
-            | "map"
-            | "set"
-            | "queue"
-            | "channel"
-            | "task"
-            | "cancel"
-            | "cancellation"
-            | "gc"
-            | "log"
-            | "uuid"
-            | "crypto"
-            | "compress"
-            | "http"
-            | "mock"
-            | "sys"
+        "Io" | "Math"
+            | "Time"
+            | "Thread"
+            | "Random"
+            | "Fs"
+            | "Os"
+            | "Net"
+            | "Json"
+            | "Yaml"
+            | "Reflect"
+            | "List"
+            | "Map"
+            | "Set"
+            | "Queue"
+            | "Channel"
+            | "Task"
+            | "Cancel"
+            | "Cancellation"
+            | "Log"
+            | "Uuid"
+            | "Crypto"
+            | "Bytes"
+            | "Compress"
+            | "Http"
+            | "Mock"
+            | "Sys"
+            | "Ptr"
+            | "Lib"
+            | "Rc"
+            | "Arc"
+            | "Arena"
     )
+}
+
+/// Walk an `a.b.c` field chain, returning (root alias, full dotted name, span).
+/// Returns `None` when the callee is not an Ident-rooted Field chain.
+fn dotted_builtin_chain(expr: &Expr) -> Option<(String, String, Span)> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = expr;
+    loop {
+        match &cur.kind {
+            ExprKind::Field { base, name } => {
+                parts.push(name.clone());
+                cur = base;
+            }
+            ExprKind::Ident(alias) => {
+                parts.push(alias.clone());
+                break;
+            }
+            _ => return None,
+        }
+    }
+    parts.reverse();
+    let alias = parts[0].clone();
+    let full = parts.join(".");
+    Some((alias, full, expr.span))
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +120,8 @@ pub struct FnDef {
     pub is_pub: bool,
     pub is_extern: bool,
     pub is_async: bool,
+    /// DLL name for an `extern "dll" { ... }` binding; `None` otherwise.
+    pub dll: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +185,9 @@ fn types_compatible(left: &Type, right: &Type) -> bool {
     left == right
         || matches!(left, Type::Any | Type::TypeParam | Type::Error)
         || matches!(right, Type::Any | Type::TypeParam | Type::Error)
+        // FFI zero-copy: a `byte[]`/`memview` binds to a `ptr` parameter.
+        || (matches!(left, Type::Ptr) && matches!(right, Type::Bytes | Type::MemView))
+        || (matches!(right, Type::Ptr) && matches!(left, Type::Bytes | Type::MemView))
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +211,7 @@ pub enum Res {
         module: usize,
         name: String,
         is_extern: bool,
+        dll: Option<String>,
     },
     /// Reference to a module-level function used as a value.
     FnRef {
@@ -512,6 +546,14 @@ impl Checker {
                 self.register_interface(*mid, decl.clone());
             }
         }
+        // Prefill empty struct skeletons across every module before resolving
+        // field types, so a struct in module B can reference a struct imported
+        // from module A regardless of load order.
+        for (mid, item) in &items {
+            if let Item::Struct(decl) = item {
+                self.prefill_struct_skeleton(*mid, decl);
+            }
+        }
         for (mid, item) in items {
             match item {
                 Item::Struct(decl) => self.register_struct(mid, decl),
@@ -648,6 +690,7 @@ impl Checker {
                 is_pub: true,
                 is_extern: true,
                 is_async: method.is_async,
+                dll: None,
             });
         }
         if let Some(interface) = self.interfaces.get_mut(&key) {
@@ -688,9 +731,31 @@ impl Checker {
         }
     }
 
+    fn prefill_struct_skeleton(&mut self, module: usize, decl: &StructDecl) {
+        let key = format!("m{}::{}", module, decl.name);
+        if self.structs.contains_key(&key) {
+            return;
+        }
+        self.structs.insert(
+            key.clone(),
+            StructDef {
+                key: key.clone(),
+                module,
+                name: decl.name.clone(),
+                type_params: decl.type_params.clone(),
+                implements: Vec::new(),
+                fields: Vec::new(),
+                readonly_fields: Vec::new(),
+                annotations: decl.annotations.clone(),
+                span: decl.span,
+                is_pub: decl.is_pub,
+            },
+        );
+    }
+
     fn register_struct(&mut self, module: usize, decl: StructDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
+        if self.enums.contains_key(&key) || self.interfaces.contains_key(&key) {
             self.error(
                 module,
                 decl.span,
@@ -889,6 +954,7 @@ impl Checker {
                 is_pub: decl.is_pub,
                 is_extern: decl.body.is_none(),
                 is_async: decl.is_async,
+                dll: decl.dll.clone(),
             },
         );
     }
@@ -951,6 +1017,7 @@ impl Checker {
                 is_pub: decl.is_pub,
                 is_extern,
                 is_async: decl.is_async,
+                dll: decl.dll.clone(),
             },
         );
     }
@@ -1209,6 +1276,10 @@ impl Checker {
                         ("ReadOnlySet", [inner]) => Type::ReadOnlySet(Box::new(inner.clone())),
                         ("Queue", [inner]) => Type::Queue(Box::new(inner.clone())),
                         ("Channel", [inner]) => Type::Channel(Box::new(inner.clone())),
+                        ("Rc" | "rc", [inner]) => Type::Rc(Box::new(inner.clone())),
+                        ("Arc" | "arc", [inner]) => Type::Arc(Box::new(inner.clone())),
+                        ("Weak" | "weak", [inner]) => Type::Weak(Box::new(inner.clone())),
+                        ("ArenaRef" | "arenaref", [inner]) => Type::ArenaRef(Box::new(inner.clone())),
                         ("Map", [key, value]) => {
                             Type::Map(Box::new(key.clone()), Box::new(value.clone()))
                         }
@@ -1706,6 +1777,10 @@ impl Checker {
                     let ty = *inner;
                     self.set_type(e.id, ty.clone());
                     ty
+                } else if matches!(base_ty, Type::Bytes | Type::MemView) {
+                    let ty = Type::Int(IntTy::I32);
+                    self.set_type(e.id, ty.clone());
+                    ty
                 } else {
                     if !base_ty.is_error() {
                         self.error(module, e.span, "only arrays and lists can be indexed");
@@ -1766,6 +1841,7 @@ impl Checker {
                 }
                 Type::Str
             }
+            ExprKind::BytesLit(_) => Type::Bytes,
             ExprKind::Ident(name) => {
                 if let Some(local) = self.lookup_local(name) {
                     return local.ty.clone();
@@ -1968,6 +2044,8 @@ impl Checker {
                 if let Type::Array(inner) | Type::List(inner) | Type::ReadOnlyList(inner) = base_ty
                 {
                     *inner
+                } else if matches!(base_ty, Type::Bytes | Type::MemView) {
+                    Type::Int(IntTy::I32)
                 } else {
                     if !base_ty.is_error() {
                         self.error(
@@ -2492,6 +2570,31 @@ impl Checker {
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
         let module = self.current_module;
+        if let Some((alias, full, span)) = dotted_builtin_chain(callee) {
+            if !self.is_local(&alias)
+                && is_builtin_namespace(&alias)
+                && !self.modules[module].aliases.contains_key(&alias)
+            {
+                if let Some(allowed) = &self.allowed {
+                    if !allowed.contains(&alias) {
+                        self.error_code(
+                            module,
+                            span,
+                            "E_MODULE_DENIED",
+                            format!(
+                                "builtin module `{}` is disabled by the project module policy",
+                                alias
+                            ),
+                        );
+                        return Type::Error;
+                    }
+                }
+                if let Some(ret) = self.check_builtin(&full, args, span) {
+                    self.set_res(call.id, Res::Builtin { name: full });
+                    return ret;
+                }
+            }
+        }
         if let ExprKind::Field { base, name } = &callee.kind {
             if let ExprKind::Ident(alias) = &base.kind {
                 if !self.is_local(alias) {
@@ -2541,6 +2644,7 @@ impl Checker {
                                     module: target,
                                     name: name.clone(),
                                     is_extern: f.is_extern,
+                                    dll: f.dll.clone(),
                                 },
                             );
                             return f.ret;
@@ -2612,6 +2716,7 @@ impl Checker {
                         module,
                         name: name.clone(),
                         is_extern: f.is_extern,
+                        dll: f.dll.clone(),
                     },
                 );
                 return f.ret;
@@ -2742,18 +2847,18 @@ impl Checker {
         call: &Expr,
     ) -> Option<Type> {
         let module = self.current_module;
-        if matches!(name, "where" | "map" | "any" | "all" | "count" | "first") {
+        if matches!(name, "Where" | "Map" | "Any" | "All" | "Count" | "First") {
             if let Type::Array(inner) | Type::List(inner) | Type::ReadOnlyList(inner) = &recv {
                 return Some(self.check_linq_method(&recv, inner, name, args, span, call));
             }
         }
         let (param_tys, ret): (Vec<Type>, Type) = match &recv {
             Type::ReadOnlyList(inner) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
-                "contains" => (vec![(**inner).clone()], Type::Bool),
-                "join" if **inner == Type::Str => (vec![Type::Str], Type::Str),
-                "push" | "pop" | "set" | "insert" | "remove" | "clear" => {
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+                "Contains" => (vec![(**inner).clone()], Type::Bool),
+                "Join" if **inner == Type::Str => (vec![Type::Str], Type::Str),
+                "Push" | "Pop" | "Set" | "Insert" | "Remove" | "Clear" => {
                     self.error(
                         module,
                         span,
@@ -2767,16 +2872,16 @@ impl Checker {
                 _ => return None,
             },
             Type::ReadOnlyMap(key_ty, value_ty) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "get" => (vec![(**key_ty).clone()], (**value_ty).clone()),
-                "get_or" => (
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Get" => (vec![(**key_ty).clone()], (**value_ty).clone()),
+                "GetOr" => (
                     vec![(**key_ty).clone(), (**value_ty).clone()],
                     (**value_ty).clone(),
                 ),
-                "has" => (vec![(**key_ty).clone()], Type::Bool),
-                "keys" => (vec![], Type::Array(key_ty.clone())),
-                "values" => (vec![], Type::Array(value_ty.clone())),
-                "set" | "remove" | "clear" => {
+                "Has" => (vec![(**key_ty).clone()], Type::Bool),
+                "Keys" => (vec![], Type::Array(key_ty.clone())),
+                "Values" => (vec![], Type::Array(value_ty.clone())),
+                "Set" | "Remove" | "Clear" => {
                     self.error(
                         module,
                         span,
@@ -2790,10 +2895,10 @@ impl Checker {
                 _ => return None,
             },
             Type::ReadOnlySet(inner) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "has" => (vec![(**inner).clone()], Type::Bool),
-                "values" => (vec![], Type::Array(inner.clone())),
-                "add" | "remove" | "clear" => {
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Has" => (vec![(**inner).clone()], Type::Bool),
+                "Values" => (vec![], Type::Array(inner.clone())),
+                "Add" | "Remove" | "Clear" => {
                     self.error(
                         module,
                         span,
@@ -2807,105 +2912,158 @@ impl Checker {
                 _ => return None,
             },
             Type::Channel(inner) => match name {
-                "send" | "sendBlocking" => (vec![(**inner).clone()], Type::Void),
-                "trySend" => (vec![(**inner).clone()], Type::Bool),
-                "receive" | "recv" => (vec![], (**inner).clone()),
-                "tryReceive" | "tryRecv" => (vec![], Type::Any),
-                "receiveOr" => (vec![(**inner).clone()], (**inner).clone()),
-                "close" => (vec![], Type::Void),
-                "isClosed" | "isClosedForSend" | "isClosedForReceive" => (vec![], Type::Bool),
-                "len" | "size" => (vec![], Type::Int(IntTy::I32)),
-                "capacity" => (vec![], Type::Int(IntTy::I32)),
+                "Send" | "SendBlocking" => (vec![(**inner).clone()], Type::Void),
+                "TrySend" => (vec![(**inner).clone()], Type::Bool),
+                "Receive" | "Recv" => (vec![], (**inner).clone()),
+                "TryReceive" | "TryRecv" => (vec![], Type::Any),
+                "ReceiveOr" => (vec![(**inner).clone()], (**inner).clone()),
+                "Close" => (vec![], Type::Void),
+                "IsClosed" | "IsClosedForSend" | "IsClosedForReceive" => (vec![], Type::Bool),
+                "Len" | "Size" => (vec![], Type::Int(IntTy::I32)),
+                "Capacity" => (vec![], Type::Int(IntTy::I32)),
                 _ => return None,
             },
             Type::Task => match name {
-                "cancel" => (vec![], Type::Bool),
-                "join" | "await" => (vec![], Type::Bool),
-                "isDone" | "isCompleted" => (vec![], Type::Bool),
-                "isCancelled" => (vec![], Type::Bool),
+                "Cancel" => (vec![], Type::Bool),
+                "Join" | "Await" => (vec![], Type::Bool),
+                "IsDone" | "IsCompleted" => (vec![], Type::Bool),
+                "IsCancelled" => (vec![], Type::Bool),
                 _ => return None,
             },
             Type::Cancellation => match name {
-                "cancel" => (vec![], Type::Void),
-                "isCancelled" => (vec![], Type::Bool),
-                "throwIfCancelled" => (vec![], Type::Void),
+                "Cancel" => (vec![], Type::Void),
+                "IsCancelled" => (vec![], Type::Bool),
+                "ThrowIfCancelled" => (vec![], Type::Void),
+                _ => return None,
+            },
+            Type::Rc(inner) => match name {
+                "Clone" => (vec![], Type::Rc(inner.clone())),
+                "Get" => (vec![], (**inner).clone()),
+                "StrongCount" => (vec![], Type::Int(IntTy::I64)),
+                "Downgrade" => (vec![], Type::Weak(inner.clone())),
+                _ => return None,
+            },
+            Type::Arc(inner) => match name {
+                "Clone" => (vec![], Type::Arc(inner.clone())),
+                "Get" => (vec![], (**inner).clone()),
+                "StrongCount" => (vec![], Type::Int(IntTy::I64)),
+                "Downgrade" => (vec![], Type::Weak(inner.clone())),
+                _ => return None,
+            },
+            Type::Weak(inner) => match name {
+                "Upgrade" => (vec![], Type::Rc(inner.clone())),
+                "StrongCount" => (vec![], Type::Int(IntTy::I64)),
+                _ => return None,
+            },
+            Type::Arena => match name {
+                "Alloc" => (vec![Type::Any], Type::ArenaRef(Box::new(Type::Any))),
+                "End" => (vec![], Type::Void),
+                "Len" => (vec![], Type::Int(IntTy::I64)),
+                _ => return None,
+            },
+            Type::ArenaRef(inner) => match name {
+                "Get" => (vec![], (**inner).clone()),
                 _ => return None,
             },
             Type::Array(inner) | Type::List(inner) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "push" => (vec![(**inner).clone()], Type::Void),
-                "pop" => (vec![], (**inner).clone()),
-                "get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
-                "set" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
-                "insert" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
-                "remove" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
-                "clear" => (vec![], Type::Void),
-                "contains" => (vec![(**inner).clone()], Type::Bool),
-                "join" if **inner == Type::Str => (vec![Type::Str], Type::Str),
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Push" => (vec![(**inner).clone()], Type::Void),
+                "Pop" => (vec![], (**inner).clone()),
+                "Get" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+                "Set" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
+                "Insert" => (vec![Type::Int(IntTy::I32), (**inner).clone()], Type::Void),
+                "Remove" => (vec![Type::Int(IntTy::I32)], (**inner).clone()),
+                "Clear" => (vec![], Type::Void),
+                "Contains" => (vec![(**inner).clone()], Type::Bool),
+                "Join" if **inner == Type::Str => (vec![Type::Str], Type::Str),
                 _ => return None,
             },
             Type::Map(key_ty, value_ty) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "set" => (vec![(**key_ty).clone(), (**value_ty).clone()], Type::Void),
-                "get" => (vec![(**key_ty).clone()], (**value_ty).clone()),
-                "get_or" => (
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Set" => (vec![(**key_ty).clone(), (**value_ty).clone()], Type::Void),
+                "Get" => (vec![(**key_ty).clone()], (**value_ty).clone()),
+                "GetOr" => (
                     vec![(**key_ty).clone(), (**value_ty).clone()],
                     (**value_ty).clone(),
                 ),
-                "has" => (vec![(**key_ty).clone()], Type::Bool),
-                "remove" => (vec![(**key_ty).clone()], (**value_ty).clone()),
-                "clear" => (vec![], Type::Void),
-                "keys" => (vec![], Type::Array(key_ty.clone())),
-                "values" => (vec![], Type::Array(value_ty.clone())),
+                "Has" => (vec![(**key_ty).clone()], Type::Bool),
+                "Remove" => (vec![(**key_ty).clone()], (**value_ty).clone()),
+                "Clear" => (vec![], Type::Void),
+                "Keys" => (vec![], Type::Array(key_ty.clone())),
+                "Values" => (vec![], Type::Array(value_ty.clone())),
                 _ => return None,
             },
             Type::Set(inner) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "add" => (vec![(**inner).clone()], Type::Bool),
-                "has" => (vec![(**inner).clone()], Type::Bool),
-                "remove" => (vec![(**inner).clone()], Type::Bool),
-                "clear" => (vec![], Type::Void),
-                "values" => (vec![], Type::Array(inner.clone())),
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Add" => (vec![(**inner).clone()], Type::Bool),
+                "Has" => (vec![(**inner).clone()], Type::Bool),
+                "Remove" => (vec![(**inner).clone()], Type::Bool),
+                "Clear" => (vec![], Type::Void),
+                "Values" => (vec![], Type::Array(inner.clone())),
                 _ => return None,
             },
             Type::Queue(inner) => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "push" | "enqueue" => (vec![(**inner).clone()], Type::Void),
-                "pop" | "dequeue" => (vec![], (**inner).clone()),
-                "peek" => (vec![], (**inner).clone()),
-                "clear" => (vec![], Type::Void),
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Push" | "Enqueue" => (vec![(**inner).clone()], Type::Void),
+                "Pop" | "Dequeue" => (vec![], (**inner).clone()),
+                "Peek" => (vec![], (**inner).clone()),
+                "Clear" => (vec![], Type::Void),
                 _ => return None,
             },
             Type::Str => match name {
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "contains" => (vec![Type::Str], Type::Bool),
-                "starts_with" | "ends_with" => (vec![Type::Str], Type::Bool),
-                "substr" => (
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Contains" => (vec![Type::Str], Type::Bool),
+                "StartsWith" | "EndsWith" => (vec![Type::Str], Type::Bool),
+                "Substr" => (
                     vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)],
                     Type::Str,
                 ),
-                "split" => (vec![Type::Str], Type::Array(Box::new(Type::Str))),
-                "trim" | "to_upper" | "to_lower" => (vec![], Type::Str),
-                "to_int" => (vec![], Type::Int(IntTy::I32)),
-                "to_i64" => (vec![], Type::Int(IntTy::I64)),
-                "to_f64" => (vec![], Type::Float(FloatTy::F64)),
-                "replace" => (vec![Type::Str, Type::Str], Type::Str),
-                "index_of" => (vec![Type::Str], Type::Int(IntTy::I32)),
+                "Split" => (vec![Type::Str], Type::Array(Box::new(Type::Str))),
+                "Trim" | "ToUpper" | "ToLower" => (vec![], Type::Str),
+                "ToInt" => (vec![], Type::Int(IntTy::I32)),
+                "ToI64" => (vec![], Type::Int(IntTy::I64)),
+                "ToF64" => (vec![], Type::Float(FloatTy::F64)),
+                "Replace" => (vec![Type::Str, Type::Str], Type::Str),
+                "IndexOf" => (vec![Type::Str], Type::Int(IntTy::I32)),
+                "AsBytes" => (vec![], Type::Bytes),
+                _ => return None,
+            },
+            Type::Bytes => match name {
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Get" => (vec![Type::Int(IntTy::I32)], Type::Int(IntTy::I32)),
+                "Set" => (vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)], Type::Void),
+                "Slice" => (
+                    vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)],
+                    Type::Bytes,
+                ),
+                "View" => (vec![], Type::MemView),
+                "AsString" => (vec![], Type::Str),
+                _ => return None,
+            },
+            Type::MemView => match name {
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Get" => (vec![Type::Int(IntTy::I32)], Type::Int(IntTy::I32)),
+                "Set" => (vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)], Type::Void),
+                "Sub" => (
+                    vec![Type::Int(IntTy::I32), Type::Int(IntTy::I32)],
+                    Type::MemView,
+                ),
+                "AsString" => (vec![], Type::Str),
                 _ => return None,
             },
             Type::Json => match name {
-                "get" => (vec![Type::Str], Type::Json),
-                "stringify" | "pretty" | "as_string" | "type_name" => (vec![], Type::Str),
-                "as_i64" => (vec![], Type::Int(IntTy::I64)),
-                "as_f64" => (vec![], Type::Float(FloatTy::F64)),
-                "as_bool" => (vec![], Type::Bool),
-                "len" => (vec![], Type::Int(IntTy::I32)),
-                "keys" => (vec![], Type::Array(Box::new(Type::Str))),
-                "has" => (vec![Type::Str], Type::Bool),
-                "set" => (vec![Type::Str, Type::Json], Type::Void),
-                "push" => (vec![Type::Json], Type::Void),
-                "put" => (vec![Type::Str, Type::Json], Type::Void),
-                "remove" => (vec![Type::Str], Type::Void),
+                "Get" => (vec![Type::Str], Type::Json),
+                "Stringify" | "Pretty" | "AsString" | "TypeName" => (vec![], Type::Str),
+                "AsI64" => (vec![], Type::Int(IntTy::I64)),
+                "AsF64" => (vec![], Type::Float(FloatTy::F64)),
+                "AsBool" => (vec![], Type::Bool),
+                "Len" => (vec![], Type::Int(IntTy::I32)),
+                "Keys" => (vec![], Type::Array(Box::new(Type::Str))),
+                "Has" => (vec![Type::Str], Type::Bool),
+                "Set" => (vec![Type::Str, Type::Json], Type::Void),
+                "Push" => (vec![Type::Json], Type::Void),
+                "Put" => (vec![Type::Str, Type::Json], Type::Void),
+                "Remove" => (vec![Type::Str], Type::Void),
                 _ => return None,
             },
             _ => return None,
@@ -2962,7 +3120,7 @@ impl Checker {
             );
         };
         match name {
-            "where" | "any" | "all" => {
+            "Where" | "Any" | "All" => {
                 if args.len() != 1 {
                     self.error(
                         module,
@@ -2994,13 +3152,13 @@ impl Checker {
                     }
                 }
                 set_method(self);
-                if name == "where" {
+                if name == "Where" {
                     make_container(inner.clone())
                 } else {
                     Type::Bool
                 }
             }
-            "map" => {
+            "Map" => {
                 if args.len() != 1 {
                     self.error(
                         module,
@@ -3030,7 +3188,7 @@ impl Checker {
                     }
                 }
             }
-            "count" => {
+            "Count" => {
                 if args.len() > 1 {
                     self.error(module, span, "method `count` expects 0 or 1 argument");
                 }
@@ -3060,7 +3218,7 @@ impl Checker {
                 set_method(self);
                 Type::Int(IntTy::I32)
             }
-            "first" => {
+            "First" => {
                 if args.len() > 1 {
                     self.error(module, span, "method `first` expects 0 or 1 argument");
                 }
@@ -3119,7 +3277,7 @@ impl Checker {
             ret
         };
         let ret = match name {
-            "io.print" | "io.println" | "io.eprintln" => {
+            "Io.Print" | "Io.Println" | "Io.Eprintln" => {
                 if args.len() != 1 {
                     self.error(module, span, format!("`{}` expects one argument", name));
                 }
@@ -3131,55 +3289,71 @@ impl Checker {
                 }
                 Type::Void
             }
-            "io.read_line" => simple(self, args, &[], Type::Str),
-            "io.flush" => simple(self, args, &[], Type::Void),
-            "math.abs" | "math.sqrt" | "math.floor" | "math.ceil" | "math.round" | "math.sin"
-            | "math.cos" | "math.tan" | "math.log" | "math.exp" => simple(
+            "Io.ReadLine" => simple(self, args, &[], Type::Str),
+            "Io.Flush" => simple(self, args, &[], Type::Void),
+            "Io.ReadBytes" => simple(
+                self,
+                args,
+                &[Type::Any, Type::Int(IntTy::I64)],
+                Type::Bytes,
+            ),
+            "Io.WriteBytes" => simple(
+                self,
+                args,
+                &[Type::Any, Type::Bytes],
+                Type::Int(IntTy::I64),
+            ),
+            "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
+            "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Crypto.HexDecodeBytes" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
+            | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
                 self,
                 args,
                 &[Type::Float(FloatTy::F64)],
                 Type::Float(FloatTy::F64),
             ),
-            "math.atan2" | "math.pow" | "math.min" | "math.max" => simple(
+            "Math.Atan2" | "Math.Pow" | "Math.Min" | "Math.Max" => simple(
                 self,
                 args,
                 &[Type::Float(FloatTy::F64), Type::Float(FloatTy::F64)],
                 Type::Float(FloatTy::F64),
             ),
-            "math.iabs" | "math.imin" | "math.imax" => {
-                let params = if name == "math.iabs" {
+            "Math.Iabs" | "Math.Imin" | "Math.Imax" => {
+                let params = if name == "Math.Iabs" {
                     vec![Type::Int(IntTy::I64)]
                 } else {
                     vec![Type::Int(IntTy::I64), Type::Int(IntTy::I64)]
                 };
                 simple(self, args, &params, Type::Int(IntTy::I64))
             }
-            "math.pi" | "math.random" => simple(self, args, &[], Type::Float(FloatTy::F64)),
-            "time.now_ms" => simple(self, args, &[], Type::Int(IntTy::I64)),
-            "time.sleep_ms" => simple(self, args, &[Type::Int(IntTy::I32)], Type::Void),
-            "thread.id" | "thread.available_parallelism" => {
+            "Math.Pi" | "Math.Random" => simple(self, args, &[], Type::Float(FloatTy::F64)),
+            "Time.NowMs" => simple(self, args, &[], Type::Int(IntTy::I64)),
+            "Time.NowUs" => simple(self, args, &[], Type::Int(IntTy::I64)),
+            "Time.SleepMs" => simple(self, args, &[Type::Int(IntTy::I32)], Type::Void),
+            "Thread.Id" | "Thread.AvailableParallelism" => {
                 simple(self, args, &[], Type::Int(IntTy::I64))
             }
-            "thread.yield_now" => simple(self, args, &[], Type::Void),
-            "channel.create" | "channel.buffered" | "channel.rendezvous" => simple(
+            "Thread.YieldNow" => simple(self, args, &[], Type::Void),
+            "Channel.Create" | "Channel.Buffered" | "Channel.Rendezvous" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I32)],
                 Type::Channel(Box::new(Type::Error)),
             ),
-            "channel.unlimited" => simple(
+            "Channel.Unlimited" => simple(
                 self,
                 args,
                 &[],
                 Type::Channel(Box::new(Type::Error)),
             ),
-            "channel.select" => simple(
+            "Channel.Select" => simple(
                 self,
                 args,
                 &[Type::Any],
                 Type::Int(IntTy::I32),
             ),
-            "task.launch" => {
+            "Task.Launch" => {
                 if args.is_empty() {
                     self.error(module, span, "`task.launch` expects a function and optional args");
                 }
@@ -3188,7 +3362,7 @@ impl Checker {
                 }
                 Type::Task
             }
-            "task.launch_with" => {
+            "Task.LaunchWith" => {
                 if args.len() < 2 {
                     self.error(
                         module,
@@ -3201,25 +3375,25 @@ impl Checker {
                 }
                 Type::Task
             }
-            "task.cancel" => simple(self, args, &[Type::Task], Type::Bool),
-            "task.join" => simple(self, args, &[Type::Task], Type::Bool),
-            "task.is_done" => simple(self, args, &[Type::Task], Type::Bool),
-            "task.is_cancelled" => simple(self, args, &[Type::Task], Type::Bool),
-            "cancel.token" | "cancellation.token" => simple(self, args, &[], Type::Cancellation),
-            "cancel.cancel" | "cancellation.cancel" => {
+            "Task.Cancel" => simple(self, args, &[Type::Task], Type::Bool),
+            "Task.Join" => simple(self, args, &[Type::Task], Type::Bool),
+            "Task.IsDone" => simple(self, args, &[Type::Task], Type::Bool),
+            "Task.IsCancelled" => simple(self, args, &[Type::Task], Type::Bool),
+            "Cancel.Token" | "Cancellation.Token" => simple(self, args, &[], Type::Cancellation),
+            "Cancel.Cancel" | "Cancellation.Cancel" => {
                 simple(self, args, &[Type::Cancellation], Type::Void)
             }
-            "cancel.is_cancelled" | "cancellation.is_cancelled" => {
+            "Cancel.IsCancelled" | "Cancellation.IsCancelled" => {
                 simple(self, args, &[Type::Cancellation], Type::Bool)
             }
-            "random.int" => simple(
+            "Random.Int" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I32), Type::Int(IntTy::I32)],
                 Type::Int(IntTy::I32),
             ),
-            "random.float" => simple(self, args, &[], Type::Float(FloatTy::F64)),
-            "len" => {
+            "Random.Float" => simple(self, args, &[], Type::Float(FloatTy::F64)),
+            "Len" => {
                 if args.len() != 1 {
                     self.error(module, span, "`len` expects one argument");
                 }
@@ -3238,7 +3412,7 @@ impl Checker {
                 }
                 Type::Int(IntTy::I32)
             }
-            "to_string" => {
+            "ToString" => {
                 if args.len() != 1 {
                     self.error(module, span, "`to_string` expects one argument");
                 }
@@ -3247,12 +3421,12 @@ impl Checker {
                 }
                 Type::Str
             }
-            "parse_i32" => simple(self, args, &[Type::Str], Type::Int(IntTy::I32)),
-            "parse_i64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
-            "parse_f64" => simple(self, args, &[Type::Str], Type::Float(FloatTy::F64)),
-            "panic" => simple(self, args, &[Type::Str], Type::Void),
-            "assert" => simple(self, args, &[Type::Bool], Type::Void),
-            "assert_eq" | "assert_ne" => {
+            "ParseI32" => simple(self, args, &[Type::Str], Type::Int(IntTy::I32)),
+            "ParseI64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "ParseF64" => simple(self, args, &[Type::Str], Type::Float(FloatTy::F64)),
+            "Panic" => simple(self, args, &[Type::Str], Type::Void),
+            "Assert" => simple(self, args, &[Type::Bool], Type::Void),
+            "AssertEq" | "AssertNe" => {
                 if args.len() != 2 {
                     self.error(module, span, "`assert_eq` expects two arguments");
                 }
@@ -3276,7 +3450,7 @@ impl Checker {
                 }
                 Type::Void
             }
-            "reflect.type_of" => {
+            "Reflect.TypeOf" => {
                 if args.len() != 1 {
                     self.error(module, span, "`reflect.type_of` expects one argument");
                 }
@@ -3285,22 +3459,22 @@ impl Checker {
                 }
                 Type::Str
             }
-            "reflect.is_type" => simple(self, args, &[Type::Any, Type::Str], Type::Bool),
-            "reflect.kind" => simple(self, args, &[Type::Str], Type::Str),
-            "reflect.fields" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
-            "reflect.annotations" => {
+            "Reflect.IsType" => simple(self, args, &[Type::Any, Type::Str], Type::Bool),
+            "Reflect.Kind" => simple(self, args, &[Type::Str], Type::Str),
+            "Reflect.Fields" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
+            "Reflect.Annotations" => {
                 simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str)))
             }
-            "reflect.has" => simple(self, args, &[Type::Str, Type::Str], Type::Bool),
-            "reflect.get" => simple(self, args, &[Type::Str, Type::Str, Type::Str], Type::Str),
-            "reflect.field_type" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
-            "reflect.field_annotations" => simple(
+            "Reflect.Has" => simple(self, args, &[Type::Str, Type::Str], Type::Bool),
+            "Reflect.Get" => simple(self, args, &[Type::Str, Type::Str, Type::Str], Type::Str),
+            "Reflect.FieldType" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
+            "Reflect.FieldAnnotations" => simple(
                 self,
                 args,
                 &[Type::Str, Type::Str],
                 Type::Array(Box::new(Type::Str)),
             ),
-            "reflect.field_get" => simple(
+            "Reflect.FieldGet" => simple(
                 self,
                 args,
                 &[Type::Str, Type::Str, Type::Str, Type::Str],
@@ -3308,56 +3482,122 @@ impl Checker {
             ),
             // Dynamic instance construction; the concrete type is named at
             // runtime, so the checker can only say "some object".
-            "reflect.new" => simple(self, args, &[Type::Str], Type::Any),
-            "reflect.field_set" => {
+            "Reflect.New" => simple(self, args, &[Type::Str], Type::Any),
+            "Reflect.FieldSet" => {
                 simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Bool)
             }
-            "fs.read_to_string" => simple(self, args, &[Type::Str], Type::Str),
-            "fs.write_string" => simple(self, args, &[Type::Str, Type::Str], Type::Void),
-            "fs.exists" => simple(self, args, &[Type::Str], Type::Bool),
-            "fs.remove" => simple(self, args, &[Type::Str], Type::Void),
-            "fs.create_dir_all" => simple(self, args, &[Type::Str], Type::Void),
-            "fs.list_dir" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
-            "fs.cwd" => simple(self, args, &[], Type::Str),
-            "fs.canonicalize" => simple(self, args, &[Type::Str], Type::Str),
-            "os.getenv" => simple(self, args, &[Type::Str], Type::Str),
-            "os.args" => simple(self, args, &[], Type::Array(Box::new(Type::Str))),
-            "os.platform" => simple(self, args, &[], Type::Str),
-            "net.tcp_listen" | "net.tcp_connect" | "net.udp_bind" => {
+            "Fs.ReadToString" => simple(self, args, &[Type::Str], Type::Str),
+            "Fs.WriteString" => simple(self, args, &[Type::Str, Type::Str], Type::Void),
+            "Fs.Exists" => simple(self, args, &[Type::Str], Type::Bool),
+            "Fs.Remove" => simple(self, args, &[Type::Str], Type::Void),
+            "Fs.CreateDirAll" => simple(self, args, &[Type::Str], Type::Void),
+            "Fs.ListDir" => simple(self, args, &[Type::Str], Type::Array(Box::new(Type::Str))),
+            "Fs.Cwd" => simple(self, args, &[], Type::Str),
+            "Fs.Canonicalize" => simple(self, args, &[Type::Str], Type::Str),
+            "Os.Getenv" => simple(self, args, &[Type::Str], Type::Str),
+            "Os.Args" => simple(self, args, &[], Type::Array(Box::new(Type::Str))),
+            "Os.Platform" => simple(self, args, &[], Type::Str),
+            "Net.TcpListen" | "Net.TcpConnect" | "Net.UdpBind" => {
                 simple(self, args, &[Type::Str], Type::Int(IntTy::I64))
             }
-            "net.tcp_accept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
-            "net.tcp_send" | "net.tcp_send_hex" | "net.udp_send" => {
-                let params = if name == "net.udp_send" {
+            "Net.TcpAccept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
+            "Net.TcpSend" | "Net.TcpSendHex" | "Net.UdpSend" => {
+                let params = if name == "Net.UdpSend" {
                     vec![Type::Int(IntTy::I64), Type::Str, Type::Str]
                 } else {
                     vec![Type::Int(IntTy::I64), Type::Str]
                 };
                 simple(self, args, &params, Type::Int(IntTy::I32))
             }
-            "net.tcp_recv" | "net.tcp_recv_hex" | "net.udp_recv" => simple(
+            "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpRecv" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
                 Type::Str,
             ),
-            "net.close" | "ws.close" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Void),
-            "net.set_timeout" => simple(
+            "Net.Close" | "WebsocketDisconnect" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Void),
+            "Net.TcpSendBytes" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Any],
+                Type::Int(IntTy::I32),
+            ),
+            "Net.TcpRecvInto" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Any, Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
+                Type::Int(IntTy::I32),
+            ),
+            "Net.UdpSendBytes" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Str, Type::Any],
+                Type::Int(IntTy::I32),
+            ),
+            "Net.UdpRecvInto" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Any, Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
+                Type::Int(IntTy::I32),
+            ),
+            "Net.SetTimeout" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
                 Type::Void,
             ),
-            "net.local_addr" | "net.peer_addr" => {
+            "Net.LocalAddr" | "Net.PeerAddr" => {
                 simple(self, args, &[Type::Int(IntTy::I64)], Type::Str)
             }
-            "ws.connect" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
-            "ws.listen" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
-            "ws.accept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
-            "ws.send" => simple(self, args, &[Type::Int(IntTy::I64), Type::Str], Type::Void),
-            "ws.recv" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Str),
-            "gc.collect" => simple(self, args, &[], Type::Int(IntTy::I64)),
-            "log.configure" => simple(
+            "WebsocketConnect" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "WebsocketListen" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "WebsocketAccept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
+            "WebsocketSend" => simple(self, args, &[Type::Int(IntTy::I64), Type::Str], Type::Void),
+            "WebsocketRecv" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Str),
+            "Sys.ServerBind" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "Sys.ServerStart" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Str],
+                Type::Void,
+            ),
+            "Sys.ServerShutdown" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
+                Type::Int(IntTy::I64),
+            ),
+            "Sys.ServerCount" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64)],
+                Type::Int(IntTy::I64),
+            ),
+            "Sys.ServerAddr" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64)],
+                Type::Str,
+            ),
+            "Sys.ServerFailures" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64)],
+                Type::Int(IntTy::I64),
+            ),
+            "Sys.ServerFrame" => simple(self, args, &[Type::Bytes], Type::Bytes),
+            "Sys.ServerFrameLen" => simple(self, args, &[Type::Bytes], Type::Int(IntTy::I64)),
+            "Sys.ServerPackI64" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Int(IntTy::I64)],
+                Type::Bytes,
+            ),
+            "Sys.ServerUnpackI64" => simple(self, args, &[Type::Bytes], Type::Int(IntTy::I64)),
+            "Sys.ClusterDiscover" | "Sys.ClusterHeartbeat" | "Sys.ClusterMembership" => {
+                simple(self, args, &[], Type::Void)
+            }
+            "Log.Configure" => simple(
                 self,
                 args,
                 &[
@@ -3368,89 +3608,188 @@ impl Checker {
                 ],
                 Type::Void,
             ),
-            "log.set_level" => simple(self, args, &[Type::Str], Type::Void),
-            "log.set_format" => simple(self, args, &[Type::Str], Type::Void),
-            "log.level" => simple(self, args, &[], Type::Str),
-            "log.flush" => simple(self, args, &[], Type::Void),
-            "log.trace" | "log.debug" | "log.info" | "log.warn" | "log.error" => {
-                simple(self, args, &[Type::Str], Type::Void)
+            "Log.SetLevel" => simple(self, args, &[Type::Str], Type::Void),
+            "Log.SetFormat" => simple(self, args, &[Type::Str], Type::Void),
+            "Log.SetAppender" => simple(self, args, &[Type::Str], Type::Void),
+            "Log.SetLogger" => simple(self, args, &[Type::Str], Type::Void),
+            "Log.SetMaxLines" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64)],
+                Type::Void,
+            ),
+            "Log.SetClock" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Void),
+            "Log.Level" => simple(self, args, &[], Type::Str),
+            "Log.Flush" => simple(self, args, &[], Type::Void),
+            "Log.Trace" | "Log.Debug" | "Log.Info" | "Log.Warn" | "Log.Error" => {
+                // First argument is the `{}` template; the rest are placeholder
+                // values of any type. Placeholder/argument count is validated
+                // at runtime by the logger.
+                if args.is_empty() {
+                    self.error(module, span, "`log` level call requires a template string");
+                } else {
+                    self.check_expr(&args[0], Some(&Type::Str));
+                    for arg in args.iter().skip(1) {
+                        self.check_expr(arg, None);
+                    }
+                }
+                Type::Void
             }
-            "log.info_fields" => simple(self, args, &[Type::Str, Type::Json], Type::Void),
-            "log.event" => simple(self, args, &[Type::Str, Type::Str, Type::Json], Type::Void),
-            "json.parse" => simple(self, args, &[Type::Str], Type::Json),
-            "json.stringify" | "json.pretty" => simple(self, args, &[Type::Json], Type::Str),
-            "json.get" => simple(self, args, &[Type::Json, Type::Str], Type::Json),
-            "json.as_string" => simple(self, args, &[Type::Json], Type::Str),
-            "json.as_i64" => simple(self, args, &[Type::Json], Type::Int(IntTy::I64)),
-            "json.as_f64" => simple(self, args, &[Type::Json], Type::Float(FloatTy::F64)),
-            "json.as_bool" => simple(self, args, &[Type::Json], Type::Bool),
-            "json.type" => simple(self, args, &[Type::Json], Type::Str),
-            "json.len" => simple(self, args, &[Type::Json], Type::Int(IntTy::I32)),
-            "json.keys" => simple(self, args, &[Type::Json], Type::Array(Box::new(Type::Str))),
-            "json.has" => simple(self, args, &[Type::Json, Type::Str], Type::Bool),
-            "json.set" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
-            "json.remove" => simple(self, args, &[Type::Json, Type::Str], Type::Void),
-            "json.push" => simple(self, args, &[Type::Json, Type::Json], Type::Void),
-            "json.put" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
-            "json.array" | "json.object" | "json.null" => simple(self, args, &[], Type::Json),
-            "json.from_string" => simple(self, args, &[Type::Str], Type::Json),
-            "json.from_i64" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Json),
-            "json.from_f64" => simple(self, args, &[Type::Float(FloatTy::F64)], Type::Json),
-            "json.from_bool" => simple(self, args, &[Type::Bool], Type::Json),
-            "yaml.parse" => simple(self, args, &[Type::Str], Type::Json),
-            "yaml.stringify" => simple(self, args, &[Type::Json], Type::Str),
-            "list.new" => simple(self, args, &[], Type::List(Box::new(Type::Error))),
-            "map.new" => simple(
+            "Log.InfoFields" => simple(self, args, &[Type::Str, Type::Json], Type::Void),
+            "Log.Event" => simple(self, args, &[Type::Str, Type::Str, Type::Json], Type::Void),
+            "Json.Order.New" => simple(
+                self,
+                args,
+                &[],
+                Type::Map(Box::new(Type::Str), Box::new(Type::Any)),
+            ),
+            "Json.Order.Parse" => simple(
+                self,
+                args,
+                &[Type::Str],
+                Type::Map(Box::new(Type::Str), Box::new(Type::Any)),
+            ),
+            "Json.Order.Set" => simple(self, args, &[Type::Any, Type::Str, Type::Any], Type::Void),
+            "Json.Order.Get" => simple(self, args, &[Type::Any, Type::Str], Type::Any),
+            "Json.Order.Has" => simple(self, args, &[Type::Any, Type::Str], Type::Bool),
+            "Json.Order.Keys" => simple(self, args, &[Type::Any], Type::Array(Box::new(Type::Str))),
+            "Json.Order.Remove" => simple(self, args, &[Type::Any, Type::Str], Type::Void),
+            "Json.Order.Stringify" => simple(self, args, &[Type::Any], Type::Str),
+            "Json.Order.AsI64" => simple(self, args, &[Type::Any], Type::Int(IntTy::I64)),
+            "Json.Order.AsF64" => simple(self, args, &[Type::Any], Type::Float(FloatTy::F64)),
+            "Json.Order.AsBool" => simple(self, args, &[Type::Any], Type::Bool),
+            "Json.Order.AsString" => simple(self, args, &[Type::Any], Type::Str),
+            "Json.Parse" => simple(self, args, &[Type::Str], Type::Json),
+            "Json.Stringify" | "Json.Pretty" => simple(self, args, &[Type::Json], Type::Str),
+            "Json.Get" => simple(self, args, &[Type::Json, Type::Str], Type::Json),
+            "Json.AsString" => simple(self, args, &[Type::Json], Type::Str),
+            "Json.AsI64" => simple(self, args, &[Type::Json], Type::Int(IntTy::I64)),
+            "Json.AsF64" => simple(self, args, &[Type::Json], Type::Float(FloatTy::F64)),
+            "Json.AsBool" => simple(self, args, &[Type::Json], Type::Bool),
+            "Json.Type" => simple(self, args, &[Type::Json], Type::Str),
+            "Json.Len" => simple(self, args, &[Type::Json], Type::Int(IntTy::I32)),
+            "Json.Keys" => simple(self, args, &[Type::Json], Type::Array(Box::new(Type::Str))),
+            "Json.Has" => simple(self, args, &[Type::Json, Type::Str], Type::Bool),
+            "Json.Set" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
+            "Json.Remove" => simple(self, args, &[Type::Json, Type::Str], Type::Void),
+            "Json.Push" => simple(self, args, &[Type::Json, Type::Json], Type::Void),
+            "Json.Put" => simple(self, args, &[Type::Json, Type::Str, Type::Json], Type::Void),
+            "Json.Array" | "Json.Object" | "Json.Null" => simple(self, args, &[], Type::Json),
+            "Json.FromString" => simple(self, args, &[Type::Str], Type::Json),
+            "Json.FromI64" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Json),
+            "Json.FromF64" => simple(self, args, &[Type::Float(FloatTy::F64)], Type::Json),
+            "Json.FromBool" => simple(self, args, &[Type::Bool], Type::Json),
+            "Yaml.Parse" => simple(self, args, &[Type::Str], Type::Json),
+            "Yaml.Stringify" => simple(self, args, &[Type::Json], Type::Str),
+            "List.New" => simple(self, args, &[], Type::List(Box::new(Type::Error))),
+            "Map.New" => simple(
                 self,
                 args,
                 &[],
                 Type::Map(Box::new(Type::Error), Box::new(Type::Error)),
             ),
-            "set.new" => simple(self, args, &[], Type::Set(Box::new(Type::Error))),
-            "queue.new" => simple(self, args, &[], Type::Queue(Box::new(Type::Error))),
-            "uuid.new" | "uuid.v7" => simple(self, args, &[], Type::Str),
-            "mock.set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),
-            "mock.get" => simple(self, args, &[Type::Str], Type::Str),
-            "mock.get_i64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
-            "mock.get_bool" => simple(self, args, &[Type::Str], Type::Bool),
-            "mock.has" => simple(self, args, &[Type::Str], Type::Bool),
-            "mock.clear" => simple(self, args, &[], Type::Void),
-            "crypto.sha256"
-            | "crypto.sha512"
-            | "crypto.sha1"
-            | "crypto.sha1_hex"
-            | "crypto.sha256_hex"
-            | "crypto.base64_encode"
-            | "crypto.base64_decode"
-            | "crypto.hex_encode"
-            | "crypto.hex_decode"
-            | "compress.gzip_base64"
-            | "compress.gunzip_base64"
-            | "compress.zlib_base64"
-            | "compress.unzlib_base64" => simple(self, args, &[Type::Str], Type::Str),
-            "crypto.hmac_sha256" | "crypto.hmac_sha256_hex" => {
+            "Set.New" => simple(self, args, &[], Type::Set(Box::new(Type::Error))),
+            "Queue.New" => simple(self, args, &[], Type::Queue(Box::new(Type::Error))),
+            "Rc.New" => simple(self, args, &[Type::Any], Type::Rc(Box::new(Type::Any))),
+            "Arc.New" => simple(self, args, &[Type::Any], Type::Arc(Box::new(Type::Any))),
+            "Arena.Begin" => simple(self, args, &[], Type::Arena),
+            "Uuid.New" | "Uuid.V7" => simple(self, args, &[], Type::Str),
+            "Mock.Set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),
+            "Mock.Get" => simple(self, args, &[Type::Str], Type::Str),
+            "Mock.GetI64" => simple(self, args, &[Type::Str], Type::Int(IntTy::I64)),
+            "Mock.GetBool" => simple(self, args, &[Type::Str], Type::Bool),
+            "Mock.Has" => simple(self, args, &[Type::Str], Type::Bool),
+            "Mock.Clear" => simple(self, args, &[], Type::Void),
+            "Crypto.Sha256"
+            | "Crypto.Sha512"
+            | "Crypto.Sha1"
+            | "Crypto.Sha1Hex"
+            | "Crypto.Sha256Hex"
+            | "Crypto.Base64Encode"
+            | "Crypto.Base64Decode"
+            | "Crypto.HexEncode"
+            | "Crypto.HexDecode"
+            | "Compress.GzipBase64"
+            | "Compress.GunzipBase64"
+            | "Compress.ZlibBase64"
+            | "Compress.UnzlibBase64" => simple(self, args, &[Type::Str], Type::Str),
+            "Crypto.HmacSha256" | "Crypto.HmacSha256Hex" => {
                 simple(self, args, &[Type::Str, Type::Str], Type::Str)
             }
-            "crypto.pbkdf2_sha256" | "crypto.pbkdf2_sha256_hex" => simple(
+            "Crypto.Pbkdf2Sha256" | "Crypto.Pbkdf2Sha256Hex" => simple(
                 self,
                 args,
                 &[Type::Str, Type::Str, Type::Int(IntTy::I64)],
                 Type::Str,
             ),
-            "http.method" | "http.path" | "http.query" => {
+            "Http.Method" | "Http.Path" | "Http.Query" => {
                 simple(self, args, &[Type::Str], Type::Str)
             }
-            "http.header" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
-            "http.response" => simple(
+            "Http.Header" => simple(self, args, &[Type::Str, Type::Str], Type::Str),
+            "Http.Response" => simple(
                 self,
                 args,
                 &[Type::Int(IntTy::I64), Type::Str, Type::Str],
                 Type::Str,
             ),
-            "http.get" => simple(self, args, &[Type::Str], Type::Json),
-            "http.post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
-            "http.serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),
-            name if name.starts_with("sys.") => {
+            "Http.Get" => simple(self, args, &[Type::Str], Type::Json),
+            "Http.Post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
+            "Http.Serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),
+            "Sys.FsReadByteBuf" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Sys.FsWriteByteBuf" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Bytes],
+                Type::Json,
+            ),
+            "Ptr.Null" => simple(self, args, &[], Type::Ptr),
+            "Ptr.Alloc" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Ptr),
+            "Ptr.Free" => simple(self, args, &[Type::Ptr], Type::Void),
+            "Ptr.Add" => simple(self, args, &[Type::Ptr, Type::Int(IntTy::I64)], Type::Ptr),
+            "Ptr.Cast" => simple(self, args, &[Type::Ptr], Type::Ptr),
+            "Ptr.IsNull" => simple(self, args, &[Type::Ptr], Type::Bool),
+            "Ptr.LoadI32" | "Ptr.LoadI64" | "Ptr.LoadU8" => simple(self, args, &[Type::Ptr], Type::Int(IntTy::I64)),
+            "Ptr.LoadPtr" => simple(self, args, &[Type::Ptr], Type::Ptr),
+            "Ptr.LoadF64" => simple(self, args, &[Type::Ptr], Type::Float(FloatTy::F64)),
+            "Ptr.StoreI32" | "Ptr.StoreI64" | "Ptr.StorePtr" => {
+                simple(self, args, &[Type::Ptr, Type::Any], Type::Void)
+            }
+            "Ptr.StoreF64" => simple(self, args, &[Type::Ptr, Type::Any], Type::Void),
+            "Ptr.Resolve" => simple(self, args, &[Type::Str, Type::Str], Type::Ptr),
+            "Lib.Open" => simple(self, args, &[Type::Str], Type::Ptr),
+            "Lib.Sym" => simple(self, args, &[Type::Ptr, Type::Str], Type::Ptr),
+            "Lib.Close" => simple(self, args, &[Type::Ptr], Type::Void),
+            "Ptr.ReadWide" => simple(self, args, &[Type::Ptr], Type::Str),
+            "Ptr.ReadCstr" => simple(self, args, &[Type::Ptr], Type::Str),
+            "Ptr.ToCstr" => simple(self, args, &[Type::Str], Type::Ptr),
+            "Ptr.CallI32" | "Ptr.CallI64" | "Ptr.CallF64" | "Ptr.CallVoid" | "Ptr.CallPtr" => {
+                if args.len() < 1 || args.len() > crate::ffi::MAX_ARGS + 1 {
+                    self.error(
+                        module,
+                        span,
+                        format!(
+                            "`{}` expects 1 to {} arguments (fn ptr + up to {}), found {}",
+                            name,
+                            crate::ffi::MAX_ARGS + 1,
+                            crate::ffi::MAX_ARGS,
+                            args.len()
+                        ),
+                    );
+                }
+                if let Some(first) = args.first() {
+                    self.check_expr(first, Some(&Type::Ptr));
+                }
+                for arg in args.iter().skip(1) {
+                    self.check_expr(arg, None);
+                }
+                match name {
+                    "Ptr.CallI32" | "Ptr.CallI64" => Type::Int(IntTy::I64),
+                    "Ptr.CallF64" => Type::Float(FloatTy::F64),
+                    "Ptr.CallPtr" => Type::Ptr,
+                    _ => Type::Void,
+                }
+            }
+            name if name.starts_with("Sys.") => {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
@@ -3485,6 +3824,10 @@ fn assignable(from: &Type, to: &Type) -> bool {
             assignable(inner, view)
         }
         (ReadOnlyList(inner), ReadOnlyList(view)) => assignable(inner, view),
+        (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) => {
+            assignable(a, b) || matches!(&**a, Type::Any)
+        }
+        (ArenaRef(a), ArenaRef(b)) => assignable(a, b) || matches!(&**a, Type::Any),
         (Int(a), Int(b)) => a.bits() <= b.bits(),
         (UInt(a), UInt(b)) => a.bits() <= b.bits(),
         (Float(FloatTy::F32), Float(FloatTy::F64)) => true,
@@ -3492,6 +3835,8 @@ fn assignable(from: &Type, to: &Type) -> bool {
         (LitInt(v), UInt(t)) => *v >= 0 && *v as u64 <= t.max(),
         (LitInt(_), Float(_)) => true,
         (LitFloat(_), Float(_)) => true,
+        // FFI zero-copy: `byte[]`/`memview` binds to a `ptr` parameter.
+        (Bytes, Ptr) | (MemView, Ptr) => true,
         _ => false,
     }
 }

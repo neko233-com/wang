@@ -1,0 +1,44 @@
+// IO throughput: write 8 MB in 64 KB chunks, then read it back in 64 KB chunks.
+// Output: io-throughput write_ms=<ms> read_ms=<ms> write_mb_s=<x> read_mb_s=<y>
+import fs;
+import io as iof;
+
+fn main() {
+    let dir = fs.temp_dir("bench-io");
+    let path = fs.join(dir, "throughput.bin");
+
+    var block: string = "";
+    var inner: int64 = 0;
+    while inner < 4096 {
+        block += "0123456789abcdef";
+        inner += 1;
+    }
+
+    // Write 8 MB = 128 x 64 KB.
+    let w = iof.open(path, "w");
+    var t0 = Time.NowMs();
+    var chunk: int64 = 0;
+    while chunk < 128 {
+        iof.write(w, block);
+        chunk += 1;
+    }
+    iof.close(w);
+    let write_ms = Time.NowMs() - t0;
+
+    // Read back 8 MB.
+    let r = iof.open(path, "r");
+    var total: int64 = 0;
+    t0 = Time.NowMs();
+    var data: string = r.read(65536);
+    while data.Len() > 0 {
+        total += data.Len();
+        data = r.read(65536);
+    }
+    r.close();
+    let read_ms = Time.NowMs() - t0;
+
+    let mb = 8.0;
+    let write_mb_s = mb / (write_ms as float64 / 1000.0);
+    let read_mb_s = mb / (read_ms as float64 / 1000.0);
+    Io.Println("io-throughput bytes={total} write_ms={write_ms} read_ms={read_ms} write_mb_s={write_mb_s} read_mb_s={read_mb_s}");
+}

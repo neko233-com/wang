@@ -14,7 +14,7 @@
   - `hot var` + `wang run -w` 进程内重载 [implemented]；`.wanglib` 整包模块卸载/装载 [implemented]；按单 module 增量 AST 替换 [planned]
   - Git tag 包管理、`wang.lock`、依赖解析 [implemented]
   - native TCP/UDP/WebSocket [implemented]
-  - `wang func` 协程 [implemented]（native 可增长 M:N 工作池，`task.join` 阻塞时扩容；wasm 单线程 FIFO；`Channel` / `Task` / `CancellationToken` 与协作取消已接入）；`wang test` / `wang task` 基础版 [implemented]
+  - `wang func` 协程 [implemented]（native 可增长 M:N 工作池，`Task.Join` 阻塞时扩容；wasm 单线程 FIFO；`Channel` / `Task` / `CancellationToken` 与协作取消已接入）；`wang test` / `wang task` 基础版 [implemented]
   - class 方法调用链已通；方法参数参与算术已修复，回归测试 `class_methods_dispatch_with_field_mutation` 已入库 [implemented]
   - native AOT / wang2cpp [implemented]：`wang build-cpp` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
   - `wang build-bin` Cranelift AOT [implemented: 核心子集]：`CheckedProject` → Cranelift IR → 原生对象 → C 运行时；`--vm` 保留旧运行时包，`--no-plugins` 支持极致性能网关
@@ -29,8 +29,8 @@
   - 表达式与语句覆盖补全（遍历形态、错误诊断质量）；检查期诊断可直接被编辑器消费
   - `wang func` 协程完善：调度、值传递、生命周期与取消（基础版已在 v0.1 落地）
   - `wang test` / `wang task` 完善：用例隔离、filter/verbose、输出捕获（基础版已在 v0.1 落地）
-  - 平台标准库：UUID / 密码学 / 压缩 / HTTP 客户端已落地解释器与 wasm 纯计算面；AOT 已接入 uuid/crypto/compress（stored DEFLATE）、`http://` 客户端/`http.serve`、TCP/UDP 与 `ws://` WebSocket；https/wss 仍显式拒绝；最小 HTTP 服务端已落地，路由/streaming、Argon2/bcrypt、自动 mock 仍 `[planned]`
-  - GC 基线已定型：引用计数即时回收 + trial-deletion 循环收集器，`gc.collect` / 4096 次分配阈值；热更对象存活规则写入规格
+  - 平台标准库：UUID / 密码学 / 压缩 / HTTP 客户端已落地解释器与 wasm 纯计算面；AOT 已接入 uuid/crypto/compress（stored DEFLATE）、`http://` 客户端/`Http.Serve`、TCP/UDP 与 `ws://` WebSocket；https/wss 仍显式拒绝；最小 HTTP 服务端已落地，路由/streaming、Argon2/bcrypt、自动 mock 仍 `[planned]`
+  - 内存基线（S0）：引用计数即时回收无环值；trial-deletion 循环收集器、4096 次分配阈值与 `gc.collect` 已拆除，环引用为设计内泄漏；热更对象存活规则写入规格
 - **退出条件（可观察）**：
   - 方法算术样例输出与规格一致，且有回归用例锁定
   - 泛型类与泛型函数在解释器与 AOT 跑通（类型擦除）；约束/单态化仍待补
@@ -66,7 +66,7 @@
 - **退出条件（可观察）**：
   - 双模块工程只改一个函数体时，仅该模块重载，其他模块在途帧不失效
   - wasm 产物在浏览器加载并执行样例，7 行输出与解释器逐字节一致
-  - wasm 下调用 `net.tcp_connect` 返回后端不可用诊断，实例不 panic
+  - wasm 下调用 `Net.TcpConnect` 返回后端不可用诊断，实例不 panic
 
 ### v1.0 — 生态与稳定兼容 [planned]
 
@@ -96,7 +96,7 @@
 | 语言 | 注解与反射 | implemented | 完善 | 受限 | 复用 | 冻结 |
 | 语言 | `wang func` 协程 | implemented（基础） | 完善调度/生命周期 | 复用 | 复用 | 稳定 |
 | 语言 | async/await | implemented（语法 + 确定性同步求值） | 无分配状态机/调度器 planned | 复用 | 稳定 | — |
-| 运行时 | 引用计数 + 循环回收 | implemented | 完善基准 | 受限 | 复用 | 稳定 |
+| 运行时 | 引用计数（无收集器，环为设计内泄漏） | implemented | 完善基准 | 受限 | 复用 | 稳定 |
 | 运行时 | `hot var` 进程内重载 | implemented | 完善 | — | 模块级装卸 | 稳定 |
 | 运行时 | native TCP/UDP/WebSocket | implemented | 完善 | — | — | 稳定 |
 | 运行时 | AOT 原生产物 | implemented（出包跑通） | 复用 | `.wanglib` 打包/装载已落地 | 完善 | 稳定 |
@@ -119,7 +119,7 @@
 
 以下方向在当前与可预见版本内**不规划**，避免路线膨胀：
 
-- **不做 tracing GC**：不引入移动/压缩/分代堆调优旋钮；回收基线是引用计数 + trial-deletion 循环回收，长期向值类型/所有权/arena 收敛，不另起 tracing 语义。
+- **不做 tracing GC**：不引入移动/压缩/分代堆调优旋钮；回收基线是引用计数即时回收（无收集器），长期向值类型/所有权/arena 收敛，不另起 tracing 语义。
 - **不做宏系统**：不提供语法宏、过程宏或编译期代码生成；元编程走注解 + 反射路线。
 - **不做多重继承**：class 之间不支持多继承；复用通过组合与接口式约定解决。
 - **不新增第二套并发语法**：`async/await` 已纳入并落语法 + 确定性同步求值；后续只补无分配状态机与调度器，不再引入第三套并发模型。

@@ -9,21 +9,21 @@ fn runSrc(src: string) -> int64 {
 
 @test
 fn selfhost_arith() {
-    assert_eq(runSrc("1+2*3"), 7);
+    AssertEq(runSrc("1+2*3"), 7);
 }
 
 @test
 fn selfhost_let_vars() {
-    assert_eq(runSrc("let a = 2; let b = 3; a + b"), 5);
+    AssertEq(runSrc("let a = 2; let b = 3; a + b"), 5);
 }
 
 @test
 fn selfhost_nested_parens() {
-    assert_eq(runSrc("let x = (1 + 2) * (10 - 4); return x;"), 18);
+    AssertEq(runSrc("let x = (1 + 2) * (10 - 4); return x;"), 18);
 }
 
 @test
 fn selfhost_precedence_and_div() {
-    assert_eq(runSrc("let n = 20 / 3; n"), 6);
-    assert_eq(runSrc("10 - 2 - 3"), 5);
+    AssertEq(runSrc("let n = 20 / 3; n"), 6);
+    AssertEq(runSrc("10 - 2 - 3"), 5);
 }

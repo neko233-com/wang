@@ -2,5 +2,5 @@ fn triple(n: int64) -> int64 {
     return n * 3;
 }
 fn main() {
-    io.println(to_string(triple(7)));
+    Io.Println(ToString(triple(7)));
 }

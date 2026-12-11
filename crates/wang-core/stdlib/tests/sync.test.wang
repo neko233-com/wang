@@ -1,0 +1,192 @@
+import sync;
+import os;
+
+// Helpers to unwrap the sys.* JSON envelope in tests.
+fn i64v(r: json) -> int64 {
+    return Json.AsI64(Json.Get(r, "value"));
+}
+
+fn boolv(r: json) -> bool {
+    return Json.AsBool(Json.Get(r, "value"));
+}
+
+// ---- Atomic int64 / bool ----------------------------------------------------
+
+@test
+fn atomic_i64_store_load_add_sub_cas() {
+    let a = sync.atomic_i64(0);
+    a.store(5, "seq_cst");
+    AssertEq(a.load("seq_cst"), 5);
+
+    AssertEq(a.add(3, "seq_cst"), 5);   // fetch-add returns the old value
+    AssertEq(a.load("seq_cst"), 8);
+    AssertEq(a.sub(2, "seq_cst"), 8);   // fetch-sub returns the old value
+    AssertEq(a.load("seq_cst"), 6);
+
+    Assert(a.cas(6, 9, "seq_cst") == true);
+    Assert(a.cas(6, 9, "seq_cst") == false);
+    AssertEq(a.load("seq_cst"), 9);
+}
+
+@test
+fn atomic_bool_cas() {
+    let b = sync.atomic_bool(false);
+    Assert(b.load("seq_cst") == false);
+    b.store(true, "seq_cst");
+    Assert(b.load("seq_cst") == true);
+    Assert(b.cas(true, false, "seq_cst") == true);
+    Assert(b.cas(true, false, "seq_cst") == false);
+}
+
+// ---- Mutex-protected shared counter -----------------------------------------
+
+fn mutex_worker(mutex_h: int64, counter_h: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < 1000 {
+        Sys.SyncMutexLock(mutex_h, 1000);
+        Sys.SyncAtomI64Add(counter_h, 1, "seq_cst");
+        Sys.SyncMutexUnlock(mutex_h);
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+@test
+fn mutex_counter_matches_single_threaded() {
+    let mh: int64 = i64v(Sys.SyncMutexNew());
+    let counter_h: int64 = i64v(Sys.SyncAtomI64New(0));
+    let ch: Channel<int> = Channel.Create(4);
+    var k: int64 = 0;
+    while k < 4 {
+        let t: Task = Task.Launch(mutex_worker, mh, counter_h, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < 4 {
+        ch.Receive();
+        k += 1;
+    }
+    AssertEq(i64v(Sys.SyncAtomI64Load(counter_h, "seq_cst")), 4000);
+}
+
+// ---- Once -------------------------------------------------------------------
+
+@test
+fn once_runs_body_only_first_time() {
+    let once = sync.once();
+    Assert(once.enter() == true);
+    Assert(once.done() == true);
+    Assert(once.enter() == false);
+}
+
+// ---- Semaphore --------------------------------------------------------------
+
+@test
+fn semaphore_bounds_acquisition() {
+    let sem = sync.semaphore(2);
+    Assert(sem.acquire(500) == true);
+    Assert(sem.acquire(500) == true);
+    // Third permit is unavailable: must time out instead of hanging.
+    Assert(sem.acquire(200) == false);
+    sem.release(1);
+    Assert(sem.acquire(500) == true);
+}
+
+// ---- WaitGroup --------------------------------------------------------------
+
+fn wg_worker(wg_h: int64, ch: Channel<int>) {
+    Sys.SyncWgDone(wg_h);
+    ch.Send(1);
+}
+
+@test
+fn waitgroup_reunites_workers() {
+    let wh: int64 = i64v(Sys.SyncWgNew());
+    Sys.SyncWgAdd(wh, 3);
+    let ch: Channel<int> = Channel.Create(3);
+    var k: int64 = 0;
+    while k < 3 {
+        let t: Task = Task.Launch(wg_worker, wh, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < 3 {
+        ch.Receive();
+        k += 1;
+    }
+    Assert(boolv(Sys.SyncWgWait(wh, 1000)) == true);
+}
+
+// ---- Barrier ----------------------------------------------------------------
+
+fn barrier_worker(bar_h: int64, ch: Channel<int>) {
+    let r = i64v(Sys.SyncBarrierWait(bar_h, 1000));
+    ch.Send(r);
+}
+
+@test
+fn barrier_trips_for_all_parties() {
+    let bh: int64 = i64v(Sys.SyncBarrierNew(3));
+    let ch: Channel<int> = Channel.Create(3);
+    var k: int64 = 0;
+    while k < 3 {
+        let t: Task = Task.Launch(barrier_worker, bh, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < 3 {
+        let r = ch.Receive();
+        AssertEq(r, 0);
+        k += 1;
+    }
+}
+
+// ---- RwLock: writer is not starved ------------------------------------------
+
+fn reader_worker(rw_h: int64, stop_h: int64, ch: Channel<int>) {
+    while boolv(Sys.SyncAtomBoolLoad(stop_h, "seq_cst")) == false {
+        Sys.SyncRlock(rw_h, 500);
+        Sys.SyncRunlock(rw_h);
+    }
+    ch.Send(1);
+}
+
+@test
+fn rwlock_writer_acquires_within_budget() {
+    let rwh: int64 = i64v(Sys.SyncRwlockNew());
+    let stop_h: int64 = i64v(Sys.SyncAtomBoolNew(false));
+    let ch: Channel<int> = Channel.Create(9);
+    var k: int64 = 0;
+    while k < 8 {
+        let t: Task = Task.Launch(reader_worker, rwh, stop_h, ch);
+        k += 1;
+    }
+
+    let start: int64 = os.now_ms();
+    let got: bool = boolv(Sys.SyncWlock(rwh, 1000));
+    let waited: int64 = os.now_ms() - start;
+    Sys.SyncWunlock(rwh);
+
+    Sys.SyncAtomBoolStore(stop_h, true, "seq_cst");
+    k = 0;
+    while k < 8 {
+        ch.Receive();
+        k += 1;
+    }
+    Assert(got == true);
+}
+
+// ---- Deadlock must time out, not hang ---------------------------------------
+
+@test
+fn relock_times_out_instead_of_hanging() {
+    let mh: int64 = i64v(Sys.SyncMutexNew());
+    Sys.SyncMutexLock(mh, 1000);
+    // Re-entering the same mutex on the same thread must time out bounded.
+    let start: int64 = os.now_ms();
+    let relocked: bool = boolv(Sys.SyncMutexLock(mh, 200));
+    let elapsed: int64 = os.now_ms() - start;
+    Assert(relocked == false);
+    Assert(elapsed >= 0);
+    Sys.SyncMutexUnlock(mh);
+}

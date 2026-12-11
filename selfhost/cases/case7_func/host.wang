@@ -3,5 +3,5 @@ fn add(a: int64, b: int64) -> int64 {
 }
 fn main() {
     let x: int64 = add(3, 4);
-    io.println(to_string(x * 2));
+    Io.Println(ToString(x * 2));
 }

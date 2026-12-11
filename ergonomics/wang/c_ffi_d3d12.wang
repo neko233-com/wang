@@ -1,0 +1,10 @@
+// [待实测] DLL FFI 的 native thunk（LoadLibraryW + GetProcAddress）尚未接线，
+// 见 docs/ffi.md 的 [partial] 状态；以下为目标语法，当前不可运行。
+extern "d3d12.dll" {
+    fn D3D12CreateDevice(adapter: ptr, feature_level: int64, riid: ptr, device: ptr) -> int32;
+}
+
+fn main() {
+    // IID_ID3D12Device 常量、出参缓冲与设备指针生命周期绑定的最终形态以后续 FFI 设计为准。
+    Io.Println("d3d12 create device: pending ffi");
+}

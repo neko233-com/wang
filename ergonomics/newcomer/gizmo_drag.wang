@@ -1,0 +1,36 @@
+// gizmo_drag.wang — 拖动 gizmo 轴：按选中轴把鼠标位移叠加到对象位置，结果吸附到 0.5 网格。
+
+class Vec3 {
+    x: float64;
+    y: float64;
+    z: float64;
+}
+
+// 就近吸附到 0.5 网格：先放大 2 倍取整，再缩回。
+fn snap_half(v: float64) -> float64 {
+    return Math.Round(v * 2.0) / 2.0;
+}
+
+// 鼠标从 (x0, y0) 拖到 (x1, y1)；axis 取 "x" / "y" / "z"；pos 为对象初始位置。
+fn drag_gizmo(x0: float64, y0: float64, x1: float64, y1: float64, axis: string, pos: Vec3) -> Vec3 {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    var nx = pos.x;
+    var ny = pos.y;
+    var nz = pos.z;
+    if (axis == "x") {
+        nx += dx;
+    } else if (axis == "y") {
+        ny += dy;
+    } else if (axis == "z") {
+        nz += dy;
+    }
+    return new Vec3 { x: snap_half(nx), y: snap_half(ny), z: snap_half(nz) };
+}
+
+fn main() {
+    let start = new Vec3 { x: 1.2, y: 2.6, z: 0.4 };
+    let next = drag_gizmo(3.0, 4.0, 3.7, 5.5, "x", start);
+    Io.Println("old = ({start.x}, {start.y}, {start.z})");
+    Io.Println("new = ({next.x}, {next.y}, {next.z})");
+}

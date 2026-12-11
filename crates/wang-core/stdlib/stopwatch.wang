@@ -12,7 +12,7 @@ pub class Stopwatch {
 
     pub fn start() -> Stopwatch {
         if !self.running {
-            self.started_at = time.now_ms();
+            self.started_at = Time.NowMs();
             if self.last_lap == 0 {
                 self.last_lap = self.started_at;
             }
@@ -23,7 +23,7 @@ pub class Stopwatch {
 
     pub fn stop() -> Stopwatch {
         if self.running {
-            self.accumulated += time.now_ms() - self.started_at;
+            self.accumulated += Time.NowMs() - self.started_at;
             self.running = false;
         }
         return self;
@@ -44,7 +44,7 @@ pub class Stopwatch {
 
     pub fn elapsed_ms() -> int64 {
         if self.running {
-            return self.accumulated + time.now_ms() - self.started_at;
+            return self.accumulated + Time.NowMs() - self.started_at;
         }
         return self.accumulated;
     }
@@ -58,7 +58,7 @@ pub class Stopwatch {
     }
 
     pub fn lap_ms() -> int64 {
-        let now = time.now_ms();
+        let now = Time.NowMs();
         let since = now - self.last_lap;
         self.last_lap = now;
         return since;

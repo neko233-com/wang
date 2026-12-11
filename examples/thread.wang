@@ -1,10 +1,10 @@
 fn worker(id: int) {
-    io.println("worker {id} thread={thread.id()}");
+    Io.Println("worker {id} thread={Thread.Id()}");
 }
 
 fn main() {
-    io.println("main thread={thread.id()} parallelism={thread.available_parallelism()}");
+    Io.Println("main thread={Thread.Id()} parallelism={Thread.AvailableParallelism()}");
     wang func worker(1);
     wang func worker(2);
-    thread.yield_now();
+    Thread.YieldNow();
 }

@@ -26,9 +26,9 @@ import cli;
 
 fn main() {
     let now = datetime.now();
-    io.println(now.format("yyyy-MM-dd HH:mm:ss"));
-    io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
-    io.println(cli.bold("wang"));
+    Io.Println(now.format("yyyy-MM-dd HH:mm:ss"));
+    Io.Println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    Io.Println(cli.bold("wang"));
 }
 ```
 
@@ -120,7 +120,7 @@ import cli;
 import redis;
 
 fn main() {
-    io.println(cli.bold("wang"));
+    Io.Println(cli.bold("wang"));
 }
 ```
 
@@ -198,7 +198,7 @@ than hidden:
   into `\r\r\n`), so a byte diff of raw wire frames fails even when the library
   bytes are correct.
 - The interpreter prints a JSON string value with quotes; AOT prints it bare.
-  Smoke output therefore goes through `json.as_string` / `json.as_i64`.
+  Smoke output therefore goes through `Json.AsString` / `Json.AsI64`.
 - `string.substr` is character-indexed in the interpreter and byte-indexed in
   AOT. Libraries that parse byte-length protocols keep their slicing on ASCII
   (hex, base64, CRLF headers), and `wang-mail`'s ASCII check walks the hex form
@@ -238,7 +238,7 @@ than hidden:
 - `wang-cache` is in-process only: no cross-process locking, no persistence, no
   background sweeper. Expiry is lazy and the empty string is the missing
   sentinel.
-- `wang-kafka` ships the wire codec, not a client. `net.tcp_recv` returns a
+- `wang-kafka` ships the wire codec, not a client. `Net.TcpRecv` returns a
   lossy UTF-8 `String`, so broker responses containing record batches would be
   corrupted; a real client needs a binary-safe `bytes` value or a hex
   transport. `wss://`-style TLS is not involved, but SASL is not implemented.
@@ -270,7 +270,7 @@ than hidden:
   `wang-ringbuffer`, `wang-bloom`, `wang-validation`, `wang-log`,
   `wang-timeutil` and `wang-uuid` are pure in-process helpers: no network,
   persistence, background sweeper or cross-process coordination. The builtin
-  `uuid.new()` / `uuid.v7()` is not a CSPRNG; `wang-uuid` validates and
+  `Uuid.New()` / `Uuid.V7()` is not a CSPRNG; `wang-uuid` validates and
   inspects shapes but does not add cryptographic randomness.
 - `wang-bytemsg233` is a Wang-side runtime subset of the bytemsg233 Go wire
   format, not the official toolchain. It covers varint/zigzag/field header/

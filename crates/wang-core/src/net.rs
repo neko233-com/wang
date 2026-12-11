@@ -91,6 +91,22 @@ impl NetRegistry {
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 
+    /// Read directly into a caller-supplied buffer slice. No intermediate
+    /// `Vec<u8>` or string is allocated. Returns the number of bytes read;
+    /// 0 means the peer closed the connection cleanly.
+    pub fn tcp_recv_into(&mut self, id: i64, dst: &mut [u8]) -> Result<i32, String> {
+        match self.handles.get_mut(&id) {
+            Some(NetHandle::TcpStream(stream)) => {
+                let n = stream
+                    .read(dst)
+                    .map_err(|e| format!("recv on handle {}: {}", id, e))?;
+                Ok(n as i32)
+            }
+            Some(_) => Err(format!("handle {} is not a TCP stream", id)),
+            None => Err(format!("unknown network handle {}", id)),
+        }
+    }
+
     /// Byte-exact receive. Unlike `tcp_recv`, invalid UTF-8 is preserved.
     pub fn tcp_recv_bytes(&mut self, id: i64, max: i32) -> Result<Vec<u8>, String> {
         match self.handles.get_mut(&id) {
@@ -113,10 +129,15 @@ impl NetRegistry {
     }
 
     pub fn udp_send(&mut self, id: i64, addr: &str, data: &str) -> Result<i32, String> {
+        self.udp_send_slice(id, addr, data.as_bytes())
+    }
+
+    /// Byte-exact UDP send from a caller-supplied slice; no copy.
+    pub fn udp_send_slice(&mut self, id: i64, addr: &str, data: &[u8]) -> Result<i32, String> {
         match self.handles.get(&id) {
             Some(NetHandle::Udp(socket)) => {
                 socket
-                    .send_to(data.as_bytes(), addr)
+                    .send_to(data, addr)
                     .map_err(|e| format!("udp send to {}: {}", addr, e))?;
                 Ok(data.len() as i32)
             }
@@ -133,6 +154,21 @@ impl NetRegistry {
                     .recv_from(&mut buf)
                     .map_err(|e| format!("udp recv on handle {}: {}", id, e))?;
                 Ok(String::from_utf8_lossy(&buf[..n]).to_string())
+            }
+            Some(_) => Err(format!("handle {} is not a UDP socket", id)),
+            None => Err(format!("unknown network handle {}", id)),
+        }
+    }
+
+    /// Receive a datagram directly into a caller-supplied slice; no intermediate
+    /// `Vec<u8>`. Returns the number of bytes received.
+    pub fn udp_recv_into(&mut self, id: i64, dst: &mut [u8]) -> Result<i32, String> {
+        match self.handles.get_mut(&id) {
+            Some(NetHandle::Udp(socket)) => {
+                let (n, _addr) = socket
+                    .recv_from(dst)
+                    .map_err(|e| format!("udp recv on handle {}: {}", id, e))?;
+                Ok(n as i32)
             }
             Some(_) => Err(format!("handle {} is not a UDP socket", id)),
             None => Err(format!("unknown network handle {}", id)),
@@ -282,5 +318,69 @@ mod tests {
         registry.close(handle).unwrap();
         registry.close(listener).unwrap();
         client.join().unwrap();
+    }
+
+    #[test]
+    fn tcp_byte_into_roundtrip() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 5];
+            let n = stream.read(&mut buf).unwrap();
+            let _ = stream.write_all(&buf[..n]);
+        });
+
+        let mut registry = NetRegistry::new();
+        let handle = registry.tcp_connect(&format!("{}", addr)).unwrap();
+        let n = registry.tcp_send_bytes(handle, b"hello").unwrap();
+        assert_eq!(n, 5);
+
+        let mut dst = [0u8; 16];
+        let m = registry.tcp_recv_into(handle, &mut dst).unwrap();
+        assert_eq!(m, 5);
+        assert_eq!(&dst[..5], b"hello");
+        registry.close(handle).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tcp_recv_into_partial_window() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4];
+            let n = stream.read(&mut buf).unwrap();
+            let _ = stream.write_all(&buf[..n]);
+        });
+
+        let mut registry = NetRegistry::new();
+        let handle = registry.tcp_connect(&format!("{}", addr)).unwrap();
+        registry.tcp_send_bytes(handle, b"abcd").unwrap();
+
+        let mut dst = [0u8; 8];
+        let n = registry.tcp_recv_into(handle, &mut dst[2..4]).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(&dst[2..4], b"ab");
+        assert_eq!(dst[0], 0);
+        assert_eq!(dst[4], 0);
+        registry.close(handle).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn udp_byte_into_roundtrip() {
+        let mut registry = NetRegistry::new();
+        let server = registry.udp_bind("127.0.0.1:0").unwrap();
+        let addr = registry.local_addr(server).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.send_to(b"ping", addr).unwrap();
+
+        let mut dst = [0u8; 16];
+        let m = registry.udp_recv_into(server, &mut dst).unwrap();
+        assert_eq!(m, 4);
+        assert_eq!(&dst[..4], b"ping");
+        registry.close(server).unwrap();
     }
 }

@@ -1,0 +1,59 @@
+// byte[] / memview micro-benchmark. Run with:
+//   wang run examples/bytes_bench.wang
+// Numbers are interpreter-only: the native AOT backend does not lower
+// byte[]/memview yet (explicitly reported unsupported, no interpreter fallback).
+import fs;
+
+fn main() {
+    let size = 8388608; // 8 MiB
+
+    // ---- fill a deterministic ASCII payload so it survives as_string ----
+    let b: bytes = Bytes.New(size);
+    let t0 = Time.NowMs();
+    for i in 0..size {
+        b[i] = 32 + (i % 94);
+    }
+    let fill_ms = Time.NowMs() - t0;
+
+    let dir = fs.temp_dir("bytes-bench");
+
+    // ---- byte[] path: raw write + raw read back ----
+    let pathBuf = fs.join(dir, "payload.bin");
+    let t1 = Time.NowMs();
+    fs.write_byte_buf(pathBuf, b);
+    let back: bytes = fs.read_byte_buf(pathBuf);
+    let bytes_ms = Time.NowMs() - t1;
+    let blen = b.Len();
+    let backlen = back.Len();
+
+    // ---- legacy hex-string path: 2x expansion, UTF-8 round trip ----
+    let text: string = b.AsString();
+    let t2 = Time.NowMs();
+    let hex: string = Crypto.HexEncode(text);
+    let pathHex = fs.join(dir, "payload.hex");
+    fs.write_bytes(pathHex, hex);
+    let hexBack: string = fs.read_bytes(pathHex);
+    let hex_ms = Time.NowMs() - t2;
+    let hexlen = hex.Len();
+    let hexbacklen = hexBack.Len();
+
+    Io.Println("fill_ms={fill_ms}");
+    Io.Println("bytes_path_ms={bytes_ms} bytes_len={blen} back_len={backlen}");
+    Io.Println("hex_path_ms={hex_ms} hex_len={hexlen} hex_back_len={hexbacklen}");
+
+    // ---- memview: 1,000,000 read/write through a zero-copy view ----
+    let base: bytes = Bytes.New(1024);
+    let view: memview = base.View();
+    let n = 1000000;
+    let t3 = Time.NowMs();
+    for k in 0..n {
+        let idx = k % 1024;
+        view.Set(idx, (k % 256));
+        let v = view.Get(idx);
+    }
+    let view_ms = Time.NowMs() - t3;
+    // no-copy evidence: a view write lands straight in the underlying buffer
+    view.Set(0, 65);
+    let evidence = base[0];
+    Io.Println("memview_ops={n} memview_ms={view_ms} view_wrote_base={evidence}");
+}

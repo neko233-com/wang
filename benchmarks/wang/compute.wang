@@ -9,10 +9,10 @@ fn main() {
         sum = sum * 31 + (i % 10007);
         acc += i as float64 * 0.5;
     }
-    let start = time.now_ms();
+    let start = Time.NowMs();
     for i in 0..n {
         sum = sum * 31 + (i % 10007);
         acc += i as float64 * 0.5;
     }
-    io.println("compute n={n} sum={sum} acc={acc} ms={time.now_ms() - start}");
+    Io.Println("compute n={n} sum={sum} acc={acc} ms={Time.NowMs() - start}");
 }

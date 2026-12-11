@@ -27,6 +27,10 @@ use crate::AotError;
 const RUNTIME_X64_WIN_PREFIX: &str = "runtime-fs-x64-windows";
 /// Prefix reserved for the future `runtime_types` precompiled object.
 const RUNTIME_TYPES_PREFIX: &str = "runtime-types-";
+/// Prefix selecting the `sync_runtime.c` precompiled object.
+const RUNTIME_SYNC_PREFIX: &str = "runtime-sync-";
+/// Prefix selecting the `log_runtime.c` precompiled object.
+const RUNTIME_LOG_PREFIX: &str = "runtime-log-";
 
 const REPAIR_RUNTIME: &str = "precompiled freestanding runtime object is missing; \
     regenerate it with `scripts\\build-aot-runtime.ps1` (MSVC vcvars on Windows). \
@@ -73,6 +77,12 @@ pub fn self_link(
             // lands; the linker list accepts any number of runtime objects.
             if let Some(types) = embedded_asset(RUNTIME_TYPES_PREFIX) {
                 objects.push(types);
+            }
+            if let Some(sync) = embedded_asset(RUNTIME_SYNC_PREFIX) {
+                objects.push(sync);
+            }
+            if let Some(log) = embedded_asset(RUNTIME_LOG_PREFIX) {
+                objects.push(log);
             }
 
             coff::link_pe32plus(&objects, exe).map_err(|e| {

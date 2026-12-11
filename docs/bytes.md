@@ -1,0 +1,125 @@
+# `byte[]` 与 `memview` — 二进制一等公民
+
+> 状态口径：`[implemented]` 表示解释器链路已通并有实机依据；`[partial]` / `[planned]` 按规格标注。规格见 [`../agent-rule/specs/stdlib-bytes/spec.md`](../agent-rule/specs/stdlib-bytes/spec.md)。
+> 源码依据：`crates/wang-core/src/value.rs`、`types.rs`、`lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`builtins.rs`。
+
+## 1. 为什么有这个类型
+
+改动前 Wang 没有二进制类型，所有二进制都走**小写十六进制字符串**：`fs.read_bytes` 返回 hex、`fs.write_bytes` 吃 hex、net 二进制协议走 `tcp_send_hex/recv_hex`。代价是：
+
+- 体积 **2× 膨胀**（1 字节 → 2 个 hex 字符）；
+- 二进制必须先过 UTF-8 字符串，非法字节有损；
+- 没有零拷贝视图，分片只能复制。
+
+`byte[]` 是运行时一等字节序列；`memview` 是它的零拷贝窗口。本类型是后续 NET / 协议零拷贝的前置地基。
+
+## 2. 类型
+
+| Wang 类型 | 运行时表示 | 说明 |
+|---|---|---|
+| `byte[]`（别名标注名 `bytes`） | `Value::Bytes(Rc<RefCell<Vec<u8>>>)` | 拥有可变字节 buffer，引用计数共享 |
+| `memview` | `Value::MemView(data, offset, len)` | 指向同一 buffer 的窗口，无独立副本 |
+
+```wang
+fn main() {
+    let b: bytes = b"hello";
+    let v: memview = b.view();
+}
+```
+
+> 标注类型名当前写 `bytes`；类型显示名是 `byte[]`。`byte[]` 中缀标注写法为 [planned]（解析器类型标注尚不含方括号复合类型）。
+
+## 3. 字面量
+
+`b"..."`：转义规则与普通字符串一致，转义后按 UTF-8 编码成字节；**不做插值**。
+
+```wang
+let a = b"abc";
+let b = b"A\x41\n";   // 0x41 0x41 0x0A，长度 4
+```
+
+`hex"..."` 字面量为 [planned]；十六进制构造当前用 `Crypto.HexDecodeBytes(hex)`。
+
+## 4. 下标读写
+
+- `b[i]` 读：返回字节值（`int64`，`0..=255`）。
+- `b[i] = v` 写：写入 `0..=255` 的值。
+- 越界（含负下标）**显式报错**，不静默截断、不回绕、不返回 0：
+
+```text
+byte[] index 3 out of bounds (length 3)
+```
+
+```wang
+let b = b"abc";
+Io.Println(b[1]);        // 98
+b[1] = 120;               // b -> axc
+```
+
+## 5. 拷贝边界
+
+| 操作 | 是否拷贝 | 说明 |
+|---|---|---|
+| 赋值 / 传参 | 否（共享引用） | 同一底层 buffer，写入互相可见 |
+| `b.slice(start, end)` | **拷贝** | 左闭右开，返回独立 `byte[]` |
+| `b.view()` | 否 | 整个 buffer 的 `memview` |
+| `view.sub(start, end)` | 否 | 子窗口 `memview`，零拷贝 |
+| `view.get(i)` / `view[i]` | 否 | 读底层 buffer |
+| `view.set(i, v)` / `view[i] = v` | 否 | **写穿透**到底层 buffer |
+| `string.as_bytes()` | **拷贝** | 独立 `byte[]` |
+| `bytes.as_string()` | 否（合法 UTF-8 时） | 非法 UTF-8 报错，不用替换字符 |
+
+### 写穿透证据
+
+```wang
+let b = b"abcdef";
+let v = b.view();
+let w = v.sub(2, 5);
+w.set(0, 120);   // 'x'
+// b[2] == 120, v[2] == 120, w[0] == 120 —— 同一 buffer
+```
+
+视图越界报错：
+
+```text
+memview index 3 out of bounds (view length 3)
+```
+
+视图持有底层 buffer 的强引用，视图存活期间 buffer 不会被回收；视图不能扩容，扩容只在原 `byte[]` 上做。
+
+## 6. 转换与互通
+
+| 函数 | 入参 | 返回 | 失败 |
+|---|---|---|---|
+| `bytes.as_string()` | `byte[]` | `string` | 非法 UTF-8：`bytes.as_string: invalid UTF-8 at byte {pos}` |
+| `string.as_bytes()` | `string` | `byte[]`（拷贝） | 不失败 |
+| `Crypto.HexEncode(value)` | `string`（检查期）；运行时另接受 `byte[]` / `memview` | hex `string` | 传 `byte[]` 仅解释器放行；AOT 类型打通为 [planned] |
+| `Crypto.HexDecodeBytes(hex)` | hex `string` | `byte[]` | 非法 hex 报错 |
+
+`byte[]` 与 `string` 不能直接 `+` 拼接；检查期报错，需先显式 `as_string()` / `as_bytes()`。
+
+## 7. IO 接驳
+
+解释器新增真字节通路（不经 hex）：
+
+| 函数 | 状态 | 说明 |
+|---|---|---|
+| `fs.read_byte_buf(path) -> byte[]` | [implemented] | 整文件读为原始字节，不经 hex / UTF-8 |
+| `fs.write_byte_buf(path, bytes)` | [implemented] | 整文件写原始字节 |
+| `Io.ReadBytes(handle, n) -> byte[]` | [partial] | Rust 内置已实现，尚未挂到 `io` 包 Handle 门面，端到端未测 |
+| `Io.WriteBytes(handle, bytes) -> int64` | [partial] | 同上，返回写入字节数 |
+
+既有 hex 通路（`*_hex`、旧 `fs.read_bytes`/`write_bytes` hex 字符串形式）保留兼容。net 真字节收发（`tcp_send_bytes/recv_bytes`）为 [planned]。
+
+## 8. 后端边界
+
+- **解释器**：本 revision 的 `byte[]` / `memview` 全部能力在解释器实现。
+- **native AOT（Cranelift）**：`byte[]` / `memview` 尚未 lowering。遇到相关构造显式报 `native: <file> unsupported: byte[]/memview is not lowered in the native backend yet`，计入 unsupported，**不静默回退解释器**。
+- **wasm**：触及即显式报不可用；wasm 冒烟本就是可选门禁。
+
+## 9. 已知限制 / 非目标
+
+- 无指针 / 借用模型；`memview` 是 GC 托管窗口，不是裸指针。
+- 无 for-each 迭代协议；遍历按下标区间。
+- `b[2..5]` 中缀切片语法为 [planned]；当前用 `b.slice(2, 5)`。
+- 视图不随 buffer 扩容自动收缩；越界即报错。

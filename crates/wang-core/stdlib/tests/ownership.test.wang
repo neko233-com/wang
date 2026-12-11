@@ -1,0 +1,65 @@
+// S1 explicit ownership primitives: rc<T> / weak<T> / frame arena.
+//
+// Single reference-counted model, no tracing GC. A cycle of strong handles
+// leaks until the process or its arena dies; weak<T> is the only built-in way
+// to break a cycle. There is no borrow checker in this slice.
+//
+// Native AOT scope: rc<T> / weak<T> (alive path) / arena<T> are compiled by the
+// Cranelift backend. arc<T> cross-thread handles and the weak-post-release
+// death case live in `ownership_arc.test.wang`; the native backend has no
+// scope destructor and no atomic cross-thread arc transport yet, so those
+// stay interpreter-only.
+//
+// Note: `strong_count()` observes the Rust strong count, which includes the
+// short-lived receiver copy held for the duration of a method call. Wang-level
+// assertions therefore compare counts before/after a clone (the delta is the
+// clone), not an absolute number.
+
+// ---- rc<T>: single-threaded strong reference -------------------------------
+
+@test
+fn rc_clone_count_delta_and_get() {
+    let x: rc<int> = Rc.New(7);
+    AssertEq(x.Get(), 7);
+    let before: int64 = x.StrongCount();
+    let y: rc<int> = x.Clone();
+    let after: int64 = y.StrongCount();
+    AssertEq(after, before + 1);
+}
+
+@test
+fn weak_upgrade_revives_alive_handle() {
+    let x: rc<int> = Rc.New(42);
+    let w: weak<int> = x.Downgrade();
+    let revived: rc<int> = w.Upgrade();
+    AssertEq(revived.Get(), 42);
+}
+
+// ---- Frame arena: bump allocation, one bulk release at end() ----------------
+
+@test
+fn arena_alloc_len_and_end() {
+    let ar = Arena.Begin();
+    let r0: arenaref<int> = ar.Alloc(11);
+    let r1: arenaref<int> = ar.Alloc(22);
+    AssertEq(ar.Len(), 2);
+    AssertEq(r0.Get(), 11);
+    AssertEq(r1.Get(), 22);
+    ar.End();
+    AssertEq(ar.Len(), 0);
+}
+
+@test
+fn arena_nested_scopes_release_in_lifo_order() {
+    let outer = Arena.Begin();
+    outer.Alloc(1);
+    {
+        let inner = Arena.Begin();
+        inner.Alloc(2);
+        AssertEq(inner.Len(), 1);
+        inner.End();
+    }
+    AssertEq(outer.Len(), 1);
+    outer.End();
+    AssertEq(outer.Len(), 0);
+}

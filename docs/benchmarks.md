@@ -20,7 +20,7 @@ AOT cell, and no number here is estimated or carried over from an older run.
 
 Method notes:
 
-- **Time**: each program prints an internal `ms=` line (`time.now_ms()` /
+- **Time**: each program prints an internal `ms=` line (`Time.NowMs()` /
   `time.Since`); the runner records min / median / max of 5 internal values.
 - **RSS**: peak working set sampled by polling `WorkingSet64` (~1 ms interval)
   on a `Start-Process` that is not awaited; short-lived processes may under-sample,

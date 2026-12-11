@@ -87,7 +87,7 @@ gap probes:
 |---|---|---|
 | 环回收 | `[removed]`（R3/R5） | 无 trial-deletion 收集器、无 4096 分配阈值、无 `gc.collect`。互持环设计内泄漏，活到进程退出。断环只能靠 `weak<T>` / 显式 arena。 |
 | `--gc=off` / `#nogc`（N1） | `[planned]` | 当前 CLI 直接拒绝该参数。`docs/ownership-model.md` §5 另称旧开关“作废，不再保留”——两种口径都指向“不可用”，本页以实跑拒绝为准。 |
-| `arena { }` 作用域（N2） | `[planned]` | 语法解析失败。**注意区分**：运行时 `arena.begin()/alloc()/end()` builtin 已能在解释器跑（`docs/ownership.md`），但那是 API，不是语句级 arena 区域；AOT 侧 docs 标 partial，weak 死亡路径 / arc 跨线程 `[unsupported]`。 |
+| `arena { }` 作用域（N2） | `[planned]` | 语法解析失败。**注意区分**：运行时 `Arena.Begin()/alloc()/end()` builtin 已能在解释器跑（`docs/ownership.md`），但那是 API，不是语句级 arena 区域；AOT 侧 docs 标 partial，weak 死亡路径 / arc 跨线程 `[unsupported]`。 |
 | 零隐式分配检查（N3）、值类型（N4）、边界深拷贝（N5） | `[planned]` | 无 `E_ALLOC_IN_NOGC`，无 `wang bench --alloc` 实测。 |
 | 每帧确定性 / 双模式 parity（N6/N7） | `[planned]` | 未验证；本脚本不跑帧基准。 |
 | 所有权全面落地 | `[partial]` | `--ownership` 只做 v0 移动/use-after-move 静态检查；`take` / `clone` / `var` 参数修饰 / `E_BORROW_ESCAPE` 未触发。见 `agent-rule/specs/gc-free-mode/spec.md` N8/N9、`docs/ownership-model.md` §6。 |

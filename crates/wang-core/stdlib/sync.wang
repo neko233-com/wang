@@ -1,0 +1,252 @@
+// wang-sync — language-native concurrency primitives.
+//
+// Relationship to the interpreter / native backend:
+//   - This package is the Wang facade over `sys.sync_*` host hooks. The real
+//     machinery lives in the interpreter backend (`builtins.rs`) and the
+//     Cranelift native runtime (`sync_runtime.c`).
+//   - The interpreter runs on a process-local `std::sync` backend but the VM
+//     itself remains cooperatively scheduled; see `docs/sync.md` for the
+//     single-threaded-semantics note and the memory-ordering status.
+//   - Ordering strings are accepted for API parity. Both backends perform
+//     every atomic operation under a sequentially consistent (SeqCst) fence;
+//     relaxed/acquire/release elision is NOT implemented and must not be
+//     relied upon.
+
+fn envelope_ok(result: json) -> bool {
+    return Json.AsBool(Json.Get(result, "ok"));
+}
+
+fn envelope_value(result: json) -> json {
+    return Json.Get(result, "value");
+}
+
+fn expect_ok(result: json) -> json {
+    if !envelope_ok(result) {
+        Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
+            + Json.AsString(Json.Get(result, "message")) + ": "
+            + Json.AsString(Json.Get(result, "path")));
+    }
+    return envelope_value(result);
+}
+
+// ---- Mutex ------------------------------------------------------------------
+
+pub class Mutex {
+    handle: int64;
+
+    // Returns true if acquired, false on timeout (timeout_ms <= 0 = poll once).
+    pub fn lock(timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncMutexLock(self.handle, timeout_ms)));
+    }
+
+    pub fn unlock() -> void {
+        expect_ok(Sys.SyncMutexUnlock(self.handle));
+    }
+}
+
+pub fn mutex() -> Mutex {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncMutexNew()));
+    return new Mutex { handle: h };
+}
+
+// ---- RwLock -----------------------------------------------------------------
+
+pub class RwLock {
+    handle: int64;
+
+    pub fn read_lock(timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncRlock(self.handle, timeout_ms)));
+    }
+
+    pub fn write_lock(timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncWlock(self.handle, timeout_ms)));
+    }
+
+    pub fn read_unlock() -> void {
+        expect_ok(Sys.SyncRunlock(self.handle));
+    }
+
+    pub fn write_unlock() -> void {
+        expect_ok(Sys.SyncWunlock(self.handle));
+    }
+}
+
+pub fn rwlock() -> RwLock {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncRwlockNew()));
+    return new RwLock { handle: h };
+}
+
+// ---- Semaphore --------------------------------------------------------------
+
+pub class Semaphore {
+    handle: int64;
+
+    pub fn acquire(timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncSemAcquire(self.handle, timeout_ms)));
+    }
+
+    pub fn release(n: int64) -> void {
+        expect_ok(Sys.SyncSemRelease(self.handle, n));
+    }
+}
+
+pub fn semaphore(permits: int64) -> Semaphore {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncSemNew(permits)));
+    return new Semaphore { handle: h };
+}
+
+// ---- Condition variable -----------------------------------------------------
+
+pub class CondVar {
+    handle: int64;
+
+    // Atomically release `mutex` and wait until signalled or timed out.
+    // Returns true when woken by signal/broadcast, false on timeout.
+    pub fn wait(mutex: Mutex, timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(
+            Sys.SyncCondWait(self.handle, mutex.handle, timeout_ms)));
+    }
+
+    pub fn signal() -> void {
+        expect_ok(Sys.SyncCondSignal(self.handle));
+    }
+
+    pub fn broadcast() -> void {
+        expect_ok(Sys.SyncCondBroadcast(self.handle));
+    }
+}
+
+pub fn condvar() -> CondVar {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncCondNew()));
+    return new CondVar { handle: h };
+}
+
+// ---- Once -------------------------------------------------------------------
+
+pub class Once {
+    handle: int64;
+
+    // Returns true on the very first call: the caller must run the one-time
+    // init body. Subsequent callers get false and MUST skip the body.
+    pub fn enter() -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncOnceEnter(self.handle)));
+    }
+
+    pub fn done() -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncOnceDone(self.handle)));
+    }
+}
+
+pub fn once() -> Once {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncOnceNew()));
+    return new Once { handle: h };
+}
+
+// ---- WaitGroup --------------------------------------------------------------
+
+pub class WaitGroup {
+    handle: int64;
+
+    pub fn add(delta: int64) -> void {
+        expect_ok(Sys.SyncWgAdd(self.handle, delta));
+    }
+
+    pub fn done() -> void {
+        expect_ok(Sys.SyncWgDone(self.handle));
+    }
+
+    pub fn wait(timeout_ms: int64) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncWgWait(self.handle, timeout_ms)));
+    }
+}
+
+pub fn wait_group() -> WaitGroup {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncWgNew()));
+    return new WaitGroup { handle: h };
+}
+
+// ---- Barrier ----------------------------------------------------------------
+
+pub class Barrier {
+    handle: int64;
+
+    // Blocks until `parties` threads arrive. Returns 0 when the barrier trips,
+    // -1 on timeout.
+    pub fn wait(timeout_ms: int64) -> int64 {
+        return Json.AsI64(expect_ok(Sys.SyncBarrierWait(self.handle, timeout_ms)));
+    }
+}
+
+pub fn barrier(parties: int64) -> Barrier {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncBarrierNew(parties)));
+    return new Barrier { handle: h };
+}
+
+// ---- Atomic int64 -----------------------------------------------------------
+
+pub class AtomicI64 {
+    handle: int64;
+
+    pub fn load(order: string) -> int64 {
+        return Json.AsI64(expect_ok(Sys.SyncAtomI64Load(self.handle, order)));
+    }
+
+    pub fn store(v: int64, order: string) -> void {
+        expect_ok(Sys.SyncAtomI64Store(self.handle, v, order));
+    }
+
+    // Fetch-add: returns the previous value.
+    pub fn add(delta: int64, order: string) -> int64 {
+        return Json.AsI64(expect_ok(Sys.SyncAtomI64Add(self.handle, delta, order)));
+    }
+
+    // Fetch-sub: returns the previous value.
+    pub fn sub(delta: int64, order: string) -> int64 {
+        return Json.AsI64(expect_ok(Sys.SyncAtomI64Sub(self.handle, delta, order)));
+    }
+
+    // Compare-and-swap: true if `expected` matched and `desired` was stored.
+    pub fn cas(expected: int64, desired: int64, order: string) -> bool {
+        return Json.AsBool(expect_ok(
+            Sys.SyncAtomI64Cas(self.handle, expected, desired, order)));
+    }
+}
+
+pub fn atomic_i64(initial: int64) -> AtomicI64 {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncAtomI64New(initial)));
+    return new AtomicI64 { handle: h };
+}
+
+// ---- Atomic bool ------------------------------------------------------------
+
+pub class AtomicBool {
+    handle: int64;
+
+    pub fn load(order: string) -> bool {
+        return Json.AsBool(expect_ok(Sys.SyncAtomBoolLoad(self.handle, order)));
+    }
+
+    pub fn store(v: bool, order: string) -> void {
+        expect_ok(Sys.SyncAtomBoolStore(self.handle, v, order));
+    }
+
+    pub fn cas(expected: bool, desired: bool, order: string) -> bool {
+        return Json.AsBool(expect_ok(
+            Sys.SyncAtomBoolCas(self.handle, expected, desired, order)));
+    }
+}
+
+pub fn atomic_bool(initial: bool) -> AtomicBool {
+    let h: int64 = Json.AsI64(expect_ok(Sys.SyncAtomBoolNew(initial)));
+    return new AtomicBool { handle: h };
+}
+
+// ---- Parallel dispatch -------------------------------------------------------
+//
+// [planned] `par_for(n, fn)` and a `parallel(range)` iterator over a real
+// worker pool require first-class closure capture, which the Wang value model
+// does not expose yet. The concurrency primitives above are thread-safe and
+// usable today: fan out with `task.launch` and rendezvous with `WaitGroup`.
+// A built-in pool is tracked in PLAN-2.0; do not build concurrency assumptions
+// on a sequential helper that looks parallel.
+

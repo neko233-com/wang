@@ -95,15 +95,15 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 | `net.*` / `ws.*` | 已可用（`ws://`） | `wang2cpp_runtime.hpp` 内置 TCP/UDP socket 与 WebSocket 握手/帧编解码；`wss://` 与 TLS 仍显式拒绝 |
 | `compress.*` | 支持（stored DEFLATE 往返） | `wang2cpp_runtime.hpp` 内置 gzip/zlib 头、CRC32、Adler32 与 stored block；不支持接收外部压缩的 deflate 数据 |
 | `crypto.*` | 已可用 | `wang2cpp_runtime.hpp` 内置 SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex；与解释器向量一致 |
-| `http.get` / `http.post` | 支持 `http://`（AOT 内置 socket 客户端） | `https://` 仍在代码生成阶段显式拒绝；`http.serve` 支持整数字面量端口 + 同程序命名 handler 的阻塞 HTTP/1.1 服务端；`http.method/path/query/header/response` 路由 helper 已对齐解释器 |
+| `Http.Get` / `Http.Post` | 支持 `http://`（AOT 内置 socket 客户端） | `https://` 仍在代码生成阶段显式拒绝；`Http.Serve` 支持整数字面量端口 + 同程序命名 handler 的阻塞 HTTP/1.1 服务端；`Http.Method/path/query/header/response` 路由 helper 已对齐解释器 |
 | 字符串插值 `"{expr}"` | 已可用 | 编译期展开为逐段拼接，调用运行时字符串格式化；raw string `r"..."` 原样落盘 |
-| `json` 动态类型 / JSON / YAML | 已可用 | 动态节点经 `wang_rt::Json` 包装；动态字段访问走运行时分派，不能全部静态消除；tour 的 json/yaml 两行产物与解释器一致。`json.get/has` 支持 `a.b` 与 `[0]` 路径，`json.push` / `json.put` 可变更数组与对象；`wang-redis` 的数组回复在 AOT 下已实跑 |
+| `json` 动态类型 / JSON / YAML | 已可用 | 动态节点经 `wang_rt::Json` 包装；动态字段访问走运行时分派，不能全部静态消除；tour 的 json/yaml 两行产物与解释器一致。`Json.Get/has` 支持 `a.b` 与 `[0]` 路径，`Json.Push` / `Json.Put` 可变更数组与对象；`wang-redis` 的数组回复在 AOT 下已实跑 |
 | `List` / `Map` / `Set` / `Queue` | 已可用 | 容器包装类型；泛型参数在检查期已确定，按具体类型实例化 |
 | 反射 `reflect.*` | 已可用 | 类型/字段/注解元数据来自静态注册表；`class.wang` 反射样例产物与解释器一致；运行期动态反射覆盖面有限 |
 | 注解 | 已可用 | 写入静态反射表，不参与运行时代码生成 |
 | `extern fn` | `[partial]` | 解析与检查保留声明；AOT 代码生成遇到 `extern` 当前显式报错，不静默生成 |
 | `wang func` 协程 | 已可用 | `coroutine.wang` / `mn.wang` 产物跑通；C++ 运行时固定工作线程池（M:N，运行到完成），退出前 `w_join_all`；无取消 / 抢占 |
-| GC / 内存回收 | 已可用（显式） | `WValue` 使用 `shared_ptr` 容器；`gc.collect()` 在 C++ 运行时执行 trial-deletion 循环回收，实测 `examples\gc.wang` AOT 输出与解释器一致（`reachable collected=0` / `cycle collected=2`）。AOT 无自动阈值清扫；循环垃圾只在显式 `gc.collect()` 时清；不移动/压缩 |
+| GC / 内存回收 | `[blocked]` 待对齐 | `WValue` 使用 `shared_ptr` 容器。解释器 S0 已拆除收集器与 `gc.collect`；本 wang2cpp 后端仍保留旧 `w_gc_collect` trial-deletion 遗留实现，本轮未改动，待后续切片拆除对齐。环引用在新口径下为设计内泄漏；不移动/压缩 |
 | `expr as Type` 强转 | `[implemented]` | `7 as float64` → `7.0`、`3.9 as int32` → `3`；解释器与 AOT 产物实测一致 |
 | Wasm 目标 | `[implemented]` | `--target wasm` 独立产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`）；见 [`./wasm.md`](./wasm.md) |
 | `.wanglib` 热更包 | `[implemented]` | `wang build-lib <file>.wang -o <pkg>.wanglib` 产出热更包；`wang run <pkg>.wanglib` 装载运行（实测 tour 7 行）。包版本/签名校验与模块级替换协议仍在收敛；见第 6 节与 [`./hot-reload.md`](./hot-reload.md) |
@@ -116,7 +116,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 - **差异测试**：同一组 `.wang` 样例分别经 `wang run`（解释器）与 AOT 产物执行，标准输出、退出码、报错诊断做 diff；样例覆盖算术、容器、字符串插值、JSON/YAML、反射调用。
 - **错误一致性**：类型检查错误由共享 checker 产出，两条路径一致；运行期错误（除零、越界、未知符号、外部绑定失败）的消息文本与位置信息要求对齐，AOT 不得只抛原生 C++ 异常而丢失 Wang 侧位置。
 - **数值一致性**：整型溢出按解释器的 wrapping 规则；浮点 NaN / Inf 展示与 `display()` 对齐。
-- **`any` 下转一致性**：`any -> 具体类型` 在 AOT 走 `w_cast_checked`（原始/容器）、`w_cast_object`（class）、`w_cast_interface`(interface + 生成类的 `implements` 表）；失败消息与解释器同为 `cannot cast ...`。`reflect.is_type` 在 AOT 读取同一张接口实现表，接口判断与解释器对齐。
+- **`any` 下转一致性**：`any -> 具体类型` 在 AOT 走 `w_cast_checked`（原始/容器）、`w_cast_object`（class）、`w_cast_interface`(interface + 生成类的 `implements` 表）；失败消息与解释器同为 `cannot cast ...`。`Reflect.IsType` 在 AOT 读取同一张接口实现表，接口判断与解释器对齐。
 - **只读与 readonly 边界**：`readonly` 字段、`ReadOnlyList/Map/Set` 的变异拒绝都在共享 checker 完成，AOT 不会拿到非法程序；运行时容器仍是原生 `List/Map/Set`，不增加包装层。
 
 

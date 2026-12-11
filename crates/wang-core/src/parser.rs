@@ -30,6 +30,8 @@ struct Parser {
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     next_id: ExprId,
+    /// Extra function declarations parsed from an `extern "dll" { ... }` block.
+    deferred: Vec<FnDecl>,
 }
 
 impl Parser {
@@ -40,6 +42,7 @@ impl Parser {
             pos: 0,
             diagnostics: Vec::new(),
             next_id: 0,
+            deferred: Vec::new(),
         }
     }
 
@@ -47,6 +50,19 @@ impl Parser {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    fn str_parts_text(&mut self, parts: Vec<StrPart>) -> String {
+        let mut text = String::new();
+        for part in parts {
+            match part {
+                StrPart::Text(t) => text.push_str(&t),
+                StrPart::Expr(_, span) => {
+                    self.error(span, "string literals in an extern declaration cannot contain interpolation");
+                }
+            }
+        }
+        text
     }
 
     fn peek(&self) -> &TokenKind {
@@ -141,6 +157,9 @@ impl Parser {
             if let Some(item) = self.parse_item() {
                 items.push(item);
             }
+            for d in self.deferred.drain(..) {
+                items.push(Item::Fn(d));
+            }
             if self.pos == before {
                 self.advance();
             }
@@ -163,6 +182,29 @@ impl Parser {
             }
             TokenKind::Extern => {
                 let start = self.advance().span;
+                // Library-binding form: `extern "kernel32.dll" { fn ...; }`.
+                if let TokenKind::Str(parts) = self.peek().clone() {
+                    let dll = self.str_parts_text(parts);
+                    self.advance();
+                    self.expect(&TokenKind::LBrace, "expected `{` after extern DLL name");
+                    let mut first: Option<FnDecl> = None;
+                    while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                        let mut d = self.parse_fn(true, is_pub, Vec::new());
+                        d.dll = Some(dll.clone());
+                        if first.is_none() {
+                            first = Some(d);
+                        } else {
+                            self.deferred.push(d);
+                        }
+                    }
+                    self.expect(&TokenKind::RBrace, "expected `}` to close extern block");
+                    let Some(decl) = first else {
+                        self.error(self.prev_span(), "extern block must declare at least one function");
+                        return None;
+                    };
+                    return Some(Item::Fn(decl));
+                }
+                // Bare form: `extern fn X() -> T;`.
                 self.expect(&TokenKind::Fn, "expected `fn` after `extern`");
                 let mut decl = self.parse_fn_signature(start);
                 decl.is_pub = is_pub;
@@ -403,6 +445,7 @@ impl Parser {
             params,
             ret,
             body: None,
+            dll: None,
             span: start.join(end),
         }
     }
@@ -1241,6 +1284,11 @@ impl Parser {
                     span,
                 }
             }
+            TokenKind::BytesLit(text) => Expr {
+                id: self.alloc_id(),
+                kind: ExprKind::BytesLit(text.into_bytes()),
+                span,
+            },
             TokenKind::LParen => {
                 let expr = self.parse_expression();
                 self.expect(&TokenKind::RParen, "expected `)` after expression");

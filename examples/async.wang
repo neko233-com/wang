@@ -23,6 +23,6 @@ async fn main() {
     let seed = new Player { id: 0, name: "seed" };
     let player = await seed.load(42);
     let score = await fetch_score(player.id);
-    io.println("player = {player.name}, score = {score}");
-    io.println("async/await ok");
+    Io.Println("player = {player.name}, score = {score}");
+    Io.Println("async/await ok");
 }

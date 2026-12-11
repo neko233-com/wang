@@ -1,0 +1,104 @@
+# stdlib-sync — 语言原生并发原语（Mutex/RwLock/Semaphore/CondVar/Once/WaitGroup/Barrier/Atomic）
+
+> 范围：内置包 `std.sync` 的签名、后端分层、内存序口径、超时与死锁边界、三端可用面。
+> 实现：`crates/wang-core/src/builtins.rs`（解释器 Rust `std::sync`/原子量后端与全局表）、
+> `crates/wang-core/src/builtin_packages.rs`（注册）、`crates/wang-core/stdlib/sync.wang`（门面）；
+> native：`crates/wang-aot/src/sync_runtime.c`、`crates/wang-aot/src/lib.rs`（opcode 100–133）、
+> `crates/wang-aot/src/runtime_types.c`（信封桥接）。测试：`stdlib/tests/sync.test.wang`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-lock | Mutex / RwLock 互斥与超时获取 | [implemented]（解释器 + Cranelift native） |
+| R2-sync | Semaphore / CondVar / Once / WaitGroup / Barrier | [implemented]（解释器 + Cranelift native） |
+| R3-atomic | AtomicI64 / AtomicBool：load/store/add/sub/cas | [implemented]（解释器 + Cranelift native） |
+| R4-order | 内存序档位接收与实际语义 | [implemented]，内部一律 SeqCst；弱序优化显式拒绝 |
+| R5-timeout | 阻塞原语超时退出，不挂死进程 | [implemented] |
+| R6-backend | 三端分层与未对齐标注 | [partial]：解释器 + native 对齐；wang2cpp 未对齐 |
+| R7-parallel | `par_for(n, fn)` / `parallel(range)` 并行迭代器 | [planned]（缺一等闭包捕获） |
+
+### R1-lock — 互斥锁 / 读写锁 [implemented]
+
+- `Mutex.lock(timeout_ms)` MUST 返回 `bool`：拿到为 `true`，超时为 `false`；
+  `unlock()` MUST 释放。`Mutex` 不可重入：同线程重入 MUST 超时返回 `false`，不得挂死。
+- `RwLock.read_lock/write_lock(timeout_ms)` 与 `read_unlock/write_unlock` MUST 提供
+  读者并发、写者独占语义；写者不得被读者无限饿死（实现为计数轮换，不承诺严格公平）。
+- `timeout_ms <= 0` 为非阻塞尝试一次。
+
+#### 场景
+
+- **Given** 一把 `Mutex`，**When** 同线程再次 `lock(200)`，**Then** 返回 `false` 且在
+  上界内返回，进程不挂死；随后 `unlock()` 释放。
+- **Given** 8 个读者循环读、1 个写者申请写锁，**When** 压测，**Then** 写者在预算内
+  拿到锁；报告写者最长等待毫秒数。
+
+### R2-sync — 会合与一次性原语 [implemented]
+
+- `Semaphore.acquire(timeout_ms)` / `release(n)`：计数许可；超时尚未拿到返回 `false`。
+- `CondVar.wait(mutex, timeout_ms)` MUST 原子释放互斥锁并在唤醒/超时后重取；被信号
+  唤醒返回 `true`，超时返回 `false`；`signal` / `broadcast` 唤醒等待者。
+- `Once.enter()` 仅首个调用方返回 `true`（调用方执行初始化体）；`done()` 报告是否完成。
+- `WaitGroup.add(delta)` / `done()` / `wait(timeout_ms)`：计数归零放行；超时返回 `false`。
+- `Barrier.wait(timeout_ms)`：第 `parties` 个到达者放行，返回 `0`；超时返回 `-1`。
+
+#### 场景
+
+- **Given** 3 个任务加入同一 `WaitGroup`，**When** 全部 `done()`，**Then** `wait` 返回 `true`。
+- **Given** `Barrier(3)`，**When** 三个任务依次到达，**Then** 三方均以 `0` 放行；
+  超时分支返回 `-1` 而非挂死。
+
+### R3-atomic — 原子量 [implemented]
+
+- `AtomicI64`：`load(order) -> int64`、`store(v, order)`、`add(delta, order) -> 旧值`、
+  `sub(delta, order) -> 旧值`、`cas(expected, desired, order) -> bool`。
+- `AtomicBool`：`load` / `store` / `cas(expected, desired, order) -> bool`。
+- `add` / `sub` MUST 为 fetch-add / fetch-sub，返回修改前旧值。
+
+#### 场景
+
+- **Given** 初值 `0` 的 `AtomicI64`，**When** `store(5)`、`add(3)`、`sub(2)`，**Then**
+  依次可见值 `5 → 8 → 6`；`cas(6, 9)` 成功，再 `cas(6, 9)` 失败。
+- **并发压测**：8 线程 × 100 万次 CAS 自增，最终值精确等于 8 000 000，连续 20 轮
+  不漂移。分两档记录，不合成一句：
+  - debug 缩减规模（已通过）：8 × 20 000 × 5 轮 = 800 000 次，两端零漂移。
+  - release 缩减规模（已通过，release 基线）：release 解释器 8 × 100 000 × 5 轮 =
+    4 000 000 次，0 mismatch，23119 ms，173017 ops/s。
+  - release 完整规模（待补测）：8 × 100 万 × 20 轮 = 1.6 亿次，会话内未跑完；
+    解释器完整规模超时未出结果，native 侧持续 CAS 挂起（待排查，不判为结果错误）。
+
+### R4-order — 内存序 [implemented]，弱序优化显式拒绝
+
+- `order` 接受 `relaxed` / `acquire` / `release` / `acq_rel` / `seq_cst` 字符串；
+  解释器与 native 后端内部**一律按 SeqCst** 执行，不做弱序消除。
+- 文档 MUST 写清：`acquire` / `release` / `acq_rel` / `relaxed` 参数被接收但未做对应
+  弱化；禁止调用方据此假设可脱离配对栅栏。
+- 不提供 RCU、序无关读等更弱模型；未来放开弱序 MUST 先更新本规格与文档档位矩阵。
+
+### R5-timeout — 超时退出 [implemented]
+
+- 所有阻塞获取 / 等待 MUST 以 `timeout_ms` 为上界；超时返回失败（锁/信号量/条件变量/
+  等待组 `false`，屏障 `-1`），**不得挂死进程**。
+- 句柄非法 / 已释放返回 `InvalidState` 信封；门面 `expect_ok` 在 `ok == false` 时 panic。
+
+### R6-backend — 三端分层 [partial]
+
+- 解释器：原语落在进程内 Rust `std::sync` / 原子量；VM 仍协作调度，**不具备真实并行**，
+  跨任务阻塞会合在固定 worker 池下属尽力而为；文档 MUST 显式标注该单线程语义。
+- Cranelift native：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
+  计数器与原子量由进程内全局门锁串行；freestanding、自声明 extern，不引入 Windows 头与 JSON 层。
+  不调用 `Interlocked*` 导出符号（x64 上这些是编译器内建，非 kernel32 导出）。
+- wang2cpp：`sys.sync_*` 当前**未对齐**；该后端必须显式报未实现，不得静默成功。
+
+### R7-parallel — 内置并行分派 [planned]
+
+- `par_for(n, fn)` 与 `parallel(range)` 迭代器当前未实现；阻塞项是 Wang 值模型缺少
+  一等闭包捕获。当前真实扇出走 `Task.Launch` + `Channel`/`WaitGroup` 手动分块，
+  示例见 `docs/sync.md` §6 与 `examples/par_for_manual.wang`。
+- 在闭包值落地前，不得在文档或代码注释里声称存在内置线程池并行迭代器。
+
+## 非目标
+
+- 不实现调度器 / 协程状态机 / 抢占式调度；`std.sync` 只保护共享状态。
+- 不做 `RwLock` 严格公平队列或写者优先；不提供超时以外的取消回调。
+- 不把同步对象以值拷贝方式跨线程共享；跨线程仅传数值句柄。

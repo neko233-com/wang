@@ -94,7 +94,7 @@ cargo test
 
 - **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
 
-- **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除（tree-shake）与产物符号证明仍为 `[planned]`，接口为 `Build::prune_modules(&HashSet<String>)`。
+- **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时 thunk 注册表（`wang_<ns>_*`）尚未按命名空间摘符号；按 module 增量 AST 替换仍为 `[planned]`。
 
 - **嵌入 ABI（Unity/宿主）**：`crates/wang-embed` 导出 `wang_embed_*`（Abi v1，9 个函数：init/shutdown/eval/load_bytecode/call/register_host_fn/hot_reload/set_error_cb/abi_version）。无全局可变状态、可多实例、`shutdown+init` 即 domain reload；`single_thread=true` 下线程池与阻塞 API 降级为协作调度并返回明确错误码。`[planned]`：容器/实例值跨边界、真 Unity WebGL 构建。ABI 表见 `docs/embedding.md`。
 
@@ -114,7 +114,7 @@ cargo test
   .\dist\tour.exe
   ```
 
-  两次 stdout 必须逐字节一致（diff 为空）。门禁以稳定快照为准。GC 另跑一组：
+  两次 stdout 必须逐字节一致（diff 为空）。门禁以稳定快照为准。GC 样例另跑一组：
 
   ```powershell
   .\target\debug\wang.exe run examples\gc.wang
@@ -122,7 +122,7 @@ cargo test
   .\build\aot-gc\gc.exe
   ```
 
-  AOT 必须同样输出 `reachable collected=0` / `cycle collected=2` / `kept children=1`。
+  两端必须同样输出 `reachable children=1` / `plain len=2`。S0 后运行时无收集器、无 `gc.collect`；环引用为设计内泄漏。
 
   interface 与 logging 另跑：
 
@@ -176,15 +176,14 @@ cargo test
   ```
 
   修改 `crates/wang-wasm` 后必须重建并更新内嵌运行时资产：`cargo build -p wang-wasm --target wasm32-unknown-unknown --release`，再把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm`。
-- **GC 冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples\gc.wang` 必须输出：
+- **内存冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples\gc.wang` 必须输出：
 
   ```text
-  reachable collected=0
-  cycle collected=2
-  kept children=1
+  reachable children=1
+  plain len=2
   ```
 
-  且 `cargo test -p wang-core` 中 `gc_collects_unreachable_cycles`、`gc_keeps_reachable_objects`、`gc_runs_automatically_at_allocation_threshold` 全过。自动阈值是 4096 次堆分配；修改阈值必须同步 `agent-rule/specs/gc-memory/spec.md`。
+  S0 后无 trial-deletion 收集器、无 4096 分配阈值、无 `gc.collect` 内置；旧三条环回收/可达保留/自动阈值测试已删除，不再要求对应门禁。引用计数即时回收无环值；环引用为设计内泄漏。口径见 `agent-rule/specs/gc-memory/spec.md`。
 
 - **WebSocket 冒烟**：改动 `net.rs` / `ws.*` 后，必须验证解释器与 AOT 的客户端 + 服务端两侧：
 
@@ -304,7 +303,7 @@ feat(aot): align native codegen output with interpreter
 ## 禁止清单
 
 - 不得引入未在 spec 中声明的语法糖。
-- 不得把 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin`（运行时内嵌包，非 AOT）/`build-lib`、引用计数 + 循环回收器、`wang pprof`、server/app/lib 打包模式已落地，但其边界（无 async 调度器、无按单 module 增量 AST 替换、无所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
+- 不得把 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin`（运行时内嵌包，非 AOT）/`build-lib`、引用计数（无收集器）、`wang pprof`、server/app/lib 打包模式已落地，但其边界（无 async 调度器、无按单 module 增量 AST 替换、无所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
 - 不得让 `extern` 声明或未知注解静默失败：未实现 / 未识别项必须显式报错。
 - 不得在 stdlib 新增命名空间而不更新 `docs/stdlib.md`。
 - 不得把 `libraries/` 改成 submodule，或把子库内容提交进主仓库。

@@ -4,5 +4,5 @@ struct Point {
 }
 fn main() {
     let p = new Point { x: 7, label: "hi" };
-    if (p.label == "hi") { io.println(to_string(p.x)); } else { io.println("0"); }
+    if (p.label == "hi") { Io.Println(ToString(p.x)); } else { Io.Println("0"); }
 }

@@ -3,39 +3,39 @@ import stopwatch;
 @test
 fn create_is_stopped_and_zero() {
     let watch = stopwatch.create();
-    assert(!watch.is_running());
-    assert(watch.elapsed_ms() == 0);
-    assert(watch.elapsed_seconds() == 0);
+    Assert(!watch.is_running());
+    Assert(watch.elapsed_ms() == 0);
+    Assert(watch.elapsed_seconds() == 0);
 }
 
 @test
 fn start_stop_and_elapsed() {
     let watch = stopwatch.start_new();
-    assert(watch.is_running());
+    Assert(watch.is_running());
     let first = watch.elapsed_ms();
-    assert(first >= 0);
+    Assert(first >= 0);
     watch.stop();
-    assert(!watch.is_running());
+    Assert(!watch.is_running());
     let stopped = watch.elapsed_ms();
-    assert(stopped >= first);
-    assert(watch.elapsed_seconds() >= 0);
+    Assert(stopped >= first);
+    Assert(watch.elapsed_seconds() >= 0);
 }
 
 @test
 fn lap_and_reset() {
     let watch = stopwatch.start_new();
     let lap = watch.lap_ms();
-    assert(lap >= 0);
+    Assert(lap >= 0);
     watch.reset();
-    assert(!watch.is_running());
-    assert(watch.elapsed_ms() == 0);
-    assert(watch.elapsed_float_seconds() == 0.0);
+    Assert(!watch.is_running());
+    Assert(watch.elapsed_ms() == 0);
+    Assert(watch.elapsed_float_seconds() == 0.0);
 }
 
 @test
 fn restart_starts_fresh() {
     let watch = stopwatch.start_new();
     watch.restart();
-    assert(watch.is_running());
-    assert(watch.elapsed_ms() >= 0);
+    Assert(watch.is_running());
+    Assert(watch.elapsed_ms() >= 0);
 }

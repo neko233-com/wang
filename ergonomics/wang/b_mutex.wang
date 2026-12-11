@@ -1,0 +1,33 @@
+// [待实测] 本仓库当前快照下两端都未跑通：
+//   - 解释器：协程式调度，main 阻塞在 ch.receive()，worker 得不到调度，挂起；
+//   - native AOT：报 `wang: [IoError] unknown sys operation`（sync sys 尚未接进 native runtime）。
+// 下面按 sync.wang 既有 facade / 句柄写法保留，待两端接通后回补实测。
+import sync;
+
+fn worker(mutex_h: int64, counter_h: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < 1000 {
+        Sys.SyncMutexLock(mutex_h, 1000);
+        Sys.SyncAtomI64Add(counter_h, 1, "seq_cst");
+        Sys.SyncMutexUnlock(mutex_h);
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+fn main() {
+    let mtx = sync.mutex();
+    let counter = sync.atomic_i64(0);
+    let ch: Channel<int> = Channel.Create(4);
+    var k: int64 = 0;
+    while k < 4 {
+        Task.Launch(worker, mtx.handle, counter.handle, ch);
+        k += 1;
+    }
+    k = 0;
+    while k < 4 {
+        ch.Receive();
+        k += 1;
+    }
+    Io.Println("count=" + ToString(counter.load("seq_cst")));
+}

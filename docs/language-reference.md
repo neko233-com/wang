@@ -17,7 +17,7 @@
 
 ```wang
 fn main() {
-    io.println("hello wang");
+    Io.Println("hello wang");
 }
 ```
 
@@ -62,9 +62,9 @@ let e = 1e-3;
 
 ```wang
 let name = "wang";
-let scores: Map<string, int> = map.new();
+let scores: Map<string, int> = Map.New();
 scores.set("wang", 100);
-io.println("hello {name}, score={scores.get("wang")}");
+Io.Println("hello {name}, score={scores.get("wang")}");
 ```
 
 ### 2.5 Raw string
@@ -87,7 +87,7 @@ let shader = r"vec3 p = position;";
 
 - 逻辑与/或只有 `&&` / `||`；单独的 `&` / `|` 会报错并提示改用 `&&` / `||`。
 - 语句分隔：**表达式语句、`let` / `var` / `return` / `import` 语句必须以 `;` 结尾**。缺分号报错（实机）：`expected \`;\` after expression; found \`}\``；`import` 缺分号报 `expected \`;\` after import; found \`fn\``。
-- 探测命令：`target\debug\wang.exe run examples\hello.wang`（带分号可运行）；把函数体内 `io.println(...)` 后的 `;` 删掉复跑即见上述缺分号报错。
+- 探测命令：`target\debug\wang.exe run examples\hello.wang`（带分号可运行）；把函数体内 `Io.Println(...)` 后的 `;` 删掉复跑即见上述缺分号报错。
 
 ## 3. 关键字表
 
@@ -148,10 +148,10 @@ let shader = r"vec3 p = position;";
 | 写法 | 说明 |
 |---|---|
 | `[T]` | 定长风格数组，字面量 `[1, 2, 3]` |
-| `List<T>` | 可变列表，`list.new()` 构造 |
-| `Map<K, V>` | 键值映射，`map.new()` 构造 |
-| `Set<T>` | 去重集合，`set.new()` 构造 |
-| `Queue<T>` | 先进先出队列，`queue.new()` 构造 |
+| `List<T>` | 可变列表，`List.New()` 构造 |
+| `Map<K, V>` | 键值映射，`Map.New()` 构造 |
+| `Set<T>` | 去重集合，`Set.New()` 构造 |
+| `Queue<T>` | 先进先出队列，`Queue.New()` 构造 |
 | `ReadOnlyList<T>` | 只读列表契约；`List<T>` / `[T]` 可赋值进来，拒绝 `push/pop/set/insert/remove/clear` |
 | `ReadOnlyMap<K, V>` | 只读映射契约；`Map<K, V>` 可赋值进来，拒绝 `set/remove/clear` |
 | `ReadOnlySet<T>` | 只读集合契约；`Set<T>` 可赋值进来，拒绝 `add/remove/clear` |
@@ -162,6 +162,7 @@ let shader = r"vec3 p = position;";
 - 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
 - 泛型类支持 `class Box<T>` / `class Pair<T, U>`，泛型函数支持 `fn identity<T>(value: T) -> T`；解释器与 AOT 都按类型擦除执行；泛型字段/参数/返回值在检查期视为 `any`。
 - 泛型函数的类型实参由调用实参推断，不支持显式 `identity<int>(...)` 写法；类型参数约束与单态化仍为 `[planned]`；内置容器 `List/Map/Set/Queue` 有独立类型参数。
+- 所有权句柄类型 `rc<T>` / `arc<T>` / `weak<T>` / `arenaref<T>` 有独立类型参数；`rc<T>` 不能隐式传给 `arc<T>` 形参（检查期报错）。语义见 [`ownership.md`](./ownership.md)。
 
 ```wang
 class Box<T> {
@@ -182,22 +183,32 @@ fn first<T, U>(left: T, right: U) -> T {
 
 fn main() {
     let b: Box<int> = new Box { value: 42 };
-    io.println(b.get());
-    io.println(identity(42));
-    io.println(first(7, "ignored"));
+    Io.Println(b.get());
+    Io.Println(identity(42));
+    Io.Println(first(7, "ignored"));
 
-    let xs: List<int> = list.new();
-    let m: Map<string, int> = map.new();
+    let xs: List<int> = List.New();
+    let m: Map<string, int> = Map.New();
 }
 ```
 
-### 4.4 指针 `[planned]`
+### 4.4 指针
 
-Go 风格指针 `*T`、取址 `&value`、解引用 `*pointer` 与 `new(T)` **尚未实现**，不得在文档、库 API 或发布说明里写成可用。
+分两类，别混：
 
-这不是补一条语法就能完成：Wang 现状是 GC 管理、无 `nil` 的语言，指针要同时回答四个问题——本地变量取址后的生命周期、`nil` 如何表示、GC 如何追踪指向栈/堆的引用、AOT/Wasm 三后端如何保持一致。直接把 Go 指针语义塞进现有 VM 会产生“写指针不改变原变量”之类的假语义。
+**`ptr`（FFI 用，`[partial]`）** —— 裸地址，只为调 DLL 存在：
 
-在指针模型定稿前，推荐用 `class` 的引用语义承载共享可变对象；需要显式可空时用 `Option<T>` 风格的类或哨兵值。指针设计属于独立规格，落地前保持 `[planned]`。
+- 类型名 `ptr`，空指针写作 `ptr()`（值为 0）
+- 设计用途只有一条：把地址交给 `extern "xxx.dll"` 里的函数，或从 COM 对象读 vtable 槽
+- 计划中的配套内置（`Ptr.Alloc/free/add/cast/is_null/load_i32/store_i32/load_i64/store_i64/load_f64/store_f64/load_ptr/store_ptr`）**尚未全部接线**，当前状态见 `docs/ffi.md`；未接线的函数调用必须报错，不得静默返回 0
+- 生命周期由调用方负责，编译器不跟踪；空指针解引用必须显式报错
+- **只能出现在 FFI 绑定层文件**（`*_bindings.wang`），业务代码不得出现裸指针运算（见 `docs/readability.md` R5）
+
+**Go 风格指针 `*T`（`[planned]`）** —— 取址 `&value`、解引用 `*pointer`、`new(T)` **尚未实现**，不得在文档、库 API 或发布说明里写成可用。
+
+这不是补一条语法就能完成：指针要同时回答四个问题——本地变量取址后的生命周期、空值如何表示、运行时如何追踪指向栈/堆的引用、AOT/Wasm 多后端如何保持一致。直接把 Go 指针语义塞进现有 VM 会产生"写指针不改变原变量"之类的假语义。
+
+在 `*T` 模型定稿前，推荐用 `class` 的引用语义承载共享可变对象；需要显式可空时用 `Option<T>` 风格的类或哨兵值。`*T` 设计属于独立规格，落地前保持 `[planned]`。
 
 ### 4.5 `any` 动态类型 `[implemented]`
 
@@ -207,7 +218,7 @@ Go 风格指针 `*T`、取址 `&value`、解引用 `*pointer` 与 `new(T)` **尚
 - `any` 不能隐式流回具体类型：`let hp: int = boxed;` 是类型错误。
 - 下转必须显式 `as`：`let player = boxed as Player;`
 - 下转在运行时校验真实类型。类型不匹配时解释器、AOT、Wasm 都抛 `cannot cast ...`，不会静默变成 `0` 或空值。
-- 下转前可用 `reflect.type_of(value)` 或 `reflect.is_type(value, "Player")` 探测。
+- 下转前可用 `Reflect.TypeOf(value)` 或 `Reflect.IsType(value, "Player")` 探测。
 
 ```wang
 class Player {
@@ -216,17 +227,17 @@ class Player {
 
 fn main() {
     let boxed: any = new Player { name: "Neko" };
-    if (reflect.is_type(boxed, "Player")) {
+    if (Reflect.IsType(boxed, "Player")) {
         let player = boxed as Player;
-        io.println(player.name);
+        Io.Println(player.name);
     }
 
     let number: any = 41;
-    io.println((number as int) + 1);
+    Io.Println((number as int) + 1);
 }
 ```
 
-`reflect.is_type` 支持原始类型名、`List` / `Map` / `Set` / `Queue`、`ReadOnly*`、类名、接口名与 `"any"`。接口判断按类的 `implements` 声明，不做结构化匹配。
+`Reflect.IsType` 支持原始类型名、`List` / `Map` / `Set` / `Queue`、`ReadOnly*`、类名、接口名与 `"any"`。接口判断按类的 `implements` 声明，不做结构化匹配。
 
 泛型内部的类型擦除占位符是 `Type::TypeParam`，与用户可见的 `any` 分离；泛型函数/类仍按原语义双向兼容，不会因为 `any` 严格化而破坏。
 
@@ -244,11 +255,11 @@ fn average(values: ReadOnlyList<int>) -> float64 {
 }
 
 fn main() {
-    let xs: List<int> = list.new();
+    let xs: List<int> = List.New();
     xs.push(10);
     xs.push(20);
     let view: ReadOnlyList<int> = xs;
-    io.println(average(view));
+    Io.Println(average(view));
 }
 ```
 
@@ -257,6 +268,44 @@ fn main() {
 - `push/pop/set/insert/remove/clear` 在只读类型上直接编译错误：`mutates a ReadOnlyList`。
 - `ReadOnlyMap` 保留 `len/get/get_or/has/keys/values`；`ReadOnlySet` 保留 `len/has/values`。
 - 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
+
+### 4.7 没有 `enum` 时怎么表达"固定几个选项"
+
+Wang 没有 `enum`/标签联合。要在编译期收窄取值，**只有一种推荐写法**：用 `int` 常量 + 具名函数做边界，不要用裸字符串分发。
+
+```wang
+// 轴：0 = X, 1 = Y, 2 = Z
+fn axis_name(axis: int) -> string {
+    if (axis == 0) { return "x"; }
+    if (axis == 1) { return "y"; }
+    if (axis == 2) { return "z"; }
+    throw "axis out of range: " + int_text(axis);
+}
+
+fn axis_ok(axis: int) -> bool {
+    return axis >= 0 && axis <= 2;
+}
+```
+
+调用侧先 `axis_ok(a)` 再进入业务，越界在函数入口显式 `throw`。**代价要说清**：字符串轴名（`"x"`/`"y"`/`"z"`）没有编译期校验，拼错要到运行期才炸——这是当前没有 `enum` 的真实短板，不要用"约定"糊过去。
+
+### 4.8 数值网格吸附的惯用写法
+
+浮点吸附到 0.5 网格（编辑器 gizmo、关卡摆放都用这个）：
+
+```wang
+fn snap(v: float64, step: float64) -> float64 {
+    let q = v / step;
+    let r = Math.Round(q);
+    return r * step;
+}
+
+fn snap_half(v: float64) -> float64 {
+    return snap(v, 0.5);
+}
+```
+
+注意：`Math.Round` 在 AOT 侧已接线（见 `docs/aot-cranelift.md`），解释器与 native 逐值一致；**不要用 `(v * 2) as int64` 取整再除**，负数的截断方向与 `round` 不同，会产生 -0.5 的漂移。
 
 ## 5. 声明
 
@@ -463,11 +512,11 @@ y %= 2;
 
 ```wang
 if x > 0 {
-    io.println("positive");
+    Io.Println("positive");
 } else if x == 0 {
-    io.println("zero");
+    Io.Println("zero");
 } else {
-    io.println("negative");
+    Io.Println("negative");
 }
 ```
 
@@ -521,7 +570,7 @@ fn identity(x: int) -> int {
 ```wang
 {
     let t = 1;
-    io.println(t);
+    Io.Println(t);
 }
 ```
 
@@ -641,7 +690,7 @@ import mylib;
 import "helper.wang" as h;
 
 fn main() {
-    io.println(h.double(6));
+    Io.Println(h.double(6));
     let p = new h.Point { x: 1.0, y: 2.0 };
 }
 ```
@@ -650,12 +699,12 @@ fn main() {
 
 - 入口函数为 `fn main()`，两种合法签名：
   - `fn main()`：无参数。
-  - `fn main(args: [string])`：接收命令行参数（`wang run -- arg1 arg2` 传入，运行期经 `os.args()` 可取）。
+  - `fn main(args: [string])`：接收命令行参数（`wang run -- arg1 arg2` 传入，运行期经 `Os.Args()` 可取）。
 - 解释器 `Vm::run` 返回 int 退出码；`main` 签名不合法时报 `` `main` must take zero parameters or one `[string]` parameter ``；入口模块找不到 `main` 时报 `` no `fn main()` found in the entry module ``。
 
 ```wang
 fn main(args: [string]) {
-    io.println("argc={args.len()}");
+    Io.Println("argc={args.len()}");
 }
 ```
 
@@ -665,15 +714,15 @@ fn main(args: [string]) {
 
 | 函数 | 用途 |
 |---|---|
-| `reflect.type_of(value)` | 返回值的运行时类型名（字符串） |
-| `reflect.kind(target)` | 返回目标种类：`type` / `method` / 其他 |
-| `reflect.fields(target)` | 返回类型字段名数组 |
-| `reflect.field_type(target, field)` | 返回指定字段的类型名 |
-| `reflect.annotations(target)` | 返回目标挂的注解名数组 |
-| `reflect.has(target, anno)` | 是否存在某注解（bool） |
-| `reflect.get(target, anno, key)` | 取注解命名参数的值（字符串）；`"value"` 回退到首个位置参数 |
+| `Reflect.TypeOf(value)` | 返回值的运行时类型名（字符串） |
+| `Reflect.Kind(target)` | 返回目标种类：`type` / `method` / 其他 |
+| `Reflect.Fields(target)` | 返回类型字段名数组 |
+| `Reflect.FieldType(target, field)` | 返回指定字段的类型名 |
+| `Reflect.Annotations(target)` | 返回目标挂的注解名数组 |
+| `Reflect.Has(target, anno)` | 是否存在某注解（bool） |
+| `Reflect.Get(target, anno, key)` | 取注解命名参数的值（字符串）；`"value"` 回退到首个位置参数 |
 
-> 源码另提供 `reflect.field_annotations(target, field)` 与 `reflect.field_get(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
+> 源码另提供 `Reflect.FieldAnnotations(target, field)` 与 `Reflect.FieldGet(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
 
 反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。
 
@@ -685,9 +734,9 @@ class Player {
 }
 
 fn main() {
-    io.println(reflect.kind("Player"));              // type
-    io.println(reflect.get("Player", "component", "priority"));
-    io.println(reflect.has("Player", "component")); // true
+    Io.Println(Reflect.Kind("Player"));              // type
+    Io.Println(Reflect.Get("Player", "component", "priority"));
+    Io.Println(Reflect.Has("Player", "component")); // true
 }
 ```
 
@@ -700,27 +749,27 @@ fn main() {
 
 ```wang
 fn worker(msg: string) {
-    io.println("coro {msg}");
+    Io.Println("coro {msg}");
 }
 
 fn main() {
     wang func worker("hi");
-    io.println("main continues");
+    Io.Println("main continues");
 }
 ```
 
 边界与已知约束：
 
 - 实现分两套调度：
-  - native：可增长的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。初始 worker 数取 `available_parallelism()`，至少 1；协程在 `task.join` 阻塞时按需扩容，上限 1024。
-  - wasm32：单线程协作式任务队列，`wang func` 只入队；`time.sleep_ms`、`thread.yield_now()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
+  - native：可增长的工作线程池（M:N），`wang func` 只提交任务，任务数可大于 worker 数；每个任务新建独立 `Vm`，主流程退出前等待全部任务。初始 worker 数取 `available_parallelism()`，至少 1；协程在 `Task.Join` 阻塞时按需扩容，上限 1024。
+  - wasm32：单线程协作式任务队列，`wang func` 只入队；`Time.SleepMs`、`Thread.YieldNow()` 与程序退出时排空队列，任务按 FIFO 运行到完成，不抢占、不并行。
 - **native 不保证调度顺序**：协程与主流程、协程彼此之间的输出顺序取决于 worker 调度；`examples/coroutine.wang` 中两个 worker 的 tick 可能交错。wasm 下顺序固定为入队顺序。
-- **执行模型是运行到完成**：`time.sleep_ms` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或通用阻塞感知扩容。`task.join` 是唯一会主动扩容的阻塞点。
+- **执行模型是运行到完成**：`Time.SleepMs` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或通用阻塞感知扩容。`Task.Join` 是唯一会主动扩容的阻塞点。
 - worker 内 panic 会被捕获并打印 `[wang] a coroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
 - 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
 - 仅支持 Wang 代码内的自由函数；不能 `wang func` 一个 `extern fn`。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
 - 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `wang func` 创建逻辑协程。
-- 线程信息命名空间：`thread.id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`thread.available_parallelism()`（native 返回池大小；wasm 恒为 1）、`thread.yield_now()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
+- 线程信息命名空间：`Thread.Id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`Thread.AvailableParallelism()`（native 返回池大小；wasm 恒为 1）、`Thread.YieldNow()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
 
 ### 12.1 Channel、Task 与协作取消 `[implemented]`（解释器 / wasm）
 
@@ -732,11 +781,11 @@ fn worker(ch: Channel<int>) {
 }
 
 fn main() {
-    let ch: Channel<int> = channel.create(1);
-    let task: Task = task.launch(worker, ch);
+    let ch: Channel<int> = Channel.Create(1);
+    let task: Task = Task.Launch(worker, ch);
     let value = ch.receive();
-    let completed = task.join();
-    io.println("{value} {completed}");
+    let completed = Task.Join();
+    Io.Println("{value} {completed}");
 }
 ```
 
@@ -744,9 +793,9 @@ fn main() {
 
 | 成员 | 语义 |
 |---|---|
-| `channel.create(capacity)` / `channel.buffered(capacity)` | 有界通道，容量至少 1 |
-| `channel.unlimited()` | 近似无界（容量 1,000,000） |
-| `channel.rendezvous()` | 当前按容量 1 实现，不是严格同步交接 |
+| `Channel.Create(capacity)` / `Channel.Buffered(capacity)` | 有界通道，容量至少 1 |
+| `Channel.Unlimited()` | 近似无界（容量 1,000,000） |
+| `Channel.Rendezvous()` | 当前按容量 1 实现，不是严格同步交接 |
 | `send(v)` / `sendBlocking(v)` | 队列满时阻塞，直到可写或被取消 |
 | `trySend(v) -> bool` | 不阻塞；失败返回 `false` |
 | `receive()` / `recv()` | 队列空时阻塞；关闭且空时报错 |
@@ -754,8 +803,8 @@ fn main() {
 | `receiveOr(fallback)` | 无数据时返回默认值 |
 | `close()` | 关闭发送端；已关闭仍可读完剩余值 |
 | `isClosed()` / `isClosedForSend()` / `isClosedForReceive()` | 关闭状态 |
-| `len()` / `size()` / `capacity()` | 当前长度与容量 |
-| `channel.select([a, b, ...])` | 返回第一个就绪通道的下标；只报告就绪，不消费值 |
+| `Len()` / `size()` / `capacity()` | 当前长度与容量 |
+| `Channel.Select([a, b, ...])` | 返回第一个就绪通道的下标；只报告就绪，不消费值 |
 
 通道可跨协程传参，也可放进 `[Channel<int>]` 数组。负载支持标量、字符串、数组，以及 `Channel` / `Task` / `CancellationToken` 句柄；普通 `class`、`Map`、`Set` 仍不能跨协程传递。
 
@@ -763,8 +812,8 @@ fn main() {
 
 | 成员 | 语义 |
 |---|---|
-| `task.launch(fn, args...)` | 启动一个任务，返回 `Task` |
-| `task.launch_with(token, fn, args...)` | 绑定取消令牌后启动 |
+| `Task.Launch(fn, args...)` | 启动一个任务，返回 `Task` |
+| `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
 | `cancel() -> bool` | 请求取消；已完成或已取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，被取消 `false` |
 | `isDone()` | 已结束（正常或被取消） |
@@ -773,21 +822,21 @@ fn main() {
 
 **CancellationToken**
 
-`cancel.token()` / `cancellation.token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消全部生效。
+`Cancel.Token()` / `Cancellation.Token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消全部生效。
 
 **取消语义**
 
 - 协作式取消：worker VM 在执行语句、`while` / `for` 循环、阻塞的 `Channel.send` / `receive` 时检查取消标志；不抢占、不强制终止任意指令。
-- 纯计算且没有任何语句边界的死循环无法被立即打断；在循环体里放 `time.sleep_ms(1)` 或任意语句即可获得检查点。
+- 纯计算且没有任何语句边界的死循环无法被立即打断；在循环体里放 `Time.SleepMs(1)` 或任意语句即可获得检查点。
 - 被取消的任务不打印协程失败日志；`join()` 返回 `false`。
 - wasm 单线程：`join()` 会先排空协作队列；若任务仍无法推进则报“would block”，不会卡死浏览器。`receive()` 在无数据且无可运行协程时同样报错，而不是死等。
 
 **边界**
 
-- `task.launch` 接受模块级函数引用；匿名闭包尚未支持。
+- `Task.Launch` 接受模块级函数引用；匿名闭包尚未支持。
 - native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
 - Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
-- Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `task.launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。仍不支持的语言构造返回结构化的 `UnsupportedFeature`：`--backend auto` 会打印一行原因并显式降级到自包含 VM 包（`--backend vm`），`--backend native` 直接失败，不会静默产出解释器级产物。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
+- Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `Task.Launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。仍不支持的语言构造返回结构化的 `UnsupportedFeature`：`--backend auto` 会打印一行原因并显式降级到自包含 VM 包（`--backend vm`），`--backend native` 直接失败，不会静默产出解释器级产物。`build-cpp`（wang2cpp）已生成这些运行时类型：`Channel` 用互斥锁 + 条件变量，`Task` 复用工作线程池，循环与阻塞通道操作带协作取消检查。
 
 ## 13. 异步 async/await
 
@@ -825,8 +874,8 @@ async fn main() {
     let seed = new Player { id: 0, name: "seed" };
     let player = await seed.load(42);
     let score = await fetch_score(player.id);
-    io.println("player = {player.name}, score = {score}");
-    io.println("async/await ok");
+    Io.Println("player = {player.name}, score = {score}");
+    Io.Println("async/await ok");
 }
 ```
 
@@ -875,7 +924,7 @@ error: `await` is only allowed inside an `async fn`
 
 ### 15.1 现状（截至 2026-12-06 构建实测）
 
-当前运行时容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理，并配一个线程本地 trial-deletion 循环收集器：登记 `Array/List/Map/Set/Queue/Obj` 的 `Weak`，按 `Rc::strong_count - 1` 与内部边计数判定根，标记可达对象后清空不可达环容器。`gc.collect()` 可显式触发，分配计数达到 4096 时自动清扫一次；若发现存活容器正被借用，本轮整体跳过，避免误清 live child。无环对象仍由引用计数即时回收；不压缩、不移动对象，也不宣称 tracing GC。
+当前运行时容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理：无环垃圾在最后一个强引用释放时即时析构。S0 已拆除 trial-deletion 循环收集器、4096 次分配阈值自动清扫与 `gc.collect` 内置函数；运行时不扫描栈/堆引用、不做 mark-sweep、不移动或压缩对象。互相引用形成的环是设计内泄漏，存活至进程结束；环策略属后续所有权/arena 切片。
 
 ### 15.2 目标模型（`[planned]`）
 
@@ -893,7 +942,7 @@ error: `await` is only allowed inside an `async fn`
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
-| `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`task.join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
+| `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`Task.Join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
 | `async/await` | `[implemented]`（语法 + 确定性求值） | `async fn`（含类内方法）、`await expr`、嵌套 await、`async fn main` 可用；`await` 仅 async 上下文合法；并发仍用 `wang func`；状态机 / 调度器 / 取消 / 组合子 `[planned]`，见 §13 |
 | AOT / wang2cpp（native） | `[implemented]`（native） | `wang build-cpp` 产出可执行文件并跑通 hello/class/coroutine/tour/gc/interface/logging 七类；确定性输出逐字节一致、logging 去时间戳、coroutine 按事件集合比对，见 [`./aot.md`](./aot.md)。`wang build-bin` 默认走 Cranelift AOT（核心子集），`--vm` 保留旧运行时包 |
 | Wasm 目标 | `[implemented]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
@@ -905,7 +954,7 @@ error: `await` is only allowed inside an `async fn`
 | JSON / YAML | `[implemented]` | serde_json / serde_yaml |
 | 泛型容器 List/Map/Set/Queue | `[implemented]` | `types.rs` + `builtins.rs` |
 | 用户自定义泛型 | `[implemented]（擦除）` | `class Box<T>` / `Pair<T, U>` 与 `fn identity<T>` 解释器/AOT 类型擦除；约束/单态化未实现 |
-| 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数 + trial-deletion 循环回收（`gc.collect` / 4096 次分配自动清扫）；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
+| 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数即时回收，无收集器；环引用为设计内泄漏；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
 | LSP / 语法服务器 | `[planned]` | 暂无 |
 
 ## 17. 扩展方法与集合查询
@@ -929,8 +978,8 @@ fn shout(text: string) -> string {
 
 fn main() {
     let p = new Player { name: "Neko" };
-    io.println(p.greet());
-    io.println("wang".shout());
+    Io.Println(p.greet());
+    Io.Println("wang".shout());
 }
 ```
 
@@ -958,15 +1007,15 @@ fn square(n: int) -> int {
 }
 
 fn main() {
-    let xs: List<int> = list.new();
+    let xs: List<int> = List.New();
     xs.push(1);
     xs.push(2);
     xs.push(3);
     xs.push(4);
     let evens = xs.where(is_even);
-    io.println(evens);
-    io.println(evens.map(square));
-    io.println(xs.count(is_even));
+    Io.Println(evens);
+    Io.Println(evens.map(square));
+    Io.Println(xs.count(is_even));
 }
 ```
 

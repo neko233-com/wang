@@ -41,9 +41,24 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/fs.wang"),
     },
     BuiltinPackage {
+        name: "io",
+        version: "0.1.0",
+        source: include_str!("../stdlib/io.wang"),
+    },
+    BuiltinPackage {
         name: "os",
         version: "0.1.0",
         source: include_str!("../stdlib/os.wang"),
+    },
+    BuiltinPackage {
+        name: "sync",
+        version: "0.1.0",
+        source: include_str!("../stdlib/sync.wang"),
+    },
+    BuiltinPackage {
+        name: "server",
+        version: "0.1.0",
+        source: include_str!("../stdlib/server.wang"),
     },
 ];
 
@@ -70,7 +85,10 @@ mod tests {
         assert!(lookup("cli").is_some());
         assert!(lookup("stopwatch").is_some());
         assert!(lookup("fs").is_some());
+        assert!(lookup("io").is_some());
         assert!(lookup("os").is_some());
+        assert!(lookup("sync").is_some());
+        assert!(lookup("server").is_some());
         assert!(lookup("redis").is_none());
         for package in PACKAGES {
             assert!(!package.source.trim().is_empty(), "{}", package.name);

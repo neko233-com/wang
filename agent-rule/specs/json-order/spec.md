@@ -1,0 +1,46 @@
+# json-order 规格（有序 JSON 对象模型）
+
+## 背景
+
+旧 `json.*` 内建走 `serde_json::Value`：对象在解析期进入 `serde_json::Map`（默认 `BTreeMap`，按键排序），插入序已丢失；wang2cpp 侧对象用 `std::map<std::string, WValue>`，同样排序。本规格定义独立的保序 JSON 模型，作为后续替换旧 json 表面的前提。
+
+本轮（第 1+2 步）只落地解释器侧独立容器与单测；旧 `json.*` 行为不变，避免一次性大改冲掉既有基线。
+
+## 状态矩阵
+
+| 能力 | 解释器 | wang2cpp | Cranelift native |
+|---|---|---|---|
+| 有序对象容器 `WangJson`（`Vec<(String, WangJson)>`） | [implemented] `crates/wang-core/src/json_order.rs` | [blocked] 待对齐（仍 `std::map` 排序） | [blocked] 待对齐（native `WangMap.entries[]` 已保序，需接入同一 ABI） |
+| `parse` 保留文本键序 | [implemented] | [blocked] | [blocked] |
+| `keys()` 插入序 | [implemented] | [blocked] | [blocked] |
+| `stringify` 插入序 + 转义/数字口径 | [implemented] | [blocked] | [blocked] |
+| 三端 `stringify` 逐字节一致 | [planned] 待三端对齐后用 `scripts/json-parity.ps1` 比对 | [planned] | [planned] |
+
+## 数据模型 MUST
+
+- 对象载荷为有序键值对序列 `Vec<(String, WangJson)>`；不使用任何排序映射（`BTreeMap` / `std::map` / 哈希表按键重排）。
+- `set(key, value)`：已存在的键保持原位替换；新键追加到末尾。
+- `remove(key)`：按键删除并保持其余成员相对顺序。
+- `keys()` 返回顺序 = 插入序；`get(key)` 线性查找。
+- 标量：`Null` / `Bool` / `Int(i64)` / `Float(f64)` / `Str` / `Array` / `Object`。
+
+## 序列化口径 MUST（三端共用）
+
+- 对象成员、数组元素按存储顺序输出，紧凑无空白。
+- 字符串转义：`"` → `\"`；`\` → `\\`；`\n` → `\n`；`\t` → `\t`；`\r` → `\r`；其余控制字符（`< 0x20`）→ `\u00XX`（大写四位十六进制）。
+- 非 ASCII 字符原样以 UTF-8 输出，不做 `\uXXXX` 转义。
+- 数字：`Int` 输出整数字面量，无小数点；`Float` 用最短往返表示（Rust `format!("{}", f64)` 口径）。
+- 往返幂等：`stringify(parse(text))` 规范化后再 parse、再 stringify 结果一致。
+
+## 解析 MUST
+
+- `parse` 按文本出现顺序记录对象成员，不排序、不去重（重复键取最后出现的值，位置按首次出现）。
+- 数字无 `.`/`e`/`E` 记为 `Int`，否则记为 `Float`。
+- 支持转义 `\" \\ \/ \n \t \r \uXXXX`；非法输入返回错误，不 panic。
+
+## 边界 / 不做
+
+- 本轮不把 `Value::Json` 切换到 `WangJson`；旧 `json.*` 与既有 serde 行为保持不变。
+- 不开全局 `serde_json` `preserve_order` feature（边界禁止改 `Cargo.toml` serde 配置）。
+- 未接入 Wang 语言内建命名空间；容器当前为 Rust 侧独立模块，经集成测试验证。
+- 三端字节比对、native 字段句柄绑定到日志记录器，属后续步骤。

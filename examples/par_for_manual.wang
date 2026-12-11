@@ -1,0 +1,51 @@
+// Manual parallel-for: split an index range across workers by chunk,
+// rendezvous through a channel. No `par_for` builtin yet (see docs/sync.md).
+//
+//   wang run examples/par_for_manual.wang
+
+import os;
+
+fn chunk_worker(lo: int64, hi: int64, ch: Channel<int>) {
+    var acc: int64 = 0;
+    var i: int64 = lo;
+    while i < hi {
+        acc += i;
+        i += 1;
+    }
+    ch.Send(acc);
+}
+
+fn main() {
+    var n: int64 = 1000000;
+    var w: int64 = 8;
+    var chunk: int64 = n / w;
+
+    // serial baseline
+    var s0: int64 = os.now_ms();
+    var serial: int64 = 0;
+    var i: int64 = 0;
+    while i < n {
+        serial += i;
+        i += 1;
+    }
+    var serial_ms: int64 = os.now_ms() - s0;
+
+    // parallel chunk split
+    let ch: Channel<int> = Channel.Create(8);
+    var p0: int64 = os.now_ms();
+    var k: int64 = 0;
+    while k < w {
+        let t: Task = Task.Launch(chunk_worker, k * chunk, (k + 1) * chunk, ch);
+        k += 1;
+    }
+    var total: int64 = 0;
+    k = 0;
+    while k < w {
+        total += ch.Receive();
+        k += 1;
+    }
+    var parallel_ms: int64 = os.now_ms() - p0;
+
+    Io.Println("serial={serial} parallel={total} match={serial == total}");
+    Io.Println("serial_ms={serial_ms} parallel_ms={parallel_ms} workers={w}");
+}

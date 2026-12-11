@@ -25,7 +25,7 @@
 目标契约：标注 `@component` 的 class SHALL 被引擎识别为组件类型；引擎维护实体 ID 到组件实例集合的注册表，提供按类型查询、挂载与卸载组件的运行时入口。
 
 - 依据：当前 `Value::Obj` 仅持有字段表与类名；`Reflection.types` 已保留 `@component` 注解（annotations-reflection R4），但无运行期注册表
-- 约束 1：组件身份与字段读取 MUST 基于 `reflect.fields` / `reflect.field_type` / `reflect.field_get`，不得假定编译器生成专门的实体表示。
+- 约束 1：组件身份与字段读取 MUST 基于 `Reflect.Fields` / `Reflect.FieldType` / `Reflect.FieldGet`，不得假定编译器生成专门的实体表示。
 - 约束 2：组件实例生命周期与 [`../gc-memory/spec.md`](../gc-memory/spec.md) R4 的根集规则对齐：注册表视为 GC 根。
 - 约束 3：`@component` 参数（如 `order`、`priority`）的键名与默认值规则尚未定稿。
 
@@ -37,7 +37,7 @@
 目标契约：标注 `@system(phase = "update", order = 1)` 的函数 SHALL 按阶段（如 `init` / `update` / `late_update` / `render`）分桶，桶内按 `order` 升序每帧调用；无 `order` 时取默认值。
 
 - 依据：annotations-reflection R3 的命名参数回退规则；当前解释器只支持按需调用函数，无帧循环调度器
-- 约束 1：阶段名与排序参数 MUST 通过 `reflect.get("fn", "system", "phase")` / `reflect.get(..., "order")` 读取；参数缺失的回退规则在落地 changes 中定义。
+- 约束 1：阶段名与排序参数 MUST 通过 `Reflect.Get("fn", "system", "phase")` / `Reflect.Get(..., "order")` 读取；参数缺失的回退规则在落地 changes 中定义。
 - 约束 2：系统函数当前 MUST 为自由函数（与 [`../coroutines/spec.md`](../coroutines/spec.md) R2 的启动目标限制一致）；方法形式的系统支持属于后续扩展。
 - 约束 3：系统执行顺序 MUST 可判定：同阶段同 order 的顺序由注册顺序决定，不依赖 HashMap 遍历次序。
 
@@ -48,7 +48,7 @@
 
 目标契约：标注 `@replicated(rate = 20)` 的字段或组件 SHALL 被标记为网络复制属性；`rate` 为每秒同步次数，引擎按节流频率收集变化并下发。
 
-- 依据：字段级注解已可经 `reflect.field_annotations` / `reflect.field_get` 读取（annotations-reflection R6）；当前无网络同步通道
+- 依据：字段级注解已可经 `Reflect.FieldAnnotations` / `Reflect.FieldGet` 读取（annotations-reflection R6）；当前无网络同步通道
 - 约束 1：复制元数据只读自反射；字段不存在于组件定义时 MUST 被诊断而非静默忽略。
 - 约束 2：复制值 MUST 走 [`../stdlib-serialization/spec.md`](../stdlib-serialization/spec.md) 的 json 值模型；不可序列化类型（Map/Set/Queue 原生容器）的复制规则待定。
 - 约束 3：当前无客户端/服务端身份划分，`rate` 取值校验（0、负、非整数）规则未定义。

@@ -1,0 +1,92 @@
+// wang-server — threaded TCP server + length-prefixed binary RPC client.
+//
+// Concurrency model (interpreter): one acceptor OS thread + one worker OS thread
+// per live connection. Readiness multiplexing (epoll / IOCP / kqueue) is
+// **[planned]**; thread count grows with the connection count, so very large
+// fan-out is the documented boundary (see docs/server.md).
+//
+// The language itself has **no async scheduler**: `async fn` / `await` evaluate
+// synchronously. This package does not add one.
+//
+// Wire format (binary, length-prefixed, no JSON, no middle string):
+//   frame = u32 LE payload_len | payload
+// Payloads travel as byte[] / memview straight through the zero-copy socket path.
+
+// ---- server lifecycle -------------------------------------------------------
+
+pub fn bind(addr: string) -> int64 {
+    return Sys.ServerBind(addr);
+}
+
+pub fn start(handle: int64, mode: string) -> void {
+    Sys.ServerStart(handle, mode);
+}
+
+pub fn shutdown(handle: int64, drain_ms: int64) -> int64 {
+    return Sys.ServerShutdown(handle, drain_ms);
+}
+
+pub fn count(handle: int64) -> int64 {
+    return Sys.ServerCount(handle);
+}
+
+/// Bound local address of the server, e.g. `127.0.0.1:51234`.
+pub fn addr(handle: int64) -> string {
+    return Sys.ServerAddr(handle);
+}
+
+/// Count of worker threads the OS refused to spawn (commit / thread limit).
+pub fn failures(handle: int64) -> int64 {
+    return Sys.ServerFailures(handle);
+}
+
+// ---- frame codec helpers ----------------------------------------------------
+
+/// Wrap `payload` in a length-prefixed frame (`u32 LE len | payload`).
+pub fn frame(payload: bytes) -> bytes {
+    return Sys.ServerFrame(payload);
+}
+
+/// Read the `u32 LE` length from a 4-byte header buffer.
+pub fn frame_len(header: bytes) -> int64 {
+    return Sys.ServerFrameLen(header);
+}
+
+/// Pack two i64 as 16 bytes of little-endian pair (`add` RPC params).
+pub fn pack_i64(a: int64, b: int64) -> bytes {
+    return Sys.ServerPackI64(a, b);
+}
+
+/// Read the first i64 little-endian from a reply buffer; 0 on a short buffer.
+pub fn unpack_i64(reply: bytes) -> int64 {
+    return Sys.ServerUnpackI64(reply);
+}
+
+// ---- RPC client -------------------------------------------------------------
+
+/// Length-prefixed binary RPC over an established TCP connection.
+///
+/// Payloads are byte[]/memview; the middle layer never builds a string.
+pub class RpcClient {
+    handle: int64;
+    head: bytes;
+
+    pub fn call(payload: bytes) -> bytes {
+        let f = Sys.ServerFrame(payload);
+        Net.TcpSendBytes(self.handle, f);
+        Net.TcpRecvInto(self.handle, self.head, 0, 4);
+        let n = Sys.ServerFrameLen(self.head);
+        let reply: bytes = Bytes.New(n as int32);
+        Net.TcpRecvInto(self.handle, reply, 0, n as int32);
+        return reply;
+    }
+
+    pub fn close() -> void {
+        Net.Close(self.handle);
+    }
+}
+
+pub fn rpc_client(addr: string) -> RpcClient {
+    let h = Net.TcpConnect(addr);
+    return new RpcClient { handle: h, head: Bytes.New(4) };
+}

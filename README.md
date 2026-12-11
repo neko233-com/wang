@@ -55,7 +55,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 5. **Multiple execution backends, one semantics.** The interpreter is the reference. AOT and Wasm must match it; differences are bugs, not “backend-specific behavior”.
 6. **Explicit platform boundaries.** If AOT or Wasm cannot lower a construct, the build prints the exact reason. `build-bin` then either fails or, for a native build without `--target`, falls back to the self-contained VM bundle; the fallback is always visible in stderr, never silent.
 7. **Small binaries matter.** The release CLI has an 8 MiB budget. Game clients and backend sidecars should not pay for a browser-sized runtime.
-8. **No hidden GC pauses.** The current runtime uses reference counting plus a trial-deletion cycle collector. The long-term direction is value types, ownership/borrowing, and arenas where possible.
+8. **No hidden GC pauses.** The current runtime is reference counted only, with no tracing or cycle collector; reference cycles are a documented leak. The long-term direction is value types, ownership/borrowing, and arenas where possible.
 
 ## Execution and packaging model
 
@@ -132,7 +132,7 @@ Implemented and exercised:
 - Uppercase names are public, lowercase names are module-private; explicit `pub` remains an escape hatch. Fields are public and directly accessible, with `readonly` for immutability after construction.
 - Built-in `stopwatch` package: chained start/stop/reset/restart, laps, seconds and float seconds.
 - `as` casts, string interpolation, raw strings, arrays.
-- Reference counting plus trial-deletion cycle collection; `gc.collect()` and an automatic threshold.
+- Reference counting for acyclic values; no tracing GC and no cycle collector. Reference cycles are a documented leak pending the ownership/arena model.
 
 Known language gaps:
 
@@ -206,7 +206,6 @@ The standard library is intentionally split by platform. See `docs/stdlib.md` fo
 | `crypto` | SHA-256/512, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, Base64, Hex | yes | yes | yes |
 | `compress` | gzip/zlib via Base64 | yes | yes | yes (stored DEFLATE) |
 | `http` | HTTP client + blocking HTTP/1.1 server (`http://`; TLS rejected in AOT) | yes | error | `[partial]` AOT `http://` client and `http.serve` |
-| `gc` | explicit cycle collection | yes | yes | yes |
 | `thread` | `id`, `available_parallelism`, `yield_now` | yes | yes (`0` / `1` / FIFO yield) | yes (`build-cpp`) |
 
 `uuid.new` / `uuid.v7` currently use the VM's process RNG, **not a CSPRNG**. Do not use them for secrets, tokens, or security-sensitive identifiers; CSPRNG-backed UUIDs are `[planned]`.

@@ -90,7 +90,7 @@ shared = { path = "../shared" }
 import utils;
 
 fn main() {
-    io.println(utils.answer());
+    Io.Println(utils.answer());
 }
 ```
 
@@ -258,7 +258,7 @@ wang clean
 
 | 命令 | 作用 | 状态（截至 2026-12-06 21:25 构建实测） |
 |---|---|---|
-| `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `os.args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
+| `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
 | `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend auto\|native\|vm` 选后端；`--vm` 为 `--backend vm` 旧别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
 | `wang build-cpp [PATH]` | wang2cpp 生成 C++ 并链接原生可执行文件 | `[implemented]`（native）；`--emit-cpp` 可只出 `.cpp`，见 §8.3 |

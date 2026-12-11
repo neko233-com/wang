@@ -36,7 +36,7 @@ fn main() -> Result<(), Vec<Diagnostic>> {
     // 1. 装载并检查工程（单文件模式或包目录都可）
     let b = build(Path::new("examples/hello.wang"))?;
 
-    // 2. 构造 VM，宿主接标准输出；args 作为 os.args() 传入脚本
+    // 2. 构造 VM，宿主接标准输出；args 作为 Os.Args() 传入脚本
     let mut vm = Vm::new(StdHost::with_args(vec![]));
 
     // 3. 加载程序。第二个参数 preserve_hot 见 1.3
@@ -110,7 +110,7 @@ let value = vm.run_function(0, "score", args)?;
 
 ### 2.2 两个内置宿主
 
-- **`StdHost`** [implemented]：`StdHost::new()` 接进程 stdout/stderr/stdin；`StdHost::with_args(Vec<String>)` 用显式参数覆盖 `os.args()`。CLI `wang run` 用的就是它。
+- **`StdHost`** [implemented]：`StdHost::new()` 接进程 stdout/stderr/stdin；`StdHost::with_args(Vec<String>)` 用显式参数覆盖 `Os.Args()`。CLI `wang run` 用的就是它。
 - **`BufferHost`** [implemented]：`out` / `err` / `args` / `env_vars` / `now_ms` 均为 pub 字段；`take_out()` / `take_err()` 取出并清空捕获内容。`sleep_ms` 为空操作，`read_line` 返回 `None`。适合：
   - 自动化测试：跑脚本后断言 `buffer.out` 的内容；
   - 服务端沙箱：禁止真实文件/环境访问，输出进内存；
@@ -224,14 +224,14 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 |---|---|---|---|
 | `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]` 占位：已存储；`fs.*` 路径 capability 校验待 FS 车道落地 |
 | `allowed_modules` / `allowed_count` | 字符串数组 | 允许的包名白名单；空 = 仅内置包 | `[partial]` 占位：已存储；导入拦截待落地 |
-| `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`time.sleep_ms`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
+| `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`Time.SleepMs`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
 | `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
 
 ### 6.5 单线程 / WebGL 语义
 
 - `single_thread = 1` 时：`sleep_ms` 不再阻塞宿主线程，降级为空操作并在引擎侧记录一条违规；`read_line` 返回空；不读取进程环境变量。
 - 含 channel 的小程序在宿主模拟测试中跑通，事件顺序确定（测试 `single_thread_runs_channel_program_and_degrades_sleep`）。
-- **未落地** `[planned]`：wasm32 协作调度队列（`go` / `task.launch` 在浏览器单线程下的 FIFO 排空）；真 Unity WebGL 构建产物与 JS 宿主桥接 `[blocked]`，需要 wasm 目标链路补齐后实测。
+- **未落地** `[planned]`：wasm32 协作调度队列（`go` / `Task.Launch` 在浏览器单线程下的 FIFO 排空）；真 Unity WebGL 构建产物与 JS 宿主桥接 `[blocked]`，需要 wasm 目标链路补齐后实测。
 - 低分配：1000 次重复 `call` 后存活堆槽位与工作集不线性增长（测试 `repeated_calls_do_not_leak_heap`，实测数据见发布报告）。
 
 ### 6.6 Unity 接入步骤

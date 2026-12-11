@@ -8,6 +8,9 @@ pub enum TokenKind {
     Int(i64),
     Float(f64),
     Str(Vec<StrPart>),
+    /// `b"..."` byte literal; payload is the decoded UTF-8 text whose bytes
+    /// form the buffer (no interpolation).
+    BytesLit(String),
     Fn,
     Struct,
     Class,
@@ -79,6 +82,7 @@ impl TokenKind {
             TokenKind::Int(v) => format!("integer `{}`", v),
             TokenKind::Float(v) => format!("float `{}`", v),
             TokenKind::Str(_) => "string literal".to_string(),
+            TokenKind::BytesLit(_) => "byte literal".to_string(),
             TokenKind::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
         }
@@ -147,7 +151,7 @@ impl TokenKind {
             TokenKind::StarEq => "*=",
             TokenKind::SlashEq => "/=",
             TokenKind::PercentEq => "%=",
-            TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) => "",
+            TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) | TokenKind::BytesLit(_) => "",
             TokenKind::Eof => "",
         }
     }
@@ -323,6 +327,11 @@ impl Lexer {
         // Raw strings: r"..." / r#"..."# never interpolate and never process
         // escapes, which keeps JSON, YAML and shader snippets readable.
         let rest = self.tail(self.pos);
+        if rest.starts_with("b\"") {
+            self.bump();
+            self.lex_bytes_string(start);
+            return;
+        }
         if rest.starts_with("r\"") {
             self.bump();
             self.lex_raw_string(start, 0);
@@ -698,6 +707,81 @@ impl Lexer {
             parts.push(StrPart::Text(text));
         }
         self.push(TokenKind::Str(parts), start);
+    }
+
+    fn lex_bytes_string(&mut self, start: usize) {
+        self.bump(); // opening quote
+        let mut text = String::new();
+        loop {
+            let Some(ch) = self.peek() else {
+                self.error(
+                    Span::new(self.abs(start), self.abs(self.pos)),
+                    "unterminated byte literal",
+                );
+                break;
+            };
+            match ch {
+                '"' => {
+                    self.bump();
+                    break;
+                }
+                '\\' => {
+                    self.bump();
+                    let Some(esc) = self.bump() else {
+                        self.error(
+                            Span::new(self.abs(start), self.abs(self.pos)),
+                            "unterminated escape sequence",
+                        );
+                        break;
+                    };
+                    match esc {
+                        'n' => text.push('\n'),
+                        't' => text.push('\t'),
+                        'r' => text.push('\r'),
+                        '0' => text.push('\0'),
+                        '\\' => text.push('\\'),
+                        '"' => text.push('"'),
+                        '{' => text.push('{'),
+                        '}' => text.push('}'),
+                        'u' => {
+                            if self.peek() != Some('{') {
+                                self.error(self.span(start), "expected `{` after \\u");
+                            } else {
+                                self.bump();
+                                let hex_start = self.pos;
+                                while let Some(c) = self.peek() {
+                                    if c.is_ascii_hexdigit() {
+                                        self.bump();
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                let hex = self.slice(hex_start, self.pos).to_string();
+                                if self.peek() == Some('}') {
+                                    self.bump();
+                                }
+                                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                                    Some(c) => text.push(c),
+                                    None => self.error(self.span(start), "invalid unicode escape"),
+                                }
+                            }
+                        }
+                        other => {
+                            self.error(
+                                self.span(start),
+                                format!("unknown escape sequence `\\{}`", other),
+                            );
+                            text.push(other);
+                        }
+                    }
+                }
+                _ => {
+                    text.push(ch);
+                    self.bump();
+                }
+            }
+        }
+        self.push(TokenKind::BytesLit(text), start);
     }
 
     fn lex_symbol(&mut self, start: usize) {

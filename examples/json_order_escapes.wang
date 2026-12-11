@@ -1,0 +1,11 @@
+// json.order: escapes, non-ASCII text, arrays and booleans survive a
+// parse -> stringify round trip byte-for-byte.
+fn main() {
+    let src = r#"{"quote":"he said \"hi\"","tab":"a\tb","nl":"x\ny","emoji":"你好 🎮","arr":[1,2,3],"ok":true}"#;
+    let o = Json.Order.Parse(src);
+    let once = Json.Order.Stringify(o);
+    Io.Println(once);
+    let twice = Json.Order.Stringify(Json.Order.Parse(once));
+    Io.Println("stable:");
+    Io.Println(once == twice);
+}

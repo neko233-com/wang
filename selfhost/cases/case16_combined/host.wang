@@ -4,13 +4,13 @@ struct Bag {
     scores: Map<string, int64>;
 }
 fn total(b: Bag) -> int64 {
-    return b.xs.get(0) + b.scores.get(b.name);
+    return b.xs.Get(0) + b.scores.Get(b.name);
 }
 fn main() {
-    let xs: List<int64> = list.new();
-    xs.push(3);
-    let sc: Map<string, int64> = map.new();
-    sc.set("n", 9);
+    let xs: List<int64> = List.New();
+    xs.Push(3);
+    let sc: Map<string, int64> = Map.New();
+    sc.Set("n", 9);
     let bag = new Bag { name: "n", xs: xs, scores: sc };
-    io.println(to_string(total(bag)));
+    Io.Println(ToString(total(bag)));
 }

@@ -1,0 +1,51 @@
+// Gather write: io.writev (4 segments aggregated, one write_all) vs four
+// separate io.write calls. 500 rounds per arm; each round writes 4 KB.
+// Output: io-writev writev_ms=<ms> separate_ms=<ms> rounds=<n>
+import fs;
+import io as iof;
+
+fn main() {
+    let dir = fs.temp_dir("bench-writev");
+    let path = fs.join(dir, "gather.bin");
+
+    var seg: string = "";
+    var k: int64 = 0;
+    while k < 1024 {
+        seg += "x";
+        k += 1;
+    }
+    let buffers: List<string> = List.New();
+    buffers.Push(seg);
+    buffers.Push(seg);
+    buffers.Push(seg);
+    buffers.Push(seg);
+
+    let rounds: int64 = 500;
+
+    // Arm A: writev gather.
+    let w1 = iof.open(path, "w");
+    var t0 = Time.NowMs();
+    var i: int64 = 0;
+    while i < rounds {
+        iof.writev(w1, buffers);
+        i += 1;
+    }
+    w1.close();
+    let writev_ms = Time.NowMs() - t0;
+
+    // Arm B: four separate writes per round.
+    let w2 = iof.open(path, "w");
+    t0 = Time.NowMs();
+    i = 0;
+    while i < rounds {
+        iof.write(w2, seg);
+        iof.write(w2, seg);
+        iof.write(w2, seg);
+        iof.write(w2, seg);
+        i += 1;
+    }
+    w2.close();
+    let separate_ms = Time.NowMs() - t0;
+
+    Io.Println("io-writev rounds={rounds} writev_ms={writev_ms} separate_ms={separate_ms}");
+}

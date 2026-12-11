@@ -2,9 +2,9 @@ import cli;
 
 @test
 fn ansi_width_ignores_escape_codes() {
-    assert_eq(cli.visible_len(cli.red("error")), 5);
-    assert_eq(cli.strip_ansi(cli.bold(cli.green("ok"))), "ok");
-    assert_eq(cli.visible_len("你好"), 2);
+    AssertEq(cli.visible_len(cli.red("error")), 5);
+    AssertEq(cli.strip_ansi(cli.bold(cli.green("ok"))), "ok");
+    AssertEq(cli.visible_len("你好"), 2);
 }
 
 @test
@@ -13,18 +13,18 @@ fn table_renders_columns() {
     table.add_row(["Neko", "100"]);
     table.add_row(["Mika", "98"]);
     let text = table.render();
-    assert(text.contains("Neko"));
-    assert(text.contains("score"));
-    assert_eq(cli.visible_len(cli.pad_right("a", 4)), 4);
+    Assert(text.Contains("Neko"));
+    Assert(text.Contains("score"));
+    AssertEq(cli.visible_len(cli.pad_right("a", 4)), 4);
 }
 
 @test
 fn progress_and_spinner() {
     let bar = cli.progress(10, 20, "build");
     bar.advance(3);
-    assert_eq(bar.percent(), 30);
-    assert(bar.render().contains("30%"));
+    AssertEq(bar.percent(), 30);
+    Assert(bar.render().Contains("30%"));
     let spinner = cli.spinner("loading");
-    assert_eq(spinner.tick(), "⠋ loading");
-    assert_eq(spinner.tick(), "⠙ loading");
+    AssertEq(spinner.tick(), "⠋ loading");
+    AssertEq(spinner.tick(), "⠙ loading");
 }

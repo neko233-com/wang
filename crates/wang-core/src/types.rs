@@ -127,6 +127,10 @@ pub enum Type {
     Float(FloatTy),
     Str,
     Json,
+    /// Owned mutable byte buffer (`byte[]`).
+    Bytes,
+    /// Zero-copy view over a bytes buffer.
+    MemView,
     Array(Box<Type>),
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
@@ -139,10 +143,23 @@ pub enum Type {
     ReadOnlySet(Box<Type>),
     /// Multi-producer / multi-consumer channel.
     Channel(Box<Type>),
+    /// Single-threaded explicit strong reference handle (`rc<T>`).
+    Rc(Box<Type>),
+    /// Cross-threaded explicit strong reference handle (`arc<T>`).
+    Arc(Box<Type>),
+    /// Weak handle (`weak<T>`), upgradeable back to the strong handle.
+    Weak(Box<Type>),
+    /// Frame arena handle: a batch of slots released together on `end()`.
+    Arena,
+    /// Reference into a slot owned by an arena.
+    ArenaRef(Box<Type>),
     /// Kotlin-style structured concurrency handle.
     Task,
     /// Cooperative cancellation token.
     Cancellation,
+    /// Raw FFI pointer (`ptr`). Only valid inside an `extern` DLL binding;
+    /// the caller owns the pointed-to lifetime.
+    Ptr,
     /// Fully qualified struct key, e.g. `m0::Vec2`.
     Struct(String),
     /// Fully qualified enum key, e.g. `m0::Color`. Values are carried as
@@ -185,6 +202,9 @@ impl Type {
             "float64" => Type::Float(FloatTy::F64),
             "string" => Type::Str,
             "json" => Type::Json,
+            "byte[]" | "bytes" => Type::Bytes,
+            "memview" => Type::MemView,
+            "ptr" => Type::Ptr,
             "any" => Type::Any,
             "Task" => Type::Task,
             "Cancellation" | "CancellationToken" => Type::Cancellation,
@@ -235,6 +255,9 @@ impl fmt::Display for Type {
             Type::Float(t) => write!(f, "{}", t.name()),
             Type::Str => write!(f, "string"),
             Type::Json => write!(f, "json"),
+            Type::Bytes => write!(f, "byte[]"),
+            Type::MemView => write!(f, "memview"),
+            Type::Ptr => write!(f, "ptr"),
             Type::Array(inner) => write!(f, "[{}]", inner),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
@@ -244,6 +267,11 @@ impl fmt::Display for Type {
             Type::ReadOnlyMap(key, value) => write!(f, "ReadOnlyMap<{}, {}>", key, value),
             Type::ReadOnlySet(inner) => write!(f, "ReadOnlySet<{}>", inner),
             Type::Channel(inner) => write!(f, "Channel<{}>", inner),
+            Type::Rc(inner) => write!(f, "rc<{}>", inner),
+            Type::Arc(inner) => write!(f, "arc<{}>", inner),
+            Type::Weak(inner) => write!(f, "weak<{}>", inner),
+            Type::Arena => write!(f, "arena"),
+            Type::ArenaRef(inner) => write!(f, "arenaref<{}>", inner),
             Type::Task => write!(f, "Task"),
             Type::Cancellation => write!(f, "Cancellation"),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),

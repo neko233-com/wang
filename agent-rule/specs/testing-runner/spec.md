@@ -81,11 +81,11 @@
 - 约束：在这些能力落地前，文档 MUST NOT 声称支持；热更全局在测试间的保留策略属于本需求范围，当前为不保留。
 
 #### 场景（目标，当前不成立）
-- **Given** 标注 `@timeout(100) fn hang() { time.sleep_ms(5000) }`，**When** 目标运行器执行，**Then** 该测试在 100 ms 后标记超时失败（当前无此机制）。
+- **Given** 标注 `@timeout(100) fn hang() { Time.SleepMs(5000) }`，**When** 目标运行器执行，**Then** 该测试在 100 ms 后标记超时失败（当前无此机制）。
 
 ### R6-mock — mock 注册表与接口替身 [partial]
 
-`mock.set(name, value)` / `mock.get(name)` / `mock.get_i64(name)` / `mock.get_bool(name)` / `mock.has(name)` / `mock.clear()` SHALL 提供按名称替换的测试值注册表，每个测试 VM 独立；未注册或类型不符 MUST 报错。接口替身通过真实类/假类实现同一 `interface` 完成。
+`Mock.Set(name, value)` / `Mock.Get(name)` / `Mock.GetI64(name)` / `Mock.GetBool(name)` / `Mock.Has(name)` / `Mock.Clear()` SHALL 提供按名称替换的测试值注册表，每个测试 VM 独立；未注册或类型不符 MUST 报错。接口替身通过真实类/假类实现同一 `interface` 完成。
 
 - 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.test.wang`
 - 约束：注册表只替换显式读取的 mock 值，不自动改写函数调用。
@@ -93,7 +93,7 @@
 - 约束：AOT 代码生成遇到 `mock.*` MUST 显式拒绝，不得静默生成不可用二进制。
 
 #### 场景
-- **Given** `mock.set("player", "Neko")`，**When** `mock.get("player")`，**Then** 输出 `Neko`；`mock.clear()` 后 `mock.has("player")` 为 `false`。
+- **Given** `Mock.Set("player", "Neko")`，**When** `Mock.Get("player")`，**Then** 输出 `Neko`；`Mock.Clear()` 后 `Mock.Has("player")` 为 `false`。
 - **Given** `examples/mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.test.wang -j 2`，**Then** 3 passed。
 
 ### R7-file-convention — `*.test.wang` 命名约定与目录递归发现 [implemented]（2026-12-07 构建实测）

@@ -3,43 +3,53 @@ import fs;
 
 @test
 fn env_missing_returns_empty() {
-    assert_eq(os.env("WANG_NO_SUCH_VAR_XYZ"), "");
+    AssertEq(os.env("WANG_NO_SUCH_VAR_XYZ"), "");
 }
 
 @test
 fn env_all_is_string_pairs_array() {
     let pairs = os.env_all();
-    assert(json.len(pairs) >= 0);
+    Assert(Json.Len(pairs) >= 0);
 }
 
 @test
 fn args_is_string_list() {
+    // `wang test --native` runs without forwarded script arguments, so the
+    // count must not be asserted; only that os.args() returns a List whose
+    // elements are readable strings. Real argv passthrough is proven by the
+    // native exe smoke in docs/os.md.
     let args = os.args();
-    assert(args.len() >= 0);
+    Assert(args.Len() >= 0);
+    var i: int64 = 0;
+    while i < args.Len() {
+        let item: string = args.Get(i as int32);
+        Assert(item.Len() >= 0);
+        i += 1;
+    }
 }
 
 @test
 fn cwd_is_nonempty() {
-    assert(os.cwd().len() > 0);
+    Assert(os.cwd().Len() > 0);
 }
 
 @test
 fn clocks_are_monotonic_and_positive() {
-    assert(os.now_ms() >= 0);
+    Assert(os.now_ms() >= 0);
     let a = os.monotonic_ms();
     let b = os.monotonic_ms();
-    assert(b >= a);
+    Assert(b >= a);
 }
 
 @test
 fn platform_is_known() {
     let p = os.platform();
-    assert(p == "windows" || p == "linux" || p == "macos");
+    Assert(p == "windows" || p == "linux" || p == "macos");
 }
 
 @test
 fn locale_is_nonempty() {
-    assert(os.locale().len() > 0);
+    Assert(os.locale().Len() > 0);
 }
 
 @test
@@ -47,9 +57,9 @@ fn set_cwd_roundtrips_inside_sandbox() {
     let before = os.cwd();
     let dir = fs.temp_dir("os-cwd");
     os.set_cwd(dir);
-    assert_eq(os.cwd(), dir);
+    AssertEq(os.cwd(), dir);
     os.set_cwd(before);
-    assert_eq(os.cwd(), before);
+    AssertEq(os.cwd(), before);
 }
 
 @test

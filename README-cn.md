@@ -55,7 +55,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 5. **多后端，一套语义。** 解释器是基准；AOT 与 Wasm 必须对齐。差异是 bug，不是“后端特性”。
 6. **平台边界必须显式。** AOT 或 Wasm 无法降低某个构造时，构建必须打印具体原因。`build-bin` 随后要么失败，要么在非交叉构建中回退到自包含 VM 包；回退信息始终出现在 stderr，绝不静默。
 7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
-8. **不要隐藏 GC 停顿。** 当前是引用计数 + trial-deletion 循环回收；长期向值类型、所有权/借用、arena 收敛。
+8. **不要隐藏 GC 停顿。** 当前仅引用计数，无 tracing/循环收集器；环引用为设计内泄漏。长期向值类型、所有权/借用、arena 收敛。
 
 ## 执行与打包模型
 
@@ -130,14 +130,14 @@ wang build-bin app.wang --target x86_64-unknown-linux-gnu --no-plugins
 - `any` 是显式顶层类型：隐式上转，显式 `as` 下转并做运行期校验；`reflect.is_type` 用于探测。泛型擦除使用独立的内部占位类型。
 - 首字母大写 public，小写模块私有；显式 `pub` 作为小写 API 的逃生口。字段默认公开、直接读写，`readonly` 控制初始化后不可变。
 - `as` 转换、字符串插值、原始字符串、数组。
-- 引用计数 + trial-deletion 循环回收；`gc.collect()` 与自动阈值。
+- 引用计数即时回收无环值；无 tracing GC、无循环收集器。环引用为设计内泄漏，待所有权/arena 模型落地。
 
 已知缺口：
 
 - `class Box<T>` / `class Pair<T, U>` 与泛型函数 `fn identity<T>(value: T) -> T` 按类型擦除在解释器与 AOT 运行；约束与单态化特化为 `[planned]`。
 - 闭包 / 一等函数为 `[planned]`。
 - `enum` + `match`、`Result`/`Option`、完整错误处理模型为 `[planned]`。
-- 所有权/借用/arena 为 `[planned]`；当前运行时是 `Rc<RefCell<...>>` + 循环回收。
+- 所有权/借用/arena 为 `[planned]`；当前运行时是 `Rc<RefCell<...>>` 引用计数（无收集器），环引用为设计内泄漏。
 - Go 风格指针（`*T`、`&value`、`*pointer`）为 `[planned]`；当前用 class 的引用语义承载共享可变对象。
 - 按设计不支持 `partial` class。
 
@@ -204,7 +204,6 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 | `crypto` | SHA-256/512、HMAC-SHA-256、PBKDF2-HMAC-SHA-256、Base64、Hex | 可用 | 可用 | 可用 |
 | `compress` | gzip / zlib（Base64 承载） | 可用 | 可用 | 可用（stored DEFLATE） |
 | `http` | HTTP 客户端 + 阻塞 HTTP/1.1 服务端（`http://`；AOT 拒绝 TLS） | 可用 | 报错 | `[partial]` AOT `http://` 客户端与 `http.serve` |
-| `gc` | 显式循环回收 | 可用 | 可用 | 可用 |
 | `thread` | `id`、`available_parallelism`、`yield_now` | 可用 | 可用（`0` / `1` / FIFO 让出） | 可用（`build-cpp`） |
 
 `uuid.new` / `uuid.v7` 当前使用 VM 进程内随机源，**不是密码学安全随机源（CSPRNG）**。不要用于密钥、令牌或安全敏感标识；CSPRNG 版本为 `[planned]`。

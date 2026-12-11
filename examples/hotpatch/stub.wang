@@ -2,5 +2,5 @@
 // host bootstraps a .wanglib, control is delegated to the plugin and this
 // body never runs.
 fn main() {
-    io.println("stub");
+    Io.Println("stub");
 }

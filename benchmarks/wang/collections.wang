@@ -3,23 +3,23 @@
 // Output line: collections n=<n> hit=<hit> ms=<ms>
 fn main() {
     var n: int64 = 1000000;
-    let xs: List<int> = list.new();
-    let m: Map<int, int> = map.new();
+    let xs: List<int> = List.New();
+    let m: Map<int, int> = Map.New();
     var hit: int = 0;
     for i in 0..10000 {
-        xs.push(i);
-        m.set(i, i * 7);
+        xs.Push(i);
+        m.Set(i, i * 7);
     }
-    let start = time.now_ms();
+    let start = Time.NowMs();
     for i in 0..n {
-        xs.push(i);
-        m.set(i, i * 7);
+        xs.Push(i);
+        m.Set(i, i * 7);
         if (xs[i] == i) {
             hit += 1;
         }
-        if (m.get(i) == i * 7) {
+        if (m.Get(i) == i * 7) {
             hit += 1;
         }
     }
-    io.println("collections n={n} hit={hit} ms={time.now_ms() - start}");
+    Io.Println("collections n={n} hit={hit} ms={Time.NowMs() - start}");
 }

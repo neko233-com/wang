@@ -169,67 +169,67 @@ impl ClTy {
 /// The opcodes mirror the `T_SYS_*` enum in `runtime_types.c`.
 fn sys_op(name: &str) -> Option<(i64, usize)> {
     Some(match name {
-        "sys.fs_normalize" => (1, 1),
-        "sys.fs_join" => (2, 2),
-        "sys.fs_is_absolute" => (3, 1),
-        "sys.fs_root" => (4, 0),
-        "sys.fs_set_root" => (5, 1),
-        "sys.fs_read_text" => (6, 1),
-        "sys.fs_read_bytes" => (7, 1),
-        "sys.fs_write_text" => (8, 2),
-        "sys.fs_write_bytes" => (9, 2),
-        "sys.fs_append_text" => (10, 2),
-        "sys.fs_write_text_atomic" => (11, 2),
-        "sys.fs_open_reader" => (12, 1),
-        "sys.fs_open_writer" => (13, 1),
-        "sys.fs_open_append" => (14, 1),
-        "sys.fs_read_chunk" => (15, 2),
-        "sys.fs_write_chunk" => (16, 2),
-        "sys.fs_close" => (17, 1),
-        "sys.fs_stat" => (18, 2),
-        "sys.fs_exists" => (19, 1),
-        "sys.fs_mkdir" => (20, 1),
-        "sys.fs_mkdir_all" => (21, 1),
-        "sys.fs_remove" => (22, 1),
-        "sys.fs_remove_all" => (23, 1),
-        "sys.fs_rename" => (24, 2),
-        "sys.fs_copy" => (25, 2),
-        "sys.fs_walk" => (26, 1),
-        "sys.fs_temp_dir" => (27, 1),
-        "sys.fs_create_temp" => (28, 1),
-        "sys.fs_symlink" => (29, 2),
-        "sys.fs_lock_exclusive" => (30, 1),
-        "sys.fs_unlock" => (31, 1),
-        "sys.fs_grant" => (32, 1),
-        "sys.fs_revoke" => (33, 1),
-        "sys.fs_caps" => (34, 0),
-        "sys.os_env" => (35, 1),
-        "sys.os_env_all" => (36, 0),
-        "sys.os_args" => (37, 0),
-        "sys.os_cwd" => (38, 0),
-        "sys.os_set_cwd" => (39, 1),
-        "sys.os_now_ms" => (40, 0),
-        "sys.os_monotonic_ms" => (41, 0),
-        "sys.os_platform" => (42, 0),
-        "sys.os_locale" => (43, 0),
-        "sys.os_stdio_write" => (44, 2),
-        "sys.os_exit" => (45, 1),
+        "Sys.FsNormalize" => (1, 1),
+        "Sys.FsJoin" => (2, 2),
+        "Sys.FsIsAbsolute" => (3, 1),
+        "Sys.FsRoot" => (4, 0),
+        "Sys.FsSetRoot" => (5, 1),
+        "Sys.FsReadText" => (6, 1),
+        "Sys.FsReadBytes" => (7, 1),
+        "Sys.FsWriteText" => (8, 2),
+        "Sys.FsWriteBytes" => (9, 2),
+        "Sys.FsAppendText" => (10, 2),
+        "Sys.FsWriteTextAtomic" => (11, 2),
+        "Sys.FsOpenReader" => (12, 1),
+        "Sys.FsOpenWriter" => (13, 1),
+        "Sys.FsOpenAppend" => (14, 1),
+        "Sys.FsReadChunk" => (15, 2),
+        "Sys.FsWriteChunk" => (16, 2),
+        "Sys.FsClose" => (17, 1),
+        "Sys.FsStat" => (18, 2),
+        "Sys.FsExists" => (19, 1),
+        "Sys.FsMkdir" => (20, 1),
+        "Sys.FsMkdirAll" => (21, 1),
+        "Sys.FsRemove" => (22, 1),
+        "Sys.FsRemoveAll" => (23, 1),
+        "Sys.FsRename" => (24, 2),
+        "Sys.FsCopy" => (25, 2),
+        "Sys.FsWalk" => (26, 1),
+        "Sys.FsTempDir" => (27, 1),
+        "Sys.FsCreateTemp" => (28, 1),
+        "Sys.FsSymlink" => (29, 2),
+        "Sys.FsLockExclusive" => (30, 1),
+        "Sys.FsUnlock" => (31, 1),
+        "Sys.FsGrant" => (32, 1),
+        "Sys.FsRevoke" => (33, 1),
+        "Sys.FsCaps" => (34, 0),
+        "Sys.OsEnv" => (35, 1),
+        "Sys.OsEnvAll" => (36, 0),
+        "Sys.OsArgs" => (37, 0),
+        "Sys.OsCwd" => (38, 0),
+        "Sys.OsSetCwd" => (39, 1),
+        "Sys.OsNowMs" => (40, 0),
+        "Sys.OsMonotonicMs" => (41, 0),
+        "Sys.OsPlatform" => (42, 0),
+        "Sys.OsLocale" => (43, 0),
+        "Sys.OsStdioWrite" => (44, 2),
+        "Sys.OsExit" => (45, 1),
         // Sockets: the dispatcher mirrors the interpreter's `net.*` surface so
         // the same program runs natively instead of failing to compile.
-        "net.tcp_connect" => (46, 1),
-        "net.tcp_listen" => (47, 1),
-        "net.tcp_accept" => (48, 1),
-        "net.tcp_send" => (49, 2),
-        "net.tcp_send_hex" => (50, 2),
-        "net.tcp_recv" => (51, 2),
-        "net.tcp_recv_hex" => (52, 2),
-        "net.close" => (53, 1),
-        "net.set_timeout" => (54, 2),
-        "net.local_addr" => (55, 1),
-        "net.peer_addr" => (56, 1),
-        "net.udp_bind" => (57, 1),
-        "net.udp_send" => (58, 3),
-        "net.udp_recv" => (59, 2),
+        "Net.TcpConnect" => (46, 1),
+        "Net.TcpListen" => (47, 1),
+        "Net.TcpAccept" => (48, 1),
+        "Net.TcpSend" => (49, 2),
+        "Net.TcpSendHex" => (50, 2),
+        "Net.TcpRecv" => (51, 2),
+        "Net.TcpRecvHex" => (52, 2),
+        "Net.Close" => (53, 1),
+        "Net.SetTimeout" => (54, 2),
+        "Net.LocalAddr" => (55, 1),
+        "Net.PeerAddr" => (56, 1),
+        "Net.UdpBind" => (57, 1),
+        "Net.UdpSend" => (58, 3),
+        "Net.UdpRecv" => (59, 2),
         _ => return None,
     })
 }
@@ -426,7 +426,6 @@ struct Runtime {
     mock_get: FuncId,
     mock_has: FuncId,
     mock_clear: FuncId,
-    gc_collect: FuncId,
     f64_bits: FuncId,
     bits_f64: FuncId,
     json_parse: FuncId,
@@ -620,7 +619,6 @@ impl Runtime {
             mock_get: declare("wang_mock_get", &[ptr], &[types::I64])?,
             mock_has: declare("wang_mock_has", &[ptr], &[types::I64])?,
             mock_clear: declare("wang_mock_clear", &[], &[])?,
-            gc_collect: declare("wang_gc_collect", &[], &[types::I64])?,
             f64_bits: declare("wang_f64_bits", &[types::F64], &[types::I64])?,
             bits_f64: declare("wang_bits_f64", &[types::I64], &[types::F64])?,
             json_parse: declare("wang_json_parse", &[ptr], &[ptr])?,
@@ -895,7 +893,6 @@ impl<'a> AotCompiler<'a> {
                 mock_get: FuncId::from_u32(0),
                 mock_has: FuncId::from_u32(0),
                 mock_clear: FuncId::from_u32(0),
-                gc_collect: FuncId::from_u32(0),
                 f64_bits: FuncId::from_u32(0),
                 bits_f64: FuncId::from_u32(0),
                 json_parse: FuncId::from_u32(0),
@@ -1804,6 +1801,7 @@ impl<'a> AotCompiler<'a> {
             ExprKind::Index { base, index } => self.index_access(builder, state, base, index),
             ExprKind::Array(items) => self.array_literal(builder, state, expr, items),
             ExprKind::StructLit { fields, .. } => self.struct_lit(builder, state, expr, fields),
+            ExprKind::BytesLit(_) => Err("byte[] literal is not supported by the AOT backend".to_string()),
         }
     }
 
@@ -2317,28 +2315,28 @@ impl<'a> AotCompiler<'a> {
         }
         let zero = builder.ins().iconst(types::I64, 0);
         let id = match name {
-            "send" | "sendBlocking" => self.runtime.channel_send,
-            "trySend" => self.runtime.channel_try_send,
-            "receive" | "recv" => self.runtime.channel_receive,
-            "tryReceive" | "tryRecv" => self.runtime.channel_try_receive,
-            "receiveOr" => self.runtime.channel_receive_or,
-            "close" => self.runtime.channel_close,
-            "isClosed" | "isClosedForSend" | "isClosedForReceive" => self.runtime.channel_closed,
-            "len" | "size" => self.runtime.channel_len,
-            "capacity" => self.runtime.channel_capacity,
+            "Send" | "SendBlocking" => self.runtime.channel_send,
+            "TrySend" => self.runtime.channel_try_send,
+            "Receive" | "Recv" => self.runtime.channel_receive,
+            "TryReceive" | "TryRecv" => self.runtime.channel_try_receive,
+            "ReceiveOr" => self.runtime.channel_receive_or,
+            "Close" => self.runtime.channel_close,
+            "IsClosed" | "IsClosedForSend" | "IsClosedForReceive" => self.runtime.channel_closed,
+            "Len" | "Size" => self.runtime.channel_len,
+            "Capacity" => self.runtime.channel_capacity,
             _ => return Err(format!("AOT does not support `Channel.{}` yet", name)),
         };
         let mut call_args = vec![receiver];
         call_args.push(*values.first().unwrap_or(&zero));
-        if name == "capacity"
-            || name == "isClosed"
-            || name == "len"
-            || name == "size"
-            || name == "close"
-            || name == "receive"
-            || name == "recv"
-            || name == "tryReceive"
-            || name == "tryRecv"
+        if name == "Capacity"
+            || name == "IsClosed"
+            || name == "Len"
+            || name == "Size"
+            || name == "Close"
+            || name == "Receive"
+            || name == "Recv"
+            || name == "TryReceive"
+            || name == "TryRecv"
         {
             call_args.truncate(1);
         }
@@ -2347,7 +2345,7 @@ impl<'a> AotCompiler<'a> {
             .ok_or_else(|| format!("AOT `Channel.{}` returned no value", name))?;
         if matches!(
             name,
-            "trySend" | "isClosed" | "isClosedForSend" | "isClosedForReceive"
+            "TrySend" | "IsClosed" | "IsClosedForSend" | "IsClosedForReceive"
         ) {
             Ok(self.as_bool(builder, out))
         } else {
@@ -2363,11 +2361,11 @@ impl<'a> AotCompiler<'a> {
         _args: &[Expr],
     ) -> Result<Value, String> {
         let id = match name {
-            "cancel" => self.runtime.task_cancel,
-            "join" | "await" => self.runtime.task_join,
-            "isDone" => self.runtime.task_done,
-            "isCompleted" => self.runtime.task_completed,
-            "isCancelled" => self.runtime.task_cancelled,
+            "Cancel" => self.runtime.task_cancel,
+            "Join" | "Await" => self.runtime.task_join,
+            "IsDone" => self.runtime.task_done,
+            "IsCompleted" => self.runtime.task_completed,
+            "IsCancelled" => self.runtime.task_cancelled,
             _ => return Err(format!("AOT does not support `Task.{}` yet", name)),
         };
         let out = self
@@ -2384,15 +2382,15 @@ impl<'a> AotCompiler<'a> {
         _args: &[Expr],
     ) -> Result<Value, String> {
         let id = match name {
-            "cancel" => self.runtime.token_cancel,
-            "isCancelled" => self.runtime.token_cancelled,
-            "check" | "throwIfCancelled" => self.runtime.token_check,
+            "Cancel" => self.runtime.token_cancel,
+            "IsCancelled" => self.runtime.token_cancelled,
+            "check" | "ThrowIfCancelled" => self.runtime.token_check,
             _ => return Err(format!("AOT does not support `Cancellation.{}` yet", name)),
         };
         let out = self
             .call_runtime(builder, id, &[receiver])
             .ok_or_else(|| format!("AOT `Cancellation.{}` returned no value", name))?;
-        if matches!(name, "cancel" | "isCancelled") {
+        if matches!(name, "Cancel" | "IsCancelled") {
             Ok(self.as_bool(builder, out))
         } else {
             Ok(out)
@@ -2448,19 +2446,19 @@ impl<'a> AotCompiler<'a> {
         let vals = self.eval_args(builder, state, args)?;
         let zero = builder.ins().iconst(types::I64, 0);
         match name {
-            "len" => self
+            "Len" => self
                 .call_runtime(builder, self.runtime.list_len, &[receiver])
                 .ok_or_else(|| "AOT list_len returned no value".to_string()),
-            "push" => {
+            "Push" => {
                 let ty = self.expr_type(args[0].id)?;
                 let slot = self.slot_from_value(builder, vals[0], &ty);
                 self.call_runtime(builder, self.runtime.list_push, &[receiver, slot]);
                 Ok(zero)
             }
-            "pop" => self
+            "Pop" => self
                 .call_runtime(builder, self.runtime.list_pop, &[receiver])
                 .ok_or_else(|| "AOT list_pop returned no value".to_string()),
-            "get" => {
+            "Get" => {
                 let inner = match recv_ty {
                     Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => (**t).clone(),
                     other => Type::Any,
@@ -2470,27 +2468,27 @@ impl<'a> AotCompiler<'a> {
                     .ok_or_else(|| "AOT list_get returned no value".to_string())?;
                 Ok(self.value_from_slot(builder, slot, &inner))
             }
-            "set" => {
+            "Set" => {
                 let ty = self.expr_type(args[1].id)?;
                 let slot = self.slot_from_value(builder, vals[1], &ty);
                 self.call_runtime(builder, self.runtime.list_set, &[receiver, vals[0], slot]);
                 Ok(zero)
             }
-            "insert" => {
+            "Insert" => {
                 let ty = self.expr_type(args[1].id)?;
                 let slot = self.slot_from_value(builder, vals[1], &ty);
                 self.call_runtime(builder, self.runtime.list_insert, &[receiver, vals[0], slot]);
                 Ok(zero)
             }
-            "remove" => self
+            "Remove" => self
                 .call_runtime(builder, self.runtime.list_remove, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT list_remove returned no value".to_string()),
-            "contains" => {
+            "Contains" => {
                 let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
                 self.call_runtime(builder, self.runtime.list_contains, &[receiver, vals[0], tag])
                     .ok_or_else(|| "AOT list_contains returned no value".to_string())
             }
-            "clear" => {
+            "Clear" => {
                 self.call_runtime(builder, self.runtime.list_clear, &[receiver]);
                 Ok(zero)
             }
@@ -2511,28 +2509,28 @@ impl<'a> AotCompiler<'a> {
         let zero = builder.ins().iconst(types::I64, 0);
         let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
         match name {
-            "len" => self
+            "Len" => self
                 .call_runtime(builder, self.runtime.map_len, &[receiver])
                 .ok_or_else(|| "AOT map_len returned no value".to_string()),
-            "keys" => self
+            "Keys" => self
                 .call_runtime(builder, self.runtime.map_keys, &[receiver])
                 .ok_or_else(|| "AOT map_keys returned no value".to_string()),
-            "set" => {
+            "Set" => {
                 let ty = self.expr_type(args[1].id)?;
                 let slot = self.slot_from_value(builder, vals[1], &ty);
                 self.call_runtime(builder, self.runtime.map_set, &[receiver, vals[0], slot, tag]);
                 Ok(zero)
             }
-            "get" => self
+            "Get" => self
                 .call_runtime(builder, self.runtime.map_get, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT map_get returned no value".to_string()),
-            "get_or" => self
+            "GetOr" => self
                 .call_runtime(builder, self.runtime.map_get, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT map_get returned no value".to_string()),
-            "has" => self
+            "Has" => self
                 .call_runtime(builder, self.runtime.map_has, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT map_has returned no value".to_string()),
-            "remove" => self
+            "Remove" => self
                 .call_runtime(builder, self.runtime.map_remove, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT map_remove returned no value".to_string()),
             other => Err(format!("AOT does not support `Map.{}` yet", other)),
@@ -2551,16 +2549,16 @@ impl<'a> AotCompiler<'a> {
         let vals = self.eval_args(builder, state, args)?;
         let tag = builder.ins().iconst(types::I64, Self::coll_key_tag(recv_ty));
         match name {
-            "len" => self
+            "Len" => self
                 .call_runtime(builder, self.runtime.set_len, &[receiver])
                 .ok_or_else(|| "AOT set_len returned no value".to_string()),
-            "add" => self
+            "Add" => self
                 .call_runtime(builder, self.runtime.set_add, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT set_add returned no value".to_string()),
-            "has" => self
+            "Has" => self
                 .call_runtime(builder, self.runtime.set_has, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT set_has returned no value".to_string()),
-            "remove" => self
+            "Remove" => self
                 .call_runtime(builder, self.runtime.set_remove, &[receiver, vals[0], tag])
                 .ok_or_else(|| "AOT set_remove returned no value".to_string()),
             other => Err(format!("AOT does not support `Set.{}` yet", other)),
@@ -2579,17 +2577,17 @@ impl<'a> AotCompiler<'a> {
         let vals = self.eval_args(builder, state, args)?;
         let zero = builder.ins().iconst(types::I64, 0);
         match name {
-            "len" => self
+            "Len" => self
                 .call_runtime(builder, self.runtime.queue_len, &[receiver])
                 .ok_or_else(|| "AOT queue_len returned no value".to_string()),
-            "push" | "enqueue" => {
+            "Push" | "Enqueue" => {
                 self.call_runtime(builder, self.runtime.queue_push, &[receiver, vals[0]]);
                 Ok(zero)
             }
-            "pop" | "dequeue" => self
+            "Pop" | "Dequeue" => self
                 .call_runtime(builder, self.runtime.queue_pop, &[receiver])
                 .ok_or_else(|| "AOT queue_pop returned no value".to_string()),
-            "peek" => self
+            "Peek" => self
                 .call_runtime(builder, self.runtime.queue_peek, &[receiver])
                 .ok_or_else(|| "AOT queue_peek returned no value".to_string()),
             other => Err(format!("AOT does not support `Queue.{}` yet", other)),
@@ -2606,43 +2604,43 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let vals = self.eval_args(builder, state, args)?;
         match name {
-            "len" => self
+            "Len" => self
                 .call_runtime(builder, self.runtime.str_len, &[receiver])
                 .ok_or_else(|| "AOT str_len returned no value".to_string()),
-            "contains" => self
+            "Contains" => self
                 .call_runtime(builder, self.runtime.str_contains, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_contains returned no value".to_string()),
-            "starts_with" => self
+            "StartsWith" => self
                 .call_runtime(builder, self.runtime.str_starts, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_starts returned no value".to_string()),
-            "ends_with" => self
+            "EndsWith" => self
                 .call_runtime(builder, self.runtime.str_ends, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_ends returned no value".to_string()),
-            "index_of" => self
+            "IndexOf" => self
                 .call_runtime(builder, self.runtime.str_index_of, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_index_of returned no value".to_string()),
-            "substr" => self
+            "Substr" => self
                 .call_runtime(builder, self.runtime.str_substr, &[receiver, vals[0], vals[1]])
                 .ok_or_else(|| "AOT str_substr returned no value".to_string()),
-            "replace" => self
+            "Replace" => self
                 .call_runtime(builder, self.runtime.str_replace, &[receiver, vals[0], vals[1]])
                 .ok_or_else(|| "AOT str_replace returned no value".to_string()),
-            "to_upper" => self
+            "ToUpper" => self
                 .call_runtime(builder, self.runtime.str_upper, &[receiver])
                 .ok_or_else(|| "AOT str_upper returned no value".to_string()),
-            "to_lower" => self
+            "ToLower" => self
                 .call_runtime(builder, self.runtime.str_lower, &[receiver])
                 .ok_or_else(|| "AOT str_lower returned no value".to_string()),
-            "trim" => self
+            "Trim" => self
                 .call_runtime(builder, self.runtime.str_trim, &[receiver])
                 .ok_or_else(|| "AOT str_trim returned no value".to_string()),
-            "split" => self
+            "Split" => self
                 .call_runtime(builder, self.runtime.str_split, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_split returned no value".to_string()),
-            "to_int" | "to_i64" => self
+            "ToInt" | "ToI64" => self
                 .call_runtime(builder, self.runtime.str_to_i64, &[receiver])
                 .ok_or_else(|| "AOT str_to_i64 returned no value".to_string()),
-            "to_f64" => self
+            "ToF64" => self
                 .call_runtime(builder, self.runtime.str_to_f64, &[receiver])
                 .ok_or_else(|| "AOT str_to_f64 returned no value".to_string()),
             other => Err(format!("AOT does not support `string.{}` yet", other)),
@@ -2656,11 +2654,11 @@ impl<'a> AotCompiler<'a> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
-        if name == "list.new" || name == "map.new" || name == "set.new" || name == "queue.new" {
+        if name == "List.New" || name == "Map.New" || name == "Set.New" || name == "Queue.New" {
             let id = match name {
-                "list.new" => self.runtime.list_new,
-                "map.new" => self.runtime.map_new,
-                "set.new" => self.runtime.set_new,
+                "List.New" => self.runtime.list_new,
+                "Map.New" => self.runtime.map_new,
+                "Set.New" => self.runtime.set_new,
                 _ => self.runtime.queue_new,
             };
             return self
@@ -2668,11 +2666,11 @@ impl<'a> AotCompiler<'a> {
                 .ok_or_else(|| format!("AOT `{}` returned no handle", name));
         }
         if name == "gc.collect" {
-            return self
-                .call_runtime(builder, self.runtime.gc_collect, &[])
-                .ok_or_else(|| "AOT `gc.collect` returned no value".to_string());
+            return Err(
+                "AOT `gc.collect` is removed: no automatic collector".to_string(),
+            );
         }
-        if name == "reflect.new" {
+        if name == "Reflect.New" {
             // The name is a compile-time literal in every supported program, so
             // the struct is resolved statically and materialised with the same
             // zero defaults the interpreter uses.
@@ -2696,7 +2694,7 @@ impl<'a> AotCompiler<'a> {
                 })?;
             return self.default_struct(builder, &key);
         }
-        if name == "reflect.field_set" {
+        if name == "Reflect.FieldSet" {
             if args.len() != 3 {
                 return Err("AOT `reflect.field_set` expects 3 arguments".to_string());
             }
@@ -2724,7 +2722,7 @@ impl<'a> AotCompiler<'a> {
             }
             return Ok(builder.ins().iconst(types::I8, 0));
         }
-        if name == "reflect.type_of" {
+        if name == "Reflect.TypeOf" {
             let ty = args
                 .first()
                 .map(|arg| self.expr_type(arg.id))
@@ -2756,17 +2754,17 @@ impl<'a> AotCompiler<'a> {
                 ])
                 .ok_or_else(|| format!("AOT `{name}` returned no value"));
         }
-        if name == "sys.os_args" {
+        if name == "Sys.OsArgs" {
             return self
                 .call_runtime(builder, self.runtime.os_args, &[])
                 .ok_or_else(|| "AOT `sys.os_args` returned no value".to_string());
         }
-        if name == "sys.os_cwd" {
+        if name == "Sys.OsCwd" {
             return self
                 .call_runtime(builder, self.runtime.os_cwd, &[])
                 .ok_or_else(|| "AOT `sys.os_cwd` returned no value".to_string());
         }
-        if name == "http.response" {
+        if name == "Http.Response" {
             let status = self.expr(builder, state, &args[0])?;
             let content_type = self.expr(builder, state, &args[1])?;
             let body = self.expr(builder, state, &args[2])?;
@@ -2778,108 +2776,108 @@ impl<'a> AotCompiler<'a> {
                 )
                 .ok_or_else(|| "AOT `http.response` returned no value".to_string());
         }
-        if name == "sys.fs_mkdir" {
+        if name == "Sys.FsMkdir" {
             let path = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.fs_mkdir, &[path])
                 .ok_or_else(|| "AOT `sys.fs_mkdir` returned no value".to_string());
         }
-        if name == "mock.set" {
+        if name == "Mock.Set" {
             let key = self.expr(builder, state, &args[0])?;
             let value = self.expr(builder, state, &args[1])?;
             self.call_runtime(builder, self.runtime.mock_set, &[key, value]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "mock.get" || name == "mock.get_i64" || name == "mock.get_bool" {
+        if name == "Mock.Get" || name == "Mock.GetI64" || name == "Mock.GetBool" {
             let key = self.expr(builder, state, &args[0])?;
             let out = self
                 .call_runtime(builder, self.runtime.mock_get, &[key])
                 .ok_or_else(|| "AOT `mock.get` returned no value".to_string())?;
-            if name == "mock.get_bool" {
+            if name == "Mock.GetBool" {
                 return Ok(self.as_bool(builder, out));
             }
             return Ok(out);
         }
-        if name == "mock.has" {
+        if name == "Mock.Has" {
             let key = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.mock_has, &[key])
                 .ok_or_else(|| "AOT `mock.has` returned no value".to_string());
         }
-        if name == "mock.clear" {
+        if name == "Mock.Clear" {
             self.call_runtime(builder, self.runtime.mock_clear, &[]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "json.parse" {
+        if name == "Json.Parse" {
             let s = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_parse, &[s])
                 .ok_or_else(|| "AOT `json.parse` returned no handle".to_string());
         }
-        if name == "json.get" {
+        if name == "Json.Get" {
             let doc = self.expr(builder, state, &args[0])?;
             let key = self.expr(builder, state, &args[1])?;
             return self
                 .call_runtime(builder, self.runtime.json_get_path, &[doc, key])
                 .ok_or_else(|| "AOT `json.get` returned no value".to_string());
         }
-        if name == "json.type" {
+        if name == "Json.Type" {
             let slot = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_type, &[slot])
                 .ok_or_else(|| "AOT `json.type` returned no value".to_string());
         }
-        if name == "json.stringify" {
+        if name == "Json.Stringify" {
             let slot = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_stringify, &[slot])
                 .ok_or_else(|| "AOT `json.stringify` returned no value".to_string());
         }
-        if name == "json.set" {
+        if name == "Json.Set" {
             let doc = self.expr(builder, state, &args[0])?;
             let key = self.expr(builder, state, &args[1])?;
             let val = self.expr(builder, state, &args[2])?;
             self.call_runtime(builder, self.runtime.json_set, &[doc, key, val]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "json.as_string" {
+        if name == "Json.AsString" {
             return self.expr(builder, state, &args[0]);
         }
-        if name == "json.as_i64" {
+        if name == "Json.AsI64" {
             let v = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_as_i64, &[v])
                 .ok_or_else(|| "AOT `json.as_i64` returned no value".to_string());
         }
-        if name == "json.from_string" {
+        if name == "Json.FromString" {
             return self.expr(builder, state, &args[0]);
         }
-        if name == "json.from_i64" {
+        if name == "Json.FromI64" {
             let v = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_from_i64, &[v])
                 .ok_or_else(|| "AOT `json.from_i64` returned no value".to_string());
         }
-        if name == "json.from_bool" {
+        if name == "Json.FromBool" {
             let v = self.expr(builder, state, &args[0])?;
             let v = self.bool_widen(builder, v);
             return self
                 .call_runtime(builder, self.runtime.json_from_bool, &[v])
                 .ok_or_else(|| "AOT `json.from_bool` returned no value".to_string());
         }
-        if name == "json.from_f64" {
+        if name == "Json.FromF64" {
             let v = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_from_f64, &[v])
                 .ok_or_else(|| "AOT `json.from_f64` returned no value".to_string());
         }
-        if name == "json.as_f64" {
+        if name == "Json.AsF64" {
             let v = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.json_as_f64, &[v])
                 .ok_or_else(|| "AOT `json.as_f64` returned no value".to_string());
         }
-        if name == "json.has" {
+        if name == "Json.Has" {
             let doc = self.expr(builder, state, &args[0])?;
             let key = self.expr(builder, state, &args[1])?;
             let one = builder.ins().iconst(types::I64, 1);
@@ -2887,31 +2885,31 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.map_has, &[doc, key, one])
                 .ok_or_else(|| "AOT map_has returned no value".to_string());
         }
-        if name == "json.keys" {
+        if name == "Json.Keys" {
             let doc = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.map_keys, &[doc])
                 .ok_or_else(|| "AOT map_keys returned no value".to_string());
         }
-        if name == "math.imin" || name == "math.imin_i64" {
+        if name == "Math.Imin" || name == "Math.IminI64" {
             let a = self.expr(builder, state, &args[0])?;
             let b = self.expr(builder, state, &args[1])?;
             let lt = builder.ins().icmp(IntCC::SignedLessThan, a, b);
             return Ok(builder.ins().select(lt, a, b));
         }
-        if name == "json.as_bool" {
+        if name == "Json.AsBool" {
             let v = self.expr(builder, state, &args[0])?;
             let b = self
                 .call_runtime(builder, self.runtime.json_as_bool, &[v])
                 .ok_or_else(|| "AOT `json.as_bool` returned no value".to_string())?;
             return Ok(self.as_bool(builder, b));
         }
-        if name == "panic" {
+        if name == "Panic" {
             let v = self.expr(builder, state, &args[0])?;
             self.call_runtime(builder, self.runtime.panic_str, &[v]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "to_string" {
+        if name == "ToString" {
             let v = self.expr(builder, state, &args[0])?;
             let ty = self.expr_type(args[0].id)?;
             return match ty {
@@ -2929,23 +2927,23 @@ impl<'a> AotCompiler<'a> {
                     .ok_or_else(|| "AOT str_from_int returned no value".to_string()),
             };
         }
-        if name == "json.len" {
+        if name == "Json.Len" {
             let doc = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.map_len, &[doc])
                 .ok_or_else(|| "AOT json.len returned no value".to_string());
         }
-        if name == "json.array" {
+        if name == "Json.Array" {
             return self
                 .call_runtime(builder, self.runtime.list_new, &[])
                 .ok_or_else(|| "AOT json.array returned no handle".to_string());
         }
-        if name == "json.object" {
+        if name == "Json.Object" {
             return self
                 .call_runtime(builder, self.runtime.map_new, &[])
                 .ok_or_else(|| "AOT json.object returned no handle".to_string());
         }
-        if name == "json.put" {
+        if name == "Json.Put" {
             let doc = self.expr(builder, state, &args[0])?;
             let key = self.expr(builder, state, &args[1])?;
             let val = self.expr(builder, state, &args[2])?;
@@ -2953,52 +2951,52 @@ impl<'a> AotCompiler<'a> {
             self.call_runtime(builder, self.runtime.map_set, &[doc, key, val, one]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "json.push" {
+        if name == "Json.Push" {
             let doc = self.expr(builder, state, &args[0])?;
             let val = self.expr(builder, state, &args[1])?;
             self.call_runtime(builder, self.runtime.list_push, &[doc, val]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "parse_i64" || name == "parse_i32" {
+        if name == "ParseI64" || name == "ParseI32" {
             let s = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.str_to_i64, &[s])
                 .ok_or_else(|| "AOT parse_i64 returned no value".to_string());
         }
-        if name == "parse_f64" {
+        if name == "ParseF64" {
             let s = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.str_to_f64, &[s])
                 .ok_or_else(|| "AOT parse_f64 returned no value".to_string());
         }
-        if name == "yaml.parse" {
+        if name == "Yaml.Parse" {
             let s = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.yaml_parse, &[s])
                 .ok_or_else(|| "AOT `yaml.parse` returned no handle".to_string());
         }
-        if name.starts_with("channel.") {
+        if name.starts_with("Channel.") {
             let cap = match name {
-                "channel.create" | "channel.buffered" => {
+                "Channel.Create" | "Channel.Buffered" => {
                     let value = args
                         .first()
                         .ok_or_else(|| "AOT `channel.create` requires a capacity".to_string())?;
                     self.expr(builder, state, value)?
                 }
-                "channel.unlimited" => builder.ins().iconst(types::I64, 1_000_000),
-                "channel.rendezvous" => builder.ins().iconst(types::I64, 1),
+                "Channel.Unlimited" => builder.ins().iconst(types::I64, 1_000_000),
+                "Channel.Rendezvous" => builder.ins().iconst(types::I64, 1),
                 other => return Err(format!("AOT does not support `{}` yet", other)),
             };
             return self
                 .call_runtime(builder, self.runtime.channel_create, &[cap])
                 .ok_or_else(|| "AOT `channel.create` returned no handle".to_string());
         }
-        if name == "cancel.token" {
+        if name == "Cancel.Token" {
             return self
                 .call_runtime(builder, self.runtime.token_new, &[])
                 .ok_or_else(|| "AOT `cancel.token` returned no handle".to_string());
         }
-        if name == "time.sleep_ms" {
+        if name == "Time.SleepMs" {
             let value = args
                 .first()
                 .ok_or_else(|| "AOT `time.sleep_ms` requires a duration".to_string())?;
@@ -3006,20 +3004,20 @@ impl<'a> AotCompiler<'a> {
             self.call_runtime(builder, self.runtime.sleep_ms, &[ms]);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "time.now_ms" {
+        if name == "Time.NowMs" {
             return self
                 .call_runtime(builder, self.runtime.now_ms, &[])
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
         }
-        if name == "task.launch" || name == "task.launch_with" {
-            let fn_pos = if name == "task.launch_with" { 1 } else { 0 };
+        if name == "Task.Launch" || name == "Task.LaunchWith" {
+            let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };
             let fn_arg = args
                 .get(fn_pos)
                 .ok_or_else(|| format!("AOT `{}` requires a named function", name))?;
             let key = self
                 .fn_key_of(fn_arg)
                 .ok_or_else(|| format!("AOT `{}` requires a named function", name))?;
-            let token = if name == "task.launch_with" {
+            let token = if name == "Task.LaunchWith" {
                 let token_expr = args
                     .first()
                     .ok_or_else(|| "AOT `task.launch_with` requires a token".to_string())?;
@@ -3029,7 +3027,7 @@ impl<'a> AotCompiler<'a> {
             };
             return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, true);
         }
-        if name == "crypto.hex_encode" || name == "crypto.hex_decode" {
+        if name == "Crypto.HexEncode" || name == "Crypto.HexDecode" {
             let Some(arg) = args.first() else {
                 return Err(format!("AOT `{}` requires one string argument", name));
             };
@@ -3041,7 +3039,7 @@ impl<'a> AotCompiler<'a> {
                     name, ty
                 ));
             }
-            let id = if name == "crypto.hex_encode" {
+            let id = if name == "Crypto.HexEncode" {
                 self.runtime.hex_encode
             } else {
                 self.runtime.hex_decode
@@ -3050,14 +3048,14 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[value])
                 .ok_or_else(|| format!("AOT `{}` returned no value", name));
         }
-        if name == "math.pow" {
+        if name == "Math.Pow" {
             let a = self.expr(builder, state, &args[0])?;
             let b = self.expr(builder, state, &args[1])?;
             return self
                 .call_runtime(builder, self.runtime.math_pow, &[a, b])
                 .ok_or_else(|| "AOT `math.pow` returned no value".to_string());
         }
-        if name == "math.log" {
+        if name == "Math.Log" {
             let a = self.expr(builder, state, &args[0])?;
             return self
                 .call_runtime(builder, self.runtime.math_log, &[a])
@@ -3065,33 +3063,33 @@ impl<'a> AotCompiler<'a> {
         }
         if matches!(
             name,
-            "crypto.sha256"
-                | "crypto.sha1"
-                | "crypto.sha256_hex"
-                | "crypto.sha1_hex"
-                | "crypto.base64_encode"
-                | "crypto.base64_decode"
+            "Crypto.Sha256"
+                | "Crypto.Sha1"
+                | "Crypto.Sha256Hex"
+                | "Crypto.Sha1Hex"
+                | "Crypto.Base64Encode"
+                | "Crypto.Base64Decode"
         ) {
             let Some(arg) = args.first() else {
                 return Err(format!("AOT `{}` requires one argument", name));
             };
             let value = self.expr(builder, state, arg)?;
             let id = match name {
-                "crypto.sha256" => self.runtime.sha256_text,
-                "crypto.sha1" => self.runtime.sha1_text,
-                "crypto.sha256_hex" => self.runtime.sha256_bytes,
-                "crypto.sha1_hex" => self.runtime.sha1_bytes,
-                "crypto.base64_encode" => self.runtime.b64_encode,
+                "Crypto.Sha256" => self.runtime.sha256_text,
+                "Crypto.Sha1" => self.runtime.sha1_text,
+                "Crypto.Sha256Hex" => self.runtime.sha256_bytes,
+                "Crypto.Sha1Hex" => self.runtime.sha1_bytes,
+                "Crypto.Base64Encode" => self.runtime.b64_encode,
                 _ => self.runtime.b64_decode,
             };
             return self
                 .call_runtime(builder, id, &[value])
                 .ok_or_else(|| format!("AOT `{}` returned no value", name));
         }
-        if name == "crypto.hmac_sha256" || name == "crypto.hmac_sha256_hex" {
+        if name == "Crypto.HmacSha256" || name == "Crypto.HmacSha256Hex" {
             let key = self.expr(builder, state, &args[0])?;
             let msg = self.expr(builder, state, &args[1])?;
-            let id = if name == "crypto.hmac_sha256_hex" {
+            let id = if name == "Crypto.HmacSha256Hex" {
                 self.runtime.hmac_sha256_hex
             } else {
                 self.runtime.hmac_sha256
@@ -3100,11 +3098,11 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[key, msg])
                 .ok_or_else(|| "AOT `crypto.hmac_sha256` returned no value".to_string());
         }
-        if name == "crypto.pbkdf2_sha256" || name == "crypto.pbkdf2_sha256_hex" {
+        if name == "Crypto.Pbkdf2Sha256" || name == "Crypto.Pbkdf2Sha256Hex" {
             let pw = self.expr(builder, state, &args[0])?;
             let salt = self.expr(builder, state, &args[1])?;
             let iters = self.expr(builder, state, &args[2])?;
-            let id = if name == "crypto.pbkdf2_sha256_hex" {
+            let id = if name == "Crypto.Pbkdf2Sha256Hex" {
                 self.runtime.pbkdf2_sha256_hex
             } else {
                 self.runtime.pbkdf2_sha256
@@ -3113,11 +3111,11 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[pw, salt, iters])
                 .ok_or_else(|| "AOT `crypto.pbkdf2_sha256_hex` returned no value".to_string());
         }
-        if name == "json.null" {
+        if name == "Json.Null" {
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "uuid.new" || name == "uuid.v7" {
-            let id = if name == "uuid.v7" {
+        if name == "Uuid.New" || name == "Uuid.V7" {
+            let id = if name == "Uuid.V7" {
                 self.runtime.uuid_v7
             } else {
                 self.runtime.uuid_new
@@ -3126,7 +3124,7 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[])
                 .ok_or_else(|| "AOT `uuid.new` returned no value".to_string());
         }
-        if name == "assert" {
+        if name == "Assert" {
             let Some(cond_arg) = args.first() else {
                 return Err("AOT `assert` requires a condition".to_string());
             };
@@ -3141,7 +3139,7 @@ impl<'a> AotCompiler<'a> {
             builder.switch_to_block(cont);
             return Ok(builder.ins().iconst(types::I64, 0));
         }
-        if name == "assert_eq" || name == "assert_ne" {
+        if name == "AssertEq" || name == "AssertNe" {
             if args.len() != 2 {
                 return Err(format!("AOT `{}` takes two arguments", name));
             }
@@ -3151,7 +3149,7 @@ impl<'a> AotCompiler<'a> {
             let rhs_ty = self.expr_type(args[1].id)?;
             let eq = self.binary(builder, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?;
             let eq_bool = self.as_bool(builder, eq);
-            let fail_when = if name == "assert_eq" {
+            let fail_when = if name == "AssertEq" {
                 builder.ins().icmp_imm_s(IntCC::Equal, eq_bool, 0)
             } else {
                 builder.ins().icmp_imm_s(IntCC::NotEqual, eq_bool, 0)
@@ -3160,7 +3158,7 @@ impl<'a> AotCompiler<'a> {
             let cont = builder.create_block();
             builder.ins().brif(fail_when, fail_block, &[], cont, &[]);
             builder.switch_to_block(fail_block);
-            let message = if name == "assert_eq" {
+            let message = if name == "AssertEq" {
                 "assertion failed: values are not equal"
             } else {
                 "assertion failed: values are equal"
@@ -3171,8 +3169,8 @@ impl<'a> AotCompiler<'a> {
             return Ok(builder.ins().iconst(types::I64, 0));
         }
         let (println, supported) = match name {
-            "io.println" => (true, true),
-            "io.print" => (false, true),
+            "Io.Println" => (true, true),
+            "Io.Print" => (false, true),
             _ => (false, false),
         };
         if !supported {
@@ -3634,8 +3632,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut HashSet
                 }
             }
             if let Some(Res::Builtin { name }) = program.resolutions.get(expr.id as usize) {
-                if name == "task.launch" || name == "task.launch_with" {
-                    let pos = if name == "task.launch_with" { 1 } else { 0 };
+                if name == "Task.Launch" || name == "Task.LaunchWith" {
+                    let pos = if name == "Task.LaunchWith" { 1 } else { 0 };
                     if let Some(arg) = args.get(pos) {
                         if let Some(Res::FnRef { module, name }) =
                             program.resolutions.get(arg.id as usize)
@@ -3687,7 +3685,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut HashSet
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Ident(_)
-        | ExprKind::EnumVariant { .. } => {}
+        | ExprKind::EnumVariant { .. }
+        | ExprKind::BytesLit(_) => {}
     }
 }
 pub fn build_bin(

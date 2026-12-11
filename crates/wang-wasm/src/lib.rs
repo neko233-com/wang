@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn runs_a_single_file() {
-        let code = run_source("fn main() { io.println(\"wasm\"); }");
+        let code = run_source("fn main() { Io.Println(\"wasm\"); }");
         assert_eq!(code, 0);
     }
 
@@ -223,7 +223,7 @@ mod tests {
         let bundle = r#"{
             "entry": "main.wang",
             "files": [
-                {"name": "main.wang", "source": "import \"math.wang\" as m; fn main() { io.println(m.double(21)); }"},
+                {"name": "main.wang", "source": "import \"math.wang\" as m; fn main() { Io.Println(m.double(21)); }"},
                 {"name": "math.wang", "source": "pub fn double(v: int32) -> int32 { return v * 2; }"}
             ]
         }"#;

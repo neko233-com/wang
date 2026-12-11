@@ -30,7 +30,7 @@ JSON output uses `"format": "wang-pprof/1"` and contains `elapsed_ms`,
 ## Cross-worker aggregation
 
 The profiler sink is process-level. The entry VM activates a shared sink;
-every scheduler worker VM (`wang func`, `task.launch`) records into the same
+every scheduler worker VM (`wang func`, `Task.Launch`) records into the same
 aggregated state, tagged `main` or `worker-<index>`. Worker coroutine frames
 are merged into the report instead of being dropped by per-VM isolation.
 

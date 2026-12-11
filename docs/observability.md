@@ -26,7 +26,7 @@ The interpreter runs coroutines on a fixed pool of OS worker threads. The
 profiler sink is process-level: the entry VM activates a shared sink when
 profiling is enabled, and every worker VM records into the same aggregated
 state. Samples are tagged `main` or `worker-<index>`, so frames started by
-`wang func` / `task.launch` are no longer lost to per-VM isolation.
+`wang func` / `Task.Launch` are no longer lost to per-VM isolation.
 
 - Reported entries merge all tags: call counts and inclusive time are summed
   across the main VM and workers.
@@ -79,7 +79,7 @@ sink is enabled.
 
 Wang code uses the official `wang-otel` library for the public meter/tracer
 model: `Meter.counter/gauge/histogram`, `Tracer.start_span`, `Span.set_attr`,
-`otlp_json`, and `export_http` (native `http.post` to `/v1/metrics` and
+`otlp_json`, and `export_http` (native `Http.Post` to `/v1/metrics` and
 `/v1/traces`). The core sink mirrors the same JSON schema so a builtin bridge
 can forward interpreter events into the library model without a format
 translation layer.
@@ -100,7 +100,7 @@ fn main() {
     s.set_attr("route", "/api/items");
     s.end();
 
-    io.println(otel.otlp_json(m.collect(), t.collect_spans()));
+    Io.Println(otel.otlp_json(m.collect(), t.collect_spans()));
 }
 ```
 

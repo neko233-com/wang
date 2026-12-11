@@ -1,0 +1,19 @@
+// args_smoke — native AOT command-line passthrough probe.
+//
+// Interpreter:  wang run args_smoke.wang -- --mode bench
+// Native exe:  build-bin --backend native, then run the product with args.
+// Prints `argc=<n>` and one `argv[i]=<value>` line per forwarded argument.
+// Run bare (no args) it reports argc=0; the count and values must match
+// between the interpreter and the native product.
+
+import os;
+
+fn main() {
+    let a = os.args();
+    Io.Println("argc={a.Len()}");
+    var i: int64 = 0;
+    while i < a.Len() {
+        Io.Println("argv[{i}]={a.Get(i as int32)}");
+        i += 1;
+    }
+}

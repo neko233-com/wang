@@ -185,6 +185,9 @@ fn dll_for(symbol: &str) -> &'static str {
         "BCryptOpenAlgorithmProvider" | "BCryptCloseAlgorithmProvider" | "BCryptHashData"
         | "BCryptGenerateSymmetricKey" | "BCryptDecrypt" | "BCryptEncrypt" => "bcrypt.dll",
         "NtCreateFile" | "NtReadFile" | "NtWriteFile" | "NtClose" | "NtQueryInformationProcess" => "ntdll.dll",
+        // msvcrt.dll math entry points referenced by the AOT runtime wrappers.
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+        | "exp" | "log" | "floor" | "ceil" | "fabs" | "pow" | "hypot" => "msvcrt.dll",
         // kernel32.dll covers the default fallback: stdio/process/handle/thread/
         // timing, virtual memory, SEH helpers (AddVectoredExceptionHandler, ...),
         // and the api-ms-win-crt-* CRT forwarders resolve through the system
@@ -687,9 +690,10 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
     // Lay out section RVA bases. `.idata` is filled after this pass, so reserve
     // a fixed upper bound up front; the runtime data lives in that reservation.
     let idata_reserve: u32 = IDATA_RESERVE;
-    // `.reloc` blocks are also built after this pass; reserve one page so it
-    // cannot collapse onto the following section's RVA.
-    let reloc_reserve: u32 = 0x400;
+    // `.reloc` blocks are also built after this pass; reserve headroom so a
+    // larger object (many ADDR64 fixups across several 4 KiB pages) cannot
+    // collapse onto the following section's RVA.
+    let reloc_reserve: u32 = 0x4000;
     let mut cur: u32 = SECTION_ALIGN;
     let mut prev_end: u32 = 0;
     for &name in &order {
@@ -1374,6 +1378,9 @@ mod dll_classify_test {
         assert_eq!(dll_for("RegOpenKeyExA"), "advapi32.dll");
         assert_eq!(dll_for("BCryptOpenAlgorithmProvider"), "bcrypt.dll");
         assert_eq!(dll_for("NtCreateFile"), "ntdll.dll");
+        assert_eq!(dll_for("sqrt"), "msvcrt.dll");
+        assert_eq!(dll_for("floor"), "msvcrt.dll");
+        assert_eq!(dll_for("atan2"), "msvcrt.dll");
     }
 
     #[test]

@@ -2,12 +2,17 @@ pub mod ast;
 pub mod analysis;
 pub mod builtin_packages;
 pub mod builtins;
+pub mod ffi;
+pub mod ffi_abi;
+pub mod ffi_loader;
+pub mod ffi_ptr;
 pub mod checker;
 pub mod codegen;
 pub mod driver;
 pub mod formatter;
 pub mod host;
 pub mod interp;
+pub mod json_order;
 pub mod lexer;
 pub mod loader;
 pub mod logging;
@@ -26,6 +31,8 @@ pub mod wanglib;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod server;
 pub mod ownership;
 
 pub use checker::{check, CheckedProject, ModuleUnit};

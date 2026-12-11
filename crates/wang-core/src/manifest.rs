@@ -96,6 +96,20 @@ impl ModulePolicy {
         allow.into_iter().filter(|module| !deny.contains(module)).collect()
     }
 
+    /// Modules explicitly denied under the selected profile (base `deny` ∪
+    /// profile `deny`). These are the names the AOT product MUST strip and
+    /// must refuse to link; unlike [`effective_allow`] this stays populated
+    /// even under an otherwise open policy.
+    pub fn effective_deny(&self, profile: Option<&str>) -> BTreeSet<String> {
+        let mut deny: BTreeSet<String> = self.deny.iter().cloned().collect();
+        if let Some(profile) = profile.and_then(|name| self.profiles.get(name)) {
+            for module in &profile.deny {
+                deny.insert(module.clone());
+            }
+        }
+        deny
+    }
+
     /// Whether `module` may be loaded/called under the selected profile.
     pub fn is_allowed(&self, module: &str, profile: Option<&str>) -> bool {
         if self.is_default() {

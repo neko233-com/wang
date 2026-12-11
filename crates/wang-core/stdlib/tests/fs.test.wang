@@ -6,11 +6,11 @@ fn read_write_roundtrip() {
     let dir = fs.temp_dir("rw");
     let path = fs.join(dir, "a.txt");
     fs.write_text(path, "hello wang");
-    assert_eq(fs.read_text(path), "hello wang");
+    AssertEq(fs.read_text(path), "hello wang");
 
-    let hex = crypto.hex_encode("wang");
+    let hex = Crypto.HexEncode("wang");
     fs.write_bytes(fs.join(dir, "b.bin"), hex);
-    assert_eq(fs.read_bytes(fs.join(dir, "b.bin")), hex);
+    AssertEq(fs.read_bytes(fs.join(dir, "b.bin")), hex);
 }
 
 @test
@@ -19,7 +19,7 @@ fn append_text_accumulates() {
     let path = fs.join(dir, "log.txt");
     fs.write_text(path, "one");
     fs.append_text(path, "two");
-    assert_eq(fs.read_text(path), "onetwo");
+    AssertEq(fs.read_text(path), "onetwo");
 }
 
 @test
@@ -28,13 +28,13 @@ fn atomic_write_leaves_target_complete() {
     let path = fs.join(dir, "target.txt");
     fs.write_text(path, "v1");
     fs.write_text_atomic(path, "v2");
-    assert_eq(fs.read_text(path), "v2");
+    AssertEq(fs.read_text(path), "v2");
     // No leftover temporary file beside the target.
     let entries = fs.walk(dir);
     var i: int64 = 0;
-    while i < entries.len() {
-        let name: string = entries.get(i as int32);
-        assert(!name.contains(".tmp-"));
+    while i < entries.Len() {
+        let name: string = entries.Get(i as int32);
+        Assert(!name.Contains(".tmp-"));
         i += 1;
     }
 }
@@ -42,8 +42,8 @@ fn atomic_write_leaves_target_complete() {
 @test
 fn traversal_dot_dot_is_rejected() {
     let result = fs.read_text_result("../secret");
-    assert(!json.as_bool(json.get(result, "ok")));
-    assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
 }
 
 @test
@@ -55,8 +55,8 @@ fn absolute_path_escape_is_rejected() {
         outside = "/etc";
     }
     let result = fs.read_text_result(outside);
-    assert(!json.as_bool(json.get(result, "ok")));
-    assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
 }
 
 @test
@@ -64,12 +64,12 @@ fn symlink_escape_is_rejected() {
     let dir = fs.temp_dir("symlink");
     let link = fs.join(dir, "escape.link");
     let made = fs.symlink_result("..", link);
-    if json.as_bool(json.get(made, "ok")) {
+    if Json.AsBool(Json.Get(made, "ok")) {
         let meta = fs.lstat(link);
-        assert(json.as_bool(json.get(meta, "is_symlink")));
+        Assert(Json.AsBool(Json.Get(meta, "is_symlink")));
         let result = fs.read_text_result(link);
-        assert(!json.as_bool(json.get(result, "ok")));
-        assert_eq(json.as_string(json.get(result, "kind")), "SandboxViolation");
+        Assert(!Json.AsBool(Json.Get(result, "ok")));
+        AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
     }
 }
 
@@ -80,13 +80,13 @@ fn unauthorized_delete_is_rejected_by_default() {
     let path = fs.join(dir, "kept.txt");
     fs.write_text(path, "keep me");
     let remove_result = sys_remove(path);
-    assert(!json.as_bool(json.get(remove_result, "ok")));
-    assert_eq(json.as_string(json.get(remove_result, "kind")), "PermissionDenied");
-    assert(fs.exists(path));
+    Assert(!Json.AsBool(Json.Get(remove_result, "ok")));
+    AssertEq(Json.AsString(Json.Get(remove_result, "kind")), "PermissionDenied");
+    Assert(fs.exists(path));
 }
 
 fn sys_remove(path: string) -> json {
-    return sys.fs_remove(path);
+    return Sys.FsRemove(path);
 }
 
 @test
@@ -109,20 +109,20 @@ fn streaming_eight_megabytes_roundtrips() {
     writer.close();
 
     let meta = fs.stat(path, false);
-    assert_eq(json.as_i64(json.get(meta, "size")), 8388608);
+    AssertEq(Json.AsI64(Json.Get(meta, "size")), 8388608);
 
     let reader = fs.open_reader(path);
     var total: int64 = 0;
     var chunks: int64 = 0;
     var data: string = reader.read_chunk(65536);
     while !reader.is_eof() {
-        total += data.len();
+        total += data.Len();
         chunks += 1;
         data = reader.read_chunk(65536);
     }
     reader.close();
-    assert_eq(total, 8388608);
-    assert_eq(chunks, 128);
+    AssertEq(total, 8388608);
+    AssertEq(chunks, 128);
 }
 
 @test
@@ -133,8 +133,8 @@ fn rename_overwrites_existing_target() {
     fs.write_text(from, "from");
     fs.write_text(to, "to");
     fs.rename(from, to);
-    assert(!fs.exists(from));
-    assert_eq(fs.read_text(to), "from");
+    Assert(!fs.exists(from));
+    AssertEq(fs.read_text(to), "from");
 }
 
 @test
@@ -144,10 +144,10 @@ fn walk_lists_sorted_relative_paths() {
     fs.write_text(fs.join(dir, "a.txt"), "a");
     fs.write_text(fs.join(fs.join(dir, "sub"), "b.txt"), "b");
     let entries = fs.walk(dir);
-    assert_eq(entries.len(), 3);
-    assert_eq(entries.get(0), "a.txt");
-    assert_eq(entries.get(1), "sub");
-    assert_eq(entries.get(2), "sub/b.txt");
+    AssertEq(entries.Len(), 3);
+    AssertEq(entries.Get(0), "a.txt");
+    AssertEq(entries.Get(1), "sub");
+    AssertEq(entries.Get(2), "sub/b.txt");
 }
 
 @test
@@ -155,36 +155,36 @@ fn error_kinds_are_classified() {
     let dir = fs.temp_dir("errors");
     let missing = fs.join(dir, "missing.txt");
     let not_found = fs.read_text_result(missing);
-    assert_eq(json.as_string(json.get(not_found, "kind")), "NotFound");
+    AssertEq(Json.AsString(Json.Get(not_found, "kind")), "NotFound");
 
     fs.mkdir(fs.join(dir, "dup"));
     let dup = sys_mkdir(fs.join(dir, "dup"));
-    assert_eq(json.as_string(json.get(dup, "kind")), "AlreadyExists");
+    AssertEq(Json.AsString(Json.Get(dup, "kind")), "AlreadyExists");
 
     let bad_hex = sys_write_bytes(fs.join(dir, "x.bin"), "zz");
-    assert_eq(json.as_string(json.get(bad_hex, "kind")), "InvalidPath");
+    AssertEq(Json.AsString(Json.Get(bad_hex, "kind")), "InvalidPath");
 }
 
 fn sys_mkdir(path: string) -> json {
-    return sys.fs_mkdir(path);
+    return Sys.FsMkdir(path);
 }
 
 fn sys_write_bytes(path: string, hex: string) -> json {
-    return sys.fs_write_bytes(path, hex);
+    return Sys.FsWriteBytes(path, hex);
 }
 
 @test
 fn path_helpers_normalize_and_join() {
     let normalized = fs.normalize("a/./b/../c");
-    assert(!normalized.contains("."));
+    Assert(!normalized.Contains("."));
     let joined = fs.join("dir", "file.txt");
-    assert(joined.contains("file.txt"));
+    Assert(joined.Contains("file.txt"));
     if os.platform() == "windows" {
-        assert(fs.is_absolute("C:/Windows"));
+        Assert(fs.is_absolute("C:/Windows"));
     } else {
-        assert(fs.is_absolute("/etc"));
+        Assert(fs.is_absolute("/etc"));
     }
-    assert(!fs.is_absolute("relative/path"));
+    Assert(!fs.is_absolute("relative/path"));
 }
 
 @test
@@ -194,8 +194,8 @@ fn case_sensitivity_matches_platform() {
     fs.write_text(path, "x");
     let lower = fs.join(dir, "case.txt");
     if os.platform() == "windows" {
-        assert(fs.exists(lower));
+        Assert(fs.exists(lower));
     } else {
-        assert(!fs.exists(lower));
+        Assert(!fs.exists(lower));
     }
 }

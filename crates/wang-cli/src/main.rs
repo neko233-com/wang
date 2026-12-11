@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ mod native_test;
 #[command(
     name = "wang",
     version,
-    about = "Wang — a game-first programming language with AOT, interpreter, hot reload and Wasm"
+    about = "Wang 鈥?a game-first programming language with AOT, interpreter, hot reload and Wasm"
 )]
 struct Cli {
     #[command(subcommand)]

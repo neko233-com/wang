@@ -57,7 +57,7 @@ oar ship <id> --fast        # 跑 project.json 的 ship.steps，成功即归档
 | --- | --- |
 | F1 | native 与解释器测试文件集合完全一致，`N passed, 0 unsupported` |
 | F2 | 每个内建函数在 AOT 有实现或显式 `E_AOT_UNSUPPORTED`，禁止运行期静默返回 0 |
-| F3 | 语义差异清单只允许“设计差异”（如 `gc.collect()` 计数），写进文档并有人签字 |
+| F3 | 语义差异清单只允许“设计差异”（如后端不支持的平台原语），写进文档并有人签字 |
 | F4 | 标准库公开 API 100% 有测试，AOT 与解释器输出逐字节一致 |
 
 ---
@@ -122,7 +122,7 @@ oar ship <id> --fast        # 跑 project.json 的 ship.steps，成功即归档
 
 | 模式 | 语法 / 开关 | 语义 |
 | --- | --- | --- |
-| 托管（默认） | 无 | 引用计数 + 循环回收（现状） |
+| 托管（默认） | 无 | 引用计数即时回收，无收集器；环为设计内泄漏（现状） |
 | 无 GC | `--gc=off` 或模块级 `#nogc` | 所有堆对象进入 **arena**，按作用域/帧批量释放；禁止 `Rc` 语义的隐式克隆逃逸 |
 | 手动 | `@manual` 函数 / `arena { }` 块 | 显式 `arena.alloc/free`，生命周期由作用域界定 |
 
@@ -162,7 +162,7 @@ extern "dwmapi.dll" fn DwmExtendFrameIntoClientArea(hwnd: void*, margins: void*)
 
 ## 7. BlackEngine：引擎本体
 
-**当前状态（2026-12-10）**：仓库已落地在 `C:\Users\14170\Desktop\Code\neko233-Projects\BlackEngine`（首次提交 `BlackEngine@e53e5eb`，尚无 remote），含纯 Wang kernel 骨架——固定步长调度、`Vec3/Transform/Entity/Camera`、层可见性 + near/far 剔除的 draw 列表、3 个 `@test`；`wang run` 与 `wang build-bin --backend native --no-plugins` 输出逐字节一致。渲染后端、资源管线、宿主窗口仍是 `[planned]`，见该仓 `docs/architecture.md`。
+**当前状态（2026-12-10）**：仓库已落地在 `C:\Users\14170\Desktop\Code\neko233-Projects\BlackEngine`（首次提交 `BlackEngine@e53e5eb`，已推送至公开远端 `github.com/neko233-com/BlackEngine`，默认分支 `master`），含纯 Wang kernel 骨架——固定步长调度、`Vec3/Transform/Entity/Camera`、层可见性 + near/far 剔除的 draw 列表、3 个 `@test`；`wang run` 与 `wang build-bin --backend native --no-plugins` 输出逐字节一致。渲染后端、资源管线、宿主窗口仍是 `[planned]`，见该仓 `docs/architecture.md`。
 
 | 项 | 决定 |
 | --- | --- |

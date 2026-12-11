@@ -1,0 +1,20 @@
+// ping_handler.wang — /ping 处理函数：匹配 /ping 返回 pong，其余路径返回 404；路径比较大小写不敏感。
+
+fn handle(request: string) -> string {
+    let path = Http.Path(request).ToLower();
+    if (path == "/ping") {
+        return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\npong";
+    }
+    return "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnot found";
+}
+
+fn main() {
+    let r1 = handle("GET /ping HTTP/1.1");
+    Io.Println(r1);
+    Io.Println("---");
+    let r2 = handle("GET /PING HTTP/1.1");
+    Io.Println(r2);
+    Io.Println("---");
+    let r3 = handle("GET /other HTTP/1.1");
+    Io.Println(r3);
+}

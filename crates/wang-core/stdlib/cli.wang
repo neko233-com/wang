@@ -62,24 +62,24 @@ pub fn bg(text: string, color: string) -> string {
 }
 
 pub fn rgb_fg(text: string, r: int64, g: int64, b: int64) -> string {
-    return esc() + "[38;2;" + to_string(clamp(r, 0, 255)) + ";" + to_string(clamp(g, 0, 255)) + ";" + to_string(clamp(b, 0, 255)) + "m" + text + reset();
+    return esc() + "[38;2;" + ToString(clamp(r, 0, 255)) + ";" + ToString(clamp(g, 0, 255)) + ";" + ToString(clamp(b, 0, 255)) + "m" + text + reset();
 }
 
 pub fn rgb_bg(text: string, r: int64, g: int64, b: int64) -> string {
-    return esc() + "[48;2;" + to_string(clamp(r, 0, 255)) + ";" + to_string(clamp(g, 0, 255)) + ";" + to_string(clamp(b, 0, 255)) + "m" + text + reset();
+    return esc() + "[48;2;" + ToString(clamp(r, 0, 255)) + ";" + ToString(clamp(g, 0, 255)) + ";" + ToString(clamp(b, 0, 255)) + "m" + text + reset();
 }
 
 pub fn strip_ansi(text: string) -> string {
     var out: string = "";
     var i: int64 = 0;
-    while i < text.len() {
-        let ch: string = text.substr(i as int32, 1);
+    while i < text.Len() {
+        let ch: string = text.Substr(i as int32, 1);
         if ch == esc() {
             i += 1;
-            if i < text.len() && text.substr(i as int32, 1) == "[" {
+            if i < text.Len() && text.Substr(i as int32, 1) == "[" {
                 i += 1;
-                while i < text.len() {
-                    let code: string = text.substr(i as int32, 1);
+                while i < text.Len() {
+                    let code: string = text.Substr(i as int32, 1);
                     i += 1;
                     if code == "m" || code == "K" || code == "H" || code == "J" {
                         break;
@@ -95,7 +95,7 @@ pub fn strip_ansi(text: string) -> string {
 }
 
 pub fn visible_len(text: string) -> int64 {
-    return strip_ansi(text).len();
+    return strip_ansi(text).Len();
 }
 
 pub fn pad_right(text: string, width: int64) -> string {
@@ -143,7 +143,7 @@ pub fn home() -> string {
 }
 
 pub fn move_to(row: int64, column: int64) -> string {
-    return esc() + "[" + to_string(row) + ";" + to_string(column) + "H";
+    return esc() + "[" + ToString(row) + ";" + ToString(column) + "H";
 }
 
 pub fn hide_cursor() -> string {
@@ -164,25 +164,25 @@ pub class Table {
     border: bool;
 
     pub fn add_row(cells: [string]) -> void {
-        self.rows.push(join_cells(cells));
+        self.rows.Push(join_cells(cells));
     }
 
     pub fn render() -> string {
-        let columns: int64 = self.headers.len();
-        let widths: List<int64> = list.new();
+        let columns: int64 = self.headers.Len();
+        let widths: List<int64> = List.New();
         var i: int64 = 0;
         while i < columns {
-            widths.push(visible_len(self.headers[i]));
+            widths.Push(visible_len(self.headers[i]));
             i += 1;
         }
         var r: int64 = 0;
-        while r < self.rows.len() {
-            let cells: [string] = self.rows.get(r as int32).split(separator());
+        while r < self.rows.Len() {
+            let cells: [string] = self.rows.Get(r as int32).Split(separator());
             var c: int64 = 0;
-            while c < columns && c < cells.len() {
+            while c < columns && c < cells.Len() {
                 let width: int64 = visible_len(cells[c]);
-                if width > widths.get(c as int32) {
-                    widths.set(c as int32, width);
+                if width > widths.Get(c as int32) {
+                    widths.Set(c as int32, width);
                 }
                 c += 1;
             }
@@ -195,7 +195,7 @@ pub class Table {
         out += "|";
         i = 0;
         while i < columns {
-            out += " " + pad_right(bold(self.headers[i]), widths.get(i as int32)) + " |";
+            out += " " + pad_right(bold(self.headers[i]), widths.Get(i as int32)) + " |";
             i += 1;
         }
         out += "\n";
@@ -203,16 +203,16 @@ pub class Table {
             out += border_line(widths, "+", "+", "+") + "\n";
         }
         r = 0;
-        while r < self.rows.len() {
-            let cells: [string] = self.rows.get(r as int32).split(separator());
+        while r < self.rows.Len() {
+            let cells: [string] = self.rows.Get(r as int32).Split(separator());
             out += "|";
             i = 0;
             while i < columns {
                 var cell: string = "";
-                if i < cells.len() {
+                if i < cells.Len() {
                     cell = cells[i];
                 }
-                out += " " + pad_right(cell, widths.get(i as int32)) + " |";
+                out += " " + pad_right(cell, widths.Get(i as int32)) + " |";
                 i += 1;
             }
             out += "\n";
@@ -225,7 +225,7 @@ pub class Table {
     }
 
     pub fn clear() -> void {
-        self.rows.clear();
+        self.rows.Clear();
     }
 }
 
@@ -261,7 +261,7 @@ pub class Progress {
             filled = self.width;
         }
         let bar: string = repeat("█", filled) + repeat("░", self.width - filled);
-        return self.label + " [" + cyan(bar) + "] " + to_string(self.percent()) + "%";
+        return self.label + " [" + cyan(bar) + "] " + ToString(self.percent()) + "%";
     }
 }
 
@@ -271,14 +271,14 @@ pub class Spinner {
 
     pub fn tick() -> string {
         let frames: [string] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        let frame: string = frames[self.index % frames.len()];
+        let frame: string = frames[self.index % frames.Len()];
         self.index += 1;
         return frame + " " + self.label;
     }
 }
 
 pub fn table(headers: [string], border: bool) -> Table {
-    return new Table { headers: headers, rows: list.new(), border: border };
+    return new Table { headers: headers, rows: List.New(), border: border };
 }
 
 pub fn progress(total: int64, width: int64, label: string) -> Progress {
@@ -292,11 +292,11 @@ pub fn spinner(label: string) -> Spinner {
 fn border_line(widths: List<int64>, left: string, middle: string, right: string) -> string {
     var out: string = left;
     var i: int64 = 0;
-    while i < widths.len() {
+    while i < widths.Len() {
         if i > 0 {
             out += middle;
         }
-        out += repeat("-", widths.get(i as int32) + 2);
+        out += repeat("-", widths.Get(i as int32) + 2);
         i += 1;
     }
     return out + right;
@@ -305,7 +305,7 @@ fn border_line(widths: List<int64>, left: string, middle: string, right: string)
 fn join_cells(cells: [string]) -> string {
     var out: string = "";
     var i: int64 = 0;
-    while i < cells.len() {
+    while i < cells.Len() {
         if i > 0 {
             out += separator();
         }
@@ -320,34 +320,34 @@ fn separator() -> string {
 }
 
 fn color_code(color: string, foreground: bool) -> string {
-    let name: string = color.trim().to_lower();
+    let name: string = color.Trim().ToLower();
     var base: int64 = 30;
     if !foreground {
         base = 40;
     }
     if name == "black" {
-        return to_string(base);
+        return ToString(base);
     }
     if name == "red" {
-        return to_string(base + 1);
+        return ToString(base + 1);
     }
     if name == "green" {
-        return to_string(base + 2);
+        return ToString(base + 2);
     }
     if name == "yellow" {
-        return to_string(base + 3);
+        return ToString(base + 3);
     }
     if name == "blue" {
-        return to_string(base + 4);
+        return ToString(base + 4);
     }
     if name == "magenta" {
-        return to_string(base + 5);
+        return ToString(base + 5);
     }
     if name == "cyan" {
-        return to_string(base + 6);
+        return ToString(base + 6);
     }
     if name == "white" {
-        return to_string(base + 7);
+        return ToString(base + 7);
     }
     if name == "gray" || name == "grey" {
         if foreground {
@@ -355,7 +355,7 @@ fn color_code(color: string, foreground: bool) -> string {
         }
         return "100";
     }
-    return to_string(base + 7);
+    return ToString(base + 7);
 }
 
 fn clamp(value: int64, low: int64, high: int64) -> int64 {

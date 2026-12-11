@@ -15,28 +15,28 @@
 // `[kind]` prefix on failure.
 
 fn envelope_ok(result: json) -> bool {
-    return json.as_bool(json.get(result, "ok"));
+    return Json.AsBool(Json.Get(result, "ok"));
 }
 
 fn envelope_kind(result: json) -> string {
-    return json.as_string(json.get(result, "kind"));
+    return Json.AsString(Json.Get(result, "kind"));
 }
 
 fn envelope_message(result: json) -> string {
-    return json.as_string(json.get(result, "message"));
+    return Json.AsString(Json.Get(result, "message"));
 }
 
 fn envelope_path(result: json) -> string {
-    return json.as_string(json.get(result, "path"));
+    return Json.AsString(Json.Get(result, "path"));
 }
 
 fn envelope_value(result: json) -> json {
-    return json.get(result, "value");
+    return Json.Get(result, "value");
 }
 
 fn expect_ok(result: json) -> json {
     if !envelope_ok(result) {
-        panic("[" + envelope_kind(result) + "] " + envelope_message(result) + ": " + envelope_path(result));
+        Panic("[" + envelope_kind(result) + "] " + envelope_message(result) + ": " + envelope_path(result));
     }
     return envelope_value(result);
 }
@@ -44,58 +44,67 @@ fn expect_ok(result: json) -> json {
 // ---- path helpers -----------------------------------------------------------
 
 pub fn normalize(path: string) -> string {
-    return json.as_string(expect_ok(sys.fs_normalize(path)));
+    return Json.AsString(expect_ok(Sys.FsNormalize(path)));
 }
 
 pub fn join(a: string, b: string) -> string {
-    return json.as_string(expect_ok(sys.fs_join(a, b)));
+    return Json.AsString(expect_ok(Sys.FsJoin(a, b)));
 }
 
 pub fn is_absolute(path: string) -> bool {
-    return json.as_bool(expect_ok(sys.fs_is_absolute(path)));
+    return Json.AsBool(expect_ok(Sys.FsIsAbsolute(path)));
 }
 
 pub fn root() -> string {
-    return json.as_string(expect_ok(sys.fs_root()));
+    return Json.AsString(expect_ok(Sys.FsRoot()));
 }
 
 // Test / host hook: repoint the sandbox root to an existing directory.
 // Not part of the user-facing stable API for application code.
 pub fn set_root_for_test(path: string) -> string {
-    return json.as_string(expect_ok(sys.fs_set_root(path)));
+    return Json.AsString(expect_ok(Sys.FsSetRoot(path)));
 }
 
 // ---- read / write -----------------------------------------------------------
 
 pub fn read_text_result(path: string) -> json {
-    return sys.fs_read_text(path);
+    return Sys.FsReadText(path);
 }
 
 pub fn read_text(path: string) -> string {
-    return json.as_string(expect_ok(sys.fs_read_text(path)));
+    return Json.AsString(expect_ok(Sys.FsReadText(path)));
 }
 
 pub fn read_bytes(path: string) -> string {
-    return json.as_string(expect_ok(sys.fs_read_bytes(path)));
+    return Json.AsString(expect_ok(Sys.FsReadBytes(path)));
 }
 
 pub fn write_text(path: string, text: string) -> void {
-    expect_ok(sys.fs_write_text(path, text));
+    expect_ok(Sys.FsWriteText(path, text));
 }
 
 pub fn write_bytes(path: string, hex: string) -> void {
-    expect_ok(sys.fs_write_bytes(path, hex));
+    expect_ok(Sys.FsWriteBytes(path, hex));
+}
+
+// Raw byte[] round trip: no hex expansion, no UTF-8 lossy conversion.
+pub fn read_byte_buf(path: string) -> bytes {
+    return Sys.FsReadByteBuf(path);
+}
+
+pub fn write_byte_buf(path: string, data: bytes) -> void {
+    expect_ok(Sys.FsWriteByteBuf(path, data));
 }
 
 pub fn append_text(path: string, text: string) -> void {
-    expect_ok(sys.fs_append_text(path, text));
+    expect_ok(Sys.FsAppendText(path, text));
 }
 
 // Same-directory temp file + rename. On Windows the rename replaces an
 // existing target; a crash between temp write and rename leaves the temp
 // file behind and never corrupts the original target.
 pub fn write_text_atomic(path: string, text: string) -> void {
-    expect_ok(sys.fs_write_text_atomic(path, text));
+    expect_ok(Sys.FsWriteTextAtomic(path, text));
 }
 
 // ---- streaming --------------------------------------------------------------
@@ -105,9 +114,9 @@ pub class Reader {
     eof: bool;
 
     pub fn read_chunk(max: int64) -> string {
-        let value = expect_ok(sys.fs_read_chunk(self.handle, max));
-        self.eof = json.as_bool(json.get(value, "eof"));
-        return json.as_string(json.get(value, "data"));
+        let value = expect_ok(Sys.FsReadChunk(self.handle, max));
+        self.eof = Json.AsBool(Json.Get(value, "eof"));
+        return Json.AsString(Json.Get(value, "data"));
     }
 
     pub fn is_eof() -> bool {
@@ -115,7 +124,7 @@ pub class Reader {
     }
 
     pub fn close() -> void {
-        expect_ok(sys.fs_close(self.handle));
+        expect_ok(Sys.FsClose(self.handle));
     }
 }
 
@@ -123,26 +132,26 @@ pub class Writer {
     handle: int64;
 
     pub fn write_chunk(data: string) -> int64 {
-        return json.as_i64(expect_ok(sys.fs_write_chunk(self.handle, data)));
+        return Json.AsI64(expect_ok(Sys.FsWriteChunk(self.handle, data)));
     }
 
     pub fn close() -> void {
-        expect_ok(sys.fs_close(self.handle));
+        expect_ok(Sys.FsClose(self.handle));
     }
 }
 
 pub fn open_reader(path: string) -> Reader {
-    let handle = json.as_i64(expect_ok(sys.fs_open_reader(path)));
+    let handle = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
     return new Reader { handle: handle, eof: false };
 }
 
 pub fn open_writer(path: string) -> Writer {
-    let handle = json.as_i64(expect_ok(sys.fs_open_writer(path)));
+    let handle = Json.AsI64(expect_ok(Sys.FsOpenWriter(path)));
     return new Writer { handle: handle };
 }
 
 pub fn open_append(path: string) -> Writer {
-    let handle = json.as_i64(expect_ok(sys.fs_open_append(path)));
+    let handle = Json.AsI64(expect_ok(Sys.FsOpenAppend(path)));
     return new Writer { handle: handle };
 }
 
@@ -151,7 +160,7 @@ pub fn open_append(path: string) -> Writer {
 // `follow = true` resolves symlinks; `false` uses lstat semantics and reports
 // the link itself via `is_symlink`.
 pub fn stat(path: string, follow: bool) -> json {
-    return expect_ok(sys.fs_stat(path, follow));
+    return expect_ok(Sys.FsStat(path, follow));
 }
 
 pub fn lstat(path: string) -> json {
@@ -159,61 +168,61 @@ pub fn lstat(path: string) -> json {
 }
 
 pub fn exists(path: string) -> bool {
-    return json.as_bool(expect_ok(sys.fs_exists(path)));
+    return Json.AsBool(expect_ok(Sys.FsExists(path)));
 }
 
 // ---- directories ------------------------------------------------------------
 
 pub fn mkdir(path: string) -> void {
-    expect_ok(sys.fs_mkdir(path));
+    expect_ok(Sys.FsMkdir(path));
 }
 
 pub fn mkdir_all(path: string) -> void {
-    expect_ok(sys.fs_mkdir_all(path));
+    expect_ok(Sys.FsMkdirAll(path));
 }
 
 pub fn remove(path: string) -> void {
-    expect_ok(sys.fs_remove(path));
+    expect_ok(Sys.FsRemove(path));
 }
 
 pub fn remove_all(path: string) -> void {
-    expect_ok(sys.fs_remove_all(path));
+    expect_ok(Sys.FsRemoveAll(path));
 }
 
 pub fn rename(from: string, to: string) -> void {
-    expect_ok(sys.fs_rename(from, to));
+    expect_ok(Sys.FsRename(from, to));
 }
 
 pub fn copy(from: string, to: string) -> void {
-    expect_ok(sys.fs_copy(from, to));
+    expect_ok(Sys.FsCopy(from, to));
 }
 
 pub fn walk(path: string) -> List<string> {
-    let arr = expect_ok(sys.fs_walk(path));
-    let out: List<string> = list.new();
-    let n: int64 = json.len(arr);
+    let arr = expect_ok(Sys.FsWalk(path));
+    let out: List<string> = List.New();
+    let n: int64 = Json.Len(arr);
     var i: int64 = 0;
     while i < n {
-        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }
     return out;
 }
 
 pub fn temp_dir(prefix: string) -> string {
-    return json.as_string(expect_ok(sys.fs_temp_dir(prefix)));
+    return Json.AsString(expect_ok(Sys.FsTempDir(prefix)));
 }
 
 pub fn create_temp(prefix: string) -> string {
-    return json.as_string(expect_ok(sys.fs_create_temp(prefix)));
+    return Json.AsString(expect_ok(Sys.FsCreateTemp(prefix)));
 }
 
 pub fn symlink(target: string, link: string) -> void {
-    expect_ok(sys.fs_symlink(target, link));
+    expect_ok(Sys.FsSymlink(target, link));
 }
 
 pub fn symlink_result(target: string, link: string) -> json {
-    return sys.fs_symlink(target, link);
+    return Sys.FsSymlink(target, link);
 }
 
 // ---- locks -------------------------------------------------------------------
@@ -222,11 +231,11 @@ pub fn symlink_result(target: string, link: string) -> json {
 // [partial] on the current toolchain: the slot holds the file open but no
 // flock / LockFileEx is taken yet.
 pub fn lock_exclusive(path: string) -> int64 {
-    return json.as_i64(expect_ok(sys.fs_lock_exclusive(path)));
+    return Json.AsI64(expect_ok(Sys.FsLockExclusive(path)));
 }
 
 pub fn unlock(handle: int64) -> void {
-    expect_ok(sys.fs_unlock(handle));
+    expect_ok(Sys.FsUnlock(handle));
 }
 
 // ---- capabilities ------------------------------------------------------------
@@ -234,20 +243,20 @@ pub fn unlock(handle: int64) -> void {
 // Capabilities: `read`, `write`, `delete`, `traverse`, `all`.
 // Default: `read` + `write` + `traverse`; `delete` starts revoked.
 pub fn grant(cap: string) -> void {
-    expect_ok(sys.fs_grant(cap));
+    expect_ok(Sys.FsGrant(cap));
 }
 
 pub fn revoke(cap: string) -> void {
-    expect_ok(sys.fs_revoke(cap));
+    expect_ok(Sys.FsRevoke(cap));
 }
 
 pub fn caps() -> List<string> {
-    let arr = expect_ok(sys.fs_caps());
-    let out: List<string> = list.new();
-    let n: int64 = json.len(arr);
+    let arr = expect_ok(Sys.FsCaps());
+    let out: List<string> = List.New();
+    let n: int64 = Json.Len(arr);
     var i: int64 = 0;
     while i < n {
-        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }
     return out;

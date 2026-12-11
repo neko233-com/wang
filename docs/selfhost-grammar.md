@@ -35,12 +35,12 @@
 - 访问：`obj.field` → `字段访问标记(kind 7)`；结构体实例（tag 5）按名取字段。
 - 字段可为整数或字符串，也可为 list / map / 结构体引用（值统一为 `Value`）。
 
-### 1.4 `list.new()` / `push` / `get` / `len`
+### 1.4 `List.New()` / `push` / `get` / `len`
 
-- `list.new()` → tag 3 值，内部 `List<Value>`。
+- `List.New()` → tag 3 值，内部 `List<Value>`。
 - `xs.push(v)`：追加，返回整数 0（mutator）；`xs.get(i)`：按整数下标取值；
   `xs.len()`：返回整数长度。
-- `map.new()` → tag 4 值，内部 `Map<string, Value>`。
+- `Map.New()` → tag 4 值，内部 `Map<string, Value>`。
 - `m.set(k, v)` / `m.get(k)` / `m.has(k)` / `m.len()`；键只接受整数或字符串，
   内部规范化为 `i:<int>` / `s:<str>` 前缀串，避免整数 1 与字符串 "1" 冲突。
 - 方法调用 RPN：对象值 + 实参（源序）+ `方法标记(kind 11, aux=参数数)`。
@@ -65,8 +65,8 @@
 | case11_string | 字符串赋值、拼接、比较、函数实参 | 2 |
 | case12_var_typed | `var` + 参数/返回/绑定类型注解 | 12 |
 | case13_struct | `struct` 定义、字面量、int/string 字段访问 | 7 |
-| case14_list | `list.new/push/get/len` | 12 |
-| case15_map | `map.new/set/get/has`（string 与 int 键） | 16 |
+| case14_list | `List.New/push/get/len` | 12 |
+| case15_map | `Map.New/set/get/has`（string 与 int 键） | 16 |
 | case16_combined | struct 含 list/map + 类型化函数参数 | 12 |
 
 原 10 个 case 继续 PASS。当前 `runner.ps1`：16 passed, 0 failed, 16 total。

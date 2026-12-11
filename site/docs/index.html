@@ -508,7 +508,7 @@ wang analysis examples/hello.wang --serve --addr 127.0.0.1:19998 --idle-timeout 
             <tr><td>Android / iOS 热更</td><td><span class="tag part">partial</span></td><td>target-tagged .wanglib + mobile/ 桥接源码；App 打包/签名需接入</td></tr>
             <tr><td>用户自定义泛型</td><td><span class="tag ok">implemented</span></td><td>泛型类与泛型函数按类型擦除在解释器/AOT 可用；约束/单态化 planned</td></tr>
             <tr><td>async 状态机</td><td><span class="tag plan">planned</span></td><td>语法与同步语义已落地</td></tr>
-            <tr><td>内存 / 循环回收</td><td><span class="tag done">implemented</span></td><td>引用计数 + trial-deletion；gc.collect / 4096 次分配阈值</td></tr>
+            <tr><td>内存回收</td><td><span class="tag part">partial</span></td><td>引用计数即时回收无环值；无收集器，环引用为设计内泄漏；所有权/arena planned</td></tr>
             <tr><td>按 module 增量热替换</td><td><span class="tag plan">planned</span></td><td>当前整包 .wanglib 卸载/装载</td></tr>
             <tr><td>AOT 网络 / WebSocket</td><td><span class="tag done">implemented</span></td><td>TCP/UDP 与 WebSocket <code>ws://</code> 已实测；AOT TLS <code>wss://</code>/<code>https://</code> 显式拒绝</td></tr>
           </tbody>

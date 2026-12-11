@@ -60,7 +60,7 @@
 | 函数 / 结构定义 | 整体替换为新工程函数表与结构表 |
 
 - 依据：`crates/wang-core/src/interp.rs`（`load` 重建 `functions`/`structs`/`globals`、`reload_slot` 语句边界换装）、`main.rs`（重载前上一轮 `run` 已返回）
-- 约束：引用计数即时释放旧对象；旧对象成环时由 `gc.collect()` / 4096 次分配阈值回收（见 [`../gc-memory/spec.md`](../gc-memory/spec.md) R3/R5）。
+- 约束：引用计数即时释放旧对象的无环部分；旧对象成环时按 [`../gc-memory/spec.md`](../gc-memory/spec.md) R3 为设计内泄漏，不被收集器打断。
 #### 场景
 - **Given** 非 hot `var counter` 与 `hot var ticks`，**When** 两次重载间分别累加，**Then** `ticks` 保留，`counter` 每轮回到初始化值。
 

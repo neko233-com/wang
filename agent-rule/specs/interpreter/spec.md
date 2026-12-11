@@ -40,8 +40,8 @@
 - 约束：相等比较 `values_equal` 为结构化比较，深度上限 32，遇环返回 `false`；当前为引用计数，无循环回收（见 gc-memory capability）。
 
 #### 场景
-- **Given** `let xs = [1, 2, 3];`，**When** 求值并 `reflect.type_of(xs)`，**Then** 返回 `array`；`display()` 渲染为 `[1, 2, 3]`。
-- **Given** `let doc = json.parse(r#"{"a":1}"#);`，**When** 求值，**Then** 持有 `Value::Json`，`type_name()` 为 `json`。
+- **Given** `let xs = [1, 2, 3];`，**When** 求值并 `Reflect.TypeOf(xs)`，**Then** 返回 `array`；`display()` 渲染为 `[1, 2, 3]`。
+- **Given** `let doc = Json.Parse(r#"{"a":1}"#);`，**When** 求值，**Then** 持有 `Value::Json`，`type_name()` 为 `json`。
 
 ### R3-scopes-self — 作用域链与 `self` 注入 [implemented]
 
@@ -62,7 +62,7 @@
 - 约束：除零、未知函数/方法/全局/变量、下标越界、类型不匹配、`break`/`continue` 逃出函数体等均经 `RuntimeError` 抛出；栈帧在调用链上逐帧登记。
 
 #### 场景
-- **Given** `main` 中调用 `panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error: boom` 与 `note: in \`main\` at` 位置行。
+- **Given** `main` 中调用 `Panic("boom")`，**When** 运行，**Then** stderr 含 `error: runtime error: boom` 与 `note: in \`main\` at` 位置行。
 - **Given** 下标越界 `xs[99]`，**When** 运行，**Then** 诊断含越界 `RuntimeError` 而非 Rust panic 直接崩溃。
 
 ### R5-host-abstraction — Host 抽象：StdHost / BufferHost [implemented]
@@ -74,7 +74,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 - 约束（BufferHost 限制）：`sleep_ms` 为空操作；`read_line` 恒返回 `None`；环境变量只取注入的 `env_vars`；`now_ms` 取固定字段值；fs/net 能力不在 Host trait 上，由内置函数按目标架构排除（见 [`../wasm-target/spec.md`](../wasm-target/spec.md) R5）。
 
 #### 场景
-- **Given** `BufferHost::new()` 装载 `io.println("hi")` 的程序，**When** `run()` 后 `take_out()`，**Then** 捕获字符串为 `hi\n`（`println` 换行），`err` 为空。
+- **Given** `BufferHost::new()` 装载 `Io.Println("hi")` 的程序，**When** `run()` 后 `take_out()`，**Then** 捕获字符串为 `hi\n`（`println` 换行），`err` 为空。
 - **Given** `extern fn native_add(a: int, b: int) -> int` 未被 Host 绑定，**When** 调用，**Then** 报 `extern function \`native_add\` is not bound by the host`。
 
 ### R6-exit-code — `main` 退出码契约 [implemented]
@@ -86,22 +86,22 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 
 #### 场景
 - **Given** `fn main() -> int { return 3; }`，**When** `wang run x.wang`，**Then** 进程退出码为 `3`。
-- **Given** `fn main() { io.println("ok") }`，**When** 运行成功结束，**Then** 退出码 `0`。
+- **Given** `fn main() { Io.Println("ok") }`，**When** 运行成功结束，**Then** 退出码 `0`。
 
 ### R7-panic — `panic` / `assert` 失败行为 [implemented]
 
-`panic(msg)` MUST 立即抛出携带消息的 `RuntimeError`；`assert(cond)` 条件为假时 MUST 抛出 `assertion failed`；`assert_eq(a, b)` 不等时 MUST 抛出结构化相等比较失败。
+`Panic(msg)` MUST 立即抛出携带消息的 `RuntimeError`；`Assert(cond)` 条件为假时 MUST 抛出 `assertion failed`；`AssertEq(a, b)` 不等时 MUST 抛出结构化相等比较失败。
 
 - 依据：`crates/wang-core/src/builtins.rs`（`panic`、`assert`、`assert_eq`）
 - 约束：panic 消息按字符串参数渲染；断言失败同样走 R4 的诊断与调用栈渲染；VM 内捕获不到 panic 时由 CLI 打印诊断并退出 1。
 
 #### 场景
-- **Given** `fn main() { panic("boom") }`，**When** 运行，**Then** stderr 含 `runtime error: boom`，退出码非 0。
-- **Given** `assert(1 == 2)`，**When** 运行，**Then** 诊断含 `assertion failed`。
+- **Given** `fn main() { Panic("boom") }`，**When** 运行，**Then** stderr 含 `runtime error: boom`，退出码非 0。
+- **Given** `Assert(1 == 2)`，**When** 运行，**Then** 诊断含 `assertion failed`。
 
 ### R8-coroutine-args — `wang func` 基础并发与参数可拷贝限制 [implemented]（基础，M:N 任务池，无取消；截至 2026-12-07 构建实测）
 
-`wang func f(args)` 语句已可解析并执行：派生任务提交到可增长 M:N 工作池，在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部任务；`task.join` 阻塞时按需扩容。无结构化生命周期、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
+`wang func f(args)` 语句已可解析并执行：派生任务提交到可增长 M:N 工作池，在独立 `Vm` 实例上运行，主流程在 `run` 结束时汇合全部任务；`Task.Join` 阻塞时按需扩容。无结构化生命周期、无任务返回值回收。派生参数 MUST 先经 `SendValue` 转为可拷贝标量或数组。
 
 - 依据：`crates/wang-core/src/interp.rs`（`spawn_coroutine`、`join_coroutines`、`SendValue::from_value`）、`scheduler.rs`；探测命令 `target\debug\wang.exe run examples\coroutine.wang`
 - 约束：跨任务传值经 `SendValue` 拷贝，仅覆盖 Void/Bool/Int/UInt/Float/Str/Array/List 嵌套；Map/Set/Queue/Obj/Json 不可跨任务传递（此限制基于源码核对，未逐条实机验证）。wasm32 下 `wang func` 使用单线程 FIFO 协作队列，不再是“不可用”；线程内为独立 Vm，不共享主流程全局可变状态。
@@ -114,7 +114,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 同一 `.wang` 程序在解释器与 AOT 产物下，确定性 stdout、退出码 MUST 逐字节一致；解释器的类型回绕、字符串插值、容器顺序、JSON/YAML 动态值行为是 AOT 对齐的基准。AOT 已可执行该双跑对比，验收方式见 [`../aot-wang2cpp/spec.md`](../aot-wang2cpp/spec.md) R4/R6。
 
 - 依据：`crates/wang-core/src/interp.rs`（语义基准）、`crates/wang-core/src/codegen.rs` + `wang2cpp_runtime.hpp`（AOT 对齐实现）；探测命令：`target\debug\wang.exe run examples\tour.wang` 与 `build-aot\tour.exe` 输出对比（命令对见 aot spec R4）。
-- 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`time.now_ms`、随机数）排除在对比外。
+- 约束：解释器当前的已知缺口（无循环 GC、协程无结构化生命周期）不得被 AOT 复制，需在对齐清单中单独标注；`go` 协程输出行序受调度影响，不纳入逐字节 diff；时序相关输出（`Time.NowMs`、随机数）排除在对比外。
 
 #### 场景
 - **Given** `examples\hello.wang`、`examples\class.wang`、`examples\tour.wang`，**When** 分别以解释器与 AOT 产物运行并 diff，**Then** 三次 stdout 逐字节相等、退出码均为 `0`（本机实测 MATCH）；`examples\coroutine.wang` 两端均可跑通，行序随调度变化。

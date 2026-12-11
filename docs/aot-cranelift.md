@@ -54,7 +54,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 | 文件 | 职责 |
 |---|---|
 | `crates/wang-aot/src/lib.rs` | 可达函数收集、签名、表达式/语句 lowering、`main` 包装、对象发射、链接 |
-| `crates/wang-aot/src/runtime.c` | `WangStr`、字符串拼接/格式化、`io.print*`、panic、插件 bootstrap |
+| `crates/wang-aot/src/runtime.c` | `WangStr`、字符串拼接/格式化、`Io.Print*`、panic、插件 bootstrap |
 | `crates/wang-cli/src/main.rs` | `build-bin` 参数与 AOT/`--vm` 分流 |
 | `crates/wang-cli/src/native_test.rs` | `wang test --native`：测试发现、`build_test_bin` 调用、结果解析与汇总 |
 | `crates/wang-core/src/checker.rs` | 共享的 `CheckedProject`、`FnDef`、`Res` |
@@ -70,12 +70,14 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 控制流：`if` / `else`、`while`、`for i in start..end`、`break`、`continue`、`return`。
 - 表达式：整数、浮点、布尔、字符串字面量、字符串插值 `"{expr}"`、变量、一元 `-` / `!`、算术、比较、`&&` / `||`、cast、函数调用。
 - 字符串：`+`、`==` / `!=`、`<` / `<=` / `>` / `>=`；插值中的 `int` / `uint` / `float` / `bool` / `string` 会转字符串。
-- 内建：`io.print`、`io.println`，支持 `string` / 整数 / 浮点 / `bool`。
-- 断言：`assert(cond)`、`assert_eq(a, b)`、`assert_ne(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
-- 编码：`crypto.hex_encode(string) -> string`（小写 hex）、`crypto.hex_decode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
+- 内建：`Io.Print`、`Io.Println`，支持 `string` / 整数 / 浮点 / `bool`。
+- 断言：`Assert(cond)`、`AssertEq(a, b)`、`AssertNe(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
+- 编码：`Crypto.HexEncode(string) -> string`（小写 hex）、`Crypto.HexDecode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
+- 内建 `math.*` 浮点函数：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
+- 容器：`List<string>.join(sep)` 用分隔符拼接元素，一次性预分配总长度、线性构造，不做反复增长拼接。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
-- `wang func`、`task.launch`、`task.launch_with`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
-- 协作取消：`cancel.token`、`token.cancel`、`task.cancel`、`task.join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
+- `wang func`、`Task.Launch`、`Task.LaunchWith`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
+- 协作取消：`Cancel.Token`、`token.cancel`、`Task.Cancel`、`Task.Join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
 - AOT 任务使用固定上限的 M:N 工作线程池（默认最多 32 个热线程，阻塞时按需增长到 1024），不再为每个 `wang func` 创建一条 OS 线程。
 - 原生 `main(int argc, char** argv)` 包装器。
 
@@ -83,18 +85,18 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 
 - `class` / `struct` / `interface`、字段访问、方法调用、构造字面量。
 - `List` / `Map` / `Set` / `Queue` / 数组 / 索引。
-- `async` / `await`；`channel.select`、反射、注解读取。
+- `async` / `await`；`Channel.Select`、反射、注解读取。
 - 全局可变变量。
-- 除 `io.print*`、`time.*`、`channel.*`、`task.*`、`cancel.*` 外的多数内置库命名空间。
+- 除 `Io.Print*`、`time.*`、`channel.*`、`task.*`、`cancel.*`、`math.*`（浮点函数，见 §3.1）与 `List<string>.join` 外的多数内置库命名空间。
 - `main(args: [string])`。
 
 #### 3.2.1 GC 模型差异（by-design，不是 unsupported）
 
-AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追踪（tracing）GC**：不扫描栈/堆引用、不做 mark-and-sweep、也不移动存活对象。因此 `gc.collect()` 在 native 侧是**空操作**，解释器里"回收不可达对象、打断循环引用（cycle）"的语义在 AOT 下**不适用**。
+AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追踪（tracing）GC**：不扫描栈/堆引用、不做 mark-and-sweep、也不移动存活对象。S0 后解释器同样拆除了收集器与 `gc.collect`；native 产物中不存在 `wang_gc_collect` 等 collector 符号，环引用回收语义在两端都**不适用**（设计内泄漏）。
 
-- 与解释器一致的部分：`reachable`/存活对象计数、子对象保留等断言在两端口径相同。
-- 不一致的部分：`cycle collected`（环引用回收）在 AOT 恒为 0/空，这是**设计差异**，不是未实现的 GC 功能，也不应被归类为 `unsupported`。
-- 测试口径：涉及环回收的用例在 native 下按 by-design 标注，不得静默过滤；若要验证 tracing GC 行为，请走解释器（`--backend vm`）。
+- 与解释器一致的部分：无环对象由引用计数即时释放；`reachable`/存活对象计数、子对象保留等断言在两端口径相同。
+- 历史差异：旧 `cycle collected` 输出随收集器一并废弃；不再有“native 恒为 0”的并列口径。
+- 测试口径：涉及旧环回收的用例已随收集器删除；若需 C++ 侧遗留 trial-deletion 行为，仅 wang2cpp 后端保留（`[blocked]` 待对齐）。
 
 遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或走 `build-cpp`（wang2cpp，完整语言面，需要 C++ 工具链）。`--target` 交叉构建失败同样直接上报。
 
@@ -110,6 +112,20 @@ AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追�
 | `Config` | 目标三元组非法、路径/IO 等配置问题 | 否 | 无 |
 
 判定方法：`error.is_degradable_to_vm()`；取分类：`error.kind()`；取可执行建议：`error.suggestion()`。CLI 侧禁止再用错误文本猜分类（旧的字符串匹配 `aot_error_kind` 已废弃）。
+
+### 3.4 模块裁剪（`--prune` 与 `[modules].deny`）
+
+`build-bin` 接受一份裁剪集合：清单 `[modules].deny`（含选中 `--profile` 的 `deny` 并集）自动汇入，CLI `--prune=<name>,...` 追加同名集合；二者 union 后存进 `Build.pruned_modules`，透传到 native 后端。
+
+- 可达性扫描（`main` BFS）命中被裁模块的函数：编译期报错，不发射该函数体；
+- 被裁模块的模块全局 / 静态数据从 `.wang.globals` 块与 load-time 初始化里剔除；
+- 代码生成碰到被裁 builtin 命名空间（`json.*` / `math.*` …）调用：编译期报错，不生成 thunk 调用。
+
+报错原文形如 `AOT: builtin module \`<ns>\` is pruned from the product; reference to \`<ns>.<fn>\` cannot be compiled` 或 `AOT: module \`<name>\` is pruned from the product; reachable function \`<key>\` cannot be linked`。这类错误属 `UnsupportedFeature` 级别，不可降级到 vm bundle。
+
+裁剪只作用于 native 代码生成；`--backend vm` 的自包含包仍内嵌整份运行时与载荷，不做代码剔除。
+
+**符号剔除边界**：当前运行时 thunk 注册表（`wang_<ns>_*` 导入符号）在 `Runtime::declare` 里一次性声明全量，尚未按命名空间裁掉未用绑定；这部分随 builtins 全量注册表一起落地（见 `module-gating` M6）。能从产物证明的是：Wang 侧被裁模块的函数符号、模块全局与初始化不进对象；被裁命名空间的调用在编译期被拒。产物核对方法：解析生成的 COFF/ELF 对象符号表，或对 `.obj` / `.exe` 做可打印字符串扫描，比对裁前 / 裁后对象中 `wang_m<id>_<fn>` 符号与模块名标识。
 
 ## 4. 命令
 
@@ -207,14 +223,14 @@ native: X passed, Y failed, Z unsupported, N file(s)
 | 口径 | 文件数 | passed | failed | unsupported |
 |---|---|---|---|---|
 | 普查基线（补 hex 之前） | 24 | 0 | 0 | 24 |
-| 复测（补 `crypto.hex_encode/hex_decode` 之后） | 24 | 0 | 0 | 24 |
+| 复测（补 `Crypto.HexEncode/hex_decode` 之后） | 24 | 0 | 0 | 24 |
 
 ### unsupported 原因归类（基线）
 
 | 类别 | 数量 | 说明 |
 |---|---|---|
 | 类型缺失 | 22 | `cl_type` 拒绝非标量 / 非字符串类型（容器、JSON 值、具名结构体、数组） |
-| builtin 缺失 | 2 | `mock.set`、`crypto.hex_encode` |
+| builtin 缺失 | 2 | `Mock.Set`、`Crypto.HexEncode` |
 | 构造缺失 | 0 | 本轮无此类首错 |
 | 其它 | 0 | 本轮无此类首错 |
 
@@ -233,12 +249,12 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 | builtin | 次数 | 代表文件 | 复测状态 |
 |---|---|---|---|
-| `mock.set` | 1 | `mock.test.wang` | 未补：依赖 class/interface 与 VM 注册表，属类型系统面 |
-| `crypto.hex_encode` | 1 | `test_pg.test.wang` | 已补；复测该文件错误推进到下一层「mutable globals」 |
+| `Mock.Set` | 1 | `mock.test.wang` | 未补：依赖 class/interface 与 VM 注册表，属类型系统面 |
+| `Crypto.HexEncode` | 1 | `test_pg.test.wang` | 已补；复测该文件错误推进到下一层「mutable globals」 |
 
 ### 结论
 
-当前 Cranelift native 后端能原生跑通的，是**只含标量算术 / 比较 / 字符串、`io.print*` 与断言、不碰容器/类/外部值类型**的程序；仓库内真实业务测试文件全部卡在类型系统面（容器、JSON 值、具名结构体、数组）。builtin 缺口是次要矛盾——补单个标量 builtin 不会翻转任何整文件，因为其后仍被类型缺口阻塞。类型系统面（容器 / JSON / 类 / 数组）是覆盖率的主要瓶颈。
+当前 Cranelift native 后端能原生跑通的，是**只含标量算术 / 比较 / 字符串、`Io.Print*` 与断言、不碰容器/类/外部值类型**的程序；仓库内真实业务测试文件全部卡在类型系统面（容器、JSON 值、具名结构体、数组）。builtin 缺口是次要矛盾——补单个标量 builtin 不会翻转任何整文件，因为其后仍被类型缺口阻塞。类型系统面（容器 / JSON / 类 / 数组）是覆盖率的主要瓶颈。
 
 ### 原生测试覆盖率（2026-12-10 复测：sys.fs / sys.os 下沉）
 
@@ -249,7 +265,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 | 文件 | 结果 | 说明 |
 |---|---|---|
-| `crates/wang-core/stdlib/tests/fs.test.wang` | 8 passed / 1 AV | `streaming_eight_megabytes_roundtrips` 崩在 `fs.open_writer` 的 Writer 类封装上（`sys.fs_open_writer` 直接调用正常，返回句柄 1） |
+| `crates/wang-core/stdlib/tests/fs.test.wang` | 8 passed / 1 AV | `streaming_eight_megabytes_roundtrips` 崩在 `fs.open_writer` 的 Writer 类封装上（`Sys.FsOpenWriter` 直接调用正常，返回句柄 1） |
 | `crates/wang-core/stdlib/tests/os.test.wang` | 5 passed / 1 AV | 剩余一项同样是包装层而非 opcode |
 | `examples/tests.test.wang` | 0 passed / 1 次 `0xC0000139` | 该文件用 `task.*` 启动协程：`wang_task_thunk_N` 只存在于拼进 runtime 翻译单元的 C 文本里，自研链接器没有 C 编译步骤，于是变成未解析导入 |
 
@@ -262,14 +278,14 @@ native: X passed, Y failed, Z unsupported, N file(s)
 现在每个 DLL 各自一份 ILT/IAT，各自 8 字节 null 结尾；`IDATA_RESERVE` 提到 0x2000 且溢出直接报错。
 - **`fs.append_text` / `fs.open_append`**：`GENERIC_WRITE + OPEN_ALWAYS` 从偏移 0 覆盖原内容（实测 `hello wang`
 变 `!ello wang`），改用 `FILE_APPEND_DATA`（0x4）追加到 EOF。
-- **`sys.fs_temp_dir`**：与解释器对齐为 `<root>/.wang-tmp/<prefix>-<stamp>-<id>`，用堆缓冲 + 纯循环拼路径
+- **`Sys.FsTempDir`**：与解释器对齐为 `<root>/.wang-tmp/<prefix>-<stamp>-<id>`，用堆缓冲 + 纯循环拼路径
 （不再依赖 `t_sys_copy` 这类可能被 MSVC 内联掉、因而不进目标文件的小静态函数）。
 
 已知边界（未完成，别写成已支持）：
 
 - 自研链接器路径不支持 `task.spawn`（需把 thunk 改成 Cranelift 直接生成，或让自研路径也落 C 编译）。
 - Writer / Reader 这类把句柄包进类实例的 stdlib 封装在 native 下仍 AV，`sys.*` 裸调用正常。
-- `net.tcp_connect` 仍无 AOT 实现（`test_orm.test.wang` 侧 unsupported）。
+- `Net.TcpConnect` 仍无 AOT 实现（`test_orm.test.wang` 侧 unsupported）。
 - 密集 `switch` 的 32 位跳转表仍不可用（链接器不重定位该表），新写 C 一律用 if 链。
 
 
@@ -280,20 +296,20 @@ native: X passed, Y failed, Z unsupported, N file(s)
 本轮已落地（均实机跑通）：
 
 - **JSON 数值 / 布尔 / 浮点**：槽字低两位打标（`10` 整数、`11` 布尔），浮点走 tag=6 的堆盒。旧实现用“地址落在用户空间就是指针”的启发式，任何 ≥ 65536 的 JSON 整数都会被当指针解引用，`{"iat":1700000000}` 直接 AV。
-- **`crypto.hmac_sha256_hex` / `crypto.pbkdf2_sha256_hex`**：入参按十六进制解码，与解释器语义一致；此前把十六进制文本当原始字节，Postgres SCRAM 静默算错。
+- **`Crypto.HmacSha256Hex` / `Crypto.Pbkdf2Sha256Hex`**：入参按十六进制解码，与解释器语义一致；此前把十六进制文本当原始字节，Postgres SCRAM 静默算错。
 - **interface 动态派发**：构造对象时写入 FNV-1a 类型 tag（`WangObj.type_id`），调用点按所有实现类做 tag 比较链分派；`collect_calls_expr` 同步把所有实现方法纳入可达集。
-- **`http.response`、`sys.os_cwd`、`mock.set/get/has/clear`**（键按内容比较）、真实 `time.now_ms` / `time.sleep_ms`。
+- **`Http.Response`、`Sys.OsCwd`、`Mock.Set/get/has/clear`**（键按内容比较）、真实 `Time.NowMs` / `Time.SleepMs`。
 
 仍为 unsupported（逐文件，首个缺口即整文件归类）：
 
 | 文件 | 缺口 |
 | --- | --- |
 | `fs.test.wang` | `sys.fs_*` 整个沙箱文件系统面（读写、流式句柄、walk、能力位） |
-| `os.test.wang` | `sys.os_env` 等 os 面，且依赖 `fs.temp_dir` |
-| `tests.test.wang` | `reflect.new` / `reflect.field_set` 需要运行期类型描述表 |
-| `test_orm.test.wang` | `net.tcp_connect`（ws2_32 客户端） |
+| `os.test.wang` | `Sys.OsEnv` 等 os 面，且依赖 `fs.temp_dir` |
+| `tests.test.wang` | `Reflect.New` / `Reflect.FieldSet` 需要运行期类型描述表 |
+| `test_orm.test.wang` | `Net.TcpConnect`（ws2_32 客户端） |
 
-镜像基址同时从 `0x1_4000_0000` 下移到 `0x0040_0000`：MSVC 把密集 `switch` 降级为 `.rdata` 跳转表（`IMAGE_REL_AMD64_ADDR32`，32 位绝对重定位），4 GiB 以上的基址无法编码，旧基址下首个间接跳转即 AV。`gc.collect()` 在 AOT 切片仍返回 0，差异见 §3.2.1。
+镜像基址同时从 `0x1_4000_0000` 下移到 `0x0040_0000`：MSVC 把密集 `switch` 降级为 `.rdata` 跳转表（`IMAGE_REL_AMD64_ADDR32`，32 位绝对重定位），4 GiB 以上的基址无法编码，旧基址下首个间接跳转即 AV。`gc.collect` 接线与 `wang_gc_collect` 桩已从 native 侧移除，差异见 §3.2.1。
 
 
 ## 5. 插件：默认开启，可编译关闭
@@ -370,7 +386,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 - 思路：CI 发布时按目标三元组把 `runtime.c` 预编译成 `.obj/.o`，CLI 内嵌字节；用户机器省掉 C 编译，只剩链接。
 - 实测基础运行时目标文件仅 0.05 MB（53.94 KB），体积可行。
 - 阻塞点：
-  1. 任务 thunk 是**每程序生成的 C 胶水**（`wang_task_thunk_N(void *raw)` 调 extern Cranelift 符号），签名随程序变，无法预编译；只要程序用 `task.launch`，仍需 C 编译器编 thunk，或把 thunk 改由 Cranelift 直接发射成第二个目标文件（较大重构）。
+  1. 任务 thunk 是**每程序生成的 C 胶水**（`wang_task_thunk_N(void *raw)` 调 extern Cranelift 符号），签名随程序变，无法预编译；只要程序用 `Task.Launch`，仍需 C 编译器编 thunk，或把 thunk 改由 Cranelift 直接发射成第二个目标文件（较大重构）。
   2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库纪律禁止把二进制资产直接提交主仓库。
 - 降级方案：保持现状（用户机 C 编译器编 runtime，缓存复用）；无工具链时走 vm bundle。
 
@@ -438,7 +454,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 - Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② plugins-on 的宿主提取与 `LoadLibrary`/`dlopen` 绑定未在 freestanding 实现；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
 - 降级：`WANG_AOT_CC=1` 走旧宿主 C 工具链 debug 路径；无工具链时显式 `--vm` 出 bundle。自研链接器缺陷归 `LinkerInternal`，不静默降级。
-- thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `task.launch` 程序仍需 C 编译。
+- thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `Task.Launch` 程序仍需 C 编译。
 
 ## 9. 测试
 
@@ -477,9 +493,9 @@ cargo check --workspace
 这一阶段的四条结论都是实测踩出来的，改动 `runtime.c` / `runtime_types.c` / `linker/coff.rs` 时不要回退。
 
 1. **`task.spawn` 的 thunk 必须在模块内生成**。早先靠 C 侧导出 `wang_task_thunk_N`，自研链接器没有 C 编译步骤，这些符号变成未解析导入，link 直接失败；走 `cl` 又撞 `wang_rt_free_str` 的 LNK2001。正解是用 `Context` + `FunctionBuilder` 在模块里定义 `Linkage::Local` 的 thunk：从 `raw + 8*(i+1)` 取参数，按 `cl_type` 做 `ireduce(I8)` / `bitcast(F64)` 后调目标函数。注意 cranelift 0.138 里 `MemFlags` 是 interned handle，`load`/`bitcast` 要传 `MemFlagsData`。
-2. **freestanding 段必须自带线程实现**。`runtime.c` 里真正的线程代码在 `#ifndef WANG_FREESTANDING` 分支，而自研链接器只吃 freestanding obj；不补就会静默走 no-op stub，协程一个 worker 都不跑。现在 freestanding 段用 Win32 `CreateThread`/`WaitForSingleObject` 实现 `wang_task_ctx_new`/`spawn`/`join`/`done`，`cancel` 仍为 0（无协作取消）。
+2. **freestanding 段必须自带线程实现**。`runtime.c` 里真正的线程代码在 `#ifndef WANG_FREESTANDING` 分支，而自研链接器只吃 freestanding obj；不补就会静默走 no-op stub，协程一个 worker 都不跑。现在 freestanding 段用 Win32 `CreateThread`/`WaitForSingleObject` 实现 `wang_task_ctx_new`/`spawn`/`join`/`done`，`cancel` 仍为 0（无协作取消）。`Task.Join()` 等待线程结束后按 `done && !cancelled && !token-cancelled` 返回 true/false，不再恒返 0。
 3. **多线程下堆必须加锁**。全局 bump arena + free list 无锁，两个 worker 并发分配会写坏堆（表现为第二 tick 就 AV）。`InterlockedCompareExchange` 作自旋锁在 x64 上不可行——MSVC 内联它、kernel32 不导出该名字，进程直接 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`。改用 `InitializeCriticalSection`/`EnterCriticalSection`/`LeaveCriticalSection` + 64 字节静态 `RTL_CRITICAL_SECTION` 缓冲，原函数改名 `*_unlocked` 再包锁。
-4. **`__ImageBase` 必须解析为 RVA 0**。MSVC 对静态数组用 `lea reg,[rip+__ImageBase]` + `ADDR32NB`(RVA) 寻址；链接器若把 `__ImageBase` 当成 `runtime.c` 里那个同名 C 变量（`.data` 里的地址），`t_sys_handles[id-1]` 会算成 `基址 + 0x13B08 + id*8`，必然 AV。现象很有欺骗性：单独调 `sys.fs_close(h)` 必崩，加两行打印又"自愈"。修法是在 `resolve_sym()` 开头特判 `__ImageBase → Defined(0)`。
+4. **`__ImageBase` 必须解析为 RVA 0**。MSVC 对静态数组用 `lea reg,[rip+__ImageBase]` + `ADDR32NB`(RVA) 寻址；链接器若把 `__ImageBase` 当成 `runtime.c` 里那个同名 C 变量（`.data` 里的地址），`t_sys_handles[id-1]` 会算成 `基址 + 0x13B08 + id*8`，必然 AV。现象很有欺骗性：单独调 `Sys.FsClose(h)` 必崩，加两行打印又"自愈"。修法是在 `resolve_sym()` 开头特判 `__ImageBase → Defined(0)`。
 5. **导入目录里 DLL 名必须整体先写**。原实现把 DLL 名字符串和 20 字节 descriptor 交错追加（name0, desc0, name1, desc1…），加载器按固定 20 字节步长遍历，第二个 DLL 的 descriptor 落到名字串中间 → 该 DLL 的导入永不解析，IAT 里留着链接期写的 name RVA，第一次 `call WSAStartup` 就跳到 `.idata` 里 AV。现在先写全部 DLL 名，再连续写描述符数组（4 字节对齐）+ 20 字节 NULL 终止符。
 
 ### 跳转表
@@ -488,14 +504,18 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 
 ### 当前 native 覆盖面（2026-12-10）
 
-- `wang test . --native -j 8`：228 passed, 0 failed, 0 unsupported, 38 file(s)，与解释器套件同数。
-- `wang test crates\wang-core\stdlib\tests --native`：41 passed, 0 failed, 0 unsupported, 6 file(s)。
+- 基线 native 套件 228 passed / 0 failed / 38 file(s)；本车道 `math.test.wang` 新增 3 个用例（`math_float_builtins`、`list_join_strings`、`math_int_builtins`），解释器与 `--native` 均通过。当前共享工作树里 native 未过的用例集中在 io 门面文件句柄往返（`io.test.wang`、`tests.test.wang::test_io_handle_roundtrip`、watch/seek），属 io 车道进行中工作，与 math/join/字符串拼接无关。
+- `wang test crates\wang-core\stdlib\tests --native`：除 io 门面往返用例外，既有 stdlib 用例 0 failed。
+- `math.*` 浮点内建与 `List<string>.join` 落地：native 产物与解释器逐字节一致；大字符串构造实测 640×360 级（691200 个字节对）：预热后稳态直拼 `"00"` ×691200（约 1.38 MB）native 约 124–168 ms，list+join 拼 1.32 MB hex 约 458–494 ms（debug CLI；冷启动首跑含进程/杀软开销会偏高），线性无 O(n²) 退化；同程序解释器 list+join 路径 16947 ms。
 - 有界 `channel`（create/send/try_send/receive/try_receive/receive_or/close/closed/len/capacity）在 freestanding 段落地：每通道独立临界区 + 1 ms 轮询，不需要 CRT 条件变量。
-- `task.cancel` / `token.cancel` 从 no-op 变成真语义：token 是共享 arena 上的 64 位标志，任务在 `time.sleep_ms` 与通道阻塞点轮询；被取消的任务自行 `ExitThread` 并把 `done` 置位，`task.join()` 立刻返回，不再死锁（此前 `examples/tests.test.wang` 会挂在这里）。
-- `reflect.field_set` 对裸标识符接收者可用：checker 不给调用实参节点写类型时，回退到 `FnState` 记录的字面声明类型。
+- `Task.Cancel` / `token.cancel` 从 no-op 变成真语义：token 是共享 arena 上的 64 位标志，任务在 `Time.SleepMs` 与通道阻塞点轮询；被取消的任务自行 `ExitThread` 并把 `done` 置位，`Task.Join()` 立刻返回，不再死锁（此前 `examples/tests.test.wang` 会挂在这里）。
+- `Reflect.FieldSet` 对裸标识符接收者可用：checker 不给调用实参节点写类型时，回退到 `FnState` 记录的字面声明类型。
 - `fs.open_writer` / `Writer.write_chunk` / `Reader.read_chunk` 等把句柄包进类实例的封装，native 与解释器输出一致。
 - `net.*` 全量（TCP connect/listen/accept/send/recv + hex 变体、UDP、timeout、local/peer addr、close）本机回环 echo 端到端通过；仅 Windows/winsock2，交叉目标见 `docs/cross-compilation.md` 7.4。
 - `task.spawn` 多线程在 `examples/coroutine.wang` native 下全部 worker 事件可达（交错顺序不保证）。
+- **未绑定 `extern fn` 不再静默返 0**：native 编译在调用点显式报错 `extern function `<name>` is not bound by the host`（带函数名），extern 声明不会被编译成零返回桩；Rust 回归用例 `extern_unbound_fails_with_function_name` 锁定该行为。
+- **`Task.Join()` 与解释器对齐**：等待任务完成后返回 `true`（被取消才返回 `false`），共享状态经通道在 join 后可见；`task.test.wang::launch_join_completes_and_state_visible` 双后端通过。
+- **顶层 `var`/`let` 模块级全局落地**：native 为每个全局分配一个 8 字节可写槽位，在装载期（`main` / 测试入口之前）按解释器排序口径一次性求值 initializer 并落槽；可变全局跨函数持久，容器全局共享同一实例，不再在构建期拒绝（`cannot assign unknown variable`），也不再每次访问重建。`global.test.wang` 双后端通过；256 项查表 100 万次（debug 构建）native 4 ms vs 解释器 4274 ms，两端 `acc=127500000` 一致。初始化时机为装载期，禁止懒初始化。
 
 ### 内存与释放（2026-12-10 实测，`WANG_AOT_MEMSTATS=1`）
 
@@ -508,6 +528,8 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 
 做法：`FnState.temps` 记录"本次语句 lowering 自己分配出来的字符串"（字面量、插值结果、concat 结果）。字符串 `a + b` 一定会拷进新缓冲区，所以两个操作数里属于本次 lowering 的那些在 call 返回后即可 `wang_rt_free_str`；`s = s + rhs` 的 in-place 路径同样释放 rhs 临时值。来自变量的操作数是借用，绝不释放。
 
+**借用串绑定拷贝（2026-12-10 修复 prometheus native 红点）**：解释器字符串不可变、按 Rc 共享；AOT 的 `WangStr` 是显式所有权。把一个借用句柄（全局槽位、字段、容器元素、参数别名）的 `string` 绑进局部 `var` 时，codegen 先按非破坏拼接（`wang_str_concat_imm`）拷一份私有缓冲区再入槽，避免后续 in-place 拼接在扩容时释放/覆写源所有者。参数别名仍走非破坏拼接保护，不拷贝；`FnState.borrowed` 跟踪被借用的局部变量，借用 lhs 的复合 `+=` 一律走非破坏路径。已知边界：跨 `if` 分支 / 循环回边的局部句柄 SSA 合并仍依赖 Cranelift 前端变量机制，长生命周期字符串的槽值回收仍是 `[partial]`（见下）。
+
 剩余 3.2 MB 是"每个迭代把新串存进同一个局部变量、旧值无人回收"的部分——`let` 重绑定的槽值回收需要逃逸分析/ARC，当前 `[partial]`，见 `PLAN-2.0.md`。
 
 性能对照（Windows x64，debug CLI，同机同参）：
@@ -517,7 +539,7 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 
 ## 10. 后续
 
-- `main(args: [string])` 与 `os.args()`；
+- `main(args: [string])`（任务入口参数装箱）；`Os.Args()` 已在 Windows x64 native 透传（`skip(1)`，见 `docs/os.md`），Linux/macOS freestanding 命令行捕获仍待接线；
 - 类/字段/方法/容器；
 - 字符串内存管理（当前 `WangStr` 由 C 运行时分配，长生命周期服务需要 arena 或引用计数）；
 - 自动 GC 或所有权模型；

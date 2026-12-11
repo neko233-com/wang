@@ -5,70 +5,77 @@
 // inject a fake environment (see the host `env` hook).
 
 fn envelope_value(result: json) -> json {
-    return json.get(result, "value");
+    return Json.Get(result, "value");
 }
 
 fn expect_ok(result: json) -> json {
-    if !json.as_bool(json.get(result, "ok")) {
-        panic("[" + json.as_string(json.get(result, "kind")) + "] "
-            + json.as_string(json.get(result, "message")));
+    if !Json.AsBool(Json.Get(result, "ok")) {
+        Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
+            + Json.AsString(Json.Get(result, "message")));
     }
     return envelope_value(result);
 }
 
 pub fn env(name: string) -> string {
-    return json.as_string(expect_ok(sys.os_env(name)));
+    return Json.AsString(expect_ok(Sys.OsEnv(name)));
 }
 
 // Returns a JSON array of `[key, value]` pairs.
 pub fn env_all() -> json {
-    return expect_ok(sys.os_env_all());
+    return expect_ok(Sys.OsEnvAll());
 }
 
 pub fn args() -> List<string> {
-    let arr = expect_ok(sys.os_args());
-    let out: List<string> = list.new();
-    let n: int64 = json.len(arr);
+    let arr = expect_ok(Sys.OsArgs());
+    let out: List<string> = List.New();
+    let n: int64 = Json.Len(arr);
     var i: int64 = 0;
     while i < n {
-        out.push(json.as_string(json.get(arr, "[" + to_string(i) + "]")));
+        out.Push(Json.AsString(Json.Get(arr, "[" + ToString(i) + "]")));
         i += 1;
     }
     return out;
 }
 
 pub fn cwd() -> string {
-    return json.as_string(expect_ok(sys.os_cwd()));
+    return Json.AsString(expect_ok(Sys.OsCwd()));
 }
 
 pub fn set_cwd(path: string) -> void {
-    expect_ok(sys.os_set_cwd(path));
+    expect_ok(Sys.OsSetCwd(path));
 }
 
 // Terminates the host process with the given exit code. Intended for CLI
 // entry points only; tests must never call this.
 pub fn exit(code: int64) -> void {
-    sys.os_exit(code);
+    Sys.OsExit(code);
 }
 
 pub fn now_ms() -> int64 {
-    return json.as_i64(expect_ok(sys.os_now_ms()));
+    return Json.AsI64(expect_ok(Sys.OsNowMs()));
 }
 
 // Monotonic millisecond clock; never goes backwards, unrelated to wall time.
 pub fn monotonic_ms() -> int64 {
-    return json.as_i64(expect_ok(sys.os_monotonic_ms()));
+    return Json.AsI64(expect_ok(Sys.OsMonotonicMs()));
 }
 
 pub fn locale() -> string {
-    return json.as_string(expect_ok(sys.os_locale()));
+    return Json.AsString(expect_ok(Sys.OsLocale()));
 }
 
 // `stream` is `"stdout"` (default) or `"stderr"`.
 pub fn stdio_write(stream: string, text: string) -> void {
-    expect_ok(sys.os_stdio_write(stream, text));
+    expect_ok(Sys.OsStdioWrite(stream, text));
+}
+
+// Run a hidden-window child process. Returns `{ code, stdout, stderr }`; a
+// spawn failure gives `code = -1` with the OS error in `stderr`. The AOT /
+// wasm hosts do not spawn processes yet.
+pub fn exec(program: string, argv: List<string>, cwd: string) -> json {
+    return Sys.Exec(program, argv, cwd);
 }
 
 pub fn platform() -> string {
-    return json.as_string(expect_ok(sys.os_platform()));
+    return Json.AsString(expect_ok(Sys.OsPlatform()));
 }

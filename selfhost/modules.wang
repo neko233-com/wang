@@ -12,9 +12,9 @@ import fs;
 pub fn merge_sources(sources: List<string>) -> string {
     var out: string = "";
     var i: int32 = 0;
-    while (i < sources.len()) {
-        out = out + sources.get(i);
-        if (!out.ends_with("\n")) {
+    while (i < sources.Len()) {
+        out = out + sources.Get(i);
+        if (!out.EndsWith("\n")) {
             out = out + "\n";
         }
         i += 1;
@@ -26,13 +26,13 @@ pub fn merge_sources(sources: List<string>) -> string {
 pub fn dirname(path: string) -> string {
     var last: int32 = -1;
     var i: int32 = 0;
-    while (i < path.len()) {
-        let c = path.substr(i, 1);
+    while (i < path.Len()) {
+        let c = path.Substr(i, 1);
         if (c == "/" || c == "\\") { last = i; }
         i += 1;
     }
     if (last < 0) { return ""; }
-    return path.substr(0, last);
+    return path.Substr(0, last);
 }
 
 fn join_path(base: string, rel: string) -> string {
@@ -42,16 +42,16 @@ fn join_path(base: string, rel: string) -> string {
 
 fn resolve_depth(src: string, base: string, depth: int32) -> string {
     if (depth > 8) {
-        panic("selfhost modules: include depth exceeded (possible cycle)");
+        Panic("selfhost modules: include depth exceeded (possible cycle)");
     }
-    let lines = src.split("\n");
+    let lines = src.Split("\n");
     var out: string = "";
     var i: int32 = 0;
-    while (i < lines.len()) {
-        let line = lines.get(i);
-        let trimmed = line.trim();
-        if (trimmed.starts_with("use \"") && trimmed.ends_with("\";") && trimmed.len() > 7) {
-            let rel = trimmed.substr(5, trimmed.len() - 7);
+    while (i < lines.Len()) {
+        let line = lines.Get(i);
+        let trimmed = line.Trim();
+        if (trimmed.StartsWith("use \"") && trimmed.EndsWith("\";") && trimmed.Len() > 7) {
+            let rel = trimmed.Substr(5, trimmed.Len() - 7);
             let full = join_path(base, rel);
             let body = fs.read_text(full);
             out = out + resolve_depth(body, dirname(full), depth + 1);

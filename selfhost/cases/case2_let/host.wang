@@ -1,5 +1,5 @@
 fn main() {
     let a = 2;
     let b = 3;
-    io.println(a + b);
+    Io.Println(a + b);
 }

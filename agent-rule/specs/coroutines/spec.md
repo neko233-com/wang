@@ -14,9 +14,9 @@
 | R4-panic-join | 失败传播、panic 与退出汇合 | [partial] |
 | R5-wasm | wasm32 单线程协作调度 | [implemented]（FIFO，运行到完成） |
 | R6-channel-task-cancel | 通道、任务与协作取消 | [implemented]（native / wasm） |
-| R7-thread-info | `thread.id` / `available_parallelism` / `yield_now` | [implemented] |
+| R7-thread-info | `Thread.Id` / `available_parallelism` / `yield_now` | [implemented] |
 
-> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`task.join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
+> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`Task.Join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
 
 ---
 
@@ -30,7 +30,7 @@
 - 约束 3：语句形态对齐 `wang func f(args)`；`wang func` 表达式本身不产生可绑定的值。
 
 #### 场景
-- **Given** `fn work(id: int32) { io.println("worker {id} done") } fn main() { wang func work(1); }`，**When** 解析并运行（native），**Then** 独立执行 `work(1)`，主流程不等待其单步返回。
+- **Given** `fn work(id: int32) { Io.Println("worker {id} done") } fn main() { wang func work(1); }`，**When** 解析并运行（native），**Then** 独立执行 `work(1)`，主流程不等待其单步返回。
 - **Given** `wang func 1 + 2;`，**When** 运行，**Then** 诊断含 `` `wang func` expects a function call ``。
 
 ### R2-spawn-target — 可启动的目标与参数可拷贝限制 [partial]
@@ -49,19 +49,19 @@
 
 ### R3-scheduling-model — M:N 工作线程池与隔离 VM [implemented]
 
-native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:N 工作线程池：任务数 MAY 大于 worker 数；初始 worker 数取 `available_parallelism()`，至少为 1；协程在 `task.join` 阻塞时 MAY 扩容，上限 1024。每个任务 MUST 在独立 `Vm<StdHost>` 中重新装载程序；不与主 VM 共享全局表、作用域或可变状态。
+native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:N 工作线程池：任务数 MAY 大于 worker 数；初始 worker 数取 `available_parallelism()`，至少为 1；协程在 `Task.Join` 阻塞时 MAY 扩容，上限 1024。每个任务 MUST 在独立 `Vm<StdHost>` 中重新装载程序；不与主 VM 共享全局表、作用域或可变状态。
 
 - 依据：`scheduler.rs`（`Scheduler::new`、`submit`、`wait`、`worker_loop`）、`interp.rs::spawn_coroutine` / `join_coroutines`
 - 约束 1：装载 `preserve_hot = false`，协程内看不到主 VM 的 `hot var` 当前值，也不写回主 VM。
 - 约束 2：程序定义（函数、结构体、反射元数据）随 `project` 克隆共享；运行期值不共享。
-- 约束 3（边界）：执行模型是运行到完成。`time.sleep_ms` 等阻塞宿主调用会占住 worker，直到调用返回；没有栈切换、抢占或阻塞感知扩容。它不是 Go runtime 的完整 goroutine 调度器。
+- 约束 3（边界）：执行模型是运行到完成。`Time.SleepMs` 等阻塞宿主调用会占住 worker，直到调用返回；没有栈切换、抢占或阻塞感知扩容。它不是 Go runtime 的完整 goroutine 调度器。
 - 约束 4：协程内的标准输出经各自 `StdHost` 直写 stdout，捕获到 `BufferHost` 的场景（如测试）不进入协程。
 - 约束 5：不得向用户开放 `thread.create` / `thread.spawn` 一类裸线程创建 API；用户只能通过 `wang func` 创建逻辑协程。
 
 #### 场景
 - **Given** 主 VM 内修改了全局 `var`，**When** 协程函数读取同名全局，**Then** 读到的是程序初始值而非主 VM 修改后的值（隔离）。
-- **Given** `examples/mn.wang` 启动 32 个 `wang func worker(i)`，**When** 在 16 核机器运行，**Then** 32 个任务全部完成，实际 `thread.id()` 去重后不超过 worker 数。
-- **Given** 协程函数调用 `time.sleep_ms(1000)`，**When** 多个此类任务同时运行，**Then** 每个阻塞任务占用一个 worker（当前运行到完成模型的已知边界）。
+- **Given** `examples/mn.wang` 启动 32 个 `wang func worker(i)`，**When** 在 16 核机器运行，**Then** 32 个任务全部完成，实际 `Thread.Id()` 去重后不超过 worker 数。
+- **Given** 协程函数调用 `Time.SleepMs(1000)`，**When** 多个此类任务同时运行，**Then** 每个阻塞任务占用一个 worker（当前运行到完成模型的已知边界）。
 
 ### R4-panic-join — 失败传播、panic 与退出汇合 [partial]
 
@@ -75,51 +75,51 @@ native 下 `wang func` MUST 把逻辑协程作为任务提交到当前 VM 的 M:
 - 约束 5：worker 内调用 `run_function` 不递归等待整个调度器，否则父任务占住 worker 等待子任务会造成池饥饿。
 
 #### 场景
-- **Given** 协程函数内 `panic("boom")`，**When** 主函数结束并汇合，**Then** stderr 含 `[wang] a coroutine panicked`，主流程不抛出该 panic。
+- **Given** 协程函数内 `Panic("boom")`，**When** 主函数结束并汇合，**Then** stderr 含 `[wang] a coroutine panicked`，主流程不抛出该 panic。
 - **Given** 协程函数返回一个 int64，**When** `wang func f()` 语句执行，**Then** 返回值被丢弃，主流程拿不到。
 
 ### R5-wasm — wasm32 单线程协作调度 [implemented]（FIFO，运行到完成）
 
-wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页面。队列 MUST 在 `time.sleep_ms`、`thread.yield_now()` 或程序退出时按 FIFO 排空；任务 MUST 运行到完成，不抢占。
+wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页面。队列 MUST 在 `Time.SleepMs`、`Thread.YieldNow()` 或程序退出时按 FIFO 排空；任务 MUST 运行到完成，不抢占。
 
-- 依据：`interp.rs::spawn_coroutine` 的 wasm32 分支、`WebCoroutine`、`drain_coroutines`；`builtins.rs` 的 `time.sleep_ms` / `thread.yield_now` wasm32 分支
+- 依据：`interp.rs::spawn_coroutine` 的 wasm32 分支、`WebCoroutine`、`drain_coroutines`；`builtins.rs` 的 `Time.SleepMs` / `Thread.YieldNow` wasm32 分支
 - 约束 1：`wang func` 参数限制与 native 相同，仍走 `SendValue` 可拷贝校验；方法、`extern fn` 仍拒绝。
-- 约束 2：同一时刻只有一个 Wang 执行栈；`thread.id()` MUST 返回 `0`，`thread.available_parallelism()` MUST 返回 `1`。
-- 约束 3：`time.sleep_ms` 不保证真实等待时长；它只提供协作让出点。CPU 密集任务必须自行分片并调用 `thread.yield_now()`。
+- 约束 2：同一时刻只有一个 Wang 执行栈；`Thread.Id()` MUST 返回 `0`，`Thread.AvailableParallelism()` MUST 返回 `1`。
+- 约束 3：`Time.SleepMs` 不保证真实等待时长；它只提供协作让出点。CPU 密集任务必须自行分片并调用 `Thread.YieldNow()`。
 - 约束 4：任务错误写入 stderr，主流程返回码不变；与 native 的“错误不回传主 VM”口径一致。
 - 约束 5：当前是运行到完成的 FIFO，不是 goroutine 的抢占式 M:N 调度；不得在文档中声称 wasm 有并行协程。
 
 #### 场景
 - **Given** `examples/coroutine.wang`，**When** 构建为 wasm bundle 并由 Node 执行，**Then** 两个 worker 的 tick / done 与 `main end` 全部出现，顺序为入队顺序，退出码 0。
-- **Given** `thread.id()` 与 `thread.available_parallelism()` 在 wasm 中调用，**Then** 返回 `0` 与 `1`。
+- **Given** `Thread.Id()` 与 `Thread.AvailableParallelism()` 在 wasm 中调用，**Then** 返回 `0` 与 `1`。
 
 ### R6-channel-task-cancel — 通道、任务与协作取消 [implemented]
 
 运行时 MUST 提供语言内置的 `Channel<T>`、`Task` 与 `CancellationToken`：Kotlin 风格工厂 + 方法，不暴露裸线程或裸队列。通道 MUST 支持有界容量、阻塞/非阻塞收发、关闭与 `select` 就绪查询；任务 MUST 支持取消与 join；取消 MUST 是协作式的，并在语句、循环与阻塞通道操作处检查。
 
 - 依据：`builtins.rs`（`ChannelState`、`channel_table`、`TaskSlot`、`task_table`、`token_table`、`call_channel_method`、`call_task_method`、`call_token_method`）；`interp.rs`（`SendValue::Handle`、`Vm::launch_task`、`set_cancel_flag`、`check_cancelled`）；`scheduler.rs`（`submit_task`、`TaskFinishGuard`）
-- 约束 1：API 为 `channel.create/buffered/unlimited/rendezvous/select`，`send/sendBlocking/trySend/receive/tryReceive/receiveOr/close/isClosed/len/capacity`，`task.launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`，`cancel.token/cancel/isCancelled/throwIfCancelled`。
+- 约束 1：API 为 `Channel.Create/buffered/unlimited/rendezvous/select`，`send/sendBlocking/trySend/receive/tryReceive/receiveOr/close/isClosed/len/capacity`，`Task.Launch/launch_with/cancel/join/isDone/isCompleted/isCancelled`，`Cancel.Token/cancel/isCancelled/throwIfCancelled`。
 - 约束 2：`Channel` / `Task` / `CancellationToken` 以 `Obj` 句柄 + 进程级 registry 表示；跨协程传递时只传数字 id，`SendValue::Handle` MUST 保留 `Channel`、`Task`、`CancellationToken` 三类句柄。
-- 约束 3：`capacity == 0` 当前按 1 处理，不是严格 rendezvous；`channel.unlimited()` 容量为 1,000,000；`channel.select` 只返回就绪下标，不消费值。
+- 约束 3：`capacity == 0` 当前按 1 处理，不是严格 rendezvous；`Channel.Unlimited()` 容量为 1,000,000；`Channel.Select` 只返回就绪下标，不消费值。
 - 约束 4：取消 MUST 设置共享 `AtomicBool`；worker VM 在每条语句、`while`/`for` 循环与阻塞 `send`/`receive` 处检查，命中后返回 `coroutine cancelled`。已取消任务 MUST NOT 打印失败日志。
-- 约束 5：native `task.join` 使用 `Condvar` 等待；wasm32 `task.join` 先 `drain_coroutines()`，仍不能完成时报 “would block”，不得卡死浏览器。
-- 约束 6（边界）：通道 registry 不回收；普通 class / Map / Set 负载不能跨协程传递；匿名闭包不能作为 `task.launch` 目标；Cranelift AOT 与 wang2cpp AOT 尚未生成这些运行时类型，`build-bin` 会自动回退到自包含 VM 包。
+- 约束 5：native `Task.Join` 使用 `Condvar` 等待；wasm32 `Task.Join` 先 `drain_coroutines()`，仍不能完成时报 “would block”，不得卡死浏览器。
+- 约束 6（边界）：通道 registry 不回收；普通 class / Map / Set 负载不能跨协程传递；匿名闭包不能作为 `Task.Launch` 目标；Cranelift AOT 与 wang2cpp AOT 尚未生成这些运行时类型，`build-bin` 会自动回退到自包含 VM 包。
 
 #### 场景
-- **Given** `fn worker(ch: Channel<int>) { ch.send(41); }` 与 `let t = task.launch(worker, ch);`，**When** 主流程 `ch.receive()`，**Then** 得到 `41`，`t.join()` 为 `true`。
-- **Given** `let token = cancel.token(); let t = task.launch_with(token, spin, token); token.cancel();`，**When** `t.join()`，**Then** 返回 `false`，`t.isCancelled()` 为 `true`。
+- **Given** `fn worker(ch: Channel<int>) { ch.send(41); }` 与 `let t = Task.Launch(worker, ch);`，**When** 主流程 `ch.receive()`，**Then** 得到 `41`，`t.join()` 为 `true`。
+- **Given** `let token = Cancel.Token(); let t = Task.LaunchWith(token, spin, token); token.cancel();`，**When** `t.join()`，**Then** 返回 `false`，`t.isCancelled()` 为 `true`。
 - **Given** wasm32 下同一程序，**When** `receive()` 无数据且协作队列已排空，**Then** 报 “would block”，主流程不会冻结。
 
 ### R7-thread-info — 线程探测与让出 [implemented]
 
-运行时 MUST 提供 `thread.id()`、`thread.available_parallelism()` 与 `thread.yield_now()`，native / wasm / wang2cpp AOT 三端同签名。
+运行时 MUST 提供 `Thread.Id()`、`Thread.AvailableParallelism()` 与 `Thread.YieldNow()`，native / wasm / wang2cpp AOT 三端同签名。
 
 - 依据：`builtins.rs`（native / wasm32 分支）、`checker.rs` 命名空间与签名、`wang2cpp_runtime.hpp` 同名 builtin
-- 约束 1：`thread.id()` native 返回调度器 worker id（主线程 `1`，worker 从 `2` 起）；同一 worker 上的不同协程 MAY 返回相同 id。wasm32 恒为 `0`。
-- 约束 2：`thread.available_parallelism()` native 返回工作线程池大小；池未创建时取系统可用并行度，失败回退 `1`；wasm32 恒为 `1`。
-- 约束 3：`thread.yield_now()` native 调用 OS yield；wasm32 排空 `wang func` 队列，是协作让出点。
+- 约束 1：`Thread.Id()` native 返回调度器 worker id（主线程 `1`，worker 从 `2` 起）；同一 worker 上的不同协程 MAY 返回相同 id。wasm32 恒为 `0`。
+- 约束 2：`Thread.AvailableParallelism()` native 返回工作线程池大小；池未创建时取系统可用并行度，失败回退 `1`；wasm32 恒为 `1`。
+- 约束 3：`Thread.YieldNow()` native 调用 OS yield；wasm32 排空 `wang func` 队列，是协作让出点。
 - 约束 4：`build-bin` 的 Cranelift AOT 核心子集尚未覆盖 `thread.*`，遇到时构建期显式报错；完整 native 覆盖走 `build-cpp` / 解释器。`build-cpp` 的 `wang func` 也使用固定工作线程池。
 
 #### 场景
-- **Given** native `examples/thread.wang`，**When** 运行，**Then** 主线程与两个 `wang func` worker 输出不同的 `thread.id()`，且 `available_parallelism() >= 1`。
-- **Given** wasm32 同一程序，**When** 运行，**Then** `thread.id()` 为 `0`、并行度为 `1`，`wang func` 任务按 FIFO 执行。
+- **Given** native `examples/thread.wang`，**When** 运行，**Then** 主线程与两个 `wang func` worker 输出不同的 `Thread.Id()`，且 `available_parallelism() >= 1`。
+- **Given** wasm32 同一程序，**When** 运行，**Then** `Thread.Id()` 为 `0`、并行度为 `1`，`wang func` 任务按 FIFO 执行。

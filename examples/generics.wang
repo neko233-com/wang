@@ -20,8 +20,8 @@ fn main() {
     let text = identity("neko");
     let first_value = first(7, "ignored");
     let holder = new Holder { value: 9 };
-    io.println("identity int = {number}");
-    io.println("identity string = {text}");
-    io.println("first = {first_value}");
-    io.println("holder = {holder.get()}");
+    Io.Println("identity int = {number}");
+    Io.Println("identity string = {text}");
+    Io.Println("first = {first_value}");
+    Io.Println("holder = {holder.get()}");
 }

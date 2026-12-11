@@ -1,0 +1,58 @@
+// Release CAS fan-out harness. Scale lives in ROUNDS_PER_WORKER / REPEAT below.
+//   wang run examples/sync_full.wang
+// Full target: 8 x 1,000,000 x 20 = 160,000,000 ops (release only; see docs/sync.md §5.1).
+
+import os;
+
+fn i64v(r: json) -> int64 { return Json.AsI64(Json.Get(r, "value")); }
+fn boolv(r: json) -> bool { return Json.AsBool(Json.Get(r, "value")); }
+
+fn cas_worker(atom: int64, rounds: int64, ch: Channel<int>) {
+    var i: int64 = 0;
+    while i < rounds {
+        var cur: int64 = i64v(Sys.SyncAtomI64Load(atom, "seq_cst"));
+        var ok: bool = boolv(Sys.SyncAtomI64Cas(atom, cur, cur + 1, "seq_cst"));
+        while ok == false {
+            cur = i64v(Sys.SyncAtomI64Load(atom, "seq_cst"));
+            ok = boolv(Sys.SyncAtomI64Cas(atom, cur, cur + 1, "seq_cst"));
+        }
+        i += 1;
+    }
+    ch.Send(1);
+}
+
+fn main() {
+    let WORKERS: int64 = 8;
+    let ROUNDS_PER_WORKER: int64 = 100000;
+    let REPEAT: int64 = 5;
+
+    var k: int64 = 0;
+    var mismatches: int64 = 0;
+    var t0: int64 = os.now_ms();
+    var rep: int64 = 0;
+    while rep < REPEAT {
+        let atom: int64 = i64v(Sys.SyncAtomI64New(0));
+        let ch: Channel<int> = Channel.Create(8);
+        k = 0;
+        while k < WORKERS {
+            let t: Task = Task.Launch(cas_worker, atom, ROUNDS_PER_WORKER, ch);
+            k += 1;
+        }
+        k = 0;
+        while k < WORKERS {
+            ch.Receive();
+            k += 1;
+        }
+        if i64v(Sys.SyncAtomI64Load(atom, "seq_cst")) != WORKERS * ROUNDS_PER_WORKER {
+            mismatches += 1;
+        }
+        rep += 1;
+    }
+    var cas_ms: int64 = os.now_ms() - t0;
+    var cas_ops: int64 = WORKERS * ROUNDS_PER_WORKER * REPEAT;
+    var ops_per_s: int64 = 0;
+    if cas_ms > 0 {
+        ops_per_s = (cas_ops * 1000) / cas_ms;
+    }
+    Io.Println("full cas_rounds={REPEAT} workers={WORKERS} ops={cas_ops} mismatches={mismatches} ms={cas_ms} ops_per_s={ops_per_s}");
+}

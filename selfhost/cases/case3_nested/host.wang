@@ -1,4 +1,4 @@
 fn main() {
     let x = (1 + 2) * (10 - 4);
-    io.println(x);
+    Io.Println(x);
 }
