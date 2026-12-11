@@ -1,0 +1,141 @@
+// parse-only self-inspection entry point.
+// Usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]
+//
+// PARSE-ONLY fixed point, not a compiler self-host: tokenize + parse each
+// source into the Wang-written Node AST and print a deterministic summary.
+// Nothing is evaluated; no executable Wang compiler is produced; no
+// bit-identical compiler rebuild is claimed. True compiler self-hosting is
+// [blocked] (no codegen/linker/AOT/full type system in the subset).
+//
+// Summary fields: tokens (including trailing EOF), recursive statement count,
+// recursive fn count, recursive struct/class count, string-literal token
+// count, and a 32-bit FNV-1a style hash of decoded string literals in source
+// order (mod 2^32). Pure in `src`.
+
+import os;
+import fs;
+import "lexer.wang" as lex;
+import "parser.wang" as parser;
+
+fn count_nodes(nodes: List<parser.Node>) -> int32 {
+    var c: int32 = 0;
+    var i: int32 = 0;
+    while (i < nodes.len()) {
+        let n = nodes.get(i);
+        c += 1;
+        c += count_nodes(n.body);
+        c += count_nodes(n.alt);
+        i += 1;
+    }
+    return c;
+}
+
+fn count_kind(nodes: List<parser.Node>, kind: int32) -> int32 {
+    var c: int32 = 0;
+    var i: int32 = 0;
+    while (i < nodes.len()) {
+        let n = nodes.get(i);
+        if (n.kind == kind) { c += 1; }
+        c += count_kind(n.body, kind);
+        c += count_kind(n.alt, kind);
+        i += 1;
+    }
+    return c;
+}
+
+fn count_strings(toks: List<lex.Token>) -> int32 {
+    var c: int32 = 0;
+    var i: int32 = 0;
+    while (i < toks.len()) {
+        if (lex.is_str(toks.get(i))) { c += 1; }
+        i += 1;
+    }
+    return c;
+}
+
+// Character codes: index in ALPHA, or 255 for anything outside it. index_of
+// avoids byte[], so interpreter and native AOT agree exactly.
+fn string_hash(toks: List<lex.Token>) -> int64 {
+    let alpha: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEF" +
+                        "GHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz\{\}~\n\t\r\0";
+    var h: int64 = 2166136261;
+    var i: int32 = 0;
+    while (i < toks.len()) {
+        let t = toks.get(i);
+        if (lex.is_str(t)) {
+            let s = t.text;
+            var j: int32 = 0;
+            while (j < s.len()) {
+                let c = s.substr(j, 1);
+                var code: int64 = alpha.index_of(c);
+                if (code < 0) { code = 255; }
+                h = h + code;
+                h = h * 16777619;
+                j += 1;
+            }
+            h = h + 1;
+            h = h * 16777619;
+        }
+        i += 1;
+    }
+    h = h % 4294967296;
+    if (h < 0) { h = h + 4294967296; }
+    return h;
+}
+
+fn summary_of(toks: List<lex.Token>, nodes: List<parser.Node>) -> string {
+    return "tokens=" + to_string(toks.len()) +
+           " stmts=" + to_string(count_nodes(nodes)) +
+           " funcs=" + to_string(count_kind(nodes, 6)) +
+           " structs=" + to_string(count_kind(nodes, 7)) +
+           " strings=" + to_string(count_strings(toks)) +
+           " strhash=" + to_string(string_hash(toks));
+}
+
+pub fn token_count(src: string) -> int32 { return lex.tokenize(src).len(); }
+pub fn stmt_count(src: string) -> int32 {
+    let nodes = parser.parse_program(src);
+    return count_nodes(nodes);
+}
+pub fn func_count(src: string) -> int32 {
+    let nodes = parser.parse_program(src);
+    return count_kind(nodes, 6);
+}
+pub fn struct_count(src: string) -> int32 {
+    let nodes = parser.parse_program(src);
+    return count_kind(nodes, 7);
+}
+pub fn string_count(src: string) -> int32 { return count_strings(lex.tokenize(src)); }
+pub fn string_summary_hash(src: string) -> int64 {
+    let toks = lex.tokenize(src);
+    return string_hash(toks);
+}
+
+// Canonical single-line summary, without source path.
+pub fn summarize(src: string) -> string {
+    let toks = lex.tokenize(src);
+    let nodes = parser.parse_program(src);
+    return summary_of(toks, nodes);
+}
+
+fn main() {
+    let a = os.args();
+    if (a.len() < 1) {
+        io.println("usage: wang run selfhost/parse_only.wang -- <source.wang> [more.wang ...]");
+        return;
+    }
+    var i: int32 = 0;
+    while (i < a.len()) {
+        let path = a.get(i);
+        let src = fs.read_text(path);
+        // Inline the parse_program loop: one fewer host call frame, which
+        // matters for the interpreter's shallow stack.
+        let p = new parser.Parser { toks: lex.tokenize(src), pos: 0 };
+        let stmts: List<parser.Node> = list.new();
+        while (!lex.is_eof(p.peek())) {
+            stmts.push(parser.parse_stmt(p));
+        }
+        io.println("parse_only " + path + " " + summary_of(lex.tokenize(src), stmts));
+        i += 1;
+    }
+}

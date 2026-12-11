@@ -1,0 +1,62 @@
+// Parse-only self-inspection tests. In-memory sources only so the native
+// runner (temp workdir) is safe. These assert the deterministic parse
+// summary, not eval behavior: eval still rejects the new parse-only tokens.
+import "../selfhost/lexer.wang" as lex;
+import "../selfhost/eval.wang" as eval;
+import "../selfhost/parser.wang" as parser;
+import "../selfhost/parse_only.wang" as po;
+
+fn snippet() -> string {
+    return "import os;\n" +
+           "@version(\"1\")\n" +
+           "pub class P \{ x: int32; pub fn get() -> int32 \{ return self.x; \} \}\n" +
+           "let xs = list.new();\n" +
+           "xs.push(1);\n" +
+           "let a = xs[0];\n" +
+           "var s: string = \"a\\nb\";\n" +
+           "if (a == 1 && s != \"\") \{ a \} else if (a == 2) \{ 0 \} else \{ 1 \}\n";
+}
+
+@test
+fn selfparse_token_extensions() {
+    let toks = lex.tokenize(snippet());
+    var and: int32 = 0;
+    var bracket: int32 = 0;
+    var at: int32 = 0;
+    var escaped: int32 = 0;
+    var i: int32 = 0;
+    while (i < toks.len()) {
+        let t = toks.get(i);
+        if (lex.is_sym(t, "&&")) { and += 1; }
+        if (lex.is_sym(t, "[")) { bracket += 1; }
+        if (lex.is_sym(t, "@")) { at += 1; }
+        if (lex.is_str(t) && t.text == "a\nb") { escaped += 1; }
+        i += 1;
+    }
+    assert(and == 1);
+    assert(bracket == 1);
+    assert(at == 1);
+    assert(escaped == 1);
+}
+
+@test
+fn selfparse_ast_summary() {
+    let src = snippet();
+    let nodes = parser.parse_program(src);
+    assert(nodes.len() == 8);
+    assert_eq(po.token_count(src), 90);
+    assert_eq(po.stmt_count(src), 14);
+    assert_eq(po.func_count(src), 1);
+    assert_eq(po.struct_count(src), 1);
+    assert_eq(po.string_count(src), 3);
+    let expected = "tokens=90 stmts=14 funcs=1 structs=1 strings=3 strhash=2779151551";
+    assert_eq(po.summarize(src), expected);
+    assert_eq(po.summarize(src), expected);
+    assert_eq(po.string_summary_hash(src), 2779151551);
+}
+
+@test
+fn selfparse_eval_boundary() {
+    let nodes = parser.parse_program("let a = 1; a + 2");
+    assert_eq(eval.eval_program(nodes), 3);
+}

@@ -1,20 +1,21 @@
-// selfhost subset lexer.
+// selfhost subset lexer (extended for parse-only self-inspection).
 // Token kinds:
 //   1 = number, 2 = identifier, 3 = symbol, 4 = EOF, 5 = call,
 //   6 = string literal, 7 = field access, 8 = struct-literal field name,
-//   9 = struct construct, 10 = builtin construct, 11 = method call.
-// Keywords ("let" / "var" / "return" / "if" / "else" / "while" / "fn" /
-// "struct" / "new") are lexed as plain identifiers and recognised by parser.
-// Type annotations are lexed as ':' + identifier ('->' + identifier for a
-// return type); the parser skips them. No type checking in this subset.
-// Two-character symbols: <= >= == != ->. Single-character symbols:
-// + - * / ( ) { } = ; , < > ! : .
+//   9 = struct construct, 10 = builtin construct, 11 = method call,
+//   12 = index access (parse-only; eval rejects it).
+// Keywords are lexed as plain identifiers and recognised by parser. Type
+// annotations are ':' + type + optional <...>; '->' + type for return types.
+// Two-character symbols: <= >= == != -> && || += -= *= /=.
+// Single-character symbols: + - * / ( ) { } [ ] = ; , < > ! : . @ #.
+// Strings decode Wang escapes \n \t \r \0 \\ \" \{ \}; \u{...} and unknown
+// escapes fail explicitly. // line comments are skipped.
 
 pub class Token {
     kind: int32;
     text: string;
-    // aux carries the argument count for call (5) and method-call (11)
-    // tokens, the field count for struct construct (9); 0 otherwise.
+    // aux carries argument count for call (5) / method call (11), field
+    // count for struct construct (9), 1 for index (12); 0 otherwise.
     aux: int32;
 }
 
@@ -23,137 +24,145 @@ fn is_digit(c: string) -> bool {
 }
 
 fn is_letter(c: string) -> bool {
-    if (c.len() != 1) {
-        return false;
-    }
+    if (c.len() != 1) { return false; }
     return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".contains(c);
 }
 
-pub fn is_num(t: Token) -> bool {
-    return t.kind == 1;
-}
-
-pub fn is_ident(t: Token) -> bool {
-    return t.kind == 2;
-}
-
-pub fn is_sym(t: Token, s: string) -> bool {
-    return t.kind == 3 && t.text == s;
-}
-
-pub fn is_call(t: Token) -> bool {
-    return t.kind == 5;
-}
-
-pub fn is_eof(t: Token) -> bool {
-    return t.kind == 4;
-}
-
-pub fn is_str(t: Token) -> bool {
-    return t.kind == 6;
-}
-
-pub fn is_field(t: Token) -> bool {
-    return t.kind == 7;
-}
-
-pub fn is_field_name(t: Token) -> bool {
-    return t.kind == 8;
-}
-
-pub fn is_struct_ctor(t: Token) -> bool {
-    return t.kind == 9;
-}
-
-pub fn is_builtin_ctor(t: Token) -> bool {
-    return t.kind == 10;
-}
-
-pub fn is_method(t: Token) -> bool {
-    return t.kind == 11;
-}
+pub fn is_num(t: Token) -> bool { return t.kind == 1; }
+pub fn is_ident(t: Token) -> bool { return t.kind == 2; }
+pub fn is_sym(t: Token, s: string) -> bool { return t.kind == 3 && t.text == s; }
+pub fn is_call(t: Token) -> bool { return t.kind == 5; }
+pub fn is_eof(t: Token) -> bool { return t.kind == 4; }
+pub fn is_str(t: Token) -> bool { return t.kind == 6; }
+pub fn is_field(t: Token) -> bool { return t.kind == 7; }
+pub fn is_field_name(t: Token) -> bool { return t.kind == 8; }
+pub fn is_struct_ctor(t: Token) -> bool { return t.kind == 9; }
+pub fn is_builtin_ctor(t: Token) -> bool { return t.kind == 10; }
+pub fn is_method(t: Token) -> bool { return t.kind == 11; }
+pub fn is_index(t: Token) -> bool { return t.kind == 12; }
 
 fn is_two_char_symbol(s: string) -> bool {
-    return s == "<=" || s == ">=" || s == "==" || s == "!=" || s == "->";
+    return s == "<=" || s == ">=" || s == "==" || s == "!=" || s == "->" ||
+           s == "&&" || s == "||" || s == "+=" || s == "-=" ||
+           s == "*=" || s == "/=";
 }
 
 fn is_one_char_symbol(s: string) -> bool {
     return s == "+" || s == "-" || s == "*" || s == "/" || s == "(" || s == ")" ||
-           s == "\{" || s == "\}" || s == "=" || s == ";" || s == "," ||
-           s == "<" || s == ">" || s == "!" || s == ":" || s == ".";
+           s == "\{" || s == "\}" || s == "[" || s == "]" ||
+           s == "=" || s == ";" || s == "," ||
+           s == "<" || s == ">" || s == "!" || s == ":" || s == "." ||
+           s == "@" || s == "#";
+}
+
+// Decode one escape character. e is a single source character after '\\'.
+fn escape_char(e: string, at: int32) -> string {
+    if (e == "n") { return "\n"; }
+    if (e == "t") { return "\t"; }
+    if (e == "r") { return "\r"; }
+    if (e == "0") { return "\0"; }
+    if (e == "\\") { return "\\"; }
+    if (e == "\"") { return "\""; }
+    if (e == "\{") { return "\{"; }
+    if (e == "\}") { return "\}"; }
+    panic("selfhost lexer: unsupported string escape '\\" + e + "' at " + to_string(at));
+    return "";
+}
+
+// Scan one quoted literal starting at i (which points at '"'); append its
+// token; return the index just after the closing quote.
+fn scan_string(src: string, i: int32, out: List<Token>) -> int32 {
+    var j: int32 = i + 1;
+    var text: string = "";
+    var closed: int32 = 0;
+    while (j < src.len()) {
+        let d = src.substr(j, 1);
+        if (d == "\"") {
+            out.push(new Token { kind: 6, text: text, aux: 0 });
+            closed = 1;
+            j += 1;
+            break;
+        }
+        if (d == "\n") {
+            panic("selfhost lexer: unterminated string literal at " + to_string(i));
+        }
+        if (d == "\\") {
+            if (j + 1 >= src.len()) {
+                panic("selfhost lexer: dangling string escape at " + to_string(j));
+            }
+            let e = src.substr(j + 1, 1);
+            if (e == "u") {
+                panic("selfhost lexer: unicode escape is not supported at " + to_string(j));
+            }
+            text = text + escape_char(e, j);
+            j += 2;
+            continue;
+        }
+        text = text + d;
+        j += 1;
+    }
+    if (closed == 0) {
+        panic("selfhost lexer: unterminated string literal at " + to_string(i));
+    }
+    return j;
+}
+
+fn scan_number(src: string, i: int32, out: List<Token>) -> int32 {
+    var j: int32 = i;
+    var text: string = "";
+    while (j < src.len()) {
+        let d = src.substr(j, 1);
+        if (!is_digit(d)) { break; }
+        text = text + d;
+        j += 1;
+    }
+    out.push(new Token { kind: 1, text: text, aux: 0 });
+    return j;
+}
+
+fn scan_ident(src: string, i: int32, out: List<Token>) -> int32 {
+    var j: int32 = i;
+    var text: string = "";
+    while (j < src.len()) {
+        let d = src.substr(j, 1);
+        if (!is_letter(d) && !is_digit(d)) { break; }
+        text = text + d;
+        j += 1;
+    }
+    out.push(new Token { kind: 2, text: text, aux: 0 });
+    return j;
 }
 
 // Returns tokens plus a trailing EOF token. Whitespace and // line comments
-// are skipped. String literals are a feasible subset: "..." with no escape
-// sequences and no embedded quote or newline. Any character outside the
-// subset is rejected explicitly.
+// are skipped. Any character outside the subset is rejected explicitly.
 pub fn tokenize(src: string) -> List<Token> {
     let out: List<Token> = list.new();
     var i: int32 = 0;
-    let n: int32 = src.len() as int32;
-    while (i < n) {
+    while (i < src.len()) {
         let c = src.substr(i, 1);
         if (c == " " || c == "\t" || c == "\n" || c == "\r") {
             i += 1;
             continue;
         }
-        if (c == "/" && i + 1 < n && src.substr(i + 1, 1) == "/") {
-            while (i < n && src.substr(i, 1) != "\n") {
+        if (c == "/" && i + 1 < src.len() && src.substr(i + 1, 1) == "/") {
+            while (i < src.len() && src.substr(i, 1) != "\n") {
                 i += 1;
             }
             continue;
         }
         if (c == "\"") {
-            var j: int32 = i + 1;
-            while (j < n) {
-                let d = src.substr(j, 1);
-                if (d == "\"") {
-                    let text = src.substr(i + 1, j - i - 1);
-                    out.push(new Token { kind: 6, text: text, aux: 0 });
-                    i = j + 1;
-                    break;
-                }
-                if (d == "\n" || d == "\\") {
-                    panic("selfhost lexer: string literal must be single-line and escape-free at " + to_string(i));
-                }
-                j += 1;
-            }
-            if (j >= n) {
-                panic("selfhost lexer: unterminated string literal at " + to_string(i));
-            }
+            i = scan_string(src, i, out);
             continue;
         }
         if (is_digit(c)) {
-            var j: int32 = i;
-            var text = "";
-            while (j < n) {
-                let d = src.substr(j, 1);
-                if (!is_digit(d)) {
-                    break;
-                }
-                text = text + d;
-                j += 1;
-            }
-            out.push(new Token { kind: 1, text: text, aux: 0 });
-            i = j;
+            i = scan_number(src, i, out);
             continue;
         }
         if (is_letter(c)) {
-            var j: int32 = i;
-            var text = "";
-            while (j < n) {
-                let d = src.substr(j, 1);
-                if (!is_letter(d) && !is_digit(d)) {
-                    break;
-                }
-                text = text + d;
-                j += 1;
-            }
-            out.push(new Token { kind: 2, text: text, aux: 0 });
-            i = j;
+            i = scan_ident(src, i, out);
             continue;
         }
-        if (i + 1 < n) {
+        if (i + 1 < src.len()) {
             let two = src.substr(i, 2);
             if (is_two_char_symbol(two)) {
                 out.push(new Token { kind: 3, text: two, aux: 0 });
