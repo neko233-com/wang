@@ -1,7 +1,7 @@
 # S5 bootstrap golden corpus
 
 Working definition used by `scripts/bootstrap-gate.ps1` for the S5
-self-host milestone. No S5/bootstrap capability spec exists in `agent-rule/specs/` yet,
+self-host milestone. No S5/bootstrap capability spec exists in `openspec/specs/` yet,
 so this file records the gate's current scope instead of claiming an approved contract.
 
 ## What S5 means here
@@ -98,7 +98,7 @@ surfaces that a bootstrap compiler must match first.
 
 ## What is still missing
 
-1. An `agent-rule/specs/` capability for self-host/bootstrap with a real S5 contract.
+1. An `openspec/specs/` capability for self-host/bootstrap with a real S5 contract.
 2. Wang sources for the self-hosted compiler (lexer/parser/checker/interpreter at minimum).
 3. A build pipeline that produces `build/selfhost/wang.exe`: stage 1 built by the
    Rust compiler, stage 2 built by stage 1.

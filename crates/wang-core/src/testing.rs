@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::driver::build;
+use crate::driver::{build_project, Build};
+use crate::manifest::Project;
 use crate::host::BufferHost;
 use crate::source::render_diagnostics;
 use crate::value::Value;
@@ -33,7 +34,8 @@ struct FileStats {
 }
 
 /// Directory names that test discovery never recurses into.
-const SKIPPED_DIR_NAMES: [&str; 6] = [
+const SKIPPED_DIR_NAMES: &[&str] = &[
+    ".wang-tmp",
     "target",
     "build",
     "dist",
@@ -67,19 +69,33 @@ pub fn discover_test_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// Directory traversal must not cross links, including Windows junctions.
+pub fn regular_entry(entry: &std::fs::DirEntry) -> Result<Option<std::fs::FileType>, String> {
+    let kind = entry.file_type().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if entry.metadata().map_err(|e| e.to_string())?.file_attributes() & 0x400 != 0 {
+            return Ok(None);
+        }
+    }
+    Ok((!kind.is_symlink()).then_some(kind))
+}
+
 fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("cannot read directory {}: {}", dir.display(), e))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("directory entry error: {e}"))?;
         let path = entry.path();
-        if path.is_dir() {
+        let Some(kind) = regular_entry(&entry)? else { continue };
+        if kind.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if skipped_dir(&name) {
                 continue;
             }
             walk_dir(&path, out)?;
-        } else {
+        } else if kind.is_file() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(".test.wang") {
                 out.push(path);
@@ -94,17 +110,69 @@ fn relative_label(root: &Path, file: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct TestOptions<'a> {
+    pub group: Option<&'a str>,
+    pub strict: bool,
+    pub profile: Option<&'a str>,
+    pub quiet: bool,
+}
+
+pub fn group_name(root: &Path, file: &Path) -> String {
+    let label = if root == file {
+        file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    } else {
+        relative_label(root, file)
+    };
+    label.strip_suffix(".test.wang").unwrap_or(&label).to_owned()
+}
+
+pub fn selected_files(root: &Path, group: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    let mut files = discover_test_files(root)?;
+    if let Some(group) = group {
+        let group = group.replace('\\', "/");
+        let group = group.trim_end_matches('/');
+        let prefix = format!("{group}/");
+        files.retain(|path| {
+            let name = group_name(root, path);
+            name == group || name.starts_with(&prefix)
+        });
+        if files.is_empty() {
+            return Err(format!("unknown test group: {group}"));
+        }
+    }
+    Ok(files)
+}
+
+pub fn build_test(path: &Path, profile: Option<&str>) -> Result<Build, String> {
+    let project = Project::discover(path)?;
+    build_project(&project, profile).map_err(|diags| render_diagnostics(&diags))
+}
+
 pub fn run_tests(
     path: &Path,
     filter: Option<&str>,
     jobs: usize,
     verbose: bool,
 ) -> Result<(), String> {
-    let files = discover_test_files(path)?;
+    run_selected(path, filter, jobs, verbose, TestOptions::default())
+}
+
+pub fn run_selected(
+    path: &Path,
+    filter: Option<&str>,
+    jobs: usize,
+    verbose: bool,
+    options: TestOptions<'_>,
+) -> Result<(), String> {
+    let files = selected_files(path, options.group)?;
 
     // Single-file mode: keep the historical output shape exactly.
     if path.is_file() {
-        let (stats, _) = run_one_file(&files[0], filter, jobs, verbose, None)?;
+        let stats = run_one_file(&files[0], filter, jobs, verbose, None, options)?;
+        if options.strict && stats.passed + stats.failed == 0 {
+            return Err("no runnable tests selected".into());
+        }
         if stats.total > 0 {
             print_summary(stats);
         }
@@ -116,6 +184,7 @@ pub fn run_tests(
     }
 
     if files.is_empty() {
+        if options.strict { return Err("no runnable tests selected".into()); }
         println!("no *.test.wang files found");
         return Ok(());
     }
@@ -125,9 +194,9 @@ pub fn run_tests(
 
     for file in &files {
         let label = relative_label(path, file);
-        println!("== {} ==", label);
-        match run_one_file(file, filter, jobs, verbose, Some(&label)) {
-            Ok((stats, _)) => {
+        if !options.quiet { println!("== {} ==", label); }
+        match run_one_file(file, filter, jobs, verbose, Some(&label), options) {
+            Ok(stats) => {
                 total.passed += stats.passed;
                 total.skipped += stats.skipped;
                 total.failed += stats.failed;
@@ -147,6 +216,9 @@ pub fn run_tests(
     }
 
     print_summary(total);
+    if options.strict && total.passed + total.failed == 0 {
+        return Err("no runnable tests selected".into());
+    }
     if any_failed {
         Err(format!("{} test(s) failed", total.failed))
     } else {
@@ -168,9 +240,9 @@ fn run_one_file(
     jobs: usize,
     verbose: bool,
     prefix: Option<&str>,
-) -> Result<(FileStats, Vec<TestResult>), String> {
-    let build = build(path).map_err(|diags| render_diagnostics(&diags))?;
-    let program = build.program.clone();
+    options: TestOptions<'_>,
+) -> Result<FileStats, String> {
+    let program = build_test(path, options.profile)?.program;
 
     let mut cases = Vec::new();
     for meta in &program.reflection.functions {
@@ -224,17 +296,18 @@ fn run_one_file(
     };
 
     if cases.is_empty() {
+        if options.quiet { return Ok(FileStats::default()); }
         match prefix {
             Some(label) => println!("no tests in {label}"),
             None => println!("no `@test` functions found"),
         }
-        return Ok((FileStats::default(), Vec::new()));
+        return Ok(FileStats::default());
     }
 
     let skipped = cases.iter().filter(|case| case.skipped).count();
     let total = cases.len();
     let jobs = jobs.max(1).min(total.saturating_sub(skipped).max(1));
-    println!("running {} test(s) with {} thread(s)", total, jobs);
+    if !options.quiet { println!("running {} test(s) with {} thread(s)", total, jobs); }
 
     let queue = Arc::new(Mutex::new(cases));
     let results = Arc::new(Mutex::new(Vec::<TestResult>::new()));
@@ -285,15 +358,19 @@ fn run_one_file(
             });
         }));
     }
+    let mut panicked = false;
     for handle in handles {
-        let _ = handle.join();
+        panicked |= handle.join().is_err();
     }
+    if panicked { return Err(format!("test worker panicked in {}", path.display())); }
 
     let mut results = results.lock().unwrap().drain(..).collect::<Vec<_>>();
+    if results.len() != total { return Err("incomplete test results".into()); }
     results.sort_by(|a, b| a.name.cmp(&b.name));
 
     let mut failed = 0;
     for result in &results {
+        if options.quiet && result.passed { continue; }
         let display = label(&result.name);
         if result.skipped {
             println!("test {display} ... skipped");
@@ -306,7 +383,7 @@ fn run_one_file(
                 eprintln!("{}", result.error);
             }
         }
-        if verbose && !result.output.is_empty() {
+        if (verbose || !result.passed) && !result.output.is_empty() {
             print!("{}", result.output);
             if !result.output.ends_with('\n') {
                 println!();
@@ -320,5 +397,5 @@ fn run_one_file(
         failed,
         total,
     };
-    Ok((stats, results))
+    Ok(stats)
 }

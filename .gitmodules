@@ -1,0 +1,16 @@
+[submodule "editors/jetbrains"]
+	path = editors/jetbrains
+	url = https://github.com/neko233-com/wang-jetbrains.git
+	branch = main
+[submodule "editors/vscode"]
+	path = editors/vscode
+	url = https://github.com/neko233-com/wang-vscode.git
+	branch = main
+[submodule "editors/openidea"]
+	path = editors/openidea
+	url = https://github.com/neko233-com/wang-openidea.git
+	branch = main
+[submodule "editors/typescript"]
+	path = editors/typescript
+	url = https://github.com/neko233-com/wang-typescript.git
+	branch = main

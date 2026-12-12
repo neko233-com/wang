@@ -248,4 +248,4 @@ while k < w { total += ch.receive(); k += 1; }
 - 分派映射：`crates/wang-aot/src/lib.rs`（opcode 100–133）、
   `crates/wang-aot/src/runtime_types.c`（信封桥接）
 - 测试：`crates/wang-core/stdlib/tests/sync.test.wang`
-- 规格：`agent-rule/specs/stdlib-sync/spec.md`
+- 规格：`openspec/specs/stdlib-sync/spec.md`

@@ -1,136 +1,92 @@
-# Wang 路线图
+# Wang 1.0.0 能力缺口与验收路线图
 
-> 本图是**能力演进视图**：按阶段列出要达到的能力与可观察的退出条件。执行计划、人手与车道划分见 [`../PLAN.md`](../PLAN.md)；2.0 方向（BlackEngine、无 GC、模块裁切、DLL import、Go 对等加密、HybridCLR 式热更）见 [`../PLAN-2.0.md`](../PLAN-2.0.md)；单条需求契约在 `agent-rule/specs/**`，源码事实基线以 `crates/wang-core/src/` 与 `crates/wang-cli/src/main.rs` 为准。
-> 状态标签：`[implemented]` / `[partial]` / `[planned]`，与 [`../agent-rule/project.md`](../agent-rule/project.md) 第 2 节一致。
+> 2026-12-12。当前语言版本 **1.0.0**，不是旧时间轴中的 0.1。版本基线、实测失败、修复顺序与量化门禁见 [PLAN](../PLAN.md)。本页回答“还欠什么、怎样算补齐”，不把路线图当发布说明。
 
-## 1. 阶段时间轴
+依据 [OpenSpec 索引](../openspec/project.md) 的 43 个能力目录、[语言参考](language-reference.md)、[四端差异](parity.md)、[官方库](libraries.md)及当前工作区。每行编号对应一个规格目录；点击名称查看完整需求。表中任务均未签收，**待复测不等于未实现**。P0 先修，P1 在稳定签收前补证，P2 是候选扩展。标为 P2 的子项不因所在行优先级升级。W1–W6 见 PLAN §6。
 
-### v0.1 — 解释器基线（当前）[implemented]
+## 1. 语言、类型与运行时
 
-- **主题**：一门可运行的游戏脚本语言，解释器 + 基础工具链打通。
-- **关键能力**：
-  - 词法、语法、类型检查与解释执行；`class`/`struct`、字段、注解、反射元数据 [implemented]
-  - 内置容器 `List` / `Map` / `Set` / `Queue`，JSON / YAML，math / random / 字符串与容器方法 [implemented]
-  - `hot var` + `wang run -w` 进程内重载 [implemented]；`.wanglib` 整包模块卸载/装载 [implemented]；按单 module 增量 AST 替换 [planned]
-  - Git tag 包管理、`wang.lock`、依赖解析 [implemented]
-  - native TCP/UDP/WebSocket [implemented]
-  - `wang func` 协程 [implemented]（native 可增长 M:N 工作池，`Task.Join` 阻塞时扩容；wasm 单线程 FIFO；`Channel` / `Task` / `CancellationToken` 与协作取消已接入）；`wang test` / `wang task` 基础版 [implemented]
-  - class 方法调用链已通；方法参数参与算术已修复，回归测试 `class_methods_dispatch_with_field_mutation` 已入库 [implemented]
-  - native AOT / wang2cpp [implemented]：`wang build-cpp` 一条命令产出 exe；hello、class（含反射）、coroutine、tour（含 JSON/YAML）、gc、interface、logging 七类示例构建并运行；确定性输出与解释器逐字节一致，coroutine 按事件集合比对
-  - `wang build-bin` Cranelift AOT [implemented: 核心子集]：`CheckedProject` → Cranelift IR → 原生对象 → C 运行时；`--vm` 保留旧运行时包，`--no-plugins` 支持极致性能网关
-- **退出条件（已满足）**：`wang run examples\hello.wang` 与 `examples\tour.wang` 实机通过；`wang check <文件>` 输出模块/函数/结构体计数；`wang build-cpp examples\tour.wang -o dist` 产出 `tour.exe` 且输出与解释器 diff 为空。
-
-### v0.3 — 语言补全 [planned]
-
-- **主题**：补齐语言一致性与可用性，把基础版能力补到稳定。
-- **关键能力**：
-  - class 方法与字段语义对齐；扩充方法/字段/接口的回归覆盖
-  - 用户自定义泛型：`class Box<T>` / `class Pair<T, U>` 与泛型函数已有解释器/AOT 类型擦除基线；类型参数约束、单态化仍待补规格与测试
-  - 表达式与语句覆盖补全（遍历形态、错误诊断质量）；检查期诊断可直接被编辑器消费
-  - `wang func` 协程完善：调度、值传递、生命周期与取消（基础版已在 v0.1 落地）
-  - `wang test` / `wang task` 完善：用例隔离、filter/verbose、输出捕获（基础版已在 v0.1 落地）
-  - 平台标准库：UUID / 密码学 / 压缩 / HTTP 客户端已落地解释器与 wasm 纯计算面；AOT 已接入 uuid/crypto/compress（stored DEFLATE）、`http://` 客户端/`Http.Serve`、TCP/UDP 与 `ws://` WebSocket；https/wss 仍显式拒绝；最小 HTTP 服务端已落地，路由/streaming、Argon2/bcrypt、自动 mock 仍 `[planned]`
-  - 内存基线（S0）：引用计数即时回收无环值；trial-deletion 循环收集器、4096 次分配阈值与 `gc.collect` 已拆除，环引用为设计内泄漏；热更对象存活规则写入规格
-- **退出条件（可观察）**：
-  - 方法算术样例输出与规格一致，且有回归用例锁定
-  - 泛型类与泛型函数在解释器与 AOT 跑通（类型擦除）；约束/单态化仍待补
-  - `wang test <路径>` 并行跑通 `@test` 函数并输出通过/失败计数
-  - 并发样例（`wang func` 启动自由函数）在 native 解释器内可运行、可回收
-  - 差异测试套件覆盖核心内置函数，解释器输出与规格样例一致
-
-### v0.5 — 热更包 / wasm MVP 达成，剩余基线与状态机 [planned]
-
-- **主题**：native AOT 出包已在 v0.1 打通；`.wanglib` 打包装载与 wasm 产物 MVP 已达成；本里程碑收敛剩余工程项。
-- **已达成（2026-12-06 22:10 实测）**：
-  - `.wanglib` [implemented]：`wang build-lib examples\tour.wang -o tour.wanglib` 出包（1 KB）；`wang run tour.wanglib` 安装 `tour v0.1.0` 并输出 7 行
-  - wasm 产物 MVP [implemented]：`wang build --target wasm examples\hello.wang -o dist` 产出三件套 `index.html` / `wang_wasm.wasm` / `bundle.json`，内嵌运行时约 1142 KB（见 [`./wasm.md`](./wasm.md)）
-- **剩余 `[planned]`**：
-  - 体积基线：同功能 AOT 产物与 Go 程序对照测量，记录字节数比值，后续版本不无依据上涨
-  - async 状态机/调度器：当前仅语法 + 确定性求值；无分配状态机、续接与调度待落地
-  - `.wanglib` 版本/签名：包 ABI 版本与校验和，装载前校验、不兼容拒绝并报诊断
-  - 差异测试套件：覆盖核心内置函数；错误诊断在解释器与 AOT 两条路径一致
-- **退出条件（可观察）**：
-  - 已验证：`build-lib` 出包 + `run *.wanglib` 装载输出与解释器一致；wasm 三件套非空可被静态服务加载
-  - 待验：体积对照比值入基线文档；async 状态机续跑用例；包 ABI 校验拒绝路径；差异测试套件全绿
-
-### v0.8 — 三后端可用 + 热更生产化 [planned]
-
-- **主题**：wasm 跑通样例；热更按模块替换达生产级；反射驱动引擎绑定。
-- **关键能力**：
-  - 引擎运行时：引擎对象模型、系统调度、复制/序列化钩子、注解驱动的引擎绑定（基于反射元数据）
-  - 模块级热装卸落地：模块 id、符号表版本、活跃帧保护、两阶段切换（见 [`./hot-reload.md`](./hot-reload.md) 第 4 节）
-  - AOT 宿主插件：AOT 二进制内嵌 VM 插件槽，装载/卸载 `.wanglib`，`hot var` 状态迁移与签名校验（见 `agent-rule/specs/aot-plugin-host/spec.md`，`[planned]`）
-  - Go 风格指针：`*T`、`&value`、`*pointer` 与 `nil` 的 GC 追踪、生命周期和三后端一致性先出规格再实现；落地前共享可变对象用 class 引用语义
-  - wasm 后端跑通 `tour.wang`：stdlib 在 wasm 下裁剪可用面，`net`/`ws`/`fs` 返回后端不可用诊断
-  - 格式化、工程检查、发布脚本等工具链补全
-- **退出条件（可观察）**：
-  - 双模块工程只改一个函数体时，仅该模块重载，其他模块在途帧不失效
-  - wasm 产物在浏览器加载并执行样例，7 行输出与解释器逐字节一致
-  - wasm 下调用 `Net.TcpConnect` 返回后端不可用诊断，实例不 panic
-
-### v1.0 — 生态与稳定兼容 [planned]
-
-- **主题**：接口稳定，可被第三方工程与库依赖。
-- **关键能力**：
-  - 语言语义冻结：语法、类型规则、内置函数行为进入兼容承诺期
-  - 包管理生态：库包约定、版本解析、锁文件稳定性；示例与模板
-  - AOT 与 Wasm 两条后端覆盖 v0.3 后的稳定语言子集；性能基线可测量
-  - LSP 骨架：跳转定义、补全、诊断；编辑器高亮与配置配套
-  - 文档体系：语言参考、标准库、嵌入指南、引擎集成指南成体系
-- **退出条件（可观察）**：
-  - 对外 API（嵌入 crate、CLI、包格式）标注稳定/演进；破坏性变更有迁移路径
-  - 核心样例与第三方示例在受支持后端上输出一致
-  - LSP 对 `.wang` 文件可跳转定义并报诊断，响应可测量
-  - 版本号 1.0.0，仓库发布正式 Release
-
-## 2. 能力 → 版本矩阵
-
-| 类别 | 能力 | v0.1 | v0.3 | v0.5 | v0.8 | v1.0 |
-|---|---|---|---|---|---|---|
-| 语言 | 解析 / 类型检查 / 解释执行 | implemented | 完善 | 复用 | 复用 | 冻结 |
-| 语言 | class 方法与字段 | implemented | 对齐规格 | 已设计 | 复用 | 冻结 |
-| 语言 | interface / implements / 动态分派 | implemented | 完善诊断 | 复用 | 复用 | 冻结 |
-| 语言 | 用户自定义泛型 | partial | 设计 | 实现 | 复用 | 冻结 |
-| 语言 | 容器泛型 List/Map/Set/Queue | implemented | 完善 | 已设计 | 复用 | 冻结 |
-| 语言 | JSON / YAML | implemented | 完善 | 受限 | 复用 | 冻结 |
-| 语言 | 注解与反射 | implemented | 完善 | 受限 | 复用 | 冻结 |
-| 语言 | `wang func` 协程 | implemented（基础） | 完善调度/生命周期 | 复用 | 复用 | 稳定 |
-| 语言 | async/await | implemented（语法 + 确定性同步求值） | 无分配状态机/调度器 planned | 复用 | 稳定 | — |
-| 运行时 | 引用计数（无收集器，环为设计内泄漏） | implemented | 完善基准 | 受限 | 复用 | 稳定 |
-| 运行时 | `hot var` 进程内重载 | implemented | 完善 | — | 模块级装卸 | 稳定 |
-| 运行时 | native TCP/UDP/WebSocket | implemented | 完善 | — | — | 稳定 |
-| 运行时 | AOT 原生产物 | implemented（出包跑通） | 复用 | `.wanglib` 打包/装载已落地 | 完善 | 稳定 |
-| 运行时 | Wasm 浏览器包 | implemented（MVP 三件套） | — | 复用 | 浏览器跑通样例 | 稳定 |
-| 工具链 | CLI（run/check/format/build/build-lib/test/task/docker/pprof） | implemented | 完善 | 接入 AOT/wasm | 完善 | 稳定 |
-| 工具链 | `wang pprof` 解释器函数采样 | implemented（inclusive wall time） | 增加分配/行级采样 planned | 复用 | 复用 | 稳定 |
-| 工具链 | `wang analysis` 在线堆/栈/性能诊断 | implemented（解释器 + TCP NDJSON） | AOT 调试信息 planned | 复用 | 完善 | 稳定 |
-| 工具链 | server / app / lib 打包模式 | implemented（app 窗口宿主 planned） | 场景优化 | 复用 | 完善 | 稳定 |
-| 引擎 | 官方跨平台 GPU/window 库 | planned | 设计 API 与宿主边界 | 原生窗口 MVP planned | 完善 | 稳定 |
-| 引擎 | 独立 `wangui` 原生 UI 库 | partial（独立仓库 + demo；Wang 绑定未实现） | Wang 绑定 / 控件 | 布局与控件 | 插件化 | 稳定 |
-| 工具链 | 官方日志 `log` | implemented | 完善多 sink | 受限 | 复用 | 稳定 |
-| 工具链 | `wang docker` | partial（init 实测；build/run 未实机） | 实机验证 | 多架构 | 完善 | 稳定 |
-| 工具链 | Android/iOS `.wanglib` 热更 | partial（target 元数据） | 宿主桥接 | 复用 | 完善 | 稳定 |
-| 工具链 | `wang test` / `wang task` | implemented（基础） | 完善隔离/过滤 | — | 完善 | 稳定 |
-| 工具链 | LSP / 编辑器扩展 | planned | — | — | — | 骨架落地 |
-| 引擎 | 引擎对象模型 / 调度 / 序列化钩子 | — | — | — | planned | implemented |
-| 引擎 | 引擎原生函数绑定（extern 注册表） | 机制 implemented | 完善 | AOT 桥 | 注册表化 | 稳定 |
-
-## 3. 明确不做的事
-
-以下方向在当前与可预见版本内**不规划**，避免路线膨胀：
-
-- **不做 tracing GC**：不引入移动/压缩/分代堆调优旋钮；回收基线是引用计数即时回收（无收集器），长期向值类型/所有权/arena 收敛，不另起 tracing 语义。
-- **不做宏系统**：不提供语法宏、过程宏或编译期代码生成；元编程走注解 + 反射路线。
-- **不做多重继承**：class 之间不支持多继承；复用通过组合与接口式约定解决。
-- **不新增第二套并发语法**：`async/await` 已纳入并落语法 + 确定性同步求值；后续只补无分配状态机与调度器，不再引入第三套并发模型。
-- **不做自带包 registry**：包分发走 Git tag 与锁文件，不自建中央仓库。
-- **不做动态加载原生 DLL 的通用 foreign-function 机制**：extern 绑定按引擎/宿主注册表按需提供。
-
-## 4. 与 PLAN.md 的分工
-
-| 文档 | 回答的问题 | 不写什么 |
+| ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
 |---|---|---|
-| [`../PLAN.md`](../PLAN.md) | 执行计划：里程碑排序、工作车道、任务拆解、依赖关系与当前进度 | 单条能力的语义细节、长期版本承诺 |
-| 本文件（`docs/roadmap.md`） | 能力演进：每个阶段要达到什么、退出条件如何观察、能力落在哪个版本 | 任务分配、排期日期、车道细节 |
+| L01 P0 W2 | [language-core](../openspec/specs/language-core/spec.md) | 规格 R3 将 `async/await` 写成普通标识符，lexer 已识别；总览与正文对 `go`、短名也有冲突。生成关键字对照表，锁定保留字、`wang func`、分号字段、全称类型、插值、优先级、入口参数和退出码，正反例一致 |
+| L02 P0 W2 | [type-system-generics](../openspec/specs/type-system-generics/spec.md) | 固化整数宽度、字面量收窄、有符号混算、浮点特殊值、`as`、数组推断、`any`、只读视图及泛型擦除边界；检查期拒绝非法写入和类型漂移，运行时不误转型 |
+| L03 P0 W2 | [interpreter](../openspec/specs/interpreter/spec.md) | 定义溢出、零除、短路、求值顺序、参数别名、嵌套字段写回、栈深和容器越界；debug/release 同结果或同诊断，调用栈定位 Wang 源码 |
+| L04 P1 W2 | [interfaces-contracts](../openspec/specs/interfaces-contracts/spec.md) | 跨包动态分派、参数/返回签名、同名方法和可见性；错误实现检查期拒绝，正确调用命中实际类型 |
+| L05 P1 W2 | [annotations-reflection](../openspec/specs/annotations-reflection/spec.md) | 明确普通元数据和有执行语义的注解边界，消除未知注解静默失效；逐端核对目标、参数类型、顺序、跨包和热更后旧元数据失效 |
+| L06 P1 W2 | [extensions](../openspec/specs/extensions/spec.md) | 方法与 UFCS 自由函数同名、导入冲突、接收者求值次数和私有性；验证合法调用只求值一次，歧义有定位 |
+| L07 P1 W2 | [linq](../openspec/specs/linq/spec.md) | 命名谓词、空集合、稳定顺序、链式调用、跨包函数引用；复测 native 的谓词与 `Map.values`，不能把命名引用写成已支持闭包 |
+| L08 P0 W1 | [gc-memory](../openspec/specs/gc-memory/spec.md) | 引用计数回收无环对象，强环可泄漏；量化别名、临时串、循环重绑定、模块卸载的存活量。无环负载回基线，强环提供可复现边界与断环方案 |
+| L09 P0 W1 | [ownership-memory](../openspec/specs/ownership-memory/spec.md) | 解释器已有部分原语，不代表完整借用模型。按 N05 复核 rc/weak/arc、arena、释放后访问和跨线程传递；禁止悬垂访问、重复释放和静默泄漏 |
+| L10 P2 W1 | [gc-free-mode](../openspec/specs/gc-free-mode/spec.md) | “无收集器”不等于“零分配”；设计热路径分配预算、逃逸、跨区引用和静态拒绝，运行时计数器交叉验证 |
+| L11 P0 W1 | [coroutines](../openspec/specs/coroutines/spec.md) | 等待、阻塞扩容、父子任务退出、任务错误传播、通道关闭、取消与 join 竞争；单线程和多 worker 均有确定完成条件，退出后不残留任务 |
+| L12 P1 W2 | [async-await](../openspec/specs/async-await/spec.md) | 现有 `async fn/await` 是同步求值；对嵌套、方法、main、非法上下文和后端拒绝逐项验收。真正挂起、恢复、结构化取消与调度器为 P2 |
 
-两者冲突时，执行节奏以 `PLAN.md` 为准；能力口径以 `agent-rule/specs/**` 与源码为准。
+## 2. 后端、热更与交付格式
+
+| ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
+|---|---|---|
+| B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 执行 PLAN F02/F03、N01–N06；补 Cranelift 独立能力矩阵，区分 VM 包、native 和 C++。同输入比较状态、字节、退出码和诊断；不得用 C++ 通过数证明 native |
+| B02 P0 W2 | [aot-wang2cpp](../openspec/specs/aot-wang2cpp/spec.md) | 复测 `Json.Set`、`Sys.OsArgs/OsPlatform`、函数参数借用/逃逸、数组与日志。不同优化级别、异常路径和 MSVC/Clang 均不截断、悬垂或吞错 |
+| B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
+| B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
+| B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证两个 AOT 宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
+| B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
+| B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较裁切前后符号、初始化器、数据、运行时 thunk 及体积，可达引用被裁项必须构建失败 |
+| B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |
+| B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；auto 仅工具链缺失可提示后回退。app 仍是控制台，不验收为窗口宿主 |
+| B10 P2 W5 | [wasm-target](../openspec/specs/wasm-target/spec.md) | [experimental]。复核 Node 与浏览器加载、单线程 FIFO、阻塞操作拒绝、异常和 JS 值映射；不承诺网络或并行，发布前仍执行既定冒烟 |
+| B11 P2 W5 | [mobile-hot-update](../openspec/specs/mobile-hot-update/spec.md) | Android/iOS target 标记不是 SDK。分别用 NDK/Xcode 构建桥接，验证值编组、生命周期、坏包回滚和设备实跑；发布合规另审 |
+| B12 P1 W5 | [engine-runtime](../openspec/specs/engine-runtime/spec.md) | embed ABI 版本、多实例、回调错误、单线程降级和 shutdown/init 先验收；容器跨 ABI、Unity WebGL、组件注册/调度/复制和序列化钩子为 P2。GPU、窗口由外部引擎和 `wang-gui` 负责 |
+
+## 3. 标准库与平台
+
+| ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
+|---|---|---|
+| S01 P0 W1 | [stdlib-bytes](../openspec/specs/stdlib-bytes/spec.md) | N01：二进制缓冲区、零拷贝视图与独立切片的所有权；空、越界、非 UTF-8、含零字节和大包往返逐字节一致 |
+| S02 P0 W5 | [stdlib-fs](../openspec/specs/stdlib-fs/spec.md) | 跨 VM/worker 授权、路径规范化、链接与替换竞争、同目录原子写、失败清理；越界与未授权分开诊断，旧文件不被破坏。跨进程锁、完整 locale 和宿主 VFS 为 P2 |
+| S03 P0 W5 | [stdlib-io](../openspec/specs/stdlib-io/spec.md) | N03：Reader/Writer 句柄、短读写、seek、flush、EOF、关闭幂等、错误后回收。补轮询、文件观察与分散读写边界；重复打开关闭无句柄增长 |
+| S04 P0 W1 | [stdlib-sync](../openspec/specs/stdlib-sync/spec.md) | N06：屏障代际、锁竞争、超时、原子 CAS、Once、等待组；多轮验证计数准确、写者可前进和失败可退出 |
+| S05 P0 W2 | [stdlib-network](../openspec/specs/stdlib-network/spec.md) | TCP/UDP/WS 分客户端和服务端做回环，断连、拆包、半关闭、超时、端口复用、句柄回收和非文本载荷均有断言；区分 native、C++ 及 TLS 拒绝面 |
+| S06 P1 W2 | [stdlib-server](../openspec/specs/stdlib-server/spec.md) | N01 后验帧长限制、畸形帧、慢客户端、并发上限、背压、请求取消与优雅停服；队列有界，单连接失败不拖垮服务。集群接口为 P2 |
+| S07 P1 W2 | [stdlib-serialization](../openspec/specs/stdlib-serialization/spec.md) | JSON/YAML 重复键、数字精度、转义、深度限制、空值、非法输入和往返；普通对象不擅自承诺有序，错误不返回伪造空对象 |
+| S08 P0 W2 | [json-order](../openspec/specs/json-order/spec.md) | N04：独立有序模型的插入、覆盖、嵌套和往返；三端同序列化字节，普通 JSON 行为不被改写 |
+| S09 P1 W2 | [stdlib-platform](../openspec/specs/stdlib-platform/spec.md) | 覆盖数学边界、Unicode 索引、空搜索串 Replace、时间、随机、UUID、压缩、HTTP 明文与错误路径。区分 stored DEFLATE 和通用解压；HTTPS/WSS 不支持时必须显式拒绝，不允许明文降级 |
+| S10 P1 W2 | [stdlib-crypto-parity](../openspec/specs/stdlib-crypto-parity/spec.md) | 已公开哈希、HMAC、编码接口逐算法跑标准向量与负例；分清非安全随机和密码学随机。Go 全量对等、密钥格式扩展为 P2 |
+| S11 P1 W6 | [logging](../openspec/specs/logging/spec.md) | 级别、结构化字段、并发写入、滚动、磁盘满、权限不足和退出刷新；捕获控制台和文件，去时间戳后比对，日志不得包含凭证 |
+
+## 4. 工具链、生态与运维
+
+| ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
+|---|---|---|
+| T01 P0 W2 | [testing-runner](../openspec/specs/testing-runner/spec.md) | F02：文件与用例清单、重复名、过滤、显式跳过、超时、失败退出码、并发隔离；空跑、意外少跑、unsupported 均不能通过严格验收，自动生成 mock 为 P2 |
+| T02 P0 集成 | [tooling-lsp](../openspec/specs/tooling-lsp/spec.md) | F01：目录环、负例、格式幂等、原始字符串及行尾不变；检查诊断 code/span、中文列号与 JSON 可解析。编辑器格式化跟踪 [在途变更](../openspec/changes/integrate-editor-formatting/proposal.md)，LSP 跳转/补全/重命名与调试器为 P2 |
+| T03 P1 W5 | [task-runner](../openspec/specs/task-runner/spec.md) | 多项目发现、嵌套成员、循环依赖、任务转义、build 钩子失败和中断；每个成员只运行一次，on_fail 不覆盖原错误，未支持的 `--all` 组合明确拒绝 |
+| T04 P1 W5 | [package-registry-git](../openspec/specs/package-registry-git/spec.md) | Git tag/rev/path、锁文件、分支边界、离线缓存、依赖环与并发更新；清缓存重建解析到相同提交，失败不损坏旧锁，不将本地路径写入可分发包 |
+| T05 P1 W6 | [profiler](../openspec/specs/profiler/spec.md) | worker 聚合、递归计时、开销和 JSON 字段稳定；`wang-pprof/1` 含主函数与 worker，普通运行无插桩输出；AOT 插桩单独验证 |
+| T06 P1 W6 | [runtime-analysis](../openspec/specs/runtime-analysis/spec.md) | 堆、栈、错误与 profile 快照互相对应；`wang-analysis/1`、heap/quit、断连和空闲退出回归。确认端点默认范围与脱敏，导出到真实 collector 才算 OTLP 打通 |
+| T07 P1 W6 | [container-workflows](../openspec/specs/container-workflows/spec.md) | init 不覆盖用户文件；在真实 Docker 主机验 build/run、参数透传、停止、退出码和缺少 Docker 的明确诊断，不用生成 Dockerfile 替代实跑 |
+| T08 P1 W3/W6 | [distribution](../openspec/specs/distribution/spec.md) | CLI 六目标与自研链接器矩阵分开记录。PE 基址、RVA、导入目录和大重定位回归；ELF 静态 musl、Mach-O 双架构实跑。版本校验从仅格式升级为 Cargo/CLI/tag 一致，安装、镜像校验失败、离线回滚和站点按 PLAN §10 验收 |
+
+## 5. 跨规格缺口（不另造已实现的规格）
+
+- **X01 P1 · W6 官方库**：[清单](../libraries/libraries.json)有 27 个外部库，不能据此声称 27 个均通过。当前工作区只有 redis/mysql/cache/guava 四个子目录；[任务配置](../wang.tasks.toml)的两条库任务也没有覆盖全部清单。先清点仓库、tag/commit 和缺失项，再逐库登记解释器、native、C++ 与真实服务端结果。先前记录的 `wang-orm` 缺失与 `wang-redis` API 差异需复测，禁止直接在主仓提交子库内容。
+- **X02 P1 · W6 对外承诺**：清单中 8 个 partial 分开验收：`wang-orm` 关系与迁移；`wang-pg` TLS 与扩展查询；`wang-mysql` 真握手、认证与查询；`wang-kafka` 传输与客户端；`wang-bytemsg233` 编解码与 schema；`wang-qcp` UDP、重传和会话；`wang-otel` 真网络导出；`wang-http` 网络与流式边界。P1 是核实承诺、补回归和标清边界，未承诺的协议扩展为 P2。Redis 不把 RESP2 子集称作完整客户端。
+- **X03 P1 · W5/W6 内置包**：`builtin_packages.rs` 注册 9 项，清单 `builtin_packages` 只列 3 项，部分测试路径不是 `*.test.wang`。统一清单用途，逐项核对源码、文档、免依赖导入和测试；datetime/cron 覆盖闰年、时区边界，CLI 覆盖宽字符，stopwatch 覆盖单调性。完整时区库和终端事件循环为 P2。
+- **X04 P1 · 集成**：把 PLAN 的严格检查接入日常验证，存档失败样本、跨平台差异、性能历史与版本迁移说明。建立缺陷级别、受影响版本、安全修复通知及撤回机制。Rust 格式化和 clippy 先独立治理存量，再提议收紧门禁，不宣称已通过。
+- **X05 P2 · W2 自举**：[selfhost](selfhost.md) 是子集。补作用域、递归、控制流、真实模块语义和资源预算；用固定语料比较相邻阶段产物和诊断，固定点成立前不宣称自举编译器。
+
+## 6. 语言还缺哪些表达能力 [planned]
+
+**不以语法数量定义稳定。** 逐项写提案，先判断能否用现有组合表达，再决定是否加入。加入时同步语法、类型、解释器、双 AOT、格式化、诊断、文档、测试和迁移规则。新关键字若会破坏旧标识符，不能直接塞进 1.x。
+
+| 候选顺序 | 缺口 | 先决条件和判定题 |
+|---|---|---|
+| 1 | 枚举、带数据的变体、模式匹配 | 先定表示和穷尽性；漏分支、重复分支和序列化未知值如何诊断？ |
+| 2 | 可恢复错误、`Result`、`Option`、错误传播、确定性资源清理 | 先定泛型约束与变体；能否区分缺值与合法零值，保证提前返回、取消、失败均只释放一次？ |
+| 3 | 泛型约束、显式类型实参、推断失败诊断、擦除与特化取舍 | 先统一约束检查与接口分派；跨模块推断是否一致，递归实例化和二进制大小是否有上界？ |
+| 4 | 一等函数、匿名函数、闭包与捕获、自动 mock | 先定按值/引用捕获、逃逸、线程传递与热更后旧代码寿命；闭包逃出作用域还能否安全调用？ |
+| 5 | 集合遍历、迭代协议、解构与多返回值取舍 | 当前以区间循环为基线；先定 map 顺序、遍历中修改和提前退出清理，避免隐式分配 |
+| 6 | 真异步、超时、取消、任务组、异步 I/O | 先定 task/channel 生命周期和状态机；挂起不占工作线程，取消不丢资源，禁止悄悄改变现有同步 await 语义 |
+| 7 | 所有权、借用、显式内存区、可空指针或安全替代 | 与 [2.0 规划](../PLAN-2.0.md)独立评审；先证明失效引用被拒绝、跨 ABI 责任明确，再讨论暴露新语法 |
+
+**范围边界**：不引入 tracing GC、宏系统、多重继承、第三套并发语法或中央包注册中心。窗口、GPU 和 BlackEngine 业务不进入 Wang 核心。未来计划不覆盖 [1.0.0 的验收顺序](../PLAN.md)。

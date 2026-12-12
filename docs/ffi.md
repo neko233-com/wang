@@ -27,8 +27,8 @@ extern fn Unbound() -> int;
 
 ## 2. 三套调用约定
 
-寄存器类按参数独立分配：整型/指针走整型寄存器文件，浮点走浮点/向量寄存器文件，
-各自在参数顺序上计数；任一文件耗尽后溢出参数入栈。三套 ABI 的返回值均为
+SysV AMD64 与 AAPCS64 的标量整型/指针、浮点按类计数；Win64 的前四个位置由两类共享，
+第 5 个参数起入栈。三套 ABI 的返回值均为
 整型/指针一个寄存器、浮点一个寄存器。
 
 ### 2.1 Win64（Windows x64，Microsoft x64 ABI）
@@ -63,8 +63,7 @@ extern fn Unbound() -> int;
 
 ### 2.4 混参布局断言（6 整型 + 4 浮点）
 
-被调方签名：六个 `int64` 后跟四个 `float64`。按类独立计数，声明侧按类分组与
-源码顺序交错在三套 ABI 下槽位等价。
+被调方签名：六个 `int64` 后跟四个 `float64`。Win64 按位置分配，不能打乱签名顺序。
 
 | # | Win64 | SysV AMD64 | AArch64 |
 |---|---|---|---|
@@ -74,13 +73,13 @@ extern fn Unbound() -> int;
 | 3 (int) | `R9` | `RCX` | `X3` |
 | 4 (int) | `stack[0]` | `R8` | `X4` |
 | 5 (int) | `stack[1]` | `R9` | `X5` |
-| 6 (float) | `XMM0` | `XMM0` | `V0` |
-| 7 (float) | `XMM1` | `XMM1` | `V1` |
-| 8 (float) | `XMM2` | `XMM2` | `V2` |
-| 9 (float) | `XMM3` | `XMM3` | `V3` |
+| 6 (float) | `stack[2]` | `XMM0` | `V0` |
+| 7 (float) | `stack[3]` | `XMM1` | `V1` |
+| 8 (float) | `stack[4]` | `XMM2` | `V2` |
+| 9 (float) | `stack[5]` | `XMM3` | `V3` |
 
-对应 Rust 单测：`crates/wang-core/src/ffi_abi.rs`
-(`mixed_6int_4float_layout`、`mixed_alternating_0_to_10_slot_by_slot`、
+槽位模型的 Rust 单测（不等同于真实 Win64 混参验证）：`crates/wang-core/src/ffi_abi.rs`
+(`mixed_6int_4float_layout`、`mixed_alternating_0_to_14_slot_by_slot`、
 `win64_int_register_then_stack`、`sysv_int_register_then_stack`、
 `aarch64_int_register_then_stack`、`overflow_floats_go_to_stack`)。
 
@@ -134,7 +133,7 @@ extern fn Unbound() -> int;
 | `Ptr.CallF64(fn: ptr, a0..a13: float64) -> float64` | 裸函数指针间接调用，浮点类 |
 | `Ptr.CallVoid(fn: ptr, a0..a13: int/ptr) -> void` | 裸函数指针间接调用，无返回值 |
 | `Ptr.ReadCstr(p: ptr) -> string` | 读 NUL 结尾 UTF-8/ASCII 缓冲到 Wang 字符串（native AOT 已支持） |
-| `Ptr.ToCstr(s: string) -> ptr` | 拷贝字符串并追加 NUL，返回 C 字符串指针（native AOT 仅接受字面量） |
+| `Ptr.ToCstr(s: string) -> ptr` | 支持字符串表达式；拷贝 UTF-8 并追加 NUL，返回独立指针，调用方用 `Ptr.Free` 释放 |
 | `Ptr.ReadWide(p: ptr) -> string` | 读 NUL 结尾 UTF-16 缓冲到 Wang 字符串（native AOT 暂不支持，显式报错） |
 
 ### 裸函数指针调用约定（`ptr.call_*`）
@@ -143,8 +142,7 @@ extern fn Unbound() -> int;
   checker 把裸调用校验为 fn + 最多 14 参（`0 < n <= 15`），越界编译期拒绝。
 - Win64 整型 / 指针槽：`RCX`、`RDX`、`R8`、`R9`；第 5+ 参入栈。浮点槽：`XMM0`–`XMM3`。
 - 调用前 32 字节 shadow space；调用前后栈 16 字节对齐。整型 / 指针返回 `RAX`，浮点返回 `XMM0`。
-- 整型与浮点参数按类别分别归入独立寄存器文件（与 extern thunk 一致），不要求同类别。
-  `Ptr.CallF64` 通道只接浮点参；整型 / 指针参走 `call_i32/i64/ptr/void` 通道。
+- Win64 Cranelift 按实参位置发射类型化调用；裸调用按 int64、ptr、float64 传递，方法名选择返回值类型。特定位宽的 ABI 用带类型的 `extern "dll"` 声明。
 - 空指针被调地址（`fn == 0`）必须 `wang_fail` 报错退出 1，不得落到访问冲突。
 
 ### 4.2 `lib` 内置函数
@@ -218,7 +216,8 @@ extern fn Unbound() -> int;
 
 - [x] Cranelift native thunk：`wang_ffi_resolve` 解析地址 → `call_indirect` 按目标
       默认调用约定间接调用；Win64 寄存器顺序此前已反汇编核对。
-- [x] `wang test . --native`：`242 passed, 0 failed, 5 unsupported, 49 file(s)`。
+- [x] Windows x64：`pwsh -NoProfile -File scripts/verify-native-ffi.ps1` 验证 DLL 绑定、裸指针、负例、整数/指针双端输出。浮点与混参用 native 的 sqrt、ldexp 验算；解释器的固定 thunk 不保证混参等价。
+- [partial] 仅跟踪运行时自有分配；无法保证外部裸地址、过期别名或 DLL 输入的内存安全。未绑定的 extern、非标量签名及 ReadWide 不得作为已支持接口使用。
 - [ ] `lib.*` 内置目前仅解释器侧分派；native AOT 尚未接线 `Lib.Open/sym/close`。
 
 ### Vulkan loader 探针（Windows x64，双侧实跑）

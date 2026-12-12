@@ -1,7 +1,7 @@
 # Wang 所有权模型（owned 模式，无 GC）
 
 > 状态：`[partial]`。静态检查 v0 已落地：`wang check <path> --ownership` 报 `E_MOVE_USE`（use-after-move），测试见 `crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-> 运行时 arena、`take`/`clone` 语法、借用逃逸检查仍为 `[planned]`，见 `agent-rule/specs/gc-free-mode/spec.md`。
+> 运行时 arena、`take`/`clone` 语法、借用逃逸检查仍为 `[planned]`，见 `openspec/specs/gc-free-mode/spec.md`。
 > 目标：给游戏引擎与超高性能系统用，**没有 GC 停顿**，但比 Rust 心智负担低。
 
 ---

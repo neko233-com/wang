@@ -2,7 +2,7 @@
 
 > 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。
-> 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `agent-rule/specs/aot-wang2cpp/spec.md`（规划路径）。
+> 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `openspec/specs/aot-wang2cpp/spec.md`（规划路径）。
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
@@ -112,7 +112,7 @@ AOT 产物链接 `crates/wang-core/runtime/` 的薄运行时：值表示、容�
 
 ## 4. 与解释器的语义对齐
 
-- **唯一语义源**：语法、类型规则、内置函数行为以 `agent-rule/specs/**` 规格为准；解释器与 AOT 都是规格的实现，不允许 AOT 自行定义一套差异语义。
+- **唯一语义源**：语法、类型规则、内置函数行为以 `openspec/specs/**` 规格为准；解释器与 AOT 都是规格的实现，不允许 AOT 自行定义一套差异语义。
 - **差异测试**：同一组 `.wang` 样例分别经 `wang run`（解释器）与 AOT 产物执行，标准输出、退出码、报错诊断做 diff；样例覆盖算术、容器、字符串插值、JSON/YAML、反射调用。
 - **错误一致性**：类型检查错误由共享 checker 产出，两条路径一致；运行期错误（除零、越界、未知符号、外部绑定失败）的消息文本与位置信息要求对齐，AOT 不得只抛原生 C++ 异常而丢失 Wang 侧位置。
 - **数值一致性**：整型溢出按解释器的 wrapping 规则；浮点 NaN / Inf 展示与 `display()` 对齐。
@@ -154,7 +154,7 @@ diff interp.txt aot.txt
 
 - **编译期成本**：AOT 在构建期完成类型检查与代码生成；检查期发现的问题与解释器一致，但运行期动态分派（`json`、反射）仍保留运行时开销。
 - **二进制体积**：每个模块生成 C++ 源码，模板化容器与运行时库链接后体积大于解释器单文件。体积目标"接近 Go"作为待测指标：同一功能 Wang AOT 产物与 Go 程序对照测量，靠简化语法实现，不靠砍泛型/反射；基线测量命令见 [`../PLAN.md`](../PLAN.md) v0.8 节。
-- **热更形态不同**：解释器路径的进程内重载见 [`./hot-reload.md`](./hot-reload.md)。AOT 下函数体被编译进原生代码，不能像解释器那样替换符号表；热更只能是**模块级动态库 / `.wanglib` 替换**：兼容变更（函数体修改、新增函数）以重编译模块替换，旧模块在途帧退出后卸载；签名变更、字段增删属于不兼容变更，需重启进程。`.wanglib` 打包与装载已可用（`build-lib` + `run *.wanglib` 实测通过）；包版本/签名校验、ABI 兼容拒绝与模块级替换协议仍在收敛，规格见 `../agent-rule/specs/wanglib-packaging/spec.md`（规划路径）；模块标识、符号表版本、活跃帧保护设计见 [`./hot-reload.md`](./hot-reload.md) 第 4 节。
+- **热更形态不同**：解释器路径的进程内重载见 [`./hot-reload.md`](./hot-reload.md)。AOT 下函数体被编译进原生代码，不能像解释器那样替换符号表；热更只能是**模块级动态库 / `.wanglib` 替换**：兼容变更（函数体修改、新增函数）以重编译模块替换，旧模块在途帧退出后卸载；签名变更、字段增删属于不兼容变更，需重启进程。`.wanglib` 打包与装载已可用（`build-lib` + `run *.wanglib` 实测通过）；包版本/签名校验、ABI 兼容拒绝与模块级替换协议仍在收敛，规格见 `../openspec/specs/wanglib-packaging/spec.md`（规划路径）；模块标识、符号表版本、活跃帧保护设计见 [`./hot-reload.md`](./hot-reload.md) 第 4 节。
 - **平台覆盖**：Windows 用 MSVC（`vcvars64.bat` + `cl`）；Linux/macOS 用 `CXX` 或默认 `c++`，需要本机 C++17 编译器。交叉编译 AOT 产物尚未编排；发布二进制本身由 Rust musl 工具链交叉构建，不依赖 AOT。
 - **残余风险**：方法算术缺回归测试；复杂容器 / JSON / 外部绑定样例覆盖待补；运行时接口尚未稳定化。
 
@@ -176,3 +176,16 @@ diff interp.txt aot.txt
 阶段计时设 `WANG_AOT_TIMING=1` 输出：front-end ≈25 ms，aot-new ≈3 ms，codegen ≈176 ms（fast ≈143 ms），write-obj <1 ms，link ≈26 ms。codegen 是主要瓶颈。
 
 注意：fast 产物运行更慢，只适合迭代调试；发布构建不要开。
+### 嵌套对象字段
+
+`ctx.stats.culled += 1;` 通过内层对象句柄写回同一实例，与持有该实例的其他引用共享值。wang2cpp 的受检 setter 接受临时句柄，不可绕过 readonly 约束。可运行 `wang run tests/nested-field.test.wang`，再用 `wang build-cpp tests/nested-field.test.wang -o build/fields` 比较输出。跨编译使用重新构建的 CLI，不能复用旧的已生成翻译单元。
+
+同步程序在 main 退出时仅检查待完成任务，不为等待空队列启动线程。实际调度或查询工作线程数时仍按原逻辑启动线程池；这不代表无线程平台支持并发。Windows 对照门禁：`pwsh -NoProfile -File scripts/verify-aot.ps1`，比较 7 个基准和嵌套字段样例的返回码及输出。
+
+## 固定参数调用与逐帧成本（2026-12-12）
+
+wang2cpp 在一次同步调用中使用只读 WArgs 视图，花括号中各表达式依序求值。普通函数、扩展、内置方法、具名 LINQ 谓词等不再为了传参额外创建 std::vector。Wang 的形参仍为独立 WValue，列表、类对象保留原有共享语义。接口分派动态拼接接收者时仍有向量；容器扩容、字符串、业务对象也仍可能分配，**并非无分配运行时**。
+
+WArgs 不可复制，不能保存或跨线程传递。临时参数的有效期截至完整调用表达式结束。生成任务或服务器回调时，在回调内部构造参数视图；需要保存的值必须先复制到自身拥有的 WValue。对外的 C ABI 不暴露视图，使用内部 C++ 符号的宿主需要和生成单元一起重建。
+
+`pwsh -NoProfile -File scripts/verify-aot.ps1` 对照 10 个样例，含函数嵌套、列表别名、长字符串、接口、LINQ 与协程；`cargo test -p wang-core --test cpp_arguments` 检查生成代码。真实项目对照见相邻 BlackEngine 的 tools/test-game-budget.ps1，参数包含旧版和新版 Wang CLI，数字只适用于所用模板与该 C++ 编译器。

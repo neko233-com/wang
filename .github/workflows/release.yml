@@ -52,12 +52,12 @@ jobs:
       - name: cargo build release CLI
         run: cargo build --release -p wang-cli
       - name: Wang conformance tests
-        run: ./target/release/wang test examples/tests.wang -j 8
+        run: ./target/release/wang test examples/tests.test.wang -j 8
       - name: Built-in package tests
         run: |
-          ./target/release/wang test crates/wang-core/stdlib/tests/datetime.wang -j 4
-          ./target/release/wang test crates/wang-core/stdlib/tests/cron.wang -j 4
-          ./target/release/wang test crates/wang-core/stdlib/tests/cli.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/datetime.test.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/cron.test.wang -j 4
+          ./target/release/wang test crates/wang-core/stdlib/tests/cli.test.wang -j 4
       - name: AOT consistency across seven samples
         run: bash scripts/verify-aot.sh ./target/release/wang
       - name: Wasm bundle smoke
@@ -200,9 +200,14 @@ jobs:
             *.tar.gz
           retention-days: 30
 
+  editors:
+    uses: ./.github/workflows/editors.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+
   release:
     name: Draft GitHub Release
-    needs: [version, build]
+    needs: [version, build, editors]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -231,6 +236,11 @@ jobs:
           files: |
             dist/*.msi
             dist/*.tar.gz
+            dist/*.zip
+            dist/*.vsix
+            dist/*.oiplugin
+            dist/*.tgz
+            dist/updatePlugins.xml
             dist/install.ps1
             dist/install.sh
             dist/SHA256SUMS

@@ -1,0 +1,206 @@
+# type-system-generics — 类型、容器泛型、字面量消解与整数回绕
+
+## Purpose
+
+> 范围：类型名解析、内置容器泛型、字面量类型在检查期的消解、整数收窄与回绕、`new Type { ... }` 字面量字段校验。
+> 不含：词法与声明语法（见 [`../language-core/spec.md`](../language-core/spec.md)）、注解元数据（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md)）、运行时值表示（见 [`../interpreter/spec.md`](../interpreter/spec.md)）。
+> 实现：`crates/wang-core/src/types.rs`、`crates/wang-core/src/checker.rs`。
+
+## 总览
+
+| 需求 | 主题 | 状态 |
+|---|---|---|
+| R1-primitive-types | 原始类型全表 | [implemented] |
+| R2-container-types | 容器泛型与结构体类型 | [implemented] |
+| R3-literal-types | LitInt / LitFloat 仅检查期存在 | [implemented] |
+| R4-integer-wrap | 整数收窄与回绕语义 | [implemented] |
+| R5-let-inference | `let` 类型推断 | [implemented] |
+| R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
+| R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
+| R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
+| R9-user-generic-function | 用户自定义泛型函数 | [implemented]（类型擦除） |
+| R10-any | 顶层 `any` 与显式下转 | [implemented] |
+| R11-readonly-field | `readonly` 字段 | [implemented] |
+| R12-read-only-collections | `ReadOnlyList/Map/Set` 契约 | [implemented] |
+
+---
+
+## Requirements
+
+### Requirement: R1-primitive-types — 原始类型全表 [implemented]
+
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
+
+#### Scenario: R1-primitive-types 场景
+- **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
+- **Given** 源码 `var n: int32 = 0;`，**When** 检查，**Then** 诊断报未知类型，`int32` 不在 `from_name` 表内。
+
+**R1-primitive-types 约束与验证依据**
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）
+- 约束：`string` 是唯一字符串类型名，`str` / `text` 不是有效类型；`json` 为运行期动态值类型；`void` 不能用作变量类型与参数类型（见 R5 与 language-core R7）。
+
+### Requirement: R2-container-types — 容器泛型与结构体类型 [implemented]
+
+类型系统 MUST 支持以下复合类型：数组 `[T]`、`List<T>`、`Map<K, V>`、`Set<T>`、`Queue<T>`、`ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>`，以及结构体类型（内部键为全限定名，形如 `m0::Vec2`）。
+
+#### Scenario: R2-container-types 场景
+- **Given** `let xs: List<int> = List.New();`，**When** 运行 `examples\tour.wang`，**Then** 输出 `list len=5`，容器元素按 `int` 收窄。
+- **Given** `let scores: Map<string, int> = Map.New(); scores.set("wang", 100);`，**When** 运行，**Then** `scores.get("wang")` 返回 `100`。
+- **Given** `struct P { x: float64, y: float64 }`，**When** 检查，**Then** 结构体登记键为模块限定的 `P`，`Type::Struct(key)` 参与字面量构造校验（见 R6）。
+
+**R2-container-types 约束与验证依据**
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::Array/List/Map/Set/Queue/Struct`）、`ast.rs`（`TypeRefKind::Named { args }`）
+- 约束：泛型形参仅限上述内置容器；`Map` 必须有两个类型实参，其余容器必须有一个；结构体类型以 `key`（`模块::名`）登记到 `StructDef`。
+- 约束：容器构造由内置函数 `List.New()` / `Map.New()` / `Set.New()` / `Queue.New()` 产生（见 [`../interpreter/spec.md`](../interpreter/spec.md) 内置方法分派）。
+
+### Requirement: R3-literal-types — LitInt / LitFloat 仅检查期存在 [implemented]
+
+`LitInt(int64)` 与 `LitFloat(u64)` MUST 只在类型检查期间携带字面量精度信息；在进入执行阶段前 MUST 消解为具体的整数/浮点类型，运行时值 MUST NOT 出现字面量类型。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::LitInt/LitFloat`、`is_literal`）、`checker.rs`（`settle_literal`）
+- 约束：无目标类型的整数字面量按 `int64` 收口；浮点按 `float64` 收口；字面量越界按 R4 的回绕/报错规则处理；`Value` 表示中不存在字面量变体（见 [`../interpreter/spec.md`](../interpreter/spec.md) R2）。
+
+#### Scenario: R3-literal-types 场景
+- **Given** `let v = 42;`，**When** 检查，**Then** 初始化表达式的字面量类型在 `declare` 前被 `settle_literal` 消解为 `int64`。
+- **Given** 运行期 `Reflect.TypeOf(1)`，**When** 求值，**Then** 返回 `int64`，不返回字面量文本。
+
+### Requirement: R4-integer-wrap — 整数收窄与回绕语义 [implemented]
+
+有符号整数 MUST 按目标位宽做二补码回绕：`IntTy::wrap` 依次 `as i8 / as i16 / as int as int64`，`int64` 为恒等；无符号整数 MUST 按 `UIntTy::wrap` 回绕，`u64` 为恒等；越界赋值 MUST 按位截断而非 panic。
+
+- 依据：`crates/wang-core/src/types.rs`（`IntTy::wrap`、`UIntTy::wrap`、`wrap_signed`、`wrap_unsigned`）、`checker.rs`（`coerce` 范围比较）
+- 约束：检查期字面量越界按目标类型 `min()/max()` 比较并产出诊断；运行期算术结果由 `wrap` 截断到目标位宽；`float32` 值在热更保留时按 `float32` 精度比对（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R5）。
+
+#### Scenario: R4-integer-wrap 场景
+- **Given** `var x: i8 = 256;`，**When** 检查并运行，**Then** 存储值经二补码回绕为 `0`（`256 as i8`）。
+- **Given** `var y: u8 = 255; y += 1;`，**When** 运行，**Then** 回绕为 `0`，不触发溢出 panic。
+
+### Requirement: R5-let-inference — `let` 类型推断 [implemented]
+
+`let` / `var` 声明 MUST 允许省略类型标注；省略时类型由初始化表达式推断得出；标注时 MUST 用标注类型对初始化表达式做检查。
+
+- 依据：`crates/wang-core/src/checker.rs`（`Stmt::Let` 分支：`declared`、`inferred`、`final_ty = settle_literal(...)`）
+- 约束：初始化表达式产出 `void` MUST 报 `variable initializer cannot produce \`void\``；推断不出泛型实参 MUST 报 `cannot infer generic type arguments; add a type annotation such as \`List<int>\``；变量类型为 `void` MUST 报错。
+- 约束：方法参数参与运算的现状与边界见 R7（曾存在的缺陷已修复，缺回归测试）。
+
+#### Scenario: R5-let-inference 场景
+- **Given** `let name = "wang";`，**When** 运行 `examples\hello.wang`，**Then** `name` 推断为 `string`，插值输出 `hello wang`。
+- **Given** `let xs = List.New();`（无标注），**When** 检查，**Then** 诊断要求补 `List<int>` 之类的标注，而非静默通过。
+
+### Requirement: R6-struct-literal — 结构体字面量字段完整性校验 [implemented]
+
+`new Type { f: v, ... }` MUST 校验字段集合：出现结构体不存在的字段 MUST 报 `struct \`<name>\` has no field \`<field>\``；缺少必填字段 MUST 报 `missing field \`<field>\` in \`<name>\` literal`；同一字段重复初始化 MUST 报 `field \`<field>\` is initialized more than once`。
+
+- 依据：`crates/wang-core/src/checker.rs`（`ExprKind::StructLit` 分支：`seen` 查重、`def.fields` 匹配、缺字段遍历）
+- 约束：每个已匹配字段的初始化值 MUST 按字段声明类型 `check_expr`；字段顺序不影响校验；带模块前缀的 `new m.Type { }` 解析规则见 language-core R11。
+
+#### Scenario: R6-struct-literal 场景
+- **Given** `class Player { name: string, hp: int, }` 与 `new Player { name: "Neko" }`，**When** 检查，**Then** 诊断含 `missing field \`hp\` in \`Player\` literal`。
+- **Given** `new Player { name: "Neko", hp: 100, xp: 5 }`，**When** 检查，**Then** 诊断含 `struct \`Player\` has no field \`xp\``。
+- **Given** `new Player { name: "Neko", name: "Dog", hp: 1 }`，**When** 检查，**Then** 诊断含 `field \`name\` is initialized more than once`。
+
+### Requirement: R7-method-param-ty — 方法参数类型参与运算 [implemented]（截至 2026-12-06 21:25 构建实测，缺回归测试）
+
+方法参数在签名中保留类型标注，运行期按位置绑定值；参数参与 `*` / `+` 等算术运算已可正常求值。早前 `invalid arithmetic result type` 缺陷已修复，但方法相关回归测试尚未入库（交 v0-2 变更），本需求 MUST NOT 描述为已稳定。
+
+- 依据：`crates/wang-core/src/checker.rs`（方法 `params` 收集，`resolve_type`）、`crates/wang-core/src/interp.rs`（`call_method` 按索引绑定参数）
+- 探测命令：`target\debug\wang.exe run examples\class.wang`
+- 约束：回归测试未入库；参数与成员/字面量混用、溢出转换等边界组合未逐条实机验证。language-core R7 曾引用的同一缺陷现已修复，仍以回归测试补齐为准。
+
+#### Scenario: R7-method-param-ty 场景
+- **Given** 方法 `fn dbl(x: int) -> int { return x * 2; }` 位于 class 内，**When** 调用 `e.dbl(4)`，**Then** 返回 `8`；`fn add(a: int, b: int) -> int { return a + b; }` 调用 `add(1, 2)` 返回 `3`（21:25 基线实测）。
+- **Given** `examples\class.wang` 的 `heal` / `buff`，**When** 执行 `wang run examples\class.wang`，**Then** 输出 `heal -> 120`、`buff -> 240`（`self.hp` 与参数 `amount` / `mult` 参与加减乘均正常）。
+
+### Requirement: R8-user-generic-class — 用户自定义泛型 class [implemented]（类型擦除）
+
+目标契约：语言 SHALL 允许 `class Box<T>` / `class Pair<T, U>` 形式的用户自定义泛型类型；类型参数在检查期登记、按类型擦除执行，解释器与 AOT MUST 输出一致。
+
+#### Scenario: R8-user-generic-class 场景（当前已通过）
+- **Given** `class Box<T> { value: T, fn get() -> T { return self.value; } }` 与 `let b: Box<int> = new Box { value: 42 };`，**When** 解释器与 AOT 分别运行 `Io.Println(b.get())`，**Then** 都输出 `42`。
+- **Given** `class Pair<T, U> { first: T, second: U, }`，**When** 实例化 `Pair<int, int>`，**Then** 检查与执行成功。
+
+**R8-user-generic-class 约束与验证依据**
+
+- 依据：`crates/wang-core/src/parser.rs`（`parse_struct` 解析 `type_params`）、`ast.rs`（`StructDecl.type_params`）、`checker.rs`（`generic_params` 与 `Type::TypeParam`）、`interp.rs` / `codegen.rs` 的擦除路径
+- 约束：当前是类型擦除，不做单态化；`T` 字段与返回值在检查期按 `Type::TypeParam`（内部擦除占位）处理，用户可见的 `any` 是另一条显式动态类型路径，不得混用。
+- 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
+- 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
+
+### Requirement: R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
+
+语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `Type::TypeParam`，解释器与 AOT MUST 输出一致。
+
+#### Scenario: 用整数调用泛型 identity
+
+- **WHEN** 用整数调用泛型 identity
+- **THEN** 解释器与 AOT 均原样返回该整数。
+
+**R9-user-generic-function 约束与验证依据**
+
+- 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
+- 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<int>(...)` 语法。
+- 约束：类型参数约束、trait/interface bound、泛型特化 MUST NOT 描述为已实现。
+- 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
+
+### Requirement: R10-any — 顶层 `any` 与显式下转 [implemented]
+
+语言 SHALL 把 `any` 作为用户可写的顶层动态类型：
+
+#### Scenario: R10-any 场景
+- **Given** `let boxed: any = 42; let n = boxed as int;`，**When** 运行，**Then** `n == 42`。
+- **Given** `let boxed: any = 42; let s = boxed as string;`，**When** 运行，**Then** 解释器与 AOT 都报 `cannot cast`。
+- **Given** `let boxed: any = new Circle { ... };` 且 `Circle implements Shape`，**When** `boxed as Shape` 并调用接口方法，**Then** 动态分派成功，`Reflect.IsType(boxed, "Shape")` 为 `true`。
+
+**R10-any 约束与验证依据**
+
+- 任意类型 MUST 可隐式赋给 `any`。
+- `any` MUST NOT 隐式赋给具体类型；必须写 `value as T`。
+- `any -> T` 下转 MUST 在运行期校验真实类型；失败 MUST 抛 `cannot cast ...`，不得静默变 `0` / 空串。
+- `Reflect.IsType(value, "T")` SHALL 作为下转前探测；支持原始类型、容器、`ReadOnly*`、类名、接口名与 `"any"`。
+- 内部泛型擦除占位 MUST 使用 `Type::TypeParam`，不得复用 `Type::Any`；`TypeParam` 保持双向兼容。
+
+- 依据：`crates/wang-core/src/types.rs`（`Type::Any` / `Type::TypeParam`）、`checker.rs`（`assignable` / `castable`）、`interp.rs`（`cast_value` / `checked_any_cast`）、`codegen.rs`（`w_cast_checked` / `w_cast_object` / `w_cast_interface`）、`builtins.rs`（`Reflect.IsType`）
+- 回归：`any_requires_an_explicit_downcast`、`any_does_not_flow_back_implicitly`、`any_downcast_is_checked_at_runtime`；`build/design-test.wang` 与 `build/design-iface.wang` 解释器/AOT 输出一致。
+
+### Requirement: R11-readonly-field — `readonly` 字段 [implemented]
+
+class 字段 SHALL 支持 `readonly name: Type;`：
+
+#### Scenario: R11-readonly-field 场景
+- **Given** `class Player { readonly id: int; }` 与 `new Player { id: 7 }`，**When** 读取 `p.id`，**Then** 得到 `7`。
+- **Given** 同上，**When** `p.id = 9;`，**Then** 检查期报 `field \`id\` is readonly`。
+
+**R11-readonly-field 约束与验证依据**
+
+- `new Class { ... }` MUST 允许初始化 readonly 字段。
+- 初始化后任何赋值/复合赋值 MUST 在检查期报 `field ... is readonly`。
+- 当前约束在共享 checker 完成；AOT 与解释器都不会执行非法赋值。`Reflect.FieldSet` 在解释器与 AOT 生成代码中也会拒绝 readonly 字段，与直接赋值一致。
+
+- 依据：`ast.rs`（`FieldDecl.readonly`）、`lexer.rs`（`Readonly`）、`parser.rs`（字段解析）、`checker.rs`（`StructDef.readonly_fields` 与赋值检查）、`builtins.rs` / `wang2cpp_runtime.hpp`（反射写入校验）
+- 回归：`readonly_fields_are_immutable_after_construction`、`readonly_fields_cannot_be_mutated_through_reflect`。
+
+### Requirement: R12-read-only-collections — 只读集合契约 [implemented]
+
+语言 SHALL 提供 `ReadOnlyList<T>`、`ReadOnlyMap<K, V>`、`ReadOnlySet<T>` 作为内建只读契约：
+
+#### Scenario: R12-read-only-collections 场景
+- **Given** `let xs: List<int> = List.New(); let ro: ReadOnlyList<int> = xs;`，**When** `ro.len()` / `ro.where(is_even)`，**Then** 查询成功。
+- **Given** 同上，**When** `ro.push(4);`，**Then** 检查期报 `mutates a ReadOnlyList`。
+- **Given** `Map<string, int>` 赋给 `ReadOnlyMap<string, int>`，**When** `set` / `remove` / `clear`，**Then** 检查期拒绝；`get/has/keys/values` 可用。
+
+
+#### Scenario: R12-read-only-collections 场景（当前已通过）
+- **Given** `fn identity<T>(value: T) -> T { return value; }`，**When** `Io.Println(identity(42))`，**Then** 输出 `42`。
+- **Given** `fn first<T, U>(left: T, right: U) -> T`，**When** `first(7, "ignored")`，**Then** 返回 `7`，解释器与 AOT 一致。
+
+**R12-read-only-collections 约束与验证依据**
+
+- `List<T>` / `[T]` MUST 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
+- 只读类型 MUST 暴露读取/查询方法，MUST 拒绝 `push/pop/set/insert/remove/clear`（Map 的 `set/remove/clear`，Set 的 `add/remove/clear`），错误文本 MUST 含 `ReadOnlyList` / `ReadOnlyMap` / `ReadOnlySet` 与 `mutates`。
+- 运行时 MUST 复用同一个 `List/Map/Set` 值，不增加包装；AOT 与 Wasm 同一行为。
+- 只读契约是内建类型，不是用户可声明的 `interface`；用户可声明接口仍走 `interface` 语法。
+
+- 依据：`types.rs`（`ReadOnlyList/Map/Set`）、`checker.rs`（`assignable`、`check_method` 只读表、索引读取、`check_linq_method`）、`interp.rs` / `codegen.rs` 默认值
+- 回归：`read_only_collections_expose_queries_but_reject_mutation`。

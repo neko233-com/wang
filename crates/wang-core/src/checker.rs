@@ -3751,10 +3751,20 @@ impl Checker {
             "Ptr.LoadI32" | "Ptr.LoadI64" | "Ptr.LoadU8" => simple(self, args, &[Type::Ptr], Type::Int(IntTy::I64)),
             "Ptr.LoadPtr" => simple(self, args, &[Type::Ptr], Type::Ptr),
             "Ptr.LoadF64" => simple(self, args, &[Type::Ptr], Type::Float(FloatTy::F64)),
-            "Ptr.StoreI32" | "Ptr.StoreI64" | "Ptr.StorePtr" => {
-                simple(self, args, &[Type::Ptr, Type::Any], Type::Void)
+            "Ptr.StoreI32" | "Ptr.StoreI64" | "Ptr.StorePtr" | "Ptr.StoreF64" => {
+                // Keep the operand type for both signed-literal checking and
+                // native ABI selection. Coercing to Any erased pointer vs integer.
+                if args.len() != 2 {
+                    self.error(module, span, format!("`{}` expects 2 argument(s), found {}", name, args.len()));
+                }
+                if let Some(address) = args.first() {
+                    self.check_expr(address, Some(&Type::Ptr));
+                }
+                for value in args.iter().skip(1) {
+                    self.check_expr(value, None);
+                }
+                Type::Void
             }
-            "Ptr.StoreF64" => simple(self, args, &[Type::Ptr, Type::Any], Type::Void),
             "Ptr.Resolve" => simple(self, args, &[Type::Str, Type::Str], Type::Ptr),
             "Lib.Open" => simple(self, args, &[Type::Str], Type::Ptr),
             "Lib.Sym" => simple(self, args, &[Type::Ptr, Type::Str], Type::Ptr),

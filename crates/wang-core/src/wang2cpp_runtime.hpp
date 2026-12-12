@@ -23,6 +23,7 @@
 #include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -95,6 +96,27 @@ struct WValue {
     bool is_nil() const { return kind == Kind::Nil; }
     bool is_number() const { return kind == Kind::Int || kind == Kind::Float; }
     double number() const { return kind == Kind::Int ? static_cast<double>(i) : f; }
+};
+
+// Borrow only for the synchronous call expression. Generated functions copy
+// parameters into WValue locals, including values retained by callbacks.
+// Never store this view; a braced argument list lives until the semicolon.
+class WArgs {
+    const WValue* data_;
+    size_t size_;
+public:
+    WArgs(const std::initializer_list<WValue>& values)
+        : data_(values.begin()), size_(values.size()) {}
+    // Interface dispatchers can assemble an argument vector at runtime.
+    WArgs(const std::vector<WValue>& values)
+        : data_(values.data()), size_(values.size()) {}
+    WArgs(const WArgs&) = delete;
+    WArgs& operator=(const WArgs&) = delete;
+    const WValue& operator[](size_t index) const { return data_[index]; }
+    bool empty() const { return size_ == 0; }
+    size_t size() const { return size_; }
+    const WValue* begin() const { return data_; }
+    const WValue* end() const { return size_ ? data_ + size_ : data_; }
 };
 
 inline WValue WValue::array() {
@@ -373,7 +395,9 @@ inline std::map<std::string, std::map<std::string, bool>>& w_readonly_table() {
     return table;
 }
 
-inline void w_field_set_checked(WValue& object, const std::string& name, WValue value) {
+// A nested receiver (e.g. ctx.stats) is a temporary handle. We mutate its
+// shared field map, not the handle; binding an rvalue to WValue& is not C++17.
+inline void w_field_set_checked(const WValue& object, const std::string& name, WValue value) {
     if (object.kind != WValue::Kind::Object) {
         throw std::runtime_error("cannot assign a field of `" + w_type_name(object) + "`");
     }
@@ -749,7 +773,7 @@ inline WValue w_task_new(const std::shared_ptr<WTaskState>& state) {
 inline WValue w_task_launch(std::function<void()> fn);
 inline WValue w_task_launch_with(WValue token, std::function<void()> fn);
 
-inline WValue w_method(const WValue& recv, const std::string& name, std::vector<WValue> args) {
+inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) {
     if (recv.kind == WValue::Kind::Object && recv.cls == "Channel") {
         auto state = w_channel_state(recv);
         if (name == "Send" || name == "SendBlocking") {
@@ -1496,7 +1520,14 @@ inline void w_log_write(const std::string& level, const std::string& message,
         } else {
             std::string lv = upper;
             while (lv.size() < 5) lv += ' ';
-            line = stamp + " " + lv + " [" + state.logger + "] " + message + "\n";
+            line = stamp + " " + lv + " [" + state.logger + "] " + message;
+            if (fields && fields->kind == WValue::Kind::Object) {
+                for (const auto& [key, value] : *fields->obj)
+                    line += " " + key + "=" + w_json_write(value, 0, 0);
+            } else if (fields) {
+                line += " fields=" + w_json_write(*fields, 0, 0);
+            }
+            line += "\n";
         }
 
         bool to_console = state.appender == W_LOG_CONSOLE || state.appender == W_LOG_BOTH;
@@ -2814,7 +2845,7 @@ inline bool w_reflect_is_type(const WValue& v, const std::string& target) {
     return false;
 }
 
-inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
+inline WValue w_builtin(const std::string& name, WArgs args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
     if (name == "Io.Print" || name == "Io.Println" || name == "Io.Eprintln") {
         std::string out = text(0);
@@ -2900,7 +2931,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
     if (name == "Log.Flush") return WValue::nil();
     if (name == "Log.Trace" || name == "Log.Debug" || name == "Log.Info" ||
         name == "Log.Warn" || name == "Log.Error") {
-        std::string level = name.substr(4);
+        std::string level = w_log_normalize(name.substr(4));
         if (!w_log_enabled(level)) return WValue::nil();
         std::vector<WValue> rest(args.begin() + 1, args.end());
         std::string message = w_log_format(text(0), rest);
@@ -2912,7 +2943,7 @@ inline WValue w_builtin(const std::string& name, std::vector<WValue> args) {
         return WValue::nil();
     }
     if (name == "Log.Event") {
-        w_log_write(text(0), args.size() > 1 ? text(1) : std::string(),
+        w_log_write(w_log_normalize(text(0)), args.size() > 1 ? text(1) : std::string(),
                     args.size() > 2 ? &args[2] : nullptr);
         return WValue::nil();
     }
@@ -3255,11 +3286,16 @@ struct WPool {
     size_t size() const { return workers.size(); }
 };
 
-inline WPool& w_pool() {
+inline WPool& w_pool_state() {
     static WPool* pool = new WPool();
-    static std::once_flag once;
-    std::call_once(once, [](WPool& p) { p.start(); }, *pool);
     return *pool;
+}
+
+inline WPool& w_pool() {
+    auto& pool = w_pool_state();
+    static std::once_flag once;
+    std::call_once(once, [](WPool& p) { p.start(); }, pool);
+    return pool;
 }
 
 inline size_t w_pool_size() { return w_pool().size(); }
@@ -3313,7 +3349,10 @@ inline WValue w_task_launch_with(WValue token, std::function<void()> fn) {
 }
 
 inline void w_join_all() {
-    auto& pool = w_pool();
+    // The entry wrapper joins on every exit, including single-thread Web
+    // targets. Only scheduling work or querying worker count starts workers.
+    auto& pool = w_pool_state();
+    if (pool.pending.load(std::memory_order_acquire) == 0) return;
     std::unique_lock<std::mutex> lock(pool.mu);
     pool.done_cv.wait(lock, [&pool]() {
         return pool.pending.load(std::memory_order_acquire) == 0;

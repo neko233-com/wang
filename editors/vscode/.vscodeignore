@@ -1,8 +1,0 @@
-node_modules/
-out/
-*.vsix
-.git/
-.github/
-.vscode/
-tsconfig.json
-**/*.map

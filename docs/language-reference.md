@@ -1,9 +1,11 @@
 # Wang 语言参考手册
 
+> **语言版本：1.0.0**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
+>
 > 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
 > 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
 > 源码依据：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`types.rs`、`checker.rs`、`interp.rs`。
-> 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../agent-rule/specs/language-core/spec.md`](../agent-rule/specs/language-core/spec.md)。
+> 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
 
 ## 1. 文件与包
 
@@ -53,6 +55,8 @@ let e = 1e-3;
 ```
 
 ### 2.4 字符串与插值
+
+对非空的 `old`，`s.Replace(old, replacement)` 从左至右替换所有不重叠的匹配，返回新字符串，不修改 `s`。替换结果不会被再次扫描。允许空替换串，原生结果不受 4096 字节临时缓冲区限制。空搜索串的跨后端一致性未保证。
 
 普通字符串 `"..."`：
 
@@ -200,7 +204,7 @@ fn main() {
 
 - 类型名 `ptr`，空指针写作 `ptr()`（值为 0）
 - 设计用途只有一条：把地址交给 `extern "xxx.dll"` 里的函数，或从 COM 对象读 vtable 槽
-- 计划中的配套内置（`Ptr.Alloc/free/add/cast/is_null/load_i32/store_i32/load_i64/store_i64/load_f64/store_f64/load_ptr/store_ptr`）**尚未全部接线**，当前状态见 `docs/ffi.md`；未接线的函数调用必须报错，不得静默返回 0
+- `Ptr.StoreI32` 和 `Ptr.StoreI64` 写入整数，`Ptr.StorePtr` 写入指针，`Ptr.StoreF64` 写入浮点数或转换整数。值参数按表达式实际类型检查，允许负数字面量。完整限制见 [FFI](ffi.md)；未接线的函数调用必须报错，不得静默返回 0。
 - 生命周期由调用方负责，编译器不跟踪；空指针解引用必须显式报错
 - **只能出现在 FFI 绑定层文件**（`*_bindings.wang`），业务代码不得出现裸指针运算（见 `docs/readability.md` R5）
 
@@ -430,7 +434,7 @@ class Calc {
 - 方法调用：`a.describe()`；解释器在方法作用域第 0 层注入 `self`（`interp.rs`）。
 - 方法形参参与算术（`x * 2`、`a + b` 等）实机通过；`self.field` 读写、带类型局部变量、字符串拼接均通过，且已由回归测试覆盖。
 
-规格见 [`../agent-rule/specs/language-core/spec.md`](../agent-rule/specs/language-core/spec.md)。
+规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
 
 ### 5.6 全局变量
 
@@ -841,7 +845,7 @@ fn main() {
 ## 13. 异步 async/await
 
 > 状态：`[implemented]`（截至 2026-12-06 构建实测：语法 + 确定性求值）。
-> 规格：[`../agent-rule/specs/async-await/spec.md`](../agent-rule/specs/async-await/spec.md)。
+> 规格：[`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)。
 
 ### 13.1 可用形态
 
@@ -930,7 +934,7 @@ error: `await` is only allowed inside an `async fn`
 
 目标方向：值类型 + 所有权 / 借用 + 显式堆 / arena 分配；栈上值类型按值拷贝，arena 随区域整体释放，heap 对象按所有权释放。引用计数仅作为过渡实现，长期由该模型取代。
 
-> 规格：[`../agent-rule/specs/ownership-memory/spec.md`](../agent-rule/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
+> 规格：[`../openspec/specs/ownership-memory/spec.md`](../openspec/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
 
 ## 16. 当前未实现 / 半实现清单
 

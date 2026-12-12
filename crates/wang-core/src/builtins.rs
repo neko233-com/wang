@@ -3282,10 +3282,6 @@ trait HostFs: Send + Sync {
 #[cfg(not(target_arch = "wasm32"))]
 struct SysState {
     root: PathBuf,
-    cap_read: bool,
-    cap_write: bool,
-    cap_delete: bool,
-    cap_traverse: bool,
     streams: HashMap<i64, StreamSlot>,
     locks: HashMap<i64, LockSlot>,
     #[allow(dead_code)]
@@ -3319,10 +3315,6 @@ fn sys_state() -> &'static Mutex<SysState> {
             .unwrap_or_else(|| PathBuf::from("."));
         Mutex::new(SysState {
             root,
-            cap_read: true,
-            cap_write: true,
-            cap_delete: false,
-            cap_traverse: true,
             streams: HashMap::new(),
             locks: HashMap::new(),
             host_fs: None,
@@ -3334,10 +3326,23 @@ fn sys_state() -> &'static Mutex<SysState> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum Cap {
-    Read,
-    Write,
-    Delete,
-    Traverse,
+    Read = 1,
+    Write = 2,
+    Delete = 4,
+    Traverse = 8,
+}
+
+// Only scheduled workers inherit their parent VM's grants. Stream handles
+// and advisory locks remain in the process I/O registry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct FsGrants(std::sync::atomic::AtomicU8);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for FsGrants {
+    fn default() -> Self {
+        let initial = Cap::Read as u8 | Cap::Write as u8 | Cap::Traverse as u8;
+        Self(std::sync::atomic::AtomicU8::new(initial))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3556,6 +3561,13 @@ fn resolve(
     if follow {
         if normalized.exists() {
             let real = clean_extended(&fs::canonicalize(&normalized).map_err(|e| map_io_err(&e, &raw))?);
+            if normalized.parent().is_some_and(|parent| path_starts_with(parent, &real)) {
+                return Err(SysErr {
+                    kind: "SandboxViolation",
+                    message: format!("symlink `{raw}` points to an ancestor directory"),
+                    path: raw.clone(),
+                });
+            }
             if !path_starts_with(&real, &root_canon) {
                 return Err(SysErr {
                     kind: "SandboxViolation",
@@ -3592,14 +3604,8 @@ fn resolve(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn require_cap(state: &SysState, cap: Cap, path: &str) -> Result<(), SysErr> {
-    let allowed = match cap {
-        Cap::Read => state.cap_read,
-        Cap::Write => state.cap_write,
-        Cap::Delete => state.cap_delete,
-        Cap::Traverse => state.cap_traverse,
-    };
-    if allowed {
+fn require_cap(grants: u8, cap: Cap, path: &str) -> Result<(), SysErr> {
+    if grants & cap as u8 != 0 {
         Ok(())
     } else {
         let name = match cap {
@@ -4112,6 +4118,7 @@ fn sys_call_native<H: Host>(
     span: Span,
 ) -> R<Value> {
     let mut state = sys_state().lock().unwrap();
+    let grants = vm.fs_grants.0.load(Ordering::Relaxed);
     let arg_str = |i: usize| -> R<String> {
         as_str(&arg(args, i, module, span)?, module, span)
     };
@@ -4153,14 +4160,14 @@ fn sys_call_native<H: Host>(
             // ---- read / write -------------------------------------------------
             "Sys.FsReadText" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Read, &input)?;
+                require_cap(grants, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let text = fs::read_to_string(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::String(text)))
             }
             "Sys.FsReadBytes" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Read, &input)?;
+                require_cap(grants, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::String(hex::encode(bytes))))
@@ -4168,7 +4175,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsWriteText" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::write(&path, text).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
@@ -4176,7 +4183,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsWriteBytes" => {
                 let input = arg_str(0)?;
                 let hex = arg_str(1)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let bytes = hex::decode(hex.trim()).map_err(|e| SysErr {
                     kind: "InvalidPath",
                     message: format!("invalid hex payload: {e}"),
@@ -4188,7 +4195,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsReadByteBuf" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Read, &input)?;
+                require_cap(grants, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let bytes = fs::read(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(Value::bytes(bytes))
@@ -4208,7 +4215,7 @@ fn sys_call_native<H: Host>(
                         })
                     }
                 };
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::write(&path, &data).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
@@ -4216,7 +4223,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsAppendText" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 let mut file = fs::OpenOptions::new()
                     .create(true)
@@ -4229,7 +4236,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsWriteTextAtomic" => {
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 let parent = path.parent().ok_or_else(|| SysErr {
                     kind: "InvalidPath",
@@ -4266,7 +4273,7 @@ fn sys_call_native<H: Host>(
             // ---- streaming ----------------------------------------------------
             "Sys.FsOpenReader" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Read, &input)?;
+                require_cap(grants, Cap::Read, &input)?;
                 let path = resolve(&state, &input, true)?;
                 let file = File::open(&path).map_err(|e| map_io_err(&e, &input))?;
                 let id = state.next_id;
@@ -4276,7 +4283,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsOpenWriter" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 let file = File::create(&path).map_err(|e| map_io_err(&e, &input))?;
                 let id = state.next_id;
@@ -4286,7 +4293,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsOpenAppend" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 let file = fs::OpenOptions::new()
                     .create(true)
@@ -4395,7 +4402,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsStat" => {
                 let input = arg_str(0)?;
                 let follow = as_bool(&arg(args, 1, module, span)?, module, span)?;
-                require_cap(&state, Cap::Read, &input)?;
+                require_cap(grants, Cap::Read, &input)?;
                 let path = resolve(&state, &input, follow)?;
                 Ok(sys_ok(stat_value(&path, follow)?))
             }
@@ -4408,21 +4415,21 @@ fn sys_call_native<H: Host>(
             // ---- directories --------------------------------------------------
             "Sys.FsMkdir" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::create_dir(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsMkdirAll" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 fs::create_dir_all(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsRemove" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Delete, &input)?;
+                require_cap(grants, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
                 if path.is_dir() {
                     fs::remove_dir(&path)
@@ -4434,7 +4441,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsRemoveAll" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Delete, &input)?;
+                require_cap(grants, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
                 if path.is_dir() {
                     fs::remove_dir_all(&path)
@@ -4447,8 +4454,8 @@ fn sys_call_native<H: Host>(
             "Sys.FsRename" => {
                 let from = arg_str(0)?;
                 let to = arg_str(1)?;
-                require_cap(&state, Cap::Write, &from)?;
-                require_cap(&state, Cap::Write, &to)?;
+                require_cap(grants, Cap::Write, &from)?;
+                require_cap(grants, Cap::Write, &to)?;
                 let from_path = resolve(&state, &from, false)?;
                 let to_path = resolve(&state, &to, false)?;
                 fs::rename(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
@@ -4457,8 +4464,8 @@ fn sys_call_native<H: Host>(
             "Sys.FsCopy" => {
                 let from = arg_str(0)?;
                 let to = arg_str(1)?;
-                require_cap(&state, Cap::Read, &from)?;
-                require_cap(&state, Cap::Write, &to)?;
+                require_cap(grants, Cap::Read, &from)?;
+                require_cap(grants, Cap::Write, &to)?;
                 let from_path = resolve(&state, &from, true)?;
                 let to_path = resolve(&state, &to, false)?;
                 fs::copy(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
@@ -4466,7 +4473,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsWalk" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Traverse, &input)?;
+                require_cap(grants, Cap::Traverse, &input)?;
                 let dir = resolve(&state, &input, false)?;
                 let mut out = Vec::new();
                 sys_walk(&dir, &dir, &mut out)?;
@@ -4474,7 +4481,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsTempDir" => {
                 let prefix = arg_str(0)?;
-                require_cap(&state, Cap::Write, "")?;
+                require_cap(grants, Cap::Write, "")?;
                 let base = state.root.join(".wang-tmp");
                 fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
                 let stamp = SystemTime::now()
@@ -4488,7 +4495,7 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsCreateTemp" => {
                 let prefix = arg_str(0)?;
-                require_cap(&state, Cap::Write, "")?;
+                require_cap(grants, Cap::Write, "")?;
                 let base = state.root.join(".wang-tmp");
                 fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
                 let stamp = SystemTime::now()
@@ -4503,7 +4510,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsSymlink" => {
                 let target = arg_str(0)?;
                 let link = arg_str(1)?;
-                require_cap(&state, Cap::Write, &link)?;
+                require_cap(grants, Cap::Write, &link)?;
                 let link_path = resolve(&state, &link, false)?;
                 #[cfg(unix)]
                 {
@@ -4526,7 +4533,7 @@ fn sys_call_native<H: Host>(
             // ---- locks --------------------------------------------------------
             "Sys.FsLockExclusive" => {
                 let input = arg_str(0)?;
-                require_cap(&state, Cap::Write, &input)?;
+                require_cap(grants, Cap::Write, &input)?;
                 let path = resolve(&state, &input, false)?;
                 // Process-local advisory lock only. Cross-process OS file locks
                 // are [partial] on this toolchain: the slot keeps the file open
@@ -4557,19 +4564,13 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- capabilities -------------------------------------------------
-            "Sys.FsGrant" => {
-                let cap = arg_str(0)?;
-                match cap.as_str() {
-                    "read" => state.cap_read = true,
-                    "write" => state.cap_write = true,
-                    "delete" => state.cap_delete = true,
-                    "traverse" => state.cap_traverse = true,
-                    "all" => {
-                        state.cap_read = true;
-                        state.cap_write = true;
-                        state.cap_delete = true;
-                        state.cap_traverse = true;
-                    }
+            "Sys.FsGrant" | "Sys.FsRevoke" => {
+                let mask = match arg_str(0)?.as_str() {
+                    "read" => Cap::Read as u8,
+                    "write" => Cap::Write as u8,
+                    "delete" => Cap::Delete as u8,
+                    "traverse" => Cap::Traverse as u8,
+                    "all" => Cap::Read as u8 | Cap::Write as u8 | Cap::Delete as u8 | Cap::Traverse as u8,
                     other => {
                         return Err(SysErr {
                             kind: "InvalidPath",
@@ -4577,44 +4578,26 @@ fn sys_call_native<H: Host>(
                             path: String::new(),
                         })
                     }
-                }
-                Ok(sys_ok(JsonValue::Null))
-            }
-            "Sys.FsRevoke" => {
-                let cap = arg_str(0)?;
-                match cap.as_str() {
-                    "read" => state.cap_read = false,
-                    "write" => state.cap_write = false,
-                    "delete" => state.cap_delete = false,
-                    "traverse" => state.cap_traverse = false,
-                    "all" => {
-                        state.cap_read = false;
-                        state.cap_write = false;
-                        state.cap_delete = false;
-                        state.cap_traverse = false;
-                    }
-                    other => {
-                        return Err(SysErr {
-                            kind: "InvalidPath",
-                            message: format!("unknown capability `{other}`"),
-                            path: String::new(),
-                        })
-                    }
+                };
+                if op == "Sys.FsGrant" {
+                    vm.fs_grants.0.fetch_or(mask, Ordering::Relaxed);
+                } else {
+                    vm.fs_grants.0.fetch_and(!mask, Ordering::Relaxed);
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsCaps" => {
                 let mut caps = Vec::new();
-                if state.cap_read {
+                if grants & Cap::Read as u8 != 0 {
                     caps.push(JsonValue::String("read".to_string()));
                 }
-                if state.cap_write {
+                if grants & Cap::Write as u8 != 0 {
                     caps.push(JsonValue::String("write".to_string()));
                 }
-                if state.cap_delete {
+                if grants & Cap::Delete as u8 != 0 {
                     caps.push(JsonValue::String("delete".to_string()));
                 }
-                if state.cap_traverse {
+                if grants & Cap::Traverse as u8 != 0 {
                     caps.push(JsonValue::String("traverse".to_string()));
                 }
                 Ok(sys_ok(JsonValue::Array(caps)))

@@ -177,7 +177,7 @@ class Box<T> {
 
 fn main() {
     let b: Box<int> = new Box { value: 42 };
-    Io.Println(b.Get());
+    Io.Println(b.get());
 }
 "#;
     let (code, out) = run_source(source);
@@ -1068,7 +1068,7 @@ fn main() {
     let ch: Channel<int> = Channel.Create(1);
     let task: Task = Task.Launch(worker, ch);
     let value = ch.Receive();
-    let joined = Task.Join();
+    let joined = Task.Join(task);
     Io.Println("{value} {joined} {task.IsDone()} {task.IsCompleted()}");
 }
 "#;
@@ -1089,8 +1089,8 @@ fn spin() {
 fn main() {
     let task: Task = Task.Launch(spin);
     Time.SleepMs(5);
-    let requested = Task.Cancel();
-    let joined = Task.Join();
+    let requested = Task.Cancel(task);
+    let joined = Task.Join(task);
     Io.Println("{requested} {joined} {task.IsCancelled()}");
 }
 "#;
@@ -1108,7 +1108,7 @@ fn child(ch: Channel<int>) {
 
 fn parent(ch: Channel<int>) {
     let task: Task = Task.Launch(child, ch);
-    if (Task.Join()) {
+    if (Task.Join(task)) {
         ch.Send(2);
     }
 }
@@ -1145,7 +1145,7 @@ fn main() {
     let task: Task = Task.LaunchWith(token, spin, token);
     Time.SleepMs(5);
     token.Cancel();
-    let joined = Task.Join();
+    let joined = Task.Join(task);
     Io.Println("{token.IsCancelled()} {joined}");
 }
 "#;

@@ -1,7 +1,7 @@
 /* Freestanding log runtime for the Wang Cranelift native backend.
  *
  * Mirrors crates/wang-core/src/logging.rs byte-for-byte on the supported
- * surface: four levels (debug/info/warn/error), `{}` placeholder
+ * surface: five levels (trace/debug/info/warn/error), `{}` placeholder
  * substitution, pinned clock, pattern + json layouts, count-based rolling
  * file sink with the deterministic `stem-YYYY-MM-DD.N.ext` naming.
  *
@@ -9,8 +9,7 @@
  * conversion and file I/O are hand-written over kernel32. File writes are
  * binary so a literal `\n` never becomes `\r\n`.
  *
- * The non-free (`#else`) branch is a reference stub; the shipped Windows
- * x86-64 object is compiled with WANG_FREESTANDING.
+ * Only the Windows x86-64 self-linker consumes this object.
  */
 
 #if defined(WANG_FREESTANDING)
@@ -34,6 +33,7 @@ extern ls_ptr CreateFileA(ls_cptr name, ls_dword access, ls_dword share,
                           ls_ptr sec, ls_dword disp, ls_dword flags, ls_ptr tmpl);
 extern int WriteFile(ls_ptr h, ls_cptr buf, ls_dword n, ls_dword *put, ls_ptr ov);
 extern int CloseHandle(ls_ptr h);
+extern int CreateDirectoryA(ls_cptr path, ls_ptr sec);
 extern int DeleteFileA(ls_cptr p);
 extern int MoveFileExA(ls_cptr from, ls_cptr to, ls_dword flags);
 extern ls_dword GetFileAttributesA(ls_cptr p);
@@ -48,6 +48,8 @@ typedef struct WangStrL {
     ls_u64 len;
     ls_u64 cap;
 } WangStrL;
+extern WangStrL *wang_str_new(const char *data, ls_size_t len);
+#define LS_FAIL(msg) wang_fail("runtime error: " msg, sizeof("runtime error: " msg) - 1)
 
 #define LS_INVALID_ATTR 0xFFFFFFFFul
 
@@ -67,7 +69,7 @@ static const char *ls_level_name(ls_i64 code) {
 
 /* ---- static logger state ------------------------------------------------ */
 
-static char lg_path[2048];
+static char lg_path[2000]; /* reserve room for numbered file suffixes */
 static ls_u64 lg_path_len = 0;
 static char lg_logger[256] = "app";
 static ls_u64 lg_logger_len = 3;
@@ -105,7 +107,7 @@ static int ls_eq_ci(const char *a, ls_u64 alen, const char *b) {
 static void ls_copy(char *dst, ls_u64 *dst_len, const WangStrL *src, ls_u64 cap) {
     if (src == 0 || src->data == 0 || src->len == 0) { dst[0] = '\0'; *dst_len = 0; return; }
     ls_u64 n = src->len;
-    if (n > cap - 1) n = cap - 1;
+    if (n >= cap) { LS_FAIL("log configuration string too long"); return; }
     ls_memcpy(dst, src->data, n);
     dst[n] = '\0';
     *dst_len = n;
@@ -150,30 +152,18 @@ static void ls_pad3(char *out, ls_u64 *pos, ls_u64 cap, ls_i64 v) {
     ls_append(out, pos, cap, b, 3);
 }
 
-static void ls_pad4(char *out, ls_u64 *pos, ls_u64 cap, ls_i64 v) {
-    char b[4];
-    b[0] = (char)('0' + (v / 1000) % 10);
-    b[1] = (char)('0' + (v / 100) % 10);
-    b[2] = (char)('0' + (v / 10) % 10);
-    b[3] = (char)('0' + v % 10);
-    ls_append(out, pos, cap, b, 4);
-}
-
-static void ls_append_i64(char *out, ls_u64 *pos, ls_u64 cap, ls_i64 v) {
+static void ls_append_u64(char *out, ls_u64 *pos, ls_u64 cap, ls_u64 u) {
     char b[24];
     ls_u64 i = 24;
-    ls_u64 neg = 0;
-    ls_u64 u;
-    if (v < 0) { neg = 1; u = (ls_u64)(-v); } else { u = (ls_u64)v; }
     if (u == 0) { b[--i] = '0'; }
     while (u != 0) { b[--i] = (char)('0' + u % 10); u /= 10; }
-    if (neg) b[--i] = '-';
     ls_append(out, pos, cap, b + i, 24 - i);
 }
 
 /* Proleptic Gregorian civil date from days since 1970-01-01 (UTC). */
 static void ls_civil(ls_i64 days, ls_i64 *year, ls_i64 *month, ls_i64 *day) {
-    ls_i64 y = 1970;
+    ls_i64 y = 1970 + 400 * (days / 146097);
+    days %= 146097;
     for (;;) {
         int leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
         ls_i64 yd = leap ? 366 : 365;
@@ -195,20 +185,38 @@ static void ls_civil(ls_i64 days, ls_i64 *year, ls_i64 *month, ls_i64 *day) {
     *day = days + 1;
 }
 
+static void ls_unknown(const char *prefix, const WangStrL *s, const char *suffix) {
+    char msg[512];
+    ls_u64 pos = 0;
+    ls_append_cstr(msg, &pos, sizeof(msg), "runtime error: unknown log ");
+    ls_append_cstr(msg, &pos, sizeof(msg), prefix);
+    if (s) ls_append(msg, &pos, sizeof(msg), s->data, s->len);
+    ls_append_cstr(msg, &pos, sizeof(msg), suffix);
+    wang_fail(msg, pos);
+}
+
 static ls_i64 ls_level_code(const WangStrL *s) {
-    if (s == 0) return LS_INFO;
+    if (s == 0) { LS_FAIL("missing log level"); return lg_level; }
     if (ls_eq_ci(s->data, s->len, "trace")) return LS_TRACE;
     if (ls_eq_ci(s->data, s->len, "debug")) return LS_DEBUG;
     if (ls_eq_ci(s->data, s->len, "info")) return LS_INFO;
     if (ls_eq_ci(s->data, s->len, "warn") || ls_eq_ci(s->data, s->len, "warning")) return LS_WARN;
     if (ls_eq_ci(s->data, s->len, "error")) return LS_ERROR;
     if (ls_eq_ci(s->data, s->len, "off")) return LS_OFF;
-    return LS_INFO;
+    ls_unknown("level `", s, "`");
+    return lg_level;
 }
 
 /* ---- public configuration entry points --------------------------------- */
 
 void wang_log_configure(WangStrL *path, WangStrL *level, ls_i64 max_bytes, ls_i64 max_files) {
+    if (path == 0) { LS_FAIL("missing log path"); return; }
+    for (ls_u64 i = 0; i < path->len; ++i) {
+        if (!path->data[i] || (ls_u8)path->data[i] >= 128) {
+            LS_FAIL("native log path must be ASCII without NUL");
+            return;
+        }
+    }
     ls_copy(lg_path, &lg_path_len, path, sizeof(lg_path));
     lg_level = ls_level_code(level);
     lg_max_bytes = max_bytes <= 0 ? 10485760 : max_bytes;
@@ -221,14 +229,16 @@ void wang_log_set_clock(ls_i64 ms) { lg_clock = ms < 0 ? -1 : ms; }
 
 void wang_log_set_format(WangStrL *fmt) {
     if (fmt != 0 && ls_eq_ci(fmt->data, fmt->len, "json")) lg_format = 1;
-    else lg_format = 0;
+    else if (fmt && (ls_eq_ci(fmt->data, fmt->len, "pattern") || ls_eq_ci(fmt->data, fmt->len, "text"))) lg_format = 0;
+    else ls_unknown("format `", fmt, "` (use pattern, text or json)");
 }
 
 void wang_log_set_appender(WangStrL *kind) {
-    if (kind == 0) return;
+    if (kind == 0) { LS_FAIL("missing log appender"); return; }
     if (ls_eq_ci(kind->data, kind->len, "console")) lg_appender = 0;
     else if (ls_eq_ci(kind->data, kind->len, "file")) lg_appender = 1;
     else if (ls_eq_ci(kind->data, kind->len, "both")) lg_appender = 2;
+    else ls_unknown("appender `", kind, "` (use console, file or both)");
 }
 
 void wang_log_set_logger(WangStrL *name) { ls_copy(lg_logger, &lg_logger_len, name, sizeof(lg_logger)); }
@@ -236,6 +246,22 @@ void wang_log_set_logger(WangStrL *name) { ls_copy(lg_logger, &lg_logger_len, na
 void wang_log_set_max_lines(ls_i64 n) { lg_max_lines = n < 0 ? 0 : n; }
 
 void wang_log_set_level(WangStrL *level) { lg_level = ls_level_code(level); }
+
+ls_i64 wang_log_enabled(ls_i64 level) {
+    return lg_level != LS_OFF && level >= lg_level;
+}
+
+WangStrL *wang_log_level(void) {
+    const char *name = ls_level_name(lg_level);
+    return wang_str_new(name, ls_strlen(name));
+}
+
+WangStrL *wang_log_uint(ls_u64 value) {
+    char text[21];
+    ls_u64 pos = 0;
+    ls_append_u64(text, &pos, sizeof(text), value);
+    return wang_str_new(text, pos);
+}
 
 /* ---- rendering --------------------------------------------------------- */
 
@@ -257,7 +283,7 @@ static void ls_stamp(ls_i64 ms, char *stamp, ls_u64 stamp_cap, char *date, ls_u6
     ls_i64 second = dsec % 60;
 
     ls_u64 p = 0;
-    ls_pad4(stamp, &p, stamp_cap, year);
+    ls_append_u64(stamp, &p, stamp_cap, year);
     ls_append_char(stamp, &p, stamp_cap, '-');
     ls_pad2(stamp, &p, stamp_cap, month);
     ls_append_char(stamp, &p, stamp_cap, '-');
@@ -273,7 +299,7 @@ static void ls_stamp(ls_i64 ms, char *stamp, ls_u64 stamp_cap, char *date, ls_u6
     ls_append_char(stamp, &p, stamp_cap, 'Z');
 
     ls_u64 q = 0;
-    ls_pad4(date, &q, date_cap, year);
+    ls_append_u64(date, &q, date_cap, year);
     ls_append_char(date, &q, date_cap, '-');
     ls_pad2(date, &q, date_cap, month);
     ls_append_char(date, &q, date_cap, '-');
@@ -292,18 +318,22 @@ static ls_u64 ls_count_placeholders(const WangStrL *tmpl) {
 static void ls_json_escape(char *out, ls_u64 *pos, ls_u64 cap, const char *in, ls_u64 n) {
     ls_append_char(out, pos, cap, '"');
     for (ls_u64 i = 0; i < n; ++i) {
-        char c = in[i];
+        ls_u8 c = (ls_u8)in[i];
         if (c == '"' || c == '\\') {
             ls_append_char(out, pos, cap, '\\');
             ls_append_char(out, pos, cap, c);
         } else if (c < 0x20) {
-            char hex[6];
-            hex[0] = '\\'; hex[1] = 'u'; hex[2] = '0'; hex[3] = '0';
-            hex[4] = (char)('0' + ((c >> 4) & 0xF));
-            hex[5] = (char)('0' + (c & 0xF));
-            if (hex[4] > '9') hex[4] = (char)(hex[4] + 7);
-            if (hex[5] > '9') hex[5] = (char)(hex[5] + 7);
-            ls_append(out, pos, cap, hex, 6);
+            char code = c == 8 ? 'b' : c == 9 ? 't' : c == 10 ? 'n' :
+                        c == 12 ? 'f' : c == 13 ? 'r' : 0;
+            if (code) {
+                ls_append_char(out, pos, cap, '\\');
+                ls_append_char(out, pos, cap, code);
+            } else {
+                const char *hex = "0123456789abcdef";
+                ls_append_cstr(out, pos, cap, "\\u00");
+                ls_append_char(out, pos, cap, hex[c >> 4]);
+                ls_append_char(out, pos, cap, hex[c & 15]);
+            }
         } else {
             ls_append_char(out, pos, cap, c);
         }
@@ -324,16 +354,16 @@ static void ls_numbered(ls_u64 index, const char *date, char *out, ls_u64 cap) {
         if (lg_path[i] == '/' || lg_path[i] == '\\') slash = i + 1;
     }
     ls_u64 dot = lg_path_len;
-    for (ls_u64 i = lg_path_len; i > slash; --i) {
+    for (ls_u64 i = lg_path_len; i > slash + 1; --i) {
         if (lg_path[i - 1] == '.') { dot = i - 1; break; }
     }
     ls_u64 p = 0;
     ls_append(out, &p, cap, lg_path, slash);                 /* parent + sep */
     ls_append(out, &p, cap, lg_path + slash, dot - slash);   /* stem */
     ls_append_char(out, &p, cap, '-');
-    ls_append(out, &p, cap, date, 10);
+    ls_append_cstr(out, &p, cap, date);
     ls_append_char(out, &p, cap, '.');
-    ls_append_i64(out, &p, cap, (ls_i64)index);
+    ls_append_u64(out, &p, cap, index);
     if (dot < lg_path_len) {
         ls_append_char(out, &p, cap, '.');
         ls_append(out, &p, cap, lg_path + dot + 1, lg_path_len - dot - 1);
@@ -357,22 +387,34 @@ static void ls_rotate(const char *date) {
     ls_i64 max_files = lg_max_files < 1 ? 1 : lg_max_files;
     char oldest[2048];
     ls_numbered((ls_u64)max_files, date, oldest, sizeof(oldest));
-    if (ls_exists(oldest)) DeleteFileA(oldest);
+    if (ls_exists(oldest) && !DeleteFileA(oldest)) { LS_FAIL("cannot remove old log"); return; }
 
     for (ls_i64 idx = max_files - 1; idx >= 1; --idx) {
         char from[2048], to[2048];
         ls_numbered((ls_u64)idx, date, from, sizeof(from));
         ls_numbered((ls_u64)(idx + 1), date, to, sizeof(to));
-        if (ls_exists(from)) MoveFileExA(from, to, 1ul);
+        if (ls_exists(from) && !MoveFileExA(from, to, 1ul)) { LS_FAIL("cannot rotate log"); return; }
     }
     char first[2048];
     ls_numbered(1, date, first, sizeof(first));
-    if (ls_exists(lg_path)) MoveFileExA(lg_path, first, 1ul);
+    if (ls_exists(lg_path) && !MoveFileExA(lg_path, first, 1ul)) { LS_FAIL("cannot rotate log"); return; }
     lg_lines = 0;
 }
 
 static void ls_append_file(const char *line, ls_u64 len, const char *date) {
     if (lg_path_len == 0) return;
+    char parent[sizeof(lg_path)];
+    ls_memcpy(parent, lg_path, lg_path_len + 1);
+    for (ls_u64 i = 1; i < lg_path_len; ++i) {
+        if (parent[i] != '/' && parent[i] != '\\') continue;
+        if (parent[i - 1] == ':') continue;
+        parent[i] = 0;
+        if (!ls_exists(parent) && !CreateDirectoryA(parent, 0) && !ls_exists(parent)) {
+            LS_FAIL("cannot create log directory");
+            return;
+        }
+        parent[i] = lg_path[i];
+    }
     ls_i64 size_roll = 0;
     ls_i64 cur = ls_file_size(lg_path);
     if (cur > 0 && cur + (ls_i64)len > lg_max_bytes) size_roll = 1;
@@ -380,7 +422,7 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
     if (size_roll || count_roll) ls_rotate(date);
 
     ls_ptr h = CreateFileA(lg_path, 0x4ul, 7ul, 0, 4ul, 0x80ul, 0);
-    if (ls_handle_invalid(h)) return;
+    if (ls_handle_invalid(h)) { LS_FAIL("cannot open log file"); return; }
     ls_u64 off = 0;
     while (off < len) {
         ls_dword put = 0;
@@ -389,6 +431,7 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
         off += put;
     }
     CloseHandle(h);
+    if (off < len) { LS_FAIL("cannot write log file"); return; }
     lg_lines += 1;
 }
 
@@ -400,81 +443,94 @@ static void ls_write_console(const char *line, ls_u64 len, ls_i64 level) {
     ls_ptr h = GetStdHandle(which);
     ls_dword written = 0;
     if (h == 0 || (ls_u64)h == ~(ls_u64)0) return;
-    WriteFile(h, line, (ls_dword)len, &written, 0);
+    while (len) {
+        ls_dword chunk = (ls_dword)(len > 65536 ? 65536 : len);
+        if (!WriteFile(h, line, chunk, &written, 0) || !written) {
+            LS_FAIL("cannot write log console");
+            return;
+        }
+        line += written;
+        len -= written;
+    }
 }
 
 /* ---- record entry point ------------------------------------------------- */
 
-void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *a0, WangStrL *a1,
-                     WangStrL *a2, WangStrL *a3, ls_i64 argc) {
-    if (lg_level == LS_OFF || level < lg_level) return;
-
+void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
+    if (!wang_log_enabled(level)) return;
+    if (tmpl == 0) { LS_FAIL("missing log template"); return; }
     ls_u64 placeholders = ls_count_placeholders(tmpl);
     if ((ls_i64)placeholders != argc) {
         char msg[512];
         ls_u64 p = 0;
-        ls_append(msg, &p, sizeof(msg), "runtime error: log message has ", 31);
-        ls_append_i64(msg, &p, sizeof(msg), (ls_i64)placeholders);
-        ls_append(msg, &p, sizeof(msg), " placeholder(s) `{}` but ", 26);
-        ls_append_i64(msg, &p, sizeof(msg), argc);
-        ls_append(msg, &p, sizeof(msg), " argument(s)", 12);
+        ls_append_cstr(msg, &p, sizeof(msg), "runtime error: log message has ");
+        ls_append_u64(msg, &p, sizeof(msg), placeholders);
+        ls_append_cstr(msg, &p, sizeof(msg), " placeholder(s) `{}` but ");
+        ls_append_u64(msg, &p, sizeof(msg), argc);
+        ls_append_cstr(msg, &p, sizeof(msg), " argument(s)");
         wang_fail(msg, p);
         return;
     }
 
-    /* Substitute placeholders into the message buffer. */
-    char msg[4096];
-    ls_u64 mp = 0;
-    WangStrL *args[4] = {a0, a1, a2, a3};
-    ls_u64 ai = 0;
-    if (tmpl != 0 && tmpl->data != 0) {
-        for (ls_u64 i = 0; i < tmpl->len; ++i) {
-            if (i + 1 < tmpl->len && tmpl->data[i] == '{' && tmpl->data[i + 1] == '}') {
-                if (ai < 4 && args[ai] != 0) {
-                    ls_append(msg, &mp, sizeof(msg), args[ai]->data, args[ai]->len);
-                }
-                ++ai;
-                ++i;
-            } else {
-                ls_append_char(msg, &mp, sizeof(msg), tmpl->data[i]);
-            }
+    /* Every string is already resident in the bounded freestanding heap;
+     * size for the actual substitutions and worst-case JSON escaping. */
+    ls_u64 msg_cap = tmpl->len - 2 * placeholders + 1;
+    for (ls_i64 i = 0; i < argc; ++i) {
+        if (!args[i]) { LS_FAIL("missing log argument"); return; }
+        msg_cap += args[i]->len;
+    }
+    ls_u64 line_cap = 256 + (lg_logger_len + msg_cap) * (lg_format == 1 ? 6 : 1);
+    char *msg = (char *)wang_rt_alloc(msg_cap);
+    char *line = (char *)wang_rt_alloc(line_cap);
+    if (!msg || !line) {
+        if (msg) wang_rt_free(msg);
+        if (line) wang_rt_free(line);
+        LS_FAIL("log record allocation failed");
+        return;
+    }
+    ls_u64 mp = 0, ai = 0;
+    for (ls_u64 i = 0; i < tmpl->len; ++i) {
+        if (i + 1 < tmpl->len && tmpl->data[i] == '{' && tmpl->data[i + 1] == '}') {
+            ls_append(msg, &mp, msg_cap, args[ai]->data, args[ai]->len);
+            ++ai;
+            ++i;
+        } else {
+            ls_append_char(msg, &mp, msg_cap, tmpl->data[i]);
         }
     }
-
     ls_i64 ms = ls_now();
     char stamp[32], date[16];
     ls_stamp(ms, stamp, sizeof(stamp), date, sizeof(date));
 
-    char line[4096];
     ls_u64 lp = 0;
     const char *lv = ls_level_name(level);
     ls_u64 lvlen = ls_strlen(lv);
     if (lg_format == 1) {
-        ls_append_char(line, &lp, sizeof(line), '{');
-        ls_append_cstr(line, &lp, sizeof(line), "\"timestamp\":");
-        ls_json_escape(line, &lp, sizeof(line), stamp, ls_strlen(stamp));
-        ls_append_char(line, &lp, sizeof(line), ',');
-        ls_append_cstr(line, &lp, sizeof(line), "\"level\":");
-        ls_json_escape(line, &lp, sizeof(line), lv, lvlen);
-        ls_append_char(line, &lp, sizeof(line), ',');
-        ls_append_cstr(line, &lp, sizeof(line), "\"logger\":");
-        ls_json_escape(line, &lp, sizeof(line), lg_logger, lg_logger_len);
-        ls_append_char(line, &lp, sizeof(line), ',');
-        ls_append_cstr(line, &lp, sizeof(line), "\"message\":");
-        ls_json_escape(line, &lp, sizeof(line), msg, mp);
-        ls_append_cstr(line, &lp, sizeof(line), ",\"fields\":null,\"stack\":null,\"code\":null,\"span\":null");
-        ls_append_char(line, &lp, sizeof(line), '}');
+        ls_append_char(line, &lp, line_cap, '{');
+        ls_append_cstr(line, &lp, line_cap, "\"timestamp\":");
+        ls_json_escape(line, &lp, line_cap, stamp, ls_strlen(stamp));
+        ls_append_char(line, &lp, line_cap, ',');
+        ls_append_cstr(line, &lp, line_cap, "\"level\":");
+        ls_json_escape(line, &lp, line_cap, lv, lvlen);
+        ls_append_char(line, &lp, line_cap, ',');
+        ls_append_cstr(line, &lp, line_cap, "\"logger\":");
+        ls_json_escape(line, &lp, line_cap, lg_logger, lg_logger_len);
+        ls_append_char(line, &lp, line_cap, ',');
+        ls_append_cstr(line, &lp, line_cap, "\"message\":");
+        ls_json_escape(line, &lp, line_cap, msg, mp);
+        ls_append_cstr(line, &lp, line_cap, ",\"fields\":null,\"stack\":null,\"code\":null,\"span\":null");
+        ls_append_char(line, &lp, line_cap, '}');
     } else {
-        ls_append(line, &lp, sizeof(line), stamp, ls_strlen(stamp));
-        ls_append_char(line, &lp, sizeof(line), ' ');
-        ls_append(line, &lp, sizeof(line), lv, lvlen);
-        for (ls_u64 k = lvlen; k < 5; ++k) ls_append_char(line, &lp, sizeof(line), ' ');
-        ls_append_cstr(line, &lp, sizeof(line), " [");
-        ls_append(line, &lp, sizeof(line), lg_logger, lg_logger_len);
-        ls_append_cstr(line, &lp, sizeof(line), "] ");
-        ls_append(line, &lp, sizeof(line), msg, mp);
+        ls_append(line, &lp, line_cap, stamp, ls_strlen(stamp));
+        ls_append_char(line, &lp, line_cap, ' ');
+        ls_append(line, &lp, line_cap, lv, lvlen);
+        for (ls_u64 k = lvlen; k < 5; ++k) ls_append_char(line, &lp, line_cap, ' ');
+        ls_append_cstr(line, &lp, line_cap, " [");
+        ls_append(line, &lp, line_cap, lg_logger, lg_logger_len);
+        ls_append_cstr(line, &lp, line_cap, "] ");
+        ls_append(line, &lp, line_cap, msg, mp);
     }
-    ls_append_char(line, &lp, sizeof(line), '\n');
+    ls_append_char(line, &lp, line_cap, '\n');
 
     if (lg_appender == 1 || lg_appender == 2) {
         ls_append_file(line, lp, date);
@@ -482,17 +538,8 @@ void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *a0, WangStrL *a1,
     if (lg_appender == 0 || lg_appender == 2) {
         ls_write_console(line, lp, level);
     }
+    wang_rt_free(line);
+    wang_rt_free(msg);
 }
 
-#else
-/* Reference non-free stub: the shipped native object is freestanding. */
-typedef struct WangStrL { char *data; size_t len; size_t cap; } WangStrL;
-void wang_log_configure(WangStrL *, WangStrL *, long long, long long) {}
-void wang_log_set_clock(long long) {}
-void wang_log_set_format(WangStrL *) {}
-void wang_log_set_appender(WangStrL *) {}
-void wang_log_set_logger(WangStrL *) {}
-void wang_log_set_max_lines(long long) {}
-void wang_log_set_level(WangStrL *) {}
-void wang_log_record(long long, WangStrL *, WangStrL *, WangStrL *, WangStrL *, WangStrL *, long long) {}
 #endif

@@ -1,0 +1,69 @@
+name: Editor plugins
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths: ['editors/**', 'crates/wang-core/**', 'crates/wang-cli/**', 'Cargo.*', '.gitmodules', '.github/workflows/editors.yml']
+  pull_request:
+    paths: ['editors/**', 'crates/wang-core/**', 'crates/wang-cli/**', 'Cargo.*', '.gitmodules', '.github/workflows/editors.yml']
+  schedule:
+    - cron: '37 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,wasm32-wasip2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Resolve latest stable Rider and verify archive
+        run: |
+          $release = (Invoke-RestMethod 'https://data.services.jetbrains.com/products/releases?code=RD&latest=true&type=release').RD[0]
+          $asset = $release.downloads.linux
+          Write-Host "Rider $($release.version) / $($release.build)"
+          Invoke-WebRequest $asset.checksumLink -OutFile "$env:RUNNER_TEMP/rider.sha256"
+          $hash = ((Get-Content "$env:RUNNER_TEMP/rider.sha256" -Raw).Trim() -split '\s+')[0]
+          $dir = "$env:RUNNER_TEMP/rider"
+          $archive = "$env:RUNNER_TEMP/rider.tar.gz"
+          New-Item -Type Directory -Path $dir
+          Invoke-WebRequest $asset.link -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne $hash) { throw 'Rider checksum mismatch' }
+          tar -xzf $archive -C $dir --strip-components=1 --wildcards '*/product-info.json' '*/lib/*.jar'
+      - name: Test and package all editor targets
+        id: package
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $options = @{}
+          if ($env:RELEASE_TAG) { $options.ReleaseTag = $env:RELEASE_TAG }
+          & ./editors/build.ps1 -IdeHome "$env:RUNNER_TEMP/rider" @options
+          $dir = (Get-ChildItem build/editors -Directory | Select-Object -First 1).FullName
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wang-editor-packages
+          path: ${{ steps.package.outputs.dir }}
+          if-no-files-found: error

@@ -11,26 +11,25 @@
 ## 开工前必读顺序
 
 1. `README.md` — 项目定位、特性矩阵、CLI 与目录结构
-2. `agent-rule/project.md` — 项目范围、约束与非目标
-3. `agent-rule/specs/<capability>/spec.md` — 所改能力的规格
+2. `openspec/project.md` — 项目范围、约束与非目标
+3. `openspec/specs/<capability>/spec.md` — 所改能力的规格
 4. `docs/language-reference.md` — 语法与类型参考
 5. `docs/libraries.md` — 内置官方包与外部官方库清单、依赖写法与边界
 6. `PLAN-2.0.md` — 2.0 未来规划（BlackEngine、无 GC、裁切、DLL import、Go 对等加密）；只作方向，不覆盖 1.0 交付优先级
 
 改动某能力前，先读完对应 spec；spec 缺失或与源码冲突时，先补 spec 再写代码。
 
-## 开发流程：OAR 可选，语言本身不依赖它
+## 开发流程：OpenSpec
 
-- **解耦前提**：`oar`（OpenAgentRule）只是可选的规格/变更工具，不是语言的一部分。`cargo`、`wang` 子命令、CI 与发布脚本**不得**调用 `oar`；机器上没装 `oar` 时所有门禁照常可跑。
-- 脚手架用语言自带命令：`wang new <dir> [--lib] [--template default|plugin]`，或往已有目录（例如刚 `git init` 的目录）里生成工程用 `wang init [dir] [--lib] [--template plugin]`。
-- 想用 OAR 管规格时：全局规则 `C:\Users\14170\.agent-rule`，项目规则 `agent-rule/`（`project.json` / `project.md` / `specs` / `changes` / `archive`）。`openspec/` 已删除，路径引用一律用 `agent-rule/`。
-- 用 OAR 时的快路：`oar start <id> --capability <cap> --scope "<glob>"` → 改代码 → 跑门禁 → `oar ship <id> --fast`；跨模块/高风险/需评审备选方案才 `oar propose --full`。
-- 并行车道用 `--scope` 声明文件归属，`oar graph --strict` 查重叠与依赖环（仅在采用 OAR 时）。
-- 采用 OAR 时交付前跑 `oar sync --check`、`oar validate --all`、`oar graph --strict`、`oar doctor`；这些命令不是语言仓库的构建前置条件。
+- 规格入口 `openspec/project.md`；基线 `openspec/specs/<capability>/spec.md`；变更 `openspec/changes/<id>/`；归档 `openspec/changes/archive/`。
+- `openspec new change <id>` → `openspec status --change <id>` → `openspec instructions <artifact> --change <id>` 。先写变更范围、设计、需求增量与任务；并行时明确文件归属及依赖。
+- 实施后执行 `openspec validate --all --strict` 和仓库质量门禁；证据齐全、评审通过后才 `openspec archive <id>`。
+- 这是开发流程，不是语言或运行时依赖。Cargo、Wang CLI、CI 和发布脚本不调用规格工具。
+- 脚手架仍使用 `wang new <dir> [--lib] [--template default|plugin]` 或 `wang init [dir] [--lib] [--template plugin]`。
 
 ## 改动纪律
 
-- 任何语法 / 语义改动必须三处同步：`agent-rule/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
+- 任何语法 / 语义改动必须三处同步：`openspec/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），短名 `i64` / `f64` 仅为旧代码兼容；class 字段以 `;` 结束，逗号仅兼容旧代码；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；AOT（wang2cpp）与其他后端必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
@@ -38,6 +37,13 @@
 - **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
 - 新增内置函数 / 命名空间：先在 `docs/stdlib.md` 登记签名与行为，再实现。
 - 报错文案是接口的一部分：改错误提示前检查是否被测试或文档引用。
+
+## 编辑器插件长期维护（2026-12-12）
+
+- **Rider 优先**，IntelliJ IDEA 共用 JetBrains 插件；同时维护 VS Code 和独立的 [OpenIDEA](https://openidea.sh/en)（不是 Open VSX，不加载 IntelliJ ZIP）。入口见 `editors/README.md`、`openspec/specs/tooling-lsp/spec.md`、`docs/editor-plugins.md`。
+- 改动 Wang 版本、词法、类型、语法、格式化器或 CLI 时，同步检查三套插件。唯一格式基准是 `wang format` / `wang_core::formatter`，不得分叉风格。工作区版本驱动打包；按文档运行插件测试与构建，优先复核最新稳定 Rider。
+- 区分构建通过、宿主实测、市场上架和用户端更新。自动构建不代表已发布；未授权不签名、推送或上架。GitHub Linguist 收录单独评估，使用真实公开项目证据。
+- 四个 Git 子模块固定在 `editors/{jetbrains,vscode,openidea,typescript}`。先推子仓库，再更新主仓 gitlink；与禁止子模块的 `libraries/` 无关。跳转、引用、重命名和 TypeScript 网页 API 共用 `crates/wang-core/src/editor.rs`。单文档不是跨项目 LSP；扩展重构必须验证同名遮蔽、插值、Unicode 偏移、冲突和撤销。
 
 ## 官方库与独立仓库
 
@@ -91,10 +97,10 @@ cargo test
 - **原生 AOT 测试（`wang test --native`）**：用 Cranelift 原生二进制跑同一批 `*.test.wang`，不支持的构造显式报 `native: <file> unsupported: <原因>` 并计入 unsupported，不静默回退解释器。详细语义见 `docs/aot-cranelift.md`。
 
 - **任务运行器已可用**：`wang task` 基础版落地，读根目录 `wang.tasks.toml`；可用 `wang task check`、`wang task build`、`wang task test` 代替手敲对应命令（`wang task test` 内含 Rust 测试 + Wang 一致性套件）。
-- **多项目工作区已可用**：根目录 `wang.project.toml` 的 `[workspace] members = ["apps/*", "libs/foo"]`（支持单段 `*` 通配、相对路径）会递归发现嵌套 Wang 项目（每个含 `wang.toml`）；`wang check --all` / `wang build --all` / `wang test --all` 逐个成员执行，打印 `member <name> (<rel>) ... ok|failed` 与 `workspace: N member(s), X ok, Y failed`，任一失败退出码非 0。没有 `wang.project.toml` 时行为与单包完全一致。规格 `agent-rule/specs/task-runner/spec.md`，文档 `docs/project.md`。`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 暂不支持 `--all`，不得写成已支持。
+- **多项目工作区已可用**：根目录 `wang.project.toml` 的 `[workspace] members = ["apps/*", "libs/foo"]`（支持单段 `*` 通配、相对路径）会递归发现嵌套 Wang 项目（每个含 `wang.toml`）；`wang check --all` / `wang build --all` / `wang test --all` 逐个成员执行，打印 `member <name> (<rel>) ... ok|failed` 与 `workspace: N member(s), X ok, Y failed`，任一失败退出码非 0。没有 `wang.project.toml` 时行为与单包完全一致。规格 `openspec/specs/task-runner/spec.md`，文档 `docs/project.md`。`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 暂不支持 `--all`，不得写成已支持。
 - **构建生命周期钩子已可用**：`wang.toml` 的 `[build] before/after/on_fail` 指向 `.wang` 文件，由解释器执行（不塞外部 shell 命令）；before 失败即中止并透传退出码，on_fail 失败不覆盖原始错误。挂载点：build（含 native）/ test / build-bin / build-lib，`check` 不挂钩子。
 - **`wang new --template plugin`** 生成可运行插件工程（含 `wang.project.toml`、`wang.toml`、`src/`、`scripts/`、`tests/*.test.wang`），生成后 `wang run` 与 `wang test` 直接可用。
-- **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。仍为 `[planned]` 的边界：嵌套 struct 新字段零值为 `Void`、`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态（宿主路径走 `build-cpp`）。规格 `agent-rule/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
+- **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。仍为 `[planned]` 的边界：嵌套 struct 新字段零值为 `Void`、`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态（宿主路径走 `build-cpp`）。规格 `openspec/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
 
 - **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
 
@@ -189,7 +195,7 @@ cargo test
   plain len=2
   ```
 
-  S0 后无 trial-deletion 收集器、无 4096 分配阈值、无 `gc.collect` 内置；旧三条环回收/可达保留/自动阈值测试已删除，不再要求对应门禁。引用计数即时回收无环值；环引用为设计内泄漏。口径见 `agent-rule/specs/gc-memory/spec.md`。
+  S0 后无 trial-deletion 收集器、无 4096 分配阈值、无 `gc.collect` 内置；旧三条环回收/可达保留/自动阈值测试已删除，不再要求对应门禁。引用计数即时回收无环值；环引用为设计内泄漏。口径见 `openspec/specs/gc-memory/spec.md`。
 
 - **WebSocket 冒烟**：改动 `net.rs` / `ws.*` 后，必须验证解释器与 AOT 的客户端 + 服务端两侧：
 
@@ -255,11 +261,11 @@ cargo test
   .\target\debug\wang.exe run examples\stdlib_ext.wang
   ```
 
-  必须输出 `stdlib ext ok`；`uuid` 不得引入 wasm-bindgen 导入。AOT 对 `uuid` / `crypto` / `compress` 必须可用：uuid/crypto 与解释器向量一致，compress 完成 gzip/zlib Base64 往返；`http.get` / `http.post`、`http.serve`、TCP/UDP、`ws://` 必须完成本机回环冒烟；`https://` / `wss://` 必须编译期显式拒绝；如果未来接入 TLS，先改 `agent-rule/specs/stdlib-platform/spec.md` 与 `docs/stdlib.md`。
+  必须输出 `stdlib ext ok`；`uuid` 不得引入 wasm-bindgen 导入。AOT 对 `uuid` / `crypto` / `compress` 必须可用：uuid/crypto 与解释器向量一致，compress 完成 gzip/zlib Base64 往返；`http.get` / `http.post`、`http.serve`、TCP/UDP、`ws://` 必须完成本机回环冒烟；`https://` / `wss://` 必须编译期显式拒绝；如果未来接入 TLS，先改 `openspec/specs/stdlib-platform/spec.md` 与 `docs/stdlib.md`。
 
 - **README 语言约定**：`README.md` 必须全英文；中文版本只写 `README-cn.md`。两版都要写清目标领域、AOT + 热更插件边界、开放 Git 依赖、标准库可用面与已知限制。
 
-- **UI/GPU 边界**：Wang 核心不得直接引入窗口/GPU 依赖。桌面 UI 走独立 `wangui` 仓库，以宿主绑定或插件方式接入；核心只保留 `extern`/host 桥。
+- **UI/GPU 边界**：Wang 核心不得直接引入窗口/GPU 依赖。BlackEngine-Editor 走独立 `../wang-gui` Wang 库（不是 Rust 的 wangui）。布局、控件、事件、窗口和 GPU 后端都用 .wang，Ptr 直接调用系统 API。已验证 Windows x64，其他平台 [planned]。Editor 经 wang.toml 依赖，不跨仓相对 import。引擎、Hub、Editor、wang-gui 各管各的 OpenSpec；仅 BlackEngine 通过一级 gitlink 引用 Demo2D / Demo3D，不递归。详见同级 BlackEngine/docs/projects.md。
 - 性能门禁：解释器跑 `examples/tour.wang` 的耗时相对当前基线不得回退超过 20%。测量命令（PowerShell）：
 
   ```powershell
@@ -317,26 +323,3 @@ feat(aot): align native codegen output with interpreter
 - 不得把 `wang-redis` 的 RESP2 子集写成完整 Redis 客户端；RESP3 / cluster / Sentinel / 连接池未实现前必须如实标注。
 - 不得改动 `.rs` / `Cargo.toml` / `Cargo.lock` / 构建脚本（文档类任务期间）。
 - 不得执行未经授权的 `git init` / `commit` / `push`；发布由维护者通过 tag 触发 `.github/workflows/release.yml`，或明确授权后执行。
-
-<!-- OAR:BEGIN managed by `oar sync`; edits inside this block will be replaced -->
-# OpenAgentRule
-
-This repository uses OpenAgentRule for specification-driven development. The same managed block is written to every supported agent entry file, so Codex, Claude Code, OpenCode, WorkBuddy/CodeBuddy, Trae, Cursor, Copilot, Gemini, Windsurf, and Aider follow one rule set.
-
-1. Read `agent-rule/project.json` to resolve the localized `specs`, `changes`, and `archive` directories. Never rename them ad hoc.
-2. Default to the fast path: `oar start <change-id> --capability <name>` creates only tasks and a spec delta. Use `--full` for complex, cross-module, or high-risk work that genuinely needs proposal/design documents.
-3. Write the smallest useful requirement delta. Names are merge keys; scenarios and MUST/SHALL are guidance, not a gate. Keep `stream`, `depends_on`, and `scope` explicit for parallel work, and run `oar graph` before parallel edits.
-4. Claim tasks only when parallel ownership matters. After real verification, run `oar done <change-id>` to validate, complete remaining tasks, and archive in one step; use `oar validate` and `oar archive` separately when review requires checkpoints.
-5. Evidence follows the domain pack: screenshots/videos/renders for visual work, logs/builds for execution proof, audio/model/document where applicable. Never invent verification. Run `oar sync --check` before handoff and preserve content outside the OAR markers.
-
-Useful commands:
-
-```bash
-oar start <change-id> --capability <name>
-oar context <change-id> --task <task-id>
-oar graph --strict
-oar done <change-id>
-oar status
-oar doctor
-```
-<!-- OAR:END -->

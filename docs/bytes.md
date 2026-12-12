@@ -1,6 +1,6 @@
 # `byte[]` 与 `memview` — 二进制一等公民
 
-> 状态口径：`[implemented]` 表示解释器链路已通并有实机依据；`[partial]` / `[planned]` 按规格标注。规格见 [`../agent-rule/specs/stdlib-bytes/spec.md`](../agent-rule/specs/stdlib-bytes/spec.md)。
+> 状态口径：`[implemented]` 表示解释器链路已通并有实机依据；`[partial]` / `[planned]` 按规格标注。规格见 [`../openspec/specs/stdlib-bytes/spec.md`](../openspec/specs/stdlib-bytes/spec.md)。
 > 源码依据：`crates/wang-core/src/value.rs`、`types.rs`、`lexer.rs`、`parser.rs`、`ast.rs`、`checker.rs`、`interp.rs`、`builtins.rs`。
 
 ## 1. 为什么有这个类型

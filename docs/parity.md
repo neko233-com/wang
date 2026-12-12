@@ -2,7 +2,7 @@
 
 > 快照：2026-12-10，Windows x64，debug CLI `wang 1.0.0`。
 > 探针目录：`build/parity/`（gitignored，不提交）；输出留档 `build/parity/out/`。
-> 规格：[`../agent-rule/specs/parity/spec.md`](../agent-rule/specs/parity/spec.md)。
+> 规格：[`../openspec/specs/parity/spec.md`](../openspec/specs/parity/spec.md)。
 
 ## 1. 完整性定义
 

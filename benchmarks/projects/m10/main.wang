@@ -11,15 +11,15 @@ import "mod10.wang" as mod10;
 
 fn main() {
     var total: int64 = 0;
-total += mod01.add(1, 1);
-total += mod02.add(2, 2);
-total += mod03.add(3, 3);
-total += mod04.add(4, 4);
-total += mod05.add(5, 5);
-total += mod06.add(6, 6);
-total += mod07.add(7, 7);
-total += mod08.add(8, 8);
-total += mod09.add(9, 9);
-total += mod10.add(10, 10);
+    total += mod01.add(1, 1);
+    total += mod02.add(2, 2);
+    total += mod03.add(3, 3);
+    total += mod04.add(4, 4);
+    total += mod05.add(5, 5);
+    total += mod06.add(6, 6);
+    total += mod07.add(7, 7);
+    total += mod08.add(8, 8);
+    total += mod09.add(9, 9);
+    total += mod10.add(10, 10);
     Io.Println("total={total} modules=10");
 }

@@ -1,0 +1,492 @@
+//! Read-only, single-buffer editor services. No loading, build hooks or evaluation.
+use crate::{
+    ast::*,
+    lexer::{self, StrPart, TokenKind as K},
+    parser, SourceFile, Span, Type,
+};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Serialize, Debug)]
+pub struct Symbol {
+    pub name: String,
+    pub kind: &'static str,
+    /// Declaration first, then uses; absolute UTF-16 code units.
+    pub offsets: Vec<usize>,
+    #[serde(skip)]
+    ty: Option<String>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Index {
+    pub symbols: Vec<Symbol>,
+    #[serde(skip)]
+    names: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Builder {
+    index: Index,
+    // Byte positions of tokens, including interpolated expressions.
+    tokens: Vec<(usize, String)>,
+    scopes: Vec<HashMap<String, usize>>,
+    owner: Option<String>,
+}
+
+// Lexical highlighting also works while a document is syntactically incomplete.
+pub fn highlights(text: &str) -> Vec<(usize, usize, &'static str)> {
+    let file = SourceFile::new("editor.wang", text);
+    let (tokens, _) = lexer::lex(file);
+    let mut result = vec![];
+    let mut last = 0;
+    let mut previous = "";
+    for t in tokens {
+        let (a, b) = (t.span.start as usize, t.span.end as usize);
+        let gap = &text[last..a];
+        let body = gap.trim();
+        if body.starts_with("//") || body.starts_with("/*") {
+            let start = last + gap.len() - gap.trim_start().len();
+            result.push((start, start + body.len(), "comment"));
+        }
+        last = b;
+        let word = &text[a..b];
+        let kind = match t.kind {
+            K::Ident(_) if previous == "fn" => "function",
+            K::Ident(_) if previous == "@" => "annotation",
+            K::Ident(_)
+                if matches!(
+                    previous,
+                    "class" | "interface" | "struct" | "enum" | ":" | "new" | "->"
+                ) || Type::from_name(word).is_some() =>
+            {
+                "type"
+            }
+            K::Ident(_) if crate::checker::is_builtin_namespace(word) => "namespace",
+            K::Ident(_) if text[b..].trim_start().starts_with('(') => "function",
+            K::Ident(_) if previous == "." => "field",
+            K::Ident(_) => "variable",
+            K::Str(_) | K::BytesLit(_) => "string",
+            K::Int(_) | K::Float(_) => "number",
+            K::True | K::False => "constant",
+            K::At => "annotation",
+            K::Eof => break,
+            _ if word.starts_with(char::is_alphabetic) => "keyword",
+            _ => "operator",
+        };
+        result.push((a, b, kind));
+        previous = word;
+    }
+    result
+}
+
+impl Index {
+    pub fn new(text: &str) -> Result<Self, String> {
+        let file = SourceFile::new("editor.wang", text);
+        let (module, diagnostics) = parser::parse_file(file.clone());
+        if let Some(d) = diagnostics
+            .iter()
+            .find(|d| d.severity == crate::source::Severity::Error)
+        {
+            return Err(d.message.clone());
+        }
+        let mut b = Builder::default();
+        b.scopes.push(HashMap::new());
+        let mut ranges = vec![(0, text.len())];
+        while let Some((start, end)) = ranges.pop() {
+            for t in lexer::lex_range(file.clone(), start, end).0 {
+                match t.kind {
+                    K::Ident(name) => {
+                        b.index.names.insert(name.clone());
+                        b.tokens.push((t.span.start as usize, name));
+                    }
+                    K::Str(parts) => {
+                        for p in parts {
+                            if let StrPart::Expr(_, s) = p {
+                                ranges.push((s.start as usize, s.end as usize));
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        b.tokens.sort_unstable();
+        for item in &module.items {
+            match item {
+                Item::Fn(f) => b.declare(&f.name, "function", f.span, ty(&f.ret), None)?,
+                Item::Global(g) => b.declare(&g.name, "global", g.span, ty(&g.ty), None)?,
+                Item::Struct(c) => {
+                    b.declare(&c.name, "class", c.span, Some(c.name.clone()), None)?;
+                    for f in &c.fields {
+                        b.declare(
+                            &f.name,
+                            "field",
+                            f.span,
+                            Some(f.ty.display()),
+                            Some(&c.name),
+                        )?;
+                    }
+                    for m in &c.methods {
+                        b.declare(&m.name, "method", m.span, ty(&m.ret), Some(&c.name))?;
+                    }
+                }
+                Item::Enum(e) => {
+                    b.declare(&e.name, "enum", e.span, Some(e.name.clone()), None)?;
+                    for v in &e.variants {
+                        b.declare(&v.name, "variant", v.span, None, Some(&e.name))?;
+                    }
+                }
+                Item::Interface(i) => {
+                    b.declare(&i.name, "interface", i.span, Some(i.name.clone()), None)?;
+                    for m in &i.methods {
+                        b.declare(&m.name, "method", m.span, ty(&m.ret), Some(&i.name))?;
+                    }
+                }
+                Item::Import(_) => (),
+            }
+        }
+        for item in &module.items {
+            match item {
+                Item::Fn(f) => b.function(f)?,
+                Item::Global(g) => {
+                    if let Some(t) = &g.ty {
+                        b.type_ref(t);
+                    }
+                    if let Some(e) = &g.init {
+                        b.expr(e);
+                    }
+                }
+                Item::Struct(c) => {
+                    b.owner = Some(c.name.clone());
+                    for f in &c.fields {
+                        b.type_ref(&f.ty);
+                    }
+                    for f in &c.methods {
+                        b.function(f)?;
+                    }
+                    b.owner = None;
+                }
+                _ => (),
+            }
+        }
+        let offsets = utf16_map(text);
+        for symbol in &mut b.index.symbols {
+            for offset in &mut symbol.offsets {
+                *offset = offsets[*offset];
+            }
+        }
+        Ok(b.index)
+    }
+
+    pub fn query(&self, at: usize, rename: Option<&str>) -> Result<&Symbol, String> {
+        let symbol = self
+            .symbols
+            .iter()
+            .find(|s| {
+                s.offsets
+                    .iter()
+                    .any(|&p| p <= at && at < p + s.name.encode_utf16().count())
+            })
+            .ok_or("No resolved Wang symbol here")?;
+        if let Some(name) = rename {
+            if !matches!(symbol.kind, "local" | "parameter" | "loop") {
+                return Err("Only local bindings can be renamed".into());
+            }
+            let (tokens, errors) = lexer::lex(SourceFile::new("name", name));
+            if !errors.is_empty()
+                || tokens.len() != 2
+                || !matches!(&tokens[0].kind,K::Ident(n) if n==name)
+                || name == "self"
+                || Type::from_name(name).is_some()
+                || crate::checker::is_builtin_namespace(name)
+                || (name != symbol.name && self.names.contains(name))
+            {
+                return Err("Invalid, reserved or occupied Wang name".into());
+            }
+        }
+        Ok(symbol)
+    }
+}
+
+pub fn utf16_map(text: &str) -> Vec<usize> {
+    let mut map = vec![0; text.len() + 1];
+    let mut n = 0;
+    for (i, c) in text.char_indices() {
+        map[i] = n;
+        n += c.len_utf16();
+    }
+    map[text.len()] = n;
+    map
+}
+
+fn ty(t: &Option<TypeRef>) -> Option<String> {
+    t.as_ref().map(TypeRef::display)
+}
+
+impl Builder {
+    fn position(&self, span: Span, name: &str) -> Option<usize> {
+        let i = self
+            .tokens
+            .partition_point(|(p, _)| *p < span.start as usize);
+        self.tokens[i..]
+            .iter()
+            .take_while(|(p, _)| *p < span.end as usize)
+            .find(|(_, n)| n == name)
+            .map(|(p, _)| *p)
+    }
+
+    fn declare(
+        &mut self,
+        name: &str,
+        kind: &'static str,
+        span: Span,
+        ty: Option<String>,
+        owner: Option<&str>,
+    ) -> Result<(), String> {
+        let start = self
+            .position(span, name)
+            .ok_or_else(|| format!("Missing declaration: {name}"))?;
+        let key = owner.map_or_else(|| name.to_owned(), |o| format!("{o}.{name}"));
+        let id = self.index.symbols.len();
+        if self.scopes.last_mut().unwrap().insert(key, id).is_some() {
+            return Err(format!("Ambiguous declaration: {name}"));
+        }
+        self.index.symbols.push(Symbol {
+            name: name.into(),
+            kind,
+            offsets: vec![start],
+            ty,
+        });
+        Ok(())
+    }
+
+    fn reference(&mut self, key: &str, offset: usize) -> Option<String> {
+        let id = *self.scopes.iter().rev().find_map(|scope| scope.get(key))?;
+        let symbol = &mut self.index.symbols[id];
+        symbol.offsets.push(offset);
+        symbol.ty.clone()
+    }
+
+    fn type_ref(&mut self, t: &TypeRef) {
+        match &t.kind {
+            TypeRefKind::Array(t) => self.type_ref(t),
+            TypeRefKind::Named { module, name, args } => {
+                if module.is_none() {
+                    if let Some(&id) = self.scopes[0].get(name) {
+                        let s = &mut self.index.symbols[id];
+                        if matches!(s.kind, "class" | "enum" | "interface") {
+                            s.offsets.push(t.span.start as usize);
+                        }
+                    }
+                }
+                for a in args {
+                    self.type_ref(a);
+                }
+            }
+        }
+    }
+
+    fn function(&mut self, f: &FnDecl) -> Result<(), String> {
+        self.scopes.push(HashMap::new());
+        for p in &f.params {
+            self.type_ref(&p.ty);
+            self.declare(&p.name, "parameter", p.span, Some(p.ty.display()), None)?;
+        }
+        if let Some(t) = &f.ret {
+            self.type_ref(t);
+        }
+        if let Some(body) = &f.body {
+            self.block(body)?;
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn block(&mut self, b: &Block) -> Result<(), String> {
+        self.scopes.push(HashMap::new());
+        for stmt in &b.stmts {
+            match stmt {
+                Stmt::Let {
+                    name,
+                    ty: t,
+                    init,
+                    span,
+                    ..
+                } => {
+                    if let Some(t) = t {
+                        self.type_ref(t);
+                    }
+                    let inferred = self.expr(init);
+                    self.declare(name, "local", *span, ty(t).or(inferred), None)?;
+                }
+                Stmt::For {
+                    var,
+                    start,
+                    end,
+                    body,
+                    span,
+                } => {
+                    self.expr(start);
+                    self.expr(end);
+                    self.scopes.push(HashMap::new());
+                    self.declare(var, "loop", *span, None, None)?;
+                    self.block(body)?;
+                    self.scopes.pop();
+                }
+                Stmt::If {
+                    cond,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    self.expr(cond);
+                    self.block(then_block)?;
+                    if let Some(b) = else_block {
+                        self.block(b)?;
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.expr(cond);
+                    self.block(body)?;
+                }
+                Stmt::Assign { target, value, .. } => {
+                    self.expr(target);
+                    self.expr(value);
+                }
+                Stmt::Block(b) => self.block(b)?,
+                Stmt::Return { value: Some(e), .. }
+                | Stmt::Spawn { call: e, .. }
+                | Stmt::Expr(e) => {
+                    self.expr(e);
+                }
+                _ => (),
+            }
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(s) if s == "self" => return self.owner.clone(),
+            ExprKind::Ident(s) => return self.reference(s, e.span.start as usize),
+            ExprKind::Str(parts) => {
+                for part in parts {
+                    if let StrSeg::Expr(e) = part {
+                        self.expr(e);
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                return self.expr(callee);
+            }
+            ExprKind::Field { base, name } => {
+                let owner = self.expr(base)?;
+                let pos = self.position(
+                    Span {
+                        start: base.span.end,
+                        end: e.span.end,
+                    },
+                    name,
+                )?;
+                return self.reference(&format!("{owner}.{name}"), pos);
+            }
+            ExprKind::StructLit {
+                module,
+                name,
+                fields,
+            } => {
+                let mut start = e.span.start;
+                if module.is_none() {
+                    let pos = self.position(e.span, name)?;
+                    self.reference(name, pos);
+                    start = (pos + name.len()) as u32;
+                }
+                for (field, value) in fields {
+                    if module.is_none() {
+                        if let Some(p) = self.position(
+                            Span {
+                                start,
+                                end: value.span.start,
+                            },
+                            field,
+                        ) {
+                            self.reference(&format!("{name}.{field}"), p);
+                        }
+                    }
+                    self.expr(value);
+                    start = value.span.end;
+                }
+                if module.is_none() {
+                    return Some(name.clone());
+                }
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.expr(expr);
+                self.type_ref(ty);
+                return Some(ty.display());
+            }
+            ExprKind::Await(expr) => return self.expr(expr),
+            ExprKind::Unary { expr, .. } => {
+                self.expr(expr);
+            }
+            ExprKind::Index {
+                base: left,
+                index: right,
+            }
+            | ExprKind::Binary { left, right, .. }
+            | ExprKind::Range {
+                start: left,
+                end: right,
+            } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ExprKind::Array(items) => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
+            _ => (),
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scoped_rename() {
+        let src="// 🐾\nfn f(n: int) { let x = n; if (true) { let x = 2; Io.Println(x); } Io.Println(\"x {x}\"); }";
+        let idx = Index::new(src).unwrap();
+        let x = src[..src.find("x = n").unwrap()].encode_utf16().count();
+        let s = idx.query(x, Some("score")).unwrap();
+        assert_eq!(
+            s.offsets,
+            vec![x, src[..src.rfind("x}").unwrap()].encode_utf16().count()]
+        );
+        for name in ["n", "fn", "Io", "int", "x y", ""] {
+            assert!(idx.query(x, Some(name)).is_err());
+        }
+        assert!(idx.query(0, None).is_err());
+        assert!(Index::new("fn f(){let n = ;}").is_err());
+    }
+
+    #[test]
+    fn typed_member_and_forward_call() {
+        let src = "class A { n: int; } class B { n: int; } fn f(a: A) { g(a.n); } fn g(n: int) {}";
+        let idx = Index::new(src).unwrap();
+        let field = idx.query(src.find("a.n").unwrap() + 2, None).unwrap();
+        assert_eq!(field.offsets[0], src.find("n:").unwrap());
+        let g = src.find("g(a").unwrap();
+        assert_eq!(
+            idx.query(g, None).unwrap().offsets[0],
+            src.rfind("g(n").unwrap()
+        );
+        assert!(idx.query(g, Some("other")).is_err());
+    }
+}

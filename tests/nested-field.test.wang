@@ -1,0 +1,22 @@
+class RenderStats {
+    culled: int64;
+}
+
+class RenderContext {
+    stats: RenderStats;
+}
+
+@test
+fn nested_handle_writes() {
+    let stats = new RenderStats { culled: 0 };
+    let ctx = new RenderContext { stats: stats };
+    ctx.stats.culled = 41;
+    ctx.stats.culled += 1;
+    AssertEq(stats.culled, 42);
+    AssertEq(ctx.stats.culled, 42);
+}
+
+fn main() {
+    nested_handle_writes();
+    Io.Println("nested fields ok");
+}

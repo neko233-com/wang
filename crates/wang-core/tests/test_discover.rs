@@ -3,6 +3,29 @@ use std::path::PathBuf;
 
 use wang_core::testing::discover_test_files;
 
+#[cfg(any(unix, windows))]
+#[test]
+fn discovery_does_not_follow_parent_loops_or_aliases() {
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as link_dir, symlink as link_file};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir as link_dir, symlink_file as link_file};
+
+    let root = temp_root("links");
+    touch(&root, "sub/original.test.wang");
+    if let Err(e) = link_dir("..", root.join("sub/parent")) {
+        fs::remove_dir_all(&root).unwrap();
+        if cfg!(windows) && e.raw_os_error() == Some(1314) {
+            return; // Windows host lacks the symlink creation privilege.
+        }
+        panic!("cannot create parent link: {e}");
+    }
+    link_file("original.test.wang", root.join("sub/alias.test.wang")).unwrap();
+    let files = discover_test_files(&root).unwrap();
+    assert_eq!(names(&root, &files), vec!["sub/original.test.wang"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 fn temp_root(tag: &str) -> PathBuf {
     let mut root = std::env::temp_dir();
     root.push(format!(

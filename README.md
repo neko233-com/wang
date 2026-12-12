@@ -6,8 +6,9 @@ Wang is a game-first programming language for **client, backend, and eventually 
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
 - Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
+- [Editor plugins and TypeScript API](editors/README.md): Rider / IntelliJ IDEA, VS Code, OpenIDEA and a browser library. Use `git submodule update --init --recursive` to fetch the pinned sources. Single-file navigation and local rename are partial; this is not a project-wide LSP.
 
-> Status: `v1.0.0`. The interpreter, native AOT, `.wanglib`, Git packages, annotations/reflection, interfaces, logging, TCP/UDP/WebSocket, JSON/YAML, containers, parallel tests, workspace projects, embedded C ABI, tasks, Docker scaffolding, `pprof`, and `analysis` are real and exercised. The Wasm bundle is an optional experimental target (`[experimental]`), not maintained as a primary path this cycle. Anything marked `[planned]`, `[partial]`, or `[blocked]` is not production-ready. Do not treat this README as a promise that every target is complete.
+> Language and toolchain: **1.0.0**. [Stability checks](PLAN.md) are incomplete; this is not a release announcement. The interpreter, native AOT, `.wanglib`, Git packages, annotations/reflection, interfaces, logging, TCP/UDP/WebSocket, JSON/YAML, containers, parallel tests, workspace projects, embedded C ABI, tasks, Docker scaffolding, `pprof`, and `analysis` are real and exercised. The Wasm bundle is an optional experimental target (`[experimental]`), not maintained as a primary path this cycle. Anything marked `[planned]`, `[partial]`, or `[blocked]` is not production-ready. Do not treat this README as a promise that every target is complete.
 
 ## Why Wang exists
 
@@ -31,7 +32,7 @@ The intended shape is: **C# Go-ified**. Classes replace Go structs, but the usag
 - AOT native binaries for desktop and mobile, with a small runtime.
 - Interpreter and `.wanglib` for development-time reload and business-layer patching.
 - Java-style annotations on classes, fields, methods, and globals; reflection reads them at runtime for registration, serialization, UI binding, and tooling.
-- A UI/GPU layer kept out of the language core: the separate [`wangui`](https://github.com/neko233-com/wangui) repository provides a small immediate-mode framebuffer UI; a Wang host binding is planned.
+- UI/GPU code stays outside the language core. BlackEngine-Editor uses the standalone, all-Wang `wang-gui` library (Windows x64 native AOT verified).
 - iOS/Android packaging targets and platform-compliance boundaries are first-class design constraints, not afterthoughts.
 
 ### 2. Game backend
@@ -387,7 +388,7 @@ full tables and caveats are in `docs/benchmarks.md`.
 
 ## UI and GPU
 
-The UI layer is deliberately not in `wang-core`. [`wangui`](https://github.com/neko233-com/wangui) is a separate Rust crate with a 32-bit framebuffer, immediate-mode primitives, buttons, labels, and a 60 fps window loop. It has a demo and CI on Windows/Linux/macOS. Wang host binding and a wgpu/WebGPU backend are `[planned]`.
+The UI layer is deliberately not in `wang-core`. The sibling package `../wang-gui` implements controls, events, virtual search and its GPU backend in Wang, calling Win32 and OpenGL through system FFI. macOS and Linux backends are [planned]. This is distinct from the older Rust experiment. [`wangui`](https://github.com/neko233-com/wangui) is a separate Rust crate with a 32-bit framebuffer, immediate-mode primitives, buttons, labels, and a 60 fps window loop. It has a demo and CI on Windows/Linux/macOS. Wang host binding and a wgpu/WebGPU backend are `[planned]`.
 
 The goal is a small, hackable official UI/GPU library in the spirit of MyGo: enough to build tools and game UI, without turning the language runtime into an engine.
 
@@ -544,6 +545,7 @@ WebSocket two-process echo:
 | `wang run [PATH]` | interpreted execution; `-w/--watch` | `[implemented]` |
 | `wang check [PATH]` | parse + type check | `[implemented]` |
 | `wang format [PATH]` | conservative formatter; `--check` | `[implemented]` |
+| `wang editor --offset N [--rename NAME]` | read source on stdin, locate a symbol or validate a local rename using UTF-16 offsets | `[partial]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib`, `--all` workspace members | `[implemented]` (wasm `[experimental]`) |
 | `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>`, `--vm` legacy bundle | `[implemented: core subset]` |
 | `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[implemented]` |
@@ -594,11 +596,11 @@ wang/
 ├── examples/                   # hello, tour, class, coroutine, mn, linq, thread, tests, async, gc, interface, logging, ws...
 ├── docs/                       # language reference, stdlib, AOT, Wasm, hot reload, packaging...
 ├── libraries/                  # catalog + independent official library repos (not submodules)
-├── agent-rule/                   # capability specs + change proposals
+├── openspec/                   # capability specs + change proposals
 ├── site/                       # website, docs page, Wasm playground
 ├── scripts/                    # installers, site build/deploy, AOT verification
 ├── deploy/                     # Cloudflare Worker static-assets config
-└── editors/                    # VS Code syntax highlighting
+└── editors/                    # Rider / IDEA, VS Code, OpenIDEA and TypeScript
 ```
 
 ## Minimal example
@@ -633,19 +635,17 @@ Known boundary: `for` currently supports `for i in 0..n` only; there is no for-e
 
 ## Status and roadmap
 
-The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. Priorities:
+See the [1.0.0 stability plan](PLAN.md) and [capability checklist](docs/roadmap.md). The version comes from the Cargo workspace, not a project's package version or a plugin ABI.
 
-1. **AOT host hardening**: sign the embedded `wang_host` payload, tighten ABI checks and add active-frame-safe module swap. Desktop `.wanglib` loading and watch replacement already work from a single AOT executable.
-2. **Async without GC pressure**: allocation-free state machine, scheduler, cancellation, timeouts, structured lifetimes.
-3. **Language completeness**: generic constraints, closures/first-class functions, `enum`/`match`, `Result`/`Option`, error handling.
-4. **Standard library depth**: high-level HTTP routing/streaming, automatic mock generation, Argon2/bcrypt adapters, streaming compression, `bytes` type, and TLS-backed `https://` / `wss://` in AOT.
-5. **Engine/UI**: Wang binding for `wangui`, wgpu/WebGPU, mobile surfaces.
-6. **Mobile**: compile the provided JNI/Swift bridges, add value marshalling, and keep the hot-update model store-compliant.
-7. **Quality**: more regression tests, Rust formatting/clippy as gates once the tree is ready.
+1. Restore reproducible builds, prevent formatter crashes, and reject incomplete test runs.
+2. Close native coverage gaps and compare results, errors, and state across the interpreter, Cranelift and wang2cpp.
+3. Verify memory use, concurrency, hot reload under load, host isolation, packaging, and rollback on supported platforms.
+
+Language extensions and engine work are separate from the stability decision.
 
 ## Known limitations (do not ignore)
 
-- `1.0.0` ships the interpreter, AOT subset, embed ABI, and toolchain described here; it is not a production engine and several backend surfaces below are still `[planned]` / `[partial]`.
+- The `1.0.0` workspace contains the interpreter, AOT subset, embed ABI, and toolchain described here; it is not a production engine and several backend surfaces below are still `[planned]` / `[partial]`.
 - AOT does not support HTTPS, `wss://`, or `http.serve` over TLS yet; these fail explicitly. AOT supports `net.tcp_*` / `net.udp_*`, `ws.listen` / `ws.accept` / `ws.connect` over `ws://` / `ws.send` / `ws.recv`, `http.get` / `http.post` over `http://`, `http.serve` (literal port + named handler), plus `uuid.*`, `crypto.*`, and the `compress.*` round-trip (stored DEFLATE) in the generated C++ runtime.
 - Wasm has no networking and no parallel scheduling. `wang func` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
 - `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.
@@ -674,10 +674,10 @@ The authoritative plan is `PLAN.md`; the itemized roadmap is `docs/roadmap.md`. 
 - `docs/hot-reload.md` — watch reload and `.wanglib` replacement.
 - `docs/cross-compilation.md` — six-target release matrix.
 - `docs/self-check.md` — the latest deep self-check and known gaps.
-- `agent-rule/project.md` — scope, constraints, capability map.
-- `agent-rule/specs/<capability>/spec.md` — normative behavior.
-- `agent-rule/specs/stdlib-platform/spec.md` — UUID/crypto/compress/http signatures and platform boundaries.
-- `agent-rule/specs/aot-plugin-host/spec.md` — the AOT-host plugin contract (desktop runtime implemented; hardening planned).
+- `openspec/project.md` — scope, constraints, capability map.
+- `openspec/specs/<capability>/spec.md` — normative behavior.
+- `openspec/specs/stdlib-platform/spec.md` — UUID/crypto/compress/http signatures and platform boundaries.
+- `openspec/specs/aot-plugin-host/spec.md` — the AOT-host plugin contract (desktop runtime implemented; hardening planned).
 
 ## License
 

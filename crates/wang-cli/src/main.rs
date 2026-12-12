@@ -67,6 +67,14 @@ enum Command {
         #[arg(long)]
         ownership: bool,
     },
+    /// Inspect a symbol in a stdin buffer at a zero-based UTF-16 offset.
+    Editor {
+        #[arg(long)]
+        offset: usize,
+        /// Validate a local rename without modifying the file.
+        #[arg(long)]
+        rename: Option<String>,
+    },
     /// Format Wang sources in place. Use `--check` to verify without writing.
     Format {
         #[arg(default_value = ".")]
@@ -209,6 +217,18 @@ enum Command {
     Test {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Select a group (file stem or subtree relative to PATH).
+        #[arg(long)]
+        group: Option<String>,
+        /// List group paths without executing any tests or lifecycle hooks.
+        #[arg(long, conflicts_with_all = ["filter", "strict"])]
+        list_groups: bool,
+        /// Reject empty runs and unsupported native files.
+        #[arg(long)]
+        strict: bool,
+        /// Only print failures and the final summary.
+        #[arg(long, short = 'q', conflicts_with = "verbose")]
+        quiet: bool,
         /// Only run tests whose name contains this substring.
         filter: Option<String>,
         /// Number of parallel test workers.
@@ -351,6 +371,14 @@ fn main() {
         Command::Check { path, all, profile, error_format, ownership } => {
             cmd_check(&path, all, profile.as_deref(), &error_format, ownership)
         }
+        Command::Editor { offset, rename } => (|| -> Result<(), String> {
+            let text = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+            let index = wang_core::editor::Index::new(&text)?;
+            let symbol = index.query(offset, rename.as_deref())?;
+            println!("{}\t{}\t{}", symbol.kind, symbol.name, symbol.offsets.iter()
+                .map(usize::to_string).collect::<Vec<_>>().join("\t"));
+            Ok(())
+        })(),
         Command::Format { path, check } => cmd_format(&path, check),
         Command::BuildCpp {
             path,
@@ -425,21 +453,13 @@ fn main() {
             json,
         } => cmd_analysis(&path, serve, &addr, idle_timeout, top, json),
         Command::Test {
-            path,
-            filter,
-            jobs,
-            verbose,
-            all,
-            native,
-            profile,
+            path, filter, jobs, verbose, all, native, profile,
+            group, list_groups, strict, quiet,
         } => cmd_test(
-            &path,
-            filter.as_deref(),
-            jobs,
-            verbose,
-            all,
-            native,
-            profile.as_deref(),
+            &path, filter.as_deref(), jobs, verbose, all, native, list_groups,
+            wang_core::testing::TestOptions {
+                group: group.as_deref(), strict, quiet, profile: profile.as_deref(),
+            },
         ),
         Command::Task { name, args, list } => cmd_task(&path_of("."), name.as_deref(), &args, list),
         Command::New { path, lib, template } => cmd_new(&path, lib, template.as_deref()),
@@ -1167,29 +1187,39 @@ fn cmd_format(path: &Path, check: bool) -> Result<(), String> {
 }
 
 fn collect_wang_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| format!("cannot access {}: {}", path.display(), e))?;
-    if metadata.is_file() {
+    if path.is_file() {
         out.push(path.to_path_buf());
         return Ok(());
     }
-    if !metadata.is_dir() {
-        return Err(format!("{} is not a file or directory", path.display()));
-    }
-    for entry in
-        std::fs::read_dir(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?
-    {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let child = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if matches!(name.as_ref(), "build" | "dist" | "target" | ".git" | ".deploy") {
-            continue;
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let mut entries = Vec::new();
+        let mut ignored = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&dir)
+            .map_err(|e| format!("cannot read {}: {}", dir.display(), e))?
+        {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let Some(kind) = wang_core::testing::regular_entry(&entry)? else { continue };
+            if kind.is_file() && entry.file_name() == ".wangformatignore" {
+                let rules = std::fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
+                ignored.extend(rules.lines().map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('#')).map(str::to_owned));
+            } else {
+                entries.push((entry.path(), kind));
+            }
         }
-        if child.is_dir() {
-            collect_wang_files(&child, out)?;
-        } else if child.extension().and_then(|ext| ext.to_str()) == Some("wang") {
-            out.push(child);
+        for (child, kind) in entries {
+            let name = child.file_name().unwrap_or_default().to_string_lossy();
+            if ignored.contains(name.as_ref()) { continue; }
+            if kind.is_dir() {
+                if !matches!(name.as_ref(), "build" | "dist" | "target" | ".git" | ".deploy"
+                    | ".wang-tmp" | ".worktrees" | "node_modules") && !name.starts_with("build-")
+                {
+                    pending.push(child);
+                }
+            } else if kind.is_file() && child.extension().is_some_and(|ext| ext == "wang") {
+                out.push(child);
+            }
         }
     }
     Ok(())
@@ -1439,38 +1469,28 @@ fn cmd_test(
     verbose: bool,
     all: bool,
     native: bool,
-    module_profile: Option<&str>,
+    list_groups: bool,
+    options: wang_core::testing::TestOptions<'_>,
 ) -> Result<(), String> {
-    if !all {
-        return cmd_test_one(path, filter, jobs, verbose, native, module_profile);
-    }
-    run_workspace(path, |member| {
-        cmd_test_one(&member.root, filter, jobs, verbose, native, module_profile)
-    })
-}
-
-fn cmd_test_one(
-    path: &Path,
-    filter: Option<&str>,
-    jobs: usize,
-    verbose: bool,
-    native: bool,
-    module_profile: Option<&str>,
-) -> Result<(), String> {
-    let _ = module_profile;
-    let runner = if native {
-        native_test::run
-    } else {
-        wang_core::testing::run_tests
+    use wang_core::testing;
+    let run = |root: &Path| {
+        if list_groups {
+            for file in testing::selected_files(root, options.group)? {
+                println!("{}", testing::group_name(root, &file));
+            }
+            return Ok(());
+        }
+        let runner = || if native {
+            native_test::run(root, filter, jobs, verbose, options)
+        } else {
+            testing::run_selected(root, filter, jobs, verbose, options)
+        };
+        match Project::discover(root) {
+            Ok(project) => with_lifecycle(&project, runner),
+            Err(_) => runner(),
+        }
     };
-    // A directory holds test files that are each discovered against their own
-    // package root; do not gate the whole directory behind a single package
-    // manifest. Only a real package gets lifecycle hooks; otherwise hand the
-    // path straight to the test runner's own recursive discovery.
-    match Project::discover(path) {
-        Ok(project) => with_lifecycle(&project, || runner(path, filter, jobs, verbose)),
-        Err(_) => runner(path, filter, jobs, verbose),
-    }
+    if all { run_workspace(path, |member| run(&member.root)) } else { run(path) }
 }
 
 /// Run `op` against every workspace member when `wang.project.toml` exists;

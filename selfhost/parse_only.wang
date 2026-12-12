@@ -57,7 +57,7 @@ fn count_strings(toks: List<lex.Token>) -> int32 {
 // avoids byte[], so interpreter and native AOT agree exactly.
 fn string_hash(toks: List<lex.Token>) -> int64 {
     let alpha: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEF" +
-                        "GHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz\{\}~\n\t\r\0";
+    "GHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz\{\}~\n\t\r\0";
     var h: int64 = 2166136261;
     var i: int32 = 0;
     while (i < toks.Len()) {
@@ -85,11 +85,11 @@ fn string_hash(toks: List<lex.Token>) -> int64 {
 
 fn summary_of(toks: List<lex.Token>, nodes: List<parser.Node>) -> string {
     return "tokens=" + ToString(toks.Len()) +
-           " stmts=" + ToString(count_nodes(nodes)) +
-           " funcs=" + ToString(count_kind(nodes, 6)) +
-           " structs=" + ToString(count_kind(nodes, 7)) +
-           " strings=" + ToString(count_strings(toks)) +
-           " strhash=" + ToString(string_hash(toks));
+    " stmts=" + ToString(count_nodes(nodes)) +
+    " funcs=" + ToString(count_kind(nodes, 6)) +
+    " structs=" + ToString(count_kind(nodes, 7)) +
+    " strings=" + ToString(count_strings(toks)) +
+    " strhash=" + ToString(string_hash(toks));
 }
 
 pub fn token_count(src: string) -> int32 { return lex.tokenize(src).Len(); }

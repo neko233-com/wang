@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::analysis::AnalysisSink;
 use crate::ast::*;
-use crate::checker::{CheckedProject, FnDef, Res, StructDef};
+use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -196,8 +196,6 @@ pub struct Vm<H: Host> {
     host: H,
     globals: HashMap<String, Value>,
     mocks: HashMap<String, Value>,
-    functions: HashMap<String, Rc<FnDef>>,
-    structs: HashMap<String, Rc<StructDef>>,
     call_depth: usize,
     profiler: Option<Profiler>,
     profiler_tag: String,
@@ -207,6 +205,8 @@ pub struct Vm<H: Host> {
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
     cancel_flag: Option<Arc<AtomicBool>>,
     rng_state: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: Option<Arc<crate::scheduler::Scheduler>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -235,8 +235,6 @@ impl<H: Host> Vm<H> {
             host,
             globals: HashMap::new(),
             mocks: HashMap::new(),
-            functions: HashMap::new(),
-            structs: HashMap::new(),
             call_depth: 0,
             profiler: None,
             profiler_tag: "main".to_string(),
@@ -246,6 +244,8 @@ impl<H: Host> Vm<H> {
             reload_slot: Arc::new(Mutex::new(None)),
             cancel_flag: None,
             rng_state: seed | 1,
+            #[cfg(not(target_arch = "wasm32"))]
+            fs_grants: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scheduler: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -272,6 +272,7 @@ impl<H: Host> Vm<H> {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_scheduler(&mut self, scheduler: Arc<crate::scheduler::Scheduler>) {
+        self.fs_grants = scheduler.fs_grants.clone();
         self.scheduler = Some(scheduler);
     }
 
@@ -415,8 +416,6 @@ impl<H: Host> Vm<H> {
     ) -> Result<(), Vec<Diagnostic>> {
         let old_project = self.project.clone();
         let old_globals = self.globals.clone();
-        let old_functions = self.functions.clone();
-        let old_structs = self.structs.clone();
         let old_reloads = self.reload_count;
 
         let mut preserved: HashMap<String, Value> = HashMap::new();
@@ -432,14 +431,8 @@ impl<H: Host> Vm<H> {
             }
         }
 
-        let mut functions = HashMap::new();
-        for (key, f) in &project.functions {
-            functions.insert(key.clone(), Rc::new(f.clone()));
-        }
-        let mut structs = HashMap::new();
-        for (key, s) in &project.structs {
-            structs.insert(key.clone(), Rc::new(s.clone()));
-        }
+        // Code and type metadata are immutable. Each call pins its generation
+        // through the project Arc; only state is instantiated per VM.
 
         let mut globals = HashMap::new();
         let mut preserved_keys: Vec<String> = Vec::new();
@@ -458,8 +451,6 @@ impl<H: Host> Vm<H> {
                             // VM back to the old project so it keeps serving.
                             self.project = old_project;
                             self.globals = old_globals;
-                            self.functions = old_functions;
-                            self.structs = old_structs;
                             self.reload_count = old_reloads;
                             return Err(vec![Diagnostic::error_plain(message)]);
                         }
@@ -482,8 +473,6 @@ impl<H: Host> Vm<H> {
             if !denied.is_empty() {
                 self.project = old_project;
                 self.globals = old_globals;
-                self.functions = old_functions;
-                self.structs = old_structs;
                 self.reload_count = old_reloads;
                 return Err(vec![Diagnostic::error_code(
                     None,
@@ -498,8 +487,6 @@ impl<H: Host> Vm<H> {
         }
 
         self.project = Some(project.clone());
-        self.functions = functions;
-        self.structs = structs;
         self.globals = globals;
         self.reload_count = old_reloads + u64::from(old_project.is_some());
         #[cfg(target_arch = "wasm32")]
@@ -537,8 +524,6 @@ impl<H: Host> Vm<H> {
                     let diag = err.diagnostic(project.as_ref());
                     self.project = old_project;
                     self.globals = old_globals;
-                    self.functions = old_functions;
-                    self.structs = old_structs;
                     self.reload_count = old_reloads;
                     return Err(vec![diag]);
                 }
@@ -599,8 +584,8 @@ impl<H: Host> Vm<H> {
                     "no `fn main()` found in the entry module",
                 )]
             })?;
-            let f = match self.functions.get(&key) {
-                Some(f) => f.clone(),
+            let f = match project.functions.get(&key) {
+                Some(f) => f,
                 None => {
                     return Err(vec![Diagnostic::error_plain(
                         "internal error: main function is missing",
@@ -726,12 +711,13 @@ impl<H: Host> Vm<H> {
         call_span: Span,
     ) -> Result<Value, RuntimeError> {
         let key = format!("m{}::{}", module, name);
-        let f = self.functions.get(&key).cloned().ok_or_else(|| {
+        let project = self.project.clone();
+        let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
         if f.is_extern {
             if f.dll.is_some() {
-                return crate::ffi::call_dll(&f, &args, call_span);
+                return crate::ffi::call_dll(f, &args, call_span);
             }
             return self
                 .host
@@ -753,7 +739,7 @@ impl<H: Host> Vm<H> {
             ));
         }
         self.call_depth += 1;
-        let result = self.invoke(&f, args, None);
+        let result = self.invoke(f, args, None);
         self.call_depth -= 1;
         match result {
             Ok(value) => Ok(value),
@@ -775,8 +761,8 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         call_span: Span,
     ) -> Result<Value, RuntimeError> {
-        let f =
-            self.functions.get(key).cloned().ok_or_else(|| {
+        let project = self.project.clone();
+        let f = project.as_ref().and_then(|p| p.functions.get(key)).ok_or_else(|| {
                 RuntimeError::new(0, call_span, format!("unknown method `{}`", key))
             })?;
         if self.call_depth >= 512 {
@@ -787,7 +773,7 @@ impl<H: Host> Vm<H> {
             ));
         }
         self.call_depth += 1;
-        let result = self.invoke(&f, args, Some(receiver));
+        let result = self.invoke(f, args, Some(receiver));
         self.call_depth -= 1;
         match result {
             Ok(value) => Ok(value),
@@ -1131,7 +1117,7 @@ impl<H: Host> Vm<H> {
                     let parallelism = std::thread::available_parallelism()
                         .map(|n| n.get())
                         .unwrap_or(1);
-                    let scheduler = crate::scheduler::Scheduler::new(parallelism);
+                    let scheduler = crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone());
                     self.scheduler = Some(scheduler.clone());
                     scheduler
                 }
@@ -1187,7 +1173,7 @@ impl<H: Host> Vm<H> {
                     let parallelism = std::thread::available_parallelism()
                         .map(|n| n.get())
                         .unwrap_or(1);
-                    let scheduler = crate::scheduler::Scheduler::new(parallelism);
+                    let scheduler = crate::scheduler::Scheduler::new(parallelism, self.fs_grants.clone());
                     self.scheduler = Some(scheduler.clone());
                     scheduler
                 }
@@ -1486,7 +1472,8 @@ impl<H: Host> Vm<H> {
                         "unresolved struct literal",
                     ));
                 };
-                let def = self.structs.get(&key).cloned().ok_or_else(|| {
+                let project = self.project.clone();
+                let def = project.as_ref().and_then(|p| p.structs.get(&key)).ok_or_else(|| {
                     RuntimeError::new(module, expr.span, format!("unknown struct `{}`", key))
                 })?;
                 let mut values: Vec<(String, Value)> = Vec::new();

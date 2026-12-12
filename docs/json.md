@@ -1,6 +1,6 @@
 # JSON
 
-内置 `json` 命名空间。规格见 `agent-rule/specs/json-order/spec.md`。
+内置 `json` 命名空间。规格见 `openspec/specs/json-order/spec.md`。
 
 ## 现状（本轮）
 
@@ -26,3 +26,7 @@
 ## 未接入语言内建
 
 `WangJson` 当前是 Rust 侧独立模块，经 `crates/wang-core/tests/json_order.rs` 集成测试验证；尚未暴露为 Wang 语言的 `json.order.*` 调用面。
+
+## 嵌套资源清单
+
+在解释器与 Windows x64 Cranelift 中，用 `Json.Has(doc, "packages.demo")` 判断条目，含 null 的键仍存在。`Json.Remove(doc, "packages.demo")` 原位删除，缺失中间键不改变原值。数组下标用 `[n]`；末段下标越界、父类型不正确或删除根值会报错。路径不转义点号，不能把含点的包名当成单个路径段。此项不改变对象键排序。复验：`wang test tests/player-math.test.wang` 和同命令加 `--native`。

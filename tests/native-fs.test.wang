@@ -1,0 +1,59 @@
+import fs;
+import os;
+
+@test
+fn native_fs_presence_tracks_directory_and_file() {
+    let root = fs.temp_dir("native-fs");
+    let file = root + "/two words.txt";
+    Assert(Fs.Exists(root));
+    Assert(!Fs.Exists(file));
+    fs.write_text(file, "ok");
+    Assert(Fs.Exists(file));
+    Assert(fs.exists(file));
+    fs.grant("delete");
+    fs.remove(file);
+    Assert(!Fs.Exists(file));
+    fs.remove(root);
+    Assert(!Fs.Exists(root));
+    fs.revoke("delete");
+}
+
+@test
+fn native_exec_arguments_cwd_and_two_streams() {
+    if (os.platform() != "windows") {
+        return;
+    }
+    let root = fs.temp_dir("native exec");
+    let script = root + "/probe child.ps1";
+    fs.write_text(script, "[Console]::Write($args.Count.ToString() + ':' + ($args -join '|'))\n[Console]::Error.Write('error output')\n[IO.File]::WriteAllText([IO.Path]::Combine($pwd,'原生.txt'),'ok')\nexit 23\n");
+    let result = os.exec("pwsh", ["-NoProfile", "-File", "probe child.ps1", "", "a b", "c\\\"d", "e\\\\", "最后"], root);
+    AssertEq(Json.AsI64(Json.Get(result, "code")), 23);
+    AssertEq(Json.AsString(Json.Get(result, "stdout")), "5:|a b|c\\\"d|e\\\\|最后");
+    AssertEq(Json.AsString(Json.Get(result, "stderr")), "error output");
+    Assert(Fs.Exists(root + "/原生.txt"));
+
+    // Exercise both pipes beyond their kernel buffers and a dynamically built argv.
+    fs.write_text(script, "[IO.File]::Delete([IO.Path]::Combine($pwd,'原生.txt'))\n[Console]::Error.Write(('e' * 131072))\n[Console]::Write(('o' * 131072))\n");
+    let args: List<string> = List.New();
+    args.Push("-NoProfile");
+    args.Push("-File");
+    args.Push("probe child.ps1");
+    let burst = os.exec("pwsh", args, root);
+    AssertEq(Json.AsI64(Json.Get(burst, "code")), 0);
+    AssertEq(Json.AsString(Json.Get(burst, "stdout")).Len(), 131072);
+    AssertEq(Json.AsString(Json.Get(burst, "stderr")).Len(), 131072);
+    Assert(!Fs.Exists(root + "/原生.txt"));
+    fs.grant("delete");
+    fs.remove_all(root);
+    fs.revoke("delete");
+    Assert(!Fs.Exists(root));
+}
+
+@test
+fn native_exec_missing_program_is_not_success() {
+    let args: List<string> = List.New();
+    let result = os.exec("wang-absent-native-fs-command-7fd964.exe", args, "");
+    AssertEq(Json.AsI64(Json.Get(result, "code")), -1);
+    AssertEq(Json.AsString(Json.Get(result, "stdout")), "");
+    Assert(Json.AsString(Json.Get(result, "stderr")).Len() > 0);
+}

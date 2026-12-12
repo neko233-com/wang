@@ -1,8 +1,8 @@
 # Wang 2.0 与 BlackEngine 规划（未来规划，非执行计划）
 
 > 生效：2026-12-09。本文件是**未来能力规划**，不替代 `PLAN.md`（1.0 执行计划）。冲突时 1.0 交付优先，本文件只规定 1.x → 2.0 的方向、硬指标与顺序。
-> 规格落点：`agent-rule/specs/<capability>/spec.md`，新增能力先写 `[planned]` 规格再动手。
-> 全流程用 OpenAgentRule（`oar`）驱动，取代 OpenSpec。全局规则在 `~/.agent-rule`，项目规则在 `agent-rule/`。
+> 规格落点：`openspec/specs/<capability>/spec.md`，新增能力先写 `[planned]` 规格再动手。
+> 使用 OpenSpec 管理基线、变更和归档。
 
 ---
 
@@ -20,32 +20,13 @@ Wang 不是通用脚本语言，是**自研游戏引擎的内核语言**。所�
 
 ---
 
-## 1. 开发流程：OpenAgentRule 接管
+## 1. 开发流程：OpenSpec
 
-状态：`[implemented]`（2026-12-09 迁移完成）。
-
-| 项 | 位置 |
-| --- | --- |
-| 全局规则 | `C:\Users\14170\.agent-rule`（`oar init --global`） |
-| 项目规则 | `agent-rule/project.json`、`agent-rule/project.md` |
-| 基线规范 | `agent-rule/specs/<capability>/spec.md`（33 个能力，自 `openspec/` 整体迁移） |
-| 活跃变更 | `agent-rule/changes/<id>/` |
-| 归档 | `agent-rule/archive/`；迁移前历史在 `agent-rule/archive/legacy-pre-oar/` |
-
-超快开发回路（默认路径，禁止写文书）：
-
-```powershell
-oar start <id> --capability <cap> --scope "crates/wang-aot/src/**"
-# 写代码 + 跑门禁
-oar ship <id> --fast        # 跑 project.json 的 ship.steps，成功即归档
-```
-
-- 只有跨模块、高风险、需要评审备选方案时才 `oar propose --full`；其余一律 `start`。
-- `oar graph --strict` 用于并行车道，先声明 `--scope`，冲突在动手前暴露。
-- CI 检查：`oar sync --check`、`oar validate --all`、`oar graph --strict`、`oar doctor`。
-- 旧的 `openspec/` 已删除，代码与文档中的路径全部改为 `agent-rule/`。
-
----
+- 规格入口 `openspec/project.md`；基线 `openspec/specs/<capability>/spec.md`；变更 `openspec/changes/<id>/`；归档 `openspec/changes/archive/`。
+- `openspec new change <id>` → `openspec status --change <id>` → `openspec instructions <artifact> --change <id>` 。先写变更范围、设计、需求增量与任务；并行时明确文件归属及依赖。
+- 实施后执行 `openspec validate --all --strict` 和仓库质量门禁；证据齐全、评审通过后才 `openspec archive <id>`。
+- 这是开发流程，不是语言或运行时依赖。Cargo、Wang CLI、CI 和发布脚本不调用规格工具。
+- 脚手架仍使用 `wang new <dir> [--lib] [--template default|plugin]` 或 `wang init [dir] [--lib] [--template plugin]`。
 
 ## 2. 语言面：所有功能正常（2.0 硬门禁）
 
@@ -112,7 +93,7 @@ oar ship <id> --fast        # 跑 project.json 的 ship.steps，成功即归档
 
 ## 5. 无 GC 模式：为引擎准备的确定性内存
 
-设计细则见 [`docs/ownership-model.md`](./docs/ownership-model.md)；契约见 `agent-rule/specs/gc-free-mode/spec.md` N1–N9。
+设计细则见 [`docs/ownership-model.md`](./docs/ownership-model.md)；契约见 `openspec/specs/gc-free-mode/spec.md` N1–N9。
 
 一句话模型：**单一所有者 + 参数默认借用 + 借用不跨语句 + arena 作用域**。不引入 Rust 的生命周期标注与 `&`/`&mut` 语法噪音，规则只有 5 条。
 
@@ -202,7 +183,7 @@ Unity 的痛点是 IL2CPP AOT 之后无法热更，HybridCLR 用“AOT + 解释�
 
 | 里程碑 | 内容 | 退出条件 |
 | --- | --- | --- |
-| M0（1.x 收尾） | 清零 4 个 unsupported；OAR 流程跑顺；文档同步 | `wang test . --native` = 与解释器同集合，0 unsupported |
+| M0（1.x 收尾） | 清零 4 个 unsupported；OpenSpec 流程跑顺；文档同步 | `wang test . --native` = 与解释器同集合，0 unsupported |
 | M1 语言完备 | Go 对等加密 P0/P1；模块裁切；DLL import 类型映射 | 向量测试全过；`--trim` 产物符号校验通过；`desktop_pet.wang` 冒烟 |
 | M2 无 GC | `--gc=off` + arena + 零隐式分配检查 | 帧时间/分配基准达标；引擎 demo 连续跑 1 小时无增长 |
 | M3 BlackEngine 骨架 | 窗口/输入/ECS/RenderGraph/资源管线，PC 三平台 | `be run` 跑通 10 万实体场景；URP 对等 demo 截图 |
@@ -221,7 +202,7 @@ Unity 的痛点是 IL2CPP AOT 之后无法热更，HybridCLR 用“AOT + 解释�
 | Shader 编译器工作量被低估 | 2.x 先只做 PBR + 后处理固定管线，节点图延后 |
 | `--gc=off` 语义约束太严导致写法反直觉 | 提供 arena 预分配糖 + 编译期诊断，先在引擎模块试点再推广 |
 | 裁切误删反射入口 | 强制 `@keep` + `E_TRIM_REFLECTION` 编译期报错，运行时兜底断言 |
-| 与并行 agent 的工作树冲突 | 所有变更走 `oar start --scope`，提交前 `oar graph --strict` |
+| 与并行 agent 的工作树冲突 | 在 tasks.md 明确每条车道的范围、负责人及依赖，实施前核对重叠 |
 
 ---
 

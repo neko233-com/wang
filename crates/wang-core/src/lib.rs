@@ -9,6 +9,7 @@ pub mod ffi_ptr;
 pub mod checker;
 pub mod codegen;
 pub mod driver;
+pub mod editor;
 pub mod formatter;
 pub mod host;
 pub mod interp;

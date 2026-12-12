@@ -1,0 +1,78 @@
+import fs;
+
+fn log_sample(appender: string, path: string) {
+    Log.SetClock(1765372800000);
+    Log.SetAppender(appender);
+    Log.SetLogger("引擎");
+    Log.Configure(path, "info", 10485760, 2);
+    Log.SetMaxLines(2);
+    Log.SetFormat("pattern");
+    Log.Debug("filtered \{}");
+    Log.Info("be \{}", "stdlib check");
+    Log.Warn("be \{}", "stdlib warn");
+    Log.SetFormat("json");
+    Log.SetLevel("Trace");
+    let max_value: uint64 = -1 as uint64;
+    Log.Trace("\{} \{} \{} \{} \{} \{}", "a\n\"b", -42, true, 3.25, "场景", max_value);
+    Log.Error("done");
+    Log.Flush();
+}
+
+// The CLI parity probe captures both raw console streams from this entry.
+fn main() {
+    log_sample("console", "");
+}
+
+@test
+fn pinned_clock_and_both_layouts_are_exact() {
+    let dir = fs.temp_dir("native-log");
+    let path = dir + "/app.log";
+    log_sample("file", path);
+    AssertEq(Log.Level(), "TRACE");
+    AssertEq(fs.read_text(dir + "/app-2025-12-10.1.log"), "2025-12-10T13:20:00.000Z INFO  [引擎] be stdlib check\n2025-12-10T13:20:00.000Z WARN  [引擎] be stdlib warn\n");
+    let trace = r#"{"timestamp":"2025-12-10T13:20:00.000Z","level":"TRACE","logger":"引擎","message":"a\n\"b -42 true 3.25 场景 18446744073709551615","fields":null,"stack":null,"code":null,"span":null}"#;
+    let error_line = r#"{"timestamp":"2025-12-10T13:20:00.000Z","level":"ERROR","logger":"引擎","message":"done","fields":null,"stack":null,"code":null,"span":null}"#;
+    AssertEq(fs.read_text(path), trace + "\n" + error_line + "\n");
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+fn disable_logging() -> int64 {
+    Log.SetLevel("off");
+    return 1;
+}
+
+@test
+fn evaluate_arguments_before_filter_but_skip_placeholder_check() {
+    Log.SetLevel("warning");
+    AssertEq(Log.Level(), "WARN");
+    Log.Warn("unused argument", disable_logging());
+    AssertEq(Log.Level(), "OFF");
+    Log.Error("unused placeholder \{}");
+}
+
+@test
+fn long_utf8_message_and_borrowed_arguments_survive() {
+    let dir = fs.temp_dir("native-log-long");
+    let path = dir + "/nested/app.log";
+    Log.Configure(path, "debug", 10485760, 1);
+    Log.SetAppender("file");
+    Log.SetClock(0);
+    Log.SetLogger("shop");
+    Log.SetMaxLines(0);
+    var payload = "场景";
+    var i = 0;
+    while (i < 10) {
+        payload = payload + payload;
+        i += 1;
+    }
+    let template = "key=\{}";
+    Log.Debug(template, payload);
+    Log.Debug(template, "end");
+    let prefix = "1970-01-01T00:00:00.000Z DEBUG [shop] key=";
+    AssertEq(fs.read_text(path), prefix + payload + "\n" + prefix + "end\n");
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}

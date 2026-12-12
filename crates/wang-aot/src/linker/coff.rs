@@ -43,6 +43,9 @@ const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001;
 const IMAGE_FILE_LARGE_ADDRESS_AWARE: u16 = 0x0020;
 
 const IDATA_RESERVE: u32 = 0x2000;
+// Keep the late-built relocation table last. Its size depends on how address
+// fixups are spread across pages, not just on the number of input objects.
+const SECTION_ORDER: [&str; 7] = [".text", ".rdata", ".data", ".pdata", ".xdata", ".idata", ".reloc"];
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x4000_0040;
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
@@ -498,7 +501,7 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let order = [".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata"];
+    let order = SECTION_ORDER;
     let mut out: HashMap<&str, OutSec> = HashMap::new();
     for &name in &order {
         let chars = if name == ".text" {
@@ -689,11 +692,6 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
 
     // Lay out section RVA bases. `.idata` is filled after this pass, so reserve
     // a fixed upper bound up front; the runtime data lives in that reservation.
-    let idata_reserve: u32 = IDATA_RESERVE;
-    // `.reloc` blocks are also built after this pass; reserve headroom so a
-    // larger object (many ADDR64 fixups across several 4 KiB pages) cannot
-    // collapse onto the following section's RVA.
-    let reloc_reserve: u32 = 0x4000;
     let mut cur: u32 = SECTION_ALIGN;
     let mut prev_end: u32 = 0;
     for &name in &order {
@@ -708,8 +706,6 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
             sec.span_end.max(sec.data.len() as u32)
         } else if name == ".idata" {
             IDATA_RESERVE
-        } else if name == ".reloc" {
-            reloc_reserve
         } else {
             sec.data.len() as u32
         };
@@ -1154,6 +1150,11 @@ fn build_reloc_section(
         }
     }
     let reloc = out.get_mut(".reloc").unwrap();
+    let size = u32::try_from(buf.len())
+        .map_err(|_| AotError::linker_internal("relocation table exceeds PE32+ size"))?;
+    reloc.vaddr.checked_add(size).and_then(|end| end.checked_add(SECTION_ALIGN - 1))
+        .ok_or_else(|| AotError::linker_internal("relocation table exceeds image RVA range"))?;
+    reloc.vsize = align_up(size, 16);
     reloc.data = buf;
     Ok(())
 }
@@ -1168,9 +1169,7 @@ fn write_pe(
 ) -> Result<(), AotError> {
     // Emit `.reloc` only when it carries entries; skip the empty section
     // otherwise so the stripped-preferred-base layout stays valid.
-    let mut order: Vec<&str> = vec![
-        ".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata",
-    ];
+    let mut order = SECTION_ORDER.to_vec();
     if !relocatable {
         order.retain(|name| *name != ".reloc");
     }
@@ -1329,9 +1328,7 @@ fn assert_sections_non_overlapping(
     out: &HashMap<&str, OutSec>,
     relocatable: bool,
 ) -> Result<(), AotError> {
-    let mut order: Vec<&str> = vec![
-        ".text", ".rdata", ".data", ".pdata", ".xdata", ".reloc", ".idata",
-    ];
+    let mut order = SECTION_ORDER.to_vec();
     if !relocatable {
         order.retain(|name| *name != ".reloc");
     }
@@ -1474,6 +1471,29 @@ mod reloc_fixup_test {
             u32::from_le_bytes(buf[4..8].try_into().unwrap()),
             0x1_1000 + 362
         );
+    }
+
+    #[test]
+    fn large_renderer_fixups_grow_the_last_section_and_image() {
+        let mut out = HashMap::new();
+        let mut next = SECTION_ALIGN;
+        for name in SECTION_ORDER {
+            let span = if name == ".idata" { IDATA_RESERVE } else { SECTION_ALIGN };
+            out.insert(name, OutSec {
+                chunks: vec![], data: vec![], vaddr: next, vsize: span,
+                chars: 0, bss: false, desc_rva: 0, iat_rva: 0, span_end: 0,
+            });
+            next += span;
+        }
+        let rvas: Vec<_> = (0..9000).map(|n| 0x1000 + n * 8).collect();
+        build_reloc_section(&mut out, &rvas).unwrap();
+        let table = &out[".reloc"];
+        let end = table.vaddr + table.data.len() as u32;
+        assert!(table.data.len() > 0x4000);
+        assert!(table.vsize >= table.data.len() as u32);
+        assert!(table.vaddr >= out[".idata"].vaddr + IDATA_RESERVE);
+        assert_eq!(image_size(&out, &SECTION_ORDER), align_up(end, SECTION_ALIGN));
+        assert_sections_non_overlapping(&out, true).unwrap();
     }
 
     #[test]

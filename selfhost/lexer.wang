@@ -43,16 +43,16 @@ pub fn is_index(t: Token) -> bool { return t.kind == 12; }
 
 fn is_two_char_symbol(s: string) -> bool {
     return s == "<=" || s == ">=" || s == "==" || s == "!=" || s == "->" ||
-           s == "&&" || s == "||" || s == "+=" || s == "-=" ||
-           s == "*=" || s == "/=";
+    s == "&&" || s == "||" || s == "+=" || s == "-=" ||
+    s == "*=" || s == "/=";
 }
 
 fn is_one_char_symbol(s: string) -> bool {
     return s == "+" || s == "-" || s == "*" || s == "/" || s == "(" || s == ")" ||
-           s == "\{" || s == "\}" || s == "[" || s == "]" ||
-           s == "=" || s == ";" || s == "," ||
-           s == "<" || s == ">" || s == "!" || s == ":" || s == "." ||
-           s == "@" || s == "#";
+    s == "\{" || s == "\}" || s == "[" || s == "]" ||
+    s == "=" || s == ";" || s == "," ||
+    s == "<" || s == ">" || s == "!" || s == ":" || s == "." ||
+    s == "@" || s == "#";
 }
 
 // Decode one escape character. e is a single source character after '\\'.

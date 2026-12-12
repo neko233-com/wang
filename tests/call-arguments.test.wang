@@ -1,0 +1,48 @@
+class Cell {
+    value: string;
+}
+
+fn make_cell(value: string) -> Cell {
+    return new Cell { value: value };
+}
+
+fn retained(cells: List<Cell>, element: Cell) -> List<Cell> {
+    cells.Push(element);
+    return cells;
+}
+
+fn join_values(a: string, b: string) -> string {
+    return a + "|" + b;
+}
+
+fn mark(seq: List<int>, index: int) -> string {
+    seq.Push(index);
+    return ToString(index);
+}
+
+fn check_arguments() {
+    let seq: List<int> = List.New();
+    let text = join_values(mark(seq, 1), join_values(mark(seq, 2), mark(seq, 3)));
+    AssertEq(text, "1|2|3");
+    AssertEq(seq.Get(0), 1);
+    AssertEq(seq.Get(1), 2);
+    AssertEq(seq.Get(2), 3);
+    let cells: List<Cell> = List.New();
+    let initial = make_cell("a long source string outside inline storage");
+    let alias = retained(retained(cells, initial), make_cell(join_values(initial.value, text)));
+    initial.value = "changed";
+    AssertEq(alias.Get(0).value, "changed");
+    AssertEq(cells.Get(1).value, "a long source string outside inline storage|1|2|3");
+    cells.Set(0, cells.Get(1));
+    AssertEq(alias.Get(0).value, alias.Get(1).value);
+    Io.Println(cells.Get(0).value);
+}
+
+@test
+fn nested_arguments_survive_return() {
+    check_arguments();
+}
+
+fn main() {
+    check_arguments();
+}

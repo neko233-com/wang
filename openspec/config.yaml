@@ -1,0 +1,4 @@
+schema: spec-driven
+context: |
+  Read openspec/project.md and the affected capability before edits. Use pwsh 7.
+  Prefer small deltas. Preserve status labels; include commands and measured evidence.

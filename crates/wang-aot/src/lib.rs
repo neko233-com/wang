@@ -32,6 +32,8 @@ use wang_core::driver::Build;
 use wang_core::types::Type;
 
 mod linker;
+mod logging;
+mod pointer;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
@@ -230,6 +232,44 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         "Net.UdpBind" => (57, 1),
         "Net.UdpSend" => (58, 3),
         "Net.UdpRecv" => (59, 2),
+        "Sys.FsSeek" => (60, 3),
+        "Sys.Exec" => (61, 3),
+        "Fs.Exists" => (62, 1),
+        // t_sys_sync in runtime_types.c
+        "Sys.SyncMutexNew" => (100, 0),
+        "Sys.SyncMutexLock" => (101, 2),
+        "Sys.SyncMutexUnlock" => (102, 1),
+        "Sys.SyncRwlockNew" => (103, 0),
+        "Sys.SyncRlock" => (104, 2),
+        "Sys.SyncWlock" => (105, 2),
+        "Sys.SyncRunlock" => (106, 1),
+        "Sys.SyncWunlock" => (107, 1),
+        "Sys.SyncSemNew" => (108, 1),
+        "Sys.SyncSemAcquire" => (109, 2),
+        "Sys.SyncSemRelease" => (110, 2),
+        "Sys.SyncCondNew" => (111, 0),
+        "Sys.SyncCondWait" => (112, 3),
+        "Sys.SyncCondSignal" => (113, 1),
+        "Sys.SyncCondBroadcast" => (114, 1),
+        "Sys.SyncOnceNew" => (115, 0),
+        "Sys.SyncOnceEnter" => (116, 1),
+        "Sys.SyncOnceDone" => (117, 1),
+        "Sys.SyncWgNew" => (118, 0),
+        "Sys.SyncWgAdd" => (119, 2),
+        "Sys.SyncWgDone" => (120, 1),
+        "Sys.SyncWgWait" => (121, 2),
+        "Sys.SyncBarrierNew" => (122, 1),
+        "Sys.SyncBarrierWait" => (123, 2),
+        "Sys.SyncAtomI64New" => (124, 1),
+        "Sys.SyncAtomI64Load" => (125, 2),
+        "Sys.SyncAtomI64Store" => (126, 3),
+        "Sys.SyncAtomI64Add" => (127, 3),
+        "Sys.SyncAtomI64Sub" => (128, 3),
+        "Sys.SyncAtomI64Cas" => (129, 4),
+        "Sys.SyncAtomBoolNew" => (130, 1),
+        "Sys.SyncAtomBoolLoad" => (131, 2),
+        "Sys.SyncAtomBoolStore" => (132, 3),
+        "Sys.SyncAtomBoolCas" => (133, 4),
         _ => return None,
     })
 }
@@ -261,7 +301,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Bool => ClTy::I8,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
-        Type::Str => ClTy::I64,
+        Type::Str | Type::Ptr => ClTy::I64,
         Type::Channel(_) | Type::Task | Type::Cancellation => ClTy::I64,
         other if is_handle_type(other) => ClTy::I64,
         other => {
@@ -312,7 +352,7 @@ fn c_type_for(ty: &Type) -> Result<&'static str, String> {
         Type::Bool => "int8_t",
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "int64_t",
         Type::Float(_) | Type::LitFloat(_) => "double",
-        Type::Str | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
+        Type::Str | Type::Ptr | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
         other if is_handle_type(other) => "int64_t",
         other => {
             return Err(format!(
@@ -324,6 +364,13 @@ fn c_type_for(ty: &Type) -> Result<&'static str, String> {
 }
 
 struct Runtime {
+    ffi_resolve: FuncId,
+    ptr_alloc: FuncId,
+    ptr_free: FuncId,
+    ptr_check: FuncId,
+    ptr_resolve: FuncId,
+    ptr_to_cstr: FuncId,
+    ptr_read_cstr: FuncId,
     str_new: FuncId,
     str_concat: FuncId,
     str_concat_imm: FuncId,
@@ -370,8 +417,8 @@ struct Runtime {
     test_run: FuncId,
     hex_encode: FuncId,
     hex_decode: FuncId,
-    math_pow: FuncId,
-    math_log: FuncId,
+    math: HashMap<&'static str, FuncId>,
+    list_join: FuncId,
     sha256_text: FuncId,
     sha1_text: FuncId,
     sha256_bytes: FuncId,
@@ -433,7 +480,10 @@ struct Runtime {
     json_set: FuncId,
     json_type: FuncId,
     json_stringify: FuncId,
+    json_pretty: FuncId,
     json_get_path: FuncId,
+    json_has_path: FuncId,
+    json_remove: FuncId,
     json_from_i64: FuncId,
     json_as_i64: FuncId,
     json_from_bool: FuncId,
@@ -477,6 +527,13 @@ impl Runtime {
                 .map_err(|e| format!("cannot declare AOT runtime `{}`: {}", name, e))
         };
         Ok(Self {
+            ffi_resolve: declare("wang_ffi_resolve", &[ptr, ptr], &[ptr])?,
+            ptr_alloc: declare("wang_ptr_alloc", &[types::I64], &[ptr])?,
+            ptr_free: declare("wang_ptr_free", &[ptr], &[])?,
+            ptr_check: declare("wang_ptr_check", &[ptr, types::I64], &[])?,
+            ptr_resolve: declare("wang_ptr_resolve", &[ptr, ptr], &[ptr])?,
+            ptr_to_cstr: declare("wang_ptr_to_cstr", &[ptr], &[ptr])?,
+            ptr_read_cstr: declare("wang_ptr_read_cstr", &[ptr], &[ptr])?,
             str_new: declare("wang_str_new", &[ptr, ptr], &[ptr])?,
             str_concat: declare("wang_str_concat", &[ptr, ptr], &[ptr])?,
             str_concat_imm: declare("wang_str_concat_imm", &[ptr, ptr], &[ptr])?,
@@ -547,8 +604,20 @@ impl Runtime {
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
             hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
             hex_decode: declare("wang_hex_decode", &[ptr], &[ptr])?,
-            math_pow: declare("wang_math_pow", &[types::F64, types::F64], &[types::F64])?,
-            math_log: declare("wang_math_log", &[types::F64], &[types::F64])?,
+            math: {
+                let mut functions = HashMap::new();
+                for (method, arity) in [
+                    ("Abs", 1), ("Sqrt", 1), ("Floor", 1), ("Ceil", 1), ("Round", 1),
+                    ("Sin", 1), ("Cos", 1), ("Tan", 1), ("Exp", 1), ("Log", 1),
+                    ("Atan2", 2), ("Pow", 2), ("Min", 2), ("Max", 2),
+                ] {
+                    let symbol = format!("wang_math_{}", method.to_ascii_lowercase());
+                    let id = declare(&symbol, &[types::F64; 2][..arity], &[types::F64])?;
+                    functions.insert(method, id);
+                }
+                functions
+            },
+            list_join: declare("wang_list_join", &[ptr, ptr], &[ptr])?,
             sha256_text: declare("wang_sha256_hex", &[ptr], &[ptr])?,
             sha1_text: declare("wang_sha1_hex", &[ptr], &[ptr])?,
             sha256_bytes: declare("wang_sha256_hex_bytes", &[ptr], &[ptr])?,
@@ -626,7 +695,10 @@ impl Runtime {
             json_set: declare("wang_json_set", &[ptr, ptr, types::I64], &[])?,
             json_type: declare("wang_json_type", &[types::I64], &[ptr])?,
             json_stringify: declare("wang_json_stringify", &[types::I64], &[ptr])?,
+            json_pretty: declare("wang_json_pretty", &[types::I64], &[ptr])?,
             json_get_path: declare("wang_json_get_path", &[ptr, ptr], &[types::I64])?,
+            json_has_path: declare("wang_json_has_path", &[ptr, ptr], &[types::I64])?,
+            json_remove: declare("wang_json_remove", &[ptr, ptr], &[types::I64])?,
             json_from_i64: declare("wang_json_from_i64", &[types::I64], &[types::I64])?,
             json_as_i64: declare("wang_json_as_i64", &[types::I64], &[types::I64])?,
             json_from_bool: declare("wang_json_from_bool", &[types::I64], &[types::I64])?,
@@ -798,6 +870,13 @@ impl<'a> AotCompiler<'a> {
             call_conv,
             funcs: HashMap::new(),
             runtime: Runtime {
+                ffi_resolve: FuncId::from_u32(0),
+                ptr_alloc: FuncId::from_u32(0),
+                ptr_free: FuncId::from_u32(0),
+                ptr_check: FuncId::from_u32(0),
+                ptr_resolve: FuncId::from_u32(0),
+                ptr_to_cstr: FuncId::from_u32(0),
+                ptr_read_cstr: FuncId::from_u32(0),
                 str_new: FuncId::from_u32(0),
                 str_concat: FuncId::from_u32(0),
                 str_concat_imm: FuncId::from_u32(0),
@@ -844,8 +923,8 @@ impl<'a> AotCompiler<'a> {
                 test_run: FuncId::from_u32(0),
                 hex_encode: FuncId::from_u32(0),
                 hex_decode: FuncId::from_u32(0),
-                math_pow: FuncId::from_u32(0),
-                math_log: FuncId::from_u32(0),
+                math: HashMap::new(),
+                list_join: FuncId::from_u32(0),
                 sha256_text: FuncId::from_u32(0),
                 sha1_text: FuncId::from_u32(0),
                 sha256_bytes: FuncId::from_u32(0),
@@ -907,7 +986,10 @@ impl<'a> AotCompiler<'a> {
                 json_set: FuncId::from_u32(0),
                 json_type: FuncId::from_u32(0),
                 json_stringify: FuncId::from_u32(0),
+                json_pretty: FuncId::from_u32(0),
                 json_get_path: FuncId::from_u32(0),
+                json_has_path: FuncId::from_u32(0),
+                json_remove: FuncId::from_u32(0),
                 json_from_i64: FuncId::from_u32(0),
                 json_as_i64: FuncId::from_u32(0),
                 json_from_bool: FuncId::from_u32(0),
@@ -1040,6 +1122,9 @@ impl<'a> AotCompiler<'a> {
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
+        if f.is_extern {
+            return self.compile_extern(builder, entry, f);
+        }
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
         let method = is_method_key(&f.key);
@@ -2453,6 +2538,9 @@ impl<'a> AotCompiler<'a> {
         let vals = self.eval_args(builder, state, args)?;
         let zero = builder.ins().iconst(types::I64, 0);
         match name {
+            "Join" if matches!(recv_ty, Type::List(t) | Type::ReadOnlyList(t) if **t == Type::Str) => self
+                .call_runtime(builder, self.runtime.list_join, &[receiver, vals[0]])
+                .ok_or_else(|| "AOT list_join returned no value".to_string()),
             "Len" => self
                 .call_runtime(builder, self.runtime.list_len, &[receiver])
                 .ok_or_else(|| "AOT list_len returned no value".to_string()),
@@ -2661,6 +2749,12 @@ impl<'a> AotCompiler<'a> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
+        if name.starts_with("Ptr.") {
+            return self.pointer_call(builder, state, name, args);
+        }
+        if name.starts_with("Log.") {
+            return self.log_call(builder, state, name, args);
+        }
         if name == "List.New" || name == "Map.New" || name == "Set.New" || name == "Queue.New" {
             let id = match name {
                 "List.New" => self.runtime.list_new,
@@ -2745,21 +2839,41 @@ impl<'a> AotCompiler<'a> {
             return self.make_string(builder, simple.as_bytes());
         }
         if let Some((op, arity)) = sys_op(name) {
+            if args.len() != arity {
+                return Err(format!("AOT {name} expects {arity} arguments"));
+            }
+            if name == "Sys.Exec" {
+                let argv = self.expr_type(args[1].id)?;
+                if self.expr_type(args[0].id)? != Type::Str
+                    || !matches!(argv, Type::List(t) | Type::Array(t) if *t == Type::Str)
+                    || self.expr_type(args[2].id)? != Type::Str
+                {
+                    return Err("AOT Sys.Exec expects (string, List<string>, string)".into());
+                }
+            }
+            if name == "Fs.Exists" && self.expr_type(args[0].id)? != Type::Str {
+                return Err("AOT Fs.Exists expects a string path".into());
+            }
             let zero = builder.ins().iconst(types::I64, 0);
             let mut slots = [zero; 3];
-            for i in 0..arity {
-                let v = self.expr(builder, state, &args[i])?;
-                slots[i] = self.coerce_sig_arg(builder, v, types::I64);
+            // The fourth CAS argument is the memory-order expression.
+            // Evaluate it for side effects; the runtime always uses SeqCst.
+            for (i, arg) in args.iter().enumerate() {
+                let v = self.expr(builder, state, arg)?;
+                if let Some(slot) = slots.get_mut(i) {
+                    *slot = self.coerce_sig_arg(builder, v, types::I64);
+                }
             }
             let op_value = builder.ins().iconst(types::I64, op);
-            return self
+            let result = self
                 .call_runtime(builder, self.runtime.sys_call, &[
                     op_value,
                     slots[0],
                     slots[1],
                     slots[2],
                 ])
-                .ok_or_else(|| format!("AOT `{name}` returned no value"));
+                .ok_or_else(|| format!("AOT `{name}` returned no value"))?;
+            return Ok(if name == "Fs.Exists" { self.as_bool(builder, result) } else { result });
         }
         if name == "Sys.OsArgs" || name == "Os.Args" {
             return self
@@ -2834,10 +2948,11 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.json_type, &[slot])
                 .ok_or_else(|| "AOT `json.type` returned no value".to_string());
         }
-        if name == "Json.Stringify" {
+        if matches!(name, "Json.Stringify" | "Json.Pretty") {
+            let encoder = if name == "Json.Pretty" { self.runtime.json_pretty } else { self.runtime.json_stringify };
             let slot = self.expr(builder, state, &args[0])?;
             return self
-                .call_runtime(builder, self.runtime.json_stringify, &[slot])
+                .call_runtime(builder, encoder, &[slot])
                 .ok_or_else(|| "AOT `json.stringify` returned no value".to_string());
         }
         if name == "Json.Set" {
@@ -2884,13 +2999,16 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.json_as_f64, &[v])
                 .ok_or_else(|| "AOT `json.as_f64` returned no value".to_string());
         }
-        if name == "Json.Has" {
+        if matches!(name, "Json.Has" | "Json.Remove") {
             let doc = self.expr(builder, state, &args[0])?;
             let key = self.expr(builder, state, &args[1])?;
-            let one = builder.ins().iconst(types::I64, 1);
+            if name == "Json.Remove" {
+                self.call_runtime(builder, self.runtime.json_remove, &[doc, key]);
+                return Ok(builder.ins().iconst(types::I64, 0));
+            }
             return self
-                .call_runtime(builder, self.runtime.map_has, &[doc, key, one])
-                .ok_or_else(|| "AOT map_has returned no value".to_string());
+                .call_runtime(builder, self.runtime.json_has_path, &[doc, key])
+                .ok_or_else(|| "AOT json_has_path returned no value".to_string());
         }
         if name == "Json.Keys" {
             let doc = self.expr(builder, state, &args[0])?;
@@ -2898,11 +3016,19 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.map_keys, &[doc])
                 .ok_or_else(|| "AOT map_keys returned no value".to_string());
         }
-        if name == "Math.Imin" || name == "Math.IminI64" {
+        if name == "Math.Pi" {
+            return Ok(builder.ins().f64const(std::f64::consts::PI));
+        }
+        if name == "Math.Iabs" {
+            let a = self.expr(builder, state, &args[0])?;
+            return Ok(builder.ins().iabs(a));
+        }
+        if matches!(name, "Math.Imin" | "Math.IminI64" | "Math.Imax") {
             let a = self.expr(builder, state, &args[0])?;
             let b = self.expr(builder, state, &args[1])?;
-            let lt = builder.ins().icmp(IntCC::SignedLessThan, a, b);
-            return Ok(builder.ins().select(lt, a, b));
+            let cmp = if name == "Math.Imax" { IntCC::SignedGreaterThan } else { IntCC::SignedLessThan };
+            let pick_a = builder.ins().icmp(cmp, a, b);
+            return Ok(builder.ins().select(pick_a, a, b));
         }
         if name == "Json.AsBool" {
             let v = self.expr(builder, state, &args[0])?;
@@ -3055,18 +3181,23 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[value])
                 .ok_or_else(|| format!("AOT `{}` returned no value", name));
         }
-        if name == "Math.Pow" {
-            let a = self.expr(builder, state, &args[0])?;
-            let b = self.expr(builder, state, &args[1])?;
-            return self
-                .call_runtime(builder, self.runtime.math_pow, &[a, b])
-                .ok_or_else(|| "AOT `math.pow` returned no value".to_string());
-        }
-        if name == "Math.Log" {
-            let a = self.expr(builder, state, &args[0])?;
-            return self
-                .call_runtime(builder, self.runtime.math_log, &[a])
-                .ok_or_else(|| "AOT `math.log` returned no value".to_string());
+        if let Some(&id) = name.strip_prefix("Math.").and_then(|m| self.runtime.math.get(m)) {
+            let mut operands = Vec::with_capacity(args.len());
+            for arg in args {
+                let value = self.expr(builder, state, arg)?;
+                // Checked literals can already be annotated float while the IR
+                // value is still an integer constant. Convert the emitted value.
+                let number = if builder.func.dfg.value_type(value) == types::F64 {
+                    value
+                } else if matches!(self.expr_type(arg.id)?, Type::UInt(_)) {
+                    builder.ins().fcvt_from_uint(types::F64, value)
+                } else {
+                    builder.ins().fcvt_from_sint(types::F64, value)
+                };
+                operands.push(number);
+            }
+            return self.call_runtime(builder, id, &operands)
+                .ok_or_else(|| format!("AOT {name} returned no value"));
         }
         if matches!(
             name,
@@ -3224,9 +3355,15 @@ impl<'a> AotCompiler<'a> {
         lhs_ty: &Type,
         op: BinOp,
         rhs: Value,
-        _rhs_ty: &Type,
+        rhs_ty: &Type,
         inplace: bool,
     ) -> Result<Value, String> {
+        // Stored booleans occupy an ABI slot; boolean literals are I8.
+        let (lhs, rhs) = if matches!(lhs_ty, Type::Bool) && matches!(rhs_ty, Type::Bool) {
+            (self.as_bool(builder, lhs), self.as_bool(builder, rhs))
+        } else {
+            (lhs, rhs)
+        };
         if matches!(lhs_ty, Type::Str) {
             return self.string_binary(builder, lhs, op, rhs, inplace);
         }
@@ -3793,9 +3930,10 @@ fn annotation_is_skip(name: &str) -> bool {
 
 /// Mirror `wang_core::testing`'s selection rules: `@test`/`@Test` annotated,
 /// no parameters, non-extern, with a body; `@skip`/`@ignore` excluded.
-fn select_tests(program: &CheckedProject) -> Vec<(String, String)> {
+pub fn select_tests(program: &CheckedProject, filter: Option<&str>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for meta in &program.reflection.functions {
+        if filter.is_some_and(|part| !meta.name.contains(part)) { continue; }
         if !meta.annotations.iter().any(|a| annotation_is_test(&a.name)) {
             continue;
         }
@@ -3823,7 +3961,12 @@ fn select_tests(program: &CheckedProject) -> Vec<(String, String)> {
 /// [`AotErrorKind::UnsupportedFeature`]; there is no silent interpreter
 /// fallback.
 pub fn build_test_bin(build: &Build, out_dir: &Path) -> Result<PathBuf, AotError> {
-    let entries = select_tests(&build.program);
+    build_selected_tests(build, out_dir, None)
+}
+
+/// Only selected roots and their transitive callees enter the test binary.
+pub fn build_selected_tests(build: &Build, out_dir: &Path, filter: Option<&str>) -> Result<PathBuf, AotError> {
+    let entries = select_tests(&build.program, filter);
     if entries.is_empty() {
         return Err(AotError::config("no eligible `@test` functions found"));
     }

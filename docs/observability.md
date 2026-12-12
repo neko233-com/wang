@@ -140,5 +140,5 @@ Serialized payload (single line, pretty-printed here):
 ## Related
 
 - [`pprof.md`](pprof.md) — `wang pprof` usage and sampling semantics
-- [`runtime-analysis`](../agent-rule/specs/runtime-analysis/spec.md) — `wang analysis` heap/stack snapshots
+- [`runtime-analysis`](../openspec/specs/runtime-analysis/spec.md) — `wang analysis` heap/stack snapshots
 - [`libraries.md`](libraries.md) — official library list (`wang-otel`, `wang-prometheus`)

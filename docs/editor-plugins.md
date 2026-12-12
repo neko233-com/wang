@@ -1,0 +1,44 @@
+# Wang 编辑器与网页 API
+
+四个仓库是 Wang 主仓的一部分，使用 Git 子模块锁定源码。它们不放在 `libraries/`。已有克隆在主仓根目录执行：
+
+```powershell
+git submodule sync --recursive
+git submodule update --init --recursive
+git submodule status
+```
+
+| 用户入口 | 安装方式 | 可用范围 |
+|---|---|---|
+| [Rider / IntelliJ IDEA](https://github.com/neko233-com/wang-jetbrains) | Settings → Plugins → 齿轮 → Install Plugin from Disk，选 `wang-jetbrains-版本.zip`，不用解压 | 平台 262+，启用 TextMate Bundles；Tools / 编辑器右键 / Find Action 提供格式化、定义、文件内引用和局部重命名 |
+| [VS Code](https://github.com/neko233-com/wang-vscode) | Extensions → Install from VSIX，选 `wang-lang-版本.vsix` | F12 定义、Shift+F12 引用、F2 局部重命名、悬停、大纲、格式化 |
+| [OpenIDEA](https://github.com/neko233-com/wang-openidea) | Settings → Plugins → Install Plugin from Package File，选 `.oiplugin`；Code Style → Formatter → Plugin Formatters 选 Wang | 插件 API 1.21+，独立 Wasm 组件；语法高亮、定义、悬停、引用高亮、局部重命名、整篇格式化。不是 Open VSX |
+| [TypeScript](https://github.com/neko233-com/wang-typescript) | `npm install ./build/editors/1.0.0/neko233-com-wang-1.0.0.tgz`（按版本替换） | 浏览器及 Node ESM。用 `createWang(bytes)` 加载包内的 `dist/wang.wasm`，提供 highlight / symbols / symbolAt / definition / references / rename / format |
+
+**Rider 优先。** 先在终端验证 `wang editor --help`，确认安装的是本次构建或更新版本的 CLI。未加入 PATH 时，在启动 IDE 之前把环境变量 `WANG_CLI` 设为 wang.exe 绝对路径。插件动作可在 Keymap 自行绑定按键，不接管 ReSharper 全局快捷键。VS Code 可用机器级 `wang.executablePath`，未配置且 PATH 找不到 CLI 时使用内嵌格式化器。网页和 OpenIDEA 不需要启动子进程。编辑器 Wasm 桥接为 [experimental]，不是运行 Wang 游戏的宿主。
+
+## 格式和符号约定
+
+- 唯一基准为 [formatter.rs](../crates/wang-core/src/formatter.rs)。四空格、去行尾空白、合并多余空行，不重排 import，不重写表达式，不修改多行字符串内部内容。格式化前后均解析；不通过时不写回。仅整篇格式化。
+- [editor.rs](../crates/wang-core/src/editor.rs) 直接处理内存快照，不执行项目、下载依赖或调用构建钩子。按声明、块作用域、类型和部分已知接收者解析。输入语法不完整时保留词法高亮，不提供假位置。
+- 命令 `wang editor --offset N [--rename NAME]` 从 stdin 读源码。起点为 0，单位 UTF-16，必须落在符号内。输出一行：种类、名称、声明起点、各引用起点（制表符分隔）。失败退出非零；命令仅验证候选名、返回位置，不直接改文件。
+- 重命名只改当前绑定及其使用，包括字符串插值，不动注释、普通字符串或被遮蔽的同名变量。保守拒绝文件中已出现的其他标识符、保留名和关键字。跨文件引用、重命名公开 API、提取方法、移动类、完整 LSP、语义补全和实时诊断均为 [planned]。
+- Rider / VS Code 共用 `source.wang`，包括类型全称、类、枚举、接口、函数声明和调用、字段、注解、数字、注释、原始字符串、插值。正则高亮不表示已完成类型推断。
+
+## 构建、验证和更新
+
+使用 pwsh 7.4+、稳定 Rust、Node 22+、npm、JDK 25+ 和 Rider 安装根目录（含 product-info.json、lib 和 plugins）。Windows 还需 MSVC 和 Windows SDK。构建脚本从指定的 OpenIDEA 提交获取 SDK 并校验 SHA256；更新 SDK 时同时审查 API、版本限制、提交号及校验值。
+
+```powershell
+rustup target add wasm32-wasip2 wasm32-unknown-unknown
+cargo test -p wang-core --lib editor::
+pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"
+```
+
+输出在 `build/editors/<工作区版本>/`。脚本用真实 Wang CLI 测试 Rider、VS Code 桥接，运行 OpenIDEA 单元测试、TypeScript Wasm 测试并验证包结构。手动验收：打开 `examples/hello.wang`，从 total 使用处跳到声明，重命名后检查字符串插值、撤销，再对语法错误输入执行格式化，原文应不变。
+
+[插件工作流](../.github/workflows/editors.yml) 在相关变更及每周检查时按最新稳定版 Rider SDK 编译；Dependabot 每周检查 gitlink 并提出更新 PR，不自动合并。维护者先推子仓库，再提交主仓 gitlink。CLI 与包的发行版本来自根 Cargo 元数据。发布流程把四种包及 `updatePlugins.xml` 加入同一份草稿和校验清单，不自动公开。
+
+JetBrains [自定义更新源](https://plugins.jetbrains.com/docs/intellij/custom-plugin-repository.html) 必须先有公开 HTTPS 索引和对应 ZIP。维护者发布并设为 Latest 后，确认 `https://github.com/neko233-com/wang/releases/latest/download/updatePlugins.xml` 可访问，再添加到 Manage Plugin Repositories。是否自动安装由 IDE 设置决定。磁盘安装不等于已订阅。VS Code、OpenIDEA 和 npm 目前按版本手动安装，未接入市场自动发布。不得把本地打包、CI 或生成索引写成已上架。
+
+GitHub 统计与 IDE 识别相互独立。按 [Linguist 贡献规则](https://github.com/github-linguist/linguist/blob/main/CONTRIBUTING.md#language-extension-and-filename-usage-requirements)，常规源码扩展名需要过去一年索引至少 2,000 个非 fork 公开文件，且分布于不同作者和项目。达到门槛后再准备语言元数据、样本与 TextMate 语法；不以批量生成文件凑数。

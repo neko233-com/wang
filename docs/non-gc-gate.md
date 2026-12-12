@@ -1,7 +1,7 @@
 # non-gc-gate — Wang 非 GC 现状证据
 
 > 本页是**现状 survey**，不是“完整 0-GC 证明”。所有数字来自 `target/debug/wang.exe` 实跑，不是规格推断。
-> 状态口径沿用 `agent-rule/specs/`：`[implemented]` / `[partial]` / `[planned]` / `[removed]` / `[blocked]`。
+> 状态口径沿用 `openspec/specs/`：`[implemented]` / `[partial]` / `[planned]` / `[removed]` / `[blocked]`。
 > 采集脚本：`scripts/non_gc_gate.ps1`。脚本只读仓库、不写 git、不写入仓库；所有 fixture / 构建产物 / 原始日志写 `%TEMP%\nongc_gate`，每次运行先清空（幂等）。
 
 ## 1. 复现命令
@@ -90,7 +90,7 @@ gap probes:
 | `arena { }` 作用域（N2） | `[planned]` | 语法解析失败。**注意区分**：运行时 `Arena.Begin()/alloc()/end()` builtin 已能在解释器跑（`docs/ownership.md`），但那是 API，不是语句级 arena 区域；AOT 侧 docs 标 partial，weak 死亡路径 / arc 跨线程 `[unsupported]`。 |
 | 零隐式分配检查（N3）、值类型（N4）、边界深拷贝（N5） | `[planned]` | 无 `E_ALLOC_IN_NOGC`，无 `wang bench --alloc` 实测。 |
 | 每帧确定性 / 双模式 parity（N6/N7） | `[planned]` | 未验证；本脚本不跑帧基准。 |
-| 所有权全面落地 | `[partial]` | `--ownership` 只做 v0 移动/use-after-move 静态检查；`take` / `clone` / `var` 参数修饰 / `E_BORROW_ESCAPE` 未触发。见 `agent-rule/specs/gc-free-mode/spec.md` N8/N9、`docs/ownership-model.md` §6。 |
+| 所有权全面落地 | `[partial]` | `--ownership` 只做 v0 移动/use-after-move 静态检查；`take` / `clone` / `var` 参数修饰 / `E_BORROW_ESCAPE` 未触发。见 `openspec/specs/gc-free-mode/spec.md` N8/N9、`docs/ownership-model.md` §6。 |
 | ownership-memory S1–S3 | `[planned]` | S1 显式句柄已落地（`rc/arc/weak/arena`），但分层内存、借用与跨模块移交、模块卸载 arena 整体释放仍 `[planned]`。 |
 | AOT heap 遥测 | `[blocked]` | `wang analysis` 只接解释器；AOT/wasm 无端点，无法在 native 侧复现第 5 条计数。 |
 
@@ -98,7 +98,7 @@ gap probes:
 
 ## 5. 口径冲突（诚实标注，未替任何一方背书）
 
-- `docs/aot.md` §GC、`docs/parity.md` C20、`agent-rule/specs/gc-memory/spec.md` R3 仍写 wang2cpp 后端“保留旧 `w_gc_collect` trial-deletion，属 `[blocked]` 待对齐”；但本脚本在当前 checkout 里 `rg` 扫 `crates/` 与全仓源码文件类型均 **0 命中**。两者不矛盾：文档描述的是后端对齐状态，源码扫描只证明当前源码里没有这些符号。**未验证** wang2cpp 产物二进制是否仍含 collector 符号，因此不把该 `[blocked]` 改成 PASS。
+- `docs/aot.md` §GC、`docs/parity.md` C20、`openspec/specs/gc-memory/spec.md` R3 仍写 wang2cpp 后端“保留旧 `w_gc_collect` trial-deletion，属 `[blocked]` 待对齐”；但本脚本在当前 checkout 里 `rg` 扫 `crates/` 与全仓源码文件类型均 **0 命中**。两者不矛盾：文档描述的是后端对齐状态，源码扫描只证明当前源码里没有这些符号。**未验证** wang2cpp 产物二进制是否仍含 collector 符号，因此不把该 `[blocked]` 改成 PASS。
 - `BlackEngine/AGENTS.md` 写“AOT 不支持顶层 `var` 全局”（指代历史踩坑：全局 XOR 表 lazy 初始化在 native 下每次重建）。当前 `target/debug/wang.exe` 实测 scalar 与 `List` 两种顶层 `var` 都与解释器输出一致。可能是已修复，也可能是触发条件不同；本页只报实测，不断言该文档过时。
 
 ## 6. 未验证 / [blocked] 清单
@@ -110,9 +110,9 @@ gap probes:
 
 ## 7. 相关规格
 
-- `agent-rule/specs/gc-memory/spec.md`（R1/R2 implemented；R3/R5 removed）
-- `agent-rule/specs/gc-free-mode/spec.md`（N1–N7 planned；N8 partial）
-- `agent-rule/specs/ownership-memory/spec.md`（S1 显式句柄 implemented；其余 planned）
+- `openspec/specs/gc-memory/spec.md`（R1/R2 implemented；R3/R5 removed）
+- `openspec/specs/gc-free-mode/spec.md`（N1–N7 planned；N8 partial）
+- `openspec/specs/ownership-memory/spec.md`（S1 显式句柄 implemented；其余 planned）
 - `docs/ownership.md`、`docs/ownership-model.md`、`docs/analysis.md`
 - `crates/wang-core/src/value.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`
 - `examples/gc.wang`、`examples/ownership_arena.wang`

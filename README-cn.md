@@ -6,8 +6,9 @@ Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本�
 
 - 官网与下载：[wang.neko233.com](https://wang.neko233.com)
 - 新手教程：[wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
+- [编辑器与 TypeScript API](docs/editor-plugins.md)：Rider / IntelliJ IDEA、VS Code、OpenIDEA。使用 `git submodule update --init --recursive` 获取锁定源码。支持单文档跳转和局部重命名，不是项目级 LSP。
 
-> 状态：`v1.0.0`。解释器、native AOT、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、工作区工程、嵌入 C ABI、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。Wasm bundle 是可选实验目标（`[experimental]`），本轮不作为主推路径维护。标 `[planned]` / `[partial]` / `[blocked]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
+> 语言与工具链版本：**1.0.0**。[稳定性验收](PLAN.md)尚未通过，版本号不代表已发布。解释器、native AOT、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、工作区工程、嵌入 C ABI、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。Wasm bundle 是可选实验目标（`[experimental]`），本轮不作为主推路径维护。标 `[planned]` / `[partial]` / `[blocked]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
 
 ## 为什么要有 Wang
 
@@ -31,7 +32,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 - 面向桌面与移动端的 AOT 原生二进制，运行时体积小。
 - 解释器 + `.wanglib` 支撑开发期热重载与业务层热修复。
 - Java 风格注解可标在 class / field / method / global 上，`reflect.*` 在运行时读取，用于对象注册、序列化、UI 绑定、编辑器工具。
-- UI/GPU 层不污染语言核心：独立仓库 [`wangui`](https://github.com/neko233-com/wangui) 提供即时模式 framebuffer UI；Wang 宿主绑定仍为 `[planned]`。
+- UI/GPU 不进入语言核心。BlackEngine-Editor 使用独立的纯 Wang 库 `wang-gui`，已验证 Windows x64 原生 AOT。
 - iOS/Android 打包目标与平台合规是语言的一级设计约束，不是事后补丁。
 
 ### 2. 游戏后端
@@ -376,7 +377,7 @@ Release 构建 AOT（`--backend native --no-plugins`）与同机 Go 对比；完
 
 ## UI 与 GPU
 
-UI 层刻意不放进 `wang-core`。[`wangui`](https://github.com/neko233-com/wangui) 是独立 Rust crate，提供 32-bit framebuffer、即时模式图元、按钮、标签、60 fps 窗口循环；已有 demo 与 Windows/Linux/macOS CI。Wang 宿主绑定与 wgpu/WebGPU 后端为 `[planned]`。
+UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、虚拟检索和 GPU 后端全用 Wang，通过系统 FFI 调用 Win32 与 OpenGL。macOS、Linux 后端仍为 `[planned]`。不要与早期 Rust 实验混淆。[`wangui`](https://github.com/neko233-com/wangui) 是独立 Rust crate，提供 32-bit framebuffer、即时模式图元、按钮、标签、60 fps 窗口循环；已有 demo 与 Windows/Linux/macOS CI。Wang 宿主绑定与 wgpu/WebGPU 后端为 `[planned]`。
 
 目标是做一个 MyGo 精神的小型、可 hack 官方 UI/GPU 库：足够做工具和游戏 UI，但不把语言运行时变成引擎。
 
@@ -575,11 +576,11 @@ wang/
 ├── examples/                   # hello、tour、class、coroutine、mn、linq、thread、tests、async、gc、interface、logging、ws...
 ├── docs/                       # 语言参考、stdlib、AOT、Wasm、热更、打包...
 ├── libraries/                  # 清单 + 独立官方库仓库（非 submodule）
-├── agent-rule/                   # capability 规格 + change 提案
+├── openspec/                   # capability 规格 + change 提案
 ├── site/                       # 官网、文档页、Wasm playground
 ├── scripts/                    # 安装器、站点构建/部署、AOT 验证
 ├── deploy/                     # Cloudflare Worker 静态资产配置
-└── editors/                    # VS Code 语法高亮
+└── editors/                    # Rider / IDEA、VS Code、OpenIDEA 和 TypeScript
 ```
 
 ## 最小示例
@@ -614,19 +615,17 @@ fn main() {
 
 ## 状态与路线图
 
-权威计划见 `PLAN.md`，条目化路线图见 `docs/roadmap.md`。优先级：
+见 [1.0.0 稳定性计划](PLAN.md)与[逐项缺口清单](docs/roadmap.md)。语言版本取自 Cargo workspace，不是业务包版本或插件 ABI。
 
-1. **AOT 宿主硬化**：给内嵌 `wang_host` 负载补签名、收紧 ABI 校验与活跃帧安全切换。桌面 `.wanglib` 装载与 watch 替换已可在单一 AOT 可执行文件内工作。
-2. **无 GC 压力的 async**：无分配状态机、调度器、取消、超时、结构化生命周期。
-3. **语言完整性**：用户泛型、闭包/一等函数、`enum`/`match`、`Result`/`Option`、错误处理。
-4. **标准库深度**：HTTP 路由/streaming、自动 mock 生成、Argon2/bcrypt 适配、流式压缩、`bytes` 类型、AOT 的 TLS `https://` / `wss://`。
-5. **引擎/UI**：`wangui` 的 Wang 绑定、wgpu/WebGPU、移动端 surface。
-6. **移动端**：编译现有 JNI/Swift 桥接，补值编组，并保持热更模型合规。
-7. **质量**：更多回归测试；树准备好后把 Rust 格式化/clippy 收紧为门禁。
+1. 恢复可重建环境，修复格式化崩溃，拦截不完整的测试结果。
+2. 补齐原生覆盖缺口，逐项比较解释器、Cranelift 与 wang2cpp 的输出、诊断和状态。
+3. 验证内存、并发、带负载热更、宿主隔离及目标平台的打包和回滚。
+
+语言扩展和引擎演进单独规划，不替代稳定性验收。
 
 ## 已知限制（不要忽略）
 
-- `1.0.0` 交付本文所述解释器、AOT 子集、嵌入 ABI 与工具链；它不是生产引擎，下列若干后端面仍是 `[planned]` / `[partial]`。
+- `1.0.0` 工作区包含本文所述解释器、AOT 子集、嵌入 ABI 与工具链；它不是生产引擎，下列若干后端面仍是 `[planned]` / `[partial]`。
 - AOT 暂不支持 HTTPS、`wss://` 与 TLS 版 `http.serve`；这些会显式报错。AOT 已支持 `net.tcp_*` / `net.udp_*`、`ws.listen` / `ws.accept` / `ws.connect`（`ws://`）/ `ws.send` / `ws.recv`、`http://` 的 `http.get` / `http.post`、`http.serve`（字面量端口 + 同程序 handler），以及 `uuid.*`、`crypto.*`、`compress.*` 往返（stored DEFLATE）。
 - Wasm 没有网络，也没有并行调度；`wang func` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
 - `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
@@ -655,10 +654,10 @@ fn main() {
 - `docs/hot-reload.md` — watch 热重载与 `.wanglib` 替换。
 - `docs/cross-compilation.md` — 六目标发布矩阵。
 - `docs/self-check.md` — 最近一次深度自检与剩余缺口。
-- `agent-rule/project.md` — 范围、约束、capability 地图。
-- `agent-rule/specs/<capability>/spec.md` — 规范行为。
-- `agent-rule/specs/stdlib-platform/spec.md` — UUID/密码学/压缩/HTTP 签名与平台边界。
-- `agent-rule/specs/aot-plugin-host/spec.md` — AOT 宿主插件契约（桌面运行时已实现，硬化待补）。
+- `openspec/project.md` — 范围、约束、capability 地图。
+- `openspec/specs/<capability>/spec.md` — 规范行为。
+- `openspec/specs/stdlib-platform/spec.md` — UUID/密码学/压缩/HTTP 签名与平台边界。
+- `openspec/specs/aot-plugin-host/spec.md` — AOT 宿主插件契约（桌面运行时已实现，硬化待补）。
 
 ## License
 

@@ -1521,118 +1521,109 @@ int64_t wang_json_pretty(int64_t slot) {
 
 /* ---- path-aware get: supports `a.b[i].c` ---- */
 
-static slot_t t_path_map_get(slot_t cur, const char *key, int64_t n) {
-    WangMap *m = (WangMap *)(intptr_t)cur;
-    if (m == 0) {
-        return 0;
+/* One-token lookahead distinguishes a missing intermediate path (no-op on
+ * remove) from an invalid final index. Key views borrow the input string;
+ * no allocation, and an explicit hit check preserves present JSON nulls. */
+typedef struct {
+    TWangStr key;
+    uint64_t index;
+    int indexed;
+} TPathPart;
+
+static int t_path_index(const char *p, int64_t n, uint64_t *out) {
+    uint64_t v = 0;
+    if (n && *p == '+') { ++p; --n; }
+    if (!n) return 0;
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned digit = (unsigned)(p[i] - '0');
+        if (digit > 9 || v > (~(uint64_t)0 - digit) / 10) return 0;
+        v = v * 10 + digit;
     }
-    for (int64_t i = 0; i < m->len; ++i) {
-        TWangStr *ks = (TWangStr *)(intptr_t)m->entries[i].key;
-        if (ks == 0) {
-            continue;
+    *out = v;
+    return 1;
+}
+
+static int t_path_next(TWangStr *path, int64_t *offset, TPathPart *part) {
+    if (!path || !path->data) return 0;
+    char *p = path->data;
+    int64_t n = (int64_t)path->len, i = *offset;
+    while (i < n) {
+        if (p[i] == '.') { ++i; continue; }
+        if (p[i] == '[') {
+            int64_t start = ++i;
+            while (i < n && p[i] != ']') ++i;
+            int64_t end = i;
+            if (i < n) ++i;
+            while (start < end && (p[start] == ' ' || (p[start] >= 9 && p[start] <= 13))) ++start;
+            while (end > start && (p[end-1] == ' ' || (p[end-1] >= 9 && p[end-1] <= 13))) --end;
+            if (!t_path_index(p + start, end - start, &part->index)) continue;
+            part->indexed = 1;
+        } else {
+            int64_t start = i;
+            while (i < n && p[i] != '.' && p[i] != '[') ++i;
+            part->key.data = p + start;
+            part->key.len = part->key.cap = i - start;
+            part->indexed = i == n && t_path_index(p + start, i - start, &part->index);
         }
-        if ((int64_t)ks->len == n) {
-            int64_t eq = 1;
-#if defined(WANG_FREESTANDING)
-            for (int64_t k = 0; k < n; ++k) {
-                if (ks->data[k] != key[k]) { eq = 0; break; }
-            }
-#else
-            if (memcmp(ks->data, key, (size_t)n) != 0) { eq = 0; }
-#endif
-            if (eq) {
-                return m->entries[i].val;
-            }
-        }
+        *offset = i;
+        return 1;
     }
     return 0;
 }
 
-slot_t wang_json_get_path(int64_t doc, int64_t key_handle) {
-    TWangStr *k = (TWangStr *)(intptr_t)key_handle;
-    slot_t cur = (slot_t)doc;
-    if (k == 0 || k->data == 0) {
-        return cur;
+enum { T_PATH_GET, T_PATH_HAS, T_PATH_REMOVE };
+extern void wang_fail(const char *ptr, int64_t len);
+#define T_PATH_ERROR(msg) do { wang_fail(msg, sizeof(msg)-1); return 0; } while (0)
+
+static slot_t t_path_walk(slot_t cur, TWangStr *path, int op) {
+    int64_t offset = 0;
+    TPathPart part = {0}, next = {0};
+    if (!t_path_next(path, &offset, &part)) {
+        if (op == T_PATH_REMOVE) T_PATH_ERROR("cannot remove the root json value");
+        return op == T_PATH_HAS ? 1 : cur;
     }
-    const char *p = k->data;
-    int64_t n = (int64_t)k->len;
-    int64_t i = 0;
-    while (i < n) {
-        if (p[i] == '.') {
-            ++i;
-            continue;
-        }
-        if (p[i] == '[') {
-            ++i;
-            int64_t idx = 0;
-            while (i < n && p[i] >= '0' && p[i] <= '9') {
-                idx = idx * 10 + (p[i] - '0');
-                ++i;
+    for (;;) {
+        int more = t_path_next(path, &offset, &next);
+        int remove = op == T_PATH_REMOVE && !more;
+        if (part.indexed) {
+            if (t_json_kind(cur) != T_JSON_ARRAY) {
+                if (remove) T_PATH_ERROR("json path parent is not an array");
+                return 0;
             }
-            if (i < n && p[i] == ']') {
-                ++i;
+            if (part.index >= (uint64_t)wang_list_len(cur)) {
+                if (remove) T_PATH_ERROR("json array index out of bounds");
+                return 0;
             }
-            cur = wang_list_get((int64_t)cur, idx);
-            continue;
+            if (remove) return wang_list_remove(cur, (int64_t)part.index);
+            cur = wang_list_get(cur, (int64_t)part.index);
+        } else {
+            if (t_json_kind(cur) != T_JSON_OBJECT) {
+                if (remove) T_PATH_ERROR("json path parent is not an object");
+                return 0;
+            }
+            slot_t key = (slot_t)(intptr_t)&part.key;
+            if (remove) return wang_map_remove(cur, key, 1);
+            WangMap *m = (WangMap *)(intptr_t)cur;
+            int hit = t_map_find(m, key, 1);
+            if (hit < 0) return 0;
+            cur = m->entries[hit].val;
         }
-        int64_t start = i;
-        while (i < n && p[i] != '.' && p[i] != '[') {
-            ++i;
-        }
-        cur = t_path_map_get(cur, p + start, i - start);
+        if (!more) return op == T_PATH_HAS ? 1 : cur;
+        part = next;
     }
-    return cur;
+}
+#undef T_PATH_ERROR
+
+slot_t wang_json_get_path(int64_t doc, int64_t key) {
+    return t_path_walk(doc, (TWangStr *)(intptr_t)key, T_PATH_GET);
 }
 
-int64_t wang_json_has_path(int64_t doc, int64_t key_handle) {
-    TWangStr *k = (TWangStr *)(intptr_t)key_handle;
-    slot_t cur = (slot_t)doc;
-    int64_t i = 0;
-    int64_t n;
-    const char *p;
-    if (k == 0 || k->data == 0) {
-        return 0;
-    }
-    p = k->data;
-    n = (int64_t)k->len;
-    while (i < n) {
-        if (p[i] == '.') {
-            ++i;
-            continue;
-        }
-        if (p[i] == '[') {
-            int64_t idx = 0;
-            ++i;
-            while (i < n && p[i] >= '0' && p[i] <= '9') {
-                idx = idx * 10 + (p[i] - '0');
-                ++i;
-            }
-            if (i < n && p[i] == ']') {
-                ++i;
-            }
-            if (t_json_kind(cur) != T_JSON_ARRAY || idx >= wang_list_len((int64_t)cur)) {
-                return 0;
-            }
-            cur = wang_list_get((int64_t)cur, idx);
-            continue;
-        }
-        {
-            int64_t start = i;
-            TWangStr *sk;
-            while (i < n && p[i] != '.' && p[i] != '[') {
-                ++i;
-            }
-            if (t_json_kind(cur) != T_JSON_OBJECT) {
-                return 0;
-            }
-            sk = t_wstr_new(p + start, i - start);
-            if (!wang_map_has((int64_t)cur, (slot_t)(intptr_t)sk, 1)) {
-                return 0;
-            }
-            cur = wang_map_get((int64_t)cur, (slot_t)(intptr_t)sk, 1);
-        }
-    }
-    return 1;
+int64_t wang_json_has_path(int64_t doc, int64_t key) {
+    return t_path_walk(doc, (TWangStr *)(intptr_t)key, T_PATH_HAS);
+}
+
+int64_t wang_json_remove(int64_t doc, int64_t key) {
+    return t_path_walk(doc, (TWangStr *)(intptr_t)key, T_PATH_REMOVE);
 }
 
 slot_t wang_json_get(int64_t doc, int64_t key) {
@@ -1724,64 +1715,6 @@ void wang_json_set(int64_t doc, int64_t key, slot_t val) {
             }
         }
     }
-}
-
-int64_t wang_json_remove(int64_t doc, int64_t key) {
-    TWangStr *k = (TWangStr *)(intptr_t)key;
-    slot_t cur = (slot_t)doc;
-    slot_t parent = cur;
-    int64_t mode = 0; /* 0 none, 1 map key, 2 list index */
-    int64_t key_start = 0;
-    int64_t key_len = 0;
-    int64_t list_idx = 0;
-    int64_t i = 0;
-    int64_t n;
-    const char *p;
-    if (k == 0 || k->data == 0) {
-        return 0;
-    }
-    p = k->data;
-    n = (int64_t)k->len;
-    while (i < n) {
-        if (p[i] == '.') {
-            ++i;
-            continue;
-        }
-        parent = cur;
-        if (p[i] == '[') {
-            int64_t idx = 0;
-            ++i;
-            while (i < n && p[i] >= '0' && p[i] <= '9') {
-                idx = idx * 10 + (p[i] - '0');
-                ++i;
-            }
-            if (i < n && p[i] == ']') {
-                ++i;
-            }
-            cur = wang_list_get((int64_t)cur, idx);
-            mode = 2;
-            list_idx = idx;
-            continue;
-        }
-        {
-            int64_t start = i;
-            while (i < n && p[i] != '.' && p[i] != '[') {
-                ++i;
-            }
-            cur = t_path_map_get(cur, p + start, i - start);
-            mode = 1;
-            key_start = start;
-            key_len = i - start;
-        }
-    }
-    if (mode == 1) {
-        TWangStr *rk = t_wstr_new(p + key_start, key_len);
-        return (int64_t)wang_map_remove((int64_t)parent, (slot_t)(intptr_t)rk, 1);
-    }
-    if (mode == 2) {
-        return (int64_t)wang_list_remove((int64_t)parent, list_idx);
-    }
-    return 0;
 }
 
 int64_t wang_yaml_parse(int64_t str_handle) {
@@ -2045,54 +1978,51 @@ int64_t wang_str_replace(int64_t h, int64_t old, int64_t new) {
     if (s == 0 || so == 0 || sn == 0 || so->len == 0) {
         return h;
     }
-    /* Build into a growable CRT buffer; freestanding uses a fixed 4 KiB. */
-#if defined(WANG_FREESTANDING)
-    char out[4096];
-    int64_t cap = 4096;
-#else
-    size_t cap = (size_t)s->len + 1;
-    char *out = (char *)malloc(cap);
-#endif
-    int64_t olen = (int64_t)so->len;
-    int64_t nlen = (int64_t)sn->len;
-    int64_t w = 0;
+    /* Measure the non-overlapping matches first. Write directly to the
+     * result so both runtime modes support multi-page text without a
+     * scratch buffer or any reallocations during copying. */
+    const int64_t slen = (int64_t)s->len;
+    const int64_t olen = (int64_t)so->len;
+    const int64_t nlen = (int64_t)sn->len;
+    int64_t size = slen;
     int64_t i = 0;
-    int64_t slen = (int64_t)s->len;
     while (i < slen) {
         int64_t hit = t_find(s->data + i, slen - i, so->data, olen);
-        if (hit < 0) {
-            int64_t rest = slen - i;
-#if !defined(WANG_FREESTANDING)
-            if ((size_t)w + rest + 1 > cap) {
-                cap = (size_t)(w + rest + 16);
-                out = (char *)realloc(out, cap);
-            }
+        if (hit < 0) break;
+        size -= olen;
+        if (nlen > 0x7ffffffffffffffeLL - size) {
+#if defined(WANG_FREESTANDING)
+            const char msg[] = "Replace result too large";
+            wang_fail(msg, sizeof(msg) - 1);
+            return 0;
+#else
+            abort();
 #endif
-            for (int64_t k = 0; k < rest; ++k) {
-                out[w++] = s->data[i + k];
-            }
-            break;
         }
-        int64_t abs = i + hit;
-        while (i < abs) {
-            out[w++] = s->data[i++];
-        }
-#if !defined(WANG_FREESTANDING)
-        if ((size_t)w + (size_t)nlen + 1 > cap) {
-            cap = (size_t)(w + nlen + 16);
-            out = (char *)realloc(out, cap);
-        }
-#endif
-        for (int64_t k = 0; k < nlen; ++k) {
-            out[w++] = sn->data[k];
-        }
-        i = abs + olen;
+        size += nlen;
+        i += hit + olen;
     }
-    int64_t result = (int64_t)(intptr_t)t_wstr_new(out, w);
-#if !defined(WANG_FREESTANDING)
-    free(out);
+    if (i == 0) return (int64_t)(intptr_t)t_wstr_new(s->data, slen);
+
+    TWangStr *out = t_wstr_new(0, size);
+    if (out == 0) return 0;
+    int64_t w = 0;
+    i = 0;
+    while (i < slen) {
+        int64_t hit = t_find(s->data + i, slen - i, so->data, olen);
+        int64_t gap = hit < 0 ? slen - i : hit;
+#if defined(WANG_FREESTANDING)
+        if (gap) t_copy(out->data + w, s->data + i, (t_u64)gap);
+        if (hit >= 0 && nlen) t_copy(out->data + w + gap, sn->data, (t_u64)nlen);
+#else
+        if (gap) memcpy(out->data + w, s->data + i, (size_t)gap);
+        if (hit >= 0 && nlen) memcpy(out->data + w + gap, sn->data, (size_t)nlen);
 #endif
-    return result;
+        if (hit < 0) break;
+        w += gap + nlen;
+        i += gap + olen;
+    }
+    return (int64_t)(intptr_t)out;
 }
 
 static int t_is_space(char c) {
@@ -2376,9 +2306,9 @@ static void t_sha256(const unsigned char *data, int64_t len, unsigned char out[3
     int64_t rem = len - processed;
     for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
     block[rem] = 0x80;
-    for (int64_t i = rem + 1; i < 56; ++i) block[i] = 0;
+    /* A two-block suffix still contains message bytes beyond offset 55. */
+    for (int64_t i = rem + 1; i < 64; ++i) block[i] = 0;
     if (rem >= 56) {
-        for (int i = 56; i < 64; ++i) block[i] = 0;
         t_sha256_compress(h, block);
         for (int i = 0; i < 56; ++i) block[i] = 0;
     }
@@ -2429,9 +2359,9 @@ static void t_sha1(const unsigned char *data, int64_t len, unsigned char out[20]
     int64_t rem = len - processed;
     for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
     block[rem] = 0x80;
-    for (int64_t i = rem + 1; i < 56; ++i) block[i] = 0;
+    /* A two-block suffix still contains message bytes beyond offset 55. */
+    for (int64_t i = rem + 1; i < 64; ++i) block[i] = 0;
     if (rem >= 56) {
-        for (int i = 56; i < 64; ++i) block[i] = 0;
         t_sha1_compress(h, block);
         for (int i = 0; i < 56; ++i) block[i] = 0;
     }
@@ -3879,7 +3809,8 @@ enum {
     T_SYS_NET_UDP_SEND,
     T_SYS_NET_UDP_RECV,
     T_SYS_FS_SEEK,
-    T_SYS_EXEC
+    T_SYS_EXEC,      /* 61: unwrapped {code,stdout,stderr} */
+    T_FS_EXISTS      /* 62: plain bool, distinct from Sys.FsExists */
 };
 
 #if defined(_WIN32)
@@ -4176,32 +4107,63 @@ static slot_t t_sys_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
  * The child gets CREATE_NO_WINDOW and piped stdout/stderr; both pipes are
  * drained while the process runs so a chatty child cannot deadlock us. */
 
-typedef struct {
-    unsigned long cb;
-    char *lpReserved;
-    char *lpDesktop;
-    char *lpTitle;
-    unsigned long dwX;
-    unsigned long dwY;
-    unsigned long dwXSize;
-    unsigned long dwYSize;
-    unsigned long dwXCountChars;
-    unsigned long dwYCountChars;
-    unsigned long dwFillAttribute;
-    unsigned long dwFlags;
-    unsigned short wShowWindow;
-    unsigned short cbReserved2;
-    unsigned char *lpReserved2;
-    void *hStdInput;
-    void *hStdOutput;
-    void *hStdError;
-} TStartupInfoA;
+typedef unsigned short TWide;
+extern int MultiByteToWideChar(unsigned int cp, unsigned long flags, const char *src,
+                               int bytes, TWide *dst, int chars);
+extern int WideCharToMultiByte(unsigned int cp, unsigned long flags, const TWide *src,
+                               int chars, char *dst, int bytes, const char *fallback, int *used);
+extern unsigned long GetFileAttributesW(const TWide *path);
+extern void *CreateFileW(const TWide *name, unsigned long access, unsigned long share,
+                         void *sec, unsigned long disp, unsigned long flags, void *tmpl);
+
+/* Reject embedded NULs rather than silently truncating a path or argument. */
+static TWide *t_sys_wide(const char *s, int64_t n) {
+    if (!s || n <= 0 || n > 4 * 32767) return 0;
+    for (int64_t i = 0; i < n; ++i) if (!s[i]) return 0;
+    int chars = MultiByteToWideChar(65001, 8, s, (int)n, 0, 0);
+    if (!chars || chars >= 32767) return 0;
+    TWide *w = (TWide *)t_alloc((chars + 1) * sizeof(TWide));
+    if (!w) return 0;
+    if (MultiByteToWideChar(65001, 8, s, (int)n, w, chars) != chars) {
+        t_free(w);
+        return 0;
+    }
+    w[chars] = 0;
+    return w;
+}
+
+/* Legacy Fs.Exists uses Path::exists on the process path. Do not route the
+ * sandboxed fs.exists wrapper here: it needs Sys.FsExists and its envelope. */
+static int t_fs_exists(const TWangStr *s) {
+    TWide *path = s ? t_sys_wide(s->data, (int64_t)s->len) : 0;
+    if (!path) return 0;
+    for (int i = 0; path[i]; ++i) if (path[i] == '/') path[i] = '\\';
+    unsigned long attrs = GetFileAttributesW(path);
+    int found = attrs != T_INVALID_ATTRIBUTES;
+    if (found && (attrs & T_FILE_ATTRIBUTE_REPARSE)) {
+        /* Directory entries also exist for broken links; follow the target. */
+        void *h = CreateFileW(path, 0, 7, 0, 3, 0x02000000 /* BACKUP_SEMANTICS */, 0);
+        found = h != (void *)(intptr_t)-1;
+        if (found) CloseHandle(h);
+    }
+    t_free(path);
+    return found;
+}
 
 typedef struct {
-    void *hProcess;
-    void *hThread;
-    unsigned long dwProcessId;
-    unsigned long dwThreadId;
+    unsigned long cb;
+    TWide *lpReserved, *lpDesktop, *lpTitle;
+    unsigned long dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars;
+    unsigned long dwFillAttribute, dwFlags;
+    unsigned short wShowWindow, cbReserved2;
+    unsigned char *lpReserved2;
+    void *hStdInput, *hStdOutput, *hStdError;
+    void *attributes;
+} TStartupInfoExW;
+
+typedef struct {
+    void *hProcess, *hThread;
+    unsigned long dwProcessId, dwThreadId;
 } TProcessInfo;
 
 typedef struct {
@@ -4212,187 +4174,211 @@ typedef struct {
 
 extern int CreatePipe(void **readp, void **writep, TSecAttr *sa, unsigned long size);
 extern int SetHandleInformation(void *h, unsigned long mask, unsigned long flags);
-extern int CreateProcessA(const char *app, char *cmd, void *psec, void *tsec, int inherit,
-                          unsigned long flags, void *env, const char *cwd,
-                          TStartupInfoA *si, TProcessInfo *pi);
+extern int InitializeProcThreadAttributeList(void *list, unsigned long count, unsigned long flags, t_u64 *size);
+extern int UpdateProcThreadAttribute(void *list, unsigned long flags, t_u64 key,
+                                     void *value, t_u64 size, void *prev, t_u64 *len);
+extern void DeleteProcThreadAttributeList(void *list);
+extern int CreateProcessW(const TWide *app, TWide *cmd, void *psec, void *tsec, int inherit,
+                          unsigned long flags, void *env, const TWide *cwd,
+                          TStartupInfoExW *si, TProcessInfo *pi);
 extern int PeekNamedPipe(void *h, void *buf, unsigned long n, unsigned long *read,
                          unsigned long *avail, unsigned long *left);
 extern unsigned long WaitForSingleObject(void *h, unsigned long ms);
 extern int GetExitCodeProcess(void *h, unsigned long *code);
 
 #define T_EXEC_MAX (16 * 1024 * 1024)
-
 typedef struct {
     char *data;
-    int64_t len;
-    int64_t cap;
+    int64_t len, cap;
+    int failed;
 } TExecBuf;
 
-static void t_exec_buf_init(TExecBuf *b) {
-    b->cap = 4096;
-    b->len = 0;
-    b->data = (char *)t_alloc((t_u64)b->cap);
-    b->data[0] = 0;
-}
-
-static void t_exec_buf_grow(TExecBuf *b, int64_t need) {
-    int64_t ncap;
-    char *nd;
-    if (b->len + need + 1 <= b->cap) {
+static void t_exec_add(TExecBuf *b, const char *src, int64_t n) {
+    if (n <= 0 || b->failed) return;
+    if (n > T_EXEC_MAX - b->len) {
+        b->failed = 1;
         return;
     }
-    ncap = b->cap;
-    while (b->len + need + 1 > ncap) {
-        ncap = ncap * 2;
+    if (b->len + n > b->cap) {
+        int64_t cap = b->cap ? b->cap : 256;
+        while (b->len + n > cap) cap *= 2;
+        char *nd = (char *)t_alloc((t_u64)cap);
+        if (!nd) {
+            b->failed = 1;
+            return;
+        }
+        t_copy(nd, b->data, (t_u64)b->len);
+        t_free(b->data);
+        b->data = nd;
+        b->cap = cap;
     }
-    nd = (char *)t_alloc((t_u64)ncap);
-    t_copy(nd, b->data, (t_u64)b->len);
-    t_free(b->data);
-    b->data = nd;
-    b->cap = ncap;
-}
-
-static void t_exec_buf_add(TExecBuf *b, const char *src, int64_t n) {
-    if (n <= 0) {
-        return;
-    }
-    t_exec_buf_grow(b, n);
     t_copy(b->data + b->len, src, (t_u64)n);
     b->len += n;
-    b->data[b->len] = 0;
 }
 
-static void t_exec_quote(TExecBuf *cmd, const char *s) {
-    int64_t i = 0;
-    t_exec_buf_add(cmd, "\"", 1);
-    while (s[i] != 0) {
+/* Microsoft CRT rules: double a backslash run only before a quote or the
+ * closing delimiter. A literal quote also needs one escaping backslash.
+ * argv[0] follows separate rules; quotes are not legal in an image path. */
+static int t_exec_quote(TExecBuf *cmd, const TWangStr *arg, int image) {
+    if (!arg || arg->len > 4 * 32767 || cmd->len > 4 * 32767) return 0;
+    const char *s = arg->data;
+    int64_t n = (int64_t)arg->len;
+    if (image && (!n || s[n-1] == ' ' || s[n-1] == '.')) return 0;
+    if (image && n >= 4 && (t_sys_eq_ci(s+n-4, ".cmd", 4) || t_sys_eq_ci(s+n-4, ".bat", 4))) {
+        return 0; /* shell scripts do not obey CRT argument quoting */
+    }
+    if (!image) t_exec_add(cmd, " ", 1);
+    t_exec_add(cmd, "\"", 1);
+    int64_t slashes = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        if (!s[i] || (image && s[i] == '"')) return 0;
         if (s[i] == '"') {
-            t_exec_buf_add(cmd, "\\\"", 2);
-        } else {
-            t_exec_buf_add(cmd, s + i, 1);
+            t_exec_add(cmd, s + i - slashes, slashes);
+            t_exec_add(cmd, "\\", 1);
         }
-        ++i;
+        t_exec_add(cmd, s + i, 1);
+        slashes = s[i] == '\\' ? slashes + 1 : 0;
     }
-    t_exec_buf_add(cmd, "\"", 1);
+    if (!image && slashes) t_exec_add(cmd, s + n - slashes, slashes);
+    t_exec_add(cmd, "\"", 1);
+    return !cmd->failed;
 }
 
-static void t_exec_drain(void *h, TExecBuf *b) {
-    char tmp[4096];
-    while (b->len < T_EXEC_MAX) {
-        unsigned long avail = 0;
-        unsigned long got = 0;
-        unsigned long want = 0;
-        if (!PeekNamedPipe(h, 0, 0, 0, &avail, 0) || avail == 0) {
-            return;
-        }
-        want = avail > (unsigned long)sizeof(tmp) ? (unsigned long)sizeof(tmp) : avail;
-        if (!ReadFile(h, tmp, want, &got, 0) || got == 0) {
-            return;
-        }
-        t_exec_buf_add(b, tmp, (int64_t)got);
+/* Capture with explicit byte counts (including embedded NULs). For invalid
+ * UTF-8 use Windows' replacement-character decoding, never the ANSI code page. */
+static slot_t t_exec_text(TExecBuf *b) {
+    if (!b->len || MultiByteToWideChar(65001, 8, b->data, (int)b->len, 0, 0)) {
+        return t_sys_str(b->data, b->len);
     }
+    int chars = MultiByteToWideChar(65001, 0, b->data, (int)b->len, 0, 0);
+    TWide *wide = (TWide *)t_alloc((t_u64)chars * sizeof(TWide));
+    if (!chars || !wide || !MultiByteToWideChar(65001, 0, b->data, (int)b->len, wide, chars)) {
+        t_free(wide);
+        return 0;
+    }
+    int n = WideCharToMultiByte(65001, 0, wide, chars, 0, 0, 0, 0);
+    TWangStr *s = t_wstr_new(0, n);
+    int ok = n && s && WideCharToMultiByte(65001, 0, wide, chars, s->data, n, 0, 0) == n;
+    t_free(wide);
+    return ok ? (slot_t)(intptr_t)s : 0;
 }
 
-static slot_t t_exec_result(int64_t code, const char *out, const char *err) {
+static slot_t t_exec_result(int64_t code, slot_t out, slot_t err) {
     int64_t m = wang_map_new();
-    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("code", 4), t_json_int(code));
-    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("stdout", 6), t_sys_str(out, t_sys_len(out)));
-    wang_json_set(m, (slot_t)(intptr_t)t_wstr_new("stderr", 6), t_sys_str(err, t_sys_len(err)));
+    wang_json_set(m, t_sys_str("code", 4), t_json_int(code));
+    wang_json_set(m, t_sys_str("stdout", 6), out);
+    wang_json_set(m, t_sys_str("stderr", 6), err);
     return (slot_t)m;
 }
 
+/* Read at most one block per turn to avoid starving the other pipe. Continue
+ * draining both after overflow so a full pipe cannot block the child forever. */
+static int t_exec_drain(void *h, TExecBuf *b) {
+    char tmp[4096];
+    unsigned long avail = 0, got = 0;
+    if (!PeekNamedPipe(h, 0, 0, 0, &avail, 0)) {
+        if (GetLastError() != 109 /* ERROR_BROKEN_PIPE */) b->failed = 1;
+        return 0;
+    }
+    if (!avail) return 0;
+    if (avail > sizeof(tmp)) avail = sizeof(tmp);
+    if (!ReadFile(h, tmp, avail, &got, 0) || !got) {
+        b->failed = 1;
+        return 0;
+    }
+    t_exec_add(b, tmp, got);
+    return 1;
+}
+
+static int t_exec_pipe(void **readp, void **writep, TSecAttr *sa) {
+    return CreatePipe(readp, writep, sa, 0) && SetHandleInformation(*readp, 1, 0);
+}
+
 static slot_t t_sys_exec(slot_t a, slot_t b, slot_t c) {
-    t_sys_wstr *prog = (t_sys_wstr *)(intptr_t)a;
-    t_sys_wstr *cwd = (t_sys_wstr *)(intptr_t)c;
-    TExecBuf cmd;
-    TExecBuf out;
-    TExecBuf err;
-    TSecAttr sa;
-    TStartupInfoA si;
-    TProcessInfo pi;
-    void *out_rd;
-    void *out_wr;
-    void *err_rd;
-    void *err_wr;
-    int ok;
-    int64_t argc;
-    int64_t i;
-    unsigned long code;
-    slot_t r;
-    const char *wd;
+    TWangStr *cwd = t_sys_arg_str(c);
+    TExecBuf cmd = {0}, out = {0}, err = {0};
+    TSecAttr sa = {sizeof(sa), 0, 1};
+    TStartupInfoExW si = {0};
+    TProcessInfo pi = {0};
+    TWide *line = 0, *wd = 0;
+    void *out_rd = 0, *err_rd = 0;
+    void *handles[3] = {0};
+    t_u64 size = 0;
+    int attrs_ready = 0;
+    unsigned long code = 0;
+    slot_t stdout_text = 0, stderr_text = 0;
+    const char *failure = "sys.exec: invalid program, argv or cwd";
 
-    if (prog == 0) {
-        return t_exec_result(-1, "", "sys.exec: program is not a string");
+    if (!t_exec_quote(&cmd, t_sys_arg_str(a), 1)) goto cleanup;
+    int64_t argc = wang_list_len(b);
+    for (int64_t i = 0; i < argc; ++i) {
+        if (!t_exec_quote(&cmd, t_sys_arg_str(wang_list_get(b, i)), 0)) goto cleanup;
     }
-    t_exec_buf_init(&cmd);
-    t_exec_quote(&cmd, prog->data);
-    argc = wang_list_len(b);
-    for (i = 0; i < argc; ++i) {
-        t_sys_wstr *w = (t_sys_wstr *)(intptr_t)wang_list_get(b, i);
-        t_exec_buf_add(&cmd, " ", 1);
-        if (w == 0) {
-            t_exec_quote(&cmd, "");
-        } else {
-            t_exec_quote(&cmd, w->data);
-        }
+    line = t_sys_wide(cmd.data, cmd.len);
+    if (!line) goto cleanup;
+    if (cwd && cwd->len) {
+        wd = t_sys_wide(cwd->data, (int64_t)cwd->len);
+        if (!wd) goto cleanup;
     }
 
-    sa.nLength = (unsigned long)sizeof(sa);
-    sa.lpSecurityDescriptor = 0;
-    sa.bInheritHandle = 1;
-    out_rd = 0; out_wr = 0; err_rd = 0; err_wr = 0;
-    if (!CreatePipe(&out_rd, &out_wr, &sa, 0) || !CreatePipe(&err_rd, &err_wr, &sa, 0)) {
-        t_free(cmd.data);
-        return t_exec_result(-1, "", "sys.exec: CreatePipe failed");
-    }
-    SetHandleInformation(out_rd, 1, 0);
-    SetHandleInformation(err_rd, 1, 0);
-
-    t_zero(&si, (t_u64)sizeof(si));
-    si.cb = (unsigned long)sizeof(si);
-    si.dwFlags = 0x00000100; /* STARTF_USESTDHANDLES */
-    si.hStdInput = 0;
-    si.hStdOutput = out_wr;
-    si.hStdError = err_wr;
-    t_zero(&pi, (t_u64)sizeof(pi));
-
-    wd = 0;
-    if (cwd != 0 && cwd->len > 0) {
-        wd = cwd->data;
-    }
-    ok = CreateProcessA(0, cmd.data, 0, 0, 1, 0x08000000 /* CREATE_NO_WINDOW */, 0, wd, &si, &pi);
-    CloseHandle(out_wr);
-    CloseHandle(err_wr);
-    t_exec_buf_init(&out);
-    t_exec_buf_init(&err);
-
-    if (!ok) {
-        CloseHandle(out_rd);
-        CloseHandle(err_rd);
-        t_free(cmd.data);
-        t_free(out.data);
-        t_free(err.data);
-        return t_exec_result(-1, "", "sys.exec: CreateProcess failed");
+    failure = "sys.exec: pipe or handle setup failed";
+    if (!t_exec_pipe(&out_rd, &handles[1], &sa) || !t_exec_pipe(&err_rd, &handles[2], &sa)) goto cleanup;
+    handles[0] = CreateFileA("NUL", 0x80000000, 3, &sa, 3, 0, 0);
+    if (handles[0] == (void *)(intptr_t)-1) goto cleanup;
+    si.cb = sizeof(si);
+    si.dwFlags = 0x100; /* STARTF_USESTDHANDLES */
+    si.hStdInput = handles[0];
+    si.hStdOutput = handles[1];
+    si.hStdError = handles[2];
+    /* In concurrent tests only these three handles may reach this child. */
+    InitializeProcThreadAttributeList(0, 1, 0, &size);
+    if (!size || !(si.attributes = t_alloc(size))) goto cleanup;
+    attrs_ready = InitializeProcThreadAttributeList(si.attributes, 1, 0, &size);
+    if (!attrs_ready || !UpdateProcThreadAttribute(si.attributes, 0, 0x20002 /* HANDLE_LIST */,
+                                                   handles, sizeof(handles), 0, 0)) goto cleanup;
+    failure = "sys.exec: CreateProcessW failed";
+    if (!CreateProcessW(0, line, 0, 0, 1, 0x08080000 /* NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT */,
+                        0, wd, &si, &pi)) goto cleanup;
+    for (int i = 0; i < 3; ++i) {
+        CloseHandle(handles[i]);
+        handles[i] = 0;
     }
 
-    while (WaitForSingleObject(pi.hProcess, 10) != 0) {
-        t_exec_drain(out_rd, &out);
-        t_exec_drain(err_rd, &err);
+    failure = "sys.exec: process wait failed";
+    for (;;) {
+        int progress = t_exec_drain(out_rd, &out);
+        progress |= t_exec_drain(err_rd, &err);
+        if (progress) continue;
+        unsigned long result = WaitForSingleObject(pi.hProcess, 1);
+        if (result == 0) break;
+        if (result != 258 /* WAIT_TIMEOUT */) goto cleanup;
     }
-    t_exec_drain(out_rd, &out);
-    t_exec_drain(err_rd, &err);
+    while (t_exec_drain(out_rd, &out)) {}
+    while (t_exec_drain(err_rd, &err)) {}
+    if (!GetExitCodeProcess(pi.hProcess, &code)) goto cleanup;
+    failure = "sys.exec: pipe read failed or output exceeded 16 MiB per stream";
+    if (out.failed || err.failed) goto cleanup;
+    stdout_text = t_exec_text(&out);
+    stderr_text = t_exec_text(&err);
+    if (stdout_text && stderr_text) failure = 0;
 
-    code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    CloseHandle(out_rd);
-    CloseHandle(err_rd);
+cleanup:
+    if (attrs_ready) DeleteProcThreadAttributeList(si.attributes);
+    t_free(si.attributes);
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    for (int i = 0; i < 3; ++i) {
+        if (handles[i] && handles[i] != (void *)(intptr_t)-1) CloseHandle(handles[i]);
+    }
+    if (out_rd) CloseHandle(out_rd);
+    if (err_rd) CloseHandle(err_rd);
+    t_free(line);
+    t_free(wd);
     t_free(cmd.data);
-    r = t_exec_result((int64_t)code, out.data, err.data);
     t_free(out.data);
     t_free(err.data);
-    return r;
+    if (failure) return t_exec_result(-1, t_sys_str("", 0), t_sys_str(failure, t_sys_len(failure)));
+    return t_exec_result((int64_t)(long)code, stdout_text, stderr_text);
 }
 #endif
 
@@ -4404,6 +4390,9 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     t_sys_wstr *sb = t_sys_arg_str(b);
     t_sys_wstr *sc = t_sys_arg_str(c);
 
+    if (op == T_FS_EXISTS) {
+        return t_fs_exists(sa);
+    }
     if (op == T_SYS_EXEC) {
         return t_sys_exec(a, b, c);
     }

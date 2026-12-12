@@ -449,112 +449,318 @@ static void rt_report_memstats(void) {
             (unsigned long long)rt_stat_peak);
 }
 
-#if defined(_WIN32)
-void *wang_ffi_resolve(const char *dll, const char *fn) {
-    static HMODULE cache[16];
-    static const char *cache_name[16];
-    static int cache_n = 0;
-    HMODULE h = NULL;
-    int i;
-    for (i = 0; i < cache_n; ++i) {
-        if (strcmp(cache_name[i], dll) == 0) {
-            h = cache[i];
-            break;
-        }
-    }
-    if (h == NULL) {
-        h = LoadLibraryA(dll);
-        if (h == NULL) {
-            fprintf(stderr, "wang: ffi: cannot open library \"%s\": error %lu\n", dll,
-                    (unsigned long)GetLastError());
-            exit(1);
-        }
-        if (cache_n < 16) {
-            cache[cache_n] = h;
-            cache_name[cache_n] = dll;
-            cache_n++;
-        }
-    }
-    void *p = (void *)GetProcAddress(h, fn);
-    if (p == NULL) {
-        fprintf(stderr, "wang: ffi: cannot resolve `%s` in library \"%s\"\n", fn, dll);
-        exit(1);
-    }
-    return p;
-}
+#endif /* WANG_FREESTANDING */
+
+/* Native pointer storage has independent ownership. Never put these buffers
+ * on the Wang object free list, or dereference an untrusted address to find
+ * an allocator header. Both runtime flavours use the same checks. */
+#if defined(WANG_FREESTANDING)
+typedef fs_size_t PtrSize;
+typedef fs_i64 PtrInt;
+extern fs_handle GetProcessHeap(void);
+extern fs_ptr HeapAlloc(fs_handle heap, fs_dword flags, fs_size_t size);
+extern fs_ptr HeapReAlloc(fs_handle heap, fs_dword flags, fs_ptr p, fs_size_t size);
+extern fs_bool HeapFree(fs_handle heap, fs_dword flags, fs_ptr p);
+extern fs_dword GetLastError(void);
+extern fs_bool FreeLibrary(fs_handle module);
+extern void AcquireSRWLockExclusive(fs_ptr lock);
+extern void ReleaseSRWLockExclusive(fs_ptr lock);
+static fs_ptr ptr_lock; /* SRWLOCK_INIT = 0; safe even on concurrent first use */
+static void ptr_enter(void) { AcquireSRWLockExclusive(&ptr_lock); }
+static void ptr_leave(void) { ReleaseSRWLockExclusive(&ptr_lock); }
+static void *ptr_zero(PtrSize n) { return HeapAlloc(GetProcessHeap(), 8 /* HEAP_ZERO_MEMORY */, n); }
+static void ptr_release(void *p) { HeapFree(GetProcessHeap(), 0, p); }
+static void ptr_err_text(const char *s) { fs_write_to(FS_STD_ERROR, s, wang_strlen(s)); }
+static void ptr_exit(void) { ExitProcess(1); }
+#define ptr_copy wang_memcpy
+#define ptr_strlen wang_strlen
 #else
-void *wang_ffi_resolve(const char *dll, const char *fn) {
-    static void *cache[16];
-    static const char *cache_name[16];
-    static int cache_n = 0;
-    void *h = NULL;
-    int i;
-    for (i = 0; i < cache_n; ++i) {
-        if (strcmp(cache_name[i], dll) == 0) {
-            h = cache[i];
-            break;
-        }
-    }
-    if (h == NULL) {
-        h = dlopen(dll, RTLD_NOW | RTLD_LOCAL);
-        if (h == NULL) {
-            const char *detail = dlerror();
-            fprintf(stderr, "wang: ffi: cannot open library \"%s\": %s\n",
-                    dll, detail ? detail : "unknown loader error");
-            exit(1);
-        }
-        if (cache_n < 16) {
-            cache[cache_n] = h;
-            cache_name[cache_n] = dll;
-            cache_n++;
-        }
-    }
-    void *p = dlsym(h, fn);
-    if (p == NULL) {
-        fprintf(stderr, "wang: ffi: cannot resolve `%s` in library \"%s\"\n", fn, dll);
-        exit(1);
-    }
-    return p;
-}
-#endif
+typedef size_t PtrSize;
+typedef int64_t PtrInt;
 #if defined(_WIN32)
-static void *ptr_owner[256];
-static int ptr_n = 0;
-void *wang_ptr_alloc(size_t n) {
-    void *p = malloc(n ? n : 1);
-    if (p != NULL) {
-        memset(p, 0, n ? n : 1);
+static SRWLOCK ptr_lock = SRWLOCK_INIT;
+static void ptr_enter(void) { AcquireSRWLockExclusive(&ptr_lock); }
+static void ptr_leave(void) { ReleaseSRWLockExclusive(&ptr_lock); }
+#else
+static pthread_mutex_t ptr_lock = PTHREAD_MUTEX_INITIALIZER;
+static void ptr_enter(void) { pthread_mutex_lock(&ptr_lock); }
+static void ptr_leave(void) { pthread_mutex_unlock(&ptr_lock); }
+#endif
+static void *ptr_zero(PtrSize n) { return calloc(1, n); }
+static void ptr_release(void *p) { free(p); }
+static void ptr_err_text(const char *s) { fputs(s, stderr); }
+static void ptr_exit(void) { exit(1); }
+#define ptr_copy memcpy
+#define ptr_strlen strlen
+#endif
+
+static void ptr_error(const char *message) {
+    ptr_err_text("wang: ");
+    ptr_err_text(message);
+    ptr_err_text("\n");
+    ptr_exit();
+}
+
+typedef struct PtrRange {
+    PtrSize base, size;
+} PtrRange;
+
+/* Sorted live ranges: one cached hit for tight loops, otherwise O(log n).
+ * The lock protects both the cache and the index. As with external calls,
+ * users must coordinate freeing a buffer with other threads accessing it. */
+static PtrRange *ptr_ranges;
+static PtrSize ptr_count, ptr_capacity, ptr_recent;
+
+static PtrSize ptr_upper(PtrSize address) {
+    PtrSize lo = 0, hi = ptr_count;
+    while (lo < hi) {
+        PtrSize mid = lo + (hi - lo) / 2;
+        if (ptr_ranges[mid].base <= address) lo = mid + 1;
+        else hi = mid;
     }
-    if (p != NULL && ptr_n < 256) {
-        ptr_owner[ptr_n] = p;
-        ptr_n++;
+    return lo;
+}
+
+/* Remaining accessible bytes, or the maximum size for unowned FFI memory. */
+static PtrSize ptr_remaining(PtrSize address) {
+    PtrSize i = ptr_recent;
+    if (i >= ptr_count || address - ptr_ranges[i].base >= ptr_ranges[i].size) {
+        i = ptr_upper(address);
+        if (i == 0) return ~(PtrSize)0;
+        --i;
+        if (address - ptr_ranges[i].base >= ptr_ranges[i].size) return ~(PtrSize)0;
+        ptr_recent = i;
     }
+    return ptr_ranges[i].size - (address - ptr_ranges[i].base);
+}
+
+void wang_ptr_check(void *p, PtrSize size) {
+    if (!p) ptr_error("ptr.access: null pointer dereference");
+    ptr_enter();
+    PtrSize left = ptr_remaining((PtrSize)p);
+    ptr_leave();
+    if (size > left) ptr_error("ptr.access: access out of bounds");
+}
+
+static int ptr_grow(void) {
+    if (ptr_capacity > (~(PtrSize)0) / 2 / sizeof(PtrRange)) return 0;
+    PtrSize cap = ptr_capacity ? ptr_capacity * 2 : 32;
+    PtrSize bytes = cap * sizeof(PtrRange);
+#if defined(WANG_FREESTANDING)
+    void *next = ptr_ranges ? HeapReAlloc(GetProcessHeap(), 0, ptr_ranges, bytes) : ptr_zero(bytes);
+#else
+    void *next = realloc(ptr_ranges, bytes);
+#endif
+    if (!next) return 0;
+    ptr_ranges = (PtrRange *)next;
+    ptr_capacity = cap;
+    return 1;
+}
+
+void *wang_ptr_alloc(PtrInt n) {
+    if (n <= 0) ptr_error("ptr.alloc: size must be a positive integer");
+    if ((unsigned long long)n > ((~(PtrSize)0 >> 1) - 15u)) ptr_error("ptr.alloc: out of memory");
+    void *p = ptr_zero((PtrSize)n);
+    if (!p) ptr_error("ptr.alloc: out of memory");
+    ptr_enter();
+    if (ptr_count == ptr_capacity && !ptr_grow()) {
+        ptr_leave();
+        ptr_release(p);
+        ptr_error("ptr.alloc: out of memory");
+        return 0;
+    }
+    PtrSize i = ptr_upper((PtrSize)p);
+    for (PtrSize j = ptr_count; j > i; --j) ptr_ranges[j] = ptr_ranges[j - 1];
+    ptr_ranges[i].base = (PtrSize)p;
+    ptr_ranges[i].size = (PtrSize)n;
+    ptr_recent = i;
+    ++ptr_count;
+    ptr_leave();
     return p;
 }
+
 void wang_ptr_free(void *p) {
-    int i;
-    if (p == NULL) {
-        fprintf(stderr, "wang: ptr.free: null pointer\n");
-        exit(1);
+    if (!p) ptr_error("ptr.free: null pointer");
+    ptr_enter();
+    PtrSize i = ptr_upper((PtrSize)p);
+    if (!i || ptr_ranges[i-1].base != (PtrSize)p) {
+        ptr_leave();
+        ptr_error("ptr.free: pointer not owned by the allocator (double free or dangling)");
+        return;
     }
-    for (i = 0; i < ptr_n; ++i) {
-        if (ptr_owner[i] == p) {
-            break;
+    for (; i < ptr_count; ++i) ptr_ranges[i-1] = ptr_ranges[i];
+    --ptr_count;
+    ptr_leave();
+    ptr_release(p);
+}
+
+void *wang_ptr_to_cstr(const WangStr *s) {
+    PtrSize n = s ? s->len : 0;
+    if (n >= (~(PtrSize)0 >> 1)) ptr_error("ptr.to_cstr: layout error");
+    char *p = (char *)wang_ptr_alloc((PtrInt)(n + 1));
+    if (n) ptr_copy(p, s->data, n);
+    p[n] = 0;
+    return p;
+}
+
+/* The interpreter reads at most 4096 bytes then uses from_utf8_lossy.
+ * Stop earlier at the end of an owned buffer even when the NUL is missing. */
+WangStr *wang_str_new(const char *ptr, PtrSize len);
+WangStr *wang_ptr_read_cstr(const char *p) {
+    if (!p) ptr_error("ptr.read_cstr: null pointer");
+    char text[3 * 4096];
+    PtrSize used = 0, i = 0;
+    ptr_enter();
+    PtrSize limit = ptr_remaining((PtrSize)p);
+    if (limit > 4096) limit = 4096;
+    const unsigned char *src = (const unsigned char *)p;
+    while (i < limit && src[i]) {
+        unsigned char c = src[i++];
+        if (c < 128) {
+            text[used++] = (char)c;
+            continue;
+        }
+        int need = c < 0xc2 || c > 0xf4 ? -1 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        PtrSize start = i - 1;
+        int lo = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80;
+        int hi = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
+        while (need > 0 && i < limit && src[i] >= lo && src[i] <= hi) {
+            ++i;
+            --need;
+            lo = 0x80;
+            hi = 0xbf;
+        }
+        if (!need) {
+            while (start < i) text[used++] = p[start++];
+        } else {
+            text[used++] = (char)0xef;
+            text[used++] = (char)0xbf;
+            text[used++] = (char)0xbd;
         }
     }
-    if (i == ptr_n) {
-        fprintf(stderr, "wang: ptr.free: pointer not owned (double free or dangling)\n");
-        exit(1);
-    }
-    ptr_owner[i] = ptr_owner[ptr_n - 1];
-    ptr_n--;
-    free(p);
+    ptr_leave();
+    WangStr *out = wang_str_new(text, used);
+    if (!out) ptr_error("ptr.read_cstr: out of memory");
+    return out;
 }
+
+/* Cache keys must outlive the caller: Ptr.Resolve may pass a temporary
+ * string, unlike the static DLL names used in generated extern thunks. */
+typedef struct PtrLibrary {
+    struct PtrLibrary *next;
+    void *handle;
+    char name[1];
+} PtrLibrary;
+static PtrLibrary *ptr_libraries;
+
+static void *ptr_find_library(const char *name) {
+    for (PtrLibrary *lib = ptr_libraries; lib; lib = lib->next) {
+        PtrSize n = 0;
+        while (name[n] && name[n] == lib->name[n]) ++n;
+        if (name[n] == lib->name[n]) return lib->handle;
+    }
+    return 0;
+}
+
+void *wang_ffi_resolve(const char *dll, const char *fn) {
+    ptr_enter();
+    void *h = ptr_find_library(dll);
+    ptr_leave();
+    if (!h) {
+        /* Never hold the pointer lock while running platform loader hooks. */
+#if defined(WANG_FREESTANDING) || defined(_WIN32)
+        void *loaded = LoadLibraryA(dll);
 #else
-void *wang_ptr_alloc(size_t n) { (void)n; return NULL; }
-void wang_ptr_free(void *p) { (void)p; }
+        void *loaded = dlopen(dll, RTLD_NOW | RTLD_LOCAL);
 #endif
+        if (!loaded) {
+#if defined(WANG_FREESTANDING) || defined(_WIN32)
+            unsigned long code = GetLastError();
+#else
+            const char *detail = dlerror();
 #endif
+            ptr_err_text("wang: ffi: cannot open library \"");
+            ptr_err_text(dll);
+            ptr_err_text("\": ");
+#if defined(WANG_FREESTANDING)
+            char number[32];
+            PtrSize pos = 0;
+            fs_format_u64(number, &pos, sizeof(number)-1, code);
+            number[pos] = 0;
+            ptr_err_text("os error ");
+            ptr_err_text(number);
+#elif defined(_WIN32)
+            fprintf(stderr, "os error %lu", code);
+#else
+            ptr_err_text(detail ? detail : "unknown loader error");
+#endif
+            ptr_err_text(" (symbol: ");
+            ptr_err_text(fn);
+            ptr_err_text(")\n");
+            ptr_exit();
+        }
+        PtrSize len = ptr_strlen(dll);
+        if (len > ~(PtrSize)0 - sizeof(PtrLibrary)) ptr_error("ptr.resolve: name too long");
+        PtrLibrary *entry = (PtrLibrary *)ptr_zero(sizeof(PtrLibrary) + len);
+        if (!entry) ptr_error("ptr.resolve: out of memory");
+        ptr_copy(entry->name, dll, len + 1);
+        entry->handle = loaded;
+        ptr_enter();
+        h = ptr_find_library(dll);
+        if (!h) {
+            entry->next = ptr_libraries;
+            ptr_libraries = entry;
+            h = loaded;
+            entry = 0;
+        }
+        ptr_leave();
+        if (entry) {
+            ptr_release(entry);
+#if defined(WANG_FREESTANDING) || defined(_WIN32)
+            FreeLibrary(loaded);
+#else
+            dlclose(loaded);
+#endif
+        }
+    }
+#if defined(WANG_FREESTANDING) || defined(_WIN32)
+    void *p = (void *)GetProcAddress(h, fn);
+#else
+    void *p = dlsym(h, fn);
+#endif
+    if (!p) {
+        ptr_err_text("wang: ffi: cannot resolve `");
+        ptr_err_text(fn);
+        ptr_err_text("` in library \"");
+        ptr_err_text(dll);
+        ptr_err_text("\"\n");
+        ptr_exit();
+    }
+    return p;
+}
+
+static char *ptr_export_name(const WangStr *s) {
+    if (!s || !s->data || !s->len) ptr_error("ptr.resolve: empty library or symbol");
+    if (s->len >= (~(PtrSize)0 >> 1)) ptr_error("ptr.resolve: name too long");
+    char *name = (char *)ptr_zero(s->len + 1);
+    if (!name) ptr_error("ptr.resolve: out of memory");
+    for (PtrSize i = 0; i < s->len; ++i) {
+        if (!s->data[i]) ptr_error("ptr.resolve: embedded NUL in library or symbol");
+        name[i] = s->data[i];
+    }
+    return name;
+}
+
+void *wang_ptr_resolve(const WangStr *dll, const WangStr *fn) {
+    char *name = ptr_export_name(dll);
+    char *symbol = ptr_export_name(fn);
+    void *p = wang_ffi_resolve(name, symbol);
+    ptr_release(symbol);
+    ptr_release(name);
+    return p;
+}
+#undef ptr_copy
+#undef ptr_strlen
 
 /* ---------------------------------------------------------------------
  * float -> string. This mirrors the interpreter's `format_float`
@@ -1035,25 +1241,6 @@ WangStr *wang_str_new(const char *ptr, fs_size_t len) {
     }
     if (len != 0 && ptr != 0) {
         wang_memcpy(s->data, ptr, len);
-    }
-    return s;
-}
-
-/* Read a NUL-terminated C buffer into a Wang string. Used by ptr.read_cstr. */
-WangStr *wang_ptr_read_cstr(const char *p) {
-    fs_size_t len = 0;
-    if (p == 0) {
-        return fs_str_alloc(0);
-    }
-    while (p[len] != '\0') {
-        len++;
-    }
-    WangStr *s = fs_str_alloc(len);
-    if (s == 0) {
-        return 0;
-    }
-    if (len != 0) {
-        wang_memcpy(s->data, p, len);
     }
     return s;
 }
@@ -1839,103 +2026,6 @@ WangStr *wang_hex_decode(const WangStr *s) {
     return out;
 }
 
-static int wang_strcmp(const char *a, const char *b) {
-    while (*a != '\0' && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return (int)(*a - *b);
-}
-
-#define FS_FFI_MAX_DLL 16
-static fs_handle g_ffi_dll[FS_FFI_MAX_DLL];
-static const char *g_ffi_dll_name[FS_FFI_MAX_DLL];
-static int g_ffi_dll_n = 0;
-
-static void fs_err_write(const char *s) {
-    fs_write_to(FS_STD_ERROR, s, wang_strlen(s));
-}
-
-/* Resolve an FFI symbol: cache the DLL handle, load on first use, abort with
- * the DLL/function name when either the DLL or the export is missing. The
- * generated thunk calls this once before an indirect call; the returned pointer
- * is the raw C function address. */
-fs_ptr wang_ffi_resolve(const char *dll, const char *fn) {
-    fs_handle h = 0;
-    int i;
-    for (i = 0; i < g_ffi_dll_n; ++i) {
-        if (wang_strcmp(g_ffi_dll_name[i], dll) == 0) {
-            h = g_ffi_dll[i];
-            break;
-        }
-    }
-    if (h == 0) {
-        h = LoadLibraryA(dll);
-        if (h == 0) {
-            fs_err_write("wang: cannot load DLL `");
-            fs_err_write(dll);
-            fs_err_write("`\n");
-            ExitProcess(1);
-        }
-        if (g_ffi_dll_n < FS_FFI_MAX_DLL) {
-            g_ffi_dll[g_ffi_dll_n] = h;
-            g_ffi_dll_name[g_ffi_dll_n] = dll;
-            g_ffi_dll_n++;
-        }
-    }
-    fs_ptr p = GetProcAddress(h, fn);
-    if (p == 0) {
-        fs_err_write("wang: cannot resolve `");
-        fs_err_write(fn);
-        fs_err_write("` in DLL `");
-        fs_err_write(dll);
-        fs_err_write("`\n");
-        ExitProcess(1);
-    }
-    return p;
-}
-
-/* Owned-pointer table for ptr.alloc / ptr.free. A null free, a double free or
- * freeing a foreign (FFI-provided) address aborts with an explicit message. */
-#define FS_PTR_MAX 256
-static fs_ptr g_ptr_owner[FS_PTR_MAX];
-static int g_ptr_n = 0;
-
-static int g_ptr_index(fs_ptr p) {
-    int i;
-    for (i = 0; i < g_ptr_n; ++i) {
-        if (g_ptr_owner[i] == p) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-fs_ptr wang_ptr_alloc(fs_size_t n) {
-    fs_ptr p = VirtualAlloc(0, n, FS_MEM_COMMIT | FS_MEM_RESERVE, FS_PAGE_READWRITE);
-    if (p != 0 && g_ptr_n < FS_PTR_MAX) {
-        g_ptr_owner[g_ptr_n] = p;
-        g_ptr_n++;
-    }
-    return p;
-}
-
-void wang_ptr_free(fs_ptr p) {
-    int i;
-    if (p == 0) {
-        fs_err_write("wang: ptr.free: null pointer\n");
-        ExitProcess(1);
-    }
-    i = g_ptr_index(p);
-    if (i < 0) {
-        fs_err_write("wang: ptr.free: pointer not owned by the allocator (double free or dangling)\n");
-        ExitProcess(1);
-    }
-    g_ptr_owner[i] = g_ptr_owner[g_ptr_n - 1];
-    g_ptr_n--;
-    VirtualFree(p, 0, FS_MEM_RELEASE);
-}
-
 /* Hot-plugin bootstrap for the freestanding slice.
  *
  * `WANG_PLUGIN` unset/empty -> return -1 so the wrapper proceeds to `main`.
@@ -1998,21 +2088,6 @@ WangStr *wang_str_new(const char *ptr, size_t len) {
     WangStr *s = wang_str_alloc(len);
     if (len != 0 && ptr != NULL) {
         memcpy(s->data, ptr, len);
-    }
-    return s;
-}
-
-WangStr *wang_ptr_read_cstr(const char *p) {
-    size_t len = 0;
-    if (p == NULL) {
-        return wang_str_alloc(0);
-    }
-    while (p[len] != '\0') {
-        len++;
-    }
-    WangStr *s = wang_str_alloc(len);
-    if (len != 0) {
-        memcpy(s->data, p, len);
     }
     return s;
 }

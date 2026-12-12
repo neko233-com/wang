@@ -29,6 +29,7 @@ fn archive(src: &str, name: &str) -> Vec<u8> {
     let build = wang_core::driver::Build {
         program,
         allowed_modules: None,
+        pruned_modules: Default::default(),
         files: Vec::new(),
         root: PathBuf::from("."),
         name: name.to_string(),

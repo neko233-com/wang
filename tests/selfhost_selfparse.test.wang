@@ -8,13 +8,13 @@ import "../selfhost/parse_only.wang" as po;
 
 fn snippet() -> string {
     return "import os;\n" +
-           "@version(\"1\")\n" +
-           "pub class P \{ x: int32; pub fn get() -> int32 \{ return self.x; \} \}\n" +
-           "let xs = list.new();\n" +
-           "xs.push(1);\n" +
-           "let a = xs[0];\n" +
-           "var s: string = \"a\\nb\";\n" +
-           "if (a == 1 && s != \"\") \{ a \} else if (a == 2) \{ 0 \} else \{ 1 \}\n";
+    "@version(\"1\")\n" +
+    "pub class P \{ x: int32; pub fn get() -> int32 \{ return self.x; \} \}\n" +
+    "let xs = list.new();\n" +
+    "xs.push(1);\n" +
+    "let a = xs[0];\n" +
+    "var s: string = \"a\\nb\";\n" +
+    "if (a == 1 && s != \"\") \{ a \} else if (a == 2) \{ 0 \} else \{ 1 \}\n";
 }
 
 @test

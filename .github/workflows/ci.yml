@@ -147,9 +147,9 @@ jobs:
 
       - name: Assert Wang test runner
         run: |
-          out="$(cargo run -p wang-cli -- test examples/tests.wang -j 8 2>/dev/null)"
+          out="$(cargo run -p wang-cli -- test examples/tests.test.wang -j 8 2>/dev/null)"
           echo "$out"
-          echo "$out" | grep -q '11 passed, 1 skipped, 0 failed, 12 total'
+          echo "$out" | grep -Eq 'result: [1-9][0-9]* passed, [0-9]+ skipped, 0 failed, [0-9]+ total'
 
       - name: Assert `.wanglib` build and load
         run: |

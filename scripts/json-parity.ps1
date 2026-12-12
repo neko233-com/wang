@@ -13,7 +13,7 @@
     difference between two available backends is `MISMATCH` and sets a
     non-zero exit code.
 
-    Current alignment (see agent-rule/specs/json-order/spec.md):
+    Current alignment (see openspec/specs/json-order/spec.md):
       - interpreter: implemented, order-preserving round trip.
       - native:       `json.order.*` is rejected at codegen (unsupported)
                       until the shared C json slice matches f64/string semantics.

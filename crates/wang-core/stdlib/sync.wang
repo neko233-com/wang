@@ -23,8 +23,8 @@ fn envelope_value(result: json) -> json {
 fn expect_ok(result: json) -> json {
     if !envelope_ok(result) {
         Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
-            + Json.AsString(Json.Get(result, "message")) + ": "
-            + Json.AsString(Json.Get(result, "path")));
+        + Json.AsString(Json.Get(result, "message")) + ": "
+        + Json.AsString(Json.Get(result, "path")));
     }
     return envelope_value(result);
 }
@@ -104,7 +104,7 @@ pub class CondVar {
     // Returns true when woken by signal/broadcast, false on timeout.
     pub fn wait(mutex: Mutex, timeout_ms: int64) -> bool {
         return Json.AsBool(expect_ok(
-            Sys.SyncCondWait(self.handle, mutex.handle, timeout_ms)));
+        Sys.SyncCondWait(self.handle, mutex.handle, timeout_ms)));
     }
 
     pub fn signal() -> void {
@@ -208,7 +208,7 @@ pub class AtomicI64 {
     // Compare-and-swap: true if `expected` matched and `desired` was stored.
     pub fn cas(expected: int64, desired: int64, order: string) -> bool {
         return Json.AsBool(expect_ok(
-            Sys.SyncAtomI64Cas(self.handle, expected, desired, order)));
+        Sys.SyncAtomI64Cas(self.handle, expected, desired, order)));
     }
 }
 
@@ -232,7 +232,7 @@ pub class AtomicBool {
 
     pub fn cas(expected: bool, desired: bool, order: string) -> bool {
         return Json.AsBool(expect_ok(
-            Sys.SyncAtomBoolCas(self.handle, expected, desired, order)));
+        Sys.SyncAtomBoolCas(self.handle, expected, desired, order)));
     }
 }
 
@@ -249,4 +249,3 @@ pub fn atomic_bool(initial: bool) -> AtomicBool {
 // usable today: fan out with `task.launch` and rendezvous with `WaitGroup`.
 // A built-in pool is tracked in PLAN-2.0; do not build concurrency assumptions
 // on a sequential helper that looks parallel.
-

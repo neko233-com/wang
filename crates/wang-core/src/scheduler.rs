@@ -30,6 +30,7 @@ struct State {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Scheduler {
+    pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
     tx: mpsc::Sender<Job>,
     rx: Arc<Mutex<mpsc::Receiver<Job>>>,
     state: Arc<State>,
@@ -50,7 +51,7 @@ struct Job {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Scheduler {
-    pub(crate) fn new(parallelism: usize) -> Arc<Self> {
+    pub(crate) fn new(parallelism: usize, fs_grants: Arc<crate::builtins::FsGrants>) -> Arc<Self> {
         let parallelism = parallelism.max(1);
         let (tx, rx) = mpsc::channel::<Job>();
         let state = Arc::new(State {
@@ -63,6 +64,7 @@ impl Scheduler {
             spawn_worker(rx.clone(), state.clone(), index);
         }
         Arc::new(Self {
+            fs_grants,
             tx,
             rx,
             state,

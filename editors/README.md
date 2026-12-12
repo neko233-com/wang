@@ -1,18 +1,18 @@
-# Wang 编辑器支持
+# Wang editor integrations
 
-Wang 语言在各编辑器/IDE 中的语法高亮与语言集成状态。语法事实基线见 `../docs/language-reference.md`。
+The Wang distribution builds these four pinned Git submodules. Rider is the primary desktop target. Clone with `--recurse-submodules` or run `git submodule update --init --recursive`.
 
-## 状态总览
+| Source | Output | Features |
+|---|---|---|
+| [Rider / IntelliJ IDEA](jetbrains/) | ZIP | TextMate, format, definition, usages, rename via Tools |
+| [VS Code](vscode/) | VSIX | TextMate, format, definition, references, hover, outline, rename |
+| [OpenIDEA](openidea/) | .oiplugin | Language definition, highlighting, format, definition, hover, occurrences, rename |
+| [TypeScript](typescript/) | .tgz | Browser and Node ESM API with Wasm, declarations and source-range edits |
 
-| 编辑器 / IDE | 语法高亮 | LSP / 补全 | 状态 | 目录 |
-|---|---|---|---|---|
-| VS Code | 已交付（TextMate grammar） | 无（LSP 规划中） | [implemented] | [vscode/](./vscode/) |
-| Neovim（Tree-sitter / vim-lsp） | 规划中 | 规划中 | [planned] | — |
-| JetBrains IDE（IntelliJ 系） | 规划中 | 规划中 | [planned] | — |
-| Vim（Vim syntax） | 规划中 | 规划中 | [planned] | — |
+Navigation is single-document. Rename is restricted to parameters, loop variables and local bindings. No LSP or cross-file refactoring. See the [setup, tests and update guide](../docs/editor-plugins.md).
 
-## 说明
+```powershell
+pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"
+```
 
-- 当前仅交付 VS Code 扩展：[vscode/package.json](./vscode/package.json)、[vscode/syntaxes/wang.tmLanguage.json](./vscode/syntaxes/wang.tmLanguage.json)，安装与打包方式见 [vscode/README.md](./vscode/README.md)。
-- LSP（语法服务器）整体处于规划中，所有编辑器均未提供补全、跳转定义与实时诊断。
-- 语言语法与类型定义以 `../docs/language-reference.md` 为准；规划条目见 `../docs/roadmap.md`。
+Run at the Wang root with PowerShell 7.4+, JDK 25+, Node 22+, Rust stable and the wasm32-wasip2 and wasm32-unknown-unknown targets. Build products are in `build/editors/<version>/`. Automated builds do not publish extensions.

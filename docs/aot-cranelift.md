@@ -73,7 +73,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 内建：`Io.Print`、`Io.Println`，支持 `string` / 整数 / 浮点 / `bool`。
 - 断言：`Assert(cond)`、`AssertEq(a, b)`、`AssertNe(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
 - 编码：`Crypto.HexEncode(string) -> string`（小写 hex）、`Crypto.HexDecode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
-- 内建 `math.*` 浮点函数：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
+- 内建 `math.*` 浮点函数（`Math.Pi()` 直接发出 float64 常量；整型数学实参按数值转换，不重解释位模式；布尔槽位比较统一宽度）：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
 - 容器：`List<string>.join(sep)` 用分隔符拼接元素，一次性预分配总长度、线性构造，不做反复增长拼接。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
 - `wang func`、`Task.Launch`、`Task.LaunchWith`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
@@ -406,6 +406,8 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 ### 8.5 自研静态链接器路线（目标机零工具链） `[partial]`
 
+开发机修改 `crates/wang-aot/src/runtime_types.c` 后，须先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成运行时对象，再构建 CLI。只重建 Rust 不能替换旧的内嵌对象。非空查找串的 `Replace` 先测算匹配长度，再写入最终字符串；用 `wang test examples/replace.test.wang` 和同命令加 `--native` 检查跨页源码改写、扩容、删除和原字符串保持。
+
 目标：目标机不装 MSVC / cc / Rust；产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接。全目标覆盖：Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。
 
 **现状（2026-12-08 本机实测）**：自研链接器模块 `crates/wang-aot/src/linker/{mod,coff,elf,macho}.rs`。Win x64 可重定位 PE32+ 切片在干净 PATH 下自链运行，输出 `hello wang, total = 10`、退出 0；Linux x86_64 静态 ELF 演示在云主机实跑 `wang elf static ok`、退出 0，`file` 标 `statically linked`；Mach-O x64 骨架可被 `file` 识别为 64-bit x86_64 executable（无 macOS 环境，未执行）。`cargo test -p wang-aot` 6 passed（hello 自链、多 obj 去重、缺运行时报修复提示、ELF/Mach-O 头结构校验）。内部链接器错误归类 `AotErrorKind::LinkerInternal`，**不可降级 VM**。
@@ -414,7 +416,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 | 目标 | 格式 | 自研链接 | 运行时 freestanding | 证据 / 阻塞 |
 |---|---|---|---|---|
-| Windows x64 | PE32+ | `[implemented: relocatable]` | `[implemented]`（hello 子集） | 多 obj 列表（code + runtime + 预留 types obj）、多节合并（`.text/.rdata/.data/.pdata/.xdata/.reloc/.idata`）、导入按 DLL 分组：少数已知名固定到 `ws2_32/user32/advapi32/bcrypt/ntdll`，**其余未定义符号兜底 `kernel32.dll`**（无预设白名单硬拒；导出存在性推迟到 loader 校验）；COMDAT 同名去重、长名字符串表、`.reloc` BASERELOC DIR64 可重定位镜像。默认 relocatable（带基址重定位目录、开 `DYNAMIC_BASE`）。**`WANG_AOT_RELOC=off`（stripped 镜像）已降级为不受支持的内部调试开关**：本机启动返回 `193`（无效 Win32 应用），头字段尚未定位到损坏点；不要在产物路径依赖该模式，不保证可运行。 |
+| Windows x64 | PE32+ | `[implemented: fixed base]` | `[implemented]` | 合并 COFF 对象、按 DLL 分组导入、COMDAT 去重。镜像固定 `0x400000`，设 `RELOCS_STRIPPED`，不开 `DYNAMIC_BASE`。默认在 `.idata` 之后按实际编码大小写 `.reloc`，同步计算 SizeOfImage；DIR64 记录不含 ADDR32，不能据此移动基址。`WANG_AOT_RELOC=off` 只用于调试目录生成。 |
 | Windows ARM64 | PE32+ | `[blocked]` | `[blocked]` | 缺 ARM64 COFF 机器类型识别、`ARM64_RELOC_*` 重定位；本机无 ARM64 硬件 / ARM64 PE 验证环境。 |
 | Linux x86_64-musl | ELF64 | `[partial: writer + syscall demo]` | `[blocked]` | 静态 ELF64 写出器已落地（ELF 头 / 3 个 PT_LOAD / `.text/.rodata/.data/.bss/.shstrtab`），直 `write`/`exit` syscall 演示在云主机 x86_64 Debian 实跑 `wang elf static ok`、退出 0，`file`：`ELF 64-bit LSB executable, x86-64, statically linked, stripped`。**阻塞**：Cranelift ELF 对象读取、`R_X86_64_PC32/PLT32/64` 重定位应用、Linux freestanding syscall 运行时 obj 尚未落地。 |
 | Linux aarch64-musl | ELF64 | `[blocked]` | `[blocked]` | 缺 AArch64 ELF 头 / 程序头 / `R_AARCH64_*` 重定位；云主机无 `qemu-aarch64`，本机无 ARM64 硬件。 |

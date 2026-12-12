@@ -1,16 +1,18 @@
-# `log` 官方日志包
+# `Log` 官方日志包
 
-`log` 是零托管运行时依赖的结构化日志门面：层级过滤、`{}` 占位符、可选结构化字段、console / file / rolling-file appender、两种输出格式。所有格式化与滚动由运行时自身实现，不引入任何日志 crate。
+2026-12-12 Windows x64：wang2cpp 的 severity 先归一化再分流；pattern 记录追加结构化字段，例如 `level=42 player="Neko"`。在 `examples/logging.wang` 去除时间戳后，stdout、stderr、日志文件均与解释器一致。这不表示 Cranelift 已支持 `InfoFields`。
 
-> 状态：**解释器端 [implemented]**；**wang2cpp（C++ 运行时）** 与 **Cranelift native AOT** 均已镜像最小面：四级入口（debug/info/warn/error）、`{}` 占位符校验、pattern+json 双格式、固定时钟注入、条数/大小滚动与确定性命名、二进制写（纯 LF），文件 appender 下三端逐字节对齐（两格式各四文件 SHA256 全 match，见下）。
+`Log` 是零托管运行时依赖的结构化日志门面：层级过滤、`{}` 占位符、可选结构化字段、console / file / rolling-file appender、两种输出格式。所有格式化与滚动由运行时自身实现，不引入任何日志 crate。
+
+> 状态：**解释器端 [implemented]**；**wang2cpp（C++ 运行时）** 与 **Cranelift native AOT** 均已镜像最小面：四级入口（debug/info/warn/error）、`{}` 占位符校验、pattern+json 双格式、固定时钟注入、条数/大小滚动与确定性命名、二进制写（纯 LF），文件 appender 下的历史三端比对见下。当前 native Windows x64 还支持 Trace。
 >
 > 本轮收口：`max_bytes` 按**写入字节数**滚动，解释器 + native 实测通过（用例 `size_based_rotation_respects_byte_budget`，断言每个滚动文件 ≤ 上限字节、文件数 ≥ 2、无半行）；native console 镜像已接（`WriteFile` 二进制写，warn/error → stderr，其余 → stdout，UTF-8 无 BOM）。
 >
 > 仍未对齐项：
-> - **结构化字段键序**：`info_fields`/`event` 未做插入序对齐。解释器 `serde_json::Map` 与 w2cpp `std::map` 都在解析期按键排序，插入序已丢失；不开全局 `preserve_order`。native 侧 `wang_log_record` 无 fields 句柄，`info_fields`/`event` 代码生成期报 unsupported。本轮已落地独立保序模型 `json_order`（见 `docs/json.md`），旧 `json.*` 与日志 fixture 未改，既有 8 文件哈希**无需重新基线**。
+> - **结构化字段键序**：`Log.InfoFields`/`Log.Event` 未做插入序对齐。解释器 `serde_json::Map` 与 w2cpp `std::map` 都在解析期按键排序，插入序已丢失；不开全局 `preserve_order`。native 侧 `wang_log_record` 无 fields 句柄，`Log.InfoFields`/`Log.Event` 代码生成期报 unsupported。本轮已落地独立保序模型 `json_order`（见 `docs/json.md`），旧 `json.*` 与日志 fixture 未改，既有 8 文件哈希**无需重新基线**。
 > - **报错 span**：运行期/日志错误文本未在三端统一拼入 `<相对路径>:<line>:<col>`；解释器诊断可在独立行渲染 `--> path:line:col`，w2cpp/native 失败路径不携带源码位置。
 >
-> 门禁实测（debug CLI）：解释器 `log.test.wang` 5/5；native `log.test.wang` 5/5。`log` 是 builtin 命名空间（同 `json` / `math`），无 `stdlib/log.wang` 门面：Wang 无变参函数，无法在 `.wang` 侧干净包装可变占位符参数。三端文件/console 哈希比对走 `scripts/log-parity.ps1`（幂等；不可用后端标 `SKIP`）。
+> 门禁实测（debug CLI）：解释器 `log.test.wang` 5/5；native `log.test.wang` 5/5。`Log` 是 builtin 命名空间（同 `Json` / `Math`），无 `stdlib/log.wang` 门面：Wang 无变参函数，无法在 `.wang` 侧干净包装可变占位符参数。`scripts/log-parity.ps1` 仍含旧版小写调用，不作为本次验收依据。
 
 ## 层级与 API
 
@@ -88,7 +90,33 @@ error: runtime error: log message has 2 placeholder(s) `{}` but 1 argument(s)
 | `app-2025-12-10.2.log` | 0.01 MB（90 B） | `line 2`, `line 3` |
 | `app-2025-12-10.3.log` | 0.01 MB（90 B） | `line 0`, `line 1` |
 
-## 后端逐字节比对（固定时钟 `1765372800000`）
+## Windows x64 原生验收
+
+Cranelift 自研链接器使用嵌入的 `runtime-log-x64-windows.obj`。改动 `log_runtime.c` 后先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重建，再编译 CLI；不要把旧对象与新参数表 ABI 混用。
+
+```powershell
+$wang = (Resolve-Path target/debug/wang.exe).Path
+$fixture = 'tests/native-log.test.wang'
+& $wang test $fixture
+& $wang test $fixture --native
+& $wang test crates/wang-core/stdlib/tests/log.test.wang --native
+& $wang run $fixture
+& $wang build-bin $fixture --backend native --no-plugins -o build/native-log
+& ./build/native-log/native-log_test.exe
+```
+
+新用例的 `@test` 用精确字符串断言固定时钟、文件滚动、级别过滤和参数求值顺序；`main` 用同一组记录测试 console。记录含 UTF-8、换行、引号、六个占位符以及 `uint64` 最大值。原始流按 `Process.StandardOutput.BaseStream` 与 `Process.StandardError.BaseStream` 分别读取，不合并输出，也不经 PowerShell 文本重编码。本机 Windows x64 实测：新用例解释器和 native 均为 3/3（含 6144 字节中文参数复用）；固定时钟 `1765372800000` 两端的原始流长度及 SHA256 一致：
+
+| 流 | 字节 | SHA256 |
+|---|---:|---|
+| stdout（INFO、TRACE） | 243 | `7AE4E104836E4D815DD032B4FB14643B1F56D9397F04C1D084843E85705F6026` |
+| stderr（WARN、ERROR） | 198 | `D15CB57C1CC09CEC27FE1F1AEE9F21677B5B317F06D4DE8D3F5146A9B592C6CF` |
+
+native 占位符参数支持字符串、布尔、整数、浮点数；容器、JSON 和结构化字段在代码生成期报错。参数表达式求值一次，通过级别检查后才按需转成字符串；不再限制四个参数或静默截断 4096 字节以上的记录。当前 Windows 文件输出使用 ANSI 路径 API，只接收无 NUL 的 ASCII 路径（最长 1999 字节），logger 名称最多 255 个 UTF-8 字节。超限或非法级别、格式、appender 显式失败。native 配置为进程级状态，未对齐解释器的线程局部配置；此处仅验证单线程日志。
+
+## 历史三端逐字节比对（固定时钟 `1765372800000`）
+
+以下为此前记录，不代表本轮重新验证了 wang2cpp。
 
 同一用例、同一时钟，解释器 / wang2cpp / Cranelift native 三端产出四文件 SHA256 全 match（三列哈希一致）。
 
@@ -114,7 +142,7 @@ error: runtime error: log message has 2 placeholder(s) `{}` but 1 argument(s)
 
 ### console / 文件 appender 三端字节比对（固定时钟 `1765372800000`）
 
-`scripts/log-parity.ps1` 跑同一最小样例（一条 INFO + 一条 WARN，`both` appender，pattern 布局），三端分别重定向 stdout/stderr 并收集 `app.log`，按 SHA256 + 字节数比对。本轮实测三端全 `MATCH`：
+`scripts/log-parity.ps1` 跑同一最小样例（一条 INFO + 一条 WARN，`both` appender，pattern 布局），三端分别重定向 stdout/stderr 并收集 `app.log`，按 SHA256 + 字节数比对。历史记录为三端全 `MATCH`：
 
 | 产物 | 字节数 | SHA256（前 16） | 解释器 | native | wang2cpp |
 |---|---|---|---|---|---|
@@ -128,4 +156,4 @@ console 出口：解释器 warn/error → stderr，其余 → stdout；w2cpp 同
 
 - 时钟只在测试入口注入；生产路径仍读宿主时钟。
 - 字段 `stack` / `code` / `span` 保留位，当前不采集，序列化为 `null`。
-- 解释器以外后端的对齐清单见 `agent-rule/specs/logging/spec.md` 的端到端状态列。
+- 解释器以外后端的对齐清单见 `openspec/specs/logging/spec.md` 的端到端状态列。

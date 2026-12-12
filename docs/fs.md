@@ -11,6 +11,7 @@
 - **containment 校验**：
   - 词法规范化后的路径必须位于沙箱根之下，否则 `SandboxViolation`。
   - 已存在路径解析 realpath（canonicalize）后二次校验；symlink 指向根外同样判 `SandboxViolation`。
+  - 解释器跟随指回祖先目录的符号链接也返回 `SandboxViolation`，包括指向根内父目录的循环；`lstat` 仍可查看链接本身。
   - 不存在的写入目标只校验已存在的祖先链；祖先被 symlink 引向根外判 `SandboxViolation`。
 - **大小写**：Windows 路径比较大小写不敏感，Linux / macOS 敏感；测试按平台显式断言。
 - **宿主 VFS 注入点**：Rust 侧预留 `HostFs` 钩子（`builtins.rs`）。Web / Unity 等宿主应注入虚拟文件系统；未注入时 native 解释器走本机文件系统（受沙箱约束），Wasm 运行时返回 `Unsupported`。
@@ -30,7 +31,7 @@
 
 ## 错误分类
 
-每个 `sys.*` 原语返回 JSON 信封：
+`fs` 包调用的 `Sys.Fs*` 原语返回 JSON 信封：
 
 ```json
 { "ok": false, "kind": "SandboxViolation", "message": "...", "path": "...", "value": null }
@@ -158,8 +159,24 @@ fn main() {
 }
 ```
 
+## Windows x64 原生 AOT：包缓存与子进程
+
+`import fs;` 里的 `fs.exists(path)` 与内置函数 `Fs.Exists(path)` 不同。前者通过 `Sys.FsExists` 使用上述沙箱和读权限；后者与解释器的 `Path::exists` 一样，直接按进程路径检查文件和目录，返回布尔值，不解包 JSON。原生实现使用 UTF-16 路径，遇到重解析点时跟随目标；缺失、不可访问或含 NUL 的路径返回 `false`。不要用后者进行权限判断。
+
+`import os;` 的 `os.exec(program, argv, cwd)` 调用 `Sys.Exec`，返回 `{code, stdout, stderr}`，不是文件操作信封。原生 AOT 用 `CreateProcessW` 启动受信任的可执行文件，不拼接 shell 脚本。空工作目录表示继承；参数按 Windows CRT 规则转义，可包含空参数、空格、引号与尾随反斜线。子进程标准输入接 NUL，标准输出和错误分别读入 UTF-8 字符串；非零退出码照实返回。启动失败时 `code = -1` 且 `stderr` 含诊断，具体措辞可能不同于解释器。
+
+这个原生分支不支持直接执行 `.bat` / `.cmd`，拒绝内嵌 NUL 和过长命令行。每条输出流限制为 16 MiB；超限继续排空管道，最终显式返回 `-1`，不将截断数据当作成功。没有超时机制。子进程和 `Fs.Exists` 不受 `fs` 能力令牌约束，仅适合可信本地工具。此处不承诺其他平台、Wasm 或 wang2cpp 行为。
+
 ## 回归
 
 ```powershell
 .\target\debug\wang.exe test crates\wang-core\stdlib\tests\fs.test.wang -j 4
+.\target\debug\wang.exe test tests\native-fs.test.wang -j 1
+.\target\debug\wang.exe test tests\native-fs.test.wang --native -j 1
 ```
+
+## 多个解释器 VM 的权限生命周期
+
+每次新建原生解释器根 VM 时独立创建 read、write、traverse 三项默认授权，delete 关闭。热重载保持授权。该 VM 的任务与协程在自己的调度器内共享这一组令牌，任何一方授权或撤销对同组后续调用生效；并行测试和其他根 VM 互不修改授权。未知令牌不产生部分修改。
+
+此处只隔离令牌，不把同一进程中的 VM 当成隔离不可信代码的安全边界。文件句柄注册表、根路径配置、咨询锁和进程环境并未随令牌拆分；不影响独立 AOT 游戏进程或 Wasm。用 `cargo test -p wang-core --test fs_grants` 复验。

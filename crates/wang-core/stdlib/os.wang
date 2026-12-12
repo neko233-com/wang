@@ -11,7 +11,7 @@ fn envelope_value(result: json) -> json {
 fn expect_ok(result: json) -> json {
     if !Json.AsBool(Json.Get(result, "ok")) {
         Panic("[" + Json.AsString(Json.Get(result, "kind")) + "] "
-            + Json.AsString(Json.Get(result, "message")));
+        + Json.AsString(Json.Get(result, "message")));
     }
     return envelope_value(result);
 }

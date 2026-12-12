@@ -129,10 +129,16 @@ impl Abi {
         }
     }
 
-    /// Assign each argument to a slot. Classes are tracked independently: the
-    /// integer counter and the float counter each advance in argument order,
-    /// and the first overflow of either class goes to the stack.
+    /// Win64 shares four positional slots. SysV and AAPCS64 allocate each
+    /// register class independently.
     pub fn assign(self, classes: &[RegClass]) -> Vec<Slot> {
+        if self == Abi::Win64 {
+            return classes.iter().enumerate().map(|(i, class)| match class {
+                _ if i >= 4 => Slot::Stack(i - 4),
+                RegClass::Int => Slot::IntReg(i),
+                RegClass::Float => Slot::FloatReg(i),
+            }).collect();
+        }
         let mut int_i = 0usize;
         let mut float_i = 0usize;
         let mut stack_i = 0usize;
@@ -237,14 +243,11 @@ mod tests {
 
     #[test]
     fn mixed_6int_4float_layout() {
-        // Acceptance layout: six integers followed by four floats. Per-class
-        // counters are independent, so grouping classes in the declared
-        // signature yields the same register/stack slots as source-order
-        // interleaving on every supported ABI.
+        // Acceptance layout: six integers followed by four floats.
         let mut classes = ints(6);
         classes.extend((0..4).map(|_| FLT));
 
-        // Win64: 4 int regs + 2 int stack; 4 float regs, none on stack.
+        // Win64: four integer registers, then six stack slots.
         let w = slots(Abi::Win64, &classes);
         assert_eq!(
             w,
@@ -255,10 +258,10 @@ mod tests {
                 Slot::IntReg(3),
                 Slot::Stack(0),
                 Slot::Stack(1),
-                Slot::FloatReg(0),
-                Slot::FloatReg(1),
-                Slot::FloatReg(2),
-                Slot::FloatReg(3),
+                Slot::Stack(2),
+                Slot::Stack(3),
+                Slot::Stack(4),
+                Slot::Stack(5),
             ]
         );
 
@@ -325,11 +328,11 @@ mod tests {
     }
 
     #[test]
-    fn mixed_alternating_0_to_10_slot_by_slot() {
-        // Alternating int/float for arity 0..=10; each slot must match the
+    fn mixed_alternating_0_to_14_slot_by_slot() {
+        // Alternating int/float for arity 0..=14; each slot must match the
         // per-class register file, spilling to stack in overflow order.
         for abi in [Abi::Win64, Abi::SysVAmd64, Abi::Aarch64] {
-            for n in 0..=10 {
+            for n in 0..=14 {
                 let classes: Vec<RegClass> = (0..n)
                     .map(|k| if k % 2 == 0 { RegClass::Int } else { RegClass::Float })
                     .collect();
@@ -338,7 +341,15 @@ mod tests {
                 let mut float_i = 0usize;
                 let mut stack_i = 0usize;
                 for (k, slot) in slots.iter().enumerate() {
-                    let expect = if k % 2 == 0 {
+                    let expect = if abi == Abi::Win64 {
+                        match k {
+                            0 => Slot::IntReg(0),
+                            1 => Slot::FloatReg(1),
+                            2 => Slot::IntReg(2),
+                            3 => Slot::FloatReg(3),
+                            _ => Slot::Stack(k - 4),
+                        }
+                    } else if k % 2 == 0 {
                         if int_i < abi.int_regs() {
                             let s = Slot::IntReg(int_i);
                             int_i += 1;

@@ -1,371 +1,170 @@
-# Wang 1.0 执行计划（重写版）
+# Wang 1.0.0 稳定性执行计划
 
-> 生效：2026-12-08。本文件**完全替代**旧版 32 车道计划；`AGENTS.md` 的契约、文档、门禁规则继续有效，冲突时以本文件的优先级、波次和车道数为准。
+> **语言和工具链版本：1.0.0。稳定性验收：[partial]，当前不可签收。** 2026-12-12，Windows x64。先解决会崩溃、算错、丢状态或漏测的问题，再扩大语言能力。版本号不代表已发布。
 >
-> 唯一目标：以最短路径把 Wang 做到可交付的 1.0.0：**纯 Wang AOT、插件大版本热更、跨平台单文件、内存/性能接近 Go、agent 可高速迭代**。
->
-> 不做的：历史兼容、旧语法别名、为了“看起来完整”而保留的 VM 回退、GitHub Actions、未经确认的 release/tag。
->
-> 未来规划见 [`PLAN-2.0.md`](./PLAN-2.0.md)：BlackEngine 引擎、无 GC 模式、模块裁切、DLL import、Go 对等加密库、HybridCLR 式热更。本文件只负责 1.0 交付，2.0 能力不得提前当成已支持。
+> [逐项缺口与验收（43 项规格）](docs/roadmap.md) · [语言参考](docs/language-reference.md) · [后端差异记录](docs/parity.md) · [2.0 研究方向](PLAN-2.0.md) · [贡献与发布规则](AGENTS.md)
 
----
+## 0. 版本和稳定承诺
 
-## 0. 接手先做这 5 件事
+- **唯一版本源**：[Cargo.toml](Cargo.toml) 的 `[workspace.package].version`。六个 crate 均为 `1.0.0`；`wang version` 与 `wang --version` 都应输出 `wang 1.0.0`。不另设会漂移的 VERSION 文件。历史 `v0.1.0` 标签保留，不重打。
+- 项目 `wang.toml` 的包版本、库 tag、`@version` 元数据都不是语言版本；`.wanglib` ABI 2、host ABI 1 和 embed ABI 1 分别校验。**同一个语言版本不自动保证二进制兼容**。项目声明最低语言版本及旧工具链拒绝策略为 [planned]，当前不添加虚构配置。
+- **1.0.x** 只修复偏离已公布契约的缺陷、稳定性和安全问题；**1.x 次版本**可加向后兼容能力，不更改已有有效程序的含义；破坏语法、类型、公共 API 或可观测语义必须提案、迁移指南和下一个主版本。禁止恢复逗号字段、短类型名等旧兼容分支。
+- 稳定范围按**能力 × 后端 × 目标平台**记录。解释器是执行语义基准；基准与规格冲突时先裁决并补规格、文档和正反例，不把缺陷抄到其他后端。实验能力可明确拒绝；已承诺能力不能降级、静默返回默认值或用 VM 冒充 native。
 
-```powershell
-cd C:\Users\14170\Desktop\Code\neko233-Projects\wang
-git status --short
-git log --oneline -8
-cargo check --workspace
-cargo test --workspace
-```
+## 1. 决策和优先级
 
-当前事实：
-
-- HEAD：`55bee39`；版本：`1.0.0`；`main` 已有 1.0.0 提交，但**尚未发布**。
-- 工作区**不干净**：上一轮 AOT、embed、linker、docs 还有约 28 个修改文件和未跟踪文件。**禁止 `git reset --hard` / `git clean`**，先确认、补测、提交或明确丢弃。
-- 基准文档：`docs/benchmarks.md`、`docs/aot-cranelift.md`、`AGENTS.md`。文档里的 `[planned]` 不得改成 `[implemented]`，除非有本轮原始输出。
-
-接手顺序：**先读 `AGENTS.md` → 本文件 §2/§3 → 对应 spec → 再改代码**。不要从旧 PLAN 的 32 条车道继续排队。
-
----
-
-## 1. 1.0 硬门禁
-
-只有下面 7 条全过，才允许讨论发布。任何一条未过，状态只能是 `[partial]` / `[blocked]`。
-
-| 门禁 | 通过标准 | 证据 |
+| 优先级 | 判定 | 处理 |
 |---|---|---|
-| G1 纯 Wang AOT | `build-bin --backend native --no-plugins` 不调用 MSVC/cc/C++/Rust/cgo；Windows x64/ARM64、Linux x64/ARM64 musl、macOS x64/ARM64 均产出可运行单文件 | 干净 PATH 构建日志 + `file` + 运行输出 |
-| G2 AOT 语言面 | `struct/class`、方法、`List/Map/Set/Queue`、数组、`json`、`DateTime`、`interface`、全局变量、字符串方法全部 lowering；`wang test . --native` 24/24 文件通过 | `native: N passed, 0 unsupported` |
-| G3 内存/字符串 | `strings` 1e6/5e6 不崩溃、不线性增长；同场景 peak RSS ≤ Go 的 2 倍；耗时 ≤ Go 的 3 倍；AOT/解释器输出逐字节一致 | `benchmarks/run.ps1` 原始输出 |
-| G4 插件热更 | v1→v2 可新增/删除字段、改方法、改业务逻辑；状态迁移、失败回滚、并发请求不中断；游戏服务器动态切插件实测 | 热更脚本 + 298/298 并发用例 |
-| G5 工程/模块/宿主 | `wang.project.toml` 单仓库递归 N 项目；`[modules]` 禁用后编译、LSP、AOT 产物、运行时四层都不可见；`std.fs/std.os` 沙箱；Unity C ABI 多实例/单线程 | `wang check --all`、`E_MODULE_DENIED`、embed 测试 |
-| G6 生态 | 官方库 ≥27，OpenTelemetry 可导出；`bytemsg233`、`qcp` 有 Wang 适配或明确阻塞 | 每库测试 + AOT smoke + OTel collector |
-| G7 Agent DX | 结构化 JSON 诊断、`*.test.wang` 递归、秒级增量检查、改完即生效、线上 pprof/OTel 可查 | 命令输出 + 时延数据 |
+| P0 | 崩溃、死锁、错误结果、数据损坏、越权、热更失败破坏旧状态、测试漏跑仍判通过 | 暂停新语法、新库和发布；先留最小复现，再修复并回归 |
+| P1 | 稳定范围内的覆盖、兼容、性能、工具链、交付或证据缺口 | 未关闭不得签收 1.0.0；缺环境也不是通过 |
+| P2 | 未承诺的语言扩展、实验宿主、优化与研究 | 单独提案；不阻塞 1.0.0，不写为已支持 |
 
-**发布不是开发完成自动动作**。本轮只做代码和证据；`v1.0.0` tag/release 必须等用户明确说“发布”。
-
----
+**现在先做**：恢复可重建环境 → 修格式遍历和漏测判定 → 补齐原生缺口 → 跨后端差分与长稳 → 六目标和回滚演练。不能通过删除测试、降低分母、扩大跳过名单或把既有承诺改成实验项来过关。
 
 ## 2. 当前真实基线
 
-状态标签只认源码 + 实机输出；以下为 2026-12-08 交接快照。
+2026-12-12 工作区基于 `2993846`，含未提交改动。以下是**既有 debug CLI** 的本机结果，不是从该提交干净重建的结论。原始日志在本机 `build/stability-1.0.0-audit-3f87ff/`（忽略目录），复跑见 §7。程序 SHA-256：`6553C3FF49C1BA67B1E06A9D1A856E8AF814518E42394D417A7C2016ABFE476B`。
 
-| 域 | 状态 | 证据 / 缺口 |
+| 检查 | 结果 | 解释 |
 |---|---|---|
-| 语言/解释器 | `[implemented]` | `wang test .` 227 passed / 1 skipped；`cargo check --workspace` 通过 |
-| 测试门禁 | `[blocked]` | `cargo test --workspace` 当前 1 失败：`build_bin_outputs_a_standalone_executable`。默认 plugins 的 `build-bin` 只要源码含 `for` 循环就 `0xC0000005`；`--no-plugins` 同源码正常 |
-| 1.0 无兼容重构 | `[implemented]` | 字段只认 `;`；类型只认 `int/int64/byte/float64`；`i32/i64/f64` 与逗号兼容已删 |
-| AOT 自研链接器 | `[partial]` | Windows x64 `hello` 已用自研 COFF→PE32+ 链接器在干净 PATH 链出 0.01 MB 可执行文件；仅单例切片 |
-| AOT 语言覆盖 | `[blocked]` | `tour`/`gc` 在代码生成阶段报 `AOT does not support type 'Player'`；struct/class/List/Map/JSON/DateTime 未 lowering |
-| AOT 原生测试 | `[blocked]` | `wang test . --native` 24 个测试文件全 unsupported，根因同上 |
-| 字符串内存 | `[partial]` | 旧版 54.8 GB → 本轮 1e6 约 514.66 MB（≈Go 515.75 MB）；但 2e6 仍 `0xC0000005` AV，未根因 |
-| 字符串性能 | `[partial]` | `strings` AOT 63,255 ms vs Go 8,598 ms（7.36×）；`.len()` 等字符串方法未在 AOT 可用 |
-| 输出一致性 | `[partial]` | 解释器 LF，AOT Windows 文本模式 CRLF；语义一致但裸字节不一致；`wang-http` 同问题 |
-| 插件热更 | `[implemented: VM]` / `[blocked: AOT]` | 字段级迁移、`@default`、ABI 2、并发 v1=345/v2=240；AOT 宿主插件未打通 |
-| 模块门禁 | `[partial]` | 编译期 `E_MODULE_DENIED` + VM 回查已通；AOT tree-shake 与产物符号证明仍 `[planned]` |
-| `std.fs/std.os` | `[partial]` | 沙箱 capability、原子写、越界测试 41 绿；跨进程锁、locale、Unity VFS 未完成 |
-| Unity 嵌入 | `[partial]` | C ABI v1、9 导出、8/8 测试；容器值跨边界、真 WebGL 构建未完成 |
-| 跨平台 | `[blocked]` | Linux ELF/musl、macOS Mach-O、ARM64 未实跑；`--target` 直接失败 |
-| MSI/安装 | `[blocked]` | WiX 7 CLI 不匹配；`install.ps1` 被默认 ExecutionPolicy 拦截 |
-| 官方库 | `[implemented]` | 27 条清单，169 tests；bytemsg233/qcp 是 Go 仓库，无 `wang.toml`，需适配或标阻塞 |
-| 观测 | `[partial]` | pprof 跨 worker 聚合；OTel 有 sink；AOT 插桩、OTLP 网络导出未完成 |
-
----
-
-## 3. 速度优先的执行规则
-
-1. **最多 6 条并行工作流 + 1 个集成 owner**。不再开 32 条车道；每条工作流只做一条可验收的主线。
-2. **P0 停线**：G3（内存/字符串）和 G2（AOT 类型）未过，不启动新库、新语法、新站点功能。
-3. **30–60 分钟一个合并批次**：每批必须可编译、可跑一条验收命令；不接受“先写三天再集成”。
-4. **一个文件一个 owner**。公共契约 `ast.rs` / `parser.rs` / `checker.rs` / `builtins.rs` / `manifest.rs` / `main.rs` 由集成 owner 统一收口，其他车道提交 patch，不直接并发改。
-5. **禁止假完成**：`cargo check` 过、产物存在、截图好看都不算；必须“命令 + 原始输出 + 数据”。
-6. **阻塞 2 小时必须升级**：写清命令、错误、已排除项、需要谁/什么环境；不要静默卡住。
-7. **先证据后优化**：性能修复必须先有复现脚本和基线，再改实现，再复跑同一脚本。
-8. **不引入 VM 回退掩盖 native 失败**；语言特性不支持就硬失败并修，`auto` 只能对工具链缺失降级。
-
----
-
-## 4. 六条工作流
-
-### W1 — 内存 / 字符串（P0，第一优先）
-
-**目标**：把字符串路径从“能跑”修到“敢对外说接近 Go”。
-
-范围：
-
-- `crates/wang-aot/src/runtime.c`：对象/缓冲区 free-list、concat 容量增长、临时句柄释放、arena 与引用计数边界。
-- `crates/wang-aot/src/lib.rs`：字符串 lowering、临时值生命周期、`str.len` / `substring` / `contains` 等最小方法。
-- `crates/wang-aot/src/runtime_types.c`：如字符串对象布局变更，同步类型运行时。
-- `benchmarks/wang/strings.wang`、`benchmarks/run.ps1`、`docs/benchmarks.md`。
-
-必须修：
-
-1. `n≥2,000,000` 的 `0xC0000005`；给出根因（代码生成临时句柄 / 回收顺序 / 容量溢出 / 对齐）。
-2. 1e6、5e6 两次长跑 RSS 不线性增长；目标 ≤2× Go。
-3. AOT 输出统一 LF；去掉 Windows 文本模式转换；`wang-http` 同步。
-4. 字符串 `+`、插值、比较、`.len()` 与解释器逐字节一致；补 `*.test.wang`。
-
-验收：
-
-```powershell
-pwsh benchmarks\run.ps1 -SkipInterpreter
-.\target\debug\wang.exe test benchmarks\wang\strings.wang --native
-```
-
-通过线：无 AV；1e6/5e6 均完成；RSS ≤2× Go；耗时 ≤3× Go；输出 diff 为空。
-
----
-
-### W2 — AOT 类型系统 / 原生测试（P0）
-
-**目标**：把 AOT 从“标量切片”扩到完整游戏业务子集。
-
-范围：
-
-- `crates/wang-aot/src/lib.rs` 的 `ClTy`、表达式/语句 lowering、方法/字段/索引/构造。
-- `crates/wang-aot/src/runtime_types.c`。
-- `crates/wang-core/src/checker.rs` 只由集成 owner 改契约段。
-- `crates/wang-cli/src/native_test.rs` 的用例汇总。
-
-必须 lowering：
-
-- `struct` / `class` / `interface` / 枚举。
-- `List<T>` / `Map<K,V>` / `Set<T>` / `Queue<T>` / 数组 / 下标读写。
-- 字段访问、方法调用、构造字面量、`self`。
-- `json` 值、`DateTime`、字符串方法。
-- 全局可变变量、`main(args: [string])`。
-
-验收：
-
-```powershell
-.\target\debug\wang.exe test . --native -j 8
-.\target\debug\wang.exe build-bin examples\tour.wang --backend native --no-plugins -o build\aot-tour
-.\build\aot-tour\tour.exe
-```
-
-通过线：24/24 文件通过、0 unsupported；`tour` / `gc` / `interface` / `class` 与解释器逐字节一致。
-
----
-
-### W3 — 自研链接器 / 全平台（P1，Windows 先通）
-
-**目标**：目标机不装 MSVC/cc/Rust/cgo，也能由 `wang` 自己产出原生单文件。
-
-范围：
-
-- `crates/wang-aot/src/linker/coff.rs`、`elf.rs`、`macho.rs`、`mod.rs`。
-- `crates/wang-aot/src/chkstk.asm`、`build.rs`、`scripts/build-aot-runtime.ps1`。
-- 运行时目标文件改为**可复现构建**，不再把手工 `.obj` 当唯一资产。
-
-顺序：
-
-1. Windows x64 完整 PE：多段、导入、重定位、静态数据、字符串表、取消/异常路径；`tour/gc/interface` 全过。
-2. Windows ARM64：同结构，先交叉产物 + 运行验证。
-3. Linux x64/ARM64 musl：ELF 头、段、动态/静态链接、入口、syscall 运行时。
-4. macOS x64/ARM64：Mach-O、load commands、符号表、入口。
-
-通过线：六目标产物在干净环境启动；`file` 显示静态/目标格式正确；无外部 C/C++/Rust 工具链调用。没有本机环境的平台用 QEMU/容器/交叉产物验证，不能只写 `[planned]`。
-
----
-
-### W4 — 插件 / 热更（P1）
-
-**目标**：游戏服务器不重启，直接切 v2 业务插件；可增删字段/方法/逻辑，可回滚。
-
-范围：
-
-- `crates/wang-core/src/loader.rs`、`wanglib.rs`、`interp.rs` 热更段。
-- `crates/wang-aot` 的插件宿主/装载槽。
-- `agent-rule/specs/hot-reload-modules/spec.md`、`docs/hot-reload.md`。
-
-必须：
-
-1. 先修默认 plugins 的 `build-bin` 崩溃：任意 `for` 循环 + `WANG_PLUGINS` 代码生成产出 `0xC0000005`；现状 `--no-plugins` 才能跑。这是 `cargo test --workspace` 的唯一红灯，优先于新功能。
-2. v1→v2：新增字段取 `@default` 或零值；删除字段告警；类型不兼容拒载并保旧模块。
-3. 方法新增/删除/签名变更；旧活跃帧安全返回；失败回滚。
-4. 并发请求下切换不掉连接、不脏读；AOT 宿主可装载 `.wanglib`。
-5. 游戏服务器示例：TCP + JSON + 插件切换，压测记录。
-
-验收：`cargo test -p wang-core --test language`、热更三脚本、并发 298/298、AOT 插件 smoke。
-
----
-
-### W5 — 工程 / 模块 / FS·OS / 宿主嵌入（P1）
-
-**目标**：单 Git 仓库递归 N 个 Wang 项目；模块可禁用且产物真裁掉；Unity/Web 可嵌入。
-
-范围：
-
-- `wang.project.toml` 递归发现、`--all`、锁文件、build lifecycle plugin + template。
-- `crates/wang-core/stdlib/fs.wang`、`os.wang`、`builtins.rs` 的 `sys.*`。
-- `crates/wang-embed` C ABI、`values_abi.rs`、`examples/embed/`。
-- `[modules]` allow/deny/profile。
-
-必须：
-
-1. `wang.project.toml` 单仓库发现 `apps/*`、`libs/*`、嵌套目录；`wang check/build/test --all` 逐个成员输出。
-2. 禁用模块四层生效：编译期 `E_MODULE_DENIED`、LSP 不提示、AOT tree-shake 不打包、运行时 capability 拒绝。
-3. `std.fs/std.os` 沙箱：路径穿越、symlink 逃逸、未授权读写删、原子写；Unity/Web 走宿主 VFS。
-4. Unity C ABI：多实例、domain reload、host function、容器值跨边界、单线程协作调度；不需要真 Unity，但要有宿主模拟。
-5. `wang new --template plugin` 生成可运行工程；build before/after/on_fail 生命周期可跑。
-
-验收：`wang check --all`、`wang test .`、模块禁用反例、embed 8/8、Unity 模拟宿主脚本。
-
----
-
-### W6 — 生态 / 观测 / 安装（P2，随 P0/P1 并行）
-
-**目标**：常用库可用、线上可查、Windows 安装不再被 ExecutionPolicy 卡死。
-
-范围：
-
-- `libraries/` 独立仓库、`libraries.json`、`docs/libraries.md`。
-- OTel sink/OTLP、AOT 插桩、pprof 跨 worker。
-- `scripts/install.ps1`、新增 `install.cmd` 引导、`docs/install.md`、`site/`。
-- WiX MSI 脚本。
-
-必须：
-
-1. 27 库状态逐个审计；`bytemsg233`、`qcp` 若仍是 Go 仓库，做 Wang 适配层或写清阻塞 API。
-2. OTel collector 实测导出；AOT 函数进入/退出/分配事件可选插桩，默认关闭。
-3. `install.ps1` 无法自我绕过 ExecutionPolicy：提供 `install.cmd` 或官方 `-ExecutionPolicy Bypass` 一行命令；README/站点写清。
-4. MSI x64/ARM64 在 WiX 5/7 兼容层下实际产出并安装验证；不发布也要有本地产物。
-5. 文档/站点只写已验证状态；体积统一 MB 两位小数。
-
----
-
-## 5. 波次（按合并批次，不按日历）
-
-### Wave 0 — 收口（今天，1–2 小时）
-
-- 确认 dirty worktree 归属；能过的先提交 WIP，不能过的写 `BLOCKERS.md`（临时，不提交也可）。
-- 跑 `cargo check --workspace`、`cargo test --workspace`、`wang test . -j 8`，把失败点登记到本文件 §2。
-- 冻结 `main.rs`、`Cargo.toml`、`.gitignore` 给集成 owner。
-
-### Wave 1 — P0（最先合并）
-
-- W1 字符串内存/AV/CRLF。
-- W2 AOT struct/class/List/Map/JSON/DateTime。
-- W3 只做 Windows x64 完整 PE。
-- W4 只做 v1→v2 字段/方法迁移回归。
-- W5 只做 `wang.project.toml` + 模块门禁。
-- W6 只做库审计 + install 引导。
-
-**Wave 1 出口**：G3 全过、G2 至少 `tour/gc/interface/class` 原生过、`wang test . --native` 从 0/24 提到 ≥20/24。
-
-### Wave 2 — 跨平台 / 插件 AOT / 宿主
-
-- W3 Linux musl + macOS + ARM64。
-- W4 AOT 插件宿主、并发切换、回滚。
-- W5 Unity C ABI 容器值 + VFS + 单线程。
-- W6 OTel + MSI。
-
-**Wave 2 出口**：六目标可构建；插件 AOT smoke；embed 全绿；MSI 本地产物。
-
-### Wave 3 — 1.0 收口
-
-- 全门禁复跑；性能表重跑；文档/站点/安装器一致。
-- 只修阻塞，不加新功能。
-- 用户明确说“发布”才打 tag；否则停在可发布候选。
-
----
+| Cargo metadata、两种 CLI 版本命令 | 6/6 crate 和 CLI 一致 | 版本已确认；未创建 tag |
+| OpenSpec 严格校验 | 本计划通过，全仓 49/50 | 在途 `integrate-editor-formatting` 的 R3 增量遗漏原有场景，需由该变更恢复后复验 |
+| `cargo check --workspace --locked`、`cargo test --workspace --locked` | 均退出 101 | MSVC 环境下 `ring` 编译报 C1083，找不到 `stddef.h`；未进入 Rust 测试，不能报 0 失败 |
+| `wang test examples -j 8` | 22 通过、1 跳过、0 失败 | 已含在下一行，不重复相加 |
+| `wang test . -j 8` | 34 文件，161 通过、1 跳过、0 失败 | 跳过的是 `examples/tests.test.wang::test_skipped`（显式 `@skip`） |
+| `wang test . --native -j 8` | 34 文件，101 通过、0 失败、**10 文件 unsupported**，退出 0 | 10 个文件对应 60 个解释器通过用例和 1 个显式跳过；不是 10 个失败用例 |
+| `wang format . --check` | 进程栈溢出，退出 `-1073741571` | 分目录可完成，详见 F01；不要对根目录运行写入式格式化 |
+| C++、跨平台、长稳、安装、外部库全量 | 本轮未验收 | [先前记录](openspec/changes/reduce-call-allocations/tasks.md)有 C++ 样例通过，也有外部库阻塞；不能与此次结果拼成全绿 |
+
+旧计划的 24 文件、旧报告的 38 文件及历史 AV 都不是当前验收结论。外部库检出、未跟踪测试和构建版本会改变分母。每次保留文件清单、用例名、跳过原因、二进制摘要和工作区状态。
+
+## 3. 第一批修复单（全部 P0）
+
+- [ ] **F00 · 集成**：修复本机构建前提。确认 MSVC x64、Windows SDK/UCRT 头文件与库路径；干净检出可重建内嵌运行时对象、debug/release CLI，Rust 检查与测试通过。比较新旧 CLI 后再更新 §2。
+- [ ] **F01 · 集成 / W5**：`main.rs::collect_wang_files` 按目录递归，未见祖先环保护；现场有 `.wang-tmp/symlink-*/escape.link → ..`，是根目录栈溢出的**待证实原因**。用独立临时目录做有环/无环对照；统一遍历边界，拒绝跟随越界链接，跳过临时产物。保留直接检查非法文件的非零诊断，禁止篡改负例或独立库。单独处理 `selfhost/cases/case10_meta_interp/input.wang`、`tests/golden-bootstrap/cases/parse-error/input.wang` 的夹具范围，以及 `benchmarks/projects/{m1,m10,m50}/main.wang` 和 `stdlib/{io,os,sync}.wang` 六处格式差异。退出：根检查不过栈、不改文件，合规目录二次格式化零差异。
+- [ ] **F02 · W2**：`native_test.rs::run` 仅在 failed 非零时返回失败，解析失败也可能归入 unsupported；`_jobs` 当前未用于并行。保留 CLI 统计契约，另建严格验收检查：拒绝缺摘要、0 发现、解析失败、异常退出、超时、unsupported 或用例集合差异。验证过滤确实只跑命中用例，明确串行边界。按运行实例隔离临时目录和子进程，替换按镜像名清理，回归同名文件并行不互杀。
+- [ ] **F03 · 集成 / W2**：将 [parity](docs/parity.md) 的探针从仅本地 `build/` 提升为可版本化的最小正反例。复测 `PARITY-P0-1/2`（间接 extern、Join）、P0-3/4（全局、数组、泛型、谓词、反射）及 P1-5（Reader/Writer 历史 AV）；保留原编号及已修证据。任何新崩溃先于功能扩充。
+
+## 4. Cranelift 原生补齐队列（W2 牵头，P0）
+
+以下为**本轮首次拒绝点**。文件默认位于 `crates/wang-core/stdlib/tests/`，后缀 `.test.wang`。每项先跑单文件，再跑整套；解决第一个拒绝可能暴露第二个，不能按错误行数估算完工。
+
+| 编号 / 协作 | 文件 | VM 已通过数 | 首个拒绝 → 必须验证 |
+|---|---|---:|---|
+| N01 / W1 | bytes、net、server、`examples/tests.test.wang` | 8+3+2+17 | `byte[]` → 零填充、读写越界、切片复制与视图共享、含零字节的文件及回环收发 |
+| N02 / W4 | global | 2 | 可变 `var` 全局槽 → 只初始化一次，跨调用计数、容器别名、模块隔离与热更状态 |
+| N03 / W5 | io | 10 | `Sys.FsSeek` → 句柄定位、EOF、关闭后操作、非法偏移及读写权限 |
+| N04 / W1 | json_order | 3 | `Json.Order.Parse` → 插入、更新、嵌套、序列化顺序与错误输入 |
+| N05 / W1 | ownership、ownership_arc | 4+2 | `arena`、`arc<int64>` → 释放顺序、失效弱引用、跨线程生存期和复用 |
+| N06 / W1 | sync | 9 | `Sys.SyncBarrierNew` → 多轮屏障、超时、互斥、读写锁、Once、信号量、原子与等待组 |
+
+**顺序**：N01 涉及 30 个通过用例，先打通字节表示，再验 N03 和网络；N02 是热更前提，N05 的生命周期约定先于 N06 并发压测。每项同时检查 `build-bin --backend native` 默认插件开关两种路径；禁止用 `auto` 的回退结果验收。
+
+## 5. 里程碑和依赖
+
+| 阶段 | 交付物 | 退出条件 |
+|---|---|---|
+| M0 可信基线 | F00–F02、§2 同构建复测、固定测试与库清单 | 可重复构建；故意漏跑一个文件会使严格检查失败；格式检查不崩溃 |
+| M1 正确性 | F03、N01–N06、路线图全部 P0 | 稳定用例逐项相等，0 unsupported，0 非预期跳过；正例和拒绝反例均锁定 |
+| M2 长稳与恢复 | W1/W4/W5 故障注入、压力与回滚记录 | §9 达标；不可恢复故障和状态错乱为零 |
+| M3 交付候选 | W3/W6 六目标、库、宿主、文档与安装证据 | P1 关闭，§10 全部满足；只提交验收报告，不自动发布 |
+| 1.0.x / 1.x / 2.0 | 已发布后修复 / 向后兼容扩展 / 破坏性演进 | 按 §0 与[路线图](docs/roadmap.md)独立评审，不按日期强行升级 |
 
 ## 6. 文件所有权
 
-| 角色 | 独占范围 | 规则 |
+一个文件一个负责人；同一文件不同段也要排队。集成负责人管理 `Cargo.toml`、`Cargo.lock`、CLI、计划、构建脚本以及 `ast.rs`、`parser.rs`、`checker.rs`、`builtins.rs`、`manifest.rs` 公共契约。下表是六个工作域，不代表已启动并行任务。
+
+| 工作域 | 负责范围 | 交付 |
 |---|---|---|
-| 集成 owner | `Cargo.toml`、`Cargo.lock`、`.gitignore`、`crates/wang-cli/src/main.rs`、`PLAN.md`、`AGENTS.md`、构建脚本 | 所有公共契约改动经此收口；每批合并前跑全量门禁 |
-| W1 | `crates/wang-aot/src/runtime.c`、字符串 lowering 段、`benchmarks/wang/strings.wang` | 不改 checker/parser；需要时向集成 owner 提 patch |
-| W2 | `crates/wang-aot/src/lib.rs` 类型 lowering 段、`runtime_types.c`、`native_test.rs` | `checker.rs` 契约段只走集成队列 |
-| W3 | `crates/wang-aot/src/linker/*`、`build.rs`、`chkstk.asm`、`scripts/build-aot-runtime.ps1` | 不改 CLI 参数；目标矩阵由集成 owner 接线 |
-| W4 | `loader.rs`、`wanglib.rs`、`interp.rs` 热更段、hot-reload specs | 不改 `main.rs`；AOT 插件改动与 W3 协调 |
-| W5 | `stdlib/fs.wang`、`stdlib/os.wang`、`sys.*`、`wang-embed/*`、project manifest | `builtins.rs` / `manifest.rs` 契约段排队 |
-| W6 | `libraries/*`、`docs/libraries.md`、`docs/install.md`、`scripts/install.*`、`site/*`、MSI 脚本 | 不碰核心 Rust；库状态必须可复跑 |
+| W1 内存与性能 | `crates/wang-aot/src/runtime*.c`、字符串、分配与基准 | 生命周期、峰值和长稳证据，向 W2 提交表示约定 |
+| W2 语言与后端 | `wang-aot/src/lib.rs`、`native_test.rs`、`codegen.rs`、`wang2cpp_runtime.hpp` | 前端契约提案、原生实现、三端差分 |
+| W3 链接与平台 | `linker/`、预编译对象与目标构建 | PE、ELF、Mach-O 和干净 PATH 证据 |
+| W4 热更 | `loader.rs`、`wanglib.rs`、`interp.rs` 热更段、[热更规格](openspec/specs/hot-reload-modules/spec.md)、[说明](docs/hot-reload.md) | 宿主、状态迁移、并发切换、失败回滚 |
+| W5 工程与宿主 | 工作区、模块策略、FS/OS、embed、遍历与隔离 | 负例、能力边界和多实例证据 |
+| W6 生态与分发 | 官方库清单、观测、安装器、站点、编辑器 | 逐库兼容记录、故障定位与发布演练；独立库另行授权 |
 
-**公共契约队列**：`ast.rs`、`parser.rs`、`checker.rs`、`builtins.rs`、`manifest.rs`、`main.rs`。同一时间只允许一个批次改；改前先写 spec，改后全量 `cargo test`。
+## 7. 可复跑门禁
 
----
-
-## 7. 门禁命令
-
-每批合并前至少跑：
+仓库根目录，pwsh 7。分组执行，记录每条命令的退出码，不以最后一条成功覆盖前一条失败。先在隔离检出按 [AOT 说明](docs/aot-cranelift.md)核对预编译对象；不要覆盖他人未提交的资产。
 
 ```powershell
-cargo check --workspace
-cargo test --workspace
-.\target\debug\wang.exe test . -j 8
+git status --short
+git rev-parse HEAD
+# 本机 Windows x64：在已加载 MSVC + SDK 的 pwsh 会话内指定工具链，不更改全局默认
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+openspec validate --all --strict --no-interactive
+cargo check --workspace --locked
+cargo test --workspace --locked
+cargo build -p wang-cli --locked
+cargo build -p wang-cli --release --locked
+$wang = '.\target\debug\wang.exe'
+$meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$meta) { throw '读取 workspace 版本失败' }
+$version = ($meta.packages | Where-Object name -eq 'wang-cli').version
+if (!$version -or (& $wang version) -cne "wang $version" -or (& $wang --version) -cne "wang $version") { throw '版本不一致' }
+Get-FileHash $wang
+& $wang test examples -j 8
+& $wang test . -j 1
+& $wang test . -j 8
+& $wang run examples\async.wang
 ```
 
-按改动追加：
+现有 native 命令可能返回假绿。以下为**立即可用的最低拦截**，不是 F02 的逐用例检查。先确认没有同名测试进程，避免并发运行多份原生测试。
 
 ```powershell
-# AOT 类型/字符串
-.\target\debug\wang.exe test . --native -j 8
-.\target\debug\wang.exe build-bin examples\tour.wang --backend native --no-plugins -o build\aot-tour
-.\build\aot-tour\tour.exe
+$native = & $wang test . --native -j 8
+$rc = $LASTEXITCODE
+$native
+if ($rc -ne 0 -or @($native)[-1] -notmatch '^native: [1-9]\d* passed, 0 failed, 0 unsupported, [1-9]\d* file\(s\)$') {
+    throw '原生套件未完整通过'
+}
+```
 
-# 性能/内存
-pwsh benchmarks\run.ps1 -SkipInterpreter
+专项复核（F01 修复后再在全仓执行格式检查；外部库需按清单准备独立检出）：
 
-# 插件
-cargo test -p wang-core --test language
-# 并发热更脚本按 docs/hot-reload.md
-
-# 工程/模块
-.\target\debug\wang.exe check . --all
-.\target\debug\wang.exe check <project> --profile unity
-
-# 嵌入
+```powershell
+& $wang format . --check
+& $wang task test-builtin
+& $wang task test-libraries
+& $wang task aot-libraries
+pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
+pwsh -NoProfile -File ./tests/hotswap-smoke.ps1
+pwsh -NoProfile -File ./tests/hotswap-concurrent.ps1
+pwsh -NoProfile -File ./tests/hotswap-server.ps1
 cargo test -p wang-embed
-
-# 安装/MSI
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -List
+pwsh -NoProfile -File ./benchmarks/run.ps1 -SkipInterpreter
 ```
 
-验收记录格式固定：`命令 → 原始输出摘要 → 通过/失败 → 证据文件`。没有原始输出的“已修复”不算。
+`verify-aot.ps1` 比较的是 **wang2cpp**，不是 Cranelift。后者需显式 `build-bin --backend native` 构建和运行，不可仅验文件存在。以下 §8、§9 是**验收目标**，尚无一键全量执行器。
 
----
+## 8. 正确性和兼容性门禁 [planned]
 
-## 8. 交接协议
+- [ ] **G1 同一语料**：生成相对路径 + 测试函数名清单；解释器串行/并行、native、C++ 对稳定范围逐项比对。每项有正例、边界、非法输入；新增或删除用例必须解释。未支持特性专跑拒绝用例，不混入正常通过数。
+- [ ] **G2 可观测行为**：至少 hello、class、tour、gc、interface、coroutine、logging，加跨模块、库包与错误样例。比较退出码、stdout 原始字节、stderr 诊断、文件内容、全局/热更状态；仅日志去 ISO 时间戳，并发核对每 worker 顺序和事件多重集。随机数固定种子或验范围及形状。
+- [ ] **G3 错误路径**：非法 UTF-8、深嵌套、超大字面量、零除、溢出、越界、循环导入、损坏归档、资源耗尽均有可定位错误，不得出现宿主 panic、AV、挂死或伪造成功。主动调用 Wang Panic 与宿主崩溃分开统计。
+- [ ] **G4 真实升级**：固定前一稳定工具链可运行的同主版本项目、标准库 API、CLI 文本/JSON、锁文件与包格式样本。首个 1.0 基线用已评审黄金样本；后续版本用旧产物和新构建双向验证允许的组合。不兼容 ABI 在装载前拒绝并保留旧服务。
 
-- 换 agent 前：当前 agent 必须留下 `git status`、最近 commit、未提交文件清单、最后一条失败命令。
-- 新 agent 第一轮只做 §0 + §2 复核，不改代码；确认 dirty tree 归属后再开 W1/W2。
-- 分支：`w1-memory`、`w2-aot-types`、`w3-linker`、`w4-hotswap`、`w5-embed`、`w6-ecosystem`；集成 owner 合 `main`。
-- 提交：Conventional Commits；一个批次一个主题；不把多个车道的公共契约混在一个 commit。
-- 推送：默认本地 commit；用户明确说“发布/推送”才 push。禁止 tag/release。
-- 不留“半成品资产”：生成的 `.obj`、`.exe`、`build/` 必须被 `.gitignore` 覆盖；运行时二进制要么可复现构建，要么明确标注临时。
+## 9. 长稳、故障和性能门禁 [planned]
 
----
+以下数值是拟定的最低验收线，不是已跑成绩。固定硬件、构建、负载、随机种子和采样间隔，报告中注明工具版本及原始数据位置。
 
-## 9. 风险与停线规则
+| 验收 | 负载与通过线 |
+|---|---|
+| 解析与装载鲁棒性 | lexer/parser/checker/formatter、JSON、归档读取各 ≥10 万个生成或变异输入；单输入限时与内存上限随语料记录。0 非预期崩溃、超时或越界；失败样本缩减后入库 |
+| 并发与隔离 | 单/多 worker、取消、超时、关通道、并发 FS 授权各 100 轮；无丢事件、死锁、串权限、遗留线程/句柄；不接受失败后重试变绿 |
+| 热更与恢复 | 重放既有并发场景；固定负载下 ≥1,000 次 v1→v2/失败回滚，注入坏包、签名或 ABI 不符、字段冲突、活跃帧；0 丢请求、重复提交、脏读或错误迁移，旧帧可完成 |
+| 服务长跑 | 解释器及承诺的原生宿主分别跑 TCP/JSON/热更服务 72 小时；固定并发与请求率，预热 1 小时后逐分钟采样；末小时 RSS 中位数 ≤ 首个稳态小时的 110%，无持续增长，静置后活动句柄和线程回基线，0 崩溃或错误响应 |
+| 性能与资源 | 同机同构建预热后 ≥5 轮中位数；解释器 tour 相比冻结基线耗时回退 ≤20%。release 字符串 100 万/200 万/500 万次均无 AV，峰值 RSS ≤ 同负载 Go 的 2 倍、耗时 ≤3 倍；单独检查临时串、闭环引用与模块卸载 |
+| 工程回归 | 纯 Wang 服务与 BlackEngine 代表工程重放固定输入，逐帧状态或结果摘要一致；记录构建耗时、吞吐、p95/p99、峰值及二进制大小。离屏通过不代表窗口、移动端或全部 GPU 可用 |
 
-| 风险 | 信号 | 处理 |
-|---|---|---|
-| 字符串 AV 根因不清 | 2e6 仍 `0xC0000005`，或修复只靠加大 arena | 停 W2 新类型，先用最小 repro + ASAN/页保护定位；不接受“看起来好了” |
-| AOT 类型爆炸 | 每加一种类型都改 lowering 大段 | 先做统一值表示/运行时对象模型，再批量接类型；禁止逐个打补丁 |
-| 自研链接器范围失控 | 只支持 hello，遇到导入/重定位就退回外部链接器 | Windows PE 先闭环；ELF/Mach-O 复用同一目标文件抽象；不许偷偷调 cc |
-| 平台环境缺失 | Linux/macOS/ARM64 无本机 | 用交叉产物 + QEMU/容器验证；没有证据就标 `[blocked]`，不写 implemented |
-| 契约冲突 | 两个车道同时改 `checker.rs`/`main.rs` | 集成 owner 排队；后到者回退重做，不私补结构 |
-| 假完成 | 文档写 implemented，但命令跑不出 | 回滚状态标签；把失败命令贴进 §2 |
+## 10. 发布签收清单
 
-**2 小时规则**：同一阻塞超过 2 小时，必须写“命令 + 错误 + 已排除 + 需要什么”，交给集成 owner 或用户决策；不要静默重试。
+- [ ] G1–G4、§9 和[路线图](docs/roadmap.md) P0/P1 均有**同一候选**证据，干净环境连续 3 次完整回归无偶发失败；OpenSpec、Rust 和 Wang 全量门禁通过，无未裁决的语义冲突。
+- [ ] 六目标分别验证 **CLI 分发** 与 **Wang 原生输出**，不可互相替代。Windows MSVC、Linux musl、macOS 各 x64/ARM64；Linux 用 `file` 确认静态。干净 PATH 下 `build-bin --backend native --no-plugins` 不依赖外部编译器，目标机真实运行；Windows 再测插件默认开启。验证分发规格的体积约束。
+- [ ] server/app/lib、VM 自包含包、插件升级、工作区、模块裁切、嵌入多实例、官方库清单逐项签收。Wasm 仍为 [experimental]，不作日常主线门禁；更改资产或发布前按仓库规则跑 Node 冒烟。
+- [ ] 保留生态和开发体验目标：≥27 库逐项核验，OTel 到 collector 实收，模块禁用覆盖检查、编辑器提示、产物和运行时。记录固定工程冷/热检查延迟，增量检查 p95 ≤1 秒；不能以仅实现语法高亮代替模块过滤。
+- [ ] 两份 README、规格、站点、安装示例、CHANGELOG、CLI、候选 tag 和资产版本一致。两种 MSI + 四个 tar.gz、SHA256SUMS、安装脚本三平台实装、列举/切换/回滚、校验失败不切换及站点测试都有证据。草稿生成和正式发布分别遵守授权与人工核对流程，禁止覆盖历史资产。
 
----
+## 11. 如何关闭一项
 
-## 10. 完成定义
-
-1. §1 七条门禁全部有本轮原始证据。
-2. `cargo test --workspace` 全绿；`wang test .` 全绿；`wang test . --native` 无 unsupported。
-3. AOT 六目标至少“构建 + 启动 + hello”通过；Windows x64 再跑 `tour/gc/interface/class`。
-4. 字符串 1e6/5e6 无 AV，RSS ≤2× Go，耗时 ≤3× Go；输出逐字节一致。
-5. 插件 v1→v2 字段/方法/逻辑切换、回滚、并发切换全过。
-6. `wang.project.toml` 递归多项目、模块禁用四层、Unity C ABI 模拟宿主全过。
-7. 文档/站点/安装器只写已验证状态；版本保持 `1.0.0`，等用户明确发布。
-
----
-
-## 11. 一句话执行顺序
-
-**先修字符串内存/AV 和 AOT 类型（W1/W2）→ 再把 Windows 自研链接器闭环（W3）→ 同时收插件 v1→v2（W4）与工程/模块/嵌入（W5）→ 最后补跨平台、OTel、MSI、安装引导（W3/W6）。**
+记录 `ID → 规格/场景 → 平台与工具链 → commit + 工作区差异 + CLI 摘要 → 命令/种子 → 预期与实际 → 退出码和原始日志 → 回归用例 → 复核人`。缺证据保留未勾选。失败先保留现场、缩减复现并标明阻塞范围；超过两小时列明已排除因素和所需环境。修复走独立 OpenSpec 变更，按影响重跑，再做全量复验。未经授权不提交、推送、打标签或发布。

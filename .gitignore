@@ -67,6 +67,18 @@
 
 # 仓库自带的编辑器集成目录保留入库，不要忽略
 !editors/
+/editors/node_modules/
+/editors/*.vsix
+/editors/*.oiplugin
+/editors/*.tgz
+/editors/*.zip
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 
 # OS 垃圾文件
 .DS_Store

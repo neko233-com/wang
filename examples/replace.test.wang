@@ -1,0 +1,26 @@
+@test
+fn replace_source_pages() {
+    var block = "0123456789abcdef";
+    while (block.Len() < 8192) {
+        block = block + block;
+    }
+    let source = block + "速度" + block + "速度";
+    let patch = "ticks * session.speed * 2";
+    AssertEq(source.Replace("速度", patch), block + patch + block + patch);
+    AssertEq(source.Replace("速度", ""), block + block);
+    AssertEq(source.Replace("missing", patch), source);
+    AssertEq(source, block + "速度" + block + "速度");
+    AssertEq("aaabaaa".Replace("aa", "海"), "海ab海a");
+}
+
+@test
+fn replace_growing_result() {
+    var s = "x";
+    while (s.Len() < 2048) {
+        s = s + s;
+    }
+    let expanded = s.Replace("x", "abcd");
+    AssertEq(expanded.Len(), 8192);
+    AssertEq(expanded.Replace("abcd", "x"), s);
+    AssertEq(expanded.Replace("abcd", ""), "");
+}

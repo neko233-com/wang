@@ -154,7 +154,7 @@ fresh native processes plus one interpreter run agree on six cases. Script:
 Symbol-level artifact proof is **未验证**: the final Cranelift PE exposes no
 `wang_m<id>_<fn>` symbols or Wang-side `os_args` strings, so module count and
 compile-time refusal are the only solid evidence here. `M5` remains `[partial]`
-in `agent-rule/specs/module-gating/spec.md`.
+in `openspec/specs/module-gating/spec.md`.
 
 ### Collector / logging
 

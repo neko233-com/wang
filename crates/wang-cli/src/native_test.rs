@@ -1,219 +1,166 @@
-//! Native-backend test runner for `wang test --native`.
-//!
-//! Discovers `*.test.wang` files, compiles each one with
-//! [`wang_aot::build_test_bin`] (Cranelift native, no interpreter fallback),
-//! runs the produced binary and reports per-case `ok` / `FAILED` lines.
-//!
-//! Files the native backend cannot compile are counted as `unsupported`, not
-//! as failures; only a real test assertion failure (or a non-zero exit from a
-//! produced binary) makes the runner exit non-zero.
-//!
-//! Limitation for this slice: cases run sequentially inside one native
-//! process; the `jobs` argument is accepted for CLI parity but ignored.
-
+//! One isolated AOT executable per test file. Compile and run at most -j
+//! files concurrently, then report them in stable discovery order.
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use wang_core::testing::{self, TestOptions};
 
-use wang_core::driver;
-use wang_core::source::render_diagnostics;
-
-/// Per-file scratch root. Lives outside the source tree so that the runner
-/// never pollutes the checkout regardless of CWD; each source file gets its
-/// own subdir keyed by an FNV hash of its absolute path, so parallel files
-/// never share a directory.
-fn scratch_root() -> PathBuf {
-    std::env::temp_dir().join("wang-native-tests")
+#[derive(Default)]
+struct Report {
+    passed: usize,
+    failed: usize,
+    unsupported: usize,
+    attempted: usize,
+    stdout: String,
+    stderr: String,
 }
 
-fn scratch_dir(file: &Path, label: &str) -> PathBuf {
-    let abs = file
-        .canonicalize()
-        .unwrap_or_else(|_| file.to_path_buf());
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in abs.as_os_str().to_string_lossy().as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x1000_0000_01b3);
+fn scratch_dir() -> Result<PathBuf, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join("wang-native-tests");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = root.join(format!("{}-{sequence}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
     }
-    scratch_root().join(format!("{}-{:08x}", sanitize_file(label), hash as u32))
 }
 
-fn clean_dir(dir: &Path) {
-    let _ = std::fs::remove_dir_all(dir);
+// The runtime prints one terminal status per selected entry, including when
+// a test assertion fails. Never infer success from an arbitrary substring.
+fn check_results(stdout: &str, entries: &[(String, String)]) -> Result<(usize, usize), String> {
+    let mut seen = 0;
+    let mut failed = 0;
+    for line in stdout.lines() {
+        let Some(line) = line.strip_prefix("test ") else { continue };
+        let Some((name, status)) = line.rsplit_once(" ... ") else { continue };
+        if !matches!(status, "ok" | "FAILED") { continue; }
+        if entries.get(seen).map(|(_, n)| n.as_str()) != Some(name) {
+            return Err(format!("unexpected native result: {name}"));
+        }
+        seen += 1;
+        failed += usize::from(status == "FAILED");
+    }
+    if seen != entries.len() {
+        return Err(format!("incomplete native results: {seen}/{}", entries.len()));
+    }
+    Ok((seen - failed, failed))
 }
 
-/// Kill a stray leftover native test executable by image name.
-///
-/// A previous run that kept its scratch dir for debugging can still have the
-/// old `.exe` alive (e.g. a spinning reader worker). On the next pass the
-/// linker cannot overwrite the locked PE (`os error 32`). Sending a terminate
-/// signal by image name, then clearing the directory, unblocks the rebuild.
-/// Failure to find the image is expected and ignored.
-fn kill_image(exe_name: &str) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", exe_name])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+fn run_file(file: &Path, filter: Option<&str>, verbose: bool, options: TestOptions<'_>) -> Result<Report, String> {
+    let build = testing::build_test(file, options.profile)?;
+    let entries = wang_aot::select_tests(&build.program, filter);
+    if entries.is_empty() { return Ok(Report::default()); }
+    let dir = scratch_dir()?;
+    let mut report = Report { attempted: 1, ..Report::default() };
+    let exe = match wang_aot::build_selected_tests(&build, &dir, filter) {
+        Ok(exe) => exe,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            if matches!(e.kind(), wang_aot::AotErrorKind::UnsupportedFeature) {
+                report.unsupported = 1;
+                report.stdout = format!("native: {} unsupported: {e}\n", file.display());
+                return Ok(report);
+            }
+            return Err(format!("native AOT build failed: {e}"));
+        }
+    };
+    let output = Command::new(&exe).output()
+        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (passed, failed) = check_results(&stdout, &entries).map_err(|reason|
+        format!("{reason} ({}); {stderr}\nartifacts kept at {}", output.status, dir.display()))?;
+    report.passed = passed;
+    report.failed = failed;
+    report.stderr = stderr.into_owned();
+    if !output.status.success() && failed == 0 {
+        report.failed += 1;
+        report.stderr.push_str(&format!("native: {} exited with {}\n", file.display(), output.status));
+    }
+    if verbose || report.failed != 0 {
+        report.stdout = stdout.into_owned();
+    }
+    if report.failed == 0 {
+        let _ = std::fs::remove_dir_all(&dir);
+    } else {
+        report.stderr.push_str(&format!("native: artifacts kept at {}\n", dir.display()));
+    }
+    Ok(report)
 }
 
-/// Run discovered test files through the native AOT backend.
-///
-/// Output mirrors the interpreter runner: the native binary prints
-/// `test <name> ... ok` / `test <name> ... FAILED`; this module adds the
-/// file-level `unsupported` classification and the final summary line.
 pub fn run(
-    path: &Path,
-    filter: Option<&str>,
-    _jobs: usize,
-    verbose: bool,
+    path: &Path, filter: Option<&str>, jobs: usize, verbose: bool, options: TestOptions<'_>,
 ) -> Result<(), String> {
-    let files = wang_core::testing::discover_test_files(path)?;
-    if files.is_empty() {
+    let files = testing::selected_files(path, options.group)?;
+    if files.is_empty() && !options.strict {
         println!("no *.test.wang files found");
         return Ok(());
     }
-
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut unsupported = 0usize;
-    let mut attempted = 0usize;
-
-    for file in &files {
-        let label = file
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| file.to_string_lossy().into_owned());
-
-        let build = match driver::build(file) {
-            Ok(build) => build,
-            Err(diags) => {
-                unsupported += 1;
-                attempted += 1;
-                println!("native: {label} unsupported: cannot parse/check");
-                eprintln!("{}", render_diagnostics(&diags));
-                continue;
-            }
-        };
-
-        if let Some(filter) = filter {
-            let has_match = build.program.reflection.functions.iter().any(|meta| {
-                meta.annotations
-                    .iter()
-                    .any(|a| a.name == "test" || a.name == "Test")
-                    && meta.name.contains(filter)
-            });
-            if !has_match {
-                continue;
-            }
+    let next = AtomicUsize::new(0);
+    let mut results = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..jobs.max(1).min(files.len()) {
+            workers.push(scope.spawn(|| {
+                let mut batch = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(file) = files.get(index) else { break };
+                    batch.push((index, run_file(file, filter, verbose, options)));
+                }
+                batch
+            }));
         }
-
-        let dir = scratch_dir(file, &label);
-        let exe_name = format!("{}.exe", sanitize_file(&label));
-        // Clear any debris from a prior pass before linking: a kept-and-still
-        // running old exe holds its PE open and makes the next link fail with
-        // `os error 32` (sharing violation).
-        kill_image(&exe_name);
-        clean_dir(&dir);
-
-        let exe = match wang_aot::build_test_bin(&build, &dir) {
-            Ok(exe) => exe,
-            Err(error) => {
-                if matches!(
-                    error.kind(),
-                    wang_aot::AotErrorKind::UnsupportedFeature
-                ) {
-                    // Drop any half-written object / exe left by the failed build;
-                    // the runner never keeps partial native artifacts around.
-                    clean_dir(&dir);
-                    unsupported += 1;
-                    attempted += 1;
-                    println!("native: {label} unsupported: {error}");
-                    continue;
-                }
-                // A non-feature failure is most often a transient file lock on
-                // the scratch exe. Kill the stray image, wipe the dir and retry
-                // once before treating it as a real build error.
-                kill_image(&exe_name);
-                clean_dir(&dir);
-                match wang_aot::build_test_bin(&build, &dir) {
-                    Ok(exe) => exe,
-                    Err(second) => {
-                        clean_dir(&dir);
-                        return Err(format!("native AOT build failed for {label}: {second}"));
-                    }
-                }
+        let mut reports = Vec::with_capacity(files.len());
+        for worker in workers {
+            reports.extend(worker.join().map_err(|_| "native worker panicked")?);
+        }
+        Ok::<_, String>(reports)
+    })?;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    let (mut passed, mut failed, mut unsupported, mut attempted) = (0, 0, 0, 0);
+    for (index, result) in results {
+        match result {
+            Ok(report) => {
+                attempted += report.attempted;
+                passed += report.passed;
+                failed += report.failed;
+                unsupported += report.unsupported;
+                if verbose && report.attempted > 0 { println!("== {} ==", files[index].display()); }
+                print!("{}", report.stdout);
+                eprint!("{}", report.stderr);
             }
-        };
-
-        attempted += 1;
-        let output = Command::new(&exe)
-            .output()
-            .map_err(|e| format!("cannot run {}: {}", exe.display(), e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-
-        let mut file_failed = false;
-        for line in stdout.lines() {
-            if line.contains("... FAILED") {
+            Err(message) => {
                 failed += 1;
-                file_failed = true;
-            } else if line.contains("... ok") {
-                passed += 1;
+                attempted += 1;
+                eprintln!("native: {}: {message}", files[index].display());
             }
         }
-        if !output.status.success() && !file_failed {
-            failed += 1;
-            file_failed = true;
-            // The binary died without printing a `... FAILED` line: an abort,
-            // stack overflow or hard crash. Report the raw status so the
-            // failure is attributable instead of looking like a bare count.
-            eprintln!(
-                "native: {label} exited with {} without reporting a failed case",
-                output.status
-            );
-        }
-
-        if verbose {
-            print!("{stdout}");
-            if !stderr.is_empty() {
-                eprint!("{stderr}");
-            }
-        } else if !stderr.is_empty() {
-            eprintln!("{stderr}");
-        }
-        if file_failed {
-            // Keep the scratch dir for a failing file so the produced binary
-            // can be re-run under a debugger; successes never leave debris.
-            eprintln!("native: artifacts kept at {}", dir.display());
-        } else {
-            clean_dir(&dir);
-        }
-        let _ = file_failed;
     }
-
-    println!(
-        "native: {passed} passed, {failed} failed, {unsupported} unsupported, {attempted} file(s)"
-    );
-
+    println!("native: {passed} passed, {failed} failed, {unsupported} unsupported, {attempted} file(s)");
     if failed > 0 {
         Err(format!("{failed} native test(s) failed"))
+    } else if options.strict && (unsupported > 0 || passed == 0) {
+        Err(format!("incomplete native suite: {passed} passed, {unsupported} unsupported"))
     } else {
         Ok(())
     }
 }
 
-fn sanitize_file(name: &str) -> String {
-    let mut out = String::new();
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "wang-test".to_string()
-    } else {
-        out
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_partial_duplicate_and_unexpected_results() {
+        let expected = vec![("key".into(), "alpha".into())];
+        assert!(check_results("noise ... ok\n", &expected).is_err());
+        assert!(check_results("test beta ... ok\n", &expected).is_err());
+        assert!(check_results("test alpha ... ok\ntest alpha ... ok\n", &expected).is_err());
+        assert_eq!(check_results("test alpha ... FAILED\n", &expected), Ok((0, 1)));
     }
 }

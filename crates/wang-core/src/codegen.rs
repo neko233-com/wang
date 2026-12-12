@@ -355,7 +355,7 @@ impl<'a> Gen<'a> {
         for f in &fns {
             let _ = writeln!(
                 self.out,
-                "static WValue {}(std::vector<WValue> a);",
+                "static WValue {}(WArgs a);",
                 fn_name(&f.key)
             );
         }
@@ -648,7 +648,7 @@ impl<'a> Gen<'a> {
         let Some(body) = &f.body else {
             let _ = writeln!(
                 self.out,
-                "static WValue {}(std::vector<WValue>) {{ throw std::runtime_error(\"extern function `{}` is not supported by wang2cpp\"); }}",
+                "static WValue {}(WArgs) {{ throw std::runtime_error(\"extern function `{}` is not supported by wang2cpp\"); }}",
                 fn_name(&f.key),
                 f.name
             );
@@ -661,7 +661,7 @@ impl<'a> Gen<'a> {
             .unwrap_or(false);
         let _ = writeln!(
             self.out,
-            "\nstatic WValue {}(std::vector<WValue> a) {{",
+            "\nstatic WValue {}(WArgs a) {{",
             fn_name(&f.key)
         );
         let mut arg_offset = 0;
@@ -695,9 +695,9 @@ impl<'a> Gen<'a> {
             .get(&main)
             .ok_or_else(|| "internal error: main is missing".to_string())?;
         let args = if f.params.len() == 1 {
-            "std::vector<WValue>{w_args_array()}"
+            "{w_args_array()}"
         } else {
-            "std::vector<WValue>{}"
+            "{}"
         };
         if self.plugins {
             self.out.push_str(
@@ -1034,7 +1034,7 @@ static int wang_plugin_bootstrap() {
         let predicate = self.fn_ref_key(&args[0])?;
         let recv = self.expr(base)?;
         let pred = fn_name(&predicate);
-        let call = format!("{}(std::vector<WValue>{{wang_linq_item}})", pred);
+        let call = format!("{}({{wang_linq_item}})", pred);
         let out = match name {
             "Where" => format!(
                 "([&]() {{ WValue wang_linq_src = {recv}; WValue wang_linq_out = WValue::array(); \
@@ -1102,7 +1102,7 @@ static int wang_plugin_bootstrap() {
                 let key = format!("m{}::{}", target, name);
                 let values = self.args(args)?;
                 Ok(format!(
-                    "{}(std::vector<WValue>{{{}}})",
+                    "{}({{{}}})",
                     fn_name(&key),
                     values
                 ))
@@ -1116,7 +1116,7 @@ static int wang_plugin_bootstrap() {
                     let key = self.fn_ref_key(fn_arg)?;
                     let values = self.args(&args[fn_pos + 1..])?;
                     let lambda = format!(
-                        "[=]() mutable {{ w_init_globals(); (void){}(std::vector<WValue>{{{}}}); }}",
+                        "[=]() mutable {{ w_init_globals(); (void){}({{{}}}); }}",
                         fn_name(&key),
                         values
                     );
@@ -1167,7 +1167,7 @@ static int wang_plugin_bootstrap() {
                             )
                         })?;
                     return Ok(format!(
-                        "w_http_serve({}, [](const std::string& wang_req) {{ return w_display({}(std::vector<WValue>{{WValue::str(wang_req)}})); }})",
+                        "w_http_serve({}, [](const std::string& wang_req) {{ return w_display({}({{WValue::str(wang_req)}})); }})",
                         port,
                         fn_name(&key)
                     ));
@@ -1196,7 +1196,7 @@ static int wang_plugin_bootstrap() {
                 }
                 let values = self.args(args)?;
                 Ok(format!(
-                    "w_builtin({}, std::vector<WValue>{{{}}})",
+                    "w_builtin({}, {{{}}})",
                     cpp_string(&name),
                     values
                 ))
@@ -1216,7 +1216,7 @@ static int wang_plugin_bootstrap() {
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
                 Ok(format!(
-                    "w_method({}, {}, std::vector<WValue>{{{}}})",
+                    "w_method({}, {}, {{{}}})",
                     receiver,
                     cpp_string(&name),
                     values
@@ -1234,7 +1234,7 @@ static int wang_plugin_bootstrap() {
                     format!("{}, {}", receiver, values)
                 };
                 Ok(format!(
-                    "{}(std::vector<WValue>{{{}}})",
+                    "{}({{{}}})",
                     fn_name(&format!("m{}::{}", module, name)),
                     all
                 ))
@@ -1250,7 +1250,7 @@ static int wang_plugin_bootstrap() {
                 } else {
                     format!("{}, {}", receiver, values)
                 };
-                Ok(format!("{}(std::vector<WValue>{{{}}})", fn_name(&key), all))
+                Ok(format!("{}({{{}}})", fn_name(&key), all))
             }
             Res::InterfaceMethod { interface, method } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
@@ -1259,7 +1259,7 @@ static int wang_plugin_bootstrap() {
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
                 Ok(format!(
-                    "{}({}, std::vector<WValue>{{{}}})",
+                    "{}({}, {{{}}})",
                     interface_helper(&interface, &method),
                     receiver,
                     values

@@ -2,6 +2,6 @@ import "mod01.wang" as mod01;
 
 fn main() {
     var total: int64 = 0;
-total += mod01.add(1, 1);
+    total += mod01.add(1, 1);
     Io.Println("total={total} modules=1");
 }

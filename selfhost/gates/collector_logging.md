@@ -8,7 +8,7 @@ marked `[planned]` / 未验证 are not claimed as implemented.
 
 **Current state: collector removed, not "split into a new component".**
 
-`agent-rule/specs/gc-memory/spec.md`:
+`openspec/specs/gc-memory/spec.md`:
 
 - R3-cycle-collect `[removed]` — trial-deletion collector removed on all three
   backends (interpreter / native AOT / wang2cpp). `collect_cycles`, `Live` edge
@@ -55,7 +55,7 @@ rg -n "Rc<RefCell<Vec<Value>>>|Weak" crates\wang-core\src\value.rs
 
 ## 2. Logging
 
-Sources: `agent-rule/specs/logging/spec.md`, `docs/logging.md`,
+Sources: `openspec/specs/logging/spec.md`, `docs/logging.md`,
 `crates/wang-core/src/logging.rs`, `crates/wang-aot/src/log_runtime.c`,
 `scripts/log-parity.ps1`, `crates/wang-core/stdlib/tests/log.test.wang`.
 
