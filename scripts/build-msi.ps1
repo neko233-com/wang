@@ -103,7 +103,6 @@ try {
     $out = Join-Path $OutDir $name
 
     $wixArgs = @()
-    if ($wixMajor -ge 7) { $wixArgs += "--acceptEula" }
     $wixArgs += @(
         "build",
         "-arch", $Arch,
