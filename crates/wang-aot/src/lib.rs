@@ -4420,6 +4420,7 @@ fn windows_msvc_suggestion() -> String {
 ///
 /// Resolution order: explicit `WANG_MSVC` override → vswhere → default VS
 /// install roots. Failure carries an actionable remediation suggestion.
+#[cfg(windows)]
 fn find_vcvars() -> Result<PathBuf, AotError> {
     if let Ok(raw) = std::env::var("WANG_MSVC") {
         let raw = raw.trim();
