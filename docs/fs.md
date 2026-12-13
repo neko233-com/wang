@@ -185,9 +185,17 @@ fn main() {
 
 ## wang2cpp 独立程序文件接口（已写待验）
 
-[文件桥接](../crates/wang-core/src/wang2cpp_fs.hpp) 只在工程解析到 `Sys.Fs*` 时加入生成的 C++17 源码。支持范围为 `fs.read_text_result`、`read_text`、`exists`、`write_text_atomic`、`caps`、`grant` 和 `revoke`。其他 Sys.Fs 调用仍显式失败。按桥接模块选择不等于每个函数或最终机器码均已裁剪。
+[文件桥接](../crates/wang-core/src/wang2cpp_fs.hpp) 只在工程解析到 `Sys.Fs*` 时加入生成的 C++17 源码。按桥接模块选择不等于每个函数或最终机器码均已裁剪。对照入口是 [cpp_fs.rs](../crates/wang-cli/tests/cpp_fs.rs)，两份独立临时根目录分别运行 VM 与 C++。以下为待集中验收的实现范围，不代表实测通过：
 
-- 读取要求有效 UTF-8，非法字节返回 `IoError`。撤销 read 后，解释器和 C++ 的 `Sys.FsExists` 均返回 `PermissionDenied`；有权限但路径缺失或拒绝解析时返回成功的 false。需要区分原因时用 `fs.read_text_result`。
+| 操作 | 授权与边界 |
+|---|---|
+| `root`、`normalize`、`join`、`is_absolute` | `join` 仅做词法组合，不能用于证明路径有权限；`normalize` 检查沙箱与现有祖先。测试用 `set_root_for_test` 不开放。 |
+| 文本、hex 与原始字节、`stat`、`lstat`、`exists` | 读取要求 read；文本、hex、原始字节写入及文本追加要求 write。普通写不建父目录；非法 hex 在截断前拒绝。 |
+| 创建目录、临时文件/目录、复制、重命名、链接 | 临时前缀只接受单段，独占创建在根下的 `.wang-tmp`。复制要求来源 read 和目标 write，当前按文件整体读入后写出，不承诺复制权限位或时间戳；重命名需要 write。 |
+| `walk`、`remove`、`remove_all` | 遍历要求 traverse，按名称排序的深度优先相对路径。删除要求 delete；递归操作不进入链接，禁止删除或重命名沙箱根。 |
+| 流与锁 | 打开时检查读写授权；读块大小限制为 1–1048576 字节，按块替换非法 UTF-8，读到零字节才表示 EOF。二进制载荷使用字节接口。锁按路径字符串在进程内互斥，使用独立锁文件，打开锁会截断该文件。 |
+
+- `read_text` 要求有效 UTF-8，非法字节返回 `IoError`。撤销 read 后，解释器和 C++ 的 `Sys.FsExists` 均返回 `PermissionDenied`；有权限但路径缺失或拒绝解析时返回成功的 false。需要区分原因时用 `fs.read_text_result`。
 - 根由 `WANG_SANDBOX` 或当前目录确定。POSIX 使用根目录描述符和逐段 `openat`，Windows 使用宽路径和目录句柄、拒绝重解析点。读写不经过符号链接或链接祖先。不承诺防御其他进程并发改动目录树。
 - 原子替换会创建缺失父目录，独占创建同目录暂存，写完并同步后再替换，异常时清理暂存。它允许替换已有文件，不提供“仅当目标不存在时才创建”的并发语义。没有目录项断电持久性保证。
 - 回归入口：`crates/wang-cli/tests/cli_tools.rs` 的 `cpp_app_io_respects_the_same_sandbox_as_the_vm` 及 `order_report_cli_contract`。Windows 创建符号链接受权限限制，未执行链接分支时不可作为该项验收证据。
