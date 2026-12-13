@@ -1,4 +1,5 @@
 mod extensions;
+mod patterns;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1926,6 +1927,7 @@ impl Checker {
                 }
                 Type::Error
             }
+            ExprKind::Match { subject, arms } => self.check_match(subject, arms, expected, e.span),
             ExprKind::Await(inner) => {
                 if self.async_depth == 0 {
                     self.error(

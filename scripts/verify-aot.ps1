@@ -16,7 +16,7 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','hello','class','enum_state','reflection_schema','tour','gc','interface','linq','logging','coroutine'
+$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
 foreach ($name in $samples) {
     $file = if ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"

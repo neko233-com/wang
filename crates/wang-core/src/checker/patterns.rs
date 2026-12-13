@@ -1,0 +1,189 @@
+//! Coverage is computed from resolved constants, never from spelling.
+//! A guard may fail, so a guarded arm does not add coverage.
+use super::*;
+
+#[derive(PartialEq)]
+enum Key {
+    Any,
+    Bool(bool),
+    Int(i64),
+    Enum(i64),
+    Text(String),
+    Sequence(Vec<Key>, Option<usize>),
+    Invalid,
+}
+
+impl Key {
+    fn covers(&self, other: &Key) -> bool {
+        if matches!(self, Self::Any) { return true; }
+        let (Self::Sequence(a, ar), Self::Sequence(b, br)) = (self, other) else {
+            return self == other && !matches!(self, Self::Invalid);
+        };
+        if ar.is_none() {
+            return br.is_none() && a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| x.covers(y));
+        }
+        if b.len() < a.len() { return false; }
+        let prefix = ar.unwrap();
+        let suffix = a.len() - prefix;
+        if let Some(split) = *br {
+            if split < prefix || b.len() - split < suffix { return false; }
+        }
+        a[..prefix].iter().zip(b).all(|(x, y)| x.covers(y))
+            && a[prefix..].iter().zip(&b[b.len() - suffix..]).all(|(x, y)| x.covers(y))
+    }
+}
+
+impl Checker {
+    fn pattern_key(&mut self, pattern: &MatchPattern, ty: &Type, span: Span) -> Key {
+        let module = self.current_module;
+        match pattern {
+            MatchPattern::Any => Key::Any,
+            MatchPattern::Sequence { items, rest } => {
+                let elem = match ty {
+                    Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => t.as_ref(),
+                    _ => {
+                        self.error_code(module, span, "E_MATCH_PATTERN",
+                            format!("list pattern requires an array or list, found `{ty}`"));
+                        return Key::Invalid;
+                    }
+                };
+                let keys = items.iter().map(|p| self.pattern_key(p, elem, span)).collect();
+                Key::Sequence(keys, *rest)
+            }
+            MatchPattern::Constant(e) => {
+                let actual = self.check_expr(e, None);
+                if actual.is_error() { return Key::Invalid; }
+                let key = match &e.kind {
+                    ExprKind::Bool(b) if *ty == Type::Bool => Key::Bool(*b),
+                    ExprKind::Int(n) if ty.is_int() => Key::Int(*n),
+                    ExprKind::Str(parts) if *ty == Type::Str => {
+                        let mut text = String::new();
+                        for part in parts {
+                            let StrSeg::Text(s) = part else {
+                                self.error_code(module, e.span, "E_MATCH_PATTERN",
+                                    "a string pattern cannot contain interpolation");
+                                return Key::Invalid;
+                            };
+                            text.push_str(s);
+                        }
+                        Key::Text(text)
+                    }
+                    ExprKind::Field { .. } if matches!(ty, Type::Enum(_)) => {
+                        match self.resolutions.get(e.id as usize) {
+                            Some(Res::EnumVariant { value, .. }) => Key::Enum(*value),
+                            _ => Key::Invalid,
+                        }
+                    }
+                    _ => Key::Invalid,
+                };
+                if matches!(key, Key::Invalid) {
+                    self.error_code(module, e.span, "E_MATCH_PATTERN",
+                        format!("expected a constant pattern for `{ty}`; use a guard for runtime conditions"));
+                } else if self.coerce(e, actual, ty).is_error() {
+                    return Key::Invalid;
+                }
+                key
+            }
+        }
+    }
+
+    fn missing_patterns(&self, ty: &Type, covered: &[Key]) -> Vec<String> {
+        if covered.contains(&Key::Any) { return Vec::new(); }
+        match ty {
+            Type::Bool => [false, true].into_iter()
+                .filter(|v| !covered.contains(&Key::Bool(*v))).map(|v| v.to_string()).collect(),
+            Type::Enum(key) => {
+                let def = &self.enums[key];
+                def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
+                    .map(|v| format!("{}.{}", def.name, v.name)).collect()
+            }
+            Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_) => {
+                // An exact all-wildcard row covers one length. A row with
+                // `..` covers every length from its minimum upward.
+                let mut exact = std::collections::HashSet::new();
+                let mut lower = usize::MAX;
+                for pattern in covered {
+                    if let Key::Sequence(items, rest) = pattern {
+                        if items.iter().all(|p| matches!(p, Key::Any)) {
+                            if rest.is_some() { lower = lower.min(items.len()); }
+                            else { exact.insert(items.len()); }
+                        }
+                    }
+                }
+                if lower <= exact.len() && (0..lower).all(|n| exact.contains(&n)) {
+                    return Vec::new();
+                }
+                vec!["_".into()]
+            }
+            _ => vec!["_".into()],
+        }
+    }
+
+    pub(super) fn check_match(
+        &mut self, subject: &Expr, arms: &[MatchArm], expected: Option<&Type>, span: Span,
+    ) -> Type {
+        let module = self.current_module;
+        let ty = settle_literal(self.check_expr(subject, None));
+        if ty == Type::Void {
+            self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
+        }
+        let finite = match &ty {
+            Type::Bool => Some(2),
+            Type::Enum(key) => self.enums.get(key).map(|e| e.variants.len()),
+            _ => None,
+        };
+        let mut covered: Vec<Key> = Vec::new();
+        let mut complete = false;
+        let mut results = Vec::new();
+        for arm in arms {
+            let key = self.pattern_key(&arm.pattern, &ty, arm.span);
+            let redundant = complete || covered.iter().any(|prior| prior.covers(&key));
+            if redundant {
+                self.error_code(module, arm.span, "E_MATCH_UNREACHABLE",
+                    "unreachable match arm: earlier unguarded patterns already cover it");
+            }
+            if let Some(guard) = &arm.guard {
+                self.check_expr(guard, Some(&Type::Bool));
+            } else if !redundant && !matches!(key, Key::Invalid) {
+                let sequence = matches!(key, Key::Sequence(..));
+                complete = matches!(key, Key::Any);
+                covered.push(key);
+                // Only distinct unguarded constants count. Avoid formatting
+                // the list of missing variant names on every single arm.
+                complete |= finite == Some(covered.len())
+                    || (sequence && self.missing_patterns(&ty, &covered).is_empty());
+            }
+            let result = self.check_expr(&arm.result, expected);
+            if result == Type::Void {
+                self.error_code(module, arm.result.span, "E_MATCH_RESULT", "a match arm must produce a value");
+            }
+            results.push(result);
+        }
+        let missing = self.missing_patterns(&ty, &covered);
+        if !ty.is_error() && (!missing.is_empty() || arms.is_empty()) {
+            self.error_code(module, span, "E_MATCH_MISSING",
+                format!("non-exhaustive match; missing: {}", missing.join(", ")));
+        }
+        if let Some(ty) = expected { return ty.clone(); }
+        // Choose a common assignable type, preserving untyped literals until
+        // all branches have been seen (e.g. 0 and an int64 variable).
+        let mut result = Type::Error;
+        for ty in &results {
+            if ty.is_error() { continue; }
+            if result.is_error() || self.assignable_to(&result, ty) {
+                result = ty.clone();
+            } else if !self.assignable_to(ty, &result) {
+                let a = settle_literal(result.clone());
+                let b = settle_literal(ty.clone());
+                if self.assignable_to(&a, &b) { result = b; }
+                else if self.assignable_to(&b, &a) { result = a; }
+            }
+        }
+        let result = settle_literal(result);
+        for (arm, actual) in arms.iter().zip(results) {
+            self.coerce(&arm.result, actual, &result);
+        }
+        result
+    }
+}

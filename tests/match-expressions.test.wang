@@ -1,0 +1,84 @@
+enum Phase {
+    Draft = -1,
+    Active = 1,
+    Done = 2,
+}
+
+var trace: string = "";
+
+fn event() -> Phase {
+    trace += "S";
+    return Phase.Active;
+}
+
+fn gate() -> bool {
+    trace += "G";
+    return false;
+}
+
+fn tag(value: string) -> string {
+    trace += value;
+    return value;
+}
+
+fn choose(xs: ReadOnlyList<int>) -> string {
+    return match (xs) {
+        [] => "empty",
+        [1, .., 9] => "bounded",
+        [_, 9] => "pair",
+        [1, ..] => "head",
+        [.., 9] => "tail",
+        [_, ..] => "other",
+    };
+}
+
+// A plain call must not be reinterpreted as a match expression.
+fn match(n: int) -> int {
+    return n + 1;
+}
+
+@test
+fn ordered_match() {
+    trace = "";
+    let label = match (event()) {
+        Phase.Draft if (gate()) => tag("D"),
+        Phase.Draft => tag("X"),
+        Phase.Active if (gate()) => tag("A"),
+        Phase.Active => tag("B"),
+        Phase.Done => tag("C"),
+    };
+    AssertEq(label, "B");
+    AssertEq(trace, "SGB");
+    AssertEq(match(40), 41);
+    let negative: int = -2;
+    AssertEq(match (negative) { -2 => 1, _ => 0 }, 1);
+    AssertEq(match ("订单") { "订单" => true, _ => false }, true);
+    AssertEq(match (true) { true => 17, false => 1 / 0 }, 17);
+}
+
+@test
+fn list_match() {
+    let xs: List<int> = [];
+    AssertEq(choose(xs), "empty");
+    xs.Push(1);
+    AssertEq(choose(xs), "head");
+    xs.Push(9);
+    AssertEq(choose(xs), "bounded");
+    xs.Set(0, 2);
+    AssertEq(choose(xs), "pair");
+    xs.Push(9);
+    AssertEq(choose(xs), "tail");
+    xs.Set(0, 1);
+    AssertEq(choose(xs), "bounded");
+    xs.Set(0, 0);
+    xs.Set(2, 0);
+    AssertEq(choose(xs), "other");
+    let nested: [[int]] = [[1, 2], [3, 4]];
+    AssertEq(match (nested) { [[1, ..], [.., 4]] => true, _ => false }, true);
+}
+
+fn main() {
+    ordered_match();
+    list_match();
+    Io.Println(trace);
+}

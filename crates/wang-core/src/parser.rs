@@ -1201,6 +1201,66 @@ impl Parser {
         expr
     }
 
+    fn parse_match_pattern(&mut self) -> MatchPattern {
+        if matches!(self.peek(), TokenKind::Ident(name) if name == "_") {
+            self.advance();
+            return MatchPattern::Any;
+        }
+        if self.eat(&TokenKind::LBracket).is_some() {
+            let mut items = Vec::new();
+            let mut rest = None;
+            while !self.at_eof() && !self.at(&TokenKind::RBracket) {
+                if let Some(token) = self.eat(&TokenKind::DotDot) {
+                    if rest.replace(items.len()).is_some() {
+                        self.error(token.span, "only one `..` is allowed in a list pattern");
+                    }
+                } else {
+                    items.push(self.parse_match_pattern());
+                }
+                if self.eat(&TokenKind::Comma).is_none() { break; }
+            }
+            self.expect(&TokenKind::RBracket, "expected `]` after list pattern");
+            return MatchPattern::Sequence { items, rest };
+        }
+        // Keep a signed constant intact for checking against narrow types.
+        let mut value = self.parse_unary();
+        if let ExprKind::Unary { op: UnOp::Neg, expr } = &value.kind {
+            if let ExprKind::Int(n) = &expr.kind {
+                value.kind = ExprKind::Int(n.wrapping_neg());
+            }
+        }
+        MatchPattern::Constant(value)
+    }
+
+    fn parse_match(&mut self, start: Span, subject: Expr) -> Expr {
+        self.advance(); // opening brace
+        let mut arms = Vec::new();
+        while !self.at_eof() && !self.at(&TokenKind::RBrace) {
+            let at = self.peek_span();
+            let pattern = self.parse_match_pattern();
+            let guard = if self.eat(&TokenKind::If).is_some() {
+                self.expect(&TokenKind::LParen, "expected `(` before match guard");
+                let guard = self.parse_expression();
+                self.expect(&TokenKind::RParen, "expected `)` after match guard");
+                Some(guard)
+            } else { None };
+            let eq = self.expect(&TokenKind::Eq, "expected `=>` after match pattern");
+            let gt = self.expect(&TokenKind::Gt, "expected `=>` after match pattern");
+            if eq.span.end != gt.span.start {
+                self.error(eq.span.join(gt.span), "write the match arrow as `=>`");
+            }
+            let result = self.parse_expression();
+            arms.push(MatchArm { pattern, guard, span: at.join(result.span), result });
+            if self.eat(&TokenKind::Comma).is_none() { break; }
+        }
+        let end = self.expect(&TokenKind::RBrace, "expected `}` or another comma-separated match arm");
+        Expr {
+            id: self.alloc_id(),
+            kind: ExprKind::Match { subject: Box::new(subject), arms },
+            span: start.join(end.span),
+        }
+    }
+
     fn parse_postfix(&mut self) -> Expr {
         let mut expr = self.parse_primary();
         loop {
@@ -1223,6 +1283,16 @@ impl Parser {
                         .expect(&TokenKind::RParen, "expected `)` after arguments")
                         .span;
                     let span = expr.span.join(end);
+                    if matches!(&expr.kind, ExprKind::Ident(name) if name == "match")
+                        && self.at(&TokenKind::LBrace)
+                    {
+                        if args.len() != 1 {
+                            self.error(span, "match requires exactly one subject");
+                        }
+                        let subject = args.pop().unwrap_or(expr);
+                        expr = self.parse_match(span, subject);
+                        continue;
+                    }
                     expr = Expr {
                         id: self.alloc_id(),
                         kind: ExprKind::Call {

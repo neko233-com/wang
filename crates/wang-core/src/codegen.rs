@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use std::collections::BTreeMap;
-use crate::ast::{AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, UnOp};
+use crate::ast::{AssignOp, BinOp, Block, Expr, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::checker::{CheckedProject, Res};
 use crate::driver::Build;
 use crate::types::Type;
@@ -1228,6 +1228,32 @@ static int wang_plugin_bootstrap() {
             .unwrap_or_else(|| "<unknown>".to_string())
     }
 
+    fn pattern_test(&mut self, subject: &str, pattern: &MatchPattern) -> Result<String, String> {
+        Ok(match pattern {
+            MatchPattern::Any => "true".into(),
+            MatchPattern::Constant(e) => format!("w_equal({subject}, {})", self.expr(e)?),
+            MatchPattern::Sequence { items, rest } => {
+                // Each nested sequence has its own borrowed subject. Short-circuit
+                // the length check before accessing either end of the vector.
+                let cmp = if rest.is_some() { ">=" } else { "==" };
+                let mut code = format!(
+                    "([&](const WValue& wang_seq) -> bool {{ return wang_seq.kind == WValue::Kind::Array && wang_seq.arr->size() {cmp} {}",
+                    items.len()
+                );
+                for (i, part) in items.iter().enumerate() {
+                    if matches!(part, MatchPattern::Any) { continue; }
+                    let index = if rest.is_some_and(|split| i >= split) {
+                        format!("wang_seq.arr->size() - {}", items.len() - i)
+                    } else { i.to_string() };
+                    let item = format!("(*wang_seq.arr)[{index}]");
+                    write!(code, " && ({})", self.pattern_test(&item, part)?).unwrap();
+                }
+                write!(code, "; }})({subject})").unwrap();
+                code
+            }
+        })
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<String, String> {
         Ok(match &expr.kind {
             ExprKind::Int(v) => cpp_integer(*v),
@@ -1262,6 +1288,22 @@ static int wang_plugin_bootstrap() {
             },
             ExprKind::EnumVariant { value, .. } => cpp_integer(*value),
             ExprKind::Await(inner) => self.expr(inner)?,
+            ExprKind::Match { subject, arms } => {
+                let mut code = format!(
+                    "([&]() -> WValue {{ const WValue wang_subject = {}; ",
+                    self.expr(subject)?
+                );
+                for arm in arms {
+                    let test = self.pattern_test("wang_subject", &arm.pattern)?;
+                    write!(code, "if (({test})").unwrap();
+                    if let Some(guard) = &arm.guard {
+                        write!(code, " && w_truth({})", self.expr(guard)?).unwrap();
+                    }
+                    write!(code, ") return {}; ", self.expr(&arm.result)?).unwrap();
+                }
+                code.push_str("throw std::runtime_error(\"unmatched value in exhaustive match\"); }())");
+                code
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.expr(inner)?;
                 match op {

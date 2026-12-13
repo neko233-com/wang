@@ -1251,6 +1251,18 @@ impl<H: Host> Vm<H> {
             }
             ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
             ExprKind::Await(inner) => self.eval(module, scopes, inner),
+            ExprKind::Match { subject, arms } => {
+                let subject = self.eval(module, scopes, subject)?;
+                for arm in arms {
+                    if !self.match_pattern(module, scopes, &subject, &arm.pattern)? { continue; }
+                    if let Some(guard) = &arm.guard {
+                        let pass = self.eval(module, scopes, guard)?;
+                        if !cond_truthy(&pass, module, guard.span)? { continue; }
+                    }
+                    return self.eval(module, scopes, &arm.result);
+                }
+                Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.eval(module, scopes, inner)?;
                 match op {
@@ -1512,6 +1524,34 @@ impl<H: Host> Vm<H> {
                     module,
                     expr.span,
                 )
+            }
+        }
+    }
+
+    fn match_pattern(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        subject: &Value,
+        pattern: &MatchPattern,
+    ) -> Result<bool, RuntimeError> {
+        match pattern {
+            MatchPattern::Any => Ok(true),
+            MatchPattern::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
+            MatchPattern::Sequence { items, rest } => {
+                let (Value::Array(values) | Value::List(values)) = subject else { return Ok(false) };
+                let values = values.borrow();
+                if values.len() < items.len() || (rest.is_none() && values.len() != items.len()) {
+                    return Ok(false);
+                }
+                for (i, part) in items.iter().enumerate() {
+                    if matches!(part, MatchPattern::Any) { continue; }
+                    let at = if rest.is_some_and(|split| i >= split) {
+                        values.len() - (items.len() - i)
+                    } else { i };
+                    if !self.match_pattern(module, scopes, &values[at], part)? { return Ok(false); }
+                }
+                Ok(true)
             }
         }
     }

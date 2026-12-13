@@ -33,6 +33,7 @@ use wang_core::types::Type;
 
 mod linker;
 mod logging;
+mod patterns;
 mod pointer;
 mod reflection;
 
@@ -1436,7 +1437,7 @@ impl<'a> AotCompiler<'a> {
     // Calls produce owned results; reading an existing local borrows it.
     fn own_result(&mut self, builder: &mut FunctionBuilder, expr: &Expr, value: Value, op: i64) -> Result<Value, String> {
         match (&expr.kind, op) {
-            (ExprKind::Call { .. }, _) => Ok(value),
+            (ExprKind::Call { .. } | ExprKind::Match { .. }, _) => Ok(value),
             (ExprKind::Ident(_), 222) => Ok(self.own(builder, 221, value, None)),
             (ExprKind::Ident(_), 224) => Ok(self.own(builder, 223, value, None)),
             _ => Err("AOT does not support aliasing this ownership handle".into()),
@@ -1844,7 +1845,7 @@ impl<'a> AotCompiler<'a> {
             Stmt::Expr(expr) => {
                 let value = self.expr(builder, state, expr)?;
                 if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
-                    if matches!(expr.kind, ExprKind::Call { .. }) { self.own(builder, op, value, None); }
+                    if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
                 }
             }
             Stmt::If {
@@ -2079,6 +2080,7 @@ impl<'a> AotCompiler<'a> {
                 self.cast(builder, value, &from, &to)
             }
             ExprKind::Await(_) => Err("AOT does not support `await` yet".to_string()),
+            ExprKind::Match { subject, arms } => self.match_value(builder, state, subject, arms, &ty),
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
             ExprKind::Field { base, name } => {
                 if let Some(Res::EnumVariant { module, value }) = self.program.resolutions.get(expr.id as usize) {
@@ -2464,7 +2466,7 @@ impl<'a> AotCompiler<'a> {
                             Some(self.ownership_payload(builder, state, arg)?)
                         } else { None };
                         let result = self.own(builder, op, receiver, payload);
-                        if matches!(base.kind, ExprKind::Call { .. }) {
+                        if matches!(base.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) {
                             self.own(builder, drop_op(&recv_ty).unwrap(), receiver, None);
                         }
                         Ok(result)
@@ -3258,7 +3260,7 @@ impl<'a> AotCompiler<'a> {
                         Type::Rc(_) => "rc", Type::Arc(_) => "arc", Type::Weak(_) => "weak",
                         Type::Arena => "arena", _ => "arenaref",
                     };
-                    if matches!(arg.kind, ExprKind::Call { .. }) { self.own(builder, op, value, None); }
+                    if matches!(arg.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) { self.own(builder, op, value, None); }
                     let tag = self.make_string(builder, label.as_bytes())?;
                     let empty = self.make_string(builder, b"void")?;
                     return Ok(builder.ins().select(live, tag, empty));
@@ -4287,6 +4289,14 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
         }
         ExprKind::Unary { expr, .. } => collect_calls_expr(expr, program, calls),
         ExprKind::Await(expr) => collect_calls_expr(expr, program, calls),
+        ExprKind::Match { subject, arms } => {
+            collect_calls_expr(subject, program, calls);
+            for arm in arms {
+                arm.pattern.visit(&mut |e| collect_calls_expr(e, program, calls));
+                if let Some(guard) = &arm.guard { collect_calls_expr(guard, program, calls); }
+                collect_calls_expr(&arm.result, program, calls);
+            }
+        }
         ExprKind::Binary { left, right, .. } => {
             collect_calls_expr(left, program, calls);
             collect_calls_expr(right, program, calls);
