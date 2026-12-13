@@ -1,0 +1,47 @@
+import "../src/room.wang" as room;
+
+@test
+fn disconnected_player_has_a_strict_grace_deadline() {
+    let lobby = room.create(50, 2, 10);
+    Assert(lobby.join("save"));
+    Assert(lobby.join("二号🙂"));
+    Assert(!lobby.join("other"));
+    Assert(lobby.disconnect("save", 10));
+    Assert(!lobby.disconnect("save", 100));
+    Assert(lobby.disconnect("二号🙂", 10));
+    lobby.frame(59, 0);
+    Assert(lobby.reconnect("save"));
+    Assert(!lobby.reconnect("save"));
+    let due = lobby.frame(60, 1);
+    Assert(due.ok && due.more);
+    AssertEq(due.events.Get(0).key, "save");
+    Assert(!lobby.reconnect("二号🙂"));
+    let doc = Json.Parse(lobby.checkpoint);
+    AssertEq(Json.Len(Json.Get(doc, "players")), 1);
+    AssertEq(Json.AsString(Json.Get(doc, "players[0].id")), "save");
+    Assert(!lobby.frame(60, 1).more);
+    Assert(!lobby.members.Has("二号🙂"));
+    Assert(lobby.join("other"));
+}
+
+@test
+fn slow_frame_coalesces_saves_without_restoring_expired_players() {
+    let lobby = room.create(0, 3, 100);
+    Assert(lobby.join("a"));
+    Assert(lobby.join("b"));
+    Assert(lobby.disconnect("b", 450));
+    Assert(!lobby.disconnect("a", -1));
+    AssertEq(lobby.members.Get("a"), -1);
+    let due = lobby.frame(410, 1);
+    AssertEq(due.events.Get(0).skipped, 3);
+    AssertEq(lobby.saves, 1);
+    let doc = Json.Parse(lobby.checkpoint);
+    AssertEq(Json.AsI64(Json.Get(doc, "players[1].grace_ms")), 40);
+    Assert(!lobby.frame(400, 1).ok);
+    AssertEq(lobby.timers.now_ms(), 410);
+    Assert(lobby.frame(500, 1).more);
+    Assert(!lobby.members.Has("b"));
+    Assert(!lobby.frame(500, 1).more);
+    AssertEq(lobby.saves, 2);
+    AssertEq(Json.Len(Json.Get(Json.Parse(lobby.checkpoint), "players")), 1);
+}

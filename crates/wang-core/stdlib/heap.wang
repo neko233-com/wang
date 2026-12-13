@@ -1,0 +1,147 @@
+// heap: indexed binary heap. One mutable node per live key; snapshots never
+// point into the index. Moving a node does not look its key up again.
+class Node {
+    key: string;
+    priority: int64;
+    order: int64;
+    index: int32;
+}
+
+pub class Item {
+    ok: bool;
+    key: string;
+    priority: int64;
+}
+
+fn missing() -> Item {
+    return new Item { ok: false, key: "", priority: 0 };
+}
+
+fn snapshot(node: Node) -> Item {
+    return new Item { ok: true, key: node.key, priority: node.priority };
+}
+
+pub class PriorityQueue {
+    largest: bool;
+    nodes: List<Node>;
+    by_key: Map<string, Node>;
+    serial: int64;
+
+    pub fn len() -> int32 {
+        return self.nodes.Len() as int32;
+    }
+
+    pub fn has(key: string) -> bool {
+        return self.by_key.Has(key);
+    }
+
+    pub fn find(key: string) -> Item {
+        if (!self.has(key)) { return missing(); }
+        return snapshot(self.by_key.Get(key));
+    }
+
+    pub fn peek() -> Item {
+        if (self.len() == 0) { return missing(); }
+        return snapshot(self.nodes.Get(0));
+    }
+
+    fn before(a: Node, b: Node) -> bool {
+        if (a.priority == b.priority) { return a.order < b.order; }
+        if (self.largest) { return a.priority > b.priority; }
+        return a.priority < b.priority;
+    }
+
+    fn place(index: int32, node: Node) {
+        self.nodes.Set(index, node);
+        node.index = index;
+    }
+
+    // Move the hole instead of swapping at every level. At most one of
+    // the parent and child directions can violate the heap invariant.
+    fn repair(start: int32, node: Node) {
+        var pos = start;
+        while (pos > 0) {
+            let parent = (pos - 1) / 2;
+            let up = self.nodes.Get(parent);
+            if (!self.before(node, up)) { break; }
+            self.place(pos, up);
+            pos = parent;
+        }
+        if (pos == start) {
+            let size = self.len();
+            while (pos < size / 2) {
+                var child = pos * 2 + 1;
+                if (child + 1 < size && self.before(self.nodes.Get(child + 1), self.nodes.Get(child))) {
+                    child += 1;
+                }
+                let down = self.nodes.Get(child);
+                if (!self.before(down, node)) { break; }
+                self.place(pos, down);
+                pos = child;
+            }
+        }
+        self.place(pos, node);
+    }
+
+    pub fn push(key: string, priority: int64) -> bool {
+        if (self.has(key) || self.len() == 2147483647 || self.serial == 9223372036854775807) {
+            return false;
+        }
+        let index = self.len();
+        let node = new Node { key: key, priority: priority, order: self.serial, index: index };
+        self.serial += 1;
+        self.by_key.Set(key, node);
+        self.nodes.Push(node);
+        self.repair(index, node);
+        return true;
+    }
+
+    pub fn change(key: string, priority: int64) -> bool {
+        if (!self.has(key)) { return false; }
+        let node = self.by_key.Get(key);
+        if (node.priority != priority) {
+            node.priority = priority;
+            self.repair(node.index, node);
+        }
+        return true;
+    }
+
+    fn detach(node: Node) -> Item {
+        let index = node.index;
+        self.by_key.Remove(node.key);
+        let tail = self.nodes.Pop();
+        if (index < self.len()) { self.repair(index, tail); }
+        if (self.len() == 0) { self.serial = 0; }
+        return snapshot(node);
+    }
+
+    pub fn remove(key: string) -> Item {
+        if (!self.has(key)) { return missing(); }
+        return self.detach(self.by_key.Get(key));
+    }
+
+    pub fn pop() -> Item {
+        if (self.len() == 0) { return missing(); }
+        return self.detach(self.nodes.Get(0));
+    }
+
+    pub fn clear() {
+        self.nodes.Clear();
+        self.by_key.Clear();
+        self.serial = 0;
+    }
+}
+
+fn make(largest: bool) -> PriorityQueue {
+    return new PriorityQueue {
+        largest: largest, nodes: List.New(), by_key: Map.New(), serial: 0
+    };
+}
+
+pub fn min_queue() -> PriorityQueue {
+    return make(false);
+}
+
+pub fn max_queue() -> PriorityQueue {
+    return make(true);
+}

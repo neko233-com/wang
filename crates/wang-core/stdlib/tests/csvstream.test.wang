@@ -1,0 +1,127 @@
+import csvstream;
+
+fn append_rows(result: List<string>, batch: csvstream.Batch) {
+    Assert(batch.ok);
+    var i: int32 = 0;
+    while (i < batch.rows.Len()) {
+        result.Push(batch.rows.Get(i).fields.Join("|"));
+        i += 1;
+    }
+}
+
+@test
+fn csv_every_cut_including_crlf_and_double_quotes() {
+    let text = "\u{feff}id,note,\r\n01,\"中\"\"文\r\n🧾\",\r02,x,\n03,\"\",end";
+    var i: int32 = 0;
+    while (i <= text.Len()) {
+        let decoder = csvstream.reader(",", 3, 32, 4);
+        let result: List<string> = List.New();
+        append_rows(result, decoder.feed(""));
+        append_rows(result, decoder.feed(text.Substr(0, i)));
+        append_rows(result, decoder.feed(""));
+        append_rows(result, decoder.feed(text.Substr(i, text.Len() - i)));
+        append_rows(result, decoder.finish());
+        append_rows(result, decoder.finish());
+        AssertEq(result.Len(), 4);
+        AssertEq(result.Get(0), "id|note|");
+        AssertEq(result.Get(1), "01|中\"文\r\n🧾|");
+        AssertEq(result.Get(2), "02|x|");
+        AssertEq(result.Get(3), "03||end");
+        AssertEq(decoder.feed("x").code, "finished");
+        i += 1;
+    }
+}
+
+@test
+fn csv_feed_one_character_at_a_time() {
+    let decoder = csvstream.reader(";", 2, 20, 3);
+    let symbols = "a;\"b\"\"c\"\r\n;\n\"\";".Split("");
+    let result: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < symbols.Len()) {
+        append_rows(result, decoder.feed(symbols[i]));
+        i += 1;
+    }
+    append_rows(result, decoder.finish());
+    AssertEq(result.Join("/"), "a|b\"c/|/|");
+}
+
+@test
+fn csv_empty_records_and_storage_are_independent() {
+    AssertEq(csvstream.parse("", ",", 1, 1, 1).rows.Len(), 0);
+    AssertEq(csvstream.parse("\u{feff}", ",", 1, 1, 1).rows.Len(), 0);
+    let d = csvstream.reader(",", 2, 4, 4);
+    let first = d.feed("\r");
+    let second = d.feed("\n,\n  ,\r\nx");
+    AssertEq(first.rows.Len(), 1);
+    AssertEq(first.rows.Get(0).fields.Len(), 1);
+    AssertEq(first.rows.Get(0).fields.Get(0), "");
+    first.rows.Get(0).fields.Clear();
+    AssertEq(second.rows.Len(), 2);
+    AssertEq(second.rows.Get(0).fields.Join("|"), "|");
+    AssertEq(second.rows.Get(1).fields.Join("|"), "  |");
+    AssertEq(d.finish().rows.Get(0).fields.Get(0), "x");
+}
+
+@test
+fn csv_encoding_preserves_literal_data() {
+    let fields: List<string> = List.New();
+    fields.Push("\u{feff}0001");
+    fields.Push("a界b\"c");
+    fields.Push(" \r\n ");
+    fields.Push("");
+    let encoded = csvstream.encode_row(fields, "界");
+    AssertEq(encoded, "\"\u{feff}0001\"界\"a界b\"\"c\"界\" \r\n \"界\"\"\r\n");
+    let decoded = csvstream.parse(encoded, "界", 4, 80, 1);
+    Assert(decoded.ok);
+    let row = decoded.rows.Get(0).fields;
+    AssertEq(row.Len(), fields.Len());
+    var i: int32 = 0;
+    while (i < fields.Len()) {
+        AssertEq(row.Get(i), fields.Get(i));
+        i += 1;
+    }
+    AssertEq(csvstream.encode_row([""], ","), "\"\"\r\n");
+}
+
+fn failure(batch: csvstream.Batch, code: string, record: int64, column: int64) {
+    Assert(!batch.ok);
+    AssertEq(batch.code, code);
+    AssertEq(batch.record, record);
+    AssertEq(batch.column, column);
+    AssertEq(batch.rows.Len(), 0);
+}
+
+@test
+fn csv_limits_include_syntax_but_not_outer_crlf() {
+    let d = csvstream.reader(",", 2, 5, 2);
+    Assert(d.feed("\u{feff}\"🧾\",a\r").ok);
+    Assert(d.feed("\n\"\r\n\",\r").ok);
+    Assert(d.feed("\n").ok);
+    failure(d.feed("\n"), "too_many_records", 3, 1);
+    failure(d.finish(), "too_many_records", 3, 1);
+    let small = csvstream.reader(",", 2, 4, 1);
+    Assert(small.feed("a,\"b").ok);
+    failure(small.feed("\""), "record_too_long", 1, 2);
+    failure(csvstream.parse("x,y\n,,", ",", 2, 3, 2), "too_many_columns", 2, 3);
+    failure(csvstream.parse("abc\n1234", ",", 2, 3, 2), "record_too_long", 2, 1);
+}
+
+@test
+fn csv_bad_quotes_and_terminal_errors() {
+    let d = csvstream.reader(",", 2, 50, 5);
+    let batch = d.feed("x,y\n1,\"secret\" trailing\nz,w");
+    AssertEq(batch.rows.Len(), 1);
+    AssertEq(batch.rows.Get(0).fields.Join("|"), "x|y");
+    AssertEq(batch.code, "after_quote");
+    failure(d.feed("ignored"), "after_quote", 2, 2);
+    failure(d.finish(), "after_quote", 2, 2);
+    failure(csvstream.parse("ok\nx\"y", ",", 2, 50, 5), "unexpected_quote", 2, 1);
+    failure(csvstream.parse("ok\n\"a\nb\",x\n\"z\" ", ",", 2, 50, 5), "after_quote", 3, 1);
+    failure(csvstream.parse("ok\nx,\"a\"\"", ",", 2, 50, 5), "unterminated_quote", 2, 2);
+    let open = csvstream.reader(",", 2, 50, 5);
+    AssertEq(open.feed("ok\nx,\"a").rows.Len(), 1);
+    Assert(open.feed("\nb").ok);
+    failure(open.finish(), "unterminated_quote", 2, 2);
+    failure(open.feed("\""), "unterminated_quote", 2, 2);
+}

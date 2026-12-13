@@ -1,0 +1,161 @@
+// csvstream: callers own text decoding, I/O, schema and commit policy.
+pub class Row {
+    fields: List<string>;
+}
+
+pub class Batch {
+    ok: bool;
+    code: string;
+    record: int64;
+    column: int64;
+    rows: List<Row>;
+}
+
+fn empty_batch() -> Batch {
+    return new Batch { ok: true, code: "", record: 0, column: 0, rows: List.New() };
+}
+
+fn check_delimiter(delimiter: string) {
+    if (delimiter.Len() != 1 || delimiter == "\"" || delimiter == "\r" || delimiter == "\n" || delimiter == "\u{feff}") {
+        Panic("csvstream: expected one delimiter other than quote, CR, LF or BOM");
+    }
+}
+
+pub fn encode_row(fields: ReadOnlyList<string>, delimiter: string) -> string {
+    check_delimiter(delimiter);
+    if (fields.Len() == 0) { Panic("csvstream: expected at least one field"); }
+    let parts: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < fields.Len()) {
+        parts.Push("\"" + fields.Get(i).Replace("\"", "\"\"") + "\"");
+        i += 1;
+    }
+    return parts.Join(delimiter) + "\r\n";
+}
+
+pub class Reader {
+    delimiter: string;
+    max_columns: int32;
+    max_chars: int32;
+    max_records: int64;
+    first: bool;
+    skip_lf: bool;
+    finished: bool;
+    failure: string;
+    number: int64;
+    width: int32;
+    // 0: start of field, 1: unquoted, 2: quoted, 3: just saw a closing quote.
+    state: int32;
+    chars: List<string>;
+    fields: List<string>;
+
+    fn reject(batch: Batch, code: string) -> Batch {
+        self.failure = code;
+        batch.ok = false;
+        batch.code = code;
+        batch.record = self.number;
+        batch.column = (self.fields.Len() as int64) + 1;
+        if (code == "too_many_columns") { batch.column += 1; }
+        return batch;
+    }
+
+    fn end_field() {
+        self.fields.Push(self.chars.Join(""));
+        self.chars.Clear();
+        self.state = 0;
+    }
+
+    fn end_record(batch: Batch) {
+        self.end_field();
+        // Move the list to the caller. Clearing it would mutate a delivered row.
+        batch.rows.Push(new Row { fields: self.fields });
+        let fresh: List<string> = List.New();
+        self.fields = fresh;
+        self.width = 0;
+        self.number += 1;
+    }
+
+    pub fn feed(chunk: string) -> Batch {
+        let batch = empty_batch();
+        if (self.failure != "") { return self.reject(batch, self.failure); }
+        if (self.finished) { return self.reject(batch, "finished"); }
+        let symbols = chunk.Split("");
+        var i: int32 = 0;
+        while (i < symbols.Len()) {
+            let c = symbols[i];
+            i += 1;
+            if (self.first) {
+                self.first = false;
+                if (c == "\u{feff}") { continue; }
+            }
+            if (self.skip_lf) {
+                self.skip_lf = false;
+                if (c == "\n") { continue; }
+            }
+            if (self.number > self.max_records) { return self.reject(batch, "too_many_records"); }
+            if (self.state != 2 && (c == "\r" || c == "\n")) {
+                self.end_record(batch);
+                self.skip_lf = c == "\r";
+                continue;
+            }
+            if (self.width >= self.max_chars) { return self.reject(batch, "record_too_long"); }
+            self.width += 1;
+            if (self.state == 2) {
+                if (c == "\"") {
+                    self.state = 3;
+                } else {
+                    self.chars.Push(c);
+                }
+            } else if (c == self.delimiter) {
+                if (self.fields.Len() >= self.max_columns - 1) {
+                    return self.reject(batch, "too_many_columns");
+                }
+                self.end_field();
+            } else if (c == "\"") {
+                if (self.state == 1) { return self.reject(batch, "unexpected_quote"); }
+                if (self.state == 3) { self.chars.Push("\""); }
+                self.state = 2;
+            } else {
+                if (self.state == 3) { return self.reject(batch, "after_quote"); }
+                self.state = 1;
+                self.chars.Push(c);
+            }
+        }
+        return batch;
+    }
+
+    pub fn finish() -> Batch {
+        let batch = empty_batch();
+        if (self.failure != "") { return self.reject(batch, self.failure); }
+        if (self.finished) { return batch; }
+        if (self.state == 2) { return self.reject(batch, "unterminated_quote"); }
+        if (self.width > 0) { self.end_record(batch); }
+        self.finished = true;
+        return batch;
+    }
+}
+
+pub fn reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader {
+    check_delimiter(delimiter);
+    if (max_columns <= 0 || max_chars <= 0 || max_records <= 0) {
+        Panic("csvstream: limits must be positive");
+    }
+    return new Reader {
+        delimiter: delimiter, max_columns: max_columns, max_chars: max_chars,
+        max_records: max_records as int64, first: true, skip_lf: false, finished: false,
+        failure: "", number: 1, width: 0, state: 0, chars: List.New(), fields: List.New()
+    };
+}
+
+pub fn parse(text: string, delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Batch {
+    let decoder = reader(delimiter, max_columns, max_chars, max_records);
+    let batch = decoder.feed(text);
+    if (!batch.ok) {
+        batch.rows.Clear();
+        return batch;
+    }
+    let tail = decoder.finish();
+    if (!tail.ok) { return tail; }
+    if (tail.rows.Len() != 0) { batch.rows.Push(tail.rows.Get(0)); }
+    return batch;
+}

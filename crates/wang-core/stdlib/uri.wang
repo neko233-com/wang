@@ -1,0 +1,447 @@
+// uri: split structural delimiters before decoding any escaped content.
+import utf8;
+
+fn digit(c: int32) -> bool { return c >= 48 && c <= 57; }
+
+fn alpha(c: int32) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+fn safe(c: int32, plus: bool) -> bool {
+    if (alpha(c) || digit(c) || c == 45 || c == 46 || c == 95) { return true; }
+    if (plus) { return c == 42; }
+    return c == 126;
+}
+
+fn hex_digit(c: int32) -> int32 {
+    if (digit(c)) { return c - 48; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    return -1;
+}
+
+fn octet(data: bytes, pos: int32, end: int32) -> int32 {
+    if (end - pos < 3) { return -1; }
+    let high = hex_digit(data[pos + 1] as int32);
+    let low = hex_digit(data[pos + 2] as int32);
+    if (high < 0 || low < 0) { return -1; }
+    return high * 16 + low;
+}
+
+fn encode(text: string, plus: bool) -> string {
+    let data = Bytes.FromString(text);
+    var size = data.Len() as int64;
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        let c = data[i] as int32;
+        if (!safe(c, plus) && !(plus && c == 32)) { size += 2; }
+        i += 1;
+    }
+    if (size > 2147483647) { Panic("uri: encoded component too long"); }
+    let result = Bytes.New(size as int32);
+    let hex = b"0123456789ABCDEF";
+    i = 0;
+    var j: int32 = 0;
+    while (i < data.Len()) {
+        let c = data[i] as int32;
+        if (safe(c, plus)) {
+            result[j] = c;
+        } else if (plus && c == 32) {
+            result[j] = 43;
+        } else {
+            result[j] = 37;
+            result[j + 1] = hex[c / 16] as int32;
+            result[j + 2] = hex[c % 16] as int32;
+            j += 2;
+        }
+        i += 1;
+        j += 1;
+    }
+    return result.AsString();
+}
+
+pub fn escape(text: string) -> string { return encode(text, false); }
+pub fn form_escape(text: string) -> string { return encode(text, true); }
+
+pub class Decoded {
+    ok: bool;
+    code: string;
+    value: string;
+}
+
+fn decode(data: bytes, start: int32, end: int32, plus: bool) -> Decoded {
+    let result = Bytes.New(end - start);
+    var i = start;
+    var j: int32 = 0;
+    while (i < end) {
+        var c = data[i] as int32;
+        if (c == 37) {
+            c = octet(data, i, end);
+            if (c < 0) { return new Decoded { ok: false, code: "bad_escape", value: "" }; }
+            i += 2;
+        } else if (plus && c == 43) {
+            c = 32;
+        }
+        result[j] = c;
+        j += 1;
+        i += 1;
+    }
+    let decoded = result.Slice(0, j);
+    if (!utf8.valid(decoded)) {
+        return new Decoded { ok: false, code: "invalid_utf8", value: "" };
+    }
+    return new Decoded { ok: true, code: "", value: decoded.AsString() };
+}
+
+pub fn unescape(text: string) -> Decoded {
+    let data = Bytes.FromString(text);
+    return decode(data, 0, data.Len(), false);
+}
+
+pub fn form_unescape(text: string) -> Decoded {
+    let data = Bytes.FromString(text);
+    return decode(data, 0, data.Len(), true);
+}
+
+pub class Pair {
+    key: string;
+    value: string;
+    has_equals: bool;
+}
+
+pub class Form {
+    ok: bool;
+    code: string;
+    pairs: List<Pair>;
+
+    pub fn values(key: string) -> List<string> {
+        let matches: List<string> = List.New();
+        var i: int32 = 0;
+        while (i < self.pairs.Len()) {
+            let item = self.pairs.Get(i);
+            if (item.key == key) { matches.Push(item.value); }
+            i += 1;
+        }
+        return matches;
+    }
+
+    pub fn add(key: string, value: string) {
+        if (!self.ok) { Panic("uri: cannot append to invalid form"); }
+        self.pairs.Push(new Pair { key: key, value: value, has_equals: true });
+    }
+
+    pub fn text() -> string {
+        let parts: List<string> = List.New();
+        var i: int32 = 0;
+        while (i < self.pairs.Len()) {
+            let item = self.pairs.Get(i);
+            var part = form_escape(item.key);
+            if (item.has_equals) { part += "=" + form_escape(item.value); }
+            parts.Push(part);
+            i += 1;
+        }
+        return parts.Join("&");
+    }
+}
+
+fn empty_form(code: string) -> Form {
+    return new Form { ok: code == "", code: code, pairs: List.New() };
+}
+
+fn find(data: bytes, start: int32, end: int32, target: int32) -> int32 {
+    var i = start;
+    while (i < end && (data[i] as int32) != target) { i += 1; }
+    return i;
+}
+
+pub fn form(raw: string, max_pairs: int32) -> Form {
+    if (max_pairs < 0) { return empty_form("invalid_limit"); }
+    let result = empty_form("");
+    let data = Bytes.FromString(raw);
+    var start: int32 = 0;
+    while (start < data.Len()) {
+        let end = find(data, start, data.Len(), 38);
+        if (end > start) {
+            if (result.pairs.Len() >= max_pairs) { return empty_form("too_many_pairs"); }
+            let eq = find(data, start, end, 61);
+            let key = decode(data, start, eq, true);
+            if (!key.ok) { return empty_form(key.code); }
+            var value = "";
+            if (eq < end) {
+                let v = decode(data, eq + 1, end, true);
+                if (!v.ok) { return empty_form(v.code); }
+                value = v.value;
+            }
+            result.pairs.Push(new Pair { key: key.value, value: value, has_equals: eq < end });
+        }
+        if (end == data.Len()) { break; }
+        start = end + 1;
+    }
+    return result;
+}
+
+// A numeric host must use exactly four decimal octets. No legacy octal
+// spelling or shortened IPv4 addresses.
+fn ipv4(data: bytes, start: int32, end: int32) -> bool {
+    var pos = start;
+    var fields: int32 = 0;
+    while (pos < end) {
+        let stop = find(data, pos, end, 46);
+        if (stop == pos || stop - pos > 3) { return false; }
+        if (stop - pos > 1 && (data[pos] as int32) == 48) { return false; }
+        var value: int32 = 0;
+        while (pos < stop) {
+            let c = data[pos] as int32;
+            if (!digit(c)) { return false; }
+            value = value * 10 + c - 48;
+            pos += 1;
+        }
+        if (value > 255) { return false; }
+        fields += 1;
+        if (stop == end) { return fields == 4; }
+        pos += 1;
+    }
+    return false;
+}
+
+fn ipv6(data: bytes, start: int32, end: int32) -> bool {
+    if (end - start < 2 || end - start > 45) { return false; }
+    var pos = start;
+    var groups: int32 = 0;
+    var compressed = false;
+    if ((data[pos] as int32) == 58) {
+        if ((data[pos + 1] as int32) != 58) { return false; }
+        compressed = true;
+        pos += 2;
+    }
+    while (pos < end) {
+        let stop = find(data, pos, end, 58);
+        if (stop == pos) { return false; }
+        if (stop == end && find(data, pos, end, 46) < end) {
+            if (!ipv4(data, pos, end)) { return false; }
+            groups += 2;
+            break;
+        }
+        if (stop - pos > 4) { return false; }
+        while (pos < stop) {
+            if (hex_digit(data[pos] as int32) < 0) { return false; }
+            pos += 1;
+        }
+        groups += 1;
+        if (pos == end) { break; }
+        pos += 1;
+        if (pos == end) { return false; }
+        if ((data[pos] as int32) == 58) {
+            if (compressed) { return false; }
+            compressed = true;
+            pos += 1;
+        }
+    }
+    if (compressed) { return groups < 8; }
+    return groups == 8;
+}
+
+fn hostname(data: bytes, start: int32, end: int32) -> bool {
+    if (start == end || end - start > 254) { return false; }
+    var last = end;
+    if ((data[end - 1] as int32) == 46) { last -= 1; }
+    if (last == start || last - start > 253) { return false; }
+    var pos = start;
+    var numeric = true;
+    while (pos < last) {
+        let stop = find(data, pos, last, 46);
+        if (stop == pos || stop - pos > 63) { return false; }
+        if ((data[pos] as int32) == 45 || (data[stop - 1] as int32) == 45) { return false; }
+        while (pos < stop) {
+            let c = data[pos] as int32;
+            if (!digit(c)) {
+                if (!alpha(c) && c != 45) { return false; }
+                numeric = false;
+            }
+            pos += 1;
+        }
+        if (pos == last) { break; }
+        pos += 1;
+        if (pos == last) { return false; }
+    }
+    if (numeric) { return ipv4(data, start, end); }
+    return true;
+}
+
+pub class Address {
+    ok: bool;
+    code: string;
+    scheme: string;
+    host: string;
+    port: string;
+    path: string;
+    has_query: bool;
+    query: string;
+    has_fragment: bool;
+    fragment: string;
+
+    pub fn text() -> string {
+        if (!self.ok) { return ""; }
+        var result = "";
+        if (self.scheme != "") { result += self.scheme + ":"; }
+        if (self.host != "") { result += "//" + self.host; }
+        if (self.port != "") { result += ":" + self.port; }
+        result += self.path;
+        if (self.has_query) { result += "?" + self.query; }
+        if (self.has_fragment) { result += "#" + self.fragment; }
+        return result;
+    }
+}
+
+fn address(code: string) -> Address {
+    return new Address {
+        ok: code == "", code: code, scheme: "", host: "", port: "", path: "",
+        has_query: false, query: "", has_fragment: false, fragment: ""
+    };
+}
+
+fn authority(result: Address, data: bytes, start: int32, end: int32) -> string {
+    if (start == end) { return "bad_host"; }
+    if (find(data, start, end, 64) < end) { return "userinfo"; }
+    var stop = end;
+    if ((data[start] as int32) == 91) {
+        let close = find(data, start + 1, end, 93);
+        if (close == end || !ipv6(data, start + 1, close)) { return "bad_host"; }
+        stop = close + 1;
+        if (stop < end && (data[stop] as int32) != 58) { return "bad_host"; }
+    } else {
+        stop = find(data, start, end, 58);
+        if (!hostname(data, start, stop)) { return "bad_host"; }
+    }
+    result.host = data.Slice(start, stop).AsString();
+    if (stop == end) { return ""; }
+    var i = stop + 1;
+    if (i == end) { return "bad_port"; }
+    var port: int32 = 0;
+    while (i < end) {
+        let c = data[i] as int32;
+        if (!digit(c)) { return "bad_port"; }
+        port = port * 10 + c - 48;
+        if (port > 65535) { return "bad_port"; }
+        i += 1;
+    }
+    result.port = data.Slice(stop + 1, end).AsString();
+    return "";
+}
+
+// pchar, slash, and (only in query/fragment) question mark.
+fn component(data: bytes, start: int32, end: int32, question: bool) -> string {
+    var i = start;
+    while (i < end) {
+        let c = data[i] as int32;
+        if (c == 37) {
+            if (octet(data, i, end) < 0) { return "bad_escape"; }
+            i += 3;
+            continue;
+        }
+        if (!safe(c, false) && c != 33 && c != 36 && c != 38 && !(c >= 39 && c <= 44)
+            && c != 47 && c != 58 && c != 59 && c != 61 && c != 64 && !(question && c == 63)) {
+            return "bad_character";
+        }
+        i += 1;
+    }
+    return "";
+}
+
+pub fn parse(raw: string) -> Address {
+    let data = Bytes.FromString(raw);
+    let end = data.Len();
+    let hash = find(data, 0, end, 35);
+    let query = find(data, 0, hash, 63);
+    let result = address("");
+    let slash = find(data, 0, query, 47);
+    let colon = find(data, 0, slash, 58);
+    var start: int32 = 0;
+    if (colon < slash) {
+        let scheme = data.Slice(0, colon).AsString();
+        if (scheme.ToLower() != "http" && scheme.ToLower() != "https") {
+            return address("unsupported_scheme");
+        }
+        result.scheme = scheme;
+        start = colon + 1;
+    }
+    if (query - start >= 2 && (data[start] as int32) == 47 && (data[start + 1] as int32) == 47) {
+        let path = find(data, start + 2, query, 47);
+        let error = authority(result, data, start + 2, path);
+        if (error != "") { return address(error); }
+        start = path;
+    } else if (result.scheme != "") {
+        return address("missing_authority");
+    }
+
+    let path_error = component(data, start, query, false);
+    if (path_error != "") { return address(path_error); }
+    result.path = data.Slice(start, query).AsString();
+    if (query < hash) {
+        let error = component(data, query + 1, hash, true);
+        if (error != "") { return address(error); }
+        result.has_query = true;
+        result.query = data.Slice(query + 1, hash).AsString();
+    }
+    if (hash < end) {
+        let error = component(data, hash + 1, end, true);
+        if (error != "") { return address(error); }
+        result.has_fragment = true;
+        result.fragment = data.Slice(hash + 1, end).AsString();
+    }
+    return result;
+}
+
+// All nonempty paths reaching this step start at the authority root.
+// Empty segments are real segments. Only literal dots affect the stack.
+fn clean_path(path: string) -> string {
+    if (path == "") { return ""; }
+    let data = Bytes.FromString(path);
+    let parts: List<string> = List.New();
+    var start: int32 = 1;
+    while (start <= data.Len()) {
+        let end = find(data, start, data.Len(), 47);
+        let part = data.Slice(start, end).AsString();
+        if (part == "." || part == "..") {
+            if (part == ".." && parts.Len() > 0) { parts.Pop(); }
+            if (end == data.Len()) { parts.Push(""); }
+        } else {
+            parts.Push(part);
+        }
+        if (end == data.Len()) { break; }
+        start = end + 1;
+    }
+    return "/" + parts.Join("/");
+}
+
+fn merge_path(base: string, path: string) -> string {
+    if (path.StartsWith("/")) { return path; }
+    if (base == "") { return "/" + path; }
+    let data = Bytes.FromString(base);
+    var i = data.Len();
+    while (i > 0 && (data[i - 1] as int32) != 47) { i -= 1; }
+    return data.Slice(0, i).AsString() + path;
+}
+
+pub fn resolve(base: string, reference: string) -> Address {
+    let origin = parse(base);
+    if (!origin.ok || origin.scheme == "") { return address("bad_base"); }
+    let result = parse(reference);
+    if (!result.ok) { return result; }
+    if (result.scheme == "") { result.scheme = origin.scheme; }
+    if (result.host == "") {
+        result.host = origin.host;
+        result.port = origin.port;
+        if (result.path == "") {
+            result.path = origin.path;
+            if (!result.has_query) {
+                result.has_query = origin.has_query;
+                result.query = origin.query;
+            }
+            return result;
+        }
+        result.path = merge_path(origin.path, result.path);
+    }
+    result.path = clean_path(result.path);
+    return result;
+}

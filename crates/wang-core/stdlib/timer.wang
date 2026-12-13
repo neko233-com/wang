@@ -1,0 +1,134 @@
+// timer: single-owner, caller-driven millisecond timers. No host clock,
+// callbacks, threads or sleeping. The application owns the work budget.
+import heap;
+
+pub class Event {
+    key: string;
+    due_ms: int64;
+    late_ms: int64;
+    skipped: int64;
+    next_ms: int64;
+}
+
+pub class Batch {
+    ok: bool;
+    code: string;
+    more: bool;
+    events: List<Event>;
+}
+
+fn batch(code: string) -> Batch {
+    return new Batch { ok: code == "", code: code, more: false, events: List.New() };
+}
+
+pub class Schedule {
+    clock: int64;
+    capacity: int32;
+    deadlines: heap.PriorityQueue;
+    periods: Map<string, int64>;
+
+    pub fn now_ms() -> int64 {
+        return self.clock;
+    }
+
+    pub fn len() -> int32 {
+        return self.deadlines.len();
+    }
+
+    pub fn has(key: string) -> bool {
+        return self.deadlines.has(key);
+    }
+
+    pub fn next_due_ms() -> int64 {
+        let head = self.deadlines.peek();
+        if (!head.ok) { return -1; }
+        return head.priority;
+    }
+
+    pub fn wait_ms() -> int64 {
+        let due = self.next_due_ms();
+        if (due < 0) { return -1; }
+        if (due <= self.clock) { return 0; }
+        return due - self.clock;
+    }
+
+    fn register(key: string, due_ms: int64, period_ms: int64) -> bool {
+        if (due_ms < 0 || key.Trim() == "" || self.len() >= self.capacity) { return false; }
+        if (!self.deadlines.push(key, due_ms)) { return false; }
+        if (period_ms > 0) { self.periods.Set(key, period_ms); }
+        return true;
+    }
+
+    pub fn at(key: string, due_ms: int64) -> bool {
+        return self.register(key, due_ms, 0);
+    }
+
+    pub fn after(key: string, delay_ms: int64) -> bool {
+        if (delay_ms < 0 || delay_ms > 9223372036854775807 - self.clock) { return false; }
+        return self.at(key, self.clock + delay_ms);
+    }
+
+    pub fn every(key: string, delay_ms: int64, period_ms: int64) -> bool {
+        if (period_ms <= 0 || delay_ms < 0 || delay_ms > 9223372036854775807 - self.clock) {
+            return false;
+        }
+        return self.register(key, self.clock + delay_ms, period_ms);
+    }
+
+    pub fn move_to(key: string, due_ms: int64) -> bool {
+        if (due_ms < 0) { return false; }
+        return self.deadlines.change(key, due_ms);
+    }
+
+    pub fn cancel(key: string) -> bool {
+        if (!self.deadlines.remove(key).ok) { return false; }
+        if (self.periods.Has(key)) { self.periods.Remove(key); }
+        return true;
+    }
+
+    pub fn clear() {
+        self.deadlines.clear();
+        self.periods.Clear();
+    }
+
+    pub fn advance(now_ms: int64, budget: int32) -> Batch {
+        if (now_ms < self.clock) { return batch("clock_reversed"); }
+        if (budget < 0) { return batch("invalid_budget"); }
+        self.clock = now_ms;
+        let result = batch("");
+        while (result.events.Len() < budget) {
+            let head = self.deadlines.peek();
+            if (!head.ok || head.priority > now_ms) { break; }
+            let late = now_ms - head.priority;
+            var skipped: int64 = 0;
+            var next_ms: int64 = -1;
+            if (self.periods.Has(head.key)) {
+                let period = self.periods.Get(head.key);
+                skipped = late / period;
+                // Advance to the next phase boundary without multiplying a
+                // possibly huge tick count or adding one to INT64_MAX.
+                let gap = period - late % period;
+                if (gap <= 9223372036854775807 - now_ms) { next_ms = now_ms + gap; }
+            }
+            if (next_ms < 0) {
+                self.cancel(head.key);
+            } else {
+                self.deadlines.change(head.key, next_ms);
+            }
+            result.events.Push(new Event {
+                key: head.key, due_ms: head.priority, late_ms: late,
+                skipped: skipped, next_ms: next_ms
+            });
+        }
+        result.more = self.wait_ms() == 0;
+        return result;
+    }
+}
+
+pub fn schedule(start_ms: int64, capacity: int32) -> Schedule {
+    if (start_ms < 0) { Panic("timer: negative initial time"); }
+    if (capacity <= 0) { Panic("timer: capacity must be positive"); }
+    return new Schedule {
+        clock: start_ms, capacity: capacity, deadlines: heap.min_queue(), periods: Map.New()
+    };
+}

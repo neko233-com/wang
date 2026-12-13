@@ -938,6 +938,20 @@ fn main() {
 }
 
 #[test]
+fn read_only_map_and_set_keep_their_element_contracts() {
+    for (body, expected) in [
+        ("let m: Map<string, int> = Map.New(); let v: ReadOnlyMap<string, int> = m; v.Clear();", "mutates a `ReadOnlyMap`"),
+        ("let s: Set<string> = Set.New(); let v: ReadOnlySet<string> = s; v.Add(\"x\");", "mutates a `ReadOnlySet`"),
+        ("let m: Map<string, int> = Map.New(); let v: ReadOnlyMap<int, int> = m;", "type mismatch"),
+        ("let s: Set<int> = Set.New(); let v: ReadOnlySet<int> = s; let w: Set<int> = v;", "type mismatch"),
+    ] {
+        let files = vec![("main.wang".to_string(), format!("fn main() {{ {body} }}"))];
+        let errors = build_sources("main.wang", &files).expect_err("invalid collection view");
+        assert!(errors.iter().any(|e| e.message.contains(expected)), "{errors:?}");
+    }
+}
+
+#[test]
 fn uppercase_names_are_public_and_lowercase_names_are_private() {
     let files = vec![
         (
@@ -1180,4 +1194,50 @@ fn main() {
     let err = build_sources("main.wang", &files).expect_err("val must be assignable only once");
     let text = err.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("\n");
     assert!(text.contains("immutable"), "unexpected diagnostics: {text}");
+}
+
+#[test]
+fn binary_rejects_invalid_windows_and_unrepresentable_values() {
+    for (operation, reason) in [
+        ("read_be(b, -1, 1)", "invalid field"),
+        ("read_le(b, 0, 0)", "invalid field"),
+        ("read_le(b, 0, 9)", "invalid field"),
+        ("write_le(b, 7, 2, 0)", "invalid field"),
+        ("write_le(b, 0, 8, -1)", "negative unsigned"),
+        ("write_be(b, 0, 3, 16777216)", "value out of range"),
+        ("write_signed_le(b, 0, 1, 128)", "value out of range"),
+        ("write_signed_be(b, 0, 2, -32769)", "value out of range"),
+        ("read_be(b, 0, 8)", "exceeds int64"),
+        ("xor_bytes(b, Bytes.New(7))", "mismatched lengths"),
+    ] {
+        let src = format!(
+            r#"import binary;
+fn main() {{
+    let b = Crypto.HexDecodeBytes("8000000000000000");
+    binary.{operation};
+}}"#
+        );
+        let program = build_sources("main.wang", &[("main.wang".into(), src)]).unwrap();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(program, false).unwrap();
+        let err = vm.run().expect_err(operation);
+        assert!(format!("{err:?}").contains(reason), "{operation}: {err:?}");
+    }
+}
+
+#[test]
+fn buffer_annotation_does_not_change_array_or_index_syntax() {
+    let (code, out) = run_source(
+        r#"fn at(b: [byte]) -> byte { return b[0]; }
+fn main() {
+    let byte: byte[] = b"abc";
+    Io.Println(byte[1]);
+}"#,
+    );
+    assert_eq!((code, out.as_str()), (0, "98\n"));
+    for ty in ["int[]", "byte[4]", "byte[][]", "[byte]"] {
+        let src = format!("fn main() {{ let b: {ty} = Bytes.New(4); }}");
+        let files = [("main.wang".to_string(), src)];
+        assert!(build_sources("main.wang", &files).is_err(), "{ty}");
+    }
 }

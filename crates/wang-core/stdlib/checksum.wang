@@ -1,0 +1,215 @@
+// checksum: raw bytes, unsigned 32-bit residues held in signed int64 slots.
+// No implicit encoding, global state, sockets, or host checksum routines.
+fn window(data: bytes, offset: int32, length: int32) -> bool {
+    return length >= 0 && offset >= 0 && offset <= data.Len() - length;
+}
+
+pub class Adler32 {
+    a: int64;
+    b: int64;
+
+    pub fn reset() {
+        self.a = 1;
+        self.b = 0;
+    }
+
+    pub fn write_window(data: bytes, offset: int32, length: int32) -> bool {
+        if (!window(data, offset, length)) { return false; }
+        var first = self.a;
+        var second = self.b;
+        var i = offset;
+        let end = offset + length;
+        while (i < end) {
+            first += data[i] as int64;
+            if (first >= 65521) { first -= 65521; }
+            second += first;
+            if (second >= 65521) { second -= 65521; }
+            i += 1;
+        }
+        self.a = first;
+        self.b = second;
+        return true;
+    }
+
+    pub fn write(data: bytes) {
+        self.write_window(data, 0, data.Len());
+    }
+
+    pub fn sum() -> int64 {
+        return self.b * 65536 + self.a;
+    }
+
+    pub fn combine(suffix: int64, length: int64) -> int64 {
+        if (length < 0 || suffix < 0 || suffix > 4294967295) { return -1; }
+        if (length == 0 && suffix != 1) { return -1; }
+        let a2 = suffix % 65536;
+        let b2 = suffix / 65536;
+        if (a2 >= 65521 || b2 >= 65521) { return -1; }
+        // The suffix already includes an initial 1 in each running sum.
+        let extra = (self.a + 65520) % 65521;
+        let first = (extra + a2) % 65521;
+        let second = (self.b + b2 + extra * (length % 65521)) % 65521;
+        return second * 65536 + first;
+    }
+}
+
+pub fn new_adler32() -> Adler32 {
+    return new Adler32 { a: 1, b: 0 };
+}
+
+pub fn adler32(data: bytes) -> int64 {
+    let state = new_adler32();
+    state.write(data);
+    return state.sum();
+}
+
+// Build a nibble XOR table using the already known result for the top
+// three bits of each operand. Each index is 16 * left + right.
+fn nibble_table() -> bytes {
+    let table = Bytes.New(256);
+    var i: int32 = 1;
+    while (i < 256) {
+        let left = i / 16;
+        let right = i % 16;
+        let prev = (left / 2) * 16 + right / 2;
+        var value = (table[prev] as int32) * 2;
+        if (left % 2 != right % 2) { value += 1; }
+        table[i] = value;
+        i += 1;
+    }
+    return table;
+}
+
+fn xor32(table: bytes, lhs: int64, rhs: int64) -> int64 {
+    var a = lhs;
+    var b = rhs;
+    var place: int64 = 1;
+    var result: int64 = 0;
+    while (a != 0 && b != 0) {
+        let index = ((a % 16) * 16 + b % 16) as int32;
+        result += place * (table[index] as int64);
+        a = a / 16;
+        b = b / 16;
+        place *= 16;
+    }
+    return result + (a + b) * place;
+}
+
+fn shift(table: bytes, poly: int64, word: int64) -> int64 {
+    if (word % 2 == 0) { return word / 2; }
+    return xor32(table, word / 2, poly);
+}
+
+// CRC is linear. Add one input bit at a time to the combinations already
+// filled, starting with the reflected bit that needs only one shift.
+fn remainders(table: bytes, poly: int64) -> List<int64> {
+    let result: List<int64> = List.New();
+    var i: int32 = 0;
+    while (i < 256) {
+        result.Push(0);
+        i += 1;
+    }
+    var step: int32 = 128;
+    var bit = poly;
+    while (step > 0) {
+        i = 0;
+        while (i < 256) {
+            result.Set(i + step, xor32(table, result.Get(i), bit));
+            i += step * 2;
+        }
+        step = step / 2;
+        bit = shift(table, poly, bit);
+    }
+    return result;
+}
+
+// Multiplication modulo the reflected CRC polynomial. Bit 31 is x^0.
+// All intermediate values remain in 0..4294967295.
+fn multiply(table: bytes, poly: int64, lhs: int64, rhs: int64) -> int64 {
+    var a = lhs;
+    var b = rhs;
+    var result: int64 = 0;
+    while (a != 0) {
+        if (a >= 2147483648) {
+            result = xor32(table, result, b);
+            a -= 2147483648;
+        }
+        a *= 2;
+        b = shift(table, poly, b);
+    }
+    return result;
+}
+
+pub class Crc32 {
+    poly: int64;
+    table: bytes;
+    lookup: List<int64>;
+    word: int64;
+
+    pub fn reset() {
+        self.word = 4294967295;
+    }
+
+    pub fn write_window(data: bytes, offset: int32, length: int32) -> bool {
+        if (!window(data, offset, length)) { return false; }
+        var current = self.word;
+        var i = offset;
+        let end = offset + length;
+        while (i < end) {
+            let index = xor32(self.table, current % 256, data[i] as int64) as int32;
+            current = xor32(self.table, current / 256, self.lookup.Get(index));
+            i += 1;
+        }
+        self.word = current;
+        return true;
+    }
+
+    pub fn write(data: bytes) {
+        self.write_window(data, 0, data.Len());
+    }
+
+    pub fn sum() -> int64 {
+        return 4294967295 - self.word;
+    }
+
+    pub fn combine(suffix: int64, length: int64) -> int64 {
+        if (length < 0 || suffix < 0 || suffix > 4294967295) { return -1; }
+        if (length == 0 && suffix != 0) { return -1; }
+        var n = length;
+        var factor: int64 = 8388608; // x^8: append one zero byte
+        var left = self.sum();
+        while (n > 0) {
+            if (n % 2 != 0) { left = multiply(self.table, self.poly, factor, left); }
+            n = n / 2;
+            if (n > 0) { factor = multiply(self.table, self.poly, factor, factor); }
+        }
+        return xor32(self.table, left, suffix);
+    }
+}
+
+fn make_crc(poly: int64) -> Crc32 {
+    let table = nibble_table();
+    return new Crc32 {
+        poly: poly, table: table, lookup: remainders(table, poly), word: 4294967295
+    };
+}
+
+pub fn new_crc32() -> Crc32 {
+    return make_crc(3988292384);
+}
+
+pub fn new_crc32c() -> Crc32 {
+    return make_crc(2197175160);
+}
+
+pub fn crc32(data: bytes) -> int64 {
+    let state = new_crc32();
+    state.write(data);
+    return state.sum();
+}
+
+pub fn crc32c(data: bytes) -> int64 {
+    let state = new_crc32c();
+    state.write(data);
+    return state.sum();
+}

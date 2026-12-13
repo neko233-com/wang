@@ -13,9 +13,29 @@ Wang has two delivery channels for official capability:
 
 | Package | Import | Source | Tests | Status |
 |---|---|---|---|---|
-| datetime | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.wang` | implemented; interpreter/AOT/Wasm |
-| cron | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.wang` | implemented; interpreter/AOT/Wasm |
-| cli | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.wang` | implemented; interpreter/AOT/Wasm |
+| `bigint` | `import bigint;` | `crates/wang-core/stdlib/bigint.wang` | `crates/wang-core/stdlib/tests/bigint.test.wang` | partial (written, not run) |
+| `decimal` | `import decimal;` | `crates/wang-core/stdlib/decimal.wang` | `crates/wang-core/stdlib/tests/decimal.test.wang` | partial (written, not run) |
+| `yamlconfig` | `import yamlconfig;` | `crates/wang-core/stdlib/yamlconfig.wang` | `crates/wang-core/stdlib/tests/yamlconfig.test.wang` | partial (written, not run) |
+| `flags` | `import flags;` | `crates/wang-core/stdlib/flags.wang` | `crates/wang-core/stdlib/tests/flags.test.wang` | partial (written, not run) |
+| `heap` | `import heap;` | `crates/wang-core/stdlib/heap.wang` | `crates/wang-core/stdlib/tests/heap.test.wang` | partial (written, not run) |
+| `timer` | `import timer;` | `crates/wang-core/stdlib/timer.wang` | `crates/wang-core/stdlib/tests/timer.test.wang` | partial (written, not run) |
+| `csvstream` | `import csvstream;` | `crates/wang-core/stdlib/csvstream.wang` | `crates/wang-core/stdlib/tests/csvstream.test.wang` | partial (written, not run) |
+| `utf8` | `import utf8;` | `crates/wang-core/stdlib/utf8.wang` | `crates/wang-core/stdlib/tests/utf8.test.wang` | partial (written, not run) |
+| `uri` | `import uri;` | `crates/wang-core/stdlib/uri.wang` | `crates/wang-core/stdlib/tests/uri.test.wang` | partial (written, not run) |
+| `binary` | `import binary;` | `crates/wang-core/stdlib/binary.wang` | `crates/wang-core/stdlib/tests/binary.test.wang` | partial (extensions pending) |
+| `framing` | `import framing;` | `crates/wang-core/stdlib/framing.wang` | `crates/wang-core/stdlib/tests/framing.test.wang` | partial (written, not run) |
+| `checksum` | `import checksum;` | `crates/wang-core/stdlib/checksum.wang` | `crates/wang-core/stdlib/tests/checksum.test.wang` | partial (written, not run) |
+| `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
+| `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
+| `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.test.wang` | implemented |
+| `stopwatch` | `import stopwatch;` | `crates/wang-core/stdlib/stopwatch.wang` | `crates/wang-core/stdlib/tests/stopwatch.test.wang` | implemented |
+| `fs` | `import fs;` | `crates/wang-core/stdlib/fs.wang` | `crates/wang-core/stdlib/tests/fs.test.wang` | partial |
+| `io` | `import io;` | `crates/wang-core/stdlib/io.wang` | `crates/wang-core/stdlib/tests/io.test.wang` | partial |
+| `os` | `import os;` | `crates/wang-core/stdlib/os.wang` | `crates/wang-core/stdlib/tests/os.test.wang` | partial |
+| `sync` | `import sync;` | `crates/wang-core/stdlib/sync.wang` | `crates/wang-core/stdlib/tests/sync.test.wang` | partial |
+| `server` | `import server;` | `crates/wang-core/stdlib/server.wang` | `crates/wang-core/stdlib/tests/server.test.wang` | partial |
+
+The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
 
 Built-in packages are registered in `crates/wang-core/src/builtin_packages.rs`.
 They are not listed in the external catalog and are not cloned by
@@ -23,7 +43,7 @@ They are not listed in the external catalog and are not cloned by
 `libraries/wang-cron` and `libraries/wang-cli` directories are frozen historical
 mirrors; do not add new features there.
 
-Docs: [`docs/datetime.md`](../docs/datetime.md),
+Docs: [checksum](../docs/checksum.md), [framing](../docs/framing.md), [binary](../docs/binary.md), [server](../docs/server.md), [utf8](../docs/utf8.md), [uri](../docs/uri.md), [csvstream](../docs/csvstream.md), [heap](../docs/heap.md), [timer](../docs/timer.md), [flags](../docs/flags.md), [yamlconfig](../docs/yamlconfig.md), [decimal](../docs/decimal.md), [bigint](../docs/bigint.md), [`docs/datetime.md`](../docs/datetime.md),
 [`docs/cron.md`](../docs/cron.md), [`docs/cli.md`](../docs/cli.md).
 
 ## External library catalog
@@ -36,13 +56,13 @@ Why not submodules: a game project may pin `wang-redis@v0.1.0` while another tea
 tracks `main`; submodules make that awkward. `wang.toml` already supports public
 Git tags (and local paths), so each library is consumed like a Go module.
 
-Entries marked `local-only` have no reachable GitHub remote yet: there is no published tag, and the current version lives in that library's own `wang.toml`.
+Catalog entries do not imply local availability or current verification. Historical tags do not contain local edits.
 
 | Repository | Tag | Status | AOT | Purpose |
 |---|---|---|---|---|
 | `wang-redis` | `v0.1.0` | implemented | yes | RESP2 client for native Wang: strings, hashes, lists, keys, scan, pipeline; offline codec and live TCP path tested |
 | `wang-pg` | local-only | partial | yes | PostgreSQL wire client: startup, SCRAM-SHA-256, simple-query text results; no TLS or extended protocol |
-| `wang-mysql` | `v0.1.0-alpha.1` | partial | yes | MySQL wire client: handshake, native / caching_sha2 fast auth, COM_QUERY text results; plus SQL builders |
+| `wang-mysql` | `v0.1.0-alpha.1` | partial | partial | Local checkout: SQL builders, MySQL text and prepared queries, transactions; no TLS or full SHA-2 authentication |
 | `wang-cache` | `v0.1.0` | implemented | yes | In-process TTL cache with optional LRU capacity, peek and hit-rate counters |
 | `wang-guava` | `v0.1.0` | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | `wang-orm` | local-only | partial | yes | Metadata ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over pg/mysql, raw SQL |
@@ -68,28 +88,17 @@ Entries marked `local-only` have no reachable GitHub remote yet: there is no pub
 | `wang-uuid` | local-only | implemented | yes | UUID validation, version/variant inspection and generator wrappers |
 | `wang-http` | local-only | partial | yes | Request/response builders, segment router and descriptors; no live socket |
 
-Test totals: existing external 97 (redis 6, pg 5, mysql 9, cache 7, guava 6,
-orm 7, kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6, bytemsg233 11, qcp 4)
-plus 57 new offline utilities (url 5, base64 5, semver 5, retry 4, pool 3,
-ringbuffer 4, bloom 3, validation 5, log 4, otel 5, timeutil 4, uuid 4, http 6).
-Built-in package tests add datetime 7, cron 5 and cli 3. AOT smokes pass for the
-sampled external libraries and match the interpreter byte for byte. `wang-orm`
-AOT covers metadata, DDL, CRUD SQL and the memory session, not a live database.
+### Verification
 
-`wang-bytemsg233` and `wang-qcp` are Wang-side runtime subsets of third-party Go
-repositories (`neko233-com/bytemsg233`, `neko233-com/qcp`). They are not the
-official Go toolchains or SDKs, and their remotes have not been pushed yet;
-they ship from this checkout until an authorized release.
+2026-12-13: four worktrees present. Strict VM and native tests on Windows x64
+and Linux x86_64: Redis 6, MySQL 8 offline tests, cache 9, Guava 6. Each Windows
+wang2cpp smoke matched its VM output. Redis 7.4.12 and MySQL 8.4.13 were also exercised on Linux
+in all three modes. The other 23 entries are missing here, including Kafka;
+their catalog descriptions are not verification. All complete catalog gates
+therefore exit nonzero. [Reproduction and boundaries](../docs/libraries.md#verification).
 
-`wang-kafka` is `partial` because only the codec exists. Binary-safe transport is
-now available as `net.tcp_send_hex` / `net.tcp_recv_hex` (used by wang-pg and
-wang-mysql), so a broker client is implementation work rather than a language
-blocker; SASL and TLS are still missing.
-
-Remotes that are live track `main`. Libraries marked local-only exist in this
-checkout with no reachable GitHub remote yet; push requires explicit
-authorization. A consumer can pin either a tag or a commit, or use a local
-`path` while developing.
+`local-only` means there is no published tag in this catalog. A separate
+checkout is required. Do not create an empty repository to satisfy a gate.
 
 ## Sync
 
@@ -137,7 +146,7 @@ redis = { path = "../libraries/wang-redis" }
 ## Rules for library repos
 
 - Each repository has its own `wang.toml` with `entry = "src/lib.wang"`.
-- Tests live under `tests/` and must be runnable with `wang test tests/<file>.wang -j 4`.
+- Tests use `tests/*.test.wang` and must be runnable with `wang test tests --strict -j 4`.
 - Never import a sibling library through a relative path in production code.
   Use a declared Git/path dependency so the repo stays independently cloneable.
 - A library that cannot work yet must say `partial` or `planned` in its README

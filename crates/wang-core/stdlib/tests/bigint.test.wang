@@ -1,0 +1,97 @@
+import bigint;
+
+@test
+fn grammar_and_canonical_zero() {
+    Assert(bigint.is_valid("+00042"));
+    Assert(!bigint.is_valid(""));
+    Assert(!bigint.is_valid("-"));
+    Assert(!bigint.is_valid("+"));
+    Assert(!bigint.is_valid(" 1"));
+    Assert(!bigint.is_valid("1_000"));
+    Assert(!bigint.is_valid("2.0"));
+    Assert(!bigint.is_valid("１２"));
+    Assert(!bigint.is_valid("1e3"));
+    AssertEq(bigint.normalize("-00000000000000000000"), "0");
+    AssertEq(bigint.normalize("+00000000000000000009"), "9");
+    AssertEq(bigint.neg("-0"), "0");
+    AssertEq(bigint.abs("-9223372036854775808"), "9223372036854775808");
+    AssertEq(bigint.sign("-7"), -1);
+    AssertEq(bigint.sign("-00"), 0);
+    AssertEq(bigint.sign("0000123"), 1);
+}
+
+@test
+fn ordering_and_signed_carry() {
+    AssertEq(bigint.compare("-1000000000", "-999999999"), -1);
+    AssertEq(bigint.compare("+99", "00099"), 0);
+    AssertEq(bigint.compare("-0", "-1"), 1);
+    AssertEq(bigint.add("999999999999999999999999999", "1"), "1000000000000000000000000000");
+    AssertEq(bigint.sub("1000000000000000000", "1"), "999999999999999999");
+    AssertEq(bigint.add("-1", "-999999999"), "-1000000000");
+    AssertEq(bigint.add("-123", "123"), "0");
+    AssertEq(bigint.sub("-987", "-999"), "12");
+    AssertEq(bigint.sub("7", "10"), "-3");
+    AssertEq(bigint.add("-0003", "5"), "2");
+    AssertEq(bigint.sub("0", "-0"), "0");
+}
+
+@test
+fn products_and_exponents() {
+    AssertEq(bigint.mul("0", "-9999999999999999999"), "0");
+    AssertEq(bigint.mul("-999999999999999999", "999999999999999999"), "-999999999999999998000000000000000001");
+    AssertEq(bigint.pow("2", 128), "340282366920938463463374607431768211456");
+    AssertEq(bigint.pow("-2", 63), "-9223372036854775808");
+    AssertEq(bigint.pow("0", 0), "1");
+    AssertEq(bigint.pow("-1", 9223372036854775807), "-1");
+}
+
+fn check_division(a: string, b: string, q: string, r: string) {
+    let result = bigint.div_rem(a, b);
+    AssertEq(result.quotient, q);
+    AssertEq(result.remainder, r);
+    AssertEq(bigint.add(bigint.mul(q, b), r), bigint.normalize(a));
+    Assert(bigint.compare(bigint.abs(r), bigint.abs(b)) < 0);
+}
+
+@test
+fn long_division_and_signs() {
+    check_division("0", "-10", "0", "0");
+    check_division("-17", "5", "-3", "-2");
+    check_division("17", "-5", "-3", "2");
+    check_division("-17", "-5", "3", "-2");
+    check_division("-72", "1000000000", "0", "-72");
+    check_division("1000000000000000000", "1000000000", "1000000000", "0");
+    check_division("-1000000000000000000000000000000000000", "1000000000000000001", "-999999999999999999", "-1");
+    check_division("340282366920938463463374607431768211455", "18446744073709551615", "18446744073709551617", "0");
+    AssertEq(bigint.div("1000000000000000001", "3"), "333333333333333333");
+    AssertEq(bigint.rem("-1000000000000000001", "3"), "-2");
+    AssertEq(bigint.modulo("-17", "-5"), "3");
+    AssertEq(bigint.modulo("-20", "5"), "0");
+}
+
+@test
+fn common_factors() {
+    AssertEq(bigint.gcd("-48", "18"), "6");
+    AssertEq(bigint.lcm("-48", "18"), "144");
+    AssertEq(bigint.gcd("0", "0"), "0");
+    AssertEq(bigint.lcm("0", "-7"), "0");
+    AssertEq(bigint.gcd("-123456789123456789123456789", "0"), "123456789123456789123456789");
+    AssertEq(bigint.gcd("12000000000000000000", "18000000000000000000"), "6000000000000000000");
+    AssertEq(bigint.lcm("12000000000000000000", "18000000000000000000"), "36000000000000000000");
+}
+
+@test
+fn radix_round_trip() {
+    AssertEq(bigint.from_base("-0000", 2), "0");
+    AssertEq(bigint.from_base("+FfFfFfFfFfFfFfFf", 16), "18446744073709551615");
+    AssertEq(bigint.from_base("Zz", 36), "1295");
+    AssertEq(bigint.to_base("-1295", 36), "-zz");
+    AssertEq(bigint.to_base("-42", 2), "-101010");
+    let original = "-340282366920938463463374607431768211456";
+    var base: int32 = 2;
+    while (base <= 36) {
+        let text = bigint.to_base(original, base);
+        AssertEq(bigint.from_base(text, base), original);
+        base += 1;
+    }
+}

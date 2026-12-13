@@ -1,0 +1,183 @@
+import binary;
+
+@test
+fn field_vectors() {
+    let buf = Crypto.HexDecodeBytes("bb000000aa");
+    binary.write_le(buf, 1, 3, 11259375);
+    AssertEq(Crypto.HexEncode(buf), "bbefcdabaa");
+    AssertEq(binary.read_le(buf, 1, 3), 11259375);
+    AssertEq(binary.read_signed_le(buf, 1, 3), -5517841);
+    binary.write_be(buf, 1, 3, 11259375);
+    AssertEq(binary.read_be(buf, 1, 3), 11259375);
+    AssertEq(Crypto.HexEncode(buf), "bbabcdefaa");
+}
+
+@test
+fn signed_vectors() {
+    let buf = Bytes.New(9);
+    let min: int64 = -9223372036854775807 - 1;
+    binary.write_signed_be(buf, 1, 8, min);
+    AssertEq(Crypto.HexEncode(buf), "008000000000000000");
+    AssertEq(binary.read_signed_be(buf, 1, 8), min);
+    binary.write_signed_le(buf, 0, 8, -257);
+    AssertEq(Crypto.HexEncode(buf), "fffeffffffffffff00");
+    AssertEq(binary.read_signed_le(buf, 0, 8), -257);
+    binary.write_le(buf, 0, 8, 9223372036854775807);
+    AssertEq(binary.read_le(buf, 0, 8), 9223372036854775807);
+}
+
+@test
+fn window_vectors() {
+    let buf = b"abcd";
+    let v = buf.View().Sub(1, 3);
+    v.Set(0, 255);
+    v.Set(1, 0);
+    AssertEq(Crypto.HexEncode(v), "ff00");
+    let part = buf.Slice(1, 3);
+    part[1] = 255;
+    AssertEq(Crypto.HexEncode(buf), "61ff0064");
+    AssertEq(Crypto.HexEncode(binary.xor_bytes(part, Crypto.HexDecodeBytes("a501"))), "5afe");
+    AssertEq("汉字".AsBytes().AsString(), "汉字");
+}
+
+fn alias_buffer(data: byte[]) -> bytes {
+    return data;
+}
+
+@test
+fn annotated_buffers() {
+    let buf: byte[] = b"abc";
+    let items: List<byte[]> = List.New();
+    items.Push(alias_buffer(buf));
+    let same: bytes = items.Get(0);
+    same[1] = 120;
+    AssertEq(buf[1], 120);
+    AssertEq(Reflect.TypeOf(same), "byte[]");
+}
+
+@test
+fn overlapping_windows_are_atomic() {
+    let data = b"abcde";
+    Assert(binary.copy(data, 1, data, 0, 4));
+    AssertEq(data.AsString(), "aabcd");
+    Assert(binary.copy(data, 0, data, 1, 4));
+    AssertEq(data.AsString(), "abcdd");
+    Assert(binary.copy(data, 5, data, 5, 0));
+    Assert(!binary.copy(data, 1, data, 0, 5));
+    Assert(!binary.copy(data, 0, data, 4, 2));
+    Assert(!binary.copy(data, 0, data, -1, 0));
+    Assert(!binary.copy(data, 0, data, 0, -1));
+    Assert(!binary.copy(data, 2147483647, data, 0, 2));
+    AssertEq(data.AsString(), "abcdd");
+}
+
+@test
+fn full_width_unsigned_fields() {
+    let data = Crypto.HexDecodeBytes("aa8000000000000001bb");
+    let high = binary.read_uint64_be(data, 1);
+    AssertEq(high as int64, -9223372036854775807);
+    binary.write_uint64_le(data, 1, high);
+    AssertEq(Crypto.HexEncode(data), "aa0100000000000080bb");
+    AssertEq(binary.read_uint64_le(data, 1), high);
+    binary.write_uint64_be(data, 1, (-1) as uint64);
+    AssertEq(Crypto.HexEncode(data), "aaffffffffffffffffbb");
+}
+
+fn unsigned_case(bits: int64, hex: string) {
+    let value = bits as uint64;
+    let encoded = binary.uvarint(value);
+    AssertEq(Crypto.HexEncode(encoded), hex);
+    let raw = Crypto.HexDecodeBytes("ff" + hex + "01");
+    let item = binary.read_uvarint(raw, 1);
+    Assert(item.ok);
+    AssertEq(item.size, encoded.Len());
+    AssertEq(item.value as int64, bits);
+    let target = Bytes.New(item.size + 2);
+    AssertEq(binary.put_uvarint(target, 1, value), item.size);
+    AssertEq(Crypto.HexEncode(target), "00" + hex + "00");
+    var i: int32 = 0;
+    while (i < item.size) {
+        let short = encoded.Slice(0, i);
+        AssertEq(binary.read_uvarint(short, 0).code, "truncated");
+        AssertEq(binary.put_uvarint(short, 0, value), 0);
+        AssertEq(short, encoded.Slice(0, i));
+        i += 1;
+    }
+}
+
+fn signed_case(value: int64, hex: string) {
+    let encoded = binary.varint(value);
+    AssertEq(Crypto.HexEncode(encoded), hex);
+    let decoded = binary.read_varint(Crypto.HexDecodeBytes(hex + "ff"), 0);
+    Assert(decoded.ok);
+    AssertEq(decoded.value, value);
+    AssertEq(decoded.size, encoded.Len());
+    let target = Bytes.New(decoded.size + 1);
+    AssertEq(binary.put_varint(target, 1, value), decoded.size);
+    AssertEq(Crypto.HexEncode(target), "00" + hex);
+}
+
+@test
+fn canonical_integer_vectors() {
+    unsigned_case(0, "00");
+    unsigned_case(127, "7f");
+    unsigned_case(128, "8001");
+    unsigned_case(300, "ac02");
+    unsigned_case(16384, "808001");
+    unsigned_case(4294967295, "ffffffff0f");
+    unsigned_case(9223372036854775807, "ffffffffffffffff7f");
+    unsigned_case(-9223372036854775807 - 1, "80808080808080808001");
+    unsigned_case(-1, "ffffffffffffffffff01");
+    signed_case(0, "00");
+    signed_case(-1, "01");
+    signed_case(1, "02");
+    signed_case(-64, "7f");
+    signed_case(64, "8001");
+    signed_case(-65, "8101");
+    signed_case(-150, "ab02");
+    signed_case(9223372036854775807, "feffffffffffffffff01");
+    signed_case(-9223372036854775807 - 1, "ffffffffffffffffff01");
+}
+
+fn bad_varint(hex: string, code: string) {
+    let data = Crypto.HexDecodeBytes(hex);
+    let u = binary.read_uvarint(data, 0);
+    let s = binary.read_varint(data, 0);
+    Assert(!u.ok);
+    Assert(!s.ok);
+    AssertEq(u.code, code);
+    AssertEq(s.code, code);
+    AssertEq(u.size, 0);
+    AssertEq(s.size, 0);
+}
+
+@test
+fn invalid_numbers_do_not_consume_or_write() {
+    bad_varint("80", "truncated");
+    bad_varint("8000", "non_canonical");
+    bad_varint("ff8000", "non_canonical");
+    bad_varint("80808080808080808000", "non_canonical");
+    bad_varint("80808080808080808002", "overflow");
+    bad_varint("80808080808080808080", "overflow");
+    bad_varint("ffffffffffffffffffff00", "overflow");
+    let data = b"ABC";
+    AssertEq(binary.read_varint(data, 3).code, "truncated");
+    AssertEq(binary.read_uvarint(data, -1).code, "invalid_offset");
+    AssertEq(binary.read_varint(data, 4).code, "invalid_offset");
+    AssertEq(binary.put_varint(data, -1, 0), 0);
+    AssertEq(binary.put_varint(data, 2, 64), 0);
+    AssertEq(binary.put_uvarint(data, 0, (-1) as uint64), 0);
+    AssertEq(data.AsString(), "ABC");
+}
+
+fn main() {
+    overlapping_windows_are_atomic();
+    full_width_unsigned_fields();
+    canonical_integer_vectors();
+    invalid_numbers_do_not_consume_or_write();
+    annotated_buffers();
+    field_vectors();
+    signed_vectors();
+    window_vectors();
+    Io.Println("binary ok");
+}

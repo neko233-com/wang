@@ -11,9 +11,9 @@ fn main() {
     Io.Println("listen={addr}");
 
     let client = server.rpc_client(addr);
-    let params: bytes = Sys.ServerPackI64(40, 2);
+    let params: bytes = server.pack_i64(40, 2);
     let reply = client.call(params);
-    let sum = Sys.ServerUnpackI64(reply);
+    let sum = server.unpack_i64(reply);
 
     Io.Println("40 + 2 = {sum}");
 

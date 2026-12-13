@@ -1,0 +1,14 @@
+currency: CNY
+orders:
+  - id: "0001"
+    status: paid
+    price: '19.99'
+    quantity: 3
+  - id: "0002"
+    status: refunded
+    price: '4.20'
+    quantity: 1
+  - id: "0003"
+    status: paid
+    price: '0.10'
+    quantity: 2

@@ -1,0 +1,148 @@
+// utf8: byte offsets are zero-based. No conversion to text is needed.
+pub fn width(point: int32) -> int32 {
+    if (point < 0 || point > 1114111 || (point >= 55296 && point <= 57343)) { return 0; }
+    if (point < 128) { return 1; }
+    if (point < 2048) { return 2; }
+    if (point < 65536) { return 3; }
+    return 4;
+}
+
+pub fn encode(point: int32) -> bytes {
+    let n = width(point);
+    let data = Bytes.New(n);
+    if (n == 0) { return data; }
+    var i = n - 1;
+    var rest = point;
+    while (i > 0) {
+        data[i] = 128 + rest % 64;
+        rest = rest / 64;
+        i -= 1;
+    }
+    if (n == 2) { rest += 192; }
+    if (n == 3) { rest += 224; }
+    if (n == 4) { rest += 240; }
+    data[0] = rest;
+    return data;
+}
+
+fn sequence_size(lead: int32) -> int32 {
+    if (lead < 128) { return 1; }
+    if (lead < 194 || lead > 244) { return 0; }
+    if (lead < 224) { return 2; }
+    if (lead < 240) { return 3; }
+    return 4;
+}
+
+// Only the first continuation can have a tighter range. Zero means
+// an ordinary continuation (the previous byte was itself a continuation).
+fn accepts(lead: int32, c: int32) -> bool {
+    if (c < 128 || c > 191) { return false; }
+    if (lead == 224 && c < 160) { return false; }
+    if (lead == 237 && c >= 160) { return false; }
+    if (lead == 240 && c < 144) { return false; }
+    if (lead == 244 && c >= 144) { return false; }
+    return true;
+}
+
+pub class Scalar {
+    point: int32;
+    size: int32;
+}
+
+pub fn read(data: bytes, offset: int32) -> Scalar {
+    let result = new Scalar { point: -1, size: 0 };
+    if (offset < 0 || offset >= data.Len()) { return result; }
+    var lead = data[offset] as int32;
+    let n = sequence_size(lead);
+    if (n == 0 || n > data.Len() - offset) { return result; }
+    var point = lead;
+    if (n == 2) { point -= 192; }
+    if (n == 3) { point -= 224; }
+    if (n == 4) { point -= 240; }
+    var i: int32 = 1;
+    while (i < n) {
+        let c = data[offset + i] as int32;
+        if (!accepts(lead, c)) { return result; }
+        point = point * 64 + c - 128;
+        lead = 0;
+        i += 1;
+    }
+    result.point = point;
+    result.size = n;
+    return result;
+}
+
+pub class Validator {
+    position: int64;
+    start: int64;
+    scalars: int64;
+    failed: bool;
+    closed: bool;
+    remaining: int32;
+    lead: int32;
+
+    pub fn completed() -> int64 { return self.scalars; }
+
+    pub fn error_at() -> int64 {
+        if (self.failed) { return self.start; }
+        return -1;
+    }
+
+    pub fn feed(chunk: bytes) -> bool {
+        if (self.closed || self.failed) { return false; }
+        var i: int32 = 0;
+        while (i < chunk.Len()) {
+            let c = chunk[i] as int32;
+            if (self.remaining == 0) {
+                self.start = self.position;
+                let n = sequence_size(c);
+                if (n == 0) {
+                    self.failed = true;
+                    return false;
+                }
+                self.remaining = n - 1;
+                self.lead = c;
+            } else {
+                if (!accepts(self.lead, c)) {
+                    self.failed = true;
+                    return false;
+                }
+                self.lead = 0;
+                self.remaining -= 1;
+            }
+            if (self.remaining == 0) { self.scalars += 1; }
+            self.position += 1;
+            i += 1;
+        }
+        return true;
+    }
+
+    pub fn finish() -> bool {
+        self.closed = true;
+        if (self.remaining != 0) { self.failed = true; }
+        return !self.failed;
+    }
+}
+
+pub fn validator() -> Validator {
+    return new Validator {
+        position: 0, start: 0, scalars: 0, failed: false, closed: false, remaining: 0, lead: 0
+    };
+}
+
+pub fn first_error(data: bytes) -> int32 {
+    let state = validator();
+    state.feed(data);
+    state.finish();
+    return state.error_at() as int32;
+}
+
+pub fn valid(data: bytes) -> bool {
+    return first_error(data) == -1;
+}
+
+pub fn count(data: bytes) -> int32 {
+    let state = validator();
+    if (!state.feed(data) || !state.finish()) { return -1; }
+    return state.completed() as int32;
+}

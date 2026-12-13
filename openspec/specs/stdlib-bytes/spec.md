@@ -15,7 +15,7 @@
 | B4-memview | 零拷贝视图、`sub`、写穿透、生命周期校验 | [implemented]（解释器） |
 | B5-conv | `as_string` / `as_bytes` / hex 互通 | [implemented]（解释器） |
 | B6-io | `Io.ReadBytes` / `Io.WriteBytes` 真字节通路 | [partial]（整文件 `fs.read_byte_buf`/`write_byte_buf` 已通并实测；句柄分块 Rust 内置已实现但未挂 `io` 包 Handle 门面，端到端未测） |
-| B7-aot | Cranelift native 表示与逐字节一致 | [planned]（native 侧显式 `unsupported`，不回退解释器） |
+| B7-aot | Cranelift Windows x64 原生字节与视图 | [partial] |
 | B8-wasm | wasm 目标 | [planned]（触及即显式报错） |
 
 ## Requirements
@@ -122,19 +122,17 @@ memview MUST 共享原缓冲区并限制可访问范围。
   - `Io.WriteBytes(handle, bytes: byte[]) -> int64`：直接写出原始字节，返回写入字节数，**不经 hex 编码**。
   - `fs.read_byte_buf(path) -> byte[]` / `fs.write_byte_buf(path, bytes)` 真字节整文件往返（`fs.wang` 包装层经专用 sys 槽位直返 `Value::Bytes`，已实测往返一致）。
 - 既有 hex 通路（`fs.read_bytes` 返回 hex、`Net.TcpSendHex/recv_hex`）**保留不删**，作为过渡期兼容；新代码优先用 `byte[]` 通路。
-- `net` 的真字节收发（`Net.TcpSendBytes` / `tcp_recv_bytes`）为 [planned]：本轮不扩展 net 命名空间。
+- `net` 的真字节收发（`Net.TcpSendBytes` / `Net.TcpRecvInto` 等）见 stdlib-network R7。
 - sys 信封边界：`sys.*` 原语历史上经 JSON 信封返回；原始 `byte[]` 由专用 sys 槽位直接返回 `Value::Bytes`，不再包进 JSON 字符串做 hex 往返。
 
-### Requirement: B7-aot — native AOT 边界 [planned]
+### Requirement: B7-aot — native AOT 边界 [partial]
 
-- 解释器语义是基准；native（Cranelift）与 wasm 后端 MUST 与解释器逐字节一致。
-- 本 revision：native 代码生成遇到 `Value::Bytes` / `Value::MemView` 构造、字面量或内置调用时，MUST 显式报 `native: <file> unsupported: byte[]/memview is not lowered in the native backend yet`，计入 unsupported；**禁止**静默回退解释器、禁止把字节当 hex 字符串伪装成功。
-- 完整 lowering（buffer 运行时类型、视图偏移量、写穿透、GC 登记）为 [planned]，阻塞项：`runtime_types.c` 需新增 bytes/view 堆类型与槽位，Cranelift 需生成下标读写与 `sub` 的偏移算术。
+Windows x64 native SHALL 以独立可写字节存储实现字面量、分配、索引、切片、视图和二进制传输；不允许伪装为 hex 或损失 UTF-8 字节。未支持操作必须显式拒绝。
 
 #### Scenario: 实现 native 字节通路后执行同一测试
 
-- **WHEN** 实现 native 字节通路后执行同一测试
-- **THEN** 结果与解释器逐字节一致。
+- **WHEN** 运行字节与 TCP/UDP 回环套件
+- **THEN** 切片独立、子视图写穿透、缓冲区窗口之外不变，结果与解释器一致。
 
 ### Requirement: B8-wasm 边界 [planned]
 
@@ -152,3 +150,65 @@ memview MUST 共享原缓冲区并限制可访问范围。
 
 - **WHEN** 在未支持字节视图的 wasm 后端使用视图
 - **THEN** 显式报错。
+
+### Requirement: B8-hosted-buffer — Linux 纯内存缓冲区
+Linux hosted native 的纯内存字节操作 MUST 不拉入 Windows 文件系统分派。尚未移植的文件读缓冲入口必须显式拒绝。
+
+#### Scenario: 只使用缓冲区与视图
+- **WHEN** 对缓冲区做切片、共享视图和索引写入，不调用文件系统
+- **THEN** Linux musl 产物可以链接，执行结果与解释器一致。
+
+### Requirement: B9-posix-file — hosted 文件字节
+Linux hosted native MUST 区分 UTF-8 文本读取与二进制读取，二进制不经过 C 串长度计算。纯内存字节操作不得要求文件入口。
+
+#### Scenario: 非文本字节
+- **WHEN** 写入含 NUL 和非法 UTF-8 的缓冲区后按缓冲区读回
+- **THEN** 长度和每个字节均保持不变。
+
+### Requirement: B10-hosted-net — Linux 字节流
+Linux hosted native MUST 在调用方给定的 byte[] 或 memview 窗口内直接收发，先检查偏移与长度，不触及窗口以外的内存。
+
+#### Scenario: 子视图 UDP 截断
+- **WHEN** 含零和高位字节的数据报比视图窗口更长
+- **THEN** 返回实际写入长度，窗口之外不变，数据报其余部分不作为下一次的输入。
+
+### Requirement: B10-binary-package — 内置二进制编解码
+Wang MUST 提供不依赖外部库的 binary 包，在 byte[] 的指定偏移读写 1 到 8 字节大小端整数，支持有符号二补码与 int64 可表示的无符号值。写入须在修改前检查范围，拒绝越界、非法宽度和溢出。Crypto.HexEncode 支持 string、byte[] 和 memview，不能先把任意字节解码成文本。
+
+#### Scenario: 非对齐字段和符号位
+- **WHEN** 在非零偏移写入三字节小端和八字节有符号大端字段，或将带 NUL 及非 UTF-8 的子视图编码成十六进制
+- **THEN** 字节序、符号及窗口外内容与独立已知向量一致，错误宽度和值不能被截断。
+
+### Requirement: B11-cpp-bytes — C++ 字节缓冲和 TCP 窗口
+wang2cpp MUST 支持字节字面量、固定缓冲、拷贝切片、共享子视图、UTF-8 严格转换和 TCP 字节窗口收发。发送循环写完，TCP 接收只写指定区间，返回本次实际字节数。
+
+#### Scenario: 二进制传输
+- **WHEN** 切片与子视图分别被写入，或 TCP 收到含零字节的帧
+- **THEN** 只有共享视图穿透原缓冲区，字节传输不经文本解码，边界错误必须失败。
+
+### Requirement: B12-byte-annotation — 缓冲区类型标注
+宿主解析器 MUST 在类型位置将未限定的 `byte[]` 与 `bytes` 解析为同一缓冲类型。不得将 `[byte]` 一般数组改为缓冲，不扩展到任意 `T[]`，也不得吞掉非空索引表达式。
+
+#### Scenario: 类型位置与索引
+- **WHEN** 参数和返回值混用两种缓冲标注，并读取缓冲下标
+- **THEN** 两种标注共享存储、反射名均为 `byte[]`，普通数组和索引行为保持原样。
+
+### Requirement: B13-varint — 全宽变长整数
+
+binary MUST 用 Wang 编解码规范的无符号 64 位低组在前的七位变长整数，及先 ZigZag 再变长编码的有符号 int64。按偏移读取一个值，成功提供消耗字节数。截断、非最短编码、溢出、偏移非法时 MUST 返回明确错误，消耗为零，不把后续字段当成本字段。写入先确认整个窗口，容量不足或偏移非法返回零且不改缓冲。
+
+#### Scenario: 有符号最小值
+- **WHEN** 编解码 -9223372036854775808
+- **THEN** 编码为九个 FF 后接 01，解码消耗十字节，恢复原数。
+
+#### Scenario: 区分可重试和永久错误
+- **WHEN** 输入为 80、80 00 或连续十个 80
+- **THEN** 分别报告 truncated、non_canonical 和 overflow，只有第一种能靠追加字节补全。
+
+### Requirement: B14-copy — 重叠窗口与完整位模式
+
+binary MUST 在复制前检查两个 byte[] 窗口，重叠复制按原始源字节生效，非法窗口返回 false 且不改目标。显式全宽 uint64 定长入口按大小端传递全部 64 位，不改变原 int64 接口的越界约束。
+
+#### Scenario: 向右覆盖
+- **WHEN** 在 abcde 内把起始四字节复制到偏移 1
+- **THEN** 得到 aabcd，不是 aaaaa。

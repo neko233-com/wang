@@ -1,34 +1,217 @@
 {
   "version": 2,
   "published": true,
-  "note": "External libraries are published on GitHub with main branches and tags. Entries marked \"local_only\": true have no reachable remote yet (404 or not pushed); their \"tag\" is null and the version lives in each library's own wang.toml. datetime, cron and cli are built-in packages embedded in the compiler, not external libraries; legacy copies under libraries/wang-datetime, libraries/wang-cron and libraries/wang-cli are frozen mirrors and are not synced.",
+  "note": "Catalog metadata is not a verification result. Local working copies can differ from tags and local_only entries can be absent. External libraries are published on GitHub with main branches and tags. Entries marked \"local_only\": true have no reachable remote yet (404 or not pushed); their \"tag\" is null and the version lives in each library's own wang.toml. The packages in builtin_packages are built-in packages embedded in the compiler, not external libraries; legacy copies under libraries/wang-datetime, libraries/wang-cron and libraries/wang-cli are frozen mirrors and are not synced.",
   "builtin_packages": [
+    {
+      "name": "checksum",
+      "source": "crates/wang-core/stdlib/checksum.wang",
+      "tests": "crates/wang-core/stdlib/tests/checksum.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Streaming CRC-32, CRC-32C and Adler-32 with ordered chunk combination in Wang; pending verification"
+    },
+    {
+      "name": "utf8",
+      "source": "crates/wang-core/stdlib/utf8.wang",
+      "tests": "crates/wang-core/stdlib/tests/utf8.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Scalar codec and incremental UTF-8 validation in Wang; pending verification"
+    },
+    {
+      "name": "uri",
+      "source": "crates/wang-core/stdlib/uri.wang",
+      "tests": "crates/wang-core/stdlib/tests/uri.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "HTTP references, resolution, escaped UTF-8 and ordered form pairs in Wang; pending verification"
+    },
+    {
+      "name": "csvstream",
+      "source": "crates/wang-core/stdlib/csvstream.wang",
+      "tests": "crates/wang-core/stdlib/tests/csvstream.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Incremental delimited text decoder with per-record limits and row encoder in Wang; pending verification"
+    },
+    {
+      "name": "heap",
+      "source": "crates/wang-core/stdlib/heap.wang",
+      "tests": "crates/wang-core/stdlib/tests/heap.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Stable indexed min and max priority queues in Wang; pending verification"
+    },
+    {
+      "name": "timer",
+      "source": "crates/wang-core/stdlib/timer.wang",
+      "tests": "crates/wang-core/stdlib/tests/timer.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Caller-driven deadlines, cancellation and budgeted periodic events in Wang using heap; pending verification"
+    },
+    {
+      "name": "flags",
+      "source": "crates/wang-core/stdlib/flags.wang",
+      "tests": "crates/wang-core/stdlib/tests/flags.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Wang command-line option parsing, ordered repeated values, positionals, usage and diagnostics; pending verification"
+    },
+    {
+      "name": "yamlconfig",
+      "source": "crates/wang-core/stdlib/yamlconfig.wang",
+      "tests": "crates/wang-core/stdlib/tests/yamlconfig.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Single-document indentation-based configuration parser written in Wang; pending verification"
+    },
+    {
+      "name": "decimal",
+      "source": "crates/wang-core/stdlib/decimal.wang",
+      "tests": "crates/wang-core/stdlib/tests/decimal.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Exact base-ten arithmetic and explicit rounding in Wang, using bigint; pending verification"
+    },
+    {
+      "name": "bigint",
+      "source": "crates/wang-core/stdlib/bigint.wang",
+      "tests": "crates/wang-core/stdlib/tests/bigint.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Signed arbitrary-precision arithmetic and radix conversion in Wang; pending verification"
+    },
+    {
+      "name": "binary",
+      "source": "crates/wang-core/stdlib/binary.wang",
+      "tests": "crates/wang-core/stdlib/tests/binary.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Endian fields, full-width uint64, canonical varints, ZigZag, overlap-safe copies and XOR in Wang; extended suite pending verification"
+    },
+    {
+      "name": "framing",
+      "source": "crates/wang-core/stdlib/framing.wang",
+      "tests": "crates/wang-core/stdlib/tests/framing.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Bounded incremental little-endian, big-endian and varint length-prefixed frames in Wang; pending verification"
+    },
     {
       "name": "datetime",
       "source": "crates/wang-core/stdlib/datetime.wang",
-      "tests": "crates/wang-core/stdlib/tests/datetime.wang",
+      "tests": "crates/wang-core/stdlib/tests/datetime.test.wang",
       "status": "implemented",
       "aot": true,
+      "native_windows_x64_tests": true,
       "wasm": true,
-      "description": "Immutable Joda-Time-style date/time, formatting, parsing, fixed-offset zones, durations"
+      "description": "Immutable dates, durations and fixed-offset time zones"
     },
     {
       "name": "cron",
       "source": "crates/wang-core/stdlib/cron.wang",
-      "tests": "crates/wang-core/stdlib/tests/cron.wang",
+      "tests": "crates/wang-core/stdlib/tests/cron.test.wang",
       "status": "implemented",
       "aot": true,
+      "native_windows_x64_tests": true,
       "wasm": true,
-      "description": "Five-field cron parser, matching, next occurrence, names, lists, ranges, steps"
+      "description": "Five-field schedule parser and matching"
     },
     {
       "name": "cli",
       "source": "crates/wang-core/stdlib/cli.wang",
-      "tests": "crates/wang-core/stdlib/tests/cli.wang",
+      "tests": "crates/wang-core/stdlib/tests/cli.test.wang",
       "status": "implemented",
       "aot": true,
+      "native_windows_x64_tests": true,
       "wasm": true,
-      "description": "ANSI colors, truecolor, tables, progress bars, spinners, cursor and hyperlink helpers"
+      "description": "Terminal styles, progress bars and tables"
+    },
+    {
+      "name": "stopwatch",
+      "source": "crates/wang-core/stdlib/stopwatch.wang",
+      "tests": "crates/wang-core/stdlib/tests/stopwatch.test.wang",
+      "status": "implemented",
+      "aot": false,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Elapsed time and laps"
+    },
+    {
+      "name": "fs",
+      "source": "crates/wang-core/stdlib/fs.wang",
+      "tests": "crates/wang-core/stdlib/tests/fs.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "File system, paths and sandbox capabilities"
+    },
+    {
+      "name": "io",
+      "source": "crates/wang-core/stdlib/io.wang",
+      "tests": "crates/wang-core/stdlib/tests/io.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Stream handles and seeking"
+    },
+    {
+      "name": "os",
+      "source": "crates/wang-core/stdlib/os.wang",
+      "tests": "crates/wang-core/stdlib/tests/os.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Process, environment and OS information"
+    },
+    {
+      "name": "sync",
+      "source": "crates/wang-core/stdlib/sync.wang",
+      "tests": "crates/wang-core/stdlib/tests/sync.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Locks, atomics and wait groups"
+    },
+    {
+      "name": "server",
+      "source": "crates/wang-core/stdlib/server.wang",
+      "tests": "crates/wang-core/stdlib/tests/server.test.wang",
+      "status": "partial",
+      "aot": false,
+      "native_windows_x64_tests": false,
+      "wasm": false,
+      "description": "Threaded TCP server and Wang RPC client using binary and framing; wire migration pending verification"
     }
   ],
   "libraries": [
@@ -49,8 +232,8 @@
       "tag": "v0.1.0-alpha.1",
       "status": "partial",
       "aot": "partial",
-      "tests": 9,
-      "description": "MySQL wire client (handshake, native/caching_sha2 fast auth, COM_QUERY text results) plus SQL builders"
+      "tests": 8,
+      "description": "Working tree: text queries, prepared statements, transactions and binary results; no TLS or full SHA-2 authentication"
     },
     {
       "name": "wang-cache",
@@ -59,7 +242,7 @@
       "tag": "v0.1.0",
       "status": "implemented",
       "aot": true,
-      "tests": 7,
+      "tests": 9,
       "description": "In-process TTL cache with optional LRU capacity, peek, eviction and hit-rate counters"
     },
     {

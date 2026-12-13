@@ -1,0 +1,118 @@
+import heap;
+
+@test
+fn stable_across_changes_and_reinsertion() {
+    let q = heap.min_queue();
+    Assert(q.push("a", 4));
+    Assert(q.push("b", 4));
+    Assert(q.push("c", 4));
+    Assert(!q.push("b", -10));
+    AssertEq(q.find("b").priority, 4);
+    Assert(q.change("a", 100));
+    AssertEq(q.peek().key, "b");
+    Assert(q.change("a", 4));
+    AssertEq(q.remove("b").key, "b");
+    Assert(q.push("b", 4));
+    AssertEq(q.pop().key, "a");
+    AssertEq(q.pop().key, "c");
+    AssertEq(q.pop().key, "b");
+    Assert(!q.pop().ok);
+    Assert(!q.peek().ok);
+    Assert(!q.remove("b").ok);
+    Assert(!q.change("b", 1));
+    AssertEq(q.len(), 0);
+}
+
+@test
+fn both_orders_cover_the_full_signed_range() {
+    let high: int64 = 9223372036854775807;
+    let low: int64 = -high - 1;
+    let q = heap.max_queue();
+    Assert(q.push("low", low));
+    Assert(q.push("first", 0));
+    Assert(q.push("high", high));
+    Assert(q.push("second", 0));
+    AssertEq(q.pop().priority, high);
+    AssertEq(q.pop().key, "first");
+    AssertEq(q.pop().key, "second");
+    AssertEq(q.pop().priority, low);
+    let ascending = heap.min_queue();
+    Assert(ascending.push("high", high));
+    Assert(ascending.push("low", low));
+    AssertEq(ascending.pop().priority, low);
+    AssertEq(ascending.pop().priority, high);
+}
+
+@test
+fn removal_repairs_both_directions() {
+    let q = heap.min_queue();
+    // Removing 9 moves the last node (3) under 6 and requires a sift up.
+    let order = [1, 6, 2, 9, 8, 4, 3];
+    var i: int32 = 0;
+    while (i < order.Len()) {
+        let value = order[i];
+        Assert(q.push(ToString(value), value));
+        i += 1;
+    }
+    AssertEq(q.remove("9").priority, 9);
+    Assert(!q.has("9"));
+    Assert(q.change("3", 12));
+    Assert(q.change("8", -1));
+    AssertEq(q.pop().priority, -1);
+    AssertEq(q.pop().priority, 1);
+    AssertEq(q.pop().priority, 2);
+    AssertEq(q.pop().priority, 4);
+    AssertEq(q.pop().priority, 6);
+    AssertEq(q.pop().priority, 12);
+}
+
+@test
+fn snapshots_and_clear_are_independent() {
+    let q = heap.max_queue();
+    Assert(q.push("", 0));
+    let view = q.peek();
+    Assert(view.ok);
+    view.priority = 10;
+    view.key = "changed";
+    AssertEq(q.find("").priority, 0);
+    Assert(!q.find("changed").ok);
+    Assert(q.push("房间🙂", 1));
+    let item = q.find("房间🙂");
+    q.clear();
+    Assert(!q.has("房间🙂"));
+    AssertEq(q.len(), 0);
+    Assert(q.push("房间🙂", 2));
+    AssertEq(item.priority, 1);
+    AssertEq(q.pop().priority, 2);
+}
+
+@test
+fn permutation_and_index_churn() {
+    let q = heap.min_queue();
+    var i: int32 = 0;
+    while (i < 97) {
+        Assert(q.push(ToString(i), (i * 37) % 97));
+        i += 1;
+    }
+    i = 0;
+    while (i < 97) {
+        let key = ToString(i);
+        if (i % 3 == 0) {
+            AssertEq(q.remove(key).priority, (i * 37) % 97);
+        } else {
+            Assert(q.change(key, 96 - i));
+        }
+        i += 1;
+    }
+    i = 96;
+    while (i >= 0) {
+        if (i % 3 != 0) {
+            let item = q.pop();
+            AssertEq(item.key, ToString(i));
+            AssertEq(item.priority, 96 - i);
+            Assert(!q.has(item.key));
+        }
+        i -= 1;
+    }
+    AssertEq(q.len(), 0);
+}

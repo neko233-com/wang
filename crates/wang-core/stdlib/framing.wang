@@ -1,0 +1,137 @@
+// framing: length prefixes count payload bytes only. No socket or text API.
+import binary;
+
+fn reserve(payload: bytes, prefix: int32) -> bytes {
+    if (payload.Len() > 2147483647 - prefix) { Panic("framing: frame too large"); }
+    let data = Bytes.New(prefix + payload.Len());
+    if (!binary.copy(data, prefix, payload, 0, payload.Len())) { Panic("framing: invalid payload window"); }
+    return data;
+}
+
+pub fn frame_le(payload: bytes) -> bytes {
+    let data = reserve(payload, 4);
+    binary.write_le(data, 0, 4, payload.Len());
+    return data;
+}
+
+pub fn frame_be(payload: bytes) -> bytes {
+    let data = reserve(payload, 4);
+    binary.write_be(data, 0, 4, payload.Len());
+    return data;
+}
+
+pub fn frame_varint(payload: bytes) -> bytes {
+    let header = binary.uvarint(payload.Len() as uint64);
+    let data = reserve(payload, header.Len());
+    if (!binary.copy(data, 0, header, 0, header.Len())) { Panic("framing: invalid prefix window"); }
+    return data;
+}
+
+pub class Step {
+    ok: bool;
+    ready: bool;
+    code: string;
+    next: int32;
+    payload: bytes;
+}
+
+fn pending(pos: int32, code: string) -> Step {
+    return new Step { ok: code == "", ready: false, code: code, next: pos, payload: Bytes.New(0) };
+}
+
+pub class Decoder {
+    format: string;
+    limit: int32;
+    header: bytes;
+    used: int32;
+    // A negative expected length means we are still reading a prefix.
+    expected: int32;
+    body: bytes;
+    filled: int32;
+    failure: string;
+    closed: bool;
+
+    fn fail(pos: int32, code: string) -> Step {
+        self.failure = code;
+        self.body = Bytes.New(0);
+        return pending(pos, code);
+    }
+
+    fn deliver(pos: int32, data: bytes) -> Step {
+        self.body = Bytes.New(0);
+        self.filled = 0;
+        self.expected = -1;
+        return new Step { ok: true, ready: true, code: "", next: pos, payload: data };
+    }
+
+    pub fn next(chunk: bytes, offset: int32) -> Step {
+        if (self.failure != "") { return pending(offset, self.failure); }
+        if (self.closed) { return pending(offset, "finished"); }
+        if (offset < 0 || offset > chunk.Len()) { return self.fail(offset, "invalid_offset"); }
+        var pos = offset;
+        while (self.expected < 0 && pos < chunk.Len()) {
+            let c = chunk[pos] as int32;
+            pos += 1;
+            self.header[self.used] = c;
+            self.used += 1;
+            var length: int64 = 0;
+            if (self.format == "varint") {
+                if (c >= 128 && self.used < 10) { continue; }
+                let n = binary.read_uvarint(self.header, 0);
+                if (!n.ok) { return self.fail(pos, n.code); }
+                // A negative bit pattern represents a length >= 2^63.
+                length = n.value as int64;
+            } else {
+                if (self.used < 4) { continue; }
+                if (self.format == "le") {
+                    length = binary.read_le(self.header, 0, 4);
+                } else {
+                    length = binary.read_be(self.header, 0, 4);
+                }
+            }
+            if (length < 0 || length > (self.limit as int64)) { return self.fail(pos, "too_large"); }
+            self.expected = length as int32;
+            self.used = 0;
+        }
+        if (self.expected < 0) { return pending(pos, ""); }
+        let available = chunk.Len() - pos;
+        if (self.filled == 0 && available >= self.expected) {
+            let end = pos + self.expected;
+            return self.deliver(end, chunk.Slice(pos, end));
+        }
+        if (available == 0) { return pending(pos, ""); }
+        // Do not allocate for a header alone. An in-progress payload owns
+        // its storage; callers can safely reuse or overwrite previous chunks.
+        if (self.filled == 0) { self.body = Bytes.New(self.expected); }
+        var take = self.expected - self.filled;
+        if (take > available) { take = available; }
+        if (!binary.copy(self.body, self.filled, chunk, pos, take)) {
+            return self.fail(pos, "invalid_window");
+        }
+        self.filled += take;
+        pos += take;
+        if (self.filled == self.expected) { return self.deliver(pos, self.body); }
+        return pending(pos, "");
+    }
+
+    pub fn finish() -> string {
+        if (self.closed || self.failure != "") { return self.failure; }
+        self.closed = true;
+        if (self.expected >= 0) {
+            self.failure = "truncated_payload";
+            self.body = Bytes.New(0);
+        } else if (self.used > 0) {
+            self.failure = "truncated_header";
+        }
+        return self.failure;
+    }
+}
+
+pub fn decoder(format: string, max_payload: int32) -> Decoder {
+    if (format != "le" && format != "be" && format != "varint") { Panic("framing: unknown format"); }
+    if (max_payload < 0) { Panic("framing: negative limit"); }
+    return new Decoder {
+        format: format, limit: max_payload, header: Bytes.New(10), used: 0, expected: -1,
+        body: Bytes.New(0), filled: 0, failure: "", closed: false
+    };
+}
