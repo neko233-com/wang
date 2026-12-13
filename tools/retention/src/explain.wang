@@ -1,0 +1,166 @@
+// Only consume the published manifest, never compiler internals.
+pub class Explanation {
+    ok: bool;
+    text: string;
+}
+
+class Decision {
+    reason: string;
+    parent: string;
+    visible: bool;
+}
+
+fn error_result(message: string) -> Explanation {
+    return new Explanation { ok: false, text: message };
+}
+
+fn success(message: string) -> Explanation {
+    return new Explanation { ok: true, text: message };
+}
+
+fn text_field(doc: json, path: string) -> string {
+    let v = Json.Get(doc, path);
+    if (Json.Type(v) != "string") { return ""; }
+    return Json.AsString(v);
+}
+
+fn count_field(doc: json, path: string) -> int64 {
+    let v = Json.Get(doc, path);
+    if (Json.Type(v) != "int") { return -1; }
+    return Json.AsI64(v);
+}
+
+fn item(array: json, index: int32) -> json {
+    return Json.Get(array, "[" + ToString(index) + "]");
+}
+
+fn trace(key: string, nodes: Map<string, Decision>, globals: Set<string>) -> Explanation {
+    if (!nodes.Has(key)) { return error_result("unknown function key"); }
+    let target = nodes.Get(key);
+    if (target.reason == "unreachable" || target.reason == "excluded") {
+        return success(key + ": " + target.reason + " (not emitted)");
+    }
+    let reverse: List<string> = List.New();
+    let visited: Set<string> = Set.New();
+    var cursor = key;
+    while (true) {
+        if (!visited.Add(cursor)) { return error_result("cycle in retention path"); }
+        if (!nodes.Has(cursor)) { return error_result("missing caller"); }
+        reverse.Push(cursor);
+        let node = nodes.Get(cursor);
+        if (node.reason == "entry") { break; }
+        if (node.reason == "initializer") {
+            if (!globals.Has(node.parent)) { return error_result("missing initializer"); }
+            reverse.Push("init(" + node.parent + ")");
+            break;
+        }
+        if (node.reason != "caller") { return error_result("caller was not emitted"); }
+        cursor = node.parent;
+    }
+    let path: List<string> = List.New();
+    while (reverse.Len() != 0) { path.Push(reverse.Pop()); }
+    var observation = "not visible";
+    if (target.visible) { observation = "visible"; }
+    return success(path.Join(" -> ") + " (object: defined; image symbol: " + observation + ")");
+}
+
+pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explanation {
+    if (text_field(doc, "format") != "wang-pack/1" || text_field(doc, "target") != "bin-aot") {
+        return error_result("expected a native build-bin manifest");
+    }
+    let report = Json.Get(doc, "retention");
+    if (text_field(report, "format") != "wang-retention/1") {
+        return error_result("missing or unsupported retention report");
+    }
+    let entries = Json.Get(report, "functions");
+    let slots = Json.Get(report, "globals");
+    if (Json.Type(entries) != "array" || Json.Type(slots) != "array") {
+        return error_result("missing retention tables");
+    }
+    let size = count_field(report, "image.bytes");
+    let linked = count_field(report, "image.linked_bytes");
+    let extra = count_field(report, "image.appended_bytes");
+    let object_size = count_field(report, "object.bytes");
+    if (size < 0 || linked <= 0 || extra < 0 || size - linked != extra || object_size <= 0) {
+        return error_result("inconsistent artifact sizes");
+    }
+    let globals: Set<string> = Set.New();
+    var i: int32 = 0;
+    while (i < Json.Len(slots)) {
+        let slot = item(slots, i);
+        if (Json.Stringify(Json.Get(slot, "emitted")) == "true" && Json.Stringify(Json.Get(slot, "initialized")) == "true") {
+            globals.Add(text_field(slot, "key"));
+        }
+        i += 1;
+    }
+    let nodes: Map<string, Decision> = Map.New();
+    let lines: List<string> = List.New();
+    var retained: int64 = 0;
+    var roots: int32 = 0;
+    i = 0;
+    while (i < Json.Len(entries)) {
+        let f = item(entries, i);
+        let name = text_field(f, "key");
+        let reason = text_field(f, "reason");
+        let parent = text_field(f, "parent");
+        if (name == "" || nodes.Has(name)) { return error_result("missing or duplicate function key"); }
+        let emitted = reason == "entry" || reason == "caller" || reason == "initializer";
+        if (!emitted && reason != "unreachable" && reason != "excluded") {
+            return error_result("unrecognized retention decision");
+        }
+        if ((reason == "caller" || reason == "initializer") != (parent != "")) {
+            return error_result("invalid predecessor");
+        }
+        let defined = Json.Get(f, "object_defined");
+        let visible = Json.Get(f, "image_visible");
+        if (Json.Type(defined) != "bool" || Json.Type(visible) != "bool") {
+            return error_result("missing symbol evidence");
+        }
+        if (emitted != Json.AsBool(defined)) {
+            return error_result("object symbol disagrees with retention plan: " + name);
+        }
+        if (emitted) { retained += 1; }
+        if (reason == "entry") { roots += 1; }
+        nodes.Set(name, new Decision { reason: reason, parent: parent, visible: Json.AsBool(visible) });
+        if (list_all) { lines.Push(name + " " + reason); }
+        i += 1;
+    }
+    if (roots != 1 || retained != count_field(report, "retained_count")) {
+        return error_result("inconsistent function counts");
+    }
+    let output: List<string> = List.New();
+    output.Push(text_field(report, "triple") + " functions " + ToString(retained) + "/" + ToString(Json.Len(entries)));
+    output.Push("bytes: object " + ToString(object_size) + ", linked " + ToString(linked) + ", appended " + ToString(extra) + ", total " + ToString(size));
+    let runtime = Json.Get(report, "pe_runtime");
+    if (Json.Type(runtime) == "object") {
+        let kept = count_field(runtime, "kept_chunks");
+        let omitted = count_field(runtime, "omitted_chunks");
+        let raw = count_field(runtime, "kept_raw_bytes");
+        let skipped = count_field(runtime, "omitted_raw_bytes");
+        let symbols = Json.Get(runtime, "kept_entries");
+        if (kept < 1 || omitted < 0 || raw < 0 || skipped < 0 || Json.Type(symbols) != "array") {
+            return error_result("invalid PE runtime accounting");
+        }
+        output.Push("PE runtime chunks: kept " + ToString(kept) + ", omitted " + ToString(omitted));
+        output.Push("PE runtime input bytes: kept " + ToString(raw) + ", omitted " + ToString(skipped));
+        if (imports) { output.Push("PE runtime entries: " + Json.Stringify(symbols)); }
+    }
+    if (list_all) { output.Push(lines.Join("\n")); }
+    if (imports) {
+        let refs = Json.Get(report, "object.referenced");
+        if (Json.Type(refs) != "array") { return error_result("missing object references"); }
+        output.Push("object references: " + Json.Stringify(refs));
+        let libraries = Json.Get(report, "image.imports.libraries");
+        if (Json.Type(libraries) == "array") {
+            output.Push("observed import libraries: " + Json.Stringify(libraries));
+        } else {
+            output.Push("image imports unavailable");
+        }
+    }
+    if (key != "") {
+        let why = trace(key, nodes, globals);
+        if (!why.ok) { return why; }
+        output.Push(why.text);
+    }
+    return success(output.Join("\n"));
+}

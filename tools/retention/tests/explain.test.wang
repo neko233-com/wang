@@ -1,0 +1,77 @@
+import "../src/explain.wang" as explain;
+
+fn sample() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot",
+        "retention":{
+            "format":"wang-retention/1","triple":"sample","retained_count":4,
+            "image":{"bytes":116,"linked_bytes":100,"appended_bytes":16,"imports":{"libraries":["core.dll"]}},
+            "object":{"bytes":42,"referenced":["wang_println_int"]},
+            "globals":[{"key":"m1::cache","emitted":true,"initialized":true}],
+            "functions":[
+                {"key":"m0::main","reason":"entry","object_defined":true,"image_visible":false},
+                {"key":"m1::load","reason":"initializer","parent":"m1::cache","object_defined":true,"image_visible":false},
+                {"key":"m1::leaf","reason":"caller","parent":"m1::load","object_defined":true,"image_visible":true},
+                {"key":"m1::print","reason":"caller","parent":"m0::main","object_defined":true,"image_visible":false},
+                {"key":"m1::dead","reason":"unreachable","object_defined":false,"image_visible":false},
+                {"key":"m2::off","reason":"excluded","object_defined":false,"image_visible":false}
+            ]
+        }
+    }"#);
+}
+
+@test
+fn retention_explains_roots_and_decisions() {
+    let doc = sample();
+    let init = explain.describe(doc, "m1::leaf", true, true);
+    Assert(init.ok);
+    Assert(init.text.Contains("functions 4/6"));
+    Assert(init.text.Contains("bytes: object 42, linked 100, appended 16, total 116"));
+    Assert(init.text.Contains("init(m1::cache) -> m1::load -> m1::leaf"));
+    Assert(init.text.Contains("core.dll"));
+    Assert(init.text.Contains("wang_println_int"));
+    let call = explain.describe(doc, "m1::print", false, false);
+    Assert(call.text.Contains("m0::main -> m1::print (object: defined; image symbol: not visible)"));
+    Assert(explain.describe(doc, "m1::dead", false, false).text.Contains("unreachable (not emitted)"));
+    Assert(explain.describe(doc, "m2::off", false, false).text.Contains("excluded (not emitted)"));
+    Assert(!explain.describe(doc, "leaf", false, false).ok);
+}
+
+@test
+fn pe_accounting_is_optional_not_implied_by_the_target_name() {
+    let doc = sample();
+    let ordinary = explain.describe(doc, "", false, true);
+    Assert(ordinary.ok);
+    Assert(!ordinary.text.Contains("PE runtime"));
+    let parts = Json.Parse(r#"{"kept_chunks":3,"omitted_chunks":8,"kept_raw_bytes":60,"omitted_raw_bytes":240,"kept_entries":["wang_println_int"]}"#);
+    Json.Set(doc, "retention.pe_runtime", parts);
+    let detail = explain.describe(doc, "", false, true);
+    Assert(detail.ok);
+    Assert(detail.text.Contains("PE runtime chunks: kept 3, omitted 8"));
+    Assert(detail.text.Contains("PE runtime input bytes: kept 60, omitted 240"));
+    Assert(detail.text.Contains("PE runtime entries:"));
+    Json.Set(doc, "retention.pe_runtime.kept_chunks", Json.FromI64(0));
+    Assert(!explain.describe(doc, "", false, true).ok);
+}
+
+@test
+fn retention_rejects_inconsistent_evidence() {
+    let vm = sample();
+    Json.Set(vm, "target", Json.FromString("bin"));
+    Assert(!explain.describe(vm, "", false, false).ok);
+    let wrong = sample();
+    Json.Set(wrong, "retention.image.appended_bytes", Json.FromI64(15));
+    Assert(!explain.describe(wrong, "", false, false).ok);
+    let broken = sample();
+    Json.Set(broken, "retention.functions[4].object_defined", Json.FromBool(true));
+    Assert(!explain.describe(broken, "", false, false).ok);
+    let cycle = sample();
+    Json.Set(cycle, "retention.functions[2].parent", Json.FromString("m1::leaf"));
+    AssertEq(explain.describe(cycle, "m1::leaf", false, false).text, "cycle in retention path");
+    let missing = sample();
+    Json.Set(missing, "retention.globals[0].emitted", Json.FromBool(false));
+    AssertEq(explain.describe(missing, "m1::leaf", false, false).text, "missing initializer");
+    let unavailable = sample();
+    Json.Set(unavailable, "retention.image.imports", Json.Null());
+    Assert(explain.describe(unavailable, "", false, true).text.Contains("image imports unavailable"));
+}

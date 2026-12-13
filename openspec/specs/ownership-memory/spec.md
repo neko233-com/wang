@@ -110,7 +110,7 @@
 S1 在单一引用计数模型上纯增量落地四种显式句柄。解释器语义为准。后端现状（2026-12-10）：
 
 - **解释器**：`rc` / `arc` / `weak` / `arena` 全量实现，生命周期由 Rust `Rc` / `Arc` 与 arena 作用域锁定。
-- **native AOT（Cranelift）**：`rc<T>` / `weak<T>`（存活路径）/ 帧 `arena` 已接入类型降级、builtin 与方法分派，编译链接通过；`arc<T>` 与 `weak` 释放后变空的死亡路径仍 `unsupported`。native 后端**没有作用域析构 / drop glue**，其 `strong_count` 只是显式 clone 时自增的手工计数，归零与“释放恰好一次”生命周期不由 native 强制；该生命周期仍由解释器与 Rust 单测锁定。`arc` 未接线的根因：跨线程 `task.spawn` 参数通道的句柄传输尚未接 `Arc` 变体；`Interlocked*64` 是编译器内建而非 kernel32 导出，接 arc 时不得裸名导入。
+- Windows x64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
 - **wang2cpp**：句柄语义以解释器为准；本轮未在 C++ 内嵌运行时新增所有权句柄。
 
 native 不支持的构造显式报 `unsupported` 并计入 unsupported，禁止静默回退解释器；后端补齐后必须与解释器逐字节一致。
@@ -126,4 +126,18 @@ native 不支持的构造显式报 `unsupported` 并计入 unsupported，禁止�
 - 类型检查期：`rc<T>` 传给 `arc<T>` 参数必须报错，禁止隐式转换；`arc<T>` 同理不可退化为 `rc<T>`。泛型参数报错风格与现有 `class` / `interface` 一致。
 - `strong_count()` 反映运行时强引用数（含方法调用期的短生命周期接收者副本）；Wang 层断言应比较克隆前后的增量，生命周期归零与“释放恰好一次”由 Rust 单测锁定。
 - 与 S3 边界：**本轮不做借用检查器**，不引入生命周期标注、move 检查扩展或借用逃逸分析；这些属 R3 后续切片。
-- native 边界：`arc<T>`、`weak` 释放后 `upgrade()` 返回空值、arena 释放后旧句柄报错这三条依赖析构时机或跨线程传输，native AOT 当前不表达；对应用例只在解释器 `.test.wang` 与 Rust 单测中覆盖，native 文件不得混入这些构造（文件级 unsupported）。
+- native 边界：仅承诺 R8 所列路径，其他后端不得静默冒充支持。
+
+### Requirement: R8-native-handles — Windows x64 整数所有权句柄
+原生后端 SHALL 为局部整数 rc、arc、weak 与帧句柄生成正常离开作用域、循环跳转和返回的释放操作。任务传参 MUST 在派发前保留 arc，任务结束后释放。失效 weak 不得复活，帧结束后不得读悬空数据。
+
+#### Scenario: 循环与任务
+- **WHEN** 循环克隆 arc 并结束子作用域，或任务持有跨线程强引用
+- **THEN** 各自的局部副本及时释放，原始句柄仍能读到正确值。
+
+### Requirement: R9-hosted-handles — Linux 整数所有权
+Linux x86_64 native MUST 在整数句柄子集遵循 R8，强引用计数与弱升级按同一临界区串行，帧结束后引用访问必须显式失败。不得因编译器运行在另一系统而改变可表示类型。
+
+#### Scenario: 多线程和帧扩容
+- **WHEN** 启动多个持有同一 arc 的任务并在循环中克隆，或保留跨帧扩容的早期引用
+- **THEN** 任务中读取稳定，早期引用在结束前有效，失效 weak 升级为 void。

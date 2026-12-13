@@ -1,5 +1,9 @@
 # Cranelift AOT：`wang build-bin`
 
+> 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照。原生测试与 wang2cpp 是不同后端；Windows 上 `build-cpp -o build/app` 接受正斜杠，调用 MSVC 前统一为本地路径并保留 UNC。
+
+2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。
+
 > 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend auto|native|vm` 选择，默认 `auto`。
 >
 > `wang build-cpp`（wang2cpp → C++）仍是覆盖完整语言面的原生后端，见 [`./aot.md`](./aot.md)。本文只描述 `crates/wang-aot` 与 `crates/wang-cli/src/bundle.rs`。
@@ -63,6 +67,8 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 
 ### 3.1 已实现
 
+布尔形参支持直接传入 `Map.Has` 和 `Set.Has`。运行时的 64 位槽与 Wang 函数的布尔参数按被调签名转换；回归见 `tests/bool_slot.test.wang`。
+
 - `fn main()`，无参数；返回 `void`、`bool` 或整数时映射为进程退出码。
 - 顶层普通函数：参数和返回值支持 `int` / `uint` / `bool` / `float` / `string`。
 - `let` / `var`、局部变量、变量遮蔽、作用域。
@@ -74,21 +80,16 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 断言：`Assert(cond)`、`AssertEq(a, b)`、`AssertNe(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
 - 编码：`Crypto.HexEncode(string) -> string`（小写 hex）、`Crypto.HexDecode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
 - 内建 `math.*` 浮点函数（`Math.Pi()` 直接发出 float64 常量；整型数学实参按数值转换，不重解释位模式；布尔槽位比较统一宽度）：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
-- 容器：`List<string>.join(sep)` 用分隔符拼接元素，一次性预分配总长度、线性构造，不做反复增长拼接。
+- 容器：字符串数组和 `List<string>` 的 `Join(sep)` 一次预分配，线性构造。数组、列表的 `Get`、`Remove`、`Pop` 按元素类型从槽位还原，包括浮点与布尔值。下标、Get、Set、Insert、Remove 越界或空 Pop 报运行时错误，不能静默返回零、截断位置或忽略写入。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
 - `wang func`、`Task.Launch`、`Task.LaunchWith`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
 - 协作取消：`Cancel.Token`、`token.cancel`、`Task.Cancel`、`Task.Join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
 - AOT 任务使用固定上限的 M:N 工作线程池（默认最多 32 个热线程，阻塞时按需增长到 1024），不再为每个 `wang func` 创建一条 OS 线程。
 - 原生 `main(int argc, char** argv)` 包装器。
 
-### 3.2 明确不支持（构建期报告原因）
+### 3.2 支持边界
 
-- `class` / `struct` / `interface`、字段访问、方法调用、构造字面量。
-- `List` / `Map` / `Set` / `Queue` / 数组 / 索引。
-- `async` / `await`；`Channel.Select`、反射、注解读取。
-- 全局可变变量。
-- 除 `Io.Print*`、`time.*`、`channel.*`、`task.*`、`cancel.*`、`math.*`（浮点函数，见 §3.1）与 `List<string>.join` 外的多数内置库命名空间。
-- `main(args: [string])`。
+早期的“不支持类和容器”结论已过期。具名类的构造、字段、方法，以及数组、列表和映射的实际覆盖见 `selfhost/gates/fixtures/arrays/main.wang`；只读别名、队列等见 §3.5 的集合回归。不据此推导任意接口、泛型、反射、异步或容器组合均可编译。使用 `--backend native` 防止工具链缺失时切换到 VM；以具体用例的构建与执行结果为准。
 
 #### 3.2.1 GC 模型差异（by-design，不是 unsupported）
 
@@ -123,9 +124,47 @@ AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追�
 
 报错原文形如 `AOT: builtin module \`<ns>\` is pruned from the product; reference to \`<ns>.<fn>\` cannot be compiled` 或 `AOT: module \`<name>\` is pruned from the product; reachable function \`<key>\` cannot be linked`。这类错误属 `UnsupportedFeature` 级别，不可降级到 vm bundle。
 
-裁剪只作用于 native 代码生成；`--backend vm` 的自包含包仍内嵌整份运行时与载荷，不做代码剔除。
+裁剪只作用于 native 代码生成。例：`wang build-bin examples/hello.wang --backend native --no-plugins --prune=json,os`。裁剪按模块源文件名（去掉扩展名，所有同名模块）或内置命名空间匹配，忽略 ASCII 大小写。它不改变清单权限检查，也不阻止前端检查被导入的源文件。CLI 的模块数是加载数，不是最终发射数。
 
-**符号剔除边界**：当前运行时 thunk 注册表（`wang_<ns>_*` 导入符号）在 `Runtime::declare` 里一次性声明全量，尚未按命名空间裁掉未用绑定；这部分随 builtins 全量注册表一起落地（见 `module-gating` M6）。能从产物证明的是：Wang 侧被裁模块的函数符号、模块全局与初始化不进对象；被裁命名空间的调用在编译期被拒。产物核对方法：解析生成的 COFF/ELF 对象符号表，或对 `.obj` / `.exe` 做可打印字符串扫描，比对裁前 / 裁后对象中 `wang_m<id>_<fn>` 符号与模块名标识。
+显式指定 `--prune` 时禁止降级；与 `--backend vm`、`--vm` 或 `--runtime` 同用将报错。VM 包仍内嵌整份运行时与载荷。
+
+Windows x64 由 `crates/wang-cli/tests/cli_tools.rs` 检查 PE；Kiri Linux x86_64 由 `scripts/verify-hosted-linux.ps1` 检查 ELF。导入带有全局字符串标记的模块，未裁版本必须含标记，显式裁剪后必须不含标记，两份产物都要输出 `kept`。如入口实际调用被裁模块的函数或被裁的 `Io`，则构建必须失败，不能生成替代产物。
+
+**符号剔除边界（已写待验）**：运行时 ABI 目录不再一次性向对象声明全量符号；首次生成调用时才绑定该入口。保留路径、实际未定义符号与重定位、最终映像可见符号和字节数见[原生保留证据](native-retention.md)。仍需单独核对最终链接器合入的运行时节、数据和动态库。
+
+### 3.5 Linux hosted 运行时
+
+Linux 的 C 运行时按函数和数据分节，链接使用 `--gc-sections`。musl 目标需要目标 C 编译器及静态库，不是无工具链自链接。编译器根据可达调用分别导入同步、文件、时钟与环境、子进程、帧编解码、网络、接收窗口和 RPC 服务入口。裁剪粒度是入口域，不保证剔除同一入口内的每个分支，也不改变 VM 包。
+
+在配置了 Rust musl 交叉工具链、Kiri 上已有 `alpine:3.20` 的 pwsh 中执行：
+
+```powershell
+pwsh -NoProfile -File scripts/verify-hosted-linux.ps1
+pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full
+```
+
+脚本只用 Docker 的 `kiri` 上下文，在临时容器内安装 GCC、musl 头文件、binutils 和 file，不挂载仓库。默认验证无插件静态 ELF、argv、条件变量和文件访问，使用 `nm` 核对 hello 不带任何上述入口、原子量不带文件入口、帧与纯内存程序不带网络分派、UDP 程序不带 RPC 服务入口。另测失效句柄、类型错误、监听器超时设置、读超时和窗口越界的非零退出及诊断。加 `-Full` 后再复制测试范围内的 Wang 源文件并运行解释器及 native 严格套件；仍有 unsupported 时按失败退出。
+
+新增三个独立入口域：整数所有权、指针分配、日志记录。脚本检查 12 个程序的静态链接与入口集合，分别核对固定时钟日志 stdout / stderr 的原始字节，并在 VM 和 native 中逐一验证 13 个错误场景（含已结束的 arena、非法释放、空地址、越界读、缺库和占位符错误）。
+
+2026-12-13，原先 Linux 不支持的 7 个文件全部通过；新增帧扩容、UTF-8 日志及自举模块图、类身份与原始字符串回归后，严格套件结果如下。跳过项按解释器报告统计，不将平台限定用例算作通过。
+
+| 目标 | 解释器通过 / 跳过 | native 通过 / 失败 / 不支持 | native 文件 |
+|---|---:|---:|---:|
+| Kiri Linux x86_64 musl | 56,124 / 2 | 56,124 / 0 / 0 | 156 |
+| Windows x64 | 56,122 / 4 | 56,122 / 0 / 0 | 155 |
+
+两端各发现 56,126 项，包含 `tests/eval_order.test.wang`、`tests/array_parity.test.wang`、`tests/selfhost_project.test.wang`、`tests/json_paths.test.wang`、`tests/replace_unicode.test.wang` 各 2 项、`tests/selfhost_compile.test.wang` 10 项和 `tests/native_string_order.test.wang` 1 项。Windows freestanding 的 `wang_str_cmp` 按无符号 UTF-8 字节逐一比较，共同前缀相等再看长度；不在内嵌零字节处停止。旧实现把高位为 1 的字节当成负数，导致自举编译器将清单中的中文误判为控制字符。
+
+字符串 `Replace` 使用非重叠匹配。空查找串在首尾及每个 Unicode 标量之间插入，空输入只插入一次。此前 Cranelift 和 C++ 在查找空串时直接返回原文，现与 VM 和自举 C 一致；回归入口为 `tests/replace_unicode.test.wang`。普通 JSON 的路径、代理对和基本格式化通过，不代表原生后端已覆盖所有浮点边界。
+
+独立的 `selfhost/gates/compile.ps1` 在 VM、Cranelift 和 C++ 比对求值顺序、缓冲区及数组消费者，并检查三个非法 `Substr` 和七个数组错误场景的退出码、诊断和空 stdout。这里的 C++ 回归不等于对整个仓库执行 C++ 测试。
+
+Linux 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Libraries 'wang-redis,wang-mysql,wang-cache,wang-guava'`。先跑仓库套件，再为编译器重建创建独立副本，避免二次发现内置包测试。省略 `-Libraries` 不复制独立库，不能与含库结果直接比较。
+
+本次包含集合回归 4 项、binary 内置包 4 项及当前四个独立库的 29 项，不同检出范围的总数不可直接比较。Windows 和 Linux 的 VM、Cranelift、wang2cpp 均运行了 `tests/collection_parity.test.wang` 所覆盖的四组断言：只读别名、集合清空与快照、GetOr 默认值及类型槽、环形队列跨界扩容。Windows 自研链接器遇到未定义的 `wang_` 内部符号会在链接阶段提示重建资产，不再把它们列入 kernel32 的导入表。改动 C 运行时后先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重建目标文件再构建 CLI。
+
+仅代表当前被选中的测试。macOS ARM64 完成 Rust 交叉检查及两个 C 运行时翻译单元的 Mach-O 目标编译，没有在 Mac 上运行。Linux 静态 musl 产物未验证成功加载动态库。
 
 ## 4. 命令
 
@@ -148,7 +187,7 @@ $env:TARGET_CC = "x86_64-linux-gnu-gcc"
 wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-gnu --no-plugins
 ```
 
-`--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。
+`--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。 仅前者附带 `retention`，可用 Wang 工具 `wang run tools/retention -- --list build/wang.pack.json` 查看。
 
 ### 4.1 工具链探测（Windows）
 
@@ -181,8 +220,7 @@ pub fn build_test_bin(
 
 产物与输出：
 
-- 每个文件一个原生 exe，落在系统临时目录 `<temp>/wang-native-tests/<stem>-<hash>/`（Windows 为 `%TEMP%\wang-native-tests\`，不依赖 CWD，不污染源码树）；子目录名含源文件绝对路径的 FNV 哈希，不同文件并发也不会写到同一目录；
-- 构建失败时半成品 `.exe` / `.obj` / `.wang-aot` 缓存目录当场删除，不留半个产物；文件跑完后临时目录一并清理；
+- 每个文件一个原生 exe，排他创建临时目录 `<temp>/wang-native-tests/<pid>-<序号>/`，成功后清理，运行失败保留定位。不杀同名进程；
 - 二进制逐用例打印 `test <name> ... ok` 或 `test <name> ... FAILED`，失败诊断写到 stderr；
 - 退出码：全部通过 0；有用例失败 1。
 
@@ -199,14 +237,14 @@ native: X passed, Y failed, Z unsupported, N file(s)
 ```
 
 - `X` / `Y`：二进制输出里的 `ok` / `FAILED` 用例数；进程退出码非零也计失败；
-- `Z`：解析检查失败或 `UnsupportedFeature` 的文件数；工具链缺失/链接失败属于真实构建错误，直接报错中止，不计入 `unsupported`；
+- `Z`：仅统计 UnsupportedFeature 文件；`--strict` 下任何 unsupported 或零通过均非零退出。解析、链接、工具链失败均计真正失败；
 - `filter` 按用例名子串过滤；`-v` 透传被测程序 stdout。
 
 已知限制（本轮切片）：
 
-- 用例在单个原生进程内**顺序**执行；`-j` 并行参数被接受但忽略；
+- 用例在单个原生进程内顺序执行；`-j` 控制文件间并行，编译入口应用函数过滤条件；
 - 断言比较只覆盖整数 / 浮点 / `bool` / `string`；容器、数组、类型相等不在支持面；
-- `panic` 内建仍未支持；测试文件若 import 复杂内置包，整文件归为 `unsupported`。
+- 未支持的可达构造仍按文件报告 `unsupported`，不回退解释器。
 
 ## 原生测试覆盖率（2026-12-07 普查）
 
@@ -261,7 +299,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 > 上一节 2026-12-09 的“4 个 unsupported”仍是历史口径。本节为当前实测，命令 `wang test <file> --native`。
 
 `sys.fs_*` / `sys.os_*` 已从“报 unsupported”改为在 `runtime_types.c` 里有实现（46 个 opcode 走
-`wang_sys_dispatch`），逐文件结果：
+当时的 `wang_sys_dispatch`，新分域入口见 §8.5，旧结果不能签收新实现），逐文件结果：
 
 | 文件 | 结果 | 说明 |
 |---|---|---|
@@ -285,7 +323,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 - 自研链接器路径不支持 `task.spawn`（需把 thunk 改成 Cranelift 直接生成，或让自研路径也落 C 编译）。
 - Writer / Reader 这类把句柄包进类实例的 stdlib 封装在 native 下仍 AV，`sys.*` 裸调用正常。
-- `Net.TcpConnect` 仍无 AOT 实现（`test_orm.test.wang` 侧 unsupported）。
+- 当时 `test_orm.test.wang` 受阻于 `Net.TcpConnect`。当前 Windows x64、Linux x86_64 已有 TCP 实现；数据库客户端仍须单独验证。
 - 密集 `switch` 的 32 位跳转表仍不可用（链接器不重定位该表），新写 C 一律用 if 链。
 
 
@@ -439,7 +477,17 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
 2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
 3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
-4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`（存在时加 `runtime_types.c`）到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；obj **不入库**（`git rm --cached` + `.gitignore`），构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；obj **不入库**（`git rm --cached` + `.gitignore`），构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+
+#### Windows x64 运行时节裁剪（已写待验）
+
+`/Gy /Gw` 分开编译函数和全局数据。自链以用户对象已发射的映射节与 `mainCRTStartup` 为根，跟踪重定位、关联 COMDAT 和展开记录。静态符号保留本对象的节偏移，重复外部定义按输入顺序绑定首份；`__ImageBase` 始终是 RVA 0。只有存活引用进入桩与 DLL 导入表。保留的 `.pdata` 按开始地址排序，异常目录指向有效记录而非尾部填充。
+
+Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、`wang_win_net`、`wang_win_recv_into`、`wang_win_server` 和 `wang_frame_codec` 分别按调用生成导入。设置工作目录需要路径沙箱，走文件域；`wang_win_read_buffer` 复用文件域，不再将文件读取或接收窗口塞进内存字节操作。只导入帧编码不要求 RPC 服务。
+
+帧协议迁移（已写待验）：Wang 的 `server.frame / frame_len / pack_i64 / unpack_i64` 通过 `framing` 和 `binary` 实现，不应再保留 `wang_frame_codec`。直接调用 `Sys.ServerFrame` 等仍需该符号；两种入口均不应单独引入套接字。Windows PE 和 Linux musl ELF 各自保留正反对照。
+
+**旧运行时对象不适用。** 进入集中验收时，先执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，再从同一候选构建 CLI；缺少已用的内部入口必须报错，禁止改成系统 DLL 查找或 VM。Windows x64 发布任务也先生成运行时，再用实际 release CLI 自链执行 hello，检查省略统计与导入表。该流程尚未运行，未更新二进制或哈希基线。结果解释见[保留证据](native-retention.md)。
 
 **C. 落地顺序**：
 
@@ -513,7 +561,7 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 - `Task.Cancel` / `token.cancel` 从 no-op 变成真语义：token 是共享 arena 上的 64 位标志，任务在 `Time.SleepMs` 与通道阻塞点轮询；被取消的任务自行 `ExitThread` 并把 `done` 置位，`Task.Join()` 立刻返回，不再死锁（此前 `examples/tests.test.wang` 会挂在这里）。
 - `Reflect.FieldSet` 对裸标识符接收者可用：checker 不给调用实参节点写类型时，回退到 `FnState` 记录的字面声明类型。
 - `fs.open_writer` / `Writer.write_chunk` / `Reader.read_chunk` 等把句柄包进类实例的封装，native 与解释器输出一致。
-- `net.*` 全量（TCP connect/listen/accept/send/recv + hex 变体、UDP、timeout、local/peer addr、close）本机回环 echo 端到端通过；仅 Windows/winsock2，交叉目标见 `docs/cross-compilation.md` 7.4。
+- `Net.*` 的 TCP/UDP、字节窗口、hex 和读超时在 Windows x64、Linux x86_64 musl 回环实测。其他目标见 `docs/cross-compilation.md` 7.4。
 - `task.spawn` 多线程在 `examples/coroutine.wang` native 下全部 worker 事件可达（交错顺序不保证）。
 - **未绑定 `extern fn` 不再静默返 0**：native 编译在调用点显式报错 `extern function `<name>` is not bound by the host`（带函数名），extern 声明不会被编译成零返回桩；Rust 回归用例 `extern_unbound_fails_with_function_name` 锁定该行为。
 - **`Task.Join()` 与解释器对齐**：等待任务完成后返回 `true`（被取消才返回 `false`），共享状态经通道在 join 后可见；`task.test.wang::launch_join_completes_and_state_visible` 双后端通过。

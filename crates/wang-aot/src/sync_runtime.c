@@ -31,9 +31,9 @@ typedef struct {
                          8 atom_i64 9 atom_bool */
     void *h1;          /* primary HANDLE */
     void *h2;          /* secondary HANDLE */
-    t_long l1;         /* readers / parties / latch */
-    t_long l2;         /* writers / wait-group count / barrier count */
-    t_i64 v;           /* atomic i64 value / generation */
+    t_long l1;         /* readers / latch */
+    t_long l2;         /* writers / wait-group count */
+    t_i64 v;           /* atomic i64 value */
 } TSync;
 
 static TSync g_sync[T_SYNC_MAX];
@@ -53,17 +53,10 @@ extern unsigned long GetCurrentThreadId(void);
 /* Process-local gate protecting plain counters / atomic slots. */
 static void *g_gate = 0;
 
-static void gate_init(void) {
-    if (g_gate == 0) { g_gate = CreateMutexA(0, 0, 0); }
-}
-
-static void gate_lock(void) {
-    if (g_gate != 0) { WaitForSingleObject(g_gate, T_WAIT_INFINITE); }
-}
-
-static void gate_unlock(void) {
-    if (g_gate != 0) { ReleaseMutex(g_gate); }
-}
+extern void AcquireSRWLockExclusive(void *lock);
+extern void ReleaseSRWLockExclusive(void *lock);
+static void gate_lock(void) { AcquireSRWLockExclusive(&g_gate); }
+static void gate_unlock(void) { ReleaseSRWLockExclusive(&g_gate); }
 
 static TSync *sync_get(int64_t id) {
     if (id <= 0 || id > T_SYNC_MAX) { return 0; }
@@ -72,7 +65,7 @@ static TSync *sync_get(int64_t id) {
 }
 
 static int64_t sync_alloc(int kind) {
-    gate_init();
+    gate_lock();
     for (int i = 0; i < T_SYNC_MAX; ++i) {
         if (g_sync[i].kind == 0) {
             g_sync[i].kind = kind;
@@ -81,9 +74,11 @@ static int64_t sync_alloc(int kind) {
             g_sync[i].l1 = 0;
             g_sync[i].l2 = 0;
             g_sync[i].v = 0;
+            gate_unlock();
             return i + 1;
         }
     }
+    gate_unlock();
     return -1;
 }
 
@@ -109,7 +104,7 @@ int syncrt_mutex_lock(int64_t id, int64_t timeout_ms) {
         return 0;
     }
     gate_unlock();
-    unsigned long ms = timeout_ms < 0 ? T_WAIT_INFINITE : (unsigned long)timeout_ms;
+    unsigned long ms = timeout_ms <= 0 ? 0 : timeout_ms >= T_WAIT_INFINITE ? T_WAIT_INFINITE - 1 : (unsigned long)timeout_ms;
     int acquired = WaitForSingleObject(s->h1, ms) == T_WAIT_OBJECT_0 ? 1 : 0;
     if (acquired) {
         gate_lock();
@@ -123,9 +118,11 @@ void syncrt_mutex_unlock(int64_t id) {
     TSync *s = sync_get(id);
     if (s == 0) { return; }
     gate_lock();
-    s->l1 = 0;
+    if (s->kind == 1 && (unsigned long)s->l1 == GetCurrentThreadId()) {
+        s->l1 = 0;
+        ReleaseMutex(s->h1);
+    }
     gate_unlock();
-    ReleaseMutex(s->h1);
 }
 
 /* ---- RwLock (gate-guarded counters) -------------------------------- */
@@ -229,37 +226,66 @@ void syncrt_sem_release(int64_t id, int64_t n) {
 
 /* ---- Condition variable -------------------------------------------- */
 
+typedef struct CondWaiter {
+    struct CondWaiter *next;
+    void *event;
+    int notified;
+} CondWaiter;
+
 int64_t syncrt_cond_new(void) {
-    void *ev = CreateEventA(0, 1, 0, 0);
-    if (ev == 0) { return -1; }
-    int64_t id = sync_alloc(4);
-    if (id < 0) { CloseHandle(ev); return -1; }
-    g_sync[id - 1].h1 = ev;
-    return id;
+    return sync_alloc(4);
 }
 
 int syncrt_cond_wait(int64_t cond_id, int64_t mutex_id, int64_t timeout_ms) {
     TSync *c = sync_get(cond_id);
     TSync *m = sync_get(mutex_id);
-    if (c == 0 || m == 0) { return -1; }
+    if (!c || c->kind != 4 || !m || m->kind != 1) return -1;
+    CondWaiter waiter = {0, CreateEventA(0, 0, 0, 0), 0};
+    if (!waiter.event) return -1;
+    gate_lock();
+    if ((unsigned long)m->l1 != GetCurrentThreadId()) {
+        gate_unlock();
+        CloseHandle(waiter.event);
+        return -1;
+    }
+    waiter.next = (CondWaiter *)c->h1;
+    c->h1 = &waiter;
+    m->l1 = 0;
     ReleaseMutex(m->h1);
-    unsigned long ms = timeout_ms < 0 ? T_WAIT_INFINITE : (unsigned long)timeout_ms;
-    unsigned long r = WaitForSingleObject(c->h1, ms);
-    WaitForSingleObject(m->h1, T_WAIT_INFINITE);
-    return r == T_WAIT_OBJECT_0 ? 1 : 0;
+    gate_unlock();
+
+    unsigned long ms = timeout_ms <= 0 ? 0 : timeout_ms >= T_WAIT_INFINITE ? T_WAIT_INFINITE - 1 : (unsigned long)timeout_ms;
+    WaitForSingleObject(waiter.event, ms);
+    gate_lock();
+    CondWaiter *head = (CondWaiter *)c->h1;
+    CondWaiter **link = &head;
+    while (*link != &waiter) link = &(*link)->next;
+    *link = waiter.next;
+    c->h1 = head;
+    gate_unlock();
+    CloseHandle(waiter.event);
+    if (WaitForSingleObject(m->h1, T_WAIT_INFINITE) != T_WAIT_OBJECT_0) return -1;
+    gate_lock();
+    m->l1 = (t_long)GetCurrentThreadId();
+    gate_unlock();
+    return waiter.notified;
 }
 
-void syncrt_cond_signal(int64_t id) {
+static int cond_notify(int64_t id, int all) {
     TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    SetEvent(s->h1);
+    if (!s || s->kind != 4) return -1;
+    gate_lock();
+    for (CondWaiter *w = (CondWaiter *)s->h1; w; w = w->next) {
+        if (w->notified) continue;
+        w->notified = SetEvent(w->event);
+        if (!all && w->notified) break;
+    }
+    gate_unlock();
+    return 0;
 }
 
-void syncrt_cond_broadcast(int64_t id) {
-    TSync *s = sync_get(id);
-    if (s == 0) { return; }
-    SetEvent(s->h1);
-}
+int syncrt_cond_signal(int64_t id) { return cond_notify(id, 0); }
+int syncrt_cond_broadcast(int64_t id) { return cond_notify(id, 1); }
 
 /* ---- Once ---------------------------------------------------------- */
 
@@ -330,42 +356,53 @@ int syncrt_wg_wait(int64_t id, int64_t timeout_ms) {
 
 /* ---- Barrier ------------------------------------------------------- */
 
+/* SRWLOCK_INIT and CONDITION_VARIABLE_INIT are zeroed pointer-sized slots.
+ * Unlike a manual-reset event, a wakeup cannot release a later generation. */
+typedef struct {
+    void *lock;
+    void *changed;
+    int64_t parties;
+    int64_t arrived;
+    uint64_t generation;
+} TBarrier;
+
+static TBarrier g_barriers[T_SYNC_MAX];
+extern void WakeAllConditionVariable(void *cv);
+extern int SleepConditionVariableSRW(void *cv, void *lock, unsigned long ms, unsigned long flags);
+
 int64_t syncrt_barrier_new(int64_t parties) {
-    void *gate = CreateMutexA(0, 0, 0);
-    void *ev = CreateEventA(0, 1, 0, 0);
-    if (gate == 0 || ev == 0) {
-        if (gate) CloseHandle(gate);
-        if (ev) CloseHandle(ev);
-        return -1;
-    }
     int64_t id = sync_alloc(7);
-    if (id < 0) {
-        CloseHandle(gate);
-        CloseHandle(ev);
-        return -1;
-    }
-    g_sync[id - 1].h1 = gate;
-    g_sync[id - 1].h2 = ev;
-    g_sync[id - 1].l1 = (t_long)parties;
+    if (id < 0) { return -1; }
+    g_barriers[id - 1].parties = parties > 0 ? parties : 1;
     return id;
 }
 
 int64_t syncrt_barrier_wait(int64_t id, int64_t timeout_ms) {
     TSync *s = sync_get(id);
-    if (s == 0) { return -1; }
-    WaitForSingleObject(s->h1, T_WAIT_INFINITE);
-    s->l2 += 1;
-    if (s->l2 == s->l1) {
-        s->l2 = 0;
-        s->v += 1;
-        SetEvent(s->h2);
-        ReleaseMutex(s->h1);
-        return 0;
+    if (s == 0 || s->kind != 7) { return -1; }
+    TBarrier *b = &g_barriers[id - 1];
+    uint64_t start = GetTickCount64();
+    uint64_t budget = timeout_ms > 0 ? (uint64_t)timeout_ms : 0;
+    AcquireSRWLockExclusive(&b->lock);
+    uint64_t generation = b->generation;
+    if (++b->arrived == b->parties) {
+        b->arrived = 0;
+        b->generation++;
+        WakeAllConditionVariable(&b->changed);
+    } else {
+        while (b->generation == generation) {
+            uint64_t elapsed = GetTickCount64() - start;
+            if (elapsed >= budget) {
+                b->arrived--;
+                ReleaseSRWLockExclusive(&b->lock);
+                return -1;
+            }
+            uint64_t left = budget - elapsed;
+            unsigned long ms = left >= T_WAIT_INFINITE ? T_WAIT_INFINITE - 1 : (unsigned long)left;
+            SleepConditionVariableSRW(&b->changed, &b->lock, ms, 0);
+        }
     }
-    ReleaseMutex(s->h1);
-    unsigned long ms = timeout_ms < 0 ? T_WAIT_INFINITE : (unsigned long)timeout_ms;
-    unsigned long r = WaitForSingleObject(s->h2, ms);
-    if (r == T_WAIT_TIMEOUT) { return -1; }
+    ReleaseSRWLockExclusive(&b->lock);
     return 0;
 }
 
@@ -401,7 +438,7 @@ int64_t syncrt_atom_i64_add(int64_t id, int64_t delta) {
     if (s == 0) { return 0; }
     gate_lock();
     t_i64 old = s->v;
-    s->v += delta;
+    s->v = (t_i64)((uint64_t)old + (uint64_t)delta);
     gate_unlock();
     return old;
 }
@@ -412,7 +449,7 @@ int64_t syncrt_atom_i64_sub(int64_t id, int64_t delta) {
     if (s == 0) { return 0; }
     gate_lock();
     t_i64 old = s->v;
-    s->v -= delta;
+    s->v = (t_i64)((uint64_t)old - (uint64_t)delta);
     gate_unlock();
     return old;
 }

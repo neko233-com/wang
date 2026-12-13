@@ -1,0 +1,68 @@
+import sync;
+
+fn acquired(r: json) -> bool {
+    return Json.AsBool(Json.Get(r, "value"));
+}
+
+fn wait_worker(m: int64, cv: int64, ready: Channel<int>, done: Channel<int>) {
+    let locked = acquired(Sys.SyncMutexLock(m, 5000));
+    ready.Send(1);
+    if (!locked) {
+        done.Send(-1);
+        return;
+    }
+    let woke = acquired(Sys.SyncCondWait(cv, m, 5000));
+    let reentered = acquired(Sys.SyncMutexLock(m, 0));
+    Sys.SyncMutexUnlock(m);
+    if (woke && !reentered) {
+        done.Send(1);
+    } else {
+        done.Send(0);
+    }
+}
+
+@test
+fn registered_waiters_reacquire_after_signal_and_broadcast() {
+    let m = Json.AsI64(Json.Get(Sys.SyncMutexNew(), "value"));
+    let cv = Json.AsI64(Json.Get(Sys.SyncCondNew(), "value"));
+    let ready: Channel<int> = Channel.Create(2);
+    let done: Channel<int> = Channel.Create(2);
+    let t1: Task = Task.Launch(wait_worker, m, cv, ready, done);
+    let t2: Task = Task.Launch(wait_worker, m, cv, ready, done);
+    ready.Receive();
+    ready.Receive();
+    // Both sent ready under m: obtaining m closes the registration race.
+    Assert(acquired(Sys.SyncMutexLock(m, 5000)));
+    Sys.SyncCondSignal(cv);
+    Sys.SyncMutexUnlock(m);
+    AssertEq(done.Receive(), 1);
+    Sys.SyncCondBroadcast(cv);
+    AssertEq(done.Receive(), 1);
+    Assert(acquired(Sys.SyncMutexLock(m, 5000)));
+    Assert(!acquired(Sys.SyncCondWait(cv, m, 5)));
+    Assert(!acquired(Sys.SyncMutexLock(m, 0)));
+    Sys.SyncMutexUnlock(m);
+}
+
+@test
+fn notifications_are_not_saved_and_handles_are_typed() {
+    let m = Json.AsI64(Json.Get(Sys.SyncMutexNew(), "value"));
+    let cv = Json.AsI64(Json.Get(Sys.SyncCondNew(), "value"));
+    Sys.SyncCondSignal(cv);
+    Assert(acquired(Sys.SyncMutexLock(m, 1000)));
+    Assert(!acquired(Sys.SyncCondWait(cv, m, 1)));
+    Sys.SyncMutexUnlock(m);
+    AssertEq(Json.AsString(Json.Get(Sys.SyncCondWait(cv, m, 0), "kind")), "InvalidState");
+    AssertEq(Json.AsString(Json.Get(Sys.SyncCondSignal(m), "kind")), "InvalidState");
+}
+
+@test
+fn atomic_i64_preserves_all_bits() {
+    let high: int64 = 9223372036854775807;
+    let low: int64 = -9223372036854775807 - 1;
+    let a = sync.atomic_i64(high);
+    AssertEq(a.add(1, "seq_cst"), high);
+    AssertEq(a.load("seq_cst"), low);
+    AssertEq(a.sub(1, "seq_cst"), low);
+    AssertEq(a.load("seq_cst"), high);
+}

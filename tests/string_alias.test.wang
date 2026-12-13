@@ -1,0 +1,59 @@
+class Label {
+    text: string;
+}
+
+fn remember(history: List<string>, value: string) -> string {
+    history.Push(value);
+    return "!";
+}
+
+@test
+fn string_borrowed_append() {
+    let base = new Label { text: "w1" };
+    var key = base.text;
+    key += "|List<Map<string, int64>>";
+    AssertEq(base.text, "w1");
+    AssertEq(key, "w1|List<Map<string, int64>>");
+    let entries: Map<string, string> = Map.New();
+    entries.Set("name", key);
+    key = entries.Get("name");
+    key = key + "|more";
+    AssertEq(entries.Get("name"), "w1|List<Map<string, int64>>");
+    AssertEq(key, "w1|List<Map<string, int64>>|more");
+}
+
+@test
+fn string_snapshots_in_loop() {
+    var text = "a";
+    let history: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < 5) {
+        if (i == 2) { history.Push(text); }
+        text += "b";
+        i += 1;
+    }
+    AssertEq(history.Get(0), "abb");
+    text += remember(history, text);
+    AssertEq(history.Get(1), "abbbbb");
+    let saved = text;
+    text = text + text;
+    AssertEq(saved, "abbbbb!");
+    AssertEq(text, "abbbbb!abbbbb!");
+}
+
+@test
+fn string_leading_interpolation() {
+    let source = "中文";
+    var other = "{source}";
+    other += "!";
+    let line = "{source}:" + other;
+    AssertEq(line, "中文:中文!");
+    AssertEq(source, "中文");
+}
+
+fn main() {
+    string_borrowed_append();
+    string_snapshots_in_loop();
+    string_leading_interpolation();
+    Io.Println("string aliases ok");
+}

@@ -128,3 +128,39 @@
 
 - **WHEN** 检查并行分派支持范围
 - **THEN** 不声称 par_for 已落地。
+
+### Requirement: R8-dispatch — 原生接线
+Cranelift MUST 按参数顺序调用已实现的同步原语，原子量的内存序参数需正常求值并使用现行强序。
+
+#### Scenario: CAS 和等待
+- **WHEN** 执行原子计数与等待组回归
+- **THEN** 计数和等待结果与解释器一致。
+
+### Requirement: R9-barrier-rounds — 可复用屏障
+解释器与 Windows x64 native MUST 在同一临界区登记到达者与轮次，只有本轮人数凑齐才放行。超时者必须撤销自己的登记，已完成轮次的通知不得放行下一轮。
+
+#### Scenario: 连续超时后重新会合
+- **WHEN** 两人屏障中同一任务单独执行两次零超时等待，随后两个任务一起等待
+- **THEN** 前两次均返回 -1；随后双方均返回 0。
+
+#### Scenario: 跨轮次复用
+- **WHEN** 一轮成功后，单个参与者再次零超时等待
+- **THEN** 返回 -1，不复用上一轮的唤醒。
+
+### Requirement: R10-posix — Linux hosted 同步
+Linux hosted native MUST 提供由线程安全句柄表管理的同步原语，按现有 100–133 接口返回信封，错误种类的句柄返回 InvalidState。等待超时按单调时钟计算；条件等待在释放锁和登记等待之间不得丢失信号，返回前重新获取锁。
+
+#### Scenario: 超时与重用
+- **WHEN** 屏障先有超时参与者，随后完成多轮正常会合，互斥锁持有者再次尝试加锁
+- **THEN** 超时不污染后续轮次，非重入获取在期限内返回失败，等待组与条件变量仍可复用。
+
+### Requirement: R11-notify — 条件通知隔离与数值边界
+解释器、Windows x64 与 Linux hosted native MUST 只向已登记的等待者分发通知。signal 只唤醒一个，broadcast 唤醒当前全部；不得跨条件变量或保存到未来。AtomicI64 经 JSON 信封返回时 MUST 保留符号与全部 64 位。
+
+#### Scenario: 等待、唤醒与重入
+- **WHEN** 两个任务持同一把锁先后进入等待，主线程依次单唤醒、广播并在最后做一次空等待
+- **THEN** 两次通知分别放行一人，等待返回时持有原锁；空等待超时。
+
+#### Scenario: 原子量跨符号边界
+- **WHEN** 有符号最大值执行 fetch-add(1) 再 fetch-sub(1)
+- **THEN** 依次返回最大值和最小值，最终恢复最大值。

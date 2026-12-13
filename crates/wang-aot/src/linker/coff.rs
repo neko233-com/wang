@@ -12,6 +12,9 @@ use std::path::Path;
 
 use crate::AotError;
 
+mod reach;
+mod relocations;
+
 fn put16(buf: &mut [u8], at: usize, v: u16) {
     buf[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
@@ -54,6 +57,7 @@ const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 const IMAGE_DIRECTORY_IMPORT: usize = 1;
+const IMAGE_DIRECTORY_EXCEPTION: usize = 3;
 const IMAGE_DIRECTORY_BASE_RELOC: usize = 5;
 const IMAGE_DIRECTORY_IAT: usize = 12;
 
@@ -177,9 +181,10 @@ const FILE_ALIGN: u32 = 0x200;
 fn dll_for(symbol: &str) -> &'static str {
     match symbol {
         "WSAStartup" | "WSACleanup" | "socket" | "closesocket" | "connect" | "bind" | "listen"
+        | "shutdown" | "ioctlsocket"
         | "accept" | "send" | "recv" | "sendto" | "recvfrom" | "setsockopt" | "getsockname"
         | "getpeername" | "inet_ntop" | "getaddrinfo" | "freeaddrinfo" | "htons" | "htonl"
-        | "ntohs" | "WSAGetLastError" => "ws2_32.dll",
+        | "ntohs" | "WSAGetLastError" | "WSAPoll" => "ws2_32.dll",
         "MessageBoxA" | "MessageBoxW" | "GetDesktopWindow" | "GetForegroundWindow"
         | "PostMessageA" | "PostMessageW" | "SendMessageA" | "SendMessageW" => "user32.dll",
         "RegOpenKeyExA" | "RegOpenKeyExW" | "RegQueryValueExA" | "RegQueryValueExW"
@@ -207,6 +212,8 @@ struct RelIn {
 
 struct SectionIn {
     name: String,
+    /// Parent input section for IMAGE_COMDAT_SELECT_ASSOCIATIVE (zero-based).
+    parent: Option<usize>,
     data: Vec<u8>,
     relocs: Vec<RelIn>,
     /// Virtual size from the COFF section header. For BSS sections this is
@@ -261,7 +268,6 @@ struct Chunk {
     obj: usize,
     sec: usize,
     out_off: u32,
-    duplicate: bool,
 }
 
 struct OutSec {
@@ -297,15 +303,15 @@ fn align_up(v: u32, a: u32) -> u32 {
 }
 
 fn map_section(input: &str) -> Option<&'static str> {
-    match input {
-        ".text" | ".text$mn" | ".text$x" => Some(".text"),
-        ".rdata" | ".rdata$mn" | ".rdata$x" => Some(".rdata"),
-        ".data" | ".data$mn" | ".data$x" => Some(".data"),
+    match input.split_once('$').map_or(input, |(base, _)| base) {
+        ".text" => Some(".text"),
+        ".rdata" => Some(".rdata"),
+        ".data" => Some(".data"),
         ".pdata" => Some(".pdata"),
         ".xdata" => Some(".xdata"),
         // Fold BSS into .data: a separate uninitialized section trips the
         // loader on this slice; MSVC does the same coalescing.
-        ".bss" | ".bss$mn" => Some(".data"),
+        ".bss" => Some(".data"),
         // Debug, directive and checksum sections carry no runtime state.
         _ => None,
     }
@@ -325,6 +331,10 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
     let sym_ptr = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
     let nsym = u32::from_le_bytes([data[12], data[13], data[14], data[15]]) as usize;
     let opt_size = u16::from_le_bytes([data[16], data[17]]) as usize;
+    let str_base = sym_ptr + nsym * 18;
+    if str_base > data.len() {
+        return Err(format!("object `{label}`: string table out of bounds"));
+    }
 
     let sec_table = 20 + opt_size;
     let mut sections = Vec::with_capacity(nsec);
@@ -336,6 +346,15 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         let raw_name = &data[off..off + 8];
         let name = String::from_utf8_lossy(raw_name.split(|b| *b == 0).next().unwrap())
             .into_owned();
+        // COFF long section names use a decimal string-table offset.
+        let name = if let Some(index) = name.strip_prefix('/') {
+            let offset = index.parse::<u32>().map_err(|_| format!("object `{label}`: invalid long section name"))?;
+            let tail = data.get(str_base + offset as usize..)
+                .ok_or_else(|| format!("object `{label}`: long section name out of bounds"))?;
+            let end = tail.iter().position(|b| *b == 0)
+                .ok_or_else(|| format!("object `{label}`: unterminated section name"))?;
+            String::from_utf8_lossy(&tail[..end]).into_owned()
+        } else { name };
         let rawsize = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
         let rawptr = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
         let relptr = u32::from_le_bytes(data[off + 24..off + 28].try_into().unwrap());
@@ -368,19 +387,8 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
             Vec::new()
         };
 
-        let mut relocs = Vec::with_capacity(nrel);
-        for r in 0..nrel {
-            let roff = relptr as usize + r * 10;
-            if roff + 10 > data.len() {
-                return Err(format!(
-                    "object `{label}` section `{name}` relocation table out of bounds"
-                ));
-            }
-            let offset = u32::from_le_bytes(data[roff..roff + 4].try_into().unwrap());
-            let sym = u32::from_le_bytes(data[roff + 4..roff + 8].try_into().unwrap());
-            let typ = u16::from_le_bytes([data[roff + 8], data[roff + 9]]);
-            relocs.push(RelIn { offset, sym, typ });
-        }
+        let relocs = relocations::read(data, relptr as usize, nrel, sec_chars)
+            .map_err(|why| format!("object `{label}` section `{name}` {why}"))?;
         // Length from the section header. An uninitialized section has no
         // file bytes, so its size lives in SizeOfRawData while
         // PointerToRawData is 0; a section symbol's auxiliary record (read
@@ -391,6 +399,7 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         }
         sections.push(SectionIn {
             name,
+            parent: None,
             data: sec_data,
             relocs,
             vsize: sec_vsize,
@@ -400,10 +409,6 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         });
     }
 
-    let str_base = sym_ptr + nsym * 18;
-    if str_base > data.len() {
-        return Err(format!("object `{label}`: string table out of bounds"));
-    }
     let mut symbols: Vec<Option<SymIn>> = Vec::with_capacity(nsym);
     let mut i = 0usize;
     while i < nsym {
@@ -417,6 +422,9 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         let section = i16::from_le_bytes([data[off + 12], data[off + 13]]);
         let class = data[off + 16];
         let aux = data[off + 17] as usize;
+        if i + aux >= nsym {
+            return Err(format!("object `{label}`: truncated auxiliary symbol records"));
+        }
 
         let name = if n0 == 0 {
             let str_off = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
@@ -447,6 +455,15 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
                             data[aux_off..aux_off + 4].try_into().unwrap(),
                         );
                         sec.declared = sec.declared.max(len);
+                        if data[aux_off + 14] == 5 {
+                            let parent = u16::from_le_bytes(
+                                data[aux_off + 12..aux_off + 14].try_into().unwrap()
+                            ) as usize;
+                            if parent == 0 || parent > nsec || parent == idx + 1 {
+                                return Err(format!("object `{label}`: invalid associative parent {parent} for section {}", idx + 1));
+                            }
+                            sec.parent = Some(parent - 1);
+                        }
                     }
                 }
             }
@@ -470,7 +487,7 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
         if sym.section > 0 && !sym.name.is_empty() {
             let idx = sym.section as usize - 1;
             if let Some(sec) = sections.get_mut(idx) {
-                sec.span = sec.span.max(sym.value + 8);
+                sec.span = sec.span.max(sym.value.saturating_add(8));
             }
         }
     }
@@ -487,19 +504,20 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
 /// `objects[0]` is the generated code object; remaining entries are
 /// precompiled freestanding runtime objects. The list is generic — callers may
 /// pass any number of runtime objects (e.g. a future `runtime_types` object).
-pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
+pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
             "self-link: no COFF objects provided",
         ));
     }
-    let objs: Vec<ObjIn> = objects
+    let mut objs: Vec<ObjIn> = objects
         .iter()
         .enumerate()
         .map(|(i, bytes)| {
             parse_coff(bytes, &format!("object#{i}")).map_err(AotError::linker_internal)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let plan = reach::plan(&mut objs).map_err(AotError::linker_internal)?;
 
     let order = SECTION_ORDER;
     let mut out: HashMap<&str, OutSec> = HashMap::new();
@@ -535,11 +553,11 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
             let Some(oname) = map_section(&sec.name) else {
                 continue;
             };
+            if !plan.live.contains(&(oi, si)) { continue; }
             out.get_mut(oname).unwrap().chunks.push(Chunk {
                 obj: oi,
                 sec: si,
                 out_off: 0,
-                duplicate: false,
             });
         }
     }
@@ -547,26 +565,9 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
     // Base RVA of each input chunk, so symbol resolution never borrows `out`.
     let mut chunk_base: HashMap<(usize, usize), u32> = HashMap::new();
 
-    // Global defined-symbol map (external symbols only). First definition
-    // wins: later definitions of the same symbol are COMDAT duplicates and
-    // their contributing chunks are dropped.
     let mut globals: HashMap<String, u32> = HashMap::new();
-    // COMDAT-style dedup: the first definition of an external symbol wins;
-    // every later definition's contributing chunk is dropped.
-    let mut duplicate_chunks: HashMap<(usize, usize), ()> = HashMap::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (oi, obj) in objs.iter().enumerate() {
-        for sym in obj.symbols.iter().flatten() {
-            if sym.section > 0 && sym.class == 2 && !sym.name.is_empty() {
-                let sec_idx = sym.section as usize - 1;
-                if !seen.insert(sym.name.clone()) {
-                    duplicate_chunks.insert((oi, sec_idx), ());
-                }
-            }
-        }
-    }
 
-    // Lay chunks out per output section.
+    // Lay out only retained contributions, preserving original input order.
     for &name in &order {
         let out_sec = out.get_mut(name).unwrap();
         let mut chunks: Vec<Chunk> = std::mem::take(&mut out_sec.chunks);
@@ -576,15 +577,17 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
         for chunk in chunks.drain(..) {
             let sec = &objs[chunk.obj].sections[chunk.sec];
             let dlen = sec.data.len() as u32;
-            let is_dup = duplicate_chunks.contains_key(&(chunk.obj, chunk.sec));
-            if dlen == 0 || is_dup {
+            if dlen == 0 {
                 empty.push(chunk);
                 continue;
             }
             // Honour the input section's declared alignment: MSVC relies on
             // it for `.text$mn` function entries and `.rdata` SIMD constants,
             // so packing contributions byte-to-byte faults at runtime.
-            off = align_up(off, sec.align.max(1));
+            // RUNTIME_FUNCTION is an array of three DWORDs. A gap between
+            // two records would itself be interpreted as part of a record.
+            let alignment = if name == ".pdata" { 4 } else { sec.align.max(1) };
+            off = align_up(off, alignment);
             let pad = off.saturating_sub(out_sec.data.len() as u32);
             if pad > 0 {
                 out_sec.data.extend(std::iter::repeat(0u8).take(pad as usize));
@@ -602,17 +605,11 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
                 out_sec.data
                     .extend(std::iter::repeat(0u8).take((take - dlen) as usize));
             }
-            chunk.duplicate = false;
             kept.push(chunk);
         }
         for mut chunk in empty {
             let sec = &objs[chunk.obj].sections[chunk.sec];
-            let is_dup = duplicate_chunks.contains_key(&(chunk.obj, chunk.sec));
-            chunk.duplicate = is_dup;
-            if is_dup {
-                // Duplicates contribute no bytes and no relocations.
-                chunk.out_off = off;
-            } else if name == ".data" {
+            if name == ".data" {
                 // Uninitialized contributions (folded `.bss`) each reserve their
                 // own span. Giving them all the same trailing offset made every
                 // BSS object share one storage region. The size comes from the
@@ -638,45 +635,16 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
     // known before any section base is assigned. Assigning RVAs first and then
     // growing `.text` past its reserved page let the appended stub/thunk bytes
     // spill onto the next section's RVA, corrupting large images.
-    let mut defined_names: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
-    for obj in &objs {
-        for sym in obj.symbols.iter().flatten() {
-            if sym.section > 0 && sym.class == 2 && !sym.name.is_empty() {
-                defined_names.insert(sym.name.clone());
-            }
-        }
-    }
-
-    let mut imports: Vec<Import> = Vec::new();
-    let mut import_index: HashMap<String, usize> = HashMap::new();
-    let mut builtins: Vec<String> = Vec::new();
-    let mut builtin_seen: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
-    for obj in &objs {
-        for sym in obj.symbols.iter().flatten() {
-            if sym.section == 0
-                && sym.class == 2
-                && !sym.name.is_empty()
-                && !defined_names.contains(&sym.name)
-            {
-                if builtin_stub(&sym.name).is_some() {
-                    if builtin_seen.insert(sym.name.clone()) {
-                        builtins.push(sym.name.clone());
-                    }
-                    continue;
-                }
-                let dll = dll_for(&sym.name);
-                if !import_index.contains_key(&sym.name) {
-                    import_index.insert(sym.name.clone(), imports.len());
-                    imports.push(Import {
-                        name: sym.name.clone(),
-                        dll,
-                        iat_rva: 0,
-                        thunk_rva: 0,
-                    });
-                }
-            }
+    let mut imports = Vec::new();
+    let mut import_index = HashMap::new();
+    let mut builtins = Vec::new();
+    for name in plan.externals {
+        if builtin_stub(&name).is_some() {
+            builtins.push(name);
+        } else {
+            let dll = external_dll(&name).map_err(AotError::linker_internal)?;
+            import_index.insert(name.clone(), imports.len());
+            imports.push(Import { name, dll, iat_rva: 0, thunk_rva: 0 });
         }
     }
 
@@ -720,19 +688,9 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
         cur = align_up(cur + sec.vsize, SECTION_ALIGN);
     }
 
-    for (oi, obj) in objs.iter().enumerate() {
-        for (si, sec) in obj.sections.iter().enumerate() {
-            let Some(oname) = map_section(&sec.name) else {
-                continue;
-            };
-            let Some(c) = out[oname]
-                .chunks
-                .iter()
-                .find(|c| c.obj == oi && c.sec == si)
-            else {
-                continue;
-            };
-            chunk_base.insert((oi, si), out[oname].vaddr + c.out_off);
+    for section in out.values() {
+        for chunk in &section.chunks {
+            chunk_base.insert((chunk.obj, chunk.sec), section.vaddr + chunk.out_off);
         }
     }
 
@@ -755,11 +713,7 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
     // RVAs in the global map so relocations resolve internally.
     {
         let text = out.get_mut(".text").unwrap();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for name in builtins {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
             let rva = text.vaddr + text.data.len() as u32;
             globals.insert(name.clone(), rva);
             text.data.extend_from_slice(builtin_stub(&name).unwrap());
@@ -787,17 +741,8 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
             let Some(oname) = map_section(&sec.name) else {
                 continue;
             };
-            let Some(chunk) = out[oname]
-                .chunks
-                .iter()
-                .find(|c| c.obj == oi && c.sec == si)
-            else {
-                continue;
-            };
-            if chunk.duplicate {
-                continue;
-            }
-            let chunk_off = chunk.out_off;
+            let Some(&base) = chunk_base.get(&(oi, si)) else { continue };
+            let chunk_off = base - out[oname].vaddr;
             let out_sec = out.get_mut(oname).unwrap();
             for reloc in &sec.relocs {
                 let target = resolve_sym(
@@ -849,7 +794,8 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<(), AotError> {
         .copied()
         .ok_or_else(|| AotError::linker_internal("runtime entry `mainCRTStartup` not found"))?;
 
-    write_pe(&out, &imports, entry, relocatable, exe)
+    write_pe(&out, &imports, entry, relocatable, exe)?;
+    Ok(plan.stats)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -875,6 +821,13 @@ fn resolve_sym(
     if sym.name == "__ImageBase" {
         return Ok(Resolved::Defined(0));
     }
+    // A reference to a non-winning external definition uses the same
+    // canonical contribution as the reachability walk. Local names never do.
+    if sym.class == 2 {
+        if let Some(&rva) = globals.get(&sym.name) {
+            return Ok(Resolved::Defined(rva));
+        }
+    }
     if sym.section > 0 {
         let base = chunk_base
             .get(&(oi, sym.section as usize - 1))
@@ -896,19 +849,8 @@ fn resolve_sym(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_reloc(
-    data: &mut [u8],
-    field_off: u32,
-    field_rva: u32,
-    typ: u16,
-    target: Resolved,
-    imports: &[Import],
-    in_pdata: bool,
-    out_sec: &str,
-) -> Result<(), String> {
-    let off = field_off as usize;
-    let width = match typ {
+fn relocation_width(typ: u16) -> Result<usize, String> {
+    Ok(match typ {
         IMAGE_REL_AMD64_ADDR64 => 8,
         IMAGE_REL_AMD64_ADDR32
         | IMAGE_REL_AMD64_ADDR32NB
@@ -921,8 +863,23 @@ fn apply_reloc(
         | IMAGE_REL_AMD64_SECREL => 4,
         IMAGE_REL_AMD64_SECTION => 2,
         other => return Err(format!("unsupported relocation type {other}")),
-    };
-    if off + width as usize > data.len() {
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_reloc(
+    data: &mut [u8],
+    field_off: u32,
+    field_rva: u32,
+    typ: u16,
+    target: Resolved,
+    imports: &[Import],
+    in_pdata: bool,
+    out_sec: &str,
+) -> Result<(), String> {
+    let off = field_off as usize;
+    let width = relocation_width(typ)?;
+    if off + width > data.len() {
         return Err(format!(
             "relocation field at offset {field_off} overruns section `{out_sec}` \
              (field {width} bytes, section {} bytes)",
@@ -1243,6 +1200,14 @@ fn write_pe(
 
     let idata = &out[".idata"];
     let dir = oh + 112;
+    let pdata = &out[".pdata"];
+    if !pdata.data.is_empty() {
+        if pdata.data.len() % 12 != 0 {
+            return Err(AotError::linker_internal("incomplete .pdata runtime-function record"));
+        }
+        put32(&mut image, dir + IMAGE_DIRECTORY_EXCEPTION * 8, pdata.vaddr);
+        put32(&mut image, dir + IMAGE_DIRECTORY_EXCEPTION * 8 + 4, pdata.data.len() as u32);
+    }
     if !imports.is_empty() {
         put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8, idata.desc_rva);
         put32(&mut image, dir + IMAGE_DIRECTORY_IMPORT * 8 + 4, (20 * (dll_count(imports) + 1)) as u32);
@@ -1363,13 +1328,30 @@ fn assert_sections_non_overlapping(
     Ok(())
 }
 
+fn external_dll(symbol: &str) -> Result<&'static str, String> {
+    if symbol.starts_with("wang_") {
+        return Err(format!(
+            "unresolved internal runtime symbol `{symbol}`; run pwsh -NoProfile -File scripts/build-aot-runtime.ps1 and rebuild wang-cli"
+        ));
+    }
+    Ok(dll_for(symbol))
+}
+
 #[cfg(test)]
 mod dll_classify_test {
     use super::dll_for;
 
     #[test]
+    fn missing_runtime_is_not_a_windows_import() {
+        let message = super::external_dll("wang_map_clear").unwrap_err();
+        assert!(message.contains("wang_map_clear") && message.contains("build-aot-runtime.ps1"));
+        assert_eq!(super::external_dll("GetStdHandle").unwrap(), "kernel32.dll");
+    }
+
+    #[test]
     fn known_names_pin_their_dll() {
         assert_eq!(dll_for("WSAStartup"), "ws2_32.dll");
+        assert_eq!(dll_for("WSAPoll"), "ws2_32.dll");
         assert_eq!(dll_for("send"), "ws2_32.dll");
         assert_eq!(dll_for("MessageBoxA"), "user32.dll");
         assert_eq!(dll_for("RegOpenKeyExA"), "advapi32.dll");

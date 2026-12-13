@@ -16,14 +16,21 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'call-arguments.test','nested-field.test','hello','class','tour','gc','interface','linq','logging','coroutine'
+$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','hello','class','tour','gc','interface','linq','logging','coroutine'
 foreach ($name in $samples) {
     $file = if ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
     Snapshot "$out/vm" $cli @('run',$file)
     & $cli build-cpp $file -o "$out/bin" >"$out/compile.log"
     if ($LASTEXITCODE) { throw "Compilation failed: $file" }
-    $exe = @(Get-ChildItem -LiteralPath "$out/bin" -Filter '*.exe' -File)
+    $exe = if ($IsWindows) {
+        Get-ChildItem -LiteralPath "$out/bin" -Filter '*.exe' -File
+    } else {
+        # codegen::sanitize_file replaces the dot in e.g. call-arguments.test.
+        $stem = $name -creplace '[^a-zA-Z0-9_-]', '_'
+        Get-ChildItem -LiteralPath "$out/bin" -File | Where-Object { $_.Name -ceq $stem }
+    }
+    $exe = @($exe)
     if ($exe.Count -ne 1) { throw "Expected one native executable: $out/bin" }
     Snapshot "$out/aot" $exe[0].FullName @()
     foreach ($channel in 'stdout','stderr') {

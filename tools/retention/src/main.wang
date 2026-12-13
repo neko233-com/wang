@@ -1,0 +1,34 @@
+import flags;
+import fs;
+import os;
+import "explain.wang" as explain;
+
+fn abort(code: int64, message: string) {
+    os.stdio_write("stderr", "wang-retention: " + message + "\n");
+    os.exit(code);
+}
+
+fn main() {
+    let p = flags.parser("wang-retention [options] MANIFEST");
+    p.flag("help", "h", "Show this help");
+    p.flag("list", "l", "List all checked function keys and their decisions");
+    p.flag("imports", "i", "Show object references and observed image libraries");
+    p.option("why", "w", "KEY", "Explain one exact function key");
+    let args = p.parse(os.args());
+    if (!args.ok) { abort(2, args.error); return; }
+    if (args.enabled("help")) { Io.Println(p.usage()); return; }
+    let key = args.get_or("why", "");
+    if (args.positionals.Len() != 1 || (args.has("why") && key == "")) {
+        abort(2, p.usage());
+        return;
+    }
+    let input = fs.read_text_result(args.positionals.Get(0));
+    if (!Json.AsBool(Json.Get(input, "ok"))) {
+        abort(1, "cannot read manifest: " + Json.AsString(Json.Get(input, "kind")));
+        return;
+    }
+    let doc = Json.Parse(Json.AsString(Json.Get(input, "value")));
+    let result = explain.describe(doc, key, args.enabled("list"), args.enabled("imports"));
+    if (!result.ok) { abort(1, result.text); return; }
+    Io.Println(result.text);
+}

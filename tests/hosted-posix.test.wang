@@ -1,0 +1,44 @@
+import os;
+import fs;
+
+@platform("linux")
+@test
+fn exec_preserves_argv_and_reads_both_streams() {
+    let root = fs.temp_dir("child cwd");
+    let echo = os.exec("printf", ["<%s>", "", "a b", "中文", "$HOME"], root);
+    AssertEq(Json.AsI64(Json.Get(echo, "code")), 0);
+    AssertEq(Json.AsString(Json.Get(echo, "stdout")), "<><a b><中文><$HOME>");
+    let file = root + "/child data";
+    var data = "x";
+    while (data.Len() < 131072) {
+        data = data + data;
+    }
+    fs.write_text(file, data);
+    let child = os.exec("cat", ["child data", "absent-file"], root);
+    AssertEq(Json.AsI64(Json.Get(child, "code")), 1);
+    AssertEq(Json.AsString(Json.Get(child, "stdout")).Len(), 131072);
+    Assert(Json.AsString(Json.Get(child, "stderr")).Len() > 0);
+    fs.grant("delete");
+    fs.remove_all(root);
+    fs.revoke("delete");
+}
+
+@platform("linux")
+@test
+fn symlink_ancestor_cannot_redirect_reads() {
+    let root = fs.temp_dir("posix-link");
+    fs.write_text(root + "/data", "inner");
+    let made = fs.symlink_result(".", root + "/alias");
+    Assert(Json.AsBool(Json.Get(made, "ok")));
+    let r = fs.read_text_result(root + "/alias/data");
+    AssertEq(Json.AsString(Json.Get(r, "kind")), "SandboxViolation");
+    let write = Sys.FsWriteText(root + "/alias/new", "blocked");
+    AssertEq(Json.AsString(Json.Get(write, "kind")), "SandboxViolation");
+    Assert(!fs.exists(root + "/new"));
+    AssertEq(fs.walk(root).Len(), 2);
+    let bad = Sys.FsTempDir("multi/segment");
+    AssertEq(Json.AsString(Json.Get(bad, "kind")), "InvalidPath");
+    fs.grant("delete");
+    fs.remove_all(root);
+    fs.revoke("delete");
+}

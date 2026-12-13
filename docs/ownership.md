@@ -1,6 +1,6 @@
 # 显式所有权原语：`rc` / `arc` / `weak` / `arena`
 
-> 状态：解释器 `[implemented]`；native AOT 部分接入——`rc<T>` / `weak<T>`（存活路径）/ 帧 `arena` 已编译链接；`arc<T>` 与 `weak` 释放后变空的死亡路径仍 `[unsupported]`，`wang test --native` 对含这些构造的文件显式报 unsupported，不静默回退解释器。
+> 解释器 [implemented]。Windows x64 与 Linux x86_64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
 > 本页只描述 S1 落地的运行时句柄；借用检查、所有权转移、生命周期标注属后续切片，见 [`ownership-model.md`](./ownership-model.md)。
 
 ## 1. 内存模型
@@ -94,7 +94,7 @@ frame.end();                        // 整帧槽位一次性释放
 ## 7. 边界与未做项
 
 - **本轮无借用检查器**：所有权转移、借用逃逸、生命周期标注是后续切片（S3），见 `ownership-model.md`；
-- **native AOT 部分接入**：`rc` / `weak`（存活）/ `arena` 已接进 AOT 类型降级、builtin 与方法分派；`arc<T>` 跨线程句柄传输、`weak` 释放后 `upgrade()` 为空、arena 释放后旧句柄报错三条依赖析构时机或跨线程通道，native 后端尚无 drop glue 与 arc 通道传输，保持 unsupported；native 的强计数只是 clone 时手工自增，“归零、释放恰好一次”不由 native 强制，由解释器与 Rust 单测锁定；
+- Windows x64 与 Linux x86_64 Cranelift [partial]：局部整数 `rc` / `arc` / `weak`、帧 `arena`、退出作用域及循环跳转的释放、任务传入 `Arc<int>`、失效弱引用升级为空均有回归。非整数负载、句柄重赋值、跨帧逃逸与任意容器内嵌句柄不在保证范围，不能视为完整借用检查或所有路径无泄漏。
 - 环引用不会被自动回收；`weak<T>` 是唯一内置断环方式；
 - `arc` 不可携带可变容器 / 对象句柄；
 - 示例：`examples/ownership_rc.wang`、`examples/ownership_arena.wang`、`examples/ownership_arc.wang`。

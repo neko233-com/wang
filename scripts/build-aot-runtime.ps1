@@ -12,10 +12,10 @@
 
     Fixed compile flags (do not loosen without updating the digest baseline in
     docs/aot-cranelift.md §8.5):
-      /nologo /O2 /GS- /Zl /TC /DWANG_FREESTANDING /c
+      /nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts\build-aot-runtime.ps1
+    pwsh -NoProfile -File scripts/build-aot-runtime.ps1
 #>
 
 [CmdletBinding()]
@@ -100,7 +100,8 @@ Write-Host "[build-aot-runtime] vcvars: $vcvars"
 New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
 
 # /Brepro: reproducible COFF (no TimeDateStamp, no embedded build hash).
-$clFlags = '/nologo /O2 /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
+# Individual COFF functions and global data are the self-linker's GC units.
+$clFlags = '/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
 
 # The freestanding runtime object also needs the real x64 `__chkstk`/`_chkstk`
 # guard-page probe intrinsic (assembled from chkstk.asm). The in-tree linker

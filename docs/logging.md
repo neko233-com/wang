@@ -90,6 +90,10 @@ error: runtime error: log message has 2 placeholder(s) `{}` but 1 argument(s)
 | `app-2025-12-10.2.log` | 0.01 MB（90 B） | `line 2`, `line 3` |
 | `app-2025-12-10.3.log` | 0.01 MB（90 B） | `line 0`, `line 1` |
 
+## Linux x86_64 原生验收
+
+2026-12-13，Kiri / Alpine musl 下运行 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1` 中的日志探针：固定时钟下，解释器和 Cranelift 的 stdout、stderr 分别逐字节相同。文件用例覆盖中文路径、嵌套目录、条数和字节轮换、长消息与过滤时的求值。两个平台共用渲染器，POSIX 用互斥锁串行化单条记录的渲染、轮换和写入，不保证多个进程共享同一文件。路径最多 1999 字节且不含 NUL，logger 最多 255 字节；结构化字段不在本次 native 验收内。
+
 ## Windows x64 原生验收
 
 Cranelift 自研链接器使用嵌入的 `runtime-log-x64-windows.obj`。改动 `log_runtime.c` 后先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重建，再编译 CLI；不要把旧对象与新参数表 ABI 混用。

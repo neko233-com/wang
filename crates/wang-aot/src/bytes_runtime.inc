@@ -1,0 +1,76 @@
+/* Fixed-size binary buffers share the pointer + explicit length ABI with
+ * strings. Mutable views never own or resize their parent's allocation.
+ * Only the copying operations cross the boundary into immutable strings. */
+static int bytes_valid_utf8(const unsigned char *s, t_u64 n) {
+    for (t_u64 i = 0; i < n;) {
+        unsigned char lead = s[i++];
+        if (lead < 0x80) continue;
+        if (lead < 0xc2 || lead > 0xf4) return 0;
+        unsigned count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if (n - i < count) return 0;
+        if ((lead == 0xe0 && s[i] < 0xa0) || (lead == 0xed && s[i] >= 0xa0) ||
+            (lead == 0xf0 && s[i] < 0x90) || (lead == 0xf4 && s[i] >= 0x90)) return 0;
+        while (count--) if ((s[i++] & 0xc0) != 0x80) return 0;
+    }
+    return 1;
+}
+
+#define BYTES_ERROR(msg) do { wang_fail(msg, sizeof(msg) - 1); return 0; } while (0)
+#if defined(_WIN32)
+int64_t wang_win_recv_into(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
+    TWangStr *dst = (TWangStr *)(intptr_t)b;
+    if (!dst || c < 0 || d < 0 || d > 2147483647 || (t_u64)c > dst->len ||
+        (t_u64)d > dst->len - (t_u64)c) return t_net_bad_window(c, d, dst ? dst->len : 0);
+    t_u64 socket = t_net_lookup(a, op == 10 ? TN_STREAM : TN_UDP, 0);
+    if (!socket || (!d && op == 10)) return 0;
+    int n = op == 10 ? recv(socket, dst->data + c, (int)d, 0)
+                     : recvfrom(socket, dst->data + c, (int)d, 0, 0, 0);
+    if (n < 0 && op == 11 && WSAGetLastError() == T_WSAEMSGSIZE) return d;
+    if (n < 0) BYTES_ERROR("net: recv_into failed");
+    return n;
+}
+#endif
+
+int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
+    if (op == 0) {
+        if (a < 0) a = 0;
+        TWangStr *out = t_wstr_new(0, a);
+        if (!out) BYTES_ERROR("bytes: allocation failed");
+        for (int64_t i = 0; i < a; ++i) out->data[i] = 0;
+        return (intptr_t)out;
+    }
+    TWangStr *buf = (TWangStr *)(intptr_t)a;
+    if (!buf) BYTES_ERROR("bytes: invalid buffer");
+    switch (op) {
+    case 1: return (int64_t)buf->len;
+    case 2: case 3:
+        if (b < 0 || (t_u64)b >= buf->len) BYTES_ERROR("byte[] index out of bounds");
+        if (op == 2) return (unsigned char)buf->data[b];
+        buf->data[b] = (char)(unsigned char)c;
+        return 0;
+    case 4: case 5: {
+        if (b < 0 || c < b || (t_u64)c > buf->len) BYTES_ERROR("byte[] slice out of bounds");
+        if (op == 4) return (intptr_t)t_wstr_new(buf->data + b, c - b);
+        TWangStr *view = (TWangStr *)t_alloc(sizeof(TWangStr));
+        if (!view) BYTES_ERROR("bytes: allocation failed");
+        view->data = buf->data + b;
+        view->len = view->cap = c - b;
+        return (intptr_t)view;
+    }
+    case 6:
+        if (!bytes_valid_utf8((const unsigned char *)buf->data, buf->len))
+            BYTES_ERROR("bytes.as_string: invalid UTF-8");
+        /* fall through */
+    case 7: return (intptr_t)t_wstr_new(buf->data, buf->len);
+    case 8: {
+        TWangStr *out = t_wstr_new(0, buf->len / 2);
+        if (!out) BYTES_ERROR("bytes: allocation failed");
+        if (t_sys_hex_dec(buf->data, buf->len, (unsigned char *)out->data))
+            BYTES_ERROR("invalid hex data");
+        return (intptr_t)out;
+    }
+    case 9: return a; /* whole-buffer view */
+    default: BYTES_ERROR("unknown bytes operation");
+    }
+}
+#undef BYTES_ERROR

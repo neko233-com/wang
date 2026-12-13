@@ -18,6 +18,8 @@ use wang_core::Vm;
 
 mod bundle;
 mod native_test;
+mod retention;
+mod script;
 
 #[derive(Parser)]
 #[command(
@@ -32,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run statements or an expression from -e CODE, a script file, or stdin.
+    Script(script::Options),
     /// Run a Wang program with the interpreter.
     Run {
         /// File or package directory.
@@ -134,6 +138,9 @@ enum Command {
         /// Disable Cranelift optimizations for faster compilation (slower runtime).
         #[arg(long)]
         fast_compile: bool,
+        /// Exclude named modules or builtin namespaces from native output. Never falls back to VM.
+        #[arg(long, value_delimiter = ',')]
+        prune: Vec<String>,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -365,6 +372,7 @@ fn main() {
 
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Script(options) => exit(script::run(options)),
         Command::Run { path, watch, args, profile, error_format } => {
             cmd_run(&path, watch, args, profile.as_deref(), &error_format)
         }
@@ -404,6 +412,7 @@ fn main() {
             target,
             backend,
             fast_compile,
+            prune,
             profile,
         } => cmd_build_bin(
             &path,
@@ -415,6 +424,7 @@ fn main() {
             target.as_deref(),
             &backend,
             fast_compile,
+            &prune,
             profile.as_deref(),
         ),
         Command::BuildLib { path, out, target } => {
@@ -710,7 +720,7 @@ fn cmd_build_lib_inner(path: &Path, out: Option<&Path>, target: &str) -> Result<
     let build = compile(path).map_err(|_| "build failed".to_string())?;
     let archive = wang_core::wanglib::pack_for(&build, out, &target)?;
     let manifest = archive.with_extension("pack.json");
-    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target))?;
+    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target), None)?;
     Ok(())
 }
 
@@ -1235,8 +1245,15 @@ fn cmd_build_bin(
     target: Option<&str>,
     backend: &str,
     fast_compile: bool,
+    prune: &[String],
     module_profile: Option<&str>,
 ) -> Result<(), String> {
+    if !prune.is_empty() && (vm || runtime.is_some() || backend.eq_ignore_ascii_case("vm")) {
+        return Err("`--prune` requires the native backend; VM bundles cannot be trimmed".into());
+    }
+    if prune.iter().any(|name| name.trim().is_empty()) {
+        return Err("`--prune` requires non-empty module names".into());
+    }
     let mode = mode.to_ascii_lowercase();
     if mode == "lib" {
         return Err(
@@ -1257,6 +1274,7 @@ fn cmd_build_bin(
             target,
             backend,
             fast_compile,
+            prune,
             module_profile,
         )
     })
@@ -1272,6 +1290,7 @@ fn cmd_build_bin_inner(
     target: Option<&str>,
     backend: &str,
     fast_compile: bool,
+    prune: &[String],
     module_profile: Option<&str>,
 ) -> Result<(), String> {
     let backend = backend.to_ascii_lowercase();
@@ -1282,7 +1301,8 @@ fn cmd_build_bin_inner(
     }
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let t0 = std::time::Instant::now();
-    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+    let mut build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
+    build.prune_modules(&prune.iter().map(|name| name.trim().to_owned()).collect());
     if timing { eprintln!("[timing] front-end={:?}", t0.elapsed()); }
     let t1 = std::time::Instant::now();
     if vm && target.is_some() {
@@ -1293,22 +1313,26 @@ fn cmd_build_bin_inner(
         return Err("`--target` requires the AOT path; self-contained bundles are host-only".to_string());
     }
     if !use_bundle {
-        match wang_aot::build_bin_fast(&build, out, plugins, target, fast_compile) {
-            Ok(exe_path) => {
+        match wang_aot::build_bin_with_plan(&build, out, plugins, target, fast_compile) {
+            Ok(product) => {
                 if timing { eprintln!("[timing] aot+link={:?}", t1.elapsed()); }
                 let dir = out
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| build.root.join("build"));
-                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot")?;
+                let evidence = retention::describe(&build, &product, plugins)?;
+                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin-aot", Some(evidence))?;
                 println!(
                     "wang-aot: wrote {} ({} module(s), plugins {})",
-                    exe_path.display(),
+                    product.executable.display(),
                     build.program.modules.len(),
                     if plugins { "on" } else { "off" }
                 );
                 return Ok(());
             }
             Err(error) => {
+                if !prune.is_empty() {
+                    return Err(format!("native AOT backend failed with `--prune`: {error}"));
+                }
                 if target.is_some() {
                     return Err(format!(
                         "AOT cannot build this program for the requested target: {error}"
@@ -1353,7 +1377,7 @@ fn cmd_build_bin_inner(
             .map_err(|e| format!("cannot locate the running wang runtime: {}", e))?,
     };
     let size = bundle::write_bundle(&runtime_path, &payload, &exe_path)?;
-    write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin")?;
+    write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "bin", None)?;
     println!(
         "wang-bin: wrote {} ({} module(s), {} KB, runtime {})",
         exe_path.display(),
@@ -1424,7 +1448,7 @@ fn cmd_build_inner(
                 let dir = out
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(|| build.root.join("build"));
-                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "native")?;
+                write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "native", None)?;
             }
             Ok(())
         }
@@ -1433,7 +1457,7 @@ fn cmd_build_inner(
             let dir = out
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| build.root.join("build"));
-            write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "wasm")?;
+            write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "wasm", None)?;
             Ok(())
         }
         other => Err(format!("unknown build target `{}` (use native or wasm)", other)),
@@ -1445,8 +1469,9 @@ fn write_pack_manifest(
     path: &Path,
     mode: &str,
     target: &str,
+    retention: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "format": "wang-pack/1",
         "package": build.name,
         "mode": mode,
@@ -1454,6 +1479,9 @@ fn write_pack_manifest(
         "source_files": build.files.len(),
         "entry_module": build.program.entry,
     });
+    if let Some(report) = retention {
+        doc["retention"] = report;
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;

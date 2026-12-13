@@ -1419,10 +1419,13 @@ fs_i64 wang_str_cmp(const WangStr *a, const WangStr *b) {
     fs_size_t blen = b == 0 ? 0 : b->len;
     fs_size_t common = alen < blen ? alen : blen;
     for (fs_size_t i = 0; i < common; ++i) {
-        if (a->data[i] < b->data[i]) {
+        /* Match memcmp and the VM for UTF-8 bytes above 0x7f. */
+        unsigned char lhs = (unsigned char)a->data[i];
+        unsigned char rhs = (unsigned char)b->data[i];
+        if (lhs < rhs) {
             return -1;
         }
-        if (a->data[i] > b->data[i]) {
+        if (lhs > rhs) {
             return 1;
         }
     }
@@ -1914,7 +1917,7 @@ fs_i64 wang_now_ms(void) {
 
 /* Test-harness state, mirroring the hosted runtime below. Inside a test the
  * failure is recorded and control returns to the wrapper (the native model has
- * no exceptions to unwind); outside a test the historical abort stands. */
+ * no exceptions to unwind); standalone programs exit with status 1. */
 static volatile int wang_test_active = 0;
 static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
@@ -1932,9 +1935,9 @@ void wang_fail(const char *ptr, fs_size_t len) {
         wang_test_failed = 1;
         return;
     }
-    fs_write("wang: ", 6);
-    fs_write(ptr, len);
-    fs_write("\n", 1);
+    fs_write_to(FS_STD_ERROR, "wang: ", 6);
+    fs_write_to(FS_STD_ERROR, ptr, len);
+    fs_write_to(FS_STD_ERROR, "\n", 1);
     ExitProcess(1);
 }
 
@@ -2082,6 +2085,19 @@ static WangStr *wang_str_alloc_cap(size_t len, size_t cap) {
 
 static WangStr *wang_str_alloc(size_t len) {
     return wang_str_alloc_cap(len, len);
+}
+
+/* The hosted backend owns the same two-block string layout as freestanding,
+ * but must release both allocations with its own allocator. */
+void wang_rt_free_str(void *ptr) {
+    WangStr *s = (WangStr *)ptr;
+    if (s == NULL) return;
+    if (s->data != NULL) {
+        rt_record_free(s->cap + 1);
+        free(s->data);
+    }
+    rt_record_free(sizeof(WangStr));
+    free(s);
 }
 
 WangStr *wang_str_new(const char *ptr, size_t len) {
@@ -2289,19 +2305,13 @@ void wang_println_int(int64_t value) {
 void wang_print_float(double value) {
     WangStr *s = wang_str_from_float(value);
     wang_print_str(s);
-    rt_record_free(s->len + 1);
-    free(s->data);
-    rt_record_free(sizeof(WangStr));
-    free(s);
+    wang_rt_free_str(s);
 }
 
 void wang_println_float(double value) {
     WangStr *s = wang_str_from_float(value);
     wang_println_str(s);
-    rt_record_free(s->len + 1);
-    free(s->data);
-    rt_record_free(sizeof(WangStr));
-    free(s);
+    wang_rt_free_str(s);
 }
 
 void wang_print_bool(int64_t value) {
@@ -2332,7 +2342,7 @@ static char wang_test_msg[1024];
 /* Assertion / panic failure entry from compiled Wang code. Inside a test
  * binary the diagnostic and failure flag are recorded; execution returns
  * normally to the harness wrapper (the native model has no exceptions to
- * unwind). Outside a test binary this preserves the historical abort.
+ * unwind). Standalone programs exit with status 1.
  */
 void wang_fail(const char *ptr, size_t len) {
     if (wang_test_active) {
@@ -2353,7 +2363,7 @@ void wang_fail(const char *ptr, size_t len) {
     }
     fputc('\n', stderr);
     fflush(stderr);
-    abort();
+    exit(1);
 }
 
 /* Per-case wrapper called from the test harness main. Returns 0 when the

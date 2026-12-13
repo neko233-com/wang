@@ -9,7 +9,8 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAGIC: &[u8; 16] = b"WANGBIN\x01\0\0\0\0\0\0\0\0";
 const LENGTH_SIZE: u64 = 8;
@@ -24,6 +25,23 @@ pub fn embedded_payload() -> Result<Option<Vec<u8>>, String> {
     read_payload(&exe).map_err(|error| format!("invalid embedded payload: {}", error))
 }
 
+fn create_staging(out: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..64 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = out.with_file_name(format!(".wangbin-{}-{}.tmp", std::process::id(), id));
+        if path == out {
+            continue;
+        }
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free bundle staging path"))
+}
+
 /// Copy `runtime` to `out`, then append `payload` and the trailer.
 pub fn write_bundle(runtime: &Path, payload: &[u8], out: &Path) -> Result<u64, String> {
     if runtime == out {
@@ -33,12 +51,11 @@ pub fn write_bundle(runtime: &Path, payload: &[u8], out: &Path) -> Result<u64, S
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    let temporary = out.with_extension("wangbin.tmp");
-    {
-        let mut source =
-            File::open(runtime).map_err(|e| format!("cannot read {}: {}", runtime.display(), e))?;
-        let mut target = File::create(&temporary)
-            .map_err(|e| format!("cannot create {}: {}", temporary.display(), e))?;
+    let mut source =
+        File::open(runtime).map_err(|e| format!("cannot read {}: {}", runtime.display(), e))?;
+    let (temporary, mut target) = create_staging(out)
+        .map_err(|e| format!("cannot stage {}: {}", out.display(), e))?;
+    let result = (|| {
         io::copy(&mut source, &mut target)
             .map_err(|e| format!("cannot copy runtime: {}", e))?;
         target
@@ -50,31 +67,28 @@ pub fn write_bundle(runtime: &Path, payload: &[u8], out: &Path) -> Result<u64, S
         target
             .write_all(MAGIC)
             .map_err(|e| format!("cannot write bundle magic: {}", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = source.metadata()
+                .map_err(|e| format!("cannot stat {}: {}", runtime.display(), e))?
+                .permissions().mode() & 0o777;
+            target.set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(|e| format!("cannot make {} executable: {}", out.display(), e))?;
+        }
         target
             .sync_all()
             .map_err(|e| format!("cannot flush bundle: {}", e))?;
+        let size = target.metadata().map_err(|e| format!("cannot stat bundle: {}", e))?.len();
+        drop(target);
+        fs::rename(&temporary, out)
+            .map_err(|e| format!("cannot replace {}: {}", out.display(), e))?;
+        Ok(size)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
-    fs::rename(&temporary, out)
-        .map_err(|e| format!("cannot replace {}: {}", out.display(), e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(runtime)
-            .map_err(|e| format!("cannot stat {}: {}", runtime.display(), e))?
-            .permissions()
-            .mode()
-            & 0o7777;
-        let mut permissions = fs::metadata(out)
-            .map_err(|e| format!("cannot stat {}: {}", out.display(), e))?
-            .permissions();
-        permissions.set_mode(mode);
-        fs::set_permissions(out, permissions)
-            .map_err(|e| format!("cannot make {} executable: {}", out.display(), e))?;
-    }
-    let size = fs::metadata(out)
-        .map_err(|e| format!("cannot stat {}: {}", out.display(), e))?
-        .len();
-    Ok(size)
+    result
 }
 
 fn read_payload(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -126,7 +140,52 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("wang-bin-{}-{}-{}", std::process::id(), stamp, name))
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("wang-bin-{}-{stamp}-{id}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn concurrent_bundles_do_not_share_staging_files() {
+        let dir = temp_file("parallel");
+        fs::create_dir(&dir).unwrap();
+        let runtime = dir.join("runtime");
+        let sentinel = dir.join("app.wangbin.tmp");
+        fs::write(&runtime, b"runtime").unwrap();
+        fs::write(&sentinel, b"existing").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for name in ["app.exe", "app.bin"] {
+                let (runtime, barrier, out) = (&runtime, &barrier, dir.join(name));
+                scope.spawn(move || {
+                    barrier.wait();
+                    write_bundle(runtime, name.as_bytes(), &out).unwrap();
+                });
+            }
+        });
+        for name in ["app.exe", "app.bin"] {
+            let path = dir.join(name);
+            assert_eq!(read_payload(&path).unwrap().unwrap(), name.as_bytes());
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(fs::read(&sentinel).unwrap(), b"existing");
+        fs::remove_file(sentinel).unwrap();
+        fs::remove_file(runtime).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replace_removes_only_its_staging_file() {
+        let dir = temp_file("failed");
+        fs::create_dir(&dir).unwrap();
+        let runtime = dir.join("runtime");
+        let destination = dir.join("app");
+        fs::write(&runtime, b"runtime").unwrap();
+        fs::create_dir(&destination).unwrap();
+        assert!(write_bundle(&runtime, b"payload", &destination).is_err());
+        fs::remove_dir(destination).unwrap();
+        fs::remove_file(runtime).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

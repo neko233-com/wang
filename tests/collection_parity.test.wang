@@ -1,0 +1,93 @@
+fn missing(m: ReadOnlyMap<string, int>) -> int {
+    return m.GetOr("missing", 42);
+}
+
+fn snapshot(s: ReadOnlySet<string>) -> [string] {
+    return s.Values();
+}
+
+@test
+fn map_alias_snapshot_and_fallback() {
+    let m: Map<string, int> = Map.New();
+    let view: ReadOnlyMap<string, int> = m;
+    m.Set("z", 3);
+    m.Set("a", 4);
+    m.Set("z", 0);
+    let values = view.Values();
+    let keys = view.Keys();
+    AssertEq(missing(m), 42);
+    AssertEq(view.GetOr("z", 17), 0);
+    m.Clear();
+    AssertEq(view.Len(), 0);
+    m.Set("z", 8);
+    AssertEq(view.Get("z"), 8);
+    AssertEq(values.Len(), 2);
+    AssertEq(values[0], 0);
+    AssertEq(values[1], 4);
+    AssertEq(keys[0], "z");
+    AssertEq(keys[1], "a");
+}
+
+@test
+fn typed_slots_and_false_fallback() {
+    let weights: Map<string, float64> = Map.New();
+    weights.Set("k", 1.25);
+    AssertEq(weights.Get("k"), 1.25);
+    AssertEq(weights.GetOr("absent", 2.5), 2.5);
+    AssertEq(weights.Remove("k"), 1.25);
+    let flags: Map<int, bool> = Map.New();
+    flags.Set(42, false);
+    Assert(!flags.GetOr(42, true));
+    Assert(flags.GetOr(43, true));
+    Assert(!flags.Remove(42));
+}
+
+@test
+fn set_values_are_not_a_live_view() {
+    let s: Set<string> = Set.New();
+    s.Add("王");
+    s.Add("b");
+    s.Add("王");
+    let a = snapshot(s);
+    s.Clear();
+    s.Add("c");
+    AssertEq(a.Len(), 2);
+    AssertEq(a[0], "王");
+    AssertEq(a[1], "b");
+    AssertEq(s.Len(), 1);
+    Assert(s.Has("c"));
+    let floats: Set<float64> = Set.New();
+    Assert(floats.Add(0.0));
+    Assert(!floats.Add(-0.0));
+    Assert(floats.Remove(-0.0));
+}
+
+@test
+fn queue_wrapped_growth_and_reuse() {
+    let q: Queue<int> = Queue.New();
+    for i in 0..4 { q.Enqueue(i); }
+    AssertEq(q.Dequeue(), 0);
+    AssertEq(q.Pop(), 1);
+    for i in 4..18 { q.Push(i); }
+    for i in 2..18 {
+        AssertEq(q.Peek(), i);
+        AssertEq(q.Dequeue(), i);
+    }
+    q.Push(77);
+    q.Clear();
+    AssertEq(q.Len(), 0);
+    q.Enqueue(9);
+    AssertEq(q.Pop(), 9);
+    let f: Queue<float64> = Queue.New();
+    f.Push(3.5);
+    AssertEq(f.Peek(), 3.5);
+    AssertEq(f.Pop(), 3.5);
+}
+
+fn main() {
+    map_alias_snapshot_and_fallback();
+    typed_slots_and_false_fallback();
+    set_values_are_not_a_live_view();
+    queue_wrapped_growth_and_reuse();
+    Io.Println("collections ok");
+}

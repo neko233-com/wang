@@ -17,7 +17,7 @@ mod macho;
 
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use target_lexicon::{Architecture, OperatingSystem, Triple};
 
@@ -54,7 +54,7 @@ pub fn self_link(
     code_obj: &Path,
     exe: &Path,
     target: &Triple,
-) -> Result<PathBuf, AotError> {
+) -> Result<Option<crate::PeRuntimeSections>, AotError> {
     match (target.operating_system, target.architecture) {
         (OperatingSystem::Windows, Architecture::X86_64) => {
             let code_bytes = std::fs::read(code_obj).map_err(|e| {
@@ -85,14 +85,14 @@ pub fn self_link(
                 objects.push(log);
             }
 
-            coff::link_pe32plus(&objects, exe).map_err(|e| {
+            let stats = coff::link_pe32plus(&objects, exe).map_err(|e| {
                 AotError::linker_internal(format!(
                     "self-link failed for {}: {}",
                     code_obj.display(),
                     e
                 ))
             })?;
-            Ok(exe.to_path_buf())
+            Ok(Some(stats))
         }
         (OperatingSystem::Linux, Architecture::X86_64) => {
             let code_bytes = std::fs::read(code_obj).map_err(|e| {
@@ -109,7 +109,7 @@ pub fn self_link(
                     e
                 ))
             })?;
-            Ok(exe.to_path_buf())
+            Ok(None)
         }
         (os, arch) => Err(AotError::unsupported(format!(
             "in-tree linker currently supports Windows x86-64 and Linux x86-64; \

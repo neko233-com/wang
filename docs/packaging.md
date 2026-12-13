@@ -59,6 +59,8 @@ not change runtime behavior.
 
 ## Current boundaries
 
+VM bundles use an exclusively created staging file in the destination directory. Concurrent builds of `app.exe` and `app.bin` do not share a temporary path. A failed replacement leaves the previous destination intact.
+
 - `server` and `app` currently produce the same executable shape. The only
   difference is the compile-time `WANG_MODE_*` define and metadata; the native
   window/GPU host is not linked yet. This is **not** a claim that desktop

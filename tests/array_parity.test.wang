@@ -1,0 +1,22 @@
+@test
+fn string_array_join_and_split() {
+    let parts: [string] = "甲/🙂//".Split("/");
+    AssertEq(parts.Join(":"), "甲:🙂::");
+    let empty: [string] = [];
+    AssertEq(empty.Join(","), "");
+    empty.Insert(0, "a");
+    empty.Insert(1, "b");
+    AssertEq(empty.Join("/"), "a/b");
+}
+
+@test
+fn pop_and_remove_restore_slot_type() {
+    let xs: [float64] = [1.25, 2.5, 0.75];
+    AssertEq(xs.Remove(1) + 0.5, 3.0);
+    AssertEq(xs.Pop() * 2.0, 1.5);
+    AssertEq(xs[0], 1.25);
+    let flags: List<bool> = [false, true];
+    Assert(!flags.Remove(0));
+    Assert(flags.Pop());
+    AssertEq(flags.Len(), 0);
+}

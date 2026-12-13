@@ -72,3 +72,10 @@ Log.Flush()
 - **结构化字段键序（未做）**：要求按插入序输出，但解释器 `serde_json::Map` 与 w2cpp `std::map` 都在解析期按键排序，插入序已丢失；不允许为日志单独开全局 `preserve_order`。要做到插入序，需先把 Wang json 对象换成保序数据模型（独立切片），在此之前 `info_fields`/`event` 不得声称键序对齐。
 - **native 字段绑定（未做）**：Cranelift native 的 `wang_log_record` 只收字符串槽位，缺少 runtime 值→JSON 序列化器与 fields 句柄传参；`info_fields`/`event` 在 native 代码生成期显式报 unsupported。
 - **报错 span（未做）**：运行期/日志错误文本尚未在三端统一拼入 `<相对路径>:<line>:<col>`；解释器诊断已能在独立行渲染 `--> path:line:col`，w2cpp/native 失败路径不携带源码位置。栈帧展开属独立切片。
+
+### Requirement: Hosted Linux 日志
+Linux hosted native MUST 支持级别过滤、占位符、固定时钟、pattern 与 JSON、UTF-8 文件路径、按条数和字节轮换。过滤前求值但不过早格式化。记录写入与轮换须互斥，stdout 和 stderr 的原始字节必须与固定时钟下的解释器输出一致。
+
+#### Scenario: 双流与滚动
+- **WHEN** 使用固定时钟分别输出 INFO、WARN、ERROR 并让文件超出条数或字节限制
+- **THEN** WARN 和 ERROR 只走标准错误流，其余可见级别走标准输出；滚动文件按日期编号，内容不拆行。
