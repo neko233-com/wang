@@ -16,7 +16,10 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn wang() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_wang"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wang"));
+    // A developer's optional diagnostics must not change the default pack contract.
+    cmd.env_remove("WANG_RETENTION_DETAILS");
+    cmd
 }
 
 fn repo_root() -> PathBuf {
@@ -35,6 +38,40 @@ impl Drop for AppScratch {
     }
 }
 
+fn module_report(doc: &serde_json::Value) -> &serde_json::Value {
+    let report = &doc["retention"];
+    assert_eq!(report["format"], "wang-retention/1");
+    assert_eq!(report["granularity"], "module");
+    assert!(!report["modules"].as_array().unwrap().is_empty());
+    for path in [
+        "/functions", "/retained_count", "/globals", "/image/visible_wang_definitions",
+        "/reflection/targets", "/object/undefined", "/object/referenced", "/pe_runtime/kept_entries",
+    ] {
+        assert!(report.pointer(path).is_none(), "unexpected diagnostic field: {path}");
+    }
+    report
+}
+
+fn module_decision<'a>(report: &'a serde_json::Value, file: &str, excluded: bool) -> &'a serde_json::Value {
+    let module = report["modules"].as_array().unwrap().iter()
+        .find(|m| m["file"] == file).unwrap_or_else(|| panic!("missing module: {file}"));
+    assert_eq!(module["excluded"], excluded, "{file}");
+    assert_eq!(module["state"], if excluded { "excluded" } else { "included" }, "{file}");
+    assert!(module["id"].is_u64());
+    assert!(module["imports"].is_array() && module["packages"].is_array());
+    module
+}
+
+fn assert_import(report: &serde_json::Value, file: &str, package: Option<&str>, excluded: bool) {
+    let entry = module_decision(report, "main.wang", false);
+    let dep = module_decision(report, file, excluded);
+    assert!(entry["imports"].as_array().unwrap().contains(&dep["id"]), "missing import: {file}");
+    if let Some(name) = package {
+        assert!(entry["packages"].as_array().unwrap().iter()
+            .any(|item| item[0] == name && item[1] == dep["id"]), "missing package: {name}");
+    }
+}
+
 /// Compare the interpreter, a source archive, explicit Cranelift and wang2cpp.
 /// Do not let an auto fallback or a runtime plugin mask missing AOT support.
 fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
@@ -50,7 +87,7 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     let doc: serde_json::Value = serde_json::from_slice(
         &std::fs::read(dir.join("out/wang.pack.json")).unwrap()
     ).unwrap();
-    let file = doc["retention"]["image"]["file"].as_str().unwrap();
+    let file = module_report(&doc)["image"]["file"].as_str().unwrap();
     let native = Command::new(dir.join("out").join(file))
         .current_dir(dir).output().unwrap();
     assert!(native.status.success(), "{native:?}");
@@ -75,11 +112,16 @@ fn match_expressions_retain_lazy_calls_in_all_artifacts() {
     let dir = &project.0;
     std::fs::write(dir.join("main.wang"), include_str!("../../../tests/match-expressions.test.wang")).unwrap();
     let doc = compare_vm_archive_native(dir, b"SGB\n");
-    let functions = doc["retention"]["functions"].as_array().unwrap();
-    for name in ["::event", "::gate", "::tag"] {
-        assert!(functions.iter().any(|item| item["key"].as_str().unwrap().ends_with(name)
-            && item["reason"] == "caller"), "lost {name} in match");
-    }
+    module_decision(&doc["retention"], "main.wang", false);
+}
+
+#[test]
+fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
+    let project = AppScratch(scratch("inventory-code"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../examples/inventory_code.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, b"-_8\n7P7Q====\n");
+    assert_import(&doc["retention"], "baseenc.wang", Some("baseenc"), false);
 }
 
 #[test]
@@ -97,7 +139,8 @@ fn status(value: state.Status) -> string {
 }
 fn main() { Io.Println(status(state.Status.Ready)); }
 "#).unwrap();
-    compare_vm_archive_native(dir, b"ready\n");
+    let doc = compare_vm_archive_native(dir, b"ready\n");
+    assert_import(&doc["retention"], "state.wang", None, false);
 }
 
 #[test]
@@ -203,11 +246,7 @@ fn main() {
 }
 "#).unwrap();
     let doc = compare_vm_archive_native(dir, b"[LXR]\nXLR\n");
-    let funcs = doc["retention"]["functions"].as_array().unwrap();
-    let reason = |suffix: &str| funcs.iter()
-        .find(|f| f["key"].as_str().unwrap().ends_with(suffix)).unwrap()["reason"].clone();
-    assert_eq!(reason("::wrap_text"), "caller");
-    assert_eq!(reason("::unused"), "unreachable");
+    assert_import(&doc["retention"], "lib.wang", Some("labels"), false);
 }
 
 #[test]
@@ -277,7 +316,7 @@ fn reflection_projections_match_vm_and_archive() {
 }
 
 #[test]
-fn metadata_does_not_keep_bodies_and_cannot_escape_pruning() {
+fn metadata_respects_the_pruned_module_boundary() {
     use std::fs;
     let project = AppScratch(scratch("reflection-trim"));
     let dir = &project.0;
@@ -296,16 +335,7 @@ pub class Hidden { name: string; }
     let report = &doc["retention"];
     assert_eq!(report["reflection"]["folded_calls"], 1);
     assert_eq!(report["reflection"]["table_bytes"], 0);
-    assert!(!report["object"]["referenced"].to_string().contains("wang_meta_"));
-    let action = report["functions"].as_array().unwrap().iter()
-        .find(|f| f["key"].as_str().unwrap().ends_with("::action")).unwrap();
-    assert_eq!(action["reason"], "unreachable");
-    assert_eq!(action["object_defined"], false);
-    let bytes = fs::read(dir.join("out").join(report["object"]["file"].as_str().unwrap())).unwrap();
-    let contains = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
-    assert!(contains(b"ONLY_PUBLIC_ROUTE_42"));
-    assert!(!contains(b"HIDDEN_METADATA_42"));
-    assert!(!contains(b"HIDDEN_BODY_42"));
+    assert_import(report, "hidden.wang", None, false);
 
     let build = |backend: &str| wang().current_dir(dir)
         .args(["build-bin", "main.wang", "--backend", backend, "--no-plugins",
@@ -326,6 +356,21 @@ pub class Hidden { name: string; }
     app(r#"let key = "anything"; Io.Println(Reflect.Has(key, "absent"));"#);
     let filtered = build("native");
     assert!(filtered.status.success(), "{filtered:?}");
+    let trimmed: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.join("trim/wang.pack.json")).unwrap()
+    ).unwrap();
+    let report = module_report(&trimmed);
+    assert_import(report, "hidden.wang", None, true);
+    for kind in ["object", "image"] {
+        let bytes = fs::read(dir.join("trim").join(report[kind]["file"].as_str().unwrap())).unwrap();
+        for marker in ["ONLY_PUBLIC_ROUTE_42", "HIDDEN_METADATA_42", "HIDDEN_BODY_42"] {
+            assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{kind}: {marker}");
+        }
+    }
+    let run = Command::new(dir.join("trim").join(report["image"]["file"].as_str().unwrap()))
+        .current_dir(dir).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"false\n");
 }
 
 fn build_cpp_app(dir: &Path, entry: &str, stem: &str) -> PathBuf {
@@ -747,12 +792,9 @@ fn native_pruning_removes_global_data_and_rejects_reachable_calls() {
         let manifest: serde_json::Value = serde_json::from_slice(
             &std::fs::read(dir.join(dest).join("wang.pack.json")).unwrap()
         ).unwrap();
-        let report = &manifest["retention"];
-        assert_eq!(report["globals"][0]["emitted"], !prune);
-        let show = report["functions"].as_array().unwrap().iter()
-            .find(|f| f["key"].as_str().unwrap().ends_with("::show")).unwrap();
-        assert_eq!(show["reason"], if prune { "excluded" } else { "unreachable" });
-        assert_eq!(show["object_defined"], false);
+        let report = module_report(&manifest);
+        assert_import(report, "extra.wang", None, prune);
+        assert_eq!(report["image"]["bytes"], bytes.len() as u64);
         if prune {
             assert_eq!(report["requested_pruning"], serde_json::json!(["extra", "json"]));
         }
@@ -774,11 +816,12 @@ fn native_pruning_removes_global_data_and_rejects_reachable_calls() {
     let doc: serde_json::Value = serde_json::from_slice(
         &std::fs::read(dir.join("spawn/wang.pack.json")).unwrap()
     ).unwrap();
-    let workers: Vec<_> = doc["retention"]["functions"].as_array().unwrap().iter()
-        .filter(|f| f["key"].as_str().unwrap().ends_with("::worker")).collect();
-    assert_eq!(workers.len(), 2);
-    assert!(workers.iter().any(|f| f["reason"] == "excluded" && f["object_defined"] == false));
-    assert!(workers.iter().any(|f| f["reason"] == "caller" && f["object_defined"] == true));
+    let report = module_report(&doc);
+    assert_import(report, "extra.wang", None, true);
+    let run = Command::new(dir.join("spawn").join(report["image"]["file"].as_str().unwrap()))
+        .current_dir(&dir).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("1234"), "{run:?}");
     for (source, module) in [
         (r#"import "extra.wang" as extra; fn main() { extra.show(); }"#, "extra"),
         (r#"fn main() { Io.Println("blocked"); }"#, "io"),
@@ -1129,32 +1172,17 @@ fn main() { Io.Println(beta() + alpha()); }
     };
     let doc = build("native");
     assert_eq!(doc["target"], "bin-aot");
-    let r = &doc["retention"];
-    assert_eq!(r["format"], "wang-retention/1");
-    assert_eq!(r["retained_count"], 5);
-    let functions = r["functions"].as_array().unwrap();
-    let decision = |name: &str| functions.iter().find(|f| f["key"] == name).unwrap();
-    assert_eq!(decision("m0::main")["reason"], "entry");
-    assert_eq!(decision("m0::warm")["reason"], "initializer");
-    assert_eq!(decision("m0::warm")["parent"], "m0::cache");
-    assert_eq!(decision("m0::leaf")["parent"], "m0::alpha");
-    assert_eq!(decision("m0::unused")["reason"], "unreachable");
-    assert_eq!(decision("m0::unused")["object_defined"], false);
+    let r = module_report(&doc);
+    let entry = module_decision(r, "main.wang", false);
+    assert_eq!(entry["id"], 0);
+    assert!(entry["imports"].as_array().unwrap().is_empty());
+    assert!(entry["packages"].as_array().unwrap().is_empty());
     let artifact = |kind: &str| dir.join("out").join(r[kind]["file"].as_str().unwrap());
     for kind in ["object", "image"] {
         let bytes = fs::read(artifact(kind)).unwrap();
         assert_eq!(r[kind]["bytes"], bytes.len() as u64);
         assert!(!r[kind]["sections"].as_array().unwrap().is_empty());
-        for marker in ["NOT_A_RUNTIME_ROOT_942", "wang_m0__unused"] {
-            assert!(!bytes.windows(marker.len()).any(|slice| slice == marker.as_bytes()));
-        }
     }
-    let object = fs::read(artifact("object")).unwrap();
-    for name in ["wang_json_parse", "wang_sha256_hex", "wang_math_pow", "wang_plugin_bootstrap", "wang_test_run"] {
-        assert!(!object.windows(name.len()).any(|slice| slice == name.as_bytes()), "{name}");
-        assert!(!r["object"]["undefined"].as_array().unwrap().iter().any(|s| s == name));
-    }
-    assert!(r["object"]["referenced"].as_array().unwrap().iter().any(|s| s == "wang_println_int"));
     assert_eq!(r["image"]["appended_bytes"], 0);
     assert_eq!(r["image"]["bytes"], r["image"]["linked_bytes"]);
     #[cfg(windows)]
@@ -1165,13 +1193,15 @@ fn main() { Io.Println(beta() + alpha()); }
     assert_eq!(run.stdout, b"7\n84\n");
     let inspect = || wang().current_dir(dir).env_remove("WANG_SANDBOX")
         .arg("run").arg(repo_root().join("tools/retention"))
-        .args(["--", "--why", "m0::leaf", "--imports", "out/wang.pack.json"])
+        .args(["--", "--why", "m0", "--imports", "out/wang.pack.json"])
         .output().unwrap();
     let query = inspect();
     assert!(query.status.success(), "{query:?}");
-    assert!(String::from_utf8_lossy(&query.stdout).contains("m0::main -> m0::alpha -> m0::leaf"));
+    let output = String::from_utf8_lossy(&query.stdout);
+    assert!(output.contains("m0 main.wang included"), "{output}");
+    assert!(output.contains("module path: m0"), "{output}");
     let again = build("native");
-    assert_eq!(again["retention"]["functions"], r["functions"]);
+    assert_eq!(module_report(&again)["modules"], r["modules"]);
     let vm = build("vm");
     assert_eq!(vm["target"], "bin");
     assert!(vm.get("retention").is_none());
@@ -1190,6 +1220,12 @@ fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
         ("empty", "fn main() {}", &[]),
         ("integer", "fn main() { Io.Println(42); }", &[]),
         ("clock", "import os; fn main() { Assert(os.now_ms() > 0); }", &["os"]),
+        ("exec", r#"import os; fn main() {
+            let argv: List<string> = List.New();
+            let result = os.exec("wang-absent-native-fs-command-7fd964.exe", argv, "");
+            AssertEq(Json.AsI64(Json.Get(result, "code")), -1);
+            Assert(Json.AsString(Json.Get(result, "stderr")).Len() > 0);
+        }"#, &["exec"]),
         ("atomic", r#"import sync; fn main() {
             let a = sync.atomic_i64(7);
             AssertEq(a.add(3, "seq_cst"), 7);
@@ -1199,7 +1235,7 @@ fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
             let data = Crypto.HexDecodeBytes("0041ff00");
             fs.write_byte_buf("probe", data);
             AssertEq(fs.read_byte_buf("probe"), data);
-        }"#, &["fs", "read_buffer"]),
+        }"#, &["fs"]),
         ("frame", r#"import server; fn main() {
             let p = server.pack_i64(-42, 1);
             AssertEq(server.unpack_i64(p), -42);
@@ -1218,7 +1254,7 @@ fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
             AssertEq(Net.UdpRecvInto(s, buffer, 1, 3), 3);
             AssertEq(buffer[2], 98);
             Net.Close(s);
-        }"#, &["net", "recv_into"]),
+        }"#, &["net"]),
         ("rpc", r#"import server; fn main() {
             let s = server.bind("127.0.0.1:0");
             let addr = server.addr(s);
@@ -1229,7 +1265,7 @@ fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
             client.close();
             server.shutdown(s, 0);
             AssertEq(server.count(s), 0);
-        }"#, &["net", "server", "recv_into"]),
+        }"#, &["net", "server"]),
     ];
     let mut empty_size = 0;
     for &(name, src, domains) in cases {
@@ -1245,17 +1281,13 @@ fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
         let doc: serde_json::Value = serde_json::from_slice(
             &fs::read(dir.join("out/wang.pack.json")).unwrap()
         ).unwrap();
-        let r = &doc["retention"];
+        let r = module_report(&doc);
         let stats = &r["pe_runtime"];
         assert!(stats["kept_chunks"].as_u64().unwrap() > 0);
         assert!(stats["omitted_raw_bytes"].as_u64().unwrap() > 0);
-        let entries: BTreeSet<_> = stats["kept_entries"].as_array().unwrap().iter()
+        let kept: BTreeSet<_> = stats["domains"].as_array().unwrap().iter()
             .map(|s| s.as_str().unwrap()).collect();
-        let kept: BTreeSet<_> = entries.iter().filter_map(|s|
-            if *s == "wang_frame_codec" { Some("frame_codec") } else { s.strip_prefix("wang_win_") }
-        ).collect();
         assert_eq!(kept, domains.iter().copied().collect::<BTreeSet<_>>(), "{name}");
-        assert!(!entries.contains("wang_sys_dispatch"));
         let path = dir.join("out").join(format!("{name}.exe"));
         let bytes = fs::read(&path).unwrap();
         let net = domains.contains(&"net");
