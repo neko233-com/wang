@@ -477,6 +477,17 @@ mod tests {
     }
 
     #[test]
+    fn enum_member_references_are_qualified_by_type() {
+        let src = "enum A { Ready = 1 } enum B { Ready = 1 } fn f() -> B { return B.Ready; }";
+        let idx = Index::new(src).unwrap();
+        let use_at = src.rfind("Ready").unwrap();
+        let variant = idx.query(use_at, None).unwrap();
+        assert_eq!(variant.kind, "variant");
+        assert_eq!(variant.offsets, vec![src.find("B { Ready").unwrap() + 4, use_at]);
+        assert_eq!(idx.query(src.find("Ready").unwrap(), None).unwrap().offsets.len(), 1);
+    }
+
+    #[test]
     fn typed_member_and_forward_call() {
         let src = "class A { n: int; } class B { n: int; } fn f(a: A) { g(a.n); } fn g(n: int) {}";
         let idx = Index::new(src).unwrap();

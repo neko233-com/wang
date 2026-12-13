@@ -323,7 +323,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => ClTy::I64,
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
         t if drop_op(t).is_some() => ClTy::I64,
@@ -375,7 +375,7 @@ fn c_type_for(ty: &Type) -> Result<&'static str, String> {
     Ok(match ty {
         Type::Void => "void",
         Type::Bool => "int8_t",
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => "int64_t",
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => "int64_t",
         Type::Float(_) | Type::LitFloat(_) => "double",
         Type::Str | Type::Ptr | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
         other if is_handle_type(other) => "int64_t",
@@ -2081,6 +2081,12 @@ impl<'a> AotCompiler<'a> {
             ExprKind::Await(_) => Err("AOT does not support `await` yet".to_string()),
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
             ExprKind::Field { base, name } => {
+                if let Some(Res::EnumVariant { module, value }) = self.program.resolutions.get(expr.id as usize) {
+                    if let Some(name) = self.pruned_modules.get(module) {
+                        return Err(format!("AOT: module `{name}` is pruned from the product; enum constant cannot be compiled"));
+                    }
+                    return Ok(builder.ins().iconst(types::I64, *value));
+                }
                 if let Some(Res::Global { module, name }) = self.program.resolutions.get(expr.id as usize) {
                     let address = self.global_address(builder, &format!("m{module}::{name}"))?;
                     let ct = cl_type(&ty)?.ok_or("void global")?;
@@ -3751,8 +3757,8 @@ impl<'a> AotCompiler<'a> {
             (Type::Float(_) | Type::LitFloat(_), false) => self.runtime.print_float,
             (Type::Bool, true) => self.runtime.println_bool,
             (Type::Bool, false) => self.runtime.print_bool,
-            (Type::Int(_) | Type::UInt(_) | Type::LitInt(_), true) => self.runtime.println_int,
-            (Type::Int(_) | Type::UInt(_) | Type::LitInt(_), false) => self.runtime.print_int,
+            (Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_), true) => self.runtime.println_int,
+            (Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_), false) => self.runtime.print_int,
             _ => {
                 return Err(format!(
                     "AOT `{}` does not support argument type `{}`",
@@ -3985,6 +3991,7 @@ impl<'a> AotCompiler<'a> {
         to: &Type,
     ) -> Result<Value, String> {
         match (from, to) {
+            (Type::Enum(a), Type::Enum(b)) if a == b => Ok(value),
             (_, Type::Float(_) | Type::LitFloat(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => Ok(value),
                 Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => {
@@ -4103,7 +4110,7 @@ impl<'a> AotCompiler<'a> {
             }
             Type::Bool => self.runtime.str_from_bool,
             Type::Float(_) | Type::LitFloat(_) => self.runtime.str_from_float,
-            Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => self.runtime.str_from_int,
+            Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => self.runtime.str_from_int,
             _ => return Err(format!("AOT cannot interpolate value of type `{}`", ty)),
         };
         let value = if matches!(ty, Type::Bool) {

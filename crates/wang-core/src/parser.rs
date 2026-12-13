@@ -582,7 +582,9 @@ impl Parser {
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let (variant_name, variant_span) = self.expect_ident("enum variant name");
-            if self.at(&TokenKind::Comma) || self.at(&TokenKind::RBrace) {
+            let value = if self.eat(&TokenKind::Eq).is_some() {
+                self.parse_enum_value()
+            } else {
                 self.error(
                     variant_span,
                     format!(
@@ -590,10 +592,6 @@ impl Parser {
                         variant_name, variant_name
                     ),
                 );
-            }
-            let value = if self.eat(&TokenKind::Eq).is_some() {
-                self.parse_enum_value()
-            } else {
                 0
             };
             variants.push(EnumVariant {

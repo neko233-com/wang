@@ -459,7 +459,12 @@ impl<H: Host> Vm<H> {
             let default = default_value(&global.ty);
             if preserve_hot && global.hot {
                 if let Some(old) = preserved.get(key) {
-                    match migrate_hot_value(&project, &global.ty, old, &global.name) {
+                    let migrated = match old_project.as_deref() {
+                        Some(previous) => check_hot_enum(previous, &project, key, &global.ty, old)
+                            .and_then(|()| migrate_hot_value(&project, &global.ty, old, &global.name)),
+                        None => Err("missing prior hot state".to_string()),
+                    };
+                    match migrated {
                         Ok(migrated) => {
                             globals.insert(key.clone(), migrated);
                             preserved_keys.push(key.clone());
@@ -1379,6 +1384,9 @@ impl<H: Host> Vm<H> {
             }
             ExprKind::Field { base, name } => {
                 let res = self.resolution(expr.id);
+                if let Res::EnumVariant { value, .. } = &res {
+                    return Ok(Value::Int(*value));
+                }
                 if let Res::Global { module, name } = res {
                     let key = format!("m{}::{}", module, name);
                     return self.globals.get(&key).cloned().ok_or_else(|| {
@@ -1891,7 +1899,7 @@ fn checked_any_cast(
             _ => false,
         },
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
-        Type::Enum(_) => matches!(value, Value::Int(_) | Value::UInt(_)),
+        Type::Enum(_) => false, // an erased integer cannot prove its original enum identity
         Type::Struct(key) => match &value {
             Value::Obj(obj) => {
                 let obj = obj.borrow();
@@ -1957,6 +1965,33 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
+// An enum occupies an integer slot. Consult both declaration tables before
+// migrating a hot scalar so a renamed or recycled code cannot change meaning.
+fn check_hot_enum(
+    previous: &CheckedProject,
+    next: &CheckedProject,
+    key: &str,
+    ty: &Type,
+    value: &Value,
+) -> Result<(), String> {
+    let prior = previous.globals.get(key).map(|g| &g.ty);
+    match (prior, ty, value) {
+        (Some(Type::Enum(a)), Type::Enum(b), Value::Int(code)) => {
+            if let (Some(old), Some(new)) = (previous.enums.get(a), next.enums.get(b)) {
+                if old.name == new.name && previous.modules[old.module].path == next.modules[new.module].path
+                    && old.variants.iter().find(|v| v.value == *code)
+                        .and_then(|v| new.variant(&v.name)).is_some_and(|v| v.value == *code)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        (Some(Type::Enum(_)), _, _) | (_, Type::Enum(_), _) => {}
+        _ => return Ok(()),
+    }
+    Err(format!("`{key}`: incompatible hot enum type or variant"))
+}
+
 /// Migrate a preserved hot value onto the v2 schema.
 ///
 /// Returns the migrated value on success. `Err` names the exact incompatible
@@ -1970,6 +2005,8 @@ fn migrate_hot_value(
 ) -> Result<Value, String> {
     match (ty, old) {
         (Type::Bool, Value::Bool(_)) => Ok(old.clone()),
+        (Type::Enum(key), Value::Int(code)) if project.enums.get(key)
+            .is_some_and(|def| def.variants.iter().any(|v| v.value == *code)) => Ok(old.clone()),
         (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
         (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
         (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
@@ -2063,6 +2100,9 @@ fn migrate_object(
         let migrated = match old.get(name) {
             Some(old_field) => {
                 migrate_hot_value(project, fty, old_field, &format!("{path}.{name}"))?
+            }
+            None if matches!(fty, Type::Enum(_)) => {
+                return Err(format!("`{path}.{name}`: a new enum field has no implicit default"));
             }
             None => field_default(fty, annos, &format!("{path}.{name}"))?,
         };

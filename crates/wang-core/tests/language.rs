@@ -15,6 +15,56 @@ fn run_source(source: &str) -> (i32, String) {
 }
 
 #[test]
+fn closed_enums_reject_invalid_declarations_and_uses() {
+    for source in [
+        "enum Empty {}",
+        "enum E { A }",
+        "enum E { A = 1, A = 2 }",
+        "enum E { A = 1, B = 1 }",
+        "enum E { A = 1 } class E { value: int; }",
+        "enum E { A = 1 } interface E {}",
+        "enum E { A = 1 } var e: E;",
+        "enum E { A = 1 } var e: E = 1;",
+        "enum E { A = 1 } var e: E = E.Missing;",
+        "enum E { A = 1 } var e: E = E.A.A;",
+        "enum E { A = 1 } var n: int = E.A + 1;",
+        "enum E { A = 1 } enum F { A = 1 } var e: E = F.A;",
+        "enum E { A = 1 } enum F { A = 1 } var same: bool = E.A == F.A;",
+        "enum E { A = 1 } fn forged(x: any) -> E { return x as E; }",
+    ] {
+        let files = [("main.wang".to_string(), format!("{source}\nfn main() {{}}"))];
+        assert!(build_sources("main.wang", &files).is_err(), "{source}");
+    }
+    for body in ["let a = other.hidden.One;", "let a: other.hidden = other.Read();"] {
+        let files = [
+            ("main.wang".to_string(), format!("import \"other.wang\" as other; fn main() {{ {body} }}")),
+            ("other.wang".to_string(), "enum hidden { One = 1 } pub fn Read() -> hidden { return hidden.One; }".to_string()),
+        ];
+        let err = build_sources("main.wang", &files).unwrap_err();
+        assert!(err.iter().any(|d| d.message.contains("private")), "{err:?}");
+    }
+}
+
+#[test]
+fn hot_enum_preserves_member_identity_or_rolls_back() {
+    let build_state = |declaration: &str, init: &str| {
+        let source = format!("{declaration} hot var state: State = State.{init}; fn main() {{ Io.Println(state); }}");
+        build_sources("main.wang", &[("main.wang".to_string(), source)]).unwrap()
+    };
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(build_state("enum State { Ready = 1 }", "Ready"), false).unwrap();
+    vm.load(build_state("enum State { Added = 2, Ready = 1 }", "Added"), true).unwrap();
+    for (declaration, init) in [
+        ("enum State { Removed = 1 }", "Removed"),
+        ("enum State { Ready = 2 }", "Ready"),
+    ] {
+        assert!(vm.load(build_state(declaration, init), true).is_err());
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().take_out(), "1\n");
+    }
+}
+
+#[test]
 fn class_fields_accept_semicolon_terminators() {
     let source = r#"
 class Player {

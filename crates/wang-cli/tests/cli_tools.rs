@@ -70,6 +70,32 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
 }
 
 #[test]
+fn enum_constants_cross_module_and_backend_boundaries() {
+    let project = AppScratch(scratch("enum_constants"));
+    let dir = &project.0;
+    std::fs::write(dir.join("states.wang"), r#"
+pub fn Echo(value: State) -> State { return value; }
+pub enum State { Error = -7, Ready = 12 }
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "states.wang" as states;
+var current: states.State = states.State.Ready;
+class Job { state: states.State; }
+fn reset() -> local { return local.New; }
+enum local { New = 5, Old = 6, }
+fn main() {
+    let job = new Job { state: states.Echo(current) };
+    Io.Println(job.state);
+    job.state = states.State.Error;
+    Io.Println(job.state == states.State.Error);
+    Io.Println(ToString(states.Echo(job.state)));
+    Io.Println(reset());
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"12\ntrue\n-7\n5\n");
+}
+
+#[test]
 fn imported_global_writes_and_ordered_snapshots() {
     let project = AppScratch(scratch("global_order"));
     let dir = &project.0;

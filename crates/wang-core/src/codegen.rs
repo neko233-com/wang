@@ -293,6 +293,15 @@ fn local(name: &str) -> String {
     format!("v_{}", sanitize(name))
 }
 
+fn cpp_integer(value: i64) -> String {
+    // The positive token in -9223372036854775808 does not fit signed C++17.
+    if value == i64::MIN {
+        "WValue::integer(INT64_MIN)".to_string()
+    } else {
+        format!("WValue::integer({value})")
+    }
+}
+
 fn global_name(key: &str) -> String {
     format!("g_{}", sanitize(key))
 }
@@ -1221,7 +1230,7 @@ static int wang_plugin_bootstrap() {
 
     fn expr(&mut self, expr: &Expr) -> Result<String, String> {
         Ok(match &expr.kind {
-            ExprKind::Int(v) => format!("WValue::integer({})", v),
+            ExprKind::Int(v) => cpp_integer(*v),
             ExprKind::Float(v) => format!("WValue::floating({:?})", v),
             ExprKind::Bool(v) => format!("WValue::boolean({})", v),
             ExprKind::BytesLit(bytes) => {
@@ -1251,7 +1260,7 @@ static int wang_plugin_bootstrap() {
                 ),
                 _ => local(name),
             },
-            ExprKind::EnumVariant { value, .. } => format!("WValue::int({})", value),
+            ExprKind::EnumVariant { value, .. } => cpp_integer(*value),
             ExprKind::Await(inner) => self.expr(inner)?,
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.expr(inner)?;
@@ -1279,6 +1288,7 @@ static int wang_plugin_bootstrap() {
             ExprKind::Call { callee, args } => self.call(expr.id, callee, args)?,
             ExprKind::Field { base, name } => {
                 match self.program.resolutions.get(expr.id as usize) {
+                    Some(Res::EnumVariant { value, .. }) => cpp_integer(*value),
                     Some(Res::Global { module, name }) => {
                         global_name(&format!("m{}::{}", module, name))
                     }

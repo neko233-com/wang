@@ -1,0 +1,17 @@
+fn is_playing(state: PlayerState) -> bool {
+    return state == PlayerState.Playing;
+}
+
+enum PlayerState {
+    Offline = -1,
+    Ready = 0,
+    Playing = 1,
+}
+
+var current: PlayerState = PlayerState.Offline;
+
+fn main() {
+    Io.Println(current);
+    current = PlayerState.Playing;
+    Io.Println(is_playing(current));
+}

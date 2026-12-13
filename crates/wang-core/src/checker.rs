@@ -212,6 +212,8 @@ pub struct GlobalDef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Res {
     None,
+    /// A type-qualified constant. Its qualifier is not a runtime expression.
+    EnumVariant { module: usize, value: i64 },
     Fn {
         module: usize,
         name: String,
@@ -554,6 +556,13 @@ impl Checker {
             .flat_map(|m| m.ast.items.iter().cloned().map(move |i| (m.id, i)))
             .collect();
 
+        // Enum types must be available to every signature, including
+        // interfaces and declarations in modules loaded before the owner.
+        for (mid, item) in &items {
+            if let Item::Enum(decl) = item {
+                self.register_enum(*mid, decl.clone());
+            }
+        }
         for (mid, item) in &items {
             self.index_extensions(*mid, item);
             if let Item::Interface(decl) = item {
@@ -571,7 +580,7 @@ impl Checker {
         for (mid, item) in items {
             match item {
                 Item::Struct(decl) => self.register_struct(mid, decl),
-                Item::Enum(decl) => self.register_enum(mid, decl),
+                Item::Enum(_) => {}
                 Item::Fn(decl) => self.register_fn(mid, decl),
                 Item::Interface(_) => {}
                 Item::Global(decl) => self.register_global(mid, decl),
@@ -592,6 +601,9 @@ impl Checker {
                 format!("duplicate type `{}` in this module", decl.name),
             );
             return;
+        }
+        if decl.variants.is_empty() {
+            self.error(module, decl.span, "an enum must declare at least one variant");
         }
         let mut seen_names = std::collections::HashSet::new();
         let mut seen_values = std::collections::HashSet::new();
@@ -628,28 +640,42 @@ impl Checker {
         );
     }
 
-    fn check_enum_access(
-        &mut self,
-        e: &EnumDef,
-        variant: &str,
-        _base_span: Span,
-        variant_span: Span,
-    ) -> Type {
-        if e.variant(variant).is_some() {
-            Type::Enum(e.key.clone())
-        } else {
-            self.error(
-                e.module,
-                variant_span,
-                format!("enum `{}` has no variant `{}`", e.name, variant),
-            );
-            Type::Error
+    fn resolve_enum_variant(&mut self, expr: &Expr, base: &Expr, member: &str) -> Option<Type> {
+        let module = self.current_module;
+        let (owner, name) = match &base.kind {
+            ExprKind::Ident(name) if !self.is_local(name)
+                && self.lookup_global(module, name).is_none()
+                && !self.modules[module].aliases.contains_key(name) => (module, name),
+            ExprKind::Field { base: qualifier, name } => {
+                let ExprKind::Ident(alias) = &qualifier.kind else { return None };
+                if self.is_local(alias) {
+                    return None;
+                }
+                let owner = *self.modules[module].aliases.get(alias)?;
+                if self.lookup_global(owner, name).is_some() {
+                    return None;
+                }
+                (owner, name)
+            }
+            _ => return None,
+        };
+        let key = format!("m{owner}::{name}");
+        let def = self.enums.get(&key)?;
+        if owner != module && !def.is_pub {
+            self.error(module, expr.span, format!("enum `{name}` is private"));
+            return Some(Type::Error);
         }
+        let Some(value) = def.variant(member).map(|v| v.value) else {
+            self.error(module, expr.span, format!("enum `{name}` has no variant `{member}`"));
+            return Some(Type::Error);
+        };
+        self.set_res(expr.id, Res::EnumVariant { module: owner, value });
+        Some(Type::Enum(key))
     }
 
     fn register_interface(&mut self, module: usize, decl: InterfaceDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.interfaces.contains_key(&key) || self.structs.contains_key(&key) {
+        if self.enums.contains_key(&key) || self.interfaces.contains_key(&key) || self.structs.contains_key(&key) {
             self.error(
                 module,
                 decl.span,
@@ -747,7 +773,7 @@ impl Checker {
 
     fn prefill_struct_skeleton(&mut self, module: usize, decl: &StructDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.structs.contains_key(&key) {
+        if self.enums.contains_key(&key) || self.structs.contains_key(&key) {
             return;
         }
         self.structs.insert(
@@ -1120,6 +1146,7 @@ impl Checker {
     fn defaultable(&mut self, ty: &Type, module: usize, span: Span) {
         match ty {
             Type::Void | Type::Error => {}
+            Type::Enum(_) => self.error(module, span, "an enum global needs an initializer"),
             Type::Struct(_) => {
                 self.error(
                     module,
@@ -1427,17 +1454,8 @@ impl Checker {
                     builtin
                 } else {
                     let key = format!("m{}::{}", module, name);
-                    if let Some(e) = self.enums.get(&key) {
-                        return if e.is_pub {
-                            Type::Enum(key)
-                        } else {
-                            self.error(
-                                module,
-                                tr.span,
-                                format!("enum `{}` is private", name),
-                            );
-                            Type::Error
-                        };
+                    if self.enums.contains_key(&key) {
+                        return Type::Enum(key);
                     }
                     if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
@@ -1968,15 +1986,12 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(e, callee, args),
             ExprKind::Field { base, name } => {
-                let expr_id = e.id;
+                if let Some(ty) = self.resolve_enum_variant(e, base, name) {
+                    return ty;
+                }
                 if let ExprKind::Ident(alias) = &base.kind {
                     if !self.is_local(alias) {
                         if let Some(&target) = self.modules[module].aliases.get(alias) {
-                            let enum_key = format!("m{}::{}", target, name);
-                            if let Some(def) = self.enums.get(&enum_key).cloned() {
-                                let span = def.span;
-                                return self.check_enum_access(&def, name, span, span);
-                            }
                             let key = format!("m{}::{}", target, name);
                             if let Some(g) = self.globals.get(&key).cloned() {
                                 if !g.is_pub {
@@ -2005,28 +2020,6 @@ impl Checker {
                     }
                 }
                 let base_ty = self.check_expr(base, None);
-                if let Type::Enum(enum_key) = &base_ty {
-                    if let Some(e) = self.enums.get(enum_key) {
-                        let Some(variant_def) = e.variant(name) else {
-                            self.error(
-                                e.module,
-                                e.span,
-                                format!("enum `{}` has no variant `{}`", e.name, name),
-                            );
-                            return Type::Error;
-                        };
-                        let derived = Expr {
-                            id: expr_id,
-                            kind: ExprKind::EnumVariant {
-                                enum_key: e.key.clone(),
-                                variant: name.clone(),
-                                value: variant_def.value,
-                            },
-                            span: e.span,
-                        };
-                        return self.check_expr(&derived, expected);
-                    }
-                }
                 if let Type::Struct(key) = &base_ty {
                     if let Some(field) = self
                         .lookup_struct(key)
@@ -2054,11 +2047,12 @@ impl Checker {
                 Type::Error
             }
             ExprKind::EnumVariant { enum_key, variant, value } => {
-                if let Some(def) = self.enums.get(enum_key) {
-                    let _ = (def, variant, value);
-                    self.set_type(e.id, Type::Enum(enum_key.clone()));
+                if self.enums.get(enum_key).and_then(|def| def.variant(variant))
+                    .is_some_and(|v| v.value == *value)
+                {
                     Type::Enum(enum_key.clone())
                 } else {
+                    self.error(module, e.span, "invalid enum constant");
                     Type::Error
                 }
             }
@@ -3877,6 +3871,11 @@ fn assignable(from: &Type, to: &Type) -> bool {
 fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
+    }
+    // Dynamic values do not carry an enum identity. Do not let an
+    // arbitrary integer become a nominal variant via `any`.
+    if matches!(to, Type::Enum(_)) {
+        return false;
     }
     // An explicit cast is the only way out of `any`; it is checked at runtime.
     if matches!(from, Type::Any | Type::TypeParam) || matches!(to, Type::Any | Type::TypeParam) {

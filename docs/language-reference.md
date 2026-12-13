@@ -104,6 +104,7 @@ let shader = r"vec3 p = position;";
 | 关键字 | 语义 | 状态 |
 |---|---|---|
 | `fn` | 声明函数 / 方法 | `[implemented]` |
+| `enum` | 显式整数枚举，见 §4.7 | `[partial]` 双后端待集中验收 |
 | `async` | 标记异步函数（顶层函数与类内方法均可） | `[implemented]`，见 §13 |
 | `await` | 异步求值表达式前缀，仅在 async 上下文合法 | `[implemented]`，见 §13 |
 | `struct` | 声明结构体（与 `class` 同一 AST 节点，兼容别名） | `[implemented]` |
@@ -130,7 +131,7 @@ let shader = r"vec3 p = position;";
 | `wang` | 协程启动关键字，固定组合为 `wang func fn(args);` | `[implemented]`（基础，见 §12） |
 | `readonly` | 只读字段修饰符（见 §5.4） | `[implemented]` |
 
-**不存在**的关键字：`match` `enum` `impl` `trait` `switch` `nil` `null` `self`。
+**不存在**的关键字：`match` `impl` `trait` `switch` `nil` `null` `self`。
 
 ## 4. 类型系统
 
@@ -290,25 +291,24 @@ AssertEq(saved[0], 0);
 ```
 - 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
 
-### 4.7 没有 `enum` 时怎么表达"固定几个选项"
-
-Wang 没有 `enum`/标签联合。要在编译期收窄取值，**只有一种推荐写法**：用 `int` 常量 + 具名函数做边界，不要用裸字符串分发。
+### 4.7 显式整数枚举 [partial]
 
 ```wang
-// 轴：0 = X, 1 = Y, 2 = Z
-fn axis_name(axis: int) -> string {
-    if (axis == 0) { return "x"; }
-    if (axis == 1) { return "y"; }
-    if (axis == 2) { return "z"; }
-    throw "axis out of range: " + int_text(axis);
+enum Axis { X = 0, Y = 1, Z = 2 }
+
+fn horizontal(axis: Axis) -> bool {
+    return axis == Axis.X;
 }
 
-fn axis_ok(axis: int) -> bool {
-    return axis >= 0 && axis <= 2;
+fn main() {
+    Io.Println(horizontal(Axis.X));
+    Io.Println(Axis.Z);
 }
 ```
 
-调用侧先 `axis_ok(a)` 再进入业务，越界在函数入口显式 `throw`。**代价要说清**：字符串轴名（`"x"`/`"y"`/`"z"`）没有编译期校验，拼错要到运行期才炸——这是当前没有 `enum` 的真实短板，不要用"约定"糊过去。
+每个成员必须显式指定整数，名称和值在同一枚举内均不能重复。成员之间用逗号，末尾逗号可省略。函数可以在枚举声明之前引用它。大写开头或显式 `pub` 的类型可从其他模块使用，例如 `let a: geom.Axis = geom.Axis.Y;`。
+
+同一枚举可用 `==` / `!=` 比较；不同枚举即使值相同也不能直接比较、赋值，不能直接传整数代替枚举。全局枚举变量必须初始化。上例预期输出 `true` 与 `2`，显示的是整数而非名称。热更保留标量枚举时，原类型、成员名和值必须一致，否则回滚。带数据的变体、模式穷尽检查和跨 FFI 传递不在此范围。
 
 ### 4.8 数值网格吸附的惯用写法
 
