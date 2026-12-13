@@ -42,7 +42,7 @@
 - `openspec new change <id>` → `openspec status --change <id>` → `openspec instructions <artifact> --change <id>` 。先写变更范围、设计、需求增量与任务；并行时明确文件归属及依赖。
 - 实施后执行 `openspec validate --all --strict` 和仓库质量门禁；证据齐全、评审通过后才 `openspec archive <id>`。
 - 这是开发流程，不是语言或运行时依赖。Cargo、Wang CLI、CI 和发布脚本不调用规格工具。
-- 脚手架仍使用 `wang new <dir> [--lib] [--template default|plugin]` 或 `wang init [dir] [--lib] [--template plugin]`。
+- `wang new <dir>` / `wang init [dir]` 可选 `--lib` 或 `--template default|plugin|extension`。`plugin` 是运行时热更模板，`extension` 为[Wang 语言扩展包](docs/language-extensions.md)（已写待验）。
 
 ## 改动纪律
 

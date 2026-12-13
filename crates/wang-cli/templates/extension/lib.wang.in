@@ -1,0 +1,5 @@
+// The first parameter receives the value to the left of the dot.
+@extension("Wrap")
+pub fn wrap_text(text: string, left: string, right: string) -> string {
+    return left + text + right;
+}

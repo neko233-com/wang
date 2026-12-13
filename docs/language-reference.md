@@ -1011,6 +1011,8 @@ fn main() {
 
 解析顺序：内置方法 → 结构体 / 接口方法 → 扩展函数。当前模块优先；其他模块的扩展必须是 `pub`；同优先级多个候选报歧义。没有 `extend Type { ... }` 声明块。
 
+**显式语言扩展插件（已写待验）**：`@extension("Wrap") pub fn wrap_text(text: string, left: string, right: string) -> string` 让直接导入该包的文件可以写 `"Wang".Wrap("[", "]")`。原函数仍可写为 `labels.wrap_text("Wang", "[", "]")`。不传别名的 `@extension` 使用函数名。仅显式扩展要求直接导入；普通 UFCS 的规则不变。见[扩展包开发](language-extensions.md)。
+
 ### 17.2 集合查询
 
 `Array<T>` / `List<T>` 支持：

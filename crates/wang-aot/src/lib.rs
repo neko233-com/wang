@@ -2383,18 +2383,29 @@ impl<'a> AotCompiler<'a> {
         args: &[Expr],
     ) -> Result<Value, String> {
         match self.program.resolutions.get(call_expr.id as usize) {
-            Some(Res::Fn { module, name, .. }) => {
+            Some(res @ (Res::Fn { module, name, .. } | Res::Extension { module, name })) => {
+                // Extension aliases are resolved by the checker. Lower the actual
+                // function with its receiver evaluated exactly once before args.
+                let receiver = if matches!(res, Res::Extension { .. }) {
+                    let ExprKind::Field { base, .. } = &_callee.kind else {
+                        return Err("invalid AOT extension call".to_string());
+                    };
+                    Some(base.as_ref())
+                } else {
+                    None
+                };
+                let arity = args.len() + usize::from(receiver.is_some());
                 let key = format!("m{}::{}", module, name);
                 let (func_id, sig) = self
                     .funcs
                     .get(&key)
                     .cloned()
                     .ok_or_else(|| format!("AOT function `{}` was not compiled", key))?;
-                if sig.params.len() != args.len() {
+                if sig.params.len() != arity {
                     return Err(format!("AOT call arity mismatch for `{}`", key));
                 }
-                let mut values = Vec::with_capacity(args.len());
-                for (i, arg) in args.iter().enumerate() {
+                let mut values = Vec::with_capacity(arity);
+                for (i, arg) in receiver.into_iter().chain(args).enumerate() {
                     let v = self.expr(builder, state, arg)?;
                     let expected = sig
                         .params
@@ -4229,7 +4240,8 @@ fn collect_calls_block(block: &AstBlock, program: &CheckedProject, calls: &mut B
 fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSet<String>) {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
-            if let Some(Res::Fn { module, name, .. } | Res::FnRef { module, name }) =
+            if let Some(Res::Fn { module, name, .. } | Res::FnRef { module, name }
+                | Res::Extension { module, name }) =
                 program.resolutions.get(expr.id as usize)
             {
                 calls.insert(format!("m{}::{}", module, name));

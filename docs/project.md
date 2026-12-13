@@ -97,6 +97,7 @@ fn main() -> int {
 ```text
 wang new <path>                  # 默认最小工程（应用或 --lib 库包）
 wang new <path> --template plugin # 可运行热更插件工程
+wang new labels --template extension # Wang 语言扩展库（已写待验），见 language-extensions.md
 ```
 
 `plugin` 模板生成：

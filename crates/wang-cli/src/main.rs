@@ -270,8 +270,7 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         lib: bool,
-        /// Scaffold template: `default` (minimal package) or `plugin`
-        /// (runnable hot-reload plugin with tests and build hooks).
+        /// Template: default, plugin (hot reload), or extension (language methods).
         #[arg(long)]
         template: Option<String>,
     },
@@ -282,7 +281,7 @@ enum Command {
         path: PathBuf,
         #[arg(long)]
         lib: bool,
-        /// Scaffold template: `default` (minimal package) or `plugin`
+        /// Template: default, plugin (hot reload), or extension (language methods).
         #[arg(long)]
         template: Option<String>,
     },
@@ -1666,7 +1665,8 @@ fn cmd_new(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String>
     match template.unwrap_or("default") {
         "default" | "app" => scaffold_default(path, lib, false),
         "plugin" => scaffold_plugin(path, false),
-        other => Err(format!("unknown template `{other}`; use default or plugin")),
+        "extension" => scaffold_extension(path, false),
+        other => Err(format!("unknown template `{other}`; use default, plugin or extension")),
     }
 }
 
@@ -1681,7 +1681,8 @@ fn cmd_init(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String
     match template.unwrap_or("default") {
         "default" | "app" => scaffold_default(path, lib, true),
         "plugin" => scaffold_plugin(path, true),
-        other => Err(format!("unknown template `{other}`; use default or plugin")),
+        "extension" => scaffold_extension(path, true),
+        other => Err(format!("unknown template `{other}`; use default, plugin or extension")),
     }
 }
 
@@ -1774,6 +1775,44 @@ fn scaffold_default(path: &Path, lib: bool, allow_existing: bool) -> Result<(), 
     std::fs::write(path.join(".gitignore"), "/build/\n/dist/\n")
         .map_err(|e| format!("cannot write .gitignore: {}", e))?;
     println!("created {} at {}", if lib { "library" } else { "package" }, path.display());
+    Ok(())
+}
+
+/// A source extension is a regular library, not a runtime plugin host.
+fn scaffold_extension(path: &Path, allow_existing: bool) -> Result<(), String> {
+    use std::io::Write as _;
+    ensure_empty_target(path, allow_existing)?;
+    let name = package_name(path.file_name().and_then(|s| s.to_str()).unwrap_or("extension"));
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.wang\"\n\n[dependencies]\n"
+    );
+    let files = [
+        ("src/lib.wang", include_str!("../templates/extension/lib.wang.in")),
+        ("tests/lib.test.wang", include_str!("../templates/extension/lib.test.wang.in")),
+        ("wang.toml", manifest.as_str()),
+    ];
+    for (rel, _) in files {
+        let dest = path.join(rel);
+        if dest.try_exists().map_err(|e| e.to_string())? {
+            return Err(format!("refusing to overwrite {}", dest.display()));
+        }
+    }
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    let root = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    for dir in ["src", "tests"] {
+        let dest = path.join(dir);
+        std::fs::create_dir_all(&dest)
+            .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+        if std::fs::canonicalize(&dest).map_err(|e| e.to_string())? != root.join(dir) {
+            return Err(format!("extension directory redirected: {}", dest.display()));
+        }
+    }
+    for (rel, contents) in files {
+        let dest = path.join(rel);
+        std::fs::File::create_new(&dest).and_then(|mut file| file.write_all(contents.as_bytes()))
+            .map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    }
+    println!("created language extension {name} at {}", path.display());
     Ok(())
 }
 

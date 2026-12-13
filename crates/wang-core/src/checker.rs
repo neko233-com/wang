@@ -1,3 +1,5 @@
+mod extensions;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -454,6 +456,7 @@ pub fn check(
         types: vec![Type::Void; total],
         resolutions: vec![Res::None; total],
         functions: HashMap::new(),
+        extensions: HashMap::new(),
         structs: HashMap::new(),
         interfaces: HashMap::new(),
         enums: HashMap::new(),
@@ -485,6 +488,7 @@ struct Checker {
     types: Vec<Type>,
     resolutions: Vec<Res>,
     functions: HashMap<String, FnDef>,
+    extensions: HashMap<String, Vec<extensions::Candidate>>,
     structs: HashMap<String, StructDef>,
     interfaces: HashMap<String, InterfaceDef>,
     enums: HashMap<String, EnumDef>,
@@ -551,6 +555,7 @@ impl Checker {
             .collect();
 
         for (mid, item) in &items {
+            self.index_extensions(*mid, item);
             if let Item::Interface(decl) = item {
                 self.register_interface(*mid, decl.clone());
             }
@@ -2792,38 +2797,10 @@ impl Checker {
         call: &Expr,
     ) -> Option<Type> {
         let module = self.current_module;
-        let mut local = Vec::new();
-        let mut imported = Vec::new();
-        for f in self.functions.values() {
-            if f.name != name || f.params.is_empty() {
-                continue;
-            }
-            let key_parts = f.key.split("::").count();
-            if key_parts != 2 {
-                continue;
-            }
-            if !assignable(recv, &f.params[0].1) {
-                continue;
-            }
-            if f.module == module {
-                local.push(f.clone());
-            } else if f.is_pub {
-                imported.push(f.clone());
-            }
-        }
-        let candidates = if !local.is_empty() { local } else { imported };
-        let f = match candidates.len() {
-            0 => return None,
-            1 => candidates.into_iter().next().unwrap(),
-            _ => {
-                self.error(
-                    module,
-                    span,
-                    format!(
-                        "ambiguous extension method `{}` for type `{}`: multiple candidates",
-                        name, recv
-                    ),
-                );
+        let f = match self.extension_target(recv, name) {
+            Ok(target) => target?,
+            Err(message) => {
+                self.error_code(module, span, "E_EXTENSION_AMBIGUOUS", message);
                 return Some(Type::Error);
             }
         };

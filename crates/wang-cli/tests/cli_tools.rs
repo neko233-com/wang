@@ -35,6 +35,125 @@ impl Drop for AppScratch {
     }
 }
 
+/// Compare the interpreter, a source archive and an explicit native program.
+/// Do not let an auto fallback or a runtime plugin mask missing AOT support.
+fn compare_extension_app(dir: &Path, expected: &[u8]) -> serde_json::Value {
+    let invoke = |args: &[&str]| {
+        let out = wang().current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    };
+    assert_eq!(invoke(&["run", "main.wang"]), expected);
+    invoke(&["build-lib", "main.wang", "-o", "probe.wanglib"]);
+    assert_eq!(invoke(&["run", "probe.wanglib"]), expected);
+    invoke(&["build-bin", "main.wang", "--backend=native", "--no-plugins", "-o", "out"]);
+    let doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("out/wang.pack.json")).unwrap()
+    ).unwrap();
+    let file = doc["retention"]["image"]["file"].as_str().unwrap();
+    let native = Command::new(dir.join("out").join(file))
+        .current_dir(dir).output().unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(native.stdout, expected);
+    doc
+}
+
+#[test]
+fn source_extension_template_and_native_edges() {
+    use std::fs;
+    let project = AppScratch(scratch("extension"));
+    let dir = &project.0;
+    let invoke = |args: &[&str]| wang().current_dir(dir).args(args).output().unwrap();
+    for args in [
+        &["new", "labels", "--template", "extension"][..],
+        &["test", "labels"],
+        &["init", "alternate", "--template", "extension"],
+    ] {
+        let out = invoke(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    fs::create_dir_all(dir.join("protected/src")).unwrap();
+    fs::write(dir.join("protected/src/lib.wang"), "keep").unwrap();
+    assert!(!invoke(&["init", "protected", "--template", "extension"]).status.success());
+    assert_eq!(fs::read_to_string(dir.join("protected/src/lib.wang")).unwrap(), "keep");
+    assert!(!dir.join("protected/wang.toml").exists());
+
+    fs::write(dir.join("wang.toml"), r#"[package]
+name = "probe"
+entry = "main.wang"
+[dependencies]
+labels = { path = "labels" }
+"#).unwrap();
+    let lib = dir.join("labels/src/lib.wang");
+    let source = fs::read_to_string(&lib).unwrap();
+    fs::write(lib, format!("{source}\n@extension\npub fn unused(x: string) -> string {{ return x; }}\n")).unwrap();
+    fs::write(dir.join("main.wang"), r#"
+import labels as tags;
+var trace: string = "";
+fn mark(x: string) -> string { trace = trace + x; return x; }
+fn main() {
+    Io.Println(mark("X").Wrap(mark("L"), mark("R")).Wrap("[", "]"));
+    Io.Println(trace);
+}
+"#).unwrap();
+    let doc = compare_extension_app(dir, b"[LXR]\nXLR\n");
+    let funcs = doc["retention"]["functions"].as_array().unwrap();
+    let reason = |suffix: &str| funcs.iter()
+        .find(|f| f["key"].as_str().unwrap().ends_with(suffix)).unwrap()["reason"].clone();
+    assert_eq!(reason("::wrap_text"), "caller");
+    assert_eq!(reason("::unused"), "unreachable");
+}
+
+#[test]
+fn explicit_extensions_are_scoped_and_ambiguous_calls_are_actionable() {
+    use std::fs;
+    let project = AppScratch(scratch("extension-scope"));
+    let dir = &project.0;
+    let run = |source: &str| {
+        fs::write(dir.join("main.wang"), source).unwrap();
+        wang().current_dir(dir).args(["run", "main.wang"]).output().unwrap()
+    };
+    for name in ["a", "b"] {
+        fs::write(dir.join(format!("{name}.wang")), format!(r#"
+@extension("Tag")
+pub fn tag_text(x: string) -> string {{ return "{name}" + x; }}
+"#)).unwrap();
+    }
+    fs::write(dir.join("bridge.wang"), r#"
+import "a.wang" as a;
+pub fn tagged(x: string) -> string { return x.Tag(); }
+"#).unwrap();
+    let indirect = run(r#"import "bridge.wang" as bridge; fn main() { Io.Println("x".Tag()); }"#);
+    assert!(!indirect.status.success());
+    assert!(String::from_utf8_lossy(&indirect.stderr).contains("no method"));
+    let dual = r#"import "b.wang" as b; import "a.wang" as a;"#;
+    let conflict = run(&format!(r#"{dual} fn main() {{ Io.Println("x".Tag()); }}"#));
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("a.tag_text, b.tag_text"));
+    let ok = run(&format!(r#"{dual}
+fn Tag(x: string) -> string {{ return "local" + x; }}
+fn main() {{ Io.Println(a.tag_text("x") + b.tag_text("x") + "x".Tag()); }}
+"#));
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(ok.stdout, b"axbxlocalx\n");
+    let aliases = run(r#"import "a.wang" as one; import "a.wang" as two;
+fn main() { Io.Println("x".Tag()); }"#);
+    assert!(aliases.status.success(), "{aliases:?}");
+    assert_eq!(aliases.stdout, b"ax\n");
+    for bad in [
+        r#"@extension("fn") pub fn label(x: string) {}"#,
+        r#"@extension("x.y") pub fn label(x: string) {}"#,
+        "@extension pub fn label() {}",
+        "@extension fn label(x: string) {}",
+        "@extension @extension pub fn label(x: string) {}",
+        "@extension class Bad {}",
+    ] {
+        let out = run(&format!("{bad}\nfn main() {{}}"));
+        assert!(!out.status.success(), "{bad}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("@extension"), "{out:?}");
+    }
+}
+
 fn build_cpp_app(dir: &Path, entry: &str, stem: &str) -> PathBuf {
     let build = wang().current_dir(dir)
         .args(["build-cpp", entry, "--no-plugins", "-o", "cpp"])

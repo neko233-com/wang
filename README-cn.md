@@ -568,6 +568,7 @@ WebSocket 双进程回显：
 | `wang test [PATH] [FILTER]` | 递归 `*.test.wang` 发现；`@test` 函数；`-j`、`--all`、`--native`（不支持计入 unsupported，不回退 VM） | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` 运行器 | `[implemented]` |
 | `wang new PATH` | 脚手架包；`--template default/plugin`、`--lib` | `[implemented]` |
+| `wang new PATH --template extension` | [语言扩展插件](docs/language-extensions.md)，用 Wang 包添加类型方法，不依赖运行时热更宿主 | 已写待验 |
 | `wang get` / `wang add` | Git 依赖解析；`--update` 重新解析并刷新 `wang.lock` | `[implemented]` |
 | `wang clean` | 清理 build/dist | `[implemented]` |
 | `wang docker init/build/run` | 容器工作流 | `[partial]`（`build/run` 未在 Docker 机器实测） |

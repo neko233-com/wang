@@ -587,6 +587,7 @@ WebSocket two-process echo:
 | `wang test [PATH] [FILTER]` | recursive `*.test.wang` discovery; `@test` functions; `-j`, `--all`, `--native` (unsupported counted, no VM fallback) | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` runner | `[implemented]` |
 | `wang new PATH` | scaffold a package; `--template default\|plugin`, `--lib` | `[implemented]` |
+| `wang new PATH --template extension` | [Wang source extensions](docs/language-extensions.md) for typed methods; no runtime host required | pending verification |
 | `wang get` / `wang add` | Git dependency resolution; `--update` re-resolves and refreshes `wang.lock` | `[implemented]` |
 | `wang clean` | remove build/dist | `[implemented]` |
 | `wang docker init/build/run` | container workflow | `[partial]` (`build/run` not tested on a Docker host) |
