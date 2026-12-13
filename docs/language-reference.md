@@ -748,6 +748,8 @@ fn main(args: [string]) {
 
 > 源码另提供 `Reflect.FieldAnnotations(target, field)` 与 `Reflect.FieldGet(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
 
+目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/reflection_schema.wang)。
+
 反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。
 
 ```wang

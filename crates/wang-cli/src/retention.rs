@@ -155,6 +155,13 @@ pub(super) fn describe(build: &Build, product: &NativeBuild, plugins: bool) -> R
     Ok(json!({
         "format": "wang-retention/1",
         "pe_runtime": pe_runtime,
+        "reflection": {
+            "folded_calls": product.metadata.folded_calls,
+            "dynamic_calls": product.metadata.dynamic_calls,
+            "rows": product.metadata.rows,
+            "table_bytes": product.metadata.table_bytes,
+            "targets": product.metadata.targets,
+        },
         "triple": product.target,
         "plugins": plugins,
         "requested_pruning": product.requested_pruning,

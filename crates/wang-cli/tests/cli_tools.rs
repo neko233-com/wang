@@ -37,7 +37,7 @@ impl Drop for AppScratch {
 
 /// Compare the interpreter, a source archive and an explicit native program.
 /// Do not let an auto fallback or a runtime plugin mask missing AOT support.
-fn compare_extension_app(dir: &Path, expected: &[u8]) -> serde_json::Value {
+fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     let invoke = |args: &[&str]| {
         let out = wang().current_dir(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
@@ -96,7 +96,7 @@ fn main() {
     Io.Println(trace);
 }
 "#).unwrap();
-    let doc = compare_extension_app(dir, b"[LXR]\nXLR\n");
+    let doc = compare_vm_archive_native(dir, b"[LXR]\nXLR\n");
     let funcs = doc["retention"]["functions"].as_array().unwrap();
     let reason = |suffix: &str| funcs.iter()
         .find(|f| f["key"].as_str().unwrap().ends_with(suffix)).unwrap()["reason"].clone();
@@ -152,6 +152,74 @@ fn main() { Io.Println("x".Tag()); }"#);
         assert!(!out.status.success(), "{bad}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("@extension"), "{out:?}");
     }
+}
+
+#[test]
+fn reflection_projections_match_vm_and_archive() {
+    let project = AppScratch(scratch("reflection-schema"));
+    let dir = &project.0;
+    std::fs::copy(repo_root().join("examples/reflection_schema.wang"), dir.join("main.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, concat!(
+        "type\nglobal\nmethod\n/account\nUsers\nusers\n[entity, entity]\ntrue\nfalse\n",
+        "[name, active]\nstring\ntags=[column]\nu_name\n用户名\ntrue\ntrue\nabc\n"
+    ).as_bytes());
+    let r = &doc["retention"]["reflection"];
+    assert!(r["folded_calls"].as_u64().unwrap() > 0);
+    assert!(r["dynamic_calls"].as_u64().unwrap() > 0);
+    assert!(r["table_bytes"].as_u64().unwrap() > 0);
+    assert!(!r.to_string().contains("u_name"));
+}
+
+#[test]
+fn metadata_does_not_keep_bodies_and_cannot_escape_pruning() {
+    use std::fs;
+    let project = AppScratch(scratch("reflection-trim"));
+    let dir = &project.0;
+    fs::write(dir.join("hidden.wang"), r#"
+@route("ONLY_PUBLIC_ROUTE_42")
+@unrelated("HIDDEN_METADATA_42")
+pub fn action() { Io.Println("HIDDEN_BODY_42"); }
+pub class Hidden { name: string; }
+"#).unwrap();
+    let main = dir.join("main.wang");
+    let app = |body: &str| fs::write(&main, format!(
+        r#"import "hidden.wang" as hidden; fn main() {{ {body} }}"#
+    )).unwrap();
+    app(r#"Io.Println(Reflect.Get("fn:action", "route", "value"));"#);
+    let doc = compare_vm_archive_native(dir, b"ONLY_PUBLIC_ROUTE_42\n");
+    let report = &doc["retention"];
+    assert_eq!(report["reflection"]["folded_calls"], 1);
+    assert_eq!(report["reflection"]["table_bytes"], 0);
+    assert!(!report["object"]["referenced"].to_string().contains("wang_meta_"));
+    let action = report["functions"].as_array().unwrap().iter()
+        .find(|f| f["key"].as_str().unwrap().ends_with("::action")).unwrap();
+    assert_eq!(action["reason"], "unreachable");
+    assert_eq!(action["object_defined"], false);
+    let bytes = fs::read(dir.join("out").join(report["object"]["file"].as_str().unwrap())).unwrap();
+    let contains = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+    assert!(contains(b"ONLY_PUBLIC_ROUTE_42"));
+    assert!(!contains(b"HIDDEN_METADATA_42"));
+    assert!(!contains(b"HIDDEN_BODY_42"));
+
+    let build = |backend: &str| wang().current_dir(dir)
+        .args(["build-bin", "main.wang", "--backend", backend, "--no-plugins",
+               "--prune=hidden", "-o", "trim"]).output().unwrap();
+    for body in [
+        r#"Io.Println(Reflect.Get("fn:action", "unused", "value"));"#,
+        r#"let key = "anything"; Io.Println(Reflect.Has(key, "route"));"#,
+        r#"Reflect.New("Hidden");"#,
+    ] {
+        app(body);
+        for backend in ["native", "auto"] {
+            let rejected = build(backend);
+            assert!(!rejected.status.success(), "{body} {backend}");
+            let message = String::from_utf8_lossy(&rejected.stderr);
+            assert!(message.contains("E_TRIM_REFLECTION") && message.contains("hidden"), "{message}");
+        }
+    }
+    app(r#"let key = "anything"; Io.Println(Reflect.Has(key, "absent"));"#);
+    let filtered = build("native");
+    assert!(filtered.status.success(), "{filtered:?}");
 }
 
 fn build_cpp_app(dir: &Path, entry: &str, stem: &str) -> PathBuf {

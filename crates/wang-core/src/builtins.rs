@@ -1307,10 +1307,9 @@ pub fn call_builtin<H: Host>(
             let Some(project) = vm.project() else {
                 return Err(err(module, span, "reflect.new needs a loaded project"));
             };
-            let def = project
-                .structs
-                .values()
+            let def = project.reflection.types.iter()
                 .find(|s| s.name == target)
+                .and_then(|s| project.structs.get(&s.key))
                 .ok_or_else(|| err(module, span, format!("unknown type `{}`", target)))?;
             let fields: Vec<(String, Value)> = def
                 .fields

@@ -2,6 +2,12 @@
 
 **已写待验，适用于 Cranelift 的 `build-bin`。** 不改变正式 CLI 开关。成功的 native 构建在原有 `wang.pack.json` 里附加 `retention`，不把报告嵌入用户程序。清单包含内部函数名和模块文件名，应当作为构建资料管理，不随产品默认发布。
 
+## 反射和函数体分别记录
+
+`retention.reflection` 统计原生发射的八种只读元数据调用，不包含动态方法调用或对象构造。`folded_calls` 是无需运行时查表的调用点数（包括已知不可能命中的动态查询），`dynamic_calls` 是需查表的调用点数；都不是实际执行次数。`rows` 和 `table_bytes` 按相同二进制表去重，不含静态结果、代码、对齐和链接开销。`targets` 记录类型、方法、函数或全局的检查器键，不记录查询实参和注解值。
+
+读取某个函数上的标签并不要求发射函数体。检查 `functions[].reason` 和 `object_defined` 判断函数是否留下。若静态目标或动态筛选后仍可返回结果的目标来自显式裁剪的模块，编译报 `E_TRIM_REFLECTION`。可以收紧查询、换成字面量或调整裁剪策略。不会因 `auto` 自动转为 VM。见[示例](../examples/reflection_schema.wang)。
+
 ## 查一个函数为什么留下
 
 在仓库根目录，用 PowerShell 7：

@@ -1,5 +1,7 @@
 # Cranelift AOT：`wang build-bin`
 
+> 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。wang2cpp 为暂停维护的独立体验版。
+
 > 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照。原生测试与 wang2cpp 是不同后端；Windows 上 `build-cpp -o build/app` 接受正斜杠，调用 MSVC 前统一为本地路径并保留 UNC。
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。
@@ -478,6 +480,12 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
 3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
 4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；obj **不入库**（`git rm --cached` + `.gitignore`），构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+
+#### Windows x64 大型 COFF 输入节
+
+自研链接器按节读取 [COFF 扩展重定位计数](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-flags)。未置溢出标志时，`NumberOfRelocations = 0xffff` 表示 65,535 条真实记录；置 `IMAGE_SCN_LNK_NRELOC_OVFL` 时，节头计数须为 `0xffff`，首条记录给出包含自身的 32 位总数，该记录不参与修补。先校验表头和整表长度，再预留内存；损坏输入报告对象和节名。无需更改 Wang 源码、拆分模块或切换后端。
+
+专项回归：`cargo test --locked --offline -p wang-aot --lib linker::coff`。覆盖普通及扩展表、截断、伪造计数和一百万处 REL32 的最终映像。此能力只针对输入节的重定位条数，不改变 PE 地址范围、指令位移、内存约束或 COFF 节数限制；与生成 PE 的 `.reloc` 目录不同。
 
 #### Windows x64 运行时节裁剪（已写待验）
 

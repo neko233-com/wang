@@ -34,6 +34,7 @@ use wang_core::types::Type;
 mod linker;
 mod logging;
 mod pointer;
+mod reflection;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
@@ -418,6 +419,10 @@ struct Runtime {
     str_from_float: RuntimeId,
     str_from_bool: RuntimeId,
     str_eq: RuntimeId,
+    meta_find: RuntimeId,
+    meta_names: RuntimeId,
+    string_list_display: RuntimeId,
+    meta_text: RuntimeId,
     str_cmp: RuntimeId,
     print_str: RuntimeId,
     println_str: RuntimeId,
@@ -590,6 +595,10 @@ impl Runtime {
             str_from_float: declare("wang_str_from_float", &[types::F64], &[ptr])?,
             str_from_bool: declare("wang_str_from_bool", &[types::I64], &[ptr])?,
             str_eq: declare("wang_str_eq", &[ptr, ptr], &[types::I64])?,
+            meta_find: declare("wang_meta_find", &[ptr, types::I64, ptr, ptr, ptr, ptr], &[ptr])?,
+            meta_names: declare("wang_meta_names", &[ptr], &[ptr])?,
+            string_list_display: declare("wang_string_list_display", &[ptr], &[ptr])?,
+            meta_text: declare("wang_meta_text", &[ptr], &[ptr])?,
             str_cmp: declare("wang_str_cmp", &[ptr, ptr], &[types::I64])?,
             print_str: declare("wang_print_str", &[ptr], &[])?,
             println_str: declare("wang_println_str", &[ptr], &[])?,
@@ -900,7 +909,17 @@ pub struct PeRuntimeSections {
     pub kept_entries: BTreeSet<String>,
 }
 
+#[derive(Debug, Default)]
+pub struct MetadataEvidence {
+    pub folded_calls: usize,
+    pub dynamic_calls: usize,
+    pub rows: usize,
+    pub table_bytes: usize,
+    pub targets: BTreeSet<String>,
+}
+
 pub struct NativeBuild {
+    pub metadata: MetadataEvidence,
     pub executable: PathBuf,
     pub object: PathBuf,
     pub target: String,
@@ -922,6 +941,8 @@ struct AotCompiler<'a> {
     program: &'a CheckedProject,
     pruned_names: HashSet<String>,
     pruned_modules: HashMap<usize, String>,
+    metadata: MetadataEvidence,
+    meta_tables: HashMap<Vec<u8>, cranelift_module::DataId>,
     module: ObjectModule,
     call_conv: CallConv,
     funcs: HashMap<String, (FuncId, Signature)>,
@@ -992,6 +1013,8 @@ impl<'a> AotCompiler<'a> {
             pruned_names,
             pruned_modules,
             module,
+            metadata: MetadataEvidence::default(),
+            meta_tables: HashMap::new(),
             call_conv,
             funcs: HashMap::new(),
             global_slots: HashMap::new(),
@@ -1124,7 +1147,7 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
-    fn compile(mut self) -> Result<(Vec<u8>, String), String> {
+    fn compile(mut self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
         let mut keys: Vec<_> = self.program.globals.values()
             .filter(|g| !self.pruned_modules.contains_key(&g.module))
             .map(|g| &g.key).collect();
@@ -1172,7 +1195,7 @@ impl<'a> AotCompiler<'a> {
         let bytes = product
             .emit()
             .map_err(|e| format!("cannot emit AOT object: {}", e))?;
-        Ok((bytes, thunks))
+        Ok((bytes, thunks, self.metadata))
     }
 
     fn compile_function_body(
@@ -3194,6 +3217,9 @@ impl<'a> AotCompiler<'a> {
                 "AOT `gc.collect` is removed: no automatic collector".to_string(),
             );
         }
+        if let Some(plan) = reflection::project(self.program, name, args) {
+            return self.metadata_call(builder, state, name, args, plan);
+        }
         if name == "Reflect.New" {
             // The name is a compile-time literal in every supported program, so
             // the struct is resolved statically and materialised with the same
@@ -3203,10 +3229,7 @@ impl<'a> AotCompiler<'a> {
                     "AOT `reflect.new` requires a compile-time string literal name".to_string()
                 );
             };
-            let key = self
-                .program
-                .structs
-                .values()
+            let key = self.program.reflection.types.iter()
                 .find(|def| def.name == struct_name)
                 .map(|def| def.key.clone())
                 .ok_or_else(|| {
@@ -3216,6 +3239,7 @@ impl<'a> AotCompiler<'a> {
                     // config error (the CLI must not degrade it to the vm bundle).
                     format!("AOT does not support `reflect.new` for struct `{struct_name}` (not compiled into this program)")
                 })?;
+            self.require_metadata(self.program.structs[&key].module, &key, name, &args[0])?;
             return self.default_struct(builder, &key);
         }
         if name == "Reflect.FieldSet" {
@@ -3748,7 +3772,11 @@ impl<'a> AotCompiler<'a> {
         }
         let value = self.expr(builder, state, &args[0])?;
         let ty = self.expr_type(args[0].id)?;
+        let string_list = matches!(&ty, Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t)
+            if **t == Type::Str);
         let func = match (&ty, println) {
+            (_, true) if string_list => self.runtime.println_str,
+            (_, false) if string_list => self.runtime.print_str,
             (Type::Str | Type::Json, true) => self.runtime.println_str,
             (Type::Str | Type::Json, false) => self.runtime.print_str,
             (Type::Float(_) | Type::LitFloat(_), true) => self.runtime.println_float,
@@ -3766,7 +3794,7 @@ impl<'a> AotCompiler<'a> {
         };
         let value = if matches!(ty, Type::Bool) {
             self.bool_widen(builder, value)
-        } else if ty == Type::Json {
+        } else if string_list || ty == Type::Json {
             self.to_string(builder, value, &ty)?
         } else {
             value
@@ -4095,6 +4123,10 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let func = match ty {
             Type::Str => return Ok(value),
+            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) if **t == Type::Str => {
+                return self.call_runtime(builder, self.runtime.string_list_display, &[value])
+                    .ok_or_else(|| "AOT string list display returned no value".into());
+            }
             Type::Json => {
                 let raw = self.call_runtime(builder, self.runtime.json_raw, &[value])
                     .ok_or_else(|| "AOT missing JSON value".to_string())?;
@@ -4374,7 +4406,7 @@ pub fn build_bin_with_plan(
     let requested_pruning = compiler.pruned_names.iter().cloned().collect();
     if timing { eprintln!("[timing] aot-new={:?}", ta.elapsed()); }
     let tb = std::time::Instant::now();
-    let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
+    let (object, thunks, metadata) = compiler.compile().map_err(AotError::unsupported)?;
     if timing { eprintln!("[timing] codegen={:?}", tb.elapsed()); }
     let host = if plugins { host_runtime_path() } else { None };
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
@@ -4421,7 +4453,7 @@ pub fn build_bin_with_plan(
     }
     Ok(NativeBuild {
         executable: exe_path, object: obj_path, target: triple.to_string(),
-        retained_by, excluded_modules, requested_pruning, linked_bytes, pe_runtime,
+        retained_by, excluded_modules, requested_pruning, linked_bytes, pe_runtime, metadata,
     })
 }
 
@@ -4482,7 +4514,7 @@ pub fn build_selected_tests(build: &Build, out_dir: &Path, filter: Option<&str>)
     let stem = sanitize_file(&build.name);
     let compiler = AotCompiler::new(build, false, None, entries, false)
         .map_err(AotError::unsupported)?;
-    let (object, thunks) = compiler.compile().map_err(AotError::unsupported)?;
+    let (object, thunks, _) = compiler.compile().map_err(AotError::unsupported)?;
     let triple = Triple::host();
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{stem}.obj")

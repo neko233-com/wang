@@ -321,13 +321,12 @@ void wang_list_clear(int64_t h) {
 /* Join a List<string> with `sep`. Slots mirror WangStr* (data/len/cap), so a
  * null slot contributes an empty string. The accumulator is sized in one
  * pass to stay linear (no repeated growing concatenation). */
-int64_t wang_list_join(int64_t h, int64_t sep_h) {
+static int64_t t_join_strings(int64_t h, const TWangStr *sep, int brackets) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
-    TWangStr *sep = (TWangStr *)(intptr_t)sep_h;
     int64_t n = s == 0 ? 0 : s->len;
     int64_t seplen = sep == 0 ? 0 : (int64_t)sep->len;
 
-    int64_t total = 0;
+    int64_t total = brackets ? 2 : 0;
     for (int64_t i = 0; i < n; ++i) {
         TWangStr *v = (TWangStr *)(intptr_t)s->items[i];
         total += v == 0 ? 0 : (int64_t)v->len;
@@ -342,6 +341,7 @@ int64_t wang_list_join(int64_t h, int64_t sep_h) {
     out->cap = (t_u64)total;
 
     int64_t off = 0;
+    if (brackets) out->data[off++] = '[';
     for (int64_t i = 0; i < n; ++i) {
         if (i > 0) {
             t_copy(out->data + off, sep->data, (t_u64)seplen);
@@ -354,8 +354,20 @@ int64_t wang_list_join(int64_t h, int64_t sep_h) {
         }
         off += vl;
     }
+    if (brackets) out->data[off++] = ']';
     out->data[total] = '\0';
     return (int64_t)(intptr_t)out;
+}
+
+int64_t wang_list_join(int64_t h, int64_t sep_h) {
+    return t_join_strings(h, (const TWangStr *)(intptr_t)sep_h, 0);
+}
+
+int64_t wang_string_list_display(int64_t h) {
+    TWangStr sep;
+    sep.data = ", ";
+    sep.len = sep.cap = 2;
+    return t_join_strings(h, &sep, 1);
 }
 
 slot_t wang_list_pop(int64_t h) {
@@ -891,6 +903,92 @@ static TWangStr *t_wstr_new(const char *src, int64_t len) {
     s->len = (t_u64)len;
     s->cap = (t_u64)len;
     return s;
+}
+
+/* Read-only reflection projections. All lengths are little endian byte
+ * counts; no alignment or NUL termination is assumed. A hit is a pointer
+ * into compiler-owned constant data, never exposed as a Wang string. */
+static uint32_t t_meta_len(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static const uint8_t *t_meta_next(const uint8_t *p, const uint8_t *end) {
+    if (end - p < 4 || (uint64_t)t_meta_len(p) > (uint64_t)(end - p - 4)) {
+        wang_fail("invalid metadata projection", sizeof("invalid metadata projection") - 1);
+        return 0;
+    }
+    return p + 4 + t_meta_len(p);
+}
+
+/* Match Annotation::get_arg's unsigned position syntax without integer
+ * overflow. An arbitrarily large key never matches a generated index. */
+static uint64_t t_meta_skip(const TWangStr *s) {
+    if (!s || !s->len) return 0;
+    uint64_t start = s->data[0] == '+' ? 1 : 0;
+    if (start == s->len) return 0;
+    for (uint64_t i = start; i < s->len; i++) {
+        if (s->data[i] < '0' || s->data[i] > '9') return 0;
+    }
+    while (start + 1 < s->len && s->data[start] == '0') start++;
+    return start;
+}
+
+const uint8_t *wang_meta_find(const uint8_t *p, int64_t len,
+        const TWangStr *a, const TWangStr *b, const TWangStr *c, const TWangStr *d) {
+    if (!p || len < 2 || p[0] < 1 || p[0] > 4 || p[1] > 1) {
+        wang_fail("invalid metadata header", sizeof("invalid metadata header") - 1);
+        return 0;
+    }
+    const TWangStr *args[4] = {a, b, c, d};
+    const uint8_t *end = p + len;
+    unsigned width = p[0];
+    uint64_t skip = p[1] ? t_meta_skip(args[width - 1]) : 0;
+    p += 2;
+    while (p < end) {
+        int matched = 1;
+        for (unsigned i = 0; i < width; i++) {
+            const uint8_t *next = t_meta_next(p, end);
+            if (!next) return 0;
+            const TWangStr *s = args[i];
+            uint64_t offset = i + 1 == width ? skip : 0;
+            uint32_t size = t_meta_len(p);
+            if (!s || s->len - offset != size) matched = 0;
+            if (matched) {
+                for (uint64_t j = 0; j < size; j++) {
+                    if (p[4 + j] != (uint8_t)s->data[offset + j]) {
+                        matched = 0;
+                        break;
+                    }
+                }
+            }
+            p = next;
+        }
+        const uint8_t *next = t_meta_next(p, end);
+        if (!next) return 0;
+        if (matched) return p;
+        p = next;
+    }
+    return 0;
+}
+
+int64_t wang_meta_text(const uint8_t *hit) {
+    return (int64_t)(intptr_t)t_wstr_new(hit ? (const char *)(hit + 4) : "",
+                                        hit ? t_meta_len(hit) : 0);
+}
+
+int64_t wang_meta_names(const uint8_t *hit) {
+    int64_t list = wang_list_new();
+    if (!hit) return list;
+    const uint8_t *p = hit + 4;
+    const uint8_t *end = p + t_meta_len(hit);
+    while (p < end) {
+        const uint8_t *next = t_meta_next(p, end);
+        if (!next) return list;
+        wang_list_push(list, wang_meta_text(p));
+        p = next;
+    }
+    return list;
 }
 
 /* Non-destructive concat: allocates a fresh string and copies both operands;
