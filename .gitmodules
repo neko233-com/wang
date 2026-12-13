@@ -14,3 +14,26 @@
 	path = editors/typescript
 	url = https://github.com/neko233-com/wang-typescript.git
 	branch = main
+[submodule "registrations/pldb"]
+	path = registrations/pldb
+	url = https://github.com/neko233-com/pldb.git
+	branch = codex/add-wang
+	shallow = true
+[submodule "registrations/chroma"]
+	path = registrations/chroma
+	url = https://github.com/neko233-com/chroma.git
+	branch = codex/add-wang
+	shallow = true
+[submodule "registrations/highlight.js"]
+	path = registrations/highlight.js
+	url = https://github.com/neko233-com/highlight.js.git
+	branch = codex/add-wang
+	shallow = true
+[submodule "registrations/tree-sitter-wang"]
+	path = registrations/tree-sitter-wang
+	url = https://github.com/neko233-com/tree-sitter-wang.git
+	branch = main
+[submodule "registrations/wang-highlighters"]
+	path = registrations/wang-highlighters
+	url = https://github.com/neko233-com/wang-highlighters.git
+	branch = main
