@@ -24,6 +24,7 @@ Wang has two delivery channels for official capability:
 | `uri` | `import uri;` | `crates/wang-core/stdlib/uri.wang` | `crates/wang-core/stdlib/tests/uri.test.wang` | partial (written, not run) |
 | `binary` | `import binary;` | `crates/wang-core/stdlib/binary.wang` | `crates/wang-core/stdlib/tests/binary.test.wang` | partial (extensions pending) |
 | `framing` | `import framing;` | `crates/wang-core/stdlib/framing.wang` | `crates/wang-core/stdlib/tests/framing.test.wang` | partial (written, not run) |
+| `baseenc` | `import baseenc;` | `crates/wang-core/stdlib/baseenc.wang` | `crates/wang-core/stdlib/tests/baseenc.test.wang` | partial (written, not run) |
 | `checksum` | `import checksum;` | `crates/wang-core/stdlib/checksum.wang` | `crates/wang-core/stdlib/tests/checksum.test.wang` | partial (written, not run) |
 | `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
 | `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
@@ -35,7 +36,7 @@ Wang has two delivery channels for official capability:
 | `sync` | `import sync;` | `crates/wang-core/stdlib/sync.wang` | `crates/wang-core/stdlib/tests/sync.test.wang` | partial |
 | `server` | `import server;` | `crates/wang-core/stdlib/server.wang` | `crates/wang-core/stdlib/tests/server.test.wang` | partial |
 
-The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
+The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing, baseenc and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
 
 Built-in packages are registered in `crates/wang-core/src/builtin_packages.rs`.
 They are not listed in the external catalog and are not cloned by
@@ -43,7 +44,7 @@ They are not listed in the external catalog and are not cloned by
 `libraries/wang-cron` and `libraries/wang-cli` directories are frozen historical
 mirrors; do not add new features there.
 
-Docs: [checksum](../docs/checksum.md), [framing](../docs/framing.md), [binary](../docs/binary.md), [server](../docs/server.md), [utf8](../docs/utf8.md), [uri](../docs/uri.md), [csvstream](../docs/csvstream.md), [heap](../docs/heap.md), [timer](../docs/timer.md), [flags](../docs/flags.md), [yamlconfig](../docs/yamlconfig.md), [decimal](../docs/decimal.md), [bigint](../docs/bigint.md), [`docs/datetime.md`](../docs/datetime.md),
+Docs: [baseenc](../docs/baseenc.md), [checksum](../docs/checksum.md), [framing](../docs/framing.md), [binary](../docs/binary.md), [server](../docs/server.md), [utf8](../docs/utf8.md), [uri](../docs/uri.md), [csvstream](../docs/csvstream.md), [heap](../docs/heap.md), [timer](../docs/timer.md), [flags](../docs/flags.md), [yamlconfig](../docs/yamlconfig.md), [decimal](../docs/decimal.md), [bigint](../docs/bigint.md), [`docs/datetime.md`](../docs/datetime.md),
 [`docs/cron.md`](../docs/cron.md), [`docs/cli.md`](../docs/cli.md).
 
 ## External library catalog

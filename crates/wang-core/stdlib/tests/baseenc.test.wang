@@ -1,0 +1,158 @@
+import baseenc;
+
+fn vector(codec: baseenc.Codec, data: bytes, spelling: string) {
+    AssertEq(codec.encoded_len(data.Len()), spelling.Len());
+    AssertEq(codec.encode(data), spelling);
+    let decoded = codec.decode_limited(spelling, data.Len());
+    Assert(decoded.ok);
+    AssertEq(decoded.at, -1);
+    AssertEq(decoded.code, "");
+    AssertEq(decoded.data.Len(), data.Len());
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        AssertEq(decoded.data[i], data[i]);
+        i += 1;
+    }
+}
+
+@test
+fn canonical_spellings() {
+    let b64 = baseenc.base64(true);
+    vector(b64, Bytes.New(0), "");
+    vector(b64, b"f", "Zg==");
+    vector(b64, b"fo", "Zm8=");
+    vector(b64, b"foo", "Zm9v");
+    vector(b64, b"foob", "Zm9vYg==");
+    vector(b64, b"fooba", "Zm9vYmE=");
+    vector(b64, b"foobar", "Zm9vYmFy");
+    let b32 = baseenc.base32(true);
+    vector(b32, Bytes.New(0), "");
+    vector(b32, b"f", "MY======");
+    vector(b32, b"fo", "MZXQ====");
+    vector(b32, b"foo", "MZXW6===");
+    vector(b32, b"foob", "MZXW6YQ=");
+    vector(b32, b"fooba", "MZXW6YTB");
+    vector(b32, b"foobar", "MZXW6YTBOI======");
+    let hex = baseenc.base32hex(true);
+    vector(hex, b"f", "CO======");
+    vector(hex, b"fo", "CPNG====");
+    vector(hex, b"foo", "CPNMU===");
+    vector(hex, b"foob", "CPNMUOG=");
+    vector(hex, b"fooba", "CPNMUOJ1");
+    vector(hex, b"foobar", "CPNMUOJ1E8======");
+    vector(baseenc.base32(false), b"foobar", "MZXW6YTBOI");
+    vector(baseenc.base32hex(false), b"foobar", "CPNMUOJ1E8");
+}
+
+@test
+fn binary_link_alphabets() {
+    let slot = Bytes.New(2);
+    slot[0] = 251;
+    slot[1] = 255;
+    vector(baseenc.base64(true), slot, "+/8=");
+    vector(baseenc.base64(false), slot, "+/8");
+    vector(baseenc.base64url(true), slot, "-_8=");
+    vector(baseenc.base64url(false), slot, "-_8");
+    vector(baseenc.base32(true), slot, "7P7Q====");
+    vector(baseenc.base64(false), Bytes.New(3), "AAAA");
+    let input = Bytes.New(256);
+    var i: int32 = 0;
+    while (i < input.Len()) {
+        input[i] = i;
+        i += 1;
+    }
+    let link = baseenc.base64url(false);
+    let label = baseenc.base32hex(true);
+    vector(link, input, link.encode(input));
+    vector(label, input, label.encode(input));
+}
+
+fn failure(result: baseenc.Decoded, code: string, at: int32) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.at, at);
+    AssertEq(result.data.Len(), 0);
+}
+
+@test
+fn reject_malformed_and_alternate_spellings() {
+    let std = baseenc.base64(true);
+    failure(std.decode("-_8="), "invalid_character", 0);
+    failure(baseenc.base64url(true).decode("+/8="), "invalid_character", 0);
+    failure(std.decode("Zm9v Zg=="), "invalid_character", 4);
+    failure(std.decode("Zm9v\r\n"), "invalid_character", 4);
+    failure(std.decode("Zm9vé"), "invalid_character", 4);
+    failure(std.decode("Zg=A"), "invalid_padding", 3);
+    failure(std.decode("Zg"), "invalid_padding", 2);
+    failure(std.decode("Zg="), "invalid_padding", 3);
+    failure(std.decode("Zg==="), "invalid_padding", 4);
+    failure(std.decode("===="), "invalid_padding", 0);
+    failure(std.decode("A==="), "invalid_length", 1);
+    failure(baseenc.base64(false).decode("Zg=="), "invalid_padding", 2);
+    failure(std.decode("Zh=="), "non_canonical", 1);
+    failure(std.decode("Zm9="), "non_canonical", 2);
+    let raw = baseenc.base32(false);
+    failure(raw.decode("my"), "invalid_character", 0);
+    failure(raw.decode("M0"), "invalid_character", 1);
+    failure(raw.decode("M"), "invalid_length", 1);
+    failure(raw.decode("MZX"), "invalid_length", 3);
+    failure(raw.decode("MZXW6Y"), "invalid_length", 6);
+    failure(raw.decode("MZ"), "non_canonical", 1);
+    failure(raw.decode("MZXR"), "non_canonical", 3);
+    failure(raw.decode("MZXW7"), "non_canonical", 4);
+    failure(raw.decode("MZXW6YR"), "non_canonical", 6);
+    failure(baseenc.base32hex(true).decode("ZW======"), "invalid_character", 0);
+    failure(baseenc.base32(true).decode("MY====="), "invalid_padding", 7);
+}
+
+@test
+fn bounded_windows_and_absolute_offsets() {
+    let codec = baseenc.base64(true);
+    let input = b"!foo?";
+    let encoded = codec.encode_window(input, 1, 3);
+    Assert(encoded.ok);
+    AssertEq(encoded.text, "Zm9v");
+    AssertEq(input.AsString(), "!foo?");
+    Assert(codec.encode_window(input, 5, 0).ok);
+    AssertEq(codec.encode_window(input, 5, 0).text, "");
+    AssertEq(codec.encode_window(input, 1, 2147483647).code, "invalid_window");
+    AssertEq(codec.encode_window(input, -1, 2).text, "");
+    Assert(!codec.encode_window(input, 0, -1).ok);
+    let frame = b"!Zm9v?";
+    let decoded = codec.decode_window(frame, 1, 4, 3);
+    Assert(decoded.ok);
+    AssertEq(decoded.data.AsString(), "foo");
+    decoded.data[0] = 0;
+    AssertEq(frame.AsString(), "!Zm9v?");
+    Assert(codec.decode_window(frame, 6, 0, 0).ok);
+    failure(codec.decode_window(frame, 2147483647, 4, 20), "invalid_window", -1);
+    failure(codec.decode_window(frame, 1, -1, 20), "invalid_window", -1);
+    failure(codec.decode_window(frame, 1, 4, 2), "limit_exceeded", -1);
+    failure(codec.decode_limited("", -1), "invalid_limit", -1);
+    failure(codec.decode_window(frame, 1, 5, 20), "invalid_character", 5);
+    failure(codec.decode_window(b"xZh==", 1, 4, 1), "non_canonical", 2);
+    failure(codec.decode_window(b"xxZg", 2, 2, 1), "invalid_padding", 4);
+}
+
+@test
+fn encoded_lengths_use_wide_intermediates() {
+    let std = baseenc.base64(true);
+    AssertEq(std.encoded_len(-1), -1);
+    AssertEq(std.encoded_len(1610612733), 2147483644);
+    AssertEq(std.encoded_len(1610612734), -1);
+    AssertEq(baseenc.base64url(false).encoded_len(1610612735), 2147483647);
+    AssertEq(baseenc.base64url(false).encoded_len(1610612736), -1);
+    AssertEq(baseenc.base32(true).encoded_len(1342177275), 2147483640);
+    AssertEq(baseenc.base32(true).encoded_len(1342177276), -1);
+    AssertEq(baseenc.base32hex(false).encoded_len(1342177279), 2147483647);
+    AssertEq(baseenc.base32hex(false).encoded_len(2147483647), -1);
+}
+
+fn main() {
+    canonical_spellings();
+    binary_link_alphabets();
+    reject_malformed_and_alternate_spellings();
+    bounded_windows_and_absolute_offsets();
+    encoded_lengths_use_wide_intermediates();
+    Io.Println("baseenc ok");
+}
