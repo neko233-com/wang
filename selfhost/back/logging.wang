@@ -1,0 +1,187 @@
+// Standalone main-thread logger. Only reachable configuration needs file IO.
+pub fn generate(files: bool) -> string {
+    var s = config();
+    if (files) { s += file_sink(); }
+    return s + writer();
+}
+
+fn config() -> string {
+    return r##"enum { L_Trace,L_Debug,L_Info,L_Warn,L_Error,L_Off };
+static const char *lg_names[]={"TRACE","DEBUG","INFO","WARN","ERROR","OFF"};
+typedef struct {
+    Str logger,path;
+    int level,json,console,file;
+    int64_t clock,bytes,files,max_lines,lines;
+} LgConfig;
+static LgConfig lg;
+static void lg_reset(void) {
+    memset(&lg,0,sizeof(lg));
+    lg.level=L_Info; lg.logger=jlit("app"); lg.clock=-1;
+    lg.console=lg.file=1; lg.bytes=10485760; lg.files=7;
+}
+static int lg_match(Str v,const char *word) {
+    if(v.n!=strlen(word)) return 0;
+    for(size_t i=0;i<v.n;i++) {
+        unsigned char c=(unsigned char)v.p[i];
+        if(c>='a' && c<='z') c-='a'-'A';
+        if(c!=word[i]) return 0;
+    }
+    return 1;
+}
+static int lg_level(Str v) {
+    for(int i=0;i<=L_Off;i++) if(lg_match(v,lg_names[i])) return i;
+    if(lg_match(v,"WARNING")) return L_Warn;
+    fail("unknown log level"); return 0;
+}
+static int lg_visible(int level) { return lg.level!=L_Off && level>=lg.level; }
+static Str lg_Level(void) { return jlit(lg_names[lg.level]); }
+static void lg_SetLevel(Str level) { lg.level=lg_level(level); }
+static void lg_SetLogger(Str name) { lg.logger=name; }
+static void lg_SetClock(int64_t ms) { lg.clock=ms; }
+static void lg_SetMaxLines(int64_t n) { lg.max_lines=n>0?n:0; }
+static void lg_SetFormat(Str v) {
+    if(lg_match(v,"JSON")) lg.json=1;
+    else if(lg_match(v,"PATTERN") || lg_match(v,"TEXT")) lg.json=0;
+    else fail("unknown log format");
+}
+static void lg_SetAppender(Str v) {
+    int both=lg_match(v,"BOTH");
+    lg.console=both || lg_match(v,"CONSOLE");
+    lg.file=both || lg_match(v,"FILE");
+    if(!lg.console && !lg.file) fail("unknown log appender");
+}
+static void lg_Flush(void) { if(fflush(stdout) || fflush(stderr)) fail("cannot flush log"); }
+static void lg_put(JWriter *out,Str v) { jwrite(out,v.p,v.n); }
+static void lg_lit(JWriter *out,const char *s) { jwrite(out,s,strlen(s)); }
+static Str lg_template(Str text,size_t count,const Str *args) {
+    size_t n=0,from=0;
+    JWriter out={0};
+    for(size_t i=0;i+1<text.n;i++) {
+        if(text.p[i]!='{' || text.p[i+1]!='}') continue;
+        jwrite(&out,text.p+from,i-from);
+        if(n<count) lg_put(&out,args[n]);
+        ++n; ++i; from=i+1;
+    }
+    if(n!=count) {
+        fprintf(stderr,"wang: log message has %zu placeholder(s) {} but %zu argument(s)\n",n,count);
+        exit(1);
+    }
+    if(!n) return text;
+    jwrite(&out,text.p+from,text.n-from);
+    return str(out.p?out.p:"",out.len);
+}
+"##;
+}
+
+fn file_sink() -> string {
+    return r##"#define WANG_LOG_FILE 1
+static void lg_Configure(Str path,Str level,int64_t bytes,int64_t files) {
+    lg_SetLevel(level); lg.path=path; lg.json=0; lg.lines=0;
+    lg.bytes=bytes>0?bytes:10485760; lg.files=files>0?files:7;
+    if(lg.files>65536) fail("log retention limit exceeded");
+}
+static Str lg_check(Str raw) {
+    Str p;
+    if(hs_path(raw,HS_WRITE,1,&p) || p.n==hs_root().n) fail("log path not writable in sandbox");
+    return p;
+}
+static Str lg_numbered(Str path,size_t base,const char *stamp,int64_t index) {
+    size_t dot=path.n;
+    for(size_t i=base+1;i<path.n;i++) if(path.p[i]=='.') dot=i;
+    char seq[48];
+    int n=snprintf(seq,sizeof(seq),"-%.10s.%lld",stamp,(long long)index);
+    if(n<0 || (size_t)n>=sizeof(seq)) fail("cannot number log");
+    JWriter out={0};
+    jwrite(&out,path.p,dot); jwrite(&out,seq,(size_t)n);
+    jwrite(&out,path.p+dot,path.n-dot);
+    return lg_check(str(out.p,out.len));
+}
+static int lg_exists(Str path,HsMeta *m) {
+    int e=hs_meta(path,m);
+    if(e==ENOENT) return 0;
+    if(e || !m->file || m->link) fail("expected regular log file");
+    return 1;
+}
+static void lg_append(const char *stamp,Str text) {
+    Str p=lg_check(lg.path);
+    size_t base=p.n;
+    while(base && !hs_sep(p.p[base-1])) base--;
+    if(base>hs_root().n+1) {
+        JNode *status=hs_FsMkdirAll(str(p.p,base-1));
+        if(jcmp(status->items[jfind(status,jlit("ok"))].value->scalar,jlit("true"))) fail("cannot create log directory");
+    }
+    HsMeta m;
+    int present=lg_exists(p,&m);
+    if((present && m.size>0 && m.size>lg.bytes-(int64_t)text.n) ||
+       (lg.max_lines>0 && lg.lines>=lg.max_lines)) {
+        Str to=lg_numbered(p,base,stamp,lg.files);
+        (void)lg_exists(to,&m);
+        // Shift newest to .1. Replace destinations via the same checked
+        // move operation as FsRename, never unlink an arbitrary sibling.
+        for(int64_t i=lg.files-1;i>=1;i--) {
+            Str from=lg_numbered(p,base,stamp,i);
+            if(lg_exists(from,&m) && hs_move(from,to)) fail("cannot rotate log");
+            to=from;
+        }
+        if(present && hs_move(p,to)) fail("cannot rotate active log");
+        lg.lines=0;
+    }
+    FILE *file=hs_open(p,'a');
+    if(!file) fail("cannot open log file");
+    int err=hs_write(file,text.p,text.n);
+    if(fclose(file) || err) fail("cannot write log file");
+    if(lg.lines<INT64_MAX) lg.lines++;
+}
+"##;
+}
+
+fn writer() -> string {
+    return r##"static void lg_stamp(char *out,int64_t ms) {
+    // UTC date in March-based 400-year eras, independent of timezone/time_t.
+    int64_t z=ms/86400000+719468,era=z/146097,day=z-era*146097;
+    int64_t year=(day-day/1460+day/36524-day/146096)/365;
+    int64_t doy=day-(365*year+year/4-year/100);
+    int mp=(int)((5*doy+2)/153);
+    int d=(int)doy-(153*mp+2)/5+1,m=mp+(mp<10?3:-9);
+    year+=era*400+(m<=2);
+    int n=snprintf(out,48,"%04lld-%02d-%02dT%02d:%02d:%02d.%03dZ",
+        (long long)year,m,d,(int)(ms/3600000%24),(int)(ms/60000%60),(int)(ms/1000%60),(int)(ms%1000));
+    if(n<0 || n>=48) fail("invalid log timestamp");
+}
+static void lg_record(int level,Str msg,JNode *fields) {
+    if(!lg_visible(level)) return;
+    char stamp[48]; lg_stamp(stamp,lg.clock<0?now_ms():lg.clock);
+    const char *label=lg_names[level];
+    JWriter w={0};
+    if(lg.json) {
+        lg_lit(&w,"{\"timestamp\":"); jquote(&w,jlit(stamp));
+        lg_lit(&w,",\"level\":"); jquote(&w,jlit(label));
+        lg_lit(&w,",\"logger\":"); jquote(&w,lg.logger);
+        lg_lit(&w,",\"message\":"); jquote(&w,msg);
+        lg_lit(&w,",\"fields\":");
+        if(fields) jemit(&w,fields,0); else lg_lit(&w,"null");
+        lg_lit(&w,",\"stack\":null,\"code\":null,\"span\":null}");
+    } else {
+        lg_lit(&w,stamp); jchar(&w,' '); lg_lit(&w,label);
+        for(size_t pad=strlen(label);pad<5;pad++) jchar(&w,' ');
+        lg_lit(&w," ["); lg_put(&w,lg.logger); lg_lit(&w,"] "); lg_put(&w,msg);
+        if(fields && fields->tag==J_OBJ) {
+            for(size_t i=0;i<fields->count;i++) {
+                jchar(&w,' '); lg_put(&w,fields->items[i].key); jchar(&w,'=');
+                jemit(&w,fields->items[i].value,0);
+            }
+        } else if(fields) { lg_lit(&w," fields="); jemit(&w,fields,0); }
+    }
+    jchar(&w,'\n');
+#ifdef WANG_LOG_FILE
+    if(lg.file && lg.path.n) lg_append(stamp,str(w.p,w.len));
+#endif
+    if(lg.console) {
+        FILE *sink=level>=L_Warn?stderr:stdout;
+        if(fwrite(w.p,1,w.len,sink)!=w.len || fflush(sink)) fail("cannot write console log");
+    }
+}
+static void lg_InfoFields(Str msg,JNode *fields) { lg_record(L_Info,msg,fields); }
+static void lg_Event(Str level,Str msg,JNode *fields) { lg_record(lg_level(level),msg,fields); }
+"##;
+}

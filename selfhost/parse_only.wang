@@ -3,9 +3,8 @@
 //
 // PARSE-ONLY fixed point, not a compiler self-host: tokenize + parse each
 // source into the Wang-written Node AST and print a deterministic summary.
-// Nothing is evaluated; no executable Wang compiler is produced; no
-// bit-identical compiler rebuild is claimed. True compiler self-hosting is
-// [blocked] (no codegen/linker/AOT/full type system in the subset).
+// This tool only summarizes ASTs. The separate compile.wang builds it
+// during the third-generation compiler gate; see docs/selfhost-compiler.md.
 //
 // Summary fields: tokens (including trailing EOF), recursive statement count,
 // recursive fn count, recursive struct/class count, string-literal token

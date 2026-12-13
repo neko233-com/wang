@@ -1,0 +1,58 @@
+class Cursor {
+    n: int32;
+    names: [string];
+
+    fn n() -> int32 {
+        self.n += 1;
+        return self.n;
+    }
+}
+
+fn nested(items: [[int32]]) -> [int32] {
+    AssertEq(items[0].Len(), 0);
+    return items[1];
+}
+
+fn empty() -> [string] {
+    return [];
+}
+
+fn main() {
+    let c = new Cursor { n: 0, names: ["汉", "🙂"] };
+    let row = nested([[], [c.n(), c.n(), c.n()]]);
+    AssertEq(c.n, 3);
+    AssertEq(row[0], 1);
+    AssertEq(row[2], 3);
+    let grid: [[int32]] = [row, []];
+    let idx: int64 = 1;
+    grid[0][idx] = 42;
+    AssertEq(row[1], 42);
+    grid[1].Push(row.Remove(1));
+    AssertEq(grid[1].Pop(), 42);
+    row.Insert(1, 77);
+    Assert(row.Contains(77));
+    AssertEq(row[2], 3);
+    let words = empty();
+    words.Insert(0, c.names[1]);
+    words.Insert(0, c.names[0]);
+    Assert(words.Contains("汉"));
+    AssertEq(words.Join("/"), "汉/🙂");
+    let bits: List<bool> = [true, false];
+    Assert(bits.Contains(false));
+    Assert(!bits.Pop());
+    Assert(bits.Remove(0));
+    let floats = [1.25, 2.5];
+    Assert(floats.Contains(2.5));
+    AssertEq(floats.Remove(0) + floats.Pop(), 3.75);
+    let store: [bytes] = [b"ab"];
+    store[0][0] = 65;
+    AssertEq(store[0].AsString(), "Ab");
+    let lookup: Map<string, [string]> = Map.New();
+    lookup.Set("names", words);
+    lookup.Get("names").Clear();
+    AssertEq(words.Len(), 0);
+    let parts: [string] = "one,two".Split(",");
+    AssertEq(ParseI64(" +077 "), row[1]);
+    AssertEq("aZ".ToUpper(), "AZ");
+    Io.Println(parts.Join("-").ToLower());
+}

@@ -1,0 +1,121 @@
+// Typed structured IR. All source names are resolved before serialization.
+// Operands are ordered: evaluating the right child of && / || is conditional.
+pub class Expr {
+    op: string;
+    ty: string;
+    data: string;
+    args: List<Expr>;
+}
+
+pub class Step {
+    op: string;
+    slot: string;
+    value: Expr;
+    limit: Expr;
+    body: List<Step>;
+    alt: List<Step>;
+}
+
+pub class Routine {
+    label: string;
+    result: string;
+    params: int32;
+    slots: List<string>;
+    body: List<Step>;
+    calls: List<string>;
+    workers: List<string>;
+    main_only: string;
+}
+
+pub class Program {
+    entry: string;
+    functions: List<Routine>;
+    globals: List<Routine>;
+}
+
+pub fn expr(op: string, ty: string, data: string) -> Expr {
+    return new Expr { op: op, ty: ty, data: data, args: List.New() };
+}
+
+pub fn step(op: string) -> Step {
+    return new Step {
+        op: op,
+        slot: "",
+        value: expr("none", "void", ""),
+        limit: expr("none", "void", ""),
+        body: List.New(),
+        alt: List.New(),
+    };
+}
+
+// Encode UTF-8 without quotes, NULs or newlines in the textual format.
+pub fn hex(text: string) -> string {
+    let digits = "0123456789abcdef";
+    let bytes = Bytes.FromString(text);
+    let out: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < bytes.Len()) {
+        let n = bytes[i] as int32;
+        out.Push(digits.Substr((n / 16) as int32, 1) + digits.Substr((n % 16) as int32, 1));
+        i += 1;
+    }
+    return out.Join("");
+}
+
+fn show(e: Expr) -> string {
+    var text = "(" + e.op + ":" + e.ty;
+    if (e.op == "string") {
+        text = text + " hex:" + hex(e.data);
+    } else if (e.data != "") {
+        text = text + " " + e.data;
+    }
+    var i: int32 = 0;
+    while (i < e.args.Len()) {
+        text = text + " " + show(e.args.Get(i));
+        i += 1;
+    }
+    return text + ")";
+}
+
+fn block(body: List<Step>, pad: string) -> string {
+    var out = "";
+    var i: int32 = 0;
+    while (i < body.Len()) {
+        let s = body.Get(i);
+        out = out + pad + s.op;
+        if (s.slot != "") { out = out + " " + s.slot; }
+        if (s.value.op != "none") { out = out + " " + show(s.value); }
+        if (s.limit.op != "none") { out = out + " " + show(s.limit); }
+        out = out + "\n";
+        if (s.op == "scope" || s.op == "if" || s.op == "while" || s.op == "range") {
+            out = out + block(s.body, pad + "  ");
+            if (s.alt.Len() > 0) { out = out + pad + "else\n" + block(s.alt, pad + "  "); }
+            out = out + pad + "end\n";
+        }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn dump(program: Program) -> string {
+    var out = "wang-ir/1 entry " + program.entry;
+    var i: int32 = 0;
+    while (i < program.globals.Len()) {
+        let init = program.globals.Get(i);
+        out += "\nglobal g_" + init.label + " " + init.result + " init " + init.label;
+        i += 1;
+    }
+    i = 0;
+    while (i < program.functions.Len()) {
+        let f = program.functions.Get(i);
+        out = out + "\nfn " + f.label + " " + ToString(f.params) + " -> " + f.result + "\n";
+        var j: int32 = 0;
+        while (j < f.slots.Len()) {
+            out = out + "  slot v" + ToString(j) + " " + f.slots.Get(j) + "\n";
+            j += 1;
+        }
+        out = out + block(f.body, "  ") + "end";
+        i += 1;
+    }
+    return out;
+}

@@ -1,0 +1,45 @@
+fn echo<T>(item: T) -> T {
+    let tmp: T = item;
+    return tmp;
+}
+
+fn choose<L, R>(left: L, right: R) -> R {
+    let _ = left;
+    return echo(right);
+}
+
+class Holder<T> {
+    item: T;
+
+    fn get() -> T {
+        return echo(self.item);
+    }
+}
+
+fn main() {
+    let one = new Holder { item: 17 };
+    let two = new Holder { item: "中文" };
+    let one_value: int32 = one.get();
+    let two_value: string = two.get();
+    let first_choice: int32 = choose(false, 4);
+    let second_choice: string = choose(2, "ok");
+    AssertEq(one_value, 17);
+    AssertEq(two_value, "中文");
+    AssertEq(first_choice, 4);
+    AssertEq(second_choice, "ok");
+    let items: List<int> = List.New();
+    items.Push(3);
+    let snapshot: ReadOnlyList<int> = echo(items);
+    items.Push(8);
+    AssertEq(snapshot.Get(1), 8);
+    let weights: Map<float64, bool> = Map.New();
+    weights.Set(-0.0, false);
+    weights.Set(0.0, true);
+    AssertEq(weights.Len(), 1);
+    Assert(weights.Get(-0.0));
+    let index: Map<bool, string> = Map.New();
+    index.Set(true, "yes");
+    AssertEq(index.Keys()[0], true);
+    AssertEq(index.Get(true), "yes");
+    Io.Println("generic {one.get()} {two.get()}");
+}

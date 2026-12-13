@@ -1,11 +1,15 @@
-# selfhost — verifiable Wang-in-Wang subset interpreter
+# selfhost — Wang-in-Wang compiler and interpreter
 
-Status: **subset interpreter, NOT a self-hosted Wang compiler.** It parses and
+> **Research prototype only.** The production compiler stays in Rust. The current goal is to write libraries and tools in Wang, not to replace the compiler. See the [implementation policy](implementation-policy.md).
+
+The [typed subset compiler](selfhost-compiler.md) emits IR and C11. Its Wang sources rebuild through three byte-identical generations per tested platform (Windows x64 and Linux x86_64, external C toolchain).
+
+The separate **subset interpreter** parses and
 evaluates a small integer language written in Wang, hosted by the Rust
 `wang.exe`. No AOT of the interpreted program. Verified fixed points are the
 bootstrap identity (stage 1 interpreted == stage 2 native AOT == full-Wang
-host, 10/10 goldens) and a stage-3 meta-interpretation identity (case10).
-True compiler self-hosting is `[blocked]` — see section below.
+host, 17/17 goldens) and a stage-3 meta-interpretation identity (case10).
+These interpreter results are separate from the compiler rebuild gate.
 
 Owner lane: `selfhost/**`, `tests/selfhost_gate.test.wang`,
 `tests/selfhost_extended.test.wang`, `docs/selfhost.md`. No `crates/` edits.
@@ -14,7 +18,9 @@ Owner lane: `selfhost/**`, `tests/selfhost_gate.test.wang`,
 
 ```text
 program   := stmt*
-stmt      := "let" IDENT "=" expr ";"
+stmt      := ("let" | "var") IDENT "=" expr ";"
+           | IDENT ("=" | "+=" | "-=" | "*=" | "/=" | "%=") expr ";"
+           | ("break" | "continue") ";"
            | "return" expr ";"
            | "if" "(" expr ")" block [ "else" block ]
            | "while" "(" expr ")" block
@@ -23,11 +29,12 @@ stmt      := "let" IDENT "=" expr ";"
 block     := "{" stmt* "}"
 expr      := add [ cmp add ]                  # one comparison, not chainable
 add       := mul { ("+" | "-") mul }
-mul       := factor { ("*" | "/") factor }
+mul       := unary { ("*" | "/" | "%") unary }
+unary     := ("-" | "!") unary | factor
 factor    := INT | IDENT [ "(" [ expr { "," expr } ] ")" ] | "(" expr ")"
 ```
 
-Lexer: decimal integers, identifiers, `+ - * / ( ) { } = ; , < > <= >= == != !`.
+Lexer: decimal integers, identifiers, `+ - * / % ( ) { } = ; , < > <= >= == != !`.
 `//` line comments and whitespace are skipped. Any other character is a hard
 error. Keywords are lexed as identifiers and recognised by the parser.
 
@@ -37,11 +44,13 @@ lists; blocks are `List<Node>`.
 
 ## Semantics and explicit boundaries
 
-- Values are `int64`. Comparisons yield `1` / `0`; conditions treat `0` as
-  false and any nonzero as true. No `bool`, strings, lists or structs inside
-  the interpreted language.
-- `let` rebinds in the current explicit `Map<string, int64>` environment
-  (no block scoping). There is no assignment statement; use `let` again.
+- Values include integers, strings, lists, maps and structs. Comparisons
+  yield 1 or 0. Integer arithmetic follows the host, including signed remainder.
+- Bindings share a flat environment within a call. Only simple `var` bindings
+  can be assigned. Parameters and `let` bindings cannot. Compound assignments
+  evaluate the RHS once. Redeclaration is still permitted in this subset.
+- A loop consumes its own break/continue; branches forward control unchanged.
+  Top-level or cross-function loop control is rejected.
 - Top-level `fn` nodes are hoisted into an explicit `Map<string, Node>`.
   Duplicate names are rejected. Functions see **only their parameters** —
   no closure over top-level `let` bindings, no globals.
@@ -54,12 +63,17 @@ lists; blocks are `List<Node>`.
 - The observable result is the value of the last executed bare expression
   (including one inside `if` / `while`) or the early `return` value. A program
   with only `let`s yields `0`.
-- Not supported: `break`, `continue`, unary minus, `&&` / `||`, chained
-  comparisons, floats, strings-as-values, casts, structs/methods, closures,
+- Not supported: `&&` / `||`, chained comparisons, floats, checked casts,
+  field assignment, general user methods, closures,
   AOT of the interpreted source, real compiler diagnostics/spans, `test`,
   `.wanglib`, Wasm.
 
-### Module / import model (minimal, NOT Wang import)
+### Bootstrap file graph and evaluator imports
+
+The [file graph](selfhost-parse-bootstrap.md#31-自举前端文件图) is a separate
+Wang front end. It loads quoted local imports once, records package aliases
+and rejects cycles. It does not resolve exported symbols. The rules below
+apply only to the subset evaluator, not to this graph builder.
 
 - `wang run selfhost/main.wang -- <a.wang> [<b.wang> ...]` reads every path
   explicitly and concatenates sources in argument order via
@@ -108,7 +122,7 @@ $w = ".\target\debug\wang.exe"
 & $w test tests\selfhost_extended.test.wang -j 1 --native
 # native: 8 passed, 0 failed, 0 unsupported, 1 file(s)
 
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\runner.ps1"
+pwsh -NoProfile -File ".\selfhost\runner.ps1"
 # PASS case1_arith 7 / case2_let 5 / case3_nested 18 / case4_div 6
 # PASS case5_ifelse 14 / case6_while 10 / case7_func 14
 # PASS case8_nested_call 25 / case9_module 21
@@ -165,31 +179,31 @@ See `selfhost/gates/collector_logging.md` and
 
 ## Known gaps
 
-1. No fixed-point self-host proof; no `build/selfhost/wang.exe`.
-2. No function recursion, closures, block scoping, break/continue, unary
-   minus or chained comparisons in the subset.
-3. Module support is explicit-path flat merge plus text include, not real
-   Wang import semantics.
+1. No replacement for the full Rust CLI; the subset compiler needs an external C toolchain.
+2. The evaluator is not the typed compiler. Closures and full block scoping are not provided by the evaluator.
+3. Evaluator modules are text includes. The compiler resolves local files and a narrow `fs`/`os` interface, not general named packages.
 4. Step budget is a hard limit, not an incremental scheduler or fuel API.
 5. `M5` symbol-level prune proof and collector/log long-term items are
    `[planned]` / 未验证 as recorded above.
-## Stage model and fixed-point gates (2026-12-11)
+## Stage model and fixed-point gates (2026-12-13)
 
 | Stage | Meaning | Status |
 |---|---|---|
-| 0 | Subset-language golden programs (10 cases) | done |
+| 0 | Subset-language golden programs (17 cases) | done |
 | 1 | Rust `wang.exe` hosting `selfhost/main.wang`, interpreting a case | done |
 | 2 | `wang build-bin selfhost/main.wang --backend native`, same cases | done |
-| FP-1 | stage1 == stage2 == host.wang == expected, all 10 cases | done (`selfhost/gates/stage_fixedpoint.ps1`) |
+| FP-1 | stage1 == stage2 == host.wang == expected, all 17 cases | done (`selfhost/gates/stage_fixedpoint.ps1`) |
 | FP-2 / stage 3 | a subset-language meta-interpreter (`case10_meta_interp`) decodes and runs a core-instruction tape; stage1/stage2 agree and double-run is stable | done |
-| stage N compiler fixed point | compiler compiles its own full-Wang source to a binary that rebuilds it bit-identically | `[blocked]` — subset grammar has no `import`/struct/`var`/`List`, so it cannot parse `selfhost/*.wang`; language mismatch, not an untested gate |
+| Typed subset compiler | checks and emits standalone C11 from Wang, compiled with MSVC or GCC | partial (`selfhost/gates/compile.ps1`) |
+| Subset compiler fixed point | three generations of C and same-platform binaries, standalone fixtures and a changed-source diagnostic | PASS on Windows x64 and Linux x86_64 (`rebuild.ps1` via `compile.ps1`) |
+| Full language self-hosting | replace the full Rust CLI and runtime | `[planned]` |
 
 Core-instruction encoding (case10): 2 decimal digits per instruction,
 least-significant instruction first; `op = ins/10`, `arg = ins - (ins/10)*10`
-(the subset has no `%`). Ops 0=PUSH, 1=ADD, 2=SUB, 3=MUL, 4=DIV, 9=HALT.
+(the tape uses arithmetic to extract digits). Ops 0=PUSH, 1=ADD, 2=SUB, 3=MUL, 4=DIV, 9=HALT.
 Tape `99321403` computes `(3+4)*2 = 14`.
 
-Observed: `FP-1 bootstrap identity: 10/10`, `FP-2 meta-interpretation identity + double run [14]`, gate `PASS`.
+Observed: `FP-1 bootstrap identity: 17/17`, `FP-2 meta-interpretation identity + double run [14]`, gate `PASS`.
 
 ## Collector / logging acceptance (2026-12-11)
 

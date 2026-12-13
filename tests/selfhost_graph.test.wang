@@ -1,0 +1,56 @@
+import fs;
+import "../selfhost/front/graph.wang" as graph;
+
+@test
+fn file_import_diamond_and_package_aliases() {
+    let dir = fs.temp_dir("wang-graph");
+    let root = fs.join(dir, "app.wang");
+    let left = fs.join(dir, "left.wang");
+    let right = fs.join(dir, "right.wang");
+    let leaf = fs.join(dir, "leaf.wang");
+    fs.write_text(leaf, "fn value() -> int64 \{ return 42; \}");
+    fs.write_text(left, "import \"leaf.wang\" as shared; import fs as files;");
+    fs.write_text(right, "import \"./leaf.wang\" as shared; import os as files;");
+    fs.write_text(root, "// import \"missing.wang\";\nimport \"left.wang\"; import \"right.wang\" as rhs;");
+    let nodes = graph.resolve(root);
+    AssertEq(nodes.Len(), 4);
+    let first = nodes.Get(0);
+    AssertEq(first.path, leaf);
+    AssertEq(first.nodes.Get(0).name, "value");
+    let a = nodes.Get(1);
+    let b = nodes.Get(2);
+    AssertEq(a.path, left);
+    AssertEq(b.path, right);
+    AssertEq(a.files.Get("shared"), leaf);
+    AssertEq(b.files.Get("shared"), leaf);
+    AssertEq(a.packages.Get("files"), "fs");
+    AssertEq(b.packages.Get("files"), "os");
+    let app = nodes.Get(3);
+    AssertEq(app.path, root);
+    AssertEq(app.files.Get("left"), left);
+    AssertEq(app.files.Get("rhs"), right);
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+@test
+fn file_import_chain_is_not_include_depth_limited() {
+    let dir = fs.temp_dir("wang-graph-chain");
+    var i = 0;
+    while (i < 12) {
+        let file = fs.join(dir, "m" + ToString(i) + ".wang");
+        fs.write_text(file, "import \"m" + ToString(i + 1) + ".wang\";");
+        i += 1;
+    }
+    let leaf = fs.join(dir, "m12.wang");
+    fs.write_text(leaf, "import fs;");
+    let root = fs.join(dir, "m0.wang");
+    let nodes = graph.resolve(root);
+    AssertEq(nodes.Len(), 13);
+    AssertEq(nodes.Get(0).path, leaf);
+    AssertEq(nodes.Get(12).path, root);
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}

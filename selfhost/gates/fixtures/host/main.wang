@@ -1,0 +1,57 @@
+import fs;
+import os;
+import io;
+
+fn error_kind(value: json) -> string {
+    Assert(!Json.AsBool(Json.Get(value, "ok")));
+    return Json.AsString(Json.Get(value, "kind"));
+}
+
+fn main() {
+    let dir = fs.temp_dir("host 读写");
+    let path = fs.join(dir, "one.txt");
+    let copy = fs.join(dir, "two.txt");
+    let tmp = fs.create_temp("empty");
+    AssertEq(fs.read_text(tmp), "");
+    fs.write_text_atomic(path, "one");
+    fs.copy(path, copy);
+    fs.write_text_atomic(path, "two");
+    AssertEq(fs.read_text(copy), "one");
+    fs.revoke("write");
+    AssertEq(error_kind(Sys.FsWriteText(path, "no")), "PermissionDenied");
+    AssertEq(error_kind(Sys.FsTempDir("no")), "PermissionDenied");
+    AssertEq(fs.read_text(path), "two");
+    fs.grant("write");
+    fs.revoke("read");
+    AssertEq(error_kind(Sys.FsReadText(path)), "PermissionDenied");
+    fs.grant("read");
+    fs.revoke("traverse");
+    AssertEq(error_kind(Sys.FsWalk(dir)), "PermissionDenied");
+    fs.grant("traverse");
+    AssertEq(error_kind(Sys.FsRemove(path)), "PermissionDenied");
+    AssertEq(error_kind(Sys.FsWriteText("../not-allowed", "no")), "SandboxViolation");
+    AssertEq(error_kind(Sys.FsGrant("unknown")), "InvalidPath");
+    let h = fs.open_append(path);
+    AssertEq(h.write_chunk("🙂"), 4);
+    h.close();
+    AssertEq(io.read_all(path), "two🙂");
+    let reader = fs.open_reader(path);
+    AssertEq(error_kind(Sys.FsSeek(reader.handle, 0, 3)), "InvalidPath");
+    AssertEq(error_kind(Sys.FsWriteChunk(reader.handle, "x")), "InvalidPath");
+    reader.close();
+    AssertEq(error_kind(Sys.FsReadChunk(reader.handle, 1)), "InvalidPath");
+    let lock = fs.lock_exclusive(fs.join(dir, "mutex"));
+    AssertEq(error_kind(Sys.FsLockExclusive(fs.join(dir, "mutex"))), "AlreadyExists");
+    fs.unlock(lock);
+    let before = os.args();
+    let count = before.Len();
+    before.Push("ignore");
+    AssertEq(os.args().Len(), count);
+    AssertEq(fs.walk(dir).Len(), 3);
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.remove(tmp);
+    fs.revoke("delete");
+    Assert(!fs.exists(dir));
+    Io.Println("host ok");
+}

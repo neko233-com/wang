@@ -129,7 +129,7 @@ fn value_eq(a: Value, b: Value) -> int32 {
 }
 
 pub class Flow {
-    returned: int32;
+    returned: int32; // 0 normal, 1 return, 2 continue, 3 break (consumed by nearest loop)
     value: int64;
     steps: int32;
     overflow: int32;
@@ -256,7 +256,9 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, pa
                 local.Set(f.args.Get(k), stack.Pop());
                 k -= 1;
             }
-            let sub = exec_block(f.body, local, funcs, structs, st, limit, depth + 1);
+            let writable: Map<string, int32> = Map.New();
+            let sub = exec_block(f.body, local, writable, funcs, structs, st, limit, depth + 1);
+            if (sub.returned > 1) { Panic("selfhost eval: loop control outside loop"); }
             if (sub.overflow == 1) {
                 return new_eval(new_int(0), sub.steps, 1);
             }
@@ -324,6 +326,14 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, pa
                 q += 1;
             }
             stack.Push(call_method(t.text, obj, ordered));
+        } else if (lex.is_sym(t, "neg")) {
+            let v = stack.Pop();
+            if (v.tag != 1) { Panic("selfhost eval: unary minus requires integer"); }
+            stack.Push(new_int(-v.i));
+        } else if (lex.is_sym(t, "!")) {
+            let v = stack.Pop();
+            if (truthy(v) == 0) { stack.Push(new_int(1)); }
+            else { stack.Push(new_int(0)); }
         } else if (lex.is_sym(t, "+")) {
             let b = stack.Pop();
             let a = stack.Pop();
@@ -340,13 +350,15 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, pa
             let b = stack.Pop();
             let a = stack.Pop();
             stack.Push(new_int(a.i * b.i));
-        } else if (lex.is_sym(t, "/")) {
+        } else if (lex.is_sym(t, "/") || lex.is_sym(t, "%")) {
             let b = stack.Pop();
             let a = stack.Pop();
+            if (a.tag != 1 || b.tag != 1) { Panic("selfhost eval: division requires integers"); }
             if (b.i == 0) {
                 Panic("selfhost eval: division by zero");
             }
-            stack.Push(new_int(a.i / b.i));
+            if (lex.is_sym(t, "%")) { stack.Push(new_int(a.i % b.i)); }
+            else { stack.Push(new_int(a.i / b.i)); }
         } else if (lex.is_sym(t, "==")) {
             let b = stack.Pop();
             let a = stack.Pop();
@@ -390,7 +402,7 @@ fn eval_rpn(rpn: List<lex.Token>, env: Map<string, Value>, funcs: Map<string, pa
     return new_eval(stack.Get(0), st, 0);
 }
 
-fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
+fn exec_block(body: List<parser.Node>, env: Map<string, Value>, writable: Map<string, int32>, funcs: Map<string, parser.Node>, structs: Map<string, parser.Node>, steps: int32, limit: int32, depth: int32) -> Flow {
     var result: Value = new_int(0);
     var st: int32 = steps;
     var i: int32 = 0;
@@ -400,9 +412,17 @@ fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<strin
             return new_flow(0, new_int(0), st, 1);
         }
         let n = body.Get(i);
-        if (n.kind == 1) {
+        if (n.kind == 1 || n.kind == 11) {
+            if (n.kind == 11) {
+                if (n.name.Contains(".")) { Panic("selfhost eval: field assignment not supported"); }
+                if (!env.Has(n.name)) { Panic("selfhost eval: undefined variable '" + n.name + "'"); }
+                if (!writable.Has(n.name) || writable.Get(n.name) != 1) {
+                    Panic("selfhost eval: cannot assign immutable binding '" + n.name + "'");
+                }
+            }
             let r = eval_rpn(n.rpn, env, funcs, structs, st, limit, depth);
             if (r.overflow == 1) { return new_flow(0, new_int(0), r.steps, 1); }
+            if (n.kind == 1) { writable.Set(n.name, n.aux); }
             env.Set(n.name, r.vval);
             st = r.steps;
         } else if (n.kind == 2) {
@@ -420,12 +440,10 @@ fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<strin
             st = c.steps;
             var branch = n.alt;
             if (truthy(c.vval) == 1) { branch = n.body; }
-            let sub = exec_block(branch, env, funcs, structs, st, limit, depth);
+            let sub = exec_block(branch, env, writable, funcs, structs, st, limit, depth);
             if (sub.overflow == 1) { return new_flow(0, new_int(0), sub.steps, 1); }
             st = sub.steps;
-            if (sub.returned == 1) {
-                return new_flow(1, sub.vval, st, 0);
-            }
+            if (sub.returned != 0) { return sub; }
             result = sub.vval;
         } else if (n.kind == 5) {
             while (true) {
@@ -437,14 +455,18 @@ fn exec_block(body: List<parser.Node>, env: Map<string, Value>, funcs: Map<strin
                 if (c.overflow == 1) { return new_flow(0, new_int(0), c.steps, 1); }
                 st = c.steps;
                 if (truthy(c.vval) == 0) { break; }
-                let sub = exec_block(n.body, env, funcs, structs, st, limit, depth);
+                let sub = exec_block(n.body, env, writable, funcs, structs, st, limit, depth);
                 if (sub.overflow == 1) { return new_flow(0, new_int(0), sub.steps, 1); }
                 st = sub.steps;
+                if (sub.returned == 2) { continue; }
+                if (sub.returned == 3) { break; }
                 if (sub.returned == 1) {
                     return new_flow(1, sub.vval, st, 0);
                 }
                 result = sub.vval;
             }
+        } else if (n.kind == 9 || n.kind == 10) {
+            return new_flow(n.kind - 7, result, st, 0);
         } else if (n.kind == 6 || n.kind == 7) {
             // Function/struct definitions are hoisted by eval_program_ex.
         } else {
@@ -475,7 +497,10 @@ pub fn eval_program_ex(stmts: List<parser.Node>, limit: int32) -> Flow {
         i += 1;
     }
     let env: Map<string, Value> = Map.New();
-    return exec_block(stmts, env, funcs, structs, 0, limit, 0);
+    let writable: Map<string, int32> = Map.New();
+    let flow = exec_block(stmts, env, writable, funcs, structs, 0, limit, 0);
+    if (flow.returned > 1) { Panic("selfhost eval: loop control outside loop"); }
+    return flow;
 }
 
 pub fn eval_program(stmts: List<parser.Node>) -> int64 {

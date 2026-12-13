@@ -1,0 +1,26 @@
+[package]
+name = "scoped-app"
+description = "offline #1, punctuation = [ok]"
+authors = [
+  "Wang", # a trailing comma is valid
+  '本地',
+]
+
+[dependencies]
+left = { path = "left" }
+local = { path = "./top" }
+unused = { path = "missing" }
+
+[modules]
+allow = ["Assert", "AssertEq", "Panic", "Io", "Bytes", "local", "left", "Time", "Map", "Set"]
+deny = ["Time"]
+
+[modules.profiles.small]
+allow = ["Assert", "AssertEq", "Panic", "Bytes", "local", "left", "Io", "Time", "Set", "Map"]
+
+[modules.profiles.quiet]
+allow = ["Assert", "AssertEq", "Panic", "Bytes", "local", "left", "Io", "Map", "Set"]
+deny = ["Io"]
+
+[modules.profiles.isolated]
+allow = ["Assert", "AssertEq", "Panic", "Io", "Bytes", "left", "Map", "Set"]

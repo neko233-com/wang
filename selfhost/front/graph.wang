@@ -1,0 +1,251 @@
+// File graph for the bootstrap front end. Never execute imported code.
+import fs;
+import os;
+import "../modules.wang" as modules;
+import "../parser.wang" as parser;
+import "manifest.wang" as manifest;
+
+pub class SourceUnit {
+    path: string;
+    nodes: List<parser.Node>;
+    dependencies: List<string>;
+    files: Map<string, string>;
+    packages: Map<string, string>;
+    policy: manifest.Policy;
+}
+
+// The owner of a relative file import is inherited. A package import
+// switches to that dependency's manifest, not the root's alias table.
+class Project {
+    links: Map<string, string>;
+    stdlib: string;
+    policy: manifest.Policy;
+    configs: Map<string, manifest.Config>;
+    owners: Map<string, string>;
+
+    fn register(path: string, owner: string) {
+        if (self.owners.Has(path) && self.owners.Get(path) != owner) {
+            Panic("ambiguous package ownership: " + path);
+        }
+        self.owners.Set(path, owner);
+    }
+
+    fn locate(file: string, name: string) -> string {
+        if (self.stdlib == "" && (name == "fs" || name == "os")) { return ""; }
+        let standard = builtin_package(name);
+        if (standard && self.stdlib != "") {
+            let source = fs.join(self.stdlib, name + ".wang");
+            self.register(source, "");
+            return source;
+        }
+        let owner = self.owners.Get(file);
+        let config = self.configs.Get(owner);
+        if (!standard) { self.policy.require_module(name, file); }
+        if (self.links.Has(name)) {
+            if (config.paths.Has(name)) { Panic("ambiguous package link " + name); }
+            let source = fs.normalize(self.links.Get(name));
+            self.register(source, "");
+            return source;
+        }
+        if (standard && config.paths.Has(name)) { Panic("reserved standard package " + name); }
+        if (!config.paths.Has(name)) { return ""; }
+        let path = config.paths.Get(name);
+        if (path == "") { Panic("offline compiler cannot fetch git dependency " + name); }
+        let root = fs.join(modules.dirname(owner), path);
+        let key = fs.join(root, "wang.toml");
+        if (!self.configs.Has(key)) { self.configs.Set(key, manifest.load(key)); }
+        let source = fs.join(root, self.configs.Get(key).entry);
+        self.register(source, key);
+        return source;
+    }
+}
+
+fn builtin_package(name: string) -> bool {
+    return name == "fs" || name == "os" || name == "binary" || name == "stopwatch" || name == "cli" || name == "cron" ||
+    name == "datetime" || name == "io" || name == "sync" || name == "server";
+}
+
+class Visit {
+    unit: SourceUnit;
+    next: int32;
+}
+
+fn stem(path: string) -> string {
+    var start: int32 = 0;
+    var end: int32 = path.Len();
+    var i: int32 = 0;
+    while (i < path.Len()) {
+        let c = path.Substr(i, 1);
+        if (c == "/" || c == "\\") {
+            start = i + 1;
+            end = path.Len();
+        } else if (c == "." && i > start) {
+            end = i;
+        }
+        i += 1;
+    }
+    return path.Substr(start, end - start);
+}
+
+fn valid_alias(name: string) -> bool {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    var i: int32 = 0;
+    while (i < name.Len()) {
+        let c = name.Substr(i, 1);
+        if (!letters.Contains(c) && (i == 0 || !"0123456789".Contains(c))) {
+            return false;
+        }
+        i += 1;
+    }
+    return i > 0;
+}
+
+// Package links are explicit compiler inputs, never a filesystem search.
+// Defer normalization and reads until a source file actually imports the name.
+pub fn link(links: Map<string, string>, name: string, path: string) {
+    if (!valid_alias(name) || path.Trim() == "") { Panic("invalid package link " + name); }
+    if (name == "fs" || name == "os") { Panic("reserved host package " + name); }
+    if (links.Has(name)) { Panic("duplicate package link " + name); }
+    links.Set(name, path);
+}
+
+fn read_unit(path: string, project: Project) -> SourceUnit {
+    let nodes = parser.parse_program(fs.read_text(path));
+    let unit = new SourceUnit {
+        path: path,
+        nodes: nodes,
+        dependencies: List.New(),
+        files: Map.New(),
+        packages: Map.New(),
+        policy: project.policy,
+    };
+    let base = modules.dirname(path);
+    var i: int32 = 0;
+    while (i < nodes.Len()) {
+        let node = nodes.Get(i);
+        i += 1;
+        if (node.kind != 8) {
+            continue;
+        }
+        var alias = node.name;
+        if (node.args.Len() > 0) {
+            alias = node.args.Get(0);
+        } else if (node.aux == 1) {
+            alias = stem(node.name);
+        }
+        if (!valid_alias(alias)) {
+            Panic("selfhost graph: invalid import alias " + alias + " in " + path);
+        }
+        if (unit.files.Has(alias) || unit.packages.Has(alias)) {
+            Panic("selfhost graph: duplicate import alias " + alias + " in " + path);
+        }
+        if (node.aux == 1) {
+            let target = fs.join(base, node.name);
+            project.register(target, project.owners.Get(path));
+            unit.files.Set(alias, target);
+            unit.dependencies.Push(target);
+        } else {
+            let target = project.locate(path, node.name);
+            if (target == "") {
+                unit.packages.Set(alias, node.name);
+            } else {
+                unit.files.Set(alias, target);
+                unit.dependencies.Push(target);
+            }
+        }
+    }
+    return unit;
+}
+
+fn visit(path: string, project: Project) -> Visit {
+    return new Visit { unit: read_unit(path, project), next: 0 };
+}
+
+// Explicit DFS: a long chain of files must not recurse through the Wang VM.
+pub fn resolve(entry: string) -> List<SourceUnit> {
+    let empty: Map<string, string> = Map.New();
+    return resolve_linked(entry, empty);
+}
+
+pub fn resolve_linked(entry: string, links: Map<string, string>) -> List<SourceUnit> {
+    return resolve_project(entry, links, "", "", "");
+}
+
+pub fn resolve_project(input: string, links: Map<string, string>, stdlib: string, profile: string, override_entry: string) -> List<SourceUnit> {
+    let configs: Map<string, manifest.Config> = Map.New();
+    configs.Set("", manifest.empty());
+    var owner = "";
+    var root = fs.normalize(input);
+    if (!input.EndsWith(".wang")) {
+        owner = root;
+        if (!input.EndsWith(".toml")) { owner = fs.join(root, "wang.toml"); }
+        let cfg = manifest.load(owner);
+        configs.Set(owner, cfg);
+        var entry = cfg.entry;
+        if (override_entry != "") { entry = override_entry; }
+        if (!entry.EndsWith(".wang")) { Panic("expected a .wang entry"); }
+        root = fs.join(modules.dirname(owner), entry);
+    } else if (override_entry != "" || profile != "") {
+        Panic("profile and entry require a project manifest");
+    }
+    if (stdlib != "") {
+        let names = links.Keys();
+        var i: int32 = 0;
+        while (i < names.Len()) {
+            if (builtin_package(names[i])) { Panic("ambiguous standard package " + names[i]); }
+            i += 1;
+        }
+    }
+    let project = new Project {
+        links: links, stdlib: stdlib, configs: configs, owners: Map.New(),
+        policy: manifest.select_policy(configs.Get(owner), profile)
+    };
+    project.register(root, owner);
+    let order: List<SourceUnit> = List.New();
+    let stack: List<Visit> = List.New();
+    let state: Map<string, int32> = Map.New();
+    stack.Push(visit(root, project));
+    state.Set(root, 1);
+    while (stack.Len() > 0) {
+        let top = stack.Get(stack.Len() - 1);
+        let unit = top.unit;
+        if (top.next == unit.dependencies.Len()) {
+            state.Set(unit.path, 2);
+            order.Push(unit);
+            stack.Pop();
+            continue;
+        }
+        let path = unit.dependencies.Get(top.next);
+        top.next = top.next + 1;
+        if (!state.Has(path)) {
+            state.Set(path, 1);
+            stack.Push(visit(path, project));
+        } else if (state.Get(path) == 1) {
+            var chain = "";
+            var i: int32 = 0;
+            while (i < stack.Len()) {
+                let parent = stack.Get(i);
+                if (parent.unit.path == path || chain != "") {
+                    chain = chain + parent.unit.path + " -> ";
+                }
+                i += 1;
+            }
+            Panic("selfhost graph: import cycle: " + chain + path);
+        }
+    }
+    return order;
+}
+
+fn main() {
+    let args = os.args();
+    if (args.Len() != 1) {
+        Panic("usage: graph <entry.wang>");
+    }
+    let units = resolve(args.Get(0));
+    var i: int32 = 0;
+    while (i < units.Len()) {
+        let unit = units.Get(i);
+        Io.Println(unit.path);
+        i += 1;
+    }
+}

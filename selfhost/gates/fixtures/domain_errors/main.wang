@@ -1,0 +1,56 @@
+import os;
+
+fn main() {
+    let mode = os.args().Get(0);
+    let q: Queue<int> = Queue.New();
+    if (mode == "pop") { q.Pop(); }
+    if (mode == "peek") { q.Peek(); }
+    if (mode == "surrogate") { Json.Parse(r#""\ud800""#); }
+    if (mode == "low") { Json.Parse(r#""\udfff""#); }
+    if (mode == "trailing") { Json.Parse("true false"); }
+    if (mode == "comma") { Json.Parse("[1,]"); }
+    if (mode == "leading") { Json.Parse("01"); }
+    if (mode == "missing") { Json.Parse("1e-"); }
+    if (mode == "nonfinite") { Json.Parse("1e999"); }
+    if (mode == "depth") {
+        var text = "0";
+        var i: int32 = 0;
+        while (i < 128) { text = "[" + text + "]"; i += 1; }
+        Json.Parse(text);
+    }
+    if (mode == "remove") { Json.Remove(Json.Null(), ""); }
+    if (mode == "range") { Json.Remove(Json.Array(), "[1]"); }
+    if (mode == "expand") { Json.Set(Json.Array(), "[2147483647]", Json.Null()); }
+    if (mode == "bool") { Json.AsBool(Json.FromString("false")); }
+    if (mode == "type") { Json.Put(Json.Array(), "bad", Json.Null()); }
+    if (mode == "ordered") { Json.Order.Get(Json.Order.Parse("[]"), "x"); }
+    if (mode == "overflow") { Json.Order.Parse("9223372036854775808"); }
+    if (mode == "padding") { Crypto.Base64Decode("YQ=A"); }
+    if (mode == "bits") { Crypto.Base64Decode("YR=="); }
+    if (mode == "digit") { Crypto.Base64Decode("Y?=="); }
+    if (mode == "decimal") { ParseI32("2147483648"); }
+    if (mode == "badaddr") { Net.TcpListen("127.0.0.1:65536"); }
+    if (mode == "wrong") { Net.TcpSend(Net.UdpBind("127.0.0.1:0"), "wrong"); }
+    if (mode == "listener") { Net.SetTimeout(Net.TcpListen("127.0.0.1:0"), 1); }
+    if (mode == "stale") {
+        let old = Net.UdpBind("127.0.0.1:0");
+        Net.Close(old);
+        Assert(Net.UdpBind("127.0.0.1:0") > old);
+        Net.Close(old);
+    }
+    if (mode == "timeout") {
+        let rx = Net.UdpBind("127.0.0.1:0");
+        Net.SetTimeout(rx, 30);
+        Net.UdpRecv(rx, 10);
+    }
+    if (mode == "window") { Net.TcpRecvInto(0, Bytes.New(2), 1, 2); }
+    if (mode == "bigwindow") { Net.UdpRecvInto(0, Bytes.New(2), 9223372036854775807, 2); }
+    if (mode == "negative") { Net.UdpRecvInto(0, Bytes.New(2), -1, 2); }
+    if (mode == "noserver") { Sys.ServerCount(123); }
+    if (mode == "restart") {
+        let h = Sys.ServerBind("127.0.0.1:0");
+        Sys.ServerStart(h, "echo");
+        Sys.ServerStart(h, "add");
+    }
+    if (mode == "length") { Crypto.Base64Decode("xxx"); }
+}

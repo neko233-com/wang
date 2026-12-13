@@ -4,8 +4,10 @@
 // frames make real selfhost/*.wang files unparseable in that backend.
 //
 // Node.kind: 1 let/var, 2 return, 3 bare expr, 4 if, 5 while, 6 fn,
-// 7 struct/class, 8 import, 9 continue, 10 break, 11 assignment, 12 attribute.
-// Node.aux: assignment op code (1 '=', 2 '+=', 3 '-=', 4 '*=', 5 '/=').
+// 7 struct/class, 8 import, 9 continue, 10 break, 11 assignment, 12 attribute, 13 range for,
+// 14 extern group (flattened at module level); fn.aux == 1 for extern. 15 lexical block, 16 wang func.
+// Node.aux: declaration kind 7 (0 class, 2 interface), import (1 file, 0 package), binding (1 var, 0 let),
+// assignment (1 '=', 2 '+=', 3 '-=', 4 '*=', 5 '/=', 6 '%=').
 // Token kinds: 5 call, 7 field, 8 struct field name, 9 struct ctor,
 // 10 builtin ctor, 11 method call, 12 index (parse-only; eval rejects).
 
@@ -15,6 +17,12 @@ pub class Node {
     kind: int32;
     name: string;
     args: List<string>;
+    arg_types: List<string>;
+    type_params: List<string>;
+    contracts: List<string>;
+    library: string;
+    annotation: string;
+    exported: bool;
     body: List<Node>;
     alt: List<Node>;
     cond: List<lex.Token>;
@@ -27,6 +35,12 @@ fn new_node(kind: int32) -> Node {
         kind: kind,
         name: "",
         args: List.New(),
+        arg_types: List.New(),
+        type_params: List.New(),
+        contracts: List.New(),
+        library: "",
+        annotation: "",
+        exported: false,
         body: List.New(),
         alt: List.New(),
         cond: List.New(),
@@ -45,7 +59,7 @@ fn is_cmp(t: lex.Token) -> bool {
 
 fn is_assign_op(t: lex.Token) -> bool {
     return lex.is_sym(t, "=") || lex.is_sym(t, "+=") || lex.is_sym(t, "-=") ||
-    lex.is_sym(t, "*=") || lex.is_sym(t, "/=");
+    lex.is_sym(t, "*=") || lex.is_sym(t, "/=") || lex.is_sym(t, "%=");
 }
 
 fn prec(t: lex.Token) -> int32 {
@@ -53,13 +67,13 @@ fn prec(t: lex.Token) -> int32 {
     if (lex.is_sym(t, "&&")) { return 2; }
     if (is_cmp(t)) { return 3; }
     if (lex.is_sym(t, "+") || lex.is_sym(t, "-")) { return 4; }
-    if (lex.is_sym(t, "*") || lex.is_sym(t, "/")) { return 5; }
+    if (lex.is_sym(t, "*") || lex.is_sym(t, "/") || lex.is_sym(t, "%")) { return 5; }
     if (lex.is_sym(t, "!")) { return 6; }
     return 0;
 }
 
 fn is_operand_start(t: lex.Token) -> bool {
-    return lex.is_num(t) || lex.is_str(t) || lex.is_ident(t) || lex.is_sym(t, "(");
+    return lex.is_num(t) || lex.is_float(t) || lex.is_str(t) || lex.is_bytes(t) || lex.is_ident(t) || lex.is_sym(t, "(") || lex.is_sym(t, "[");
 }
 
 pub class Parser {
@@ -82,7 +96,28 @@ pub class Parser {
         self.bump();
     }
 
-    pub fn skip_type_name() {
+    pub fn type_parameters(node: Node) {
+        if (!lex.is_sym(self.peek(), "<")) { return; }
+        self.bump();
+        while (true) {
+            let param = self.bump();
+            if (!lex.is_ident(param)) { Panic("expected type parameter"); }
+            if (node.type_params.Contains(param.text)) { Panic("duplicate type parameter " + param.text); }
+            node.type_params.Push(param.text);
+            if (!lex.is_sym(self.peek(), ",")) { break; }
+            self.bump();
+        }
+        self.expect_sym(">");
+    }
+
+    pub fn type_name() -> string {
+        if (lex.is_sym(self.peek(), "[")) {
+            self.bump();
+            let inner = self.type_name();
+            self.expect_sym("]");
+            return "[" + inner + "]";
+        }
+        let start = self.pos;
         let name = self.peek();
         if (!lex.is_ident(name)) {
             Panic("selfhost parser: expected type name at token " + ToString(self.pos));
@@ -106,54 +141,60 @@ pub class Parser {
                 self.bump();
             }
         }
+        if (lex.is_sym(self.peek(), "[")) {
+            self.bump();
+            self.expect_sym("]");
+        }
+        var i = start;
+        var text = "";
+        while (i < self.pos) {
+            text = text + self.toks.Get(i).text;
+            i += 1;
+        }
+        return text;
     }
 
-    pub fn skip_type() {
-        if (!lex.is_sym(self.peek(), ":")) { return; }
+    pub fn annotation() -> string {
+        if (!lex.is_sym(self.peek(), ":")) { return ""; }
         self.bump();
-        self.skip_type_name();
+        return self.type_name();
     }
-
-    pub fn skip_type_without_colon() { self.skip_type_name(); }
 
     pub fn parse_expr(out: List<lex.Token>) {
         let ops: List<lex.Token> = List.New();
         var expect: int32 = 1;
         while (true) {
             let t = self.peek();
+            if (expect == 1 && lex.is_sym(t, "-")) {
+                self.bump();
+                ops.Push(new lex.Token { kind: 3, text: "neg", aux: 0 });
+                continue;
+            }
             if (expect == 1 && lex.is_sym(t, "!")) {
                 ops.Push(self.bump());
                 continue;
             }
             if (is_operand_start(t)) {
+                if (expect == 0) { Panic("selfhost parser: missing operator"); }
                 let f = self.peek();
-                if (lex.is_num(f)) {
+                if (lex.is_num(f) || lex.is_float(f)) {
                     out.Push(self.bump());
-                } else if (lex.is_str(f)) {
+                } else if (lex.is_str(f) || lex.is_bytes(f)) {
                     out.Push(self.bump());
+                } else if (lex.is_sym(f, "[")) {
+                    self.bump();
+                    var count: int32 = 0;
+                    while (!lex.is_sym(self.peek(), "]")) {
+                        self.parse_expr(out);
+                        count += 1;
+                        if (!lex.is_sym(self.peek(), ",")) { break; }
+                        self.bump();
+                    }
+                    self.expect_sym("]");
+                    out.Push(new lex.Token { kind: 17, text: "", aux: count });
                 } else if (is_kw(f, "new")) {
                     self.bump();
-                    let first = self.bump();
-                    if (!lex.is_ident(first)) { Panic("selfhost parser: expected struct name after new"); }
-                    var ty: string = first.text;
-                    while (lex.is_sym(self.peek(), ".")) {
-                        self.bump();
-                        let part = self.bump();
-                        if (!lex.is_ident(part)) {
-                            Panic("selfhost parser: expected identifier after '.' in struct name after new");
-                        }
-                        ty = ty + "." + part.text;
-                    }
-                    if (lex.is_sym(self.peek(), "<")) {
-                        self.bump();
-                        var d: int32 = 1;
-                        while (d > 0) {
-                            if (lex.is_eof(self.peek())) { Panic("selfhost parser: unterminated type argument list after new"); }
-                            if (lex.is_sym(self.peek(), "<")) { d += 1; }
-                            else if (lex.is_sym(self.peek(), ">")) { d -= 1; }
-                            self.bump();
-                        }
-                    }
+                    let ty = self.type_name();
                     self.expect_sym("\{");
                     var count: int32 = 0;
                     while (!lex.is_sym(self.peek(), "\}")) {
@@ -252,11 +293,14 @@ pub class Parser {
                     break;
                 }
 
-                if (is_kw(self.peek(), "as")) { self.bump(); self.skip_type_name(); }
+                if (is_kw(self.peek(), "as")) {
+                    self.bump();
+                    out.Push(new lex.Token { kind: 13, text: self.type_name(), aux: 1 });
+                }
                 while (ops.Len() > 0) {
                     var li: int64 = ops.Len() - 1;
                     let top = ops.Get(li as int32);
-                    if (lex.is_sym(top, "!")) { out.Push(ops.Pop()); }
+                    if (lex.is_sym(top, "!") || lex.is_sym(top, "neg")) { out.Push(ops.Pop()); }
                     else { break; }
                 }
                 expect = 0;
@@ -276,6 +320,7 @@ pub class Parser {
             }
             break;
         }
+        if (expect == 1) { Panic("selfhost parser: expected expression"); }
         while (ops.Len() > 0) { out.Push(ops.Pop()); }
     }
 }
@@ -289,11 +334,60 @@ fn is_assignment_start(p: Parser) -> bool {
     return i < p.toks.Len() && is_assign_op(p.toks.Get(i));
 }
 
+fn signature(p: Parser, visible: bool) -> Node {
+    let fname = p.bump();
+    if (!lex.is_ident(fname)) { Panic("selfhost parser: expected function name after fn"); }
+    let node = new_node(6);
+    node.name = fname.text;
+    node.exported = visible;
+    p.type_parameters(node);
+    p.expect_sym("(");
+    if (!lex.is_sym(p.peek(), ")")) {
+        while (true) {
+            let a = p.bump();
+            if (!lex.is_ident(a)) { Panic("selfhost parser: expected parameter name"); }
+            node.args.Push(a.text);
+            node.arg_types.Push(p.annotation());
+            if (lex.is_sym(p.peek(), ",")) { p.bump(); continue; }
+            break;
+        }
+    }
+    p.expect_sym(")");
+    if (lex.is_sym(p.peek(), "->")) { p.bump(); node.annotation = p.type_name(); }
+    return node;
+}
+
 pub fn parse_stmt(p: Parser) -> Node {
     var t = p.peek();
-    if (is_kw(t, "pub")) { p.bump(); t = p.peek(); }
+    let visible = is_kw(t, "pub");
+    if (visible) { p.bump(); t = p.peek(); }
+
+    if (lex.is_sym(t, "\{")) {
+        if (visible) { Panic("unexpected pub before block"); }
+        p.bump();
+        let node = new_node(15);
+        while (!lex.is_sym(p.peek(), "\}")) {
+            if (lex.is_eof(p.peek())) { Panic("selfhost parser: unterminated block"); }
+            node.body.Push(parse_stmt(p));
+        }
+        p.bump();
+        return node;
+    }
+
+    if (is_kw(t, "wang") && p.pos + 1 < p.toks.Len() && is_kw(p.toks.Get(p.pos + 1), "func")) {
+        p.bump();
+        p.bump();
+        let node = new_node(16);
+        p.parse_expr(node.rpn);
+        p.expect_sym(";");
+        if (node.rpn.Len() == 0 || !lex.is_call(node.rpn.Get(node.rpn.Len() - 1))) {
+            Panic("wang func expects a named function call");
+        }
+        return node;
+    }
 
     if (is_kw(t, "import")) {
+        if (visible) { Panic("selfhost parser: pub import is not supported"); }
         p.bump();
         let mod = p.bump();
         var name: string = "";
@@ -301,6 +395,7 @@ pub fn parse_stmt(p: Parser) -> Node {
         else if (lex.is_ident(mod)) { name = mod.text; }
         else { Panic("selfhost parser: expected module name after import"); }
         let node = new_node(8);
+        if (lex.is_str(mod)) { node.aux = 1; }
         node.name = name;
         if (is_kw(p.peek(), "as")) {
             p.bump();
@@ -308,7 +403,7 @@ pub fn parse_stmt(p: Parser) -> Node {
             if (!lex.is_ident(alias)) { Panic("selfhost parser: expected alias after import ... as"); }
             node.args.Push(alias.text);
         }
-        if (lex.is_sym(p.peek(), ";")) { p.bump(); }
+        p.expect_sym(";");
         return node;
     }
 
@@ -336,9 +431,11 @@ pub fn parse_stmt(p: Parser) -> Node {
         p.bump();
         let name = p.bump();
         if (!lex.is_ident(name)) { Panic("selfhost parser: expected identifier after let/var"); }
-        p.skip_type();
-        p.expect_sym("=");
         let node = new_node(1);
+        node.exported = visible;
+        node.annotation = p.annotation();
+        p.expect_sym("=");
+        if (is_kw(t, "var")) { node.aux = 1; }
         node.name = name.text;
         node.rpn = List.New();
         p.parse_expr(node.rpn);
@@ -357,11 +454,9 @@ pub fn parse_stmt(p: Parser) -> Node {
 
     if (is_kw(t, "if")) {
         p.bump();
-        p.expect_sym("(");
         let node = new_node(4);
         node.cond = List.New();
         p.parse_expr(node.cond);
-        p.expect_sym(")");
         p.expect_sym("\{");
         let body: List<Node> = List.New();
         while (!lex.is_sym(p.peek(), "\}")) {
@@ -387,13 +482,29 @@ pub fn parse_stmt(p: Parser) -> Node {
         return node;
     }
 
+    if (is_kw(t, "for")) {
+        p.bump();
+        let node = new_node(13);
+        let iter = p.bump();
+        if (!lex.is_ident(iter) || !is_kw(p.bump(), "in")) { Panic("selfhost parser: expected for name in"); }
+        node.name = iter.text;
+        p.parse_expr(node.rpn);
+        p.expect_sym("..");
+        p.parse_expr(node.cond);
+        p.expect_sym("\{");
+        while (!lex.is_sym(p.peek(), "\}")) {
+            if (lex.is_eof(p.peek())) { Panic("selfhost parser: unterminated for"); }
+            node.body.Push(parse_stmt(p));
+        }
+        p.bump();
+        return node;
+    }
+
     if (is_kw(t, "while")) {
         p.bump();
-        p.expect_sym("(");
         let node = new_node(5);
         node.cond = List.New();
         p.parse_expr(node.cond);
-        p.expect_sym(")");
         p.expect_sym("\{");
         let body: List<Node> = List.New();
         while (!lex.is_sym(p.peek(), "\}")) {
@@ -405,27 +516,57 @@ pub fn parse_stmt(p: Parser) -> Node {
         return node;
     }
 
+    if (is_kw(t, "extern")) {
+        p.bump();
+        let group = new_node(14);
+        var library = "";
+        let block = lex.is_str(p.peek());
+        if (block) {
+            let lib = p.bump();
+            if (lib.aux == 1 || lib.aux == 3 || lib.text == "") { Panic("expected literal library name"); }
+            library = lib.text;
+            p.expect_sym("\{");
+        }
+        while (!block || !lex.is_sym(p.peek(), "\}")) {
+            if (!is_kw(p.bump(), "fn")) { Panic("expected extern function signature"); }
+            let foreign = signature(p, visible);
+            if (foreign.type_params.Len() > 0) { Panic("generic extern not supported"); }
+            foreign.aux = 1;
+            foreign.library = library;
+            p.expect_sym(";");
+            group.body.Push(foreign);
+            if (!block) { break; }
+        }
+        if (block) { p.bump(); }
+        if (group.body.Len() == 0) { Panic("extern block must declare at least one function"); }
+        return group;
+    }
+
+    if (is_kw(t, "interface")) {
+        p.bump();
+        let name = p.bump();
+        if (!lex.is_ident(name)) { Panic("selfhost parser: expected interface name"); }
+        let node = new_node(7);
+        node.aux = 2;
+        node.name = name.text;
+        node.exported = visible;
+        if (lex.is_sym(p.peek(), "<")) { Panic("generic interfaces not supported"); }
+        p.expect_sym("\{");
+        while (!lex.is_sym(p.peek(), "\}")) {
+            if (!is_kw(p.bump(), "fn")) { Panic("expected interface method signature"); }
+            let method = signature(p, true);
+            if (method.type_params.Len() != 0) { Panic("generic interface method not supported"); }
+            if (lex.is_sym(p.peek(), "\{")) { Panic("interface methods cannot have a body"); }
+            p.expect_sym(";");
+            node.body.Push(method);
+        }
+        p.bump();
+        return node;
+    }
+
     if (is_kw(t, "fn")) {
         p.bump();
-        let fname = p.bump();
-        if (!lex.is_ident(fname)) { Panic("selfhost parser: expected function name after fn"); }
-        p.expect_sym("(");
-        let fargs: List<string> = List.New();
-        if (!lex.is_sym(p.peek(), ")")) {
-            while (true) {
-                let a = p.bump();
-                if (!lex.is_ident(a)) { Panic("selfhost parser: expected parameter name"); }
-                fargs.Push(a.text);
-                p.skip_type();
-                if (lex.is_sym(p.peek(), ",")) { p.bump(); continue; }
-                break;
-            }
-        }
-        p.expect_sym(")");
-        if (lex.is_sym(p.peek(), "->")) { p.bump(); p.skip_type_without_colon(); }
-        let node = new_node(6);
-        node.name = fname.text;
-        node.args = fargs;
+        let node = signature(p, visible);
         p.expect_sym("\{");
         let fbody: List<Node> = List.New();
         while (!lex.is_sym(p.peek(), "\}")) {
@@ -441,55 +582,34 @@ pub fn parse_stmt(p: Parser) -> Node {
         p.bump();
         let name = p.bump();
         if (!lex.is_ident(name)) { Panic("selfhost parser: expected struct/class name"); }
+        let node = new_node(7);
+        p.type_parameters(node);
+        if (is_kw(p.peek(), "implements")) {
+            p.bump();
+            while (true) {
+                node.contracts.Push(p.type_name());
+                if (!lex.is_sym(p.peek(), ",")) { break; }
+                p.bump();
+            }
+        }
         p.expect_sym("\{");
-        let fields: List<string> = List.New();
-        let methods: List<Node> = List.New();
+        node.exported = visible;
         while (!lex.is_sym(p.peek(), "\}")) {
             if (lex.is_eof(p.peek())) { Panic("selfhost parser: unterminated struct/class definition"); }
             if (is_kw(p.peek(), "fn") || is_kw(p.peek(), "pub")) {
-                if (is_kw(p.peek(), "pub")) { p.bump(); }
-                p.bump();
-                let mname = p.bump();
-                if (!lex.is_ident(mname)) { Panic("selfhost parser: expected function name after fn"); }
-                p.expect_sym("(");
-                let margs: List<string> = List.New();
-                if (!lex.is_sym(p.peek(), ")")) {
-                    while (true) {
-                        let a = p.bump();
-                        if (!lex.is_ident(a)) { Panic("selfhost parser: expected parameter name"); }
-                        margs.Push(a.text);
-                        p.skip_type();
-                        if (lex.is_sym(p.peek(), ",")) { p.bump(); continue; }
-                        break;
-                    }
-                }
-                p.expect_sym(")");
-                if (lex.is_sym(p.peek(), "->")) { p.bump(); p.skip_type_without_colon(); }
-                let mn = new_node(6);
-                mn.name = mname.text;
-                mn.args = margs;
-                p.expect_sym("\{");
-                let mbody: List<Node> = List.New();
-                while (!lex.is_sym(p.peek(), "\}")) {
-                    if (lex.is_eof(p.peek())) { Panic("selfhost parser: unterminated block"); }
-                    mbody.Push(parse_stmt(p));
-                }
-                p.bump();
-                mn.body = mbody;
-                methods.Push(mn);
+                let method = parse_stmt(p);
+                if (method.kind != 6) { Panic("selfhost parser: expected method"); }
+                node.body.Push(method);
                 continue;
             }
             let f = p.bump();
             if (!lex.is_ident(f)) { Panic("selfhost parser: expected field name in struct/class definition"); }
-            fields.Push(f.text);
-            p.skip_type();
+            node.args.Push(f.text);
+            node.arg_types.Push(p.annotation());
             p.expect_sym(";");
         }
         p.bump();
-        let node = new_node(7);
         node.name = name.text;
-        node.args = fields;
-        node.body = methods;
         return node;
     }
 
@@ -508,26 +628,62 @@ pub fn parse_stmt(p: Parser) -> Node {
         let node = new_node(11);
         node.name = target;
         node.rpn = List.New();
+        // For a simple name, x op= rhs is x = (x rhs op) in postfix form.
+        if (!lex.is_sym(op, "=") && !target.Contains(".")) {
+            node.rpn.Push(new lex.Token { kind: 2, text: target, aux: 0 });
+        }
         p.parse_expr(node.rpn);
         p.expect_sym(";");
+        if (!lex.is_sym(op, "=") && !target.Contains(".")) {
+            node.rpn.Push(new lex.Token { kind: 3, text: op.text.Substr(0, 1), aux: 0 });
+        }
         if (lex.is_sym(op, "+=")) { node.aux = 2; }
         else if (lex.is_sym(op, "-=")) { node.aux = 3; }
         else if (lex.is_sym(op, "*=")) { node.aux = 4; }
         else if (lex.is_sym(op, "/=")) { node.aux = 5; }
+        else if (lex.is_sym(op, "%=")) { node.aux = 6; }
         else { node.aux = 1; }
         return node;
     }
 
     let node = new_node(3);
     node.rpn = List.New();
+    let start = p.pos;
     p.parse_expr(node.rpn);
-    if (lex.is_sym(p.peek(), ";")) { p.bump(); }
+    if (lex.is_sym(p.peek(), "=")) {
+        // Keep receiver and index as separate postfix operands. Neither
+        // expression is duplicated when a call appears in the lvalue.
+        if (node.rpn.Len() == 0) { Panic("selfhost parser: missing assignment target"); }
+        let dest = node.rpn.Pop();
+        if (!lex.is_index(dest) && !lex.is_field(dest)) { Panic("selfhost parser: expected indexed assignment target"); }
+        p.bump();
+        p.parse_expr(node.rpn);
+        if (lex.is_field(dest)) {
+            node.rpn.Push(new lex.Token { kind: 30, text: dest.text, aux: 2 });
+        } else {
+            node.rpn.Push(new lex.Token { kind: 15, text: "", aux: 3 });
+        }
+        p.expect_sym(";");
+        node.aux = 1;
+        return node;
+    }
+    if (lex.is_sym(p.peek(), ";")) { p.bump(); node.aux = 1; }
+    if (p.pos == start) { Panic("selfhost parser: unexpected token " + t.text); }
     return node;
 }
 
 pub fn parse_program(src: string) -> List<Node> {
     let p = new Parser { toks: lex.tokenize(src), pos: 0 };
     let stmts: List<Node> = List.New();
-    while (!lex.is_eof(p.peek())) { stmts.Push(parse_stmt(p)); }
+    while (!lex.is_eof(p.peek())) {
+        let node = parse_stmt(p);
+        if (node.kind == 14) {
+            var i: int32 = 0;
+            while (i < node.body.Len()) {
+                stmts.Push(node.body.Get(i));
+                i += 1;
+            }
+        } else { stmts.Push(node); }
+    }
     return stmts;
 }

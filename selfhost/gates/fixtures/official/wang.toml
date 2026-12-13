@@ -1,0 +1,7 @@
+[package]
+name = "cache-guava"
+entry = "main.wang"
+
+[dependencies]
+cache = { path = "../../../../libraries/wang-cache" }
+guava = { path = "../../../../libraries/wang-guava" }

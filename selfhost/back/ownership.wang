@@ -1,0 +1,188 @@
+// Detect handle-bearing routines before emitting their first possible exit.
+// No cleanup stack, lock, or task support for programs without live handles.
+import "../front/ir.wang" as ir;
+
+fn uses_handle(e: ir.Expr) -> bool {
+    if (e.ty.StartsWith("own:")) { return true; }
+    var i: int32 = 0;
+    while (i < e.args.Len()) {
+        if (uses_handle(e.args.Get(i))) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn uses_scope(body: List<ir.Step>) -> bool {
+    var i: int32 = 0;
+    while (i < body.Len()) {
+        let s = body.Get(i);
+        if (uses_handle(s.value) || uses_handle(s.limit)) { return true; }
+        if (uses_scope(s.body) || uses_scope(s.alt)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+pub fn managed(f: ir.Routine) -> bool {
+    if (f.result.StartsWith("own:")) { return true; }
+    var i: int32 = 0;
+    while (i < f.slots.Len()) {
+        if (f.slots.Get(i).StartsWith("own:")) { return true; }
+        i += 1;
+    }
+    return uses_scope(f.body);
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("tasks")) {
+        s += "#define OW_TLS PX_TLS\n#define ow_lock px_lock\n#define ow_unlock px_unlock\n";
+    } else {
+        s += "#define OW_TLS\n#define ow_lock() ((void)0)\n#define ow_unlock() ((void)0)\n";
+    }
+    s += handles() + scopes();
+    if (needs.Has("ow_begin") || needs.Has("ow_alloc") || needs.Has("ow_slot") || needs.Has("ow_end") || needs.Has("ow_len")) {
+        s += frames();
+    }
+    if (needs.Has("ow_type")) {
+        s += r##"static Str ow_type(Ow h) {
+    if(!h.ctrl) return str("void",4);
+    if(h.role==OW_WEAK) return str("weak",4);
+    if(h.role==OW_SLOT) return str("arenaref",8);
+    if(h.ctrl->kind==OW_FRAME) return str("arena",5);
+    return h.ctrl->kind==OW_ARC?str("arc",3):str("rc",2);
+}
+"##;
+    }
+    return s;
+}
+
+fn handles() -> string {
+    return r##"enum { OW_RC, OW_ARC, OW_FRAME };
+enum { OW_STRONG, OW_WEAK, OW_SLOT };
+typedef struct {
+    int64_t strong,weak,value;
+    int kind,ended;
+    int64_t *slots;
+    size_t len,cap;
+} OwCtrl;
+typedef struct { OwCtrl *ctrl; int role; size_t index; } Ow;
+static Ow ow_new(int kind,int64_t v) {
+    OwCtrl *c=(OwCtrl*)calloc(1,sizeof(*c));
+    if(!c) fail("ownership allocation failed");
+    c->strong=1; c->kind=kind; c->value=v;
+    Ow h={c,OW_STRONG,0}; return h;
+}
+static Ow ow_rc(int64_t v) { return ow_new(OW_RC,v); }
+static Ow ow_arc(int64_t v) { return ow_new(OW_ARC,v); }
+static OwCtrl *ow_live(Ow h) {
+    if(!h.ctrl) fail("empty ownership handle");
+    return h.ctrl;
+}
+static Ow ow_hold(Ow h) {
+    if(!h.ctrl) return h;
+    ow_lock();
+    int64_t *n=h.role==OW_STRONG?&h.ctrl->strong:&h.ctrl->weak;
+    if(*n==INT64_MAX) fail("ownership count overflow");
+    ++*n;
+    ow_unlock();
+    return h;
+}
+static void ow_drop(Ow h) {
+    OwCtrl *c=h.ctrl;
+    if(!c) return;
+    ow_lock();
+    if(h.role!=OW_STRONG) --c->weak;
+    else if(!--c->strong) {
+        free(c->slots); c->slots=NULL; c->value=0; c->len=c->cap=0;
+    }
+    int last=!c->strong && !c->weak;
+    ow_unlock();
+    if(last) free(c);
+}
+static Ow ow_clone(Ow h) { ow_live(h); return ow_hold(h); }
+static int64_t ow_get(Ow h) { return ow_live(h)->value; }
+static int64_t ow_count(Ow h) {
+    OwCtrl *c=ow_live(h);
+    ow_lock();
+    /* Include the short-lived receiver copy as the VM does. */
+    int64_t n=c->strong+(h.role==OW_STRONG);
+    ow_unlock();
+    return n;
+}
+static Ow ow_down(Ow h) {
+    ow_live(h); h.role=OW_WEAK;
+    return ow_hold(h);
+}
+static Ow ow_up(Ow h) {
+    OwCtrl *c=ow_live(h);
+    ow_lock();
+    if(!c->strong) h.ctrl=NULL;
+    else {
+        if(c->strong==INT64_MAX) fail("ownership count overflow");
+        ++c->strong;
+    }
+    ow_unlock();
+    h.role=OW_STRONG; return h;
+}
+"##;
+}
+
+fn scopes() -> string {
+    return r##"/* Save values, never addresses of C stack locals: cancellation can longjmp. */
+static OW_TLS Ow *ow_stack;
+static OW_TLS size_t ow_depth,ow_capacity;
+static Ow ow_track(Ow h) {
+    if(ow_depth==ow_capacity) {
+        if(ow_capacity>SIZE_MAX/2/sizeof(Ow)) fail("ownership stack overflow");
+        size_t n=ow_capacity?ow_capacity*2:16;
+        Ow *p=(Ow*)realloc(ow_stack,n*sizeof(Ow));
+        if(!p) fail("ownership stack allocation failed");
+        ow_stack=p; ow_capacity=n;
+    }
+    ow_stack[ow_depth++]=h;
+    return h;
+}
+static void ow_pop(size_t depth) {
+    if(depth>ow_depth) fail("ownership scope mismatch");
+    while(ow_depth>depth) ow_drop(ow_stack[--ow_depth]);
+    if(!depth && ow_stack) { free(ow_stack); ow_stack=NULL; ow_capacity=0; }
+}
+/* Transfer an owned result across a statement or a function boundary.
+   The caller adopts this reference, even if the source was a borrowed local. */
+static Ow ow_take(size_t mark,Ow h) {
+    ow_hold(h); ow_pop(mark); return h;
+}
+"##;
+}
+
+fn frames() -> string {
+    return r##"static Ow ow_begin(void) { return ow_new(OW_FRAME,0); }
+static Ow ow_alloc(Ow frame,int64_t value) {
+    OwCtrl *c=ow_live(frame);
+    if(c->ended) fail("arena slot released: end already ran on this arena");
+    if(c->len==c->cap) {
+        if(c->cap>SIZE_MAX/2/sizeof(int64_t)) fail("arena too large");
+        size_t n=c->cap?c->cap*2:8;
+        int64_t *p=(int64_t*)realloc(c->slots,n*sizeof(int64_t));
+        if(!p) fail("arena allocation failed");
+        c->slots=p; c->cap=n;
+    }
+    Ow ref={c,OW_SLOT,c->len};
+    c->slots[c->len++]=value;
+    return ow_hold(ref);
+}
+static int64_t ow_len(Ow frame) { return (int64_t)ow_live(frame)->len; }
+static void ow_end(Ow frame) {
+    OwCtrl *c=ow_live(frame);
+    free(c->slots); c->slots=NULL; c->len=c->cap=0; c->ended=1;
+}
+static int64_t ow_slot(Ow h) {
+    OwCtrl *c=ow_live(h);
+    if(!c->strong) fail("arena reference expired: arena was dropped");
+    if(c->ended) fail("arena reference released: end already ran on this arena");
+    if(h.index>=c->len) fail("arena reference index out of bounds");
+    return c->slots[h.index];
+}
+"##;
+}

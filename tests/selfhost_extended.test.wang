@@ -64,6 +64,22 @@ fn ext_merge_sources_is_pure() {
 }
 
 @test
+fn ext_mutation_unary_and_remainder() {
+    AssertEq(runSrc("var x = -17; x %= 5; return x;"), -2);
+    AssertEq(runSrc("var n = 1; n = 10; n += 2 * 3; n -= 4; n *= 5; n /= 2; n"), 30);
+    AssertEq(runSrc("2 * -(3 + 1) % 5"), -3);
+    AssertEq(runSrc("!!(-1) + !0"), 2);
+}
+
+@test
+fn ext_loop_control_is_local() {
+    AssertEq(runSrc("var i = 0; var n = 0; while (i < 3) \{ i += 1; while (1) \{ if (i == 2) \{ break; \} n += 1; break; \} \} n"), 2);
+    AssertEq(runSrc("fn pick() \{ var n = 0; while (1) \{ n += 1; if (n < 4) \{ continue; \} return n; \} \} pick()"), 4);
+    let limited = runLimited("while (1) \{ continue; \}", 40);
+    AssertEq(limited.overflow, 1);
+}
+
+@test
 fn ext_arithmetic_regression() {
     AssertEq(runSrc("1+2*3"), 7);
     AssertEq(runSrc("let n = 20 / 3; n"), 6);

@@ -1,0 +1,326 @@
+// Native pointer support is opt-in and only reachable on the main thread.
+pub fn include_op(needs: Map<string, bool>, op: string) {
+    needs.Set("ffi", true);
+    if (op.StartsWith("wl_")) {
+        needs.Set("ffi_loader", true);
+        return;
+    }
+    if (op != "wp_null" && op != "wp_is_null" && op != "wp_cast") {
+        needs.Set("ptr_memory", true);
+    }
+    if (op == "wp_ReadCstr") {
+        needs.Set("codec", true);
+        needs.Set("lossy", true);
+    }
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("ptr_memory")) { s += memory(); }
+    if (needs.Has("wp_null")) {
+        s += r##"static void *wp_null(void) { return NULL; }
+"##;
+    }
+    if (needs.Has("wp_is_null")) {
+        s += r##"static int wp_is_null(void *p) { return !p; }
+"##;
+    }
+    if (needs.Has("wp_cast")) {
+        s += r##"static void *wp_cast(void *p) { return p; }
+"##;
+    }
+    if (needs.Has("wp_LoadI32")) {
+        s += r##"static int64_t wp_LoadI32(void *p) {
+    int32_t v;
+    memcpy(&v,wp_access(p,sizeof(v)),sizeof(v));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("wp_StoreI32")) {
+        s += r##"static void wp_StoreI32(void *p,int64_t input) {
+    int32_t v=(int32_t)input;
+    memcpy(wp_access(p,sizeof(v)),&v,sizeof(v));
+}
+"##;
+    }
+    if (needs.Has("wp_LoadI64")) {
+        s += r##"static int64_t wp_LoadI64(void *p) {
+    int64_t v;
+    memcpy(&v,wp_access(p,sizeof(v)),sizeof(v));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("wp_StoreI64")) {
+        s += r##"static void wp_StoreI64(void *p,int64_t input) {
+    int64_t v=(int64_t)input;
+    memcpy(wp_access(p,sizeof(v)),&v,sizeof(v));
+}
+"##;
+    }
+    if (needs.Has("wp_LoadU8")) {
+        s += r##"static int64_t wp_LoadU8(void *p) {
+    uint8_t v;
+    memcpy(&v,wp_access(p,sizeof(v)),sizeof(v));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("wp_LoadF64")) {
+        s += r##"static double wp_LoadF64(void *p) {
+    double v;
+    memcpy(&v,wp_access(p,sizeof(v)),sizeof(v));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("wp_StoreF64")) {
+        s += r##"static void wp_StoreF64(void *p,double input) {
+    double v=(double)input;
+    memcpy(wp_access(p,sizeof(v)),&v,sizeof(v));
+}
+"##;
+    }
+    if (needs.Has("wp_LoadPtr")) {
+        s += r##"static void * wp_LoadPtr(void *p) {
+    void * v;
+    memcpy(&v,wp_access(p,sizeof(v)),sizeof(v));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("wp_StorePtr")) {
+        s += r##"static void wp_StorePtr(void *p,void * input) {
+    void * v=(void *)input;
+    memcpy(wp_access(p,sizeof(v)),&v,sizeof(v));
+}
+"##;
+    }
+    if (needs.Has("wp_ToCstr")) {
+        s += r##"static void *wp_ToCstr(Str s) {
+    void *p=wp_alloc((int64_t)s.n+1);
+    if(s.n) memcpy(p,s.p,s.n);
+    return p;
+}
+
+"##;
+    }
+    if (needs.Has("wp_ReadCstr")) {
+        s += r##"static Str wp_ReadCstr(void *addr) {
+    if(!addr) fail("ptr.read_cstr: null pointer");
+    PtrBlock *p=wp_find((uintptr_t)addr);
+    size_t max=4096;
+    if(p) {
+        size_t remaining=p->len-((uintptr_t)addr-p->base);
+        if(remaining<max) max=remaining;
+    }
+    const unsigned char *s=(const unsigned char*)addr;
+    size_t n=0;
+    while(n<max && s[n]) n++;
+    if(n==max && max<4096) fail("ptr.read_cstr: access out of bounds");
+    return decode_text(s,n);
+}
+
+"##;
+    }
+    if (needs.Has("wp_ReadWide")) {
+        s += r##"static Str wp_ReadWide(void *addr) {
+    if(!addr) fail("ptr.read_wide: null pointer");
+    char *s=reserve(256*3); size_t n=0;
+    uint32_t hi=0;
+    for(size_t i=0;i<=256;i++) {
+        uint16_t u=0;
+        if(i<256) memcpy(&u,wp_access(wp_add(addr,(int64_t)i*2),2),2);
+        uint32_t c=u;
+        if(hi) {
+            if(c>=0xdc00 && c<=0xdfff) c=0x10000+((hi-0xd800)<<10)+(c-0xdc00);
+            else { memcpy(s+n,"\xef\xbf\xbd",3); n+=3; }
+            hi=0;
+        }
+        if(!c) break;
+        if(c>=0xd800 && c<=0xdbff) { hi=c; continue; }
+        if(c>=0xdc00 && c<=0xdfff) c=0xfffd;
+        if(c<128) { s[n++]=(char)c; continue; }
+        if(c<2048) s[n++]=(char)(0xc0|(c>>6));
+        else {
+            if(c<65536) s[n++]=(char)(0xe0|(c>>12));
+            else { s[n++]=(char)(0xf0|(c>>18)); s[n++]=(char)(0x80|((c>>12)&63)); }
+            s[n++]=(char)(0x80|((c>>6)&63));
+        }
+        s[n++]=(char)(0x80|(c&63));
+    }
+    return str(s,n);
+}
+
+"##;
+    }
+    if (needs.Has("ffi_loader")) { s += loader(); }
+    return s;
+}
+
+fn memory() -> string {
+    return r##"typedef struct PtrBlock {
+    uintptr_t base;
+    size_t len;
+    int alive;
+    struct PtrBlock *next;
+} PtrBlock;
+static PtrBlock *wp_blocks;
+static void wp_cleanup(void) {
+    while(wp_blocks) {
+        PtrBlock *p=wp_blocks;
+        wp_blocks=p->next;
+        if(p->alive) free((void *)p->base);
+        free(p);
+    }
+}
+static void *wp_alloc(int64_t size) {
+    if(size<=0 || (uint64_t)size>SIZE_MAX) fail("ptr.alloc: size must be a positive integer");
+    void *mem=calloc(1,(size_t)size);
+    if(!mem) fail("ptr.alloc: out of memory");
+    PtrBlock *p=wp_blocks;
+    while(p && (p->alive || p->base!=(uintptr_t)mem)) p=p->next;
+    if(!p) {
+        p=(PtrBlock*)malloc(sizeof(*p));
+        if(!p) { free(mem); fail("ptr.alloc: out of memory"); }
+        p->next=wp_blocks; wp_blocks=p;
+    }
+    p->base=(uintptr_t)mem; p->len=(size_t)size; p->alive=1;
+    return mem;
+}
+static void wp_free(void *addr) {
+    if(!addr) fail("ptr.free: null pointer");
+    for(PtrBlock *p=wp_blocks;p;p=p->next) {
+        if(p->alive && p->base==(uintptr_t)addr) {
+            p->alive=0; free(addr); return;
+        }
+    }
+    fail("ptr.free: pointer not owned by the allocator (double free or dangling)");
+}
+/* Foreign addresses have no bounds metadata. A recycled live address
+   takes precedence over a retired or immediately adjacent block. */
+static PtrBlock *wp_find(uintptr_t a) {
+    PtrBlock *edge=NULL;
+    for(PtrBlock *p=wp_blocks;p;p=p->next) {
+        if(a<p->base || a-p->base>p->len) continue;
+        if(p->alive && a-p->base<p->len) return p;
+        if(!edge || p->alive) edge=p;
+    }
+    if(edge && !edge->alive) fail("ptr: dangling pointer");
+    return edge;
+}
+static void *wp_access(void *addr,size_t size) {
+    if(!addr) fail("ptr: null pointer dereference");
+    uintptr_t a=(uintptr_t)addr;
+    PtrBlock *p=wp_find(a);
+    if(p && size>p->len-(a-p->base)) fail("ptr: access out of bounds");
+    return addr;
+}
+static void *wp_add(void *addr,int64_t n) {
+    uintptr_t a=(uintptr_t)addr;
+    PtrBlock *p=wp_find(a);
+    if(p) {
+        size_t off=a-p->base;
+        if((n<0 && UINT64_C(0)-(uint64_t)n>off) || (n>=0 && (uint64_t)n>p->len-off))
+            fail("ptr.add: access out of bounds");
+    }
+    return (void *)(a+(uintptr_t)n);
+}
+
+"##;
+}
+
+fn loader() -> string {
+    return r##"#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+typedef struct WLib {
+    char *name;
+    void *native;
+    int cached;
+    struct WLib *next;
+} WLib;
+static WLib *wl_list;
+static char *wl_name(Str name) {
+    if(!name.n || memchr(name.p,0,name.n)) fail("invalid library or symbol name");
+    char *out=reserve(name.n);
+    memcpy(out,name.p,name.n); out[name.n]=0;
+    return out;
+}
+static void wl_error(const char *name,const char *symbol) {
+#ifdef _WIN32
+    unsigned long e=GetLastError();
+    fprintf(stderr,"wang: cannot resolve %s in %s (Windows error %lu)\n",symbol,name,e);
+#else
+    const char *why=dlerror();
+    fprintf(stderr,"wang: cannot resolve %s in %s (%s)\n",symbol,name,why?why:"no address");
+#endif
+    exit(1);
+}
+static int wl_release(WLib *lib) {
+#ifdef _WIN32
+    int ok=FreeLibrary((HMODULE)lib->native)!=0;
+#else
+    int ok=dlclose(lib->native)==0;
+#endif
+    if(ok) lib->native=NULL;
+    return ok;
+}
+static void wl_cleanup(void) {
+    while(wl_list) {
+        WLib *lib=wl_list; wl_list=lib->next;
+        if(lib->native) wl_release(lib);
+        free(lib);
+    }
+}
+static WLib *wl_load(Str path,int cache,const char *symbol) {
+    if(cache) for(WLib *lib=wl_list;lib;lib=lib->next) {
+        if(lib->cached && strlen(lib->name)==path.n && !memcmp(lib->name,path.p,path.n)) return lib;
+    }
+    char *name=wl_name(path);
+#ifdef _WIN32
+    void *native=(void *)LoadLibraryW(to_wide(path));
+#else
+    dlerror();
+    void *native=dlopen(name,RTLD_NOW|RTLD_LOCAL);
+#endif
+    if(!native) wl_error(name,symbol);
+    WLib *lib=(WLib *)calloc(1,sizeof(*lib));
+    if(!lib) fail("cannot allocate library handle");
+    lib->name=name; lib->native=native; lib->cached=cache;
+    lib->next=wl_list; wl_list=lib;
+    return lib;
+}
+static WLib *wl_explicit(void *handle) {
+    for(WLib *lib=wl_list;lib;lib=lib->next)
+        if(handle==lib && !lib->cached && lib->native) return lib;
+    fail("invalid or closed library handle"); return NULL;
+}
+static void *wl_export(WLib *lib,const char *name) {
+#ifdef _WIN32
+    FARPROC proc=GetProcAddress((HMODULE)lib->native,name);
+    void *address=NULL;
+    _Static_assert(sizeof(proc)==sizeof(address),"unsupported Windows function pointer width");
+    memcpy(&address,&proc,sizeof(address));
+#else
+    dlerror();
+    void *address=dlsym(lib->native,name);
+#endif
+    if(!address) wl_error(lib->name,name);
+    return address;
+}
+static void *wl_open(Str path) { return wl_load(path,0,"<library>"); }
+static void wl_close(void *handle) {
+    if(!wl_release(wl_explicit(handle))) fail("lib.close: cannot unload library");
+}
+static void *wl_sym(void *handle,Str symbol) {
+    return wl_export(wl_explicit(handle),wl_name(symbol));
+}
+static void *wl_resolve(Str path,Str symbol) {
+    char *name=wl_name(symbol);
+    return wl_export(wl_load(path,1,name),name);
+}
+
+"##;
+}

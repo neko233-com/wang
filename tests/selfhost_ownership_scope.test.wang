@@ -1,0 +1,42 @@
+fn take_copy(root: rc<int>) -> rc<int> {
+    {
+        let alias = root.Clone();
+        return alias;
+    }
+}
+
+@test
+fn release_return_and_shadowed_locals() {
+    let root: rc<int> = Rc.New(91);
+    let weak_root = root.Downgrade();
+    let before = weak_root.StrongCount();
+    {
+        let saved = take_copy(root);
+        let root = Rc.New(2);
+        AssertEq(saved.Get(), 91);
+        AssertEq(root.Get(), 2);
+        AssertEq(weak_root.StrongCount(), before + 1);
+    }
+    AssertEq(root.Get(), 91);
+    AssertEq(weak_root.StrongCount(), before);
+}
+
+fn blocked_clone(owner: Arc<int>, ready: Channel<int>, wait_for: Channel<int>) {
+    let copy = owner.Clone();
+    ready.Send(copy.Get());
+    wait_for.Receive();
+}
+
+@test
+fn cancellation_releases_captures_and_locals() {
+    let owner: Arc<int> = Arc.New(19);
+    let before = owner.StrongCount();
+    let ready: Channel<int> = Channel.Create(1);
+    let wait_for: Channel<int> = Channel.Create(1);
+    let token = Cancel.Token();
+    let t: Task = Task.LaunchWith(token, blocked_clone, owner, ready, wait_for);
+    AssertEq(ready.Receive(), 19);
+    token.Cancel();
+    Assert(!t.Join());
+    AssertEq(owner.StrongCount(), before);
+}

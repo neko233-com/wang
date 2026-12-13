@@ -1,0 +1,45 @@
+import "../selfhost/front/manifest.wang" as manifest;
+
+@test
+fn offline_manifest_paths() {
+    let cfg = manifest.parse("test.toml", r##"[package]
+name = "sample"
+authors = [
+    "本地 #1", # outside the value
+    'second',
+]
+[dependencies]
+lib = { git = "not-fetched", tag = "v1", path = 'dir#1' }
+[dependencies.remote]
+git = "unavailable"
+"##);
+    AssertEq(cfg.entry, "src/main.wang");
+    AssertEq(cfg.authors.Len(), 2);
+    AssertEq(cfg.authors[0], "本地 #1");
+    AssertEq(cfg.paths.Get("lib"), "dir#1");
+    AssertEq(cfg.paths.Get("remote"), "");
+    let open = manifest.select_policy(cfg, "");
+    Assert(!open.active);
+}
+
+@test
+fn offline_profile_policy() {
+    let cfg = manifest.parse("test.toml", r##"[package]
+name = 'sample'
+[modules]
+allow = ["Io"]
+deny = ["Time"]
+[modules.profiles.small]
+allow = ["Map", "Time"]
+deny = ["Set"]
+"##);
+    let selected = manifest.select_policy(cfg, "small");
+    Assert(selected.active);
+    Assert(!selected.allow.Contains("Io"));
+    Assert(selected.allow.Contains("Map"));
+    Assert(selected.deny.Contains("Time"));
+    Assert(selected.deny.Contains("Set"));
+    let base = manifest.select_policy(cfg, "");
+    Assert(base.allow.Contains("Io"));
+    AssertEq(base.deny.Len(), 1);
+}

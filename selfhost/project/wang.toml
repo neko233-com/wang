@@ -1,0 +1,7 @@
+[package]
+name = "wang-bootstrap"
+version = "0.1.0"
+entry = "../compile.wang"
+description = "Wang subset compiler"
+
+[dependencies]

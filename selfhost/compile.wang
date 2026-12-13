@@ -1,0 +1,46 @@
+// Single-file or offline project compilation. Input options are explicit;
+// no package search, build scripts, network or executable on PATH is needed.
+import os;
+import "front/graph.wang" as graph;
+import "front/check.wang" as checker;
+import "front/ir.wang" as ir;
+import "back/c.wang" as backend;
+
+fn main() {
+    let args = os.args();
+    if (args.Len() < 2) {
+        Panic("usage: compile <file|project> check|ir|c|test-ir|test-c [--stdlib dir] [--profile name] [--entry file] [--package name file]...");
+    }
+    let links: Map<string, string> = Map.New();
+    let options: Map<string, string> = Map.New();
+    var i: int32 = 2;
+    while (i < args.Len()) {
+        let key = args.Get(i);
+        if (key == "--package") {
+            if (i + 2 >= args.Len()) { Panic("expected --package name file"); }
+            graph.link(links, args.Get(i + 1), args.Get(i + 2));
+            i += 3;
+        } else {
+            if (key != "--entry" && key != "--profile" && key != "--stdlib") { Panic("unknown option " + key); }
+            if (i + 1 >= args.Len() || args.Get(i + 1).Trim() == "") { Panic("missing value for " + key); }
+            if (options.Has(key)) { Panic("duplicate option " + key); }
+            options.Set(key, args.Get(i + 1));
+            i += 2;
+        }
+    }
+    let mode = args.Get(1);
+    let files = graph.resolve_project(args.Get(0), links, options.GetOr("--stdlib", ""), options.GetOr("--profile", ""), options.GetOr("--entry", ""));
+    if (mode == "check") {
+        checker.check(files);
+        Io.Println("check ok");
+        return;
+    }
+    let program = checker.build(files, mode == "test-ir" || mode == "test-c");
+    if (mode == "ir" || mode == "test-ir") {
+        Io.Println(ir.dump(program));
+    } else if (mode == "c" || mode == "test-c") {
+        Io.Println(backend.generate(program));
+    } else {
+        Panic("unknown output format");
+    }
+}

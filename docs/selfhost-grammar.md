@@ -1,11 +1,13 @@
 # selfhost 语法子集扩展（Wang-in-Wang）
 
 > 状态：本文件描述 `selfhost/` 纯 Wang 子集解释器的**扩展语法子集**。它仍是
-> 子集解释器，**不是**自举编译器；没有编译器自身的 bit-identical 重建，
-> 真编译器自举仍 `[blocked]`。上游契约见 [`selfhost.md`](./selfhost.md)，
+> 子集解释器，**不是**自举编译器。[独立的子集编译器](selfhost-compiler.md)
+> 已通过三代重建，不能将其能力归给求值器。上游契约见 [`selfhost.md`](./selfhost.md)，
 > 实现说明见 [`../selfhost/README.md`](../selfhost/README.md)。
 
 ## 1. 新增语法子集
+
+共享前端还解析 `[T]` 类型和数组字面量（后缀 token 17，aux 为元素数）。嵌套数组的上下文类型检查和按下标写入由[编译器](selfhost-compiler.md)实现，不是本页求值器的功能。
 
 在原有子集（整数 / `let` / `if` / `while` / `fn` / 比较 / 显式路径模块）之上新增：
 
@@ -69,7 +71,7 @@
 | case15_map | `Map.New/set/get/has`（string 与 int 键） | 16 |
 | case16_combined | struct 含 list/map + 类型化函数参数 | 12 |
 
-原 10 个 case 继续 PASS。当前 `runner.ps1`：16 passed, 0 failed, 16 total。
+新增 case17_loop_control：累加 1、3、5，验证复合赋值、取余、跳过和提前退出。`runner.ps1`：17 passed, 0 failed, 17 total。
 
 ## 3. 边界（明确未实现）
 
@@ -77,18 +79,18 @@
   没有命名空间、依赖图、符号解析。
 - **无闭包、无递归**：函数只看到自己的参数；顶层 `fn`/`struct` 提升；调用深度 8。
 - **无泛型**：`<...>` 只被词法跳过，不实例化、不检查。
-- **无赋值语句**：`x = 1;` 不支持（用 `let`/`var` 重绑定）；host.wang 可用真 Wang 赋值。
+- **仅简单变量可赋值**：`var` 支持 `= += -= *= /= %=`，不支持字段赋值。`let` 和函数参数不可写。分支透传 `break`/`continue`，由最近一层循环消费，不能跨函数。
 - **无字符串关系比较、无数组索引语法 `xs[i]`**：用 `xs.get(i)`。
 - **无 AOT 自举**：`build-bin selfhost/main.wang` 只是把解释器编译成 exe，
-  不是把编译器自身编译成 exe；没有 stage-N bit-identical 重建证明。
+  不是把编译器自身编译成 exe。独立编译器的三代重建和由第三代构建本解释器的证据见 [编译器门禁](selfhost-compiler.md)。
 - **无类型检查、无 span 诊断、无 `.wanglib` / Wasm / 热重载**。
 
 ## 4. 离真 Wang 还差什么
 
 1. 真类型系统：`int64/int32/string/bool/List<T>/Map<K,V>/any` 的静态检查与
    转换，子集把一切当 `Value`。
-2. 控制流：`for in`、`break`/`continue`、无括号 `if cond {}`、复合赋值 `+=`。
-3. 表达式：一元负号、链式比较、`%`、`&&`/`||`、索引 `xs[i]`、方法链、插值串、
+2. 控制流：`for in`、无括号 `if cond {}`。
+3. 表达式：链式比较、`&&`/`||`、索引 `xs[i]`、方法链、插值串、
    转义串、raw string。
 4. 声明面：`pub`、`class` 方法、`self`、trait/impl、`extern`、`async`/`await`。
 5. 模块与包：`import` 语义、`wang.toml`、依赖 `git + tag`、可见性。
@@ -110,14 +112,14 @@ $w = ".\target\debug\wang.exe"
 
 & $w test tests\selfhost_extended.test.wang -j 1
 & $w test tests\selfhost_extended.test.wang -j 1 --native
-# 8 passed / native: 8 passed
+# 10 passed / native: 10 passed
 
 & $w test tests\selfhost_grammar.test.wang -j 1
 & $w test tests\selfhost_grammar.test.wang -j 1 --native
 # 8 passed / native: 8 passed
 
-powershell -NoProfile -ExecutionPolicy Bypass -File .\selfhost\runner.ps1
-# result: 16 passed, 0 failed, 16 total
+pwsh -NoProfile -File .\selfhost\runner.ps1
+# result: 17 passed, 0 failed, 17 total
 
 & $w build-bin selfhost\main.wang --backend native --no-plugins -o <temp>
 # wrote <temp>\main.exe (7 module(s), plugins off)

@@ -8,17 +8,17 @@ entry = "src/main.wang"
 # Capability demo for module gating. Base policy allows every namespace used
 # by the stdlib wrappers below; named profiles remove one namespace each.
 [modules]
-allow = ["core", "io", "os", "fs", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+allow = ["core", "Io", "os", "fs", "Json", "Sys", "List", "Map", "String", "Math", "Time", "Panic", "ToString", "expect_ok"]
 deny = []
 
 [modules.profiles.nojson]
-allow = ["core", "io", "os", "fs", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
-deny = ["json"]
+allow = ["core", "Io", "os", "fs", "Sys", "List", "Map", "String", "Math", "Time", "Panic", "ToString", "expect_ok"]
+deny = ["Json"]
 
 [modules.profiles.nofs]
-allow = ["core", "io", "os", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+allow = ["core", "Io", "os", "Json", "Sys", "List", "Map", "String", "Math", "Time", "Panic", "ToString", "expect_ok"]
 deny = ["fs"]
 
 [modules.profiles.noos]
-allow = ["core", "io", "fs", "json", "sys", "list", "map", "string", "math", "time", "panic", "to_string", "expect_ok"]
+allow = ["core", "Io", "fs", "Json", "Sys", "List", "Map", "String", "Math", "Time", "Panic", "ToString", "expect_ok"]
 deny = ["os"]

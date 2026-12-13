@@ -1,0 +1,64 @@
+// Cross-check the complete ordinary JSON API against the interpreter.
+class Wrapper {
+    root: json;
+}
+
+fn snapshot(value: json) -> json {
+    return value.Get("");
+}
+
+fn main() {
+    let tree = Json.Object();
+    let alias = tree;
+    let item = Json.FromString("中🙂");
+    Json.Set(alias, "meta.items[2]", item);
+    AssertEq(Json.Type(tree), "object");
+    Assert(Json.Has(tree, "meta.items[0]"));
+    Assert(!tree.Has("meta.items[3]"));
+    AssertEq(tree.Get("meta.items[0]").TypeName(), "null");
+    AssertEq(Json.AsString(tree.Get("meta.items[2]")), "中🙂");
+    AssertEq(item.Len(), 2);
+    AssertEq(Json.Get(tree, "meta.items").Keys().Join("|"), "0|1|2");
+    let child = Json.Get(tree, "meta");
+    child.Remove("items[1]");
+    AssertEq(Json.Len(child.Get("items")), 2);
+    AssertEq(tree.Get("meta.items").Len(), 3);
+    child.Put("a.b", Json.FromBool(true));
+    Assert(!child.Has("a.b"));
+    AssertEq(Json.Keys(child).Join(","), "a.b,items");
+    Json.Remove(tree, "meta.missing.path");
+    let list = Json.Array();
+    list.Push(child);
+    Json.Push(list, Json.Null());
+    Json.Put(tree, "list", list);
+    child.Set("items", Json.Null());
+    list.Remove("[0]");
+    AssertEq(tree.Get("list[0].items[1]").AsString(), "中🙂");
+    let clone = snapshot(tree);
+    Assert(clone == tree);
+    clone.Set("", Json.FromI64(-12));
+    Assert(clone != tree);
+    AssertEq(clone.AsI64(), -12);
+    Assert(Json.AsBool(clone));
+    let box = new Wrapper { root: tree };
+    let docs: [json] = [box.root, clone];
+    let cache: Map<string, json> = Map.New();
+    cache.Set("doc", docs[0]);
+    cache.Get("doc").Set("extra", Json.FromF64(1.25));
+    AssertEq(Json.AsF64(tree.Get("extra")), 1.25);
+    AssertEq(Json.AsI64(tree.Get("extra")), 1);
+    AssertEq(Json.FromString(" -42 ").AsI64(), -42);
+    AssertEq(Json.FromString(" 0.5 ").AsF64(), 0.5);
+    AssertEq(Json.Null().AsString(), "");
+    let escaped = Json.Parse(r#"{"z":0,"汉":"\u4e2d\ud83d\ude42","z":1,"a":"\u0000\b\f\n\t\r\/\\\""}"#);
+    AssertEq(escaped.Get("汉").AsString(), "中🙂");
+    AssertEq(escaped.Get("z").AsI64(), 1);
+    AssertEq(escaped.Get("a").AsString().Replace("\0", "x").Substr(0, 1), "x");
+    let pretty = Json.Pretty(escaped);
+    AssertEq(escaped.Pretty(), pretty);
+    Assert(Json.Parse(pretty) == escaped);
+    Io.Println(escaped.Stringify());
+    Io.Println(Json.Stringify(tree));
+    Io.Println(Json.Stringify(Json.Parse("[1.0,1e-5,0.000001,1e16,-0,1.25,18446744073709551615,-9223372036854775808]")));
+    Io.Println("中🙂".Replace("", ":"));
+}

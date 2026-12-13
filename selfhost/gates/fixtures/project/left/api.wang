@@ -1,0 +1,5 @@
+import "detail.wang";
+
+pub fn value() -> int64 {
+    return detail.read();
+}

@@ -1,0 +1,513 @@
+// Runtime fragments for typed concurrency. One monitor linearizes predicates,
+// registration and cancellation. No user function runs under the monitor.
+pub fn platform() -> string {
+    return r##"#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#define PX_TLS __declspec(thread)
+static SRWLOCK px_gate=SRWLOCK_INIT,px_heap=SRWLOCK_INIT;
+static CONDITION_VARIABLE px_cv=CONDITION_VARIABLE_INIT;
+static void px_init(void) {}
+static void px_lock(void) { AcquireSRWLockExclusive(&px_gate); }
+static void px_unlock(void) { ReleaseSRWLockExclusive(&px_gate); }
+static void heap_lock(void) { AcquireSRWLockExclusive(&px_heap); }
+static void heap_unlock(void) { ReleaseSRWLockExclusive(&px_heap); }
+static void px_notify(void) { WakeAllConditionVariable(&px_cv); }
+static int64_t px_clock(void) { return (int64_t)GetTickCount64(); }
+static void px_wait(int64_t until) {
+    int64_t left=until-px_clock();
+    if(left<=0) return;
+    DWORD ms=until==INT64_MAX?INFINITE:(left>INT32_MAX?INT32_MAX:(DWORD)left);
+    if(!SleepConditionVariableSRW(&px_cv,&px_gate,ms,0) && GetLastError()!=ERROR_TIMEOUT)
+        fail("condition wait failed");
+}
+static void px_yield(void) { SwitchToThread(); }
+static int64_t px_count(void) { SYSTEM_INFO info; GetSystemInfo(&info); return info.dwNumberOfProcessors; }
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#include <sched.h>
+#define PX_TLS _Thread_local
+static pthread_mutex_t px_gate=PTHREAD_MUTEX_INITIALIZER,px_heap=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t px_cv;
+static void px_init(void) {
+    pthread_condattr_t attr;
+    if(pthread_condattr_init(&attr)) fail("condition attributes unavailable");
+#ifndef __APPLE__
+    if(pthread_condattr_setclock(&attr,CLOCK_MONOTONIC)) fail("monotonic condition unavailable");
+#endif
+    if(pthread_cond_init(&px_cv,&attr)) fail("condition unavailable");
+    pthread_condattr_destroy(&attr);
+}
+static void px_lock(void) { pthread_mutex_lock(&px_gate); }
+static void px_unlock(void) { pthread_mutex_unlock(&px_gate); }
+static void heap_lock(void) { pthread_mutex_lock(&px_heap); }
+static void heap_unlock(void) { pthread_mutex_unlock(&px_heap); }
+static void px_notify(void) { pthread_cond_broadcast(&px_cv); }
+static int64_t px_clock(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t)) fail("clock unavailable");
+    return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static void px_wait(int64_t until) {
+    if(until==INT64_MAX) {
+        if(pthread_cond_wait(&px_cv,&px_gate)) fail("condition wait failed");
+        return;
+    }
+#ifdef __APPLE__
+    until-=px_clock();
+    if(until<=0) return;
+    struct timespec time={until/1000,(until%1000)*1000000};
+    int err=pthread_cond_timedwait_relative_np(&px_cv,&px_gate,&time);
+#else
+    struct timespec time={until/1000,(until%1000)*1000000};
+    int err=pthread_cond_timedwait(&px_cv,&px_gate,&time);
+#endif
+    if(err && err!=ETIMEDOUT) fail("condition wait failed");
+}
+static void px_yield(void) { sched_yield(); }
+static int64_t px_count(void) { long n=sysconf(_SC_NPROCESSORS_ONLN); return n>0?n:1; }
+#endif
+static int64_t px_deadline(int64_t ms) {
+    int64_t now=px_clock();
+    return ms<=0?now:ms>=INT64_MAX-now?INT64_MAX-1:now+ms;
+}
+static PX_TLS int64_t px_thread=1;
+static int64_t px_id(void) { return px_thread; }
+"##;
+}
+
+fn tokens() -> string {
+    return r##"typedef struct { int cancelled; } Token;
+static Token *tok_new(void) { return (Token*)arena(sizeof(Token)); }
+static void tok_cancel(Token *t) { px_lock(); t->cancelled=1; px_notify(); px_unlock(); }
+static int tok_cancelled(Token *t) { px_lock(); int flag=t->cancelled; px_unlock(); return flag; }
+static void tok_throw(Token *t) { if(tok_cancelled(t)) fail("cancellation token was cancelled"); }
+"##;
+}
+
+fn jobs() -> string {
+    return r##"#include <setjmp.h>
+typedef struct {
+    Token *token; int done; int64_t id;
+    void (*run)(Obj*); Obj *args;
+} Job;
+static int64_t job_last=1,job_live;
+static PX_TLS Job *job_current;
+static PX_TLS jmp_buf job_exit;
+/* Only called under the monitor, outside any registration or allocation. */
+static int job_stopped(void) { return job_current && job_current->token->cancelled; }
+static void job_check_locked(void) {
+    if(job_stopped()) {
+        px_unlock();
+        longjmp(job_exit,1);
+    }
+}
+static void job_poll(void) {
+    if(job_current) { px_lock(); job_check_locked(); px_unlock(); }
+}
+#ifdef _WIN32
+#include <process.h>
+static unsigned __stdcall job_run(void *ptr) {
+#else
+static void *job_run(void *ptr) {
+#endif
+    Job *job=(Job*)ptr;
+    job_current=job;
+    px_thread=job->id;
+    if(!setjmp(job_exit)) job->run(job->args);
+#ifdef OW_TLS
+    /* Also covers a longjmp from a cancelled channel or sleep. */
+    ow_pop(0);
+#endif
+    px_lock();
+    job->done=1;
+    --job_live;
+    px_notify();
+    px_unlock();
+    return 0;
+}
+static Job *job_launch(Token *token,void (*run)(Obj*),Obj *args) {
+    Job *job=(Job*)arena(sizeof(Job));
+    job->token=token?token:tok_new(); job->run=run; job->args=args;
+    px_lock(); job->id=++job_last; ++job_live; px_unlock();
+#ifdef _WIN32
+    uintptr_t thread=_beginthreadex(NULL,0,job_run,job,0,NULL);
+    if(!thread) fail("cannot launch task");
+    CloseHandle((HANDLE)thread);
+#else
+    pthread_t thread;
+    if(pthread_create(&thread,NULL,job_run,job)) fail("cannot launch task");
+    pthread_detach(thread);
+#endif
+    return job;
+}
+static int job_join(Job *job) {
+    if(job_current==job) fail("task cannot join itself");
+    px_lock();
+    while(!job->done) { job_check_locked(); px_wait(INT64_MAX); }
+    int ok=!job->token->cancelled;
+    px_unlock(); return ok;
+}
+static int job_cancel(Job *job) {
+    px_lock();
+    int active=!job->done;
+    if(active) { job->token->cancelled=1; px_notify(); }
+    px_unlock(); return active;
+}
+static int job_done(Job *job) { px_lock(); int done=job->done; px_unlock(); return done; }
+static int job_cancelled(Job *job) { return tok_cancelled(job->token); }
+/* Detached workers may outlive main. Never free their arena on exit. */
+static void job_cleanup(void) {
+    px_lock(); int idle=!job_live; px_unlock();
+    if(idle) cleanup();
+}
+"##;
+}
+
+fn transfer() -> string {
+    return r##"static Cell px_copy(Cell value,int depth) {
+    if(!depth) return value;
+    Obj *src=(Obj*)value.p,*dst=record_new(src->len);
+    for(int32_t i=0;i<src->len;i++) dst->v[i]=px_copy(src->v[i],depth-1);
+    return box_p(dst);
+}
+"##;
+}
+
+fn channels() -> string {
+    return r##"typedef struct {
+    Cell *data;
+    int32_t start,len,cap,limit,closed;
+} Channel;
+static Channel *ch_create(int32_t n) {
+    Channel *ch=(Channel*)arena(sizeof(Channel));
+    ch->limit=n<1?1:n;
+    return ch;
+}
+static Channel *ch_unlimited(void) { return ch_create(1000000); }
+static int ch_capacity(Channel *ch) { return ch->limit; }
+static int ch_len(Channel *ch) { px_lock(); int n=ch->len; px_unlock(); return n; }
+static int ch_closed(Channel *ch) { px_lock(); int closed=ch->closed; px_unlock(); return closed; }
+static void ch_close(Channel *ch) { px_lock(); ch->closed=1; px_notify(); px_unlock(); }
+static int ch_push(Channel *ch,Cell item,int blocking) {
+    px_lock();
+    for(;;) {
+        job_check_locked();
+        if(ch->closed) { px_unlock(); if(blocking) fail("channel is closed for send"); return 0; }
+        if(ch->len<ch->limit) break;
+        if(!blocking) { px_unlock(); return 0; }
+        px_wait(INT64_MAX);
+    }
+    if(ch->len==ch->cap) {
+        int64_t n=ch->cap?(int64_t)ch->cap*2:4;
+        if(n>ch->limit) n=ch->limit;
+        Cell *data=(Cell*)arena(sizeof(Cell)*(size_t)n);
+        for(int32_t i=0;i<ch->len;i++) data[i]=ch->data[((int64_t)ch->start+i)%ch->cap];
+        ch->data=data; ch->cap=(int32_t)n; ch->start=0;
+    }
+    ch->data[((int64_t)ch->start+ch->len)%ch->cap]=item;
+    ch->len++; px_notify(); px_unlock(); return 1;
+}
+static int ch_try_send(Channel *ch,Cell item) { return ch_push(ch,item,0); }
+static void ch_send(Channel *ch,Cell item) { ch_push(ch,item,1); }
+static int ch_take(Channel *ch,Cell *item,int blocking) {
+    px_lock();
+    for(;;) {
+        job_check_locked();
+        if(ch->len) break;
+        if(!blocking) { px_unlock(); return 0; }
+        if(ch->closed) { px_unlock(); fail("channel is closed for receive"); }
+        px_wait(INT64_MAX);
+    }
+    *item=ch->data[ch->start];
+    ch->start=(ch->start+1)%ch->cap;
+    ch->len--; px_notify(); px_unlock(); return 1;
+}
+static Cell ch_receive(Channel *ch) { Cell v; ch_take(ch,&v,1); return v; }
+static Cell ch_receive_or(Channel *ch,Cell fallback) { ch_take(ch,&fallback,0); return fallback; }
+static Cell *ch_try_receive(Channel *ch) {
+    Cell v;
+    if(!ch_take(ch,&v,0)) return NULL;
+    Cell *p=(Cell*)arena(sizeof(Cell)); *p=v; return p;
+}
+static int ch_empty(Cell *p) { return !p; }
+static Cell ch_unwrap(Cell *p) { if(!p) fail("empty channel result"); return *p; }
+static int32_t ch_select(Obj *items) {
+    if(!items->len) fail("channel.select needs at least one channel");
+    px_lock();
+    for(;;) {
+        job_check_locked();
+        for(int32_t i=0;i<items->len;i++) {
+            Channel *ch=(Channel*)items->v[i].p;
+            if(ch->len || ch->closed) { px_unlock(); return i; }
+        }
+        px_wait(INT64_MAX);
+    }
+}
+"##;
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("tokens") || needs.Has("tasks")) { s += tokens(); }
+    if (needs.Has("tasks")) { s += jobs(); }
+    else { s += "static int job_stopped(void) \{ return 0; \}\nstatic void job_check_locked(void) \{\}\n"; }
+    if (needs.Has("px_sleep")) {
+        s += r##"static void px_sleep(int32_t ms) {
+    int64_t end=px_deadline(ms);
+    px_lock();
+    while(px_clock()<end) { job_check_locked(); px_wait(end); }
+    job_check_locked(); px_unlock();
+}
+"##;
+    }
+    if (needs.Has("px_copy")) { s += transfer(); }
+    if (needs.Has("channels")) { s += channels(); }
+    if (needs.Has("sync")) { s += registry(); }
+    if (needs.Has("sx_mutex") || needs.Has("sx_cond")) { s += mutexes(); }
+    if (needs.Has("sx_cond")) { s += conditions(); }
+    if (needs.Has("sx_rw")) { s += readers(); }
+    if (needs.Has("sx_sem")) { s += permits(); }
+    if (needs.Has("sx_once")) { s += once_ops(); }
+    if (needs.Has("sx_wg")) { s += groups(); }
+    if (needs.Has("sx_barrier")) { s += barriers(); }
+    if (needs.Has("sx_atom")) { s += atomics(); }
+    return s;
+}
+
+// Handles are indexes, not exposed pointers. Their kind and fields are
+// protected by the monitor; JSON construction happens after dropping it.
+fn registry() -> string {
+    return r##"typedef struct Notice { struct Notice *next; int ready; } Notice;
+typedef enum { MUTEX,RWLOCK,SEM,COND,ONCE,WG,BARRIER,ATOM_INT,ATOM_BOOL } SyncKind;
+typedef struct {
+    SyncKind kind;
+    int64_t value,waiting,owner;
+    uint64_t round;
+    Notice *first;
+} Sync;
+static Obj sx_table;
+static JNode *sx_result(const char *err,JNode *value) {
+    JNode *r=json_object();
+    jput(r,jlit("ok"),json_from_bool(!err));
+    jput(r,jlit("kind"),json_from_string(jlit(err?"InvalidState":"")));
+    jput(r,jlit("message"),json_from_string(jlit(err?err:"")));
+    jput(r,jlit("path"),json_from_string(jlit("")));
+    jput(r,jlit("value"),value);
+    return r;
+}
+static JNode *sx_bool(int b) { return sx_result(NULL,json_from_bool(b)); }
+static JNode *sx_num(int64_t n) { return sx_result(NULL,json_from_i64(n)); }
+static JNode *sx_ok(void) { return sx_result(NULL,json_null()); }
+static JNode *sx_new(SyncKind kind,int64_t initial) {
+    Sync *s=(Sync*)arena(sizeof(Sync));
+    s->kind=kind; s->value=initial;
+    px_lock(); seq_push(&sx_table,box_p(s)); int64_t id=sx_table.len; px_unlock();
+    return sx_num(id);
+}
+static Sync *sx_lookup(int64_t id,SyncKind kind) {
+    if(id<=0 || id>sx_table.len) return NULL;
+    Sync *s=(Sync*)sx_table.v[id-1].p;
+    return s->kind==kind?s:NULL;
+}
+#define SX_GET(k,what) px_lock(); Sync *s=sx_lookup(id,k); if(!s) return sx_error("unknown " what " handle")
+static JNode *sx_error(const char *msg) { px_unlock(); return sx_result(msg,json_null()); }
+static int sx_wait(int64_t end) {
+    if(px_clock()>=end || job_stopped()) return 0;
+    px_wait(end); return 1;
+}
+"##;
+}
+
+fn mutexes() -> string {
+    return r##"static JNode *sx_MutexNew(void) { return sx_new(MUTEX,0); }
+static JNode *sx_MutexLock(int64_t id,int64_t ms) {
+    SX_GET(MUTEX,"mutex");
+    int64_t end=px_deadline(ms);
+    while(s->owner && sx_wait(end)) {}
+    int acquired=!s->owner;
+    if(acquired) s->owner=px_id();
+    px_unlock(); return sx_bool(acquired);
+}
+static JNode *sx_MutexUnlock(int64_t id) {
+    SX_GET(MUTEX,"mutex");
+    if(s->owner!=px_id()) return sx_error("mutex not owned by caller");
+    s->owner=0; px_notify(); px_unlock(); return sx_ok();
+}
+"##;
+}
+
+fn conditions() -> string {
+    return r##"static JNode *sx_CondNew(void) { return sx_new(COND,0); }
+static JNode *sx_CondWait(int64_t id,int64_t mutex,int64_t ms) {
+    SX_GET(COND,"condvar");
+    Sync *m=sx_lookup(mutex,MUTEX);
+    if(!m) return sx_error("unknown mutex handle");
+    if(m->owner!=px_id()) return sx_error("mutex not owned by caller");
+    int64_t end=px_deadline(ms);
+    Notice waiter={s->first,0};
+    s->first=&waiter;
+    m->owner=0; px_notify();
+    while(!waiter.ready && sx_wait(end)) {}
+    Notice **p=&s->first;
+    while(*p!=&waiter) p=&(*p)->next;
+    *p=waiter.next;
+    while(m->owner) { job_check_locked(); px_wait(INT64_MAX); }
+    job_check_locked();
+    m->owner=px_id();
+    px_unlock(); return sx_bool(waiter.ready);
+}
+static JNode *sx_notify(int64_t id,int all) {
+    SX_GET(COND,"condvar");
+    for(Notice *p=s->first;p;p=p->next) {
+        if(p->ready) continue;
+        p->ready=1;
+        if(!all) break;
+    }
+    px_notify(); px_unlock(); return sx_ok();
+}
+static JNode *sx_CondSignal(int64_t id) { return sx_notify(id,0); }
+static JNode *sx_CondBroadcast(int64_t id) { return sx_notify(id,1); }
+"##;
+}
+
+fn readers() -> string {
+    return r##"static JNode *sx_RwlockNew(void) { return sx_new(RWLOCK,0); }
+static JNode *sx_Rlock(int64_t id,int64_t ms) {
+    SX_GET(RWLOCK,"rwlock");
+    int64_t end=px_deadline(ms);
+    while((s->owner || s->waiting) && sx_wait(end)) {}
+    int ok=!s->owner && !s->waiting;
+    if(ok) ++s->value;
+    px_unlock(); return sx_bool(ok);
+}
+static JNode *sx_Wlock(int64_t id,int64_t ms) {
+    SX_GET(RWLOCK,"rwlock");
+    int64_t end=px_deadline(ms);
+    ++s->waiting;
+    while((s->owner || s->value) && sx_wait(end)) {}
+    --s->waiting;
+    int ok=!s->owner && !s->value;
+    if(ok) s->owner=px_id(); else px_notify();
+    px_unlock(); return sx_bool(ok);
+}
+static JNode *sx_Runlock(int64_t id) {
+    SX_GET(RWLOCK,"rwlock");
+    if(s->value>0 && !--s->value) px_notify();
+    px_unlock(); return sx_ok();
+}
+static JNode *sx_Wunlock(int64_t id) {
+    SX_GET(RWLOCK,"rwlock");
+    s->owner=0; px_notify(); px_unlock(); return sx_ok();
+}
+"##;
+}
+
+fn permits() -> string {
+    return r##"static JNode *sx_SemNew(int64_t n) { return sx_new(SEM,n); }
+static JNode *sx_SemAcquire(int64_t id,int64_t ms) {
+    SX_GET(SEM,"semaphore");
+    int64_t end=px_deadline(ms);
+    while(s->value<=0 && sx_wait(end)) {}
+    int ok=s->value>0;
+    if(ok) --s->value;
+    px_unlock(); return sx_bool(ok);
+}
+static JNode *sx_SemRelease(int64_t id,int64_t n) {
+    SX_GET(SEM,"semaphore");
+    s->value=(int64_t)((uint64_t)s->value+(uint64_t)n);
+    px_notify(); px_unlock(); return sx_ok();
+}
+"##;
+}
+
+fn once_ops() -> string {
+    return r##"static JNode *sx_OnceNew(void) { return sx_new(ONCE,0); }
+static JNode *sx_OnceEnter(int64_t id) {
+    SX_GET(ONCE,"once");
+    int first=!s->value; s->value=1; px_unlock(); return sx_bool(first);
+}
+static JNode *sx_OnceDone(int64_t id) {
+    SX_GET(ONCE,"once");
+    int done=s->value!=0; px_unlock(); return sx_bool(done);
+}
+"##;
+}
+
+fn groups() -> string {
+    return r##"static JNode *sx_WgNew(void) { return sx_new(WG,0); }
+static JNode *sx_WgAdd(int64_t id,int64_t n) {
+    SX_GET(WG,"wait group");
+    s->value=(int64_t)((uint64_t)s->value+(uint64_t)n);
+    if(!s->value) px_notify();
+    px_unlock(); return sx_ok();
+}
+static JNode *sx_WgDone(int64_t id) { return sx_WgAdd(id,-1); }
+static JNode *sx_WgWait(int64_t id,int64_t ms) {
+    SX_GET(WG,"wait group");
+    int64_t end=px_deadline(ms);
+    while(s->value && sx_wait(end)) {}
+    int ok=!s->value;
+    px_unlock(); return sx_bool(ok);
+}
+"##;
+}
+
+fn barriers() -> string {
+    return r##"static JNode *sx_BarrierNew(int64_t n) { return sx_new(BARRIER,n>0?n:1); }
+static JNode *sx_BarrierWait(int64_t id,int64_t ms) {
+    SX_GET(BARRIER,"barrier");
+    int64_t end=px_deadline(ms);
+    uint64_t round=s->round;
+    if(++s->waiting==s->value) {
+        s->waiting=0; ++s->round; px_notify();
+    } else {
+        while(s->round==round && sx_wait(end)) {}
+        if(s->round==round) { --s->waiting; px_unlock(); return sx_num(-1); }
+    }
+    px_unlock(); return sx_num(0);
+}
+"##;
+}
+
+fn atomics() -> string {
+    return r##"static JNode *sx_AtomI64New(int64_t n) { return sx_new(ATOM_INT,n); }
+static JNode *sx_AtomBoolNew(int b) { return sx_new(ATOM_BOOL,b); }
+static JNode *sx_AtomI64Load(int64_t id,Str order) {
+    SX_GET(ATOM_INT,"atomic");
+    int64_t n=s->value; px_unlock(); return sx_num(n);
+}
+static JNode *sx_AtomBoolLoad(int64_t id,Str order) {
+    SX_GET(ATOM_BOOL,"atomic");
+    int b=s->value!=0; px_unlock(); return sx_bool(b);
+}
+static JNode *sx_AtomI64Store(int64_t id,int64_t n,Str order) {
+    SX_GET(ATOM_INT,"atomic");
+    s->value=n; px_unlock(); return sx_ok();
+}
+static JNode *sx_AtomBoolStore(int64_t id,int b,Str order) {
+    SX_GET(ATOM_BOOL,"atomic");
+    s->value=b; px_unlock(); return sx_ok();
+}
+static JNode *sx_cas(int64_t id,SyncKind kind,int64_t expected,int64_t desired) {
+    SX_GET(kind,"atomic");
+    int ok=s->value==expected;
+    if(ok) s->value=desired;
+    px_unlock(); return sx_bool(ok);
+}
+static JNode *sx_AtomI64Cas(int64_t id,int64_t a,int64_t b,Str order) { return sx_cas(id,ATOM_INT,a,b); }
+static JNode *sx_AtomBoolCas(int64_t id,int a,int b,Str order) { return sx_cas(id,ATOM_BOOL,a,b); }
+static JNode *sx_fetch(int64_t id,uint64_t n) {
+    SX_GET(ATOM_INT,"atomic");
+    int64_t old=s->value;
+    s->value=(int64_t)((uint64_t)old+n);
+    px_unlock(); return sx_num(old);
+}
+static JNode *sx_AtomI64Add(int64_t id,int64_t n,Str order) { return sx_fetch(id,(uint64_t)n); }
+static JNode *sx_AtomI64Sub(int64_t id,int64_t n,Str order) { return sx_fetch(id,0-(uint64_t)n); }
+"##;
+}
