@@ -77,8 +77,18 @@
 
 | 包 | 导入 | 说明 | 文档 |
 |---|---|---|---|
-| binary | `import binary;` | 定宽大小端、变长整数、窗口复制与异或 | [`binary.md`](./binary.md) |
-| framing | `import framing;` | 三种长度前缀、限额和分块解帧（已写待验） | [framing.md](./framing.md) |
+| bigint | `import bigint;` | 任意精度整数与进制转换（已写待验） | [bigint.md](./bigint.md) |
+| decimal | `import decimal;` | 精确小数与舍入策略（已写待验） | [decimal.md](./decimal.md) |
+| binary | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制（已写待验） | [binary.md](./binary.md) |
+| framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
+| checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |
+| utf8 | `import utf8;` | Unicode 标量编解码与跨块校验（已写待验） | [utf8.md](./utf8.md) |
+| uri | `import uri;` | HTTP 引用解析、转义与有序表单（已写待验） | [uri.md](./uri.md) |
+| csvstream | `import csvstream;` | 分块读写分隔文本、引号与记录限额（已写待验） | [csvstream.md](./csvstream.md) |
+| yamlconfig | `import yamlconfig;` | 单文档 YAML 配置子集（已写待验） | [yamlconfig.md](./yamlconfig.md) |
+| flags | `import flags;` | 命令行选项、重复参数与帮助（已写待验） | [flags.md](./flags.md) |
+| heap | `import heap;` | 稳定最小和最大优先队列（已写待验） | [heap.md](./heap.md) |
+| timer | `import timer;` | 显式推进时间、取消和周期调度（已写待验） | [timer.md](./timer.md) |
 | datetime | `import datetime;` | Joda-Time 风格不可变日期时间、格式化、ISO-8601、Duration | [`datetime.md`](./datetime.md) |
 | cron | `import cron;` | 五字段 cron 解析、匹配、`next_after` / `next_matches` | [`cron.md`](./cron.md) |
 | cli | `import cli;` | ANSI/真彩色、表格、进度条、Spinner、光标与超链接 | [`cli.md`](./cli.md) |
