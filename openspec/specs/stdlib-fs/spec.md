@@ -158,8 +158,12 @@ Linux hosted native MUST 按沙箱根解析路径及文件祖先，拒绝越界�
 - **WHEN** 在 Kiri 的 Linux 进程中传入含空格、空串和 Unicode 的参数，读写含零字节文件
 - **THEN** 参数列表按原始顺序保留，二进制文件按长度往返，非法路径有明确失败结果。
 
-### Requirement: R9-spawn — Linux 原生子进程
-Linux musl native 的 os.exec MUST 沿用解释器的直接 argv 语义，不拼接 shell；继承或指定子进程工作目录，标准输入接空设备，并发排空标准输出与错误。该接口运行受信任的程序，不承诺子进程处于文件 API 的沙箱中。
+### Requirement: R9-spawn — POSIX 原生子进程
+Linux musl 与 macOS native 的 os.exec MUST 沿用解释器的直接 argv 语义，不拼接 shell；继承或指定子进程工作目录，标准输入接空设备，并发排空标准输出与错误。该接口运行受信任的程序，不承诺子进程处于文件 API 的沙箱中。
+
+#### Scenario: Direct argument on Darwin
+- **WHEN** os.exec runs /bin/echo with a single argument containing spaces and a dollar sign
+- **THEN** the argument is returned literally and the exit code is zero.
 
 #### Scenario: 非零退出与启动失败
 - **WHEN** 启动子进程传入空参数、空格与非 ASCII 字符，或指定一个不存在的命令
@@ -171,6 +175,10 @@ Linux musl native 的 os.exec MUST 沿用解释器的直接 argv 语义，不拼
 #### Scenario: 目录别名和临时文件
 - **WHEN** 通过指向当前目录的符号链接访问文件或传入多段临时前缀
 - **THEN** 分别返回 SandboxViolation 和 InvalidPath，不新增目标。
+
+#### Scenario: VM 与 wang2cpp 删除链接叶子
+- **WHEN** 已授予 delete，调用 `remove` 或 `remove_all` 删除指向非空目录的符号链接叶子
+- **THEN** 两端 MUST 只解除链接，Windows 依据链接本身的目录属性选择非递归目录删除；通过链接访问子路径或直接删除沙箱根仍返回 SandboxViolation。
 
 ### Requirement: C++ process argument envelope
 wang2cpp 的 `Sys.OsArgs()` 成功信封 MUST 返回与 `Os.Args()` 相同的真实实参数组，不含可执行文件名，不将空参删除或把含空格的参数拆分。

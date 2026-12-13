@@ -18,6 +18,10 @@
 | `stdio_write` | `(stream: string, text: string) -> void` | 写 `"stdout"`（默认）或 `"stderr"` |
 | `platform` | `() -> string` | `windows` / `linux` / `macos` |
 
+## 环境变量（原生对齐已写待验）
+
+`os.env_all()` 返回由两个字符串组成的数组的列表，例如 `[["LABEL", "中文=a"], ["EMPTY", ""]]`。只在首个等号处分割，保留值中的等号和空串；不保证顺序。Windows 原生后端通过宽字符 API 读取，转为 UTF-8，枚举时不返回以 `=` 开头的盘符工作目录伪变量。`os.locale()` 取第一个已设置的变量，包括显式空串；三个变量均缺失时才返回 `C`。不要把真实环境变量写入日志。
+
 ## wang2cpp 独立程序（已写待验）
 
 [进程桥接](../crates/wang-core/src/wang2cpp_os.hpp) 仅在存在 `Sys.Os*` 调用时注入。覆盖 `args`、`env`、`env_all`、`locale`、`platform`、`cwd`、`now_ms`、`monotonic_ms`、`stdio_write` 和 `exit`。MSVC 从宽字符入口接收命令行参数，转成 UTF-8；空参数保留。标准流写原始字节，不自动添加换行。单调时钟从进程内首次访问开始计时，不能换算为时间戳。只在独立子进程验收退出码，避免终止测试宿主。
@@ -68,7 +72,7 @@ fn main() {
 
 ### Linux 子进程
 
-`os.exec(program, argv, cwd)` 在 Linux musl native 使用 `posix_spawnp`，不经过 shell；空 cwd 表示继承。标准输入接空设备，同时读取 stdout/stderr，返回 `{code, stdout, stderr}`。启动失败返回 -1 和诊断，非零退出码不改写。原生每路上限 16 MiB，超出继续排空并报错；没有超时。仅运行可信程序，子进程可使用宿主权限。macOS 原生子进程未接线。
+`os.exec(program, argv, cwd)` 在 Linux musl native 使用 `posix_spawnp`，不经过 shell；空 cwd 表示继承。标准输入接空设备，同时读取 stdout/stderr，返回 `{code, stdout, stderr}`。启动失败返回 -1 和诊断，非零退出码不改写。原生每路上限 16 MiB，超出继续排空并报错；没有超时。仅运行可信程序，子进程可使用宿主权限。macOS native 已接入同一路径，指定 cwd 需要 macOS 10.15+，实机验证待补。
 
 ### native 透传冒烟
 

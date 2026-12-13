@@ -30,6 +30,27 @@ fn table() -> &'static Mutex<HashMap<usize, usize>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+// Keep the allocation table locked while scanning, so Ptr.Free cannot
+// release a tracked buffer before we have copied its last complete unit.
+fn read_terminated<T: Copy + Default + PartialEq>(addr: usize, max_units: usize) -> Vec<T> {
+    let allocations = table().lock().unwrap();
+    let width = std::mem::size_of::<T>();
+    let limit = allocations.iter().find_map(|(&base, &len)| {
+        let offset = addr.wrapping_sub(base);
+        (offset < len).then(|| (len - offset) / width)
+    }).unwrap_or(max_units).min(max_units);
+    let mut result = Vec::new();
+    for i in 0..limit {
+        // Only u8 and u16 are read. Foreign addresses are caller-owned.
+        let unit = unsafe { std::ptr::read_unaligned((addr as *const T).add(i)) };
+        if unit == T::default() {
+            break;
+        }
+        result.push(unit);
+    }
+    result
+}
+
 fn arg(args: &[Value], index: usize, module: usize, span: Span) -> R<Value> {
     args.get(index)
         .cloned()
@@ -201,14 +222,7 @@ pub fn ptr_call(
             if p == 0 {
                 return Err(err(module, span, "ptr.read_cstr: null pointer"));
             }
-            let mut bytes: Vec<u8> = Vec::new();
-            for off in 0..4096 {
-                let b = unsafe { std::ptr::read::<u8>((p + off) as *const u8) };
-                if b == 0 {
-                    break;
-                }
-                bytes.push(b);
-            }
+            let bytes = read_terminated::<u8>(p as usize, 4096);
             Ok(Value::str(std::string::String::from_utf8_lossy(&bytes)))
         }
         "Ptr.ToCstr" => {
@@ -235,14 +249,8 @@ pub fn ptr_call(
             if p == 0 {
                 return Err(err(module, span, "ptr.read_wide: null pointer"));
             }
-            let mut chars: Vec<u16> = Vec::new();
-            for off in (0..512).step_by(2) {
-                let w = unsafe { std::ptr::read::<u16>((p + off) as *const u16) };
-                if w == 0 {
-                    break;
-                }
-                chars.push(w);
-            }
+            let mut chars = read_terminated::<u16>(p as usize, 256);
+            chars.iter_mut().for_each(|unit| *unit = u16::from_le(*unit));
             Ok(Value::str(std::string::String::from_utf16_lossy(&chars)))
         }
         "Ptr.Resolve" => {

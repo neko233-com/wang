@@ -128,7 +128,7 @@
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `Mock.Set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
+| `Mock.Set` | `name: string, value` | `void` | 写入当前测试的 mock 值；native 同文件各用例也独立（已写待验） |
 | `Mock.Get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
 | `Mock.GetI64` | `name: string` | `int64` | 读取整数值 |
 | `Mock.GetBool` | `name: string` | `bool` | 读取布尔值 |
@@ -223,7 +223,7 @@
 | `Ptr.CallVoid` | `fn: ptr`, `a0..a13: int/ptr` | `void` | 裸函数指针调用，无返回值 |
 | `Ptr.ReadCstr` | `p: ptr` | `string` | 读 NUL 结尾 UTF-8/ASCII 缓冲 |
 | `Ptr.ToCstr` | `s: string` | `ptr` | 拷贝字符串并追加 NUL，返回 C 串指针 |
-| `Ptr.ReadWide` | `p: ptr` | `string` | 读 NUL 结尾 UTF-16 缓冲（native AOT 暂不支持） |
+| `Ptr.ReadWide` | `p: ptr` | `string` | 读 NUL 结尾 UTF-16LE，最多 256 个码元（Cranelift 已写待验） |
 
 ## 4.2 `lib` 动态库句柄（FFI 配套）
 

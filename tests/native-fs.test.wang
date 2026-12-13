@@ -20,6 +20,15 @@ fn native_fs_presence_tracks_directory_and_file() {
 
 @test
 fn native_exec_arguments_cwd_and_two_streams() {
+    if (os.platform() == "macos" || os.platform() == "linux") {
+        let literal: List<string> = List.New();
+        literal.Push("two words $HOME");
+        let result = os.exec("/bin/echo", literal, "");
+        AssertEq(Json.AsI64(Json.Get(result, "code")), 0);
+        AssertEq(Json.AsString(Json.Get(result, "stdout")), "two words $HOME\n");
+        AssertEq(Json.AsString(Json.Get(result, "stderr")), "");
+        return;
+    }
     if (os.platform() != "windows") {
         return;
     }

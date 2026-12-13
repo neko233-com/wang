@@ -16,6 +16,7 @@ fn make_links(root: &Path) -> bool {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("../outside", root.join("redirect")).unwrap();
+        std::os::unix::fs::symlink("../outside", root.join("redirect-single")).unwrap();
         std::os::unix::fs::symlink("../outside/keep", root.join("alias")).unwrap();
         true
     }
@@ -24,6 +25,7 @@ fn make_links(root: &Path) -> bool {
         use std::os::windows::fs::{symlink_dir, symlink_file};
         match symlink_dir("../outside", root.join("redirect")) {
             Ok(()) => {
+                symlink_dir("../outside", root.join("redirect-single")).unwrap();
                 symlink_file("../outside/keep", root.join("alias")).unwrap();
                 true
             }
@@ -126,6 +128,8 @@ fn main() {
     rejected(Sys.FsLockExclusive(file), "AlreadyExists");
     fs.unlock(lock);
     fs.grant("delete");
+    rejected(Sys.FsRemove("."), "SandboxViolation");
+    rejected(Sys.FsRemoveAll("a/.."), "SandboxViolation");
     if (Os.Args().Len() > 0) {
         Assert(Json.AsBool(Json.Get(fs.lstat("alias"), "is_symlink")));
         rejected(Sys.FsStat("alias", true), "SandboxViolation");
@@ -136,7 +140,10 @@ fn main() {
         rejected(Sys.FsMkdirAll("redirect/new"), "SandboxViolation");
         rejected(Sys.FsRemove("redirect/keep"), "SandboxViolation");
         fs.remove("alias");
+        fs.remove("redirect-single");
         fs.remove_all("redirect");
+        rejected(Sys.FsStat("redirect-single", false), "NotFound");
+        rejected(Sys.FsStat("redirect", false), "NotFound");
     }
     fs.remove(file);
     fs.remove_all(dir);

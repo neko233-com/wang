@@ -8,3 +8,11 @@ fn pointer_utf16_pair_and_zero_terminator() {
     AssertEq(Ptr.LoadU8(Ptr.Add(p, 0b0100)), 0);
     Ptr.Free(p);
 }
+
+@test
+fn pointer_utf16_replaces_lone_surrogates() {
+    let p = Ptr.Alloc(8);
+    Ptr.StoreI32(p, 0xD800DC00);
+    AssertEq(Ptr.ReadWide(p), "��");
+    Ptr.Free(p);
+}

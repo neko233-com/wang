@@ -7,6 +7,8 @@ fn take_copy(root: rc<int>) -> rc<int> {
 
 @test
 fn release_return_and_shadowed_locals() {
+    let shared = Arc.New(13);
+    AssertEq(shared.Get(), 13);
     let root: rc<int> = Rc.New(91);
     let weak_root = root.Downgrade();
     let before = weak_root.StrongCount();

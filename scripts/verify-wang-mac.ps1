@@ -34,9 +34,10 @@ if ($ZigPath) {
 $env:CARGO_PROFILE_DEV_DEBUG='0'
 cargo build --locked -p wang-cli --target x86_64-unknown-linux-musl --target-dir target/kiri-check *> "$work/cargo.log"
 $bin='target/kiri-check/x86_64-unknown-linux-musl/debug/wang'
-$paths = @(git -c core.quotepath=false ls-files -co --exclude-standard -- crates examples tests selfhost |
+$paths = @(git -c core.quotepath=false ls-files -co --exclude-standard -- crates examples tests selfhost tools/retention |
     Where-Object { $_ -cmatch '\.(rs|wang|toml|wasm|inc|c|h|hpp|asm|txt|json|wangformatignore)$' })
 $paths += @('Cargo.toml','Cargo.lock','.cargo/config.toml','libraries/libraries.json',
+    'examples/order_report/orders.yaml','examples/order_report/orders.csv',
     'scripts/mac-platform.ps1','scripts/script-smoke.ps1','scripts/verify-conformance.ps1',
     'scripts/generate-builtin-tests.ps1',
     'scripts/generate-conformance.ps1','scripts/verify-aot.ps1','scripts/json-field.script.wang',

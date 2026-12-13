@@ -412,6 +412,7 @@ struct Runtime {
     ptr_resolve: RuntimeId,
     ptr_to_cstr: RuntimeId,
     ptr_read_cstr: RuntimeId,
+    ptr_read_wide: RuntimeId,
     str_new: RuntimeId,
     str_concat: RuntimeId,
     str_concat_imm: RuntimeId,
@@ -588,6 +589,7 @@ impl Runtime {
             ptr_resolve: declare("wang_ptr_resolve", &[ptr, ptr], &[ptr])?,
             ptr_to_cstr: declare("wang_ptr_to_cstr", &[ptr], &[ptr])?,
             ptr_read_cstr: declare("wang_ptr_read_cstr", &[ptr], &[ptr])?,
+            ptr_read_wide: declare("wang_ptr_read_wide", &[ptr], &[ptr])?,
             str_new: declare("wang_str_new", &[ptr, ptr], &[ptr])?,
             str_concat: declare("wang_str_concat", &[ptr, ptr], &[ptr])?,
             str_concat_imm: declare("wang_str_concat_imm", &[ptr, ptr], &[ptr])?,
@@ -1397,6 +1399,12 @@ impl<'a> AotCompiler<'a> {
             let test_run_id = self.runtime.test_run;
             let entries = self.test_entries.clone();
             for (key, name) in &entries {
+                // The process is shared, unlike the VM. Reset before globals
+                // even if the last assertion aborted its case. A global may
+                // itself bind Mock.Set during the first initialization.
+                if matches!(self.runtime.mock_set, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some()) {
+                    self.call_runtime(&mut builder, self.runtime.mock_clear, &[]);
+                }
                 self.init_globals(&mut builder)?;
                 let (func_id, _) = self
                     .funcs
@@ -1591,8 +1599,18 @@ impl<'a> AotCompiler<'a> {
                 };
                 args.push(value);
             }
+            // A task cancelled before it starts still owns its Arc arguments.
+            let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
+                .expect("cancel check returns a flag");
+            let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
+            let invoke = builder.create_block();
+            let release = builder.create_block();
+            builder.ins().brif(cancelled, release, &[], invoke, &[]);
+            builder.switch_to_block(invoke);
             let tref = self.module.declare_func_in_func(target, builder.func);
             builder.ins().call(tref, &args);
+            builder.ins().jump(release, &[]);
+            builder.switch_to_block(release);
             for ((_, ty), &arg) in f.params.iter().zip(&args) {
                 if matches!(ty, Type::Arc(_)) {
                     self.own(&mut builder, 222, arg, None);
@@ -2477,7 +2495,7 @@ impl<'a> AotCompiler<'a> {
                     }
                     Type::Channel(_) => self.channel_method(builder, state, name, receiver, args),
                     Type::Task => self.task_method(builder, name, receiver, args),
-                    Type::Cancellation => self.token_method(builder, name, receiver, args),
+                    Type::Cancellation => self.token_method(builder, state, name, receiver, args),
                     Type::List(_) | Type::Array(_) | Type::ReadOnlyList(_) => {
                         self.list_method(builder, state, name, receiver, &recv_ty, args)
                     }
@@ -2734,6 +2752,9 @@ impl<'a> AotCompiler<'a> {
         let out = self
             .call_runtime(builder, id, &call_args)
             .ok_or_else(|| format!("AOT `Channel.{}` returned no value", name))?;
+        if matches!(name, "Send" | "SendBlocking" | "Receive" | "Recv" | "ReceiveOr") {
+            self.emit_cancel_check(builder, state)?;
+        }
         if matches!(
             name,
             "TrySend" | "IsClosed" | "IsClosedForSend" | "IsClosedForReceive"
@@ -2768,6 +2789,7 @@ impl<'a> AotCompiler<'a> {
     fn token_method(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         name: &str,
         receiver: Value,
         _args: &[Expr],
@@ -2781,6 +2803,9 @@ impl<'a> AotCompiler<'a> {
         let out = self
             .call_runtime(builder, id, &[receiver])
             .ok_or_else(|| format!("AOT `Cancellation.{}` returned no value", name))?;
+        if matches!(name, "check" | "ThrowIfCancelled") {
+            self.emit_cancel_check(builder, state)?;
+        }
         if matches!(name, "Cancel" | "IsCancelled") {
             Ok(self.as_bool(builder, out))
         } else {
@@ -3312,6 +3337,7 @@ impl<'a> AotCompiler<'a> {
                 46..=59 => if windows { "wang_win_net" } else { "wang_posix_net" },
                 61 if windows => "wang_win_exec",
                 61 if platform == OperatingSystem::Linux => "wang_linux_exec",
+                61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",
                 63 if windows => "wang_win_read_buffer",
                 35..=38 | 40..=45 => if windows { "wang_win_os" } else { "wang_posix_os" },
                 1..=34 | 39 | 60 | 62 | 63 => if windows { "wang_win_fs" } else { "wang_posix_fs" },
@@ -3558,6 +3584,7 @@ impl<'a> AotCompiler<'a> {
                 .ok_or_else(|| "AOT `time.sleep_ms` requires a duration".to_string())?;
             let ms = self.expr(builder, state, value)?;
             self.call_runtime(builder, self.runtime.sleep_ms, &[ms]);
+            self.emit_cancel_check(builder, state)?;
             return Ok(builder.ins().iconst(types::I64, 0));
         }
         if name == "Time.NowMs" {

@@ -117,6 +117,7 @@ impl AotCompiler<'_> {
             "Ptr.Alloc" => Some(self.runtime.ptr_alloc),
             "Ptr.Free" => Some(self.runtime.ptr_free),
             "Ptr.ReadCstr" => Some(self.runtime.ptr_read_cstr),
+            "Ptr.ReadWide" => Some(self.runtime.ptr_read_wide),
             "Ptr.ToCstr" => Some(self.runtime.ptr_to_cstr),
             "Ptr.Resolve" => Some(self.runtime.ptr_resolve),
             _ => None,

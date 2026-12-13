@@ -1,5 +1,7 @@
 # Packaging profiles: server, app, lib
 
+`wang build-lib main.wang` stores a bare entry and its sibling imports relative to the project root (the current directory without a manifest), not as machine-specific absolute paths.
+
 Wang uses one command surface for three delivery shapes. The profile is
 explicit, recorded in build metadata, and never guessed from the source.
 

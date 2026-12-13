@@ -2,7 +2,7 @@
 
 ### Requirement: Escaped segments and form pairs
 
-The built-in Wang package uri MUST use UTF-8 octets for percent encoding. A component leaves only ASCII letters, digits, dash, dot, underscore and tilde unescaped. Form encoding uses plus for spaces and the safe set of letters, digits, star, dash, dot and underscore. Decoding MUST reject malformed escapes and invalid UTF-8 without returning partial data. Form parsing MUST split raw delimiters before decoding, preserve pair order, duplicates and missing equals, ignore empty segments and enforce a caller-supplied pair bound.
+The built-in Wang package uri MUST percent-encode UTF-8 octets. Components leave only ASCII letters, digits and `-._~` unescaped; forms use ASCII letters, digits and `*-._` and encode spaces as `+`. Decoding MUST reject malformed escapes and invalid UTF-8 without partial data. Forms MUST split raw delimiters before decoding, preserve pair order, duplicates and missing equals, ignore empty segments and enforce the supplied pair limit.
 
 #### Scenario: Repeated keys and escaped separators
 - **WHEN** parsing x=a%26b&x=+&flag
@@ -14,7 +14,11 @@ The built-in Wang package uri MUST use UTF-8 octets for percent encoding. A comp
 
 ### Requirement: HTTP references and resolution
 
-The package MUST parse ASCII HTTP(S) URLs and relative references without performing I/O. It SHALL preserve raw escapes, explicit empty query and fragment, host spelling and explicit port. Authority syntax is restricted to DNS-style names, IPv4 and bracketed IPv6 with optional decimal port 0..65535. Credentials, backslashes, controls, malformed escapes and unsupported schemes MUST fail. Resolution against an absolute base SHALL handle network paths, merging, literal dot segments, repeated slashes and inheritance of the query only for an empty path with no query marker. Fragments never inherit.
+uri MUST parse ASCII HTTP(S) URLs and relative references without I/O, preserving raw escapes, explicit empty queries and fragments, host spelling and explicit port. Allow only DNS-style names, IPv4 or bracketed IPv6 with optional decimal port 0..65535. Reject credentials, backslashes, controls, malformed escapes and unsupported schemes. Resolution against an absolute base MUST handle network paths, merging, literal dot segments and repeated slashes.
+
+#### Scenario: Base query and fragment inheritance
+- **WHEN** resolving a relative reference against an absolute base
+- **THEN** inherit the base query only for an empty path without a query marker, and never inherit the fragment
 
 #### Scenario: Encoded slash and empty query
 - **WHEN** resolving ../x%2Fy? against https://example.test/a/b/c?q=1#old

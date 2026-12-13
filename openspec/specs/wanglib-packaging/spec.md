@@ -22,6 +22,13 @@
 
 ## Requirements
 
+### Requirement: Portable single-file entry paths
+Packaging a bare filename MUST use its working directory as the project root when no manifest is present.
+
+#### Scenario: Sibling import from a bare entry
+- **WHEN** a user runs `wang build-lib main.wang` beside an imported `state.wang`
+- **THEN** both names are relative, contain no host path prefix, and resolve inside the archive.
+
 ### Requirement: R1-delivery-forms — 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 [implemented]（截至 2026-12-07 实测）
 
 构建工具 MUST 明确区分自包含 VM、原生程序与插件归档。

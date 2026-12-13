@@ -3727,6 +3727,30 @@ fn resolve(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn remove_entry(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        const REPARSE_POINT: u32 = 0x400;
+        // A directory symlink is not a directory to is_dir(), but Windows
+        // requires RemoveDirectoryW rather than DeleteFileW for the link.
+        // Never pass a directory reparse point to recursive removal.
+        if meta.file_attributes() & (DIRECTORY | REPARSE_POINT) == (DIRECTORY | REPARSE_POINT) {
+            return fs::remove_dir(path);
+        }
+    }
+    if !meta.is_dir() {
+        fs::remove_file(path)
+    } else if recursive {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_dir(path)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn require_cap(grants: u8, cap: Cap, path: &str) -> Result<(), SysErr> {
     if grants & cap as u8 != 0 {
         Ok(())
@@ -4525,28 +4549,20 @@ fn sys_call_native<H: Host>(
                 fs::create_dir_all(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "Sys.FsRemove" => {
+            "Sys.FsRemove" | "Sys.FsRemoveAll" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
-                if fs::symlink_metadata(&path).map_err(|e| map_io_err(&e, &input))?.is_dir() {
-                    fs::remove_dir(&path)
-                } else {
-                    fs::remove_file(&path)
+                // resolve has checked containment; the reverse prefix test
+                // catches the root itself, including aliases such as "a/..".
+                if path_starts_with(&canonical_root(&state.root), &path) {
+                    return Err(SysErr {
+                        kind: "SandboxViolation",
+                        message: "cannot remove the sandbox root".to_string(),
+                        path: input,
+                    });
                 }
-                .map_err(|e| map_io_err(&e, &input))?;
-                Ok(sys_ok(JsonValue::Null))
-            }
-            "Sys.FsRemoveAll" => {
-                let input = arg_str(0)?;
-                require_cap(grants, Cap::Delete, &input)?;
-                let path = resolve(&state, &input, false)?;
-                if fs::symlink_metadata(&path).map_err(|e| map_io_err(&e, &input))?.is_dir() {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                }
-                .map_err(|e| map_io_err(&e, &input))?;
+                remove_entry(&path, op == "Sys.FsRemoveAll").map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsRename" => {

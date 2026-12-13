@@ -134,7 +134,7 @@ SysV AMD64 与 AAPCS64 的标量整型/指针、浮点按类计数；Win64 的�
 | `Ptr.CallVoid(fn: ptr, a0..a13: int/ptr) -> void` | 裸函数指针间接调用，无返回值 |
 | `Ptr.ReadCstr(p: ptr) -> string` | 读 NUL 结尾 UTF-8/ASCII 缓冲到 Wang 字符串（native AOT 已支持） |
 | `Ptr.ToCstr(s: string) -> ptr` | 支持字符串表达式；拷贝 UTF-8 并追加 NUL，返回独立指针，调用方用 `Ptr.Free` 释放 |
-| `Ptr.ReadWide(p: ptr) -> string` | 读 NUL 结尾 UTF-16 缓冲到 Wang 字符串（native AOT 暂不支持，显式报错） |
+| `Ptr.ReadWide(p: ptr) -> string` | 读 NUL 结尾 UTF-16LE，最多 256 个码元；孤立代理项替换为 U+FFFD（Cranelift 已写待验） |
 
 ### 裸函数指针调用约定（`ptr.call_*`）
 
@@ -218,7 +218,7 @@ SysV AMD64 与 AAPCS64 的标量整型/指针、浮点按类计数；Win64 的�
 - [x] Cranelift native thunk：`wang_ffi_resolve` 解析地址 → `call_indirect` 按目标
       默认调用约定间接调用；Win64 寄存器顺序此前已反汇编核对。
 - [x] Windows x64：`pwsh -NoProfile -File scripts/verify-native-ffi.ps1` 验证 DLL 绑定、裸指针、负例、整数/指针双端输出。浮点与混参用 native 的 sqrt、ldexp 验算；解释器的固定 thunk 不保证混参等价。
-- [partial] 仅跟踪运行时自有分配；无法保证外部裸地址、过期别名或 DLL 输入的内存安全。未绑定的 extern、非标量签名及 ReadWide 不得作为已支持接口使用。
+- [partial] 仅跟踪运行时自有分配；无法保证外部裸地址、过期别名或 DLL 输入的内存安全。未绑定的 extern、非标量签名不得作为已支持接口使用。`Ptr.ReadCstr`（最多 4096 字节）和 `Ptr.ReadWide` 从自有分配内起读时，在分配末尾之前只读完整码元，空指针报错。
 - [ ] `lib.*` 内置目前仅解释器侧分派；native AOT 尚未接线 `Lib.Open/sym/close`。
 
 ### Vulkan loader 探针（Windows x64，双侧实跑）

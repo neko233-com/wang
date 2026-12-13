@@ -103,6 +103,7 @@
 - 约束：各编译后端 MUST 实现相同的注册表与错误行为，未支持的后端（例如 wang2cpp）必须显式拒绝，不得静默生成不可用二进制。自举目标见 selfhost-subset S37。
 
 #### Scenario: R6-mock 场景
+- **Given** 同文件前一测试写入 `Mock.Set("shared", false)` 且未清理，**When** 下一个测试开始，**Then** VM 和 native 均在全局初始化前提供空注册表，`Mock.Has("shared")` 为 `false`。
 - **Given** `Mock.Set("player", "Neko")`，**When** `Mock.Get("player")`，**Then** 输出 `Neko`；`Mock.Clear()` 后 `Mock.Has("player")` 为 `false`。
 - **Given** `examples/mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.test.wang -j 2`，**Then** 3 passed。
 

@@ -119,7 +119,7 @@
 本项 MUST 遵守以下行为与支持边界：
 
 - 约束 1：`Net.SetTimeout(handle, ms)` 只对持有的流或 UDP 句柄生效，不设置另一端私有 worker 的请求期限。
-- 约束 2：既有 `Task.Cancel` / `token.cancel` 在 sleep / 通道阻塞点自杀式退出；server worker 没有独立可取消句柄，**按请求粒度的在线取消为 `[planned]`**。
+- 约束 2：既有 `Task.Cancel` / `token.cancel` 在 sleep / 通道阻塞点协作返回；生成代码 MUST 清理局部所有权句柄并由任务入口释放捕获的 Arc；server worker 没有独立可取消句柄，**按请求粒度的在线取消为 `[planned]`**。
 - 约束 3：连接关闭即 worker 退出；不提供服务端主动踢除单连接的 API。
 
 #### Scenario: 设置连接超时

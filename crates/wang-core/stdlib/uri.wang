@@ -340,7 +340,7 @@ fn component(data: bytes, start: int32, end: int32, question: bool) -> string {
             continue;
         }
         if (!safe(c, false) && c != 33 && c != 36 && c != 38 && !(c >= 39 && c <= 44)
-            && c != 47 && c != 58 && c != 59 && c != 61 && c != 64 && !(question && c == 63)) {
+        && c != 47 && c != 58 && c != 59 && c != 61 && c != 64 && !(question && c == 63)) {
             return "bad_character";
         }
         i += 1;

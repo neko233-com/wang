@@ -40,7 +40,7 @@
 - **D5** 缺库 / 缺符号 MUST 在首次调用时报错（含库名、符号名与平台明细），不得启动期崩溃或静默返回 `0`；错误文本见 `docs/ffi.md` §5，是可被测试断言的接口。`@static` 模式下由自研链接器写 PE 导入表仍为 `[planned]`。
 - **D6** 解释器走动态加载、AOT 走运行时解析器 `wang_ffi_resolve`，同一测试文件两边输出一致；非 Windows hosted 解析器走 `dlopen`/`dlsym`，freestanding（自研 PE 链接器）分支仅服务 Windows x64。
 - **D7** `extern` 默认 unsafe；模块裁切（`wang.project.toml [modules]`）下未声明库的 `import` / 内置 / 反射入口在 check 阶段拒绝。
-- **D8** `Ptr.Resolve` 解析导出到裸地址；`Ptr.Call*` 经 `call_indirect` 按 Win64 约定调用。空指针被调地址 MUST 显式 `wang_fail` 退出 1，不得落到访问冲突。`Ptr.Alloc` 返回的缓冲 MUST 零初始化（两侧一致）；`Ptr.ReadWide`（UTF-16 解码）native AOT 暂不支持，遇到显式报错；`Ptr.ToCstr` 接受字符串表达式，复制到调用方须释放的独立缓冲。`Ptr.Store*` 第二参数保留实参类型，不把负常量或指针强制标为 any。裸调用由 checker 限制为最多 14 个实参（浮点最多 8 个），不含函数地址。
+- **D8** `Ptr.Resolve` 解析导出到裸地址；`Ptr.Call*` 经 `call_indirect` 按 Win64 约定调用。空指针被调地址 MUST 显式 `wang_fail` 退出 1，不得落到访问冲突。`Ptr.Alloc` 返回的缓冲 MUST 零初始化（两侧一致）；`Ptr.ReadWide` 在 VM 和 Cranelift 中 MUST 按 UTF-16LE 解码至首个零码元，最多 256 个码元，孤立代理项替换为 U+FFFD。`Ptr.ReadWide` 和 `Ptr.ReadCstr` 对空指针 MUST 报错，从已知分配内起读 MUST 在缓冲末尾停止，不读残缺码元。`Ptr.ToCstr` 接受字符串表达式，复制到调用方须释放的独立缓冲。`Ptr.Store*` 第二参数保留实参类型，不把负常量或指针强制标为 any。裸调用由 checker 限制为最多 14 个实参（浮点最多 8 个），不含函数地址。
 
 **显式拒绝（遇到必须显式报错，不得静默截断）**
 
@@ -56,3 +56,7 @@
 #### Scenario: 独立缓冲
 - **WHEN** 指针存入对象或列表、按宽度读写，或构造临时表达式的 C 字符串
 - **THEN** 字节精确，字符串结尾为零，对非分配基址的释放显式报错。
+
+#### Scenario: UTF-16LE 指针读取
+- **WHEN** `Ptr.ReadWide` 读取包含代理对的缓冲或未对齐、末尾仅余单字节的已分配缓冲
+- **THEN** 合法代理对合成一个 Unicode 字符，末尾单字节不解码，且不访问分配范围以外的字节。

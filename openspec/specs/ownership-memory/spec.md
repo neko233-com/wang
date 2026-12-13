@@ -24,6 +24,13 @@
 
 ## Requirements
 
+### Requirement: Inferred handle payload
+The checker MUST preserve the payload type for Rc.New and Arc.New even without a binding annotation.
+
+#### Scenario: Inferred integer handles
+- **WHEN** a local binding is initialized with `Rc.New(2)` or `Arc.New(2)`
+- **THEN** Get returns the default integer type, including inside shadowing scopes.
+
 ### Requirement: R1-current-state — 现状：引用计数（无收集器）[implemented]（核对自 `value.rs`）
 
 当前运行时 MUST 如实描述为：容器/对象经 `Rc<RefCell<..>>` 引用计数即时回收无环垃圾；S0 已拆除 trial-deletion 循环收集器与 4096 次分配自动清扫，`gc.collect` 内置函数与 native `wang_gc_collect` 桩已删除。互持/自引用环为设计内泄漏，存活至进程结束。

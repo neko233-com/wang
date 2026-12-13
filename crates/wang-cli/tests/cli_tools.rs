@@ -82,6 +82,15 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     };
     assert_eq!(invoke(&["run", "main.wang"]), expected);
     invoke(&["build-lib", "main.wang", "-o", "probe.wanglib"]);
+    let archive = std::fs::read(dir.join("probe.wanglib")).unwrap();
+    let header: serde_json::Value = serde_json::from_slice(
+        archive.strip_prefix(b"WANGLIB\x01").unwrap(),
+    ).unwrap();
+    assert_eq!(header["entry"], "main.wang");
+    for file in header["files"].as_array().unwrap() {
+        let name = file["name"].as_str().unwrap();
+        assert!(!Path::new(name).is_absolute() && !name.contains('\\'), "{name}");
+    }
     assert_eq!(invoke(&["run", "probe.wanglib"]), expected);
     invoke(&["build-bin", "main.wang", "--backend=native", "--no-plugins", "-o", "out"]);
     let doc: serde_json::Value = serde_json::from_slice(

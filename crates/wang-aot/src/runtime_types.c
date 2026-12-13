@@ -3308,9 +3308,7 @@ extern unsigned long GetFileAttributesA(const char *p);
 extern unsigned long GetCurrentDirectoryA(unsigned long n, char *b);
 extern unsigned long GetTempPathA(unsigned long n, char *b);
 extern int SetCurrentDirectoryA(const char *p);
-extern unsigned long GetEnvironmentVariableA(const char *n, char *b, unsigned long cap);
-extern char *GetEnvironmentStringsA(void);
-extern int FreeEnvironmentStringsA(char *p);
+
 extern unsigned long long GetTickCount64(void);
 extern void GetSystemTimeAsFileTime(void *ft);
 extern void *GetStdHandle(unsigned long which);
@@ -3514,6 +3512,14 @@ static const char *t_sys_root_ptr(void) {
 
 static int64_t t_sys_str(const char *s, int64_t n) {
     return (int64_t)(intptr_t)t_wstr_new(s, n);
+}
+
+/* JSON environment entries are [key, value] arrays, not "key=value" strings. */
+static void t_env_push_pair(slot_t list, slot_t key, slot_t value) {
+    slot_t pair = wang_list_new();
+    wang_list_push(pair, key);
+    wang_list_push(pair, value);
+    wang_list_push(list, pair);
 }
 
 static slot_t t_sys_ok(slot_t value) { return t_env_map(1, "", "", "", value); }
@@ -5174,37 +5180,63 @@ slot_t wang_win_read_buffer(int64_t op, slot_t a, slot_t b, slot_t c) {
     return wang_json_get(envelope, (intptr_t)t_wstr_new("value", 5));
 }
 
+extern unsigned long GetEnvironmentVariableW(const TWide *name, TWide *value, unsigned long cap);
+extern TWide *GetEnvironmentStringsW(void);
+extern int FreeEnvironmentStringsW(TWide *block);
+
+static slot_t t_env_utf8(const TWide *src, int chars) {
+    if (!chars) return t_sys_str("", 0);
+    int bytes = WideCharToMultiByte(65001, 0, src, chars, 0, 0, 0, 0);
+    if (!bytes) return 0;
+    TWangStr *s = t_wstr_new(0, bytes);
+    if (!s || WideCharToMultiByte(65001, 0, src, chars, s->data, bytes, 0, 0) != bytes) return 0;
+    return (slot_t)(intptr_t)s;
+}
+
+/* Zero means absent; an explicitly empty variable is a real string. */
+static slot_t t_win_env(const char *name, int64_t len) {
+    TWide *key = t_sys_wide(name, len);
+    if (!key) return 0;
+    unsigned long cap = GetEnvironmentVariableW(key, 0, 0);
+    TWide *buf = cap ? (TWide *)t_alloc((t_u64)cap * sizeof(TWide)) : 0;
+    unsigned long n = buf ? GetEnvironmentVariableW(key, buf, cap) : 0;
+    slot_t value = buf && n < cap ? t_env_utf8(buf, (int)n) : 0;
+    if (buf) t_free(buf);
+    t_free(key);
+    return value;
+}
+
 slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)c;
     t_sys_wstr *sa = t_sys_arg_str(a);
     t_sys_wstr *sb = t_sys_arg_str(b);
     if (op == T_SYS_OS_ENV) {
-        {
-            const char *name = sa != 0 ? sa->data : "";
-            static char buf[T_SYS_PATH];
-            unsigned long n = GetEnvironmentVariableA(name, buf, T_SYS_PATH);
-            if (n == 0 || n >= T_SYS_PATH) {
-                return t_sys_ok(t_sys_str("", 0));
-            }
-            buf[n] = 0;
-            return t_sys_ok(t_sys_str(buf, (int64_t)n));
-        }
+        slot_t value = sa ? t_win_env(sa->data, (int64_t)sa->len) : 0;
+        return t_sys_ok(value ? value : t_sys_str("", 0));
     }
     else if (op == T_SYS_OS_ENV_ALL) {
-        {
-            slot_t arr = (slot_t)(intptr_t)wang_list_new();
-            char *block = GetEnvironmentStringsA();
-            if (block != 0) {
-                const char *p = block;
-                while (p[0] != 0) {
-                    int64_t n = t_sys_len(p);
-                    wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new(p, n));
-                    p += n + 1;
+        TWide *block = GetEnvironmentStringsW();
+        if (!block) return t_sys_err("IoError", "cannot enumerate environment", "");
+        slot_t list = wang_list_new();
+        for (const TWide *p = block; *p; ) {
+            const TWide *eq = p;
+            while (*eq && *eq != '=') ++eq;
+            const TWide *end = eq;
+            while (*end) ++end;
+            /* Skip drive-current-directory entries such as =C:=... */
+            if (*eq && eq != p) {
+                slot_t key = t_env_utf8(p, (int)(eq - p));
+                slot_t value = t_env_utf8(eq + 1, (int)(end - eq - 1));
+                if (!key || !value) {
+                    FreeEnvironmentStringsW(block);
+                    return t_sys_err("IoError", "cannot decode environment", "");
                 }
-                FreeEnvironmentStringsA(block);
+                t_env_push_pair(list, key, value);
             }
-            return t_sys_ok(arr);
+            p = end + 1;
         }
+        FreeEnvironmentStringsW(block);
+        return t_sys_ok(list);
     }
     else if (op == T_SYS_OS_ARGS) {
             return t_sys_ok((slot_t)wang_os_args());
@@ -5225,16 +5257,10 @@ slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
             return t_sys_ok(t_sys_str("windows", 7));
     }
     else if (op == T_SYS_OS_LOCALE) {
-        {
-            char buf[64];
-            unsigned long n = GetEnvironmentVariableA("LANG", buf, 64);
-            if (n == 0 || n >= 64) {
-                t_sys_copy(buf, 64, "en-US");
-                n = 5;
-            }
-            buf[n] = 0;
-            return t_sys_ok(t_sys_str(buf, (int64_t)n));
-        }
+        slot_t locale = t_win_env("LC_ALL", 6);
+        if (!locale) locale = t_win_env("LC_MESSAGES", 11);
+        if (!locale) locale = t_win_env("LANG", 4);
+        return t_sys_ok(locale ? locale : t_sys_str("C", 1));
     }
     else if (op == T_SYS_OS_STDIO_WRITE) {
         {
@@ -5501,7 +5527,7 @@ static slot_t t_utf8_lossy(TStrBuf data) {
 #include "posix_fs.inc"
 #include "posix_net.inc"
 #include "posix_server.inc"
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include "posix_exec.inc"
 #endif
 #endif

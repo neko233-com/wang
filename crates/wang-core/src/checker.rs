@@ -3266,8 +3266,7 @@ impl Checker {
             for (i, arg) in args.iter().enumerate() {
                 if let Some(ty) = params.get(i) {
                     // Retain the concrete payload for native boxing and lifetime checks.
-                    if (name.starts_with("Json.Order.") || matches!(name, "Rc.New" | "Arc.New"))
-                        && *ty == Type::Any {
+                    if name.starts_with("Json.Order.") && *ty == Type::Any {
                         checker.check_expr(arg, None);
                     } else {
                         checker.check_expr(arg, Some(ty));
@@ -3706,8 +3705,17 @@ impl Checker {
             ),
             "Set.New" => simple(self, args, &[], Type::Set(Box::new(Type::Error))),
             "Queue.New" => simple(self, args, &[], Type::Queue(Box::new(Type::Error))),
-            "Rc.New" => simple(self, args, &[Type::Any], Type::Rc(Box::new(Type::Any))),
-            "Arc.New" => simple(self, args, &[Type::Any], Type::Arc(Box::new(Type::Any))),
+            "Rc.New" | "Arc.New" => {
+                let payload = match args {
+                    [arg] => settle_literal(self.check_expr(arg, None)),
+                    _ => simple(self, args, &[Type::Any], Type::Error),
+                };
+                if name == "Rc.New" {
+                    Type::Rc(Box::new(payload))
+                } else {
+                    Type::Arc(Box::new(payload))
+                }
+            }
             "Arena.Begin" => simple(self, args, &[], Type::Arena),
             "Uuid.New" | "Uuid.V7" => simple(self, args, &[], Type::Str),
             "Mock.Set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),

@@ -568,7 +568,7 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 - `wang test crates\wang-core\stdlib\tests --native`：除 io 门面往返用例外，既有 stdlib 用例 0 failed。
 - `math.*` 浮点内建与 `List<string>.join` 落地：native 产物与解释器逐字节一致；大字符串构造实测 640×360 级（691200 个字节对）：预热后稳态直拼 `"00"` ×691200（约 1.38 MB）native 约 124–168 ms，list+join 拼 1.32 MB hex 约 458–494 ms（debug CLI；冷启动首跑含进程/杀软开销会偏高），线性无 O(n²) 退化；同程序解释器 list+join 路径 16947 ms。
 - 有界 `channel`（create/send/try_send/receive/try_receive/receive_or/close/closed/len/capacity）在 freestanding 段落地：每通道独立临界区 + 1 ms 轮询，不需要 CRT 条件变量。
-- `Task.Cancel` / `token.cancel` 从 no-op 变成真语义：token 是共享 arena 上的 64 位标志，任务在 `Time.SleepMs` 与通道阻塞点轮询；被取消的任务自行 `ExitThread` 并把 `done` 置位，`Task.Join()` 立刻返回，不再死锁（此前 `examples/tests.test.wang` 会挂在这里）。
+- 原生任务在睡眠、通道阻塞及循环检查点协作取消。生成代码经清理分支释放局部所有权句柄，任务入口再释放捕获的 `Arc`；已取消的任务跳过业务函数，但仍清理捕获。`Join()` 等待任务结束并报告取消。
 - `Reflect.FieldSet` 对裸标识符接收者可用：checker 不给调用实参节点写类型时，回退到 `FnState` 记录的字面声明类型。
 - `fs.open_writer` / `Writer.write_chunk` / `Reader.read_chunk` 等把句柄包进类实例的封装，native 与解释器输出一致。
 - `Net.*` 的 TCP/UDP、字节窗口、hex 和读超时在 Windows x64、Linux x86_64 musl 回环实测。其他目标见 `docs/cross-compilation.md` 7.4。

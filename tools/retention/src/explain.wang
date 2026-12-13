@@ -224,7 +224,6 @@ fn function_view(report: json, key: string, list_all: bool) -> Explanation {
     return success(output.Join("\n"));
 }
 
-
 pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explanation {
     if (text_field(doc, "format") != "wang-pack/1" || text_field(doc, "target") != "bin-aot") {
         return error_result("expected a native build-bin manifest");

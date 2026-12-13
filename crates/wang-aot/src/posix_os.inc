@@ -17,7 +17,11 @@ slot_t wang_posix_os(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
         case T_SYS_OS_ENV_ALL: {
             slot_t list = wang_list_new();
-            for (char **item = environ; item && *item; ++item) wang_list_push(list, px_string(*item));
+            for (char **item = environ; item && *item; ++item) {
+                const char *eq = strchr(*item, '=');
+                if (!eq || eq == *item) continue;
+                t_env_push_pair(list, t_sys_str(*item, (int64_t)(eq - *item)), px_string(eq + 1));
+            }
             return t_sys_ok(list);
         }
         case T_SYS_OS_ARGS: return t_sys_ok(wang_os_args());
@@ -44,9 +48,9 @@ slot_t wang_posix_os(int64_t op, slot_t a, slot_t b, slot_t c) {
 #endif
         case T_SYS_OS_LOCALE: {
             const char *locale = getenv("LC_ALL");
-            if (!locale || !*locale) locale = getenv("LC_MESSAGES");
-            if (!locale || !*locale) locale = getenv("LANG");
-            return t_sys_ok(px_string(locale && *locale ? locale : "C"));
+            if (!locale) locale = getenv("LC_MESSAGES");
+            if (!locale) locale = getenv("LANG");
+            return t_sys_ok(px_string(locale ? locale : "C"));
         }
         case T_SYS_OS_STDIO_WRITE: {
             TWangStr *data = (TWangStr *)(intptr_t)b;

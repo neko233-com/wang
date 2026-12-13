@@ -1469,5 +1469,3 @@ fn ty_name(ty: &crate::ast::TypeRef) -> String {
         crate::ast::TypeRefKind::Array(_) => "array".to_string(),
     }
 }
-
-

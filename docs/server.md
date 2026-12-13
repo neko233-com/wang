@@ -48,7 +48,7 @@ Windows 上单独调用 shutdown 不能可靠打断已经等待的 recv。解释
 ## 超时与取消
 
 - **读超时**：`Net.SetTimeout(handle, ms)` 只作用于该 TCP 流或 UDP 套接字，`ms <= 0` 清除超时。服务端 worker 的私有连接不向调用者暴露，客户端读超时不设置服务端请求期限。
-- **任务取消**：既有 `Task.Cancel` / `token.cancel` 已具备，取消在 sleep / 通道阻塞点自杀式退出。server 侧 worker 没有独立的可取消句柄；连接关闭即 worker 退出，不提供按请求粒度的在线取消。
+- **任务取消**：既有 `Task.Cancel` / `token.cancel` 已具备，取消在 sleep / 通道阻塞点协作返回，清理局部句柄和任务捕获的 Arc。server 侧 worker 没有独立的可取消句柄；连接关闭即 worker 退出，不提供按请求粒度的在线取消。
 
 ## RPC 线格式（二进制，禁止 JSON 中转）
 
