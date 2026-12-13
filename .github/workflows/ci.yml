@@ -67,6 +67,20 @@ jobs:
       - name: Cargo build (release)
         run: cargo build --workspace --release
 
+      - name: Consume wang2cpp exports with standalone, shared and replacement hosts
+        shell: pwsh
+        run: |
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          $options = @{ Wang = $wang }
+          if ($IsMacOS) { $options.AppleMobile = $true }
+          if ($IsLinux) {
+            $ndk = $env:ANDROID_NDK_HOME
+            if (!$ndk) { $ndk = $env:ANDROID_NDK_LATEST_HOME }
+            if (!$ndk) { throw 'Install Android NDK for the C++ player link gate' }
+            $options.AndroidNdk = $ndk
+          }
+          & ./scripts/verify-cpp-host.ps1 @options
+
       - name: Check Wang Script pipes and arguments
         shell: pwsh
         run: |

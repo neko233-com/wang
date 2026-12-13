@@ -1,0 +1,30 @@
+// The game host calls these functions directly from the emitted translation unit.
+@schema("player", "v1", value = "session")
+class Session {
+    @wire("speed_index")
+    speed: int64;
+    title: string;
+}
+
+var base: int64 = 10;
+
+pub fn player_geometry() -> List<float64> {
+    let result: List<float64> = List.New();
+    result.Push(1.25);
+    result.Push(-0.5);
+    return result;
+}
+
+pub fn player_yaw(ms: int64) -> float64 {
+    return (ms as float64) / 1000.0;
+}
+
+pub fn player_step(cursor: int64, ticks: int64, event: int64, after: int64, next: int64, primary: int64, secondary: int64, speed: int64) -> int64 {
+    base += ticks;
+    return base + cursor + event * 3 + after * 4 + next * 5 + primary * 6 + secondary * 7 + speed * 8;
+}
+
+fn main() {
+    Io.Println(player_step(1, 2, 3, 4, 5, 6, 7, 8));
+    Io.Println(player_geometry().Len());
+}

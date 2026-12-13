@@ -24,6 +24,19 @@
 
 两个后端都需分别验收原生游戏循环、渲染、输入、平台 ABI 和业务脚本热更。VM + `.wanglib` 可承担脚本替换，不自动提供游戏宿主、原生导出或打包流程。
 
+### 独立宿主门禁（已写待验）
+
+```powershell
+wang task cpp-host
+# 在相应平台附加移动工具链；使用同一候选。
+pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang ./target/release/wang.exe -AndroidNdk $env:ANDROID_NDK_HOME
+pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang ./target/release/wang -AppleMobile
+```
+
+[脚本](../scripts/verify-cpp-host.ps1)要求两条 CLI 路径导出的源码一致，以 [player 样例](../examples/host_player.wang)分别构建独立程序、截断后接管入口的程序、包含完整源码的动态库。独立程序对照 VM；另两种由独立宿主连续初始化并读取几何数据、旋转、八参数调用及反射快照，检查实际返回值。工件和输出在 `build/cpp-host/<唯一编号>/`。
+
+NDK 额外链接 arm64 和 x86_64 共享库；Xcode 构建 iOS 设备及模拟器 arm64 静态库。两者都是工具链证据，不是可安装包、真机执行或实际 BlackEngine 工程通过。后者仍必须在对应仓库用真实玩家和游戏工程验收。
+
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
 - **代码生成**：`crates/wang-core/src/codegen.rs` 遍历 `CheckedProject` 产出单文件 C++17 源码；`build_native` 先落 `<name>.cpp`，`--emit-cpp` 到此返回，否则在 Windows 下定位 `vcvars64.bat` 调 `cl.exe` 编译链接，Unix 下用 `CXX`（默认 `c++`）。

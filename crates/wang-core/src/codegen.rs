@@ -91,12 +91,12 @@ pub fn build_native_mode_with_plugins(
         })?;
         let bat_path = dir.join(format!("{}.build.bat", stem));
         let bat = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /std:c++17 /EHsc /O2 /DNDEBUG /D{} /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}.obj\" /link /OPT:REF /OPT:ICF\r\n",
+            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /bigobj /std:c++17 /EHsc /O2 /DNDEBUG /D{} /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}\" /link /OPT:REF /OPT:ICF\r\n",
             plain_path(&vcvars),
             mode.define(),
             plain_path(&cpp_path),
             plain_path(&exe_path),
-            stem
+            plain_path(&dir.join(format!("{stem}.obj")))
         );
         std::fs::write(&bat_path, bat)
             .map_err(|e| format!("cannot write {}: {}", bat_path.display(), e))?;
@@ -473,15 +473,10 @@ impl<'a> Gen<'a> {
         self.out.push_str("    throw std::runtime_error(\"unknown type `\" + t + \"`\");\n}\n\n");
 
         self.out.push_str("void w_register_interfaces() {\n");
-        for (key, interface) in &self.program.interfaces {
-            let classes = self
-                .program
-                .structs
-                .values()
-                .filter(|def| def.implements.iter().any(|i| i == key))
-                .map(|def| cpp_string(&def.name))
-                .collect::<Vec<_>>()
-                .join(", ");
+        let mut interfaces: Vec<_> = self.program.interfaces.values().collect();
+        interfaces.sort_by(|a, b| a.key.cmp(&b.key));
+        for interface in interfaces {
+            let classes = self.interface_classes(&interface.key);
             let _ = writeln!(
                 self.out,
                 "    w_iface_table()[{}] = {{{}}};",
@@ -493,7 +488,7 @@ impl<'a> Gen<'a> {
 
         self.out.push_str("void w_register_readonly_fields() {\n");
         let mut classes: Vec<_> = self.program.structs.values().collect();
-        classes.sort_by(|a, b| a.name.cmp(&b.name));
+        classes.sort_by(|a, b| a.key.cmp(&b.key));
         for class in classes {
             for field in &class.readonly_fields {
                 let _ = writeln!(
@@ -737,6 +732,15 @@ static int wang_plugin_bootstrap() {
         self.out.push_str("    }\n");
         self.out.push_str("}\n");
         Ok(())
+    }
+
+    fn interface_classes(&self, key: &str) -> String {
+        let mut names: Vec<_> = self.program.structs.values()
+            .filter(|def| def.implements.iter().any(|i| i == key))
+            .map(|def| cpp_string(&def.name))
+            .collect();
+        names.sort();
+        names.join(", ")
     }
 
     fn emit_interface_dispatch(&mut self) -> Result<(), String> {
@@ -1354,14 +1358,7 @@ static int wang_plugin_bootstrap() {
                         Some(crate::types::Type::Struct(key))
                             if self.program.interfaces.contains_key(&key) =>
                         {
-                            let classes = self
-                                .program
-                                .structs
-                                .values()
-                                .filter(|def| def.implements.iter().any(|i| i == &key))
-                                .map(|def| cpp_string(&def.name))
-                                .collect::<Vec<_>>()
-                                .join(", ");
+                            let classes = self.interface_classes(&key);
                             format!(
                                 "w_cast_interface({}, {}, {{{}}})",
                                 value,

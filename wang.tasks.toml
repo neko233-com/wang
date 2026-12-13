@@ -67,6 +67,11 @@ cmds = [
     "pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode cpp",
 ]
 
+[tasks.cpp-host]
+desc = "Compile, link and execute the wang2cpp host ABI probe"
+deps = ["build"]
+cmds = ["pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang {{WANG}}"]
+
 [tasks.test-native]
 desc = "Run every *.test.wang through native AOT binaries (no interpreter fallback)"
 deps = ["build"]

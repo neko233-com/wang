@@ -136,7 +136,7 @@ cargo test
 - **Rust fmt / clippy 当前非门禁**：`cargo fmt --all --check` 当前失败，源码尚未 rustfmt 化；不得在文档或 CI 中声称 `cargo fmt` 通过。Wang 源码格式化命令统一为 `wang format`，已实现且 `wang format . --check` 通过；禁止新增 `fmt` 子命令或 `[tasks.fmt]`。后续计划：先补 Rust 格式化并单独提交一次纯格式改动，再将 `cargo fmt --all --check` 与 `cargo clippy --workspace -- -D warnings` 收紧为门禁。
 - **build-bin 双后端**：`wang build-bin` 有 `--backend auto|native|vm`（默认 `auto`）。`native` 是 Cranelift 原生产物（依赖 MSVC 链接器，体积约 0.14 MB，无插件）；`vm` 是自包含 VM 包（零工具链依赖，约 25.48 MB）。`auto` 只在工具链缺失类错误时降级，并**必须**打印 `[wang] build-bin: native AOT unavailable: <原因>` 与 `[wang] build-bin: falling back to the vm bundle backend` 两行；语言特性不支持（`UnsupportedFeature`）在 native / auto 下都必须硬失败，不得被解释器包掩盖。免 C 链接器的原生链接仍为 `[blocked]`（实测证据见 `docs/aot-cranelift.md`）。
 
-- **正式 AOT 门禁**：`wang build-bin <file> --backend native` 与 `wang build-cpp <file>` 分别对照解释器。以下为 wang2cpp 专项门禁：
+- **正式 AOT 门禁**：`wang build-bin <file> --backend native` 与 `wang build-cpp <file>` 分别对照解释器。集中验收时增加 `wang task cpp-host`、NDK / Xcode 交叉链接及真实游戏打包；不得删除导出入口分界与快照查询。以下为 wang2cpp 专项门禁：
   ```bash
   bash scripts/verify-aot.sh ./target/release/wang
   ```

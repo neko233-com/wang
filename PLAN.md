@@ -73,6 +73,7 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 - [ ] D02 保留现有 Rust 编译器和 CLI 引导，向 Wang 工具开放工程发现、依赖锁定、构建与测试发现的公开接口。避免重复实现词法、类型系统和格式化规则。
 - [ ] D03 补齐正式原生代码生成、目标文件、符号、重定位、链接与调试信息。Cranelift 与 wang2cpp 都是正式 AOT，必须各自通过语义、标准库、平台和宿主验证；Wasm 单列实验目标；显式区分 VM 打包、原生编译和外部工具链依赖。
   - [wang2cpp 宿主契约](docs/aot.md#consumers)：保护 BlackEngine 游戏 APK / iOS / Windows / Web 和重载的 C++17 源码接口。真实导出、平台编译链接、游戏循环、渲染和重载分别验收，VM 热更不替代上述路径。
+  - 已写待验：`wang task cpp-host`，同一导出分别测独立、共享库和替换入口，增加 NDK 双 ABI 链接和 iOS arm64 设备 / 模拟器静态库构建；这些不替代 BlackEngine 实机验收。
 - [ ] D04 用 Rust 工具链从干净源码构建 Wang 库和 App，核对依赖、改源传播、按需打包及回滚；内存分配、平台抽象、JIT（如引入）和底层运行时允许原生实现。
 - [ ] D05 每个模块声明依赖、权限、初始化副作用、目标限制和保留根。策略贯穿导入、泛型特化、反射、动态调用、插件、链接和装载；deny 优先，缺失能力明确报错。
   - 已写待验：正式加载器内置包授权、别名和传递导入、受限 VM 重载复核、归档策略快照及内存构建按需取源码。旧受限工程需显式允许所用包。原语注册表裁剪和完整插件授权仍未签收。
@@ -321,6 +322,7 @@ if ($rc -ne 0 -or @($native)[-1] -notmatch '^native: [1-9]\d* passed, 0 failed, 
 & $wang task test-libraries
 & $wang task aot-libraries
 pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
+pwsh -NoProfile -File ./scripts/verify-cpp-host.ps1 -Wang ./target/debug/wang.exe
 pwsh -NoProfile -File ./tests/hotswap-smoke.ps1
 pwsh -NoProfile -File ./tests/hotswap-concurrent.ps1
 pwsh -NoProfile -File ./tests/hotswap-server.ps1
