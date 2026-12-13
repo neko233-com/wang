@@ -436,6 +436,13 @@ inline WValue w_bin(char op, const WValue& a, const WValue& b) {
     throw std::runtime_error("invalid operands for operator");
 }
 
+// C++17 sequences aggregate initializers left-to-right, unlike function
+// arguments. Capture the first WValue before the second can change its slot.
+struct WOperands { WValue left, right; };
+inline WValue w_bin_ordered(char op, const WOperands& operands) {
+    return w_bin(op, operands.left, operands.right);
+}
+
 inline WValue w_neg(const WValue& v) {
     if (v.kind == WValue::Kind::Int) return w_wrapped_int(0ULL - static_cast<std::uint64_t>(v.i));
     if (v.kind == WValue::Kind::Float) return WValue::floating(-v.f);

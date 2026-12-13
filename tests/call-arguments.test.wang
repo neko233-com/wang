@@ -20,7 +20,44 @@ fn mark(seq: List<int>, index: int) -> string {
     return ToString(index);
 }
 
+fn mark_index(seq: List<int>, index: int) -> int {
+    seq.Push(6);
+    return index;
+}
+
+fn mark_cells(seq: List<int>, cells: List<Cell>) -> List<Cell> {
+    seq.Push(5);
+    return cells;
+}
+
+fn check_write_order() {
+    let seq: List<int> = List.New();
+    let combined = mark(seq, 3) + mark(seq, 4);
+    AssertEq(combined, "34");
+    AssertEq(seq.Get(0), 3);
+    AssertEq(seq.Get(1), 4);
+    let cells: List<Cell> = List.New();
+    cells.Push(make_cell("first"));
+    mark_cells(seq, cells)[mark_index(seq, 0)].value += mark(seq, 7);
+    AssertEq(cells.Get(0).value, "first7");
+    AssertEq(seq.Get(2), 5);
+    AssertEq(seq.Get(3), 6);
+    AssertEq(seq.Get(4), 7);
+    AssertEq(seq.Get(5), 5);
+    AssertEq(seq.Get(6), 6);
+    let values: List<int> = List.New();
+    values.Push(10);
+    values.Push(20);
+    values[mark_index(seq, 0)] += mark_index(seq, 3);
+    AssertEq(values.Get(0), 13);
+    AssertEq(seq.Len(), 10);
+    AssertEq(false && mark(seq, 8) == "8", false);
+    AssertEq(true || mark(seq, 9) == "9", true);
+    AssertEq(seq.Len(), 10);
+}
+
 fn check_arguments() {
+    check_write_order();
     let seq: List<int> = List.New();
     let text = join_values(mark(seq, 1), join_values(mark(seq, 2), mark(seq, 3)));
     AssertEq(text, "1|2|3");

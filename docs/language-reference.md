@@ -529,7 +529,9 @@ y %= 2;
 
 赋值目标可以是局部变量、字段（`self.hp += amount`）或索引位置。
 
-普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。这个赋值规则不描述需要先读旧值的复合赋值。
+普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。
+
+普通二元运算先取左值再取右值，`&&` 和 `||` 短路时不执行右侧。复合赋值按“读旧值、算右侧、定位并写回”执行。`base()[index()] += rhs();` 的调用顺序是 `base → index → rhs → base → index`。两次定位可能返回不同目标；如只需定位一次，请先把接收者和下标保存到局部变量。`mod.Total += n;` 直接读写导入模块的公开可变全局变量，不受同名局部变量影响。
 
 ### 6.3 条件 `if` / `else`
 

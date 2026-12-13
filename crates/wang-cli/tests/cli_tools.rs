@@ -70,6 +70,44 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
 }
 
 #[test]
+fn imported_global_writes_and_ordered_snapshots() {
+    let project = AppScratch(scratch("global_order"));
+    let dir = &project.0;
+    std::fs::write(dir.join("counter.wang"), r#"
+pub var Total: int = 0;
+pub fn Replace() -> int {
+    Total = 100;
+    return 2;
+}
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "counter.wang" as counter;
+var selected: int = 0;
+fn change_index() -> int {
+    selected = 1;
+    return 3;
+}
+fn main() {
+    let Total: int = 99;
+    counter.Total = 7;
+    Io.Println(counter.Total + counter.Replace());
+    Io.Println(counter.Total);
+    counter.Total = 5;
+    counter.Total += counter.Replace();
+    Io.Println(counter.Total);
+    Io.Println(Total);
+    let items: List<int> = List.New();
+    items.Push(10);
+    items.Push(20);
+    items[selected] += change_index();
+    Io.Println(items.Get(0));
+    Io.Println(items.Get(1));
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"9\n100\n7\n99\n10\n13\n");
+}
+
+#[test]
 fn source_extension_template_and_native_edges() {
     use std::fs;
     let project = AppScratch(scratch("extension"));

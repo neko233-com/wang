@@ -1686,6 +1686,29 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    // Capture the old value before the RHS, but resolve the destination
+    // again afterwards, exactly like Vm::eval followed by Vm::assign.
+    fn assignment_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+    ) -> Result<Value, String> {
+        let bin = match op {
+            AssignOp::Set => return self.expr(builder, state, value),
+            AssignOp::Add => BinOp::Add,
+            AssignOp::Sub => BinOp::Sub,
+            AssignOp::Mul => BinOp::Mul,
+            AssignOp::Div => BinOp::Div,
+            AssignOp::Mod => BinOp::Mod,
+        };
+        let lhs = self.expr(builder, state, target)?;
+        let rhs = self.expr(builder, state, value)?;
+        self.binary(builder, lhs, &self.expr_type(target.id)?, bin, rhs, &self.expr_type(value.id)?, false)
+    }
+
     fn compile_stmt(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -1780,11 +1803,14 @@ impl<'a> AotCompiler<'a> {
                         }
                     }
                     ExprKind::Field { base, name } => {
-                        // Plain assignment evaluates the RHS before resolving the
-                        // destination, and never reads the old slot (see interp).
-                        let rhs_first = if *op == AssignOp::Set {
-                            Some(self.expr(builder, state, value)?)
-                        } else { None };
+                        let result = self.assignment_value(builder, state, target, *op, value)?;
+                        if let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) {
+                            let address = self.global_address(builder, &format!("m{module}::{name}"))?;
+                            let ct = cl_type(&self.expr_type(target.id)?)?.ok_or("void global")?;
+                            let stored = self.coerce(builder, result, ct);
+                            builder.ins().store(MemFlagsData::trusted(), stored, address, 0);
+                            return Ok(());
+                        }
                         let obj = self.expr(builder, state, base)?;
                         let base_ty = self.expr_type(base.id)?;
                         let Type::Struct(key) = base_ty else {
@@ -1793,88 +1819,23 @@ impl<'a> AotCompiler<'a> {
                         let def_idx = self.struct_field_index(&key, name)?;
                         let field_ty = self.struct_field_type(&key, name);
                         let idx_v = builder.ins().iconst(types::I64, def_idx as i64);
-                        let result = if let Some(rhs) = rhs_first {
-                            rhs
-                        } else {
-                            let cur_slot = self
-                                .call_runtime(builder, self.runtime.obj_get, &[obj, idx_v])
-                                .ok_or_else(|| "AOT obj_get returned no slot".to_string())?;
-                            let cur = self.value_from_slot(builder, cur_slot, &field_ty);
-                            let rhs = self.expr(builder, state, value)?;
-                            let rhs_ty = self.expr_type(value.id)?;
-                            let bin = match op {
-                                AssignOp::Add => BinOp::Add,
-                                AssignOp::Sub => BinOp::Sub,
-                                AssignOp::Mul => BinOp::Mul,
-                                AssignOp::Div => BinOp::Div,
-                                AssignOp::Mod => BinOp::Mod,
-                                AssignOp::Set => unreachable!(),
-                            };
-                            self.binary(builder, cur, &field_ty, bin, rhs, &rhs_ty, false)?
-                        };
                         let slot = self.slot_from_value(builder, result, &field_ty);
-                        self.call_runtime(
-                            builder,
-                            self.runtime.obj_set,
-                            &[obj, idx_v, slot],
-                        );
+                        self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
                     }
                     ExprKind::Index { base, index } => {
-                        let rhs_first = if *op == AssignOp::Set {
-                            Some(self.expr(builder, state, value)?)
-                        } else { None };
+                        let result = self.assignment_value(builder, state, target, *op, value)?;
                         let h = self.expr(builder, state, base)?;
                         let i = self.expr(builder, state, index)?;
                         let base_ty = self.expr_type(base.id)?;
                         if matches!(base_ty, Type::Bytes | Type::MemView) {
-                            if let Some(rhs) = rhs_first {
-                                self.bytes_call(builder, 3, &[h, i, rhs])?;
-                                return Ok(());
-                            }
-                            let cur = self.bytes_call(builder, 2, &[h, i])?;
-                            let rhs = self.expr(builder, state, value)?;
-                            let result = match op {
-                                AssignOp::Set => unreachable!(),
-                                AssignOp::Add => builder.ins().iadd(cur, rhs),
-                                AssignOp::Sub => builder.ins().isub(cur, rhs),
-                                AssignOp::Mul => builder.ins().imul(cur, rhs),
-                                AssignOp::Div => self.integer_divrem(builder, cur, rhs, false)?,
-                                AssignOp::Mod => self.integer_divrem(builder, cur, rhs, true)?,
-                            };
                             self.bytes_call(builder, 3, &[h, i, result])?;
                             return Ok(());
                         }
                         let inner = match &base_ty {
-                            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => {
-                                (**t).clone()
-                            }
-                            other => {
-                                return Err(format!(
-                                    "AOT index write on non-list/array `{}`",
-                                    other
-                                ))
-                            }
+                            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => t.as_ref(),
+                            other => return Err(format!("AOT index write on non-list/array `{}`", other)),
                         };
-                        let result = if let Some(rhs) = rhs_first {
-                            rhs
-                        } else {
-                            let cur_slot = self
-                                .call_runtime(builder, self.runtime.list_get, &[h, i])
-                                .ok_or_else(|| "AOT list_get returned no slot".to_string())?;
-                            let cur = self.value_from_slot(builder, cur_slot, &inner);
-                            let rhs = self.expr(builder, state, value)?;
-                            let rhs_ty = self.expr_type(value.id)?;
-                            let bin = match op {
-                                AssignOp::Add => BinOp::Add,
-                                AssignOp::Sub => BinOp::Sub,
-                                AssignOp::Mul => BinOp::Mul,
-                                AssignOp::Div => BinOp::Div,
-                                AssignOp::Mod => BinOp::Mod,
-                                AssignOp::Set => unreachable!(),
-                            };
-                            self.binary(builder, cur, &inner, bin, rhs, &rhs_ty, false)?
-                        };
-                        let slot = self.slot_from_value(builder, result, &inner);
+                        let slot = self.slot_from_value(builder, result, inner);
                         self.call_runtime(builder, self.runtime.list_set, &[h, i, slot]);
                     }
                     _ => return Err("AOT only supports assignment to locals, fields and indexes".to_string()),
@@ -2119,7 +2080,14 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Await(_) => Err("AOT does not support `await` yet".to_string()),
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
-            ExprKind::Field { base, name } => self.field_access(builder, state, base, name),
+            ExprKind::Field { base, name } => {
+                if let Some(Res::Global { module, name }) = self.program.resolutions.get(expr.id as usize) {
+                    let address = self.global_address(builder, &format!("m{module}::{name}"))?;
+                    let ct = cl_type(&ty)?.ok_or("void global")?;
+                    return Ok(builder.ins().load(ct.ir(), MemFlagsData::trusted(), address, 0));
+                }
+                self.field_access(builder, state, base, name)
+            }
             ExprKind::Index { base, index } => self.index_access(builder, state, base, index),
             ExprKind::Array(items) => self.array_literal(builder, state, expr, items),
             ExprKind::StructLit { fields, .. } => self.struct_lit(builder, state, expr, fields),

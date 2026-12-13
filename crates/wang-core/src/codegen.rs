@@ -805,71 +805,38 @@ static int wang_plugin_bootstrap() {
                 target, op, value, ..
             } => {
                 let rhs = self.expr(value)?;
+                // As in Vm::assign, finish the read and computation before
+                // resolving the write location. The target can have effects.
+                let rhs = if *op == AssignOp::Set {
+                    rhs
+                } else {
+                    let lhs = self.expr(target)?;
+                    format!("w_bin_ordered('{}', {{{lhs}, {rhs}}})", assign_char(*op))
+                };
+                if let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) {
+                    let slot = global_name(&format!("m{module}::{name}"));
+                    let _ = writeln!(self.out, "{pad}{slot} = {rhs};");
+                    return Ok(());
+                }
                 match &target.kind {
                     ExprKind::Ident(name) => {
-                        let slot = match self.program.resolutions.get(target.id as usize) {
-                            Some(Res::Global { module, name }) => {
-                                global_name(&format!("m{}::{}", module, name))
-                            }
-                            _ => local(name),
-                        };
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(self.out, "{}{} = {};", pad, slot, rhs);
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}{} = w_bin('{}', {}, {});",
-                                pad,
-                                slot,
-                                assign_char(*op),
-                                slot,
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(self.out, "{pad}{} = {rhs};", local(name));
                     }
                     ExprKind::Field { base, name } => {
                         let object = self.expr(base)?;
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(
-                                self.out,
-                                "{pad}{{ WValue wang_rhs = {rhs}; w_field_set_checked({object}, {}, wang_rhs); }}",
-                                cpp_string(name)
-                            );
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_field_set_checked({}, {}, w_bin('{}', w_field({}, {}), {}));",
-                                pad,
-                                object,
-                                cpp_string(name),
-                                assign_char(*op),
-                                object,
-                                cpp_string(name),
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(
+                            self.out,
+                            "{pad}{{ WValue wang_rhs = {rhs}; w_field_set_checked({object}, {}, wang_rhs); }}",
+                            cpp_string(name)
+                        );
                     }
                     ExprKind::Index { base, index } => {
                         let object = self.expr(base)?;
                         let at = self.expr(index)?;
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(
-                                self.out,
-                                "{pad}{{ WValue wang_rhs = {rhs}; WValue wang_base = {object}; w_index_set(wang_base, {at}, wang_rhs); }}"
-                            );
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_index_set({}, {}, w_bin('{}', w_index({}, {}), {}));",
-                                pad,
-                                object,
-                                at,
-                                assign_char(*op),
-                                object,
-                                at,
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(
+                            self.out,
+                            "{pad}{{ WValue wang_rhs = {rhs}; WValue wang_base = {object}; w_index_set(wang_base, {at}, wang_rhs); }}"
+                        );
                     }
                     _ => return Err("invalid assignment target".to_string()),
                 }
@@ -1303,7 +1270,7 @@ static int wang_plugin_bootstrap() {
                     BinOp::Or => {
                         format!("WValue::boolean(w_truth({}) || w_truth({}))", lhs, rhs)
                     }
-                    _ => format!("w_bin('{}', {}, {})", bin_char(*op), lhs, rhs),
+                    _ => format!("w_bin_ordered('{}', {{{lhs}, {rhs}}})", bin_char(*op)),
                 }
             }
             ExprKind::Range { .. } => {
