@@ -14,7 +14,7 @@ fn script(src: &str, profile: Option<&str>) -> Result<Build, Vec<Diagnostic>> {
     // Permit every namespace used by the package. A diagnostic from inside
     // the implementation would not prove that the import edge was checked.
     manifest.modules.allow = [
-        "bigint", "binary", "checksum", "framing", "decimal", "flags", "heap", "timer",
+        "baseenc", "bigint", "binary", "checksum", "framing", "decimal", "flags", "heap", "timer",
         "csvstream", "uri", "utf8", "Bytes", "List", "Map", "Panic", "ToString", "Assert",
     ]
         .into_iter().map(String::from).collect();
@@ -152,6 +152,28 @@ fn restricted_reload_checks_transitive_import_before_installing() {
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(errors[0].message.contains("bigint"));
     assert!(Arc::ptr_eq(vm.project().unwrap(), &old));
+    assert_eq!(vm.run().unwrap(), 0);
+}
+
+#[test]
+fn baseenc_strict_binary_codec_does_not_require_crypto_or_text_packages() {
+    let src = r#"import baseenc as labels;
+        fn main() {
+            let id = labels.base64url(false).decode_limited("-_8", 2);
+            Assert(id.ok);
+            Assert(labels.base32(true).encode(id.data) == "7P7Q====");
+            Assert(!labels.base64(false).decode("-_8").ok);
+        }"#;
+    let errors = script(src, Some("closed")).err().expect("denied baseenc");
+    assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
+    assert!(errors[0].message.contains("baseenc"));
+    let build = script(src, None).unwrap();
+    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
+    assert_eq!(pkg.required, vec!["baseenc"]);
+    assert_eq!(pkg.program.modules.len(), 2);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(build.allowed_modules.as_ref());
+    vm.load(pkg.program, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);
 }
 

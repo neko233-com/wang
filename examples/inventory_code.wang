@@ -1,0 +1,18 @@
+// The scanner record holds a version, a two-byte shelf id and a status.
+// Reuse the exact id for a URL path segment and a printed inventory label.
+import baseenc;
+
+fn main() {
+    let record = Bytes.New(4);
+    record[0] = 1;
+    record[1] = 251;
+    record[2] = 255;
+    record[3] = 0;
+    let url = baseenc.base64url(false);
+    let segment = url.encode_window(record, 1, 2);
+    if (!segment.ok) { Panic(segment.code); }
+    let shelf = url.decode_limited(segment.text, 2);
+    if (!shelf.ok || shelf.data.Len() != 2) { Panic("invalid shelf id"); }
+    Io.Println(segment.text);
+    Io.Println(baseenc.base32(true).encode(shelf.data));
+}

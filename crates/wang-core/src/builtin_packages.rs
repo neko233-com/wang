@@ -16,6 +16,11 @@ pub struct BuiltinPackage {
 
 const PACKAGES: &[BuiltinPackage] = &[
     BuiltinPackage {
+        name: "baseenc",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/baseenc.wang"),
+    },
+    BuiltinPackage {
         name: "utf8",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/utf8.wang"),
@@ -180,6 +185,7 @@ mod tests {
 
     #[test]
     fn builtins_are_named_and_non_empty() {
+        assert!(lookup("baseenc").is_some());
         assert!(lookup("bigint").is_some());
         assert!(lookup("binary").is_some());
         assert!(lookup("framing").is_some());

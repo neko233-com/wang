@@ -28,6 +28,7 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 | `uri` | `import uri;` | `crates/wang-core/stdlib/uri.wang` | `crates/wang-core/stdlib/tests/uri.test.wang` | partial (written, not run) |
 | `binary` | `import binary;` | `crates/wang-core/stdlib/binary.wang` | `crates/wang-core/stdlib/tests/binary.test.wang` | partial (extensions pending) |
 | `framing` | `import framing;` | `crates/wang-core/stdlib/framing.wang` | `crates/wang-core/stdlib/tests/framing.test.wang` | partial (written, not run) |
+| `baseenc` | `import baseenc;` | `crates/wang-core/stdlib/baseenc.wang` | `crates/wang-core/stdlib/tests/baseenc.test.wang` | partial (written, not run) |
 | `checksum` | `import checksum;` | `crates/wang-core/stdlib/checksum.wang` | `crates/wang-core/stdlib/tests/checksum.test.wang` | partial (written, not run) |
 | `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
 | `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
@@ -39,7 +40,7 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 | `sync` | `import sync;` | `crates/wang-core/stdlib/sync.wang` | `crates/wang-core/stdlib/tests/sync.test.wang` | partial |
 | `server` | `import server;` | `crates/wang-core/stdlib/server.wang` | `crates/wang-core/stdlib/tests/server.test.wang` | partial |
 
-The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
+The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing, baseenc and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
 
 ```wang
 import datetime;
@@ -56,7 +57,7 @@ fn main() {
 
 The registry is `crates/wang-core/src/builtin_packages.rs`. For `import name;`, the project policy is checked against the declared package name before choosing the embedded source or a declared dependency. Use a quoted path for a local file. Explicit archive links resolve the bundled package source, not the current compiler's version.
 
-Details: [checksum](./checksum.md), [framing](./framing.md), [binary](./binary.md), [server](./server.md), [utf8](./utf8.md), [uri](./uri.md), [csvstream](./csvstream.md), [heap](./heap.md), [timer](./timer.md), [flags](./flags.md), [yamlconfig](./yamlconfig.md), [decimal](./decimal.md), [bigint](./bigint.md), [`datetime.md`](./datetime.md), [`cron.md`](./cron.md), [`cli.md`](./cli.md).
+Details: [baseenc](./baseenc.md), [checksum](./checksum.md), [framing](./framing.md), [binary](./binary.md), [server](./server.md), [utf8](./utf8.md), [uri](./uri.md), [csvstream](./csvstream.md), [heap](./heap.md), [timer](./timer.md), [flags](./flags.md), [yamlconfig](./yamlconfig.md), [decimal](./decimal.md), [bigint](./bigint.md), [`datetime.md`](./datetime.md), [`cron.md`](./cron.md), [`cli.md`](./cli.md).
 
 ## 2. External libraries
 

@@ -1,3 +1,4 @@
+import baseenc;
 import bigint;
 import binary;
 import checksum;
@@ -16,6 +17,17 @@ import timer;
 import uri;
 import utf8;
 import yamlconfig;
+
+@test
+fn test_binary_inventory_code() {
+    let codec = baseenc.base64url(false);
+    let shelf = codec.decode_limited("-_8", 2);
+    Assert(shelf.ok);
+    AssertEq(shelf.data[0], 251);
+    AssertEq(shelf.data[1], 255);
+    AssertEq(baseenc.base32(true).encode(shelf.data), "7P7Q====");
+    AssertEq(codec.decode("-_9").code, "non_canonical");
+}
 
 @test
 fn test_order_link_and_text() {

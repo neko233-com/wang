@@ -6,6 +6,15 @@
 > 调用方式：命名空间函数以 `ns.fn(...)` 形式调用，**不需要 import**；容器与字符串方法以 `receiver.method(...)` 调用。
 > 配套：[`./language-reference.md`](./language-reference.md) 语法、[`./packages.md`](./packages.md) 包管理。
 
+## 内置包 baseenc（已写待验）
+
+`import baseenc;`，按字节处理，解码不经过 UTF-8，不依赖 `Crypto`。详见 [Base32 与 Base64 字节编码](baseenc.md)。
+
+- `base64(padded: bool) / base64url(padded: bool) / base32(padded: bool) / base32hex(padded: bool) -> Codec`：显式选择字母表和是否要求规范填充。
+- `Codec.encoded_len(length: int32) -> int32`：负数或结果过大返回 -1。 `Codec.encode(data: bytes) -> string`：结果过大时 Panic。
+- `Codec.encode_window(data: bytes, offset: int32, length: int32) -> Encoded`：检查 ok、code、text。
+- `Codec.decode(text: string) / decode_limited(text: string, limit: int32) / decode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Decoded`：检查 ok、code、at、data；limit 是最大输出字节数，失败返回空缓冲，不做宽松解码。
+
 ## 内置包 checksum（已写待验）
 
 `import checksum;`，输入为原始 bytes，校验值用非负 int64 表示。参见 [增量校验](checksum.md)。
@@ -81,6 +90,7 @@
 | decimal | `import decimal;` | 精确小数与舍入策略（已写待验） | [decimal.md](./decimal.md) |
 | binary | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制（已写待验） | [binary.md](./binary.md) |
 | framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
+| baseenc | `import baseenc;` | Base32 / Base32hex / Base64 / Base64URL 严格字节编解码（已写待验） | [baseenc.md](./baseenc.md) |
 | checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |
 | utf8 | `import utf8;` | Unicode 标量编解码与跨块校验（已写待验） | [utf8.md](./utf8.md) |
 | uri | `import uri;` | HTTP 引用解析、转义与有序表单（已写待验） | [uri.md](./uri.md) |
