@@ -1,15 +1,29 @@
-# 并行开发与自动集成
+# 并行开发与主线合并
 
-Wang 功能统一走 `feat/<短名>` → **`feat/integration`**。集成分支从 `e4ab2b9` 起步，不改写历史。它不是发布分支，也不是最终验收结论。不要以工具名为新分支前缀。
+以 `main` 为开发基线，每个独立小功能从最新 `origin/main` 创建一个工作树和 `feat/<短名>` 分支。短名使用小写字母、数字和连字符。无依赖的功能并行开发；公共文件先分配所有权，依赖项先合入。只提交本功能的改动，允许用 Conventional Commits 分阶段提交，未验证的内容标明“已写待验”，不要跳过 CI。
 
-1. 从远端最新集成提交创建独立工作树，每路一个功能。优先同时开展无交集的语言、后端、内置库、工具工作；公共文件先分配所有权。跨车道依赖写清先后顺序，不能为了增加并发重复实现相同接口。
-2. 只提交本功能文件；标题遵循 Conventional Commits。A–H 未验快照的正文含 `已写待验 [skip ci]` 和影响面，避免此时提前触发全量验收。各工作树自行执行 `git push -u origin HEAD`，不强推。
-3. 集成负责人阅读各车道改动后，在同一主仓任一工作树中传入本批明确选定的本地分支名，按依赖顺序串行集成。脚本不需要切换检出分支。
+## 开 PR
+
+在各工作树中分别执行 `git push -u origin HEAD`，不强推。然后在主仓任一工作树中按名称指定本批分支：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes 'feat/packet-codec,feat/packet-client'
+pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes 'feat/packet-codec,feat/task-queue'
 ```
 
-脚本用本机已登录的 GitHub CLI 和 Git，固定目标仓库与集成分支，不需要在仓库保存令牌。不轮询全仓、不修改 GitHub 全局设置。只对同仓库、同账号、脚本标记、明确选定且本地与远端 SHA 一致的快照创建可合并 PR。冲突、审批请求、检查失败、SHA 变化或合并条件不明则保留 PR 并停止本批；其他独立车道可单独提交。解决原因、确认新的快照并推送后再运行。输出 PR URL、来源 SHA 和合并 SHA。保留源分支，不删除工作树。
+脚本使用已登录的 GitHub CLI 和 Git。它只为 `neko233-com/wang` 创建或复用当前账号发起的普通 PR，目标为 `main`，默认输出 PR URL、来源与基线 SHA 后停止。每个本地分支必须与同名远端分支一致，且包含当前远端 `main`。脚本不代为推送，不扫描其他 PR，不删除分支或工作树。
 
-**最终交付另行办理**：冻结集成候选，使用无跳过标记的提交执行完整集中门禁，修复后全量复验。不得用本脚本合入 main、绕过审批或签发版本。子模块、独立二方库仍按各自授权操作。
+## 审查、检查和自动合并
+
+合并一次只指定一个 PR。先按 [AGENTS.md](../AGENTS.md#质量门禁) 在该提交的干净工作树完成语言门禁，确认零错误，再审查相对当前主线的全部改动，在 PR 记录命令、结果与审查结论。将示例中的占位符替换为**实际审查和验证过的 40 位提交 SHA**：
+
+```powershell
+pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes feat/packet-codec -MergeSha '<已审查提交的完整 SHA>' -Reviewed -LanguagePassed -WaitMinutes 60
+```
+
+- `-Reviewed` 和 `-LanguagePassed` 是对指定提交的本地结果确认，不执行测试，也不能代替 GitHub 审批或 CI。缺少确认时不合并。
+- 可以在完成本地门禁和审查后直接用合并命令开 PR 并等待。默认只检查一次；`-WaitMinutes` 最多 180 分钟，等待期间每 30 秒左右复查。超时保留 PR，条件满足后可用相同命令复用。
+- 仅接受当前 PR、当前 SHA 的 `.github/workflows/ci.yml` 实际运行。必须包含成功的 `Check (windows-latest)`、`Check (ubuntu-latest)` 和 `Check (macos-latest)`，其他检查也须成功。缺失、空结果、运行中、取消、跳过或失败均不算通过。
+- 草稿、冲突、待审、请求修改、检查异常或分支变化时不合并。处理阻塞后再运行。若其他 PR 已先合入，先更新本地功能分支以包含最新主线，重新审查、测试并推送新的提交后再确认，不能沿用旧 SHA。
+- 合并前复读分支与 PR，只有状态为 `clean` 时按指定来源 SHA 请求合并，输出实际合并 SHA。GitHub 合并接口只能原子锁定来源提交；最终请求期间的主线变更仍需服务端最新基线保护。脚本不修改保护规则、不使用管理员绕过、不安排延迟合并。
+
+主线合并不是发布；标签、子模块与独立二方库仍按各自授权处理。

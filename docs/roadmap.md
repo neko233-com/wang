@@ -1,17 +1,17 @@
 # Wang 1.0.0 能力缺口与验收路线图
 
-> 最新执行入口为 [Wang 语言项目总计划](../PLAN.md)。本页保留历史问题及验收条件；先实现全部功能，后统一测试。以下既有测试数字不代表正在修改的候选。
+> 最新执行入口为 [Wang 语言项目总计划](../PLAN.md)。本页保留历史问题及验收条件；每个独立 PR 验证通过后合入 main。以下既有测试数字不代表正在修改的候选。
 > [长期架构决策](implementation-policy.md)：优先解决真实业务。“自托管”指 Wang 自己编写库、工具和 App。正式语言底座用 Rust，Linux 静态 musl；不要求编译器和运行时改写。
 
 ## 2026-12-13 底座验收顺序
 
 1. **跨平台原生运行时**：Windows x64 和 Linux musl x86_64 的严格套件已无 unsupported；Linux 新增日志、整数所有权、裸指针与相应入口裁剪，见 [Kiri 验证](aot-cranelift.md#35-linux-hosted-运行时)。后续验证真实外部函数调用、完整负载类型与结构化日志。macOS ARM64 仍需 Apple Silicon 实跑，交叉检查不是运行证据。
 2. **库与工具自托管**：以 Rust 版 Wang 为正式入口。先盘点宿主原语与可迁移的库逻辑，用 `.wang` 实现库和工具，在正式各后端核对行为、错误、权限和按需打包。保留可替换的前端、IR、诊断及 ABI 边界。历史[子集编译器三代重建](selfhost-compiler.md)只说明研究进展，不是当前交付范围。
-3. **按需打包**：Windows PE 与 Linux ELF 已验证 native `--prune` 的可达引用拒绝、模块唯一数据消失及输出一致。自举编译器可从源码包中选择可达函数和字节运行时片段。后续补运行时分派表分拆、反射保留根、逐符号清单。VM 包仍携带完整宿主，不算按需裁剪。
+3. **按需打包**：按模块验证 `--prune` 和 deny，分别证明引用被拒与产物不含目标域的初始化、数据和依赖。函数明细只作调试。VM 包仍携带完整宿主，不算按需裁剪。
 4. **语言对标**：对照 [Go 1.27 泛型方法](https://go.dev/doc/go1.27#language) 与 [C# 11 的列表模式、泛型数学和原始字符串](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-version-history#c-11)，分别建立正例、类型错误、跨后端结果及编辑器用例；已有类似语法也需逐项验证。
 5. **库边界**：以 [Go 标准库目录](https://pkg.go.dev/std) 对照编码、Unicode、时间、文件、进程、并发、网络、测试与诊断的行为覆盖。通用能力逐包验证可裁剪性；MySQL、Redis、Kafka 等依赖外部服务的客户端保持为[独立官方库](libraries.md)，分别验收协议、超时、取消、重连和实服互通。不能按包名或测试总数宣称全面对等。
 
-> 最新变更：参见 [Windows x64 复测](../PLAN.md#本轮复测--windows-x64)、[测试分组与严格执行](testing.md) 和 [社区采用审计](adoption.md)。以下是修前问题范围与长期验收条件，单个回归通过不代表整项签收。
+> 最新范围见 [主线计划](../PLAN.md) 和 [测试分组与严格执行](testing.md)。下表是历史问题和长期验收条件，单个回归通过不代表整项签收。
 
 > 2026-12-12。当前语言版本 **1.0.0**，不是旧时间轴中的 0.1。版本基线、实测失败、修复顺序与量化门禁见 [PLAN](../PLAN.md)。本页回答“还欠什么、怎样算补齐”，不把路线图当发布说明。
 
@@ -44,7 +44,7 @@
 | B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
 | B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证 Cranelift、wang2cpp 宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
-| B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较裁切前后符号、初始化器、数据、运行时 thunk 及体积，可达引用被裁项必须构建失败 |
+| B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较模块清单、初始化器、数据、能力域依赖及体积，可达引用被裁项必须构建失败 |
 | B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |
 | B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；auto 仅工具链缺失可提示后回退。app 仍是控制台，不验收为窗口宿主 |
 | B10 P2 W5 | [wasm-target](../openspec/specs/wasm-target/spec.md) | [experimental]。复核 Node 与浏览器加载、单线程 FIFO、阻塞操作拒绝、异常和 JS 值映射；不承诺网络或并行，发布前仍执行既定冒烟 |

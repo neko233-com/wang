@@ -76,19 +76,16 @@ Wang 不是通用脚本语言，是**自研游戏引擎的内核语言**。所�
 
 ---
 
-## 4. 模块裁切：C# IL Linker / NativeAOT trimming 同款
+## 4. 模块裁切：按模块和能力域验收
 
-目标：`wang build --trim` 产出只含可达代码的二进制，桌面宠物级小工具能压到 **≤ 1.5 MB**。
+目标：业务只需声明启用或排除的模块。按源码模块或内置能力域决定是否纳入产物，不要求标记每个函数、类型或字符串；编译器和链接器可在模块内部继续优化。
 
-模型：
+1. **配置与依赖**：模块授权由工程策略控制。当前原生入口为 `wang build-bin <入口> --backend native --prune=模块名`，合并工程 deny 与显式排除。对照源码导入、包依赖和模块初始化，不能因未直接读取全局变量而漏掉初始化副作用。
+2. **安全边界**：可达调用、全局、枚举常量或反射查询仍需被排除模块时，必须在构建期拒绝，不得隐式恢复或回退 VM。反射冲突报告 `E_TRIM_REFLECTION`，动态筛选也不得跨越被裁模块边界。
+3. **模块报告**：Cranelift 的 `wang.pack.json` 默认写 `retention.granularity = "module"`。按已加载模块的 `id`、`file`、`state`（`included` / `excluded`）、`imports` 与 `packages` 查决定和依赖。用 Wang 编写的 [查询工具](tools/retention/README.md) 可查看清单和解释导入路径。仅排障时在构建前设置 `WANG_RETENTION_DETAILS=1`，不把函数清单、调用路径或符号表作为门禁。
+4. **验收**：固定源码、目标和构建参数，对比启用与排除可选模块两种构建的模块状态、专属数据或初始化行为、运行时能力域、可观察的导入库、产物大小与实际运行结果。两端共有业务的输出和退出码必须一致。依赖未满足时应有明确诊断。保留模块内可能含有未使用成员，不做逐函数审计。
 
-1. **静态可达性**：从 `main`、`@export`、注册的插件入口出发，沿调用图 + 类型引用 + 注解引用求闭包。已有 `collect_calls_expr` 可达集与 `Build::prune_modules` 接口是起点。
-2. **根集合声明**：`@root` 注解 / `wang.toml` 的 `[trim] roots = ["mod.fn"]`；反射、插件、序列化入口必须显式标根。
-3. **反射安全**：`reflect.new("Name")` 无法静态解析时，`--trim` 必须报 `E_TRIM_REFLECTION`（带 span 与候选类型列表），禁止运行期拿到空对象。C# 的 `DynamicallyAccessedMembers` / `rd.xml` 等价物：`@keep(type)`、`@keepmembers(...)`。
-4. **产物验证**：`wang build --trim` 后跑 `wang trim report --json`，列出保留/剔除的函数、类型、字符串；AOT 产物符号表必须与报告一致（防止“报告说剔了、二进制里还在”）。
-5. **增量裁切**：`--trim=aggressive` 额外剔除未使用的内建实现（如整个 `crypto` 命名空间），保留表写进 `wang.pack.json`。
-
-门禁：`hello` 裁切后 ≤ 0.15 MB（当前基线），带 `json`+`http` 的 CLI 裁切后 ≤ 2 MB；裁切与不裁切输出必须逐字节一致；裁切后二进制不得含有被剔除符号名（`strings` 校验）。
+2.0 体积目标（不是当前实测值）：相同目标与构建配置下，`hello` ≤ 0.15 MB、桌面宠物级小工具 ≤ 1.5 MB、带 `json` 和 `http` 的 CLI ≤ 2 MB。记录实际文件大小和追加的插件宿主开销，不以输入块大小推算节省量。详见[原生清单](docs/native-retention.md)和[模块裁切规格](openspec/specs/module-trimming/spec.md)。
 
 ---
 
@@ -185,7 +182,7 @@ Unity 的痛点是 IL2CPP AOT 之后无法热更，HybridCLR 用“AOT + 解释�
 | 里程碑 | 内容 | 退出条件 |
 | --- | --- | --- |
 | M0（1.x 收尾） | 清零 4 个 unsupported；OpenSpec 流程跑顺；文档同步 | `wang test . --native` = 与解释器同集合，0 unsupported |
-| M1 语言完备 | Go 对等加密 P0/P1；模块裁切；DLL import 类型映射 | 向量测试全过；`--trim` 产物符号校验通过；`desktop_pet.wang` 冒烟 |
+| M1 语言完备 | Go 对等加密 P0/P1；模块裁切；DLL import 类型映射 | 向量测试全过；模块裁切、产物大小和行为对照通过；`desktop_pet.wang` 冒烟 |
 | M2 无 GC | `--gc=off` + arena + 零隐式分配检查 | 帧时间/分配基准达标；引擎 demo 连续跑 1 小时无增长 |
 | M3 BlackEngine 骨架 | 窗口/输入/ECS/RenderGraph/资源管线，PC 三平台 | `be run` 跑通 10 万实体场景；URP 对等 demo 截图 |
 | M4 跨端 | iOS/Android 打包 + 移动渲染路径 | 真机 60 FPS；`be pack` 出 APK/Xcode 工程 |
@@ -202,7 +199,7 @@ Unity 的痛点是 IL2CPP AOT 之后无法热更，HybridCLR 用“AOT + 解释�
 | 自研链接器/运行时在移动端（Mach-O/ELF arm64）不成熟 | 先 PC 三平台跑通，移动端复用 AOT 后端 + 平台打包器；实在不行 iOS 走 `wang_host` 嵌入模式 |
 | Shader 编译器工作量被低估 | 2.x 先只做 PBR + 后处理固定管线，节点图延后 |
 | `--gc=off` 语义约束太严导致写法反直觉 | 提供 arena 预分配糖 + 编译期诊断，先在引擎模块试点再推广 |
-| 裁切误删反射入口 | 强制 `@keep` + `E_TRIM_REFLECTION` 编译期报错，运行时兜底断言 |
+| 裁切误删反射入口 | 核对模块依赖，反射与显式排除冲突时报 `E_TRIM_REFLECTION`，用可达与不可达样例对照 |
 | 与并行 agent 的工作树冲突 | 在 tasks.md 明确每条车道的范围、负责人及依赖，实施前核对重叠 |
 
 ---

@@ -1,45 +1,37 @@
-# Wang 语言项目总计划
+# Wang 1.0.0 主线稳定计划
 
-> **执行状态：实现中，未进入集中测试，未签收。** 当前工作区版本 1.0.0；版本号不是交付证明。以下是整个项目的执行清单，原有稳定性计划和历史证据保留在后半部。未来方向见 [PLAN-2.0.md](PLAN-2.0.md)，不能替代本表。
->
-> **长期决策：[Rust 写语言，Wang 写库与 App](docs/implementation-policy.md)**。项目术语“自托管”（旧称“自举”“完全自举”）指用 Wang 实现自己的库和应用，不是重写编译器。历史 12 个文件仍在附录，作为研究原型回归，不是业务的前置任务。
->
-> [语言参考](docs/language-reference.md) · [规格](openspec/specs/) · [后端差异](docs/parity.md) · [编译器实验](docs/selfhost-compiler.md) · [库目录](libraries/libraries.json) · [贡献规则](AGENTS.md)
+版本来自 [Cargo.toml](Cargo.toml)。这里定义开发基线和后续工作，不是发布公告。已合并、平台实测和正式发布是三种不同状态。[旧计划及历史记录](https://github.com/neko233-com/wang/blob/f20b70d93701a8456197aa8310a7cdc393b7e81a/PLAN.md)只供追溯，旧计数不滚入新验收。
 
-## 执行规则
+## 1. 当前决策
 
-- **先实现全部功能，再集中测试。** A–H 是能力分类，不是分轮测试许可。实现期间读源码、写规格、改实现、编写回归与验收脚本，记录暂不确定的语义；不启动构建、单测、冒烟、性能、跨平台、OpenSpec 校验或其他验证任务。不能把“写完一个模块”“消掉一批失败”“处理完 12 个文件”当作全部完成。
-- **进入验收的条件**：下列 A–H 和库清单的功能项均有实际实现、公开契约、正反例、目标平台与裁剪策略。接口占位、用宿主整库替代 Wang 库、空实现、只修夹具、未取得的仓库不算完成。发现新缺口追加到原组，不缩减目标。确有外部阻塞时写出所缺条件，继续其余实现，不提前跑另一组。
-- **集中验收**：冻结同一候选源码、工具链和依赖 → 一次组织全部门禁、保留所有失败 → 汇总根因、统一修复 → 同一口径全量复验。既有稳定性要求的重复运行只在这个阶段完成。未经明确授权不发布。历史记录只作定位线索，不能拿来签收新源码。
-- 状态：**待实现**＝缺功能；**部分**＝有代码但有已知边界；**已写待验**＝本次代码和用例已写但没运行；**待环境**＝缺外部资源；**已签收**＝最终候选有对应证据。以下复选框只表示最终签收，不能因为开始实现就勾选。
+- **Rust 写语言，Wang 写库和应用**。编译器、底层运行时、分配器、平台抽象和必要系统原语保留原生实现。内置标准库、二方库、工具、插件与 App 用 Wang 写；这就是本项目的“自托管”。`selfhost/` 是独立研究，不是业务交付前提。
+- 解释器定义语义。Cranelift 和 **wang2cpp 都是正式后端**，各自对照解释器，不能拿另一个后端、VM 回退或只产出源码替代。移动端归档不等同于完整热更 SDK。Wasm 保持实验状态。
+- **按模块裁切**。用 `[modules].deny` 与 `--prune` 对照保留和排除模块，检查可达引用拒绝、初始化、模块特征数据、依赖域、体积和可观察输出。报告不等于物理剔除证据；函数诊断仅用于排障。见 [裁切报告](docs/native-retention.md)。
 
-## Git 交付：分阶段提交和推送
+## 2. 当前候选要守住什么
 
-按功能边界拆提交，**每个阶段都单独推送**，不是最后一次性上传整个工作区。功能统一使用 `feat/<短名>`，多工作树并行开发、独立推送，按依赖顺序自动开 PR 合入 `feat/integration`。不强推，不直接改远端 main，不打发布标签。推送记录按仓库、阶段、分支、提交 SHA、PR、实际远端结果和验收状态列明；本地有提交不等于已推送，远端有提交也不等于测试通过。
-
-| 阶段 | 同步范围 |
-|---|---|
-| 项目契约 | 实现语言、能力边界、规格和计划 |
-| 语言与运行时 | 按依赖顺序同步 Rust 语义、加载器、原生后端与工具链，说明公共契约的影响面 |
-| 内置包与应用 | Wang 包、注册及目录、消费示例、正反例和文档，依赖与被依赖者不得拆成无法构建的倒序提交 |
-| 裁剪与平台 | 符号证据、工作流、平台脚本和跨后端用例；不上传本机构建缓存、临时文件或凭据 |
-| 生态与验收 | 二方库在各自获授权的仓库交付，主仓只更新目录与消费契约；集中验收的修复和实测证据另行提交 |
-
-以上是交付边界，不是新的测试批次。后续每个完整功能增量沿用该规则，不能用一次路线图推送替代代码交付。自 `e4ab2b9` 起按[并行交付规则](docs/parallel-delivery.md)将“已写待验”快照分阶段通过 PR 集成；按 AGENTS.md 保留最终集中门禁，验收前不合入 main、不发布。
-
-## 执行顺序：先解决业务，再补齐其余能力
-
-A–H 保留全部范围和编号，不按字母串行排队。每条业务路径同时交付 Wang 库、可读的 App 示例、错误处理、回归用例和裁剪契约；实际运行统一留到集中验收。
-
-| 优先级 | 业务目标 | 对应工作 |
+| 范围 | 同一提交的验证入口 | 不可替代的证据 |
 |---|---|---|
-| P0 | 命令行工具和服务读配置、参数、文件，处理精确金额、时间、序列化和日志 | E01–E04、E07、G01、G03 |
-| P0 | 应用提供 HTTP/RPC 服务，调用数据和消息系统，处理超时、取消、重连与关停 | E05–E07、F01–F04、C02、G03 |
-| P0 | 让 App、插件和编辑器能通过公开依赖开发、调试、热更新、打包和回滚；不使用的库能被裁掉 | C03–C05、D、G、H |
-| 持续 | 业务卡在哪里就补哪里的类型、语法、运行时或工具链。优先复用一种直观写法，缩短从修改到运行的路径 | A–D、G |
-| 补齐 | 上述路径之外的语言特性、完整库目录、工具、六目标与发布准备，仍须全部落地 | A–H 剩余项 |
+| 语言 | `cargo test --workspace --all-targets`、`wang test . --strict` | 枚举、守卫与列表模式、跨模块全局状态、类型诊断、归档相对路径的正反例 |
+| 原生后端 | Windows `wang test . --native --strict`、[差分脚本](scripts/verify-aot.ps1) | Mock 隔离、UTF-16 边界、任务取消释放 Arc、FS 链接不穿透、OS 键值对；不允许未支持项伪装通过 |
+| 自托管 | [订单报表](examples/order_report/README.md)、[房间定时器](examples/room_timers/README.md)、baseenc | VM、归档、native、C++ 分别验证数据、错误和退出码；离线用例不等于联网实服 |
+| 工具和宿主 | [宿主探针](scripts/verify-cpp-host.ps1)、插件模板、[编辑器](editors/README.md) | 独立、共享及替换入口；区分编译链接、实际加载、平台运行 |
 
-## 全量工作清单
+## 3. 下一轮先做什么
+
+1. **P0 · 当前版本合入**：按 §7 固定候选 SHA，消除语言错误，记录跳过原因；核对主线、审查及三平台 CI。检查缺失、失败或有冲突就停在 PR，不打标签。
+2. **P0 · 平台补证**：在 Kiri 的 linux/amd64 运行当前源码静态 musl；在 Apple Silicon 原生构建并跑 VM、native、POSIX 子进程及 wang2cpp。普通 Ubuntu CI 不证明静态链接，交叉检查不证明实机运行。
+3. **P0 · 真实消费**：用 BlackEngine、Hub、Editor 验证 Windows 图形程序及其子进程不弹控制台；Android NDK、iOS Xcode 分别交叉链接并在设备上验证加载、更新、失败回滚。宿主和设备证据分开记录。
+4. **P1 · 库与语言**：先用 MySQL、Redis、Kafka 真实服务和 Wang 消费工程暴露缺口；按需补泛型约束、解构、借用、取消、FFI 回调、热更迁移和用户插件 API。每次围绕一个可复现的需求。
+5. **P1 · 交付候选**：完成 §8–10，补齐未验平台、长稳、安装回滚及文档证据。发布另行确认。破坏性改动另走 [2.0 规划](PLAN-2.0.md)。
+
+## 4. 开发方式
+
+从最新 `origin/main` 开独立 `feat/<短名>`，一个小模块一个 PR。允许分阶段 commit；无依赖工作并行，依赖先合。小模块就绪即测，主线只接收审查和检查通过的提交。更新来源或基线后重新验收。详见 [AGENTS.md](AGENTS.md#质量门禁) 和 [并行交付](docs/parallel-delivery.md)。
+
+## 5. A–H 剩余工作
+
+未勾选表示整项尚未签收，不表示没有实现。逐项对照 [能力缺口表](docs/roadmap.md)、[实现边界](docs/implementation-policy.md) 与 [规格](openspec/project.md)，以真实业务推进，不把长期扩展都列为日常合并前置条件。
 
 ### A. 正式底座与实现边界
 
@@ -51,14 +43,10 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 
 - [ ] B01 统一源码位置、Unicode、标识符、注释、进制/指数/溢出、原始/插值/字节串、运算符优先级、语法错误恢复；诊断含稳定代码、区间、建议和 JSON。
 - [ ] B02 统一有无符号各宽度、浮点、常量折叠、窄化/提升、越界、除零、NaN、可空值、枚举、数组、切片、只读集合、值/引用和相等性。
-  - 已写待验：[显式整数枚举](examples/enum_state.wang)的前向引用、导入、名义类型、标量热更回滚、VM / 归档 / Cranelift / wang2cpp 四路径用例。带载荷变体及 B05 穷尽检查不计入本项。
 - [ ] B03 完整类和接口、构造与默认值、静态成员、可见性、接口继承/方法集、重载决议、扩展方法、委托/函数值与闭包捕获。
-  - 已写待验：[用户语言扩展插件](docs/language-extensions.md)。Wang 包通过 `@extension` 添加类型方法，直接导入生效；新增 `extension` 脚手架、冲突诊断、原生调用边及 VM / 归档 / Cranelift / wang2cpp 对照。不是开放编译器内部 AST 或任意语法插件。
 - [ ] B04 泛型函数、类和方法独立类型参数、约束、类型推断、显式实例化、递归与缓存、泛型数学；定义接口与静态抽象操作的边界。
 - [ ] B05 模式匹配、列表及切片模式、枚举穷尽检查、解构、迭代器、查询表达式、统一错误传播、延迟清理和异常边界。新增语法需兼容性提案，不默改已发布语义。
-  - 已写待验：[订单分派](examples/dispatch_match.wang) 使用上下文 `match` 表达式，支持枚举和布尔穷尽、常量、守卫、列表与切片首尾模式。解构绑定、载荷枚举与迭代器另列，不因本项完成而签收。
 - [ ] B06 注解、反射元数据、动态构造/调用、可见性和裁剪保留根；脚本、包、插件使用同一套解析和类型规则。
-  - 已写待验：[Cranelift 与 wang2cpp 八种只读查询](examples/reflection_schema.wang)，覆盖目标限定、字段、注解、动态键和副作用；动态调用与完整访问控制未签收。
 
 ### C. 运行时、内存和互操作（W1/W2/W3）
 
@@ -66,7 +54,6 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 - [ ] C02 真正的 async/await 状态机、调度、任务组、通道选择、背压、超时取消、线程本地状态、锁和原子内存序；支持单线程宿主降级并明确受限操作。
 - [ ] C03 FFI 类型布局、调用约定、动态库与静态导入、回调和资源归属、错误传播；多实例嵌入 ABI、跨边界容器、版本拒绝与卸载。
 - [ ] C04 热更按模块替换、字段迁移及迁移钩子、旧代码回收、在途任务、失败原子回滚；区分 VM 热更与 AOT 宿主插件。
-  - 移动端用 Wang VM 接收 `.wanglib`，不依赖 wang2cpp。Android / iOS 分别核验应用内加载、成功替换、失败回滚及保留状态，不能只检查归档头。
 - [ ] C05 跨线程栈、分配、采样、追踪、泄漏与死锁诊断；VM、AOT 与 Wang 工具产物有一致的可观测入口。
 
 ### D. 原生编译、链接、模块裁剪与业务自托管（W2/W3）
@@ -74,47 +61,24 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 - [ ] D01 分隔源码、模块图、类型检查、诊断、IR、代码生成与链接。定义稳定标识、源映射、错误和可版本化的交换格式，不把 Rust 私有内存布局暴露为跨阶段契约。
 - [ ] D02 保留现有 Rust 编译器和 CLI 引导，向 Wang 工具开放工程发现、依赖锁定、构建与测试发现的公开接口。避免重复实现词法、类型系统和格式化规则。
 - [ ] D03 补齐正式原生代码生成、目标文件、符号、重定位、链接与调试信息。Cranelift 与 wang2cpp 都是正式 AOT，必须各自通过语义、标准库、平台和宿主验证；Wasm 单列实验目标；显式区分 VM 打包、原生编译和外部工具链依赖。
-  - [wang2cpp 宿主契约](docs/aot.md#consumers)：保护 BlackEngine 游戏 APK / iOS / Windows / Web 和重载的 C++17 源码接口。真实导出、平台编译链接、游戏循环、渲染和重载分别验收，VM 热更不替代上述路径。
-  - 已写待验：`wang task cpp-host`，同一导出分别测独立、共享库和替换入口，增加 NDK 双 ABI 链接和 iOS arm64 设备 / 模拟器静态库构建；这些不替代 BlackEngine 实机验收。
 - [ ] D04 用 Rust 工具链从干净源码构建 Wang 库和 App，核对依赖、改源传播、按需打包及回滚；内存分配、平台抽象、JIT（如引入）和底层运行时允许原生实现。
 - [ ] D05 每个模块声明依赖、权限、初始化副作用、目标限制和保留根。策略贯穿导入、泛型特化、反射、动态调用、插件、链接和装载；deny 优先，缺失能力明确报错。
-  - 已写待验：正式加载器内置包授权、别名和传递导入、受限 VM 重载复核、归档策略快照及内存构建按需取源码。旧受限工程需显式允许所用包。原语注册表裁剪和完整插件授权仍未签收。
-- [ ] D06 拆分运行时注册表和静态资源；输出保留路径、符号、依赖与大小报告。对照空程序、单模块和完整应用，未使用域不带代码、数据、动态库依赖或初始化逻辑；不能用整包 VM 冒充裁剪。
-  - 已写待验：[反射保留报告](docs/native-retention.md)分开记录静态折叠、动态表和函数体；显式裁剪冲突报 `E_TRIM_REFLECTION`。
-  - 已写待验：Cranelift 运行时按调用导入，确定性函数与初始化器保留路径、对象重定位、最终映像字节和可见导入写入[构建清单](docs/native-retention.md)，[Wang 查询工具](tools/retention/README.md)解释决策。类型和反射根、动态加载及真实体积仍待完成。
-  - 已写待验：Windows x64 自链按重定位和关联节保留运行时、仅收集存活 DLL 引用；系统、同步、文件、执行、收发、帧与服务分开路由。清单给出输入节和字节，不能用省略量代替实际体积。集中验收前须按新 /Gy /Gw 参数重建运行时。
+- [ ] D06 拆分运行时注册表和静态资源；输出模块保留路径、依赖、能力域与大小报告。对照空程序、单模块和完整应用，未使用域不带代码、数据、动态库依赖或初始化逻辑；不能用整包 VM 冒充裁剪。
 
 ### E. 可选内置标准库（W4）
 
-内置库统一以 `.wang` 为实现源码，各后端共享算法与行为。现有源码入口为 `bigint decimal binary framing checksum datetime cron cli stopwatch fs io os sync server yamlconfig flags heap timer csvstream utf8 uri`；另有原语命名空间。以下是**待补和待核对的行为域**，不是已提供的包名。每个域须记录 API、错误/边界、权限、依赖、平台、后端、性能与裁剪样例。
-
 - [ ] E01 数值与基础：数学、泛型数值、大整数、精确十进制、复数、位操作、随机与可复现种子、排序搜索、迭代器、堆、集合、并发集合、缓存。
-  - 已写待验：[bigint](docs/bigint.md) 纯 Wang 有符号任意精度整数、商余、模、幂、最大公约数、最小公倍数和 2–36 进制转换。
-  - 已写待验：[decimal](docs/decimal.md) 以 bigint 实现精确十进制定标、商余、加减乘幂和八种舍入策略。浮点与小数不隐式互转。
-  - 已写待验：[heap](docs/heap.md) 支持稳定最小堆、最大堆、调优先级和按键删除。解释器 Map 线性查找仍会影响总开销。
 - [ ] E02 文本与国际化：UTF-8/16、Unicode 分类/大小写/规范化、字素、正则、分词、模板、解析、格式化、时区与夏令时、日历、定时器和调度。
-  - 已写待验：[timer](docs/timer.md) 支持显式推进、取消、改期、周期合并与限额派发。不是异步状态机、系统定时器或时区数据库。
-  - 已写待验：[utf8](docs/utf8.md) 用 Wang 读写 Unicode 标量、跨块校验并定位首个坏序列。不是字素切分或规范化。
 - [ ] E03 数据格式：字节流、零拷贝视图、二进制与变长编码、JSON/有序 JSON、YAML、XML、CSV、TOML、URL、Base 编码、压缩、归档、校验和及流式限额。
-  - 已写待验：[binary](docs/binary.md) 新增全宽 uint64、大端/小端、重叠复制、规范 uvarint 和 ZigZag；[framing](docs/framing.md) 支持三种长度头、分片、粘包、限额与截断。[库存变动样例](examples/stock_delta.wang) 只用内存，无网络依赖。
-  - 已写待验：[checksum](docs/checksum.md) 提供 CRC-32、CRC-32C、Adler-32，支持原始字节窗口、状态复用与按序合并；不依赖宿主校验库。
-  - 已写待验：[yamlconfig](docs/yamlconfig.md) 用 Wang 解析单文档配置；尚不覆盖完整 YAML。
-  - 已写待验：[csvstream](docs/csvstream.md) 纯 Wang 分块读取和逐行编码，跨块引号、换行、记录上限及错误位置已写用例；不含文件字节解码或对象映射。
-  - 已写待验：[uri](docs/uri.md) 用 Wang 处理 HTTP(S) 引用、相对路径、百分号转义和有序重复表单参数；不代替外部 wang-url，不发网络请求。
-  - 已写待验：[JSON 标量](docs/json.md) 的 native / wang2cpp 类型标签、负零和有符号 64 位边界；不代表对象顺序和浮点序列化已对齐。
-  - 已写待验：普通 JSON 在两个原生后端加入共享根、路径写入、子树快照、方法分派与对象排序；三端 Set 增加扩容上限。Json.Order、浮点序列化、转换错误与大文档性能仍须独立验收。
 - [ ] E04 系统：路径与虚拟文件系统、权限、链接校验、跨进程锁、原子替换、目录监听、管道、进程树、信号、环境、终端、嵌入资源。
-  - 已写待验：wang2cpp 分开注入 [Sys.Fs](docs/fs.md) 与 [Sys.Os](docs/os.md) 桥接；支持沙箱读文本、存在性、原子替换、能力管理、环境、参数、时钟、平台、工作目录读取、标准流和退出。暂缺 C++ 工作目录切换、子进程和其余文件操作。
 - [ ] E05 网络：IP、DNS、TCP/UDP、本地套接字、TLS/证书、HTTP 客户端和服务、流式与多路复用、代理、Cookie、WebSocket、RPC、连接池、限流、取消与优雅关停。
-  - 已写待验：[server](docs/server.md) 的帧、参数和客户端长度读写迁到 Wang，大请求头与载荷拆发送；保留宿主服务线程、内置 worker 和直接 Sys 入口。符号回归区分 Wang 与 Sys 编码，延迟与体积待验。
 - [ ] E06 密码学：安全随机、摘要、HMAC、KDF、AEAD、签名、密钥交换、证书链和密钥格式；采用经审查的实现与标准向量，禁止占位成功。
 - [ ] E07 工程通用能力：结构日志、指标、追踪、配置、参数、断言、Mock、属性测试、模糊测试、基准、覆盖率、分析与文档生成。
-  - 已写待验：[flags](docs/flags.md) 使用 Wang 解析长短选项、重复值和位置参数，附帮助、错误定位及归档依赖用例。
 - [ ] E08 扩展场景：文本和图像格式、数据管道、可组合序列、可观测并发、热更状态迁移和模块体积解释。窗口/GPU 由独立 wang-gui 提供，核心不绑定引擎。
 
 ### F. 官方二方库与包生态（W4/W5）
 
-- [ ] F01 按 [27 个独立仓库目录](libraries/libraries.json) 逐项取得真实源码、独立清单、版本、许可和回归。历史本机只有 redis、mysql、cache、guava 四库通过离线门禁；其余 23 个缺检出，不能记为通过。禁止直接把子库源码提交到主仓。
+- [ ] F01 按 [27 个独立仓库目录](libraries/libraries.json) 逐项取得真实源码、独立清单、版本、许可和回归。优先复核 redis、mysql、cache、guava；其余 23 个缺实测证据，不能记为通过。禁止直接把子库源码提交到主仓。
 - [ ] F02 数据和消息优先：MySQL、Redis、Kafka、PostgreSQL、ORM。分别覆盖连接握手、认证、TLS、协议编解码、池化、事务或消费位点、超时、取消、断线重连和错误恢复。只在隔离临时服务中做互通，离线向量不能替代实服。
 - [ ] F03 其余独立库按 [库路线图](docs/library-roadmap.md) 补齐。区分通用内置原语和外部适配层，避免两个相同 API 来源。每库单独验证解释器、原生、C++、Wang 消费工程及最小依赖。
 - [ ] F04 Git/tag/path、传递依赖、工作区、锁文件、校验和、离线缓存、冲突解释、升级与回滚。注册服务和第三方专用协议不强制进入核心。
@@ -124,147 +88,13 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 - [ ] G01 CLI 和工程：脚手架、脚本、任务、构建钩子、增量编译、可复现构建、模块配置、制品清单、依赖图、版本和机器可读诊断。
 - [ ] G02 唯一格式化标准 `wang format`，跨文件/工作区 LSP、补全、签名、重构、调试、测试发现、覆盖率、性能分析。Rider/IntelliJ、VS Code、OpenIDEA、TypeScript API 同步。
 - [ ] G03 用真实命令行程序、长服务、二方库消费者、热更插件、BlackEngine/Hub/Editor 验证完整工作流；应用仓只通过公开包和 ABI 消费。Windows GUI 启动和子进程不弹终端。
-  - 已写待验：[订单报表](examples/order_report/README.md) 串联参数、文件、YAML / CSV 两种输入、精确金额和 JSON；含解释器、native 和 wang2cpp 进程级回归，待核对结果、文件、错误与退出码。
-  - 已写待验：[房间定时器](examples/room_timers/README.md) 使用 Wang 处理断线重连、超时释放与内存快照。解释器、归档、native 和 wang2cpp 输出对照用例已写，尚非联网服务。
 - [ ] G04 示例、双语 README、语言参考、标准库索引、迁移指南、站点、下载和安装脚本与源码状态匹配。市场上架、Linguist 收录、签名与发布均独立授权。
 
 ### H. 平台和交付准备（W3/W6）
 
 - [ ] H01 首要运行平台为 Windows x64、Kiri Linux x86_64 静态 musl、Apple Silicon macOS ARM64。Mac 需实机或授权 CI；交叉检查、ARM64 Linux 容器及 Mach-O 头均不是运行证据。
 - [ ] H02 发布六目标另覆盖 Windows ARM64、Linux ARM64 静态 musl、macOS x64。各平台区分 CLI 可安装、能构建、产物可执行、能从源码构建 Wang 库与工具四项。实验 Wasm/Node、移动与嵌入按各自规格单列。
-  - 已写待验：Windows x64 发布工作流在构建 CLI 前生成内嵌运行时，打包前强制自链运行 hello 并核对清单、导入库。其余目标仍按各自后端验收。
 - [ ] H03 准备可重复的隔离目录、工具链锁定、资源限额、故障注入、长稳与性能基线、安装回滚及报告归档；清理只限本次创建的资源。
-
-## 对标与最终签收
-
-- 对照 [Go 1.27](https://go.dev/doc/go1.27#language) 的泛型方法、函数类型上下文推断和 [Go 标准库](https://pkg.go.dev/std) 的行为域；对照 [C# 11](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-version-history#c-11) 的泛型数学、列表模式、原始字符串、UTF-8 字面量、必需成员及引用安全。按 Wang 语义提供等价能力，不复制语法作为完成标准。
-- 建立每项对照表：`来源及版本 → 行为/限制 → Wang API/语法 → 内置或二方 → 依赖与裁剪 → 后端 × 平台 → 正例、拒绝例和实测证据`。分别报告缺失、部分、对等、超出和不可比；二方库不凑内置数量。声称覆盖更广须有可复现的新增行为，不能通过多列 API 名称得出。
-- **最终集中验收顺序**：清点源码/规格/依赖与用例身份 → OpenSpec、Rust、格式及插件检查 → 全仓 VM/Cranelift/wang2cpp 差分、标准库和二方库 → Wang 库与工具的独立消费、改源重建 → 权限、反射、裁剪、故障恢复、压力与性能 → 实机矩阵、安装回滚和应用工作流。命令和阈值沿用下文 §7–§11 与 AGENTS.md；每条结果必须标明候选、目标、环境和证据。缺环境、未跑、意外跳过均不能签收。
-
-## 附录：编译器自举研究记录（非当前主线）
-
-原编号 A01–A07 只在这份研究记录中使用。保留已写代码和原始夹具，暂不继续扩展子集编译器。若同一问题也存在于正式 Rust 工具链，在主线按真实缺口单独登记。
-
-历史基线：Windows 首代子集编译器额外调查 76 份，63 份执行通过，1 份只适用 Linux，12 份未编译。**这不是全语言功能总数。** 下列路径以 `std/` 简写 `crates/wang-core/stdlib/tests/`，均指原始文件，不改用简化样例。尚未重新计数。
-
-| ID | 原始用例 | 要补齐的真实行为 | 当前 |
-|---|---|---|---|
-| A01 | `std/global.test.wang` | 初始化顺序、副作用、跨函数共享、导出与遮蔽、每测试重建 | 已写待验 |
-| A02 | `std/math.test.wang`、`tests/player-math.test.wang` | 指数、分隔符、浮点精度、三角与投影、整型边界 | 已写待验 |
-| A03 | `std/log.test.wang`、`tests/native-log.test.wang` | 级别、实参时序、模板、结构字段、时钟、双流和轮转 | 已写待验 |
-| A04 | `examples/mock.test.wang` | 接口契约、多实现动态分派、Mock 注册表、测试隔离 | 已写待验 |
-| A05 | `std/ptr.test.wang`、`std/ptr_call.test.wang`、`tests/native-pointer.test.wang` | 指针宽度与偏移、缓冲区、C 字符串、外部函数声明与 ABI、平台筛选 | 已写待验 |
-| A06 | `std/ownership.test.wang`、`std/ownership_arc.test.wang` | 块作用域、Rc/Weak、Arc 跨线程、Arena、所有退出路径释放 | 已写待验（整数句柄） |
-| A07 | `examples/tests.test.wang` | 综合工程：混合数值数组、YAML、反射构造与字段、显式跳过、通道取消、文件及 RPC，不能只消除第一个语法错误 | 部分，未验；实验编译器仍缺 YAML 等，非业务前置条件 |
-
-另保留 Linux 的 `tests/hosted-posix.test.wang`；跳过项必须在适用平台执行。未来重启原型专项时，A01–A07 **研究验收条件**：直接编译这些源文件，初代和第三代同输入生成一致的 C，按函数身份、执行数、跳过原因、输出与退出码核对宿主；非预期跳过或静默降级视为失败。
-
----
-
-## Wang 1.0.0 原有稳定性计划与历史记录
-
-> 以下数字来自不同历史候选；“本轮”“当前”“先做”等指原记录时点。新工作以上方总计划为准，原有验收要求不降低。
-
-> **语言和工具链版本：1.0.0。稳定性验收：[partial]，当前不可签收。** 2026-12-12，Windows x64。先解决会崩溃、算错、丢状态或漏测的问题，再扩大语言能力。版本号不代表已发布。
->
-> [逐项缺口与验收（43 项规格）](docs/roadmap.md) · [语言参考](docs/language-reference.md) · [后端差异记录](docs/parity.md) · [2.0 研究方向](PLAN-2.0.md) · [贡献与发布规则](AGENTS.md)
-
-## 内置包、Rust 与收录进度（2026-12-13）
-
-- [x] [包级回归](docs/testing.md) 从 105 增至 4,017 条，覆盖 9 个内置包及同目录原语；16 组生成向量验证内容与重复，保留手写失败路径。修复 Windows x64 原生路径规范化、拼接和读取上限。
-- [x] Windows x64 Release，`-j 8` 全仓 VM 56,047 通过、1 条显式跳过、0 失败（单次 1.98 秒），Cranelift 56,047 通过、0 失败、0 unsupported（单次 10.36 秒）。含上面的内置包，两个后端不累加。另有 10 项 C++ 对拍通过。
-- [x] Rust 工作区 616 条通过（新增 358 条）；格式化器与三套测试文件强制 rustfmt，Wang 目录检查 307 个文件无改写。全仓 Rust 格式化仍不是硬门禁。
-- [x] [采用核验](docs/adoption.md) 报告分列仓库、账号、内容去重与排除主要账号后的统计；已核对公开语法、样本及许可来源。没有最低贡献者人数，不能用邀请人数代替独立使用。
-- [ ] 外部库门禁未过：本机独立仓库 `wang-redis` 的 `tests/test_redis.wang` 未被发现，`tests/smoke.wang` 及其依赖仍用旧 API。先在子仓按 1.0 迁移，再复跑两项门禁。
-- [ ] macOS 与 Docker 新增格式检查待实跑。Linguist 仍需真实文件规模、独立仓库分布与上游验证，未提交申请。
-
-## 脚本管道与跨平台验证（2026-12-13）
-
-- [x] `wang script --input` 读取 UTF-8 全文；与 --each 和源码 stdin 分离。脚本集成测试 52 条，Rust 工作区合计 258 通过。
-- [x] [51,968 条分组向量](docs/testing.md) 串并行、双后端、每种 3 遍；Windows Release 全仓 VM 52,135 通过、1 跳过；native 52,135 通过、0 unsupported。10 项 C++ 对拍通过。
-- [x] [五种执行方式的短任务时间和内存](docs/script-benchmark/README.md)，保存 Windows x64 原始样本。
-- [x] Windows 上检查 macOS ARM64 编译目标、构建 Linux x86_64 静态 musl。添加[实机验收入口](docs/mac-validation.md)和 CI 脚本冒烟。
-- [ ] 取得 Darwin ARM64、Kiri Linux amd64 实机报告，逐项处理未通过的门禁。远端 CI、macOS x64 和发布矩阵不在本地通过项中。
-
-## 脚本与真实采用（2026-12-13）
-
-- 新增 [Wang Script](docs/script.md)：内联、文件、stdin、逐行管道、参数、只检查和 JSON 诊断。兼容现有模块，不另建脚本引擎。45 个脚本集成测试含一条万行有序管道，Rust 工作区合计 251 通过。
-- [Linguist 候选准备](docs/adoption.md) 可本地复跑。上游采用量与跨维护者分布仍未满足；仅统计可核验的独立使用，不把测试生成物、邀请或预备材料计为采用。
-
-## 本轮复测 · Windows x64
-
-- 版本保留 **1.0.0**，接下来只做兼容的 1.x 更新。未经授权不打 tag、不发布。下方 §2–4 是修前排查快照，不再代表当前失败数。
-- F00：本次通过进程级 MSVC 与 SDK 环境构建，未改变全局安装。F01：格式化目录不跟随重解析点，故意非法的输入显式排除；249 个文件检查通过。F02：严格运行零执行、漏结果和不支持文件不再放行。VM 并行曾被其他用例改变工作目录干扰，已隔离并连续复跑。
-- 脚本改动前 Rust 工作区 206 通过。VM 单线程及 4 次八线程全仓各 **11,175 通过、1 跳过、0 失败**；Cranelift 八线程 **11,175 通过、0 失败、0 unsupported、77 文件**。内置目录两端各 105 通过。新增 [43 组 11,008 条独立向量](docs/testing.md)，不将不同后端、线程数或重复执行累加。
-- §4 十个文件在上述 Windows x64 回归中已可执行：全局槽、字节与视图、文件 seek、同步、所有权整数句柄、有序 JSON、网络及 RPC。SHA-1/SHA-256 尾块 56–63 字节和 JSON 重复键、代理对等真实缺陷已加入回归。七个 wang2cpp 样例按确定性、去时间戳、worker 事件序列规则核对。不可据此推断全 API 或多平台已验收。
-- 内置注册表、包源码、清单、同名测试已对齐为 9 个。检查器中按完整大写名称提取的 230 个点分字面量均可在解释器内建源码找到；这只检查拼写，不证明分派语义与各后端完备。Cranelift 要继续逐项验证 `Io.ReadBytes/WriteBytes`、`Io.ReadLine/Flush/Eprintln`、时间与线程查询、SHA-512、压缩、TLS、WebSocket、YAML。所有权、JSON 数值边界和服务长稳限制见各专题。
-- **尚未签收**：外部目录只检出 4/27，4 个旧库测试目录无 `*.test.wang`，缺少 wang-orm，wang-redis 的 C++ 冒烟遇旧源码语法/API 错误。外部测试任务现对零用例严格失败。独立仓库需分别维护，不在主仓伪造测试。其他系统、长稳、发布与 [真实采用](docs/adoption.md) 仍需独立验收。
-
-## 0. 版本和稳定承诺
-
-- **唯一版本源**：[Cargo.toml](Cargo.toml) 的 `[workspace.package].version`。六个 crate 均为 `1.0.0`；`wang version` 与 `wang --version` 都应输出 `wang 1.0.0`。不另设会漂移的 VERSION 文件。历史 `v0.1.0` 标签保留，不重打。
-- 项目 `wang.toml` 的包版本、库 tag、`@version` 元数据都不是语言版本；`.wanglib` ABI 2、host ABI 1 和 embed ABI 1 分别校验。**同一个语言版本不自动保证二进制兼容**。项目声明最低语言版本及旧工具链拒绝策略为 [planned]，当前不添加虚构配置。
-- **1.0.x** 只修复偏离已公布契约的缺陷、稳定性和安全问题；**1.x 次版本**可加向后兼容能力，不更改已有有效程序的含义；破坏语法、类型、公共 API 或可观测语义必须提案、迁移指南和下一个主版本。禁止恢复逗号字段、短类型名等旧兼容分支。
-- 稳定范围按**能力 × 后端 × 目标平台**记录。解释器是执行语义基准；基准与规格冲突时先裁决并补规格、文档和正反例，不把缺陷抄到其他后端。实验能力可明确拒绝；已承诺能力不能降级、静默返回默认值或用 VM 冒充 native。
-
-## 1. 决策和优先级
-
-| 优先级 | 判定 | 处理 |
-|---|---|---|
-| P0 | 崩溃、死锁、错误结果、数据损坏、越权、热更失败破坏旧状态、测试漏跑仍判通过 | 暂停新语法、新库和发布；先留最小复现，再修复并回归 |
-| P1 | 稳定范围内的覆盖、兼容、性能、工具链、交付或证据缺口 | 未关闭不得签收 1.0.0；缺环境也不是通过 |
-| P2 | 未承诺的语言扩展、实验宿主、优化与研究 | 单独提案；不阻塞 1.0.0，不写为已支持 |
-
-**现在先做**：恢复可重建环境 → 修格式遍历和漏测判定 → 补齐原生缺口 → 跨后端差分与长稳 → 六目标和回滚演练。不能通过删除测试、降低分母、扩大跳过名单或把既有承诺改成实验项来过关。
-
-## 2. 修复前基线（历史记录）
-
-2026-12-12 工作区基于 `2993846`，含未提交改动。以下是**既有 debug CLI** 的本机结果，不是从该提交干净重建的结论。原始日志在本机 `build/stability-1.0.0-audit-3f87ff/`（忽略目录），复跑见 §7。程序 SHA-256：`6553C3FF49C1BA67B1E06A9D1A856E8AF814518E42394D417A7C2016ABFE476B`。
-
-| 检查 | 结果 | 解释 |
-|---|---|---|
-| Cargo metadata、两种 CLI 版本命令 | 6/6 crate 和 CLI 一致 | 版本已确认；未创建 tag |
-| OpenSpec 严格校验 | 本计划通过，全仓 49/50 | 在途 `integrate-editor-formatting` 的 R3 增量遗漏原有场景，需由该变更恢复后复验 |
-| `cargo check --workspace --locked`、`cargo test --workspace --locked` | 均退出 101 | MSVC 环境下 `ring` 编译报 C1083，找不到 `stddef.h`；未进入 Rust 测试，不能报 0 失败 |
-| `wang test examples -j 8` | 22 通过、1 跳过、0 失败 | 已含在下一行，不重复相加 |
-| `wang test . -j 8` | 34 文件，161 通过、1 跳过、0 失败 | 跳过的是 `examples/tests.test.wang::test_skipped`（显式 `@skip`） |
-| `wang test . --native -j 8` | 34 文件，101 通过、0 失败、**10 文件 unsupported**，退出 0 | 10 个文件对应 60 个解释器通过用例和 1 个显式跳过；不是 10 个失败用例 |
-| `wang format . --check` | 进程栈溢出，退出 `-1073741571` | 分目录可完成，详见 F01；不要对根目录运行写入式格式化 |
-| C++、跨平台、长稳、安装、外部库全量 | 本轮未验收 | [先前记录](openspec/changes/reduce-call-allocations/tasks.md)有 C++ 样例通过，也有外部库阻塞；不能与此次结果拼成全绿 |
-
-旧计划的 24 文件、旧报告的 38 文件及历史 AV 都不是当前验收结论。外部库检出、未跟踪测试和构建版本会改变分母。每次保留文件清单、用例名、跳过原因、二进制摘要和工作区状态。
-
-## 3. 第一批修复单（原始验收条件，复测见页首）
-
-- [ ] **F00 · 集成**：修复本机构建前提。确认 MSVC x64、Windows SDK/UCRT 头文件与库路径；干净检出可重建内嵌运行时对象、debug/release CLI，Rust 检查与测试通过。比较新旧 CLI 后再更新 §2。
-- [ ] **F01 · 集成 / W5**：`main.rs::collect_wang_files` 按目录递归，未见祖先环保护；现场有 `.wang-tmp/symlink-*/escape.link → ..`，是根目录栈溢出的**待证实原因**。用独立临时目录做有环/无环对照；统一遍历边界，拒绝跟随越界链接，跳过临时产物。保留直接检查非法文件的非零诊断，禁止篡改负例或独立库。单独处理 `selfhost/cases/case10_meta_interp/input.wang`、`tests/golden-bootstrap/cases/parse-error/input.wang` 的夹具范围，以及 `benchmarks/projects/{m1,m10,m50}/main.wang` 和 `stdlib/{io,os,sync}.wang` 六处格式差异。退出：根检查不过栈、不改文件，合规目录二次格式化零差异。
-- [ ] **F02 · W2**：`native_test.rs::run` 仅在 failed 非零时返回失败，解析失败也可能归入 unsupported；`_jobs` 当前未用于并行。保留 CLI 统计契约，另建严格验收检查：拒绝缺摘要、0 发现、解析失败、异常退出、超时、unsupported 或用例集合差异。验证过滤确实只跑命中用例，明确串行边界。按运行实例隔离临时目录和子进程，替换按镜像名清理，回归同名文件并行不互杀。
-- [ ] **F03 · 集成 / W2**：将 [parity](docs/parity.md) 的探针从仅本地 `build/` 提升为可版本化的最小正反例。复测 `PARITY-P0-1/2`（间接 extern、Join）、P0-3/4（全局、数组、泛型、谓词、反射）及 P1-5（Reader/Writer 历史 AV）；保留原编号及已修证据。任何新崩溃先于功能扩充。
-
-## 4. Cranelift 原始补齐队列（当前测试结果见页首）
-
-以下为**本轮首次拒绝点**。文件默认位于 `crates/wang-core/stdlib/tests/`，后缀 `.test.wang`。每项先跑单文件，再跑整套；解决第一个拒绝可能暴露第二个，不能按错误行数估算完工。
-
-| 编号 / 协作 | 文件 | VM 已通过数 | 首个拒绝 → 必须验证 |
-|---|---|---:|---|
-| N01 / W1 | bytes、net、server、`examples/tests.test.wang` | 8+3+2+17 | `byte[]` → 零填充、读写越界、切片复制与视图共享、含零字节的文件及回环收发 |
-| N02 / W4 | global | 2 | 可变 `var` 全局槽 → 只初始化一次，跨调用计数、容器别名、模块隔离与热更状态 |
-| N03 / W5 | io | 10 | `Sys.FsSeek` → 句柄定位、EOF、关闭后操作、非法偏移及读写权限 |
-| N04 / W1 | json_order | 3 | `Json.Order.Parse` → 插入、更新、嵌套、序列化顺序与错误输入 |
-| N05 / W1 | ownership、ownership_arc | 4+2 | `arena`、`arc<int64>` → 释放顺序、失效弱引用、跨线程生存期和复用 |
-| N06 / W1 | sync | 9 | `Sys.SyncBarrierNew` → 多轮屏障、超时、互斥、读写锁、Once、信号量、原子与等待组 |
-
-**顺序**：N01 涉及 30 个通过用例，先打通字节表示，再验 N03 和网络；N02 是热更前提，N05 的生命周期约定先于 N06 并发压测。每项同时检查 `build-bin --backend native` 默认插件开关两种路径；禁止用 `auto` 的回退结果验收。
-
-## 5. 里程碑和依赖
-
-| 阶段 | 交付物 | 退出条件 |
-|---|---|---|
-| M0 可信基线 | F00–F02、§2 同构建复测、固定测试与库清单 | 可重复构建；故意漏跑一个文件会使严格检查失败；格式检查不崩溃 |
-| M1 正确性 | F03、N01–N06、路线图全部 P0 | 稳定用例逐项相等，0 unsupported，0 非预期跳过；正例和拒绝反例均锁定 |
-| M2 长稳与恢复 | W1/W4/W5 故障注入、压力与回滚记录 | §9 达标；不可恢复故障和状态错乱为零 |
-| M3 交付候选 | W3/W6 六目标、库、宿主、文档与安装证据 | P1 关闭，§10 全部满足；只提交验收报告，不自动发布 |
-| 1.0.x / 1.x / 2.0 | 已发布后修复 / 向后兼容扩展 / 破坏性演进 | 按 §0 与[路线图](docs/roadmap.md)独立评审，不按日期强行升级 |
 
 ## 6. 文件所有权
 
@@ -279,60 +109,23 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 | W5 工程与宿主 | 工作区、模块策略、FS/OS、embed、遍历与隔离 | 负例、能力边界和多实例证据 |
 | W6 生态与分发 | 官方库清单、观测、安装器、站点、编辑器 | 逐库兼容记录、故障定位与发布演练；独立库另行授权 |
 
-## 7. 可复跑门禁
+## 7. 主线验证
 
-仓库根目录，pwsh 7。分组执行，记录每条命令的退出码，不以最后一条成功覆盖前一条失败。先在隔离检出按 [AOT 说明](docs/aot-cranelift.md)核对预编译对象；不要覆盖他人未提交的资产。
-
-```powershell
-git status --short
-git rev-parse HEAD
-# 本机 Windows x64：在已加载 MSVC + SDK 的 pwsh 会话内指定工具链，不更改全局默认
-$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
-openspec validate --all --strict --no-interactive
-cargo check --workspace --locked
-cargo test --workspace --locked
-cargo build -p wang-cli --locked
-cargo build -p wang-cli --release --locked
-$wang = '.\target\debug\wang.exe'
-$meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or !$meta) { throw '读取 workspace 版本失败' }
-$version = ($meta.packages | Where-Object name -eq 'wang-cli').version
-if (!$version -or (& $wang version) -cne "wang $version" -or (& $wang --version) -cne "wang $version") { throw '版本不一致' }
-Get-FileHash $wang
-& $wang test examples -j 8
-& $wang test . -j 1
-& $wang test . -j 8
-& $wang run examples\async.wang
-```
-
-现有 native 命令可能返回假绿。以下为**立即可用的最低拦截**，不是 F02 的逐用例检查。先确认没有同名测试进程，避免并发运行多份原生测试。
+在干净候选上使用 pwsh 7。以下为 Windows x64 的核心命令，每步检查退出码；加跑 [AGENTS.md](AGENTS.md) 中受影响的专项检查。失败先修复，再跑相关回归和整套语言验证。
 
 ```powershell
-$native = & $wang test . --native -j 8
-$rc = $LASTEXITCODE
-$native
-if ($rc -ne 0 -or @($native)[-1] -notmatch '^native: [1-9]\d* passed, 0 failed, 0 unsupported, [1-9]\d* file\(s\)$') {
-    throw '原生套件未完整通过'
-}
-```
-
-专项复核（F01 修复后再在全仓执行格式检查；外部库需按清单准备独立检出）：
-
-```powershell
-& $wang format . --check
-& $wang task test-builtin
-& $wang task test-libraries
-& $wang task aot-libraries
+openspec validate --all --strict
+pwsh -NoProfile -File ./scripts/build-aot-runtime.ps1 -Force
+cargo check --workspace --all-targets --locked
+cargo build --workspace --locked
+cargo test --workspace --all-targets --locked
+./target/debug/wang.exe format . --check
+./target/debug/wang.exe test . --strict -j 8 -q
+./target/debug/wang.exe test . --native --strict -j 8 -q
+pwsh -NoProfile -File ./scripts/verify-conformance.ps1 -Wang ./target/debug/wang.exe
 pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
 pwsh -NoProfile -File ./scripts/verify-cpp-host.ps1 -Wang ./target/debug/wang.exe
-pwsh -NoProfile -File ./tests/hotswap-smoke.ps1
-pwsh -NoProfile -File ./tests/hotswap-concurrent.ps1
-pwsh -NoProfile -File ./tests/hotswap-server.ps1
-cargo test -p wang-embed
-pwsh -NoProfile -File ./benchmarks/run.ps1 -SkipInterpreter
 ```
-
-`verify-aot.ps1` 比较的是 **wang2cpp**，不是 Cranelift。后者需显式 `build-bin --backend native` 构建和运行，不可仅验文件存在。以下 §8、§9 是**验收目标**，尚无一键全量执行器。
 
 ## 8. 正确性和兼容性门禁 [planned]
 

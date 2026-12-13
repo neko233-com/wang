@@ -51,7 +51,7 @@
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），短名 `i64` / `f64` 仅为旧代码兼容；class 字段以 `;` 结束，逗号仅兼容旧代码；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 与 wang2cpp 原生产物必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
-- AOT 现状（截至 2026-12-10 构建实测；`wang test . --native` 228 passed / 0 failed / 38 files，与解释器套件同数）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；`wang test . --native` 覆盖 `*.test.wang`，`stdlib/tests` 全绿。Cranelift 自研 PE 链接器路径已支持：`task.spawn`（Cranelift 直出 thunk + `CreateThread`，堆分配加临界区，多线程安全）、`net.tcp_connect/tcp_send/tcp_recv/tcp_send_hex/tcp_recv_hex/tcp_listen/tcp_accept/net.close/net.set_timeout/net.local_addr/net.peer_addr/udp_bind/udp_send/udp_recv`（winsock2 + `getaddrinfo`，本机回环实测 echo 通过）、`channel.*` 有界队列、`task.cancel`/`token.cancel`（取消在 sleep/通道阻塞点自杀式退出线程）。`wss://` / TLS 必须显式报错，不得静默成功；`ws.*` 目前仍只在 wang2cpp 路径可用，自研链接器路径调用会显式报未实现。`uuid.*` / `crypto.*` / `compress.*` 已内置（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
+- AOT 现状（截至 2026-12-10 构建实测；`wang test . --native` 228 passed / 0 failed / 38 files，与解释器套件同数）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；`wang test . --native` 覆盖 `*.test.wang`，`stdlib/tests` 全绿。Cranelift 自研 PE 链接器路径已支持：`task.spawn`（Cranelift 直出 thunk + `CreateThread`，堆分配加临界区，多线程安全）、`net.tcp_connect/tcp_send/tcp_recv/tcp_send_hex/tcp_recv_hex/tcp_listen/tcp_accept/net.close/net.set_timeout/net.local_addr/net.peer_addr/udp_bind/udp_send/udp_recv`（winsock2 + `getaddrinfo`，本机回环实测 echo 通过）、`channel.*` 有界队列、`task.cancel`/`token.cancel`（取消在 sleep/通道阻塞点协作返回并释放所有权句柄）。`wss://` / TLS 必须显式报错，不得静默成功；`ws.*` 目前仍只在 wang2cpp 路径可用，自研链接器路径调用会显式报未实现。`uuid.*` / `crypto.*` / `compress.*` 已内置（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
 - **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
 - 新增底层原语前先在 `docs/stdlib.md` 登记 Wang 层无法表达的原因、签名、权限、行为与裁剪方式。可用 Wang 实现的能力走内置包，不新增宿主库命名空间绕开该规则。
 - 报错文案是接口的一部分：改错误提示前检查是否被测试或文档引用。
@@ -79,7 +79,7 @@
 
 ## 文件所有权与并行开发
 
-- 并行车道划分见 `PLAN.md`（28 路车道）；每车道独占自己负责的文件，车道之间不得互相改动对方文件。
+- 并行车道划分见 `PLAN.md`（W1–W6 工作域）；每车道独占自己负责的文件，车道之间不得互相改动对方文件。
 - 以下为 **公共契约** 文件，任何车道改动都必须评估对其他车道的影响，并在提交说明中列出受影响车道：
   - `crates/wang-core/src/ast.rs`
   - `crates/wang-core/src/parser.rs`
@@ -93,13 +93,14 @@
 
 ## 质量门禁
 
-按用户要求，先完成 [PLAN.md](PLAN.md) 的当前主线全部功能（不含编译器重写或研究原型扩展），再一次性组织集中测试，汇总问题、统一修复并全量复验。不是按模块或小批次测试，也不是补完子集实验的 12 个文件就提前测试。实现期间可以阅读源码、编写规格、实现与回归用例，不启动构建、试跑、门禁或校验；下文各条“改动后跑”统一留到集中验收阶段。未经验证的实现标“已写待验”，历史结果不得当作当前通过。
+**主线优先，语言零错误才进 main。** 日常开发基线为最新 `origin/main`。一个独立小功能用一个 `feat/<功能短名>` 和独立工作树；允许分阶段 commit、推送，未验证的快照标“已写待验”。不要把阶段提交直接推到 main，也不必等 A–H 全部结束才验证。无依赖改动并行，公共契约先协调，依赖先合。
 
-**功能分支永久约定：`feat/<功能短名>`**，不再使用工具名作前缀。用户要求多路并行开发，优先拆成多个独立 Git 工作树，每车道独立提交、推送、开 PR；无依赖的功能并行写，公共契约由集成负责人协调，依赖项先合。按 [并行交付规则](docs/parallel-delivery.md) 使用 `scripts/integrate-features.ps1` 自动创建并合并本批明确指定的 PR，唯一目标是 `feat/integration`。不得扫全仓合并其他人的 PR、强推、覆盖冲突或越过保护规则。
+- 每个小模块就绪后，按 [并行交付规则](docs/parallel-delivery.md) 向 `main` 提 PR。在 PR 记录实际命令、结果、审查结论及提交 SHA。不得用跳过 CI 的标记、强推、管理员绕过或批量合入其他 PR。
+- 合入前在同一候选上跑通下面两项和 `cargo test --workspace --all-targets`、`openspec validate --all --strict`，从源码构建 CLI，运行 `wang format . --check`、`wang test . --strict`、Windows x64 的 `wang test . --native --strict` 和受影响的专项门禁。正式 AOT 与解释器分别比对；模块裁切按模块和能力域验收，不要求函数级清单。
+- 语言编译或测试有错误、出现 unsupported、非预期跳过、门禁缺失或 PR 检查未通过，一律留在功能分支。修复后复验，不将历史成绩当作当前通过。
+- 只对明确指定、已审查、语言门禁零错误且 GitHub CI 全绿的精确 SHA 使用 `scripts/integrate-features.ps1` 合并。基线或来源变化必须重新同步和验证。记录合并 SHA。合入不代表发布，不自动打 tag、签名或发布独立库。
 
-**仅本次 A–H 计划的“已写待验”阶段快照**允许在集中验收前提交。标明未验状态，阶段提交正文用 `已写待验 [skip ci]`，以免阶段 PR 提前启动全量测试。该标记严禁用于最终候选、正式主线或发布。逐阶段记录 PR 与远端合并 SHA，不捎带无关改动或凭据。集中验收前不合入 main，不建发布标签，不改变独立仓库的授权边界。
-
-除上述阶段快照外，提交前必须在仓库根目录跑通：
+主线合并前必须在仓库根目录跑通：
 
 ```powershell
 cargo check --workspace
