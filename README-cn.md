@@ -4,7 +4,7 @@
 
 英文和简体中文版提供完整参考，其余版本覆盖构建、脚本、依赖、测试和部署。[已发布版本](https://github.com/neko233-com/wang/releases)可能不包含下文的脚本命令。
 
-Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 出 Cranelift AOT 原生二进制，用 `wang build-cpp`（wang2cpp）出完整语言面的原生代码，业务代码用 `.wanglib` 做模块级热替换。WebAssembly web bundle 是可选的实验性目标，不是主推交付路径。
+Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 出 Cranelift AOT 原生二进制，业务代码用 `.wanglib` 做模块级热替换。WebAssembly web bundle 是可选的实验性目标，不是主推交付路径。
 
 - 官网与下载：[wang.neko233.com](https://wang.neko233.com)
 - [实现语言与自托管路线](docs/implementation-policy.md)：Rust 写语言，Linux 使用静态 musl。“自托管”指用 Wang 编写自己的内置库、官方二方库、工具和 App，不要求重写编译器和底层运行时。
@@ -84,7 +84,7 @@ wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
 | watch 热重载 | `wang run app.wang --watch` | 语句安全点换入新 program | gameplay / 后端迭代 | `[implemented]` |
 | 快速原生 AOT 二进制 | `wang build-bin app.wang` | Cranelift 生成机器码 + 小型 C 运行时 | 服务端、网关、工具、单文件交付 | `[implemented: 核心子集]` |
 | 旧 VM 自包含包 | `wang build-bin app.wang --vm`（或 `--backend vm`） | Wang VM + 内嵌 `.wanglib` 负载 | 兼容 AOT 尚未覆盖的语言特性 | `[implemented]` |
-| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 追求完整语言覆盖的引擎/后端模块 | `[implemented]` |
+| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 仅供体验，暂停维护 | `[experimental]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器 playground、Web 实验 | `[experimental: 可选，本轮不维护]` |
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[partial: 仅整模块替换]` |
@@ -97,7 +97,7 @@ wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
 
 原生路径把 Wang 降到 Cranelift IR，发射目标文件并与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。原生子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast、`io.print*`、`time.*`、`wang func`、`task.launch`、`Channel<T>`、`Task`、`Cancellation` 与协作取消。Channel 和 Task 跑在可增长的 M:N 原生工作池上，不是每个任务一条 OS 线程。class、集合、方法、`async`/`await`、`channel.select`、反射和大多数标准库命名空间会在构建期明确报错。
 
-`build-cpp` 走 wang2cpp + C++ 编译器，仍是 class、集合、反射等完整语言面的原生路径。`auto` 下 Cranelift 子集拒绝本机构建时，`build-bin` 打印原因并回退到自包含 VM 包，程序仍产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链；交叉构建（`--target`）不回退，直接以 AOT 原因失败，因为 bundle 只能运行在宿主平台。
+`build-cpp` 和 `build --target native` 保留 wang2cpp 体验版，暂停维护。正式原生编译用 `build-bin --backend native`，打包解释器用 `build-bin --backend vm`。[移动端热更](docs/mobile-hot-update.md)使用嵌入式 Wang VM，归档成功不代表已通过真机验证。
 
 ### 热插件与极致性能
 
@@ -529,7 +529,7 @@ cargo build
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
 ```
 
-native wang2cpp AOT（完整语言面）：
+wang2cpp 体验版（暂停维护）：
 
 ```powershell
 .\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
@@ -561,7 +561,7 @@ WebSocket 双进程回显：
 | `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib`、`--all` 工作区成员 | `[implemented]`（wasm `[experimental]`） |
 | `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend auto\|native\|vm`、`--no-plugins`、`--target <triple>`、`--vm` 旧包 | `[implemented: 核心子集]` |
-| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[experimental] 暂停维护` |
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
@@ -651,7 +651,7 @@ fn main() {
 见 [1.0.0 稳定性计划](PLAN.md)与[逐项缺口清单](docs/roadmap.md)。语言版本取自 Cargo workspace，不是业务包版本或插件 ABI。
 
 1. 恢复可重建环境，修复格式化崩溃，拦截不完整的测试结果。
-2. 补齐原生覆盖缺口，逐项比较解释器、Cranelift 与 wang2cpp 的输出、诊断和状态。
+2. 补齐原生覆盖缺口，逐项比较解释器与 Cranelift 的输出、诊断和状态。
 3. 验证内存、并发、带负载热更、宿主隔离及目标平台的打包和回滚。
 
 语言扩展和引擎演进单独规划，不替代稳定性验收。

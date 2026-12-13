@@ -44,7 +44,7 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 2 | `type-system-generics` | 类型、隐式转换、容器泛型、struct 字面量 | `types.rs` `checker.rs` |
 | 3 | `annotations-reflection` | 注解语法、元数据保留、`reflect.*` | `ast.rs` `checker.rs` `builtins.rs` |
 | 4 | `interpreter` | VM 执行、值语义、错误与退出码 | `interp.rs` `value.rs` |
-| 5 | `aot-wang2cpp` | 原生编译、C++ 运行时、语义对齐 | `codegen.rs`、`wang2cpp_runtime.hpp` |
+| 5 | `aot-wang2cpp` | C++ 体验路径，暂停维护 | `codegen.rs`、`wang2cpp_runtime.hpp` |
 | 6 | `wasm-target` | wasm32 目标与浏览器包 | `wasm_bundle.rs`、`crates/wang-wasm` |
 | 7 | `hot-reload-modules` | `hot var`、进程内热重载、模块热装卸 | `interp.rs` `loader.rs` `wang-cli/src/main.rs` |
 | 8 | `package-registry-git` | `wang.toml`、git tag 依赖、`wang.lock`、缓存 | `manifest.rs` `loader.rs` |

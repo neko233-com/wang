@@ -39,10 +39,10 @@
 | ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
 |---|---|---|
 | B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 执行 PLAN F02/F03、N01–N06；补 Cranelift 独立能力矩阵，区分 VM 包、native 和 C++。同输入比较状态、字节、退出码和诊断；不得用 C++ 通过数证明 native |
-| B02 P0 W2 | [aot-wang2cpp](../openspec/specs/aot-wang2cpp/spec.md) | 复测 `Json.Set`、`Sys.OsArgs/OsPlatform`、函数参数借用/逃逸、数组与日志。不同优化级别、异常路径和 MSVC/Clang 均不截断、悬垂或吞错 |
+| B02 暂停 | [aot-wang2cpp](../openspec/specs/aot-wang2cpp/spec.md) | 仅作体验，不跟进新功能、不阻塞主线。 |
 | B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
 | B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
-| B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证两个 AOT 宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
+| B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证Cranelift 宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
 | B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较裁切前后符号、初始化器、数据、运行时 thunk 及体积，可达引用被裁项必须构建失败 |
 | B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |

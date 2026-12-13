@@ -1,4 +1,6 @@
-# AOT：wang2cpp 原生编译
+# wang2cpp 体验版（暂停维护）
+
+> 以下为历史说明，不承诺新语法、库或后端一致性。正式原生编译请用 [`wang build-bin --backend native`](aot-cranelift.md)；[移动端热更](mobile-hot-update.md)使用 Wang VM，不需要 wang2cpp。
 
 > 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。

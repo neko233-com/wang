@@ -5,6 +5,11 @@ The unit of delivery is a platform-tagged `.wanglib` archive, interpreted by the
 embedded Wang VM. Business code can be replaced wholesale without shipping a new
 native binary.
 
+This path does not use wang2cpp or replace executable machine code. An archive
+alone is not an app or a device test. For each host, verify the target, load v1,
+call it, replace with v2 preserving hot state, reject an incompatible update,
+and call v2 again. Record Android and iOS results separately.
+
 ```powershell
 wang build-lib . --target android -o build/android/game.wanglib
 wang build-lib . --target ios     -o build/ios/game.wanglib

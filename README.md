@@ -4,7 +4,7 @@
 
 English and Simplified Chinese include the full reference. Other editions cover building, scripting, packages, tests, and deployment. Check [published releases](https://github.com/neko233-com/wang/releases) before installing: older binaries may lack the script commands below.
 
-Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, full-surface native code through `wang build-cpp` (wang2cpp), and `.wanglib` modules for business-code hot replacement. A WebAssembly web bundle exists as an optional, experimental target; it is not a primary delivery path.
+Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, and `.wanglib` modules for business-code hot replacement. A WebAssembly web bundle exists as an optional, experimental target; it is not a primary delivery path.
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
 - [Implementation policy](docs/implementation-policy.md): Rust powers the language, with static musl on Linux. Wang is used for built-in libraries, official external libraries, tools and applications. Rewriting the compiler or low-level runtime in Wang is not a requirement.
@@ -84,7 +84,7 @@ Use `wang script --check FILE` to check without running. A bare final expression
 | Watch mode | `wang run app.wang --watch` | VM reload at statement boundary | gameplay/backend iteration | `[implemented]` |
 | Fast native AOT binary | `wang build-bin app.wang` | Cranelift-generated machine code + small C runtime | servers, gateways, tools, single-file delivery | `[implemented: core subset]` |
 | Legacy VM bundle | `wang build-bin app.wang --vm` (or `--backend vm`) | Wang runtime with an embedded `.wanglib` payload | compatibility and maximum language coverage | `[implemented]` |
-| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum coverage of the full language surface | `[implemented]` |
+| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | preview only; maintenance paused | `[experimental]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web experiments | `[experimental: optional, not maintained this cycle]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary with embedded `wang_host` | ship one AOT file, patch business modules; v1→v2 / v1→v3 migration matrix + capability gating | `[partial: whole-module swap only]` |
@@ -97,7 +97,7 @@ Use `wang script --check FILE` to check without running. A bare final expression
 
 The native path lowers Wang to Cranelift IR, emits a native object, and links with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The native slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts, `io.print*`, `time.*`, `wang func`, `task.launch`, `Channel<T>`, `Task`, `Cancellation` and cooperative cancellation. Channels and tasks run on a growable native M:N worker pool, not one OS thread per task. Classes, collections, methods, `async`/`await`, `channel.select`, reflection and most standard-library namespaces fail loudly at build time.
 
-`build-cpp`, which goes through wang2cpp and a C++ compiler, remains the full-surface native path for classes, collections and reflection. When the Cranelift subset rejects a native build under `auto`, `build-bin` prints the reason and falls back to the self-contained VM bundle, so the program still produces one runnable executable with no C++ or Rust toolchain involved at build time. Cross builds (`--target`) do not fall back: they fail with the AOT reason because the bundle is host-only.
+`build-cpp` and `build --target native` still use wang2cpp, a frozen preview. Use `build-bin --backend native` for Cranelift, `build-bin --backend vm` for VM bundles, and the [embedded VM](docs/mobile-hot-update.md) for mobile hot updates. Packaging an archive does not establish device support.
 
 ### Hot plugins and maximum-performance builds
 
@@ -547,7 +547,7 @@ Fast native AOT binary (Cranelift; no wang2cpp, no embedded VM):
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
 ```
 
-Native wang2cpp AOT (full language surface):
+Optional wang2cpp preview (maintenance paused):
 
 ```powershell
 .\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
@@ -580,7 +580,7 @@ WebSocket two-process echo:
 | `wang editor --offset N [--rename NAME]` | read source on stdin, locate a symbol or validate a local rename using UTF-16 offsets | `[partial]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib`, `--all` workspace members | `[implemented]` (wasm `[experimental]`) |
 | `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>`, `--vm` legacy bundle | `[implemented: core subset]` |
-| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[experimental] maintenance paused` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |
@@ -670,7 +670,7 @@ Known boundary: `for` currently supports `for i in 0..n` only; there is no for-e
 See the [1.0.0 stability plan](PLAN.md) and [capability checklist](docs/roadmap.md). The version comes from the Cargo workspace, not a project's package version or a plugin ABI.
 
 1. Restore reproducible builds, prevent formatter crashes, and reject incomplete test runs.
-2. Close native coverage gaps and compare results, errors, and state across the interpreter, Cranelift and wang2cpp.
+2. Close native coverage gaps and compare results, errors, and state across the interpreter and Cranelift.
 3. Verify memory use, concurrency, hot reload under load, host isolation, packaging, and rollback on supported platforms.
 
 Language extensions and engine work are separate from the stability decision.

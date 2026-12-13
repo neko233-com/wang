@@ -1,5 +1,7 @@
 # aot-wang2cpp — 原生编译（wang2cpp）、内嵌运行时与语义对齐
 
+> **[experimental] 体验版，暂停维护。** 下文旧覆盖面和专项门禁为历史记录，新需求不要求移植。
+
 ## Purpose
 
 > 范围：`wang build-cpp` 工具链、CheckedProject → C++17 → 可执行文件链路、Wang 到 C++ 的映射子集、解释器/AOT 一致性验收、CI 门禁。`wang build --target native` 保留为兼容别名。
@@ -31,6 +33,14 @@
 ---
 
 ## Requirements
+
+### Requirement: wang2cpp 体验期边界
+
+CLI 帮助 MUST 标明 build-cpp 和 build --target native 为暂停维护的体验路径，不改变既有路由。常规 CI 不要求 C++ 专项差分，不以其结果证明 Cranelift 或移动端热更可用。
+
+#### Scenario: 选择正式原生后端
+- **WHEN** 用户查看原生构建帮助
+- **THEN** 正式原生入口是 build-bin --backend native，旧 C++ 路径保留供手动体验。
 
 ### Requirement: R1-aot-pipeline — native 构建链路：源码生成 + 宿主编译器出可执行文件 [implemented]（截至 2026-12-06 22:10 构建实测）
 

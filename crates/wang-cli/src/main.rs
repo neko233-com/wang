@@ -87,7 +87,7 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// Build a native executable with wang2cpp (C++ backend).
+    /// Preview only: wang2cpp (maintenance paused). Use build-bin --backend native for Cranelift.
     BuildCpp {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -156,11 +156,11 @@ enum Command {
         #[arg(long, default_value = "server")]
         target: String,
     },
-    /// Build a native executable or a WebAssembly web bundle.
+    /// Legacy wang2cpp preview (maintenance paused) or an experimental WebAssembly bundle.
     Build {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// `native` (wang2cpp + C++ compiler) or `wasm`.
+        /// `native` (wang2cpp preview, not Cranelift) or `wasm`.
         #[arg(long, default_value = "native")]
         target: String,
         /// Output directory.

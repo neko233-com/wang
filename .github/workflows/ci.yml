@@ -12,9 +12,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 门禁定义：
-# AOT 门禁 = 同一 .wang 样本在解释器（wang run）与 AOT 原生产物
-# （wang build-cpp）下 stdout 逐字节一致；不一致即硬失败，不做容错。
+# 主线：解释器与显式 Cranelift native 对照。wang2cpp 专项仅手动运行。
 
 jobs:
   check:
@@ -273,12 +271,39 @@ jobs:
 
       # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
       - name: Assert `--emit-cpp` generates hello.cpp
+        if: github.event_name == 'workflow_dispatch'
         run: |
           cargo run -p wang-cli -- build-cpp examples/hello.wang -o dist-cpp --emit-cpp 2>/dev/null
           test -f dist-cpp/hello.cpp
 
   aot:
-    name: AOT consistency (ubuntu)
+    name: Cranelift consistency (ubuntu)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare VM and native output (no fallback)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release -p wang-cli
+          $wang = './target/release/wang'
+          foreach ($sample in 'hello','tour','class','gc','interface') {
+            $src = "examples/$sample.wang"
+            & $wang run $src > vm.out
+            & $wang build-bin $src --backend native --no-plugins -o "dist-native/$sample"
+            & "./dist-native/$sample/$sample" > native.out
+            if ((Get-FileHash vm.out).Hash -ne (Get-FileHash native.out).Hash) {
+              throw "Cranelift output mismatch: $sample"
+            }
+          }
+
+  wang2cpp-preview:
+    if: github.event_name == 'workflow_dispatch'
+    name: Optional wang2cpp preview (ubuntu)
     needs: check
     runs-on: ubuntu-latest
     defaults:

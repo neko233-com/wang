@@ -62,13 +62,14 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 - [ ] C02 真正的 async/await 状态机、调度、任务组、通道选择、背压、超时取消、线程本地状态、锁和原子内存序；支持单线程宿主降级并明确受限操作。
 - [ ] C03 FFI 类型布局、调用约定、动态库与静态导入、回调和资源归属、错误传播；多实例嵌入 ABI、跨边界容器、版本拒绝与卸载。
 - [ ] C04 热更按模块替换、字段迁移及迁移钩子、旧代码回收、在途任务、失败原子回滚；区分 VM 热更与 AOT 宿主插件。
+  - 移动端用 Wang VM 接收 `.wanglib`，不依赖 wang2cpp。Android / iOS 分别核验应用内加载、成功替换、失败回滚及保留状态，不能只检查归档头。
 - [ ] C05 跨线程栈、分配、采样、追踪、泄漏与死锁诊断；VM、AOT 与 Wang 工具产物有一致的可观测入口。
 
 ### D. 原生编译、链接、模块裁剪与业务自托管（W2/W3）
 
 - [ ] D01 分隔源码、模块图、类型检查、诊断、IR、代码生成与链接。定义稳定标识、源映射、错误和可版本化的交换格式，不把 Rust 私有内存布局暴露为跨阶段契约。
 - [ ] D02 保留现有 Rust 编译器和 CLI 引导，向 Wang 工具开放工程发现、依赖锁定、构建与测试发现的公开接口。避免重复实现词法、类型系统和格式化规则。
-- [ ] D03 补齐正式原生代码生成、目标文件、符号、重定位、链接与调试信息。维护 Cranelift、wang2cpp 与实验 Wasm 的差异表；显式区分 VM 打包、原生编译和外部工具链依赖。
+- [ ] D03 补齐正式原生代码生成、目标文件、符号、重定位、链接与调试信息。正式 AOT 只维护 Cranelift；wang2cpp 降为体验版、暂停维护，旧记录仅供参考；Wasm 单列实验目标；显式区分 VM 打包、原生编译和外部工具链依赖。
 - [ ] D04 用 Rust 工具链从干净源码构建 Wang 库和 App，核对依赖、改源传播、按需打包及回滚；内存分配、平台抽象、JIT（如引入）和底层运行时允许原生实现。
 - [ ] D05 每个模块声明依赖、权限、初始化副作用、目标限制和保留根。策略贯穿导入、泛型特化、反射、动态调用、插件、链接和装载；deny 优先，缺失能力明确报错。
   - 已写待验：正式加载器内置包授权、别名和传递导入、受限 VM 重载复核、归档策略快照及内存构建按需取源码。旧受限工程需显式允许所用包。原语注册表裁剪和完整插件授权仍未签收。
@@ -131,7 +132,7 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 
 - 对照 [Go 1.27](https://go.dev/doc/go1.27#language) 的泛型方法、函数类型上下文推断和 [Go 标准库](https://pkg.go.dev/std) 的行为域；对照 [C# 11](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-version-history#c-11) 的泛型数学、列表模式、原始字符串、UTF-8 字面量、必需成员及引用安全。按 Wang 语义提供等价能力，不复制语法作为完成标准。
 - 建立每项对照表：`来源及版本 → 行为/限制 → Wang API/语法 → 内置或二方 → 依赖与裁剪 → 后端 × 平台 → 正例、拒绝例和实测证据`。分别报告缺失、部分、对等、超出和不可比；二方库不凑内置数量。声称覆盖更广须有可复现的新增行为，不能通过多列 API 名称得出。
-- **最终集中验收顺序**：清点源码/规格/依赖与用例身份 → OpenSpec、Rust、格式及插件检查 → 全仓 VM/native、C++ 差分、标准库和二方库 → Wang 库与工具的独立消费、改源重建 → 权限、反射、裁剪、故障恢复、压力与性能 → 实机矩阵、安装回滚和应用工作流。命令和阈值沿用下文 §7–§11 与 AGENTS.md；每条结果必须标明候选、目标、环境和证据。缺环境、未跑、意外跳过均不能签收。
+- **最终集中验收顺序**：清点源码/规格/依赖与用例身份 → OpenSpec、Rust、格式及插件检查 → 全仓 VM/native 差分、标准库和二方库 → Wang 库与工具的独立消费、改源重建 → 权限、反射、裁剪、故障恢复、压力与性能 → 实机矩阵、安装回滚和应用工作流。命令和阈值沿用下文 §7–§11 与 AGENTS.md；每条结果必须标明候选、目标、环境和证据。缺环境、未跑、意外跳过均不能签收。
 
 ## 附录：编译器自举研究记录（非当前主线）
 
@@ -265,7 +266,7 @@ A–H 保留全部范围和编号，不按字母串行排队。每条业务路�
 | 工作域 | 负责范围 | 交付 |
 |---|---|---|
 | W1 内存与性能 | `crates/wang-aot/src/runtime*.c`、字符串、分配与基准 | 生命周期、峰值和长稳证据，向 W2 提交表示约定 |
-| W2 语言与后端 | `wang-aot/src/lib.rs`、`native_test.rs`、`codegen.rs`、`wang2cpp_runtime.hpp` | 前端契约提案、原生实现、三端差分 |
+| W2 语言与后端 | `wang-aot/src/lib.rs`、`native_test.rs` | 前端契约提案、原生实现、VM/native 差分 |
 | W3 链接与平台 | `linker/`、预编译对象与目标构建 | PE、ELF、Mach-O 和干净 PATH 证据 |
 | W4 热更 | `loader.rs`、`wanglib.rs`、`interp.rs` 热更段、[热更规格](openspec/specs/hot-reload-modules/spec.md)、[说明](docs/hot-reload.md) | 宿主、状态迁移、并发切换、失败回滚 |
 | W5 工程与宿主 | 工作区、模块策略、FS/OS、embed、遍历与隔离 | 负例、能力边界和多实例证据 |
@@ -315,7 +316,7 @@ if ($rc -ne 0 -or @($native)[-1] -notmatch '^native: [1-9]\d* passed, 0 failed, 
 & $wang task test-builtin
 & $wang task test-libraries
 & $wang task aot-libraries
-pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
+# 体验版历史对照（可选）：pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
 pwsh -NoProfile -File ./tests/hotswap-smoke.ps1
 pwsh -NoProfile -File ./tests/hotswap-concurrent.ps1
 pwsh -NoProfile -File ./tests/hotswap-server.ps1
