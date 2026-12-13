@@ -11,7 +11,7 @@
 //!   whole module in-process when the archive changes. Schema-incompatible
 //!   archives are rejected at load time; the VM rolls back and the old module
 //!   keeps serving in the same process.
-//! - `wang_host_version()` — ABI version, `1`.
+//! - `wang_host_abi_version()` — ABI version, `1`.
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -41,8 +41,19 @@ fn report(message: impl AsRef<str>) {
     eprintln!("[wang-host] {}", message.as_ref());
 }
 
+fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
+    let target = match std::env::consts::OS {
+        "ios" => "ios",
+        "android" => "android",
+        _ => "server",
+    };
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    wanglib::open_bytes_for(&bytes, target)
+}
+
 fn load_and_run(path: &Path, watch: bool) -> i32 {
-    let first = match wanglib::open(path) {
+    let initial_stamp = modified(path);
+    let first = match open_host(path) {
         Ok(package) => package,
         Err(error) => {
             report(error);
@@ -61,33 +72,49 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
         report(format!("load rejected: {:?}", diagnostics));
         return 3;
     }
-    if watch {
-        let slot = vm.reload_slot();
-        let lib_path = path.to_path_buf();
-        thread::spawn(move || {
-            report(format!("watching {}; replace it to hot-swap", lib_path.display()));
-            let mut last = modified(&lib_path);
-            loop {
-                thread::sleep(Duration::from_millis(200));
-                let latest = modified(&lib_path);
-                if latest == last || latest.is_none() {
-                    continue;
-                }
+    if !watch {
+        return run(&mut vm);
+    }
+    let slot = vm.reload_slot();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    thread::scope(|scope| {
+        let watcher = thread::Builder::new().name("wang-archive".into()).spawn_scoped(scope, move || {
+            report(format!("watching {}; replace it to hot-swap", path.display()));
+            let mut last = initial_stamp;
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Duration::from_millis(200))
+            {
+                let latest = modified(path);
+                if latest == last { continue; }
                 last = latest;
-                match wanglib::open(&lib_path) {
+                if latest.is_none() { continue; }
+                match open_host(path) {
                     Ok(package) => {
-                        let modules = package.program.modules.len();
+                        report(format!("queued replacement: {} v{}", package.name, package.version));
                         Vm::<StdHost>::publish_reload(&slot, package.program);
-                        report(format!(
-                            "unload old + install new: {} v{} ({} module(s))",
-                            package.name, package.version, modules
-                        ));
                     }
-                    Err(error) => report(format!("hot-swap rejected: {}", error)),
+                    Err(error) => report(format!("hot-swap rejected: {error}")),
                 }
             }
         });
-    }
+        let watcher = match watcher {
+            Ok(handle) => handle,
+            Err(error) => {
+                report(format!("cannot start archive watcher: {error}"));
+                return 5;
+            }
+        };
+        let code = run(&mut vm);
+        drop(stop);
+        if watcher.join().is_err() {
+            report("archive watcher failed");
+            return 5;
+        }
+        code
+    })
+}
+
+fn run(vm: &mut Vm<StdHost>) -> i32 {
     match vm.run() {
         Ok(code) => code,
         Err(diagnostics) => {
@@ -97,8 +124,9 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
+fn modified(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// Install and run a `.wanglib` once.

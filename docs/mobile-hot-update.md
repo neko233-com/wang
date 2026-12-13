@@ -26,7 +26,14 @@ wang build-lib . --target ios     -o build/ios/game.wanglib
 | `ios` | iOS host embedding the Wang VM |
 
 Old archives without `target` deserialize as `server`. Unknown targets are
-rejected by `wang build-lib`.
+rejected by `wang build-lib`. The target-aware reader `open_bytes_for` checks the header
+before compiling source; on Android and iOS the platform also constrains the
+generic reader. The desktop `wang_host_run[_watch]` entry accepts server
+archives. The desktop CLI can still read known targets for development;
+`app` is an internal VM bundle mode. Mobile packages reject DLL bindings,
+`Ptr.*` and process exit. These checks are not a sandbox or a signature.
+The watcher reports queued candidates, not successful migration, and joins
+before returning to the host. These changes await consolidated verification.
 
 The archive is source plus metadata. It is not native machine code and does not
 require JIT permissions. The host loads it with the same VM used by the

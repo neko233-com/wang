@@ -174,7 +174,7 @@ try {
     $v2Lines = (Get-Content $outLog) | Where-Object { $_ -match '^v2 ' }
     Check (-not ($v2Lines -match 'owner=')) 'v2 dropped field owner is gone from v2 output'
     Check ($stderr -match 'dropped field owner') 'stderr logs: dropped field owner'
-    Check ($stderr -match 'unload old \+ install new: v2') 'stderr logs: v2 installed'
+    Check ($stderr -match 'queued replacement: v2') 'stderr logs: v2 queued; successful installation confirmed by v2 output'
 
     # --- 5b. swap in an archive requesting a banned capability: reject -------
     Copy-Item (Join-Path $work 'gate.wanglib') $plugin -Force

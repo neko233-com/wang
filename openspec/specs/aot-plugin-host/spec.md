@@ -26,7 +26,7 @@
 
 ### Requirement: R1-slot — AOT 宿主模块槽 [implemented]（桌面）
 
-AOT 宿主 SHALL 在启动时通过 `WANG_PLUGIN` 安装 `.wanglib`，并通过 `wang_host_run_watch` 监听整包替换；`WANG_PLUGIN_ONCE=1` 只安装一次。`.wanglib` MUST 在装载前完成 ABI/目标检查；不兼容必须拒绝并返回诊断。显式 `install/replace/uninstall/list` C ABI 为后续扩展。
+AOT 宿主 SHALL 在启动时通过 `WANG_PLUGIN` 安装 `.wanglib`，并通过 `wang_host_run_watch` 监听整包替换；`WANG_PLUGIN_ONCE=1` 只安装一次。`.wanglib` MUST 在装载前完成 ABI/目标检查；不兼容必须拒绝并返回诊断。显式 `install/replace/uninstall/list` C ABI 为后续扩展。 目标匹配规则和线程回收见 [移动宿主 R6](../mobile-hot-update/spec.md)。
 
 - 依据（目标）：`crates/wang-core/src/codegen.rs`、`crates/wang-core/src/wanglib.rs`、未来的 `aot_host` crate
 - 约束：AOT 产物不得依赖外部 `wang` CLI 才能热更。
