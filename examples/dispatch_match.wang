@@ -1,0 +1,23 @@
+enum OrderState {
+    Queued = 1,
+    Packed = 2,
+    Sent = 3,
+}
+
+fn route(state: OrderState, events: ReadOnlyList<string>) -> string {
+    return match (state) {
+        OrderState.Queued => "reserve",
+        OrderState.Packed => match (events) {
+            ["paid", .., "address-ok"] => "dispatch",
+            ["paid", ..] => "check-address",
+            _ => "check-payment",
+        },
+        OrderState.Sent => "track",
+    };
+}
+
+fn main() {
+    let events: List<string> = ["paid", "audit", "address-ok"];
+    Io.Println(route(OrderState.Packed, events));
+    Io.Println(route(OrderState.Sent, events));
+}

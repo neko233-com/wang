@@ -131,7 +131,7 @@ let shader = r"vec3 p = position;";
 | `wang` | 协程启动关键字，固定组合为 `wang func fn(args);` | `[implemented]`（基础，见 §12） |
 | `readonly` | 只读字段修饰符（见 §5.4） | `[implemented]` |
 
-**不存在**的关键字：`match` `impl` `trait` `switch` `nil` `null` `self`。
+**非保留字**：`match`（仅在 §7.7 的上下文中识别）、`impl`、`trait`、`switch`、`nil`、`null`、`self`。
 
 ## 4. 类型系统
 
@@ -663,6 +663,29 @@ let n = boxed as int;        // ok
 // let s = boxed as string;  // runtime error: cannot cast ...
 ```
 
+
+### 7.7 模式匹配表达式 `match` [partial · 已写待验]
+
+```wang
+enum Status { Pending = 1, Shipped = 2 }
+
+fn action(state: Status, attempts: int) -> string {
+    return match (state) {
+        Status.Pending if (attempts > 2) => "review",
+        Status.Pending => "retry",
+        Status.Shipped => "track",
+    };
+}
+```
+
+只求值一次 `state`。按源码顺序尝试模式，匹配后才计算可选的布尔守卫；守卫为假继续向下。只计算命中分支的结果，所有分支都要通过类型检查，结果须能赋给同一个非 `void` 类型。普通调用 `match(n)` 和名为 `match` 的局部变量保持原义。
+
+- 枚举或布尔值要列全无守卫分支，或使用 `_` 兜底。新增成员后遗漏的分支由 `E_MATCH_MISSING` 列明；已有无守卫模式完全覆盖的重复分支报 `E_MATCH_UNREACHABLE`。守卫不计入穷尽覆盖。
+- 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
+- 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
+- 目前不支持从模式中绑定新变量。四条执行路径、移动宿主和编辑器仍待集中验收；不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+
+完整示例见 [订单分派](../examples/dispatch_match.wang)。
 
 ## 8. 运算符优先级
 

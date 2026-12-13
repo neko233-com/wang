@@ -35,7 +35,7 @@ pub const E_MOVE_USE: &str = "E_MOVE_USE";
 /// Reserved for borrows that outlive their owner (not emitted yet).
 pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FnState {
     owning: HashSet<String>,
     moved: HashSet<String>,
@@ -120,12 +120,7 @@ fn check_stmt(
     match stmt {
         Stmt::Let { name, init, .. } => {
             let owning = is_owning_expr(project, init);
-            if let Some(source) = moved_ident(init) {
-                use_value(project, source, init, state, file, out);
-                state.mark_moved(source);
-            } else {
-                check_expr(project, init, state, file, out);
-            }
+            check_transfer(project, init, state, file, out);
             state.redefine(name, owning);
         }
         Stmt::Assign { target, value, .. } => {
@@ -137,12 +132,7 @@ fn check_stmt(
                 check_expr(project, index, state, file, out);
             }
             let owning = is_owning_expr(project, value);
-            if let Some(source) = moved_ident(value) {
-                use_value(project, source, value, state, file, out);
-                state.mark_moved(source);
-            } else {
-                check_expr(project, value, state, file, out);
-            }
+            check_transfer(project, value, state, file, out);
             if let ExprKind::Ident(name) = &target.kind {
                 state.redefine(name, owning);
             }
@@ -218,6 +208,33 @@ fn check_stmt(
     }
 }
 
+// Only the selected result transfers ownership. Check possible transfers
+// independently and merge after the match, not between sibling arms.
+fn check_transfer(
+    project: &CheckedProject,
+    expr: &Expr,
+    state: &mut FnState,
+    file: &Arc<SourceFile>,
+    out: &mut Vec<Diagnostic>,
+) {
+    if let ExprKind::Match { subject, arms } = &expr.kind {
+        check_expr(project, subject, state, file, out);
+        let mut merged = state.clone();
+        for arm in arms {
+            let mut branch = state.clone();
+            if let Some(guard) = &arm.guard { check_expr(project, guard, &mut branch, file, out); }
+            check_transfer(project, &arm.result, &mut branch, file, out);
+            merged.merge(&branch);
+        }
+        *state = merged;
+    } else if let Some(name) = moved_ident(expr) {
+        use_value(project, name, expr, state, file, out);
+        state.mark_moved(name);
+    } else {
+        check_expr(project, expr, state, file, out);
+    }
+}
+
 fn check_expr(
     project: &CheckedProject,
     expr: &Expr,
@@ -227,6 +244,13 @@ fn check_expr(
 ) {
     match &expr.kind {
         ExprKind::Ident(name) => use_value(project, name, expr, state, file, out),
+        ExprKind::Match { subject, arms } => {
+            check_expr(project, subject, state, file, out);
+            for arm in arms {
+                if let Some(guard) = &arm.guard { check_expr(project, guard, state, file, out); }
+                check_expr(project, &arm.result, state, file, out);
+            }
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)

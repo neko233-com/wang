@@ -330,6 +330,44 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub guard: Option<Expr>,
+    pub result: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchPattern {
+    Any,
+    Constant(Expr),
+    /// `rest` is the boundary between prefix and suffix, not an item.
+    Sequence { items: Vec<MatchPattern>, rest: Option<usize> },
+}
+
+impl MatchPattern {
+    pub fn visit(&self, f: &mut impl FnMut(&Expr)) {
+        match self {
+            Self::Any => {}
+            Self::Constant(e) => f(e),
+            Self::Sequence { items, .. } => {
+                for item in items { item.visit(f); }
+            }
+        }
+    }
+
+    fn renumber(&mut self, next: &mut ExprId) {
+        match self {
+            Self::Any => {}
+            Self::Constant(e) => renumber_expr(e, next),
+            Self::Sequence { items, .. } => {
+                for item in items { item.renumber(next); }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
@@ -343,6 +381,10 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Await(Box<Expr>),
+    Match {
+        subject: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     Binary {
         op: BinOp,
         left: Box<Expr>,
@@ -498,6 +540,14 @@ fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
         }
         ExprKind::Unary { expr, .. } => renumber_expr(expr, next),
         ExprKind::Await(expr) => renumber_expr(expr, next),
+        ExprKind::Match { subject, arms } => {
+            renumber_expr(subject, next);
+            for arm in arms {
+                arm.pattern.renumber(next);
+                if let Some(guard) = &mut arm.guard { renumber_expr(guard, next); }
+                renumber_expr(&mut arm.result, next);
+            }
+        }
         ExprKind::Binary { left, right, .. } => {
             renumber_expr(left, next);
             renumber_expr(right, next);

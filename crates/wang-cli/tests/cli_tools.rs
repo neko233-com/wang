@@ -70,6 +70,37 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
 }
 
 #[test]
+fn match_expressions_retain_lazy_calls_in_all_artifacts() {
+    let project = AppScratch(scratch("match_patterns"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/match-expressions.test.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, b"SGB\n");
+    let functions = doc["retention"]["functions"].as_array().unwrap();
+    for name in ["::event", "::gate", "::tag"] {
+        assert!(functions.iter().any(|item| item["key"].as_str().unwrap().ends_with(name)
+            && item["reason"] == "caller"), "lost {name} in match");
+    }
+}
+
+#[test]
+fn imported_match_variants_use_their_defining_module() {
+    let project = AppScratch(scratch("match_import"));
+    let dir = &project.0;
+    std::fs::write(dir.join("state.wang"), "pub enum Status { Busy = 3, Ready = 4 }").unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "state.wang" as state;
+fn status(value: state.Status) -> string {
+    return match (value) {
+        state.Status.Busy => "busy",
+        state.Status.Ready => "ready",
+    };
+}
+fn main() { Io.Println(status(state.Status.Ready)); }
+"#).unwrap();
+    compare_vm_archive_native(dir, b"ready\n");
+}
+
+#[test]
 fn enum_constants_cross_module_and_backend_boundaries() {
     let project = AppScratch(scratch("enum_constants"));
     let dir = &project.0;
