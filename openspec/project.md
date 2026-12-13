@@ -5,6 +5,8 @@
 
 ## 1. 项目是什么
 
+**长期架构约束**：见 [实现语言与自托管路线](../docs/implementation-policy.md)。业务优先。“自托管”指 Wang 用自身语言实现内置标准库、官方二方库、工具和 App，不指改写语言本身。正式底座用 Rust，Linux 静态 musl；代码生成、平台抽象、内存分配、JIT（如有）及底层运行时允许保留原生实现。
+
 Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后端用同一种语法、同一套标准库、同一套热更模型。
 设计取舍明确吸收 Go（简单、协程、包管理）与 Java（注解即元数据、类即对象）的优点：
 
@@ -26,7 +28,7 @@ Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后�
 | `[partial]` | 已实现但有明确残缺或已知缺陷 | 必须写出残缺项与对应源码位置，禁止只写"基本可用" |
 | `[planned]` | 仅设计/占位 | 允许出现在规格与路线图，禁止在 README/文档里写成已支持 |
 
-当前整体状态见 [`../PLAN.md`](../PLAN.md) 第 2 节与 `docs/roadmap.md`。
+当前整体状态见 [主线计划](../PLAN.md) 与 [能力路线图](../docs/roadmap.md)。
 
 ## 3. 规格目录约定（capability）
 
@@ -81,8 +83,18 @@ capability 之间不重叠；一条需求只归属一个 capability，跨领域�
 | 41 | `stdlib-io` | 句柄、流与轮询 | `stdlib/io.wang` |
 | 42 | `stdlib-server` | TCP 服务与帧 RPC | `server.rs` `stdlib/server.wang` |
 | 43 | `stdlib-sync` | 并发同步原语 | `stdlib/sync.wang` |
+| 44 | `stdlib-bigint` | 任意精度整数、商余与进制 | `stdlib/bigint.wang` |
+| 45 | `stdlib-decimal` | 精确十进制数和显式舍入 | `stdlib/decimal.wang` |
+| 46 | `stdlib-flags` | 参数解析 | `stdlib/flags.wang` |
+| 47 | `stdlib-heap` | 稳定优先队列 | `stdlib/heap.wang` |
+| 48 | `stdlib-timer` | 显式推进的定时调度 | `stdlib/timer.wang` |
+| 49 | `stdlib-csvstream` | 分块分隔文本 | `stdlib/csvstream.wang` |
+| 50 | `stdlib-utf8` | 标量与增量校验 | `stdlib/utf8.wang` |
+| 51 | `stdlib-uri` | 引用与表单 | `stdlib/uri.wang` |
+| 52 | `stdlib-framing` | 长度前缀与分块解帧 | `stdlib/framing.wang` |
+| 53 | `stdlib-checksum` | 增量校验与分块合并 | `stdlib/checksum.wang` |
 
-当前 43 项。用 `openspec list --specs` 查清单，用 `openspec show <capability> --type spec` 定位契约。以上各项是规格索引，不代表所有实现均已交付。
+索引覆盖以上能力。用 `openspec list --specs` 查清单，用 `openspec show <capability> --type spec` 定位契约。以上各项是规格索引，不代表所有实现均已交付。
 
 ## 4. 单条需求写法（强制格式）
 

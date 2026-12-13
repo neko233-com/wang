@@ -2,6 +2,8 @@
 alwaysApply: true
 ---
 
+Read AGENTS.md, docs/implementation-policy.md and PLAN.md first. Prioritize real apps and Wang libraries. “自托管” (formerly “自举”) means Wang-written libraries and apps, not a compiler rewrite.
+
 ## OpenSpec
 
 - Read `openspec/project.md` and the relevant `openspec/specs/<capability>/spec.md` first.

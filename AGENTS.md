@@ -2,11 +2,27 @@
 
 本文件面向后续 AI 与人类贡献者。改动前先读，遵守可执行命令与边界。事实口径以仓库内规格与实机验证为准；不确定的能力标 `[planned]`，不得写成已可用。
 
+## 长期架构决策：Rust 写语言，Wang 写库与 App（2026-12-13）
+
+**所有 Agent 开工先读 [实现语言与自托管路线](docs/implementation-policy.md)，再读 [主线计划](PLAN.md)。** 旧计划、阶段任务或历史对话中的“完全自举”不得覆盖以下定义：
+
+- **Rust 写 Wang 语言，Wang 写上层生态。** 正式编译器和解释器继续用 Rust；代码生成、平台抽象、内存分配、栈和跨平台调用可长期保留 Rust。系统调用、硬件接口与平台胶合可用成熟原生语言。Linux 使用 Rust 静态 **musl** 目标，不用 glibc 替代；Windows 仍用 MSVC，macOS 仍用 Darwin。
+- **内置标准库必须用 Wang 源码实现**，不是“优先”。官方二方库和后续工具主体也用 Wang。仅无法在 Wang 表达的能力下沉为最小宿主原语；不许整库放进 Rust/C/C++ 再套 Wang 转发层。既有宿主实现如实登记，逐项迁移非原语逻辑。模块必须能按需启用与裁剪。
+- **项目术语：“自托管”＝Wang 自己写自己的库和 App。** 旧说法“自举”“完全自举”默认同义。包括内置标准库、官方二方库、测试框架和工具的上层实现。除非用户明确要求“编译器自托管”或重写编译器，否则不启动迁移。JIT 等底层组件可保留原生实现。
+- **业务优先**：先让实际应用能直接使用 Wang 库完成业务。优先清晰语法、短开发路径、按需启用与裁剪。遇到底座缺口，在正式 Rust 工具链补最小能力。`selfhost/` 只保留专项回归，不阻塞业务主线。
+
 ## Shell 规范（2026-12-11）
 
 - 所有命令、脚本、文档一律使用 **pwsh（PowerShell 7）**，不使用 Windows PowerShell 5.1 的 `powershell.exe`。
 - 本机已实测 `pwsh 7.7.1`；缺失时安装：`winget install --id Microsoft.PowerShell --source winget`。
 - 调用脚本统一用 `pwsh -NoProfile -File ./path/script.ps1`；内联命令用 `pwsh -NoProfile -Command "..."`。
+
+## 内网机器与 SSH 登录规范
+
+- 本项目中用户指定的 `192.168.0.0/16`、`10.0.0.0/8`、`172.16.0.0/12` 及用户明确标注的其他内网主机（含 `wang-mac`）按内网环境处理。仅连接本次任务明确授权的目标。
+- **必须保留账号密码登录**。优先使用 SSH 自带的交互式密码提示，允许用户直接输入密码；已有公钥作为后备，禁止擅自改成仅密钥登录。密码不写入仓库、命令行、配置、环境变量或日志。工具不能交互时，由用户在自己的终端输入。
+- **默认只连接，不改 SSH。** 未经用户针对具体主机和变更项明确授权，不得改动客户端或服务端 SSH 配置、账号、端口、认证策略、密钥、`authorized_keys`、`known_hosts`、文件权限或 SSH 服务状态。不得以调试、自动化或加固为由顺带修改。若目标不支持密码登录，只报告现状，不自行开启或关闭任何认证方式。
+- 沿用已核验的主机身份。认证成功后，远端命令缺失、PATH、编译及 Docker 错误分别排查，不把它们误判为登录失败，不反复尝试密码。内网测试目录与清理规则见下文「日常跨平台冒烟」。
 
 ## 开工前必读顺序
 
@@ -35,7 +51,7 @@
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
 - AOT 现状（截至 2026-12-10 构建实测；`wang test . --native` 228 passed / 0 failed / 38 files，与解释器套件同数）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；`wang test . --native` 覆盖 `*.test.wang`，`stdlib/tests` 全绿。Cranelift 自研 PE 链接器路径已支持：`task.spawn`（Cranelift 直出 thunk + `CreateThread`，堆分配加临界区，多线程安全）、`net.tcp_connect/tcp_send/tcp_recv/tcp_send_hex/tcp_recv_hex/tcp_listen/tcp_accept/net.close/net.set_timeout/net.local_addr/net.peer_addr/udp_bind/udp_send/udp_recv`（winsock2 + `getaddrinfo`，本机回环实测 echo 通过）、`channel.*` 有界队列、`task.cancel`/`token.cancel`（取消在 sleep/通道阻塞点自杀式退出线程）。`wss://` / TLS 必须显式报错，不得静默成功；`ws.*` 目前仍只在 wang2cpp 路径可用，自研链接器路径调用会显式报未实现。`uuid.*` / `crypto.*` / `compress.*` 已内置（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
 - **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
-- 新增内置函数 / 命名空间：先在 `docs/stdlib.md` 登记签名与行为，再实现。
+- 新增底层原语前先在 `docs/stdlib.md` 登记 Wang 层无法表达的原因、签名、权限、行为与裁剪方式。可用 Wang 实现的能力走内置包，不新增宿主库命名空间绕开该规则。
 - 报错文案是接口的一部分：改错误提示前检查是否被测试或文档引用。
 
 ## 编辑器插件长期维护（2026-12-12）
@@ -47,7 +63,7 @@
 
 ## 官方库与独立仓库
 
-- 官方能力分两条通道：**内置官方包**与**外部官方库**。
+- 官方能力分两条通道：**Wang 编写的内置标准库**与**Wang 编写的独立官方二方库**。MySQL、Redis、Kafka 等服务适配属于后者。
 - `datetime`、`cron` 等每个项目都需要的官方能力是**内置包**：源码在 `crates/wang-core/stdlib/<name>.wang`，注册在 `crates/wang-core/src/builtin_packages.rs`，经 `include_str!` 编译进二进制。`import <name>;` 不写 `wang.toml` 依赖，解释器 / native AOT / Wasm / `.wanglib` 必须同行为。
 - 新增内置包必须同步：`builtin_packages.rs`、`crates/wang-core/stdlib/tests/<name>.test.wang`、`docs/stdlib.md`、`docs/<name>.md`、`examples/tests.test.wang` 至少一个用例，并跑解释器 + AOT 冒烟（wasm 冒烟自 2026-12-07 起为可选项，见下）。
 - `libraries/` 下每个**外部库**是独立 Git 仓库，不是 submodule，也不是主仓库源码；`libraries/wang-datetime` 与 `libraries/wang-cron` 是冻结历史镜像，不再开发。
@@ -75,7 +91,11 @@
 
 ## 质量门禁
 
-提交前必须在仓库根目录跑通：
+按用户要求，先完成 [PLAN.md](PLAN.md) 的当前主线全部功能（不含编译器重写或研究原型扩展），再一次性组织集中测试，汇总问题、统一修复并全量复验。不是按模块或小批次测试，也不是补完子集实验的 12 个文件就提前测试。实现期间可以阅读源码、编写规格、实现与回归用例，不启动构建、试跑、门禁或校验；下文各条“改动后跑”统一留到集中验收阶段。未经验证的实现标“已写待验”，历史结果不得当作当前通过。
+
+本次 A–H 计划按用户授权分阶段提交并推送到独立的 `codex/wang-stages` 开发分支。**仅该计划的“已写待验”阶段快照**允许在集中验收前提交；标明未验状态，不提前启动测试，不合入 main，不建发布标签。每阶段单独推送并记录远端提交，不强推，不捎带无关改动或凭据。本例外不适用于正式交付，也不改变独立仓库的授权边界。
+
+除上述阶段快照外，提交前必须在仓库根目录跑通：
 
 ```powershell
 cargo check --workspace
@@ -84,7 +104,7 @@ cargo test
 
 - `cargo check --workspace` 必须通过。
 - `cargo test` 必须通过。
-- **官方库门禁**：改动 `crates/wang-core/stdlib/`、`builtin_packages.rs` 后跑 `wang task test-builtin`；改动 `libraries/` 或 AOT runtime 后跑 `wang task test-libraries` 与 `wang task aot-libraries`；单库命令见 `docs/libraries.md`。`wang-mysql` 的 wire client 未实现前不得声称 AOT 网络可用。
+- **官方库门禁**：改动 `crates/wang-core/stdlib/`、`builtin_packages.rs` 后跑 `wang task test-builtin`；改动 `libraries/` 或 AOT runtime 后跑 `wang task test-libraries`、`wang task native-libraries` 与 `wang task aot-libraries`。按完整目录清单报告缺失仓库；仅指定子集通过不得视为全量通过。单库命令见 `docs/libraries.md`。`wang-mysql` 的 wire client 未实现前不得声称 AOT 网络可用。
 - **Wang 一致性测试已可用**：`wang test` 支持单文件与目录入参；目录会递归发现 `*.test.wang`（跳过 `target/`、`build*/`、`dist/`、`node_modules/`、`.git/`、`.worktrees/`）。改动语言语义后应跑：
 
   ```powershell
@@ -106,7 +126,7 @@ cargo test
 
 - **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
 
-- **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时 thunk 注册表（`wang_<ns>_*`）尚未按命名空间摘符号；按 module 增量 AST 替换仍为 `[planned]`。
+- **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时导入按调用绑定与[保留证据](docs/native-retention.md)已写待验，不等同于最终链接器已剔除未用运行时节；按 module 增量 AST 替换仍为 `[planned]`。
 
 - **嵌入 ABI（Unity/宿主）**：`crates/wang-embed` 导出 `wang_embed_*`（Abi v1，9 个函数：init/shutdown/eval/load_bytecode/call/register_host_fn/hot_reload/set_error_cb/abi_version）。无全局可变状态、可多实例、`shutdown+init` 即 domain reload；`single_thread=true` 下线程池与阻塞 API 降级为协作调度并返回明确错误码。`[planned]`：容器/实例值跨边界、真 Unity WebGL 构建。ABI 表见 `docs/embedding.md`。
 
@@ -177,6 +197,29 @@ cargo test
 - **`.wanglib` target 门禁**：`--target android` / `--target ios` 必须写入归档头；未知 target 必须报错。移动端宿主桥接（JNI / Objective-C）未生成，文档不得写成已提供端到端热更 SDK。
 
 - **docker 冒烟**：`wang docker init` 只写 `Dockerfile` / `.dockerignore`，不得覆盖已有 Dockerfile；`wang docker build` / `run` 仅调外部 `docker`。测试生成物不得提交。
+
+- **日常跨平台冒烟（Kiri）**：只验 Linux x86_64（`linux/amd64`）和 macOS ARM64（`aarch64-apple-darwin`），不缩减发布矩阵。Windows 上先完成 [Kiri 的 WSL 2 初始化](https://docs.runkiri.com/windows/)，如需重启由用户操作。指定 `--context kiri`，不切换全局默认引擎。仅有 MSI、Docker 客户端或 `wang docker init` 成功不算容器通过。
+  - **内网 Mac**：使用本机 SSH 别名 `wang-mac`。在 Mac 的 `~/Desktop/C测试代码/` 下为每次任务新建唯一子目录，macOS ARM64 直接在宿主验证，Linux x86_64 用 Kiri 的 `linux/amd64` 容器验证。结束时（含失败）核对绝对路径和归属，只清理本次创建的临时目录、容器和镜像，保留既有文件、共享缓存和卷；禁止全局 prune。
+  - **Linux x86_64**：在仓库根目录用已配置 musl 交叉工具链的 pwsh 构建当前源码。以下命令须全部退出 0，Docker 要有 Server 信息，`uname` 应为 `Linux x86_64`，示例应输出 `hello wang, total = 10`。任何一步失败即停止，不得用旧产物或已发布版本代替。
+
+  ```powershell
+  docker --context kiri version
+  docker --context kiri run --rm --platform linux/amd64 alpine:3.20 uname -sm
+  cargo build --locked -p wang-cli --target x86_64-unknown-linux-musl --target-dir target/kiri-check
+  $bin = (Resolve-Path ./target/kiri-check/x86_64-unknown-linux-musl/debug/wang).Path
+  $src = (Resolve-Path ./examples/hello.wang).Path
+  docker --context kiri run --rm --platform linux/amd64 --mount "type=bind,src=$bin,dst=/wang,readonly" --mount "type=bind,src=$src,dst=/hello.wang,readonly" alpine:3.20 /wang run /hello.wang
+  ```
+
+  - **Linux 原生运行时**：上面的冒烟通过后执行 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1`。脚本在一次性 Kiri 容器里安装构建工具，检查静态 ELF、按域裁剪、参数、文件、子进程、线程唤醒、TCP/UDP、RPC 半帧关闭、指针、整数所有权、日志双流字节一致及错误诊断。加 `-Full` 再跑解释器与原生严格套件。必须分别报告通过用例数、失败和不支持文件数；存在 unsupported 不算全绿。
+  - **研究原型说明**：以下六项历史“自举”特指 `selfhost/` 编译器实验，不改变上文日常术语定义，也不是业务自托管的验收条件。现有 Linux `-Full` 脚本也会调用原型门禁，执行时分项报告，不隐瞒失败，不据此要求改写正式编译器。
+  - **自举回归**：仅在专门开展 `selfhost/` 研究的集中验收阶段，在 Windows x64 的 VS 开发者 pwsh 中用 `pwsh -NoProfile -File selfhost/gates/stage_fixedpoint.ps1 -WangBin ./target/debug/wang.exe` 检查子集求值、自解析和文件图；再用 `pwsh -NoProfile -File selfhost/gates/compile.ps1 -WangBin ./target/debug/wang.exe` 比对 IR、生成 C、最终 stdout 及负例。后者还须在独立输入目录完成三代重建、同平台 C 和二进制逐字节比对、第三代编译运行样例及源码变更传播。Linux 由 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full` 调用。见 [自举子集编译器](docs/selfhost-compiler.md)。子集重建不代表完整 CLI 自举。
+  - **自举包与计数**：第三代须实际构建子集解释器与自解析工具，运行 `binary`、`stopwatch`、`cli`、`cron`、`datetime` 的入口及向量测试，并验证修改隔离包副本会触发对应断言失败。按文件核对种子与第三代的生成 C、宿主和独立程序的通过数；同时验证数组越界与类型错误。Linux 仓库套件须先于自举副本创建运行。需要与当前本机四库范围比较时用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Libraries 'wang-redis,wang-mysql,wang-cache,wang-guava'`。不重复累加内置包或第三代测试，不将四库结果视作全清单通过。
+  - **离线工程自举**：用 `selfhost/project/wang.toml` 驱动三代重建，并对照单文件入口。工程门禁须验证传递依赖别名隔离、模块 profile、未引用依赖不加载和运行时裁剪。独立检出 `wang-cache` 与 `wang-guava` 后，Windows 给 `compile.ps1` 加 `-WithLibraries`；Linux 完整门禁的 `-Libraries` 同时列出两库即启用。不得用复制进主仓的替身代替实际库。
+  - **自举一致性全目录**：专项核对子集编译器与一致性用例时，Windows 给 `compile.ps1` 加 `-Conformance`；Kiri 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Conformance`。逐文件比对种子和第三代的 C、实际链接运行第三代结果，并核对 VM 数量。摘要算法改动须同步核对 `crates/wang-aot/src/runtime_types.c` 与 `selfhost/back/codec.wang`，禁止为通过门禁过滤失败组。测试向量不重复计入仓库总数。
+  - **自举网络**：整组门禁包括 Net 和 server 回环、超时、半帧、关闭以及纯帧程序裁剪。已独立检出 MySQL 与 Redis 时，Windows 增加 `-WithProtocolLibraries`，Linux 的 `-Libraries` 同时列出 `wang-mysql,wang-redis`。离线测试不能替代真实服务验证；后者只允许在无端口映射、网络隔离的一次性实例上进行。
+  - **自举宿主与泛型**：原型专项验收时执行上述门禁。三代编译用 `--stdlib crates/wang-core/stdlib` 读取实际 fs、os 包；检查编译器自身未保留文件写入和创建子进程的代码。fs、io、os 用原始测试复核；子进程用例只在可信临时目录运行。保持 `tests/string_alias.test.wang` 三后端对照，并将泛型函数和类的实例化样例与 VM 逐字节比较。不得把平台跳过算作执行通过。
+  - **macOS ARM64**：Windows 上安装 Rust 目标并配置目标 C 编译器和归档器后，运行 `cargo check --locked -p wang-cli --target aarch64-apple-darwin`，只能记作交叉检查。Kiri 的 `linux/arm64` 不是 macOS。实机或 macOS CI 在 pwsh 下确认 `uname -sm` 为 `Darwin arm64`，再运行 `cargo build --locked -p wang-cli --target aarch64-apple-darwin` 和 `./target/aarch64-apple-darwin/debug/wang run examples/hello.wang`，退出 0 且输出同上才算原生通过。
 
 - **交叉编译必须使用 Rust musl**：Linux 发布产物必须由 `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` 构建；Rust 工具链、CI 与本地验证统一 musl，不得用 glibc 目标替代。`.cargo/config.toml` 的 `+crt-static` 与 `release.yml` 的 musl target 是发布基线。
 
@@ -319,7 +362,7 @@ feat(aot): align native codegen output with interpreter
 - 不得让 `extern` 声明或未知注解静默失败：未实现 / 未识别项必须显式报错。
 - 不得在 stdlib 新增命名空间而不更新 `docs/stdlib.md`。
 - 不得把 `libraries/` 改成 submodule，或把子库内容提交进主仓库。
-- 不得把 `wang-mysql` 的 SQL builder 写成 MySQL wire client；二进制协议未打通前必须标 `partial`。
+- `wang-mysql` 保持 `partial`。SQL 构建与实服门禁分开：在隔离、仅回环的临时 MySQL 上运行独立库的 `tests/live.wang`，另用一次性账号运行 `tests/rotate.wang`；不得使用业务库、保留凭据或将本地验证写成历史 tag 已发布。完整 SHA-2 认证、TLS 与连接池仍未实现。
 - 不得把 `wang-redis` 的 RESP2 子集写成完整 Redis 客户端；RESP3 / cluster / Sentinel / 连接池未实现前必须如实标注。
 - 不得改动 `.rs` / `Cargo.toml` / `Cargo.lock` / 构建脚本（文档类任务期间）。
 - 不得执行未经授权的 `git init` / `commit` / `push`；发布由维护者通过 tag 触发 `.github/workflows/release.yml`，或明确授权后执行。

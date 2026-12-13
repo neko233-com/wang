@@ -3,6 +3,7 @@
 > 生效：2026-12-09。本文件是**未来能力规划**，不替代 `PLAN.md`（1.0 执行计划）。冲突时 1.0 交付优先，本文件只规定 1.x → 2.0 的方向、硬指标与顺序。
 > 规格落点：`openspec/specs/<capability>/spec.md`，新增能力先写 `[planned]` 规格再动手。
 > 使用 OpenSpec 管理基线、变更和归档。
+> [实现语言与自托管路线](docs/implementation-policy.md) 同样适用于本规划。业务优先，自托管指用 Wang 写自己的库和 App，不要求迁移编译器、JIT 或运行时。
 
 ---
 

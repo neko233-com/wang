@@ -1,3 +1,5 @@
+Read [AGENTS.md](AGENTS.md), [implementation policy](docs/implementation-policy.md) and [PLAN.md](PLAN.md) first. Prioritize business needs. In this project, “自托管” (formerly “自举”) means writing libraries and apps in Wang, not rewriting the compiler or runtime.
+
 ## OpenSpec
 
 - Read `openspec/project.md` and the relevant `openspec/specs/<capability>/spec.md` first.
