@@ -18,12 +18,18 @@
 | `stdio_write` | `(stream: string, text: string) -> void` | 写 `"stdout"`（默认）或 `"stderr"` |
 | `platform` | `() -> string` | `windows` / `linux` / `macos` |
 
-## 平台差异
+## wang2cpp 独立程序（已写待验）
+
+[进程桥接](../crates/wang-core/src/wang2cpp_os.hpp) 仅在存在 `Sys.Os*` 调用时注入。覆盖 `args`、`env`、`env_all`、`locale`、`platform`、`cwd`、`now_ms`、`monotonic_ms`、`stdio_write` 和 `exit`。MSVC 从宽字符入口接收命令行参数，转成 UTF-8；空参数保留。标准流写原始字节，不自动添加换行。单调时钟从进程内首次访问开始计时，不能换算为时间戳。只在独立子进程验收退出码，避免终止测试宿主。
+
+`set_cwd` 和 `exec` 在此 C++ 桥接中未实现；不通过绕开沙箱的系统调用替代。进程环境和工作目录不等于文件沙箱根。环境枚举可能包含敏感值，不要把整个数组打印到日志。
+
+## 平台差异（非 wang2cpp 验收结果）
 
 | 能力 | Windows | Linux | macOS | 备注 |
 |---|---|---|---|---|
 | 环境变量读取 | ✅ | ✅ | ✅ | 经宿主 `env` 钩子；`env_all` 走本机环境 |
-| 命令行参数 | ✅ 解释器 / ✅ native(Win) | ✅ 解释器 | ✅ 解释器 | native freestanding 仅 Windows 接线；Linux/macOS 命令行捕获未落地 |
+| 命令行参数 | ✅ 解释器 / ✅ native(Win) | ✅ 解释器 / ✅ hosted native x86_64 | ✅ 解释器 | macOS native 未实测 |
 | cwd / set_cwd | ✅ | ✅ | ✅ | `set_cwd` 过沙箱 containment 校验 |
 | 墙钟 / 单调时钟 | ✅ | ✅ | ✅ | 单调时钟进程内基准 |
 | locale | ✅ | ✅ | ✅ | **[partial]** 未接 Windows `GetUserDefaultLocaleName` / macOS `locale` 系统 API，仅读环境变量 |
@@ -36,7 +42,11 @@
 
 - **解释器** `wang run script.wang -- a b`：进程 argv 为 `[wang.exe, script.wang, a, b]`，`Os.Args()` 返回 `[a, b]`（`skip(2)`，跳过 `wang.exe` 与脚本路径）。
 - **native AOT 产物**（`build-bin --backend native`，Windows x64）：进程 argv 为 `[product.exe, a, b]`，`Os.Args()` 返回 `[a, b]`（`skip(1)`，只跳过自身 exe）。
-- 两端口径一致：不含启动器。Windows freestanding 入口不接 CRT argc/argv，运行时从 `GetCommandLineA` 重解析命令行（引号内空格保留）；Linux/macOS freestanding 命令行捕获尚未接线，native 产物此时返回空列表，随对应启动链路一并落地。
+- Windows freestanding 从 `GetCommandLineA` 解析命令行。Linux hosted 在执行模块初始化前从 `main(argc, argv)` 采集，跳过自身。Kiri 已实测空串、含空格参数和中文。
+
+### Linux 子进程
+
+`os.exec(program, argv, cwd)` 在 Linux musl native 使用 `posix_spawnp`，不经过 shell；空 cwd 表示继承。标准输入接空设备，同时读取 stdout/stderr，返回 `{code, stdout, stderr}`。启动失败返回 -1 和诊断，非零退出码不改写。原生每路上限 16 MiB，超出继续排空并报错；没有超时。仅运行可信程序，子进程可使用宿主权限。macOS 原生子进程未接线。
 
 ### native 透传冒烟
 

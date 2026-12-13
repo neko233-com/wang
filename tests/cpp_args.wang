@@ -1,0 +1,11 @@
+// Invoke the VM and the generated C++ executable with: 3306 'a b' ''
+import os;
+
+fn main() {
+    let args = os.args();
+    AssertEq(args.Len(), 3);
+    AssertEq(args.Get(0), "3306");
+    AssertEq(args.Get(1), "a b");
+    AssertEq(args.Get(2), "");
+    Io.Println("argv ok");
+}

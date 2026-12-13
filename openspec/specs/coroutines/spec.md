@@ -139,3 +139,10 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 - 约束 2：`Thread.AvailableParallelism()` native 返回工作线程池大小；池未创建时取系统可用并行度，失败回退 `1`；wasm32 恒为 `1`。
 - 约束 3：`Thread.YieldNow()` native 调用 OS yield；wasm32 排空 `wang func` 队列，是协作让出点。
 - 约束 4：`build-bin` 的 Cranelift AOT 核心子集尚未覆盖 `thread.*`，遇到时构建期显式报错；完整 native 覆盖走 `build-cpp` / 解释器。`build-cpp` 的 `wang func` 也使用固定工作线程池。
+
+### Requirement: R8-try-send — 非阻塞尝试发送
+解释器、Cranelift native、wang2cpp 和自举编译器 MUST 在同一互斥区检查容量并在成功时将值准确入队一次。满或已关闭时立即返回 false，不等待消费者，不丢弃队首或写入被拒的值。
+
+#### Scenario: 容量一
+- **WHEN** 空通道连续尝试发送 41 和 42，取出后尝试发送 43 再关闭
+- **THEN** 前两次依次返回 true、false，取出 41；关闭后仍可取出 43，再尝试发送返回 false。

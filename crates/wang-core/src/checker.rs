@@ -102,6 +102,9 @@ pub struct CheckedModule {
     pub path: String,
     pub source: Arc<SourceFile>,
     pub aliases: HashMap<String, usize>,
+    /// Declared package name and resolved module ID, in source order.
+    /// File imports are not package capabilities, even if the stems coincide.
+    pub package_imports: Vec<(String, usize)>,
     pub package_root: PathBuf,
     pub is_dep: bool,
 }
@@ -417,6 +420,12 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    pub fn imported_packages(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().flat_map(|m| {
+            m.package_imports.iter().map(|(name, _)| name.as_str())
+        })
+    }
+
     pub fn main_key(&self) -> Option<String> {
         let key = format!("m{}::main", self.entry);
         self.functions.get(&key).map(|f| f.key.clone())
@@ -1215,6 +1224,12 @@ impl Checker {
                 path: m.path.clone(),
                 source: m.source.clone(),
                 aliases: m.aliases.clone(),
+                package_imports: m.ast.items.iter().filter_map(|item| {
+                    let Item::Import(import) = item else { return None };
+                    let ImportPath::Package(name) = &import.path else { return None };
+                    let alias = import.alias.as_ref().unwrap_or(name);
+                    m.aliases.get(alias).map(|&target| (name.clone(), target))
+                }).collect(),
                 package_root: m.package_root.clone(),
                 is_dep: m.is_dep,
             })
@@ -1630,7 +1645,11 @@ impl Checker {
                         );
                     }
                 } else if let Some(v) = value {
-                    self.check_expr(v, Some(&self.current_ret.clone()));
+                    // An any return accepts the computed value, not an untyped
+                    // arithmetic operation. Keep the concrete result type for
+                    // evaluation (including script tail expressions).
+                    let expected = (self.current_ret != Type::Any).then(|| self.current_ret.clone());
+                    self.check_expr(v, expected.as_ref());
                 } else {
                     self.error(
                         self.current_module,
@@ -3082,7 +3101,11 @@ impl Checker {
         }
         for (i, arg) in args.iter().enumerate() {
             if let Some(ty) = param_tys.get(i) {
-                self.check_expr(arg, Some(ty));
+                if recv == Type::Arena && name == "Alloc" {
+                    self.check_expr(arg, None);
+                } else {
+                    self.check_expr(arg, Some(ty));
+                }
             } else {
                 self.check_expr(arg, None);
             }
@@ -3269,7 +3292,13 @@ impl Checker {
             }
             for (i, arg) in args.iter().enumerate() {
                 if let Some(ty) = params.get(i) {
-                    checker.check_expr(arg, Some(ty));
+                    // Retain the concrete payload for native boxing and lifetime checks.
+                    if (name.starts_with("Json.Order.") || matches!(name, "Rc.New" | "Arc.New"))
+                        && *ty == Type::Any {
+                        checker.check_expr(arg, None);
+                    } else {
+                        checker.check_expr(arg, Some(ty));
+                    }
                 } else {
                     checker.check_expr(arg, None);
                 }
@@ -3306,6 +3335,20 @@ impl Checker {
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
             "Crypto.HexDecodeBytes" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Crypto.HexEncode" => {
+                if args.len() != 1 {
+                    self.error(module, span, "`Crypto.HexEncode` expects one argument");
+                }
+                for arg in args {
+                    let ty = self.check_expr(arg, None);
+                    if !matches!(ty, Type::Str | Type::Bytes | Type::MemView | Type::Error) {
+                        self.error(module, arg.span, format!(
+                            "`Crypto.HexEncode` expects string, byte[] or memview, found `{ty}`"
+                        ));
+                    }
+                }
+                Type::Str
+            }
             "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
             | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
                 self,
@@ -3707,7 +3750,6 @@ impl Checker {
             | "Crypto.Sha256Hex"
             | "Crypto.Base64Encode"
             | "Crypto.Base64Decode"
-            | "Crypto.HexEncode"
             | "Crypto.HexDecode"
             | "Compress.GzipBase64"
             | "Compress.GunzipBase64"
@@ -3834,6 +3876,10 @@ fn assignable(from: &Type, to: &Type) -> bool {
             assignable(inner, view)
         }
         (ReadOnlyList(inner), ReadOnlyList(view)) => assignable(inner, view),
+        // Views share the original storage. Key lookup and GetOr must keep
+        // the same representation; never widen a key or expose a mutable view.
+        (Map(k, v), ReadOnlyMap(vk, vv)) => k == vk && v == vv,
+        (Set(t), ReadOnlySet(view)) => t == view,
         (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) => {
             assignable(a, b) || matches!(&**a, Type::Any)
         }

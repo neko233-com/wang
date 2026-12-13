@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! frame  = u32 LE payload_len | payload
-//! rpc payload = u8 method_len | method UTF-8 | params bytes
+//! rpc payload = params bytes (mode selected when starting the server)
 //! ```
 //!
 //! Built-in methods:
@@ -20,14 +20,20 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 struct ServerInner {
     listener: Option<TcpListener>,
+    acceptor: Option<thread::JoinHandle<()>>,
     addr: String,
     conns: HashMap<usize, Arc<std::net::TcpStream>>,
+    drained: Arc<Condvar>,
+    #[cfg(windows)]
+    forced: Arc<AtomicBool>,
     stopping: bool,
     active: Arc<AtomicUsize>,
     failed: Arc<AtomicUsize>,
@@ -42,8 +48,12 @@ impl ServerInner {
             .unwrap_or_else(|_| "unknown".to_string());
         Self {
             listener: Some(listener),
+            acceptor: None,
             addr,
             conns: HashMap::new(),
+            drained: Arc::new(Condvar::new()),
+            #[cfg(windows)]
+            forced: Arc::new(AtomicBool::new(false)),
             stopping: false,
             active: Arc::new(AtomicUsize::new(0)),
             failed: Arc::new(AtomicUsize::new(0)),
@@ -88,54 +98,58 @@ impl ServerRegistry {
             .ok_or_else(|| format!("unknown server handle {}", id))?;
         let listener = {
             let mut g = inner.lock().unwrap();
-            g.mode = mode.to_string();
-            g.listener.take()
+            let listener = g
+                .listener
+                .take()
+                .ok_or_else(|| format!("server {id} already started"))?;
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+            g.mode = mode.to_owned();
+            listener
         };
-        let listener = listener.ok_or_else(|| format!("server {} already started", id))?;
-        let active = inner.lock().unwrap().active.clone();
-
-        thread::spawn(move || {
-            let mut next = 0usize;
-            loop {
-                if inner.lock().unwrap().stopping {
-                    break;
-                }
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nodelay(true);
-                        let conn = Arc::new(stream);
-                        {
-                            let mut g = inner.lock().unwrap();
-                            g.conns.insert(next, conn.clone());
+        let owner = inner.clone();
+        let acceptor = thread::Builder::new()
+            .spawn(move || {
+                let mut next = 0usize;
+                while !inner.lock().unwrap().stopping {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if stream.set_nonblocking(cfg!(windows)).is_err() {
+                                continue;
+                            }
+                            let _ = stream.set_nodelay(true);
+                            let conn = Arc::new(stream);
+                            let index = next;
                             next += 1;
+                            let mut g = inner.lock().unwrap();
+                            if g.stopping {
+                                break;
+                            }
+                            g.conns.insert(index, conn.clone());
+                            g.active.fetch_add(1, Ordering::SeqCst);
+                            let worker = inner.clone();
+                            if thread::Builder::new()
+                                .spawn(move || {
+                                    serve_conn(&conn, &worker);
+                                    let mut g = worker.lock().unwrap();
+                                    g.conns.remove(&index);
+                                    g.active.fetch_sub(1, Ordering::SeqCst);
+                                    if g.conns.is_empty() {
+                                        g.drained.notify_all();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                g.active.fetch_sub(1, Ordering::SeqCst);
+                                g.failed.fetch_add(1, Ordering::SeqCst);
+                                g.conns.remove(&index);
+                            }
                         }
-                        let active = active.clone();
-                        let failed = inner.lock().unwrap().failed.clone();
-                        let inner2 = inner.clone();
-                    let builder = thread::Builder::new();
-                    let spawned = builder.spawn(move || {
-                        active.fetch_add(1, Ordering::SeqCst);
-                        serve_conn(&conn, &inner2);
-                        active.fetch_sub(1, Ordering::SeqCst);
-                    });
-                    if spawned.is_err() {
-                        // Thread spawn denied (commit / thread limit); record the
-                        // failure instead of panicking and crashing the whole
-                        // server, and drop the socket so the peer sees EOF.
-                        failed.fetch_add(1, Ordering::SeqCst);
-                        let mut g = inner.lock().unwrap();
-                        g.conns.remove(&(next - 1));
-                    }
-                    }
-                    Err(_) => {
-                        if inner.lock().unwrap().stopping {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(1));
+                        Err(_) => thread::sleep(Duration::from_millis(1)),
                     }
                 }
-            }
-        });
+            })
+            .map_err(|e| e.to_string())?;
+        owner.lock().unwrap().acceptor = Some(acceptor);
         Ok(())
     }
 
@@ -153,16 +167,24 @@ impl ServerRegistry {
             g.listener.take();
         }
         let start = Instant::now();
-        let deadline = start + Duration::from_millis(drain_ms.max(0) as u64);
-        while inner.lock().unwrap().active.load(Ordering::SeqCst) > 0
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(1));
+        let acceptor = inner.lock().unwrap().acceptor.take();
+        if let Some(handle) = acceptor {
+            let _ = handle.join();
         }
-        {
-            let mut g = inner.lock().unwrap();
-            g.conns.clear();
+        let timeout = Duration::from_millis(drain_ms.max(0) as u64);
+        let g = inner.lock().unwrap();
+        let drained = g.drained.clone();
+        let (g, _) = drained.wait_timeout_while(
+            g, timeout.saturating_sub(start.elapsed()), |s| !s.conns.is_empty()
+        ).unwrap();
+        #[cfg(windows)]
+        g.forced.store(true, Ordering::Release);
+        for stream in g.conns.values() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        // The worker owns removal. Do not return a stale active count or
+        // release the registry while its workers are still unregistering.
+        drop(drained.wait_while(g, |s| !s.conns.is_empty()).unwrap());
         Ok(start.elapsed().as_micros() as i64)
     }
 
@@ -231,26 +253,66 @@ pub fn unpack_i64(buf: &[u8]) -> i64 {
     i64::from_le_bytes(buf[0..8].try_into().unwrap())
 }
 
-fn read_exact(stream: &std::net::TcpStream, buf: &mut [u8]) -> Result<(), String> {
-    let mut s = stream.try_clone().map_err(|e| e.to_string())?;
-    let mut read = 0;
-    while read < buf.len() {
-        match s.read(&mut buf[read..]) {
-            Ok(0) => return Err("connection closed".to_string()),
-            Ok(n) => read += n,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Ok(())
+// On Winsock, shutdown alone does not cancel an already blocking recv.
+// Keep frame progress in read_exact/write_all and poll only on WouldBlock.
+struct RpcIo<'a> {
+    stream: &'a std::net::TcpStream,
+    #[cfg(windows)]
+    forced: &'a AtomicBool,
 }
 
-fn write_frame(stream: &std::net::TcpStream, payload: &[u8]) -> Result<(), String> {
-    let mut s = stream.try_clone().map_err(|e| e.to_string())?;
-    let header = (payload.len() as u32).to_le_bytes();
-    s.write_all(&header).map_err(|e| e.to_string())?;
-    s.write_all(payload).map_err(|e| e.to_string())?;
-    s.flush().map_err(|e| e.to_string())?;
-    Ok(())
+impl RpcIo<'_> {
+    #[cfg(windows)]
+    fn retry<F>(&self, writing: bool, mut io: F) -> std::io::Result<usize>
+    where
+        F: FnMut(&mut &std::net::TcpStream) -> std::io::Result<usize>,
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[repr(C)]
+        struct PollFd { socket: usize, events: i16, revents: i16 }
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn WSAPoll(fds: *mut PollFd, count: u32, timeout_ms: i32) -> i32;
+        }
+        let mut fd = PollFd {
+            socket: self.stream.as_raw_socket() as usize,
+            events: if writing { 0x0010 } else { 0x0100 }, // POLLWRNORM / POLLRDNORM
+            revents: 0,
+        };
+        let mut stream = self.stream;
+        while !self.forced.load(Ordering::Acquire) {
+            match io(&mut stream) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                result => return result,
+            }
+            // SAFETY: one initialized WSAPOLLFD, borrowed socket remains
+            // alive, and the synchronous call does not retain the pointer.
+            if unsafe { WSAPoll(&mut fd, 1, 20) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Err(std::io::ErrorKind::ConnectionAborted.into())
+    }
+}
+
+impl Read for RpcIo<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(windows)]
+        { self.retry(false, |s| s.read(dst)) }
+        #[cfg(not(windows))]
+        { self.stream.read(dst) }
+    }
+}
+
+impl Write for RpcIo<'_> {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> {
+        #[cfg(windows)]
+        { self.retry(true, |s| s.write(src)) }
+        #[cfg(not(windows))]
+        { self.stream.write(src) }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { self.stream.flush() }
 }
 
 fn dispatch(mode: &str, payload: &[u8]) -> Vec<u8> {
@@ -261,29 +323,39 @@ fn dispatch(mode: &str, payload: &[u8]) -> Vec<u8> {
             }
             let a = i64::from_le_bytes(payload[0..8].try_into().unwrap());
             let b = i64::from_le_bytes(payload[8..16].try_into().unwrap());
-            (a + b).to_le_bytes().to_vec()
+            a.wrapping_add(b).to_le_bytes().to_vec()
         }
         _ => payload.to_vec(),
     }
 }
 
 fn serve_conn(conn: &Arc<std::net::TcpStream>, inner: &Arc<Mutex<ServerInner>>) {
-    let mode = inner.lock().unwrap().mode.clone();
+    let state = inner.lock().unwrap();
+    let mode = state.mode.clone();
+    #[cfg(windows)]
+    let forced = state.forced.clone();
+    drop(state);
+    let mut stream = RpcIo {
+        stream: conn,
+        #[cfg(windows)]
+        forced: &forced,
+    };
     let mut len_buf = [0u8; 4];
     loop {
-        if read_exact(conn, &mut len_buf).is_err() {
+        if stream.read_exact(&mut len_buf).is_err() {
             break;
         }
         let n = u32::from_le_bytes(len_buf) as usize;
-        if n == 0 {
+        if n == 0 || n > 16 * 1024 * 1024 {
             break;
         }
         let mut payload = vec![0u8; n];
-        if read_exact(conn, &mut payload).is_err() {
+        if stream.read_exact(&mut payload).is_err() {
             break;
         }
         let reply = dispatch(&mode, &payload);
-        if write_frame(conn, &reply).is_err() {
+        let header = (reply.len() as u32).to_le_bytes();
+        if stream.write_all(&header).is_err() || stream.write_all(&reply).is_err() {
             break;
         }
     }
@@ -291,11 +363,8 @@ fn serve_conn(conn: &Arc<std::net::TcpStream>, inner: &Arc<Mutex<ServerInner>>) 
 
 impl Drop for ServerRegistry {
     fn drop(&mut self) {
-        for inner in self.servers.values() {
-            if let Ok(mut g) = inner.lock() {
-                g.stopping = true;
-                g.conns.clear();
-            }
+        for id in self.servers.keys().copied().collect::<Vec<_>>() {
+            let _ = self.shutdown(id, 0);
         }
     }
 }

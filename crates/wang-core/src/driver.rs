@@ -41,6 +41,48 @@ pub fn build(path: &Path) -> Result<Build, Vec<Diagnostic>> {
 
 pub fn build_project(project: &Project, profile: Option<&str>) -> Result<Build, Vec<Diagnostic>> {
     let loaded = loader::load(project, profile)?;
+    check_loaded(project, profile, loaded)
+}
+
+/// Only the entry is a script. All imports follow the regular module loader
+/// (including manifest dependencies and module policy).
+pub fn build_script(
+    project: &Project,
+    profile: Option<&str>,
+    text: String,
+    input: parser::ScriptInput,
+) -> Result<(Build, parser::ScriptEntry), Vec<Diagnostic>> {
+    let source = SourceFile::new(project.entry.clone(), text);
+    let (ast, entry, diagnostics) = parser::parse_script(source.clone(), input);
+    if crate::source::has_errors(&diagnostics) { return Err(diagnostics); }
+    let loaded = loader::load_inner(project, profile, Some((source, ast)))?;
+    let build = check_loaded(project, profile, loaded)?;
+    if entry == parser::ScriptEntry::ExplicitMain {
+        let program = &build.program;
+        let Some(main) = program.main_key().and_then(|key| program.functions.get(&key)) else {
+            return Err(vec![Diagnostic::error_plain("no `fn main()` found in the entry module")]);
+        };
+        let valid = match main.params.as_slice() {
+            [] => true,
+            [(_, crate::Type::Array(element))] => **element == crate::Type::Str,
+            _ => false,
+        };
+        if !valid {
+            return Err(vec![Diagnostic::error(
+                Some(program.modules[program.entry].source.clone()),
+                main.span,
+                "`main` must take zero parameters or one `[string]` parameter",
+            )]);
+        }
+    }
+    Ok((build, entry))
+}
+
+fn check_loaded(
+    project: &Project,
+    profile: Option<&str>,
+    loaded: loader::LoadedProject,
+) -> Result<Build, Vec<Diagnostic>> {
     let files = loaded.files.clone();
     let root = loaded.root.clone();
     let name = loaded.manifest.package.name.clone();
@@ -79,13 +121,10 @@ pub fn build_sources_with_links(
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     let mut available = HashMap::new();
     for (name, source) in sources {
-        available.insert(normalize_name(name), source.clone());
-    }
-    for package in crate::builtin_packages::all() {
-        available.insert(package.name.to_string(), package.source.to_string());
+        available.insert(normalize_name(name), source.as_str());
     }
     let entry_name = normalize_name(entry_name);
-    if !available.contains_key(&entry_name) {
+    if !available.contains_key(&entry_name) && crate::builtin_packages::lookup(&entry_name).is_none() {
         return Err(vec![Diagnostic::error_plain(format!(
             "bundle is missing entry `{}`",
             entry_name
@@ -100,7 +139,7 @@ pub fn build_sources_with_links(
 
     fn load(
         name: &str,
-        available: &HashMap<String, String>,
+        available: &HashMap<String, &str>,
         links: &HashMap<(String, String), String>,
         modules: &mut Vec<ModuleUnit>,
         ids: &mut HashMap<String, usize>,
@@ -110,14 +149,20 @@ pub fn build_sources_with_links(
         if let Some(&id) = ids.get(name) {
             return Some(id);
         }
-        let Some(text) = available.get(name) else {
-            diagnostics.push(Diagnostic::error_plain(format!(
-                "cannot load `{}`: not present in the bundle",
-                name
-            )));
-            return None;
+        // Preserve the embedded package's precedence for bare package keys.
+        // Archive links have already mapped the import to its actual file.
+        let text = match (crate::builtin_packages::lookup(name), available.get(name)) {
+            (Some(package), _) => package.source,
+            (_, Some(&source)) => source,
+            _ => {
+                diagnostics.push(Diagnostic::error_plain(format!(
+                    "cannot load `{}`: not present in the bundle",
+                    name
+                )));
+                return None;
+            }
         };
-        let source = SourceFile::new(PathBuf::from(name), text.clone());
+        let source = SourceFile::new(PathBuf::from(name), text);
         let module_name = name.to_string();
         let source_for_errors = source.clone();
         let (ast, mut parse_diagnostics) = parser::parse_file(source.clone());

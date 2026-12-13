@@ -1,5 +1,7 @@
 # io — 句柄/流 IO 门面
 
+> Windows x64 Cranelift 已接入 `Sys.FsSeek`，文件句柄往返测试通过。包函数和 `Io.*` 内建不等价，后者需按操作核验。
+
 `io` 是内置官方包，`import io;` 不需要 `wang.toml` 依赖。它叠在沙箱化 `fs` 包所用的同一套 `sys.*` 原语之上，提供句柄/流式 API、整文件读写、gather/scatter 辅助与轮询 watch 原语。
 
 ## 与 `fs` 的关系（不允许两套语义）
@@ -23,7 +25,7 @@
 | 类型 / 函数 | 签名 | 说明 |
 |---|---|---|
 | `open` | `(path: string, mode: string) -> Handle` | `mode`：`r` 读、`w` 截断写、`a` 追加、`rw` 读写 |
-| `Handle.read` | `(max: int64) -> string` | 读最多 `max` 字节；EOF 返回空串 |
+| `Handle.read` | `(max: int64) -> string` | 请求上限限制到 1 至 1,048,576 字节（含边界）；`max <= 0` 按 1 字节请求；EOF 返回空串 |
 | `Handle.write` | `(data: string) -> int64` | 写一段，返回字节数 |
 | `Handle.seek` | `(offset: int64, whence: int64) -> int64` | 定位；`whence` 0=起点、1=当前、2=末尾；返回新位置 |
 | `Handle.close` | `() -> void` | 关闭句柄 |
@@ -78,7 +80,7 @@
 | 能力 | Windows | Linux | macOS | 备注 |
 |---|---|---|---|---|
 | 句柄 open / read / write / close | ✅ | ✅ | ✅ | 复用 `sys.fs_open_*` / `read_chunk` / `write_chunk` / `close` |
-| `seek`（set / cur / end） | ✅ | ✅ | ✅ | 解释器 `std::io::Seek`；native AOT `SetFilePointerEx` |
+| `seek`（set / cur / end） | ✅ | ✅ | ✅ | 解释器 `std::io::Seek`；Windows x64 native 用 `SetFilePointerEx`，Linux x86_64 hosted native 用 `lseek`；macOS native 待验证 |
 | 整文件读 / 写 | ✅ | ✅ | ✅ | 复用 `Sys.FsReadText` / `write_text` |
 | `writev` 聚合写 | [partial] | [partial] | [partial] | 单写调用点聚合；非 iovec 散射 |
 | `readv` 逐段读 | [partial] | [partial] | [partial] | 逐段 read；非单次 readv |

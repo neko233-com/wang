@@ -22,7 +22,14 @@ pub struct FormatResult {
 /// `wang format --check`; a formatter must never rewrite invalid source.
 pub fn validate_syntax(path: &Path, source: &str) -> Result<(), String> {
     let file = SourceFile::new(path.to_path_buf(), source.to_string());
-    let (_, diagnostics) = parse_file(file);
+    let diagnostics = if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with(".script.wang"))
+    {
+        crate::parser::parse_script(file, crate::parser::ScriptInput::None).2
+    } else {
+        parse_file(file).1
+    };
     if let Some(diagnostic) = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.severity == Severity::Error)
@@ -41,17 +48,22 @@ pub fn format_source(source: &str) -> FormatResult {
     for piece in source.split_inclusive('\n') {
         let (body, eol) = split_eol(piece);
 
+        if out.is_empty() && body.trim_start_matches('\u{feff}').starts_with("#!") {
+            out.push_str(piece);
+            continue;
+        }
+
         if state.at_line_start() {
             // Inside a multiline literal or block comment: preserve exactly.
             out.push_str(body);
             out.push_str(eol);
-            scan_line(body, &mut state);
+            // A delimiter may close mid-line, followed by executable code.
+            indent = indent.saturating_add_signed(scan_line(body, &mut state) as isize);
             previous_blank = false;
             continue;
         }
 
-        let line = body.trim_end_matches([' ', '\t']);
-        let trimmed = line.trim_start_matches([' ', '\t']);
+        let trimmed = body.trim_start_matches([' ', '\t']);
         if trimmed.is_empty() {
             if !previous_blank && !out.is_empty() && !eol.is_empty() {
                 out.push_str(eol);
@@ -66,24 +78,24 @@ pub fn format_source(source: &str) -> FormatResult {
 
         let delta = scan_line(after_closers, &mut state);
         out.push_str(&" ".repeat(indent * 4));
-        out.push_str(trimmed);
+        // On the opening line trailing spaces may already be literal data.
+        out.push_str(if state.at_line_start() {
+            trimmed
+        } else {
+            trimmed.trim_end_matches([' ', '\t'])
+        });
         out.push_str(eol);
 
-        indent = if delta >= 0 {
-            indent.saturating_add(delta as usize)
-        } else {
-            indent.saturating_sub((-delta) as usize)
-        };
+        indent = indent.saturating_add_signed(delta as isize);
     }
 
     let mut text = out;
-    loop {
-        if text.ends_with("\r\n\r\n") {
+    // At most one blank line survived the main loop. Remove only its EOL.
+    if previous_blank {
+        if text.ends_with("\n\r\n") {
             text.truncate(text.len() - 2);
         } else if text.ends_with("\n\n") {
             text.pop();
-        } else {
-            break;
         }
     }
     let changed = text != source;
@@ -113,7 +125,7 @@ fn strip_leading_closers(line: &str) -> (usize, &str) {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ScanState {
-    in_block_comment: bool,
+    block_depth: usize,
     in_string: bool,
     escaped: bool,
     raw_hashes: Option<usize>,
@@ -121,7 +133,7 @@ struct ScanState {
 
 impl ScanState {
     fn at_line_start(&self) -> bool {
-        self.in_block_comment || self.in_string || self.raw_hashes.is_some()
+        self.block_depth != 0 || self.in_string || self.raw_hashes.is_some()
     }
 }
 
@@ -134,9 +146,12 @@ fn scan_line(line: &str, state: &mut ScanState) -> i32 {
     while i < bytes.len() {
         let c = bytes[i] as char;
 
-        if state.in_block_comment {
-            if c == '*' && bytes.get(i + 1) == Some(&b'/') {
-                state.in_block_comment = false;
+        if state.block_depth > 0 {
+            if c == '/' && bytes.get(i + 1) == Some(&b'*') {
+                state.block_depth += 1;
+                i += 2;
+            } else if c == '*' && bytes.get(i + 1) == Some(&b'/') {
+                state.block_depth -= 1;
                 i += 2;
             } else {
                 i += 1;
@@ -180,7 +195,7 @@ fn scan_line(line: &str, state: &mut ScanState) -> i32 {
         match c {
             '/' if bytes.get(i + 1) == Some(&b'/') => break,
             '/' if bytes.get(i + 1) == Some(&b'*') => {
-                state.in_block_comment = true;
+                state.block_depth = 1;
                 i += 2;
             }
             '"' => {

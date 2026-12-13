@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{ImportPath, Item};
+use crate::ast::{ImportPath, Item, ModuleAst};
 use crate::checker::ModuleUnit;
 use crate::manifest::{self, Manifest, Project};
 use crate::parser;
@@ -17,6 +17,14 @@ pub struct LoadedProject {
 }
 
 pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_inner(project, profile, None)
+}
+
+pub(crate) fn load_inner(
+    project: &Project,
+    profile: Option<&str>,
+    script: Option<(std::sync::Arc<SourceFile>, ModuleAst)>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut loader = Loader {
         project,
         modules: Vec::new(),
@@ -29,12 +37,11 @@ pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, V
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     loader.manifests.insert(root.clone(), project.manifest.clone());
     loader.watch(project.root.join("wang.toml"));
-    let entry = loader.load_module(
-        &root,
-        &project.manifest,
-        &project.entry,
-        !project.single_file,
-    );
+    let entry = if let Some((source, ast)) = script {
+        loader.register_module(&root, &project.manifest, source, ast, false)
+    } else {
+        loader.load_module(&root, &project.manifest, &project.entry, !project.single_file)
+    };
     let Some(entry) = entry else {
         if loader.diagnostics.is_empty() {
             loader.diagnostics.push(Diagnostic::error_plain(format!(
@@ -115,22 +122,28 @@ impl<'a> Loader<'a> {
         package_root: &Path,
         manifest: &Manifest,
         path: PathBuf,
-        text: String,
+        text: impl Into<String>,
         is_dep: bool,
     ) -> Option<usize> {
         if let Some(&id) = self.by_path.get(&path) {
             return Some(id);
         }
-        self.watch(path.clone());
-        let source = SourceFile::new(path.clone(), text);
+        let source = SourceFile::new(path, text);
         let (ast, mut diagnostics) = parser::parse_file(source.clone());
-        let has_parse_errors = crate::source::has_errors(&diagnostics);
         self.diagnostics.append(&mut diagnostics);
-        if has_parse_errors {
-            // Still register the module so unrelated imports keep working,
-            // but the loader will fail because diagnostics contain errors.
-        }
+        self.register_module(package_root, manifest, source, ast, is_dep)
+    }
 
+    fn register_module(
+        &mut self,
+        package_root: &Path,
+        manifest: &Manifest,
+        source: std::sync::Arc<SourceFile>,
+        ast: ModuleAst,
+        is_dep: bool,
+    ) -> Option<usize> {
+        let path = source.path.clone();
+        self.watch(path.clone());
         let id = self.modules.len();
         self.modules.push(ModuleUnit {
             id,
@@ -185,13 +198,9 @@ impl<'a> Loader<'a> {
                     (alias, target_id)
                 }
                 ImportPath::Package(name) => {
-                    // Compiler-provided builtin packages bypass the project
-                    // module policy; the gate applies to external packages only.
-                    let is_builtin = crate::builtin_packages::lookup(name).is_some();
-                    if !is_builtin
-                        && !self.project.manifest.modules.is_default()
-                        && !self.project.manifest.modules.is_allowed(name, self.profile)
-                    {
+                    // Authorize the declared package, not its local alias or origin.
+                    // Do this even if another import has already populated by_path.
+                    if !self.project.manifest.modules.is_allowed(name, self.profile) {
                         let allowed = self
                             .project
                             .manifest
@@ -222,7 +231,7 @@ impl<'a> Loader<'a> {
                             package_root,
                             manifest,
                             builtin_path,
-                            package.source.to_string(),
+                            package.source,
                             true,
                         ) else {
                             continue;

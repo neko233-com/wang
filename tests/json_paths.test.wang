@@ -1,0 +1,113 @@
+@test
+fn json_escaped_string_and_paths() {
+    let doc: json = Json.Parse(r#"{"data":[null,{"key":"\u4e2d\ud83d\ude42"}],"label":"first","label":"last"}"#);
+    AssertEq(Json.AsString(Json.Get(doc, "data[1].key")), "中🙂");
+    AssertEq(Json.AsString(Json.Get(doc, "label")), "last");
+    Assert(Json.Has(doc, "data[0]"));
+    Assert(!Json.Has(doc, "data[2]"));
+    Json.Remove(doc, "data[0]");
+    AssertEq(Json.AsString(Json.Get(doc, "data[0].key")), "中🙂");
+}
+
+@test
+fn json_array_format() {
+    let a = Json.Array();
+    Json.Push(a, Json.FromI64(-42));
+    Json.Push(a, Json.FromBool(true));
+    Json.Push(a, Json.Null());
+    AssertEq(Json.Len(a), 3);
+    AssertEq(Json.Stringify(a), "[-42,true,null]");
+    AssertEq(Json.Pretty(a), "[\n  -42,\n  true,\n  null\n]");
+}
+
+fn set_item(root: json) {
+    root.Set("items[ +2 ].id", Json.FromString("A🙂"));
+}
+
+@test
+fn json_shared_root_and_detached_reads() {
+    let root = Json.Null();
+    let alias = root;
+    set_item(alias);
+    AssertEq(root.TypeName(), "object");
+    Assert(root.Has("items[1]"));
+    AssertEq(root.Get("items[1]").TypeName(), "null");
+    AssertEq(root.Get("items.2.id").TypeName(), "null");
+    AssertEq(root.Get("items.2").Get("id").Len(), 2);
+    AssertEq(Len(Json.Get(root, "items[2].id")), 2);
+    let saved = root.Get("items");
+    AssertEq(saved.Keys().Join(","), "0,1,2");
+    saved.Set("[2].id", Json.FromString("changed"));
+    AssertEq(Json.AsString(Json.Get(root, "items[2].id")), "A🙂");
+    Json.Set(root, "", Json.FromI64(7));
+    AssertEq(alias.AsI64(), 7);
+    Assert(alias.AsBool());
+    AssertEq(alias.Len(), 0);
+    AssertEq(alias.Keys().Len(), 0);
+    AssertEq(saved.Get("[2].id").AsString(), "changed");
+    alias.Set("1", Json.FromBool(true));
+    AssertEq(Json.Stringify(root), "[null,true]");
+    Assert(root.Get("[1]").AsBool());
+    root.Set("", Json.Null());
+    AssertEq(alias.AsString(), "");
+}
+
+@test
+fn json_snapshots_on_insertion_and_self_insertion() {
+    let child = Json.Parse(r#"{"items":[1]}"#);
+    let doc = Json.Object();
+    doc.Put("z", child);
+    doc.Set("a", child);
+    let list = Json.Array();
+    list.Push(child);
+    child.Set("items[0]", Json.FromI64(8));
+    doc.Set("z.items[0]", Json.FromI64(9));
+    AssertEq(doc.Get("a.items[0]").AsI64(), 1);
+    AssertEq(list.Get("[0].items[0]").AsI64(), 1);
+    AssertEq(doc.Keys().Join(","), "a,z");
+    AssertEq(doc.Stringify(), r#"{"a":{"items":[1]},"z":{"items":[9]}}"#);
+    let copy = doc.Get("");
+    Assert(copy == doc);
+    copy.Remove("a");
+    Assert(copy != doc);
+    Assert(doc.Has("a"));
+    let self_list = Json.Array();
+    self_list.Push(self_list);
+    AssertEq(self_list.Stringify(), "[[]]");
+    let obj = Json.Object();
+    Json.Put(obj, "literal.key", obj);
+    Assert(!Json.Has(obj, "literal.key"));
+    Json.Set(obj, "history[0]", obj);
+    AssertEq(obj.AsString(), r#"{"history":[{"literal.key":{}}],"literal.key":{}}"#);
+}
+
+@test
+fn json_replace_incompatible_ancestors_and_alias_through_list() {
+    let document = Json.Parse(r#"{"next":false,"name":"old"}"#);
+    let aliases: List<json> = List.New();
+    aliases.Push(document);
+    aliases.Get(0).Set("next[1][0]", Json.FromF64(2.5));
+    AssertEq(document.Get("next[1][0]").AsF64(), 2.5);
+    document.Set("next.current", Json.FromString("ready"));
+    AssertEq(document.Get("next").Keys().Join(","), "current");
+    document.Set("name", Json.FromString("new"));
+    let expected = Json.Parse(r#"{"next":{"current":"ready"},"name":"new"}"#);
+    AssertEq(document, expected);
+    AssertEq(document.Pretty(), Json.Pretty(expected));
+    AssertEq(ToString(document), Json.Stringify(expected));
+    document.Set("", document);
+    AssertEq(aliases.Get(0).Stringify(), expected.Stringify());
+}
+
+pub fn verify_paths() {
+    json_escaped_string_and_paths();
+    json_array_format();
+    json_shared_root_and_detached_reads();
+    json_snapshots_on_insertion_and_self_insertion();
+    json_replace_incompatible_ancestors_and_alias_through_list();
+}
+
+fn main() {
+    verify_paths();
+    Io.Println("json paths ok");
+}

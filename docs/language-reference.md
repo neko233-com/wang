@@ -7,6 +7,10 @@
 > 源码依据：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`types.rs`、`checker.rs`、`interp.rs`。
 > 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
 
+## 脚本入口 [implemented]
+
+`wang script` 允许在入口文件直接写语句。完整语句可在换行、右花括号或文件末尾省略分号。未写脚本级 return 时，末尾未以分号结束的表达式回显非 void 结果；有 return 时按整数退出码处理。隐式入口提供 `args: [string]`，逐行模式还提供 `line: string`、`lineNo: int`。普通模块不变。返回 any 时保留表达式的实际计算类型，避免整数、浮点算式被当作无类型运算。示例和边界见 [Wang Script](script.md)。
+
 ## 1. 文件与包
 
 一个 Wang 程序由一个入口文件和若干被导入的模块组成。
@@ -139,6 +143,7 @@ let shader = r"vec3 p = position;";
 | `int` `int8` `int16` `int32` `int64` | 有符号整数；`int` 为 64 位 |
 | `uint` `uint8` `uint16` `uint32` `uint64` | 无符号整数；`uint` 为 64 位 |
 | `byte` | `uint8` 的别名 |
+| `byte[]` / `bytes` | 可变字节缓冲，按引用传递；不是普通数组 `[byte]`。只有 byte 支持后缀空方括号。见 [binary](binary.md) |
 | `rune` | `int32` 的别名，表示 Unicode 码点 |
 | `float` `float32` `float64` | 浮点；`float` 为 64 位 |
 | `string` | UTF-8 字符串 |
@@ -270,7 +275,19 @@ fn main() {
 - `List<T>` / `[T]` 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
 - 读取面：`len/get/contains/join/where/map/any/all/count/first` 与索引 `values[i]`。
 - `push/pop/set/insert/remove/clear` 在只读类型上直接编译错误：`mutates a ReadOnlyList`。
-- `ReadOnlyMap` 保留 `len/get/get_or/has/keys/values`；`ReadOnlySet` 保留 `len/has/values`。
+- `Map<K, V>` 可直接赋给相同键值类型的 `ReadOnlyMap<K, V>`，保留 `Len/Get/GetOr/Has/Keys/Values`。`Set<T>` 可赋给同元素类型的 `ReadOnlySet<T>`，保留 `Len/Has/Values`。这两种视图共享原容器，不允许反向赋值或写入。
+- `Map.GetOr(key, fallback)` 仅在键不存在时返回默认值；值为零、空串或 false 仍算命中。`Map.Keys()`、`Map.Values()` 和 `Set.Values()` 按插入顺序生成独立的浅快照，不随原容器增删而改变。`Clear()` 清空原集合，保留可用句柄和别名，队列重新入队仍按 FIFO 读取。
+
+```wang
+let m: Map<string, int> = Map.New();
+m.Set("a", 0);
+let view: ReadOnlyMap<string, int> = m;
+let saved = view.Values();
+AssertEq(view.GetOr("a", 9), 0);
+m.Clear();
+AssertEq(view.GetOr("a", 9), 9);
+AssertEq(saved[0], 0);
+```
 - 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
 
 ### 4.7 没有 `enum` 时怎么表达"固定几个选项"
@@ -512,6 +529,8 @@ y %= 2;
 
 赋值目标可以是局部变量、字段（`self.hp += amount`）或索引位置。
 
+普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。这个赋值规则不描述需要先读旧值的复合赋值。
+
 ### 6.3 条件 `if` / `else`
 
 ```wang
@@ -598,6 +617,7 @@ let b = !true;
 算术 `+ - * / %`；相等 `== !=`；比较 `< <= > >=`；逻辑 `&& ||`。
 
 - 整数与浮点不能直接混算，需显式转换；有符号与无符号不能直接混算（检查期报错并提示加 cast）。
+- `int` / `int64` 的加、减、乘和取负按 64 位补码回绕，比较不经浮点转换。整数除法向零截断，非零余数与被除数同号。最小值 `-9223372036854775808` 除以 `-1` 回绕为最小值，余数为 0。除数为 0 时，除法与取余都报运行期错误 `division by zero`。
 - `+` 可用于字符串拼接。
 
 ### 7.4 调用、字段、索引
@@ -801,7 +821,7 @@ fn main() {
 | `Channel.Unlimited()` | 近似无界（容量 1,000,000） |
 | `Channel.Rendezvous()` | 当前按容量 1 实现，不是严格同步交接 |
 | `send(v)` / `sendBlocking(v)` | 队列满时阻塞，直到可写或被取消 |
-| `trySend(v) -> bool` | 不阻塞；失败返回 `false` |
+| `TrySend(v) -> bool` | 不等待空位；成功时恰好入队一次并返回 `true`；已满或已关闭时返回 `false`，不改变队列 |
 | `receive()` / `recv()` | 队列空时阻塞；关闭且空时报错 |
 | `tryReceive()` / `tryRecv()` | 不阻塞；无数据返回 `void` |
 | `receiveOr(fallback)` | 无数据时返回默认值 |
@@ -916,6 +936,8 @@ error: `await` is only allowed inside an `async fn`
 设计参照：C# ETTask、Rust Future；目标是无 GC、可池化、零分配的异步模型，对后端热更友好。
 
 ## 14. 测试与任务运行器（基础）
+
+在 `@test` 函数前可加一个 `@platform("windows")`、`@platform("linux")` 或 `@platform("macos")`。不匹配宿主时，解释器报告 `skipped`，native 与 `@skip` 一样不生成该测试入口。文件仍参与检查；平台拼写错误、重复注解均为测试错误。`--strict` 仍要求至少一个用例实际执行。
 
 - **`wang test`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：收集挂 `@test` 注解的函数，按 `-j/--jobs` 并发执行。
   - 探测命令：`target\debug\wang.exe test examples\tests.wang -j 2`

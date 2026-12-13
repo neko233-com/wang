@@ -324,3 +324,86 @@ native MUST 在入口前初始化模块全局槽，函数间共享顶层变量�
   - 性能：256 项查表、100 万次 `table.get(k % 256)`，debug 构建解释器 `acc=127500000 ms=4274`，native `acc=127500000 ms=4`（同一 acc 证明读到的是持久表，不是每次新建空容器）。
 - 回归：`crates/wang-core/stdlib/tests/global.test.wang::mutable_global_persists_across_calls`、`container_global_shared_across_functions`，解释器与 `--native` 均通过。
 - 边界：`hot` 全局在模块重载时保留旧值的语义属解释器热更路径；native 单进程一次性装载，未实现按模块增量替换。initializer 引用尚未求值的后置全局时，顺序与解释器排序口径一致。
+
+### Requirement: Windows-cpp-paths — MSVC 产物路径
+编译器 MUST 将 -o 中的正斜杠转为 Windows 路径分隔符，再启动批处理。不得破坏 UNC 或把扩展路径前缀传给工具链。
+
+#### Scenario: 相对输出目录
+- **WHEN** 在 Windows 执行 build-cpp examples/hello.wang -o build/app
+- **THEN** 生成 build/app/hello.exe，不把 build 作为命令解析。
+
+### Requirement: R18-signed-boundaries — 有符号 64 位整数边界
+原生后端 MUST 对 int/int64 表达式按解释器的 64 位补码回绕，使用精确整数比较，不得触发宿主除法异常。
+
+#### Scenario: 溢出与精确比较
+- **WHEN** m 为 -9223372036854775808
+- **THEN** m / -1、-m 和 m * -1 均为 m，m % -1 为 0，且 m < m + 1，m != m + 1。
+
+#### Scenario: 除数为零
+- **WHEN** 执行整数除法或取余且除数为零
+- **THEN** 报告 division by zero；独立程序输出诊断到 stderr 并退出 1，native 测试记录失败而非终止整个测试进程。
+
+### Requirement: R-bootstrap-parity — 缓冲消费者的 AOT 一致性
+宿主 Cranelift 与 wang2cpp MUST 与 VM 一致：普通字段及下标赋值先求右侧值，再按顺序求接收者和下标；方法调用先求接收者再求实参。wang2cpp 的字符串 Len、Substr、IndexOf 与空分隔符 Split 按 Unicode 标量而非 UTF-8 字节处理。
+
+#### Scenario: 有副作用的下标和多字节文本
+- **WHEN** 以记录调用次序的方法作为缓冲区、下标、右侧值，并在汉字、补充平面字符之后取子串和索引
+- **THEN** 普通赋值记录 312，显式 Set 记录 123，第三个字符的索引为 2，所有后端结果一致。
+
+#### Scenario: 子串参数无效
+- **WHEN** 宿主执行 Substr 且起点或长度为负数，或起点大于字符总数
+- **THEN** VM、Cranelift、wang2cpp MUST 报相同原因并以非零码退出，不得返回自动纠正的子串；起点等于字符总数合法，超长截到末尾。
+
+### Requirement: R-array-parity — 数组、列表与自举消费者
+Cranelift 与 wang2cpp MUST 支持字符串数组 Join 操作，浮点和布尔元素的 Pop 与 Remove 恢复实际类型。数组和列表的越界读写、Insert、Remove 及空 Pop 不得用零值或无操作代替运行时错误。
+
+#### Scenario: 删除元素与数组连接
+- **WHEN** 字符串 Split 后 Join，或取出浮点数及布尔元素
+- **THEN** native 及 C++ 产物与解释器一致，不退回 VM。
+
+#### Scenario: 无效索引拒绝
+- **WHEN** 下标越界、在长度以外插入、取空集合尾项
+- **THEN** 各后端非零退出，并报告越界或空集合。
+
+### Requirement: Native UTF-8 string ordering
+Freestanding Windows native comparisons SHALL order strings lexicographically by unsigned UTF-8 bytes and then length, including embedded zero bytes, like the interpreter and hosted runtime.
+
+#### Scenario: Comparing multilingual strings
+- **WHEN** a native program compares "本" with "z", a prefix with a longer string, and two strings differing after an embedded zero
+- **THEN** all three comparisons agree with the interpreter
+
+### Requirement: Empty string replacement parity
+The native and C++ backends MUST follow the interpreter for string.Replace with an empty search string: insert the replacement at both ends and between Unicode scalars without a second pass over inserted text.
+
+#### Scenario: Supplementary character and empty source
+- **WHEN** replacing the empty string with ":" in "中🙂" or in an empty string
+- **THEN** the results are ":中:🙂:" and ":", respectively.
+
+### Requirement: C++ JSON strings and removal
+The C++ backend MUST reject malformed escapes, isolated UTF-16 surrogates, incomplete numbers, trailing input and excessive nesting. It MUST decode Unicode escapes to UTF-8, escape control characters on serialization, preserve the difference between missing keys and explicit null, and implement Json.Remove on paths containing object keys or array positions.
+
+#### Scenario: Escaped key and array removal
+- **WHEN** a program reads a string containing a BMP escape and a surrogate pair, removes the preceding null element and looks it up again
+- **THEN** the value matches the VM at its new position and no placeholder is substituted.
+
+### Requirement: R12-pe-unwind — 运行时可达性与异常表
+Windows 自链 MUST 识别 COFF 关联 COMDAT，保留存活代码所属的 .pdata 与所引用的 .xdata。不得将未使用函数的展开记录作为独立的代码根。保留记录按 BeginAddress 排序并由 PE 异常目录指向有效字节，不含对齐填充。关联节索引越界或有效重定位引用无效节时拒绝链接。
+
+#### Scenario: 死代码在存活代码之前
+- **WHEN** 两个分节函数各有展开记录，但前一个不可达
+- **THEN** 后一个的展开信息仍指向布局后的正确代码与数据，表中无前一个函数记录。
+
+### Requirement: Extended relocation counts in Windows x64 COFF
+The native linker SHALL consume COFF input sections with more than 65,535 relocations without truncation, without interpreting the overflow marker as a symbol reference, and without changing project source, API or the PE image base.
+
+#### Scenario: Large section
+- **WHEN** a section sets IMAGE_SCN_LNK_NRELOC_OVFL and NumberOfRelocations is 0xffff
+- **THEN** read the 32-bit total record count from the first record, skip that record and retain every real relocation in order
+
+#### Scenario: Legacy section
+- **WHEN** the flag is clear
+- **THEN** use the ordinary count, including 0xffff, without skipping the first record
+
+#### Scenario: Invalid extended table
+- **WHEN** the marker is truncated, inconsistent or extends past the object
+- **THEN** fail with an object and section diagnostic before allocating the claimed relocation vector

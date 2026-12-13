@@ -8,6 +8,14 @@ use crate::driver::Build;
 use crate::types::Type;
 
 const RUNTIME: &str = include_str!("wang2cpp_runtime.hpp");
+const FS_RUNTIME: &str = include_str!("wang2cpp_fs.hpp");
+const OS_RUNTIME: &str = include_str!("wang2cpp_os.hpp");
+
+// Use the same dispatch table for call emission and runtime inclusion.
+const SYS_BRIDGES: [(&str, &str, &str); 2] = [
+    ("Sys.Fs", "w_fs_builtin", FS_RUNTIME),
+    ("Sys.Os", "w_os_builtin", OS_RUNTIME),
+];
 
 /// Packaging profile for a native build.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -180,8 +188,18 @@ fn copy_host_runtime(dir: &Path) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn plain_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
+    let text = path.to_string_lossy().replace('/', r"\");
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+#[test]
+fn msvc_paths_normalize_separators_and_preserve_unc() {
+    assert_eq!(plain_path(Path::new("build/app")), r"build\app");
+    assert_eq!(plain_path(Path::new(r"\\?\UNC\host\share")), r"\\host\share");
+    assert_eq!(plain_path(Path::new(r"\\?\C:\space here")), r"C:\space here");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -293,8 +311,8 @@ fn cpp_zero_value(ty: &Type) -> &'static str {
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => "WValue::integer(0)",
         Type::Float(_) | Type::LitFloat(_) => "WValue::floating(0.0)",
         Type::Str => "WValue::str(\"\")",
-        Type::Json
-        | Type::Array(_)
+        Type::Json => "w_json_root(WValue::nil())",
+        Type::Array(_)
         | Type::List(_)
         | Type::Map(_, _)
         | Type::Set(_)
@@ -347,6 +365,14 @@ pub fn generate_with_plugins(program: &CheckedProject, plugins: bool) -> Result<
 impl<'a> Gen<'a> {
     fn emit(&mut self) -> Result<(), String> {
         self.out.push_str(RUNTIME);
+        for (prefix, _, bridge) in SYS_BRIDGES {
+            if self.program.resolutions.iter().any(|res| {
+                matches!(res, Res::Builtin { name } if name.starts_with(prefix))
+            }) {
+                self.out.push('\n');
+                self.out.push_str(bridge);
+            }
+        }
         self.out.push_str("\nusing namespace wang;\n\n");
         self.metadata()?;
 
@@ -766,7 +792,7 @@ static int wang_plugin_bootstrap() {
 "#,
             );
         }
-        self.out.push_str("\nint main(int argc, char** argv) {\n");
+        self.out.push_str("\n#ifdef _MSC_VER\nint wmain(int argc, wchar_t** argv) {\n#else\nint main(int argc, char** argv) {\n#endif\n");
         self.out.push_str("    w_register_interfaces();\n");
         self.out.push_str("    w_register_readonly_fields();\n");
         if self.plugins {
@@ -774,8 +800,8 @@ static int wang_plugin_bootstrap() {
                 .push_str("    int plugin = wang_plugin_bootstrap();\n");
             self.out.push_str("    if (plugin >= 0) return plugin;\n");
         }
-        self.out.push_str("    w_set_args(argc, argv);\n");
         self.out.push_str("    try {\n");
+        self.out.push_str("        w_set_args(argc, argv);\n");
         self.out.push_str("        w_init_globals();\n");
         let _ = writeln!(
             self.out,
@@ -887,11 +913,8 @@ static int wang_plugin_bootstrap() {
                         if *op == AssignOp::Set {
                             let _ = writeln!(
                                 self.out,
-                                "{}w_field_set_checked({}, {}, {});",
-                                pad,
-                                object,
-                                cpp_string(name),
-                                rhs
+                                "{pad}{{ WValue wang_rhs = {rhs}; w_field_set_checked({object}, {}, wang_rhs); }}",
+                                cpp_string(name)
                             );
                         } else {
                             let _ = writeln!(
@@ -913,8 +936,7 @@ static int wang_plugin_bootstrap() {
                         if *op == AssignOp::Set {
                             let _ = writeln!(
                                 self.out,
-                                "{}w_index_set({}, {}, {});",
-                                pad, object, at, rhs
+                                "{pad}{{ WValue wang_rhs = {rhs}; WValue wang_base = {object}; w_index_set(wang_base, {at}, wang_rhs); }}"
                             );
                         } else {
                             let _ = writeln!(
@@ -1195,16 +1217,32 @@ static int wang_plugin_bootstrap() {
                     }
                 }
                 let values = self.args(args)?;
-                Ok(format!(
-                    "w_builtin({}, {{{}}})",
+                let dispatch = SYS_BRIDGES.into_iter()
+                    .find_map(|(prefix, function, _)| name.starts_with(prefix).then_some(function))
+                    .unwrap_or("w_builtin");
+                let result = format!(
+                    "{dispatch}({}, {{{}}})",
                     cpp_string(&name),
                     values
-                ))
+                );
+                if self.program.types.get(call_id as usize) == Some(&Type::Json) {
+                    Ok(format!("w_json_root({result})"))
+                } else {
+                    Ok(result)
+                }
             }
             Res::Method { name } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
                     return Err("invalid method call".to_string());
                 };
+                if self.program.types.get(base.id as usize) == Some(&Type::Json) {
+                    let method = if name == "TypeName" { "Type" } else { name.as_str() };
+                    let receiver = self.expr(base)?;
+                    let values = self.args(args)?;
+                    let tail = if values.is_empty() { String::new() } else { format!(", {values}") };
+                    let call = format!("w_builtin(\"Json.{method}\", {{{receiver}{tail}}})");
+                    return Ok(if method == "Get" { format!("w_json_root({call})") } else { call });
+                }
                 if matches!(
                     name.as_str(),
                     "Where" | "Map" | "Any" | "All" | "Count" | "First"
@@ -1215,12 +1253,14 @@ static int wang_plugin_bootstrap() {
                 }
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
-                Ok(format!(
-                    "w_method({}, {}, {{{}}})",
-                    receiver,
-                    cpp_string(&name),
-                    values
-                ))
+                // C++ call arguments have unspecified order; the braced list
+                // orders the arguments, but the receiver must precede it.
+                let key = cpp_string(&name);
+                if args.is_empty() {
+                    Ok(format!("w_method({receiver}, {key}, {{}})"))
+                } else {
+                    Ok(format!("([&]() {{ WValue wang_recv = {receiver}; return w_method(wang_recv, {key}, {{{values}}}); }}())"))
+                }
             }
             Res::Extension { module, name } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
@@ -1259,10 +1299,8 @@ static int wang_plugin_bootstrap() {
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
                 Ok(format!(
-                    "{}({}, {{{}}})",
-                    interface_helper(&interface, &method),
-                    receiver,
-                    values
+                    "([&]() {{ WValue wang_recv = {receiver}; return {}(wang_recv, {{{values}}}); }}())",
+                    interface_helper(&interface, &method)
                 ))
             }
             _ => Err(format!(
@@ -1295,8 +1333,9 @@ static int wang_plugin_bootstrap() {
             ExprKind::Int(v) => format!("WValue::integer({})", v),
             ExprKind::Float(v) => format!("WValue::floating({:?})", v),
             ExprKind::Bool(v) => format!("WValue::boolean({})", v),
-            ExprKind::BytesLit(_) => {
-                return Err("byte[] literal is not supported by the C++ backend".to_string())
+            ExprKind::BytesLit(bytes) => {
+                let hex: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
+                format!("WValue::bytes(w_hex_decode(\"{hex}\"))")
             }
             ExprKind::Str(segments) => {
                 if segments.len() == 1 {
@@ -1361,7 +1400,7 @@ static int wang_plugin_bootstrap() {
             ExprKind::Index { base, index } => {
                 let object = self.expr(base)?;
                 let at = self.expr(index)?;
-                format!("w_index({}, {})", object, at)
+                format!("([&]() {{ WValue wang_base = {object}; return w_index(wang_base, {at}); }}())")
             }
             ExprKind::Array(items) => {
                 let values = self.args(items)?;

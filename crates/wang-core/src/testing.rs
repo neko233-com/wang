@@ -3,11 +3,27 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::driver::{build_project, Build};
-use crate::manifest::Project;
 use crate::host::BufferHost;
+use crate::manifest::Project;
 use crate::source::render_diagnostics;
 use crate::value::Value;
 use crate::Vm;
+
+// A VM has private globals but the OS working directory belongs to the
+// process. A file resolving Sys.OsSetCwd (including via imports) must run
+// exclusively against both execution and loading of other test files.
+static CWD: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+struct RestoreCwd(PathBuf);
+impl Drop for RestoreCwd {
+    fn drop(&mut self) {
+        if let Err(e) = std::env::set_current_dir(&self.0) {
+            if !std::thread::panicking() {
+                panic!("cannot restore test working directory: {e}");
+            }
+        }
+    }
+}
 
 struct TestCase {
     name: String,
@@ -64,7 +80,8 @@ pub fn discover_test_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     }
     let mut out = Vec::new();
     walk_dir(root, &mut out)?;
-    out.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
+    // Compare path components, not platform-specific slash bytes.
+    out.sort();
     out.dedup();
     Ok(out)
 }
@@ -75,7 +92,13 @@ pub fn regular_entry(entry: &std::fs::DirEntry) -> Result<Option<std::fs::FileTy
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if entry.metadata().map_err(|e| e.to_string())?.file_attributes() & 0x400 != 0 {
+        if entry
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .file_attributes()
+            & 0x400
+            != 0
+        {
             return Ok(None);
         }
     }
@@ -88,7 +111,9 @@ fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("directory entry error: {e}"))?;
         let path = entry.path();
-        let Some(kind) = regular_entry(&entry)? else { continue };
+        let Some(kind) = regular_entry(&entry)? else {
+            continue;
+        };
         if kind.is_dir() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if skipped_dir(&name) {
@@ -120,11 +145,17 @@ pub struct TestOptions<'a> {
 
 pub fn group_name(root: &Path, file: &Path) -> String {
     let label = if root == file {
-        file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        file.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     } else {
         relative_label(root, file)
     };
-    label.strip_suffix(".test.wang").unwrap_or(&label).to_owned()
+    label
+        .strip_suffix(".test.wang")
+        .unwrap_or(&label)
+        .to_owned()
 }
 
 pub fn selected_files(root: &Path, group: Option<&str>) -> Result<Vec<PathBuf>, String> {
@@ -149,6 +180,63 @@ pub fn build_test(path: &Path, profile: Option<&str>) -> Result<Build, String> {
     build_project(&project, profile).map_err(|diags| render_diagnostics(&diags))
 }
 
+/// Host selection is shared by VM execution and native test root discovery.
+pub fn test_platform_matches(name: &str, annotations: &[crate::ast::Annotation]) -> Result<bool, String> {
+    use crate::ast::{AnnoArg, AnnoValue};
+    let mut platforms = annotations.iter().filter(|a| a.name == "platform");
+    let Some(platform) = platforms.next() else { return Ok(true) };
+    if platforms.next().is_some() {
+        return Err(format!("test {name}: duplicate @platform"));
+    }
+    match platform.args.as_slice() {
+        [AnnoArg::Pos(AnnoValue::Str(os))] if matches!(os.as_str(), "windows" | "linux" | "macos") => {
+            Ok(os == std::env::consts::OS)
+        }
+        _ => Err(format!("test {name}: @platform expects one of: windows, linux, macos")),
+    }
+}
+
+/// Bounded file-level work queue shared with native. Drain every worker even
+/// after a panic. The caller prints reports in discovery order, not finish order.
+pub fn parallel_files<T: Send>(
+    files: &[PathBuf],
+    jobs: usize,
+    run: impl Fn(&Path) -> T + Sync,
+) -> Result<Vec<(usize, T)>, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let mut reports = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..jobs.clamp(1, 256).min(files.len()) {
+            workers.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        let mut batch = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(file) = files.get(index) else { break };
+                            batch.push((index, run(file)));
+                        }
+                        batch
+                    })
+                    .map_err(|e| format!("cannot spawn test worker: {e}"))?,
+            );
+        }
+        let mut reports = Vec::with_capacity(files.len());
+        for worker in workers {
+            if let Ok(batch) = worker.join() {
+                reports.extend(batch);
+            }
+        }
+        if reports.len() != files.len() {
+            return Err("test worker panicked; incomplete results".to_owned());
+        }
+        Ok(reports)
+    })?;
+    reports.sort_unstable_by_key(|(index, _)| *index);
+    Ok(reports)
+}
+
 pub fn run_tests(
     path: &Path,
     filter: Option<&str>,
@@ -169,7 +257,8 @@ pub fn run_selected(
 
     // Single-file mode: keep the historical output shape exactly.
     if path.is_file() {
-        let stats = run_one_file(&files[0], filter, jobs, verbose, None, options)?;
+        let (stats, output) = run_one_file(&files[0], filter, jobs, verbose, None, options)?;
+        print!("{output}");
         if options.strict && stats.passed + stats.failed == 0 {
             return Err("no runnable tests selected".into());
         }
@@ -184,7 +273,9 @@ pub fn run_selected(
     }
 
     if files.is_empty() {
-        if options.strict { return Err("no runnable tests selected".into()); }
+        if options.strict {
+            return Err("no runnable tests selected".into());
+        }
         println!("no *.test.wang files found");
         return Ok(());
     }
@@ -192,11 +283,20 @@ pub fn run_selected(
     let mut total = FileStats::default();
     let mut any_failed = false;
 
-    for file in &files {
+    // One level of parallelism: avoid jobs * jobs simultaneous workers.
+    let file_jobs = if files.len() == 1 { jobs } else { 1 };
+    let reports = parallel_files(&files, jobs, |file| {
         let label = relative_label(path, file);
-        if !options.quiet { println!("== {} ==", label); }
-        match run_one_file(file, filter, jobs, verbose, Some(&label), options) {
-            Ok(stats) => {
+        run_one_file(file, filter, file_jobs, verbose, Some(&label), options)
+    })?;
+    for (index, result) in reports {
+        let label = relative_label(path, &files[index]);
+        if !options.quiet {
+            println!("== {} ==", label);
+        }
+        match result {
+            Ok((stats, output)) => {
+                print!("{output}");
                 total.passed += stats.passed;
                 total.skipped += stats.skipped;
                 total.failed += stats.failed;
@@ -241,8 +341,17 @@ fn run_one_file(
     verbose: bool,
     prefix: Option<&str>,
     options: TestOptions<'_>,
-) -> Result<FileStats, String> {
-    let program = build_test(path, options.profile)?.program;
+) -> Result<(FileStats, String), String> {
+    use std::fmt::Write;
+    let mut report = String::new();
+    let program = {
+        let _read = CWD.read().map_err(|_| "test directory lock poisoned")?;
+        build_test(path, options.profile)?.program
+    };
+    let changes_cwd = program
+        .resolutions
+        .iter()
+        .any(|r| matches!(r, crate::checker::Res::Builtin { name } if name == "Sys.OsSetCwd"));
 
     let mut cases = Vec::new();
     for meta in &program.reflection.functions {
@@ -264,7 +373,7 @@ fn run_one_file(
         let skip = meta.annotations.iter().find(|a| {
             a.name == "skip" || a.name == "Skip" || a.name == "ignore" || a.name == "Ignore"
         });
-        if skip.is_some() {
+        if !test_platform_matches(&meta.name, &meta.annotations)? || skip.is_some() {
             cases.push(TestCase {
                 name: meta.name.clone(),
                 module: f.module,
@@ -296,18 +405,21 @@ fn run_one_file(
     };
 
     if cases.is_empty() {
-        if options.quiet { return Ok(FileStats::default()); }
-        match prefix {
-            Some(label) => println!("no tests in {label}"),
-            None => println!("no `@test` functions found"),
+        if !options.quiet {
+            report = match prefix {
+                Some(label) => format!("no tests in {label}\n"),
+                None => "no `@test` functions found\n".into(),
+            };
         }
-        return Ok(FileStats::default());
+        return Ok((FileStats::default(), report));
     }
 
     let skipped = cases.iter().filter(|case| case.skipped).count();
     let total = cases.len();
-    let jobs = jobs.max(1).min(total.saturating_sub(skipped).max(1));
-    if !options.quiet { println!("running {} test(s) with {} thread(s)", total, jobs); }
+    let jobs = jobs.clamp(1, 256).min(total.saturating_sub(skipped).max(1));
+    if !options.quiet {
+        writeln!(report, "running {total} test(s) with {jobs} thread(s)").unwrap();
+    }
 
     let queue = Arc::new(Mutex::new(cases));
     let results = Arc::new(Mutex::new(Vec::<TestResult>::new()));
@@ -316,7 +428,7 @@ fn run_one_file(
         let queue = queue.clone();
         let results = results.clone();
         let program = program.clone();
-        handles.push(std::thread::spawn(move || loop {
+        let work = move || loop {
             let case = {
                 let mut queue = queue.lock().unwrap();
                 queue.pop()
@@ -335,6 +447,9 @@ fn run_one_file(
                 });
                 continue;
             }
+            let _write = changes_cwd.then(|| CWD.write().unwrap());
+            let _read = (!changes_cwd).then(|| CWD.read().unwrap());
+            let _restore = changes_cwd.then(|| RestoreCwd(std::env::current_dir().unwrap()));
             let started = Instant::now();
             let mut vm = Vm::new(BufferHost::new());
             let (passed, error) = match vm.load(program.clone(), false) {
@@ -356,37 +471,57 @@ fn run_one_file(
                 output,
                 error,
             });
-        }));
+        };
+        if jobs == 1 {
+            work();
+        } else {
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn(work)
+                    .map_err(|e| format!("cannot spawn test worker: {e}"))?,
+            );
+        }
     }
     let mut panicked = false;
     for handle in handles {
         panicked |= handle.join().is_err();
     }
-    if panicked { return Err(format!("test worker panicked in {}", path.display())); }
+    if panicked {
+        return Err(format!("test worker panicked in {}", path.display()));
+    }
 
     let mut results = results.lock().unwrap().drain(..).collect::<Vec<_>>();
-    if results.len() != total { return Err("incomplete test results".into()); }
+    if results.len() != total {
+        return Err("incomplete test results".into());
+    }
     results.sort_by(|a, b| a.name.cmp(&b.name));
 
     let mut failed = 0;
     for result in &results {
-        if options.quiet && result.passed { continue; }
+        if options.quiet && result.passed {
+            continue;
+        }
         let display = label(&result.name);
         if result.skipped {
-            println!("test {display} ... skipped");
+            writeln!(report, "test {display} ... skipped").unwrap();
         } else if result.passed {
-            println!("test {display} ... ok ({} ms)", result.elapsed_ms);
+            writeln!(report, "test {display} ... ok ({} ms)", result.elapsed_ms).unwrap();
         } else {
             failed += 1;
-            println!("test {display} ... FAILED ({} ms)", result.elapsed_ms);
+            writeln!(
+                report,
+                "test {display} ... FAILED ({} ms)",
+                result.elapsed_ms
+            )
+            .unwrap();
             if !result.error.is_empty() {
                 eprintln!("{}", result.error);
             }
         }
         if (verbose || !result.passed) && !result.output.is_empty() {
-            print!("{}", result.output);
+            report.push_str(&result.output);
             if !result.output.ends_with('\n') {
-                println!();
+                report.push('\n');
             }
         }
     }
@@ -397,5 +532,5 @@ fn run_one_file(
         failed,
         total,
     };
-    Ok(stats)
+    Ok((stats, report))
 }

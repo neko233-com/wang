@@ -175,7 +175,7 @@ struct WebCoroutine {
     cancel: Option<Arc<AtomicBool>>,
 }
 
-/// Builtin namespaces referenced by the checked program, deduplicated and
+/// Package imports and builtin namespaces of the checked program, deduplicated and
 /// sorted. Used by the runtime capability assertion.
 fn referenced_modules(project: &CheckedProject) -> Vec<String> {
     let mut modules: Vec<String> = project
@@ -186,6 +186,7 @@ fn referenced_modules(project: &CheckedProject) -> Vec<String> {
             _ => None,
         })
         .collect();
+    modules.extend(project.imported_packages().map(str::to_owned));
     modules.sort();
     modules.dedup();
     modules
@@ -414,6 +415,24 @@ impl<H: Host> Vm<H> {
         project: Arc<CheckedProject>,
         preserve_hot: bool,
     ) -> Result<(), Vec<Diagnostic>> {
+        // Check before migrating state or evaluating any initializer.
+        if let Some(allowed) = &self.allowed_modules {
+            let denied: Vec<_> = referenced_modules(&project)
+                .into_iter()
+                .filter(|module| !allowed.contains(module))
+                .collect();
+            if !denied.is_empty() {
+                return Err(vec![Diagnostic::error_code(
+                    None,
+                    Span::default(),
+                    "E_MODULE_DENIED",
+                    format!(
+                        "runtime module capability violation: module(s) {} are not allowed",
+                        denied.join(", ")
+                    ),
+                )]);
+            }
+        }
         let old_project = self.project.clone();
         let old_globals = self.globals.clone();
         let old_reloads = self.reload_count;
@@ -458,32 +477,6 @@ impl<H: Host> Vm<H> {
                 }
             }
             globals.insert(key.clone(), default);
-        }
-
-        // Runtime capability backstop: every module referenced by the loaded
-        // program must be within the permitted set. Violations abort the load
-        // with a structured diagnostic; this is not a warning.
-        if let Some(allowed) = &self.allowed_modules {
-            let mut denied: Vec<String> = referenced_modules(&project)
-                .into_iter()
-                .filter(|module| !allowed.contains(module))
-                .collect();
-            denied.sort();
-            denied.dedup();
-            if !denied.is_empty() {
-                self.project = old_project;
-                self.globals = old_globals;
-                self.reload_count = old_reloads;
-                return Err(vec![Diagnostic::error_code(
-                    None,
-                    Span::default(),
-                    "E_MODULE_DENIED",
-                    format!(
-                        "runtime module capability violation: module(s) {} are not allowed",
-                        denied.join(", ")
-                    ),
-                )]);
-            }
         }
 
         self.project = Some(project.clone());
