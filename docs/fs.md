@@ -15,7 +15,7 @@
   - 已存在路径解析 realpath（canonicalize）后二次校验；symlink 指向根外同样判 `SandboxViolation`。
   - 解释器和 Linux hosted native 拒绝通过符号链接祖先读写，即使链接目标在根内、写入的文件尚不存在。读写也拒绝链接叶子；`lstat` 可查看链接本身，递归遍历不进入链接目录。临时文件名前缀不允许路径分隔符。
   - Linux hosted native 固定根目录描述符，通过 `openat` 与 `O_NOFOLLOW` 逐层访问；原子写使用同目录独占暂存、同步和重命名。解释器按路径检查，不能保证与其他进程并发替换目录时的隔离。文件 API 不隔离子进程。
-- **大小写**：Windows 路径比较大小写不敏感，Linux / macOS 敏感；测试按平台显式断言。
+- **大小写**：文件查找遵循实际卷的行为。默认 Windows 测试目录不区分、Linux 区分；macOS 两种卷都支持。用不同大小写路径的读写结果确认是否指向同一文件，不自行折叠路径。
 - **宿主 VFS 注入点**：Rust 侧预留 `HostFs` 钩子（`builtins.rs`）。Web / Unity 等宿主应注入虚拟文件系统；未注入时 native 解释器走本机文件系统（受沙箱约束），Wasm 运行时返回 `Unsupported`。
 
 ## 能力令牌（capability）

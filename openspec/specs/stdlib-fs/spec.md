@@ -27,7 +27,7 @@
 - 已存在路径 MUST 再做 realpath（canonicalize）二次校验；symlink 指向根外 MUST 返回 `SandboxViolation`。
 - 不存在的写入目标校验已存在的祖先链；祖先被 symlink 引向根外 MUST 返回 `SandboxViolation`。
 - 绝对路径（盘符、UNC、`/`）与相对路径一视同仁：落在根外即拒绝。
-- 大小写：Windows 比较大小写不敏感，Linux / macOS 敏感；测试必须按平台显式断言。
+- 大小写：默认 Windows 测试目录不区分大小写，Linux 区分。macOS 卷允许两种模式；`exists` 判断的别名关系 MUST 与实际写入、读取一致。
 
 #### Scenario: R1-sandbox 场景
 
@@ -75,6 +75,7 @@
 ### Requirement: R4-os — 进程环境与时钟 [implemented]
 
 `os` MUST 提供：`env`、`env_all`、`args`、`cwd`、`set_cwd`、`exit`、`now_ms`、`monotonic_ms`、`locale`、`stdio_write`、`platform`。
+- `env_all` MUST 只返回合法的非空变量名与其原值，排除 Windows 子进程继承的 `=C:` 等盘符伪变量。
 
 - `set_cwd` 目标 MUST 过沙箱 containment 校验。
 - `monotonic_ms` MUST 单调不回退，与墙钟无关。

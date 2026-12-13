@@ -70,7 +70,14 @@ fn symlink_escape_is_rejected() {
         let result = fs.read_text_result(link);
         Assert(!Json.AsBool(Json.Get(result, "ok")));
         AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
+        fs.grant("delete");
+        fs.remove_all(link);
+        Assert(fs.exists(dir));
+        fs.revoke("delete");
     }
+    fs.grant("delete");
+    fs.remove(dir);
+    fs.revoke("delete");
 }
 
 @test
@@ -204,11 +211,23 @@ fn case_sensitivity_matches_platform() {
     let path = fs.join(dir, "Case.txt");
     fs.write_text(path, "x");
     let lower = fs.join(dir, "case.txt");
-    if os.platform() == "windows" {
-        Assert(fs.exists(lower));
-    } else {
-        Assert(!fs.exists(lower));
+    let aliases = fs.exists(lower);
+    if (os.platform() == "windows") {
+        Assert(aliases);
+    } else if (os.platform() == "linux") {
+        Assert(!aliases);
     }
+    // macOS volumes can use either mode. Verify lookup against actual I/O.
+    fs.write_text(lower, "y");
+    AssertEq(fs.read_text(lower), "y");
+    if (aliases) {
+        AssertEq(fs.read_text(path), "y");
+    } else {
+        AssertEq(fs.read_text(path), "x");
+    }
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
 }
 
 @test

@@ -4731,6 +4731,11 @@ fn sys_call_native<H: Host>(
             "Sys.OsEnvAll" => {
                 let mut pairs = Vec::new();
                 for (k, v) in std::env::vars() {
+                    // Windows command processors pass drive directories as
+                    // =C:=... pseudo-variables. These are not user env keys.
+                    if k.is_empty() || k.contains('=') {
+                        continue;
+                    }
                     pairs.push(JsonValue::Array(vec![
                         JsonValue::String(k),
                         JsonValue::String(v),

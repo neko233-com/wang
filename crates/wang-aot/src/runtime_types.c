@@ -3141,10 +3141,10 @@ double wang_math_round(double a) {
         return a; /* NaN */
     }
     if (a >= 0.0) {
-        double r = floor(a + 0.5);
+        double r = wang_math_floor(a + 0.5);
         return r;
     }
-    double r = ceil(a - 0.5);
+    double r = wang_math_ceil(a - 0.5);
     if (r == 0.0) {
         return -0.0; /* keep the negative zero sign */
     }
@@ -3548,7 +3548,7 @@ static slot_t t_sys_io_err(const char *path) {
 
 /* Resolve a user path against the sandbox root. Returns 0 on success. On failure
  * stores an envelope in `*err`. */
-static int t_sys_resolve(const char *input, char *out, slot_t *err) {
+static int t_sys_resolve_entry(const char *input, char *out, slot_t *err) {
     char *tmp = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *joined = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *root_norm = (char *)t_alloc((t_u64)T_SYS_PATH);
@@ -3611,6 +3611,7 @@ static int t_sys_resolve(const char *input, char *out, slot_t *err) {
     }
     /* Reject symlink / reparse redirects anywhere below the root. */
     t_sys_copy(probe, T_SYS_PATH, out);
+    if (out[rn] == 0) return 0;
     int64_t start = rn + 1;
     for (int64_t i = start; probe[i] != 0; ++i) {
         if (probe[i] != '\\') {
@@ -3624,6 +3625,18 @@ static int t_sys_resolve(const char *input, char *out, slot_t *err) {
             *err = t_sys_err("SandboxViolation", "symlink escapes the sandbox root", input);
             return -1;
         }
+    }
+    return 0;
+}
+
+/* Only lstat and unlink operations may observe a reparse point at the
+ * leaf. Checking parents alone would still allow opening its target. */
+static int t_sys_resolve(const char *input, char *out, slot_t *err) {
+    if (t_sys_resolve_entry(input, out, err) != 0) return -1;
+    unsigned long attrs = GetFileAttributesA(out);
+    if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE)) {
+        *err = t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", input);
+        return -1;
     }
     return 0;
 }
@@ -3782,7 +3795,7 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
     int64_t mtime = 0;
     int is_dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
     int is_link = (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0;
-    if (!is_dir) {
+    if (!is_dir && !is_link) {
         void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
         if (h != (void *)(intptr_t)-1 && h != 0) {
             unsigned long long pair[2];
@@ -4844,7 +4857,10 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            int resolved = op == T_SYS_FS_STAT && !b
+                ? t_sys_resolve_entry(raw, path, &err)
+                : t_sys_resolve(raw, path, &err);
+            if (resolved != 0) {
                 if (op == T_SYS_FS_EXISTS) {
                     return t_sys_ok(t_json_bool(0));
                 }
@@ -4880,7 +4896,9 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            int resolved = is_delete ? t_sys_resolve_entry(raw, path, &err)
+                                     : t_sys_resolve(raw, path, &err);
+            if (resolved != 0) {
                 return err;
             }
             if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL) {
@@ -4919,7 +4937,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             int dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (is_delete) {
                 if (op == T_SYS_FS_REMOVE_ALL) {
-                    if (dir) {
+                    if (dir && !(attrs & T_FILE_ATTRIBUTE_REPARSE)) {
                         t_sys_list list;
                         list.items = 0;
                         list.len = 0;
