@@ -9,6 +9,7 @@ use crate::driver::Build;
 use crate::types::Type;
 
 const RUNTIME: &str = include_str!("wang2cpp_runtime.hpp");
+const PATH_RUNTIME: &str = include_str!("wang2cpp_path.hpp");
 const FS_RUNTIME: &str = include_str!("wang2cpp_fs.hpp");
 const OS_RUNTIME: &str = include_str!("wang2cpp_os.hpp");
 
@@ -395,6 +396,20 @@ fn generate_unit(program: &CheckedProject, plugins: bool, host_export: bool) -> 
 impl<'a> Gen<'a> {
     fn emit(&mut self) -> Result<(), String> {
         self.out.push_str(RUNTIME);
+        // Changing cwd needs the same fixed sandbox root as file operations,
+        // but must not pull file readers/writers into an OS-only program.
+        let set_cwd = self.program.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name == "Sys.OsSetCwd")
+        });
+        if set_cwd || self.program.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name.starts_with("Sys.Fs"))
+        }) {
+            self.out.push('\n');
+            self.out.push_str(PATH_RUNTIME);
+        }
+        if set_cwd {
+            self.out.push_str("\n#define WANG_CPP_OS_SET_CWD 1\n");
+        }
         for (prefix, _, bridge) in SYS_BRIDGES {
             if self.program.resolutions.iter().any(|res| {
                 matches!(res, Res::Builtin { name } if name.starts_with(prefix))
