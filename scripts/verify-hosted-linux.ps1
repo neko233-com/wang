@@ -14,6 +14,71 @@ function RunLinux { Kiri exec $id @args }
 function Expect([string]$actual, [string]$expected) {
     if ($actual -cne $expected) { throw "Expected [$expected], got [$actual]" }
 }
+function Assert-StaticElf([string]$exe) {
+    $kind = RunLinux file $exe
+    if ($kind -cnotmatch 'ELF 64-bit LSB.+x86-64.+(statically|static-pie) linked') {
+        throw "Expected a static Linux x86_64 ELF at ${exe}: $kind"
+    }
+}
+function Read-ModuleReport([string]$outDir, [string]$stem, [string[]]$packages = @()) {
+    $exe = "$outDir/$stem"
+    Assert-StaticElf $exe
+    $pack = (RunLinux cat "$outDir/wang.pack.json" | Out-String) | ConvertFrom-Json -AsHashtable
+    $report = $pack.retention
+    Expect $pack.format 'wang-pack/1'
+    Expect $pack.target 'bin-aot'
+    Expect $report.format 'wang-retention/1'
+    Expect $report.granularity 'module'
+    Expect $report.triple 'x86_64-unknown-linux-musl'
+    Expect $report.image.file $stem
+    $size = [long](RunLinux stat -c '%s' $exe)
+    if ($size -le 0 -or $size -ne $report.image.bytes -or $report.image.appended_bytes -ne 0) {
+        throw "Image size or appended host mismatch: $exe"
+    }
+    $ids = @{}
+    foreach ($row in $report.modules) {
+        if ($null -eq $row.id -or $ids.ContainsKey($row.id) -or !$row.file -or
+            $row.state -cnotin 'included','excluded' -or $row.excluded -isnot [bool] -or
+            $row.excluded -ne ($row.state -ceq 'excluded')) {
+            throw "Invalid module decision in $exe"
+        }
+        $ids[$row.id] = $row
+    }
+    $entry = $ids[$pack.entry_module]
+    if ($entry.file -cne "$stem.wang" -or $entry.state -cne 'included') {
+        throw "Missing or excluded entry module: $exe"
+    }
+    foreach ($package in $packages) {
+        $included = @($report.modules | Where-Object { $_.file -ceq "$package.wang" -and $_.state -ceq 'included' })
+        if (!$included.Count) { throw "Missing required Wang module $package in $exe" }
+    }
+    return $report
+}
+function Get-HostedDomains([string]$exe) {
+    # Aggregate visible ABI families. Never require one particular member,
+    # function count, call path or the optional detailed retention tables.
+    $names = @(RunLinux nm --defined-only --extern-only --format=posix $exe)
+    if (!($names -cmatch '^wang_')) {
+        throw "Cannot observe runtime domains in $exe (missing or stripped symbol table)"
+    }
+    $domains = foreach ($line in $names) {
+        switch -CaseSensitive -Regex ($line) {
+            '^wang_posix_(net|recv|send|socket)' { 'network' }
+            '^wang_posix_server'                 { 'rpc' }
+            '^wang_posix_fs'                     { 'files' }
+            '^wang_posix_os'                     { 'os' }
+            '^wang_posix_sync'                   { 'sync' }
+            '^wang_linux_exec'                   { 'process' }
+            '^wang_frame_'                       { 'frame' }
+            '^wang_log_'                         { 'log' }
+            '^wang_(ownership|arena_)'           { 'ownership' }
+            '^wang_ptr_'                         { 'pointer' }
+            '^wang_ffi_'                         { 'ffi' }
+            '^wang_(win_|sys_dispatch)'          { 'unscoped' }
+        }
+    }
+    $domains | Sort-Object -Unique
+}
 Push-Location $root
 try {
     Kiri version --format '{{.Server.Version}}'
@@ -27,7 +92,7 @@ try {
     $packages = @('gcc','musl-dev','binutils','file')
     if ($Full) { $packages += 'g++' }
     RunLinux apk --timeout 60 add --no-cache @packages
-    RunLinux file /tmp/wang
+    Assert-StaticElf /tmp/wang
     $dir = Join-Path ([IO.Path]::GetTempPath()) $name
     $stage = New-Item -ItemType Directory -Path $dir
     # Do not decode/re-encode console output: compare each original stream.
@@ -106,9 +171,17 @@ try {
     # Compare linked ELF bytes, not the loaded-module count reported by the CLI.
     foreach ($variant in 'plain','trimmed') {
         $options = @('--backend','native')
-        if ($variant -eq 'trimmed') { $options = @('--prune=ExTra,json') }
+        if ($variant -eq 'trimmed') { $options += '--prune=ExTra,json' }
         RunLinux /tmp/wang build-bin /tmp/probes/kept.wang --no-plugins -o "/tmp/$variant" @options
         $exe = "/tmp/$variant/kept"
+        $report = Read-ModuleReport "/tmp/$variant" 'kept'
+        $extra = @($report.modules | Where-Object { $_.file -ceq 'extra.wang' })
+        $entry = $report.modules | Where-Object { $_.file -ceq 'kept.wang' }
+        if ($extra.Count -ne 1 -or $extra[0].id -notin $entry.imports) {
+            throw "Missing extra module dependency in $variant"
+        }
+        $expectedState = if ($variant -eq 'trimmed') { 'excluded' } else { 'included' }
+        Expect $extra[0].state $expectedState
         Expect (RunLinux timeout 10 $exe) 'kept'
         $local = Join-Path $dir "$variant.elf"
         Kiri cp "${id}:$exe" $local
@@ -117,6 +190,7 @@ try {
             [Text.Encoding]::Latin1.GetString($bytes).Contains($marker) -ne ($variant -eq 'plain')) {
             throw "Unexpected ELF or module data in $variant"
         }
+        "$variant extra=$expectedState bytes=$($bytes.Length)"
     }
     foreach ($module in 'extra','io') {
         $entry = if ($module -eq 'extra') { 'blocked' } else { 'kept' }
@@ -131,34 +205,39 @@ try {
         RunLinux test ! -e "/tmp/refused/$entry"
     }
     'PASS native pruning: ELF marker removed, stdout unchanged, reachable module and builtin rejected'
-    $domains = @{
-        pointer='wang_ptr_alloc'; owners='wang_ownership'; logger='wang_log_record'
-        clock='wang_posix_os'; atom='wang_posix_sync'; files='wang_posix_fs'
-        frame=''; sysframe='wang_frame_codec'; args_smoke='wang_posix_os'; hello=''; buffer=''
-        datagram='wang_posix_net,wang_posix_recv_into'
-        rpc='wang_posix_net,wang_posix_recv_into,wang_posix_server'
+    # Allowed domains are an upper bound. Successful behavior is required
+    # below even if the linker inlines every entry of an allowed family.
+    $domains = [ordered]@{
+        pointer=@('pointer'); owners=@('ownership'); logger=@('log')
+        clock=@('os'); atom=@('sync'); files=@('files')
+        frame=@('frame'); sysframe=@('frame'); args_smoke=@('os'); hello=@(); buffer=@()
+        datagram=@('network'); rpc=@('network','rpc','frame')
+    }
+    $requiredPackages = @{
+        clock=@('os'); args_smoke=@('os'); files=@('fs'); atom=@('sync')
+        frame=@('server','framing','binary'); rpc=@('server')
     }
     foreach ($key in $domains.Keys) {
-        RunLinux /tmp/wang build-bin "/tmp/probes/$key.wang" --backend native --no-plugins -o /tmp/output
-        $exe = "/tmp/output/$key"
-        $kind = RunLinux file $exe
-        if ($kind -notmatch 'x86-64.+(statically|static-pie) linked') { throw $kind }
-        $symbols = @(RunLinux nm $exe | ForEach-Object {
-            if ($_ -match '\s(wang_(?:posix_\w+|sys_dispatch|frame_codec|linux_exec|log_record|ownership|ptr_alloc|ffi_resolve))$') { $Matches[1] }
-        })
-        Expect (($symbols | Sort-Object) -join ',') $domains[$key]
+        $outDir = "/tmp/hosted-$key"
+        RunLinux /tmp/wang build-bin "/tmp/probes/$key.wang" --backend native --no-plugins -o $outDir
+        $exe = "$outDir/$key"
+        $report = Read-ModuleReport $outDir $key $requiredPackages[$key]
+        $observed = @(Get-HostedDomains $exe)
+        $unexpected = @($observed | Where-Object { $_ -cnotin $domains[$key] })
+        if ($unexpected.Count) { throw "Unexpected runtime domains for ${key}: $unexpected" }
         if ($key -eq 'args_smoke') {
-            $lines = RunLinux $exe plain 'a b' '' '中文'
+            $lines = RunLinux timeout 10 $exe plain 'a b' '' '中文'
             Expect ($lines -join '|') 'argc=4|argv[0]=plain|argv[1]=a b|argv[2]=|argv[3]=中文'
         } elseif ($key -eq 'hello') {
-            Expect (RunLinux $exe) 'hello wang, total = 10'
+            Expect (RunLinux timeout 10 $exe) 'hello wang, total = 10'
         } else {
             RunLinux timeout 10 $exe
         }
-        "PASS $key (static x86_64) $symbols"
+        "PASS $key (static x86_64) bytes=$($report.image.bytes) observed=[$($observed -join ',')]"
     }
     $logFile = '/tmp/probes/native-log.test.wang'
     RunLinux /tmp/wang build-bin $logFile --backend native --no-plugins -o /tmp/output
+    Assert-StaticElf /tmp/output/native-log_test
     $vm = CaptureLog @('/tmp/wang','run',$logFile)
     $native = CaptureLog @('/tmp/output/native-log_test')
     Expect $native[0] $vm[0]
@@ -167,6 +246,7 @@ try {
     foreach ($key in $errors.Keys) {
         $file = "/tmp/probes/$key.wang"
         RunLinux /tmp/wang build-bin $file --backend native --no-plugins -o /tmp/output
+        Assert-StaticElf "/tmp/output/$key"
         foreach ($mode in 'vm','native') {
             [string[]]$command = if ($mode -eq 'vm') { '/tmp/wang','run',$file } else { "/tmp/output/$key" }
             try {
