@@ -7,6 +7,7 @@
 #endif
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -1616,9 +1617,41 @@ inline std::string w_trim_copy(std::string text) {
 
 inline WValue w_args_array();
 
-// Metadata is emitted by wang2cpp for every class, field, method and global
-// that carries annotations. Defining these in the generated unit keeps the
-// runtime header self-contained.
+// Metadata selectors are compared bytewise, in the same order as the
+// compiler's BTreeMap. No per-row allocations or global constructors.
+using WMetaKey = std::array<std::string_view, 4>;
+struct WMetaRow {
+    WMetaKey key;
+    std::string_view payload;
+};
+template<size_t N>
+inline const WMetaRow* w_meta_find(const WMetaRow (&rows)[N], const WMetaKey& key) {
+    const auto* end = rows + N;
+    const auto* it = std::lower_bound(rows, end, key,
+        [](const WMetaRow& row, const WMetaKey& target) { return row.key < target; });
+    return it != end && it->key == key ? it : nullptr;
+}
+inline std::string_view w_meta_index(std::string_view key) {
+    const size_t first = !key.empty() && key.front() == '+' ? 1 : 0;
+    if (first == key.size() || key.find_first_not_of("0123456789", first) != std::string_view::npos)
+        return key;
+    const auto digit = key.find_first_not_of('0', first);
+    return key.substr(digit == std::string_view::npos ? key.size() - 1 : digit);
+}
+inline WValue w_meta_names(const WMetaRow* hit) {
+    auto result = WValue::array();
+    if (!hit) return result;
+    // Only identifiers are packed this way. Annotation text is a separate
+    // length-aware scalar and may itself contain embedded NULs.
+    auto names = hit->payload;
+    while (!names.empty()) {
+        const auto end = names.find('\0');
+        result.arr->push_back(WValue::str(std::string(names.substr(0, end))));
+        if (end == std::string_view::npos) break;
+        names.remove_prefix(end + 1);
+    }
+    return result;
+}
 std::string w_meta_kind(const std::string& target);
 WValue w_meta_fields(const std::string& target);
 WValue w_meta_annotations(const std::string& target);

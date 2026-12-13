@@ -9,6 +9,10 @@
 <a id="consumers"></a>
 ## 仍在使用的调用方（2026-12-13 源码记录，非实机验收）
 
+**导出契约（已写待验）**：`--emit-cpp` 输出单一 C++17 翻译单元，默认入口前的标记为 `// WANG_HOST_ENTRY_V1`。现有宿主也可继续在最后一个 `int main(int argc, char** argv)` 处截断；前缀内条件编译已经闭合。保留 `w_register_interfaces`、`w_register_readonly_fields`、`w_init_globals` 与 `fn_m0__*`。若不截断，MSVC 导出入口用系统宽字符命令行转换，普通本机构建仍用 wmain。
+
+**反射**：两端由同一检查器投影生成只读元数据。C++ 通过排序的只读表查找，列表每次独立构造。普通 C++ 编译只保留生成的 Wang 调用能查询的行；显式导出保留完整查询表，供宿主在源码之外调用，例如快照需要 `w_meta_kind`、`w_meta_fields`、`w_meta_field_type`。未调用的函数体是否移除由独立的可达性和链接规则决定。
+
 同级 BlackEngine 仓库有脚本依赖 `build-cpp --emit-cpp` 生成单个翻译单元，还会追加宿主代码。保留命令名、生成入口与现有文件结构。不要把 `build-bin` 的独立可执行文件直接当作可嵌入的替代品。
 
 | 场景 | 入口 | 用途 |

@@ -474,7 +474,7 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Reflect.New` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
 | `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
 
-**只读元数据（Cranelift 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
+**只读元数据（Cranelift / wang2cpp 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
 
 ## 12. 容器构造函数
 

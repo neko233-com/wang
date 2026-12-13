@@ -43,7 +43,7 @@ wang run app
 wang build-bin app --backend native --no-plugins -o build/app
 ```
 
-预期两次输出 `[Wang]`。参数从左到右各求值一次，接收者是第一个参数。插件只有在调用点所需的类型与函数体均被 native 支持时才能原生编译。关闭热更宿主不会禁用这种源码扩展。
+预期两次输出 `[Wang]`。参数从左到右各求值一次，接收者是第一个参数。插件只有在调用点所需的类型与函数体均被 native 支持时才能原生编译。关闭热更宿主不会禁用这种源码扩展。 `wang build-cpp app --no-plugins -o build/cpp` 也必须使用相同的扩展目标和参数求值顺序。
 
 ## 作用域和错误
 

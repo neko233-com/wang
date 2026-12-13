@@ -35,7 +35,7 @@ impl Drop for AppScratch {
     }
 }
 
-/// Compare the interpreter, a source archive and an explicit native program.
+/// Compare the interpreter, a source archive, explicit Cranelift and wang2cpp.
 /// Do not let an auto fallback or a runtime plugin mask missing AOT support.
 fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     let invoke = |args: &[&str]| {
@@ -55,6 +55,17 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
         .current_dir(dir).output().unwrap();
     assert!(native.status.success(), "{native:?}");
     assert_eq!(native.stdout, expected);
+    invoke(&["build-cpp", "main.wang", "--mode", "app", "--no-plugins", "-o", "cpp"]);
+    let mut units = std::fs::read_dir(dir.join("cpp")).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "cpp"));
+    let unit = units.next().expect("missing C++ translation unit");
+    assert!(units.next().is_none());
+    let executable = unit.with_file_name(format!("{}{}",
+        unit.file_stem().unwrap().to_str().unwrap(), std::env::consts::EXE_SUFFIX));
+    let cpp = Command::new(executable).current_dir(dir).output().unwrap();
+    assert!(cpp.status.success(), "{cpp:?}");
+    assert_eq!(cpp.stdout, expected);
     doc
 }
 

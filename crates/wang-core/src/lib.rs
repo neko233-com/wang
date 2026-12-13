@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod parser;
 pub mod profiler;
 pub mod project;
+pub mod reflection;
 pub mod scheduler;
 pub mod source;
 pub mod tasks;
