@@ -25,36 +25,36 @@ desc = "Run Rust unit tests and the Wang conformance suite"
 deps = ["check", "build"]
 cmds = [
     "cargo test --workspace",
-    "{{WANG}} test examples\\tests.test.wang --jobs 8",
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests -j 4",
+    "{{WANG}} test . --strict -j 8 -q",
 ]
+
+[tasks.conformance]
+desc = "Verify generated vectors, group discovery and serial/parallel VM results"
+deps = ["build"]
+cmds = ["pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang {{WANG}} -VmOnly"]
+
+[tasks.conformance-native]
+desc = "Compare every serial and parallel VM and Windows native case"
+deps = ["build"]
+cmds = ["pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang {{WANG}}"]
 
 [tasks.test-builtin]
 desc = "Run every built-in official package test suite"
 deps = ["build"]
 cmds = [
-    "{{WANG}} test crates\\wang-core\\stdlib\\tests -j 4",
+    "pwsh -NoProfile -File scripts/generate-builtin-tests.ps1 -Check",
+    "{{WANG}} test crates\\wang-core\\stdlib\\tests --strict -j 8",
 ]
 
 [tasks.test-libraries]
-desc = "Run every external official library test suite"
+desc = "Run every catalogued external official library suite"
 deps = ["build"]
-cmds = [
-    "{{WANG}} test libraries\\wang-redis\\tests -j 4",
-    "{{WANG}} test libraries\\wang-mysql\\tests -j 4",
-    "{{WANG}} test libraries\\wang-cache\\tests -j 4",
-    "{{WANG}} test libraries\\wang-guava\\tests -j 4",
-    "{{WANG}} test libraries\\wang-orm\\tests -j 4",
-    "{{WANG}} test libraries\\wang-pg\\tests -j 4",
-    "{{WANG}} test libraries\\wang-kafka\\tests -j 4",
-    "{{WANG}} test libraries\\wang-jwt\\tests -j 4",
-    "{{WANG}} test libraries\\wang-id\\tests -j 4",
-    "{{WANG}} test libraries\\wang-csv\\tests -j 4",
-    "{{WANG}} test libraries\\wang-mail\\tests -j 4",
-    "{{WANG}} test libraries\\wang-prometheus\\tests -j 4",
-    "{{WANG}} test libraries\\wang-bytemsg233\\tests -j 4",
-    "{{WANG}} test libraries\\wang-qcp\\tests -j 4",
-]
+cmds = ["pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode vm"]
+
+[tasks.native-libraries]
+desc = "Run every catalogued external library suite with native AOT"
+deps = ["build"]
+cmds = ["pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode native"]
 
 [tasks.aot-libraries]
 desc = "Build and run AOT smoke tests for built-in packages and external libraries"
@@ -64,40 +64,13 @@ cmds = [
     "build\\aot-lib-stdlib-datetime-cron\\stdlib_datetime_cron.exe",
     "{{WANG}} build-cpp examples\\stdlib_cli.wang -o build\\aot-lib-stdlib-cli",
     "build\\aot-lib-stdlib-cli\\stdlib_cli.exe",
-    "{{WANG}} build-cpp libraries\\wang-redis\\tests\\smoke.wang -o build\\aot-lib-wang-redis",
-    "build\\aot-lib-wang-redis\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-mysql\\tests\\smoke.wang -o build\\aot-lib-wang-mysql",
-    "build\\aot-lib-wang-mysql\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-cache\\tests\\smoke.wang -o build\\aot-lib-wang-cache",
-    "build\\aot-lib-wang-cache\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-guava\\tests\\smoke.wang -o build\\aot-lib-wang-guava",
-    "build\\aot-lib-wang-guava\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-orm\\tests\\smoke -o build\\aot-lib-wang-orm",
-    "build\\aot-lib-wang-orm\\wang-orm-smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-pg\\tests\\smoke.wang -o build\\aot-lib-wang-pg",
-    "build\\aot-lib-wang-pg\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-kafka\\tests\\smoke.wang -o build\\aot-lib-wang-kafka",
-    "build\\aot-lib-wang-kafka\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-jwt\\tests\\smoke.wang -o build\\aot-lib-wang-jwt",
-    "build\\aot-lib-wang-jwt\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-id\\tests\\smoke.wang -o build\\aot-lib-wang-id",
-    "build\\aot-lib-wang-id\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-csv\\tests\\smoke.wang -o build\\aot-lib-wang-csv",
-    "build\\aot-lib-wang-csv\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-mail\\tests\\smoke.wang -o build\\aot-lib-wang-mail",
-    "build\\aot-lib-wang-mail\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-prometheus\\tests\\smoke.wang -o build\\aot-lib-wang-prometheus",
-    "build\\aot-lib-wang-prometheus\\smoke.exe",
-    "{{WANG}} build-cpp libraries\\wang-bytemsg233\\tests\\smoke.wang -o build\\aot-lib-wang-bytemsg233",
-    "build\\aot-lib-wang-bytemsg233\\wang-bytemsg233.exe",
-    "{{WANG}} build-cpp libraries\\wang-qcp\\tests\\smoke.wang -o build\\aot-lib-wang-qcp",
-    "build\\aot-lib-wang-qcp\\wang-qcp.exe",
+    "pwsh -NoProfile -File scripts/verify-libraries.ps1 -Wang {{WANG}} -Mode cpp",
 ]
 
 [tasks.test-native]
 desc = "Run every *.test.wang through native AOT binaries (no interpreter fallback)"
 deps = ["build"]
-cmds = ["{{WANG}} test . --native -j 8"]
+cmds = ["{{WANG}} test . --native --strict -j 8"]
 
 [tasks.hotswap]
 desc = "Run the plugin v1 -> v2 hot-swap smoke (state migration + rollback)"

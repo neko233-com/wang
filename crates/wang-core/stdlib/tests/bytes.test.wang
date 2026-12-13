@@ -82,3 +82,16 @@ fn bytes_new_zero_fills() {
     b[3] = 255;
     AssertEq(b[3], 255);
 }
+
+@test
+fn fs_preserves_nul_and_invalid_utf8() {
+    let dir = fs.temp_dir("bytes-binary");
+    let path = fs.join(dir, "binary.bin");
+    let buf: bytes = Crypto.HexDecodeBytes("00ff01c080000a0d");
+    fs.write_byte_buf(path, buf);
+    let data: bytes = fs.read_byte_buf(path);
+    AssertEq(data.Len(), 8);
+    AssertEq(data[1], 255);
+    AssertEq(data[5], 0);
+    AssertEq(data, buf);
+}

@@ -1,11 +1,4 @@
-// Interpreter-only ownership cases: weak post-release death and arc<T>
-// cross-thread reference counting.
-//
-// The native AOT backend has no scope destructor (drop glue) and no atomic
-// arc transport across `task.spawn` yet, so this file stays unsupported in
-// `wang test --native`; the Rust unit tests in `crates/wang-core` cover the
-// exact "count reaches zero, value released once" lifecycle and the multi-
-// thread arc race.
+// Weak post-release and integer Arc task transport: VM and Windows/Linux x64 native.
 
 // ---- weak<T>: upgrade returns void after the strong handle died ------------
 

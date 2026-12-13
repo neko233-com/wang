@@ -1,5 +1,7 @@
 # Wang 编辑器与网页 API
 
+> Wang Script：`*.script.wang` 沿用 .wang 高亮；命令行 `wang format` 按该后缀识别脚本。现有单文档语义服务仍按普通模块工作，不能承诺隐式变量跳转、重命名或嵌入式格式化。脚本检查请用 `wang script --check`，逐行入口另加 `--each`。
+
 四个仓库是 Wang 主仓的一部分，使用 Git 子模块锁定源码。它们不放在 `libraries/`。已有克隆在主仓根目录执行：
 
 ```powershell

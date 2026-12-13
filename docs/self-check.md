@@ -82,7 +82,7 @@
 | `wangui` 的 Wang 绑定 | `[planned]` | Rust UI 库和 demo 可用；Wang 侧宿主绑定契约已写、未实现 |
 | LSP / 语义高亮 | `[planned]` | 只有 VS Code TextMate 语法高亮，没有 LSP |
 | `wang docker build/run` 实机 | `[partial]` | 命令已接线；本机没有 Docker，未跑镜像 |
-| `wang-mysql` wire client | `[partial]` | 只有 SQL builder、转义、DSN 与协议地基；`Net.TcpRecv` 返回 lossy UTF-8 `String`，二进制握手/结果包需要 `bytes` 或 native host extension |
+| `wang-mysql` wire client | `[partial]` | 独立工作树在 Kiri Linux x86_64 的隔离 MySQL 8.4.13 通过文本查询、服务端参数绑定、二进制结果、回滚及非空 native password 验证。未支持 TLS、完整 SHA-2 认证、连接池 |
 | `wang-redis` 协议广度 | `[partial]` | RESP2 常用命令可用；RESP3、cluster、Sentinel、事务、Lua、连接池、二进制安全值未实现 |
 | 按单 module 增量 AST 热替换 | `[planned]` | 当前是 `.wanglib` 整包卸载/装载 |
 

@@ -1,4 +1,6 @@
-# 第三方库路线图（后端优先）
+# 官方二方库路线图（后端优先）
+
+> 按[实现语言与自托管路线](implementation-policy.md)，官方维护的第三方服务适配库使用 Wang 编写，独立仓库发布，不进入语言核心。
 
 > 回答"接下来做哪些官方库、按什么顺序、哪些现在做不了"。
 > 目录事实以 `libraries/libraries.json` 与 `docs/libraries.md` 为准；本文只排优先级与范围。
@@ -16,8 +18,7 @@
 > （`Reflect.New` / `Reflect.FieldSet`）与 `Crypto.Sha1` 已落地，解释器与 AOT
 > 双端一致。`wang-pg`、`wang-orm` 代码在本地目录，但远端 404，目前为
 > local-only，无已发布 tag。
-> `wang-mysql v0.1.0-alpha.1` 已有 wire client（native password 与
-> caching_sha2 fast auth；full auth 需 TLS/RSA，显式拒绝）。
+> `wang-mysql` 本地工作树已实测文本查询、预处理、事务和 native password；不代表历史 tag 已有这些能力，完整 SHA-2 认证仍拒绝。
 > `wang-dborm` 已改名升级为 `wang-orm`：元数据 DSL、DDL、
 > 只增迁移、CRUD SQL、pg/mysql 会话与原生 SQL。本文下方 `[planned]` 段落中，
 > 3.1 / 3.2 / 3.3 按此口径阅读，其余仍未开工。
@@ -79,7 +80,7 @@ B1 的替代方案是语言级 `bytes` 值；改动面大（值类型、GC、三
 
 **为什么先于 MySQL**：Postgres 的 simple query 协议全程文本（启动包、查询、RowDescription、DataRow 都是纯文本或长度前缀的文本），今天的 `net.tcp_*` 就能跑；认证用 SCRAM-SHA-256，`Crypto.Sha256` / `hmac_sha256` / `pbkdf2_sha256` 都已具备，不用加核心内置。
 
-MySQL 反过来：`mysql_native_password` 要 SHA1（crypto 没有），`caching_sha2_password` 首次 full auth 要 RSA 公钥加密或 TLS。所以 MySQL wire **现在做不了**，见 3.3。
+MySQL 已具备二进制传输和 SHA-1 / SHA-256 挑战响应；连接范围见 3.3。
 
 范围：
 
@@ -143,14 +144,11 @@ pub class Player {
 
 验收：纯 SQL 快照测试（不连库）+ 本机 Postgres 回环（建表→插入→查询→更新→删除→原生 SQL）；解释器与 AOT 一致。
 
-### 3.3 `wang-mysql` v0.3 — wire client `[blocked]`
+### 3.3 `wang-mysql` — wire client [partial]
 
-卡点写清楚，避免无效投入：
+独立库本地工作树已在隔离 MySQL 8.4.13 验证文本查询、服务端预处理、事务与二进制结果。非空随机凭据实测覆盖 mysql_native_password；caching_sha2_password 仅支持快速路径，完整认证明确失败。既不上传文件也不发送明文口令。
 
-- `mysql_native_password` 需要 SHA1，`crypto` 只有 SHA-256/512、HMAC、PBKDF2。要么加 `Crypto.Sha1`（协议要求，不是安全推荐），要么放弃该认证方式。
-- `caching_sha2_password` 快速认证要缓存，首次 full auth 要 RSA-OAEP 加密密码或 TLS；两者都没有。
-
-解锁条件（任一）：核心加 SHA1 内置、或 TLS 落地、或只支持"服务端已缓存 + 非首次"的窄路径。在此之前 `wang-mysql` 保持 `partial`：只做 SQL builder。
+待办：校验服务端身份的 TLS、完整认证、流式结果、长包分片、连接池以及更多列类型。具体证据见 [官方库清单](libraries.md)。
 
 ### 3.4 `wang-mongodb` v0.1 — BSON + OP_MSG `[planned，5–7 天，依赖 B1]`
 

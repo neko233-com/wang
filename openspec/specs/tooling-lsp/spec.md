@@ -37,6 +37,7 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 | 子命令 | 参数 | 状态 | 依据 |
 |---|---|---|---|
 | `wang run [PATH]` | `-w/--watch`、`-- args...` | [implemented] | `cmd_run` 解释器执行；watch 进程内重载 |
+| `wang script` | `-e`、`-f`、`--each`、`--check`、`--profile`、`--error-format`、`-- args...` | [implemented] | 见 R9，独立语句入口与逐行模式 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
 | `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--runtime PATH` | [implemented] | `cmd_build_bin`；复制运行时并追加 `.wanglib` + trailer，不调用 wang2cpp / C++ 编译器（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R7） |
 | `wang build-cpp [PATH]` | `-o`、`--emit-cpp`、`--mode server\|app` | [implemented] | `cmd_build` 的 native 路径；wang2cpp 生成 C++ 并调用宿主编译器（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)） |
@@ -144,3 +145,35 @@ Wang MUST 通过共享 AST 分析为 Rider / IDEA、VS Code、OpenIDEA 与 TypeS
 
 #### Scenario: 重命名
 - **Given** 存在两个同名局部变量的不同作用域，**When** 使用 `--rename NAME` 检查候选名，**Then** 成功只返回当前符号位置，保留其他作用域、注释和普通字符串，非法或已占用名称返回非零。
+
+### Requirement: R8-format-walk — 目录边界
+格式化目录 MUST 不跟随内部链接、重解析点或生成的临时目录；仓库有意非法的语法夹具按显式排除清单处理。
+
+#### Scenario: 目录链接形成环
+- **WHEN** 目录含返回上级的符号链接
+- **THEN** 不进入链接，普通文件恰好检查一次；显式传入非法文件仍报错。
+
+### Requirement: R9-script-cli — 脚本与逐行管道
+wang script MUST 在内存执行 -e/--eval 短代码、文件路径或 - 读入的源码，支持 -- 参数、--check、--error-format json 和 --profile；文件相对导入以入口所在目录为准，其他来源以当前目录为准。解析、策略和执行失败 MUST 非零退出。不得写临时源码、拼接 shell 或绕过项目模块策略。*.script.wang 的格式化 SHALL 使用脚本语法校验。
+
+#### Scenario: 检查不执行
+- **WHEN** 传入 --check
+- **THEN** 检查入口及依赖但不初始化 VM、不运行用户语句。
+
+#### Scenario: 逐行处理
+- **WHEN** -e 或文件与 --each 配合
+- **THEN** 编译一次，每行以 line 和从 1 开始的 lineNo 调用隐式入口，保留空行；非零返回立即停止。拒绝同一 stdin 既作源码又作数据，拒绝 --each 混用显式 main。
+
+### Requirement: R10-script-input — 管道全文
+wang script --input SHALL 将 UTF-8 标准输入完整保留为隐式 string 参数 input，仅接受内联源码或文件，不可与 --each 或显式 main 并用。检查阶段不得读取数据。
+
+#### Scenario: 可信脚本处理外部数据
+- **WHEN** 使用 --input -e 并重定向含换行、引号的输入
+- **THEN** input 保留原文而不是执行为源码，参数及模块策略不变。
+
+### Requirement: R11-format-preservation — 格式化保持上下文
+格式化 MUST 保留嵌套块注释和跨行字面量中的内容。结束多行内容的同一行若继续出现语法花括号，其净缩进 MUST 作用于下一行。脚本的首行解释器指令不能改变后续缩进。混合行尾删除尾部空行时不得修改前一行行尾。
+
+#### Scenario: 再次运行保持不变
+- **WHEN** 合法源码经过一次格式化
+- **THEN** 再次解析成功，第二次格式化逐字节一致，注释与字面量内的花括号不产生缩进。

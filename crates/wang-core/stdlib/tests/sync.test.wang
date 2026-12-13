@@ -141,6 +141,22 @@ fn barrier_trips_for_all_parties() {
     }
 }
 
+@test
+fn barrier_timeout_withdraws_and_rounds_do_not_leak() {
+    let bh: int64 = i64v(Sys.SyncBarrierNew(2));
+    let ch: Channel<int> = Channel.Create(1);
+    AssertEq(i64v(Sys.SyncBarrierWait(bh, 0)), -1);
+    AssertEq(i64v(Sys.SyncBarrierWait(bh, 0)), -1);
+    var round: int = 0;
+    while (round < 3) {
+        let worker: Task = Task.Launch(barrier_worker, bh, ch);
+        AssertEq(i64v(Sys.SyncBarrierWait(bh, 1000)), 0);
+        AssertEq(ch.Receive(), 0);
+        AssertEq(i64v(Sys.SyncBarrierWait(bh, 0)), -1);
+        round += 1;
+    }
+}
+
 // ---- RwLock: writer is not starved ------------------------------------------
 
 fn reader_worker(rw_h: int64, stop_h: int64, ch: Channel<int>) {

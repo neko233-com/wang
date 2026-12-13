@@ -29,3 +29,11 @@ fn container_global_shared_across_functions() {
     add();
     Assert(table.Len() == 1);
 }
+
+@test
+fn global_isolation_between_cases() {
+    AssertEq(counter, 0);
+    AssertEq(table.Len(), 0);
+    add();
+    bump();
+}

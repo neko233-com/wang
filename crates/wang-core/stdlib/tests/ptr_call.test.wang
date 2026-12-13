@@ -5,6 +5,7 @@ extern "kernel32.dll" {
     fn GetCurrentProcessId() -> int;
 }
 
+@platform("windows")
 @test
 fn raw_call_matches_direct_extern() {
     let fn_ptr = Ptr.Resolve("kernel32.dll", "GetCurrentProcessId");

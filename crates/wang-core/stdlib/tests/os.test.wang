@@ -67,3 +67,31 @@ fn stdio_write_does_not_panic() {
     os.stdio_write("stdout", "");
     os.stdio_write("stderr", "");
 }
+
+@test
+fn args_are_fresh_snapshots() {
+    let args = os.args();
+    let n = args.Len();
+    args.Push("local-only");
+    AssertEq(args.Len(), n + 1);
+    AssertEq(os.args().Len(), n);
+}
+
+@test
+fn cwd_matches_normalized_dot() {
+    let current = os.cwd();
+    Assert(fs.is_absolute(current));
+    AssertEq(fs.normalize("."), fs.normalize(current));
+}
+
+@test
+fn monotonic_clock_never_rewinds_in_a_burst() {
+    var previous = os.monotonic_ms();
+    var i = 0;
+    while (i < 128) {
+        let next = os.monotonic_ms();
+        Assert(next >= previous);
+        previous = next;
+        i += 1;
+    }
+}
