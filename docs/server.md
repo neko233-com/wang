@@ -6,7 +6,7 @@
 
 ## 帧限制与完整性
 
-Linux x86_64 hosted native 已实测 TCP 回环与 RPC 服务。仅使用 `frame`、`frame_len`、`pack_i64` 和 `unpack_i64` 时不需要链接 RPC 监听器；`scripts/verify-hosted-linux.ps1` 分别检查编码程序、UDP 程序和 RPC 程序的静态符号。
+Linux x86_64 hosted native 的历史版本实测过 TCP 回环与 RPC 服务。当前[模块门禁](../scripts/verify-hosted-linux.ps1)已写待验：帧编码程序可保留编码能力，但不应带入网络收发或 RPC 服务；UDP 程序不应带入 RPC 服务；RPC 程序必须实际完成回环请求、响应和关停。按静态 ELF 的能力域与运行结果判断，不要求某个函数符号必须存在。
 
 RPC 请求为 1 字节至 16 MiB，空请求、超限及截断响应报错。客户端循环读取直至收齐头与载荷，允许空响应；服务端遇到零长度或超限请求断开。add 按 64 位补码回绕。停止服务先等待 acceptor 退出，再排空或中断剩余连接。Windows x64 native 以毫秒粒度报告微秒，保留已关闭服务的状态以供查询。
 
