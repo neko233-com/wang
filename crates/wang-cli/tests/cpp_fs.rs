@@ -12,6 +12,35 @@ impl Drop for Scratch {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn native_delete_rejects_sandbox_root_before_walking() {
+    let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let temp = std::env::temp_dir().join(format!("wang-root-{}-{serial}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    let scratch = Scratch(temp);
+    let root = scratch.0.join("sandbox");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("child")).unwrap();
+    fs::write(root.join("child/keep"), b"sentinel").unwrap();
+    fs::write(scratch.0.join("probe.wang"), r#"
+import fs;
+fn main() {
+    fs.grant("delete");
+    AssertEq(Json.AsString(Json.Get(Sys.FsRemove("."), "kind")), "SandboxViolation");
+    AssertEq(Json.AsString(Json.Get(Sys.FsRemoveAll("child/.."), "kind")), "SandboxViolation");
+}
+"#).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&scratch.0)
+        .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "bin"])
+        .output().unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let run = Command::new(scratch.0.join("bin/probe.exe"))
+        .current_dir(&root).env("WANG_SANDBOX", &root).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(fs::read(root.join("child/keep")).unwrap(), b"sentinel");
+}
+
 fn make_links(root: &Path) -> bool {
     #[cfg(unix)]
     {

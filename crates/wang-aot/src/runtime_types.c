@@ -3548,7 +3548,7 @@ static slot_t t_sys_io_err(const char *path) {
 
 /* Resolve a user path against the sandbox root. Returns 0 on success. On failure
  * stores an envelope in `*err`. */
-static int t_sys_resolve_entry(const char *input, char *out, slot_t *err) {
+static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int deleting) {
     char *tmp = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *joined = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *root_norm = (char *)t_alloc((t_u64)T_SYS_PATH);
@@ -3611,7 +3611,11 @@ static int t_sys_resolve_entry(const char *input, char *out, slot_t *err) {
     }
     /* Reject symlink / reparse redirects anywhere below the root. */
     t_sys_copy(probe, T_SYS_PATH, out);
-    if (out[rn] == 0) return 0;
+    if (out[rn] == 0) {
+        if (!deleting) return 0;
+        *err = t_sys_err("SandboxViolation", "cannot remove the sandbox root", input);
+        return -1;
+    }
     int64_t start = rn + 1;
     for (int64_t i = start; probe[i] != 0; ++i) {
         if (probe[i] != '\\') {
@@ -3632,7 +3636,7 @@ static int t_sys_resolve_entry(const char *input, char *out, slot_t *err) {
 /* Only lstat and unlink operations may observe a reparse point at the
  * leaf. Checking parents alone would still allow opening its target. */
 static int t_sys_resolve(const char *input, char *out, slot_t *err) {
-    if (t_sys_resolve_entry(input, out, err) != 0) return -1;
+    if (t_sys_resolve_entry(input, out, err, 0) != 0) return -1;
     unsigned long attrs = GetFileAttributesA(out);
     if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE)) {
         *err = t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", input);
@@ -4858,7 +4862,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
                 return cap_err;
             }
             int resolved = op == T_SYS_FS_STAT && !b
-                ? t_sys_resolve_entry(raw, path, &err)
+                ? t_sys_resolve_entry(raw, path, &err, 0)
                 : t_sys_resolve(raw, path, &err);
             if (resolved != 0) {
                 if (op == T_SYS_FS_EXISTS) {
@@ -4896,7 +4900,7 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            int resolved = is_delete ? t_sys_resolve_entry(raw, path, &err)
+            int resolved = is_delete ? t_sys_resolve_entry(raw, path, &err, 1)
                                      : t_sys_resolve(raw, path, &err);
             if (resolved != 0) {
                 return err;

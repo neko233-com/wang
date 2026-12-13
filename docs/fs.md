@@ -105,7 +105,7 @@
 | `mkdir` | `(path: string) -> void` | 建单级目录 |
 | `mkdir_all` | `(path: string) -> void` | 递归建目录 |
 | `remove` | `(path: string) -> void` | 删除文件、空目录或链接本身 |
-| `remove_all` | `(path: string) -> void` | 只对真实目录递归；链接叶子仅删除链接本身，不遍历目标 |
+| `remove_all` | `(path: string) -> void` | 即使授权删除，也拒绝沙箱根及其别名；只对根内真实子目录递归；链接叶子仅删除链接本身，不遍历目标 |
 | `rename` | `(from: string, to: string) -> void` | 重命名 / 覆盖目标 |
 | `copy` | `(from: string, to: string) -> void` | 复制文件 |
 | `walk` | `(path: string) -> List<string>` | 递归列出相对路径，目录内按名排序 |

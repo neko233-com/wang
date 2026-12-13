@@ -42,6 +42,7 @@
 - `read` 守卫读文本 / 读字节 / reader 打开 / `stat` / `exists`。
 - `write` 守卫写文本 / 写字节 / 追加 / 原子写 / writer 打开 / 建目录 / 复制目标 / 重命名 / 建 symlink。
 - `delete` 守卫 `remove` / `remove_all`。
+- 即使授权删除，`remove` 和 `remove_all` 也 MUST 在遍历前拒绝规范化后指向沙箱根的路径（含 `.`、`child/..`），返回 `SandboxViolation`，保留全部原内容。
 - `traverse` 守卫 `walk`。
 - 未授权操作 MUST 返回 `PermissionDenied`，且不改动文件。
 - `fs.grant(cap)` / `fs.revoke(cap)` 接受上述令牌名；未知令牌名返回 `InvalidPath`。
