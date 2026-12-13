@@ -1,43 +1,28 @@
-# module-trimming — 静态可达性裁切（类 C# IL Linker）
+# module-trimming — 模块级裁切
 
 ## Purpose
 
-> 范围：`wang build --trim` 的可达性闭包、根集合声明、反射安全诊断、产物符号验证。
-> 不含：模块开关策略（见 [`../module-gating/spec.md`](../module-gating/spec.md)）、打包格式（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md)）。
-> 显式模块裁剪见 module-gating M4/M9。这里的通用 `--trim`、反射根集合与报告另行验收，仍为 [planned]。
+按模块或内置能力域决定启用与排除。配置见 [module-gating](../module-gating/spec.md)。当前实际入口是 `build-bin --backend native --prune=...`；不要求用户配置函数级根、逐成员注解或额外的 trim 子命令。原生编译器可以在模块内部进一步优化，不能把优化细节变成用户的验收义务。
 
 ## Requirements
 
-### Requirement: module-trimming 约束
+### Requirement: Module acceptance boundary
+The compiler MUST treat a source module or built-in capability domain as the public trimming unit. The default native report SHALL identify each loaded module as included or excluded and show direct dependencies. A retained module MAY retain unused members. No gate shall depend on a precise count, spelling, or traversal path of individual functions.
 
-模块裁切 MUST 以可达性为依据，并按下列约束报告被剔除的符号。
+#### Scenario: Enabled and excluded module
+- **WHEN** the same app is built with and without an optional module
+- **THEN** compare the module decision, unique module data or initialization effect, relevant runtime domains, actual output and artifact size; no per-function symbol audit is required
 
-#### Scenario: 报告列出已裁掉的符号
+#### Scenario: Required dependency
+- **WHEN** a reachable call, global, enum constant or reflection query requires an explicitly removed module
+- **THEN** fail the build with a module diagnostic rather than silently restoring it or falling back to a VM bundle
 
-- **WHEN** 报告列出已裁掉的符号
-- **THEN** 产物中不得再出现该符号。
+#### Scenario: Optional diagnostic detail
+- **WHEN** WANG_RETENTION_DETAILS is not exactly 1
+- **THEN** omit the per-function and per-global tables and symbol inventories from the normal report; opting in to details must not change emitted code or trimming policy
 
-**module-trimming 约束与验证依据**
-
-**总览**
-
-| 需求 | 主题 | 状态 |
-|---|---|---|
-| T1-reachability | 从根出发的调用图/类型/注解闭包 | [planned] |
-| T2-roots | `@root`、`[trim] roots`、`@keep` / `@keepmembers` | [planned] |
-| T3-reflection-safety | `E_TRIM_REFLECTION` 编译期诊断 | [planned] |
-| T4-report | `wang trim report --json` 保留/剔除清单 | [planned] |
-| T5-proof | 产物符号与报告一致，`strings` 校验 | [planned] |
-| T6-aggressive | 未引用内建（如整个 crypto）一并剔除 | [planned] |
-
-**约束**
-
-- **T3** `--trim` 下 `Reflect.New("Name")` 无法静态解析时必须编译期报错并列出候选类型；不得静默返回空对象。
-- **T5** 报告声明剔除的符号 MUST NOT 出现在产物字符串表；反之亦然。
-- **门禁**：hello 裁切 ≤ 0.15 MB；json+http CLI 裁切 ≤ 2 MB；裁切/不裁切 stdout 逐字节一致。
-
-### Requirement: T7-hosted-linux — Linux hosted 运行时按节裁剪
-Linux hosted AOT MUST 仅链接使用的运行时函数与数据节，musl 目标使用静态链接；不允许为未实现接口生成成功桩。编译选项变更必须使旧运行时对象缓存失效。
+### Requirement: T7-hosted-linux — Linux hosted 运行时按域裁剪
+Linux hosted AOT MUST 仅链接所需运行时能力域及其依赖，musl 目标使用静态链接；不允许为未实现接口生成成功桩。编译选项变更必须使旧运行时对象缓存失效。
 
 #### Scenario: Linux 整数程序
 - **WHEN** 在配置 musl C 工具链的 Linux 上构建无插件的整数程序
@@ -53,30 +38,26 @@ Linux hosted AOT MUST 仅链接使用的运行时函数与数据节，musl 目�
 ### Requirement: T9-network — 套接字按需链接
 Linux native MUST 将网络窗口、网络常规调用、服务端和纯字节操作分开链接。仅用帧或 byte[] 的程序不得保留网络收发或服务端入口。
 
-#### Scenario: 按符号验证
-- **WHEN** 分别对帧编码、字节、UDP 回环和 RPC 的静态 ELF 运行 nm
-- **THEN** 前两者没有网络分派，UDP 无 RPC 服务入口，RPC 有真实收发和服务入口。
+#### Scenario: 验证网络域
+- **WHEN** 对比帧编码、字节、UDP 回环和 RPC 的静态 ELF
+- **THEN** 前两者不携带网络域，UDP 无 RPC 服务域，RPC 有真实收发和服务能力。
 
 ### Requirement: T10-hosted-runtime — 日志、所有权与地址按需链接
 Linux 静态产物 MUST 只在需要时保留日志、所有权、指针分配与外部函数解析入口。不得因一个整数控制块链接网络、文件或日志分派。
 
 #### Scenario: 静态入口检查
 - **WHEN** 分别构建 hello、纯整数所有权、仅分配指针和只写日志的程序
-- **THEN** nm 中 hello 不带这些入口，其余程序仅保留对应能力。
+- **THEN** hello 不带这些能力域，其余程序只保留相关域及必要依赖。
 
-### Requirement: T11-native-evidence — 按需导入及产物证据
-Cranelift MUST 仅在实际生成对应调用或引用时声明运行时导入，不能因登记 ABI 就把整个运行时导入目录写入用户对象。可达扫描从入口和未裁剪全局初始化器出发，使用已解析目标；生成代码、保留原因与显式裁剪拒绝共用同一个闭包。全局初始化副作用不可因无人读取而消失。每个可达函数至少记录一条确定的无环根路径，区分未可达与显式裁剪。
+### Requirement: T11-native-evidence — 模块与副作用
+Cranelift MUST 保留启用模块的全局初始化副作用，并拒绝显式排除模块的可达引用。仅登记平台 ABI 不能自动拉入无关能力域。
 
-#### Scenario: 纯整数入口及同名后台任务
-- **WHEN** 只用整数输出，或后台任务与被裁模块中的函数同名
-- **THEN** 对象不得因目录登记而声明未用的 JSON、数学、密码学、插件入口；仅跟踪实际调用的后台任务，不按名称后缀猜测另一模块。
+#### Scenario: 同名后台任务
+- **WHEN** 入口模块与被裁模块各有一个同名后台任务
+- **THEN** 只按实际绑定的模块解析，入口任务仍正常执行，被裁模块不执行初始化。
 
-#### Scenario: 根路径与递归
-- **WHEN** 入口与初始化器各自调用不同函数，存在递归或多条同长路径
-- **THEN** 路径可回溯到入口或具体全局初始化器，固定输入的选择稳定；未被使用的函数不进入对象定义，未裁剪全局初始化逻辑仍执行。
-
-### Requirement: T12-artifact-scope — 区分各阶段证据
-打包清单 MUST 单独记录模块导入关系、函数与全局的发射决定、对象大小与实际未定义符号、重定位引用、最终映像大小与可见导入库、节大小和追加的宿主字节数。不记录源码、字面量或绝对源码路径。无法解析的证据明确报错或标识不可用，不能视为零依赖。Wang 查询工具必须能解释指定函数的保留路径，拒绝其他后端和损坏的路径。
+### Requirement: T12-artifact-scope — 证据和作用范围
+打包清单 MUST 分开记录模块策略、对象大小、最终映像大小、可观察导入库和追加宿主字节数。清单不记录源码、字面量或绝对源码路径。观察不可用不等于零依赖。模块报告不要求函数清单或符号表。
 
 #### Scenario: 证据与剥离符号
 - **WHEN** 读取无调试符号的二进制或附有插件宿主的构建清单
@@ -91,7 +72,7 @@ Cranelift MUST 仅在实际生成对应调用或引用时声明运行时导入�
 
 #### Scenario: 产物清单
 - **WHEN** Windows x64 自链成功
-- **THEN** 记录运行时保留与省略的输入块数量、原始字节数、实际保留的运行时入口名；外部链接不伪造同类统计，原始字节数不得冒充镜像节省量。
+- **THEN** 记录运行时保留与省略的输入块数量、原始字节数、可观察的运行时能力域；外部链接不伪造同类统计，原始字节数不得冒充镜像节省量。
 
 ### Requirement: T14-pe-dispatch — Windows 宿主按域绑定
 Windows Cranelift MUST 分开调用字节、文件、时钟与系统、子进程、同步、套接字、接收窗口、RPC 和帧编码入口。RPC 可依赖套接字，但反向不成立。字节数组和帧编码不得经通用分派拉入文件、进程或套接字。文件原始字节读取保留既有沙箱与显式长度规则。
@@ -100,13 +81,9 @@ Windows Cranelift MUST 分开调用字节、文件、时钟与系统、子进程
 - **WHEN** 分别构建整数输出、纯字节、读时钟、读文件、同步、编解码帧、UDP 与 RPC
 - **THEN** 仅最后两者需要 Winsock；UDP 不含 RPC 服务入口，RPC 的收发、窗口与关停仍可用。
 
-### Requirement: T15-projection — 反射数据与函数体分离
+### Requirement: T15-projection — 反射与模块边界
 
-Cranelift MUST 只为可达的只读反射调用发射数据，常量参数先过滤，完全静态的查询不引入动态查表入口。读取函数注解不应使函数体可达。显式裁剪与静态解析目标冲突或动态查询仍可能读取被裁模块的非空结果时，MUST 以 E_TRIM_REFLECTION 拒绝生成，而不是重新绑定同名符号、泄漏元数据或降级 VM。字面量 Reflect.New 不得实例化明确裁掉的类型。构建清单须分开报告元数据查询与函数体发射，不得写入用户参数和注解值。
-
-#### Scenario: 只读取函数标签
-- **WHEN** 主函数仅查询某个未调用函数上的一个标签
-- **THEN** 目标函数体仍可剔除，其他标签值不进入对象，清单区分读标签与发射函数。
+显式裁剪与静态反射目标冲突或动态查询仍可能读取被裁模块的非空结果时，Cranelift MUST 以 E_TRIM_REFLECTION 拒绝生成，不得泄漏该模块元数据、重新绑定同名符号或降级 VM。字面量 Reflect.New 不得实例化明确裁掉的类型。保留模块内的反射实现及函数体是否同时保留是内部优化。
 
 #### Scenario: 动态查询与裁剪
 - **WHEN** 运行时提供目标名，其他静态参数筛选后仍有被裁模块的结果

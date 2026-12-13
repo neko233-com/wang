@@ -78,7 +78,7 @@
 
 ### Requirement: M4-reachability-prune — 可达性裁剪 [implemented]（部分）
 
-构建期从入口 `main` 做静态可达性 BFS；被禁用（裁剪）模块的代码 MUST 不进入 native 产物。
+裁剪以模块和能力域为单位，内部可选择更细优化；被禁用（裁剪）模块的代码和初始化数据 MUST 不进入 native 产物。
 
 #### Scenario: M4-reachability-prune 场景
 - **Given** `--prune=json` 且程序调用 `Json.Parse`，**When** `build-bin --backend native`，**Then** 编译期报 `AOT: builtin module \`json\` is pruned ... reference to \`Json.Parse\` cannot be compiled`，退出非 0，不回退 vm bundle。
@@ -95,8 +95,8 @@
 
 裁剪生效后，MUST 能扫描产物证明被裁模块的 Wang 侧标识不出现。
 
-- 方法：解析生成的 COFF/ELF 对象符号表（`wang_m<id>_<fn>` 用户函数符号），或对 `.obj` / 最终可执行文件做可打印字符串扫描，比对裁前 / 裁后产物；体积按 MB 两位小数记录裁前 / 裁后 / 差值。
-- 边界：对象未定义符号与实际重定位分开记录；不得将链接后缺少符号名视为已剔除的充分证据。见 [module-trimming T11/T12](../module-trimming/spec.md)。
+- 方法：对照模块清单、模块专属数据标记或初始化副作用、能力域依赖和实际运行结果，记录裁前与裁后体积。保留模块内不逐函数验收。
+- 边界：不得将链接后缺少符号名视为已剔除的充分证据。函数与符号细节仅用于排障。见 [module-trimming T11/T12](../module-trimming/spec.md)。
 
 #### Scenario: 裁掉未使用的模块
 
