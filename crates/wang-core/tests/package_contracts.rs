@@ -84,7 +84,10 @@ macro_rules! package {
     };
 }
 
-package!(bigint, r#"$.add("18446744073709551615", "1") == "18446744073709551616""#);
+package!(
+    bigint,
+    r#"$.add("18446744073709551615", "1") == "18446744073709551616""#
+);
 package!(binary, r#"$.read_be(b"AB", 0, 2) == 16706"#);
 package!(datetime, "$.is_leap_year(2000)");
 package!(decimal, r#"$.add("0.1", "0.2") == "0.3""#);
