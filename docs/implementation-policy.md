@@ -28,7 +28,7 @@
 
 ## 正式后端和插件
 
-- 维护 Rust 解释器、Cranelift 原生后端和 Wang VM 宿主。wang2cpp 是保留的 C++ 体验路径，暂停功能开发和对齐，不作为主线交付条件。旧命令不重定向。
+- Rust 解释器、Cranelift 和 wang2cpp 都要长期维护。两个原生后端必须分别实现并验证语言能力、库、调用约定和运行时。wang2cpp 的单文件 C++17 导出是 [BlackEngine 的正式宿主契约](aot.md#consumers)，不是临时替代品。
 - 用户应能用普通 Wang 包扩展语言，无需重编译编译器。区分随源码解析和裁剪的语言扩展与运行时热替换的业务插件。
 - Android 和 iOS 采用宿主嵌入 VM 加载对应目标的 `.wanglib`，不依赖 C++ 转译或机器码热替换。归档、桥接、真机加载与回滚分别验收，见[移动端说明](mobile-hot-update.md)。
 

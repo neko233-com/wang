@@ -1,6 +1,6 @@
 # Cranelift AOT：`wang build-bin`
 
-> 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。wang2cpp 为暂停维护的独立体验版。
+> 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。wang2cpp 同为正式维护后端，独立验收。
 
 > 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照。原生测试与 wang2cpp 是不同后端；Windows 上 `build-cpp -o build/app` 接受正斜杠，调用 MSVC 前统一为本地路径并保留 UNC。
 

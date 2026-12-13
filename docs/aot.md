@@ -1,6 +1,6 @@
-# wang2cpp 体验版（暂停维护）
+# wang2cpp：正式 C++17 编译与宿主导出
 
-> 以下为历史说明，不承诺新语法、库或后端一致性。正式原生编译请用 [`wang build-bin --backend native`](aot-cranelift.md)；[移动端热更](mobile-hot-update.md)使用 Wang VM，不需要 wang2cpp。
+> wang2cpp 与 [Cranelift](aot-cranelift.md) 都是正式维护后端。日期和样本只说明当时结果；主线要求两个后端分别对照 VM，另验收引擎平台编译、运行和热更。
 
 > 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。
@@ -9,7 +9,7 @@
 <a id="consumers"></a>
 ## 仍在使用的调用方（2026-12-13 源码记录，非实机验收）
 
-“暂停维护”不是“无人使用”。同级 BlackEngine 仓库有脚本依赖 `build-cpp --emit-cpp` 生成单个翻译单元，还会追加宿主代码。保留命令名、生成入口与现有文件结构。不要把 `build-bin` 的独立可执行文件直接当作可嵌入的替代品。
+同级 BlackEngine 仓库有脚本依赖 `build-cpp --emit-cpp` 生成单个翻译单元，还会追加宿主代码。保留命令名、生成入口与现有文件结构。不要把 `build-bin` 的独立可执行文件直接当作可嵌入的替代品。
 
 | 场景 | 入口 | 用途 |
 |---|---|---|
@@ -18,7 +18,7 @@
 | BlackEngine Web / 重载和回归 | `web/compile-game.ps1`、`tools/build-reload.ps1`、`tools/test-game-snapshot.ps1`、`tools/test-game-budget.ps1` | 编译游戏翻译单元，供后续工具链和测试使用。 |
 | Wang 离线 Playground APK | [build-apk.ps1](../scripts/build-apk.ps1) | **不用 wang2cpp**。生成或复用网页和 Wasm，由 WebView 加载。 |
 
-替换前需分别验收原生游戏循环、渲染、输入、平台 ABI 和业务脚本热更。VM + `.wanglib` 可承担脚本替换，不自动提供游戏宿主、原生导出或打包流程。
+两个后端都需分别验收原生游戏循环、渲染、输入、平台 ABI 和业务脚本热更。VM + `.wanglib` 可承担脚本替换，不自动提供游戏宿主、原生导出或打包流程。
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 

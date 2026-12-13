@@ -3,7 +3,7 @@
 ## Purpose
 
 > 范围：`value.method(args)` 在类型没有内置/用户方法时，回退解析到“首参数接收该类型”的模块级自由函数。
-> 显式扩展使用普通注解和导入。R6–R7 为已写待验范围；R4 的 wang2cpp 是历史记录，暂停维护。
+> 显式扩展使用普通注解和导入；解释器、Cranelift 和 wang2cpp 均需覆盖。R6–R7 已写待验。
 > 不含：闭包、函数值、`extend Type { ... }` 声明块；这些仍是后续能力。
 
 ## 总览
@@ -98,7 +98,7 @@ fn greet(player: Player) -> string {
 
 用户 MUST 能用普通 Wang 包中的 `@extension` 或 `@extension("Alias")` 给已有接收者增加方法。声明必须是有接收者和 Wang 函数体的公开同步非泛型自由函数，最多一个注解，别名是单个合法非关键字标识符。函数上的非法声明报 E_EXTENSION_DECL。方法别名替代该函数的隐式 UFCS 名，原函数仍可限定调用，其他自由函数的 UFCS 保持原规则。仅自身和直接导入该模块的文件可用显式扩展；清单依赖、传递导入和导入别名不扩大可见性。
 
-常规方法优先，本文件扩展优先于导入，同级冲突 MUST 报 E_EXTENSION_AMBIGUOUS 并给出可限定调用的候选。解释器、归档与 Cranelift 对支持类型复用已解析函数键，接收者及实参按顺序各求值一次；原生可达性包含所调用的实现而非整个插件，不依赖热更宿主。
+常规方法优先，本文件扩展优先于导入，同级冲突 MUST 报 E_EXTENSION_AMBIGUOUS 并给出可限定调用的候选。解释器、归档、Cranelift 与 wang2cpp 对支持类型复用已解析函数键，接收者及实参按顺序各求值一次；原生可达性包含所调用的实现而非整个插件，不依赖热更宿主。
 
 #### Scenario: 用户扩展与别名
 - **WHEN** A 直接导入 B，B 导入提供 `@extension("Tag") pub fn label(text: string)` 的 C

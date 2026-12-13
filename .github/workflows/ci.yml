@@ -12,7 +12,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 主线：解释器与显式 Cranelift native 对照。wang2cpp 专项仅手动运行。
+# 主线：Cranelift 和 wang2cpp 各自对照解释器，禁止 VM 回退冒充。
 
 jobs:
   check:
@@ -271,7 +271,6 @@ jobs:
 
       # --emit-cpp 在生成 .cpp 后即返回，不调用 C++ 编译器，本步骤无需 g++。
       - name: Assert `--emit-cpp` generates hello.cpp
-        if: github.event_name == 'workflow_dispatch'
         run: |
           cargo run -p wang-cli -- build-cpp examples/hello.wang -o dist-cpp --emit-cpp 2>/dev/null
           test -f dist-cpp/hello.cpp
@@ -301,9 +300,8 @@ jobs:
             }
           }
 
-  wang2cpp-preview:
-    if: github.event_name == 'workflow_dispatch'
-    name: Optional wang2cpp preview (ubuntu)
+  wang2cpp:
+    name: wang2cpp consistency (ubuntu)
     needs: check
     runs-on: ubuntu-latest
     defaults:

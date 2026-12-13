@@ -10,7 +10,7 @@
 - **内置标准库必须用 Wang 源码实现**，不是“优先”。官方二方库和后续工具主体也用 Wang。仅无法在 Wang 表达的能力下沉为最小宿主原语；不许整库放进 Rust/C/C++ 再套 Wang 转发层。既有宿主实现如实登记，逐项迁移非原语逻辑。模块必须能按需启用与裁剪。
 - **项目术语：“自托管”＝Wang 自己写自己的库和 App。** 旧说法“自举”“完全自举”默认同义。包括内置标准库、官方二方库、测试框架和工具的上层实现。除非用户明确要求“编译器自托管”或重写编译器，否则不启动迁移。JIT 等底层组件可保留原生实现。
 - **业务优先**：先让实际应用能直接使用 Wang 库完成业务。优先清晰语法、短开发路径、按需启用与裁剪。遇到底座缺口，在正式 Rust 工具链补最小能力。`selfhost/` 只保留专项回归，不阻塞业务主线。
-- **后端决策（2026-12-13）**：解释器是语义基准，正式原生后端为 Cranelift（`build-bin --backend native`）。**wang2cpp 仅供体验、暂停维护**，包括 `build-cpp` 和兼容入口 `build --target native`。保留源码和旧用例，不为新功能补 C++，不把历史 C++ 专项门禁当作主线要求。下文旧规则如冲突以此为准。移动端走嵌入式 Wang VM + `.wanglib`，按 iOS / Android 分别验收；用户语言扩展用 Wang 包，不要求改 Rust 或启用 C++。
+- **后端决策（2026-12-14）**：解释器是语义基准，**wang2cpp 和 Cranelift 都是正式维护、必须正常工作的后端**。新增或修改语言、标准库、工具链和运行时能力时两端同步实现、分别对照，不能用 VM 回退或另一后端通过代替。最终集中验收必须包含 C++17 导出、编译、链接、运行、插件和 BlackEngine 真实消费。移动 VM 热更是互补能力，不替代 C++ 打包。
 - **不要删除或重定向 `build-cpp --emit-cpp`**：同级 BlackEngine 的 Android 游戏 APK、iOS、Windows、Web 与部分重载脚本仍依赖生成的 C++。移动 VM 方案不是已完成迁移。Wang Playground APK 则用 WebView + Wasm。详见[调用方清单](docs/aot.md#consumers)。
 
 ## Shell 规范（2026-12-11）
@@ -49,7 +49,7 @@
 
 - 任何语法 / 语义改动必须三处同步：`openspec/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），短名 `i64` / `f64` 仅为旧代码兼容；class 字段以 `;` 结束，逗号仅兼容旧代码；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
-- **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 原生产物必须与解释器对齐。
+- **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 与 wang2cpp 原生产物必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
 - AOT 现状（截至 2026-12-10 构建实测；`wang test . --native` 228 passed / 0 failed / 38 files，与解释器套件同数）：hello / class / coroutine / tour / gc / interface / logging 七类示例 native 构建并运行通过；`wang test . --native` 覆盖 `*.test.wang`，`stdlib/tests` 全绿。Cranelift 自研 PE 链接器路径已支持：`task.spawn`（Cranelift 直出 thunk + `CreateThread`，堆分配加临界区，多线程安全）、`net.tcp_connect/tcp_send/tcp_recv/tcp_send_hex/tcp_recv_hex/tcp_listen/tcp_accept/net.close/net.set_timeout/net.local_addr/net.peer_addr/udp_bind/udp_send/udp_recv`（winsock2 + `getaddrinfo`，本机回环实测 echo 通过）、`channel.*` 有界队列、`task.cancel`/`token.cancel`（取消在 sleep/通道阻塞点自杀式退出线程）。`wss://` / TLS 必须显式报错，不得静默成功；`ws.*` 目前仍只在 wang2cpp 路径可用，自研链接器路径调用会显式报未实现。`uuid.*` / `crypto.*` / `compress.*` 已内置（compress 为 stored DEFLATE 往返）；`http.get` / `http.post` 与 `http.serve` 支持 `http://`；`https://` 在代码生成阶段显式拒绝，错误文本必须含 `not available in the AOT backend yet`。
 - **PE 链接器铁律**：镜像基址固定 `0x400000` 且 `RELOCS_STRIPPED`；`__ImageBase` 必须解析为 RVA 0（不是 runtime.c 里那个 C 变量），否则 MSVC 的 RVA 相对寻址会算错基址；导入目录里 DLL 名必须整体排在描述符数组之前（加载器按 20 字节步长遍历，交错会漏解析第二个 DLL）。
@@ -136,7 +136,7 @@ cargo test
 - **Rust fmt / clippy 当前非门禁**：`cargo fmt --all --check` 当前失败，源码尚未 rustfmt 化；不得在文档或 CI 中声称 `cargo fmt` 通过。Wang 源码格式化命令统一为 `wang format`，已实现且 `wang format . --check` 通过；禁止新增 `fmt` 子命令或 `[tasks.fmt]`。后续计划：先补 Rust 格式化并单独提交一次纯格式改动，再将 `cargo fmt --all --check` 与 `cargo clippy --workspace -- -D warnings` 收紧为门禁。
 - **build-bin 双后端**：`wang build-bin` 有 `--backend auto|native|vm`（默认 `auto`）。`native` 是 Cranelift 原生产物（依赖 MSVC 链接器，体积约 0.14 MB，无插件）；`vm` 是自包含 VM 包（零工具链依赖，约 25.48 MB）。`auto` 只在工具链缺失类错误时降级，并**必须**打印 `[wang] build-bin: native AOT unavailable: <原因>` 与 `[wang] build-bin: falling back to the vm bundle backend` 两行；语言特性不支持（`UnsupportedFeature`）在 native / auto 下都必须硬失败，不得被解释器包掩盖。免 C 链接器的原生链接仍为 `[blocked]`（实测证据见 `docs/aot-cranelift.md`）。
 
-- **正式 AOT 门禁**：用 `wang build-bin <file> --backend native` 对比解释器。下列 wang2cpp 脚本及成对命令只保留为手动体验步骤：
+- **正式 AOT 门禁**：`wang build-bin <file> --backend native` 与 `wang build-cpp <file>` 分别对照解释器。以下为 wang2cpp 专项门禁：
   ```bash
   bash scripts/verify-aot.sh ./target/release/wang
   ```
@@ -256,8 +256,8 @@ cargo test
 
 - **`.wanglib` 卸载冒烟**：`cargo test -p wang-core --test language wanglib_reload_unloads_old_module_code` 必须通过；该测试断言旧模块函数消失、新模块函数可用、`hot var` 值保留。
 
-- **构建入口**：`build-bin --backend native` 使用 Cranelift；`--backend vm` 打包解释器；`build-lib` 生成 `.wanglib`。`build-cpp` 与 `build --target native` 仍调用 wang2cpp，仅供体验。`build --mode lib` 等价 `build-lib`。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`。
-- **打包模式冒烟**：主线验证 build-bin 与 build-lib；以下 C++ server / app 样例仅作手动体验：
+- **构建入口**：`build-bin --backend native` 使用 Cranelift；`--backend vm` 打包解释器；`build-lib` 生成 `.wanglib`。`build-cpp` 与 `build --target native` 调用正式 wang2cpp 后端。`build --mode lib` 等价 `build-lib`。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`。
+- **打包模式冒烟**：主线验证 build-bin、build-lib 与以下 C++ server / app 样例：
 
   ```powershell
   .\target\debug\wang.exe build-cpp examples\hello.wang --mode server -o build\pack-server

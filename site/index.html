@@ -49,7 +49,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="eyebrow-line"></span> System language for games · v1.0</p>
         <h1><span>WANG</span><br><em>一门语言<br>从客户端跑到后端。</em></h1>
-        <p class="hero-sub">为游戏而生的系统语言。开发期解释执行、运行中热重载；上线走 Cranelift AOT（<code>build-bin --backend native</code>）。WebAssembly 为可选实验目标。像 Go 一样简单，像 C# 一样能表达。</p>
+        <p class="hero-sub">为游戏而生的系统语言。开发期解释执行、运行中热重载；上线走 Cranelift AOT 或 wang2cpp。WebAssembly 为可选实验目标。像 Go 一样简单，像 C# 一样能表达。</p>
 
         <div class="hero-download" id="heroDownload">
           <div class="os-tabs" role="tablist" aria-label="选择操作系统">
@@ -166,8 +166,8 @@
         <div class="pipeline-arrow"><span></span><i>same semantics</i></div>
         <article class="pipeline-node">
           <span class="node-tag">SHIP</span>
-          <h3>Cranelift AOT 与 Wang VM</h3>
-          <p><code>build-bin --backend native</code> 生成原生机器码；移动端热更走嵌入式 Wang VM 和 <code>.wanglib</code>。wang2cpp 仅供体验，暂停维护。</p>
+          <h3>Cranelift 与 wang2cpp 双后端</h3>
+          <p><code>build-bin --backend native</code> 生成原生机器码；<code>build-cpp</code> 可编译或导出 C++17，供游戏宿主集成。两条路径均正式维护。</p>
           <code>wang build-bin game.wang</code>
         </article>
         <div class="pipeline-arrow"><span></span><i>same source</i></div>

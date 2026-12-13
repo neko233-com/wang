@@ -133,7 +133,7 @@ heal -&gt; 120</code></pre>
             <tr><td><code>wang run app.wanglib</code></td><td>装载归档执行；<code>--watch</code> 热替换</td></tr>
             <tr><td><code>wang check</code></td><td>解析 + 类型检查，不执行</td></tr>
             <tr><td><code>wang build-bin</code></td><td><code>--backend auto|native|vm</code>（默认 auto）；原生 Cranelift AOT 或回退 VM 包，<code>--no-plugins</code> 极致性能</td></tr>
-            <tr><td><code>wang build-cpp</code></td><td>wang2cpp（体验版，暂停维护）→ C++ → 平台原生二进制</td></tr>
+            <tr><td><code>wang build-cpp</code></td><td>wang2cpp→ C++ → 平台原生二进制</td></tr>
             <tr><td><code>wang build-lib</code></td><td>打包 <code>.wanglib</code> 源码归档</td></tr>
             <tr><td><code>wang build --target wasm</code></td><td>WebAssembly web bundle（可选实验目标，本轮不维护）</td></tr>
             <tr><td><code>wang build --mode server|app|lib</code></td><td>按交付场景选择打包模式；<code>--all</code> 处理 <code>wang.project.toml</code> 工作区全部成员</td></tr>
@@ -371,10 +371,10 @@ wang build-bin examples/hello.wang -o build/gateway --no-plugins</code></pre>
         <p><code>build-bin</code> 用 <code>--backend auto|native|vm</code> 选择后端（默认 auto：先试原生 AOT，失败回退 VM 包）。原生路径把 <code>CheckedProject</code> 降到 Cranelift IR，发射目标文件并与 C 运行时链接，启动不解析源码、不启动 VM。当前覆盖标量、字符串、函数、控制流、调用、插值、<code>io.print*</code>、<code>time.*</code>、<code>wang func</code>、<code>task.launch</code>、<code>Channel</code>/<code>Task</code>/<code>Cancellation</code> 与协作取消；Channel/Task 跑在可增长 M:N 工作池上。class、容器、async/await、<code>channel.select</code> 等未覆盖特性构建期明确报错。</p>
         <p class="doc-note"><b>插件：</b>默认开启，宿主直接嵌进可执行文件，产物仍是单文件。设置 <code>WANG_PLUGIN</code> 后按需解压宿主导入并监听 <code>.wanglib</code>；不设置时直接执行 AOT <code>main</code>，不解压任何文件。<code>--no-plugins</code> 会连宿主字节一起移除，适合延迟敏感网关。原生函数级热替换、签名与活跃帧安全切换仍待补。</p>
         <p class="doc-note"><b>链接器现状：</b>自研静态链接器进行中，native 路径仍经宿主 C 工具链链接；Windows x64 干净 PATH（PATH 上无 <code>cl</code>/<code>cc</code>/<code>rustc</code>/<code>lld</code>）硬验收尚未达成。零工具链交付今天是 <code>vm</code> 包（约 25.48 MB）；native <code>--no-plugins</code> 二进制约 0.14 MB。六目标状态表以 <code>docs/aot-cranelift.md</code> 为准，不要按“全平台已端到端链接”理解。</p>
-        <h3>wang2cpp 体验版（暂停维护）</h3>
+        <h3>wang2cpp：正式 C++17 后端</h3>
         <pre><code>wang build-cpp examples/tour.wang -o build
 ./build/tour</code></pre>
-        <p>旧入口 <code>build --target native</code> 同样调用 wang2cpp。正式原生编译使用 <code>build-bin --backend native</code>；Android / iOS 热更采用宿主内嵌 Wang VM 加载对应的 <code>.wanglib</code>，不依赖 C++ 转译。</p>
+        <p><code>build --target native</code> 也调用 wang2cpp。<code>build-cpp --emit-cpp</code> 生成游戏宿主所需的 C++17 源码。另一个正式原生后端 Cranelift 使用 <code>build-bin --backend native</code>。VM 热更新与游戏宿主打包分别验收。</p>
         <h3>旧 VM 包</h3>
         <pre><code>wang build-bin examples/tour.wang -o build/vm --vm
 ./build/vm/tour</code></pre>

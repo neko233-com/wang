@@ -1,6 +1,6 @@
 # parity — 四执行面完整性矩阵规格
 
-> 主线差分只要求解释器与 Cranelift；C++ 列为体验版历史记录，暂停维护。Wasm 另列实验目标。
+> 主线差分要求解释器、Cranelift 与 wang2cpp；逐端记录支持范围和结果，Wasm 单列实验目标。
 
 ## Purpose
 

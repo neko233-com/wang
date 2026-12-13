@@ -84,5 +84,5 @@ iOS:
   also consumes C++ output. Neither is evidence of a VM migration.
 - The offline Wang Playground APK runs bundled WebAssembly in a WebView.
   It does not invoke the C++ backend or exercise the mobile VM host.
-- wang2cpp is a frozen preview. Keep its export path intact until consumers
-  have migrated. See the [dependency inventory](aot.md#consumers).
+- wang2cpp is a maintained production target. Keep C++ export and VM reload
+  independently tested. See the [dependency inventory](aot.md#consumers).

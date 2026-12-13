@@ -16,7 +16,7 @@
 |---|---|---|
 | I | 解释器 | `wang run <file>.wang` |
 | N | Cranelift native AOT | `wang build-bin <file>.wang --backend native` |
-| C | wang2cpp 体验版（历史快照，暂停维护） | `wang build-cpp <file>.wang` |
+| C | wang2cpp AOT（正式维护） | `wang build-cpp <file>.wang` |
 | W | Wasm | `wang build <file>.wang --target wasm` + Node 冒烟 |
 
 单元格四态：`一致` / `不一致: <描述>` / `显式拒绝: <错误文本>` / `未实现: [planned]`。

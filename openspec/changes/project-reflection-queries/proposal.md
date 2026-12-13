@@ -10,4 +10,4 @@ Wang 库需要根据实体字段和注解构建映射。原生后端缺少同等
 - `module-trimming`: 元数据投影与显式裁剪冲突。
 
 ## Impact
-消费 wang-core 现有检查器快照，修改 Cranelift、运行时查表和构建清单。wang2cpp 体验版不在范围内。
+消费 wang-core 现有检查器快照；Cranelift 的运行时表和清单与 wang2cpp 的代码生成分别维护，查询规则共享。
