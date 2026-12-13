@@ -6,6 +6,20 @@
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。
 > 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `openspec/specs/aot-wang2cpp/spec.md`（规划路径）。
 
+<a id="consumers"></a>
+## 仍在使用的调用方（2026-12-13 源码记录，非实机验收）
+
+“暂停维护”不是“无人使用”。同级 BlackEngine 仓库有脚本依赖 `build-cpp --emit-cpp` 生成单个翻译单元，还会追加宿主代码。保留命令名、生成入口与现有文件结构。不要把 `build-bin` 的独立可执行文件直接当作可嵌入的替代品。
+
+| 场景 | 入口 | 用途 |
+|---|---|---|
+| BlackEngine Android 游戏 APK | `tools/pack-apk.wang.ps1` | 游戏入口转 C++，追加平台适配后用 NDK 编成各 ABI 的 `libblackengine.so`。可选变体另编 `libbevariant.so`。使用 `--no-plugins`，不是 Wang VM 热更。 |
+| BlackEngine iOS / Windows | `tools/pack-ios.ps1`、`tools/windows/build.ps1` | 生成玩家程序源码，接入各自宿主。 |
+| BlackEngine Web / 重载和回归 | `web/compile-game.ps1`、`tools/build-reload.ps1`、`tools/test-game-snapshot.ps1`、`tools/test-game-budget.ps1` | 编译游戏翻译单元，供后续工具链和测试使用。 |
+| Wang 离线 Playground APK | [build-apk.ps1](../scripts/build-apk.ps1) | **不用 wang2cpp**。生成或复用网页和 Wasm，由 WebView 加载。 |
+
+替换前需分别验收原生游戏循环、渲染、输入、平台 ABI 和业务脚本热更。VM + `.wanglib` 可承担脚本替换，不自动提供游戏宿主、原生导出或打包流程。
+
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 
 - **代码生成**：`crates/wang-core/src/codegen.rs` 遍历 `CheckedProject` 产出单文件 C++17 源码；`build_native` 先落 `<name>.cpp`，`--emit-cpp` 到此返回，否则在 Windows 下定位 `vcvars64.bat` 调 `cl.exe` 编译链接，Unix 下用 `CXX`（默认 `c++`）。

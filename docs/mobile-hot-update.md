@@ -71,6 +71,11 @@ iOS:
   and Objective-C host bridges are application code and are not generated yet.
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
-- `wang build-cpp` (wang2cpp) remains the path for performance-critical native
-  modules; hot-updated `.wanglib` code is interpreted. `wang build-bin` defaults to Cranelift AOT; `--vm` is a
-  legacy self-contained runtime pack, not the default AOT path.
+- The VM route described here is not the existing BlackEngine player build.
+  BlackEngine's Android packer uses `build-cpp --emit-cpp --no-plugins` and
+  compiles the player with the NDK into `libblackengine.so`. Its iOS packer
+  also consumes C++ output. Neither is evidence of a VM migration.
+- The offline Wang Playground APK runs bundled WebAssembly in a WebView.
+  It does not invoke the C++ backend or exercise the mobile VM host.
+- wang2cpp is a frozen preview. Keep its export path intact until consumers
+  have migrated. See the [dependency inventory](aot.md#consumers).

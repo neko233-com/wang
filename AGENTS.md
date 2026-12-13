@@ -11,6 +11,7 @@
 - **项目术语：“自托管”＝Wang 自己写自己的库和 App。** 旧说法“自举”“完全自举”默认同义。包括内置标准库、官方二方库、测试框架和工具的上层实现。除非用户明确要求“编译器自托管”或重写编译器，否则不启动迁移。JIT 等底层组件可保留原生实现。
 - **业务优先**：先让实际应用能直接使用 Wang 库完成业务。优先清晰语法、短开发路径、按需启用与裁剪。遇到底座缺口，在正式 Rust 工具链补最小能力。`selfhost/` 只保留专项回归，不阻塞业务主线。
 - **后端决策（2026-12-13）**：解释器是语义基准，正式原生后端为 Cranelift（`build-bin --backend native`）。**wang2cpp 仅供体验、暂停维护**，包括 `build-cpp` 和兼容入口 `build --target native`。保留源码和旧用例，不为新功能补 C++，不把历史 C++ 专项门禁当作主线要求。下文旧规则如冲突以此为准。移动端走嵌入式 Wang VM + `.wanglib`，按 iOS / Android 分别验收；用户语言扩展用 Wang 包，不要求改 Rust 或启用 C++。
+- **不要删除或重定向 `build-cpp --emit-cpp`**：同级 BlackEngine 的 Android 游戏 APK、iOS、Windows、Web 与部分重载脚本仍依赖生成的 C++。移动 VM 方案不是已完成迁移。Wang Playground APK 则用 WebView + Wasm。详见[调用方清单](docs/aot.md#consumers)。
 
 ## Shell 规范（2026-12-11）
 
