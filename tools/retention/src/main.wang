@@ -11,9 +11,9 @@ fn abort(code: int64, message: string) {
 fn main() {
     let p = flags.parser("wang-retention [options] MANIFEST");
     p.flag("help", "h", "Show this help");
-    p.flag("list", "l", "List all checked function keys and their decisions");
-    p.flag("imports", "i", "Show object references and observed image libraries");
-    p.option("why", "w", "KEY", "Explain one exact function key");
+    p.flag("list", "l", "List all checked modules, even with --why");
+    p.flag("imports", "i", "Show module imports and observed image libraries");
+    p.option("why", "w", "KEY", "Explain a module (m0) or optional function detail (m0::main)");
     let args = p.parse(os.args());
     if (!args.ok) { abort(2, args.error); return; }
     if (args.enabled("help")) { Io.Println(p.usage()); return; }

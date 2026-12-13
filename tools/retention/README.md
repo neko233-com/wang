@@ -1,15 +1,20 @@
 # wang-retention
 
-A Wang tool for reading **Cranelift** build evidence. Written, pending verification. It reads a manifest, not source files or binaries. Run from the repository root in PowerShell 7:
+A Wang reader for **Cranelift** build manifests. Written, pending consolidated verification. The default unit of inspection is the **module**. Run in PowerShell 7 from the repository root:
 
 ```powershell
 wang build-bin examples/hello.wang --backend native --no-plugins -o build/hello
+wang run tools/retention -- build/hello/wang.pack.json
 wang run tools/retention -- --list --imports build/hello/wang.pack.json
-wang run tools/retention -- --why m0::main build/hello/wang.pack.json
+wang run tools/retention -- --why m0 build/hello/wang.pack.json
 ```
 
-Use a key from `--list` for the exact build. `--why` follows one path back to an entry or global initializer. A symbol that is not visible in a stripped image may still have machine code. `--imports` reports object relocations and observed library names, not a full inventory of dynamic dependencies.
+The first line reports the target and included/checked module count. Each row has the build-local ID, file name and state, for example `m0 hello.wang included`. Use the ID, not the basename: distinct modules can have the same name. An excluded module can still appear in the checked source graph. The report does not enumerate packages the compiler never loaded.
 
-For Windows x64 self-linked builds, the summary also shows retained and omitted runtime chunks and raw input bytes. These counts exclude the generated user object and do not measure final file savings. `--imports` adds retained runtime entry names; they are not DLL exports. No PE totals are inferred for other linkers.
+- With no query, all modules are shown. `--why m0` selects a row and shows one source import path from the entry module, not a runtime call stack. A disconnected node is reported as unavailable. Add `--list` to keep all rows.
+- `--imports` shows direct import IDs, package edges and observed image libraries. An unavailable import table is not evidence of zero dependencies. Object references and PE entry names appear only if present.
+- When the Windows x64 self-linker provides them, the summary includes runtime domains and input chunk/byte counts. Omitted raw bytes do not measure final file savings.
 
-Exit codes: 0 for help or a report, 2 for usage, 1 for application-level input and evidence errors. Malformed JSON uses the runtime's parser diagnostic. VM, C++ and older manifests without native evidence are rejected. See [the protocol](../../docs/native-retention.md).
+Module inspection does **not** require a list of functions, globals, or symbols. For optional diagnostics only, rebuild with `WANG_RETENTION_DETAILS=1` and query an exact function key such as `--why m0::main`. Without those tables this query reports a diagnostic; the tool does not infer a function decision from module inclusion. Old reports without module states derive them from `excluded`; legacy function-only reports keep their existing view.
+
+The tool reads only the manifest. Exit codes: 0 for help or a report, 2 for usage, 1 for application-level input or evidence errors. Malformed JSON uses the runtime's parser diagnostic. VM, C++ and manifests without native evidence are rejected. See [the protocol](../../docs/native-retention.md).
