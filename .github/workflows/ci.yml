@@ -33,6 +33,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -42,9 +44,10 @@ jobs:
           cargo --version
           rustc --version
 
-      # TODO: 源码 rustfmt 化后改为硬门禁（去掉 continue-on-error）。
-      # 当前源码尚未 rustfmt 化，`cargo fmt --all --check` 必然失败；
-      # 本步骤只做提示，不能让 CI 因此变红。
+      - name: Rustfmt check (formatter and contract suites)
+        run: rustfmt --edition 2021 --check crates/wang-core/src/formatter.rs crates/wang-core/tests/format_matrix.rs crates/wang-core/tests/lex_contracts.rs crates/wang-core/tests/package_contracts.rs
+
+      # 全仓旧文件仍待统一格式；上面的定向检查是硬门禁。
       - name: Rustfmt check (non-blocking)
         run: cargo fmt --all --check
         continue-on-error: true
@@ -58,8 +61,45 @@ jobs:
       - name: Cargo check
         run: cargo check --workspace --all-targets
 
+      - name: Compile freestanding runtime for native tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build-aot-runtime.ps1
+
       - name: Cargo build (release)
         run: cargo build --workspace --release
+
+      - name: Check Wang Script pipes and arguments
+        shell: pwsh
+        run: |
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          pwsh -NoProfile -File scripts/script-smoke.ps1 -Wang $wang
+
+      - name: macOS full VM suite
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: ./target/release/wang test . --strict -q -j 8
+
+      - name: Check Wang formatting and built-in package vectors
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/generate-builtin-tests.ps1 -Check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          & $wang format . --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $wang test crates/wang-core/stdlib/tests --strict -q -j 8
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($IsWindows) { & $wang test crates/wang-core/stdlib/tests --native --strict -q -j 8 }
+
+      - name: Compare serial and parallel conformance cases
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang ./target/release/wang.exe
+          } else {
+            pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang ./target/release/wang -VmOnly
+          }
 
       - name: Cargo test
         run: cargo test --workspace --all-targets

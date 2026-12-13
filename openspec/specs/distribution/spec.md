@@ -116,3 +116,17 @@ Tag MUST 只创建 draft release；在六平台构建、SHA256、安装器实跑
 
 #### Scenario: R8-cf-deploy 场景
 - **Given** `cf auth whoami` 已登录，**When** 部署 `site/`，**Then** `https://wang.neko233.com` 返回 200 且页面为最新内容。
+
+### Requirement: R9-readme-locales — 多语言入门与收录状态
+根 README.md SHALL 保持英文，与 README-cn.md 和各本地化入口互相链接。各入口 MUST 区分源码版本和已发布版本，给出可运行示例、后端和热更限制、包依赖与测试方法。GitHub Linguist 申请准备 MUST 与实际提交、收录分开，不把生成语料、译文或用户邀请计为采用数量。
+
+#### Scenario: 新读者从任意语言进入
+- **WHEN** 读者从某个本地化 README 切换语言并按示例执行
+- **THEN** 相对链接指向存在的文件，示例返回预期输出，实验性能力保留状态标记。
+
+### Requirement: R10-pe-runtime-release — Windows x64 原生链接资产
+Windows x64 发布构建 MUST 在当前源码预编译运行时对象后构建正式 CLI，使用这一份 CLI 在打包前强制 native 无插件编译并运行 hello。清单必须含自链运行时的保留与省略数据，不能依赖开发机缓存、VM 降级或额外安装的系统链接器完成用户程序链接。Windows 大小门禁测量实际分发的 wang.exe，不放宽六目标和体积约束。
+
+#### Scenario: 缺少自链资产
+- **WHEN** Windows x64 发布产物缺少当前运行时或只产出 VM 包、没有实际省略运行时节
+- **THEN** 发布任务失败，不进入打包上传，不使用 Windows ARM64 的交叉编译结果替代。

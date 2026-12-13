@@ -114,6 +114,11 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Prepare embedded Windows x64 runtime from this checkout
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build-aot-runtime.ps1
+
       - name: Build release binary
         shell: bash
         run: |
@@ -122,6 +127,31 @@ jobs:
           else
             cargo build --release -p wang-cli -p wang-host --target ${{ matrix.target }}
           fi
+
+      - name: Require a working Windows x64 self-linker before packaging
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = './target/x86_64-pc-windows-msvc/release/wang.exe'
+          $out = Join-Path $env:RUNNER_TEMP ("wang-pe-" + [guid]::NewGuid().ToString('N'))
+          Remove-Item Env:WANG_AOT_CC -ErrorAction SilentlyContinue
+          & $cli build-bin examples/hello.wang --backend native --no-plugins -o $out
+          if ($LASTEXITCODE -ne 0) { throw 'release CLI failed to self-link hello' }
+          $pack = Get-Content -Raw -LiteralPath (Join-Path $out 'wang.pack.json') | ConvertFrom-Json
+          $rt = $pack.retention.pe_runtime
+          if ($pack.target -ne 'bin-aot' -or $pack.retention.format -ne 'wang-retention/1' -or
+              $rt.kept_raw_bytes -le 0 -or $rt.omitted_raw_bytes -le 0) {
+              throw 'missing native PE retention evidence'
+          }
+          $imports = $pack.retention.image.imports.libraries
+          if ($imports -notcontains 'kernel32.dll' -or $imports -contains 'ws2_32.dll') {
+              throw 'unexpected hello import libraries'
+          }
+          $hello = & (Join-Path $out 'hello.exe')
+          if ($LASTEXITCODE -ne 0 -or ($hello -join "`n") -cne 'hello wang, total = 10') {
+              throw 'unexpected native hello result'
+          }
 
       - name: Install WiX Toolset
         if: runner.os == 'Windows'
@@ -154,7 +184,8 @@ jobs:
               strip "dist/libwang_host.dylib" 2>/dev/null || true
             fi
           fi
-          size="$(stat -c%s dist/wang 2>/dev/null || stat -f%z dist/wang)"
+          binary="dist/wang${{ runner.os == 'Windows' && '.exe' || '' }}"
+          size="$(stat -c%s "$binary" 2>/dev/null || stat -f%z "$binary")"
           echo "binary size: $size bytes"
           if [ "$size" -gt 8388608 ]; then
             echo "::error::binary exceeds 8 MiB size budget: $size bytes"
