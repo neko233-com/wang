@@ -1,5 +1,66 @@
 import "../src/explain.wang" as explain;
 
+fn module_sample() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot","entry_module":0,
+        "retention":{
+            "format":"wang-retention/1","granularity":"module","triple":"sample",
+            "modules":[
+                {"id":0,"file":"main.wang","state":"included","excluded":false,"imports":[1],"packages":[["net",1]]},
+                {"id":1,"file":"lib.wang","state":"included","excluded":false,"imports":[0,2],"packages":[]},
+                {"id":2,"file":"lib.wang","state":"excluded","excluded":true,"imports":[],"packages":[]}
+            ],
+            "image":{"bytes":100,"linked_bytes":100,"appended_bytes":0,"imports":{"libraries":["core.dll"]}},
+            "object":{"bytes":42},
+            "pe_runtime":{"kept_chunks":3,"omitted_chunks":8,"kept_raw_bytes":60,"omitted_raw_bytes":240,"domains":["core"]}
+        }
+    }"#);
+}
+
+@test
+fn modules_need_no_function_or_symbol_tables() {
+    let doc = module_sample();
+    let view = explain.describe(doc, "", false, false);
+    Assert(view.ok);
+    Assert(view.text.Contains("sample modules 2/3"));
+    Assert(view.text.Contains("m0 main.wang included"));
+    Assert(view.text.Contains("m1 lib.wang included"));
+    Assert(view.text.Contains("m2 lib.wang excluded"));
+    Assert(!view.text.Contains("functions "));
+    Assert(view.text.Contains("PE runtime domains:"));
+    let all = explain.describe(doc, "m0", true, true);
+    Assert(all.ok);
+    Assert(all.text.Contains("module path: m0"));
+    Assert(all.text.Contains("m2 lib.wang excluded"));
+    Assert(all.text.Contains("observed import libraries:"));
+    Assert(all.text.Contains("core.dll"));
+    Assert(!all.text.Contains("object references:"));
+    let path = explain.describe(doc, "m2", false, false);
+    Assert(path.ok);
+    Assert(path.text.Contains("module path: m0 -> m1 -> m2"));
+    Assert(!path.text.Contains("m0 main.wang included"));
+    AssertEq(explain.describe(doc, "m9", false, false).text, "unknown module key");
+    let detail = explain.describe(doc, "m0::main", false, false);
+    Assert(!detail.ok);
+    Assert(detail.text.Contains("WANG_RETENTION_DETAILS=1"));
+}
+
+@test
+fn reject_invalid_module_rows() {
+    let bad = module_sample();
+    Json.Set(bad, "retention.modules[2].state", Json.FromString("included"));
+    Assert(!explain.describe(bad, "", false, false).ok);
+    let duplicate = module_sample();
+    Json.Set(duplicate, "retention.modules[2].id", Json.FromI64(1));
+    Assert(!explain.describe(duplicate, "", false, false).ok);
+    let unknown = module_sample();
+    Json.Set(unknown, "retention.modules[0].imports[0]", Json.FromI64(9));
+    Assert(!explain.describe(unknown, "", false, false).ok);
+    let wrong = module_sample();
+    Json.Set(wrong, "entry_module", Json.FromI64(2));
+    Assert(!explain.describe(wrong, "", false, false).ok);
+}
+
 fn sample() -> json {
     return Json.Parse(r#"{
         "format":"wang-pack/1","target":"bin-aot",
@@ -18,6 +79,23 @@ fn sample() -> json {
             ]
         }
     }"#);
+}
+
+@test
+fn optional_detail_and_legacy_module_compatibility() {
+    let doc = sample();
+    Json.Set(doc, "entry_module", Json.FromI64(0));
+    Json.Set(doc, "retention.modules", Json.Parse(r#"[{"id":0,"file":"main.wang","excluded":false,"imports":[],"packages":[]}]"#));
+    Assert(explain.describe(doc, "", true, false).text.Contains("m0 main.wang included"));
+    Json.Set(doc, "retention.granularity", Json.FromString("module"));
+    Assert(!explain.describe(doc, "", false, false).ok);
+    Json.Set(doc, "retention.modules[0].state", Json.FromString("included"));
+    let detail = explain.describe(doc, "m1::leaf", false, false);
+    Assert(detail.ok);
+    Assert(detail.text.Contains("init(m1::cache) -> m1::load -> m1::leaf"));
+    Json.Set(doc, "retention.functions[4].object_defined", Json.FromBool(true));
+    Assert(explain.describe(doc, "m0", false, false).ok);
+    Assert(!explain.describe(doc, "m1::leaf", false, false).ok);
 }
 
 @test

@@ -64,25 +64,110 @@ fn trace(key: string, nodes: Map<string, Decision>, globals: Set<string>) -> Exp
     return success(path.Join(" -> ") + " (object: defined; image symbol: " + observation + ")");
 }
 
-pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explanation {
-    if (text_field(doc, "format") != "wang-pack/1" || text_field(doc, "target") != "bin-aot") {
-        return error_result("expected a native build-bin manifest");
+// Source import paths explain how a checked module entered the graph.
+// They are not function call paths or proof that every import is emitted.
+fn module_path(modules: Map<string, json>, entry: string, key: string) -> string {
+    let queue: List<string> = List.New();
+    let parent: Map<string, string> = Map.New();
+    queue.Push(entry);
+    parent.Set(entry, "");
+    var i: int32 = 0;
+    while (i < queue.Len()) {
+        let name = queue.Get(i);
+        if (name == key) {
+            let reverse: List<string> = List.New();
+            var cursor = key;
+            while (cursor != "") {
+                reverse.Push(cursor);
+                cursor = parent.Get(cursor);
+            }
+            let path: List<string> = List.New();
+            while (reverse.Len() > 0) { path.Push(reverse.Pop()); }
+            return path.Join(" -> ");
+        }
+        let edges = Json.Get(modules.Get(name), "imports");
+        var j: int32 = 0;
+        while (j < Json.Len(edges)) {
+            let next = "m" + ToString(Json.AsI64(item(edges, j)));
+            if (!parent.Has(next)) {
+                parent.Set(next, name);
+                queue.Push(next);
+            }
+            j += 1;
+        }
+        i += 1;
     }
-    let report = Json.Get(doc, "retention");
-    if (text_field(report, "format") != "wang-retention/1") {
-        return error_result("missing or unsupported retention report");
+    return "unavailable";
+}
+
+fn module_view(doc: json, report: json, key: string, list_all: bool, imports: bool) -> Explanation {
+    let rows = Json.Get(report, "modules");
+    if (Json.Type(rows) != "array" || Json.Len(rows) == 0) { return error_result("missing module table"); }
+    let modules: Map<string, json> = Map.New();
+    let lines: List<string> = List.New();
+    let current = text_field(report, "granularity") == "module";
+    let entry = "m" + ToString(count_field(doc, "entry_module"));
+    var included: int32 = 0;
+    var i: int32 = 0;
+    while (i < Json.Len(rows)) {
+        let row = item(rows, i);
+        let id = count_field(row, "id");
+        let name = "m" + ToString(id);
+        let file = text_field(row, "file");
+        let excluded = Json.Get(row, "excluded");
+        if (id < 0 || file == "" || modules.Has(name) || Json.Type(excluded) != "bool") {
+            return error_result("invalid or duplicate module");
+        }
+        var state = "included";
+        if (Json.AsBool(excluded)) {
+            state = "excluded";
+            if (name == entry) { return error_result("excluded entry module"); }
+        } else {
+            included += 1;
+        }
+        if ((current || Json.Has(row, "state")) && text_field(row, "state") != state) {
+            return error_result("inconsistent module state: " + name);
+        }
+        if (Json.Type(Json.Get(row, "imports")) != "array" || Json.Type(Json.Get(row, "packages")) != "array") {
+            return error_result("missing module dependencies: " + name);
+        }
+        modules.Set(name, row);
+        if (list_all || key == "" || key == name) {
+            lines.Push(name + " " + file + " " + state);
+            if (imports) {
+                lines.Push(name + " imports: " + Json.Stringify(Json.Get(row, "imports")) + ", packages: " + Json.Stringify(Json.Get(row, "packages")));
+            }
+        }
+        i += 1;
     }
+    if (!modules.Has(entry)) { return error_result("missing entry module"); }
+    i = 0;
+    while (i < Json.Len(rows)) {
+        let edges = Json.Get(item(rows, i), "imports");
+        var j: int32 = 0;
+        while (j < Json.Len(edges)) {
+            let target = item(edges, j);
+            if (Json.Type(target) != "int" || !modules.Has("m" + ToString(Json.AsI64(target)))) {
+                return error_result("unknown module import");
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    if (key != "" && !key.Contains("::")) {
+        if (!modules.Has(key)) { return error_result("unknown module key"); }
+        lines.Push("module path: " + module_path(modules, entry, key));
+    }
+    let summary = text_field(report, "triple") + " modules " + ToString(included) + "/" + ToString(Json.Len(rows));
+    if (lines.Len() == 0) { return success(summary); }
+    return success(summary + "\n" + lines.Join("\n"));
+}
+
+fn function_view(report: json, key: string, list_all: bool) -> Explanation {
     let entries = Json.Get(report, "functions");
     let slots = Json.Get(report, "globals");
     if (Json.Type(entries) != "array" || Json.Type(slots) != "array") {
-        return error_result("missing retention tables");
-    }
-    let size = count_field(report, "image.bytes");
-    let linked = count_field(report, "image.linked_bytes");
-    let extra = count_field(report, "image.appended_bytes");
-    let object_size = count_field(report, "object.bytes");
-    if (size < 0 || linked <= 0 || extra < 0 || size - linked != extra || object_size <= 0) {
-        return error_result("inconsistent artifact sizes");
+        return error_result("function details unavailable; rebuild with WANG_RETENTION_DETAILS=1");
     }
     let globals: Set<string> = Set.New();
     var i: int32 = 0;
@@ -130,6 +215,48 @@ pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explan
     }
     let output: List<string> = List.New();
     output.Push(text_field(report, "triple") + " functions " + ToString(retained) + "/" + ToString(Json.Len(entries)));
+    if (list_all) { output.Push(lines.Join("\n")); }
+    if (key != "") {
+        let why = trace(key, nodes, globals);
+        if (!why.ok) { return why; }
+        output.Push(why.text);
+    }
+    return success(output.Join("\n"));
+}
+
+
+pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explanation {
+    if (text_field(doc, "format") != "wang-pack/1" || text_field(doc, "target") != "bin-aot") {
+        return error_result("expected a native build-bin manifest");
+    }
+    let report = Json.Get(doc, "retention");
+    if (text_field(report, "format") != "wang-retention/1") {
+        return error_result("missing or unsupported retention report");
+    }
+    let size = count_field(report, "image.bytes");
+    let linked = count_field(report, "image.linked_bytes");
+    let extra = count_field(report, "image.appended_bytes");
+    let object_size = count_field(report, "object.bytes");
+    if (size < 0 || linked <= 0 || extra < 0 || size - linked != extra || object_size <= 0) {
+        return error_result("inconsistent artifact sizes");
+    }
+    let output: List<string> = List.New();
+    let granularity = text_field(report, "granularity");
+    if (Json.Has(report, "granularity") && granularity != "module") {
+        return error_result("unsupported retention granularity");
+    }
+    let has_modules = granularity == "module" || Json.Has(report, "modules");
+    if (has_modules) {
+        let view = module_view(doc, report, key, list_all, imports);
+        if (!view.ok) { return view; }
+        output.Push(view.text);
+    }
+    // Module queries never require function or symbol tables.
+    if (!has_modules || key.Contains("::")) {
+        let detail = function_view(report, key, list_all && !has_modules);
+        if (!detail.ok) { return detail; }
+        output.Push(detail.text);
+    }
     output.Push("bytes: object " + ToString(object_size) + ", linked " + ToString(linked) + ", appended " + ToString(extra) + ", total " + ToString(size));
     let runtime = Json.Get(report, "pe_runtime");
     if (Json.Type(runtime) == "object") {
@@ -138,29 +265,28 @@ pub fn describe(doc: json, key: string, list_all: bool, imports: bool) -> Explan
         let raw = count_field(runtime, "kept_raw_bytes");
         let skipped = count_field(runtime, "omitted_raw_bytes");
         let symbols = Json.Get(runtime, "kept_entries");
-        if (kept < 1 || omitted < 0 || raw < 0 || skipped < 0 || Json.Type(symbols) != "array") {
+        if (kept < 1 || omitted < 0 || raw < 0 || skipped < 0) {
             return error_result("invalid PE runtime accounting");
         }
         output.Push("PE runtime chunks: kept " + ToString(kept) + ", omitted " + ToString(omitted));
         output.Push("PE runtime input bytes: kept " + ToString(raw) + ", omitted " + ToString(skipped));
-        if (imports) { output.Push("PE runtime entries: " + Json.Stringify(symbols)); }
+        let domains = Json.Get(runtime, "domains");
+        if (Json.Type(domains) == "array") {
+            output.Push("PE runtime domains: " + Json.Stringify(domains));
+        }
+        if (imports && Json.Type(symbols) == "array") {
+            output.Push("PE runtime entries: " + Json.Stringify(symbols));
+        }
     }
-    if (list_all) { output.Push(lines.Join("\n")); }
     if (imports) {
         let refs = Json.Get(report, "object.referenced");
-        if (Json.Type(refs) != "array") { return error_result("missing object references"); }
-        output.Push("object references: " + Json.Stringify(refs));
+        if (Json.Type(refs) == "array") { output.Push("object references: " + Json.Stringify(refs)); }
         let libraries = Json.Get(report, "image.imports.libraries");
         if (Json.Type(libraries) == "array") {
             output.Push("observed import libraries: " + Json.Stringify(libraries));
         } else {
             output.Push("image imports unavailable");
         }
-    }
-    if (key != "") {
-        let why = trace(key, nodes, globals);
-        if (!why.ok) { return why; }
-        output.Push(why.text);
     }
     return success(output.Join("\n"));
 }
