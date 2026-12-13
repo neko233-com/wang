@@ -1,5 +1,9 @@
 // Only emitted for Sys.Os calls. Wang owns the os package and public API.
 #include <optional>
+#if defined(WANG_CPP_OS_SET_CWD) && !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
 #ifdef _WIN32
 #include <cwchar>
 #elif defined(__APPLE__)
@@ -56,6 +60,82 @@ inline WValue env_pairs() {
     return result;
 }
 
+#ifdef WANG_CPP_OS_SET_CWD
+// This changes the process cwd, never the sandbox root. Open the checked
+// suffix from the fixed root and keep the target pinned until the switch.
+inline void enter(const std::vector<std::filesystem::path>& parts) {
+    using namespace cpp_path;
+#ifdef _WIN32
+    const auto fail = [](DWORD code) {
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
+            throw Failure{"NotFound", "directory not found"};
+        if (code == ERROR_ACCESS_DENIED)
+            throw Failure{"PermissionDenied", "access to directory denied"};
+        io_error(std::error_code(static_cast<int>(code), std::system_category()));
+    };
+    using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    std::vector<Handle> pinned;
+    auto path = root();
+    pinned.reserve(parts.size() + 1);
+    for (size_t i = 0; ; ++i) {
+        HANDLE raw = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) fail(GetLastError());
+        pinned.emplace_back(raw, &CloseHandle);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(raw, &info)) fail(GetLastError());
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) reject_link();
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || GetFileType(raw) != FILE_TYPE_DISK)
+            throw Failure{"IoError", "expected a directory"};
+        if (i == parts.size()) break;
+        path /= parts[i];
+    }
+    if (!SetCurrentDirectoryW(path.c_str())) fail(GetLastError());
+#else
+    // Prefer search-only access: changing directory need not grant listing.
+#if defined(__linux__) && defined(O_PATH)
+    constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+    constexpr int access_mode = O_SEARCH;
+#else
+    constexpr int access_mode = O_RDONLY;
+#endif
+    constexpr int flags = access_mode | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    struct Directory {
+        int fd;
+        ~Directory() { if (fd >= 0) ::close(fd); }
+    } dir{::open(root().c_str(), flags)};
+    if (dir.fd < 0) io_error(std::error_code(errno, std::generic_category()));
+    for (const auto& part : parts) {
+        const int next = ::openat(dir.fd, part.c_str(), flags);
+        if (next < 0) {
+            const int code = errno;
+            // Linux may return ENOTDIR for an O_NOFOLLOW symlink.
+            struct stat st{};
+            if (::fstatat(dir.fd, part.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode))
+                reject_link();
+            io_error(std::error_code(code, std::generic_category()));
+        }
+        ::close(dir.fd);
+        dir.fd = next;
+    }
+    if (::fchdir(dir.fd) != 0) io_error(std::error_code(errno, std::generic_category()));
+#endif
+}
+
+inline WValue set_cwd(const std::string& input) {
+    try {
+        enter(cpp_path::relative_parts(input));
+        return w_sys_result(WValue::nil());
+    } catch (const cpp_path::Failure& err) {
+        return w_sys_result(WValue::nil(), err.kind, err.message, input);
+    } catch (const std::system_error& err) {
+        return w_sys_result(WValue::nil(), "IoError",
+            "sandbox error " + std::to_string(err.code().value()), input);
+    }
+}
+#endif
+
 } // namespace cpp_os
 
 inline WValue w_os_builtin(const std::string& op, WArgs args) {
@@ -78,6 +158,13 @@ inline WValue w_os_builtin(const std::string& op, WArgs args) {
         return w_sys_result(WValue::integer(ms.count()));
     }
     try {
+#ifdef WANG_CPP_OS_SET_CWD
+        if (op == "Sys.OsSetCwd") {
+            if (args.empty() || args[0].kind != WValue::Kind::Str)
+                return w_sys_result(WValue::nil(), "InvalidPath", "expected a directory path");
+            return cpp_os::set_cwd(args[0].s);
+        }
+#endif
         if (op == "Sys.OsCwd") {
             auto cwd = std::filesystem::current_path().u8string();
             if (!w_valid_utf8(cwd)) return w_sys_result(WValue::nil(), "InvalidPath", "invalid UTF-8 in cwd");
@@ -96,3 +183,6 @@ inline WValue w_os_builtin(const std::string& op, WArgs args) {
     throw std::runtime_error("builtin `" + op + "` is not implemented by the wang2cpp runtime yet");
 }
 } // namespace wang
+#ifdef WANG_CPP_OS_SET_CWD
+#undef WANG_CPP_OS_SET_CWD
+#endif

@@ -22,7 +22,29 @@
 
 [进程桥接](../crates/wang-core/src/wang2cpp_os.hpp) 仅在存在 `Sys.Os*` 调用时注入。覆盖 `args`、`env`、`env_all`、`locale`、`platform`、`cwd`、`now_ms`、`monotonic_ms`、`stdio_write` 和 `exit`。MSVC 从宽字符入口接收命令行参数，转成 UTF-8；空参数保留。标准流写原始字节，不自动添加换行。单调时钟从进程内首次访问开始计时，不能换算为时间戳。只在独立子进程验收退出码，避免终止测试宿主。
 
-`set_cwd` 和 `exec` 在此 C++ 桥接中未实现；不通过绕开沙箱的系统调用替代。进程环境和工作目录不等于文件沙箱根。环境枚举可能包含敏感值，不要把整个数组打印到日志。
+`set_cwd` 已写待验，`exec` 在此 C++ 桥接中仍未实现。环境枚举可能包含敏感值，不要把整个数组打印到日志。
+
+### 工作目录和沙箱根
+
+`os.set_cwd("reports")` 改变的是**整个进程**的工作目录，不会把沙箱根改成 `reports`。相对路径仍从固定的沙箱根解析，不从上一次切换后的目录解析。正式使用时建议在启动前把 `WANG_SANDBOX` 设为可信目录的规范绝对路径；未设置时，独立 C++ 程序首次使用沙箱路径时固定当前目录。调用方应在启动并发工作前完成切换，避免其他线程同时依赖进程 cwd。
+
+```wang
+import os;
+
+fn main() {
+    // 假定根目录下已存在 reports 和 cache 两个同级目录。
+    os.set_cwd("reports");
+    os.set_cwd("cache");
+    os.set_cwd("."); // 回到沙箱根，不是 cache
+    Io.Println(os.cwd());
+}
+```
+
+要分支处理错误，用 `Sys.OsSetCwd(path)` 读取 `ok`、`kind`、`message`、`path`、`value` 信封；`os.set_cwd` 是失败即 panic 的便捷接口。操作不会创建目录，也不改变读写等文件能力。空路径为 `InvalidPath`，越界、链接祖先和链接叶子为 `SandboxViolation`，缺失目录为 `NotFound`，普通文件为 `IoError`。失败后 cwd 保持不变。
+
+生成器在解析到 `Sys.OsSetCwd` 或 `Sys.Fs*` 调用时才加入[共享路径校验](../crates/wang-core/src/wang2cpp_path.hpp)。仅切换目录不引入文件读写桥接。Windows 使用宽字符路径，在切换期间保留经检查的目录句柄并拒绝重解析点；POSIX 逐段以 `openat` 拒绝跟随链接，最终在目录描述符上 `fchdir`。不允许不可信外部进程重命名沙箱根或其上级目录。不是对进程内其他原生代码的权限隔离。
+
+集中验收用例：[cpp_os_cwd.rs](../crates/wang-cli/tests/cpp_os_cwd.rs)，分别在独立 VM 和 C++ 子进程中使用默认根与显式根。Windows 缺少创建符号链接权限时必须单列未执行的链接场景。
 
 ## 平台差异（非 wang2cpp 验收结果）
 
