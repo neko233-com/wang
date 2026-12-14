@@ -6,5 +6,5 @@
 
 ## 2. Focused Windows gate
 
-- [ ] 2.1 Validate change and canonical spec strictly; check exact source and existing controls.
-- [ ] 2.2 Run only the bounded local CLI group; inspect real commits, application output and both locks, and confirm owned Job cleanup.
+- [x] 2.1 Validate change and canonical spec strictly; check exact source and existing controls.
+- [x] 2.2 Run only the bounded local CLI group; inspect real commits, application output and both locks, and confirm owned Job cleanup.
