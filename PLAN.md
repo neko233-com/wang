@@ -175,7 +175,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S72** [普通 Task 捕获的编译计划](openspec/changes/plan-ordinary-task-captures/verification.md)：Win64 现用同一有序计划区分已核对标量、借用 Arc 保留和自有 Arc 转交；已有默认 PE 与本地目标对象逐字节不变。未调整拒绝、清理、回收或其它 Task 路径。
 - [x] **S73** [同型泛型标量比较](openspec/changes/specialize-checked-scalar-equality/verification.md)：有限普通泛型相等／不等按具体标量生成，Windows VM、归档和实际 PE 复用普通浮点比较，正确区分 NaN 并认正负零相等。拒绝不受支持的混宽等输入；不开放任意泛型。
 - [x] **S74** [Math.Round 的原始半值比较](openspec/changes/round-original-binary64-fraction/tasks.md)：比较原始小数部分，避免先加半值造成错进位；保留负零、不误改已为整数的大数。源码、归档与 Win64 PE 按位核对；不改其它 Math 或浮点提升规则。
-- [x] **S75** [CLI 归档监听按内容识别](openspec/changes/archive-watch-content-identity/verification.md)：Windows 上仅变更时间戳不会重启；修改同大小同时间戳的归档可生效，不兼容候选保留原状态，恢复可更新。只涉及 CLI 归档监听，不改变宿主／移动接口或保证总体热更开销。
+- [x] **S75** [CLI 归档监听按内容识别](openspec/changes/archive/2026-12-14-archive-watch-content-identity/verification.md)：Windows 上仅变更时间戳不会重启；修改同大小同时间戳的归档可生效，不兼容候选保留原状态，恢复可更新。只涉及 CLI 归档监听，不改变宿主／移动接口或保证总体热更开销。
 - [x] **S76** [受检普通 Task 叶函数失败](openspec/changes/recover-checked-ordinary-task-leaves/verification.md)：特定无捕获调用在 Windows VM／默认 PE 先清理已初始化 Arc 再公布 Failed；未关联的父任务仍可完成。普通未获证明调用仍走原路径，未统一所有 Task 错误，未开放公开 ABI 或回收。
 - [x] **S77** [原生玩家按归档内容热换](openspec/changes/native-player-archive-content-identity/verification.md)：实际默认 Win64 玩家不因只改时间戳重启，相同时间戳和大小的新包能接管，不兼容包保留旧会话。仍保留 NativePlugin 校验、一次性入口和原 ABI；未验移动端。
 - [x] **S78** [寄存器标量 match](openspec/changes/execute-checked-register-match/verification.md)：有限的整数／布尔、末尾无守卫通配和已受检的守卫共用 MatchPlan。主体只求值一次，未选分支不执行，错误不重跑；测试中源码和归档各有 16 次寄存器调用，输出与实际默认 PE 一致。未扩展任意模式或公开字节码。
