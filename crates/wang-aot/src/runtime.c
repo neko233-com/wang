@@ -27,6 +27,11 @@
 /* One checked local child; no arbitrary handle or function pointer enters
  * from Wang. The compiler owns the -1 leaf PC and the final two spill lanes. */
 #define WANG_RESUME_PRODUCED_I32 (1ull << (WANG_RESUME_LAYOUT_BITS + 1))
+/* A captured Unit wait has the ordinary task mask (slot zero), one
+ * terminal PC, no spills, and no prologue. Bit 40 selects only its private
+ * callback projection, never a different scheduling or ownership path. */
+#define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
+#define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
 #define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
 enum { FS_CHILD_READY = 1, FS_CHILD_CANCELLED = 2, FS_CHILD_FAILED = 3 };
@@ -2314,6 +2319,21 @@ static int fs_start_i32_child(FsResume *caller, fs_i64 argument) {
 static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
+    if (frame->targets & WANG_RESUME_UNIT_FLAG) {
+        if (frame->targets != WANG_RESUME_CAPTURED_UNIT || frame->pc != 1 ||
+            frame->sites != 1 || frame->edges || frame->observed_i32) return -1;
+        /* The final reserved lane is shared with the signed terminal kind;
+         * this plan carries no value lane. A cycle is not a target result. */
+        fs_i64 kind;
+        switch (delivery) {
+        case FS_RESUME_COMPLETED: kind = FS_CHILD_READY; break;
+        case FS_RESUME_CANCELLED: kind = FS_CHILD_CANCELLED; break;
+        case FS_RESUME_FAILED: kind = FS_CHILD_FAILED; break;
+        default: return -1;
+        }
+        frame->slots[WANG_RESUME_I32_KIND] = kind;
+        return frame->entry(frame->slots, frame->pc, 0);
+    }
     if (frame->targets == WANG_RESUME_PRODUCED_I32) {
         if (delivery == FS_RESUME_START) {
             if (frame->pc == -1) {
@@ -2437,9 +2457,14 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     int typed = (fs_u64)targets == WANG_RESUME_PRODUCED_I32;
     if (typed && (!entry || a2 || a3 || a0 < -2147483648ll || a0 > 2147483647ll)) return 0;
     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE || typed;
+    fs_u64 layout = (fs_u64)targets;
+    if (layout & WANG_RESUME_UNIT_FLAG) {
+        if (layout != WANG_RESUME_CAPTURED_UNIT || !entry || sites != 1 || edges || !a0 || !a1 || a3) return 0;
+        layout &= ~WANG_RESUME_UNIT_FLAG; /* keep the original task mask checks */
+    }
     if (starts ? sites != 1 || edges != 0
-        : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
-          || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
+        : !wang_resume_valid_plan(sites, layout, (fs_u64)edges)
+          || !wang_resume_distinct(layout, a0, a1, a2, a3)) return 0;
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
     FsResume *frame = (FsResume *)wang_rt_alloc(sizeof(FsResume));
