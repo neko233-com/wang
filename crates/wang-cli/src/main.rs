@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -9,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, build_project_cached, Build};
-use wang_core::loader::ParseCache;
+use wang_core::driver::{build_project, build_project_cached, Build, SourceWatchSnapshot};
+use wang_core::loader::{ParseCache, ParseStats};
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
 use wang_core::manifest::{self, Project};
@@ -633,22 +632,32 @@ fn cmd_run(
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
         let mut files = first_build.watch_paths.clone();
+        let mut last_snapshot = SourceWatchSnapshot::for_build(&first_build, None);
+        let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
+        if trace_stats {
+            trace_source_watch("initial", ParseStats::default(), cache.stats(), true);
+        }
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
             first_build.files.len()
         );
         std::thread::spawn(move || {
-            let mut last_snapshot = take_snapshot(&files);
             loop {
                 std::thread::sleep(Duration::from_millis(200));
-                let latest = take_snapshot(&files);
+                let latest = SourceWatchSnapshot::capture(&files);
                 if latest == last_snapshot {
                     continue;
                 }
                 let reload_start = Instant::now();
-                match compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut cache)) {
+                let stats_before = cache.stats();
+                let candidate = compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut cache));
+                if trace_stats {
+                    trace_source_watch("reload", stats_before, cache.stats(), candidate.is_ok());
+                }
+                match candidate {
                     Ok(new_build) => {
                         files = new_build.watch_paths.clone();
+                        last_snapshot = SourceWatchSnapshot::for_build(&new_build, Some(&latest));
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_reload(&slot, new_build.program);
                         eprintln!(
@@ -660,9 +669,9 @@ fn cmd_run(
                     Err(_) => {
                         files = collect_watch_files(&watch_path, profile_owned.as_deref(), &mut cache)
                             .unwrap_or(files);
+                        last_snapshot = latest.keep_paths(&files);
                     }
                 }
-                last_snapshot = take_snapshot(&files);
             }
         });
     }
@@ -1128,14 +1137,12 @@ fn cmd_pprof(path: &Path, top: usize, json: bool, sample_rate: f64) -> Result<()
     }
 }
 
-fn take_snapshot(files: &[PathBuf]) -> HashMap<PathBuf, Option<SystemTime>> {
-    files
-        .iter()
-        .map(|path| {
-            let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-            (path.clone(), modified)
-        })
-        .collect()
+fn trace_source_watch(phase: &str, before: ParseStats, after: ParseStats, checked: bool) {
+    eprintln!(
+        "[wang] source-watch syntax phase={phase} hits={} misses={} checked={checked}",
+        after.hits.saturating_sub(before.hits),
+        after.misses.saturating_sub(before.misses),
+    );
 }
 
 fn collect_watch_files(

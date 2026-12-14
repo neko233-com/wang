@@ -12,7 +12,7 @@
 |---|---|---|
 | R1-hot-var | `hot var` 声明约束 | [implemented]（截至 2026-12-06 构建实测） |
 | R2-preserve-load | `load(program, preserve_hot)` 保留策略 | [implemented]（截至 2026-12-06 构建实测） |
-| R3-watch-loop-source | `-w` 源码轮询、重装与日志 | [implemented]（截至 2026-12-06 构建实测） |
+| R3-watch-loop-source | `-w` 内容轮询、重装与日志 | [implemented] |
 | R4-state-fate | 重载后状态命运表 | [implemented]（截至 2026-12-06 构建实测） |
 | R5-type-compat | hot 全局类型兼容校验 | [implemented]（2026-12-07 构建与端到端实测；不兼容即拒绝+回滚） |
 | R5b-schema-migrate | 字段级 schema 迁移（新增/删除/递归迁移/@default） | [implemented]（2026-12-07 单测 + `.wanglib` 端到端实测） |
@@ -45,14 +45,21 @@
 #### Scenario: R2-preserve-load 场景
 - **Given** 已运行一次的 VM，**When** `load(new_program, true)` 且 hot 全局兼容，**Then** 该全局保留旧值；非 hot 全局按新声明重建。
 
-### Requirement: R3-watch-loop-source — `-w` 源码轮询、重装与日志 [implemented]（截至 2026-12-06 构建实测）
+### Requirement: R3-watch-loop-source — `-w` 源码轮询、重装与日志
 
-`wang run -w <src.wang>` MUST 首次运行成功后进入监听循环：每 200ms 快照源文件与清单 mtime；变化时重新构建、`vm.load(program, true)` 后再次 `run()`；重载成功打印 `` [wang] reloaded `<n>` module(s) in `<ms>` ms (reload #`<count>`) ``。
+`wang run -w <src.wang>` MUST 在运行期间约每 200 ms 对已发现源码、清单和锁文件的内容做指纹比较。文件大小与 mtime 相同但内容不同须触发重新构建；只改 mtime 而内容未变不应触发。创建或删除已跟踪的可选清单或锁文件也须触发。SHA-256 仅用来判断是否重建，不作授权或缓存命中依据。
 
-- 依据：`crates/wang-cli/src/main.rs`（`cmd_run`：200ms 轮询、`take_snapshot`、`vm.load(..., true)`、reload 日志）、`loader.rs`（`LoadedProject.files` 收集源文件与 `wang.toml`）；探测命令：`target\debug\wang.exe run -w examples\hello.wang`。
-- 约束：构建/装载失败打印诊断并保留上次可运行状态，循环继续；重载后 `main` 再次调用，可见副作用会重复发生。
-#### Scenario: R3-watch-loop-source 场景
-- **Given** 两文件工程执行 `wang run -w app.wang`，**When** 改第二文件保存、等待 200ms，**Then** stderr 出现 `[wang] reloaded` 行，模块数/耗时/`reload #` 可观测。
+每次重建重新解析导入、授权及类型等语义；语法缓存仅复用内容完全相同的成功词法和解析结果。已检查源码的基准 MUST 来自实际用于检查的字节，而不是构建后重新采样的磁盘字节；失败时不得把重建期间的新编辑确认成已经检查。通过检查才发布候选，VM 在主入口语句边界尝试安装；失败诊断不替换旧程序，成功后重新进入 `main`。源码 watch 不改变归档 watch、热状态迁移规则或持久原生缓存。
+
+#### Scenario: 同时间戳的依赖编辑
+
+- **WHEN** 第二个已导入文件的内容改变，但长度和 mtime 保持不变
+- **THEN** watcher MUST 重新检查并发布与冷启动行为一致的程序。时间戳单独改变不发布，不以旧 AST 隐藏依赖变化。
+
+#### Scenario: 编译期间又编辑初始或新导入的源码
+
+- **WHEN** 初始构建或一次重建已读取某个源文件，而该文件又在 watcher 记录基准前变化
+- **THEN** 下一次内容采样 MUST 将其与实际检查的旧字节比较，不会永久吞掉第二次编辑。
 
 ### Requirement: R4-state-fate — 重载后状态命运表 [implemented]（截至 2026-12-06 构建实测）
 

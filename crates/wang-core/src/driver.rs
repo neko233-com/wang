@@ -10,7 +10,9 @@ use crate::parser;
 use crate::source::{Diagnostic, SourceFile};
 
 mod native_source;
+mod source_watch;
 pub use native_source::{build_native_source, CheckedNativeSource};
+pub use source_watch::SourceWatchSnapshot;
 
 pub struct Build {
     pub program: Arc<CheckedProject>,
