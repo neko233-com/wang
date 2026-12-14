@@ -230,6 +230,11 @@ pub enum TypeRefKind {
         args: Vec<TypeRef>,
     },
     Array(Box<TypeRef>),
+    FixedArray {
+        element: Box<TypeRef>,
+        length: i64,
+        length_span: Span,
+    },
 }
 
 impl TypeRef {
@@ -265,6 +270,9 @@ impl TypeRef {
                 }
             }
             TypeRefKind::Array(inner) => format!("[{}]", inner.display()),
+            TypeRefKind::FixedArray { element, length, .. } => {
+                format!("[{}; {length}]", element.display())
+            }
         }
     }
 }

@@ -52,6 +52,20 @@ A value struct MAY embed other value structs up to sixteen levels and four total
 - **WHEN** the shape of a nested field changes without changing the outer size or offsets
 - **THEN** the outer layout fingerprint changes while existing flat layout fingerprints remain unchanged.
 
+### Requirement: Checked fixed-length inline array fields
+
+A value struct MAY contain immutable [int32; N] or [float32; N] fields for N from one to four, within its four-word payload. Constructors MUST require an exact-length literal; elements MUST be evaluated once left to right. Literal index projection MUST read the checked lane without any heap array fallback.
+
+#### Scenario: Compact grouped coordinates
+
+- **WHEN** a value struct declares xy: [float32; 2] followed by z: float32
+- **THEN** its alignment is 4, size is 12, and the inline xy occupies the first eight bytes. The VM and native code preserve by-value copy and scalar projection.
+
+#### Scenario: Invalid fixed storage or read
+
+- **WHEN** a fixed array field is initialized from an incorrect element count or type, used as a whole first-class value, or read with a nonliteral/out-of-range index
+- **THEN** source checking rejects the use before execution; dynamic array semantics do not substitute for fixed fields.
+
 ### Requirement: R1-primitive-types — 原始类型全表 [implemented]
 
 类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float32x4`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。

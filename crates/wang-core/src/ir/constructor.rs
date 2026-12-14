@@ -2,7 +2,7 @@
 //! order in which fields were spelled in a particular literal.
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res, StructDef};
-use crate::layout::{ValueLayout, ValueSlot};
+use crate::layout::{ValueFieldKind, ValueLayout, ValueSlot};
 use crate::Type;
 
 pub struct ConstructorPlan<'a> {
@@ -18,6 +18,33 @@ pub struct FieldInitializer<'a> {
     pub ty: &'a Type,
     pub expression: &'a Expr,
     pub register: Option<ValueSlot>,
+}
+
+impl<'a> FieldInitializer<'a> {
+    /// Fixed fields consume their checked scalar expressions directly, never
+    /// an intermediate heap array. Declaration order is the caller's plan.
+    pub fn fixed_elements(
+        self,
+    ) -> Result<Option<impl Iterator<Item = (ValueSlot, &'a Expr)>>, String> {
+        let Some(slot) = self.register else {
+            return Ok(None);
+        };
+        let ValueFieldKind::FixedArray(shape) = slot.kind else {
+            return Ok(None);
+        };
+        let ExprKind::Array(items) = &self.expression.kind else {
+            return Err("fixed inline field requires a checked literal".into());
+        };
+        if slot.words().len() != shape.count() || items.len() != shape.count() {
+            return Err("invalid checked inline field shape".into());
+        }
+        Ok(Some(items.iter().enumerate().map(move |(index, expr)| {
+            (
+                slot.fixed_element(index).expect("checked inline lane"),
+                expr,
+            )
+        })))
+    }
 }
 
 impl<'a> ConstructorPlan<'a> {

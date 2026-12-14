@@ -1,0 +1,60 @@
+struct Row {
+    xy: [float32; 2];
+    layer: int32;
+}
+
+struct Packet {
+    head: int32;
+    row: Row;
+}
+
+struct Signs {
+    words: [int32; 2];
+}
+
+var trace: int = 0;
+
+fn marked_float(tag: int, value: float32) -> float32 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn marked_layer(tag: int, value: int32) -> int32 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn make_row() -> Row {
+    return new Row { layer: marked_layer(3, 31), xy: [marked_float(1, 16777217.0), marked_float(2, -2.5)] };
+}
+
+fn projected_once(value: Packet) -> Packet {
+    trace = trace * 10 + 4;
+    return value;
+}
+
+@test
+fn fixed_fields_stay_contiguous_and_copy_by_value() {
+    trace = 0;
+    let original = make_row();
+    let packet = new Packet { row: original, head: -9 };
+    var changed = packet.row;
+    changed = new Row { xy: [9.5, 2.0], layer: 8 };
+    AssertEq(trace, 123);
+    AssertEq(projected_once(packet).row.xy[1], -2.5);
+    AssertEq(trace, 1234);
+    AssertEq(packet.row.xy[0], 16777216.0);
+    AssertEq(packet.row.layer, 31);
+    AssertEq(packet.head, -9);
+    AssertEq(original.xy[0], 16777216.0);
+    AssertEq(changed.xy[0], 9.5);
+    AssertEq(changed.xy[1], 2.0);
+    let signs = new Signs { words: [-2147483648, 2147483647] };
+    AssertEq(signs.words[0], -2147483648);
+    AssertEq(signs.words[1], 2147483647);
+}
+
+fn main() {
+    fixed_fields_stay_contiguous_and_copy_by_value();
+    Io.Println("fixed array field checks passed");
+}

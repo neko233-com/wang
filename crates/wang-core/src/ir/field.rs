@@ -94,3 +94,31 @@ impl<'project> CheckedMember<'_, 'project> {
             .map(|field| field.register)
     }
 }
+
+/// Checked scalar projection from an inline array in an immutable record.
+pub struct FixedFieldIndex<'a> {
+    pub receiver: &'a Expr,
+    pub slot: ValueSlot,
+}
+
+impl<'a> FixedFieldIndex<'a> {
+    pub fn lower(project: &CheckedProject, expr: &'a Expr) -> Result<Option<Self>, String> {
+        let Some(Res::FixedFieldIndex { lane }) = project.resolutions.get(expr.id as usize) else {
+            return Ok(None);
+        };
+        let ExprKind::Index { base, .. } = &expr.kind else {
+            return Err("expected checked inline field indexing".into());
+        };
+        let FieldPlan::Instance(member) = FieldPlan::lower(project, base)? else {
+            return Err("inline array must belong to a checked value record".into());
+        };
+        let slot = member
+            .record_slot()
+            .and_then(|slot| slot.fixed_element(usize::from(*lane)))
+            .ok_or("checked inline index is outside the field layout")?;
+        Ok(Some(Self {
+            receiver: member.receiver,
+            slot,
+        }))
+    }
+}

@@ -13,7 +13,7 @@ use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
     PatternPlan, Place, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
-    TextPlan, ValueFieldKind,
+    FixedFieldIndex, TextPlan, ValueFieldKind,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1838,14 +1838,13 @@ impl<H: Host> Vm<H> {
                                     module, expr.span, format!("invalid value struct field `{name}`"),
                                 ))?;
                                 let words = slot.words();
-                                Ok(match slot.kind {
-                                    ValueFieldKind::Int32 => Value::Int(i64::from(bits[words.start] as i32)),
-                                    ValueFieldKind::Float32 => Value::Float(f64::from(f32::from_bits(bits[words.start]))),
-                                    ValueFieldKind::Record => {
-                                        let mut copy = [0u32; 4];
-                                        copy[..words.len()].copy_from_slice(&bits[words]);
-                                        Value::Record(copy)
-                                    }
+                                if matches!(slot.kind, ValueFieldKind::Record) {
+                                    let mut copy = [0u32; 4];
+                                    copy[..words.len()].copy_from_slice(&bits[words]);
+                                    return Ok(Value::Record(copy));
+                                }
+                                unpack_record_scalar(slot.kind, bits[words.start]).ok_or_else(|| {
+                                    RuntimeError::new(module, expr.span, "inline array requires a checked index")
                                 })
                             },
                             Value::Obj(obj) => obj.borrow().get(name).cloned().ok_or_else(|| {
@@ -1863,8 +1862,18 @@ impl<H: Host> Vm<H> {
                 }
             }
             ExprKind::Index { .. } => {
-                let plan = self.project.as_deref()
-                    .and_then(|p| IndexPlan::lower(expr, &p.types))
+                let project = self.project.as_deref()
+                    .ok_or_else(|| RuntimeError::new(module, expr.span, "no project for checked indexing"))?;
+                if let Some(fixed) = FixedFieldIndex::lower(project, expr)
+                    .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                {
+                    let Value::Record(bits) = self.eval(module, scopes, fixed.receiver)? else {
+                        return Err(RuntimeError::new(module, expr.span, "inline array requires a value record"));
+                    };
+                    return unpack_record_scalar(fixed.slot.kind, bits[fixed.slot.words().start])
+                        .ok_or_else(|| RuntimeError::new(module, expr.span, "invalid checked inline scalar"));
+                }
+                let plan = IndexPlan::lower(expr, &project.types)
                     .ok_or_else(|| RuntimeError::new(module, expr.span, "missing checked indexing plan"))?;
                 let (base, index, kind) = (plan.base, plan.index, plan.storage.kind());
                 let target = self.eval(module, scopes, base)?;
@@ -1920,21 +1929,30 @@ impl<H: Host> Vm<H> {
                 let mut bits = [0u32; 4];
                 for field in plan.initializers() {
                     let field = field.map_err(|e| RuntimeError::new(module, expr.span, e))?;
+                    let invalid_field = || RuntimeError::new(
+                        module, expr.span, format!("invalid value for field `{}`", field.name)
+                    );
+                    if let Some(elements) = field.fixed_elements()
+                        .map_err(|e| RuntimeError::new(module, expr.span, e))?
+                    {
+                        for (slot, item) in elements {
+                            let value = self.eval(module, scopes, item)?;
+                            bits[slot.words().start] = pack_record_scalar(slot.kind, value)
+                                .ok_or_else(invalid_field)?;
+                        }
+                        continue;
+                    }
                     let value = self.eval(module, scopes, field.expression)?;
                     if let Some(slot) = field.register {
                         let words = slot.words();
                         match (slot.kind, value) {
-                            (ValueFieldKind::Int32, Value::Int(n)) => bits[words.start] = n as u32,
-                            (ValueFieldKind::Float32, Value::Float(n)) => bits[words.start] = (n as f32).to_bits(),
                             (ValueFieldKind::Record, Value::Record(child)) => {
                                 let len = words.len();
                                 bits[words].copy_from_slice(&child[..len]);
                             }
-                            _ => return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                format!("invalid value for field `{}`", field.name),
-                            )),
+                            (kind, value) => {
+                                bits[words.start] = pack_record_scalar(kind, value).ok_or_else(invalid_field)?;
+                            }
                         }
                     } else {
                         values.push((field.name.to_string(), value));
@@ -2392,6 +2410,7 @@ fn checked_any_cast(
         Type::MemView => matches!(value, Value::MemView(_)),
         Type::Ptr => matches!(value, Value::Ptr(_)),
         Type::Array(_) => matches!(value, Value::Array(_)),
+        Type::FixedFieldArray(_) => false, // no standalone runtime value
         Type::List(_) | Type::ReadOnlyList(_) => {
             matches!(value, Value::List(_) | Value::Array(_))
         }
@@ -2475,9 +2494,25 @@ mod read_window_tests {
     }
 }
 
+fn pack_record_scalar(kind: ValueFieldKind, value: Value) -> Option<u32> {
+    match (kind, value) {
+        (ValueFieldKind::Int32, Value::Int(n)) => Some(n as u32),
+        (ValueFieldKind::Float32, Value::Float(n)) => Some((n as f32).to_bits()),
+        _ => None,
+    }
+}
+
+fn unpack_record_scalar(kind: ValueFieldKind, bits: u32) -> Option<Value> {
+    match kind {
+        ValueFieldKind::Int32 => Some(Value::Int(i64::from(bits as i32))),
+        ValueFieldKind::Float32 => Some(Value::Float(f64::from(f32::from_bits(bits)))),
+        _ => None,
+    }
+}
+
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::InlineSum(_) => Value::Void, // source must initialize explicitly
+        Type::Void | Type::InlineSum(_) | Type::FixedFieldArray(_) => Value::Void, // no first-class default
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

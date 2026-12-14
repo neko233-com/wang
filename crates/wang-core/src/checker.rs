@@ -1,6 +1,7 @@
 mod extensions;
 mod initialization;
 mod initialization_order;
+mod inline_array;
 mod patterns;
 mod generic_class;
 mod specialization;
@@ -270,6 +271,7 @@ pub enum Res {
     InlineSum { variant: InlineVariant, layout: InlineSum },
     ResultPropagation { plan: crate::ir::ResultPropagation },
     ReadWindow { module: usize, reader: String },
+    FixedFieldIndex { lane: u8 },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
         op: SimdOp,
@@ -1026,10 +1028,14 @@ impl Checker {
             if decl.is_value || field.readonly {
                 readonly_fields.push(field.name.clone());
             }
-            let ty = self.resolve_type(&field.ty, module);
+            let ty = if decl.is_value {
+                self.fixed_array_field(&field.ty, module)
+            } else {
+                self.resolve_type(&field.ty, module)
+            };
             if decl.is_value
                 && !ty.is_error()
-                && !matches!(&ty, Type::Int(IntTy::I32) | Type::Float(FloatTy::F32))
+                && !matches!(&ty, Type::Int(IntTy::I32) | Type::Float(FloatTy::F32) | Type::FixedFieldArray(_))
                 && !self.is_record(&ty)
             {
                 self.error_code(module, field.span, "E_VALUE_LAYOUT",
@@ -1624,6 +1630,11 @@ impl Checker {
 
     fn resolve_type(&mut self, tr: &TypeRef, module: usize) -> Type {
         match &tr.kind {
+            TypeRefKind::FixedArray { .. } => {
+                self.error_code(module, tr.span, "E_FIXED_ARRAY_CONTEXT",
+                    "inline array types are only supported as value struct fields");
+                Type::Error
+            }
             TypeRefKind::Array(inner) => {
                 let inner_ty = self.resolve_type(inner, module);
                 if let Some(family) = inner_ty.inline_sum() {
@@ -2267,6 +2278,10 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
+        self.check_expr_context(e, expected, false)
+    }
+
+    fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, fixed_field_receiver: bool) -> Type {
         let actual = self.check_expr_inner(e, expected);
         if generic_class::carries_instance_type(&actual)
             && (!matches!(actual, Type::Struct(_)) || self.in_global_init || self.async_depth > 0)
@@ -2274,6 +2289,12 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return self.reject_generic_class_use(e.span,
                 "inferred generic classes cannot escape into aggregates, globals or async code");
+        }
+        if matches!(&actual, Type::FixedFieldArray(_)) && !fixed_field_receiver {
+            self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
+                "inline array fields must be read with an immediate literal index");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
         }
         if let Some(family) = actual.inline_sum() {
             let context = if self.in_global_init { Some("global initializers") }
@@ -2302,6 +2323,15 @@ impl Checker {
         {
             self.error_code(self.current_module, e.span, "E_VALUE_LAYOUT",
                 "nested value structs are not supported in async bodies");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
+        if self.async_depth > 0 && matches!(&actual, Type::Struct(key)
+            if self.structs.get(key).is_some_and(|d| d.is_value
+                && d.fields.iter().any(|(_, ty, _)| matches!(ty, Type::FixedFieldArray(_)))))
+        {
+            self.error_code(self.current_module, e.span, "E_FIXED_ARRAY_CONTEXT",
+                "inline array records are not supported in async bodies");
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
@@ -2578,7 +2608,10 @@ impl Checker {
                 }
             }
             ExprKind::Index { base, index } => {
-                let base_ty = self.check_expr(base, None);
+                let base_ty = self.check_expr_context(base, None, matches!(base.kind, ExprKind::Field { .. }));
+                if let Type::FixedFieldArray(shape) = base_ty {
+                    return self.check_fixed_field_index(e, index, shape);
+                }
                 self.check_index(index);
                 if let Type::Array(inner) | Type::List(inner) | Type::ReadOnlyList(inner) = base_ty
                 {
@@ -2678,8 +2711,12 @@ impl Checker {
                     seen.push(fname.clone());
                     match def.fields.iter().find(|(n, _, _)| n == fname) {
                         Some((_, ty, _)) => {
-                            let ty = ty.clone();
-                            self.check_expr(value, Some(&ty));
+                            if let Type::FixedFieldArray(shape) = ty {
+                                self.initialize_fixed_field(value, *shape);
+                            } else {
+                                let ty = ty.clone();
+                                self.check_expr(value, Some(&ty));
+                            }
                         }
                         None => {
                             self.error(

@@ -3,6 +3,7 @@
 //! bytes are payload: e.g. three float32 fields occupy bytes 0..12, not 0..16.
 //! The unused register lanes stay zero and are not part of the data layout.
 use super::*;
+use wang_core::layout::ValueSlot;
 
 impl AotCompiler<'_> {
     pub(super) fn is_value_key(&self, key: &str) -> bool {
@@ -36,41 +37,61 @@ impl AotCompiler<'_> {
             let slot = init
                 .register
                 .ok_or_else(|| format!("AOT missing checked slot for `{key}.{}`", init.name))?;
-            let raw = self.expr(builder, state, init.expression)?;
-            let source = builder.func.dfg.value_type(raw);
-            let words = slot.words();
-            let bits = match slot.kind {
-                ValueFieldKind::Record if source == types::I32X4 => {
-                    for (child, outer) in words.enumerate() {
-                        let bits = builder.ins().extractlane(raw, child as u8);
-                        packed = builder.ins().insertlane(packed, bits, outer as u8);
-                    }
-                    continue;
-                }
-                ValueFieldKind::Int32 if source == types::I64 => {
-                    builder.ins().ireduce(types::I32, raw)
-                }
-                ValueFieldKind::Float32 => {
-                    let float = match source {
-                        types::F64 => builder.ins().fdemote(types::F32, raw),
-                        // The checker also accepts an integer literal here.
-                        types::I64 => builder.ins().fcvt_from_sint(types::F32, raw),
-                        _ => {
-                            return Err(format!(
-                                "invalid float32 initializer for `{key}.{}`",
-                                init.name
-                            ))
-                        }
-                    };
-                    builder
+            if let Some(elements) = init.fixed_elements()? {
+                for (element, expr) in elements {
+                    let value = self.expr(builder, state, expr)?;
+                    let bits = Self::pack_record_scalar(builder, value, element.kind)?;
+                    packed = builder
                         .ins()
-                        .bitcast(types::I32, MemFlagsData::new(), float)
+                        .insertlane(packed, bits, element.words().start as u8);
                 }
-                _ => return Err(format!("unsupported AOT value field `{key}.{}`", init.name)),
-            };
+                continue;
+            }
+            let raw = self.expr(builder, state, init.expression)?;
+            let words = slot.words();
+            if matches!(slot.kind, ValueFieldKind::Record) {
+                if builder.func.dfg.value_type(raw) != types::I32X4 {
+                    return Err(format!(
+                        "AOT expected checked record field `{key}.{}`",
+                        init.name
+                    ));
+                }
+                for (child, outer) in words.enumerate() {
+                    let bits = builder.ins().extractlane(raw, child as u8);
+                    packed = builder.ins().insertlane(packed, bits, outer as u8);
+                }
+                continue;
+            }
+            let bits = Self::pack_record_scalar(builder, raw, slot.kind)
+                .map_err(|err| format!("{err} for `{key}.{}`", init.name))?;
             packed = builder.ins().insertlane(packed, bits, words.start as u8);
         }
         Ok(packed)
+    }
+
+    fn pack_record_scalar(
+        builder: &mut FunctionBuilder,
+        raw: Value,
+        kind: ValueFieldKind,
+    ) -> Result<Value, String> {
+        let source = builder.func.dfg.value_type(raw);
+        match kind {
+            ValueFieldKind::Int32 if source == types::I64 => {
+                Ok(builder.ins().ireduce(types::I32, raw))
+            }
+            ValueFieldKind::Float32 => {
+                let float = match source {
+                    types::F64 => builder.ins().fdemote(types::F32, raw),
+                    // The checker also accepts an integer literal here.
+                    types::I64 => builder.ins().fcvt_from_sint(types::F32, raw),
+                    _ => return Err("invalid float32 initializer".into()),
+                };
+                Ok(builder
+                    .ins()
+                    .bitcast(types::I32, MemFlagsData::new(), float))
+            }
+            _ => Err("invalid scalar value field".into()),
+        }
     }
 
     pub(super) fn value_field(
@@ -94,14 +115,26 @@ impl AotCompiler<'_> {
             }
             return Ok(child);
         }
-        let bits = builder.ins().extractlane(packed, words.start as u8);
+        self.value_scalar(builder, packed, slot)
+    }
+
+    pub(super) fn value_scalar(
+        &self,
+        builder: &mut FunctionBuilder,
+        packed: Value,
+        slot: ValueSlot,
+    ) -> Result<Value, String> {
+        if builder.func.dfg.value_type(packed) != types::I32X4 || slot.words().len() != 1 {
+            return Err("invalid packed record scalar".into());
+        }
+        let bits = builder.ins().extractlane(packed, slot.words().start as u8);
         match slot.kind {
             ValueFieldKind::Int32 => Ok(builder.ins().sextend(types::I64, bits)),
             ValueFieldKind::Float32 => {
                 let float = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
                 Ok(builder.ins().fpromote(types::F64, float))
             }
-            ValueFieldKind::Record => unreachable!(),
+            _ => Err("expected checked scalar field projection".into()),
         }
     }
 }

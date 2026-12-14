@@ -879,17 +879,23 @@ impl Parser {
     fn parse_type(&mut self) -> TypeRef {
         if self.at(&TokenKind::LBracket) {
             let start = self.advance().span;
-            let inner = self.nested(Self::parse_type);
-            let end = self
-                .expect(
-                    &TokenKind::RBracket,
-                    "expected `]` after array element type",
-                )
-                .span;
-            return TypeRef {
-                kind: TypeRefKind::Array(Box::new(inner)),
-                span: start.join(end),
+            let element = Box::new(self.nested(Self::parse_type));
+            let kind = if self.eat(&TokenKind::Semi).is_some() {
+                let length_token = self.advance();
+                let length = if let TokenKind::Int(length) = length_token.kind {
+                    length
+                } else {
+                    self.error(length_token.span, "expected a fixed array length literal");
+                    0
+                };
+                TypeRefKind::FixedArray { element, length, length_span: length_token.span }
+            } else {
+                TypeRefKind::Array(element)
             };
+            let end = self
+                .expect(&TokenKind::RBracket, "expected `]` after array type")
+                .span;
+            return TypeRef { kind, span: start.join(end) };
         }
         let (first, start) = self.expect_ident("type name");
         // Only the built-in buffer has a postfix spelling. Leave nonempty

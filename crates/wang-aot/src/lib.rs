@@ -31,7 +31,7 @@ pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
-use wang_core::ir::{CheckedMember, FieldPlan, ValueFieldKind};
+use wang_core::ir::{CheckedMember, FieldPlan, FixedFieldIndex, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget, ConstructorPlan,
     Division, DivisionResult,
@@ -329,6 +329,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::InlineSum(layout) => inline_sum::register(*layout),
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
+        Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -2800,6 +2801,10 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             ExprKind::Index { .. } => {
+                if let Some(fixed) = FixedFieldIndex::lower(self.program, expr)? {
+                    let packed = self.expr(builder, state, fixed.receiver)?;
+                    return self.value_scalar(builder, packed, fixed.slot);
+                }
                 let plan = IndexPlan::lower(expr, &self.program.types)
                     .ok_or("AOT missing checked indexing plan")?;
                 self.index_access(builder, state, plan)

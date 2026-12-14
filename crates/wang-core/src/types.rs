@@ -319,6 +319,38 @@ impl InlineVariant {
 
 /// Semantic type. Literal types only exist while type checking and are
 /// resolved before code generation or execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FixedArrayElement {
+    Int32,
+    Float32,
+}
+
+impl FixedArrayElement {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Int32 => Type::Int(IntTy::I32),
+            Self::Float32 => Type::Float(FloatTy::F32),
+        }
+    }
+}
+
+/// Field-only value-array shape; never a heap Array or first-class ABI slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FixedFieldArray {
+    pub element: FixedArrayElement,
+    count: u8,
+}
+
+impl FixedFieldArray {
+    pub(crate) fn new(element: FixedArrayElement, count: i64) -> Option<Self> {
+        (1..=4).contains(&count).then_some(Self { element, count: count as u8 })
+    }
+
+    pub fn count(self) -> usize {
+        usize::from(self.count)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
@@ -339,6 +371,7 @@ pub enum Type {
     /// Zero-copy view over a bytes buffer.
     MemView,
     Array(Box<Type>),
+    FixedFieldArray(FixedFieldArray),
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
@@ -535,6 +568,9 @@ impl Type {
             Map(k, v) => format!("map<{},{}>", k.key(), v.key()),
             ReadOnlyMap(k, v) => format!("readonly-map<{},{}>", k.key(), v.key()),
             Array(t) => unary("array", t),
+            FixedFieldArray(shape) => format!(
+                "fixed-array<{},{}>", shape.element.ty().key(), shape.count()
+            ),
             List(t) => unary("list", t),
             Set(t) => unary("set", t),
             Queue(t) => unary("queue", t),
@@ -600,6 +636,7 @@ impl fmt::Display for Type {
             Type::MemView => write!(f, "memview"),
             Type::Ptr => write!(f, "ptr"),
             Type::Array(inner) => write!(f, "[{}]", inner),
+            Type::FixedFieldArray(shape) => write!(f, "[{}; {}]", shape.element.ty(), shape.count()),
             Type::List(inner) => write!(f, "List<{}>", inner),
             Type::Map(key, value) => write!(f, "Map<{}, {}>", key, value),
             Type::Set(inner) => write!(f, "Set<{}>", inner),

@@ -1,6 +1,6 @@
 //! Logical data layout, independent of VM tags and the native calling convention.
 use crate::checker::{CheckedProject, StructDef};
-use crate::types::{FloatTy, IntTy, Type};
+use crate::types::{FixedArrayElement, FixedFieldArray, FloatTy, IntTy, Type};
 use crate::Diagnostic;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -14,6 +14,7 @@ pub enum ValueFieldKind {
     Int32,
     Float32,
     Record,
+    FixedArray(FixedFieldArray),
 }
 
 /// A proved interval within the private four-word carrier. Its range is not a
@@ -28,6 +29,25 @@ pub struct ValueSlot {
 impl ValueSlot {
     pub fn words(self) -> std::ops::Range<usize> {
         self.start..self.end
+    }
+
+    pub fn fixed_element(self, index: usize) -> Option<Self> {
+        let ValueFieldKind::FixedArray(shape) = self.kind else {
+            return None;
+        };
+        if index >= shape.count() || self.words().len() != shape.count() {
+            return None;
+        }
+        let start = self.start + index;
+        let kind = match shape.element {
+            FixedArrayElement::Int32 => ValueFieldKind::Int32,
+            FixedArrayElement::Float32 => ValueFieldKind::Float32,
+        };
+        Some(Self {
+            start,
+            end: start + 1,
+            kind,
+        })
     }
 }
 
@@ -100,6 +120,11 @@ fn resolve<'a>(
         let (kind, size, nested_layout_hash) = match ty {
             Type::Int(IntTy::I32) => (ValueFieldKind::Int32, WORD_BYTES, None),
             Type::Float(FloatTy::F32) => (ValueFieldKind::Float32, WORD_BYTES, None),
+            Type::FixedFieldArray(shape) => (
+                ValueFieldKind::FixedArray(*shape),
+                shape.count() as u32 * WORD_BYTES,
+                None,
+            ),
             Type::Struct(key) if project.structs.get(key).is_some_and(|d| d.is_value) => {
                 let child = resolve(project, &project.structs[key], path)?;
                 (

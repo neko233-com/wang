@@ -286,7 +286,7 @@ impl Builder {
 
     fn type_ref(&mut self, t: &TypeRef) {
         match &t.kind {
-            TypeRefKind::Array(t) => self.type_ref(t),
+            TypeRefKind::Array(t) | TypeRefKind::FixedArray { element: t, .. } => self.type_ref(t),
             TypeRefKind::Named { module, name, args } => {
                 if module.is_none() {
                     if let Some(&id) = self.scopes[0].get(name) {
