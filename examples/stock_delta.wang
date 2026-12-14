@@ -3,17 +3,22 @@
 import binary;
 import framing;
 
-fn update(item: uint64, change: int64) -> bytes {
-    let buf = Bytes.New(20);
-    let n = binary.put_uvarint(buf, 0, item);
-    let m = binary.put_varint(buf, n, change);
-    return framing.frame_varint(buf.Slice(0, n + m));
+// Two 64-bit fields need at most 20 bytes and a one-byte length.
+fn append_update(packet: bytes, start: int32, item: uint64, change: int64) -> int32 {
+    if (start < 0 || start > packet.Len() - 21) { Panic("missing packet capacity"); }
+    let n = binary.put_uvarint(packet, start, item);
+    let m = binary.put_varint(packet, start + n, change);
+    // Reserve space in place: the length replaces the first source byte
+    // only after the encoded fields have moved one byte to the right.
+    let written = framing.put_frame_varint_window(packet, start, packet, start, n + m);
+    if (written == 0) { Panic("cannot frame stock update"); }
+    return start + written;
 }
 
-fn consume(reader: framing.Decoder, chunk: bytes) {
-    var pos: int32 = 0;
-    while (pos < chunk.Len()) {
-        let part = reader.next(chunk, pos);
+fn consume(reader: framing.Decoder, chunk: bytes, start: int32, stop: int32) {
+    var pos = start;
+    while (pos < stop) {
+        let part = reader.next_window(chunk, pos, stop - pos);
         if (!part.ok) { Panic(part.code); }
         pos = part.next;
         if (!part.ready) { continue; }
@@ -28,14 +33,14 @@ fn consume(reader: framing.Decoder, chunk: bytes) {
 }
 
 fn main() {
-    let first = update(300, -150);
-    let second = update(42, 64);
-    let stream = Bytes.New(first.Len() + second.Len());
-    Assert(binary.copy(stream, 0, first, 0, first.Len()));
-    Assert(binary.copy(stream, first.Len(), second, 0, second.Len()));
+    let packet = Bytes.New(42);
+    let first_end = append_update(packet, 0, 300, -150);
+    let used = append_update(packet, first_end, 42, 64);
     let reader = framing.decoder("varint", 20);
-    consume(reader, stream.Slice(0, 2));
-    consume(reader, stream.Slice(2, stream.Len()));
+    // Only the first two bytes have arrived; the rest of the first frame
+    // and the full second frame arrive together. Ignore unused capacity.
+    consume(reader, packet, 0, 2);
+    consume(reader, packet, 2, used);
     let error = reader.finish();
     if (error != "") { Panic(error); }
 }

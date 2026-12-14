@@ -27,41 +27,57 @@ pub fn frame_varint(payload: bytes) -> bytes {
     return data;
 }
 
-// Copy only after checking the whole destination window. A complete frame
-// is always nonempty; zero uniquely means that no output was written.
-fn put_payload(dst: bytes, offset: int32, payload: bytes, prefix: int32) -> int32 {
-    if (offset < 0 || offset > dst.Len()) { return 0; }
-    let remaining = dst.Len() - offset;
-    if (prefix > remaining || payload.Len() > remaining - prefix) { return 0; }
-    if (!binary.copy(dst, offset + prefix, payload, 0, payload.Len())) { return 0; }
-    return prefix + payload.Len();
+fn valid_window(data: bytes, offset: int32, count: int32) -> bool {
+    return offset >= 0 && count >= 0 && offset <= data.Len() - count;
 }
 
-pub fn put_frame_le(dst: bytes, offset: int32, payload: bytes) -> int32 {
-    let written = put_payload(dst, offset, payload, 4);
+// Admit both windows before the first store. The prefix itself may overlap
+// unread source bytes, so move the payload before writing any header byte.
+fn put_payload(dst: bytes, offset: int32, src: bytes, src_offset: int32, count: int32, prefix: int32) -> int32 {
+    if (!valid_window(src, src_offset, count) || !valid_window(dst, offset, prefix)) { return 0; }
+    let start = offset + prefix;
+    if (count > dst.Len() - start) { return 0; }
+    if (!binary.copy(dst, start, src, src_offset, count)) { return 0; }
+    return prefix + count;
+}
+
+pub fn put_frame_le_window(dst: bytes, offset: int32, src: bytes, src_offset: int32, count: int32) -> int32 {
+    let written = put_payload(dst, offset, src, src_offset, count, 4);
     if (written == 0) { return 0; }
-    binary.write_le(dst, offset, 4, payload.Len());
+    binary.write_le(dst, offset, 4, count);
     return written;
 }
 
-pub fn put_frame_be(dst: bytes, offset: int32, payload: bytes) -> int32 {
-    let written = put_payload(dst, offset, payload, 4);
+pub fn put_frame_be_window(dst: bytes, offset: int32, src: bytes, src_offset: int32, count: int32) -> int32 {
+    let written = put_payload(dst, offset, src, src_offset, count, 4);
     if (written == 0) { return 0; }
-    binary.write_be(dst, offset, 4, payload.Len());
+    binary.write_be(dst, offset, 4, count);
     return written;
 }
 
-pub fn put_frame_varint(dst: bytes, offset: int32, payload: bytes) -> int32 {
-    var rest = payload.Len();
+pub fn put_frame_varint_window(dst: bytes, offset: int32, src: bytes, src_offset: int32, count: int32) -> int32 {
+    var rest = count;
     var prefix: int32 = 1;
     while (rest >= 128) {
         rest = rest / 128;
         prefix += 1;
     }
-    let written = put_payload(dst, offset, payload, prefix);
+    let written = put_payload(dst, offset, src, src_offset, count, prefix);
     if (written == 0) { return 0; }
-    binary.put_uvarint(dst, offset, payload.Len() as uint64);
+    binary.put_uvarint(dst, offset, count as uint64);
     return written;
+}
+
+pub fn put_frame_le(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    return put_frame_le_window(dst, offset, payload, 0, payload.Len());
+}
+
+pub fn put_frame_be(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    return put_frame_be_window(dst, offset, payload, 0, payload.Len());
+}
+
+pub fn put_frame_varint(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    return put_frame_varint_window(dst, offset, payload, 0, payload.Len());
 }
 
 pub class Step {
@@ -105,8 +121,21 @@ pub class Decoder {
         if (self.failure != "") { return pending(offset, self.failure); }
         if (self.closed) { return pending(offset, "finished"); }
         if (offset < 0 || offset > chunk.Len()) { return self.fail(offset, "invalid_offset"); }
+        return self.consume(chunk, offset, chunk.Len());
+    }
+
+    // A caller range error is not a wire error. Keep the partially received
+    // header or payload available for a retry with a corrected window.
+    pub fn next_window(chunk: bytes, offset: int32, count: int32) -> Step {
+        if (self.failure != "") { return pending(offset, self.failure); }
+        if (self.closed) { return pending(offset, "finished"); }
+        if (!valid_window(chunk, offset, count)) { return pending(offset, "invalid_window"); }
+        return self.consume(chunk, offset, offset + count);
+    }
+
+    fn consume(chunk: bytes, offset: int32, stop: int32) -> Step {
         var pos = offset;
-        while (self.expected < 0 && pos < chunk.Len()) {
+        while (self.expected < 0 && pos < stop) {
             let c = chunk[pos] as int32;
             pos += 1;
             self.header[self.used] = c;
@@ -131,7 +160,7 @@ pub class Decoder {
             self.used = 0;
         }
         if (self.expected < 0) { return pending(pos, ""); }
-        let available = chunk.Len() - pos;
+        let available = stop - pos;
         if (self.filled == 0 && available >= self.expected) {
             let end = pos + self.expected;
             return self.deliver(end, chunk.Slice(pos, end));

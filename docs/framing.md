@@ -1,6 +1,6 @@
 # framing — 按长度前缀读取二进制消息
 
-**已写待验。** 用于一次读取只收到半条消息、或同时收到多条消息的场景。每次最多返回一条完整消息，不创建无限增长的消息队列。只处理 bytes，不做 UTF-8 转换。
+[有效窗口的 Windows 局部验证](../openspec/changes/bound-framing-input-windows/verification.md)。用于一次读取只收到半条消息、或同时收到多条消息的场景。每次最多返回一条完整消息，不创建无限增长的消息队列。只处理 bytes，不做 UTF-8 转换。
 
 ```wang
 import framing;
@@ -44,6 +44,34 @@ let m = framing.put_frame_le(packet, n, b"move");
 if (m == 0) { Panic("frame does not fit"); }
 ```
 
+## 有效字节窗口
+
+缓冲容量不一定等于实际收到或写好的长度。下列入口按原缓冲区的零基字节下标操作，允许从末尾开始的空窗口，无需先对输入做 `Slice`。
+
+- `put_frame_le_window(dst, offset, src, src_offset, count)`、`put_frame_be_window(...)` 和 `put_frame_varint_window(...)` 只编码从 `src_offset` 开始的 `count` 字节。返回写入总长（含头）。负值、源区越界、目标偏移无效或空间不足均返回 0，目标一个字节也不改。源目标可以是同一缓冲；先搬载荷再写头，即使长度头覆盖原源区也以写入前的数据为准。
+- `Decoder.next_window(chunk, offset, count)` 只读取 `[offset, offset + count)`，与 `next` 共用同一条流。结果的 `next` 是**原缓冲区中的绝对下标**。一次只交付一帧，接着读同一窗口时用 `stop - result.next` 作剩余长度，不能重复提交原 `count`。合法空窗口只表示等待，不产生空帧，也不结束流。
+- 活动解码器收到非法窗口时只拒绝本次调用：`ok=false`、`ready=false`、`code="invalid_window"`、`next=offset`、载荷为空。修正窗口后可重试，已接收的半个头或载荷不丢失。已结束或已永久失败的流优先返回原状态。合法窗口中的畸形长度、超限以及旧 `next` 的 `invalid_offset` 仍永久失败。
+
+```wang
+import framing;
+
+fn main() {
+    // 缓冲最后三个字节还不是本次收到的数据。
+    let buf = Crypto.HexDecodeBytes("044158595a");
+    let d = framing.decoder("varint", 4);
+    let first = d.next_window(buf, 0, 2);
+    Assert(first.ok && !first.ready);
+    AssertEq(first.next, 2);
+    let done = d.next_window(b"xBCDy", 1, 3);
+    Assert(done.ok && done.ready);
+    AssertEq(done.next, 4);
+    AssertEq(done.payload, b"ABCD");
+    AssertEq(d.finish(), "");
+}
+```
+
+[库存示例](../examples/stock_delta.wang) 在固定缓冲内就地加头，分两次读取有效字节。这里省去的是**调用前的输入切片**，并不返回零拷贝载荷。解码器仍保留分块所需的状态，并交付可独立使用的完整载荷。
+
 ## 调用约定
 
 每条流使用一个 `framing.decoder(format, max_payload)`，上限按每帧的载荷字节数计算。上限 0 只允许空帧，负数或未知格式为配置错误，调用时 Panic。请按业务内存预算设上限。
@@ -58,6 +86,6 @@ if (m == 0) { Panic("frame does not fit"); }
 
 ## 资源与裁剪
 
-算法单次扫描，保存至多十个头字节和一条未完成载荷。仅收齐头不会分配整个载荷；首个载荷字节到达后，若还需下一块，按已验证的声明长度分配。完整载荷在一块中时直接复制切片。输入可复用，已交付的结果不会被后续读写覆盖。分块拷贝仍有逐字节执行开销，并非零拷贝视图。
+算法单次扫描，保存至多十个头字节和一条未完成载荷。仅收齐头不会分配整个载荷；首个载荷字节到达后，若还需下一块，按已验证的声明长度分配。完整载荷在一块中时直接复制切片。输入可复用，已交付的结果不会被后续读写覆盖。分块拷贝也不会返回输入缓冲的视图。
 
-[实现](../crates/wang-core/stdlib/framing.wang) 和 [回归用例](../crates/wang-core/stdlib/tests/framing.test.wang)。不需要 wang.toml 依赖、文件或网络权限；受限项目允许 framing、binary、Bytes、Panic 及调用方使用的原语即可。未导入时不应进入应用模块图。解释器、归档、native、六目标和实际裁剪待集中验收，Wasm 为实验项。
+[实现](../crates/wang-core/stdlib/framing.wang) 和 [回归用例](../crates/wang-core/stdlib/tests/framing.test.wang)。不需要 wang.toml 依赖、文件或网络权限；受限项目须允许 framing、binary 及两包和调用方使用的原语。未导入时不应进入应用模块图。完整后端矩阵和实际裁剪待集中验收，Wasm 为实验项。
