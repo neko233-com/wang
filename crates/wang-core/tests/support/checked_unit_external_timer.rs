@@ -135,6 +135,8 @@ fn unit_external_timer_denies_foreign_alias_reuse_callback_and_nonterminal_disca
     if !TYPED_ASYNC_ENABLED {
         return;
     }
+    // Keep the multiline mutation exact on both LF and CRLF checkouts.
+    let source = READY_CANCEL.replace("\r\n", "\n");
     for (from, to) in [
         (
             "let short = Task.AfterMs(40);",
@@ -173,7 +175,7 @@ fn unit_external_timer_denies_foreign_alias_reuse_callback_and_nonterminal_disca
         ),
         ("fn main() {", "fn hidden(){Task.Launch(main);} fn main() {"),
     ] {
-        reject_select(READY_CANCEL, from, to);
+        reject_select(&source, from, to);
     }
     // Other diagnostics can reject an async worker as an ordinary callback earlier.
     assert!(check(&READY_CANCEL.replace(
