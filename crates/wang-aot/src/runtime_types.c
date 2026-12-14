@@ -3689,7 +3689,16 @@ extern int syncrt_atom_ordered(int op, int64_t id, uint64_t a, uint64_t b,
 #define T_FILE_ATTRIBUTE_REPARSE 0x400ul
 #define T_INVALID_ATTRIBUTES 0xFFFFFFFFul
 
-static void *t_sys_handles[T_SYS_MAX_HANDLES];
+/* Sequential Win64 file table. Wang sees a lifetime id, never an index
+ * or an OS handle. The token space is independent of temporary file names. */
+enum TSysFileKind { TS_FILE_IDLE, TS_FILE_READER, TS_FILE_WRITER, TS_FILE_LOCK, TS_FILE_ANY_STREAM };
+typedef struct TSysFileSlot {
+    void *handle;
+    int64_t id;
+    enum TSysFileKind kind;
+} TSysFileSlot;
+static TSysFileSlot t_sys_handles[T_SYS_MAX_HANDLES];
+static int64_t t_sys_last_handle;
 static char t_sys_root[T_SYS_PATH];
 static int t_sys_root_ready = 0;
 static int t_sys_cap_read = 1;
@@ -3981,31 +3990,61 @@ static slot_t t_sys_need(int cap, const char *path) {
     return 0;
 }
 
-static int64_t t_sys_handle_add(void *h) {
-    if (h == 0 || h == (void *)(intptr_t)-1) {
-        return -1;
+/* Call only after the existing capability and path checks. Claim capacity
+ * before CreateFileA: closing an excess handle cannot undo truncation. */
+static slot_t t_sys_open_file(const char *raw, const char *path, unsigned long access,
+                              unsigned long creation, enum TSysFileKind kind) {
+    if (t_sys_last_handle == 0x7fffffffffffffffLL) {
+        return t_sys_err("IoError", "file handle ids exhausted", raw);
     }
-    for (int64_t i = 0; i < T_SYS_MAX_HANDLES; ++i) {
-        if (t_sys_handles[i] == 0) {
-            t_sys_handles[i] = h;
-            return i + 1;
+    for (int i = 0; i < T_SYS_MAX_HANDLES; ++i) {
+        TSysFileSlot *slot = &t_sys_handles[i];
+        if (slot->id != 0) continue;
+        slot->id = ++t_sys_last_handle;
+        void *h = CreateFileA(path, access, 7ul, 0, creation, 0x80ul, 0);
+        if (h == (void *)(intptr_t)-1 || h == 0) {
+            slot->id = 0;
+            return t_sys_io_err(raw);
         }
+        slot->kind = kind;
+        slot->handle = h;
+        return t_sys_ok(t_json_int(slot->id));
     }
-    CloseHandle(h);
-    return -1;
+    return t_sys_err("IoError", "too many open handles", raw);
 }
 
-static void *t_sys_handle_get(int64_t id) {
-    if (id <= 0 || id > T_SYS_MAX_HANDLES) {
-        return 0;
+static TSysFileSlot *t_sys_handle_get(int64_t id) {
+    if (id <= 0) return 0;
+    for (int i = 0; i < T_SYS_MAX_HANDLES; ++i) {
+        TSysFileSlot *slot = &t_sys_handles[i];
+        if (slot->id == id && slot->handle) return slot;
     }
-    return t_sys_handles[id - 1];
+    return 0;
 }
 
-static void t_sys_handle_drop(int64_t id) {
-    if (id >= 1 && id <= T_SYS_MAX_HANDLES) {
-        t_sys_handles[id - 1] = 0;
+static void *t_sys_stream(int64_t id, enum TSysFileKind expected, slot_t *err) {
+    TSysFileSlot *slot = t_sys_handle_get(id);
+    if (!slot || slot->kind == TS_FILE_LOCK) {
+        *err = t_sys_err("InvalidPath", "unknown reader/writer handle", "");
+    } else if (expected == TS_FILE_READER && slot->kind != TS_FILE_READER) {
+        *err = t_sys_err("InvalidPath", "handle is not a reader", "");
+    } else if (expected == TS_FILE_WRITER && slot->kind != TS_FILE_WRITER) {
+        *err = t_sys_err("InvalidPath", "handle is not a writer", "");
+    } else {
+        return slot->handle;
     }
+    return 0;
+}
+
+/* Like removing a key from the VM's separate stream and lock tables:
+ * missing, already retired and wrong-category ids are harmless no-ops. */
+static void t_sys_handle_drop(int64_t id, int unlocking) {
+    TSysFileSlot *slot = t_sys_handle_get(id);
+    if (!slot || (slot->kind == TS_FILE_LOCK) != unlocking) return;
+    CloseHandle(slot->handle);
+    slot->handle = 0;
+    slot->kind = TS_FILE_IDLE;
+    slot->id = 0;
 }
 
 /* All three whole-file exits must pass the same read and traversal
@@ -5170,36 +5209,24 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (t_sys_resolve(raw, path, &err) != 0) {
                 return err;
             }
-            void *h;
             if (op == T_SYS_FS_OPEN_READER) {
-                h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
-            } else {
-                // FILE_APPEND_DATA (0x4) makes every WriteFile land at EOF:
-                // GENERIC_WRITE + OPEN_ALWAYS would seek to 0 and overwrite.
-                unsigned long access = op == T_SYS_FS_OPEN_APPEND ? 0x4ul : 0x40000000ul;
-                h = CreateFileA(path, access, 7ul, 0,
-                                op == T_SYS_FS_OPEN_WRITER ? 2ul : 4ul, 0x80ul, 0);
+                return t_sys_open_file(raw, path, 0x80000000ul, 3ul, TS_FILE_READER);
             }
-            if (h == (void *)(intptr_t)-1 || h == 0) {
-                return t_sys_io_err(raw);
+            // FILE_APPEND_DATA makes every WriteFile land at EOF.
+            if (op == T_SYS_FS_OPEN_APPEND) {
+                return t_sys_open_file(raw, path, 0x4ul, 4ul, TS_FILE_WRITER);
             }
-            int64_t id = t_sys_handle_add(h);
-            if (id < 0) {
-                return t_sys_err("IoError", "too many open handles", raw);
-            }
-            return t_sys_ok(t_json_int(id));
+            return t_sys_open_file(raw, path, 0x40000000ul, 2ul, TS_FILE_WRITER);
         }
     }
     else if (op == T_SYS_FS_READ_CHUNK) {
         {
             int64_t id = (int64_t)a;
             int64_t max = (int64_t)b;
+            void *h = t_sys_stream(id, TS_FILE_READER, &err);
+            if (!h) return err;
             if (max < 1) max = 1;
             if (max > (1 << 20)) max = 1 << 20;
-            void *h = t_sys_handle_get(id);
-            if (h == 0) {
-                return t_sys_err("InvalidPath", "handle is closed", "");
-            }
             char *buf = (char *)t_alloc((t_u64)max);
             if (!buf) return t_sys_err("IoError", "file buffer allocation failed", "");
             unsigned long got = 0;
@@ -5222,10 +5249,8 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     else if (op == T_SYS_FS_WRITE_CHUNK) {
         {
             int64_t id = (int64_t)a;
-            void *h = t_sys_handle_get(id);
-            if (h == 0) {
-                return t_sys_err("InvalidPath", "handle is closed", "");
-            }
+            void *h = t_sys_stream(id, TS_FILE_WRITER, &err);
+            if (!h) return err;
             int64_t n = sb != 0 ? (int64_t)sb->len : 0;
             unsigned long put = 0;
             if (n > 0 && (!WriteFile(h, sb->data, (unsigned long)n, &put, 0))) {
@@ -5235,25 +5260,16 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
     }
     else if (op == T_SYS_FS_CLOSE) {
-        {
-            int64_t id = (int64_t)a;
-            void *h = t_sys_handle_get(id);
-            if (h != 0) {
-                CloseHandle(h);
-                t_sys_handle_drop(id);
-            }
-            return t_sys_ok(0);
-        }
+        t_sys_handle_drop((int64_t)a, 0);
+        return t_sys_ok(0);
     }
     else if (op == T_SYS_FS_SEEK) {
         {
             int64_t id = (int64_t)a;
             int64_t offset = (int64_t)b;
             int64_t whence = (int64_t)c;
-            void *h = t_sys_handle_get(id);
-            if (h == 0) {
-                return t_sys_err("InvalidPath", "handle is closed", "");
-            }
+            void *h = t_sys_stream(id, TS_FILE_ANY_STREAM, &err);
+            if (!h) return err;
             unsigned long method;
             if (whence == 0) { method = 0ul; }        /* FILE_BEGIN */
             else if (whence == 1) { method = 1ul; }   /* FILE_CURRENT */
@@ -5531,27 +5547,12 @@ slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (t_sys_resolve(raw, path, &err) != 0) {
                 return err;
             }
-            void *h = CreateFileA(path, 0x40000000ul, 7ul, 0, 4ul, 0x80ul, 0);
-            if (h == (void *)(intptr_t)-1 || h == 0) {
-                return t_sys_io_err(raw);
-            }
-            int64_t id = t_sys_handle_add(h);
-            if (id < 0) {
-                return t_sys_err("IoError", "too many open handles", raw);
-            }
-            return t_sys_ok(t_json_int(id));
+            return t_sys_open_file(raw, path, 0x40000000ul, 4ul, TS_FILE_LOCK);
         }
     }
     else if (op == T_SYS_FS_UNLOCK) {
-        {
-            int64_t id = (int64_t)a;
-            void *h = t_sys_handle_get(id);
-            if (h != 0) {
-                CloseHandle(h);
-                t_sys_handle_drop(id);
-            }
-            return t_sys_ok(0);
-        }
+        t_sys_handle_drop((int64_t)a, 1);
+        return t_sys_ok(0);
     }
     else if (op == T_SYS_FS_GRANT || op == T_SYS_FS_REVOKE) {
         {

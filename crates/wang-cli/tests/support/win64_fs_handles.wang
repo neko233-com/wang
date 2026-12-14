@@ -1,0 +1,157 @@
+import fs;
+import io;
+
+fn failed(result: json, kind: string, path: string) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), kind);
+    Assert(Json.AsString(Json.Get(result, "message")).Len() > 0);
+    AssertEq(Json.AsString(Json.Get(result, "path")), path);
+    Assert(Json.Has(result, "value"));
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+}
+
+fn invalid(result: json, message: string) {
+    failed(result, "InvalidPath", "");
+    AssertEq(Json.AsString(Json.Get(result, "message")), message);
+}
+
+fn not_a_stream(id: int64) {
+    invalid(Sys.FsReadChunk(id, 1), "unknown reader/writer handle");
+    invalid(Sys.FsWriteChunk(id, ""), "unknown reader/writer handle");
+    invalid(Sys.FsSeek(id, 0, 0), "unknown reader/writer handle");
+}
+
+fn closed(result: json) {
+    Assert(Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+}
+
+fn cursors() {
+    let first = fs.open_reader("mesh.bin");
+    let alias = first;
+    let other = io.open("mesh.bin", "r");
+    AssertEq(first.read_chunk(1), "0");
+    AssertEq(alias.read_chunk(1), "1");
+    AssertEq(io.read(other, 3), "012");
+    let old = first.handle;
+    first.close();
+
+    let next = fs.open_reader("mesh.bin");
+    Assert(next.handle != old);
+    AssertEq(next.read_chunk(2), "01");
+    alias.close();
+    alias.close();
+    not_a_stream(old);
+    invalid(Sys.FsWriteChunk(next.handle, ""), "handle is not a writer");
+    invalid(Sys.FsWriteChunk(next.handle, "x"), "handle is not a writer");
+    closed(Sys.FsUnlock(next.handle));
+    AssertEq(next.read_chunk(2), "23");
+    AssertEq(io.read(other, 2), "34");
+    AssertEq(io.seek(other, 8, 0), 8);
+    AssertEq(io.read(other, 3), "89");
+    AssertEq(next.read_chunk(10), "456789");
+    Assert(!next.is_eof());
+    AssertEq(next.read_chunk(1), "");
+    Assert(next.is_eof());
+    next.close();
+    io.close(other);
+}
+
+fn writers_and_locks() {
+    let w = fs.open_writer("output.bin");
+    invalid(Sys.FsReadChunk(w.handle, 1), "handle is not a reader");
+    AssertEq(w.write_chunk(""), 0);
+    AssertEq(w.write_chunk("ab"), 2);
+    w.close();
+
+    let tail = fs.open_append("output.bin");
+    w.close();
+    invalid(Sys.FsReadChunk(tail.handle, 1), "handle is not a reader");
+    AssertEq(tail.write_chunk("cd"), 2);
+    tail.close();
+
+    let token = fs.lock_exclusive("owner.lock");
+    closed(Sys.FsClose(token));
+    not_a_stream(token);
+    fs.unlock(token);
+    let r = fs.open_reader("output.bin");
+    fs.unlock(token);
+    AssertEq(r.read_chunk(8), "abcd");
+    r.close();
+}
+
+fn rotate() {
+    // Test uniqueness without requiring a particular numbering scheme.
+    let ids: List<int64> = List.New();
+    var i: int32 = 0;
+    while (i < 130) {
+        let r = fs.open_reader("mesh.bin");
+        Assert(r.handle > 0);
+        var j: int32 = 0;
+        while (j < i) {
+            Assert(ids.Get(j) != r.handle);
+            j += 1;
+        }
+        if (i > 0) {
+            closed(Sys.FsClose(ids.Get(i - 1)));
+            AssertEq(r.read_chunk(1), "0");
+        }
+        ids.Push(r.handle);
+        r.close();
+        i += 1;
+    }
+}
+
+// The interpreter is a reference for stream behavior, not the Win64 table size.
+fn capacity() {
+    let ids: List<int64> = List.New();
+    var i: int32 = 0;
+    while (i < 63) {
+        let result = Sys.FsOpenReader("mesh.bin");
+        Assert(Json.AsBool(Json.Get(result, "ok")));
+        ids.Push(Json.AsI64(Json.Get(result, "value")));
+        i += 1;
+    }
+    let guard = fs.lock_exclusive("owner.lock");
+    closed(Sys.FsClose(guard));
+    closed(Sys.FsUnlock(ids.Get(0)));
+    failed(Sys.FsOpenWriter("preserve.bin"), "IoError", "preserve.bin");
+    failed(Sys.FsOpenAppend("absent.bin"), "IoError", "absent.bin");
+    failed(Sys.FsLockExclusive("absent.lock"), "IoError", "absent.lock");
+    failed(Sys.FsOpenReader("mesh.bin"), "IoError", "mesh.bin");
+
+    fs.unlock(guard);
+    failed(Sys.FsOpenReader("missing.bin"), "NotFound", "missing.bin");
+    let w = fs.open_writer("recovered.bin");
+    fs.unlock(guard);
+    failed(Sys.FsOpenReader("mesh.bin"), "IoError", "mesh.bin");
+    AssertEq(w.write_chunk("ok"), 2);
+    w.close();
+    i = 0;
+    while (i < 63) {
+        let id = ids.Get(i);
+        let result = Sys.FsReadChunk(id, 2);
+        Assert(Json.AsBool(Json.Get(result, "ok")));
+        AssertEq(Json.AsString(Json.Get(Json.Get(result, "value"), "data")), "01");
+        closed(Sys.FsClose(id));
+        i += 1;
+    }
+    let again = fs.open_reader("recovered.bin");
+    AssertEq(again.read_chunk(4), "ok");
+    again.close();
+}
+
+fn main() {
+    let args = Os.Args();
+    if (args.Len() != 0) {
+        AssertEq(args.Len(), 1);
+        AssertEq(args[0], "capacity");
+        capacity();
+        Io.Println("file handles: 64 slots and retry ok");
+        return;
+    }
+    cursors();
+    writers_and_locks();
+    rotate();
+    Io.Println("file handles: streams locks and 130 opens ok");
+}

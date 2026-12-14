@@ -116,6 +116,10 @@ fn main() {
 | `Writer.write_chunk(data: string) -> int64` | 写一块，返回字节数 |
 | `Writer.close() -> void` | 关闭 writer |
 
+**句柄的有效期。** `fs` 和 `io` 指向同一批流。别名共享游标，任一别名关闭后，其余别名不能继续使用；再打开相同路径也不会恢复旧句柄。不要保存、计算句柄值，或把它当成操作系统句柄。错误类别的释放（例如对流解锁）和重复关闭不起作用。对关闭的流或锁读写、定位，对读流写空串，对写流或追加流读取，均由 `Sys.Fs*` 返回 `InvalidPath`。
+
+Windows x64 自链接程序中，读流、写流、追加流和锁共用 64 个槽。按顺序使用时，槽满或正整数标识耗尽会在打开前返回 `IoError`，不会因此创建或截断文件。关闭可腾出槽位，失败的系统打开也不占槽；这不是 VM 的并存上限。见[定向用例](../crates/wang-cli/tests/win64_fs_handles.rs)。不保证多线程并发访问此表。
+
 ### 元数据
 
 | 函数 | 签名 | 说明 |
@@ -148,7 +152,7 @@ fn main() {
 | `lock_exclusive` | `(path: string) -> int64` | 独占锁句柄 |
 | `unlock` | `(handle: int64) -> void` | 释放锁 |
 
-> **[partial]** 跨进程文件锁：当前实现是进程内咨询锁（句柄槽持有文件打开句柄），尚未接 `flock` / `LockFileEx`。同进程内重复加锁返回 `AlreadyExists`。
+> **[partial]** 跨进程文件锁：当前实现是进程内咨询锁（句柄槽持有文件打开句柄），尚未接 `flock` / `LockFileEx`。VM 对相同输入路径重复加锁返回 `AlreadyExists`；Windows x64 自链接程序区分锁与流的句柄，但不检测同路径重复加锁。
 
 ## 能力矩阵（解释器，其他后端另列）
 
