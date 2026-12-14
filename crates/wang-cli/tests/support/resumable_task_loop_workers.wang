@@ -15,6 +15,10 @@ async fn counted(first: Task, step: Task, last: Task) {
         let ready = await step.Join();
         must(ready);
         Io.Println(i);
+        if i == 1 {
+            break;
+        }
+        Io.Println(10 + i);
     }
     let done = await last.Join();
     must(done);

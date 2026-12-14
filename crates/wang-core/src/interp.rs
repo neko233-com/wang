@@ -393,10 +393,24 @@ impl<H: Host> Vm<H> {
             self.ready_await = Some((site.await_id, result));
             let instructions = site.instructions(body)
                 .ok_or_else(|| RuntimeError::new(module, worker.span, "invalid checked resume region"))?;
-            for instruction in instructions {
+            let guard = iteration.and_then(|(loop_, _)| loop_.break_at);
+            let break_target = guard.map(|ordinal| {
+                site.loop_break_target(body, ordinal)
+                    .ok_or_else(|| RuntimeError::new(module, worker.span, "invalid guarded loop break"))
+            }).transpose()?;
+            let mut broke = false;
+            for (ordinal, instruction) in instructions.iter().enumerate() {
                 self.check_cancelled(module, instruction.span)?;
-                if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
-                    return Ok(None);
+                match self.exec_stmt(module, &mut scopes, instruction)? {
+                    Flow::Normal => {}
+                    Flow::Jump(crate::ir::Jump::Break(target))
+                        if guard == Some(ordinal) && break_target == Some(target) =>
+                    {
+                        broke = true;
+                        break;
+                    }
+                    Flow::Jump(_) => return Err(RuntimeError::new(module, instruction.span, "unproven resumed loop transfer")),
+                    _ => return Ok(None),
                 }
             }
             let mut outgoing = site.outgoing_mask;
@@ -406,7 +420,7 @@ impl<H: Host> Vm<H> {
                 crate::ir::ResumeEdge::Repeat { again, exit } => {
                     let (control, index) = iteration.expect("checked loop stage");
                     let next = index + 1;
-                    if next < control.trips {
+                    if !broke && next < control.trips {
                         spills[control.slot] = Some(SendValue::Int(next));
                         outgoing = site.incoming_mask;
                         again

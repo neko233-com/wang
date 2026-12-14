@@ -1353,6 +1353,16 @@ impl<'a> AotCompiler<'a> {
                     }
                 }
             }
+            let guarded_break = match (iteration.and_then(|(loop_, _)| loop_.break_at), site.edge) {
+                (Some(ordinal), ResumeEdge::Repeat { exit, .. }) => {
+                    let target = site.loop_break_target(body, ordinal).ok_or("invalid guarded loop break")?;
+                    let leave = builder.create_block();
+                    let unproved = builder.create_block();
+                    state.loops.push((target, LoopTargets { cleanup_from: 0, break_block: leave, continue_block: unproved }));
+                    Some((leave, unproved, exit))
+                }
+                _ => None,
+            };
             for instruction in site.instructions(body).ok_or("invalid checked resume region")? {
                 if is_terminated(builder) { break; }
                 state.temps.clear();
@@ -1406,6 +1416,22 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
                 }
                 self.cleanup(builder, state, 0);
+            }
+            if let Some((leave, unproved, exit)) = guarded_break {
+                state.loops.pop();
+                if !is_terminated(builder) { self.emit_default_return(builder, &f.ret)?; }
+                builder.switch_to_block(unproved);
+                let error = builder.ins().iconst(types::I64, -1);
+                builder.ins().store(MemFlagsData::trusted(), error, raw, Self::RESUME_ACTION);
+                self.emit_default_return(builder, &f.ret)?;
+                // The ordinary checked break edge already cleaned lexical
+                // locals. Publish only the checked convergence, not a rearm.
+                builder.switch_to_block(leave);
+                let mask = builder.ins().iconst(types::I64, site.outgoing_mask);
+                let action = builder.ins().iconst(types::I64, exit.number() as i64);
+                builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
+                builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
+                self.emit_default_return(builder, &f.ret)?;
             }
             for _ in 0..depth { state.pop_scope(); }
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {

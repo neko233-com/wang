@@ -10,7 +10,9 @@ use crate::{
     types::Type,
 };
 
-use super::{Body, Call, CallTarget, Inputs, Instruction, Statement};
+use super::{
+    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, Statement,
+};
 
 pub const RESUME_SLOTS: usize = 4;
 pub const RESUME_SPILLS: usize = 12;
@@ -176,6 +178,33 @@ impl ResumeSite {
             .get(self.range.clone())
     }
 
+    /// Authenticate the transfer against the exact checked range, not the
+    /// source spelling or the position of a later continuation.
+    pub fn loop_break_target(&self, outer: &Body, ordinal: usize) -> Option<LoopId> {
+        let [Some(ResumePathPart::Range(range)), None] = self.region.0 else {
+            return None;
+        };
+        let Statement::Range { id, .. } = &outer.instructions.get(range)?.op else {
+            return None;
+        };
+        let Statement::Branch {
+            if_true,
+            if_false: None,
+            ..
+        } = &self.instructions(outer)?.get(ordinal)?.op
+        else {
+            return None;
+        };
+        let [Instruction {
+            op: Statement::Jump(Jump::Break(target)),
+            ..
+        }] = if_true.instructions.as_ref()
+        else {
+            return None;
+        };
+        (*target == *id).then_some(*id)
+    }
+
     pub fn condition<'a>(&self, outer: &'a Body, branch: usize) -> Option<&'a Expr> {
         let body = self.region.lowered(outer)?;
         match &body.instructions.get(branch)?.op {
@@ -201,6 +230,7 @@ pub struct ResumeLoop {
     pub initializer: ResumePc,
     pub slot: usize,
     pub trips: i64,
+    pub break_at: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +319,18 @@ impl ContinuationPlan {
                 .map(|(name, _)| name.as_str())
                 .collect::<BTreeSet<_>>(),
         )]);
+        if let Some(ordinal) = counted_loop.as_ref().and_then(|loop_| loop_.break_at) {
+            let checked = executable_body(project, worker)
+                .map_err(|error| error.to_string())?
+                .ok_or("missing checked resumable loop body")?;
+            let repeat = sites
+                .iter()
+                .find(|site| matches!(site.edge, ResumeEdge::Repeat { .. }))
+                .ok_or("missing checked loop repeat")?;
+            if repeat.loop_break_target(checked, ordinal).is_none() {
+                return Err("guarded break does not target the checked resumable range".into());
+            }
+        }
         let multiple = sites.len() > 1;
         let mut masks = vec![None; sites.len()];
         masks[0] = Some(0);
@@ -464,9 +506,20 @@ impl ContinuationPlan {
                         .first()
                         .and_then(Self::await_binding)
                         .ok_or("the first loop binding must be a checked Task join await")?;
+                    let mut break_at = None;
                     for (ordinal, item) in iteration.stmts.iter().enumerate() {
                         let valid = match item {
                             Stmt::Expr(_) => true,
+                            Stmt::If {
+                                then_block,
+                                else_block: None,
+                                ..
+                            } if matches!(then_block.stmts.as_slice(), [Stmt::Break(_)]) => {
+                                if break_at.replace(ordinal).is_some() {
+                                    return Err("at most one guarded break is allowed in the resumable range".into());
+                                }
+                                true
+                            }
                             Stmt::Let {
                                 name,
                                 mutable: false,
@@ -502,6 +555,7 @@ impl ContinuationPlan {
                             initializer: cursor,
                             slot: 0,
                             trips: *trips,
+                            break_at,
                         },
                         Spill {
                             binding: var.clone(),

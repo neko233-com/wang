@@ -851,13 +851,11 @@ mod resume_tests {
 
     #[test]
     fn counted_iteration_uses_one_repeat_pc_and_cancels_without_a_worker_lease() {
-        for before_rearm in [false, true] {
+        for point in ["dormant", "before-rearm", "before-guarded-exit"] {
             let scheduler = Scheduler::new(1, Arc::default());
-            let program = build_sources(
-                "main.wang",
-                &[(
-                    "main.wang".into(),
-                    r#"
+            let before_dispatch = point != "dormant";
+            let guarded = point == "before-guarded-exit";
+            let source = r#"
                 fn must(value: bool) { if !value { Panic("invalid counted delivery"); } }
                 async fn worker(first: Task, step: Task, exit: Task, owner: Arc<int>) {
                     let a = await first.Join();
@@ -874,16 +872,22 @@ mod resume_tests {
                     Task.LaunchResumable(worker, first, step, exit, owner);
                 }
                 fn main() {}
-            "#
-                    .into(),
-                )],
-            )
-            .unwrap();
+            "#;
+            let source = if guarded {
+                source.replace(
+                    "must(ready && i >= 0 && local.Get() == 11);",
+                    "must(ready && i >= 0 && local.Get() == 11); if i == 0 { break; }",
+                )
+            } else {
+                source.into()
+            };
+            let program = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
             let plan = program.continuation("m0::worker").unwrap();
             assert_eq!(plan.sites.len(), 3, "do not unroll the continuation");
             let site = &plan.sites[1];
             let counter = plan.counted_loop.as_ref().unwrap();
             assert_eq!(counter.trips, 8);
+            assert_eq!(counter.break_at.is_some(), guarded);
             assert!(
                 matches!(site.edge, crate::ir::ResumeEdge::Repeat { again, exit }
                 if again == site.pc && exit == plan.sites[2].pc)
@@ -923,7 +927,7 @@ mod resume_tests {
                 .unwrap();
             let (arrived, arrive) = mpsc::channel();
             let (release, released) = mpsc::channel();
-            if before_rearm {
+            if before_dispatch {
                 frame.after_step = Some((2, arrived, released));
             }
             register_resume(first, waiting, frame);
@@ -935,7 +939,7 @@ mod resume_tests {
             assert_eq!(probe_scope(parent), (1, true, false));
             assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
             assert_eq!(Arc::strong_count(&owner), 3);
-            if before_rearm {
+            if before_dispatch {
                 task_finish(ids[1]);
                 arrive.recv_timeout(TIMEOUT).unwrap();
                 assert_eq!(
@@ -945,7 +949,7 @@ mod resume_tests {
                 );
             }
             assert!(cancel_resume_probe(parent));
-            if before_rearm {
+            if before_dispatch {
                 release.send(()).unwrap();
             }
 
@@ -961,7 +965,7 @@ mod resume_tests {
             assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
             assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
             assert_eq!(Arc::strong_count(&owner), 1);
-            if !before_rearm {
+            if !before_dispatch {
                 task_finish(ids[1]);
             }
             task_finish(ids[2]);

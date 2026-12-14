@@ -140,6 +140,66 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
+fn checked_guarded_break_converges_without_repeating_or_leaking() {
+    verify_case(
+        include_str!("support/resumable_task_guarded_break.wang"),
+        b"0\n100\n1\n101\n2\n902\n0\n100\n1\n101\n2\n102\n3\n103\n908\n0\n906\n0\n100\n1\nguarded break clean\n",
+        b"wang: task panic: break guard fault\n",
+    );
+}
+
+#[test]
+fn checked_guarded_break_rejects_other_iteration_transfers() {
+    let dir = Scratch::new();
+    for (body, reason) in [
+        ("if ready { continue; }", "straight-line immutable"),
+        (
+            "if ready { break; } else { Io.Println(1); }",
+            "straight-line immutable",
+        ),
+        (
+            "if ready { Io.Println(1); break; }",
+            "straight-line immutable",
+        ),
+        (
+            "if ready { if i == 0 { break; } }",
+            "straight-line immutable",
+        ),
+        (
+            "if ready { break; } if i == 2 { break; }",
+            "at most one guarded break",
+        ),
+        ("if await t.Join() { break; }", "await is outside"),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(
+                r#"
+                async fn worker(t: Task) {{
+                    let a = await t.Join();
+                    for i in 0..2 {{ let ready = await t.Join(); {body} }}
+                    let done = await t.Join();
+                }}
+                fn empty() {{}}
+                fn main() {{ let t = Task.Launch(empty); Task.LaunchResumable(worker, t); }}
+            "#
+            ),
+        )
+        .unwrap();
+        let output = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+                diag["code"] == "E_TASK_RESUME_UNPROVEN"
+                    && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+            }),
+            "{reason}: {doc}"
+        );
+    }
+}
+
+#[test]
 fn checked_counted_resume_repeats_without_replaying_or_leaking() {
     verify_case(
         include_str!("support/resumable_task_counted_loop.wang"),

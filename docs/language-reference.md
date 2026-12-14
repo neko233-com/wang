@@ -1077,7 +1077,7 @@ async/await ok
 ### 13.2 求值语义
 
 - 当前 `await` 是**确定性同步求值**：不切换线程、不挂起执行流、不注册回调，语义等价于直接调用该函数并取返回值。检查过的 Task Join/Await 在两端执行同一 typed 等待操作 `await.task.join.sync`，仍同步等待；集合或自定义的同名方法保持普通 `await.sync`。等待者被取消时停止求值而不是收到普通的 `false`；目标取消或失败时，未取消的等待者仍收到 `false`。
-- 普通 `await` 不表达并发，不切线程，不分配 Future 对象。只有通过实验性的 [`Task.LaunchResumable`](resumable-task-join.md) 启动特定 async 入口，其中至多八个受检 Task Join 位置才真正挂起（含已检查的顺序条件分支、两层嵌套词法路径、各自的汇合点和单个受限计数回边；VM、Win64 MSVC）；其余入口保持旧行为，任意挂起位置和通用多点状态机尚未实现。
+- 普通 `await` 不表达并发，不切线程，不分配 Future 对象。只有通过实验性的 [`Task.LaunchResumable`](resumable-task-join.md) 启动特定 async 入口，其中至多八个受检 Task Join 位置才真正挂起（含已检查的顺序条件分支、两层嵌套词法路径、各自的汇合点、单个受限计数回边及同词法循环的一个单条件 break；VM、Win64 MSVC）；其余入口保持旧行为，任意挂起位置和通用多点状态机尚未实现。
 
 ### 13.3 合法性约束
 

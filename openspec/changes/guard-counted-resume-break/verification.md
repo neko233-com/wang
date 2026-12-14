@@ -1,0 +1,5 @@
+# Windows verification
+
+The unchanged a57d896 compiler rejected the exact fixture with E_TASK_RESUME_UNPROVEN. Focused VM and self-linked PE passed exact guard success, no-break, false-target-to-break and guard-Panic traces. In particular a successful break skipped the current iteration's later statements and all remaining repeats, restored the outer value, and returned the Arc strong count to baseline. The VM retained 28/28/28 OS threads; PE measured 4/3/2 actual IDs (subsets of baseline) while entering the loop and while its post-break convergence target was gated separately.
+
+The deterministic one-worker test covered cancellation during dormancy, before self rearm and after the guarded exit before convergence; it verified one ticket and cleanup. The no-break counted fixture remained green; hidden await, nested/duplicate guarded exits, else clauses, side effects in the break arm and continue rejected at ordinary check. The embedded C object remained byte-identical. No Hosted or non-Windows gate was run for this slice.
