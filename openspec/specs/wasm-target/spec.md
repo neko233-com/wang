@@ -27,6 +27,9 @@
 `wang build --target wasm`（`web` 同义）MUST 输出目录三件套：`index.html`、`wang_wasm.wasm`、`bundle.json`；`bundle.json` 结构为 `format: "wang-bundle/1"`、`entry`、`files: [{ name, source }]`，每个模块一条记录、源码内联。
 
 #### Scenario: R1-bundle-artifacts 场景
+
+- **WHEN** 在任一宿主处理 Windows 盘符、扩展路径或 UNC 格式的模块清单
+- **THEN** 模块键按路径组件计算，使用正斜杠相对路径，外部模块不泄漏宿主盘符。
 - **Given** `examples\hello.wang`，**When** 执行上述构建，**Then** `bundle.json` 的 `entry` 为 `hello.wang`，`files[0].source` 为该文件全文；`index.html` 内联了同一份 bundle（转义 `</`）。
 - **Given** 入口位于嵌套子目录、构建根为空（未发现 `wang.toml`），**When** 打包多模块工程，**Then** bundle 模块键为相对路径（如 `core/bmath.wang`），不含 `C:` 盘符与 `\\?\` 前缀；Node 按相对键装载全部模块成功。
 - **Given** wasm bundle 导入了未链接包 `fs`，**When** 装载/类型检查，**Then** 立即报 `package import \`fs\` is not linked in this bundle` 并退出 `65`，无 CPU 满载挂起。

@@ -3446,7 +3446,9 @@ fn sys_state() -> &'static Mutex<SysState> {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         Mutex::new(SysState {
-            root,
+            // In particular, Windows TEMP may use an 8.3 alias. Resolve
+            // relative input from the same root used for containment checks.
+            root: canonical_root(&root),
             streams: HashMap::new(),
             locks: HashMap::new(),
             host_fs: None,
@@ -3599,12 +3601,10 @@ fn map_io_err(e: &std::io::Error, path: &str) -> SysErr {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn clean_extended(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        p.to_path_buf()
-    }
+    #[cfg(windows)]
+    { crate::source::plain_path(p) }
+    #[cfg(not(windows))]
+    { p.to_path_buf() }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3674,10 +3674,9 @@ fn resolve(
     }
     // Strip the Windows extended-length prefix before normalization; the
     // prefix alone must not be able to bypass containment checks.
-    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(raw.as_str());
-    let p = Path::new(cleaned);
-    let candidate = if p.is_absolute() {
-        p.to_path_buf()
+    let cleaned = clean_extended(Path::new(&raw));
+    let candidate = if cleaned.is_absolute() {
+        cleaned
     } else {
         state.root.join(cleaned)
     };
@@ -4272,8 +4271,8 @@ fn sys_call_native<H: Host>(
                         path: input,
                     });
                 }
-                state.root = p.clone();
-                Ok(sys_ok(JsonValue::String(p.to_string_lossy().to_string())))
+                state.root = clean_extended(&p);
+                Ok(sys_ok(JsonValue::String(state.root.to_string_lossy().to_string())))
             }
 
             // ---- read / write -------------------------------------------------

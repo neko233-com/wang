@@ -41,6 +41,27 @@ fn main() {
     assert_eq!(fs::read(root.join("child/keep")).unwrap(), b"sentinel");
 }
 
+#[test]
+fn vm_resolves_relative_entries_from_the_canonical_sandbox_root() {
+    let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let temp = std::env::temp_dir().join(format!("wang-alias-{}-{serial}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    let scratch = Scratch(temp);
+    fs::create_dir(scratch.0.join("sandbox")).unwrap();
+    fs::write(scratch.0.join("sandbox/local"), b"inside").unwrap();
+    fs::write(scratch.0.join("local"), b"outside").unwrap();
+    fs::write(scratch.0.join("probe.wang"), r#"
+import fs;
+fn main() {
+    AssertEq(fs.read_text("local"), "inside");
+    AssertEq(Json.AsString(Json.Get(fs.read_text_result("../local"), "kind")), "SandboxViolation");
+}
+"#).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&scratch.0)
+        .args(["run", "probe.wang"]).env("WANG_SANDBOX", "./sandbox").output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+}
+
 fn make_links(root: &Path) -> bool {
     #[cfg(unix)]
     {

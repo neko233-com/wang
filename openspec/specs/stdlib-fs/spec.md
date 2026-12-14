@@ -31,6 +31,8 @@
 
 #### Scenario: R1-sandbox 场景
 
+- **Given** Windows 沙箱根经盘符短名或扩展路径指定，**When** 读取相对路径，**Then** 以规范根为基准解析，父级和链接检查仍然适用。
+
 - **Given** 沙箱根为仓库目录，**When** `fs.read_text("../secret")`，**Then** 信封 `kind == "SandboxViolation"`，文件未被读取。
 - **Given** 绝对路径指向根外（Windows `C:/Windows`，POSIX `/etc`），**When** 读取，**Then** `kind == "SandboxViolation"`。
 - **Given** 根内 symlink 指向 `..`，**When** 跟随读取，**Then** `kind == "SandboxViolation"`；`lstat` 报告 `is_symlink == true`。
@@ -42,12 +44,15 @@
 - `read` 守卫读文本 / 读字节 / reader 打开 / `stat` / `exists`。
 - `write` 守卫写文本 / 写字节 / 追加 / 原子写 / writer 打开 / 建目录 / 复制目标 / 重命名 / 建 symlink。
 - `delete` 守卫 `remove` / `remove_all`。
-- 即使授权删除，`remove` 和 `remove_all` 也 MUST 在遍历前拒绝规范化后指向沙箱根的路径（含 `.`、`child/..`），返回 `SandboxViolation`，保留全部原内容。
+- 授权删除也 MUST 在遍历前拒绝删除沙箱根。
 - `traverse` 守卫 `walk`。
 - 未授权操作 MUST 返回 `PermissionDenied`，且不改动文件。
 - `fs.grant(cap)` / `fs.revoke(cap)` 接受上述令牌名；未知令牌名返回 `InvalidPath`。
 
 #### Scenario: R2-cap 场景
+
+- **WHEN** 已授权删除，调用 remove 或 remove_all 删除 . 或 child/..
+- **THEN** 返回 SandboxViolation，根内文件不变。
 
 - **Given** 默认能力，**When** 删除文件，**Then** `kind == "PermissionDenied"`，文件仍存在。
 - **Given** `fs.grant("delete")`，**When** 删除，**Then** 成功。
