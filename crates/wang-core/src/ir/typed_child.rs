@@ -13,8 +13,9 @@ use crate::types::{IntTy, Type};
 pub const TYPED_ASYNC_ENABLED: bool = match option_env!("WANG_P01_TYPED_ASYNC") {
     None => false,
     Some(flag) => match flag.as_bytes() {
+        b"" => false,
         b"1" => true,
-        _ => panic!("WANG_P01_TYPED_ASYNC must be unset or exactly 1"),
+        _ => panic!("WANG_P01_TYPED_ASYNC must be unset, empty or exactly 1"),
     },
 };
 
