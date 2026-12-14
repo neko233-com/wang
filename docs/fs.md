@@ -62,6 +62,34 @@
 | `is_absolute` | `(path: string) -> bool` | 是否绝对路径（平台语义） |
 | `root` | `() -> string` | 当前沙箱根 |
 
+### 相对资源键（纯词法）
+
+用 `fs.virtual_path(path)` 整理资源清单，或用 `fs.resolve_virtual(base, child)` 把子键放到逻辑目录下。两者都返回 `VirtualPath { ok: bool, code: string, value: string }`；成功时 `code` 为空，失败时 `value` 为空，不抛出路径错误，也不访问磁盘、进程目录或环境。
+
+```wang
+import fs;
+
+fn main() {
+    let icon = fs.resolve_virtual("pack//.", "old/../茶.png");
+    Assert(icon.ok);
+    AssertEq(icon.value, "pack/茶.png");
+    AssertEq(fs.resolve_virtual("pack", "../other").code, "parent_escape");
+}
+```
+
+- 正反斜杠均分段。去除重复分隔符、末尾分隔符及单点段，双点只消去当前参数中的上一段。根键为 `.`。基目录与子键分别检查，子键不能退到基目录之上。
+- 保留大小写和 Unicode 原文，不做百分号解码。传入已经完成业务解码的键，不能对结果再解码后直接用作路径。显示键不同不保证宿主实际区分它们。
+- 每个原始参数和拼接后的规范键分别限 **4096 个 UTF-8 字节**，不是宿主文件名上限。先检查基目录再检查子键；每个参数依次判断空串、长度、根前缀、从左到右的分段错误，最后核对拼接长度。非法段不能被后续双点抵消。
+
+| 错误码 | 含义 |
+|---|---|
+| `empty_path`、`path_too_long` | 空输入或超出字节限额 |
+| `rooted_path`、`parent_escape` | 首字符为任一分隔符（含 UNC、设备路径），或双点越过当前参数的根 |
+| `invalid_name` | 段包含 ASCII C0、DEL、冒号（含盘符和数据流）、双引号、星号、尖括号、问号、竖线，或以 ASCII 点、空格结尾 |
+| `reserved_name` | 首个点前去除尾随 ASCII 空格后，不分 ASCII 大小写命中 CON、PRN、AUX、NUL、CONIN$、CONOUT$，或 COM / LPT 加单个 1–9、¹、²、³ |
+
+**不是沙箱检查。** 这两个函数只生成逻辑键，不查询文件是否存在、不解析符号链接，不授权访问，也不替代 `fs.normalize` 或实际文件操作的校验。
+
 ### 读写
 
 | 函数 | 签名 | 说明 |

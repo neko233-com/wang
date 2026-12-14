@@ -1,0 +1,119 @@
+import fs;
+
+fn expect_key(result: fs.VirtualPath, value: string) {
+    Assert(result.ok);
+    AssertEq(result.code, "");
+    AssertEq(result.value, value);
+    AssertEq(fs.virtual_path(result.value).value, value);
+}
+
+fn expect_failure(result: fs.VirtualPath, code: string) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.value, "");
+}
+
+@test
+fn virtual_path_normalizes_mixed_separators_without_folding_text() {
+    expect_key(fs.virtual_path("Art\\.\\旧//../茶🍵/"), "Art/茶🍵");
+    expect_key(fs.virtual_path("./.hidden//two words/file.7.ext"), ".hidden/two words/file.7.ext");
+    expect_key(fs.virtual_path("Name/name/%2e%2e/%2F/e\u{301}"), "Name/name/%2e%2e/%2F/e\u{301}");
+    expect_key(fs.virtual_path("a/..//./"), ".");
+    expect_key(fs.virtual_path("."), ".");
+    expect_failure(fs.virtual_path(""), "empty_path");
+}
+
+@test
+fn virtual_path_rejects_rooted_and_drive_relative_names() {
+    expect_failure(fs.virtual_path("/a"), "rooted_path");
+    expect_failure(fs.virtual_path("\\a"), "rooted_path");
+    expect_failure(fs.virtual_path("\\\\server\\share"), "rooted_path");
+    expect_failure(fs.virtual_path("\\\\?\\C:\\x"), "rooted_path");
+    expect_failure(fs.virtual_path("//./pipe/name"), "rooted_path");
+    expect_failure(fs.virtual_path("c:child"), "invalid_name");
+    expect_failure(fs.virtual_path("C:\\art"), "invalid_name");
+    expect_failure(fs.virtual_path("sub/file:stream"), "invalid_name");
+}
+
+@test
+fn virtual_path_rejects_ambiguous_names_even_if_later_removed() {
+    expect_failure(fs.virtual_path("ok/bad./../good"), "invalid_name");
+    expect_failure(fs.virtual_path("ok/.. /file"), "invalid_name");
+    expect_failure(fs.virtual_path("a\u{0}b"), "invalid_name");
+    expect_failure(fs.virtual_path("a\tb"), "invalid_name");
+    expect_failure(fs.virtual_path("a\u{7f}b"), "invalid_name");
+    expect_failure(fs.virtual_path("a\"b"), "invalid_name");
+    expect_failure(fs.virtual_path("name*"), "invalid_name");
+    expect_failure(fs.virtual_path("name?"), "invalid_name");
+    expect_failure(fs.virtual_path("<x"), "invalid_name");
+    expect_failure(fs.virtual_path("x>"), "invalid_name");
+    expect_failure(fs.virtual_path("x|y"), "invalid_name");
+}
+
+@test
+fn virtual_path_rejects_device_stems_but_not_substrings() {
+    expect_failure(fs.virtual_path("ok/aUx.txt/../file"), "reserved_name");
+    expect_failure(fs.virtual_path("con .txt"), "reserved_name");
+    expect_failure(fs.virtual_path("pRn"), "reserved_name");
+    expect_failure(fs.virtual_path("nUL.a.b"), "reserved_name");
+    expect_failure(fs.virtual_path("CoNiN$"), "reserved_name");
+    expect_failure(fs.virtual_path("conout$.log"), "reserved_name");
+    expect_failure(fs.virtual_path("com1"), "reserved_name");
+    expect_failure(fs.virtual_path("lpt9.ext"), "reserved_name");
+    expect_failure(fs.virtual_path("Com¹"), "reserved_name");
+    expect_failure(fs.virtual_path("Lpt².bin"), "reserved_name");
+    expect_failure(fs.virtual_path("COM³"), "reserved_name");
+    let names = "CONSOLE/Auxiliary/.NUL/file.con/COM/COM0/com10/LPT0/COM四/COM¹2";
+    expect_key(fs.virtual_path(names), names);
+}
+
+@test
+fn virtual_path_does_not_clamp_at_the_root() {
+    expect_failure(fs.virtual_path(".."), "parent_escape");
+    expect_failure(fs.virtual_path("sub/../..\\sub"), "parent_escape");
+    expect_failure(fs.virtual_path("./../bad?"), "parent_escape");
+    expect_failure(fs.resolve_virtual("pack/assets", "icons/../../other"), "parent_escape");
+    expect_failure(fs.resolve_virtual("pack/assets", "../assets/a"), "parent_escape");
+    expect_failure(fs.resolve_virtual("pack/assets", "/other"), "rooted_path");
+    expect_failure(fs.resolve_virtual("../pack", "NUL"), "parent_escape");
+    expect_failure(fs.resolve_virtual("", "/other"), "empty_path");
+    expect_failure(fs.resolve_virtual(".", ""), "empty_path");
+}
+
+@test
+fn virtual_path_treats_the_root_as_identity() {
+    expect_key(fs.resolve_virtual("pack//.", "old/../茶.png"), "pack/茶.png");
+    expect_key(fs.resolve_virtual("pack\\assets", "temp/.."), "pack/assets");
+    expect_key(fs.resolve_virtual("pack/..", "a\\./b"), "a/b");
+    expect_key(fs.resolve_virtual(".", "."), ".");
+}
+
+fn doubled(text: string, count: int32) -> string {
+    var value = text;
+    var i: int32 = 0;
+    while (i < count) {
+        value = value + value;
+        i += 1;
+    }
+    return value;
+}
+
+@test
+fn virtual_path_counts_raw_bytes_before_collapse() {
+    let full = doubled("🍵", 10);
+    AssertEq(full.AsBytes().Len(), 4096);
+    expect_key(fs.virtual_path(full), full);
+    expect_failure(fs.virtual_path(full + "/"), "path_too_long");
+    expect_failure(fs.virtual_path(doubled("./", 11) + "x"), "path_too_long");
+    expect_failure(fs.virtual_path(doubled("a", 12) + "x"), "path_too_long");
+}
+
+@test
+fn virtual_path_limits_canonical_join_including_separator() {
+    let prefix = doubled("茶", 10);
+    let child = doubled("a", 10);
+    let suffix = child.AsBytes().Slice(0, 1023).AsString();
+    expect_key(fs.resolve_virtual(prefix + "/.", "./" + suffix), prefix + "/" + suffix);
+    expect_failure(fs.resolve_virtual(prefix, child), "path_too_long");
+    expect_key(fs.resolve_virtual(doubled("🍵", 10), "."), doubled("🍵", 10));
+}

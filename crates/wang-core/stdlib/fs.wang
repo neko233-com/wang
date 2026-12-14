@@ -65,6 +65,108 @@ pub fn set_root_for_test(path: string) -> string {
     return Json.AsString(expect_ok(Sys.FsSetRoot(path)));
 }
 
+// ---- relative resource keys (lexical only, no Sys or sandbox access) ----------
+
+pub class VirtualPath {
+    ok: bool;
+    code: string;
+    value: string;
+}
+
+fn virtual_error(code: string) -> VirtualPath {
+    return new VirtualPath { ok: false, code: code, value: "" };
+}
+
+fn virtual_key(value: string) -> VirtualPath {
+    return new VirtualPath { ok: true, code: "", value: value };
+}
+
+fn virtual_separator(c: int32) -> bool {
+    return c == 47 || c == 92;
+}
+
+// Match the stem before the first dot, without folding the actual key.
+fn virtual_device(data: bytes, start: int32, end: int32) -> bool {
+    var stop = start;
+    while (stop < end && (data[stop] as int32) != 46) { stop += 1; }
+    while (stop > start && (data[stop - 1] as int32) == 32) { stop -= 1; }
+    let size = stop - start;
+    if (size < 3 || size > 7) { return false; }
+
+    let folded = Bytes.New(size);
+    var i: int32 = 0;
+    while (i < size) {
+        var c = data[start + i] as int32;
+        if (c >= 97 && c <= 122) { c -= 32; }
+        folded[i] = c;
+        i += 1;
+    }
+    let stem = folded.AsString();
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") { return true; }
+    if (stem == "CONIN$" || stem == "CONOUT$") { return true; }
+    if (!stem.StartsWith("COM") && !stem.StartsWith("LPT")) { return false; }
+    if (size == 4) {
+        let digit = folded[3] as int32;
+        return digit >= 49 && digit <= 57;
+    }
+    // Windows also treats superscript 1, 2 and 3 as device digits.
+    if (size != 5 || (folded[3] as int32) != 194) { return false; }
+    let tail = folded[4] as int32;
+    return tail == 185 || tail == 178 || tail == 179;
+}
+
+// Both separators are accepted. Only a literal ".." pops a component.
+pub fn virtual_path(path: string) -> VirtualPath {
+    if (path == "") { return virtual_error("empty_path"); }
+    if (path.Len() > 4096) { return virtual_error("path_too_long"); }
+    let data = Bytes.FromString(path);
+    if (data.Len() > 4096) { return virtual_error("path_too_long"); }
+    if (virtual_separator(data[0] as int32)) { return virtual_error("rooted_path"); }
+
+    let parts: List<string> = List.New();
+    var start: int32 = 0;
+    while (start < data.Len()) {
+        var end = start;
+        while (end < data.Len()) {
+            let c = data[end] as int32;
+            if (virtual_separator(c)) { break; }
+            if (c < 32 || c == 127 || c == 34 || c == 42 || c == 58 || c == 60 || c == 62 || c == 63 || c == 124) {
+                return virtual_error("invalid_name");
+            }
+            end += 1;
+        }
+        if (end > start) {
+            let part = data.Slice(start, end).AsString();
+            if (part == "..") {
+                if (parts.Len() == 0) { return virtual_error("parent_escape"); }
+                parts.Pop();
+            } else if (part != ".") {
+                let last = data[end - 1] as int32;
+                if (last == 32 || last == 46) { return virtual_error("invalid_name"); }
+                if (virtual_device(data, start, end)) { return virtual_error("reserved_name"); }
+                parts.Push(part);
+            }
+        }
+        start = end + 1;
+    }
+    if (parts.Len() == 0) { return virtual_key("."); }
+    return virtual_key(parts.Join("/"));
+}
+
+// Normalize independently: a parent in child must never remove a base segment.
+pub fn resolve_virtual(base: string, child: string) -> VirtualPath {
+    let prefix = virtual_path(base);
+    if (!prefix.ok) { return prefix; }
+    let suffix = virtual_path(child);
+    if (!suffix.ok) { return suffix; }
+    if (prefix.value == ".") { return suffix; }
+    if (suffix.value == ".") { return prefix; }
+    if (prefix.value.AsBytes().Len() + 1 + suffix.value.AsBytes().Len() > 4096) {
+        return virtual_error("path_too_long");
+    }
+    return virtual_key(prefix.value + "/" + suffix.value);
+}
+
 // ---- read / write -----------------------------------------------------------
 
 pub fn read_text_result(path: string) -> json {
