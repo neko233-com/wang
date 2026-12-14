@@ -1716,6 +1716,15 @@ impl<H: Host> Vm<H> {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 crate::builtins::call_builtin(self, name, values, module, span)
             }
+            CallTarget::ReadWindow { module: target, reader } => {
+                let operands = self.eval_args(module, scopes, plan.operands())?;
+                let [Value::Bytes(owner), Value::Int(start), Value::Int(end)] = operands.as_slice() else {
+                    return Err(RuntimeError::new(module, span, "invalid checked read window operands"));
+                };
+                let view = read_window_view(owner, *start, *end)
+                    .ok_or_else(|| RuntimeError::new(module, span, "read window range out of bounds"))?;
+                self.invoke_function(target, reader, vec![view], span, false)
+            }
             CallTarget::InlineSum(variant) => {
                 use crate::{types::InlineVariant, value::{BoolOption, Int32Result}};
                 match (variant, plan.arguments()) {
@@ -2133,6 +2142,35 @@ fn checked_any_cast(
                 ty
             ),
         ))
+    }
+}
+
+fn read_window_view(owner: &Rc<std::cell::RefCell<Vec<u8>>>, start: i64, end: i64) -> Option<Value> {
+    if start < 0 || end < start || end as u64 > owner.borrow().len() as u64
+        || end - start > i64::from(i32::MAX)
+    {
+        return None;
+    }
+    Some(Value::memview(Rc::clone(owner), start as usize, (end - start) as usize))
+}
+
+#[cfg(test)]
+mod read_window_tests {
+    use super::*;
+
+    #[test]
+    fn checked_window_points_to_the_existing_owner() {
+        let data = Rc::new(std::cell::RefCell::new(vec![1, 2, 3, 4]));
+        let Value::MemView(view) = read_window_view(&data, 1, 3).unwrap() else {
+            panic!("expected the existing MemView representation");
+        };
+        assert!(Rc::ptr_eq(&view.data, &data));
+        assert_eq!((view.offset, view.len), (1, 2));
+        data.borrow_mut()[1] = 101;
+        assert_eq!(view.data.borrow()[view.offset], 101);
+        assert!(read_window_view(&data, 4, 4).is_some());
+        assert!(read_window_view(&data, -1, 4).is_none());
+        assert!(read_window_view(&data, 1, i64::MAX).is_none());
     }
 }
 

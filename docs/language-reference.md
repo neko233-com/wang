@@ -69,6 +69,7 @@ let e = 1e-3;
 - 插值：`{expr}`，花括号内是完整表达式（可调用函数、访问字段、索引）。
 - 插值表达式内可嵌套字符串字面量。
 - 插值、`ToString` 及直接打印对于 bytes 和 memview 使用小写十六进制的[缓冲区快照](checked-buffer-text.md)，不会显示内存地址。
+- `Bytes.WithReadWindow(owner, start, end, reader)` 可读取独立分配且尚未暴露的局部字节缓冲区，不复制范围内的字节。读取函数仅同步获得只读窗口并返回 `int32`，不能保存或返回窗口。范围与证明边界见[受检只读字节窗口](scoped-read-window.md)。
 
 ```wang
 let name = "wang";

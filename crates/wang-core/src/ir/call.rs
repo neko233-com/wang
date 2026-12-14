@@ -22,6 +22,7 @@ pub enum CallTarget<'a> {
     Builtin(&'a str),
     Simd(SimdOp),
     InlineSum(InlineVariant),
+    ReadWindow { module: usize, reader: &'a str },
     BuiltinMethod {
         name: &'a str,
         receiver: &'a Expr,
@@ -87,6 +88,7 @@ impl<'a> Call<'a> {
             Res::Builtin { name } => CallTarget::Builtin(name),
             Res::Simd { op } => CallTarget::Simd(*op),
             Res::InlineSum { variant } => CallTarget::InlineSum(*variant),
+            Res::ReadWindow { module, reader } if args.len() == 4 => CallTarget::ReadWindow { module: *module, reader },
             Res::Method { name } => CallTarget::BuiltinMethod {
                 name,
                 receiver: receiver()?,
@@ -124,10 +126,11 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum(_) => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum(_) | CallTarget::ReadWindow { .. } => None,
         };
         let args = match self.target {
             CallTarget::Simd(op) => op.operands(self.args),
+            CallTarget::ReadWindow { .. } => &self.args[..3],
             _ => self.args,
         };
         receiver.into_iter().chain(args)

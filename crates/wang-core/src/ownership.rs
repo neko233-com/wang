@@ -33,6 +33,7 @@ struct Binding {
     owning: bool,
     moved: bool,
     take_eligible: bool,
+    fresh_bytes: bool,
     mutable_formal: bool,
     borrowed: bool,
     read_only: read_only::Origin,
@@ -79,6 +80,7 @@ impl State {
                     .expect("different bindings at ownership join");
                 to.moved |= from.moved;
                 to.take_eligible &= from.take_eligible;
+                to.fresh_bytes &= from.fresh_bytes;
                 to.mutable_formal |= from.mutable_formal;
                 to.owning |= from.owning;
                 to.borrowed |= from.borrowed;

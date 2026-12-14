@@ -3,6 +3,7 @@ mod initialization;
 mod initialization_order;
 mod patterns;
 mod sum;
+mod window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -249,6 +250,7 @@ pub enum Res {
     },
     Compute { op: crate::ir::Compute },
     InlineSum { variant: InlineVariant },
+    ReadWindow { module: usize, reader: String },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
         op: SimdOp,
@@ -469,7 +471,8 @@ impl CheckedProject {
     /// A typed intrinsic does not necessarily have a package import edge.
     pub(crate) fn required_capabilities(&self) -> impl Iterator<Item = &str> {
         let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
-        self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
+        let windows = self.resolutions.iter().any(|r| matches!(r, Res::ReadWindow { .. }));
+        self.imported_packages().chain(simd.then_some(SimdOp::MODULE)).chain(windows.then_some("Bytes"))
     }
 
     pub fn imported_packages(&self) -> impl Iterator<Item = &str> {
@@ -560,6 +563,7 @@ pub fn check(
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
     diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
+    diagnostics.extend(window::check_readers(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
@@ -3750,6 +3754,7 @@ impl Checker {
                 Type::Int(IntTy::I64),
             ),
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
+            "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span)),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
             "Crypto.HexDecodeBytes" => simple(self, args, &[Type::Str], Type::Bytes),
             "Crypto.HexEncode" => {

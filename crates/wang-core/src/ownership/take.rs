@@ -3,7 +3,7 @@ use super::{join_edge, Binding, Edges, State, E_BORROW_ESCAPE, E_MOVE_USE};
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
 use crate::ir::{
-    executable_body, Body, Call, ConstructorPlan, Jump, MatchPlan, PatternPlan, Place, Statement,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, Jump, MatchPlan, PatternPlan, Place, Statement,
     StoreValue,
 };
 use crate::{Diagnostic, SourceFile, Type};
@@ -15,6 +15,7 @@ const E_TAKE_SIGNATURE: &str = "E_TAKE_SIGNATURE";
 const E_VAR_SIGNATURE: &str = "E_VAR_SIGNATURE";
 const E_VAR_OWNER: &str = "E_VAR_OWNER";
 const E_VAR_EXCLUSIVE: &str = "E_VAR_EXCLUSIVE";
+const E_READ_WINDOW_OWNER: &str = "E_READ_WINDOW_OWNER";
 
 fn copy_field(ty: &Type) -> bool {
     matches!(
@@ -39,6 +40,7 @@ pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnos
         .functions
         .values()
         .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
+        && !project.resolutions.iter().any(|res| matches!(res, Res::ReadWindow { .. }))
     {
         return Vec::new();
     }
@@ -132,6 +134,31 @@ impl Proof<'_> {
                 .is_some_and(|ty| class_handle(self.project, ty))
     }
 
+    fn is_bytes(&self, expr: &Expr) -> bool {
+        self.project.types.get(expr.id as usize) == Some(&Type::Bytes)
+    }
+
+    fn fresh_bytes(&self, expr: &Expr) -> bool {
+        self.is_bytes(expr) && (matches!(expr.kind, ExprKind::BytesLit(_))
+            || matches!(self.project.resolutions.get(expr.id as usize),
+                Some(Res::Builtin { name }) if name == "Bytes.New"))
+    }
+
+    fn verify_read_window(&mut self, call: Call<'_>, state: &mut State) {
+        let [owner, start, end, _] = call.arguments() else { unreachable!("checked window arity") };
+        self.inspect_base(owner, state);
+        self.expression(start, state);
+        self.expression(end, state);
+        // The loan starts after evaluating the bounds. Those operands may
+        // inspect but may not expose the owner.
+        if !matches!(&owner.kind, ExprKind::Ident(name)
+            if state.binding(name).is_some_and(|b| b.fresh_bytes && !b.moved))
+        {
+            self.report(owner, E_READ_WINDOW_OWNER,
+                "window owner must still be a fresh unaliased byte[] local from a literal or Bytes.New");
+        }
+    }
+
     fn block(&mut self, body: &Body, mut state: State, index: Option<&str>) -> Edges {
         state.enter_scope();
         if let Some(index) = index {
@@ -163,6 +190,7 @@ impl Proof<'_> {
                     name,
                     Binding {
                         take_eligible: self.fresh(init),
+                        fresh_bytes: self.fresh_bytes(init),
                         ..Binding::default()
                     },
                 );
@@ -177,13 +205,15 @@ impl Proof<'_> {
                         if let Some(binding) = state.binding_mut(name) {
                             *binding = Binding {
                                 take_eligible: self.fresh(&store.rhs),
+                                fresh_bytes: self.fresh_bytes(&store.rhs),
                                 ..Binding::default()
                             };
                         }
                     }
                     Place::Field { base, .. } => self.inspect_base(base, &mut state),
                     Place::Index { base, index } => {
-                        self.expression(base, &mut state);
+                        if self.is_bytes(base) { self.inspect_base(base, &mut state); }
+                        else { self.expression(base, &mut state); }
                         self.expression(index, &mut state);
                     }
                     Place::Local(_) | Place::Global { .. } => {}
@@ -298,6 +328,7 @@ impl Proof<'_> {
             }
             if expose {
                 binding.take_eligible = false;
+                binding.fresh_bytes = false;
             }
         }
     }
@@ -396,6 +427,20 @@ impl Proof<'_> {
                     .get(expr.id as usize)
                     .and_then(|res| Call::lower(expr, res))
                 {
+                    match plan.target {
+                        CallTarget::ReadWindow { .. } => {
+                            self.verify_read_window(plan, state);
+                            return;
+                        }
+                        CallTarget::BuiltinMethod { name: "Len" | "Get" | "Set", receiver }
+                            if self.is_bytes(receiver) =>
+                        {
+                            self.inspect_base(receiver, state);
+                            for arg in plan.arguments() { self.expression(arg, state); }
+                            return;
+                        }
+                        _ => {}
+                    }
                     let mut held_here = Vec::new();
                     for (i, operand) in plan.operands().enumerate() {
                         if plan.takes_argument(i) {
@@ -461,7 +506,8 @@ impl Proof<'_> {
                 }
             }
             ExprKind::Index { base, index } => {
-                self.expression(base, state);
+                if self.is_bytes(base) { self.inspect_base(base, state); }
+                else { self.expression(base, state); }
                 self.expression(index, state);
             }
             ExprKind::StructLit { .. } => {

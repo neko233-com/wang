@@ -48,11 +48,20 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         if (op == 2) return (unsigned char)buf->data[b];
         buf->data[b] = (char)(unsigned char)c;
         return 0;
-    case 4: case 5: {
-        if (b < 0 || c < b || (t_u64)c > buf->len) BYTES_ERROR("byte[] slice out of bounds");
+    case 4: case 5: case 12: {
+        if (b < 0 || c < b || (t_u64)c > buf->len) {
+            if (op == 12) BYTES_ERROR("read window range out of bounds");
+            BYTES_ERROR("byte[] slice out of bounds");
+        }
         if (op == 4) return (intptr_t)t_wstr_new(buf->data + b, c - b);
-        TWangStr *view = (TWangStr *)t_alloc(sizeof(TWangStr));
-        if (!view) BYTES_ERROR("bytes: allocation failed");
+        if (op == 12 && c - b > 2147483647) BYTES_ERROR("read window range out of bounds");
+        /* op12 uses the caller's aligned stack slot, not a second heap header. */
+        typedef char wang_read_window_header_size[(sizeof(TWangStr) == 24) ? 1 : -1];
+        TWangStr *view = op == 12 ? (TWangStr *)(intptr_t)d : (TWangStr *)t_alloc(sizeof(TWangStr));
+        if (!view) {
+            if (op == 12) BYTES_ERROR("read window descriptor is unavailable");
+            BYTES_ERROR("bytes: allocation failed");
+        }
         view->data = buf->data + b;
         view->len = view->cap = c - b;
         return (intptr_t)view;

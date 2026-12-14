@@ -2958,6 +2958,29 @@ impl<'a> AotCompiler<'a> {
                 }
                 Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
+            CallTarget::ReadWindow { module, reader } => {
+                use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+                self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
+                let operands = plan.operands().map(|e| self.expr(builder, state, e)).collect::<Result<Vec<_>, _>>()?;
+                let [owner, start, end] = operands.as_slice() else {
+                    return Err("AOT invalid checked read window operands".into());
+                };
+                // Existing TWangStr ABI: pointer, length, capacity. The C
+                // build asserts the descriptor size; no bytes are copied.
+                let storage = builder.create_sized_stack_slot(
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                );
+                let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), storage, 0);
+                let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
+                self.emit_task_failure_check(builder, state)?;
+                let key = format!("m{module}::{reader}");
+                let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked reader {key}"))?;
+                let callee = self.module.declare_func_in_func(*reader, builder.func);
+                let call = builder.ins().call(callee, &[view]);
+                let result = builder.inst_results(call)[0];
+                self.emit_task_failure_check(builder, state)?;
+                Ok(result)
+            }
             CallTarget::InlineSum(variant) => {
                 let tag = builder.ins().iconst(types::I64, variant.tag() as i64);
                 match (variant.payload_type(), args) {
@@ -5133,7 +5156,8 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
             };
             match plan.target {
                 CallTarget::Function { module, name, .. }
-                | CallTarget::Extension { module, name, .. } => {
+                | CallTarget::Extension { module, name, .. }
+                | CallTarget::ReadWindow { module, reader: name } => {
                     calls.insert(format!("m{module}::{name}"));
                 }
                 CallTarget::UserMethod { key, .. } => {

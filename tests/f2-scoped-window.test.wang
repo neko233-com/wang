@@ -1,0 +1,53 @@
+var order: int32 = 0;
+
+fn first() -> int64 {
+    order = order * 10 + 1;
+    return 1;
+}
+
+fn last() -> int64 {
+    order = order * 10 + 2;
+    return 3;
+}
+
+fn total(window: memview) -> int32 {
+    var sum: int32 = 0;
+    for index in 0..window.Len() {
+        sum += window.Get(index as int32);
+    }
+    return sum;
+}
+
+fn head(window: memview) -> int32 {
+    return window[0];
+}
+
+@test
+fn scope_reads_original_payload_in_order_and_allows_empty_tail() {
+    order = 0;
+    let owner = b"ABCD";
+    AssertEq(Bytes.WithReadWindow(owner, first(), last(), total), 133);
+    AssertEq(order, 12);
+    owner.Set(1, 90);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, head), 90);
+    AssertEq(Bytes.WithReadWindow(owner, owner.Len(), owner.Len(), total), 0);
+    AssertEq(owner.Get(2), 67);
+}
+
+@test
+fn fresh_rebinding_and_non_window_raw_views_are_separate() {
+    var owner = Bytes.New(2);
+    owner[0] = 41;
+    AssertEq(Bytes.WithReadWindow(owner, 0, 1, head), 41);
+    let old = owner.View();
+    old.Set(0, 57);
+    owner = b"W";
+    AssertEq(Bytes.WithReadWindow(owner, 0, owner.Len(), head), 87);
+    AssertEq(old.Get(0), 57);
+}
+
+fn main() {
+    scope_reads_original_payload_in_order_and_allows_empty_tail();
+    fresh_rebinding_and_non_window_raw_views_are_separate();
+    Io.Println("read window passed");
+}

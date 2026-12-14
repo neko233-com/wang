@@ -124,6 +124,57 @@ fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
 }
 
 #[test]
+fn scoped_read_window_matches_vm_archive_and_native() {
+    let project = AppScratch(scratch("scoped-read-window"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/f2-scoped-window.test.wang")).unwrap();
+    compare_vm_archive_native(dir, b"read window passed\n");
+    std::fs::write(dir.join("only_window.wang"), r#"
+fn count(view: memview) -> int32 { return view.Len(); }
+fn main() {
+    let owner = b"xy";
+    Io.Println(Bytes.WithReadWindow(owner, 0, 1, count));
+}
+"#).unwrap();
+    let pruned = wang().current_dir(dir)
+        .args(["build-bin", "only_window.wang", "--no-plugins", "--prune=bytes", "-o", "pruned"])
+        .output().unwrap();
+    assert!(!pruned.status.success(), "{pruned:?}");
+    assert!(String::from_utf8_lossy(&pruned.stderr).contains("pruned"), "{pruned:?}");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn scoped_window_bounds_and_reader_traps_stop_the_default_pe() {
+    let project = AppScratch(scratch("scoped-read-window-bounds"));
+    let dir = &project.0;
+    for (label, range, message) in [
+        ("bad-range", "-1, 2", "read window range out of bounds"),
+        ("bad-index", "4, 4", "index"),
+    ] {
+        let source = format!(r#"
+fn read(w: memview) -> int32 {{ return w.Get(0); }}
+fn main() {{
+    let owner = b"ABCD";
+    Io.Println(Bytes.WithReadWindow(owner, {range}, read));
+}}
+"#);
+        std::fs::write(dir.join("main.wang"), source).unwrap();
+        let result = wang().current_dir(dir).args(["run", "main.wang"]).output().unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(message), "{result:?}");
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "main.wang", "--no-plugins", "-o", label]).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pe = dir.join(label).join("main.exe");
+        assert!(std::fs::read(&pe).unwrap().starts_with(b"MZ"));
+        let run = Command::new(pe).current_dir(dir).output().unwrap();
+        assert!(!run.status.success() && run.stdout.is_empty(), "{run:?}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains(message), "{run:?}");
+    }
+}
+
+#[test]
 fn signed_inline_result_crosses_wang_modules_in_vm_archive_and_native() {
     let project = AppScratch(scratch("inline-int32-result"));
     let dir = &project.0;
