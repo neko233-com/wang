@@ -1,0 +1,1 @@
+Historical only: the generated C++ output path was retired. Do not apply this legacy delta to restore an exporter. The current aot-wang2cpp specification records the negative CLI contract; security and runtime guarantees are verified on VM and direct Cranelift targets.
