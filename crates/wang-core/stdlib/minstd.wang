@@ -8,17 +8,31 @@ pub fn step(state: int64) -> int64 {
 // Square-and-multiply over the raw step count, never a count of accepted
 // samples. Both factors are below 2^31, so no signed int64 product overflows.
 @NoAlloc @Pure @Deterministic @NoPanic
-pub fn advance(state: int64, draws: int64) -> int64 {
+fn jump(state: int64, draws: int64, reverse: bool) -> int64 {
     if (state < 1 || state > 2147483646 || draws < 0) { return 0; }
     var current = state;
     var remaining = draws;
     var factor: int64 = 48271;
+    // 48271 * 1899818559 = 1 + 42704 * 2147483647.
+    if (reverse) { factor = 1899818559; }
     while (remaining > 0) {
         if (remaining % 2 == 1) { current = current * factor % 2147483647; }
         remaining = remaining / 2;
         if (remaining > 0) { factor = factor * factor % 2147483647; }
     }
     return current;
+}
+
+@NoAlloc @Pure @Deterministic @NoPanic
+pub fn advance(state: int64, draws: int64) -> int64 {
+    return jump(state, draws, false);
+}
+
+// Undo raw steps, including rejected attempts of a successful draw.
+// The caller records each consumed count; state alone has no event boundary.
+@NoAlloc @Pure @Deterministic @NoPanic
+pub fn rewind(state: int64, draws: int64) -> int64 {
+    return jump(state, draws, true);
 }
 
 pub struct Draw {
