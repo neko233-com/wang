@@ -125,6 +125,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S42** [实际寄存器 VM 切片](openspec/changes/run-checked-scalar-register-programs/verification.md)：已验证的 int64／bool 自由函数使用私有扁平指令，不持有 AST 操作数；实测源码／归档 VM 与 Windows PE 一致，10 次调用中 5 次进入寄存器路径。循环、写入、任务、监听等保留原路径，不是完整字节码 VM 或公开格式。
 
+- [x] **S43** [Weak 升级的局部引用语义](openspec/changes/align-weak-upgrade-rc-authority/verification.md)：从 Arc 降级的 Weak 升级时，VM 与原生都返回共用控制块的局部 Rc；生命周期与计数一致，过期仍为空，不新增跨线程权限。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
