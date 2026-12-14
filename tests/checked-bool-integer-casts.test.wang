@@ -1,0 +1,47 @@
+var trace: int32 = 0;
+
+fn observe(flag: bool) -> bool {
+    trace += 1;
+    return flag;
+}
+
+fn check_widths(flag: bool, signed: int64, unsigned: uint64) {
+    AssertEq((flag as int8) as int64, signed);
+    AssertEq((flag as int16) as int64, signed);
+    AssertEq((flag as int32) as int64, signed);
+    AssertEq(flag as int64, signed);
+    AssertEq((flag as uint8) as uint64, unsigned);
+    AssertEq((flag as uint16) as uint64, unsigned);
+    AssertEq((flag as uint32) as uint64, unsigned);
+    AssertEq(flag as uint64, unsigned);
+}
+
+@test
+fn explicit_boolean_casts_keep_typed_zero_and_one() {
+    check_widths(true, 1, 1);
+    check_widths(false, 0, 0);
+    AssertEq("Wang".Contains("ang") as uint16, 1);
+    AssertEq("Wang".Contains("Wanx") as int16, 0);
+
+    let high: uint64 = 0xffff_ffff_ffff_ffff;
+    AssertEq((true as uint64) + high, 0);
+    AssertEq((false as uint64) + high, high);
+    AssertEq(((-1) as int8) as int64, -1);
+    Assert(high as bool);
+}
+
+@test
+fn integer_cast_evaluates_the_checked_flag_once() {
+    trace = 0;
+    let emitted: int64 = observe(true) as int8;
+    let absent: uint64 = observe(false) as uint8;
+    AssertEq(emitted, 1);
+    AssertEq(absent, 0);
+    AssertEq(trace, 2);
+}
+
+fn main() {
+    explicit_boolean_casts_keep_typed_zero_and_one();
+    integer_cast_evaluates_the_checked_flag_once();
+    Io.Println("checked boolean integer casts passed");
+}

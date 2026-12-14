@@ -1696,6 +1696,12 @@ impl<H: Host> Vm<H> {
                             UnOp::Not => Ok(Value::Bool(!cond_truthy(&value, module, expr.span)?)),
                         }
                     }
+                    Inputs::BooleanToInteger(inner) => {
+                        let Value::Bool(flag) = self.eval(module, scopes, inner)? else {
+                            return Err(RuntimeError::new(module, inner.span, "expected a boolean for the checked integer cast"));
+                        };
+                        Ok(int_value(crate::ir::boolean_integer_bits(flag), &ty))
+                    }
                     Inputs::Cast(inner) => {
                         let source_ty = self
                             .project

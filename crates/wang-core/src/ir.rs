@@ -34,7 +34,7 @@ pub use field::{CheckedMember, FieldPlan, FieldSlot};
 pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
-    canonical_f64_bits, float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation,
+    boolean_integer_bits, canonical_f64_bits, float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation,
     NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
 };
 pub use sequence::{
@@ -300,6 +300,7 @@ pub enum Code {
     /// If the first value equals this flag, return it and skip the second.
     StopOn(bool),
     Cast,
+    BooleanToInteger,
     AwaitSync,
     AwaitTaskJoin(TaskJoinForm),
 }
@@ -312,6 +313,7 @@ pub enum Inputs<'a> {
     Binary(BinOp, &'a Expr, &'a Expr),
     StopOn(bool, &'a Expr, &'a Expr),
     Cast(&'a Expr),
+    BooleanToInteger(&'a Expr),
     AwaitSync(&'a Expr),
     AwaitTaskJoin(TaskJoinOperand<'a>),
 }
@@ -344,6 +346,11 @@ impl Compute {
             ExprKind::Unary { op, .. } => Code::Unary(*op),
             ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
                 .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
+            ExprKind::Cast { expr, .. } if integer.is_some()
+                && types.get(expr.id as usize) == Some(&Type::Bool) =>
+            {
+                Code::BooleanToInteger
+            }
             ExprKind::Cast { .. } => Code::Cast,
             ExprKind::Binary { op: BinOp::And, .. } => Code::StopOn(false),
             ExprKind::Binary { op: BinOp::Or, .. } => Code::StopOn(true),
@@ -370,6 +377,9 @@ impl Compute {
                 Inputs::StopOn(stop, left, right)
             }
             (Code::Cast, ExprKind::Cast { expr, .. }) => Inputs::Cast(expr),
+            (Code::BooleanToInteger, ExprKind::Cast { expr, .. }) if self.integer.is_some() => {
+                Inputs::BooleanToInteger(expr)
+            }
             (Code::AwaitSync, ExprKind::Await(inner)) => Inputs::AwaitSync(inner),
             (Code::AwaitTaskJoin(form), ExprKind::Await(inner)) => {
                 Inputs::AwaitTaskJoin(form.bind(inner).ok_or("invalid checked Task join operand")?)
@@ -386,7 +396,7 @@ impl Compute {
             Code::Unary(UnOp::Neg) => "neg",
             Code::StopOn(false) => "and.short",
             Code::StopOn(true) => "or.short",
-            Code::Cast => "cast",
+            Code::Cast | Code::BooleanToInteger => "cast",
             Code::AwaitSync => "await.sync",
             Code::AwaitTaskJoin(_) => "await.task.join.sync",
             Code::Binary(op) => match op {

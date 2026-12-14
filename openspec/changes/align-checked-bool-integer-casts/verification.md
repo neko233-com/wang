@@ -1,0 +1,6 @@
+# Windows x64 verification
+
+- Reproduced on pristine `d60ba4cb608983b7f86750d023486f625666cdd0`: source checker accepted a function printing `flag as uint8` then `flag as int32` for true and false. Source VM reported `0,0,0,0`, while execution of a default x64 MZ PE reported `1,1,0,0`; both exited 0.
+- `cargo test --locked --offline -j 3 -p wang-core --test checked_bool_integer_casts --test checked_wide_integer_literals --test numeric_failure_edges`: seven passed. New fixture pins every checked signed/unsigned target width, once-only source evaluation, boolean result from a native runtime predicate, no implicit/float cast, original cast opcode and original unsigned wrap.
+- Built `cargo build --locked --offline -j 3 -p wang-cli`; `wang format tests/checked-bool-integer-casts.test.wang --check`, source VM, rebuilt `.wanglib` VM and independently built/executed default Cranelift Windows x64 PE all passed. Each execution exited 0 and printed `checked boolean integer casts passed`. No new C runtime or external ABI.
+- `openspec validate align-checked-bool-integer-casts --strict` and `git diff --check` passed. Windows affected checks only; no cross-platform checks, full gate or publication.

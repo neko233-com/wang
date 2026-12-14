@@ -1,6 +1,11 @@
 //! Shared numeric decisions for the VM, folder, and native guards.
 use crate::ast::BinOp;
 
+/// Both bit patterns fit without alteration in every fixed integer width.
+pub const fn boolean_integer_bits(value: bool) -> i64 {
+    value as i64
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NumericTrap {
     ZeroDivisor,

@@ -2726,6 +2726,18 @@ impl<'a> AotCompiler<'a> {
                         }
                         result
                     }
+                    Inputs::BooleanToInteger(inner) => {
+                        let raw = self.expr(builder, state, inner)?;
+                        if !matches!(builder.func.dfg.value_type(raw), types::I8 | types::I64) {
+                            return Err("AOT expected a boolean for the checked integer cast".into());
+                        }
+                        // Runtime predicates can already return I64, but an
+                        // integer cast always has the same canonical 0/1 bits.
+                        let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
+                        let zero = builder.ins().iconst(types::I64, wang_core::ir::boolean_integer_bits(false));
+                        let one = builder.ins().iconst(types::I64, wang_core::ir::boolean_integer_bits(true));
+                        builder.ins().select(flag, one, zero)
+                    }
                     Inputs::Cast(inner) => {
                         let value = self.expr(builder, state, inner)?;
                         let from = self.expr_type(inner.id)?;
@@ -5071,7 +5083,7 @@ impl<'a> AotCompiler<'a> {
                         builder.ins().fcvt_to_sint_sat(types::I64, value)
                     })
                 }
-                Type::Bool => Ok(self.bool_widen(builder, value)),
+                Type::Bool => Err("AOT missing checked boolean-to-integer conversion".into()),
                 Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => Ok(value),
                 _ => Err("AOT cannot cast this value to int".to_string()),
             },
