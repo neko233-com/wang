@@ -12,7 +12,7 @@ mod admissions;
 mod drain;
 pub use admissions::ScopeLaunch;
 pub(crate) use drain::check_typed_drain;
-pub use drain::AsyncDrain;
+pub use drain::{AsyncDrain, AsyncFailure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncScope {
