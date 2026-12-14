@@ -2804,14 +2804,6 @@ impl<'a> AotCompiler<'a> {
         }
     }
 
-    fn struct_field_count(&self, key: &str) -> usize {
-        self.program
-            .structs
-            .get(key)
-            .map(|def| def.fields.len())
-            .unwrap_or(0)
-    }
-
     fn struct_field_index(&self, key: &str, name: &str) -> Result<usize, String> {
         let def = self
             .program
@@ -2891,58 +2883,49 @@ impl<'a> AotCompiler<'a> {
         Ok(obj)
     }
 
-    /// Materialise a struct with every field at its type's zero value, matching
-    /// what `reflect.new(name)` returns in the interpreter.
     fn default_struct(
         &mut self,
         builder: &mut FunctionBuilder,
-        key: &str,
+        plan: wang_core::reflection::DefaultConstructor<'_>,
     ) -> Result<Value, String> {
-        if self.is_value_key(key) {
-            return Err(format!("AOT cannot construct value struct `{key}` via reflection"));
-        }
-        let field_count = self.struct_field_count(key);
-        let count = builder.ins().iconst(types::I64, field_count as i64);
+        use wang_core::reflection::FieldDefault::*;
+        let def = plan.definition();
+        let count = builder.ins().iconst(types::I64, def.fields.len() as i64);
         let obj = self
             .call_runtime(builder, self.runtime.obj_new, &[count])
-            .ok_or_else(|| "AOT obj_new returned no handle".to_string())?;
-        let type_id = builder.ins().iconst(types::I64, type_id_of(key) as i64);
+            .ok_or("AOT obj_new returned no handle")?;
+        let type_id = builder.ins().iconst(types::I64, type_id_of(&def.key) as i64);
         let obj = self
             .call_runtime(builder, self.runtime.obj_set_type, &[obj, type_id])
             .unwrap_or(obj);
-        let fields = self
-            .program
-            .structs
-            .get(key)
-            .map(|def| def.fields.clone())
-            .unwrap_or_default();
-        for (idx, (_name, ty, _annotations)) in fields.iter().enumerate() {
-            let zero = match ty {
-                Type::Json => {
+        for (idx, (name, ty, default)) in plan.fields().enumerate() {
+            let zero = match default {
+                JsonNull => {
                     let null = builder.ins().iconst(types::I64, 0);
                     self.json_root(builder, null)?
                 }
-                Type::Str => {
+                EmptyString => {
                     let empty = self.make_string(builder, b"")?;
                     self.slot_from_value(builder, empty, ty)
                 }
-                Type::List(_) => self
-                    .call_runtime(builder, self.runtime.list_new, &[])
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
-                Type::Map(_, _) => self
-                    .call_runtime(builder, self.runtime.map_new, &[])
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
-                Type::Set(_) => self
-                    .call_runtime(builder, self.runtime.set_new, &[])
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
-                Type::Queue(_) => self
-                    .call_runtime(builder, self.runtime.queue_new, &[])
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)),
-                Type::Float(_) | Type::LitFloat(_) => {
+                Array | List | Map | Set | Queue => {
+                    let new = match default {
+                        Array | List => self.runtime.list_new,
+                        Map => self.runtime.map_new,
+                        Set => self.runtime.set_new,
+                        Queue => self.runtime.queue_new,
+                        _ => unreachable!(),
+                    };
+                    self.call_runtime(builder, new, &[])
+                        .ok_or_else(|| format!("AOT did not construct default for `{}.{name}`", def.name))?
+                }
+                FloatZero => {
                     let zero = builder.ins().f64const(0.0);
                     self.slot_from_value(builder, zero, ty)
                 }
-                _ => builder.ins().iconst(types::I64, 0),
+                Bool | SignedZero | UnsignedZero | NullPtr | DynamicNil => {
+                    builder.ins().iconst(types::I64, 0)
+                }
             };
             let idx_v = builder.ins().iconst(types::I64, idx as i64);
             self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, zero]);
@@ -4061,26 +4044,22 @@ impl<'a> AotCompiler<'a> {
             return self.metadata_call(builder, state, name, args, plan);
         }
         if name == "Reflect.New" {
-            // The name is a compile-time literal in every supported program, so
-            // the struct is resolved statically and materialised with the same
-            // zero defaults the interpreter uses.
-            let Some(struct_name) = args.first().and_then(literal_string) else {
+            use wang_core::reflection::{literal, ConstructorError, DefaultConstructor};
+            let Some(struct_name) = args.first().and_then(literal) else {
                 return Err(
                     "AOT `reflect.new` requires a compile-time string literal name".to_string()
                 );
             };
-            let key = self.program.reflection.types.iter()
-                .find(|def| def.name == struct_name)
-                .map(|def| def.key.clone())
-                .ok_or_else(|| {
-                    // A struct that is not part of the compiled program cannot be
-                    // materialised at all — that is a backend capability gap, not a
-                    // user typo, so it is reported as unsupported rather than as a
-                    // config error (the CLI must not degrade it to the vm bundle).
-                    format!("AOT does not support `reflect.new` for struct `{struct_name}` (not compiled into this program)")
+            let plan = DefaultConstructor::resolve(&struct_name, self.program.structs.values())
+                .map_err(|e| match e {
+                    ConstructorError::UnknownClass(_) => format!(
+                        "AOT does not support `reflect.new` for struct `{struct_name}` (not compiled into this program)"
+                    ),
+                    other => other.to_string(),
                 })?;
-            self.require_metadata(self.program.structs[&key].module, &key, name, &args[0])?;
-            return self.default_struct(builder, &key);
+            let def = plan.definition();
+            self.require_metadata(def.module, &def.key, name, &args[0])?;
+            return self.default_struct(builder, plan);
         }
         if name == "Reflect.FieldSet" {
             if args.len() != 3 {

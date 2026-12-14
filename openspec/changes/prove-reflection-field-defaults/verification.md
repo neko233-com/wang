@@ -1,0 +1,9 @@
+# Windows x64 verification
+
+Exact baseline: `d60ba4cb608983b7f86750d023486f625666cdd0`. Source with `class Parent { child: Child; }` and a bare reflected Parent constructor was accepted by `wang check --json` (exit 0, `wang-check/1`, `ok:true`). Reading the nominal child's int32 field in VM exited 1 with a field read from void. A fresh default Win64 native image instead printed `0` and exited 0.
+
+- `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` prepared ignored runtime objects for the detached Windows worktree; no runtime C was changed.
+- `cargo test --locked --offline -j 3 -p wang-core --test reflected_constructor_defaults -p wang-cli --test reflected_constructor_defaults`: 5 passed. The two core tests check typed signed/unsigned defaults and the existing reflected class key, plus nominal, Channel, enum and generic rejection. The CLI checks `E_REFLECT_INIT_REQUIRED` at the exact UTF-8 class-name literal, no entry behavior or native/archive artifact on rejected source, and one dynamic VM selector side effect followed by safe failure. One valid fixture passes through ordinary explicit Parent initialization and reflected scalar/collection defaults and runs both VM and fresh default native PE (`bin-aot`, native runtime receipt present), exit 0, byte-identical `reflected fields initialized\n`, no stderr. Two reflected objects have separately allocated lists and preserved reflection names.
+- `wang format tests/reflect-checked-defaults.test.wang --check`, strict OpenSpec change/spec validation, and `git diff --check` passed.
+
+No general definite-assignment claim, `Reflect.FieldSet` type enforcement, new dynamic native ABI, cross-platform verification, or external files changed. Dynamic VM names remain supported with the proof executed after name evaluation and before allocating the object.

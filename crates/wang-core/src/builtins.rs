@@ -826,23 +826,22 @@ fn channel_select<H: Host>(
 }
 
 /// Zero value for a declared field type, used by `reflect.new`.
-fn default_value_of(ty: &crate::types::Type) -> Value {
-    use crate::types::Type;
-    match ty {
-        Type::Bool => Value::Bool(false),
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => Value::Int(0),
-        Type::Float(_) | Type::LitFloat(_) => Value::Float(0.0),
-        Type::Str => Value::str(""),
-        Type::Json => Value::json(JsonValue::Null),
-        Type::Array(_) => Value::array(Vec::new()),
-        Type::List(_) => Value::list(Vec::new()),
-        Type::Map(_, _) => Value::map(Vec::new()),
-        Type::Set(_) => Value::set(Vec::new()),
-        Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
-        Type::ReadOnlyList(_) => Value::list(Vec::new()),
-        Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
-        Type::ReadOnlySet(_) => Value::set(Vec::new()),
-        _ => Value::Void,
+fn reflected_default(kind: crate::reflection::FieldDefault) -> Value {
+    use crate::reflection::FieldDefault::*;
+    match kind {
+        Bool => Value::Bool(false),
+        SignedZero => Value::Int(0),
+        UnsignedZero => Value::UInt(0),
+        FloatZero => Value::Float(0.0),
+        EmptyString => Value::str(""),
+        JsonNull => Value::json(JsonValue::Null),
+        Array => Value::array(Vec::new()),
+        List => Value::list(Vec::new()),
+        Map => Value::map(Vec::new()),
+        Set => Value::set(Vec::new()),
+        Queue => Value::queue(std::collections::VecDeque::new()),
+        NullPtr => Value::Ptr(0),
+        DynamicNil => Value::Void,
     }
 }
 
@@ -1678,21 +1677,17 @@ pub fn call_builtin<H: Host>(
                 .unwrap_or_default();
             Ok(Value::str(value))
         }
-        // Dynamic construction for mappers and ORMs. Every field starts at its
-        // zero value; callers fill the object with `reflect.field_set`.
+        // Dynamic VM names take the same initializer proof as literals.
         "Reflect.New" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let Some(project) = vm.project() else {
                 return Err(err(module, span, "reflect.new needs a loaded project"));
             };
-            let def = project.reflection.types.iter()
-                .find(|s| s.name == target)
-                .and_then(|s| project.structs.get(&s.key))
-                .ok_or_else(|| err(module, span, format!("unknown type `{}`", target)))?;
-            let fields: Vec<(String, Value)> = def
-                .fields
-                .iter()
-                .map(|(name, ty, _)| (name.clone(), default_value_of(ty)))
+            let plan = crate::reflection::DefaultConstructor::resolve(&target, project.structs.values())
+                .map_err(|e| err(module, span, e.to_string()))?;
+            let def = plan.definition();
+            let fields = plan.fields()
+                .map(|(name, _, kind)| (name.to_owned(), reflected_default(kind)))
                 .collect();
             Ok(Value::obj(crate::value::Obj {
                 key: def.key.clone(),

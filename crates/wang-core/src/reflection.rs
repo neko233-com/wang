@@ -1,5 +1,8 @@
 //! Lower read-only metadata queries from a checked program. Do not treat
 //! metadata references as calls or capture the whole project in the binary.
+mod constructor;
+pub use constructor::{ConstructorError, DefaultConstructor, FieldDefault};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{AnnoArg, Annotation, Expr, ExprKind, StrSeg};

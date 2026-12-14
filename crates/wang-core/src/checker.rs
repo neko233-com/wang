@@ -4282,15 +4282,18 @@ impl Checker {
                 &[Type::Str, Type::Str, Type::Str, Type::Str],
                 Type::Str,
             ),
-            // Dynamic instance construction; the concrete type is named at
-            // runtime, so the checker can only say "some object".
             "Reflect.New" => {
-                if let Some(Expr { kind: ExprKind::Str(parts), .. }) = args.first() {
-                    if let [StrSeg::Text(target)] = parts.as_slice() {
-                        if self.structs.values().any(|s| s.is_value && &s.name == target)
-                            && !self.structs.values().any(|s| !s.is_value && &s.name == target)
-                        {
-                            self.error(module, span, "Reflect.New cannot construct a value struct");
+                use crate::reflection::{literal, ConstructorError, DefaultConstructor};
+                if let Some(arg) = args.first() {
+                    if let Some(target) = literal(arg) {
+                        match DefaultConstructor::resolve(&target, self.structs.values()) {
+                            Ok(_) | Err(ConstructorError::UnknownClass(_)) => {}
+                            Err(err @ ConstructorError::ValueStruct) => {
+                                self.error(module, arg.span, err.to_string());
+                            }
+                            Err(err) => self.error_code(
+                                module, arg.span, "E_REFLECT_INIT_REQUIRED", err.to_string(),
+                            ),
                         }
                     }
                 }

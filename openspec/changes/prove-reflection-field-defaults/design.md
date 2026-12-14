@@ -1,0 +1,5 @@
+## Design
+
+Resolve the concrete class using the preexisting reflection name and declaration-key priority. Provide a query-local plan that verifies every declared field has a type-correct default and records each field's planned value kind. Literal names receive a structured source diagnostic before an archive can be built. VM runtime names reuse the same proof before creating an object; Cranelift continues to require a literal, checks the plan defensively, and preserves the existing metadata pruning gate.
+
+Defaults are defined positively: scalar numerics, bool, empty string, JSON null, empty supported containers, explicitly nullable raw pointer and dynamic Any. Nominal fields, unsupported generic classes, interface and ownership handles, enum values and other unsupported slots must be initialized explicitly rather than receiving void or a machine zero. Whole ordinary `new Class { ... }` still requires all declared fields. The restriction does not validate arbitrary later `Reflect.FieldSet` input or replace general definite assignment analysis.

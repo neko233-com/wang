@@ -1,0 +1,49 @@
+class Defaults {
+    id: int32;
+    counter: uint32;
+    title: string;
+    value: float32;
+    active: bool;
+    data: json;
+    history: List<int>;
+    frozen: ReadOnlyList<int>;
+    weights: ReadOnlyMap<string, float32>;
+    tags: ReadOnlySet<string>;
+    samples: [int32];
+    pending: Queue<int>;
+}
+
+class Parent {
+    item: Defaults;
+}
+
+@test
+fn reflection_defaults_are_present_and_independent() {
+    let first = Reflect.New("Defaults") as Defaults;
+    let second = Reflect.New("Defaults") as Defaults;
+    AssertEq(first.id, 0);
+    AssertEq(first.counter, 0 as uint32);
+    AssertEq(first.title, "");
+    AssertEq(first.value, 0.0);
+    Assert(!first.active);
+    AssertEq(Json.Type(first.data), "null");
+    AssertEq(first.history.Len(), 0);
+    AssertEq(first.frozen.Len(), 0);
+    AssertEq(first.weights.Len(), 0);
+    AssertEq(first.tags.Len(), 0);
+    AssertEq(first.samples.Len(), 0);
+    AssertEq(first.pending.Len(), 0);
+    first.history.Push(5);
+    AssertEq(first.history[0], 5);
+    AssertEq(second.history.Len(), 0);
+    Assert(Reflect.FieldSet(first, "title", "ready"));
+    AssertEq(second.title, "");
+    let parent = new Parent { item: first };
+    AssertEq(parent.item.title, "ready");
+    AssertEq(Reflect.TypeOf(parent.item), "Defaults");
+}
+
+fn main() {
+    reflection_defaults_are_present_and_independent();
+    Io.Println("reflected fields initialized");
+}

@@ -42,7 +42,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "nullability",
         priority: "P0",
         status: "partial",
-        scope: "内联标量 Option 有穷尽匹配；暂无统一非空数据流证明或 T? 语法。",
+        scope: "内联标量 Option 有穷尽匹配；反射构造校验全部字段默认值；通用非空证明和 T? 语法待实现。",
     },
     Contract {
         id: "errors",
