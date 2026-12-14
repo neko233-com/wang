@@ -1,6 +1,6 @@
 # csvstream：分块读取 CSV 与分隔文本
 
-**已写待验。** `import csvstream;` 直接使用，不需要工程依赖。适合把文本拆成字符串行，保留编号、前导零和金额精度。包不读取文件，不解释表头，不猜测列类型。与外部 `wang-csv` 的整段对象映射接口独立，不替换或重定向已有依赖。
+[Windows x64 单块与单行预算局部验证](../openspec/changes/bound-csv-chunk-and-row/verification.md)已通过。 `import csvstream;` 直接使用，不需要工程依赖。适合把文本拆成字符串行，保留编号、前导零和金额精度。包不读取文件，不解释表头，不猜测列类型。与外部 `wang-csv` 的整段对象映射接口独立，不替换或重定向已有依赖。
 
 ## 一次解析
 
@@ -49,9 +49,32 @@ fn main() {
 - 引号外 CR、LF、CRLF 均结束记录，CR 立即提交，下一块开头的配对 LF 跳过。空输入没有行；空行是一列空字符串；末尾分隔符产生空列。
 - 三个上限是正的 int32：每条记录最大列数、每条记录最大原始 Unicode 标量数、整个流最多记录数。标量计数包含分隔符、引号、转义及引号内换行，不包含流首 BOM 和外层行尾。表头若存在也占一条记录。非法配置或编码零列触发 Panic。
 
+## 限制单块输入与单行输出
+
+`reader(...)` 的 `max_chars` 约束的是**逻辑记录**，不是本次传入的字符串。对不可信上游可用 `Reader.feed_limited(chunk, max_chunk_chars)` 在拆分数据前先检查**整块**，其计数包含 BOM、外层 CRLF 和多行文本。0 只接收空块。负预算或超限返回失败批次，指向调用前的记录和列，既不消耗前缀也不交付任何行；可以把原文拆小后按顺序重试。预算通过后才按普通 `feed` 解析，包括其永久错误和同批已完成行的语义。若流已失败或结束，原错误或 `finished` 优先。
+
+`encode_row_limited(fields, delimiter, max_chars)` 限制**完整编码行**。计算外层引号、转义多出的引号、分隔符与末尾 CRLF；超限或负预算返回空字符串，不交付半行。一个空字段最少也会输出两个引号和 CRLF，不会与拒绝混淆。非法分隔符和零字段仍属配置错误。
+
+```wang
+import csvstream;
+
+fn main() {
+    let d = csvstream.reader(",", 2, 8, 1);
+    let line = csvstream.encode_row_limited(["A", "🧾"], ",", 9);
+    AssertEq(line, "\"A\",\"🧾\"\r\n");
+    AssertEq(d.feed_limited(line, 8).code, "chunk_too_long");
+    let result = d.feed_limited(line, 9);
+    Assert(result.ok);
+    AssertEq(result.rows.Get(0).fields.Join("|"), "A|🧾");
+    Assert(d.finish().ok);
+}
+```
+
+以上限额均为 Unicode 标量数，不是 UTF-8 字节数。输入检查前字符串已由调用方持有；成功读取仍会按本块分配临时字符数组和结果行。输出预检只对已通过原始长度检查且含双引号的字段使用去引号临时串，成功时仍会生成完整编码结果。限制网络包或文件字节数应在解码成文本之前另外执行。
+
 ### 诊断
 
-`Batch` 含 `ok: bool`、`code: string`、`record: int64`、`column: int64`、`rows: List<Row>`。成功时错误码为空，位置均为 0。错误位置从 1 开始，指逻辑记录与字段，不是物理行和字节。遇到解析、截断或超限失败后，同一读取器只返回第一次错误和空行列表；重新读取需创建新读取器。
+`Batch` 含 `ok: bool`、`code: string`、`record: int64`、`column: int64`、`rows: List<Row>`。成功时错误码为空，位置均为 0。错误位置从 1 开始，指逻辑记录与字段，不是物理行和字节。遇到语法、截断、列数、记录长度或总记录数失败后，同一读取器只返回第一次错误和空行列表；重新读取需创建新读取器。
 
 | code | 原因 |
 |---|---|
@@ -61,10 +84,12 @@ fn main() {
 | too_many_columns | 分隔符开启了超过上限的下一列 |
 | record_too_long | 当前记录的下一个字符超过限额 |
 | too_many_records | 新记录超过总数上限 |
+| invalid_chunk_limit | 单块标量预算为负，可调整后重试 |
+| chunk_too_long | 本次块超过单块预算，未消费任何输入 |
 | finished | 成功结束后再次喂入数据 |
 
 ## 依赖和资源边界
 
-同一份 [Wang 源码](../crates/wang-core/stdlib/csvstream.wang) 使用列表、字符串和 Panic，没有其他包依赖、全局初始化副作用、反射根、文件或网络权限。未导入不进入应用模块图；这不代表 VM 宿主或原生链接符号已裁净。解释器、归档、native 和各平台均待集中验收，Wasm 为实验项。
+同一份 [Wang 源码](../crates/wang-core/stdlib/csvstream.wang) 使用列表、字符串和 Panic，没有其他包依赖、全局初始化副作用、反射根、文件或网络权限。未导入不进入应用模块图；这不代表 VM 宿主或原生链接符号已裁净。整体验收与其他平台验证另计。
 
-读取器每个字符处理一次，以列表拼接字段；每次调用先将该块拆为字符列表，因此峰值还取决于块大小和本次交付的行。请限制单块文本大小。整段 `parse` 会保留整个输入的拆分和结果，不等于恒定内存的文件读取。见[订单报表](../examples/order_report/README.md)和[边界用例](../crates/wang-core/stdlib/tests/csvstream.test.wang)。
+读取器每个字符处理一次，以列表拼接字段；通过单块预算检查后会将该块拆为字符列表，因此峰值还取决于块大小和本次交付的行。请限制单块文本大小。整段 `parse` 会保留整个输入的拆分和结果，不等于恒定内存的文件读取。见[订单报表](../examples/order_report/README.md)和[边界用例](../crates/wang-core/stdlib/tests/csvstream.test.wang)。

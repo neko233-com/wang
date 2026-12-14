@@ -26,6 +26,33 @@ pub fn encode_row(fields: ReadOnlyList<string>, delimiter: string) -> string {
     return encode_checked_row(fields, delimiter);
 }
 
+// The shortest legal encoding is "" followed by CRLF. Empty means the
+// caller's scalar budget was insufficient; no partial row is returned.
+pub fn encode_row_limited(fields: ReadOnlyList<string>, delimiter: string, max_chars: int32) -> string {
+    check_delimiter(delimiter);
+    if (fields.Len() == 0) { Panic("csvstream: expected at least one field"); }
+    // Two quotes per field, one delimiter between fields, then CRLF.
+    if (max_chars < 4) { return ""; }
+    if (fields.Len() > (max_chars - 1) / 3) { return ""; }
+    var remaining = max_chars - 1 - fields.Len() * 3;
+    var i: int32 = 0;
+    while (i < fields.Len()) {
+        let field = fields.Get(i);
+        let size = field.Len();
+        if (size > remaining) { return ""; }
+        remaining -= size;
+        // Count extra doubled quotes only after bounding this field. The
+        // temporary stripped string cannot be larger than the admitted input.
+        if (field.Contains("\"")) {
+            let escapes = size - field.Replace("\"", "").Len();
+            if (escapes > remaining) { return ""; }
+            remaining -= escapes;
+        }
+        i += 1;
+    }
+    return encode_checked_row(fields, delimiter);
+}
+
 pub fn encode_rows(rows: ReadOnlyList<Row>, delimiter: string) -> string {
     check_delimiter(delimiter);
     let parts: List<string> = List.New();
@@ -95,9 +122,23 @@ pub class Reader {
     }
 
     pub fn feed(chunk: string) -> Batch {
+        return self.consume(chunk, false, 0);
+    }
+
+    pub fn feed_limited(chunk: string, max_chunk_chars: int32) -> Batch {
+        return self.consume(chunk, true, max_chunk_chars);
+    }
+
+    fn consume(chunk: string, limited: bool, max_chunk_chars: int32) -> Batch {
         let batch = empty_batch();
         if (self.failure != "") { return self.reject(batch, self.failure); }
         if (self.finished) { return self.report_failure(batch, "finished"); }
+        // A refused chunk consumes nothing. In particular it cannot clear a
+        // pending CR, consume the initial BOM or close an open quoted field.
+        if (limited) {
+            if (max_chunk_chars < 0) { return self.report_failure(batch, "invalid_chunk_limit"); }
+            if (chunk.Len() > max_chunk_chars) { return self.report_failure(batch, "chunk_too_long"); }
+        }
         let symbols = chunk.Split("");
         var i: int32 = 0;
         while (i < symbols.Len()) {
