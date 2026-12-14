@@ -1405,3 +1405,46 @@ fn unit_triple_rejects_corrupt_graph() {
         assert!(!valid(&changed), "accepted stale third-site mutation {index}");
     }
 }
+
+#[cfg(test)]
+#[test]
+fn unit_capacity_rejects_corrupt_graph() {
+    const INPUT: &str = include_str!("../../tests/support/typed_unit_sequence_limit.wang.txt");
+    if !super::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p = crate::driver::build_sources("main.wang", &[("main.wang".into(), INPUT.into())]).unwrap();
+    let key = format!("m{}::maximum", p.entry);
+    let valid = |program: &CheckedProject| {
+        let plan = program.continuation(&key).unwrap();
+        plan.unit_await.as_ref().unwrap().matches(program, &program.functions[&key], plan)
+    };
+    assert!(valid(&p));
+    let plan = p.continuation(&key).unwrap();
+    let all_ids: BTreeSet<_> = plan.unit_sites()
+        .flat_map(|u| [u.await_id, u.operand, u.match_id, u.subject_id]).collect();
+    assert_eq!(all_ids.len(), 32);
+    let faults: &[fn(&mut ContinuationPlan)] = &[
+        |p| { p.unit_tail.pop(); },
+        |p| p.unit_tail[6] = p.unit_tail[5].clone(),
+        |p| p.unit_tail[6].subject_id = p.unit_await.as_ref().unwrap().subject_id,
+        |p| p.unit_tail[6].operand = p.unit_tail[5].operand,
+        |p| p.unit_tail[6].match_id = p.unit_tail[2].match_id,
+        |p| p.sites[7].pc = ResumePc(9),
+        |p| p.sites[7].task_slot = 1,
+        |p| p.sites[7].edge = ResumeEdge::Jump(ResumePc::FIRST),
+        |p| p.sites[6].edge = ResumeEdge::Stop,
+        |p| p.sites[6].new_spill_mask = 0,
+        |p| p.sites[7].incoming_mask = 2047,
+        |p| p.sites[7].writeback_mask = 2048,
+        |p| p.spills[11].ty = Type::Int(crate::types::IntTy::I32),
+        |p| p.spills[11].mutable = true,
+        |p| p.spills.swap(10, 11),
+        |p| p.spills.push(p.spills[11].clone()),
+    ];
+    for (index, fault) in faults.iter().enumerate() {
+        let mut changed = (*p).clone();
+        fault(changed.resumable_tasks.get_mut(&key).unwrap());
+        assert!(!valid(&changed), "accepted stale capacity mutation {index}");
+    }
+}
