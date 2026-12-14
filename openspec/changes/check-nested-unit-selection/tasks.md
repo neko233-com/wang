@@ -6,7 +6,7 @@
 
 ## 2. Joint Windows verification
 
-- [ ] 2.1 Verify both retained and four-task checker cases, cold reconstruction, injected scheduler faults and native private descriptor validation.
-- [ ] 2.2 Verify three successful paths, two distinct faults, no post-fault effects and strong-count recovery in VM, cold and PE.
-- [ ] 2.3 Observe controlled gates with bounded teardown, no unselected enqueues and no extra worker on any path.
+- [x] 2.1 Verify both retained and four-task checker cases, cold reconstruction, injected scheduler faults and native private descriptor validation.
+- [x] 2.2 Verify three successful paths, two distinct faults, no post-fault effects and strong-count recovery in VM, cold and PE.
+- [x] 2.3 Observe controlled gates with bounded teardown, no unselected enqueues and no extra worker on any path.
 - [ ] 2.4 Verify disabled typed rejection and legacy controls without changing the default.

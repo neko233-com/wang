@@ -7,4 +7,4 @@
 
 - [x] 2.1 Add focused compiler controls and a bounded private native scheduler probe.
 - [x] 2.2 Validate only this OpenSpec change.
-- [ ] 2.3 Rebuild the runtime and verify the focused compiler, VM, archive, PE and disabled controls in the coordinated checkout.
+- [x] 2.3 Rebuild the runtime and verify the focused compiler, VM, archive, PE and disabled controls in the coordinated checkout.
