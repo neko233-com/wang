@@ -7,5 +7,5 @@
 ## 2. Joint Windows verification
 
 - [ ] 2.1 Run the scheduled front-end group, direct parity and shared gated Job controls, cold proof and disabled-dialect rejection.
-- [ ] 2.2 Verify live parent authorization, one-time use, inherited cancellation, retirement of the outstanding claim and independence of the held task.
-- [ ] 2.3 Compare the whole source VM, source-absent cold package and corresponding self-linked native PE under a bounded external controller.
+- [x] 2.2 Verify live parent authorization, one-time use, inherited cancellation, retirement of the outstanding claim and independence of the held task.
+- [x] 2.3 Compare the whole source VM, source-absent cold package and corresponding self-linked native PE under a bounded external controller.

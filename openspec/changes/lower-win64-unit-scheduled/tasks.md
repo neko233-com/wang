@@ -8,4 +8,4 @@
 
 - [x] 2.1 Add compiler and private scheduler regression tests.
 - [x] 2.2 Record focused local evidence and validate this change.
-- [ ] 2.3 Run the combined real-source, archive, Win64 PE and default-off checks separately.
+- [x] 2.3 Run the combined real-source, archive, Win64 PE and default-off checks separately.
