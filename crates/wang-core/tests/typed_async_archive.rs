@@ -845,3 +845,230 @@ fn cold_scoped_handoff_rebinds_the_launch_send_and_receive_as_one_proof() {
         ids
     );
 }
+
+#[test]
+fn cold_scope_reproves_a_bound_observer_and_both_parent_launch_modes() {
+    use wang_core::ast::{ExprId, ExprKind, Stmt};
+    use wang_core::ir::{executable_body, Call, CallTarget, ResumeSlot};
+    use wang_core::Type;
+
+    const SCOPE: &str = include_str!("support/typed_unit_exercise_scope.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": SCOPE}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn check(p: &CheckedProject, observer: &str, token_name: &str) -> Vec<ExprId> {
+        let parent = &p.functions[&format!("m{}::parent", p.entry)];
+        let scope = p.async_scope_parent(&parent.key).unwrap();
+        assert!(scope.matches(p));
+        assert_eq!(scope.parent_slots(), [0, 3, 2]);
+        assert_eq!(scope.owner_slot(), Some(1));
+        let body = executable_body(p, parent).unwrap().unwrap();
+        let (send, receiver, start, operand) = scope.handoff(body).unwrap();
+        let [Stmt::Let {
+            name,
+            mutable: false,
+            init,
+            ..
+        }, Stmt::Expr(sent)] = parent.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("expected let then Send")
+        };
+        let transfer = Call::lower(sent, &p.resolutions[sent.id as usize]).unwrap();
+        let CallTarget::BuiltinMethod {
+            name: "Send",
+            receiver: sender,
+        } = transfer.target
+        else {
+            panic!("not the checked handoff channel")
+        };
+        let [arg] = transfer.arguments() else {
+            panic!("missing sent handle")
+        };
+        assert_eq!(name, observer);
+        assert!(matches!(&arg.kind, ExprKind::Ident(n) if n == name));
+        assert_eq!(
+            (sent.id, sender.id, init.id, arg.id),
+            (send.id, receiver.id, start.id, operand.id)
+        );
+        assert_ne!(operand.id, start.id);
+        assert!(scope.matches_delivery(send.id, receiver.id, start.id, operand.id));
+        assert!(!scope.matches_delivery(send.id, receiver.id, start.id, start.id));
+        assert!(p.async_start(operand.id).is_none());
+        let child = p.async_start(start.id).unwrap();
+        assert_eq!(child.target, scope.child_key());
+        assert_eq!(child.result, AsyncOutput::Unit);
+        let plan = p.continuation(&child.target).unwrap();
+        assert_eq!(
+            plan.slots,
+            [
+                ResumeSlot::Task,
+                ResumeSlot::RetainedArc,
+                ResumeSlot::Channel
+            ]
+        );
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(p, &p.functions[&child.target], plan));
+
+        let driver = &p.functions[&format!("m{}::exercise_scope", p.entry)];
+        assert!(p.is_async_driver(&driver.key));
+        let main = &p.functions[&p.main_key().unwrap()];
+        let modes = &main.body.as_ref().unwrap().stmts;
+        assert_eq!(modes.len(), 3);
+        for (mode, stmt) in modes.iter().enumerate() {
+            let Stmt::Expr(call) = stmt else {
+                panic!("missing mode")
+            };
+            assert!(p.is_async_driver_call(call.id, driver.module, &driver.name));
+            let ExprKind::Call { args, .. } = &call.kind else {
+                panic!("expected driver call")
+            };
+            assert!(matches!(args[0].kind, ExprKind::Int(n) if n == mode as i64));
+        }
+
+        let stmts = &driver.body.as_ref().unwrap().stmts;
+        let binding = |expected: &str| {
+            stmts
+                .iter()
+                .enumerate()
+                .find_map(|(i, stmt)| match stmt {
+                    Stmt::Let {
+                        name,
+                        mutable: false,
+                        init,
+                        ..
+                    } if name == expected => Some((i, init)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (_, create) = binding("children");
+        let (_, token) = binding(token_name);
+        assert!(
+            matches!(&p.resolutions[token.id as usize],Res::Builtin{name} if name=="Cancel.Token")
+        );
+        let (index, receive) = binding("child");
+        assert_eq!(
+            p.async_scope_for_receive(receive.id).unwrap().parent_key(),
+            parent.key
+        );
+        let Stmt::If {
+            then_block,
+            else_block: Some(other),
+            ..
+        } = &stmts[index - 1]
+        else {
+            panic!("both launch modes must converge at Receive")
+        };
+        let mut ids = vec![
+            start.id,
+            send.id,
+            receiver.id,
+            operand.id,
+            create.id,
+            token.id,
+            receive.id,
+        ];
+        let mut previous = None;
+        for (branch, builtin) in [
+            (then_block, "Task.LaunchWith"),
+            (other, "Task.LaunchScoped"),
+        ] {
+            let [Stmt::Assign { value, .. }] = branch.stmts.as_slice() else {
+                panic!("one parent launch per branch")
+            };
+            let launch = Call::lower(value, &p.resolutions[value.id as usize]).unwrap();
+            assert!(matches!(launch.target, CallTarget::Builtin(name) if name == builtin));
+            let edge = scope.launch(value.id).unwrap();
+            let args = launch.arguments();
+            let worker = if builtin == "Task.LaunchWith" {
+                let actual = &args[0];
+                assert_eq!(p.types[actual.id as usize], Type::Cancellation);
+                assert!(matches!(&actual.kind, ExprKind::Ident(n) if n == token_name));
+                assert_eq!(edge.token(), Some(actual.id));
+                assert_ne!(actual.id, token.id);
+                ids.push(actual.id);
+                &args[1]
+            } else {
+                assert_eq!(edge.token(), None);
+                &args[0]
+            };
+            assert!(
+                matches!(&p.resolutions[worker.id as usize], Res::FnRef {module, name}
+                if *module == parent.module && name == &parent.name)
+            );
+            assert_eq!(edge.worker_ref(), worker.id);
+            assert!(scope.matches_launch(value.id, worker.id));
+            assert!(scope.matches_handoff(create.id, value.id, receive.id));
+            assert_eq!(
+                p.async_scope_for_launch(value.id).unwrap().parent_key(),
+                parent.key
+            );
+            if let Some((other_call, other_ref)) = previous {
+                assert!(!scope.matches_launch(value.id, other_ref));
+                assert!(!scope.matches_launch(other_call, worker.id));
+            }
+            previous = Some((value.id, worker.id));
+            ids.extend([value.id, worker.id]);
+        }
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            ids.len()
+        );
+        ids
+    }
+
+    let bytes = encode_for(&build(SCOPE), "server").unwrap();
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    // A virtual module in a byte-only archive, with no companion source checkout.
+    header.entry = "cold-scope/driver.wang".into();
+    header.files[0].name = header.entry.clone();
+    let original = open_bytes(&image(&header)).unwrap();
+    let ids = check(&original.program, "child", "token");
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{SCOPE}")
+        .replace("let child = suspended(", "let handle = suspended(")
+        .replace("children.Send(child)", "children.Send(handle)")
+        .replace("let token =", "let signal =")
+        .replace("LaunchWith(token,", "LaunchWith(signal,")
+        .replace("token.Cancel()", "signal.Cancel()");
+    let rebound = open_bytes(&image(&header)).unwrap();
+    let fresh = check(&rebound.program, "handle", "signal");
+    assert!(ids.iter().zip(&fresh).all(|(old, new)| old != new));
+
+    for (before, after) in [
+        ("let child = suspended(", "var child = suspended("),
+        ("children.Send(child)", "children.Send(target)"),
+        (
+            "children.Send(child)",
+            "let alias = child; children.Send(alias)",
+        ),
+        ("LaunchWith(token,", "LaunchWith(Cancel.Token(),"),
+        ("Task.LaunchScoped(parent,", "Task.Launch(parent,"),
+        (
+            "Channel<Task> = Channel.Create(1)",
+            "Channel<Task> = Channel.Create(2)",
+        ),
+    ] {
+        header.files[0].source = SCOPE.replace(before, after);
+        assert_ne!(header.files[0].source, SCOPE);
+        let error = open_bytes(&image(&header)).err().expect(after);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{after}: {error}");
+    }
+    header.files.clear();
+    let error = open_bytes(&image(&header)).err().expect("missing source");
+    assert!(error.contains("bundle is missing entry"), "{error}");
+    assert_eq!(check(&original.program, "child", "token"), ids);
+}
