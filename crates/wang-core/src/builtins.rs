@@ -1887,35 +1887,22 @@ pub fn call_builtin<H: Host>(
         "Reflect.FieldSet" => {
             let obj = arg(&args, 0, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
-            let value = arg(&args, 2, module, span)?;
             let Value::Obj(handle) = &obj else {
                 return Err(err(module, span, "reflect.field_set expects an object"));
             };
             let borrowed = handle.borrow();
-            let class_name = borrowed.name.clone();
             if crate::checker::is_generic_class_instance_key(&borrowed.key) {
                 return Err(err(module, span, "inferred generic classes cannot be mutated through reflection"));
             }
+            // A dynamic spelling changes only which field is selected, not
+            // the declaration that owns its permissions and physical slot.
+            let write = vm.project()
+                .and_then(|project| project.structs.get(&borrowed.key))
+                .filter(|def| def.type_params.is_empty())
+                .and_then(|def| crate::reflection::FieldWrite::resolve(def, &field))
+                .ok_or_else(|| err(module, span, "Reflect.FieldSet requires a known concrete class"))?;
             drop(borrowed);
-            if let Some(project) = vm.project() {
-                if let Some(def) = project
-                    .structs
-                    .values()
-                    .find(|def| def.name == class_name.as_str())
-                {
-                    if def.readonly_fields.iter().any(|name| *name == field) {
-                        return Err(err(module, span, format!("field `{field}` is readonly")));
-                    }
-                }
-            }
-            let mut borrowed = handle.borrow_mut();
-            match borrowed.fields.iter_mut().find(|(name, _)| *name == field) {
-                Some(slot) => {
-                    slot.1 = value;
-                    Ok(Value::Bool(true))
-                }
-                None => Ok(Value::Bool(false)),
-            }
+            write.apply(args).map_err(|message| err(module, span, message))
         }
         "Sys.Exec" => sys_exec(&args, module, span),
         name if name.starts_with("Sys.Sync") => {

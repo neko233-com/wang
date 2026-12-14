@@ -535,6 +535,8 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 
 对于已检查的具体 class 和字面字段名，`Reflect.FieldSet` 按字段声明检查写入值，不能改写 `readonly` 字段。字段不存在时仍会先求值接收者和值，但不会写入其他字段。此规则不把动态字段名、擦除的接收者、未特化泛型或外部指针扩展成已证明的原生反射写入。
 
+在 VM 中，动态字段名按接收者在当前工程中的实际类键查询，不按短类名猜测。同名类不能互用只读规则。类键未知、目标只读或声明槽与实际对象不符时拒绝写入；类中没有该字段时返回 `false`。这项检查不保证擦除值的动态类型，也不改变原生后端支持范围。
+
 **只读元数据（Cranelift 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
 
 ## 12. 容器构造函数
