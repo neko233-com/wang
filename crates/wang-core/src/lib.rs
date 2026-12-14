@@ -37,6 +37,8 @@ pub mod source;
 pub mod tasks;
 pub mod testing;
 pub mod types;
+#[doc(hidden)]
+pub mod unicode_case;
 pub mod value;
 pub mod wasm_bundle;
 pub mod wanglib;

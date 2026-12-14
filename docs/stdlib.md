@@ -599,6 +599,8 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 
 ### 12.5 `string` 方法
 
+大小写转换与系统语言区域无关，可扩展为多个标量（`"ß".ToUpper()` 得到 `"SS"`，`"İ".ToLower()` 得到 `i` 加组合点），但不做大小写折叠或 Unicode 规范化。此规则固定为 [Unicode 17.0 §3.13](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/)，不随 Rust 或系统附带的 Unicode 版本变化。例如 Unicode 18 新增的 U+0277 → U+A7DD 大写映射不适用于 Wang 的 Unicode 17 规则。
+
 长度和位置按 Unicode 标量值计算，不按 UTF-8 字节、UTF-16 码元或用户可见字形计算。例：`"汉🙂a".Len()` 为 3，`.IndexOf("a")` 为 2，`.Substr(1, 1)` 为 `"🙂"`。要按字节处理，先调用 `.AsBytes()`。
 
 | 方法 | 参数 | 返回 | 说明 |
@@ -610,8 +612,8 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Substr` | `start: int32`, `len: int32` | `string` | 负数或起点超过字符数时报错；长度超过剩余字符数时截到末尾 |
 | `Split` | `sep: string` | `[string]` | 分隔为数组；空分隔符逐字符拆分 |
 | `Trim` | — | `string` | 去除首尾 [Unicode 17.0 White_Space](https://www.unicode.org/Public/17.0.0/ucd/PropList.txt)；保留内部空白、嵌入 NUL 和非空白边界字符，如 U+200B、U+FEFF |
-| `ToUpper` | — | `string` | 转大写 |
-| `ToLower` | — | `string` | 转小写 |
+| `ToUpper` | — | `string` | Unicode 17.0 默认完整大写 |
+| `ToLower` | — | `string` | Unicode 17.0 默认完整小写（含希腊词尾 sigma） |
 | `ToInt` | — | `int32` | 解析为 int32 |
 | `ToI64` | — | `int64` | 解析为 int64 |
 | `ToF64` | — | `float64` | 解析为 float64 |

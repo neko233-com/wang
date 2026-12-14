@@ -592,8 +592,7 @@ struct Runtime {
     str_index_of: RuntimeId,
     str_substr: RuntimeId,
     str_replace: RuntimeId,
-    str_upper: RuntimeId,
-    str_lower: RuntimeId,
+    str_unicode_case: RuntimeId,
     str_trim: RuntimeId,
     str_split: RuntimeId,
     str_to_i64: RuntimeId,
@@ -847,8 +846,9 @@ impl Runtime {
             str_index_of: declare("wang_str_index_of", &[ptr, ptr], &[types::I64])?,
             str_substr: declare("wang_str_substr", &[ptr, types::I64, types::I64], &[ptr])?,
             str_replace: declare("wang_str_replace", &[ptr, ptr, ptr], &[ptr])?,
-            str_upper: declare("wang_str_upper", &[ptr], &[ptr])?,
-            str_lower: declare("wang_str_lower", &[ptr], &[ptr])?,
+            str_unicode_case: declare(
+                "wang_str_case_unicode17", &[ptr, ptr, types::I64, types::I64], &[ptr],
+            )?,
             str_trim: declare("wang_str_trim", &[ptr], &[ptr])?,
             str_split: declare("wang_str_split", &[ptr, ptr], &[types::I64])?,
             str_to_i64: declare("wang_str_to_i64", &[ptr], &[types::I64])?,
@@ -1031,6 +1031,7 @@ struct AotCompiler<'a> {
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
     meta_tables: HashMap<Vec<u8>, cranelift_module::DataId>,
+    unicode_case_data: Option<cranelift_module::DataId>,
     module: ObjectModule,
     call_conv: CallConv,
     funcs: HashMap<String, (FuncId, Signature)>,
@@ -1124,6 +1125,7 @@ impl<'a> AotCompiler<'a> {
             module,
             metadata: MetadataEvidence::default(),
             meta_tables: HashMap::new(),
+            unicode_case_data: None,
             call_conv,
             funcs: HashMap::new(),
             global_slots: HashMap::new(),
@@ -3797,6 +3799,23 @@ impl<'a> AotCompiler<'a> {
         }
     }
 
+    fn string_case_table(&mut self, builder: &mut FunctionBuilder) -> Result<Value, String> {
+        let id = if let Some(id) = self.unicode_case_data {
+            id
+        } else {
+            let id = self.module.declare_data(".wang.unicode.case17", Linkage::Local, false, false)
+                .map_err(|e| format!("cannot declare Unicode casing data: {e}"))?;
+            let mut data = DataDescription::new();
+            data.define(wang_core::unicode_case::TABLE.to_vec().into_boxed_slice());
+            self.module.define_data(id, &data)
+                .map_err(|e| format!("cannot define Unicode casing data: {e}"))?;
+            self.unicode_case_data = Some(id);
+            id
+        };
+        let global = self.module.declare_data_in_func(id, builder.func);
+        Ok(builder.ins().symbol_value(self.module.target_config().pointer_type(), global))
+    }
+
     fn string_method(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3828,12 +3847,13 @@ impl<'a> AotCompiler<'a> {
             "Replace" => self
                 .call_runtime(builder, self.runtime.str_replace, &[receiver, vals[0], vals[1]])
                 .ok_or_else(|| "AOT str_replace returned no value".to_string()),
-            "ToUpper" => self
-                .call_runtime(builder, self.runtime.str_upper, &[receiver])
-                .ok_or_else(|| "AOT str_upper returned no value".to_string()),
-            "ToLower" => self
-                .call_runtime(builder, self.runtime.str_lower, &[receiver])
-                .ok_or_else(|| "AOT str_lower returned no value".to_string()),
+            "ToUpper" | "ToLower" => {
+                let table = self.string_case_table(builder)?;
+                let size = builder.ins().iconst(types::I64, wang_core::unicode_case::TABLE.len() as i64);
+                let upper = builder.ins().iconst(types::I64, i64::from(name == "ToUpper"));
+                self.call_runtime(builder, self.runtime.str_unicode_case, &[receiver, table, size, upper])
+                    .ok_or_else(|| "AOT Unicode casing returned no value".to_string())
+            }
             "Trim" => self
                 .call_runtime(builder, self.runtime.str_trim, &[receiver])
                 .ok_or_else(|| "AOT str_trim returned no value".to_string()),

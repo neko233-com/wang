@@ -2812,8 +2812,8 @@ fn call_string_method(
             Ok(Value::array(parts))
         }
         "Trim" => Ok(Value::str(text.trim())),
-        "ToUpper" => Ok(Value::str(text.to_uppercase())),
-        "ToLower" => Ok(Value::str(text.to_lowercase())),
+        "ToUpper" => Ok(Value::str(crate::unicode_case::uppercase(&text))),
+        "ToLower" => Ok(Value::str(crate::unicode_case::lowercase(&text))),
         "ToInt" => text
             .trim()
             .parse::<i32>()

@@ -2189,40 +2189,174 @@ static int t_is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-int64_t wang_str_upper(int64_t h) {
-    TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0) {
-        return 0;
-    }
-    TWangStr *r = t_wstr_new(s->data, (int64_t)s->len);
-    if (r == 0) {
-        return 0;
-    }
-    for (t_u64 i = 0; i < r->len; ++i) {
-        char c = r->data[i];
-        if (c >= 'a' && c <= 'z') {
-            r->data[i] = (char)(c - 32);
-        }
-    }
-    return (int64_t)(intptr_t)r;
+/* Private, little-endian WC17 table emitted by the compiler on demand.
+ * Map rows carry a scalar key and up to three 21-bit output scalars.
+ * Context rows carry inclusive endpoints and the effective UCD class. */
+#define T_CASE_SCALAR_MASK 0x1fffffU
+#define T_CASE_CASED 1
+#define T_CASE_IGNORABLE 2
+#define T_CASE_MAX_BYTES 0x7ffffffffffffffeLL
+
+typedef struct TCaseTable {
+    const uint8_t *mapping, *classes;
+    uint32_t maps, ranges;
+} TCaseTable;
+
+static uint32_t t_case_word(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-int64_t wang_str_lower(int64_t h) {
+static int t_case_table(TCaseTable *out, const uint8_t *bytes, int64_t size, int upper) {
+    if (!bytes || size < 16 || bytes[0] != 'W' || bytes[1] != 'C' ||
+        bytes[2] != '1' || bytes[3] != '7') return 0;
+    uint32_t up = t_case_word(bytes + 4), down = t_case_word(bytes + 8);
+    uint32_t ranges = t_case_word(bytes + 12);
+    t_u64 end = 16 + 12 * ((t_u64)up + down);
+    if (end + 8 * (t_u64)ranges != (t_u64)size) return 0;
+    out->mapping = bytes + 16 + (upper ? 0 : 12 * (t_u64)up);
+    out->maps = upper ? up : down;
+    out->classes = bytes + end;
+    out->ranges = ranges;
+    return 1;
+}
+
+static int t_case_class(const TCaseTable *table, uint32_t cp) {
+    uint32_t lo = 0, hi = table->ranges;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const uint8_t *row = table->classes + 8 * (t_u64)mid;
+        uint32_t end = t_case_word(row + 4);
+        if (cp < t_case_word(row)) hi = mid;
+        else if (cp > (end & T_CASE_SCALAR_MASK)) lo = mid + 1;
+        else return (int)(end >> 21);
+    }
+    return 0;
+}
+
+static t_u64 t_case_map(const TCaseTable *table, uint32_t cp) {
+    uint32_t lo = 0, hi = table->maps;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const uint8_t *row = table->mapping + 12 * (t_u64)mid;
+        uint32_t key = t_case_word(row);
+        if (cp < key) hi = mid;
+        else if (cp > key) lo = mid + 1;
+        else return (t_u64)t_case_word(row + 4) | ((t_u64)t_case_word(row + 8) << 32);
+    }
+    return cp;
+}
+
+static int t_case_decode(const char *text, int64_t len, uint32_t *cp) {
+    const uint8_t *s = (const uint8_t *)text;
+    if (!len) return 0;
+    if (s[0] < 0x80) { *cp = s[0]; return 1; }
+    if (s[0] < 0xc2 || s[0] > 0xf4) return 0;
+    int width = t_cp_len(s[0]);
+    if (width > len) return 0;
+    uint32_t value = s[0] & (0x7fU >> width);
+    for (int i = 1; i < width; ++i) {
+        if ((s[i] & 0xc0) != 0x80) return 0;
+        value = (value << 6) | (s[i] & 0x3f);
+    }
+    if ((width == 3 && value < 0x800) || (width == 4 && value < 0x10000) ||
+        value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return 0;
+    *cp = value;
+    return width;
+}
+
+static int t_case_width(uint32_t cp) {
+    return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+}
+
+static void t_case_put(char *out, uint32_t cp, int width) {
+    if (width == 1) { out[0] = (char)cp; return; }
+    for (int i = width - 1; i > 0; --i) {
+        out[i] = (char)(0x80 | (cp & 0x3f));
+        cp >>= 6;
+    }
+    out[0] = (char)((0xffU << (8 - width)) | cp);
+}
+
+static int t_case_following_cased(const TCaseTable *table, const char *text, int64_t len) {
+    for (int64_t i = 0; i < len;) {
+        uint32_t cp;
+        int width = t_case_decode(text + i, len - i, &cp);
+        if (!width) return -1;
+        int kind = t_case_class(table, cp);
+        if (kind != T_CASE_IGNORABLE) return kind == T_CASE_CASED;
+        i += width;
+    }
+    return 0;
+}
+
+/* Return -1 on invalid input or output overflow. A marked sigma is not
+ * ignorable, so lookahead cannot repeatedly scan the same ignorable run. */
+static int64_t t_case_convert(const TCaseTable *table, const char *text, int64_t len,
+                              char *out, int64_t limit, int upper) {
+    int64_t written = 0;
+    int preceding_cased = 0;
+    for (int64_t i = 0; i < len;) {
+        uint32_t cp;
+        int width = t_case_decode(text + i, len - i, &cp);
+        if (!width) return -1;
+        i += width;
+        t_u64 mapped = t_case_map(table, cp);
+        if (!upper) {
+            if (cp == 0x03a3 && preceding_cased) {
+                int following = t_case_following_cased(table, text + i, len - i);
+                if (following < 0) return -1;
+                if (!following) mapped = 0x03c2;
+            }
+            int kind = t_case_class(table, cp);
+            if (kind != T_CASE_IGNORABLE) preceding_cased = kind == T_CASE_CASED;
+        }
+        do {
+            uint32_t output = (uint32_t)(mapped & T_CASE_SCALAR_MASK);
+            int n = t_case_width(output);
+            if (n > limit - written) return -1;
+            if (out) t_case_put(out + written, output, n);
+            written += n;
+            mapped >>= 21;
+        } while (mapped);
+    }
+    return written;
+}
+
+int64_t wang_str_case_unicode17(int64_t h, const uint8_t *bytes, int64_t size, int64_t upper) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0) {
+    if (!s) return 0;
+    TCaseTable table;
+    if (!t_case_table(&table, bytes, size, upper != 0)) {
+        wang_fail("invalid Unicode casing table", sizeof("invalid Unicode casing table") - 1);
         return 0;
     }
-    TWangStr *r = t_wstr_new(s->data, (int64_t)s->len);
-    if (r == 0) {
-        return 0;
-    }
-    for (t_u64 i = 0; i < r->len; ++i) {
-        char c = r->data[i];
-        if (c >= 'A' && c <= 'Z') {
-            r->data[i] = (char)(c + 32);
+    if (s->len <= (t_u64)T_CASE_MAX_BYTES) {
+        t_u64 i = 0;
+        while (i < s->len && (unsigned char)s->data[i] < 0x80) ++i;
+        if (i == s->len) {
+            TWangStr *ascii = t_wstr_new(s->data, (int64_t)s->len);
+            if (!ascii) return 0;
+            for (i = 0; i < ascii->len; ++i) {
+                char c = ascii->data[i];
+                if (upper && c >= 'a' && c <= 'z') ascii->data[i] = (char)(c - 32);
+                if (!upper && c >= 'A' && c <= 'Z') ascii->data[i] = (char)(c + 32);
+            }
+            return (int64_t)(intptr_t)ascii;
+        }
+        int64_t n = t_case_convert(&table, s->data, (int64_t)s->len, 0, T_CASE_MAX_BYTES, upper != 0);
+        if (n >= 0) {
+            TWangStr *result = t_wstr_new(0, n);
+            if (!result) return 0;
+            if (t_case_convert(&table, s->data, (int64_t)s->len, result->data, n, upper != 0) == n)
+                return (int64_t)(intptr_t)result;
+            t_free(result->data);
+            t_free(result);
         }
     }
-    return (int64_t)(intptr_t)r;
+    wang_fail("invalid UTF-8 or oversized Unicode casing result",
+              sizeof("invalid UTF-8 or oversized Unicode casing result") - 1);
+    return 0;
 }
 
 /* Unicode 17.0 White_Space, matching Rust str::trim. This deliberately

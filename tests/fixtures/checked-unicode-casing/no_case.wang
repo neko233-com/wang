@@ -1,0 +1,7 @@
+fn unused(value: string) -> string {
+    return value.ToUpper();
+}
+
+fn main() {
+    Io.Println("no casing reachable");
+}

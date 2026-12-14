@@ -1,0 +1,38 @@
+@test
+fn full_scalar_casing_keeps_expansions_and_unicode_widths() {
+    AssertEq("".ToUpper(), "");
+    AssertEq("String-42".ToLower(), "string-42");
+    AssertEq("String-42".ToUpper(), "STRING-42");
+    AssertEq("Straßeﬃ".ToUpper(), "STRASSEFFI");
+    AssertEq("İIÉ".ToLower(), "i\u{307}ié");
+    AssertEq("\u{10428}𠀀🙂".ToUpper(), "\u{10400}𠀀🙂");
+    AssertEq("\u{10400}𠀀🙂".ToLower(), "\u{10428}𠀀🙂");
+    let with_nul = "A\0ß".ToUpper();
+    AssertEq(with_nul, "A\0SS");
+    AssertEq(with_nul.Len(), 4);
+    AssertEq(with_nul.Substr(2, 2), "SS");
+    AssertEq("e\u{301}".ToUpper(), "E\u{301}");
+    AssertEq("ß".ToLower(), "ß");
+    AssertEq("\u{277}".ToUpper(), "\u{277}");
+    AssertEq("\u{a7dd}".ToLower(), "\u{a7dd}");
+}
+
+@test
+fn greek_final_sigma_uses_cased_neighbors_after_ignorable_scalars() {
+    AssertEq("Σ".ToLower(), "σ");
+    AssertEq("ΟΣ".ToLower(), "ος");
+    AssertEq("ΟΣΑ".ToLower(), "οσα");
+    AssertEq("AΣ'B".ToLower(), "aσ'b");
+    AssertEq("AΣ'中B".ToLower(), "aς'中b");
+    AssertEq("AΣ\u{345}B".ToLower(), "aσ\u{345}b");
+    AssertEq("AΣ\u{345}".ToLower(), "aς\u{345}");
+    AssertEq("\u{345}Σ".ToLower(), "\u{345}σ");
+    AssertEq("AΣ\0B".ToLower(), "aς\0b");
+    AssertEq("AΣ\u{558}A".ToLower(), "aς\u{558}a");
+}
+
+fn main() {
+    full_scalar_casing_keeps_expansions_and_unicode_widths();
+    greek_final_sigma_uses_cased_neighbors_after_ignorable_scalars();
+    Io.Println("pinned Unicode casing passed");
+}
