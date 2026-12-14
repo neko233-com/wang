@@ -234,7 +234,13 @@ fn add_segment(out: List<int64>, segment: string, min_value: int64, max_value: i
     }
     var start: int64 = min_value;
     var end: int64 = max_value;
+    var upper: int64 = max_value;
     if body != "*" && body != "?" {
+        // Only explicit endpoints admit 7. Step over the raw range first:
+        // 5-7/2 selects Friday and Sunday; wildcards still use 0..6.
+        if kind == "weekday" {
+            upper = 7;
+        }
         if body.Contains("-") {
             let range: [string] = body.Split("-");
             if range.Len() != 2 {
@@ -247,12 +253,16 @@ fn add_segment(out: List<int64>, segment: string, min_value: int64, max_value: i
             end = start;
         }
     }
-    if start < min_value || end > max_value || start > end {
+    if start < min_value || end > upper || start > end {
         Panic("cron: value out of range in `" + segment + "`");
     }
     var value: int64 = start;
     while value <= end {
         add_unique(out, normalize_value(value, kind));
+        // Never form an out-of-range sum, even for the largest int64 step.
+        if step > end - value {
+            break;
+        }
         value += step;
     }
 }

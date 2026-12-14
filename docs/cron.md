@@ -32,6 +32,28 @@ The implementation is pure Wang, so the interpreter, native AOT, Wasm, and
 Not supported yet: seconds field, aliases such as `@daily`, and IANA/DST-aware
 schedules. Use `datetime` fixed offsets for now.
 
+## Sunday and stepped ranges
+
+Use `0 9 * * 7`, `0 9 * * 0` or `0 9 * * SUN` for the same weekly event.
+For example, `cron.parse_at("15 0 * * 0,SUN,7", 480)` fires once on Sunday
+at 00:15 UTC+08:00 (Saturday 16:15 UTC), not three times. A restricted
+day-of-month still combines with a restricted weekday using OR.
+
+An explicit weekday range uses ascending endpoints 0 through 7. Steps start
+at the left endpoint. Only selected values are folded from 7 to 0, then
+duplicates are discarded. Thus `5-7/2` means Friday and Sunday, while
+`4-7/2` means Thursday and Saturday. `SUN` always spells 0: use `FRI-7`,
+not the descending range `FRI-SUN`. Descending ranges and weekday 8 are
+invalid. Wildcards still cover 0 through 6; `*/2` selects Sunday, Tuesday,
+Thursday and Saturday.
+
+A positive step larger than the remaining span stops expansion at the current
+value, including at the int64 maximum. Nonpositive steps are invalid. The
+Sunday fix changes no other field bounds. Rebuild programs and archives to
+use [the corrected parser](../openspec/changes/expand-weekday-sunday-alias/verification.md);
+older versions reject explicit 7. For a mixed deployment, spell Sunday as
+`SUN` or `0` and use lists such as `FRI,SUN` for ranges ending in 7.
+
 ## API
 
 | Function | Result |
@@ -52,5 +74,6 @@ minute; a monthly boundary is milliseconds, not seconds.
 
 ```powershell
 wang run examples\stdlib_datetime_cron.wang
-wang test examples\tests.wang -j 8
+wang test crates/wang-core/stdlib/tests/cron.test.wang --strict -j 1
+wang test crates/wang-core/stdlib/tests/cron.test.wang --strict --native -j 1
 ```
