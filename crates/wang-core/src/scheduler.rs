@@ -74,9 +74,14 @@ enum ResumeDelivery {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+mod child_snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use child_snapshot::ChildSnapshot;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum ResumeStep {
     Deadline(i64),
-    ChildI32 { module: usize, name: String, argument: i32 },
+    ChildI32 { module: usize, name: String, argument: i32, snapshot: ChildSnapshot },
     CompleteI32(i32),
     Await(Option<crate::ir::ResumePc>),
 }
@@ -228,7 +233,7 @@ impl ResumeJob {
                 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
                 { let _ = delay; self.discard(true); }
             }
-            Ok(Ok(ResumeStep::ChildI32 { module, name, argument })) => {
+            Ok(Ok(ResumeStep::ChildI32 { module, name, argument, snapshot })) => {
                 if self.cancel.is_cancelled() {
                     self.discard(false);
                     return;
@@ -240,7 +245,7 @@ impl ResumeJob {
                     [Some(SendValue::Int(i64::from(argument))), None, None, None],
                     std::array::from_fn(|_| None), Some(self.id), None, None,
                 );
-                self.await_produced(child);
+                crate::builtins::register_child_resume(self.id, child, self, snapshot);
             }
             Ok(Ok(ResumeStep::CompleteI32(value))) => self.finish(Ok(Some(value))),
             Ok(Ok(ResumeStep::Await(Some(next)))) => {

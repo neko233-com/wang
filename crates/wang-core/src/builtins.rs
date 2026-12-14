@@ -665,6 +665,39 @@ pub(crate) fn has_active_parent(child: i64, parent: i64, current: Option<&Arc<Ta
         && child.cancel.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, &parent.cancel))
 }
 
+/// Bind the one-shot snapshot only to the actual parent of this freshly
+/// admitted child. Immediate completion (notably capacity failure) releases
+/// the state link but retains the exact cancellation ancestry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn register_child_resume(
+    owner: i64,
+    child: i64,
+    mut frame: Box<crate::scheduler::ResumeJob>,
+    snapshot: crate::scheduler::ChildSnapshot,
+) {
+    let Some((parent, target)) = task_record(owner).zip(task_record(child)) else {
+        frame.discard(true);
+        return;
+    };
+    let bound = {
+        let state = target.state.lock().expect("task state poisoned");
+        target.scheduler == parent.scheduler
+            && target.cancel.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, &parent.cancel))
+            && match &state.parent {
+                Some(p) => state.terminal.is_none() && Arc::ptr_eq(p, &parent),
+                None => state.terminal.is_some(),
+            }
+            && snapshot.install(&mut frame, owner, parent.scheduler, &parent.cancel)
+    };
+    if !bound {
+        frame.discard(!parent.cancel.is_cancelled());
+        return;
+    }
+    // Do not retain the target lock across registration. A concurrent
+    // publication or cancellation is rechecked under the original gate.
+    register_resume(target, owner, frame);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
     let slot = task_record(id).expect("new resumed task state");
