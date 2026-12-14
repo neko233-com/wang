@@ -170,7 +170,69 @@ fn invalid_numbers_do_not_consume_or_write() {
     AssertEq(data.AsString(), "ABC");
 }
 
+@test
+fn fixed_put_known_vectors() {
+    let packet = Crypto.HexDecodeBytes("aa0000000000000000bb");
+    AssertEq(binary.put_uint_be(packet, 1, 3, 11259375), 3);
+    AssertEq(binary.put_int_le(packet, 4, 3, -257), 3);
+    AssertEq(binary.put_int_be(packet, 7, 2, -32768), 2);
+    AssertEq(Crypto.HexEncode(packet), "aaabcdeffffeff8000bb");
+    let min: int64 = -9223372036854775807 - 1;
+    AssertEq(binary.put_int_le(packet, 1, 8, min), 8);
+    AssertEq(Crypto.HexEncode(packet), "aa0000000000000080bb");
+    AssertEq(binary.put_int_be(packet, 1, 8, 9223372036854775807), 8);
+    AssertEq(Crypto.HexEncode(packet), "aa7fffffffffffffffbb");
+    AssertEq(binary.put_uint_le(packet, 1, 8, (min + 1) as uint64), 8);
+    AssertEq(Crypto.HexEncode(packet), "aa0100000000000080bb");
+    AssertEq(binary.put_uint_be(packet, 1, 8, (-1) as uint64), 8);
+    AssertEq(Crypto.HexEncode(packet), "aaffffffffffffffffbb");
+}
+
+@test
+fn fixed_put_all_narrow_widths() {
+    var width: int32 = 1;
+    var limit: int64 = 256;
+    while (width < 8) {
+        let dst = Bytes.New(width);
+        let half = limit / 2;
+        AssertEq(binary.put_uint_le(dst, 0, width, (limit - 1) as uint64), width);
+        AssertEq(binary.read_le(dst, 0, width), limit - 1);
+        AssertEq(binary.put_int_be(dst, 0, width, -half), width);
+        AssertEq(binary.read_signed_be(dst, 0, width), -half);
+        AssertEq(binary.put_int_le(dst, 0, width, half - 1), width);
+        AssertEq(binary.read_signed_le(dst, 0, width), half - 1);
+        let snapshot = Crypto.HexEncode(dst);
+        AssertEq(binary.put_int_le(dst, 0, width, -half - 1), 0);
+        AssertEq(binary.put_int_be(dst, 0, width, half), 0);
+        AssertEq(binary.put_uint_be(dst, 0, width, limit as uint64), 0);
+        AssertEq(binary.put_uint_le(dst, 0, width, (-1) as uint64), 0);
+        AssertEq(Crypto.HexEncode(dst), snapshot);
+        width += 1;
+        if (width < 8) { limit *= 256; }
+    }
+}
+
+@test
+fn fixed_put_invalid_windows_do_not_mutate() {
+    let dst = b"ABCD";
+    AssertEq(binary.put_uint_le(dst, -1, 1, 0), 0);
+    AssertEq(binary.put_uint_be(dst, 0, 0, 0), 0);
+    AssertEq(binary.put_int_le(dst, 0, -1, 0), 0);
+    AssertEq(binary.put_int_be(dst, 0, 9, 0), 0);
+    AssertEq(binary.put_uint_be(dst, 0, 2147483647, 0), 0);
+    AssertEq(binary.put_int_le(dst, 2147483647, 2, -1), 0);
+    AssertEq(binary.put_int_be(dst, 4, 1, 0), 0);
+    AssertEq(binary.put_uint_le(dst, 2, 3, 1), 0);
+    AssertEq(binary.put_int_le(Bytes.New(0), 0, 1, 0), 0);
+    AssertEq(dst.AsString(), "ABCD");
+    AssertEq(binary.put_uint_be(dst, 2, 2, 0), 2);
+    AssertEq(Crypto.HexEncode(dst), "41420000");
+}
+
 fn main() {
+    fixed_put_known_vectors();
+    fixed_put_all_narrow_widths();
+    fixed_put_invalid_windows_do_not_mutate();
     overlapping_windows_are_atomic();
     full_width_unsigned_fields();
     canonical_integer_vectors();

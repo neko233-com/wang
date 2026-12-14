@@ -26,6 +26,32 @@ fn main() {
 
 `xor_bytes(a: bytes, b: bytes) -> bytes` 对等长输入逐字节异或，返回独立副本。不是恒定时间密码学实现。`Crypto.HexEncode(data)` 也能编码原始缓冲及其 `memview`，不要求内容是 UTF-8；只有已知为文本时才用 `.AsString()`。
 
+## 写入现有缓冲，失败不抛错
+
+当包头空间或整数宽度取决于输入时，可以先尝试写入，再决定是否扩容或拒绝这条记录。以下四个入口都是 `(data: bytes, offset: int32, width: int32, value) -> int32`：
+
+| 数值类型 | 小端 | 大端 |
+|---|---|---|
+| int64，二补码 | `put_int_le` | `put_int_be` |
+| uint64 | `put_uint_le` | `put_uint_be` |
+
+成功返回写入的字节数，即 width（1–8）。宽度或偏移非法、缓冲剩余空间不足、数值超出指定位宽时返回 0，不截断，不修改任何字节。8 字节无符号字段支持整个 uint64 范围。每次只检查自己的字段；连续写入多个字段不会自动撤销之前成功的调用。
+
+```wang
+import binary;
+
+fn main() {
+    let packet = Bytes.New(5);
+    let n = binary.put_uint_be(packet, 0, 2, 300);
+    if (n == 0) { Panic("invalid id"); }
+    let m = binary.put_int_le(packet, n, 3, -257);
+    if (m == 0) { Panic("invalid delta"); }
+    AssertEq(Crypto.HexEncode(packet), "012cfffeff");
+    AssertEq(binary.put_int_be(packet, 0, 1, 128), 0);
+    AssertEq(Crypto.HexEncode(packet), "012cfffeff");
+}
+```
+
 ## 全宽定长与复制（已写待验）
 
 固定八字节的 `read_uint64_le(data, offset)` / `read_uint64_be(data, offset)` 返回 uint64，写入对应 `write_uint64_le(data, offset, value)` / `write_uint64_be(data, offset, value)`。例如全 FF 不再需要先读成有符号值。上面原有的 int64 入口仍拒绝超限值。

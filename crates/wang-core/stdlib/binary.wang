@@ -1,8 +1,11 @@
 // binary: checked, unaligned integer fields. Never convert the buffer to text.
+fn valid_field(data: bytes, offset: int32, width: int32) -> bool {
+    if (width < 1 || width > 8 || offset < 0) { return false; }
+    return offset <= data.Len() - width;
+}
+
 fn check_window(data: bytes, offset: int32, width: int32) {
-    if (width < 1 || width > 8 || offset < 0 || offset > data.Len() - width) {
-        Panic("binary: invalid field");
-    }
+    if (!valid_field(data, offset, width)) { Panic("binary: invalid field"); }
 }
 
 fn read_field(data: bytes, offset: int32, width: int32, little: bool, signed: bool) -> int64 {
@@ -26,19 +29,22 @@ fn read_field(data: bytes, offset: int32, width: int32, little: bool, signed: bo
     return value;
 }
 
-fn write_field(data: bytes, offset: int32, width: int32, value: int64, little: bool, signed: bool) {
-    check_window(data, offset, width);
-    if (!signed && value < 0) { Panic("binary: negative unsigned value"); }
-    if (width < 8) {
-        var limit: int64 = 1;
-        var n: int32 = 0;
-        while (n < width) {
-            limit *= 256;
-            n += 1;
-        }
-        if (signed) { limit = limit / 2; }
-        if (value < -limit || value >= limit) { Panic("binary: value out of range"); }
+// Caller validated width. At width eight all uint64 bit patterns fit,
+// including those represented by a negative value after the int64 cast.
+fn fits_value(width: int32, value: int64, signed: bool) -> bool {
+    if (width == 8) { return true; }
+    if (!signed && value < 0) { return false; }
+    var limit: int64 = 1;
+    var n: int32 = 0;
+    while (n < width) {
+        limit *= 256;
+        n += 1;
     }
+    if (signed) { limit = limit / 2; }
+    return value >= -limit && value < limit;
+}
+
+fn store_field(data: bytes, offset: int32, width: int32, value: int64, little: bool) {
     var remaining = value;
     var i: int32 = 0;
     while (i < width) {
@@ -50,6 +56,36 @@ fn write_field(data: bytes, offset: int32, width: int32, value: int64, little: b
         remaining = (remaining - octet) / 256;
         i += 1;
     }
+}
+
+fn write_field(data: bytes, offset: int32, width: int32, value: int64, little: bool, signed: bool) {
+    check_window(data, offset, width);
+    if (!signed && value < 0) { Panic("binary: negative unsigned value"); }
+    if (!fits_value(width, value, signed)) { Panic("binary: value out of range"); }
+    store_field(data, offset, width, value, little);
+}
+
+fn put_field(data: bytes, offset: int32, width: int32, value: int64, little: bool, signed: bool) -> int32 {
+    if (!valid_field(data, offset, width)) { return 0; }
+    if (!fits_value(width, value, signed)) { return 0; }
+    store_field(data, offset, width, value, little);
+    return width;
+}
+
+pub fn put_uint_le(data: bytes, offset: int32, width: int32, value: uint64) -> int32 {
+    return put_field(data, offset, width, value as int64, true, false);
+}
+
+pub fn put_uint_be(data: bytes, offset: int32, width: int32, value: uint64) -> int32 {
+    return put_field(data, offset, width, value as int64, false, false);
+}
+
+pub fn put_int_le(data: bytes, offset: int32, width: int32, value: int64) -> int32 {
+    return put_field(data, offset, width, value, true, true);
+}
+
+pub fn put_int_be(data: bytes, offset: int32, width: int32, value: int64) -> int32 {
+    return put_field(data, offset, width, value, false, true);
 }
 
 pub fn read_le(data: bytes, offset: int32, width: int32) -> int64 {
