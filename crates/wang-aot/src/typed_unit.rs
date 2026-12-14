@@ -9,7 +9,7 @@ use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, R
 
 // Win64 registration only. The IR, ordinary Task selector and generated
 // callback never contain these three admission bits. See runtime.c.
-const UNIT_FLAG: i64 = 1 << 40;
+pub(super) const UNIT_FLAG: i64 = 1 << 40;
 const EXTRA_SHIFT: u32 = 41;
 const SLOT2_ARC: i64 = 1 << 43;
 // Code 3: one Task. Eight PCs, a scoped leaf, or an authenticated
@@ -26,7 +26,8 @@ pub(super) fn conditional(project: &CheckedProject, key: &str) -> bool {
             && (plan.sites.len() == 4
                 || graph::candidate(plan)
                 || plan.counted_loop.is_some()
-                || project.async_timer_observer_for(key).is_some())
+                || project.async_timer_observer_for(key).is_some()
+                || project.async_local_deadline_for(key).is_some())
     })
 }
 
@@ -174,6 +175,11 @@ impl AotCompiler<'_> {
         // selector words: two parameters may hold the *same* Task handle.
         if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
             return Err("invalid checked Unit await".into());
+        }
+        if plan.deadline_start.is_some()
+            || self.program.async_local_deadline_for(&worker.key).is_some()
+        {
+            return typed_local_deadline::targets(self.program, worker, plan);
         }
         if let Some(proof) = self.program.async_timer_observer_for(&worker.key) {
             return typed_timer::targets(self.program, worker, plan, proof);
