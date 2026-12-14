@@ -6,6 +6,6 @@
 
 ## 2. Evidence
 
-- [ ] 2.1 Verify two engines, repeated rebindings, error handling, failed reservation state and disposal with the current DLL.
-- [ ] 2.2 Verify the incompatible DLL reports version 2 and receives zero initialization calls.
-- [ ] 2.3 Validate the affected change and specification strictly.
+- [x] 2.1 Verify two engines, repeated rebindings, error handling, failed reservation state and disposal with the current DLL.
+- [x] 2.2 Verify the incompatible DLL reports version 2 and receives zero initialization calls.
+- [x] 2.3 Validate the affected change and specification strictly.
