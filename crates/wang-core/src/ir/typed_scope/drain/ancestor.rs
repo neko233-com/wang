@@ -2,6 +2,9 @@
 //! Establish its provenance before constructing a continuation. Only a
 //! real synchronous Join may inspect it, after the independent Ready.
 //! Scheduling still requires the current job and live parent identities.
+#[cfg(test)]
+mod tests;
+
 use super::handoff::*;
 use super::*;
 use crate::ast::{BinOp, UnOp};

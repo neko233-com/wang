@@ -1518,3 +1518,227 @@ fn unit_scope_failure_rejects_order_capacity_linkage_and_driver_substitution() {
         );
     }
 }
+
+const SCOPE_ANCESTOR: &str = include_str!("support/typed_unit_scope_ancestor.wang.txt");
+
+#[test]
+fn unit_scope_ancestor_keeps_one_wait_and_one_real_join_on_different_captures() {
+    let checked = check(SCOPE_ANCESTOR);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(
+            checked.is_err(),
+            "no synchronous fallback in the default dialect"
+        );
+        return;
+    }
+    let p = checked.unwrap();
+    let key = |name: &str| format!("m{}::{name}", p.entry);
+    let a = p.async_ancestor_for(&key("ancestor_parent")).unwrap();
+    assert!(a.matches(&p));
+    assert_eq!(a.driver_key(), key("exercise_ancestor"));
+    assert!(p.is_async_driver_call(a.driver_call(), p.entry, "exercise_ancestor"));
+    assert!(!p.is_async_driver_call(a.launch(), p.entry, "exercise_ancestor"));
+    assert!(p.async_ancestor_for(a.driver_key()).is_none());
+    assert_eq!(a.scope_key(), key("ancestor_parent"));
+    assert_eq!(a.child_key(), key("constrained"));
+    assert_eq!(p.async_ancestor_for(a.child_key()), Some(a));
+    assert!(p.async_failure_for(a.scope_key()).is_none());
+    assert!(p.async_drain_for(a.child_key()).is_none());
+    assert!(p.async_scope_parent(a.scope_key()).is_none());
+    let sites = [
+        a.launch(),
+        a.self_send(),
+        a.self_receive(),
+        a.send(),
+        a.start(),
+        a.receive(),
+        a.join(),
+        a.answer_receive(),
+    ];
+    assert!(sites
+        .iter()
+        .enumerate()
+        .all(|(i, id)| !sites[..i].contains(id)));
+    for id in 0..p.resolutions.len() as ExprId {
+        assert_eq!(p.async_ancestor_site(id), sites.contains(&id).then_some(a));
+    }
+    let launch = p.async_start(a.start()).unwrap();
+    assert_eq!(launch.target, a.child_key());
+    assert_eq!(launch.result, AsyncOutput::Unit);
+    let plan = p.continuation(a.child_key()).unwrap();
+    assert_eq!(
+        plan.slots,
+        [ResumeSlot::Task, ResumeSlot::Task, ResumeSlot::Channel]
+    );
+    assert_eq!(plan.packed_targets(), 0x30000);
+    assert_eq!(plan.packed_edges(), 0);
+    assert!(plan.spills.is_empty());
+    assert_eq!(plan.sites.len(), 1);
+    assert_eq!(plan.sites[0].task_slot, 0);
+    assert_eq!(plan.sites[0].edge, ResumeEdge::Stop);
+    let unit = plan.unit_site(ResumePc::FIRST).unwrap();
+    let worker = &p.functions[a.child_key()];
+    assert!(unit.matches(&p, worker, plan));
+    assert_eq!((unit.await_id, unit.operand), (a.await_id(), a.operand()));
+    assert_eq!(unit.binding, worker.params[0].0);
+    assert_ne!(a.await_id(), a.join());
+    let body = executable_body(&p, worker).unwrap().unwrap();
+    let Statement::Bind { init, .. } = &body.instructions[2].op else {
+        panic!()
+    };
+    assert_eq!(init.id, a.join());
+    assert!(matches!(&p.resolutions[init.id as usize], Res::Method {name} if name == "Join"));
+    let ExprKind::Call { callee, args } = &init.kind else {
+        panic!()
+    };
+    let ExprKind::Field { base, .. } = &callee.kind else {
+        panic!()
+    };
+    assert!(args.is_empty());
+    assert_eq!(base.id, a.join_receiver());
+    assert!(matches!(&base.kind, ExprKind::Ident(n) if n == &worker.params[1].0));
+
+    let shifted = SCOPE_ANCESTOR
+        .replace("exercise_ancestor", "drive")
+        .replace("ancestor_parent", "relay")
+        .replace("constrained", "observe")
+        .replace("let scope =", "Io.Println(\"launch\"); let scope =")
+        .replace("let child =", "Io.Println(\"sent\"); let child =");
+    let q = check(&shifted).unwrap();
+    let fresh = q.async_ancestor_for(&key("observe")).unwrap();
+    assert!(fresh.matches(&q));
+    assert_ne!(fresh.launch(), a.launch());
+    assert!(!a.matches(&q));
+    assert!(!a.matches(&check(SCOPE_DRAIN).unwrap()));
+}
+
+#[test]
+fn unit_scope_ancestor_rejects_only_proved_owner_await_at_exact_expression() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let typed = SCOPE_ANCESTOR.replace(
+        "let b = ancestor.Join();",
+        "let outcome_b = await ancestor; let b = match (outcome_b) { TaskOutcome.Ready() => true, TaskOutcome.Cancelled() => false, TaskOutcome.Failed() => false };",
+    );
+    let first = SCOPE_ANCESTOR.replace("await ready;", "await ancestor;");
+    for (source, expression) in [
+        (typed.clone(), "await ancestor"),
+        (first, "await ancestor"),
+        (
+            format!("// 多字节前缀\n{}", typed.replace("ancestor", "owner")),
+            "await owner",
+        ),
+    ] {
+        let start = source.find(expression).unwrap();
+        let errors = check(&source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let diagnostic = &errors[0];
+        assert_eq!(
+            diagnostic.code.as_deref(),
+            Some("E_ASYNC_ANCESTOR"),
+            "{errors:?}"
+        );
+        let span = diagnostic.span.unwrap();
+        assert_eq!(span.start as usize, start);
+        assert_eq!(span.end as usize, start + expression.len());
+        let file = diagnostic.file.as_ref().unwrap();
+        assert_eq!(
+            &file.text[span.start as usize..span.end as usize],
+            expression
+        );
+    }
+    // The same operand spelling cannot establish ancestry if the owner
+    // was never put into the private channel.
+    let unproved = typed.replace("selves.Send(scope);", "selves.Send(stable);");
+    let errors = check(&unproved).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .all(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn unit_scope_ancestor_rejects_ambiguous_channels_wrong_join_and_forged_effects() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        (
+            "exercise_ancestor();",
+            "exercise_ancestor(); exercise_ancestor();",
+        ),
+        ("exercise_ancestor();", "Task.Launch(exercise_ancestor);"),
+        (
+            "fn main() {",
+            "fn helper() { let escaped = ancestor_parent; } fn main() {",
+        ),
+        (
+            "fn main() {",
+            "fn helper() { Task.Launch(main); } fn main() {",
+        ),
+        ("Task.LaunchScoped(", "Task.Launch("),
+        (
+            "selves: Channel<Task> = Channel.Create(1)",
+            "selves: Channel<Task> = Channel.Create(2)",
+        ),
+        (
+            "children: Channel<Task> = Channel.Create(1)",
+            "children: Channel<Task> = Channel.Create(2)",
+        ),
+        (
+            "answer: Channel<int> = Channel.Create(1)",
+            "answer: Channel<int> = Channel.Create(2)",
+        ),
+        (
+            "stable, selves, children, answer",
+            "stable, children, selves, answer",
+        ),
+        ("selves.Send(scope);", "children.Send(scope);"),
+        ("selves.Send(scope);", "selves.Send(stable);"),
+        ("selves.Send(scope);", "selves.Send(scope); selves.Close();"),
+        (
+            "let own = selves.Receive();",
+            "let own = children.Receive();",
+        ),
+        ("let own =", "var own ="),
+        ("ready, own, answer", "ready, ready, answer"),
+        ("ready, own, answer", "own, ready, answer"),
+        (
+            "let child = children.Receive();",
+            "let child = selves.Receive();",
+        ),
+        ("Assert(child.Join());", "Assert(scope.Join());"),
+        ("let b = ancestor.Join();", "let b = ready.Join();"),
+        ("let b = ancestor.Join();", "let b = ancestor.Await();"),
+        ("let b = ancestor.Join();", "let b = false;"),
+        (
+            "let b = ancestor.Join();",
+            "let b = ancestor.Join(); ancestor.Join();",
+        ),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        ("if a && !b", "if a || !b"),
+        ("if a && !b", "if a && b"),
+        ("answer.TrySend(1);", "answer.TrySend(0);"),
+        ("answer.TrySend(0);", "answer.TrySend(1);"),
+        (
+            "answer.TrySend(0);",
+            "answer.TrySend(0); answer.TrySend(0);",
+        ),
+    ] {
+        let source = SCOPE_ANCESTOR.replacen(old, new, 1);
+        assert_ne!(source, SCOPE_ANCESTOR);
+        let errors = check(&source).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN") && e.span.is_some()),
+            "{new}: {errors:?}"
+        );
+    }
+}
