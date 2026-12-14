@@ -1998,6 +1998,9 @@ struct FsTaskRec {
     FsResume *waiters;
 
     FsTaskRec *registry_next;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    struct FsSerial *serial; /* private only; the common resume frame stays unmodified */
+#endif
 };
 
 /* Blocking primitives return to generated cancellation checks. Never exit
@@ -2085,6 +2088,17 @@ static int fs_task_cancel_requested(FsTaskRec *t) {
 }
 
 /* Target terminal publication and the dormancy claim share this heap lock. */
+static void fs_resume_park_locked(FsResume *frame, FsTaskRec *target) {
+    frame->next = target->waiters;
+    frame->target_link = &target->waiters;
+    if (frame->next != 0) frame->next->target_link = &frame->next;
+    target->waiters = frame;
+    frame->next_dormant = fs_dormant_resumes;
+    frame->dormant_link = &fs_dormant_resumes;
+    if (frame->next_dormant != 0) frame->next_dormant->dormant_link = &frame->next_dormant;
+    fs_dormant_resumes = frame;
+}
+
 static void fs_resume_unindex(FsResume *frame) {
     *frame->dormant_link = frame->next_dormant;
     if (frame->next_dormant != 0) frame->next_dormant->dormant_link = frame->dormant_link;
@@ -2124,7 +2138,12 @@ static FsResumeDelivery fs_resume_terminal(const FsTaskRec *target) {
 /* Only the private child has pins. Both releases hold the heap gate, so
  * the losing side can never race a recycled record. */
 static void fs_release_i32(FsTaskRec *child) {
-    if (--child->i32_pins == 0) fs_free_unlocked(child);
+    if (--child->i32_pins == 0) {
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+        fs_free_unlocked(child->serial); /* leaf identity survives until the last pin */
+#endif
+        fs_free_unlocked(child);
+    }
 }
 
 static int fs_unit_alternating(fs_u64 targets) {
@@ -2132,7 +2151,14 @@ static int fs_unit_alternating(fs_u64 targets) {
 }
 static FsTaskRec *fs_resume_target(FsResume *frame);
 static int fs_counted_epoch(FsResume *f);
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+static int fs_serial_claim_locked(FsResume *frame, FsTaskRec *target);
+static void fs_serial_retire_locked(FsResume *frame, int failed, FsResume **ready);
+#endif
 static void fs_resume_claim(FsResume *frame, FsTaskRec *target) {
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    if (frame->task->serial && !fs_serial_claim_locked(frame, target)) return;
+#endif
     /* Both already-terminal and newly-published deliveries must belong
      * to the same selected epoch. Never project a mismatched terminal. */
     if (fs_unit_alternating(frame->targets) &&
@@ -2141,7 +2167,11 @@ static void fs_resume_claim(FsResume *frame, FsTaskRec *target) {
         return;
     }
     frame->delivery = fs_resume_terminal(target);
-    if (frame->targets != WANG_RESUME_PRODUCED_I32) return;
+    if (frame->targets != WANG_RESUME_PRODUCED_I32
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+        && !frame->task->serial
+#endif
+    ) return;
     /* Copy only the frozen payload, not a live reference. Publication and
      * registration on a terminal target use this exact same operation. */
     if (frame->delivery == FS_RESUME_COMPLETED) {
@@ -2564,6 +2594,9 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->deadline_reason = 0;
     t->root_deadline = 0;
     t->unit_observed = 0;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    t->serial = 0;
+#endif
     t->i32_pins = 0;
     t->i32_staged = 0;
     t->i32_value = 0;
@@ -2703,6 +2736,14 @@ fs_i64 wang_task_cancel(fs_i64 h);
  * delivery enters only the generated capture release block, never the body. */
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    if (task->serial) {
+        fs_heap_enter();
+        fs_serial_retire_locked(frame, failed, ready);
+        fs_heap_leave();
+        return;
+    }
+#endif
     int admitted = frame->admitted;
     fs_i64 wake = 0;
     FsChan *missing = task->scope_phase == FS_SELECT_CHILD ? fs_chan(frame->slots[3]) : 0;
@@ -2881,14 +2922,7 @@ static int fs_resume_arm(FsResume *frame, FsResume **ready) {
         frame->next = *ready;
         *ready = frame;
     } else {
-        frame->next = target->waiters;
-        frame->target_link = &target->waiters;
-        if (frame->next != 0) frame->next->target_link = &frame->next;
-        target->waiters = frame;
-        frame->next_dormant = fs_dormant_resumes;
-        frame->dormant_link = &fs_dormant_resumes;
-        if (frame->next_dormant != 0) frame->next_dormant->dormant_link = &frame->next_dormant;
-        fs_dormant_resumes = frame;
+        fs_resume_park_locked(frame, target);
     }
     return 1;
 }
@@ -3112,9 +3146,16 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     }
 }
 
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+#include "serial_i32_fs.inc"
+#endif
+
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
+#if defined(WANG_PRIVATE_SERIAL_I32_V1)
+    if (task->serial) return fs_serial_worker(frame);
+#endif
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
     int start = frame->pc == 0 && fs_produces_deadline(frame->targets);
     int typed = frame->targets == WANG_RESUME_PRODUCED_I32;
