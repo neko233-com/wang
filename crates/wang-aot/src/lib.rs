@@ -46,32 +46,17 @@ const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");
 
 /// Why a native `build-bin` build failed.
 ///
-/// The CLI uses [`AotError::is_degradable_to_vm`] to decide whether the
-/// zero-toolchain interpreter bundle may be produced. Classification is
-/// structural; callers MUST NOT guess it from error text.
+/// Classification is structural; callers must not guess it from error text.
+/// Native builds never fall back to an interpreter bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AotErrorKind {
     /// The source uses a language feature the native backend cannot compile.
-    ///
-    /// NOT degradable: the gap is real and hiding it behind an interpreter
-    /// bundle would mask a native-backend limitation. The CLI must surface
-    /// this error; an explicit `--vm` flag chosen before the build may
-    /// still produce a VM bundle.
     UnsupportedFeature,
     /// No C compiler / linker / MSVC environment could be located.
-    ///
-    /// Degradable: the VM bundle embeds the interpreter and needs no host
-    /// toolchain at all.
     ToolchainMissing,
     /// The toolchain was found, but the compile/link command failed.
-    ///
-    /// Degradable; the CLI should still forward the toolchain stderr.
     ToolchainFailure,
     /// Failure inside wang's own in-tree linker / artifact writer.
-    ///
-    /// NOT degradable: this is an unfinished piece or a bug in wang, not a
-    /// missing host toolchain. Falling back to a VM bundle would hide the
-    /// defect, so the CLI must surface it loudly.
     LinkerInternal,
     /// Invalid target, bad configuration, or unrelated I/O failure.
     Config,
@@ -135,13 +120,6 @@ impl AotError {
         self.suggestion.as_deref()
     }
 
-    /// Whether the CLI may fall back to the zero-toolchain VM bundle.
-    ///
-    /// Only toolchain problems are degradable; an unsupported language
-    /// feature or a configuration error must fail the native build loudly.
-    pub fn is_degradable_to_vm(&self) -> bool {
-        matches!(self.kind, AotErrorKind::ToolchainMissing | AotErrorKind::ToolchainFailure)
-    }
 }
 
 impl fmt::Display for AotError {

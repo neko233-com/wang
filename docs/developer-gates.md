@@ -98,7 +98,7 @@ cargo test
 
 - **可观测性**：`wang pprof <file> --json` 输出 `wang-pprof/1`；profiler sink 需跨 worker 聚合（单 Vm 隔离会丢 worker 帧）。AOT 产物目前无插桩（`[blocked]`），接入点设计见 `docs/observability.md`。
 - **Rust fmt / clippy 当前非门禁**：`cargo fmt --all --check` 当前失败，源码尚未 rustfmt 化；不得在文档或 CI 中声称 `cargo fmt` 通过。Wang 源码格式化命令统一为 `wang format`，已实现且 `wang format . --check` 通过；禁止新增 `fmt` 子命令或 `[tasks.fmt]`。后续计划：先补 Rust 格式化并单独提交一次纯格式改动，再将 `cargo fmt --all --check` 与 `cargo clippy --workspace -- -D warnings` 收紧为门禁。
-- `build` 与 `build-bin --backend native` 必须严格编译。只有显式 `build-bin --backend auto`（或该子命令默认策略）可对工具链缺失作有提示的回退；不支持的语言特性仍应失败。
+- `build`、`build-bin` 与 `build-bin --backend native` 均须严格原生编译。构建失败不能生成 VM 包；只有显式选择 VM 才能打包解释器。
 
 - **正式 AOT 门禁**：`wang build <file>` 与 `wang build-bin <file> --backend native` 使用同一严格原生路径。运行 `pwsh -NoProfile -File scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe`，同时比对输出、日志和协程事件。宿主集成单独验证，不以普通可执行文件代替。Windows 诊断和展示路径须规范化，保留 UNC。
 

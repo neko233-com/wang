@@ -57,7 +57,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 3. **注解是元数据，不是宏。** `@name(key = value)` 可标 class / field / method / global；`reflect.*` 读取。不做编译期代码生成。
 4. **开放 Git 依赖，不需要私人 registry。** 依赖就是机器能访问的 Git 仓库：公网 GitHub、内网 GitLab、Gitea、本地 path 都行；支持 tag / branch / path。
 5. **多后端，一套语义。** 解释器是基准；AOT 与 Wasm 必须对齐。差异是 bug，不是“后端特性”。
-6. **平台边界必须显式。** 原生后端不支持的语言特性直接报错。只有符合条件的工具链故障，才能让 `build-bin --backend auto` 在输出诊断后切换到 VM 包。
+6. **平台边界必须显式。** 原生后端不支持的语言特性直接报错。原生构建失败不生成 VM 包；需要解释器包时显式使用 `build-bin --backend vm`。
 7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
 8. **不要隐藏 GC 停顿。** 当前仅引用计数，无 tracing/循环收集器；环引用为设计内泄漏。长期向值类型、所有权/借用、arena 收敛。
 
@@ -600,7 +600,7 @@ wang capabilities --json
 | `wang check [PATH]` | 解析 + 类型检查 | `[implemented]` |
 | `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib`、`--all` 工作区成员 | `[implemented]`（wasm `[experimental]`） |
-| `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend auto\|native\|vm`、`--no-plugins`、`--target <triple>` | `[implemented: 核心子集]` |
+| `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend native\|vm`、`--no-plugins`、`--target <triple>` | `[implemented: 核心子集]` |
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |

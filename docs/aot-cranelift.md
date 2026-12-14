@@ -6,7 +6,7 @@
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。
 
-> 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend auto|native|vm` 选择，默认 `auto`。
+> 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend native|vm` 选择，默认 `native`。
 >
 > `wang build` 与 `wang build --target native` 的 server/app 模式只走 Cranelift，不走 `auto` 降级。旧源码导出已删除，见[迁移说明及 BlackEngine 风险](aot.md#consumers)。
 
@@ -20,13 +20,9 @@
 | 语言覆盖 | 本文 3.1 子集；3.2 特性构建期报错 | 完整语言面（与解释器一致） |
 | 性能定位 | 接近原生；无解释器分派与堆值装箱成本 | 解释器级别；启动与内存成本等于运行时本身 |
 | 产物体积（本机 debug，hello，见 §7） | 0.14 MB（`--no-plugins`）/ 8.91 MB（内嵌宿主） | 25.48 MB（内嵌整个 debug 运行时） |
-| 失败语义 | 见 §3.2 与 §8：错误结构化分类；只有工具链问题允许降级，特性缺失/配置错误必须显式失败 | 不触发原生代码生成；打包失败按 IO/归档错误上报 |
+| 失败语义 | 见 §3.2 与 §8：错误结构化分类；所有原生错误均显式失败 | 不触发原生代码生成；打包失败按 IO/归档错误上报 |
 
-**禁止静默降级**：native 失败后不会偷偷换成 vm bundle。CLI 依据 `wang_aot::AotError::is_degradable_to_vm()` 判定：
-
-- `auto`：仅当错误属于工具链缺失/工具链执行失败时，才提示并降级到 vm bundle；特性缺失、目标无效、配置错误直接失败。
-- `native`：native 失败一律显式报错，不降级。
-- `vm`：跳过 native，直接打 bundle。
+**禁止自动降级**：`native` 路径失败即报错，不生成 VM 包。`vm` 路径不尝试原生编译，直接打 bundle。`--vm` 是不能与 `--backend` 同用的显式简写；`--runtime` 仅能指定已显式选择的 VM 运行时。
 
 ## 1. 为什么单独写 Cranelift 后端
 
@@ -103,18 +99,9 @@ AOT（Cranelift）后端走 bump arena / 所有权模型，**没有可达性追�
 
 遇到不支持的特性时，native 后端在构建期返回 `UnsupportedFeature` 错误（消息形如 `AOT does not support ...`）。这类错误**不可降级**：CLI 不会把它藏进 VM bundle，直接失败；要跑该程序需显式 `--backend vm`，或用 `wang run` 解释执行。`--target` 交叉构建失败同样直接上报。
 
-### 3.3 错误分类（供 CLI 判定是否降级）
+### 3.3 原生构建错误分类
 
-`wang_aot::build_bin` 返回 [`AotError`](../crates/wang-aot/src/lib.rs)，结构化分类，不靠匹配错误字符串：
-
-| `AotErrorKind` | 含义 | 可降级到 vm bundle | 附带修复建议 |
-|---|---|---|---|
-| `UnsupportedFeature` | 源码用了 native 后端不支持的语言特性 | 否 | 无 |
-| `ToolchainMissing` | 找不到 C 编译器 / 链接器 / MSVC 环境 | 是 | 有（安装命令或环境变量设置） |
-| `ToolchainFailure` | 工具链已找到，但编译/链接命令失败 | 是 | 转发工具链 stderr |
-| `Config` | 目标三元组非法、路径/IO 等配置问题 | 否 | 无 |
-
-判定方法：`error.is_degradable_to_vm()`；取分类：`error.kind()`；取可执行建议：`error.suggestion()`。CLI 侧禁止再用错误文本猜分类（旧的字符串匹配 `aot_error_kind` 已废弃）。
+`wang_aot::build_bin` 返回结构化 `AotError`。调用方使用 `kind()` 区分缺少工具链、工具链失败、不支持的语言特性、内部链接器失败和配置错误，不按错误文本猜测。原生构建一律失败，不改用解释器。工具链建议随错误显示。
 
 ### 3.4 模块裁剪（`--prune` 与 `[modules].deny`）
 

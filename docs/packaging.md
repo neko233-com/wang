@@ -20,8 +20,8 @@ wang build-lib .              -o build/app.wanglib
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
-`wang.pack.json`. It has two backends, selected by `--backend auto|native|vm`
-(default `auto`):
+`wang.pack.json`. It has two backends, selected by `--backend native|vm`
+(default `native`):
 
 - **native** — Cranelift AOT object + native link (`target: "bin-aot"`).
   Windows x64 can use the in-tree PE linker. Other targets need a suitable toolchain.
@@ -34,13 +34,7 @@ evidence of working hot reload. `wang build --mode lib` writes a `.wanglib`.
 
 ### Backend failure semantics
 
-`build-bin` MUST NOT silently degrade from native to the vm bundle. The native
-backend returns a typed `AotError`; only `ToolchainMissing` /
-`ToolchainFailure` are degradable. An `UnsupportedFeature` or `Config` error
-fails the build loudly. `--backend native` never degrades; `--backend vm`
-skips native entirely. In `auto` mode a toolchain problem may fall back to
-the vm bundle, with the reason printed on stderr. See
-[`aot-cranelift.md`](aot-cranelift.md) §0 and §3.3.
+Native builds fail on any compiler, linker or configuration error. They never produce an interpreter bundle. Select `--backend vm` (or `--vm`) explicitly for VM packaging. `--runtime` only applies to an explicitly selected VM bundle. See [AOT error categories](aot-cranelift.md).
 
 Every native or wasm build writes `wang.pack.json` next to the artifact:
 

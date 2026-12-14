@@ -122,11 +122,11 @@ enum Command {
         /// by `build-lib` or `build --mode lib`).
         #[arg(long, default_value = "server")]
         mode: String,
-        /// Runtime executable to wrap. Defaults to the running wang binary.
+        /// VM runtime executable to wrap. Defaults to the running wang binary.
         #[arg(long)]
         runtime: Option<PathBuf>,
-        /// Keep the legacy VM bundle (runtime + embedded `.wanglib`).
-        #[arg(long)]
+        /// Explicit shorthand for --backend vm.
+        #[arg(long, conflicts_with = "backend")]
         vm: bool,
         /// Compile without the hot-plugin host for maximum AOT performance.
         #[arg(long)]
@@ -134,11 +134,9 @@ enum Command {
         /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
         #[arg(long)]
         target: Option<String>,
-        /// Backend selection: `auto` (try native AOT, fall back to the vm
-        /// bundle), `native` (AOT only, fail on unavailable), `vm` (bundle
-        /// the runtime plus `.wanglib` payload directly).
-        #[arg(long, default_value = "auto")]
-        backend: String,
+        /// Select native (default, no fallback) or vm (interpreter bundle).
+        #[arg(long)]
+        backend: Option<String>,
         /// Disable Cranelift optimizations for faster compilation (slower runtime).
         #[arg(long)]
         fast_compile: bool,
@@ -422,7 +420,7 @@ fn main() {
             vm,
             !no_plugins,
             target.as_deref(),
-            &backend,
+            backend.as_deref(),
             fast_compile,
             &prune,
             profile.as_deref(),
@@ -1245,12 +1243,20 @@ fn cmd_build_bin(
     vm: bool,
     plugins: bool,
     target: Option<&str>,
-    backend: &str,
+    backend: Option<&str>,
     fast_compile: bool,
     prune: &[String],
     module_profile: Option<&str>,
 ) -> Result<(), String> {
-    if !prune.is_empty() && (vm || runtime.is_some() || backend.eq_ignore_ascii_case("vm")) {
+    let backend = backend.unwrap_or(if vm { "vm" } else { "native" });
+    let use_bundle = if backend.eq_ignore_ascii_case("vm") {
+        true
+    } else if backend.eq_ignore_ascii_case("native") {
+        false
+    } else {
+        return Err(format!("unknown build-bin backend `{backend}`; use native or vm"));
+    };
+    if !prune.is_empty() && (use_bundle || runtime.is_some()) {
         return Err("`--prune` requires the native backend; VM bundles cannot be trimmed".into());
     }
     if prune.iter().any(|name| name.trim().is_empty()) {
@@ -1264,6 +1270,12 @@ fn cmd_build_bin(
         );
     }
     validate_binary_mode(&mode)?;
+    if runtime.is_some() && !use_bundle {
+        return Err("`--runtime` requires an explicit VM bundle (`--backend vm` or `--vm`)".into());
+    }
+    if use_bundle && target.is_some() {
+        return Err("`--target` requires the native backend; VM bundles are host-only".into());
+    }
     let project = Project::discover(path)?;
     with_lifecycle(&project, || {
         cmd_build_bin_inner(
@@ -1271,10 +1283,9 @@ fn cmd_build_bin(
             out,
             &mode,
             runtime,
-            vm,
+            use_bundle,
             plugins,
             target,
-            backend,
             fast_compile,
             prune,
             module_profile,
@@ -1287,33 +1298,19 @@ fn cmd_build_bin_inner(
     out: Option<&Path>,
     mode: &str,
     runtime: Option<&Path>,
-    vm: bool,
+    use_bundle: bool,
     plugins: bool,
     target: Option<&str>,
-    backend: &str,
     fast_compile: bool,
     prune: &[String],
     module_profile: Option<&str>,
 ) -> Result<(), String> {
-    let backend = backend.to_ascii_lowercase();
-    if !matches!(backend.as_str(), "auto" | "native" | "vm") {
-        return Err(format!(
-            "unknown build-bin backend `{backend}`; use auto, native or vm"
-        ));
-    }
     let timing = std::env::var("WANG_AOT_TIMING").is_ok();
     let t0 = std::time::Instant::now();
     let mut build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
     build.prune_modules(&prune.iter().map(|name| name.trim().to_owned()).collect());
     if timing { eprintln!("[timing] front-end={:?}", t0.elapsed()); }
     let t1 = std::time::Instant::now();
-    if vm && target.is_some() {
-        return Err("`--target` requires the AOT path; `--vm` bundles are host-only".to_string());
-    }
-    let mut use_bundle = vm || runtime.is_some() || backend == "vm";
-    if use_bundle && target.is_some() {
-        return Err("`--target` requires the AOT path; self-contained bundles are host-only".to_string());
-    }
     if !use_bundle {
         match wang_aot::build_bin_with_plan(&build, out, plugins, target, fast_compile) {
             Ok(product) => {
@@ -1340,26 +1337,9 @@ fn cmd_build_bin_inner(
                         "AOT cannot build this program for the requested target: {error}"
                     ));
                 }
-                if backend == "native" {
-                    let mut message = format!("native AOT backend failed: {error}");
-                    if let Some(suggestion) = error.suggestion() {
-                        message.push_str(&format!("\n  suggestion: {suggestion}"));
-                    }
-                    message.push_str(
-                        "\n  hint: re-run with `--backend auto` to fall back to the vm \
-                         bundle, or `--backend vm` to bundle directly",
-                    );
-                    return Err(message);
-                }
-                // Only toolchain problems are degradable; an unsupported
-                // feature or config error must surface loudly instead of
-                // being hidden behind an interpreter bundle.
-                if !error.is_degradable_to_vm() {
-                    return Err(format!("native AOT backend failed: {error}"));
-                }
-                eprintln!("[wang] build-bin: native AOT unavailable: {error}");
-                eprintln!("[wang] build-bin: falling back to the vm bundle backend");
-                use_bundle = true;
+                return Err(format!(
+                    "native AOT backend failed: {error}\n  hint: use `--backend vm` only if you want an interpreter bundle"
+                ));
             }
         }
     }
@@ -1441,7 +1421,7 @@ fn cmd_build_inner(
     validate_binary_mode(&mode)?;
     match target {
         "native" => cmd_build_bin_inner(
-            path, out, &mode, None, false, plugins, None, "native", false, &[], module_profile,
+            path, out, &mode, None, false, plugins, None, false, &[], module_profile,
         ),
         "wasm" | "web" => {
             let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;

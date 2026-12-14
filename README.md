@@ -57,7 +57,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 3. **Annotations are metadata, not macros.** `@name(key = value)` can decorate classes, fields, methods, and globals; `reflect.*` reads the metadata. No compile-time code generation.
 4. **Open Git dependencies, no private registry required.** A dependency is any Git repository reachable by the machine: public GitHub, internal GitLab, Gitea, or a local path. Tags, branches, and paths are supported.
 5. **Multiple execution backends, one semantics.** The interpreter is the reference. AOT and Wasm must match it; differences are bugs, not “backend-specific behavior”.
-6. **Explicit platform boundaries.** Unsupported language features fail the build. Only eligible toolchain errors can trigger a VM bundle in `build-bin --backend auto`, with a diagnostic on stderr.
+6. **Explicit platform boundaries.** Unsupported language features fail the build. Native build failures never produce VM bundles. Use `build-bin --backend vm` explicitly when you want an interpreter bundle.
 7. **Small binaries matter.** The release CLI has an 8 MiB budget. Game clients and backend sidecars should not pay for a browser-sized runtime.
 8. **No hidden GC pauses.** The current runtime is reference counted only, with no tracing or cycle collector; reference cycles are a documented leak. The long-term direction is value types, ownership/borrowing, and arenas where possible.
 
@@ -618,7 +618,7 @@ Use the type key, not the display name, to distinguish same-named declarations i
 | `wang format [PATH]` | conservative formatter; `--check` | `[implemented]` |
 | `wang editor --offset N [--rename NAME]` | read source on stdin, locate a symbol or validate a local rename using UTF-16 offsets | `[partial]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib`, `--all` workspace members | `[implemented]` (wasm `[experimental]`) |
-| `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>` | `[implemented: core subset]` |
+| `wang build-bin [PATH]` | Cranelift AOT binary; `--backend native\|vm`, `--no-plugins`, `--target <triple>` | `[implemented: core subset]` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |

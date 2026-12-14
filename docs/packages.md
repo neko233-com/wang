@@ -260,7 +260,7 @@ wang clean
 |---|---|---|
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
-| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend auto\|native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
+| `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
 | `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH] [--all]` | 默认 `--target native` 强制 Cranelift，`--all` 遍历工作区成员并汇总 | native `[partial]`；wasm `[experimental]`，见 §8 |
 | `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
@@ -301,7 +301,7 @@ wang build-bin examples/hello.wang -o build\gateway --no-plugins
 wang build-bin examples/tour.wang -o build\vm --vm
 ```
 
-后端选择 `--backend auto|native|vm`（默认 `auto`）：`auto` 先试原生 AOT，工具链类失败才降级 VM 包并打印 `[wang] build-bin: native AOT unavailable: ...` 与 `[wang] build-bin: falling back to the vm bundle backend`；`native` 失败即非 0 退出并附修复建议；`vm` 直出解释器包。不支持的语言特性与配置错误不降级，显式报错。详见 [`./project.md`](./project.md) §4。
+后端选择 `--backend native|vm`，默认严格原生。任何原生构建错误都以非零退出，不生成 VM 包。VM 必须显式选择，详见 [工程约定](project.md#4-build-bin-后端选择-implemented-core-subset)。
 
 交叉编译：
 

@@ -346,16 +346,22 @@ pub class Hidden { name: string; }
     assert_eq!(report["reflection"]["table_bytes"], 0);
     assert_import(report, "hidden.wang", None, false);
 
-    let build = |backend: &str| wang().current_dir(dir)
-        .args(["build-bin", "main.wang", "--backend", backend, "--no-plugins",
-               "--prune=hidden", "-o", "trim"]).output().unwrap();
+    let build = |backend: &str| {
+        let mut command = wang();
+        command.current_dir(dir)
+            .args(["build-bin", "main.wang", "--no-plugins", "--prune=hidden", "-o", "trim"]);
+        if backend == "native" {
+            command.args(["--backend", backend]);
+        }
+        command.output().unwrap()
+    };
     for body in [
         r#"Io.Println(Reflect.Get("fn:action", "unused", "value"));"#,
         r#"let key = "anything"; Io.Println(Reflect.Has(key, "route"));"#,
         r#"Reflect.New("Hidden");"#,
     ] {
         app(body);
-        for backend in ["native", "auto"] {
+        for backend in ["native", "default"] {
             let rejected = build(backend);
             assert!(!rejected.status.success(), "{body} {backend}");
             let message = String::from_utf8_lossy(&rejected.stderr);
@@ -1495,12 +1501,12 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
 }
 
 #[test]
-fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
+fn build_bin_unsupported_feature_fails_in_default_and_explicit_native() {
     // Probe selection: the native AOT backend has no reflection runtime, so
     // `reflect.new` (which needs reflected type metadata to construct an
     // object at runtime) has no Cranelift lowering. It is a stable
-    // unsupported feature: it must fail loudly under `--backend native` and
-    // `--backend auto` instead of being silently hidden behind a VM bundle.
+    // unsupported feature: both the default and explicit native build
+    // must report the error without producing a VM bundle.
     // (Earlier probes `class` instances and `math.pow` are now lowered and
     // were swapped out once implemented; do not leave a feature unimplemented
     // just to keep this probe green.)
@@ -1511,17 +1517,14 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
         "fn main() {\n    let p = Reflect.New(\"ReflectProbe\");\n    Io.Println(p);\n}\n",
     )
     .expect("write unsupported source");
-    for backend in ["native", "auto"] {
+    for backend in ["native", "default"] {
         let out_dir = dir.join(format!("out-{backend}"));
-        let build = wang()
-            .arg("build-bin")
-            .arg(&source)
-            .arg("-o")
-            .arg(&out_dir)
-            .arg("--backend")
-            .arg(backend)
-            .output()
-            .expect("run wang build-bin");
+        let mut command = wang();
+        command.arg("build-bin").arg(&source).arg("-o").arg(&out_dir);
+        if backend == "native" {
+            command.args(["--backend", backend]);
+        }
+        let build = command.output().expect("run wang build-bin");
         assert!(
             !build.status.success(),
             "unsupported feature must fail loudly under {backend}"
@@ -1529,6 +1532,7 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert!(stderr.contains("native AOT backend failed"), "{stderr}");
         assert!(stderr.contains("does not support"), "{stderr}");
+        assert!(!out_dir.join("wang.pack.json").exists());
     }
     // The explicit vm backend still bundles the interpreter directly.
     let vm_source = dir.join("vm.wang");
@@ -1560,6 +1564,25 @@ fn build_bin_unsupported_feature_fails_loudly_in_native_and_auto() {
     let run = Command::new(&exe).output().expect("run vm bundle");
     assert!(run.status.success(), "{:?}", run);
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_bin_rejects_implicit_vm_and_retired_backend_options() {
+    let dir = scratch("build-bin-strict-options");
+    for (args, expected) in [
+        (&["build-bin", "--backend", "auto"][..], "use native or vm"),
+        (&["build-bin", "--runtime", "ignored"][..], "requires an explicit VM bundle"),
+        (&["build-bin", "--backend", "native", "--vm"][..], "cannot be used"),
+        (&["build-bin", "--backend", "vm", "--target", "abc"][..], "VM bundles are host-only"),
+        (&["build-bin", "--emit-cpp"][..], "unexpected argument"),
+        (&["build-cpp"][..], "unrecognized subcommand"),
+    ] {
+        let result = wang().current_dir(&dir).args(args).output().unwrap();
+        assert!(!result.status.success(), "{args:?}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected), "{args:?}: {result:?}");
+        assert!(!dir.join("build").exists(), "{args:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

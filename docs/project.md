@@ -122,19 +122,9 @@ wang run             # 解释执行入口
 
 ## 4. `build-bin` 后端选择 `[implemented: core subset]`
 
-`wang build-bin` 新增 `--backend auto|native|vm`，默认 `auto`；旧的 `--vm` 标志保留，等价于 `--backend vm`。
+`wang build-bin` 默认使用 Cranelift。`--backend native` 与默认行为相同，所有原生错误均导致非零退出，不会产生 VM 包。需要解释器包时选择 `--backend vm` 或其显式简写 `--vm`，两者不能同时写。`--runtime` 只在显式 VM 模式可用；`--target` 和 `--prune` 只面向原生构建。
 
-| 后端 | 行为 |
-|---|---|
-| `auto` | 先试原生 AOT（`wang_aot::build_bin`）；失败时先打印 `[wang] build-bin: native AOT unavailable: <原因>`，再打印 `[wang] build-bin: falling back to the vm bundle backend`，然后走 VM 包 |
-| `native` | 只走原生 AOT；失败即非 0 退出，错误附带可执行修复建议（含 AOT 报告的 suggestion），不降级 |
-| `vm` | 直接打包运行时 + `.wanglib` 负载，不尝试 AOT |
-
-错误分类以 `wang-aot` 的类型化 `AotError` 为准（`kind()` / `is_degradable_to_vm()`）：
-
-- 仅工具链类问题（`ToolchainMissing` / `ToolchainFailure`）允许在 `auto` 下降级到 VM 包。
-- 不支持的语言特性（`UnsupportedFeature`）与配置错误（`Config`）**不降级**：`auto` 与 `native` 一样显式报错，避免用解释器包掩盖原生后端缺口。
-- `--target` 交叉编译仍只走 AOT 路径；bundle 产物仅限本机。
+从 `--backend auto` 迁移时需明确选择原生或解释器包。用 `wang.pack.json` 的 `target` 区分 `bin-aot` 与 `bin`。
 
 ## 5. 模块能力开关 `[modules]`（check 拒绝 + VM 装载回查 + native AOT 裁剪已落地）
 

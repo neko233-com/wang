@@ -29,6 +29,8 @@
 
 ### 当前已接入的验证范围（不代替整项签收）
 
+- **构建入口**：默认严格 Cranelift；移除 auto 回退，VM 仅显式选择。[Windows 本地验证](openspec/changes/strict-native-build-bin/verification.md) 不代表移动端或 BlackEngine 已迁移。
+
 [2026-12-14 本地验收记录](docs/validation/foundation-69a39d0.md)：只对候选 `69a39d0` 及所列平台有效。全仓逐项身份比对不等于 G1 中所有能力都已有正反例。
 
 - **F1 / B02 / F5**：共享一元、普通二元、布尔短路、转换、同步 await 和 SIMD 指令；整数常量折叠与执行共用回绕规则。[边界回归](tests/typed-operators.test.wang)。语句控制流、一般调用和异常清理仍未统一为可执行 IR。

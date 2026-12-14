@@ -9,7 +9,7 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 | 内嵌解释器的可执行程序 | `wang build-bin <path> --backend vm`，不是原生编译 |
 | 供兼容宿主解释执行的源码归档 | `wang build-lib <path> -o build/app.wanglib`，不是目标文件或静态库 |
 
-原生验收须确认 `wang.pack.json` 的 `target` 为 `bin-aot`，运行该目录下的新产物，与 `wang run` 对照输出、退出码及必要的副作用。`build-bin` 默认的 `auto` 在部分工具链错误时可退回 VM，不能凭命令成功认定原生构建通过。语言特性不支持时构建失败。详见 [Cranelift 支持范围与插件边界](aot-cranelift.md)。
+原生验收须确认 `wang.pack.json` 的 `target` 为 `bin-aot`，运行该目录下的新产物，与 `wang run` 对照输出、退出码及必要的副作用。`build-bin` 默认严格原生；任何原生错误都不会退回 VM。旧 `--backend auto` 调用须改为默认原生、显式 `--backend native` 或显式 `--backend vm`。详见 [Cranelift 支持范围与插件边界](aot-cranelift.md)。
 
 <a id="consumers"></a>
 

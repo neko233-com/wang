@@ -39,7 +39,7 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 | `wang run [PATH]` | `-w/--watch`、`-- args...` | [implemented] | `cmd_run` 解释器执行；watch 进程内重载 |
 | `wang script` | `-e`、`-f`、`--each`、`--check`、`--profile`、`--error-format`、`-- args...` | [implemented] | 见 R9，独立语句入口与逐行模式 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
-| `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--backend auto\|native\|vm`、`--target`、`--runtime`、`--no-plugins`、`--prune` | [implemented] | `cmd_build_bin`；严格 native 调用 Cranelift，vm 生成自包含包。默认 auto 只有在工具链错误且没有指定目标或裁剪时才允许显式回退，语言特性缺失必须报错。 |
+| `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--backend native\|vm`、`--target`、`--runtime`、`--no-plugins`、`--prune` | [implemented] | `cmd_build_bin`；严格 native 调用 Cranelift，vm 生成自包含包。默认严格 native；包括工具链失败在内的任何原生错误均不得生成 VM 包。VM 仅能显式选择，`--runtime` 仅用于此模式。 |
 | `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios` | [implemented] | `cmd_build_lib` → `wanglib::pack_for` 产出带 target 头的 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
 | `wang build [PATH]` | `--target native\|wasm`、`-o`、`--mode server\|app\|lib`、`--all` | 原生 [implemented]，Wasm [experimental] | 原生程序使用严格 Cranelift，`--mode lib` 等价 `build-lib`；见[构建模式](../build-profiles/spec.md)。 |
 | `wang test [PATH] [FILTER]` | `-j/--jobs`（默认 4）、`-v` | [partial] | 见 testing-runner R1–R4 |
