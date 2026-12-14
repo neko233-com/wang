@@ -38,6 +38,11 @@ impl Checker {
     pub(super) fn index_extensions(&mut self, module: usize, item: &Item) {
         match item {
             Item::Fn(decl) => {
+                if decl.params.iter().any(|p| p.mode == ParamMode::Take) {
+                    // An extension call cannot erase the transfer contract.
+                    // The signature checker diagnoses an explicit marker.
+                    return;
+                }
                 let mut markers = decl.annotations.iter().filter(|a| a.name == "extension");
                 let marker = markers.next();
                 if let Some(duplicate) = markers.next() {

@@ -57,6 +57,22 @@ impl Drop for Case {
 }
 
 #[test]
+fn symbols_expose_explicit_take_only_on_marked_functions() {
+    let case = Case::new(
+        "class Cell { v:int32; } fn marked(n:int32, take x:Cell, take y:Cell) {} \
+         fn ordinary(take:Cell) {} fn main() {}",
+    );
+    let doc = case.query(&["symbols", "main.wang"], true);
+    assert_eq!(doc["format"], "wang-symbols/1");
+    let symbols = doc["symbols"].as_array().unwrap();
+    let find = |name: &str| symbols.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(find("marked")["take_parameter_indices"], serde_json::json!([1, 2]));
+    for name in ["ordinary", "Cell"] {
+        assert!(find(name).get("take_parameter_indices").is_none());
+    }
+}
+
+#[test]
 fn concurrent_cases_have_exclusive_directories_at_the_same_clock_tick() {
     let cases = std::thread::scope(|scope| {
         (0..16)

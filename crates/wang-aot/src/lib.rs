@@ -1131,9 +1131,10 @@ impl<'a> AotCompiler<'a> {
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
             let sig = signature_for(&f, self)?;
+            let linkage = if f.take_params.is_empty() { Linkage::Export } else { Linkage::Local };
             let id = self
                 .module
-                .declare_function(&symbol_for(&f.key), Linkage::Export, &sig)
+                .declare_function(&symbol_for(&f.key), linkage, &sig)
                 .map_err(|e| format!("cannot declare AOT function `{}`: {}", f.key, e))?;
             self.funcs.insert(f.key.clone(), (id, sig));
         }
@@ -1514,9 +1515,10 @@ impl<'a> AotCompiler<'a> {
 
     fn fn_key_of(&self, expr: &Expr) -> Option<String> {
         match self.program.resolutions.get(expr.id as usize) {
-            Some(Res::Fn { module, name, .. }) | Some(Res::FnRef { module, name }) => {
+            Some(Res::Fn { module, name, take_params, .. }) if take_params.is_empty() => {
                 Some(format!("m{}::{}", module, name))
             }
+            Some(Res::FnRef { module, name }) => Some(format!("m{module}::{name}")),
             _ => None,
         }
     }
@@ -2588,8 +2590,18 @@ impl<'a> AotCompiler<'a> {
                     return Err(format!("AOT call arity mismatch for `{}`", key));
                 }
                 let mut values = Vec::with_capacity(arity);
-                for (operand, param) in plan.operands().zip(&sig.params) {
-                    values.push(self.emit_call_operand(builder, state, operand, param.value_type)?);
+                for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
+                    let value = self.emit_call_operand(builder, state, operand, param.value_type)?;
+                    if plan.takes_argument(i) {
+                        if let ExprKind::Ident(name) = &operand.kind {
+                            let variable = state.lookup(name)
+                                .ok_or_else(|| format!("invalid checked take local {name}"))?;
+                            // Only checked class handles reach take slots.
+                            let moved = builder.ins().iconst(types::I64, 0);
+                            builder.def_var(variable, moved);
+                        }
+                    }
+                    values.push(value);
                 }
                 let callee = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder.ins().call(callee, &values);
@@ -5506,6 +5518,21 @@ mod tests {
             name: "registers".into(),
             single_file: true,
         }
+    }
+
+    #[test]
+    fn take_functions_are_not_native_linkage_exports() {
+        let build = in_memory_build(r#"
+            class Cell { v: int32; }
+            pub fn Own(take x: Cell) -> int32 { return x.v; }
+            pub fn Read(v: int32) -> int32 { return v; }
+            fn main() { let x = new Cell {v: 1}; Io.Println(Read(Own(x))); }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let declarations = compiler.module.declarations();
+        assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Own"].0).linkage, Linkage::Local);
+        assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Read"].0).linkage, Linkage::Export);
+        assert!(compiler.compile().is_ok());
     }
 
     #[test]

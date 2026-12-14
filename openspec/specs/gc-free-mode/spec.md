@@ -18,7 +18,7 @@
 | N6-determinism | 每帧分配量可测、帧时间可预测 | [planned] |
 | N7-parity | 同源码在两种模式下行为一致（除分配策略） | [planned] |
 | N8-ownership | 单一所有者 + 借用默认的所有权模型（`--ownership`） | [partial]（v0：`E_MOVE_USE`） |
-| N9-clone-take | `clone` 显式深拷贝、`take` / `var` 参数修饰 | [planned] |
+| N9-clone-take | `clone` 显式深拷贝、`take` / `var` 参数修饰 | [partial]（直接调用的浅层具体类可显式 take；其余未实现） |
 
 ## 约束
 
@@ -51,4 +51,4 @@
 7. **opt-in**：默认模式（引用计数即时回收，无收集器）行为不变；`--ownership` 只做静态检查，不改变运行语义。
 
 证据：`crates/wang-core/src/ownership.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-状态：v0 `[implemented]`（E_MOVE_USE）；`take` / `var` / `clone` / `E_BORROW_ESCAPE` 为 `[planned]`。
+状态：局部 E_MOVE_USE 已实现；显式 take 与 E_BORROW_ESCAPE 仅支持限定类型及数据流，var 和 clone 未实现。

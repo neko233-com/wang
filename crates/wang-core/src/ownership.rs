@@ -15,6 +15,8 @@ use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
 mod borrowed;
+mod take;
+pub(crate) use take::check_explicit_take;
 
 /// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
@@ -27,6 +29,7 @@ pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 struct Binding {
     owning: bool,
     moved: bool,
+    take_eligible: bool,
     borrowed: bool,
 }
 
@@ -70,6 +73,7 @@ impl State {
                     .get_mut(name)
                     .expect("different bindings at ownership join");
                 to.moved |= from.moved;
+                to.take_eligible &= from.take_eligible;
                 to.owning |= from.owning;
                 to.borrowed |= from.borrowed;
             }
@@ -141,11 +145,13 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 );
             }
         }
-        for (name, ty) in &def.params {
+        for (i, (name, ty)) in def.params.iter().enumerate() {
+            let taken = def.take_params.binary_search(&i).is_ok();
             state.declare(
                 name,
                 Binding {
-                    borrowed: borrowed::is_reference_type(project, ty),
+                    borrowed: !taken && borrowed::is_reference_type(project, ty),
+                    owning: taken,
                     ..Binding::default()
                 },
             );
@@ -444,7 +450,7 @@ impl Analysis<'_> {
         Binding {
             owning: self.is_owning(expr),
             borrowed: borrowed::retains_input(self.project, state, expr),
-            moved: false,
+            ..Binding::default()
         }
     }
 

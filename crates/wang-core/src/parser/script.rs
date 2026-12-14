@@ -130,6 +130,7 @@ impl Parser {
         let named = |name| TypeRef::named(name, start);
         let mut params = vec![Param {
             name: "args".into(),
+            mode: ParamMode::Borrow,
             ty: TypeRef {
                 kind: TypeRefKind::Array(Box::new(named("string"))),
                 span: start,
@@ -139,6 +140,7 @@ impl Parser {
         if input == ScriptInput::Whole {
             params.push(Param {
                 name: "input".into(),
+                mode: ParamMode::Borrow,
                 ty: named("string"),
                 span: start,
             });
@@ -146,11 +148,13 @@ impl Parser {
         if input == ScriptInput::Lines {
             params.push(Param {
                 name: "line".into(),
+                mode: ParamMode::Borrow,
                 ty: named("string"),
                 span: start,
             });
             params.push(Param {
                 name: "lineNo".into(),
+                mode: ParamMode::Borrow,
                 ty: named("int"),
                 span: start,
             });

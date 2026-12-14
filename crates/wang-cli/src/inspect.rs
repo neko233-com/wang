@@ -124,6 +124,15 @@ fn symbols(p: &CheckedProject) -> Value {
     for g in p.globals.values() {
         add("global", &g.key, &g.name, Some(g.ty.key()), g.span);
     }
+    for row in &mut rows {
+        if row["kind"] == "fn" {
+            if let Some(f) = row["qualified_name"].as_str().and_then(|key| p.functions.get(key)) {
+                if !f.take_params.is_empty() {
+                    row["take_parameter_indices"] = json!(f.take_params.as_ref());
+                }
+            }
+        }
+    }
     rows.sort_by(|a, b| a["symbol_id"].as_str().cmp(&b["symbol_id"].as_str()));
     let modules: Vec<_> = p
         .modules

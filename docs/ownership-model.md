@@ -1,7 +1,7 @@
 # Wang 所有权模型（owned 模式，无 GC）
 
 > 状态：`[partial]`。静态检查 v0 已落地：`wang check <path> --ownership` 报 `E_MOVE_USE`（use-after-move），测试见 `crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-> 已实现可追踪的参数借用返回与显式存储检查。完整的借用逃逸、`take`/`clone` 语法及 owned 模式的 arena 仍未完成，见 `openspec/specs/gc-free-mode/spec.md`。
+> 已实现可追踪的借用返回与显式存储检查，以及[限定的显式转移](#显式-take-限定子集)。完整借用逃逸、`var`/`clone` 与 owned 模式 arena 未完成。
 > 目标：给游戏引擎与超高性能系统用，**没有 GC 停顿**，但比 Rust 心智负担低。
 
 ---
@@ -39,7 +39,7 @@ var state = new Ctx { n: 0 };   // 可变绑定
 ## 2. 五条规则（全部）
 
 1. **每个对象只有一个所有者。** `let b = a;` 把所有权从 `a` 移到 `b`，此后 `a` 失效。
-2. **参数默认借用，不转移。** `fn draw(s: Sprite)` 里 `s` 是只读视图；调用方仍然拥有它。要拿走，写 `fn consume(take s: Sprite)`（`[planned]` 语法）。
+2. **参数默认借用，不转移。** `fn draw(s: Sprite)` 里 `s` 是只读视图；调用方仍然拥有它。要拿走，写 `fn consume(take s: Sprite)`（仅支持下文限定子集）。
 3. **借用不跨语句。** 借来的东西不能存进字段、容器、闭包或返回值；编译器报 `E_BORROW_ESCAPE`。需要留下就转移所有权。
 4. **返回即转移。** `return local` 把所有权交给调用方，不需要任何标注。
 5. **arena 是作用域，不是堆。** `arena { ... }` 内分配的所有对象在块结束时整体释放（O(1) 指针回退），不能逃逸；要逃逸写 `escape(value)` 做一次深拷贝。
@@ -77,6 +77,25 @@ arena frame {
 Rust 里需要写 `fn tick<'a>(c: &'a Ctx)`，Wang 里什么都不用写。
 
 ---
+
+### 显式 take 限定子集
+
+```wang
+class Item { count: int32; }
+
+fn count_and_take(previous: int32, take item: Item) -> int32 {
+    return previous + item.count;
+}
+
+fn use_item() -> int32 {
+    let item = new Item { count: 21 };
+    return count_and_take(item.count, item);
+}
+```
+
+输入顺序重要：换成先取走 `item` 再去读它的字段会被普通检查拒绝。直接构造、刚由构造初始化且还没有暴露的局部值、以及同一直接调用链中的 take 形参可以转移。局部别名、把句柄交给未证明的普通调用、从全局或容器取得、或通过擦除类型取回的值，都不能作为这项证明。
+
+这是具体非泛型类的浅层转移，不改变垃圾回收或底层分配策略。类的字段限标量、枚举和字符串。方法、接口、扩展、任务、外部函数、函数值及宿主调用不是可转移入口。原生产物中的 take 函数只用作内部链接符号。语言模块可按公开可见性直接调用它。wang symbols --json 在这些函数行额外给出从 0 开始的 take_parameter_indices。没有显式 take 的程序不会改变语义；其他移动与借用规则仍由 `--ownership` 检查。
 
 ## 4. 诊断码
 

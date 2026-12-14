@@ -38,17 +38,20 @@ pub enum CallTarget<'a> {
 pub struct Call<'a> {
     pub target: CallTarget<'a>,
     args: &'a [Expr],
+    take_params: &'a [usize],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpawnTargetError {
     Extern,
     NotFreeFunction,
+    TakesOwnership,
 }
 
 impl SpawnTargetError {
     pub fn message(self) -> &'static str {
         match self {
+            Self::TakesOwnership => "spawn cannot call a function with take parameters",
             Self::Extern => "`wang func` cannot spawn an `extern fn`",
             Self::NotFreeFunction => "`wang func` currently supports free functions declared in Wang code",
         }
@@ -92,7 +95,11 @@ impl<'a> Call<'a> {
             },
             _ => return None,
         };
-        Some(Self { target, args })
+        let take_params = match resolution {
+            Res::Fn { take_params, .. } => take_params.as_ref(),
+            _ => &[],
+        };
+        Some(Self { target, args, take_params })
     }
 
     /// Explicit arguments, including source immediates for signature checks.
@@ -117,7 +124,19 @@ impl<'a> Call<'a> {
         receiver.into_iter().chain(args)
     }
 
+    /// Indices of formal arguments consumed at their evaluation turn.
+    pub fn takes_argument(self, index: usize) -> bool {
+        self.take_params.binary_search(&index).is_ok()
+    }
+
+    pub fn transfers(self) -> bool {
+        !self.take_params.is_empty()
+    }
+
     pub fn detached_target(self) -> Result<(usize, &'a str), SpawnTargetError> {
+        if self.transfers() {
+            return Err(SpawnTargetError::TakesOwnership);
+        }
         match self.target {
             CallTarget::Function { module, name, is_extern: false } => {
                 Ok((module, name))

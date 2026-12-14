@@ -1,0 +1,418 @@
+//! Mandatory proof for explicit take transfers; default parameter calls are unchanged.
+use super::{join_edge, Binding, Edges, State, E_MOVE_USE};
+use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
+use crate::checker::{CheckedProject, Res};
+use crate::ir::{
+    executable_body, Body, Call, ConstructorPlan, Jump, MatchPlan, PatternPlan, Place, Statement,
+    StoreValue,
+};
+use crate::{Diagnostic, SourceFile, Type};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+const E_TAKE_OWNER: &str = "E_TAKE_OWNER";
+const E_TAKE_SIGNATURE: &str = "E_TAKE_SIGNATURE";
+
+fn copy_field(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str | Type::Enum(_)
+    )
+}
+
+fn class_handle(project: &CheckedProject, ty: &Type) -> bool {
+    match ty {
+        Type::Struct(key) => project.structs.get(key).is_some_and(|def| {
+            !def.is_value
+                && def.type_params.is_empty()
+                && def.fields.iter().all(|(_, ty, _)| copy_field(ty))
+        }),
+        _ => false,
+    }
+}
+
+pub(crate) fn check_explicit_take(project: &CheckedProject) -> Vec<Diagnostic> {
+    if !project
+        .functions
+        .values()
+        .any(|def| !def.take_params.is_empty())
+    {
+        return Vec::new();
+    }
+    let mut keys: Vec<_> = project.functions.keys().collect();
+    keys.sort();
+    let mut diagnostics = Vec::new();
+    for key in keys {
+        let def = &project.functions[key];
+        let file = &project.modules[def.module].source;
+        for &i in def.take_params.iter() {
+            if let Some((name, ty)) = def.params.get(i) {
+                if !class_handle(project, ty) {
+                    diagnostics.push(Diagnostic::error_code(Some(file.clone()), def.span,
+                        E_TAKE_SIGNATURE, format!("take parameter {name} requires a concrete class with only scalar, enum or string fields")));
+                }
+            }
+        }
+        let body = match executable_body(project, def) {
+            Ok(Some(body)) => body,
+            Ok(None) => continue,
+            Err(err) => {
+                diagnostics.push(Diagnostic::error(
+                    Some(file.clone()),
+                    err.span,
+                    err.to_string(),
+                ));
+                continue;
+            }
+        };
+        let mut initial = State::default();
+        initial.enter_scope();
+        for (i, (name, ty)) in def.params.iter().enumerate() {
+            initial.declare(
+                name,
+                Binding {
+                    take_eligible: def.take_params.binary_search(&i).is_ok()
+                        && class_handle(project, ty),
+                    ..Binding::default()
+                },
+            );
+        }
+        Proof {
+            project,
+            file,
+            diagnostics: &mut diagnostics,
+            reported: HashSet::new(),
+        }
+        .block(body, initial, None);
+    }
+    diagnostics
+}
+
+struct Proof<'a> {
+    project: &'a CheckedProject,
+    file: &'a Arc<SourceFile>,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    reported: HashSet<(ExprId, &'static str)>,
+}
+
+impl Proof<'_> {
+    fn report(&mut self, expr: &Expr, code: &'static str, message: impl Into<String>) {
+        if self.reported.insert((expr.id, code)) {
+            self.diagnostics.push(Diagnostic::error_code(
+                Some(self.file.clone()),
+                expr.span,
+                code,
+                message,
+            ));
+        }
+    }
+
+    fn fresh(&self, expr: &Expr) -> bool {
+        matches!(expr.kind, ExprKind::StructLit { .. })
+            && self
+                .project
+                .types
+                .get(expr.id as usize)
+                .is_some_and(|ty| class_handle(self.project, ty))
+    }
+
+    fn block(&mut self, body: &Body, mut state: State, index: Option<&str>) -> Edges {
+        state.enter_scope();
+        if let Some(index) = index {
+            state.declare(index, Binding::default());
+        }
+        let mut flow = Edges::fallthrough(state);
+        for instr in &body.instructions {
+            let Some(state) = flow.next.take() else { break };
+            let mut step = self.statement(&instr.op, state);
+            for edge in [&mut step.breaks, &mut step.continues]
+                .into_iter()
+                .flatten()
+            {
+                edge.leave_scope();
+            }
+            flow.join(step);
+        }
+        if let Some(edge) = &mut flow.next {
+            edge.leave_scope();
+        }
+        flow
+    }
+
+    fn statement(&mut self, stmt: &Statement, mut state: State) -> Edges {
+        match stmt {
+            Statement::Bind { name, init } => {
+                self.expression(init, &mut state);
+                state.declare(
+                    name,
+                    Binding {
+                        take_eligible: self.fresh(init),
+                        ..Binding::default()
+                    },
+                );
+            }
+            Statement::Assign(store) => {
+                if let StoreValue::Compound { read, .. } = store.value_plan() {
+                    self.expression(read, &mut state);
+                }
+                self.expression(&store.rhs, &mut state);
+                match store.destination() {
+                    Place::Local(name) if matches!(store.value_plan(), StoreValue::Set(_)) => {
+                        if let Some(binding) = state.binding_mut(name) {
+                            *binding = Binding {
+                                take_eligible: self.fresh(&store.rhs),
+                                ..Binding::default()
+                            };
+                        }
+                    }
+                    Place::Field { base, .. } => self.inspect_base(base, &mut state),
+                    Place::Index { base, index } => {
+                        self.expression(base, &mut state);
+                        self.expression(index, &mut state);
+                    }
+                    Place::Local(_) | Place::Global { .. } => {}
+                }
+            }
+            Statement::Evaluate(expr) | Statement::Spawn(expr) => self.expression(expr, &mut state),
+            Statement::Scope(body) => return self.block(body, state, None),
+            Statement::Branch {
+                condition,
+                if_true,
+                if_false,
+            } => {
+                self.expression(condition, &mut state);
+                let mut result = self.block(if_true, state.clone(), None);
+                result.join(if let Some(other) = if_false {
+                    self.block(other, state, None)
+                } else {
+                    Edges::fallthrough(state)
+                });
+                return result;
+            }
+            Statement::While {
+                condition, body, ..
+            } => return self.loop_flow(body, Some(condition), None, state),
+            Statement::Range {
+                binding,
+                bounds,
+                body,
+                ..
+            } => {
+                self.expression(&bounds.start, &mut state);
+                self.expression(&bounds.end, &mut state);
+                return self.loop_flow(body, None, Some(binding), state);
+            }
+            Statement::Jump(Jump::Break(_)) => {
+                return Edges {
+                    breaks: Some(state),
+                    ..Edges::default()
+                }
+            }
+            Statement::Jump(Jump::Continue(_)) => {
+                return Edges {
+                    continues: Some(state),
+                    ..Edges::default()
+                }
+            }
+            Statement::Return(expr) => {
+                if let Some(expr) = expr {
+                    self.expression(expr, &mut state);
+                }
+                return Edges::default();
+            }
+        }
+        Edges::fallthrough(state)
+    }
+
+    fn loop_flow(
+        &mut self,
+        body: &Body,
+        condition: Option<&Expr>,
+        index: Option<&str>,
+        entry: State,
+    ) -> Edges {
+        let mut head = entry.clone();
+        loop {
+            let mut tested = head.clone();
+            if let Some(condition) = condition {
+                self.expression(condition, &mut tested);
+            }
+            let flow = self.block(body, tested.clone(), index);
+            let mut next = Some(entry.clone());
+            join_edge(&mut next, flow.next);
+            join_edge(&mut next, flow.continues);
+            let next = next.expect("loop entry");
+            if next == head {
+                let mut exit = Some(tested);
+                join_edge(&mut exit, flow.breaks);
+                return Edges {
+                    next: exit,
+                    ..Edges::default()
+                };
+            }
+            head = next;
+        }
+    }
+
+    fn read(&mut self, name: &str, expr: &Expr, state: &mut State, expose: bool) {
+        if let Some(binding) = state.binding_mut(name) {
+            if binding.moved {
+                self.report(
+                    expr,
+                    E_MOVE_USE,
+                    format!("use of explicitly taken value {name}"),
+                );
+            }
+            if expose {
+                binding.take_eligible = false;
+            }
+        }
+    }
+
+    fn inspect_base(&mut self, base: &Expr, state: &mut State) {
+        if let ExprKind::Ident(name) = &base.kind {
+            self.read(name, base, state, false);
+        } else {
+            self.expression(base, state);
+        }
+    }
+
+    fn take(&mut self, operand: &Expr, state: &mut State) {
+        if let ExprKind::Ident(name) = &operand.kind {
+            if let Some(binding) = state.binding_mut(name) {
+                if binding.moved {
+                    self.report(
+                        operand,
+                        E_MOVE_USE,
+                        format!("value {name} was already taken"),
+                    );
+                    return;
+                }
+                if binding.take_eligible {
+                    binding.moved = true;
+                    binding.take_eligible = false;
+                    return;
+                }
+            }
+        } else if self.fresh(operand) {
+            self.expression(operand, state);
+            return;
+        }
+        self.report(
+            operand,
+            E_TAKE_OWNER,
+            "take requires a fresh unaliased class local, taken formal or direct class constructor",
+        );
+        self.expression(operand, state);
+    }
+
+    fn pattern(&mut self, pattern: PatternPlan<'_>, state: &mut State) {
+        match pattern {
+            PatternPlan::Any => {}
+            PatternPlan::Constant(expr) => self.expression(expr, state),
+            PatternPlan::Sequence(seq) => {
+                // Length or any preceding comparison may fail, before later parts.
+                let mut joined = state.clone();
+                for (_, pattern) in seq.parts() {
+                    self.pattern(pattern, state);
+                    joined.join(state);
+                }
+                *state = joined;
+            }
+        }
+    }
+
+    fn expression(&mut self, expr: &Expr, state: &mut State) {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.read(name, expr, state, true),
+            ExprKind::Call { .. } => {
+                if let Some(plan) = self
+                    .project
+                    .resolutions
+                    .get(expr.id as usize)
+                    .and_then(|res| Call::lower(expr, res))
+                {
+                    for (i, operand) in plan.operands().enumerate() {
+                        if plan.takes_argument(i) {
+                            self.take(operand, state);
+                        } else {
+                            self.expression(operand, state);
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.expression(left, state);
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    let mut evaluated = state.clone();
+                    self.expression(right, &mut evaluated);
+                    state.join(&evaluated);
+                } else {
+                    self.expression(right, state);
+                }
+            }
+            ExprKind::Range { start, end } => {
+                self.expression(start, state);
+                self.expression(end, state);
+            }
+            ExprKind::Match { .. } => {
+                let plan = MatchPlan::lower(expr).expect("checked match");
+                self.expression(plan.subject, state);
+                let mut remaining = state.clone();
+                let mut results = None;
+                for arm in plan.arms() {
+                    self.pattern(arm.pattern, &mut remaining);
+                    let mut selected = remaining.clone();
+                    if let Some(guard) = arm.guard {
+                        self.expression(guard, &mut selected);
+                        remaining.join(&selected);
+                    }
+                    self.expression(arm.result, &mut selected);
+                    join_edge(&mut results, Some(selected));
+                }
+                if let Some(results) = results {
+                    *state = results;
+                }
+            }
+            ExprKind::Field { base, .. } => {
+                if !matches!(
+                    self.project.resolutions.get(expr.id as usize),
+                    Some(Res::Global { .. })
+                ) {
+                    self.inspect_base(base, state);
+                }
+            }
+            ExprKind::Index { base, index } => {
+                self.expression(base, state);
+                self.expression(index, state);
+            }
+            ExprKind::StructLit { .. } => {
+                if let Ok(plan) = ConstructorPlan::lower(self.project, expr) {
+                    for initializer in plan.initializers().flatten() {
+                        self.expression(initializer.expression, state);
+                    }
+                }
+            }
+            ExprKind::Array(items) => {
+                for item in items {
+                    self.expression(item, state);
+                }
+            }
+            ExprKind::Str(segments) => {
+                for segment in segments {
+                    if let StrSeg::Expr(expr) = segment {
+                        self.expression(expr, state);
+                    }
+                }
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Await(expr) | ExprKind::Cast { expr, .. } => {
+                self.expression(expr, state)
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::BytesLit(_)
+            | ExprKind::EnumVariant { .. } => {}
+        }
+    }
+}

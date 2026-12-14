@@ -1,0 +1,40 @@
+class Cell {
+    value: int32;
+}
+
+fn read_then_take(previous: int32, take cell: Cell) -> int32 {
+    return previous + cell.value;
+}
+
+fn forward(take cell: Cell) -> int32 {
+    return read_then_take(cell.value, cell);
+}
+
+fn normal(take: Cell) -> int32 {
+    return take.value;
+}
+
+@test
+fn forwarding_and_argument_order() {
+    let cell = new Cell { value: 20 };
+    AssertEq(forward(cell), 40);
+    AssertEq(forward(new Cell { value: 21 }), 42);
+}
+
+@test
+fn reinitialization_and_shadowing() {
+    var cell = new Cell { value: 8 };
+    {
+        let cell = new Cell { value: 15 };
+        AssertEq(forward(cell), 30);
+    }
+    AssertEq(forward(cell), 16);
+    cell = new Cell { value: 31 };
+    AssertEq(normal(cell), 31);
+}
+
+fn main() {
+    forwarding_and_argument_order();
+    reinitialization_and_shadowing();
+    Io.Println("take passed");
+}

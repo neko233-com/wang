@@ -64,6 +64,13 @@ pub struct Param {
     pub name: String,
     pub ty: TypeRef,
     pub span: Span,
+    pub mode: ParamMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamMode {
+    Borrow,
+    Take,
 }
 
 #[derive(Debug, Clone)]

@@ -748,11 +748,26 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         call_span: Span,
     ) -> Result<Value, RuntimeError> {
+        self.invoke_function(module, name, args, call_span, false)
+    }
+
+    fn invoke_function(
+        &mut self,
+        module: usize,
+        name: &str,
+        args: Vec<Value>,
+        call_span: Span,
+        checked_transfer: bool,
+    ) -> Result<Value, RuntimeError> {
         let key = format!("m{}::{}", module, name);
         let project = self.project.clone();
         let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
+        if !f.take_params.is_empty() && !checked_transfer {
+            return Err(RuntimeError::new(module, call_span,
+                "host or indirect calls cannot invoke a function with take parameters"));
+        }
         if f.is_extern {
             if f.dll.is_some() {
                 return crate::ffi::call_dll(f, &args, call_span);
@@ -829,15 +844,20 @@ impl<H: Host> Vm<H> {
     fn invoke(
         &mut self,
         f: &FnDef,
-        args: Vec<Value>,
+        mut args: Vec<Value>,
         receiver: Option<Value>,
     ) -> Result<Value, RuntimeError> {
         let mut scopes = vec![HashMap::new()];
         if let Some(receiver) = receiver {
             scopes[0].insert("self".to_string(), receiver);
         }
-        for (i, (name, _)) in f.params.iter().enumerate() {
-            let value = args.get(i).cloned().unwrap_or(Value::Void);
+        for (index, (name, _)) in f.params.iter().enumerate() {
+            let value = match args.get_mut(index) {
+                Some(slot) if f.take_params.binary_search(&index).is_ok() =>
+                    std::mem::replace(slot, Value::Void),
+                Some(slot) => slot.clone(),
+                None => Value::Void,
+            };
             scopes[0].insert(name.clone(), value);
         }
         let body = executable_body(self.project.as_deref().expect("loaded project"), f)
@@ -1521,8 +1541,18 @@ impl<H: Host> Vm<H> {
         match plan.target {
             CallTarget::Function { module: target, name, .. }
             | CallTarget::Extension { module: target, name, .. } => {
-                let values = self.eval_args(module, scopes, plan.operands())?;
-                self.call_function(target, name, values, span)
+                let values = plan.operands().enumerate().map(|(i, operand)| {
+                    if plan.takes_argument(i) {
+                        if let ExprKind::Ident(name) = &operand.kind {
+                            let slot = scopes.iter_mut().rev()
+                                .find_map(|scope| scope.get_mut(name))
+                                .ok_or_else(|| RuntimeError::new(module, operand.span, "invalid checked take local"))?;
+                            return Ok(std::mem::replace(slot, Value::Void));
+                        }
+                    }
+                    self.eval(module, scopes, operand)
+                }).collect::<Result<Vec<_>, _>>()?;
+                self.invoke_function(target, name, values, span, plan.transfers())
             }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;

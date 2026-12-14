@@ -121,6 +121,7 @@ pub struct FnDef {
     pub name: String,
     pub type_params: Vec<String>,
     pub params: Vec<(String, Type)>,
+    pub take_params: std::sync::Arc<[usize]>,
     pub ret: Type,
     pub body: Option<Block>,
     pub(crate) statements: crate::ir::FunctionBody,
@@ -227,6 +228,7 @@ pub enum Res {
         name: String,
         is_extern: bool,
         dll: Option<String>,
+        take_params: std::sync::Arc<[usize]>,
     },
     /// Reference to a module-level function used as a value.
     FnRef {
@@ -516,6 +518,7 @@ pub fn check(
     }
     let mut diagnostics = crate::layout::check(&project);
     diagnostics.extend(crate::effects::check(&project));
+    diagnostics.extend(crate::ownership::check_explicit_take(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
 
@@ -743,6 +746,7 @@ impl Checker {
                 );
                 continue;
             }
+            self.reject_take_params(module, &method.params, "interface signatures");
             let params: Vec<_> = method
                 .params
                 .iter()
@@ -765,6 +769,7 @@ impl Checker {
                 name: method.name,
                 type_params: Vec::new(),
                 params,
+                take_params: Default::default(),
                 ret,
                 body: None,
                 statements: Default::default(),
@@ -1033,6 +1038,7 @@ impl Checker {
                 method_type_params.push(param.clone());
             }
         }
+        self.reject_take_params(module, &decl.params, "methods");
         self.generic_params = method_type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
@@ -1082,6 +1088,7 @@ impl Checker {
                 name: format!("{}.{}", class, decl.name),
                 type_params: method_type_params,
                 params,
+                take_params: Default::default(),
                 ret,
                 body: decl.body.clone(),
                 statements: Default::default(),
@@ -1093,6 +1100,13 @@ impl Checker {
                 dll: decl.dll.clone(),
             },
         );
+    }
+
+    fn reject_take_params(&mut self, module: usize, params: &[Param], reason: &str) {
+        for param in params.iter().filter(|p| p.mode == ParamMode::Take) {
+            self.error_code(module, param.span, "E_TAKE_SIGNATURE",
+                format!("take parameters are not supported in {reason}"));
+        }
     }
 
     fn register_fn(&mut self, module: usize, decl: FnDecl) {
@@ -1132,6 +1146,18 @@ impl Checker {
             .unwrap_or(Type::Void);
         self.generic_params.clear();
         let is_extern = decl.body.is_none();
+        let take_params: std::sync::Arc<[usize]> = decl.params.iter().enumerate()
+            .filter_map(|(i, p)| (p.mode == ParamMode::Take).then_some(i))
+            .collect::<Vec<_>>().into();
+        if !take_params.is_empty() {
+            if is_extern || decl.name == "main" || decl.is_async
+                || !decl.type_params.is_empty() || !decl.annotations.is_empty()
+            {
+                self.reject_take_params(module, &decl.params,
+                    "extern, entry, async, generic or annotated functions");
+            }
+
+        }
         if (is_extern || (module == self.entry && decl.name == "main")
             || !decl.type_params.is_empty() || decl.is_async)
             && (self.is_record(&ret) || params.iter().any(|(_, ty)| self.is_record(ty)))
@@ -1157,6 +1183,7 @@ impl Checker {
                 name: decl.name,
                 type_params: decl.type_params,
                 params,
+                take_params,
                 ret,
                 body: decl.body,
                 statements: Default::default(),
@@ -2093,6 +2120,11 @@ impl Checker {
                 }
                 let fn_key = format!("m{}::{}", module, name);
                 if let Some(f) = self.functions.get(&fn_key).cloned() {
+                    if !f.take_params.is_empty() {
+                        self.error_code(module, e.span, "E_TAKE_TARGET",
+                            "a function with take parameters must be invoked by a direct call");
+                        return Type::Error;
+                    }
                     self.set_res(
                         e.id,
                         Res::FnRef {
@@ -2869,6 +2901,7 @@ impl Checker {
                                     name: name.clone(),
                                     is_extern: f.is_extern,
                                     dll: f.dll.clone(),
+                                    take_params: f.take_params.clone(),
                                 },
                             );
                             return f.ret;
@@ -2941,6 +2974,7 @@ impl Checker {
                         name: name.clone(),
                         is_extern: f.is_extern,
                         dll: f.dll.clone(),
+                        take_params: f.take_params.clone(),
                     },
                 );
                 return f.ret;
@@ -2961,7 +2995,22 @@ impl Checker {
         Type::Error
     }
 
+    fn reject_take_task_target(&mut self, target: Option<&Expr>) {
+        if let Some(target) = target {
+            if matches!(self.resolutions.get(target.id as usize),
+                Some(Res::Fn { take_params, .. }) if !take_params.is_empty())
+            {
+                self.error_code(self.current_module, target.span, "E_TAKE_TARGET",
+                    "a take call cannot be used as a task target");
+            }
+        }
+    }
+
     fn check_call_args(&mut self, f: &FnDef, args: &[Expr], span: Span) {
+        if self.in_global_init && !f.take_params.is_empty() {
+            self.error_code(self.current_module, span, "E_TAKE_TARGET",
+                "a function with take parameters cannot be called from a global initializer");
+        }
         if f.params.len() != args.len() {
             self.error(
                 self.current_module,
@@ -3615,6 +3664,7 @@ impl Checker {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
+                self.reject_take_task_target(args.first());
                 Type::Task
             }
             "Task.LaunchScoped" | "Task.LaunchFallible" => {
@@ -3660,6 +3710,7 @@ impl Checker {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
+                self.reject_take_task_target(args.get(1));
                 Type::Task
             }
             "Task.Cancel" => simple(self, args, &[Type::Task], Type::Bool),
