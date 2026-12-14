@@ -1,0 +1,43 @@
+class Choice {
+    prefer: bool;
+
+    @Specialize
+    fn Pick<T>(a: T, b: T) -> T {
+        if (self.prefer) {
+            return a;
+        }
+        return b;
+    }
+}
+
+class Reverse {
+    prefer: bool;
+
+    @Specialize
+    fn Pick<T>(a: T, b: T) -> T {
+        if (self.prefer) {
+            return b;
+        }
+        return a;
+    }
+}
+
+var receiver_reads: int32 = 0;
+
+fn read_receiver() -> Choice {
+    receiver_reads += 1;
+    return new Choice { prefer: true };
+}
+
+@test
+fn class_method_instances_use_concrete_results_and_evaluate_receiver_once() {
+    let regular = new Choice { prefer: true };
+    let reversed = new Reverse { prefer: true };
+    AssertEq(read_receiver().Pick(1.25, 2.5), 1.25);
+    AssertEq(receiver_reads, 1);
+    AssertEq(reversed.Pick(1.25, 2.5), 2.5);
+    AssertEq(reversed.Pick(false, true), true);
+    AssertEq(regular.Pick(false, true), false);
+    Io.Println(regular.Pick(1.25, 2.5));
+    Io.Println(reversed.Pick(false, true));
+}

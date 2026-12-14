@@ -350,13 +350,13 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
 }
 
 fn symbol_for(key: &str) -> String {
-    if let Some((module, name)) = key.split_once("::") {
+    if let Some((_, name)) = key.rsplit_once("::") {
         if wang_core::checker::is_scalar_instance_name(name) {
             use std::fmt::Write as _;
-            // Reserve a distinct native prefix; no ordinary user symbol can
-            // collide. Hex preserves the exact UTF-8 identity in this check graph.
-            let mut out = format!("wang_specialized_{module}_");
-            for byte in name.bytes() {
+            // Reserve a distinct native prefix and encode the key including
+            // the nominal owner, with no collision after sanitizing names.
+            let mut out = String::from("wang_specialized_");
+            for byte in key.bytes() {
                 write!(out, "{byte:02x}").expect("write to String");
             }
             return out;
@@ -6454,6 +6454,39 @@ mod tests {
         assert!(!object.symbols().any(|s| {
             s.name().is_ok_and(|n| n.trim_start_matches('_') == "wang_bits_f64")
         }), "direct scalar instances do not use the erased float adapter");
+    }
+
+    #[test]
+    fn concrete_scalar_generic_instances_for_methods_use_checked_receiver_abi() {
+        let build = in_memory_build(r#"
+            class Choice {
+                prefer:bool;
+                @Specialize fn Pick<T>(a:T,b:T)->T { if (self.prefer) { return a; } return b; }
+            }
+            fn main() {
+                let owner = new Choice {prefer:true};
+                Io.Println(owner.Pick(1.25,2.5));
+                Io.Println(owner.Pick(false,true));
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::Choice::Pick"));
+        let methods: Vec<_> = compiler.program.functions.values()
+            .filter(|f| f.generic_instance.is_some()).collect();
+        assert_eq!(methods.len(), 2);
+        let declarations = compiler.module.declarations();
+        for method in methods {
+            assert!(method.key.starts_with("m0::Choice::"));
+            let (id, sig) = &compiler.funcs[&method.key];
+            let scalar = if method.ret == Type::Bool { types::I8 } else { types::F64 };
+            let args: Vec<_> = sig.params.iter().map(|p| p.value_type).collect();
+            assert_eq!(args, [types::I64, scalar, scalar]);
+            assert_eq!(sig.returns[0].value_type, scalar);
+            let decl = declarations.get_function_decl(*id);
+            assert_eq!(decl.linkage, Linkage::Local);
+            assert!(symbol_for(&method.key).starts_with("wang_specialized_"));
+        }
+        assert!(compiler.compile().is_ok());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Checked scalar monomorphization for opt-in one-parameter functions.
-use super::{settle_literal, Checker, FnDef, Res};
+use super::{settle_literal, Checker, FnDef, Res, StructDef};
 use crate::ast::{Block, Expr, ExprId, ExprKind, Stmt};
 use crate::{Span, Type};
 
@@ -24,15 +24,26 @@ fn scalar(ty: &Type) -> bool {
     matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_))
 }
 
-fn declaration_problem(f: &FnDef) -> Option<&'static str> {
+fn method_owner(f: &FnDef) -> Option<&str> {
+    f.key.rsplit_once("::")
+        .and_then(|(namespace, _)| namespace.contains("::").then_some(namespace))
+}
+
+fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static str> {
     if f.annotations.len() != 1 || !f.annotations[0].args.is_empty() {
         return Some("@Specialize takes no arguments and cannot combine with other annotations");
     }
     if f.is_async || f.is_extern || f.name == "main" || f.type_params.len() != 1
-        || f.key != format!("m{}::{}", f.module, f.name)
         || !f.take_params.is_empty() || !f.mutable_params.is_empty()
     {
-        return Some("@Specialize requires a synchronous non-entry Wang free function with one type parameter");
+        return Some("@Specialize requires a synchronous non-entry Wang function or class method with one type parameter");
+    }
+    if method_owner(f).is_some()
+        && !owner.is_some_and(|class| {
+            !class.is_value && class.type_params.is_empty() && class.implements.is_empty()
+        })
+    {
+        return Some("@Specialize methods require a concrete non-generic class without interface dispatch");
     }
     if f.ret != Type::TypeParam || !f.params.iter().any(|(_, ty)| *ty == Type::TypeParam)
         || f.params.iter().any(|(_, ty)| *ty != Type::TypeParam && !scalar(ty))
@@ -40,13 +51,19 @@ fn declaration_problem(f: &FnDef) -> Option<&'static str> {
         return Some("@Specialize needs a T result, at least one T input and only T or fixed scalar parameters");
     }
     let mut budget = TEMPLATE_STATEMENTS;
-    if !f.body.as_ref().is_some_and(|body| body_is_closed(f, body, 0, &mut budget)) {
-        return Some("@Specialize only supports T parameter returns and branches on concrete bool parameters or literals, without calls or recursion");
+    if !f.body.as_ref().is_some_and(|body| body_is_closed(f, owner, body, 0, &mut budget)) {
+        return Some("@Specialize only supports T parameter returns and branches on bool literals, parameters or known self fields, without calls or recursion");
     }
     None
 }
 
-fn body_is_closed(f: &FnDef, body: &Block, depth: usize, budget: &mut usize) -> bool {
+fn body_is_closed(
+    f: &FnDef,
+    owner: Option<&StructDef>,
+    body: &Block,
+    depth: usize,
+    budget: &mut usize,
+) -> bool {
     if depth >= TEMPLATE_DEPTH {
         return false;
     }
@@ -62,13 +79,17 @@ fn body_is_closed(f: &FnDef, body: &Block, depth: usize, budget: &mut usize) -> 
                 let condition_is_bool = match &cond.kind {
                     ExprKind::Bool(_) => true,
                     ExprKind::Ident(name) => f.params.iter().any(|(param, ty)| param == name && *ty == Type::Bool),
+                    ExprKind::Field { base, name } => {
+                        matches!(&base.kind, ExprKind::Ident(receiver) if receiver == "self")
+                            && owner.and_then(|class| class.field_type(name)) == Some(&Type::Bool)
+                    }
                     _ => false,
                 };
                 condition_is_bool
-                    && body_is_closed(f, then_block, depth + 1, budget)
-                    && else_block.as_ref().is_none_or(|alt| body_is_closed(f, alt, depth + 1, budget))
+                    && body_is_closed(f, owner, then_block, depth + 1, budget)
+                    && else_block.as_ref().is_none_or(|alt| body_is_closed(f, owner, alt, depth + 1, budget))
             }
-            Stmt::Block(body) => body_is_closed(f, body, depth + 1, budget),
+            Stmt::Block(body) => body_is_closed(f, owner, body, depth + 1, budget),
             _ => false,
         }
     })
@@ -79,7 +100,10 @@ impl Checker {
         let mut failures: Vec<_> = self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.is_specialization_template())
-            .filter_map(|f| declaration_problem(f).map(|reason| (f.module, f.span, reason)))
+            .filter_map(|f| {
+                let owner = method_owner(f).and_then(|key| self.structs.get(key));
+                declaration_problem(f, owner).map(|reason| (f.module, f.span, reason))
+            })
             .collect();
         failures.sort_by_key(|(module, span, _)| (*module, span.start));
         for (module, span, reason) in failures {
@@ -94,7 +118,8 @@ impl Checker {
         args: &[Expr],
         span: Span,
     ) -> Type {
-        if declaration_problem(template).is_some() {
+        let owner_key = method_owner(template);
+        if declaration_problem(template, owner_key.and_then(|key| self.structs.get(key))).is_some() {
             return Type::Error;
         }
         if self.in_global_init {
@@ -131,7 +156,8 @@ impl Checker {
         }
         let concrete = inferred.expect("valid template takes a T parameter");
         let name = format!("{PREFIX}{}${}", template.name, concrete.key());
-        let key = format!("m{}::{name}", template.module);
+        let (namespace, _) = template.key.rsplit_once("::").expect("checked template key");
+        let key = format!("{namespace}::{name}");
         if !self.functions.contains_key(&key) {
             if self.scalar_instance_count >= SCALAR_INSTANCE_LIMIT {
                 self.error_code(self.current_module, span, "E_GENERIC_BUDGET", format!(
@@ -161,16 +187,21 @@ impl Checker {
             crate::ast::renumber_block(instance.body.as_mut().expect("checked template body"), &mut next);
             self.types.resize(next as usize, Type::Void);
             self.resolutions.resize(next as usize, Res::None);
-            self.functions.insert(key, instance);
+            self.functions.insert(key.clone(), instance);
         }
-        self.set_res(call, Res::Fn {
-            module: template.module,
-            name,
-            is_extern: false,
-            dll: None,
-            take_params: Default::default(),
-            mutable_params: Default::default(),
-        });
+        let resolution = if let Some(owner) = owner_key {
+            Res::UserMethod { key, owner: owner.to_owned() }
+        } else {
+            Res::Fn {
+                module: template.module,
+                name,
+                is_extern: false,
+                dll: None,
+                take_params: Default::default(),
+                mutable_params: Default::default(),
+            }
+        };
+        self.set_res(call, resolution);
         concrete
     }
 }

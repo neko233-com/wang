@@ -3165,6 +3165,9 @@ impl Checker {
                     if f.module != module && !f.is_pub {
                         self.error(module, callee.span, format!("method `{}` is private", name));
                     }
+                    if f.is_specialization_template() {
+                        return self.specialize_call(&f, call.id, args, callee.span);
+                    }
                     self.check_call_args(&f, args, callee.span);
                     self.set_res(
                         call.id,
@@ -3250,6 +3253,11 @@ impl Checker {
                 }
                 Some(Res::Fn { name, .. }) if is_scalar_instance_name(name) => {
                     Some(("E_GENERIC_TARGET", "a specialized generic call cannot be used as a task target"))
+                }
+                Some(Res::UserMethod { key, .. }) if key.rsplit_once("::")
+                    .is_some_and(|(_, name)| is_scalar_instance_name(name)) =>
+                {
+                    Some(("E_GENERIC_TARGET", "a specialized generic method cannot be used as a task target"))
                 }
                 _ => None,
             };

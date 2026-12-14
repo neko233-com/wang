@@ -94,7 +94,7 @@ fn unsupported_types_forms_and_indirect_escapes_fail_closed() {
         ("@Specialize fn again<T>(x:T)->T { return again(x); }", "E_GENERIC_DECL"),
         ("@Specialize fn forwards<T>(x:T)->T { return pass(x); }", "E_GENERIC_DECL"),
         ("@Specialize fn two<T,U>(x:T,y:U)->T { return x; }", "E_GENERIC_DECL"),
-        ("class C { @Specialize fn wrong<T>(x:T)->T { return x; } }", "E_GENERIC_DECL"),
+        ("class C<S> { @Specialize fn wrong<T>(x:T)->T { return x; } }", "E_GENERIC_DECL"),
         ("@Specialize async fn later<T>(x:T)->T { return x; }", "E_GENERIC_DECL"),
     ] {
         rejects(&format!("{DECL} {tail}"), code);
@@ -115,4 +115,61 @@ fn caps_distinct_instances_and_keeps_unmarked_generic_compatibility() {
     rejects(&format!("{templates} {DECL} fn main() {{ {calls} pass(9); }}"), "E_GENERIC_BUDGET");
     let unmarked = check("fn pass<T>(x:T)->T { return x; } fn main() { let expected:bool = pass(true); Assert(expected); }").unwrap();
     assert!(unmarked.functions.values().all(|f| f.generic_instance.is_none()));
+}
+
+
+#[test]
+fn concrete_generic_methods_reuse_normal_receiver_resolution_and_nominal_identity() {
+    let project = check(r#"
+        class Chooser {
+            left: bool;
+            @Specialize fn Pick<T>(a:T,b:T)->T { if (self.left) { return a; } return b; }
+        }
+        class Inverted {
+            left: bool;
+            @Specialize fn Pick<T>(a:T,b:T)->T { if (self.left) { return b; } return a; }
+        }
+        fn main() {
+            let a = new Chooser { left:true };
+            let b = new Inverted { left:true };
+            Io.Println(a.Pick(1.25,2.5));
+            Io.Println(b.Pick(1.25,2.5));
+            Io.Println(a.Pick(false,true));
+        }
+    "#).unwrap();
+    let instances: Vec<_> = project.functions.values().filter_map(|f| {
+        f.generic_instance.as_ref().map(|i| (f,i))
+    }).collect();
+    assert_eq!(instances.len(), 3);
+    for (f, instance) in &instances {
+        let (expected_owner, _) = instance.template.rsplit_once("::").unwrap();
+        let (actual_owner, _) = f.key.rsplit_once("::").unwrap();
+        assert_eq!(actual_owner, expected_owner);
+        assert!(f.params.iter().all(|(_, ty)| *ty == f.ret));
+        assert!(project.resolutions.iter().any(|r| {
+            matches!(r, Res::UserMethod { key, owner } if *key == f.key && owner == expected_owner)
+        }));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project.clone(), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "1.25\n2.5\nfalse\n");
+    let errors = vm.run_function(0, "Chooser::Pick", Vec::new()).unwrap_err();
+    assert!(errors[0].message.contains("direct checked call"));
+}
+
+#[test]
+fn specialized_method_refuses_interface_non_bool_receiver_and_task_entry() {
+    for (source, code) in [
+        (r#"interface I { fn Pick(a:bool)->bool; }
+            class C implements I { @Specialize fn Pick<T>(a:T)->T { return a; } }"#, "E_GENERIC_DECL"),
+        (r#"class C { other:int32;
+            @Specialize fn Pick<T>(a:T,b:T)->T { if (self.other) { return a; } return b; }
+            }"#, "E_GENERIC_DECL"),
+        (r#"class C { @Specialize fn Pick<T>(a:T)->T { return a; } }
+            fn f() { let c = new C {}; Task.Launch(c.Pick(true)); }"#, "E_GENERIC_TARGET"),
+        (r#"class C { @Specialize fn Pick<T>(a:T)->T { return self; } }"#, "E_GENERIC_DECL"),
+    ] {
+        rejects(source, code);
+    }
 }

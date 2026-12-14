@@ -1002,6 +1002,10 @@ impl<H: Host> Vm<H> {
         let f = project.as_ref().and_then(|p| p.functions.get(key)).ok_or_else(|| {
                 RuntimeError::new(0, call_span, format!("unknown method `{}`", key))
             })?;
+        if f.is_specialization_template() {
+            return Err(RuntimeError::new(f.module, call_span,
+                "specialized generic methods require a direct checked call"));
+        }
         if self.call_depth >= 512 {
             return Err(RuntimeError::new(
                 f.module,
