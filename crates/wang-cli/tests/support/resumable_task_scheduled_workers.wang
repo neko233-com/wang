@@ -18,27 +18,42 @@ fn must(value: bool) {
 }
 
 async fn scheduled(first: Task, left: Task, right: Task, last: Task) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start);
     var sum = 0;
     Io.Println("scheduled alternate pending");
     for i in 0..4 {
-        let ready = await Task.Join(match (!(i < 2) && i <= 3) {
+        let outcome_ready = await match (!(i < 2) && i <= 3) {
             true => left,
             false => right,
-        });
+        };
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let value = score(ready, i);
         sum += value;
         Io.Println(value);
         mark_next(i);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(done && sum == 4);
     Io.Println("scheduled converged");
 }
 
 fn parent(first: Task, left: Task, right: Task, last: Task) {
-    Task.LaunchResumable(scheduled, first, left, right, last);
+    scheduled(first, left, right, last);
 }
 
 fn main() {
@@ -55,7 +70,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let pending = Task.LaunchResumable(scheduled, a, l, r, z);
+    let pending = scheduled(a, l, r, z);
     Io.Println("scheduled baseline");
     while !Fs.Exists("scheduled-release-first") { Time.SleepMs(2); }
     ga.Send(1);

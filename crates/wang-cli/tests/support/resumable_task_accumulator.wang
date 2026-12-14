@@ -30,11 +30,21 @@ fn must(value: bool) {
 }
 
 async fn tally(first: Task, step: Task, last: Task, owner: Arc<int>) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held = owner.Clone();
     var sum = initial();
     for i in 0..4 {
-        let ready = await step.Join();
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let local = held.Clone();
         must(ready);
         sum += delta();
@@ -46,7 +56,12 @@ async fn tally(first: Task, step: Task, last: Task, owner: Arc<int>) {
         sum += delta();
         Io.Println(sum);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start && done);
     Io.Println(sum);
 }
@@ -64,7 +79,7 @@ fn drive(value: int) {
     ready.Receive();
     let owner = Arc.New(value);
     let baseline = owner.StrongCount();
-    let tally_task = Task.LaunchResumable(tally, a, b, c, owner);
+    let tally_task = tally(a, b, c, owner);
     ga.Send(1);
     gb.Send(1);
     if value >= 0 {

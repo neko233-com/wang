@@ -1,14 +1,19 @@
 async fn activate(delay: int32, shared: Arc<int64>, effects: Channel<int64>) {
     Io.Println("deadline prologue");
     let deadline = Task.AfterMs(delay);
-    let ready = await deadline.Join();
+    let outcome_ready = await deadline;
+    let ready = match (outcome_ready) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ready {
         effects.TrySend(shared.Get());
     }
 }
 
 fn scene(delay: int32, shared: Arc<int64>, effects: Channel<int64>, report: Channel<Task>) {
-    let activation = Task.LaunchResumable(activate, delay, shared, effects);
+    let activation = activate(delay, shared, effects);
     report.Send(activation);
 }
 

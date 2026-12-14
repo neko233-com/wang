@@ -18,21 +18,36 @@ fn must(value: bool) {
 }
 
 async fn alternate(first: Task, left: Task, right: Task, last: Task) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start);
     var sum = 0;
     Io.Println("even target pending");
     for i in 0..4 {
-        let ready = await Task.Join(match (i % 2 == 0) {
+        let outcome_ready = await match (i % 2 == 0) {
             true => left,
             false => right,
-        });
+        };
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let value = score(ready, i);
         sum += value;
         Io.Println(value);
         mark_next(i);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(done && sum == 2);
     Io.Println("alternating converged");
 }
@@ -51,7 +66,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let pending = Task.LaunchResumable(alternate, a, l, r, z);
+    let pending = alternate(a, l, r, z);
     Io.Println("alternating baseline");
     while !Fs.Exists("alternating-release-first") { Time.SleepMs(2); }
     ga.Send(1);

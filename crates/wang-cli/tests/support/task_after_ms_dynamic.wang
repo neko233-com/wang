@@ -8,7 +8,12 @@ fn must(value: bool) {
 }
 
 async fn observe_failure(timer: Task) {
-    let ok = await timer.Join();
+    let outcome_ok = await timer;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => true,
+        TaskOutcome.Failed() => false
+    };
     must(!ok);
     must(Task.DeadlineFailureCode(timer) == 1);
     Io.Println("resumable received range rejection");
@@ -37,7 +42,7 @@ fn main() {
     Assert(!negative.Cancel());
     Assert(!negative.Join());
     Assert(Task.DeadlineFailureCode(negative) == 1);
-    let observed = Task.LaunchResumable(observe_failure, negative);
+    let observed = observe_failure(negative);
     Assert(observed.Join());
 
     let worker = Task.Launch(ordinary_worker, 60001);

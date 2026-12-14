@@ -14,18 +14,33 @@ fn must(value: bool) {
 }
 
 async fn work(first: Task, step: Task, last: Task, owner: Arc<int>) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held = owner.Clone();
     let index = held.Get();
     for index in 0..4 {
-        let ready = await step.Join();
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let local = held.Clone();
         if should_break(ready, index, local.Get()) {
             break;
         }
         Io.Println(100 + index);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start && done && index == held.Get());
     Io.Println(900 + index);
 }
@@ -43,7 +58,7 @@ fn drive(limit: int, complete_step: bool) {
     ready.Receive();
     let owner = Arc.New(limit);
     let baseline = owner.StrongCount();
-    let worker = Task.LaunchResumable(work, a, b, c, owner);
+    let worker = work(a, b, c, owner);
     ga.Send(1);
     if complete_step {
         gb.Send(1);

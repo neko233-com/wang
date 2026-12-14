@@ -4,11 +4,26 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 async fn parked(first: Task, second: Task, third: Task, out: Channel<int>) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     out.TrySend(1);
-    let b = await second.Join();
+    let outcome_b = await second;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     out.TrySend(2);
-    let c = await third.Join();
+    let outcome_c = await third;
+    let c = match (outcome_c) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println("unexpected PC3 body");
 }
 
@@ -25,7 +40,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     Io.Println("baseline");
-    let probe = Task.LaunchResumable(parked, a, b, c, out);
+    let probe = parked(a, b, c, out);
     Io.Println("pc1 dormant");
     while !Fs.Exists("resume-stage-one") { Time.SleepMs(2); }
     ga.Send(1);

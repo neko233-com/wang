@@ -14,16 +14,31 @@ fn must(value: bool) {
 }
 
 async fn counted(first: Task, step: Task, last: Task, owner: Arc<int>) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held = owner.Clone();
     let i = held.Get();
     Io.Println("enter counted range");
     for i in 0..8 {
-        let ready = await step.Join();
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let lexical = held.Clone();
         observe(i, lexical.Get(), ready);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start && done && i == held.Get());
     Io.Println(i);
 }
@@ -41,7 +56,7 @@ fn drive(value: int) {
     ready.Receive();
     let owner = Arc.New(value);
     let baseline = owner.StrongCount();
-    let task = Task.LaunchResumable(counted, a, b, c, owner);
+    let task = counted(a, b, c, owner);
     fa.Send(1);
     fb.Send(1);
     if value > 0 {

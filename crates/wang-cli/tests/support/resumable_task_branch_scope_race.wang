@@ -14,22 +14,42 @@ fn arm(ready: bool, out: Channel<int>, marker: int) {
 }
 
 async fn branch(first: Task, left: Task, right: Task, out: Channel<int>) {
-    let choice = await first.Join();
+    let outcome_choice = await first;
+    let choice = match (outcome_choice) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     out.TrySend(1);
     if choice {
-        let ready = await left.Join();
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         arm(ready, out, 2);
     } else {
-        let ready = await right.Join();
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         arm(ready, out, -2);
     }
-    let done = await first.Join();
+    let outcome_done = await first;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     out.TrySend(3);
 }
 
 fn parent(first: Task, left: Task, pipe: Channel<Task>, out: Channel<int>) {
     let right = pipe.Receive();
-    pipe.Send(Task.LaunchResumable(branch, first, left, right, out));
+    pipe.Send(branch(first, left, right, out));
     out.Send(10);
 }
 

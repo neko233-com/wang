@@ -18,15 +18,30 @@ fn use_inner(value: int) {
 }
 
 async fn nested(first: Task, middle: Task, other: Task, owner: Arc<int>) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held = owner.Clone();
     let value = held.Get();
     if decide(a, 10, value) {
-        let b = await middle.Join();
+        let outcome_b = await middle;
+        let b = match (outcome_b) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let value = 100 + value;
         let scale = 1.5;
         if decide(b, 20, held.Get()) {
-            let yes = await other.Await();
+            let outcome_yes = await other;
+            let yes = match (outcome_yes) {
+                TaskOutcome.Ready() => true,
+                TaskOutcome.Cancelled() => false,
+                TaskOutcome.Failed() => false
+            };
             let ephemeral = held.Clone();
             let value = 1000 + value;
             must(yes && scale > 1.0);
@@ -34,24 +49,49 @@ async fn nested(first: Task, middle: Task, other: Task, owner: Arc<int>) {
             Io.Println(value);
             Io.Println(ephemeral.Get());
         } else {
-            let no = await Task.Join(first);
+            let outcome_no = await first;
+            let no = match (outcome_no) {
+                TaskOutcome.Ready() => true,
+                TaskOutcome.Cancelled() => false,
+                TaskOutcome.Failed() => false
+            };
             let ephemeral = held.Clone();
             must(no && scale < 2.0);
             Io.Println(value + 2000);
             Io.Println(ephemeral.Get());
         }
-        let converged = await other.Join();
+        let outcome_converged = await other;
+        let converged = match (outcome_converged) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let scoped = held.Clone();
         must(converged && scale > 1.0 && value == 100 + scoped.Get());
         Io.Println(value);
     } else {
-        let fallback = await other.Join();
+        let outcome_fallback = await other;
+        let fallback = match (outcome_fallback) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         let scoped = held.Clone();
         must(fallback);
         Io.Println(scoped.Get() + 3);
     }
-    let joined = await first.Join();
-    let final = await first.Join();
+    let outcome_joined = await first;
+    let joined = match (outcome_joined) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let outcome_final = await first;
+    let final = match (outcome_final) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(joined == a && final == joined && value == held.Get());
     Io.Println(value);
 }
@@ -69,7 +109,7 @@ fn drive(outer: bool, inner: bool, value: int) {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let worker = Task.LaunchResumable(nested, a, b, c, owner);
+    let worker = nested(a, b, c, owner);
     if outer {
         ga.Send(1);
         if inner {

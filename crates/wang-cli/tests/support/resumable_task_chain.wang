@@ -9,13 +9,28 @@ fn sign(ok: bool, value: int) -> int {
 }
 
 async fn chain(first: Task, second: Task, third: Task, out: Channel<int>) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let x = sign(a, 1);
     out.TrySend(x);
-    let b = await Task.Join(second);
+    let outcome_b = await second;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let y = sign(b, 2);
     out.TrySend(y);
-    let c = await third.Await();
+    let outcome_c = await third;
+    let c = match (outcome_c) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     out.TrySend(x + y + sign(c, 4));
 }
 
@@ -31,7 +46,7 @@ fn drive(cancel_pc: int) {
     AssertEq(ready.Receive(), 1);
     AssertEq(ready.Receive(), 1);
     AssertEq(ready.Receive(), 1);
-    let worker = Task.LaunchResumable(chain, a, b, c, out);
+    let worker = chain(a, b, c, out);
     Assert(!worker.IsDone());
     if cancel_pc > 1 {
         ga.Send(1);
@@ -82,12 +97,27 @@ fn consume(x: int, y: int) {
 }
 
 async fn spill_failure(first: Task, next: Task, owner: Arc<int>, before_third: bool) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held1 = owner.Clone();
-    let b = await next.Join();
+    let outcome_b = await next;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held2 = owner.Clone();
     let saved = divide(asNumber(!before_third));
-    let c = await first.Join();
+    let outcome_c = await first;
+    let c = match (outcome_c) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     consume(divide(saved + held1.Get() + held2.Get() - 169), never());
 }
 
@@ -105,11 +135,11 @@ fn main() {
     let before = owner.StrongCount();
     let ready = Task.Launch(empty);
     Assert(ready.Join());
-    let partial = Task.LaunchResumable(spill_failure, ready, ready, owner, true);
+    let partial = spill_failure(ready, ready, owner, true);
     Assert(!partial.Join());
     Assert(partial.IsFailed());
     AssertEq(owner.StrongCount(), before);
-    let after = Task.LaunchResumable(spill_failure, ready, ready, owner, false);
+    let after = spill_failure(ready, ready, owner, false);
     Assert(!after.Join());
     Assert(after.IsFailed());
     AssertEq(owner.StrongCount(), before);

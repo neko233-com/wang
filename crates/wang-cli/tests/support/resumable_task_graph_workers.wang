@@ -18,27 +18,62 @@ fn choose_second(value: bool) -> bool {
 }
 
 async fn graph(first: Task, left: Task, right: Task, last: Task) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if choose_first(a) {
-        let ready = await left.Join();
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("first left completed");
     } else {
-        let ready = await right.Join();
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("first right completed");
     }
-    let b = await first.Join();
+    let outcome_b = await first;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if choose_second(!b) {
-        let ready = await left.Join();
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("second left completed");
     } else {
-        let ready = await right.Join();
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("second right completed");
     }
-    let c = await last.Join();
+    let outcome_c = await last;
+    let c = match (outcome_c) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(c);
     Io.Println("graph converged");
 }
@@ -57,7 +92,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let worker = Task.LaunchResumable(graph, a, l, r, z);
+    let worker = graph(a, l, r, z);
     Io.Println("graph baseline");
     while !Fs.Exists("graph-release-first") { Time.SleepMs(2); }
     let right_first = Fs.Exists("graph-right-first");

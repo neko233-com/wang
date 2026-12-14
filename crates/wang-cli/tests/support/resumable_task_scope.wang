@@ -6,14 +6,19 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 fn empty() {}
 
 async fn suspended(target: Task, owner: Arc<int>, out: Channel<int>) {
-    let ok = await target.Join();
+    let outcome_ok = await target;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ok {
         out.TrySend(owner.Get());
     }
 }
 
 fn parent(target: Task, owner: Arc<int>, out: Channel<int>, children: Channel<Task>) {
-    let child = Task.LaunchResumable(suspended, target, owner, out);
+    let child = suspended(target, owner, out);
     children.Send(child);
 }
 
@@ -64,16 +69,26 @@ fn exercise_scope(mode: int) {
 }
 
 async fn nested_panic(target: Task) {
-    let ok = await target.Join();
+    let outcome_ok = await target;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ok {
         Panic("nested-resumable-fault");
     }
 }
 
 async fn resumed_parent(first: Task, target: Task) {
-    let ok = await first.Join();
+    let outcome_ok = await first;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ok {
-        Task.LaunchResumable(nested_panic, target);
+        nested_panic(target);
     }
 }
 
@@ -82,7 +97,7 @@ fn unaffected(gate: Channel<int>) {
 }
 
 fn failure_tree(first: Task, target: Task, siblings: Channel<int>, children: Channel<Task>) {
-    children.Send(Task.LaunchResumable(resumed_parent, first, target));
+    children.Send(resumed_parent(first, target));
     children.Send(Task.LaunchScoped(unaffected, siblings));
 }
 
@@ -116,8 +131,13 @@ fn exercise_failure() {
 }
 
 async fn constrained(ready: Task, ancestor: Task, answer: Channel<int>) {
-    let a = await ready.Join();
-    let b = await ancestor.Await();
+    let outcome_a = await ready;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let b = ancestor.Join();
     if a && !b {
         answer.TrySend(1);
     } else {
@@ -127,7 +147,7 @@ async fn constrained(ready: Task, ancestor: Task, answer: Channel<int>) {
 
 fn ancestor_parent(ready: Task, selves: Channel<Task>, children: Channel<Task>, answer: Channel<int>) {
     let own = selves.Receive();
-    children.Send(Task.LaunchResumable(constrained, ready, own, answer));
+    children.Send(constrained(ready, own, answer));
 }
 
 fn exercise_ancestor() {
@@ -146,22 +166,32 @@ fn exercise_ancestor() {
 }
 
 async fn drain_leaf(target: Task) {
-    let completed = await target.Join();
+    let outcome_completed = await target;
+    let completed = match (outcome_completed) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if completed {
         Io.Println("scope drained nested frame");
     }
 }
 
 async fn drain_parent(started: Task, target: Task, announced: Channel<int>) {
-    let ready = await started.Join();
+    let outcome_ready = await started;
+    let ready = match (outcome_ready) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ready {
-        Task.LaunchResumable(drain_leaf, target);
+        drain_leaf(target);
         announced.TrySend(1);
     }
 }
 
 fn drain_scope(started: Task, target: Task, announced: Channel<int>) {
-    Task.LaunchResumable(drain_parent, started, target, announced);
+    drain_parent(started, target, announced);
 }
 
 fn main() {

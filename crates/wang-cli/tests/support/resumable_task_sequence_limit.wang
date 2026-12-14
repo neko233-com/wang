@@ -1,26 +1,66 @@
 fn empty() {}
 
 async fn maximum(target: Task) {
-    let a0 = await target.Join();
+    let outcome_a0 = await target;
+    let a0 = match (outcome_a0) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let s0 = 3;
     let s1 = 5;
     Io.Println(0);
-    let a1 = await target.Join();
+    let outcome_a1 = await target;
+    let a1 = match (outcome_a1) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let s2 = 7;
     Io.Println(1);
-    let a2 = await target.Join();
+    let outcome_a2 = await target;
+    let a2 = match (outcome_a2) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let s3 = 11;
     Io.Println(2);
-    let a3 = await target.Join();
+    let outcome_a3 = await target;
+    let a3 = match (outcome_a3) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let s4 = 13;
     Io.Println(3);
-    let a4 = await target.Join();
+    let outcome_a4 = await target;
+    let a4 = match (outcome_a4) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println(4);
-    let a5 = await target.Join();
+    let outcome_a5 = await target;
+    let a5 = match (outcome_a5) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println(5);
-    let a6 = await target.Join();
+    let outcome_a6 = await target;
+    let a6 = match (outcome_a6) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println(6);
-    let a7 = await target.Join();
+    let outcome_a7 = await target;
+    let a7 = match (outcome_a7) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if a0 && a1 && a2 && a3 && a4 && a5 && a6 && a7 {
         Io.Println(s0 + s1 + s2 + s3 + s4);
     }
@@ -29,5 +69,5 @@ async fn maximum(target: Task) {
 fn main() {
     let upstream = Task.Launch(empty);
     Assert(upstream.Join());
-    Task.LaunchResumable(maximum, upstream);
+    maximum(upstream);
 }

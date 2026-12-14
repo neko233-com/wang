@@ -4,7 +4,12 @@ fn gate_worker(ready: Channel<int>, gate: Channel<int>) {
 }
 
 async fn dormant(target: Task, shared: Arc<int>) {
-    let completed = await target.Join();
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println("unexpected resume");
 }
 
@@ -21,7 +26,7 @@ fn main() {
         Time.SleepMs(2);
     }
     for i in 0..128 {
-        let frame = Task.LaunchResumable(dormant, target, shared);
+        let frame = dormant(target, shared);
         Assert(!frame.IsDone());
         entries.Send(frame);
     }

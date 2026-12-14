@@ -9,14 +9,19 @@ fn release(fire: Channel<int>, gate: Channel<int>) {
 }
 
 async fn continuation(target: Task, effects: Channel<int>) {
-    let ok = await target.Join();
+    let outcome_ok = await target;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if ok {
         effects.TrySend(1);
     }
 }
 
 fn parent(target: Task, children: Channel<Task>, effects: Channel<int>) {
-    children.Send(Task.LaunchResumable(continuation, target, effects));
+    children.Send(continuation(target, effects));
 }
 
 fn main() {

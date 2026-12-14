@@ -11,10 +11,20 @@ fn release(gate: Channel<int>, fire: Channel<int>) {
 }
 
 async fn waiter(first: Task, second: Task, out: Channel<int>, shared: Arc<int>) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let held = shared.Clone();
     out.TrySend(1);
-    let b = await second.Join();
+    let outcome_b = await second;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if a && b {
         out.TrySend(held.Get());
     }
@@ -32,7 +42,7 @@ fn main() {
         let fire: Channel<int> = Channel.Create(1);
         let target = Task.Launch(gate_worker, ready, gate);
         AssertEq(ready.Receive(), 1);
-        let suspended = Task.LaunchResumable(waiter, stable, target, out, shared);
+        let suspended = waiter(stable, target, out, shared);
         AssertEq(out.Receive(), 1);
         let racer = Task.Launch(release, gate, fire);
         fire.Send(1);

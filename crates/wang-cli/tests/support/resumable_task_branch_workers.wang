@@ -11,17 +11,37 @@ fn choose(selected: bool) -> bool {
 fn must(value: bool) { if !value { Panic("invalid delivery"); } }
 
 async fn branch(first: Task, left: Task, right: Task, last: Task) {
-    let initial = await first.Join();
+    let outcome_initial = await first;
+    let initial = match (outcome_initial) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     if choose(initial) {
-        let ready = await left.Join();
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("true arm completed");
     } else {
-        let ready = await right.Join();
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         Io.Println("false arm completed");
     }
-    let finish = await last.Join();
+    let outcome_finish = await last;
+    let finish = match (outcome_finish) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(finish);
     Io.Println("branch convergence completed");
 }
@@ -40,7 +60,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let worker = Task.LaunchResumable(branch, a, l, r, z);
+    let worker = branch(a, l, r, z);
     Io.Println("branch baseline");
     while !Fs.Exists("branch-release-first") { Time.SleepMs(2); }
     let take_false = Fs.Exists("branch-take-false");

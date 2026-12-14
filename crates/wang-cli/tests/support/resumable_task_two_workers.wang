@@ -4,10 +4,20 @@ fn gated(ready: Channel<int>, gate: Channel<int>) {
 }
 
 async fn middle(first: Task, second: Task, out: Channel<int>, owner: Arc<int>) {
-    let a = await first.Join();
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     let retained = owner.Clone();
     out.TrySend(retained.Get());
-    let b = await second.Join();
+    let outcome_b = await second;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     Io.Println("unexpected second resume");
 }
 
@@ -26,7 +36,7 @@ fn main() {
     while !Fs.Exists("resume-stage-one") {
         Time.SleepMs(2);
     }
-    let frame = Task.LaunchResumable(middle, t1, t2, out, owner);
+    let frame = middle(t1, t2, out, owner);
     Io.Println("first dormant");
     while !Fs.Exists("resume-stage-two") {
         Time.SleepMs(2);

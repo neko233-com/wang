@@ -8,12 +8,22 @@ fn must(value: bool) {
 }
 
 async fn counted(first: Task, step: Task, last: Task) {
-    let start = await first.Join();
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(start);
     Io.Println("loop target pending");
     var sum = 0;
     for i in 0..3 {
-        let ready = await step.Join();
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
         must(ready);
         sum += i + 1;
         Io.Println(i);
@@ -22,7 +32,12 @@ async fn counted(first: Task, step: Task, last: Task) {
         }
         Io.Println(10 + i);
     }
-    let done = await last.Join();
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(done && sum == 3);
     Io.Println("loop converged");
 }
@@ -38,7 +53,7 @@ fn main() {
     ready.Receive();
     ready.Receive();
     ready.Receive();
-    let worker = Task.LaunchResumable(counted, a, b, c);
+    let worker = counted(a, b, c);
     Io.Println("loop baseline");
     while !Fs.Exists("loop-release-first") { Time.SleepMs(2); }
     ga.Send(1);

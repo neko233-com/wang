@@ -8,13 +8,23 @@ fn must(result: bool) {
 }
 
 async fn deadline_success(upstream: Task) {
-    let success = await upstream.Join();
+    let outcome_success = await upstream;
+    let success = match (outcome_success) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
     must(success);
     Io.Println("deadline ready");
 }
 
 async fn deadline_cancelled(upstream: Task) {
-    let success = await Task.Join(upstream);
+    let outcome_success = await upstream;
+    let success = match (outcome_success) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => true
+    };
     must(!success);
     Io.Println("deadline cancelled");
 }
@@ -25,11 +35,11 @@ fn main() {
     Io.Println("zero ready");
 
     let short = Task.AfterMs(40);
-    let delivered = Task.LaunchResumable(deadline_success, short);
+    let delivered = deadline_success(short);
     Assert(delivered.Join());
 
     let long = Task.AfterMs(60000);
-    let waiting = Task.LaunchResumable(deadline_cancelled, long);
+    let waiting = deadline_cancelled(long);
     Assert(!long.IsDone());
     Assert(long.Cancel());
     Assert(!long.Join());
@@ -47,5 +57,5 @@ fn main() {
 
     Io.Println("main released final handle");
     let final_timer = Task.AfterMs(40);
-    Task.LaunchResumable(deadline_success, final_timer);
+    deadline_success(final_timer);
 }
