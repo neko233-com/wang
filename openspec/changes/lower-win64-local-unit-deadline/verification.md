@@ -75,3 +75,5 @@ cargo test -j 2 -p wang-aot --lib typed_local_deadline::produced_unit_deadline_r
 ```
 
 Exercise the same guarded source through the VM, cold archive and default Win64 PE. Require the three prologues once each, 233/233/-1 receipts, completed/completed/failed statuses, matching owner counts and no extra output. Check old Boolean and external timer controls independently. Do not infer any scoped launch or cross-platform support.
+
+Combined E2 integration: see [the shared Windows evidence](../check-unit-local-deadline/verification.md#combined-windows-evidence-e2-only) for the exact tested tree, freestanding COFF, focused lowering check and VM, cold-package and self-linked image controls.

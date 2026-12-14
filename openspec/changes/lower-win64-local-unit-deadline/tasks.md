@@ -6,4 +6,4 @@
 ## 2. Evidence
 
 - [x] 2.1 Check admission, terminal delivery and retirement with a private bounded C probe.
-- [ ] 2.2 Rebuild the runtime object and check source, archive and actual generated PE in the separate integration lane.
+- [x] 2.2 Rebuild the runtime object and check source, archive and actual generated PE in the separate integration lane.

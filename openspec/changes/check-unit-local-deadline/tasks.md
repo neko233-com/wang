@@ -6,6 +6,6 @@
 
 ## 2. Joint Windows gates
 
-- [ ] 2.1 Run the focused checker and runtime groups, including actual delivery versus no signal after admission failure.
-- [ ] 2.2 Compare the complete source VM, source-absent cold package and matching self-linked PE with the six-line oracle and ownership checks.
-- [ ] 2.3 Confirm disabled rejection, legacy controls, external timer separation and no leaked process.
+- [x] 2.1 Run the focused checker and runtime groups, including actual delivery versus no signal after admission failure.
+- [x] 2.2 Compare the complete source VM, source-absent cold package and matching self-linked PE with the six-line oracle and ownership checks.
+- [x] 2.3 Confirm disabled rejection, legacy controls, external timer separation and no leaked process.
