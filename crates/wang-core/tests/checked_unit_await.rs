@@ -3,6 +3,8 @@
 mod checked_unit_external_timer;
 #[path = "support/checked_unit_local_deadline.rs"]
 mod checked_unit_local_deadline;
+#[path = "support/checked_unit_local_deadline_workers.rs"]
+mod checked_unit_local_deadline_workers;
 #[path = "support/checked_unit_parity.rs"]
 mod checked_unit_parity;
 #[path = "support/checked_unit_scheduled.rs"]

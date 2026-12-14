@@ -3,6 +3,8 @@
 use super::handoff::{receive_task, release_barrier, send_task, transport};
 use super::root::{check_task, equal, pair, strong_count};
 use super::*;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalDeadlineScope {
