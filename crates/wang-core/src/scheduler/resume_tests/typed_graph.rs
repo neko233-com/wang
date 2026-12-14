@@ -15,6 +15,7 @@ enum Stop {
 enum Spill {
     Bool(bool),
     Int(i64),
+    Float(f64),
     Retained,
 }
 
@@ -142,6 +143,7 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
                 match (&layout[i], spill) {
                     (Spill::Retained, Some(SendValue::Arc(held))) => Arc::ptr_eq(held, &owner),
                     (Spill::Int(want), Some(SendValue::Int(n))) => n == want,
+                    (Spill::Float(want), Some(SendValue::Float(n))) => n == want,
                     (Spill::Bool(want), Some(SendValue::Bool(v))) => v == want,
                     _ => false,
                 },
@@ -272,4 +274,105 @@ fn p01_unit_graph_rearms_only_the_chosen_task_and_releases_both_owners() {
         );
         check(&chain, Some(64), first, Stop::CancelQueued(7));
     }
+}
+
+fn nested(
+    p: &Arc<CheckedProject>,
+    owner_value: Option<i64>,
+    first: TaskOutcome,
+    middle: TaskOutcome,
+    stop: Stop,
+) {
+    use Spill::{Bool, Float, Int, Retained};
+    use TaskOutcome::Completed;
+    let owned = owner_value.is_some();
+    let a = first == Completed;
+    let b = middle == Completed;
+    let value = owner_value.unwrap_or_default();
+    let mut path = vec![(1, 0)];
+    if a {
+        path.push((2, 1));
+        // PC4 repeats first. PC5 repeats other only on the PC3 route;
+        // the four-Task fixture waits on a separate merge target instead.
+        path.push(if b { (3, 2) } else { (4, 0) });
+        path.push((5, if owned { 2 } else { 3 }));
+    } else {
+        path.push((6, 2));
+    }
+    path.push((7, 0));
+    if owned {
+        path.push((8, 0));
+    }
+
+    let retained = [
+        Bool(a),
+        Retained,
+        Int(value),
+        Bool(b),
+        Int(value + 100),
+        Float(1.5),
+        Bool(a),
+    ];
+    let scalar = [Bool(a), Bool(b), Int(23)];
+    probe(
+        p,
+        Route {
+            name: "nested",
+            owner_value,
+            subjects: [first, middle, Completed, Completed],
+            path: &path,
+            // Bits 3..5 are dead by PC7. PC8 must keep the gap and the
+            // original held pointer, not move joined to the first free slot.
+            masks: if owned {
+                &[0, 7, 63, 63, 63, 7, 7, 71]
+            } else {
+                &[0, 1, 7, 7, 7, 1, 1]
+            },
+            layout: if owned { &retained } else { &scalar },
+            stop,
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_nested_keeps_shadowed_values_and_retires_only_inner_scalars() {
+    use Stop::{CancelQueued, CancelWaiting, Complete, FaultAt};
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let owned = checked(include_str!(
+        "../../../tests/support/typed_unit_nested_graph.wang.txt"
+    ));
+    let tasks = checked(include_str!(
+        "../../../tests/support/typed_unit_nested_workers.wang.txt"
+    ));
+    let plan = owned.continuation("m0::nested").unwrap();
+    let outer = &plan.spills[2];
+    let inner = &plan.spills[4];
+    assert_eq!(outer.binding, inner.binding);
+    assert_eq!((outer.region.depth(), inner.region.depth()), (0, 1));
+    assert_eq!(plan.sites[4].outgoing_mask, 7);
+    assert_eq!(plan.sites[6].new_spill_mask, 1 << 6);
+    assert_eq!(
+        tasks.continuation("m0::nested").unwrap().sites[4].outgoing_mask,
+        1
+    );
+
+    nested(&owned, Some(5), Completed, Completed, Complete);
+    nested(&tasks, None, Completed, Completed, Complete);
+    for negative in [Cancelled, Failed] {
+        nested(&owned, Some(7), Completed, negative, Complete);
+        nested(&owned, Some(11), negative, Completed, Complete);
+        // Unlike the owner fixture both alternate worker arms trap.
+        nested(&tasks, None, Completed, negative, FaultAt(4));
+        nested(&tasks, None, negative, Completed, FaultAt(6));
+    }
+    nested(&owned, Some(-5), Completed, Completed, FaultAt(2));
+    nested(&owned, Some(-7), Completed, Completed, FaultAt(3));
+
+    // A real inner wait, a pending merge after repeating first, and
+    // cancellation after lexical retirement but before the queued tail.
+    nested(&owned, Some(5), Completed, Completed, CancelWaiting(3));
+    nested(&owned, Some(7), Completed, Cancelled, CancelWaiting(5));
+    nested(&tasks, None, Completed, Completed, CancelWaiting(5));
+    nested(&owned, Some(5), Completed, Completed, CancelQueued(7));
 }
