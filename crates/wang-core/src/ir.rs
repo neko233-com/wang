@@ -6,6 +6,7 @@ use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
 
 mod call;
+mod constant_call;
 mod constructor;
 mod field;
 mod matching;
@@ -20,6 +21,10 @@ pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;
 pub use text::{BufferText, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
+pub use constant_call::{
+    constant_call, ConstantCallReason, ConstantCallRefusal, ConstantScalar,
+    CONSTANT_CALL_DEPTH_LIMIT, CONSTANT_CALL_STEP_LIMIT,
+};
 pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use field::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};

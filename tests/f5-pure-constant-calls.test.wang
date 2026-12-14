@@ -1,0 +1,47 @@
+fn add_one(x: int32) -> int32 {
+    return x + 1;
+}
+
+@Pure
+fn scale(x: int32) -> int32 {
+    return add_one(x) * 3;
+}
+
+@Pure
+fn wrap_u32(x: uint32) -> uint32 {
+    return x + 1;
+}
+
+@Pure
+fn flip(x: bool) -> bool {
+    return !x;
+}
+
+@Pure
+fn needs_runtime(x: int32) -> int32 {
+    let y = x + 1;
+    return y + 2;
+}
+
+var visits: int32 = 0;
+
+fn observable() -> int32 {
+    visits += 1;
+    return 11;
+}
+
+@test
+fn pure_scalar_calls_match_checked_runtime() {
+    AssertEq(scale(13), 42);
+    AssertEq(scale(2147483647), -2147483648);
+    AssertEq(wrap_u32(4294967295), 0);
+    AssertEq(flip(true), false);
+    AssertEq(flip(false), true);
+}
+
+@test
+fn unsupported_shapes_and_effectful_actuals_keep_the_original_call() {
+    AssertEq(needs_runtime(39), 42);
+    AssertEq(scale(observable()), 36);
+    AssertEq(visits, 1);
+}

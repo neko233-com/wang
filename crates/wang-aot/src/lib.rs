@@ -2533,7 +2533,23 @@ impl<'a> AotCompiler<'a> {
                 };
                 Ok(Self::wrap_integer(builder, value, op.integer))
             }
-            ExprKind::Call { .. } => self.call(builder, state, expr),
+            ExprKind::Call { .. } => {
+                // Keep task delivery, global initialization and module-pruning
+                // decisions in their original lowering paths.
+                if state.cancel_block.is_some()
+                    && !state.fallible_task_frame
+                    && self.pruned_modules.is_empty()
+                {
+                    if let Ok(folded) = wang_core::ir::constant_call(self.program, None, expr) {
+                        use wang_core::ir::ConstantScalar;
+                        return Ok(match folded {
+                            ConstantScalar::Bool(value) => builder.ins().iconst(types::I8, i64::from(value)),
+                            ConstantScalar::Integer { bits, .. } => builder.ins().iconst(types::I64, bits),
+                        });
+                    }
+                }
+                self.call(builder, state, expr)
+            }
             ExprKind::Match { .. } => {
                 let plan = MatchPlan::lower(expr).expect("checked match expression");
                 self.match_value(builder, state, plan, &ty)
@@ -5914,6 +5930,40 @@ mod tests {
         assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Mutate"].0).linkage, Linkage::Local);
         assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Read"].0).linkage, Linkage::Export);
         assert!(compiler.compile().is_ok());
+    }
+
+    #[test]
+    fn native_eliminates_only_successfully_evaluated_pure_calls() {
+        fn main_has_call(source: &str) -> bool {
+            use cranelift_codegen::ir::Opcode;
+            let build = in_memory_build(source);
+            let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+            let f = compiler.program.functions["m0::main"].clone();
+            let (id, sig) = compiler.funcs["m0::main"].clone();
+            let mut body = cranelift_codegen::ir::Function::with_name_signature(
+                UserFuncName::user(0, id.as_u32()), sig,
+            );
+            let mut context = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut body, &mut context);
+            compiler.compile_function_body(&mut builder, &mut FnState::new(), &f, None).unwrap();
+            builder.seal_all_blocks();
+            builder.finalize(compiler.module.target_config());
+            body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+                .any(|i| body.dfg.insts[i].opcode() == Opcode::Call)
+        }
+
+        assert!(!main_has_call(
+            "@Pure fn add(x:int32) -> int32 { return x+1; } fn main() -> int32 { return add(41); }",
+        ));
+        assert!(main_has_call(
+            "fn add(x:int32) -> int32 { return x+1; } fn main() -> int32 { return add(41); }",
+        ));
+        assert!(main_has_call(
+            "@Pure fn div(x:int32) -> int32 { return x/(x-x); } fn main() -> int32 { return div(41); }",
+        ));
+        assert!(main_has_call(
+            "@Pure fn add(x:int64) -> int64 { return x+1; } fn main() -> int64 { return add(Time.NowMs()); }",
+        ));
     }
 
     #[test]
