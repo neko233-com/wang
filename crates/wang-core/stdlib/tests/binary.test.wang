@@ -229,7 +229,110 @@ fn fixed_put_invalid_windows_do_not_mutate() {
     AssertEq(Crypto.HexEncode(dst), "41420000");
 }
 
+@test
+fn rows_preserve_padding_and_raw_pixels() {
+    let pixels = Crypto.HexDecodeBytes("aa00ff80eeeeff8100");
+    let atlas = b".___..___.";
+    Assert(binary.copy_rows(atlas, 1, 5, pixels, 1, 5, 3, 2));
+    AssertEq(Crypto.HexEncode(atlas), "2e00ff802e2eff81002e");
+    AssertEq(Crypto.HexEncode(pixels), "aa00ff80eeeeff8100");
+    let packed = Bytes.New(6);
+    Assert(binary.copy_rows(packed, 0, 3, atlas, 1, 5, 3, 2));
+    AssertEq(Crypto.HexEncode(packed), "00ff80ff8100");
+}
+
+@test
+fn rows_move_in_both_directions_in_place() {
+    // Row 1 writes into source 0; row 2 writes into source 3.
+    // Neither naive forward nor naive backward iteration works here.
+    let spread = b"abcdefghijklmn";
+    Assert(binary.copy_rows(spread, 0, 4, spread, 3, 2, 2, 4));
+    AssertEq(spread.AsString(), "decdfgghhikljk");
+    Assert(binary.copy_rows(spread, 3, 2, spread, 0, 4, 2, 4));
+    AssertEq(spread.AsString(), "decdefghijkljk");
+    let packed = b"abcdefg";
+    Assert(binary.copy_rows(packed, 1, 2, packed, 0, 2, 2, 3));
+    AssertEq(packed.AsString(), "aabcdef");
+}
+
+@test
+fn rows_reject_whole_extent_then_retry() {
+    let dst = b"1234567";
+    let src = b"ab.cd.ef";
+    Assert(!binary.copy_rows(dst, 0, 3, src, 0, 3, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 2, src, 1, 3, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 1, src, 0, 3, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 2, src, 0, 1, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 2, src, 0, 2147483647, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 2147483647, src, 0, 2, 2, 3));
+    Assert(!binary.copy_rows(dst, 0, 3, src, 0, 3, 2, 2147483647));
+    Assert(!binary.copy_rows(dst, 2147483647, 2, src, 0, 2, 2, 1));
+    Assert(!binary.copy_rows(dst, 0, 2147483647, src, 0, 2147483647, 2147483647, 1));
+    AssertEq(dst.AsString(), "1234567");
+    Assert(binary.copy_rows(dst, 1, 2, src, 0, 3, 2, 3));
+    AssertEq(dst.AsString(), "1abcdef");
+    Assert(binary.copy_rows(dst, 0, 2147483647, src, 0, 2147483647, 1, 1));
+    AssertEq(dst.AsString(), "aabcdef");
+}
+
+@test
+fn rows_empty_extents_still_validate_arguments() {
+    let dst = b"raw";
+    let src = Bytes.New(0);
+    Assert(binary.copy_rows(dst, 3, 0, src, 0, 0, 0, 2147483647));
+    Assert(binary.copy_rows(dst, 3, 0, src, 0, 0, 2147483647, 0));
+    Assert(!binary.copy_rows(dst, 4, 0, src, 0, 0, 0, 0));
+    Assert(!binary.copy_rows(dst, 3, 0, src, 1, 0, 0, 0));
+    Assert(!binary.copy_rows(dst, -1, 0, src, 0, 0, 0, 0));
+    Assert(!binary.copy_rows(dst, 0, 0, src, -1, 0, 0, 0));
+    Assert(!binary.copy_rows(dst, 0, -1, src, 0, 0, 0, 0));
+    Assert(!binary.copy_rows(dst, 0, 0, src, 0, -1, 0, 0));
+    Assert(!binary.copy_rows(dst, 0, 0, src, 0, 0, -1, 0));
+    Assert(!binary.copy_rows(dst, 0, 0, src, 0, 0, 0, -1));
+    AssertEq(dst.AsString(), "raw");
+}
+
+// Reference reads only the untouched source, never another output byte.
+fn compare_row_layout(d: int32, ds: int32, s: int32, ss: int32, width: int32, rows: int32) {
+    let src = b"abcdefghijklmnopq";
+    let shared = src.Slice(0, src.Len());
+    let separate = Bytes.New(src.Len());
+    let shared_expected = src.Slice(0, src.Len());
+    let separate_expected = Bytes.New(src.Len());
+    for i in 0..rows {
+        for j in 0..width {
+            let value = src[s + i * ss + j] as int32;
+            shared_expected[d + i * ds + j] = value;
+            separate_expected[d + i * ds + j] = value;
+        }
+    }
+    Assert(binary.copy_rows(shared, d, ds, shared, s, ss, width, rows));
+    Assert(binary.copy_rows(separate, d, ds, src, s, ss, width, rows));
+    AssertEq(shared, shared_expected);
+    AssertEq(separate, separate_expected);
+    AssertEq(src.AsString(), "abcdefghijklmnopq");
+}
+
+@test
+fn rows_match_independent_snapshots() {
+    // 2 widths, 4 heights, 3 padding sizes and 4 offsets per side.
+    for width in 1..3 {
+        for rows in 1..5 {
+            for padding in 0..9 {
+                for offsets in 0..16 {
+                    compare_row_layout(offsets / 4, width + padding / 3, offsets % 4, width + padding % 3, width, rows);
+                }
+            }
+        }
+    }
+}
+
 fn main() {
+    rows_preserve_padding_and_raw_pixels();
+    rows_move_in_both_directions_in_place();
+    rows_reject_whole_extent_then_retry();
+    rows_empty_extents_still_validate_arguments();
+    rows_match_independent_snapshots();
     fixed_put_known_vectors();
     fixed_put_all_narrow_widths();
     fixed_put_invalid_windows_do_not_mutate();

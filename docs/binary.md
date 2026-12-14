@@ -60,6 +60,28 @@ fn main() {
 
 需要直接读写数值 `float32` 或 `float64` 时，另行 `import binary_float;`，见[定宽浮点字段](binary-float.md)。原 `binary` 只处理整数或字节，不依赖 `Math`，保留包括任意 NaN 载荷在内的全部原始位。
 
+## 按行复制像素或交错字段
+
+```wang
+import binary;
+
+fn main() {
+    // 源有两行 RGB，每行 3 字节，行间有 2 字节填充。
+    let src = Crypto.HexDecodeBytes("ff0000eeee00ff00");
+    let dst = Bytes.New(6);
+    if (!binary.copy_rows(dst, 0, 3, src, 0, 5, 3, 2)) { Panic("short rows"); }
+    AssertEq(Crypto.HexEncode(dst), "ff000000ff00");
+}
+```
+
+`copy_rows(dst, dst_offset, dst_stride, src, src_offset, src_stride, row_bytes, rows) -> bool`。两个缓冲是 `bytes`，其他参数为 `int32`。偏移、步幅和行宽以**字节**计；步幅是相邻两行起点的距离，不是行间空隙。第 i 行从各自的 `offset + i * stride` 开始，只复制 `row_bytes` 个字节。目标行间的填充、前缀和后缀不变。源和目标可以是同一缓冲，即便步幅不同或交叉覆盖，结果也按调用前的源字节计算。
+
+- 所有数值参数须非负，两侧偏移不能超过对应缓冲长度。满足这些条件时，零行或零宽返回 true，不读写数据。
+- 非空时每侧步幅必须至少为行宽，最后一行的有效字节必须完整，不需要最后一行之后的填充。参数不合法或任一侧空间不足时返回 false，不会写入前面几行。修正参数或更换缓冲后可以重试。
+- 非空复制耗时与有效字节总数成正比，不创建临时图像或行缓冲。调用时需自行排除并发读写冲突。负步幅、像素转换、图像文件解码均不在此接口范围内。
+
+[图集示例](../examples/atlas_rows.wang)分别演示把紧密 RGBA 图块放到更宽的图集中、从交错 RGBA 提取连续的 alpha 通道。
+
 ## 变长整数（已写待验）
 
 每字节低七位传数据，最高位表示后续还有数据，较低的组先发。只接受最短编码，最多十字节。无符号支持整个 uint64 范围；有符号是 ZigZag 再按无符号编码，不是带符号 LEB128，也不是把负 int64 的补码直接当 uint64。

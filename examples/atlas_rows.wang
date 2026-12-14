@@ -1,0 +1,13 @@
+// Blit a tightly packed two-by-two RGBA tile into the middle of a
+// four-pixel-wide atlas. Extract alpha bytes without decoding as text.
+import binary;
+
+fn main() {
+    let tile = Crypto.HexDecodeBytes("ff0000ff00ff00ff0000ff80ffffffff");
+    let atlas = Bytes.New(32);
+    if (!binary.copy_rows(atlas, 4, 16, tile, 0, 8, 8, 2)) { Panic("atlas too small"); }
+    let alpha = Bytes.New(4);
+    if (!binary.copy_rows(alpha, 0, 1, tile, 3, 4, 1, 4)) { Panic("invalid RGBA tile"); }
+    Io.Println(Crypto.HexEncode(atlas));
+    Io.Println(Crypto.HexEncode(alpha));
+}
