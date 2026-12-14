@@ -84,6 +84,69 @@ fn verify_case(source: &str, stdout: &[u8], stderr: &[u8]) {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn checked_ordinary_task_invocation_keeps_source_order_and_one_arc_claim() {
+    use wang_core::ast::ExprKind;
+    use wang_core::checker::Res;
+    use wang_core::driver::build_sources;
+    use wang_core::ir::{executable_body, Call, CallTarget, Statement};
+    use wang_core::types::{IntTy, Type};
+
+    let source = include_str!("support/ordinary_task_invocation.wang");
+    let project = build_sources("entry.wang", &[("entry.wang".into(), source.into())]).unwrap();
+    let main = &project.functions[&format!("m{}::main", project.entry)];
+    let body = executable_body(&project, main).unwrap().unwrap();
+    let scalar = Type::Int(IntTy::I64);
+    let expected = [
+        scalar.clone(),
+        Type::Arc(Box::new(scalar.clone())),
+        scalar.clone(),
+        Type::Channel(Box::new(scalar)),
+    ];
+
+    for job in ["borrowed_job", "fresh_job"] {
+        let expr = body.instructions.iter().find_map(|instruction| match &instruction.op {
+            Statement::Bind { name, init } if name == job => Some(init),
+            _ => None,
+        }).unwrap();
+        let launch = Call::lower(expr, &project.resolutions[expr.id as usize]).unwrap();
+        assert!(matches!(launch.target, CallTarget::Builtin("Task.Launch")));
+        assert_eq!(project.types[expr.id as usize], Type::Task);
+        let [callee, first, capture, last, gate] = launch.arguments() else {
+            panic!("expected the function and four ordered worker operands");
+        };
+        let Res::FnRef { module, name } = &project.resolutions[callee.id as usize] else {
+            panic!("ordinary launch should resolve to the named worker");
+        };
+        assert_eq!(name, "worker");
+        let worker = &project.functions[&format!("m{module}::{name}")];
+        assert!(!worker.is_extern && !worker.is_async);
+        assert_eq!(worker.params.len(), expected.len());
+        for (index, actual) in [first, capture, last, gate].iter().enumerate() {
+            assert_eq!(worker.params[index].1, expected[index]);
+            assert_eq!(project.types[actual.id as usize], expected[index]);
+        }
+        for operand in [first, last] {
+            let call = Call::lower(operand, &project.resolutions[operand.id as usize]).unwrap();
+            assert!(matches!(call.target, CallTarget::Function { name: "mark", is_extern: false, .. }));
+        }
+        if job == "borrowed_job" {
+            assert!(matches!(&capture.kind, ExprKind::Ident(name) if name == "saved"));
+            assert!(matches!(project.resolutions[capture.id as usize], Res::None));
+        } else {
+            let call = Call::lower(capture, &project.resolutions[capture.id as usize]).unwrap();
+            assert!(matches!(call.target, CallTarget::Function { name: "fresh", is_extern: false, .. }));
+        }
+    }
+
+    verify_case(
+        source,
+        b"1\n3\nworker-entered\nworker=1,3,70,2\n4\n5\n6\nworker-entered\nworker=4,6,84,1\nordinary invocation checked\n",
+        b"",
+    );
+}
+
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(
