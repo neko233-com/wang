@@ -80,6 +80,9 @@ static void fs_packet_publish(FsTaskRec *t, int admitted, int failed) {
     fs_packet_event(FS_PACKET_DISPATCHED, t, 0);
     if (admitted) --fs_pending_workers;
     fs_packet_event(FS_PACKET_RETIRED, t, 0);
+#if defined(WANG_FS_CASE_V1)
+    fs_case_retire_locked(t);
+#endif
     fs_heap_leave();
 }
 
