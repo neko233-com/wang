@@ -2,6 +2,7 @@
 //! Later waits rearm the same frame at the authenticated PC, never replaying
 //! the receiver or falling back to a synchronous Join.
 mod graph;
+mod lexical;
 use super::*;
 use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, RESUME_SPILLS};
 
@@ -171,6 +172,11 @@ impl AotCompiler<'_> {
             return self.conditional_unit_targets(worker, plan);
         }
         if graph::candidate(plan) {
+            // Both formats can occupy 7/8 PCs and four capture slots.
+            // Only the nested form may select from within the first arm.
+            if matches!(plan.sites[1].edge, ResumeEdge::Select { .. }) {
+                return lexical::targets(self.program, worker, plan);
+            }
             return graph::targets(self.program, worker, plan);
         }
         // The third site may legitimately observe slot zero again. Its

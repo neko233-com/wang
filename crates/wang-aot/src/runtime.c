@@ -49,6 +49,12 @@
 #define WANG_UNIT_GRAPH_LAST (WANG_RESUME_UNIT_FLAG | 0xf3924ull)
 #define WANG_UNIT_GRAPH_EDGES 0x0000404030080806ull
 #define WANG_UNIT_GRAPH_OWNER_EDGES (WANG_UNIT_GRAPH_EDGES | (1ull << 55))
+/* A nested decision is a distinct tuple. Only PC2 can enter its two
+ * inner arms. Both return to PC5 before retiring lexical scalars. */
+#define WANG_UNIT_NESTED_OWNER (WANG_RESUME_UNIT_FLAG | 0x70a24ull)
+#define WANG_UNIT_NESTED_LAST (WANG_RESUME_UNIT_FLAG | 0xf0b24ull)
+#define WANG_UNIT_NESTED_EDGES 0x0000404010100c22ull
+#define WANG_UNIT_NESTED_OWNER_EDGES (WANG_UNIT_NESTED_EDGES | (1ull << 55))
 /* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
 #define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
 /* Admission only: codes 0..2 in bits 41..42 count captures after two
@@ -2658,7 +2664,9 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
 
 static int fs_unit_graph(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return (targets == WANG_UNIT_GRAPH_OWNER && sites == 8 && edges == WANG_UNIT_GRAPH_OWNER_EDGES)
-        || (targets == WANG_UNIT_GRAPH_LAST && sites == 7 && edges == WANG_UNIT_GRAPH_EDGES);
+        || (targets == WANG_UNIT_GRAPH_LAST && sites == 7 && edges == WANG_UNIT_GRAPH_EDGES)
+        || (targets == WANG_UNIT_NESTED_OWNER && sites == 8 && edges == WANG_UNIT_NESTED_OWNER_EDGES)
+        || (targets == WANG_UNIT_NESTED_LAST && sites == 7 && edges == WANG_UNIT_NESTED_EDGES);
 }
 
 /* Validate the incoming epoch before touching even an already settled
@@ -2666,15 +2674,24 @@ static int fs_unit_graph(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
  * The generated callback remains the sole owner of all retain/release ops. */
 static int fs_graph_epoch(FsResume *frame) {
     fs_i64 pc = frame->pc;
-    int owned = frame->targets == WANG_UNIT_GRAPH_OWNER;
-    fs_i64 expected = pc == 1 ? 0 : pc <= 4 ? (owned ? 7 : 1) :
-        !owned ? 3 : pc <= 7 ? 63 : 127;
+    int serial_owner = frame->targets == WANG_UNIT_GRAPH_OWNER;
+    int nested_owner = frame->targets == WANG_UNIT_NESTED_OWNER;
+    fs_i64 expected;
+    if (nested_owner || frame->targets == WANG_UNIT_NESTED_LAST) {
+        /* The inner scalar group is live at 3,4,5 only. PC6 skipped it;
+         * PC7 sees the same roots on either path. PC8 adds bit six. */
+        int inner = pc >= 3 && pc <= 5;
+        expected = pc == 1 ? 0 : nested_owner ? (inner ? 63 : pc == 8 ? 71 : 7) : inner ? 7 : 1;
+    } else {
+        expected = pc == 1 ? 0 : pc <= 4 ? (serial_owner ? 7 : 1) :
+            !serial_owner ? 3 : pc <= 7 ? 63 : 127;
+    }
     fs_i64 *spill = frame->slots + WANG_RESUME_CAPTURES;
     if (spill[WANG_RESUME_SPILLS] != expected) return 0;
-    /* Both retained roots are clones of the same capture. Lexical clones
-     * belong to their arms and may never occupy a shared frame slot. */
-    if (owned && (((expected & 2) && spill[1] != frame->slots[3]) ||
-                  ((expected & 16) && spill[4] != frame->slots[3]))) return 0;
+    /* Bit four is a shadowing integer in the nested graph, never an Arc.
+     * Lexical clones belong to their arm, not to the release-only mask. */
+    if ((serial_owner || nested_owner) && (expected & 2) && spill[1] != frame->slots[3]) return 0;
+    if (serial_owner && (expected & 16) && spill[4] != frame->slots[3]) return 0;
     return 1;
 }
 
@@ -3147,7 +3164,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         }
     }
     if ((sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
-        (sites == 8 && (fs_u64)targets == WANG_UNIT_GRAPH_OWNER)) {
+        (sites == 8 && ((fs_u64)targets == WANG_UNIT_GRAPH_OWNER ||
+                        (fs_u64)targets == WANG_UNIT_NESTED_OWNER))) {
         /* The checker proves a retained Arc<int> or scoped channel. Reject a registered
          * Task substituted for it without dereferencing the offered word
          * as an owner. No reference has transferred on this failure. */
