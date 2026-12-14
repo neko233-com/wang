@@ -6,5 +6,5 @@
 
 ## 2. Coordinated verification
 
-- [ ] 2.1 Rebuild the tracked Win64 object in the combined checker/VM/archive candidate.
-- [ ] 2.2 Verify the checked compiler variant with source/default PE parity, hosted refusal and wrong-binding rejection before any activation.
+- [x] 2.1 Rebuild the tracked Win64 object in the combined checker/VM/archive candidate.
+- [x] 2.2 Verify the checked compiler variant with source/default PE parity, hosted refusal and wrong-binding rejection before any activation.
