@@ -2085,9 +2085,22 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
+#if defined(WANG_FS_OWNED_PACKET_V1)
+#include "task_packet_fs.inc"
+#endif
+
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
+#if defined(WANG_FS_OWNED_PACKET_V1)
+    int owned = mode == FS_TASK_PACKET_V1;
+    FsTaskRec *t = owned && fs_packet_event(FS_PACKET_RECEIPT, 0, (FsTaskPacketV1 *)ctx)
+        ? 0 : (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
+#else
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
+#endif
     if (t == 0) {
+#if defined(WANG_FS_OWNED_PACKET_V1)
+        if (owned) fs_packet_dispose(0, (FsTaskPacketV1 *)ctx, 0);
+#endif
         return 0;
     }
     /* Allocate the TLS slot before any worker starts, not competitively
@@ -2095,8 +2108,14 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     fs_heap_enter();
     if (fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
     t->worker_id = fs_next_worker_id++;
+#if defined(WANG_FS_OWNED_PACKET_V1)
+    int no_slot = fs_task_tls == 0xFFFFFFFFu;
+    fs_heap_leave();
+    if (!owned && fs_task_tls == 0xFFFFFFFFu) {
+#else
     fs_heap_leave();
     if (fs_task_tls == 0xFFFFFFFFu) {
+#endif
         wang_rt_free(t);
         return 0;
     }
@@ -2122,9 +2141,19 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->registry_next = 0;
     /* Publish the thread handle and parent ticket before completion. */
     fs_heap_enter();
+#if defined(WANG_FS_OWNED_PACKET_V1)
+    if (owned) {
+        t->thread = 0;
+        int denied = no_slot || fs_packet_event(FS_PACKET_ADMIT, t, (FsTaskPacketV1 *)ctx);
+        t->thread = denied ? 0 : CreateThread(0, 0, (fs_ptr)fs_packet_tramp, (fs_ptr)t, 0, 0);
+    } else
+#endif
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
     if (t->thread == 0) {
         fs_heap_leave();
+#if defined(WANG_FS_OWNED_PACKET_V1)
+        if (owned) return fs_packet_denied(t);
+#endif
         wang_rt_free(t);
         return 0;
     }
@@ -4296,6 +4325,3 @@ int wang_test_failure_pending(void) {
     return wang_current_task == NULL;
 #endif
 }
-
-
-
