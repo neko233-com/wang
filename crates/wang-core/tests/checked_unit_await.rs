@@ -1997,3 +1997,170 @@ fn unit_select_diamond_refuses_wrong_projection_region_predicate_or_ownership() 
     reject_select(SELECT_TASKS,&SELECT_TASKS[start..end],
         "let finish:int32 = match (outcome_finish) { TaskOutcome.Ready() => 1, TaskOutcome.Cancelled() => 2, TaskOutcome.Failed() => 3 }; must(finish == 1);");
 }
+
+const SELECT_SCOPE: &str = include_str!("support/typed_unit_branch_scope_race.wang.txt");
+
+#[test]
+fn unit_select_scope_requires_seed_acknowledgement_and_one_ready_selected_arm() {
+    let checked = check(SELECT_SCOPE);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(
+            checked.is_err(),
+            "default must not evaluate a scoped child inline"
+        );
+        return;
+    }
+    let p = checked.unwrap();
+    let child = format!("m{}::branch", p.entry);
+    let owner = format!("m{}::parent", p.entry);
+    let proof = p.async_select_scope_for(&child).unwrap();
+    assert_eq!(proof.scope_key(), owner);
+    assert_eq!(proof.child_key(), child);
+    assert_eq!(p.async_select_scope_for(&owner), Some(proof));
+    assert!(proof.matches(&p));
+    assert!(proof.matches_delivery(proof.send(), proof.receiver(), proof.start()));
+    assert!(!proof.matches_delivery(proof.seed(), proof.receiver(), proof.start()));
+    assert!(!proof.matches_delivery(proof.send(), proof.receiver(), proof.seed_operand()));
+    assert_ne!(proof.take_seed(), proof.receive());
+    assert_ne!(proof.ack_receive(), proof.marker_receive());
+    assert!(p.async_scope_parent(&owner).is_none());
+    assert!(p.async_scope_for_start(proof.start()).is_none());
+    assert!(!p.is_async_driver(&owner));
+    assert_eq!(p.async_start(proof.start()).unwrap().target, child);
+    let plan = p.continuation(&child).unwrap();
+    assert_eq!(plan.packed_edges(), 0x80806);
+    assert_eq!(plan.packed_targets(), 0x70024);
+    assert_eq!(
+        plan.slots,
+        [
+            ResumeSlot::Task,
+            ResumeSlot::Task,
+            ResumeSlot::Task,
+            ResumeSlot::Channel
+        ]
+    );
+    let [first, left, right, last] = plan.sites.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        first.edge,
+        ResumeEdge::Select {
+            branch: 3,
+            on_true: left.pc,
+            on_false: right.pc
+        }
+    );
+    assert_eq!(left.edge, ResumeEdge::Jump(last.pc));
+    assert_eq!(right.edge, ResumeEdge::Jump(last.pc));
+    assert_eq!(last.edge, ResumeEdge::Stop);
+    let [flag] = plan.spills.as_slice() else {
+        panic!()
+    };
+    assert_eq!(flag.ty, Type::Bool);
+    assert_eq!(flag.binding, "choice");
+    let body = executable_body(&p, &p.functions[&child]).unwrap().unwrap();
+    assert!(
+        matches!(&first.condition(body,3).unwrap().kind,ExprKind::Ident(name) if name=="choice")
+    );
+    for (i, site) in plan.sites.iter().enumerate() {
+        assert_eq!(site.task_slot, [0, 1, 2, 0][i]);
+        assert_eq!(site.incoming_mask, if i == 0 { 0 } else { 1 });
+        assert_eq!(site.new_spill_mask, if i == 0 { 1 } else { 0 });
+        assert_eq!(site.outgoing_mask, 1);
+        assert_eq!(site.writeback_mask, 0);
+        assert_eq!(site.instructions(body).unwrap().len(), 3);
+    }
+    let shifted = format!(
+        "fn spare() -> int {{ return 3; }}\n{}",
+        SELECT_SCOPE
+            .replace("parent", "relay")
+            .replace("branch", "observe")
+            .replace("children", "wire")
+            .replace("let waiting =", "Io.Println(\"handoff\"); let waiting =")
+    );
+    let next = check(&shifted).unwrap();
+    let regenerated = next
+        .async_select_scope_for(&format!("m{}::relay", next.entry))
+        .unwrap();
+    assert!(regenerated.matches(&next));
+    assert!(!proof.matches(&next));
+    assert_ne!(proof.launch(), regenerated.launch());
+    let standalone = check(SELECT_ARC).unwrap();
+    let arc = standalone
+        .continuation(&format!("m{}::run", standalone.entry))
+        .unwrap();
+    assert_eq!(arc.packed_targets(), plan.packed_targets());
+    assert_eq!(arc.packed_edges(), plan.packed_edges());
+    assert!(!proof.matches(&standalone));
+}
+
+#[test]
+fn unit_select_scope_refuses_crossed_observers_and_unproved_gate_ownership() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let source = SELECT_SCOPE.replace('\r', "");
+    for (old,new) in [
+        ("0..100","0..2"),
+        ("i % 2 == 0","i % 2 == 1"),
+        ("children: Channel<Task> = Channel.Create(1)","children: Channel<Task> = Channel.Create(2)"),
+        ("children.Send(r);","children.Send(l);"),
+        ("children.Send(r);","let alias = children; alias.Send(r);"),
+        ("children.Send(r);","children.Send(r); children.Close();"),
+        ("Task.Launch(gated, ready, gl)","Task.Launch(gated, ready, gr)"),
+        ("ready.Receive();","ready.Receive(); ready.Receive();"),
+        ("Task.LaunchScoped(parent","Task.Launch(parent"),
+        ("parent, a, l, children, out","parent, l, a, children, out"),
+        ("let right = pipe.Receive();","let right = first;"),
+        ("branch(first, left, right, out)","branch(first, left, left, out)"),
+        ("out.Send(10);","out.Send(9);"),
+        ("pipe.Send(branch(first, left, right, out));\n    out.Send(10);","out.Send(10); pipe.Send(branch(first, left, right, out));"),
+        ("AssertEq(out.Receive(), 10);\n        let waiting = children.Receive();","let waiting = children.Receive(); AssertEq(out.Receive(), 10);"),
+        ("let waiting = children.Receive();","let waiting = children.Receive(); let another = branch(a,l,r,out);"),
+        ("var selected = gl;","var selected = gr;"),
+        ("if !take_left { selected = gr; }","if take_left { selected = gr; }"),
+        ("Task.Launch(release, fire, selected)","Task.Launch(release, fire, gl)"),
+        ("let accepted = scope.Cancel();","let accepted = waiting.Cancel();"),
+        ("Assert(!r.IsDone());","Assert(!l.IsDone());"),
+        ("Assert(l.Join());","Assert(r.Join());"),
+        ("fn main() {","fn dead() { Task.Launch(main); } fn main() {"),
+        ("fn main() {","fn hidden(a:Task,b:Task,c:Channel<Task>,d:Channel<int>) { Task.LaunchScoped(parent,a,b,c,d); } fn main() {"),
+    ]{reject_select(&source,old,new)}
+}
+
+#[test]
+fn unit_select_scope_refuses_changed_marker_order_bool_role_and_loser_effect() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        ("if choice {", "if !choice {"),
+        (
+            "TaskOutcome.Failed() => false",
+            "TaskOutcome.Failed() => true",
+        ),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        (
+            "let outcome_done = await first;",
+            "let outcome_done = await left;",
+        ),
+        ("await left;", "await right;"),
+        ("out.TrySend(1);", "out.TrySend(2);"),
+        ("arm(ready, out, -2);", "arm(ready, out, 2);"),
+        ("arm(ready, out, 2);", "arm(choice, out, 2);"),
+        ("arm(ready, out, 2);", "arm(ready, out, 1 + 1);"),
+        ("if !ready {", "if ready {"),
+        ("out.TrySend(marker);", "out.TrySend(2);"),
+        ("out.TrySend(3);", "out.TrySend(3); out.TrySend(3);"),
+        (
+            "AssertEq(out.Receive(), -2);",
+            "AssertEq(out.Receive(), 2);",
+        ),
+        ("gr.Send(1);", "gl.Send(1);"),
+    ] {
+        reject_select(SELECT_SCOPE, old, new)
+    }
+}
