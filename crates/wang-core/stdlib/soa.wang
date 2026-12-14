@@ -14,6 +14,12 @@ pub struct Int32ColumnWindow {
     end_byte: int32;
 }
 
+// Absolute positions in an index column, not entity rows or byte offsets.
+pub struct Int32OrderRange {
+    start_slot: int32;
+    end_slot: int32;
+}
+
 fn byte_count(rows: int32, columns: int32) -> int32 {
     if (rows < 0 || columns < 1) {
         Panic("soa: invalid shape");
@@ -159,6 +165,79 @@ pub class Int32Table {
             self.sift_rows(dst, key, start, size, 0, tail, descending);
         }
         return true;
+    }
+
+    fn valid_order_window(index: int32, key: int32, start: int32, count: int32) -> bool {
+        if (index == key || index < 0 || key < 0 || index >= self.columns || key >= self.columns) { return false; }
+        return self.contains_rows(start, count);
+    }
+
+    // Strict (key, row) order makes every row distinct. With exactly count
+    // slots in the same count-row domain this proves a complete permutation.
+    pub fn is_ordered_rows(index: int32, key: int32, start: int32, count: int32, descending: bool) -> bool {
+        if (!self.valid_order_window(index, key, start, count)) { return false; }
+        let end = start + count;
+        var at = start;
+        var previous_row: int32 = 0;
+        var previous_key: int32 = 0;
+        while (at < end) {
+            let row = self.get(index, at);
+            if (row < start || row >= end) { return false; }
+            let value = self.get(key, row);
+            if (at > start && !self.later(value, row, previous_key, previous_row, descending)) { return false; }
+            previous_row = row;
+            previous_key = value;
+            at += 1;
+        }
+        return true;
+    }
+
+    // Query only a just-ordered or verified window with unchanged keys and
+    // index. Check each visited row before following it, not unvisited slots.
+    fn order_bound(index: int32, key: int32, start: int32, count: int32, descending: bool, value: int32, upper: bool) -> int32 {
+        if (!self.valid_order_window(index, key, start, count)) { return -1; }
+        let end = start + count;
+        var left = start;
+        var right = end;
+        while (left < right) {
+            let mid = left + (right - left) / 2;
+            let row = self.get(index, mid);
+            if (row < start || row >= end) { return -1; }
+            let current = self.get(key, row);
+            var before = current < value;
+            if (descending) { before = current > value; }
+            if (before || (upper && current == value)) {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        return left;
+    }
+
+    pub fn lower_bound(index: int32, key: int32, start: int32, count: int32, descending: bool, value: int32) -> int32 {
+        return self.order_bound(index, key, start, count, descending, value, false);
+    }
+
+    pub fn upper_bound(index: int32, key: int32, start: int32, count: int32, descending: bool, value: int32) -> int32 {
+        return self.order_bound(index, key, start, count, descending, value, true);
+    }
+
+    // Numeric endpoints are inclusive and always low to high. Returned index
+    // slots are half open, including when the selected key band is empty.
+    pub fn ordered_range(index: int32, key: int32, start: int32, count: int32, descending: bool, min_key: int32, max_key: int32) -> Int32OrderRange {
+        if (min_key > max_key) { return new Int32OrderRange { start_slot: -1, end_slot: -1 }; }
+        var first_key = min_key;
+        var last_key = max_key;
+        if (descending) {
+            first_key = max_key;
+            last_key = min_key;
+        }
+        let first = self.lower_bound(index, key, start, count, descending, first_key);
+        if (first < 0) { return new Int32OrderRange { start_slot: -1, end_slot: -1 }; }
+        let past = self.upper_bound(index, key, start, count, descending, last_key);
+        if (past < first) { return new Int32OrderRange { start_slot: -1, end_slot: -1 }; }
+        return new Int32OrderRange { start_slot: first, end_slot: past };
     }
 
     // Both operands refer to the same row interval. Exact aliasing is legal.

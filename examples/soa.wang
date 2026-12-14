@@ -25,6 +25,20 @@ fn main() {
     particles.store4(2, 0, Simd.Int32x4(2, 5, -1, 5));
     particles.set(2, 4, 2);
     Assert(particles.try_order_rows(3, 2, 0, 5, true));
+    // One depth, a band of visible depths, and the insertion slot of a
+    // missing layer. Query positions refer to column 3, not entity rows.
+    Assert(particles.is_ordered_rows(3, 2, 0, 5, true));
+    let visible = particles.ordered_range(3, 2, 0, 5, true, 2, 5);
+    AssertEq(visible.start_slot, 0);
+    AssertEq(visible.end_slot, 4);
+    let front = particles.lower_bound(3, 2, 0, 5, true, 5);
+    let behind = particles.upper_bound(3, 2, 0, 5, true, 5);
+    AssertEq(front, 0);
+    AssertEq(behind, 2);
+    AssertEq(particles.get(0, particles.get(3, front)), 11);
+    let gap = particles.ordered_range(3, 2, 0, 5, true, 4, 4);
+    AssertEq(gap.start_slot, 2);
+    AssertEq(gap.end_slot, 2);
     let drawn_x: [int32] = [11, 13, 10, 14, 12];
     i = 0;
     while (i < particles.rows) {

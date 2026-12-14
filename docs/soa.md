@@ -87,6 +87,37 @@ AssertEq(t.get(0, row), 3);
 
 [粒子示例](../examples/soa.wang) · [Windows x64 局部验证](../openspec/changes/order-soa-row-indices/verification.md)。
 
+## 查询绘制层和插入位置
+
+四个方法的前五个参数都是 `(index, key, start, count, descending)`，对应 `try_order_rows` 的索引列、键列、起点、行数和排序方向。列、位置、数量和查询键均为 int32，方向为 bool。**返回位置是索引列中的绝对槽号**。先从索引列读出原行号，才能取模拟数据；不是字节偏移，也不相对于 start。
+
+| 方法 | 结果 |
+|---|---|
+| `is_ordered_rows(...)` | 完整检查，返回 bool。所有行号恰好覆盖窗口一次；键按指定方向排列，同键按原行号升序。 |
+| `lower_bound(..., value)` | 升序第一个键 ≥ value 的槽，降序第一个键 ≤ value 的槽。 |
+| `upper_bound(..., value)` | 升序第一个键 > value 的槽，降序第一个键 < value 的槽。 |
+| `ordered_range(..., min_key, max_key)` | 选取闭区间内的全部键。两种方向都要求 min_key ≤ max_key。返回值 `Int32OrderRange` 的两个 int32 字段表示半开区间 `[start_slot, end_slot)`。 |
+
+排序成功后可以直接查询。若索引来自外部，或键列、索引列可能被**共享缓冲区的其他别名**修改，先重新排序，或用相同参数完整检查一次，只有返回 true 才继续。查询时不要并发改表。检查成本为 O(count)，二分查询为 O(log(count + 1))。二分只校验访问到的行号，不能发现所有顺序错误或未访问的坏槽；返回值不是有效期凭证。四个方法均不写表，也不分配临时列。
+
+```wang
+let t = soa.int32_table(7, 2);
+t.store4(0, 2, Simd.Int32x4(3, -1, 3, -1));
+Assert(t.try_order_rows(1, 0, 2, 4, true));
+Assert(t.is_ordered_rows(1, 0, 2, 4, true));
+// 降序键为 3、3、-1、-1，索引列的有效槽是 [2, 6)。
+let layer = t.ordered_range(1, 0, 2, 4, true, 3, 3);
+AssertEq(layer.start_slot, 2);
+AssertEq(layer.end_slot, 4);
+AssertEq(t.get(1, layer.start_slot + 1), 4);
+AssertEq(t.lower_bound(1, 0, 2, 4, true, 2), 4);
+AssertEq(t.upper_bound(1, 0, 2, 4, true, 2), 4);
+```
+
+- 找不到目标时上下界重合，空区间保留插入点。若没有符合条件的槽，边界可为 `start + count`，不能解引用这个位置。合法空窗口的两个边界都等于 start。
+- 表形状、后备长度、列号、窗口不合法，索引列等于键列，或查到的行号越出原窗口时，完整校验返回 false，边界查询返回 -1，区间查询返回 `(-1, -1)`。数值端点颠倒或任一边界失败时也不交付半个区间。
+- 有符号键覆盖整个 int32 域，不需要对目标键加一或取反。查询结果只描述当前排列，键值改变后应重新获取。
+
 ## 定长 binary32 原始列
 
 `soa.float32_column(rows)` 申请一个由 Wang 持有的定长缓冲区。每行使用正好 4 个连续小端字节，初始位型为 0。`get_bits(row)` 与 `set_bits(row, uint32)` 直接读写 IEEE-754 binary32 位型，不把数字强制转换为整数；符号零、无穷、次正规数以及 NaN 的符号和负载均原样保留。

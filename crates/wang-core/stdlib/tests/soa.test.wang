@@ -229,3 +229,148 @@ fn row_order_validates_before_initializing_the_index() {
     Assert(!negative.try_order_rows(0, 1, 0, 0, false));
     AssertEq(Crypto.HexEncode(t.data), before);
 }
+
+fn check_slots(slots: soa.Int32OrderRange, first: int32, past: int32) {
+    AssertEq(slots.start_slot, first);
+    AssertEq(slots.end_slot, past);
+}
+
+@test
+fn ordered_queries_use_absolute_slots_without_moving_rows() {
+    let t = soa.int32_table(8, 4);
+    Assert(t.try_fill(0, 0, 8, 111));
+    Assert(t.try_fill(1, 0, 8, -8));
+    Assert(t.try_fill(3, 0, 8, 222));
+    t.store4(2, 2, Simd.Int32x4(3, -1, 3, -1));
+    Assert(t.try_order_rows(1, 2, 2, 4, false));
+    let ascending = t.data.Slice(0, t.data.Len());
+    Assert(t.is_ordered_rows(1, 2, 2, 4, false));
+    Assert(!t.is_ordered_rows(1, 2, 2, 4, true));
+    AssertEq(t.lower_bound(1, 2, 2, 4, false, 3), 4);
+    AssertEq(t.upper_bound(1, 2, 2, 4, false, 3), 6);
+    check_slots(t.ordered_range(1, 2, 2, 4, false, -1, -1), 2, 4);
+    check_slots(t.ordered_range(1, 2, 2, 4, false, -3, -2), 2, 2);
+    check_slots(t.ordered_range(1, 2, 2, 4, false, 0, 2), 4, 4);
+    check_slots(t.ordered_range(1, 2, 2, 4, false, 4, 5), 6, 6);
+    AssertEq(t.data, ascending);
+    Assert(t.try_order_rows(1, 2, 2, 4, true));
+    let descending = t.data.Slice(0, t.data.Len());
+    Assert(t.is_ordered_rows(1, 2, 2, 4, true));
+    AssertEq(t.lower_bound(1, 2, 2, 4, true, 3), 2);
+    AssertEq(t.upper_bound(1, 2, 2, 4, true, 3), 4);
+    AssertEq(t.lower_bound(1, 2, 2, 4, true, -2), 6);
+    AssertEq(t.upper_bound(1, 2, 2, 4, true, -2), 6);
+    check_slots(t.ordered_range(1, 2, 2, 4, true, -1, 2), 4, 6);
+    check_slots(t.ordered_range(1, 2, 2, 4, true, 0, 2), 4, 4);
+    check_slots(t.ordered_range(1, 2, 2, 4, true, -1, 3), 2, 6);
+    check_slots(t.ordered_range(1, 2, 2, 4, true, 3, -1), -1, -1);
+    AssertEq(t.data, descending);
+}
+
+@test
+fn ordered_queries_include_both_signed_extremes() {
+    let t = soa.int32_table(7, 2);
+    let keys: [int32] = [-2147483648, 2147483647, -2147483648, 0, -1, 2147483647, 0];
+    var i: int32 = 0;
+    while (i < 7) {
+        t.set(0, i, keys[i]);
+        i += 1;
+    }
+    Assert(t.try_order_rows(1, 0, 0, 7, false));
+    Assert(t.is_ordered_rows(1, 0, 0, 7, false));
+    AssertEq(t.lower_bound(1, 0, 0, 7, false, -2147483648), 0);
+    AssertEq(t.upper_bound(1, 0, 0, 7, false, 2147483647), 7);
+    check_slots(t.ordered_range(1, 0, 0, 7, false, -2147483648, -1), 0, 3);
+    Assert(t.try_order_rows(1, 0, 0, 7, true));
+    Assert(t.is_ordered_rows(1, 0, 0, 7, true));
+    AssertEq(t.lower_bound(1, 0, 0, 7, true, -2147483648), 5);
+    AssertEq(t.upper_bound(1, 0, 0, 7, true, 2147483647), 2);
+    check_slots(t.ordered_range(1, 0, 0, 7, true, -2147483648, 2147483647), 0, 7);
+    check_slots(t.ordered_range(1, 0, 0, 7, true, -2147483648, -1), 4, 7);
+}
+
+@test
+fn ordered_queries_keep_empty_and_singleton_insertion_slots() {
+    let empty = soa.int32_table(0, 2);
+    Assert(empty.is_ordered_rows(1, 0, 0, 0, false));
+    check_slots(empty.ordered_range(1, 0, 0, 0, false, 0, 0), 0, 0);
+    let t = soa.int32_table(5, 2);
+    Assert(t.is_ordered_rows(1, 0, 5, 0, true));
+    AssertEq(t.lower_bound(1, 0, 5, 0, true, 42), 5);
+    AssertEq(t.upper_bound(1, 0, 5, 0, true, 42), 5);
+    check_slots(t.ordered_range(1, 0, 5, 0, true, -2147483648, 2147483647), 5, 5);
+    check_slots(t.ordered_range(1, 0, 5, 0, false, 1, 0), -1, -1);
+    t.set(0, 4, 42);
+    Assert(t.try_order_rows(1, 0, 4, 1, true));
+    Assert(t.is_ordered_rows(1, 0, 4, 1, true));
+    check_slots(t.ordered_range(1, 0, 4, 1, true, 42, 42), 4, 5);
+    check_slots(t.ordered_range(1, 0, 4, 1, true, 43, 44), 4, 4);
+    check_slots(t.ordered_range(1, 0, 4, 1, true, -1, 41), 5, 5);
+}
+
+@test
+fn full_order_check_rejects_changed_keys_duplicate_rows_and_reversed_ties() {
+    let layout = soa.int32_layout(7, 2);
+    let t = soa.int32_table(7, 2);
+    let alias = soa.wrap_int32(layout, t.data);
+    t.store4(0, 2, Simd.Int32x4(1, 1, 2, 3));
+    Assert(t.try_order_rows(1, 0, 2, 4, false));
+    Assert(alias.is_ordered_rows(1, 0, 2, 4, false));
+    alias.set(0, 2, 4);
+    Assert(!t.is_ordered_rows(1, 0, 2, 4, false));
+    alias.set(0, 2, 1);
+    alias.store4(1, 2, Simd.Int32x4(3, 2, 4, 5));
+    Assert(!t.is_ordered_rows(1, 0, 2, 4, false));
+    alias.set(1, 2, 2);
+    Assert(!t.is_ordered_rows(1, 0, 2, 4, false));
+    AssertEq(alias.get(1, 3), 2);
+    Assert(t.try_order_rows(1, 0, 2, 4, true));
+    alias.store4(1, 2, Simd.Int32x4(5, 4, 3, 2));
+    Assert(!t.is_ordered_rows(1, 0, 2, 4, true));
+    Assert(t.try_order_rows(1, 0, 2, 4, true));
+    Assert(alias.is_ordered_rows(1, 0, 2, 4, true));
+    check_slots(alias.ordered_range(1, 0, 2, 4, true, 1, 1), 4, 6);
+}
+
+fn reject_query(t: soa.Int32Table, index: int32, key: int32, start: int32, count: int32) {
+    let before = t.data.Slice(0, t.data.Len());
+    Assert(!t.is_ordered_rows(index, key, start, count, false));
+    AssertEq(t.lower_bound(index, key, start, count, false, 0), -1);
+    AssertEq(t.upper_bound(index, key, start, count, false, 0), -1);
+    check_slots(t.ordered_range(index, key, start, count, false, -1, 1), -1, -1);
+    AssertEq(t.data, before);
+}
+
+@test
+fn queries_reject_invalid_shape_columns_window_and_bad_probes() {
+    let t = soa.int32_table(7, 2);
+    reject_query(t, 0, 0, 7, 0);
+    reject_query(t, -1, 0, 2, 4);
+    reject_query(t, 1, 2, 2, 4);
+    reject_query(t, 1, 0, -1, 0);
+    reject_query(t, 1, 0, 2, -1);
+    reject_query(t, 1, 0, 2147483647, 1);
+    reject_query(t, 1, 0, 1, 2147483647);
+    let short = new soa.Int32Table { rows: 8, columns: 2, data: t.data };
+    let oversize = new soa.Int32Table { rows: 6, columns: 2, data: t.data };
+    let huge = new soa.Int32Table { rows: 2147483647, columns: 2, data: t.data };
+    reject_query(short, 1, 0, 0, 0);
+    reject_query(oversize, 1, 0, 0, 1);
+    reject_query(huge, 1, 0, 2, 4);
+    t.store4(0, 2, Simd.Int32x4(1, 1, 2, 3));
+    Assert(t.try_order_rows(1, 0, 2, 4, false));
+    // Probe at slot 4. Both 1 and 6 are valid table rows outside this window.
+    t.set(1, 4, 1);
+    reject_query(t, 1, 0, 2, 4);
+    t.set(1, 4, 6);
+    reject_query(t, 1, 0, 2, 4);
+    t.set(1, 4, -2147483648);
+    reject_query(t, 1, 0, 2, 4);
+    // Lower succeeds on the left; upper visits slot 5. No half-result.
+    t.set(1, 4, 4);
+    t.set(1, 5, 2147483647);
+    let before = t.data.Slice(0, t.data.Len());
+    Assert(!t.is_ordered_rows(1, 0, 2, 4, false));
+    check_slots(t.ordered_range(1, 0, 2, 4, false, 1, 3), -1, -1);
+    AssertEq(t.data, before);
+}
