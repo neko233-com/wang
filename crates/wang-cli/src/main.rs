@@ -21,6 +21,7 @@ use wang_core::Vm;
 mod bundle;
 mod inspect;
 mod native_test;
+mod run_diagnostics;
 mod test_list;
 mod retention;
 mod script;
@@ -613,6 +614,10 @@ fn cmd_run(
 ) -> Result<(), String> {
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         return cmd_run_lib(path, watch, args);
+    }
+    if !watch && error_format == "json" {
+        run_diagnostics::run_source(path, args, module_profile);
+        return Ok(());
     }
     let mut session = watch.then(|| match std::env::var("WANG_WATCH_BODY_REUSE").as_deref() {
         Ok("1") => SourceWatchSession::with_body_replay(true),
