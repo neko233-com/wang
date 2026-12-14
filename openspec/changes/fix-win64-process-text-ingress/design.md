@@ -1,0 +1,13 @@
+## Argument boundary
+
+A self-linked PE receives a raw command line rather than an argc/argv pair. The Windows executable name has its own quoting rule: every quote toggles mode, backslash is always literal, and unquoted space or horizontal tab ends that field. The remaining tokens preserve empty arguments, adjacent quoted segments, doubled quotes within quotes, backslashes before ordinary characters and odd/even runs before quotes. An unclosed quote takes the remaining text. These are process argument rules, not shell evaluation. The reference for comparison is the [Rust Windows argument parser](https://github.com/rust-lang/rust/blob/master/library/std/src/sys/args/windows.rs).
+
+Bound the scan to 32767 UTF-16 code units including the terminator. Reject malformed text before quote removal could pair invalid halves. Each output unit consumes at least one input unit; separators and the final terminator provide space for every token terminator. A single wide scratch buffer of input length plus one therefore suffices. Each read produces fresh mutable storage, never a cached Wang list. Convert with UTF-8 and [WC_ERR_INVALID_CHARS](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-widechartomultibyte); invalid input is neither an empty list nor a partial success.
+
+## Working directory
+
+[GetCurrentDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getcurrentdirectory) reports the terminator in its required size and excludes it on success. A read with zero length or no complete result must not expose buffer contents. Allocate at most 32768 wide units and attempt at most three reads after the initial size probe. This limits retries if the process directory changes concurrently; it does not make the process directory thread-local. The returned text is a display value. No path is canonicalized or authorized by this operation, and the existing filesystem authority remains untouched.
+
+## Scope, delivery and rollback
+
+The new imports resolve through the existing kernel32 rule. Keep the ANSI root binding used by other operations. No Shell32, CRT, linker rule, public ABI, archive version, environment decoder or outgoing Sys.Exec behavior changes. The source-only candidate and its focused test are not a distributable compiler update. The integrator must regenerate only `runtime-types-x64-windows.obj` from the selected checkout, refresh the embedding CLI and inspect the actual self-linked product. On rollback restore the matching source and object together and relink products; do not mix trees or rely on a stale target directory.
