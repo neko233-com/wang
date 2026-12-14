@@ -420,3 +420,13 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [纯 Wang CSV 处理限额](openspec/changes/bound-csv-chunk-and-row/verification.md)：每块先按字符数限额，超限后可继续重试；输出按引用转义及分隔符成品大小预检（字符上限，不是字节或 NoAlloc 承诺）。
 - [x] [Foshan 子进程先隔离再启动](docs/validation/windows-x64-resumable-process-limits.md)：在实测的 pwsh 7.7／.NET 11 上先挂起，加入并验证私有作业后才放行；不允许入组失败后偷偷执行。缺少这组接口的旧版本保持明示限制。
 - Foshan 合批：13 项 Rust 局部测试、CSV VM／PE 各 15、真实任务 VM／PE 各 5 组及四项严格变更规范通过。专测确认 128 个挂起帧不增加执行线程数且线程身份不变，两个组合验证均无新增 Wang 残留。未运行整仓、跨平台或 GitHub Actions。
+
+### Foshan 第四批局部交付
+
+按 §0，能力域估算 77／69／53／67／0，即 **总进度 52.76%，Windows 核心 72.91%，其他四平台本轮正式验收 0%**。整体基础契约仍为 1/25；未计入隔离原型与跨平台。
+
+- [x] [VM 只消费一次受检 Join 交付](openspec/changes/guard-vm-await-delivery/verification.md)：过期、重复、错位或缺失的恢复结果不能回退成同步成功；保留既有取消和作用域排空。不是公开的类型化任务接口。
+- [x] [纯 Wang VFS 相对键](openspec/changes/validate-virtual-path-keys/verification.md)：限制原始与合并后的 UTF-8 长度，拒绝根之外与有歧义的名称；只定义词法逻辑路径，不等于宿主权限。
+- [x] [Win64 PE 展开记录裁切](openspec/changes/trim-dead-packed-unwind-edges/verification.md)：仅保留活代码归属与确实引用的展开表项；真实合成 COFF 经默认链接器生成 PE，检查节、引用和保留的导入，不将夹具裁切量当作商业程序体积收益。
+- Foshan 合批局部验证：任务 12 通过、1 个预期忽略；COFF 5 通过；VFS 源码 VM 和原生 PE 各 8 通过，0 失败或不支持；三个变更 OpenSpec 严格验证通过，未新增残留 Wang 进程。未运行整仓、跨平台或 GitHub Actions。
+- [ ] P01 普通类型化异步的最小 `int32` 子任务在另外的隔离候选已验证源码 VM／冷归档／真实 Win64 PE 输出一致，默认版拒绝实验归档。本批未启用、未推送实验代码，仍需失败与取消、ABI 迁移及更广的正式契约。
