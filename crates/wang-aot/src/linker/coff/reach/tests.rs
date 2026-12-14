@@ -1,3 +1,5 @@
+mod packed_pe;
+
 use super::*;
 use super::super::{parse_coff, RelIn, IMAGE_REL_AMD64_ADDR32NB};
 
