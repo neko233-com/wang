@@ -166,6 +166,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S67** [离线路径依赖锁的一致性](openspec/changes/validate-local-path-dependency-locks/verification.md)：get／update 和 check 校验所选子项目锁；失败不改写父子锁，纯路径项目不创建或改写根锁。Windows 两个本地项目实测，保留混合 Git 锁行为及路径不可冒充固定身份。
 - [x] **S68** [只读局部紧密值数组](openspec/changes/local-packed-pod-record-arrays/verification.md)：嵌套值结构按 12 字节步幅存储，2／8 项分别为 24／96 字节有效载荷；源码、归档和默认 Win64 PE 验证按值取出与越界。已验场景原生 Wang 堆分配为零，VM 预热后不扩容；不支持通用动态数组、写入或逃逸。
 - [x] **S69** [普通 Task 启动的参数顺序](openspec/changes/observe-checked-ordinary-task-invocation/verification.md)：Windows VM／默认 PE 核对标量及 Arc 参数只求值一次、按源码顺序；借用参数在工作期间相对多一份持有，新的直接参数没有额外外部持有，Join 后回到原基线。不代表绝对计数一致、拒绝路径或回收。
+- [x] **S70** [局部紧密值数组整行替换](openspec/changes/replace-packed-pod-record-rows/verification.md)：var 局部定长数组先求右值，再求有符号下标，确认边界后只写目标行的 12 字节；VM／归档与实际 Win64 PE 对照验证，旧副本和相邻行不变。无公开数组 ABI、复合赋值或逃逸。
 
 ## 4. 语言先行的执行路线与开发约束
 
