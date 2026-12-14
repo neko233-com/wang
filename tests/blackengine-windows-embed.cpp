@@ -2,6 +2,9 @@
 // Uses only the public Wang Embed ABI; no generated function symbols.
 #include "wang_embed.h"
 
+#ifdef WANG_BE_WGL_PROBE
+#include <shellapi.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -14,6 +17,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -124,7 +128,12 @@ uint64_t create_session(WangEngine* vm) {
     return session;
 }
 
-void game_probe(WangEngine* vm, const std::filesystem::path& path) {
+#ifdef WANG_BE_WGL_PROBE
+#include "blackengine-windows-wgl.inc"
+#endif
+
+void game_probe(WangEngine* vm, const std::filesystem::path& path,
+                [[maybe_unused]] const std::vector<float>& geometry) {
     const auto archive = read_archive(path);
     status(wang_embed_load_bytecode(vm, archive.data(), archive.size()), WANG_OK, "load gameplay");
     const auto playing = create_session(vm);
@@ -145,6 +154,9 @@ void game_probe(WangEngine* vm, const std::filesystem::path& path) {
     require(read_frame(vm, playing, 1, 128) == spawn, "soft reset");
     require(walked[1] == 0.0F && pickup[11] == 100.0F, "host-owned copies changed");
 
+#ifdef WANG_BE_WGL_PROBE
+    wgl_probe(vm, playing, geometry);
+#endif
     // Measure only the transfer: handle acquisition, length, 68 indexed
     // reads, bounds/type conversion and release. Excludes VM simulation.
     std::array<double, 128> reads{};
@@ -163,7 +175,7 @@ void game_probe(WangEngine* vm, const std::filesystem::path& path) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
+static int run_probe(int argc, wchar_t** argv) {
     try {
         require(argc == 2 || argc == 3, "pass a base-player archive and optionally a gameplay archive");
         require(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION, "wrong Embed ABI");
@@ -241,10 +253,23 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "BlackEngine Windows source boundary: RGB24, step=" << step
                   << ", event=" << event << ", geometry=" << count
                   << " floats, bad archive kept old state, handles released\n";
-        if (argc == 3) game_probe(vm, argv[2]);
+        if (argc == 3) game_probe(vm, argv[2], packet);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }
 }
+
+#ifdef WANG_BE_WGL_PROBE
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    auto** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 1;
+    const int result = run_probe(argc, argv);
+    LocalFree(argv);
+    return result;
+}
+#else
+int wmain(int argc, wchar_t** argv) { return run_probe(argc, argv); }
+#endif

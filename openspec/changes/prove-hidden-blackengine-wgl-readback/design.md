@@ -1,0 +1,5 @@
+## Design
+
+Use the existing Wang Windows consuming probe with a separate `-Wgl` mode requiring real template gameplay. In the test work directory, invoke unchanged `emit-log.ps1` with `BE_FRAME_COUNT` (journal no-ops) and `emit-wgl.ps1` with the game shader feature. Compile only the test and their emitted renderer with MSVC GUI subsystem; launch it with redirected streams and no console. Create an unshown, non-activating HWND. BeWGL owns and verifies the hardware pixel format, compiles the consumer shaders, manages GL resources, draws, swaps, and reads BGRA itself.
+
+Use the real base geometry packet (21 header scalars, actual mesh attributes) and the real gameplay template's 68 values. The stock shader's global orbit uses pose zero, so this proof needs neither synthetic geometry nor an authored project's meshes with actors. Require non-clear pixels, change when actual gameplay receives the orbit input and byte-identical reset. No visible window, actual player launch, screenshot of the desktop, application install or manifest alteration.

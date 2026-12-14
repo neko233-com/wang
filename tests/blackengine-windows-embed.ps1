@@ -4,13 +4,15 @@ param(
     [Parameter(Mandatory)][string] $BlackEngine,
     [string] $Wang = './target/debug/wang.exe',
     [string] $Embed = './target/debug/wang_embed.dll',
-    [switch] $Gameplay
+    [switch] $Gameplay,
+    [switch] $Wgl
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Use a Windows x64 MSVC developer pwsh.'
 }
+if ($Wgl -and !$Gameplay) { throw 'The hidden WGL probe requires the real -Gameplay poses.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
 $source = (Get-Item -LiteralPath (Join-Path $consumer 'src/windows_player.wang')).FullName
@@ -28,7 +30,32 @@ try {
 
     $exe = Join-Path $output 'player-smoke.exe'
     Copy-Item -LiteralPath $library -Destination (Join-Path $output 'wang_embed.dll')
-    & cl.exe /nologo /std:c++17 /EHsc /W4 /WX "/I$(Join-Path $root 'examples/embed')" "/Fo$(Join-Path $output 'host.obj')" "/Fe$exe" (Join-Path $PSScriptRoot 'blackengine-windows-embed.cpp') $imports /link /MACHINE:X64
+    $compile = @('/nologo','/std:c++17','/EHsc',"/I$(Join-Path $root 'examples/embed')",
+                "/Fo$(Join-Path $output 'host.obj')","/Fe$exe")
+    if ($Wgl) {
+        $unit = Join-Path $output 'hidden-wgl.cpp'
+        [IO.File]::WriteAllText($unit, @'
+#define WANG_BE_WGL_PROBE 1
+#define BE_PROJECT_GAME 1
+#define BE_FRAME_COUNT 1
+#include <windows.h>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+'@ + [Environment]::NewLine)
+        # The unchanged BlackEngine scripts emit their actual GLSL and WGL
+        # presentation adapter. Frame count mode deliberately disables journals.
+        & (Join-Path $consumer 'tools/windows/emit-log.ps1') -Unit $unit
+        & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit
+        Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#include "blackengine-windows-embed.cpp"'
+        & cl.exe @compile /W3 "/I$PSScriptRoot" $unit $imports /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
+    }
+    else {
+        & cl.exe @compile /W4 /WX (Join-Path $PSScriptRoot 'blackengine-windows-embed.cpp') $imports /link /MACHINE:X64
+    }
     if (!$Gameplay) {
         & $exe $archive
         return
@@ -62,7 +89,34 @@ try {
     & (Join-Path $consumer 'tools/stage-game.ps1') -Project $project -Stage $stage -Entry $entry -GameplayOnly
     $gameArchive = Join-Path $output 'demo3d-gameplay.wanglib'
     & $cli build-lib $entry -o $gameArchive
-    & $exe $archive $gameArchive
+    if (!$Wgl) {
+        & $exe $archive $gameArchive
+        return
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $exe
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $output
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.ArgumentList.Add($archive)
+    $start.ArgumentList.Add($gameArchive)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(30000)) {
+            $process.Kill()
+            throw 'Hidden WGL probe timed out.'
+        }
+        Write-Output ($stdout.GetAwaiter().GetResult().Trim())
+        Write-Output ($stderr.GetAwaiter().GetResult().Trim())
+        if ($process.ExitCode -ne 0) { throw "Hidden WGL probe exited $($process.ExitCode)." }
+    }
+    finally {
+        $process.Dispose()
+    }
 }
 finally {
     Pop-Location
