@@ -115,6 +115,9 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S36** [VM 弱引用诊断表维护](openspec/changes/bound-vm-diagnostic-weak-registry/verification.md)：十万个短寿命容器不请求快照时，遗留表槽保持在批量上限内，仍保留唯一活槽；释放大批对象后快照准确。不代表 RSS、分配字节或环自动回收。
 
+- [x] **S37** [泛型类的效应标注](openspec/changes/validate-effects-on-generic-class-members/verification.md)：即使类型未实例化，被省略的成员也不能吞掉错误的标注；固定种子 VM／PE 结果一致，不保证取消后返回值或全局调度确定性。
+- [x] **S38** [Embed 句柄隔离](openspec/changes/isolate-embed-value-handles/verification.md)：真实 Windows C 宿主拒绝跨引擎和已退休值句柄，保留输出及引擎状态；有效同引擎句柄继续工作，公开 ABI 版本没有变化。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
