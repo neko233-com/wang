@@ -124,7 +124,11 @@ impl Checker {
         }
         let result = match AsyncResult::of(worker) {
             Some(AsyncResult::Unit) if self.async_entry => AsyncOutput::Unit,
-            Some(AsyncResult::Unit) if nested => {
+            // Inline observer publication of a two-Task parent must
+            // prove the entire ordered pair, not a one-slot C1 handoff.
+            Some(AsyncResult::Unit) if nested || (scoped && matches!(
+                worker.params.as_slice(), [(_, Type::Task), (_, Type::Task)]
+            )) => {
                 self.drain_starts.insert(expr.id, expr.span);
                 AsyncOutput::Unit
             }

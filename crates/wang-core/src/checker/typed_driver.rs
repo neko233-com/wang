@@ -78,6 +78,19 @@ impl Obligations {
                 ));
             }
         }
+        // Only the ordered observer protocol can nominate an empty
+        // signature. Do not widen the general three-site (int) driver.
+        if let Some(failure) = project.async_failure.as_deref() {
+            let key = failure.driver_key();
+            if !self.main_calls.contains(&failure.driver_call())
+                || drivers.insert(key.to_owned(), BTreeSet::new()).is_some()
+            {
+                return Err(error(
+                    project.functions[key].span,
+                    "a failure observer needs one unshadowed root entry",
+                ));
+            }
+        }
         if self.starts.is_empty() && drains.peek().is_none() && drivers.is_empty() {
             return Ok(());
         }
@@ -197,6 +210,14 @@ impl Obligations {
             }
         }
         project.async_driver_calls = drivers;
+        if let Some(failure) = project.async_failure.as_deref() {
+            if !failure.matches(project) {
+                return Err(error(
+                    project.functions[failure.driver_key()].span,
+                    "the nested failure observer lost its checked entry or cleanup graph",
+                ));
+            }
+        }
         Ok(())
     }
 }

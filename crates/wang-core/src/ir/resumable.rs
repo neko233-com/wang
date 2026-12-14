@@ -318,7 +318,7 @@ impl ContinuationPlan {
     pub(crate) fn requires_nested_drain(&self) -> bool {
         use ResumeSlot::{Channel, Task};
         self.unit_await.is_some() && self.sites.len() == 1
-            && matches!(self.slots.as_slice(), [Task] | [Task, Task, Channel])
+            && matches!(self.slots.as_slice(), [Task] | [Task, Task] | [Task, Task, Channel])
     }
 
     pub(crate) fn unit_sites(&self) -> impl Iterator<Item = &super::UnitAwait> {

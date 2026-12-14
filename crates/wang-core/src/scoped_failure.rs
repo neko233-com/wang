@@ -246,10 +246,7 @@ impl Scan<'_> {
                         // A nested child is an independent checked root, not a
                         // synchronous helper. Still walk every operand below.
                         let nested = target.is_async && self.entry && self.unit.is_some()
-                            && self.project.async_drain_site(e.id).is_some_and(|edge| {
-                                edge.leaf_start() == e.id && edge.leaf_key() == key
-                                    && self.resume_sites == [edge.await_id()]
-                            });
+                            && self.project.owns_resumed_start(e.id, &key, self.resume_sites);
                         if (target.is_async && !nested) || (!self.resume_sites.is_empty()
                             && (!target.take_params.is_empty() || !target.mutable_params.is_empty()))
                         {
