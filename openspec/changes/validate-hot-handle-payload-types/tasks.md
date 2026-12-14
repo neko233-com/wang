@@ -7,5 +7,5 @@
 
 ## 2. Combined verification
 
-- [ ] 2.1 Run `cargo test --locked --offline -j 2 -p wang-core --test hot_handle_reload` in the coordinated Windows build. The mismatch cases call only the loader; they must not run the incompatible generation.
-- [ ] 2.2 Check the existing live-Arc control with `cargo test --locked --offline -j 2 -p wang-core --test f4_hot_publication repeated_hot_init_rejections_never_submit_workers_or_touch_shared_old_state`.
+- [x] 2.1 Run `cargo test --locked --offline -j 2 -p wang-core --test hot_handle_reload` in the coordinated Windows build. The mismatch cases call only the loader; they must not run the incompatible generation.
+- [x] 2.2 Check the existing live-Arc control with `cargo test --locked --offline -j 2 -p wang-core --test f4_hot_publication repeated_hot_init_rejections_never_submit_workers_or_touch_shared_old_state`.
