@@ -144,14 +144,19 @@ impl Manifest {
         let path = root.join("wang.toml");
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-        let manifest = toml::from_str(&text)
-            .map_err(|e| format!("invalid {}: {}", path.display(), e))?;
-        Ok((manifest, text))
+        Ok((Self::parse(&path, &text)?, text))
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| format!("invalid {}: {}", path.display(), e))
     }
 
     /// A discovered manifest is optional only when its directory entry does
     /// not exist. Never convert failed access or decoding into an open project.
-    fn load_if_present(root: &Path) -> Result<Option<Self>, String> {
+    fn load_if_present(
+        root: &Path,
+        observer: &mut Option<&mut ManifestObserver<'_>>,
+    ) -> Result<Option<Self>, String> {
         let path = root.join("wang.toml");
         let entry = match std::fs::symlink_metadata(&path) {
             Ok(entry) => entry,
@@ -169,7 +174,17 @@ impl Manifest {
         if !target.is_file() {
             return Err(format!("cannot read {}: manifest is not a regular file", path.display()));
         }
-        Self::load(root).map(Some)
+        let Some(observe) = observer.as_mut() else {
+            return Self::load(root).map(Some);
+        };
+        // Keep the bytes of a malformed manifest too. Never reopen after
+        // discovery, and never convert a failed read into confirmed absence.
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+        observe(root, Some(&bytes));
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| format!("cannot read {}: stream did not contain valid UTF-8", path.display()))?;
+        Self::parse(&path, text).map(Some)
     }
 
     pub fn synthetic(name: &str, entry: &str) -> Manifest {
@@ -201,8 +216,19 @@ pub struct Project {
     pub single_file: bool,
 }
 
+// Observe only the selected manifest or the synthetic root's confirmed
+// absence. Missing intermediate paths in an ancestor search are not inputs.
+pub(crate) type ManifestObserver<'a> = dyn FnMut(&Path, Option<&[u8]>) + 'a;
+
 impl Project {
     pub fn discover(path: &Path) -> Result<Project, String> {
+        Self::discover_observed(path, None)
+    }
+
+    pub(crate) fn discover_observed(
+        path: &Path,
+        mut observer: Option<&mut ManifestObserver<'_>>,
+    ) -> Result<Project, String> {
         let path = if path.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -240,7 +266,7 @@ impl Project {
                 let lookup = cwd.as_ref().and_then(|base| dir.strip_prefix(base).ok())
                     .filter(|relative| !relative.as_os_str().is_empty())
                     .unwrap_or(dir);
-                if let Some(manifest) = Manifest::load_if_present(lookup)? {
+                if let Some(manifest) = Manifest::load_if_present(lookup, &mut observer)? {
                     attached = Some((dir.to_path_buf(), manifest));
                     break;
                 }
@@ -258,6 +284,9 @@ impl Project {
                     })
                 }
                 None => {
+                    if let Some(observe) = observer.as_mut() {
+                        observe(start, None);
+                    }
                     let mut manifest = Manifest::synthetic(&name, &file_name);
                     manifest.package.entry = file_name;
                     Ok(Project {
@@ -270,9 +299,12 @@ impl Project {
             };
         }
         let root = path.to_path_buf();
-        let manifest = if let Some(manifest) = Manifest::load_if_present(&root)? {
+        let manifest = if let Some(manifest) = Manifest::load_if_present(&root, &mut observer)? {
             manifest
         } else {
+            if let Some(observe) = observer.as_mut() {
+                observe(&root, None);
+            }
             let entry = if root.join("src/main.wang").exists() {
                 "src/main.wang"
             } else if root.join("main.wang").exists() {
@@ -297,6 +329,33 @@ impl Project {
             manifest,
             single_file: false,
         })
+    }
+
+    /// Reject an unknown `--profile` name up front; lists the profiles declared
+    /// in the manifest's `[modules.profiles]`.
+    pub fn validate_profile(&self, profile: Option<&str>) -> Result<(), String> {
+        let Some(name) = profile else {
+            return Ok(());
+        };
+        if self.manifest.modules.profiles.contains_key(name) {
+            return Ok(());
+        }
+        let available: Vec<&str> = self
+            .manifest
+            .modules
+            .profiles
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        Err(format!(
+            "unknown module profile `{}`; available profiles: {}",
+            name,
+            if available.is_empty() {
+                "(none)".to_string()
+            } else {
+                available.join(", ")
+            }
+        ))
     }
 
     pub fn name(&self) -> &str {
