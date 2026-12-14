@@ -20,6 +20,8 @@ pub(crate) struct Imports {
 
 pub(crate) struct Packets {
     roots: PacketRoots,
+    #[cfg(test)]
+    pub(super) cases: Option<super::case_domain::CaseRoots>,
     imports: Option<Imports>,
     // A worker may also be launched through an unproved site in this object.
     // A (ptr, i32) entry must never alias its existing (ptr) trampoline.
@@ -34,6 +36,8 @@ impl Packets {
     pub(crate) fn new(program: &CheckedProject, entries: &[(String, String)]) -> Result<Box<Self>, String> {
         Ok(Box::new(Self {
             roots: PacketRoots::checked(program, entries)?,
+            #[cfg(test)]
+            cases: None,
             imports: None,
             thunks: HashMap::new(),
         }))
@@ -46,7 +50,16 @@ impl AotCompiler<'_> {
         plan: &InvocationPlan<'_>,
     ) -> Result<Option<Imports>, String> {
         let Some(packets) = &self.packets else { return Ok(None) };
-        if !packets.roots.admits(self.program, plan) {
+        #[cfg(test)]
+        let certified = if let Some(cases) = &packets.cases {
+            if !cases.admits(self.program, plan) {
+                return Err("CaseV1 forbids raw or unclassified task launches".into());
+            }
+            true
+        } else { false };
+        #[cfg(not(test))]
+        let certified = false;
+        if !certified && !packets.roots.admits(self.program, plan) {
             return Ok(None);
         }
         if let Some(imports) = packets.imports {
