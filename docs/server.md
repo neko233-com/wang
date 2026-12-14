@@ -2,7 +2,7 @@
 
 `server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 协议实现在 `crates/wang-core/stdlib/server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
 
-**当前候选已写待验。** 受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。本页历史实测描述迁移前的版本。
+**本轮只验证 Windows x64 RPC 局部组，整库和跨平台待验。** 受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。本页历史实测描述迁移前的版本。
 
 ## 帧限制与完整性
 
@@ -85,6 +85,37 @@ client.close();
 ```
 
 `RpcClient` 在一条连接上顺序执行请求。1–256 字节请求用 `server.frame` 合并后发送；257 字节至 16 MiB 的请求先发送四字节长度，再直接发送原始载荷，不创建等长的第二份请求。两条路径使用的都是 `Net.TcpSendBytes`。随后 `Net.TcpRecvInto` 循环收齐头，`frame_len` 核对上限后分配回包缓冲并读满。请勿在同一连接交错调用，也不要在发送期间改写源缓冲。
+
+### 限制单次回复与释放连接
+
+当协议明确知道回复应有多大时，用 `client.call_limited(payload: bytes, max_reply_bytes: int32) -> RpcReply`。例如 `add` 的正常请求为 16 字节，回复为 8 字节：
+
+```wang
+let client = server.rpc_client(server.addr(srv));
+Net.SetTimeout(client.handle, 3000);
+let reply = client.call_limited(server.pack_i64(40, 2), 8);
+client.close();
+if (reply.ok && reply.length == 8) {
+    Io.Println(server.unpack_i64(reply.payload));
+}
+```
+
+成功时 `ok=true`、`code=""`、`length` 为回复载荷字节数、`payload` 为完整回复。允许空回复；上限不保证业务需要的精确长度。失败时 `ok=false`、载荷为空；如果已读到完整的头，`length` 仍为头部声明的载荷长度，否则为 -1。
+
+| code | 触发条件 | 连接状态 |
+|---|---|---|
+| `closed` | 客户端已关 | 不发送 |
+| `invalid_limit` | 预算超出 0 至 16,777,216 字节 | 不发送，修正后可重试 |
+| `invalid_request_size` | 请求为空或超过 16,777,216 字节 | 不发送，修正后可重试 |
+| `reply_too_large` | 已读取的响应头声明长度超过预算 | 分配回复载荷前关闭 |
+| `truncated_header` | 正常 EOF，未读满四字节头 | 关闭 |
+| `truncated_reply` | 正常 EOF，回复载荷不完整 | 关闭，不返回部分数据 |
+
+按表中前三项的顺序做发送前检查。请求已发出后的失败不代表对方没有执行，**不自动重放**。不能复用未读完整响应的连接；需要后续请求时，应新建客户端。原 `call` 仍返回字节并按原有消息报告帧错误，遇到超限和正常 EOF 的截断也会先关闭。
+
+`client.is_closed()` 只报告此封装是否已经关闭，不探测对端。重复调用同一客户端或其别名的 `close()` 无害；不要再直接关闭它的原始句柄。底层 `Net.Close` 的语义未变。原语抛出的读写、超时或连接错误仍沿用宿主错误路径，不转换为上述状态；字节预算也不是端到端时间限制。
+
+[本机回环与提前关闭验证](../openspec/changes/bound-rpc-replies/verification.md)
 
 ## API
 
