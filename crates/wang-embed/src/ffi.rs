@@ -150,7 +150,10 @@ pub extern "C" fn wang_embed_call(
         Ok(func) => func,
         Err(status) => return status.as_i32(),
     };
-    let argv: &[WangValue] = if args.is_null() || argc == 0 {
+    if args.is_null() && argc != 0 {
+        return WangStatus::Invalid.as_i32();
+    }
+    let argv: &[WangValue] = if argc == 0 {
         &[]
     } else {
         // Safety: `args` valid for `argc` entries.

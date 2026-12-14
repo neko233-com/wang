@@ -110,7 +110,12 @@ int32_t wang_embed_load_bytecode(WangEngine* engine, const uint8_t* buf, size_t 
  * Call a module-level function. `module` may be NULL / empty for the entry
  * module. Specify an exact archive-relative path to distinguish modules with
  * the same basename; an ambiguous basename returns WANG_ERR_NO_FUNCTION.
- * `args` may be NULL when `argc == 0`.
+ * Supply exactly one argument per declared parameter. NULL args require
+ * argc == 0. Use INT for signed integers, UINT for unsigned, FLOAT for
+ * floats, BOOL for booleans, STR for sized UTF-8. Integer values must fit
+ * their declared widths. A float32 rounds to single precision; a finite
+ * input that rounds to infinity is rejected. Scalar mismatches return
+ * WANG_ERR_INVALID before the function runs, leaving out unchanged.
  */
 int32_t wang_embed_call(WangEngine* engine,
                        const char* module, size_t module_len,

@@ -14,7 +14,7 @@ use wang_core::wanglib;
 
 use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle};
 use crate::host::EmbedHost;
-use crate::values::{abi_to_value, value_to_abi};
+use crate::values::{abi_to_value, check_call_argument, value_to_abi};
 use crate::values_abi::ValueRegistry;
 
 #[derive(Default)]
@@ -298,6 +298,23 @@ impl WangEngine {
                 }
             };
             values.push(value);
+        }
+
+        // Preserve signature/handle/decoding errors above. Reject bad call
+        // layouts before either a Wang body or an extern callback can run.
+        if function.params.len() != args.len() {
+            self.report(WangStatus::Invalid, module.unwrap_or(""), "", format!(
+                "function `{func}` expects {} argument(s), got {}", function.params.len(), args.len()
+            ));
+            return WangStatus::Invalid;
+        }
+        for (index, (_, ty)) in function.params.iter().enumerate() {
+            if let Err(reason) = check_call_argument(ty, &args[index], &mut values[index]) {
+                self.report(WangStatus::Invalid, module.unwrap_or(""), "", format!(
+                    "function `{func}` argument {} expects {ty}: {reason}", index + 1
+                ));
+                return WangStatus::Invalid;
+            }
         }
 
         match self.vm.run_function(module_id, func, values) {

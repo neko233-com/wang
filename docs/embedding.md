@@ -191,6 +191,18 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 - **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
 - **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。json、fn 引用仍返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
 
+**`wang_embed_call` 入参。** 传入实际声明的参数个数；`args == NULL` 时 `argc` 必须为 0。已可解码的标量按以下通道传递，不做跨通道隐式转换。原先依赖错误参数个数、错误标签或超宽整数的宿主应修正调用端，无需更新 ABI 布局或版本。
+
+| Wang 参数 | WangValue | 规则 |
+|---|---|---|
+| 有符号整数（含 `int`、`rune`） | `WANG_KIND_INT` / `i` | 值须落在声明宽度内；`int` 为 64 位，`rune` 为 32 位。 |
+| 无符号整数（含 `uint`、`byte`） | `WANG_KIND_UINT` / `u` | 同样检查宽度；`uint` 为 64 位，`byte` 为 8 位。 |
+| 浮点 | `WANG_KIND_FLOAT` / `f` | `float32` 先舍入到单精度，保留正负零和显式无穷／NaN；有限输入舍入成无穷时拒绝。`float64` 不窄化。 |
+| `bool` | `WANG_KIND_BOOL` / `i` | 零为假，非零为真。 |
+| `string` | `WANG_KIND_STR` / `s`、`s_len` | 长度按 UTF-8 字节计算；非零长度要求非空指针。 |
+
+入参数量、标量标签或范围不匹配时返回 `WANG_ERR_INVALID`，不进入 Wang 函数体或目标原生回调，不写结果槽，也不替换最近的结果句柄。原有不支持的签名、不可解码的值和失效句柄仍沿用对应错误；`any` 及容器不增加类型转换。宿主仍须保证传入的所有指针和缓冲区有效。
+
 已释放、来自另一引擎或所属引擎已销毁的值句柄，传给存活引擎时都会被拒绝（`WANG_ERR_STALE_HANDLE`，`value_kind` 例外，返回 Void）；那次拒绝不修改输出或已有值。不得将数字句柄持久化、跨进程/库实例使用，也不得将已销毁的 `WangEngine*` 指针传给任何 API。同一个引擎内已有的程序/热重载策略不因本规则变化。
 
 Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，随后在 MSVC 开发者 pwsh 运行 `pwsh -NoProfile -File ./tests/embed-handle-abi.ps1`。
