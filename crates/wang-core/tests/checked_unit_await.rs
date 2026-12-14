@@ -2164,3 +2164,220 @@ fn unit_select_scope_refuses_changed_marker_order_bool_role_and_loser_effect() {
         reject_select(SELECT_SCOPE, old, new)
     }
 }
+
+const SERIAL_ARC: &str = include_str!("support/typed_unit_graph.wang.txt");
+const SERIAL_TASKS: &str = include_str!("support/typed_unit_graph_workers.wang.txt");
+
+#[test]
+fn unit_select_graph_keeps_two_real_conditions_and_checked_merged_spills() {
+    for (src, name, owned) in [(SERIAL_ARC, "chain", true), (SERIAL_TASKS, "graph", false)] {
+        let checked = check(src);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(
+                checked.is_err(),
+                "typed graph must not silently run synchronously"
+            );
+            continue;
+        }
+        let p = checked.unwrap();
+        let key = format!("m{}::{name}", p.entry);
+        let f = &p.functions[&key];
+        let plan = p.continuation(&key).unwrap();
+        let body = executable_body(&p, f).unwrap().unwrap();
+        assert!(plan.unit_await.as_ref().unwrap().matches(&p, f, plan));
+        assert_eq!(plan.packed_targets(), if owned { 0x70924 } else { 0xf3924 });
+        assert_eq!(
+            plan.packed_edges(),
+            if owned {
+                0x0080404030080806
+            } else {
+                0x0000404030080806
+            }
+        );
+        let expected: &[(&str, usize, i64, i64)] = if owned {
+            &[
+                ("a", 0, 0, 7),
+                ("selected", 1, 7, 0),
+                ("selected", 2, 7, 0),
+                ("b", 0, 7, 56),
+                ("selected", 1, 63, 0),
+                ("selected", 2, 63, 0),
+                ("c", 0, 63, 64),
+                ("d", 0, 127, 0),
+            ]
+        } else {
+            &[
+                ("a", 0, 0, 1),
+                ("ready", 1, 1, 0),
+                ("ready", 2, 1, 0),
+                ("b", 0, 1, 2),
+                ("ready", 1, 3, 0),
+                ("ready", 2, 3, 0),
+                ("c", 3, 3, 0),
+            ]
+        };
+        assert_eq!(plan.sites.len(), expected.len());
+        let mut distinct = std::collections::BTreeSet::new();
+        for (idx, (site, &(name, slot, live, added))) in plan.sites.iter().zip(expected).enumerate()
+        {
+            let u = plan.unit_site(site.pc).unwrap();
+            assert_eq!(site.pc.number(), idx + 1);
+            assert_eq!(site.task_slot, slot);
+            assert_eq!(u.binding, f.params[slot].0);
+            assert!(distinct.insert(u.await_id) && distinct.insert(u.operand));
+            assert_eq!(site.incoming_mask, live);
+            assert_eq!(site.new_spill_mask, added);
+            assert_eq!(site.outgoing_mask, live | added);
+            assert_eq!(site.writeback_mask, 0);
+            let step = site.instructions(body).unwrap();
+            assert!(matches!(&step[1].op,Statement::Bind{name:actual,..} if actual==name));
+            let edge = match idx {
+                0 | 3 => {
+                    let branch = if owned { [4, 9] } else { [2, 5] };
+                    let ordinal = branch[idx / 3];
+                    let condition = site.condition(body, ordinal).unwrap();
+                    let ExprKind::Call { args, .. } = &condition.kind else {
+                        panic!()
+                    };
+                    assert_eq!(matches!(args[0].kind, ExprKind::Unary { .. }), idx == 3);
+                    ResumeEdge::Select {
+                        branch: ordinal,
+                        on_true: plan.sites[idx + 1].pc,
+                        on_false: plan.sites[idx + 2].pc,
+                    }
+                }
+                1 | 2 => ResumeEdge::Jump(plan.sites[3].pc),
+                4 | 5 => ResumeEdge::Jump(plan.sites[6].pc),
+                6 if owned => ResumeEdge::Jump(plan.sites[7].pc),
+                _ => ResumeEdge::Stop,
+            };
+            assert_eq!(site.edge, edge);
+        }
+        let names: Vec<_> = plan.spills.iter().map(|s| s.binding.as_str()).collect();
+        if owned {
+            assert_eq!(
+                names,
+                ["a", "held", "value", "b", "another", "subtotal", "c"]
+            );
+            assert_eq!(plan.spills[1].ty, f.params[3].1);
+            assert_eq!(plan.spills[4].ty, f.params[3].1);
+            assert_eq!(
+                (0..p.resolutions.len() as ExprId)
+                    .filter(|&id| p.is_async_driver_call(id, p.entry, "drive"))
+                    .count(),
+                3
+            );
+        } else {
+            assert_eq!(names, ["a", "b"]);
+        }
+        assert!(p.async_select_scope_for(&key).is_none());
+        assert_eq!(
+            (0..p.resolutions.len() as ExprId)
+                .filter(|&id| p.async_start(id).is_some())
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn unit_select_graph_preserves_phase_order_and_real_short_circuits() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let renamed = format!(
+        "fn spare()->int {{return 4;}}\n{}",
+        SERIAL_ARC
+            .replace("predicate", "decide")
+            .replace("chain", "two_steps")
+            .replace("drive", "call_steps")
+    );
+    let p = check(&renamed).unwrap();
+    assert!(p.is_async_driver(&format!("m{}::call_steps", p.entry)));
+    for (old, new) in [
+        ("predicate(a, 10, value)", "predicate(a, 20, value)"),
+        ("predicate(!b, 20, value)", "predicate(!a, 20, value)"),
+        ("predicate(!b, 20, value)", "predicate(b, 20, value)"),
+        ("predicate(!b, 20, value)", "predicate(!b, 20, subtotal)"),
+        ("marker == 20 && cargo == -7", "marker == 20 || cargo == -7"),
+        ("marker == 20 && cargo == -7", "cargo == -7 && marker == 20"),
+        (
+            "let another = owner.Clone();",
+            "let another = held.Clone();",
+        ),
+        ("let local = another.Clone();", "let local = held.Clone();"),
+        ("held.Get() + another.Get()", "held.Get() + held.Get()"),
+        (
+            "selected && local.Get() == value",
+            "local.Get() == value && selected",
+        ),
+        ("a == b && b == c && c == d", "a == b && (b == c && c == d)"),
+        ("a == b && b == c && c == d", "a == b && a == c && c == d"),
+        ("Io.Println(22);", "Io.Println(21);"),
+        ("Io.Println(subtotal);", "Io.Println(value);"),
+        (
+            "let outcome_d = await first;",
+            "let outcome_d = await right;",
+        ),
+        (
+            "let outcome_c = await first;",
+            "let gap=await first; let outcome_c = await first;",
+        ),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        ("drive(true, 41);", "for i in 0..3 { drive(true,41); }"),
+        ("fn main() {", "fn hidden(){drive(true,41);} fn main() {"),
+        (
+            "let worker = chain(",
+            "let extra=chain(a,l,r,owner); let worker = chain(",
+        ),
+    ] {
+        reject_select(SERIAL_ARC, old, new)
+    }
+}
+
+#[test]
+fn unit_select_graph_rejects_reused_choice_wrong_arm_or_missing_final_wait() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        ("choose_second(!b)", "choose_first(!b)"),
+        ("choose_second(!b)", "choose_second(!a)"),
+        ("choose_first(a)", "choose_first(!a)"),
+        (
+            "let outcome_b = await first;",
+            "let outcome_b = await left;",
+        ),
+        (
+            "let outcome_c = await last;",
+            "let outcome_c = await first;",
+        ),
+        ("must(ready);", "must(a);"),
+        ("must(c);", "must(b);"),
+        (
+            "let outcome_b = await first;",
+            "Io.Println(8); let outcome_b = await first;",
+        ),
+        (
+            "let outcome_c = await last;",
+            "Io.Println(9); let outcome_c = await last;",
+        ),
+        (
+            "let worker = graph(",
+            "let extra=graph(a,l,r,z); let worker = graph(",
+        ),
+        (
+            "let worker = graph(a, l, r, z);",
+            "let worker=a; graph(a,l,r,z);",
+        ),
+        (
+            "fn main() {",
+            "fn detached(){Task.Launch(main);} fn main() {",
+        ),
+    ] {
+        reject_select(SERIAL_TASKS, old, new)
+    }
+}
