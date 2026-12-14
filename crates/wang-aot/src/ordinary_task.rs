@@ -2,6 +2,9 @@
 //! Task.Launch subset has exact capture facts. These facts do not transfer
 //! ownership to the runtime or authorize new frees on any exit edge.
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(super) mod packet_sites;
+
 use super::TaskLaunch;
 use wang_core::ast::{Expr, ExprKind};
 use wang_core::checker::{CheckedProject, FnDef, Res};
@@ -11,6 +14,7 @@ use wang_core::types::{IntTy, Type};
 pub(super) enum CaptureOwner {
     Scalar,
     RetainArc,
+    MoveArcNew,
     MoveArcResult,
 }
 
@@ -104,7 +108,7 @@ fn ordinary_owners(
             Type::Arc(inner) if **inner == Type::Int(IntTy::I64) => match (&arg.kind, resolution) {
                 (ExprKind::Ident(_), Res::None) => *slot = CaptureOwner::RetainArc,
                 (ExprKind::Call { .. }, Res::Builtin { name }) if name == "Arc.New" => {
-                    *slot = CaptureOwner::MoveArcResult;
+                    *slot = CaptureOwner::MoveArcNew;
                 }
                 (ExprKind::Call { .. }, Res::Fn { module, name, is_extern: false, .. }) => {
                     let producer_key = format!("m{module}::{name}");
@@ -205,7 +209,7 @@ mod tests {
 
         assert_eq!(plan_for("borrowed"), Some(vec![Scalar, RetainArc, Scalar]));
         assert_eq!(plan_for("produced"), Some(vec![Scalar, MoveArcResult, Scalar]));
-        assert_eq!(plan_for("constructed"), Some(vec![Scalar, MoveArcResult, Scalar]));
+        assert_eq!(plan_for("constructed"), Some(vec![Scalar, MoveArcNew, Scalar]));
         assert_eq!(plan_for("plain"), Some(vec![Scalar; 4]));
         assert_eq!(plan_for("zero"), Some(Vec::new()));
         assert_eq!(plan_for("with_channel"), None);
