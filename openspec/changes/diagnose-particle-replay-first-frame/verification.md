@@ -1,0 +1,10 @@
+# Windows x64: first differing particle checkpoint
+
+Base `df5649893271042602d0772c7598a1ff28f54102`, detached on NEKO233. The existing fixture already emitted 10,000 weighted integer checkpoints with a closed-form oracle, but the stable gate diagnosed only an output hash mismatch. The example now accepts an exact phase string via Wang's existing `os.args()`; `main` remains parameterless for the default PE. The no-argument phase stays zero, with the same seed 233 and historical golden endpoints. The existing stable sample list is byte-for-byte unchanged; its one particle sample now uses the shared checkpoint comparator, even when a child's output stops before frame 10,000.
+
+- `cargo build --locked --offline -j 2 -p wang-cli --bin wang`, fixture `wang check` and `wang format --check`: passed on the local MSVC toolchain. Runtime objects were prepared locally; no generated objects are committed.
+- `pwsh -NoProfile -File scripts/verify-windows-particle-replay.ps1 -Wang <built wang.exe>`: passed. Actual source VM and a new default `bin-aot` Windows x64 PE both received the exact phase string `2`. Both exit zero, have empty stderr, and all 10,000 records are byte-for-byte identical: `1:6782:-8855` through `10000:1106672:-868769`. The program also verifies both weighted coordinates at each frame against the independent cumulative tick formula.
+- Same PE with actual phase `1` yields first-view mismatch `frame 1: different checkpoints; VM=1:6782:-8855; native=1:6727:-8812`. An internal record alteration with unchanged endpoints is localized to frame 5000. PowerShell parse checks, strict OpenSpec delta/soa spec, and staged whitespace passed.
+- The unchanged default golden endpoints (`1:6672:-8769` and `10000:1106562:-868683`) remain in the existing stable gate. This focused run exercises explicit phase 2 and mismatch controls, not a new full stable or cross-platform gate.
+
+Only this example's observed weighted coordinates are compared. This does not prove complete particle state identity, a deterministic scheduler, float determinism, a general replayer, or deterministic runtime mode.

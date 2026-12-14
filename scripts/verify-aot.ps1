@@ -2,14 +2,17 @@
 # Compare default Cranelift output with the interpreter in separate working folders.
 param([string]$Wang = "$PSScriptRoot/../target/release/wang.exe")
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/particle-replay-checkpoints.ps1"
 $cli = (Get-Item -LiteralPath $Wang).FullName
 $root = Split-Path $PSScriptRoot
 $work = [IO.Directory]::CreateDirectory("$root/build/aot-parity/$([guid]::NewGuid().ToString('N'))").FullName
-function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
+function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments,[switch]$RecordExit) {
+    if ($RecordExit) { $PSNativeCommandUseErrorActionPreference = $false }
     [void][IO.Directory]::CreateDirectory($Folder)
     Push-Location $Folder
     try {
         & $Exe @Arguments >stdout 2>stderr
+        if ($RecordExit) { return $LASTEXITCODE }
         if ($LASTEXITCODE) { throw "Exit $LASTEXITCODE (see $Folder/stderr)" }
     } finally { Pop-Location }
 }
@@ -50,7 +53,8 @@ foreach ($name in $samples) {
     $file = if ($contract) { "$root/$($contract.file)" }
         elseif ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
-    Snapshot "$out/vm" $cli @('run',$file)
+    $particle = $name -ceq 'particle_replay'
+    $vmExit = Snapshot "$out/vm" $cli @('run',$file) -RecordExit:$particle
     $build = @('build', $file, '-o', "$out/bin")
     if ($contract) { $build += '--no-plugins' }
     & $cli @build >"$out/compile.log"
@@ -68,11 +72,16 @@ foreach ($name in $samples) {
     }
     $exe = @($exe)
     if ($exe.Count -ne 1) { throw "Expected one native executable: $out/bin" }
-    Snapshot "$out/aot" $exe[0].FullName @()
+    $nativeExit = Snapshot "$out/aot" $exe[0].FullName @() -RecordExit:$particle
     foreach ($channel in 'stdout','stderr') {
         $a="$out/vm/$channel"
         $b="$out/aot/$channel"
-        if ($name -eq 'coroutine' -and $channel -eq 'stdout') {
+        if ($particle -and $channel -eq 'stdout') {
+            Assert-ParticleReplayCheckpoints $a $b
+            if ($vmExit -or $nativeExit) {
+                throw "Particle replay failed after its checkpoints: VM exit $vmExit; native exit $nativeExit ($out)"
+            }
+        } elseif ($name -eq 'coroutine' -and $channel -eq 'stdout') {
             $left=[IO.File]::ReadAllLines($a)
             $right=[IO.File]::ReadAllLines($b)
             if (($left | Sort-Object) -join '|' -cne (($right | Sort-Object) -join '|')) { throw "Coroutine event mismatch: $out" }
@@ -90,9 +99,9 @@ foreach ($name in $samples) {
             throw "Unexpected task outcome, diagnostic or continuation: $name ($out)"
         }
     }
-    if ($name -eq 'particle_replay') {
+    if ($particle) {
         $frames = [IO.File]::ReadAllLines("$out/vm/stdout")
-        if ($frames.Count -ne 10000 -or $frames[0] -cne '1:6672:-8769' -or $frames[-1] -cne '10000:1106562:-868683') {
+        if ($frames[0] -cne '1:6672:-8769' -or $frames[-1] -cne '10000:1106562:-868683') {
             throw "Unexpected particle replay: $out"
         }
     }

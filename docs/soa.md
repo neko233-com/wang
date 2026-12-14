@@ -91,19 +91,16 @@ AssertEq(value, 1.5);
 
 ## 可复现的 10,000 帧粒子回放
 
-[particle_replay.wang](../examples/particle_replay.wang) 用 8 个粒子、四列 `x/y/vx/vy`，按行从种子 233 生成初始条件。每步按 `1, 2, 3` 周期推进整数时间。输出 `帧号:加权X:加权Y`，权重依次为 1 到 8。设第 n 帧的累计时间为 `t = 6 * (n / 3) + r * (r + 1) / 2`，其中 `r = n % 3`，除法取整数商。每帧分别断言两轴加权和为 `6617 + 55*t`、`-8726 - 43*t`，不能仅凭两个后端结果一致就通过。
+[particle_replay.wang](../examples/particle_replay.wang) 用种子 233 初始化 8 个粒子的四列 `x/y/vx/vy`，输出 `帧号:加权X:加权Y`（权重 1 到 8）。默认仍以 `1, 2, 3` 循环推进整数时间。可传一个精确的 `0`、`1` 或 `2` 作为从该周期哪个位置开始的偏移；不传就是 `0`。这是样例输入，不是运行时模式或通用时钟接口。
 
-Windows x64 在仓库根目录运行，预期首行 `1:6672:-8769`、末行 `10000:1106562:-868683`，两次输出逐字节相同：
+令 `S(n) = 6 * (n / 3) + r * (r + 1) / 2`，其中 `r = n % 3`、除法取整数商。相位为 `p` 时，第 `n` 帧的累计时间是 `t = S(n + p) - S(p)`。每帧分别断言两轴加权和为 `6617 + 55*t` 与 `-8726 - 43*t`，因此不能只凭两后端输出一致便通过。
+
+稳定验证的默认样例与数量不变，首尾记录仍是 `1:6672:-8769` 和 `10000:1106562:-868683`。比较器逐帧验证编号和记录格式，报告首个不同、缺失、多余或格式错误的帧及两端记录；记录相同仍核对原始字节。
+
+Windows x64 专项命令在同一个源码 VM 和新生成的默认原生 PE 中注入相位 `2`，核对 10,000 帧与退出码。另用同一 PE 的相位 `1` 验证第 1 帧不一致，用一个改动的中间记录验证定位第 5,000 帧。
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$out = 'build/particle-replay'
-./target/debug/wang.exe build-bin examples/particle_replay.wang --backend native --no-plugins -o $out
-./target/debug/wang.exe run examples/particle_replay.wang > "$out/vm.txt"
-& "$out/particle_replay.exe" > "$out/native.txt"
-if ((Get-Content "$out/vm.txt").Count -ne 10000) { throw 'Incomplete replay' }
-if ((Get-FileHash "$out/vm.txt").Hash -ne (Get-FileHash "$out/native.txt").Hash) { throw 'Replay mismatch' }
+pwsh -NoProfile -File scripts/verify-windows-particle-replay.ps1 -Wang ./target/debug/wang.exe
 ```
 
-这个摘要只覆盖固定输入的两轴加权和，不是所有状态的无碰撞校验。这项回放仅覆盖 int32 列和 int32x4 值，不代表浮点确定性、外部 C ABI、引擎实测或特定 CPU 加速倍数。
+结果只覆盖该样例的两轴加权和；不同粒子状态可能有相同加权和。它不证明任意游戏状态、浮点、调度、系统时钟、引擎或跨平台确定性。见 [Windows 专项记录](../openspec/changes/diagnose-particle-replay-first-frame/verification.md)。
