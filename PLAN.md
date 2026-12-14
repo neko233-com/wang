@@ -76,6 +76,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 6f89020](https://github.com/neko233-com/wang/commit/6f89020c59999afab8f3120536949e1cdd2e3074) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET 与离线路径锁专项通过。 |
 | [Windows 稳定批次 d0ec00f](https://github.com/neko233-com/wang/commit/d0ec00f1a7c83767cdc24d82a7acac07b03cdf5b) | NEKO233 x64：VM／默认 PE 按身份各 56,382，四个预期跳过、0 失败／不支持，真实 C／.NET 与只读局部紧密值数组专项通过。 |
 | [Windows 稳定批次 1133eba](https://github.com/neko233-com/wang/commit/1133ebae50ce85e7c3c297d0a1bb2dcd845dfe3b) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET、紧密值数组行替换与 Task 参数通过。 |
+| [Windows 稳定批次 a811c02](https://github.com/neko233-com/wang/commit/a811c02e970ccd1f6c52a0413fa7d60b023605e4) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET 与嵌套导入源码诊断通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -169,6 +170,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S69** [普通 Task 启动的参数顺序](openspec/changes/observe-checked-ordinary-task-invocation/verification.md)：Windows VM／默认 PE 核对标量及 Arc 参数只求值一次、按源码顺序；借用参数在工作期间相对多一份持有，新的直接参数没有额外外部持有，Join 后回到原基线。不代表绝对计数一致、拒绝路径或回收。
 - [x] **S70** [局部紧密值数组整行替换](openspec/changes/replace-packed-pod-record-rows/verification.md)：var 局部定长数组先求右值，再求有符号下标，确认边界后只写目标行的 12 字节；VM／归档与实际 Win64 PE 对照验证，旧副本和相邻行不变。无公开数组 ABI、复合赋值或逃逸。
 - [x] **S71** [所选导入文件读错的定位](openspec/changes/locate-selected-import-io/verification.md)：导入无法打开或读取时，保留指向实际导入语句的文件、字符列和半开 UTF-8 区间；Windows 嵌套导入及本地包入口专项通过。根入口错误仍无位置，未改 JSON 版本。
+- [x] **S72** [普通 Task 捕获的编译计划](openspec/changes/plan-ordinary-task-captures/verification.md)：Win64 现用同一有序计划区分已核对标量、借用 Arc 保留和自有 Arc 转交；已有默认 PE 与本地目标对象逐字节不变。未调整拒绝、清理、回收或其它 Task 路径。
 
 ## 4. 语言先行的执行路线与开发约束
 
