@@ -288,3 +288,88 @@ fn while_requires_a_checked_bool_source_condition() {
         "{error:?}"
     );
 }
+
+#[test]
+fn registers_dispatch_same_width_unsigned_source_and_return_unsigned_tags() {
+    let (mut vm, sink) = loaded(include_str!(
+        "../../../tests/checked-register-unsigned.test.wang"
+    ));
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "12\n9223372036854775808\n");
+    assert_eq!(sink.snapshot().register_calls, 14);
+    assert!(matches!(
+        vm.run_function(0, "add8", vec![Value::UInt(255), Value::UInt(2)])
+            .unwrap(),
+        Value::UInt(1)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "remainder64", vec![Value::UInt(u64::MAX), Value::UInt(1 << 63)]).unwrap(),
+        Value::UInt(value) if value == i64::MAX as u64
+    ));
+    assert_eq!(sink.snapshot().register_calls, 16);
+}
+
+#[test]
+fn casts_widening_and_noncanonical_host_values_do_not_enter_the_private_tier() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn widen(a: uint8, b: uint64) -> uint64 { return a + b; }
+        fn widen_cast(a: uint8) -> uint64 { return a as uint64; }
+        fn keep(a: uint8) -> uint8 { return a; }
+        fn main() {}
+    "#,
+    );
+    assert!(matches!(
+        vm.run_function(0, "widen", vec![Value::UInt(255), Value::UInt(2)])
+            .unwrap(),
+        Value::UInt(257)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "widen_cast", vec![Value::UInt(255)])
+            .unwrap(),
+        Value::UInt(255)
+    ));
+    // Keep the existing host boundary before dispatch. Merely advertising
+    // uint8 in source must not silently turn these host inputs into zero/u8.
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::UInt(256)]).unwrap(),
+        Value::UInt(256)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::Int(255)]).unwrap(),
+        Value::Int(255)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 0);
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::UInt(255)]).unwrap(),
+        Value::UInt(255)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+}
+
+#[test]
+fn unsigned_zero_traps_after_the_first_effect_without_replaying_or_coercing() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn note(x: uint64) -> uint64 { Io.Println(x); return x; }
+        fn quotient(n: uint64, zero: uint64) -> uint64 { return note(n) / zero + note(8); }
+        fn remainder(n: uint64, zero: uint64) -> uint64 { return note(n) % zero + note(9); }
+        fn main() {}
+    "#,
+    );
+    for (name, trap) in [
+        ("quotient", "division by zero"),
+        ("remainder", "division by zero"),
+    ] {
+        let error = vm
+            .run_function(0, name, vec![Value::UInt(u64::MAX), Value::UInt(0)])
+            .unwrap_err();
+        assert!(error.iter().any(|d| d.message.contains(trap)), "{error:?}");
+    }
+    assert_eq!(
+        vm.host().out,
+        "18446744073709551615\n18446744073709551615\n"
+    );
+    assert_eq!(sink.snapshot().register_calls, 2);
+    assert!(sink.snapshot().stack.is_empty());
+}

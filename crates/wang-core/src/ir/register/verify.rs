@@ -114,8 +114,8 @@ impl Program {
         for (pc, op) in self.ops.iter().enumerate() {
             let (check, exit) = match *op {
                 Op::RangeStart { cursor, limit, .. } => {
-                    if self.kinds.get(cursor.index()) != Some(&Kind::Integer)
-                        || self.kinds.get(limit.index()) != Some(&Kind::Integer)
+                    if self.kinds.get(cursor.index()) != Some(&Kind::SIGNED64)
+                        || self.kinds.get(limit.index()) != Some(&Kind::SIGNED64)
                         || cursor == limit
                         || hidden & (bit(cursor) | bit(limit)) != 0
                         || !matches!(self.ops.get(pc+1), Some(Op::RangeCheck {
@@ -219,7 +219,7 @@ impl Program {
         let wrote = match self.ops[pc] {
             Op::Statement(_) | Op::EndStatement => None,
             Op::Const(dst, bits) => {
-                if kind(dst)? == Kind::Bool && !matches!(bits, 0 | 1) {
+                if !kind(dst)?.canonical(bits) {
                     return None;
                 }
                 Some(dst)
@@ -236,7 +236,7 @@ impl Program {
                 input,
             } => {
                 let expected = match operator {
-                    UnOp::Neg => Kind::Integer,
+                    UnOp::Neg => Kind::SIGNED64,
                     UnOp::Not => Kind::Bool,
                 };
                 if read(input)? != expected || kind(dst)? != expected {
@@ -249,19 +249,21 @@ impl Program {
                 operator,
                 left,
                 right,
+                width,
                 ..
             } => {
                 let input = read(left)?;
                 if read(right)? != input {
                     return None;
                 }
-                let output = match (operator, input) {
+                let output = match (operator, input, width) {
                     (
                         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
-                        Kind::Integer,
-                    ) => Kind::Integer,
-                    (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Kind::Integer)
-                    | (BinOp::Eq | BinOp::Ne, _) => Kind::Bool,
+                        Kind::Integer(kind),
+                        Some(width),
+                    ) if kind == width => input,
+                    (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Kind::Integer(_), None)
+                    | (BinOp::Eq | BinOp::Ne, _, None) => Kind::Bool,
                     _ => return None,
                 };
                 if kind(dst)? != output {
@@ -291,7 +293,7 @@ impl Program {
                 start,
                 end,
             } => {
-                if read(start)? != Kind::Integer || read(end)? != Kind::Integer {
+                if read(start)? != Kind::SIGNED64 || read(end)? != Kind::SIGNED64 {
                     return None;
                 }
                 range_writes = bit(cursor) | bit(limit);
@@ -303,7 +305,7 @@ impl Program {
                 exit,
                 ..
             } => {
-                if read(cursor)? != Kind::Integer || read(limit)? != Kind::Integer {
+                if read(cursor)? != Kind::SIGNED64 || read(limit)? != Kind::SIGNED64 {
                     return None;
                 }
                 target = Some(exit);
@@ -334,7 +336,7 @@ impl Program {
             Op::LoopNext { header } => {
                 match *self.ops.get(header)? {
                     Op::RangeCheck { cursor, .. } => {
-                        if read(cursor)? != Kind::Integer {
+                        if read(cursor)? != Kind::SIGNED64 {
                             return None;
                         }
                         range_writes = bit(cursor);

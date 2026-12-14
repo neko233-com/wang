@@ -1,6 +1,6 @@
 //! Execute verified register instructions, not checked expression trees.
 use super::*;
-use crate::ir::register::{Op, Program};
+use crate::ir::register::{Op, Program, Reg};
 
 impl<H: Host> Vm<H> {
     pub(super) fn eligible_register_program<'a>(
@@ -66,6 +66,13 @@ impl<H: Host> Vm<H> {
         loop {
             let op = &program.ops[pc];
             pc += 1;
+            let value = |reg: Reg, span: Span| {
+                program.kinds[reg.index()]
+                    .value(self.register_words[frame + reg.index()])
+                    .ok_or_else(|| {
+                        RuntimeError::new(module, span, "invalid checked scalar register word")
+                    })
+            };
             match *op {
                 Op::Statement(span) => self.check_cancelled(module, span)?,
                 Op::EndStatement => self.observe_statement(),
@@ -90,16 +97,15 @@ impl<H: Host> Vm<H> {
                     operator,
                     left,
                     right,
+                    width,
                     span,
                 } => {
-                    let value = |reg: crate::ir::register::Reg| {
-                        program.kinds[reg.index()].value(self.register_words[frame + reg.index()])
-                    };
-                    let (a, b) = (value(left), value(right));
+                    let (a, b) = (value(left, span)?, value(right, span)?);
                     let kind = program.kinds[dst.index()];
+                    let ty = width.map_or_else(|| kind.ty(), crate::ir::Integer::ty);
                     // Share existing scalar arithmetic and trap handling
                     // (including signed MIN/-1). No AST dispatch or boxed slots.
-                    let result = self.binary_values(module, span, operator, a, b, &kind.ty())?;
+                    let result = self.binary_values(module, span, operator, a, b, &ty)?;
                     self.register_words[frame + dst.index()] =
                         kind.bits(&result).ok_or_else(|| {
                             RuntimeError::new(
@@ -175,11 +181,8 @@ impl<H: Host> Vm<H> {
                 } => {
                     let args = args
                         .iter()
-                        .map(|reg| {
-                            program.kinds[reg.index()]
-                                .value(self.register_words[frame + reg.index()])
-                        })
-                        .collect();
+                        .map(|&reg| value(reg, span))
+                        .collect::<Result<Vec<_>, _>>()?;
                     let result = self.call_function(target, name, args, span)?;
                     self.register_words[frame + dst.index()] =
                         program.kinds[dst.index()].bits(&result).ok_or_else(|| {
@@ -190,11 +193,7 @@ impl<H: Host> Vm<H> {
                             )
                         })?;
                 }
-                Op::Return(reg) => {
-                    return Ok(
-                        program.kinds[reg.index()].value(self.register_words[frame + reg.index()])
-                    )
-                }
+                Op::Return(reg) => return value(reg, Span::default()),
             }
         }
     }

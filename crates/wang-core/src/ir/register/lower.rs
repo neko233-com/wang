@@ -2,8 +2,7 @@ use super::*;
 use crate::ast::{Expr, ExprKind};
 use crate::checker::Res;
 use crate::ir::{
-    Call, CallTarget, Inputs, Integer, Jump, LoopId, Place, RangeBounds, Statement, Store,
-    StoreValue,
+    Call, CallTarget, Inputs, Jump, LoopId, Place, RangeBounds, Statement, Store, StoreValue,
 };
 use std::collections::HashMap;
 
@@ -214,6 +213,7 @@ impl Lower<'_> {
                     operator,
                     left,
                     right,
+                    width: Some(kind.integer()?),
                     span,
                 })?;
             }
@@ -234,8 +234,8 @@ impl Lower<'_> {
         }
         let start = self.expr(&bounds.start)?;
         let end = self.expr(&bounds.end)?;
-        let cursor = self.reg(Kind::Integer)?;
-        let limit = self.reg(Kind::Integer)?;
+        let cursor = self.reg(Kind::SIGNED64)?;
+        let limit = self.reg(Kind::SIGNED64)?;
         self.emit(Op::RangeStart {
             cursor,
             limit,
@@ -305,6 +305,9 @@ impl Lower<'_> {
         if let Res::None = resolution {
             if let ExprKind::Ident(name) = &expr.kind {
                 let src = self.local(name)?;
+                if kind != self.kinds[src.index()] {
+                    return None; // contextual promotion is not a register copy
+                }
                 // Expressions capture a value, not the binding's mutable slot.
                 // Bind can therefore safely own this expression register.
                 let dst = self.reg(kind)?;
@@ -315,12 +318,15 @@ impl Lower<'_> {
         let dst = self.reg(kind)?;
         let op = match resolution {
             Res::None => match (&expr.kind, kind) {
-                (ExprKind::Int(n), Kind::Integer) => Op::Const(dst, *n),
+                (ExprKind::Int(n), Kind::SIGNED64) => Op::Const(dst, *n),
+                (ExprKind::Int(n), Kind::Integer(Integer::Unsigned(_))) if *n >= 0 => {
+                    Op::Const(dst, *n)
+                }
                 (ExprKind::Bool(p), Kind::Bool) => Op::Const(dst, i64::from(*p)),
                 _ => return None,
             },
             Res::Compute { op } => match op.bind(expr).ok()? {
-                Inputs::Constant(bits) if op.integer == Some(Integer::Signed(IntTy::I64)) => {
+                Inputs::Constant(bits) if op.integer.is_some() && op.integer == kind.integer() => {
                     Op::Const(dst, bits)
                 }
                 Inputs::Unary(operator, input) => Op::Unary {
@@ -336,6 +342,7 @@ impl Lower<'_> {
                         operator,
                         left,
                         right,
+                        width: op.integer,
                         span: expr.span,
                     }
                 }

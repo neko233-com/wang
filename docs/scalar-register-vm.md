@@ -4,10 +4,12 @@
 
 被调用者具有同样受检标量签名但函数体不受支持时，经正常调用边进入结构化执行器。调用参数依旧从左到右各求值一次；出错后不会重跑已执行的寄存器帧。没有证明的函数体在入口就保持原结构化执行。入口、注解函数（包括 `@ConstEval`）、初始化、watch、异步、Task/取消/失败帧、泛型、外部函数、`var` / `take` 参数以及 `while`、无符号或其它宽度的区间、非局部赋值、非限定标量运算等不属于这一切片。
 
-区间先求起点，再求终点，各一次；有符号比较，不含终点。`continue` 走步进，`break` 不走步进，`return` 立即退出。支持嵌套区间和不同词法层的同名局部变量；局部读取捕获的是当时的值，而不是可写寄存器的别名。
+无符号算术按检查器记录的宽度回绕，不能由 `i64` 载体的符号位或宽度改变。比较、除法和取余按无符号值处理，`uint64` 可保留全部 64 位。窄值在寄存器调用与返回边界检查类型标签与位宽；混宽和转换不会被当作同宽复制。
+
+区间先求起点，再求终点，各一次；有符号比较，不含终点。`continue` 走步进，`break` 不走步进，`return` 立即退出。两类循环可互相嵌套；`while` 每轮按短路规则重新求条件，包括最终使循环退出的检查。支持不同词法层的同名局部变量；局部读取捕获的是当时的值，而不是可写寄存器的别名。
 
 源码和经检查重载的 `.wanglib` 都可生成该层程序；归档仍保存源码和已有元数据，不写入这些私有指令。新检查的函数与旧同名函数不共用私有程序。watch 期间使用原执行器，现有发布和重启规则不变，不迁移活动寄存器帧。Cranelift 继续消费同一检查事实，不改变原生构建路径。
 
 宿主的 `AnalysisState.register_calls` 记录实际进入寄存器程序的次数，不是预测或 IR 文件计数。`wang ir` 仍是只读查询，不提供字节码输入、下载、回放或稳定 ABI。当前有 Windows x64 对照证据，没有一般寄存器覆盖、跨平台或性能结论。
 
-见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。
+见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md)、[Windows 无符号验证](../openspec/changes/execute-checked-register-unsigned/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。

@@ -1,0 +1,10 @@
+# Windows x64: exact-width unsigned scalar registers
+
+Base `c1c038198d3f1b597da0c24f0b62d39e359e5d48`, detached on NEKO233. The prior private tier rejected unsigned signatures and words. The compiler now keeps signedness and width across checked same-width operations and boundaries, without widening based on Cranelift's or the VM's machine-word size. No checker, native lowering, runtime C, or archived payload changed.
+
+- `cargo test --locked --offline -j 3 -p wang-core --lib ir::register::tests`: 4 passed. In addition to prior guarded CFG tests, the verifier rejects inconsistent unsigned arithmetic/call/return widths and noncanonical constants. Boundary tests prove exact VM value tags and a full-width uint64 word whose i64 carrier is negative.
+- `cargo test --locked --offline -j 3 -p wang-core --test scalar_register_vm -p wang-cli --test scalar_register_vm`: 14 core and 8 physical CLI tests passed. Physical source, a newly created/rechecked `.wanglib`, and a fresh default `bin-aot` Win64 PE exit 0 with `12\n9223372036854775808\n` on stdout. Measured source and loaded archive both execute 14 private register calls. Tests check same-width wrap for uint8/16/32/64, mutable uint8 compound assignment, uint64 high-bit quotient/remainder/ordering, folded wide literals, and an exactly ordered pair of effects entering a typed call.
+- The physical unsigned divide case stops on zero after printing `18446744073709551615\n` exactly once, without the later operand. Host checks cover divide and remainder by zero, exact `Value::UInt` returns, and zero private dispatches for mixed-width/explicit casts or noncanonical/wrong-tag host ingress; valid uint8 ingress dispatches normally.
+- Wang formatter, strict change/active foundation specs, and capability-doc consistency against the rebuilt CLI passed. Fresh Win64 runtime objects were prepared locally and not committed.
+
+No mixed coercion, casts, unsigned negation/ranges, narrower signed width, watch/task/ConstEval expansion, public bytecode ABI, cross-platform result, or general performance claim.

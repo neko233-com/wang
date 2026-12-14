@@ -4,7 +4,7 @@ mod verify;
 
 use crate::ast::{BinOp, UnOp};
 use crate::checker::{CheckedProject, FnDef};
-use crate::ir::Body;
+use crate::ir::{Body, Integer};
 use crate::types::IntTy;
 use crate::{Span, Type, Value};
 
@@ -14,14 +14,18 @@ const MAX_ARGS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
-    Integer,
+    /// Source width and signedness, independent of the VM word's storage width.
+    Integer(Integer),
     Bool,
 }
 
 impl Kind {
+    const SIGNED64: Self = Self::Integer(Integer::Signed(IntTy::I64));
+
     pub(crate) fn of(ty: &Type) -> Option<Self> {
         match ty {
-            Type::Int(IntTy::I64) | Type::LitInt(_) => Some(Self::Integer),
+            Type::Int(IntTy::I64) | Type::LitInt(_) => Some(Self::SIGNED64),
+            Type::UInt(width) => Some(Self::Integer(Integer::Unsigned(*width))),
             Type::Bool => Some(Self::Bool),
             _ => None,
         }
@@ -29,24 +33,41 @@ impl Kind {
 
     pub(crate) fn ty(self) -> Type {
         match self {
-            Self::Integer => Type::Int(IntTy::I64),
+            Self::Integer(width) => width.ty(),
             Self::Bool => Type::Bool,
         }
     }
 
-    pub(crate) fn bits(self, value: &Value) -> Option<i64> {
-        match (self, value) {
-            (Self::Integer, Value::Int(n)) => Some(*n),
-            (Self::Bool, Value::Bool(p)) => Some(i64::from(*p)),
-            _ => None,
+    fn integer(self) -> Option<Integer> {
+        match self {
+            Self::Integer(width) => Some(width),
+            Self::Bool => None,
         }
     }
 
-    pub(crate) fn value(self, bits: i64) -> Value {
+    fn canonical(self, bits: i64) -> bool {
         match self {
-            Self::Integer => Value::Int(bits),
-            Self::Bool => Value::Bool(bits != 0),
+            Self::Integer(width) => width.wrap(bits) == bits,
+            Self::Bool => matches!(bits, 0 | 1),
         }
+    }
+
+    pub(crate) fn bits(self, value: &Value) -> Option<i64> {
+        let bits = match (self, value) {
+            (Self::Integer(Integer::Signed(_)), Value::Int(n)) => *n,
+            (Self::Integer(Integer::Unsigned(_)), Value::UInt(n)) => *n as i64,
+            (Self::Bool, Value::Bool(p)) => i64::from(*p),
+            _ => return None,
+        };
+        self.canonical(bits).then_some(bits)
+    }
+
+    pub(crate) fn value(self, bits: i64) -> Option<Value> {
+        self.canonical(bits).then(|| match self {
+            Self::Integer(Integer::Signed(_)) => Value::Int(bits),
+            Self::Integer(Integer::Unsigned(_)) => Value::UInt(bits as u64),
+            Self::Bool => Value::Bool(bits != 0),
+        })
     }
 }
 
@@ -75,6 +96,7 @@ pub(crate) enum Op {
         operator: BinOp,
         left: Reg,
         right: Reg,
+        width: Option<Integer>,
         span: Span,
     },
     If {
@@ -167,9 +189,9 @@ mod tests {
             params: 0,
             kinds: kinds.into_boxed_slice(),
             ops,
-            result: Kind::Integer,
+            result: Kind::SIGNED64,
         };
-        let word = Kind::Integer;
+        let word = Kind::SIGNED64;
         let bool_kind = Kind::Bool;
         assert!(program(
             Box::new([Op::Const(Reg(0), 4), Op::Return(Reg(0))]),
@@ -214,7 +236,7 @@ mod tests {
         let project =
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let make = || {
-            let mut kinds = vec![Kind::Integer; 7];
+            let mut kinds = vec![Kind::SIGNED64; 7];
             kinds[0] = Kind::Bool;
             Program {
                 params: 1,
@@ -244,7 +266,7 @@ mod tests {
                     Op::LoopNext { header: 3 },
                     Op::Return(Reg(1)),
                 ]),
-                result: Kind::Integer,
+                result: Kind::SIGNED64,
             }
         };
         assert!(make().verify(&project));
@@ -286,8 +308,8 @@ mod tests {
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let make = || Program {
             params: 2,
-            kinds: Box::new([Kind::Integer, Kind::Bool, Kind::Bool]),
-            result: Kind::Integer,
+            kinds: Box::new([Kind::SIGNED64, Kind::Bool, Kind::Bool]),
+            result: Kind::SIGNED64,
             ops: Box::new([
                 Op::Const(Reg(2), 0),
                 Op::WhileHead {
@@ -345,5 +367,73 @@ mod tests {
         let mut wrong_latch = make();
         wrong_latch.ops[6] = Op::LoopNext { header: 2 };
         assert!(!wrong_latch.verify(&project));
+    }
+    #[test]
+    fn unsigned_widths_verify_constants_operations_calls_and_value_boundaries() {
+        use crate::types::UIntTy::{U16, U64, U8};
+        let project = build_sources(
+            "main.wang",
+            &[(
+                "main.wang".into(),
+                "fn pass(value: uint8) -> uint8 { return value; } fn main() {}".into(),
+            )],
+        )
+        .unwrap();
+        let width = Integer::Unsigned(U8);
+        let small = Kind::Integer(width);
+        let wide = Kind::Integer(Integer::Unsigned(U64));
+        let make = || Program {
+            params: 0,
+            kinds: Box::new([small; 4]),
+            ops: Box::new([
+                Op::Const(Reg(0), 255),
+                Op::Const(Reg(1), 2),
+                Op::Binary {
+                    dst: Reg(2),
+                    operator: BinOp::Add,
+                    left: Reg(0),
+                    right: Reg(1),
+                    width: Some(width),
+                    span: Span::default(),
+                },
+                Op::Call {
+                    dst: Reg(3),
+                    module: 0,
+                    name: "pass".into(),
+                    args: Box::new([Reg(2)]),
+                    span: Span::default(),
+                },
+                Op::Return(Reg(3)),
+            ]),
+            result: small,
+        };
+        assert!(make().verify(&project));
+        let mut too_large = make();
+        too_large.ops[0] = Op::Const(Reg(0), 256);
+        assert!(!too_large.verify(&project));
+        let mut wrong_width = make();
+        if let Op::Binary { width, .. } = &mut wrong_width.ops[2] {
+            *width = Some(Integer::Unsigned(U16));
+        }
+        assert!(!wrong_width.verify(&project));
+        let mut different_operand = make();
+        different_operand.kinds[1] = wide;
+        assert!(!different_operand.verify(&project));
+        let mut different_call_result = make();
+        different_call_result.kinds[3] = wide;
+        different_call_result.result = wide;
+        assert!(!different_call_result.verify(&project));
+        let mut different_return = make();
+        different_return.result = wide;
+        assert!(!different_return.verify(&project));
+
+        assert_eq!(small.bits(&Value::UInt(255)), Some(255));
+        assert!(small.bits(&Value::Int(255)).is_none());
+        assert!(small.bits(&Value::UInt(256)).is_none());
+        assert!(small.value(-1).is_none());
+        assert!(small.value(256).is_none());
+        assert!(matches!(small.value(255), Some(Value::UInt(255))));
+        assert_eq!(wide.bits(&Value::UInt(u64::MAX)), Some(-1));
+        assert!(matches!(wide.value(-1), Some(Value::UInt(u64::MAX))));
     }
 }

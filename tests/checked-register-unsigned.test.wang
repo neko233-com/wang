@@ -1,0 +1,71 @@
+var trace: int = 0;
+
+fn mark64(tag: int, value: uint64) -> uint64 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn add8(left: uint8, right: uint8) -> uint8 {
+    var value = left;
+    value += right;
+    return value;
+}
+
+fn mul16(left: uint16, right: uint16) -> uint16 {
+    return left * right;
+}
+
+fn sub32(left: uint32, right: uint32) -> uint32 {
+    return left - right;
+}
+
+fn add64(left: uint64, right: uint64) -> uint64 {
+    return left + right;
+}
+
+fn quotient64(left: uint64, right: uint64) -> uint64 {
+    return left / right;
+}
+
+fn remainder64(left: uint64, right: uint64) -> uint64 {
+    return left % right;
+}
+
+fn rank64(left: uint64, right: uint64) -> bool {
+    return (left > right && left != right && right <= left && left >= right && right < left) || left == right;
+}
+
+fn ordered64(left: uint64, right: uint64) -> uint64 {
+    return remainder64(mark64(1, left), mark64(2, right));
+}
+
+fn folded64() -> uint64 {
+    return 0xffff_ffff_ffff_fffd + 6;
+}
+
+@test
+fn checked_unsigned_keeps_its_semantic_width() {
+    let max: uint64 = 0xffff_ffff_ffff_ffff;
+    let high: uint64 = 0x8000_0000_0000_0000;
+    let half: uint64 = 9223372036854775807;
+    AssertEq(add8(255, 2), 1 as uint8);
+    AssertEq(mul16(65535, 2), 65534 as uint16);
+    AssertEq(sub32(0, 3), 4294967293 as uint32);
+    AssertEq(add64(max, 2), 1 as uint64);
+    AssertEq(quotient64(max, 2), half);
+    AssertEq(quotient64(max, high), 1 as uint64);
+    AssertEq(remainder64(max, high), half);
+    Assert(rank64(high, 0));
+    Assert(rank64(high, high));
+    Assert(!rank64(0, high));
+    AssertEq(folded64(), 3 as uint64);
+    trace = 0;
+    AssertEq(ordered64(max, 3), 0 as uint64);
+    AssertEq(trace, 12);
+}
+
+fn main() {
+    checked_unsigned_keeps_its_semantic_width();
+    Io.Println(trace);
+    Io.Println(add64(9223372036854775807, 1));
+}
