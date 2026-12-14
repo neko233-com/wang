@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, Build, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
+use wang_core::driver::{build_project, Build, SourceWatchSession, WatchCheckStats};
 use wang_core::checker::WatchBodyStats;
 use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
@@ -647,7 +647,7 @@ fn cmd_run(
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
         let mut checked_watch_paths = first_build.watch_paths.clone();
-        let mut last_snapshot = SourceWatchSnapshot::for_build(&first_build, None);
+        let mut last_snapshot = session.snapshot_for_build(&first_build, None);
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         if trace_stats {
             trace_source_watch("initial", ParseStats::default(), session.parse_stats(), true);
@@ -682,7 +682,7 @@ fn cmd_run(
                 match candidate {
                     Ok(new_build) => {
                         checked_watch_paths = new_build.watch_paths.clone();
-                        last_snapshot = SourceWatchSnapshot::for_build(&new_build, Some(&latest));
+                        last_snapshot = session.snapshot_for_build(&new_build, Some(&latest));
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_source_reload(
                             &slot, new_build.program, new_build.allowed_modules,

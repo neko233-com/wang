@@ -17,9 +17,14 @@ and configuration paths (including optional `wang.toml` and `wang.lock`).
 Equal-size edits with the original mtime still trigger a rebuild, while
 mtime changes alone do not. Successful builds compare subsequent source
 samples with the exact bytes used by the compiler, even for newly imported
-files. Previously watched configuration paths keep the observation made
-*before* the attempt rather than acknowledging later edits. This is not an
-atomic snapshot of all filesystem inputs.
+files. The CLI records each consumed `wang.lock` at its canonical package
+root using the digest validated during that load, or an explicit not-found
+observation. This applies on first build, reload and checker rejection.
+Creating, replacing or deleting a lock before snapshot capture still
+triggers a retry on the next poll. A failed lock read is not a validated
+absence; loader failures do not introduce new external package probes.
+Previously observed manifest paths keep the pre-attempt sample. This is
+not an atomic snapshot of all filesystem inputs.
 
 If an ordinary relative `.wang` leaf in the importing file's own directory
 is missing, watch can retry after the file is saved without touching the
