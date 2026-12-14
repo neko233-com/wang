@@ -183,6 +183,15 @@ function Suite([switch]$Native, [switch]$Serial) {
 
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
+    $candidate = $null
+    if ($Stable) {
+        $candidate = git rev-parse --verify HEAD
+        if ($candidate -cnotmatch '^[a-f0-9]{40}$' -or (git status --porcelain)) {
+            throw 'Stable Windows verification requires a clean, committed Git checkout.'
+        }
+        $env:WANG_AOT_CC = $null
+        Write-Host "Windows stable candidate: $candidate"
+    }
     $env:CARGO_NET_OFFLINE = 'true'
     $env:OPENSPEC_TELEMETRY = '0'
     $env:RUSTUP_TOOLCHAIN ??= 'stable-x86_64-pc-windows-msvc'
@@ -243,6 +252,23 @@ try {
         Step 'README' { pwsh -NoProfile -File scripts/check-readmes.ps1 -Wang $cli }
         Step 'VM/native samples' { pwsh -NoProfile -File scripts/verify-aot.ps1 -Wang $cli }
         Step 'Conformance' { pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang $cli -Jobs $Jobs }
+        Step 'Explicit hosted link' { pwsh -NoProfile -File scripts/verify-windows-hosted-link.ps1 -Wang $cli }
+        Step 'Resumable task phases' { pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang $cli }
+        $embed = (Get-Item -LiteralPath (Join-Path $target 'debug/wang_embed.dll')).FullName
+        Step '.NET hot reload' { pwsh -NoProfile -File tests/embed-dotnet-hot-reload.ps1 -Wang $cli -Embed $embed }
+        Step 'Cross-process C records' { pwsh -NoProfile -File tests/embed-record-abi.ps1 -Wang $cli -Embed $embed }
+        if ((git rev-parse --verify HEAD) -cne $candidate -or (git status --porcelain)) {
+            throw 'The checkout changed during Windows stable verification.'
+        }
+        $result = [ordered]@{
+            format='wang-local-ci/1'; commit=$candidate; platform='windows-amd64-msvc'
+            scope='Stable'; jobs=$Jobs; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
+            cases=[ordered]@{ passed_per_backend=$counts.vm; vm_expected_skipped=$counts.skipped; matched=$true }
+            case_manifest_sha256=(Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
+            hosted_link=$true; resumable_tasks=$true; dotnet_hot_reload=$true; c_record_abi=$true
+            completed_utc=[DateTime]::UtcNow.ToString('o')
+        }
+        $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$($caseRun.dir)/result.json" -Encoding utf8
     }
     Write-Host 'Local Windows x64 checks passed. No remote actions.'
 } finally {
