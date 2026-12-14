@@ -1,0 +1,83 @@
+struct Pair {
+    x: float32;
+    y: float32;
+}
+
+struct Point {
+    xy: Pair;
+    layer: int32;
+}
+
+var trace: int = 0;
+
+fn octet(index: int) -> Point {
+    let rows: [Point; 8] = [
+    new Point { xy: new Pair { x: 1.0, y: -1.0 }, layer: 1 },
+    new Point { xy: new Pair { x: 2.0, y: -2.0 }, layer: 2 },
+    new Point { xy: new Pair { x: 3.0, y: -3.0 }, layer: 3 },
+    new Point { xy: new Pair { x: 4.0, y: -4.0 }, layer: 4 },
+    new Point { xy: new Pair { x: 5.0, y: -5.0 }, layer: 5 },
+    new Point { xy: new Pair { x: 6.0, y: -6.0 }, layer: 6 },
+    new Point { xy: new Pair { x: 7.0, y: -7.0 }, layer: 7 },
+    new Point { xy: new Pair { x: 8.0, y: -8.0 }, layer: 8 },
+    ];
+    return rows[index];
+}
+
+fn replacement() -> Point {
+    trace = trace * 10 + 1;
+    return octet(7);
+}
+
+fn index_once(index: int) -> int8 {
+    trace = trace * 10 + (octet(1).layer as int);
+    return index as int8;
+}
+
+fn replace(index: int) -> Point {
+    var rows: [Point; 2] = [
+    new Point { xy: new Pair { x: 4.0, y: -4.0 }, layer: 4 },
+    new Point { xy: new Pair { x: 5.0, y: -5.0 }, layer: 5 },
+    ];
+    let old = rows[index];
+    rows[index_once(index)] = replacement();
+    AssertEq(old.xy.x, (4 + index) as float32);
+    AssertEq(old.layer, (4 + index) as int32);
+    let neighbor = rows[1 - index];
+    AssertEq(neighbor.xy.y, (index - 5) as float32);
+    AssertEq(neighbor.layer, (5 - index) as int32);
+    return rows[index];
+}
+
+fn copy_row() {
+    var rows: [Point; 2] = [
+    new Point { xy: new Pair { x: 1.0, y: -1.0 }, layer: 1 },
+    new Point { xy: new Pair { x: 2.0, y: -2.0 }, layer: 2 },
+    ];
+    let old = rows[0];
+    rows[0] = rows[1];
+    rows[1] = old;
+    AssertEq(rows[0].layer, 2);
+    AssertEq(rows[1].layer, 1);
+    AssertEq(old.layer, 1);
+}
+
+@test
+fn checked_replacement_and_copy() {
+    trace = 0;
+    let first = replace(0);
+    let second = replace(1);
+    AssertEq(first.xy.x, 8.0);
+    AssertEq(first.xy.y, -8.0);
+    AssertEq(first.layer, 8);
+    AssertEq(second.xy.x, 8.0);
+    AssertEq(second.xy.y, -8.0);
+    AssertEq(second.layer, 8);
+    AssertEq(trace, 1212);
+    copy_row();
+}
+
+fn main() {
+    checked_replacement_and_copy();
+    Io.Println(trace);
+}

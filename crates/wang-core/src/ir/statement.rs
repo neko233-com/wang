@@ -7,7 +7,7 @@ use crate::ast::{self, Expr};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::{Span, Type};
 
-use super::{Integer, ResultPropagation, Store};
+use super::{Integer, PackedRecords, ResultPropagation, Store};
 
 /// A lexical region. Only the outermost region shares the parameter scope.
 /// Falling out of a child region leaves its locals before taking the next edge.
@@ -172,6 +172,7 @@ impl Body {
         Lowerer {
             types: &project.types,
             resolutions: &project.resolutions,
+            packed_records: &project.packed_records,
             next: 0,
         }
         .block(source, None)
@@ -181,6 +182,7 @@ impl Body {
 struct Lowerer<'a> {
     types: &'a [Type],
     resolutions: &'a [Res],
+    packed_records: &'a PackedRecords,
     next: usize,
 }
 
@@ -239,7 +241,11 @@ impl Lowerer<'_> {
         };
         let ty = self.types.get(target.id as usize).ok_or(bad_store)?;
         let resolution = self.resolutions.get(target.id as usize).ok_or(bad_store)?;
-        Store::lower(target, op, rhs, ty, resolution).ok_or(bad_store)
+        let packed = self
+            .packed_records
+            .write_target(self.types, target, rhs)
+            .map_err(|message| LowerError { span: target.span, message })?;
+        Store::lower(target, op, rhs, ty, resolution, packed).ok_or(bad_store)
     }
 
     fn propagation(

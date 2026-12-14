@@ -1369,7 +1369,7 @@ impl<H: Host> Vm<H> {
                         let Value::Record(value) = self.eval(module, scopes, item)? else {
                             return Err(RuntimeError::new(module, item.span, "invalid packed local record"));
                         };
-                        self.packed_local_words.initialize(init.id, plan.layout, index as i64, value)
+                        self.packed_local_words.write(init.id, plan.layout, index as i64, value)
                             .ok_or_else(|| RuntimeError::new(module, item.span, "invalid packed local initializer row"))?;
                     }
                     return Ok(Flow::Normal);
@@ -2303,6 +2303,20 @@ impl<H: Host> Vm<H> {
                         format!("cannot assign a field of `{}`", other.type_name()),
                     )),
                 }
+            }
+            Place::PackedRecord { declaration, layout, index } => {
+                let Value::Record(words) = value else {
+                    return Err(RuntimeError::new(module, span, "invalid packed row value"));
+                };
+                let index = self.eval(module, scopes, index)?;
+                let Value::Int(index) = index else {
+                    return Err(RuntimeError::new(module, span, "invalid packed row index"));
+                };
+                // Do not borrow a range across RHS or index evaluation: either
+                // can enter another function and move the reusable arena.
+                self.packed_local_words
+                    .write(declaration, layout, index, words)
+                    .ok_or_else(|| RuntimeError::new(module, span, crate::ir::PACKED_INDEX_ERROR))
             }
             Place::Index { base, index } => {
                 let array = self.eval(module, scopes, base)?;

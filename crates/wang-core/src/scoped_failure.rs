@@ -147,6 +147,9 @@ impl Scan<'_> {
         // Store operands are the evaluated expressions, not the write itself.
         // A static global destination has no locator operand, and plain index
         // writes expose only their base and index, so check the place directly.
+        if matches!(store.destination(), Place::PackedRecord { .. }) {
+            return Err("packed row replacement is outside scoped failure execution".into());
+        }
         if !self.resume_sites.is_empty()
             && matches!(store.destination(), Place::Global { .. } | Place::Index { .. })
         {

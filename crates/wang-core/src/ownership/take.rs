@@ -232,6 +232,7 @@ impl Proof<'_> {
                         else { self.expression(base, &mut state); }
                         self.expression(index, &mut state);
                     }
+                    Place::PackedRecord { index, .. } => self.expression(index, &mut state),
                     Place::Local(_) | Place::Global { .. } => {}
                 }
             }

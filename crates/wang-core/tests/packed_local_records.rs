@@ -65,10 +65,9 @@ fn packed_places_do_not_escape_or_fall_through_to_general_arrays() {
     for (source, code) in [
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; Io.Println(rows); }", "E_PACKED_LOCAL_USE"),
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; let escaped: any = rows; }", "E_PACKED_LOCAL_USE"),
-        ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; rows[0] = new Point { x: 2 }; }", "E_PACKED_LOCAL_USE"),
+        ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; rows[0] = new Point { x: 2 }; }", "E_PACKED_LOCAL_IMMUTABLE"),
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; rows = rows; }", "E_PACKED_LOCAL_USE"),
         ("fn main() { let rows: [Point; 1] = [new Point { x: 1 }]; let idx: uint64 = 0; let p = rows[idx]; }", "E_PACKED_LOCAL_INDEX"),
-        ("fn main() { var rows: [Point; 1] = [new Point { x: 1 }]; }", "E_PACKED_LOCAL_CONTEXT"),
         ("fn main() { if (true) { let rows: [Point; 1] = [new Point { x: 1 }]; } }", "E_PACKED_LOCAL_CONTEXT"),
         ("fn main() { let a: [Point; 1] = [new Point { x: 1 }]; let b: [Point; 1] = [new Point { x: 2 }]; }", "E_PACKED_LOCAL_CONTEXT"),
         ("fn main() { let a: [Point; 9] = []; }", "E_PACKED_LOCAL_LENGTH"),

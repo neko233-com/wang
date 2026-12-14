@@ -2025,6 +2025,9 @@ impl Checker {
                 value,
                 span,
             } => {
+                if self.check_packed_store(target, *op, value) {
+                    return;
+                }
                 let target_ty = self.check_lvalue(target);
                 if *op == AssignOp::Set {
                     self.check_expr(value, Some(&target_ty));

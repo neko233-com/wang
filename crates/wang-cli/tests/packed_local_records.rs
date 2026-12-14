@@ -148,3 +148,126 @@ fn dynamic_bounds_fail_before_read_or_following_effect_in_both_backends() {
         }
     }
 }
+
+const MUTABLE: &str = include_str!("../../../tests/checked-mutable-packed-local-records.test.wang");
+
+#[test]
+fn checked_row_replacement_physical_vm_archive_and_pe_match() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(dir.join("main.wang"), MUTABLE).unwrap();
+    let layout = wang(dir, &["layout", "main.wang", "--type", "Point", "--json"]);
+    assert!(layout.status.success(), "{layout:?}");
+    let json: serde_json::Value = serde_json::from_slice(&layout.stdout).unwrap();
+    let point = &json["types"][0];
+    assert_eq!(point["size"], 12);
+    assert_eq!(point["align"], 4);
+    assert_eq!(point["fields"][0]["offset"], 0);
+    assert_eq!(point["fields"][1]["offset"], 8);
+    let build = wang(
+        dir,
+        &["build-lib", "main.wang", "-o", "replacement.wanglib"],
+    );
+    assert!(build.status.success(), "{build:?}");
+    let native = default_pe(dir, "main.wang", "native");
+    for output in [
+        wang(dir, &["run", "main.wang"]),
+        run(native, dir, &[], false),
+    ] {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"1212\n");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+    let archive = wang(dir, &["run", "replacement.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, b"1212\n");
+    assert!(
+        String::from_utf8_lossy(&archive.stderr).starts_with("[wanglib] installed "),
+        "{archive:?}"
+    );
+
+    // The exact same replacement and assertions run; only stdout formatting is removed.
+    let cost = MUTABLE.replace("    Io.Println(trace);\n", "");
+    assert_ne!(cost, MUTABLE);
+    fs::write(dir.join("cost.wang"), cost).unwrap();
+    let stats = run(default_pe(dir, "cost.wang", "cost"), dir, &[], true);
+    assert!(
+        stats.status.success() && stats.stdout.is_empty(),
+        "{stats:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&stats.stderr).contains("wang-memstats alloc_n=0 alloc_bytes=0 "),
+        "{stats:?}"
+    );
+}
+
+#[test]
+fn packed_store_failure_order_matches_vm_and_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        r#"
+        import os;
+        struct Point { x: int32; }
+        fn replacement(mode: int) -> Point {
+            Io.Println("rhs");
+            var divisor: int32 = 1;
+            if (mode == 1) { divisor = 0; }
+            return new Point { x: 7 / divisor };
+        }
+        fn index_once(mode: int, index: int) -> int {
+            Io.Println("index");
+            var divisor: int = 1;
+            if (mode == 2) { divisor = 0; }
+            return index / divisor;
+        }
+        fn mutate(mode: int, index: int) -> int32 {
+            var rows: [Point; 2] = [new Point { x: 4 }, new Point { x: 5 }];
+            rows[index_once(mode, index)] = replacement(mode);
+            return rows[index].x;
+        }
+        fn main() {
+            let args = os.args();
+            Io.Println(mutate(ParseI64(args.Get(0)), ParseI64(args.Get(1))));
+            Io.Println("after");
+        }
+        "#,
+    )
+    .unwrap();
+    let native = default_pe(dir, "main.wang", "native");
+    for (mode, index, expected, error) in [
+        ("0", "1", "rhs\nindex\n7\nafter\n", ""),
+        (
+            "0",
+            "-1",
+            "rhs\nindex\n",
+            "packed record array index out of bounds",
+        ),
+        (
+            "0",
+            "2",
+            "rhs\nindex\n",
+            "packed record array index out of bounds",
+        ),
+        ("1", "0", "rhs\n", "division by zero"),
+        ("2", "0", "rhs\nindex\n", "division by zero"),
+    ] {
+        for output in [
+            wang(dir, &["run", "main.wang", "--", mode, index]),
+            run(&native, dir, &[mode, index], false),
+        ] {
+            assert_eq!(output.status.success(), error.is_empty(), "{output:?}");
+            assert_eq!(output.stdout, expected.as_bytes(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                if error.is_empty() {
+                    stderr.is_empty()
+                } else {
+                    stderr.contains(error)
+                },
+                "{output:?}"
+            );
+        }
+    }
+}

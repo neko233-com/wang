@@ -195,7 +195,7 @@ pub(super) fn store_bases(body: &Body) -> HashMap<ExprId, &Expr> {
         Place::Field { base, .. } | Place::Index { base, .. } => {
             bases.insert(store.target.id, base);
         }
-        Place::Local(_) | Place::Global { .. } => {}
+        Place::Local(_) | Place::Global { .. } | Place::PackedRecord { .. } => {}
     });
     bases
 }

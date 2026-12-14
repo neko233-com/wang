@@ -68,6 +68,7 @@ pub(crate) struct PackedDecl {
     pub function: String,
     pub record: String,
     pub rows: u8,
+    pub mutable: bool,
     pub layout: Option<PackedRecordLayout>,
 }
 
@@ -75,9 +76,33 @@ pub(crate) struct PackedDecl {
 pub(crate) struct PackedRecords {
     pub declarations: HashMap<ExprId, PackedDecl>,
     pub reads: HashMap<ExprId, ExprId>,
+    pub writes: HashMap<ExprId, ExprId>,
 }
 
 impl PackedRecords {
+    pub(super) fn write_target(
+        &self,
+        types: &[Type],
+        target: &Expr,
+        rhs: &Expr,
+    ) -> Result<Option<(ExprId, PackedRecordLayout)>, &'static str> {
+        let Some(&declaration) = self.writes.get(&target.id) else {
+            return Ok(None);
+        };
+        let decl = self
+            .declarations
+            .get(&declaration)
+            .ok_or("missing packed local binding")?;
+        if !decl.mutable
+            || !is_checked_row_index(types, target, &decl.record)
+            || !is_row_type(types, rhs, &decl.record)
+        {
+            return Err("invalid checked packed row replacement");
+        }
+        let layout = decl.layout.ok_or("missing packed local layout")?;
+        Ok(Some((declaration, layout)))
+    }
+
     pub(crate) fn finish(
         &mut self,
         layouts: &HashMap<String, ValueLayout>,
@@ -143,16 +168,10 @@ pub fn packed_record_read<'a>(
         .declarations
         .get(&declaration)
         .ok_or("missing packed local binding")?;
-    let ExprKind::Index { base, index } = &expression.kind else {
+    let ExprKind::Index { index, .. } = &expression.kind else {
         return Err("packed local expects checked indexing");
     };
-    if !matches!(base.kind, ExprKind::Ident(_))
-        || !matches!(
-            project.types.get(index.id as usize),
-            Some(Type::Int(_) | Type::LitInt(_))
-        )
-        || !matches!(project.types.get(expression.id as usize), Some(Type::Struct(key)) if key == &decl.record)
-    {
+    if !is_checked_row_index(&project.types, expression, &decl.record) {
         return Err("invalid checked packed local index");
     }
     let layout = decl.layout.ok_or("missing packed local layout")?;
@@ -161,4 +180,15 @@ pub fn packed_record_read<'a>(
         layout,
         index,
     }))
+}
+
+fn is_checked_row_index(types: &[Type], expr: &Expr, record: &str) -> bool {
+    matches!(&expr.kind, ExprKind::Index { base, index }
+        if matches!(base.kind, ExprKind::Ident(_))
+            && matches!(types.get(index.id as usize), Some(Type::Int(_) | Type::LitInt(_))))
+        && is_row_type(types, expr, record)
+}
+
+fn is_row_type(types: &[Type], expr: &Expr, record: &str) -> bool {
+    matches!(types.get(expr.id as usize), Some(Type::Struct(key)) if key == record)
 }

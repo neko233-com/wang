@@ -65,7 +65,7 @@ impl PackedLocalWords {
         Some(self.frame.start + range.start..self.frame.start + range.end)
     }
 
-    pub(super) fn initialize(
+    pub(super) fn write(
         &mut self,
         declaration: ExprId,
         layout: PackedRecordLayout,
@@ -133,5 +133,56 @@ mod tests {
             (ptr, capacity, growths)
         );
         println!("packed local VM arena: peak words={}, capacity words={capacity}, cold growths={growths}, warm growths=0", state.peak_words);
+    }
+    #[test]
+    fn real_replacements_reuse_raw_words_and_bad_ranges_cannot_change_a_row() {
+        let source =
+            include_str!("../../../../tests/checked-mutable-packed-local-records.test.wang");
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let module = project.entry;
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(project, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        let state = &vm.packed_local_words;
+        assert_eq!(state.peak_words, 30); // one live 2-row place and nested 8-row place
+        assert!(state.words.is_empty());
+        let (ptr, capacity, growths) =
+            (state.words.as_ptr(), state.words.capacity(), state.growths);
+        for index in [0, 1].into_iter().cycle().take(32) {
+            assert!(matches!(
+                vm.run_function(module, "replace", vec![Value::Int(index)]).unwrap(),
+                Value::Record([x, y, 8, 0]) if x == 8.0_f32.to_bits() && y == (-8.0_f32).to_bits()
+            ));
+        }
+        let state = &vm.packed_local_words;
+        assert!(state.words.is_empty());
+        assert_eq!(
+            (state.words.as_ptr(), state.words.capacity(), state.growths),
+            (ptr, capacity, growths)
+        );
+
+        // Pin the exact low-level failure invariant even though a source trap
+        // aborts the containing function, making its private rows unobservable.
+        let mut raw = super::PackedLocalWords::default();
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let function = &project.functions[&format!("m{module}::replace")];
+        let body = crate::ir::executable_body(&project, function)
+            .unwrap()
+            .unwrap();
+        let crate::ir::Statement::Bind { init, .. } = &body.instructions[0].op else {
+            panic!("missing packed binding");
+        };
+        let layout = crate::ir::packed_record_init(&project, init)
+            .unwrap()
+            .unwrap()
+            .layout;
+        raw.reserve(init.id, layout).unwrap();
+        raw.write(init.id, layout, 0, [1, 2, 3, 99]).unwrap();
+        raw.write(init.id, layout, 1, [4, 5, 6, 99]).unwrap();
+        for invalid in [i64::MIN, -1, 2, i64::MAX] {
+            assert!(raw.write(init.id, layout, invalid, [99; 4]).is_none());
+            assert_eq!(raw.words, [1, 2, 3, 4, 5, 6]);
+        }
+        println!("mutable packed VM arena: peak words=30, capacity words={capacity}, cold growths={growths}, warm growths=0");
     }
 }

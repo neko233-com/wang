@@ -2364,6 +2364,10 @@ impl<'a> AotCompiler<'a> {
                 let slot = self.slot_from_value(builder, value, &store.ty);
                 self.call_runtime(builder, self.runtime.obj_set, &[object, offset, slot]);
             }
+            Place::PackedRecord { declaration, layout, index } => {
+                let value = self.assignment_value(builder, state, store)?;
+                self.write_packed_local(builder, state, declaration, layout, index, value)?;
+            }
             Place::Index { base, index } => {
                 let value = self.assignment_value(builder, state, store)?;
                 let base_value = self.expr(builder, state, base)?;

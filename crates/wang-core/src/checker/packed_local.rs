@@ -35,13 +35,13 @@ impl Checker {
         let Some(function) = self
             .packed_function
             .clone()
-            .filter(|_| self.scopes.len() == 2 && !self.packed_declared && !mutable)
+            .filter(|_| self.scopes.len() == 2 && !self.packed_declared)
         else {
             self.error_code(
                 module,
                 span,
                 "E_PACKED_LOCAL_CONTEXT",
-                "use at most one immutable packed local in an ordinary function's outer body",
+                "use at most one packed local in an ordinary function's outer body",
             );
             return;
         };
@@ -100,7 +100,7 @@ impl Checker {
             name.to_owned(),
             VarInfo {
                 ty: Type::Void,
-                mutable: false,
+                mutable,
                 packed: Some(init.id),
             },
         );
@@ -113,6 +113,7 @@ impl Checker {
                 function,
                 record,
                 rows: *length as u8,
+                mutable,
                 layout: None,
             },
         );
@@ -139,6 +140,49 @@ impl Checker {
                 .record
                 .clone(),
         );
+        if !self.check_packed_signed_index(index) {
+            return Some(Type::Error);
+        }
+        self.packed_records.reads.insert(expression.id, declaration);
+        Some(row)
+    }
+
+    pub(super) fn check_packed_store(&mut self, target: &Expr, op: AssignOp, rhs: &Expr) -> bool {
+        let ExprKind::Index { base, index } = &target.kind else {
+            return false;
+        };
+        let Some(declaration) = self.packed_binding(base) else {
+            return false;
+        };
+        let decl = &self.packed_records.declarations[&declaration];
+        let module = self.current_module;
+        if !decl.mutable || op != AssignOp::Set {
+            let (code, message) = if decl.mutable {
+                (
+                    "E_PACKED_LOCAL_UPDATE",
+                    "packed record rows only allow simple assignment",
+                )
+            } else {
+                (
+                    "E_PACKED_LOCAL_IMMUTABLE",
+                    "cannot replace a row of an immutable packed local; use `var`",
+                )
+            };
+            self.error_code(module, target.span, code, message);
+            return true;
+        }
+        let row = Type::Struct(decl.record.clone());
+        // Like ordinary Store, the checked destination is lexical; only the
+        // index is an evaluated operand. Records permit no implicit cross-type coercion.
+        let signed = self.check_packed_signed_index(index);
+        if self.check_expr(rhs, Some(&row)) == row && signed {
+            self.set_type(target.id, row);
+            self.packed_records.writes.insert(target.id, declaration);
+        }
+        true
+    }
+
+    fn check_packed_signed_index(&mut self, index: &Expr) -> bool {
         let ty = self.check_expr(index, None);
         if !matches!(ty, Type::Int(_) | Type::LitInt(_)) {
             if !ty.is_error() {
@@ -149,10 +193,9 @@ impl Checker {
                     "packed record array index must be a signed integer",
                 );
             }
-            return Some(Type::Error);
+            return false;
         }
-        self.packed_records.reads.insert(expression.id, declaration);
-        Some(row)
+        true
     }
 
     pub(super) fn reject_packed_use(&mut self, expression: &Expr) -> Type {
@@ -160,7 +203,7 @@ impl Checker {
             self.current_module,
             expression.span,
             "E_PACKED_LOCAL_USE",
-            "packed local arrays allow only direct indexing for value reads",
+            "packed local arrays cannot be used as whole values; index a row directly",
         );
         Type::Error
     }

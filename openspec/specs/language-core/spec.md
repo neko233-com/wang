@@ -405,3 +405,12 @@ zero or a wrapped value. The exact signed minimum MUST be accepted.
 #### Scenario: Invalid suffix, hidden byte and overflow
 - **WHEN** the input has no digits, an invalid suffix, an embedded NUL, or an out-of-range magnitude
 - **THEN** ordinary execution fails with a width-specific parse diagnostic. Float parsing and checked task-failure admission are unchanged.
+
+### Requirement: Keep packed local mutation narrow
+
+Only direct simple assignment of a same-nominal whole record to an indexed `var` packed local SHALL be accepted. The checker SHALL NOT accept writes through `let`, compound row assignment, field-of-row writes, passing or erasing the whole place, counted capacities beyond eight, or annotation/async/scoped failure promises not supported by the checked packed layout.
+
+#### Scenario: Refuse aggregate escape or indirect mutation
+
+- **WHEN** a program writes a field of `rows[signedIndex]`, tries to replace a row of `let rows`, or uses the complete `var rows` as an argument
+- **THEN** the checker reports a source diagnostic before source, archive or native execution.

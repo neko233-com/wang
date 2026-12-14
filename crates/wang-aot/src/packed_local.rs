@@ -1,7 +1,7 @@
-//! Private exact-size stack rows for checked immutable packed record locals.
+//! Private exact-size stack rows for checked packed record locals.
 use super::*;
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind, TrapCode};
-use wang_core::ir::{PackedRecordInit, PackedRecordRead, PACKED_INDEX_ERROR};
+use wang_core::ir::{PackedRecordInit, PackedRecordLayout, PackedRecordRead, PACKED_INDEX_ERROR};
 
 impl AotCompiler<'_> {
     pub(super) fn init_packed_local(
@@ -38,20 +38,21 @@ impl AotCompiler<'_> {
         Ok(())
     }
 
-    pub(super) fn read_packed_local(
+    fn packed_row_address(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        plan: PackedRecordRead<'_>,
+        declaration: u32,
+        layout: PackedRecordLayout,
+        index: &Expr,
     ) -> Result<Value, String> {
         let (id, slot) = state
             .packed_local
             .ok_or("missing checked packed local stack slot")?;
-        if id != plan.declaration || state.fallible_task_frame {
-            return Err("invalid checked packed local stack read".into());
+        if id != declaration || state.fallible_task_frame {
+            return Err("invalid checked packed local stack access".into());
         }
-        let layout = plan.layout;
-        let index = self.expr(builder, state, plan.index)?;
+        let index = self.expr(builder, state, index)?;
         if builder.func.dfg.value_type(index) != types::I64 {
             return Err("invalid checked packed local index carrier".into());
         }
@@ -74,7 +75,43 @@ impl AotCompiler<'_> {
         let base = builder.ins().stack_addr(word_ptr, slot, 0);
         let stride = builder.ins().iconst(types::I64, layout.stride() as i64);
         let offset = builder.ins().imul(index, stride);
-        let address = builder.ins().iadd(base, offset);
+        Ok(builder.ins().iadd(base, offset))
+    }
+
+    pub(super) fn write_packed_local(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        declaration: u32,
+        layout: PackedRecordLayout,
+        index: &Expr,
+        value: Value,
+    ) -> Result<(), String> {
+        if builder.func.dfg.value_type(value) != types::I32X4 {
+            return Err("invalid checked packed row replacement carrier".into());
+        }
+        let address = self.packed_row_address(builder, state, declaration, layout, index)?;
+        for lane in 0..layout.row_words() {
+            let bits = builder.ins().extractlane(value, lane as u8);
+            builder.ins().store(
+                MemFlagsData::trusted(),
+                bits,
+                address,
+                (lane * std::mem::size_of::<u32>()) as i32,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_packed_local(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        plan: PackedRecordRead<'_>,
+    ) -> Result<Value, String> {
+        let layout = plan.layout;
+        let address =
+            self.packed_row_address(builder, state, plan.declaration, layout, plan.index)?;
         let mut value = zero_value(builder, types::I32X4);
         for lane in 0..layout.row_words() {
             let bits = builder.ins().load(

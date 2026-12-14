@@ -1,10 +1,10 @@
 //! Checked destinations and value-update plans. A place describes how to
 //! locate storage; it is intentionally not a captured address.
-use crate::ast::{AssignOp, BinOp, Expr, ExprKind};
+use crate::ast::{AssignOp, BinOp, Expr, ExprId, ExprKind};
 use crate::checker::Res;
 use crate::Type;
 
-use super::compound;
+use super::{compound, PackedRecordLayout};
 
 #[derive(Debug)]
 pub struct Store {
@@ -24,9 +24,16 @@ pub enum Update {
 #[derive(Debug)]
 enum Destination {
     Local,
-    Global { module: usize, name: String },
+    Global {
+        module: usize,
+        name: String,
+    },
     Field,
     Index,
+    PackedRecord {
+        declaration: ExprId,
+        layout: PackedRecordLayout,
+    },
 }
 
 /// Borrowed location operands. Only fields and indexes evaluate expressions
@@ -34,9 +41,24 @@ enum Destination {
 #[derive(Clone, Copy, Debug)]
 pub enum Place<'a> {
     Local(&'a str),
-    Global { module: usize, name: &'a str },
-    Field { base: &'a Expr, name: &'a str },
-    Index { base: &'a Expr, index: &'a Expr },
+    Global {
+        module: usize,
+        name: &'a str,
+    },
+    Field {
+        base: &'a Expr,
+        name: &'a str,
+    },
+    Index {
+        base: &'a Expr,
+        index: &'a Expr,
+    },
+    // The declaration is a lexical storage identity, not a runtime receiver.
+    PackedRecord {
+        declaration: ExprId,
+        layout: PackedRecordLayout,
+        index: &'a Expr,
+    },
 }
 
 /// Compute the value completely before (re-)locating the destination.
@@ -58,17 +80,27 @@ impl Store {
         rhs: &Expr,
         ty: &Type,
         resolution: &Res,
+        packed: Option<(ExprId, PackedRecordLayout)>,
     ) -> Option<Self> {
-        let destination = match (&target.kind, resolution) {
-            (ExprKind::Ident(_) | ExprKind::Field { .. }, Res::Global { module, name }) => {
+        let destination = match (&target.kind, resolution, packed) {
+            (ExprKind::Index { .. }, Res::None, Some((declaration, layout)))
+                if op == AssignOp::Set =>
+            {
+                Destination::PackedRecord {
+                    declaration,
+                    layout,
+                }
+            }
+            (_, _, Some(_)) => return None,
+            (ExprKind::Ident(_) | ExprKind::Field { .. }, Res::Global { module, name }, None) => {
                 Destination::Global {
                     module: *module,
                     name: name.clone(),
                 }
             }
-            (ExprKind::Ident(_), Res::None) => Destination::Local,
-            (ExprKind::Field { .. }, Res::None) => Destination::Field,
-            (ExprKind::Index { .. }, Res::None) => Destination::Index,
+            (ExprKind::Ident(_), Res::None, None) => Destination::Local,
+            (ExprKind::Field { .. }, Res::None, None) => Destination::Field,
+            (ExprKind::Index { .. }, Res::None, None) => Destination::Index,
             _ => return None,
         };
         Some(Self {
@@ -89,6 +121,17 @@ impl Store {
             },
             (Destination::Field, ExprKind::Field { base, name }) => Place::Field { base, name },
             (Destination::Index, ExprKind::Index { base, index }) => Place::Index { base, index },
+            (
+                Destination::PackedRecord {
+                    declaration,
+                    layout,
+                },
+                ExprKind::Index { index, .. },
+            ) => Place::PackedRecord {
+                declaration: *declaration,
+                layout: *layout,
+                index,
+            },
             _ => unreachable!("Store::lower validates the place and operand shapes"),
         }
     }
@@ -114,6 +157,7 @@ impl Store {
             Place::Local(_) | Place::Global { .. } => [None, None],
             Place::Field { base, .. } => [Some(base), None],
             Place::Index { base, index } => [Some(base), Some(index)],
+            Place::PackedRecord { index, .. } => [Some(index), None],
         };
         read.into_iter()
             .chain(std::iter::once(&self.rhs))
