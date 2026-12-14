@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
-use crate::ir::{AssertionFailure, SimdOp};
+use crate::ir::{AssertionFailure, SimdElement, SimdMemory, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
 use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, MemView, Obj, Value};
@@ -1189,30 +1189,48 @@ fn serve_http<H: Host>(
     Ok(Value::Void)
 }
 
-pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -> R<Value> {
+fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, span: Span) -> R<Value> {
     let bounds = || err(module, span, format!("{}: byte range out of bounds", op.name()));
+    let bad_args = || err(module, span, format!("invalid operands for {}", op.name()));
     let window = |offset: i64| -> R<std::ops::Range<usize>> {
         let start = usize::try_from(offset).map_err(|_| bounds())?;
-        let end = start.checked_add(std::mem::size_of::<Int32x4>()).ok_or_else(bounds)?;
+        let end = start.checked_add(SimdMemory::WIDTH).ok_or_else(bounds)?;
         Ok(start..end)
     };
-    match (op, args) {
-        (SimdOp::Load, [Value::Bytes(data), Value::Int(offset)]) => {
+    match (memory.writes, args) {
+        (false, [Value::Bytes(data), Value::Int(offset)]) => {
             let data = data.borrow();
             let bytes = data.get(window(*offset)?).ok_or_else(bounds)?;
             let (chunks, _) = bytes.as_chunks::<4>();
-            let lanes = std::array::from_fn(|i| i32::from_le_bytes(chunks[i]));
-            Ok(Value::Int32x4(Int32x4(lanes)))
+            let words: [u32; 4] = std::array::from_fn(|i| u32::from_le_bytes(chunks[i]));
+            Ok(match memory.element {
+                SimdElement::Int32 => Value::Int32x4(Int32x4(words.map(|word| word as i32))),
+                SimdElement::Float32 => Value::Float32x4(Float32x4(words.map(f32::from_bits))),
+            })
         }
-        (SimdOp::Store, [Value::Bytes(data), Value::Int(offset), Value::Int32x4(v)]) => {
+        (true, [Value::Bytes(data), Value::Int(offset), vector]) => {
+            let words = match (memory.element, vector) {
+                (SimdElement::Int32, Value::Int32x4(v)) => v.0.map(|lane| lane as u32),
+                (SimdElement::Float32, Value::Float32x4(v)) => v.0.map(f32::to_bits),
+                _ => return Err(bad_args()),
+            };
             let mut data = data.borrow_mut();
             // Validate the entire unaligned window before touching the first byte.
             let bytes = data.get_mut(window(*offset)?).ok_or_else(bounds)?;
-            for (dst, lane) in bytes.chunks_exact_mut(4).zip(v.0) {
-                dst.copy_from_slice(&lane.to_le_bytes());
+            for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
+                dst.copy_from_slice(&word.to_le_bytes());
             }
             Ok(Value::Void)
         }
+        _ => Err(bad_args()),
+    }
+}
+
+pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -> R<Value> {
+    if let Some(memory) = op.memory() {
+        return simd_memory(op, memory, args, module, span);
+    }
+    match (op, args) {
         (SimdOp::Int32x4, [Value::Int(a), Value::Int(b), Value::Int(c), Value::Int(d)]) => {
             let lane = |n: i64| {
                 i32::try_from(n).map_err(|_| err(module, span, "lane does not fit in `int32`"))

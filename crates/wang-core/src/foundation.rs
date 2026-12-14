@@ -102,7 +102,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "simd",
         priority: "P0",
         status: "partial",
-        scope: "int32x4 未对齐小端窗口与逐路运算；float32x4 构造、加乘与取路（Win64 已验证）。",
+        scope: "int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）。",
     },
     Contract {
         id: "views",

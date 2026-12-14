@@ -64,6 +64,26 @@ pub enum SimdOp {
     AlignOf,
     Load,
     Store,
+    LoadFloat32,
+    StoreFloat32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SimdElement {
+    Int32,
+    Float32,
+}
+
+/// Checked byte operations share one complete-width, little-endian window.
+/// The element kind determines the vector ABI, not the byte layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SimdMemory {
+    pub element: SimdElement,
+    pub writes: bool,
+}
+
+impl SimdMemory {
+    pub const WIDTH: usize = 16;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +111,8 @@ impl SimdOp {
             Self::AlignOf => "Simd.AlignOf",
             Self::Load => "Simd.Load",
             Self::Store => "Simd.Store",
+            Self::LoadFloat32 => "Simd.LoadFloat32",
+            Self::StoreFloat32 => "Simd.StoreFloat32",
         }
     }
 
@@ -109,21 +131,28 @@ impl SimdOp {
             Self::AlignOf => "simd.align_of",
             Self::Load => "simd.load",
             Self::Store => "simd.store",
+            Self::LoadFloat32 => "simd.load_f32",
+            Self::StoreFloat32 => "simd.store_f32",
         }
     }
 
+    pub const fn memory(self) -> Option<SimdMemory> {
+        let element = match self {
+            Self::Load | Self::Store => SimdElement::Int32,
+            Self::LoadFloat32 | Self::StoreFloat32 => SimdElement::Float32,
+            _ => return None,
+        };
+        Some(SimdMemory {
+            element,
+            writes: matches!(self, Self::Store | Self::StoreFloat32),
+        })
+    }
+
     pub const fn effect(self) -> SimdEffect {
-        match self {
-            Self::Load => SimdEffect::ReadBytes,
-            Self::Store => SimdEffect::WriteBytes,
-            Self::Int32x4
-            | Self::Float32x4 | Self::AddFloat32 | Self::MulFloat32 | Self::LaneFloat32(_)
-            | Self::Add
-            | Self::Sub
-            | Self::Mul
-            | Self::Lane(_)
-            | Self::SizeOf
-            | Self::AlignOf => SimdEffect::Value,
+        match self.memory() {
+            Some(SimdMemory { writes: true, .. }) => SimdEffect::WriteBytes,
+            Some(_) => SimdEffect::ReadBytes,
+            None => SimdEffect::Value,
         }
     }
 
@@ -142,6 +171,7 @@ impl SimdOp {
         const QUERY: &[Type] = &[V];
         const LOAD: &[Type] = &[Type::Bytes, I];
         const STORE: &[Type] = &[Type::Bytes, I, V];
+        const STORE_FLOAT: &[Type] = &[Type::Bytes, I, VF];
         match self {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
@@ -152,6 +182,8 @@ impl SimdOp {
             Self::SizeOf | Self::AlignOf => (QUERY, I),
             Self::Load => (LOAD, V),
             Self::Store => (STORE, Type::Void),
+            Self::LoadFloat32 => (LOAD, VF),
+            Self::StoreFloat32 => (STORE_FLOAT, Type::Void),
         }
     }
 
@@ -174,6 +206,8 @@ impl SimdOp {
             Self::AlignOf,
             Self::Load,
             Self::Store,
+            Self::LoadFloat32,
+            Self::StoreFloat32,
         ]
         .into_iter()
         .find(|op| op.name() == name);

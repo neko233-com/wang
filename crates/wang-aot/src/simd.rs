@@ -2,7 +2,7 @@
 //! reduce only at the lane boundary and sign-extend on extraction.
 use super::*;
 use cranelift_codegen::ir::Endianness;
-use wang_core::ir::SimdOp;
+use wang_core::ir::{SimdElement, SimdMemory, SimdOp};
 use wang_core::value::Int32x4;
 
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
@@ -101,6 +101,9 @@ impl AotCompiler<'_> {
             return Err(format!("AOT {} index must be in 0..3", op.name()));
         }
         let values = self.eval_args(builder, state, op.operands(args))?;
+        if let Some(memory) = op.memory() {
+            return self.vector_memory(builder, memory, op.name(), &values);
+        }
         Ok(match op {
             SimdOp::Int32x4 => {
                 let lanes = [values[0], values[1], values[2], values[3]]
@@ -129,9 +132,8 @@ impl AotCompiler<'_> {
             SimdOp::Add => builder.ins().iadd(values[0], values[1]),
             SimdOp::Sub => builder.ins().isub(values[0], values[1]),
             SimdOp::Mul => builder.ins().imul(values[0], values[1]),
-            SimdOp::Load => self.vector_memory(builder, values[0], values[1], None)?,
-            SimdOp::Store => {
-                self.vector_memory(builder, values[0], values[1], Some(values[2]))?
+            SimdOp::Load | SimdOp::Store | SimdOp::LoadFloat32 | SimdOp::StoreFloat32 => {
+                unreachable!("memory handled through checked descriptor")
             }
             SimdOp::Lane(index) => signed_lane(builder, values[0], index),
             SimdOp::SizeOf => builder
@@ -146,10 +148,22 @@ impl AotCompiler<'_> {
     fn vector_memory(
         &mut self,
         builder: &mut FunctionBuilder,
-        data: Value,
-        offset: Value,
-        store: Option<Value>,
+        memory: SimdMemory,
+        name: &str,
+        operands: &[Value],
     ) -> Result<Value, String> {
+        let (data, offset, store) = match (memory.writes, operands) {
+            (false, &[data, offset]) => (data, offset, None),
+            (true, &[data, offset, vector]) => (data, offset, Some(vector)),
+            _ => return Err(format!("invalid operands for {name}")),
+        };
+        let vector_type = match memory.element {
+            SimdElement::Int32 => types::I32X4,
+            SimdElement::Float32 => types::F32X4,
+        };
+        if store.is_some_and(|v| builder.func.dfg.value_type(v) != vector_type) {
+            return Err(format!("{name} store requires {vector_type}"));
+        }
         // TWangStr in runtime_types.c: data pointer, byte length, capacity.
         if self.module.target_config().pointer_type() != types::I64 {
             return Err("AOT SIMD memory operations require a 64-bit byte buffer ABI".into());
@@ -158,11 +172,7 @@ impl AotCompiler<'_> {
         let invalid = builder.create_block();
         let access = builder.create_block();
         let done = builder.create_block();
-        let result_ty = if store.is_some() {
-            types::I64
-        } else {
-            types::I32X4
-        };
+        let result_ty = if memory.writes { types::I64 } else { vector_type };
         builder.append_block_param(done, result_ty);
         let missing = builder.ins().icmp_imm_s(IntCC::Equal, data, 0);
         builder.ins().brif(missing, invalid, &[], inspect, &[]);
@@ -174,9 +184,7 @@ impl AotCompiler<'_> {
         let offset = builder.ins().sextend(types::I64, offset32);
         // Unsigned comparison rejects negatives. Subtract from len instead of
         // adding to offset, and guard the subtraction against short buffers.
-        let width = builder
-            .ins()
-            .iconst(types::I64, types::I32X4.bytes() as i64);
+        let width = builder.ins().iconst(types::I64, SimdMemory::WIDTH as i64);
         let enough = builder
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, len, width);
@@ -190,14 +198,7 @@ impl AotCompiler<'_> {
         builder.ins().brif(valid, access, &[], invalid, &[]);
 
         builder.switch_to_block(invalid);
-        self.emit_fail(
-            builder,
-            if store.is_some() {
-                "Simd.Store: byte range out of bounds"
-            } else {
-                "Simd.Load: byte range out of bounds"
-            },
-        )?;
+        self.emit_fail(builder, &format!("{name}: byte range out of bounds"))?;
         // wang_fail returns in test mode. Skip the entire memory operation.
         let fallback = zero_value(builder, result_ty);
         builder.ins().jump(done, &[BlockArg::Value(fallback)]);
@@ -211,7 +212,7 @@ impl AotCompiler<'_> {
             builder.ins().store(flags, vector, address, 0);
             builder.ins().iconst(types::I64, 0)
         } else {
-            builder.ins().load(types::I32X4, flags, address, 0)
+            builder.ins().load(vector_type, flags, address, 0)
         };
         builder.ins().jump(done, &[BlockArg::Value(value)]);
         builder.switch_to_block(done);

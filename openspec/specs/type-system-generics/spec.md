@@ -237,6 +237,20 @@ The built-in Wang package soa MUST group rows by column in a contiguous little-e
 - **WHEN** a column of five rows is followed by another column
 - **THEN** reading row four as a scalar succeeds, but a vector starting there fails even when the backing buffer has room.
 
+### Requirement: Checked binary32 vector byte access
+
+Simd.LoadFloat32 and Simd.StoreFloat32 MUST operate on one unaligned little-endian 16-byte range in bytes. A load MUST return a value copy; a store MUST validate the entire range before mutation. A load directly followed by a store MUST preserve all binary32 words without scalar conversion.
+
+#### Scenario: Exact lane bits
+
+- **WHEN** an unaligned byte window contains four binary32 words including signed zero, a subnormal or a NaN payload
+- **THEN** VM and native code copy the same exact words while leaving adjacent bytes unchanged.
+
+#### Scenario: Invalid or unsupported access
+
+- **WHEN** an access supplies an invalid offset/range, wrong value type, or an unsupported storage type
+- **THEN** the operation fails before access or mutation, with no integer-vector or scalar fallback.
+
 ### Requirement: Checked binary32 vector registers
 
 A `float32x4` value MUST have four binary32 lanes and be distinct from `int32x4` and scalar types. Checked construction, addition and multiplication MUST round lane-wise in binary32, without implicit fusion. Extraction MUST use a checked literal index from 0 through 3. Initially only local values and direct synchronous typed calls are supported.

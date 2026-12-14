@@ -1,0 +1,54 @@
+fn buffer_arg(value: bytes, trace: List<int>, tag: int) -> bytes {
+    trace.Push(tag);
+    return value;
+}
+
+fn offset_arg(value: int32, trace: List<int>, tag: int) -> int32 {
+    trace.Push(tag);
+    return value;
+}
+
+fn vector_arg(value: float32x4, trace: List<int>, tag: int) -> float32x4 {
+    trace.Push(tag);
+    return value;
+}
+
+@test
+fn unaligned_float_memory_keeps_all_lane_bits() {
+    let source = Bytes.New(17);
+    let dest = Bytes.New(20);
+    let lanes: [int32] = [0x45, 0x23, 0x81, 0x7f, 0, 0, 0, 0x80, 1, 0, 0, 0, 0, 0, 0x80, 0xff];
+    let trace: List<int> = List.New();
+    source[0] = 171;
+    dest[2] = 90;
+    dest[19] = 165;
+    for i in 0..16 {
+        source[i + 1] = lanes[i];
+    }
+    let data = Simd.LoadFloat32(buffer_arg(source, trace, 1), offset_arg(1, trace, 2));
+    source[1] = 0;
+    Simd.StoreFloat32(buffer_arg(dest, trace, 3), offset_arg(3, trace, 4), vector_arg(data, trace, 5));
+    AssertEq(trace.Len(), 5);
+    for i in 0..5 {
+        AssertEq(trace[i], i + 1);
+    }
+    AssertEq(source[0], 171);
+    AssertEq(source[1], 0);
+    AssertEq(dest[2], 90);
+    AssertEq(dest[19], 165);
+    for i in 0..16 {
+        AssertEq(dest[i + 3], lanes[i]);
+    }
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(data, 1)), 0x8000_0000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(data, 2)), 1);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(data, 3)), 0xff80_0000);
+    let exact = Bytes.New(16);
+    Simd.StoreFloat32(exact, 0, Simd.Float32x4(1.0, 2.0, 3.0, 4.0));
+    let sum = Simd.AddFloat32(Simd.LoadFloat32(exact, 0), Simd.Float32x4(1.0, 1.0, 1.0, 1.0));
+    AssertEq(Simd.LaneFloat32(sum, 3), 5.0);
+}
+
+fn main() {
+    unaligned_float_memory_keeps_all_lane_bits();
+    Io.Println("float32x4 byte windows passed");
+}

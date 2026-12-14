@@ -3938,7 +3938,24 @@ impl Checker {
         match SimdOp::resolve(name, args) {
             Ok(Some(op)) => {
                 let (params, ret) = op.signature();
-                let ret = simple(self, args, params, ret);
+                let ret = if matches!(op, SimdOp::LoadFloat32 | SimdOp::StoreFloat32)
+                    && args.len() == params.len()
+                {
+                    // An erased generic may pass ordinary expected-type
+                    // coercion, but cannot prove the concrete buffer ABI.
+                    let actual = self.check_expr(&args[0], None);
+                    if actual != Type::Bytes && !actual.is_error() {
+                        self.error_code(module, args[0].span, "E_SIMD_BUFFER", format!(
+                            "`{name}` requires a concrete `bytes` buffer, found `{actual}`"
+                        ));
+                    }
+                    for (arg, ty) in args[1..].iter().zip(&params[1..]) {
+                        self.check_expr(arg, Some(ty));
+                    }
+                    ret
+                } else {
+                    simple(self, args, params, ret)
+                };
                 self.set_res(id, Res::Simd { op });
                 return Some(ret);
             }

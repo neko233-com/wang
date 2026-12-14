@@ -1,0 +1,12 @@
+# Windows x64 verification
+
+Baseline `aae538fc4a930f5248d0d989f1c2a31f61c65345` on NEKO233: `wang check main.wang --json` returned `wang-check/1`, `ok:false`, with unknown builtin messages on both new names. For this fresh worktree, the local repo runtime object preparation script was run with `-Force`; generated binaries are ignored and no C runtime source changed.
+
+- `cargo test --locked --offline -j 3 -p wang-core --test float32x4_memory --test vector_layout -p wang-cli --test float32x4_memory`: 9 passed (3 core new, 4 existing integer, 2 real Windows CLI cases).
+- The fixture directly sets the oracle bytes for a signaling NaN payload, negative zero, the smallest positive subnormal and negative infinity. Load offset 1 and store offset 3 preserve every raw byte, even after mutating the original before storing its value copy. The tests also confirm adjacent sentinel bytes, full end-boundary/zero offset, original once/left-to-right evaluation and actual vector arithmetic over loaded values. Plain VM and a newly built default `bin-aot` Win64 PE both returned 0 with exactly `float32x4 byte windows passed\n` and no stderr.
+- A short store window in normal default Win64 PE reports the specific range failure and exits nonzero. The separately exercised native test harness returns from its failure callback; its observable canary confirms that all 17 destination bytes remained unchanged. Core VM checks no mutation for invalid loads and stores at -1, exact-too-short, empty and int32 max boundaries.
+- `cargo test --locked --offline -j 3 -p wang-aot --lib simd::tests`: 6 passed, including existing distinct vector ABI and integer memory regressions.
+- On a just-built default PE from the same fixture, `dumpbin /DISASM` showed `vmovups` with an XMM register and indexed non-stack `xmmword ptr` operands in both directions, and `movups` for unaligned vector copies. This is Win64 hardware code, not scalar-per-lane fallback or a guarantee of CPU compatibility on other machines.
+- `wang format tests/checked-float32x4-byte-access.test.wang --check`, strict OpenSpec change/spec validation and staged whitespace checks passed.
+
+Raw byte copying preserves lane bits; scalar conversion or arithmetic still follows existing binary32 numeric rules and does not promise NaN payload preservation. No public vector-FFI/storage extension, memview API, task or concurrency guarantee, all-platform evidence, or broad gate.
