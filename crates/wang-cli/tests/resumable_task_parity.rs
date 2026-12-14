@@ -117,6 +117,71 @@ fn second_pc_parks_owns_its_spills_and_releases_the_same_ticket() {
 }
 
 #[test]
+fn checked_if_chooses_one_await_and_converges_without_leaking_or_replaying() {
+    verify_case(
+        include_str!("support/resumable_task_branch.wang"),
+        b"choice evaluated once\ntrue arm\nconverged once\nchoice evaluated once\nfalse arm\nconverged once\nchoice evaluated once\nchoice evaluated once\nbranch ownership clean\n",
+        b"wang: task panic: arm fault\nwang: task panic: condition fault\n",
+    );
+    verify_case(
+        include_str!("support/resumable_task_branch_scope_race.wang"),
+        b"100 conditional scope races\n",
+        b"",
+    );
+}
+
+#[test]
+fn unsafe_conditional_continuation_shapes_fail_during_check() {
+    let dir = Scratch::new();
+    for (body, reason) in [
+        (
+            "if a { let b = await t.Join(); } else { let b = await t.Join(); }",
+            "immediately following top-level await",
+        ),
+        (
+            "if a { Io.Println(a); let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
+            "must start with a checked Task join await",
+        ),
+        (
+            "if a { let b = await t.Join(); let d = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join();",
+            "after the arm await only straight-line",
+        ),
+        (
+            "if a { let b = await t.Join(); return; } else { let b = await t.Join(); } let c = await t.Join();",
+            "after the arm await only straight-line",
+        ),
+        (
+            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if c { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join();",
+            "only one checked suspending if/else",
+        ),
+        (
+            "while a { let b = await t.Join(); }",
+            "await is outside",
+        ),
+        (
+            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); Io.Println(b);",
+            "unknown",
+        ),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(r#"
+                async fn worker(t: Task) {{ let a = await t.Join(); {body} }}
+                fn empty() {{}}
+                fn main() {{ let t = Task.Launch(empty); Task.LaunchResumable(worker, t); }}
+            "#),
+        ).unwrap();
+        let rejected = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert!(doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+            (reason == "unknown" || diag["code"] == "E_TASK_RESUME_UNPROVEN")
+                && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+        }), "{reason}: {doc}");
+    }
+}
+
+#[test]
 fn over_capacity_fails_without_losing_a_ticket_and_unjoined_tasks_drain() {
     verify_case(
         include_str!("support/resumable_task_limit_drain.wang"),

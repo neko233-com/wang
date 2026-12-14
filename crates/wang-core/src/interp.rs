@@ -335,7 +335,7 @@ impl<H: Host> Vm<H> {
         &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
         spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
-    ) -> Result<Option<(crate::ir::ResumePc, usize)>, Vec<Diagnostic>> {
+    ) -> Result<Option<crate::ir::ResumePc>, Vec<Diagnostic>> {
         let project = self.project.clone().expect("resumed project");
         let result = (|| -> Result<_, RuntimeError> {
             let key = format!("m{module}::{name}");
@@ -350,37 +350,51 @@ impl<H: Host> Vm<H> {
             for ((name, _), value) in worker.params.iter().zip(captures) {
                 local.insert(name.clone(), value.clone().expect("initialized capture").into_value());
             }
-            let mut present = 0;
-            for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
-                if let Some(value) = value {
-                    present |= 1 << i;
-                    if spill.initialized_by < pc {
-                        local.insert(spill.binding.clone(), value.clone().into_value());
-                    }
-                }
-            }
-            if present != plan.initialized_mask(pc) {
+            let present = spills.iter().enumerate().fold(0, |bits, (i, slot)| {
+                bits | (i64::from(slot.is_some()) << i)
+            });
+            if present != site.incoming_mask {
                 return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
             }
+            for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
+                if present & (1 << i) != 0 {
+                    local.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
+                }
+            }
+            let arm = site.region != crate::ir::ResumeRegion::Outer;
+            if arm {
+                scopes.push(HashMap::new());
+            }
             self.ready_await = Some((site.await_id, result));
-            let successor = plan.successor(pc);
-            let end = successor.map_or(body.instructions.len(), |next| next.instruction);
-            for instruction in &body.instructions[site.instruction..end] {
+            let instructions = site.instructions(body)
+                .ok_or_else(|| RuntimeError::new(module, worker.span, "invalid checked resume region"))?;
+            for instruction in instructions {
                 self.check_cancelled(module, instruction.span)?;
                 if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
                     return Ok(None);
                 }
             }
-            if let Some(next) = successor {
-                for (slot, spill) in spills.iter_mut().zip(&plan.spills) {
-                    if spill.initialized_by == pc {
-                        *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
-                            .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
-                    }
-                }
-                return Ok(Some((next.pc, next.task_slot)));
+            if arm {
+                scopes.pop(); // no lexical arm local is transferred to convergence
             }
-            Ok(None)
+            let next = match site.edge {
+                crate::ir::ResumeEdge::Stop => return Ok(None),
+                crate::ir::ResumeEdge::Jump(next) => next,
+                crate::ir::ResumeEdge::Select { branch, on_true, on_false } => {
+                    let condition = crate::ir::ResumeEdge::condition(body, branch)
+                        .ok_or_else(|| RuntimeError::new(module, worker.span, "missing checked resume condition"))?;
+                    self.check_cancelled(module, condition.span)?;
+                    let value = self.eval(module, &mut scopes, condition)?;
+                    if cond_truthy(&value, module, condition.span)? { on_true } else { on_false }
+                }
+            };
+            for (i, (slot, spill)) in spills.iter_mut().zip(&plan.spills).enumerate() {
+                if site.new_spill_mask & (1 << i) != 0 {
+                    *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
+                        .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
+                }
+            }
+            Ok(Some(next))
         })();
         self.ready_await = None;
         result.map_err(|mut e| {

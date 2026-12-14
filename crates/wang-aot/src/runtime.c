@@ -13,14 +13,28 @@
 #define WANG_RESUME_SELECTOR_BITS (2 * WANG_RESUME_SITES)
 #define WANG_RESUME_SLOT(layout, pc) (((layout) >> (2 * ((pc) - 1))) & 3u)
 #define WANG_RESUME_TASK_MASK(layout) ((layout) >> WANG_RESUME_SELECTOR_BITS)
-static int wang_resume_valid_plan(long long sites, unsigned long long layout) {
+static int wang_resume_has_edge(unsigned long long edges, long long sites, long long from, long long to) {
+    if (from < 1 || from > sites || to <= from || to > sites) return 0;
+    return (int)((edges >> ((from - 1) * WANG_RESUME_SITES + to - 1)) & 1u);
+}
+
+static int wang_resume_valid_plan(long long sites, unsigned long long layout, unsigned long long edges) {
     if (sites < 1 || sites > WANG_RESUME_SITES) return 0;
     if (layout >> (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES)) return 0;
     unsigned selectors = (unsigned)layout & ((1u << WANG_RESUME_SELECTOR_BITS) - 1);
     if (selectors >> (sites * 2)) return 0;
     unsigned mask = (unsigned)WANG_RESUME_TASK_MASK(layout);
-    for (long long pc = 1; pc <= sites; ++pc) {
+    unsigned visited = 1;
+    const unsigned columns = (1u << sites) - 1;
+    for (long long pc = 1; pc <= WANG_RESUME_SITES; ++pc) {
+        unsigned row = (unsigned)(edges >> ((pc - 1) * WANG_RESUME_SITES)) & ((1u << WANG_RESUME_SITES) - 1);
+        if (pc > sites) {
+            if (row) return 0;
+            continue;
+        }
         if (!(mask & (1u << WANG_RESUME_SLOT(selectors, pc)))) return 0;
+        if (!(visited & (1u << (pc - 1))) || (row & ~(columns & ~((1u << pc) - 1)))) return 0;
+        visited |= row;
     }
     return 1;
 }
@@ -1712,6 +1726,7 @@ struct FsResume {
     fs_i64 slots[WANG_RESUME_FRAME_SLOTS]; /* captures, spills, initialized mask, next PC */
     fs_u32 targets;
     fs_u32 sites;
+    fs_u64 edges;
     fs_i64 pc;
     fs_i64 result; /* false/true, or 2 when discarded without executing */
     int admitted;
@@ -1991,7 +2006,7 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     fs_heap_enter();
     CloseHandle(task->thread);
     task->thread = 0;
-    int can_park = action == frame->pc + 1 && action <= frame->sites;
+    int can_park = wang_resume_has_edge(frame->edges, frame->sites, frame->pc, action);
     int suspended = can_park && !fs_task_cancel_requested(task) && !task->body_failed;
     if (suspended) {
         frame->pc = action;
@@ -2022,9 +2037,9 @@ static void fs_dispatch_resumes(FsResume *ready) {
     }
 }
 
-fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets,
+fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
-    if (!wang_resume_valid_plan(sites, (fs_u64)targets)) return 0;
+    if (!wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)) return 0;
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
     FsResume *frame = (FsResume *)wang_rt_alloc(sizeof(FsResume));
@@ -2061,6 +2076,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets,
     }
     frame->sites = (fs_u32)sites;
     frame->targets = (fs_u32)targets;
+    frame->edges = (fs_u64)edges;
     FsTaskRec *parent = fs_cur_task();
     if (parent != 0 && !parent->detached) {
         task->parent = parent;
@@ -3089,6 +3105,7 @@ struct WResume {
     int64_t slots[WANG_RESUME_FRAME_SLOTS]; /* captures, spills, initialized mask, next PC */
     uint32_t targets;
     uint32_t sites;
+    uint64_t edges;
     int64_t pc;
     int64_t result;
     int admitted;
@@ -3444,7 +3461,7 @@ static int wang_task_run(WTask *task) {
     wang_cancel_pending = 0;
     WResume *ready = NULL;
     if (frame != NULL) {
-        int can_park = action == frame->pc + 1 && action <= frame->sites;
+        int can_park = wang_resume_has_edge(frame->edges, frame->sites, frame->pc, action);
         int suspended = 0;
         if (can_park) {
             WTask *target = wang_resume_target(frame, action);
@@ -3738,9 +3755,9 @@ static WTask *wang_task(int64_t handle) {
     return (WTask *)(intptr_t)handle;
 }
 
-int64_t wang_task_spawn_resumable(int64_t entry, int64_t sites, int64_t targets,
+int64_t wang_task_spawn_resumable(int64_t entry, int64_t sites, int64_t targets, int64_t edges,
                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
-    if (!wang_resume_valid_plan(sites, (uint64_t)targets)) return 0;
+    if (!wang_resume_valid_plan(sites, (uint64_t)targets, (uint64_t)edges)) return 0;
     int64_t captures[WANG_RESUME_CAPTURES] = {a0, a1, a2, a3};
     wang_pool_init();
     w_mutex_lock(&wang_pool.mu);
@@ -3768,6 +3785,7 @@ int64_t wang_task_spawn_resumable(int64_t entry, int64_t sites, int64_t targets,
     frame->task = task;
     frame->sites = (uint32_t)sites;
     frame->targets = (uint32_t)targets;
+    frame->edges = (uint64_t)edges;
     frame->pc = 1;
     frame->entry = (int64_t (*)(void *, int64_t, int64_t))(intptr_t)entry;
     frame->slots[0] = a0;

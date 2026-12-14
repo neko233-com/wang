@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -158,8 +158,48 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
+            if ($spec -eq 'branch_workers') {
+                foreach ($arm in 'true', 'false') {
+                    $state = [IO.Directory]::CreateDirectory("$work/$mode-branch-$arm").FullName
+                    if ($arm -eq 'false') { [IO.File]::WriteAllText("$state/branch-take-false", '') }
+                    $proc = Launch $app $arguments $state
+                    try {
+                        Read-Marker $proc 'branch baseline'
+                        $before = Get-Ids $proc
+                        if ($before.Count -lt 5) { throw "$mode did not start all four controlled gate targets" }
+                        [IO.File]::WriteAllText("$state/branch-release-first", '')
+                        $inventory = @($before.Count)
+                        $markers = 'choice committed', "$arm arm completed"
+                        $gates = 'selected', 'final'
+                        foreach ($epoch in 1..2) {
+                            Read-Marker $proc $markers[$epoch - 1]
+                            $deadline = [Diagnostics.Stopwatch]::StartNew()
+                            do {
+                                $after = Get-Ids $proc
+                                $peReleased = $after.Count -eq ($before.Count - $epoch) -and
+                                    !(Compare-Object $before $after | Where-Object SideIndicator -eq '=>')
+                                if ($mode -ne 'PE' -or $peReleased) { break }
+                                Start-Sleep -Milliseconds 1 # OS inventory only; the Wang targets remain gated
+                            } while ($deadline.Elapsed.TotalSeconds -lt 5)
+                            if ($mode -eq 'PE' -and !$peReleased) {
+                                throw "$mode $arm stage $epoch still has an extra OS worker"
+                            }
+                            $inventory += $after.Count
+                            [IO.File]::WriteAllText("$state/branch-release-$($gates[$epoch - 1])", '')
+                        }
+                        $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                        if ($got.Out -cne ("branch convergence completed" + $lf) -or $got.Err.Length -ne 0) {
+                            throw "$mode $arm output after convergence: $($got.Out) / $($got.Err)"
+                        }
+                        "$mode $arm arm thread counts at entry, selected dormant, convergence dormant: $($inventory -join ', ')."
+                    } finally { Stop-Child $proc }
+                }
+                continue
+            }
             $want = switch ($spec) {
                 'scope' { @{ Out = "parent drained child`nparent woke dormant child`ntoken woke dormant child`nfailure propagated without cancelling sibling`nancestor join delivered false`nmain-return before scope`nscope drained nested frame`n"; Err = "wang: task panic: nested-resumable-fault`n" } }
+                'branch' { @{ Out = "choice evaluated once`ntrue arm`nconverged once`nchoice evaluated once`nfalse arm`nconverged once`nchoice evaluated once`nchoice evaluated once`nbranch ownership clean`n"; Err = "wang: task panic: arm fault`nwang: task panic: condition fault`n" } }
+                'branch_scope_race' { @{ Out = "100 conditional scope races`n"; Err = '' } }
                 'scope_race' { @{ Out = "100 scoped cancellation races`n"; Err = '' } }
                 'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }
                 'sequence_limit' { @{ Out = "0`n1`n2`n3`n4`n5`n6`n39`n"; Err = '' } }
@@ -169,7 +209,7 @@ try {
                 'race' { @{ Out = "100 single deliveries`n"; Err = '' } }
                 'limit_drain' { @{ Out = "main-return`n42`n"; Err = '' } }
             }
-            $count = if ($spec -in 'race', 'two_race', 'scope_race') { $Rounds } else { 1 }
+            $count = if ($spec -in 'race', 'two_race', 'scope_race', 'branch_scope_race') { $Rounds } else { 1 }
             for ($i = 0; $i -lt $count; $i++) {
                 $proc = Launch $app $arguments $work
                 try {
@@ -180,7 +220,7 @@ try {
                 } finally { Stop-Child $proc }
             }
         }
-        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) single-epoch, second-epoch, and scoped readiness/cancel races each."
+        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) single-epoch, second-epoch, scoped, and conditional scoped readiness/cancel races each."
     }
 } finally {
     $env:WANG_AOT_CC = $previous

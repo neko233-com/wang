@@ -669,7 +669,7 @@ impl Runtime {
             )?,
             task_spawn_resumable: declare(
                 "wang_task_spawn_resumable",
-                &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
+                &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
             task_spawn_detached: declare(
@@ -1303,44 +1303,56 @@ impl<'a> AotCompiler<'a> {
             let site = plan.site(pc).ok_or("missing checked resume PC")?;
             state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
             let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing resume body")?;
+            use wang_core::ir::{ResumeEdge, ResumeRegion, RESUME_SLOTS};
             for (i, spill) in plan.spills.iter().enumerate() {
-                if spill.initialized_by < pc {
+                if site.incoming_mask & (1 << i) != 0 {
                     let ty = cl_type(&spill.ty)?.ok_or("void spill")?;
-                    let saved = Self::read_resume_slot(builder, raw, i + wang_core::ir::RESUME_SLOTS, ty)?;
+                    let saved = Self::read_resume_slot(builder, raw, i + RESUME_SLOTS, ty)?;
                     let var = state.bind_typed(builder, &spill.binding, ty, spill.ty.clone());
                     builder.def_var(var, saved);
                 }
             }
-            let successor = plan.successor(pc);
-            let end = successor.map_or(body.instructions.len(), |next| next.instruction);
-            for instruction in &body.instructions[site.instruction..end] {
+            let lexical = site.region != ResumeRegion::Outer;
+            if lexical { state.push_scope(); }
+            for instruction in site.instructions(body).ok_or("invalid checked resume region")? {
                 if is_terminated(builder) { break; }
                 state.temps.clear();
                 self.compile_stmt(builder, state, &instruction.op)?;
             }
             if !is_terminated(builder) {
-                if let Some(next) = successor {
-                    // Only newly initialized slots are written. Imported slots
-                    // remain owned by the frame, not by this execution step.
-                    // Retaining a validated Arc is the only ownership action
-                    // during the private, non-suspending spill transfer.
+                let next = match site.edge {
+                    ResumeEdge::Stop => None,
+                    ResumeEdge::Jump(next) => Some(builder.ins().iconst(types::I64, next.number() as i64)),
+                    ResumeEdge::Select { branch, on_true, on_false } => {
+                        let condition = ResumeEdge::condition(body, branch).ok_or("missing checked resume condition")?;
+                        state.temps.clear();
+                        let v = self.expr(builder, state, condition)?;
+                        let v = self.as_bool(builder, v);
+                        let on_true = builder.ins().iconst(types::I64, on_true.number() as i64);
+                        let on_false = builder.ins().iconst(types::I64, on_false.number() as i64);
+                        Some(builder.ins().select(v, on_true, on_false))
+                    }
+                };
+                if let Some(action) = next {
+                    // Do not commit frame ownership until the condition has
+                    // completed. Arm locals never transfer into convergence.
                     for (i, spill) in plan.spills.iter().enumerate() {
-                        if spill.initialized_by != pc { continue; }
+                        if site.new_spill_mask & (1 << i) == 0 { continue; }
                         let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
                         let mut value = builder.use_var(var);
                         if matches!(spill.ty, Type::Arc(_)) {
                             value = self.own(builder, 221, value, None);
                         }
                         let bits = Self::resume_bits(builder, value)?;
-                        builder.ins().store(MemFlagsData::trusted(), bits, raw, ((i + wang_core::ir::RESUME_SLOTS) * 8) as i32);
+                        builder.ins().store(MemFlagsData::trusted(), bits, raw, ((i + RESUME_SLOTS) * 8) as i32);
                     }
-                    let mask = builder.ins().iconst(types::I64, plan.initialized_mask(next.pc));
+                    let mask = builder.ins().iconst(types::I64, site.incoming_mask | site.new_spill_mask);
                     builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
-                    let successor = builder.ins().iconst(types::I64, next.pc.number() as i64);
-                    builder.ins().store(MemFlagsData::trusted(), successor, raw, Self::RESUME_ACTION);
+                    builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
                 }
                 self.cleanup(builder, state, 0);
             }
+            if lexical { state.pop_scope(); }
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
         }
@@ -1846,7 +1858,7 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().brif(matched, address, &[], next, &[]);
                 builder.switch_to_block(address);
                 let dispatch = builder.create_block();
-                let initialized = builder.ins().icmp_imm_s(IntCC::Equal, saved, plan.initialized_mask(site.pc));
+                let initialized = builder.ins().icmp_imm_s(IntCC::Equal, saved, site.incoming_mask);
                 builder.ins().brif(initialized, dispatch, &[], invalid, &[]);
                 builder.switch_to_block(dispatch);
                 let target = self.module.declare_func_in_func(part, builder.func);
@@ -1945,8 +1957,9 @@ impl<'a> AotCompiler<'a> {
         let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
         let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
         let targets = builder.ins().iconst(types::I64, plan.packed_targets());
+        let edges = builder.ins().iconst(types::I64, plan.packed_edges());
         let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
-            &[entry, count, targets, values[0], values[1], values[2], values[3]])
+            &[entry, count, targets, edges, values[0], values[1], values[2], values[3]])
             .ok_or("resumable registration returned no handle")?;
         let failed = builder.ins().icmp_imm_s(IntCC::Equal, task, 0);
         let reject = builder.create_block();

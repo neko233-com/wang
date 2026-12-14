@@ -135,15 +135,22 @@ impl ResumeJob {
                 .expect("release test probe");
         }
         match result {
-            Ok(Ok(Some((next, task_slot)))) => {
-                let Some(target) = self.targets.get(task_slot).and_then(Clone::clone) else {
+            Ok(Ok(Some(next))) => {
+                let key = format!("m{}::{}", self.module, self.name);
+                let target = self
+                    .program
+                    .continuation(&key)
+                    .filter(|plan| {
+                        plan.site(self.pc)
+                            .is_some_and(|site| site.edge.permits(next))
+                    })
+                    .and_then(|plan| plan.site(next))
+                    .and_then(|site| self.targets.get(site.task_slot))
+                    .and_then(Clone::clone);
+                let Some(target) = target else {
                     self.discard(true);
                     return;
                 };
-                if self.pc.next() != Some(next) {
-                    self.discard(true);
-                    return;
-                }
                 self.pc = next;
                 crate::builtins::register_resume(target, self.id, self);
             }
@@ -625,6 +632,139 @@ mod resume_tests {
             assert_eq!(probe_resume(id).0, 0);
             if !completed[i] {
                 task_finish(id);
+            }
+        }
+    }
+
+    fn check_branch(take_true: bool, point: &str) {
+        let scheduler = Scheduler::new(1, Arc::default());
+        let program = build_sources(
+            "main.wang",
+            &[(
+                "main.wang".into(),
+                r#"
+                fn must(value: bool) { if !value { Panic("invalid branch delivery"); } }
+                async fn worker(first: Task, left: Task, right: Task, owner: Arc<int>) {
+                    let a = await first.Join();
+                    let held = owner.Clone();
+                    if a {
+                        let left_ready = await left.Join();
+                        let local = held.Clone();
+                        must(left_ready);
+                        must(local.Get() == 11);
+                    } else {
+                        let right_ready = await right.Join();
+                        let local = held.Clone();
+                        must(right_ready);
+                        must(local.Get() == 11);
+                    }
+                    let final_result = await first.Join();
+                    must(final_result == a);
+                    must(held.Get() == 11);
+                }
+                fn declare(first: Task, left: Task, right: Task, owner: Arc<int>) {
+                    Task.LaunchResumable(worker, first, left, right, owner);
+                }
+                fn main() {}
+            "#
+                .into(),
+            )],
+        )
+        .unwrap();
+        let ids: [i64; 3] =
+            std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
+        let parent = create_task_state(None, None, scheduler.identity()).0;
+        let (waiting, cancel) = create_task_state(None, Some(parent), scheduler.identity());
+        task_finish(parent);
+        let owner = Arc::new(Mutex::new(Shared::Int(11)));
+        let captures = std::array::from_fn(|i| {
+            Some(if let Some(id) = ids.get(i) {
+                SendValue::from_value(&task_object(*id)).unwrap()
+            } else {
+                SendValue::Arc(owner.clone())
+            })
+        });
+        let targets = std::array::from_fn(|i| {
+            ids.get(i).map(|id| {
+                resume_target(&task_object(*id), scheduler.identity(), 0, Span::default()).unwrap()
+            })
+        });
+        let first = targets[0].as_ref().unwrap().clone();
+        let mut frame = scheduler
+            .prepare_resume(
+                program,
+                0,
+                "worker".into(),
+                captures,
+                targets,
+                waiting,
+                cancel,
+            )
+            .unwrap();
+        let selected = if take_true { 1 } else { 2 };
+        let other = if take_true { 2 } else { 1 };
+        let (arrive_send, arrive) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        if point == "after-arm" {
+            frame.after_step = Some((selected + 1, arrive_send, released));
+        }
+        register_resume(first, waiting, frame);
+        if !take_true {
+            assert!(cancel_resume_probe(ids[0]));
+        }
+        task_finish(ids[0]);
+
+        let (sender, witness) = mpsc::channel();
+        scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+        witness.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(probe_resume(ids[selected]).0, 1);
+        assert_eq!(probe_resume(ids[other]).0, 0);
+        assert_eq!(probe_scope(parent), (1, true, false));
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&owner), 3);
+        match point {
+            "dormant" => assert!(cancel_resume_probe(parent)),
+            "complete" => task_finish(ids[selected]),
+            "after-arm" => {
+                task_finish(ids[selected]);
+                arrive.recv_timeout(TIMEOUT).unwrap();
+                assert_eq!(
+                    Arc::strong_count(&owner),
+                    3,
+                    "arm local must drop before convergence"
+                );
+                assert!(cancel_resume_probe(parent));
+                release.send(()).unwrap();
+            }
+            _ => panic!("unknown branch checkpoint"),
+        }
+
+        let deadline = Instant::now() + TIMEOUT;
+        while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < deadline, "branch ticket failed to drain");
+            std::thread::yield_now();
+        }
+        let cancelled = point != "complete";
+        assert_eq!(probe_resume(waiting), (0, cancelled, false));
+        assert_eq!(probe_resume(parent), (0, cancelled, false));
+        assert_eq!(probe_scope(parent), (0, true, true));
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+        assert_eq!(Arc::strong_count(&owner), 1);
+        assert_eq!(probe_resume(ids[selected]).0, 0);
+        assert_eq!(probe_resume(ids[other]).0, 0);
+        if point == "dormant" {
+            task_finish(ids[selected]);
+        }
+        task_finish(ids[other]);
+    }
+
+    #[test]
+    fn single_worker_conditionally_rearms_without_leaking_arm_locals_or_scope() {
+        for take_true in [true, false] {
+            for point in ["dormant", "after-arm", "complete"] {
+                check_branch(take_true, point);
             }
         }
     }
