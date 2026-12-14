@@ -29,7 +29,7 @@ use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES,
     STARTUPINFOEXW,
@@ -321,6 +321,10 @@ impl<'a> Image<'a> {
             start.StartupInfo.hStdError = stdio[2];
             start.lpAttributeList = attrs.0;
             let mut pi = PROCESS_INFORMATION::default();
+            // CREATE_NO_WINDOW can allocate a hidden console host that
+            // outlives even a program that never spawns. Do not create a
+            // console at all; STARTF_USESTDHANDLES still routes all stdio.
+            // DETACHED_PROCESS does not opt out of the Job.
             check(CreateProcessW(
                 app.as_ptr(),
                 command.as_mut_ptr(),
@@ -329,7 +333,7 @@ impl<'a> Image<'a> {
                 1,
                 EXTENDED_STARTUPINFO_PRESENT
                     | CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
+                    | DETACHED_PROCESS
                     | CREATE_UNICODE_ENVIRONMENT,
                 self.environment.map_or(null(), |b| b.as_ptr().cast()),
                 cwd.as_ref().map_or(null(), |s| s.as_ptr()),
