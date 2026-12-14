@@ -108,7 +108,9 @@ int32_t wang_embed_load_bytecode(WangEngine* engine, const uint8_t* buf, size_t 
 
 /*
  * Call a module-level function. `module` may be NULL / empty for the entry
- * module. `args` may be NULL when `argc == 0`.
+ * module. Specify an exact archive-relative path to distinguish modules with
+ * the same basename; an ambiguous basename returns WANG_ERR_NO_FUNCTION.
+ * `args` may be NULL when `argc == 0`.
  */
 int32_t wang_embed_call(WangEngine* engine,
                        const char* module, size_t module_len,

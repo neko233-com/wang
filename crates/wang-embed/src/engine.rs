@@ -198,24 +198,39 @@ impl WangEngine {
 
     // ---- calls ------------------------------------------------------------
 
-    fn resolve_module(
-        project: &CheckedProject,
-        name: Option<&str>,
-    ) -> Option<usize> {
-        let name = name.unwrap_or("");
+    fn resolve_module(project: &CheckedProject, name: &str) -> Result<usize, String> {
         if name.is_empty() {
-            return Some(project.entry);
+            return Ok(project.entry);
         }
-        project
-            .modules
-            .iter()
-            .find(|m| {
-                m.path == name
-                    || m.path == format!("{name}.wang")
-                    || m.path.rsplit('/').next() == Some(name)
-                    || m.path.rsplit('/').next() == Some(&format!("{name}.wang"))
-            })
-            .map(|m| m.id)
+
+        let normalized = name.replace('\\', "/");
+        let qualified = normalized.contains('/');
+        let path = normalized.trim_start_matches("./");
+        let with_extension = (!path.ends_with(".wang")).then(|| format!("{path}.wang"));
+        if let Some(module) = project.modules.iter().find(|m| m.path == path).or_else(|| {
+            project.modules.iter().find(|m| with_extension.as_deref() == Some(m.path.as_str()))
+        }) {
+            return Ok(module.id);
+        }
+
+        if !qualified {
+            let mut matches: Vec<_> = project.modules.iter().filter(|m| {
+                m.path.rsplit('/').next().is_some_and(|basename| {
+                    basename == path || with_extension.as_deref() == Some(basename)
+                })
+            }).collect();
+            match matches.as_slice() {
+                [module] => return Ok(module.id),
+                [] => {}
+                _ => {
+                    matches.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+                    let paths = matches.iter().map(|m| format!("`{}`", m.path)).collect::<Vec<_>>();
+                    return Err(format!("module `{name}` is ambiguous; use one of: {}", paths.join(", ")));
+                }
+            }
+        }
+
+        Err(format!("module `{name}` not found"))
     }
 
     pub fn call(
@@ -229,14 +244,12 @@ impl WangEngine {
             self.report(WangStatus::NoFunction, "", "", "no program loaded");
             return WangStatus::NoFunction;
         };
-        let Some(module_id) = Self::resolve_module(&project, module) else {
-            self.report(
-                WangStatus::NoFunction,
-                module.unwrap_or(""),
-                "",
-                format!("module `{}` not found", module.unwrap_or("")),
-            );
-            return WangStatus::NoFunction;
+        let module_id = match Self::resolve_module(&project, module.unwrap_or("")) {
+            Ok(id) => id,
+            Err(message) => {
+                self.report(WangStatus::NoFunction, module.unwrap_or(""), "", message);
+                return WangStatus::NoFunction;
+            }
         };
 
         let key = format!("m{module_id}::{func}");

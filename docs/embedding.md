@@ -209,6 +209,8 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | `wang_embed_hot_reload(engine, buf, len)` | 新 `.wanglib` 镜像 | `int32` 状态码；失败保留旧程序服务 | `[implemented]` |
 | `wang_embed_set_error_cb(engine, cb, user)` | 诊断回调、`user` 指针 | void | `[implemented]` |
 
+模块选择优先匹配归档相对路径（可使用 `/` 或 `\`，支持开头的 `./`，`.wang` 可省略）。空值使用入口模块；没有精确匹配时，未限定的短名仅在全归档唯一时有效。如果多个模块同名，使用完整相对路径。歧义返回 `WANG_ERR_NO_FUNCTION`，错误回调列出候选路径，不执行任何函数、不写入结果。
+
 ### 6.3 错误码
 
 | 码 | 名称 | 含义 |
@@ -218,7 +220,7 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 2 | `WANG_ERR_INVALID` | 配置或参数布局非法（如非 UTF-8 字符串） |
 | 3 | `WANG_ERR_COMPILE` | 解析 / 类型检查失败 |
 | 4 | `WANG_ERR_RUNTIME` | 执行期错误；含热更 schema 不兼容回滚 |
-| 5 | `WANG_ERR_NO_FUNCTION` | 模块或函数不存在 |
+| 5 | `WANG_ERR_NO_FUNCTION` | 模块不存在、模块短名有歧义或函数不存在 |
 | 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值类型不可映射（容器 / 实例 / fn 引用） |
 | 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
 | 8 | `WANG_ERR_UNKNOWN` | 其他内部失败（包括值句柄的编号耗尽） |

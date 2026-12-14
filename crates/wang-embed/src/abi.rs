@@ -24,7 +24,7 @@ pub enum WangStatus {
     Compile = 3,
     /// Runtime error while executing Wang code.
     Runtime = 4,
-    /// Requested module or function does not exist.
+    /// Requested module cannot be resolved uniquely, or function does not exist.
     NoFunction = 5,
     /// A value could not be mapped across the boundary (container / fn ref).
     UnsupportedValue = 6,
