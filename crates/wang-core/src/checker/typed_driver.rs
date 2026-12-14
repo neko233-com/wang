@@ -48,8 +48,8 @@ fn private_driver(f: &FnDef) -> bool {
 }
 
 // Only the four-Task selection may be bound by main itself. The retained
-// variant's launch is unique to a private (bool,int) driver. This separate
-// obligation never blesses another shape with a two-parameter signature.
+// variant's launch is unique to a private driver. Only the nested form
+// needs two independent flags; its signature never blesses a simpler graph.
 fn select_owner<'a>(
     project: &'a CheckedProject,
     worker: &FnDef,
@@ -116,12 +116,14 @@ fn select_owner<'a>(
     if !owned {
         return (root.key == main && root.params.is_empty()).then_some((id, None));
     }
+    let signature = match root.params.as_slice() {
+        [(_, Type::Bool), (_, Type::Bool), (_, Type::Int(IntTy::I64))] => plan.is_unit_nested(),
+        [(_, Type::Bool), (_, Type::Int(IntTy::I64))] => !plan.is_unit_nested(),
+        _ => false,
+    };
     if root.key == main
         || root.key != format!("m{}::{}", root.module, root.name)
-        || !matches!(
-            root.params.as_slice(),
-            [(_, Type::Bool), (_, Type::Int(IntTy::I64))]
-        )
+        || !signature
     {
         return None;
     }
@@ -196,7 +198,7 @@ impl Obligations {
                 ));
             };
             if let Some(f) = driver {
-                if plan.is_unit_graph() {
+                if plan.is_unit_graph() || plan.is_unit_nested() {
                     graph_drivers.insert(f.key.clone());
                 }
                 if self.starts.remove(&site).is_none()
@@ -204,7 +206,7 @@ impl Obligations {
                 {
                     return Err(error(
                         f.span,
-                        "a retained selection needs its own private (bool,int) driver",
+                        "a retained selection needs its own private driver",
                     ));
                 }
             }
@@ -352,7 +354,7 @@ impl Obligations {
             {
                 return Err(error(
                     project.functions[&key].span,
-                    "a sequential selection driver must be a direct top-level entry",
+                    "a graph driver must be a direct top-level entry",
                 ));
             }
             calls.insert(id);

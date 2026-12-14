@@ -204,6 +204,35 @@ fn collect_messages(body: &Body, out: &mut Vec<(ExprId, String)>) -> Option<()> 
     Some(())
 }
 
+pub(super) fn checked_messages<'a>(
+    p: &CheckedProject,
+    body: &Body,
+    traces: impl IntoIterator<Item = &'a Trace>,
+) -> Option<Vec<(ExprId, String)>> {
+    let mut messages = Vec::new();
+    collect_messages(body, &mut messages)?;
+    let mut ids = BTreeSet::new();
+    let mut helpers = BTreeSet::new();
+    for trace in traces {
+        if !trace.ids.iter().all(|id| ids.insert(*id)) {
+            return None;
+        }
+        helpers.extend(trace.helper_keys());
+    }
+    for key in helpers {
+        let f = p.functions.get(key)?;
+        let start = messages.len();
+        collect_messages(executable_body(p, f).ok()??, &mut messages)?;
+        let fresh = Body::lower(p, f.body.as_ref()?).ok()?;
+        let mut source = Vec::new();
+        collect_messages(&fresh, &mut source)?;
+        if messages[start..] != source[..] {
+            return None;
+        }
+    }
+    Some(messages)
+}
+
 impl UnitGraph {
     fn traces(&self) -> impl Iterator<Item = &Trace> {
         self.choices
@@ -379,29 +408,8 @@ impl UnitGraph {
         };
         // The workers print their milestones as literals. Compare content
         // as well as expression IDs, without requiring any particular words.
-        let mut messages = Vec::new();
-        collect_messages(body, &mut messages)?;
-        let helpers: BTreeSet<_> = proof.traces().flat_map(|t| t.helper_keys()).collect();
-        for key in helpers {
-            let f = p.functions.get(key)?;
-            let start = messages.len();
-            collect_messages(executable_body(p, f).ok()??, &mut messages)?;
-            let fresh = Body::lower(p, f.body.as_ref()?).ok()?;
-            let mut source = Vec::new();
-            collect_messages(&fresh, &mut source)?;
-            if messages[start..] != source[..] {
-                return None;
-            }
-        }
+        let messages = checked_messages(p, body, proof.traces())?;
         proof.messages = messages;
-        let mut ids = BTreeSet::new();
-        if !proof
-            .traces()
-            .flat_map(|t| t.ids.iter())
-            .all(|id| ids.insert(*id))
-        {
-            return None;
-        }
         Some(proof)
     }
 }
