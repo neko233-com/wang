@@ -302,10 +302,20 @@ pub(super) fn check(
     }
     // The parent cleanup scan may follow precisely one certified launch
     // edge. Its child still gets its own independent, full closure scan.
+    // A root timer receipt must be established before considering the
+    // same one-Task layout as a nested child. No general exemption.
+    crate::ir::AsyncTimerObserver::claim(project)?;
     crate::ir::check_typed_drain(project, drain_starts)?;
     if !unit_roots.is_empty() {
         let closure = crate::scoped_failure::check(project, unit_roots)?;
         project.fallible_task_functions.extend(closure);
+        for timer in project.async_timer_observers.values() {
+            if !timer.matches(project) {
+                let worker = &project.functions[timer.worker_key()];
+                return Err(vec![Diagnostic::error_code(Some(project.modules[worker.module].source.clone()),
+                    worker.span, CODE, "external timer observation lost its checked origin or failure route")]);
+            }
+        }
         if let Some(drain) = project.async_drain.as_deref() {
             if !drain.matches(project) {
                 let worker = &project.functions[drain.parent_key()];

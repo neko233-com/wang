@@ -7,6 +7,8 @@ mod composition;
 mod failure;
 mod handoff;
 mod scheduled;
+mod timer;
+pub use timer::AsyncTimerObserver;
 mod selection;
 pub use ancestor::AsyncAncestor;
 pub use failure::AsyncFailure;
@@ -727,6 +729,7 @@ pub(crate) fn check_typed_drain(
         .iter()
         .filter(|(key, plan)| {
             plan.requires_nested_drain()
+                && p.async_timer_observer_for(key).is_none()
                 && !p
                     .async_ancestor_for(key)
                     .is_some_and(|a| a.child_key() == key.as_str())

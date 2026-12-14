@@ -5,9 +5,11 @@ mod effects;
 mod graph;
 mod nested;
 mod range;
+mod timer;
 pub(super) use graph::UnitGraph;
 pub(super) use nested::NestedGraph;
 pub(super) use range::UnitRange;
+pub(in crate::ir) use timer::TimerStep;
 #[cfg(test)]
 mod tests;
 use super::*;

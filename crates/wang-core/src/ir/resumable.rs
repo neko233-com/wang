@@ -16,6 +16,7 @@ use super::{
 };
 
 mod selection;
+pub(in crate::ir) use selection::TimerStep;
 
 pub const RESUME_SLOTS: usize = 4;
 pub const RESUME_SPILLS: usize = 12;

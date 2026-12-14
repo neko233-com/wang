@@ -213,6 +213,7 @@ impl UnitAwait {
             // A captured ancestor and a resumed parent share a physical
             // layout, never the right to launch another child.
             || (plan.requires_nested_drain()
+                && !project.async_timer_observer_for(&worker.key).is_some_and(|t|t.matches_path(project))
                 && !project.owns_nested_worker(&worker.key)
                 && !project.async_ancestor_for(&worker.key)
                     .is_some_and(|a| a.child_key() == worker.key.as_str()))

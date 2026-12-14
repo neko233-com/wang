@@ -173,7 +173,7 @@ impl Trace {
 
     /// The same verified helper protects all Boolean uses, including
     /// convergence. No variable-bearing expression is treated as a literal.
-    fn check<'e>(
+    pub(super) fn check<'e>(
         &mut self,
         p: &CheckedProject,
         e: &'e Expr,
