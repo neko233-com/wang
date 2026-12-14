@@ -39,3 +39,80 @@ fn restart_starts_fresh() {
     Assert(watch.is_running());
     Assert(watch.elapsed_ms() >= 0);
 }
+
+@test
+fn stopped_lap_before_start_and_after_reset_is_zero() {
+    let watch = stopwatch.create();
+    AssertEq(watch.lap_ms(), 0);
+    AssertEq(watch.lap_ms(), 0);
+    watch.start().stop().reset();
+    AssertEq(watch.lap_ms(), 0);
+    AssertEq(watch.elapsed_ms(), 0);
+    Assert(!watch.is_running());
+}
+
+// A deterministic stopped snapshot: 80 ms accumulated, 27 ms not yet
+// collected. No timing threshold or sleeping is needed on either host.
+fn pending_tail() -> stopwatch.Stopwatch {
+    let watch = stopwatch.create();
+    watch.started_at = 1200;
+    watch.accumulated = 80;
+    watch.last_lap = 1173;
+    return watch;
+}
+
+@test
+fn stopped_lap_delivers_the_pending_tail_once() {
+    let watch = pending_tail();
+    let alias = watch.stop();
+    AssertEq(alias.lap_ms(), 27);
+    AssertEq(watch.lap_ms(), 0);
+    AssertEq(alias.elapsed_ms(), 80);
+    Assert(!watch.is_running());
+}
+
+@test
+fn resume_preserves_only_the_uncollected_active_tail() {
+    let watch = pending_tail();
+    let alias = watch.start().start();
+    AssertEq(watch.started_at - watch.last_lap, 27);
+    let lap = alias.lap_ms();
+    watch.stop().stop();
+    let tail = alias.lap_ms();
+    AssertEq(lap + tail, watch.elapsed_ms() - 53);
+    AssertEq(alias.lap_ms(), 0);
+    Assert(!alias.is_running());
+}
+
+@test
+fn active_laps_sum_to_elapsed_across_a_pause() {
+    let watch = stopwatch.start_new();
+    let first = watch.lap_ms();
+    watch.stop();
+    // Move both frozen anchors back together, simulating a longer pause
+    // without changing the measured run or waiting for a real clock tick.
+    watch.started_at -= 500;
+    watch.last_lap -= 500;
+    watch.start();
+    let second = watch.lap_ms();
+    watch.stop();
+    let tail = watch.lap_ms();
+    AssertEq(first + second + tail, watch.elapsed_ms());
+    AssertEq(watch.lap_ms(), 0);
+}
+
+@test
+fn reset_and_restart_discard_an_uncollected_tail() {
+    let watch = pending_tail();
+    let reset = watch.reset();
+    AssertEq(reset.lap_ms(), 0);
+    AssertEq(watch.elapsed_ms(), 0);
+    let another = pending_tail();
+    let fresh = another.restart();
+    Assert(another.is_running());
+    AssertEq(another.accumulated, 0);
+    AssertEq(another.started_at, another.last_lap);
+    fresh.stop();
+    AssertEq(fresh.lap_ms(), another.elapsed_ms());
+    AssertEq(fresh.lap_ms(), 0);
+}
