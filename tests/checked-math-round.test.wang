@@ -1,0 +1,47 @@
+fn rounded_bits(bits: uint64) -> uint64 {
+    return Math.Float64ToBits(Math.Round(Math.Float64FromBits(bits)));
+}
+
+@test
+fn round_quantizes_original_neighbors_and_half_ties() {
+    // The closest binary64 below +0.5 and its negative counterpart.
+    AssertEq(rounded_bits(0x3fdf_ffff_ffff_ffff), 0);
+    AssertEq(rounded_bits(0xbfdf_ffff_ffff_ffff), 0x8000_0000_0000_0000);
+
+    AssertEq(rounded_bits(0x3fe0_0000_0000_0000), 0x3ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xbfe0_0000_0000_0000), 0xbff0_0000_0000_0000);
+    AssertEq(rounded_bits(0x3fe0_0000_0000_0001), 0x3ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xbfe0_0000_0000_0001), 0xbff0_0000_0000_0000);
+
+    AssertEq(rounded_bits(0x3ff7_ffff_ffff_ffff), 0x3ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xbff7_ffff_ffff_ffff), 0xbff0_0000_0000_0000);
+    AssertEq(rounded_bits(0x3ff8_0000_0000_0000), 0x4000_0000_0000_0000);
+    AssertEq(rounded_bits(0xbff8_0000_0000_0000), 0xc000_0000_0000_0000);
+    AssertEq(rounded_bits(0x432f_ffff_ffff_ffff), 0x4330_0000_0000_0000);
+    AssertEq(rounded_bits(0xc32f_ffff_ffff_ffff), 0xc330_0000_0000_0000);
+}
+
+@test
+fn round_preserves_signed_zero_and_passes_integral_or_nonfinite_values() {
+    AssertEq(rounded_bits(0), 0);
+    AssertEq(rounded_bits(0x8000_0000_0000_0000), 0x8000_0000_0000_0000);
+    AssertEq(rounded_bits(1), 0);
+    AssertEq(rounded_bits(0x8000_0000_0000_0001), 0x8000_0000_0000_0000);
+
+    AssertEq(rounded_bits(0x4330_0000_0000_0001), 0x4330_0000_0000_0001);
+    AssertEq(rounded_bits(0xc330_0000_0000_0001), 0xc330_0000_0000_0001);
+    AssertEq(rounded_bits(0x7fef_ffff_ffff_ffff), 0x7fef_ffff_ffff_ffff);
+    AssertEq(rounded_bits(0xffef_ffff_ffff_ffff), 0xffef_ffff_ffff_ffff);
+    AssertEq(rounded_bits(0x7ff0_0000_0000_0000), 0x7ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xfff0_0000_0000_0000), 0xfff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xfff8_0000_0000_0001), 0x7ff8_0000_0000_0000);
+}
+
+fn main() {
+    round_quantizes_original_neighbors_and_half_ties();
+    round_preserves_signed_zero_and_passes_integral_or_nonfinite_values();
+    Io.Println(rounded_bits(0x3fdf_ffff_ffff_ffff));
+    Io.Println(rounded_bits(0xbfdf_ffff_ffff_ffff));
+    Io.Println(rounded_bits(0x8000_0000_0000_0000));
+    Io.Println(rounded_bits(0x4330_0000_0000_0001));
+}

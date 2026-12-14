@@ -335,7 +335,7 @@ fn snap_half(v: float64) -> float64 {
 }
 ```
 
-注意：`Math.Round` 在 AOT 侧已接线（见 `docs/aot-cranelift.md`），解释器与 native 逐值一致；**不要用 `(v * 2) as int64` 取整再除**，负数的截断方向与 `round` 不同，会产生 -0.5 的漂移。
+注意：`Math.Round` 取最近整数，恰好半整数时远离零，并保留有符号零。源码 VM、`.wanglib` VM 与 Win64 PE 已核对半整数邻值的精确位模式；**不要用 `(v * 2) as int64` 取整再除**，负数的截断方向与 `round` 不同，会产生 -0.5 的漂移。
 
 ## 5. 声明
 

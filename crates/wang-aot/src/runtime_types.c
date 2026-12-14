@@ -3478,21 +3478,18 @@ double wang_numeric_float_rem(double dividend, double divisor) {
     return out.value;
 }
 
-/* Rust f64::round rounds half away from zero; msvcrt does not export
- * `round`, so implement it locally. */
+/* Round the original binary64 fraction, not the rounded sum a +/- 0.5.
+ * Halfway cases go away from zero, matching the VM's f64::round. */
 double wang_math_round(double a) {
-    if (a != a) {
-        return a; /* NaN */
-    }
-    if (a >= 0.0) {
-        double r = wang_math_floor(a + 0.5);
-        return r;
-    }
-    double r = wang_math_ceil(a - 0.5);
-    if (r == 0.0) {
-        return -0.0; /* keep the negative zero sign */
-    }
-    return r;
+    const double integral_limit = 4503599627370496.0; /* 2^52 */
+    /* This also passes through NaN, infinities and both signed zeros. */
+    if (!(a > -integral_limit && a < integral_limit) || a == 0.0) return a;
+
+    double whole = (double)(int64_t)a; /* finite, in range, and exact */
+    double fraction = a - whole;      /* exact difference from the truncated part */
+    if (fraction >= 0.5) return whole + 1.0;
+    if (fraction <= -0.5) return whole - 1.0;
+    return whole == 0.0 && a < 0.0 ? -0.0 : whole;
 }
 
 static int64_t t_uuid(int version) {

@@ -348,7 +348,7 @@ fn main() {
 | `Math.Imax` | `a`, `b: int64` | `int64` | 整数较大值 | |
 | `Math.Floor` | `x: float64` | `float64` | 向下取整 | |
 | `Math.Ceil` | `x: float64` | `float64` | 向上取整 | |
-| `Math.Round` | `x: float64` | `float64` | 四舍五入 | |
+| `Math.Round` | `x: float64` | `float64` | 取最近整数，恰好半整数时远离零 | 保留有符号零；已是整数、无穷及 NaN 的值不变 |
 | `Math.Sqrt` | `x: float64` | `float64` | 平方根 | |
 | `Math.Pow` | `a`, `b: float64` | `float64` | `a` 的 `b` 次幂 | |
 | `Math.Exp` | `x: float64` | `float64` | 自然指数 e^x | |
