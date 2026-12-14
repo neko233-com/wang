@@ -66,8 +66,18 @@ impl Checker {
             && self.async_entry
             && captured
             && worker.ret == Type::Void;
+        // This is an obligation, not general permission to send task
+        // expressions. The exact scoped callback and receiver are checked
+        // after the child graph, including its effect closure, is known.
+        let scoped = context == ExprContext::ScopedSend
+            && !self.async_entry
+            && self.current_module == self.entry
+            && self.current_ret == Type::Void
+            && self.async_depth == 0
+            && captured
+            && worker.ret == Type::Void;
         if self.in_global_init
-            || (context != ExprContext::AsyncBinding && !discard)
+            || (context != ExprContext::AsyncBinding && !discard && !scoped)
             || *module != self.current_module
             || self
                 .allowed
@@ -96,6 +106,10 @@ impl Checker {
         }
         let result = match AsyncResult::of(worker) {
             Some(AsyncResult::Unit) if self.async_entry => AsyncOutput::Unit,
+            Some(AsyncResult::Unit) if scoped => {
+                self.scope_starts.insert(expr.id, expr.span);
+                AsyncOutput::Unit
+            }
             Some(AsyncResult::Unit) if captured && self.current_module == self.entry
                 && self.async_depth == 0 && self.current_ret == Type::Void => {
                 // Provisional only. The closed incoming-call proof is a

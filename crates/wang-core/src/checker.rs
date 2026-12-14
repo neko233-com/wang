@@ -490,6 +490,7 @@ pub struct CheckedProject {
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     async_driver_calls: typed_driver::Calls,
+    pub(crate) async_scopes: std::collections::BTreeMap<String, crate::ir::AsyncScope>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -641,6 +642,7 @@ pub(crate) fn check_with_watch_bodies(
         async_depth: 0,
         async_entry: false,
         driver_obligations: Default::default(),
+        scope_starts: Default::default(),
         async_starts: Default::default(),
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
@@ -725,6 +727,7 @@ pub(crate) fn check_with_watch_bodies(
     if crate::ir::TYPED_ASYNC_ENABLED {
         typed_async::check(&mut project)?;
         checker.driver_obligations.prove(&mut project)?;
+        crate::ir::check_typed_scopes(&mut project, checker.scope_starts)?;
     }
     let mut checked_leaves = HashMap::new();
     for (site, key, link) in checked_task_leaf_candidates {
@@ -763,6 +766,7 @@ enum ExprContext {
     ResumableTarget,
     AsyncBinding,
     AsyncDiscard,
+    ScopedSend,
     FixedFieldReceiver,
     Float64OperandHint,
 }
@@ -798,6 +802,7 @@ struct Checker {
     async_depth: usize,
     async_entry: bool,
     driver_obligations: typed_driver::Obligations,
+    scope_starts: std::collections::BTreeMap<ExprId, Span>,
     async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
@@ -1790,6 +1795,7 @@ impl Checker {
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
             async_starts: std::mem::take(&mut self.async_starts),
             async_driver_calls: Default::default(),
+            async_scopes: Default::default(),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -4168,7 +4174,11 @@ impl Checker {
                     } else {
                         let outer = self.checking_channel_payload;
                         self.checking_channel_payload |= *ty != Type::Any;
-                        self.check_expr(arg, Some(ty));
+                        if crate::ir::TYPED_ASYNC_ENABLED && name == "Send" && *ty == Type::Task {
+                            self.check_expr_context(arg, Some(ty), ExprContext::ScopedSend);
+                        } else {
+                            self.check_expr(arg, Some(ty));
+                        }
                         self.checking_channel_payload = outer;
                     }
                 } else {
