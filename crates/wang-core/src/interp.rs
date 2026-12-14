@@ -23,6 +23,8 @@ mod typed_timer;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_local_deadline;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_deadline_scope;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -377,6 +379,7 @@ pub(crate) enum ResumePermit {
     Drain(DrainPermit),
     Ancestor(typed_ancestor::Child),
     Select(typed_select::Child),
+    Deadline(typed_deadline_scope::Child),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -386,6 +389,7 @@ impl ResumePermit {
             Self::Drain(permit) => permit.bind_frame(id),
             Self::Ancestor(permit) => permit.bind_frame(id),
             Self::Select(permit) => permit.bind_frame(id),
+            Self::Deadline(permit) => permit.bind_frame(id),
         }
     }
 
@@ -394,6 +398,7 @@ impl ResumePermit {
             Self::Drain(permit) => vm.drain_permit = Some(permit),
             Self::Ancestor(permit) => vm.ancestor_child = Some(permit),
             Self::Select(permit) => vm.select_child = Some(permit),
+            Self::Deadline(permit) => vm.deadline_child = Some(permit),
         }
     }
 }
@@ -444,6 +449,12 @@ pub struct Vm<H: Host> {
     timer_origin: Option<Box<typed_timer::Origin>>,
     #[cfg(not(target_arch = "wasm32"))]
     local_deadline: Option<Box<typed_local_deadline::Root>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline_root: Option<Box<typed_deadline_scope::Root>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline_parent: Option<typed_deadline_scope::Parent>,
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline_child: Option<typed_deadline_scope::Child>,
     #[cfg(not(target_arch = "wasm32"))]
     select_child: Option<typed_select::Child>,
     rng_state: u64,
@@ -518,6 +529,12 @@ impl<H: Host> Vm<H> {
             timer_origin: None,
             #[cfg(not(target_arch = "wasm32"))]
             local_deadline: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline_parent: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline_child: None,
             #[cfg(not(target_arch = "wasm32"))]
             select_child: None,
             rng_state: seed | 1,
@@ -633,7 +650,7 @@ impl<H: Host> Vm<H> {
                 });
             }
             let start = plan.deadline_start.as_ref().ok_or_else(fail)?;
-            if plan.unit_await.is_some() && !self.local_deadline_worker(&project, &key, start.producer, captures) {
+            if plan.unit_await.is_some() && !self.local_deadline_worker(&project, &key, start.producer, captures, true) {
                 return Err(fail());
             }
             for instruction in start.prefix(body).ok_or_else(fail)? {
@@ -712,7 +729,7 @@ impl<H: Host> Vm<H> {
                 }
                 if let Some(start) = &plan.deadline_start {
                     if pc != crate::ir::ResumePc::FIRST || site.task_slot != 0
-                        || !self.local_deadline_worker(&project, &key, start.producer, captures)
+                        || !self.local_deadline_worker(&project, &key, start.producer, captures, false)
                         || !project.async_local_deadline_for(&key).is_some_and(|d| {
                             d.await_id() == site.await_id && d.operand() == operand.id
                         })
@@ -1161,6 +1178,7 @@ impl<H: Host> Vm<H> {
         if crate::ir::TYPED_ASYNC_ENABLED {
             self.clear_unclaimed_timer();
             self.local_deadline = None;
+            self.deadline_root = None;
         }
         let old_project = self.project.replace(project.clone());
         let old_globals = std::mem::replace(&mut self.globals, globals);
@@ -1441,6 +1459,7 @@ impl<H: Host> Vm<H> {
                 self.enter_ancestor_job(p, &key, &args, module, call_span)?;
                 self.enter_select_parent(p, &key, &args, module, call_span)?;
                 self.enter_scheduled_parent(p, &key, &args, module, call_span)?;
+                self.enter_deadline_parent(p, &key, &args, module, call_span)?;
             }
             let scope = project.as_ref().and_then(|p| p.async_scope_parent(&key));
             match (&mut self.scope_permit, scope) {
@@ -1698,6 +1717,7 @@ impl<H: Host> Vm<H> {
             if crate::ir::TYPED_ASYNC_ENABLED {
                 self.clear_unclaimed_timer();
                 self.local_deadline = None;
+                self.finish_deadline_scope(&f.key, outcome.is_err());
             }
             drop(self.select_root.take());
             if let Some(root) = self.drain_root.take() {
@@ -2055,7 +2075,8 @@ impl<H: Host> Vm<H> {
                 let valid = crate::ir::TYPED_ASYNC_ENABLED
                     && cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
                     && (plan.deadline_start.is_none() || program.async_local_deadline_for(&key)
-                        .is_some_and(|d| d.is_direct_start(site)))
+                        .is_some_and(|d| d.worker_key() == key && (d.is_direct_start(site)
+                            || d.scope().is_some_and(|s| s.child_start() == site))))
                     && match (&plan.child_start, &plan.unit_await) {
                         (Some(_), None) => true,
                         (None, Some(unit)) => program.functions.get(&key)
@@ -2111,6 +2132,12 @@ impl<H: Host> Vm<H> {
             };
             let drain = crate::ir::TYPED_ASYNC_ENABLED.then(|| typed_drain::NestedEdge::lookup(&program, &key)).flatten();
             let grant = match drain {
+                None if crate::ir::TYPED_ASYNC_ENABLED && program.async_local_deadline_for(&key)
+                    .is_some_and(|d| d.scope().is_some()) =>
+                {
+                    let d = program.async_local_deadline_for(&key).expect("checked local scope");
+                    Some(ResumePermit::Deadline(self.deadline_child_entry(&program, d, &slots, module, span)?))
+                }
                 Some(edge) => self.drain_frame_entry(edge, &key, direct, &slots, module, span)?
                     .map(ResumePermit::Drain),
                 None if crate::ir::TYPED_ASYNC_ENABLED && program.async_select_scope_for(&key).is_some() => {
@@ -2136,11 +2163,19 @@ impl<H: Host> Vm<H> {
             let deadline = if crate::ir::TYPED_ASYNC_ENABLED && plan.deadline_start.is_some() && direct.is_some() {
                 let d = program.async_local_deadline_for(&key)
                     .ok_or_else(|| RuntimeError::new(module, span, "missing checked local deadline"))?;
-                Some(self.local_deadline_entry(d, direct, &slots, module, span)?)
+                if d.scope().is_some() {
+                    None
+                } else {
+                    Some(self.local_deadline_entry(d, direct, &slots, module, span)?)
+                }
             } else { None };
+            let scoped_deadline = matches!(grant, Some(ResumePermit::Deadline(_)));
             let id = scheduler.admit_resume(
                 program, target.module, target.name.clone(), slots, targets, self.current_task, awaited, grant,
             );
+            if scoped_deadline {
+                self.deadline_registered(id);
+            }
             if let Some(mut root) = deadline {
                 root.active = Some(id);
                 self.local_deadline = Some(root);
@@ -2220,6 +2255,9 @@ impl<H: Host> Vm<H> {
             let scheduler = self.ensure_scheduler();
             let proof = if crate::ir::TYPED_ASYNC_ENABLED {
                 let key = format!("m{}::{}", target.module, target.name);
+                if program.async_local_deadline_for(&key).is_some_and(|d| d.scope().is_some()) {
+                    return Err(RuntimeError::new(module, span, "local deadline requires its certified scoped launch"));
+                }
                 if program.async_scheduled_for(&key).is_some() {
                     return Err(RuntimeError::new(module, span, "scheduled callback requires a certified launch"));
                 }
@@ -2780,6 +2818,12 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_local_deadline_service(expr.id).is_some()
+                || project.async_local_deadline_site(expr.id).and_then(|d| d.scope())
+                    .is_some_and(|s| [s.launch(), s.send(), s.receive()].contains(&expr.id))
+            {
+                return self.eval_deadline_scope(module, scopes, expr, plan);
+            }
             if project.async_local_deadline_site(expr.id).is_some_and(|d| d.root_receives().contains(&expr.id)) {
                 return self.receive_local_deadline(module, scopes, expr, plan);
             }

@@ -85,6 +85,7 @@ impl Drop for ReadyGuard {
 
 pub(crate) enum JobPermit {
     Observer(ScopePermit),
+    Deadline(typed_deadline_scope::Parent),
     Ancestor(typed_ancestor::Parent),
     Select(typed_select::Parent),
     Scheduled(Box<typed_scheduled::Parent>),
@@ -297,6 +298,7 @@ impl<H: Host> Vm<H> {
     pub(crate) fn install_job_permit(&mut self, permit: Option<JobPermit>) -> Option<ReadyGuard> {
         match permit {
             Some(JobPermit::Observer(permit)) => self.scope_permit = Some(permit),
+            Some(JobPermit::Deadline(permit)) => self.deadline_parent = Some(permit),
             Some(JobPermit::Ancestor(permit)) => self.ancestor_parent = Some(permit),
             Some(JobPermit::Select(permit)) => self.select_parent = Some(permit),
             Some(JobPermit::Scheduled(permit)) => self.scheduled_parent = Some(permit),
