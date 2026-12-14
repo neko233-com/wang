@@ -35,12 +35,41 @@ implementation.
 | `of(year, month, day, hour, minute, second)` | UTC calendar fields |
 | `of_at(..., offset_minutes)` | fields in a fixed offset |
 | `parse(text, pattern)` / `parse_at(text, pattern, offset)` | strict pattern parser |
-| `parse_iso(text)` | ISO-8601 parser |
+| `parse_iso(text)` | validated [fixed-offset ISO subset](#iso-input-accepted-by-parse_iso) |
 | `duration_of_millis` / `duration_of_seconds` | `Duration` constructors |
 | `duration_between(start, end)` | signed `Duration` |
 | `is_leap_year(year)` / `days_in_month(year, month)` | calendar helpers |
 | `days_from_civil` / `civil_from_days` | epoch-day conversion |
 | `floor_div` / `floor_mod` | safe calendar arithmetic |
+
+## ISO input accepted by `parse_iso`
+
+This is a fixed-offset calendar subset, not the full ISO standard. It trims
+outer whitespace and requires ASCII digits and the indicated separators:
+
+- `yyyy-MM-dd` at midnight UTC. The year is 0000–9999. The month and day
+  must exist in the proleptic Gregorian calendar.
+- The same date followed by `T` or one space and `HH:mm:ss`. Hours range
+  from 00 to 23; minutes and seconds from 00 to 59. A decimal point starts
+  a fraction of one or more digits. The first three digits give milliseconds,
+  padded with zeroes if short and truncated without rounding if longer.
+- Only a clock may be followed by `Z` or a signed offset: `±HH`, `±HHMM`
+  or `±HH:MM`, using hours 00–23 and minutes 00–59. This describes a
+  numeric offset, not a real-world zone lookup. Omitting the suffix means UTC.
+
+For example, `datetime.parse_iso("1970-01-01T05:30:00.98765+0530")` has
+epoch millisecond 987 and offset 330 minutes. `to_iso8601()` still prints
+whole seconds; use `format("yyyy-MM-dd'T'HH:mm:ss.SSSZZ")` to include milliseconds.
+
+**Migration:** invalid inputs panic. Older versions silently turned
+`2023-02-29` into March 1, wrapped `25:15:00` into 01:15 on the same day,
+or ignored trailing text after fractional digits. Correct the source data;
+use `00:00:00` on the next date instead of `24:00:00`, and write `+08`
+rather than `+8`. A bare decimal point, incomplete offset, out-of-range field
+or unconsumed suffix is not accepted. The general pattern parser, calendar
+constructors and arithmetic have not changed.
+
+[Focused Windows checks and negative cases](../openspec/changes/validate-iso-calendar-fields/verification.md)
 
 ## Formatting tokens
 
