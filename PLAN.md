@@ -120,6 +120,9 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S39** [受检双通道等待](openspec/changes/check-windows-channel-select-pair/verification.md)：Windows VM／默认 PE 检查有限的同型整数通道，不消费消息；已等待的任务取消后不返回可用下标。实际 PE 的两个等待周期无额外等待线程。不是通用 select、跨平台或异步 I/O。
 
+- [x] **S40** [Result.Try 的临时强引用释放](openspec/changes/check-result-try-strong-temporaries/verification.md)：已证明不保留的整数读取调用在进入 Ok／Err 分支前释放临时 Rc／Arc，保持求值顺序；未证明的内联所有权拒绝，不扩大 FFI、借用或一般调用承诺。
+- [x] **S41** [原生对象缓存等价权限](openspec/changes/canonical-native-policy-key/verification.md)：等价 allow／deny 的重排与重复仍命中而不重新生成，真实权限成员变化仍失效，拒绝优先；实测 COFF／PE 字节一致，不声称达成增量延迟目标。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
