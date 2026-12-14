@@ -1,12 +1,16 @@
-# Collector split / logging — read-only survey
+# Collector split / logging — historical survey (2026-12-11)
 
-Scope: source/spec survey in this Wang repo. No `crates/` files were modified.
-Facts below are current-state observations with reproducible commands; items
-marked `[planned]` / 未验证 are not claimed as implemented.
+> **Historical evidence, not current backend coverage.** References below to
+> wang2cpp describe the retired tool, not a comparison to run today. See
+> [the retirement contract](../../openspec/specs/native-source-export-retirement/spec.md)
+> and [the current plan](../../PLAN.md) for VM and Cranelift acceptance.
+
+This read-only survey did not modify `crates/`. Commands, measured outputs,
+gaps and status labels below are from the recorded revision, not new results.
 
 ## 1. Collector split (GC)
 
-**Current state: collector removed, not "split into a new component".**
+**At the time of the survey: collector removed, not "split into a new component".**
 
 `openspec/specs/gc-memory/spec.md`:
 
@@ -69,7 +73,7 @@ $w = ".\target\debug\wang.exe"
 # native: 5 passed, 0 failed, 0 unsupported, 1 file(s)
 ```
 
-Implemented across interpreter / wang2cpp / Cranelift native per spec:
+The historical spec described interpreter / wang2cpp / Cranelift native support for:
 five levels with gating, `{}` placeholders + count check, pattern/json formats
 with fixed field order, console / file / rolling appender, injected clock and
 byte-identical double runs.
