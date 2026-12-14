@@ -660,3 +660,188 @@ fn cold_unit_sequence_reproves_eight_waits_and_twelve_scalar_spills() {
     }
     check(&original.program, "target");
 }
+
+#[test]
+fn cold_scoped_handoff_rebinds_the_launch_send_and_receive_as_one_proof() {
+    use wang_core::ast::{Expr, ExprKind, Stmt};
+    use wang_core::ir::{Call, CallTarget};
+    use wang_core::Type;
+
+    const RACE: &str = include_str!("support/typed_unit_scope_race.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": RACE}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn binding<'a>(stmts: &'a [Stmt], expected: &str) -> (usize, &'a Expr) {
+        stmts
+            .iter()
+            .enumerate()
+            .find_map(|(index, stmt)| match stmt {
+                Stmt::Let {
+                    name,
+                    mutable: false,
+                    init,
+                    ..
+                } if name == expected => Some((index, init)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn call<'a>(p: &'a CheckedProject, expr: &'a Expr) -> Call<'a> {
+        Call::lower(expr, &p.resolutions[expr.id as usize]).unwrap()
+    }
+
+    let check = |p: &CheckedProject, parent: &str, child: &str, slots: [usize; 3]| {
+        let parent_key = format!("m{}::{parent}", p.entry);
+        let child_key = format!("m{}::{child}", p.entry);
+        let proof = p.async_scope_parent(&parent_key).unwrap();
+        assert!(proof.matches(p));
+        assert_eq!(proof.parent_key(), parent_key);
+        assert_eq!(proof.child_key(), child_key);
+        assert_eq!(proof.parent_slots(), slots);
+
+        // Resolve independently from the new source, never from a saved certificate.
+        let main = &p.functions[&p.main_key().unwrap()];
+        let Stmt::For { body, .. } = &main.body.as_ref().unwrap().stmts[0] else {
+            panic!("missing handoff loop")
+        };
+        let (created, create) = binding(&body.stmts, "children");
+        let (launched, launch) = binding(&body.stmts, "scope");
+        let (received, receive) = binding(&body.stmts, "child");
+        assert!(created < launched && received == launched + 1);
+        let channel = call(p, create);
+        assert!(matches!(
+            channel.target,
+            CallTarget::Builtin("Channel.Create")
+        ));
+        assert!(matches!(
+            channel.arguments(),
+            [Expr {
+                kind: ExprKind::Int(1),
+                ..
+            }]
+        ));
+        let scoped = call(p, launch);
+        assert!(matches!(
+            scoped.target,
+            CallTarget::Builtin("Task.LaunchScoped")
+        ));
+        let [worker, args @ ..] = scoped.arguments() else {
+            panic!("missing parent")
+        };
+        assert!(
+            matches!(&p.resolutions[worker.id as usize], Res::FnRef {module,name}
+            if *module == p.entry && name == parent)
+        );
+        assert_eq!(args.len(), 3);
+        for (slot, role) in slots.into_iter().zip(["target", "children", "effects"]) {
+            assert!(matches!(&args[slot].kind, ExprKind::Ident(n) if n == role));
+        }
+        let task_channel = Type::Channel(Box::new(Type::Task));
+        assert_eq!(p.types[args[slots[1]].id as usize], task_channel);
+        let CallTarget::BuiltinMethod {
+            name: "Receive",
+            receiver,
+        } = call(p, receive).target
+        else {
+            panic!("missing child receipt")
+        };
+        assert!(matches!(&receiver.kind, ExprKind::Ident(n) if n == "children"));
+        assert_eq!(p.types[receive.id as usize], Type::Task);
+        assert!(proof.matches_handoff(create.id, launch.id, receive.id));
+        assert!(proof.matches_launch(launch.id, worker.id));
+        assert_eq!(
+            p.async_scope_for_launch(launch.id).unwrap().parent_key(),
+            parent_key
+        );
+        assert!(p.async_start(launch.id).is_none());
+
+        let callback = &p.functions[&parent_key];
+        let [Stmt::Expr(send)] = callback.body.as_ref().unwrap().stmts.as_slice() else {
+            panic!("expected one direct send")
+        };
+        let transfer = call(p, send);
+        let CallTarget::BuiltinMethod {
+            name: "Send",
+            receiver: sender,
+        } = transfer.target
+        else {
+            panic!("missing observer transfer")
+        };
+        let [start] = transfer.arguments() else {
+            panic!("expected one queued start")
+        };
+        assert_eq!(p.types[sender.id as usize], task_channel);
+        assert!(matches!(&sender.kind, ExprKind::Ident(n) if n == &callback.params[slots[1]].0));
+        assert!(proof.matches_send(send.id, sender.id, start.id));
+        assert_eq!(
+            p.async_scope_for_start(start.id).unwrap().parent_key(),
+            parent_key
+        );
+        let child_start = p.async_start(start.id).unwrap();
+        assert_eq!(child_start.target, child_key);
+        assert_eq!(child_start.result, AsyncOutput::Unit);
+        let plan = p.continuation(&child_key).unwrap();
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(p, &p.functions[&child_key], plan));
+        assert!(!proof.matches_send(send.id, receiver.id, start.id));
+        assert!(!proof.matches_launch(launch.id, start.id));
+        assert!(!proof.matches_handoff(create.id, launch.id, send.id));
+        [
+            create.id, launch.id, worker.id, receive.id, send.id, sender.id, start.id,
+        ]
+    };
+
+    let bytes = encode_for(&build(RACE), "server").unwrap();
+    let cold = open_bytes(&bytes).unwrap();
+    let ids = check(&cold.program, "parent", "continuation", [0, 1, 2]);
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.abi, 3);
+    assert_eq!(header.files.len(), 1);
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{RACE}")
+        .replace(
+            "parent(target: Task, children: Channel<Task>, effects: Channel<int>)",
+            "relay(children: Channel<Task>, effects: Channel<int>, target: Task)",
+        )
+        .replace(
+            "parent, target, children, effects",
+            "relay, children, effects, target",
+        )
+        .replace("continuation", "observe");
+    let shifted = open_bytes(&image(&header)).unwrap();
+    let rebound = check(&shifted.program, "relay", "observe", [2, 0, 1]);
+    assert!(ids.into_iter().zip(rebound).all(|(old, new)| old != new));
+
+    for (before, after) in [
+        ("Task.LaunchScoped(parent,", "Task.Launch(parent,"),
+        ("Channel<Task> = Channel.Create(1)", "Channel<Task> = Channel.Create(2)"),
+        ("let scope =", "var scope ="),
+        ("children.Send(", "let alias = children; alias.Send("),
+        ("let child = children.Receive();",
+         "let other: Channel<Task> = Channel.Create(1); let child = other.Receive();"),
+        ("fn main() {",
+         "fn stray(t: Task, c: Channel<Task>, e: Channel<int>) { Task.Launch(parent, t, c, e); }\nfn main() {"),
+    ] {
+        header.files[0].source = RACE.replace(before, after);
+        assert_ne!(header.files[0].source, RACE);
+        let error = open_bytes(&image(&header)).err().expect(after);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{after}: {error}");
+    }
+    assert_eq!(
+        check(&cold.program, "parent", "continuation", [0, 1, 2]),
+        ids
+    );
+}
