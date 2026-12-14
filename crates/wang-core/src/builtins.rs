@@ -408,16 +408,22 @@ impl ResumeRegistration {
             if let Some(result) = result {
                 frame.ready(result);
             } else {
-                frame.discard();
+                frame.discard(false);
             }
         }
     }
 
     fn cancel(&self) {
-        if let Some(target) = self.target.upgrade() {
-            target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
+        // Own the cleanup before unlinking. A registrar holding the target
+        // gate either sees no frame or inserts a link we will now remove.
+        // A stale callback from epoch one cannot touch epoch two's link.
+        let frame = self.frame.lock().expect("resume frame poisoned").take();
+        if let Some(frame) = frame {
+            if let Some(target) = self.target.upgrade() {
+                target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
+            }
+            frame.discard(false);
         }
-        self.resolve(None);
     }
 }
 
@@ -444,9 +450,18 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: crate::sche
         frame: Mutex::new(Some(frame)),
     });
     let slot = task_record(id).expect("new resumed task state");
-    slot.state.lock().expect("task state poisoned").registration = Some(registration.clone());
+    {
+        let mut state = slot.state.lock().expect("task state poisoned");
+        if slot.cancel.is_cancelled() {
+            drop(state);
+            registration.resolve(None);
+            return;
+        }
+        state.registration = Some(registration.clone());
+    }
     let ready = {
         let mut state = target.state.lock().expect("task state poisoned");
+        if registration.frame.lock().expect("resume frame poisoned").is_none() { return; }
         match state.terminal {
             Some(outcome) => Some(outcome == TaskOutcome::Completed),
             None => {
@@ -459,6 +474,16 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: crate::sche
         registration.resolve(Some(ready));
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn probe_resume(task: i64) -> (usize, bool, bool) {
+    let slot = task_record(task).expect("probe target exists");
+    let state = slot.state.lock().expect("task state poisoned");
+    (state.waiters.len(), state.terminal == Some(TaskOutcome::Cancelled), state.terminal == Some(TaskOutcome::Failed))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn cancel_resume_probe(task: i64) -> bool { task_cancel(task) }
 
 fn task_record(id: i64) -> Option<Arc<TaskSlot>> {
     task_table()

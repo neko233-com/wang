@@ -13,6 +13,7 @@ pub(crate) struct Root {
     pub span: Span,
     pub target: String,
     pub resume_await: Option<crate::ast::ExprId>,
+    pub second_await: Option<crate::ast::ExprId>,
 }
 
 pub(crate) fn check(
@@ -27,6 +28,7 @@ pub(crate) fn check(
             project,
             todo: vec![root.target.clone()],
             resume_await: root.resume_await,
+            second_await: root.second_await,
         };
         let mut visited = BTreeSet::new();
         while let Some(key) = scan.todo.pop() {
@@ -61,6 +63,7 @@ struct Scan<'a> {
     project: &'a CheckedProject,
     todo: Vec<String>,
     resume_await: Option<crate::ast::ExprId>,
+    second_await: Option<crate::ast::ExprId>,
 }
 
 fn own(ty: &Type) -> bool {
@@ -139,7 +142,7 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &Expr, local: bool) -> Result<(), String> {
-        if self.resume_await == Some(e.id) {
+        if self.resume_await == Some(e.id) || self.second_await == Some(e.id) {
             return Ok(()); // checked Task join is supplied by the scheduler, never called
         }
         let ty = &self.project.types[e.id as usize];
@@ -166,8 +169,10 @@ impl Scan<'_> {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
                         let target = self.project.functions.get(&key).ok_or("unresolved helper")?;
-                        if target.is_async || (self.resume_await.is_some() && !target.take_params.is_empty()) {
-                            return Err("async or take-parameter helper is outside this closed return graph".into());
+                                                if target.is_async || (self.resume_await.is_some()
+                            && (!target.take_params.is_empty() || !target.mutable_params.is_empty()))
+                        {
+                            return Err("async, take or var-parameter helper is outside this closed return graph".into());
                         }
                         if own(&target.ret) || target.params.iter().any(|(_, ty)| own(ty)) {
                             return Err("owned helper arguments or result lack a checked temporary cleanup edge".into());

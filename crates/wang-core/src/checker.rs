@@ -537,7 +537,8 @@ pub fn check(
         let worker = &project.functions[&root.target];
         match crate::ir::ContinuationPlan::check(&project, worker) {
             Ok(plan) => {
-                root.resume_await = Some(plan.await_id);
+                root.resume_await = Some(plan.first.await_id);
+                root.second_await = plan.second.as_ref().map(|site| site.await_id);
                 project.resumable_tasks.insert(root.target.clone(), plan);
                 failure_roots.push(root);
             }
@@ -3764,7 +3765,8 @@ impl Checker {
                         _ => None,
                     };
                     if let Some(worker) = named.filter(|f| !f.is_extern && f.is_async
-                        && f.type_params.is_empty() && f.take_params.is_empty() && f.ret == Type::Void)
+                        && f.type_params.is_empty() && f.take_params.is_empty()
+                        && f.mutable_params.is_empty() && f.ret == Type::Void)
                     {
                         self.check_call_args(&worker, captures, span);
                         for (capture, (_, ty)) in captures.iter().zip(&worker.params) {
@@ -3777,7 +3779,7 @@ impl Checker {
                             }
                         }
                         self.resume_roots.push(crate::scoped_failure::Root {
-                            module, span, target: worker.key, resume_await: None,
+                            module, span, target: worker.key, resume_await: None, second_await: None,
                         });
                     } else {
                         self.error_code(module, target.span, issue,
@@ -3804,7 +3806,7 @@ impl Checker {
                         self.check_call_args(&function, workers, span);
                         if name == "Task.LaunchFallible" {
                             self.failure_roots.push(crate::scoped_failure::Root {
-                                module, span, target: function.key, resume_await: None,
+                                module, span, target: function.key, resume_await: None, second_await: None,
                             });
                         }
                     } else {

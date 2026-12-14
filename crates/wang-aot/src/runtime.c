@@ -1678,16 +1678,18 @@ extern fs_handle CreateThread(fs_ptr sa, fs_size_t stack, fs_ptr start, fs_ptr p
 extern fs_bool CloseHandle(fs_handle h);
 
 typedef void (*fs_task_entry)(fs_ptr);
-typedef void (*fs_resume_entry)(fs_ptr, fs_i64);
+typedef fs_i64 (*fs_resume_entry)(fs_ptr, fs_i64, fs_i64);
 
 typedef struct FsTaskRec FsTaskRec;
 typedef struct FsResume FsResume;
 struct FsResume {
     FsTaskRec *task;
     FsTaskRec *target;
+    FsTaskRec *second;
     FsResume *next;
     fs_resume_entry entry;
-    fs_i64 slots[4];
+    fs_i64 slots[9]; /* four captures, three spills, initialized Arc mask, step action */
+    fs_i64 pc;
     fs_i64 result; /* false/true, or 2 when discarded without executing */
     int admitted;
 };
@@ -1884,40 +1886,52 @@ static void fs_dispatch_resumes(FsResume *ready);
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
     int admitted = frame->admitted;
-    frame->entry(frame->slots, 2);
+    frame->entry(frame->slots, frame->pc, 2);
     wang_rt_free(frame);
     fs_heap_enter();
-    task->body_failed = failed;
+    task->body_failed |= failed;
     if (admitted) --fs_live_resume;
     fs_task_finish(task, ready);
     if (admitted) --fs_pending_workers;
     fs_heap_leave();
 }
 
+/* Caller owns the heap gate, and there is no predecessor callback that can
+ * still use the intrusive link. A closed target bypasses the wait list. */
+static void fs_resume_arm(FsResume *frame, FsResume **ready) {
+    FsTaskRec *target = frame->target;
+    if (target->done) {
+        frame->result = !target->terminal_cancelled && !target->terminal_failed;
+        frame->next = *ready;
+        *ready = frame;
+    } else {
+        frame->task->dormant = frame;
+        frame->next = target->waiters;
+        target->waiters = frame;
+    }
+}
+
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
-    if (!TlsSetValue(fs_task_tls, (fs_ptr)task)) {
-        FsResume *ready = 0;
-        fs_heap_enter();
-        CloseHandle(task->thread);
-        task->thread = 0;
-        fs_heap_leave();
-        fs_resume_discard(frame, 1, &ready);
-        fs_dispatch_resumes(ready);
-        return 0;
-    }
-    frame->entry(frame->slots, frame->result);
-    TlsSetValue(fs_task_tls, (fs_ptr)0);
-    wang_rt_free(frame);
+    int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
+    fs_i64 action = tls ? frame->entry(frame->slots, frame->pc, frame->result) : 0;
+    if (tls) TlsSetValue(fs_task_tls, (fs_ptr)0);
     FsResume *ready = 0;
     fs_heap_enter();
     CloseHandle(task->thread);
     task->thread = 0;
-    --fs_live_resume;
-    fs_task_finish(task, &ready);
-    --fs_pending_workers;
+    int can_park = action == 1 && frame->pc == 1 && frame->second != 0;
+    int suspended = can_park && !task->requested && !task->body_failed;
+    if (suspended) {
+        frame->pc = 2;
+        frame->target = frame->second;
+        fs_resume_arm(frame, &ready);
+    }
     fs_heap_leave();
+    if (!suspended) {
+        fs_resume_discard(frame, !tls || (action != 0 && !can_park), &ready);
+    }
     fs_dispatch_resumes(ready);
     return 0;
 }
@@ -1939,7 +1953,7 @@ static void fs_dispatch_resumes(FsResume *ready) {
     }
 }
 
-fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 awaited,
+fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 awaited, fs_i64 second,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
@@ -1953,6 +1967,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 awaited,
     task->fallible = 1;
     frame->task = task;
     frame->entry = (fs_resume_entry)(fs_size_t)entry;
+    wang_memset(frame->slots, 0, sizeof(frame->slots));
+    frame->pc = 1;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
@@ -1963,13 +1979,16 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 awaited,
     fs_heap_enter();
     FsTaskRec *target = fs_task_registry;
     while (target != 0 && target != (FsTaskRec *)(fs_size_t)awaited) target = target->registry_next;
-    if (target == 0) {
+    FsTaskRec *later = second ? fs_task_registry : 0;
+    while (later != 0 && later != (FsTaskRec *)(fs_size_t)second) later = later->registry_next;
+    if (target == 0 || (second && later == 0)) {
         fs_heap_leave();
         wang_rt_free(frame);
         wang_rt_free(task);
         return 0; /* ownership has not transferred */
     }
     frame->target = target;
+    frame->second = later;
     task->registry_next = fs_task_registry;
     fs_task_registry = task;
     if (fs_live_resume >= WANG_MAX_RESUMABLE_TASKS) {
@@ -1983,16 +2002,10 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 awaited,
     frame->admitted = 1;
     ++fs_live_resume;
     ++fs_pending_workers;
-    if (target->done) {
-        frame->result = !target->terminal_cancelled && !target->terminal_failed;
-    } else {
-        task->dormant = frame;
-        frame->next = target->waiters;
-        target->waiters = frame;
-        frame = 0;
-    }
+    FsResume *ready = 0;
+    fs_resume_arm(frame, &ready);
     fs_heap_leave();
-    fs_dispatch_resumes(frame);
+    fs_dispatch_resumes(ready);
     return (fs_i64)(fs_size_t)task;
 }
 
@@ -2994,10 +3007,12 @@ typedef struct WPoolNode {
 struct WResume {
     WTask *task;
     WTask *target;
+    WTask *second;
     WResume *next;
-    WPoolNode *node;
-    void (*entry)(void *, int64_t);
-    int64_t slots[4];
+    WPoolNode node; /* intrusive node is reusable after its prior step dequeues */
+    int64_t (*entry)(void *, int64_t, int64_t);
+    int64_t slots[9]; /* four captures, three spills, initialized Arc mask, step action */
+    int64_t pc;
     int64_t result;
     int admitted;
 };
@@ -3019,6 +3034,7 @@ static WPool wang_pool;
 #define WANG_MAX_RESUMABLE_TASKS 256
 static void wang_pool_init(void);
 static void wang_dispatch_resumes(WResume *ready);
+static void wang_resume_discard(WResume *frame, int failure, WResume **ready);
 
 #if defined(_WIN32)
 __declspec(thread) static WTask *wang_current_task = NULL;
@@ -3270,18 +3286,31 @@ static void wang_task_finish(WTask *task, WResume **ready) {
     }
 }
 
-static void wang_task_run(WTask *task) {
+/* Caller holds target mutex then pool gate. The old queue/park link has
+ * already been claimed, so the same frame and lifetime ticket can re-arm. */
+static void wang_resume_arm(WResume *frame, WResume **ready) {
+    WTask *target = frame->target;
+    if (target->done) {
+        frame->result = !target->cancelled && !target->failed;
+        frame->next = *ready;
+        *ready = frame;
+    } else {
+        frame->task->dormant = frame;
+        frame->next = target->waiters;
+        target->waiters = frame;
+    }
+}
+
+/* Returns true for continuations whose single pending ticket is managed by
+ * their final cleanup path, not the pool's per-ordinary-job epilogue. */
+static int wang_task_run(WTask *task) {
     wang_current_task = task;
     wang_cancel_pending = 0;
-    /* Even a pre-cancelled task must enter the thunk to drop captures. */
     WResume *frame = task->ready_resume;
+    task->ready_resume = NULL;
+    int64_t action = 0;
     if (frame != NULL) {
-        task->ready_resume = NULL;
-        frame->entry(frame->slots, frame->result);
-        free(frame);
-        w_mutex_lock(&wang_pool.mu);
-        --wang_pool.resumable;
-        w_mutex_unlock(&wang_pool.mu);
+        action = frame->entry(frame->slots, frame->pc, frame->result);
     } else {
         task->entry(task->ctx);
     }
@@ -3289,8 +3318,29 @@ static void wang_task_run(WTask *task) {
     wang_current_task = NULL;
     wang_cancel_pending = 0;
     WResume *ready = NULL;
+    if (frame != NULL) {
+        int can_park = action == 1 && frame->pc == 1 && frame->second != NULL;
+        int suspended = 0;
+        if (can_park) {
+            WTask *target = frame->second;
+            w_mutex_lock(&target->mu);
+            w_mutex_lock(&wang_pool.mu);
+            suspended = !wang_task_cancel_requested(task) && !task->body_failed;
+            if (suspended) {
+                frame->pc = 2;
+                frame->target = target;
+                wang_resume_arm(frame, &ready);
+            }
+            w_mutex_unlock(&wang_pool.mu);
+            w_mutex_unlock(&target->mu);
+        }
+        if (!suspended) wang_resume_discard(frame, action != 0 && !can_park, &ready);
+        wang_dispatch_resumes(ready);
+        return 1;
+    }
     wang_task_finish(task, &ready);
     wang_dispatch_resumes(ready);
+    return 0;
 }
 
 #if defined(_WIN32)
@@ -3333,8 +3383,8 @@ void wang_task_drain(void) {
 
 static void wang_pool_run(WPoolNode *node) {
     WTask *task = node->task;
-    free(node);
-    wang_task_run(task);
+    if (task->ready_resume == NULL) free(node);
+    if (wang_task_run(task)) return;
     if (task->detached) {
 #if defined(_WIN32)
         DeleteCriticalSection(&task->mu);
@@ -3417,8 +3467,7 @@ static void *wang_pool_worker(void *raw) {
 static void wang_resume_discard(WResume *frame, int failure, WResume **ready) {
     WTask *task = frame->task;
     int admitted = frame->admitted;
-    frame->entry(frame->slots, 2);
-    free(frame->node);
+    frame->entry(frame->slots, frame->pc, 2);
     free(frame);
     if (admitted) {
         w_mutex_lock(&wang_pool.mu);
@@ -3426,7 +3475,7 @@ static void wang_resume_discard(WResume *frame, int failure, WResume **ready) {
         w_mutex_unlock(&wang_pool.mu);
     }
     w_mutex_lock(&task->mu);
-    task->body_failed = failure;
+    task->body_failed |= failure;
     w_mutex_unlock(&task->mu);
     wang_task_finish(task, ready);
     if (admitted) {
@@ -3449,7 +3498,8 @@ static void wang_dispatch_resumes(WResume *ready) {
             if (wang_pool.idle == 0 && wang_pool.threads < 32) wang_pool_spawn_worker_locked();
             if (wang_pool.threads > 0) {
                 task->ready_resume = frame;
-                WPoolNode *node = frame->node;
+                WPoolNode *node = &frame->node;
+                node->next = NULL;
                 if (wang_pool.tail == NULL) {
                     wang_pool.head = node;
                 } else {
@@ -3554,21 +3604,21 @@ static WTask *wang_task(int64_t handle) {
     return (WTask *)(intptr_t)handle;
 }
 
-int64_t wang_task_spawn_resumable(int64_t entry, int64_t awaited,
+int64_t wang_task_spawn_resumable(int64_t entry, int64_t awaited, int64_t second,
                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
     wang_pool_init();
     w_mutex_lock(&wang_pool.mu);
     WTask *target = wang_pool.registry;
     while (target != NULL && target != (WTask *)(intptr_t)awaited) target = target->registry_next;
+    WTask *later = second ? wang_pool.registry : NULL;
+    while (later != NULL && later != (WTask *)(intptr_t)second) later = later->registry_next;
     w_mutex_unlock(&wang_pool.mu);
-    if (target == NULL) return 0; /* no ownership transferred */
+    if (target == NULL || (second && later == NULL)) return 0; /* no ownership transferred */
     WTask *task = (WTask *)calloc(1, sizeof(WTask));
     WResume *frame = (WResume *)calloc(1, sizeof(WResume));
-    WPoolNode *node = (WPoolNode *)calloc(1, sizeof(WPoolNode));
-    if (task == NULL || frame == NULL || node == NULL) {
+    if (task == NULL || frame == NULL) {
         free(task);
         free(frame);
-        free(node);
         return 0;
     }
     w_mutex_init(&task->mu);
@@ -3576,13 +3626,14 @@ int64_t wang_task_spawn_resumable(int64_t entry, int64_t awaited,
     task->fallible = 1;
     frame->task = task;
     frame->target = target;
-    frame->node = node;
-    frame->entry = (void (*)(void *, int64_t))(intptr_t)entry;
+    frame->second = later;
+    frame->pc = 1;
+    frame->entry = (int64_t (*)(void *, int64_t, int64_t))(intptr_t)entry;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
     frame->slots[3] = a3;
-    node->task = task;
+    frame->node.task = task;
 
     w_mutex_lock(&target->mu);
     w_mutex_lock(&wang_pool.mu);
@@ -3599,17 +3650,11 @@ int64_t wang_task_spawn_resumable(int64_t entry, int64_t awaited,
     frame->admitted = 1;
     ++wang_pool.resumable;
     ++wang_pool.pending;
-    if (target->done) {
-        frame->result = !target->cancelled && !target->failed;
-    } else {
-        task->dormant = frame;
-        frame->next = target->waiters;
-        target->waiters = frame;
-        frame = NULL;
-    }
+    WResume *ready = NULL;
+    wang_resume_arm(frame, &ready);
     w_mutex_unlock(&wang_pool.mu);
     w_mutex_unlock(&target->mu);
-    wang_dispatch_resumes(frame);
+    wang_dispatch_resumes(ready);
     return (int64_t)(intptr_t)task;
 }
 

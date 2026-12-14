@@ -289,7 +289,7 @@ feat(aot): align native codegen output with interpreter
 ## 禁止清单
 
 - 不得引入未在 spec 中声明的语法糖。
-- 不得把仍为 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin --backend vm`（运行时内嵌包，非 AOT）/`build-lib`、引用计数（无收集器）、`wang pprof`、server/app/lib 打包模式已落地，但其边界（仅实验性单点 Task Join 续体、无通用 async 调度器、无按单 module 增量 AST 替换、无完整所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
+- 不得把仍为 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin --backend vm`（运行时内嵌包，非 AOT）/`build-lib`、引用计数（无收集器）、`wang pprof`、server/app/lib 打包模式已落地，但其边界（仅实验性一到两个固定 Task Join 挂起点、无通用 async 调度器、无按单 module 增量 AST 替换、无完整所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
 - 修改实验性 [Task Join 续体](resumable-task-join.md) 时，运行 `pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang target/debug/wang.exe`；仅通过 Rust 测试不证明原生线程数未增加。
 - 不得让 `extern` 声明或未知注解静默失败：未实现 / 未识别项必须显式报错。
 - 不得在 stdlib 新增命名空间而不更新 `docs/stdlib.md`。

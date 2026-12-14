@@ -18,8 +18,9 @@
 | R6-hot-continuation | 跨 `await` 点的模块热更续接 | [planned] |
 | R7-typed-task-await | 类型化同步 Task Join | [implemented] |
 | R8-resumable-task-join | 显式启动的首个 Task Join 休眠续体 | [experimental: VM + Win64 MSVC] |
+| R9-bounded-second-task-join | 受限两次 Task Join 与固定保存槽 | [experimental: VM + Win64 MSVC] |
 
-> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8 仅实验性支持显式启动时的单个挂起点，不能跨版本热更。
+> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8/R9 仅实验性支持显式启动时的一到两个受限挂起点，不能跨版本热更。
 
 ---
 
@@ -74,7 +75,7 @@
 
 **R4-state-machine-scheduler 约束与验证依据**
 
-- 解释器与 Cranelift 对普通入口执行 `await.sync` 或 `await.task.join.sync`。R8 可休眠一次，但任意挂起点、跨点局部值、专用调度器与池化仍是目标。
+- 解释器与 Cranelift 对普通入口执行 `await.sync` 或 `await.task.join.sync`。R8/R9 可休眠一到两次，但任意挂起点、通用跨点局部值、专用调度器与池化仍是目标。
 - 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
 - 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
 - 约束 3：未来的状态机在 AOT 与解释器上 MUST 保持局部变量语义一致，按[差分验收](../parity/spec.md)验证。
@@ -112,7 +113,7 @@ VM and Cranelift MUST consume the same checked Task join operand when prefix awa
 
 ### Requirement: R8-resumable-task-join — Experimental bounded continuation
 
-`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding and no other suspension. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
+`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding. R9 permits one more top-level suspension in the same bounded mode. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
 
 #### Scenario: Ready result is injected into the checked continuation
 
@@ -128,3 +129,22 @@ VM and Cranelift MUST consume the same checked Task join operand when prefix awa
 
 - **WHEN** captures, control flow or the runtime cannot support this experiment
 - **THEN** the checker or target SHALL reject the use explicitly, with no blocking fallback. The verified native target is Windows x64 MSVC; the threaded VM path does not imply support for WebAssembly or hot reload.
+
+### Requirement: R9-bounded-second-task-join — Ordered second wait
+
+The same experimental launch SHALL execute at most two checked awaits with distinct captured Task parameter ordinals and a straight-line middle range. Both executors SHALL persist the first Bool and at most one more typed scalar and one retained integer Arc spill across the second wait. The spill SHALL take its Arc ownership by cloning a capture. Ordinary calls, task variants and hot reload SHALL NOT change contract.
+
+#### Scenario: Second target is still pending
+
+- **WHEN** the first ready result executes the middle range while the second target is still gated
+- **THEN** the middle SHALL execute once, release its worker, and retain a single task admission and exit ticket while the second checked Bool is not yet ready
+
+#### Scenario: Cancellation and terminal cleanup of the second phase
+
+- **WHEN** direct cancellation is accepted before the second-phase delivery, including during the transition from running to rearmed
+- **THEN** the suffix SHALL not begin, initialized ownership SHALL release once, and task cancellation SHALL be published only after cleanup
+
+#### Scenario: Extra control and live state is unproved
+
+- **WHEN** an async worker would require a third await, non-straight-line middle control, a borrowed or owned unsupported spill, or an unvalidated Task operand
+- **THEN** ordinary checking SHALL reject the use explicitly without blocking fallback

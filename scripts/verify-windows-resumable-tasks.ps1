@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -93,12 +93,47 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
+            if ($spec -eq 'two_workers') {
+                $state = [IO.Directory]::CreateDirectory("$work/$mode-two-state").FullName
+                $proc = Launch $app $arguments $state
+                try {
+                    Read-Marker $proc 'baseline'
+                    $before = Get-Ids $proc
+                    [IO.File]::WriteAllText("$state/resume-stage-one", '')
+                    Read-Marker $proc 'first dormant'
+                    if (Compare-Object $before (Get-Ids $proc)) {
+                        throw "$mode created an OS worker while waiting at the first PC"
+                    }
+                    [IO.File]::WriteAllText("$state/resume-stage-two", '')
+                    Read-Marker $proc 'second dormant'
+                    $deadline = [Diagnostics.Stopwatch]::StartNew()
+                    do {
+                        $after = Get-Ids $proc
+                        if ($mode -ne 'PE' -or ($after.Count -eq ($before.Count - 1) -and
+                            !(Compare-Object $before $after | Where-Object SideIndicator -eq '=>'))) { break }
+                        Start-Sleep -Milliseconds 1 # poll the OS inventory, not program ordering
+                    } while ($deadline.Elapsed.TotalSeconds -lt 5)
+                    if ($mode -eq 'PE' -and ($after.Count -ne ($before.Count - 1) -or
+                        (Compare-Object $before $after | Where-Object SideIndicator -eq '=>'))) {
+                        throw 'PE did not return the first-epoch OS worker while the second stayed channel-gated'
+                    }
+                    [IO.File]::WriteAllText("$state/resume-stage-three", '')
+                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    if ($got.Out -cne ("second released" + $lf) -or $got.Err.Length -ne 0) {
+                        throw "$mode unexpected second release: $($got.Out) / $($got.Err)"
+                    }
+                    "$mode OS threads baseline -> second pending: $($before.Count) -> $($after.Count)."
+                } finally { Stop-Child $proc }
+                continue
+            }
             $want = switch ($spec) {
+                'two_joins' { @{ Out = "21`n41`n21`n-41`n-21`n-1`n21`n41`ntwo-joins-clean`nmain-return`nsecond-drained`n"; Err = "wang: task panic: division by zero`nwang: task panic: division by zero`n" } }
+                'two_race' { @{ Out = "100 second deliveries`n"; Err = '' } }
                 'join' { @{ Out = "42`n5`n5`n3`n7`n13`nresumed-and-clean`n"; Err = "wang: task panic: resumable-target-failure`nwang: task panic: division by zero`n" } }
                 'race' { @{ Out = "100 single deliveries`n"; Err = '' } }
                 'limit_drain' { @{ Out = "main-return`n42`n"; Err = '' } }
             }
-            $count = if ($spec -eq 'race') { $Rounds } else { 1 }
+            $count = if ($spec -in 'race', 'two_race') { $Rounds } else { 1 }
             for ($i = 0; $i -lt $count; $i++) {
                 $proc = Launch $app $arguments $work
                 try {
@@ -109,7 +144,7 @@ try {
                 } finally { Stop-Child $proc }
             }
         }
-        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) readiness/cancel races."
+        "$($mode): exact readiness, cancellation, trap, admission, and process drain; $($Rounds * 100) single-epoch and $($Rounds * 100) second-epoch readiness/cancel races."
     }
 } finally {
     $env:WANG_AOT_CC = $previous

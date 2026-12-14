@@ -1020,7 +1020,7 @@ async/await ok
 ### 13.2 求值语义
 
 - 当前 `await` 是**确定性同步求值**：不切换线程、不挂起执行流、不注册回调，语义等价于直接调用该函数并取返回值。检查过的 Task Join/Await 在两端执行同一 typed 等待操作 `await.task.join.sync`，仍同步等待；集合或自定义的同名方法保持普通 `await.sync`。等待者被取消时停止求值而不是收到普通的 `false`；目标取消或失败时，未取消的等待者仍收到 `false`。
-- 普通 `await` 不表达并发，不切线程，不分配 Future 对象。只有通过实验性的 [`Task.LaunchResumable`](resumable-task-join.md) 启动特定 async 入口，它的首个受检 Task Join 才真正挂起；其余入口、任意挂起位置和多点状态机不变。
+- 普通 `await` 不表达并发，不切线程，不分配 Future 对象。只有通过实验性的 [`Task.LaunchResumable`](resumable-task-join.md) 启动特定 async 入口，它的首个及可选的第二个顶层受检 Task Join 才真正挂起；其余入口保持旧行为，任意挂起位置和通用多点状态机尚未实现。
 
 ### 13.3 合法性约束
 
@@ -1075,7 +1075,7 @@ error: `await` is only allowed inside an `async fn`
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |
 | 模块级热卸载 / 增量装载 | `[partial]` | loader 全量重解析 + VM 重装，无按模块替换 |
 | `wang func` 协程 | `[implemented]`（基础） | native 为可增长 M:N 工作线程池（运行到完成，`Task.Join` 阻塞时扩容；通道/休眠阻塞仍占用 worker）；wasm32 为单线程 FIFO 协作队列；`Channel` / `Task` / `CancellationToken` 与协作取消已接入，见 §12 / §12.1 |
-| `async/await` | `[implemented]`（语法 + 普通同步求值）；单点续体为实验 | 普通 `async fn`/`await` 保持同步求值；[受限非阻塞 Task Join](resumable-task-join.md) 只通过显式启动；通用状态机、调度、组合子 `[planned]`，见 §13 |
+| `async/await` | `[implemented]`（语法 + 普通同步求值）；两个受限挂起点为实验 | 普通 `async fn`/`await` 保持同步求值；[受限非阻塞 Task Join](resumable-task-join.md) 只通过显式启动；通用状态机、调度、组合子 `[planned]`，见 §13 |
 | Cranelift AOT | `[partial]` | `wang build` 与 `wang build-bin --backend native` 均严格生成原生可执行文件；`build-bin --backend vm` 显式打包解释器。见 [AOT](aot.md)。 |
 | Wasm 目标 | `[experimental]` | `wang build --target wasm` 产出 web bundle（`index.html` / `wang_wasm.wasm` / `bundle.json`） |
 | 并行测试 `wang test` | `[implemented]`（基础） | `@test` 收集 + `-j` 并发，见 §14 |

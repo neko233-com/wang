@@ -103,6 +103,20 @@ fn racing_readiness_and_cancellation_have_at_most_one_delivery() {
 }
 
 #[test]
+fn second_pc_parks_owns_its_spills_and_releases_the_same_ticket() {
+    verify_case(
+        include_str!("support/resumable_task_two_joins.wang"),
+        b"21\n41\n21\n-41\n-21\n-1\n21\n41\ntwo-joins-clean\nmain-return\nsecond-drained\n",
+        b"wang: task panic: division by zero\nwang: task panic: division by zero\n",
+    );
+    verify_case(
+        include_str!("support/resumable_task_two_race.wang"),
+        b"100 second deliveries\n",
+        b"",
+    );
+}
+
+#[test]
 fn over_capacity_fails_without_losing_a_ticket_and_unjoined_tasks_drain() {
     verify_case(
         include_str!("support/resumable_task_limit_drain.wang"),
@@ -118,7 +132,7 @@ fn unproven_continuations_fail_in_ordinary_check() {
         ("fn worker(t: Task) {}", "t", "named non-generic async Wang worker"),
         ("async fn worker(t: Task) { let x = true; let y = await t.Join(); }", "t", "first binding"),
         ("class C { fn Join() -> bool { return true; } } async fn worker(t: Task) { let x = await new C {}.Join(); }", "t", "first binding"),
-        ("async fn worker(t: Task) { let a = await t.Join(); let b = await t.Join(); }", "t", "await is outside"),
+        ("async fn worker(t: Task) { let a = await t.Join(); let b = await t.Join(); }", "t", "two captured Task parameters"),
         ("async fn worker(t: Task) { let a = await t.Join(); } fn indirect(t: Task) -> Task { return t; }", "indirect(t)", "unsupported resumable capture"),
         ("async fn worker(t: Task, alias: Task) { let a = await t.Join(); }", "t, t", "only the awaited Task"),
         ("async fn worker(t: Task, items: [int]) { let a = await t.Join(); }", "t, [1]", "unsupported resumable capture"),
@@ -154,6 +168,104 @@ fn unproven_continuations_fail_in_ordinary_check() {
             "{fragment}: {document}"
         );
     }
+}
+
+#[test]
+fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
+    let dir = Scratch::new();
+    let cases = [
+        (
+            "let a = await first.Join(); if a { let b = await second.Join(); }",
+            "only the awaited Task",
+        ),
+        (
+            "let a = await first.Join(); let b = await second.Join(); let c = await first.Join();",
+            "await is outside",
+        ),
+        (
+            "let a = await first.Join(); let x = 1; let y = 2; let b = await second.Join();",
+            "one immutable scalar",
+        ),
+        (
+            "let a = await first.Join(); let values = [1]; let b = await second.Join();",
+            "one immutable scalar",
+        ),
+        (
+            "let a = await first.Join(); let owned = Arc.New(4); let b = await second.Join();",
+            "must clone",
+        ),
+        (
+            "let a = await first.Join(); let a = 2; let b = await second.Join();",
+            "already declared",
+        ),
+        (
+            "let a = await first.Join(); var x = 3; let b = await second.Join();",
+            "straight-line immutable",
+        ),
+        (
+            "let a = await first.Join(); let b = await task_get(second).Join();",
+            "captured parameter",
+        ),
+        (
+            "let a = await first.Join(); let x: any = 3; let b = await second.Join();",
+            "straight-line immutable",
+        ),
+    ];
+    for (body, reason) in cases {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(
+                r#"
+            fn ordinary() {{}}
+            fn task_get(t: Task) -> Task {{ return t; }}
+            async fn worker(first: Task, second: Task) {{ {body} }}
+            fn main() {{
+                let t = Task.Launch(ordinary);
+                Task.LaunchResumable(worker, t, t);
+            }}
+        "#
+            ),
+        )
+        .unwrap();
+        let rejected = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        let json: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert!(
+            json["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |d| (d["code"] == "E_TASK_RESUME_UNPROVEN" || reason == "already declared")
+                        && d["message"].as_str().is_some_and(|m| m.contains(reason))
+                ),
+            "{reason}: {json}"
+        );
+    }
+    fs::write(
+        dir.0.join("entry.wang"),
+        r#"
+        class Payload { value: int; }
+        async fn worker(first: Task, second: Task, var borrowed: Payload) {
+            let a = await first.Join();
+            let b = await second.Join();
+        }
+        fn empty() {}
+        fn main() {
+            let t = Task.Launch(empty);
+            let p = new Payload { value: 0 };
+            Task.LaunchResumable(worker, t, t, p);
+        }
+    "#,
+    )
+    .unwrap();
+    let rejected = wang(&dir.0, &["check", "entry.wang", "--json"]);
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    let stderr = String::from_utf8_lossy(&rejected.stdout);
+    assert!(
+        stderr.contains("E_VAR") || stderr.contains("E_TASK_RESUME_UNPROVEN"),
+        "{stderr}"
+    );
 }
 
 #[test]

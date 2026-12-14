@@ -1,0 +1,61 @@
+fn empty() {}
+
+fn gate_worker(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn release(gate: Channel<int>, fire: Channel<int>) {
+    fire.Receive();
+    gate.Send(1);
+}
+
+async fn waiter(first: Task, second: Task, out: Channel<int>, shared: Arc<int>) {
+    let a = await first.Join();
+    let held = shared.Clone();
+    out.TrySend(1);
+    let b = await second.Join();
+    if a && b {
+        out.TrySend(held.Get());
+    }
+}
+
+fn main() {
+    let out: Channel<int> = Channel.Create(8);
+    let shared = Arc.New(37);
+    let base = shared.StrongCount();
+    let stable = Task.Launch(empty);
+    Assert(stable.Join());
+    for i in 0..100 {
+        let ready: Channel<int> = Channel.Create(1);
+        let gate: Channel<int> = Channel.Create(1);
+        let fire: Channel<int> = Channel.Create(1);
+        let target = Task.Launch(gate_worker, ready, gate);
+        AssertEq(ready.Receive(), 1);
+        let suspended = Task.LaunchResumable(waiter, stable, target, out, shared);
+        AssertEq(out.Receive(), 1);
+        let racer = Task.Launch(release, gate, fire);
+        fire.Send(1);
+        let accepted = suspended.Cancel();
+        Assert(racer.Join());
+        Assert(target.Join());
+        let joined = suspended.Join();
+        Assert(!suspended.IsFailed());
+        Assert(suspended.IsDone());
+        Assert(joined == suspended.IsCompleted());
+        Assert(joined != suspended.IsCancelled());
+        if !accepted {
+            Assert(joined);
+        }
+        let count = out.Len();
+        Assert(count <= 1);
+        if joined {
+            AssertEq(count, 1);
+        }
+        if count == 1 {
+            AssertEq(out.Receive(), 37);
+        }
+        AssertEq(shared.StrongCount(), base);
+    }
+    Io.Println("100 second deliveries");
+}

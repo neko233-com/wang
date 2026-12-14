@@ -1,6 +1,6 @@
 # 实验性非阻塞 Task Join
 
-`Task.LaunchResumable(worker, args...)` 显式启动一个可休眠的 Wang 任务。它只支持一种挂起点：具名、非泛型、无 `take` 的 `async fn` 返回 `void`，第一句须把受检的 `await task.Join()`、`await task.Await()` 或 `await Task.Join(task)` 绑定到局部变量，且 `task` 是唯一的 Task 参数。
+`Task.LaunchResumable(worker, args...)` 显式启动一个可休眠的 Wang 任务。具名、非泛型、无 `take`/`var` 参数的 `async fn` 返回 `void`，首句绑定受检的 `await task.Join()`、`await task.Await()` 或 `await Task.Join(task)`。可选第二个同类顶层绑定：只捕获对应的两个 Task 参数，值允许是同一个句柄。原有单点形式仍支持。
 
 ~~~wang
 fn prepare(ready: Channel<int>) {
@@ -23,11 +23,14 @@ fn main() {
 
 - **运行语义。** 等待中的续体不占 worker、不进 ready 队列。目标终态尚未发布时注册；已完成目标则立即安排恢复。结果为成功 `true`，取消或失败 `false`。同一受检的 await 指令恢复时直接读取该 `bool`，不重新执行 Join。只有 ready 的工作由 VM/显式 Windows 宿主池调度，默认 Windows x64 PE 在 ready 时才创建线程。
 - **取消与失败。** 此启动与普通 `Task.Launch` 一样不挂接父任务，不接收令牌。直接取消可以先于 readiness 赢得休眠帧，完全跳过续体；ready 已获帧时按现有合作检查点取消，已经发生的副作用不撤回。捕获释放在终态发布前，程序退出也等候有效的挂起票据。当前任务可用 `IsFailed()` 独立观察自己的受检 Panic/数值故障或调度拒绝；被等待任务的失败只注入 `false`，不自动让续体失败。
-- **固定捕获。** 最多四个固定槽。可捕获整数、浮点、布尔、唯一的 Task、整数 Channel 和整数 Arc；只用局部变量或标量字面量，先读完槽再 retain Arc。禁止计算型实参、类/借用/转移、令牌、容器和动态回调。续体及可达的直接调用不读取全局量，不能第二次 await、另启任务或调用会等待的任务/通道操作；通道只使用 `TrySend`。其他未证明路径在 `wang check` 拒绝。
-- **资源边界。** 每个调度器/原生进程最多 256 个在途固定帧；超限返回已失败的、没有运行副作用的 Task。首次分配失败不能返回有效句柄，直接报告运行错误；Win64 线程/队列 admission 失败会清理已交接捕获后发布失败。任务句柄登记仍保留到进程结束；这不是 Task/Channel 句柄回收、零分配池，或任意等待环检测。
-- **目标。** 多线程 VM 与 Windows x64 MSVC Cranelift（默认独立 PE 及显式宿主）。WebAssembly、其他原生目标和热更新实验入口显式拒绝，不回退到阻塞。普通 `await`、调用 async 函数及其他 Task 启动方式均不变。任意悬挂点、跨点活局部值、结构化可恢复任务树与单线程异步调度仍为计划。
+- **固定捕获。** 最多四个固定槽。可捕获整数、浮点、布尔、一个或两个被等待的 Task、整数 Channel 和整数 Arc；只用局部变量或标量字面量，先读完槽再 retain Arc。禁止计算型实参、类/借用/转移、令牌、容器和动态回调。续体及可达的直接调用不读取全局量，不能另启任务或调用其他会等待的任务/通道操作；通道只使用 `TrySend`。其他未证明路径在 `wang check` 拒绝。
+- **第二个挂起点。** 两次 await 之间只准直线表达式和推断类型的不可变局部量：第一结果 `bool`、至多一个附加标量、至多一个通过克隆已捕获 Arc 得到的整数 Arc 会保留。第二阶段仅恢复一次，不重做中间的副作用。挂起时同一个任务不占 worker；直接取消可阻止再注册，或取走已休眠的第二阶段。后置操作数不能在已取消或当前任务发生已检查故障时继续。
+- **资源边界。** 每个调度器/原生进程最多 256 个在途固定帧；两个阶段共用一个容量及排空票据。超限返回已失败的、没有运行副作用的 Task。首次分配失败不能返回有效句柄，直接报告运行错误；Win64 线程/队列 admission 失败会清理已交接捕获后发布失败。任务句柄登记仍保留到进程结束；这不是 Task/Channel 句柄回收、零分配池，或任意等待环检测。
+- **目标。** 多线程 VM 与 Windows x64 MSVC Cranelift（默认独立 PE 及显式宿主）。WebAssembly、其他原生目标和热更新实验入口显式拒绝，不回退到阻塞。普通 `await`、调用 async 函数及其他 Task 启动方式均不变。任意悬挂点、通用跨点活局部值、结构化可恢复任务树与单线程异步调度仍为计划。
 
 ## 验收
 
+- `cargo test -p wang-core --lib scheduler::resume_tests`：VM 只允许一个实际 worker。验证第二次休眠前、已休眠、已排入 ready 的直接取消，并验证第二次等待期间 worker 可执行独立就绪任务、且只有一张排空票据。
+
 - `cargo test -p wang-cli --test resumable_task_parity`：普通检查拒绝、运行时拒绝、成功与失败、挂起链、固定槽 ABI、容量拒绝与退出排空。
-- `pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang target/debug/wang.exe`：VM、默认 PE 与显式宿主三条真实路径，精确输出和退出状态；通道门控 100 次竞争/轮。等待的目标由通道阻塞，额外的文件标记只让外部测试在固定阶段采样真实 OS 线程 ID。注册 128 个仍休眠的帧前后，线程清单必须完全相同，不能用运行时配置并行度冒充实测。
+- `pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang target/debug/wang.exe`：VM、默认 PE 与显式宿主三条真实路径，精确输出和退出状态；通道门控 100 次竞争/轮。等待的目标由通道阻塞，额外的文件标记只让外部测试在固定阶段采样真实 OS 线程 ID。注册 128 个仍休眠的帧前后，线程清单必须完全相同，不能用运行时配置并行度冒充实测。双点样例另外阻塞第二个目标，验证独立 PE 在该期间已经归还第一阶段的 OS worker；宿主池允许运行后空闲线程继续存在，所以总线程数不是占用证明。

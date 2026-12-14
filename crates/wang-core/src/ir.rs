@@ -14,7 +14,7 @@ mod sequence;
 mod statement;
 mod store;
 mod resumable;
-pub use resumable::{ContinuationPlan, ResumeSlot, MAX_RESUMABLE_TASKS, RESUME_SLOTS};
+pub use resumable::{ContinuationPlan, ResumePc, ResumeSlot, MAX_RESUMABLE_TASKS, RESUME_SLOTS, RESUME_SPILLS};
 mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;

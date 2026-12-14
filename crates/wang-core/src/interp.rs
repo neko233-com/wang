@@ -331,8 +331,53 @@ impl<H: Host> Vm<H> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn inject_ready_await(&mut self, ready: Option<(ExprId, bool)>) {
-        self.ready_await = ready;
+    pub(crate) fn run_resume_step(
+        &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
+        captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
+        spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
+    ) -> Result<bool, Vec<Diagnostic>> {
+        use crate::ir::ResumePc;
+        let project = self.project.clone().expect("resumed project");
+        let result: Result<bool, RuntimeError> = (|| {
+            let key = format!("m{module}::{name}");
+            let worker = project.functions.get(&key).ok_or_else(|| RuntimeError::new(module, Span::default(), "missing resumable worker"))?;
+            let plan = project.continuation(&key).expect("checked continuation");
+            let site = plan.site(pc).expect("checked resume PC");
+            let body = executable_body(&project, worker)
+                .map_err(|e| RuntimeError::new(module, e.span, e.to_string()))?
+                .ok_or_else(|| RuntimeError::new(module, worker.span, "missing resumable worker body"))?;
+            let mut scopes = vec![HashMap::new()];
+            let local = &mut scopes[0];
+            for ((name, _), value) in worker.params.iter().zip(captures) {
+                local.insert(name.clone(), value.clone().expect("initialized capture").into_value());
+            }
+            if pc == ResumePc::Second {
+                for (spill, value) in plan.spills.iter().zip(spills.iter()) {
+                    local.insert(spill.binding.clone(), value.clone().expect("initialized spill").into_value());
+                }
+            }
+            self.ready_await = Some((site.await_id, result));
+            let suspend = pc == ResumePc::First && plan.second.is_some();
+            let end = if suspend { plan.second.as_ref().unwrap().instruction } else { body.instructions.len() };
+            for instruction in &body.instructions[site.instruction..end] {
+                self.check_cancelled(module, instruction.span)?;
+                if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
+                    return Ok(false);
+                }
+            }
+            if suspend {
+                for (slot, spill) in spills.iter_mut().zip(&plan.spills) {
+                    *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
+                        .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
+                }
+            }
+            Ok(suspend)
+        })();
+        self.ready_await = None;
+        result.map_err(|mut e| {
+            e.trace.push(TraceFrame { function: name.to_owned(), module, span: Span::default() });
+            vec![e.diagnostic(&project)]
+        })
     }
 
     pub(crate) fn set_fallible_task(&mut self, enabled: bool) {
@@ -1182,10 +1227,14 @@ impl<H: Host> Vm<H> {
             // In particular, preparing a frame never implicitly creates a pool.
             let scheduler = self.scheduler.as_ref().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?;
             let mut awaited = None;
+            let mut second = None;
             let mut slots = std::array::from_fn(|_| None);
             for (index, arg) in args.enumerate() {
-                if index == plan.task_slot {
+                if index == plan.first.task_slot {
                     awaited = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
+                }
+                if plan.second.as_ref().is_some_and(|site| site.task_slot == index) {
+                    second = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
                 }
                 let captured = SendValue::from_value(&arg)
                     .map_err(|message| RuntimeError::new(module, span, message))?;
@@ -1203,9 +1252,8 @@ impl<H: Host> Vm<H> {
                 slots[index] = Some(captured);
             }
             let awaited = awaited.ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
-            let await_id = plan.await_id;
             let (id, cancel) = crate::builtins::create_task_state(None, None, scheduler.identity());
-            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, await_id, id, cancel) {
+            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, second, id, cancel) {
                 crate::builtins::register_resume(awaited, id, frame);
             } else {
                 crate::builtins::task_mark_failed(id);
