@@ -491,6 +491,12 @@ impl CheckedProject {
         !self.resumable_tasks.is_empty()
     }
 
+    pub fn uses_channel_pair_select(&self) -> bool {
+        self.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name == "Channel.Select")
+        })
+    }
+
     pub fn uses_deadline_tasks(&self) -> bool {
         self.resolutions.iter().any(|res| {
             matches!(res, Res::Builtin { name }
@@ -4167,12 +4173,31 @@ impl Checker {
                 &[],
                 Type::Channel(Box::new(Type::Error)),
             ),
-            "Channel.Select" => simple(
-                self,
-                args,
-                &[Type::Any],
-                Type::Int(IntTy::I32),
-            ),
+            "Channel.Select" => {
+                if self.in_global_init {
+                    self.error_code(module, span, "E_CHANNEL_SELECT_PAIR",
+                        "Channel.Select cannot wait in a global initializer");
+                }
+                match crate::ir::ChannelSelectPair::operands(args) {
+                    Ok(pair) => {
+                        // This syntactic pair is not a general array value;
+                        // retain both payload proofs without contextual erasure.
+                        let left = self.check_expr(pair.left, None);
+                        self.check_expr(pair.right, None);
+                        self.set_type(args[0].id, Type::Array(Box::new(left)));
+                        if let Err(reason) = crate::ir::ChannelSelectPair::bind(args, &self.types) {
+                            self.error_code(module, span, "E_CHANNEL_SELECT_PAIR", reason);
+                        }
+                    }
+                    Err(reason) => {
+                        for arg in args {
+                            self.check_expr(arg, None);
+                        }
+                        self.error_code(module, span, "E_CHANNEL_SELECT_PAIR", reason);
+                    }
+                }
+                Type::Int(IntTy::I32)
+            }
             "Task.Launch" => {
                 if args.is_empty() {
                     self.error(module, span, "`task.launch` expects a function and optional args");

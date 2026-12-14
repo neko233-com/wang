@@ -964,3 +964,61 @@ fn after_ms_unsupported_routes_reject_before_native_object_or_wasm_emission() {
         assert!(!dir.0.join("plugins/entry.obj").exists());
     }
 }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn channel_select_pair_observes_both_channels_and_cancels_without_publishing_index() {
+    verify_case(
+        include_str!("support/channel_select_pair.wang"),
+        b"-1\n10\n11\n1\n9\n0\n0\n0\n3\n0\n7\nselection scopes drained\n",
+        b"",
+    );
+}
+
+#[test]
+fn channel_select_pair_refuses_wider_erased_or_noninteger_shapes() {
+    let dir = Scratch::new();
+    let prefix = "fn main() { let a: Channel<int32> = Channel.Create(1); let b: Channel<uint32> = Channel.Create(1); let f: Channel<float32> = Channel.Create(1);";
+    for bad in [
+        "Channel.Select([a]);",
+        "Channel.Select([a, a, a]);",
+        "let erased: any = [a, a]; Channel.Select(erased);",
+        "let list: [Channel<int32>] = [a, a]; Channel.Select(list);",
+        "Channel.Select([a, b]);",
+        "Channel.Select([f, f]);",
+        "Channel.Select([a, 2]);",
+    ] {
+        fs::write(dir.0.join("entry.wang"), format!("{prefix} {bad} }}")).unwrap();
+        let res = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(res.status.code(), Some(1), "{bad}: {res:?}");
+        let json: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+        assert!(json["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "E_CHANNEL_SELECT_PAIR"), "{bad}: {json}");
+    }
+}
+
+#[test]
+fn channel_select_pair_unavailable_routes_fail_before_emitting_an_artifact() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("entry.wang"), "fn main() { let a: Channel<int32> = Channel.Create(1); Channel.Select([a, a]); }").unwrap();
+    for (args, text, output) in [
+        (vec!["run", "entry.wang", "--watch"], "does not support hot reload", "no-watch"),
+        (vec!["build", "entry.wang", "--target", "wasm", "-o", "web"], "unavailable for WebAssembly", "web"),
+        (vec!["build-bin", "entry.wang", "--no-plugins", "--target", "x86_64-unknown-linux-musl", "-o", "other"], "requires default self-linked Windows x64 MSVC", "other/entry.o"),
+    ] {
+        let r = wang(&dir.0, &args);
+        assert!(!r.status.success(), "{args:?}: {r:?}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains(text), "{args:?}: {r:?}");
+        assert!(!dir.0.join(output).exists());
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        let r = bounded(
+            Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&dir.0)
+                .args(["build", "entry.wang", "--no-plugins", "-o", "hosted"])
+                .env("WANG_AOT_CC", "1"),
+        );
+        assert!(!r.status.success(), "{r:?}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("hosted and other targets are unsupported"), "{r:?}");
+        assert!(!dir.0.join("hosted/entry.obj").exists());
+    }
+}

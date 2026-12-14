@@ -1589,6 +1589,7 @@ void wang_println_bool(fs_i64 value) {
  * needs no CRT and matches the interpreter for send/receive/close ordering. */
 void wang_fail(const char *ptr, fs_size_t len);
 static int fs_task_should_stop(void);
+static int fs_task_can_select_pair(void);
 extern void InitializeCriticalSection(fs_ptr cs);
 extern void EnterCriticalSection(fs_ptr cs);
 extern void LeaveCriticalSection(fs_ptr cs);
@@ -1604,6 +1605,67 @@ typedef struct FsChan {
 } FsChan;
 
 static FsChan *fs_chan(fs_i64 h) { return (FsChan *)(fs_size_t)h; }
+
+/* Bounded ordinary pair observation. The generation gate is never held
+ * while taking a channel or task (heap) gate. Mutation publishes its pulse
+ * after unlocking the channel, and before a parked waiter can miss it. */
+extern void AcquireSRWLockExclusive(fs_ptr lock);
+extern void ReleaseSRWLockExclusive(fs_ptr lock);
+extern fs_bool SleepConditionVariableSRW(fs_ptr cv, fs_ptr lock, fs_dword ms, fs_dword flags);
+extern void WakeAllConditionVariable(fs_ptr cv);
+static fs_ptr fs_channel_select_lock; /* SRWLOCK_INIT == zero */
+static fs_ptr fs_channel_select_cv;   /* CONDITION_VARIABLE_INIT == zero */
+static fs_u64 fs_channel_select_version;
+
+static void fs_channel_notify_selectors(void) {
+    AcquireSRWLockExclusive(&fs_channel_select_lock);
+    ++fs_channel_select_version;
+    WakeAllConditionVariable(&fs_channel_select_cv);
+    ReleaseSRWLockExclusive(&fs_channel_select_lock);
+}
+
+static fs_u64 fs_channel_selection_version(void) {
+    AcquireSRWLockExclusive(&fs_channel_select_lock);
+    fs_u64 result = fs_channel_select_version;
+    ReleaseSRWLockExclusive(&fs_channel_select_lock);
+    return result;
+}
+
+static int fs_channel_wait_after(fs_u64 observed) {
+    AcquireSRWLockExclusive(&fs_channel_select_lock);
+    int ok = 1;
+    while (fs_channel_select_version == observed) {
+        if (!SleepConditionVariableSRW(&fs_channel_select_cv, &fs_channel_select_lock, 0xffffffffu, 0)) {
+            ok = 0;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&fs_channel_select_lock);
+    return ok;
+}
+
+fs_i64 wang_channel_select_pair(fs_i64 a, fs_i64 b) {
+    FsChan *left = fs_chan(a), *right = fs_chan(b);
+    if (left == 0 || right == 0) return -3; /* invalid input, not an index */
+    if (!fs_task_can_select_pair()) return -1; /* explicit scope refusal */
+    if (fs_task_should_stop()) return -2; /* generated cleanup, not an index */
+    FsChan *first = (fs_size_t)left <= (fs_size_t)right ? left : right;
+    FsChan *second = first == left ? right : left;
+    for (;;) {
+        fs_u64 observed = fs_channel_selection_version();
+        if (fs_task_should_stop()) return -2;
+        EnterCriticalSection(first->cs);
+        if (second != first) EnterCriticalSection(second->cs);
+        int l = left->len != 0 || left->closed;
+        int r = right->len != 0 || right->closed;
+        if (second != first) LeaveCriticalSection(second->cs);
+        LeaveCriticalSection(first->cs);
+        if (fs_task_should_stop()) return -2;
+        if (l) return 0;
+        if (r) return 1;
+        if (!fs_channel_wait_after(observed)) return -3;
+    }
+}
 
 fs_i64 wang_channel_create(fs_i64 c) {
     if (c < 1) {
@@ -1643,6 +1705,7 @@ fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) {
         ok = 1;
     }
     LeaveCriticalSection((fs_ptr)ch->cs);
+    if (ok) fs_channel_notify_selectors();
     return ok;
 }
 
@@ -1737,6 +1800,7 @@ fs_i64 wang_channel_close(fs_i64 h) {
     EnterCriticalSection((fs_ptr)ch->cs);
     ch->closed = 1;
     LeaveCriticalSection((fs_ptr)ch->cs);
+    fs_channel_notify_selectors();
     return 1;
 }
 
@@ -1893,6 +1957,7 @@ static void fs_resume_unindex(FsResume *frame) {
 
 static FsResume *fs_resume_collect_cancelled(void) {
     if (fs_deadline_signal != 0) SetEvent(fs_deadline_signal);
+    fs_channel_notify_selectors();
     FsResume *discard = 0;
     for (FsResume *frame = fs_dormant_resumes; frame != 0;) {
         FsResume *next = frame->next_dormant;
@@ -1930,6 +1995,11 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         t->parent->child_failed |= t->terminal_failed;
         t = t->parent;
     }
+}
+
+static int fs_task_can_select_pair(void) {
+    FsTaskRec *task = fs_cur_task();
+    return task == 0 || task->fallible;
 }
 
 /* The trampoline marks completion only after generated cleanup. */

@@ -474,6 +474,7 @@ struct Runtime {
     task_spawn_scoped: RuntimeId,
     task_spawn_fallible: RuntimeId,
     task_spawn_resumable: RuntimeId,
+    channel_select_pair: RuntimeId,
     task_after_ms: RuntimeId,
     task_deadline_failure_code: RuntimeId,
     task_spawn_detached: RuntimeId,
@@ -698,6 +699,9 @@ impl Runtime {
                 "wang_task_spawn_resumable",
                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
                 &[types::I64],
+            )?,
+            channel_select_pair: declare(
+                "wang_channel_select_pair", &[types::I64, types::I64], &[types::I64],
             )?,
             task_after_ms: declare("wang_task_after_ms", &[types::I64], &[types::I64])?,
             task_deadline_failure_code: declare("wang_task_deadline_failure_code", &[types::I64], &[types::I64])?,
@@ -1077,6 +1081,16 @@ impl<'a> AotCompiler<'a> {
             return Err("Task.LaunchResumable native execution is only supported on Windows x64 MSVC".into());
         }
         let cross = target != host;
+        if program.uses_channel_pair_select()
+            && (cross
+                || target.operating_system != OperatingSystem::Windows
+                || target.architecture != target_lexicon::Architecture::X86_64
+                || target.environment != target_lexicon::Environment::Msvc
+                || std::env::var_os("WANG_AOT_CC").is_some()
+                || plugins)
+        {
+            return Err("Channel.Select requires default self-linked Windows x64 MSVC with --no-plugins; hosted and other targets are unsupported".into());
+        }
         if program.uses_deadline_tasks() {
             if cross
                 || target.operating_system != OperatingSystem::Windows
@@ -4423,6 +4437,31 @@ impl<'a> AotCompiler<'a> {
             return self
                 .call_runtime(builder, self.runtime.yaml_parse, &[s])
                 .ok_or_else(|| "AOT `yaml.parse` returned no handle".to_string());
+        }
+        if name == "Channel.Select" {
+            let pair = wang_core::ir::ChannelSelectPair::bind(args, &self.program.types)?;
+            let left = self.expr(builder, state, pair.left)?;
+            let right = self.expr(builder, state, pair.right)?;
+            let result = self.call_runtime(builder, self.runtime.channel_select_pair, &[left, right])
+                .ok_or("Channel.Select returned no result")?;
+            let refused = builder.ins().icmp_imm_s(IntCC::Equal, result, -1);
+            let supported = builder.create_block();
+            let merge = builder.create_block();
+            builder.ins().brif(refused, merge, &[], supported, &[]);
+            builder.switch_to_block(supported);
+            // Refused unproven callers never entered the wait or its exit.
+            self.emit_cancel_check(builder, state)?;
+            builder.ins().jump(merge, &[]);
+            builder.switch_to_block(merge);
+            let failed = builder.ins().icmp_imm_s(IntCC::SignedLessThan, result, -1);
+            let reject = builder.create_block();
+            let done = builder.create_block();
+            builder.ins().brif(failed, reject, &[], done, &[]);
+            builder.switch_to_block(reject);
+            self.emit_fail(builder, "cannot observe the checked channel pair")?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+            builder.switch_to_block(done);
+            return Ok(result);
         }
         if name.starts_with("Channel.") {
             let cap = match name {

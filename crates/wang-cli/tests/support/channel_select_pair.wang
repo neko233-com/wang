@@ -1,0 +1,65 @@
+fn observed(channel: Channel<int32>, witness: int32) -> Channel<int32> {
+    Io.Println(witness);
+    return channel;
+}
+
+fn ordinary(a: Channel<int32>, b: Channel<int32>, outcome: Channel<int32>) {
+    outcome.Send(Channel.Select([a, b]));
+}
+
+fn selected(a: Channel<int32>, b: Channel<int32>) -> int32 {
+    return Channel.Select([a, b]);
+}
+
+fn parked(armed: Channel<int32>, a: Channel<int32>, b: Channel<int32>) {
+    Assert(armed.TrySend(1));
+    Io.Println(selected(a, b));
+    Io.Println("must not continue a cancelled selector");
+}
+
+fn parent(armed: Channel<int32>, a: Channel<int32>, b: Channel<int32>) {
+    Task.LaunchFallible(parked, armed, a, b);
+}
+
+fn main() {
+    let a: Channel<int32> = Channel.Create(1);
+    let b: Channel<int32> = Channel.Create(1);
+    let armed: Channel<int32> = Channel.Create(1);
+    let outcome: Channel<int32> = Channel.Create(1);
+
+    let unproven = Task.Launch(ordinary, a, b, outcome);
+    Assert(unproven.Join());
+    Io.Println(outcome.Receive());
+
+    b.Send(9);
+    Io.Println(Channel.Select([observed(a, 10), observed(b, 11)]));
+    Io.Println(b.Receive());
+    a.Send(3);
+    b.Send(7);
+    Io.Println(Channel.Select([a, b]));
+    Io.Println(Channel.Select([b, a]));
+    Io.Println(Channel.Select([a, a]));
+    Io.Println(a.Receive());
+    a.Close();
+    Io.Println(Channel.Select([a, b]));
+    Io.Println(b.Receive());
+    Assert(a.IsClosed() && a.Len() == 0 && b.Len() == 0);
+
+    let empty: Channel<int32> = Channel.Create(1);
+    let worker = Task.LaunchFallible(parked, armed, empty, b);
+    armed.Receive();
+    Assert(worker.Cancel());
+    Assert(!worker.Join());
+    Assert(worker.IsCancelled());
+    Assert(!worker.IsFailed());
+
+    let token = Cancel.Token();
+    let scope = Task.LaunchWith(token, parent, armed, empty, b);
+    armed.Receive();
+    token.Cancel();
+    Assert(!scope.Join());
+    Assert(scope.IsCancelled());
+    Assert(!scope.IsFailed());
+    Assert(empty.Len() == 0 && b.Len() == 0);
+    Io.Println("selection scopes drained");
+}

@@ -507,6 +507,10 @@ impl<H: Host> Vm<H> {
         })
     }
 
+    pub(crate) fn can_wait_on_channel_pair(&self) -> bool {
+        !self.in_worker || (self.fallible_task && self.current_task.is_some())
+    }
+
     pub(crate) fn set_fallible_task(&mut self, enabled: bool) {
         self.fallible_task = enabled;
     }
@@ -725,6 +729,22 @@ impl<H: Host> Vm<H> {
             return Err(vec![Diagnostic::error_code(
                 None, Span::default(), "E_TASK_DEADLINE_TARGET",
                 "Task.AfterMs does not support hot reload",
+            )]);
+        }
+        if project.uses_channel_pair_select()
+            && !cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_CHANNEL_SELECT_TARGET",
+                "Channel.Select requires the Windows x64 MSVC VM",
+            )]);
+        }
+        if preserve_hot && (project.uses_channel_pair_select()
+            || self.project.as_deref().is_some_and(CheckedProject::uses_channel_pair_select))
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_CHANNEL_SELECT_TARGET",
+                "Channel.Select does not support hot reload",
             )]);
         }
         // Check before migrating state or evaluating any initializer.
@@ -2029,6 +2049,15 @@ impl<H: Host> Vm<H> {
                     self.eval(module, scopes, operand)
                 }).collect::<Result<Vec<_>, _>>()?;
                 self.invoke_function(target, name, values, span, plan.requires_checked_direct_call())
+            }
+            CallTarget::Builtin("Channel.Select") => {
+                let pair = crate::ir::ChannelSelectPair::bind(
+                    plan.arguments(),
+                    &self.project.as_ref().expect("checked project").types,
+                ).map_err(|err| RuntimeError::new(module, span, err))?;
+                let left = self.eval(module, scopes, pair.left)?;
+                let right = self.eval(module, scopes, pair.right)?;
+                crate::builtins::channel_select_pair(self, &left, &right, module, span)
             }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;

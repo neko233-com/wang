@@ -1101,6 +1101,7 @@ fn main() {
     assert_eq!(out, "41\n");
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
 fn channel_select_reports_the_ready_index() {
     let source = r#"
@@ -1108,8 +1109,7 @@ fn main() {
     let a: Channel<int> = Channel.Create(1);
     let b: Channel<int> = Channel.Create(1);
     b.Send(9);
-    let ready: [Channel<int>] = [a, b];
-    let index = Channel.Select(ready);
+    let index = Channel.Select([a, b]);
     Io.Println("{index}");
     let value = b.Receive();
     Io.Println("{value}");

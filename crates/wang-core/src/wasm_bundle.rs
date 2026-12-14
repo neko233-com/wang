@@ -11,6 +11,9 @@ use crate::driver::Build;
 const EMBEDDED_RUNTIME: &[u8] = include_bytes!("../assets/wang_wasm.wasm");
 
 pub fn build_wasm(build: &Build, out: Option<&Path>) -> Result<(), String> {
+    if build.program.uses_channel_pair_select() {
+        return Err("Channel.Select is unavailable for WebAssembly".into());
+    }
     if build.program.uses_deadline_tasks() {
         return Err("Task.AfterMs is unavailable for WebAssembly".into());
     }

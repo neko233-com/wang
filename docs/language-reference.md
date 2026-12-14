@@ -983,7 +983,7 @@ fn main() {
 | `close()` | 关闭发送端；已关闭仍可读完剩余值 |
 | `isClosed()` / `isClosedForSend()` / `isClosedForReceive()` | 关闭状态 |
 | `Len()` / `size()` / `capacity()` | 当前长度与容量 |
-| `Channel.Select([a, b, ...])` | 返回第一个就绪通道的下标；只报告就绪，不消费值 |
+| `Channel.Select([left, right])` | 同一种整数负载的两个通道；并列时返回首个就绪下标，不消费。关闭视为就绪。普通根线程和受检 `Task.LaunchFallible` 允许同步等待；其他 worker 不等待、返回 `-1` |
 
 通道可跨协程传参，也可放进 `[Channel<int>]` 数组。负载支持标量、字符串、数组，以及 `Channel` / `Task` / `CancellationToken` 句柄；普通 `class`、`Map`、`Set` 仍不能跨协程传递。
 

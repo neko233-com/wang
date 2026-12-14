@@ -411,7 +411,7 @@ fn main() {
 | `Channel.Create` / `Channel.Buffered` | `capacity: int32` | `Channel<T>` | 有界通道，容量至少 1 |
 | `Channel.Unlimited` | — | `Channel<T>` | 容量 1,000,000 的通道 |
 | `Channel.Rendezvous` | — | `Channel<T>` | 当前按容量 1 实现 |
-| `Channel.Select` | `[Channel<T>]` | `int32` | 返回首个就绪下标；不消费值 |
+| `Channel.Select` | `[left, right]`，两项为同一种整数 `Channel<T>` | `int32` | Windows x64 MSVC VM 和默认自链接 `--no-plugins`；返回首个就绪下标，不消费，关闭也算就绪；不受检 worker 返回 `-1` 而不等待 |
 | `Task.Launch` | `fn`, `args...` | `Task` | 启动任务 |
 | `Task.AfterMs` | `ms: int32`，0–60,000 | `Task` | 实验性 Windows x64 MSVC 定时任务，不占每任务 worker；原生 `--no-plugins`，详见 [定时任务](resumable-task-join.md#受检定时任务) |
 | `Task.DeadlineFailureCode` | `Task` | `int32` | 实验性定时任务失败原因：0 无，1 时长越界，2 容量耗尽，3 服务不可用 |

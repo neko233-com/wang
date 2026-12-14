@@ -49,9 +49,9 @@ fn channel_table() -> &'static Mutex<HashMap<i64, Arc<ChannelSlot>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn channel_waker() -> &'static (Mutex<()>, Condvar) {
-    static WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
-    WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()))
+fn channel_waker() -> &'static (Mutex<u64>, Condvar) {
+    static WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+    WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
 }
 
 fn next_channel_id() -> i64 {
@@ -99,14 +99,32 @@ fn handle_object(name: &str, id: i64, capacity: i64) -> Value {
 
 fn wake_channel_waiters() {
     let (lock, cv) = channel_waker();
-    let _guard = lock.lock().expect("channel waker poisoned");
+    let mut version = lock.lock().expect("channel waker poisoned");
+    *version = version.wrapping_add(1);
     cv.notify_all();
 }
 
-fn wait_channel_change() {
+fn channel_version() -> u64 {
+    *channel_waker().0.lock().expect("channel waker poisoned")
+}
+
+#[cfg(test)]
+static CHANNEL_PAIR_PARKED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn wait_channel_change(observed: u64) {
     let (lock, cv) = channel_waker();
-    let guard = lock.lock().expect("channel waker poisoned");
-    let _ = cv.wait_timeout(guard, std::time::Duration::from_millis(2));
+    let version = lock.lock().expect("channel waker poisoned");
+    if *version != observed {
+        return;
+    }
+    #[cfg(test)]
+    CHANNEL_PAIR_PARKED.fetch_add(1, Ordering::SeqCst);
+    let held = cv.wait_while(version, |version| *version == observed)
+        .expect("channel waker poisoned");
+    #[cfg(test)]
+    CHANNEL_PAIR_PARKED.fetch_sub(1, Ordering::SeqCst);
+    drop(held);
 }
 
 fn channel_send_value<H: Host>(
@@ -235,10 +253,8 @@ fn channel_is_closed(id: i64) -> Option<bool> {
     Some(state.closed)
 }
 
-fn channel_ready(id: i64) -> Option<bool> {
-    let slot = channel_slot(id)?;
-    let state = slot.state.lock().expect("channel poisoned");
-    Some(!state.queue.is_empty() || state.closed)
+fn channel_state_ready(state: &ChannelState) -> bool {
+    !state.queue.is_empty() || state.closed
 }
 
 fn channel_capacity(id: i64) -> Option<usize> {
@@ -443,6 +459,8 @@ fn dormant_resumes() -> &'static Mutex<HashMap<i64, Arc<ResumeRegistration>>> {
 /// Notify only live dormant frames, not historical tasks or ordinary jobs.
 #[cfg(not(target_arch = "wasm32"))]
 fn wake_cancelled_resumes() {
+    // The request flag was published before the version is advanced.
+    wake_channel_waiters();
     let affected: Vec<_> = dormant_resumes().lock().expect("dormant index poisoned")
         .values().filter(|waiter| waiter.cancel.is_cancelled()).cloned().collect();
     for waiter in affected { waiter.cancel(); }
@@ -808,43 +826,102 @@ fn channel_create(capacity: i64) -> Value {
     handle_object("Channel", id, capacity.max(1))
 }
 
-fn channel_select<H: Host>(
-    vm: &mut Vm<H>,
-    value: &Value,
+pub(crate) fn channel_select_pair<H: Host>(
+    vm: &Vm<H>,
+    left: &Value,
+    right: &Value,
     module: usize,
     span: Span,
 ) -> R<Value> {
-    let _ = &vm;
-    let Value::Array(items) = value else {
-        return Err(err(module, span, "channel.select expects an array of channels"));
-    };
-    let ids: Vec<i64> = items
-        .borrow()
-        .iter()
-        .map(|item| {
-            handle_id(item, "Channel")
-                .ok_or_else(|| err(module, span, "channel.select expects channels"))
-        })
-        .collect::<Result<_, _>>()?;
-    if ids.is_empty() {
-        return Err(err(module, span, "channel.select needs at least one channel"));
+    if !cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")) {
+        return Err(err(module, span, "Channel.Select requires the Windows x64 MSVC VM"));
     }
+    if !vm.can_wait_on_channel_pair() {
+        return Ok(Value::Int(crate::ir::ChannelSelectPair::UNSUPPORTED_SCOPE));
+    }
+    vm.check_cancelled(module, span)?;
+    let resolve = |value| {
+        let id = handle_id(value, "Channel")
+            .ok_or_else(|| err(module, span, "invalid Channel.Select operand"))?;
+        let slot = channel_slot(id)
+            .ok_or_else(|| err(module, span, "unknown Channel.Select operand"))?;
+        Ok::<_, RuntimeError>((id, slot))
+    };
+    let (a, left) = resolve(left)?;
+    let (b, right) = resolve(right)?;
     loop {
-        for (index, id) in ids.iter().enumerate() {
-            if channel_ready(*id).unwrap_or(false) {
-                return Ok(Value::Int(index as i64));
-            }
+        let observed = channel_version();
+        vm.check_cancelled(module, span)?;
+        let ready = if a == b {
+            let state = left.state.lock().expect("channel poisoned");
+            channel_state_ready(&state).then_some(0)
+        } else {
+            // Hold both locks in stable identity order, not source order.
+            // This makes an actual simultaneous-ready winner deterministic.
+            let (first, second) = if a < b { (&left, &right) } else { (&right, &left) };
+            let first = first.state.lock().expect("channel poisoned");
+            let second = second.state.lock().expect("channel poisoned");
+            let (left, right) = if a < b { (&first, &second) } else { (&second, &first) };
+            if channel_state_ready(left) { Some(0) }
+            else if channel_state_ready(right) { Some(1) }
+            else { None }
+        };
+        vm.check_cancelled(module, span)?;
+        if let Some(index) = ready {
+            return Ok(Value::Int(index));
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            vm.drain_coroutines();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            wait_channel_change();
-        }
+        // Never hold a channel/task lock while sleeping. Publishers advance
+        // the shared stamp, so a pulse between this scan and wait is not lost.
+        wait_channel_change(observed);
     }
 }
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod channel_pair_tests {
+    use super::*;
+    use crate::host::StdHost;
+    use std::{sync::mpsc, time::{Duration, Instant}};
+
+    #[test]
+    fn cancelling_a_parked_channel_pair_does_not_require_a_channel_mutation() {
+        let a = handle_id(&channel_create(1), "Channel").unwrap();
+        let b = handle_id(&channel_create(1), "Channel").unwrap();
+        let (parent, _) = create_task_state(None, None, 0);
+        let (child, flag) = create_task_state(None, Some(parent), 0);
+        task_finish(parent);
+        let (send, done) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut vm = Vm::new(StdHost::new());
+            vm.mark_worker();
+            vm.enter_task(Some(child), flag);
+            vm.set_fallible_task(true);
+            let left = handle_object("Channel", a, 1);
+            let right = handle_object("Channel", b, 1);
+            let result = channel_select_pair(&vm, &left, &right, 0, Span::default());
+            task_finish(child);
+            send.send(result.map(|value| value.display())).unwrap();
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        // Taking the version mutex verifies the selector gave it up inside
+        // the condvar wait, after publishing the test-only parked counter.
+        loop {
+            let version = channel_waker().0.lock().unwrap();
+            let parked = CHANNEL_PAIR_PARKED.load(Ordering::SeqCst);
+            drop(version);
+            if parked != 0 { break; }
+            assert!(Instant::now() < until, "selector never parked");
+            std::thread::yield_now();
+        }
+        assert!(task_cancel(parent));
+        let exit = done.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        assert!(exit.message.contains("cancelled"), "{exit:?}");
+        worker.join().unwrap();
+        assert!(task_is_cancelled(child) && task_is_cancelled(parent));
+        assert_eq!(channel_len(a), Some(0));
+        assert_eq!(channel_len(b), Some(0));
+    }
+}
+
 
 /// Zero value for a declared field type, used by `reflect.new`.
 fn reflected_default(kind: crate::reflection::FieldDefault) -> Value {
@@ -1514,10 +1591,7 @@ pub fn call_builtin<H: Host>(
             Ok(channel_create(capacity))
         }
         "Channel.Unlimited" => Ok(channel_create(1_000_000)),
-        "Channel.Select" => {
-            let channels = arg(&args, 0, module, span)?;
-            channel_select(vm, &channels, module, span)
-        }
+        "Channel.Select" => Err(err(module, span, "Channel.Select requires a checked direct pair")),
         "Task.AfterMs" => {
             let delay = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             vm.launch_deadline(module, delay, span)

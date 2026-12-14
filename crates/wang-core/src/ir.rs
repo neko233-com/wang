@@ -21,6 +21,8 @@ mod statement;
 mod store;
 mod resumable;
 pub use resumable::{AlternateTask, ContinuationPlan, ResumeEdge, ResumePc, ResumeRegion, ResumeSite, ResumeSlot, MAX_RESUMABLE_TASKS, MAX_RESUME_SITES, RESUME_SLOTS, RESUME_SPILLS};
+mod channel_select;
+pub use channel_select::ChannelSelectPair;
 mod task_deadline;
 pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_await;
