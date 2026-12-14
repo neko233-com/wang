@@ -900,10 +900,12 @@ impl<H: Host> Vm<H> {
                 .map_err(|diagnostic| vec![diagnostic])?;
             let mut migration = HotMigration::new(previous, &project, schemas);
             let mut sources = HashMap::new();
-            for global in previous.globals.values().filter(|g| g.hot) {
+            for global in previous.globals_in_initialization_order().filter(|g| g.hot) {
                 sources.insert((hot_module(previous, global.module), global.name.as_str()), global);
             }
-            for global in project.globals.values().filter(|g| g.hot) {
+            // Migration stops at the first conflict. Use the same candidate
+            // order as cold initialization, not the globals lookup table.
+            for global in project.globals_in_initialization_order().filter(|g| g.hot) {
                 let identity = (hot_module(&project, global.module), global.name.as_str());
                 let Some(prior) = sources.get(&identity) else { continue };
                 let Some(value) = self.globals.get(&prior.key) else { continue };
@@ -911,8 +913,8 @@ impl<H: Host> Vm<H> {
                     .migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0)
                     .map_err(|message| {
                         vec![Diagnostic::error_code(
-                            None,
-                            Span::default(),
+                            Some(project.modules[global.module].source.clone()),
+                            global.span,
                             "E_HOT_SCHEMA_INCOMPATIBLE",
                             message,
                         )]
@@ -1477,9 +1479,19 @@ impl<H: Host> Vm<H> {
                 Err(diagnostics) => {
                     let message = diagnostics
                         .first()
-                        .map(|diag| match (&diag.code, source_watch) {
-                            (Some(code), true) => format!("{code}: {}", diag.message),
-                            _ => diag.message.clone(),
+                        .map(|diag| {
+                            let mut summary = match (&diag.code, source_watch) {
+                                (Some(code), true) => format!("{code}: {}", diag.message),
+                                _ => diag.message.clone(),
+                            };
+                            if let (Some("E_HOT_SCHEMA_INCOMPATIBLE"), Some(file), Some(span)) =
+                                (diag.code.as_deref(), diag.file.as_ref(), diag.span)
+                            {
+                                let (line, column) = file.line_col(span.start);
+                                let path = file.display_path().replace(char::is_control, "?");
+                                summary.push_str(&format!(" ({path}:{line}:{column})"));
+                            }
+                            summary
                         })
                         .unwrap_or_else(|| "hot reload failed".to_string());
                     self.host.eprint(&format!(
