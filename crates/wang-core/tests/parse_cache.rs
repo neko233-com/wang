@@ -434,6 +434,159 @@ fn main() { Io.Println(clean.value(dirty.get())); }
 }
 
 #[test]
+fn source_watch_consumed_rejected_source_beats_the_pre_poll_and_repair() {
+    for rejected in [
+        &b"pub fn get() -> int { return missing_value; }"[..], // checker
+        b"pub fn get() -> int {", // parse
+        b"\xff", // local sibling decode
+    ] {
+        let root = Probe::new();
+        root.write("main.wang", r#"import "value.wang" as dep; fn main() { Io.Println(dep.get()); }"#);
+        root.write("value.wang", "pub fn get() -> int { return 1; }");
+        let project = root.project();
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_project(&project, None).unwrap();
+        let old = session.snapshot_for_build(&initial, None);
+
+        // The poll sees a valid edit. During compilation a partially saved
+        // version is consumed, then the editor restores the exact poll value.
+        let good = "pub fn get() -> int { return 2; }";
+        root.write("value.wang", good);
+        let poll = old.recapture();
+        assert_ne!(poll, old);
+        fs::write(root.0.join("value.wang"), rejected).unwrap();
+        let errors = session.build_project(&project, None).err().unwrap();
+        assert!(!errors.is_empty());
+        let bad_sample = poll.recapture();
+        root.write("value.wang", good);
+        let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+        assert_eq!(failed, bad_sample, "unchanged rejected bytes must not spin");
+        let repaired = failed.recapture();
+        assert_eq!(repaired, poll);
+        assert_ne!(repaired, failed, "lost a repair before failure capture");
+        let warm = session.build_project(&project, None).unwrap();
+        let settled = session.snapshot_for_build(&warm, Some(&repaired));
+        assert_eq!(settled.recapture(), settled);
+        assert_eq!(output(initial), "1\n");
+        let cold = output(build_project(&project, None).unwrap());
+        assert_eq!(cold, "2\n");
+        assert_eq!(output(warm), cold);
+    }
+}
+
+fn watch_path_dependency(root: &Probe, dep: &Probe) -> Project {
+    let mut project = root.project();
+    project.manifest.dependencies.insert("dep".into(), Dependency {
+        path: Some(dep.0.to_str().unwrap().into()), ..Dependency::default()
+    });
+    project
+}
+
+#[test]
+fn source_watch_consumed_path_manifest_survives_new_import_and_checker_failure() {
+    for reject in [false, true] {
+        let root = Probe::new();
+        let dep = Probe::new();
+        root.write("main.wang", "fn main() { Io.Println(1); }");
+        let first_manifest = "[package]\nname='dep'\nentry='value.wang'\n";
+        dep.write("wang.toml", first_manifest);
+        dep.write("value.wang", if reject {
+            "pub fn different() -> int { return 7; }"
+        } else {
+            "pub fn get() -> int { return 7; }"
+        });
+        dep.write("other.wang", "pub fn get() -> int { return 9; }");
+        let project = watch_path_dependency(&root, &dep);
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_project(&project, None).unwrap();
+        let old = session.snapshot_for_build(&initial, None);
+        let manifest = fs::canonicalize(&dep.0).unwrap().join("wang.toml");
+        assert!(!initial.watch_paths.contains(&manifest));
+
+        root.write("main.wang", "import dep; fn main() { Io.Println(dep.get()); }");
+        let poll = old.recapture();
+        let candidate = session.build_project(&project, None);
+        assert_eq!(candidate.is_err(), reject);
+        let stamp = fs::metadata(&manifest).unwrap().modified().unwrap();
+        dep.write("wang.toml", &first_manifest.replace("value", "other"));
+        fs::OpenOptions::new().write(true).open(&manifest).unwrap().set_modified(stamp).unwrap();
+        let observed = match candidate {
+            Ok(build) => {
+                let snapshot = session.snapshot_for_build(&build, Some(&poll));
+                assert_eq!(output(build), "7\n");
+                snapshot
+            }
+            Err(_) => {
+                assert_eq!(session.check_stats().checks, 2, "must reach checker");
+                poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch())
+            }
+        };
+        let changed = observed.recapture();
+        assert_ne!(observed, changed, "unseen manifest acknowledged: reject={reject}");
+        let recovered = session.build_project(&project, None).unwrap();
+        let settled = session.snapshot_for_build(&recovered, Some(&changed));
+        assert_eq!(settled.recapture(), settled);
+        assert_eq!(output(initial), "1\n");
+        let cold = output(build_project(&project, None).unwrap());
+        assert_eq!(cold, "9\n");
+        assert_eq!(output(recovered), cold);
+    }
+}
+
+#[test]
+fn source_watch_consumed_manifest_refreshes_on_an_exact_checked_hit() {
+    let root = Probe::new();
+    let dep = Probe::new();
+    root.write("main.wang", "import dep; fn main() { Io.Println(dep.get()); }");
+    dep.write("value.wang", "pub fn get() -> int { return 5; }");
+    let original = "[package]\nname='dep'\nentry='value.wang' # A\n";
+    dep.write("wang.toml", original);
+    let project = watch_path_dependency(&root, &dep);
+    let mut session = SourceWatchSession::default();
+    let first = session.build_project(&project, None).unwrap();
+    let baseline = session.snapshot_for_build(&first, None);
+    dep.write("wang.toml", &original.replace("# A", "# B"));
+    let poll = baseline.recapture();
+    assert_ne!(baseline, poll);
+    dep.write("wang.toml", &original.replace("# A", "# C"));
+    let second = session.build_project(&project, None).unwrap();
+    assert!(Arc::ptr_eq(&first.program, &second.program));
+    let consumed = poll.recapture();
+    dep.write("wang.toml", &original.replace("# A", "# B"));
+    let latest = session.snapshot_for_build(&second, Some(&poll));
+    assert_eq!(latest, consumed, "must use C, not the old A or the poll B");
+    let changed = latest.recapture();
+    assert_ne!(changed, latest);
+    let retry = session.build_project(&project, None).unwrap();
+    let settled = session.snapshot_for_build(&retry, Some(&changed));
+    assert_eq!(settled.recapture(), settled);
+    assert_eq!(session.check_stats(), WatchCheckStats { checks: 1, hits: 2 });
+    assert_eq!(output(retry), "5\n");
+}
+
+#[test]
+fn source_watch_consumed_loader_failure_does_not_admit_new_external_paths() {
+    let root = Probe::new();
+    let dep = Probe::new();
+    root.write("main.wang", "fn main() { Io.Println(1); }");
+    dep.write("wang.toml", "[package]\nname='dep'\nentry='value.wang'\n");
+    dep.write("value.wang", "pub fn get() -> int {");
+    let project = watch_path_dependency(&root, &dep);
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let old = session.snapshot_for_build(&initial, None);
+    root.write("main.wang", "import dep; fn main() { Io.Println(dep.get()); }");
+    let poll = old.recapture();
+    assert!(session.build_project(&project, None).is_err());
+    let failed = poll.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+    dep.write("wang.toml", "[package]\nname='dep'\nentry='other.wang'\n");
+    dep.write("value.wang", "pub fn get() -> int { return 3; }");
+    assert_eq!(failed.recapture(), failed);
+    assert_eq!(session.check_stats().checks, 1);
+    assert_eq!(output(initial), "1\n");
+}
+
+#[test]
 fn source_watch_lock_baseline_initial_creation_replacement_and_repair() {
     for prior in [None, Some("version = 1\n")] {
         let root = Probe::new();

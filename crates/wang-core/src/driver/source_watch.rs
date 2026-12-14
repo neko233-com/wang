@@ -19,15 +19,27 @@ pub struct WatchCheckStats {
     pub checks: u64,
 }
 
-// Only validated locks appear here. NotFound is an observed absence, not
-// a failed read or an unvisited package. Keys match the loader's watch paths.
-type LockInputs = BTreeMap<PathBuf, Fingerprint>;
+#[derive(Default)]
+struct ConfigInputs {
+    // Only validated locks appear here. NotFound is an observed absence, not
+    // a failed read or an unvisited package.
+    locks: BTreeMap<PathBuf, Fingerprint>,
+    // Polling evidence only. The loader still resolves and authorizes imports
+    // every time; a comment edit does not invalidate a checked program.
+    path_manifests: BTreeMap<PathBuf, Fingerprint>,
+}
+
+impl ConfigInputs {
+    fn get(&self, path: &Path) -> Option<&Fingerprint> {
+        self.locks.get(path).or_else(|| self.path_manifests.get(path))
+    }
+}
 
 struct LastCheck {
     program: Weak<CheckedProject>,
     profile: Option<String>,
     policy: BuildPolicy,
-    locks: LockInputs,
+    configs: ConfigInputs,
     body_proofs: Option<BodyProofs>,
 }
 
@@ -47,7 +59,7 @@ pub struct SourceWatchSession {
 pub struct FailedSourceWatch {
     paths: Vec<PathBuf>,
     sources: HashMap<PathBuf, Fingerprint>,
-    locks: LockInputs,
+    configs: ConfigInputs,
     missing_leaves: Vec<PathBuf>,
 }
 
@@ -56,12 +68,12 @@ impl FailedSourceWatch {
         paths: Vec<PathBuf>,
         sources: Vec<Arc<SourceFile>>,
         missing_leaves: Vec<PathBuf>,
-        locks: LockInputs,
+        configs: ConfigInputs,
     ) -> Self {
         let sources = sources.into_iter().map(|source| {
             (source.path.clone(), Fingerprint::Bytes(Sha256::digest(source.text.as_bytes()).into()))
         }).collect();
-        Self { paths, sources, missing_leaves, locks }
+        Self { paths, sources, missing_leaves, configs }
     }
 }
 
@@ -83,17 +95,17 @@ impl SourceWatchSession {
         self.checks
     }
 
-    /// Record a CLI snapshot from this session's matching checked inputs.
-    /// A detached build must not inherit a different generation's lock map.
+    /// Record a CLI snapshot from this session's latest successful attempt.
+    /// A detached build must not inherit a different generation's inputs.
     pub fn snapshot_for_build(
         &self,
         build: &Build,
         before: Option<&SourceWatchSnapshot>,
     ) -> SourceWatchSnapshot {
-        let locks = self.last.as_ref()
+        let configs = self.last.as_ref()
             .filter(|last| last.program.ptr_eq(&Arc::downgrade(&build.program)))
-            .map(|last| &last.locks);
-        SourceWatchSnapshot::with_locks(build, before, locks)
+            .map(|last| &last.configs);
+        SourceWatchSnapshot::with_configs(build, before, configs)
     }
 
     pub fn build_project(
@@ -110,7 +122,7 @@ impl SourceWatchSession {
             Err(diagnostics) => {
                 let paths = failed_load.local_sources.iter().map(|source| source.path.clone()).collect();
                 let mut attempt = FailedSourceWatch::record(
-                    paths, failed_load.local_sources, failed_load.missing_leaves, LockInputs::new(),
+                    paths, failed_load.local_sources, failed_load.missing_leaves, ConfigInputs::default(),
                 );
                 for (path, digest) in failed_load.invalid_utf8 {
                     attempt.paths.push(path.clone());
@@ -120,18 +132,21 @@ impl SourceWatchSession {
                 return Err(diagnostics);
             }
         };
-        let locks: LockInputs = loaded.consumed_configs.take()
-            .expect("source watch records consumed locks").into_iter()
-            .map(|config| {
-                let lock = config.lock_digest.map_or(
-                    Fingerprint::Unavailable(io::ErrorKind::NotFound), Fingerprint::Bytes,
-                );
-                (config.root.join("wang.lock"), lock)
-            }).collect();
+        let mut configs = ConfigInputs::default();
+        for config in loaded.consumed_configs.take().expect("source watch records consumed inputs") {
+            let lock = config.lock_digest.map_or(
+                Fingerprint::Unavailable(io::ErrorKind::NotFound), Fingerprint::Bytes,
+            );
+            configs.locks.insert(config.root.join("wang.lock"), lock);
+            if let Some(digest) = config.path_manifest_digest {
+                configs.path_manifests.insert(config.root.join("wang.toml"), Fingerprint::Bytes(digest));
+            }
+        }
         let policy = BuildPolicy::for_project(project, profile);
-        let eligible = self.last.as_ref()
-            .filter(|last| last.profile.as_deref() == profile && last.policy == policy && last.locks == locks);
-        let prior = eligible.and_then(|last| last.program.upgrade());
+        let eligible = self.last.as_mut().filter(|last| {
+            last.profile.as_deref() == profile && last.policy == policy && last.configs.locks == configs.locks
+        });
+        let prior = eligible.as_deref().and_then(|last| last.program.upgrade());
         let exact = prior.as_ref().filter(|program| {
             program.entry == loaded.entry
                 && program.modules.len() == loaded.modules.len()
@@ -139,6 +154,9 @@ impl SourceWatchSession {
                     .all(|(current, checked)| same_module(current, checked))
         });
         let program = if let Some(program) = exact {
+            // The checked graph can be identical even though a manifest's
+            // exact bytes differ. Refresh the poll evidence on a hit too.
+            eligible.expect("checked hit has prior inputs").configs = configs;
             self.checks.hits = self.checks.hits.saturating_add(1);
             Arc::clone(program)
         } else {
@@ -163,7 +181,7 @@ impl SourceWatchSession {
                 Ok(checked) => Arc::new(checked),
                 Err(diagnostics) => {
                     self.failed_watch = Some(FailedSourceWatch::record(
-                        loaded.watch_paths, sources, Vec::new(), locks,
+                        loaded.watch_paths, sources, Vec::new(), configs,
                     ));
                     return Err(diagnostics);
                 }
@@ -172,7 +190,7 @@ impl SourceWatchSession {
                 program: Arc::downgrade(&program),
                 profile: profile.map(str::to_owned),
                 policy: BuildPolicy { allowed: policy.allowed.clone(), pruned: policy.pruned.clone() },
-                locks,
+                configs,
                 body_proofs: watch.and_then(WatchBodyCheck::into_proofs),
             });
             program
@@ -270,19 +288,19 @@ impl SourceWatchSnapshot {
     ///
     /// For builds not associated with a session, retain prior configuration
     /// samples where available. Source watch should use
-    /// [`SourceWatchSession::snapshot_for_build`] for validated lock evidence.
+    /// [`SourceWatchSession::snapshot_for_build`] for validated configuration evidence.
     pub fn for_build(build: &Build, before: Option<&Self>) -> Self {
-        Self::with_locks(build, before, None)
+        Self::with_configs(build, before, None)
     }
 
-    fn with_locks(build: &Build, before: Option<&Self>, locks: Option<&LockInputs>) -> Self {
+    fn with_configs(build: &Build, before: Option<&Self>, configs: Option<&ConfigInputs>) -> Self {
         let sources: HashMap<_, _> = build.program.modules.iter()
             .map(|module| (&module.source.path, &module.source.text))
             .collect();
         let content = build.watch_paths.iter().map(|path| {
             let fingerprint = match sources.get(path) {
                 Some(text) => Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into()),
-                None => locks.and_then(|inputs| inputs.get(path)).copied()
+                None => configs.and_then(|inputs| inputs.get(path)).copied()
                     .unwrap_or_else(|| Self::previous_or_read(before, path)),
             };
             (path.clone(), fingerprint)
@@ -291,8 +309,8 @@ impl SourceWatchSnapshot {
     }
 
     /// Retry against the last checked paths and this failed attempt only.
-    /// Validated locks take precedence over the pre-attempt sample. A newly read
-    /// source uses the exact bytes consumed, not an after-the-fact sample.
+    /// Consumed sources and validated configurations take precedence over
+    /// both the pre-attempt poll and any after-the-fact sample.
     pub fn after_failed_attempt(&self, checked_paths: &[PathBuf], failed: Option<FailedSourceWatch>) -> Self {
         let mut content: HashMap<_, _> = checked_paths.iter().map(|path| {
             (path.clone(), Self::previous_or_read(Some(self), path))
@@ -300,9 +318,9 @@ impl SourceWatchSnapshot {
         let mut missing_leaves = HashMap::new();
         if let Some(failed) = failed {
             for path in failed.paths {
-                let fingerprint = failed.locks.get(&path)
-                    .or_else(|| self.content.get(&path))
+                let fingerprint = failed.configs.get(&path)
                     .or_else(|| failed.sources.get(&path))
+                    .or_else(|| self.content.get(&path))
                     .copied().unwrap_or_else(|| Fingerprint::read(&path));
                 content.insert(path, fingerprint);
             }
