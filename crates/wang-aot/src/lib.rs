@@ -54,6 +54,7 @@ mod typed_unit;
 mod typed_scope;
 mod typed_drain;
 mod typed_failure;
+mod typed_ancestor;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -1287,8 +1288,7 @@ impl<'a> AotCompiler<'a> {
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
                 && !self.program.is_async_driver(&f.key)
                 && self.program.async_scope_parent(&f.key).is_none()
-                && self.program.async_drain_for(&f.key).is_none()
-                && self.program.async_failure_for(&f.key).is_none()
+                && !typed_scope::private_graph_member(self.program, &f.key)
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1894,7 +1894,7 @@ impl<'a> AotCompiler<'a> {
             }
             _ => None,
         }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none()
-            && self.program.async_drain_for(key).is_none() && self.program.async_failure_for(key).is_none())
+            && !typed_scope::private_graph_member(self.program, key))
     }
 
     fn runtime_ref(
@@ -2261,7 +2261,7 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
-        if !scoped && (self.program.async_drain_for(key).is_some() || self.program.async_failure_for(key).is_some()) {
+        if !scoped && typed_scope::private_graph_member(self.program, key) {
             return Err("nested start outside its certified owner".into());
         }
         let targets = if scoped {
@@ -3548,8 +3548,7 @@ impl<'a> AotCompiler<'a> {
             _ => return Err("expected a direct function call".into()),
         };
         let key = format!("m{module}::{name}");
-        if self.program.async_scope_parent(&key).is_some() || self.program.async_drain_for(&key).is_some()
-            || self.program.async_failure_for(&key).is_some() {
+        if self.program.async_scope_parent(&key).is_some() || typed_scope::private_graph_member(self.program, &key) {
             return Err("checked scope parent requires Task.LaunchScoped".into());
         }
         if self.program.is_async_driver(&key)
@@ -3630,6 +3629,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(proof) = self.program.async_ancestor_site(call_expr.id) {
+            return self.emit_ancestor_call(builder, state, call_expr, plan, proof);
+        }
         if let Some(proof) = self.program.async_failure_site(call_expr.id) {
             return self.emit_failure_call(builder, state, call_expr, plan, proof);
         }
@@ -3670,7 +3672,7 @@ impl<'a> AotCompiler<'a> {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
                 let key = format!("m{module}::{reader}");
                 if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some()
-                    || self.program.async_drain_for(&key).is_some() || self.program.async_failure_for(&key).is_some() {
+                    || typed_scope::private_graph_member(self.program, &key) {
                     return Err("a private async entry cannot be a read-window callback".into());
                 }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
