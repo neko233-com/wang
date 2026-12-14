@@ -23,6 +23,10 @@ pub(super) enum Pending {
         next: u32,
     },
     Scheduled(u32),
+    // A certified root binding can survive non-consuming status checks.
+    // Only the actual start statement may convert it into a wait.
+    Timer(u32, Value),
+    ObserveTimer(u32, Value),
     SelectStep(u32),
     Ancestor(u32),
     Publish(u32),

@@ -57,6 +57,7 @@ mod typed_failure;
 mod typed_ancestor;
 mod typed_select_scope;
 mod typed_scheduled;
+mod typed_timer;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -2269,6 +2270,7 @@ impl<'a> AotCompiler<'a> {
             plan.packed_targets()
         };
         let scheduled = typed_scheduled::consume_start(self.program, state, key, typed, scoped, targets)?;
+        let timer = typed_timer::consume_start(self.program, state, key, captures, scoped, targets)?;
         if typed_unit::conditional(self.program, key)
             && ((!scheduled && scoped != self.program.async_select_scope_for(key).is_some())
                 || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
@@ -2301,7 +2303,9 @@ impl<'a> AotCompiler<'a> {
         }
         // Expired weak upgrades or uninitialized handles must not enter an
         // owned frame. Check all slots before retaining even the first Arc.
-        let mut invalid = None;
+        // Compare the actual local to the already evaluated producer.
+        // Neither the duration nor any observer operand is replayed.
+        let mut invalid = timer.map(|original| builder.ins().icmp(IntCC::NotEqual, values[0], original));
         for (i, slot) in plan.slots.iter().enumerate() {
             if *slot != ResumeSlot::Scalar {
                 let empty = builder.ins().icmp_imm_s(IntCC::Equal, values[i], 0);
@@ -2733,6 +2737,7 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         stmt: &Statement,
     ) -> Result<(), String> {
+        typed_timer::authorize_statement(self.program, state, stmt)?;
         match stmt {
             Statement::Bind { name, init } => {
                 if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
@@ -2751,6 +2756,7 @@ impl<'a> AotCompiler<'a> {
                 let var = state.bind_typed(builder, name, ct, ty.clone());
                 let stored = self.coerce(builder, value, ct);
                 builder.def_var(var, stored);
+                typed_timer::remember(self.program, state, init.id, stored)?;
                 if matches!(ty, Type::Str) {
                     state.unique_strings.insert(var.as_u32(), builder.declare_var(types::I8));
                     state.mark_unique(builder, var, state.temps.contains(&value));

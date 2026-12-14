@@ -58,8 +58,8 @@
 /* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
 #define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
 /* Admission only: codes 0..2 in bits 41..42 count captures after two
- * mandatory handles. Code 3 is one Task on either the eight-site route
- * or the scoped one-site leaf. Never a count of extra captures.
+ * mandatory handles. Code 3 is one Task: eight sites, a scoped leaf,
+ * or one unscoped external timer. Never a count of extra captures.
  * Bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
  * slot 2 is a channel, with an optional non-null owner at slot 3. */
 #define WANG_UNIT_EXTRA_SHIFT (WANG_RESUME_LAYOUT_BITS + 3)
@@ -1989,6 +1989,8 @@ struct FsTaskRec {
     fs_i32 i32_staged;
     fs_i32 i32_value;
     fs_i32 scope_phase; /* private parent only, owned by its worker */
+    fs_u8 root_deadline; /* immutable at publication, even after parent unlink */
+    fs_u8 unit_observed; /* one external timer admission, under the heap gate */
     FsResume *active_drain; /* TLS owner only, valid strictly inside PC1 Ready */
     FsResume *waiters;
 
@@ -2525,6 +2527,8 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->child_failed = 0;
     t->terminal_failed = 0;
     t->deadline_reason = 0;
+    t->root_deadline = 0;
+    t->unit_observed = 0;
     t->i32_pins = 0;
     t->i32_staged = 0;
     t->i32_value = 0;
@@ -3256,6 +3260,10 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     fs_u64 layout = (fs_u64)targets;
     int scoped = (layout & WANG_UNIT_SCOPED_CHILD) != 0;
     int leaf = 0;
+    /* Test before removing the scope bit. A nested leaf cannot become
+     * an external wait just by carrying the same one-slot selector. */
+    int external_timer = sites == 1 && !edges &&
+        layout == (WANG_RESUME_CAPTURED_UNIT | WANG_UNIT_EXTRA_MASK);
     if (scoped && sites == 3) {
         layout &= ~WANG_UNIT_SCOPED_CHILD;
         if (layout != (WANG_UNIT_SCHEDULED | (2ull << WANG_UNIT_EXTRA_SHIFT)) ||
@@ -3286,7 +3294,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
         if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0) return 0;
         if (!scoped && route == WANG_RESUME_UNIT_DRAIN) return 0;
-        if ((sites == 8 && route == WANG_RESUME_CAPTURED_UNIT) || leaf) {
+        if ((sites == 8 && route == WANG_RESUME_CAPTURED_UNIT) || leaf || external_timer) {
             /* Same selector word as the single wait, but no second handle.
              * Never interpret the reserved code as three extra captures. */
             if (extra != 3 || owner || a1 || a2 || a3) return 0;
@@ -3353,7 +3361,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         if (!(mask & (1u << slot))) continue;
         FsTaskRec *target = fs_task_registry;
         while (target != 0 && target != (FsTaskRec *)(fs_size_t)frame->slots[slot]) target = target->registry_next;
-        if (target == 0) {
+        if (!target || (external_timer &&
+            (!target->root_deadline || target->unit_observed || fs_cur_task()))) {
             fs_heap_leave();
             wang_rt_free(frame);
             wang_rt_free(task);
@@ -3392,10 +3401,16 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         task->parent = parent;
         ++parent->children;
     }
+    /* Commit only after registry and owner checks. A real capacity-failed
+     * observer consumes its edge too, without changing the timer itself. */
+    if (external_timer) ((FsTaskRec *)(fs_size_t)a0)->unit_observed = 1;
     task->registry_next = fs_task_registry;
     fs_task_registry = task;
-    if (starts && fs_task_tls == 0xffffffffu) fs_task_tls = TlsAlloc();
-    if (fs_live_resume >= WANG_MAX_RESUMABLE_TASKS || (starts && fs_task_tls == 0xffffffffu)) {
+    /* An already-failed root deadline may be the first Task and may have
+     * failed TLS allocation itself. Never dispatch without a valid slot. */
+    int needs_tls = starts || external_timer;
+    if (needs_tls && fs_task_tls == 0xffffffffu) fs_task_tls = TlsAlloc();
+    if (fs_live_resume >= WANG_MAX_RESUMABLE_TASKS || (needs_tls && fs_task_tls == 0xffffffffu)) {
         fs_heap_leave();
         FsResume *ready = 0;
         fs_resume_discard(frame, 1, &ready);
