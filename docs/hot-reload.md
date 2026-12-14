@@ -307,3 +307,7 @@ tick = 2, log = edited
    - 再改 `hot var counter` 的类型（例如改成 `float64`），类型不匹配，本次换装被拒绝并回滚，旧模块继续服务。
 
 5. 验证失败回滚：把替换包改成字段类型冲突（见 `examples/hotpatch/bad.wang`），装载被拒绝，旧工程状态不被替换，诊断通过 stderr 的 `hot-swap rejected` 行输出。端到端一键脚本：`pwsh tests\hotswap-smoke.ps1`。并发压测与常驻服务换装分别走 `pwsh tests\hotswap-concurrent.ps1`、`pwsh tests\hotswap-server.ps1`（三者均退出码 0 全绿）。
+
+## 归档发布
+
+打包到现有归档路径时，构建器先独占创建同目录临时文件，完整写入后再替换。目标被占用或无法替换时，旧产物仍可用；构建器只清理自己创建的临时文件。多个发布者的版本顺序仍需外部协调。

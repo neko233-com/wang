@@ -1,6 +1,8 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -82,11 +84,7 @@ pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathB
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    let temporary = out_path.with_extension("wanglib.tmp");
-    fs::write(&temporary, &bytes)
-        .map_err(|e| format!("cannot write {}: {}", temporary.display(), e))?;
-    fs::rename(&temporary, &out_path)
-        .map_err(|e| format!("cannot replace {}: {}", out_path.display(), e))?;
+    publish_archive(&out_path, &bytes)?;
 
     println!(
         "wanglib: wrote {} ({} module(s), {} KB)",
@@ -95,6 +93,44 @@ pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathB
         bytes.len() / 1024
     );
     Ok(out_path)
+}
+
+fn create_archive_staging(out: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..64 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = out.with_file_name(format!(".wanglib-{}-{id}.tmp", std::process::id()));
+        if path == out {
+            continue;
+        }
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free archive staging path",
+    ))
+}
+
+fn publish_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (staging, mut file) = create_archive_staging(out)
+        .map_err(|err| format!("cannot stage {}: {err}", out.display()))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // A Windows rename must not depend on sharing one active output handle.
+    drop(file);
+    let result = written
+        .map_err(|err| format!("cannot write {}: {err}", staging.display()))
+        .and_then(|()| {
+            fs::rename(&staging, out)
+                .map_err(|err| format!("cannot replace {}: {err}", out.display()))
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
 }
 
 /// Encode a checked build as a `.wanglib` byte image without printing or
@@ -358,4 +394,95 @@ fn module_names(build: &Build, root: &Path) -> Vec<String> {
         names[module.id] = format!("{}/{}", prefix, relative);
     }
     names
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    struct Case(PathBuf);
+
+    impl Case {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            for _ in 0..32 {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!(
+                    "wang-archive-publication-{}-{id}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => panic!("fixture creation failed: {err}"),
+                }
+            }
+            panic!("no free archive fixture directory");
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(&self.0).unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Case {
+        fn drop(&mut self) {
+            for name in ["artifact.wanglib", "artifact.wanglib.tmp"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let _ = fs::remove_dir(self.0.join("artifact.wanglib"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn successful_replace_preserves_an_existing_legacy_sibling() {
+        let case = Case::new();
+        let out = case.0.join("artifact.wanglib");
+        let sibling = out.with_extension("wanglib.tmp");
+        fs::write(&out, b"old").unwrap();
+        fs::write(&sibling, b"unrelated").unwrap();
+        publish_archive(&out, b"complete new archive").unwrap();
+        assert_eq!(fs::read(out).unwrap(), b"complete new archive");
+        assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
+        assert_eq!(case.names(), ["artifact.wanglib", "artifact.wanglib.tmp"]);
+    }
+
+    #[test]
+    fn failed_replace_removes_only_its_own_staging() {
+        let case = Case::new();
+        let out = case.0.join("artifact.wanglib");
+        let sibling = out.with_extension("wanglib.tmp");
+        fs::create_dir(&out).unwrap();
+        fs::write(&sibling, b"unrelated").unwrap();
+        assert!(publish_archive(&out, b"complete archive").unwrap_err().contains("cannot replace"));
+        assert!(out.is_dir());
+        assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
+        assert_eq!(case.names(), ["artifact.wanglib", "artifact.wanglib.tmp"]);
+    }
+
+    #[test]
+    fn concurrent_publishers_leave_one_complete_image() {
+        let case = Case::new();
+        let out = case.0.join("artifact.wanglib");
+        let ready = std::sync::Barrier::new(12);
+        std::thread::scope(|threads| {
+            for id in 0..12u8 {
+                let out = &out;
+                let ready = &ready;
+                threads.spawn(move || {
+                    let bytes = vec![id; 1024 * 256 + usize::from(id)];
+                    ready.wait();
+                    publish_archive(out, &bytes).unwrap();
+                });
+            }
+        });
+        let got = fs::read(&out).unwrap();
+        assert!(got[0] < 12);
+        assert_eq!(got, vec![got[0]; 1024 * 256 + usize::from(got[0])]);
+        assert_eq!(case.names(), ["artifact.wanglib"]);
+    }
 }
