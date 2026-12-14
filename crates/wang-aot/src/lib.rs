@@ -493,6 +493,9 @@ struct Runtime {
     task_spawn_fallible: RuntimeId,
     task_spawn_checked_leaf: RuntimeId,
     task_spawn_resumable: RuntimeId,
+    task_start_serial: RuntimeId,
+    serial_enter: RuntimeId,
+    serial_consume: RuntimeId,
     channel_select_pair: RuntimeId,
     task_after_ms: RuntimeId,
     task_deadline_failure_code: RuntimeId,
@@ -726,6 +729,11 @@ impl Runtime {
                 &[ptr, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            // V1 serial imports are independent of the three-argument
+            // resumable callback. Catalog entries bind lazily on actual use.
+            task_start_serial: declare("wang_task_start_serial_i32_v1", &[types::I64; 9], &[types::I64])?,
+            serial_enter: declare("wang_serial_enter_v1", &[types::I64; 6], &[types::I64])?,
+            serial_consume: declare("wang_serial_consume_v1", &[types::I64; 6], &[types::I64])?,
             channel_select_pair: declare(
                 "wang_channel_select_pair", &[types::I64, types::I64], &[types::I64],
             )?,
@@ -1095,6 +1103,7 @@ struct AotCompiler<'a> {
     thunk_count: u32,
     thunk_ids: HashMap<String, FuncId>,
     resume_thunk_ids: HashMap<String, FuncId>,
+    serial_thunk_ids: HashMap<String, FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
 }
@@ -1222,6 +1231,7 @@ impl<'a> AotCompiler<'a> {
             thunk_count: 0,
             thunk_ids: HashMap::new(),
             resume_thunk_ids: HashMap::new(),
+            serial_thunk_ids: HashMap::new(),
             test_mode,
             test_entries,
         };
@@ -2279,10 +2289,14 @@ impl<'a> AotCompiler<'a> {
         }
         // Certify the checked shape before reading or retaining arguments,
         // including a repeated call that reuses an already emitted thunk.
+        let serial = if plan.child_start.is_some() && plan.sites.len() != 1 {
+            if !typed || scoped { return Err("serial observer requires a direct checked start".into()); }
+            Some(self.serial_layout(worker, &plan)?)
+        } else { None };
         let targets = if plan.unit_await.is_some() {
             self.checked_unit_targets(worker, &plan)?
         } else {
-            if plan.child_start.is_some() {
+            if plan.child_start.is_some() && serial.is_none() {
                 self.validate_child_plan(worker, &plan)?;
             }
             plan.packed_targets()
@@ -2352,15 +2366,19 @@ impl<'a> AotCompiler<'a> {
                 values[i] = self.own(builder, 221, values[i], None);
             }
         }
-        let thunk = self.resume_thunk(key)?;
-        let thunk = self.module.declare_func_in_func(thunk, builder.func);
-        let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
-        let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
-        let targets = builder.ins().iconst(types::I64, targets);
-        let edges = builder.ins().iconst(types::I64, plan.packed_edges());
-        let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
-            &[entry, count, targets, edges, values[0], values[1], values[2], values[3]])
-            .ok_or("resumable registration returned no handle")?;
+        let task = if let Some(layout) = serial {
+            self.emit_serial_start(builder, key, layout, values[0], values[1])?
+        } else {
+            let thunk = self.resume_thunk(key)?;
+            let thunk = self.module.declare_func_in_func(thunk, builder.func);
+            let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
+            let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
+            let targets = builder.ins().iconst(types::I64, targets);
+            let edges = builder.ins().iconst(types::I64, plan.packed_edges());
+            self.call_runtime(builder, self.runtime.task_spawn_resumable,
+                &[entry, count, targets, edges, values[0], values[1], values[2], values[3]])
+                .ok_or("resumable registration returned no handle")?
+        };
         let failed = builder.ins().icmp_imm_s(IntCC::Equal, task, 0);
         let reject = builder.create_block();
         let done = builder.create_block();
@@ -2396,6 +2414,7 @@ impl<'a> AotCompiler<'a> {
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
             self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
+            self.runtime.task_start_serial,
         ].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
