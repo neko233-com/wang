@@ -457,6 +457,7 @@ impl<H: Host> Vm<H> {
         };
         // Both launches are checked root calls. Only the callback's direct
         // async parent and its leaf have live task parents.
+        self.require_unowned_typed_site(module, span)?;
         let (id, cancel) = builtins::create_task_state(None, None, pool.identity());
         let (ready, gate, child) = prepare;
         let permit = if let Some(slots) = child {
@@ -495,6 +496,7 @@ impl<H: Host> Vm<H> {
             cancel,
             false,
             Some(permit),
+            None,
         ) {
             return Err(RuntimeError::new(
                 module,

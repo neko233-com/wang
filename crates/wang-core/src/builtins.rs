@@ -47,7 +47,12 @@ struct ChannelState {
 struct ChannelSlot {
     state: Mutex<ChannelState>,
     ready: Condvar,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    observed_wait: AtomicBool,
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod root_quiescence;
 
 fn channel_table() -> &'static Mutex<HashMap<i64, Arc<ChannelSlot>>> {
     static TABLE: OnceLock<Mutex<HashMap<i64, Arc<ChannelSlot>>>> = OnceLock::new();
@@ -102,7 +107,7 @@ fn handle_object(name: &str, id: i64, capacity: i64) -> Value {
     })
 }
 
-fn wake_channel_waiters() {
+pub(crate) fn wake_channel_waiters() {
     let (lock, cv) = channel_waker();
     let mut version = lock.lock().expect("channel waker poisoned");
     *version = version.wrapping_add(1);
@@ -153,6 +158,8 @@ fn channel_send_value<H: Host>(
         if vm.is_cancelled() {
             return Err(err(module, span, "coroutine cancelled"));
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        slot.observed_wait.store(true, Ordering::SeqCst);
         let (next, _) = slot
             .ready
             .wait_timeout(state, std::time::Duration::from_millis(5))
@@ -227,6 +234,8 @@ fn channel_recv_value<H: Host>(
         #[cfg(not(target_arch = "wasm32"))]
         {
             let state = slot.state.lock().expect("channel poisoned");
+            #[cfg(test)]
+            slot.observed_wait.store(true, Ordering::SeqCst);
             let _ = slot
                 .ready
                 .wait_timeout(state, std::time::Duration::from_millis(5))
@@ -386,6 +395,13 @@ pub(crate) struct TaskCancellation {
 }
 
 impl TaskCancellation {
+    /// Set only the job's own cooperative bit, never a shared token or a
+    /// dependency. The invocation pulses waiters after releasing its gate.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn request_root_cancel(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         let mut node = Some(self);
         while let Some(task) = node {
@@ -649,7 +665,10 @@ impl ResumeRegistration {
         if frame.is_some() {
             // Remove before ready/cleanup can give the same logical id to a
             // later epoch. A stale callback with no frame cannot unlink it.
-            dormant_resumes().lock().expect("dormant index poisoned").remove(&self.id);
+            let mut dormant = dormant_resumes().lock().expect("dormant index poisoned");
+            if dormant.get(&self.id).is_some_and(|entry| std::ptr::eq(entry.as_ref(), self)) {
+                dormant.remove(&self.id);
+            }
         }
         frame
     }
@@ -680,7 +699,10 @@ impl ResumeRegistration {
         // A stale callback from epoch one cannot touch epoch two's link.
         if let Some(frame) = self.claim() {
             if let Some(target) = self.target.upgrade() {
-                target.state.lock().expect("task state poisoned").waiters.remove(&self.id);
+                let mut state = target.state.lock().expect("task state poisoned");
+                if state.waiters.get(&self.id).is_some_and(|entry| std::ptr::eq(entry.as_ref(), self)) {
+                    state.waiters.remove(&self.id);
+                }
             }
             frame.discard(false);
         }
@@ -691,6 +713,29 @@ impl ResumeRegistration {
 fn dormant_resumes() -> &'static Mutex<HashMap<i64, Arc<ResumeRegistration>>> {
     static DORMANT: OnceLock<Mutex<HashMap<i64, Arc<ResumeRegistration>>>> = OnceLock::new();
     DORMANT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A root owns specific logical frames, not every waiter on a scheduler.
+/// register_resume rechecks the flag under this same index lock at each PC.
+/// Clone registrations only: callbacks can publish, rearm or retire a frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wake_root_resumes(frames: &[(i64, Arc<TaskCancellation>)]) {
+    if frames.is_empty() {
+        return;
+    }
+    let affected: Vec<_> = {
+        let dormant = dormant_resumes().lock().expect("dormant index poisoned");
+        frames.iter().filter_map(|(id, flag)| {
+            // Retain this exact registration, not a task id to resolve
+            // later after a serial lease could have changed target.
+            dormant.get(id).filter(|entry| {
+                Arc::ptr_eq(&entry.cancel, flag) && flag.is_cancelled()
+            }).cloned()
+        }).collect()
+    };
+    for waiter in affected {
+        waiter.cancel();
+    }
 }
 
 /// Cancellation flags already follow the structured parent/token chain.
@@ -808,9 +853,24 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn probe_resume(task: i64) -> (usize, bool, bool) {
-    let slot = task_record(task).expect("probe target exists");
+    probe_resume_slot(&task_record(task).expect("probe target exists"))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn probe_resume_slot(slot: &TaskSlot) -> (usize, bool, bool) {
     let state = slot.state.lock().expect("task state poisoned");
     (state.waiters.len(), state.terminal == Some(TaskOutcome::Cancelled), state.terminal == Some(TaskOutcome::Failed))
+}
+
+// Hold exactly this epoch for a stale callback probe, not the next frame
+// registration that may later occupy the same task id.
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn probe_parked(id: i64) -> Option<(Arc<TaskSlot>, impl Fn())> {
+    let entry = dormant_resumes().lock().unwrap().get(&id)?.clone();
+    Some((entry.target.upgrade()?, move || {
+        entry.cancel();
+        entry.resolve(Some(ResumeJoin::Terminal(TaskOutcome::Completed)));
+    }))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1163,6 +1223,8 @@ fn channel_create(capacity: i64) -> Value {
             closed: false,
         }),
         ready: Condvar::new(),
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        observed_wait: AtomicBool::new(false),
     });
     channel_table()
         .lock()
@@ -1552,6 +1614,9 @@ fn serve_http<H: Host>(
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    if vm.in_http_request() {
+        return Err(err(module, span, "nested HTTP servers are unsupported in an isolated request"));
+    }
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| {
         err(
             module,
@@ -1606,30 +1671,37 @@ fn serve_http<H: Host>(
         }
         body.truncate(content_length);
         let request = format!("{}{}", header_text, String::from_utf8_lossy(&body));
-        let response = match vm.run_function(module, handler, vec![Value::str(request)]) {
-            Ok(value) => value.display(),
-            Err(diagnostics) => {
-                let message = diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}", message)
-            }
-        };
-        let response = if response.starts_with("HTTP/") {
-            response
-        } else {
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-                response.len(),
-                response
-            )
-        };
+        // Stop before any further network operation if the request did
+        // not retire. The host boundary retains its original diagnostics.
+        let response = http_response(vm, module, span, handler, request)?;
         let _ = stream.write_all(response.as_bytes());
         let _ = stream.flush();
     }
     Ok(Value::Void)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_response<H: Host>(
+    vm: &mut Vm<H>, module: usize, span: Span, handler: &str, request: String,
+) -> R<String> {
+    use crate::interp::HttpCallbackResult::{Respond, Stop};
+    let response = match vm.run_http_callback(module, handler, request) {
+        Respond(Ok(value)) => value.display(),
+        Respond(Err(diagnostics)) => {
+            let message = diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; ");
+            format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}", message)
+        }
+        Stop => return Err(err(module, span, "HTTP request still active; server stopped")),
+    };
+    if response.starts_with("HTTP/") {
+        Ok(response)
+    } else {
+        Ok(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            response.len(),
+            response
+        ))
+    }
 }
 
 fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, span: Span) -> R<Value> {

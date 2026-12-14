@@ -110,6 +110,7 @@ impl<H: Host> Vm<H> {
             builtins::resume_target(value, pool.identity(), module, expr.span)?;
             captures.push(SendValue::from_value(value).map_err(|_| invalid())?);
         }
+        self.require_unowned_typed_site(module, expr.span)?;
         let (id, cancel) = builtins::create_task_state(None, None, pool.identity());
         let permit = Parent {
             project: Arc::downgrade(&p),
@@ -130,6 +131,7 @@ impl<H: Host> Vm<H> {
             cancel,
             false,
             Some(JobPermit::Scheduled(Box::new(permit))),
+            None,
         );
         Ok(builtins::task_object(id))
     }

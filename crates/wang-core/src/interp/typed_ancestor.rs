@@ -225,6 +225,7 @@ impl<H: Host> Vm<H> {
                 .map(SendValue::from_value)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|why| RuntimeError::new(module, span, why))?;
+            self.require_unowned_typed_site(module, span)?;
             let (scope, flag) = builtins::create_task_state(None, None, pool.identity());
             let flight = Arc::new(Flight {
                 project: Arc::downgrade(&p),
@@ -251,6 +252,7 @@ impl<H: Host> Vm<H> {
                 flag,
                 false,
                 Some(job),
+                None,
             ) {
                 return Err(RuntimeError::new(
                     module,

@@ -383,6 +383,7 @@ fn p01_pipeline_binds_early_terminal_only_to_the_original_waiter() {
             Some(parent.id),
             None,
             None,
+            None,
         );
         assert_eq!(probe_scope(parent.id), (1, false, false));
         pending.push((parent, child, snapshot));

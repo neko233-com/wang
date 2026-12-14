@@ -22,6 +22,16 @@ use crate::host::StdHost;
 use crate::interp::{SendValue, Vm};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod invocation;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use invocation::{Admission, RootInvocation};
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod root_quiescence_timers;
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod root_quiescence_frames;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct State {
     pending: AtomicUsize,
     lock: Mutex<()>,
@@ -63,8 +73,8 @@ struct Job {
     task_id: Option<i64>,
     fallible: bool,
     scope: Option<crate::interp::JobPermit>,
-
     ticket: FinishGuard,
+    admission: Option<Admission>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,10 +122,24 @@ pub(crate) struct ResumeJob {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
+    // One move-only guard through *all* epochs, including queue and rearm gaps.
+    admission: Option<Admission>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
+    pub(crate) fn attach_invocation(&mut self, mut admission: Admission) {
+        assert!(self.admission.is_none(), "duplicate frame admission");
+        admission.bind_frame(self.id, &self.cancel);
+        self.admission = Some(admission);
+    }
+
+    // None is reserved for the original domain-free path. A sealed
+    // invocation never falls back to an unowned child or producer.
+    fn reserve_child(&self) -> Result<Option<Admission>, ()> {
+        self.admission.as_ref().map(|parent| parent.owner().reserve().ok_or(())).transpose()
+    }
+
     pub(crate) fn awaits_unit(&self) -> bool {
         self.program.continuation(&format!("m{}::{}", self.module, self.name))
             .is_some_and(|plan| plan.unit_site(self.pc).is_some())
@@ -142,7 +166,16 @@ impl ResumeJob {
         self.finish(if failed { Err(()) } else { Ok(None) });
     }
 
-    fn finish(self: Box<Self>, result: Result<Option<i32>, ()>) {
+    fn finish(mut self: Box<Self>, result: Result<Option<i32>, ()>) {
+        // Both CompleteI32 and discard retire the same admission. If a
+        // descendant still holds the terminal edge, its own admission
+        // spans the subsequent propagation to this parent and its waiters.
+        let admission = self.admission.take();
+        self.finish_frame(result);
+        drop(admission);
+    }
+
+    fn finish_frame(self: Box<Self>, result: Result<Option<i32>, ()>) {
         drop(self.permit);
         drop(self.serial);
         drop(self.captures);
@@ -191,6 +224,10 @@ impl ResumeJob {
             vm.set_profiler_tag(format!("worker-{index}"));
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
+            if let Some(ticket) = &self.admission {
+                vm.inherit_root(ticket.owner());
+                vm.check_owned_graph(&self.program)?;
+            }
             vm.load_resume_project(self.program.clone());
             if let Some(permit) = self.permit.take() { permit.install(&mut vm); }
             match delivery {
@@ -235,9 +272,20 @@ impl ResumeJob {
             Ok(Ok(ResumeStep::Deadline(delay))) => {
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
                 {
-                    if self.cancel.is_cancelled() { self.discard(false); return; }
+                    // The producer can outlive this frame's body. It must
+                    // independently enroll before publishing a child link.
+                    let Ok(admission) = self.reserve_child() else {
+                        let failed = !self.cancel.is_cancelled();
+                        self.discard(failed);
+                        return;
+                    };
+                    if self.cancel.is_cancelled() {
+                        drop(admission);
+                        self.discard(false);
+                        return;
+                    }
                     let scheduler = self.ticket.0.clone();
-                    let produced = scheduler.produce_deadline(Some(self.id), delay);
+                    let produced = scheduler.produce_deadline(Some(self.id), delay, admission);
                     #[cfg(test)]
                     if matches!(self.permit, Some(crate::interp::ResumePermit::Deadline(_))) {
                         if let Some(sender) = self.after_owned_deadline.take() {
@@ -260,10 +308,16 @@ impl ResumeJob {
                 }
                 // One pool, scope, frame budget and admission-failure path
                 // for both the producer and its non-blocking consumer.
+                let Ok(admission) = self.reserve_child() else {
+                    let failed = !self.cancel.is_cancelled();
+                    self.discard(failed);
+                    return;
+                };
                 let child = self.ticket.0.admit_resume(
                     self.program.clone(), module, name,
                     [Some(SendValue::Int(i64::from(argument))), None, None, None],
                     std::array::from_fn(|_| None), Some(self.id), None, None,
+                    admission,
                 );
                 crate::builtins::register_child_resume(self.id, child, self, snapshot);
             }
@@ -327,17 +381,23 @@ type TimerQueue = crate::timer_queue::TimerQueue<TimerTicket>;
 struct TimerTicket {
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
-    _pending: FinishGuard,
+    pending: FinishGuard,
+    admission: Option<Admission>,
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 impl crate::timer_queue::DeadlineTicket for TimerTicket {
+    // Tuple fields drop in order after service accounting: first the
+    // scheduler's pending guard, then the optional invocation reservation.
+    type Retirement = (FinishGuard, Option<Admission>);
+
     fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }
 
-    fn finish(self) {
+    fn finish(self) -> Self::Retirement {
         crate::builtins::task_finish(self.id);
+        (self.pending, self.admission)
     }
 }
 
@@ -457,7 +517,12 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn schedule_deadline(self: &Arc<Self>, parent: Option<i64>, at: std::time::Instant) -> i64 {
+    fn schedule_deadline(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        at: std::time::Instant,
+        mut admission: Option<Admission>,
+    ) -> i64 {
         let service = self.timers.get_or_init(|| {
             let service = TimerQueue::new();
             let mut services = timer_services().lock().expect("timer service index poisoned");
@@ -466,15 +531,21 @@ impl Scheduler {
             service
         });
         let (task, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+        if let Some(ticket) = &mut admission {
+            ticket.bind(&cancel);
+        }
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let ticket = TimerTicket {
             id: task,
             cancel,
-            _pending: FinishGuard(self.clone(), false),
+            pending: FinishGuard(self.clone(), false),
+            admission,
         };
         if let Err((ticket, reason)) = service.register(at, ticket) {
             crate::builtins::task_mark_deadline_failed(task, reason);
-            crate::timer_queue::DeadlineTicket::finish(ticket);
+            // Capacity / reactor creation failed before active increment.
+            // Publish Failed once, then retire locally without a callback.
+            drop(crate::timer_queue::DeadlineTicket::finish(ticket));
         }
         task
     }
@@ -489,23 +560,54 @@ impl Scheduler {
         parent: Option<i64>,
         awaited: Option<Arc<crate::builtins::TaskSlot>>,
         permit: Option<crate::interp::ResumePermit>,
+        admission: Option<Admission>,
     ) -> i64 {
         let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
-        if let Some(mut frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel) {
-            if let Some(mut permit) = permit {
-                permit.bind_frame(id);
-                frame.permit = Some(permit);
+        match self.prepare_member(program, module, name, captures, targets, id, cancel, admission) {
+            Ok(mut frame) => {
+                if let Some(mut permit) = permit {
+                    permit.bind_frame(id);
+                    frame.permit = Some(permit);
+                }
+                if let Some(target) = awaited {
+                    crate::builtins::register_resume(target, id, frame);
+                } else {
+                    frame.begin();
+                }
             }
-            if let Some(target) = awaited {
-                crate::builtins::register_resume(target, id, frame);
-            } else {
-                frame.begin();
+            Err(guard) => {
+                crate::builtins::task_mark_failed(id);
+                crate::builtins::task_finish(id);
+                drop(permit);
+                drop(guard);
             }
-        } else {
-            crate::builtins::task_mark_failed(id);
-            crate::builtins::task_finish(id);
         }
         id
+    }
+
+    // After the real scoped link exists, either the frame or the caller
+    // publishing its capacity failure must hold this one reservation.
+    fn prepare_member(
+        self: &Arc<Self>,
+        program: Arc<CheckedProject>,
+        module: usize,
+        name: String,
+        captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
+        targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
+        id: i64,
+        cancel: Arc<crate::builtins::TaskCancellation>,
+        mut admission: Option<Admission>,
+    ) -> Result<Box<ResumeJob>, Option<Admission>> {
+        let Some(mut frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel.clone()) else {
+            if let Some(ticket) = &mut admission {
+                ticket.bind(&cancel);
+            }
+            return Err(admission);
+        };
+        if let Some(ticket) = admission {
+            frame.attach_invocation(ticket);
+        }
+        Ok(frame)
     }
 
     pub(crate) fn prepare_resume(
@@ -542,6 +644,7 @@ impl Scheduler {
             id,
             cancel,
             ticket: FinishGuard(self.clone(), true),
+            admission: None,
             #[cfg(test)]
             after_step: None,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -550,27 +653,38 @@ impl Scheduler {
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn produce_deadline(self: &Arc<Self>, parent: Option<i64>, delay: i64) -> i64 {
+    pub(crate) fn produce_deadline(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        delay: i64,
+        admission: Option<Admission>,
+    ) -> i64 {
+        use crate::ir::DeadlineFailure;
         match crate::ir::task_delay_ms(delay) {
-            None => self.reject_deadline(parent, crate::ir::DeadlineFailure::OutOfRange),
+            None => self.reject_deadline(parent, DeadlineFailure::OutOfRange, admission),
             Some(ms) => match std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)) {
-                Some(at) => self.schedule_deadline(parent, at),
-                None => self.reject_deadline(parent, crate::ir::DeadlineFailure::ServiceUnavailable),
+                Some(at) => self.schedule_deadline(parent, at, admission),
+                None => self.reject_deadline(parent, DeadlineFailure::ServiceUnavailable, admission),
             },
         }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn reject_deadline(
+    fn reject_deadline(
         &self,
         parent: Option<i64>,
         reason: crate::ir::DeadlineFailure,
+        mut admission: Option<Admission>,
     ) -> i64 {
         // A failed Task still belongs to its scope and registry, but no
         // pending deadline/worker ticket is allocated for invalid input.
-        let (task, _) = crate::builtins::create_task_state(None, parent, self.identity());
+        let (task, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+        if let Some(ticket) = &mut admission {
+            ticket.bind(&cancel);
+        }
         crate::builtins::task_mark_deadline_failed(task, reason);
         crate::builtins::task_finish(task);
+        drop(admission);
         task
     }
 
@@ -650,7 +764,8 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
-        self.submit_job(program, module, name, args, None, None, false, None);
+        // Explicitly detached work does not inherit an invocation.
+        self.submit_job(program, module, name, args, None, None, false, None, None);
     }
 
     pub(crate) fn submit_task(
@@ -663,7 +778,9 @@ impl Scheduler {
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
         scope: Option<crate::interp::JobPermit>,
+        mut admission: Option<Admission>,
     ) -> bool {
+        if let Some(ticket) = &mut admission { ticket.bind(&cancel); }
         self.submit_job(
             program,
             module,
@@ -673,6 +790,7 @@ impl Scheduler {
             Some(task_id),
             fallible,
             scope,
+            admission,
         )
     }
 
@@ -686,6 +804,7 @@ impl Scheduler {
         task_id: Option<i64>,
         fallible: bool,
         scope: Option<crate::interp::JobPermit>,
+        admission: Option<Admission>,
     ) -> bool {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -699,6 +818,7 @@ impl Scheduler {
             fallible,
             scope,
             ticket: FinishGuard(self.clone(), false),
+            admission,
         };
         self.enqueue(Work::Ordinary(job))
     }
@@ -721,6 +841,7 @@ impl Scheduler {
                 task_id,
                 mut ticket,
                 scope,
+                admission,
                 ..
             }) => {
                 drop(scope);
@@ -733,9 +854,25 @@ impl Scheduler {
                     eprintln!("[wang] could not admit a coroutine");
                 }
                 drop(ticket);
+                drop(admission);
             }
         }
         false
+    }
+
+    /// A snapshot for refusing reuse, never a reason to wait for another
+    /// invocation. Every registered timer holds pending until its terminal
+    /// callback and active decrement are both complete, including unowned
+    /// timers. An idle reactor exiting its loop needs no invocation state.
+    pub(crate) fn reusable_after_failure(&self) -> bool {
+        if self.state.pending.load(Ordering::SeqCst) != 0 {
+            return false;
+        }
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if self.local_io.get().is_some() {
+            return false;
+        }
+        true
     }
 
     fn finish(&self) {
@@ -835,6 +972,10 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 continue;
             }
         };
+        // Reverse drop order: publish task terminal state, release the
+        // scheduler pending ticket, then signal invocation quiescence.
+        let admission = job.admission;
+        let owner = admission.as_ref().map(Admission::owner);
         let _guard = job.ticket;
         let task_id = job.task_id;
         let _task_guard = TaskFinishGuard(task_id);
@@ -842,6 +983,12 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             let mut vm = Vm::<StdHost>::new(StdHost::new());
             vm.attach_scheduler(job.scheduler.clone());
             vm.mark_worker();
+            if let Some(owner) = owner {
+                if job.cancel.as_ref().is_some_and(|flag| flag.is_cancelled()) {
+                    return;
+                }
+                vm.inherit_root(owner);
+            }
             vm.set_profiler_tag(format!("worker-{index}"));
             let cancel = job.cancel.clone();
             if let Some(flag) = &cancel {
@@ -2995,7 +3142,7 @@ mod resume_tests {
         )
         .unwrap();
         let owner = create_task_state(None, None, scheduler.identity()).0;
-        let long = scheduler.schedule_deadline(Some(owner), Instant::now() + Duration::from_secs(60));
+        let long = scheduler.schedule_deadline(Some(owner), Instant::now() + Duration::from_secs(60), None);
         let (waiter, cancel) = create_task_state(None, None, scheduler.identity());
         let value = task_object(long);
         let awaited = resume_target(&value, scheduler.identity(), 0, Span::default()).unwrap();
@@ -3008,7 +3155,7 @@ mod resume_tests {
         assert_eq!(probe_resume(long), (1, false, false));
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
 
-        let earlier = scheduler.schedule_deadline(None, Instant::now());
+        let earlier = scheduler.schedule_deadline(None, Instant::now(), None);
         let limit = Instant::now() + TIMEOUT;
         while !probe_scope(earlier).2 {
             assert!(Instant::now() < limit, "earlier deadline did not preempt the far-future head");
@@ -3016,7 +3163,7 @@ mod resume_tests {
         }
         assert_eq!(probe_resume(earlier), (0, false, false));
         let due = Instant::now() + Duration::from_millis(40);
-        let later = scheduler.schedule_deadline(None, due);
+        let later = scheduler.schedule_deadline(None, due, None);
         while !probe_scope(later).2 {
             assert!(Instant::now() < limit, "a short positive timer never matured");
             std::thread::yield_now();
@@ -3043,7 +3190,7 @@ mod resume_tests {
     fn rejected_deadline_task_never_admits_timer_ticket_or_creates_reactor() {
         let scheduler = Scheduler::new(1, Arc::default());
         let parent = create_task_state(None, None, scheduler.identity()).0;
-        let failed = scheduler.reject_deadline(Some(parent), crate::ir::DeadlineFailure::OutOfRange);
+        let failed = scheduler.reject_deadline(Some(parent), crate::ir::DeadlineFailure::OutOfRange, None);
         assert!(scheduler.timers.get().is_none());
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
         assert_eq!(probe_resume(failed), (0, false, true));

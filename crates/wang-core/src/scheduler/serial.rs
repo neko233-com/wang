@@ -200,7 +200,11 @@ impl ResumeJob {
             };
             // Read the entire new layout before overwriting even one slot.
             let staged = snapshot.stage(&self, child, carry)?;
-            builtins::commit_serial_child(owner, &cancel, pool.identity(), |id, target| {
+            // The original frame admission spans both epochs. Reserve a
+            // distinct child outside the task gate; if the commit aborts
+            // this reservation rolls back after the lock is released.
+            let admission = self.reserve_child().ok()?;
+            let (id, target, flag) = builtins::commit_serial_child(owner, &cancel, pool.identity(), |id, target| {
                 let epoch = match &self.serial {
                     None if first_start => 1,
                     Some(old) if !first_start && old.spent(&self, a.await_id) => old.epoch + 1,
@@ -225,13 +229,14 @@ impl ResumeJob {
                 self.pc = to;
                 self.serial = Some(Box::new(lease)); // retire the terminal pin under the same gate
                 true
-            })
+            })?;
+            Some((id, target, flag, admission))
         })();
-        let Some((id, target, flag)) = committed else {
+        let Some((id, target, flag, admission)) = committed else {
             self.discard(!cancel.is_cancelled());
             return;
         };
-        let child = pool.prepare_resume(
+        let child = pool.prepare_member(
             program,
             module,
             name,
@@ -239,15 +244,18 @@ impl ResumeJob {
             std::array::from_fn(|_| None),
             id,
             flag,
+            admission,
         );
         // Even capacity failure owns a real child and a real publication.
         // Any cancellation after commit follows this same child link.
         builtins::register_resume(target, owner, self);
-        if let Some(child) = child {
-            child.begin();
-        } else {
-            builtins::task_mark_failed(id);
-            builtins::task_finish(id);
+        match child {
+            Ok(child) => child.begin(),
+            Err(guard) => {
+                builtins::task_mark_failed(id);
+                builtins::task_finish(id);
+                drop(guard);
+            }
         }
     }
 }

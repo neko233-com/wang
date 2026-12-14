@@ -497,6 +497,7 @@ impl<H: Host> Vm<H> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|message| RuntimeError::new(module, span, message))?;
         let pool = self.ensure_scheduler();
+        self.require_unowned_typed_site(module, span)?;
         let new_task = || builtins::create_task_state(None, None, pool.identity());
         let (id, flag, permit) = if parent {
             let root = self.select_root.as_mut().ok_or_else(invalid)?;
@@ -616,6 +617,7 @@ impl<H: Host> Vm<H> {
             flag,
             false,
             Some(permit),
+            None,
         ) {
             return Err(RuntimeError::new(
                 module,

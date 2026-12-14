@@ -353,6 +353,7 @@ impl<H: Host> Vm<H> {
             .map_err(|message| RuntimeError::new(module, span, message))?;
         let pool = self.ensure_scheduler();
         let key = format!("m{}::{}", function.module, function.name);
+        self.require_unowned_typed_site(module, span)?;
         let (id, flag, permit) = if let Some(sender) = sender {
             let gate = sender.observers.handles[2];
             if key != f.sibling_key()
@@ -464,6 +465,7 @@ impl<H: Host> Vm<H> {
             flag,
             false,
             Some(permit),
+            None,
         ) {
             return Err(RuntimeError::new(
                 module,

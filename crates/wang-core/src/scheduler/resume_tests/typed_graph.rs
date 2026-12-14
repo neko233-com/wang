@@ -87,6 +87,7 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         None,
         pending,
         None,
+        None,
     );
     let mut done = [false; 4];
     let mut live_ticket = None;
@@ -1021,7 +1022,7 @@ fn p01_unit_graph_timer_claims_only_the_actual_external_terminal() {
             // A real range failure propagates the state, not a deadline
             // failure code, to the owning ordinary task.
             let parent = create_task_state(None, None, pool.identity()).0;
-            let child = pool.produce_deadline(Some(parent), 60001);
+            let child = pool.produce_deadline(Some(parent), 60001, None);
             task_finish(parent);
             assert_eq!(probe_resume(parent), (0, false, true));
             assert_eq!((code(child), code(parent)), (1, 0));
@@ -1049,7 +1050,7 @@ fn p01_unit_graph_timer_aborts_only_unclaimed_production_on_error_or_swap() {
         let mut vm = Vm::new(crate::host::BufferHost::new());
         vm.attach_scheduler(pool.clone());
         vm.load(p.clone(), false).unwrap();
-        let unrelated = pool.produce_deadline(None, 60000);
+        let unrelated = pool.produce_deadline(None, 60000, None);
         let pending = vm.probe_timer_call(worker, false, None).unwrap();
         assert!(vm.probe_timer_call(worker, false, Some(unrelated)).is_err());
         assert_eq!(probe_resume(unrelated), (0, false, false));
@@ -1253,7 +1254,7 @@ fn p01_unit_graph_scoped_deadline_owns_only_its_reported_activation() {
         let effects = make();
         let owner = Arc::new(Mutex::new(Shared::Int(233)));
         let run = |vm: &mut Vm<_>, site| vm.probe_deadline_scope(site, &owner, &effects, &report);
-        let other = pool.produce_deadline(None, 60000);
+        let other = pool.produce_deadline(None, 60000, None);
         let service = run(&mut vm, s.service()).unwrap();
         let parent = run(&mut vm, s.launch()).unwrap();
         if mode == "lost" {

@@ -393,6 +393,7 @@ impl<H: Host> Vm<H> {
             .map(|v| SendValue::from_value(v).map_err(|_| invalid()))
             .collect::<Result<Vec<_>, _>>()?;
         let pool = self.scheduler.clone().ok_or_else(invalid)?;
+        self.require_unowned_typed_site(module, span)?;
         let (id, cancel) = builtins::create_task_state(None, None, pool.identity());
         let task = builtins::task_object(id);
         let flight = Arc::new(Flight {
@@ -421,6 +422,7 @@ impl<H: Host> Vm<H> {
             cancel,
             false,
             Some(permit),
+            None,
         ) {
             return Err(RuntimeError::new(
                 module,

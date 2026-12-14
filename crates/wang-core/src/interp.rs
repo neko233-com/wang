@@ -403,6 +403,43 @@ impl ResumePermit {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntrySite {
+    Host,
+    #[cfg(not(target_arch = "wasm32"))]
+    HttpCallback,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum HttpCallbackResult {
+    Respond(Result<Value, Vec<Diagnostic>>),
+    Stop,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FailedRequest {
+    owner: Arc<crate::scheduler::RootInvocation>,
+    until: std::time::Instant,
+    // Some until the enclosing root takes the original diagnostics. A
+    // late retirement cannot restart the failed listener during unwinding.
+    diagnostics: Option<Vec<Diagnostic>>,
+}
+
+// Scoped to one mutable VM borrow. Restoring the dynamic marker never waits
+// or runs scheduler callbacks. Recoverable errors are handled outside Drop.
+#[cfg(not(target_arch = "wasm32"))]
+struct RootLease<'a, H: Host> {
+    vm: &'a mut Vm<H>,
+    previous: Option<Arc<crate::scheduler::RootInvocation>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: Host> Drop for RootLease<'_, H> {
+    fn drop(&mut self) {
+        self.vm.root_owner = self.previous.take();
+    }
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -462,6 +499,14 @@ pub struct Vm<H: Host> {
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
     #[cfg(not(target_arch = "wasm32"))]
     scheduler: Option<Arc<crate::scheduler::Scheduler>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    root_owner: Option<Arc<crate::scheduler::RootInvocation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_root: Option<Arc<crate::scheduler::RootInvocation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_request: Option<FailedRequest>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) root_budget: Option<std::time::Duration>,
     #[cfg(not(target_arch = "wasm32"))]
     in_worker: bool,
     #[cfg(target_arch = "wasm32")]
@@ -543,6 +588,14 @@ impl<H: Host> Vm<H> {
             #[cfg(not(target_arch = "wasm32"))]
             scheduler: None,
             #[cfg(not(target_arch = "wasm32"))]
+            root_owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_request: None,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            root_budget: None,
+            #[cfg(not(target_arch = "wasm32"))]
             in_worker: false,
             #[cfg(target_arch = "wasm32")]
             coroutines: VecDeque::new(),
@@ -573,6 +626,12 @@ impl<H: Host> Vm<H> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_worker(&mut self) {
         self.in_worker = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn inherit_root(&mut self, owner: Arc<crate::scheduler::RootInvocation>) {
+        debug_assert!(self.in_worker && self.root_owner.is_none());
+        self.root_owner = Some(owner);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1165,6 +1224,8 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_root_reuse()?;
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -1230,6 +1291,11 @@ impl<H: Host> Vm<H> {
                 )]);
             }
         }
+        // An ordinary worker may run initializers while bootstrapping.
+        // Its owner was installed before load; an unrelated earlier cold
+        // load with no owner is intentionally outside this trial.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_owned_graph(&project)?;
         // Stage the complete schema before installing any part of it. Module
         // indices can change when an import is added or reordered.
         let mut globals = HashMap::new();
@@ -1333,6 +1399,9 @@ impl<H: Host> Vm<H> {
         if let Some(sink) = &self.analysis {
             sink.set_heap(crate::value::heap_live_count());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = self.run_invocation();
+        #[cfg(target_arch = "wasm32")]
         let result = self.run_inner();
         if let Some(sink) = &self.analysis {
             let elapsed_ms = self
@@ -1368,6 +1437,144 @@ impl<H: Host> Vm<H> {
         result
     }
 
+    // Decide on the checked graph *before* an ordinary launch at the
+    // beginning of an unsupported driver can publish anything. Only the
+    // direct int32-child consumer (one or two sites) has joint proof.
+    // Legacy resumables and programs with no installed owner keep their
+    // own gates; this never authorizes new source or crosses schedulers.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn check_owned_graph(&self, p: &CheckedProject) -> Result<(), Vec<Diagnostic>> {
+        if self.root_owner.is_none() || !crate::ir::TYPED_ASYNC_ENABLED {
+            return Ok(());
+        }
+        if !p.async_scopes.is_empty()
+            || p.async_select_scope.is_some()
+            || p.async_scheduled.is_some()
+            || p.async_drain.is_some()
+            || p.async_failure.is_some()
+            || p.async_ancestor.is_some()
+            || !p.async_timer_observers.is_empty()
+            || p.async_local_deadline.is_some()
+            || p.resumable_tasks.values().any(|plan| {
+                plan.unit_await.is_some()
+                    || (plan.child_start.is_some()
+                        && (self.in_http_request() || !matches!(plan.sites.len(), 1 | 2)))
+            })
+        {
+            return Err(vec![Diagnostic::error_code(
+                None, Span::default(), "E_VM_ROOT_ROLE",
+                "typed role not proven for this root invocation",
+            )]);
+        }
+        Ok(())
+    }
+
+    // Private trial for host entry only. Depth alone is insufficient:
+    // a detached worker and a callback from a cold initializer can be at 0.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn entry_budget(&self, site: EntrySite) -> Option<std::time::Duration> {
+        if site != EntrySite::Host || self.in_worker || self.root_owner.is_some()
+            || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle
+        {
+            return None;
+        }
+        self.trial_budget()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn trial_budget(&self) -> Option<std::time::Duration> {
+        let budget = (option_env!("WANG_VM_ROOT_QUIESCENCE") == Some("1"))
+            .then_some(std::time::Duration::from_secs(5));
+        #[cfg(test)]
+        let budget = self.root_budget.or(budget);
+        budget
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        self.check_root_reuse()?;
+        let Some(budget) = self.entry_budget(EntrySite::Host) else { return self.run_inner() };
+        // The internal reload sentinel is consumed by run_inner, not here.
+        self.with_root(budget, Self::run_inner)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn probe_host_scope<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, Vec<Diagnostic>>,
+    ) -> Result<T, Vec<Diagnostic>> {
+        self.check_root_reuse()?;
+        let budget = self.entry_budget(EntrySite::Host).expect("trial host entry");
+        let result = self.with_root(budget, run);
+        if let Some(request) = &self.failed_request {
+            let outer = self.failed_root.as_ref().expect("enclosing owner retained");
+            assert!(!Arc::ptr_eq(&request.owner, outer));
+            assert_eq!(request.owner.close_deadline(), Some(request.until));
+            assert_eq!(outer.close_deadline(), Some(request.until));
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_owner<T>(
+        &mut self,
+        owner: Arc<crate::scheduler::RootInvocation>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.root_owner.replace(owner);
+        let lease = RootLease { vm: self, previous };
+        run(&mut *lease.vm)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_root<T>(
+        &mut self,
+        budget: std::time::Duration,
+        run: impl FnOnce(&mut Self) -> Result<T, Vec<Diagnostic>>,
+    ) -> Result<T, Vec<Diagnostic>> {
+        let owner = Arc::new(crate::scheduler::RootInvocation::default());
+        let mut result = self.with_owner(owner.clone(), run);
+        let mut carried = None;
+        if let Some(request) = &mut self.failed_request {
+            if let Some(original) = request.diagnostics.take() {
+                // Http.Serve propagated a stop signal, not a new primary error.
+                result = Err(original);
+                carried = Some(request.until);
+            }
+        }
+        if let Err(diagnostics) = &mut result {
+            let until = carried.unwrap_or_else(|| std::time::Instant::now() + budget);
+            let drained = owner.close_and_wait(until, self.scheduler.as_deref());
+            self.failed_root = Some(owner);
+            if !drained {
+                diagnostics.push(Diagnostic::error_plain(
+                    "root cleanup timed out; owned work has not retired",
+                ));
+            } else if let Err(more) = self.check_root_reuse() {
+                diagnostics.extend(more);
+            }
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_root_reuse(&mut self) -> Result<(), Vec<Diagnostic>> {
+        if self.failed_root.is_none() && self.failed_request.is_none() {
+            return Ok(());
+        }
+        if self.failed_request.as_ref().is_some_and(|r| r.diagnostics.is_some() || !r.owner.is_quiet())
+            || self.failed_root.as_ref().is_some_and(|owner| !owner.is_quiet())
+            || self.scheduler.as_ref().is_some_and(|s| !s.reusable_after_failure())
+        {
+            return Err(vec![Diagnostic::error_plain(
+                "VM reuse refused: previous root failure has unretired work or unverified services",
+            )]);
+        }
+        self.failed_request = None;
+        self.failed_root = None;
+        Ok(())
+    }
+
     // A checked library is a valid hosted project, not necessarily a runnable
     // application. Resolve without touching the host or installing a generation.
     fn run_entry(project: &CheckedProject) -> Result<&FnDef, Diagnostic> {
@@ -1395,6 +1602,8 @@ impl<H: Host> Vm<H> {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
             let f = Self::run_entry(&project).map_err(|error| vec![error])?;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.check_owned_graph(&project)?;
             let args = if f.params.is_empty() {
                 Vec::new()
             } else {
@@ -1427,6 +1636,11 @@ impl<H: Host> Vm<H> {
                     continue;
                 }
                 Err(err) => {
+                    // Keep the exact primary error before requesting cancellation.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.root_owner.is_some() {
+                        return Err(vec![err.diagnostic(&project)]);
+                    }
                     self.join_coroutines();
                     return Err(vec![err.diagnostic(&project)]);
                 }
@@ -1440,6 +1654,70 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        self.run_named(EntrySite::Host, module, name, args)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn in_http_request(&self) -> bool {
+        self.root_owner.as_ref().is_some_and(|owner| owner.is_request())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_http_callback(
+        &mut self,
+        module: usize,
+        handler: &str,
+        request: String,
+    ) -> HttpCallbackResult {
+        use HttpCallbackResult::{Respond, Stop};
+        if self.failed_request.is_some() {
+            return Stop;
+        }
+        let run = |vm: &mut Self| {
+            vm.run_named(EntrySite::HttpCallback, module, handler, vec![Value::str(request)])
+        };
+        // Only an active, non-worker host invocation can suspend its owner.
+        // Worker and initialization entry, and nested servers, are not
+        // supported request-isolation contexts in this trial.
+        let Some(budget) = self.trial_budget().filter(|_| {
+            self.root_owner.is_some() && !self.in_worker && !self.in_http_request()
+                && matches!(self.publication_phase, PublicationPhase::Idle | PublicationPhase::RestartableMain)
+        }) else {
+            return Respond(run(self));
+        };
+        let request = Arc::new(crate::scheduler::RootInvocation::request());
+        match self.with_owner(request.clone(), run) {
+            Ok(value) => {
+                request.finish_request();
+                Respond(Ok(value))
+            }
+            Err(mut diagnostics) => {
+                let until = std::time::Instant::now() + budget;
+                if request.close_and_wait(until, self.scheduler.as_deref()) {
+                    return Respond(Err(diagnostics));
+                }
+                diagnostics.push(Diagnostic::error_plain(
+                    "HTTP request cleanup timed out; stopping server before another request",
+                ));
+                self.failed_request = Some(FailedRequest {
+                    owner: request,
+                    until,
+                    diagnostics: Some(diagnostics),
+                });
+                Stop
+            }
+        }
+    }
+
+    fn run_named(
+        &mut self,
+        _site: EntrySite,
+        module: usize,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_root_reuse()?;
         let Some(project) = self.project.clone() else {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
@@ -1448,6 +1726,27 @@ impl<H: Host> Vm<H> {
         {
             return Err(vec![Diagnostic::error_plain("named payload enum signatures require a checked Wang source call")]);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.root_owner.is_some() {
+                self.check_owned_graph(&project)?;
+                // Inherited worker or nested call. Only the installer of
+                // the current owner may drain it or close its admission.
+                return self.call_function(module, name, args, Span::default())
+                    .map_err(|err| vec![err.diagnostic(&project)]);
+            }
+            if let Some(budget) = self.entry_budget(_site) {
+                return self.with_root(budget, |vm| {
+                    vm.check_owned_graph(&project)?;
+                    let value = vm.call_function(module, name, args, Span::default())
+                        .map_err(|err| vec![err.diagnostic(&project)])?;
+                    vm.join_coroutines();
+                    Ok(value)
+                });
+            }
+        }
+        // Disabled trial, initialization, detached workers and Wasm retain
+        // their original return and drain rules.
         match self.call_function(module, name, args, Span::default()) {
             Ok(value) => {
                 self.join_coroutines();
@@ -2055,6 +2354,13 @@ impl<H: Host> Vm<H> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.in_http_request() {
+            // Includes inherited request workers. Do not let untracked
+            // work escape a request or change detached semantics elsewhere.
+            return Err(RuntimeError::new(module, span,
+                "detached work is unsupported in an isolated HTTP request"));
+        }
         let resolution = self.resolution(call.id);
         let plan = Call::lower(call, &resolution).ok_or_else(|| {
             RuntimeError::new(module, span, "`wang func` expects a checked function call")
@@ -2112,6 +2418,29 @@ impl<H: Host> Vm<H> {
         }).clone()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reserve_root_admission(
+        &self,
+        module: usize,
+        span: Span,
+    ) -> Result<Option<crate::scheduler::Admission>, RuntimeError> {
+        // Before creating a task, linking a scoped child or dispatching.
+        self.root_owner.as_ref().map(|owner| {
+            owner.reserve().ok_or_else(|| RuntimeError::new(module, span, "root admission closed"))
+        }).transpose()
+    }
+
+    // Private combined trial: only a checked main -> child-i32 consumer
+    // has a typed root proof. Never submit a specialised unowned job as
+    // a fallback when an invocation is installed, even before it closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn require_unowned_typed_site(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
+        if self.root_owner.is_some() {
+            return Err(RuntimeError::new(module, span, "typed role not proven for this root invocation"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn launch_deadline(
         &mut self,
         module: usize,
@@ -2121,8 +2450,9 @@ impl<H: Host> Vm<H> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
+            let admission = self.reserve_root_admission(module, span)?;
             let scheduler = self.ensure_scheduler();
-            let task = scheduler.produce_deadline(self.current_task, delay);
+            let task = scheduler.produce_deadline(self.current_task, delay, admission);
             Ok(crate::builtins::task_object(task))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -2189,6 +2519,11 @@ impl<H: Host> Vm<H> {
             } else if plan.child_start.is_some() || plan.unit_await.is_some() {
                 return Err(RuntimeError::new(module, span, "typed async consumer requires a direct call"));
             }
+            if direct.is_some() && (plan.child_start.is_none() || self.in_worker
+                || self.current_task.is_some() || self.call_depth != 1 || self.in_http_request())
+            {
+                self.require_unowned_typed_site(module, span)?;
+            }
             let starts = plan.deadline_start.is_some() || plan.child_start.is_some();
             // Captured awaits cannot select another scheduler. A checked start
             // instead owns the producer and may initialize its first scheduler.
@@ -2227,6 +2562,7 @@ impl<H: Host> Vm<H> {
             let awaited = if starts { None } else {
                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
             };
+            let admission = self.reserve_root_admission(module, span)?;
             let drain = crate::ir::TYPED_ASYNC_ENABLED.then(|| typed_drain::NestedEdge::lookup(&program, &key)).flatten();
             let grant = match drain {
                 None if crate::ir::TYPED_ASYNC_ENABLED && program.async_local_deadline_for(&key)
@@ -2269,6 +2605,7 @@ impl<H: Host> Vm<H> {
             let scoped_deadline = matches!(grant, Some(ResumePermit::Deadline(_)));
             let id = scheduler.admit_resume(
                 program, target.module, target.name.clone(), slots, targets, self.current_task, awaited, grant,
+                admission,
             );
             if scoped_deadline {
                 self.deadline_registered(id);
@@ -2349,6 +2686,8 @@ impl<H: Host> Vm<H> {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
+            if site.is_some() { self.require_unowned_typed_site(module, span)?; }
+            let admission = self.reserve_root_admission(module, span)?;
             let scheduler = self.ensure_scheduler();
             let proof = if crate::ir::TYPED_ASYNC_ENABLED {
                 let key = format!("m{}::{}", target.module, target.name);
@@ -2402,6 +2741,7 @@ impl<H: Host> Vm<H> {
                 flag,
                 fallible,
                 permit.map(JobPermit::Observer),
+                admission,
             );
             if !accepted && site.is_some() {
                 return Err(RuntimeError::new(module, span, "could not dispatch scoped parent"));
