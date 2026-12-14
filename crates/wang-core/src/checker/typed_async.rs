@@ -439,6 +439,23 @@ fn prove_unit(
     f: &FnDef,
     body: &[Stmt],
 ) -> Result<ContinuationPlan, String> {
+    // A suspending branch is not a linear pair: the two arm waits
+    // occupy distinct lexical regions and only one is ever executed.
+    let waits = |arm: &Block| arm.stmts.iter().any(|s|
+        matches!(s, Stmt::Let { init, .. } if matches!(init.kind, ExprKind::Await(_))));
+    for (index, statement) in body.iter().enumerate() {
+        let Stmt::If { then_block, else_block, .. } = statement else { continue };
+        if !waits(then_block) && !else_block.as_ref().is_some_and(waits) {
+            continue;
+        }
+        let other = else_block.as_ref().ok_or("a Unit selection requires both arms")?;
+        return ContinuationPlan::for_unit_select(project, f, [
+            prove_unit_pair(project, f, body)?,
+            prove_unit_pair(project, f, &then_block.stmts)?,
+            prove_unit_pair(project, f, &other.stmts)?,
+            prove_unit_pair(project, f, &body[index + 1..])?,
+        ]);
+    }
     let mut pairs = Vec::new();
     for (ordinal, statement) in body.iter().enumerate() {
         if matches!(statement, Stmt::Let {init,..} if matches!(init.kind,ExprKind::Await(_))) {

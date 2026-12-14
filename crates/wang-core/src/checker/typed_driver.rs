@@ -47,6 +47,81 @@ fn private_driver(f: &FnDef) -> bool {
         && f.take_params.is_empty()
 }
 
+// Only the four-Task selection may be bound by main itself. The retained
+// variant's launch is unique to a private (bool,int) driver. This separate
+// obligation never blesses another shape with a two-parameter signature.
+fn select_owner<'a>(
+    project: &'a CheckedProject,
+    worker: &FnDef,
+    plan: &crate::ir::ContinuationPlan,
+) -> Option<(ExprId, Option<&'a FnDef>)> {
+    let mut starts = project
+        .async_starts
+        .iter()
+        .filter(|(_, s)| s.target == worker.key);
+    let (&id, launch) = starts.next()?;
+    let unit = plan.unit_await.as_ref()?;
+    if starts.next().is_some()
+        || !unit.matches(project, worker, plan)
+        || launch.result != crate::ir::AsyncOutput::Unit
+        || worker.module != project.entry
+    {
+        return None;
+    }
+    let owned = matches!(plan.slots.last(), Some(crate::ir::ResumeSlot::RetainedArc));
+    let main = project.main_key()?;
+    let mut bindings = project.functions.values().filter_map(|f| {
+        let body = f.body.as_ref()?;
+        body.stmts.iter().find_map(|stmt| match stmt {
+            Stmt::Let {
+                mutable: false,
+                ty: None,
+                init,
+                ..
+            } if init.id == id => Some((f, init)),
+            _ => None,
+        })
+    });
+    let (root, expr) = bindings.next()?;
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    if bindings.next().is_some()
+        || !matches!(&callee.kind,ExprKind::Ident(n) if n==&worker.name)
+        || root.module != project.entry
+        || root.is_async
+        || root.is_extern
+        || root.is_pub
+        || root.ret != Type::Void
+        || !root.annotations.is_empty()
+        || !root.type_params.is_empty()
+        || root.generic_instance.is_some()
+        || !root.mutable_params.is_empty()
+        || !root.take_params.is_empty()
+        || args.len() != worker.params.len()
+        || args.iter().zip(&worker.params).any(|(arg, (_, ty))| {
+            !matches!(arg.kind, ExprKind::Ident(_))
+                || !matches!(project.resolutions.get(arg.id as usize), Some(Res::None))
+                || project.types.get(arg.id as usize) != Some(ty)
+        })
+    {
+        return None;
+    }
+    if !owned {
+        return (root.key == main && root.params.is_empty()).then_some((id, None));
+    }
+    if root.key == main
+        || root.key != format!("m{}::{}", root.module, root.name)
+        || !matches!(
+            root.params.as_slice(),
+            [(_, Type::Bool), (_, Type::Int(IntTy::I64))]
+        )
+    {
+        return None;
+    }
+    Some((id, Some(root)))
+}
+
 impl Obligations {
     pub(super) fn prove(mut self, project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>> {
         let mut drains = project
@@ -100,7 +175,36 @@ impl Obligations {
                 ));
             }
         }
-        if self.starts.is_empty() && drains.peek().is_none() && drivers.is_empty() {
+        let mut select_starts = BTreeMap::new();
+        for (key, plan) in project
+            .resumable_tasks
+            .iter()
+            .filter(|(_, p)| p.is_unit_select())
+        {
+            let worker = &project.functions[key];
+            let Some((site, driver)) = select_owner(project, worker, plan) else {
+                return Err(error(
+                    worker.span,
+                    "a Unit selection needs one immutable root binding in its checked owner",
+                ));
+            };
+            if let Some(f) = driver {
+                if self.starts.remove(&site).is_none()
+                    || drivers.insert(f.key.clone(), BTreeSet::new()).is_some()
+                {
+                    return Err(error(
+                        f.span,
+                        "a retained selection needs its own private (bool,int) driver",
+                    ));
+                }
+            }
+            select_starts.insert(key.clone(), site);
+        }
+        if self.starts.is_empty()
+            && drains.peek().is_none()
+            && drivers.is_empty()
+            && select_starts.is_empty()
+        {
             return Ok(());
         }
         // A full-capacity observer deliberately discards its handle. The
@@ -189,6 +293,21 @@ impl Obligations {
                 return Err(error(
                     project.functions[&key].span,
                     "main owns a checked drain and cannot itself be called or passed as a value",
+                ));
+            }
+            if select_starts.get(&key).is_some_and(|&site| {
+                site != index as ExprId
+                    || !matches!(
+                        resolution,
+                        Res::Fn {
+                            is_extern: false,
+                            ..
+                        }
+                    )
+            }) {
+                return Err(error(
+                    project.functions[&key].span,
+                    "a Unit selection cannot escape its unique checked start",
                 ));
             }
             let Some(calls) = drivers.get_mut(&key) else {
