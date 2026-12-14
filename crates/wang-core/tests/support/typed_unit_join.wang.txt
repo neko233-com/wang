@@ -1,0 +1,124 @@
+fn gate_worker(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn target_fails() {
+    Panic("resumable-target-failure");
+}
+
+fn division(denominator: int) -> int {
+    return 81 / denominator;
+}
+
+async fn waiter(target: Task, out: Channel<int>, shared: Arc<int>, marker: int) {
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if completed {
+        out.TrySend(shared.Get() + marker);
+    } else {
+        out.TrySend(3);
+    }
+}
+
+async fn static_waiter(target: Task, out: Channel<int>) {
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if completed {
+        out.TrySend(5);
+    } else {
+        out.TrySend(7);
+    }
+}
+
+async fn alias_waiter(target: Task, out: Channel<int>, shared: Arc<int>, divisor: int) {
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let keep = shared.Clone();
+    if completed {
+        let value = division(divisor);
+        out.TrySend(keep.Get() + value);
+    }
+}
+
+async fn scalar_waiter(target: Task, out: Channel<int>, value: float32, enabled: bool) {
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if completed && enabled {
+        out.TrySend(value as int);
+    }
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let out: Channel<int> = Channel.Create(8);
+    let shared = Arc.New(37);
+    let base = shared.StrongCount();
+    let target = Task.Launch(gate_worker, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let pending = waiter(target, out, shared, 5);
+    let discarded = waiter(target, out, shared, 99);
+    let chained = static_waiter(pending, out);
+    Assert(!pending.IsDone());
+    Assert(!chained.IsDone());
+    AssertEq(shared.StrongCount(), base + 2);
+    Assert(discarded.Cancel());
+    Assert(!discarded.Join());
+    Assert(discarded.IsCancelled());
+    Assert(!discarded.IsFailed());
+    AssertEq(shared.StrongCount(), base + 1);
+    gate.Send(1);
+    Assert(target.Join());
+    Assert(pending.Join());
+    Assert(chained.Join());
+    Io.Println(out.Receive());
+    Io.Println(out.Receive());
+    AssertEq(shared.StrongCount(), base);
+
+    let ready_waiter = static_waiter(target, out);
+    Assert(ready_waiter.Join());
+    Io.Println(out.Receive());
+
+    let cancelled = Task.Launch(gate_worker, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let observes_cancel = waiter(cancelled, out, shared, 15);
+    Assert(cancelled.Cancel());
+    Assert(!cancelled.Join());
+    Assert(observes_cancel.Join());
+    Io.Println(out.Receive());
+
+    let failed = Task.LaunchFallible(target_fails);
+    Assert(!failed.Join());
+    Assert(failed.IsFailed());
+    let observes_failure = static_waiter(failed, out);
+    Assert(observes_failure.Join());
+    Io.Println(out.Receive());
+
+    let numbers = alias_waiter(target, out, shared, 0);
+    Assert(!numbers.Join());
+    Assert(numbers.IsFailed());
+    Assert(!numbers.IsCancelled());
+    AssertEq(shared.StrongCount(), base);
+    AssertEq(out.Len(), 0);
+    let scalar = scalar_waiter(target, out, 13.75, true);
+    Assert(scalar.Join());
+    Io.Println(out.Receive());
+    Io.Println("resumed-and-clean");
+}

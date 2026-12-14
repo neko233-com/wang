@@ -1,0 +1,48 @@
+fn gate_worker(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+async fn dormant(target: Task, shared: Arc<int>) {
+    let result = await target;
+    let completed = match (result) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    Io.Println("unexpected resume");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let entries: Channel<Task> = Channel.Create(128);
+    let shared = Arc.New(41);
+    let baseline = shared.StrongCount();
+    let target = Task.Launch(gate_worker, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    Io.Println("baseline");
+    while !Fs.Exists("resume-stage-one") {
+        Time.SleepMs(2);
+    }
+    for i in 0..128 {
+        let frame = dormant(target, shared);
+        Assert(!frame.IsDone());
+        entries.Send(frame);
+    }
+    AssertEq(shared.StrongCount(), baseline + 128);
+    Io.Println("dormant");
+    while !Fs.Exists("resume-stage-two") {
+        Time.SleepMs(2);
+    }
+    for i in 0..128 {
+        let frame = entries.Receive();
+        Assert(frame.Cancel());
+        Assert(frame.IsCancelled());
+        Assert(!frame.Join());
+    }
+    AssertEq(shared.StrongCount(), baseline);
+    gate.Send(1);
+    Assert(target.Join());
+    Io.Println("released");
+}

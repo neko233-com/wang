@@ -4,7 +4,7 @@
 use super::*;
 use crate::ir::{
     AsyncOutput, AsyncStart, Call, CallTarget, ChildStart, ContinuationPlan, Inputs, MatchPlan,
-    PatternPlan, PayloadCase, ResumeSlot, TaskOutcomeCase,
+    PatternPlan, PayloadCase, ResumeSlot, TaskOutcomeCase, UnitAwait,
 };
 
 const CODE: &str = "E_ASYNC_UNPROVEN";
@@ -45,8 +45,15 @@ impl Checker {
         let Some(worker) = self.functions.get(&key).filter(|f| f.is_async) else {
             return actual;
         };
+        // Only a plain main owns the root-drain obligation here. Dropping
+        // the returned observer handle does not detach the scheduled work.
+        let captured = matches!(worker.params.first(), Some((_, Type::Task)));
+        let discard = context == ExprContext::AsyncDiscard
+            && self.async_entry
+            && captured
+            && worker.ret == Type::Void;
         if self.in_global_init
-            || context != ExprContext::AsyncBinding
+            || (context != ExprContext::AsyncBinding && !discard)
             || *module != self.current_module
             || self
                 .allowed
@@ -56,19 +63,19 @@ impl Checker {
             || self.lookup_global(*module, name).is_some()
             || !matches!(&expr.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == name))
         {
-            return self.reject_async(expr.span, "an ordinary async start needs Task capability and a private, unshadowed direct call in an inferred immutable binding");
+            return self.reject_async(expr.span, "an ordinary async start needs Task capability and a private, unshadowed direct binding (only a captured Unit observer may discard its handle in main)");
         }
-        if matches!(worker.params.first(), Some((_, Type::Task))) {
+        if captured {
             let ExprKind::Call { args, .. } = &expr.kind else {
                 unreachable!()
             };
             for arg in args {
-                if !matches!(&arg.kind, ExprKind::Ident(n) if self.is_local(n))
+                if matches!(&arg.kind, ExprKind::Ident(n) if !self.is_local(n))
                     || !ContinuationPlan::pure_capture(arg, &self.resolutions[arg.id as usize])
                 {
                     return self.reject_async(
                         arg.span,
-                        "a Unit observer accepts only existing local captures",
+                        "a Unit observer accepts only local captures or pure scalar literals",
                     );
                 }
             }
@@ -147,6 +154,7 @@ pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>>
         .map(|s| s.target.clone())
         .collect();
     let mut errors = Vec::new();
+    let mut unit_roots = Vec::new();
     for key in keys {
         let f = &project.functions[&key];
         if project.continuation(&key).is_some()
@@ -178,10 +186,18 @@ pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>>
         };
         match proof {
             Ok(plan) => {
-                // Closed forms only: scalar arithmetic or a terminal match
-                // followed by a bounded observation. No unchecked helper or
-                // partially initialized owned temporary on any return edge.
-                project.fallible_task_functions.insert(key.clone());
+                if let Some(unit) = plan.as_ref().and_then(|p| p.unit_await.as_ref()) {
+                    unit_roots.push(crate::scoped_failure::Root {
+                        module: f.module,
+                        span: f.span,
+                        target: key.clone(),
+                        resume_sites: vec![unit.await_id],
+                    });
+                } else {
+                    // The int32 pair still has two closed forms: scalar
+                    // arithmetic and one terminal match with observation.
+                    project.fallible_task_functions.insert(key.clone());
+                }
                 if let Some(plan) = plan {
                     project.resumable_tasks.insert(key, plan);
                 }
@@ -194,11 +210,14 @@ pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>>
             )),
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
+    if !errors.is_empty() {
+        return Err(errors);
     }
+    if !unit_roots.is_empty() {
+        let closure = crate::scoped_failure::check(project, unit_roots)?;
+        project.fallible_task_functions.extend(closure);
+    }
+    Ok(())
 }
 
 fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<ContinuationPlan>, String> {
@@ -327,10 +346,9 @@ fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<Continuation
     ContinuationPlan::for_typed_child(child, slots, wait, body.len()).map(Some)
 }
 
-/// Prove a one-shot, existing Task capture. The worker may only inspect the
-/// terminal and perform one nonblocking observation. In particular, neither
-/// obtaining a second task nor evaluating a potentially trapping helper is
-/// possible on an unproved cleanup path.
+/// The first two instructions are the only suspension and its nominal
+/// projection. Do not special-case example names or tail statements here:
+/// scoped_failure checks the whole tail and any reachable synchronous helper.
 fn prove_unit(
     project: &CheckedProject,
     f: &FnDef,
@@ -347,19 +365,21 @@ fn prove_unit(
         mutable: false,
         init: matched,
         ..
-    }, tail] = body
+    }, ..] = body
     else {
-        return Err(
-            "a Unit observer requires one await, a terminal match and one observation".into(),
-        );
+        return Err("a Unit observer must start with one await and a terminal match".into());
     };
     if f.ret != Type::Void
+        || !UnitAwait::admits_captures(f)
         || outcome == result
         || f.params
             .iter()
             .any(|(name, _)| name == outcome || name == result)
     {
-        return Err("a Unit observer must return void and preserve its captured bindings".into());
+        return Err(
+            "expected a Task, a channel or integer Arc, and at most two checked value captures"
+                .into(),
+        );
     }
     let Res::Compute { op } = project.resolutions[wait.id as usize] else {
         return Err("missing checked Unit await".into());
@@ -367,80 +387,33 @@ fn prove_unit(
     let Inputs::AwaitUnit(operand) = op.bind(wait)? else {
         return Err("await the captured Task, not a status or Join result".into());
     };
-    let plan =
-        MatchPlan::checked(matched, &project.resolutions).ok_or("missing Unit outcome match")?;
+    let plan = UnitAwait::terminal_match(project, f.module, matched)
+        .ok_or("explicitly match the three nominal Unit cases without guards or payloads")?;
     if !local(project, plan.subject, outcome)
         || !matches!(&project.types[wait.id as usize], Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY)
     {
         return Err("match this Unit delivery directly".into());
     }
-
-    let int = Type::Int(IntTy::I64);
-    let (channel, owner, observe) = match (f.params.as_slice(), tail) {
-        ([(_,Type::Task),(channel,Type::Channel(ty))],Stmt::Expr(call))
-            if **ty == I32 && project.types[matched.id as usize] == I32 => (channel,None,call),
-        ([(_,Type::Task),(channel,Type::Channel(ty)),(owner,Type::Arc(payload))],
-            Stmt::If { cond, then_block, else_block: None, .. })
-            if **ty == int && **payload == int && project.types[matched.id as usize] == Type::Bool
-                && local(project,cond,result) => {
-            let [Stmt::Expr(call)] = then_block.stmts.as_slice() else {
-                return Err("a successful Unit observation allows one nonblocking send".into());
-            };
-            (channel,Some(owner),call)
-        }
-        _ => return Err("expected a captured Task and either a status channel or a guarded integer Arc observation".into()),
-    };
-    let mut mask = 0;
+    let projection = &project.types[matched.id as usize];
     for arm in plan.arms() {
-        let PatternPlan::PayloadCase(case, None) = arm.pattern else {
-            return Err(
-                "match all three Unit TaskOutcome cases explicitly without payloads".into(),
-            );
+        let literal = match projection {
+            Type::Bool => matches!(arm.result.kind, ExprKind::Bool(_)),
+            Type::Int(IntTy::I32) => scalar(project, arm.result, None, false),
+            _ => false,
         };
-        if arm.guard.is_some()
-            || case.enum_key() != TaskOutcomeCase::UNIT_KEY
-            || case.owner_module() != f.module
-            || mask & (1 << case.ordinal()) != 0
-            || if owner.is_some() {
-                !matches!(arm.result.kind, ExprKind::Bool(_))
-            } else {
-                !scalar(project, arm.result, None, false)
-            }
-        {
-            return Err(
-                "each Unit arm must choose a literal of the observation type without a guard"
-                    .into(),
-            );
+        if !literal {
+            return Err("each Unit arm must select a bool or int32 literal".into());
         }
-        mask |= 1 << case.ordinal();
     }
-    if mask != 0b111 {
-        return Err("missing terminal Unit outcome case".into());
-    }
-
-    let send = Call::lower(observe, &project.resolutions[observe.id as usize])
-        .ok_or("missing checked observation")?;
-    if !matches!(send.target, CallTarget::BuiltinMethod {name: "TrySend", receiver} if local(project,receiver,channel))
-    {
-        return Err("a Unit observer must TrySend to its captured channel".into());
-    }
-    let [value] = send.arguments() else {
-        return Err("expected one observed value".into());
-    };
-    if let Some(owner) = owner {
-        let get = Call::lower(value, &project.resolutions[value.id as usize])
-            .ok_or("expected the captured integer Arc value")?;
-        if !matches!(get.target, CallTarget::BuiltinMethod {name:"Get",receiver} if local(project,receiver,owner))
-            || !get.arguments().is_empty()
-        {
-            return Err(
-                "the guarded channel value must be read directly from the captured Arc".into(),
-            );
-        }
-    } else if !local(project, value, result) {
-        return Err("observe the matched int32 code directly".into());
-    }
-    ContinuationPlan::for_unit_await(project, f, wait, operand, body.len())
+    ContinuationPlan::for_unit_await(
+        project,
+        f,
+        wait,
+        operand,
+        matched,
+        plan.subject.id,
+        body.len(),
+    )
 }
 
 fn local(project: &CheckedProject, e: &Expr, name: &str) -> bool {

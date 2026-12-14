@@ -127,7 +127,7 @@ fn unit_rejects_forged_results_and_unproved_capture_or_exit_paths() {
         (OBSERVE,"let job = observe(target, out);","let job = Task.LaunchResumable(observe, target, out);",Some("E_TASK_RESUME_UNPROVEN")),
         (OBSERVE,"let job = observe(target, out);","let job = observe(target, out); let other = Task.LaunchResumable(observe, target, out);",Some("E_TASK_RESUME_UNPROVEN")),
         (OBSERVE,"out.TrySend(code);","out.Send(code);",Some("E_ASYNC_UNPROVEN")),
-        (RACE,"out.TrySend(shared.Get());","out.TrySend(1);",Some("E_ASYNC_UNPROVEN")),
+        (RACE,"out.TrySend(shared.Get());","out.TrySend(shared.Clone().Get());",Some("E_ASYNC_UNPROVEN")),
         (RACE,"waiter(target, out, shared);","waiter(target, out, shared.Clone());",Some("E_ASYNC_UNPROVEN")),
     ] {
         let src = source.replace(old,new);
@@ -135,6 +135,125 @@ fn unit_rejects_forged_results_and_unproved_capture_or_exit_paths() {
         let errors = check(&src).unwrap_err();
         if let (true, Some(code)) = (TYPED_ASYNC_ENABLED, code) {
             assert!(errors.iter().any(|d| d.code.as_deref()==Some(code) && d.span.is_some()),"{new}: {errors:?}");
+        }
+    }
+}
+
+const JOIN: &str = include_str!("support/typed_unit_join.wang.txt");
+const WORKERS: &str = include_str!("support/typed_unit_workers.wang.txt");
+const LIMIT: &str = include_str!("support/typed_unit_limit_drain.wang.txt");
+
+fn check_matrix(source: &str, expected: &[(&str, &[ResumeSlot], usize)]) {
+    let result = check(source);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(
+            result.is_err(),
+            "the legacy compiler must not accept migrated source"
+        );
+        return;
+    }
+    let p = result.unwrap();
+    let starts = (0..p.resolutions.len() as ExprId)
+        .filter_map(|id| p.async_start(id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        starts.len(),
+        expected.iter().map(|row| row.2).sum::<usize>()
+    );
+    for &(name, slots, count) in expected {
+        let key = format!("m{}::{name}", p.entry);
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|s| s.target == key && s.result == AsyncOutput::Unit)
+                .count(),
+            count
+        );
+        let plan = p.continuation(&key).unwrap();
+        assert_eq!(plan.slots, slots);
+        assert_eq!(plan.packed_targets(), 1 << 16);
+        assert_eq!(plan.packed_edges(), 0);
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(&p, &p.functions[&key], plan));
+    }
+    if source == JOIN {
+        // Propagating the failure bit through the arithmetic helper is needed
+        // for the cloned Arc to be cleaned on the divide-by-zero edge.
+        assert!(p.may_unwind_fallible_task(&format!("m{}::division", p.entry)));
+    }
+}
+
+#[test]
+fn single_site_capture_matrix_includes_drain_only_starts_and_fallible_helpers() {
+    use ResumeSlot::*;
+    check_matrix(WORKERS, &[("dormant", &[Task, RetainedArc], 1)]);
+    check_matrix(
+        LIMIT,
+        &[("dropped_handle", &[Task, RetainedArc, Scalar], 3)],
+    );
+    check_matrix(
+        JOIN,
+        &[
+            ("waiter", &[Task, Channel, RetainedArc, Scalar], 3),
+            ("static_waiter", &[Task, Channel], 3),
+            ("alias_waiter", &[Task, Channel, RetainedArc, Scalar], 1),
+            ("scalar_waiter", &[Task, Channel, Scalar, Scalar], 1),
+        ],
+    );
+    let literal = RACE.replace("out.TrySend(shared.Get());", "out.TrySend(1);");
+    check_matrix(&literal, &[("waiter", &[Task, Channel, RetainedArc], 1)]);
+}
+
+#[test]
+fn unit_closure_walks_helpers_and_branches_and_rejects_a_second_target_or_escaped_outcome() {
+    let nested = format!(
+        "async fn old(t:Task) {{ let ok=await t.Join(); }}\n{}",
+        OBSERVE.replace(
+            "out.TrySend(code);",
+            "Task.LaunchResumable(old, target); out.TrySend(code);"
+        )
+    );
+    let outside = format!("{OBSERVE}\nfn other(t:Task, out:Channel<int32>) {{ observe(t,out); }}");
+    let second = OBSERVE
+        .replace(
+            "observe(target:Task, out:Channel<int32>)",
+            "observe(target:Task, out:Channel<int32>, other:Task)",
+        )
+        .replace("observe(target, out);", "observe(target, out, target);");
+    let unbounded = JOIN
+        .replace(
+            "value: float32, enabled: bool",
+            "value: float32, enabled: bool, extra: int",
+        )
+        .replace("13.75, true);", "13.75, true, 0);");
+    for source in [
+        nested,
+        outside,
+        second,
+        unbounded,
+        JOIN.replace(
+            "return 81 / denominator;",
+            "Time.SleepMs(1); return 81 / denominator;",
+        ),
+        JOIN.replace("out.TrySend(7);", "out.Send(7);"),
+        JOIN.replace("out.TrySend(5);", "let leaked = result; out.TrySend(5);"),
+        JOIN.replace(
+            "out.TrySend(3);",
+            "let ignored = await target; out.TrySend(3);",
+        ),
+        LIMIT.replace("target, owner, 2);", "target, owner, 1 + 1);"),
+    ] {
+        let errors = check(&source).unwrap_err();
+        if TYPED_ASYNC_ENABLED {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN") && e.span.is_some()),
+                "{errors:?}"
+            );
         }
     }
 }
