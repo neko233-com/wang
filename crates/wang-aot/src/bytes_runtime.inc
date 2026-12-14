@@ -98,10 +98,8 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
     }
     case 7: return (intptr_t)t_wstr_new(buf->data, buf->len);
     case 8: {
-        TWangStr *out = t_wstr_new(0, buf->len / 2);
-        if (!out) BYTES_ERROR("bytes: allocation failed");
-        if (t_sys_hex_dec(buf->data, buf->len, (unsigned char *)out->data))
-            BYTES_ERROR("invalid hex data");
+        TWangStr *out = t_decode_crypto_hex(buf);
+        if (!out) BYTES_ERROR("crypto.hex_decode_bytes: invalid hex data");
         return (intptr_t)out;
     }
     case 9: return a; /* whole-buffer view */
