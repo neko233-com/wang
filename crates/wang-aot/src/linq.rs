@@ -5,7 +5,7 @@ use super::*;
 fn indices(
     b: &mut FunctionBuilder,
     len: Value,
-    body: impl FnOnce(&mut FunctionBuilder, Value) -> Result<Option<Value>, String>,
+    body: impl FnOnce(&mut FunctionBuilder, Value, Block) -> Result<Option<Value>, String>,
 ) -> Result<(), String> {
     let header = b.create_block();
     let visit = b.create_block();
@@ -18,7 +18,7 @@ fn indices(
     let more = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
     b.ins().brif(more, visit, &[], done, &[]);
     b.switch_to_block(visit);
-    let stop = body(b, index)?;
+    let stop = body(b, index, done)?;
     let one = b.ins().iconst(types::I64, 1);
     let next = b.ins().iadd(index, one);
     if let Some(stop) = stop {
@@ -94,7 +94,7 @@ impl AotCompiler<'_> {
         let snapshot = self
             .call_runtime(b, self.runtime.ptr_alloc, &[size])
             .unwrap();
-        indices(b, len, |b, index| {
+        indices(b, len, |b, index, _| {
             let slot = self
                 .call_runtime(b, self.runtime.list_get, &[receiver, index])
                 .unwrap();
@@ -114,7 +114,7 @@ impl AotCompiler<'_> {
         let found = b.declare_var(types::I8);
         let no = b.ins().iconst(types::I8, 0);
         b.def_var(found, no);
-        indices(b, len, |b, index| {
+        indices(b, len, |b, index, done| {
             let offset = b.ins().imul(index, width);
             let address = b.ins().iadd(snapshot, offset);
             let slot = b
@@ -123,6 +123,16 @@ impl AotCompiler<'_> {
             let arg = self.coerce_sig_arg(b, slot, sig.params[0].value_type);
             let call = b.ins().call(callee, &[arg]);
             let result = b.inst_results(call)[0];
+            if self.test_mode {
+                // A failed callback must neither publish a placeholder nor run
+                // another callback. Leave via the common snapshot release;
+                // the enclosing call checks the case flag after this method.
+                let failed = self.call_runtime(b, self.runtime.test_failure_pending, &[])
+                    .ok_or("missing native query failure status")?;
+                let consume = b.create_block();
+                b.ins().brif(failed, done, &[], consume, &[]);
+                b.switch_to_block(consume);
+            }
             match name {
                 "Map" => {
                     let mapped = self.coerce_sig_arg(b, result, types::I64);
@@ -193,7 +203,7 @@ impl AotCompiler<'_> {
         let prefix = self.make_string(b, b"[")?;
         let separator = self.make_string(b, b", ")?;
         b.def_var(text, prefix);
-        indices(b, len, |b, index| {
+        indices(b, len, |b, index, _| {
             let comma = b.create_block();
             let item = b.create_block();
             let first = b.ins().icmp_imm_s(IntCC::Equal, index, 0);

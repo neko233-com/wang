@@ -2600,6 +2600,8 @@ static char wang_test_msg[1024];
 
 void wang_fail(const char *ptr, fs_size_t len) {
     if (wang_test_active) {
+        /* Keep the first cause, even when a C helper reports twice. */
+        if (wang_test_failed) return;
         fs_size_t n = len;
         if (n >= sizeof(wang_test_msg)) {
             n = sizeof(wang_test_msg) - 1;
@@ -2630,10 +2632,8 @@ void wang_fail(const char *ptr, fs_size_t len) {
 fs_i32 wang_test_run(const char *name, void (*fn)(void)) {
     fs_size_t nlen = wang_strlen(name);
 
-    wang_test_msg[0] = '\0';
-    wang_test_failed = 0;
-    wang_test_active = 1;
-    fn();
+    /* The generated harness opened this case before initializing globals. */
+    if (!wang_test_failed) fn();
     wang_test_active = 0;
 
     if (wang_test_failed) {
@@ -2973,6 +2973,8 @@ static char wang_test_msg[1024];
  */
 void wang_fail(const char *ptr, size_t len) {
     if (wang_test_active) {
+        /* Keep the first cause, even when a C helper reports twice. */
+        if (wang_test_failed) return;
         size_t n = len;
         if (n >= sizeof(wang_test_msg)) {
             n = sizeof(wang_test_msg) - 1;
@@ -2997,10 +2999,8 @@ void wang_fail(const char *ptr, size_t len) {
  * case passed, 1 when it recorded a failure.
  */
 int wang_test_run(const char *name, void (*fn)(void)) {
-    wang_test_msg[0] = '\0';
-    wang_test_failed = 0;
-    wang_test_active = 1;
-    fn();
+    /* The generated harness opened this case before initializing globals. */
+    if (!wang_test_failed) fn();
     wang_test_active = 0;
     if (wang_test_failed) {
         fprintf(stderr, "%s\n", wang_test_msg);
@@ -4232,6 +4232,24 @@ int64_t wang_now_ms(void) {
 #endif
 }
 #endif /* !defined(WANG_FREESTANDING) */
+
+/* Private native-test hooks, shared by hosted and freestanding images.
+ * Only the synchronous case stack takes this exit; worker delivery remains
+ * the scheduler's responsibility. Ordinary program code never polls it. */
+void wang_test_begin(void) {
+    wang_test_msg[0] = '\0';
+    wang_test_failed = 0;
+    wang_test_active = 1;
+}
+
+int wang_test_failure_pending(void) {
+    if (!wang_test_failed || !wang_test_active) return 0;
+#if defined(WANG_FREESTANDING)
+    return fs_cur_task() == 0;
+#else
+    return wang_current_task == NULL;
+#endif
+}
 
 
 

@@ -66,6 +66,7 @@ impl AotCompiler<'_> {
         builder.ins().brif(outside, fail, &[], read, &[]);
         builder.switch_to_block(fail);
         self.emit_fail(builder, PACKED_INDEX_ERROR)?;
+        self.emit_test_failure_check(builder, state)?;
         builder
             .ins()
             .trap(TrapCode::user(1).expect("valid trap code"));

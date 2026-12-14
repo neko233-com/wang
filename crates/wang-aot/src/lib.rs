@@ -45,6 +45,8 @@ mod linker;
 mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
+#[cfg(test)]
+mod native_case_tests;
 mod logging;
 mod ordinary_task;
 mod native_cache;
@@ -504,6 +506,8 @@ struct Runtime {
     now_us: RuntimeId,
     thread_id: RuntimeId,
     fail: RuntimeId,
+    test_begin: RuntimeId,
+    test_failure_pending: RuntimeId,
     test_run: RuntimeId,
     hex_encode: RuntimeId,
     hex_decode: RuntimeId,
@@ -741,6 +745,8 @@ impl Runtime {
             now_us: declare("wang_now_us", &[], &[types::I64])?,
             thread_id: declare("wang_thread_id", &[], &[types::I64])?,
             fail: declare("wang_fail", &[ptr, types::I64], &[])?,
+            test_begin: declare("wang_test_begin", &[], &[])?,
+            test_failure_pending: declare("wang_test_failure_pending", &[], &[types::I32])?,
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
             hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
             hex_decode: declare("wang_hex_decode", &[ptr], &[ptr])?,
@@ -914,6 +920,7 @@ struct FnState {
     drops: Vec<(Value, i64)>,
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
+    test_init_exit: Option<Block>,
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
@@ -932,6 +939,7 @@ impl FnState {
             drops: Vec::new(),
             loops: Vec::new(),
             cancel_block: None,
+            test_init_exit: None,
             fallible_task_frame: false,
             ready_await: None,
             packed_local: None,
@@ -1291,6 +1299,9 @@ impl<'a> AotCompiler<'a> {
         let defs: Vec<_> = self.program.globals_in_initialization_order()
             .filter(|g| self.global_slots.contains_key(&g.key)).collect();
         let mut state = FnState::new();
+        // A failed test initializer skips the rest of initialization and
+        // reaches the same case reporter. It is not a cancellable task frame.
+        state.test_init_exit = self.test_mode.then(|| builder.create_block());
         // Reset before evaluating initializers: an earlier initializer can read
         // the default of a later declaration, including in subsequent tests.
         for g in &defs {
@@ -1322,6 +1333,10 @@ impl<'a> AotCompiler<'a> {
             let value = self.coerce(builder, value, ct);
             let address = self.global_address(builder, &g.key)?;
             builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+        }
+        if let Some(done) = state.test_init_exit {
+            builder.ins().jump(done, &[]);
+            builder.switch_to_block(done);
         }
         Ok(())
     }
@@ -1534,6 +1549,7 @@ impl<'a> AotCompiler<'a> {
             // A direct checked caller is prohibited by the compiler. Defend
             // against accidental ordinary entry without emitting a blocking body.
             self.emit_fail(builder, "locally produced deadline worker is continuation-only")?;
+            self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
@@ -1741,6 +1757,7 @@ impl<'a> AotCompiler<'a> {
                 if matches!(self.runtime.mock_set, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some()) {
                     self.call_runtime(&mut builder, self.runtime.mock_clear, &[]);
                 }
+                self.call_runtime(&mut builder, self.runtime.test_begin, &[]);
                 self.init_globals(&mut builder)?;
                 let (func_id, _) = self
                     .funcs
@@ -2168,6 +2185,7 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(invalid, reject, &[], valid, &[]);
             builder.switch_to_block(reject);
             self.emit_fail(builder, "invalid resumable capture")?;
+            self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
             builder.switch_to_block(valid);
         }
@@ -2198,8 +2216,9 @@ impl<'a> AotCompiler<'a> {
             }
         }
         self.emit_fail(builder, "cannot register resumable Task")?;
-        // The regular fail hook exits or longjmps to the harness. Never allow
-        // a backend to use a zero handle if a future hook accidentally returns.
+        // The hook returns inside the harness. Unwind through the ownership
+        // edge, never allowing the rejected handle to reach a caller.
+        self.emit_test_failure_check(builder, state)?;
         builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         builder.switch_to_block(done);
         Ok(task)
@@ -2313,6 +2332,26 @@ impl<'a> AotCompiler<'a> {
             .call_runtime(builder, self.runtime.cancel_check, &[])
             .ok_or_else(|| "AOT cancel check returned no value".to_string())?;
         self.emit_task_exit_edge(builder, state, cancel_bb, flag);
+        Ok(())
+    }
+
+    // Case failure is separate from cancellation and checked worker failure.
+    // On the failed edge only, release the owners actually initialized at
+    // this program point. Never let an enclosing expression observe a failed
+    // callee's typed placeholder, or evaluate another argument after it.
+    fn emit_test_failure_check(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+    ) -> Result<(), String> {
+        if !self.test_mode {
+            return Ok(());
+        }
+        let exit = state.cancel_block.or(state.test_init_exit)
+            .ok_or("missing native test exit")?;
+        let flag = self.call_runtime(builder, self.runtime.test_failure_pending, &[])
+            .ok_or("missing native test failure status")?;
+        self.emit_task_exit_edge(builder, state, exit, flag);
         Ok(())
     }
 
@@ -2448,6 +2487,7 @@ impl<'a> AotCompiler<'a> {
                 let offset = builder.ins().iconst(types::I64, field as i64);
                 let slot = self.slot_from_value(builder, value, &store.ty);
                 self.call_runtime(builder, self.runtime.obj_set, &[object, offset, slot]);
+                self.emit_test_failure_check(builder, state)?;
             }
             Place::PackedRecord { declaration, layout, index } => {
                 let value = self.assignment_value(builder, state, store)?;
@@ -2466,6 +2506,7 @@ impl<'a> AotCompiler<'a> {
                 } else {
                     return Err(format!("AOT index write on non-list/array `{base_ty}`"));
                 }
+                self.emit_test_failure_check(builder, state)?;
             }
         }
         Ok(())
@@ -2509,9 +2550,11 @@ impl<'a> AotCompiler<'a> {
                     wang_core::ir::checked_result_temporary_call(program, operand)
                         .map_err(|_| "AOT Result.Try requires a checked temporary borrow")?
                 {
-                    self.emit_direct_call(
+                    let value = self.emit_direct_call(
                         builder, state, checked.call, checked.module, checked.name, &checked.owned,
-                    )?
+                    )?;
+                    self.emit_test_failure_check(builder, state)?;
+                    value
                 } else {
                     self.expr(builder, state, operand)?
                 };
@@ -2769,6 +2812,9 @@ impl<'a> AotCompiler<'a> {
         };
         let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
         let value = self.lower_expr(builder, state, expr, ty)?;
+        if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Index { .. }) {
+            self.emit_test_failure_check(builder, state)?;
+        }
         // Coercion to any or an erased generic can change the checked type
         // without changing the produced register. Never pass it to an i64 slot.
         simd::check_abi(builder, value, vector)?;
@@ -3370,6 +3416,7 @@ impl<'a> AotCompiler<'a> {
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), storage, 0);
                 let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
                 self.emit_task_failure_check(builder, state)?;
+                self.emit_test_failure_check(builder, state)?;
                 let key = format!("m{module}::{reader}");
                 let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked reader {key}"))?;
                 let callee = self.module.declare_func_in_func(*reader, builder.func);
@@ -4705,6 +4752,7 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(failed, reject, &[], done, &[]);
             builder.switch_to_block(reject);
             self.emit_fail(builder, "cannot observe the checked channel pair")?;
+            self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
             builder.switch_to_block(done);
             return Ok(result);
@@ -4779,6 +4827,7 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(failed, reject, &[], done, &[]);
             builder.switch_to_block(reject);
             self.emit_fail(builder, "cannot register deadline Task")?;
+            self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
             builder.switch_to_block(done);
             return Ok(task);
@@ -5298,8 +5347,8 @@ impl<'a> AotCompiler<'a> {
         let message = trap.message();
         self.emit_checked_task_failure(builder, state, message)?;
         self.emit_fail(builder, message)?;
-        // Standalone failure does not return. The current native test harness
-        // can return after recording failure; never execute a trapping op.
+        self.emit_test_failure_check(builder, state)?;
+        // A runtime hook must never fall through to the trapping operation.
         let fallback = zero_value(builder, result_type);
         builder.ins().jump(end, &[BlockArg::Value(fallback)]);
 

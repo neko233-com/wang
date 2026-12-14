@@ -1,9 +1,11 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[path = "support/fixture_process.rs"]
+mod fixture_process;
+
 use std::{
     fs,
     io::ErrorKind,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering},
@@ -35,13 +37,14 @@ impl Drop for Scratch {
 }
 
 fn run(path: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
-    Command::new(path.as_ref())
-        .current_dir(dir)
-        .creation_flags(0x0800_0000)
-        .env_remove("WANG_AOT_CC")
-        .args(args)
-        .output()
-        .unwrap()
+    fixture_process::run(
+        Command::new(path.as_ref())
+            .current_dir(dir)
+            .env("TMP", dir)
+            .env("TEMP", dir)
+            .env_remove("WANG_AOT_CC")
+            .args(args),
+    )
 }
 
 fn wang(dir: &Path, args: &[&str]) -> Output {
@@ -81,7 +84,7 @@ fn packed_float_lane_words_match_from_vm_to_fresh_win64_pe() {
 }
 
 #[test]
-fn bad_native_float_window_aborts_normal_execution_and_never_partially_writes() {
+fn bad_native_float_window_stops_the_case_and_preserves_the_next_case() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let fixture = r#"
@@ -103,6 +106,10 @@ fn bad_store() {
     } else {
         Io.Println("partial write detected");
     }
+}
+@test
+fn next_case() {
+    Io.Println("SIMD case recovered");
 }
 fn main() {
     bad_store();
@@ -126,8 +133,8 @@ fn main() {
         "{normal_log}"
     );
 
-    // The native harness's failure callback returns to the case. This observes
-    // the otherwise inaccessible destination after the rejected store.
+    // A rejected access must no longer execute the old post-failure probe.
+    // The AOT IR test checks the independent no-store property of that edge.
     let harness = wang(
         dir,
         &[
@@ -151,8 +158,11 @@ fn main() {
         "{case_log}"
     );
     assert!(
-        case_log.contains("invalid SIMD store left every byte intact"),
+        !case_log.contains("invalid SIMD store left every byte intact"),
         "{case_log}"
     );
     assert!(!case_log.contains("partial write detected"), "{case_log}");
+    assert!(case_log.contains("test bad_store ... FAILED"), "{case_log}");
+    assert!(case_log.contains("SIMD case recovered"), "{case_log}");
+    assert!(case_log.contains("test next_case ... ok"), "{case_log}");
 }
