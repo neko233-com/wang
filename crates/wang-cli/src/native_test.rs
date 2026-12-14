@@ -1,7 +1,12 @@
 //! One isolated AOT executable per test file. Compile and run at most -j
 //! files concurrently, then report them in stable discovery order.
+use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::process::Command;
+use std::time::Duration;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_job;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wang_core::testing::{self, TestOptions};
 
@@ -11,8 +16,9 @@ struct Report {
     failed: usize,
     unsupported: usize,
     attempted: usize,
-    stdout: String,
-    stderr: String,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    file_error: Option<String>,
 }
 
 fn scratch_dir() -> Result<PathBuf, String> {
@@ -81,12 +87,38 @@ fn check_results(stdout: &str, entries: &[(String, String)]) -> Result<(usize, u
     Ok((seen - failed, failed))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn checked_capture(
+    capture: &windows_job::Capture,
+    entries: &[(String, String)],
+) -> Result<(usize, usize), String> {
+    if !capture.issues.is_empty() {
+        return Err(capture.issues.join("; "));
+    }
+    let code = capture
+        .status
+        .and_then(|s| s.code())
+        .ok_or("missing native exit status")?;
+    let stdout = String::from_utf8_lossy(&capture.stdout);
+    if !stdout.ends_with('\n') && stdout.lines().last().and_then(result_row).is_some() {
+        return Err("unterminated native result row".into());
+    }
+    let (passed, failed) = check_results(&stdout, entries)?;
+    if code != (failed != 0) as i32 {
+        return Err(format!(
+            "exit code {code} disagrees with {failed} failed cases"
+        ));
+    }
+    Ok((passed, failed))
+}
+
 fn run_file(
     file: &Path,
     filter: Option<&str>,
     verbose: bool,
     options: TestOptions<'_>,
     runtime: &wang_aot::NativeTestRuntime,
+    budget: Option<Duration>,
 ) -> Result<Report, String> {
     let build = testing::build_test(file, options.profile)?;
     let entries = wang_aot::select_tests(&build.program, filter)?;
@@ -104,44 +136,75 @@ fn run_file(
             let _ = std::fs::remove_dir_all(&dir);
             if matches!(e.kind(), wang_aot::AotErrorKind::UnsupportedFeature) {
                 report.unsupported = 1;
-                report.stdout = format!("native: {} unsupported: {e}\n", file.display());
+                report.stdout =
+                    format!("native: {} unsupported: {e}\n", file.display()).into_bytes();
                 return Ok(report);
             }
             return Err(format!("native AOT build failed: {e}"));
         }
     };
-    let output = Command::new(&exe)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let (passed, failed) = check_results(&stdout, &entries).map_err(|reason| {
-        format!(
-            "{reason} ({}); {stderr}\nartifacts kept at {}",
-            output.status,
-            dir.display()
-        )
-    })?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (output, passed, failed) = {
+        let output = windows_job::Image::new(&exe).capture(budget).map_err(|e| {
+            format!(
+                "cannot start supervised {}: {e}; artifacts kept at {}",
+                exe.display(),
+                dir.display()
+            )
+        })?;
+        match checked_capture(&output, &entries) {
+            Ok((passed, failed)) => (output, passed, failed),
+            Err(reason) => {
+                // A partial stream is evidence, not a receipt for any case.
+                let status = output
+                    .status
+                    .map_or_else(|| "unknown status".into(), |s| s.to_string());
+                report.file_error = Some(format!(
+                    "{reason} ({status}); artifacts kept at {}",
+                    dir.display()
+                ));
+                report.stdout = output.stdout;
+                report.stderr = output.stderr;
+                return Ok(report);
+            }
+        }
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let (output, passed, failed) = {
+        debug_assert!(budget.is_none());
+        let output = Command::new(&exe)
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (passed, failed) = check_results(&stdout, &entries).map_err(|reason| {
+            format!(
+                "{reason} ({}); {}\nartifacts kept at {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+                dir.display()
+            )
+        })?;
+        (output, passed, failed)
+    };
     report.passed = passed;
     report.failed = failed;
-    report.stderr = stderr.into_owned();
+    report.stderr = output.stderr;
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     if !output.status.success() && failed == 0 {
         report.failed += 1;
-        report.stderr.push_str(&format!(
-            "native: {} exited with {}\n",
-            file.display(),
-            output.status
-        ));
+        report.stderr.extend_from_slice(
+            format!("native: {} exited with {}\n", file.display(), output.status).as_bytes(),
+        );
     }
     if verbose || report.failed != 0 {
-        report.stdout = display_stdout(&stdout);
+        report.stdout = display_stdout(&String::from_utf8_lossy(&output.stdout)).into_bytes();
     }
     if report.failed == 0 {
         let _ = std::fs::remove_dir_all(&dir);
     } else {
         report
             .stderr
-            .push_str(&format!("native: artifacts kept at {}\n", dir.display()));
+            .extend_from_slice(format!("native: artifacts kept at {}\n", dir.display()).as_bytes());
     }
     Ok(report)
 }
@@ -152,6 +215,7 @@ pub fn run(
     jobs: usize,
     verbose: bool,
     options: TestOptions<'_>,
+    budget: Option<Duration>,
 ) -> Result<(), String> {
     if files.is_empty() && !options.strict {
         println!("no *.test.wang files found");
@@ -159,9 +223,10 @@ pub fn run(
     }
     let runtime = wang_aot::NativeTestRuntime::default();
     let results = testing::parallel_files(files, jobs, |file| {
-        run_file(file, filter, verbose, options, &runtime)
+        run_file(file, filter, verbose, options, &runtime, budget)
     })?;
     let (mut passed, mut failed, mut unsupported, mut attempted) = (0, 0, 0, 0);
+    let mut file_errors = 0;
     for (index, result) in results {
         match result {
             Ok(report) => {
@@ -172,15 +237,36 @@ pub fn run(
                 if verbose && report.attempted > 0 {
                     println!("== {} ==", files[index].display());
                 }
-                print!("{}", report.stdout);
-                eprint!("{}", report.stderr);
+                std::io::stdout()
+                    .write_all(&report.stdout)
+                    .map_err(|e| e.to_string())?;
+                std::io::stderr()
+                    .write_all(&report.stderr)
+                    .map_err(|e| e.to_string())?;
+                if let Some(reason) = report.file_error {
+                    file_errors += 1;
+                    if !report.stderr.is_empty() && !report.stderr.ends_with(b"\n") {
+                        eprintln!();
+                    }
+                    eprintln!("native: {}: {reason}", files[index].display());
+                }
             }
             Err(message) => {
-                failed += 1;
+                if cfg!(all(windows, target_arch = "x86_64")) {
+                    file_errors += 1;
+                } else {
+                    failed += 1;
+                }
                 attempted += 1;
                 eprintln!("native: {}: {message}", files[index].display());
             }
         }
+    }
+    if file_errors != 0 {
+        println!("native: {passed} passed, {failed} failed, {unsupported} unsupported, {attempted} file(s), {file_errors} file error(s)");
+        return Err(format!(
+            "{file_errors} native test file(s) did not complete"
+        ));
     }
     println!(
         "native: {passed} passed, {failed} failed, {unsupported} unsupported, {attempted} file(s)"
@@ -199,6 +285,37 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn supervised_result_requires_complete_capture_and_matching_status() {
+        use std::os::windows::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        let entries = vec![("key".into(), "alpha".into())];
+        let mut data = windows_job::Capture {
+            status: Some(ExitStatus::from_raw(0)),
+            stdout: b"test alpha ... ok\n".to_vec(),
+            stderr: Vec::new(),
+            issues: Vec::new(),
+        };
+        assert_eq!(checked_capture(&data, &entries), Ok((1, 0)));
+        data.issues.push("incomplete capture".into());
+        assert!(checked_capture(&data, &entries).is_err());
+        data.issues.clear();
+        data.status = Some(ExitStatus::from_raw(1));
+        assert!(checked_capture(&data, &entries).is_err());
+        data.stdout = b"test alpha ... FAILED\n".to_vec();
+        assert_eq!(checked_capture(&data, &entries), Ok((0, 1)));
+        for code in [0, 86, 259] {
+            data.status = Some(ExitStatus::from_raw(code));
+            assert!(checked_capture(&data, &entries).is_err());
+        }
+        data.status = None;
+        assert!(checked_capture(&data, &entries).is_err());
+        data.status = Some(ExitStatus::from_raw(1));
+        data.stdout.pop();
+        assert!(checked_capture(&data, &entries).is_err());
+    }
 
     #[test]
     fn status_frames_do_not_own_user_lines_or_relax_result_checks() {

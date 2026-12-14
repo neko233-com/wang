@@ -278,6 +278,10 @@ enum Command {
         /// constructs are counted as unsupported, not failures.
         #[arg(long)]
         native: bool,
+        /// Win64 native tests only: optional execution limit per file, excluding queue and AOT.
+        #[arg(long, requires = "native", conflicts_with_all = ["list", "list_groups"],
+            hide = !cfg!(all(windows, target_arch = "x86_64")))]
+        native_timeout_ms: Option<std::num::NonZeroU64>,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -494,9 +498,10 @@ fn main() {
         }
         Command::Test {
             path, filter, jobs, verbose, all, native, profile,
-            group, list_groups, strict, quiet, ..
+            group, list_groups, strict, quiet, native_timeout_ms, ..
         } => cmd_test(
             &path, filter.as_deref(), jobs, verbose, all, native, list_groups,
+            native_timeout_ms.map(|ms| Duration::from_millis(ms.get())),
             wang_core::testing::TestOptions {
                 group: group.as_deref(), strict, quiet, profile: profile.as_deref(),
             },
@@ -1634,9 +1639,13 @@ fn cmd_test(
     all: bool,
     native: bool,
     list_groups: bool,
+    native_timeout: Option<Duration>,
     options: wang_core::testing::TestOptions<'_>,
 ) -> Result<(), String> {
     use wang_core::testing;
+    if native_timeout.is_some() && !cfg!(all(windows, target_arch = "x86_64")) {
+        return Err("--native-timeout-ms requires Windows x64 native execution".into());
+    }
     let run = |root: &Path, workspace_roots: Option<&BTreeSet<PathBuf>>| {
         let select = || match workspace_roots {
             Some(roots) => testing::selected_member_files(root, options.group, roots),
@@ -1651,7 +1660,7 @@ fn cmd_test(
         let runner = || {
             let files = select()?;
             if native {
-                native_test::run(&files, filter, jobs, verbose, options)
+                native_test::run(&files, filter, jobs, verbose, options, native_timeout)
             } else {
                 testing::run_selected_files(root, &files, filter, jobs, verbose, options)
             }

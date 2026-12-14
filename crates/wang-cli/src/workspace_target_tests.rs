@@ -84,6 +84,7 @@ impl Fixture {
             all,
             false,
             true,
+            None,
             TestOptions {
                 group: Some(group),
                 ..Default::default()
