@@ -41,7 +41,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml", "wang.lock", "main.pending", "wang.pending"] {
+        for name in ["main.wang", "dep.wang", "new_dep.wang", "later.wang", "later.pending", "wang.toml", "wang.lock", "main.pending", "wang.pending"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let nested = self.0.join("nested");
@@ -474,4 +474,83 @@ fn assert_rejected_manifest(watcher: &Running, message: &str) {
     assert!(error.contains("wang.toml"), "{error:?}");
     let stats = wait_for(&watcher.stderr, "phase=reload");
     assert_eq!(stats, "[wang] source-watch syntax phase=reload hits=0 misses=0 checked=false");
+}
+
+
+#[test]
+fn missing_local_leaf_recovers_without_retouching_its_importer() {
+    let fixture = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    let later = fixture.0.join("later.wang");
+    let watcher = Running::new(&fixture.0, true);
+    assert_eq!(wait_for(&watcher.stdout, "value=11"), "value=11");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    let changed = MAIN.replace("dep.wang", "later.wang");
+    replace_input(&main, &changed);
+    wait_for(&watcher.stderr, "cannot open");
+    assert_eq!(wait_for(&watcher.stderr, "syntax phase=reload"),
+        "[wang] source-watch syntax phase=reload hits=0 misses=1 checked=false");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=0 checked=false");
+
+    // The first save exists but does not parse. Another save of only that
+    // dependency must retry because its actual input was observed on failure.
+    replace_input(&later, "pub fn value() -> int { let = ; }");
+    assert_eq!(wait_for(&watcher.stderr, "syntax phase=reload"),
+        "[wang] source-watch syntax phase=reload hits=1 misses=1 checked=false");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=0 checked=false");
+
+    replace_input(&later, NEW);
+    assert_eq!(fs::read_to_string(&main).unwrap(), changed);
+    assert_eq!(wait_for(&watcher.stderr, "syntax phase=reload"),
+        "[wang] source-watch syntax phase=reload hits=1 misses=1 checked=true");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=1 checked=true");
+    let actual = wait_for(&watcher.stdout, "value=22");
+    let cold = Running::new(&fixture.0, false);
+    assert_eq!(actual, wait_for(&cold.stdout, "value=22"));
+    assert_eq!(actual, "value=22");
+    wait_for(&watcher.stderr, "[wang] published new program");
+
+    fs::remove_file(&later).unwrap();
+    wait_for(&watcher.stderr, "cannot open");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=0 checked=false");
+    replace_input(&later, "pub fn value() -> int { return 33; }");
+    assert_eq!(wait_for(&watcher.stdout, "value=33"), "value=33");
+    wait_for(&watcher.stderr, "[wang] published new program");
+
+    replace_input(&main, MAIN);
+    assert_eq!(wait_for(&watcher.stdout, "value=11"), "value=11");
+    wait_for(&watcher.stderr, "[wang] published new program");
+    replace_input(&later, "pub fn value() -> int { return 44; }");
+    assert!(matches!(
+        watcher.stderr.recv_timeout(Duration::from_millis(650)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ), "a removed dependency edge still triggered a reload");
+    println!("same PID {}: missing then invalid local leaf recovered as {actual}; tracked deletion restored and removed edge stayed quiet", watcher.child.id());
+}
+
+#[test]
+fn failed_attempt_does_not_acknowledge_a_leaf_saved_before_its_snapshot() {
+    use wang_core::driver::SourceWatchSession;
+    use wang_core::manifest::Project;
+
+    let fixture = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    let project = Project::discover(&main).unwrap();
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let baseline = SourceWatchSnapshot::for_build(&initial, None);
+
+    replace_input(&main, &MAIN.replace("dep.wang", "later.wang"));
+    let before = baseline.recapture();
+    assert!(session.build_project(&project, None).is_err());
+    let attempt = session.take_failed_watch().unwrap();
+    replace_input(&fixture.0.join("later.wang"), NEW);
+
+    let failed = before.after_failed_attempt(&initial.watch_paths, Some(attempt));
+    assert_ne!(failed.recapture(), failed, "a post-failure save was silently acknowledged");
 }

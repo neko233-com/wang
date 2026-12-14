@@ -19,7 +19,17 @@ mtime changes alone do not. Successful builds compare subsequent source
 samples with the exact bytes used by the compiler, even for newly imported
 files. Previously watched configuration paths keep the observation made
 *before* the attempt rather than acknowledging later edits. This is not an
-atomic snapshot of all filesystem inputs or discovery for missing imports.
+atomic snapshot of all filesystem inputs.
+
+If an ordinary relative `.wang` leaf in the importing file's own directory
+is missing, watch can retry after the file is saved without touching the
+importer. This applies only within the canonical local project root. The
+initial missing observation comes from the failed resolver; until the
+path is a regular file, the extra probe only reads metadata. Missing
+directories, package entries, and paths outside the scoped local root are
+not discovered this way. Failed attempts supply the input observations
+they actually reached, with no separate recovery parse pass. The last
+checked graph remains live until a complete retry succeeds.
 When a checked build is offered, the VM installs its program and module
 policy together; [live watch can only narrow policy](hot-reload.md#13-cli-文件监听与运行中整工程换入).
 

@@ -639,7 +639,7 @@ fn cmd_run(
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
-        let mut files = first_build.watch_paths.clone();
+        let mut checked_watch_paths = first_build.watch_paths.clone();
         let mut last_snapshot = SourceWatchSnapshot::for_build(&first_build, None);
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         if trace_stats {
@@ -656,7 +656,7 @@ fn cmd_run(
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(200));
-                let latest = SourceWatchSnapshot::capture(&files);
+                let latest = last_snapshot.recapture();
                 if latest == last_snapshot {
                     continue;
                 }
@@ -674,7 +674,7 @@ fn cmd_run(
                 }
                 match candidate {
                     Ok(new_build) => {
-                        files = new_build.watch_paths.clone();
+                        checked_watch_paths = new_build.watch_paths.clone();
                         last_snapshot = SourceWatchSnapshot::for_build(&new_build, Some(&latest));
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_source_reload(
@@ -687,9 +687,9 @@ fn cmd_run(
                         );
                     }
                     Err(_) => {
-                        files = collect_watch_files(&watch_path, profile_owned.as_deref(), &mut session)
-                            .unwrap_or(files);
-                        last_snapshot = latest.keep_paths(&files);
+                        last_snapshot = latest.after_failed_attempt(
+                            &checked_watch_paths, session.take_failed_watch(),
+                        );
                     }
                 }
             }
@@ -1179,15 +1179,6 @@ fn trace_source_watch_bodies(phase: &str, before: WatchBodyStats, after: WatchBo
         after.replayed.saturating_sub(before.replayed),
         after.elapsed_us.saturating_sub(before.elapsed_us),
     );
-}
-
-fn collect_watch_files(
-    path: &Path,
-    profile: Option<&str>,
-    session: &mut SourceWatchSession,
-) -> Option<Vec<PathBuf>> {
-    let project = Project::discover(path).ok()?;
-    session.discover_watch_paths(&project, profile)
 }
 
 enum CheckFailure {

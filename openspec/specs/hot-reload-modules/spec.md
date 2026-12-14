@@ -63,6 +63,13 @@
 - **WHEN** 初始构建或一次重建已读取某个源文件，而该文件又在 watcher 记录基准前变化
 - **THEN** 下一次内容采样 MUST 将其与实际检查的旧字节比较，不会永久吞掉第二次编辑。
 
+#### Scenario: Save the new ordinary local leaf after an import failed
+
+- **WHEN** a checked local source is edited to import a single-component relative `.wang` leaf beside it in the canonical project, and the actual known path does not exist
+- **THEN** the watch attempt MUST report the import error and retain the running program
+- **AND** it MUST monitor the resolver-observed leaf for presence, without reading unvalidated source or replaying a discovery pass; a save of that leaf alone MUST retry ordinary validation before publishing a candidate
+- **AND** outside paths, package lookups and undiscovered directory contents MUST NOT become presence probes
+
 #### Scenario: 未选中的策略修改
 
 - **WHEN** 只修改未选中的模块 profile，并且已解析的依赖图、源码、生效授权与锁不变

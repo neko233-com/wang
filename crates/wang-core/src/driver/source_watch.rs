@@ -10,7 +10,7 @@ use super::{build_from_loaded, Build, BuildPolicy};
 use crate::checker::{self, BodyProofs, CheckedModule, CheckedProject, ModuleUnit, WatchBodyCheck, WatchBodyStats};
 use crate::loader::{self, ParseCache, ParseStats};
 use crate::manifest::Project;
-use crate::source::Diagnostic;
+use crate::source::{Diagnostic, SourceFile};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WatchCheckStats {
@@ -38,6 +38,27 @@ pub struct SourceWatchSession {
     checks: WatchCheckStats,
     body_mode: Option<bool>,
     bodies: WatchBodyStats,
+    failed_watch: Option<FailedSourceWatch>,
+}
+
+/// Actual inputs from a single failed watch attempt, not a checked graph.
+pub struct FailedSourceWatch {
+    paths: Vec<PathBuf>,
+    sources: HashMap<PathBuf, Fingerprint>,
+    missing_leaves: Vec<PathBuf>,
+}
+
+impl FailedSourceWatch {
+    fn record(
+        paths: Vec<PathBuf>,
+        sources: Vec<Arc<SourceFile>>,
+        missing_leaves: Vec<PathBuf>,
+    ) -> Self {
+        let sources = sources.into_iter().map(|source| {
+            (source.path.clone(), Fingerprint::Bytes(Sha256::digest(source.text.as_bytes()).into()))
+        }).collect();
+        Self { paths, sources, missing_leaves }
+    }
 }
 
 impl SourceWatchSession {
@@ -65,7 +86,16 @@ impl SourceWatchSession {
     ) -> Result<Build, Vec<Diagnostic>> {
         // Every attempt reads and verifies config, resolves all imports and
         // authorizes them before the session may consider a checked hit.
-        let mut loaded = loader::load_config_snapshot(project, profile, Some(&mut self.parse))?;
+        self.failed_watch = None;
+        let mut failed_load = loader::FailedWatchLoad::default();
+        let mut loaded = match loader::load_watch_snapshot(project, profile, &mut self.parse, &mut failed_load) {
+            Ok(loaded) => loaded,
+            Err(diagnostics) => {
+                let paths = failed_load.local_sources.iter().map(|source| source.path.clone()).collect();
+                self.failed_watch = Some(FailedSourceWatch::record(paths, failed_load.local_sources, failed_load.missing_leaves));
+                return Err(diagnostics);
+            }
+        };
         let locks: LockInputs = loaded.consumed_configs.take()
             .expect("source watch records consumed locks").into_iter()
             .map(|config| (config.root, config.lock_digest)).collect();
@@ -89,6 +119,8 @@ impl SourceWatchSession {
             let mut watch = self.body_mode.map(|reuse| WatchBodyCheck::new(
                 reuse, previous_bodies, &loaded.modules, loaded.entry,
             ));
+            // Retain the actual parsed inputs only until this check resolves.
+            let sources = loaded.modules.iter().map(|module| Arc::clone(&module.source)).collect();
             let checked = checker::check_with_watch_bodies(
                 std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref(),
                 watch.as_mut(),
@@ -98,7 +130,15 @@ impl SourceWatchSession {
                 self.bodies.replayed = self.bodies.replayed.saturating_add(watch.stats.replayed);
                 self.bodies.elapsed_us = self.bodies.elapsed_us.saturating_add(watch.stats.elapsed_us);
             }
-            let program = Arc::new(checked?);
+            let program = match checked {
+                Ok(checked) => Arc::new(checked),
+                Err(diagnostics) => {
+                    self.failed_watch = Some(FailedSourceWatch::record(
+                        loaded.watch_paths, sources, Vec::new(),
+                    ));
+                    return Err(diagnostics);
+                }
+            };
             self.last = Some(LastCheck {
                 program: Arc::downgrade(&program),
                 profile: profile.map(str::to_owned),
@@ -111,10 +151,10 @@ impl SourceWatchSession {
         Ok(build_from_loaded(project, loaded, program, policy))
     }
 
-    /// Recover watch paths after a failed check; never reads or updates the
-    /// semantic hit state. Keep the already loaded syntax cache warm.
-    pub fn discover_watch_paths(&mut self, project: &Project, profile: Option<&str>) -> Option<Vec<PathBuf>> {
-        loader::load_cached(project, profile, &mut self.parse).ok().map(|loaded| loaded.watch_paths)
+    /// Consume failure observations from the original attempt without a
+    /// second resolution or syntax parse.
+    pub fn take_failed_watch(&mut self) -> Option<FailedSourceWatch> {
+        self.failed_watch.take()
     }
 }
 
@@ -165,11 +205,33 @@ impl Fingerprint {
 
 /// Disk content observed by a single CLI source-watch loop, not an artifact cache.
 #[derive(Debug, Eq, PartialEq)]
-pub struct SourceWatchSnapshot(HashMap<PathBuf, Fingerprint>);
+pub struct SourceWatchSnapshot {
+    content: HashMap<PathBuf, Fingerprint>,
+    missing_leaves: HashMap<PathBuf, bool>,
+}
 
 impl SourceWatchSnapshot {
     pub fn capture(paths: &[PathBuf]) -> Self {
-        Self(paths.iter().map(|path| (path.clone(), Fingerprint::read(path))).collect())
+        Self {
+            content: paths.iter().map(|path| (path.clone(), Fingerprint::read(path))).collect(),
+            missing_leaves: HashMap::new(),
+        }
+    }
+
+    pub fn recapture(&self) -> Self {
+        Self {
+            content: self.content.keys().map(|path| (path.clone(), Fingerprint::read(path))).collect(),
+            missing_leaves: self.missing_leaves.keys().map(|path| {
+                // Watch only presence of an ordinary file, not the bytes of
+                // an unvalidated import. A moved/rebound parent is not the
+                // canonical directory that the original attempt resolved.
+                let present = path.parent().is_some_and(|parent| {
+                    std::fs::canonicalize(parent).is_ok_and(|canonical| canonical == parent)
+                        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+                });
+                (path.clone(), present)
+            }).collect(),
+        }
     }
 
     /// The baseline of a checked build is the exact source bytes that it
@@ -182,25 +244,43 @@ impl SourceWatchSnapshot {
         let sources: HashMap<_, _> = build.program.modules.iter()
             .map(|module| (&module.source.path, &module.source.text))
             .collect();
-        Self(build.watch_paths.iter().map(|path| {
+        let content = build.watch_paths.iter().map(|path| {
             let fingerprint = match sources.get(path) {
                 Some(text) => Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into()),
                 None => Self::previous_or_read(before, path),
             };
             (path.clone(), fingerprint)
-        }).collect())
+        }).collect();
+        Self { content, missing_leaves: HashMap::new() }
     }
 
-    /// After a failed attempt, retain the pre-attempt readings for any paths
-    /// that remain watched; take a first reading only for newly found paths.
-    pub fn keep_paths(&self, paths: &[PathBuf]) -> Self {
-        Self(paths.iter().map(|path| {
+    /// Retry against the last checked paths and this failed attempt only.
+    /// Previously tracked paths retain the pre-attempt sample; a newly read
+    /// source uses the exact bytes consumed, not an after-the-fact sample.
+    pub fn after_failed_attempt(&self, checked_paths: &[PathBuf], failed: Option<FailedSourceWatch>) -> Self {
+        let mut content: HashMap<_, _> = checked_paths.iter().map(|path| {
             (path.clone(), Self::previous_or_read(Some(self), path))
-        }).collect())
+        }).collect();
+        let mut missing_leaves = HashMap::new();
+        if let Some(failed) = failed {
+            for path in failed.paths {
+                let fingerprint = self.content.get(&path).or_else(|| failed.sources.get(&path))
+                    .copied().unwrap_or_else(|| Fingerprint::read(&path));
+                content.insert(path, fingerprint);
+            }
+            // The resolver observed these exact leaves missing. Do not take
+            // a later disk baseline which could acknowledge the file's save.
+            for path in failed.missing_leaves {
+                if !content.contains_key(&path) {
+                    missing_leaves.insert(path, false);
+                }
+            }
+        }
+        Self { content, missing_leaves }
     }
 
     fn previous_or_read(before: Option<&Self>, path: &Path) -> Fingerprint {
-        before.and_then(|snapshot| snapshot.0.get(path).copied())
+        before.and_then(|snapshot| snapshot.content.get(path).copied())
             .unwrap_or_else(|| Fingerprint::read(path))
     }
 }

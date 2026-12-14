@@ -60,11 +60,11 @@ pub(crate) fn load_inner(
     script: Option<(Arc<SourceFile>, ModuleAst)>,
     cache: Option<&mut ParseCache>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, script, cache, LoadMode::Ordinary)
+    load_mode(project, profile, script, cache, LoadMode::Ordinary, None)
 }
 
 pub(crate) fn load_identity(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, None, LoadMode::StableIdentity)
+    load_mode(project, profile, None, None, LoadMode::StableIdentity, None)
 }
 
 // Use the same lock snapshot to validate config and resolve dependencies.
@@ -73,7 +73,22 @@ pub(crate) fn load_config_snapshot(
     profile: Option<&str>,
     cache: Option<&mut ParseCache>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, cache, LoadMode::ConfigSnapshot)
+    load_mode(project, profile, None, cache, LoadMode::ConfigSnapshot, None)
+}
+
+#[derive(Default)]
+pub(crate) struct FailedWatchLoad {
+    pub(crate) missing_leaves: Vec<PathBuf>,
+    pub(crate) local_sources: Vec<Arc<SourceFile>>,
+}
+
+pub(crate) fn load_watch_snapshot(
+    project: &Project,
+    profile: Option<&str>,
+    cache: &mut ParseCache,
+    failed: &mut FailedWatchLoad,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, None, Some(cache), LoadMode::ConfigSnapshot, Some(failed))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,7 +104,9 @@ fn load_mode(
     script: Option<(Arc<SourceFile>, ModuleAst)>,
     cache: Option<&mut ParseCache>,
     mode: LoadMode,
+    failed_watch: Option<&mut FailedWatchLoad>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     let mut loader = Loader {
         project,
         modules: Vec::new(),
@@ -102,8 +119,8 @@ fn load_mode(
         profile,
         cache,
         locked: (mode == LoadMode::StableIdentity).then(HashMap::new),
+        failed_watch: failed_watch.map(|attempt| WatchLoad { root: root.clone(), attempt }),
     };
-    let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     if let Err(error) = loader.validate_lock(&root) {
         return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
     }
@@ -121,10 +138,10 @@ fn load_mode(
                 project.entry.display()
             )));
         }
-        return Err(loader.diagnostics);
+        return Err(loader.into_watch_failure());
     };
     if crate::source::has_errors(&loader.diagnostics) {
-        return Err(loader.diagnostics);
+        return Err(loader.into_watch_failure());
     }
     let identity = loader.locked.take().map(|locked| IdentityInputs {
         manifests: std::mem::take(&mut loader.manifests),
@@ -162,6 +179,19 @@ struct Loader<'a> {
     profile: Option<&'a str>,
     cache: Option<&'a mut ParseCache>,
     locked: Option<HashMap<PathBuf, manifest::identity_lock::LockedGit>>,
+    failed_watch: Option<WatchLoad<'a>>,
+}
+
+struct WatchLoad<'a> {
+    root: PathBuf,
+    attempt: &'a mut FailedWatchLoad,
+}
+
+#[derive(Clone, Copy)]
+struct ImportSite<'a> {
+    source: &'a Arc<SourceFile>,
+    span: Span,
+    local_leaf: bool,
 }
 
 impl<'a> Loader<'a> {
@@ -178,6 +208,34 @@ impl<'a> Loader<'a> {
     fn watch_package_inputs(&mut self, root: &Path) {
         self.watch(root.join("wang.toml"), true);
         self.watch(root.join("wang.lock"), true);
+    }
+
+    fn into_watch_failure(mut self) -> Vec<Diagnostic> {
+        if let Some(watch) = self.failed_watch.take() {
+            // Only files actually opened by this attempt and owned by the
+            // current local project can extend a failed loader observation.
+            watch.attempt.local_sources = self.modules.iter()
+                .filter(|module| module.package_root == watch.root && module.source.path.starts_with(&watch.root))
+                .map(|module| Arc::clone(&module.source))
+                .collect();
+        }
+        self.diagnostics
+    }
+
+    fn record_missing_local_leaf(&mut self, package_root: &Path, file: &Path, site: ImportSite<'_>) {
+        let Some(watch) = &mut self.failed_watch else { return };
+        let Some(parent) = site.source.path.parent() else { return };
+        // This is the already resolved file edge, not a second path lookup
+        // from diagnostics or import text. The importer's parent is known
+        // canonical from opening that source during this very attempt.
+        if site.local_leaf
+            && package_root == watch.root.as_path()
+            && parent.starts_with(package_root)
+            && file.parent() == Some(parent)
+            && !watch.attempt.missing_leaves.iter().any(|known| known == file)
+        {
+            watch.attempt.missing_leaves.push(file.to_owned());
+        }
     }
 
     fn accept_depth(&mut self, path: &Path, depth: usize) -> bool {
@@ -203,15 +261,20 @@ impl<'a> Loader<'a> {
         file: &Path,
         is_dep: bool,
         depth: usize,
-        imported_from: Option<(&Arc<SourceFile>, Span)>,
+        imported_from: Option<ImportSite<'_>>,
     ) -> Option<usize> {
         let io_diagnostic = |message| match imported_from {
-            Some((source, span)) => Diagnostic::error(Some(Arc::clone(source)), span, message),
+            Some(site) => Diagnostic::error(Some(Arc::clone(site.source)), site.span, message),
             None => Diagnostic::error_plain(message),
         };
         let canonical = match std::fs::canonicalize(file) {
             Ok(path) => path,
             Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound && depth < MAX_IMPORT_DEPTH {
+                    if let Some(site) = imported_from {
+                        self.record_missing_local_leaf(package_root, file, site);
+                    }
+                }
                 self.diagnostics.push(io_diagnostic(format!(
                     "cannot open {}: {}",
                     file.display(),
@@ -317,8 +380,20 @@ impl<'a> Loader<'a> {
                         Some(parent) => parent.join(path),
                         None => PathBuf::from(path),
                     };
+                    let relative = Path::new(path);
+                    let local_leaf = self.failed_watch.is_some()
+                        && matches!(relative.components().next(), Some(std::path::Component::Normal(_)))
+                        && relative.components().count() == 1
+                        && relative.extension().is_some_and(|ext| ext == "wang")
+                        && {
+                            let alias = import.alias.as_deref()
+                                .or_else(|| relative.file_stem().and_then(|stem| stem.to_str()))
+                                .unwrap_or("");
+                            is_valid_identifier(alias) && !aliases.contains_key(alias)
+                        };
+                    let site = ImportSite { source: &source, span: import.span, local_leaf };
                     let Some(target_id) = self.load_module(
-                        package_root, manifest, &target, is_dep, depth + 1, Some((&source, import.span)),
+                        package_root, manifest, &target, is_dep, depth + 1, Some(site),
                     ) else {
                         continue;
                     };
@@ -427,8 +502,9 @@ impl<'a> Loader<'a> {
                         };
                         self.watch_package_inputs(&dep_root);
                         let dep_entry = dep_manifest.entry_path(&dep_root);
+                        let site = ImportSite { source: &source, span: import.span, local_leaf: false };
                         let Some(dep_id) = self.load_module(
-                            &dep_root, &dep_manifest, &dep_entry, true, depth + 1, Some((&source, import.span)),
+                            &dep_root, &dep_manifest, &dep_entry, true, depth + 1, Some(site),
                         ) else {
                             continue;
                         };

@@ -1,0 +1,4 @@
+- [x] Compare a fresh cold check and the exact Windows live CLI after an ordinary missing-file import.
+- [x] Keep the original resolver observation and replace failure rediscovery with same-attempt accounting.
+- [x] Verify dependency-only create/fix, known deletion/restore, removed edge, and post-failure save.
+- [x] Record scoped Windows tests and OpenSpec validation.
