@@ -44,6 +44,12 @@ impl Drop for Fixture {
         for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml", "main.pending", "wang.pending"] {
             let _ = fs::remove_file(self.0.join(name));
         }
+        let nested = self.0.join("nested");
+        for name in ["main.wang", "wang.toml", "wang.pending"] {
+            let _ = fs::remove_file(nested.join(name));
+        }
+        let _ = fs::remove_dir(nested.join("wang.toml"));
+        let _ = fs::remove_dir(nested);
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -66,20 +72,24 @@ fn lines(reader: impl Read + Send + 'static) -> Receiver<String> {
     rx
 }
 
+fn source_command(root: &Path, input: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wang"));
+    command.current_dir(root)
+        .env("WANG_HOME", root.join("wang-home"))
+        .env_remove("WANG_WATCH_STATS")
+        .args(["run", input])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 impl Running {
     fn new(root: &Path, watch: bool) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wang"));
-        command.current_dir(root)
-            .env("WANG_HOME", root.join("wang-home"))
-            .args(["run", "main.wang"])
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut command = source_command(root, "main.wang");
         if watch {
             command.arg("--watch").env("WANG_WATCH_STATS", "1");
-        } else {
-            command.env_remove("WANG_WATCH_STATS");
         }
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let mut child = command.spawn().unwrap();
         let stdout = lines(child.stdout.take().unwrap());
         let stderr = lines(child.stderr.take().unwrap());
@@ -247,4 +257,163 @@ fn main() {
     replace_input(&main, &program.replace("visits={visits}", "recovered={visits}"));
     assert_eq!(wait_for(&watcher.stdout, "recovered=3"), "recovered=3");
     println!("manifest-only warm narrowing; two widening attempts rejected; hot state recovered=3");
+}
+
+const IMPORTS_OPTIONAL_PACKAGE: &str = r#"
+import baseenc;
+fn main() {
+    let result = baseenc.base64url(false).decode_limited("-_8", 2);
+    Io.Println("decoded={result.data.Len()}");
+}
+"#;
+
+fn package_manifest(grant_baseenc: bool) -> String {
+    let grant = if grant_baseenc { ", \"baseenc\"" } else { "" };
+    format!(
+        "[package]\nname = \"manifest-probe\"\nentry = \"main.wang\"\n[modules]\n\
+         allow = [\"Io\", \"Time\", \"Bytes\", \"Panic\"{grant}]\n"
+    )
+}
+
+fn cold(root: &Path, input: &str) -> std::process::Output {
+    source_command(root, input).output().unwrap()
+}
+
+fn fails_before_execution(root: &Path, input: &str) -> String {
+    let output = cold(root, input);
+    assert!(!output.status.success() && output.stdout.is_empty(), "{input}: {output:?}");
+    String::from_utf8(output.stderr).unwrap().replace('\\', "/")
+}
+
+#[test]
+fn absent_manifest_is_optional_but_a_discovered_invalid_entry_is_not() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let outer = root.join("wang.toml");
+    fs::write(root.join("main.wang"), IMPORTS_OPTIONAL_PACKAGE).unwrap();
+
+    // Actual absence keeps both bare-file and directory convenience.
+    for input in ["main.wang", "."] {
+        let output = cold(root, input);
+        assert!(output.status.success(), "{input}: {output:?}");
+        assert_eq!(output.stdout, b"decoded=2\n");
+    }
+
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("main.wang"), IMPORTS_OPTIONAL_PACKAGE).unwrap();
+    fs::write(&outer, package_manifest(true)).unwrap();
+    let inner = nested.join("wang.toml");
+    fs::write(&inner, package_manifest(false)).unwrap();
+    assert!(fails_before_execution(root, "nested/main.wang").contains("E_MODULE_DENIED"));
+
+    // Neither bad TOML nor a TOML document with invalid manifest types can
+    // select the otherwise permissive parent or a synthetic package.
+    for bad in ["[modules", "[package]\nname = 7\n"] {
+        replace_input(&inner, bad);
+        for input in ["nested/main.wang", "nested"] {
+            let err = fails_before_execution(root, input);
+            assert!(err.contains("invalid nested/wang.toml"), "{input}: {err}");
+        }
+    }
+
+    fs::write(&inner, [0xff]).unwrap();
+    for input in ["nested/main.wang", "nested"] {
+        let err = fails_before_execution(root, input);
+        assert!(err.contains("cannot read nested/wang.toml"), "{input}: {err}");
+    }
+
+    fs::remove_file(&inner).unwrap();
+    fs::create_dir(&inner).unwrap();
+    for input in ["nested/main.wang", "nested"] {
+        let err = fails_before_execution(root, input);
+        assert!(err.contains("manifest is not a regular file"), "{input}: {err}");
+    }
+    fs::remove_dir(&inner).unwrap();
+    let inherited = cold(root, "nested/main.wang");
+    assert!(inherited.status.success(), "{inherited:?}");
+    assert_eq!(inherited.stdout, b"decoded=2\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unreadable_manifest_is_not_an_open_project() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    fs::write(root.join("main.wang"), IMPORTS_OPTIONAL_PACKAGE).unwrap();
+    let manifest = root.join("wang.toml");
+    fs::write(&manifest, package_manifest(false)).unwrap();
+
+    // Share denial is a real Windows read failure, without changing any ACL.
+    let lock = OpenOptions::new().read(true).share_mode(0).open(&manifest).unwrap();
+    for input in ["main.wang", "."] {
+        let err = fails_before_execution(root, input);
+        assert!(err.contains("wang.toml") && (err.contains("cannot read") || err.contains("cannot inspect")),
+            "{input}: {err}");
+        assert!(err.contains("(os error 32)"), "{input}: {err}");
+    }
+    drop(lock);
+    assert!(fails_before_execution(root, "main.wang").contains("E_MODULE_DENIED"));
+}
+
+#[test]
+fn live_watch_refuses_a_bad_manifest_and_recovers_under_the_last_valid_policy() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let manifest = root.join("wang.toml");
+    let main = root.join("main.wang");
+    let unrestricted = "[package]\nname = \"watch-manifest\"\nentry = \"main.wang\"\n";
+    let restricted = package_manifest(false);
+    let program = r#"
+hot var visits: int = 0;
+fn main() {
+    visits += 1;
+    Io.Println("serving={visits}");
+    var tick = 0;
+    while (tick < 600) {
+        Time.SleepMs(40);
+        tick += 1;
+    }
+}
+"#;
+    replace_input(&manifest, unrestricted);
+    replace_input(&main, program);
+    let watcher = Running::new(root, true);
+    assert_eq!(wait_for(&watcher.stdout, "serving=1"), "serving=1");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    // An already-open VM would accept an unrestricted synthetic candidate
+    // if manifest discovery ever lost the parse failure.
+    replace_input(&manifest, "[modules");
+    assert_rejected_manifest(&watcher, "invalid");
+    assert!(matches!(watcher.stdout.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "invalid manifest restarted open watcher");
+
+    replace_input(&manifest, &restricted);
+    assert_eq!(wait_for(&watcher.stdout, "serving=2"), "serving=2");
+
+    // A malformed manifest under the installed restricted policy must not
+    // offer any program at all, rather than relying on post-check denial.
+    replace_input(&manifest, "[package]\nname = 7\n");
+    assert_rejected_manifest(&watcher, "invalid");
+    assert!(matches!(watcher.stdout.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "invalid manifest restarted restricted watcher");
+
+    replace_input(&manifest, unrestricted);
+    wait_for(&watcher.stderr, "E_HOT_RELOAD_POLICY_WIDEN");
+    assert!(matches!(watcher.stdout.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "restored open manifest widened the live policy");
+
+    replace_input(&manifest, &restricted);
+    assert_eq!(wait_for(&watcher.stdout, "serving=3"), "serving=3");
+    println!("open and restricted live checks refused invalid manifests; prior policy held; repaired source watch serving=3");
+}
+
+fn assert_rejected_manifest(watcher: &Running, message: &str) {
+    let error = wait_for(&watcher.stderr, message);
+    assert!(error.contains("wang.toml"), "{error:?}");
+    let stats = wait_for(&watcher.stderr, "phase=reload");
+    assert_eq!(stats, "[wang] source-watch syntax phase=reload hits=0 misses=0 checked=false");
 }

@@ -143,6 +143,29 @@ impl Manifest {
         toml::from_str(&text).map_err(|e| format!("invalid {}: {}", path.display(), e))
     }
 
+    /// A discovered manifest is optional only when its directory entry does
+    /// not exist. Never convert failed access or decoding into an open project.
+    fn load_if_present(root: &Path) -> Result<Option<Self>, String> {
+        let path = root.join("wang.toml");
+        let entry = match std::fs::symlink_metadata(&path) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("cannot inspect {}: {}", path.display(), error)),
+        };
+        // Preserve valid manifest links. A dangling link still counts as a
+        // discovered entry and must not make the search continue upward.
+        let target = if entry.file_type().is_symlink() {
+            std::fs::metadata(&path)
+                .map_err(|error| format!("cannot read {}: {}", path.display(), error))?
+        } else {
+            entry
+        };
+        if !target.is_file() {
+            return Err(format!("cannot read {}: manifest is not a regular file", path.display()));
+        }
+        Self::load(root).map(Some)
+    }
+
     pub fn synthetic(name: &str, entry: &str) -> Manifest {
         Manifest {
             package: PackageInfo {
@@ -205,11 +228,8 @@ impl Project {
             let mut dir = start.clone();
             let mut attached: Option<(PathBuf, Manifest)> = None;
             loop {
-                let candidate = dir.join("wang.toml");
-                if candidate.exists() {
-                    if let Ok(manifest) = Manifest::load(&dir) {
-                        attached = Some((dir.clone(), manifest));
-                    }
+                if let Some(manifest) = Manifest::load_if_present(&dir)? {
+                    attached = Some((dir.clone(), manifest));
                     break;
                 }
                 if !dir.pop() {
@@ -241,9 +261,8 @@ impl Project {
             };
         }
         let root = path.to_path_buf();
-        let manifest_path = root.join("wang.toml");
-        let manifest = if manifest_path.exists() {
-            Manifest::load(&root)?
+        let manifest = if let Some(manifest) = Manifest::load_if_present(&root)? {
+            manifest
         } else {
             let entry = if root.join("src/main.wang").exists() {
                 "src/main.wang"
