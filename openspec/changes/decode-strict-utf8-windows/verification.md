@@ -129,3 +129,15 @@ try { wang run ./oracle.wanglib } finally { Pop-Location }
 ```
 
 Require successful exits and compare raw stdout of each oracle run to `expected.txt`. For built-in integration with a new CLI, use the original test and change the first import in the private oracle to `import utf8;` instead of binding a local module.
+
+## Integrated default CLI: normal imports
+
+Source `a654bbe340651920466da83fe989ff5a3161c036`, CLI SHA-256 `B67EC164001A1A44257377CE351A2D690C650DCF9B3F8838F8155FB9958720E6`. The [shared build receipt](../preserve-interpolated-literal-spans/verification.md) covers the default Windows x64 configuration. The test in the repository uses ordinary `import utf8;` and `import csvstream;`. Both `wang test crates/wang-core/stdlib/tests/utf8_stream.test.wang --strict -j 1` and its `--native` counterpart passed 8/8 without skips or unsupported tests.
+
+The independent oracle above changed only its first import to `import utf8;`. Its isolated source directory started with just `oracle.wang` (SHA-256 `CB12ED220D7C7B2528840AC22BD914E69146B6745270994BF44289AA5CD41C59`). The existing 219-row reference was reused. Raw stdout on each path exactly matched all 14,485 bytes, SHA-256 `920EBCDCD4C11D29F36649462DB2D2A06008881E5378EDBB7E60211F72FEAF7B`:
+
+- Source VM with the two built-in modules.
+- Self-linked `bin-aot` AMD64 PE, `x86_64-pc-windows-msvc`, PE runtime and no plugins; executable SHA-256 `AE5DF32BD02F4B68E7836C367E89B7D74497AC9F51F0DD24CAEB16E7124EABE3`.
+- Fresh ABI 2 archive SHA-256 `5636C9F9EC1BC7459BC50252E79E8A8E8F8E4A019BE7903FEF4E3353FC184974`. Before loading, the entry and both embedded library sources were matched to their exact texts. Only the archive was copied into the empty cold directory. The installation notice was on stderr.
+
+Seven additional integration commands (two tests, three executions, two builds) had individual 30 s Job deadlines; all exited 0, were waited and had zero active descendants. These are included in the integrated 17, separate from the original ten isolated commands.

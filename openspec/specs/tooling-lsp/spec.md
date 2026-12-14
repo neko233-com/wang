@@ -187,6 +187,22 @@ wang script --input SHALL 将 UTF-8 标准输入完整保留为隐式 string 参
 - **WHEN** 合法源码经过一次格式化
 - **THEN** 再次解析成功，第二次格式化逐字节一致，注释与字面量内的花括号不产生缩进。
 
+### Requirement: Preserve complete literal token ranges during formatting
+The shared formatter MUST preserve the original bytes of an ordinary, interpolated, raw or byte literal token, including embedded delimiters, UTF-8 content and line-boundary whitespace. Only tokens accepted by the current lexer and parser form the CLI formatting contract.
+
+#### Scenario: A multiline literal is nested in an interpolation
+- **WHEN** a valid outer string contains a multiline ordinary or raw literal with spaces on both sides of LF or CRLF
+- **THEN** both formatting passes MUST preserve the literal content and program output; ordinary outer indentation MUST still be corrected on the first pass
+- **AND** check-only MUST report pending changes without writing and succeed once the file reaches its fixed point
+
+#### Scenario: Code resumes after a multiline literal
+- **WHEN** a token closes before further code on its final line
+- **THEN** delimiters belonging to comments and literal content MUST NOT change the indentation of following code, while genuine braces after the token MUST still count
+
+#### Scenario: A malformed literal has only recovered boundaries
+- **WHEN** the lexer cannot determine valid literal boundaries
+- **THEN** an unvalidated formatting request MUST leave that buffer unchanged and the CLI MUST retain its existing invalid-source refusal without writing
+
 ### Requirement: R12-source-run-jsonl — 单次源码运行的 JSONL 诊断
 
 非监视的源码文件或包在显式指定 `wang run --error-format json` 时，CLI MUST 用既有 JSONL 诊断记录渲染发现、配置、检查、全局初始化及执行错误，不附加纯文本失败尾行。MUST 保持程序输出与显式返回的退出码。此契约不覆盖归档运行、监视事件或程序自身的 stderr。
