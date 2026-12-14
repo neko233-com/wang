@@ -160,6 +160,7 @@ impl AsyncScope {
     /// incoming reference. Also reject a mismatched executable cache.
     pub fn matches(&self, project: &CheckedProject) -> bool {
         if !TYPED_ASYNC_ENABLED
+            || !project.composition_matches()
             || project.async_scope_parent(&self.parent) != Some(self)
             || self
                 .driver_key()
