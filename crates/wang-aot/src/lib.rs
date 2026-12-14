@@ -6632,6 +6632,54 @@ mod tests {
     }
 
     #[test]
+    fn plain_generic_free_functions_erase_no_reachable_call_abi() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+
+        let build = in_memory_build(r#"
+            fn identity<T>(x:T)->T { return x; }
+            fn keep<T,U>(other:U,value:T)->T { return value; }
+            fn main() {
+                Io.Println(identity(1.25));
+                Io.Println(identity(true));
+                Io.Println(keep(false,"Wang"));
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::identity"));
+        assert!(!compiler.funcs.contains_key("m0::keep"));
+        let instances: Vec<_> = compiler.program.functions.values()
+            .filter(|f| f.generic_instance.is_some()).collect();
+        assert_eq!(instances.len(), 3);
+        for f in instances {
+            let carrier = |ty: &Type| match ty {
+                Type::Bool => types::I8,
+                Type::Float(_) => types::F64,
+                Type::Str => types::I64,
+                other => panic!("expected concrete signature, found {other}"),
+            };
+            let (id, sig) = &compiler.funcs[&f.key];
+            for ((_, checked), actual) in f.params.iter().zip(&sig.params) {
+                assert_eq!(carrier(checked), actual.value_type);
+            }
+            assert_eq!(carrier(&f.ret), sig.returns[0].value_type);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.format(), object::BinaryFormat::Coff);
+        let symbols: Vec<_> = object.symbols().filter(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
+        }).collect();
+        assert_eq!(symbols.len(), 3);
+        assert!(symbols.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
+        assert!(!object.symbols().any(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_') == "wang_bits_f64")
+        }));
+    }
+
+    #[test]
     fn value_struct_calls_do_not_import_object_storage() {
         let build = in_memory_build(r#"
             struct Sample { x: float32; id: int32; y: float32; }

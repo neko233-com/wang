@@ -2277,6 +2277,7 @@ fn checked_any_cast(
 ) -> Result<Value, RuntimeError> {
     let ok = match ty {
         Type::Any | Type::TypeParam => true,
+        Type::GenericSlot { .. } => false,
         Type::Void => matches!(value, Value::Void),
         Type::InlineSum(_) => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
@@ -2416,7 +2417,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Any | Type::TypeParam => Value::Void,
         Type::LitInt(v) => Value::Int(*v),
         Type::LitFloat(bits) => Value::Float(f64::from_bits(*bits)),
-        Type::Error => Value::Void,
+        Type::GenericSlot { .. } | Type::Error => Value::Void,
     }
 }
 

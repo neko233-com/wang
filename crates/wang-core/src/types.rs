@@ -380,6 +380,9 @@ pub enum Type {
     /// Internal generic erasure boundary. Usually compatible in both
     /// directions, except where a checked type cannot be restored from erasure.
     TypeParam,
+    /// A non-erasing parameter of a checked generic declaration. Qualified
+    /// identity is project-local and exists only during template checking.
+    GenericSlot { declaration: String, ordinal: usize },
     LitInt(i64),
     LitFloat(u64),
     Error,
@@ -565,6 +568,9 @@ impl Type {
             Ptr => "ptr".into(),
             Any => "any".into(),
             TypeParam => "erased-param".into(),
+            GenericSlot { declaration, ordinal } => {
+                format!("generic-slot:{}:{declaration}:{ordinal}", declaration.len())
+            }
             Error => "error".into(),
         }
     }
@@ -623,6 +629,9 @@ impl fmt::Display for Type {
             }
             Type::Any => write!(f, "any"),
             Type::TypeParam => write!(f, "<generic>"),
+            Type::GenericSlot { declaration, ordinal } => {
+                write!(f, "<{declaration} parameter #{}>", ordinal + 1)
+            }
             Type::LitInt(v) => write!(f, "{}", v),
             Type::LitFloat(bits) => write!(f, "{}", f64::from_bits(*bits)),
             Type::Error => write!(f, "<error>"),

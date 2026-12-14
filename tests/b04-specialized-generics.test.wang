@@ -14,7 +14,7 @@ fn select<T>(left: bool, a: T, b: T) -> T {
     return b;
 }
 
-fn legacy<T>(value: T) -> T {
+fn identity<T>(value: T) -> T {
     return value;
 }
 
@@ -31,8 +31,9 @@ fn specializes_real_scalar_results_without_context() {
     AssertEq(pass(f), f);
     AssertEq(pass(u), u);
     AssertEq(pass(n), n);
-    let older: bool = legacy(true);
-    Assert(older);
+    Assert(identity(true));
+    AssertEq(identity(1.25), 1.25);
+    AssertEq(identity("neko"), "neko");
 }
 
 @test

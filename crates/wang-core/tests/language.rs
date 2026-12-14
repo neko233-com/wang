@@ -236,14 +236,13 @@ fn main() {
 }
 
 #[test]
-fn generic_functions_erase_type_params() {
+fn plain_generic_functions_infer_concrete_arguments() {
     let source = r#"
 fn identity<T>(value: T) -> T {
     return value;
 }
 
 fn first<T, U>(left: T, right: U) -> T {
-    let _ = right;
     return left;
 }
 

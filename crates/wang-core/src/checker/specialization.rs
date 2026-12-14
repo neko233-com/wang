@@ -11,6 +11,23 @@ const TEMPLATE_DEPTH: usize = 16;
 const TEMPLATE_STATEMENTS: usize = 128;
 const TEMPLATE_COMPOSITION_HOPS: usize = 16;
 
+pub(super) fn plain_template_slots(decl: &FnDecl) -> Option<&[String]> {
+    if decl.annotations.is_empty() && bare_slot(&decl.type_params, decl.ret.as_ref()?).is_some() {
+        Some(&decl.type_params)
+    } else {
+        None
+    }
+}
+
+fn bare_slot(params: &[String], ty: &TypeRef) -> Option<usize> {
+    match &ty.kind {
+        TypeRefKind::Named { module: None, name, args } if args.is_empty() => {
+            params.iter().position(|parameter| parameter == name)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ScalarSpecialization {
     verified: HashMap<String, TemplateSlots>,
@@ -44,8 +61,9 @@ impl ScalarSpecialization {
     }
 }
 
-/// Used only by marked templates. Unmarked generic signatures still use
-/// TypeParam; the source declaration disambiguates erased T and U slots.
+/// Maps checked operands to the declaration's ordered type parameters.
+// Marked templates retain the earlier source-shape certificate; plain
+// templates use their distinct qualified signature types.
 #[derive(Clone)]
 struct TemplateSlots {
     params: Vec<Option<usize>>,
@@ -56,6 +74,7 @@ struct TemplateSlots {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScalarDomain {
     Scalar,
+    ScalarOrString,
     IntegerAdd,
 }
 
@@ -63,6 +82,7 @@ impl ScalarDomain {
     fn accepts(self, ty: &Type) -> bool {
         match self {
             Self::Scalar => scalar(ty),
+            Self::ScalarOrString => scalar(ty) || *ty == Type::Str,
             Self::IntegerAdd => matches!(ty, Type::Int(_) | Type::UInt(_)),
         }
     }
@@ -70,6 +90,7 @@ impl ScalarDomain {
     fn inference_description(self) -> &'static str {
         match self {
             Self::Scalar => "concrete bool, integer or float type",
+            Self::ScalarOrString => "concrete bool, integer, float or string type",
             Self::IntegerAdd => "concrete signed or unsigned integer type",
         }
     }
@@ -84,12 +105,32 @@ impl TemplateSlots {
         }
     }
 
-    fn pair(decl: &FnDecl) -> Option<Self> {
-        let position = |ty: &TypeRef| match &ty.kind {
-            TypeRefKind::Named { module: None, name, args } if args.is_empty() =>
-                decl.type_params.iter().position(|parameter| parameter == name),
+    fn qualified(template: &FnDef) -> Option<Self> {
+        let domain = ScalarDomain::ScalarOrString;
+        let ordinal = |ty: &Type| match ty {
+            Type::GenericSlot { declaration, ordinal }
+                if declaration == &template.key && *ordinal < template.type_params.len() =>
+            {
+                Some(*ordinal)
+            }
             _ => None,
         };
+        let result = ordinal(&template.ret)?;
+        let params = template.params.iter().map(|(_, ty)| {
+            if let Some(slot) = ordinal(ty) {
+                Some(Some(slot))
+            } else {
+                domain.accepts(ty).then_some(None)
+            }
+        }).collect::<Option<Vec<_>>>()?;
+        if !(0..template.type_params.len()).all(|slot| params.contains(&Some(slot))) {
+            return None;
+        }
+        Some(Self { params, result, domain })
+    }
+
+    fn pair(decl: &FnDecl) -> Option<Self> {
+        let position = |ty: &TypeRef| bare_slot(&decl.type_params, ty);
         let result = position(decl.ret.as_ref()?)?;
         let params: Vec<_> = decl.params.iter().map(|param| position(&param.ty)).collect();
         if !params.contains(&Some(0)) || !params.contains(&Some(1)) {
@@ -98,9 +139,13 @@ impl TemplateSlots {
         Some(Self { params, result, domain: ScalarDomain::Scalar })
     }
 
-    fn permits_return(&self, template: &FnDef, name: &str) -> bool {
+    fn parameter(&self, template: &FnDef, name: &str) -> Option<usize> {
         template.params.iter().zip(&self.params)
-            .any(|((param, _), slot)| param == name && *slot == Some(self.result))
+            .find_map(|((param, _), slot)| (param == name).then_some(*slot).flatten())
+    }
+
+    fn permits_return(&self, template: &FnDef, name: &str) -> bool {
+        self.parameter(template, name) == Some(self.result)
     }
 }
 
@@ -118,14 +163,16 @@ fn method_owner(f: &FnDef) -> Option<&str> {
 }
 
 fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static str> {
-    if f.annotations.len() != 1 || !f.annotations[0].args.is_empty() {
+    if !f.has_qualified_generic_slots()
+        && (f.annotations.len() != 1 || !f.annotations[0].args.is_empty())
+    {
         return Some("@Specialize takes no arguments and cannot combine with other annotations");
     }
     if f.is_async || f.is_extern || f.name == "main"
         || !(1..=2).contains(&f.type_params.len())
         || !f.take_params.is_empty() || !f.mutable_params.is_empty()
     {
-        return Some("@Specialize requires a synchronous non-entry Wang function with one or two scalar type parameters");
+        return Some("checked generic functions require a synchronous non-entry Wang function with one or two type parameters");
     }
     if method_owner(f).is_some() && f.type_params.len() != 1 {
         return Some("@Specialize class methods still require exactly one type parameter");
@@ -137,8 +184,9 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
     {
         return Some("@Specialize methods require a concrete non-generic class without interface dispatch");
     }
-    if f.ret != Type::TypeParam || !f.params.iter().any(|(_, ty)| *ty == Type::TypeParam)
-        || f.params.iter().any(|(_, ty)| *ty != Type::TypeParam && !scalar(ty))
+    if !f.has_qualified_generic_slots() && (f.ret != Type::TypeParam
+        || !f.params.iter().any(|(_, ty)| *ty == Type::TypeParam)
+        || f.params.iter().any(|(_, ty)| *ty != Type::TypeParam && !scalar(ty)))
     {
         return Some("@Specialize needs a parameter-type result, at least one generic input and only generic or fixed scalar parameters");
     }
@@ -147,10 +195,13 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
 
 // This is a declaration certificate, not arithmetic lowering. No calls,
 // coercions, literals, or nested operators are admitted in this body.
-fn is_closed_integer_add(f: &FnDef, body: &Block) -> bool {
-    let [(a, Type::TypeParam), (b, Type::TypeParam)] = f.params.as_slice() else {
+fn is_closed_integer_add(f: &FnDef, slots: &TemplateSlots, body: &Block) -> bool {
+    let [(a, _), (b, _)] = f.params.as_slice() else {
         return false;
     };
+    if !slots.permits_return(f, a) || !slots.permits_return(f, b) {
+        return false;
+    }
     let [Stmt::Return { value: Some(value), .. }] = body.stmts.as_slice() else {
         return false;
     };
@@ -163,14 +214,15 @@ fn is_closed_integer_add(f: &FnDef, body: &Block) -> bool {
 
 fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[Expr]) -> Option<String> {
     let ExprKind::Ident(name) = &callee.kind else { return None };
-    if caller.type_params.len() != 1 || method_owner(caller).is_some()
+    if caller.has_qualified_generic_slots()
+        || caller.type_params.len() != 1 || method_owner(caller).is_some()
         || caller.params.iter().any(|(param, _)| param == name)
     {
         return None;
     }
     let key = format!("m{}::{name}", caller.module);
     let target = checker.functions.get(&key)?;
-    if !target.is_specialization_template()
+    if !target.is_specialization_template() || target.has_qualified_generic_slots()
         || target.type_params.len() != 1
         || method_owner(target).is_some()
         || args.len() != target.params.len()
@@ -186,6 +238,12 @@ fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[E
     Some(key)
 }
 
+#[derive(Default)]
+struct BodyCertificate {
+    forwarded: Option<String>,
+    wrong_result_slot: Option<(Span, usize)>,
+}
+
 fn body_is_closed(
     checker: &Checker,
     f: &FnDef,
@@ -194,7 +252,7 @@ fn body_is_closed(
     body: &Block,
     depth: usize,
     budget: &mut usize,
-    forwarded: &mut Option<String>,
+    proof: &mut BodyCertificate,
 ) -> bool {
     if depth >= TEMPLATE_DEPTH {
         return false;
@@ -204,10 +262,20 @@ fn body_is_closed(
         *budget = remaining;
         match stmt {
             Stmt::Return { value: Some(value), .. } => match &value.kind {
-                ExprKind::Ident(name) => slots.permits_return(f, name),
-                ExprKind::Call { callee, args } if forwarded.is_none() => {
-                    *forwarded = forwarding_target(checker, f, callee, args);
-                    forwarded.is_some()
+                ExprKind::Ident(name) => {
+                    let input = slots.parameter(f, name);
+                    if input == Some(slots.result) {
+                        true
+                    } else {
+                        if f.has_qualified_generic_slots() {
+                            proof.wrong_result_slot = input.map(|slot| (value.span, slot));
+                        }
+                        false
+                    }
+                }
+                ExprKind::Call { callee, args } if proof.forwarded.is_none() => {
+                    proof.forwarded = forwarding_target(checker, f, callee, args);
+                    proof.forwarded.is_some()
                 }
                 _ => false,
             },
@@ -222,10 +290,10 @@ fn body_is_closed(
                     _ => false,
                 };
                 condition_is_bool
-                    && body_is_closed(checker, f, owner, slots, then_block, depth + 1, budget, forwarded)
-                    && else_block.as_ref().is_none_or(|alt| body_is_closed(checker, f, owner, slots, alt, depth + 1, budget, forwarded))
+                    && body_is_closed(checker, f, owner, slots, then_block, depth + 1, budget, proof)
+                    && else_block.as_ref().is_none_or(|alt| body_is_closed(checker, f, owner, slots, alt, depth + 1, budget, proof))
             }
-            Stmt::Block(body) => body_is_closed(checker, f, owner, slots, body, depth + 1, budget, forwarded),
+            Stmt::Block(body) => body_is_closed(checker, f, owner, slots, body, depth + 1, budget, proof),
             _ => false,
         }
     })
@@ -257,6 +325,20 @@ fn composition_problem<'a>(
 }
 
 impl Checker {
+    pub(super) fn resolve_free_signature_type(
+        &mut self,
+        tr: &TypeRef,
+        module: usize,
+        scope: Option<(&str, &[String])>,
+    ) -> Type {
+        if let Some((declaration, params)) = scope {
+            if let Some(ordinal) = bare_slot(params, tr) {
+                return Type::GenericSlot { declaration: declaration.into(), ordinal };
+            }
+        }
+        self.resolve_type(tr, module)
+    }
+
     pub(super) fn check_specialization_declarations(&mut self) {
         let source_pairs: HashMap<_, _> = self.modules.iter().flat_map(|module| {
             module.ast.items.iter().filter_map(move |item| {
@@ -277,10 +359,12 @@ impl Checker {
         {
             let owner = method_owner(f).and_then(|key| self.structs.get(key));
             if let Some(reason) = declaration_problem(f, owner) {
-                failures.push((f.module, f.span, "E_GENERIC_DECL", reason));
+                failures.push((f.module, f.span, "E_GENERIC_DECL", reason.to_owned()));
                 continue;
             }
-            let slots = if f.type_params.len() == 1 {
+            let slots = if f.has_qualified_generic_slots() {
+                TemplateSlots::qualified(f)
+            } else if f.type_params.len() == 1 {
                 Some(TemplateSlots::single(f))
             } else {
                 source_pairs.get(&f.key).filter(|slots| {
@@ -291,13 +375,13 @@ impl Checker {
             };
             let Some(mut slots) = slots else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
-                    "each specialized scalar type parameter must have a bare input and the result must name one type parameter"));
+                    "each checked type parameter must have a bare input, with only concrete scalar inputs in the remaining positions".to_owned()));
                 continue;
             };
             let mut budget = TEMPLATE_STATEMENTS;
-            let mut forwarded = None;
+            let mut proof = BodyCertificate::default();
             if f.type_params.len() == 1 && method_owner(f).is_none()
-                && f.body.as_ref().is_some_and(|body| is_closed_integer_add(f, body))
+                && f.body.as_ref().is_some_and(|body| is_closed_integer_add(f, &slots, body))
             {
                 slots.domain = ScalarDomain::IntegerAdd;
                 integer_only.insert(f.key.clone());
@@ -305,19 +389,24 @@ impl Checker {
                 proven_slots.insert(f.key.clone(), slots);
             } else if f.body.as_ref().is_some_and(|body| {
                 super::block_returns(body)
-                    && body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut forwarded)
+                    && body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut proof)
             }) {
-                graph.insert(f.key.clone(), forwarded);
+                graph.insert(f.key.clone(), proof.forwarded);
                 proven_slots.insert(f.key.clone(), slots);
+            } else if let Some((span, returned)) = proof.wrong_result_slot {
+                failures.push((f.module, span, "E_GENERIC_SLOT", format!(
+                    "cannot return type parameter {} as declared result parameter {}",
+                    f.type_params[returned], f.type_params[slots.result],
+                )));
             } else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
-                    "@Specialize must return a parameter of the declared result type; only single-type free functions may forward one marked call or return the sum of their two generic parameters"));
+                    "checked generic bodies must return a parameter of the declared result slot or use a supported closed operation; forwarding requires marked single-type functions".to_owned()));
             }
         }
         for key in graph.keys() {
             if let Some((code, reason)) = composition_problem(&graph, &integer_only, key) {
                 let f = &self.functions[key];
-                failures.push((f.module, f.span, code, reason));
+                failures.push((f.module, f.span, code, reason.to_owned()));
             } else {
                 let slots = proven_slots.remove(key).expect("checked template slots");
                 self.scalar_specialization.verified.insert(key.clone(), slots);

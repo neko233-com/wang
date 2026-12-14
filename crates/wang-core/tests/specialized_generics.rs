@@ -104,7 +104,7 @@ fn unsupported_types_forms_and_indirect_escapes_fail_closed() {
 }
 
 #[test]
-fn caps_distinct_instances_and_keeps_unmarked_generic_compatibility() {
+fn caps_distinct_instances_and_keeps_other_signature_families_separate() {
     let mut templates = String::new();
     let mut calls = String::new();
     for i in 0..SCALAR_INSTANCE_LIMIT {
@@ -113,7 +113,7 @@ fn caps_distinct_instances_and_keeps_unmarked_generic_compatibility() {
     }
     assert!(check(&format!("{templates} fn main() {{ {calls} f0(8); }}")).is_ok());
     rejects(&format!("{templates} {DECL} fn main() {{ {calls} pass(9); }}"), "E_GENERIC_BUDGET");
-    let unmarked = check("fn pass<T>(x:T)->T { return x; } fn main() { let expected:bool = pass(true); Assert(expected); }").unwrap();
+    let unmarked = check("fn ignored<T>(x:T)->bool { return true; } fn main() { Assert(ignored(7)); }").unwrap();
     assert!(unmarked.functions.values().all(|f| f.generic_instance.is_none()));
 }
 
@@ -371,7 +371,8 @@ fn integer_add_refuses_unproven_shapes_and_unchecked_callers() {
     ] {
         rejects(&format!("{integer} fn main() {{ {call} }}"), "E_GENERIC_INFERENCE");
     }
-    rejects(&format!("{integer} fn outer<T>(a:T,b:T)->T {{ return merge(a,b); }}"), "E_GENERIC_INFERENCE");
+    rejects(&format!("{integer} fn outer<T>(a:T,b:T) {{ merge(a,b); }}"), "E_GENERIC_INFERENCE");
+    rejects(&format!("{integer} fn outer<T>(a:T,b:T)->T {{ return merge(a,b); }}"), "E_GENERIC_DECL");
     rejects(&format!("{integer} fn main() {{ let f = merge; f(1,2); }}"), "E_GENERIC_TARGET");
     rejects(&format!("{integer} @Specialize fn outer<T>(a:T,b:T)->T {{ return merge(a,b); }}"), "E_GENERIC_DECL");
     for declaration in [
@@ -385,5 +386,72 @@ fn integer_add_refuses_unproven_shapes_and_unchecked_callers() {
     ] {
         rejects(declaration, "E_GENERIC_DECL");
     }
-    assert!(check("fn merge<T>(a:T,b:T)->T { return a+b; }").is_err());
+    assert!(check("fn merge<T>(a:T,b:T)->T { return a+b; } fn main() { AssertEq(merge(3,4),7); }").is_ok());
+}
+
+
+#[test]
+fn plain_generic_instances_keep_qualified_slots_and_operand_order() {
+    let project = build_sources("main.wang", &[
+        ("main.wang".into(), r#"
+            import "a.wang" as a;
+            import "b.wang" as b;
+            fn main() {
+                Io.Println(a.Pick(1.25,"player"));
+                Io.Println(b.Pick(1.25,"player"));
+                Io.Println(a.Pick(2.5,"npc"));
+            }
+        "#.into()),
+        ("a.wang".into(), "pub fn Pick<T,U>(other: U, value: T) -> T { return value; }".into()),
+        ("b.wang".into(), "pub fn Pick<T,U>(other: U, value: T) -> U { return other; }".into()),
+    ]).unwrap();
+    let templates: Vec<_> = project.functions.values()
+        .filter(|f| f.is_specialization_template()).collect();
+    assert_eq!(templates.len(), 2);
+    for f in &templates {
+        assert!(f.annotations.is_empty());
+        assert_eq!(f.params[0].1, Type::GenericSlot { declaration: f.key.clone(), ordinal: 1 });
+        assert_eq!(f.params[1].1, Type::GenericSlot { declaration: f.key.clone(), ordinal: 0 });
+        let Stmt::Return { value: Some(value), .. } = &f.body.as_ref().unwrap().stmts[0] else {
+            panic!("template must have a checked symbolic return");
+        };
+        assert_eq!(project.types[value.id as usize], f.ret);
+    }
+    assert_ne!(templates[0].params[0].1, templates[1].params[0].1);
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref().map(|g| (f, g))).collect();
+    assert_eq!(instances.len(), 2, "three direct calls reuse two concrete identities");
+    for (f, instance) in instances {
+        assert_eq!(instance.concrete_types, [Type::Str, Type::Float(FloatTy::F64)]);
+        assert_eq!(f.params[0].1, Type::Float(FloatTy::F64));
+        assert_eq!(f.params[1].1, Type::Str);
+        assert!(matches!(f.ret, Type::Str | Type::Float(FloatTy::F64)));
+        assert!(!f.is_specialization_template());
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "player\n1.25\nnpc\n");
+}
+
+#[test]
+fn plain_generic_result_does_not_convert_between_distinct_slots() {
+    let wrong = "fn first<T,U>(a:T,b:U)->T { return b; } fn main() { let x:bool = first(true,2718); }";
+    let ds = check(wrong).unwrap_err();
+    let diagnostic = ds.iter().find(|d| d.code.as_deref() == Some("E_GENERIC_SLOT")).unwrap();
+    assert_eq!(diagnostic.message, "cannot return type parameter U as declared result parameter T");
+    let occurrence = wrong.find("b;").unwrap();
+    assert_eq!(diagnostic.span, Some(wang_core::Span::new(occurrence, occurrence + 1)));
+    let id = "fn id<T>(x:T)->T { return x; }";
+    for (source, code) in [
+        (format!("{id} fn main() {{ let f = id; }}"), "E_GENERIC_TARGET"),
+        (format!("{id} fn main() {{ id([1]); }}"), "E_GENERIC_INFERENCE"),
+        (format!("{id} fn main() {{ let never:any = 7; id(never); }}"), "E_GENERIC_INFERENCE"),
+        (format!("{id} fn outer<T>(x:T)->T {{ return id(x); }}"), "E_GENERIC_DECL"),
+        ("fn repeat<T>(x:T,y:T)->T { return x; } fn main() { repeat(1,true); }".to_owned(), "E_GENERIC_INFERENCE"),
+        ("fn wrapped<T>(x:T,xs:[T])->T { return x; }".to_owned(), "E_GENERIC_DECL"),
+        ("fn absent<T,U>(x:T)->T { return x; }".to_owned(), "E_GENERIC_DECL"),
+    ] {
+        rejects(&source, code);
+    }
 }

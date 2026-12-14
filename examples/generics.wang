@@ -3,7 +3,6 @@ fn identity<T>(value: T) -> T {
 }
 
 fn first<T, U>(left: T, right: U) -> T {
-    let _ = right;
     return left;
 }
 
@@ -20,8 +19,9 @@ fn main() {
     let text = identity("neko");
     let first_value = first(7, "ignored");
     let holder = new Holder { value: 9 };
+    let held: int32 = holder.get();
     Io.Println("identity int = {number}");
     Io.Println("identity string = {text}");
     Io.Println("first = {first_value}");
-    Io.Println("holder = {holder.get()}");
+    Io.Println("holder = {held}");
 }

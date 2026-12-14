@@ -25,7 +25,7 @@ Wang 是面向游戏行业的**同一门语言全栈**方案：客户端与后�
 - 注解（`@name(k = v)`）可标在 class / field / fn / global，编译期保留，运行期通过 `reflect.*` 读取
 - `interface` + `implements` 显式契约，调用按运行时类动态分派
 - 内置容器泛型 `List<T>` / `Map<K, V>` / `Set<T>` / `Queue<T>`
-- 用户自定义泛型类 `class Box<T>` / `class Pair<T, U>`（类型擦除，解释器 + AOT；泛型函数/约束 `[planned]`）
+- 用户自定义泛型类 `class Box<T>` / `class Pair<T, U>` 保留类型擦除；有限普通自由函数使用限定槽位实例化，通用约束仍待完成
 - 官方 `log` 命名空间：级别过滤、结构化字段、JSON Lines、按大小滚动
 - 热更是一等公民：`hot var` 全局 + 解释器进程内重载 + `.wanglib` 整模块替换
 - Android / iOS 以平台标记 `.wanglib` 作为业务热更交付

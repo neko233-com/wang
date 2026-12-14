@@ -36,7 +36,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "generics",
         priority: "P0",
         status: "partial",
-        scope: "受限自由函数支持单双参数标量实例及单参数同型整数加法；具体类方法和无环直接转发仍为单参数；未标注函数仍有 TypeParam 擦除。",
+        scope: "返回类型参数的普通自由函数以限定声明和槽位推断单双参数实例，不做擦除；其他签名及泛型类仍有擦除。",
     },
     Contract {
         id: "nullability",

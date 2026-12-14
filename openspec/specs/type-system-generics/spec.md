@@ -18,7 +18,7 @@
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
 | R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
-| R9-user-generic-function | 用户自定义泛型函数 | [partial]（默认擦除；`@Specialize` 限定标量特化） |
+| R9-user-generic-function | 用户自定义泛型函数 | [partial]（返回裸槽位的普通自由函数默认检查并实例化） |
 | R10-any | 顶层 `any` 与显式下转 | [implemented] |
 | R11-readonly-field | `readonly` 字段 | [implemented] |
 | R12-read-only-collections | `ReadOnlyList/Map/Set` 契约 | [implemented] |
@@ -153,21 +153,21 @@ A value struct MAY embed other value structs up to sixteen levels and four total
 - 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
 - 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
 
-### Requirement: R9-user-generic-function — 用户自定义泛型函数默认擦除
+### Requirement: R9-user-generic-function — 用户自定义自由函数的限定类型槽
 
-语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `Type::TypeParam`，解释器与 AOT MUST 输出一致。
+无注解自由函数声明返回自己的裸类型参数时，检查器 MUST 将参数按限定声明和序号绑定，从直接调用推断一至两个具体参数。两端 MUST 使用同一个受检实例，不能回退至擦除。未证明的签名、函数体、目标和实参 MUST 在检查期拒绝。
 
-#### Scenario: 用整数调用泛型 identity
+#### Scenario: 从独立实参推断不同槽位
 
-- **WHEN** 用整数调用泛型 identity
-- **THEN** 解释器与 AOT 均原样返回该整数。
+- **WHEN** `fn first<T,U>(left:T,right:U)->T { return left; }` 以 `first(7,"ignored")` 调用
+- **THEN** 实例的实参为 int32 和 string，VM 与 AOT 同样返回 7。
 
-**R9-user-generic-function 约束与验证依据**
+#### Scenario: 不允许把第二个槽位当作第一个返回
 
-- 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
-- 约束：未标注函数走类型擦除，不支持显式 `identity<int>(...)` 语法。限定的 `@Specialize` 标量特化不改变该默认路径。
-- 约束：类型参数约束、trait/interface bound、通用泛型特化仍未完成。
-- 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
+- **WHEN** 上述函数声明返回 T 却写成 `return right`
+- **THEN** 检查器在返回表达式上报告 `E_GENERIC_SLOT`，即使实参偶然同型。
+
+其他普通签名和泛型类仍保留擦除。显式类型实参、约束和通用递归实例化尚未实现。回归见 `specialized_generics.rs` 和 `examples/generics.wang`。
 
 ### Requirement: R10-any — 顶层 `any` 与显式下转 [implemented]
 

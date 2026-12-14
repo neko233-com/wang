@@ -145,7 +145,12 @@ pub struct FnDef {
 
 impl FnDef {
     pub fn is_specialization_template(&self) -> bool {
-        self.annotations.iter().any(|a| a.name == specialization::MARKER)
+        self.has_qualified_generic_slots()
+            || self.annotations.iter().any(|a| a.name == specialization::MARKER)
+    }
+
+    pub(crate) fn has_qualified_generic_slots(&self) -> bool {
+        matches!(self.ret, Type::GenericSlot { .. })
     }
 }
 
@@ -1222,6 +1227,8 @@ impl Checker {
             );
             return;
         }
+        let slot_scope = specialization::plain_template_slots(&decl)
+            .map(|params| (key.as_str(), params));
         self.generic_params = decl.type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
@@ -1236,7 +1243,7 @@ impl Checker {
                 );
                 continue;
             }
-            let ty = self.resolve_type(&p.ty, module);
+            let ty = self.resolve_free_signature_type(&p.ty, module, slot_scope);
             if ty == Type::Void {
                 self.error(module, p.span, "parameters cannot have type `void`");
             }
@@ -1245,7 +1252,7 @@ impl Checker {
         let ret = decl
             .ret
             .as_ref()
-            .map(|t| self.resolve_type(t, module))
+            .map(|t| self.resolve_free_signature_type(t, module, slot_scope))
             .unwrap_or(Type::Void);
         self.generic_params.clear();
         let is_extern = decl.body.is_none();
@@ -2890,9 +2897,9 @@ impl Checker {
         if op == BinOp::Add && self.scalar_specialization.checking_symbolic_integer_add() {
             // Only the closed, non-executable template passed declaration proof.
             // Its concrete instances always use the ordinary checked operator below.
-            self.check_expr(left, Some(&Type::TypeParam));
-            self.check_expr(right, Some(&Type::TypeParam));
-            return Type::TypeParam;
+            let slot = self.check_expr(left, None);
+            self.check_expr(right, Some(&slot));
+            return slot;
         }
         // Arithmetic. Propagate the expected type to help literals.
         let operand_expected = expected.filter(|t| t.is_numeric() || **t == Type::Str);
@@ -4666,6 +4673,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
+        (GenericSlot { .. }, _) | (_, GenericSlot { .. }) => false,
         (a, b) if a.restores_erased_channel(b) => false,
         (Int32x4 | Float32x4 | InlineSum(_), _) | (_, Int32x4 | Float32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
@@ -4701,6 +4709,9 @@ fn assignable(from: &Type, to: &Type) -> bool {
 fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
+    }
+    if matches!(from, Type::GenericSlot { .. }) || matches!(to, Type::GenericSlot { .. }) {
+        return false;
     }
     if from.contains_simd128() || to.contains_simd128() || from.contains_inline_sum() || to.contains_inline_sum() {
         return false;
