@@ -15,6 +15,7 @@ use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
 mod borrowed;
+mod read_only;
 mod take;
 pub(crate) use take::check_explicit_take;
 
@@ -22,6 +23,8 @@ pub(crate) use take::check_explicit_take;
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
 /// Stable diagnostic code for an escape of a tracked input borrow.
 pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
+/// Stable diagnostic code for a direct write through a tracked read-only borrow.
+pub const E_BORROW_WRITE: &str = "E_BORROW_WRITE";
 
 /// These bits describe possibilities, not guarantees. A read is valid only
 /// when no incoming path marks this binding moved.
@@ -31,6 +34,7 @@ struct Binding {
     moved: bool,
     take_eligible: bool,
     borrowed: bool,
+    read_only: read_only::Origin,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -76,6 +80,7 @@ impl State {
                 to.take_eligible &= from.take_eligible;
                 to.owning |= from.owning;
                 to.borrowed |= from.borrowed;
+                to.read_only.merge(from.read_only);
             }
         }
     }
@@ -117,9 +122,11 @@ impl Edges {
 }
 
 /// Run the opt-in owned-mode analysis over an already checked project.
-/// An empty result means no violation of the supported local-move or borrow-escape rules.
+/// An empty result means no violation of the supported local-move, borrow-escape or
+/// direct read-only place rules.
 pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    let checked_writes = read_only::entry_functions(project);
     let mut keys: Vec<_> = project.functions.keys().collect();
     keys.sort();
     for key in keys {
@@ -128,6 +135,11 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         let Some(module) = project.modules.get(def.module) else {
             continue;
         };
+        let check_writes = checked_writes.contains(key);
+        let stores = if check_writes {
+            crate::ir::executable_body(project, def).ok().flatten()
+                .map_or_else(HashMap::new, read_only::store_bases)
+        } else { HashMap::new() };
         let mut state = State::default();
         state.enter_scope();
         if let Some((owner, _)) = def.key.rsplit_once("::") {
@@ -151,6 +163,9 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                 name,
                 Binding {
                     borrowed: !taken && borrowed::is_reference_type(project, ty),
+                    read_only: if check_writes && !taken && borrowed::is_reference_type(project, ty) {
+                        read_only::Origin::BORROW
+                    } else { read_only::Origin::default() },
                     owning: taken,
                     ..Binding::default()
                 },
@@ -162,6 +177,9 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             diagnostics: &mut diagnostics,
             reported: HashSet::new(),
             reported_borrows: HashSet::new(),
+            reported_writes: HashSet::new(),
+            check_writes,
+            stores,
         };
         analysis.block(body, state, None);
     }
@@ -174,6 +192,9 @@ struct Analysis<'a> {
     diagnostics: &'a mut Vec<Diagnostic>,
     reported: HashSet<ExprId>,
     reported_borrows: HashSet<ExprId>,
+    reported_writes: HashSet<ExprId>,
+    check_writes: bool,
+    stores: HashMap<ExprId, &'a Expr>,
 }
 
 impl Analysis<'_> {
@@ -217,6 +238,7 @@ impl Analysis<'_> {
                 if *op == AssignOp::Set {
                     let assigned = self.assigned_value(value, &state);
                     self.expression(value, &mut state, true);
+                    self.check_store_write(target, &state);
                     if assigned.borrowed
                         && borrowed::is_persistent_destination(self.project, target)
                     {
@@ -237,6 +259,7 @@ impl Analysis<'_> {
                 } else {
                     self.expression(target, &mut state, false);
                     self.expression(value, &mut state, false);
+                    self.check_store_write(target, &state);
                 }
             }
             Stmt::Expr(expr) => self.expression(expr, &mut state, false),
@@ -404,6 +427,13 @@ impl Analysis<'_> {
                 for arg in args {
                     self.expression(arg, state, false);
                 }
+                if self.check_writes {
+                    if let Some(base) = read_only::mutated_base(self.project, expr) {
+                        if read_only::origin(self.project, state, base).here {
+                            self.report_borrow_write(base);
+                        }
+                    }
+                }
                 for arg in borrowed::retaining_arguments(self.project, expr, callee, args) {
                     if borrowed::retains_input(self.project, state, arg) {
                         self.report_borrow_escape(
@@ -431,6 +461,25 @@ impl Analysis<'_> {
         }
     }
 
+    fn check_store_write(&mut self, target: &Expr, state: &State) {
+        let readonly = self.stores.get(&target.id)
+            .is_some_and(|base| read_only::origin(self.project, state, base).here);
+        if readonly {
+            self.report_borrow_write(target);
+        }
+    }
+
+    fn report_borrow_write(&mut self, expr: &Expr) {
+        if self.reported_writes.insert(expr.id) {
+            self.diagnostics.push(Diagnostic::error_code(
+                Some(self.file.clone()),
+                expr.span,
+                E_BORROW_WRITE,
+                "cannot write through a read-only borrowed parameter",
+            ).with_note("fix: write independently owned storage or copy the data first"));
+        }
+    }
+
     fn report_borrow_escape(&mut self, expr: &Expr, message: &'static str) {
         if self.reported_borrows.insert(expr.id) {
             let mut diagnostic = Diagnostic::error_code(
@@ -450,6 +499,8 @@ impl Analysis<'_> {
         Binding {
             owning: self.is_owning(expr),
             borrowed: borrowed::retains_input(self.project, state, expr),
+            read_only: if self.check_writes { read_only::origin(self.project, state, expr) }
+                else { read_only::Origin::default() },
             ..Binding::default()
         }
     }

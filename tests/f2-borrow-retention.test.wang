@@ -14,21 +14,23 @@ class F2SnapshotHolder {
     cell: F2StoreCell;
 }
 
-fn append_snapshot(destination: List<F2StoreCell>, source: F2StoreCell) {
+fn append_snapshot(source: F2StoreCell) -> List<F2StoreCell> {
+    let destination: List<F2StoreCell> = List.New();
     destination.Push(new F2StoreCell { n: source.n });
+    return destination;
 }
 
-fn set_snapshot(destination: F2SnapshotHolder, source: F2StoreCell) {
+fn set_snapshot(source: F2StoreCell) -> F2SnapshotHolder {
+    let destination = new F2SnapshotHolder { cell: new F2StoreCell { n: 0 } };
     destination.cell = new F2StoreCell { n: source.n };
+    return destination;
 }
 
 @test
 fn ownership_fresh_copies_can_be_stored() {
     let original = new F2StoreCell { n: 9 };
-    let list: List<F2StoreCell> = List.New();
-    append_snapshot(list, original);
-    let holder = new F2SnapshotHolder { cell: new F2StoreCell { n: 0 } };
-    set_snapshot(holder, original);
+    let list = append_snapshot(original);
+    let holder = set_snapshot(original);
     AssertEq(list.Get(0).n, 9);
     AssertEq(holder.cell.n, 9);
 }

@@ -1,0 +1,25 @@
+class Cell {
+    value: int32;
+    fn Set(n: int32) {
+        self.value = n;
+    }
+}
+
+fn read_only_copy(c: Cell, data: bytes) -> int32 {
+    let local = new Cell { value: c.value };
+    local.value += 1;
+    local.Set(local.value + 1);
+    let copy = data.Slice(0, 2);
+    copy.Set(0, 99);
+    let payload = copy.Get(0) - data.Get(0);
+    return local.value + payload;
+}
+
+@test
+fn independently_owned_storage_stays_mutable() {
+    let original = new Cell { value: 9 };
+    let data = b"ab";
+    AssertEq(read_only_copy(original, data), 13);
+    AssertEq(original.value, 9);
+    AssertEq(data.Get(0), 97);
+}

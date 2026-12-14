@@ -30,11 +30,16 @@ fn references_cannot_be_stored_in_globals_fields_or_indices() {
     );
     reject(
         "class Holder { ptr: Cell; }
-        fn leak(holder: Holder, input: Cell) { holder.ptr = input; }",
+        fn leak(input: Cell) {
+            let holder = new Holder { ptr:new Cell {n:0} };
+            holder.ptr = input;
+        }",
         "input",
     );
     reject(
-        "fn leak(list: List<Cell>, input: Cell) {
+        "fn leak(input: Cell) {
+            let list:List<Cell> = List.New();
+            list.Push(new Cell {n:0});
             let alias = input;
             list[0] = alias;
         }",
@@ -45,21 +50,24 @@ fn references_cannot_be_stored_in_globals_fields_or_indices() {
 #[test]
 fn resolved_mutators_reject_retained_payloads() {
     reject(
-        "fn leak(target: List<Cell>, input: Cell) {
+        "fn leak(input: Cell) {
+            let target:List<Cell> = List.New();
             let alias = input;
             target.Insert(0, alias);
         }",
         "alias",
     );
     reject(
-        "fn leak(target: Map<string, Cell>, input: Cell, choose: bool) {
+        "fn leak(input: Cell, choose: bool) {
+            let target:Map<string,Cell> = Map.New();
             let value = match (choose) { true => input, false => new Cell { n: 0 } };
             target.Set(\"saved\", value);
         }",
         "value",
     );
     reject(
-        "fn leak(target: Queue<memview>, input: bytes) {
+        "fn leak(input: bytes) {
+            let target:Queue<memview> = Queue.New();
             target.Enqueue(input.View());
         }",
         "input.View()",
