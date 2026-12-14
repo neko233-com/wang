@@ -658,3 +658,160 @@ fn unit_triple_rejects_unowned_driver_edges_and_unproved_capture_epochs() {
         .iter()
         .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN")));
 }
+
+const SEQUENCE: &str = include_str!("support/typed_unit_sequence_limit.wang.txt");
+
+#[test]
+fn unit_capacity_authenticates_each_wait_without_spending_a_delivery_slot() {
+    use wang_core::types::IntTy;
+    let checked = check(SEQUENCE);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(checked.is_err());
+        return;
+    }
+    let p = checked.unwrap();
+    let key = format!("m{}::maximum", p.entry);
+    let worker = &p.functions[&key];
+    let plan = p.continuation(&key).unwrap();
+    assert!(plan.unit_await.as_ref().unwrap().matches(&p, worker, plan));
+    assert_eq!(plan.slots, [ResumeSlot::Task]);
+    assert_eq!(plan.sites.len(), 8);
+    assert_eq!(
+        (plan.packed_targets(), plan.packed_edges()),
+        (0x10000, 0x0080_4020_1008_0402)
+    );
+    assert_eq!(plan.spills.len(), 12);
+    let names = [
+        "a0", "s0", "s1", "a1", "s2", "a2", "s3", "a3", "s4", "a4", "a5", "a6",
+    ];
+    for (spill, name) in plan.spills.iter().zip(names) {
+        assert_eq!(spill.binding, name);
+        assert_eq!(
+            spill.ty,
+            if name.starts_with('a') {
+                Type::Bool
+            } else {
+                Type::Int(IntTy::I32)
+            }
+        );
+        assert!(!spill.mutable);
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut incoming = 0i64;
+    for (index, outgoing) in [7i64, 31, 127, 511, 1023, 2047, 4095, 4095]
+        .into_iter()
+        .enumerate()
+    {
+        let site = &plan.sites[index];
+        assert_eq!((site.pc.number(), site.task_slot), (index + 1, 0));
+        assert_eq!(
+            site.edge,
+            plan.sites
+                .get(index + 1)
+                .map_or(ResumeEdge::Stop, |s| ResumeEdge::Jump(s.pc))
+        );
+        assert_eq!(
+            (
+                site.incoming_mask,
+                site.new_spill_mask,
+                site.outgoing_mask,
+                site.writeback_mask
+            ),
+            (incoming, incoming ^ outgoing, outgoing, 0)
+        );
+        let proof = plan.unit_site(site.pc).unwrap();
+        assert_eq!(proof.binding, "target");
+        assert_eq!(proof.await_id, site.await_id);
+        assert!(ids.insert(proof.await_id) && ids.insert(proof.operand));
+        incoming = outgoing;
+    }
+    let main = &p.functions[&p.main_key().unwrap()];
+    let body = executable_body(&p, main).unwrap().unwrap();
+    let calls: Vec<_> = body
+        .instructions
+        .iter()
+        .filter_map(|ins| match &ins.op {
+            Statement::Evaluate(expr) => p.async_start(expr.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (&calls[0].target, calls[0].result),
+        (&key, AsyncOutput::Unit)
+    );
+    assert!(!p.is_async_driver(&main.key));
+    let renamed = SEQUENCE
+        .replace("maximum(", "at_limit(")
+        .replace("target", "dependency")
+        .replace("a0", "first");
+    assert!(check(&renamed).is_ok());
+}
+
+#[test]
+fn unit_capacity_rejects_unowned_starts_profile_drift_and_both_overflows() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let rejected = |source: &str, detail: &str| {
+        assert_ne!(source, SEQUENCE);
+        let errors = check(source).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.span.is_some()
+                && d.code.as_deref() == Some("E_ASYNC_UNPROVEN")
+                && d.message.contains(detail)),
+            "{detail}: {errors:?}"
+        );
+    };
+    let ninth = SEQUENCE.replace(
+        "if a0",
+        "let outcome_a8 = await target;
+        let a8 = match (outcome_a8) { TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false, TaskOutcome.Failed() => false }; if a0",
+    );
+    rejected(&ninth, "eight suspension sites");
+    rejected(
+        &SEQUENCE.replace("let outcome_a7", "let extra = 9; let outcome_a7"),
+        "twelve spill slots",
+    );
+    rejected(
+        &SEQUENCE.replace("let s1 = 5;", "").replace("s1 + ", ""),
+        "twelve-slot",
+    );
+    rejected(
+        &SEQUENCE
+            .replace("let s1 = 5;", "")
+            .replace("let s2 = 7;", "let s1 = 5; let s2 = 7;"),
+        "twelve-slot",
+    );
+    rejected(
+        &SEQUENCE
+            .replace("let s2 = 7;", "let s2 = true;")
+            .replace("s2 + ", "7 + "),
+        "twelve-slot",
+    );
+    rejected(
+        &SEQUENCE
+            .replace("target: Task", "target: Task, second: Task")
+            .replace("maximum(upstream);", "maximum(upstream, upstream);"),
+        "unsupported Unit capture",
+    );
+    for new in [
+        "let named = maximum(upstream);",
+        "maximum(upstream); maximum(upstream);",
+        "if true { maximum(upstream); }",
+        "maximum(upstream); main();",
+        "let escape = Task.Launch(main); maximum(upstream);",
+    ] {
+        rejected(&SEQUENCE.replace("maximum(upstream);", new), "");
+    }
+    // Each shorter program is still well typed: preserve the Boolean
+    // binding used by the final conjunction, remove only its suspension.
+    let mut shorter = SEQUENCE.to_string();
+    for pc in (4..=7).rev() {
+        let begin = shorter.find(&format!("let outcome_a{pc} =")).unwrap();
+        let end = begin + shorter[begin..].find("};").unwrap() + 2;
+        shorter.replace_range(begin..end, &format!("let a{pc} = true;"));
+        rejected(&shorter, "unsupported Unit capture");
+    }
+}
