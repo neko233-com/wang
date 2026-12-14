@@ -149,7 +149,8 @@ static void run_case(int selected) {
     if (cancel) { REQUIRE(CloseHandle(arrived)); REQUIRE(CloseHandle(proceed)); }
 }
 
-int main(void) {
+fs_i32 main(fs_i32 argc, char **argv) {
+    (void)argc; (void)argv;
     fs_i64 start = (fs_i64)(fs_size_t)invoke;
     fs_i64 a = SHAPE(LIVE, 2), b = SHAPE(LIVE, 4);
     REQUIRE(!wang_task_start_serial_i32_v1(start, a, b, KEEP, 510, 510, 0, 0, 0));
