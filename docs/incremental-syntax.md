@@ -12,8 +12,9 @@ mtime changes alone do not. Successful builds compare subsequent source
 samples with the exact bytes used by the compiler, even for newly imported
 files. Previously watched configuration paths keep the observation made
 *before* the attempt rather than acknowledging later edits. This is not an
-atomic snapshot of all filesystem inputs, a discovery mechanism for missing
-imports, or an update to the VM's installed module policy.
+atomic snapshot of all filesystem inputs or discovery for missing imports.
+When a checked build is offered, the VM installs its program and module
+policy together; [live watch can only narrow policy](hot-reload.md#13-cli-文件监听与运行中整工程换入).
 
 Set `WANG_WATCH_STATS=1` to emit per-attempt parse hit/miss counts to stderr:
 `[wang] source-watch syntax phase=reload hits=1 misses=1 checked=true`.

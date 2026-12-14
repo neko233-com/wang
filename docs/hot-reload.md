@@ -43,9 +43,9 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 `wang run [PATH] -w`（`main.rs` `cmd_run`）的流程：
 
 1. 首次 `build(path)` 成功后 `vm.load(program, false)`，主线程进入持久执行（可以是 `while true` 服务循环）。
-2. 启动后台 watcher 线程：每 **200ms** 对参与构建的文件列表取快照（路径 → 修改时间，`take_snapshot`）。
-3. 快照变化时重新 `build(path)`（**全量重建**：loader 重新解析全部模块，见第 4 节），成功后通过 `Vm::publish_reload(slot, program)` 把新 program 放入共享槽，不直接改 VM。
-4. VM 在执行每条语句前调用 `take_pending_reload()`。取到新 program 后立即 `load(new_program, true)` 保留 hot 全局，并抛出一个带 `reload` 标记的内部错误，沿当前调用栈回卷到 `Vm::run()` 顶层。
+2. 后台 watcher 约每 **200ms** 比较已发现输入的[内容指纹](incremental-syntax.md)，检测到修改后重新解析依赖、授权和类型；未改模块只复用语法结果。
+3. 检查成功后把新程序及其生效 `[modules]` 策略作为单个候选放入共享槽，不直接改 VM。日志中的 `published` 仅指入槽，并非已装载。
+4. VM 只在可重启的 `main` 根帧安全点取候选。允许集合与已安装集合相同或更窄才可继续，默认开放可收窄；扩大授权（包括删除限制）会报 `E_HOT_RELOAD_POLICY_WIDEN`，需要主动重启。VM 复核候选引用，程序、策略及 hot 状态一起提交或一起回滚。成功后用内部 `reload` 标记重进 `main`。
 5. `Vm::run()` 捕获 reload 标记后重新查找新工程的 `main` 并进入；旧 `main` 的栈帧与旧函数表被丢弃，新代码完全接管。
 6. watcher 打印发布日志：
 
@@ -53,7 +53,7 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 [wang] published new program (N module(s)) in MS ms
 ```
 
-7. 重建失败时打印诊断并刷新监听文件列表，旧 program 继续运行；`await`/`io` 输出不受影响。
+7. 检查、迁移或初始化失败时旧程序和旧授权继续生效。收窄不撤销旧在途任务或已打开的句柄；改清单不是即时撤权。归档监听和宿主发布仍沿用已安装策略。
 
 这条路径已用长驻循环实测：运行中把 `src1` 改为 `src2`，stdout 从 `src1 n=1` 切到 `src2 n=1`，证明不是等程序退出后才重跑。
 

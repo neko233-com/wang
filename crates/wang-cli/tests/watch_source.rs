@@ -41,7 +41,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml"] {
+        for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml", "main.pending", "wang.pending"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -178,4 +178,73 @@ fn watch_baseline_never_acknowledges_source_bytes_that_were_not_checked() {
     fs::write(fixture.0.join("wang.toml"), "[package]\nname = \"fresh\"\n").unwrap();
     assert_eq!(SourceWatchSnapshot::for_build(&candidate, Some(&observed)), baseline);
     assert_ne!(SourceWatchSnapshot::capture(&candidate.watch_paths), baseline);
+}
+
+fn replace_input(path: &Path, text: &str) {
+    let pending = path.with_extension("pending");
+    fs::write(&pending, text).unwrap();
+    fs::rename(&pending, path).unwrap();
+}
+
+#[test]
+fn watch_installs_tightened_policy_and_never_regrants_a_capability_in_process() {
+    let fixture = Fixture::new();
+    let manifest = fixture.0.join("wang.toml");
+    let main = fixture.0.join("main.wang");
+    let policy = |deny: &str| format!(
+        "[package]\nname = \"watch-policy\"\nentry = \"main.wang\"\n[modules]\n\
+         allow = [\"Io\", \"Time\", \"Bytes\", \"Panic\", \"baseenc\"]\ndeny = [{deny}]\n"
+    );
+    let open = policy("");
+    let tight = policy("\"baseenc\"");
+    let program = r#"
+hot var visits: int = 0;
+fn main() {
+    visits += 1;
+    Io.Println("visits={visits}");
+    var tick = 0;
+    while (tick < 600) {
+        Time.SleepMs(40);
+        tick += 1;
+    }
+}
+"#;
+    replace_input(&manifest, &open);
+    replace_input(&main, program);
+
+    let watcher = Running::new(&fixture.0, true);
+    assert_eq!(wait_for(&watcher.stdout, "visits=1"), "visits=1");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    // Only the policy changed, not a single source byte. This must install
+    // the narrowed policy alongside a warm, freshly checked program.
+    replace_input(&manifest, &tight);
+    assert_eq!(wait_for(&watcher.stderr, "phase=reload"),
+        "[wang] source-watch syntax phase=reload hits=1 misses=0 checked=true");
+    assert_eq!(wait_for(&watcher.stdout, "visits=2"), "visits=2");
+
+    replace_input(&manifest, &open);
+    let denied = wait_for(&watcher.stderr, "E_HOT_RELOAD_POLICY_WIDEN");
+    assert!(denied.contains("additional module(s): baseenc") && denied.contains("restart"),
+        "{denied:?}");
+
+    // This is valid as a cold build under the changed manifest, but cannot
+    // regain baseenc in an already tightened watch process.
+    let wants_grant = program.replace(
+        "fn main() {",
+        r#"import baseenc;
+fn main() {
+    let result = baseenc.base64url(false).decode_limited("-_8", 2);
+    Io.Println("regranted bytes={result.data.Len()}");"#,
+    );
+    replace_input(&main, &wants_grant);
+    let denied_again = wait_for(&watcher.stderr, "E_HOT_RELOAD_POLICY_WIDEN");
+    assert!(denied_again.contains("old module kept serving"), "{denied_again:?}");
+    assert!(matches!(watcher.stdout.recv_timeout(Duration::from_millis(300)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "a rejected generation executed");
+
+    replace_input(&manifest, &tight);
+    replace_input(&main, &program.replace("visits={visits}", "recovered={visits}"));
+    assert_eq!(wait_for(&watcher.stdout, "recovered=3"), "recovered=3");
+    println!("manifest-only warm narrowing; two widening attempts rejected; hot state recovered=3");
 }

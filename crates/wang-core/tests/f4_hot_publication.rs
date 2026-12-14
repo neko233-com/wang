@@ -203,7 +203,7 @@ fn main() { Panic("old root must not serve once a candidate is offered"); }
         .lock()
         .unwrap()
         .as_ref()
-        .is_some_and(|candidate| Arc::ptr_eq(candidate, &new)));
+        .is_some_and(|candidate| Arc::ptr_eq(candidate.program(), &new)));
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().capture.take_out(), "32\n");
     assert_eq!(vm.reload_count, 1);
@@ -316,4 +316,76 @@ fn main() {{}}
         Some(Value::Int(42))
     ));
     assert_eq!(vm.reload_count, 0);
+}
+
+#[test]
+fn source_policy_commits_with_program_and_rolls_back_on_initialization_failure() {
+    let mut vm = Vm::new(BufferHost::new());
+    let broad = || Some(["Io", "Panic", "Bytes", "Assert"].into_iter().map(str::to_owned).collect());
+    let tight = || Some(["Io", "Panic"].into_iter().map(str::to_owned).collect());
+    let original = checked(r#"
+hot var visits: int = 0;
+fn main() { visits += 1; Io.Println(visits); }
+"#);
+    vm.load(original.clone(), false).unwrap();
+    let slot = vm.reload_slot();
+
+    let failing = checked(r#"
+hot var visits: int = 999;
+fn fail() -> int { Panic("candidate-policy-init"); return 0; }
+let failed: int = fail();
+fn main() { visits += 1; Io.Println(visits); }
+"#);
+    Vm::<BufferHost>::publish_source_reload(&slot, failing, tight());
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &original));
+    assert_eq!(vm.reload_count, 0);
+    assert!(vm.host().take_err().contains("candidate-policy-init"));
+    assert_eq!(vm.host().take_out(), "1\n");
+
+    // This is a valid restriction of the original open policy. If the
+    // failing initializer accidentally kept its tight policy, this would
+    // be treated as a forbidden widening instead.
+    let bytes = checked(r#"
+hot var visits: int = 999;
+fn main() {
+    let payload = Bytes.New(2);
+    Assert(payload.Len() == 2);
+    visits += 1;
+    Io.Println(visits);
+}
+"#);
+    Vm::<BufferHost>::publish_source_reload(&slot, bytes.clone(), broad());
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &bytes));
+    assert_eq!(vm.reload_count, 1);
+    assert_eq!(vm.host().take_out(), "2\n");
+
+    let narrowed = checked(r#"
+hot var visits: int = 999;
+fn main() { visits += 1; Io.Println(visits); }
+"#);
+    Vm::<BufferHost>::publish_source_reload(&slot, narrowed.clone(), tight());
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &narrowed));
+    assert_eq!(vm.reload_count, 2);
+    assert_eq!(vm.host().take_out(), "3\n");
+
+    // The archive/host-style publisher has no new policy. Runtime preflight
+    // still observes the installed policy and denies the old Bytes reference.
+    Vm::<BufferHost>::publish_reload(&slot, bytes);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &narrowed));
+    assert_eq!(vm.reload_count, 2);
+    assert!(vm.host().take_err().contains("runtime module capability violation"));
+    assert_eq!(vm.host().take_out(), "4\n");
+
+    // Removing a restricted manifest altogether would otherwise be a
+    // widening, even when the offered source does not use a new capability.
+    Vm::<BufferHost>::publish_source_reload(&slot, original, None);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert!(Arc::ptr_eq(vm.project().unwrap(), &narrowed));
+    assert_eq!(vm.reload_count, 2);
+    assert!(vm.host().take_err().contains("E_HOT_RELOAD_POLICY_WIDEN"));
+    assert_eq!(vm.host().take_out(), "5\n");
 }

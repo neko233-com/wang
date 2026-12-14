@@ -1,0 +1,7 @@
+# Verification: Windows x64 MSVC
+
+- Reproduced against the previous source-watch CLI (SHA-256 `BF53A9B9B2C0A43156940A491AB0A4778F79DC749DD3CBDB89FC6CD9DA3469EE`): one hidden process started with `baseenc` allowed, loaded a narrower generation, then printed `regranted bytes=2` after a manifest restored that capability. Only a disposable local fixture was used.
+- `cargo test --locked --offline -p wang-cli --test watch_source -- --nocapture`: 3 passed, 0 failed or skipped. In one process, a manifest-only restriction installed with one syntax cache hit and zero misses, attempts to add back `baseenc` were rejected before both unused and used regrants, and a safe candidate resumed from the old hot counter as `recovered=3`. The test observes the rejection line before process shutdown.
+- `cargo test --locked --offline -p wang-core --test f4_hot_publication -- --nocapture`: 5 passed, 0 failed or skipped. A failing initialization left the old open policy and program intact. A successful narrowing then constrained a subsequent unchanged-policy host-style candidate. Replacing a restricted policy with the default-open policy was rejected, leaving its generation and hot state intact.
+- `cargo build --locked --offline -p wang-host` compiled the existing program-only publisher; no archive-specific runtime, full workspace or other-platform test was run.
+- Strict scoped OpenSpec and staged diff checks passed. Candidate Windows CLI SHA-256: BDCDD2C2CA06A402A1356626B4BB0F0CC823AC1E7E335F0D953655A76F4ED0F3.

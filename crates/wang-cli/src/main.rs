@@ -659,7 +659,9 @@ fn cmd_run(
                         files = new_build.watch_paths.clone();
                         last_snapshot = SourceWatchSnapshot::for_build(&new_build, Some(&latest));
                         let modules = new_build.program.modules.len();
-                        Vm::<StdHost>::publish_reload(&slot, new_build.program);
+                        Vm::<StdHost>::publish_source_reload(
+                            &slot, new_build.program, new_build.allowed_modules,
+                        );
                         eprintln!(
                             "[wang] published new program ({} module(s)) in {} ms",
                             modules,

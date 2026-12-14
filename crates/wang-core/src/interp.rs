@@ -226,6 +226,54 @@ enum PublicationEffect<'a> {
     HostCallback(&'a str),
 }
 
+/// A source-watch candidate carries the effective policy of its checked
+/// project. Archive and other host publications retain the installed policy.
+pub struct PendingReload {
+    program: Arc<CheckedProject>,
+    policy: ReloadPolicy,
+}
+
+impl PendingReload {
+    pub fn program(&self) -> &Arc<CheckedProject> {
+        &self.program
+    }
+}
+
+pub type ReloadSlot = Arc<Mutex<Option<PendingReload>>>;
+
+enum ReloadPolicy {
+    Keep,
+    Source(Option<BTreeSet<String>>),
+}
+
+impl ReloadPolicy {
+    fn preflight<'a>(
+        &'a self,
+        installed: &'a Option<BTreeSet<String>>,
+    ) -> Result<Option<&'a BTreeSet<String>>, Vec<Diagnostic>> {
+        let Self::Source(checked) = self else { return Ok(installed.as_ref()); };
+        if let Some(previous) = installed {
+            let escalation = match checked {
+                None => Some("the candidate is unrestricted".to_string()),
+                Some(next) if !next.is_subset(previous) => Some(format!(
+                    "additional module(s): {}",
+                    next.difference(previous).map(String::as_str).collect::<Vec<_>>().join(", "),
+                )),
+                Some(_) => None,
+            };
+            if let Some(detail) = escalation {
+                return Err(vec![Diagnostic::error_code(
+                    None,
+                    Span::default(),
+                    "E_HOT_RELOAD_POLICY_WIDEN",
+                    format!("source watch cannot widen module policy ({detail}); restart to apply it"),
+                )]);
+            }
+        }
+        Ok(checked.as_ref())
+    }
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -237,7 +285,7 @@ pub struct Vm<H: Host> {
     analysis: Option<AnalysisSink>,
     analysis_stmts: u64,
     pub reload_count: u64,
-    reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
+    reload_slot: ReloadSlot,
     publication_phase: PublicationPhase,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
@@ -550,20 +598,31 @@ impl<H: Host> Vm<H> {
     /// checked program; only the restartable `Vm::run` entry may consume it at
     /// its own statement boundary. Nested and named host calls finish on their
     /// installed project. A successful swap restarts `main`.
-    pub fn reload_slot(&self) -> Arc<Mutex<Option<Arc<CheckedProject>>>> {
+    pub fn reload_slot(&self) -> ReloadSlot {
         self.reload_slot.clone()
     }
 
-    pub fn publish_reload(
-        slot: &Arc<Mutex<Option<Arc<CheckedProject>>>>,
+    pub fn publish_reload(slot: &ReloadSlot, program: Arc<CheckedProject>) {
+        Self::publish_candidate(slot, PendingReload { program, policy: ReloadPolicy::Keep });
+    }
+
+    /// Offer a checked filesystem generation and its resolved module policy
+    /// as one candidate. Policy expansion is rejected at installation.
+    pub fn publish_source_reload(
+        slot: &ReloadSlot,
         program: Arc<CheckedProject>,
+        allowed: Option<BTreeSet<String>>,
     ) {
+        Self::publish_candidate(slot, PendingReload { program, policy: ReloadPolicy::Source(allowed) });
+    }
+
+    fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
         if let Ok(mut pending) = slot.lock() {
-            *pending = Some(program);
+            *pending = Some(candidate);
         }
     }
 
-    fn take_pending_reload(&mut self) -> Option<Arc<CheckedProject>> {
+    fn take_pending_reload(&mut self) -> Option<PendingReload> {
         // The restart sentinel belongs only to `run_inner`. Replacing the
         // project from a nested or hosted call would abort an in-flight
         // request and could feed its checked operands to another generation.
@@ -628,6 +687,15 @@ impl<H: Host> Vm<H> {
         project: Arc<CheckedProject>,
         preserve_hot: bool,
     ) -> Result<(), Vec<Diagnostic>> {
+        self.load_with_policy(project, preserve_hot, ReloadPolicy::Keep)
+    }
+
+    fn load_with_policy(
+        &mut self,
+        project: Arc<CheckedProject>,
+        preserve_hot: bool,
+        policy: ReloadPolicy,
+    ) -> Result<(), Vec<Diagnostic>> {
         #[cfg(target_arch = "wasm32")]
         if project.uses_resumable_tasks() {
             return Err(vec![Diagnostic::error_code(
@@ -660,7 +728,7 @@ impl<H: Host> Vm<H> {
             )]);
         }
         // Check before migrating state or evaluating any initializer.
-        if let Some(allowed) = &self.allowed_modules {
+        if let Some(allowed) = policy.preflight(&self.allowed_modules)? {
             let denied: Vec<_> = referenced_modules(&project)
                 .into_iter()
                 .filter(|module| !allowed.contains(module))
@@ -713,6 +781,10 @@ impl<H: Host> Vm<H> {
             globals.entry(global.key.clone()).or_insert_with(|| default_value(&global.ty));
         }
 
+        let old_policy = match policy {
+            ReloadPolicy::Keep => None,
+            ReloadPolicy::Source(next) => Some(std::mem::replace(&mut self.allowed_modules, next)),
+        };
         let old_project = self.project.replace(project.clone());
         let old_globals = std::mem::replace(&mut self.globals, globals);
         let old_rng = self.rng_state;
@@ -747,6 +819,9 @@ impl<H: Host> Vm<H> {
                     let diag = err.diagnostic(project.as_ref());
                     self.project = old_project;
                     self.globals = old_globals;
+                    if let Some(previous) = old_policy {
+                        self.allowed_modules = previous;
+                    }
                     self.rng_state = old_rng;
                     self.publication_phase = previous_phase;
                     #[cfg(target_arch = "wasm32")]
@@ -1164,20 +1239,25 @@ impl<H: Host> Vm<H> {
         scopes: &mut Vec<HashMap<String, Value>>,
         instruction: &Instruction,
     ) -> Result<Flow, RuntimeError> {
-        if let Some(program) = self.take_pending_reload() {
-            match self.load(program, true) {
+        if let Some(candidate) = self.take_pending_reload() {
+            let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
+            match self.load_with_policy(candidate.program, true, candidate.policy) {
                 Ok(_) => return Err(RuntimeError::hot_reload()),
                 Err(diagnostics) => {
                     let message = diagnostics
                         .first()
-                        .map(|d| d.message.clone())
+                        .map(|diag| match (&diag.code, source_watch) {
+                            (Some(code), true) => format!("{code}: {}", diag.message),
+                            _ => diag.message.clone(),
+                        })
                         .unwrap_or_else(|| "hot reload failed".to_string());
+                    let end = if source_watch { "\n" } else { "" };
                     self.host.eprint(&format!(
-                        "[wang] hot-swap rejected: {}; old module kept serving",
+                        "[wang] hot-swap rejected: {}; old module kept serving{end}",
                         message
                     ));
-                    // The bad program is discarded; `load` already rolled the
-                    // VM back to the old project. Continue the old module.
+                    // A rejected candidate does not change the installed
+                    // program, policy, or live hot state.
                 }
             }
         }
