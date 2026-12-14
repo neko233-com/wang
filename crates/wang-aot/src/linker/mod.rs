@@ -1,19 +1,11 @@
-//! In-tree static linker (zero host toolchain on the target machine).
+//! In-tree Windows x86-64 COFF → PE32+ linker.
 //!
-//! Stage 2: Windows x86-64 PE32+ is the verified slice. The linker reads the
-//! Cranelift code object plus every embedded precompiled runtime object,
-//! merges sections, resolves symbols, applies relocations and writes the
-//! executable itself. It never shells out to `cl`/`cc`/`lld`/`link`; an
-//! unsupported target or unresolved symbol surfaces as
-//! [`crate::AotErrorKind::LinkerInternal`] or
-//! [`crate::AotErrorKind::UnsupportedFeature`] with no partial artifact.
-//!
-//! Linux ELF64 and the Mach-O / ARM64 paths live in their own modules; see
-//! `docs/aot-cranelift.md` §8.5 for the per-target status matrix.
+//! Merges the Cranelift code object with the embedded freestanding runtime,
+//! resolves symbols, applies relocations, and writes the executable without
+//! an external linker. Other targets and the explicit Windows hosted override
+//! go through the toolchain in the caller, not through this module.
 
 mod coff;
-mod elf;
-mod macho;
 
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
@@ -43,80 +35,50 @@ fn embedded_asset(prefix: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// Link `code_obj` into a native executable at `exe`.
+/// Link a Windows x86-64 COFF object into a PE32+ executable at `exe`.
 ///
 /// The embedded freestanding runtime object supplies every `wang_*` helper and
 /// the `mainCRTStartup` entry stub. Any additional precompiled runtime object
 /// (e.g. a future `runtime_types` object) is picked up by name prefix from the
 /// embedded asset list; the object list is generic, not hard-coded to one
 /// runtime file.
-pub fn self_link(
+pub(super) fn self_link(
     code_obj: &Path,
     exe: &Path,
     target: &Triple,
 ) -> Result<Option<crate::PeRuntimeSections>, AotError> {
-    match (target.operating_system, target.architecture) {
-        (OperatingSystem::Windows, Architecture::X86_64) => {
-            let code_bytes = std::fs::read(code_obj).map_err(|e| {
-                AotError::config(format!(
-                    "cannot read code object {}: {}",
-                    code_obj.display(),
-                    e
-                ))
-            })?;
-
-            let runtime = embedded_asset(RUNTIME_X64_WIN_PREFIX).ok_or_else(|| {
-                AotError::linker_internal(REPAIR_RUNTIME)
-            })?;
-
-            let mut objects: Vec<&[u8]> = Vec::with_capacity(3);
-            objects.push(&code_bytes);
-            objects.push(runtime);
-            // Reserved slot: second runtime object emitted from
-            // `runtime_types.c` by the type lane. Absent until that object
-            // lands; the linker list accepts any number of runtime objects.
-            if let Some(types) = embedded_asset(RUNTIME_TYPES_PREFIX) {
-                objects.push(types);
-            }
-            if let Some(sync) = embedded_asset(RUNTIME_SYNC_PREFIX) {
-                objects.push(sync);
-            }
-            if let Some(log) = embedded_asset(RUNTIME_LOG_PREFIX) {
-                objects.push(log);
-            }
-
-            let stats = coff::link_pe32plus(&objects, exe).map_err(|e| {
-                AotError::linker_internal(format!(
-                    "self-link failed for {}: {}",
-                    code_obj.display(),
-                    e
-                ))
-            })?;
-            Ok(Some(stats))
-        }
-        (OperatingSystem::Linux, Architecture::X86_64) => {
-            let code_bytes = std::fs::read(code_obj).map_err(|e| {
-                AotError::config(format!(
-                    "cannot read code object {}: {}",
-                    code_obj.display(),
-                    e
-                ))
-            })?;
-            elf::link_static_x86_64(&code_bytes, exe).map_err(|e| {
-                AotError::linker_internal(format!(
-                    "self-link (Linux x86_64) failed for {}: {}",
-                    code_obj.display(),
-                    e
-                ))
-            })?;
-            Ok(None)
-        }
-        (os, arch) => Err(AotError::unsupported(format!(
-            "in-tree linker currently supports Windows x86-64 and Linux x86-64; \
-             `{}/{}` is blocked",
-            os, arch
-        ))),
+    if target.operating_system != OperatingSystem::Windows
+        || target.architecture != Architecture::X86_64
+    {
+        return Err(AotError::unsupported(format!(
+            "the in-tree COFF linker only supports Windows x86-64, not {target}"
+        )));
     }
+
+    let code_bytes = std::fs::read(code_obj).map_err(|e| {
+        AotError::config(format!("cannot read code object {}: {}", code_obj.display(), e))
+    })?;
+    let runtime = embedded_asset(RUNTIME_X64_WIN_PREFIX)
+        .ok_or_else(|| AotError::linker_internal(REPAIR_RUNTIME))?;
+
+    let mut objects: Vec<&[u8]> = Vec::with_capacity(3);
+    objects.push(&code_bytes);
+    objects.push(runtime);
+    // Reserved slot for a future separately compiled runtime_types object.
+    if let Some(types) = embedded_asset(RUNTIME_TYPES_PREFIX) {
+        objects.push(types);
+    }
+    if let Some(sync) = embedded_asset(RUNTIME_SYNC_PREFIX) {
+        objects.push(sync);
+    }
+    if let Some(log) = embedded_asset(RUNTIME_LOG_PREFIX) {
+        objects.push(log);
+    }
+
+    let stats = coff::link_pe32plus(&objects, exe).map_err(|e| {
+        AotError::linker_internal(format!("self-link failed for {}: {}", code_obj.display(), e))
+    })?;
+    Ok(Some(stats))
 }
 
 #[cfg(test)]
@@ -189,31 +151,13 @@ mod selflink_test {
     }
 
     #[test]
-    fn elf_demo_writes_valid_static_executable() {
-        let tmp = std::env::temp_dir().join("wang-aot-elf-demo");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let exe = tmp.join("hello-elf");
-        elf::write_demo_x86_64(&exe).unwrap();
-        let bytes = std::fs::read(exe).unwrap();
-        assert_eq!(&bytes[0..4], b"\x7fELF");
-        assert_eq!(bytes[4], 2); // 64-bit
-        assert_eq!(bytes[5], 1); // little-endian
-        let e_type = u16::from_le_bytes([bytes[16], bytes[17]]);
-        assert_eq!(e_type, 2, "ET_EXEC");
-    }
-
-    #[test]
-    fn macho_x64_writes_valid_header() {
-        let tmp = std::env::temp_dir().join("wang-aot-macho-demo");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let out = tmp.join("hello-macho");
-        macho::write_demo_x64(&out).unwrap();
-        let bytes = std::fs::read(out).unwrap();
-        let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        assert_eq!(magic, 0xFEEDFACF, "MH_MAGIC_64");
-        let ncmds = u32::from_le_bytes(bytes[16..20].try_into().unwrap());
-        assert!(ncmds >= 2, "ncmds={ncmds}");
+    fn non_coff_targets_do_not_enter_the_in_tree_linker() {
+        for name in ["x86_64-unknown-linux-musl", "aarch64-apple-darwin"] {
+            let target: Triple = name.parse().unwrap();
+            let err = self_link(Path::new("unused.obj"), Path::new("unused.bin"), &target)
+                .unwrap_err();
+            assert_eq!(err.kind(), crate::AotErrorKind::UnsupportedFeature);
+            assert!(err.message().contains("only supports Windows x86-64"));
+        }
     }
 }

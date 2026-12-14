@@ -47,7 +47,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
   → wang-aot：AST → Cranelift IR
   → cranelift-object：COFF / ELF / Mach-O
   → C 运行时 runtime.c（字符串、打印、插件 bootstrap）
-  → 平台链接器（MSVC cl / cc / TARGET_CC）
+  → Windows x64 内置 COFF 链接器，或对应目标的托管工具链（MSVC / cc / TARGET_CC）
   → 单文件原生二进制
 ```
 
@@ -160,7 +160,7 @@ Linux 使用 `pwsh -NoProfile -File scripts/verify-hosted-linux.ps1 -Full -Libra
 ## 4. 命令
 
 ```powershell
-# 默认（auto）：先试 native，仅工具链问题才提示并降级 vm bundle
+# 默认：严格 native；无法生成原生产物就报错
 wang build-bin examples\hello.wang -o build
 .\build\hello.exe
 
@@ -174,15 +174,15 @@ wang build-bin examples\tour.wang --backend vm -o build\vm
 wang build-bin examples\hello.wang -o build\gateway --no-plugins
 
 # 交叉编译（需要目标 C 工具链）
-$env:TARGET_CC = "x86_64-linux-gnu-gcc"
-wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-gnu --no-plugins
+$env:TARGET_CC = "x86_64-linux-musl-gcc"
+wang build-bin examples\hello.wang -o build\linux --target x86_64-unknown-linux-musl --no-plugins
 ```
 
 `--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。 仅前者附带 `retention`，可用 Wang 工具 `wang run tools/retention -- --list build/wang.pack.json` 查看。
 
 ### 4.1 工具链探测（Windows）
 
-native 链接/编译按以下顺序定位 MSVC 环境：
+Windows 明确选择托管链接时，按以下顺序定位 MSVC 环境；Windows x64 本机默认内置 PE 链接不需要探测 MSVC：
 
 1. 环境变量 `WANG_MSVC`：可直接指向 `vcvars64.bat`，或指向 Visual Studio 安装根目录（自动拼接 `VC/Auxiliary/Build/vcvars64.bat`）；
 2. `vswhere.exe`（`ProgramFiles(x86)\Microsoft Visual Studio\Installer\vswhere.exe`）取最新安装；
@@ -429,46 +429,29 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 - 实测 `rust-lld.exe` 116.91 MB（122,592,768 字节），不可内嵌进 CLI；同样依赖 MSVC/SDK 导入库。体积不可接受，排除。
 
-### 8.4 结论
+### 8.4 链接路径结论
 
-当前 native 后端在 Windows 上仍要求本机存在 MSVC 工具链（VS Build Tools 或 SDK）；「零工具链出 native 二进制」三条路径本轮均未落地。零工具链可用的只有 vm bundle（§0）。正面自研路线见 §8.5。
+§8.1–8.3 是早期方案的历史评估。当前只有 **Windows x64 的本机默认构建**使用内置 COFF → PE32+ 链接器；它从编译器预置的运行时对象链接，不调用宿主 MSVC。Windows x64 可显式设 `WANG_AOT_CC=1` 改走 MSVC 托管链路。Linux 和 macOS 的正式原生构建保留宿主工具链，交叉构建使用目标 C 工具链。链接错误就报错，不切换到 VM。
 
-### 8.5 自研静态链接器路线（目标机零工具链） `[partial]`
+### 8.5 内置 Windows PE 与托管平台的实际边界
 
-开发机修改 `crates/wang-aot/src/runtime_types.c` 后，须先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成运行时对象，再构建 CLI。只重建 Rust 不能替换旧的内嵌对象。非空查找串的 `Replace` 先测算匹配长度，再写入最终字符串；用 `wang test examples/replace.test.wang` 和同命令加 `--native` 检查跨页源码改写、扩容、删除和原字符串保持。
+| 目标 | Cranelift 目标文件 | 正式链接路径与验收边界 |
+|---|---|---|
+| Windows x64 | COFF | 本机默认内置 PE32+ 链接器，显式 `WANG_AOT_CC=1` 使用 MSVC。交叉构建仍走目标工具链。 |
+| Windows ARM64 | COFF | 不使用内置链接器；所需 ARM64 工具链和实机验证另计。 |
+| Linux x86_64-musl | ELF64 | 托管 C 工具链静态链接，由 [Kiri 本地 CI](local-ci.md) 检查静态属性与真实执行。 |
+| Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要目标工具链和独立运行证据。 |
+| macOS x64 / ARM64 | Mach-O 64 | 托管 Darwin 工具链；目标文件生成不代表已在各架构实机链接运行。 |
 
-目标：目标机不装 MSVC / cc / Rust；产物不含 cgo / C++ / Rust 依赖；可执行文件由 wang 自己链接。全目标覆盖：Windows x64/ARM64、Linux x64/ARM64（musl）、macOS x64/ARM64。
+早期 ELF syscall 和 Mach-O 头部示例没有链接过 Wang 程序，已删除。生产 ELF/Mach-O 目标文件由 Cranelift 发射，后续调用各自工具链，不经过这些示例。用真实可重定位对象、运行时符号和重定位检查生成路径：
 
-**现状（2026-12-08 本机实测）**：自研链接器模块 `crates/wang-aot/src/linker/{mod,coff,elf,macho}.rs`。Win x64 可重定位 PE32+ 切片在干净 PATH 下自链运行，输出 `hello wang, total = 10`、退出 0；Linux x86_64 静态 ELF 演示在云主机实跑 `wang elf static ok`、退出 0，`file` 标 `statically linked`；Mach-O x64 骨架可被 `file` 识别为 64-bit x86_64 executable（无 macOS 环境，未执行）。`cargo test -p wang-aot` 6 passed（hello 自链、多 obj 去重、缺运行时报修复提示、ELF/Mach-O 头结构校验）。内部链接器错误归类 `AotErrorKind::LinkerInternal`，**不可降级 VM**。
+```powershell
+cargo test --locked --offline -p wang-aot --lib hosted_targets_emit_real_relocatable_objects
+```
 
-**目标状态表**：
+Windows x64 内置路径由 `crates/wang-aot/src/linker/{mod,coff}.rs` 实现：合并 COFF 对象、去重 COMDAT、应用重定位、按 DLL 生成导入。它固定镜像基址 `0x400000`，设置 `RELOCS_STRIPPED`，不启用 `DYNAMIC_BASE`。默认按实际大小写入 `.reloc` 目录；其中的 DIR64 记录不包含 ADDR32，不代表可移动基址。`WANG_AOT_RELOC=off` 仅用于调试目录生成。
 
-| 目标 | 格式 | 自研链接 | 运行时 freestanding | 证据 / 阻塞 |
-|---|---|---|---|---|
-| Windows x64 | PE32+ | `[implemented: fixed base]` | `[implemented]` | 合并 COFF 对象、按 DLL 分组导入、COMDAT 去重。镜像固定 `0x400000`，设 `RELOCS_STRIPPED`，不开 `DYNAMIC_BASE`。默认在 `.idata` 之后按实际编码大小写 `.reloc`，同步计算 SizeOfImage；DIR64 记录不含 ADDR32，不能据此移动基址。`WANG_AOT_RELOC=off` 只用于调试目录生成。 |
-| Windows ARM64 | PE32+ | `[blocked]` | `[blocked]` | 缺 ARM64 COFF 机器类型识别、`ARM64_RELOC_*` 重定位；本机无 ARM64 硬件 / ARM64 PE 验证环境。 |
-| Linux x86_64-musl | ELF64 | `[partial: writer + syscall demo]` | `[blocked]` | 静态 ELF64 写出器已落地（ELF 头 / 3 个 PT_LOAD / `.text/.rodata/.data/.bss/.shstrtab`），直 `write`/`exit` syscall 演示在云主机 x86_64 Debian 实跑 `wang elf static ok`、退出 0，`file`：`ELF 64-bit LSB executable, x86-64, statically linked, stripped`。**阻塞**：Cranelift ELF 对象读取、`R_X86_64_PC32/PLT32/64` 重定位应用、Linux freestanding syscall 运行时 obj 尚未落地。 |
-| Linux aarch64-musl | ELF64 | `[blocked]` | `[blocked]` | 缺 AArch64 ELF 头 / 程序头 / `R_AARCH64_*` 重定位；云主机无 `qemu-aarch64`，本机无 ARM64 硬件。 |
-| macOS x64 | Mach-O 64 | `[partial: skeleton]` | `[blocked]` | 骨架写出器：MH_MAGIC_64、`LC_SEGMENT_64`（`__TEXT/__text`）、`LC_MAIN`；Linux `file` 识别 `Mach-O 64-bit x86_64 executable`。**未执行验证**：无 macOS 主机 / 交叉工具链；缺 `X86_64_RELOC_*`、真实装载段对齐与 dyld 校验。 |
-| macOS ARM64 | Mach-O 64 | `[blocked]` | `[blocked]` | 缺 ARM64 Mach-O 头 / `ARM64_RELOC_*`；无 macOS 环境。 |
-
-**A. 运行时去 CRT 清单（当前 `runtime.c` 依赖面）**：
-
-- 堆：`malloc/calloc/free` → 平台原语（Windows `VirtualAlloc/VirtualFree`；Linux `mmap/munmap`；macOS `mmap`）自建 bump / 分区堆。
-- IO：`stdout/stderr`、`fwrite/fputs/fputc/printf/snprintf/fflush`、文件 `fopen/fread/fwrite/fclose/fseek` → `WriteFile` / `write` 系统调用；数字转字符串手写。
-- 字符串：`memcpy/memcmp/memset/strchr/strcmp/strerror` 手写内联。
-- 线程 / 同步：Windows 已直接用 kernel32（`CreateThread` / `CRITICAL_SECTION` / `CONDITION_VARIABLE`）；非 Windows 去 pthread → Linux `clone` + `futex`（macOS 方案暂缺，阻塞）。
-- TLS：`__declspec(thread)` / `_Thread_local` 在 freestanding 下由链接器分配 TLS 目录。
-- 插件段（`dlopen` / `GetProcAddress` / 自解析 trailer）：`--no-plugins` 路径先裁掉；plugins 模式随链接器二期。
-- 入口：自写启动桩（`mainCRTStartup` / `_start`），调生成的 `main` 后 `ExitProcess` / 退出 syscall；不依赖 CRT 启动代码。
-- 约束：运行时源文件不得出现 `<stdio.h>` / `<stdlib.h>` / `<pthread.h>` / `<dlfcn.h>` 等 CRT 头。
-
-**B. 链接器组件（每格式）**：
-
-1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
-2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
-3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
-4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；跟踪的 freestanding 对象在合入 chkstk 时清空非运行时 CodeView 与编译器校验元数据，不带开发机检出路径；其余 Windows x64 对象按源码本地生成，其余生成物按实际追踪清单处理，构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+开发机更改 freestanding C 运行时后，用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成对象，再构建 CLI。仅重建 Rust 不能替换旧的内嵌运行时。运行时对象缺失或解析失败归类为 `LinkerInternal`，不回退 `link.exe` 或 VM。
 
 #### Windows x64 大型 COFF 输入节
 
@@ -486,22 +469,7 @@ Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、
 
 **旧运行时对象不适用。** 进入集中验收时，先执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，再从同一候选构建 CLI；缺少已用的内部入口必须报错，禁止改成系统 DLL 查找或 VM。Windows x64 发布任务也先生成运行时，再用实际 release CLI 自链执行 hello，检查省略统计与导入表。该流程尚未运行，未更新二进制或哈希基线。结果解释见[保留证据](native-retention.md)。
 
-**C. 落地顺序**：
-
-1. **Windows x64 纵向切片**：`hello.wang` 已在干净 PATH（无 `cl/cc/rustc/lld`）下自链运行、与解释器逐字节一致；`tour.wang`/`gc.wang` 待类型系统放开后同口径验证。
-2. **Linux x86_64-musl 静态 ELF**：能产出，`file` 显示 `statically linked`；本机无 Linux，须 CI/容器验证。
-3. **ARM64（Win/Linux/macOS）与 macOS x64**：先列确切阻塞（缺哪段重定位 / 哪段启动代码），再逐项补。
-
-**D. 兼容**：
-
-- 旧 `cl` / `cc` 路径保留为显式调试选项；默认路径切到自研链接器后不得再有静默降级。
-- 内部链接器错误归类 `LinkerInternal`，不可降级 VM。
-
-**阻塞点与降级**：
-
-- Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② 当时 plugins-on 的宿主提取未实现；Windows x64 自链接入口后续已接通（见 `5）；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
-- 显式宿主诊断：Windows x64 设置 `WANG_AOT_CC=1` 才走 MSVC 托管链接；从当前 SDK 取得 `Ws2_32.lib`，缓存 Windows 同步对象。默认仍自链接；失败不切换后端。需要 VM 时显式使用 `--backend vm`。
-- thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `Task.Launch` 程序仍需 C 编译。
+显式 Windows x64 托管诊断继续使用 `WANG_AOT_CC=1`，使用当前 SDK 的 `Ws2_32.lib` 与缓存的 Windows 同步对象。默认仍自链接，失败不换后端。需要 VM 时显式选择 `--backend vm`。
 
 ## 9. 测试
 
@@ -510,7 +478,7 @@ Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、
 - `build-bin` 默认产出可执行文件并与解释器输出一致；
 - 默认构建把插件宿主嵌进可执行文件，不产生 `wang_host` 伴随文件；
 - 递归 + `for` + 字符串插值；
-- 不支持的 `class` 在 `native`/`auto` 后端显式失败，不静默降级出 VM 包；
+- 不支持的 `class` 在 `native` 后端显式失败，不静默降级出 VM 包；
 - `--backend vm` 仍能产出 VM 包并运行；
 - `build-bin --mode lib` 拒绝；
 - `build` 默认与显式 `--target native` 都生成 `bin-aot`，禁用插件后运行实物，核对读写、工作目录、标准流及退出码；旧命令和源码导出选项必须拒绝（新增用例待验）。

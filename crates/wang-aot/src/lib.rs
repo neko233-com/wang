@@ -384,23 +384,6 @@ fn signature_for(f: &FnDef, compiler: &AotCompiler<'_>) -> Result<Signature, Str
     Ok(sig)
 }
 
-fn c_type_for(ty: &Type) -> Result<&'static str, String> {
-    Ok(match ty {
-        Type::Void => "void",
-        Type::Bool => "int8_t",
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => "int64_t",
-        Type::Float(_) | Type::LitFloat(_) => "double",
-        Type::Str | Type::Ptr | Type::Channel(_) | Type::Task | Type::Cancellation => "int64_t",
-        other if is_handle_type(other) => "int64_t",
-        other => {
-            return Err(format!(
-                "AOT task entry cannot marshal parameter type `{}` yet",
-                other
-            ))
-        }
-    })
-}
-
 /// Registry indices are NOT module FuncIds. A catalog entry does not
 /// create a COFF/ELF/Mach-O undefined symbol until the first call site.
 #[derive(Clone, Copy)]
@@ -6091,6 +6074,44 @@ mod tests {
         assert!(main_has_call(
             "@Pure fn add(x:int64) -> int64 { return x+1; } fn main() -> int64 { return add(Time.NowMs()); }",
         ));
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn hosted_targets_emit_real_relocatable_objects() {
+        use cranelift_object::object::{
+            self, Architecture, BinaryFormat, Object, ObjectKind, ObjectSection, ObjectSymbol,
+        };
+
+        // Cranelift is built for the host ISA, not every cross architecture.
+        // Exercise both hosted object formats without opting into a new ISA.
+        let architecture = if cfg!(target_arch = "aarch64") {
+            Architecture::Aarch64
+        } else {
+            Architecture::X86_64
+        };
+        let build = in_memory_build("fn main() -> int32 { return 7; }");
+        for (system, format, text) in [
+            ("unknown-linux-musl", BinaryFormat::Elf, ".text"),
+            ("apple-darwin", BinaryFormat::MachO, "__text"),
+        ] {
+            let target = format!("{}-{system}", std::env::consts::ARCH);
+            let (bytes, _, _) = AotCompiler::new(&build, false, Some(&target), Vec::new(), false)
+                .unwrap()
+                .compile()
+                .unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            assert_eq!(file.format(), format, "{target}");
+            assert_eq!(file.architecture(), architecture, "{target}");
+            assert_eq!(file.kind(), ObjectKind::Relocatable, "{target}");
+            let code = file.section_by_name(text).expect("compiled Wang code section");
+            assert!(!code.data().unwrap().is_empty(), "{target}");
+            assert!(code.relocations().next().is_some(), "{target}");
+            assert!(file.symbols().any(|s| {
+                s.is_undefined()
+                    && s.name().is_ok_and(|name| name.trim_start_matches('_') == "wang_capture_args")
+            }), "{target}: expected a relocation dependency on the hosted runtime");
+        }
     }
 
     #[test]

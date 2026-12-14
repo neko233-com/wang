@@ -90,8 +90,7 @@ wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
 
 **Cranelift 是唯一的原生代码生成后端。** `wang build --target native` 直接生成目标文件并链接运行时。`wang build-bin` 还能选择打包策略：
 
-- `auto`（默认）：先试原生 AOT。只有未指定 `--target` 或 `--prune` 的本机构建遇到可回退的工具链错误时，才会打印原因并改打 VM 包。不支持的语言特性一律报错。
-- `native`：仅 AOT；遇到无法降低的构造直接报错，不回退 VM。
+- `native`（默认）：仅 AOT。遇到未支持的构造或工具链失败就报错，不回退 VM。
 - `vm`：直接打包运行时与 `.wanglib`，不做原生编译。
 
 对照解释器输出时使用 `--backend native`。原生产物直接执行机器码，可选的插件宿主另行加载 `.wanglib`。详见[原生能力](docs/aot-cranelift.md)和[宿主集成](docs/aot.md)。能生成归档不代表已完成[移动端实机验证](docs/mobile-hot-update.md)。
@@ -112,9 +111,7 @@ AOT 二进制默认开启插件宿主。CLI 在构建时读取当前平台的 `w
 wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
 ```
 
-交叉构建当前必须加 `--no-plugins`，因为插件宿主与平台绑定。本机构建在 Windows 用 MSVC，在 macOS/Linux 用系统 `cc`。
-
-自研静态链接器在进行中：当前原生路径仍经宿主 C 工具链链接，Windows x64 干净 PATH 硬验收（PATH 上无 `cl` / `cc` / `rustc` / `lld` 也能产出并运行原生二进制）**尚未达成**。今天零工具链可用的是 `vm` 包（约 25.48 MB）；native `--no-plugins` 二进制约 0.14 MB。六目标状态表以 `docs/aot-cranelift.md` 为准，不要把本文读成“全平台已端到端链接”。
+交叉构建需加 `--no-plugins`，因为插件宿主与平台绑定。Windows x64 本机默认用内嵌运行时对象自链接 PE，不调用宿主工具链；显式设 `WANG_AOT_CC=1` 才改用 MSVC 托管链接。Linux 静态 musl 交付及 macOS 产物仍使用各自的托管工具链。各目标和实测范围见[链接与验收矩阵](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界)。
 
 ### AOT + 热更：宿主运行时
 

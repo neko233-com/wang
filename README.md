@@ -90,8 +90,7 @@ Use `wang script --check FILE` to check without running. A bare final expression
 
 **Cranelift is the only native code generator.** `wang build --target native` compiles directly to an object file and links it with the runtime. `wang build-bin` also lets you select the packaging policy:
 
-- `auto` (default) — try native first. Only a toolchain error on a host build without `--target` or `--prune` can trigger a VM bundle. Unsupported features are errors.
-- `native` — AOT only; fail loudly if a construct is not lowered. No VM fallback.
+- `native` (default) — AOT only. Unsupported constructs and toolchain failures are errors, never VM fallback.
 - `vm` — bundle the runtime and `.wanglib` directly, without native compilation.
 
 Select `--backend native` when comparing output against the interpreter. The executable starts in native code; the optional plugin host loads `.wanglib` modules separately. See [native coverage](docs/aot-cranelift.md) and [host integration](docs/aot.md). Building an archive does not establish [mobile device support](docs/mobile-hot-update.md).
@@ -112,9 +111,7 @@ Cross-compilation needs a target C toolchain. Set `TARGET_CC` (for example `x86_
 wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
 ```
 
-Cross builds require `--no-plugins` today because the plugin host is platform-specific. Native builds use MSVC on Windows and the system `cc` on macOS/Linux.
-
-The self-contained linker is in progress: today the native path still links through the host C toolchain, and the Windows x64 clean-PATH hard acceptance (produce and run a native binary with no `cl` / `cc` / `rustc` / `lld` on PATH) has **not** been reached. The zero-toolchain deliverable today is the `vm` bundle (~25.48 MB); the native `--no-plugins` binary is ~0.14 MB. The six-target status table is authoritative in `docs/aot-cranelift.md`; do not read this README as "all platforms linked end to end".
+Cross builds require `--no-plugins` because the plugin host is platform-specific. On Windows x64, a local native build links the PE with embedded runtime objects, without invoking a host toolchain. Set `WANG_AOT_CC=1` explicitly for MSVC hosted linking. Linux uses the hosted toolchain for static musl delivery; macOS uses the Darwin toolchain. See the [target and verification matrix](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界) for supported paths and evidence.
 
 
 ### AOT + hot update: host runtime
