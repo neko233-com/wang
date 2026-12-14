@@ -51,7 +51,7 @@ mod pointer;
 mod reflection;
 mod simd;
 mod value_struct;
-mod wide_sum;
+mod inline_sum;
 mod linq;
 
 const RUNTIME_C: &str = include_str!("runtime.c");
@@ -322,10 +322,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
-        Type::InlineSum(layout) => match layout.carrier() {
-            wang_core::types::SumCarrier::Packed { .. } => ClTy::I64,
-            wang_core::types::SumCarrier::SplitU64 => ClTy::I32x4,
-        },
+        Type::InlineSum(layout) => inline_sum::register(*layout),
         Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
@@ -2362,25 +2359,24 @@ impl<'a> AotCompiler<'a> {
                 use wang_core::types::InlineVariant;
 
                 let raw = self.expr(builder, state, operand)?;
-                if builder.func.dfg.value_type(raw) != types::I64
-                    || builder.func.signature.returns.first().map(|ret| ret.value_type) != Some(types::I64)
+                let returned = &builder.func.signature.returns;
+                if builder.func.dfg.value_type(raw) != inline_sum::register(plan.input()).ir()
+                    || !matches!(returned.as_slice(), [ret] if ret.value_type == inline_sum::register(plan.output()).ir())
                 {
                     return Err("AOT Result.Try requires the checked inline Result ABI".into());
                 }
                 let ok = builder.create_block();
                 let err = builder.create_block();
-                let flag = builder.ins().band_imm_u(raw, plan.input().tag_mask() as i64);
-                let failed = builder.ins().icmp_imm_u(IntCC::NotEqual, flag, 0);
+                let failed = inline_sum::is_variant(builder, plan.input(), raw, InlineVariant::Err);
                 builder.ins().brif(failed, err, &[], ok, &[]);
 
                 builder.switch_to_block(err);
-                self.emit_propagated_return(builder, state, plan.output(), InlineVariant::Err, raw)?;
+                let (error, _) = inline_sum::payload(builder, plan.input(), raw, InlineVariant::Err)?;
+                self.emit_propagated_return(builder, state, plan.output(), InlineVariant::Err, error)?;
 
                 builder.switch_to_block(ok);
-                let ty = plan.success().ty();
-                let payload = builder.ins().band_imm_u(raw, plan.success().mask() as i64);
-                // Decode a narrow signed value before masking to a potentially wider output lane.
-                let payload = Self::normalize_number(builder, payload, &ty);
+                let (payload, codec) = inline_sum::payload(builder, plan.input(), raw, InlineVariant::Ok)?;
+                let ty = codec.ty();
                 match success {
                     ResultSuccess::Bind(name) => {
                         let register = self.register_type(&ty)?.ok_or("AOT Result.Try has no success register")?;
@@ -2553,10 +2549,7 @@ impl<'a> AotCompiler<'a> {
         variant: wang_core::types::InlineVariant,
         payload: Value,
     ) -> Result<(), String> {
-        let bits = layout.payload(variant).ok_or("AOT propagated return lacks a scalar payload")?;
-        let value = builder.ins().band_imm_u(payload, bits.mask() as i64);
-        let tag = builder.ins().iconst(types::I64, layout.tag(variant) as i64);
-        let returned = builder.ins().bor(tag, value);
+        let returned = inline_sum::pack(builder, layout, variant, Some(payload))?;
         self.cleanup(builder, state, 0);
         builder.ins().return_(&[returned]);
         Ok(())
@@ -2601,7 +2594,7 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
         simd::check_type(&ty)?;
-        let vector = ty == Type::Int32x4 || self.is_value_type(&ty) || wide_sum::uses_carrier(&ty);
+        let vector = ty == Type::Int32x4 || self.is_value_type(&ty) || inline_sum::uses_split_carrier(&ty);
         let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
         let value = self.lower_expr(builder, state, expr, ty)?;
         // Coercion to any or an erased generic can change the checked type
@@ -3161,34 +3154,12 @@ impl<'a> AotCompiler<'a> {
                 Ok(result)
             }
             CallTarget::InlineSum { variant, layout } => {
-                use wang_core::types::{InlineVariant, SumCarrier};
-                if layout.carrier() == SumCarrier::SplitU64 {
-                    let bits = match (variant, args) {
-                        (InlineVariant::None, []) => None,
-                        (InlineVariant::Some, [arg]) => {
-                            Some(self.emit_call_operand(builder, state, arg, types::I64)?)
-                        }
-                        _ => return Err("AOT invalid checked split Option constructor".into()),
-                    };
-                    return Ok(wide_sum::pack(builder, bits));
-                }
-                let tag = builder.ins().iconst(types::I64, layout.tag(variant) as i64);
-                match (layout.payload(variant), args) {
-                    (None, []) => Ok(tag),
-                    (Some(codec), [arg]) => {
-                        let raw = self.expr(builder, state, arg)?;
-                        let wide = if codec == wang_core::types::SumPayload::Bool {
-                            let boolean = self.as_bool(builder, raw);
-                            self.bool_widen(builder, boolean)
-                        } else {
-                            self.coerce_sig_arg(builder, raw, types::I64)
-                        };
-                        let mask = builder.ins().iconst(types::I64, codec.mask() as i64);
-                        let payload = builder.ins().band(wide, mask);
-                        Ok(builder.ins().bor(tag, payload))
-                    }
-                    _ => Err("AOT invalid checked inline-sum constructor".into()),
-                }
+                let payload = match args {
+                    [] => None,
+                    [arg] => Some(self.expr(builder, state, arg)?),
+                    _ => return Err("AOT invalid checked inline-sum constructor".into()),
+                };
+                inline_sum::pack(builder, layout, variant, payload)
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin("Bytes.TryGetOption") => {
@@ -4653,11 +4624,11 @@ impl<'a> AotCompiler<'a> {
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
         }
-        if wide_sum::uses_carrier(lhs_ty) || wide_sum::uses_carrier(rhs_ty) {
+        if inline_sum::uses_split_carrier(lhs_ty) || inline_sum::uses_split_carrier(rhs_ty) {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
-                return Err("AOT split Option only supports same-shape equality".into());
+                return Err("AOT split inline sums only support same-shape equality".into());
             }
-            return Ok(wide_sum::compare(builder, lhs, rhs, op == BinOp::Eq));
+            return Ok(inline_sum::compare_split(builder, lhs, rhs, op == BinOp::Eq));
         }
         if *lhs_ty == Type::Int32x4 || *rhs_ty == Type::Int32x4 {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {

@@ -131,7 +131,7 @@ pub enum SumPayload {
     Bool,
     Signed(SumWidth),
     Unsigned(SumWidth),
-    /// Full unsigned lane, only selected by a checked Option payload.
+    /// Full unsigned lane for checked split-carrier specializations.
     Unsigned64,
 }
 
@@ -237,6 +237,14 @@ impl InlineFamily {
 }
 
 impl InlineSum {
+    /// The ordinary packed scalar pairs plus the explicitly supported split Result.
+    pub fn from_result_types(ok: &Type, err: &Type) -> Option<Self> {
+        if matches!((ok, err), (Type::UInt(UIntTy::U64), Type::Int(IntTy::I32))) {
+            return Some(Self::Result(SumPayload::Unsigned64, SumPayload::Signed(SumWidth::W32)));
+        }
+        Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
+    }
+
     pub const fn ty(self) -> Type { Type::InlineSum(self) }
 
     pub const fn family(self) -> InlineFamily {

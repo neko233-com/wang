@@ -125,9 +125,9 @@ impl Checker {
                 SumPayload::from_option_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
             }
             (InlineFamily::Result, [ok, err]) => {
-                let ok = SumPayload::from_type(&self.resolve_type(ok, module));
-                let err = SumPayload::from_type(&self.resolve_type(err, module));
-                ok.zip(err).map(|(ok, err)| InlineSum::Result(ok, err))
+                let ok = self.resolve_type(ok, module);
+                let err = self.resolve_type(err, module);
+                InlineSum::from_result_types(&ok, &err)
             }
             _ => None,
         };
@@ -138,13 +138,13 @@ impl Checker {
     }
 
     fn reject_sum_payload(&mut self, module: usize, span: Span, family: InlineFamily) -> Type {
-        let (code, name, extra) = match family {
-            InlineFamily::Option => ("E_OPTION_PAYLOAD", "Option<P>", ", or uint64"),
-            InlineFamily::Result => ("E_RESULT_PAYLOAD", "Result<Ok, Err>", ""),
+        let (code, message) = match family {
+            InlineFamily::Option => ("E_OPTION_PAYLOAD",
+                "Option<P> requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types, or uint64"),
+            InlineFamily::Result => ("E_RESULT_PAYLOAD",
+                "Result<Ok, Err> requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types, or the exact pair Result<uint64, int32>"),
         };
-        self.error_code(module, span, code, format!(
-            "{name} requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types{extra}"
-        ));
+        self.error_code(module, span, code, message);
         Type::Error
     }
 

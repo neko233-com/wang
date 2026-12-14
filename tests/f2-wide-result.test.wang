@@ -1,0 +1,105 @@
+import "fixtures/f2-wide-result/bridge.wang" as bridge;
+
+var trace: int32 = 0;
+
+fn mark_value(raw: uint64) -> uint64 {
+    trace = trace * 10 + 1;
+    return raw;
+}
+
+fn mark_error(code: int32) -> int32 {
+    trace = trace * 10 + 2;
+    return code;
+}
+
+fn widen(input: Result<uint32, int32>) -> Result<uint64, int32> {
+    return Result.Ok(Result.Try(input));
+}
+
+fn narrow(shared: Arc<int32>, ok: bool, raw: uint64, code: int32) -> Result<uint32, int32> {
+    let outer = shared.Clone();
+    {
+        let inner = shared.Clone();
+        let wide: uint64 = Result.Try(bridge.choose(ok, mark_value(raw), mark_error(code)));
+        trace = trace * 10 + 3;
+        return Result.Ok(wide as uint32);
+    }
+}
+
+fn forward(shared: Arc<int32>, ok: bool, raw: uint64, code: int32) -> Result<uint64, int32> {
+    let outer = shared.Clone();
+    {
+        let inner = shared.Clone();
+        return Result.Ok(Result.Try(bridge.choose(ok, mark_value(raw), mark_error(code))));
+    }
+}
+
+@test
+fn wide_result_calls_match_and_compare_the_active_payload() {
+    let zero: Result<uint64, int32> = Result.Ok(0);
+    let zero_err: Result<uint64, int32> = Result.Err(0);
+    let high: uint64 = (9223372036854775807 as uint64) + 1;
+    let largest: uint64 = (-1) as uint64;
+    let maximum: Result<uint64, int32> = Result.Ok(largest);
+    let min_error: Result<uint64, int32> = Result.Err(-2147483648);
+    let max_error: Result<uint64, int32> = Result.Err(2147483647);
+    Assert(zero != zero_err);
+    Assert(zero != maximum);
+    Assert(min_error != max_error);
+    Assert(bridge.relay(bridge.choose(true, largest, 0)) == maximum);
+    Assert(bridge.relay(min_error) == min_error);
+    Assert(bridge.relay(max_error) == max_error);
+
+    var held = bridge.choose(true, high, 0);
+    let save = held;
+    held = zero_err;
+    let recovered = match (save) {
+        Result.Ok(raw) if (raw == high) => raw,
+        Result.Ok(other) => other - 1,
+        Result.Err(_) => 0,
+    };
+    let code = match (bridge.relay(min_error)) {
+        Result.Ok(_) => 0,
+        Result.Err(err) => err,
+    };
+    AssertEq(recovered, high);
+    AssertEq(code, -2147483648);
+    Assert(held == zero_err);
+}
+
+@test
+fn propagation_evaluates_once_repacks_and_cleans_on_each_edge() {
+    let shared: Arc<int32> = Arc.New(9);
+    let before = shared.StrongCount();
+    let all: uint64 = (-1) as uint64;
+    let wide_ok: Result<uint64, int32> = Result.Ok(all);
+    let wide_low: Result<uint64, int32> = Result.Ok(4294967295);
+    let wide_err: Result<uint64, int32> = Result.Err(-2147483648);
+    let narrow_ok: Result<uint32, int32> = Result.Ok(4294967295);
+    let narrow_err: Result<uint32, int32> = Result.Err(-2147483648);
+    Assert(widen(narrow_ok) == wide_low);
+    Assert(widen(narrow_err) == wide_err);
+    trace = 0;
+    Assert(narrow(shared, false, all, -2147483648) == narrow_err);
+    AssertEq(trace, 12);
+    AssertEq(shared.StrongCount(), before);
+    trace = 0;
+    Assert(narrow(shared, true, all, -2147483648) == narrow_ok);
+    AssertEq(trace, 123);
+    AssertEq(shared.StrongCount(), before);
+    trace = 0;
+    Assert(forward(shared, false, all, -2147483648) == wide_err);
+    AssertEq(trace, 12);
+    AssertEq(shared.StrongCount(), before);
+    trace = 0;
+    Assert(forward(shared, true, all, -2147483648) == wide_ok);
+    AssertEq(trace, 12);
+    AssertEq(shared.StrongCount(), before);
+    AssertEq(shared.Get(), 9);
+}
+
+fn main() {
+    wide_result_calls_match_and_compare_the_active_payload();
+    propagation_evaluates_once_repacks_and_cleans_on_each_edge();
+    Io.Println("full width Result passed");
+}

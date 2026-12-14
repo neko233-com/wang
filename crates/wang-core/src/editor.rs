@@ -224,23 +224,20 @@ fn ty(t: &Option<TypeRef>) -> Option<String> {
 }
 
 fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVariant) -> Option<String> {
-    use crate::types::{InlineVariant, SumPayload};
+    use crate::types::{InlineSum, InlineVariant, SumPayload};
     let subject = subject?;
-    let payload = match variant {
+    let layout = match variant {
         InlineVariant::None => return None,
-        InlineVariant::Some => subject.strip_prefix("Option<")?.strip_suffix('>')?,
+        InlineVariant::Some => {
+            let payload = subject.strip_prefix("Option<")?.strip_suffix('>')?;
+            InlineSum::Option(SumPayload::from_option_type(&Type::from_name(payload.trim())?)?)
+        }
         InlineVariant::Ok | InlineVariant::Err => {
             let (ok, err) = subject.strip_prefix("Result<")?.strip_suffix('>')?.split_once(',')?;
-            if variant == InlineVariant::Ok { ok } else { err }
+            InlineSum::from_result_types(&Type::from_name(ok.trim())?, &Type::from_name(err.trim())?)?
         }
     };
-    let ty = Type::from_name(payload.trim())?;
-    let codec = if variant == InlineVariant::Some {
-        SumPayload::from_option_type(&ty)
-    } else {
-        SumPayload::from_type(&ty)
-    }?;
-    Some(codec.ty().to_string())
+    Some(layout.payload(variant)?.ty().to_string())
 }
 
 impl Builder {
@@ -537,6 +534,15 @@ mod tests {
         assert_eq!(binding.kind, "local");
         assert_eq!(binding.offsets, src.match_indices("payload").map(|(at, _)| at).collect::<Vec<_>>());
         assert_eq!(binding.offsets[0], first);
+    }
+
+    #[test]
+    fn split_result_pattern_bindings_keep_checked_payload_types() {
+        let src = "fn f(v: Result<uint64, int32>) -> uint64 { return match (v) { Result.Ok(raw) => raw, Result.Err(code) => code as uint64 }; }";
+        let index = Index::new(src).unwrap();
+        assert_eq!(index.query(src.rfind("raw").unwrap(), None).unwrap().ty.as_deref(), Some("uint64"));
+        assert_eq!(index.query(src.rfind("code").unwrap(), None).unwrap().ty.as_deref(), Some("int32"));
+        assert_eq!(inline_payload_name(Some("Result<uint64, bool>"), crate::types::InlineVariant::Ok), None);
     }
 
     #[test]

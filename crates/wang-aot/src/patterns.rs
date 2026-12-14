@@ -3,7 +3,6 @@
 use super::*;
 use cranelift_codegen::ir::TrapCode;
 use wang_core::ir::{PatternIndex, PatternLength, PatternPlan};
-use wang_core::types::{SumCarrier, SumPayload, SumWidth};
 
 fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
     let pass = builder.create_block();
@@ -21,14 +20,7 @@ impl AotCompiler<'_> {
             PatternPlan::InlineSum(variant, _) => {
                 let layout = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family())
                     .ok_or("AOT invalid checked inline-sum pattern")?;
-                let (tag, expected) = match layout.carrier() {
-                    SumCarrier::Packed { tag_mask } => {
-                        let mask = builder.ins().iconst(types::I64, tag_mask as i64);
-                        (builder.ins().band(subject, mask), layout.tag(variant) as i64)
-                    }
-                    SumCarrier::SplitU64 => (wide_sum::tag(builder, subject), i64::from(variant.is_high_tag())),
-                };
-                let matched = builder.ins().icmp_imm_s(IntCC::Equal, tag, expected);
+                let matched = inline_sum::is_variant(builder, layout, subject, variant);
                 require(builder, matched, miss);
             }
             PatternPlan::Constant(e) => {
@@ -83,23 +75,9 @@ impl AotCompiler<'_> {
             let miss = builder.create_block();
             self.pattern_test(builder, state, input, &ty, arm.pattern, miss)?;
             let bound = if let PatternPlan::InlineSum(variant, Some(name)) = arm.pattern {
-                let codec = ty.direct_inline_sum().and_then(|layout| layout.payload(variant))
-                    .ok_or("AOT checked pattern has no payload")?;
-                let (payload, ct) = match codec {
-                    SumPayload::Unsigned64 => (wide_sum::payload(builder, input), ClTy::I64),
-                    SumPayload::Bool => {
-                        let mask = builder.ins().iconst(types::I64, codec.mask() as i64);
-                        let bits = builder.ins().band(input, mask);
-                        (builder.ins().ireduce(types::I8, bits), ClTy::I8)
-                    }
-                    SumPayload::Signed(width) | SumPayload::Unsigned(width) => {
-                        let lane = match width { SumWidth::W8 => types::I8, SumWidth::W16 => types::I16, SumWidth::W32 => types::I32 };
-                        let bits = builder.ins().ireduce(lane, input);
-                        let value = if matches!(codec, SumPayload::Signed(_)) { builder.ins().sextend(types::I64, bits) }
-                            else { builder.ins().uextend(types::I64, bits) };
-                        (value, ClTy::I64)
-                    }
-                };
+                let layout = ty.direct_inline_sum().ok_or("AOT checked sum pattern has no layout")?;
+                let (payload, codec) = inline_sum::payload(builder, layout, input, variant)?;
+                let ct = cl_type(&codec.ty())?.ok_or("AOT checked sum pattern has no payload register")?;
                 state.push_scope();
                 let slot = state.bind_typed(builder, name, ct, codec.ty());
                 builder.def_var(slot, payload);
@@ -150,6 +128,52 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_width_result_and_propagation_use_private_win64_registers() {
+        let build = crate::tests::in_memory_build(r#"
+            pub fn widen(input: Result<uint32, int32>) -> Result<uint64, int32> {
+                return Result.Ok(Result.Try(input));
+            }
+            pub fn narrow(input: Result<uint64, int32>) -> Result<uint32, int32> {
+                let value = Result.Try(input);
+                return Result.Ok(value as uint32);
+            }
+            pub fn relay(input: Result<uint64, int32>) -> Result<uint64, int32> {
+                return match (input) {
+                    Result.Ok(raw) => Result.Ok(raw),
+                    Result.Err(code) => Result.Err(code),
+                };
+            }
+            fn main() -> int32 {
+                let all: Result<uint64, int32> = Result.Ok((-1) as uint64);
+                let error: Result<uint64, int32> = Result.Err(-2147483648);
+                let packed: Result<uint32, int32> = Result.Err(-2147483648);
+                if (widen(packed) != error || narrow(error) != packed) { return 2; }
+                if (relay(all) == all) { return 0; }
+                return 1;
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        for (name, input, output) in [
+            ("widen", types::I64, types::I32X4),
+            ("narrow", types::I32X4, types::I64),
+            ("relay", types::I32X4, types::I32X4),
+        ] {
+            let (id, signature) = &compiler.funcs[&format!("m0::{name}")];
+            assert_eq!(signature.params.len(), 1);
+            assert_eq!(signature.returns.len(), 1);
+            assert_eq!(signature.params[0].value_type, input);
+            assert_eq!(signature.returns[0].value_type, output);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (object, _, _) = compiler.compile().unwrap();
+        for name in ["malloc", "wang_rt_alloc", "wang_obj_new", "wang_list_new", "wang_ownership"] {
+            assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
+        }
+    }
 
     #[test]
     fn full_width_option_uses_the_private_nonboxed_win64_carrier() {
