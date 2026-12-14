@@ -1,9 +1,9 @@
 //! Only explicit Git updates advance beyond the current pin.
-use super::{git_head, resolve_dependency, Dependency, LockPackage};
-use std::path::{Path, PathBuf};
+use super::{git_head, is_commit_id, Dependency, LockPackage};
+use std::path::Path;
 use std::process::Command;
 
-fn remote_ref(name: &str, dep: &Dependency) -> Result<String, String> {
+pub(super) fn remote_ref(name: &str, dep: &Dependency) -> Result<String, String> {
     let source = if let Some(tag) = &dep.tag {
         format!("refs/tags/{tag}")
     } else if let Some(branch) = &dep.branch {
@@ -23,18 +23,36 @@ fn remote_ref(name: &str, dep: &Dependency) -> Result<String, String> {
     Ok(source)
 }
 
-pub(super) fn refresh_to_tip(
-    root: &Path,
+pub(super) fn check_tag(
     name: &str,
     dep: &Dependency,
     pin: Option<&LockPackage>,
-) -> Result<(PathBuf, String), String> {
-    let source = remote_ref(name, dep)?;
-    let repo = resolve_dependency(root, dep)?;
+    commit: &str,
+) -> Result<(), String> {
+    // Lock v1 uses the same field for branches and tags. When the current
+    // declaration is a tag, a pin with that name must still peel to it.
+    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag) {
+        if old.commit.as_deref() != Some(commit) {
+            return Err(format!(
+                "locked Git tag changed for dependency {name}; select a different tag explicitly"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_to_tip(
+    repo: &Path,
+    name: &str,
+    dep: &Dependency,
+    pin: Option<&LockPackage>,
+    source: &str,
+    owner: Option<&str>,
+) -> Result<String, String> {
     let run = |args: &[&str], step: &str| -> Result<Vec<u8>, String> {
         let output = Command::new("git")
             .arg("-C")
-            .arg(&repo)
+            .arg(repo)
             .args(args)
             .output()
             .map_err(|e| format!("cannot run git: {e}"))?;
@@ -54,7 +72,7 @@ pub(super) fn refresh_to_tip(
             "--refmap=",
             "--write-fetch-head",
             "origin",
-            &source,
+            source,
         ],
         "fetch the requested Git reference",
     )?;
@@ -65,24 +83,18 @@ pub(super) fn refresh_to_tip(
     let commit = std::str::from_utf8(&raw)
         .ok()
         .map(str::trim)
-        .filter(|oid| {
-            matches!(oid.len(), 40 | 64)
-                && oid.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+        .filter(|oid| is_commit_id(oid))
         .ok_or_else(|| format!("invalid fetched Git commit for dependency {name}"))?;
 
-    // Lock v1 uses the same field for branches and tags. When the current
-    // declaration is a tag, a pin with that name must still peel to it.
-    if let Some(old) = pin.filter(|p| dep.tag.is_some() && p.tag == dep.tag) {
-        if old.commit.as_deref() != Some(commit) {
-            return Err(format!(
-                "locked Git tag changed for dependency {name}; select a different tag explicitly"
-            ));
-        }
+    check_tag(name, dep, pin, commit)?;
+    if owner.is_some_and(|required| required != commit) {
+        return Err(format!(
+            "fetched Git commit disagrees with declaring package lock for dependency {name}"
+        ));
     }
     run(&["checkout", "--detach", commit], "check out the fetched Git commit")?;
-    if git_head(&repo)? != commit {
+    if git_head(repo)? != commit {
         return Err(format!("Git HEAD disagrees with the fetched commit for dependency {name}"));
     }
-    Ok((repo, commit.to_owned()))
+    Ok(commit.to_owned())
 }

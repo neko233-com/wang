@@ -134,7 +134,9 @@ fn load_mode(
         modules: Vec::new(),
         by_path: HashMap::new(),
         manifests: HashMap::new(),
-        native_locks: (mode == LoadMode::ConfigSnapshot).then(BTreeMap::new),
+        application_root: root.clone(),
+        selections: manifest::Selections::default(),
+        native_locks: (mode != LoadMode::StableIdentity).then(BTreeMap::new),
         diagnostics: Vec::new(),
         files: Vec::new(),
         watch_paths: Vec::new(),
@@ -173,7 +175,8 @@ fn load_mode(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let consumed_configs = loader.native_locks.take().map(|locks| {
+    let snapshots = loader.native_locks.take().filter(|_| mode == LoadMode::ConfigSnapshot);
+    let consumed_configs = snapshots.map(|locks| {
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
             let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
             let path_manifest_digest = loader.source_watch.as_ref()
@@ -200,6 +203,8 @@ struct Loader<'a> {
     modules: Vec<ModuleUnit>,
     by_path: HashMap<PathBuf, usize>,
     manifests: HashMap<PathBuf, Manifest>,
+    application_root: PathBuf,
+    selections: manifest::Selections,
     native_locks: Option<NativeLocks>,
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
@@ -621,12 +626,17 @@ impl<'a> Loader<'a> {
                 }
             }
             Ok(root)
-        } else if let Some(locks) = &self.native_locks {
-            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-            let lock = locks.get(&key).ok_or("checked source is missing its package lock input")?;
-            manifest::resolve_dependency_with_lock(root, name, dep, lock.as_ref().map(|(lock, _)| lock))
         } else {
-            manifest::resolve_dependency_locked(root, name, dep, false)
+            let locks = self.native_locks.as_ref().ok_or("missing package lock snapshots")?;
+            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let app = locks.get(&self.application_root).ok_or("missing application lock input")?;
+            let parent = if key == self.application_root {
+                None
+            } else {
+                let input = locks.get(&key).ok_or("checked source is missing its package lock input")?;
+                input.as_ref().map(|(lock, _)| lock)
+            };
+            self.selections.load(root, name, dep, app.as_ref().map(|(lock, _)| lock), parent)
         }
     }
 

@@ -188,3 +188,180 @@ fn explicit_git_update_uses_the_selected_remote_commit_only() {
     f.reject(&invalid, "never-created", "invalid Git reference");
     assert!(!f.root.join("never-created").exists());
 }
+
+impl Fixture {
+    fn parent(&self, name: &str, alias: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("wang.toml"), format!(
+            "[package]\nname='{name}'\nentry='lib.wang'\n[dependencies]\n{alias}={{git='{}',branch='main'}}\n",
+            self.url,
+        )).unwrap();
+        fs::write(dir.join("lib.wang"), format!(
+            "import {alias};\npub fn read() -> int {{ return {alias}.answer(); }}\n"
+        )).unwrap();
+        dir
+    }
+
+    fn diamond(&self, name: &str, left: &str, right: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("wang.toml"), format!(
+            "[package]\nname='{name}'\nentry='main.wang'\n[dependencies]\nleftlib={{path='../{left}'}}\nrightlib={{path='../{right}'}}\n"
+        )).unwrap();
+        fs::write(dir.join("main.wang"), concat!(
+            "import leftlib;\nimport rightlib;\n",
+            "fn main() { Io.Println(leftlib.read() + rightlib.read()); }\n"
+        )).unwrap();
+        dir
+    }
+
+    fn resolve_graph(
+        &self, app: &Path, update: bool, commit: &str, aliases: &[&str],
+    ) -> PathBuf {
+        let result = self.cli(app, "shared", "get", update);
+        assert!(result.status.success(), "{result:?}");
+        let text = String::from_utf8(result.stdout).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("resolved 3 package(s)"));
+        let paths: Vec<_> = lines.map(|line| PathBuf::from(line.trim())).collect();
+        assert_eq!(paths.len(), 3);
+        let cache = &paths[1]; // left path, shared Git leaf, right path
+        assert!(cache.starts_with(self.root.join("shared").join("pkg")));
+        assert_eq!(self.git(cache, &["rev-parse", "HEAD"]), commit);
+
+        let doc: toml::Value = fs::read_to_string(app.join("wang.lock")).unwrap().parse().unwrap();
+        let rows = doc["packages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2 + aliases.len());
+        let names: Vec<_> = rows.iter().filter(|r| r.get("git").is_some()).map(|row| {
+            assert_eq!(row["git"].as_str(), Some(self.url.as_str()));
+            assert_eq!(row["tag"].as_str(), Some("main"));
+            assert_eq!(row["commit"].as_str(), Some(commit));
+            row["name"].as_str().unwrap()
+        }).collect();
+        assert_eq!(names.as_slice(), aliases);
+        cache.clone()
+    }
+
+    fn run_graph(&self, app: &Path, expected: &[u8]) {
+        let output = self.cli(app, "shared", "run", false);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected);
+    }
+
+    fn conflict(&self, app: &Path, command: &str, update: bool) {
+        let output = self.cli(app, "shared", command, update);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("conflicting wang.lock pins for dependency lib"), "{output:?}");
+    }
+}
+
+#[test]
+fn transitive_pins_bind_the_checkout_and_the_published_graph() {
+    let f = Fixture::new();
+    let a = f.commit(11);
+    let peer = f.project("peer", ",branch='main'");
+    let left = f.parent("first", "lib");
+    let right = f.parent("second", "lib");
+    let app = f.diamond("consumer", "first", "second");
+    let lock = |dir: &Path| fs::read(dir.join("wang.lock")).unwrap();
+    let cache = f.resolve_graph(&app, true, &a, &["lib"]);
+    let app_a = lock(&app);
+    let pin_a = f.get(&peer, "shared", false, &a, 11);
+    assert!(!left.join("wang.lock").exists() && !right.join("wang.lock").exists());
+
+    // The peer updates the shared cache normally. Reintroduce that drift
+    // independently before each ordinary command without changing app_a.
+    let b = f.commit(22);
+    let pin_b = f.get(&peer, "shared", true, &b, 22);
+    f.run_graph(&app, b"22\n");
+    assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), a);
+    // A stale unrelated row is not a selected pin. Missing and short
+    // commits on the selected key must fail before creating this cache.
+    let incomplete = format!("version = 1\n[[packages]]\nname='lib'\ngit='{}'\n", f.url);
+    for suffix in ["", "commit='1234567'\n"] {
+        let invalid = format!("{incomplete}{suffix}");
+        fs::write(right.join("wang.lock"), &invalid).unwrap();
+        let result = f.cli(&right, "unused", "get", true);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("invalid wang.lock commit"));
+        assert_eq!(lock(&right), invalid.as_bytes());
+        assert!(!f.root.join("unused").exists());
+        let ordinary = f.cli(&app, "shared", "get", false);
+        assert_eq!(ordinary.status.code(), Some(1), "{ordinary:?}");
+        assert!(String::from_utf8_lossy(&ordinary.stderr).contains("invalid wang.lock commit"));
+        assert_eq!(lock(&app), app_a);
+    }
+    let unrelated = incomplete.replace("name='lib'", "name='retired'");
+    fs::write(right.join("wang.lock"), &unrelated).unwrap();
+    f.get(&peer, "shared", false, &b, 22);
+    let check = f.cli(&app, "shared", "check", false);
+    assert!(check.status.success(), "{check:?}");
+    assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), a);
+    f.get(&peer, "shared", false, &b, 22);
+    f.resolve_graph(&app, false, &a, &["lib"]);
+    assert_eq!(lock(&app), app_a);
+    assert_eq!(lock(&right), unrelated.as_bytes());
+
+    // A coherent A remains readable. Updating only the app must not
+    // override the independently pinned parent while the new tip is B.
+    fs::write(left.join("wang.lock"), &pin_a).unwrap();
+    f.run_graph(&app, b"22\n");
+    f.reject(&app, "shared", "fetched Git commit disagrees with declaring package lock");
+    assert_eq!(lock(&left), pin_a);
+    assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), a);
+
+    // The parent maintainer opts into B before the application does.
+    assert!(f.cli(&left, "shared", "get", true).status.success());
+    assert_eq!(lock(&left), pin_b);
+    for command in ["get", "check", "run"] {
+        f.conflict(&app, command, false);
+        assert_eq!(lock(&app), app_a);
+        assert_eq!(lock(&left), pin_b);
+        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
+    }
+    f.resolve_graph(&app, true, &b, &["lib"]);
+    f.run_graph(&app, b"44\n");
+    let app_b = lock(&app);
+
+    // No application pin yet: the second parent cannot move the same
+    // checkout after the first has been read, even during update.
+    let fresh = f.diamond("fresh", "first", "second");
+    fs::write(right.join("wang.lock"), &pin_a).unwrap();
+    fs::write(peer.join("wang.lock"), &pin_a).unwrap();
+    // Start on A: a failed plain get must still have honored the first
+    // parent's B before rejecting its sibling, not merely kept stale A.
+    f.get(&peer, "shared", false, &a, 11);
+    for (command, update) in [("get", false), ("get", true), ("run", false)] {
+        f.conflict(&fresh, command, update);
+        assert!(!fresh.join("wang.lock").exists());
+        assert_eq!(lock(&left), pin_b);
+        assert_eq!(lock(&right), pin_a);
+        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
+    }
+    assert!(f.cli(&right, "shared", "get", true).status.success());
+    f.resolve_graph(&fresh, false, &b, &["lib"]);
+    assert_eq!(lock(&fresh), app_b);
+    f.run_graph(&fresh, b"44\n");
+
+    // A second name for the same checkout needs its own root lock row.
+    let third = f.parent("third", "lib");
+    let fourth = f.parent("fourth", "another");
+    let aliases = f.diamond("aliases", "third", "fourth");
+    f.resolve_graph(&aliases, false, &b, &["lib", "another"]);
+    f.run_graph(&aliases, b"44\n");
+
+    // An otherwise ordinary future package version has a newer lock
+    // format. Reject before publication; ordinary reuse still selects B.
+    fs::write(f.origin.join("wang.lock"), b"version = 2\n").unwrap();
+    f.git(&f.origin, &["add", "wang.lock"]);
+    let c = f.commit(33);
+    f.reject(&aliases, "shared", "unsupported dependency lock version 2");
+    assert!(!third.join("wang.lock").exists() && !fourth.join("wang.lock").exists());
+    f.run_graph(&aliases, b"44\n");
+    assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
+    eprintln!("local-only diamond A={a} B={b} incompatible leaf={c}; restored B");
+}

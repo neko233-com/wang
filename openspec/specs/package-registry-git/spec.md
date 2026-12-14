@@ -48,8 +48,8 @@
 
 `wang.lock` MUST 为 TOML：`version = 1` + `[[packages]]` 列表，每项含 `name`、`git`、`tag`（或 branch）、`commit`；lock MUST 在 `resolve_all` 递归解析全部依赖后写入包根；无实际 Git 依赖（纯 path，包括 path 优先的覆盖）时 MUST 不创建、改写或删除根锁。
 
-- 依据：`crates/wang-core/src/manifest.rs`（`LockFile` / `LockPackage`、`resolve_all` 写入 `wang.lock`、commit 取 `git -C <root> rev-parse HEAD`）
-- 约束：`commit` 仅 git 依赖记录，path 依赖为 `None` 并在序列化时省略；`tag` 字段写入的是 `tag` 或 `branch` 原值；递归依赖经 `visited` 去重，同一缓存根不重复登记。
+- 依据：`crates/wang-core/src/manifest/graph.rs`（`Walk` 采集经核对的提交，`collect` 在整图解析后写入根锁）。
+- 约束：`commit` 仅 Git 依赖记录，path 依赖不记录来源、引用或提交。`tag` 字段取标签或分支原值；同一 Git 缓存根只遍历一次，锁文件按依赖名和准确来源各记一行。
 
 #### Scenario: R3-lock-file 场景
 - **Given** 一个 git tag 依赖已解析，**When** 执行 `wang get`，**Then** 包根生成 `wang.lock`，内容片段形如：
@@ -118,7 +118,7 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 
 **R8-tag-pinning 约束与验证依据**
 
-- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`manifest/update.rs::refresh_to_tip` 供 `--update` 精确更新；`loader.rs` 依赖解析走 locked 版本）
+- 依据：`crates/wang-core/src/manifest.rs`（`manifest/graph.rs::Walk` 记录 `commit`；`manifest/graph.rs::Selections` / `ensure_commit` 读取并 checkout pin；`manifest/update.rs::refresh_to_tip` 供 `--update` 精确更新；`loader.rs` 依赖解析走 locked 版本）
 - 约束 1：普通解析时缓存 HEAD 与 lock commit 不一致，先查本地提交对象，缺少才尝试获取，再 `git checkout --detach <commit>`。
 - 约束 2：拿不到 pin commit 时 MUST 报错并中止，不得回退到 tag 当前指向。
 - 约束 3：Git 依赖的 lock 缺失时按 tag 克隆并写锁；已存在但无法读取、损坏或版本不受支持的 lock MUST 明确拒绝，不得按缺失处理。`get` 与 `get --update` 也检验已解析 path 依赖自己的锁，包括无下级依赖的叶子；拒绝时不得写根锁。源码 watch MUST 跟踪包根及导入依赖的 lock，包括尚未存在的文件。
@@ -146,6 +146,26 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 
 - **WHEN** two collected Git records would have the same name and origin in the root lock
 - **THEN** get MUST reject the conflict before writing the root lock, rather than allowing a subsequent load to interpret the first row
+
+#### Scenario: One transitive selection across get, source loads and configuration snapshots
+
+- **WHEN** an application imports a package that declares a Git dependency
+- **THEN** ordinary resolution MUST use the exact dependency name and Git origin to select the application and declaring package pins from the validated lock inputs, without a second lookup from disk for that edge
+- **AND** one available pin is binding, two matching pins agree, and disagreement or a selected Git row without a full lowercase commit MUST fail before accessing that edge's Git cache
+- **AND** no pin is inferred from a different name or origin, local path overrides do not consult dormant Git rows, and durable identity queries keep their independent proof rules
+
+#### Scenario: Explicit transitive refresh respects a maintained child lock
+
+- **WHEN** the application requests an explicit update and an independent declaring package lock selects a Git commit
+- **THEN** the exact fetched tip MUST agree with that child pin before it can replace an older application branch pin, with no weakening of the same-tag guard
+- **AND** a missing child pin permits a normal explicit update; the command MUST NOT create or update a lock in that declaring package
+
+#### Scenario: Publish a coherent version-1 graph
+
+- **WHEN** dependencies share a canonical checkout during a single resolution
+- **THEN** the first selection MUST NOT be replaced by a conflicting later edge; get records each distinct name and exact origin once while traversing that package once
+- **AND** get and update MUST validate the locks of all selected packages including Git leaves, require verified Git commits, and finish validation and encoding before writing the root lock
+- **AND** on a resolution or validation failure the original root lock bytes or absence MUST be preserved; this does not promise cache rollback, concurrent writer isolation or crash-safe file replacement
 
 ### Requirement: R9-branch-support — branch 形态与 CLI 接线 [partial]
 
