@@ -908,6 +908,10 @@ struct LoopTargets {
 enum TaskLaunch<'a> {
     Detached,
     Ordinary(Option<&'a Expr>),
+    #[cfg(test)]
+    CaseWith(&'a Expr, &'a Expr),
+    #[cfg(test)]
+    CaseScoped(&'a Expr),
     CheckedLeaf,
     Scoped,
     Fallible,
@@ -2328,8 +2332,8 @@ impl<'a> AotCompiler<'a> {
             project, key, args, launch, targets::is_win64_msvc(self.module.isa().triple()),
         )?;
         let packet = self.packet_imports(&plan)?;
-        if packet.is_some() && token.is_some() {
-            return Err("owned ordinary invocation cannot carry a cancellation token".into());
+        if packet.is_some_and(|packet| packet.takes_token() != token.is_some()) {
+            return Err("incorrect token binding for owned invocation".into());
         }
         let prefix = state.drops.len();
         let mut values = Vec::with_capacity(args.len());
@@ -2380,7 +2384,7 @@ impl<'a> AotCompiler<'a> {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
         if let Some(imports) = packet {
-            return self.consume_packet(builder, state, imports, key, ctx_args, prefix);
+            return self.consume_packet(builder, state, imports, key, ctx_args, prefix, token);
         }
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
@@ -2394,6 +2398,10 @@ impl<'a> AotCompiler<'a> {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
             TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
+            #[cfg(test)]
+            TaskLaunch::CaseWith(..) | TaskLaunch::CaseScoped(_) => {
+                return Err("CaseV2 launch cannot fall back to a raw worker".into());
+            }
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
@@ -4933,6 +4941,10 @@ impl<'a> AotCompiler<'a> {
                 None
             };
             let launch = match name {
+                #[cfg(test)]
+                "Task.LaunchScoped" if self.has_linked_case_image() => TaskLaunch::CaseScoped(fn_arg),
+                #[cfg(test)]
+                "Task.LaunchWith" if self.has_linked_case_image() => TaskLaunch::CaseWith(fn_arg, &args[0]),
                 "Task.LaunchScoped" => TaskLaunch::Scoped,
                 "Task.LaunchFallible" => TaskLaunch::Fallible,
                 "Task.Launch" => TaskLaunch::Ordinary(Some(fn_arg)),

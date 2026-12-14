@@ -59,8 +59,23 @@ static void fs_packet_dispose(FsTaskRec *t, FsTaskPacketV1 *p, fs_i32 run) {
     fs_packet_event(FS_PACKET_FREED, t, 0);
 }
 
-/* Only unlinked, leaf workers arrive here. Pending is the existing physical
- * worker count, not a future invocation-domain or descendant ticket. */
+#if defined(WANG_FS_CASE_LINKED_V2)
+/* One consumer for every certified V2 site, same packet and typed thunk.
+ * Missing or unexpected token and crossing the root/worker boundary all
+ * consume their argument without invoking the worker. */
+fs_i64 wang_case_consume_v2(fs_ptr packet, fs_i64 edge, fs_i64 token) {
+    if (!packet) return 0;
+    if (edge < 0 || edge > 2 || ((edge == 1) != (token != 0)) ||
+        ((edge == 2) != (fs_cur_task() != 0))) {
+        fs_packet_dispose(0, (FsTaskPacketV1 *)packet, 0);
+        return 0;
+    }
+    int mode = FS_TASK_PACKET_V1 | (edge == 2 ? FS_TASK_LINKED : 0);
+    return fs_task_start(0, packet, 0, token, mode);
+}
+#endif
+
+/* Pending counts only physical workers here, never descendant tickets. */
 static void fs_packet_publish(FsTaskRec *t, int admitted, int failed) {
     FsResume *ready = 0;
     fs_heap_enter();
@@ -73,14 +88,24 @@ static void fs_packet_publish(FsTaskRec *t, int admitted, int failed) {
     }
     if (failed) t->body_failed = 1;
     fs_packet_event(FS_PACKET_PUBLISH, t, 0);
+#if defined(WANG_FS_CASE_LINKED_V2)
+    FsCaseBatch batch = { 0, 0, 0 };
+    fs_task_finish_batch(t, &ready, &batch);
+#else
     fs_task_finish(t, &ready);
+#endif
     fs_heap_leave();
     fs_dispatch_resumes(ready);
+#if defined(WANG_TEST_LINKED_CASE_EVENTS)
+    fs_case_notifying(t, &batch);
+#endif
     fs_heap_enter();
     fs_packet_event(FS_PACKET_DISPATCHED, t, 0);
     if (admitted) --fs_pending_workers;
     fs_packet_event(FS_PACKET_RETIRED, t, 0);
-#if defined(WANG_FS_CASE_V1)
+#if defined(WANG_FS_CASE_LINKED_V2)
+    fs_case_complete_locked(&batch, t);
+#elif defined(WANG_FS_CASE_V1)
     fs_case_retire_locked(t);
 #endif
     fs_heap_leave();

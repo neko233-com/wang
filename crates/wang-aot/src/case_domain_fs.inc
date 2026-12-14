@@ -65,32 +65,40 @@ static void fs_case_no_receipt(fs_u64 epoch) {
     fs_heap_leave();
 }
 
-/* Transfer one reservation to the actual record. Only unlinked ordinary
- * leaves can enter this profile; no parent can outlive this execution. */
-static int fs_case_bind_locked(FsTaskRec *t, fs_u64 epoch) {
-    t->case_epoch = 0;
-    t->case_link = 0;
-    if (!epoch || epoch != fs_case.epoch || !fs_case.reservations || t->parent || t->detached || t->tok) {
-        fs_case.fault = 1;
-        return 0;
-    }
+/* Caller proves a live reservation and any permitted parent before transfer. */
+static void fs_case_attach_locked(FsTaskRec *t, fs_u64 epoch) {
     --fs_case.reservations;
     t->case_epoch = epoch;
     t->case_next = fs_case.active;
     t->case_link = &fs_case.active;
     if (t->case_next) t->case_next->case_link = &t->case_next;
     fs_case.active = t;
+}
+
+#if !defined(WANG_FS_CASE_LINKED_V2)
+static int fs_case_bind_locked(FsTaskRec *t, fs_u64 epoch) {
+    if (!epoch || epoch != fs_case.epoch || !fs_case.reservations || t->parent || t->detached || t->tok) {
+        fs_case.fault = 1;
+        return 0;
+    }
+    fs_case_attach_locked(t, epoch);
     if (!fs_case_open_locked() || fs_case.fault) {
         t->requested = 1;
         return 0;
     }
     return 1;
 }
+#endif
 
-/* W3a.1 has exactly one disposition: packet_publish already dispatched
- * and returned, then released physical pending if it was acquired. Linked
- * callbacks, timers and resumables must not reuse this leaf fast path. */
+/* A V1 leaf has one synchronous disposition. In V2, release requires
+ * both execution cleanup R and an exclusive terminal notification N. */
 static void fs_case_retire_locked(FsTaskRec *t) {
+#if defined(WANG_FS_CASE_LINKED_V2)
+    if (!t->case_returned || !t->case_notified || t->case_claim || t->case_notify_next) {
+        fs_case.fault = 1;
+        return;
+    }
+#endif
     if (!t->case_epoch || t->case_epoch != fs_case.epoch ||
         !t->case_link || *t->case_link != t || !t->done || !t->body_finished ||
         t->parent || t->children || t->ctx || t->thread || t->waiters) {

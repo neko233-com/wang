@@ -1919,8 +1919,24 @@ struct FsTaskRec {
     fs_u64 case_epoch;
     FsTaskRec *case_next;
     FsTaskRec **case_link;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    int case_is_child, case_returned, case_notified;
+    fs_u64 case_claim;
+    FsTaskRec *case_notify_next;
+#endif
 #endif
 };
+
+#if defined(WANG_FS_CASE_LINKED_V2)
+#if !defined(WANG_FS_CASE_V1)
+#error "CaseV2 requires the matching serial case runtime"
+#endif
+typedef struct {
+    FsTaskRec *head;
+    fs_u64 epoch, id;
+} FsCaseBatch;
+static void fs_case_claim_locked(FsCaseBatch *batch, FsTaskRec *task);
+#endif
 
 /* Blocking primitives return to generated cancellation checks. Never exit
  * the OS thread here: stack locals and thunk captures still need releasing. */
@@ -2043,7 +2059,11 @@ static FsResumeDelivery fs_resume_terminal(const FsTaskRec *target) {
     return FS_RESUME_COMPLETED;
 }
 
+#if defined(WANG_FS_CASE_LINKED_V2)
+static void fs_task_finish_batch(FsTaskRec *t, FsResume **ready, FsCaseBatch *batch) {
+#else
 static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
+#endif
     t->body_finished = 1;
     while (t->body_finished && t->children == 0) {
         t->terminal_failed = t->body_failed || t->child_failed;
@@ -2059,6 +2079,9 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
             waiter = next;
         }
         t->done = 1;
+#if defined(WANG_FS_CASE_LINKED_V2)
+        if (batch) fs_case_claim_locked(batch, t);
+#endif
         FsTaskRec *parent = t->parent;
         if (parent == 0) return;
         parent->children--;
@@ -2068,6 +2091,12 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         t = parent;
     }
 }
+
+#if defined(WANG_FS_CASE_LINKED_V2)
+static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
+    fs_task_finish_batch(t, ready, 0);
+}
+#endif
 
 static int fs_task_can_select_pair(void) {
     FsTaskRec *task = fs_cur_task();
@@ -2105,6 +2134,9 @@ enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 #if defined(WANG_FS_CASE_V1)
 #include "case_domain_fs.inc"
+#if defined(WANG_FS_CASE_LINKED_V2)
+#include "case_linked_fs.inc"
+#endif
 #endif
 #if defined(WANG_FS_OWNED_PACKET_V1)
 #include "task_packet_fs.inc"
@@ -2112,9 +2144,20 @@ enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
 #if defined(WANG_FS_OWNED_PACKET_V1)
+#if defined(WANG_FS_CASE_LINKED_V2)
+    int owned = mode == FS_TASK_PACKET_V1 || mode == (FS_TASK_PACKET_V1 | FS_TASK_LINKED);
+    FsCaseLease lease;
+    fs_u64 epoch = owned ? fs_case_take(&lease, mode & FS_TASK_LINKED) : 0;
+#if defined(WANG_TEST_LINKED_CASE_EVENTS)
+    if (epoch) fs_case_reserved(&lease);
+#endif
+#else
     int owned = mode == FS_TASK_PACKET_V1;
 #if defined(WANG_FS_CASE_V1)
     fs_u64 epoch = owned ? fs_case_reserve() : 0;
+#endif
+#endif
+#if defined(WANG_FS_CASE_V1)
     if (owned && !epoch) {
         fs_packet_dispose(0, (FsTaskPacketV1 *)ctx, 0);
         return 0;
@@ -2181,7 +2224,19 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
 #if defined(WANG_FS_OWNED_PACKET_V1)
     if (owned) {
         t->thread = 0;
-#if defined(WANG_FS_CASE_V1)
+#if defined(WANG_FS_CASE_LINKED_V2)
+        if (!fs_case_transfer_locked(t, &lease)) {
+            fs_heap_leave();
+            /* Not exposed. Preserve the reservation across all disposal;
+             * no linked counter, notification or thread has been charged. */
+            t->parent = 0;
+            fs_packet_dispose(0, (FsTaskPacketV1 *)ctx, 0);
+            wang_rt_free(t);
+            fs_case_no_receipt(epoch);
+            return 0;
+        }
+        int denied = no_slot || fs_packet_event(FS_PACKET_ADMIT, t, (FsTaskPacketV1 *)ctx);
+#elif defined(WANG_FS_CASE_V1)
         int bound = fs_case_bind_locked(t, epoch);
         int denied = !bound || no_slot || fs_packet_event(FS_PACKET_ADMIT, t, (FsTaskPacketV1 *)ctx);
 #else
@@ -2204,7 +2259,11 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
         t->registry_next = fs_task_registry;
         fs_task_registry = t;
     }
+#if defined(WANG_FS_CASE_LINKED_V2)
+    if (!owned && t->parent) ++t->parent->children; /* packet debt already attached */
+#else
     if (t->parent != 0) t->parent->children++;
+#endif
     fs_heap_leave();
     return detached ? 1 : (fs_i64)(fs_size_t)t;
 }
