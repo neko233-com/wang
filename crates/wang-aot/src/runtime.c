@@ -2700,21 +2700,7 @@ fs_i32 wang_test_run(const char *name, void (*fn)(void)) {
     return 0;
 }
 
-/* crypto.hex_encode / crypto.hex_decode.
- *
- * These were stubs returning "", which is not merely "unsupported": an empty
- * result silently changes program behaviour. `csv.parse` strips a UTF-8 BOM
- * with `source.starts_with(crypto.hex_decode("efbbbf"))`, and
- * `starts_with("")` is always true, so every parse dropped its first
- * character. Real implementations, byte-for-byte identical to the hosted
- * pair below. */
-static int fs_hex_nibble(int c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
+/* Hex decoding shares the text/byte boundary in runtime_types.c. */
 WangStr *wang_hex_encode(const WangStr *s) {
     static const char digits[] = "0123456789abcdef";
     fs_size_t len = s == 0 ? 0 : s->len;
@@ -2728,26 +2714,6 @@ WangStr *wang_hex_encode(const WangStr *s) {
         out->data[2 * i + 1] = digits[b & 15];
     }
     out->data[2 * len] = '\0';
-    return out;
-}
-
-WangStr *wang_hex_decode(const WangStr *s) {
-    fs_size_t len = s == 0 ? 0 : s->len;
-    WangStr *out = fs_str_alloc(len / 2u);
-    if (out == 0) {
-        return 0;
-    }
-    fs_size_t n = 0;
-    for (fs_size_t i = 0; i + 1 < len; i += 2) {
-        int hi = fs_hex_nibble((unsigned char)s->data[i]);
-        int lo = fs_hex_nibble((unsigned char)s->data[i + 1]);
-        if (hi < 0 || lo < 0) {
-            continue;
-        }
-        out->data[n++] = (char)((hi << 4) | lo);
-    }
-    out->len = n;
-    out->data[n] = '\0';
     return out;
 }
 
@@ -2879,13 +2845,6 @@ WangStr *wang_str_from_bool(int64_t value) {
     return value != 0 ? wang_str_new("true", 4) : wang_str_new("false", 5);
 }
 
-static int wang_hex_nibble(int c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
 WangStr *wang_hex_encode(const WangStr *s) {
     size_t len = s == NULL ? 0 : s->len;
     WangStr *out = wang_str_alloc(len * 2);
@@ -2896,22 +2855,6 @@ WangStr *wang_hex_encode(const WangStr *s) {
         out->data[2 * i + 1] = digits[b & 15];
     }
     out->data[2 * len] = '\0';
-    return out;
-}
-
-WangStr *wang_hex_decode(const WangStr *s) {
-    size_t len = s == NULL ? 0 : s->len;
-    size_t max = len / 2;
-    WangStr *out = wang_str_alloc(max);
-    size_t n = 0;
-    for (size_t i = 0; i + 1 < len; i += 2) {
-        int hi = wang_hex_nibble((unsigned char)s->data[i]);
-        int lo = wang_hex_nibble((unsigned char)s->data[i + 1]);
-        if (hi < 0 || lo < 0) continue;
-        out->data[n++] = (char)((hi << 4) | lo);
-    }
-    out->len = n;
-    out->data[n] = '\0';
     return out;
 }
 

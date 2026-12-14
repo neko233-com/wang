@@ -3113,6 +3113,24 @@ static TWangStr *t_decode_base64(const TWangStr *s) {
     return out;
 }
 
+static int bytes_valid_utf8(const unsigned char *s, t_u64 n);
+static slot_t t_utf8_lossy(TStrBuf data);
+
+static void t_drop_owned_string(TWangStr *s) {
+    t_free(s->data);
+    t_free(s);
+}
+
+/* Take ownership only at a text exit. Valid input is already in the right
+ * layout; malformed prefixes use the same grouping as from_utf8_lossy. */
+static TWangStr *t_decoded_text(TWangStr *raw) {
+    if (bytes_valid_utf8((const unsigned char *)raw->data, raw->len)) return raw;
+    TStrBuf bytes = {raw->data, (int64_t)raw->len, (int64_t)raw->cap};
+    slot_t text = t_utf8_lossy(bytes);
+    t_drop_owned_string(raw);
+    return (TWangStr *)(intptr_t)text;
+}
+
 int64_t wang_b64_decode(int64_t h) {
     TWangStr *out = t_decode_base64((TWangStr *)(intptr_t)h);
     if (!out) {
@@ -3120,7 +3138,7 @@ int64_t wang_b64_decode(int64_t h) {
         wang_fail(msg, sizeof(msg) - 1);
         return 0;
     }
-    return (int64_t)(intptr_t)out;
+    return (int64_t)(intptr_t)t_decoded_text(out);
 }
 
 #if defined(WANG_FREESTANDING)
@@ -4109,6 +4127,33 @@ static int t_sys_hex_dec(const char *s, int64_t n, unsigned char *out) {
     return 0;
 }
 
+/* Only Crypto.HexDecode{,Bytes} trim their input. Keep the strict pair
+ * decoder itself untrimmed for filesystem and network payloads. */
+static TWangStr *t_decode_crypto_hex(const TWangStr *s) {
+    const char *src = s ? s->data : "";
+    int64_t begin, end;
+    t_trim_bounds(src, s ? (int64_t)s->len : 0, &begin, &end);
+    int64_t n = end - begin;
+    if (n & 1) return 0;
+    TWangStr *raw = t_wstr_new(0, n / 2);
+    if (!raw) return 0;
+    if (t_sys_hex_dec(src + begin, n, (unsigned char *)raw->data)) {
+        t_drop_owned_string(raw);
+        return 0;
+    }
+    return raw;
+}
+
+TWangStr *wang_hex_decode(const TWangStr *s) {
+    TWangStr *raw = t_decode_crypto_hex(s);
+    if (!raw) {
+        const char msg[] = "crypto.hex_decode: invalid hex data";
+        wang_fail(msg, sizeof(msg) - 1);
+        return 0;
+    }
+    return t_decoded_text(raw);
+}
+
 #if defined(_WIN32)
 static int64_t t_sys_now_ms(void) {
     unsigned long long ft[2];
@@ -4331,7 +4376,6 @@ enum {
     T_FS_EXISTS      /* 62: plain bool, distinct from Sys.FsExists */
 };
 
-static slot_t t_utf8_lossy(TStrBuf data);
 static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {
     TStrBuf msg = {0};
     t_buf_puts(&msg, "recv_into range ", 16);

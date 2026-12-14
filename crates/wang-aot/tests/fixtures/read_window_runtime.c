@@ -13,8 +13,8 @@ static void *t_alloc(size_t n) { (void)n; ++allocations; return NULL; }
 static TWangStr *t_wstr_new(const char *s, int64_t n) {
     (void)s; (void)n; ++allocations; return NULL;
 }
-static int t_sys_hex_dec(const char *s, t_u64 n, unsigned char *out) {
-    (void)s; (void)n; (void)out; return 1;
+static TWangStr *t_decode_crypto_hex(const TWangStr *s) {
+    (void)s; ++allocations; return NULL;
 }
 static void wang_fail(const char *msg, size_t n) { (void)msg; (void)n; ++failures; }
 #include "../../src/bytes_runtime.inc"
