@@ -7,7 +7,7 @@
 
 ## 2. Required runtime and integration evidence
 
-- [ ] 2.1 Prove checked PC-specific operations, immutable spill bindings and complete failure closure. Reject altered IDs, masks, owners, guards, extra sites, aliases, hidden calls and legacy substitutions.
-- [ ] 2.2 Bind the VM and matching Win64 object to authenticated per-PC terminals without occupying any spill. Exercise wrong-route controls, duplicate tickets, full-slot sentinels and invalid PCs before body execution.
-- [ ] 2.3 Run the scoped Windows source, cold archive and default PE groups, including cancellation, drain, failure and bounded external worker gates. Retain A, legacy Join, deadline and produced-int32 controls.
+- [x] 2.1 Prove checked PC-specific operations, immutable spill bindings and complete failure closure. Reject altered IDs, masks, owners, guards, extra sites, aliases, hidden calls and legacy substitutions.
+- [x] 2.2 Bind the VM and matching Win64 object to authenticated per-PC terminals without occupying any spill. Exercise wrong-route controls, duplicate tickets, full-slot sentinels and invalid PCs before body execution.
+- [x] 2.3 Run the scoped Windows source, cold archive and default PE groups, including cancellation, drain, failure and bounded external worker gates. Retain A, legacy Join, deadline and produced-int32 controls.
 - [ ] 2.4 Address the distinct B2/B3 entry, dependency and capacity requirements separately. Do not mark group B complete from B1 evidence.

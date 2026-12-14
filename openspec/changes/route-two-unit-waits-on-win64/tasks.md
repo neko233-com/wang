@@ -6,5 +6,5 @@
 
 ## 2. Coordinated integration
 
-- [ ] 2.1 Rebuild the private COFF and run the focused Rust shape and plan-substitution checks with the matching checker fixtures.
-- [ ] 2.2 Verify real paired Join, race and worker fixtures on source VM and generated Win64 PE, including Arc release and the one-site Unit control.
+- [x] 2.1 Rebuild the private COFF and run the focused Rust shape and plan-substitution checks with the matching checker fixtures.
+- [x] 2.2 Verify real paired Join, race and worker fixtures on source VM and generated Win64 PE, including Arc release and the one-site Unit control.
