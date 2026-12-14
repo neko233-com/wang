@@ -5,13 +5,13 @@ use std::{
 };
 
 use crate::{
-    ast::{BinOp, Expr, ExprId, ExprKind, Stmt},
+    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, UnOp},
     checker::{settle_literal, CheckedProject, FnDef, Res},
     types::Type,
 };
 
 use super::{
-    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, MatchPlan,
+    executable_body, Body, Call, CallTarget, Inputs, Instruction, Integer, Jump, LoopId, MatchPlan,
     PatternPlan, Place, Statement,
 };
 
@@ -158,12 +158,20 @@ impl ResumeEdge {
     }
 }
 
+/// Immutable proof over the signed 0..N induction domain. Bit i chooses
+/// this authenticated capture in logical iteration i; zero selects the primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlternateTask {
+    pub slot: usize,
+    pub iterations: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeSite {
     pub pc: ResumePc,
     pub await_id: ExprId,
     pub task_slot: usize,
-    pub alternate_task_slot: Option<usize>,
+    pub alternate_task: Option<AlternateTask>,
     pub edge: ResumeEdge,
     pub incoming_mask: i64,
     pub new_spill_mask: i64,
@@ -263,7 +271,7 @@ impl ContinuationPlan {
 
     pub(crate) fn select_task_slot(&self, pc: ResumePc, budget: i64) -> Option<usize> {
         let site = self.site(pc)?;
-        let Some(alternate) = site.alternate_task_slot else {
+        let Some(alternate) = site.alternate_task else {
             return Some(site.task_slot);
         };
         let trips = self.counted_loop.as_ref()?.trips;
@@ -271,10 +279,10 @@ impl ContinuationPlan {
             return None;
         }
         let iteration = trips - 1 - budget;
-        Some(if iteration % 2 == 0 {
-            site.task_slot
+        Some(if alternate.iterations & (1 << iteration) != 0 {
+            alternate.slot
         } else {
-            alternate
+            site.task_slot
         })
     }
 
@@ -291,8 +299,9 @@ impl ContinuationPlan {
     }
 
     /// Bits 0..16 select captured targets; then four authentication bits,
-    /// four trip-bound bits, four alternate-PC bits and two alternate-slot bits.
-    /// Old descriptors have zeros in the last six bits.
+    /// four trip-bound bits, four alternate-PC bits, two alternate-slot bits
+    /// and eight alternate-iteration bits. Zero schedule retains the existing
+    /// parity descriptor. Bits >=38 are reserved by this private ABI.
     pub fn packed_targets(&self) -> i64 {
         let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
             bits | (i64::from(*kind == ResumeSlot::Task) << slot)
@@ -303,8 +312,14 @@ impl ContinuationPlan {
             .sites
             .iter()
             .find_map(|site| {
-                site.alternate_task_slot
-                    .map(|alternate| ((site.pc.number() as i64) << 24) | ((alternate as i64) << 28))
+                site.alternate_task.map(|alternate| {
+                    let parity = 0xaa & ((1i64 << trips) - 1);
+                    let schedule = i64::from(alternate.iterations);
+                    let explicit = if schedule == parity { 0 } else { schedule };
+                    ((site.pc.number() as i64) << 24)
+                        | ((alternate.slot as i64) << 28)
+                        | (explicit << 30)
+                })
             })
             .unwrap_or(0);
         self.sites.iter().fold(metadata | selector, |bits, site| {
@@ -594,7 +609,7 @@ impl ContinuationPlan {
                         .ok_or("at most eight checked Task awaits are allowed")?;
                     let task = Self::checked_task(project, first_pc, first)?;
                     let (primary, alternate) =
-                        Self::loop_selection(project, worker, task, var, *trips)?;
+                        Self::loop_selection(project, worker, task, var, &ty, *trips)?;
                     let again = Self::push_captured_site(
                         sites,
                         first,
@@ -730,7 +745,7 @@ impl ContinuationPlan {
         region: ResumeRegion,
         range: Range<usize>,
         task_slot: usize,
-        alternate_task_slot: Option<usize>,
+        alternate_task: Option<AlternateTask>,
     ) -> Result<ResumePc, String> {
         let pc = ResumePc::from_index(sites.len())
             .ok_or("at most eight checked Task awaits are allowed")?;
@@ -738,7 +753,7 @@ impl ContinuationPlan {
             pc,
             await_id: init.id,
             task_slot,
-            alternate_task_slot,
+            alternate_task,
             region,
             range,
             edge: ResumeEdge::Stop,
@@ -890,73 +905,63 @@ impl ContinuationPlan {
         worker: &FnDef,
         task: &Expr,
         induction: &str,
+        ty: &Type,
         trips: i64,
-    ) -> Result<(usize, Option<usize>), String> {
+    ) -> Result<(usize, Option<AlternateTask>), String> {
         let Some(choices) = MatchPlan::lower(task) else {
             return Self::capture_index(project, worker, task).map(|slot| (slot, None));
         };
-        // Prove that the expression the scheduler replaces is pure. On the
-        // checked nonnegative induction range modulo two cannot trap.
-        let eq = |expr: &Expr, want: BinOp| match project.resolutions[expr.id as usize] {
-            Res::Compute { op } => match op.bind(expr).ok()? {
-                Inputs::Binary(kind, ..) if kind == want => Some(op),
-                _ => None,
-            },
-            _ => None,
-        };
-        let proof = || {
-            if project.types[choices.subject.id as usize] != Type::Bool {
-                return None;
-            }
-            let Inputs::Binary(BinOp::Eq, remainder, zero) =
-                eq(choices.subject, BinOp::Eq)?.bind(choices.subject).ok()?
-            else {
-                return None;
-            };
-            let mod_op = eq(remainder, BinOp::Mod)?;
-            let Inputs::Binary(BinOp::Mod, index, divisor) = mod_op.bind(remainder).ok()? else {
-                return None;
-            };
-            if !matches!(mod_op.integer, Some(super::Integer::Signed(_)))
-                || !matches!(&index.kind, ExprKind::Ident(name) if name == induction)
-                || !matches!(project.resolutions[index.id as usize], Res::None)
-                || !matches!(divisor.kind, ExprKind::Int(2))
-                || !matches!(zero.kind, ExprKind::Int(0))
-            {
-                return None;
-            }
-            Some(())
-        };
-        if proof().is_none() {
-            return Err("alternating Task selection requires a checked match on the induction variable % 2 == 0".into());
-        }
         if trips < 2 {
-            return Err("alternating Task selection requires at least two iterations".into());
+            return Err("scheduled Task selection requires at least two iterations".into());
         }
         let mut slots = [None; 2];
         for arm in choices.arms() {
             let PatternPlan::Constant(test) = arm.pattern else {
-                return Err(
-                    "alternating Task selection requires exactly true and false arms".into(),
-                );
+                return Err("scheduled Task selection requires exactly true and false arms".into());
             };
             let ExprKind::Bool(value) = test.kind else {
-                return Err("alternating Task selection requires two boolean arms".into());
+                return Err("scheduled Task selection requires two boolean arms".into());
             };
             if arm.guard.is_some() || slots[usize::from(value)].is_some() {
                 return Err(
-                    "alternating Task selection does not allow guards or duplicate arms".into(),
+                    "scheduled Task selection does not allow guards or duplicate arms".into(),
                 );
             }
             slots[usize::from(value)] = Some(Self::capture_index(project, worker, arm.result)?);
         }
-        let [Some(odd), Some(even)] = slots else {
-            return Err("alternating Task selection needs both boolean arms".into());
+        let [Some(alternate), Some(primary)] = slots else {
+            return Err("scheduled Task selection needs both boolean arms".into());
         };
-        if even == odd {
-            return Err("alternating waits require two distinct captured Task parameters".into());
+        if primary == alternate {
+            return Err("scheduled waits require two distinct captured Task parameters".into());
         }
-        Ok((even, Some(odd)))
+
+        // No user expression runs in the scheduler. Enumerate the bounded
+        // induction domain using only checked pure nontrapping computations.
+        let width = Integer::of(ty).ok_or("missing checked induction width")?;
+        let mut iterations = 0u8;
+        for i in 0..trips {
+            let mut fuel = 64;
+            let Some(SelectorValue::Bool(primary)) =
+                prove_selector(project, choices.subject, induction, width, i, &mut fuel, 0)
+            else {
+                return Err("scheduled Task selection requires a pure checked induction predicate (signed comparisons, boolean operators, and remainder by a positive literal)".into());
+            };
+            iterations |= u8::from(!primary) << i;
+        }
+        if iterations == 0 || u16::from(iterations) == (1u16 << trips) - 1 {
+            return Err(
+                "scheduled Task selection must choose both captures across the checked range"
+                    .into(),
+            );
+        }
+        Ok((
+            primary,
+            Some(AlternateTask {
+                slot: alternate,
+                iterations,
+            }),
+        ))
     }
 
     pub(crate) fn slot(ty: &Type) -> Option<ResumeSlot> {
@@ -983,5 +988,108 @@ impl ContinuationPlan {
                     _
                 )
         )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SelectorValue {
+    Bool(bool),
+    Signed(i64),
+}
+
+/// Authenticate both sides of short-circuit operations, even if the runtime
+/// would skip one. A passive scheduler never evaluates an effect, a trap,
+/// a capture, or a value that changes between iterations.
+fn prove_selector(
+    project: &CheckedProject,
+    expr: &Expr,
+    induction: &str,
+    width: Integer,
+    iteration: i64,
+    fuel: &mut usize,
+    depth: usize,
+) -> Option<SelectorValue> {
+    *fuel = fuel.checked_sub(1)?;
+    if depth > 16 {
+        return None;
+    }
+    let ty = settle_literal(project.types.get(expr.id as usize)?.clone());
+    let res = project.resolutions.get(expr.id as usize)?;
+    let mut next = |operand| {
+        prove_selector(
+            project,
+            operand,
+            induction,
+            width,
+            iteration,
+            fuel,
+            depth + 1,
+        )
+    };
+    let value = match (&expr.kind, res) {
+        (ExprKind::Bool(value), Res::None) => SelectorValue::Bool(*value),
+        (ExprKind::Ident(name), Res::None) if name == induction => SelectorValue::Signed(iteration),
+        (ExprKind::Int(bits), Res::None) if width.wrap(*bits) == *bits => {
+            SelectorValue::Signed(*bits)
+        }
+        (_, Res::Compute { op }) => match op.bind(expr).ok()? {
+            Inputs::Unary(UnOp::Not, inner) => {
+                let SelectorValue::Bool(value) = next(inner)? else {
+                    return None;
+                };
+                SelectorValue::Bool(!value)
+            }
+            Inputs::StopOn(stop, left, right) => {
+                let SelectorValue::Bool(a) = next(left)? else {
+                    return None;
+                };
+                let SelectorValue::Bool(b) = next(right)? else {
+                    return None;
+                };
+                SelectorValue::Bool(if a == stop { a } else { b })
+            }
+            Inputs::Binary(BinOp::Mod, left, right)
+                if op.integer == Some(width)
+                    && matches!(width, Integer::Signed(_))
+                    && matches!(right.kind, ExprKind::Int(divisor) if divisor > 0) =>
+            {
+                let SelectorValue::Signed(a) = next(left)? else {
+                    return None;
+                };
+                let SelectorValue::Signed(b) = next(right)? else {
+                    return None;
+                };
+                SelectorValue::Signed(width.arithmetic(BinOp::Mod, a, b).ok()?)
+            }
+            Inputs::Binary(
+                cmp @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                left,
+                right,
+            ) => {
+                let SelectorValue::Signed(a) = next(left)? else {
+                    return None;
+                };
+                let SelectorValue::Signed(b) = next(right)? else {
+                    return None;
+                };
+                let result = match cmp {
+                    BinOp::Eq => a == b,
+                    BinOp::Ne => a != b,
+                    BinOp::Lt => a < b,
+                    BinOp::Le => a <= b,
+                    BinOp::Gt => a > b,
+                    BinOp::Ge => a >= b,
+                    _ => return None,
+                };
+                SelectorValue::Bool(result)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match value {
+        SelectorValue::Bool(_) if ty == Type::Bool => Some(value),
+        SelectorValue::Signed(_) if Integer::of(&ty) == Some(width) => Some(value),
+        _ => None,
     }
 }

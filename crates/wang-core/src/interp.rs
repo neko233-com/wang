@@ -1397,7 +1397,7 @@ impl<H: Host> Vm<H> {
                 slots[index] = Some(captured);
             }
             if let Some((primary, alternate)) = plan.sites.iter().find_map(|site| {
-                site.alternate_task_slot.map(|alternate| (site.task_slot, alternate))
+                site.alternate_task.map(|alternate| (site.task_slot, alternate.slot))
             }) {
                 match (&targets[primary], &targets[alternate]) {
                     (Some(a), Some(b)) if !Arc::ptr_eq(a, b) => {}

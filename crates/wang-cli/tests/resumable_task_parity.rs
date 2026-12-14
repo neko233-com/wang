@@ -140,20 +140,32 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
-fn alternating_task_selection_rejects_unproved_selectors_and_slots() {
+fn scheduled_task_selection_rejects_unproved_selectors_and_slots() {
     let dir = Scratch::new();
     for (trips, subject, arms, reason) in [
         (
             4,
-            "i % 3 == 0",
+            "i % 0 == 0",
             "true => left, false => right,",
-            "induction variable % 2 == 0",
+            "pure checked induction predicate",
         ),
         (
             4,
-            "i == 0",
+            "first",
             "true => left, false => right,",
-            "induction variable % 2 == 0",
+            "pure checked induction predicate",
+        ),
+        (
+            4,
+            "i < 8",
+            "true => left, false => right,",
+            "must choose both captures",
+        ),
+        (
+            4,
+            "choose(i)",
+            "true => left, false => right,",
+            "pure checked induction predicate",
         ),
         (
             4,
@@ -186,6 +198,7 @@ fn alternating_task_selection_rejects_unproved_selectors_and_slots() {
                 r#"
                 fn empty() {{}}
                 fn through(task: Task) -> Task {{ return task; }}
+                fn choose(i: int) -> bool {{ return i == 0; }}
                 async fn worker(left: Task, right: Task) {{
                     let first = await left.Join();
                     for i in 0..{trips} {{

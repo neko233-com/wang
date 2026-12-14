@@ -981,6 +981,15 @@ mod resume_tests {
 
     #[test]
     fn alternating_repeat_parks_on_only_one_target_under_inherited_cancel() {
+        check_counted_selection("i % 2 == 0", [1, 2, 1, 2], 0xaa & 15, 0);
+    }
+
+    #[test]
+    fn finite_repeat_schedule_authenticates_one_dormant_target_under_inherited_cancel() {
+        check_counted_selection("!(i < 2) && i <= 3", [2, 2, 1, 1], 3, 3);
+    }
+
+    fn check_counted_selection(predicate: &str, selected: [usize; 4], mask: u8, descriptor: i64) {
         let scheduler = Scheduler::new(1, Arc::default());
         let project = build_sources(
             "main.wang",
@@ -990,7 +999,7 @@ mod resume_tests {
             async fn worker(first: Task, left: Task, right: Task, last: Task) {
                 let start = await first.Join();
                 for i in 0..4 {
-                    let ready = await Task.Join(match (i % 2 == 0) {
+                    let ready = await Task.Join(match (SCHEDULE_PREDICATE) {
                         true => left,
                         false => right,
                     });
@@ -1003,7 +1012,7 @@ mod resume_tests {
             }
             fn main() {}
         "#
-                .into(),
+                .replace("SCHEDULE_PREDICATE", predicate),
             )],
         )
         .unwrap();
@@ -1013,9 +1022,13 @@ mod resume_tests {
             3,
             "two handles must not duplicate the loop PC"
         );
-        let pc = plan.sites[1].pc;
-        for (remaining, expected) in [(3, 1), (2, 2), (1, 1), (0, 2)] {
-            assert_eq!(plan.select_task_slot(pc, remaining), Some(expected));
+        let repeat = &plan.sites[1];
+        assert_eq!(repeat.alternate_task.unwrap().iterations, mask, "{plan:?}");
+        assert_eq!(plan.packed_targets() >> 30, descriptor);
+        assert_eq!(plan.select_task_slot(repeat.pc, -1), None);
+        assert_eq!(plan.select_task_slot(repeat.pc, 4), None);
+        for (i, expected) in selected.iter().enumerate() {
+            assert_eq!(plan.select_task_slot(repeat.pc, 3 - i as i64), Some(*expected));
         }
 
         let task_ids: [i64; 4] =
@@ -1041,19 +1054,26 @@ mod resume_tests {
             .unwrap();
         register_resume(first, waiting, frame);
 
-        let snapshot = |terminal, active, inactive| {
+        let snapshot = |terminal, active, inactive, ready_steps| {
             task_finish(terminal);
-            let (sender, witness) = mpsc::channel();
-            scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
-            witness.recv_timeout(TIMEOUT).unwrap();
+            // Each repeated ready epoch may queue the next Work behind the
+            // barrier. Take one barrier for each such epoch, never a sleep.
+            for _ in 0..ready_steps {
+                let (sender, witness) = mpsc::channel();
+                scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+                witness.recv_timeout(TIMEOUT).unwrap();
+            }
             assert_eq!(probe_resume(active).0, 1);
             assert_eq!(probe_resume(inactive).0, 0);
             assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
             assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
             assert_eq!(probe_scope(parent), (1, true, false));
         };
-        snapshot(task_ids[0], task_ids[1], task_ids[2]);
-        snapshot(task_ids[1], task_ids[2], task_ids[1]);
+        let first = selected[0];
+        let other = 3 - first;
+        let ready_steps = selected.into_iter().take_while(|slot| *slot == first).count();
+        snapshot(task_ids[0], task_ids[first], task_ids[other], 1);
+        snapshot(task_ids[first], task_ids[other], task_ids[first], ready_steps);
         assert!(cancel_resume_probe(parent));
         let deadline = Instant::now() + TIMEOUT;
         while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
@@ -1065,10 +1085,10 @@ mod resume_tests {
         }
         assert_eq!(probe_resume(waiting), (0, true, false));
         assert_eq!(probe_resume(parent), (0, true, false));
-        assert_eq!(probe_resume(task_ids[2]), (0, false, false));
+        assert_eq!(probe_resume(task_ids[other]), (0, false, false));
         assert_eq!(probe_resume(task_ids[3]), (0, false, false));
         assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
-        task_finish(task_ids[2]);
+        task_finish(task_ids[other]);
         task_finish(task_ids[3]);
     }
 

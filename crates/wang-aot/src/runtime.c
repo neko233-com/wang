@@ -20,7 +20,9 @@
 #define WANG_RESUME_ALT_PC(layout) (((layout) >> WANG_RESUME_ALT_PC_SHIFT) & 15u)
 #define WANG_RESUME_ALT_SLOT_SHIFT (WANG_RESUME_ALT_PC_SHIFT + 4)
 #define WANG_RESUME_ALT_SLOT(layout) (((layout) >> WANG_RESUME_ALT_SLOT_SHIFT) & 3u)
-#define WANG_RESUME_LAYOUT_BITS (WANG_RESUME_ALT_SLOT_SHIFT + 2)
+#define WANG_RESUME_SCHEDULE_SHIFT (WANG_RESUME_ALT_SLOT_SHIFT + 2)
+#define WANG_RESUME_SCHEDULE(layout) (((layout) >> WANG_RESUME_SCHEDULE_SHIFT) & 255u)
+#define WANG_RESUME_LAYOUT_BITS (WANG_RESUME_SCHEDULE_SHIFT + WANG_RESUME_MAX_TRIPS)
 static int wang_resume_has_edge(unsigned long long edges, long long sites, long long from, long long to) {
     if (from < 1 || from > sites || to < from || to > sites) return 0;
     return (int)((edges >> ((from - 1) * WANG_RESUME_SITES + to - 1)) & 1u);
@@ -31,7 +33,9 @@ static int wang_resume_valid_plan(long long sites, unsigned long long layout, un
     if (WANG_RESUME_TRIPS(layout) > WANG_RESUME_MAX_TRIPS) return 0;
     unsigned alternate_pc = (unsigned)WANG_RESUME_ALT_PC(layout);
     unsigned alternate_slot = (unsigned)WANG_RESUME_ALT_SLOT(layout);
-    if (alternate_pc == 1 || alternate_pc > (unsigned)sites || (!alternate_pc && alternate_slot)) return 0;
+    unsigned schedule = (unsigned)WANG_RESUME_SCHEDULE(layout);
+    if (alternate_pc == 1 || alternate_pc > (unsigned)sites
+        || (!alternate_pc && (alternate_slot || schedule))) return 0;
     unsigned selectors = (unsigned)layout & ((1u << WANG_RESUME_SELECTOR_BITS) - 1);
     if (selectors >> (sites * 2)) return 0;
     unsigned mask = (unsigned)WANG_RESUME_TASK_MASK(layout);
@@ -56,7 +60,12 @@ static int wang_resume_valid_plan(long long sites, unsigned long long layout, un
     }
     if ((repeat_pc != 0) != (WANG_RESUME_TRIPS(layout) != 0)) return 0;
     if (alternate_pc) {
-        if (alternate_pc != repeat_pc || WANG_RESUME_TRIPS(layout) < 2) return 0;
+        unsigned trips = (unsigned)WANG_RESUME_TRIPS(layout);
+        if (alternate_pc != repeat_pc || trips < 2) return 0;
+        unsigned live = (1u << trips) - 1u;
+        /* Zero is the existing parity descriptor. Explicit schedules visit
+         * both captures and have no bits beyond the checked trip range. */
+        if ((schedule & ~live) || schedule == live) return 0;
         if (!(mask & (1u << alternate_slot))
             || alternate_slot == WANG_RESUME_SLOT(layout, alternate_pc)) return 0;
     }
@@ -65,10 +74,13 @@ static int wang_resume_valid_plan(long long sites, unsigned long long layout, un
 
 /* The repeat winner consumes one unit before deciding where to park; entry
  * has not consumed any units. No frame can be on both target lists. */
-static unsigned wang_resume_selected_slot(unsigned layout, unsigned pc, unsigned remaining) {
-    if (WANG_RESUME_ALT_PC(layout) == pc
-        && ((WANG_RESUME_TRIPS(layout) - 1u - remaining) & 1u)) {
-        return WANG_RESUME_ALT_SLOT(layout);
+static unsigned wang_resume_selected_slot(unsigned long long layout, unsigned pc, unsigned remaining) {
+    if (WANG_RESUME_ALT_PC(layout) == pc) {
+        unsigned schedule = (unsigned)WANG_RESUME_SCHEDULE(layout);
+        unsigned iteration = (unsigned)WANG_RESUME_TRIPS(layout) - 1u - remaining;
+        if (((schedule ? schedule : 0xaau) >> iteration) & 1u) {
+            return WANG_RESUME_ALT_SLOT(layout);
+        }
     }
     return WANG_RESUME_SLOT(layout, pc);
 }
@@ -1776,7 +1788,7 @@ struct FsResume {
     FsResume **dormant_link;
     fs_resume_entry entry;
     fs_i64 slots[WANG_RESUME_FRAME_SLOTS]; /* captures, spills, initialized mask, next PC */
-    fs_u32 targets;
+    fs_u64 targets;
     fs_u32 sites;
     fs_u64 edges;
     unsigned remaining;
@@ -2129,7 +2141,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         }
     }
     frame->sites = (fs_u32)sites;
-    frame->targets = (fs_u32)targets;
+    frame->targets = (fs_u64)targets;
     frame->edges = (fs_u64)edges;
     unsigned trips = (unsigned)WANG_RESUME_TRIPS((fs_u32)targets);
     frame->remaining = trips == 0 ? 0 : trips - 1;
@@ -3159,7 +3171,7 @@ struct WResume {
     WPoolNode node; /* intrusive node is reusable after its prior step dequeues */
     int64_t (*entry)(void *, int64_t, int64_t);
     int64_t slots[WANG_RESUME_FRAME_SLOTS]; /* captures, spills, initialized mask, next PC */
-    uint32_t targets;
+    uint64_t targets;
     uint32_t sites;
     uint64_t edges;
     unsigned remaining;
@@ -3842,7 +3854,7 @@ int64_t wang_task_spawn_resumable(int64_t entry, int64_t sites, int64_t targets,
     task->fallible = 1;
     frame->task = task;
     frame->sites = (uint32_t)sites;
-    frame->targets = (uint32_t)targets;
+    frame->targets = (uint64_t)targets;
     frame->edges = (uint64_t)edges;
     unsigned trips = (unsigned)WANG_RESUME_TRIPS((uint32_t)targets);
     frame->remaining = trips == 0 ? 0 : trips - 1;
