@@ -6,4 +6,4 @@
 
 ## 2. Windows acceptance
 
-- [ ] 2.1 Run the isolated `source_watch_consumed_` group in `wang-core`'s `parse_cache` integration test under the process deadline. Record exact outcomes and owner exit evidence. Do not start a watcher or run an archive.
+- [x] 2.1 Run the isolated `source_watch_consumed_` group in `wang-core`'s `parse_cache` integration test under the process deadline. Record exact outcomes and owner exit evidence. Do not start a watcher or run an archive.
