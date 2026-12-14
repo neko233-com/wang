@@ -1918,13 +1918,17 @@ static void fs_deadline_join_stopped(void) {
 #if defined(WANG_PRIVATE_LOCAL_IO_PROBE)
 static fs_handle fs_local_io_port;
 static fs_handle fs_local_io_thread;
+static int fs_local_integrity_failure;
 static void fs_local_io_cancel_pulse(void);
 static void fs_local_close_handle(fs_handle);
 static void fs_local_io_join_stopped(void) {
     if (fs_local_io_port == 0 && fs_local_io_thread != 0) {
-        if (WaitForSingleObject(fs_local_io_thread, 0xffffffffu) != 0) ExitProcess(215);
-        fs_local_close_handle(fs_local_io_thread);
-        fs_local_io_thread = 0;
+        if (WaitForSingleObject(fs_local_io_thread, 0xffffffffu) == 0) {
+            fs_local_close_handle(fs_local_io_thread);
+            fs_local_io_thread = 0;
+        } else {
+            fs_local_integrity_failure = 1;
+        }
     }
 }
 #endif

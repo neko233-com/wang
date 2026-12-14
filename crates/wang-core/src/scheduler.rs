@@ -255,19 +255,8 @@ impl crate::local_io::ReadTicket for LocalIoTicket {
     }
 
     fn finish(self, result: crate::local_io::ReadCompletion) {
-        use crate::local_io::ReadCompletion;
-        if matches!(result, ReadCompletion::Failed(_))
-            || (result == ReadCompletion::Aborted && !self.cancel.is_cancelled())
-        {
-            crate::builtins::task_mark_failed(self.id);
-        }
-        crate::builtins::task_finish(self.id);
-        let (_, cancelled, failed) = crate::builtins::probe_resume(self.id);
-        let published = match result {
-            ReadCompletion::Byte(value) if !cancelled && !failed => Some(value),
-            _ => None,
-        };
-        self.evidence.send((result, published)).expect("local I/O test observer");
+        let published = crate::builtins::task_finish_local_io(self.id, result);
+        let _ = self.evidence.send((result, published));
     }
 }
 
@@ -427,9 +416,18 @@ impl Scheduler {
         parent: Option<i64>,
         evidence: mpsc::Sender<(crate::local_io::ReadCompletion, Option<u8>)>,
     ) -> Result<(i64, usize), u32> {
-        let ends = crate::local_io::Endpoints::local()?;
+        self.private_local_read_until(parent, evidence, std::time::Duration::from_secs(30))
+    }
+
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn private_local_read_until(
+        self: &Arc<Self>,
+        parent: Option<i64>,
+        evidence: mpsc::Sender<(crate::local_io::ReadCompletion, Option<u8>)>,
+        budget: std::time::Duration,
+    ) -> Result<(i64, usize), u32> {
         let service = self.private_local_io_service();
-        let (request, id) = service.start(ends, || {
+        let (request, id) = service.start(budget, || {
             let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
             self.state.pending.fetch_add(1, Ordering::SeqCst);
             let ticket = LocalIoTicket {
@@ -1296,6 +1294,14 @@ mod resume_tests {
         };
         let succeeded = wait_for(success.0, true);
         let cancelled = wait_for(parked[0].0, false);
+        let service = scheduler.private_local_io_service();
+        let before_submission_timeout = Instant::now() + TIMEOUT;
+        while !parked.iter().chain(std::iter::once(&success))
+            .all(|(_, key)| service.test_kernel_read_pending(*key))
+        {
+            assert!(Instant::now() < before_submission_timeout, "read never reached the kernel");
+            std::thread::yield_now();
+        }
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 34);
         assert_eq!(probe_scope(owner), (31, false, false));
         assert_eq!(probe_resume(success.0).0, 1);
@@ -1305,7 +1311,8 @@ mod resume_tests {
         observed.recv_timeout(TIMEOUT).unwrap(); // the sole Wang worker was free
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
 
-        scheduler.private_local_io_service().test_write_byte(success.1, 73).unwrap();
+        assert!(scheduler.private_local_io_service().offer(success.1, 73));
+        assert!(!scheduler.private_local_io_service().offer(success.1, 74));
         assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Byte(73), Some(73)));
         task_finish(owner);
         assert!(cancel_resume_probe(owner));
@@ -1330,7 +1337,7 @@ mod resume_tests {
         let (id, key) = scheduler.private_local_read(None, write).unwrap();
         let service = scheduler.private_local_io_service();
         let (arrived, allow) = service.test_hold_acknowledged();
-        service.test_write_byte(key, 0).unwrap();
+        assert!(service.offer(key, 0));
         arrived.recv_timeout(TIMEOUT).unwrap();
         assert!(!probe_scope(id).2);
         assert!(cancel_resume_probe(id));
@@ -1338,6 +1345,55 @@ mod resume_tests {
         assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Byte(0), None));
         scheduler.wait();
         assert_eq!(probe_resume(id), (0, true, false));
+
+        // An unsolicited real ERROR_OPERATION_ABORTED is I/O failure, not Task cancellation.
+        let (write, read) = mpsc::channel();
+        let (id, key) = scheduler.private_local_read(None, write).unwrap();
+        let until = Instant::now() + TIMEOUT;
+        while !service.test_kernel_read_pending(key) {
+            assert!(Instant::now() < until, "unsolicited abort never reached the kernel");
+            std::thread::yield_now();
+        }
+        assert!(service.test_abort_kernel_only(key));
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Failed(995), None));
+        scheduler.wait();
+        assert_eq!(probe_resume(id), (0, false, true));
+
+        // The earlier deadline must preempt another genuinely parked read.
+        let (hold, held) = mpsc::channel();
+        let (long, long_key) = scheduler.private_local_read(None, hold).unwrap();
+        let before = service.receipts();
+        let (write, read) = mpsc::channel();
+        let (id, key) = scheduler.private_local_read_until(None, write, Duration::from_millis(100)).unwrap();
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::TimedOut, None));
+        assert!(!service.offer(key, 0));
+        assert_eq!(probe_resume(id), (0, false, true));
+        assert_eq!(service.receipts().read, before.read + 1);
+        assert_eq!(service.receipts().write, before.write);
+        assert!(service.test_kernel_read_pending(long_key));
+        assert!(cancel_resume_probe(long));
+        assert_eq!(held.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Aborted, None));
+        scheduler.wait();
+
+        // Lose the actual dequeue route with one kernel read and one kernel
+        // write owned under the gate. Both MUST use independent event acks.
+        let before = service.receipts();
+        let (write, read) = mpsc::channel();
+        let (id, key) = scheduler.private_local_read(None, write).unwrap();
+        assert!(service.test_offer_then_lose_port(key, 91));
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Unavailable, None));
+        scheduler.wait();
+        assert_eq!(probe_resume(id), (0, false, true));
+        assert_eq!(service.receipts().read, before.read + 1);
+        assert_eq!(service.receipts().write, before.write + 1);
+        assert_eq!(service.receipts().recovered, before.recovered + 2);
+
+        let (write, read) = mpsc::channel();
+        let (id, key) = scheduler.private_local_read(None, write).unwrap();
+        assert!(service.offer(key, 0));
+        assert_eq!(read.recv_timeout(TIMEOUT).unwrap(), (ReadCompletion::Byte(0), Some(0)));
+        scheduler.wait();
+        assert_eq!(probe_resume(id), (0, false, false));
     }
 
     #[test]

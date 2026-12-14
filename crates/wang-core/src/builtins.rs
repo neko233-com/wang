@@ -378,6 +378,25 @@ pub(crate) fn create_task_state(
 }
 
 pub(crate) fn task_finish(id: i64) {
+    task_finish_with(id, |_, _| {});
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn task_finish_local_io(id: i64, result: crate::local_io::ReadCompletion) -> Option<u8> {
+    use crate::local_io::ReadCompletion;
+    let mut value = None;
+    task_finish_with(id, |cancelled, state| {
+        if !cancelled {
+            match result {
+                ReadCompletion::Byte(byte) => value = Some(byte),
+                _ => state.outcome = TaskOutcome::Failed,
+            }
+        }
+    });
+    value
+}
+
+fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState)) {
     let mut task = task_record(id);
     let mut child = None;
     while let Some(slot) = task {
@@ -391,8 +410,12 @@ pub(crate) fn task_finish(id: i64) {
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             return;
         }
-        if slot.cancel.is_cancelled() {
+        let cancelled = slot.cancel.is_cancelled();
+        if cancelled {
             state.outcome = state.outcome.max(TaskOutcome::Cancelled);
+        }
+        if child.is_none() {
+            before_publish(cancelled, &mut state);
         }
         let outcome = state.outcome;
         state.terminal = Some(outcome);

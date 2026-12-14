@@ -1,4 +1,4 @@
-//! Private Windows overlapped pipe read probe. No Wang builtin or raw endpoint.
+//! Private Windows dual-overlapped pipe probe. No Wang builtin or raw endpoint.
 
 use std::{
     cell::{Cell, UnsafeCell},
@@ -9,15 +9,17 @@ use std::{
     ptr,
     sync::{Arc, Condvar, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 const INVALID: usize = usize::MAX;
-const WAIT_FOREVER: u32 = u32::MAX;
 const ERROR_IO_PENDING: u32 = 997;
-const ERROR_OPERATION_ABORTED: u32 = 995;
 const ERROR_NOT_FOUND: u32 = 1168;
 const READ: usize = 1;
-const CONTROL: usize = 2;
+const WRITE: usize = 2;
+const CONTROL: usize = 3;
+const WAIT_TIMEOUT: u32 = 258;
+const ERROR_IO_INCOMPLETE: u32 = 996;
 const CAPACITY: usize = 32;
 
 #[repr(C)]
@@ -56,16 +58,7 @@ unsafe extern "system" {
     fn GetNamedPipeClientProcessId(pipe: usize, pid: *mut u32) -> i32;
     fn GetNamedPipeServerProcessId(pipe: usize, pid: *mut u32) -> i32;
     fn GetCurrentProcessId() -> u32;
-    fn GetCurrentProcess() -> usize;
-    fn DuplicateHandle(
-        source_proc: usize,
-        source: usize,
-        target_proc: usize,
-        target: *mut usize,
-        access: u32,
-        inherit: i32,
-        options: u32,
-    ) -> i32;
+    fn WaitForSingleObject(handle: usize, millis: u32) -> u32;
     fn CloseHandle(handle: usize) -> i32;
     fn GetLastError() -> u32;
     fn CreateEventA(attrs: *mut c_void, manual: i32, state: i32, name: *const c_char) -> usize;
@@ -108,18 +101,6 @@ impl Handle {
             Err(last_error())
         } else {
             Ok(Self(raw))
-        }
-    }
-    fn duplicate(&self) -> Result<Self, u32> {
-        let mut copy = 0;
-        let ok = unsafe {
-            let me = GetCurrentProcess();
-            DuplicateHandle(me, self.0, me, &mut copy, 0, 0, 2)
-        };
-        if ok == 0 {
-            Err(last_error())
-        } else {
-            Self::new(copy)
         }
     }
 }
@@ -187,10 +168,12 @@ impl Endpoints {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadCompletion {
     Byte(u8),
     Aborted,
+    TimedOut,
+    Unavailable,
     Failed(u32),
 }
 
@@ -199,20 +182,199 @@ pub(crate) trait ReadTicket: Send + 'static {
     fn finish(self, result: ReadCompletion);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ack {
+    NotSubmitted,
+    Queued,
+    Pending,
+    Complete(u32, u32),
+}
+
+struct Operation {
+    io: UnsafeCell<Overlapped>,
+    byte: UnsafeCell<u8>,
+    event: Handle,
+    ack: Cell<Ack>,
+    cancel_sent: Cell<bool>,
+}
+
+impl Operation {
+    fn new() -> Result<Self, u32> {
+        let event = Handle::new(unsafe { CreateEventA(ptr::null_mut(), 1, 0, ptr::null()) })?;
+        let io = Overlapped {
+            event: event.0,
+            ..Overlapped::default()
+        };
+        Ok(Self {
+            io: UnsafeCell::new(io),
+            byte: UnsafeCell::new(0),
+            event,
+            ack: Cell::new(Ack::NotSubmitted),
+            cancel_sent: Cell::new(false),
+        })
+    }
+
+    fn submit(&self, handle: &Handle, read: bool) -> Result<(), u32> {
+        if self.ack.get() != Ack::Queued {
+            return Ok(());
+        }
+        let ok = unsafe {
+            if read {
+                ReadFile(
+                    handle.0,
+                    self.byte.get().cast(),
+                    1,
+                    ptr::null_mut(),
+                    self.io.get(),
+                )
+            } else {
+                WriteFile(
+                    handle.0,
+                    self.byte.get().cast(),
+                    1,
+                    ptr::null_mut(),
+                    self.io.get(),
+                )
+            }
+        };
+        if ok == 0 {
+            let status = last_error();
+            if status != ERROR_IO_PENDING {
+                self.ack.set(Ack::Complete(status, 0)); // no kernel ownership was granted
+                return Err(status);
+            }
+        }
+        self.ack.set(Ack::Pending);
+        Ok(())
+    }
+
+    fn cancel(&self, handle: &Handle) {
+        if self.ack.get() == Ack::Queued {
+            self.ack.set(Ack::NotSubmitted); // never passed to the OS
+        }
+        if self.ack.get() == Ack::Pending && !self.cancel_sent.get() {
+            let accepted = unsafe { CancelIoEx(handle.0, self.io.get()) } != 0;
+            if accepted || last_error() == ERROR_NOT_FOUND {
+                // NOT_FOUND leaves acknowledgement pending: either packet or event must still win.
+                self.cancel_sent.set(true);
+            }
+        }
+    }
+
+    fn recover(&self, handle: &Handle) -> bool {
+        if self.ack.get() != Ack::Pending || unsafe { WaitForSingleObject(self.event.0, 0) } != 0 {
+            return false;
+        }
+        let mut bytes = 0;
+        let ok = unsafe { GetOverlappedResult(handle.0, self.io.get(), &mut bytes, 0) };
+        let status = if ok != 0 { 0 } else { last_error() };
+        if status == ERROR_IO_INCOMPLETE {
+            return false; // no proof, retain the pin even if the event appears signalled
+        }
+        self.ack.set(Ack::Complete(status, bytes));
+        true
+    }
+}
+
 struct Pending<T> {
     ends: Endpoints,
     ticket: Option<T>,
-    io: UnsafeCell<Overlapped>,
-    byte: UnsafeCell<u8>,
-    cancel_sent: Cell<bool>,
+    read: Operation,
+    write: Operation,
+    deadline: Instant,
+    stop: Cell<Option<ReadCompletion>>,
     _pin: PhantomPinned,
+}
+
+impl<T: ReadTicket> Pending<T> {
+    fn result(&self) -> Option<ReadCompletion> {
+        if matches!(self.read.ack.get(), Ack::Queued | Ack::Pending)
+            || matches!(self.write.ack.get(), Ack::Queued | Ack::Pending)
+        {
+            return None;
+        }
+        if let Some(status) = self.stop.get() {
+            return Some(status);
+        }
+        match (self.read.ack.get(), self.write.ack.get()) {
+            (Ack::Complete(0, 1), Ack::Complete(0, 1)) => {
+                Some(ReadCompletion::Byte(unsafe { *self.read.byte.get() }))
+            }
+            _ => Some(ReadCompletion::Failed(31)),
+        }
+    }
+
+    fn stop_if_due(&self, now: Instant, recovering: bool) {
+        let reason = if self.ticket.as_ref().unwrap().cancelled() {
+            Some(ReadCompletion::Aborted)
+        } else if self.stop.get().is_some() {
+            self.stop.get()
+        } else if recovering {
+            Some(ReadCompletion::Unavailable)
+        } else if now >= self.deadline {
+            Some(ReadCompletion::TimedOut)
+        } else {
+            None
+        };
+        if reason.is_some() {
+            self.stop.set(reason);
+            self.read.cancel(&self.ends.read);
+            self.write.cancel(&self.ends.write);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReceiptCounts {
+    pub(crate) read: usize,
+    pub(crate) write: usize,
+    pub(crate) recovered: usize,
+}
+
+#[test]
+fn private_local_io_completes_only_after_both_ack_orders() {
+    struct Unused;
+    impl ReadTicket for Unused {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn finish(self, _: ReadCompletion) {
+            unreachable!()
+        }
+    }
+    // This exercises only the release rule; the scheduler test verifies real packets.
+    let request = Pending {
+        ends: Endpoints::local().unwrap(),
+        ticket: Some(Unused),
+        read: Operation::new().unwrap(),
+        write: Operation::new().unwrap(),
+        deadline: Instant::now(),
+        stop: Cell::new(None),
+        _pin: PhantomPinned,
+    };
+    request.read.ack.set(Ack::Pending);
+    request.write.ack.set(Ack::Pending);
+    assert_eq!(request.result(), None);
+    request.read.ack.set(Ack::Complete(0, 1));
+    assert_eq!(request.result(), None);
+    request.read.ack.set(Ack::Pending);
+    request.write.ack.set(Ack::Complete(0, 1));
+    assert_eq!(request.result(), None);
+    request.read.ack.set(Ack::Complete(0, 1));
+    assert_eq!(request.result(), Some(ReadCompletion::Byte(0)));
 }
 
 struct State<T> {
     port: Option<Handle>,
     thread: Option<thread::JoinHandle<()>>,
-    reads: BTreeMap<usize, Pin<Box<Pending<T>>>>,
+    running: bool,
+    recovering: bool,
+    wake_posted: bool,
+    next_id: usize,
+    operations: BTreeMap<usize, Pin<Box<Pending<T>>>>,
     active: usize, // remains charged through terminal publication
+    count: ReceiptCounts,
+    test_fault_after_submit: Option<usize>,
     test_ack_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
@@ -227,8 +389,14 @@ impl<T: ReadTicket> LocalReadService<T> {
             state: Mutex::new(State {
                 port: None,
                 thread: None,
-                reads: BTreeMap::new(),
+                running: false,
+                recovering: false,
+                wake_posted: false,
+                next_id: 1,
+                operations: BTreeMap::new(),
                 active: 0,
+                count: ReceiptCounts::default(),
+                test_fault_after_submit: None,
                 test_ack_gate: None,
             }),
             idle: Condvar::new(),
@@ -237,21 +405,26 @@ impl<T: ReadTicket> LocalReadService<T> {
 
     pub(crate) fn start<U>(
         self: &Arc<Self>,
-        ends: Endpoints,
+        time_budget: Duration,
         activate: impl FnOnce() -> (T, U),
     ) -> Result<(usize, U), u32> {
         let mut state = self.state.lock().expect("local read gate poisoned");
         if state.active >= CAPACITY {
             return Err(56); // ERROR_TOO_MANY_CMDS
         }
+        if state.recovering {
+            return Err(21); // ERROR_NOT_READY: no new I/O while the old kernel cohort drains
+        }
+        let id = state.next_id;
+        state.next_id = id.checked_add(1).ok_or(56u32)?;
+        let ends = Endpoints::local()?;
+        let read = Operation::new()?;
+        let write = Operation::new()?;
         if state.port.is_none() {
             if let Some(before) = state.thread.take() {
                 before.join().unwrap();
             }
-            let port = match Handle::new(unsafe { CreateIoCompletionPort(INVALID, 0, 0, 1) }) {
-                Ok(port) => port,
-                Err(error) => return Err(error),
-            };
+            let port = Handle::new(unsafe { CreateIoCompletionPort(INVALID, 0, 0, 1) })?;
             let service = self.clone();
             let raw = port.0;
             match thread::Builder::new()
@@ -262,84 +435,91 @@ impl<T: ReadTicket> LocalReadService<T> {
                 Err(_) => return Err(8), // ERROR_NOT_ENOUGH_MEMORY
             }
             state.port = Some(port);
+            state.running = true;
         }
         let port = state.port.as_ref().unwrap().0;
-        if unsafe { CreateIoCompletionPort(ends.read.0, port, READ, 0) } != port {
+        if unsafe { CreateIoCompletionPort(ends.read.0, port, READ, 0) } != port
+            || unsafe { CreateIoCompletionPort(ends.write.0, port, WRITE, 0) } != port
+        {
             let error = last_error();
-            Self::post(port);
+            Self::wake(&mut state);
             return Err(error);
         }
         let mut pinned = Box::pin(Pending {
             ends,
             ticket: None,
-            io: UnsafeCell::default(),
-            byte: UnsafeCell::new(0),
-            cancel_sent: Cell::new(false),
+            read,
+            write,
+            deadline: Instant::now() + time_budget.min(Duration::from_secs(30)),
+            stop: Cell::new(None),
             _pin: PhantomPinned,
         });
-        let io = pinned.io.get();
-        let success = unsafe {
-            ReadFile(
-                pinned.ends.read.0,
-                pinned.byte.get().cast(),
-                1,
-                ptr::null_mut(),
-                io,
-            )
-        };
-        if success == 0 {
-            let status = last_error();
-            if status != ERROR_IO_PENDING {
-                // This path did not transfer a reference to the kernel.
-                Self::post(port);
-                return Err(status);
-            }
-        }
-        // The queue lock prevents retirement before the accepted kernel
-        // read becomes a scoped Task. Refused operations never create a Task.
-        // Moving the Box pointer never moves the OVERLAPPED.
+        pinned.read.ack.set(Ack::Queued);
+        // All fallible setup precedes attachment; the reactor owns submission.
+        // Moving the Box pointer never moves either kernel descriptor or byte.
         let (ticket, owner) = activate();
-        let cancelled = ticket.cancelled();
         unsafe {
             pinned.as_mut().get_unchecked_mut().ticket = Some(ticket);
         }
         state.active += 1;
-        assert!(state.reads.insert(io as usize, pinned).is_none());
-        if cancelled {
-            Self::post(port);
-        }
-        Ok((io as usize, owner))
+        state.operations.insert(id, pinned);
+        Self::wake(&mut state); // a newly enrolled deadline can preempt the previous head
+        Ok((id, owner))
     }
 
-    fn post(port: usize) {
-        assert_ne!(
-            unsafe { PostQueuedCompletionStatus(port, 0, CONTROL, ptr::null_mut()) },
-            0
-        );
+    pub(crate) fn offer(&self, id: usize, byte: u8) -> bool {
+        let mut state = self.state.lock().expect("local read gate poisoned");
+        Self::offer_locked(&mut state, id, byte)
+    }
+
+    fn offer_locked(state: &mut State<T>, id: usize, byte: u8) -> bool {
+        if state.recovering {
+            return false;
+        }
+        let Some(request) = state.operations.get(&id) else {
+            return false;
+        };
+        request.stop_if_due(Instant::now(), false);
+        if request.stop.get().is_some() || request.write.ack.get() != Ack::NotSubmitted {
+            Self::wake(state);
+            return false;
+        }
+        unsafe {
+            *request.write.byte.get() = byte;
+        }
+        request.write.ack.set(Ack::Queued);
+        Self::wake(state);
+        true
+    }
+
+    fn wake(state: &mut State<T>) {
+        if state.wake_posted || state.recovering {
+            return;
+        }
+        if let Some(port) = state.port.as_ref() {
+            if unsafe { PostQueuedCompletionStatus(port.0, 0, CONTROL, ptr::null_mut()) } != 0 {
+                state.wake_posted = true;
+            } else {
+                // Bounded idle wait ensures the reactor observes failed posting.
+                state.recovering = true;
+            }
+        }
     }
 
     pub(crate) fn cancellation_changed(&self) {
-        let state = self.state.lock().expect("local read gate poisoned");
-        if let Some(port) = state.port.as_ref() {
-            Self::post(port.0);
-        }
+        Self::wake(&mut self.state.lock().expect("local read gate poisoned"));
     }
 
     pub(crate) fn wait_idle(&self) {
         let state = self.state.lock().expect("local read gate poisoned");
-        let mut state = self
-            .idle
-            .wait_while(state, |state| state.port.is_some())
-            .unwrap();
+        let mut state = self.idle.wait_while(state, |state| state.running).unwrap();
         assert_eq!(state.active, 0);
-        assert!(state.reads.is_empty());
+        assert!(state.operations.is_empty());
         if let Some(thread) = state.thread.take() {
             thread.join().unwrap();
         }
     }
 
-    /// Test controller observes real packet acknowledgement before allowing
-    /// publication into the Task gate.
     pub(crate) fn test_hold_acknowledged(
         &self,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
@@ -355,102 +535,173 @@ impl<T: ReadTicket> LocalReadService<T> {
         (observed, allow)
     }
 
-    /// Test controller only: duplicate the authenticated writer and keep its
-    /// own request/event until the write acknowledges. No Wang worker runs it.
-    pub(crate) fn test_write_byte(&self, key: usize, byte: u8) -> Result<(), u32> {
-        let write = self
-            .state
+    pub(crate) fn receipts(&self) -> ReceiptCounts {
+        self.state.lock().unwrap().count
+    }
+
+    /// Fault injection reaches the same branch as a failed completion dequeue.
+    pub(crate) fn test_offer_then_lose_port(&self, id: usize, byte: u8) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let offered = Self::offer_locked(&mut state, id, byte);
+        if offered {
+            state.test_fault_after_submit = Some(id);
+        }
+        offered
+    }
+
+    pub(crate) fn test_abort_kernel_only(&self, id: usize) -> bool {
+        let state = self.state.lock().unwrap();
+        state.operations.get(&id).is_some_and(|request| {
+            request.read.ack.get() == Ack::Pending
+                && unsafe { CancelIoEx(request.ends.read.0, request.read.io.get()) } != 0
+        })
+    }
+
+    pub(crate) fn test_kernel_read_pending(&self, id: usize) -> bool {
+        self.state
             .lock()
             .unwrap()
-            .reads
-            .get(&key)
-            .ok_or(ERROR_NOT_FOUND)?
-            .ends
-            .write
-            .duplicate()?;
-        let event = Handle::new(unsafe { CreateEventA(ptr::null_mut(), 1, 0, ptr::null()) })?;
-        let mut io = Overlapped {
-            event: event.0,
-            ..Overlapped::default()
+            .operations
+            .get(&id)
+            .is_some_and(|request| request.read.ack.get() == Ack::Pending)
+    }
+
+    fn accept_packet(
+        state: &mut State<T>,
+        key: usize,
+        io: *mut Overlapped,
+        status: u32,
+        bytes: u32,
+    ) {
+        let request = state.operations.values().find_map(|request| {
+            let op = match key {
+                READ => &request.read,
+                WRITE => &request.write,
+                _ => return None,
+            };
+            (op.io.get() == io && op.ack.get() == Ack::Pending).then_some((request, op))
+        });
+        let Some((request, operation)) = request else {
+            state.recovering = true; // unknown pointer is never dereferenced or freed
+            return;
         };
-        let ok = unsafe {
-            WriteFile(
-                write.0,
-                (&byte as *const u8).cast(),
-                1,
-                ptr::null_mut(),
-                &mut io,
-            )
-        };
-        if ok == 0 {
-            let error = last_error();
-            if error != ERROR_IO_PENDING {
-                return Err(error);
-            }
-            let mut written = 0;
-            if unsafe { GetOverlappedResult(write.0, &mut io, &mut written, 1) } == 0 {
-                return Err(last_error());
-            }
-            assert_eq!(written, 1);
+        operation.ack.set(Ack::Complete(status, bytes));
+        if key == READ {
+            state.count.read += 1;
+        } else {
+            state.count.write += 1;
         }
-        Ok(())
+        if (status, bytes) != (0, 1) && request.stop.get().is_none() {
+            request
+                .stop
+                .set(Some(ReadCompletion::Failed(if status == 0 {
+                    31
+                } else {
+                    status
+                })));
+        }
     }
 
     fn run(&self, port: usize) {
+        let mut packet: Option<(usize, *mut Overlapped, u32, u32)> = None;
         loop {
-            let (mut bytes, mut key, mut io) = (0, 0, ptr::null_mut());
-            let success = unsafe {
-                GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut io, WAIT_FOREVER)
-            };
-            let status = if success == 0 { last_error() } else { 0 };
             let mut state = self.state.lock().expect("local read gate poisoned");
-            match (key, io.is_null()) {
-                (READ, false) => {
-                    let mut pending = state
-                        .reads
-                        .remove(&(io as usize))
-                        .expect("owned completion");
-                    let result = match (status, bytes) {
-                        (0, 1) => ReadCompletion::Byte(unsafe { *pending.byte.get() }),
-                        (ERROR_OPERATION_ABORTED, 0) => ReadCompletion::Aborted,
-                        (status, _) => ReadCompletion::Failed(status),
-                    };
-                    let ticket =
-                        unsafe { pending.as_mut().get_unchecked_mut().ticket.take().unwrap() };
-                    let pause = state.test_ack_gate.take();
-                    drop(state);
-                    // Exactly one packet acknowledged kernel ownership. No
-                    // buffer or endpoint remains live at terminal delivery.
-                    drop(pending);
-                    if let Some((arrived, release)) = pause {
-                        arrived.send(()).unwrap();
-                        release
-                            .recv_timeout(std::time::Duration::from_secs(5))
-                            .unwrap();
-                    }
-                    ticket.finish(result);
-                    state = self.state.lock().expect("local read gate poisoned");
-                    state.active -= 1;
+            if let Some((key, io, status, bytes)) = packet.take().filter(|_| !state.recovering) {
+                if !io.is_null() {
+                    Self::accept_packet(&mut state, key, io, status, bytes);
+                } else if key == CONTROL && status == 0 {
+                    state.wake_posted = false;
+                } else if status != WAIT_TIMEOUT {
+                    state.recovering = true;
                 }
-                (CONTROL, true) if success != 0 => {
-                    for pending in state.reads.values() {
-                        if pending.ticket.as_ref().unwrap().cancelled()
-                            && !pending.cancel_sent.replace(true)
-                        {
-                            if unsafe { CancelIoEx(pending.ends.read.0, pending.io.get()) } == 0 {
-                                // NOT_FOUND is a ready-vs-cancel race, not permission to free.
-                                assert_eq!(last_error(), ERROR_NOT_FOUND);
-                            }
-                        }
-                    }
-                }
-                _ => panic!("unexpected private IOCP completion: status={status}, key={key}"),
             }
-            if state.reads.is_empty() {
+            let recovering = state.recovering;
+            if recovering {
+                // No future packet can be consumed. Each separate manual-reset
+                // per-operation event is still owned until the kernel acknowledges it.
                 drop(state.port.take());
+            }
+            let now = Instant::now();
+            let mut recovered_read = 0;
+            let mut recovered_write = 0;
+            let mut inject_fault = false;
+            for (id, request) in &state.operations {
+                request.stop_if_due(now, recovering);
+                if recovering {
+                    recovered_read += usize::from(request.read.recover(&request.ends.read));
+                    recovered_write += usize::from(request.write.recover(&request.ends.write));
+                } else if request.stop.get().is_none() {
+                    let submitted = request
+                        .read
+                        .submit(&request.ends.read, true)
+                        .and_then(|()| request.write.submit(&request.ends.write, false));
+                    if let Err(status) = submitted {
+                        request.stop.set(Some(ReadCompletion::Failed(status)));
+                        request.stop_if_due(now, false);
+                    } else if state.test_fault_after_submit == Some(*id)
+                        && request.read.ack.get() == Ack::Pending
+                        && request.write.ack.get() == Ack::Pending
+                    {
+                        inject_fault = true;
+                    }
+                }
+            }
+            if inject_fault {
+                state.test_fault_after_submit = None;
+                state.recovering = true;
+                continue;
+            }
+            state.count.read += recovered_read;
+            state.count.write += recovered_write;
+            state.count.recovered += recovered_read + recovered_write;
+            let terminal = state
+                .operations
+                .iter()
+                .find_map(|(id, request)| request.result().map(|result| (*id, result)));
+            if let Some((id, result)) = terminal {
+                let mut pending = state.operations.remove(&id).unwrap();
+                let ticket = unsafe { pending.as_mut().get_unchecked_mut().ticket.take().unwrap() };
+                let pause = state.test_ack_gate.take();
+                drop(state);
+                // Both handles, events and pinned descriptors retire before any Task outcome.
+                drop(pending);
+                if let Some((arrived, release)) = pause {
+                    if arrived.send(()).is_ok() {
+                        let _ = release.recv_timeout(Duration::from_secs(5));
+                    }
+                }
+                ticket.finish(result);
+                self.state.lock().unwrap().active -= 1;
+                continue;
+            }
+            if state.operations.is_empty() {
+                drop(state.port.take());
+                state.running = false;
+                state.recovering = false;
+                state.wake_posted = false;
+                state.test_fault_after_submit = None;
                 self.idle.notify_all();
                 return;
             }
+            let wait = state
+                .operations
+                .values()
+                .filter(|request| request.stop.get().is_none())
+                .map(|request| request.deadline.saturating_duration_since(now).as_millis())
+                .min()
+                .unwrap_or(250)
+                .clamp(1, 250) as u32;
+            drop(state);
+            if recovering {
+                // Fault retirement only: scan owned events, no worker or per-op thread.
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let (mut bytes, mut key, mut io) = (0, 0, ptr::null_mut());
+            let ok =
+                unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut io, wait) };
+            let status = if ok == 0 { last_error() } else { 0 };
+            packet = Some((key, io, status, bytes));
         }
     }
 }
