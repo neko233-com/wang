@@ -20,6 +20,14 @@
 
 `[planned]`：raw 键盘事件、alternate-screen 生命周期、鼠标事件、Bubble Tea 式 `Program` 事件循环。Wang 当前没有一等函数值，`update/view` 循环要等函数值落地。
 
+## 进度计数
+
+`cli.progress(total, width, label)` 从零开始。正总量下，`advance(amount)` 支持正负 int64：超过总量停在终点，撤回过多停在零点。触及任一端后仍可向相反方向移动。总量非正时保持零进度。
+
+`percent()` 和 `render()` 直接从当前计数分别计算整数百分比和实心格数，均向下取整。即使中间乘积超出 int64，也不经过浮点数。例如完成三分之一，257 格中填充 85 格，百分比显示 33%。零宽只隐藏色块，不改变百分比；宽度决定实际构造的字符串大小，应选择合适的终端列数。
+
+[Windows 局部验证与原始失败例](../openspec/changes/saturate-cli-progress/verification.md)
+
 ## 示例
 
 ```wang
@@ -44,7 +52,7 @@ fn main() {
 ## 测试
 
 ```powershell
-.\target\debug\wang.exe test crates\wang-core\stdlib\tests\cli.wang -j 4
+.\target\debug\wang.exe test crates\wang-core\stdlib\tests\cli.test.wang --strict -j 2
 .\target\debug\wang.exe run examples\stdlib_cli.wang
 ```
 
