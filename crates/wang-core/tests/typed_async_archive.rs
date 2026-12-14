@@ -1507,3 +1507,235 @@ fn cold_failure_reproves_two_ordered_observers_and_independent_releases() {
     assert!(error.contains("bundle is missing entry"), "{error}");
     assert_eq!(check(&original.program), old);
 }
+
+#[test]
+fn cold_ancestor_rebinds_the_parent_observer_but_rejects_an_ancestor_await() {
+    use wang_core::ast::{BinOp, Expr, ExprId, ExprKind, Stmt, UnOp};
+    use wang_core::ir::{Call, CallTarget, ResumeEdge, ResumePc, ResumeSlot};
+
+    const ANCESTOR: &str = include_str!("support/typed_unit_scope_ancestor.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format":"wanglib/1", "abi":3, "name":"probe", "version":"1",
+            "entry":"entry.wang", "files":[{"name":"entry.wang", "source":ANCESTOR}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn call<'a>(p: &'a CheckedProject, e: &'a Expr) -> Call<'a> {
+        Call::lower(e, &p.resolutions[e.id as usize]).unwrap()
+    }
+
+    fn check(p: &CheckedProject) -> Vec<ExprId> {
+        let role = |name: &str| &p.functions[&format!("m{}::{name}", p.entry)];
+        let scope = role("ancestor_parent");
+        let child = role("constrained");
+        let driver = role("exercise_ancestor");
+        let a = p.async_ancestor_for(&scope.key).unwrap();
+        assert!(a.matches(p));
+        assert_eq!(a.scope_key(), scope.key);
+        assert_eq!(a.child_key(), child.key);
+        assert_eq!(
+            p.async_ancestor_for(&child.key).unwrap().scope_key(),
+            scope.key
+        );
+        assert!(p.async_ancestor_for(&driver.key).is_none());
+        let [Stmt::Expr(invoke)] = role("main").body.as_ref().unwrap().stmts.as_slice() else {
+            panic!("one root call")
+        };
+        assert_eq!(
+            (a.driver_key(), a.driver_call()),
+            (driver.key.as_str(), invoke.id)
+        );
+        assert!(p.is_async_driver_call(invoke.id, driver.module, &driver.name));
+
+        // The driver sends the actual parent handle. Its callback, not the
+        // driver's subsequent child observer, supplies the child's slot 1.
+        let [_, _, _, _, _, Stmt::Let {
+            name, init: launch, ..
+        }, Stmt::Expr(publish), Stmt::Let { init: received, .. }, _, _, Stmt::Expr(assertion), _] =
+            driver.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("missing parent publication and child observation")
+        };
+        let job = call(p, launch);
+        assert!(matches!(
+            job.target,
+            CallTarget::Builtin("Task.LaunchScoped")
+        ));
+        assert_eq!(job.arguments()[0].id, a.worker_ref());
+        assert!(matches!(&p.resolutions[a.worker_ref() as usize],
+            Res::FnRef {module, name} if *module == scope.module && name == &scope.name));
+        assert!(matches!(&call(p, publish).arguments()[0].kind, ExprKind::Ident(n) if n == name));
+        let answer = &call(p, assertion).arguments()[0];
+        let [Stmt::Let {
+            name: own,
+            init: observed,
+            ..
+        }, Stmt::Expr(send)] = scope.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("expected self receive then child delivery")
+        };
+        let delivery = call(p, send);
+        let CallTarget::BuiltinMethod {
+            name: "Send",
+            receiver,
+        } = delivery.target
+        else {
+            panic!("expected observer Send")
+        };
+        let [start] = delivery.arguments() else {
+            panic!("expected a single child")
+        };
+        assert!(a.matches_delivery(send.id, receiver.id, start.id));
+        assert!(!a.matches_delivery(publish.id, receiver.id, start.id));
+        assert!(matches!(&call(p, start).arguments()[1].kind, ExprKind::Ident(n) if n == own));
+        let edge = p.async_start(start.id).unwrap();
+        assert_eq!(edge.target, child.key);
+        assert_eq!(edge.result, AsyncOutput::Unit);
+
+        let [Stmt::Let { init: wait, .. }, Stmt::Let { name: ready, .. }, Stmt::Let {
+            name: joined,
+            init: join,
+            ..
+        }, Stmt::If { cond, .. }] = child.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("expected one Ready projection and a synchronous Join")
+        };
+        let ExprKind::Await(task) = &wait.kind else {
+            panic!("missing wait")
+        };
+        let plan = p.continuation(&child.key).unwrap();
+        assert_eq!(
+            plan.slots,
+            [ResumeSlot::Task, ResumeSlot::Task, ResumeSlot::Channel]
+        );
+        let [site] = plan.sites.as_slice() else {
+            panic!("Join must not add a second PC")
+        };
+        assert_eq!(
+            (site.pc, site.task_slot, site.edge),
+            (ResumePc::FIRST, 0, ResumeEdge::Stop)
+        );
+        let unit = plan.unit_await.as_ref().unwrap();
+        assert!(unit.matches(p, child, plan));
+        assert_eq!((a.await_id(), a.operand()), (wait.id, task.id));
+        assert_eq!((unit.await_id, unit.operand), (wait.id, task.id));
+        let CallTarget::BuiltinMethod {
+            name: "Join",
+            receiver: ancestor,
+        } = call(p, join).target
+        else {
+            panic!("ancestor must be an ordinary Join receiver")
+        };
+        assert_eq!(a.join_receiver(), ancestor.id);
+        assert!(matches!(&ancestor.kind, ExprKind::Ident(n) if n == &child.params[1].0));
+        let ExprKind::Binary {
+            op: BinOp::And,
+            left,
+            right,
+        } = &cond.kind
+        else {
+            panic!("Ready && !joined")
+        };
+        assert!(matches!(&left.kind, ExprKind::Ident(n) if n == ready));
+        assert!(matches!(&right.kind, ExprKind::Unary {op:UnOp::Not, expr}
+            if matches!(&expr.kind, ExprKind::Ident(n) if n == joined)));
+
+        let mut ids = vec![
+            invoke.id,
+            a.worker_ref(),
+            receiver.id,
+            wait.id,
+            task.id,
+            ancestor.id,
+        ];
+        for (id, expr) in [
+            (a.launch(), launch),
+            (a.self_send(), publish),
+            (a.self_receive(), observed),
+            (a.send(), send),
+            (a.start(), start),
+            (a.receive(), received),
+            (a.join(), join),
+            (a.answer_receive(), answer),
+        ] {
+            assert_eq!(id, expr.id);
+            assert_eq!(p.async_ancestor_site(id).unwrap().scope_key(), scope.key);
+            ids.push(id);
+        }
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            ids.len()
+        );
+        ids
+    }
+
+    let bytes = encode_for(&build(ANCESTOR), "server").unwrap();
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    header.entry = "cold-ancestor/main.wang".into();
+    header.files[0].name = header.entry.clone();
+    let original = open_bytes(&image(&header)).unwrap();
+    let old = check(&original.program);
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{ANCESTOR}");
+    let next = open_bytes(&image(&header)).unwrap();
+    let fresh = check(&next.program);
+    assert!(old.iter().zip(&fresh).all(|(x, y)| x != y));
+    let key = format!("m{}::ancestor_parent", original.program.entry);
+    assert!(!original
+        .program
+        .async_ancestor_for(&key)
+        .unwrap()
+        .matches(&next.program));
+
+    // Admission only; no VM or task is created. A well-typed second await
+    // must name the ancestor edge itself, not the first legal suspension.
+    let source = ANCESTOR.replace("let b = ancestor.Join();",
+        "let outcome_b = await ancestor; let b = match (outcome_b) { TaskOutcome.Ready() => true, TaskOutcome.Cancelled() => false, TaskOutcome.Failed() => false };");
+    let (row, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, s)| s.contains("await ancestor"))
+        .unwrap();
+    let col = text.find("await ancestor").unwrap() + 1;
+    header.files[0].source = source;
+    let error = open_bytes(&image(&header)).err().expect("ancestor await");
+    assert!(error.contains("[E_ASYNC_ANCESTOR]"), "{error}");
+    assert!(!error.contains("E_ASYNC_UNPROVEN"), "{error}");
+    assert!(
+        error.contains(&format!("main.wang:{}:{col}\n", row + 1)),
+        "{error}"
+    );
+    let underline = "^".repeat("await ancestor".len());
+    assert!(
+        error
+            .lines()
+            .any(|line| line.trim_end().ends_with(&underline)
+                && line.matches('^').count() == underline.len()),
+        "{error}"
+    );
+
+    for (before, after) in [
+        ("selves.Send(scope);", "selves.Send(stable);"),
+        ("ancestor.Join();", "ready.Join();"),
+        (
+            "constrained(ready, own, answer)",
+            "constrained(ready, ready, answer)",
+        ),
+    ] {
+        header.files[0].source = ANCESTOR.replace(before, after);
+        assert_ne!(header.files[0].source, ANCESTOR);
+        let error = open_bytes(&image(&header)).err().expect(after);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{after}: {error}");
+    }
+    header.files.clear();
+    let error = open_bytes(&image(&header)).err().expect("missing source");
+    assert!(error.contains("bundle is missing entry"), "{error}");
+    assert_eq!(check(&original.program), old);
+}
