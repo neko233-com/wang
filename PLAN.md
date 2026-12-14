@@ -625,3 +625,12 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [纯 Wang 带洞及多轮廓点选](openspec/changes/classify-compound-hit-regions/verification.md)：`hit2d.locate_rings` 按每个环分别闭合、奇偶规则和边界优先分类，不在轮廓之间造边。保留原 `locate`，不承诺多边形拓扑并集。独立整数参考 3,253 点一致；同一 Windows 候选 VM／PE 各 12 项，原示例源码、冷包与原生输出一致。
 - 精确候选 `4544dd0`，局部规范严格通过，无新增残留。未运行整仓、其他平台或 GitHub Actions。
 - [ ] D5b 唯一写回位置的计数、取消和除零回滚已通过源码、冷包和 Win64 隔离验收（23/29）；交替目标、默认异步及正式任务所有权交接尚待验。
+
+### Foshan 第二十六批局部稳定版
+
+按 §0，能力域估算 81／77／75／85／0，即 **总进度 62.78%，Windows 核心 78.96%，其他四平台正式验收 0%**。完整基础契约仍为 1/25。
+
+- [x] [C 宿主同时读取的字符串保持有效](openspec/changes/preserve-simultaneous-embed-strings/tasks.md)：迭代返回的字符串键和值不互相覆盖；回调接收多个字符串时，所有参数在该次调用期间保持有效，返回值在借用结束前复制。保持原 C ABI；Windows Rust 公共接口用例 3 项并用 MSVC 编译独立 C 宿主，实际 DLL 输出 `embed string lifetime: ok`。不声明旧无效引用可安全读取。
+- [x] [纯 Wang UTF-8 ↔ UTF-16LE/BE 严格转码](openspec/changes/transcode-utf16-byte-fields/verification.md)：显式端序与字节窗口，完整检查和预算预检在输出分配前完成；保留 NUL 与 BOM，拒绝无效编码并报告字节偏移。不改旧 API 或指针接口。Windows VM／Win64 各 10 项，独立对照覆盖 22 组有效字段和 38 个拒绝方向，原示例源码、冷包和原生字节相同。
+- 默认 CLI 候选 `c319b9a`，独立健康 C 宿主使用相同 FFI 源 `224a262` 的 DLL；相关规范严格通过。未运行整仓、其他平台、GitHub Actions。
+- [ ] D5c1 交替等待仍在联合验证。W2 每次调用的私有所有权包通过 11 个真实 Win64 场景，但尚未默认启用；W3 每例域、定时器和续体仍未合并。
