@@ -36,3 +36,38 @@ suite, other platform or production sign-off is claimed.
 - The same source rebuilt without the guard: scheduler 3 passed and 1 expected guard-only test ignored, archive 3 passed, real generated ABI 2 produced `7\n`, and emitted experimental ABI 3 was rejected. Legacy join/workers still passed on source VM and default Win64 PE; 128 parked frames left actual thread identities unchanged in each mode.
 - Additional tests-only SHA `1f1f77d3c6bfe0ce5750865bccbb5d9eb52b79a1` adds and passes three guarded CLI regressions (signed extremes/order, child failure delivery and parent error, explicit hosted refusal) and one AOT proof (reject substituted producer/binding/site). Each owned process was reaped; no new Wang process remained.
 - No whole-repository or cross-platform test, public activation, or broad typed-task compatibility is proven. Re-run the retained continuation fixtures against the eventual cutover, and still cover full cross-path cancellation and migration before a default enable decision.
+
+## Phase A: historical reader rejection controls only
+
+These are **not** positive results from a new Unit writer or VM. On Foshan,
+use a fresh private directory without any loose source. In a **copy** of
+the single-file signed-int32 ABI 3 template from `295dcde`, replace only
+the JSON source token of `entry.wang` using System.Text.Json serialization
+of the checker's `crates/wang-core/tests/support/typed_unit_race.wang.txt`.
+Run each historical reader as `wang run unit.wanglib` on the same bytes.
+
+SHA-256 receipts:
+
+- Template: `C98BF86D6F752F0CCFFED928E62824411F86D49D5962B3444CD9899BD8C1EF41`.
+- Unit source file: `48DF4F6EA59264656136B72B2D415376681B3037EBF1E614A49D85DDF00CBB93`.
+- Modified copy: `2346595955E98004CDB75FAFA8D8639AD358A8815311BB6279A99046276EEEF6`.
+- Default ABI 2 CLI: `6102B538891F7C3567AD0AA2BF75042AE789A88D2F853083F3E40040E5472DE2`.
+- Earlier experimental ABI 3 CLI: `BE1A9814C40163229C556B7A379E51863C7F049251535095F9EDCE84A02346A9`.
+
+1. Default: exit 1, empty stdout, no installation or Wang source diagnostic.
+   Only the ABI diagnostic followed the archive path:
+   ```text
+   .wanglib ABI 3 is not supported by this runtime (expected ABI 2); rebuild it with `wang build-lib`
+   ```
+2. Earlier typed: exit 1, empty stdout, no installation. The ABI matched;
+   source rechecking rejected `TaskOutcome.Ready()` at `entry.wang:14:9`,
+   then reported missing coverage at `entry.wang:13:21`:
+   ```text
+   [E_PAYLOAD_ENUM_PATTERN] use a case of this exact enum with () or one payload binding (_ ignores it)
+   [E_MATCH_MISSING] non-exhaustive match; missing: TaskOutcome.Ready
+   ```
+
+Both private Windows Jobs had 15-second execution deadlines, exited and
+were reaped (2/2), and reader and archive hashes matched before and after.
+The separate integrated check is `cargo test --locked --offline -j 2 -p wang-core --test typed_async_archive`
+with the single shared Unit fixture and checker changes present.

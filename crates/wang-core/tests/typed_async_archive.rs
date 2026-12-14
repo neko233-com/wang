@@ -146,3 +146,108 @@ fn nominal_child_is_rechecked_only_by_the_compatible_reader() {
     }
     assert_nominal(&cold.program, "score", "value");
 }
+
+// Check against the body and operand IDs of *this* load, not those of a
+// previous build with the same package name, entry and version.
+fn assert_unit_capture(project: &CheckedProject, binding: &str) {
+    use wang_core::ast::ExprKind;
+    use wang_core::ir::{executable_body, Inputs, ResumeEdge, ResumePc, ResumeSlot, Statement};
+    use wang_core::Type;
+
+    let key = format!("m{}::waiter", project.entry);
+    let worker = &project.functions[&key];
+    let plan = project.continuation(&key).unwrap();
+    let unit = plan.unit_await.as_ref().expect("captured Unit wait");
+    assert!(unit.matches(project, worker, plan));
+    assert_eq!(
+        plan.slots,
+        [
+            ResumeSlot::Task,
+            ResumeSlot::Channel,
+            ResumeSlot::RetainedArc
+        ]
+    );
+    assert_eq!(plan.packed_targets(), 1 << 16);
+    assert!(plan.child_start.is_none() && plan.deadline_start.is_none() && plan.spills.is_empty());
+    let [site] = plan.sites.as_slice() else {
+        panic!("expected a single wait")
+    };
+    assert_eq!(site.pc, ResumePc::FIRST);
+    assert_eq!(site.edge, ResumeEdge::Stop);
+    assert_eq!(site.task_slot, 0);
+    assert_eq!(worker.params[site.task_slot].0, binding);
+    assert_eq!(unit.binding, binding);
+
+    let body = executable_body(project, worker).unwrap().unwrap();
+    let Statement::Bind { init, .. } = &site.instructions(body).unwrap()[0].op else {
+        panic!("missing wait binding")
+    };
+    assert_eq!(site.await_id, init.id);
+    assert_eq!(unit.await_id, init.id);
+    let Res::Compute { op } = project.resolutions[init.id as usize] else {
+        panic!("missing checked await")
+    };
+    let Inputs::AwaitUnit(task) = op.bind(init).unwrap() else {
+        panic!("expected a Unit wait, not a Join status or signed child")
+    };
+    assert_eq!(task.id, unit.operand);
+    assert_eq!(project.types[task.id as usize], Type::Task);
+    assert!(matches!(&task.kind, ExprKind::Ident(name) if name == binding));
+    let cases: Vec<_> = project
+        .resolutions
+        .iter()
+        .filter_map(|res| match res {
+            Res::PayloadPattern {
+                case,
+                binding: None,
+            } => Some(case.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            TaskOutcomeCase::Ready,
+            TaskOutcomeCase::Cancelled,
+            TaskOutcomeCase::Failed
+        ]
+        .map(|case| case.unit_descriptor(project.entry))
+    );
+}
+
+#[test]
+fn cold_unit_race_rechecks_the_captured_task_and_nominal_outcome() {
+    const RACE: &str = include_str!("support/typed_unit_race.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": RACE}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    let bytes = encode_for(&build(RACE), "server").unwrap();
+    let original = open_bytes(&bytes).unwrap();
+    assert_unit_capture(&original.program, "target");
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.abi, 3);
+    assert_eq!(header.files.len(), 1);
+    // Shift the expression stream and rename only the waiter's formal and use.
+    // Its caller still passes the original local 'target' in capture slot zero.
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{RACE}")
+        .replace("waiter(target: Task", "waiter(captured: Task")
+        .replace("await target;", "await captured;");
+    let shifted = open_bytes(&image(&header)).unwrap();
+    assert_unit_capture(&shifted.program, "captured");
+
+    // Same ABI, but a payload binding is not legal for a Unit Ready case.
+    header.files[0].source = RACE.replace("TaskOutcome.Ready()", "TaskOutcome.Ready(value)");
+    let error = open_bytes(&image(&header)).err().unwrap();
+    assert!(error.contains("E_PAYLOAD_ENUM_PATTERN"), "{error}");
+    assert_unit_capture(&original.program, "target");
+}
