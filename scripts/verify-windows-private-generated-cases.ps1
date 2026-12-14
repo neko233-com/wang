@@ -79,7 +79,12 @@ foreach ($key in 'CL','_CL_','WANG_AOT_CC','WANG_AOT_MEMSTATS','WANG_PRIVATE_CAS
     $save[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 try {
-    foreach ($key in $save.Keys) { [Environment]::SetEnvironmentVariable($key,$null) }
+    # PowerShell 7.5+ can turn [Environment] ... ($key,$null) into an
+    # empty-but-present variable, sufficient to force the hosted AOT path.
+    foreach ($key in $save.Keys) {
+        if (Test-Path -LiteralPath "Env:$key") { Remove-Item -LiteralPath "Env:$key" }
+        if (Test-Path -LiteralPath "Env:$key") { throw "Failed to unset $key" }
+    }
     $env:WANG_PRIVATE_CASE_DIR = $work
     $env:CARGO_TARGET_DIR = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } else { "$root/target/private-generated" }
     $null = RunBounded 'adapter' $cl ($flags + @($fixture,"/Fo$work/probe.obj")) 45000
@@ -101,6 +106,9 @@ try {
     CheckImage S body 1 "partial$failed" "body primary`ncase cleanup timed out; stopped`n"
     Get-ChildItem "$work/*.exe" | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" }
 } finally {
-    foreach ($key in $save.Keys) { [Environment]::SetEnvironmentVariable($key,$save[$key]) }
+    foreach ($key in $save.Keys) {
+        if ($null -ne $save[$key]) { [Environment]::SetEnvironmentVariable($key,$save[$key]) }
+        elseif (Test-Path -LiteralPath "Env:$key") { Remove-Item -LiteralPath "Env:$key" }
+    }
     if ((Get-FileHash $asset).Hash -ne $baseline) { throw 'Production runtime asset changed.' }
 }
