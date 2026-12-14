@@ -2,6 +2,9 @@
 //! static edge identity, not a ticket to run a callback or resume a frame.
 //! A backend still needs the current job's one-use permit and a Ready
 //! delivery at exactly this PC before it can admit the nested child.
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use crate::ir::{executable_body, Instruction, PatternPlan, ResumePc, TaskOutcomeCase, UnitAwait};
 

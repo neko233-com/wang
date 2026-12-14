@@ -1144,3 +1144,179 @@ fn unit_scope_rejects_substitution_or_duplicate_effect_before_observation() {
         assert!(errors.iter().any(|e|e.span.is_some() && e.code.as_deref()==Some("E_ASYNC_UNPROVEN")), "{new}: {errors:?}");
     }
 }
+
+const SCOPE_DRAIN: &str = include_str!("support/typed_unit_scope_drain.wang.txt");
+
+#[test]
+fn unit_scope_drain_owns_both_direct_edges_only_after_the_checked_ready_projection() {
+    let checked = check(SCOPE_DRAIN);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(checked.is_err());
+        return;
+    }
+    let p = checked.unwrap();
+    let scope = format!("m{}::drain_scope", p.entry);
+    let d = p.async_drain_for(&scope).unwrap();
+    assert!(d.matches(&p));
+    assert!(!p.is_async_driver(&scope));
+    assert!(p.async_scope_parent(&scope).is_none());
+    assert_eq!(d.scope_key(), scope);
+    assert_eq!(d.parent_key(), format!("m{}::drain_parent", p.entry));
+    assert_eq!(d.leaf_key(), format!("m{}::drain_leaf", p.entry));
+    for (key, id, mask) in [
+        (d.parent_key(), d.parent_start(), 0x30000),
+        (d.leaf_key(), d.leaf_start(), 0x10000),
+    ] {
+        let start = p.async_start(id).unwrap();
+        assert_eq!(start.target, key);
+        assert_eq!(start.result, AsyncOutput::Unit);
+        assert_eq!(p.async_drain_for(key), Some(d));
+        assert!(p.may_unwind_fallible_task(key));
+        let plan = p.continuation(key).unwrap();
+        assert_eq!(plan.sites.len(), 1);
+        assert!(plan.spills.is_empty());
+        assert_eq!(plan.packed_targets(), mask);
+        assert_eq!(plan.packed_edges(), 0);
+        let wait = plan.unit_site(ResumePc::FIRST).unwrap();
+        assert!(wait.matches(&p, &p.functions[key], plan));
+        assert_eq!(plan.sites[0].task_slot, 0);
+        assert_eq!(plan.sites[0].edge, ResumeEdge::Stop);
+        if key == d.parent_key() {
+            assert_eq!(
+                plan.slots,
+                [ResumeSlot::Task, ResumeSlot::Task, ResumeSlot::Channel]
+            );
+            assert_eq!(wait.binding, "started");
+            assert_eq!((wait.await_id, wait.operand), (d.await_id(), d.operand()));
+        } else {
+            assert_eq!(plan.slots, [ResumeSlot::Task]);
+            assert_eq!(wait.binding, "target");
+            assert_ne!(wait.await_id, d.await_id());
+        }
+    }
+    let sites = [
+        d.target_launch(),
+        d.ready_receive(),
+        d.launch(),
+        d.parent_start(),
+        d.leaf_start(),
+        d.announce(),
+        d.receive(),
+    ];
+    assert!(sites
+        .iter()
+        .enumerate()
+        .all(|(i, id)| !sites[..i].contains(id)));
+    for (i, _) in p.resolutions.iter().enumerate() {
+        let id = i as ExprId;
+        assert_eq!(p.async_drain_site(id), sites.contains(&id).then_some(d));
+    }
+    // Fresh coordinates and harmless tracing are allowed. No role
+    // depends on a source filename, name, text marker or fixed ExprId.
+    let observed = SCOPE_DRAIN
+        .replace("drain_scope", "launch_owner")
+        .replace("drain_parent", "handover")
+        .replace("drain_leaf", "observer")
+        .replace(
+            "Task.LaunchScoped(",
+            "Io.Println(\"armed\"); Task.LaunchScoped(",
+        )
+        .replace("scope drained nested frame", "other output");
+    let linked = check(&observed).unwrap();
+    let proof = linked
+        .async_drain_for(&format!("m{}::launch_owner", linked.entry))
+        .unwrap();
+    assert!(proof.matches(&linked));
+    assert_ne!(proof.launch(), d.launch());
+    assert!(!d.matches(&linked));
+    let modes = check(MODES).unwrap();
+    assert!(!d.matches(&modes));
+    assert!(modes
+        .async_drain_for(&format!("m{}::parent", modes.entry))
+        .is_none());
+}
+
+#[test]
+fn unit_scope_drain_rejects_uncertified_roots_and_lost_signal_identity() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let rejected = |source: &str, label: &str| {
+        assert_ne!(source, SCOPE_DRAIN);
+        let diagnostics = check(source).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN") && e.span.is_some()),
+            "{label}: {diagnostics:?}"
+        );
+    };
+    for (old, new) in [
+        ("Assert(started.Join());", "started.Join();"),
+        (
+            "Task.Launch(gated, ready, gate)",
+            "Task.Launch(gated, gate, ready)",
+        ),
+        ("ready.Send(1);", "gate.Send(1);"),
+        ("gate.Receive();", "ready.Receive();"),
+        (
+            "AssertEq(ready.Receive(), 1);",
+            "AssertEq(gate.Receive(), 1);",
+        ),
+        (
+            "Task.LaunchScoped(drain_scope, started, target, announced);",
+            "drain_scope(started, target, announced);",
+        ),
+        (
+            "drain_parent(started, target, announced);",
+            "drain_parent(target, started, announced);",
+        ),
+        (
+            "let outcome_ready = await started;",
+            "let outcome_ready = await target;",
+        ),
+        (
+            "TaskOutcome.Failed() => false",
+            "TaskOutcome.Failed() => true",
+        ),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        ("if ready {", "if true {"),
+        (
+            "drain_leaf(target);",
+            "drain_leaf(target); drain_leaf(target);",
+        ),
+        ("announced.TrySend(1);", "announced.TrySend(2);"),
+        ("announced.TrySend(1);", "announced.Send(1);"),
+        (
+            "AssertEq(announced.Receive(), 1);",
+            "AssertEq(ready.Receive(), 1);",
+        ),
+        ("gate.Send(1);", "announced.Send(1);"),
+        ("gate.Send(1);", "gate.Send(1); if false { gate.Close(); }"),
+        ("gate.Send(1);", "let extra = gate; gate.Send(1);"),
+        ("gate.Send(1);", "gate.Send(1); drain_leaf(target);"),
+        (
+            "fn main() {",
+            "fn extra() { let callback = drain_scope; } fn main() {",
+        ),
+        ("fn main() {", "fn unused() { main(); } fn main() {"),
+        (
+            "fn main() {",
+            "fn unused() { Task.Launch(main); } fn main() {",
+        ),
+    ] {
+        // Replace both projections for the polarity negatives, not just
+        // one anonymous boolean in a nested match.
+        rejected(&SCOPE_DRAIN.replace(old, new), new);
+    }
+    // A single-capture, single-PC worker cannot borrow the eight-PC
+    // capacity route or start independently, even if its body is valid.
+    let prefix = SCOPE_DRAIN.split_once("async fn drain_parent").unwrap().0;
+    rejected(
+        &format!("{prefix}fn main() {{ let t = Task.Launch(empty); drain_leaf(t); }}"),
+        "unowned leaf",
+    );
+}
