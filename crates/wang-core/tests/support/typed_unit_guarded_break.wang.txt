@@ -1,0 +1,91 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn should_break(ready: bool, index: int, limit: int) -> bool {
+    Io.Println(index);
+    if limit == -9 && index == 1 { Panic("break guard fault"); }
+    return !ready || index == limit;
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid loop convergence"); }
+}
+
+async fn work(first: Task, step: Task, last: Task, owner: Arc<int>) {
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let held = owner.Clone();
+    let index = held.Get();
+    for index in 0..4 {
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let local = held.Clone();
+        if should_break(ready, index, local.Get()) {
+            break;
+        }
+        Io.Println(100 + index);
+    }
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(start && done && index == held.Get());
+    Io.Println(900 + index);
+}
+
+fn drive(limit: int, complete_step: bool) {
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let owner = Arc.New(limit);
+    let baseline = owner.StrongCount();
+    let worker = work(a, b, c, owner);
+    ga.Send(1);
+    if complete_step {
+        gb.Send(1);
+    } else {
+        Assert(b.Cancel());
+        Assert(!b.Join());
+    }
+    if limit >= 0 {
+        gc.Send(1);
+        Assert(worker.Join());
+    } else {
+        Assert(!worker.Join());
+        Assert(worker.IsFailed());
+        Assert(!worker.IsCancelled());
+        Assert(!c.IsDone());
+        gc.Send(1);
+    }
+    Assert(a.Join());
+    if complete_step { Assert(b.Join()); }
+    Assert(c.Join());
+    AssertEq(owner.StrongCount(), baseline);
+}
+
+fn main() {
+    drive(2, true);
+    drive(8, true);
+    drive(6, false);
+    drive(-9, true);
+    Io.Println("guarded break clean");
+}

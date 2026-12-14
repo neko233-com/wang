@@ -1,0 +1,61 @@
+fn owner(armed: Channel<int>) {
+    Task.AfterMs(60000);
+    armed.Send(1);
+}
+
+fn must(result: bool) {
+    if !result { Panic("invalid deadline delivery"); }
+}
+
+async fn deadline_success(upstream: Task) {
+    let outcome_success = await upstream;
+    let success = match (outcome_success) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(success);
+    Io.Println("deadline ready");
+}
+
+async fn deadline_cancelled(upstream: Task) {
+    let outcome_success = await upstream;
+    let success = match (outcome_success) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => true
+    };
+    must(!success);
+    Io.Println("deadline cancelled");
+}
+
+fn main() {
+    let zero = Task.AfterMs(0);
+    Assert(Task.Join(zero));
+    Io.Println("zero ready");
+
+    let short = Task.AfterMs(40);
+    let delivered = deadline_success(short);
+    Assert(delivered.Join());
+
+    let long = Task.AfterMs(60000);
+    let waiting = deadline_cancelled(long);
+    Assert(!long.IsDone());
+    Assert(long.Cancel());
+    Assert(!long.Join());
+    Assert(waiting.Join());
+    Assert(!long.Cancel());
+
+    let armed: Channel<int> = Channel.Create(1);
+    let parent = Task.Launch(owner, armed);
+    armed.Receive();
+    Assert(!parent.IsDone());
+    Assert(parent.Cancel());
+    Assert(!parent.Join());
+    Assert(parent.IsCancelled());
+    Io.Println("scope drained");
+
+    Io.Println("main released final handle");
+    let final_timer = Task.AfterMs(40);
+    deadline_success(final_timer);
+}

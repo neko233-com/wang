@@ -1,0 +1,115 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn release(fire: Channel<int>, gate: Channel<int>) {
+    fire.Receive();
+    gate.Send(1);
+}
+
+fn arm(ready: bool, out: Channel<int>, marker: int) {
+    if !ready { Panic("active gate should not fail"); }
+    out.TrySend(marker);
+}
+
+async fn branch(first: Task, left: Task, right: Task, out: Channel<int>) {
+    let outcome_choice = await first;
+    let choice = match (outcome_choice) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    out.TrySend(1);
+    if choice {
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        arm(ready, out, 2);
+    } else {
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        arm(ready, out, -2);
+    }
+    let outcome_done = await first;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    out.TrySend(3);
+}
+
+fn parent(first: Task, left: Task, pipe: Channel<Task>, out: Channel<int>) {
+    let right = pipe.Receive();
+    pipe.Send(branch(first, left, right, out));
+    out.Send(10);
+}
+
+fn main() {
+    for i in 0..100 {
+        let ready: Channel<int> = Channel.Create(3);
+        let ga: Channel<int> = Channel.Create(1);
+        let gl: Channel<int> = Channel.Create(1);
+        let gr: Channel<int> = Channel.Create(1);
+        let out: Channel<int> = Channel.Create(3);
+        let fire: Channel<int> = Channel.Create(1);
+        let children: Channel<Task> = Channel.Create(1);
+        let a = Task.Launch(gated, ready, ga);
+        let l = Task.Launch(gated, ready, gl);
+        let r = Task.Launch(gated, ready, gr);
+        ready.Receive();
+        ready.Receive();
+        ready.Receive();
+        let take_left = i % 2 == 0;
+        children.Send(r);
+        let scope = Task.LaunchScoped(parent, a, l, children, out);
+        AssertEq(out.Receive(), 10);
+        let waiting = children.Receive();
+        if take_left {
+            ga.Send(1);
+            Assert(a.Join());
+        } else {
+            Assert(a.Cancel());
+            Assert(!a.Join());
+        }
+        AssertEq(out.Receive(), 1);
+        var selected = gl;
+        if !take_left { selected = gr; }
+        let trigger = Task.Launch(release, fire, selected);
+        fire.Send(1);
+        let accepted = scope.Cancel();
+        Assert(trigger.Join());
+        let scope_ok = scope.Join();
+        let child_ok = waiting.Join();
+        Assert(!scope.IsFailed());
+        Assert(!waiting.IsFailed());
+        Assert(accepted != scope_ok);
+        if scope_ok { Assert(child_ok); }
+        let count = out.Len();
+        Assert(count <= 2);
+        if child_ok { AssertEq(count, 2); }
+        if count > 0 {
+            if take_left { AssertEq(out.Receive(), 2); }
+            else { AssertEq(out.Receive(), -2); }
+        }
+        if count == 2 { AssertEq(out.Receive(), 3); }
+        if take_left {
+            Assert(!r.IsDone());
+            gr.Send(1);
+        } else {
+            Assert(!l.IsDone());
+            gl.Send(1);
+        }
+        Assert(l.Join());
+        Assert(r.Join());
+    }
+    Io.Println("100 conditional scope races");
+}

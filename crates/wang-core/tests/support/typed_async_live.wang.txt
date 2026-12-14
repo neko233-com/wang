@@ -1,0 +1,47 @@
+fn combine(value: int32, bias: int32) -> int32 {
+    return value + bias;
+}
+
+async fn ratio(divisor: int32) -> int32 {
+    return 84 / divisor;
+}
+
+async fn measure(seed: int32, out: Channel<int32>) {
+    let base: int32 = seed + 2;
+    let bias: int32 = base * 2;
+    let open: bool = seed > 0;
+    let offset: int32 = seed - 5;
+    let alternate: int32 = seed + 2;
+    let divisor: int32 = base - 3;
+    let cancelled: int32 = 0 - seed;
+    let failed: int32 = seed - 20;
+    let floor: int32 = seed - 30;
+    let left: int32 = seed + 1;
+    let right: int32 = seed * seed;
+    let even: bool = seed % 2 == 0;
+    let request = ratio(divisor);
+    let delivered = await request;
+    let reading: int32 = match (delivered) {
+        TaskOutcome.Ready(value) => combine(value, bias),
+        TaskOutcome.Cancelled() => cancelled,
+        TaskOutcome.Failed() => failed
+    };
+    let score: int32 = reading + offset;
+    if open && even {
+        out.TrySend(score + left + right);
+    } else {
+        if score > floor {
+            out.TrySend(score + alternate);
+        } else {
+            out.TrySend(floor);
+        }
+    }
+}
+
+fn main() {
+    let out: Channel<int32> = Channel.Create(2);
+    let job = measure(4, out);
+    Assert(job.Join());
+    AssertEq(out.Len(), 1);
+    Io.Println(out.Receive());
+}

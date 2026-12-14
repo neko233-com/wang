@@ -1,0 +1,40 @@
+fn empty() {}
+
+async fn constrained(ready: Task, ancestor: Task, answer: Channel<int>) {
+    let outcome_a = await ready;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let b = ancestor.Join();
+    if a && !b {
+        answer.TrySend(1);
+    } else {
+        answer.TrySend(0);
+    }
+}
+
+fn ancestor_parent(ready: Task, selves: Channel<Task>, children: Channel<Task>, answer: Channel<int>) {
+    let own = selves.Receive();
+    children.Send(constrained(ready, own, answer));
+}
+
+fn exercise_ancestor() {
+    let stable = Task.Launch(empty);
+    Assert(stable.Join());
+    let selves: Channel<Task> = Channel.Create(1);
+    let children: Channel<Task> = Channel.Create(1);
+    let answer: Channel<int> = Channel.Create(1);
+    let scope = Task.LaunchScoped(ancestor_parent, stable, selves, children, answer);
+    selves.Send(scope);
+    let child = children.Receive();
+    Assert(scope.Join());
+    Assert(child.Join());
+    AssertEq(answer.Receive(), 1);
+    Io.Println("ancestor join delivered false");
+}
+
+fn main() {
+    exercise_ancestor();
+}

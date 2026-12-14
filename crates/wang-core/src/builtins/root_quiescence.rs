@@ -187,6 +187,7 @@ fn unstructured_grandchild_inherits_but_an_independent_job_does_not() {
         flag.clone(),
         false,
         None,
+        None,
     );
     let slot = channel_slot(gate).unwrap();
     until(|| slot.observed_wait.load(Ordering::SeqCst));
@@ -398,11 +399,10 @@ fn named_host_keeps_foreign_handle_and_shared_token_out_of_its_owner() {
     let gate = handle_id(&channel, "Channel").unwrap();
     let _rescue = Rescue::arm(gate);
     let other = Arc::new(RootInvocation::default());
-    let mut admission = other.reserve().unwrap();
+    let admission = other.reserve().unwrap();
     let token = new_token();
     let shared = token_flag_value(&token).unwrap();
     let (id, flag) = create_task_state(Some(shared.clone()), None, scheduler.identity());
-    admission.bind(&flag);
     scheduler.submit_task(
         program.clone(),
         0,
@@ -411,6 +411,7 @@ fn named_host_keeps_foreign_handle_and_shared_token_out_of_its_owner() {
         id,
         flag.clone(),
         false,
+        None,
         Some(admission),
     );
     let slot = channel_slot(gate).unwrap();
@@ -550,6 +551,7 @@ fn request_timeout_stops_dispatch_and_preserves_both_retirement_barriers() {
             id,
             flag,
             false,
+            None,
             None,
         );
         (key, id)
