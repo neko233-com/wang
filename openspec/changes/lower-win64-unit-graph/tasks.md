@@ -7,4 +7,4 @@
 
 - [x] 2.1 Add guarded lowering tests and run a bounded MSVC probe for ownership, selected waits and refusals.
 - [x] 2.2 Validate only this OpenSpec change.
-- [ ] 2.3 Run focused compiler, source, archive, rebuilt Win64 PE and disabled controls in the coordinated tree.
+- [x] 2.3 Run focused compiler, source, archive, rebuilt Win64 PE and disabled controls in the coordinated tree.
