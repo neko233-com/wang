@@ -251,3 +251,53 @@ impl AotCompiler<'_> {
         ))
     }
 }
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn child_plan_rejects_substituted_producer_binding_and_site() {
+    assert!(TYPED_ASYNC_ENABLED, "requires the isolated typed compiler");
+    let build = crate::tests::in_memory_build(
+        r#"
+        async fn score(n: int32) -> int32 { return n; }
+        async fn consume(n: int32) {
+            let child = score(n);
+            let outcome = await child;
+            let result: int32 = match (outcome) {
+                TaskOutcome.Ready(value) => value,
+                TaskOutcome.Cancelled() => -1,
+                TaskOutcome.Failed() => -2
+            };
+            Io.Println(result);
+        }
+        fn main() { let job = consume(7); job.Join(); }
+    "#,
+    );
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let caller = &compiler.program.functions["m0::consume"];
+    let checked = compiler.program.continuation(&caller.key).unwrap();
+    compiler.validate_child_plan(caller, checked).unwrap();
+
+    let mut wrong = checked.clone();
+    wrong.child_start.as_mut().unwrap().target = caller.key.clone();
+    assert!(compiler.validate_child_plan(caller, &wrong).is_err());
+    let mut wrong = checked.clone();
+    wrong
+        .child_start
+        .as_mut()
+        .unwrap()
+        .binding
+        .push_str("_other");
+    assert!(compiler.validate_child_plan(caller, &wrong).is_err());
+    let mut wrong = checked.clone();
+    wrong.sites[0].await_id = wrong.child_start.as_ref().unwrap().producer;
+    assert!(compiler.validate_child_plan(caller, &wrong).is_err());
+    let mut wrong = checked.clone();
+    wrong.sites[0].incoming_mask = 1;
+    assert!(compiler.validate_child_plan(caller, &wrong).is_err());
+}
