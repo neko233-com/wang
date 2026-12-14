@@ -430,3 +430,12 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [Win64 PE 展开记录裁切](openspec/changes/trim-dead-packed-unwind-edges/verification.md)：仅保留活代码归属与确实引用的展开表项；真实合成 COFF 经默认链接器生成 PE，检查节、引用和保留的导入，不将夹具裁切量当作商业程序体积收益。
 - Foshan 合批局部验证：任务 12 通过、1 个预期忽略；COFF 5 通过；VFS 源码 VM 和原生 PE 各 8 通过，0 失败或不支持；三个变更 OpenSpec 严格验证通过，未新增残留 Wang 进程。未运行整仓、跨平台或 GitHub Actions。
 - [ ] P01 普通类型化异步的最小 `int32` 子任务在另外的隔离候选已验证源码 VM／冷归档／真实 Win64 PE 输出一致，默认版拒绝实验归档。本批未启用、未推送实验代码，仍需失败与取消、ABI 迁移及更广的正式契约。
+
+### Foshan 第五批局部交付
+
+按 §0，能力域估算 77／70／54／68／0，即 **总进度 53.34%，Windows 核心 73.42%，其他四平台本轮正式验收 0%**。整体基础契约仍为 1/25；未把迁移清单或实验功能算作已发布的能力。
+
+- [x] [锁文件热更基线](openspec/changes/bind-watch-baselines-to-validated-locks/verification.md)：用本次实际验证的锁字节或明确缺失状态建基线，不把稍后读取的未验证内容误报为已接受。也处理 Windows 已校验的 canonical 缓存根。
+- [x] [保留配置数字原文](openspec/changes/preserve-config-number-text/verification.md)：显式启用时，`4.20`、超 64 位数量等原样进入 JSON 字符串；文档、行预算提前检查并可重试。默认解析及旧订单调用行为不变。
+- [x] [普通异步迁移清单与回退](docs/ordinary-async-cutover.md)：29 个续体文件、57 处启动、109 处等待。登记通道转交、丢弃句柄、恢复体再次启动、祖先环和归档隔离；只通过源码清单审计，行为门槛仍未签收。
+- Foshan 合批局部组：Windows 锁基线 4 项通过，配置与旧订单例的 VM／默认 PE 各 14 项通过，三个规范分别严格校验，未新增残留 Wang 进程。未运行整仓、跨平台或 GitHub Actions。实验类型化异步留在隔离开发。
