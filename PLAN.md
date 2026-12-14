@@ -345,7 +345,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] P02 微秒时钟/安静 SoA、P03 独立原生首错回归、P04 Wang 调用方缓冲区分帧、P05 工作区输出隔离、P06 泛型字面量推断、P07 热更生效反馈、P08 宿主模块路径、P09 JSONL 诊断、P10 纯 Wang 进度工具：对应 §3 S95–S103，各有本机专项证据，在同一候选跑一次整仓验收后推送。
 - [x] P01 私有类型化异步原型的验证、源补丁和迁移说明已交接：[正式语义迁移说明](docs/ordinary-async-migration-proposal.md)、[源补丁和复验方法](docs/handoff/private-typed-async/README.md)。
-- [ ] P01 正式的普通异步启动和类型化 await：仍未合入产品路径。P03 原生测试进程内的失败传播仍未修复；独立 PE 的已有首错语义通过并不代表已解决测试进程的问题。
+- [ ] P01 正式普通异步启动和类型化 await：仍未合入产品路径。
+- [x] P03 [原生同步用例首错与恢复](openspec/changes/propagate-native-case-failure/verification.md)：保留首因与已初始化资源的清理，不执行失败后的副作用，同一测试进程继续下一例。异步任务隔离、机器异常和逐例超时不在本次范围。
 
 ### 下一台电脑的顺序
 
@@ -369,7 +370,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **0.** Foshan 的干净基线为 `5a1b905`，Rust 1.100.1／VS 2022 MSVC 14.44。源码 CLI 和运行时在本机重建后，`examples/hello.wang` 的源 VM 和真实 Win64 PE 都输出 `hello wang, total = 10`。只做冒烟，未跑整仓。编辑器或独立二方库按需准备。
 - [ ] **1.** P01 普通类型化异步：先实现直接排队与类型化结果。源 VM、冷归档、Win64 PE 对照成功／取消／失败、挂起不占线程、scope 排空；再扩大语义覆盖。
-- [ ] **2.** P03 原生测试进程失败传播：首因保留，失败用例后的下一例实际执行；与 VM 对照，不新增逐例进程开销。可与 P01 并行。
+- [x] **2.** P03 原生同步用例失败传播：VM 与真实 Win64 PE 对照首因、禁止后续副作用并在同一进程继续下一例。OS 异常、挂死与异步隔离仍未签收。
 - [ ] **3.** Windows 语言契约：收口类型、布局与生命周期、泛型与反射、可执行 Typed IR/诊断、运行时任务与原子序；用正例、边界、拒绝用例及真实 VM/PE 记录签收。
 - [ ] **4.** Windows 运行模型：热换回滚、在途与旧代回收，宿主 ABI／裁切与增量确定性；按 §9 分别证明分配、帧尾延迟与长稳。
 - [ ] **5.** Wang 库、工具与消费者：先随语言主线签收必要的 stdlib、工作区/依赖及诊断工具，再验独立库、实际服务和最小宿主消费工程。BlackEngine 产品不作语言前置。Rust 编译器不自举。
@@ -394,3 +395,17 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [热更恢复无效 UTF-8 新依赖](openspec/changes/recover-invalid-utf8-watch-import/verification.md)：只修复新依赖后可在同一进程重载，未纳入语法缓存的失败字节仍参与观察。
 - [x] [UTF-8 调用方缓冲区](openspec/changes/utf8-buffer-windows/verification.md)：新增纯 Wang 标量写入、区间读取和流式区间校验，非法窗口不部分写入。
 - Foshan 局部组合验证：三个 Rust 测试组共 103 通过、0 失败、1 个预期忽略；三个 Wang 文件在 VM 和实际 Win64 PE 各 14 通过，0 跳过、0 不支持。五个变更规范各自通过严格验证。局部 VM／PE 组带期限，完成后无新增运行中的 Wang 进程。不代表整仓、跨平台或发行签收。
+### Foshan 第二批局部交付
+
+按 §0，能力域估算 75／66／51／66／0，即**总进度 51.03%，Windows 核心 70.40%，其余四平台本轮正式验收 0%**。整体验收仍是 1/25 项基础契约；P01 正式普通类型化异步、Windows 整仓以及最终发布仍未签收。
+
+- [x] [原生同步测试首错恢复](openspec/changes/propagate-native-case-failure/verification.md)：同一个 PE 内继续下一用例，不为每例启动进程；与 VM 核对首因、初始化失败和资源释放。
+- [x] [Windows 测试进程回收](docs/validation/windows-x64-resumable-process-limits.md)：构建、执行、标记、输出排空与等待退出均设期限；只操作本批私有的作业与进程句柄。进程加入私有作业前仍有一个启动竞态，不把该脚本当成隔离边界或宣称任意子进程都能拦截。
+- [x] [冷归档重检任务等待与活跃局部](openspec/changes/prove-cold-continuation-recheck/verification.md)：按归档本身重新绑定任务目标和 spill，不复用旧投影；不代表普通 typed async 已启用。
+- [x] [稳定原生对象清单](openspec/changes/stabilize-runtime-asset-manifest/verification.md)：排序、相对路径、转义与缺失的 Windows 运行时对象提示；不自动切换到 VM。
+- [x] [VM 反射字段检查](openspec/changes/resolve-dynamic-field-write-identity/verification.md)：按真实类身份执行字段与只读检查，未知对象显式拒绝；未扩大 native 动态反射。
+- [x] [Git 锁消除歧义](openspec/changes/reject-ambiguous-git-lock-rows/verification.md)：相同依赖与来源的重复锁记录在访问缓存前拒绝；保留本地路径优先。
+- [x] [纯 Wang 定宽整数编码](openspec/changes/put-fixed-width-integers/verification.md)：1–8 字节、有符号与无符号、LE／BE 写入调用方缓冲；无法写完整时拒绝且不改目标。
+- Foshan 合批局部组合：Rust 32 通过，Wang VM 和默认 Win64 PE 各 22 通过，另有进程管理 5 项与真实可恢复任务 VM／PE 各 2 个夹具；六个变更各自通过 OpenSpec 严格检验。全部局部组无新增残留 Wang 进程。未运行整仓、跨平台或 GitHub Actions。
+
+当前并行写代码与编译分开调度。连接或内存不稳定时，重型 Cargo 组最多同时启动两个，每组从 `-j 2` 起；其余已准备测试排队，不降低语言开发车道数。
