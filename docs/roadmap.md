@@ -41,7 +41,7 @@
 | ID · 优先级 · 负责 | 能力 | 缺口或待裁决点 → 最小验收 |
 |---|---|---|
 | B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 同输入对照解释器与严格 Cranelift 的状态、字节、退出码和诊断；实际消费 `.wanglib` 和显式 VM 包另计，Wasm 单列为实验结果 |
-| B02 P0 W2 | [原生构建迁移](aot.md#consumers) | 复测 Cranelift 标准库、参数借用与逃逸、数组、日志、反射和扩展。BlackEngine 旧玩家固定 `8cd2191`，宿主迁移后另验真实打包、快照和重载 |
+| B02 P0 W2 | [原生构建迁移](aot.md#consumers) | 复测 Cranelift 标准库、参数借用与逃逸、数组、日志、反射和扩展。BlackEngine 正式旧玩家尚不兼容；迁至受支持的宿主接口后验真实打包、快照和重载，不以旧工具维持并行链路 |
 | B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
 | B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
 | B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证 Cranelift 插件宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |

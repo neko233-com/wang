@@ -78,9 +78,9 @@ iOS:
   and Objective-C host bridges are application code and are not generated yet.
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
-- BlackEngine's existing Android and iOS player builds require generated C++
-  and have **not** migrated to this VM host. Pin their Wang CLI to `8cd2191`
-  until those build scripts change. A native executable cannot substitute for
-  an embeddable translation unit. See the [dependency inventory](aot.md#consumers).
+- BlackEngine's existing Android and iOS player builds have **not** migrated
+  to this VM host and do not run with the current toolchain. Migrate the
+  consumer to a supported source archive/Embed or native boundary; do not
+  use a retired exporter as a prerequisite. See the [dependency inventory](aot.md#consumers).
 - The offline Wang Playground APK runs bundled WebAssembly in a WebView.
   It does not exercise the mobile VM host.

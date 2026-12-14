@@ -20,13 +20,13 @@ Wang `main`，只改变链接行为，不额外提供窗口宿主。显式托管
 
 <a id="consumers"></a>
 
-## BlackEngine 旧调用方：尚未迁移
+## BlackEngine 消费边界：正式构建须迁移
 
-**仍需生成 C++ 的项目须固定 Wang 旧提交 `8cd2191`，使用独立构建的旧 CLI。** 不要让旧脚本从 PATH 拿到新版，也不要把原生可执行文件当成可嵌入的翻译单元。
+**旧源码入口不能用于新的构建。** 仍依赖它的正式消费端尚未迁移；不提供旧工具或兼容开关作为前置。改用公开 Embed ABI 或受支持的原生产物边界，不能把原生可执行文件当成可嵌入的翻译单元。
 
 - Android 的 `tools/pack-apk.wang.ps1` 给生成代码追加平台适配，再用 NDK 构建 `libblackengine.so`。
-- iOS 的 `tools/pack-ios.ps1`、Windows 的 `tools/windows/build.ps1` 和 Web 的 `web/compile-game.ps1` 依赖源码导出。重载、快照和预算脚本也需迁移。
+- iOS 的 `tools/pack-ios.ps1` 和 Windows 的 `tools/windows/build.ps1` 依赖旧源码接口；重载、快照和预算脚本也需改用正式接口。Web 调用方不在当前交付范围。
 
-Windows 已有[真实基础 player 源码的嵌入 ABI 探针及迁移映射](blackengine-windows-embed.md)，不等于现有 player 脚本、GPU 或安装包已迁移。
+Windows 已有[真实基础 player 源码的嵌入 ABI 探针及迁移映射](blackengine-windows-embed.md)，没有改动正式 player 脚本，也没有完成发行安装。
 
 迁移后须用真实游戏验证打包、宿主入口、状态读取和重载。现有[移动 VM 方案](mobile-hot-update.md)并未替这些脚本完成迁移。Wang 离线 Playground APK 使用 WebView + Wasm，不能作为 BlackEngine 的验证证据。

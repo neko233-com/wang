@@ -16,7 +16,7 @@
 - `struct` 按值，`class` 按引用，不能恢复别名。公开数据布局由 `layout.rs` 维护，不等于寄存器、VM 或 C ABI。修改布局必须写偏移、尺寸、对齐、复制及越界测试，并评估热更、持久化和嵌入影响。
 - 源码短名只用于展示；项目内限定键不能持久化。ABI、布局哈希、Schema、包身份分别评估。不得取消版本和兼容检查换取通过。
 - 效应声明必须经 [静态证明](docs/effects.md)。未证明、未支持的路径显式拒绝。普通注解不能承诺性能、安全或确定性。ECS 和 SoA 属于 Wang 库，宿主只提供无法用 Wang 表达的原语。
-- Linux 交付只接受静态 musl，Windows MSVC，macOS Darwin，六目标不缩水。BlackEngine 旧源码消费链未迁移前按 [调用清单](docs/aot.md#consumers) 固定旧工具，不把新 CLI 描述成兼容。
+- 当前只交付 Windows MSVC、Linux 静态 musl、macOS Darwin、iOS、Android；先完成 Windows 的 Wang 语言与运行时闭环，再验其他目标。游戏主机只预留目标/ABI/SDK 接口。未承诺的历史实现可完全替换；旧 BlackEngine 调用方不兼容，按 [调用清单](docs/aot.md#consumers) 迁往正式宿主，不保留旧工具作为前置。
 
 ## 3. 一项改动如何交付
 
@@ -25,7 +25,7 @@
 - Agent 查询优先使用 `wang capabilities --json`，以及 `wang check|layout|symbols|ir <file> --json` 中对应子命令；核对 format、ok、退出码和诊断。不要从 IR 视图推断执行路径，不把能力声明当作实机证据。不具备的命令标为 [planned]。
 - **语言基座重构期以本地 `main` 为最终集成主线。** 先确认工作树与分支，不切换或清理他人的工作区。并行按文件划分，公共接口统一协调。整批功能、规格、回归用例齐备后集中验收，失败统一修复并复验。零语言错误才分阶段提交本批文件。不要逐项开分支或跑测试。
 - Windows x64 入口：`pwsh -NoProfile -File ./scripts/verify-main.ps1`，稳定候选加 `-Stable`。必跑 `cargo check --workspace`、`cargo test`、`cargo test --workspace --all-targets`、`openspec validate --all --strict`；源码构建 CLI，执行 `wang format . --check`、`wang test . --strict`、Windows x64 `wang test . --native --strict` 与专项门禁。记录失败、预期跳过、unsupported、环境阻塞，不能只给总数。
-- **当前已授权稳定阶段推送和合入 main。** 按 [交付流程](docs/parallel-delivery.md) 先验本地门禁，再推候选；当前以 Windows 功能完整为先：开发只跑受影响的检查，稳定批次须通过同一 SHA 的 Windows 本机门禁。Windows 功能完成后再统一验证 Kiri 和其他真实平台，不得为日常推送启动 GitHub Actions。不强推、不越过保护，不自动关闭其他 PR。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
+- **当前已授权稳定阶段推送和合入 main。** 按 [交付流程](docs/parallel-delivery.md) 先验本地门禁，再推候选；当前先在 Windows 完成 Wang 语言、运行时和工具闭环；产品新增功能后排。开发只跑受影响的检查，稳定批次须通过同一 SHA 的 Windows 本机门禁。Windows 功能完成后再统一验证 Kiri 和其他真实平台，不得为日常推送启动 GitHub Actions。不强推、不越过保护，不自动关闭其他 PR。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
 - 交付报告区分已写待验、本机通过、CI 通过、合入、发布。写明破坏性变化、迁移命令、未覆盖的消费者和回滚点。用户凭据、认证材料、构建临时文件不得写入仓库。
 
 ## Shell 规范（2026-12-11）

@@ -1,6 +1,6 @@
 # BlackEngine Windows：先迁移 Wang 调用边界
 
-截至本次 Windows x64 验证，BlackEngine 的 `tools/windows/build.ps1` 仍执行 `build-cpp --emit-cpp`，并让 `emit-host.ps1` / `emit-game.ps1` 向同一个生成翻译单元追加平台宿主和运行时胶合。仅换成 `wang build-bin` 不会生成它需要的声明、对象或可追加的源码。旧脚本在维护方迁移前仍须使用[固定旧工具](aot.md#consumers)。
+截至本次 Windows x64 验证，BlackEngine 的 `tools/windows/build.ps1` 仍执行 `build-cpp --emit-cpp`，并让 `emit-host.ps1` / `emit-game.ps1` 向同一个生成翻译单元追加平台宿主和运行时胶合。仅换成 `wang build-bin` 不会生成它需要的声明、对象或可追加的源码。旧脚本目前不适用于当前工具链；[消费方须改用正式接口](aot.md#consumers)，不把旧工具作为新架构依赖。
 
 ## 已通过：真实基础 player 源码 → Wang Embed ABI
 
