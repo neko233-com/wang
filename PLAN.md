@@ -127,6 +127,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S43** [Weak 升级的局部引用语义](openspec/changes/align-weak-upgrade-rc-authority/verification.md)：从 Arc 降级的 Weak 升级时，VM 与原生都返回共用控制块的局部 Rc；生命周期与计数一致，过期仍为空，不新增跨线程权限。
 
+- [x] **S44** [寄存器 VM 的有符号区间循环](openspec/changes/execute-checked-register-ranges/verification.md)：验证受控回边和所有入边的初始化，实测局部赋值、嵌套 break／continue 和提前返回；Windows 源码、归档与 PE 精确一致。while、无符号区间和 Task 仍不在该路径。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
