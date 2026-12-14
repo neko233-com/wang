@@ -47,7 +47,7 @@ static int accepted(fs_i64 target, fs_i64 layout, fs_i64 a2, fs_i64 a3) {
     if (layout == SLOT_ZERO) {
         REQUIRE(receipt.control == 1 && receipt.kind == 0); /* ordinary Join */
     } else {
-        REQUIRE(!receipt.control && receipt.kind == FS_CHILD_READY);
+        REQUIRE(receipt.control == 3 && !receipt.kind);
     }
     return 0;
 }

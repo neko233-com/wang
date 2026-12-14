@@ -55,9 +55,8 @@ static int terminal_case(FsResumeDelivery expected, int register_first, int unit
     REQUIRE(fs_resume_invoke(ready) == 0);
     REQUIRE(frame.slots[1] == 1 && frame.slots[2] == 1);
     if (unit) {
-        int kind = expected == FS_RESUME_COMPLETED ? FS_CHILD_READY
-            : expected == FS_RESUME_CANCELLED ? FS_CHILD_CANCELLED : FS_CHILD_FAILED;
-        REQUIRE(!frame.slots[3] && frame.slots[WANG_RESUME_I32_KIND] == kind);
+        int kind = expected == FS_RESUME_COMPLETED ? 3 : expected == FS_RESUME_CANCELLED ? 4 : 5;
+        REQUIRE(frame.slots[3] == kind && !frame.slots[WANG_RESUME_I32_KIND]);
     } else {
         REQUIRE(frame.slots[3] == (expected == FS_RESUME_COMPLETED));
         REQUIRE(!frame.slots[WANG_RESUME_I32_KIND]);
@@ -138,10 +137,10 @@ static fs_i64 unit_entry(fs_ptr raw, fs_i64 pc, fs_i64 control) {
         ++receipt->releases;
         return 0;
     }
-    if (pc != 1 || control != 0) return -1;
+    if (pc != 1 || control < 3 || control > 5 || slots[WANG_RESUME_I32_KIND]) return -1;
     if (!fs_task_should_stop()) {
         ++receipt->calls;
-        receipt->kind = slots[WANG_RESUME_I32_KIND];
+        receipt->kind = control;
     }
     return 0;
 }
@@ -185,8 +184,8 @@ static int unit_admission(int cancel) {
     CloseHandle(gate);
     REQUIRE(!wang_task_failed(handle) && joined == !wang_task_cancelled(handle));
     REQUIRE(receipt.releases == 1 && receipt.calls <= 1);
-    REQUIRE(!joined || (receipt.calls == 1 && receipt.kind == FS_CHILD_READY));
-    REQUIRE(!receipt.calls || receipt.kind == FS_CHILD_READY);
+    REQUIRE(!joined || (receipt.calls == 1 && receipt.kind == 3));
+    REQUIRE(!receipt.calls || receipt.kind == 3);
     REQUIRE(cancel != 0 || joined);
     REQUIRE(cancel != 1 || (!joined && fs_next_worker_id == before));
     REQUIRE(!fs_live_resume && !fs_pending_workers && !fs_dormant_resumes);

@@ -1469,8 +1469,11 @@ impl<'a> AotCompiler<'a> {
             let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing resume body")?;
             if plan.child_start.is_some() {
                 state.child_delivery = Some(self.bind_child_delivery(builder, f, plan, body, raw, cancel_bb)?);
-            } else if let Some(unit) = &plan.unit_await {
-                let value = self.bind_unit_delivery(builder, f.module, raw, cancel_bb);
+            } else if plan.unit_await.is_some() {
+                let unit = plan.unit_site(pc).filter(|unit| unit.await_id == site.await_id)
+                    .ok_or("missing Unit delivery at this checked PC")?;
+                let control = builder.block_params(entry)[index];
+                let value = self.bind_unit_delivery(builder, f.module, control, raw, cancel_bb);
                 state.unit_delivery = Some((unit.await_id, unit.operand, value));
             } else {
                 state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
@@ -2107,7 +2110,10 @@ impl<'a> AotCompiler<'a> {
             let invalid = builder.create_block();
             builder.ins().brif(discard, release, &[], validity, &[]);
             builder.switch_to_block(validity);
-            let allowed = if plan.child_start.is_some() || plan.unit_await.is_some() {
+            let allowed = if plan.unit_await.is_some() {
+                // Check the full control word before narrowing it to the body byte.
+                typed_unit::valid_control(&mut builder, result)
+            } else if plan.child_start.is_some() {
                 builder.ins().icmp_imm_s(IntCC::Equal, result, 0)
             } else {
                 builder.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, result, 1)
