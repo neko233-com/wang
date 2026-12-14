@@ -445,7 +445,7 @@ fn measure(shape: Shape) -> float64 {
 ### 5.4 字段
 
 - 字段写法 `name: Type`，每个字段以分号 `;` 结束。字段位置写逗号 `,` 报 `field separator must be \`;\`, not \`,\``；缺结束符报 `` expected `;` after field ``。
-- 字段可挂注解（`FieldDecl.annotations`）。
+- 字段可挂注解（`FieldDecl.annotations`）。非泛型类可选择使用 `@WangSchema`、`@WangField` 和 `@WangReservedField` 声明[热更稳定字段 ID](./hot-reload.md#稳定字段-id显式声明的版本化-schema)，不改变字段内存布局或原生 ABI。
 - 字段访问：`p.name`；索引访问见 §8.4。
 - 字段默认公开，类字段默认可写，值结构字段始终只读。字段前写 `pub` 会显式报错（不支持字段可见性），方法前的 `pub` 可省略。
 - 不可变字段写 `readonly name: Type;`。`new Class { ... }` 初始化允许赋值，之后任何赋值（含复合赋值）检查期报 `field ... is readonly`。

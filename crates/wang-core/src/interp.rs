@@ -485,7 +485,9 @@ impl<H: Host> Vm<H> {
         let mut preserved_keys = BTreeSet::new();
         let mut dropped = Vec::new();
         if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
-            let mut migration = HotMigration::new(previous, &project);
+            let schemas = crate::hot_schema::preflight(previous, &project)
+                .map_err(|diagnostic| vec![diagnostic])?;
+            let mut migration = HotMigration::new(previous, &project, schemas);
             let mut sources = HashMap::new();
             for global in previous.globals.values().filter(|g| g.hot) {
                 sources.insert((hot_module(previous, global.module), global.name.as_str()), global);
@@ -1972,7 +1974,7 @@ fn default_value(ty: &Type) -> Value {
 
 // The entry module is a role: a v2 archive can rename its main file. Other
 // modules keep the checked source path, never a transient mN index.
-fn hot_module(project: &CheckedProject, module: usize) -> Option<&str> {
+pub(crate) fn hot_module(project: &CheckedProject, module: usize) -> Option<&str> {
     (module != project.entry).then(|| project.modules[module].path.as_str())
 }
 
@@ -1982,6 +1984,7 @@ const MAX_HOT_DEFAULTS: usize = 65_536;
 struct HotMigration<'a> {
     previous: &'a CheckedProject,
     next: &'a CheckedProject,
+    schemas: crate::hot_schema::Reload<'a>,
     // An address is only an identity within the live source graph. Neither
     // these keys nor the checked type IDs are written into archives.
     copies: HashMap<(usize, Type, Type), Value>,
@@ -1990,10 +1993,15 @@ struct HotMigration<'a> {
 }
 
 impl<'a> HotMigration<'a> {
-    fn new(previous: &'a CheckedProject, next: &'a CheckedProject) -> Self {
+    fn new(
+        previous: &'a CheckedProject,
+        next: &'a CheckedProject,
+        schemas: crate::hot_schema::Reload<'a>,
+    ) -> Self {
         Self {
             previous,
             next,
+            schemas,
             copies: HashMap::new(),
             dropped: Vec::new(),
             defaults: 0,
@@ -2208,17 +2216,28 @@ impl<'a> HotMigration<'a> {
         let mut fields = Vec::with_capacity(def.fields.len());
         for (name, fty, annos) in &def.fields {
             let field_path = format!("{path}.{name}");
-            let value = match old.get(name) {
-                Some(v) => {
-                    let prior = from.field_type(name).ok_or_else(incompatible)?;
-                    self.migrate_hot_value(prior, fty, v, &field_path, depth + 1)?
+            let source = match self.schemas.by_class.get(key) {
+                Some(mapping) => mapping.sources.get(name.as_str()).copied(),
+                None => old.get(name).map(|_| name.as_str()),
+            };
+            let value = match source {
+                Some(prior_name) => {
+                    let prior = from.field_type(prior_name).ok_or_else(incompatible)?;
+                    let old = old.get(prior_name).ok_or_else(|| {
+                        format!("`{field_path}`: missing retained hot field `{prior_name}`")
+                    })?;
+                    self.migrate_hot_value(prior, fty, old, &field_path, depth + 1)?
                 }
                 None => self.field_default(fty, annos, &field_path, depth + 1)?,
             };
             fields.push((name.clone(), value));
         }
         for (name, _) in &old.fields {
-            if def.field_type(name).is_none() {
+            let removed = match self.schemas.by_class.get(key) {
+                Some(mapping) => !mapping.retained.contains(name.as_str()),
+                None => def.field_type(name).is_none(),
+            };
+            if removed {
                 self.dropped.push(name.clone());
             }
         }

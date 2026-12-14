@@ -82,14 +82,14 @@
 
 ### Requirement: R5b-schema-migrate — 字段级 schema 迁移 [implemented]（2026-12-07 单测 + `.wanglib` 端到端实测）
 
-`hot var` 持有 class 实例 / List / Map 时，MUST 按字段名递归迁移，而非整对象丢弃：
+`hot var` 持有 class 实例 / List / Map 时，未声明稳定字段 ID 时 MUST 按字段名递归迁移，而非整对象丢弃：
 
 #### Scenario: R5b-schema-migrate 场景
 - **Given** v1 `Room { hp: int; owner: string }`，**When** 换入 v2 `Room { hp: int; @default(3) level: int }`，**Then** `hp` 旧值保留、`level=3`、`owner` 丢弃并打印 dropped field 行；**Given** v2 `hp: string`，**Then** 拒绝且 v1 继续服务。
 
 **R5b-schema-migrate 约束与验证依据**
 
-- **class 实例**：按字段名匹配；同名兼容字段递归迁移；v2 新增字段取类型零值，或字段上 `@default(<literal>)` 注解值（注解字面量与字段类型不匹配时拒绝）；v2 删除的字段丢弃，并打印一行 `` [wang] hot-swap: dropped field <name> ``；字段类型不兼容 → 拒绝 + 回滚 + 确切诊断；类在 v2 被删除或重命名 → 拒绝。
+- **未标记的 class 实例**：按字段名匹配；同名兼容字段递归迁移；v2 新增字段取类型零值，或字段上 `@default(<literal>)` 注解值（注解字面量与字段类型不匹配时拒绝）；v2 删除的字段丢弃，并打印一行 `` [wang] hot-swap: dropped field <name> ``；字段类型不兼容 → 拒绝 + 回滚 + 确切诊断；类在 v2 被删除或重命名 → 拒绝。
 - **List / Array / Set / Queue**：元素按元素类型递归迁移；**Map**：键与值分别递归迁移；**Json / bytes**：复制内容，避免候选初始化失败后污染上一代。
 - 迁移发生在装载阶段、新工程初始化表达式执行之前；被保留的字段跳过 v2 初始化表达式。
 
@@ -134,13 +134,50 @@ VM MUST 以入口角色或依赖模块路径，加声明名匹配热全局与 cl
 | `Map` 键/值 | 键值递归兼容 | 保留；键或值不兼容则拒绝 |
 | `Set` / `Queue` | 元素递归兼容 | 复制；不匹配拒绝 |
 | `Json` / `bytes` | 种类匹配 | 复制；不匹配拒绝 |
-| class 实例 | 按字段名递归，字段规则同上 | 保留；冲突字段拒绝 |
+| class 实例 | 默认按字段名递归；标记的版本化 Schema 按 R5e–R5g | 保留；冲突字段拒绝 |
 | 新增方法 | 整函数表替换 | 新版本可调用 |
 | 删除方法 | 整函数表替换 | 新版本中该函数不存在；旧帧回卷后不再解析到它 |
 | 业务函数整体改写（签名不变） | 整表替换 | 允许；调用方按新实现执行 |
 | 包 `version` 大版本跃迁 | 当前仅作展示元数据 | 不参与兼容性门禁；schema 兼容才允许换装（版本门禁属 R8 planned） |
 
 - 依据：`crates/wang-core/src/interp.rs`（`migrate_hot_value` 整型/浮点分支）、`crates/wang-core/tests/hotswap.rs::hotswap_migrates_v1_to_v3_schema` / `hotswap_rejects_narrowing_out_of_range` / `hotswap_rejects_int_to_float`
+
+### Requirement: R5e-stable-field-ids — Explicit field identity declarations
+
+Ordinary checking MUST validate `@WangSchema(id = "...", version = ...)` on a nongeneric class, `@WangField(id = ...)` on each field and repeatable class-level `@WangReservedField(id = ...)`. Marked classes support only bool, scalar integers and floats, string, bytes and JSON fields.
+
+#### Scenario: Ordinary checking rejects an invalid declaration
+- **WHEN** a declaration uses an unsupported field type, malformed, misplaced or duplicate annotations, duplicate schema or field IDs, overlapping active and reserved IDs, or field metadata without an opt-in class
+- **THEN** ordinary checking MUST reject that declaration with `E_HOT_SCHEMA_INVALID`
+
+#### Scenario: Ordinary checking accepts the stated ID bounds
+- **WHEN** a schema ID is a project-unique string of 1–128 ASCII letters, digits, '.', '_' or '-', and version and field IDs are positive uint32 values
+- **THEN** these values satisfy the basic ID and version requirements
+
+### Requirement: R5f-stable-schema-preflight — Version and tombstone validation before initialization
+
+A preserving VM load MUST compare marked declarations by logical module identity and class name, even without live instances. It MUST reject incompatible schema generations with `E_HOT_SCHEMA_INCOMPATIBLE` before evaluating candidate initializers. A cold load starts a fresh schema history.
+
+#### Scenario: Reject incompatible schema version or shape changes
+- **WHEN** a candidate removes or renames a marked class, changes its schema ID or the type of a retained field ID, toggles schema mode on an existing class, downgrades the version, or changes field names, active IDs or reservations without increasing the version
+- **THEN** the VM MUST retain the previous project and values without evaluating candidate initializers, even if no instance exists
+- **AND** changing only field declaration order MUST be allowed without a version bump
+
+#### Scenario: Retire field IDs permanently for the installed schema
+- **WHEN** a candidate removes an active ID without reserving it or removes or reuses a reserved ID from the installed declaration
+- **THEN** the preserving load MUST be rejected before candidate initialization
+
+### Requirement: R5g-stable-field-migration — Migrate hot values by stable ID
+
+Opted-in hot objects MUST retain values by field ID and drop retired IDs. Only new IDs receive safe defaults. Reuse the existing transactional snapshot and aliases. Legacy classes keep name-based migration. This is not a persistence format, a package/ABI identity, a custom conversion hook or native machine-code replacement.
+
+#### Scenario: Rename a retained field and retire another ID
+- **WHEN** a new checked archive renames or reorders a retained field with the same ID, increases the version, tombstones a removed ID, and adds a new ID
+- **THEN** the new field spelling reads the retained value, the old ID is dropped, and only the genuinely new ID receives a safe default
+
+#### Scenario: A compatible candidate later fails during initialization
+- **WHEN** initialization writes through aliases to renamed candidate fields and then fails
+- **THEN** the previous project remains installed and its old values remain unchanged
 
 ### Requirement: R6-wanglib-archive — `.wanglib` 源码归档、打包与装载 [implemented]（截至 2026-12-06 构建实测）
 

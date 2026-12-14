@@ -15,6 +15,7 @@ pub mod foundation;
 pub mod editor;
 pub mod formatter;
 pub mod host;
+mod hot_schema;
 pub mod interp;
 pub mod ir;
 pub mod json_order;

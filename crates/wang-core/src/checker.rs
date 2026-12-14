@@ -525,6 +525,7 @@ pub fn check(
         Err(diagnostics) => return Err(diagnostics),
     }
     let mut diagnostics = crate::layout::check(&project);
+    diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
     diagnostics.extend(crate::ownership::check_explicit_take(&project));
     diagnostics.extend(initialization::check(&project));

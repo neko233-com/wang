@@ -85,7 +85,7 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 
 ### 1.6 字段级 schema 迁移 [implemented]（2026-12-07 实测）
 
-`hot var` 持有 class 实例时，换包按**字段名**递归迁移，不整对象丢弃：
+默认情况下，`hot var` 持有的未标记 class 实例按**字段名**递归迁移，不整对象丢弃。显式标记的类按下节的稳定字段 ID 迁移。
 
 | v1 → v2 变更 | 迁移行为 |
 |---|---|
@@ -122,6 +122,41 @@ v2 c=4 hp=120 level=3 label=v2-room extra=7
 ```
 
 此时 stdout 不出现坏包的 `bad` 输出，v2 继续服务，进程 PID 不变。
+
+#### 稳定字段 ID：显式声明的版本化 Schema
+
+同一 VM 中，选择稳定字段 ID 的类可在字段重排或改名后保留旧值。先在初始版本发布 ID：
+
+```wang
+@WangSchema(id = "game.room", version = 1)
+class Room {
+    @WangField(id = 1)
+    hp: int;
+    @WangField(id = 2)
+    owner: string;
+}
+```
+
+新版将 `hp` 改名为 `health`、移除 `owner` 并添加 `level`：
+
+```wang
+@WangSchema(id = "game.room", version = 2)
+@WangReservedField(id = 2)
+class Room {
+    @WangField(id = 3)
+    @default(3)
+    level: int;
+    @WangField(id = 1)
+    health: int;
+}
+```
+
+- `health` 读取旧 ID 1 的值，不读取新版初始式；新 ID 3 取默认值 3；ID 2 退役且后续版本必须持续声明为保留。
+- 标记限于非泛型 `class`，字段必须有唯一 ID，且限于布尔、整数、标量浮点、字符串、自有 bytes 和 JSON。同一工程的 schema ID 必须唯一，使用 1–128 个 ASCII 字母、数字、点、下划线或连字符；版本和字段 ID 均为正 uint32。用普通 `wang check` 可发现无效声明（`E_HOT_SCHEMA_INVALID`）。
+- 字段换名、增删、新增保留 ID 需要提高版本；只重排不需要。已保留的 ID 不得再用或移除。相同 ID 的字段类型必须保持一致，不支持自动类型转换。已安装的类不能在热更中删除、整类改名、更改依赖路径、换 schema ID，或由有标记切换为无标记（反之亦然）。
+- 即使当前没有这个类的实例，也会在运行候选初始化器之前拒绝不兼容换装（`E_HOT_SCHEMA_INCOMPATIBLE`）。无标记的类继续按旧规则迁移。冷加载开启新一段历史；不能保证跨进程持久化，也不生成持久化格式或原生 ABI，不支持用户迁移钩子。
+
+同一 VM 的源码归档进程内验证：`cargo test -p wang-core --test f4_stable_field_ids`。这不替代真实 BlackEngine、APK、iOS 或 Web 宿主验收。
 
 ### 1.7 原生插件宿主的边界
 
