@@ -257,6 +257,12 @@ try {
         $embed = (Get-Item -LiteralPath (Join-Path $target 'debug/wang_embed.dll')).FullName
         Step '.NET hot reload' { pwsh -NoProfile -File tests/embed-dotnet-hot-reload.ps1 -Wang $cli -Embed $embed }
         Step 'Cross-process C records' { pwsh -NoProfile -File tests/embed-record-abi.ps1 -Wang $cli -Embed $embed }
+        Step 'Native byte-window backing and allocation' {
+            $fixture = (Resolve-Path 'crates/wang-aot/tests/fixtures/read_window_runtime.c').Path
+            $exe = Join-Path $caseRun.dir 'read-window-runtime.exe'
+            cl.exe /nologo /TC /W4 "/Fo$($caseRun.dir)/read-window-runtime.obj" "/Fe:$exe" $fixture
+            & $exe
+        }
         if ((git rev-parse --verify HEAD) -cne $candidate -or (git status --porcelain)) {
             throw 'The checkout changed during Windows stable verification.'
         }
@@ -265,7 +271,7 @@ try {
             scope='Stable'; jobs=$Jobs; cli_sha256=(Get-FileHash -LiteralPath $cli).Hash
             cases=[ordered]@{ passed_per_backend=$counts.vm; vm_expected_skipped=$counts.skipped; matched=$true }
             case_manifest_sha256=(Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
-            hosted_link=$true; resumable_tasks=$true; dotnet_hot_reload=$true; c_record_abi=$true
+            hosted_link=$true; resumable_tasks=$true; dotnet_hot_reload=$true; c_record_abi=$true; scoped_byte_window_abi=$true
             completed_utc=[DateTime]::UtcNow.ToString('o')
         }
         $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$($caseRun.dir)/result.json" -Encoding utf8
