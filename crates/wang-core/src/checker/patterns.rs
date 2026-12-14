@@ -106,6 +106,9 @@ impl Checker {
 
     fn payload_pattern(&mut self, expression: &Expr, key: &str) -> Key {
         let candidate = match &expression.kind {
+            ExprKind::Call { callee, args } if key == crate::ir::TaskOutcomeCase::KEY => {
+                self.outcome_pattern(callee).map(|case| (case, args))
+            }
             ExprKind::Call { callee, args } => match self.resolve_payload_case(callee) {
                 Some(Ok(case)) => Some((case, args)),
                 Some(Err(())) => return Key::Invalid,
@@ -144,6 +147,11 @@ impl Checker {
             Type::InlineSum(layout) => layout.family().variants().into_iter()
                 .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
                 .map(|variant| variant.pattern_name().into()).collect(),
+            Type::PayloadEnum(key) if key == crate::ir::TaskOutcomeCase::KEY => {
+                crate::ir::TaskOutcomeCase::ALL.into_iter()
+                    .filter(|case| !covered.contains(&Key::Payload(case.descriptor(self.current_module).ordinal())))
+                    .map(|case| format!("TaskOutcome.{}", case.name())).collect()
+            }
             Type::PayloadEnum(key) => {
                 let def = &self.enums[key];
                 def.variants.iter().enumerate()
@@ -188,6 +196,7 @@ impl Checker {
         }
         let finite = match &ty {
             Type::Bool | Type::InlineSum(_) => Some(2),
+            ty if typed_async::is_outcome(ty) => Some(crate::ir::TaskOutcomeCase::ALL.len()),
             Type::Enum(key) | Type::PayloadEnum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
