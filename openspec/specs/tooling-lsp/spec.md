@@ -145,6 +145,16 @@ Wang MUST 通过共享 AST 分析为 Rider / IDEA、VS Code、OpenIDEA 与 TypeS
 #### Scenario: 重命名
 - **Given** 存在两个同名局部变量的不同作用域，**When** 使用 `--rename NAME` 检查候选名，**Then** 成功只返回当前符号位置，保留其他作用域、注释和普通字符串，非法或已占用名称返回非零。
 
+#### Scenario: Checked named enum payload in a single buffer
+- **WHEN** a self-contained module checks and a named enum case binds a payload in a match arm
+- **THEN** the editor MUST expose a local declaration and its guard and result uses at their zero-based UTF-16 starts, independent of same-spelling bindings in other arms
+- **AND** case names and ordinary constructor arguments MUST NOT become local declarations at the pattern site
+
+#### Scenario: Unproven bindings and discards
+- **WHEN** a named case uses a discard or the checker cannot prove the binding in the current buffer
+- **THEN** no editable binding may be inferred from the argument spelling or from an unrelated outer declaration
+- **AND** renaming a checked named payload binding to `_` MUST be rejected
+
 ### Requirement: R8-format-walk — 目录边界
 格式化目录 MUST 不跟随内部链接、重解析点或生成的临时目录；仓库有意非法的语法夹具按显式排除清单处理。
 
