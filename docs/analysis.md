@@ -87,3 +87,7 @@ exits so an agent can collect the final snapshot. `0` closes immediately.
   interpreter does.
 - The endpoint is plain TCP and has no authentication. Bind to loopback or a
   trusted network only.
+
+### 堆诊断的范围
+
+live_slots 统计当前 VM 线程的存活容器／对象弱槽，不是分配次数、字节数或整个进程的 RSS；不包含其他工作线程的槽。即使不请求快照，VM 也会按当前活跃槽批量清理失效弱引用；它不释放存活对象，不回收引用环，也不改变 ARC 所有权行为。

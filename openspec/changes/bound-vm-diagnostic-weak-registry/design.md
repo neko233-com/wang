@@ -1,0 +1,1 @@
+Inspect only weak strong-counts. After a prune, leave headroom of at least 256 entries or half the current live set to avoid a scan on every allocation. Snapshots compact immediately. Release excess table capacity only when it substantially exceeds the next admission threshold.

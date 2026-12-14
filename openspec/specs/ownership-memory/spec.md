@@ -148,3 +148,12 @@ Linux x86_64 native MUST 在整数句柄子集遵循 R8，强引用计数与弱�
 #### Scenario: 多线程和帧扩容
 - **WHEN** 启动多个持有同一 arc 的任务并在循环中克隆，或保留跨帧扩容的早期引用
 - **THEN** 任务中读取稳定，早期引用在结束前有效，失效 weak 升级为 void。
+
+### Requirement: Passive VM heap diagnostics prune their own dead weak entries
+
+The VM MUST discard stale weak heap-diagnostic references in adaptive batches even when analysis snapshots are never requested. A snapshot MUST count only live tracked slots. Registry maintenance MUST NOT free a live value, collect reference cycles, report allocation bytes, or change Wang semantics.
+
+#### Scenario: Many short-lived values without an observer
+
+- **WHEN** a program creates and drops many tracked values while a small set stays live and no snapshot runs
+- **THEN** dead registry entries are pruned in batches rather than accumulating with allocation history, and a subsequent snapshot reports only the live set

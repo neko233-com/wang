@@ -478,7 +478,7 @@ impl Value {
 }
 
 /// Passive weak registry of tracked heap containers, used only by
-/// `wang analysis` to report a live-slot diagnostic. There is no mark-sweep,
+/// `wang analysis` to report a live-slot diagnostic. Dead weak entries are pruned on demand or in batches. There is no mark-sweep,
 /// no trial-deletion cycle collection, and no allocation-threshold sweep:
 /// acyclic garbage is reclaimed immediately by `Rc`; reference cycles are a
 /// documented leak until the ownership/arena model lands (S1/S2).
@@ -492,12 +492,45 @@ enum HeapSlot {
     Bytes(Weak<RefCell<Vec<u8>>>),
 }
 
+const MIN_HEAP_REGISTRY_SLACK: usize = 256;
+
+struct HeapRegistry {
+    slots: Vec<HeapSlot>,
+    sweep_at: usize,
+}
+
+impl HeapRegistry {
+    const fn new() -> Self {
+        Self { slots: Vec::new(), sweep_at: MIN_HEAP_REGISTRY_SLACK }
+    }
+
+    fn track(&mut self, slot: HeapSlot) {
+        self.slots.push(slot);
+        if self.slots.len() >= self.sweep_at {
+            self.prune();
+        }
+    }
+
+    fn prune(&mut self) -> usize {
+        self.slots.retain(HeapSlot::is_alive);
+        let live = self.slots.len();
+        // Between passive maintenance steps, allow at least one small batch
+        // or proportional growth. This bounds stale entries without doing a
+        // whole-registry scan for every allocation in a long-lived workload.
+        self.sweep_at = live.saturating_add((live / 2).max(MIN_HEAP_REGISTRY_SLACK));
+        if self.slots.capacity() > self.sweep_at.saturating_mul(4) {
+            self.slots.shrink_to(self.sweep_at);
+        }
+        live
+    }
+}
+
 thread_local! {
-    static HEAP: RefCell<Vec<HeapSlot>> = RefCell::new(Vec::new());
+    static HEAP: RefCell<HeapRegistry> = const { RefCell::new(HeapRegistry::new()) };
 }
 
 fn track(slot: HeapSlot) {
-    HEAP.with(|heap| heap.borrow_mut().push(slot));
+    HEAP.with(|heap| heap.borrow_mut().track(slot));
 }
 
 impl HeapSlot {
@@ -516,15 +549,56 @@ impl HeapSlot {
 
 /// Number of live tracked heap slots, without running any collection.
 ///
-/// This is an O(registry) diagnostic read used by `wang analysis`; it only
-/// upgrades weak handles and evicts dead entries, never clears containers.
+/// This is an O(registry) diagnostic read used by `wang analysis`; it
+/// consults strong counts and evicts dead weak entries, never clears containers.
 pub fn heap_live_count() -> usize {
-    HEAP.with(|heap| {
-        let mut slots = heap.borrow_mut();
-        slots.retain(HeapSlot::is_alive);
-        slots.len()
-    })
+    HEAP.with(|heap| heap.borrow_mut().prune())
 }
+
+#[cfg(test)]
+mod heap_registry_tests {
+    use super::*;
+
+    #[test]
+    fn short_lived_values_do_not_accumulate_weak_slots_without_analysis_reads() {
+        std::thread::spawn(|| {
+            let held = Value::bytes(vec![9]);
+            for _ in 0..100_000 {
+                let transient = Value::bytes(vec![1, 2, 3]);
+                drop(transient);
+            }
+            HEAP.with(|heap| {
+                let registry = heap.borrow();
+                assert!(registry.slots.len() <= MIN_HEAP_REGISTRY_SLACK + 1);
+                assert_eq!(registry.slots.iter().filter(|slot| slot.is_alive()).count(), 1);
+            });
+            assert_eq!(heap_live_count(), 1);
+            drop(held);
+            assert_eq!(heap_live_count(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn explicit_snapshot_preserves_live_slots_and_recovers_after_large_burst() {
+        std::thread::spawn(|| {
+            let mut held = Vec::new();
+            for _ in 0..4_096 {
+                held.push(Value::bytes(vec![7]));
+            }
+            assert_eq!(heap_live_count(), 4_096);
+            held.truncate(3);
+            assert_eq!(heap_live_count(), 3);
+            HEAP.with(|heap| {
+                let registry = heap.borrow();
+                assert_eq!(registry.slots.len(), 3);
+                assert!(registry.slots.capacity() <= 4 * (MIN_HEAP_REGISTRY_SLACK + 3));
+            });
+            drop(held);
+            assert_eq!(heap_live_count(), 0);
+        }).join().unwrap();
+    }
+}
+
 
 pub fn format_float(v: f64) -> String {
     if v.is_nan() {
