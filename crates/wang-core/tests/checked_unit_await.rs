@@ -1,6 +1,8 @@
 //! The fixture is source data only. This group never launches a Wang task.
 #[path = "support/checked_unit_parity.rs"]
 mod checked_unit_parity;
+#[path = "support/checked_unit_scheduled.rs"]
+mod checked_unit_scheduled;
 #[path = "support/checked_unit_store.rs"]
 mod checked_unit_store;
 use std::sync::Arc;

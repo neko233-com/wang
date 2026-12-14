@@ -3,6 +3,8 @@
 //! instruction in one private callback, with the third argument replaced
 //! by a fresh external task. This certificate is not a runtime permit.
 mod root;
+#[cfg(test)]
+mod tests;
 use super::*;
 use root::Root;
 
