@@ -1,4 +1,4 @@
-//! Private CaseV1 certificate. Only the generated self-linked test constructor
+//! Private serial native-case certificate. Only the generated self-linked test constructor
 //! below can install one. W2 and the shipped compiler keep their old policy.
 use super::{ordinary_wang, InvocationPlan, TaskLaunch};
 use crate::{AotCompiler, Build, RuntimeId, types};
@@ -8,10 +8,29 @@ use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::ir::{executable_body, Call, CallTarget, Statement};
 use wang_core::types::{IntTy, Type};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+    Root,
+    With(ExprId),
+    Scoped,
+}
+
+struct Site {
+    key: String,
+    edge: Edge,
+    operands: Vec<ExprId>,
+}
+
+struct Linked {
+    consume: RuntimeId,
+    child_error: RuntimeId,
+}
+
 pub(super) struct CaseRoots {
     // A checked channel is a process-lived borrowed word, not a scalar or
     // an ownership transfer. This proof is independent of W1's raw fallback.
-    borrowed: HashMap<ExprId, (String, Vec<ExprId>)>,
+    borrowed: HashMap<ExprId, Site>,
+    linked: Option<Linked>,
     imports: (RuntimeId, RuntimeId),
 }
 
@@ -21,29 +40,64 @@ impl<'a> AotCompiler<'a> {
     }
 
     pub(crate) fn case_image(build: &'a Build, entries: Vec<(String, String)>) -> Result<Self, String> {
+        Self::checked_image(build, entries, false)
+    }
+
+    pub(crate) fn linked_case_image(build: &'a Build, entries: Vec<(String, String)>) -> Result<Self, String> {
+        Self::checked_image(build, entries, true)
+    }
+
+    pub(crate) fn has_linked_case_image(&self) -> bool {
+        self.packets.as_ref().and_then(|p| p.cases.as_ref())
+            .is_some_and(|cases| cases.linked.is_some())
+    }
+
+    fn checked_image(build: &'a Build, entries: Vec<(String, String)>, linked: bool) -> Result<Self, String> {
         let mut compiler = Self::configured(build, false, None, entries, false, true)?;
         let p = compiler.program;
         if compiler.test_entries != crate::select_tests(p, None)? {
             return Err("CaseV1 requires the complete ordered test selection".into());
         }
-        let borrowed = checked_roots(p, &compiler.test_entries)
+        let borrowed = checked_roots(p, &compiler.test_entries, linked)
             .ok_or("CaseV1 cannot prove the complete native test invocation graph")?;
-        let begin = compiler.hosted_import("wang_case_begin_v1", &[types::I64], &[types::I32])?;
-        let run = compiler.hosted_import("wang_case_run_v1", &[types::I64; 2], &[types::I32])?;
+        let (begin, run, linked) = if linked {
+            let consume = compiler.hosted_import("wang_case_consume_v2", &[types::I64; 3], &[types::I64])?;
+            let child_error = compiler.hosted_import("wang_case_child_error_v2", &[], &[])?;
+            ("wang_case_begin_v2", "wang_case_run_v2", Some(Linked { consume, child_error }))
+        } else {
+            ("wang_case_begin_v1", "wang_case_run_v1", None)
+        };
+        let begin = compiler.hosted_import(begin, &[types::I64], &[types::I32])?;
+        let run = compiler.hosted_import(run, &[types::I64; 2], &[types::I32])?;
         compiler.packets.as_mut().ok_or("CaseV1 missing packet plan")?.cases =
-            Some(CaseRoots { borrowed, imports: (begin, run) });
+            Some(CaseRoots { borrowed, linked, imports: (begin, run) });
         Ok(compiler)
     }
 }
 
 impl CaseRoots {
-    pub(super) fn admits(&self, p: &CheckedProject, plan: &InvocationPlan<'_>) -> bool {
-        let TaskLaunch::Ordinary(Some(target)) = &plan.launch else { return false };
-        let Some((key, operands)) = self.borrowed.get(&target.id) else { return false };
-        key == &plan.worker.key
-            && operands.iter().copied().eq(plan.args.iter().map(|arg| arg.id))
-            && plan.slots().all(|(arg, ty, _)|
+    // The three pieces are private consumer, disposition and worker-only
+    // failure exit. A v1 certificate returns no extra transport.
+    pub(super) fn route(&self, p: &CheckedProject, plan: &InvocationPlan<'_>)
+        -> Result<Option<(RuntimeId, i64, Option<RuntimeId>)>, String>
+    {
+        let (target, edge) = match &plan.launch {
+            TaskLaunch::Ordinary(Some(target)) => (*target, Edge::Root),
+            TaskLaunch::CaseWith(target, tok) => (*target, Edge::With(tok.id)),
+            TaskLaunch::CaseScoped(target) => (*target, Edge::Scoped),
+            _ => return Err("case image forbids raw launches".into()),
+        };
+        let site = self.borrowed.get(&target.id).ok_or("missing checked case site")?;
+        if site.key != plan.worker.key || site.edge != edge
+            || site.operands.iter().copied().ne(plan.args.iter().map(|arg| arg.id))
+            || !plan.slots().all(|(arg, ty, _)|
                 channel(ty) && p.types.get(arg.id as usize) == Some(ty))
+        {
+            return Err("case packet target or binding mismatch".into());
+        }
+        let Some(v2) = &self.linked else { return Ok(None) };
+        let code = match edge { Edge::Root => 0, Edge::With(_) => 1, Edge::Scoped => 2 };
+        Ok(Some((v2.consume, code, (edge == Edge::Scoped).then_some(v2.child_error))))
     }
 }
 
@@ -125,12 +179,59 @@ fn checked_leaf(p: &CheckedProject, worker: &FnDef) -> Option<()> {
     Some(())
 }
 
+fn certify_site<'a>(
+    p: &'a CheckedProject, sites: &mut HashMap<ExprId, Site>,
+    scope: &HashMap<&str, &Type>, expr: &'a Expr, target: &'a Expr, args: &'a [Expr], edge: Edge,
+) -> Option<&'a FnDef> {
+    if p.checked_task_leaf(expr.id).is_some() || p.types.get(expr.id as usize)? != &Type::Task {
+        return None;
+    }
+    let Res::FnRef { module, name } = p.resolutions.get(target.id as usize)? else { return None };
+    let key = format!("m{module}::{name}");
+    // Reuse W1's exact named signature check, never its raw fallback.
+    let plan = InvocationPlan::checked(p, &key, args, TaskLaunch::Ordinary(Some(target)), true).ok()?;
+    let f = plan.worker;
+    if f.is_pub || !ordinary_wang(f) || f.ret != Type::Void || f.params.is_empty()
+        || crate::is_method_key(&key) { return None; }
+    for (arg, formal, _) in plan.slots() {
+        if !channel(formal) || scope.get(local(p, arg)?) != Some(&formal)
+            || p.types.get(arg.id as usize)? != formal { return None; }
+    }
+    let operands = args.iter().map(|arg| arg.id).collect();
+    if sites.insert(target.id, Site { key, edge, operands }).is_some() { return None; }
+    Some(f)
+}
+
+fn checked_parent(
+    p: &CheckedProject, parent: &FnDef, sites: &mut HashMap<ExprId, Site>,
+) -> Option<()> {
+    let mut scope: HashMap<&str, &Type> =
+        parent.params.iter().map(|(s, t)| (s.as_str(), t)).collect();
+    let mut count = 0;
+    for inst in &executable_body(p, parent).ok()??.instructions {
+        let (bound, expr) = match &inst.op {
+            Statement::Evaluate(e) => (None, e),
+            Statement::Bind { name, init } if !scope.contains_key(name.as_str()) => (Some(name), init),
+            _ => return None,
+        };
+        let op = call(p, expr)?;
+        let (CallTarget::Builtin("Task.LaunchScoped"), [target, args @ ..]) =
+            (op.target, op.arguments()) else { return None };
+        let leaf = certify_site(p, sites, &scope, expr, target, args, Edge::Scoped)?;
+        checked_leaf(p, leaf)?;
+        count += 1;
+        if let Some(name) = bound { scope.insert(name.as_str(), p.types.get(expr.id as usize)?); }
+    }
+    (1..=2).contains(&count).then_some(())
+}
+
 // No recursion, shadowing, aliases, stores, escaping calls, detached work,
 // clocks or hidden tail. A failed proof rejects this image, not just one site.
 fn checked_roots(
     p: &CheckedProject,
     entries: &[(String, String)],
-) -> Option<HashMap<ExprId, (String, Vec<ExprId>)>> {
+    linked: bool,
+) -> Option<HashMap<ExprId, Site>> {
     for global in p.globals_in_initialization_order() {
         if !matches!(global.ty, Type::Int(_)) { return None; }
         if let Some(expr) = &global.init {
@@ -138,6 +239,7 @@ fn checked_roots(
         }
     }
     let mut sites = HashMap::new();
+    let mut checked = std::collections::HashSet::new();
     for (key, _) in entries {
         let root = p.functions.get(key)?;
         if !ordinary_wang(root) || root.ret != Type::Void || root.is_pub || !root.params.is_empty()
@@ -163,23 +265,23 @@ fn checked_roots(
             match (op.target, op.arguments()) {
                 (CallTarget::Builtin("Channel.Create"), [cap])
                     if binding.is_some() && channel(ty) && matches!(cap.kind, ExprKind::Int(1..=1000000)) => {}
-                (CallTarget::Builtin("Task.Launch"), [target, args @ ..]) => {
-                    if p.checked_task_leaf(expr.id).is_some() || *ty != Type::Task { return None; }
-                    let Res::FnRef { module, name } = p.resolutions.get(target.id as usize)? else {
-                        return None;
+                (CallTarget::Builtin("Cancel.Token"), [])
+                    if linked && binding.is_some() && *ty == Type::Cancellation => {}
+                (CallTarget::Builtin("Task.Launch" | "Task.LaunchWith"), _) => {
+                    let (edge, target, args) = match (op.target, op.arguments()) {
+                        (CallTarget::Builtin("Task.Launch"), [t, a @ ..]) => (Edge::Root, t, a),
+                        (CallTarget::Builtin("Task.LaunchWith"), [tok, t, a @ ..]) if linked => {
+                            if locals.get(local(p, tok)?).copied() != Some(&Type::Cancellation)
+                                || p.types.get(tok.id as usize)? != &Type::Cancellation { return None; }
+                            (Edge::With(tok.id), t, a)
+                        }
+                        _ => return None,
                     };
-                    let key = format!("m{module}::{name}");
-                    let plan = InvocationPlan::checked(
-                        p, &key, args, TaskLaunch::Ordinary(Some(target)), true,
-                    ).ok()?;
-                    checked_leaf(p, plan.worker)?;
-                    for (arg, formal, _) in plan.slots() {
-                        let binding = local(p, arg)?;
-                        if locals.get(binding) != Some(&formal)
-                            || p.types.get(arg.id as usize) != Some(formal) { return None; }
+                    let f = certify_site(p, &mut sites, &locals, expr, target, args, edge)?;
+                    if checked.insert(f.key.as_str()) {
+                        if linked { checked_parent(p, f, &mut sites)?; }
+                        else { checked_leaf(p, f)?; }
                     }
-                    let ids = args.iter().map(|arg| arg.id).collect();
-                    if sites.insert(target.id, (key, ids)).is_some() { return None; }
                 }
                 (CallTarget::Function { .. }, _) => sync_helper(p, expr)?,
                 _ if binding.is_none() => observable(p, expr, true)?,
