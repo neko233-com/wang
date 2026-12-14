@@ -7,5 +7,5 @@
 ## 2. Joint Windows verification
 
 - [ ] 2.1 Verify the focused proof and cold reconstruction groups with matching read-only controls and default-off rejection.
-- [ ] 2.2 Confirm successful Break commits the current scalar while division failure and winning cancellation cannot publish partial results. Verify ticket, Arc and release counts.
-- [ ] 2.3 Compare both complete original conversions on source VM, source-absent cold archive and matching self-linked Win64 PE with bounded gate orchestration and no leftover processes.
+- [x] 2.2 Confirm successful Break commits the current scalar while division failure and winning cancellation cannot publish partial results. Verify ticket, Arc and release counts.
+- [x] 2.3 Compare both complete original conversions on source VM, source-absent cold archive and matching self-linked Win64 PE with bounded gate orchestration and no leftover processes.
