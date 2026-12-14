@@ -72,7 +72,7 @@ fn channel_slot(id: i64) -> Option<Arc<ChannelSlot>> {
         .cloned()
 }
 
-fn handle_id(value: &Value, expected: &str) -> Option<i64> {
+pub(crate) fn handle_id(value: &Value, expected: &str) -> Option<i64> {
     let Value::Obj(object) = value else {
         return None;
     };
@@ -244,6 +244,25 @@ fn channel_close(module: usize, span: Span, id: i64) -> R<()> {
     slot.ready.notify_all();
     wake_channel_waiters();
     Ok(())
+}
+
+// The checked scoped handoff owns the only send into a fresh, one-slot
+// channel. This is not a capacity promise for arbitrary Channel.Send calls.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn scope_handoff_available(id: i64) -> bool {
+    channel_slot(id).is_some_and(|slot| {
+        let state = slot.state.lock().expect("channel poisoned");
+        state.capacity == 1 && !state.closed && state.queue.is_empty()
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn abort_scope_handoff(parent: i64, channel: i64) {
+    if !task_is_cancelled(parent) {
+        task_mark_failed(parent);
+    }
+    // No handle was published. Do not strand the unique receiving main.
+    let _ = channel_close(0, Span::default(), channel);
 }
 
 fn channel_len(id: i64) -> Option<usize> {
