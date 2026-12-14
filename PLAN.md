@@ -107,6 +107,10 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S30** [强制常量求值](openspec/changes/enforce-bounded-const-eval/verification.md)：`@ConstEval` 的零参标量函数由同一有界求值器验证；VM 和原生共享常量，副作用、越预算和陷阱编译拒绝，保留实际位置。
 - [x] **S31** [单只读字段泛型类](openspec/changes/instantiate-readonly-generic-classes/verification.md)：由标量或字符串构造实参推断真实的类型和 getter；不同声明与类型隔离，错误赋值在检查阶段拒绝，不覆盖通用泛型类。
 
+- [x] **S32** [普通源码 UTF-8 BOM](openspec/changes/preserve-wang-source-encoding-marker/verification.md)：可识别一个文件开头编码标记；格式化保留，字节区间和可见列分别准确。源码、归档与默认 Windows PE 一致。
+- [x] **S33** [本地项目清单失败关闭](openspec/changes/reject-unreadable-project-manifest/verification.md)：发现的坏清单或不可读清单不视为缺失；独立源码保留正常行为，热更拒绝坏配置并保留旧代码和权限。
+- [x] **S34** [Unicode 17 默认大小写](openspec/changes/pin-default-unicode-string-casing/verification.md)：VM 与 Windows PE 同源表，覆盖一对多和希腊词尾 sigma；没有区域特例或归一化，未使用大小写转换的程序不带表。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
