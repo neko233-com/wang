@@ -31,6 +31,7 @@ F0–F5 是依赖顺序，不是通过状态。无依赖工作可并行；架构
 | [Windows 稳定主线 20d7bce](https://github.com/neko233-com/wang/commit/20d7bcefb5bc4f1cb284f7a61fd4205fe540ef07) | NEKO233 x64：VM 和原生逐项匹配，各 56,337；4 个预期 VM 跳过、原生 0 unsupported、0 失败，217 项严格规格。日常只一轮，不算发布。 |
 | [Win64 双渲染 009331d](https://github.com/neko233-com/wang/commit/009331d55988597bc55666906a50ad61f1dfa8db) | 真 Demo3D 场景、材质、键盘和玩法在独立嵌入宿主通过 WGL 与 D3D12；隐藏窗口实际 GPU 回读，重置逐字节一致。不是正式播放器换装。 |
 | [Win64 完整性补充 59b3e86](https://github.com/neko233-com/wang/commit/59b3e863ea3f87ce1e6c6ca418fea64abba402c1) | NEKO233 x64：同一批 VM / 原生各 56,339，4 个预期 VM 跳过、0 失败/unsupported、221 项严格规格；并实测新增 Canvas 粒子与跨进程 Demo3D 存档。 |
+| [最近 Windows 稳定批次 cb265ea](https://github.com/neko233-com/wang/commit/cb265ea876f8991ae8e83d3ca896b9a5d8d9c176) | NEKO233 x64：VM / 原生各 56,344，4 个预期 VM 跳过、0 失败/unsupported、226 项严格规格；实际 Demo2D D3D12 精灵通过硬件回读。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -40,7 +41,7 @@ F0–F5 是依赖顺序，不是通过状态。无依赖工作可并行；架构
 - [x] **S05** [SoA](docs/soa.md)、显式 SIMD128 和受限同步读窗口；固定种子粒子 10,000 帧回放双端一致。不是任意负载确定性或通用容器无分配。
 - [x] **S06** [受限任务续体](docs/resumable-task-join.md)真实休眠、取消、清理和进程排空；条件分支、计数回边、受检 break 和单标量累积，都有 Windows VM/PE 证据。计数循环的受检有限选择规则能在同一个 PC 等待两个经核对且不相同的任务；非奇偶序列也通过实测。计时器、动态选择及普通 async 通用状态机仍未完成。
 - [x] **S07** [热更](docs/hot-reload.md)的版本拒绝、状态回滚、C/.NET 入口；Windows 固定 Demo3D 的新 WNGR1 存档恢复后，6 帧共 408 个 float64 值逐位一致；四类坏输入保持旧活态。不是 BES1 兼容、正式产品存档或通用热更。
-- [x] **S08** 真实隐藏宿主演示：固定 Demo3D WGL/D3D12；固定 Demo2D 的 WGL / D3D12 动态精灵和 WGL 默认 Canvas 粒子。未验证 World 粒子、D3D12 粒子、可见表现或正式应用交付。
+- [x] **S08** 真实隐藏宿主演示：固定 Demo3D WGL/D3D12；固定 Demo2D 的 WGL / D3D12 动态精灵和默认 Canvas 粒子均有原渲染器在真实硬件的证据。World 粒子、可见表现和正式应用交付仍未验证。
 - [x] **S09** 包锁和受限稳定符号、类型/布局/IR 只读查询；Windows 可选复用已检查的 COFF，仍会重查与重链。不是全链路增量。
 - [x] **S10** Windows x64 自链接启动/插件兼容拒绝、可选显式宿主、原生 GUI 子系统与不弹控制台的子进程经过实测。编译产物与有窗口产品行为分别记录。
 
@@ -50,6 +51,8 @@ F0–F5 是依赖顺序，不是通过状态。无依赖工作可并行；架构
 - [x] **S12** 固定 Demo3D 的独立候选引擎装入新归档后，实际交接保留位置、得分和已拾取状态，执行新行为；三类坏候选都保留旧活会话。这是宿主事务原型，不是同 VM 自动更换、BES1/BPK4 兼容或正式客户端发布。
 
 - [x] **S13** 两份计划和现行规格已去掉对退役后端的正向依赖。活跃增量不再要求旧导出方式；历史档案、显式拒绝测试和独立宿主迁移记录保留。
+
+- [x] **S14** 受检 float32x4 寄存器切片：构造、逐路加乘、常量索引取路；VM 与默认 Win64 原生一致，原生确有独立向量加乘指令。暂不承诺自动向量化、融合、公共向量 ABI、装箱、通用存储或跨平台。
 
 ## 4. 下一步和开发约束
 
