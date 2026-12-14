@@ -2,6 +2,8 @@
 
 **状态：提案，非当前发布承诺。** 盘点基线为 `bc1e09e010e16a49c6a33e07b4baf511a419a6dd`；仅审读仓库，未运行新门禁。独立原型 `0c4e8bbe04bb5d47a98ddb2edb88213c1de9c923` 不应合入：它验证了 int32、终态和所有权，不是最终语言语法或 ABI。
 
+> 更新：生产基线 `0c71460` 已迁移五个同步文件；当前剩余两个同步文件和 29 个续体夹具。优先按[逐文件切换账本与放行条件](ordinary-async-cutover.md)执行。下表保留历史范围，计数仅包含真实源码前缀。
+
 ## 决策
 
 - 一次性迁移原来同步执行的 async 程序：需要同步就写 `fn`，删除无效的 `await`，保留原有求值顺序和阻塞点。正式语义切换后，没有同步 async 方言、隐式同步回退、按上下文猜测返回值或第二套启动 API。若阶段交付迫切需要开关，只允许一个明确标注删除条件的临时编译开关，不作为长期语言版本。
@@ -9,11 +11,11 @@
 - **一个调度器、一个终态。** 结果在本体局部量清理和所有后代排空之后，由已经存在的终态门一次性冻结并投递。取消等待者会停止其后续；仅当等待者仍活着且被等待的任务取消时才投递 Cancelled。失败优先于取消；匹配子任务 Failed 不重置父作用域的聚合失败。业务失败可以是 Ready 里的应用值，不等同于任务 Failed。受检容量拒绝可以返回没有执行过本体的 Failed；连句柄都无法建立的分配错误仍由现有运行错误报告。
 - **切换顺序。** 首先落地 Windows 上具名非泛型 int32 worker，加一个证明为同作用域中新建、不可逃逸的 typed child 的调用者；用现有固定槽、生成的清理边和 ready/ticket，验证挂起不占 worker。第二步覆盖 unit/状态等待、现有实际使用的多点、分支、循环和定时起始形态，把旧 `Task.LaunchResumable` 的用例迁到普通启动。若不能一次并行迁移，旧启动入口只暂保真实续体用例，明确以这 29 个夹具的等价替换为删除条件；绝不把它们改回阻塞。最后删掉普通 `await.sync` / `await.task.join.sync` 回退与临时门，更新词法/IR、工具和公开文档。旧源码归档必须按新工具迁移并重建；更新语义兼容标识，在包加载处拒绝旧/未知标识而非重新解释。没有外部消费者的实测承诺。
 
-## 可一对一迁移的同步源码：7 个文件 / 13 个声明 / 15 个 await
+## 可一对一迁移的同步源码：7 个文件 / 13 个声明 / 14 个 await
 
 | 现有文件 | 改动与必须保住的证据 |
 |---|---|
-| `examples/async.wang` | `Player.load`、`fetch_score`、`identity`、`main` 改 `fn`，删除 4 处前缀。建议把原演示移至 `examples/sync-calls.wang`，保留 `player = Neko, score = 427`；`async/await ok` 是旧冒烟标记，不再把同步示例称作 async。原 `examples/async.wang` 留给真实 typed demo，同次更新门禁和文档预期。 |
+| `examples/async.wang` | `Player.load`、`fetch_score`、`identity`、`main` 改 `fn`，删除 3 处前缀。建议把原演示移至 `examples/sync-calls.wang`，保留 `player = Neko, score = 427`；`async/await ok` 是旧冒烟标记，不再把同步示例称作 async。原 `examples/async.wang` 留给真实 typed demo，同次更新门禁和文档预期。 |
 | `examples/hotpatch/src/main.wang` | 只删 main 的 async，无 await；保留 room 调用、hot generation、冷归档输出 `server room-42 generation=1` 与现有热重载。此例不能用 typed async 根替代。 |
 | `tests/l01-keyword-contract.wang` | double/main 改 `fn`，直接执行 `double(go(20))`；保留 go、wang、上下文名字与 VM/默认 PE 精确 `42 / 43 / 44 / 15`。原关键字拒绝仍保留，用新的真实 async 例证明允许位置。 |
 | `tests/typed-operators.test.wang` | nested_add/sync_score 改 `fn`，两个有序直接调用仍使 sync_score(40) == 42；保留原有窄值宽度、无符号及左右求值断言和 stdout。 |
