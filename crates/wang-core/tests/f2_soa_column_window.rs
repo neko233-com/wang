@@ -1,7 +1,5 @@
 use std::{rc::Rc, sync::Arc};
-use wang_core::{
-    driver::build_sources, layout::value_layout, BufferHost, CheckedProject, Value, Vm,
-};
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Value, Vm};
 
 fn checked(source: &str) -> Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
@@ -26,13 +24,13 @@ fn main() {
 }
 "#;
     let program = checked(source);
-    let shape = program
+    let shape_key = &program
         .structs
         .values()
         .find(|def| def.name == "Int32ColumnWindow")
-        .map(value_layout)
         .unwrap()
-        .unwrap();
+        .key;
+    let shape = program.value_layout(shape_key).unwrap();
     assert_eq!((shape.size, shape.align), (8, 4));
     let fields: Vec<_> = shape
         .fields
