@@ -55,6 +55,7 @@ mod typed_scope;
 mod typed_drain;
 mod typed_failure;
 mod typed_ancestor;
+mod typed_select_scope;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -914,6 +915,7 @@ enum TaskLaunch<'a> {
     Detached,
     Ordinary(Option<&'a Expr>),
     DrainTarget { ready_receive: u32 },
+    SelectTarget { index: usize },
     CheckedLeaf,
     Handoff(typed_scope::Launch),
     Scoped,
@@ -2266,7 +2268,8 @@ impl<'a> AotCompiler<'a> {
             plan.packed_targets()
         };
         if typed_unit::conditional(self.program, key)
-            && (scoped || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
+            && (scoped != self.program.async_select_scope_for(key).is_some()
+                || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
                 !matches!(arg.kind, ExprKind::Ident(_)) || self.program.types.get(arg.id as usize) != Some(ty)))
         {
             return Err("conditional Unit requires its checked direct captures".into());
@@ -2444,6 +2447,9 @@ impl<'a> AotCompiler<'a> {
             values.push(slot);
         }
         let zero = builder.ins().iconst(types::I64, 0);
+        if let TaskLaunch::SelectTarget { index } = launch {
+            self.bind_select_gates(builder, state, index, &values)?;
+        }
         let mut pair_target = false;
         if let TaskLaunch::DrainTarget { ready_receive } = launch {
             pair_target = self.program.async_failure_site(ready_receive)
@@ -2469,7 +2475,7 @@ impl<'a> AotCompiler<'a> {
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
-        if matches!(launch, TaskLaunch::DrainTarget { .. }) {
+        if matches!(launch, TaskLaunch::DrainTarget { .. } | TaskLaunch::SelectTarget { .. }) {
             self.require_handoff_value(builder, state, ctx, "cannot allocate drain target context")?;
             if pair_target { typed_scope::bind_pair_target(builder, ctx); }
         }
@@ -2479,7 +2485,9 @@ impl<'a> AotCompiler<'a> {
             } else {
                 self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
                 permit.write_descriptor(builder, ctx, token);
-                if permit.is_pair() {
+                if permit.is_selection() {
+                    self.bind_select_seed(builder, state, key, ctx)?;
+                } else if permit.is_pair() {
                     self.bind_sibling_entry(builder, key, ctx)?;
                 }
             }
@@ -2498,7 +2506,7 @@ impl<'a> AotCompiler<'a> {
                 let marker = builder.ins().iconst(types::I64, typed_scope::PARENT);
                 (self.runtime.task_spawn_scoped, vec![entry, ctx, marker])
             }
-            TaskLaunch::Ordinary(_) | TaskLaunch::DrainTarget { .. } =>
+            TaskLaunch::Ordinary(_) | TaskLaunch::DrainTarget { .. } | TaskLaunch::SelectTarget { .. } =>
                 (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
             TaskLaunch::Handoff(_) if sibling => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
@@ -2515,7 +2523,7 @@ impl<'a> AotCompiler<'a> {
             Self::require_pair_commit(builder, state, handle)?;
         } else if permit.is_some() {
             self.require_handoff_or_release(builder, state, handle, "cannot start scoped parent", handoff_owner)?;
-        } else if matches!(launch, TaskLaunch::DrainTarget { .. }) {
+        } else if matches!(launch, TaskLaunch::DrainTarget { .. } | TaskLaunch::SelectTarget { .. }) {
             self.require_handoff_value(builder, state, handle, "cannot start drain target")?;
         }
         Ok(handle)
@@ -3639,6 +3647,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(proof) = self.program.async_select_scope_site(call_expr.id) {
+            return self.emit_select_scope_call(builder, state, call_expr, plan, proof);
+        }
         if let Some(proof) = self.program.async_ancestor_site(call_expr.id) {
             return self.emit_ancestor_call(builder, state, call_expr, plan, proof);
         }
@@ -6000,7 +6011,7 @@ impl<'a> AotCompiler<'a> {
         self.emit_checked_task_failure(builder, state, message)?;
         // If the running task did not opt in, keep the ordinary failure
         // behavior (including reporting through the native test harness).
-        if matches!(state.drain, Some(typed_drain::Pending::Pair { .. })) {
+        if matches!(state.drain, Some(typed_drain::Pending::Pair { .. } | typed_drain::Pending::Selection { .. })) {
             // A legitimate Failed observer may settle earlier than the
             // source expects. Preserve this assertion and retire only gates
             // the driver has not released yet, never either committed child.

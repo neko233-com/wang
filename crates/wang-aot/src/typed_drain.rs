@@ -16,6 +16,13 @@ pub(super) enum Pending {
         sibling: Option<Value>,
         next: u32,
     },
+    Selection {
+        gates: [Option<Value>; 3],
+        seed: Option<Value>,
+        selected: Option<Value>,
+        next: u32,
+    },
+    SelectStep(u32),
     Ancestor(u32),
     Publish(u32),
     Start(u32),
@@ -28,6 +35,21 @@ impl Pending {
         worker: &FnDef,
         resume: Option<Option<usize>>,
     ) -> Result<Option<Self>, String> {
+        if let Some(s) = project.async_select_scope_for(&worker.key) {
+            if !s.matches(project) {
+                return Err("stale scoped selection proof".into());
+            }
+            return match resume {
+                None if worker.key == s.scope_key() => Ok(Some(Self::SelectStep(s.take_seed()))),
+                Some(Some(1)) if worker.key == s.child_key() => {
+                    Ok(Some(Self::SelectStep(s.marker())))
+                }
+                Some(Some(2..=4)) | None if worker.key == s.child_key() && worker.is_async => {
+                    Ok(None)
+                }
+                _ => Err("invalid seeded scope entry".into()),
+            };
+        }
         if let Some(edge) = project.async_ancestor_for(&worker.key) {
             if !edge.matches(project) {
                 return Err("invalid checked ancestor proof".into());
@@ -82,6 +104,11 @@ impl AotCompiler<'_> {
         match &state.drain {
             Some(Pending::Root { gate, .. }) => {
                 self.call_runtime(b, self.runtime.channel_close, &[*gate]);
+            }
+            Some(Pending::Selection { gates, .. }) => {
+                for &gate in gates.iter().flatten() {
+                    self.call_runtime(b, self.runtime.channel_close, &[gate]);
+                }
             }
             Some(Pending::Pair { gate, sibling, .. }) => {
                 for value in [*gate, *sibling].into_iter().flatten() {
