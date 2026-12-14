@@ -2951,6 +2951,8 @@ impl<'a> AotCompiler<'a> {
                         interface, method
                     ));
                 }
+                // Keep dispatch order stable across hash seeds and independent builds.
+                candidates.sort_unstable_by(|left, right| left.1.cmp(&right.1));
                 let ret_ty = candidates[0]
                     .3
                     .returns
@@ -5810,6 +5812,45 @@ mod tests {
         let (object, _, _) = compiler.compile().unwrap();
         for symbol in ["wang_obj_new", "wang_obj_get", "wang_obj_set"] {
             assert!(!object.windows(symbol.len()).any(|s| s == symbol.as_bytes()), "{symbol}");
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn interface_dispatch_objects_are_reproducible() {
+        let source = r#"
+            interface Score { fn score() -> int; }
+            class Alpha implements Score {
+                n: int;
+                fn score() -> int { return self.n + 1; }
+            }
+            class Beta implements Score {
+                n: int;
+                fn score() -> int { return self.n + 2; }
+            }
+            fn evaluate(s: Score) -> int { return s.score(); }
+            fn main() {
+                Io.Println(evaluate(new Alpha { n: 10 }));
+                Io.Println(evaluate(new Beta { n: 20 }));
+            }
+        "#;
+        // Emit only: stay on the compiled-in architecture and require no C toolchains.
+        let arch = Triple::host().architecture;
+        for suffix in ["pc-windows-msvc", "unknown-linux-musl", "apple-darwin"] {
+            let target = format!("{arch}-{suffix}");
+            let emit = || {
+                // Every check independently seeds the maps used by AOT.
+                let build = in_memory_build(source);
+                AotCompiler::new(&build, false, Some(&target), Vec::new(), false)
+                    .unwrap()
+                    .compile()
+                    .unwrap()
+                    .0
+            };
+            let expected = emit();
+            for attempt in 1..=12 {
+                assert!(emit() == expected, "{target} object changed on build {attempt}");
+            }
         }
     }
 
