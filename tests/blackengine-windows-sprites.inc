@@ -32,6 +32,10 @@ SpriteBatch read_sprite_batch(WangEngine* vm, uint64_t session, int w, int h) {
     return scratch;
 }
 
+#ifdef BE_PARTICLES
+#include "blackengine-windows-canvas-particles.inc"
+#endif
+
 int run_sprite_player() {
     try {
         require(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION, "wrong Embed ABI");
@@ -50,7 +54,11 @@ int run_sprite_player() {
         status(wang_embed_load_bytecode(vm, archive.bytes, archive.size), WANG_OK, "load sprite source archive");
         const auto session = create_session(vm);
 
+#ifdef BE_PARTICLES
+        constexpr int width = 960, height = 540;
+#else
         constexpr int width = 320, height = 240;
+#endif
         constexpr wchar_t name[] = L"WangHiddenPinnedDemo2D";
         ProjectKeyboard keyboard;
         WNDCLASSW wc{};
@@ -67,16 +75,28 @@ int run_sprite_player() {
         BePresentation presenter(window.get(), true);
         const unsigned texture = presenter.texture(512, 512, 1, atlas.bytes + 12);
         require(texture && presenter.bind(0, texture, nullptr), "upload original atlas to sprite renderer");
+#ifdef BE_PARTICLES
+        const auto render_overlay = [&](const SpriteBatch& batch, const BeParticleBatch& fx) {
+#else
         const auto render = [&](const SpriteBatch& batch) {
+#endif
             std::array<float, 96> constants{};
             constants[94] = static_cast<float>(width);
             constants[95] = static_cast<float>(height);
             std::vector<BYTE> pixels(width * height * 4);
             require(presenter.draw(width, height, texture, 0, static_cast<int>(batch.size() / 8),
-                                   constants.data(), batch.data(), pixels.data()), "render actual sprite batch");
+                                   constants.data(), batch.data(), pixels.data()
+#ifdef BE_PARTICLES
+                                   ,fx
+#endif
+                                   ), "render actual sprite batch");
             require(!IsWindowVisible(window.get()), "sprite surface became visible");
             return pixels;
         };
+#ifdef BE_PARTICLES
+        const auto empty_overlay = std::make_unique<BeParticleBatch>();
+        const auto render = [&](const SpriteBatch& batch) { return render_overlay(batch, *empty_overlay); };
+#endif
         const auto input = [&](UINT message, WPARAM key) { SendMessageW(window.get(), message, key, 0); };
         const auto step = [&](int ticks) {
             const unsigned buttons = keyboard.held() | keyboard.taps;
@@ -122,6 +142,9 @@ int run_sprite_player() {
         const auto turn_delta = different_pixels(moved, turned);
         require(move_delta > 128 && turn_delta > 128 && base_batch == reset_batch && initial == reset,
                 "sprite atlas/frame pixels must change with input and reset exactly");
+#ifdef BE_PARTICLES
+        canvas_probe(vm, base_batch, width, height, render_overlay);
+#endif
         presenter.dropTexture(texture);
         status(wang_embed_value_release(vm, session), WANG_OK, "release sprite session");
         std::cout << "BlackEngine pinned Demo2D WGL sprites: instances=" << base_batch.size() / 8

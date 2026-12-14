@@ -51,11 +51,17 @@ NEKO233 / RTX 5070 Ti / FL 12_0：320×320 隐藏回读，走动与拾取分别�
 
 GPU 接收每实例 8 个值（中心 x/y、有符号宽度/高度、图集 tile、RGB24、opacity、角度）。先对实际序列验证数量、有限性与逐字段范围，再拷贝到宿主自有 float32 缓冲。NEKO233 的 RTX 5070 Ti 从隐藏 320×240 窗口回读：起始/右移/左移分别为 97/76/79 条真实实例，主角 x 从 64 到 82.4 再到 76.2667，真实左向元组使用负宽度并且批次包含分数 alpha；右移改变 51,558 个像素，左移改变 26,448 个，R 后批次数值一致、BGRA 逐字节恢复。未单独制造非零角度，没有宣称吞吐、粒子或 2D D3D12 结果；测试位置与全屏实际玩家验收仍分开。
 
+## 已通过：真实 Demo2D Canvas 粒子叠加
+
+在 `tests/blackengine-windows-sprites.ps1` 的同一命令加 `-Particles`。私有工程配置采用原 BlackEngine Windows 粒子验证的默认值（seed 233、每批 48、寿命 48 tick、间隔 24 tick、Canvas、FFB84D）。原 `stage-game.ps1` 导出 `project_vfx_*`，同一 Embed 引擎运行真实 `player_emitter.wang` / `vfx.wang`，不调用旧生成的 C++。探针读取实际每行 7 值并按原 Canvas 投影/裁剪转换为 WGL 已有的 8 值 billboard；WGL、shader、精灵背景和图集均沿用原实现。可用 `-BurstCount` 指定 16–128 的临时测试上限内的每批数量；下列证据仅来自默认 48。
+
+NEKO233 / RTX 5070 Ti / 960×540 隐藏回读：tick 8/32/56 的活粒子 48/96/96，覆盖单批、重叠和旧粒子到期，原 Windows 验收的三个 hash 完全一致（2065112692 / 1725715469 / 1977179764）。与同一真实精灵层相比，粒子改变 1,823 / 1,764 / 1,894 个像素，并满足原颜色和首批位置包络；重新创建后重放首批得到同样批次和像素，撤空叠加后背景 BGRA 完全恢复。没有把它当成 World 粒子、BPK4 线上更新、热状态/存档、性能、粒子 D3D12 或正式播放器的证明。
+
 ## 接下来需要消费者仓库一起改的边界
 
 - 正式接口应由工程声明名称、签名和版本，替换 `Select-String` 搜索 `fn_m0__*` 判断功能/配置的做法。C ABI 的运行时函数查找不替代公开签名和工程能力验证。
-- `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。定长 frame 与一个真实 Demo2D 模板的 sprites 八元组已实测；particles 和 duo 仍缺证据。不能把小型帧的逐项读取耗时外推到大的精灵、粒子批次。先验证真实工程输入行为，再根据测量决定是否为大批量数据增加有界缓冲拷贝。
+- `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。定长 frame 与一个真实 Demo2D 模板的 sprites 八元组已实测；2D Canvas 粒子的一条实际路径也已实测，World、其他粒子后端和 duo 仍缺证据。不能把小型帧的逐项读取耗时外推到大的精灵、粒子批次。先验证真实工程输入行为，再根据测量决定是否为大批量数据增加有界缓冲拷贝。
 - `BEGameSnapshot/Restore` 是消费者自身的 BES1/配置/哈希协议。原 BES1 还编码嵌套对象、List 与回引用，并验证接收端 class 字段类型、profile、schema 和校验尾部；不能把这些约束省略成标量记录。Embed 句柄不是保存格式，也不保证成功替换后旧对象自行迁移。必须由消费者明确选择热状态来源、保留已有快照兼容承诺并验证成功换代与失败回退；不能把 Wang 的可移植标量记录直接当 BES1。
 - 在单独授权的 BlackEngine 工作树修改 `tools/windows/build.ps1`：去掉 `build-cpp --emit-cpp` 及生成符号探测，改为产出 `.wanglib`、独立编译宿主、嵌入明确的资源并携带匹配 DLL。迁移 `emit-host.ps1` 的状态、override、时钟及场景调用，`tools/emit-game.ps1` 的 frame 与可选入口；复用已验证的 WGL/键盘生成器。
-- 发布与开发预览要分开：`tools/build-reload.ps1`、`tools/windows/emit-game-loader.ps1` 与 `tools/game-snapshot.ps1` 还绑定旧 DLL 所有权和 BES1。`tools/emit-particles.ps1` 和 `tools/windows/emit-sync-session.ps1` 也依赖旧生成值，不在此切片。正式 MSI 必须验证 EXE/DLL 同版本的安装、升级、卸载、资源与签名；旧快照必须原样读写或提供经过验证的正式迁移。
+- 发布与开发预览要分开：`tools/build-reload.ps1`、`tools/windows/emit-game-loader.ps1` 与 `tools/game-snapshot.ps1` 还绑定旧 DLL 所有权和 BES1。`tools/emit-particles.ps1` 和 `tools/windows/emit-sync-session.ps1` 也依赖旧生成值；Canvas 测试只替换了通过句柄读取粒子列表的胶合，没有改消费者的世界投影、更新和同步实现。正式 MSI 必须验证 EXE/DLL 同版本的安装、升级、卸载、资源与签名；旧快照必须原样读写或提供经过验证的正式迁移。
 - 现有 player 的资源打包、WGL/D3D12 接入、可见窗口生命周期、签名验证、实际 EXE/MSI 与真实游戏回放仍归 BlackEngine。这个原型不替代它们，也不验证 Hub、Editor、其他平台或移动设备。

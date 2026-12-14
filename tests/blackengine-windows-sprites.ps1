@@ -3,13 +3,16 @@
 param(
     [Parameter(Mandatory)][string] $BlackEngine,
     [string] $Wang = './target/debug/wang.exe',
-    [string] $Embed = './target/debug/wang_embed.dll'
+    [string] $Embed = './target/debug/wang_embed.dll',
+    [switch] $Particles,
+    [ValidateRange(16,128)][int] $BurstCount = 48
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Use Windows x64 developer pwsh with the existing MSVC and Node installations.'
 }
+if (!$Particles -and $PSBoundParameters.ContainsKey('BurstCount')) { throw 'BurstCount requires -Particles.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
 Push-Location $root
@@ -43,7 +46,19 @@ try {
     $src = (New-Item -ItemType Directory -Path (Join-Path $stage 'src')).FullName
     $entry = Join-Path $src 'windows_player.wang'
     [IO.File]::WriteAllText($entry, 'fn main() {}')
-    & (Join-Path $consumer 'tools/stage-game.ps1') -Project $project -Stage $stage -Entry $entry -GameplayOnly
+    if ($Particles) {
+        $assets = (New-Item -ItemType Directory -Path (Join-Path $project 'assets')).FullName
+        # The official test-player-particles settings, with only a bounded
+        # configurable count. These opt in to the actual production emitter.
+        [ordered]@{format='blackengine.particles/1';enabled=$true;canvas=$true;
+            seed=233;count=$BurstCount;life=48;interval=24;x=0;y=1000;z=0;rgb='FFB84D'} |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $assets 'particles.json') -Encoding utf8NoBOM
+        $particlesSrc = (New-Item -ItemType Directory -Path (Join-Path $src 'particles')).FullName
+        foreach ($file in 'player_emitter.wang','vfx.wang') {
+            Copy-Item -LiteralPath (Join-Path $consumer "src/particles/$file") -Destination $particlesSrc
+        }
+    }
+    & (Join-Path $consumer 'tools/stage-game.ps1') -Project $project -Stage $stage -Entry $entry -GameplayOnly:(!$Particles)
     & $cli build-lib $entry -o (Join-Path $output 'sprites.wanglib')
     # Resolve the default texture used by this exact official template, not
     # assets in a mutable Demo2D working checkout.
@@ -69,6 +84,14 @@ try {
 #include <string>
 #include <vector>
 '@ + [Environment]::NewLine)
+    if ($Particles) {
+        # Exact established draw packet from emit-particles.ps1, also used
+        # by BlackEngine's independent renderer checks. No legacy WValue glue.
+        Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value @'
+#define BE_PARTICLES 1
+struct BeParticleBatch { unsigned count=0; bool canvas=false; float data[4096*8]; };
+'@
+    }
     & (Join-Path $consumer 'tools/windows/emit-log.ps1') -Unit $unit
     & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit -Sprites
     $keys = & (Join-Path $consumer 'tools/keyboard-map.ps1') -Map $null -Sprites

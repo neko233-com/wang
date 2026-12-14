@@ -1,0 +1,7 @@
+# Verification
+
+NEKO233 Windows x64, MSVC 14.44, new independent Wang detached base `2838fdb` with existing locally built matching Wang CLI/DLL. Consumer `e327269880170ce1f89eb864b68b651c4beb895f`, pinned local Demo2D `f60e3906d08d3048f8e6c15f2a6c6b5b81b81edd`. Command: `pwsh -NoProfile -File tests/blackengine-windows-sprites.ps1 -BlackEngine <trusted-local-checkout> -Wang <matching-cli> -Embed <matching-dll> -Particles`. No consumer checkout was modified. The original stage produced a seven-module source archive; test launched hidden with only EXE and DLL in the run directory. A first native prototype put multiple 128 KiB billboards on the default Windows stack and was rejected by stack overflow; using bounded heap-owned draw packets resolved this scratch glue issue without changing compiler or process limits.
+
+NVIDIA RTX 5070 Ti / GL 4.6, 960x540. Default 48/48/24 emitter (burst count/life/interval): ticks 8/32/56 returned 48/96/96 live rows and the original Windows expected hashes 2065112692/1725715469/1977179764. Pixels with at least one RGB channel changing by more than 4: 1823/1764/1894; validated RGB tint and first burst position against the stock envelope. A fresh emitter matched first rows, hash and BGRA, and empty overlay restored every background byte. Exit 0. Non-default configurable counts were not qualified in this run.
+
+No World particle path, D3D12 particles, updates/signature, snapshots, packaging, installer, visible window, external downloads, throughput or other platforms were exercised.
