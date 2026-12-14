@@ -1,5 +1,6 @@
-//! One checked signed range, no alternate Task or mutable spill. The
-//! scheduler owns the repeat budget; the compiled body owns induction.
+//! One checked signed range, no alternate Task. The scheduler owns the
+//! repeat budget; the compiled body owns induction and checked stores.
+mod writeback;
 use super::*;
 use wang_core::{ir::ResumeRegion, types::IntTy};
 
@@ -16,15 +17,50 @@ pub(super) fn targets(
     let [first, step, last] = plan.sites.as_slice() else {
         return Err("invalid counted Unit site count".into());
     };
-    let [counter, start, held, outer] = plan.spills.as_slice() else {
+    let [counter, start, ..] = plan.spills.as_slice() else {
         return Err("invalid counted Unit spill count".into());
     };
     let range = plan.counted_loop.as_ref().ok_or("missing Unit range")?;
-    let (ordinal, iteration_len, permit) = match range.break_at {
-        None => (5, 4, 0),
-        Some(3) => (4, 5, GUARDED_BREAK),
+    let (ordinal, iteration_len, writer) = match range.break_at {
+        None => (5, 4, writeback::Writer::None),
+        Some(3) => (4, 5, writeback::Writer::None),
+        Some(5) => (5, 7, writeback::Writer::I32),
+        Some(7) => (4, 10, writeback::Writer::U8),
         _ => return Err("unproved Unit break site".into()),
     };
+    let permit = if range.break_at.is_some() {
+        GUARDED_BREAK
+    } else {
+        0
+    };
+    // Three Task captures are only legal for the explicit signed writer,
+    // not a new general-purpose capture shape.
+    let captures = match (
+        writer,
+        plan.slots.as_slice(),
+        worker.params.as_slice(),
+        plan.spills.as_slice(),
+    ) {
+        (writeback::Writer::I32, [Task, Task, Task], [_, _, _], [_, _, _]) => {
+            UNIT_FLAG | (1_i64 << EXTRA_SHIFT)
+        }
+        (
+            writeback::Writer::None | writeback::Writer::U8,
+            [Task, Task, Task, RetainedArc],
+            [_, _, _, (_, Type::Arc(t))],
+            [_, _, held, outer],
+        ) if **t == Type::Int(IntTy::I64)
+            && held.ty == worker.params[3].1
+            && (writer != writeback::Writer::None
+                || (outer.binding == counter.binding && outer.ty == Type::Int(IntTy::I64))) =>
+        {
+            capture_marker(&plan.slots)?
+        }
+        _ => return Err("invalid counted Unit captures or owner".into()),
+    };
+    let live = (1_i64 << plan.spills.len()) - 1;
+    let exit = live & !1;
+    let update = writer.mask();
     // UnitAwait::matches has rechecked the checked expressions. Also bind
     // the private permission to the actual lowered range and break target.
     let body = executable_body(p, worker)
@@ -43,8 +79,6 @@ pub(super) fn targets(
         || !p.functions.get(&worker.key).is_some_and(|f| {
             f.module == worker.module && f.name == worker.name && f.params == worker.params
         })
-        || !matches!(worker.params.as_slice(), [_, _, _, (_, Type::Arc(t))] if **t == Type::Int(IntTy::I64))
-        || plan.slots != [Task, Task, Task, RetainedArc]
         || plan.deadline_start.is_some()
         || plan.child_start.is_some()
         || range.initializer != first.pc
@@ -54,17 +88,15 @@ pub(super) fn targets(
         || !matches!(bounds.start.kind, ExprKind::Int(0))
         || !matches!(bounds.end.kind, ExprKind::Int(n) if n == range.trips)
         || binding != &counter.binding
-        || binding != &outer.binding
         || counter.ty != Type::Int(IntTy::I32)
         || start.ty != Type::Bool
-        || held.ty != worker.params[3].1
-        || outer.ty != Type::Int(IntTy::I64)
         || iteration.instructions.len() != iteration_len
+        || !writer.matches(plan, iteration)
         || range
             .break_at
             .is_some_and(|at| step.loop_break_target(body, at) != Some(*id))
         || plan.spills.iter().enumerate().any(|(i, s)| {
-            s.mutable
+            s.mutable != (update == 1 << i)
                 || s.region
                     != if i == 0 {
                         step.region
@@ -93,10 +125,10 @@ pub(super) fn targets(
             || site.edge != edges[i]
             || site.region.depth() != usize::from(i == 1)
             || site.instructions(body).map(|ops| ops.len()) != Some([ordinal, iteration_len, 4][i])
-            || site.incoming_mask != [0, 15, 14][i]
-            || site.outgoing_mask != [15, 14, 14][i]
-            || site.new_spill_mask != [15, 0, 0][i]
-            || site.writeback_mask != 0
+            || site.incoming_mask != [0, live, exit][i]
+            || site.outgoing_mask != [live, exit, exit][i]
+            || site.new_spill_mask != [live, 0, 0][i]
+            || site.writeback_mask != [0, update, 0][i]
             || proof.await_id != site.await_id
             || !matches!(worker.params.get(i),Some((name,Type::Task)) if name==&proof.binding)
         {
@@ -107,7 +139,7 @@ pub(super) fn targets(
     if plan.packed_targets() != route || plan.packed_edges() != 0x602 {
         return Err("invalid counted Unit selector or edges".into());
     }
-    Ok(route | capture_marker(&plan.slots)? | permit)
+    Ok(route | captures | permit | writer.marker())
 }
 
 #[cfg(all(
