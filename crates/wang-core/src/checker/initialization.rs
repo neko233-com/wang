@@ -2,7 +2,6 @@
 //! own initializer has finished. Follow resolved synchronous Wang calls only;
 //! indirect/host effects and detached bodies are not inferred here.
 
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
@@ -29,12 +28,6 @@ pub(super) fn requires_initializer(ty: &Type) -> bool {
     )
 }
 
-// Mirrors today's VM and native initializer schedule. Module discovery IDs
-// are not stable source identities or a language-level import-order promise.
-fn schedule_key(global: &GlobalDef) -> (Reverse<usize>, u32) {
-    (Reverse(global.module), global.span.start)
-}
-
 pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     if !project
         .globals
@@ -43,19 +36,18 @@ pub(super) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     {
         return vec![];
     }
-    let mut globals: Vec<_> = project.globals.values().collect();
-    globals.sort_by(|a, b| {
-        schedule_key(a)
-            .cmp(&schedule_key(b))
-            .then_with(|| a.key.cmp(&b.key))
-    });
+    let ranks: HashMap<_, _> = project
+        .globals_in_initialization_order()
+        .enumerate()
+        .map(|(rank, global)| (global.key.as_str(), rank))
+        .collect();
     let mut diagnostics = Vec::new();
     let mut functions = HashMap::new();
-    for global in globals {
+    for (rank, global) in project.globals_in_initialization_order().enumerate() {
         let Some(init) = &global.init else { continue };
         let mut scan = Scan::new(project);
         scan.expr(init);
-        let blocked = |read: &&Read<'_>| schedule_key(read.global) >= schedule_key(global);
+        let blocked = |read: &&Read<'_>| ranks[read.global.key.as_str()] >= rank;
         let mut failure = scan
             .facts
             .reads

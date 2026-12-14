@@ -509,8 +509,8 @@ impl<H: Host> Vm<H> {
             }
             dropped = migration.dropped;
         }
-        for (key, global) in &project.globals {
-            globals.entry(key.clone()).or_insert_with(|| default_value(&global.ty));
+        for global in project.globals_in_initialization_order() {
+            globals.entry(global.key.clone()).or_insert_with(|| default_value(&global.ty));
         }
 
         let old_project = self.project.replace(project.clone());
@@ -520,13 +520,7 @@ impl<H: Host> Vm<H> {
         let old_coroutines = std::mem::take(&mut self.coroutines);
         self.initializing = true;
 
-        let mut init_globals: Vec<_> = project.globals.values().cloned().collect();
-        init_globals.sort_by(|a, b| {
-            b.module
-                .cmp(&a.module)
-                .then_with(|| a.span.start.cmp(&b.span.start))
-        });
-        for global in init_globals {
+        for global in project.globals_in_initialization_order() {
             if preserved_keys.contains(&global.key) {
                 continue;
             }

@@ -66,42 +66,52 @@ fn main() {}
 }
 
 #[test]
-fn import_diamond_respects_the_project_loader_schedule_without_claiming_topology() {
-    let loader = |first: &str, second: &str| {
+fn required_and_scalar_dependencies_are_ready_in_both_diamond_orders() {
+    for (first, second) in [("left", "right"), ("right", "left")] {
         let entry = format!(
-            "import \"{first}.wang\" as {first};              import \"{second}.wang\" as {second};              fn main() {{ Io.Println(right.observed_size()); }}"
+            r#"
+import "{first}.wang" as {first};
+import "{second}.wang" as {second};
+fn main() {{
+    Io.Println(right.observed_size());
+    Io.Println(right.observed_scalar());
+}}
+"#
         );
-        build_sources(
+        let program = build_sources(
             "main.wang",
             &[
                 ("main.wang".into(), entry),
                 (
                     "shared.wang".into(),
-                    "pub let backing: memview = b\"wang\".View();                      pub fn size() -> int32 { return backing.Len(); }"
-                        .into(),
+                    r#"
+pub let backing: memview = b"wang".View();
+pub let scalar: int = 7;
+pub fn size() -> int32 { return backing.Len(); }
+"#
+                    .into(),
                 ),
-                (
-                    "left.wang".into(),
-                    "import \"shared.wang\" as shared; pub fn alive() -> bool { return true; }"
-                        .into(),
-                ),
+                ("left.wang".into(), r#"import "shared.wang";"#.into()),
                 (
                     "right.wang".into(),
-                    "import \"shared.wang\" as shared;                      let observed: int32 = peek();                      fn peek() -> int32 { return shared.size(); }                      pub fn observed_size() -> int32 { return observed; }"
-                        .into(),
+                    r#"
+import "shared.wang";
+let observed: int32 = peek();
+let prior: int = shared.scalar;
+fn peek() -> int32 { return shared.size(); }
+pub fn observed_size() -> int32 { return observed; }
+pub fn observed_scalar() -> int { return prior; }
+"#
+                    .into(),
                 ),
             ],
         )
-    };
-    let issues = loader("left", "right").unwrap_err();
-    let issue = &issues[0];
-    assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_ORDER"));
-    assert!(issue.file.as_ref().unwrap().path.ends_with("right.wang"));
-    assert!(issue.notes.iter().any(|note| note.contains("shared.wang")));
-    let mut vm = Vm::new(BufferHost::new());
-    vm.load(loader("right", "left").unwrap(), false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().take_out(), "4\n");
+        .unwrap();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(program, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().take_out(), "4\n7\n");
+    }
 }
 
 #[test]

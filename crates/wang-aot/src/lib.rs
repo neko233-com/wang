@@ -1160,9 +1160,9 @@ impl<'a> AotCompiler<'a> {
 
     fn init_globals(&mut self, builder: &mut FunctionBuilder) -> Result<(), String> {
         if self.global_slots.is_empty() { return Ok(()); }
-        let mut defs: Vec<_> = self.program.globals.values()
+        // Pruning removes slots from the full checked order; it cannot reorder kept modules.
+        let defs: Vec<_> = self.program.globals_in_initialization_order()
             .filter(|g| self.global_slots.contains_key(&g.key)).collect();
-        defs.sort_by_key(|g| (std::cmp::Reverse(g.module), g.span.start));
         let mut state = FnState::new();
         // Reset before evaluating initializers: an earlier initializer can read
         // the default of a later declaration, including in subsequent tests.

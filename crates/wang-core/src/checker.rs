@@ -1,5 +1,6 @@
 mod extensions;
 mod initialization;
+mod initialization_order;
 mod patterns;
 
 use std::collections::HashMap;
@@ -437,6 +438,7 @@ pub struct CheckedProject {
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
     pub globals: HashMap<String, GlobalDef>,
+    global_initialization_keys: Vec<String>,
     pub reflection: Reflection,
 }
 
@@ -444,6 +446,11 @@ impl CheckedProject {
     /// Checked free-function frames that can receive a scoped Panic return.
     pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
         self.fallible_task_functions.contains(key)
+    }
+
+    /// The full checked order, before optional native pruning or VM hot-slot preservation.
+    pub fn globals_in_initialization_order(&self) -> impl Iterator<Item = &GlobalDef> {
+        self.global_initialization_keys.iter().map(|key| &self.globals[key])
     }
 
     /// Capabilities carried in an archive and enforced again at VM load.
@@ -1427,6 +1434,9 @@ impl Checker {
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),
             globals: self.globals.clone(),
+            global_initialization_keys: initialization_order::global_keys(
+                &self.modules, self.entry, &self.globals,
+            ),
             reflection,
         }
     }
