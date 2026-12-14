@@ -15,6 +15,9 @@ mod invocation_packets;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod case_domains;
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod linked_case_domains;
+
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
 use std::path::Path;
