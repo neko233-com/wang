@@ -75,6 +75,7 @@ int run_sprite_player() {
         BePresentation presenter(window.get(), true);
         const unsigned texture = presenter.texture(512, 512, 1, atlas.bytes + 12);
         require(texture && presenter.bind(0, texture, nullptr), "upload original atlas to sprite renderer");
+        unsigned swap_successes = 0;
 #ifdef BE_PARTICLES
         const auto render_overlay = [&](const SpriteBatch& batch, const BeParticleBatch& fx) {
 #else
@@ -84,12 +85,18 @@ int run_sprite_player() {
             constants[94] = static_cast<float>(width);
             constants[95] = static_cast<float>(height);
             std::vector<BYTE> pixels(width * height * 4);
-            require(presenter.draw(width, height, texture, 0, static_cast<int>(batch.size() / 8),
-                                   constants.data(), batch.data(), pixels.data()
+            const bool swap_ok = presenter.draw(width, height, texture, 0, static_cast<int>(batch.size() / 8),
+                                                constants.data(), batch.data(), pixels.data()
 #ifdef BE_PARTICLES
-                                   ,fx
+                                                ,fx
 #endif
-                                   ), "render actual sprite batch");
+                                                );
+            swap_successes += swap_ok ? 1 : 0;
+#ifndef WANG_BE_D3D12
+            require(swap_ok, "WGL sprite swap failed");
+#endif
+            // An occluded DXGI window can produce a valid GPU readback without
+            // a successful swap. The BGRA proof and visibility check are separate.
             require(!IsWindowVisible(window.get()), "sprite surface became visible");
             return pixels;
         };
@@ -147,11 +154,17 @@ int run_sprite_player() {
 #endif
         presenter.dropTexture(texture);
         status(wang_embed_value_release(vm, session), WANG_OK, "release sprite session");
-        std::cout << "BlackEngine pinned Demo2D WGL sprites: instances=" << base_batch.size() / 8
+#ifdef WANG_BE_D3D12
+        constexpr char renderer[] = "D3D12";
+#else
+        constexpr char renderer[] = "WGL";
+#endif
+        std::cout << "BlackEngine pinned Demo2D " << renderer << " sprites: instances=" << base_batch.size() / 8
                   << '/' << right_batch.size() / 8 << '/' << left_batch.size() / 8
                   << ", right x=" << right[4] << ", left x=" << left[4]
                   << ", signed width and fractional alpha, move pixels=" << move_delta
-                  << ", turn pixels=" << turn_delta << ", reset matched batch and BGRA bytes\n";
+                  << ", turn pixels=" << turn_delta << ", reset matched batch and BGRA bytes"
+                  << ", swap successes=" << swap_successes << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

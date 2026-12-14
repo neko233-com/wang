@@ -5,7 +5,8 @@ param(
     [string] $Wang = './target/debug/wang.exe',
     [string] $Embed = './target/debug/wang_embed.dll',
     [switch] $Particles,
-    [ValidateRange(16,128)][int] $BurstCount = 48
+    [ValidateRange(16,128)][int] $BurstCount = 48,
+    [switch] $D3D12
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -13,6 +14,7 @@ if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::Process
     throw 'Use Windows x64 developer pwsh with the existing MSVC and Node installations.'
 }
 if (!$Particles -and $PSBoundParameters.ContainsKey('BurstCount')) { throw 'BurstCount requires -Particles.' }
+if ($D3D12 -and $Particles) { throw 'This D3D12 probe covers only the stock sprite pass; use WGL for -Particles.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
 Push-Location $root
@@ -93,18 +95,29 @@ struct BeParticleBatch { unsigned count=0; bool canvas=false; float data[4096*8]
 '@
     }
     & (Join-Path $consumer 'tools/windows/emit-log.ps1') -Unit $unit
-    & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit -Sprites
+    if ($D3D12) {
+        Add-Content -LiteralPath $unit -Encoding ascii -Value '#define WANG_BE_D3D12 1'
+        & (Join-Path $consumer 'tools/windows/emit-d3d12.ps1') -Unit $unit
+        & (Join-Path $consumer 'tools/windows/emit-recovery.ps1') -Unit $unit
+    }
+    else {
+        & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit -Sprites
+        Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value 'using BePresentation = BeWGL;'
+    }
     $keys = & (Join-Path $consumer 'tools/keyboard-map.ps1') -Map $null -Sprites
     & (Join-Path $consumer 'tools/windows/emit-keyboard.ps1') -Unit $unit -KeyboardMap $keys -Sprites
-    Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value @'
-using BePresentation = BeWGL;
-#include "blackengine-windows-embed.cpp"
-'@
+    Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#include "blackengine-windows-embed.cpp"'
     $runDir = (New-Item -ItemType Directory -Path (Join-Path $output 'isolated-run')).FullName
     $exe = Join-Path $runDir 'BlackEngineEmbedSprites.exe'
     Push-Location -LiteralPath $output
     try {
-        @('301 RCDATA "sprites.betex"','311 RCDATA "sprites.wanglib"') | Set-Content -LiteralPath player.rc -Encoding ascii
+        $resources = @('301 RCDATA "sprites.betex"','311 RCDATA "sprites.wanglib"')
+        if ($D3D12) {
+            $fxc = (Get-Command fxc.exe -CommandType Application).Source
+            & (Join-Path $consumer 'tools/windows/emit-hlsl.ps1') -Directory $output -Fxc $fxc -Sprites
+            $resources += '305 RCDATA "vertex.cso"','306 RCDATA "pixel.cso"'
+        }
+        $resources | Set-Content -LiteralPath player.rc -Encoding ascii
         & rc.exe /nologo /fo player.res player.rc
         & cl.exe /nologo /std:c++17 /EHsc /W3 "/I$(Join-Path $root 'examples/embed')" "/I$PSScriptRoot" "/Fo$(Join-Path $output 'host.obj')" "/Fe$exe" $unit $imports player.res /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
     }

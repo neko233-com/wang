@@ -49,7 +49,13 @@ NEKO233 / RTX 5070 Ti / FL 12_0：320×320 隐藏回读，走动与拾取分别�
 
 `pwsh -NoProfile -File tests/blackengine-windows-sprites.ps1 -BlackEngine <已授权的本机检出目录>` 从模板目录的本机 Git 锁定对象读取 Demo2D，而不是读取子模块当前工作树。运行原模板的 `prepare.ps1` / `prepare-hit.ps1` 和 `stage-game.ps1 -GameplayOnly`，用原 `sprites.wang.in` 提供 `project_sprites`，再把默认官方 sprites atlas 做成 512×512 BTX1。独立 EXE 从自己的 PE 资源装入玩法与图集，仍使用原 Embed API 和原 `emit-wgl.ps1 -Sprites` / 键盘映射，不访问独立消费者的 build 目录。
 
-GPU 接收每实例 8 个值（中心 x/y、有符号宽度/高度、图集 tile、RGB24、opacity、角度）。先对实际序列验证数量、有限性与逐字段范围，再拷贝到宿主自有 float32 缓冲。NEKO233 的 RTX 5070 Ti 从隐藏 320×240 窗口回读：起始/右移/左移分别为 97/76/79 条真实实例，主角 x 从 64 到 82.4 再到 76.2667，真实左向元组使用负宽度并且批次包含分数 alpha；右移改变 51,558 个像素，左移改变 26,448 个，R 后批次数值一致、BGRA 逐字节恢复。未单独制造非零角度，没有宣称吞吐、粒子或 2D D3D12 结果；测试位置与全屏实际玩家验收仍分开。
+GPU 接收每实例 8 个值（中心 x/y、有符号宽度/高度、图集 tile、RGB24、opacity、角度）。先对实际序列验证数量、有限性与逐字段范围，再拷贝到宿主自有 float32 缓冲。NEKO233 的 RTX 5070 Ti 从隐藏 320×240 窗口回读：起始/右移/左移分别为 97/76/79 条真实实例，主角 x 从 64 到 82.4 再到 76.2667，真实左向元组使用负宽度并且批次包含分数 alpha；右移改变 51,558 个像素，左移改变 26,448 个，R 后批次数值一致、BGRA 逐字节恢复。没有制造非零角度或宣称吞吐；全屏实际玩家验收仍分开。
+
+### 同一锁定精灵项目的 D3D12 硬件回读
+
+给 `blackengine-windows-sprites.ps1` 加 `-D3D12`（本机 Windows SDK x64 `fxc.exe` 在 PATH）。原 `emit-hlsl.ps1 -Sprites` 生成真实 DXBC 305/306，原 `BeD3D12` 用两个 float4 的实例数据绘制官方图集。运行使用相同锁定的 Demo2D、真实键盘和 Embed 批次，不使用 WARP 或 WGL 回退。不加参数仍是 WGL；`-D3D12` 探针仅覆盖精灵，不与 `-Particles` 同跑。
+
+NEKO233 / RTX 5070 Ti / FL 12_0 的 320×240 隐藏回读同样观察到 97/76/79 条实例及真实负宽度和分数 alpha。右移与左移改变 51,558/26,448 像素，R 后数值与 D3D12 自身 BGRA 基准完全恢复，4 次交换返回成功，进程退出 0。没有据此宣称可见呈现、WGL/D3D12 整帧等同、设备恢复或正式安装验证。
 
 ## 已通过：真实 Demo2D Canvas 粒子叠加
 

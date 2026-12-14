@@ -217,3 +217,13 @@ The serial Windows Demo3D host MUST keep its live engine and session while prepa
 - **WHEN** the running v1 template rejects a malformed archive, a different-schema archive and a structurally valid candidate restoring the wrong x position
 - **THEN** the old engine and live session still supply the correct checkpoint and next frame
 - **AND** a compatible v2 begins at identical gameplay state and its revised orbit behavior matches the corresponding independent real v1 control at binary64 lane precision
+
+### Requirement: R18-windows-consumer-d3d12-sprites — Pinned Demo2D hardware sprite readback
+
+The optional Windows D3D12 sprite probe MUST consume the pinned project's actual sprite tuples and official atlas through the existing Embed ABI, using the unchanged stock HLSL and D3D12 adapters on local hardware. It MUST remain hidden and MUST NOT fall back to software or WGL.
+
+#### Scenario: Actual keyboard movement changes and restores the D3D12 sprite frame
+
+- **WHEN** the pinned Demo2D game receives right, left and reset events on its hidden window
+- **THEN** validated real sprite tuples include signed facing and fractional alpha, and the stock D3D12 readback changes with gameplay
+- **AND** reset reproduces the original tuple values and the original D3D12 BGRA bytes; neither visible presentation nor cross-renderer equality is claimed
