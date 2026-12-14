@@ -604,10 +604,10 @@ fn cmd_run(
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
-        let mut files = first_build.files.clone();
+        let mut files = first_build.watch_paths.clone();
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
-            files.len()
+            first_build.files.len()
         );
         std::thread::spawn(move || {
             let mut last_snapshot = take_snapshot(&files);
@@ -620,7 +620,7 @@ fn cmd_run(
                 let reload_start = Instant::now();
                 match compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut cache)) {
                     Ok(new_build) => {
-                        files = new_build.files.clone();
+                        files = new_build.watch_paths.clone();
                         let modules = new_build.program.modules.len();
                         Vm::<StdHost>::publish_reload(&slot, new_build.program);
                         eprintln!(
@@ -1110,7 +1110,7 @@ fn collect_watch_files(
 ) -> Option<Vec<PathBuf>> {
     let project = Project::discover(path).ok()?;
     let loaded = wang_core::loader::load_cached(&project, profile, cache).ok()?;
-    Some(loaded.files)
+    Some(loaded.watch_paths)
 }
 
 fn cmd_check(

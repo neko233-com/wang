@@ -127,6 +127,7 @@ commit = "..."
 - `wang get [PATH]`：递归克隆 / 解析依赖并写 `wang.lock`。
 - `wang get --update [PATH]`：把所有 git 依赖刷新到当前 tag/branch tip 后重写 lock。
 - 普通 `wang get` 已存在 lock 时：保留 lock 里钉住的 `commit`，不随 tag / 分支漂移；解析阶段先按 lock commit 检出，重写 lock 时沿用旧 rev。
+- 已存在但损坏、不可读或版本不受支持的锁文件会拒绝构建和 get；不会绕过当前锁定，也不会被 --update 静默覆盖。源码 watch 会观察根工程与已导入依赖的锁文件，包括原来不存在的路径。
 - tag / 分支指向与 lock commit 不一致时：打印 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍以 lock commit 为准；要前进到新 tip 必须显式 `wang get --update`。
 - `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
 

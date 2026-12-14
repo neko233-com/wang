@@ -16,8 +16,10 @@ pub struct LoadedProject {
     pub entry: usize,
     pub root: PathBuf,
     pub manifest: Manifest,
-    /// All files that should be watched for hot reload (sources + manifests).
+    /// Existing source and configuration files participating in the build.
     pub files: Vec<PathBuf>,
+    /// Source watch inputs, including optional configuration not yet present.
+    pub watch_paths: Vec<PathBuf>,
 }
 
 pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
@@ -45,12 +47,16 @@ pub(crate) fn load_inner(
         manifests: HashMap::new(),
         diagnostics: Vec::new(),
         files: Vec::new(),
+        watch_paths: Vec::new(),
         profile,
         cache,
     };
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
+    if let Err(error) = manifest::validate_lock(&root) {
+        return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
+    }
     loader.manifests.insert(root.clone(), project.manifest.clone());
-    loader.watch(project.root.join("wang.toml"));
+    loader.watch_package_inputs(&root);
     let entry = if let Some((source, ast)) = script {
         loader.register_module(&root, &project.manifest, source, ast, false)
     } else {
@@ -74,6 +80,7 @@ pub(crate) fn load_inner(
         root,
         manifest: project.manifest.clone(),
         files: loader.files,
+        watch_paths: loader.watch_paths,
     })
 }
 
@@ -84,15 +91,25 @@ struct Loader<'a> {
     manifests: HashMap<PathBuf, Manifest>,
     diagnostics: Vec<Diagnostic>,
     files: Vec<PathBuf>,
+    watch_paths: Vec<PathBuf>,
     profile: Option<&'a str>,
     cache: Option<&'a mut ParseCache>,
 }
 
 impl<'a> Loader<'a> {
-    fn watch(&mut self, path: PathBuf) {
-        if path.exists() && !self.files.contains(&path) {
-            self.files.push(path);
+    fn watch(&mut self, path: PathBuf, optional: bool) {
+        let exists = path.exists();
+        if exists && !self.files.contains(&path) {
+            self.files.push(path.clone());
         }
+        if (exists || optional) && !self.watch_paths.contains(&path) {
+            self.watch_paths.push(path);
+        }
+    }
+
+    fn watch_package_inputs(&mut self, root: &Path) {
+        self.watch(root.join("wang.toml"), true);
+        self.watch(root.join("wang.lock"), true);
     }
 
     fn load_module(
@@ -164,7 +181,7 @@ impl<'a> Loader<'a> {
         is_dep: bool,
     ) -> Option<usize> {
         let path = source.path.clone();
-        self.watch(path.clone());
+        self.watch(path.clone(), false);
         let id = self.modules.len();
         self.modules.push(ModuleUnit {
             id,
@@ -302,7 +319,7 @@ impl<'a> Loader<'a> {
                                 continue;
                             }
                         };
-                        self.watch(dep_root.join("wang.toml"));
+                        self.watch_package_inputs(&dep_root);
                         let dep_entry = dep_manifest.entry_path(&dep_root);
                         let Some(dep_id) =
                             self.load_module(&dep_root, &dep_manifest, &dep_entry, true)
@@ -344,6 +361,7 @@ impl<'a> Loader<'a> {
             return Ok(manifest.clone());
         }
         let manifest = Manifest::load(&canonical)?;
+        manifest::validate_lock(&canonical)?;
         self.manifests.insert(canonical, manifest.clone());
         Ok(manifest)
     }

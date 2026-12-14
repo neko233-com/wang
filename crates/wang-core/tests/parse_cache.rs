@@ -45,7 +45,7 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        for file in ["main.wang", "value.wang"] {
+        for file in ["main.wang", "value.wang", "wang.lock"] {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -158,4 +158,60 @@ fn entry_limits_and_bad_syntax_do_not_retain_stale_entries() {
         assert!(build_project_cached(&project, None, &mut byte_bounded).is_err());
     }
     assert_eq!(byte_bounded.stats(), ParseStats { hits: 1, misses: 7 });
+}
+
+#[test]
+fn lock_is_a_watch_input_before_it_exists_and_invalidates_a_warm_build() {
+    use wang_core::manifest::resolve_all;
+
+    let fixture = Probe::new();
+    fixture.write("main.wang", "fn main() {}");
+    let project = fixture.project();
+    let mut cache = ParseCache::default();
+    let first = build_project_cached(&project, None, &mut cache).unwrap();
+    assert!(!first.files.iter().any(|path| path.ends_with("wang.lock")));
+    assert!(first
+        .watch_paths
+        .iter()
+        .any(|path| path.ends_with("wang.lock")));
+    assert!(first
+        .watch_paths
+        .iter()
+        .any(|path| path.ends_with("wang.toml")));
+
+    for (text, expected) in [
+        ("version = 999", "unsupported dependency lock version 999"),
+        ("version = [", "invalid dependency lock"),
+    ] {
+        fixture.write("wang.lock", text);
+        let cold = build_project(&project, None).err().unwrap();
+        let warm = build_project_cached(&project, None, &mut cache)
+            .err()
+            .unwrap();
+        for error in [&cold[0], &warm[0]] {
+            assert_eq!(error.code.as_deref(), Some("E_PACKAGE_LOCK"));
+            assert!(error.message.contains(expected), "{:?}", error);
+        }
+        for update in [false, true] {
+            assert!(resolve_all(&project, update)
+                .unwrap_err()
+                .contains(expected));
+            assert_eq!(
+                fs::read_to_string(fixture.0.join("wang.lock")).unwrap(),
+                text
+            );
+        }
+    }
+
+    fixture.write("wang.lock", "version = 1");
+    let recovered = build_project_cached(&project, None, &mut cache).unwrap();
+    assert!(recovered
+        .files
+        .iter()
+        .any(|path| path.ends_with("wang.lock")));
+    assert!(recovered
+        .watch_paths
+        .iter()
+        .any(|path| path.ends_with("wang.lock")));
+    assert_eq!(cache.stats(), ParseStats { hits: 1, misses: 1 });
 }

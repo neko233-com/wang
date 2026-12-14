@@ -121,7 +121,7 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 - 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`refresh_to_tip` 供 `--update` 前进；`loader.rs` 依赖解析走 locked 版本）
 - 约束 1：缓存 HEAD 与 lock commit 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`。
 - 约束 2：拿不到 pin commit 时 MUST 报错并中止，不得回退到 tag 当前指向。
-- 约束 3：`wang.lock` 缺失时按 tag 克隆并重写 lock；当前 lock TOML 损坏时按无 lock 处理（后续应收紧为显式诊断）。
+- 约束 3：`wang.lock` 缺失时按 tag 克隆并重写 lock；已存在但无法读取、损坏或版本不受支持的 lock MUST 明确拒绝，不得按缺失处理。源码 watch MUST 跟踪包根及导入依赖的 lock，包括尚未存在的文件。
 - 约束 4：普通 `wang get`（未带 `--update`）MUST 保留既有 lock 条目的 `commit`，重写 lock 时沿用旧 rev；缓存检出与 lock 记录都不得被漂移后的 tag / 分支头覆盖。
 - 约束 5：`wang get --update` MUST 先 `git fetch --tags origin` 再 detach 到当前 tag/branch tip，并用新 HEAD 重写 lock rev。
 - 约束 6：声明的 tag/branch 指向与 lock commit 不一致时，MUST 打印一条 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍保持 lock commit；仅 `--update` 允许前进。

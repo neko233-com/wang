@@ -347,15 +347,17 @@ pub fn resolve_dependency_locked(
     dep: &Dependency,
     update: bool,
 ) -> Result<PathBuf, String> {
-    let target = resolve_dependency(root, dep)?;
-    let Some(git) = &dep.git else {
-        return Ok(target);
+    let Some(git) = dep.git.as_ref().filter(|_| dep.path.is_none()) else {
+        return resolve_dependency(root, dep);
     };
+    // Reject an unusable lock before touching any Git cache or remote.
+    let lock = load_lock(root)?;
+    let target = resolve_dependency(root, dep)?;
     if update {
         refresh_to_tip(&target, dep.tag.as_deref().or(dep.branch.as_deref()))?;
         return Ok(target);
     }
-    let Some(lock) = load_lock(root) else {
+    let Some(lock) = lock else {
         return Ok(target);
     };
     let Some(commit) = lock
@@ -436,9 +438,28 @@ fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn load_lock(root: &Path) -> Option<LockFile> {
-    let text = std::fs::read_to_string(root.join("wang.lock")).ok()?;
-    toml::from_str(&text).ok()
+const LOCK_VERSION: u32 = 1;
+
+fn load_lock(root: &Path) -> Result<Option<LockFile>, String> {
+    let path = root.join("wang.lock");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("cannot read dependency lock {}: {err}", path.display())),
+    };
+    let lock: LockFile = toml::from_str(&text)
+        .map_err(|err| format!("invalid dependency lock {}: {err}", path.display()))?;
+    if lock.version != LOCK_VERSION {
+        return Err(format!(
+            "unsupported dependency lock version {} in {}; expected {}",
+            lock.version, path.display(), LOCK_VERSION,
+        ));
+    }
+    Ok(Some(lock))
+}
+
+pub(crate) fn validate_lock(root: &Path) -> Result<(), String> {
+    load_lock(root).map(|_| ())
 }
 
 fn git_head(repo: &Path) -> Result<String, String> {
@@ -558,7 +579,7 @@ struct LockPackage {
 /// its pinned `commit` even if the tag has drifted; only `wang get --update`
 /// refreshes revisions to the current tag/branch tip.
 pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, String> {
-    let existing = load_lock(&project.root);
+    let existing = load_lock(&project.root)?;
     let mut visited = HashSet::new();
     let mut packages = Vec::new();
     let mut lock = Vec::new();
@@ -573,7 +594,7 @@ pub fn resolve_all(project: &Project, update: bool) -> Result<Vec<PathBuf>, Stri
     )?;
     if !lock.is_empty() {
         let lock_file = LockFile {
-            version: 1,
+            version: LOCK_VERSION,
             packages: lock,
         };
         let text = toml::to_string_pretty(&lock_file)

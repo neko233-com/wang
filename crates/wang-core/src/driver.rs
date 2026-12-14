@@ -21,6 +21,8 @@ pub struct Build {
     pub pruned_modules: BTreeSet<String>,
     /// Source files and manifests that participate in this build.
     pub files: Vec<PathBuf>,
+    /// Records optional manifests and locks as watch inputs before creation.
+    pub watch_paths: Vec<PathBuf>,
     pub root: PathBuf,
     pub name: String,
     pub single_file: bool,
@@ -94,7 +96,8 @@ fn check_loaded(
     profile: Option<&str>,
     loaded: loader::LoadedProject,
 ) -> Result<Build, Vec<Diagnostic>> {
-    let files = loaded.files.clone();
+    let files = loaded.files;
+    let watch_paths = loaded.watch_paths;
     let root = loaded.root.clone();
     let name = loaded.manifest.package.name.clone();
     let allowed = project.manifest.modules.effective_allow(profile);
@@ -106,6 +109,7 @@ fn check_loaded(
         allowed_modules: allowed_arg.cloned(),
         pruned_modules: pruned,
         files,
+        watch_paths,
         root,
         name,
         single_file: project.single_file,
