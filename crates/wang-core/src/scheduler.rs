@@ -62,7 +62,7 @@ struct Job {
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
     fallible: bool,
-    scope: Option<crate::interp::ScopePermit>,
+    scope: Option<crate::interp::JobPermit>,
 
     ticket: FinishGuard,
 }
@@ -86,6 +86,7 @@ pub(crate) struct ResumeJob {
     // Drop captures before publishing terminal outcome. The ticket remains
     // owned until even the terminal delivery (and its wakeups) has finished.
     captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
+    drain: Option<crate::interp::DrainPermit>,
     program: Arc<CheckedProject>,
     module: usize,
     name: String,
@@ -120,6 +121,7 @@ impl ResumeJob {
     }
 
     fn finish(self: Box<Self>, result: Result<Option<i32>, ()>) {
+        drop(self.drain);
         drop(self.captures);
         drop(self.spills);
         drop(self.targets);
@@ -163,6 +165,7 @@ impl ResumeJob {
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
             vm.load_resume_project(self.program.clone());
+            vm.drain_permit = self.drain.take();
             match delivery {
                 ResumeDelivery::Start => vm.run_resume_start(self.module, &self.name, &self.captures),
                 ResumeDelivery::Ready(value) => vm.run_resume_step(
@@ -205,7 +208,7 @@ impl ResumeJob {
                 let child = self.ticket.0.admit_resume(
                     self.program.clone(), module, name,
                     [Some(SendValue::Int(i64::from(argument))), None, None, None],
-                    std::array::from_fn(|_| None), Some(self.id), None,
+                    std::array::from_fn(|_| None), Some(self.id), None, None,
                 );
                 self.await_produced(child);
             }
@@ -427,9 +430,14 @@ impl Scheduler {
         targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
         parent: Option<i64>,
         awaited: Option<Arc<crate::builtins::TaskSlot>>,
+        drain: Option<crate::interp::DrainPermit>,
     ) -> i64 {
         let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
-        if let Some(frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel) {
+        if let Some(mut frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel) {
+            if let Some(mut permit) = drain {
+                permit.bind_frame(id);
+                frame.drain = Some(permit);
+            }
             if let Some(target) = awaited {
                 crate::builtins::register_resume(target, id, frame);
             } else {
@@ -464,6 +472,7 @@ impl Scheduler {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         Some(Box::new(ResumeJob {
             captures,
+            drain: None,
             program,
             module,
             name,
@@ -543,6 +552,12 @@ impl Scheduler {
         Ok((id, request))
     }
 
+    // The private target parks an ordinary worker until main observes
+    // the announcement. Never enqueue it without a second live worker.
+    pub(crate) fn can_dispatch_drain(&self) -> bool {
+        self.workers.load(Ordering::SeqCst) >= 2
+    }
+
     pub(crate) fn parallelism(&self) -> usize {
         self.parallelism
     }
@@ -580,7 +595,7 @@ impl Scheduler {
         task_id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
-        scope: Option<crate::interp::ScopePermit>,
+        scope: Option<crate::interp::JobPermit>,
     ) -> bool {
         self.submit_job(
             program,
@@ -603,7 +618,7 @@ impl Scheduler {
         cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
         fallible: bool,
-        scope: Option<crate::interp::ScopePermit>,
+        scope: Option<crate::interp::JobPermit>,
     ) -> bool {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -777,10 +792,19 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             vm.set_fallible_task(job.fallible);
             // Only a successfully installed ordinary job may enter a parent.
             // Until its Send commits the permit owns failure notification.
-            vm.scope_permit = job.scope;
+            let mut gated = vm.install_job_permit(job.scope);
+            if gated.as_ref().is_some_and(|guard| {
+                !guard.matches(job.task_id, job.module, &job.name, &job.args)
+            }) {
+                return; // guard closes the missing startup notification
+            }
 
             let args = job.args.into_iter().map(SendValue::into_value).collect();
-            if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
+            let outcome = vm.run_function(job.module, &job.name, args);
+            if outcome.is_ok() {
+                if let Some(guard) = &mut gated { guard.complete(); }
+            }
+            if let Err(diagnostics) = outcome {
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         if diagnostic.code.as_deref() == Some("E_TASK_PANIC") {
@@ -831,6 +855,96 @@ mod resume_tests {
         }
         entered.recv_timeout(TIMEOUT).unwrap();
         release
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_scoped_drain_registers_one_leaf_before_publication_or_unblocks_both_waits() {
+        use crate::builtins::probe_task_registry;
+        use crate::ir::MAX_RESUMABLE_TASKS;
+
+        struct Observer {
+            pool: Arc<Scheduler>,
+            occupied: usize,
+            published: bool,
+            identities: Option<mpsc::Receiver<(i64, i64)>>,
+        }
+        impl crate::Host for Observer {
+            fn print(&mut self, text: &str) {
+                let pool = &self.pool;
+                if text == "dispatch\n" {
+                    assert_eq!(pool.resumable.swap(self.occupied, Ordering::SeqCst), 0);
+                    let (send, rx) = mpsc::channel();
+                    self.identities = Some(rx);
+                    // The target is gated. Observe the real callback at the
+                    // only remaining worker, then resume ordinary dispatch.
+                    let scheduler = pool.clone();
+                    pool.enqueue(Work::Probe(Box::new(move || {
+                        let work = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        let Work::Ordinary(job) = &work else { panic!("missing callback") };
+                        let SendValue::Handle { id, .. } = &job.args[1] else { panic!("missing target") };
+                        send.send((job.task_id.unwrap(), *id)).unwrap();
+                        assert!(scheduler.enqueue(work));
+                    })));
+                    return;
+                }
+                assert_eq!(text, "main-return before scope\n");
+                assert!(!self.published);
+                self.published = true;
+                // One worker is gated. Stop the second after the announcing
+                // body returned: ordinary tickets and the parent frame are gone.
+                let held = hold_worker(pool, None);
+                let (scope, target) = self.identities.as_ref().unwrap().recv_timeout(TIMEOUT).unwrap();
+                if self.occupied == 0 {
+                    assert_eq!(probe_resume(target), (1, false, false));
+                    assert_eq!(probe_scope(scope), (1, true, false));
+                    assert_eq!(probe_task_registry(pool.identity()), (4, 1, 2, 0));
+                    assert_eq!(pool.state.pending.load(Ordering::SeqCst), 2);
+                    assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+                } else {
+                    // A real but capacity-failed leaf has already propagated
+                    // failure to both bodies. Its registration still publishes.
+                    assert_eq!(probe_resume(target), (0, false, false));
+                    assert_eq!(probe_resume(scope), (0, false, true));
+                    assert_eq!(probe_task_registry(pool.identity()), (1, 4, 0, 0));
+                    assert_eq!(pool.state.pending.load(Ordering::SeqCst), 1);
+                }
+                held.send(()).unwrap();
+            }
+            fn eprint(&mut self, text: &str) { panic!("{text}"); }
+            fn now_ms(&mut self) -> i64 { 0 }
+        }
+
+        let source = include_str!("../tests/support/typed_unit_scope_drain.wang.txt")
+            .replacen("Task.LaunchScoped(", "Io.Println(\"dispatch\"); Task.LaunchScoped(", 1);
+        let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+        for occupied in [0, MAX_RESUMABLE_TASKS - 1, MAX_RESUMABLE_TASKS] {
+            let pool = Scheduler::new(2, Arc::default());
+            let mut vm = Vm::new(Observer { pool: pool.clone(), occupied, published: false, identities: None });
+            vm.attach_scheduler(pool.clone());
+            vm.load(project.clone(), false).unwrap();
+            assert!(vm.run_function(project.entry, "drain_scope", vec![]).unwrap_err()
+                .iter().any(|e| e.message.contains("missing checked nested drain entry")));
+            let result = vm.run();
+            let terminal = if occupied == MAX_RESUMABLE_TASKS {
+                assert!(!vm.host().published);
+                let (scope, target) = vm.host().identities.as_ref().unwrap().recv_timeout(TIMEOUT).unwrap();
+                assert_eq!(probe_resume(scope), (0, false, true));
+                assert!(!probe_resume(target).1, "unrelated target was cancelled");
+                assert!(result.unwrap_err().iter()
+                    .any(|e| e.message.contains("channel is closed for receive")));
+                4
+            } else {
+                assert_eq!(result.unwrap(), 0);
+                assert!(vm.host().published);
+                5
+            };
+            assert_eq!(pool.resumable.swap(0, Ordering::SeqCst), occupied);
+            assert_eq!(probe_task_registry(pool.identity()), (0, terminal, 0, 0));
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.workers.load(Ordering::SeqCst), 2);
+        }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
