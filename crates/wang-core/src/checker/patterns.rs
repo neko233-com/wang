@@ -106,8 +106,8 @@ impl Checker {
 
     fn payload_pattern(&mut self, expression: &Expr, key: &str) -> Key {
         let candidate = match &expression.kind {
-            ExprKind::Call { callee, args } if key == crate::ir::TaskOutcomeCase::KEY => {
-                self.outcome_pattern(callee).map(|case| (case, args))
+            ExprKind::Call { callee, args } if crate::ir::TaskOutcomeCase::is_key(key) => {
+                self.outcome_pattern(callee, key).map(|case| (case, args))
             }
             ExprKind::Call { callee, args } => match self.resolve_payload_case(callee) {
                 Some(Ok(case)) => Some((case, args)),
@@ -147,7 +147,7 @@ impl Checker {
             Type::InlineSum(layout) => layout.family().variants().into_iter()
                 .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
                 .map(|variant| variant.pattern_name().into()).collect(),
-            Type::PayloadEnum(key) if key == crate::ir::TaskOutcomeCase::KEY => {
+            Type::PayloadEnum(key) if crate::ir::TaskOutcomeCase::is_key(key) => {
                 crate::ir::TaskOutcomeCase::ALL.into_iter()
                     .filter(|case| !covered.contains(&Key::Payload(case.descriptor(self.current_module).ordinal())))
                     .map(|case| format!("TaskOutcome.{}", case.name())).collect()

@@ -8,7 +8,7 @@ use crate::Span;
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod typed_child;
-pub use typed_child::{AsyncOutput, AsyncStart, ChildStart, TaskOutcomeCase, TYPED_ASYNC_ENABLED};
+pub use typed_child::{AsyncOutput, AsyncStart, ChildStart, TaskOutcomeCase, UnitAwait, TYPED_ASYNC_ENABLED};
 mod async_call;
 pub(crate) use async_call::AsyncResult;
 mod call;
@@ -382,6 +382,7 @@ pub enum Code {
     ToFloat32(Float32Cast),
     AwaitSync,
     AwaitChildI32,
+    AwaitUnit,
     AwaitTaskJoin(TaskJoinForm),
 }
 
@@ -398,6 +399,7 @@ pub enum Inputs<'a> {
     ToFloat32(Float32Cast, &'a Expr),
     AwaitSync(&'a Expr),
     AwaitChildI32(&'a Expr),
+    AwaitUnit(&'a Expr),
     AwaitTaskJoin(TaskJoinOperand<'a>),
 }
 
@@ -431,6 +433,11 @@ impl Compute {
                 && matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY) =>
             {
                 Code::AwaitChildI32
+            }
+            ExprKind::Await(_) if TYPED_ASYNC_ENABLED
+                && matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY) =>
+            {
+                Code::AwaitUnit
             }
             ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
                 .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
@@ -486,6 +493,7 @@ impl Compute {
             }
             (Code::AwaitSync, ExprKind::Await(inner)) => Inputs::AwaitSync(inner),
             (Code::AwaitChildI32, ExprKind::Await(inner)) => Inputs::AwaitChildI32(inner),
+            (Code::AwaitUnit, ExprKind::Await(inner)) => Inputs::AwaitUnit(inner),
             (Code::AwaitTaskJoin(form), ExprKind::Await(inner)) => {
                 Inputs::AwaitTaskJoin(form.bind(inner).ok_or("invalid checked Task join operand")?)
             }
@@ -504,6 +512,7 @@ impl Compute {
             Code::Cast | Code::BooleanToInteger | Code::ToFloat32(_) => "cast",
             Code::AwaitSync => "await.sync",
             Code::AwaitChildI32 => "await.child.int32",
+            Code::AwaitUnit => "await.unit",
             Code::AwaitTaskJoin(_) => "await.task.join.sync",
             Code::Float32Arithmetic(op) => op.opcode(),
             Code::Binary(op) => match op {
