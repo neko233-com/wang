@@ -2,6 +2,45 @@
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::Type;
 
+/// Exact signed result width of a resolved decimal text conversion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignedDecimal {
+    I32,
+    I64,
+}
+
+impl SignedDecimal {
+    pub fn builtin(name: &str) -> Option<Self> {
+        match name {
+            "ParseI32" => Some(Self::I32),
+            "ParseI64" => Some(Self::I64),
+            _ => None,
+        }
+    }
+
+    pub fn method(name: &str) -> Option<Self> {
+        match name {
+            "ToInt" => Some(Self::I32),
+            "ToI64" => Some(Self::I64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn parse(self, text: &str) -> Result<i64, std::num::ParseIntError> {
+        match self {
+            Self::I32 => text.trim().parse::<i32>().map(i64::from),
+            Self::I64 => text.trim().parse::<i64>(),
+        }
+    }
+
+    pub(crate) const fn error_type(self) -> &'static str {
+        match self {
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+        }
+    }
+}
+
 pub struct TextPlan<'a> {
     parts: &'a [StrSeg],
 }

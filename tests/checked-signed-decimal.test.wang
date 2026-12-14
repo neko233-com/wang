@@ -1,0 +1,30 @@
+var reads: int32 = 0;
+
+fn source(text: string) -> string {
+    reads += 1;
+    return text;
+}
+
+@test
+pub fn signed_decimal_boundaries_and_single_evaluation() {
+    let min32: int32 = -2147483648;
+    let max32: int32 = 2147483647;
+    let min64: int64 = -9223372036854775808;
+    let max64: int64 = 9223372036854775807;
+    let whites = "\u{9}\u{A}\u{B}\u{C}\u{D}\u{20}\u{85}\u{A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+    reads = 0;
+    AssertEq(source(whites + "-2147483648" + whites).ToInt(), min32);
+    AssertEq(source("\u{1680}+9223372036854775807\u{3000}").ToI64(), max64);
+    AssertEq(ParseI32(source("\u{202F}+2147483647\u{85}")), max32);
+    AssertEq(ParseI64(source("\u{2009}-9223372036854775808\u{A0}")), min64);
+    AssertEq(reads, 4);
+    AssertEq(ParseI32("+000000000000000000000001"), 1);
+    AssertEq(" -000000 ".ToI64(), 0);
+    AssertEq("\t+0\n".ToInt(), 0);
+    AssertEq(ParseI64("42"), 42);
+    Io.Println(min32);
+    Io.Println(max32);
+    Io.Println(min64);
+    Io.Println(max64);
+    Io.Println(reads);
+}

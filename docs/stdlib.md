@@ -616,12 +616,14 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Trim` | — | `string` | 去除首尾 [Unicode 17.0 White_Space](https://www.unicode.org/Public/17.0.0/ucd/PropList.txt)；保留内部空白、嵌入 NUL 和非空白边界字符，如 U+200B、U+FEFF |
 | `ToUpper` | — | `string` | Unicode 17.0 默认完整大写 |
 | `ToLower` | — | `string` | Unicode 17.0 默认完整小写（含希腊词尾 sigma） |
-| `ToInt` | — | `int32` | 解析为 int32 |
-| `ToI64` | — | `int64` | 解析为 int64 |
+| `ToInt` | — | `int32` | 严格解析有符号十进制 int32 |
+| `ToI64` | — | `int64` | 严格解析有符号十进制 int64 |
 | `ToF64` | — | `float64` | 解析为 float64 |
 | `Replace` | `from: string`, `to: string` | `string` | 替换全部匹配 |
 | `IndexOf` | `needle: string` | `int32` | 子串首个字符下标；未找到返回 `-1` |
 | `AsBytes` | — | `bytes` | 拷贝为字节序列；详见 [`bytes.md`](./bytes.md) |
+
+`ParseI32(text)` 与 `text.ToInt()` 同义，`ParseI64(text)` 与 `text.ToI64()` 同义。只忽略首尾 Unicode White_Space，再接受一个可选的 ASCII `+` / `-` 和至少一位 ASCII 十进制数字。空输入、内嵌空白或 NUL、后缀、进制前缀及溢出均报错，不读取有效前缀后静默返回。允许各自宽度的最小负数。`ToF64` / `ParseF64` 以及任务失败作用域不在此改动范围内。
 
 ## 12.6 `byte[]` 与 `memview`
 

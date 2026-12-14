@@ -31,7 +31,7 @@ pub use task_deadline::{task_delay_ms, DeadlineFailure, MAX_TASK_DELAY_MS};
 mod task_await;
 pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;
-pub use text::{BufferText, TextOperand, TextPlan};
+pub use text::{BufferText, SignedDecimal, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
 pub use constant_call::{
     constant_call, ConstantCallReason, ConstantCallRefusal, ConstantScalar,

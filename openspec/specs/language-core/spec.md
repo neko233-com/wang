@@ -385,3 +385,19 @@ VM and native String.Trim MUST remove only the leading and trailing Unicode 17.0
 
 - **WHEN** a string starts and ends with Unicode White_Space and contains combining scalars or embedded NUL
 - **THEN** VM and Cranelift trim the same boundaries and preserve the exact UTF-8 payload
+
+### Requirement: Strict signed decimal text conversions
+
+String.ToInt/ParseI32 and String.ToI64/ParseI64 MUST evaluate their text
+once, trim only boundary Unicode White_Space, parse an optional ASCII
+sign and a complete nonempty ASCII decimal digit sequence, and check the
+signed width. Invalid input MUST fail instead of returning a prefix,
+zero or a wrapped value. The exact signed minimum MUST be accepted.
+
+#### Scenario: Matching results on sign, width and Unicode boundaries
+- **WHEN** a representable signed decimal is surrounded by Unicode White_Space
+- **THEN** the method and builtin at the same width yield the same signed value in VM and native.
+
+#### Scenario: Invalid suffix, hidden byte and overflow
+- **WHEN** the input has no digits, an invalid suffix, an embedded NUL, or an out-of-range magnitude
+- **THEN** ordinary execution fails with a width-specific parse diagnostic. Float parsing and checked task-failure admission are unchanged.

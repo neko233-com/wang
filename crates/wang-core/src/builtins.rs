@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::Host;
 use crate::interp::{RuntimeError, SendValue, Vm};
-use crate::ir::{AssertionFailure, SimdElement, SimdMemory, SimdOp};
+use crate::ir::{AssertionFailure, SignedDecimal, SimdElement, SimdMemory, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
 use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, MemView, Obj, Value};
@@ -29,6 +29,11 @@ type R<T> = Result<T, RuntimeError>;
 
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
+}
+
+fn signed_decimal(width: SignedDecimal, text: &str, module: usize, span: Span) -> R<Value> {
+    width.parse(text).map(Value::Int)
+        .map_err(|_| err(module, span, format!("cannot parse `{text}` as {}", width.error_type())))
 }
 
 /// Shared channel state. Payloads are converted to `SendValue` so a channel can
@@ -1669,19 +1674,10 @@ pub fn call_builtin<H: Host>(
             }
         }
         "ToString" => Ok(Value::str(arg(&args, 0, module, span)?.display())),
-        "ParseI32" => {
-            let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            s.trim()
-                .parse::<i32>()
-                .map(|v| Value::Int(v as i64))
-                .map_err(|_| err(module, span, format!("cannot parse `{}` as i32", s)))
-        }
-        "ParseI64" => {
-            let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
-            s.trim()
-                .parse::<i64>()
-                .map(Value::Int)
-                .map_err(|_| err(module, span, format!("cannot parse `{}` as i64", s)))
+        "ParseI32" | "ParseI64" => {
+            let width = SignedDecimal::builtin(name).expect("resolved signed decimal builtin");
+            let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            signed_decimal(width, &text, module, span)
         }
         "ParseF64" => {
             let s = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -2897,16 +2893,10 @@ fn call_string_method(
         "Trim" => Ok(Value::str(text.trim())),
         "ToUpper" => Ok(Value::str(crate::unicode_case::uppercase(&text))),
         "ToLower" => Ok(Value::str(crate::unicode_case::lowercase(&text))),
-        "ToInt" => text
-            .trim()
-            .parse::<i32>()
-            .map(|v| Value::Int(v as i64))
-            .map_err(|_| err(module, span, format!("cannot parse `{}` as i32", text))),
-        "ToI64" => text
-            .trim()
-            .parse::<i64>()
-            .map(Value::Int)
-            .map_err(|_| err(module, span, format!("cannot parse `{}` as i64", text))),
+        "ToInt" | "ToI64" => {
+            let width = SignedDecimal::method(name).expect("resolved signed decimal method");
+            signed_decimal(width, &text, module, span)
+        }
         "ToF64" => text
             .trim()
             .parse::<f64>()

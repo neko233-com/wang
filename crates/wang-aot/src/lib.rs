@@ -37,7 +37,7 @@ use wang_core::ir::{
     Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
     Place, SequenceEqualityItem, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement,
-    Store, StoreValue, TextOperand, TextPlan,
+    SignedDecimal, Store, StoreValue, TextOperand, TextPlan,
 };
 use wang_core::types::Type;
 
@@ -597,6 +597,7 @@ struct Runtime {
     str_unicode_case: RuntimeId,
     str_trim: RuntimeId,
     str_split: RuntimeId,
+    str_to_i32: RuntimeId,
     str_to_i64: RuntimeId,
     str_to_f64: RuntimeId,
     panic_str: RuntimeId,
@@ -856,6 +857,7 @@ impl Runtime {
             )?,
             str_trim: declare("wang_str_trim", &[ptr], &[ptr])?,
             str_split: declare("wang_str_split", &[ptr, ptr], &[types::I64])?,
+            str_to_i32: declare("wang_str_to_i32", &[ptr], &[types::I64])?,
             str_to_i64: declare("wang_str_to_i64", &[ptr], &[types::I64])?,
             str_to_f64: declare("wang_str_to_f64", &[ptr], &[types::F64])?,
             panic_str: declare("wang_panic_str", &[ptr], &[])?,
@@ -3859,6 +3861,17 @@ impl<'a> AotCompiler<'a> {
         Ok(builder.ins().symbol_value(self.module.target_config().pointer_type(), global))
     }
 
+    fn signed_decimal(
+        &mut self, builder: &mut FunctionBuilder, width: SignedDecimal, text: Value,
+    ) -> Result<Value, String> {
+        let runtime = match width {
+            SignedDecimal::I32 => self.runtime.str_to_i32,
+            SignedDecimal::I64 => self.runtime.str_to_i64,
+        };
+        self.call_runtime(builder, runtime, &[text])
+            .ok_or_else(|| "AOT signed decimal parser returned no value".into())
+    }
+
     fn string_method(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3903,9 +3916,10 @@ impl<'a> AotCompiler<'a> {
             "Split" => self
                 .call_runtime(builder, self.runtime.str_split, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_split returned no value".to_string()),
-            "ToInt" | "ToI64" => self
-                .call_runtime(builder, self.runtime.str_to_i64, &[receiver])
-                .ok_or_else(|| "AOT str_to_i64 returned no value".to_string()),
+            "ToInt" | "ToI64" => {
+                let width = SignedDecimal::method(name).expect("resolved signed decimal method");
+                self.signed_decimal(builder, width, receiver)
+            }
             "ToF64" => self
                 .call_runtime(builder, self.runtime.str_to_f64, &[receiver])
                 .ok_or_else(|| "AOT str_to_f64 returned no value".to_string()),
@@ -4462,11 +4476,9 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.map_new, &[])
                 .ok_or_else(|| "AOT json.object returned no handle".to_string());
         }
-        if name == "ParseI64" || name == "ParseI32" {
-            let s = self.expr(builder, state, &args[0])?;
-            return self
-                .call_runtime(builder, self.runtime.str_to_i64, &[s])
-                .ok_or_else(|| "AOT parse_i64 returned no value".to_string());
+        if let Some(width) = SignedDecimal::builtin(name) {
+            let text = self.expr(builder, state, &args[0])?;
+            return self.signed_decimal(builder, width, text);
         }
         if name == "ParseF64" {
             let s = self.expr(builder, state, &args[0])?;

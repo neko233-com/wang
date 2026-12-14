@@ -2359,8 +2359,8 @@ int64_t wang_str_case_unicode17(int64_t h, const uint8_t *bytes, int64_t size, i
     return 0;
 }
 
-/* Unicode 17.0 White_Space, matching Rust str::trim. This deliberately
- * does not change the byte-oriented classifier used by number parsers. */
+/* Unicode 17.0 White_Space, matching Rust str::trim. The legacy float
+ * parser still uses its original byte-oriented classifier. */
 static int t_trim_space_width(const char *text, int64_t size) {
     if (size <= 0) return 0;
     const unsigned char *b = (const unsigned char *)text;
@@ -2389,15 +2389,11 @@ static int t_trim_space_width(const char *text, int64_t size) {
     return 0;
 }
 
-int64_t wang_str_trim(int64_t h) {
-    TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0) {
-        return 0;
-    }
+static void t_trim_bounds(const char *text, int64_t len, int64_t *begin, int64_t *end) {
     int64_t l = 0;
-    int64_t r = (int64_t)s->len;
+    int64_t r = len;
     int width;
-    while ((width = t_trim_space_width(s->data + l, r - l)) != 0) {
+    while (l < r && (width = t_trim_space_width(text + l, r - l)) != 0) {
         l += width;
     }
     while (r > l) {
@@ -2405,13 +2401,22 @@ int64_t wang_str_trim(int64_t h) {
         /* All White_Space scalars fit in three bytes. A four-byte
          * scalar or an incomplete sequence cannot match the suffix. */
         while (start > l && r - start < 3 &&
-               ((unsigned char)s->data[start] & 0xc0) == 0x80) {
+               ((unsigned char)text[start] & 0xc0) == 0x80) {
             --start;
         }
-        width = t_trim_space_width(s->data + start, r - start);
+        width = t_trim_space_width(text + start, r - start);
         if (width == 0 || width != r - start) break;
         r = start;
     }
+    *begin = l;
+    *end = r;
+}
+
+int64_t wang_str_trim(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    if (!s) return 0;
+    int64_t l, r;
+    t_trim_bounds(s->data, (int64_t)s->len, &l, &r);
     return (int64_t)(intptr_t)t_wstr_new(s->data + l, r - l);
 }
 
@@ -2451,28 +2456,65 @@ int64_t wang_str_split(int64_t h, int64_t sep) {
     return list;
 }
 
-int64_t wang_str_to_i64(int64_t h) {
-    TWangStr *s = (TWangStr *)(intptr_t)h;
-    if (s == 0 || s->data == 0) {
-        return 0;
+/* Normal process failure; existing native test reporting may return.
+ * Keep the original untrimmed input in the diagnostic, as on the VM.
+ * A small failure message fits on the stack; success never allocates. */
+static int64_t t_decimal_fail(const TWangStr *s, int narrow) {
+    const char prefix[] = "cannot parse `";
+    const char *suffix = narrow ? "` as i32" : "` as i64";
+    const t_u64 prefix_len = sizeof(prefix) - 1;
+    const t_u64 suffix_len = sizeof("` as i32") - 1;
+    if (s && s->data && s->len <= 0x7fffffffffffffffULL - prefix_len - suffix_len) {
+        const t_u64 len = prefix_len + (t_u64)s->len + suffix_len;
+        char storage[256];
+        char *message = len <= sizeof(storage) ? storage : (char *)t_alloc(len);
+        if (message) {
+            t_copy(message, prefix, prefix_len);
+            t_copy(message + prefix_len, s->data, (t_u64)s->len);
+            t_copy(message + prefix_len + s->len, suffix, suffix_len);
+            wang_fail(message, (int64_t)len);
+            if (message != storage) t_free(message);
+            return 0;
+        }
     }
-    int64_t i = 0;
-    int64_t len = (int64_t)s->len;
-    while (i < len && t_is_space(s->data[i])) {
-        ++i;
-    }
-    int neg = 0;
-    if (i < len && (s->data[i] == '-' || s->data[i] == '+')) {
-        neg = s->data[i] == '-';
-        ++i;
-    }
-    int64_t v = 0;
-    while (i < len && s->data[i] >= '0' && s->data[i] <= '9') {
-        v = v * 10 + (s->data[i] - '0');
-        ++i;
-    }
-    return neg ? -v : v;
+    wang_fail(narrow ? "cannot parse text as i32" : "cannot parse text as i64",
+              sizeof("cannot parse text as i32") - 1);
+    return 0;
 }
+
+static int64_t t_decimal_signed(int64_t h, int narrow) {
+    const TWangStr *s = (const TWangStr *)(intptr_t)h;
+    if (!s || !s->data || s->len > 0x7fffffffffffffffULL) return t_decimal_fail(s, narrow);
+
+    int64_t i, end;
+    t_trim_bounds(s->data, (int64_t)s->len, &i, &end);
+    int negative = 0;
+    if (i < end && (s->data[i] == '-' || s->data[i] == '+')) {
+        negative = s->data[i] == '-';
+        ++i;
+    }
+    if (i == end) return t_decimal_fail(s, narrow);
+
+    const uint64_t limit = (narrow ? 0x7fffffffULL : 0x7fffffffffffffffULL) + (uint64_t)negative;
+    const uint64_t cutoff = limit / 10;
+    const uint64_t remainder = limit % 10;
+    uint64_t magnitude = 0;
+    for (; i < end; ++i) {
+        const unsigned char byte = (unsigned char)s->data[i];
+        if (byte < '0' || byte > '9') return t_decimal_fail(s, narrow);
+        const uint64_t digit = (uint64_t)(byte - '0');
+        if (magnitude > cutoff || (magnitude == cutoff && digit > remainder))
+            return t_decimal_fail(s, narrow);
+        magnitude = magnitude * 10 + digit;
+    }
+    if (negative && magnitude == 0x8000000000000000ULL)
+        return -9223372036854775807LL - 1;
+    return negative ? -(int64_t)magnitude : (int64_t)magnitude;
+}
+
+/* Narrow results are sign-extended in the existing scalar carrier. */
+int64_t wang_str_to_i32(int64_t h) { return t_decimal_signed(h, 1); }
+int64_t wang_str_to_i64(int64_t h) { return t_decimal_signed(h, 0); }
 
 double wang_str_to_f64(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
