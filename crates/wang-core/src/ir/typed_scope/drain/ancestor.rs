@@ -388,10 +388,10 @@ impl Tail {
                 {
                     return None;
                 }
-                let [yes] = if_true.instructions.as_slice() else {
+                let [yes] = &if_true.instructions[..] else {
                     return None;
                 };
-                let [no] = if_false.instructions.as_slice() else {
+                let [no] = &if_false.instructions[..] else {
                     return None;
                 };
                 let out = &worker.params[2].0;
