@@ -17,6 +17,7 @@ wang-aot = { path = "../wang-aot" }
 object.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 toml.workspace = true
 toml_edit.workspace = true
 clap.workspace = true

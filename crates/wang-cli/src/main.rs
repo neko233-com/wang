@@ -25,6 +25,7 @@ mod run_diagnostics;
 mod test_list;
 mod retention;
 mod script;
+mod workspace_output;
 
 #[derive(Parser)]
 #[command(
@@ -1548,8 +1549,22 @@ fn cmd_build(
     if !all {
         return cmd_build_one(path, target, out, mode, plugins, module_profile);
     }
-    run_workspace(path, |member, _| {
-        cmd_build_one(&member.root, target, out, mode, plugins, module_profile)
+    let Some(workspace) = wang_core::project::discover(path)? else {
+        let project = Project::discover(path)?;
+        return cmd_build_one(&project.root, target, out, mode, plugins, module_profile);
+    };
+    let outputs = match out {
+        Some(dir) if workspace.members.len() > 1 => workspace_output::plan(&workspace, dir)?,
+        _ => Default::default(),
+    };
+    run_workspace_members(&workspace, |member, _| {
+        let member_out = outputs.get(&member.root).map(PathBuf::as_path);
+        if let Some(dir) = member_out {
+            let rel = member.root.strip_prefix(&workspace.root).unwrap_or(&member.root);
+            let rel = if rel.as_os_str().is_empty() { Path::new(".") } else { rel };
+            println!("member output ({}): {}", rel.display(), dir.display());
+        }
+        cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile)
     })
 }
 
@@ -1689,6 +1704,13 @@ fn run_workspace(
         let project = Project::discover(path)?;
         return op(&project, None);
     };
+    run_workspace_members(&workspace, op)
+}
+
+fn run_workspace_members(
+    workspace: &wang_core::project::Workspace,
+    op: impl Fn(&Project, Option<&BTreeSet<PathBuf>>) -> Result<(), String>,
+) -> Result<(), String> {
     if workspace.members.is_empty() {
         println!("workspace: no members found in {}", workspace.root.display());
         return Ok(());

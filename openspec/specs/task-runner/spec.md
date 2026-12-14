@@ -130,6 +130,12 @@ cmds = ["./tools/gen.sh"]
 - **THEN** workspace VM tests, native tests and group listing MUST stop the outer test walk at the nested member root and handle the nested member separately
 - **AND** an empty outer selection in strict mode MUST NOT succeed on the nested member's tests; the nested member still runs
 
+#### Scenario: Shared workspace build output keeps member artifacts independent
+- **WHEN** `wang build --all -o <dir>` selects more than one workspace member, including members with the same package name
+- **THEN** build artifacts and pack metadata for each member MUST go to its own deterministic subdirectory, using its canonical workspace-relative path rather than its package name; the workspace root member uses a distinct reserved slot
+- **AND** an invalid or colliding output mapping MUST fail before any member hook runs or any output is written; the CLI prints each chosen member output directory
+- **AND** without `-o`, with only one workspace member, or without a workspace, the existing output behavior remains unchanged.
+
 **R7-workspace 约束与验证依据**
 
 - 依据：`crates/wang-core/src/project.rs::discover` / `load_file` / `collect_projects`；CLI 包装在 `crates/wang-cli/src/main.rs::run_workspace`。

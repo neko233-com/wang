@@ -1233,6 +1233,7 @@ dependencies = [
  "object",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
  "toml_edit",
  "wang-aot",
