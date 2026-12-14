@@ -96,6 +96,11 @@ fn own(ty: &Type) -> bool {
 impl Scan<'_> {
     fn function(&mut self, f: &FnDef, entry: bool) -> Result<(), String> {
         self.entry = entry;
+        if entry && self.unit.is_some_and(|(_, plan)| plan.child_start.is_some()
+            && !plan.child_sites().map(|child| child.await_id).eq(self.resume_sites.iter().copied()))
+        {
+            return Err("the failure root must cover the ordered child deliveries".into());
+        }
         if f.is_extern
             || (f.is_async && !(entry && !self.resume_sites.is_empty()))
             || !f.type_params.is_empty()
@@ -190,13 +195,22 @@ impl Scan<'_> {
 
     fn expr(&mut self, e: &Expr, local: bool) -> Result<(), String> {
         if self.resume_sites.contains(&e.id) {
+            if let Some((_, plan)) = self.unit.filter(|(_, p)| p.child_start.is_some()) {
+                if !self.entry || !plan.child_sites().any(|child| {
+                    child.await_id == e.id && matches!(&e.kind, ExprKind::Await(arg)
+                        if arg.id == child.await_operand()
+                            && matches!(&arg.kind, ExprKind::Ident(name) if name == &child.binding))
+                }) {
+                    return Err("a delivery must belong to the exact checked child operand".into());
+                }
+            }
             return Ok(()); // checked Task join is supplied by the scheduler, never called
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
         if let Some((_, plan)) = self.unit {
-            if let Some(child) = &plan.child_start {
-                if self.entry && e.id == child.producer {
+            if plan.child_start.is_some() {
+                if let Some(child) = plan.child_sites().find(|child| self.entry && e.id == child.producer) {
                     // Only this exact asynchronous edge has its own checked
                     // producer frame. The argument is still caller code.
                     let argument = child.checked_argument(self.project, e)
@@ -204,7 +218,7 @@ impl Scan<'_> {
                     return self.expr(argument, false);
                 }
                 if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY)
-                    && (!self.entry || child.subject_id() != e.id)
+                    && (!self.entry || !plan.child_sites().any(|child| child.subject_id() == e.id))
                 {
                     return Err("a child delivery cannot escape its terminal match".into());
                 }
@@ -384,9 +398,12 @@ impl Scan<'_> {
                         }
                         true
                     }
-                    _ => match self.unit.and_then(|(m, p)| p.child_start.as_ref().map(|c| (m,c))) {
-                        Some((module, child)) if self.entry && e.id == child.match_id() => {
-                            if self.resume_sites != [child.await_id]
+                    _ => match self.unit.and_then(|(m, p)| {
+                        p.child_sites().find(|child| e.id == child.match_id()).map(|c| (m, c))
+                    }) {
+                        Some((module, child)) if self.entry => {
+                            if !self.resume_sites.contains(&child.await_id)
+                                || child.subject_id() != subject.id
                                 || !child.matches_projection(self.project, module, e)
                             {
                                 return Err("child terminal patterns no longer match the checked await".into());

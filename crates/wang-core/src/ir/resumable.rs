@@ -285,6 +285,8 @@ pub struct ContinuationPlan {
     pub counted_loop: Option<ResumeLoop>,
     pub deadline_start: Option<DeadlineStart>,
     pub child_start: Option<super::ChildStart>,
+    // Only two serial sites can carry this edge. Never a captured Task.
+    serial_child: Option<Box<(super::ChildEdge, super::ChildStart)>>,
     pub unit_await: Option<super::UnitAwait>,
     unit_tail: Vec<super::UnitAwait>,
     // Ordered truth arms and condition identity are not in packed_edges.
@@ -308,6 +310,31 @@ fn integer(ty: &Type) -> bool {
 impl ContinuationPlan {
     pub fn site(&self, pc: ResumePc) -> Option<&ResumeSite> {
         self.sites.get(pc.number() - 1)
+    }
+
+    pub(crate) fn child_sites(&self) -> impl Iterator<Item = &super::ChildStart> {
+        self.child_start.iter().chain(self.serial_child.iter().map(|pair| &pair.1))
+    }
+
+    pub fn child_site(&self, pc: ResumePc) -> Option<&super::ChildStart> {
+        let first = self.child_start.as_ref()?;
+        let child = match pc.number() {
+            1 => first,
+            2 => &self.serial_child.as_ref()?.1,
+            _ => return None,
+        };
+        let site = self.site(pc)?;
+        (site.pc == pc && site.await_id == child.await_id).then_some(child)
+    }
+
+    pub fn child_edge(&self, from: ResumePc, to: ResumePc) -> Option<&super::ChildEdge> {
+        if from != ResumePc::FIRST || to.number() != 2 || self.sites.len() != 2 {
+            return None;
+        }
+        self.child_site(from)?;
+        self.child_site(to)?;
+        (self.site(from)?.edge == ResumeEdge::Jump(to) && self.site(to)?.edge == ResumeEdge::Stop)
+            .then_some(&self.serial_child.as_ref()?.0)
     }
 
     /// A missing projection on a typed graph is invalid, never a legacy Join.
@@ -592,6 +619,7 @@ impl ContinuationPlan {
             counted_loop,
             deadline_start: None,
             child_start: None,
+            serial_child: None,
             unit_await: units.next(),
             unit_tail: units.collect(),
             unit_select: None,
@@ -644,19 +672,21 @@ impl ContinuationPlan {
         child: super::ChildStart,
         slots: Vec<ResumeSlot>,
         wait: &Expr,
+        next: Option<(super::ChildStart, &Expr, super::ChildEdge)>,
         end: usize,
     ) -> Result<Self, String> {
         let mut sites = Vec::new();
         let first = child.ordinal().checked_add(1).ok_or("invalid child ordinal")?;
-        if first >= end || wait.id != child.await_id {
+        let boundary = next.as_ref().map_or(end, |(second, _, _)| second.ordinal());
+        if first >= boundary || boundary > end || wait.id != child.await_id {
             return Err("missing checked child delivery".into());
         }
-        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, first..end, 0, None)?;
+        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, first..boundary, 0, None)?;
         if child.live().len() > super::MAX_CHILD_SPILLS {
             return Err("too many scalar child spills".into());
         }
-        // PC0 populated the dense prefix of slots. Stop preserves the
-        // incoming metadata but has no outgoing frame or writable spills.
+        // The first layout is dense. Stop preserves incoming metadata,
+        // but does not request a writeback or any further dispatch.
         let spills = child.live().iter().map(|def| Spill {
             binding: def.binding.clone(),
             ty: def.ty.clone(),
@@ -665,6 +695,26 @@ impl ContinuationPlan {
         }).collect();
         sites[0].incoming_mask = child.live_mask();
         sites[0].outgoing_mask = child.live_mask();
+        let serial_child = if let Some((second, observe, edge)) = next {
+            let start = boundary.checked_add(1).ok_or("invalid second ordinal")?;
+            if start >= end || observe.id != second.await_id || observe.id == wait.id
+                || second.live().len() > super::MAX_CHILD_SPILLS
+                || edge.carry_mask & (edge.kill_mask | edge.birth_mask) != 0
+                || child.live_mask() != (edge.carry_mask | edge.kill_mask)
+                || second.live_mask() != (edge.carry_mask | edge.birth_mask)
+            {
+                return Err("invalid serial child transfer");
+            }
+            let pc = Self::push_captured_site(&mut sites, observe, ResumeRegion::ROOT, start..end, 0, None)?;
+            sites[0].edge = ResumeEdge::Jump(pc);
+            sites[0].outgoing_mask = second.live_mask();
+            sites[0].new_spill_mask = edge.birth_mask;
+            sites[1].incoming_mask = second.live_mask();
+            sites[1].outgoing_mask = second.live_mask();
+            Some(Box::new((edge, second)))
+        } else {
+            None
+        };
         Ok(Self {
             sites,
             slots,
@@ -672,6 +722,7 @@ impl ContinuationPlan {
             counted_loop: None,
             deadline_start: None,
             child_start: Some(child),
+            serial_child,
             unit_await: None,
             unit_tail: Vec::new(),
             unit_select: None,
@@ -765,6 +816,7 @@ impl ContinuationPlan {
             spills: Vec::new(),
             counted_loop: None,
             child_start: None,
+            serial_child: None,
             unit_await: unit,
             unit_tail: Vec::new(),
             unit_select: None,

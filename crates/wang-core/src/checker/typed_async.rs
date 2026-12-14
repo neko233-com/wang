@@ -280,7 +280,7 @@ pub(super) fn check(
                         span: f.span,
                         target: key.clone(),
                         resume_sites: match &checked.child_start {
-                            Some(child) => vec![child.await_id],
+                            Some(_) => checked.child_sites().map(|child| child.await_id).collect(),
                             None => checked.unit_sites().map(|u| u.await_id).collect(),
                         },
                     });

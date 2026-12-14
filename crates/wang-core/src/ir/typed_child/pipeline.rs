@@ -1,5 +1,5 @@
-//! One local child and one delivery. The single suspension splits two
-//! lexical regions. Resolve each PC1 read before choosing PC0 storage.
+//! One or two serial children. Resolve each use against lexical identity
+//! before allocating storage for the cuts between synchronous segments.
 use super::*;
 use crate::ast::{BinOp, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::ir::{Call, CallTarget, Compute};
@@ -13,9 +13,13 @@ type Locals = BTreeMap<String, Local>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Definition {
     Parameter(usize),
-    Prefix { ordinal: usize, init: ExprId },
+    Root {
+        ordinal: usize,
+        init: ExprId,
+        segment: usize,
+    },
     Payload(ExprId),
-    Resumed(ExprId),
+    Nested(ExprId),
 }
 
 #[derive(Clone)]
@@ -54,9 +58,10 @@ struct Flow<'a> {
     trace: Trace,
     ids: BTreeSet<ExprId>,
     helpers: BTreeSet<String>,
-    resumed: bool,
-    // Allocate in declaration order, not first use or branch-taken order.
-    live: BTreeMap<usize, ChildLive>,
+    // 0 = prefix, 1 = first resume, 2 = final resume (if present).
+    segment: usize,
+    // Union actual reads across lexical arms in definition order per cut.
+    live: [BTreeMap<usize, ChildLive>; 2],
 }
 
 fn body<T>(
@@ -184,6 +189,77 @@ fn projection<'a>(p: &'a CheckedProject, module: usize, e: &'a Expr) -> Option<M
     (mask == 0b111).then_some(plan)
 }
 
+// Statement IR intentionally does not encode let mutability. Check it in
+// the original tree, including arm-local shadows on untaken branches.
+fn immutable_serial(items: &[Stmt]) -> Checked<()> {
+    for item in items {
+        match item {
+            Stmt::Let {
+                mutable: true,
+                span,
+                ..
+            } => {
+                return Err((*span, "serial suspension only supports immutable bindings"));
+            }
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                immutable_serial(&then_block.stmts)?;
+                if let Some(other) = else_block {
+                    immutable_serial(&other.stmts)?;
+                }
+            }
+            Stmt::Block(block) => immutable_serial(&block.stmts)?,
+            // Loops, writes and other transfers are rejected by the IR walk.
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn install_next_layout(
+    first: &ChildStart,
+    second: &mut ChildStart,
+    mut needed: BTreeMap<usize, ChildLive>,
+    at: Span,
+) -> Checked<ChildEdge> {
+    let mut by_slot = BTreeMap::new();
+    let mut carry_mask = 0i64;
+    for (slot, old) in first.live().iter().enumerate() {
+        if let Some(same) = needed.remove(&old.ordinal) {
+            if same != *old {
+                return Err((at, "mismatched definition at serial handoff"));
+            }
+            by_slot.insert(slot, same);
+            carry_mask |= 1i64 << slot;
+        }
+    }
+    let mut birth_mask = 0i64;
+    for new in needed.into_values() {
+        if new.ordinal <= first.ordinal() {
+            return Err((
+                at,
+                "a prefix binding cannot appear first at the second delivery",
+            ));
+        }
+        let slot = (0..MAX_CHILD_SPILLS)
+            .find(|n| !by_slot.contains_key(n))
+            .ok_or((at, "serial handoff exceeds the scalar slot budget"))?;
+        by_slot.insert(slot, new);
+        birth_mask |= 1i64 << slot;
+    }
+    second.live = by_slot.into_values().collect();
+    second.live_bits = carry_mask | birth_mask;
+    Ok(ChildEdge {
+        policy: ChildPolicy::AfterExhaustiveMatch,
+        carry_mask,
+        kill_mask: first.live_mask() & !carry_mask,
+        birth_mask,
+    })
+}
+
 impl ChildStart {
     pub(crate) fn checked_argument<'a>(&self, p: &CheckedProject, e: &'a Expr) -> Option<&'a Expr> {
         let (arg, target) = start(p, e)?;
@@ -204,8 +280,8 @@ impl ChildStart {
                     trace: Trace::default(),
                     ids: BTreeSet::new(),
                     helpers: BTreeSet::new(),
-                    resumed: false,
-                    live: BTreeMap::new(),
+                    segment: 0,
+                    live: Default::default(),
                 }
                 .derive(worker, b)
             })
@@ -222,10 +298,11 @@ impl ChildStart {
 
     pub fn matches(&self, p: &CheckedProject, worker: &FnDef, plan: &ContinuationPlan) -> bool {
         if !TYPED_ASYNC_ENABLED
-            || plan.child_start.as_ref() != Some(self)
+            || !plan.child_sites().any(|child| child == self)
             || p.continuation(&worker.key) != Some(plan)
-            || !p.is_async_producer(&self.target)
-            || !p.may_unwind_fallible_task(&self.target)
+            || plan.child_sites().any(|child| {
+                !p.is_async_producer(&child.target) || !p.may_unwind_fallible_task(&child.target)
+            })
             || !p.may_unwind_fallible_task(&worker.key)
             || Self::prove(p, worker).as_ref().ok() != Some(plan)
             || !p.functions.get(&worker.key).is_some_and(|canonical| {
@@ -241,7 +318,7 @@ impl ChildStart {
                 module: worker.module,
                 span: worker.span,
                 target: worker.key.clone(),
-                resume_sites: vec![self.await_id],
+                resume_sites: plan.child_sites().map(|child| child.await_id).collect(),
             }],
         )
         .is_ok_and(|closure| closure.iter().all(|key| p.may_unwind_fallible_task(key)))
@@ -303,35 +380,86 @@ impl Flow<'_> {
                 ))
             }
         };
-        let mut initial = self.bindings(worker)?;
+        let mut env = self.bindings(worker)?;
         let source = &worker
             .body
             .as_ref()
             .ok_or((worker.span, "missing worker body"))?
             .stmts;
-        let ordinal = b
+        let mut starts = b
             .instructions
             .iter()
-            .position(
-                |i| matches!(&i.op,Statement::Bind{init,..} if p.async_start(init.id).is_some()),
-            )
+            .enumerate()
+            .filter_map(|(i, instruction)| {
+                matches!(&instruction.op, Statement::Bind { init, .. }
+                if p.async_start(init.id).is_some())
+                .then_some(i)
+            });
+        let first = starts
+            .next()
             .ok_or((b.span, "await requires a fresh, directly bound int32 child"))?;
-        let (prefix, delivery) = b.instructions.split_at(ordinal);
-        let [launch, observe, project, tail @ ..] = delivery else {
+        let second = starts.next();
+        if let Some(third) = starts.next() {
             return Err((
-                delivery[0].span,
-                "a child needs its immediate await and outcome match",
+                b.instructions[third].span,
+                "at most two serial child starts are supported",
             ));
-        };
-        for (slot, (s, i)) in source.iter().zip(prefix).enumerate() {
+        }
+        if second.is_some() {
+            immutable_serial(source)?;
+        }
+        for (slot, (s, i)) in source.iter().zip(&b.instructions[..first]).enumerate() {
             if !matches!(s, Stmt::Let { mutable: false, .. }) {
                 return Err((
                     i.span,
                     "the pre-launch region only admits immutable scalar lets",
                 ));
             }
-            self.bind(i, &mut initial, Some(slot), 0)?;
+            self.bind(i, &mut env, Some(slot), 0)?;
         }
+
+        let end = b.instructions.len();
+        let (mut child, wait) =
+            self.station(worker, b, source, first, second.unwrap_or(end), &mut env)?;
+        let next = second
+            .map(|ordinal| self.station(worker, b, source, ordinal, end, &mut env))
+            .transpose()?;
+        // A prefix read in the last arm can retroactively require the same
+        // definition in BOTH layouts, so neither can be finalized earlier.
+        let [first_live, second_live] = self.live;
+        child.live = first_live.into_values().collect();
+        child.live_bits = (1i64 << child.live.len()) - 1;
+        child.trace = std::sync::Arc::new(self.trace);
+        let next = if let Some((mut after, observe)) = next {
+            let edge = install_next_layout(&child, &mut after, second_live, observe.span)?;
+            after.trace = child.trace.clone();
+            Some((after, observe, edge))
+        } else {
+            None
+        };
+        ContinuationPlan::for_typed_child(child, slots, wait, next, end)
+            .map_err(|_| (wait.span, "invalid delivery range"))
+    }
+
+    // The caller chooses only top-level starts. The intervening region
+    // contains the immediate await, nominal match and a closed sync tail.
+    fn station<'b>(
+        &mut self,
+        worker: &FnDef,
+        body: &'b Body,
+        source: &[Stmt],
+        ordinal: usize,
+        end: usize,
+        env: &mut Locals,
+    ) -> Checked<(ChildStart, &'b Expr)> {
+        let p = self.project;
+        let delivery = &body.instructions[ordinal..end];
+        let [launch, observe, project, tail @ ..] = delivery else {
+            return Err((
+                delivery[0].span,
+                "a child needs its immediate await and outcome match",
+            ));
+        };
         for (n, i) in [launch, observe, project].into_iter().enumerate() {
             if !matches!(&source[ordinal+n],Stmt::Let{mutable:false,ty,..} if n==2 || ty.is_none())
             {
@@ -355,9 +483,9 @@ impl Flow<'_> {
         else {
             return Err((launch.span, "missing checked delivery bindings"));
         };
-        if initial.contains_key(child)
-            || initial.contains_key(delivered)
-            || initial.contains_key(result)
+        if env.contains_key(child)
+            || env.contains_key(delivered)
+            || env.contains_key(result)
             || child == delivered
             || result == child
             || result == delivered
@@ -386,8 +514,12 @@ impl Flow<'_> {
         if let ExprKind::Call { callee, .. } = &call.kind {
             self.record(callee)?;
         }
-        self.scalar(arg, &initial, false)?;
-        self.leaf(producer)?;
+        // This is a read in the previous synchronous region, not a read
+        // after the upcoming cut. Repeated calls never re-own the leaf IDs.
+        self.scalar(arg, env, false)?;
+        if self.helpers.insert(target.clone()) {
+            self.leaf(producer)?;
+        }
 
         self.record(wait)?;
         let Res::Compute { op } = &p.resolutions[wait.id as usize] else {
@@ -419,10 +551,7 @@ impl Flow<'_> {
             return Err((m.subject.span, "match the delivered child outcome directly"));
         }
         self.record(m.subject)?;
-        // The task and its outcome were never ordinary locals. Prefix
-        // entries are now *candidates*: only a PC1 read selects a word.
-        self.resumed = true;
-        let mut resumed = initial;
+        self.segment += 1;
         let ExprKind::Match { arms, .. } = &matched.kind else {
             return Err((matched.span, "missing terminal arms"));
         };
@@ -444,7 +573,7 @@ impl Flow<'_> {
                 }
             }
             self.node(Node::Case(TaskOutcomeCase::ALL[case.ordinal() as usize]));
-            let mut lexical = resumed.clone();
+            let mut lexical = env.clone();
             if let Some(name) = binding {
                 self.node(Node::Name(name.to_owned()));
                 let payload = Local {
@@ -464,16 +593,22 @@ impl Flow<'_> {
             }
         }
         self.node(Node::Name(result.clone()));
-        resumed.insert(
+        env.insert(
             result.clone(),
             Local {
                 ty: I32,
-                definition: Definition::Resumed(matched.id),
+                definition: Definition::Root {
+                    ordinal: ordinal + 2,
+                    init: matched.id,
+                    segment: self.segment,
+                },
                 depth: 0,
             },
         );
-        self.tail(tail, resumed, 0)?;
-        ContinuationPlan::for_typed_child(
+        // Task, nominal outcome and payload names never become scalar
+        // restore candidates. Only the actual projection can cross again.
+        self.tail(tail, env, 0, ordinal + 3)?;
+        Ok((
             ChildStart {
                 producer: call.id,
                 target,
@@ -484,14 +619,13 @@ impl Flow<'_> {
                 await_operand: operand.id,
                 match_id: matched.id,
                 subject_id: m.subject.id,
-                live: self.live.into_values().collect(),
-                trace: self.trace,
+                live: Vec::new(),
+                live_bits: 0,
+                after_first: self.segment == 2,
+                trace: Default::default(),
             },
-            slots,
             wait,
-            b.instructions.len(),
-        )
-        .map_err(|_| (wait.span, "invalid delivery range"))
+        ))
     }
 
     // Both leaf kinds are closed over their own scalar parameters. A
@@ -518,7 +652,7 @@ impl Flow<'_> {
         &mut self,
         i: &Instruction,
         env: &mut Locals,
-        prefix: Option<usize>,
+        root: Option<usize>,
         depth: usize,
     ) -> Checked<()> {
         let Statement::Bind { name, init } = &i.op else {
@@ -527,16 +661,17 @@ impl Flow<'_> {
         self.node(Node::Bind);
         self.node(Node::Name(name.clone()));
         // Initializers resolve in the outer environment before shadowing.
-        let ty = self.scalar(init, env, prefix.is_none())?;
+        let ty = self.scalar(init, env, self.segment != 0)?;
         if env.get(name).is_some_and(|outer| outer.depth >= depth) {
             return Err((i.span, "ambiguous local in child continuation"));
         }
-        let definition = match prefix {
-            Some(ordinal) => Definition::Prefix {
+        let definition = match root {
+            Some(ordinal) => Definition::Root {
                 ordinal,
                 init: init.id,
+                segment: self.segment,
             },
-            None => Definition::Resumed(init.id),
+            None => Definition::Nested(init.id),
         };
         env.insert(
             name.clone(),
@@ -549,15 +684,23 @@ impl Flow<'_> {
         Ok(())
     }
 
-    fn tail(&mut self, items: &[Instruction], mut env: Locals, depth: usize) -> Checked<()> {
+    fn tail(
+        &mut self,
+        items: &[Instruction],
+        env: &mut Locals,
+        depth: usize,
+        base: usize,
+    ) -> Checked<()> {
         self.node(Node::Statements(items.len()));
-        for i in items {
+        for (offset, i) in items.iter().enumerate() {
             match &i.op {
-                Statement::Bind { .. } => self.bind(i, &mut env, None, depth)?,
+                Statement::Bind { .. } => {
+                    self.bind(i, env, (depth == 0).then_some(base + offset), depth)?
+                }
                 Statement::Evaluate(e) => {
                     self.node(Node::Evaluate);
                     self.record(e)?;
-                    self.call(e, &env, true)?;
+                    self.call(e, env, true)?;
                 }
                 Statement::Branch {
                     condition,
@@ -565,17 +708,17 @@ impl Flow<'_> {
                     if_false,
                 } => {
                     self.node(Node::Branch(if_false.is_some()));
-                    if self.scalar(condition, &env, true)? != Type::Bool {
+                    if self.scalar(condition, env, true)? != Type::Bool {
                         return Err((condition.span, "expected a checked boolean branch"));
                     }
-                    self.tail(&if_true.instructions, env.clone(), depth + 1)?;
+                    self.tail(&if_true.instructions, &mut env.clone(), depth + 1, 0)?;
                     if let Some(other) = if_false {
-                        self.tail(&other.instructions, env.clone(), depth + 1)?;
+                        self.tail(&other.instructions, &mut env.clone(), depth + 1, 0)?;
                     }
                 }
                 Statement::Scope(inner) => {
                     self.node(Node::Scope);
-                    self.tail(&inner.instructions, env.clone(), depth + 1)?;
+                    self.tail(&inner.instructions, &mut env.clone(), depth + 1, 0)?;
                 }
                 _ => {
                     return Err((
@@ -597,20 +740,38 @@ impl Flow<'_> {
         // even for a repeated use, a helper parameter or an arm-local name.
         self.node(Node::Name(name.to_owned()));
         self.node(Node::Read(local.definition, ty.clone()));
-        if !self.resumed {
-            return Ok(());
-        }
-        let Definition::Prefix { ordinal, init } = local.definition else {
+        let Definition::Root {
+            ordinal,
+            init,
+            segment,
+        } = local.definition
+        else {
             return Ok(());
         };
-        if !self.live.contains_key(&ordinal) {
-            if self.live.len() == MAX_CHILD_SPILLS {
+        // In this acyclic graph every top-level def dominates its later
+        // lexical reads. This is the backward live-in union over exactly
+        // those cuts between definition and use, not transitive capture.
+        for (cut, live) in self
+            .live
+            .iter_mut()
+            .enumerate()
+            .take(self.segment)
+            .skip(segment)
+        {
+            if live.contains_key(&ordinal) {
+                continue;
+            }
+            if live.len() == MAX_CHILD_SPILLS {
                 return Err((
                     e.span,
-                    "an int32 child can retain at most ten distinct scalar locals across await",
+                    if cut == 0 {
+                        "more than ten distinct scalar locals cross the first await"
+                    } else {
+                        "more than ten distinct scalar locals cross the second await"
+                    },
                 ));
             }
-            self.live.insert(
+            live.insert(
                 ordinal,
                 ChildLive {
                     ordinal,
@@ -682,7 +843,10 @@ impl Flow<'_> {
         let call = Call::lower(e, &p.resolutions[e.id as usize])
             .ok_or((e.span, "unresolved synchronous call"))?;
         if p.async_start(e.id).is_some() {
-            return Err((e.span, "only one child may be started"));
+            return Err((
+                e.span,
+                "a child must start at a certified top-level serial edge",
+            ));
         }
         self.record(callee)?;
         match call.target {

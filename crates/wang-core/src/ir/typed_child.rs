@@ -1,4 +1,4 @@
-//! One checked, scope-local typed child. None of these keys are a persisted
+//! Checked, scope-local typed children. None of these keys are a persisted
 //! identity; the project is checked afresh when loading a source archive.
 use super::{
     executable_body, Body, ContinuationPlan, Inputs, Instruction, MatchPlan, PatternPlan,
@@ -33,11 +33,27 @@ pub struct AsyncStart {
 mod pipeline;
 
 /// Two of the existing frame words are reserved for the typed delivery.
-/// A declaration does not consume a word unless PC1 actually reads it.
+/// A declaration occupies a word only at cuts where it is live.
 pub const MAX_CHILD_SPILLS: usize = RESUME_SPILLS - 2;
 
-/// A proof over a particular PC0 binding, not a string-only restore list.
-/// Indexed by slot in the same order as ContinuationPlan::spills.
+/// Neither a fallback value nor a child terminal status is a launch grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildPolicy {
+    AfterExhaustiveMatch,
+}
+
+/// Physical slots reused for a new definition occur in both kill and birth.
+/// The edge does not grant an assignment to any surviving definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildEdge {
+    pub policy: ChildPolicy,
+    pub carry_mask: i64,
+    pub kill_mask: i64,
+    pub birth_mask: i64,
+}
+
+/// The exact lexical definition at a cut. Only the first layout is dense
+/// and mirrored by ContinuationPlan::spills; use live_at for a physical slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildLive {
     pub ordinal: usize,
@@ -58,7 +74,9 @@ pub struct ChildStart {
     match_id: ExprId,
     subject_id: ExprId,
     live: Vec<ChildLive>,
-    trace: pipeline::Trace,
+    live_bits: i64,
+    after_first: bool,
+    trace: std::sync::Arc<pipeline::Trace>,
 }
 
 impl ChildStart {
@@ -68,10 +86,18 @@ impl ChildStart {
     pub fn subject_id(&self) -> ExprId { self.subject_id }
 
     pub fn live(&self) -> &[ChildLive] { &self.live }
-    pub fn live_mask(&self) -> i64 { (1i64 << self.live.len()) - 1 }
+    pub fn live_mask(&self) -> i64 { self.live_bits }
+
+    pub fn live_at(&self, slot: usize) -> Option<&ChildLive> {
+        if slot >= MAX_CHILD_SPILLS { return None; }
+        let bit = 1i64 << slot;
+        if self.live_bits & bit == 0 { return None; }
+        self.live.get((self.live_bits & (bit - 1)).count_ones() as usize)
+    }
 
     /// Evaluated once in PC0. Only the read-only live subset may survive.
     pub fn prefix<'a>(&self, body: &'a Body) -> Option<&'a [Instruction]> {
+        if self.after_first { return None; }
         self.argument(body)?;
         body.instructions.get(..self.ordinal)
     }

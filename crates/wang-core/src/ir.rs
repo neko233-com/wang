@@ -11,7 +11,7 @@ mod typed_scope;
 pub use typed_scope::{AsyncAncestor, AsyncDrain, AsyncFailure, AsyncLocalDeadline, LocalDeadlineScope, AsyncScheduled, AsyncScope, AsyncSelectScope, AsyncTimerObserver, ScopeLaunch};
 pub(crate) use typed_scope::{check_typed_drain, check_typed_scopes};
 mod typed_child;
-pub use typed_child::{AsyncOutput, AsyncStart, ChildLive, ChildStart, TaskOutcomeCase, UnitAwait, MAX_CHILD_SPILLS, TYPED_ASYNC_ENABLED};
+pub use typed_child::{AsyncOutput, AsyncStart, ChildEdge, ChildLive, ChildPolicy, ChildStart, TaskOutcomeCase, UnitAwait, MAX_CHILD_SPILLS, TYPED_ASYNC_ENABLED};
 mod async_call;
 pub(crate) use async_call::AsyncResult;
 mod call;
