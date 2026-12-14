@@ -6,5 +6,5 @@
 
 ## 2. Integration receipts
 
-- [ ] 2.1 Rebuild the runtime COFF and run the two focused Rust proof and driver tests with the shared checker.
-- [ ] 2.2 Verify actual chain and parked source and Win64 PE behavior, including both failure epochs, Arc balance, dropped callbacks and thread counts.
+- [x] 2.1 Rebuild the runtime COFF and run the two focused Rust proof and driver tests with the shared checker.
+- [x] 2.2 Verify actual chain and parked source and Win64 PE behavior, including both failure epochs, Arc balance, dropped callbacks and thread counts.
