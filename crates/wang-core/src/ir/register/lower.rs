@@ -1,7 +1,10 @@
 use super::*;
 use crate::ast::{Expr, ExprKind};
 use crate::checker::Res;
-use crate::ir::{Call, CallTarget, Inputs, Integer, Statement};
+use crate::ir::{
+    Call, CallTarget, Inputs, Integer, Jump, LoopId, Place, RangeBounds, Statement, Store,
+    StoreValue,
+};
 use std::collections::HashMap;
 
 pub(super) fn compile(
@@ -22,6 +25,7 @@ pub(super) fn compile(
             .map(|(i, (name, _))| (name.clone(), Reg(i as u8)))
             .collect()],
         ops: Vec::new(),
+        loops: Vec::new(),
     };
     if lower.body(body, false)? {
         return None;
@@ -39,6 +43,13 @@ struct Lower<'a> {
     kinds: Vec<Kind>,
     scopes: Vec<HashMap<String, Reg>>,
     ops: Vec<Op>,
+    loops: Vec<LoopEdges>,
+}
+
+struct LoopEdges {
+    id: LoopId,
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
 }
 
 impl Lower<'_> {
@@ -64,6 +75,7 @@ impl Lower<'_> {
         let next = self.ops.len();
         match &mut self.ops[at] {
             Op::If { target, .. } | Op::Jump(target) => *target = next,
+            Op::RangeCheck { exit, .. } => *exit = next,
             _ => unreachable!("lowerer only patches branches"),
         }
     }
@@ -84,6 +96,31 @@ impl Lower<'_> {
                     let reg = self.expr(init)?;
                     self.scopes.last_mut()?.insert(name.clone(), reg);
                     true
+                }
+                Statement::Assign(store) => {
+                    self.store(store, stmt.span)?;
+                    true
+                }
+                Statement::Range {
+                    id,
+                    binding,
+                    bounds,
+                    body,
+                } => {
+                    self.range(*id, binding, bounds, body, stmt.span)?;
+                    true
+                }
+                Statement::Jump(jump) => {
+                    let at = self.emit(Op::Jump(usize::MAX))?;
+                    let target = self.loops.last_mut()?;
+                    if target.id != jump.loop_id() {
+                        return None;
+                    }
+                    match jump {
+                        Jump::Break(_) => target.breaks.push(at),
+                        Jump::Continue(_) => target.continues.push(at),
+                    }
+                    false
                 }
                 Statement::Evaluate(expr) => {
                     self.expr(expr)?;
@@ -136,6 +173,96 @@ impl Lower<'_> {
         Some(live)
     }
 
+    fn local(&self, name: &str) -> Option<Reg> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+    }
+
+    fn store(&mut self, store: &Store, span: Span) -> Option<()> {
+        let Place::Local(name) = store.destination() else {
+            return None;
+        };
+        let dst = self.local(name)?;
+        let kind = Kind::of(&store.ty)?;
+        if self.kinds[dst.index()] != kind {
+            return None;
+        }
+        match store.value_plan() {
+            StoreValue::Set(rhs) => {
+                let src = self.expr(rhs)?;
+                self.emit(Op::Copy(dst, src))?;
+            }
+            StoreValue::Compound {
+                read,
+                operator,
+                rhs,
+            } => {
+                let left = self.expr(read)?;
+                let right = self.expr(rhs)?;
+                self.emit(Op::Binary {
+                    dst,
+                    operator,
+                    left,
+                    right,
+                    span,
+                })?;
+            }
+        }
+        Some(())
+    }
+
+    fn range(
+        &mut self,
+        id: LoopId,
+        binding: &str,
+        bounds: &RangeBounds,
+        body: &Body,
+        span: Span,
+    ) -> Option<()> {
+        if bounds.integer != Integer::Signed(IntTy::I64) {
+            return None;
+        }
+        let start = self.expr(&bounds.start)?;
+        let end = self.expr(&bounds.end)?;
+        let cursor = self.reg(Kind::Integer)?;
+        let limit = self.reg(Kind::Integer)?;
+        self.emit(Op::RangeStart {
+            cursor,
+            limit,
+            start,
+            end,
+        })?;
+        let header = self.emit(Op::RangeCheck {
+            cursor,
+            limit,
+            exit: usize::MAX,
+            span,
+        })?;
+        self.loops.push(LoopEdges {
+            id,
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
+        self.scopes
+            .push(HashMap::from([(binding.to_owned(), cursor)]));
+        let body_live = self.body(body, true)?;
+        self.scopes.pop();
+        let edges = self.loops.pop()?;
+        if body_live || !edges.continues.is_empty() {
+            for at in edges.continues {
+                self.patch(at);
+            }
+            self.emit(Op::RangeNext { header })?;
+        }
+        self.patch(header);
+        for at in edges.breaks {
+            self.patch(at);
+        }
+        Some(())
+    }
+
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {
         let project = self.project;
         let id = expr.id as usize;
@@ -143,8 +270,12 @@ impl Lower<'_> {
         let resolution = project.resolutions.get(id)?;
         if let Res::None = resolution {
             if let ExprKind::Ident(name) = &expr.kind {
-                let reg = *self.scopes.iter().rev().find_map(|scope| scope.get(name))?;
-                return (self.kinds[reg.index()] == kind).then_some(reg);
+                let src = self.local(name)?;
+                // Expressions capture a value, not the binding's mutable slot.
+                // Bind can therefore safely own this expression register.
+                let dst = self.reg(kind)?;
+                self.emit(Op::Copy(dst, src))?;
+                return Some(dst);
             }
         }
         let dst = self.reg(kind)?;

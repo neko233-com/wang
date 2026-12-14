@@ -1,0 +1,7 @@
+## Design
+
+Lower checked Body ranges and Jump destinations, and Place::Local / StoreValue, into the already private scalar register program. Storage and reads are distinct: a read captures a scalar before later work, and a binding cannot alias a mutable slot. Evaluate signed int64 start then end exactly once. Keep a private cursor and bound; compare at the header, and increment only on the normal/continue step, not a break/return. Use branch patching for lexical break/continue targets; allow nested ranges. No new runtime counter cap changes the source semantics.
+
+Only the dedicated step can jump backward, to the matching range check. Verify private state, closed loop entries, instruction shapes, and a monotone must-write worklist over the actual reachable instruction graph. Typing is independent of the fixed point; verify all reads against the intersection of all incoming paths after convergence. Bounded instruction and register counts bound verification. No arbitrary backward jump, no falloff or unreachable instructions.
+
+Range conditional checks and statement observation preserve the eligible VM mode's current behavior. Reuse the checked scalar integer operation and call edge; on failure truncate the register frame once and never retry. While, other range representations, nonlocal stores, watches, task frames, and annotated/ConstEval paths remain structured. Cranelift continues to consume the same checked facts.

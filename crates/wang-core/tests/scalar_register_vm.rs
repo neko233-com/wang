@@ -119,3 +119,110 @@ fn a_forward_join_and_an_early_return_both_execute_register_code() {
     }
     assert_eq!(sink.snapshot().register_calls, 2);
 }
+
+#[test]
+fn mutating_signed_ranges_dispatch_with_lexical_transfers_and_value_copies() {
+    let source = include_str!("../../../tests/checked-register-ranges.test.wang");
+    let (mut vm, sink) = loaded(source);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "123344\n");
+    let state = sink.snapshot();
+    // collect once, count_steps four times, early_exit twice.
+    assert_eq!(state.register_calls, 7);
+    assert_eq!(state.calls, 15);
+    assert!(state.stack.is_empty());
+}
+
+#[test]
+fn a_trap_on_a_later_iteration_truncates_the_register_frame_without_replay() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn note(x: int) -> int { Io.Println(x); return x; }
+        fn trip(n: int) -> int {
+            var total: int = 0;
+            let first: int = 0;
+            for i in first..n {
+                total += 20 / (1 - note(i)) + note(8);
+            }
+            return total;
+        }
+        fn main() {}
+    "#,
+    );
+    let error = vm.run_function(0, "trip", vec![Value::Int(4)]).unwrap_err();
+    assert!(
+        error.iter().any(|d| d.message.contains("division by zero")),
+        "{error:?}"
+    );
+    assert_eq!(vm.host().out, "0\n8\n1\n");
+    assert_eq!(sink.snapshot().register_calls, 1);
+    assert!(sink.snapshot().stack.is_empty());
+    assert!(matches!(
+        vm.run_function(0, "trip", vec![Value::Int(1)]).unwrap(),
+        Value::Int(28)
+    ));
+    assert_eq!(vm.host().out, "0\n8\n1\n0\n8\n");
+    assert_eq!(sink.snapshot().register_calls, 2);
+}
+
+#[test]
+fn watch_and_unproven_loop_shapes_use_structured_execution_before_effects() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn counted(n: int) -> int {
+            var count: int = 0;
+            for i in 0..n {
+                count += 1;
+            }
+            return count;
+        }
+        fn open(n: int) -> int {
+            var i: int = 0;
+            while (i < n) {
+                i += 1;
+            }
+            return i;
+        }
+        fn main() {}
+    "#,
+    );
+    for name in ["counted", "open"] {
+        assert!(matches!(
+            vm.run_function(0, name, vec![Value::Int(4)]).unwrap(),
+            Value::Int(4)
+        ));
+    }
+    assert_eq!(sink.snapshot().register_calls, 1);
+    let watch = vm.reload_slot();
+    assert!(matches!(
+        vm.run_function(0, "counted", vec![Value::Int(9)]).unwrap(),
+        Value::Int(9)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+    drop(watch);
+    assert!(matches!(
+        vm.run_function(0, "counted", vec![Value::Int(9)]).unwrap(),
+        Value::Int(9)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 2);
+}
+
+#[test]
+fn a_source_range_binding_cannot_modify_the_private_induction_slot() {
+    let source = r#"
+        fn change(n: int) -> int {
+            for index in 0..n { index = 1; }
+            return n;
+        }
+        fn main() {}
+    "#;
+    let error = build_sources("main.wang", &[("main.wang".into(), source.into())])
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .iter()
+            .any(|item| item.message.contains("immutable variable `index`")),
+        "{error:?}"
+    );
+}

@@ -1,0 +1,70 @@
+var trace: int = 0;
+
+fn note(tag: int, value: int) -> int {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn collect(start: int, end: int, effects: bool) -> int {
+    var total: int = 0;
+    var outer: int = 90;
+    let captured = outer;
+    outer = 5;
+    var allowed: bool = false;
+    let skipped = allowed;
+    allowed = effects;
+    for outer in note(1, start)..note(2, end) {
+        if (outer == 1) {
+            continue;
+        }
+        for inner in outer..end {
+            if (inner == 3) {
+                break;
+            }
+            if (inner == 2) {
+                continue;
+            }
+            total += note(3, outer + inner);
+        }
+        if (outer == 3) {
+            break;
+        }
+        if (allowed && !skipped) {
+            total += note(4, outer);
+        }
+    }
+    return total + captured + outer;
+}
+
+fn count_steps(start: int, end: int) -> int {
+    var count: int = 0;
+    for index in start..end {
+        count += 1;
+    }
+    return count;
+}
+
+fn early_exit(start: int, end: int) -> int {
+    for index in start..end {
+        return index;
+    }
+    return -7;
+}
+
+@test
+fn checked_ranges_own_locals_and_join_at_exact_destinations() {
+    trace = 0;
+    AssertEq(collect(0, 6, true), 98);
+    AssertEq(trace, 123344);
+    AssertEq(count_steps(4, 4), 0);
+    AssertEq(count_steps(4, 3), 0);
+    AssertEq(count_steps(-9223372036854775808, -9223372036854775806), 2);
+    AssertEq(count_steps(9223372036854775806, 9223372036854775807), 1);
+    AssertEq(early_exit(-10, -8), -10);
+    AssertEq(early_exit(2, 2), -7);
+}
+
+fn main() {
+    checked_ranges_own_locals_and_join_at_exact_destinations();
+    Io.Println(trace);
+}

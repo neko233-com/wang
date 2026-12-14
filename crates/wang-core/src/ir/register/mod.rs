@@ -83,6 +83,21 @@ pub(crate) enum Op {
         target: usize,
     },
     Jump(usize),
+    RangeStart {
+        cursor: Reg,
+        limit: Reg,
+        start: Reg,
+        end: Reg,
+    },
+    RangeCheck {
+        cursor: Reg,
+        limit: Reg,
+        exit: usize,
+        span: Span,
+    },
+    RangeNext {
+        header: usize,
+    },
     Call {
         dst: Reg,
         module: usize,
@@ -184,5 +199,76 @@ mod tests {
             vec![bool_kind]
         )
         .verify(&project));
+    }
+    #[test]
+    fn range_verification_rejects_unguarded_edges_and_missing_incoming_writes() {
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+        let make = || {
+            let mut kinds = vec![Kind::Integer; 7];
+            kinds[0] = Kind::Bool;
+            Program {
+                params: 1,
+                kinds: kinds.into_boxed_slice(),
+                ops: Box::new([
+                    Op::Const(Reg(1), 0),
+                    Op::Const(Reg(2), 3),
+                    Op::RangeStart {
+                        cursor: Reg(3),
+                        limit: Reg(4),
+                        start: Reg(1),
+                        end: Reg(2),
+                    },
+                    Op::RangeCheck {
+                        cursor: Reg(3),
+                        limit: Reg(4),
+                        exit: 8,
+                        span: Span::default(),
+                    },
+                    Op::If {
+                        input: Reg(0),
+                        equals: true,
+                        target: 7,
+                    },
+                    Op::Const(Reg(5), 21),
+                    Op::Copy(Reg(6), Reg(5)),
+                    Op::RangeNext { header: 3 },
+                    Op::Return(Reg(1)),
+                ]),
+                result: Kind::Integer,
+            }
+        };
+        assert!(make().verify(&project));
+
+        let mut missing_entry = make();
+        // The zero-iteration edge reaches the return without this write.
+        missing_entry.ops[8] = Op::Return(Reg(5));
+        assert!(!missing_entry.verify(&project));
+
+        let mut missing_join = make();
+        // Enter the copy without the write in the other arm.
+        missing_join.ops[4] = Op::If {
+            input: Reg(0),
+            equals: true,
+            target: 6,
+        };
+        assert!(!missing_join.verify(&project));
+
+        let mut bypass = make();
+        bypass.ops[1] = Op::If {
+            input: Reg(0),
+            equals: true,
+            target: 7,
+        };
+        assert!(!bypass.verify(&project));
+
+        let mut wrong_step = make();
+        wrong_step.ops[7] = Op::RangeNext { header: 4 };
+        assert!(!wrong_step.verify(&project));
+
+        let mut reset = make();
+        reset.ops[5] = Op::Const(Reg(3), 0);
+        reset.ops[6] = Op::Copy(Reg(6), Reg(3));
+        assert!(!reset.verify(&project));
     }
 }

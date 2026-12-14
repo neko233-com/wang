@@ -116,3 +116,64 @@ fn scalar_runtime_error_stops_before_later_effect_in_vm_and_default_pe() {
         );
     }
 }
+
+#[test]
+fn physical_ranges_dispatch_from_source_and_archive_and_match_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    let fixture = include_str!("../../../tests/checked-register-ranges.test.wang");
+    fs::write(dir.join("main.wang"), fixture).unwrap();
+    let source = wang(dir, &["run", "main.wang"]);
+    assert!(source.status.success(), "{source:?}");
+    assert_eq!(source.stdout, b"123344\n");
+    assert!(source.stderr.is_empty(), "{source:?}");
+
+    let packed = wang(dir, &["build-lib", "main.wang", "-o", "ranges.wanglib"]);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = wang(dir, &["run", "ranges.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, source.stdout);
+    let package = wang_core::wanglib::open(&dir.join("ranges.wanglib")).unwrap();
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(package.program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out.as_bytes(), source.stdout);
+    assert_eq!(sink.snapshot().register_calls, 7);
+
+    let pe = native(dir);
+    assert!(pe.status.success(), "{pe:?}");
+    assert_eq!(pe.stdout, source.stdout);
+    assert_eq!(pe.stderr, source.stderr);
+}
+
+#[test]
+fn range_trap_stops_before_later_operands_and_iterations_in_vm_and_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        r#"
+        fn note(x: int) -> int { Io.Println(x); return x; }
+        fn trip(n: int) -> int {
+            var total: int = 0;
+            let first: int = 0;
+            for i in first..n {
+                total += 20 / (1 - note(i)) + note(8);
+            }
+            return total;
+        }
+        fn main() { Io.Println(trip(4)); }
+        "#,
+    )
+    .unwrap();
+    for output in [wang(dir, &["run", "main.wang"]), native(dir)] {
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"0\n8\n1\n", "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("division by zero"),
+            "{output:?}"
+        );
+    }
+}

@@ -119,6 +119,41 @@ impl<H: Host> Vm<H> {
                     }
                 }
                 Op::Jump(target) => pc = target,
+                Op::RangeStart {
+                    cursor,
+                    limit,
+                    start,
+                    end,
+                } => {
+                    let first = self.register_words[frame + start.index()];
+                    let last = self.register_words[frame + end.index()];
+                    self.register_words[frame + cursor.index()] = first;
+                    self.register_words[frame + limit.index()] = last;
+                }
+                Op::RangeCheck {
+                    cursor,
+                    limit,
+                    exit,
+                    span,
+                } => {
+                    if self.register_words[frame + cursor.index()]
+                        < self.register_words[frame + limit.index()]
+                    {
+                        self.check_cancelled(module, span)?;
+                    } else {
+                        pc = exit;
+                    }
+                }
+                Op::RangeNext { header } => {
+                    let Op::RangeCheck { cursor, .. } = program.ops[header] else {
+                        unreachable!("verified range backedge");
+                    };
+                    let slot = &mut self.register_words[frame + cursor.index()];
+                    // This path passed the signed exclusive test. The cursor
+                    // is protected and cannot be written by the body.
+                    *slot = slot.wrapping_add(1);
+                    pc = header;
+                }
                 Op::Call {
                     dst,
                     module: target,
