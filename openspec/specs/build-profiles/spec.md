@@ -75,7 +75,7 @@
 - `.wanglib` 构建 MUST 在归档旁写 `<stem>.pack.json`，target 为 `wanglib-<target>`。
 
 #### Scenario: R4-manifest 场景
-- **Given** 一次 server native 构建，**When** 读取 `wang.pack.json`，**Then** `"mode": "server"`、`"target": "native"`。
+- **Given** 一次 server native 构建，**When** 读取 `wang.pack.json`，**Then** `"mode": "server"`、`"target": "bin-aot"`。
 - **Given** 一次 `--target android` 的 lib 构建，**When** 读取 `<stem>.pack.json`，**Then** `"target": "wanglib-android"`。
 
 #### Scenario: 原生保留证据
