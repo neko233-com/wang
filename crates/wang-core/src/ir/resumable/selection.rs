@@ -4,8 +4,10 @@
 mod effects;
 mod graph;
 mod nested;
+mod range;
 pub(super) use graph::UnitGraph;
 pub(super) use nested::NestedGraph;
+pub(super) use range::UnitRange;
 #[cfg(test)]
 mod tests;
 use super::*;

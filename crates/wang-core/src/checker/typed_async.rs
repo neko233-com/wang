@@ -443,6 +443,11 @@ fn prove_unit(
     // occupy distinct lexical regions and only one is ever executed.
     let waits = |arm: &Block| arm.stmts.iter().any(|s|
         matches!(s, Stmt::Let { init, .. } if matches!(init.kind, ExprKind::Await(_))));
+    // A suspended range is a bounded repeat, not a sequence with
+    // a hidden wait. Its guarded transfer must preserve the Range ID.
+    if body.iter().any(|stmt| matches!(stmt, Stmt::For {body,..} if waits(body))) {
+        return ContinuationPlan::for_unit_range(project, f, |step| prove_unit_pair(project, f, step));
+    }
     for (index, statement) in body.iter().enumerate() {
         let Stmt::If { then_block, else_block, .. } = statement else { continue };
         if !waits(then_block) && !else_block.as_ref().is_some_and(waits) {
