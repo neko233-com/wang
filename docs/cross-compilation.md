@@ -89,23 +89,24 @@ Windows x64 是唯一零外部工具链目标：Cranelift 产物由仓库内自�
 
 ### 7.2 目标短名
 
-`wang targets` 打印内置短名、三元组与"本机是否已配交叉编译器"。
+`wang targets` 使用编译器同一注册表输出短名、别名和三元组。`--json` 输出 `wang-targets/1`：选用的工具链和环境变量名只是配置，不运行任何编译器或 SDK，也不输出变量值。
 
 ```
-wang targets
+wang targets --json
 wang build-bin examples\hello.wang --target linux --no-plugins -o build\linux
 ```
 
-短名：`windows` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组（任意 `target-lexicon` 可解析写法）。
+短名：`windows` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组；可解析不代表该目标受支持或已验证。当前原生目录只列 Windows、macOS、Linux、iOS、Android。游戏主机保留，不提供目标、SDK 或验证；Wasm 是独立实验后端。
 
 ### 7.3 指定交叉 C 编译器
 
-查找顺序：`CC_<triple，- 与 . 换成 _>` → `TARGET_CC` → `CC`。
+查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
 
 ```powershell
-$env:TARGET_CC = "C:\llvm\bin\clang.exe"
+# 可选全局覆盖（优先于下面的目标专用设置）：
+# $env:TARGET_CC = "C:\llvm\bin\clang.exe"
 $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-clang.cmd"
-$env:CC_aarch64_apple_ios = "xcrun --sdk iphoneos clang"
+# iOS 用可执行的 clang 包装器，内含 xcrun --sdk iphoneos clang。
 ```
 
 编译器路径含 `clang` 时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux `-no-pie -lm -ldl -lpthread`，Android `-no-pie`。

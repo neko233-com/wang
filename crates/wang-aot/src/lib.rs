@@ -26,6 +26,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
+use targets::{is_win64_msvc, parse_target, target_cc, target_label};
+pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
@@ -5809,20 +5811,10 @@ fn link(
     _test_runtime: Option<&NativeTestRuntime>,
     subsystem: WindowsSubsystem,
 ) -> Result<Option<PeRuntimeSections>, AotError> {
-    let subsystem = if !cross
-        && target.operating_system == OperatingSystem::Windows
-        && target.architecture == target_lexicon::Architecture::X86_64
-        && target.environment == target_lexicon::Environment::Msvc
-    {
-        subsystem
-    } else {
-        WindowsSubsystem::Console
-    };
+    let local_pe = !cross && is_win64_msvc(target);
+    let subsystem = if local_pe { subsystem } else { WindowsSubsystem::Console };
     let debug_cc = std::env::var("WANG_AOT_CC").is_ok();
-    let self_link_ok = !debug_cc
-        && !cross
-        && target.operating_system == OperatingSystem::Windows
-        && target.architecture == target_lexicon::Architecture::X86_64;
+    let self_link_ok = !debug_cc && local_pe;
     if self_link_ok {
         return linker::self_link(obj, exe, target, subsystem);
     }
@@ -6178,48 +6170,6 @@ fn compile_c(
     Ok(())
 }
 
-/// Accepts a full LLVM-style triple or a short platform name. The short form
-/// picks the architecture the platform actually ships today, so `--target
-/// android` means `aarch64-linux-android` instead of forcing every caller to
-/// spell a triple.
-fn parse_target(raw: &str) -> Result<Triple, String> {
-    let text = match raw {
-        "windows" | "win" | "win64" => "x86_64-pc-windows-msvc",
-        "windows-arm64" | "win-arm64" => "aarch64-pc-windows-msvc",
-        "linux" => "x86_64-unknown-linux-gnu",
-        "linux-arm64" => "aarch64-unknown-linux-gnu",
-        "macos" | "darwin" | "osx" => "aarch64-apple-darwin",
-        "macos-x64" => "x86_64-apple-darwin",
-        "android" => "aarch64-linux-android",
-        "android-x64" => "x86_64-linux-android",
-        "ios" => "aarch64-apple-ios",
-        other => other,
-    };
-    text.parse::<Triple>()
-        .map_err(|e| format!("invalid AOT target `{}`: {}", raw, e))
-}
-fn target_label(target: &Triple) -> String {
-    target
-        .to_string()
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-        .collect()
-}
-
-fn target_cc(target: &Triple) -> String {
-    if let Ok(cc) = std::env::var("TARGET_CC") {
-        if !cc.trim().is_empty() {
-            return cc;
-        }
-    }
-    let key = format!("CC_{}", target_label(target));
-    if let Ok(cc) = std::env::var(&key) {
-        if !cc.trim().is_empty() {
-            return cc;
-        }
-    }
-    "cc".to_string()
-}
 fn is_terminated(builder: &FunctionBuilder) -> bool {
     let Some(block) = builder.current_block() else {
         return false;

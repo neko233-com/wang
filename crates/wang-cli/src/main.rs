@@ -305,8 +305,11 @@ enum Command {
         #[arg(long)]
         template: Option<String>,
     },
-    /// List AOT build targets and whether a cross C compiler is configured.
-    Targets,
+    /// List native targets and toolchain selection without probing installed SDKs.
+    Targets {
+        #[arg(long)]
+        json: bool,
+    },
     /// Resolve and download git tag dependencies.
     Get {
         #[arg(default_value = ".")]
@@ -494,7 +497,7 @@ fn main() {
         Command::Task { name, args, list } => cmd_task(&path_of("."), name.as_deref(), &args, list),
         Command::New { path, lib, template } => cmd_new(&path, lib, template.as_deref()),
         Command::Init { path, lib, template } => cmd_init(&path, lib, template.as_deref()),
-        Command::Targets => cmd_targets(),
+        Command::Targets { json } => cmd_targets(json),
         Command::Get { path, update } => cmd_get(&path, update),
         Command::Add {
             name,
@@ -1758,53 +1761,42 @@ fn cmd_init(path: &Path, lib: bool, template: Option<&str>) -> Result<(), String
     }
 }
 
-fn cmd_targets() -> Result<(), String> {
-    // Short names mirror wang-aot::parse_target, so what is printed here is
-    // exactly what `--target <name>` accepts.
-    let targets: [(&str, &str, &str); 10] = [
-        ("windows", "x86_64-pc-windows-msvc", "host / in-tree PE linker"),
-        ("windows-arm64", "aarch64-pc-windows-msvc", "cross C compiler"),
-        ("linux", "x86_64-unknown-linux-gnu", "cross C compiler"),
-        ("linux-arm64", "aarch64-unknown-linux-gnu", "cross C compiler"),
-        ("macos", "aarch64-apple-darwin", "cross C compiler"),
-        ("macos-x64", "x86_64-apple-darwin", "cross C compiler"),
-        ("android", "aarch64-linux-android", "cross C compiler + NDK"),
-        ("android-x64", "x86_64-linux-android", "cross C compiler + NDK"),
-        ("ios", "aarch64-apple-ios", "cross C compiler + Xcode"),
-        ("wasm", "wasm32-unknown-unknown", "separate `wang build --target wasm`"),
-    ];
+fn cmd_targets(json: bool) -> Result<(), String> {
+    use wang_aot::targets::{target_tooling, TargetTooling, NATIVE_TARGETS};
     let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-    println!("wang targets (host {})", host);
-    println!("{:<14} {:<30} {}", "name", "triple", "toolchain");
-    for (name, triple, toolchain) in targets {
-        let ready = if toolchain.starts_with("host") {
-            "ready".to_string()
-        } else if toolchain.starts_with("separate") {
-            "see note".to_string()
-        } else {
-            match cross_compiler_for(triple) {
-                Some(cc) => format!("ready: {cc}"),
-                None => "missing compiler".to_string(),
-            }
-        };
-        println!("{:<14} {:<30} {} ({})", name, triple, ready, toolchain);
+    let mut rows = Vec::new();
+    if !json {
+        println!("wang native targets (host {host}; configuration only, not validated)");
+        println!("{:<16} {:<30} toolchain", "name", "triple");
     }
-    println!();
-    println!("set TARGET_CC (or CC_<triple with _>) to point at a cross C compiler,");
-    println!("e.g. TARGET_CC=clang or CC_aarch64_linux_android=$NDK/.../aarch64-linux-android21-clang");
-    Ok(())
-}
-
-fn cross_compiler_for(triple: &str) -> Option<String> {
-    let key = format!("CC_{}", triple.replace('-', "_").replace('.', "_"));
-    for name in [key.as_str(), "TARGET_CC", "CC"] {
-        if let Ok(value) = std::env::var(name) {
-            if !value.trim().is_empty() {
-                return Some(format!("{name}={value}"));
-            }
+    for target in NATIVE_TARGETS {
+        let (selection, setting) = match target_tooling(target.triple)? {
+            TargetTooling::InTreePe => ("in-tree-pe", None),
+            TargetTooling::HostToolchain => ("host-toolchain", None),
+            TargetTooling::ConfiguredCrossCompiler(name) => ("configured-cross-compiler", Some(name)),
+            TargetTooling::DefaultCrossCompiler => ("default-cross-compiler", None),
+        };
+        if json {
+            rows.push(serde_json::json!({
+                "name": target.name, "aliases": target.aliases, "triple": target.triple,
+                "platform": target.platform, "sdk": target.sdk,
+                "toolchain": selection, "compiler_setting": setting,
+            }));
+        } else {
+            let suffix = setting.map(|name| format!(" ({name})")).unwrap_or_default();
+            println!("{:<16} {:<30} {selection}{suffix}", target.name, target.triple);
         }
     }
-    None
+    if json {
+        println!("{}", serde_json::json!({
+            "format": "wang-targets/1", "host": host, "inspection": "configuration-only",
+            "native": rows, "reserved": ["console"], "outside_current_native_scope": ["wasm"],
+        }));
+    } else {
+        println!("cross compiler: TARGET_CC, then CC_<canonical_triple>, otherwise cc");
+        println!("console: reserved; wasm: separate experimental backend, outside native scope");
+    }
+    Ok(())
 }
 
 fn ensure_empty_target(path: &Path, allow_existing: bool) -> Result<(), String> {
