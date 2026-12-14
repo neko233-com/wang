@@ -2264,73 +2264,16 @@ impl Checker {
                 }
             }
             ExprKind::Array(items) => {
-                let (elem_expected, is_list) = match expected {
-                    Some(Type::Array(inner)) => (Some((**inner).clone()), false),
-                    Some(Type::List(inner)) => (Some((**inner).clone()), true),
-                    _ => (None, false),
-                };
-                let mut elem_ty = elem_expected.clone().unwrap_or(Type::Error);
-                let mut first = true;
-                for item in items {
-                    let expected_ref = if first && elem_expected.is_none() {
-                        None
-                    } else if elem_ty.is_error() || elem_ty.is_literal() {
-                        None
-                    } else {
-                        Some(&elem_ty)
-                    };
-                    let ty = self.check_expr(item, expected_ref);
-                    if first {
-                        if elem_expected.is_none() {
-                            elem_ty = ty.clone();
-                        }
-                        first = false;
-                    } else if !elem_ty.is_error() && !ty.is_error() && ty != elem_ty {
-                        // Try to unify literals.
-                        if ty.is_literal() {
-                            if elem_ty.is_literal() {
-                                if elem_ty.is_int() && ty.is_float() {
-                                    elem_ty = settle_literal(ty.clone());
-                                } else if elem_ty.is_float() && ty.is_int() {
-                                    self.coerce(item, ty.clone(), &elem_ty);
-                                } else {
-                                    elem_ty = settle_literal(elem_ty.clone());
-                                    self.set_type(item.id, elem_ty.clone());
-                                }
-                            } else {
-                                self.coerce(item, ty.clone(), &elem_ty);
-                            }
-                        } else if elem_ty.is_literal() {
-                            if elem_ty.is_numeric() && ty.is_numeric() {
-                                elem_ty = ty.clone();
-                            } else {
-                                self.error(
-                                    module,
-                                    item.span,
-                                    format!(
-                                        "array elements must all have the same type: expected `{}`, found `{}`",
-                                        settle_literal(elem_ty.clone()),
-                                        ty
-                                    ),
-                                );
-                                elem_ty = Type::Error;
-                            }
-                        } else {
-                            self.error(
-                                module,
-                                item.span,
-                                format!(
-                                    "array elements must all have the same type: expected `{}`, found `{}`",
-                                    elem_ty, ty
-                                ),
-                            );
-                        }
+                let is_list = matches!(expected, Some(Type::List(_)));
+                let elem_ty = if let Some(Type::Array(inner) | Type::List(inner)) = expected {
+                    for item in items {
+                        self.check_expr(item, Some(inner));
                     }
-                }
-                if elem_ty.is_literal() {
-                    elem_ty = settle_literal(elem_ty);
-                }
-                if items.is_empty() && elem_expected.is_none() {
+                    (**inner).clone()
+                } else {
+                    self.infer_array_element(items)
+                };
+                if items.is_empty() && elem_ty.is_error() {
                     self.error(
                         module,
                         e.span,
@@ -2440,6 +2383,61 @@ impl Checker {
                 target
             }
         }
+    }
+
+    fn infer_array_element(&mut self, items: &[Expr]) -> Type {
+        let mut concrete = None;
+        let mut literal_default = Type::Error;
+        for item in items {
+            // Keep the raw signed value until it is range-checked. In
+            // particular, applying an unsigned context to -1 first would
+            // lower a wrapping negation instead of checking the literal.
+            let numeric_literal = match &item.kind {
+                ExprKind::Int(_) | ExprKind::Float(_) => true,
+                ExprKind::Unary {
+                    op: UnOp::Neg,
+                    expr,
+                } => matches!(&expr.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+                _ => false,
+            };
+            let expected = if numeric_literal {
+                None
+            } else {
+                concrete.as_ref()
+            };
+            let ty = self.check_expr(item, expected);
+            if ty.is_literal() {
+                let fallback = settle_literal(ty);
+                if literal_default.is_error()
+                    || matches!(&fallback, Type::Float(_))
+                    || (matches!(&fallback, Type::Int(IntTy::I64))
+                        && !matches!(&literal_default, Type::Float(_)))
+                {
+                    literal_default = fallback;
+                }
+            } else if concrete.is_none() && !ty.is_error() {
+                concrete = Some(ty);
+            }
+        }
+        let element = concrete.unwrap_or(literal_default);
+        if !element.is_error() && element != Type::Void {
+            for item in items {
+                if let Some(literal) = self
+                    .types
+                    .get(item.id as usize)
+                    .filter(|ty| ty.is_literal())
+                    .cloned()
+                {
+                    // Check the provisional value against the final storage
+                    // type, then lower with that context as if it were
+                    // annotated originally. This also types unary operands.
+                    if !self.coerce(item, literal, &element).is_error() {
+                        self.check_expr(item, Some(&element));
+                    }
+                }
+            }
+        }
+        element
     }
 
     fn coerce(&mut self, e: &Expr, actual: Type, expected: &Type) -> Type {

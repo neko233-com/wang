@@ -1,0 +1,37 @@
+@test
+fn literal_only_arrays_use_a_single_numeric_representation() {
+    let floating = [1, 2, 2.5, -4];
+    AssertEq(ToString(floating[0]), "1.0");
+    AssertEq(ToString(floating[1]), "2.0");
+    AssertEq(ToString(floating[2]), "2.5");
+    AssertEq(ToString(floating[3]), "-4.0");
+    let wide = [1, 2147483648];
+    AssertEq(wide[1], 2147483648);
+}
+
+@test
+fn inferred_narrow_types_coerce_early_literals_and_signed_values() {
+    let narrow: float32 = 0.5;
+    let floating = [16777217, narrow, -16777217];
+    AssertEq(floating[0], 16777216.0);
+    AssertEq(floating[1], 0.5);
+    AssertEq(floating[2], -16777216.0);
+    let small: int8 = 1;
+    let signed = [-128, small, 127];
+    AssertEq(signed[0], -128);
+    AssertEq(signed[2], 127);
+    let octet: uint8 = 7;
+    let unsigned = [255, octet, 0];
+    AssertEq(unsigned[0], 255);
+    AssertEq(unsigned[1], 7);
+}
+
+@test
+fn explicit_context_and_list_identity_are_unchanged() {
+    let values: [float32] = [16777217, 0.5];
+    let items: List<int> = [7, 9];
+    AssertEq(values[0], 16777216.0);
+    items.Push(11);
+    AssertEq(items.Len(), 3);
+    AssertEq(items.Get(2), 11);
+}
