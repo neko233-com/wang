@@ -1,0 +1,45 @@
+fn display_items(trace: List<int>, n: int) -> List<int> {
+    trace.Push(n);
+    let values: List<int> = List.New();
+    values.Push(n);
+    values.Push(n + 1);
+    return values;
+}
+
+@test
+fn typed_sequence_string_matches_print_and_interpolation() {
+    let trace: List<int> = List.New();
+    let snapshot = ToString(display_items(trace, 3));
+    AssertEq(snapshot, "[3, 4]");
+    AssertEq(trace.Len(), 1);
+    AssertEq(trace.Get(0), 3);
+    let values = display_items(trace, 4);
+    let read_only: ReadOnlyList<int> = values;
+    AssertEq(ToString(read_only), "{values}");
+    let empty: List<int> = List.New();
+    AssertEq(ToString(empty), "[]");
+    let nested: [[int]] = [[1], [2, 3]];
+    AssertEq(ToString(nested), "[[1], [2, 3]]");
+    let flags: [bool] = [true, false];
+    AssertEq(ToString(flags), "[true, false]");
+}
+
+@test
+fn sequence_text_does_not_consume_aliased_strings() {
+    let names: List<string> = List.New();
+    let first = "red name long enough to allocate a normal text buffer";
+    names.Push(first);
+    names.Push("blue");
+    AssertEq(ToString(names), "[red name long enough to allocate a normal text buffer, blue]");
+    AssertEq(first, names.Get(0));
+    AssertEq(names.Get(1), "blue");
+}
+
+fn main() {
+    typed_sequence_string_matches_print_and_interpolation();
+    sequence_text_does_not_consume_aliased_strings();
+    let values: [int] = [1, 2];
+    Io.Println(ToString(values));
+    Io.Println(values);
+    Io.Println("{values}");
+}

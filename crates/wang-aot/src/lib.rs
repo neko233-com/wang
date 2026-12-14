@@ -3623,25 +3623,14 @@ impl<'a> AotCompiler<'a> {
                 .ok_or_else(|| "AOT Len returned no value".into());
         }
         if name == "ToString" {
-            let v = self.expr(builder, state, &args[0])?;
-            let ty = self.expr_type(args[0].id)?;
-            return match ty {
-                Type::Json | Type::UInt(_) | Type::Bytes | Type::MemView => {
-                    self.to_string(builder, v, &ty)
-                }
-                Type::Str => Ok(v),
-                Type::Float(_) | Type::LitFloat(_) => self
-                    .call_runtime(builder, self.runtime.str_from_float, &[v])
-                    .ok_or_else(|| "AOT str_from_float returned no value".to_string()),
-                Type::Bool => {
-                    let w = self.bool_widen(builder, v);
-                    self.call_runtime(builder, self.runtime.str_from_bool, &[w])
-                        .ok_or_else(|| "AOT str_from_bool returned no value".to_string())
-                }
-                _ => self
-                    .call_runtime(builder, self.runtime.str_from_int, &[v])
-                    .ok_or_else(|| "AOT str_from_int returned no value".to_string()),
+            let [arg] = args else {
+                return Err("AOT `ToString` requires one argument".into());
             };
+            let value = self.expr(builder, state, arg)?;
+            let ty = self.expr_type(arg.id)?;
+            return self
+                .to_string(builder, value, &ty)
+                .map_err(|error| format!("`ToString`: {error}"));
         }
         if name == "Json.Array" {
             return self
@@ -4407,7 +4396,7 @@ impl<'a> AotCompiler<'a> {
             Type::Float(_) | Type::LitFloat(_) => self.runtime.str_from_float,
             Type::UInt(wang_core::types::UIntTy::U64) => return self.unsigned_decimal(builder, value),
             Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => self.runtime.str_from_int,
-            _ => return Err(format!("AOT cannot interpolate value of type `{}`", ty)),
+            _ => return Err(format!("AOT cannot render value of type `{ty}` as text")),
         };
         let value = if matches!(ty, Type::Bool) {
             self.bool_widen(builder, value)
