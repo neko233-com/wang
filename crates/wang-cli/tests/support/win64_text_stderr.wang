@@ -1,0 +1,16 @@
+fn diagnostic(text: string) -> string {
+    Io.Println("called");
+    return text;
+}
+
+fn main() {
+    Io.Println("begin");
+    let kept = "王\0茶🍵";
+    Io.Eprintln("");
+    Io.Eprintln(diagnostic(kept));
+    Io.Eprintln("again:{kept}");
+    Io.Eprintln(kept + ":suffix");
+    Io.Eprintln("tail\n");
+    Io.Println(kept);
+    Io.Println("end");
+}

@@ -184,7 +184,7 @@ fn main() {
 |---|---|---|---|---|
 | `Io.Print` | `v` | `void` | 输出到标准输出，**不换行** | |
 | `Io.Println` | `v` | `void` | 输出到标准输出，末尾换行 | |
-| `Io.Eprintln` | `v` | `void` | 输出到标准错误，末尾换行 | |
+| `Io.Eprintln` | `v` | `void` | 输出到标准错误，末尾换行 | Windows x64 MSVC 原生仅接收 `string`，按 UTF-8 字节写入（保留 NUL）并追加一个 LF。其他类型需先显式转为支持的字符串。 |
 | `Io.Flush` | — | `void` | 刷新输出缓冲 | |
 | `Io.ReadLine` | — | `string` | 读取一行；EOF 返回空串 | |
 
