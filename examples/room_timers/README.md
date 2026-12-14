@@ -1,6 +1,6 @@
 # Room timers
 
-A deterministic Wang room simulation using the [timer](../../docs/timer.md) package. Written, not yet verified. No system clock, background worker, network or database is required.
+A deterministic Wang room simulation using the [timer](../../docs/timer.md) package. The [Windows x64 regression](../../docs/validation/foundation-69a39d0.md) checks source, `.wanglib` and native output against both snapshots below. No system clock, background worker, network or database is required.
 
 ```powershell
 wang run examples/room_timers

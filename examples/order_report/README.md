@@ -1,6 +1,6 @@
 # Order report
 
-A Wang CLI example using the built-in flags, os, fs, yamlconfig, csvstream, decimal and bigint packages. No database, network or external package is required. **Written, not yet verified.**
+A Wang CLI example using the built-in flags, os, fs, yamlconfig, csvstream, decimal and bigint packages. No database, network or external package is required.
 
 From the repository root in PowerShell 7:
 
@@ -25,4 +25,4 @@ With no filters, the expected totals are **CNY 60.17 paid, 4.20 refunded, 55.97 
 
 By default the report goes to stdout. With `-o PATH`, the app checks for an existing path before an atomic write. This is not an exclusive create: do not use concurrent writers. The parent directory must exist.
 
-Exit codes: 0 for success or help, 2 for invalid arguments, 1 for application-reported input errors or an existing output. Parser and filesystem exceptions use the host runtime's error path. See [the regression cases](tests/report.test.wang). The C++ host bridges for this example are written but not yet verified. The CLI regression compares compact JSON, pretty JSON, output files and error exits across backends.
+Exit codes: 0 for success or help, 2 for invalid arguments, 1 for application-reported input errors or an existing output. Parser and filesystem exceptions use the host runtime's error path. See [the regression cases](tests/report.test.wang). The [CLI regression](../../crates/wang-cli/tests/cli_tools.rs) compares compact JSON, pretty JSON, output files and error exits for the VM, `.wanglib` and native builds. See the [Windows x64 run](../../docs/validation/foundation-69a39d0.md).
