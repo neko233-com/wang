@@ -69,9 +69,14 @@
 /* Admission only: a single Unit wait issued by a certified scoped parent.
  * Consume before decoding selectors, never store in an armed ticket. */
 #define WANG_UNIT_SCOPED_CHILD (1ull << (WANG_UNIT_EXTRA_SHIFT + 3))
-/* A proved break in one bounded, no-writeback Unit range. This is
- * neither an ordinary selector nor authority to launch a scoped child. */
+/* A proved break in one bounded Unit range. It alone never authorizes
+ * root writes. Bits 46..47 are a closed private profile, not independent
+ * flags: 00 immutable, 01 three-Task int32, 11 Arc-backed uint8. */
 #define WANG_UNIT_GUARDED_BREAK (1ull << (WANG_UNIT_EXTRA_SHIFT + 4))
+#define WANG_UNIT_WRITER_SHIFT (WANG_UNIT_EXTRA_SHIFT + 5)
+#define WANG_UNIT_WRITER_MASK (3ull << WANG_UNIT_WRITER_SHIFT)
+#define WANG_UNIT_I32_SUM (1ull << WANG_UNIT_WRITER_SHIFT)
+#define WANG_UNIT_U8_SUM (3ull << WANG_UNIT_WRITER_SHIFT)
 #define WANG_UNIT_RANGE_EDGES 0x602ull
 #define WANG_UNIT_TRIP_MASK (15ull << (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES))
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
@@ -2669,10 +2674,20 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
 
 static int fs_unit_counted(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     if (sites != 3 || edges != WANG_UNIT_RANGE_EDGES ||
-        (targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK)) != WANG_RESUME_UNIT_CHAIN)
-        return 0;
+        (targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK |
+                     WANG_UNIT_WRITER_MASK)) != WANG_RESUME_UNIT_CHAIN) return 0;
+    fs_u64 writer = targets & WANG_UNIT_WRITER_MASK;
+    if (writer && (!(targets & WANG_UNIT_GUARDED_BREAK) ||
+        (writer != WANG_UNIT_I32_SUM && writer != WANG_UNIT_U8_SUM))) return 0;
     unsigned trips = (unsigned)WANG_RESUME_TRIPS(targets);
     return trips != 0 && trips <= WANG_RESUME_MAX_TRIPS;
+}
+
+/* Physical frame indices, not general mutable-slot selectors. The
+ * caller first authenticates the entire counted route. */
+static unsigned fs_counted_writer(fs_u64 targets) {
+    fs_u64 writer = targets & WANG_UNIT_WRITER_MASK;
+    return writer == WANG_UNIT_I32_SUM ? 6 : writer == WANG_UNIT_U8_SUM ? 7 : 0;
 }
 
 /* Entry and self-rearm see the same epoch relation: only a successful
@@ -2686,10 +2701,18 @@ static int fs_counted_epoch(FsResume *f) {
     fs_i64 index = trips - 1u - f->remaining;
     fs_i64 *spill = f->slots + WANG_RESUME_CAPTURES;
     fs_i64 mask = spill[WANG_RESUME_SPILLS];
-    if (f->pc == 1) return !index && !mask && !spill[0];
-    if ((fs_u64)spill[1] > 1 || spill[2] != f->slots[3]) return 0;
-    if (f->pc == 2) return mask == 15 && spill[0] == index;
-    if (f->pc != 3 || mask != 14) return 0;
+    unsigned writer = fs_counted_writer(f->targets);
+    int three = writer == 6;
+    if (three != (f->slots[3] == 0)) return 0;
+    if (f->pc == 1) return !index && !mask && !spill[0] && !spill[1] && !spill[2] && !spill[3];
+    if ((fs_u64)spill[1] > 1) return 0;
+    /* The emitter normalizes every store. Never truncate a forged word.
+     * In the three-input profile bit two is a scalar, not an owner. */
+    if (three) {
+        if (spill[2] < -2147483648ll || spill[2] > 2147483647ll || spill[3]) return 0;
+    } else if (spill[2] != f->slots[3] || (writer == 7 && (fs_u64)spill[3] > 255)) return 0;
+    if (f->pc == 2) return mask == (three ? 7 : 15) && spill[0] == index;
+    if (f->pc != 3 || mask != (three ? 6 : 14)) return 0;
     /* The natural exit wrote N. A guarded break did not increment. */
     return (!f->remaining && spill[0] == trips)
         || ((f->targets & WANG_UNIT_GUARDED_BREAK) && spill[0] == index);
@@ -2878,8 +2901,8 @@ static fs_i64 fs_counted_invoke(FsResume *frame, fs_i64 control) {
     fs_i64 captures[4] = {s[0], s[1], s[2], s[3]};
     fs_i64 roots[3] = {s[5], s[6], s[7]};
     fs_i64 action = frame->entry(s, pc, control);
-    /* No callback may redirect a wait or overwrite an initialized root.
-     * On refusal the release arm still owns the original words. */
+    /* The only provisional root update is the certified scalar at PC2.
+     * Captures and all other initialized roots must remain unchanged. */
     for (unsigned i = 0; i < WANG_RESUME_CAPTURES; ++i) {
         if (captures[i] != s[i]) {
             s[i] = captures[i];
@@ -2887,14 +2910,16 @@ static fs_i64 fs_counted_invoke(FsResume *frame, fs_i64 control) {
         }
     }
     if (pc != 1) {
+        unsigned writer = fs_counted_writer(frame->targets);
         for (unsigned i = 0; i < 3; ++i) {
+            if (pc == 2 && 5 + i == writer) continue;
             if (roots[i] != s[5 + i]) {
                 s[5 + i] = roots[i];
                 action = -1;
             }
         }
         fs_i64 *mask = &s[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS];
-        if (!(*mask & 4)) {
+        if (writer != 6 && !(*mask & 4)) {
             *mask |= 4; /* held was already initialized */
             action = -1;
         }
@@ -2977,6 +3002,13 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     int typed = frame->targets == WANG_RESUME_PRODUCED_I32;
     int launch = typed && frame->pc == 0;
     int producer = typed && frame->pc == -1;
+    /* The worker owns its frame exclusively until rearm. Keep only the
+     * previously committed scalar epoch on this worker's stack. */
+    unsigned writer = frame->pc == 2 && fs_unit_counted(frame->targets, frame->sites, frame->edges)
+        ? fs_counted_writer(frame->targets) : 0;
+    unsigned previous_budget = writer ? frame->remaining : 0;
+    fs_i64 previous_sum = writer ? frame->slots[writer] : 0;
+    fs_i64 previous_index = writer ? frame->slots[WANG_RESUME_CAPTURES] : 0;
     fs_i64 action = tls ? fs_resume_invoke(frame) : 0;
     /* The prologue does not yield an arbitrary Task handle. An action in
      * [1, 2^32] transports exactly one signed int32 duration to the existing
@@ -3017,6 +3049,15 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
         int armed = fs_resume_arm(frame, &ready);
         suspended = armed > 0;
         refused = armed < 0;
+    }
+    if (writer && !suspended) {
+        /* A fault, late cancellation or refused transition must not
+         * expose a partial update even to release-only cleanup. */
+        frame->pc = 2;
+        frame->remaining = previous_budget;
+        frame->slots[writer] = previous_sum;
+        frame->slots[WANG_RESUME_CAPTURES] = previous_index;
+        frame->slots[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS] = writer == 6 ? 7 : 15;
     }
     fs_heap_leave();
     if (!suspended) {
@@ -3175,7 +3216,9 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
         int counted = fs_unit_counted(route, sites, (fs_u64)edges);
-        if (sites == 4 || counted || fs_unit_graph(route, sites, (fs_u64)edges)) {
+        if (counted && fs_counted_writer(route) == 6) {
+            if (extra != 1 || owner || !a2 || a3) return 0;
+        } else if (sites == 4 || counted || fs_unit_graph(route, sites, (fs_u64)edges)) {
             /* Width four in these variants. Bit 43 would incorrectly
              * turn the captured Task at slot two into an Arc. */
             if (extra != 2 || owner || !a2 || !a3) return 0;
@@ -3196,7 +3239,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
          * target selectors across every subsequent registration. */
         targets = (fs_i64)route;
         layout = route & ~WANG_RESUME_UNIT_FLAG;
-        if (counted) layout &= ~WANG_UNIT_GUARDED_BREAK;
+        if (counted) layout &= ~(WANG_UNIT_GUARDED_BREAK | WANG_UNIT_WRITER_MASK);
     }
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, layout, (fs_u64)edges)
@@ -3238,7 +3281,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             return 0; /* ownership has not transferred */
         }
     }
-    if (fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges) ||
+    if ((a3 && fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges)) ||
         (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
         (sites == 8 && ((fs_u64)targets == WANG_UNIT_GRAPH_OWNER ||
                         (fs_u64)targets == WANG_UNIT_NESTED_OWNER))) {
