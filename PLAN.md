@@ -190,6 +190,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S85** [私有命名载荷枚举](openspec/changes/execute-private-named-payload-enums/verification.md)：同模块私有同步函数支持 2–16 个 `Case()`／`Case(int32)` 变体、构造、传参与返回；受检匹配共用名义类型、标签、绑定和穷尽检查。Windows 源码、归档与默认 PE 一致；无打印对照中 Wang 原生堆分配计数为零。不开放公开 ABI、集合存储、异步传递或热更状态布局。
 - [x] **S86** [同一工程内导入命名载荷枚举](openspec/changes/import-local-named-payload-enums/verification.md)：受检的直接相对源码导入可以共享可见枚举的构造与匹配，同一声明的别名保持相同名义类型。Windows 源码、归档、默认 PE 输出一致，裁掉仍被使用的定义模块时拒绝生成。未开放跨模块载荷传参、包导入或宿主 ABI。
 - [x] **S87** [工作区测试归属](openspec/changes/scope-workspace-test-ownership/verification.md)：`test --all` 的 VM、原生和分组列举共享成员归属。父子各一条只运行两条；严格模式中无自有测试的父包失败，子包仍独立运行一次。普通目录／单文件、锁和依赖解析不变。
+- [x] **S88** [Wang 标准库的 float32 大小端字段](openspec/changes/binary32-endian-fields/verification.md)：四个纯 Wang 接口读写固定四字节，保留负零、次正规值和无穷；数值 NaN 规范化，原始位可用整数接口原样传输。Windows 源码、归档与默认 PE 一致，非法窗口拒绝写入，既有 float64 和整数接口不变。
+- [x] **S89** [同工程源码公开函数传递载荷枚举](openspec/changes/call-source-public-payload-enums/verification.md)：已受检的直接文件导入可同步按值传入及返回同一可见名义枚举，包括只返回枚举的工厂。Windows 源码、归档与默认 PE 一致；载荷函数保留编译内本地符号，C 宿主调用在副作用前拒绝。未开放包、宿主 ABI、任务或间接调用。
 
 ## 4. 语言先行的执行路线与开发约束
 
