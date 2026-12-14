@@ -39,7 +39,14 @@ fn unit_range_equal_descriptor_is_not_a_different_repeat_or_a_break_permit() {
             |q| q.unit_range.as_deref_mut().unwrap().bounds.swap(0, 1),
             |q| q.unit_range.as_deref_mut().unwrap().declarations.swap(1, 2),
             |q| q.unit_range.as_deref_mut().unwrap().index_use ^= 1,
-            |q| q.unit_range.as_deref_mut().unwrap().fault.1 += 1,
+            |q| {
+                let Effects::Observed { fault, .. } =
+                    &mut q.unit_range.as_deref_mut().unwrap().effects
+                else {
+                    panic!()
+                };
+                fault.1 += 1;
+            },
             |q| q.unit_range.as_deref_mut().unwrap().messages.clear(),
             |q| q.unit_range.as_deref_mut().unwrap().stages.swap(0, 1),
             |q| q.counted_loop.as_mut().unwrap().break_at = Some(2),
@@ -69,11 +76,14 @@ fn unit_range_equal_descriptor_is_not_a_different_repeat_or_a_break_permit() {
         let q = changed.resumable_tasks.get_mut(&key).unwrap();
         let cert = q.unit_range.as_deref_mut().unwrap();
         let control = q.counted_loop.as_mut().unwrap();
+        let Effects::Observed { exit, .. } = &mut cert.effects else {
+            panic!()
+        };
         if src == GUARDED {
-            cert.exit = Exit::Exhaust;
+            *exit = Exit::Exhaust;
             control.break_at = None;
         } else {
-            cert.exit = Exit::Guarded {
+            *exit = Exit::Guarded {
                 condition: proof.root_value,
                 target: proof.id,
                 step_offset: 1,

@@ -1,8 +1,10 @@
 //! A bounded direct Unit range. There is one PC for the entire iteration;
 //! the counter is a lexical binding, not a fourth await or a mutable var.
+mod accumulator;
 #[cfg(test)]
 mod tests;
 use super::*;
+use accumulator::{Accumulator, Writeback};
 
 const DENIED: &str =
     "expected one 0..N Unit range (1..8), one fixed target, and a checked convergence";
@@ -21,14 +23,19 @@ enum Exit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum Effects {
+    Observed { fault: (i64, i64), exit: Exit },
+    Accumulated(Writeback),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ir::resumable) struct UnitRange {
     id: LoopId,
     bounds: [ExprId; 2],
     declarations: Vec<(String, ExprId)>,
     root_value: ExprId,
     index_use: ExprId,
-    fault: (i64, i64),
-    exit: Exit,
+    effects: Effects,
     stages: [Trace; 3],
     messages: Vec<(ExprId, String)>,
 }
@@ -39,9 +46,21 @@ impl ContinuationPlan {
     }
 
     pub(crate) fn is_guarded_unit_range(&self) -> bool {
+        self.unit_range.as_deref().is_some_and(|r| {
+            !matches!(
+                &r.effects,
+                Effects::Observed {
+                    exit: Exit::Exhaust,
+                    ..
+                }
+            )
+        })
+    }
+
+    pub(crate) fn is_unit_accumulator(&self) -> bool {
         self.unit_range
             .as_deref()
-            .is_some_and(|r| matches!(r.exit, Exit::Guarded { .. }))
+            .is_some_and(|r| matches!(&r.effects, Effects::Accumulated(_)))
     }
 
     pub(in crate::ir) fn matches_unit_range(&self, p: &CheckedProject, worker: &FnDef) -> bool {
@@ -59,9 +78,15 @@ impl ContinuationPlan {
         worker: &FnDef,
         mut pair: impl FnMut(&[Stmt]) -> Result<UnitAwait, String>,
     ) -> Result<Self, String> {
-        if !matches!(worker.params.as_slice(),[(_,Type::Task),(_,Type::Task),(_,Type::Task),(_,Type::Arc(value))] if **value==INT)
-        {
-            return Err(DENIED.into());
+        let mut slots = vec![ResumeSlot::Task; 3];
+        match worker.params.as_slice() {
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Arc(value))]
+                if **value == INT =>
+            {
+                slots.push(ResumeSlot::RetainedArc)
+            }
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task)] => (),
+            _ => return Err(DENIED.into()),
         }
         let src = &worker.body.as_ref().ok_or(DENIED)?.stmts;
         let ordinal = src
@@ -90,33 +115,44 @@ impl ContinuationPlan {
             return Err(DENIED.into());
         }
         let repeat = &body.stmts;
-        let guard = match (ordinal, repeat.as_slice()) {
-            (5, [_, _, _, Stmt::Expr(_)]) => None,
-            (
-                4,
-                [_, _, _, Stmt::If {
-                    then_block,
-                    else_block: None,
-                    ..
-                }, Stmt::Expr(_)],
-            ) if matches!(then_block.stmts.as_slice(), [Stmt::Break(_)]) => Some(3),
-            _ => return Err(DENIED.into()),
-        };
-        // Preserve exactly one intentional shadow: the signed counter
-        // hides the saved root payload during the iteration, never a Task.
-        let mut names = worker
-            .params
-            .iter()
-            .map(|(n, _)| n.as_str())
-            .collect::<BTreeSet<_>>();
-        if names.len() != worker.params.len()
-            || !straight(&mut names, &src[..ordinal])
-            || !matches!(&src[3],Stmt::Let{name,..} if name==var)
-            || !straight(&mut names.clone(), &repeat[..3])
-            || !straight(&mut names, &src[ordinal + 1..])
-        {
-            return Err(DENIED.into());
-        }
+        let (guard, accumulator) =
+            if matches!(src[..ordinal].last(), Some(Stmt::Let { mutable: true, .. })) {
+                let mode = Accumulator::source(worker, src, ordinal, var, repeat).ok_or(DENIED)?;
+                (Some(mode.guard()), Some(mode))
+            } else {
+                if slots.len() != 4 {
+                    return Err(DENIED.into());
+                }
+                let guard = match (ordinal, repeat.as_slice()) {
+                    (5, [_, _, _, Stmt::Expr(_)]) => None,
+                    (
+                        4,
+                        [_, _, _, Stmt::If {
+                            then_block,
+                            else_block: None,
+                            ..
+                        }, Stmt::Expr(_)],
+                    ) if matches!(then_block.stmts.as_slice(), [Stmt::Break(_)]) => Some(3),
+                    _ => return Err(DENIED.into()),
+                };
+                // Preserve exactly one intentional shadow: the signed counter
+                // hides the saved root payload during the iteration, never a Task.
+                let mut names = worker
+                    .params
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<BTreeSet<_>>();
+                if names.len() != worker.params.len()
+                    || !straight(&mut names, &src[..ordinal])
+                    || !matches!(&src[3], Stmt::Let { name, .. } if name == var)
+                    || !straight(&mut names.clone(), &repeat[..3])
+                    || !straight(&mut names, &src[ordinal + 1..])
+                {
+                    return Err(DENIED.into());
+                }
+
+                (guard, None)
+            };
 
         let root = ResumeRegion::ROOT;
         let lexical = ResumeRegion::range(ordinal);
@@ -161,35 +197,55 @@ impl ContinuationPlan {
             region: lexical,
             mutable: false,
         };
-        let slots = vec![
-            ResumeSlot::Task,
-            ResumeSlot::Task,
-            ResumeSlot::Task,
-            ResumeSlot::RetainedArc,
-        ];
         let mut plan =
             Self::finish_regions(p, worker, slots, sites, Some((control, counter)), units)?;
-        let [index, initial, held, saved] = plan.spills.as_slice() else {
+        let [index, initial, tail @ ..] = plan.spills.as_slice() else {
             return Err(DENIED.into());
         };
-        // The Repeat's declared outgoing mask describes exit. Its self
-        // edge preserves exactly the incoming mask and never adds a slot.
+        let (live, writable): (i64, i64) = match (accumulator, tail) {
+            (None, [held, saved])
+                if held.ty == worker.params[3].1
+                    && index.binding == saved.binding
+                    && saved.ty == INT =>
+            {
+                (15, 0)
+            }
+            (Some(Accumulator::Byte), [held, sum])
+                if held.ty == worker.params[3].1 && sum.ty == accumulator::BYTE =>
+            {
+                (15, 8)
+            }
+            (Some(Accumulator::Signed), [sum]) if sum.ty == INDEX => (7, 4),
+            _ => return Err(DENIED.into()),
+        };
+        // Only the root accumulator may be written back on a successful
+        // iteration. The self edge retains the counter, the exit drops it.
+        let exit = live & !1;
         if index.region != lexical
             || index.ty != INDEX
-            || index.binding != saved.binding
             || initial.ty != Type::Bool
-            || held.ty != worker.params[3].1
-            || saved.ty != INT
-            || plan.spills.iter().any(|s| s.mutable)
+            || plan
+                .spills
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s.mutable != (writable & (1 << i) != 0))
             || plan.spills[1..].iter().any(|s| s.region != root)
             || plan
                 .sites
                 .iter()
-                .zip([(0, 15, 15), (15, 0, 14), (14, 0, 14)])
+                .zip([
+                    (0, live, 0, live),
+                    (live, 0, writable, exit),
+                    (exit, 0, 0, exit),
+                ])
                 .any(|(s, m)| {
-                    s.writeback_mask != 0
-                        || s.alternate_task.is_some()
-                        || (s.incoming_mask, s.new_spill_mask, s.outgoing_mask) != m
+                    s.alternate_task.is_some()
+                        || (
+                            s.incoming_mask,
+                            s.new_spill_mask,
+                            s.writeback_mask,
+                            s.outgoing_mask,
+                        ) != m
                 })
         {
             return Err(DENIED.into());
@@ -197,10 +253,13 @@ impl ContinuationPlan {
         let cache = executable_body(p, worker)
             .map_err(|e| e.to_string())?
             .ok_or(DENIED)?;
-        let proof = UnitRange::inspect(p, worker, &plan, cache, ordinal).ok_or(DENIED)?;
+        let proof =
+            UnitRange::inspect(p, worker, &plan, cache, ordinal, accumulator).ok_or(DENIED)?;
         let fresh =
             Body::lower(p, worker.body.as_ref().ok_or(DENIED)?).map_err(|e| e.to_string())?;
-        if UnitRange::inspect(p, worker, &plan, &fresh, ordinal).as_ref() != Some(&proof) {
+        if UnitRange::inspect(p, worker, &plan, &fresh, ordinal, accumulator).as_ref()
+            != Some(&proof)
+        {
             return Err("stale checked Unit range".into());
         }
         plan.unit_range = Some(Box::new(proof));
@@ -215,6 +274,7 @@ impl UnitRange {
         plan: &ContinuationPlan,
         body: &Body,
         ordinal: usize,
+        accumulator: Option<Accumulator>,
     ) -> Option<Self> {
         let [first, step, last] = plan.sites.as_slice() else {
             return None;
@@ -240,70 +300,75 @@ impl UnitRange {
         }
 
         let mut stages: [Trace; 3] = std::array::from_fn(|_| Trace::default());
-        let [enter, each, finish] = &mut stages;
-        let (start, [owner, initial, prefix @ ..]) =
-            projection(p, worker, plan, first, body, enter)?
-        else {
-            return None;
-        };
-        let (ready, [temporary, effects @ ..]) = projection(p, worker, plan, step, body, each)?
-        else {
-            return None;
-        };
-        let (done, [must, output]) = projection(p, worker, plan, last, body, finish)? else {
-            return None;
-        };
-        let (held, clone) = binding(owner)?;
-        let (saved, read) = binding(initial)?;
-        let (local, copy) = binding(temporary)?;
-        if saved != counter
-            || start != plan.spills[1].binding
-            || held != plan.spills[2].binding
-            || local == counter
-            || local == held
-            || ready == counter
-        {
-            return None;
-        }
-        enter.arc(p, clone, "Clone", &worker.params[3].0)?;
-        enter.arc(p, read, "Get", held)?;
-        each.arc(p, copy, "Clone", held)?;
-        finish.range_converge(p, eval(must)?, start, done, saved, held)?;
-        let (index_use, fault, exit) = match (control.break_at, prefix, effects) {
-            (None, [message], [observe]) => {
-                enter.print(p, eval(message)?)?;
-                let (index, fault) =
-                    each.range_effect(p, eval(observe)?, counter, local, ready, false)?;
-                finish.print_local(p, eval(output)?, saved)?;
-                (index, fault, Exit::Exhaust)
+        let (root_value, index_use, effects) = if let Some(mode) = accumulator {
+            mode.inspect(p, worker, plan, body, &mut stages)?
+        } else {
+            let [enter, each, finish] = &mut stages;
+            let (start, [owner, initial, prefix @ ..]) =
+                projection(p, worker, plan, first, body, enter)?
+            else {
+                return None;
+            };
+            let (ready, [temporary, effects @ ..]) = projection(p, worker, plan, step, body, each)?
+            else {
+                return None;
+            };
+            let (done, [must, output]) = projection(p, worker, plan, last, body, finish)? else {
+                return None;
+            };
+            let (held, clone) = binding(owner)?;
+            let (saved, read) = binding(initial)?;
+            let (local, copy) = binding(temporary)?;
+            if saved != counter
+                || start != plan.spills[1].binding
+                || held != plan.spills[2].binding
+                || local == counter
+                || local == held
+                || ready == counter
+            {
+                return None;
             }
-            (Some(at), [], [branch, suffix]) => {
-                let target = step.loop_break_target(body, at)?;
-                let Statement::Branch { condition, .. } = &branch.op else {
-                    return None;
-                };
-                if target != *id || at != 3 {
-                    return None;
+            enter.arc(p, clone, "Clone", &worker.params[3].0)?;
+            enter.arc(p, read, "Get", held)?;
+            each.arc(p, copy, "Clone", held)?;
+            finish.range_converge(p, eval(must)?, start, done, saved, held)?;
+            let (index_use, fault, exit) = match (control.break_at, prefix, effects) {
+                (None, [message], [observe]) => {
+                    enter.print(p, eval(message)?)?;
+                    let (index, fault) =
+                        each.range_effect(p, eval(observe)?, counter, local, ready, false)?;
+                    finish.print_local(p, eval(output)?, saved)?;
+                    (index, fault, Exit::Exhaust)
                 }
-                let (index, fault) =
-                    each.range_effect(p, condition, counter, local, ready, true)?;
-                let step_offset = each.range_offset(p, eval(suffix)?, counter, IntTy::I32)?;
-                let exit_offset = finish.range_offset(p, eval(output)?, saved, IntTy::I64)?;
-                (
-                    index,
-                    fault,
-                    Exit::Guarded {
-                        condition: condition.id,
-                        target,
-                        step_offset,
-                        exit_offset,
-                    },
-                )
-            }
-            _ => return None,
+                (Some(at), [], [branch, suffix]) => {
+                    let target = step.loop_break_target(body, at)?;
+                    let Statement::Branch { condition, .. } = &branch.op else {
+                        return None;
+                    };
+                    if target != *id || at != 3 {
+                        return None;
+                    }
+                    let (index, fault) =
+                        each.range_effect(p, condition, counter, local, ready, true)?;
+                    let step_offset = each.range_offset(p, eval(suffix)?, counter, IntTy::I32)?;
+                    let exit_offset = finish.range_offset(p, eval(output)?, saved, IntTy::I64)?;
+                    (
+                        index,
+                        fault,
+                        Exit::Guarded {
+                            condition: condition.id,
+                            target,
+                            step_offset,
+                            exit_offset,
+                        },
+                    )
+                }
+                _ => return None,
+            };
+            (read.id, index_use, Effects::Observed { fault, exit })
         };
         let bounds = [bounds.start.id, bounds.end.id];
-        enter.ids.extend(bounds);
+        stages[0].ids.extend(bounds);
         let messages = graph::checked_messages(p, body, &stages)?;
         let mut declarations = Vec::new();
         for site in &plan.sites {
@@ -317,10 +382,9 @@ impl UnitRange {
             id: *id,
             bounds,
             declarations,
-            root_value: read.id,
+            root_value,
             index_use,
-            fault,
-            exit,
+            effects,
             stages,
             messages,
         })

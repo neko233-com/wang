@@ -1,5 +1,6 @@
 //! Checked effects of each lexical step, including the predicate that
 //! executes after PC1's statements but before any spill is committed.
+mod accumulator;
 mod nested;
 mod range;
 mod serial;
