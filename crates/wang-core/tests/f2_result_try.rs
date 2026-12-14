@@ -1,0 +1,141 @@
+use std::sync::Arc;
+use wang_core::{
+    driver::build_sources,
+    ir::{executable_body, Statement},
+    types::{InlineVariant, SumPayload, SumWidth},
+    BufferHost, CheckedProject, Diagnostic, Vm,
+};
+
+fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn rejects(source: &str, code: &str, marker: &str) {
+    let errors = checked(source).expect_err(source);
+    let diagnostic = errors
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some(code))
+        .unwrap_or_else(|| panic!("{source}: {errors:?}"));
+    let span = diagnostic.span.expect("source span");
+    let spelling = &source[span.start as usize..span.end as usize];
+    assert_eq!(spelling, marker, "{diagnostic:?}");
+}
+
+#[test]
+fn checked_propagation_retains_distinct_source_and_return_layouts() {
+    let source = include_str!("../../../tests/f2-result-try.test.wang");
+    let program = checked(source).unwrap();
+    let body = executable_body(&program, &program.functions["m0::pair"])
+        .unwrap()
+        .unwrap();
+    let Statement::PropagateResult { name, plan, .. } = &body.instructions[0].op else {
+        panic!("expected the checked propagation instruction");
+    };
+    assert_eq!(name, "first");
+    assert_eq!(plan.success(), SumPayload::Signed(SumWidth::W8));
+    assert_eq!(plan.error(), SumPayload::Unsigned(SumWidth::W16));
+    assert_eq!(plan.input().tag(InlineVariant::Err), 1 << 16);
+    assert_eq!(plan.output().tag(InlineVariant::Err), 1 << 32);
+    let pair = &program.functions["m0::pair"];
+    let graph = wang_core::flow::lower(&program, pair.body.as_ref().unwrap());
+    let branch = &graph.blocks[graph.entry];
+    assert_eq!(branch.op, "result-try");
+    assert_eq!(branch.inputs.len(), 1);
+    let [success, failure] = branch.successors.as_slice() else {
+        panic!("propagation has exactly two checked edges");
+    };
+    assert_eq!(graph.blocks[*success].op, "result-try");
+    assert_eq!(graph.blocks[*failure].op, "result-return-err");
+    assert!(graph.blocks[*failure].successors.is_empty());
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "checked Result propagation passed\n");
+}
+
+#[test]
+fn propagation_is_not_an_arbitrary_expression_or_conversion() {
+    for source in [
+        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { return Result.Ok(Result.Try(x)); }",
+        "fn f(x: Result<int8,uint16>) { let y = Result.Try(x); }",
+        "async fn f() { let y = Result.Try(x); }",
+        "fn f<T>(x: Result<int8,uint16>) -> Result<int8,uint16> { let a = Result.Try(x); return Result.Ok(a); }",
+        "let item = Result.Try(x);",
+    ] {
+        rejects(source, "E_RESULT_PROPAGATION_CONTEXT", "Result.Try(x)");
+    }
+    rejects(
+        "fn f(x: Result<int8,uint16>) -> Result<int8,int32> { let y = Result.Try(x); return Result.Ok(y); }",
+        "E_RESULT_PROPAGATION_ERROR_TYPE",
+        "x",
+    );
+    rejects(
+        "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { let y: int32 = Result.Try(x); return Result.Ok(1); }",
+        "E_RESULT_PROPAGATION_BINDING",
+        "Result.Try(x)",
+    );
+    rejects(
+        "fn f(x: Option<int8>) -> Result<int8,uint16> { let y = Result.Try(x); return Result.Ok(1); }",
+        "E_RESULT_PROPAGATION_OPERAND",
+        "x",
+    );
+    rejects(
+        "fn f() -> Result<int8,uint16> { let y = Result.Try(); return Result.Ok(1); }",
+        "E_RESULT_PROPAGATION_OPERAND",
+        "Result.Try()",
+    );
+}
+
+#[test]
+fn a_scoped_task_cannot_use_an_ordinary_result_propagation_edge() {
+    let source = r#"
+fn relay(input: Result<int32, int32>) -> Result<int32, int32> {
+    let parsed = Result.Try(input);
+    return input;
+}
+fn initial() -> Result<int32, int32> { return Result.Ok(1); }
+fn worker() {
+    let result = initial();
+    let relayed = relay(result);
+}
+fn main() {
+    let task = Task.LaunchFallible(worker);
+}
+"#;
+    let errors = checked(source).unwrap_err();
+    assert!(
+        errors.iter().any(|d| {
+            d.code.as_deref() == Some("E_TASK_FAILURE_UNPROVEN")
+                && d.message
+                    .contains("Result.Try is not a checked scoped task return edge")
+        }),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_real_result_namespace_alias_is_not_a_propagation_marker() {
+    let source = r#"
+import "provider.wang" as Result;
+fn main() {
+    let value = Result.Try(7);
+    Io.Println(value);
+}
+"#;
+    let program = build_sources(
+        "main.wang",
+        &[
+            ("main.wang".into(), source.into()),
+            (
+                "provider.wang".into(),
+                "pub fn Try(x: int32) -> int32 { return x + 1; }".into(),
+            ),
+        ],
+    )
+    .unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "8\n");
+}

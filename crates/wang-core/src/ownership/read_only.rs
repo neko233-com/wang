@@ -207,7 +207,8 @@ fn walk<'a>(
 ) {
     for instr in &body.instructions {
         match &instr.op {
-            Statement::Bind { init, .. } | Statement::Evaluate(init) | Statement::Spawn(init) => {
+            Statement::Bind { init, .. } | Statement::Evaluate(init) | Statement::Spawn(init)
+            | Statement::PropagateResult { operand: init, .. } => {
                 expr(init)
             }
             Statement::Assign(plan) => {

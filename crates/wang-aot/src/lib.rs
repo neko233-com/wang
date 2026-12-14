@@ -2265,6 +2265,37 @@ impl<'a> AotCompiler<'a> {
                     state.mark_unique(builder, var, state.temps.contains(&value));
                 }
             }
+            Statement::PropagateResult { name, operand, plan } => {
+                use wang_core::types::InlineVariant;
+
+                let raw = self.expr(builder, state, operand)?;
+                if builder.func.dfg.value_type(raw) != types::I64
+                    || builder.func.signature.returns.first().map(|ret| ret.value_type) != Some(types::I64)
+                {
+                    return Err("AOT Result.Try requires the checked inline Result ABI".into());
+                }
+                let ok = builder.create_block();
+                let err = builder.create_block();
+                let flag = builder.ins().band_imm_u(raw, plan.input().tag_mask() as i64);
+                let failed = builder.ins().icmp_imm_u(IntCC::NotEqual, flag, 0);
+                builder.ins().brif(failed, err, &[], ok, &[]);
+
+                builder.switch_to_block(err);
+                let payload = builder.ins().band_imm_u(raw, plan.error().mask() as i64);
+                let tag = builder.ins().iconst(types::I64, plan.output().tag(InlineVariant::Err) as i64);
+                let returned = builder.ins().bor(tag, payload);
+                self.cleanup(builder, state, 0);
+                builder.ins().return_(&[returned]);
+
+                builder.switch_to_block(ok);
+                let ty = plan.success().ty();
+                let register = self.register_type(&ty)?.ok_or("AOT Result.Try has no success register")?;
+                let payload = builder.ins().band_imm_u(raw, plan.success().mask() as i64);
+                let payload = Self::normalize_number(builder, payload, &ty);
+                let var = state.bind_typed(builder, name, register, ty);
+                let stored = self.coerce(builder, payload, register);
+                builder.def_var(var, stored);
+            }
             Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
                 let value = self.expr(builder, state, expr)?;
@@ -5154,7 +5185,9 @@ fn literal_string(expr: &Expr) -> Option<String> {
 fn collect_calls_block(block: &Body, program: &CheckedProject, calls: &mut BTreeSet<String>) {
     for instruction in block.executable_prefix() {
         match &instruction.op {
-            Statement::Bind { init, .. } => collect_calls_expr(init, program, calls),
+            Statement::Bind { init, .. } | Statement::PropagateResult { operand: init, .. } => {
+                collect_calls_expr(init, program, calls)
+            }
             Statement::Assign(store) => {
                 for operand in store.operands() {
                     collect_calls_expr(operand, program, calls);

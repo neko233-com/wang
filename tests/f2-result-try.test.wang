@@ -1,0 +1,112 @@
+var parse_trace: int32 = 0;
+
+fn digit(code: uint8, zero: uint8) -> Result<int8, uint16> {
+    let difference = (code as int32) - (zero as int32);
+    if (difference < 0 || difference > 9) {
+        return Result.Err(65535);
+    }
+    return Result.Ok(difference as int8);
+}
+
+fn pair(a: uint8, b: uint8) -> Result<uint32, uint16> {
+    let first = Result.Try(digit(a, 48));
+    let second: int8 = Result.Try(digit(b, 48));
+    return Result.Ok((first as uint32) * 10 + (second as uint32));
+}
+
+fn mark(code: uint8, event: int32) -> uint8 {
+    parse_trace = parse_trace * 10 + event;
+    return code;
+}
+
+fn observed_pair(a: uint8, b: uint8) -> Result<uint32, uint16> {
+    var first = Result.Try(digit(mark(a, 1), mark(48, 2)));
+    let second = Result.Try(digit(mark(b, 3), mark(48, 4)));
+    parse_trace = parse_trace * 10 + 5;
+    first = first + 1;
+    return Result.Ok((first as uint32) * 10 + (second as uint32));
+}
+
+fn guarded_parse(shared: Arc<int32>, code: uint8) -> Result<uint32, uint16> {
+    let outer = shared.Clone();
+    if (true) {
+        let inner = shared.Clone();
+        let value = Result.Try(digit(code, 48));
+        return Result.Ok((inner.Get() + (value as int32)) as uint32);
+    }
+    return Result.Ok(outer.Get() as uint32);
+}
+
+fn bool_and_signed_payload(input: Result<bool, int8>) -> Result<int32, int8> {
+    let value: bool = Result.Try(input);
+    if (value) {
+        return Result.Ok(1);
+    }
+    return Result.Ok(-2147483648);
+}
+
+fn parsed(value: uint32) -> Result<uint32, uint16> {
+    return Result.Ok(value);
+}
+
+fn bad_parse() -> Result<uint32, uint16> {
+    return Result.Err(65535);
+}
+
+fn signed_value(value: int32) -> Result<int32, int8> {
+    return Result.Ok(value);
+}
+
+fn signed_error() -> Result<int32, int8> {
+    return Result.Err(-128);
+}
+
+fn unwrap_narrow(input: Result<int8, uint16>) -> Result<int32, uint16> {
+    let amount = Result.Try(input);
+    return Result.Ok(amount as int32);
+}
+
+@test
+fn typed_result_try_reads_decimal_pairs_and_repacks_err() {
+    Assert(pair(48, 48) == parsed(0));
+    Assert(pair(55, 57) == parsed(79));
+    Assert(pair(48, 123) == bad_parse());
+    Assert(pair(1, 48) == bad_parse());
+    let narrowed: Result<int8, uint16> = Result.Ok(-128);
+    let widened: Result<int32, uint16> = Result.Ok(-128);
+    Assert(unwrap_narrow(narrowed) == widened);
+    Assert(bool_and_signed_payload(Result.Ok(false)) == signed_value(-2147483648));
+    Assert(bool_and_signed_payload(Result.Ok(true)) == signed_value(1));
+    Assert(bool_and_signed_payload(Result.Err(-128)) == signed_error());
+}
+
+@test
+fn typed_result_try_observes_one_ordered_operand_and_stops_on_err() {
+    parse_trace = 0;
+    Assert(observed_pair(0, 50) == bad_parse());
+    AssertEq(parse_trace, 12);
+    parse_trace = 0;
+    Assert(observed_pair(50, 0) == bad_parse());
+    AssertEq(parse_trace, 1234);
+    parse_trace = 0;
+    Assert(observed_pair(50, 51) == parsed(33));
+    AssertEq(parse_trace, 12345);
+}
+
+@test
+fn typed_result_try_runs_ordinary_cleanup_for_nested_locals() {
+    let shared: Arc<int32> = Arc.New(9);
+    let before = shared.StrongCount();
+    Assert(guarded_parse(shared, 0) == bad_parse());
+    AssertEq(shared.StrongCount(), before);
+    Assert(guarded_parse(shared, 53) == parsed(14));
+    AssertEq(shared.StrongCount(), before);
+    AssertEq(shared.Get(), 9);
+}
+
+fn main() {
+    typed_result_try_reads_decimal_pairs_and_repacks_err();
+    typed_result_try_observes_one_ordered_operand_and_stops_on_err();
+    typed_result_try_runs_ordinary_cleanup_for_nested_locals();
+    Io.Println("checked Result propagation passed");
+}

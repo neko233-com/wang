@@ -100,6 +100,9 @@ impl Scan<'_> {
         for instruction in instructions {
             match &instruction.op {
                 Statement::Bind { init, .. } => self.expr(init, true)?,
+                Statement::PropagateResult { .. } => {
+                    return Err("Result.Try is not a checked scoped task return edge".into());
+                }
                 Statement::Evaluate(expr) => self.expr(expr, false)?,
                 Statement::Assign(store) => self.store(store)?,
                 Statement::Return(value) => {

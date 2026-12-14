@@ -260,6 +260,7 @@ pub enum Res {
     },
     Compute { op: crate::ir::Compute },
     InlineSum { variant: InlineVariant, layout: InlineSum },
+    ResultPropagation { plan: crate::ir::ResultPropagation },
     ReadWindow { module: usize, reader: String },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
@@ -1843,7 +1844,11 @@ impl Checker {
                         "variables cannot have type `void`",
                     );
                 }
-                let inferred = self.check_expr(init, declared.as_ref());
+                let inferred = if let Some(args) = self.result_try_args(init) {
+                    self.check_result_try(init, args, declared.as_ref())
+                } else {
+                    self.check_expr(init, declared.as_ref())
+                };
                 let final_ty = settle_literal(declared.unwrap_or(inferred));
                 if final_ty == Type::Void {
                     self.error(
@@ -3039,6 +3044,11 @@ impl Checker {
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
         let module = self.current_module;
+        if self.result_try_args(call).is_some() {
+            self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
+                "Result.Try must be the entire initializer of an ordinary synchronous local binding");
+            return Type::Error;
+        }
         if let ExprKind::Field { base, name } = &callee.kind {
             if let ExprKind::Ident(namespace) = &base.kind {
                 if let Some(variant) = InlineVariant::from_member(namespace, name) {

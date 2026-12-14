@@ -7,7 +7,7 @@ use crate::ast::{self, Expr};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::{Span, Type};
 
-use super::{Integer, Store};
+use super::{Integer, ResultPropagation, Store};
 
 /// A lexical region. Only the outermost region shares the parameter scope.
 /// Falling out of a child region leaves its locals before taking the next edge.
@@ -30,6 +30,11 @@ pub enum Statement {
     Bind {
         name: String,
         init: Expr,
+    },
+    PropagateResult {
+        name: String,
+        operand: Expr,
+        plan: ResultPropagation,
     },
     Assign(Store),
     Evaluate(Expr),
@@ -214,13 +219,20 @@ impl Lowerer<'_> {
     ) -> Result<Instruction, LowerError> {
         use ast::Stmt;
         let (span, op) = match source {
-            Stmt::Let { name, init, span, .. } => (
-                *span,
-                Statement::Bind {
-                    name: name.clone(),
-                    init: init.clone(),
-                },
-            ),
+            Stmt::Let { name, init, span, .. } => {
+                let op = if let Some(Res::ResultPropagation { plan }) = self.resolutions.get(init.id as usize) {
+                    let ast::ExprKind::Call { args, .. } = &init.kind else {
+                        return Err(LowerError { span: *span, message: "result propagation has no call operand" });
+                    };
+                    let [operand] = args.as_slice() else {
+                        return Err(LowerError { span: *span, message: "result propagation must have one operand" });
+                    };
+                    Statement::PropagateResult { name: name.clone(), operand: operand.clone(), plan: *plan }
+                } else {
+                    Statement::Bind { name: name.clone(), init: init.clone() }
+                };
+                (*span, op)
+            }
             Stmt::Assign { target, op, value, span } => (
                 *span,
                 Statement::Assign(self.store(target, *op, value)?),

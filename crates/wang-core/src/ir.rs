@@ -13,6 +13,8 @@ mod constructor;
 mod field;
 mod matching;
 mod numeric;
+mod propagation;
+pub use propagation::ResultPropagation;
 mod sequence;
 mod statement;
 mod store;

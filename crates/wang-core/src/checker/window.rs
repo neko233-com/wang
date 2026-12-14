@@ -134,7 +134,9 @@ impl Reader<'_> {
                 Statement::Scope(body) => self.body(body)?,
                 Statement::Return(Some(value)) => self.scalar(value)?,
                 Statement::Jump(_) => {}
-                Statement::Return(None) | Statement::Spawn(_) => return Err(instruction.span),
+                Statement::Return(None) | Statement::Spawn(_) | Statement::PropagateResult { .. } => {
+                    return Err(instruction.span);
+                }
             }
         }
         Ok(())

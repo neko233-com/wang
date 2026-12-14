@@ -1135,6 +1135,32 @@ impl<H: Host> Vm<H> {
                     .insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
+            Statement::PropagateResult { name, operand, plan } => {
+                use crate::types::InlineVariant;
+                use crate::value::InlineSumValue;
+
+                let raw = self.eval(module, scopes, operand)?;
+                let Value::InlineSum(sum) = raw else {
+                    return Err(RuntimeError::new(module, operand.span, "missing checked Result payload"));
+                };
+                if sum.layout() != plan.input() {
+                    return Err(RuntimeError::new(module, operand.span, "mismatched checked Result layout"));
+                }
+                let payload = sum.payload().expect("checked Result arms carry a scalar");
+                match sum.variant() {
+                    InlineVariant::Ok => {
+                        scopes.last_mut().expect("scope stack is never empty")
+                            .insert(name.clone(), payload);
+                        Ok(Flow::Normal)
+                    }
+                    InlineVariant::Err => {
+                        let returned = InlineSumValue::new(plan.output(), InlineVariant::Err, Some(&payload))
+                            .expect("checked propagation has identical error codecs");
+                        Ok(Flow::Return(Value::InlineSum(returned)))
+                    }
+                    _ => unreachable!("Result propagation is checked for both layouts"),
+                }
+            }
             Statement::Assign(store) => {
                 let value = match store.value_plan() {
                     StoreValue::Set(rhs) => self.eval(module, scopes, rhs)?,

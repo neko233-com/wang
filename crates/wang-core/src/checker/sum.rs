@@ -2,6 +2,67 @@
 use super::*;
 
 impl Checker {
+    pub(super) fn result_try_args<'a>(&self, call: &'a Expr) -> Option<&'a [Expr]> {
+        let ExprKind::Call { callee, args } = &call.kind else { return None };
+        let ExprKind::Field { base, name } = &callee.kind else { return None };
+        if name != "Try" || !matches!(&base.kind, ExprKind::Ident(namespace) if namespace == "Result") {
+            return None;
+        }
+        let module = self.current_module;
+        if self.is_local("Result") || self.modules[module].aliases.contains_key("Result")
+            || self.globals.contains_key(&format!("m{module}::Result"))
+        {
+            return None;
+        }
+        Some(args)
+    }
+
+    pub(super) fn check_result_try(
+        &mut self,
+        call: &Expr,
+        args: &[Expr],
+        declared: Option<&Type>,
+    ) -> Type {
+        let module = self.current_module;
+        let Some(output @ InlineSum::Result(_, output_err)) = self.current_ret.direct_inline_sum()
+            .filter(|_| !self.in_global_init && self.async_depth == 0 && self.generic_params.is_empty())
+        else {
+            self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
+                "Result.Try requires a non-generic synchronous function returning an inline Result");
+            return Type::Error;
+        };
+        let [operand] = args else {
+            self.error_code(module, call.span, "E_RESULT_PROPAGATION_OPERAND",
+                "Result.Try expects exactly one inline Result operand");
+            return Type::Error;
+        };
+        let ty = self.check_expr(operand, None);
+        if ty.is_error() {
+            return Type::Error;
+        }
+        let Some(input @ InlineSum::Result(_, input_err)) = ty.direct_inline_sum() else {
+            self.error_code(module, operand.span, "E_RESULT_PROPAGATION_OPERAND",
+                format!("Result.Try requires an inline Result operand, found `{ty}`"));
+            return Type::Error;
+        };
+        let Some(plan) = crate::ir::ResultPropagation::checked(input, output) else {
+            self.error_code(module, operand.span, "E_RESULT_PROPAGATION_ERROR_TYPE", format!(
+                "Result.Try requires identical Err payload types; operand uses `{}`, return uses `{}`",
+                input_err.ty(), output_err.ty(),
+            ));
+            return Type::Error;
+        };
+        let ok = plan.success().ty();
+        if declared.is_some_and(|declared| !declared.is_error() && *declared != ok) {
+            self.error_code(module, call.span, "E_RESULT_PROPAGATION_BINDING",
+                format!("Result.Try binds the exact Ok payload type `{ok}`"));
+            return Type::Error;
+        }
+        self.set_type(call.id, ok.clone());
+        self.set_res(call.id, Res::ResultPropagation { plan });
+        ok
+    }
+
     pub(super) fn reject_sum(
         &mut self,
         module: usize,

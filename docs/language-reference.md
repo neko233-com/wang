@@ -792,7 +792,18 @@ fn read(value: Result<int32, int32>) -> int32 {
 
 `Result.Ok(0)` 与 `Result.Err(0)` 不相等。Ok 和 Err 可分别指定受支持的标量（例如 `Result<int8, uint32>`）；匹配按当前变体的类型恢复载荷，不丢失对应范围。必须区分两个无守卫变体，或显式使用通配。没有类型上下文时构造器仍默认 `Result<int32, int32>`。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
 
-Option 和 Result 采用同一规则：低位为当前臂的原始载荷，未占用的位清零，判别位紧邻最宽载荷之上。既有 `Result<int32, int32>` 仍用第 32 位区分成功与失败。VM 内联存储，Cranelift 使用一个内部 I64 槽；不分配 Result 堆对象，也不改变 C/宿主 ABI。不接受全局、字段、集合、擦除、异步、任务与外部签名。此切片既不是通用 `Result<T,E>`，也不改变现有标准库的错误信封，不支持隐式错误传播语法。
+Option 和 Result 采用同一规则：低位为当前臂的原始载荷，未占用的位清零，判别位紧邻最宽载荷之上。既有 `Result<int32, int32>` 仍用第 32 位区分成功与失败。VM 内联存储，Cranelift 使用一个内部 I64 槽；不分配 Result 堆对象，也不改变 C/宿主 ABI。不接受全局、字段、集合、擦除、异步、任务与外部签名。此切片不是通用 `Result<T,E>`，也不改变现有标准库的错误信封。
+
+`let value = Result.Try(input);`（也可用局部 `var`）在返回内联 Result 的非泛型同步函数中显式传播错误。它只能作为局部变量的整个初始化式，并且只求值 `input` 一次。`Ok` 绑定原有载荷类型；声明类型时必须完全相同。`Err` 保留原来的错误载荷，以当前函数的返回布局重新编码，然后像普通 `return` 一样清理作用域并返回。输入和返回的错误类型必须相同，成功类型可不同。
+
+```wang
+fn double_digit(input: Result<int8, uint16>) -> Result<uint32, uint16> {
+    let digit = Result.Try(input);
+    return Result.Ok((digit as uint32) * 2);
+}
+```
+
+不支持后缀 `?`、表达式嵌套、隐式错误类型转换、异步函数或已检查的任务清理/挂起路径。导入同名模块时，其 `Result.Try` 仍是普通限定调用。
 
 ## 8. 运算符优先级
 

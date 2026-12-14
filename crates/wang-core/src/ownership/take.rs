@@ -195,6 +195,11 @@ impl Proof<'_> {
                     },
                 );
             }
+            Statement::PropagateResult { name, operand, .. } => {
+                self.expression(operand, &mut state);
+                // Err leaves this function; only the scalar Ok binding reaches the next statement.
+                state.declare(name, Binding::default());
+            }
             Statement::Assign(store) => {
                 if let StoreValue::Compound { read, .. } = store.value_plan() {
                     self.expression(read, &mut state);

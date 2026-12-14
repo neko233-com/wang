@@ -138,7 +138,8 @@ impl<'a> Scan<'a> {
     fn body(&mut self, body: &Body) -> bool {
         for instruction in &body.instructions {
             match &instruction.op {
-                Statement::Bind { init, .. } | Statement::Evaluate(init) => self.expr(init),
+                Statement::Bind { init, .. } | Statement::Evaluate(init)
+                | Statement::PropagateResult { operand: init, .. } => self.expr(init),
                 Statement::Assign(store) => {
                     for expr in store.operands() {
                         self.expr(expr);
