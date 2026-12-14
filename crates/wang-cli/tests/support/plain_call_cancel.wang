@@ -1,0 +1,33 @@
+fn arrival(ready:Channel<int>, block:Channel<int>) -> int {
+    ready.Send(1);
+    return block.Receive();
+}
+fn later() -> int32 {
+    Io.Println("BAD-later");
+    return 7;
+}
+fn perform(x:int32, number:int, suffix:int32) {
+    Io.Println("BAD-consumer");
+}
+fn worker(shared:Arc<int>, ready:Channel<int>, block:Channel<int>) {
+    let clone = shared.Clone();
+    let parcel:int32 = 1;
+    perform(parcel, arrival(ready, block), later());
+    Io.Println("BAD-continuation");
+}
+fn main() {
+    let ready:Channel<int> = Channel.Create(1);
+    let block:Channel<int> = Channel.Create(1);
+    let shared = Arc.New(56);
+    let before = shared.StrongCount();
+    let task = Task.LaunchFallible(worker, shared, ready, block);
+    AssertEq(ready.Receive(),1);
+    let requested = task.Cancel();
+    let joined = task.Join();
+    Io.Println(requested);
+    Io.Println(joined);
+    Io.Println(task.IsFailed());
+    Io.Println(task.IsCancelled());
+    Io.Println(shared.StrongCount() == before);
+    Io.Println("main-survived");
+}

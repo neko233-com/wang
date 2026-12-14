@@ -80,6 +80,53 @@ fn checked_task_failure_has_exact_termination_and_diagnostic() {
 }
 
 #[test]
+fn checked_calls_propagate_cancellation_before_consuming_their_result() {
+    let expected_cancelled: &[u8] = b"true\nfalse\nfalse\ntrue\ntrue\nmain-survived\n";
+    let cases = [
+        (
+            "take",
+            include_str!("support/take_call_cancel.wang"),
+            expected_cancelled,
+        ),
+        (
+            "plain",
+            include_str!("support/plain_call_cancel.wang"),
+            expected_cancelled,
+        ),
+        (
+            "live_waiter",
+            include_str!("support/task_call_target_false.wang"),
+            &b"37\n"[..],
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let dir = Scratch::new();
+        fs::write(dir.0.join("entry.wang"), source).unwrap();
+        let vm = wang(&dir.0, &["run", "entry.wang"]);
+        assert_eq!(vm.status.code(), Some(0), "{name}: {vm:?}");
+        assert_eq!(vm.stdout, expected, "{name}: {vm:?}");
+        assert!(vm.stderr.is_empty(), "{name}: {vm:?}");
+
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let compiled = wang(
+                &dir.0,
+                &["build", "entry.wang", "-o", "bin", "--no-plugins"],
+            );
+            assert!(compiled.status.success(), "{name}: {compiled:?}");
+            let manifest = fs::read(dir.0.join("bin/wang.pack.json")).unwrap();
+            let pack: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+            assert_eq!(pack["target"], "bin-aot");
+            assert!(pack["retention"]["pe_runtime"].is_object());
+            let pe = Command::new(dir.0.join("bin/entry.exe")).output().unwrap();
+            assert_eq!(pe.status.code(), Some(0), "{name}: {pe:?}");
+            assert_eq!(pe.stdout, vm.stdout, "{name}: {pe:?}");
+            assert_eq!(pe.stderr, vm.stderr, "{name}: {pe:?}");
+        }
+    }
+}
+
+#[test]
 fn ordinary_check_rejects_unproven_fallible_return_edges() {
     let dir = Scratch::new();
     let cases = [

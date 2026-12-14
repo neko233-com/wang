@@ -2606,9 +2606,15 @@ impl<'a> AotCompiler<'a> {
                 let callee = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder.ins().call(callee, &values);
                 let result = builder.inst_results(call).first().copied();
-                // Do not consume a placeholder result or evaluate another
-                // operand until the checked return edge has observed Panic.
+                // A checked callee can return a placeholder after using its
+                // cleanup edge for Panic or for cooperative cancellation.
+                // Do not publish that result or evaluate another operand.
                 self.emit_task_failure_check(builder, state)?;
+                if state.fallible_task_frame {
+                    // The proven closure excludes owned helper results and
+                    // partial ownership temporaries that would need a drop.
+                    self.emit_cancel_check(builder, state)?;
+                }
                 Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),

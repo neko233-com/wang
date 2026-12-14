@@ -1,0 +1,24 @@
+fn blocked(gate: Channel<int>) {
+    gate.Receive();
+}
+
+fn nested_join(target: Task) -> bool {
+    return target.Join();
+}
+
+fn worker(target: Task, output: Channel<int>) {
+    Assert(!nested_join(target));
+    output.Send(37);
+}
+
+fn main() {
+    let gate: Channel<int> = Channel.Create(1);
+    let target = Task.Launch(blocked, gate);
+    Assert(target.Cancel());
+    Assert(!target.Join());
+    let output: Channel<int> = Channel.Create(1);
+    let waiter = Task.LaunchFallible(worker, target, output);
+    Assert(waiter.Join());
+    Assert(!waiter.IsCancelled());
+    Io.Println(output.Receive());
+}
