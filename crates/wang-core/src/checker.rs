@@ -452,6 +452,7 @@ impl Reflection {
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
+    const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
     pub entry: usize,
     pub types: Vec<Type>,
@@ -467,6 +468,11 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Required compile-time result for the identified checked return expression.
+    pub fn const_eval_return(&self, id: ExprId) -> Option<crate::ir::ConstantScalar> {
+        self.const_eval_returns.get(&id).copied()
+    }
+
     /// Layout verified for the current checked project.
     pub fn value_layout(&self, key: &str) -> Option<&crate::layout::ValueLayout> {
         self.value_layouts.get(key)
@@ -596,6 +602,10 @@ pub fn check(
     }
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
+    match crate::ir::check_required_const_eval(&project) {
+        Ok(values) => project.const_eval_returns = values,
+        Err(errors) => diagnostics.extend(errors),
+    }
     diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
     diagnostics.extend(window::check_readers(&project));
     diagnostics.extend(initialization::check(&project));
@@ -1574,6 +1584,7 @@ impl Checker {
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
             resumable_tasks: HashMap::new(),
+            const_eval_returns: HashMap::new(),
             modules,
             entry: self.entry,
             types: self.types.clone(),

@@ -1,0 +1,5 @@
+## Required and optional modes
+
+The existing scalar evaluator remains the sole implementation. Its existing optional entry requires `@Pure` at the outer call and preserves runtime fallback. The new required entry starts at the root return expression with an empty frame and an identical per-root visit/depth budget, recursing through the same checked functions and arithmetic. It does not need a separate effect annotation because all reachable operations are validated by the stricter structural subset. Do not evaluate or cache nested values outside that budget. No VM, extern calls or Wang heap objects are allocated by the evaluator.
+
+Successful scalar values are recorded by unique checked return expression identity. VM and Cranelift substitute the same value inside the ordinary return instruction; existing cancel, watcher, ABI, module-pruning checks and source graph stay in place. Source archives recheck, not serialize, the computed value. A failing annotated declaration returns diagnostics even without reachable callers. Nothing falls back for required evaluation.

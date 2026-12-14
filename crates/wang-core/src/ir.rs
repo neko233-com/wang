@@ -9,6 +9,7 @@ mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod call;
 mod constant_call;
+pub(crate) use constant_call::check_required as check_required_const_eval;
 mod constructor;
 mod field;
 mod matching;

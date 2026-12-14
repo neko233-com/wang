@@ -6,6 +6,9 @@ use crate::{Span, Type};
 
 use super::{Call, CallTarget, Inputs, Integer, IntegerArithmeticError, NumericTrap};
 
+mod required;
+pub(crate) use required::check as check_required;
+
 pub const CONSTANT_CALL_STEP_LIMIT: usize = 128;
 pub const CONSTANT_CALL_DEPTH_LIMIT: usize = 16;
 const PARAMETER_LIMIT: usize = 8;
@@ -81,6 +84,7 @@ pub fn constant_call(
     let mut eval = Evaluator {
         project,
         remaining: CONSTANT_CALL_STEP_LIMIT,
+        require_pure_outer_call: true,
     };
     if !matches!(expression.kind, ExprKind::Call { .. }) {
         return Err(ConstantCallRefusal::unsupported(module, expression));
@@ -88,9 +92,23 @@ pub fn constant_call(
     eval.expression(module, expression, Frame::default(), 0)
 }
 
+// Structural contract, not a miniature statement VM. Never walk a loop or an
+// ignored statement even if that statement would normally be pure.
+fn result_expression(function: &FnDef) -> Option<&Expr> {
+    let [Stmt::Return {
+        value: Some(result),
+        ..
+    }] = function.body.as_ref()?.stmts.as_slice()
+    else {
+        return None;
+    };
+    Some(result)
+}
+
 struct Evaluator<'a> {
     project: &'a CheckedProject,
     remaining: usize,
+    require_pure_outer_call: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -233,22 +251,13 @@ impl<'a> Evaluator<'a> {
             || !(function.ret == Type::Bool || Integer::of(&function.ret).is_some())
             || function.params.len() > PARAMETER_LIMIT
             || function.params.len() != call.arguments().len()
-            || (depth == 0 && !function.annotations.iter().any(|a| a.name == "Pure"))
+            || (depth == 0
+                && self.require_pure_outer_call
+                && !function.annotations.iter().any(|a| a.name == "Pure"))
         {
             return Err(unsupported());
         }
-        let Some(body) = &function.body else {
-            return Err(unsupported());
-        };
-        // The one-return contract is structural, not a miniature statement VM.
-        // In particular, never walk a loop or run even a pure ignored statement.
-        let [Stmt::Return {
-            value: Some(result),
-            ..
-        }] = body.stmts.as_slice()
-        else {
-            return Err(unsupported());
-        };
+        let result = result_expression(function).ok_or_else(unsupported)?;
         let mut callee = Frame {
             function: Some(function),
             ..Frame::default()

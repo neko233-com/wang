@@ -1,0 +1,7 @@
+## Windows x64 / NEKO233
+
+- `cargo test --locked --offline -p wang-core --test required_const_eval --test constant_call`: 4 required and 4 opportunistic cases passed. Real VM analysis sees the required function only, not its ordinary helper; source archive reopen recomputes, and a pending live reload still restarts the marked main (exit 8). Host/global/unsupported targets, bounds and imported arithmetic errors are rejected even when unused.
+- `pwsh -NoProfile -File ./scripts/build-aot-runtime.ps1 -Force`, `cargo test --locked --offline -p wang-aot --lib native_eliminates_only_successfully_evaluated_pure_calls`: passed. In emitted Cranelift IR an unmarked caller still calls its ordinary helper; the marked return has no helper call.
+- `cargo build --locked --offline -p wang-cli`; `wang format tests/p1-required-const-eval.test.wang --check`; `wang test tests/p1-required-const-eval.test.wang --strict` and with `--native`: 1 VM and 1 actual Windows native test passed. Wrap and global initialization agree; no skip or fallback.
+- Actual `wang check <entry> --json` and `wang build <entry> -o <candidate.exe>` with an unused annotated function calling an imported helper returning `n / (n-n)`: both exit 1. `wang-check/1` reports `E_CONSTEVAL_TRAP` in `maths.wang` at columns 42–50, and no PE is written.
+- Both strict OpenSpec validations and staged diff check passed. The annotation uses existing generic annotation syntax (no lexer/parser/editor grammar changes).

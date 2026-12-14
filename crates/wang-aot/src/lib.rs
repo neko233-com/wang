@@ -2536,7 +2536,10 @@ impl<'a> AotCompiler<'a> {
             }
             Statement::Return(value) => {
                 if let Some(value) = value {
-                    let raw = self.expr(builder, state, value)?;
+                    let raw = match self.program.const_eval_return(value.id) {
+                        Some(folded) => Self::lower_const_scalar(builder, folded),
+                        None => self.expr(builder, state, value)?,
+                    };
                     let ret = builder.func.signature.returns.first().map(|p| p.value_type);
                     simd::check_abi(builder, raw, ret)?;
                     let out = match self.expr_type(value.id)? {
@@ -2603,6 +2606,14 @@ impl<'a> AotCompiler<'a> {
     fn normalize_number(builder: &mut FunctionBuilder, value: Value, ty: &Type) -> Value {
         let value = Self::wrap_integer(builder, value, Integer::of(ty));
         Self::round_scalar(builder, value, matches!(ty, Type::Float(wang_core::types::FloatTy::F32)))
+    }
+
+    fn lower_const_scalar(builder: &mut FunctionBuilder, scalar: wang_core::ir::ConstantScalar) -> Value {
+        use wang_core::ir::ConstantScalar;
+        match scalar {
+            ConstantScalar::Bool(value) => builder.ins().iconst(types::I8, i64::from(value)),
+            ConstantScalar::Integer { bits, .. } => builder.ins().iconst(types::I64, bits),
+        }
     }
 
     fn round_scalar(builder: &mut FunctionBuilder, value: Value, single: bool) -> Value {
@@ -2756,11 +2767,7 @@ impl<'a> AotCompiler<'a> {
                     && self.pruned_modules.is_empty()
                 {
                     if let Ok(folded) = wang_core::ir::constant_call(self.program, None, expr) {
-                        use wang_core::ir::ConstantScalar;
-                        return Ok(match folded {
-                            ConstantScalar::Bool(value) => builder.ins().iconst(types::I8, i64::from(value)),
-                            ConstantScalar::Integer { bits, .. } => builder.ins().iconst(types::I64, bits),
-                        });
+                        return Ok(Self::lower_const_scalar(builder, folded));
                     }
                 }
                 self.call(builder, state, expr)
@@ -6415,6 +6422,9 @@ mod tests {
         ));
         assert!(main_has_call(
             "fn add(x:int32) -> int32 { return x+1; } fn main() -> int32 { return add(41); }",
+        ));
+        assert!(!main_has_call(
+            "fn add(x:int32) -> int32 { return x+1; } @ConstEval fn main() -> int32 { return add(41); }",
         ));
         assert!(main_has_call(
             "@Pure fn div(x:int32) -> int32 { return x/(x-x); } fn main() -> int32 { return div(41); }",

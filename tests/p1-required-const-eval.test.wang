@@ -1,0 +1,36 @@
+fn bump_i32(x: int32) -> int32 {
+    return x + 1;
+}
+
+fn bump_u32(x: uint32) -> uint32 {
+    return x + 1;
+}
+
+fn flip_value(x: bool) -> bool {
+    return !x;
+}
+
+@ConstEval
+fn wrapped_signed() -> int32 {
+    return bump_i32(2147483647);
+}
+
+@ConstEval
+fn wrapped_unsigned() -> uint32 {
+    return bump_u32(4294967295);
+}
+
+@ConstEval @Pure
+fn folded_bool() -> bool {
+    return flip_value(true);
+}
+
+var initialized: uint32 = wrapped_unsigned();
+
+@test
+fn required_scalar_returns_match_vm_and_native() {
+    AssertEq(wrapped_signed(), -2147483648);
+    AssertEq(wrapped_unsigned(), 0);
+    AssertEq(folded_bool(), false);
+    AssertEq(initialized, 0);
+}

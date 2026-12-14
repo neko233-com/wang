@@ -1370,7 +1370,15 @@ impl<H: Host> Vm<H> {
             Statement::Jump(jump) => Ok(Flow::Jump(*jump)),
             Statement::Return(value) => {
                 let value = match value {
-                    Some(e) => self.eval(module, scopes, e)?,
+                    Some(e) => {
+                        use crate::ir::ConstantScalar;
+                        let checked = self.project.as_ref().and_then(|p| p.const_eval_return(e.id));
+                        match checked {
+                            Some(ConstantScalar::Bool(v)) => Value::Bool(v),
+                            Some(ConstantScalar::Integer { width, bits }) => int_value(bits, &width.ty()),
+                            None => self.eval(module, scopes, e)?,
+                        }
+                    }
                     None => Value::Void,
                 };
                 Ok(Flow::Return(value))
