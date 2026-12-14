@@ -1,0 +1,52 @@
+fn finished() {}
+
+fn parked(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn fails() {
+    Panic("unit-target-failure");
+}
+
+async fn observe(target: Task, out: Channel<int32>) {
+    let result = await target;
+    let code: int32 = match (result) {
+        TaskOutcome.Ready() => 1,
+        TaskOutcome.Cancelled() => 2,
+        TaskOutcome.Failed() => 3
+    };
+    out.TrySend(code);
+}
+
+fn main() {
+    // A duplicate TrySend must not be hidden by a full one-slot channel.
+    let out: Channel<int32> = Channel.Create(2);
+    let done = Task.Launch(finished);
+    Assert(done.Join() && done.IsCompleted());
+    let first = observe(done, out);
+    Assert(first.Join() && first.IsCompleted());
+    AssertEq(out.Len(), 1);
+    Io.Println(out.Receive());
+
+    // Wait until the worker is live. Only the captured target is cancelled.
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let waiting = Task.Launch(parked, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let second = observe(waiting, out);
+    Assert(!second.IsDone());
+    AssertEq(out.Len(), 0);
+    Assert(waiting.Cancel());
+    Assert(!waiting.Join() && waiting.IsCancelled() && !waiting.IsFailed());
+    Assert(second.Join() && second.IsCompleted());
+    AssertEq(out.Len(), 1);
+    Io.Println(out.Receive());
+
+    let broken = Task.LaunchFallible(fails);
+    Assert(!broken.Join() && broken.IsFailed() && !broken.IsCancelled());
+    let third = observe(broken, out);
+    Assert(third.Join() && third.IsCompleted());
+    AssertEq(out.Len(), 1);
+    Io.Println(out.Receive());
+}
