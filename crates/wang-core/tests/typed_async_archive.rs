@@ -499,3 +499,164 @@ fn cold_unit_chain_reproves_the_third_slot_and_the_repeated_capture() {
     assert!(error.contains("E_ASYNC_UNPROVEN"), "{error}");
     check(&original.program, "third");
 }
+
+#[test]
+fn cold_unit_sequence_reproves_eight_waits_and_twelve_scalar_spills() {
+    use std::collections::HashSet;
+    use wang_core::ast::ExprKind;
+    use wang_core::ir::{executable_body, Inputs, MatchPlan, ResumeEdge, ResumeSlot, Statement};
+    use wang_core::types::{IntTy, Type};
+
+    const SEQUENCE: &str = include_str!("support/typed_unit_sequence_limit.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": SEQUENCE}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        assert!(error.contains("expected ABI 2"), "{error}");
+        return;
+    }
+
+    let check = |project: &CheckedProject, capture: &str| {
+        let key = format!("m{}::maximum", project.entry);
+        // Even a discarded root-scope handle must have checked launch authority.
+        let main = &project.functions[&project.main_key().unwrap()];
+        let root = executable_body(project, main).unwrap().unwrap();
+        let Statement::Evaluate(call) = &root.instructions.last().unwrap().op else {
+            panic!("expected the discarded root call")
+        };
+        let start = project.async_start(call.id).unwrap();
+        assert_eq!(start.target, key);
+        assert_eq!(start.result, AsyncOutput::Unit);
+
+        let worker = &project.functions[&key];
+        let body = executable_body(project, worker).unwrap().unwrap();
+        let plan = project.continuation(&key).unwrap();
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(project, worker, plan));
+        assert_eq!(plan.slots, [ResumeSlot::Task]);
+        assert_eq!(worker.params[0].0, capture);
+        assert_eq!(plan.packed_targets(), 0x10000);
+        assert_eq!(plan.packed_edges(), 0x0080_4020_1008_0402);
+        let masks = [7, 31, 127, 511, 1023, 2047, 4095, 4095];
+        assert_eq!(plan.sites.len(), masks.len());
+
+        let mut ids = HashSet::new();
+        let mut incoming = 0;
+        for (index, site) in plan.sites.iter().enumerate() {
+            assert_eq!((site.pc.number(), site.task_slot), (index + 1, 0));
+            assert_eq!(
+                site.edge,
+                plan.sites
+                    .get(index + 1)
+                    .map_or(ResumeEdge::Stop, |next| ResumeEdge::Jump(next.pc))
+            );
+            let outgoing = masks[index];
+            assert_eq!(
+                (
+                    site.incoming_mask,
+                    site.new_spill_mask,
+                    site.outgoing_mask,
+                    site.writeback_mask
+                ),
+                (incoming, incoming ^ outgoing, outgoing, 0)
+            );
+            incoming = outgoing;
+
+            // One handle recurs, not the wait, operand, match or subject expression.
+            let unit = plan.unit_site(site.pc).unwrap();
+            let step = site.instructions(body).unwrap();
+            let (Statement::Bind { name, init }, Statement::Bind { init: matched, .. }) =
+                (&step[0].op, &step[1].op)
+            else {
+                panic!("missing wait or projection")
+            };
+            let Res::Compute { op } = project.resolutions[init.id as usize] else {
+                panic!("missing checked await")
+            };
+            let Inputs::AwaitUnit(task) = op.bind(init).unwrap() else {
+                panic!("expected a captured Unit wait")
+            };
+            assert_eq!(unit.binding, capture);
+            assert_eq!(
+                (site.await_id, unit.await_id, unit.operand),
+                (init.id, init.id, task.id)
+            );
+            assert!(matches!(&task.kind, ExprKind::Ident(id) if id == capture));
+            let projection = MatchPlan::checked(matched, &project.resolutions).unwrap();
+            assert!(matches!(&projection.subject.kind, ExprKind::Ident(id) if id == name));
+            for id in [init.id, task.id, matched.id, projection.subject.id] {
+                assert!(
+                    ids.insert(id),
+                    "repeated expression {id} at PC {}",
+                    index + 1
+                );
+            }
+        }
+
+        // The last projection and every nominal outcome are local to their step.
+        let names = [
+            "a0", "s0", "s1", "a1", "s2", "a2", "s3", "a3", "s4", "a4", "a5", "a6",
+        ];
+        assert_eq!(plan.spills.len(), names.len());
+        for (spill, name) in plan.spills.iter().zip(names) {
+            assert_eq!(spill.binding, name);
+            assert_eq!(
+                spill.ty,
+                if name.starts_with('a') {
+                    Type::Bool
+                } else {
+                    Type::Int(IntTy::I32)
+                }
+            );
+        }
+    };
+
+    let bytes = encode_for(&build(SEQUENCE), "server").unwrap();
+    let original = open_bytes(&bytes).unwrap();
+    check(&original.program, "target");
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.abi, 3);
+    assert_eq!(header.files.len(), 1);
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{SEQUENCE}")
+        .replace("target: Task", "observed: Task")
+        .replace("await target;", "await observed;");
+    check(&open_bytes(&image(&header)).unwrap().program, "observed");
+
+    // Keep the ninth-site probe at twelve spills: a7 now crosses a wait,
+    // so inline one integer. Test the thirteenth spill independently at PC8.
+    let last = &SEQUENCE[SEQUENCE.find("let outcome_a7").unwrap()..SEQUENCE.find("if a0").unwrap()];
+    let ninth = SEQUENCE
+        .replace("let s4 = 13;", "")
+        .replace(" + s4", " + 13")
+        .replace("if a0", &format!("{}if a0", last.replace("a7", "a8")));
+    assert_eq!(ninth.matches("await target;").count(), 9);
+    assert!(!ninth.contains("s4"));
+    for (probe, changed) in [
+        (
+            "extra capture",
+            SEQUENCE
+                .replace("target: Task", "target: Task, other: Task")
+                .replace("maximum(upstream);", "maximum(upstream, upstream);"),
+        ),
+        ("ninth wait", ninth),
+        (
+            "thirteenth spill",
+            SEQUENCE.replace("let outcome_a7", "let extra = 9; let outcome_a7"),
+        ),
+    ] {
+        assert_ne!(changed, SEQUENCE);
+        header.files[0].source = changed;
+        let error = open_bytes(&image(&header)).err().expect(probe);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{probe}: {error}");
+    }
+    check(&original.program, "target");
+}
