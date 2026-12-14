@@ -139,6 +139,7 @@ impl Checker {
         &mut self, subject: &Expr, arms: &[MatchArm], expected: Option<&Type>, span: Span,
     ) -> Type {
         let module = self.current_module;
+        let diagnostics_before = self.diagnostics.len();
         let ty = settle_literal(self.check_expr(subject, None));
         if ty == Type::Void {
             self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
@@ -199,6 +200,9 @@ impl Checker {
                 format!("non-exhaustive match; missing: {}", missing.join(", ")));
         }
         if let Some(ty) = expected { return ty.clone(); }
+        if !crate::source::has_errors(&self.diagnostics[diagnostics_before..]) {
+            self.contextualize_match_none(arms, &mut results);
+        }
         // Choose a common assignable type, preserving untyped literals until
         // all branches have been seen (e.g. 0 and an int64 variable).
         let mut result = Type::Error;
@@ -218,5 +222,38 @@ impl Checker {
             self.coerce(&arm.result, actual, &result);
         }
         result
+    }
+
+    fn contextualize_match_none(&mut self, arms: &[MatchArm], results: &mut [Type]) {
+        let default = InlineFamily::Option.default_layout();
+        let mut bare = Vec::new();
+        let mut agreed = None;
+        for (index, (arm, result)) in arms.iter().zip(results.iter()).enumerate() {
+            let Some(layout @ InlineSum::Option(_)) = result.direct_inline_sum() else { return };
+            let id = arm.result.id;
+            if layout == default
+                && matches!(&arm.result.kind, ExprKind::Call { args, .. } if args.is_empty())
+                && matches!(
+                    self.resolutions.get(id as usize),
+                    Some(Res::InlineSum { variant: InlineVariant::None, layout }) if *layout == default
+                )
+            {
+                bare.push((index, id));
+            } else if agreed.is_some_and(|prior| prior != layout) {
+                return;
+            } else {
+                agreed = Some(layout);
+            }
+        }
+        let Some(layout) = agreed.filter(|layout| *layout != default) else { return };
+        // Only the intrinsic empty constructor lacks a payload to infer.
+        // Its ordinary check already resolved the name and arity in the arm
+        // scope. Fill both checked slots; no guards or results are rechecked.
+        let ty = layout.ty();
+        for (index, id) in bare {
+            results[index] = ty.clone();
+            self.set_type(id, ty.clone());
+            self.set_res(id, Res::InlineSum { variant: InlineVariant::None, layout });
+        }
     }
 }

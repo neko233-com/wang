@@ -1,0 +1,4 @@
+- [x] Witness both unannotated arm orders and unchanged controls on Windows.
+- [x] Reconcile only a valid checked scalar result and its exact builtin empty constructor.
+- [x] Verify plan/type/constructor layouts, strict negative diagnostics, and real VM/archive/PE outcomes.
+- [x] Validate the scoped requirement and record exact Windows receipts.

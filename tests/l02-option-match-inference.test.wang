@@ -1,0 +1,152 @@
+enum Intent { Wait = 0, Move = 1 }
+
+var trace: int32 = 0;
+
+fn subject(action: Intent) -> Intent {
+    trace = trace * 10 + 1;
+    return action;
+}
+
+fn guard(stop: bool) -> bool {
+    trace = trace * 10 + 2;
+    return stop;
+}
+
+fn payload(input: int32) -> int32 {
+    trace = trace * 10 + 3;
+    return input;
+}
+
+fn typed(input: int32) -> Option<int32> {
+    trace = trace * 10 + 4;
+    return Option.Some(input);
+}
+
+fn none_first(action: Intent, input: int32, stop: bool) -> Option<int32> {
+    let pending = match (subject(action)) {
+        Intent.Wait if (guard(stop)) => Option.None(),
+        Intent.Wait => Option.Some(payload(input)),
+        Intent.Move => Option.Some(payload(input)),
+    };
+    return pending;
+}
+
+fn some_first(action: Intent, input: int32, stop: bool) -> Option<int32> {
+    let pending = match (subject(action)) {
+        Intent.Move => Option.Some(payload(input)),
+        Intent.Wait if (guard(stop)) => Option.None(),
+        Intent.Wait => Option.Some(payload(input)),
+    };
+    return pending;
+}
+
+fn typed_sibling(action: Intent, input: int32) -> Option<int32> {
+    let pending = match (subject(action)) {
+        Intent.Wait => Option.None(),
+        Intent.Move => typed(input),
+    };
+    return pending;
+}
+
+fn wide_sibling(parked: bool, input: int64) -> Option<int64> {
+    let pending = match (parked) {
+        true => Option.None(),
+        false => Option.Some(input),
+    };
+    return pending;
+}
+
+fn all_none(parked: bool) -> Option<bool> {
+    let pending = match (parked) {
+        true => Option.None(),
+        false => Option.None(),
+    };
+    return pending;
+}
+
+fn explicit(action: Intent, input: int32) -> Option<int32> {
+    let pending: Option<int32> = match (action) {
+        Intent.Wait => Option.None(),
+        Intent.Move => Option.Some(input),
+    };
+    return pending;
+}
+
+fn contextual(action: Intent, input: int32) -> Option<int32> {
+    return match (action) {
+        Intent.Wait => Option.None(),
+        Intent.Move => Option.Some(input),
+    };
+}
+
+fn number(option: Option<int32>) -> int32 {
+    return match (option) {
+        Option.None() => -1,
+        Option.Some(value) => value,
+    };
+}
+
+fn wide_number(option: Option<int64>) -> int64 {
+    return match (option) {
+        Option.None() => 1,
+        Option.Some(value) => value,
+    };
+}
+
+fn check_options() -> int32 {
+    trace = 0;
+    if (number(none_first(Intent.Wait, 7, true)) != -1 || trace != 12) {
+        return 51;
+    }
+    trace = 0;
+    if (number(none_first(Intent.Wait, 7, false)) != 7 || trace != 123) {
+        return 52;
+    }
+    trace = 0;
+    if (number(some_first(Intent.Move, 8, true)) != 8 || trace != 13) {
+        return 53;
+    }
+    trace = 0;
+    if (number(some_first(Intent.Wait, 8, true)) != -1 || trace != 12) {
+        return 54;
+    }
+    trace = 0;
+    if (number(some_first(Intent.Wait, 8, false)) != 8 || trace != 123) {
+        return 55;
+    }
+    trace = 0;
+    if (number(typed_sibling(Intent.Move, 0)) != 0 || trace != 14) {
+        return 56;
+    }
+    trace = 0;
+    if (number(typed_sibling(Intent.Wait, 9)) != -1 || trace != 1) {
+        return 57;
+    }
+    let minimum: int64 = -9223372036854775807 - 1;
+    if (wide_number(wide_sibling(false, minimum)) != minimum ||
+    wide_number(wide_sibling(false, 0)) != 0 ||
+    wide_number(wide_sibling(true, minimum)) != 1) {
+        return 58;
+    }
+    if (all_none(true) != all_none(false)) {
+        return 59;
+    }
+    if (number(explicit(Intent.Wait, 6)) != -1 || number(explicit(Intent.Move, 6)) != 6 ||
+    number(contextual(Intent.Wait, 10)) != -1 || number(contextual(Intent.Move, 10)) != 10) {
+        return 60;
+    }
+    return 0;
+}
+
+@test
+fn exact_scalar_option_match_keeps_guard_and_payload_order() {
+    AssertEq(check_options(), 0);
+}
+
+fn main() -> int32 {
+    let status = check_options();
+    if (status == 0) {
+        Io.Println("contextual Option match passed");
+    }
+    return status;
+}

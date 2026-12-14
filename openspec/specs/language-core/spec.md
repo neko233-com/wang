@@ -361,6 +361,11 @@ Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }
 - **WHEN** a matched pattern has a false boolean guard
 - **THEN** continue with the next arm; guard-only coverage is insufficient, guard and branch effects cannot be speculated, and all results must fit one non-void type
 
+#### Scenario: Infer an empty scalar Option from checked sibling arms
+- **WHEN** a valid match has no expected type and all result arms other than direct builtin None independently agree on one exact scalar Option type
+- **THEN** direct checked builtin zero-argument None arms adopt that type regardless of source order, with no change to the original runtime evaluation order
+- **AND** a match consisting only of bare None keeps the bool default; conflicting concrete payloads, overridden calls, malformed calls, and invalid guards retain their ordinary checks
+
 #### Scenario: Compatibility and tooling
 - **WHEN** using a function named `match` without a following arm block
 - **THEN** retain ordinary call semantics, and index references inside subject, variant patterns, guards and arm results as normal source references
