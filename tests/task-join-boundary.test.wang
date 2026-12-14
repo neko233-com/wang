@@ -1,0 +1,71 @@
+fn blocked(gate: Channel<int>) {
+    gate.Receive();
+}
+
+fn observe(a: bool, b: bool, effects: Channel<int>) {
+    effects.Send(99);
+}
+
+async fn cancelled_waiter(self_slot: Channel<Task>, target: Task, effects: Channel<int>, mode: int) {
+    let own = self_slot.Receive();
+    if mode == 0 {
+        observe(own.Cancel(), await target.Join(), effects);
+    } else if mode == 1 {
+        observe(own.Cancel(), await Task.Join(target), effects);
+    } else {
+        observe(own.Cancel(), target.Await(), effects);
+    }
+}
+
+fn empty() {}
+
+fn cancel_at_join(target: Task, mode: int) {
+    let self_slot: Channel<Task> = Channel.Create(1);
+    let effects: Channel<int> = Channel.Create(1);
+    let task = Task.Launch(cancelled_waiter, self_slot, target, effects, mode);
+    self_slot.Send(task);
+    Assert(!task.Join());
+    Assert(task.IsCancelled());
+    AssertEq(effects.Len(), 0);
+}
+
+@test
+fn cancelled_waiter_drops_pending_join_for_all_existing_forms() {
+    let gate: Channel<int> = Channel.Create(1);
+    let target = Task.Launch(blocked, gate);
+    for mode in 0..3 {
+        cancel_at_join(target, mode);
+    }
+    gate.Send(1);
+    Assert(target.Join());
+}
+
+@test
+fn cancelled_waiter_does_not_receive_an_already_terminal_result() {
+    let target = Task.Launch(empty);
+    Assert(target.Join());
+    for mode in 0..3 {
+        cancel_at_join(target, mode);
+    }
+    Assert(target.IsCompleted());
+}
+
+fn waits_on_cancelled_target(target: Task, effects: Channel<int>) {
+    Assert(!target.Join());
+    Assert(!Task.Join(target));
+    Assert(!target.Await());
+    effects.Send(37);
+}
+
+@test
+fn a_live_waiter_receives_false_for_a_cancelled_target() {
+    let gate: Channel<int> = Channel.Create(1);
+    let target = Task.Launch(blocked, gate);
+    Assert(target.Cancel());
+    Assert(!target.Join());
+    let effects: Channel<int> = Channel.Create(1);
+    let waiter = Task.Launch(waits_on_cancelled_target, target, effects);
+    Assert(waiter.Join());
+    Assert(waiter.IsCompleted());
+    AssertEq(effects.Receive(), 37);
+}

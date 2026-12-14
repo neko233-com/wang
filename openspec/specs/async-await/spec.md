@@ -72,7 +72,7 @@
 
 **R4-state-machine-scheduler 约束与验证依据**
 
-- 当前解释器直通求值；Cranelift 对 `await` 报未支持。异步状态机、专用调度器与池化均为目标，不是现状。
+- 解释器与 Cranelift 都执行 `await.sync`。异步状态机、专用调度器与池化仍是目标；在 await 中使用 `Task.Join` 仍是同步等待。
 - 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
 - 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
 - 约束 3：未来的状态机在 AOT 与解释器上 MUST 保持局部变量语义一致，按[差分验收](../parity/spec.md)验证。

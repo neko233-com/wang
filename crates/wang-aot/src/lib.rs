@@ -2652,7 +2652,7 @@ impl<'a> AotCompiler<'a> {
                         if name == "Get" { self.json_root(builder, result) } else { Ok(result) }
                     }
                     Type::Channel(_) => self.channel_method(builder, state, name, receiver, args),
-                    Type::Task => self.task_method(builder, name, receiver, args),
+                    Type::Task => self.task_method(builder, state, name, receiver, args),
                     Type::Cancellation => self.token_method(builder, state, name, receiver, args),
                     Type::List(_) | Type::Array(_) | Type::ReadOnlyList(_) => {
                         self.list_method(builder, state, name, receiver, &recv_ty, args)
@@ -2910,6 +2910,7 @@ impl<'a> AotCompiler<'a> {
     fn task_method(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         name: &str,
         receiver: Value,
         _args: &[Expr],
@@ -2926,6 +2927,11 @@ impl<'a> AotCompiler<'a> {
         let out = self
             .call_runtime(builder, id, &[receiver])
             .ok_or_else(|| format!("AOT `Task.{}` returned no value", name))?;
+        if matches!(name, "Join" | "Await") {
+            // A false flag can mean target failure/cancellation or a cancelled
+            // waiter. Only the latter exits this frame through its cleanup.
+            self.emit_cancel_check(builder, state)?;
+        }
         Ok(self.as_bool(builder, out))
     }
 
@@ -3794,6 +3800,11 @@ impl<'a> AotCompiler<'a> {
             return self
                 .call_runtime(builder, self.runtime.now_ms, &[])
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
+        }
+        if name == "Task.Join" {
+            let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };
+            let receiver = self.expr(builder, state, task)?;
+            return self.task_method(builder, state, "Join", receiver, &[]);
         }
         if matches!(name, "Task.Launch" | "Task.LaunchWith" | "Task.LaunchScoped" | "Task.LaunchFallible") {
             let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };

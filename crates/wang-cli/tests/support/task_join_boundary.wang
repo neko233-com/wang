@@ -1,0 +1,37 @@
+fn blocked(gate: Channel<int>) {
+    gate.Receive();
+}
+
+fn empty() {}
+
+fn observe(a: bool, b: bool) {
+    Io.Println("bad-continuation");
+}
+
+async fn waits(own_handle: Channel<Task>, target: Task, reference: Arc<int>) {
+    let retained = reference.Clone();
+    let own = own_handle.Receive();
+    observe(own.Cancel(), await target.Join());
+    Io.Println("bad-after-join");
+}
+
+fn cancel_waiter(target: Task, reference: Arc<int>) {
+    let own_handle: Channel<Task> = Channel.Create(1);
+    let before = reference.StrongCount();
+    let joiner = Task.Launch(waits, own_handle, target, reference);
+    own_handle.Send(joiner);
+    Io.Println(joiner.Join());
+    Io.Println(reference.StrongCount() == before);
+}
+
+fn main() {
+    let reference = Arc.New(41);
+    let gate: Channel<int> = Channel.Create(1);
+    let pending = Task.Launch(blocked, gate);
+    cancel_waiter(pending, reference);
+    gate.Send(1);
+    Assert(pending.Join());
+    let done = Task.Launch(empty);
+    Assert(done.Join());
+    cancel_waiter(done, reference);
+}

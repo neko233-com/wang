@@ -145,3 +145,33 @@ fn fallible_compilation_does_not_change_ordinary_call_fatality() {
         assert_eq!(pe.stderr, b"wang: legacy-panic\n");
     }
 }
+
+#[test]
+fn cancelled_await_never_delivers_a_join_result_to_later_operands() {
+    let dir = Scratch::new();
+    fs::write(
+        dir.0.join("entry.wang"),
+        include_str!("support/task_join_boundary.wang"),
+    )
+    .unwrap();
+    let vm = wang(&dir.0, &["run", "entry.wang"]);
+    assert_eq!(vm.status.code(), Some(0), "{vm:?}");
+    assert_eq!(vm.stdout, b"false\ntrue\nfalse\ntrue\n");
+    assert!(vm.stderr.is_empty(), "{vm:?}");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        let build = wang(
+            &dir.0,
+            &["build", "entry.wang", "-o", "bin", "--no-plugins"],
+        );
+        assert!(build.status.success(), "{build:?}");
+        let manifest = fs::read(dir.0.join("bin/wang.pack.json")).unwrap();
+        let pack: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(pack["target"], "bin-aot");
+        assert!(pack["retention"]["pe_runtime"].is_object());
+        let pe = Command::new(dir.0.join("bin/entry.exe")).output().unwrap();
+        assert_eq!(pe.status.code(), Some(0), "{pe:?}");
+        assert_eq!(pe.stdout, vm.stdout);
+        assert_eq!(pe.stderr, vm.stderr);
+    }
+}

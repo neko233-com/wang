@@ -441,12 +441,14 @@ fn task_cancel(id: i64) -> bool {
 
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
     let slot = task_slot(id, module, span)?;
+    vm.check_cancelled(module, span)?;
     if vm.join_would_cycle(&slot.cancel) {
         return Ok(false);
     }
     #[cfg(target_arch = "wasm32")]
     {
         vm.drain_coroutines();
+        vm.check_cancelled(module, span)?;
         let terminal = slot.state.lock().expect("task state poisoned").terminal;
         return terminal.map(|outcome| outcome == TaskOutcome::Completed).ok_or_else(|| {
             err(
@@ -458,13 +460,19 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        vm.grow_scheduler();
         let mut state = slot.state.lock().expect("task state poisoned");
+        let mut waiting = false;
         loop {
+            // A result already available is still a cooperative delivery
+            // boundary; do not hand it to a cancelled waiter.
+            vm.check_cancelled(module, span)?;
             if let Some(outcome) = state.terminal {
                 return Ok(outcome == TaskOutcome::Completed);
             }
-            vm.check_cancelled(module, span)?;
+            if !waiting {
+                vm.grow_scheduler();
+                waiting = true;
+            }
             state = slot
                 .finished
                 .wait_timeout(state, std::time::Duration::from_millis(5))
