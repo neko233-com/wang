@@ -66,6 +66,27 @@ AssertEq(table.get(1, 2), 41);
 
 两者操作半开区间 `[start, start + count)`，先检查所有列、行数和缓冲区长度。失败返回 false，整表保持不变。末尾的空区间合法，但列号仍需有效。源、目标可为同一列，每行用更新前的值计算一次。完整四行用 SIMD；末尾 1–3 行只读写各自的四字节，乘加用 int64 中间结果按 2³² 取模再转回有符号范围。成本随 count 线性增长，不分配临时列；不保证跨线程原子性。
 
+## 不移动实体的稳定行索引
+
+用 `table.try_order_rows(dst, key, start, count, descending) -> bool` 按一列的有符号 int32 键生成索引。前四个参数都是 int32，最后一个为 bool。适合按深度绘制粒子，同时保留模拟中的位置、速度和实体行号。
+
+```wang
+let t = soa.int32_table(7, 2);
+t.store4(0, 2, Simd.Int32x4(3, -1, 3, -1));
+Assert(t.try_order_rows(1, 0, 2, 4, true));
+// 第 1 列的第 2 到 5 行现在是 [2, 4, 3, 5]。
+let row = t.get(1, 3);
+AssertEq(row, 4);
+AssertEq(t.get(0, row), 3);
+```
+
+- 只覆盖 dst 列的 `[start, start + count)`。每个结果是**原表绝对行号**，不是相对于 start 的偏移。键列、其他列、目标列窗口外的字节都不变。共享后备缓冲的其他表也能看到新索引。
+- descending 为 false 时按键升序，为 true 时降序。两种方向下，同键均按原行号升序。每次从原始行序建立索引，不读取旧索引作为次键。键列更新后，索引不会自动刷新。
+- dst 和 key 必须是不同的合法列。表形状、缓冲容量、列号或行范围无效时返回 false，整表不变。合法空窗口返回 true，不改任何字节；单行写入该行号。
+- 用目标窗口存放索引堆，直接比较键和行号，不做有溢出风险的减法或取负。非递归，最坏时间 O(count log count)，除目标列外算法辅助空间为常数。不要并发读写操作中的表；不承诺运行时零分配、原子可见性或帧耗时。
+
+[粒子示例](../examples/soa.wang) · [Windows x64 局部验证](../openspec/changes/order-soa-row-indices/verification.md)。
+
 ## 定长 binary32 原始列
 
 `soa.float32_column(rows)` 申请一个由 Wang 持有的定长缓冲区。每行使用正好 4 个连续小端字节，初始位型为 0。`get_bits(row)` 与 `set_bits(row, uint32)` 直接读写 IEEE-754 binary32 位型，不把数字强制转换为整数；符号零、无穷、次正规数以及 NaN 的符号和负载均原样保留。

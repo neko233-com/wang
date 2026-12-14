@@ -103,6 +103,64 @@ pub class Int32Table {
         return true;
     }
 
+    // The root belongs at the end of the requested order. A tie always
+    // puts the larger original row later, even when keys are descending.
+    fn later(a: int32, row_a: int32, b: int32, row_b: int32, descending: bool) -> bool {
+        if (a == b) { return row_a > row_b; }
+        if (descending) { return a < b; }
+        return a > b;
+    }
+
+    fn sift_rows(dst: int32, key: int32, start: int32, size: int32, root: int32, row: int32, descending: bool) {
+        let value = self.get(key, row);
+        var hole = root;
+        // Only internal nodes have children. This check bounds 2*hole+1
+        // below size before computing it, even for an incomplete last level.
+        while (hole < size / 2) {
+            var child = hole * 2 + 1;
+            var next = self.get(dst, start + child);
+            var other = self.get(key, next);
+            if (child + 1 < size) {
+                let right = self.get(dst, start + child + 1);
+                let right_key = self.get(key, right);
+                if (self.later(right_key, right, other, next, descending)) {
+                    child += 1;
+                    next = right;
+                    other = right_key;
+                }
+            }
+            if (!self.later(other, next, value, row, descending)) { break; }
+            self.set(dst, start + hole, next);
+            hole = child;
+        }
+        self.set(dst, start + hole, row);
+    }
+
+    // Write an index, not a permutation of the particle data itself. Heap
+    // positions are relative to start; the row numbers stored are absolute.
+    pub fn try_order_rows(dst: int32, key: int32, start: int32, count: int32, descending: bool) -> bool {
+        if (dst == key || dst < 0 || key < 0 || dst >= self.columns || key >= self.columns) { return false; }
+        if (!self.contains_rows(start, count)) { return false; }
+        var i: int32 = 0;
+        while (i < count) {
+            self.set(dst, start + i, start + i);
+            i += 1;
+        }
+        var parent = count / 2;
+        while (parent > 0) {
+            parent -= 1;
+            self.sift_rows(dst, key, start, count, parent, self.get(dst, start + parent), descending);
+        }
+        var size = count;
+        while (size > 1) {
+            size -= 1;
+            let tail = self.get(dst, start + size);
+            self.set(dst, start + size, self.get(dst, start));
+            self.sift_rows(dst, key, start, size, 0, tail, descending);
+        }
+        return true;
+    }
+
     // Both operands refer to the same row interval. Exact aliasing is legal.
     pub fn try_add_scaled(dst: int32, src: int32, start: int32, count: int32, scale: int32) -> bool {
         if (dst < 0 || dst >= self.columns || src < 0 || src >= self.columns) {
