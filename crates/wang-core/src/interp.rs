@@ -961,38 +961,40 @@ impl<H: Host> Vm<H> {
         result
     }
 
+    // A checked library is a valid hosted project, not necessarily a runnable
+    // application. Resolve without touching the host or installing a generation.
+    fn run_entry(project: &CheckedProject) -> Result<&FnDef, Diagnostic> {
+        let file = || project.modules.get(project.entry).map(|m| m.source.clone());
+        let key = project.main_key().ok_or_else(|| {
+            Diagnostic::error(file(), Span::default(), "no `fn main()` found in the entry module")
+        })?;
+        let entry = project.functions.get(&key).ok_or_else(|| {
+            Diagnostic::error_plain("internal error: main function is missing")
+        })?;
+        match entry.params.as_slice() {
+            [] => Ok(entry),
+            [(_, Type::Array(element))] if **element == Type::Str => Ok(entry),
+            _ => Err(Diagnostic::error(
+                file(),
+                entry.span,
+                "`main` must take zero parameters or one `[string]` parameter",
+            )),
+        }
+    }
+
     fn run_inner(&mut self) -> Result<i32, Vec<Diagnostic>> {
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
-            let key = project.main_key().ok_or_else(|| {
-                let file = project.modules.get(project.entry).map(|m| m.source.clone());
-                vec![Diagnostic::error(
-                    file,
-                    Span::default(),
-                    "no `fn main()` found in the entry module",
-                )]
-            })?;
-            let f = match project.functions.get(&key) {
-                Some(f) => f,
-                None => {
-                    return Err(vec![Diagnostic::error_plain(
-                        "internal error: main function is missing",
-                    )])
-                }
-            };
+            let f = Self::run_entry(&project).map_err(|error| vec![error])?;
             let args = if f.params.is_empty() {
                 Vec::new()
-            } else if f.params.len() == 1 {
+            } else {
                 let args = self.host.args();
                 vec![Value::array(
                     args.into_iter().map(Value::str).collect::<Vec<_>>(),
                 )]
-            } else {
-                return Err(vec![Diagnostic::error_plain(
-                    "`main` must take zero parameters or one `[string]` parameter",
-                )]);
             };
             let (module, name) = (f.module, f.name.clone());
             let previous_phase = self.publication_phase;
@@ -1397,7 +1399,14 @@ impl<H: Host> Vm<H> {
     ) -> Result<Flow, RuntimeError> {
         if let Some(candidate) = self.take_pending_reload() {
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
-            match self.load_with_policy(candidate.program, true, candidate.policy) {
+            let installation = match Self::run_entry(&candidate.program) {
+                Ok(_) => self.load_with_policy(candidate.program, true, candidate.policy),
+                Err(mut diagnostic) => {
+                    diagnostic.code = Some("E_HOT_RELOAD_ENTRY".into());
+                    Err(vec![diagnostic])
+                }
+            };
+            match installation {
                 Ok(()) => {
                     if let Some(notice) = candidate.commit_notice {
                         self.host.eprint(&format!("{notice}\n"));
