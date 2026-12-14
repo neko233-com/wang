@@ -7,5 +7,5 @@
 ## 2. Joint Windows verification
 
 - [ ] 2.1 Run the signed repeat controls, selector proof, cold reconstruction and flag-off rejection.
-- [ ] 2.2 Check fresh delivery identity at repeated PC2, target alias rejection, cancellation, failed delivery, scalar commit and owner release.
-- [ ] 2.3 Compare the original gated conversion on source VM, source-absent package and matching self-linked Windows PE under a bounded external controller.
+- [x] 2.2 Check fresh delivery identity at repeated PC2, target alias rejection, cancellation, failed delivery, scalar commit and owner release.
+- [x] 2.3 Compare the original gated conversion on source VM, source-absent package and matching self-linked Windows PE under a bounded external controller.
