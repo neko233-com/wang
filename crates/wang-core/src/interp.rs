@@ -296,6 +296,28 @@ enum AwaitDelivery {
     Closed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntrySite {
+    Host,
+    #[cfg(not(target_arch = "wasm32"))]
+    HttpCallback,
+}
+
+// Scoped to one mutable VM borrow. Restoring the dynamic marker never waits
+// or runs scheduler callbacks. Recoverable errors are handled outside Drop.
+#[cfg(not(target_arch = "wasm32"))]
+struct RootLease<'a, H: Host> {
+    vm: &'a mut Vm<H>,
+    previous: Option<Arc<crate::scheduler::RootInvocation>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: Host> Drop for RootLease<'_, H> {
+    fn drop(&mut self) {
+        self.vm.root_owner = self.previous.take();
+    }
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -1004,25 +1026,52 @@ impl<H: Host> Vm<H> {
         result
     }
 
-    // Isolated native VM trial: handled launches, resumable frames and
-    // direct or continuation-produced timers. Top-level host calls and
-    // reentrancy need separate proofs before this can become the default.
+    // Private trial for host entry only. Depth alone is insufficient:
+    // a detached worker and a callback from a cold initializer can be at 0.
     #[cfg(not(target_arch = "wasm32"))]
-    fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
-        self.check_root_reuse()?;
+    fn entry_budget(&self, site: EntrySite) -> Option<std::time::Duration> {
+        if site != EntrySite::Host || self.in_worker || self.root_owner.is_some()
+            || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle
+        {
+            return None;
+        }
         let budget = (option_env!("WANG_VM_ROOT_QUIESCENCE") == Some("1"))
             .then_some(std::time::Duration::from_secs(5));
         #[cfg(test)]
         let budget = self.root_budget.or(budget);
-        let Some(budget) = budget else { return self.run_inner() };
-        if self.in_worker || self.root_owner.is_some() {
-            return self.run_inner();
-        }
-        let owner = Arc::new(crate::scheduler::RootInvocation::default());
-        self.root_owner = Some(owner.clone());
+        budget
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
+        self.check_root_reuse()?;
+        let Some(budget) = self.entry_budget(EntrySite::Host) else { return self.run_inner() };
         // The internal reload sentinel is consumed by run_inner, not here.
-        let mut result = self.run_inner();
-        self.root_owner = None;
+        self.with_root(budget, Self::run_inner)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn probe_host_scope<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, Vec<Diagnostic>>,
+    ) -> Result<T, Vec<Diagnostic>> {
+        self.check_root_reuse()?;
+        let budget = self.entry_budget(EntrySite::Host).expect("trial host entry");
+        self.with_root(budget, run)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_root<T>(
+        &mut self,
+        budget: std::time::Duration,
+        run: impl FnOnce(&mut Self) -> Result<T, Vec<Diagnostic>>,
+    ) -> Result<T, Vec<Diagnostic>> {
+        let owner = Arc::new(crate::scheduler::RootInvocation::default());
+        let previous = self.root_owner.replace(owner.clone());
+        let mut result = {
+            let lease = RootLease { vm: self, previous };
+            run(&mut *lease.vm)
+        };
         if let Err(diagnostics) = &mut result {
             let drained = owner.close_and_wait(
                 std::time::Instant::now() + budget,
@@ -1129,6 +1178,26 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
+        self.run_named(EntrySite::Host, module, name, args)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_http_callback(
+        &mut self,
+        module: usize,
+        handler: &str,
+        request: String,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        self.run_named(EntrySite::HttpCallback, module, handler, vec![Value::str(request)])
+    }
+
+    fn run_named(
+        &mut self,
+        _site: EntrySite,
+        module: usize,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, Vec<Diagnostic>> {
         #[cfg(not(target_arch = "wasm32"))]
         self.check_root_reuse()?;
         let Some(project) = self.project.clone() else {
@@ -1139,6 +1208,26 @@ impl<H: Host> Vm<H> {
         {
             return Err(vec![Diagnostic::error_plain("named payload enum signatures require a checked Wang source call")]);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.root_owner.is_some() {
+                // Inherited worker or nested call. In this trial an HTTP 500
+                // does not own a separate request domain: its work remains
+                // with the outer invocation. Never drain or close it here.
+                return self.call_function(module, name, args, Span::default())
+                    .map_err(|err| vec![err.diagnostic(&project)]);
+            }
+            if let Some(budget) = self.entry_budget(_site) {
+                return self.with_root(budget, |vm| {
+                    let value = vm.call_function(module, name, args, Span::default())
+                        .map_err(|err| vec![err.diagnostic(&project)])?;
+                    vm.join_coroutines();
+                    Ok(value)
+                });
+            }
+        }
+        // Disabled trial, initialization, detached workers and Wasm retain
+        // their original return and drain rules.
         match self.call_function(module, name, args, Span::default()) {
             Ok(value) => {
                 self.join_coroutines();
