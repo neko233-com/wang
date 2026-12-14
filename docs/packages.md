@@ -119,7 +119,7 @@ commit = "a1b2c3d4e5f6..."
 [[packages]]
 name = "netkit"
 git = "https://github.com/neko233-com/netkit"
-branch = "main"
+tag = "main" # version 1 的锁把分支名也写入 tag
 commit = "..."
 ```
 
@@ -130,10 +130,10 @@ commit = "..."
 ### 3.2 生成时机与锁定语义
 
 - `wang get [PATH]`：递归解析依赖；只有实际使用 Git 的图才写根 `wang.lock`。
-- `wang get --update [PATH]`：把所有 git 依赖刷新到当前 tag/branch tip 后重写 lock。
+- `wang get --update [PATH]`：对 Git 依赖从 `origin` 精确获取声明的 `refs/tags/<tag>`、`refs/heads/<branch>` 或未指定引用时的远端 `HEAD`。同时声明时标签优先。新克隆与已有缓存都使用本次获取并解析出的完整提交号，检出后核对 `HEAD` 再生成锁记录；不拿本地同名分支或旧检出代替远端结果。
 - 普通 `wang get` 已存在 lock 时：保留 lock 里钉住的 `commit`，不随 tag / 分支漂移；解析阶段先按 lock commit 检出，重写 lock 时沿用旧 rev。
 - 已存在但损坏、不可读或版本不受支持的锁文件会拒绝构建和 get。即使本地 path 依赖没有下级依赖，`get` 和 `get --update` 也检查其自己的锁；失败不会改写根锁。源码 watch 会观察根工程与已导入依赖的锁文件，包括原来不存在的路径。
-- tag / 分支指向与 lock commit 不一致时：打印 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍以 lock commit 为准；要前进到新 tip 必须显式 `wang get --update`。
+- 普通解析在本地能观察到引用漂移时告警 `[wang] lock: ... moved; keeping pinned commit ...`，仍以锁为准。分支或默认分支需要显式更新才会前进；同名已锁标签改指的处理见 §5。
 - `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
 
 **如何处理重复锁记录。** 同一个依赖名和完全相同的 Git 地址只能选中一条 `[[packages]]` 记录。即使两个版本号不同、提交相同或其中一条缺少提交，装载、源码监听、`get` 和 `get --update` 都会在访问该依赖缓存前报告 `ambiguous wang.lock entries for dependency ...`，不会按文件顺序选第一条或覆盖原锁。对照清单和已知可用的锁核对来源、版本与提交，只保留正确的一条；若两个传递依赖都需要同名同来源的不同版本，先统一版本或使用不同依赖名，当前格式不能按父包区分。不同名称或不同来源不会仅因另一半键相同而冲突。本地 `path` 覆盖不选用也不生成被覆盖的 Git 信息。
@@ -156,19 +156,20 @@ commit = "..."
 ### 4.2 克隆行为
 
 - 解析依赖时执行浅克隆：`git clone --depth 1`，带 tag/branch 时追加 `--branch <ref>`。
-- 缓存副本已存在 `.git` 时直接复用，不再联网。
+- 普通解析优先复用已有 `.git` 缓存；缺少指定提交时可能需要获取。显式 `--update` 总是要求来源可读。
 - `path` 依赖不进缓存，直接 canonicalize 本地路径。
 
 ### 4.3 离线复用与清理
 
-- 离线环境：只要缓存目录已有对应副本（`.git` 存在），即可脱离网络装载。
+- 离线环境：先备好所需缓存和锁定提交，使用普通 `wang get` 或直接装载；离线还原不是显式更新。
 - 清理：`wang clean` 只删工程内的 `build/` 与 `dist/`，**不碰包缓存**；要清缓存需手动删除 `<WANG_HOME>/pkg/` 下对应目录。
 
 ## 5. 版本策略与 tag 漂移
 
 - 解析时读取工程根 `wang.lock`：对 `git` 依赖，若 lock 中记录了同名、同 URL 的 `commit`，必须把缓存 checkout 到该 commit 才允许编译。
-- 缓存当前 HEAD 与 pin 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`；拿不到该 commit 直接报错，不静默使用 tag 新指向。
-- tag 被移动：lock 的 commit 仍是唯一构建依据；普通 `wang get` 不会把依赖带到 tag 新指向，只有 `wang get --update` 才刷新 rev（或手改 `wang.toml` 的 tag 后删 lock 重新解析）。
+- 缓存当前 HEAD 与 pin 不一致时，先查本地提交对象，缺少时才尝试获取，再 `git checkout --detach <commit>`；拿不到该 commit 直接报错，不静默使用 tag 新指向。
+- 同名已锁 tag 被移动：`wang get --update` 比较标签最终指向的提交（含附注标签），与同名、同地址、同引用的锁记录不符就拒绝。要升级到新标签，修改 `wang.toml` 的 `tag` 后执行 `wang get --update`；不要删除整个锁。版本 1 的锁不区分同名分支和标签；切换到同名标签时也按这条规则处理。
+- 单个直接 Git 依赖按顺序更新时，引用非法、来源缺失、解析不到提交、上述标签冲突或检出校验失败会在写锁前退出，原锁字节不变。缓存可能已创建或获取过对象；这不是缓存回滚、并发更新、传递依赖事务或断电保护。
 - lock 只记录已解析依赖。实际使用 Git 的图在锁缺失时解析 Git 依赖并生成根锁；已存在而不可读、损坏或版本不受支持的锁并不等同于缺失。
 
 ## 6. 匿名包与单文件模式

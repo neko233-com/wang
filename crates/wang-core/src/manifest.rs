@@ -5,6 +5,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod identity_lock;
+mod update;
 
 fn default_version() -> String {
     "0.1.0".to_string()
@@ -440,12 +441,25 @@ pub fn resolve_dependency_locked(
     dep: &Dependency,
     update: bool,
 ) -> Result<PathBuf, String> {
-    let Some(git) = dep.git.as_ref().filter(|_| dep.path.is_none()) else {
-        return resolve_dependency(root, dep);
+    resolve_for_lock(root, name, dep, update).map(|(path, _)| path)
+}
+
+/// Carry the verified update revision through traversal, rather than
+/// guessing it later from a possibly changed HEAD or swallowing a Git error.
+fn resolve_for_lock(
+    root: &Path, name: &str, dep: &Dependency, update: bool,
+) -> Result<(PathBuf, Option<String>), String> {
+    let Some(git) = dep.git.as_deref().filter(|_| dep.path.is_none()) else {
+        return resolve_dependency(root, dep).map(|path| (path, None));
     };
     // Reject an unusable lock before touching any Git cache or remote.
     let lock = load_lock(root)?;
-    resolve_git_with_lock(root, name, dep, git, update, lock.as_ref())
+    if update {
+        let pin = lock.as_ref().map(|l| l.git_entry(name, git)).transpose()?.flatten();
+        let (path, commit) = update::refresh_to_tip(root, name, dep, pin)?;
+        return Ok((path, Some(commit)));
+    }
+    resolve_git_with_lock(root, name, dep, git, lock.as_ref()).map(|path| (path, None))
 }
 
 /// Keep the exact lock validated by the checked-source loader through resolution.
@@ -453,22 +467,18 @@ pub(crate) fn resolve_dependency_with_lock(
     root: &Path, name: &str, dep: &Dependency, lock: Option<&LockFile>,
 ) -> Result<PathBuf, String> {
     match dep.git.as_deref().filter(|_| dep.path.is_none()) {
-        Some(git) => resolve_git_with_lock(root, name, dep, git, false, lock),
+        Some(git) => resolve_git_with_lock(root, name, dep, git, lock),
         None => resolve_dependency(root, dep),
     }
 }
 
 fn resolve_git_with_lock(
-    root: &Path, name: &str, dep: &Dependency, git: &str, update: bool, lock: Option<&LockFile>,
+    root: &Path, name: &str, dep: &Dependency, git: &str, lock: Option<&LockFile>,
 ) -> Result<PathBuf, String> {
     // Validate the selected key before cloning, checking out or refreshing
     // the cache. Never let lock row order choose which revision is built.
     let pin = lock.map(|lock| lock.git_entry(name, git)).transpose()?.flatten();
     let target = resolve_dependency(root, dep)?;
-    if update {
-        refresh_to_tip(&target, dep.tag.as_deref().or(dep.branch.as_deref()))?;
-        return Ok(target);
-    }
     let Some(commit) = pin.and_then(|package| package.commit.as_deref()) else {
         return Ok(target);
     };
@@ -487,43 +497,6 @@ fn resolve_git_with_lock(
         }
     }
     Ok(target)
-}
-
-/// Fetch remote refs and detach to the current tag/branch tip (or HEAD).
-/// Used by `wang get --update` to deliberately advance past a pinned commit.
-fn refresh_to_tip(repo: &Path, reference: Option<&str>) -> Result<(), String> {
-    if !repo.join(".git").exists() {
-        return Ok(());
-    }
-    let fetch = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["fetch", "--tags", "origin"])
-        .output()
-        .map_err(|e| format!("cannot run git: {}", e))?;
-    if !fetch.status.success() {
-        return Err(format!(
-            "cannot fetch tags in {}: {}",
-            repo.display(),
-            String::from_utf8_lossy(&fetch.stderr).trim()
-        ));
-    }
-    let rev = reference.unwrap_or("HEAD");
-    let checkout = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["checkout", "--detach", rev])
-        .output()
-        .map_err(|e| format!("cannot run git: {}", e))?;
-    if !checkout.status.success() {
-        return Err(format!(
-            "cannot checkout {} in {}: {}",
-            rev,
-            repo.display(),
-            String::from_utf8_lossy(&checkout.stderr).trim()
-        ));
-    }
-    Ok(())
 }
 
 fn ref_tip(repo: &Path, reference: &str) -> Option<String> {
@@ -765,7 +738,7 @@ fn resolve_all_inner(
             (Some(git), Some(lock)) => lock.git_entry(name, git)?,
             _ => None,
         };
-        let dep_root = resolve_dependency_locked(root, name, dep, update)?;
+        let (dep_root, updated) = resolve_for_lock(root, name, dep, update)?;
         let dep_manifest = visited.insert(dep_root.clone())
             .then(|| Manifest::load(&dep_root)).transpose()?;
         if dep.path.is_some() {
@@ -777,10 +750,14 @@ fn resolve_all_inner(
             has_git |= dep.git.is_some();
         }
         let Some(dep_manifest) = dep_manifest else { continue };
-        let commit = git.and_then(|_| {
-            let pinned = existing.filter(|_| !update).and_then(|row| row.commit.clone());
-            pinned.or_else(|| git_head(&dep_root).ok())
-        });
+        let commit = if update {
+            updated
+        } else {
+            git.and_then(|_| {
+                let pinned = existing.and_then(|row| row.commit.clone());
+                pinned.or_else(|| git_head(&dep_root).ok())
+            })
+        };
         lock.push(LockPackage {
             name: name.clone(),
             git: git.map(str::to_owned),
