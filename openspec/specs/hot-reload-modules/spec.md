@@ -134,6 +134,22 @@
 - 依据：`crates/wang-core/src/interp.rs`（`migrate_object`、`field_default`、`value_from_annotation`）、`crates/wang-core/tests/hotswap.rs`、`examples/hotpatch/v1.wang` / `v2.wang`
 - 约束：新增 class 字段必须按声明递归构造。紧凑 `struct` 不允许作为全局变量或类字段，不属于该迁移路径。
 
+### Requirement: Explicit default for a newly migrated ordinary enum field
+VM preservation of an unmarked class instance MUST permit an added ordinary enum field to select one explicit `@default(member = "Name")` from its checked candidate declaration. It MUST NOT evaluate an initializer, choose by raw integer, use implicit zero or change the compatibility rules for fields that already exist.
+
+#### Scenario: New nested state under a retained alias
+- **WHEN** a candidate adds a class whose enum field names an existing member in its single default annotation
+- **THEN** migration MUST initialize that field using the member's exact checked code, preserving aliases and independence of distinct instances
+- **AND** a later valid reload MUST retain the live member rather than applying the annotation again
+
+#### Scenario: Missing or invalid member
+- **WHEN** an added field lacks a valid single explicit member, names a variant absent from the exact enum, or applies the member clause to a non-enum field
+- **THEN** VM migration MUST reject the candidate with E_HOT_SCHEMA_INCOMPATIBLE and the field path before publication, keeping the previous generation usable for retry
+
+#### Scenario: A retained member is no longer compatible
+- **WHEN** a previously installed value loses its enum owner, member name or encoding
+- **THEN** migration MUST reject the candidate even if a valid default is present, and MUST NOT replace the live value
+
 ### Requirement: R5d-transaction — 嵌套状态隔离与整代提交
 
 VM MUST 以入口角色或依赖模块路径，加声明名匹配热全局与 class；不能依据易变的模块序号转移状态。枚举值须核对前后类型、模块与成员名和编码，包括字段与容器项。迁移的同类型别名在新一代共享新副本。旧版本对象图不被候选初始化原地修改；仅提交后计入换装次数、输出字段删除日志。初始化期间到来的下一版只在事务外的后续语句边界处理。

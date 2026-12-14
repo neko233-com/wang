@@ -9,3 +9,4 @@
 - [x] 2.2 Add focused backward, forward, extreme and rejection-budget tests and user documentation.
 - [x] 2.3 Verify scoped Windows checks and independent forward-power reference against VM, archive and PE.
 - [x] 2.4 Confirm strict specs, source ownership and process cleanup.
+- [x] 2.5 Verify normal built-in imports with the integrated CLI on VM, Win64 PE and cold archives. See [verification](verification.md).

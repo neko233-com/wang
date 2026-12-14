@@ -69,3 +69,23 @@ foreach ($n in 'oracle','replay_spawns') {
 ```
 
 Check successful exits and the raw UTF-8 stdout hashes above; no sidecar, extra modules or source files belong in the cold directory. Use a clean CLI with the updated built-in module to repeat against the repository's unmodified imports.
+
+## Integrated normal import, Foshan Windows x64
+
+Source `f670e8fa55ad8898233d4e5ca322d2ceb4183d3f`. The default CLI was built once via `cargo build --locked --offline -j 2 -p wang-cli` (dev/test debug = 0; Wang opt-ins and `WANG_AOT_CC` absent). CLI SHA-256: `B9A9F8967A1C8B661E52CC84E943E855B2CAA41D3FA162359636F2840603AE17`. The four x64 Windows runtime COFF inputs were byte-identical to W28 before and after the build; none was regenerated.
+
+The repository test file and demo were used unchanged. In the oracle above, substitute only `import minstd;` for the first line; do not copy a sibling minstd file. Run the following with the integrated CLI, and repeat the previous source, self-linked PE and isolated archive commands for those two entries:
+
+```powershell
+wang test crates/wang-core/stdlib/tests/minstd.test.wang --strict -j 1
+wang test crates/wang-core/stdlib/tests/minstd.test.wang --strict --native -j 1
+```
+
+Both test modes passed 10/10. Each demo/oracle run used a fresh process. Each ABI 2 cold directory held only the corresponding self-built archive. Each archive held exactly the entry and `deps/pkg0/minstd.wang`; their sources were checked against the two inputs. Both plugin-free pack reports identified `bin-aot`, the retained PE runtime and the MSVC x64 triple. The binaries had AMD64 PE headers and ran directly. These are hashes of the actual artifacts, not a promise of reproducible build bytes at other paths.
+
+| Entry | Win64 PE SHA-256 | Cold archive SHA-256 |
+|---|---|---|
+| replay_spawns | `E1FDFAFE85C0A73BB0AFF27A12DE4F8283F02476D599513BFE1D9B91079829D3` | `3C18E58EA7D0A86A5735E1E3555F754A4F842C6603EEAC14E267874EC3E416AF` |
+| oracle | `B229000AF2DE89C069ACB5F628A702E1240FA15F14E5B376877F8C0ED038BBCB` | `572386843C8601301FA47997948FE1C6973F9A066570FC31D80FF5CDA36B002D` |
+
+All three paths matched each raw stdout digest above: `641\n1003\n221\n` (13 bytes), and the independent 1,024-row reference (40,016 bytes, from `1:0:1:1` through `1155545860:9223372036854775807:375822090:1324597353`). The integration group used 13 suspended-start private Windows Jobs: one CLI build (120 s deadline), two test modes, and five commands per entry (30 s each). All were waited, exited 0, and had zero active descendants before disposal. These receipts are separate from the isolated run above.
