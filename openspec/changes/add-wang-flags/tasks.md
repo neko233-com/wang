@@ -5,5 +5,5 @@
 - [x] 1.4 修正 JSON 原生类型标签与整数范围，补边界和进程级回归代码。
 
 ## 2. 集中验收
-- [ ] 2.1 主线全部实现后集中执行门禁，核对 VM、native、C++、归档、平台、输出和失败路径。
-- [ ] 2.2 重建 CLI 后统一执行 test-builtin、test-libraries、aot-libraries；单独记录 C++ 宿主原语缺口和六目标实际证据。
+- [ ] 2.1 按 [PLAN](../../../PLAN.md) 在 Windows 对照源码 VM、Cranelift 原生程序和脱离原源码树的 `.wanglib` 冷启动，核对输出、失败路径、权限和裁剪结果。
+- [ ] 2.2 保留最终集中验收的 `test-builtin`、`test-libraries`、`aot-libraries`；单独记录宿主原语缺口与各目标的实测证据，Windows 签收后再验其他平台。

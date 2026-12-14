@@ -6,4 +6,4 @@
 
 ## 2. Consolidated verification
 
-- [ ] 2.1 After the full A–H implementation, run strict OpenSpec validation, Rust and Wang suites, interpreter / Cranelift / wang2cpp / archive parity and platform gates. No tests run during staging.
+- [ ] 2.1 Follow the [current plan](../../../PLAN.md): validate the spec strictly, run the relevant Rust and Wang tests, and compare byte vectors on Windows in the source VM, Cranelift executable and cold archive without the source tree. Reserve other platform gates for after Windows acceptance.

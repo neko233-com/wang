@@ -1,7 +1,17 @@
-# selfhost acceptance gates
+# Historical selfhost research gates
 
-The following additions are written but **not run**. Execute these scripts
-only at the final validation stage in the root PLAN.md.
+> **Not a product acceptance checklist.** The [current plan](../../PLAN.md)
+> uses the Rust compiler and VM, with Cranelift for native code. The
+> [selfhost prototype](../../docs/implementation-policy.md) emits C11 for its
+> own experiments. It is not a replacement for the retired C++ exporter.
+> The [hosted Linux script](../../scripts/verify-hosted-linux.ps1) still calls
+> this experiment in `-Full` mode. That coupling does not make self-hosting a
+> language requirement. The script still requests `g++`; its research
+> compiler step calls `gcc -std=c11` on Linux. This is a source observation,
+> not a clean-environment dependency test.
+
+The additions below were written but **not run** when recorded. Commands
+and results on this page describe that research snapshot only.
 
 The compiler gate (not the historical zero-global interpreter gate) also covers
 explicit interfaces, dispatch through a list and across modules, typed mocks,
@@ -33,7 +43,8 @@ The parallel fixture checks array snapshots, cancellation on a full and
 an empty channel, non-consuming selection, and zero versus no value.
 The gate also compiles sync.wang and its atomic vectors, checks that
 atom-only tests omit task launchers, and compares TrySend and predicate
-arguments on the VM, native and C++ paths.
+arguments. The historical comparison included a C++ path; only the VM and
+Cranelift paths are current product backends.
 
 The offline project gate always compares manifest and file builds of the compiler
 and verifies scoped imports, module profiles and diagnostics. To include the
@@ -58,7 +69,7 @@ The compiler gate needs a VS developer pwsh 7.5+ on Windows. It calls `rebuild.p
 |---|---|---|---|
 | 0-GC / no global var | `zero_gc.ps1` | No top-level `var`/`let` in `selfhost/*.wang`; check + both test suites green; AOT build of the interpreter; native x3 + interpreter stdout agree on 6 goldens | PASS |
 | Reachability prune | `prune_modules.ps1` | Referenced module kept (2 modules), pruned/unreferenced absent (1 module), reference to pruned module is a compile error, `--profile` denial gives `E_MODULE_DENIED` | PASS; symbol-level artifact proof **未验证** |
-| Collector split / logging | `collector_logging.ps1` | Legacy collector symbols absent; Rc + weak-slot model; `gc.wang` runs; log suite green on interpreter and native | PASS for current state; long-term ownership/arena + structured-field key order **未验证** |
+| Collector split / logging | `collector_logging.ps1` | Legacy collector symbols absent; Rc + weak-slot model; `gc.wang` runs; log suite green on interpreter and native | PASS at the recorded revision; long-term ownership/arena + structured-field key order **未验证** |
 
 `collector_logging.md` in this directory records the read-only source survey
 and the exact gaps. `docs/selfhost.md` records the language subset boundary

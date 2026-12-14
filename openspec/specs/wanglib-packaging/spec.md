@@ -4,13 +4,13 @@
 
 > 范围：三种交付物（`build-bin --backend vm` 自包含运行时包 / 原生二进制 / `.wanglib`）、构建入口命令、包结构、装载与整模块接管、校验边界与热更约束。
 > 不含：AOT 代码生成细节（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)）、进程内热更规则（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、包依赖解析（见 [`../package-registry-git/spec.md`](../package-registry-git/spec.md)）。
-> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/bundle.rs`、`crates/wang-cli/src/main.rs`（`BuildBin`/`BuildCpp`/`BuildLib`/`Build`、`cmd_build_bin`、`run_embedded`、`cmd_build_lib`、`cmd_run_lib`）。
+> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/bundle.rs`、`crates/wang-cli/src/main.rs`（`BuildBin`/`BuildLib`/`Build`、`cmd_build_bin`、`run_embedded`、`cmd_build_lib`、`cmd_run_lib`）。旧导出命令见[退役规范](../native-source-export-retirement/spec.md)。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-delivery-forms | 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 | [implemented]（打包 + 装载，截至 2026-12-07 实测）；native 二进制见 aot 规格 |
+| R1-delivery-forms | 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 | [implemented]（打包 + 装载，截至 2026-12-07 实测）；原生程序见[构建模式](../build-profiles/spec.md) |
 | R2-cli-entry | `build-bin` / `build-lib` / `build` 命令关系 | [implemented] |
 | R3-package-layout | `.wanglib` 源码归档结构 | [implemented] |
 | R4-load-takeover | 运行中整工程替换：卸载旧 + 新代码接管 + 重新进入 main | [implemented]（截至 2026-12-06 22:10 实测） |
@@ -48,21 +48,35 @@ Packaging a bare filename MUST use its working directory as the project root whe
 
 ### Requirement: R2-cli-entry — `build-bin` / `build-lib` / `build` 命令关系 [implemented]
 
-CLI MUST 提供 `build`（默认严格 Cranelift 或显式 wasm）、`build-bin`（auto/native/vm）与 `build-lib`（源码归档）。
+构建可执行程序时，`build` 与 `build-bin` 默认 MUST 使用 Cranelift；原生失败必须非零退出，不得回退到 VM。只有 `build-bin --backend vm` 或 `build-bin --vm` 显式选择内嵌解释器。`build-lib` 与 `build --mode lib` 产出源码归档，不是原生库。
 
-#### Scenario: R2-cli-entry 场景
-- **Given** 包目录 `pkg`，**When** 执行 `wang build-lib pkg -o out/app.wanglib`，**Then** 在 `out/app.wanglib` 产出源码归档。
-- **Given** `examples/hello.wang`，**When** 执行 `wang build-bin examples/hello.wang --backend vm -o out`，**Then** 无须原生工具链即可生成自包含程序，运行输出 `hello wang, total = 10`。
-- **Given** 执行 `wang --help`，**When** 查看子命令列表，**Then** 含 `run / check / build-bin / build-lib / build / test / task / new / get / add / clean / version`。
+#### Scenario: 默认及显式原生程序
+- **WHEN** 分别执行 `wang build examples/hello.wang` 和 `wang build-bin examples/hello.wang --backend native`
+- **THEN** 成功时各自的 `wang.pack.json` 记录 `target=bin-aot`；原生工具链或代码生成失败不产生 VM 包。
+
+#### Scenario: 显式 VM 包
+- **WHEN** 执行 `wang build-bin examples/hello.wang --backend vm -o out`
+- **THEN** 无须原生工具链即可生成自包含程序，清单记录 `target=bin`，运行输出 `hello wang, total = 10`。
+
+#### Scenario: 源码归档
+- **WHEN** 执行 `wang build-lib pkg -o out/app.wanglib`
+- **THEN** 在 `out/app.wanglib` 产出源码归档。
+
+#### Scenario: 命令发现
+- **WHEN** 执行 `wang --help`
+- **THEN** 子命令列表包含 `run / check / build-bin / build-lib / build / test / task / new / get / add / clean / version`。
+
+#### Scenario: 拒绝已退役入口和冲突的后端参数
+- **WHEN** 请求 `build-cpp`、`build --emit-cpp` 或 `build-bin --backend auto`，或将 `--vm` 与任何 `--backend` 合用
+- **THEN** 命令非零退出，不生成构建产物；旧名称不是兼容别名。
 
 **R2-cli-entry 约束与验证依据**
 
-- 依据：`main.rs::Command`（`BuildBin`、`BuildCpp`、`BuildLib`、`Build`）、`cmd_build_bin`、`cmd_build`、`cmd_build_lib`
-- 约束 1：`build-bin --backend vm` 在运行时副本尾部追加归档；`build-lib` 不生成原生代码。
-- 约束 2：`build --target wasm|web` 走 `wasm_bundle`，产出 `index.html` / `wang_wasm.wasm` / `bundle.json`（见 aot 规格 R1）；`build` 作为兼容别名的归属在文档中注明。
-- 约束 3：`build-lib` 输出缺省为 `build/<name>.wanglib`；`-o` 给目录时按包名补全扩展名，给 `.wanglib` 文件时直接采用。
-- 约束 4：`build-bin --mode lib` MUST 显式失败并提示 `build-lib`；`build-bin --mode server|app` 当前只写入清单，不产生 AOT 编译差异。
-- 约束 5：仅 VM 模式默认复制当前运行的 `wang`，`--runtime <PATH>` 可指定发布运行时。产物 MUST 在仓库外独立运行，不依赖源码目录。原生程序不使用 VM trailer。
+- 依据：`main.rs::Command`（`BuildBin`、`BuildLib`、`Build`）、`cmd_build_bin`、`cmd_build_inner`、`cmd_build_lib`；`build-profiles` R2 与 `native-source-export-retirement`。
+- 约束 1：`build-bin` 只接受 `native` 和 `vm` 两个后端名。仅显式 VM 模式会在运行时副本尾部追加归档，默认复制当前运行的 `wang`，可用 `--runtime <PATH>` 指定运行时。原生模式拒绝该参数，VM 包拒绝 `--target`。产物 MUST 在仓库外独立运行，不依赖源码目录。
+- 约束 2：`build --target native` 是默认目标。仅显式 `build --target wasm` 或 `build --target web` 走实验性 `wasm_bundle`，产出 `index.html`、`wang_wasm.wasm` 与 `bundle.json`。
+- 约束 3：`build-lib` 默认输出 `build/<name>.wanglib`；`-o` 给目录时按包名补全扩展名，给 `.wanglib` 文件时直接采用。`build --mode lib` 使用默认目标或显式 `--target native` 时写入服务端归档，拒绝其他目标。
+- 约束 4：`build-bin --mode lib` MUST 显式失败并提示 `build-lib`。Windows x64 MSVC 本机原生构建默认或 `--mode server` 链接控制台子系统，`--mode app` 链接 GUI 子系统；两者不改变 Wang 入口，也不附加窗口宿主。
 
 ### Requirement: R7-build-bin — 自包含二进制 trailer 与内嵌装载 [implemented]（2026-12-07 实测）
 
