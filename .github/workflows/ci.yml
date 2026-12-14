@@ -4,6 +4,15 @@ name: CI
 # targets unavailable on the developer's machines or release rehearsals.
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "macOS only, or the full hosted rehearsal"
+        type: choice
+        options: [macos, full]
+        default: macos
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -18,10 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
-          - macos-latest
+        os: ${{ fromJSON(inputs.scope == 'full' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["macos-latest"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,6 +39,11 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Require a real Apple Silicon runner
+        if: runner.os == 'macOS'
+        shell: bash
+        run: test "$(uname -m)" = arm64
 
       - name: Print toolchain versions
         run: |
@@ -128,6 +139,7 @@ jobs:
           echo "$out" | grep -q 'Player(Neko, hp=100)'
 
   smoke:
+    if: inputs.scope == 'full'
     name: Smoke tests (ubuntu)
     needs: check
     runs-on: ubuntu-latest
@@ -261,6 +273,7 @@ jobs:
           node tests/wasm_smoke.mjs dist-wasm-mn
 
   aot:
+    if: inputs.scope == 'full'
     name: Cranelift consistency (ubuntu)
     needs: check
     runs-on: ubuntu-latest
@@ -286,6 +299,7 @@ jobs:
           }
 
   native-examples:
+    if: inputs.scope == 'full'
     name: Default build and native examples (ubuntu)
     needs: check
     runs-on: ubuntu-latest
@@ -334,6 +348,7 @@ jobs:
           ./dist-aot-stdlib/stdlib_ext | grep -q '^stdlib ext ok$'
 
   windows-msi:
+    if: inputs.scope == 'full'
     name: Windows MSI packaging
     needs: check
     runs-on: windows-latest
@@ -375,6 +390,7 @@ jobs:
           & $exe run examples/hello.wang
 
   docs:
+    if: inputs.scope == 'full'
     name: Required docs audit
     runs-on: ubuntu-latest
     steps:

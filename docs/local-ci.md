@@ -1,6 +1,6 @@
 # 本机 CI 与稳定主线
 
-NEKO233 上的 Windows x64 与 Kiri Linux x86_64 musl 是日常稳定门禁。只比较同一提交；Linux Docker 不代替 macOS/Darwin、ARM64、移动设备或引擎消费者。GitHub 的通用 CI 和编辑器打包只手动触发，发布工作流保持独立授权。
+NEKO233 上的 Windows x64 与 Kiri Linux x86_64 musl 是日常稳定门禁。只比较同一提交；Linux Docker 不代替 macOS/Darwin、ARM64、移动设备或引擎消费者。GitHub 的通用 CI 默认仅手动运行 Apple Silicon macOS，确有需要才选完整 `full`；编辑器打包无日常自动触发，发布保持独立授权。
 
 ```powershell
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 6 -Stable
