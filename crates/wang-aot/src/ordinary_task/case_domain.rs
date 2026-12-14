@@ -1,5 +1,8 @@
 //! Private serial native-case certificate. Only the generated self-linked test constructor
 //! below can install one. W2 and the shipped compiler keep their old policy.
+#[path = "case_frame.rs"]
+mod frame;
+use frame::FrameSite;
 use super::{ordinary_wang, InvocationPlan, TaskLaunch};
 use crate::{AotCompiler, Build, FnState, FunctionBuilder, InstBuilder, RuntimeId, Value, types};
 use std::collections::HashMap;
@@ -39,6 +42,7 @@ pub(super) struct CaseRoots {
     // an ownership transfer. This proof is independent of W1's raw fallback.
     borrowed: HashMap<ExprId, Site>,
     deadlines: HashMap<ExprId, DeadlineSite>,
+    frames: HashMap<ExprId, FrameSite>,
     linked: Option<Linked>,
     imports: (RuntimeId, RuntimeId),
 }
@@ -68,7 +72,8 @@ impl<'a> AotCompiler<'a> {
             return Err("CaseV1 requires the complete ordered test selection".into());
         }
         let mut deadlines = HashMap::new();
-        let borrowed = checked_roots(p, &compiler.test_entries, linked, &mut deadlines)
+        let mut frames = HashMap::new();
+        let borrowed = checked_roots(p, &compiler.test_entries, linked, &mut deadlines, &mut frames)
             .ok_or("CaseV1 cannot prove the complete native test invocation graph")?;
         let (begin, run, linked) = if linked {
             let consume = compiler.hosted_import("wang_case_consume_v2", &[types::I64; 3], &[types::I64])?;
@@ -80,7 +85,7 @@ impl<'a> AotCompiler<'a> {
         let begin = compiler.hosted_import(begin, &[types::I64], &[types::I32])?;
         let run = compiler.hosted_import(run, &[types::I64; 2], &[types::I32])?;
         compiler.packets.as_mut().ok_or("CaseV1 missing packet plan")?.cases =
-            Some(CaseRoots { borrowed, deadlines, linked, imports: (begin, run) });
+            Some(CaseRoots { borrowed, deadlines, frames, linked, imports: (begin, run) });
         Ok(compiler)
     }
 
@@ -311,6 +316,7 @@ fn checked_roots(
     entries: &[(String, String)],
     linked: bool,
     deadlines: &mut HashMap<ExprId, DeadlineSite>,
+    frames: &mut HashMap<ExprId, FrameSite>,
 ) -> Option<HashMap<ExprId, Site>> {
     for global in p.globals_in_initialization_order() {
         if !matches!(global.ty, Type::Int(_)) { return None; }
@@ -332,6 +338,7 @@ fn checked_roots(
             return None;
         }
         let mut locals: HashMap<&str, &Type> = HashMap::new();
+        let mut started_frame = false;
         for inst in &executable_body(p, root).ok()??.instructions {
             let (binding, expr) = match &inst.op {
                 Statement::Return(None) => continue,
@@ -347,6 +354,11 @@ fn checked_roots(
             }
             let op = call(p, expr)?;
             match (op.target, op.arguments()) {
+                (CallTarget::Builtin("Task.LaunchResumable"), _) if linked && binding.is_some() && !started_frame => {
+                    let proof = FrameSite::record(p, &locals, expr)?;
+                    if frames.insert(expr.id, proof).is_some() { return None; }
+                    started_frame = true;
+                }
                 (CallTarget::Builtin("Task.AfterMs"), [delay]) if linked && binding.is_some() =>
                     record_deadline(p, deadlines, &locals, expr, delay, false)?,
                 (CallTarget::Builtin("Channel.Create"), [cap])
