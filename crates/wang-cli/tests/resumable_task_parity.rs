@@ -131,6 +131,15 @@ fn checked_if_chooses_one_await_and_converges_without_leaking_or_replaying() {
 }
 
 #[test]
+fn independently_selected_branch_groups_share_an_eight_pc_graph() {
+    verify_case(
+        include_str!("support/resumable_task_graph.wang"),
+        b"10\n11\n20\n22\n82\n10\n12\n20\n21\n128\n10\n11\n20\nmulti-branch graph clean\n",
+        b"wang: task panic: second predicate fault\n",
+    );
+}
+
+#[test]
 fn unsafe_conditional_continuation_shapes_fail_during_check() {
     let dir = Scratch::new();
     for (body, reason) in [
@@ -151,8 +160,12 @@ fn unsafe_conditional_continuation_shapes_fail_during_check() {
             "after the arm await only straight-line",
         ),
         (
-            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if c { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join();",
-            "only one checked suspending if/else",
+            "if a { let b = await t.Join(); if b { let c = await t.Join(); } } else { let b = await t.Join(); } let d = await t.Join();",
+            "after the arm await only straight-line",
+        ),
+        (
+            "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if c { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join(); let e = await t.Join(); let f = await t.Join();",
+            "at most eight checked Task awaits",
         ),
         (
             "while a { let b = await t.Join(); }",

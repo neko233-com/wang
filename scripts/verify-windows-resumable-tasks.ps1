@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -186,20 +186,31 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
-            if ($spec -eq 'branch_workers') {
+            if ($spec -in 'branch_workers', 'graph_workers') {
+                $graph = $spec -eq 'graph_workers'
                 foreach ($arm in 'true', 'false') {
-                    $state = [IO.Directory]::CreateDirectory("$work/$mode-branch-$arm").FullName
-                    if ($arm -eq 'false') { [IO.File]::WriteAllText("$state/branch-take-false", '') }
+                    $state = [IO.Directory]::CreateDirectory("$work/$mode-$spec-$arm").FullName
+                    $prefix = if ($graph) { 'graph' } else { 'branch' }
+                    $falseFlag = if ($graph) { 'graph-right-first' } else { 'branch-take-false' }
+                    if ($arm -eq 'false') { [IO.File]::WriteAllText("$state/$falseFlag", '') }
                     $proc = Launch $app $arguments $state
                     try {
-                        Read-Marker $proc 'branch baseline'
+                        Read-Marker $proc "$prefix baseline"
                         $before = Get-Ids $proc
                         if ($before.Count -lt 5) { throw "$mode did not start all four controlled gate targets" }
-                        [IO.File]::WriteAllText("$state/branch-release-first", '')
+                        [IO.File]::WriteAllText("$state/$prefix-release-first", '')
                         $inventory = @($before.Count)
-                        $markers = 'choice committed', "$arm arm completed"
-                        $gates = 'selected', 'final'
-                        foreach ($epoch in 1..2) {
+                        if ($graph) {
+                            $firstArm = if ($arm -eq 'true') { 'left' } else { 'right' }
+                            $secondArm = if ($arm -eq 'true') { 'right' } else { 'left' }
+                            $markers = 'first choice committed', 'second choice committed', "second $secondArm completed"
+                            $gates = 'chosen', 'other', 'final'
+                        } else {
+                            $markers = 'choice committed', "$arm arm completed"
+                            $gates = 'selected', 'final'
+                        }
+                        foreach ($epoch in 1..$gates.Count) {
+                            if ($graph -and $epoch -eq 2) { Read-Marker $proc "first $firstArm completed" }
                             Read-Marker $proc $markers[$epoch - 1]
                             $deadline = [Diagnostics.Stopwatch]::StartNew()
                             do {
@@ -213,13 +224,14 @@ try {
                                 throw "$mode $arm stage $epoch still has an extra OS worker"
                             }
                             $inventory += $after.Count
-                            [IO.File]::WriteAllText("$state/branch-release-$($gates[$epoch - 1])", '')
+                            [IO.File]::WriteAllText("$state/$prefix-release-$($gates[$epoch - 1])", '')
                         }
                         $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
-                        if ($got.Out -cne ("branch convergence completed" + $lf) -or $got.Err.Length -ne 0) {
-                            throw "$mode $arm output after convergence: $($got.Out) / $($got.Err)"
+                        $terminal = if ($graph) { 'graph converged' } else { 'branch convergence completed' }
+                        if ($got.Out -cne ($terminal + $lf) -or $got.Err.Length -ne 0) {
+                            throw "$mode $spec $arm output after convergence: $($got.Out) / $($got.Err)"
                         }
-                        "$mode $arm arm thread counts at entry, selected dormant, convergence dormant: $($inventory -join ', ')."
+                        "$mode $spec $arm actual OS threads at entry and each dormant stage: $($inventory -join ', ')."
                     } finally { Stop-Child $proc }
                 }
                 continue
@@ -227,6 +239,7 @@ try {
             $want = switch ($spec) {
                 'scope' { @{ Out = "parent drained child`nparent woke dormant child`ntoken woke dormant child`nfailure propagated without cancelling sibling`nancestor join delivered false`nmain-return before scope`nscope drained nested frame`n"; Err = "wang: task panic: nested-resumable-fault`n" } }
                 'branch' { @{ Out = "choice evaluated once`ntrue arm`nconverged once`nchoice evaluated once`nfalse arm`nconverged once`nchoice evaluated once`nchoice evaluated once`nbranch ownership clean`n"; Err = "wang: task panic: arm fault`nwang: task panic: condition fault`n" } }
+                'graph' { @{ Out = "10`n11`n20`n22`n82`n10`n12`n20`n21`n128`n10`n11`n20`nmulti-branch graph clean`n"; Err = "wang: task panic: second predicate fault`n" } }
                 'branch_scope_race' { @{ Out = "100 conditional scope races`n"; Err = '' } }
                 'scope_race' { @{ Out = "100 scoped cancellation races`n"; Err = '' } }
                 'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }

@@ -1,0 +1,5 @@
+# Windows verification
+
+The predecessor checker rejected the standalone two-group worker with E_TASK_RESUME_UNPROVEN and the former singleton message. VM, default self-linked PE and an explicit hosted Windows smoke now execute the eight-PC worker with exact normal/failure output, two independently selected arms and both convergence points. The second predicate error prints once; both previously committed and partially initialized Arc states release back to the baseline.
+
+On NEKO233 the focused VM/PE worker probe ran left→right and right→left, with both selected targets and the final target separately channel-gated. Actual PE thread IDs remained a subset of the baseline with counts 5→4→3→2, and VM counts stayed 28→28→28→28. Single-worker tests also verify parent cancellation while the second arm is dormant and before its ready delivery rearms, one shared pending ticket, and lexical Arc drop before convergence. The CLI rejects an otherwise valid ninth PC and nested suspension during check. No new Linux/Wasm gate was completed or claimed for this slice.

@@ -1,0 +1,92 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn predicate(value: bool, marker: int, cargo: int) -> bool {
+    Io.Println(marker);
+    if marker == 20 && cargo == -7 { Panic("second predicate fault"); }
+    return value;
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid continuation value"); }
+}
+
+async fn chain(first: Task, left: Task, right: Task, owner: Arc<int>) {
+    let a = await first.Join();
+    let held = owner.Clone();
+    let value = held.Get();
+    if predicate(a, 10, value) {
+        let selected = await left.Join();
+        let local = held.Clone();
+        must(selected && local.Get() == value);
+        Io.Println(11);
+    } else {
+        let selected = await Task.Join(right);
+        let local = held.Clone();
+        must(selected && local.Get() == value);
+        Io.Println(12);
+    }
+    let b = await first.Await();
+    let another = owner.Clone();
+    let subtotal = held.Get() + another.Get();
+    if predicate(!b, 20, value) {
+        let selected = await left.Join();
+        let local = another.Clone();
+        must(selected && local.Get() == value);
+        Io.Println(21);
+    } else {
+        let selected = await right.Join();
+        let local = another.Clone();
+        must(selected && local.Get() == value);
+        Io.Println(22);
+    }
+    let c = await first.Join();
+    let d = await first.Join();
+    must(a == b && b == c && c == d);
+    must(subtotal == held.Get() + another.Get());
+    Io.Println(subtotal);
+}
+
+fn drive(take_left: bool, value: int) {
+    let owner = Arc.New(value);
+    let baseline = owner.StrongCount();
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gl: Channel<int> = Channel.Create(1);
+    let gr: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let l = Task.Launch(gated, ready, gl);
+    let r = Task.Launch(gated, ready, gr);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let worker = Task.LaunchResumable(chain, a, l, r, owner);
+    if take_left {
+        ga.Send(1);
+        Assert(a.Join());
+    } else {
+        Assert(a.Cancel());
+        Assert(!a.Join());
+    }
+    gl.Send(1);
+    gr.Send(1);
+    if value > 0 {
+        Assert(worker.Join());
+    } else {
+        Assert(!worker.Join());
+        Assert(worker.IsFailed());
+        Assert(!worker.IsCancelled());
+    }
+    AssertEq(owner.StrongCount(), baseline);
+    Assert(l.Join());
+    Assert(r.Join());
+}
+
+fn main() {
+    drive(true, 41);
+    drive(false, 64);
+    drive(true, -7);
+    Io.Println("multi-branch graph clean");
+}

@@ -636,13 +636,9 @@ mod resume_tests {
         }
     }
 
-    fn check_branch(take_true: bool, point: &str) {
+    fn check_branch(take_true: bool, point: &str, second_fork: bool) {
         let scheduler = Scheduler::new(1, Arc::default());
-        let program = build_sources(
-            "main.wang",
-            &[(
-                "main.wang".into(),
-                r#"
+        let source = r#"
                 fn must(value: bool) { if !value { Panic("invalid branch delivery"); } }
                 async fn worker(first: Task, left: Task, right: Task, owner: Arc<int>) {
                     let a = await first.Join();
@@ -666,11 +662,29 @@ mod resume_tests {
                     Task.LaunchResumable(worker, first, left, right, owner);
                 }
                 fn main() {}
-            "#
-                .into(),
-            )],
-        )
-        .unwrap();
+        "#;
+        let source = if second_fork {
+            source.replace(
+                "let final_result =",
+                r#"
+                let joined = await first.Join();
+                let through = owner.Clone();
+                if !joined {
+                    let chosen = await left.Join();
+                    let local = through.Clone();
+                    must(chosen && local.Get() == 11);
+                } else {
+                    let chosen = await right.Join();
+                    let local = through.Clone();
+                    must(chosen && local.Get() == 11);
+                }
+                let final_result =
+            "#,
+            )
+        } else {
+            source.into()
+        };
+        let program = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
         let ids: [i64; 3] =
             std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
         let parent = create_task_state(None, None, scheduler.identity()).0;
@@ -706,7 +720,8 @@ mod resume_tests {
         let (arrive_send, arrive) = mpsc::channel();
         let (release, released) = mpsc::channel();
         if point == "after-arm" {
-            frame.after_step = Some((selected + 1, arrive_send, released));
+            let pc = if second_fork { other + 4 } else { selected + 1 };
+            frame.after_step = Some((pc, arrive_send, released));
         }
         register_resume(first, waiting, frame);
         if !take_true {
@@ -723,15 +738,34 @@ mod resume_tests {
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
         assert_eq!(Arc::strong_count(&owner), 3);
+        let (current, owned) = if second_fork {
+            task_finish(ids[selected]);
+            // First witness follows the completed arm. The next witness also
+            // follows the already-ready convergence and its new subscription.
+            for _ in 0..2 {
+                let (sender, witness) = mpsc::channel();
+                scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+                witness.recv_timeout(TIMEOUT).unwrap();
+            }
+            assert_eq!(probe_resume(ids[selected]).0, 0);
+            assert_eq!(probe_resume(ids[other]).0, 1);
+            assert_eq!(probe_scope(parent), (1, true, false));
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+            assert_eq!(Arc::strong_count(&owner), 4);
+            (other, 4)
+        } else {
+            (selected, 3)
+        };
         match point {
             "dormant" => assert!(cancel_resume_probe(parent)),
-            "complete" => task_finish(ids[selected]),
+            "complete" => task_finish(ids[current]),
             "after-arm" => {
-                task_finish(ids[selected]);
+                task_finish(ids[current]);
                 arrive.recv_timeout(TIMEOUT).unwrap();
                 assert_eq!(
                     Arc::strong_count(&owner),
-                    3,
+                    owned,
                     "arm local must drop before convergence"
                 );
                 assert!(cancel_resume_probe(parent));
@@ -755,16 +789,19 @@ mod resume_tests {
         assert_eq!(probe_resume(ids[selected]).0, 0);
         assert_eq!(probe_resume(ids[other]).0, 0);
         if point == "dormant" {
-            task_finish(ids[selected]);
+            task_finish(ids[current]);
         }
-        task_finish(ids[other]);
+        if !second_fork {
+            task_finish(ids[other]);
+        }
     }
 
     #[test]
     fn single_worker_conditionally_rearms_without_leaking_arm_locals_or_scope() {
         for take_true in [true, false] {
             for point in ["dormant", "after-arm", "complete"] {
-                check_branch(take_true, point);
+                check_branch(take_true, point, false);
+                check_branch(take_true, point, true);
             }
         }
     }
