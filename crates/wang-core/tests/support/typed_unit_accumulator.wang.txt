@@ -1,0 +1,105 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn initial() -> uint8 {
+    return 250;
+}
+
+fn delta() -> uint8 {
+    return 4;
+}
+
+fn advance(value: uint8) -> uint8 {
+    return value + 2;
+}
+
+fn divisor(value: int, index: int) -> uint8 {
+    if value < 0 && index == 1 { return 0; }
+    return 1;
+}
+
+fn stop(index: int, last: int) -> bool {
+    Io.Println(index);
+    return index == last;
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid accumulated convergence"); }
+}
+
+async fn tally(first: Task, step: Task, last: Task, owner: Arc<int>) {
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let held = owner.Clone();
+    var sum = initial();
+    for i in 0..4 {
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let local = held.Clone();
+        must(ready);
+        sum += delta();
+        sum = advance(sum);
+        sum /= divisor(local.Get(), i);
+        if stop(i, local.Get()) {
+            break;
+        }
+        sum += delta();
+        Io.Println(sum);
+    }
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(start && done);
+    Io.Println(sum);
+}
+
+fn drive(value: int) {
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let owner = Arc.New(value);
+    let baseline = owner.StrongCount();
+    let tally_task = tally(a, b, c, owner);
+    ga.Send(1);
+    gb.Send(1);
+    if value >= 0 {
+        gc.Send(1);
+        Assert(tally_task.Join());
+    } else {
+        Assert(!tally_task.Join());
+        Assert(tally_task.IsFailed());
+        Assert(!c.IsDone());
+        gc.Send(1);
+    }
+    Assert(a.Join());
+    Assert(b.Join());
+    Assert(c.Join());
+    AssertEq(owner.StrongCount(), baseline);
+}
+
+fn main() {
+    drive(1);
+    drive(9);
+    drive(-1);
+    Io.Println("accumulator clean");
+}

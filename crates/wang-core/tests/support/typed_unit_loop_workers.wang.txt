@@ -1,0 +1,68 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid counted delivery"); }
+}
+
+async fn counted(first: Task, step: Task, last: Task) {
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(start);
+    Io.Println("loop target pending");
+    var sum = 0;
+    for i in 0..3 {
+        let outcome_ready = await step;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        must(ready);
+        sum += i + 1;
+        Io.Println(i);
+        if i == 1 {
+            break;
+        }
+        Io.Println(10 + i);
+    }
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(done && sum == 3);
+    Io.Println("loop converged");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let worker = counted(a, b, c);
+    Io.Println("loop baseline");
+    while !Fs.Exists("loop-release-first") { Time.SleepMs(2); }
+    ga.Send(1);
+    while !Fs.Exists("loop-release-step") { Time.SleepMs(2); }
+    gb.Send(1);
+    while !Fs.Exists("loop-release-final") { Time.SleepMs(2); }
+    gc.Send(1);
+    Assert(worker.Join());
+    Assert(a.Join());
+    Assert(b.Join());
+    Assert(c.Join());
+}
