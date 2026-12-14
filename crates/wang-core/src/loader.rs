@@ -38,6 +38,8 @@ pub(crate) struct ConsumedConfig {
     pub root: PathBuf,
     pub manifest: Manifest,
     pub lock_digest: Option<[u8; 32]>,
+    /// Source watch only: exact TOML parsed for a resolved path dependency.
+    pub path_manifest_digest: Option<[u8; 32]>,
 }
 
 type NativeLocks = BTreeMap<PathBuf, Option<(manifest::LockFile, [u8; 32])>>;
@@ -139,7 +141,11 @@ fn load_mode(
         profile,
         cache,
         locked: (mode == LoadMode::StableIdentity).then(HashMap::new),
-        failed_watch: failed_watch.map(|attempt| WatchLoad { root: root.clone(), attempt }),
+        source_watch: failed_watch.map(|attempt| WatchLoad {
+            root: root.clone(),
+            attempt,
+            path_manifests: HashMap::new(),
+        }),
     };
     if let Err(error) = loader.validate_lock(&root) {
         return Err(vec![Diagnostic::error_code(None, Span::default(), "E_PACKAGE_LOCK", error)]);
@@ -170,7 +176,9 @@ fn load_mode(
     let consumed_configs = loader.native_locks.take().map(|locks| {
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
             let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
-            ConsumedConfig { root, manifest, lock_digest }
+            let path_manifest_digest = loader.source_watch.as_ref()
+                .and_then(|watch| watch.path_manifests.get(&root)).copied();
+            ConsumedConfig { root, manifest, lock_digest, path_manifest_digest }
         }).collect();
         configs.sort_by(|a, b| a.root.cmp(&b.root));
         configs
@@ -199,12 +207,14 @@ struct Loader<'a> {
     profile: Option<&'a str>,
     cache: Option<&'a mut ParseCache>,
     locked: Option<HashMap<PathBuf, manifest::identity_lock::LockedGit>>,
-    failed_watch: Option<WatchLoad<'a>>,
+    source_watch: Option<WatchLoad<'a>>,
 }
 
 struct WatchLoad<'a> {
     root: PathBuf,
     attempt: &'a mut FailedWatchLoad,
+    // Promoted only on loader success. Never extend a failed loader's retry set.
+    path_manifests: HashMap<PathBuf, [u8; 32]>,
 }
 
 #[derive(Clone, Copy)]
@@ -231,7 +241,7 @@ impl<'a> Loader<'a> {
     }
 
     fn into_watch_failure(mut self) -> Vec<Diagnostic> {
-        if let Some(watch) = self.failed_watch.take() {
+        if let Some(watch) = self.source_watch.take() {
             // Only files actually opened by this attempt and owned by the
             // current local project can extend a failed loader observation.
             watch.attempt.local_sources = self.modules.iter()
@@ -245,7 +255,7 @@ impl<'a> Loader<'a> {
     /// Only the root project's ordinary sibling imports can extend the
     /// retry set before a module has been decoded, parsed or checked.
     fn observe_local_leaf(&mut self, package_root: &Path, file: &Path, site: ImportSite<'_>) -> Option<&mut FailedWatchLoad> {
-        let watch = self.failed_watch.as_mut()?;
+        let watch = self.source_watch.as_mut()?;
         let parent = site.source.path.parent()?;
         (site.local_leaf
             && package_root == watch.root.as_path()
@@ -422,7 +432,7 @@ impl<'a> Loader<'a> {
                         None => PathBuf::from(path),
                     };
                     let relative = Path::new(path);
-                    let local_leaf = self.failed_watch.is_some()
+                    let local_leaf = self.source_watch.is_some()
                         && matches!(relative.components().next(), Some(std::path::Component::Normal(_)))
                         && relative.components().count() == 1
                         && relative.extension().is_some_and(|ext| ext == "wang")
@@ -537,7 +547,7 @@ impl<'a> Loader<'a> {
                                 continue;
                             }
                         };
-                        let dep_manifest = match self.manifest_for(&dep_root) {
+                        let dep_manifest = match self.manifest_for(&dep_root, dep.path.is_some()) {
                             Ok(manifest) => manifest,
                             Err(e) => {
                                 self.diagnostics.push(Diagnostic::error(
@@ -620,19 +630,26 @@ impl<'a> Loader<'a> {
         }
     }
 
-    fn manifest_for(&mut self, root: &Path) -> Result<Manifest, String> {
+    fn manifest_for(&mut self, root: &Path, path_dependency: bool) -> Result<Manifest, String> {
         let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let manifest = if let Some(cached) = self.manifests.get(&canonical) {
             cached.clone()
         } else {
-            let manifest = Manifest::load(&canonical)?;
+            let manifest = match &mut self.source_watch {
+                Some(watch) if path_dependency => {
+                    let (manifest, text) = Manifest::load_with_text(&canonical)?;
+                    watch.path_manifests.insert(canonical.clone(), Sha256::digest(text.as_bytes()).into());
+                    manifest
+                }
+                _ => Manifest::load(&canonical)?,
+            };
             self.validate_lock(&canonical)?;
             self.manifests.insert(canonical.clone(), manifest.clone());
             manifest
         };
         // A Windows package cache path need not have the canonical prefix
         // used in the consumed lock map. Register the exact validated root.
-        self.watch_package_inputs(if self.failed_watch.is_some() { &canonical } else { root });
+        self.watch_package_inputs(if self.source_watch.is_some() { &canonical } else { root });
         Ok(manifest)
     }
 }

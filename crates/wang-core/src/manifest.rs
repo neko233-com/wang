@@ -137,10 +137,16 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn load(root: &Path) -> Result<Manifest, String> {
+        Self::load_with_text(root).map(|(manifest, _)| manifest)
+    }
+
+    pub(crate) fn load_with_text(root: &Path) -> Result<(Manifest, String), String> {
         let path = root.join("wang.toml");
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-        toml::from_str(&text).map_err(|e| format!("invalid {}: {}", path.display(), e))
+        let manifest = toml::from_str(&text)
+            .map_err(|e| format!("invalid {}: {}", path.display(), e))?;
+        Ok((manifest, text))
     }
 
     /// A discovered manifest is optional only when its directory entry does
