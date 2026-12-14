@@ -1,0 +1,19 @@
+async fn score(n: int32) -> int32 {
+    return n;
+}
+
+async fn consume(n: int32) {
+    let child = score(n);
+    let outcome = await child;
+    let result: int32 = match (outcome) {
+        TaskOutcome.Ready(value) => value,
+        TaskOutcome.Cancelled() => -1,
+        TaskOutcome.Failed() => -2
+    };
+    Io.Println(result);
+}
+
+fn main() {
+    let job = consume(7);
+    job.Join();
+}
