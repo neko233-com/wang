@@ -272,6 +272,7 @@ fn csvstream_is_standalone_and_the_archive_keeps_its_policy() {
             Assert(r.feed("x,\"a").ok);
             let batch = r.feed("\"\"b\"\r");
             Assert(batch.rows.Get(0).fields.Get(1) == "a\"b");
+            Assert(table.encode_rows(batch.rows, ",") == "\"x\",\"a\"\"b\"\r\n");
             Assert(r.feed("\n").ok);
             Assert(r.finish().rows.Len() == 0);
         }"#;
@@ -300,8 +301,16 @@ fn csvstream_configuration_errors_are_not_data_errors() {
         (r#"reader(",", 2, -1, 1)"#, "limits"),
         (r#"reader(",", 2, 10, 0)"#, "limits"),
         (r#"encode_row(fields, ",")"#, "at least one field"),
+        (
+            r#"encode_rows(rows, "")"#,
+            "expected one delimiter other than quote, CR, LF or BOM",
+        ),
+        (
+            r#"encode_rows([new csvstream.Row { fields: fields }], ",")"#,
+            "at least one field",
+        ),
     ] {
-        let src = format!("import csvstream; fn main() {{ let fields: List<string> = List.New(); csvstream.{call}; }}");
+        let src = format!("import csvstream; fn main() {{ let fields: List<string> = List.New(); let rows: List<csvstream.Row> = List.New(); csvstream.{call}; }}");
         let program = build_sources("main.wang", &[("main.wang".into(), src)]).unwrap();
         let mut vm = Vm::new(BufferHost::new());
         vm.load(program, false).unwrap();

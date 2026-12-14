@@ -23,6 +23,21 @@ fn check_delimiter(delimiter: string) {
 
 pub fn encode_row(fields: ReadOnlyList<string>, delimiter: string) -> string {
     check_delimiter(delimiter);
+    return encode_checked_row(fields, delimiter);
+}
+
+pub fn encode_rows(rows: ReadOnlyList<Row>, delimiter: string) -> string {
+    check_delimiter(delimiter);
+    let parts: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < rows.Len()) {
+        parts.Push(encode_checked_row(rows.Get(i).fields, delimiter));
+        i += 1;
+    }
+    return parts.Join("");
+}
+
+fn encode_checked_row(fields: ReadOnlyList<string>, delimiter: string) -> string {
     if (fields.Len() == 0) { Panic("csvstream: expected at least one field"); }
     let parts: List<string> = List.New();
     var i: int32 = 0;

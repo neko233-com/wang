@@ -84,6 +84,64 @@ fn csv_encoding_preserves_literal_data() {
     AssertEq(csvstream.encode_row([""], ","), "\"\"\r\n");
 }
 
+@test
+fn csv_encode_rows_preserves_gameplay_fields_and_order() {
+    let text = "0001,\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\r\n0020,林地,🧾\n";
+    let expected = "\"0001\",\"Village, east\",\"Report \"\"ready\"\"\r\nbring map\",\"\"\r\n\"0020\",\"林地\",\"🧾\"\r\n";
+    let parsed = csvstream.parse(text, ",", 4, 100, 2);
+    Assert(parsed.ok);
+    AssertEq(parsed.rows.Len(), 2);
+    let first = parsed.rows.Get(0);
+    let second = parsed.rows.Get(1);
+    let encoded = csvstream.encode_rows(parsed.rows, ",");
+    AssertEq(encoded, expected);
+    AssertEq(encoded, csvstream.encode_row(first.fields, ",") + csvstream.encode_row(second.fields, ","));
+    AssertEq(parsed.rows.Len(), 2);
+    AssertEq(first.fields.Len(), 4);
+    AssertEq(first.fields.Get(0), "0001");
+    AssertEq(first.fields.Get(1), "Village, east");
+    AssertEq(first.fields.Get(2), "Report \"ready\"\r\nbring map");
+    AssertEq(first.fields.Get(3), "");
+    AssertEq(second.fields.Len(), 3);
+    AssertEq(second.fields.Get(0), "0020");
+    AssertEq(second.fields.Get(1), "林地");
+    AssertEq(second.fields.Get(2), "🧾");
+    let decoded = csvstream.parse(encoded, ",", 4, 100, 2);
+    Assert(decoded.ok);
+    AssertEq(decoded.rows.Len(), 2);
+    AssertEq(decoded.rows.Get(0).fields.Join("|"), first.fields.Join("|"));
+    AssertEq(decoded.rows.Get(1).fields.Join("|"), second.fields.Join("|"));
+}
+
+@test
+fn csv_encode_rows_distinguishes_empty_table_and_one_empty_field() {
+    let empty: List<csvstream.Row> = List.New();
+    AssertEq(csvstream.encode_rows(empty, ";"), "");
+    let parsed = csvstream.parse("\r\n", ";", 1, 2, 1);
+    Assert(parsed.ok);
+    let row = parsed.rows.Get(0);
+    AssertEq(csvstream.encode_rows([row], ";"), "\"\"\r\n");
+    AssertEq(row.fields.Len(), 1);
+    AssertEq(row.fields.Get(0), "");
+}
+
+@test
+fn csv_encode_rows_reuses_the_single_row_non_ascii_delimiter() {
+    let parsed = csvstream.parse("\"a🧾b\"🧾x\r\n中🧾\n", "🧾", 2, 20, 2);
+    Assert(parsed.ok);
+    AssertEq(parsed.rows.Len(), 2);
+    let encoded = csvstream.encode_rows(parsed.rows, "🧾");
+    AssertEq(encoded, "\"a🧾b\"🧾\"x\"\r\n\"中\"🧾\"\"\r\n");
+    AssertEq(encoded, csvstream.encode_row(parsed.rows.Get(0).fields, "🧾") + csvstream.encode_row(parsed.rows.Get(1).fields, "🧾"));
+    let roundtrip = csvstream.parse(encoded, "🧾", 2, 20, 2);
+    Assert(roundtrip.ok);
+    AssertEq(roundtrip.rows.Len(), 2);
+    AssertEq(roundtrip.rows.Get(0).fields.Get(0), "a🧾b");
+    AssertEq(roundtrip.rows.Get(0).fields.Get(1), "x");
+    AssertEq(roundtrip.rows.Get(1).fields.Get(0), "中");
+    AssertEq(roundtrip.rows.Get(1).fields.Get(1), "");
+}
+
 fn failure(batch: csvstream.Batch, code: string, record: int64, column: int64) {
     Assert(!batch.ok);
     AssertEq(batch.code, code);

@@ -22,6 +22,8 @@ fn main() {
 
 `encode_row(fields, delimiter)` 接受只读字符串列表或数组，每列加双引号，内部双引号写成两个，引号内换行不变，行尾写 CRLF。一个空字符串编码为 `""` 加 CRLF。它不会修改以等号等开头的内容，不提供电子表格公式防护。
 
+`encode_rows(rows: ReadOnlyList<Row>, delimiter)` 直接接受 `parse(...).rows` 或其他只读行序列，顺序拼接相同的逐行编码。例：`let output = csvstream.encode_rows(result.rows, ",");`。空表输出空字符串；一个空字段的行仍输出 `""` 加 CRLF，零字段行仍失败。两种写法都要求有效分隔符，不修改输入字段或自动补齐短行。整表写出会累积输出文本；大表可循环用 `encode_row`，由调用方写往目标。
+
 ## 分块输入
 
 ```wang
