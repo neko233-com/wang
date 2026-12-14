@@ -12,6 +12,7 @@ import framing;
 import fs;
 import heap;
 import io;
+import minstd;
 import os;
 import png;
 import server;
@@ -358,4 +359,15 @@ fn test_png_atlas_export() {
     AssertEq(result.data.Len(), png.encoded_len_rgba8(1, 1));
     AssertEq(Crypto.HexEncode(result.data.Slice(0, 8)), "89504e470d0a1a0a");
     AssertEq(Crypto.HexEncode(result.data.Slice(48, 53)), "0012408000");
+}
+
+@test
+fn test_minstd_spawn_checkpoint() {
+    let first = minstd.draw_below(2147483646, 1073741824, 3);
+    AssertEq(first.index, 856088760);
+    AssertEq(first.consumed, 3);
+    let checkpoint = minstd.advance(2147483646, first.consumed as int64);
+    let replay = minstd.draw_below(checkpoint as int32, 1073741824, 3);
+    AssertEq(replay.index, 232763009);
+    AssertEq(replay.state, 232763010);
 }
