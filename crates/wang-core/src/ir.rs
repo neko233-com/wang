@@ -22,7 +22,10 @@ mod packed_record;
 mod propagation;
 mod propagation_temps;
 pub use propagation::ResultPropagation;
-pub use propagation_temps::{checked_result_temporary_call, ResultTemporaryCall};
+pub use propagation_temps::{
+    checked_direct_temporary_call, checked_result_temporary_call, StrongTemporaryCall,
+    StrongTemporaryCall as ResultTemporaryCall,
+};
 mod sequence;
 pub(crate) mod register;
 mod statement;

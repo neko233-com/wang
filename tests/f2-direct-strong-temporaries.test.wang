@@ -1,0 +1,87 @@
+var read_trace: int32 = 0;
+
+fn note(digit: int32) -> int32 {
+    read_trace = read_trace * 10 + digit;
+    return digit;
+}
+
+fn read_pair(left: Arc<int32>, right: Rc<int32>, extra: int32) -> int32 {
+    let total = left.Get() + right.Get() + extra;
+    if (total < 0) {
+        return -total;
+    }
+    return total;
+}
+
+@extension("WithOffset")
+pub fn read_offset(left: Arc<int32>, right: Rc<int32>, extra: int32) -> int32 {
+    return left.Get() - right.Get() + extra;
+}
+
+fn read_count(value: Arc<int64>) -> int64 {
+    return value.StrongCount();
+}
+
+fn read_during(value: Arc<int32>, observed: int64) -> int64 {
+    return observed;
+}
+
+fn checked_value(value: Rc<int32>, accept: bool) -> Result<int32, int32> {
+    if (accept) {
+        return Result.Ok(value.Get());
+    }
+    return Result.Err(value.Get());
+}
+
+@test
+fn direct_observers() {
+    let left: Arc<int32> = Arc.New(7);
+    let right: Rc<int32> = Rc.New(2);
+    let weak_left = left.Downgrade();
+    let weak_right = right.Downgrade();
+    let before_left = weak_left.StrongCount();
+    let before_right = weak_right.StrongCount();
+
+    read_trace = 0;
+    let direct = read_pair(Arc.New(note(1)), Rc.New(note(2)), note(3));
+    AssertEq(direct, 6);
+    AssertEq(read_trace, 123);
+    read_trace = 0;
+    let extension = Arc.New(note(1)).WithOffset(Rc.New(note(2)), note(3));
+    AssertEq(extension, 2);
+    AssertEq(read_trace, 123);
+
+    let count = read_count(Arc.New(0));
+    Assert(count > 0);
+    let during = read_during(left.Clone(), weak_left.StrongCount());
+    AssertEq(during, before_left + 1);
+    AssertEq(weak_left.StrongCount(), before_left);
+    let borrowed = read_pair(left, right.Clone(), -10);
+    AssertEq(borrowed, 1);
+    let nested = left.Clone().WithOffset(right, read_pair(left.Clone(), right.Clone(), 1));
+    AssertEq(nested, 15);
+
+    let success = checked_value(right.Clone(), true);
+    let failure = checked_value(right.Clone(), false);
+    let expected_ok: Result<int32, int32> = Result.Ok(2);
+    let expected_err: Result<int32, int32> = Result.Err(2);
+    Assert(success == expected_ok);
+    Assert(failure == expected_err);
+    AssertEq(weak_left.StrongCount(), before_left);
+    AssertEq(weak_right.StrongCount(), before_right);
+
+    for i in 0..16 {
+        let a = read_pair(left.Clone(), right.Clone(), 1);
+        let b = left.Clone().WithOffset(right.Clone(), 1);
+        AssertEq(a + b, 16);
+        AssertEq(weak_left.StrongCount(), before_left);
+        AssertEq(weak_right.StrongCount(), before_right);
+    }
+    AssertEq(left.Get(), 7);
+    AssertEq(right.Get(), 2);
+}
+
+fn main() {
+    direct_observers();
+    Io.Println("direct temporary observers passed");
+}
