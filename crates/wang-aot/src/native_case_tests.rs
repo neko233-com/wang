@@ -1,0 +1,167 @@
+//! Test-mode edges, asserted independently of process output.
+use super::*;
+use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData, Opcode, ValueDef};
+
+fn lower(source: &str) -> (Function, HashMap<String, FuncId>) {
+    let build = crate::tests::in_memory_build(source);
+    let entries = select_tests(&build.program, None).unwrap();
+    let key = entries[0].0.clone();
+    let mut compiler = AotCompiler::new(&build, false, None, entries, false).unwrap();
+    let f = compiler.program.functions[&key].clone();
+    let (id, sig) = compiler.funcs[&key].clone();
+    let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+    let mut context = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut body, &mut context);
+    compiler
+        .compile_function_body(&mut builder, &mut FnState::new(), &f, None)
+        .unwrap();
+    builder.seal_all_blocks();
+    builder.finalize(compiler.module.target_config());
+    let imports = compiler
+        .runtime
+        .imports
+        .into_iter()
+        .filter_map(|entry| entry.bound.map(|id| (entry.name, id)))
+        .collect();
+    (body, imports)
+}
+
+fn calls(body: &Function, inst: Inst, id: FuncId) -> bool {
+    let InstructionData::Call { func_ref, .. } = &body.dfg.insts[inst] else {
+        return false;
+    };
+    let ExternalName::User(name) = &body.dfg.ext_funcs[*func_ref].name else {
+        return false;
+    };
+    body.params.user_named_funcs()[*name].index == id.as_u32()
+}
+
+fn destinations(body: &Function, block: Block) -> Vec<Block> {
+    let term = body.layout.last_inst(block).unwrap();
+    body.dfg.insts[term]
+        .branch_destination(&body.dfg.jump_tables, &body.dfg.exception_tables)
+        .iter()
+        .map(|target| target.block(&body.dfg.value_lists))
+        .collect()
+}
+
+#[test]
+fn rejected_float_window_has_no_control_flow_to_the_simd_store() {
+    let (body, imports) = lower(
+        r#"
+        @test fn bad() {
+            let data = Bytes.New(17);
+            Simd.StoreFloat32(data, 2, Simd.Float32x4(1.0, 2.0, 3.0, 4.0));
+        }
+    "#,
+    );
+    let blocks: Vec<_> = body.layout.blocks().collect();
+    let writes = |b| {
+        body.layout
+            .block_insts(b)
+            .any(|i| body.dfg.insts[i].opcode() == Opcode::Store)
+    };
+    assert_eq!(
+        blocks.iter().filter(|&&b| writes(b)).count(),
+        1,
+        "expected a real store on the valid path"
+    );
+    let failure = blocks
+        .iter()
+        .copied()
+        .find(|&b| {
+            body.layout
+                .block_insts(b)
+                .any(|i| calls(&body, i, imports["wang_fail"]))
+        })
+        .unwrap();
+    let mut reachable = HashSet::new();
+    let mut queue = vec![failure];
+    while let Some(block) = queue.pop() {
+        if reachable.insert(block) {
+            assert!(!writes(block), "rejected SIMD window reaches a store");
+            queue.extend(destinations(&body, block));
+        }
+    }
+    assert!(reachable
+        .iter()
+        .any(|&b| body.layout.block_insts(b).any(|i| calls(
+            &body,
+            i,
+            imports["wang_test_failure_pending"]
+        ))));
+}
+
+#[test]
+fn failed_case_releases_only_the_initialized_owner() {
+    let (body, imports) = lower(
+        r#"
+        @test fn bad() {
+            let value: int64 = 11;
+            let before: Arc<int64> = Arc.New(value);
+            Assert(false);
+            let after: Arc<int64> = Arc.New(value);
+        }
+    "#,
+    );
+    let own_op = |inst: Inst| {
+        if !calls(&body, inst, imports["wang_ownership"]) {
+            return None;
+        }
+        let ValueDef::Result(value, _) = body.dfg.value_def(body.dfg.inst_args(inst)[0]) else {
+            return None;
+        };
+        match body.dfg.insts[value] {
+            InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } => Some(imm.bits()),
+            _ => None,
+        }
+    };
+    let allocated: Vec<_> = body
+        .layout
+        .blocks()
+        .flat_map(|b| body.layout.block_insts(b))
+        .filter(|&i| own_op(i) == Some(220))
+        .collect();
+    assert_eq!(allocated.len(), 2);
+    let fail = body
+        .layout
+        .blocks()
+        .find(|&b| {
+            body.layout
+                .block_insts(b)
+                .any(|i| calls(&body, i, imports["wang_fail"]))
+        })
+        .unwrap();
+    let check = destinations(&body, fail)[0];
+    assert!(body.layout.block_insts(check).any(|i| calls(
+        &body,
+        i,
+        imports["wang_test_failure_pending"]
+    )));
+    let release = destinations(&body, check)[0];
+    let drops: Vec<_> = body
+        .layout
+        .block_insts(release)
+        .filter(|&i| own_op(i) == Some(222))
+        .collect();
+    assert_eq!(drops.len(), 1);
+    let released = body.dfg.resolve_aliases(body.dfg.inst_args(drops[0])[1]);
+    assert_eq!(released, body.dfg.inst_results(allocated[0])[0]);
+    let exit = destinations(&body, release)[0];
+    assert_eq!(
+        body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(),
+        Opcode::Return
+    );
+}
+
+#[test]
+fn standalone_image_never_imports_test_polling_or_setup() {
+    let build = crate::tests::in_memory_build("fn fail() { Assert(false); } fn main() { fail(); }");
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let (bytes, _, _) = compiler.compile().unwrap();
+    let prefix = b"wang_test_";
+    assert!(!bytes.windows(prefix.len()).any(|s| s == prefix));
+}
