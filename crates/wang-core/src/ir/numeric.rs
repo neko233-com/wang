@@ -126,3 +126,14 @@ impl FloatRelation {
         })
     }
 }
+
+/// Rust's binary64 remainder is the VM oracle. Normalize only NaN payloads
+/// so native and VM agree when the resulting bits are observed.
+pub fn float_remainder(dividend: f64, divisor: f64) -> f64 {
+    let result = dividend % divisor;
+    if result.is_nan() {
+        f64::from_bits(0x7ff8_0000_0000_0000)
+    } else {
+        result
+    }
+}

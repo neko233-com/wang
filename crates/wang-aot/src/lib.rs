@@ -426,6 +426,7 @@ struct Runtime {
     rt_free: RuntimeId,
     str_from_int: RuntimeId,
     str_from_float: RuntimeId,
+    float_rem: RuntimeId,
     str_from_bool: RuntimeId,
     str_eq: RuntimeId,
     meta_find: RuntimeId,
@@ -611,6 +612,11 @@ impl Runtime {
             rt_free: declare("wang_rt_free_str", &[ptr], &[])?,
             str_from_int: declare("wang_str_from_int", &[types::I64], &[ptr])?,
             str_from_float: declare("wang_str_from_float", &[types::F64], &[ptr])?,
+            float_rem: declare(
+                "wang_numeric_float_rem",
+                &[types::F64, types::F64],
+                &[types::F64],
+            )?,
             str_from_bool: declare("wang_str_from_bool", &[types::I64], &[ptr])?,
             str_eq: declare("wang_str_eq", &[ptr, ptr], &[types::I64])?,
             meta_find: declare("wang_meta_find", &[ptr, types::I64, ptr, ptr, ptr, ptr], &[ptr])?,
@@ -4116,7 +4122,9 @@ impl<'a> AotCompiler<'a> {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     unreachable!("float relation already lowered")
                 }
-                BinOp::Mod => return Err("AOT does not support float modulo".to_string()),
+                BinOp::Mod => self
+                    .call_runtime(builder, self.runtime.float_rem, &[lhs, rhs])
+                    .ok_or("AOT float remainder returned no value")?,
                 BinOp::And | BinOp::Or => {
                     return Err("AOT boolean operators need bool operands".to_string())
                 }

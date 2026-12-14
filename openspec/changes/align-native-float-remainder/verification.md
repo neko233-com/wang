@@ -1,0 +1,8 @@
+# Windows x64 verification
+
+- Regenerate the freestanding runtime with `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` and check/build with offline MSVC Cargo. Native float remainder is absent from the old binary and must not take a VM fallback.
+- Run `cargo test -p wang-core --test float_remainder_bits --test numeric_failure_edges` for fixed bit expectations and unchanged rejected integer zero divisors. Tests cover canonical positive quiet NaN, negative zero, the smallest subnormal, maximum finite, and two independently reasoned exponent-gap residues.
+- Run `cargo test -p wang-cli --test native_float_remainder` on Windows. The explicit Math-denied package uses the operator in both VM and a `bin-aot` PE. Native imports only kernel32.dll and retains no Math runtime package.
+- Run `wang test tests/float-remainder.test.wang --strict` and `wang test tests/float-remainder.test.wang --native --strict`; each runs three cases. Both standalone modes exit 0 with raw stdout `-1.5\n1.5\n-0.0\nNaN\n`.
+- Supplemental local bit oracle: MSVC `/O2` compiled the exact isolated C helper, and Rust `%` computed a reference with only invalid-result NaNs canonicalized. All 10,253 bit patterns agreed (13 manual golden cases and 10,240 seeded finite pairs, 2,048 using a small subnormal divisor). The actual VM and Cranelift PE also independently asserted 262 exact finite Wang values generated from the oracle. These supplemental generators were not added to the release tree.
+- No Linux or macOS result was claimed from this Windows worktree; the hosted build uses the same portable integer implementation.

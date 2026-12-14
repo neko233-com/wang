@@ -1773,7 +1773,7 @@ impl<H: Host> Vm<H> {
                         Sub => a - b,
                         Mul => a * b,
                         Div => a / b,
-                        Mod => a % b,
+                        Mod => crate::ir::float_remainder(a, b),
                         _ => unreachable!(),
                     };
                     Ok(float_value(raw, &Type::Float(*float_ty)))

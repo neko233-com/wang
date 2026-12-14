@@ -3190,6 +3190,78 @@ double wang_math_atan2(double y, double x) {
 double wang_math_min(double a, double b) { return a < b ? a : b; }
 double wang_math_max(double a, double b) { return a > b ? a : b; }
 
+/* Exact binary64 truncation remainder. The significands start as 53-bit
+ * integers. After one subtraction the partial remainder is below the
+ * divisor significand; doubling it needs at most 54 bits. This avoids
+ * a floating quotient rounding to the wrong integer or infinity. */
+static uint64_t t_frem_normalize(uint64_t magnitude, int *exponent) {
+    const uint64_t hidden = 1ULL << 52;
+    uint64_t significand = magnitude & (hidden - 1);
+    int stored = (int)(magnitude >> 52);
+    if (stored != 0) {
+        *exponent = stored - 1023;
+        return significand | hidden;
+    }
+    *exponent = -1022;
+    while (significand < hidden) {
+        significand <<= 1;
+        --*exponent;
+    }
+    return significand;
+}
+
+double wang_numeric_float_rem(double dividend, double divisor) {
+    const uint64_t sign_bit = 1ULL << 63;
+    const uint64_t hidden = 1ULL << 52;
+    const uint64_t infinity = 0x7ff0000000000000ULL;
+    union { double value; uint64_t bits; } left, right, out;
+    left.value = dividend;
+    right.value = divisor;
+    uint64_t sign = left.bits & sign_bit;
+    uint64_t a = left.bits & ~sign_bit;
+    uint64_t b = right.bits & ~sign_bit;
+    if (b == 0 || a >= infinity || b > infinity) {
+        /* Match the VM's canonical positive quiet NaN. */
+        out.bits = 0x7ff8000000000000ULL;
+        return out.value;
+    }
+    if (a < b) return dividend; /* Includes a finite value modulo infinity. */
+    if (a == b) {
+        out.bits = sign;
+        return out.value;
+    }
+    int ae, be;
+    uint64_t am = t_frem_normalize(a, &ae);
+    uint64_t bm = t_frem_normalize(b, &be);
+    while (ae > be) {
+        if (am >= bm) am -= bm;
+        if (am == 0) {
+            out.bits = sign;
+            return out.value;
+        }
+        am <<= 1;
+        --ae;
+    }
+    if (am >= bm) am -= bm;
+    if (am == 0) {
+        out.bits = sign;
+        return out.value;
+    }
+
+    /* The inputs, and thus their exact integer-multiple difference, are
+     * multiples of the smallest subnormal. No rounding step is needed. */
+    while (am < hidden) {
+        am <<= 1;
+        --be;
+    }
+    if (be >= -1022) {
+        out.bits = sign | ((uint64_t)(be + 1023) << 52) | (am & (hidden - 1));
+    } else {
+        out.bits = sign | (am >> (-1022 - be));
+    }
+    return out.value;
+}
+
 /* Rust f64::round rounds half away from zero; msvcrt does not export
  * `round`, so implement it locally. */
 double wang_math_round(double a) {
