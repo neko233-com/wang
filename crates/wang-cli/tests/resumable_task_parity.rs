@@ -147,6 +147,16 @@ fn checked_ordinary_task_invocation_keeps_source_order_and_one_arc_claim() {
     );
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn checked_ordinary_task_capture_plan_preserves_existing_native_edges() {
+    verify_case(
+        include_str!("support/ordinary_task_capture_plan.wang"),
+        b"1\n3\nworker=1,3,70,2\n4\n5\n6\nworker=4,6,84,1\nscalar slots checked\n",
+        b"",
+    );
+}
+
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(

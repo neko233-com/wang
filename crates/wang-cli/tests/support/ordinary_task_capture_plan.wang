@@ -1,0 +1,47 @@
+fn mark(value: int64) -> int64 {
+    Io.Println(value);
+    return value;
+}
+
+fn fresh() -> Arc<int64> {
+    Io.Println(5);
+    return Arc.New(84);
+}
+
+fn parameter_count(owner: Arc<int64>) -> int64 {
+    return owner.StrongCount();
+}
+
+fn work(left: int64, owner: Arc<int64>, right: int64) {
+    let claims = owner.StrongCount() - parameter_count(Arc.New(0)) + 1;
+    let payload = owner.Get();
+    if left == 1 {
+        Assert(right == 3 && payload == 70 && claims == 2);
+    } else {
+        Assert(left == 4 && right == 6 && payload == 84 && claims == 1);
+    }
+    Io.Println("worker={left},{right},{payload},{claims}");
+}
+
+fn scalar(flag: bool, signed: int64, unsigned: uint64, real: float64) {
+    Assert(flag && signed == -7 && unsigned == 23 && real == 1.25);
+    Io.Println("scalar slots checked");
+}
+
+fn main() {
+    let saved: Arc<int64> = Arc.New(70);
+    let baseline = saved.StrongCount();
+    let borrowed = Task.Launch(work, mark(1), saved, mark(3));
+    Assert(borrowed.Join());
+    Assert(saved.StrongCount() == baseline && saved.Get() == 70);
+
+    let owned = Task.Launch(work, mark(4), fresh(), mark(6));
+    Assert(owned.Join());
+    Assert(saved.StrongCount() == baseline && saved.Get() == 70);
+
+    let signed: int64 = -7;
+    let unsigned: uint64 = 23;
+    let real: float64 = 1.25;
+    let plain = Task.Launch(scalar, true, signed, unsigned, real);
+    Assert(plain.Join());
+}

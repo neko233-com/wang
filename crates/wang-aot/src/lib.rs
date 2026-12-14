@@ -46,6 +46,7 @@ mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
 mod logging;
+mod ordinary_task;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -888,9 +889,9 @@ struct LoopTargets {
     continue_block: Block,
 }
 
-enum TaskLaunch {
+enum TaskLaunch<'a> {
     Detached,
-    Ordinary,
+    Ordinary(Option<&'a Expr>),
     Scoped,
     Fallible,
 }
@@ -2162,36 +2163,57 @@ impl<'a> AotCompiler<'a> {
         key: &str,
         args: &[Expr],
         token: Option<Value>,
-        launch: TaskLaunch,
+        launch: TaskLaunch<'_>,
     ) -> Result<Value, String> {
+        use ordinary_task::{CaptureOwner, OrdinaryCapturePlan};
+
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
         }
         let mut values = Vec::new();
-        let params = self.program.functions.get(key).ok_or("unknown task function")?.params.clone();
+        let worker = self.program.functions.get(key).ok_or("unknown task function")?;
+        let checked = match launch {
+            TaskLaunch::Ordinary(Some(target)) if targets::is_win64_msvc(self.module.isa().triple()) => {
+                OrdinaryCapturePlan::checked(self.program, target, worker, args)
+            }
+            _ => None,
+        };
+        let params = worker.params.clone();
         if params.len() != args.len() {
             return Err("AOT task parameter mismatch".into());
         }
-        for (arg, (_, ty)) in args.iter().zip(&params) {
+        for (index, (arg, (_, ty))) in args.iter().zip(&params).enumerate() {
             if ty.contains_simd128() || self.expr_type(arg.id)?.contains_simd128() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
             }
             let value = self.expr(builder, state, arg)?;
-            if matches!(ty, Type::Arc(_)) {
-                values.push(self.own_result(builder, arg, value, 222)?);
-            } else if drop_op(ty).is_some() {
-                return Err("AOT does not support non-Arc handles in a worker".into());
-            } else {
-                // The context allocator takes i64 slots; the trampoline
-                // reconstructs the checked ABI type before calling the worker.
-                let slot = match builder.func.dfg.value_type(value) {
-                    types::I64 => value,
-                    types::I8 => self.bool_widen(builder, value),
-                    types::F64 => builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
-                    _ => return Err(format!("AOT task slot does not support {ty}")),
-                };
-                values.push(slot);
+            match checked.as_ref().map(|plan| plan.slots()[index]) {
+                Some(CaptureOwner::RetainArc) => {
+                    values.push(self.own(builder, 221, value, None));
+                    continue;
+                }
+                Some(CaptureOwner::MoveArcResult) => {
+                    values.push(value);
+                    continue;
+                }
+                None if matches!(ty, Type::Arc(_)) => {
+                    values.push(self.own_result(builder, arg, value, 222)?);
+                    continue;
+                }
+                None if drop_op(ty).is_some() => {
+                    return Err("AOT does not support non-Arc handles in a worker".into());
+                }
+                Some(CaptureOwner::Scalar) | None => {}
             }
+            // The context allocator takes i64 slots; the trampoline
+            // reconstructs the checked ABI type before calling the worker.
+            let slot = match builder.func.dfg.value_type(value) {
+                types::I64 => value,
+                types::I8 => self.bool_widen(builder, value),
+                types::F64 => builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
+                _ => return Err(format!("AOT task slot does not support {ty}")),
+            };
+            values.push(slot);
         }
         let zero = builder.ins().iconst(types::I64, 0);
         let mut ctx_args = vec![builder.ins().iconst(types::I64, values.len() as i64)];
@@ -2208,7 +2230,7 @@ impl<'a> AotCompiler<'a> {
         let token = token.unwrap_or(zero);
         let (id, spawn_args) = match launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
-            TaskLaunch::Ordinary => (self.runtime.task_spawn, vec![entry, ctx, token]),
+            TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
@@ -4669,7 +4691,8 @@ impl<'a> AotCompiler<'a> {
             let launch = match name {
                 "Task.LaunchScoped" => TaskLaunch::Scoped,
                 "Task.LaunchFallible" => TaskLaunch::Fallible,
-                _ => TaskLaunch::Ordinary,
+                "Task.Launch" => TaskLaunch::Ordinary(Some(fn_arg)),
+                _ => TaskLaunch::Ordinary(None),
             };
             return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, launch);
         }
