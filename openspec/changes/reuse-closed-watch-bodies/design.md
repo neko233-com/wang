@@ -1,0 +1,5 @@
+## Design
+
+Bind the existing process-local prior check to exact active policy, loaded locks and ordered proven module/alias origins. Require exactly one changed non-entry leaf file containing only plain free functions: all raw source pieces outside their top-level body spans must match. All other modules must match actual source bytes.
+
+After recompiling the declaration and global environments, reuse only unchanged private closed signed-64-bit free-function body proofs with the same dense expression range. Copy only the exact previously checked Type/Res slots, never a declaration, function body object, IR, compiled program or global analysis. The admitted syntax is inferred local bindings, local simple assignments, final return, signed integer literals, locals/parameters and +, -, *. Calls, casts, nominal data, ownership, async, annotations and all other forms are ineligible. Finish and rerun all existing whole-project analysis. Retain bounded certificates only alongside the current weak checked program.

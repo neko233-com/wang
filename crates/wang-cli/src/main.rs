@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
 use wang_core::driver::{build_project, Build, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
+use wang_core::checker::WatchBodyStats;
 use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
@@ -612,7 +613,11 @@ fn cmd_run(
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         return cmd_run_lib(path, watch, args);
     }
-    let mut session = watch.then(SourceWatchSession::default);
+    let mut session = watch.then(|| match std::env::var("WANG_WATCH_BODY_REUSE").as_deref() {
+        Ok("1") => SourceWatchSession::with_body_replay(true),
+        Ok("0") => SourceWatchSession::with_body_replay(false),
+        _ => SourceWatchSession::default(),
+    });
     let first_build = compile_with_cache(path, module_profile, session.as_mut())
         .map_err(|_| "build failed".to_string())?;
     if watch && first_build.program.uses_channel_pair_select() {
@@ -640,6 +645,9 @@ fn cmd_run(
         if trace_stats {
             trace_source_watch("initial", ParseStats::default(), session.parse_stats(), true);
             trace_source_watch_check("initial", WatchCheckStats::default(), session.check_stats(), true);
+            if let Some(stats) = session.body_stats() {
+                trace_source_watch_bodies("initial", WatchBodyStats::default(), stats);
+            }
         }
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
@@ -655,10 +663,14 @@ fn cmd_run(
                 let reload_start = Instant::now();
                 let stats_before = session.parse_stats();
                 let checks_before = session.check_stats();
+                let bodies_before = session.body_stats();
                 let candidate = compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut session));
                 if trace_stats {
                     trace_source_watch("reload", stats_before, session.parse_stats(), candidate.is_ok());
                     trace_source_watch_check("reload", checks_before, session.check_stats(), candidate.is_ok());
+                    if let (Some(before), Some(after)) = (bodies_before, session.body_stats()) {
+                        trace_source_watch_bodies("reload", before, after);
+                    }
                 }
                 match candidate {
                     Ok(new_build) => {
@@ -1161,6 +1173,15 @@ fn trace_source_watch_check(phase: &str, before: WatchCheckStats, after: WatchCh
         "[wang] source-watch semantic phase={phase} hits={} checks={} checked={checked}",
         after.hits.saturating_sub(before.hits),
         after.checks.saturating_sub(before.checks),
+    );
+}
+
+fn trace_source_watch_bodies(phase: &str, before: WatchBodyStats, after: WatchBodyStats) {
+    eprintln!(
+        "[wang] source-watch bodies phase={phase} checked={} replayed={} elapsed_us={}",
+        after.checked.saturating_sub(before.checked),
+        after.replayed.saturating_sub(before.replayed),
+        after.elapsed_us.saturating_sub(before.elapsed_us),
     );
 }
 

@@ -10,6 +10,9 @@ mod sum;
 pub use generic_class::is_generic_class_instance_key;
 pub use specialization::{is_scalar_instance_name, GenericInstance, SCALAR_INSTANCE_LIMIT};
 mod window;
+mod watch_body;
+pub(crate) use watch_body::{BodyProofs, WatchBodyCheck};
+pub use watch_body::WatchBodyStats;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -540,13 +543,26 @@ struct VarInfo {
 }
 
 pub fn check(
-    mut modules: Vec<ModuleUnit>,
+    modules: Vec<ModuleUnit>,
     entry: usize,
     allowed: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<CheckedProject, Vec<Diagnostic>> {
+    check_with_watch_bodies(modules, entry, allowed, None)
+}
+
+pub(crate) fn check_with_watch_bodies(
+    mut modules: Vec<ModuleUnit>,
+    entry: usize,
+    allowed: Option<&std::collections::BTreeSet<String>>,
+    mut watch: Option<&mut WatchBodyCheck<'_>>,
+) -> Result<CheckedProject, Vec<Diagnostic>> {
     let mut next_id: ExprId = 0;
     for m in &mut modules {
-        m.ast.renumber(&mut next_id);
+        if let Some(session) = watch.as_deref_mut() {
+            session.renumber(m, &mut next_id);
+        } else {
+            m.ast.renumber(&mut next_id);
+        }
     }
     let total = next_id as usize;
     let mut checker = Checker {
@@ -575,7 +591,7 @@ pub fn check(
         checking_channel_payload: false,
         allowed: allowed.cloned(),
     };
-    checker.run();
+    checker.run(watch);
     if checker
         .diagnostics
         .iter()
@@ -652,11 +668,11 @@ struct Checker {
 }
 
 impl Checker {
-    fn run(&mut self) {
+    fn run(&mut self, watch: Option<&mut WatchBodyCheck<'_>>) {
         self.collect_signatures();
         self.check_specialization_declarations();
         self.check_globals();
-        self.check_function_bodies();
+        self.check_function_bodies(watch);
     }
 
     fn file(&self, module: usize) -> Arc<SourceFile> {
@@ -1482,22 +1498,26 @@ impl Checker {
         }
     }
 
-    fn check_function_bodies(&mut self) {
+    fn check_function_bodies(&mut self, mut watch: Option<&mut WatchBodyCheck<'_>>) {
+        let start = watch.as_ref().map(|_| std::time::Instant::now());
         let mut entries: Vec<_> = self.functions.values()
             .filter(|f| f.generic_instance.is_none()).cloned().collect();
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         for f in &entries {
-            self.check_function_body(f);
+            self.check_function_body(f, watch.as_deref_mut());
         }
         // Each concrete identity is queued only once. Rechecking may discover
         // its proven downstream clone, while the shared budget bounds the queue.
         while let Some(key) = self.scalar_specialization.pending.pop_front() {
             let instance = self.functions[&key].clone();
-            self.check_function_body(&instance);
+            self.check_function_body(&instance, watch.as_deref_mut());
+        }
+        if let (Some(session), Some(start)) = (watch, start) {
+            session.stats.elapsed_us = start.elapsed().as_micros().min(u64::MAX as u128) as u64;
         }
     }
 
-    fn check_function_body(&mut self, f: &FnDef) {
+    fn check_function_body(&mut self, f: &FnDef, mut watch: Option<&mut WatchBodyCheck<'_>>) {
         let is_template = f.is_specialization_template();
         if f.body.is_none() || (is_template && !self.scalar_specialization.is_verified(&f.key)) {
             return;
@@ -1522,16 +1542,26 @@ impl Checker {
             self.declare(name, ty.clone(), false, f.span);
         }
         let body = f.body.as_ref().unwrap();
-        self.check_block(body, true);
-        if f.ret != Type::Void && !block_returns(body) {
-            self.error(
-                f.module,
-                f.span,
-                format!(
-                    "function `{}` may reach the end without returning `{}`",
-                    f.name, f.ret
-                ),
-            );
+        let replayed = self.diagnostics.is_empty() && watch.as_deref_mut()
+            .is_some_and(|session| session.replay(f, &mut self.types, &mut self.resolutions));
+        if !replayed {
+            self.check_block(body, true);
+            if f.ret != Type::Void && !block_returns(body) {
+                self.error(
+                    f.module,
+                    f.span,
+                    format!(
+                        "function `{}` may reach the end without returning `{}`",
+                        f.name, f.ret
+                    ),
+                );
+            }
+            if let Some(session) = watch {
+                session.stats.checked += 1;
+                if self.diagnostics.is_empty() {
+                    session.record(f, &self.types, &self.resolutions);
+                }
+            }
         }
         self.scopes.clear();
         self.scalar_specialization.leave_template_body();

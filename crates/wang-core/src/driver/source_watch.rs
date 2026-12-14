@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use sha2::{Digest, Sha256};
 
 use super::{build_from_loaded, Build, BuildPolicy};
-use crate::checker::{self, CheckedModule, CheckedProject, ModuleUnit};
+use crate::checker::{self, BodyProofs, CheckedModule, CheckedProject, ModuleUnit, WatchBodyCheck, WatchBodyStats};
 use crate::loader::{self, ParseCache, ParseStats};
 use crate::manifest::Project;
 use crate::source::Diagnostic;
@@ -26,6 +26,7 @@ struct LastCheck {
     profile: Option<String>,
     policy: BuildPolicy,
     locks: LockInputs,
+    body_proofs: Option<BodyProofs>,
 }
 
 /// One process-local filesystem source-watch session. Does not keep old
@@ -35,9 +36,20 @@ pub struct SourceWatchSession {
     parse: ParseCache,
     last: Option<LastCheck>,
     checks: WatchCheckStats,
+    body_mode: Option<bool>,
+    bodies: WatchBodyStats,
 }
 
 impl SourceWatchSession {
+    /// Enable closed body replay, or (false) only count ordinary body checks.
+    pub fn with_body_replay(reuse: bool) -> Self {
+        Self { body_mode: Some(reuse), ..Self::default() }
+    }
+
+    pub fn body_stats(&self) -> Option<WatchBodyStats> {
+        self.body_mode.map(|_| self.bodies)
+    }
+
     pub fn parse_stats(&self) -> ParseStats {
         self.parse.stats()
     }
@@ -58,28 +70,41 @@ impl SourceWatchSession {
             .expect("source watch records consumed locks").into_iter()
             .map(|config| (config.root, config.lock_digest)).collect();
         let policy = BuildPolicy::for_project(project, profile);
-        let prior = self.last.as_ref()
-            .filter(|last| last.profile.as_deref() == profile && last.policy == policy && last.locks == locks)
-            .and_then(|last| last.program.upgrade())
-            .filter(|program| {
-                program.entry == loaded.entry
-                    && program.modules.len() == loaded.modules.len()
-                    && loaded.modules.iter().zip(&program.modules)
-                        .all(|(current, checked)| same_module(current, checked))
-            });
-        let program = if let Some(program) = prior {
+        let eligible = self.last.as_ref()
+            .filter(|last| last.profile.as_deref() == profile && last.policy == policy && last.locks == locks);
+        let prior = eligible.and_then(|last| last.program.upgrade());
+        let exact = prior.as_ref().filter(|program| {
+            program.entry == loaded.entry
+                && program.modules.len() == loaded.modules.len()
+                && loaded.modules.iter().zip(&program.modules)
+                    .all(|(current, checked)| same_module(current, checked))
+        });
+        let program = if let Some(program) = exact {
             self.checks.hits = self.checks.hits.saturating_add(1);
-            program
+            Arc::clone(program)
         } else {
             self.checks.checks = self.checks.checks.saturating_add(1);
-            let program = Arc::new(checker::check(
+            let previous_bodies = prior.as_deref()
+                .zip(eligible.and_then(|last| last.body_proofs.as_ref()));
+            let mut watch = self.body_mode.map(|reuse| WatchBodyCheck::new(
+                reuse, previous_bodies, &loaded.modules, loaded.entry,
+            ));
+            let checked = checker::check_with_watch_bodies(
                 std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref(),
-            )?);
+                watch.as_mut(),
+            );
+            if let Some(watch) = &watch {
+                self.bodies.checked = self.bodies.checked.saturating_add(watch.stats.checked);
+                self.bodies.replayed = self.bodies.replayed.saturating_add(watch.stats.replayed);
+                self.bodies.elapsed_us = self.bodies.elapsed_us.saturating_add(watch.stats.elapsed_us);
+            }
+            let program = Arc::new(checked?);
             self.last = Some(LastCheck {
                 program: Arc::downgrade(&program),
                 profile: profile.map(str::to_owned),
                 policy: BuildPolicy { allowed: policy.allowed.clone(), pruned: policy.pruned.clone() },
                 locks,
+                body_proofs: watch.and_then(WatchBodyCheck::into_proofs),
             });
             program
         };

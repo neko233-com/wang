@@ -77,6 +77,7 @@ fn source_command(root: &Path, input: &str) -> Command {
     command.current_dir(root)
         .env("WANG_HOME", root.join("wang-home"))
         .env_remove("WANG_WATCH_STATS")
+        .env_remove("WANG_WATCH_BODY_REUSE")
         .args(["run", input])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]

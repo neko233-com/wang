@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Wang,
     [ValidateRange(20, 100)][int]$Samples = 25,
-    [ValidateRange(1, 10)][int]$Warmup = 3
+    [ValidateRange(1, 10)][int]$Warmup = 3,
+    [ValidateSet('default', 'enabled', 'disabled')][string]$BodyReplay = 'default'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +32,11 @@ function Start-Wang([string[]]$Arguments) {
     $info.RedirectStandardError = $true
     $info.Environment['WANG_HOME'] = $wangHome
     $info.Environment['WANG_WATCH_STATS'] = '1'
+    switch ($BodyReplay) {
+        'enabled' { $info.Environment['WANG_WATCH_BODY_REUSE'] = '1' }
+        'disabled' { $info.Environment['WANG_WATCH_BODY_REUSE'] = '0' }
+        default { [void]$info.Environment.Remove('WANG_WATCH_BODY_REUSE') }
+    }
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     return [Diagnostics.Process]::Start($info)
 }
@@ -89,12 +95,30 @@ function Set-Leaf([string]$Return) {
     return $clock
 }
 
+function Observe-Bodies([Diagnostics.Stopwatch]$Clock, [string]$Phase, [int]$Total, [int]$ExpectedReplay) {
+    if ($BodyReplay -eq 'default') { return }
+    $phaseName = [regex]::Escape($Phase)
+    $line = Receive-Line $watchErr $Clock "body checking telemetry ($Phase)"
+    $body = [regex]::Match($line, "^\[wang\] source-watch bodies phase=$phaseName checked=(\d+) replayed=(\d+) elapsed_us=(\d+)$")
+    if (-not $body.Success) { throw "Missing body checks: $line" }
+    $checked = [int]$body.Groups[1].Value
+    $replayed = [int]$body.Groups[2].Value
+    if ($checked + $replayed -ne $Total -or ($ExpectedReplay -ge 0 -and $replayed -ne $ExpectedReplay)) {
+        throw "Unexpected body checking for $Phase (expected total $Total and replay $ExpectedReplay): $line"
+    }
+    return @{ checked = $checked; replayed = $replayed; elapsed_us = [long]$body.Groups[3].Value }
+}
+
 function Observe-Reload([int]$Offset, [int]$Visit, [bool]$Reuse = $false) {
     $clock = Set-Leaf "return (a + b + $Offset) as int64;"
     Expect-Line $watchErr $clock '[wang] source-watch syntax phase=reload hits=50 misses=1 checked=true'
     $hits = [int]$Reuse
     $checks = 1 - $hits
     Expect-Line $watchErr $clock "[wang] source-watch semantic phase=reload hits=$hits checks=$checks checked=true"
+    # 49 clean leaf files with 8 closed bodies each; declarations and all
+    # other function bodies still follow the normal checked build.
+    $expectedReplay = if ($BodyReplay -eq 'enabled' -and -not $Reuse) { 392 } else { 0 }
+    $bodies = Observe-Bodies $clock 'reload' (501 * $checks) $expectedReplay
     $publication = Receive-Line $watchErr $clock 'checked publication'
     $editToPublication = [Math]::Round($clock.Elapsed.TotalMilliseconds, 3)
     $timing = [regex]::Match($publication, '^\[wang\] published new program \(51 module\(s\)\) in (\d+) ms$')
@@ -102,12 +126,18 @@ function Observe-Reload([int]$Offset, [int]$Visit, [bool]$Reuse = $false) {
     $expected = "total=$(2550 + $Offset) modules=50"
     Expect-Line $watchOut $clock $expected
     Expect-Line $watchOut $clock "visit=$Visit"
-    return [ordered]@{
+    $result = [ordered]@{
         offset = $Offset; expected_line = $expected; visit = $Visit
         syntax_hits = 50; syntax_misses = 1; semantic_hits = $hits; actual_checks = $checks
         build_to_publication_ms = [long]$timing.Groups[1].Value
         edit_to_observed_publication_ms = $editToPublication
     }
+    if ($null -ne $bodies) {
+        $result.bodies_checked = $bodies.checked
+        $result.bodies_replayed = $bodies.replayed
+        $result.body_phase_elapsed_us = $bodies.elapsed_us
+    }
+    return $result
 }
 
 function Observe-Sample([int]$Offset, [int]$Visit) {
@@ -185,6 +215,7 @@ try {
     $startup = [Diagnostics.Stopwatch]::StartNew()
     Expect-Line $watchErr $startup '[wang] source-watch syntax phase=initial hits=0 misses=51 checked=true'
     Expect-Line $watchErr $startup '[wang] source-watch semantic phase=initial hits=0 checks=1 checked=true'
+    $null = Observe-Bodies $startup 'initial' 501 0
     Expect-Line $watchErr $startup '[wang] watching 53 file(s); press Ctrl+C to stop'
     Expect-Line $watchOut $startup 'total=3550 modules=50'
     Expect-Line $watchOut $startup 'visit=1'
@@ -203,6 +234,7 @@ try {
         if ($line -match 'published new program') { throw 'Invalid program was published.' }
     }
     Expect-Line $watchErr $bad '[wang] source-watch semantic phase=reload hits=0 checks=1 checked=false'
+    $null = Observe-Bodies $bad 'reload' 501 -1
     $coldBad = Invoke-Fresh @('run', '.')
     if ($coldBad.Exit -eq 0 -or $coldBad.Out -or -not $coldBad.Err.Contains($warmError)) {
         throw "Cold rejection differs from warm rejection: $($coldBad.Err)"
@@ -230,7 +262,7 @@ try {
 } finally { Close-Wang $watch }
 
 $receipt = [ordered]@{
-    schema = 'wang-watch-semantic-benchmark/1'; observed_utc = [DateTime]::UtcNow.ToString('o')
+    schema = 'wang-watch-semantic-benchmark/2'; observed_utc = [DateTime]::UtcNow.ToString('o')
     host = [ordered]@{
         os = [Environment]::OSVersion.VersionString
         architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
@@ -253,7 +285,7 @@ $receipt = [ordered]@{
             fresh_process_wall_ms = 'wall ms for fresh Wang process running the same edit; not cold filesystem'
         }
         percentile = 'nearest rank: sorted[ceil(p*n)-1]'; default_watch_poll_ms = 200
-        warmup_count = $Warmup; measured_count = $Samples
+        warmup_count = $Warmup; measured_count = $Samples; body_replay = $BodyReplay
     }
     p50_p95_ms = [ordered]@{
         build_to_publication = Get-Ranks $rows 'build_to_publication_ms'
@@ -267,6 +299,9 @@ $receipt = [ordered]@{
         watch_exit = 0
     }
     warmup_samples = $warmupRows; measured_samples = $rows
+}
+if ($BodyReplay -ne 'default') {
+    $receipt.body_phase_p50_p95_us = Get-Ranks $rows 'body_phase_elapsed_us'
 }
 $receiptPath = Join-Path $run 'receipt.json'
 [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 8) + $nl, $utf8)

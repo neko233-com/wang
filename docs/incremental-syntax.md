@@ -44,4 +44,6 @@ checked generation; it cannot keep an old program alive. One-shot builds
 and archive watch do not retain the session. This is whole-program equality,
 not per-module type checking, a compiler daemon, or a persistent artifact.
 For persistent native object reuse on Windows x64, see the separate
-[opt-in object cache](native-object-cache.md).
+[opt-in object cache](native-object-cache.md). Windows source watch also
+offers a separate [opt-in closed scalar body replay](watch-scalar-body-windows.md)
+after narrowly verified leaf edits; it still performs a fresh whole-program check.

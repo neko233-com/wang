@@ -479,11 +479,20 @@ impl ModuleAst {
     /// Assign globally unique expression ids. Modules are parsed separately,
     /// so ids start at zero in every file and are rebased here.
     pub fn renumber(&mut self, next: &mut ExprId) {
+        self.renumber_with_functions(next, &mut |_, _| {});
+    }
+
+    pub(crate) fn renumber_with_functions(
+        &mut self, next: &mut ExprId,
+        free_function: &mut impl FnMut(&FnDecl, std::ops::Range<ExprId>),
+    ) {
         for item in &mut self.items {
             match item {
                 Item::Fn(f) => {
                     if let Some(body) = &mut f.body {
+                        let first = *next;
                         renumber_block(body, next);
+                        free_function(f, first..*next);
                     }
                 }
                 Item::Struct(s) => {

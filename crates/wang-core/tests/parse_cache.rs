@@ -46,7 +46,7 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        for file in ["main.wang", "value.wang", "wang.lock", "wang.toml"] {
+        for file in ["main.wang", "value.wang", "clean.wang", "other.wang", "wang.lock", "wang.toml"] {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -285,4 +285,150 @@ fn source_watch_does_not_retain_dead_checked_generations() {
     assert!(session.build_project(&project, None).is_ok());
     assert_eq!(session.parse_stats(), ParseStats { hits: 1, misses: 1 });
     assert_eq!(session.check_stats(), WatchCheckStats { hits: 0, checks: 2 });
+}
+
+// The changed producer has no replay eligibility even when only its return
+// value changes. The clean private body must replay exactly its own slots.
+#[test]
+fn scalar_watch_replay_matches_cold_and_still_checks_transitive_effects() {
+    let fixture = Probe::new();
+    fixture.write("main.wang", r#"
+import "clean.wang" as clean;
+import "value.wang" as dirty;
+@NoAlloc fn contract() -> int { return dirty.get(); }
+fn main() { Io.Println(clean.value(3) + contract()); }
+"#);
+    fixture.write("clean.wang", r#"
+var global_value: int = 5;
+fn quiet(seed: int) -> int {
+    var value = seed;
+    value = (value + 1) * 2 - 1;
+    return value;
+}
+fn with_cast(seed: int) -> int { return seed as int64; }
+fn reads_global(seed: int) -> int { return seed + global_value; }
+fn with_call(seed: int) -> int { return quiet(seed); }
+pub fn value(seed: int) -> int { return quiet(seed); }
+"#);
+    fixture.write("value.wang", "pub fn get() -> int { return 10; }");
+    let project = fixture.project();
+    let mut session = SourceWatchSession::with_body_replay(true);
+    let first = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 0);
+
+    fixture.write("value.wang", "pub fn get() -> int { return 12; }");
+    let warm = session.build_project(&project, None).unwrap();
+    let cold = build_project(&project, None).unwrap();
+    assert!(!Arc::ptr_eq(&first.program, &warm.program));
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+    assert_eq!(session.body_stats().unwrap().checked, 15);
+    assert_eq!(warm.program.types, cold.program.types);
+    assert_eq!(warm.program.resolutions, cold.program.resolutions);
+    assert_eq!(output(cold), "19\n");
+
+    fixture.write("value.wang", r#"pub fn get() -> int { let a = "a" + "b"; return 12; }"#);
+    let fail = |errors: Vec<wang_core::Diagnostic>| {
+        errors.into_iter().filter_map(|diag| diag.code).collect::<Vec<_>>()
+    };
+    let diagnostics = fail(session.build_project(&project, None).err().unwrap());
+    assert_eq!(diagnostics, ["E_EFFECT_UNPROVEN"]);
+    assert_eq!(diagnostics, fail(build_project(&project, None).err().unwrap()));
+    assert_eq!(session.body_stats().unwrap().replayed, 2);
+    // Keep the prior successful Build alive across the failed generation.
+    assert_eq!(output(warm), "19\n");
+}
+
+#[test]
+fn scalar_watch_falls_back_on_range_shift_config_change_or_lost_proof() {
+    let fixture = Probe::new();
+    fixture.write("main.wang", r#"
+import "value.wang" as dirty;
+import "clean.wang" as clean;
+fn main() { Io.Println(clean.value(dirty.get())); }
+"#);
+    fixture.write("clean.wang",
+        "fn quiet(x: int) -> int { return x + 1; } pub fn value(x: int) -> int { return quiet(x); }");
+    fixture.write("value.wang", "pub fn get() -> int { return 3; }");
+    fixture.write("wang.lock", "version = 1\n");
+    let mut project = fixture.project();
+    let mut session = SourceWatchSession::with_body_replay(true);
+    let first = session.build_project(&project, None).unwrap();
+    fixture.write("value.wang", "pub fn get() -> int { return 4; }");
+    let warm = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+
+    // A different number of expressions in the earlier dirty module shifts
+    // the clean suffix's dense slots. We do not rebase or copy those slots.
+    fixture.write("value.wang", "pub fn get() -> int { return 4 + 1; }");
+    let shifted = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+    let cold = build_project(&project, None).unwrap();
+    assert_eq!(shifted.program.types, cold.program.types);
+    assert_eq!(shifted.program.resolutions, cold.program.resolutions);
+
+    fixture.write("value.wang", "pub fn get() -> int { return 6 + 1; }");
+    fixture.write("wang.lock", "version = 1\n# changed exact lock bytes\n");
+    let lock = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+
+    project.manifest.modules.allow = vec!["Io".into()];
+    fixture.write("value.wang", "pub fn get() -> int { return 8 + 1; }");
+    let policy = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+
+    // Keep the source body shape but change the declaration/header.
+    fixture.write("value.wang", "pub fn get() -> int64 { return 9 + 1; }");
+    let signature = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+    let proof = Arc::downgrade(&signature.program);
+    drop(signature);
+    assert!(proof.upgrade().is_none(), "receipt must not own the checked program");
+    fixture.write("value.wang", "pub fn get() -> int64 { return 10 + 1; }");
+    assert!(session.build_project(&project, None).is_ok());
+    assert_eq!(session.body_stats().unwrap().replayed, 1);
+    drop((first, warm, shifted, lock, policy));
+}
+
+#[test]
+fn scalar_watch_falls_back_on_import_origin_global_or_ownership_changes() {
+    let fixture = Probe::new();
+    let main = r#"
+import "value.wang" as dirty;
+import "clean.wang" as clean;
+fn main() { Io.Println(clean.value(dirty.get())); }
+"#;
+    let body = "pub fn get() -> int { return 3; }";
+    fixture.write("main.wang", main);
+    fixture.write("clean.wang",
+        "fn quiet(x: int) -> int { return x + 1; } pub fn value(x: int) -> int { return quiet(x); }");
+    fixture.write("value.wang", body);
+    fixture.write("other.wang", body);
+    let project = fixture.project();
+    let mut session = SourceWatchSession::with_body_replay(true);
+    let first = session.build_project(&project, None).unwrap();
+
+    // Same module order/numeric id and equal bytes, but a different origin.
+    fixture.write("main.wang", &main.replace("value.wang", "other.wang"));
+    let alias = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 0);
+    assert_ne!(first.program.modules[1].source.path, alias.program.modules[1].source.path);
+
+    fixture.write("other.wang", "var g: int = 4; pub fn get() -> int { return g; }");
+    let global = session.build_project(&project, None).unwrap();
+    assert_eq!(session.body_stats().unwrap().replayed, 0);
+    assert_eq!(output(build_project(&project, None).unwrap()), "5\n");
+
+    // An ownership-bearing signature isn't an edit of just an existing body.
+    fixture.write("other.wang", "pub fn get(take value: int) -> int { return value; }");
+    let diagnostics = |errors: Vec<wang_core::Diagnostic>| {
+        let mut comparable: Vec<_> = errors.into_iter().map(|d| (d.code, d.message)).collect();
+        comparable.sort();
+        comparable
+    };
+    let warm = diagnostics(session.build_project(&project, None).err().unwrap());
+    let cold = diagnostics(build_project(&project, None).err().unwrap());
+    assert!(!warm.is_empty());
+    assert_eq!(warm, cold);
+    assert_eq!(session.body_stats().unwrap().replayed, 0);
+    assert_eq!(output(global), "5\n");
 }
