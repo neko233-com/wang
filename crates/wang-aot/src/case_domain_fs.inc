@@ -94,7 +94,8 @@ static int fs_case_bind_locked(FsTaskRec *t, fs_u64 epoch) {
  * both execution cleanup R and an exclusive terminal notification N. */
 static void fs_case_retire_locked(FsTaskRec *t) {
 #if defined(WANG_FS_CASE_LINKED_V2)
-    if (!t->case_returned || !t->case_notified || t->case_claim || t->case_notify_next) {
+    if (!t->case_returned || !t->case_notified || t->case_claim || t->case_notify_next ||
+        t->case_timer_pending) {
         fs_case.fault = 1;
         return;
     }
@@ -148,10 +149,21 @@ static int fs_case_fail(const char *ptr, fs_size_t len) {
     fs_case.saved = !ptr ? 0 : len < sizeof(fs_case.primary) ? len : sizeof(fs_case.primary) - 1;
     if (fs_case.saved) wang_memcpy(fs_case.primary, ptr, fs_case.saved);
     fs_case.primary[fs_case.saved] = 0;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    int wake_timer = 0;
+#endif
     for (FsTaskRec *t = fs_case.active; t; t = t->case_next) {
-        if (t->case_epoch == fs_case.epoch) t->requested = 1;
-        else fs_case.fault = 1;
+        if (t->case_epoch != fs_case.epoch) { fs_case.fault = 1; continue; }
+        t->requested = 1;
+#if defined(WANG_FS_CASE_LINKED_V2)
+        wake_timer |= t->case_timer_pending;
+#endif
     }
+#if defined(WANG_FS_CASE_LINKED_V2)
+    /* Wake the existing service, even for a cancelled non-head timer.
+     * Never close the queue, shorten a due time or cancel a shared token. */
+    if (wake_timer && (!fs_deadline_signal || !SetEvent(fs_deadline_signal))) fs_case.fault = 1;
+#endif
     fs_heap_leave();
     if (!fs_case_write(FS_STD_ERROR, ptr, len) || !fs_case_write(FS_STD_ERROR, "\n", 1)) {
         fs_heap_enter();
