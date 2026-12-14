@@ -63,6 +63,20 @@ impl AotCompiler<'_> {
         // selector word then equals a pair's; only the complete graph binds it.
         use ResumeSlot::{Channel, RetainedArc, Scalar, Task};
         let (targets, edges): (i64, i64) = match (plan.sites.len(), plan.slots.as_slice()) {
+            (1, [Task, Task, Channel])
+                if plan.spills.is_empty()
+                    && self.program.async_ancestor_for(&worker.key).is_some() =>
+            {
+                let proof = self.program.async_ancestor_for(&worker.key).unwrap();
+                if worker.key != proof.child_key()
+                    || unit.await_id != proof.await_id()
+                    || unit.operand != proof.operand()
+                    || !proof.matches(self.program)
+                {
+                    return Err("invalid Unit ancestor capture".into());
+                }
+                (0x30000, 0)
+            }
             (1, [Task, Task] | [Task])
                 if plan.spills.is_empty()
                     && self.program.async_failure_for(&worker.key).is_some() =>

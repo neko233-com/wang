@@ -16,6 +16,7 @@ pub(super) enum Pending {
         sibling: Option<Value>,
         next: u32,
     },
+    Ancestor(u32),
     Publish(u32),
     Start(u32),
     Announce(u32),
@@ -27,6 +28,21 @@ impl Pending {
         worker: &FnDef,
         resume: Option<Option<usize>>,
     ) -> Result<Option<Self>, String> {
+        if let Some(edge) = project.async_ancestor_for(&worker.key) {
+            if !edge.matches(project) {
+                return Err("invalid checked ancestor proof".into());
+            }
+            return match resume {
+                None if worker.key == edge.scope_key() => {
+                    Ok(Some(Self::Ancestor(edge.self_receive())))
+                }
+                Some(Some(1)) if worker.key == edge.child_key() => {
+                    Ok(Some(Self::Ancestor(edge.join())))
+                }
+                None if worker.is_async => Ok(None),
+                _ => Err("unexpected ancestor callback or PC".into()),
+            };
+        }
         if let Some(pair) = project.async_failure_for(&worker.key) {
             if !pair.matches(project) {
                 return Err("invalid checked failure tree".into());

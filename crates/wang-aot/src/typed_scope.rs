@@ -13,7 +13,15 @@ const TOKEN_MODE: i64 = 1 << 12;
 // [first Task, nested target, announcement], with no token or owner.
 const DRAIN_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (2 << 6);
 const PAIR_ROLES: i64 = (1 << 13) | 1 | (4 << 3) | (2 << 6);
+// [ready, selves, children, answer]; no delegation permit for the child.
+const ANCESTOR_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (4 << 6);
 pub(super) const SIBLING_ENTRY: i32 = 9 * 8;
+
+pub(super) fn private_graph_member(project: &CheckedProject, key: &str) -> bool {
+    project.async_drain_for(key).is_some()
+        || project.async_failure_for(key).is_some()
+        || project.async_ancestor_for(key).is_some()
+}
 
 // Private FsScopeContext offsets in runtime.c. Ordinary contexts retain
 // their old arity word and do not have or read a descriptor suffix.
@@ -60,6 +68,30 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(edge) = project.async_ancestor_site(source.id) {
+            let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _, _]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid ancestor launch".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing ancestor callback".into());
+            };
+            if source.id != edge.launch()
+                || reference.id != edge.worker_ref()
+                || format!("m{module}::{name}") != edge.scope_key()
+                || !edge.matches(project)
+            {
+                return Err("invalid ancestor callback".into());
+            }
+            return Ok(Self {
+                site: source.id,
+                reference: reference.id,
+                token: None,
+                roles: ANCESTOR_ROLES,
+            });
+        }
         if let Some(pair) = project.async_failure_site(source.id) {
             let (CallTarget::Builtin("Task.LaunchScoped"), [reference, captures @ ..]) =
                 (plan.target, plan.arguments())
@@ -197,6 +229,19 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(edge) = project.async_ancestor_for(key) {
+        let valid = permit.is_some_and(|p| {
+            key == edge.scope_key()
+                && p.roles == ANCESTOR_ROLES
+                && !p.tokenized()
+                && p.site == edge.launch()
+                && p.reference == edge.worker_ref()
+                && edge.matches(project)
+        });
+        return valid
+            .then_some(())
+            .ok_or_else(|| "missing checked ancestor callback entry".into());
+    }
     if let Some(pair) = project.async_failure_for(key) {
         let valid = permit.is_some_and(|p| {
             !p.tokenized()

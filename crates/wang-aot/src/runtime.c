@@ -1634,6 +1634,7 @@ typedef struct FsChan {
     fs_i64 head;
     volatile fs_i64 closed;
     volatile fs_i64 private_handoff; /* one checked producer and consumer */
+    fs_i64 self_parent; /* only on the private callback's one-shot self channel */
     fs_i64 *data;
     fs_i64 cs[8]; /* opaque RTL_CRITICAL_SECTION (40 bytes, 8-aligned) */
 } FsChan;
@@ -1717,6 +1718,7 @@ fs_i64 wang_channel_create(fs_i64 c) {
     ch->head = 0;
     ch->closed = 0;
     ch->private_handoff = 0;
+    ch->self_parent = 0;
     ch->data = (fs_i64 *)wang_rt_alloc((fs_size_t)c * sizeof(fs_i64));
     if (ch->data == 0) {
         wang_rt_free(ch);
@@ -1739,7 +1741,9 @@ static fs_i64 fs_channel_offer(FsChan *ch, fs_i64 v) {
     return ok;
 }
 
-enum { FS_PRIVATE_OBSERVER = 1, FS_PRIVATE_ANNOUNCEMENT = 2 };
+enum { FS_PRIVATE_OBSERVER = 1, FS_PRIVATE_ANNOUNCEMENT = 2, FS_PRIVATE_SELF = 3 };
+static fs_i64 fs_self_offer(FsChan *ch, fs_i64 value);
+static int fs_self_accept(FsChan *ch, fs_i64 value);
 static fs_i64 fs_scope_publish(FsChan *ch, fs_i64 child);
 static fs_i64 fs_drain_announce(FsChan *ch, fs_i64 value);
 
@@ -1755,6 +1759,7 @@ fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
         return 0;
     }
     if (ch->private_handoff == FS_PRIVATE_OBSERVER) return fs_scope_publish(ch, v);
+    if (ch->private_handoff == FS_PRIVATE_SELF) return fs_self_offer(ch, v);
     if (ch->private_handoff) return 0;
     for (;;) {
         if (fs_channel_offer(ch, v)) {
@@ -1777,7 +1782,7 @@ fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
 
 fs_i64 wang_channel_try_receive(fs_i64 h) {
     FsChan *ch = fs_chan(h);
-    if (ch == 0) {
+    if (ch == 0 || ch->private_handoff == FS_PRIVATE_SELF) {
         return 0;
     }
     fs_i64 value = 0;
@@ -1800,6 +1805,10 @@ fs_i64 wang_channel_receive(fs_i64 h) {
         EnterCriticalSection((fs_ptr)ch->cs);
         if (ch->len > 0) {
             fs_i64 value = ch->data[ch->head];
+            if (ch->private_handoff == FS_PRIVATE_SELF && !fs_self_accept(ch, value)) {
+                LeaveCriticalSection((fs_ptr)ch->cs);
+                return 0;
+            }
             ch->head = (ch->head + 1) % ch->cap;
             ch->len -= 1;
             LeaveCriticalSection((fs_ptr)ch->cs);
@@ -2155,6 +2164,8 @@ typedef struct FsScopeContext {
 #define FS_PAIR_ROLES (FS_SCOPE_DRAIN | 1ll | (4ll << 3) | (2ll << 6))
 /* Unlinked two-channel dependency, never a parent or token holder. */
 #define FS_PAIR_TARGET_ROLES (FS_SCOPE_DRAIN | (1ll << 3) | (2ll << 6))
+/* [ready, selves, children, answer]. Only slot zero is an await. */
+#define FS_ANCESTOR_ROLES (FS_SCOPE_DRAIN | 1ll | (3ll << 3) | (4ll << 6))
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     if (n == FS_SCOPE_TAG) {
@@ -2183,13 +2194,43 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2, FS_TASK_HANDOFF = 4, FS_TASK_SIBLING = 8, FS_TASK_GATE = 16 };
 enum { FS_SCOPE_NONE, FS_SCOPE_OPEN, FS_SCOPE_BOUND, FS_SCOPE_SENT,
        FS_DRAIN_WAIT, FS_DRAIN_BOUND, FS_DRAIN_SENT, FS_DRAIN_LEAF,
-       FS_PAIR_NEXT, FS_PAIR_BOUND, FS_PAIR_SIBLING, FS_PAIR_TARGET, FS_BRANCH_WAIT, FS_BRANCH_BOUND };
+       FS_PAIR_NEXT, FS_PAIR_BOUND, FS_PAIR_SIBLING, FS_PAIR_TARGET, FS_BRANCH_WAIT, FS_BRANCH_BOUND,
+       FS_SELF_ACCEPTED, FS_ANCESTOR_CHILD };
 
 enum { FS_ROLE_TARGET = 0, FS_ROLE_HANDOFF = 3, FS_ROLE_EFFECTS = 6, FS_ROLE_OWNER = 9 };
 
 static fs_i64 fs_scope_role(const FsScopeContext *ctx, unsigned shift) {
     unsigned index = (unsigned)(ctx->roles >> shift) & 7u;
     return index >= 1 && index <= 4 ? ctx->args[index - 1] : 0;
+}
+
+/* Never block a root on duplicate publication. The single-use identity
+ * is installed before CreateThread and consumed under this channel's lock.
+ * No Task registry scan and no dereference of the supplied word. */
+static fs_i64 fs_self_offer(FsChan *ch, fs_i64 value) {
+    if (!value || fs_cur_task()) return 0;
+    EnterCriticalSection((fs_ptr)ch->cs);
+    int ok = !ch->closed && !ch->len && ch->self_parent == value;
+    if (ok) {
+        ch->self_parent = 0;
+        ch->data[0] = value;
+        ch->len = 1;
+    }
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    if (ok) fs_channel_notify_selectors();
+    return ok;
+}
+
+/* Called with the self channel locked; only the receiving worker mutates
+ * its own phase. The worker must actually consume the original handle. */
+static int fs_self_accept(FsChan *ch, fs_i64 value) {
+    FsTaskRec *parent = fs_cur_task();
+    if (!parent || parent->detached || parent->scope_phase != FS_SCOPE_OPEN ||
+        (fs_i64)(fs_size_t)parent != value || !parent->ctx) return 0;
+    FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
+    if (ctx->roles != FS_ANCESTOR_ROLES || fs_chan(ctx->args[1]) != ch) return 0;
+    parent->scope_phase = FS_SELF_ACCEPTED;
+    return 1;
 }
 
 static fs_i64 fs_scope_publish(FsChan *ch, fs_i64 child) {
@@ -2230,11 +2271,13 @@ static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     if (!ctx || ctx->tag != FS_SCOPE_TAG || ctx->child || ctx->release_only) return 0;
     int drain = ctx->roles == FS_DRAIN_ROLES;
     int pair = ctx->roles == FS_PAIR_ROLES;
-    if (!pair && !drain && (fs_u64)ctx->roles >= (fs_u64)FS_SCOPE_DRAIN) return 0;
+    int ancestor = ctx->roles == FS_ANCESTOR_ROLES;
+    if (!ancestor && !pair && !drain && (fs_u64)ctx->roles >= (fs_u64)FS_SCOPE_DRAIN) return 0;
     if (pair != !!ctx->sibling_entry || (pair && !ctx->args[2])) return 0;
-    unsigned width = pair || ((ctx->roles >> FS_ROLE_OWNER) & 7u) ? 4u : 3u;
-    unsigned seen = pair ? (1u << 3) : 0u; /* sibling gate has fixed slot 2 */
-    for (unsigned i = 0; i < (pair ? 3u : width); ++i) {
+    unsigned width = ancestor || pair || ((ctx->roles >> FS_ROLE_OWNER) & 7u) ? 4u : 3u;
+    /* Additional fixed role: selves at slot 1 or sibling gate at slot 2. */
+    unsigned seen = ancestor ? (1u << 2) : pair ? (1u << 3) : 0u;
+    for (unsigned i = 0; i < (ancestor || pair ? 3u : width); ++i) {
         unsigned role = (unsigned)(ctx->roles >> (3 * i)) & 7u;
         if (!role || role > width || (seen & (1u << role)) || !ctx->args[role - 1]) return 0;
         seen |= 1u << role;
@@ -2250,9 +2293,12 @@ static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     if (owner && (owner == target || owner == handoff || owner == effects)) return 0;
     if (target == handoff || effects == handoff || effects == target) return 0;
     if (pair && (ctx->args[2] == target || ctx->args[2] == effects || ctx->args[2] == handoff)) return 0;
+    if (ancestor && (!ctx->args[1] || ctx->args[1] == target ||
+        ctx->args[1] == effects || ctx->args[1] == handoff)) return 0;
     fs_heap_enter();
     FsTaskRec *known = fs_task_registry;
     while (known && known != (FsTaskRec *)(fs_size_t)target) known = known->registry_next;
+    if (ancestor && known && (!known->done || known->terminal_failed || known->terminal_cancelled)) known = 0;
     if ((drain || pair) && known) {
         /* main already joined the first Task. Slot 1 must be an actual
          * independent target, not an unverified pair of machine words. */
@@ -2265,6 +2311,7 @@ static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     if (pair && known && (known->scope_phase != FS_PAIR_TARGET || known->parent || known->tok)) known = 0;
     fs_heap_leave();
     if (!known || (pair && !fs_pair_fresh_gate(ctx->args[2]))) return 0;
+    if (ancestor && (!fs_pair_fresh_gate(ctx->args[1]) || !fs_pair_fresh_gate(effects))) return 0;
     /* The checker proves a fresh private Channel<Task> or announcement.
      * Do not reserve a closed, full, aliased or previously used handoff. */
     FsChan *ch = fs_chan(handoff);
@@ -2316,11 +2363,23 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->waiters = 0;
 
     t->registry_next = 0;
+    /* All channels here are fresh and exclusive: configure before any
+     * worker or the launching driver can use the self transport. */
+    FsScopeContext *scope = mode & FS_TASK_HANDOFF ? (FsScopeContext *)ctx : 0;
+    FsChan *selves = scope && scope->roles == FS_ANCESTOR_ROLES ? fs_chan(scope->args[1]) : 0;
+    if (selves) {
+        selves->self_parent = (fs_i64)(fs_size_t)t;
+        selves->private_handoff = FS_PRIVATE_SELF;
+    }
     /* Publish the thread handle and parent ticket before completion. */
     fs_heap_enter();
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
     if (t->thread == 0) {
         fs_heap_leave();
+        if (selves) {
+            selves->private_handoff = 0;
+            selves->self_parent = 0;
+        }
         wang_rt_free(t);
         return 0;
     }
@@ -2460,11 +2519,17 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
     return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
 }
 
-static void fs_resume_arm(FsResume *frame, FsResume **ready) {
+/* Positive: linked/queued. Zero: already cancelled. Negative: selected
+ * typed cycle. The latter two return ownership to the caller for discharge
+ * OUTSIDE the heap gate. No delivery exists for a refused Unit dependency. */
+static int fs_resume_arm(FsResume *frame, FsResume **ready) {
     FsTaskRec *target = fs_resume_target(frame);
     int cycle = 0;
     for (FsTaskRec *scope = frame->task; scope != 0; scope = scope->parent) {
         if (scope == target) { cycle = 1; break; }
+    }
+    if (cycle && (frame->targets & WANG_RESUME_UNIT_FLAG)) {
+        return fs_task_cancel_requested(frame->task) ? 0 : -1;
     }
     /* Re-arming clears the last PC's result. A cancelled waiter with a
      * pending target has no delivery: dispatch will only release its frame. */
@@ -2483,6 +2548,7 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
         if (frame->next_dormant != 0) frame->next_dormant->dormant_link = &frame->next_dormant;
         fs_dormant_resumes = frame;
     }
+    return 1;
 }
 
 static fs_i64 fs_deadline_schedule(fs_i64 delay);
@@ -2568,9 +2634,17 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
         }
         if (frame->targets == WANG_RESUME_UNIT_DRAIN) {
             FsTaskRec *owner = frame->task;
+            if (!owner || owner != fs_cur_task() || owner->active_drain ||
+                frame->delegated_leaf || !frame->admitted) return -1;
+            if (owner->scope_phase == FS_ANCESTOR_CHILD) {
+                /* Same physical slots as a drain, but NO Ready-site launch
+                 * permit. Slot one is only a synchronous Join operand. */
+                if (!owner->parent || (fs_i64)(fs_size_t)owner->parent != frame->slots[1] ||
+                    !frame->slots[2] || frame->pc != 1) return -1;
+                return frame->entry(frame->slots, frame->pc, control);
+            }
             int phase = frame->slots[2] ? FS_DRAIN_WAIT : FS_BRANCH_WAIT;
-            if (!owner || owner != fs_cur_task() || owner->scope_phase != phase ||
-                owner->active_drain || frame->delegated_leaf || !frame->admitted) return -1;
+            if (owner->scope_phase != phase) return -1;
             if (control == FS_UNIT_READY) owner->active_drain = frame;
             fs_i64 action = frame->entry(frame->slots, frame->pc, control);
             owner->active_drain = 0;
@@ -2644,10 +2718,13 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     int can_park = (start || launch) ? produced != 0
         : !typed && wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
     int suspended = can_park && !cancelled && !task->body_failed;
+    int refused = 0;
     if (suspended) {
         frame->pc = (start || launch) ? 1 : action;
         if (start) frame->slots[WANG_RESUME_DEADLINE_SLOT] = produced;
-        fs_resume_arm(frame, &ready);
+        int armed = fs_resume_arm(frame, &ready);
+        suspended = armed > 0;
+        refused = armed < 0;
     }
     fs_heap_leave();
     if (!suspended) {
@@ -2655,7 +2732,7 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
             : launch ? !cancelled && !produced
             : producer ? !cancelled && action != 1
             : action != 0 && !can_park;
-        fs_resume_discard(frame, !tls || failed, &ready);
+        fs_resume_discard(frame, !tls || failed || refused, &ready);
     }
     fs_dispatch_resumes(ready);
     return 0;
@@ -2714,8 +2791,18 @@ static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int lea
         parent->scope_phase = branch ? FS_BRANCH_BOUND : FS_DRAIN_BOUND;
         return 1;
     }
-    if (parent->scope_phase != FS_SCOPE_OPEN || !parent->ctx) return 0;
+    if (!parent->ctx) return 0;
     FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
+    if (parent->scope_phase == FS_SELF_ACCEPTED) {
+        if (ctx->roles != FS_ANCESTOR_ROLES || frame->targets != WANG_RESUME_UNIT_DRAIN ||
+            ctx->args[0] != slots[0] || (fs_i64)(fs_size_t)parent != slots[1] ||
+            ctx->args[3] != slots[2]) return 0;
+        frame->task->scope_phase = FS_ANCESTOR_CHILD;
+        ctx->child = (fs_i64)(fs_size_t)frame->task;
+        parent->scope_phase = FS_SCOPE_BOUND;
+        return 1;
+    }
+    if (parent->scope_phase != FS_SCOPE_OPEN || ctx->roles == FS_ANCESTOR_ROLES) return 0;
     if (ctx->roles == FS_PAIR_ROLES) {
         if (frame->targets != WANG_RESUME_UNIT_DRAIN || slots[2] ||
             ctx->args[0] != slots[0] || ctx->args[1] != slots[1]) return 0;
@@ -2868,9 +2955,11 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     ++fs_live_resume;
     ++fs_pending_workers;
     FsResume *ready = 0;
+    int armed = 1;
     if (starts) ready = frame;
-    else fs_resume_arm(frame, &ready);
+    else armed = fs_resume_arm(frame, &ready);
     fs_heap_leave();
+    if (armed <= 0) fs_resume_discard(frame, armed < 0, &ready);
     fs_dispatch_resumes(ready);
     return (fs_i64)(fs_size_t)task;
 }
@@ -3002,6 +3091,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     if (fs_task_tls != 0xFFFFFFFFu) TlsSetValue(fs_task_tls, (fs_ptr)0);
     int unpublished = scope && t->scope_phase != FS_SCOPE_SENT;
     if (unpublished) {
+        if (scope->roles == FS_ANCESTOR_ROLES) wang_channel_close(scope->args[1]);
         /* A root Receive must never wait for a parent that failed to enter,
          * returned before Send or lost its right to publish. Never cancel
          * the external dependency or close the effects channel. */
