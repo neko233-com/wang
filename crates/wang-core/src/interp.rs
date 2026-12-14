@@ -328,6 +328,21 @@ enum EntrySite {
     HttpCallback,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum HttpCallbackResult {
+    Respond(Result<Value, Vec<Diagnostic>>),
+    Stop,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FailedRequest {
+    owner: Arc<crate::scheduler::RootInvocation>,
+    until: std::time::Instant,
+    // Some until the enclosing root takes the original diagnostics. A
+    // late retirement cannot restart the failed listener during unwinding.
+    diagnostics: Option<Vec<Diagnostic>>,
+}
+
 // Scoped to one mutable VM borrow. Restoring the dynamic marker never waits
 // or runs scheduler callbacks. Recoverable errors are handled outside Drop.
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,6 +387,8 @@ pub struct Vm<H: Host> {
     root_owner: Option<Arc<crate::scheduler::RootInvocation>>,
     #[cfg(not(target_arch = "wasm32"))]
     failed_root: Option<Arc<crate::scheduler::RootInvocation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_request: Option<FailedRequest>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) root_budget: Option<std::time::Duration>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -424,6 +441,8 @@ impl<H: Host> Vm<H> {
             root_owner: None,
             #[cfg(not(target_arch = "wasm32"))]
             failed_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_request: None,
             #[cfg(all(test, not(target_arch = "wasm32")))]
             root_budget: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1078,6 +1097,11 @@ impl<H: Host> Vm<H> {
         {
             return None;
         }
+        self.trial_budget()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn trial_budget(&self) -> Option<std::time::Duration> {
         let budget = (option_env!("WANG_VM_ROOT_QUIESCENCE") == Some("1"))
             .then_some(std::time::Duration::from_secs(5));
         #[cfg(test)]
@@ -1100,7 +1124,25 @@ impl<H: Host> Vm<H> {
     ) -> Result<T, Vec<Diagnostic>> {
         self.check_root_reuse()?;
         let budget = self.entry_budget(EntrySite::Host).expect("trial host entry");
-        self.with_root(budget, run)
+        let result = self.with_root(budget, run);
+        if let Some(request) = &self.failed_request {
+            let outer = self.failed_root.as_ref().expect("enclosing owner retained");
+            assert!(!Arc::ptr_eq(&request.owner, outer));
+            assert_eq!(request.owner.close_deadline(), Some(request.until));
+            assert_eq!(outer.close_deadline(), Some(request.until));
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_owner<T>(
+        &mut self,
+        owner: Arc<crate::scheduler::RootInvocation>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.root_owner.replace(owner);
+        let lease = RootLease { vm: self, previous };
+        run(&mut *lease.vm)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1110,16 +1152,18 @@ impl<H: Host> Vm<H> {
         run: impl FnOnce(&mut Self) -> Result<T, Vec<Diagnostic>>,
     ) -> Result<T, Vec<Diagnostic>> {
         let owner = Arc::new(crate::scheduler::RootInvocation::default());
-        let previous = self.root_owner.replace(owner.clone());
-        let mut result = {
-            let lease = RootLease { vm: self, previous };
-            run(&mut *lease.vm)
-        };
+        let mut result = self.with_owner(owner.clone(), run);
+        let mut carried = None;
+        if let Some(request) = &mut self.failed_request {
+            if let Some(original) = request.diagnostics.take() {
+                // Http.Serve propagated a stop signal, not a new primary error.
+                result = Err(original);
+                carried = Some(request.until);
+            }
+        }
         if let Err(diagnostics) = &mut result {
-            let drained = owner.close_and_wait(
-                std::time::Instant::now() + budget,
-                self.scheduler.as_deref(),
-            );
+            let until = carried.unwrap_or_else(|| std::time::Instant::now() + budget);
+            let drained = owner.close_and_wait(until, self.scheduler.as_deref());
             self.failed_root = Some(owner);
             if !drained {
                 diagnostics.push(Diagnostic::error_plain(
@@ -1134,12 +1178,18 @@ impl<H: Host> Vm<H> {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn check_root_reuse(&mut self) -> Result<(), Vec<Diagnostic>> {
-        let Some(owner) = &self.failed_root else { return Ok(()) };
-        if !owner.is_quiet() || self.scheduler.as_ref().is_some_and(|s| !s.reusable_after_failure()) {
+        if self.failed_root.is_none() && self.failed_request.is_none() {
+            return Ok(());
+        }
+        if self.failed_request.as_ref().is_some_and(|r| r.diagnostics.is_some() || !r.owner.is_quiet())
+            || self.failed_root.as_ref().is_some_and(|owner| !owner.is_quiet())
+            || self.scheduler.as_ref().is_some_and(|s| !s.reusable_after_failure())
+        {
             return Err(vec![Diagnostic::error_plain(
                 "VM reuse refused: previous root failure has unretired work or unverified services",
             )]);
         }
+        self.failed_request = None;
         self.failed_root = None;
         Ok(())
     }
@@ -1225,13 +1275,55 @@ impl<H: Host> Vm<H> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn in_http_request(&self) -> bool {
+        self.root_owner.as_ref().is_some_and(|owner| owner.is_request())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run_http_callback(
         &mut self,
         module: usize,
         handler: &str,
         request: String,
-    ) -> Result<Value, Vec<Diagnostic>> {
-        self.run_named(EntrySite::HttpCallback, module, handler, vec![Value::str(request)])
+    ) -> HttpCallbackResult {
+        use HttpCallbackResult::{Respond, Stop};
+        if self.failed_request.is_some() {
+            return Stop;
+        }
+        let run = |vm: &mut Self| {
+            vm.run_named(EntrySite::HttpCallback, module, handler, vec![Value::str(request)])
+        };
+        // Only an active, non-worker host invocation can suspend its owner.
+        // Worker and initialization entry, and nested servers, are not
+        // supported request-isolation contexts in this trial.
+        let Some(budget) = self.trial_budget().filter(|_| {
+            self.root_owner.is_some() && !self.in_worker && !self.in_http_request()
+                && matches!(self.publication_phase, PublicationPhase::Idle | PublicationPhase::RestartableMain)
+        }) else {
+            return Respond(run(self));
+        };
+        let request = Arc::new(crate::scheduler::RootInvocation::request());
+        match self.with_owner(request.clone(), run) {
+            Ok(value) => {
+                request.finish_request();
+                Respond(Ok(value))
+            }
+            Err(mut diagnostics) => {
+                let until = std::time::Instant::now() + budget;
+                if request.close_and_wait(until, self.scheduler.as_deref()) {
+                    return Respond(Err(diagnostics));
+                }
+                diagnostics.push(Diagnostic::error_plain(
+                    "HTTP request cleanup timed out; stopping server before another request",
+                ));
+                self.failed_request = Some(FailedRequest {
+                    owner: request,
+                    until,
+                    diagnostics: Some(diagnostics),
+                });
+                Stop
+            }
+        }
     }
 
     fn run_named(
@@ -1254,9 +1346,8 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.root_owner.is_some() {
-                // Inherited worker or nested call. In this trial an HTTP 500
-                // does not own a separate request domain: its work remains
-                // with the outer invocation. Never drain or close it here.
+                // Inherited worker or nested call. Only the installer of
+                // the current owner may drain it or close its admission.
                 return self.call_function(module, name, args, Span::default())
                     .map_err(|err| vec![err.diagnostic(&project)]);
             }
@@ -1820,6 +1911,13 @@ impl<H: Host> Vm<H> {
         span: Span,
     ) -> Result<(), RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.in_http_request() {
+            // Includes inherited request workers. Do not let untracked
+            // work escape a request or change detached semantics elsewhere.
+            return Err(RuntimeError::new(module, span,
+                "detached work is unsupported in an isolated HTTP request"));
+        }
         let resolution = self.resolution(call.id);
         let plan = Call::lower(call, &resolution).ok_or_else(|| {
             RuntimeError::new(module, span, "`wang func` expects a checked function call")
