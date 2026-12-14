@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{AnnoArg, AnnoValue, Annotation};
 use crate::checker::{CheckedProject, StructDef};
 use crate::interp::hot_module;
+use crate::record::RecordWire;
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -28,6 +29,8 @@ pub(crate) struct Schema<'a> {
     pub(crate) version: u32,
     pub(crate) fields: BTreeMap<u32, Field<'a>>,
     pub(crate) reserved: BTreeSet<u32>,
+    /// Portable record constraints only; live migration uses just the ID.
+    pub(crate) pinned_retired: BTreeMap<u32, RecordWire>,
     span: Span,
 }
 
@@ -175,11 +178,39 @@ fn read_schema<'a>(
         version: positive_u32(args[1]).ok_or_else(invalid_schema_args)?,
         fields: BTreeMap::new(),
         reserved: BTreeSet::new(),
+        pinned_retired: BTreeMap::new(),
         span: anno.span,
     };
 
+    let has_record = def.annotations.iter().any(|a| a.name == RECORD);
     for anno in def.annotations.iter().filter(|a| a.name == RESERVED) {
-        let id = numeric_id(anno)?;
+        let id = if let Some(args) = named(anno, &["id", "wire"]) {
+            if !has_record {
+                return Err(declaration_error(
+                    anno,
+                    "@WangReservedField wire type requires @WangRecord",
+                ));
+            }
+            let id = positive_u32(args[0]).ok_or_else(|| {
+                declaration_error(anno, "@WangReservedField requires a positive uint32 id")
+            })?;
+            if marker == RECORD {
+                let wire = match args[1] {
+                    AnnoValue::Str(wire) => RecordWire::from_name(wire),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    declaration_error(
+                        anno,
+                        "@WangReservedField wire must be a canonical V1 scalar name string",
+                    )
+                })?;
+                schema.pinned_retired.insert(id, wire);
+            }
+            id
+        } else {
+            numeric_id(anno)?
+        };
         if !schema.reserved.insert(id) {
             return Err(declaration_error(
                 anno,
@@ -217,10 +248,7 @@ fn read_schema<'a>(
         if schema.fields.insert(id, Field { name, ty }).is_some() {
             return Err(declaration_error(anno, format!("duplicate field id {id}")));
         }
-        let scalar = matches!(
-            ty,
-            Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str
-        );
+        let scalar = RecordWire::from_type(ty).is_some();
         if !(scalar || marker == SCHEMA && matches!(ty, Type::Bytes | Type::Json)) {
             return Err(declaration_error(
                 anno,

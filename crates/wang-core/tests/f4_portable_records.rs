@@ -3,7 +3,7 @@ use wang_core::{
     driver::build_sources,
     record,
     value::{Obj, Value},
-    CheckedProject,
+    BufferHost, CheckedProject, Vm,
 };
 
 fn check(text: &str) -> Result<Arc<CheckedProject>, Vec<wang_core::Diagnostic>> {
@@ -72,6 +72,35 @@ fn main() {}
 }
 
 #[test]
+fn record_tombstone_requires_a_canonical_wire_name() {
+    for wire in [r#""int""#, r#""bytes""#, r#""Bool""#, "1"] {
+        let errors = check(&format!(
+            r#"@WangRecord(id = "records.sample", version = 2)
+@WangReservedField(id = 2, wire = {wire})
+class Room {{}}
+fn main() {{}}"#
+        ))
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref()
+            == Some("E_RECORD_SCHEMA_INVALID")
+            && error.message.contains("canonical V1 scalar name string")));
+    }
+    let errors = check(
+        r#"
+@WangSchema(id = "hot.sample", version = 2)
+@WangReservedField(id = 2, wire = "bool")
+class Room {}
+fn main() {}
+"#,
+    )
+    .unwrap_err();
+    assert!(errors.iter().any(
+        |error| error.code.as_deref() == Some("E_HOT_SCHEMA_INVALID")
+            && error.message.contains("wire type requires @WangRecord")
+    ));
+}
+
+#[test]
 fn release_pair_checks_tombstone_history_independently_of_vm_load() {
     let v1 = schema(
         1,
@@ -104,11 +133,42 @@ fn release_pair_checks_tombstone_history_independently_of_vm_load() {
         "@WangField(id = 1) health: int; @WangField(id = 3) extra: bool;",
         "@WangReservedField(id = 2)",
     );
+    let pinned = |version, wire| {
+        schema(
+            version,
+            "@WangField(id = 1) health: int;",
+            &format!("@WangReservedField(id = 2, wire = \"{wire}\")"),
+        )
+    };
+    let v2_pinned = pinned(2, "bool");
+    let v2_wrong_pin = pinned(2, "int8");
+    let v3_pinned = pinned(3, "bool");
+    let v3_wrong_pin = pinned(3, "int8");
+    let v3_unpinned = schema(
+        3,
+        "@WangField(id = 1) health: int;",
+        "@WangReservedField(id = 2)",
+    );
     let id = "records.sample";
+    assert!(record::verify_evolution(&v1, &v2_pinned, id).is_ok());
+    assert!(record::verify_evolution(&v2, &v3_pinned, id).is_ok());
+    assert!(record::verify_evolution(&v2_pinned, &v3_pinned, id).is_ok());
     assert!(record::verify_evolution(&v1, &v2, id).is_ok());
     assert!(record::verify_evolution(&v2, &exact_wire_rename, id).is_ok());
     for (old, new, message) in [
         (&v2, &v1, "downgraded"),
+        (&v1, &v2_wrong_pin, "does not match bool"),
+        (&v2, &v2_pinned, "without increasing"),
+        (
+            &v2_pinned,
+            &v3_wrong_pin,
+            "must keep its retired wire type bool",
+        ),
+        (
+            &v2_pinned,
+            &v3_unpinned,
+            "must keep its retired wire type bool",
+        ),
         (&v2, &reused, "reused or not kept"),
         (&v2, &no_tombstone, "reused or not kept"),
         (&v1, &no_tombstone, "must become reserved"),
@@ -119,6 +179,38 @@ fn release_pair_checks_tombstone_history_independently_of_vm_load() {
             .unwrap_err()
             .contains(message));
     }
+}
+
+#[test]
+fn pinning_a_dual_schema_tombstone_does_not_change_the_live_hot_version() {
+    let old = r#"
+@WangSchema(id = "room.hot", version = 5)
+@WangRecord(id = "room.save", version = 2)
+@WangReservedField(id = 2)
+class Room { @WangField(id = 1) hp: int; }
+hot var room: Room = new Room { hp: 12 };
+fn main() {
+    room.hp = room.hp + 1;
+    Io.Println(room.hp);
+}
+"#;
+    let new = old
+        .replace("version = 2)", "version = 3)")
+        .replace(
+            "@WangReservedField(id = 2)",
+            "@WangReservedField(wire = \"bool\", id = 2)",
+        )
+        .replace("hp: 12", "hp: 50");
+    let old = check(old).unwrap();
+    let new = check(&new).unwrap();
+    assert!(record::verify_evolution(&old, &new, "room.save").is_ok());
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(old, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "13\n");
+    vm.load(new, true).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "14\n");
 }
 
 #[test]

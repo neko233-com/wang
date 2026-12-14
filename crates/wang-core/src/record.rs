@@ -52,6 +52,14 @@ pub fn verify_evolution(
             ));
         }
     }
+    for (id, old_wire) in &old.pinned_retired {
+        if new.pinned_retired.get(id) != Some(old_wire) {
+            return Err(format!(
+                "record field id {id} must keep its retired wire type {}",
+                old_wire.name()
+            ));
+        }
+    }
     for (id, field) in &old.fields {
         if let Some(next) = new.fields.get(id) {
             if field.ty != next.ty {
@@ -59,63 +67,109 @@ pub fn verify_evolution(
             }
         } else if !new.reserved.contains(id) {
             return Err(format!("removed record field id {id} must become reserved"));
+        } else if let Some(wire) = new.pinned_retired.get(id) {
+            if field.ty != wire.ty() {
+                return Err(format!(
+                    "record field id {id} retired wire type {} does not match {}",
+                    wire.name(),
+                    field.ty
+                ));
+            }
         }
     }
     if new.version == old.version
-        && (new.fields.len() != old.fields.len() || new.reserved != old.reserved)
+        && (new.fields.len() != old.fields.len()
+            || new.reserved != old.reserved
+            || new.pinned_retired != old.pinned_retired)
     {
         return Err("record shape changed without increasing its version".into());
     }
     Ok(())
 }
 
-fn wire_type(tag: u8) -> Option<Type> {
-    Some(match tag {
-        1 => Type::Bool,
-        2 => Type::Int(IntTy::I8),
-        3 => Type::Int(IntTy::I16),
-        4 => Type::Int(IntTy::I32),
-        5 => Type::Int(IntTy::I64),
-        6 => Type::UInt(UIntTy::U8),
-        7 => Type::UInt(UIntTy::U16),
-        8 => Type::UInt(UIntTy::U32),
-        9 => Type::UInt(UIntTy::U64),
-        10 => Type::Float(FloatTy::F32),
-        11 => Type::Float(FloatTy::F64),
-        12 => Type::Str,
-        _ => return None,
-    })
+// This order defines the immutable V1 tag numbers (starting at 1).
+static WIRE_TYPES: [(&str, Type); 12] = [
+    ("bool", Type::Bool),
+    ("int8", Type::Int(IntTy::I8)),
+    ("int16", Type::Int(IntTy::I16)),
+    ("int32", Type::Int(IntTy::I32)),
+    ("int64", Type::Int(IntTy::I64)),
+    ("uint8", Type::UInt(UIntTy::U8)),
+    ("uint16", Type::UInt(UIntTy::U16)),
+    ("uint32", Type::UInt(UIntTy::U32)),
+    ("uint64", Type::UInt(UIntTy::U64)),
+    ("float32", Type::Float(FloatTy::F32)),
+    ("float64", Type::Float(FloatTy::F64)),
+    ("string", Type::Str),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordWire(usize);
+
+impl RecordWire {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        WIRE_TYPES
+            .iter()
+            .position(|(known, _)| *known == name)
+            .map(Self)
+    }
+
+    pub(crate) fn from_type(ty: &Type) -> Option<Self> {
+        WIRE_TYPES
+            .iter()
+            .position(|(_, known)| known == ty)
+            .map(Self)
+    }
+
+    fn from_tag(tag: u8) -> Option<Self> {
+        let index = usize::from(tag.checked_sub(1)?);
+        WIRE_TYPES.get(index).map(|_| Self(index))
+    }
+
+    fn tag(self) -> u8 {
+        (self.0 + 1) as u8
+    }
+
+    fn ty(self) -> &'static Type {
+        &WIRE_TYPES[self.0].1
+    }
+
+    fn name(self) -> &'static str {
+        WIRE_TYPES[self.0].0
+    }
 }
 
 fn encode_field(out: &mut Vec<u8>, id: u32, ty: &Type, value: &Value) -> Result<(), String> {
+    let invalid = || format!("record field id {id}: invalid value for {ty}");
+    let wire = RecordWire::from_type(ty).ok_or_else(invalid)?;
     let fixed;
-    let (tag, bytes): (u8, &[u8]) = match (ty, value) {
+    let bytes: &[u8] = match (ty, value) {
         (Type::Bool, Value::Bool(v)) => {
             fixed = u64::from(*v).to_le_bytes();
-            (1, &fixed[..1])
+            &fixed[..1]
         }
         (Type::Int(width), Value::Int(v)) if width.wrap(*v) == *v => {
             fixed = v.to_le_bytes();
             let len = width.bits() as usize / 8;
-            (2 + len.ilog2() as u8, &fixed[..len])
+            &fixed[..len]
         }
         (Type::UInt(width), Value::UInt(v)) if width.wrap(*v) == *v => {
             fixed = v.to_le_bytes();
             let len = width.bits() as usize / 8;
-            (6 + len.ilog2() as u8, &fixed[..len])
+            &fixed[..len]
         }
         (Type::Float(FloatTy::F32), Value::Float(v))
             if v.is_finite() && f64::from(*v as f32) == *v =>
         {
             fixed = u64::from((*v as f32).to_bits()).to_le_bytes();
-            (10, &fixed[..4])
+            &fixed[..4]
         }
         (Type::Float(FloatTy::F64), Value::Float(v)) if v.is_finite() => {
             fixed = v.to_bits().to_le_bytes();
-            (11, &fixed)
+            &fixed
         }
-        (Type::Str, Value::Str(v)) => (12, v.as_bytes()),
-        _ => return Err(format!("record field id {id}: invalid value for {ty}")),
+        (Type::Str, Value::Str(v)) => v.as_bytes(),
+        _ => return Err(invalid()),
     };
     if bytes.len() > MAX_RECORD_BYTES.saturating_sub(out.len()).saturating_sub(9)
         || out.len() > MAX_RECORD_BYTES - 9
@@ -123,7 +177,7 @@ fn encode_field(out: &mut Vec<u8>, id: u32, ty: &Type, value: &Value) -> Result<
         return Err("record exceeds the byte limit".into());
     }
     out.extend_from_slice(&id.to_le_bytes());
-    out.push(tag);
+    out.push(wire.tag());
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(bytes);
     Ok(())
@@ -279,18 +333,29 @@ pub fn import(project: &CheckedProject, expected_id: &str, bytes: &[u8]) -> Resu
         }
         prior = id;
         let [tag] = reader.fixed::<1>()?;
-        let ty = wire_type(tag).ok_or_else(|| format!("record field id {id}: unknown type tag"))?;
+        let wire = RecordWire::from_tag(tag)
+            .ok_or_else(|| format!("record field id {id}: unknown type tag"))?;
+        let ty = wire.ty();
         let len = u32::from_le_bytes(reader.fixed()?) as usize;
         let payload = reader.take(len)?;
         if let Some(field) = schema.fields.get(&id) {
-            if *field.ty != ty {
+            if field.ty != ty {
                 return Err(format!("record field id {id} has the wrong type"));
             }
-            fields.insert(field.name, decode_field(id, &ty, payload)?);
+            fields.insert(field.name, decode_field(id, ty, payload)?);
         } else if writer_version < schema.version && schema.reserved.contains(&id) {
             // An older writer may still own this field. Validate even retired
             // payloads; current-version writers must never emit tombstones.
-            decode_field(id, &ty, payload)?;
+            if let Some(expected) = schema.pinned_retired.get(&id) {
+                if *expected != wire {
+                    return Err(format!(
+                        "retired record field id {id} requires wire type {}, got {}",
+                        expected.name(),
+                        wire.name()
+                    ));
+                }
+            }
+            decode_field(id, ty, payload)?;
         } else {
             return Err(format!("unknown or reserved record field id {id}"));
         }

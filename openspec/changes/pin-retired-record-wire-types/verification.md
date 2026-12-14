@@ -1,0 +1,7 @@
+## Windows x64 / NEKO233
+
+- `cargo test --locked --offline -p wang-core --test f4_portable_records --test f4_stable_field_ids`: 5 record + 4 existing live hot field-ID tests. Annotations reject hot-only wire pins and bad scalar names; comparing releases rejects wrong former type, removing/changing an established pin, and tightening without a record version increase. A dual-marked same-hot-version swap retains its live value (13 to 14 rather than returning cold 51).
+- `cargo build --locked --offline -p wang-cli -p wang-embed` then `pwsh -NoProfile -File ./tests/embed-record-abi.ps1`: existing CLI-cooked archives and independently launched MSVC C hosts linked to the real Wang DLL. Pinned and legacy readers accept the unchanged V1 golden record; replacing byte 38 (retired bool tag 1 with int8 tag 2) only rejects on the pinned reader. The pinned reader also rejects a malformed bool payload. Failure preserves the C output sentinel, the current Wang global, and the next handle ID.
+- `openspec validate pin-retired-record-wire-types --strict`, `openspec validate portable-records --strict`, and `git diff --check`.
+
+No new lexer/parser/editors grammar: uses existing annotation identifiers, named arguments and strings. Read-only checks found VS Code and OpenIDEA generic highlighting and the installed JetBrains formatter integration; editor builds were not repeated. No public C changes, old bytes/ABI bump, filesystem/database persistence, untrusted publisher authentication, or native layout claim. Only this Windows affected path was run.
