@@ -3093,8 +3093,17 @@ impl<'a> HotMigration<'a> {
             }
             (Type::Rc(_), Value::Rc(_))
             | (Type::Arc(_), Value::Arc(_))
-            | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_))
-            | (Type::Arena, Value::Arena(_))
+            | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_)) => {
+                // Cloning shares the old allocation; the tag alone cannot
+                // justify a new payload type, even for numeric widening.
+                if prior != ty {
+                    return Err(format!(
+                        "`{path}`: incompatible hot handle type: {prior} -> {ty}"
+                    ));
+                }
+                Ok(old.clone())
+            }
+            (Type::Arena, Value::Arena(_))
             | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
             (Type::Struct(key), Value::Obj(object)) => {
                 self.migrate_object(key, &object.borrow(), path, depth)
