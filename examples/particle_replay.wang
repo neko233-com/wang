@@ -38,6 +38,27 @@ fn elapsed_ticks(frame: int32) -> int32 {
     return (frame / 3) * 6 + r * (r + 1) / 2;
 }
 
+// Compare every cell before emitting a checkpoint. Two changes to different
+// rows can cancel in a weighted moment; a last-frame velocity never enters it.
+fn mismatch(frame: int32, field: string, row: int32, expected: int32, actual: int32) {
+    Panic("particle replay frame {frame} {field} row {row}: expected {expected}, actual {actual}");
+}
+
+fn check4(frame: int32, field: string, start: int32, actual: int32x4, expected: int32x4) {
+    if (Simd.Lane(actual, 0) != Simd.Lane(expected, 0)) {
+        mismatch(frame, field, start, Simd.Lane(expected, 0), Simd.Lane(actual, 0));
+    }
+    if (Simd.Lane(actual, 1) != Simd.Lane(expected, 1)) {
+        mismatch(frame, field, start + 1, Simd.Lane(expected, 1), Simd.Lane(actual, 1));
+    }
+    if (Simd.Lane(actual, 2) != Simd.Lane(expected, 2)) {
+        mismatch(frame, field, start + 2, Simd.Lane(expected, 2), Simd.Lane(actual, 2));
+    }
+    if (Simd.Lane(actual, 3) != Simd.Lane(expected, 3)) {
+        mismatch(frame, field, start + 3, Simd.Lane(expected, 3), Simd.Lane(actual, 3));
+    }
+}
+
 fn main() {
     let phase = replay_phase(os.args());
     let initial_ticks = elapsed_ticks(phase);
@@ -63,12 +84,26 @@ fn main() {
         let step = (frame - 1 + phase) % 3 + 1;
         Assert(p.try_add_scaled(0, 2, 0, 8, step));
         Assert(p.try_add_scaled(1, 3, 0, 8, step));
-        let x = moment(p.load4(0, 0), p.load4(0, 4));
-        let y = moment(p.load4(1, 0), p.load4(1, 4));
-        // The oracle uses a closed-form prefix difference, not the stepped state.
-        let elapsed = elapsed_ticks(frame + phase) - initial_ticks;
-        AssertEq(x, 6617 + elapsed * 55);
-        AssertEq(y, -8726 - elapsed * 43);
+        // Frozen seed-233 rows, not values read back from the simulation.
+        // Scalar x0 + t*vx and y0 + t*vy fit int32: t <= 30000, |v| <= 5.
+        let t = elapsed_ticks(frame + phase) - initial_ticks;
+        let x0 = p.load4(0, 0);
+        let x4 = p.load4(0, 4);
+        let y0 = p.load4(1, 0);
+        let y4 = p.load4(1, 4);
+        check4(frame, "x", 0, x0, Simd.Int32x4(-361 + t, 59 + 5 * t, -251 - 2 * t, 208 + 2 * t));
+        check4(frame, "x", 4, x4, Simd.Int32x4(-273 + 5 * t, 230 + t, 498 + 5 * t, 410 - 3 * t));
+        check4(frame, "y", 0, y0, Simd.Int32x4(189, -374 - 3 * t, 39 + 5 * t, -407 - 5 * t));
+        check4(frame, "y", 4, y4, Simd.Int32x4(-363 - t, -484, 241 - 5 * t, -453 + t));
+        check4(frame, "vx", 0, p.load4(2, 0), Simd.Int32x4(1, 5, -2, 2));
+        check4(frame, "vx", 4, p.load4(2, 4), Simd.Int32x4(5, 1, 5, -3));
+        check4(frame, "vy", 0, p.load4(3, 0), Simd.Int32x4(0, -3, 5, -5));
+        check4(frame, "vy", 4, p.load4(3, 4), Simd.Int32x4(-1, 0, -5, 1));
+
+        let x = moment(x0, x4);
+        let y = moment(y0, y4);
+        AssertEq(x, 6617 + t * 55);
+        AssertEq(y, -8726 - t * 43);
         Io.Println("{frame}:{x}:{y}");
         frame += 1;
     }
