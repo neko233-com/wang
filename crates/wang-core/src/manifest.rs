@@ -4,6 +4,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod identity_lock;
+
 fn default_version() -> String {
     "0.1.0".to_string()
 }
@@ -14,6 +16,9 @@ fn default_entry() -> String {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PackageInfo {
+    /// Explicit namespace for stable symbol queries, not a dependency alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_id: Option<String>,
     pub name: String,
     #[serde(default = "default_version")]
     pub version: String,
@@ -141,6 +146,7 @@ impl Manifest {
     pub fn synthetic(name: &str, entry: &str) -> Manifest {
         Manifest {
             package: PackageInfo {
+                stable_id: None,
                 name: name.to_string(),
                 version: "0.1.0".to_string(),
                 entry: entry.to_string(),

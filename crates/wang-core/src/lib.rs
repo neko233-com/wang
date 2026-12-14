@@ -17,6 +17,7 @@ pub mod formatter;
 pub mod host;
 mod hot_schema;
 pub mod interp;
+pub mod stable_symbols;
 pub mod ir;
 pub mod json_order;
 pub mod lexer;

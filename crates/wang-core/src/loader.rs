@@ -23,6 +23,12 @@ pub struct LoadedProject {
     pub files: Vec<PathBuf>,
     /// Source watch inputs, including optional configuration not yet present.
     pub watch_paths: Vec<PathBuf>,
+    pub(crate) identity: Option<IdentityInputs>,
+}
+
+pub(crate) struct IdentityInputs {
+    pub(crate) manifests: HashMap<PathBuf, Manifest>,
+    pub(crate) locked: HashMap<PathBuf, manifest::identity_lock::LockedGit>,
 }
 
 pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
@@ -43,6 +49,20 @@ pub(crate) fn load_inner(
     script: Option<(Arc<SourceFile>, ModuleAst)>,
     cache: Option<&mut ParseCache>,
 ) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, script, cache, false)
+}
+
+pub(crate) fn load_identity(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, None, None, true)
+}
+
+fn load_mode(
+    project: &Project,
+    profile: Option<&str>,
+    script: Option<(Arc<SourceFile>, ModuleAst)>,
+    cache: Option<&mut ParseCache>,
+    identity: bool,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
     let mut loader = Loader {
         project,
         modules: Vec::new(),
@@ -53,6 +73,7 @@ pub(crate) fn load_inner(
         watch_paths: Vec::new(),
         profile,
         cache,
+        locked: identity.then(HashMap::new),
     };
     let root = std::fs::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     if let Err(error) = manifest::validate_lock(&root) {
@@ -84,6 +105,7 @@ pub(crate) fn load_inner(
         manifest: project.manifest.clone(),
         files: loader.files,
         watch_paths: loader.watch_paths,
+        identity: loader.locked.map(|locked| IdentityInputs { manifests: loader.manifests, locked }),
     })
 }
 
@@ -97,6 +119,7 @@ struct Loader<'a> {
     watch_paths: Vec<PathBuf>,
     profile: Option<&'a str>,
     cache: Option<&'a mut ParseCache>,
+    locked: Option<HashMap<PathBuf, manifest::identity_lock::LockedGit>>,
 }
 
 impl<'a> Loader<'a> {
@@ -151,6 +174,13 @@ impl<'a> Loader<'a> {
             }
         };
         if let Some(&id) = self.by_path.get(&canonical) {
+            if self.locked.is_some() && self.modules[id].package_root != package_root {
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(self.modules[id].source.clone()), Span::default(),
+                    "E_STABLE_SYMBOL_LOCK", "source module has conflicting checked package owners",
+                ));
+                return None;
+            }
             return Some(id);
         }
         if !self.accept_depth(&canonical, depth) {
@@ -325,18 +355,17 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         };
-                        let dep_root =
-                            match manifest::resolve_dependency_locked(package_root, name, &dep, false) {
-                                Ok(root) => root,
-                                Err(e) => {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        Some(source.clone()),
-                                        import.span,
-                                        e,
-                                    ));
-                                    continue;
-                                }
-                            };
+                        let dep_root = match self.resolve_import(package_root, name, &dep) {
+                            Ok(root) => root,
+                            Err(message) => {
+                                self.diagnostics.push(if self.locked.is_some() {
+                                    Diagnostic::error_code(Some(source.clone()), import.span, "E_STABLE_SYMBOL_LOCK", message)
+                                } else {
+                                    Diagnostic::error(Some(source.clone()), import.span, message)
+                                });
+                                continue;
+                            }
+                        };
                         let dep_manifest = match self.manifest_for(&dep_root) {
                             Ok(manifest) => manifest,
                             Err(e) => {
@@ -382,6 +411,24 @@ impl<'a> Loader<'a> {
         let _ = self.project;
         let _ = Span::default();
         Some(id)
+    }
+
+    fn resolve_import(
+        &mut self,
+        parent: &Path,
+        name: &str,
+        dep: &manifest::Dependency,
+    ) -> Result<PathBuf, String> {
+        let Some(locked) = &mut self.locked else {
+            return manifest::resolve_dependency_locked(parent, name, dep, false);
+        };
+        let (root, pin) = manifest::identity_lock::resolve(parent, name, dep)?;
+        if let Some(pin) = pin {
+            if locked.insert(root.clone(), pin.clone()).is_some_and(|previous| previous != pin) {
+                return Err(format!("conflicting locked identities for dependency {name}"));
+            }
+        }
+        Ok(root)
     }
 
     fn manifest_for(&mut self, root: &Path) -> Result<Manifest, String> {

@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: SI1-explicit-checked-export — Explicit checked source identities only
+
+The versioned stable-symbol query MUST consume checked public top-level source declarations which opt in via named `@WangSymbol(id = ...)` and an actual manifest with `[package].stable_id`. It MUST reject malformed, private, unsupported or colliding marks and MUST NOT synthesize identity from a short name, local path or transient module ID.
+
+#### Scenario: A public declaration opts into the new query
+- **WHEN** a checked package opts into stable identity and marks a public source symbol
+- **THEN** the new query returns an ID in `wang-stable-symbols/1`, without changing existing session-local symbol query output
+
+### Requirement: SI2-canonical-stable-binding — Canonical package and module binding
+
+A durable binding MUST encode the declared package namespace and version, the locked Git origin and commit if external, the canonical package-relative UTF-8 module path, declaration kind and explicit symbol ID. It MUST reject duplicate declarations claiming the same binding or conflicting owners for one checked module.
+
+#### Scenario: Rename or reorder without changing identity
+- **WHEN** a checked source symbol is renamed or its checkout directory, import aliases or import traversal order changes without changing its identity tuple
+- **THEN** the emitted stable ID remains unchanged
+
+#### Scenario: Repeated library names and versions
+- **WHEN** multiple locked dependencies expose the same library name or package namespace
+- **THEN** different package versions or locked commits MUST distinguish their bound symbols
+
+### Requirement: SI3-read-only-provenance — Reject unsupported or unverified identity
+
+The query MUST verify unique pins and actual installed Git origin and commit without executing Wang code, fetching, switching cache state or rewriting package locks. It MUST refuse identity claims from unlocked/path dependencies or V1 source archives lacking provenance, rather than guessing from their display fields.
+
+#### Scenario: Cache or archive cannot prove the declared binding
+- **WHEN** the cache is uninstalled, dirty, on another commit, ambiguous, or a source archive omits provenance
+- **THEN** stable identity is refused without mutating the cache or emitting a partial result

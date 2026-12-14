@@ -87,6 +87,8 @@ enum Command {
     },
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
+    /// Inspect explicitly stable public symbols from checked, locked source.
+    StableSymbols(inspect::Input),
     /// Inspect typed statement control flow (not executable bytecode).
     Ir(inspect::Input),
     /// Report compiler contracts and their implementation limits.
@@ -390,6 +392,7 @@ fn main() {
         }
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
+        Command::StableSymbols(input) => return inspect::query(input, inspect::View::StableSymbols),
         Command::Ir(input) => return inspect::query(input, inspect::View::Ir),
         Command::Capabilities { json } => return inspect::capabilities(json),
         Command::Editor { offset, rename } => (|| -> Result<(), String> {

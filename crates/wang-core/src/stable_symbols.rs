@@ -1,0 +1,335 @@
+//! Durable identifiers for explicitly exported declarations. These are
+//! read-only queries, separate from the checker's executable keys and ABI.
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path};
+
+use crate::ast::{AnnoArg, AnnoValue, Annotation};
+use crate::checker::{self, CheckedModule, CheckedProject};
+use crate::hot_schema::valid_id;
+use crate::loader::{self, IdentityInputs};
+use crate::manifest::{
+    identity_lock::{self, LockedGit},
+    Project,
+};
+use crate::source::{Diagnostic, Span};
+
+const ANNOTATION: &str = "WangSymbol";
+const INVALID: &str = "E_STABLE_SYMBOL";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PackageIdentity {
+    pub package_id: String,
+    pub namespace: String,
+    pub display_name: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<LockedGit>,
+}
+
+#[derive(Serialize)]
+pub struct StableSymbol {
+    pub symbol_id: String,
+    pub package: PackageIdentity,
+    pub module: String,
+    pub kind: &'static str,
+    pub declared_id: String,
+    pub name: String,
+}
+
+/// Hash length-prefixed UTF-8 parts rather than names joined by delimiters.
+/// Domain byte strings and field order are the durable format.
+fn identity(domain: &[u8], prefix: &str, parts: &[&str]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{prefix}{}", hex::encode(hash.finalize()))
+}
+
+fn module_path(module: &CheckedModule) -> Result<String, String> {
+    let relative = module
+        .source
+        .path
+        .strip_prefix(&module.package_root)
+        .map_err(|_| "source module is outside its checked package root".to_string())?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err("noncanonical package module path".into());
+        };
+        let part = part.to_str().ok_or("module path is not UTF-8")?;
+        if part.is_empty() || part.contains(['\\', ':']) {
+            return Err("module path contains a nonportable path component".into());
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err("module path is empty".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn package(
+    inputs: &IdentityInputs,
+    root: &Path,
+    module: &CheckedModule,
+    relative: &str,
+) -> Result<PackageIdentity, String> {
+    let package = &module.package_root;
+    let manifest = inputs
+        .manifests
+        .get(package)
+        .ok_or("missing checked package manifest")?;
+    let git = inputs.locked.get(package);
+    if package != root && git.is_none() {
+        return Err("path dependency has no immutable Git lock identity".into());
+    }
+    let namespace = manifest
+        .package
+        .stable_id
+        .as_deref()
+        .filter(|id| valid_id(id))
+        .ok_or("package requires a valid [package].stable_id namespace")?;
+    let version = &manifest.package.version;
+    if version.is_empty()
+        || version.len() > 128
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return Err("package version is not a portable version token".into());
+    }
+    if let Some(pin) = git {
+        identity_lock::verify_file(package, pin, relative, module.source.text.as_bytes())?;
+    }
+    let (origin, commit) = git.map_or(("", ""), |g| (g.origin.as_str(), g.commit.as_str()));
+    let package_id = identity(
+        b"WANG-PACKAGE\x01",
+        "wpkg1:",
+        &[namespace, version, origin, commit],
+    );
+    Ok(PackageIdentity {
+        package_id,
+        namespace: namespace.into(),
+        display_name: manifest.package.name.clone(),
+        version: version.clone(),
+        git: git.cloned(),
+    })
+}
+
+struct Decl<'a> {
+    kind: &'static str,
+    name: &'a str,
+    module: usize,
+    public_top_level: bool,
+    annotations: &'a [Annotation],
+}
+
+fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
+    let mut result = Vec::new();
+    for def in project.structs.values() {
+        result.push(Decl {
+            kind: if def.is_value { "struct" } else { "class" },
+            name: &def.name,
+            module: def.module,
+            public_top_level: def.is_pub,
+            annotations: &def.annotations,
+        });
+        for (name, _, annotations) in &def.fields {
+            result.push(Decl {
+                kind: "field",
+                name,
+                module: def.module,
+                public_top_level: false,
+                annotations,
+            });
+        }
+    }
+    for def in project.functions.values() {
+        let top_level = def.key == format!("m{}::{}", def.module, def.name);
+        result.push(Decl {
+            kind: "fn",
+            name: &def.name,
+            module: def.module,
+            public_top_level: def.is_pub && top_level && !def.is_extern,
+            annotations: &def.annotations,
+        });
+    }
+    for def in project.interfaces.values() {
+        result.push(Decl {
+            kind: "interface",
+            name: &def.name,
+            module: def.module,
+            public_top_level: def.is_pub,
+            annotations: &def.annotations,
+        });
+        for method in &def.methods {
+            result.push(Decl {
+                kind: "method",
+                name: &method.name,
+                module: method.module,
+                public_top_level: false,
+                annotations: &method.annotations,
+            });
+        }
+    }
+    for def in project.enums.values() {
+        result.push(Decl {
+            kind: "enum",
+            name: &def.name,
+            module: def.module,
+            public_top_level: def.is_pub,
+            annotations: &def.annotations,
+        });
+    }
+    for def in project.globals.values() {
+        result.push(Decl {
+            kind: "global",
+            name: &def.name,
+            module: def.module,
+            public_top_level: def.is_pub,
+            annotations: &def.annotations,
+        });
+    }
+    result
+}
+
+fn annotation<'a>(decl: &Decl<'a>) -> Result<Option<(&'a str, Span)>, (Span, String)> {
+    let mut annotations = decl.annotations.iter().filter(|a| a.name == ANNOTATION);
+    let Some(anno) = annotations.next() else {
+        return Ok(None);
+    };
+    if let Some(duplicate) = annotations.next() {
+        return Err((duplicate.span, "duplicate @WangSymbol annotation".into()));
+    }
+    if !decl.public_top_level {
+        return Err((
+            anno.span,
+            format!(
+                "@WangSymbol requires a public top-level Wang declaration; found {} {}",
+                decl.kind, decl.name
+            ),
+        ));
+    }
+    match anno.args.as_slice() {
+        [AnnoArg::Named(name, AnnoValue::Str(id))] if name == "id" && valid_id(id) => {
+            Ok(Some((id, anno.span)))
+        }
+        _ => Err((
+            anno.span,
+            "@WangSymbol requires a single named ASCII id string".into(),
+        )),
+    }
+}
+
+/// Check source projects without executing code, downloading dependencies,
+/// or mutating installed Git cache entries. Old source archives do not carry
+/// the provenance needed by this entry point.
+pub fn query(
+    project: &Project,
+    profile: Option<&str>,
+) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
+    // Do not let a synthetic in-memory manifest assert a durable package identity.
+    let manifest = crate::manifest::Manifest::load(&project.root).map_err(|message| {
+        vec![Diagnostic::error_code(
+            None,
+            Span::default(),
+            INVALID,
+            message,
+        )]
+    })?;
+    let project = Project {
+        manifest,
+        ..project.clone()
+    };
+    let loaded = loader::load_identity(&project, profile)?;
+    let Some(inputs) = &loaded.identity else {
+        return Err(vec![Diagnostic::error_plain("missing identity inputs")]);
+    };
+    let allowed = project.manifest.modules.effective_allow(profile);
+    let allowed = (!project.manifest.modules.is_default()).then_some(&allowed);
+    let checked = checker::check(loaded.modules, loaded.entry, allowed)?;
+    let mut decls = declarations(&checked);
+    decls.sort_by_key(|d| {
+        (
+            d.module,
+            d.annotations
+                .iter()
+                .find(|a| a.name == ANNOTATION)
+                .map(|a| a.span.start),
+        )
+    });
+    let mut locations = HashMap::new();
+    let mut tags = BTreeMap::new();
+    let mut identifiers: BTreeMap<String, StableSymbol> = BTreeMap::new();
+    let mut errors = Vec::new();
+
+    for decl in decls {
+        let module = &checked.modules[decl.module];
+        let diag = |span, message| {
+            Diagnostic::error_code(Some(module.source.clone()), span, INVALID, message)
+        };
+        let (declared, span) = match annotation(&decl) {
+            Ok(Some(marked)) => marked,
+            Ok(None) => continue,
+            Err((span, reason)) => {
+                errors.push(diag(span, reason));
+                continue;
+            }
+        };
+        let resolved = locations.entry(decl.module).or_insert_with(|| {
+            let relative = module_path(module)?;
+            Ok::<_, String>((package(inputs, &loaded.root, module, &relative)?, relative))
+        });
+        let (pkg, relative) = match resolved {
+            Ok(value) => value,
+            Err(reason) => {
+                errors.push(diag(span, reason.clone()));
+                continue;
+            }
+        };
+        if tags
+            .insert(
+                (pkg.package_id.clone(), relative.clone(), declared),
+                decl.name,
+            )
+            .is_some()
+        {
+            errors.push(diag(
+                span,
+                format!("duplicate stable symbol id tag `{declared}` in {relative}"),
+            ));
+            continue;
+        }
+        let iid = identity(
+            b"WANG-SYMBOL\x01",
+            "wsym1:",
+            &[&pkg.package_id, relative, decl.kind, declared],
+        );
+        if identifiers.contains_key(&iid) {
+            errors.push(diag(span, "stable symbol identity collision".to_string()));
+            continue;
+        }
+        identifiers.insert(
+            iid.clone(),
+            StableSymbol {
+                symbol_id: iid,
+                package: pkg.clone(),
+                module: relative.clone(),
+                kind: decl.kind,
+                declared_id: declared.into(),
+                name: decl.name.into(),
+            },
+        );
+    }
+    if errors.is_empty() {
+        Ok(identifiers.into_values().collect())
+    } else {
+        Err(errors)
+    }
+}

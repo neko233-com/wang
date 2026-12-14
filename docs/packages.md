@@ -7,6 +7,8 @@
 
 多项目工作区（`wang.project.toml`）、构建生命周期钩子与 `--template` 模板见 [`./project.md`](./project.md)。
 
+如需可存储的已检查公共符号身份，参见 [稳定符号 V1](./stable-symbols.md)；普通包解析、归档和运行时仍使用各自的内部键。
+
 ## 1. `wang.toml` 清单
 
 每个包根目录放一个 `wang.toml`，分 `[package]` 与 `[dependencies]` 两段。
@@ -16,6 +18,7 @@
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 | 无 | 包名 |
+| `stable_id` | string | 否 | 无 | 稳定符号查询的显式 namespace；不影响普通包解析 |
 | `version` | string | 否 | `"0.1.0"` | 语义版本号字符串，当前不做版本约束求解 |
 | `entry` | string | 否 | `"src/main.wang"` | 入口文件相对包根的路径；库包指向 `src/lib.wang` |
 | `description` | string | 否 | `""` | 描述文本 |

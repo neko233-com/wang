@@ -1,0 +1,38 @@
+# 检查后的包与公共符号身份 V1
+
+`wang stable-symbols <源项目> --json` 只查询明确选择稳定身份的声明。它读取实际 `wang.toml`、检查完整可达源模块和已安装 Git 来源，不执行入口、生命周期钩子或插件，不访问远端、下载依赖、切换 HEAD、改锁或修复缓存。它不是原有 `wang symbols` 的替代。
+
+```toml
+[package]
+name = "my-room-server"
+stable_id = "com.example.rooms"
+version = "1.0.0"
+entry = "src/main.wang"
+```
+
+```wang
+@WangSymbol(id = "tick")
+pub fn UpdateRoom() -> int {
+    return 42;
+}
+```
+
+`@WangSymbol` 支持顶层公开的 Wang 函数、class、struct、interface、enum 及全局变量，不接受方法、字段、私有声明、外部函数或重复标记。名字改成 `TickRoom` 不改变 ID；同一绑定包和模块内不能重复使用显式 ID。类/字段布局、ABI 或签名是否兼容必须另行判断。语法保持现有注解语法；尚未在普通 `wang check` 强制这项 opt-in 规则。
+
+## 身份元组
+
+- **包绑定**：显式 `[package].stable_id` 是作者登记的 namespace；加版本、Git origin 和完整锁定 commit。根项目的两个 Git 字段为空。同名库不合并；同 namespace 但不同版本或 commit 是不同绑定。显示包名、入口显示名、缓存路径及编译器版本不参与。根包 namespace 由作者自行管理，查询不提供中央注册、签名或域名所有权证明。
+- **模块**：经检查的源文件相对于其实际包根的 UTF-8 规范路径，分隔符为 `/`；不使用任何导入别名、遍历序号或绝对检出路径。两个包根试图拥有同一物理模块时拒绝。
+- **公共声明**：包绑定 ID、规范模块、声明种类及 `@WangSymbol(id = "...")` 的显式 ID。不混入显示名称、偏移、内存布局或类型键。移动到另一个模块或改变类型声明种类会变更 ID；不同包版本/commit 不承诺保持同一绑定。
+- namespace 和显式 ID 是 1–128 ASCII 字符（字母、数字、点、连字符、下划线）。版本使用清单解析出的准确版本（包括 Wang 的清单默认值），查询接受 1–128 个 ASCII 字母、数字、点、连字符、下划线或 `+`，不做版本推断或区间选择。
+
+两个 ID 都用 SHA-256：固定前缀字节 `WANG-PACKAGE\x01` 或 `WANG-SYMBOL\x01`，随后每个元组成员按上述顺序写入 `u64` little-endian UTF-8 字节长度与原始字节。输出为 `wpkg1:` 或 `wsym1:` 加小写十六进制。结果按稳定符号 ID 排序；机器协议为 `wang-stable-symbols/1`，失败输出对应诊断和非零退出码，不输出部分 ID。
+
+## 来源边界
+
+- Git 依赖要求其导入者的真实 `wang.lock` 唯一锁定该依赖的完整 commit，锁中的标签/分支必须与声明一致。只接受无凭据的 `https://<小写主机>/<仓库路径>`，可选末尾 `.git` 不参与 origin 身份。要求缓存 origin 和 HEAD 精确匹配且工作树干净；发出 ID 前，被检查的源文件字节也必须与锁定 Git blob 完全一致（包括行尾）。查询不会创建、刷新或修复缓存。来源验证不等于远端认证、签名或全仓兼容性证明。
+- 本地 path 依赖仍可参与语义检查，但没有 Git pin，不能导出其稳定身份。未来未安装或未锁的 Git 依赖也不猜测其身份。
+- 现有 `.wanglib` 只保存源码、归档内路径、依赖链接和显示名/版本，并未保留可验证的包锁；查询返回 `E_STABLE_SYMBOL_ARCHIVE`。旧 `wang symbols` 的 `mN` 键只在单次检查有效；VM 热更中的模块路径/入口角色也不是持久 ID。
+- V1 只实现只读工具边界，不改变 C ABI/归档，也不承诺设备消费、签名或从历史产物恢复身份。
+
+复现：`cargo test --locked --offline -p wang-cli --test stable_symbols`。依赖仓库和锁都在隔离测试目录通过本机 Git 构造；不会触达生成地址。

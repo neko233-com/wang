@@ -22,6 +22,7 @@ pub enum View {
     Check(bool),
     Layout(Option<String>),
     Symbols,
+    StableSymbols,
     Ir,
 }
 
@@ -151,8 +152,19 @@ fn symbols(p: &CheckedProject) -> Value {
 
 fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     let plain = |e: String| vec![Diagnostic::error_plain(e)];
+    if matches!(&view, View::StableSymbols)
+        && input.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("wanglib"))
+    {
+        return Err(vec![Diagnostic::error_code(None, wang_core::Span::default(),
+            "E_STABLE_SYMBOL_ARCHIVE",
+            "this .wanglib has no checked package lock provenance; query its source project instead")]);
+    }
     let project = Project::discover(&input.path).map_err(plain)?;
     validate_profile(&project, input.profile.as_deref()).map_err(plain)?;
+    if matches!(&view, View::StableSymbols) {
+        let rows = wang_core::stable_symbols::query(&project, input.profile.as_deref())?;
+        return Ok(json!({"scope":"checked-source-with-provenance","symbols":rows}));
+    }
     let build = build_project(&project, input.profile.as_deref())?;
     let p = &build.program;
     Ok(match view {
@@ -167,6 +179,7 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
         }
         View::Layout(selector) => layouts(p, selector.as_deref()).map_err(plain)?,
         View::Symbols => symbols(p),
+        View::StableSymbols => unreachable!("stable queries use strict source resolution"),
         View::Ir => {
             let graphs: std::collections::BTreeMap<_, _> = p
                 .functions
@@ -187,6 +200,7 @@ pub fn query(input: Input, view: View) {
         View::Check(_) => "wang-check/1",
         View::Layout(_) => "wang-layout/1",
         View::Symbols => "wang-symbols/1",
+        View::StableSymbols => "wang-stable-symbols/1",
         View::Ir => "wang-ir/1",
     };
     match inspect(&input, view) {
