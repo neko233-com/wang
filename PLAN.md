@@ -85,7 +85,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S13** 两份计划和现行规格已去掉对退役后端的正向依赖。活跃增量不再要求旧导出方式；历史档案、显式拒绝测试和独立宿主迁移记录保留。
 
 - [x] **S14** 受检 float32x4 寄存器切片：构造、逐路加乘、常量索引取路；VM 与默认 Win64 原生一致，原生确有独立向量加乘指令。暂不承诺自动向量化、融合、公共向量 ABI、装箱、通用存储或跨平台。
-- [x] **S15** [紧密嵌套值布局](openspec/changes/pack-nested-value-structs/verification.md)：内嵌 Pair 的 Point 实测大小 12、对齐 4，直接字段偏移 0/8；Windows VM / 默认 PE 证明按值复制、求值顺序和无别名。上限 16 层 / 4 个标量叶字段；不是固定数组、公开 FFI 或引用成员析构。
+- [x] **S15** [紧密嵌套值布局](openspec/changes/archive/2026-12-14-pack-nested-value-structs/verification.md)：内嵌 Pair 的 Point 实测大小 12、对齐 4，直接字段偏移 0/8；Windows VM / 默认 PE 证明按值复制、求值顺序和无别名。上限 16 层 / 4 个标量叶字段；不是固定数组、公开 FFI 或引用成员析构。
 - [x] **S16** [受限计时器](openspec/changes/add-windows-task-after-ms/verification.md)：Windows VM / 默认自链接 PE 各用单一的单调时钟计时器调度器；`Task.AfterMs` 实测 0–60,000 ms 字面量、最多 256 个挂起计时器、取消与排空。65 个计时器加一条休眠续体时 PE 线程数 1→2→1；不是托管、热更、任意 delay 或跨平台支持。
 
 - [x] **S17** [部署目标策略](openspec/changes/unify-wang-archive-target-policy/verification.md)：归档部署描述和原生目标三元组严格分开；Windows 实测冷/热宿主和插件入口按同一策略验收，兼容当前移动归档编码，不表示 iOS/Android 已验证。
