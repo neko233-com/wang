@@ -25,10 +25,12 @@ impl Drop for RestoreCwd {
     }
 }
 
-struct TestCase {
-    name: String,
-    module: usize,
-    skipped: bool,
+/// One candidate included in VM test totals, whether runnable or skipped.
+pub struct TestCase {
+    pub name: String,
+    pub module: usize,
+    pub platform: Option<String>,
+    pub skip_reason: Option<&'static str>,
 }
 
 struct TestResult {
@@ -182,18 +184,70 @@ pub fn build_test(path: &Path, profile: Option<&str>) -> Result<Build, String> {
 
 /// Host selection is shared by VM execution and native test root discovery.
 pub fn test_platform_matches(name: &str, annotations: &[crate::ast::Annotation]) -> Result<bool, String> {
+    Ok(test_platform(name, annotations)?.is_none_or(|os| os == std::env::consts::OS))
+}
+
+fn test_platform<'a>(
+    name: &str,
+    annotations: &'a [crate::ast::Annotation],
+) -> Result<Option<&'a str>, String> {
     use crate::ast::{AnnoArg, AnnoValue};
     let mut platforms = annotations.iter().filter(|a| a.name == "platform");
-    let Some(platform) = platforms.next() else { return Ok(true) };
+    let Some(platform) = platforms.next() else { return Ok(None) };
     if platforms.next().is_some() {
         return Err(format!("test {name}: duplicate @platform"));
     }
     match platform.args.as_slice() {
         [AnnoArg::Pos(AnnoValue::Str(os))] if matches!(os.as_str(), "windows" | "linux" | "macos") => {
-            Ok(os == std::env::consts::OS)
+            Ok(Some(os.as_str()))
         }
         _ => Err(format!("test {name}: @platform expects one of: windows, linux, macos")),
     }
+}
+
+/// Discover from checked reflection, without instantiating a VM. Invalid
+/// signatures are warnings, not skipped tests, in the historical VM report.
+pub fn discover_cases(
+    program: &crate::checker::CheckedProject,
+    filter: Option<&str>,
+    mut excluded: impl FnMut(&str, usize, &'static str),
+) -> Result<Vec<TestCase>, String> {
+    let mut cases = Vec::new();
+    for meta in &program.reflection.functions {
+        if !meta.annotations.iter().any(|a| matches!(a.name.as_str(), "test" | "Test"))
+            || filter.is_some_and(|part| !meta.name.contains(part))
+        {
+            continue;
+        }
+        let Some(f) = program.functions.get(&meta.key) else { continue };
+        let platform = test_platform(&meta.name, &meta.annotations)?;
+        let skip_reason = if platform.is_some_and(|os| os != std::env::consts::OS) {
+            Some("platform")
+        } else {
+            meta.annotations.iter().find_map(|a| match a.name.as_str() {
+                "skip" | "Skip" => Some("skip"),
+                "ignore" | "Ignore" => Some("ignore"),
+                _ => None,
+            })
+        };
+        if skip_reason.is_none() {
+            if !f.params.is_empty() {
+                excluded(&meta.name, f.module, "test functions must take no parameters");
+                continue;
+            }
+            if f.is_extern || f.body.is_none() {
+                excluded(&meta.name, f.module, "test function has no body");
+                continue;
+            }
+        }
+        cases.push(TestCase {
+            name: meta.name.clone(),
+            module: f.module,
+            platform: platform.map(str::to_owned),
+            skip_reason,
+        });
+    }
+    Ok(cases)
 }
 
 /// Bounded file-level work queue shared with native. Drain every worker even
@@ -353,51 +407,9 @@ fn run_one_file(
         .iter()
         .any(|r| matches!(r, crate::checker::Res::Builtin { name } if name == "Sys.OsSetCwd"));
 
-    let mut cases = Vec::new();
-    for meta in &program.reflection.functions {
-        let is_test = meta
-            .annotations
-            .iter()
-            .any(|a| a.name == "test" || a.name == "Test");
-        if !is_test {
-            continue;
-        }
-        if let Some(filter) = filter {
-            if !meta.name.contains(filter) {
-                continue;
-            }
-        }
-        let Some(f) = program.functions.get(&meta.key) else {
-            continue;
-        };
-        let skip = meta.annotations.iter().find(|a| {
-            a.name == "skip" || a.name == "Skip" || a.name == "ignore" || a.name == "Ignore"
-        });
-        if !test_platform_matches(&meta.name, &meta.annotations)? || skip.is_some() {
-            cases.push(TestCase {
-                name: meta.name.clone(),
-                module: f.module,
-                skipped: true,
-            });
-            continue;
-        }
-        if !f.params.is_empty() {
-            eprintln!(
-                "[wang] skipping `{}`: test functions must take no parameters",
-                meta.name
-            );
-            continue;
-        }
-        if f.is_extern || f.body.is_none() {
-            eprintln!("[wang] skipping `{}`: test function has no body", meta.name);
-            continue;
-        }
-        cases.push(TestCase {
-            name: meta.name.clone(),
-            module: f.module,
-            skipped: false,
-        });
-    }
+    let cases = discover_cases(&program, filter, |name, _, reason| {
+        eprintln!("[wang] skipping `{name}`: {reason}");
+    })?;
 
     let label = |name: &str| match prefix {
         Some(prefix) => format!("{prefix}::{name}"),
@@ -414,7 +426,7 @@ fn run_one_file(
         return Ok((FileStats::default(), report));
     }
 
-    let skipped = cases.iter().filter(|case| case.skipped).count();
+    let skipped = cases.iter().filter(|case| case.skip_reason.is_some()).count();
     let total = cases.len();
     let jobs = jobs.clamp(1, 256).min(total.saturating_sub(skipped).max(1));
     if !options.quiet {
@@ -436,7 +448,7 @@ fn run_one_file(
             let Some(case) = case else {
                 break;
             };
-            if case.skipped {
+            if case.skip_reason.is_some() {
                 results.lock().unwrap().push(TestResult {
                     name: case.name,
                     passed: true,

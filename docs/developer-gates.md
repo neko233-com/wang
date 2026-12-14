@@ -59,7 +59,7 @@ pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
 ```
 
-默认重建运行时与 CLI，检查工作区、Rust 测试（含所有目标和文档测试）、规格、Wang 格式以及严格 VM/native。稳定候选加查生成用例、README、样例与串并行一致性。VM 和 native 通过数必须一致；Windows 跳过清单只含一个显式跳过示例和三个 Linux 专项。按影响加跑本页专项门禁。脚本不改 Git 状态；运行时对象由构建脚本重建，提交前须核对差异。通过不代表跨平台、外部库、引擎或发布验收。
+默认重建运行时与 CLI，检查工作区、Rust 测试（含所有目标和文档测试）、规格、Wang 格式以及严格 VM/native。稳定候选用 `wang test . --list --json` 核对 VM 串行、并行和 native 的相对路径及函数名，写入 `build/stability/cases-<id>/`。另查[输入鲁棒性](input-robustness.md)、生成用例、README、样例与串并行一致性。VM 和 native 通过数必须一致；Windows 跳过清单只含一个显式跳过示例和三个 Linux 专项。按影响加跑本页专项门禁。脚本不改 Git 状态；运行时对象由构建脚本重建，提交前须核对差异。通过不代表跨平台、外部库、引擎或发布验收。
 
 手动检查时，除上面各项外不要遗漏基础检查：
 
@@ -86,7 +86,7 @@ cargo test
 - **多项目工作区已可用**：根目录 `wang.project.toml` 的 `[workspace] members = ["apps/*", "libs/foo"]`（支持单段 `*` 通配、相对路径）会递归发现嵌套 Wang 项目（每个含 `wang.toml`）；`wang check --all` / `wang build --all` / `wang test --all` 逐个成员执行，打印 `member <name> (<rel>) ... ok|failed` 与 `workspace: N member(s), X ok, Y failed`，任一失败退出码非 0。没有 `wang.project.toml` 时行为与单包完全一致。规格 `openspec/specs/task-runner/spec.md`，文档 `docs/project.md`。`run` / `pprof` / `analysis` / `build-bin` / `build-lib` 暂不支持 `--all`，不得写成已支持。
 - **构建生命周期钩子已可用**：`wang.toml` 的 `[build] before/after/on_fail` 指向 `.wang` 文件，由解释器执行（不塞外部 shell 命令）；before 失败即中止并透传退出码，on_fail 失败不覆盖原始错误。挂载点：build（含 native）/ test / build-bin / build-lib，`check` 不挂钩子。
 - **`wang new --template plugin`** 生成可运行插件工程（含 `wang.project.toml`、`wang.toml`、`src/`、`scripts/`、`tests/*.test.wang`），生成后 `wang run` 与 `wang test` 直接可用。
-- **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。仍为 `[planned]` 的边界：嵌套 struct 新字段零值为 `Void`、`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态。规格 `openspec/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
+- **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。class 新增嵌套字段按声明递归构造，紧凑 struct 不在热更槽位内。仍为 `[planned]` 的边界：`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态。规格 `openspec/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
 
 - **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
 

@@ -19,6 +19,7 @@ use wang_core::Vm;
 mod bundle;
 mod inspect;
 mod native_test;
+mod test_list;
 mod retention;
 mod script;
 
@@ -230,6 +231,12 @@ enum Command {
         /// List group paths without executing any tests or lifecycle hooks.
         #[arg(long, conflicts_with_all = ["filter", "strict"])]
         list_groups: bool,
+        /// List checked test functions as JSON, without hooks or execution.
+        #[arg(long, conflicts_with_all = ["list_groups", "strict", "quiet", "verbose", "all", "native", "jobs"])]
+        list: bool,
+        /// Compact output for --list.
+        #[arg(long, requires = "list")]
+        json: bool,
         /// Reject empty runs and unsupported native files.
         #[arg(long)]
         strict: bool,
@@ -453,9 +460,13 @@ fn main() {
             top,
             json,
         } => cmd_analysis(&path, serve, &addr, idle_timeout, top, json),
+        Command::Test { path, filter, group, profile, list: true, json, .. } => {
+            test_list::query(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);
+            Ok(())
+        }
         Command::Test {
             path, filter, jobs, verbose, all, native, profile,
-            group, list_groups, strict, quiet,
+            group, list_groups, strict, quiet, ..
         } => cmd_test(
             &path, filter.as_deref(), jobs, verbose, all, native, list_groups,
             wang_core::testing::TestOptions {

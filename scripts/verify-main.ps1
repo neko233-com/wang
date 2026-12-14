@@ -49,24 +49,115 @@ function Initialize-LocalTools {
     $env:INCLUDE = "$vc\include;$inc\ucrt;$inc\um;$inc\shared;$inc\winrt"
 }
 
+# VM reports path::name and a duration. Native -v reports bare names within
+# file boundaries. Never deduplicate ambiguous labels or compare totals alone.
+function Save-CaseManifest([string[]]$Lines, [int]$Passed, [int]$FileCount, [switch]$Native) {
+    $mode = if ($Native) { 'native' } elseif ($Serial) { 'vm-serial' } else { 'vm' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $ok = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $skips = [Collections.Generic.List[string]]::new()
+    $current = ''
+    $remaining = 0
+    foreach ($line in $Lines) {
+        if ($line -cmatch '^== (.+) ==$') {
+            if ($remaining -ne 0) { throw "Incomplete $mode file: $current" }
+            $path = [IO.Path]::GetFullPath($Matches[1], $caseRun.root)
+            $current = [IO.Path]::GetRelativePath($caseRun.root, $path).Replace('\','/')
+            if (!$caseRun.groups.Contains($current) -or !$files.Add($current)) {
+                throw "Unexpected or duplicate $mode test file: $current"
+            }
+            $remaining = -1
+            continue
+        }
+        if ($Native) {
+            if (!($line -cmatch '^test ([^:\s]+) \.\.\. ok$')) { continue }
+            $id = $current + '::' + $Matches[1]
+            $skipped = $false
+            # Native only emits headings for files with runnable tests.
+            $remaining = 0
+        } else {
+            if ($remaining -eq -1) {
+                if ($line -ceq "no tests in $current") {
+                    $remaining = 0
+                } elseif ($line -cmatch '^running ([1-9]\d*) test\(s\) with \d+ thread\(s\)$') {
+                    $remaining = [int]$Matches[1]
+                } else {
+                    throw "Missing VM file count for $current"
+                }
+                continue
+            }
+            if (!($line -cmatch '^test (.+\.test\.wang)::([^:\s]+) \.\.\. (ok \(\d+ ms\)|skipped)$')) { continue }
+            if (![string]::Equals($Matches[1], $current, [StringComparison]::Ordinal)) {
+                throw "VM label outside its file: $line (expected $current)"
+            }
+            $id = $current + '::' + $Matches[2]
+            $skipped = $Matches[3] -ceq 'skipped'
+            if ($remaining -le 0) { throw "Excess VM result: $id" }
+            $remaining--
+        }
+        if (!$current -or !$seen.Add($id)) { throw "Missing file or duplicate $mode case: $id" }
+        if ($skipped) { $skips.Add($id) } else { [void]$ok.Add($id) }
+    }
+    if ($remaining -ne 0) { throw "Incomplete $mode file: $current" }
+    [string[]]$ordered = @($ok)
+    [Array]::Sort($ordered, [StringComparer]::Ordinal)
+    [IO.File]::WriteAllLines("$($caseRun.dir)/$mode.txt", $ordered)
+    if ($ok.Count -ne $Passed -or $files.Count -ne $FileCount) {
+        throw "Incomplete $mode manifest: $($ok.Count)/$Passed passed, $($files.Count)/$FileCount files"
+    }
+    if (!$Native) {
+        if (!$ok.SetEquals($caseRun.expected) -or !$caseRun.expectedSkips.SetEquals($skips)) {
+            throw "$mode results differ from checked discovery (wang-tests/1)"
+        }
+        $skips.Sort([StringComparer]::Ordinal)
+        [IO.File]::WriteAllLines("$($caseRun.dir)/skipped.txt", $skips.ToArray())
+        if ($skips.Count -ne $counts.skipped) { throw 'Incomplete VM skip manifest' }
+        $caseRun.vm = $ok
+        return
+    }
+    if (!$ok.SetEquals($caseRun.vm)) {
+        $missing = $caseRun.vm | Where-Object { !$ok.Contains($_) } | Select-Object -First 5
+        $extra = $ok | Where-Object { !$caseRun.vm.Contains($_) } | Select-Object -First 5
+        throw "VM/native case mismatch. Missing native: $missing; unexpected native: $extra"
+    }
+    $metadata = [ordered]@{
+        format = 'wang-strict-cases/1'
+        utc = [DateTime]::UtcNow.ToString('o')
+        cli_sha256 = (Get-FileHash -LiteralPath $cli).Hash
+        jobs = $Jobs
+        discovered_files = $caseRun.groups.Count
+        native_files = $files.Count
+        passed_per_backend = $ok.Count
+        vm_skipped = $counts.skipped
+        serial_sha256 = (Get-FileHash -LiteralPath "$($caseRun.dir)/vm-serial.txt").Hash
+        manifest_sha256 = (Get-FileHash -LiteralPath "$($caseRun.dir)/vm.txt").Hash
+    }
+    $metadata | ConvertTo-Json | Set-Content -LiteralPath "$($caseRun.dir)/metadata.json" -Encoding utf8
+    Write-Host "Matched $($ok.Count) VM/native case identities in $($files.Count) runnable files."
+}
+
 $counts = @{}
-function Suite([switch]$Native) {
+function Suite([switch]$Native, [switch]$Serial) {
+    if ($Serial) { $Jobs = 1 }
     $options = @('test', '.', '--strict', '-j', $Jobs)
     $pattern = '^result: ([1-9]\d*) passed, (\d+) skipped, 0 failed, (\d+) total$'
     if ($Native) {
-        $options += '--native', '-q'
-        $pattern = '^native: ([1-9]\d*) passed, 0 failed, 0 unsupported, [1-9]\d* file\(s\)$'
+        $options += '--native'
+        $options += ($Stable ? '-v' : '-q')
+        $pattern = '^native: ([1-9]\d*) passed, 0 failed, 0 unsupported, ([1-9]\d*) file\(s\)$'
     }
     # Keep stdout diagnostics even if a strict test exits non-zero.
     $PSNativeCommandUseErrorActionPreference = $false
     $output = @(& $cli @options)
-    $output -cnotmatch '^(== |test .* \.\.\. ok \()' | Out-Host
+    $output -cnotmatch '^(== |test .* \.\.\. ok(?: \(\d+ ms\))?$)' | Out-Host
     if ($LASTEXITCODE) { throw "Strict tests failed ($LASTEXITCODE): $options" }
     $summary = @($output -cmatch $pattern)
     if ($summary.Count -ne 1) { throw "Missing or invalid strict test summary: $options" }
     $fields = [regex]::Match($summary[0], $pattern).Groups
     $passed = [int]$fields[1].Value
     if ($Native) {
+        if ($Stable) { Save-CaseManifest $output $passed ([int]$fields[2].Value) -Native }
         if ($counts.vm -ne $passed) { throw 'VM/native pass counts differ' }
     } else {
         $counts.vm = $passed
@@ -82,6 +173,10 @@ function Suite([switch]$Native) {
         $skipped = @($output -cmatch '^test .* \.\.\. skipped$' -creplace '^test | \.\.\. skipped$', '')
         if ($skipped.Count -ne [int]$fields[2].Value -or (Compare-Object $allowed $skipped -CaseSensitive)) {
             throw "Unexpected Windows skip list: $skipped"
+        }
+        if ($Stable) {
+            $counts.skipped = $skipped.Count
+            Save-CaseManifest $output $passed $caseRun.groups.Count
         }
     }
 }
@@ -103,9 +198,43 @@ try {
     Step 'Rust doctests' { cargo test --workspace --doc --locked --offline }
     Step 'OpenSpec' { openspec validate --all --strict --no-interactive }
     Step 'Wang format' { & $cli format . --check }
+    if ($Stable) {
+        $caseRun = @{
+            root = $PWD.Path
+            dir = [IO.Directory]::CreateDirectory("$PWD/build/stability/cases-$([guid]::NewGuid().ToString('N'))").FullName
+            groups = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        }
+        Write-Host "Case manifests: $($caseRun.dir)"
+        foreach ($group in (& $cli test . --list-groups)) {
+            if (!$caseRun.groups.Add("$group.test.wang")) { throw "Duplicate group: $group" }
+        }
+    }
+    if ($Stable) {
+        Step 'Checked test discovery' {
+            $manifest = "$($caseRun.dir)/discovery.json"
+            & $cli test . --list --json > $manifest
+            $doc = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            if (!$doc.ok -or $doc.format -cne 'wang-tests/1' -or $doc.files -ne $caseRun.groups.Count -or
+                $doc.total -ne $doc.tests.Count -or $doc.excluded.Count) {
+                throw "Invalid discovery or excluded signatures: $manifest"
+            }
+            $caseRun.expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $caseRun.expectedSkips = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($item in $doc.tests) {
+                $id = $item.file + '::' + $item.function
+                $set = if ($item.skip_reason) { ,$caseRun.expectedSkips } else { ,$caseRun.expected }
+                if (!$set.Add($id)) { throw "Duplicate test in discovery: $id" }
+            }
+            if ($caseRun.expected.Count -ne $doc.runnable -or $caseRun.expectedSkips.Count -ne $doc.skipped) {
+                throw "Inconsistent discovery: $manifest"
+            }
+        }
+        Step 'VM serial' { Suite -Serial }
+    }
     Step 'VM strict' { Suite }
     Step 'Native strict' { Suite -Native }
     if ($Stable) {
+        Step 'Input robustness' { pwsh -NoProfile -File scripts/verify-input-robustness.ps1 }
         Step 'Builtin fixtures' { pwsh -NoProfile -File scripts/generate-builtin-tests.ps1 -Check }
         Step 'README' { pwsh -NoProfile -File scripts/check-readmes.ps1 -Wang $cli }
         Step 'VM/native samples' { pwsh -NoProfile -File scripts/verify-aot.ps1 -Wang $cli }

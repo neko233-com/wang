@@ -15,3 +15,10 @@
 #### Scenario: Invalid evidence
 - **WHEN** 子命令失败、严格套件结果缺失、零通过、出现失败、意外跳过、VM/native 通过数不同或 native 报 unsupported
 - **THEN** 脚本以非零退出，不把旧二进制或历史结果当作成功，保留诊断供本地修复。
+
+### Requirement: Stable test identities
+稳定候选 MUST 核对公开发现清单与仓库 VM 串行、VM 并行和 native 逐项身份，以规范化相对文件路径和测试函数名为键。测试数相同不是充分证据。
+
+#### Scenario: Missing or substituted execution
+- **WHEN** 同数不同名、重复、遗漏、未解释跳过或不合法签名出现
+- **THEN** 验收失败；成功时保存 CLI 摘要、发现清单和各模式可比较的清单，不能把跳过算作运行。

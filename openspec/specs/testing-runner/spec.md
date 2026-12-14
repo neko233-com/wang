@@ -24,6 +24,17 @@
 
 ## Requirements
 
+### Requirement: R9-list-tests — Checked discovery without execution
+调用 `wang test [PATH] [FILTER] --list [--json]` 时 MUST 使用 R2 的正式检查结果和目录发现，输出单份 `wang-tests/1` JSON；默认缩进，`--json` 紧凑。不得运行钩子、全局初始化、入口或测试。允许 `--profile`、`--group`，拒绝与 `--all`、`--native`、`--list-groups`、`--strict`、显式 jobs、quiet 或 verbose 组合；test 子命令的 `--json` 必须与 `--list` 共用。
+
+#### Scenario: 带跳过和过滤的清单
+- **WHEN** 在目录或单文件列举用例
+- **THEN** 按发现路径、函数名、项目内模块号确定排序，tests 给出相对文件路径、组、函数、模块号、平台与跳过原因；无参约束等导致的排除另列 excluded，不计入总数。单文件用文件名，无匹配可返回空成功。
+
+#### Scenario: 失败不得伪装成部分成功
+- **WHEN** 未知组、未知 profile、非法平台注解或任一文件未通过检查
+- **THEN** 非零退出且 stdout 仅含 ok=false、diagnostics 和空清单；参数拼写或互斥错误由 CLI 解析器拒绝。
+
 ### Requirement: R1-cli-wiring — `wang test` 命令接线与参数 [implemented]（2026-12-06 21:21 构建实测）
 
 `wang test [PATH] [FILTER] [-j JOBS] [-v]` MUST 解析为：`PATH` 默认为当前目录；`FILTER` 为可选子串；`-j/--jobs` 并行工作线程数默认 4；`-v/--verbose` 同时打印通过测试的捕获输出。

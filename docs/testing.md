@@ -1,5 +1,21 @@
 # Wang 测试运行器
 
+## 只读测试清单
+
+```powershell
+wang test . --list --json
+wang test tests/conformance codec_sha256_050 --group codec --list --json
+wang test examples/tests.test.wang --list
+```
+
+`--list` 逐文件加载并做正式语义检查，然后复用 VM 的反射发现规则。不会实例化 VM、执行全局初始化、入口、钩子或测试。默认输出缩进 JSON，`--json` 改为单行。不同于仅枚举文件的 `--list-groups`，本命令可检查测试函数签名、过滤函数名、读取 `--profile` 并解释预期跳过；不验证实际运行或 native 支持。
+
+- `wang-tests/1`：`ok` 为是否成功；`host` 是当前平台。成功时 `files` 为选中文件数，`total = runnable + skipped`，允许零用例。失败时退出非零，`diagnostics` 提供错误，不返回半份结果。
+- `tests[]` 按文件发现顺序、函数名和模块号排序。`file` 是相对 PATH 的入口文件路径（单文件为文件名），`group` 是叶组，`function` 是函数名，`module` 只在当前文件的检查图内有效。不同测试文件中的同名函数不会合并。`platform` 为要求的宿主或 null；`skip_reason` 取 null、`platform`、`skip` 或 `ignore`，平台不匹配优先。普通有参、无函数体用例按运行器行为单列到 `excluded[]`（含 `reason`），不计入总数。
+- 不能与 `--list-groups`、`--all`、`--native`、`--strict`、`-j`、`-q`、`-v` 共用。单独 `wang test --json` 或其他参数冲突由 CLI 解析器拒绝，不输出查询文档。回归：`cargo test -p wang-cli --test test_list`。
+
+## 执行与分组
+
 系统专用的 `@test` 函数可附一个 `@platform("windows")`、`@platform("linux")` 或 `@platform("macos")`。匹配的是执行测试的宿主，不是编译目标。文件仍要通过检查；不匹配时 VM 报告 skipped，native 不生成测试入口。拼写错误、重复标注和 `--strict` 下零执行均返回非零。示例见 `crates/wang-core/stdlib/tests/ptr_call.test.wang`：只有调用 kernel32 的用例限于 Windows。
 
 每个文件是一个叶组，目录是父组，每个无参 `@test fn` 是一条独立用例。例如在 `tests/conformance` 下，`codec` 包括 `codec/sha1` 和 `codec/sha256` 等子组；后者对应 `codec/sha256.test.wang`。不需要额外注册。父组按路径段匹配，`math` 不匹配 `math2`。
