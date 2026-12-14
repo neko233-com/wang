@@ -129,6 +129,11 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S44** [寄存器 VM 的有符号区间循环](openspec/changes/execute-checked-register-ranges/verification.md)：验证受控回边和所有入边的初始化，实测局部赋值、嵌套 break／continue 和提前返回；Windows 源码、归档与 PE 精确一致。while、无符号区间和 Task 仍不在该路径。
 
+- [x] **S45** [源码监听检查复用](openspec/changes/checked-source-watch-session/verification.md)：重新验证来源、锁文件和权限后，等价输入复用同一已检查生成；7 模块的本机调试样例，9 次未选配置修改跳过检查。不是长期磁盘缓存或整体 p95 门槛。
+- [x] **S46** [具体类的反射字段写入](openspec/changes/check-literal-reflected-field-writes/verification.md)：字面量字段名按实际声明校验类型、宽度和只读权限，输入只求值一次；不存在的字段不修改对象。不是动态反射或未知接收者的保证。
+- [x] **S47** [寄存器 VM 的 while](openspec/changes/execute-checked-register-while/verification.md)：布尔条件每轮重新求值，验证器证明条件支配和寄存器初始化；Windows 源码与归档各观察到 16 次寄存器调用，输出与真实 PE 一致。
+- [x] **S48** [严格有符号十进制](openspec/changes/parse-checked-signed-decimal/verification.md)：32／64 位按各自边界严格解析，支持定义的 Unicode 首尾空白；VM ／默认 PE 对 68 组无效对照均拒绝，不改变浮点解析。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
