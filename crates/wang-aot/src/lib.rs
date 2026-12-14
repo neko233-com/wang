@@ -39,6 +39,8 @@ use wang_core::types::Type;
 
 mod linker;
 mod runtime_cache;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
+mod musl_test_runtime;
 mod logging;
 mod patterns;
 mod pointer;
@@ -5289,6 +5291,7 @@ pub fn build_bin_with_plan(
         cross,
         host.is_some(),
         &thunks,
+        None,
     )?;
     if timing { eprintln!("[timing] link={:?}", td.elapsed()); }
     let linked_bytes = fs::metadata(&exe_path)
@@ -5359,6 +5362,26 @@ pub fn build_test_bin(build: &Build, out_dir: &Path) -> Result<PathBuf, AotError
 
 /// Only selected roots and their transitive callees enter the test binary.
 pub fn build_selected_tests(build: &Build, out_dir: &Path, filter: Option<&str>) -> Result<PathBuf, AotError> {
+    build_selected_tests_impl(build, out_dir, filter, None)
+}
+
+/// One process-owned runtime scope for a parallel native test command.
+/// Only the x64 musl hosted lane can prepare shared C objects.
+#[derive(Default)]
+pub struct NativeTestRuntime {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
+    musl: musl_test_runtime::Session,
+}
+
+pub fn build_selected_tests_with_runtime(
+    build: &Build, out_dir: &Path, filter: Option<&str>, runtime: &NativeTestRuntime,
+) -> Result<PathBuf, AotError> {
+    build_selected_tests_impl(build, out_dir, filter, Some(runtime))
+}
+
+fn build_selected_tests_impl(
+    build: &Build, out_dir: &Path, filter: Option<&str>, runtime: Option<&NativeTestRuntime>,
+) -> Result<PathBuf, AotError> {
     let entries = select_tests(&build.program, filter).map_err(AotError::config)?;
     if entries.is_empty() {
         return Err(AotError::config("no eligible `@test` functions found"));
@@ -5393,6 +5416,7 @@ pub fn build_selected_tests(build: &Build, out_dir: &Path, filter: Option<&str>)
         false,
         false,
         &thunks,
+        runtime,
     )?;
     Ok(exe_path)
 }
@@ -5422,6 +5446,7 @@ fn link(
     cross: bool,
     appended_host: bool,
     thunks: &str,
+    _test_runtime: Option<&NativeTestRuntime>,
 ) -> Result<Option<PeRuntimeSections>, AotError> {
     let debug_cc = std::env::var("WANG_AOT_CC").is_ok();
     let self_link_ok = !debug_cc
@@ -5431,18 +5456,17 @@ fn link(
     if self_link_ok {
         return linker::self_link(obj, exe, target);
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
+    if !cross && !plugins && !appended_host && thunks.trim().is_empty() {
+        if let Some((runtime, types)) = _test_runtime.and_then(|session| session.musl.objects(target)) {
+            link_hosted_posix(obj, exe, runtime, types, target)?;
+            return check_linked_executable(exe);
+        }
+    }
     let cache = dir.join(".wang-aot");
     fs::create_dir_all(&cache)
         .map_err(|e| AotError::config(format!("cannot create AOT cache {}: {}", cache.display(), e)))?;
-    let mut source = RUNTIME_C.to_owned();
-    if target.operating_system != OperatingSystem::Windows {
-        source.push('\n');
-        source.push_str(include_str!("log_runtime.c"));
-    }
-    if !thunks.trim().is_empty() {
-        source.push('\n');
-        source.push_str(thunks);
-    }
+    let source = hosted_runtime_source(target, thunks);
     let mut hasher = DefaultHasher::new();
     runtime_c_flags(target).hash(&mut hasher);
     target.to_string().hash(&mut hasher);
@@ -5476,18 +5500,7 @@ fn link(
      * self-linker merges multiple objects. */
     // Installed CLIs have no source tree: inline the runtime fragments and
     // invalidate old object files when any fragment or target changes.
-    let source = RUNTIME_TYPES_C
-        .replace("#include \"posix_sync.inc\"", include_str!("posix_sync.inc"))
-        .replace("#include \"posix_os.inc\"", include_str!("posix_os.inc"))
-        .replace("#include \"posix_fs.inc\"", include_str!("posix_fs.inc"))
-        .replace("#include \"posix_exec.inc\"", include_str!("posix_exec.inc"))
-        .replace("#include \"posix_net.inc\"", include_str!("posix_net.inc"))
-        .replace("#include \"posix_server.inc\"", include_str!("posix_server.inc"))
-        .replace("#include \"json_parse.inc\"", include_str!("json_parse.inc"))
-        .replace("#include \"bytes_runtime.inc\"", include_str!("bytes_runtime.inc"))
-        .replace("#include \"compress_runtime.inc\"", include_str!("compress_runtime.inc"))
-        .replace("#include \"ownership_runtime.inc\"", include_str!("ownership_runtime.inc"))
-        .replace("#include \"server_runtime.inc\"", include_str!("server_runtime.inc"));
+    let source = hosted_runtime_types();
     let mut hash = DefaultHasher::new();
     source.hash(&mut hash);
     runtime_c_flags(target).hash(&mut hash);
@@ -5540,31 +5553,12 @@ fn link(
         }
 
         #[cfg(not(windows))]
-        {
-            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-            let mut command = Command::new(&cc);
-            command
-                .arg("-O2")
-                .arg("-DNDEBUG")
-                .arg(obj)
-                .arg(&runtime_obj)
-                .arg(&rt_types_obj)
-                .arg("-o")
-                .arg(exe);
-            if cfg!(target_os = "linux") {
-                linux_link_flags(&mut command, target);
-            }
-            let output = command
-                .output()
-                .map_err(|e| spawn_error(&cc, &e, "C linker", Some(host_cc_suggestion(&cc))))?;
-            if !output.status.success() {
-                return Err(AotError::toolchain_failure(format!(
-                    "AOT link failed:\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                )));
-            }
-        }
+        link_hosted_posix(obj, exe, &runtime_obj, &rt_types_obj, target)?;
     }
+    check_linked_executable(exe)
+}
+
+fn check_linked_executable(exe: &Path) -> Result<Option<PeRuntimeSections>, AotError> {
     if !exe.is_file() {
         return Err(AotError::toolchain_failure(format!(
             "AOT link produced no executable at {}",
@@ -5572,6 +5566,58 @@ fn link(
         )));
     }
     Ok(None)
+}
+
+fn hosted_runtime_source(target: &Triple, thunks: &str) -> String {
+    let mut source = RUNTIME_C.to_owned();
+    if target.operating_system != OperatingSystem::Windows {
+        source.push('\n');
+        source.push_str(include_str!("log_runtime.c"));
+    }
+    if !thunks.trim().is_empty() {
+        source.push('\n');
+        source.push_str(thunks);
+    }
+    source
+}
+
+fn hosted_runtime_types() -> String {
+    RUNTIME_TYPES_C
+        .replace("#include \"posix_sync.inc\"", include_str!("posix_sync.inc"))
+        .replace("#include \"posix_os.inc\"", include_str!("posix_os.inc"))
+        .replace("#include \"posix_fs.inc\"", include_str!("posix_fs.inc"))
+        .replace("#include \"posix_exec.inc\"", include_str!("posix_exec.inc"))
+        .replace("#include \"posix_net.inc\"", include_str!("posix_net.inc"))
+        .replace("#include \"posix_server.inc\"", include_str!("posix_server.inc"))
+        .replace("#include \"json_parse.inc\"", include_str!("json_parse.inc"))
+        .replace("#include \"bytes_runtime.inc\"", include_str!("bytes_runtime.inc"))
+        .replace("#include \"compress_runtime.inc\"", include_str!("compress_runtime.inc"))
+        .replace("#include \"ownership_runtime.inc\"", include_str!("ownership_runtime.inc"))
+        .replace("#include \"server_runtime.inc\"", include_str!("server_runtime.inc"))
+}
+
+#[cfg(not(windows))]
+const HOSTED_C_OPTIONS: &[&str] = &["-O2", "-DNDEBUG"];
+
+#[cfg(not(windows))]
+fn link_hosted_posix(
+    obj: &Path, exe: &Path, runtime: &Path, types: &Path, target: &Triple,
+) -> Result<(), AotError> {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let mut command = Command::new(&cc);
+    command.args(HOSTED_C_OPTIONS).arg(obj).arg(runtime).arg(types).arg("-o").arg(exe);
+    if cfg!(target_os = "linux") {
+        linux_link_flags(&mut command, target);
+    }
+    let output = command.output()
+        .map_err(|e| spawn_error(&cc, &e, "C linker", Some(host_cc_suggestion(&cc))))?;
+    if !output.status.success() {
+        return Err(AotError::toolchain_failure(format!(
+            "AOT link failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(())
 }
 
 // Keep platform-specific helpers out of unrelated hosted programs. The flags
@@ -5732,7 +5778,7 @@ fn compile_c(
     {
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let mut command = Command::new(&cc);
-        command.arg("-O2").arg("-DNDEBUG").args(runtime_c_flags(target));
+        command.args(HOSTED_C_OPTIONS).args(runtime_c_flags(target));
         for define in defines {
             command.arg(format!("-D{}", define));
         }

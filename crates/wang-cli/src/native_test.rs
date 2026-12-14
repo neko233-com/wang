@@ -65,6 +65,7 @@ fn run_file(
     filter: Option<&str>,
     verbose: bool,
     options: TestOptions<'_>,
+    runtime: &wang_aot::NativeTestRuntime,
 ) -> Result<Report, String> {
     let build = testing::build_test(file, options.profile)?;
     let entries = wang_aot::select_tests(&build.program, filter)?;
@@ -76,7 +77,7 @@ fn run_file(
         attempted: 1,
         ..Report::default()
     };
-    let exe = match wang_aot::build_selected_tests(&build, &dir, filter) {
+    let exe = match wang_aot::build_selected_tests_with_runtime(&build, &dir, filter, runtime) {
         Ok(exe) => exe,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -136,8 +137,9 @@ pub fn run(
         println!("no *.test.wang files found");
         return Ok(());
     }
+    let runtime = wang_aot::NativeTestRuntime::default();
     let results = testing::parallel_files(&files, jobs, |file| {
-        run_file(file, filter, verbose, options)
+        run_file(file, filter, verbose, options, &runtime)
     })?;
     let (mut passed, mut failed, mut unsupported, mut attempted) = (0, 0, 0, 0);
     for (index, result) in results {
