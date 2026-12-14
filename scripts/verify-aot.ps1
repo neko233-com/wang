@@ -16,13 +16,21 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'typed-operators.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
+$samples = 'typed-operators.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible'
 foreach ($name in $samples) {
-    $file = if ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
+    $file = if ($name -eq 'scoped-fallible') {
+        "$root/crates/wang-cli/tests/support/fallible_panic.wang"
+    } elseif ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
     Snapshot "$out/vm" $cli @('run',$file)
-    & $cli build $file -o "$out/bin" >"$out/compile.log"
+    $build = @('build', $file, '-o', "$out/bin")
+    if ($name -eq 'scoped-fallible') { $build += '--no-plugins' }
+    & $cli @build >"$out/compile.log"
     if ($LASTEXITCODE) { throw "Compilation failed: $file" }
+    if ($name -eq 'scoped-fallible') {
+        $pack = Get-Content -LiteralPath "$out/bin/wang.pack.json" -Raw | ConvertFrom-Json
+        if ($pack.target -cne 'bin-aot') { throw 'Fallible task sample did not produce strict native output' }
+    }
     $exe = if ($IsWindows) {
         Get-ChildItem -LiteralPath "$out/bin" -Filter '*.exe' -File
     } else {
@@ -47,6 +55,13 @@ foreach ($name in $samples) {
         } elseif ($name -eq 'logging') {
             if ((Lines $a) -cne (Lines $b)) { throw "Logging mismatch: $channel" }
         } elseif ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) { throw "Mismatch: $name/$channel ($out)" }
+    }
+    if ($name -eq 'scoped-fallible') {
+        $stdout = 'before-panic','false','true','false','true','main-survived'
+        $stderr = 'wang: task panic: scoped-ä-失败'
+        if ((Lines "$out/vm/stdout") -cne ($stdout -join [char]10) -or (Lines "$out/vm/stderr") -cne $stderr) {
+            throw "Fallible task outcome changed or execution continued after Panic ($out)"
+        }
     }
     if ($name -eq 'particle_replay') {
         $frames = [IO.File]::ReadAllLines("$out/vm/stdout")
