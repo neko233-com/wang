@@ -47,7 +47,12 @@ struct ChannelState {
 struct ChannelSlot {
     state: Mutex<ChannelState>,
     ready: Condvar,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    observed_wait: AtomicBool,
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod root_quiescence;
 
 fn channel_table() -> &'static Mutex<HashMap<i64, Arc<ChannelSlot>>> {
     static TABLE: OnceLock<Mutex<HashMap<i64, Arc<ChannelSlot>>>> = OnceLock::new();
@@ -102,7 +107,7 @@ fn handle_object(name: &str, id: i64, capacity: i64) -> Value {
     })
 }
 
-fn wake_channel_waiters() {
+pub(crate) fn wake_channel_waiters() {
     let (lock, cv) = channel_waker();
     let mut version = lock.lock().expect("channel waker poisoned");
     *version = version.wrapping_add(1);
@@ -153,6 +158,8 @@ fn channel_send_value<H: Host>(
         if vm.is_cancelled() {
             return Err(err(module, span, "coroutine cancelled"));
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        slot.observed_wait.store(true, Ordering::SeqCst);
         let (next, _) = slot
             .ready
             .wait_timeout(state, std::time::Duration::from_millis(5))
@@ -227,6 +234,8 @@ fn channel_recv_value<H: Host>(
         #[cfg(not(target_arch = "wasm32"))]
         {
             let state = slot.state.lock().expect("channel poisoned");
+            #[cfg(test)]
+            slot.observed_wait.store(true, Ordering::SeqCst);
             let _ = slot
                 .ready
                 .wait_timeout(state, std::time::Duration::from_millis(5))
@@ -317,6 +326,13 @@ pub(crate) struct TaskCancellation {
 }
 
 impl TaskCancellation {
+    /// Set only the job's own cooperative bit, never a shared token or a
+    /// dependency. The invocation pulses waiters after releasing its gate.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn request_root_cancel(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         let mut node = Some(self);
         while let Some(task) = node {
@@ -884,6 +900,8 @@ fn channel_create(capacity: i64) -> Value {
             closed: false,
         }),
         ready: Condvar::new(),
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        observed_wait: AtomicBool::new(false),
     });
     channel_table()
         .lock()
