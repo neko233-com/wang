@@ -33,5 +33,17 @@ int main(void) {
     assert(wang_bytes_op(12, owner_ptr, -1, 4, view_ptr) == 0);
     assert(wang_bytes_op(12, owner_ptr, 2, INT64_MAX, view_ptr) == 0);
     assert(failures == 2 && allocations == 0);
+
+    const int64_t some_u8 = 1 << 8;
+    marker[0] = 0;
+    ((unsigned char *)marker)[1] = 255;
+    assert(wang_bytes_op(13, owner_ptr, 0, some_u8, 0) == some_u8);
+    assert(wang_bytes_op(13, owner_ptr, 1, some_u8, 0) == (some_u8 | 255));
+    assert(wang_bytes_op(13, owner_ptr, INT64_MIN, some_u8, 0) == 0);
+    assert(wang_bytes_op(13, owner_ptr, INT64_MAX, some_u8, 0) == 0);
+    assert(wang_bytes_op(13, owner_ptr, 4, some_u8, 0) == 0);
+    TWangStr empty = { NULL, 0, 0 };
+    assert(wang_bytes_op(13, (intptr_t)&empty, 0, some_u8, 0) == 0);
+    assert(failures == 2 && allocations == 0);
     return 0;
 }

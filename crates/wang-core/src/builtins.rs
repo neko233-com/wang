@@ -2207,6 +2207,25 @@ pub fn call_builtin<H: Host>(
             let n = n.max(0) as usize;
             Ok(Value::bytes(vec![0u8; n]))
         }
+        "Bytes.TryGetOption" => {
+            use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
+            use crate::value::InlineSumValue;
+
+            let Value::Bytes(data) = arg(&args, 0, module, span)? else {
+                return Err(err(module, span, "Bytes.TryGetOption expects a byte[] buffer"));
+            };
+            let index = as_i64(&arg(&args, 1, module, span)?, module, span)?;
+            let byte = usize::try_from(index)
+                .ok()
+                .and_then(|index| data.borrow().get(index).copied());
+            let payload = byte.map(|byte| Value::UInt(u64::from(byte)));
+            let variant = if byte.is_some() { InlineVariant::Some } else { InlineVariant::None };
+            let layout = InlineSum::Option(SumPayload::Unsigned(SumWidth::W8));
+            Ok(Value::InlineSum(
+                InlineSumValue::new(layout, variant, payload.as_ref())
+                    .expect("a checked optional byte has the uint8 layout"),
+            ))
+        }
         "Bytes.FromString" => {
             let text = as_str(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::bytes(text.into_bytes()))

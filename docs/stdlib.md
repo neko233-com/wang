@@ -611,6 +611,7 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `Bytes.FromString(s)` | `s: string` | `byte[]` | 拷贝字符串为字节序列 |
 | `b.len()` | — | `int32` | 字节数 |
 | `b[i]` / `b.get(i)` | `i: int32` | `int32` | 读字节（`0..=255`）；越界报错 |
+| `Bytes.TryGetOption(b, i)` | `b: bytes, i: int64` | `Option<uint8>` | 一次受检原始字节读取；越界为 `None`，零字节为 `Some(0)`；按 `Bytes` 模块裁剪 |
 | `b[i] = v` / `b.set(i, v)` | `i: int32`, `v: int32` | `void` | 写字节；越界报错 |
 | `b.slice(a, b)` | `a: int32`, `b: int32` | `byte[]` | 左闭右开拷贝切片；越界报错 |
 | `b.view()` | — | `memview` | 整缓冲零拷贝视图 |

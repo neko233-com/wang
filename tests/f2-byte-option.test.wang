@@ -1,0 +1,57 @@
+var lookup_trace: int32 = 0;
+
+fn decode_lookup(value: Option<uint8>) -> int32 {
+    return match (value) {
+        Option.None() => -1,
+        Option.Some(found) => found as int32,
+    };
+}
+
+fn note_buffer(data: bytes) -> bytes {
+    lookup_trace = lookup_trace * 10 + 1;
+    return data;
+}
+
+fn note_index(data: bytes) -> int64 {
+    lookup_trace = lookup_trace * 10 + 2;
+    data.Set(0, 42);
+    return 0;
+}
+
+@test
+fn optional_read_distinguishes_zero_and_full_width_from_absence() {
+    let data = Bytes.New(2);
+    data.Set(1, 255);
+    let zero: Option<uint8> = Option.Some(0);
+    let full: Option<uint8> = Option.Some(255);
+    let absent: Option<uint8> = Option.None();
+    Assert(Bytes.TryGetOption(data, 0) == zero);
+    Assert(Bytes.TryGetOption(data, 1) == full);
+    Assert(Bytes.TryGetOption(data, -1) == absent);
+    Assert(Bytes.TryGetOption(data, 2) == absent);
+    Assert(Bytes.TryGetOption(b"", 0) == absent);
+    let maximum: int64 = 9223372036854775807;
+    let minimum: int64 = -maximum - 1;
+    AssertEq(decode_lookup(Bytes.TryGetOption(data, maximum)), -1);
+    AssertEq(decode_lookup(Bytes.TryGetOption(data, minimum)), -1);
+    AssertEq(data.Get(1), 255);
+}
+
+@test
+fn optional_read_evaluates_in_order_and_does_not_retain_the_buffer() {
+    lookup_trace = 0;
+    let data = b"A";
+    let result = Bytes.TryGetOption(note_buffer(data), note_index(data));
+    AssertEq(lookup_trace, 12);
+    AssertEq(decode_lookup(result), 42);
+    data.Set(0, 13);
+    AssertEq(decode_lookup(result), 42);
+    AssertEq(decode_lookup(Bytes.TryGetOption(data, 0)), 13);
+    AssertEq(data.Get(0), 13);
+}
+
+fn main() {
+    optional_read_distinguishes_zero_and_full_width_from_absence();
+    optional_read_evaluates_in_order_and_does_not_retain_the_buffer();
+    Io.Println("optional byte lookup passed");
+}

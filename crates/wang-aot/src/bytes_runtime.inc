@@ -79,6 +79,11 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         return (intptr_t)out;
     }
     case 9: return a; /* whole-buffer view */
+    /* A checked uint8 option uses zero for None and the compiler-provided
+     * Some tag above the byte lane. Bounds are tested before reading data. */
+    case 13:
+        if (b < 0 || (t_u64)b >= buf->len) return 0;
+        return c | (unsigned char)buf->data[b];
     default: BYTES_ERROR("unknown bytes operation");
     }
 }

@@ -3756,6 +3756,12 @@ impl Checker {
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
             "Bytes.WithReadWindow" => return Some(self.check_window(id, args, span)),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Bytes.TryGetOption" => simple(
+                self,
+                args,
+                &[Type::Bytes, Type::Int(IntTy::I64)],
+                InlineSum::Option(SumPayload::Unsigned(SumWidth::W8)).ty(),
+            ),
             "Crypto.HexDecodeBytes" => simple(self, args, &[Type::Str], Type::Bytes),
             "Crypto.HexEncode" => {
                 if args.len() != 1 {

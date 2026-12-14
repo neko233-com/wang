@@ -124,6 +124,54 @@ fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
 }
 
 #[test]
+fn optional_byte_lookup_matches_vm_archive_and_native() {
+    let project = AppScratch(scratch("optional-byte-read"));
+    let dir = &project.0;
+    std::fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/f2-byte-option.test.wang"),
+    ).unwrap();
+    let expected = b"optional byte lookup passed\n";
+    compare_vm_archive_native(dir, expected);
+
+    // A bytes literal is not a namespace dependency; the optional lookup
+    // itself must be enough for the pruning guard to reject it.
+    std::fs::write(
+        dir.join("only_lookup.wang"),
+        r#"fn main() { let result = Bytes.TryGetOption(b"a", 0); }"#,
+    ).unwrap();
+    let pruned = wang().current_dir(dir)
+        .args(["build-bin", "only_lookup.wang", "--no-plugins", "--prune=bytes", "-o", "pruned"])
+        .output().unwrap();
+    assert!(!pruned.status.success(), "{pruned:?}");
+    assert!(String::from_utf8_lossy(&pruned.stderr).contains("pruned"), "{pruned:?}");
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "main.wang", "--no-plugins", "-o", "default-pe"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pe = dir.join("default-pe/main.exe");
+        assert!(std::fs::read(&pe).unwrap().starts_with(b"MZ"));
+        let run = Command::new(pe).current_dir(dir).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+
+        std::fs::write(dir.join("strict.wang"), r#"fn main() { b"a".Get(1); }"#).unwrap();
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "strict.wang", "--no-plugins", "-o", "raw-get-pe"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pe = dir.join("raw-get-pe/strict.exe");
+        assert!(std::fs::read(&pe).unwrap().starts_with(b"MZ"));
+        let run = Command::new(pe).current_dir(dir).output().unwrap();
+        assert!(!run.status.success(), "{run:?}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains("index out of bounds"), "{run:?}");
+    }
+}
+
+#[test]
 fn scoped_read_window_matches_vm_archive_and_native() {
     let project = AppScratch(scratch("scoped-read-window"));
     let dir = &project.0;

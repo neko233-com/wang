@@ -56,6 +56,19 @@ Io.Println(b[1]);        // 98
 b[1] = 120;               // b -> axc
 ```
 
+### 可恢复的单字节读取
+
+`Bytes.TryGetOption(buffer: bytes, index: int64) -> Option<uint8>` 先求值缓冲区，再求值下标，各只执行一次。负下标、空缓冲区和超出边界都返回 `Option.None()`，有效下标返回 `Option.Some(value)`，包括零字节。它只观察原缓冲区中的一个字节，不生成副本、视图或保留缓冲区的返回值。VM 和 Cranelift 使用现有的内联标量 Option；不扩展到 `memview`、动态值或宿主 ABI。禁用或裁剪 `Bytes` 时不可调用。需要越界立即报错时继续用 `b.Get(i)` 或下标。
+
+~~~wang
+fn read_or_missing(buffer: bytes, index: int64) -> int32 {
+    return match (Bytes.TryGetOption(buffer, index)) {
+        Option.Some(found) => found as int32,
+        Option.None() => -1,
+    };
+}
+~~~
+
 ## 5. 拷贝边界
 
 | 操作 | 是否拷贝 | 说明 |

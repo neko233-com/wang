@@ -3015,6 +3015,19 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
+            CallTarget::Builtin("Bytes.TryGetOption") => {
+                self.require_builtin_module("Bytes", "Bytes.TryGetOption")?;
+                let layout = self.expr_type(call_expr.id)?.direct_inline_sum()
+                    .ok_or("AOT missing checked optional byte layout")?;
+                let values = self.eval_args(builder, state, args)?;
+                let [buffer, index] = values.as_slice() else {
+                    return Err("AOT invalid checked optional byte operands".into());
+                };
+                let some = builder.ins().iconst(
+                    types::I64, layout.tag(wang_core::types::InlineVariant::Some) as i64,
+                );
+                self.bytes_call(builder, 13, &[*buffer, *index, some])
+            }
             CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, name, args, plan.assertion()?)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
