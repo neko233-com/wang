@@ -1,0 +1,1 @@
+NEKO233 Windows x64: `cargo test --locked --offline -p wang-cli --test foundation inspect_layout_distinguishes_data_from_reference_and_registers` passed. A real CLI child checks the two vector type IDs, identical payload fingerprints, exact sizes and offsets, and inherited class/record query behavior. The input main would Panic if evaluated; no code ran.

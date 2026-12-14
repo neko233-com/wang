@@ -54,15 +54,26 @@ fn layouts(p: &CheckedProject, selector: Option<&str>) -> Result<Value, String> 
         .filter(|d| selector.map_or(d.is_value, |s| d.key == s || d.name == s))
         .collect();
     defs.sort_by_key(|d| &d.key);
-    if selector.is_none() || selector == Some("int32x4") {
-        use wang_core::value::Int32x4;
-        let layout = ValueLayout {
-            size: std::mem::size_of::<Int32x4>() as u32,
-            align: std::mem::align_of::<Int32x4>() as u32,
-            fields: vec![],
-        };
-        rows.push(json!({"name":"int32x4","type_id":Type::Int32x4.key(),"size":layout.size,
-            "align":layout.align,"layout_hash":layout.fingerprint(),"fields":[],"lanes":4,"element":"int32"}));
+    // Describe the actual aligned payload types, not a CLI-side estimate
+    // of a VM Value slot or a promise about an external calling convention.
+    use wang_core::value::{Float32x4, Int32x4};
+    let vectors = [
+        ("int32x4", Type::Int32x4, Type::Int(wang_core::types::IntTy::I32),
+            std::mem::size_of::<Int32x4>(), std::mem::align_of::<Int32x4>()),
+        ("float32x4", Type::Float32x4, Type::Float(wang_core::types::FloatTy::F32),
+            std::mem::size_of::<Float32x4>(), std::mem::align_of::<Float32x4>()),
+    ];
+    for (name, vector, element, size, align) in vectors {
+        if selector.is_some_and(|s| s != name) {
+            continue;
+        }
+        let layout = ValueLayout { size: size as u32, align: align as u32, fields: vec![] };
+        rows.push(json!({
+            "name": name, "type_id": vector.key(), "size": layout.size,
+            "align": layout.align, "layout_hash": layout.fingerprint(),
+            "fields": [], "lanes": 4, "element": element.key(),
+            "lane_byte_offsets": [0, size / 4, size / 2, 3 * size / 4],
+        }));
     }
     if let Some(s) = selector {
         if defs.len() + rows.len() > 1 {

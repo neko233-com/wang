@@ -1,0 +1,1 @@
+Read the aligned packed payload sizes from the compiler's existing value definitions. The same physical-shape fingerprint does not imply the same numeric lane semantics. Keep vector lane offsets separate from nominal record fields.

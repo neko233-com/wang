@@ -138,10 +138,23 @@ fn inspect_layout_distinguishes_data_from_reference_and_registers() {
     assert_eq!(row["size"], 12);
     assert_eq!(row["align"], 4);
     assert_eq!(row["fields"][2]["offset"], 8);
-    assert_eq!(
-        c.query(&["layout", "main.wang", "--type", "int32x4"], true)["types"][0]["align"],
-        16
-    );
+    let integers = c.query(&["layout", "main.wang", "--type", "int32x4"], true);
+    let floats = c.query(&["layout", "main.wang", "--type", "float32x4"], true);
+    let int_lanes = &integers["types"][0];
+    let float_lanes = &floats["types"][0];
+    assert_eq!(int_lanes["element"], "int32");
+    assert_eq!(float_lanes["element"], "float32");
+    assert_ne!(int_lanes["type_id"], float_lanes["type_id"]);
+    assert_eq!(int_lanes["layout_hash"], float_lanes["layout_hash"]);
+    for lane_type in [int_lanes, float_lanes] {
+        assert_eq!(lane_type["size"], 16);
+        assert_eq!(lane_type["align"], 16);
+        assert_eq!(lane_type["lanes"], 4);
+        assert_eq!(lane_type["lane_byte_offsets"], serde_json::json!([0, 4, 8, 12]));
+        assert_eq!(lane_type["fields"], serde_json::json!([]));
+    }
+    let all = c.query(&["layout", "main.wang"], true);
+    assert_eq!(all["types"].as_array().unwrap().len(), 3);
     assert_eq!(
         c.query(&["layout", "main.wang", "--type", "Player"], false)["ok"],
         false
