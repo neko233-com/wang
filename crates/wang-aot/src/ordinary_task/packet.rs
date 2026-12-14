@@ -27,6 +27,10 @@ pub(crate) struct Packets {
 }
 
 impl Packets {
+    pub(crate) fn bound(&self) -> bool {
+        self.imports.is_some()
+    }
+
     pub(crate) fn new(program: &CheckedProject, entries: &[(String, String)]) -> Result<Box<Self>, String> {
         Ok(Box::new(Self {
             roots: PacketRoots::checked(program, entries)?,

@@ -2270,7 +2270,8 @@ impl<'a> AotCompiler<'a> {
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
         // A dropped handle does not detach its task from the process lifetime.
         // Deadlines own scheduler tickets even when no Wang worker was spawned.
-        if [
+        // Packet imports bind directly, not through a legacy catalog slot.
+        if self.packets.as_deref().is_some_and(Packets::bound) || [
             self.runtime.task_spawn_detached, self.runtime.task_spawn,
             self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
             self.runtime.task_spawn_checked_leaf, self.runtime.task_spawn_resumable, self.runtime.task_after_ms,
