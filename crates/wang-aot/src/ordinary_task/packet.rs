@@ -16,6 +16,13 @@ pub(crate) enum Thunk {
 pub(crate) struct Imports {
     allocate: RuntimeId,
     consume: RuntimeId,
+    // Per-call site, never cached in the worker trampoline.
+    case_kind: Option<i64>,
+    worker_error: Option<RuntimeId>,
+}
+
+impl Imports {
+    pub(crate) fn takes_token(self) -> bool { self.case_kind == Some(1) }
 }
 
 pub(crate) struct Packets {
@@ -52,8 +59,11 @@ impl AotCompiler<'_> {
         let Some(packets) = &self.packets else { return Ok(None) };
         #[cfg(test)]
         let certified = if let Some(cases) = &packets.cases {
-            if !cases.admits(self.program, plan) {
-                return Err("CaseV1 forbids raw or unclassified task launches".into());
+            if let Some((consume, kind, worker_error)) = cases.route(self.program, plan)? {
+                return Ok(Some(Imports {
+                    allocate: self.hosted_import("wang_task_packet_new_v1", &[types::I64; 6], &[types::I64])?,
+                    consume, case_kind: Some(kind), worker_error,
+                }));
             }
             true
         } else { false };
@@ -68,6 +78,7 @@ impl AotCompiler<'_> {
         let imports = Imports {
             allocate: self.hosted_import("wang_task_packet_new_v1", &[types::I64; 6], &[types::I64])?,
             consume: self.hosted_import("wang_task_consume_v1", &[types::I64], &[types::I64])?,
+            case_kind: None, worker_error: None,
         };
         self.packets.as_mut().unwrap().imports = Some(imports);
         Ok(Some(imports))
@@ -79,6 +90,7 @@ impl AotCompiler<'_> {
         state: &FnState,
         value: Value,
         message: &str,
+        worker_error: Option<RuntimeId>,
     ) -> Result<(), String> {
         let exit = state.cancel_block.or(state.test_init_exit).ok_or("missing packet test exit")?;
         let missing = builder.ins().icmp_imm_s(IntCC::Equal, value, 0);
@@ -86,7 +98,13 @@ impl AotCompiler<'_> {
         let valid = builder.create_block();
         builder.ins().brif(missing, failed, &[], valid, &[]);
         builder.switch_to_block(failed);
-        self.emit_fail(builder, message)?;
+        if let Some(hook) = worker_error {
+            // Scoped launch inside a checked parent. Never enter wang_fail:
+            // this is a worker failure or a closure refusal, not a root error.
+            self.call_runtime(builder, hook, &[]);
+        } else {
+            self.emit_fail(builder, message)?;
+        }
         self.cleanup(builder, state, 0);
         builder.ins().jump(exit, &[]);
         builder.switch_to_block(valid);
@@ -99,7 +117,7 @@ impl AotCompiler<'_> {
         state: &mut FnState,
         claim: Value,
     ) -> Result<(), String> {
-        self.require_packet_value(builder, state, claim, "cannot acquire Task invocation argument")?;
+        self.require_packet_value(builder, state, claim, "cannot acquire Task invocation argument", None)?;
         state.drops.push((claim, 222));
         Ok(())
     }
@@ -112,6 +130,7 @@ impl AotCompiler<'_> {
         key: &str,
         mut args: Vec<Value>,
         prefix: usize,
+        token: Option<Value>,
     ) -> Result<Value, String> {
         let thunk = self.task_thunk(key, Thunk::PacketV1)?;
         let local = self.module.declare_func_in_func(thunk, builder.func);
@@ -119,14 +138,19 @@ impl AotCompiler<'_> {
         args.push(entry); // count, four fixed slots, generated (packet, run) entry
         let packet = self.call_runtime(builder, imports.allocate, &args)
             .ok_or("missing invocation packet allocation result")?;
-        self.require_packet_value(builder, state, packet, "cannot allocate Task invocation packet")?;
+        self.require_packet_value(builder, state, packet, "cannot allocate Task invocation packet", imports.worker_error)?;
 
         // Nothing that can fail at runtime intervenes. The worker may complete
         // before consume returns, even when the caller has not seen a receipt.
         state.drops.truncate(prefix);
-        let task = self.call_runtime(builder, imports.consume, &[packet])
-            .ok_or("missing invocation handoff result")?;
-        self.require_packet_value(builder, state, task, "cannot allocate Task receipt")?;
+        let task = if let Some(kind) = imports.case_kind {
+            let mode = builder.ins().iconst(types::I64, kind);
+            let tok = token.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+            self.call_runtime(builder, imports.consume, &[packet, mode, tok])
+        } else {
+            self.call_runtime(builder, imports.consume, &[packet])
+        }.ok_or("missing invocation handoff result")?;
+        self.require_packet_value(builder, state, task, "cannot allocate Task receipt", imports.worker_error)?;
         Ok(task)
     }
 }
