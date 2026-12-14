@@ -815,3 +815,157 @@ fn unit_capacity_rejects_unowned_starts_profile_drift_and_both_overflows() {
         rejected(&shorter, "unsupported Unit capture");
     }
 }
+
+const SCOPE_RACE: &str = include_str!("support/typed_unit_scope_race.wang.txt");
+
+#[test]
+fn unit_scope_certifies_one_role_bound_callback_not_an_ordinary_driver() {
+    let checked = check(SCOPE_RACE);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(checked.is_err());
+        return;
+    }
+    let p = checked.unwrap();
+    let parent = format!("m{}::parent", p.entry);
+    let child = format!("m{}::continuation", p.entry);
+    let proof = p.async_scope_parent(&parent).unwrap();
+    assert!(proof.matches(&p));
+    assert_eq!(proof.parent_key(), parent);
+    assert_eq!(proof.child_key(), child);
+    assert_eq!(proof.parent_slots(), [0, 1, 2]);
+    assert!(!p.is_async_driver(&parent));
+    assert!(p.continuation(&parent).is_none());
+    assert!(p.async_scope_parent(&child).is_none());
+    assert!(p.continuation(&child).unwrap().unit_await.is_some());
+    let mut launches = 0;
+    let mut starts = 0;
+    let mut observations = 0;
+    for (i, r) in p.resolutions.iter().enumerate() {
+        let id = i as ExprId;
+        if let Some(bound) = p.async_scope_for_launch(id) {
+            assert_eq!(proof, bound);
+            assert!(matches!(r,Res::Builtin{name} if name=="Task.LaunchScoped"));
+            assert!(p.async_start(id).is_none());
+            launches += 1;
+        }
+        if let Some(bound) = p.async_scope_for_start(id) {
+            assert_eq!(proof, bound);
+            assert_eq!(p.async_start(id).unwrap().target, child);
+            assert!(matches!(r,Res::Fn{name,..} if name=="continuation"));
+            starts += 1;
+        }
+        if let Some(bound) = p.async_scope_for_receive(id) {
+            assert_eq!(proof, bound);
+            assert!(matches!(r,Res::Method{name} if name=="Receive"));
+            observations += 1;
+        }
+    }
+    assert_eq!((launches, starts, observations), (1, 1, 1));
+
+    // Changing the names and the order of the three independent roles
+    // cannot change the permission, or make it a name-based entrypoint.
+    let changed = SCOPE_RACE
+        .replace(
+            "fn parent(target: Task, children: Channel<Task>, effects: Channel<int>)",
+            "fn relay(effects: Channel<int>, children: Channel<Task>, target: Task)",
+        )
+        .replace(
+            "Task.LaunchScoped(parent, target, children, effects)",
+            "Task.LaunchScoped(relay, effects, children, target)",
+        );
+    let q = check(&changed).unwrap();
+    let rebound = q
+        .async_scope_parent(&format!("m{}::relay", q.entry))
+        .unwrap();
+    assert_eq!(rebound.parent_slots(), [2, 1, 0]);
+    assert!(rebound.matches(&q));
+    assert!(!proof.matches(&q));
+}
+
+#[test]
+fn unit_scope_rejects_unproved_incoming_edges_and_nonexclusive_channels() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (before, after) in [
+        ("fn parent(", "pub fn parent("),
+        ("Task.LaunchScoped(parent,", "Task.Launch(parent,"),
+        (
+            "Task.LaunchScoped(parent,",
+            "Task.LaunchWith(Cancel.Token(), parent,",
+        ),
+        ("let scope =", "var scope ="),
+        ("let child =", "var child ="),
+        ("let child =", "scope.Cancel(); let child ="),
+        ("let scope =", "let callback = parent; let scope ="),
+        (
+            "let scope =",
+            "parent(target,children,effects); let scope =",
+        ),
+        (
+            "let scope =",
+            "wang func parent(target, children, effects); let scope =",
+        ),
+        ("let scope =", "if false { main(); } let scope ="),
+        ("let scope =", "let c = children; let scope ="),
+        ("let scope =", "if false { children.Close(); } let scope ="),
+        ("let scope =", "children.Send(target); let scope ="),
+        (
+            "let trigger =",
+            "if false { children.Receive(); } let trigger =",
+        ),
+        (
+            "children: Channel<Task> = Channel.Create(1)",
+            "children: Channel<Task> = Channel.Create(2)",
+        ),
+        (
+            "children: Channel<Task> = Channel.Create(1)",
+            "children: Channel<Task> = Channel.Buffered(1)",
+        ),
+        (
+            "children: Channel<Task> = Channel.Create(1)",
+            "children: Channel<Task> = Channel.Create(0)",
+        ),
+        (
+            "children.Send(continuation(",
+            "children.TrySend(continuation(",
+        ),
+        (
+            "children.Send(continuation(",
+            "children.SendBlocking(continuation(",
+        ),
+        (
+            "children.Send(continuation(",
+            "let alias = children; alias.Send(continuation(",
+        ),
+        (
+            "children.Send(continuation(",
+            "Io.Println(0); children.Send(continuation(",
+        ),
+        (
+            "let target = Task.Launch(gate_worker, ready, gate);",
+            "let original = Task.Launch(gate_worker, ready, gate); let target = original;",
+        ),
+    ] {
+        let changed = SCOPE_RACE.replacen(before, after, 1);
+        assert_ne!(changed, SCOPE_RACE);
+        let errors = check(&changed).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.span.is_some()),
+            "{after}: {errors:?}"
+        );
+        if !matches!(
+            after,
+            "Task.LaunchWith(Cancel.Token(), parent,"
+                | "wang func parent(target, children, effects); let scope ="
+                | "children: Channel<Task> = Channel.Create(0)"
+        ) {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN")),
+                "{after}: {errors:?}"
+            );
+        }
+    }
+}
