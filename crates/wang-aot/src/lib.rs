@@ -58,6 +58,7 @@ mod typed_ancestor;
 mod typed_select_scope;
 mod typed_scheduled;
 mod typed_timer;
+mod typed_local_deadline;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -2156,7 +2157,9 @@ impl<'a> AotCompiler<'a> {
             let invalid = builder.create_block();
             builder.ins().brif(discard, release, &[], validity, &[]);
             builder.switch_to_block(validity);
-            let allowed = if plan.unit_await.is_some() {
+            let allowed = if plan.unit_await.is_some() && plan.deadline_start.is_some() {
+                typed_local_deadline::valid_control(&mut builder, pc, result)
+            } else if plan.unit_await.is_some() {
                 // Check the full control word before narrowing it to the body byte.
                 typed_unit::valid_control(&mut builder, result)
             } else if plan.child_start.is_some() {
@@ -2271,6 +2274,7 @@ impl<'a> AotCompiler<'a> {
         };
         let scheduled = typed_scheduled::consume_start(self.program, state, key, typed, scoped, targets)?;
         let timer = typed_timer::consume_start(self.program, state, key, captures, scoped, targets)?;
+        let local = typed_local_deadline::consume(self.program, state, key, scoped, targets)?;
         if typed_unit::conditional(self.program, key)
             && ((!scheduled && scoped != self.program.async_select_scope_for(key).is_some())
                 || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
@@ -2322,6 +2326,9 @@ impl<'a> AotCompiler<'a> {
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
             builder.switch_to_block(valid);
         }
+        if local.is_some() {
+            self.check_deadline_signal(builder, state, values[1], false)?;
+        }
         // Capture evaluation is proven pure. Retain only initialized slots after
         // the final raw read; ownership transfers iff registration returns nonzero.
         for (i, slot) in plan.slots.iter().enumerate() {
@@ -2360,6 +2367,9 @@ impl<'a> AotCompiler<'a> {
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         }
         builder.switch_to_block(done);
+        if let Some(due) = local {
+            due.expect_join(state, task, values[1]);
+        }
         Ok(task)
     }
 
@@ -2738,6 +2748,7 @@ impl<'a> AotCompiler<'a> {
         stmt: &Statement,
     ) -> Result<(), String> {
         typed_timer::authorize_statement(self.program, state, stmt)?;
+        typed_local_deadline::authorize_statement(self.program, state, stmt)?;
         match stmt {
             Statement::Bind { name, init } => {
                 if let Some(plan) = wang_core::ir::packed_record_init(self.program, init)? {
@@ -3809,6 +3820,7 @@ impl<'a> AotCompiler<'a> {
                 self.reject_vector_args(name, args)?;
                 let recv_ty = self.expr_type(base.id)?;
                 let receiver = self.expr(builder, state, base)?;
+                self.check_deadline_receipt(builder, state, call_expr.id, name, receiver, args)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
                         let op = match (ty, name) {

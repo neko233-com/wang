@@ -31,6 +31,9 @@
  * No new scheduler, prologue, frame or spill lane. PC3 may select slot 2
  * or revisit slot 0, so the PC number alone never identifies a handle. */
 #define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
+/* A proved local duration uses the ordinary deadline protocol with a
+ * nominal PC1 only. There is no captured Task selector or extra field. */
+#define WANG_RESUME_UNIT_DEADLINE (WANG_RESUME_PRODUCED_DEADLINE | WANG_RESUME_UNIT_FLAG)
 #define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
 /* One awaited Task and a separate nested target. No PC2 selector. */
 #define WANG_RESUME_UNIT_DRAIN (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS))
@@ -2717,9 +2720,13 @@ static void fs_resume_discard_batch(FsResume *discard) {
 
 /* Caller owns the heap gate, and there is no predecessor callback that can
  * still use the intrusive link. A closed target bypasses the wait list. */
+static int fs_produces_deadline(fs_u64 targets) {
+    return targets == WANG_RESUME_PRODUCED_DEADLINE || targets == WANG_RESUME_UNIT_DEADLINE;
+}
+
 static FsTaskRec *fs_resume_target(FsResume *frame) {
     if (frame->targets == WANG_RESUME_PRODUCED_I32) return frame->observed_i32;
-    if (frame->targets == WANG_RESUME_PRODUCED_DEADLINE) {
+    if (fs_produces_deadline(frame->targets)) {
         return (FsTaskRec *)(fs_size_t)frame->slots[WANG_RESUME_DEADLINE_SLOT];
     }
     return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
@@ -2992,7 +2999,24 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
     if (frame->targets & WANG_RESUME_UNIT_FLAG) {
-        if (!fs_unit_route(frame->targets, frame->sites, frame->edges) ||
+        int local = frame->targets == WANG_RESUME_UNIT_DEADLINE;
+        if (local) {
+            /* No Start projected as a terminal, or bool interpreted as
+             * Unit. The actual child slot is installed only after PC0. */
+            if (frame->sites != 1 || frame->edges || !frame->task || !frame->entry ||
+                !frame->admitted || frame->task != fs_cur_task() || frame->task->parent ||
+                frame->observed_i32 || frame->slots[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS]) return -1;
+            if (frame->pc == 0) {
+                if (delivery != FS_RESUME_START || frame->slots[WANG_RESUME_DEADLINE_SLOT]) return -1;
+                /* The proved duration is delay + 0. Keep signed bits, not
+                 * a raw handle, and reject any other production action. */
+                fs_i64 expected = (fs_i64)(fs_u32)frame->slots[0] + 1;
+                fs_i64 action = frame->entry(frame->slots, 0, 0);
+                return action == expected ? action : -1;
+            }
+            if (frame->pc != 1 || !frame->slots[WANG_RESUME_DEADLINE_SLOT]) return -1;
+        }
+        if ((!local && !fs_unit_route(frame->targets, frame->sites, frame->edges)) ||
             frame->pc < 1 || frame->pc > frame->sites || !frame->entry ||
             frame->observed_i32) return -1;
         /* Counted delivery checks the cursor and remaining budget in
@@ -3059,7 +3083,7 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
-    int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
+    int start = frame->pc == 0 && fs_produces_deadline(frame->targets);
     int typed = frame->targets == WANG_RESUME_PRODUCED_I32;
     int launch = typed && frame->pc == 0;
     int producer = typed && frame->pc == -1;
@@ -3122,7 +3146,8 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     }
     fs_heap_leave();
     if (!suspended) {
-        int failed = start ? action != 0 && (!duration_ok || (!produced && !cancelled))
+        int failed = start && frame->targets == WANG_RESUME_UNIT_DEADLINE ? !cancelled && !produced
+            : start ? action != 0 && (!duration_ok || (!produced && !cancelled))
             : launch ? !cancelled && !produced
             : producer ? !cancelled && action != 1
             : action != 0 && !can_park;
@@ -3256,7 +3281,11 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     int typed = (fs_u64)targets == WANG_RESUME_PRODUCED_I32;
     if (typed && (!entry || a2 || a3 || a0 < -2147483648ll || a0 > 2147483647ll)) return 0;
-    int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE || typed;
+    int local = (fs_u64)targets == WANG_RESUME_UNIT_DEADLINE;
+    /* The duration may be zero. Only two live, distinct non-Task
+     * captures accompany it, with no scope or selector metadata. */
+    if (local && (!entry || a0 != (fs_i32)a0 || !a1 || !a2 || a1 == a2 || a3)) return 0;
+    int starts = fs_produces_deadline((fs_u64)targets) || typed;
     fs_u64 layout = (fs_u64)targets;
     int scoped = (layout & WANG_UNIT_SCOPED_CHILD) != 0;
     int leaf = 0;
@@ -3288,7 +3317,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             if (layout != expected) return 0;
         }
     }
-    if (layout & WANG_RESUME_UNIT_FLAG) {
+    if (!local && (layout & WANG_RESUME_UNIT_FLAG)) {
         unsigned extra = (unsigned)((layout & WANG_UNIT_EXTRA_MASK) >> WANG_UNIT_EXTRA_SHIFT);
         int owner = (layout & WANG_UNIT_SLOT2_ARC) != 0;
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
@@ -3356,6 +3385,19 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->admitted = 0;
 
     fs_heap_enter();
+    if (local) {
+        int valid = !fs_cur_task();
+        for (FsTaskRec *known = fs_task_registry; valid && known; known = known->registry_next) {
+            fs_i64 handle = (fs_i64)(fs_size_t)known;
+            if (handle == a1 || handle == a2) valid = 0;
+        }
+        if (!valid) {
+            fs_heap_leave();
+            wang_rt_free(frame);
+            wang_rt_free(task);
+            return 0;
+        }
+    }
     unsigned mask = WANG_RESUME_TASK_MASK((fs_u32)targets);
     for (unsigned slot = 0; slot < WANG_RESUME_CAPTURES; ++slot) {
         if (!(mask & (1u << slot))) continue;

@@ -27,6 +27,14 @@ pub(super) enum Pending {
     // Only the actual start statement may convert it into a wait.
     Timer(u32, Value),
     ObserveTimer(u32, Value),
+    LocalStart(u32),
+    LocalJoin {
+        join: u32,
+        receipt: u32,
+        task: Value,
+        channel: Value,
+    },
+    LocalReceive(u32, Value),
     SelectStep(u32),
     Ancestor(u32),
     Publish(u32),
