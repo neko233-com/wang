@@ -109,6 +109,9 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
         if (fs_deadline_signal == 0) reason = FS_DEADLINE_UNAVAILABLE;
     }
     FsTaskRec *parent = fs_cur_task();
+    /* Record origin before immediate rejection or asynchronous completion.
+     * A detached caller is still a worker, not a lexical root. */
+    task->root_deadline = parent == 0;
     if (parent != 0 && !parent->detached) {
         task->parent = parent;
         ++parent->children;

@@ -12,9 +12,9 @@ use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, R
 const UNIT_FLAG: i64 = 1 << 40;
 const EXTRA_SHIFT: u32 = 41;
 const SLOT2_ARC: i64 = 1 << 43;
-// Code 3: exactly one Task. Either eight PCs or the private scoped
-// leaf at PC1, never a count in the two-handle width arithmetic.
-const SINGLE_TASK_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
+// Code 3: one Task. Eight PCs, a scoped leaf, or an authenticated
+// external timer. Never a count in the two-handle width arithmetic.
+pub(super) const SINGLE_TASK_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
 const MAXIMUM_EDGES: i64 = 0x0080_4020_1008_0402;
 const SELECT_EDGES: i64 = 0x0008_0806;
 
@@ -23,7 +23,10 @@ pub(super) fn conditional(project: &CheckedProject, key: &str) -> bool {
         // A checked Repeat, like a Select, can only enter through its
         // direct start. Never expose its ordinary function or task thunk.
         plan.unit_await.is_some()
-            && (plan.sites.len() == 4 || graph::candidate(plan) || plan.counted_loop.is_some())
+            && (plan.sites.len() == 4
+                || graph::candidate(plan)
+                || plan.counted_loop.is_some()
+                || project.async_timer_observer_for(key).is_some())
     })
 }
 
@@ -171,6 +174,9 @@ impl AotCompiler<'_> {
         // selector words: two parameters may hold the *same* Task handle.
         if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
             return Err("invalid checked Unit await".into());
+        }
+        if let Some(proof) = self.program.async_timer_observer_for(&worker.key) {
+            return typed_timer::targets(self.program, worker, plan, proof);
         }
         if plan.counted_loop.is_some() {
             return counted::targets(self.program, worker, plan);
