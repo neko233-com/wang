@@ -116,3 +116,35 @@ fn permutation_and_index_churn() {
     }
     AssertEq(q.len(), 0);
 }
+
+@test
+fn scalar_priority_has_no_reserved_value_or_snapshot_alias() {
+    let high: int64 = 9223372036854775807;
+    let low: int64 = -high - 1;
+    let waiting = heap.min_queue();
+    AssertEq(waiting.priority_or(high), high);
+    Assert(!waiting.peek().ok);
+    Assert(waiting.push("later", high));
+    Assert(waiting.push("first", low));
+    Assert(waiting.push("second", low));
+    let old = waiting.peek();
+    AssertEq(waiting.priority_or(low), low);
+    AssertEq(waiting.priority_or(high), low);
+    Assert(waiting.change("first", high));
+    AssertEq(waiting.priority_or(7), low);
+    AssertEq(waiting.pop().key, "second");
+    AssertEq(waiting.priority_or(low), high);
+    AssertEq(waiting.pop().key, "later");
+    AssertEq(waiting.pop().key, "first");
+    AssertEq(old.priority, low);
+    AssertEq(waiting.priority_or(7), 7);
+    let urgent = heap.max_queue();
+    AssertEq(urgent.priority_or(low), low);
+    Assert(urgent.push("", low));
+    Assert(urgent.push("new", high));
+    AssertEq(urgent.priority_or(low), high);
+    AssertEq(urgent.remove("new").priority, high);
+    AssertEq(urgent.priority_or(high), low);
+    urgent.clear();
+    AssertEq(urgent.priority_or(-1), -1);
+}

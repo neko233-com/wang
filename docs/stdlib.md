@@ -78,7 +78,7 @@ fn main() {
 
 ## 内置包 heap 与 timer（已写待验）
 
-- `import heap;`：[heap](heap.md) 的 `min_queue() / max_queue() -> PriorityQueue` 创建稳定优先队列。`push(key: string, priority: int64) / change(key: string, priority: int64) -> bool`；`find(key: string) / remove(key: string) / peek() / pop() -> Item`，结果字段为 `ok: bool`、`key: string`、`priority: int64`。`has(key: string) -> bool`、`len() -> int32`、`clear() -> void`。
+- `import heap;`：[heap](heap.md) 的 `min_queue() / max_queue() -> PriorityQueue` 创建稳定优先队列。`push(key: string, priority: int64) / change(key: string, priority: int64) -> bool`；`find(key: string) / remove(key: string) / peek() / pop() -> Item`，结果字段为 `ok: bool`、`key: string`、`priority: int64`。`priority_or(fallback: int64) -> int64` 只读取首项优先级，空时返回 fallback。`has(key: string) -> bool`、`len() -> int32`、`clear() -> void`。
 - `import timer;`：[timer](timer.md) 的 `schedule(start_ms: int64, capacity: int32) -> Schedule`。时间值均为 int64 毫秒，键均为 string。`at(key, due_ms)`、`after(key, delay_ms)`、`every(key, delay_ms, period_ms)`、`move_to(key, due_ms)`、`cancel(key)`、`has(key)` 返回 bool。`now_ms()`、`next_due_ms()`、`wait_ms()` 返回 int64，后两者无任务时返回 -1。`len() -> int32`、`clear() -> void`。
 - `Schedule.advance(now_ms: int64, budget: int32) -> Batch` 返回 `ok: bool`、`code: string`、`more: bool`、`events: List<Event>`。`Event` 含 `key: string`、`due_ms / late_ms / skipped / next_ms: int64`。只交付事件，不启动线程或执行回调。
 

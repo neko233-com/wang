@@ -124,3 +124,40 @@ fn move_cancel_reuse_and_clear_preserve_clock() {
     Assert(s.after("heartbeat", 1));
     AssertEq(s.advance(13, 1).events.Get(0).next_ms, -1);
 }
+
+@test
+fn polling_keeps_heap_order_and_rechecks_after_dispatch() {
+    let s = timer.schedule(0, 3);
+    let high: int64 = 9223372036854775807;
+    Assert(!s.advance(0, 1).more);
+    Assert(s.at("later", high));
+    AssertEq(s.next_due_ms(), high);
+    AssertEq(s.wait_ms(), high);
+    Assert(s.at("first", 0));
+    Assert(s.at("second", 0));
+    for i in 0..32 {
+        AssertEq(s.next_due_ms(), 0);
+        AssertEq(s.wait_ms(), 0);
+    }
+    AssertEq(s.now_ms(), 0);
+    AssertEq(s.len(), 3);
+    Assert(s.advance(0, 0).more);
+    let first = s.advance(0, 1);
+    Assert(first.more);
+    AssertEq(first.events.Get(0).key, "first");
+    AssertEq(s.next_due_ms(), 0);
+    Assert(s.move_to("second", 7));
+    let idle = s.advance(6, 2);
+    Assert(!idle.more);
+    AssertEq(idle.events.Len(), 0);
+    AssertEq(s.wait_ms(), 1);
+    Assert(s.cancel("second"));
+    AssertEq(s.wait_ms(), high - 6);
+    Assert(s.advance(high, 0).more);
+    let last = s.advance(high, 1);
+    Assert(!last.more);
+    AssertEq(last.events.Get(0).key, "later");
+    AssertEq(s.next_due_ms(), -1);
+    AssertEq(s.wait_ms(), -1);
+    AssertEq(first.events.Get(0).due_ms, 0);
+}
