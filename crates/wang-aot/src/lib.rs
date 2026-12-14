@@ -465,6 +465,7 @@ struct Runtime {
     task_cancelled: RuntimeId,
     task_failed: RuntimeId,
     task_failure_pending: RuntimeId,
+    task_record_panic: RuntimeId,
     token_new: RuntimeId,
     token_cancel: RuntimeId,
     token_cancelled: RuntimeId,
@@ -687,6 +688,7 @@ impl Runtime {
             task_cancelled: declare("wang_task_cancelled", &[types::I64], &[types::I64])?,
             task_failed: declare("wang_task_failed", &[types::I64], &[types::I64])?,
             task_failure_pending: declare("wang_task_failure_pending", &[], &[types::I64])?,
+            task_record_panic: declare("wang_task_record_panic", &[ptr, types::I64], &[types::I64])?,
             token_new: declare("wang_token_new", &[], &[types::I64])?,
             token_cancel: declare("wang_token_cancel", &[types::I64], &[types::I64])?,
             token_cancelled: declare("wang_token_cancelled", &[types::I64], &[types::I64])?,
@@ -1812,7 +1814,7 @@ impl<'a> AotCompiler<'a> {
                 let left = self.expr(builder, state, read)?;
                 let right = self.expr(builder, state, rhs)?;
                 let result = self.binary(
-                    builder, left, &store.ty, operator, right, &self.expr_type(rhs.id)?, false,
+                    builder, state, left, &store.ty, operator, right, &self.expr_type(rhs.id)?, false,
                 )?;
                 if state.temps.remove(&right) {
                     self.free_rt(builder, right);
@@ -2210,7 +2212,7 @@ impl<'a> AotCompiler<'a> {
                         let rhs = self.expr(builder, state, right)?;
                         let lhs_ty = self.expr_type(left.id)?;
                         let rhs_ty = self.expr_type(right.id)?;
-                        let result = self.binary(builder, lhs, &lhs_ty, bin, rhs, &rhs_ty, false)?;
+                        let result = self.binary(builder, state, lhs, &lhs_ty, bin, rhs, &rhs_ty, false)?;
                         if matches!(lhs_ty, Type::Str) && bin == BinOp::Add {
                             // Concatenation copies both inputs. Never free borrowed operands.
                             for operand in [lhs, rhs] {
@@ -3983,7 +3985,7 @@ impl<'a> AotCompiler<'a> {
             let rhs = self.expr(builder, state, &args[1])?;
             let lhs_ty = self.expr_type(args[0].id)?;
             let rhs_ty = self.expr_type(args[1].id)?;
-            let eq = self.binary(builder, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?;
+            let eq = self.binary(builder, state, lhs, &lhs_ty, BinOp::Eq, rhs, &rhs_ty, false)?;
             let eq_bool = self.as_bool(builder, eq);
             let fail_when = if name == "AssertEq" {
                 builder.ins().icmp_imm_s(IntCC::Equal, eq_bool, 0)
@@ -4059,6 +4061,7 @@ impl<'a> AotCompiler<'a> {
     fn binary(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         lhs: Value,
         lhs_ty: &Type,
         op: BinOp,
@@ -4108,7 +4111,7 @@ impl<'a> AotCompiler<'a> {
                 };
                 if let Some(trap) = relation.unordered_trap() {
                     let unordered = builder.ins().fcmp(FloatCC::Unordered, lhs, rhs);
-                    return self.numeric_guard(builder, unordered, trap, types::I8, |builder| {
+                    return self.numeric_guard(builder, state, unordered, trap, types::I8, |builder| {
                         builder.ins().fcmp(condition, lhs, rhs)
                     });
                 }
@@ -4132,7 +4135,7 @@ impl<'a> AotCompiler<'a> {
         }
         let unsigned = matches!(lhs_ty, Type::UInt(_));
         if let Some(division) = Division::lower(op, unsigned) {
-            return self.integer_divrem(builder, lhs, rhs, division);
+            return self.integer_divrem(builder, state, lhs, rhs, division);
         }
         Ok(match op {
             BinOp::Add => builder.ins().iadd(lhs, rhs),
@@ -4231,12 +4234,13 @@ impl<'a> AotCompiler<'a> {
     fn integer_divrem(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         lhs: Value,
         rhs: Value,
         plan: Division,
     ) -> Result<Value, String> {
         let zero = builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
-        self.numeric_guard(builder, zero, plan.zero_trap(), types::I64, |builder| {
+        self.numeric_guard(builder, state, zero, plan.zero_trap(), types::I64, |builder| {
             let rhs = if let Some(repair) = plan.repair() {
                 let min = builder.ins().icmp_imm_s(IntCC::Equal, lhs, repair.dividend);
                 let neg_one = builder.ins().icmp_imm_s(IntCC::Equal, rhs, repair.divisor);
@@ -4258,6 +4262,7 @@ impl<'a> AotCompiler<'a> {
     fn numeric_guard(
         &mut self,
         builder: &mut FunctionBuilder,
+        state: &FnState,
         invalid: Value,
         trap: NumericTrap,
         result_type: ClType,
@@ -4270,7 +4275,18 @@ impl<'a> AotCompiler<'a> {
         builder.ins().brif(invalid, error, &[], valid, &[]);
 
         builder.switch_to_block(error);
-        self.emit_fail(builder, trap.message())?;
+        let message = trap.message();
+        if state.fallible_task_frame {
+            // A helper can also be called from main or an ordinary worker.
+            // Only the currently running opt-in task may take the cleanup edge.
+            let ptr = self.make_c_str(builder, message.as_bytes())?;
+            let len = builder.ins().iconst(types::I64, message.len() as i64);
+            let recorded = self.call_runtime(builder, self.runtime.task_record_panic, &[ptr, len])
+                .ok_or("AOT task panic status returned no value")?;
+            let exit = state.cancel_block.expect("fallible task frame must have an exit block");
+            self.emit_task_exit_edge(builder, state, exit, recorded);
+        }
+        self.emit_fail(builder, message)?;
         // Standalone failure does not return. The current native test harness
         // can return after recording failure; never execute a trapping op.
         let fallback = zero_value(builder, result_type);

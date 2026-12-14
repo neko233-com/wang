@@ -11,7 +11,8 @@ use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, IndexKind, IndexPlan,
-    Instruction, Jump, MatchPlan, PatternPlan, Place, SequenceKind, SequenceLiteralPlan, Statement,
+    Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap, PatternPlan, Place,
+    SequenceKind, SequenceLiteralPlan, Statement,
     StoreValue, TextOperand, TextPlan,
 };
 use crate::profiler::Profiler;
@@ -1705,6 +1706,13 @@ impl<H: Host> Vm<H> {
         }
     }
 
+    fn numeric_failure(&mut self, module: usize, span: Span, trap: NumericTrap) -> RuntimeError {
+        let message = trap.message();
+        let mut error = RuntimeError::new(module, span, message);
+        error.captured_task_panic = self.capture_task_panic(message);
+        error
+    }
+
     fn binary_values(
         &mut self,
         module: usize,
@@ -1721,7 +1729,7 @@ impl<H: Host> Vm<H> {
             return relation
                 .evaluate(*left, *right)
                 .map(Value::Bool)
-                .map_err(|error| RuntimeError::new(module, span, error.message()));
+                .map_err(|trap| self.numeric_failure(module, span, trap));
         }
         match op {
             Add if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) => {
@@ -1761,8 +1769,12 @@ impl<H: Host> Vm<H> {
                     let integer = crate::ir::Integer::of(ty).unwrap();
                     let a = left.as_i64().ok_or_else(|| RuntimeError::new(module, span, "expected integer"))?;
                     let b = right.as_i64().ok_or_else(|| RuntimeError::new(module, span, "expected integer"))?;
-                    let bits = integer.arithmetic(op, a, b)
-                        .map_err(|message| RuntimeError::new(module, span, message))?;
+                    let bits = integer.checked_arithmetic(op, a, b).map_err(|error| match error {
+                        IntegerArithmeticError::Trap(trap) => self.numeric_failure(module, span, trap),
+                        IntegerArithmeticError::InvalidOperator => {
+                            RuntimeError::new(module, span, "invalid integer operation")
+                        }
+                    })?;
                     Ok(int_value(bits, ty))
                 }
                 Type::Float(float_ty) => {

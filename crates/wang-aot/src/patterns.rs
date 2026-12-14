@@ -19,7 +19,7 @@ impl AotCompiler<'_> {
             PatternPlan::Any => {}
             PatternPlan::Constant(e) => {
                 let expected = self.expr(builder, state, e)?;
-                let equal = self.binary(builder, subject, ty, BinOp::Eq, expected, ty, false)?;
+                let equal = self.binary(builder, state, subject, ty, BinOp::Eq, expected, ty, false)?;
                 if state.temps.remove(&expected) {
                     self.free_rt(builder, expected);
                 }

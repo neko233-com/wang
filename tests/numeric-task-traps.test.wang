@@ -1,0 +1,109 @@
+fn marker_int(out: Channel<int>, tag: int, value: int) -> int {
+    out.Send(tag);
+    return value;
+}
+
+fn marker_uint(out: Channel<int>, tag: int, value: uint64) -> uint64 {
+    out.Send(tag);
+    return value;
+}
+
+fn marker_float(out: Channel<int>, tag: int, value: float64) -> float64 {
+    out.Send(tag);
+    return value;
+}
+
+fn nested_divide(out: Channel<int>, value: int, divisor: int) -> int {
+    return marker_int(out, 1, value) / marker_int(out, 2, divisor);
+}
+
+fn finish_value(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn division_worker(owner: Arc<int>, out: Channel<int>, divisor: int) {
+    let local = owner.Clone();
+    let value = finish_value(nested_divide(out, local.Get(), divisor), marker_int(out, 3, 1));
+    out.Send(value);
+}
+
+fn compound_worker(out: Channel<int>, divisor: uint64) {
+    var value: uint64 = marker_uint(out, 1, 12);
+    value %= marker_uint(out, 2, divisor);
+    out.Send(value as int);
+}
+
+fn float_worker(out: Channel<int>, zero: float64) {
+    let lhs = marker_float(out, 1, zero / zero);
+    if lhs >= marker_float(out, 2, 3.0) {
+        out.Send(3);
+    }
+    out.Send(4);
+}
+
+fn linked_parent(children: Channel<Task>, out: Channel<int>) {
+    children.Send(Task.LaunchFallible(compound_worker, out, 0));
+}
+
+fn assert_failed(task: Task) {
+    Assert(!task.Join());
+    Assert(task.IsDone());
+    Assert(task.IsFailed());
+    Assert(!task.IsCancelled());
+    Assert(!task.IsCompleted());
+    Assert(!task.Cancel());
+}
+
+fn assert_initial_markers(out: Channel<int>) {
+    AssertEq(out.Len(), 2);
+    AssertEq(out.ReceiveOr(-1), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+}
+
+@test
+fn nested_numeric_failure_releases_worker_capture_and_local() {
+    let owner: Arc<int> = Arc.New(18);
+    let before = owner.StrongCount();
+    let out: Channel<int> = Channel.Create(4);
+    let failed = Task.LaunchFallible(division_worker, owner, out, 0);
+    assert_failed(failed);
+    assert_initial_markers(out);
+    AssertEq(owner.StrongCount(), before);
+
+    let normal = Task.LaunchFallible(division_worker, owner, out, 3);
+    Assert(normal.Join());
+    Assert(normal.IsCompleted());
+    Assert(!normal.IsFailed());
+    AssertEq(owner.StrongCount(), before);
+    AssertEq(out.Len(), 4);
+    AssertEq(out.ReceiveOr(-1), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+    AssertEq(out.ReceiveOr(-1), 3);
+    AssertEq(out.ReceiveOr(-1), 7);
+}
+
+@test
+fn compound_numeric_failure_rolls_up_without_a_write_or_continuation() {
+    let children: Channel<Task> = Channel.Create(1);
+    let out: Channel<int> = Channel.Create(3);
+    let root = Task.LaunchScoped(linked_parent, children, out);
+    let child = children.Receive();
+    assert_failed(child);
+    assert_failed(root);
+    assert_initial_markers(out);
+}
+
+@test
+fn unordered_numeric_failure_stops_the_active_worker() {
+    let out: Channel<int> = Channel.Create(4);
+    let failed = Task.LaunchFallible(float_worker, out, 0.0);
+    assert_failed(failed);
+    assert_initial_markers(out);
+}
+
+fn main() {
+    nested_numeric_failure_releases_worker_capture_and_local();
+    compound_numeric_failure_rolls_up_without_a_write_or_continuation();
+    unordered_numeric_failure_stops_the_active_worker();
+    Io.Println("parent completed");
+}

@@ -918,7 +918,7 @@ fn main() {
 | `Task.Launch(fn, args...)` | 启动一个任务，返回 `Task` |
 | `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
 | `Task.LaunchScoped(fn, args...)` | 显式挂到当前有句柄的任务；顶层和 `wang func` 中形成新的任务树 |
-| `Task.LaunchFallible(fn, args...)` | 同样挂接；指定的同步调用闭包可捕获语言 `Panic(string)` |
+| `Task.LaunchFallible(fn, args...)` | 同样挂接；指定的同步调用闭包可捕获语言 `Panic(string)` 和已检查的数值错误 |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，取消或显式失败 `false` |
 | `isDone()` | 已结束 |
@@ -939,7 +939,7 @@ fn main() {
 
 **显式任务失败**
 
-`Task.LaunchFallible` 只接收闭合的同步 Wang 自由函数调用图。检查器拒绝不能证明返回清理的 FFI、动态分发、回调以及不受支持的所有权临时值。只有显式 `Panic(string)` 进入此失败路径：当前任务停止继续求值，输出一条原始消息，清理受支持的局部值并发布失败。从父任务看到 `Join() == false` 和 `IsFailed() == true`，兄弟任务不被取消。断言、外部异常与普通任务故障处理不改。
+`Task.LaunchFallible` 只接收闭合的同步 Wang 自由函数调用图。检查器拒绝不能证明返回清理的 FFI、动态分发、回调以及不受支持的所有权临时值。显式 `Panic(string)`、整数除零（含取余和复合赋值）和有序浮点比较遇到 NaN 进入此失败路径：当前任务停止继续求值，输出一条原始消息，清理受支持的局部值并发布失败。从父任务看到 `Join() == false` 和 `IsFailed() == true`，兄弟任务不被取消。断言、外部异常与普通任务故障处理不改。
 
 **取消语义**
 

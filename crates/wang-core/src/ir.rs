@@ -156,6 +156,21 @@ pub enum Integer {
     Unsigned(UIntTy),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IntegerArithmeticError {
+    Trap(NumericTrap),
+    InvalidOperator,
+}
+
+impl IntegerArithmeticError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Trap(trap) => trap.message(),
+            Self::InvalidOperator => "invalid integer operation",
+        }
+    }
+}
+
 impl Integer {
     pub fn of(ty: &Type) -> Option<Self> {
         match ty {
@@ -188,15 +203,21 @@ impl Integer {
 
     /// The VM and constant folder deliberately share the fallible operation.
     pub fn arithmetic(self, op: BinOp, a: i64, b: i64) -> Result<i64, &'static str> {
+        self.checked_arithmetic(op, a, b).map_err(IntegerArithmeticError::message)
+    }
+
+    pub(crate) fn checked_arithmetic(
+        self, op: BinOp, a: i64, b: i64,
+    ) -> Result<i64, IntegerArithmeticError> {
         use BinOp::*;
         let bits = if let Some(division) = Division::lower(op, matches!(self, Self::Unsigned(_))) {
-            division.evaluate(a, b).map_err(NumericTrap::message)?
+            division.evaluate(a, b).map_err(IntegerArithmeticError::Trap)?
         } else {
             match op {
                 Add => a.wrapping_add(b),
                 Sub => a.wrapping_sub(b),
                 Mul => a.wrapping_mul(b),
-                _ => return Err("invalid integer operation"),
+                _ => return Err(IntegerArithmeticError::InvalidOperator),
             }
         };
         Ok(self.wrap(bits))
