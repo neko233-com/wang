@@ -293,6 +293,20 @@ pub extern "C" fn wang_embed_record_export(
         Err(status) => return status.as_i32(),
     };
     // Caller supplies non-overlapping output storage and written-size slot.
+    unsafe { publish_record(&bytes, output, capacity, needed) }
+}
+
+/// Copy the finished, locally owned bytes, never a partially encoded record.
+///
+/// # Safety
+/// The caller provides a writable size slot disjoint from the writable
+/// output region, or null output and a zero capacity for a size query.
+unsafe fn publish_record(
+    bytes: &[u8],
+    output: *mut u8,
+    capacity: usize,
+    needed: *mut usize,
+) -> i32 {
     unsafe { *needed = bytes.len() };
     if output.is_null() {
         return WangStatus::Ok.as_i32();
@@ -302,6 +316,90 @@ pub extern "C" fn wang_embed_record_export(
     }
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
     WangStatus::Ok.as_i32()
+}
+
+// These are only overlap checks on caller-supplied regions, not validation
+// of arbitrary pointers. Reject arithmetic overflow before writing anything.
+fn record_regions_overlap((a, n): (usize, usize), (b, m): (usize, usize)) -> bool {
+    if n == 0 || m == 0 {
+        return false;
+    }
+    match (a.checked_add(n), b.checked_add(m)) {
+        (Some(end_a), Some(end_b)) => a < end_b && b < end_a,
+        _ => true,
+    }
+}
+
+/// Migrate an exact WNGR1 record using an explicit complete reader seed.
+///
+/// # Safety
+/// Engines must be live, idle and exclusively held for the entire call.
+/// Inputs must be valid readable ranges; output and the aligned size slot
+/// must be writable and disjoint from each other, all inputs and engines.
+/// A null output with zero capacity requests the size. No callback may
+/// reenter either engine.
+#[no_mangle]
+pub unsafe extern "C" fn wang_embed_record_migrate(
+    writer: *const WangEngine,
+    reader: *mut WangEngine,
+    schema: *const c_char,
+    schema_len: usize,
+    input: *const u8,
+    len: usize,
+    seed: *const u8,
+    seed_len: usize,
+    output: *mut u8,
+    capacity: usize,
+    needed: *mut usize,
+) -> i32 {
+    if writer.is_null()
+        || reader.is_null()
+        || schema.is_null()
+        || input.is_null()
+        || seed.is_null()
+        || needed.is_null()
+        || (output.is_null() && capacity != 0)
+    {
+        return WangStatus::Null.as_i32();
+    }
+    let limit = wang_core::record::MAX_RECORD_BYTES;
+    if std::ptr::eq(writer, reader)
+        || !(1..=limit).contains(&len)
+        || !(1..=limit).contains(&seed_len)
+        || schema_len == 0
+    {
+        return WangStatus::Invalid.as_i32();
+    }
+    let out = (output as usize, capacity);
+    let size = (needed as usize, std::mem::size_of::<usize>());
+    let inputs = [
+        (schema as usize, schema_len),
+        (input as usize, len),
+        (seed as usize, seed_len),
+    ];
+    if record_regions_overlap(out, size)
+        || inputs.iter().any(|&range| {
+            record_regions_overlap(range, out) || record_regions_overlap(range, size)
+        })
+    {
+        return WangStatus::Invalid.as_i32();
+    }
+
+    let result = {
+        let id = match unsafe { record_name(schema, schema_len) } {
+            Ok(id) => id,
+            Err(status) => return status.as_i32(),
+        };
+        // Only shared reads while input slices or engine borrows exist.
+        let saved = unsafe { std::slice::from_raw_parts(input, len) };
+        let supplied = unsafe { std::slice::from_raw_parts(seed, seed_len) };
+        unsafe { (&*reader).migrate_record(&*writer, id, saved, supplied) }
+    };
+    // Both outcomes are owned. No input or engine reference crosses this point.
+    match result {
+        Ok(bytes) => unsafe { publish_record(&bytes, output, capacity, needed) },
+        Err(message) => unsafe { (&mut *reader).invalid_record(message) }.as_i32(),
+    }
 }
 
 /// Decode into a detached typed instance and register it only on success.

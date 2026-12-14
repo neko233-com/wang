@@ -158,6 +158,25 @@ int32_t wang_embed_record_export(WangEngine* engine,
                                  uint8_t* output, size_t capacity, size_t* needed);
 
 /*
+ * Explicit WNGR1 migration only for adjacent versions with a new required
+ * field. Provide two distinct live idle engines from this library, the
+ * sized schema ID, exact writer bytes and a complete exact reader seed.
+ * Retained IDs always come from input; only added IDs use the seed.
+ * Returns caller-owned bytes, never a handle; no live object is updated.
+ * Use the export size-query / short-buffer convention above. Other failures
+ * leave both output and *needed untouched. Schema/data errors may report to
+ * the reader. Do not reenter either engine or dispose it during this call.
+ * All supplied ranges must be valid for their stated sizes; the writable
+ * output and aligned needed slot must be separate from one another, both
+ * engines and all input ranges. Older ABI v1 libraries may lack this symbol.
+ */
+int32_t wang_embed_record_migrate(const WangEngine* writer, WangEngine* reader,
+                                  const char* schema, size_t schema_len,
+                                  const uint8_t* input, size_t len,
+                                  const uint8_t* seed, size_t seed_len,
+                                  uint8_t* output, size_t capacity, size_t* needed);
+
+/*
  * Decode into a detached instance of the explicitly expected schema and
  * return an owned engine-local handle on success. Failure leaves *out and
  * engine values unchanged. Release with wang_embed_value_release.

@@ -255,6 +255,16 @@ fn decode_field(id: u32, ty: &Type, payload: &[u8]) -> Result<Value, String> {
     }
 }
 
+fn record_header(schema: &Schema<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(MAGIC);
+    out.push(schema.id.len() as u8);
+    out.extend_from_slice(schema.id.as_bytes());
+    out.extend_from_slice(&schema.version.to_le_bytes());
+    out.extend_from_slice(&(schema.fields.len() as u16).to_le_bytes());
+    out
+}
+
 /// Export one initialized typed global. Empty module refers to the entry
 /// module; otherwise use an exact checked module path, never a short name.
 pub fn export_global(
@@ -297,12 +307,7 @@ pub fn export_global(
     if value.key != def.key || value.name != def.name || value.fields.len() != schema.fields.len() {
         return Err("record global does not match its checked class".into());
     }
-    let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
-    out.push(schema.id.len() as u8);
-    out.extend_from_slice(schema.id.as_bytes());
-    out.extend_from_slice(&schema.version.to_le_bytes());
-    out.extend_from_slice(&(schema.fields.len() as u16).to_le_bytes());
+    let mut out = record_header(&schema);
     for (id, field) in &schema.fields {
         let value = value
             .get(field.name)
@@ -335,6 +340,29 @@ pub fn import(project: &CheckedProject, expected_id: &str, bytes: &[u8]) -> Resu
         return Err("record exceeds the byte limit".into());
     }
     let (def, schema) = select(project, expected_id)?;
+    let mut fields = decode_fields(&schema, bytes, false)?;
+    let mut values = Vec::with_capacity(def.fields.len());
+    for (name, _, _) in &def.fields {
+        let value = fields
+            .remove(name.as_str())
+            .ok_or_else(|| format!("missing required record field `{name}`"))?;
+        values.push((name.clone(), value));
+    }
+    Ok(Value::obj(Obj {
+        key: def.key.clone(),
+        name: def.name.clone(),
+        fields: values,
+    }))
+}
+
+// Ordinary import permits compatible older records and checks missing fields
+// in declaration order above. Both migration inputs require the exact version
+// and every active ID, including IDs the next release will retire.
+fn decode_fields<'a>(
+    schema: &Schema<'a>,
+    bytes: &[u8],
+    exact: bool,
+) -> Result<BTreeMap<&'a str, Value>, String> {
     let mut reader = Reader(bytes);
     if reader.take(MAGIC.len())? != MAGIC {
         return Err("unknown record format".into());
@@ -347,6 +375,9 @@ pub fn import(project: &CheckedProject, expected_id: &str, bytes: &[u8]) -> Resu
     let writer_version = u32::from_le_bytes(reader.fixed()?);
     if writer_version == 0 || writer_version > schema.version {
         return Err("unsupported writer schema version (future or zero)".into());
+    }
+    if exact && writer_version != schema.version {
+        return Err("record migration requires the exact declared version".into());
     }
     let count = usize::from(u16::from_le_bytes(reader.fixed()?));
     if count > MAX_FIELDS {
@@ -391,16 +422,51 @@ pub fn import(project: &CheckedProject, expected_id: &str, bytes: &[u8]) -> Resu
     if !reader.0.is_empty() {
         return Err("trailing bytes after record".into());
     }
-    let mut values = Vec::with_capacity(def.fields.len());
-    for (name, _, _) in &def.fields {
-        let value = fields
-            .remove(name.as_str())
-            .ok_or_else(|| format!("missing required record field `{name}`"))?;
-        values.push((name.clone(), value));
+    if exact {
+        for (id, field) in &schema.fields {
+            if !fields.contains_key(field.name) {
+                return Err(format!("missing required record field id {id}"));
+            }
+        }
     }
-    Ok(Value::obj(Obj {
-        key: def.key.clone(),
-        name: def.name.clone(),
-        fields: values,
-    }))
+    Ok(fields)
+}
+
+/// Fill only newly required fields in one checked, adjacent WNGR1 step.
+/// The old record and the seed must each be complete for their own exact
+/// release. This neither imports objects nor runs initializers or defaults.
+pub fn migrate_adjacent(
+    writer: &CheckedProject,
+    reader: &CheckedProject,
+    id: &str,
+    input: &[u8],
+    seed: &[u8],
+) -> Result<Vec<u8>, String> {
+    if input.len() > MAX_RECORD_BYTES || seed.len() > MAX_RECORD_BYTES {
+        return Err("record exceeds the byte limit".into());
+    }
+    let (_, old) = select(writer, id).map_err(|e| format!("writer: {e}"))?;
+    let (_, new) = select(reader, id).map_err(|e| format!("reader: {e}"))?;
+    if old.version.checked_add(1) != Some(new.version) {
+        return Err("record migration requires adjacent increasing schema versions".into());
+    }
+    verify_schema_evolution(&old, &new)?;
+    if new.fields.keys().all(|key| old.fields.contains_key(key)) {
+        return Err("no new required field; use strict record import".into());
+    }
+
+    let saved = decode_fields(&old, input, true).map_err(|e| format!("input: {e}"))?;
+    let supplied = decode_fields(&new, seed, true).map_err(|e| format!("seed: {e}"))?;
+    let mut out = record_header(&new);
+    for (key, next) in &new.fields {
+        // Select by numeric identity before looking up either field name.
+        // There is no fallback to the seed for a retained ID.
+        let value = match old.fields.get(key) {
+            Some(prior) => saved.get(prior.name),
+            None => supplied.get(next.name),
+        }
+        .ok_or_else(|| format!("missing required record field id {key}"))?;
+        encode_field(&mut out, *key, next.ty, value)?;
+    }
+    Ok(out)
 }

@@ -182,6 +182,18 @@ impl WangEngine {
         wang_core::record::verify_read_compatibility(source, target, schema)
     }
 
+    pub(crate) fn migrate_record(
+        &self,
+        writer: &Self,
+        schema: &str,
+        input: &[u8],
+        seed: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let source = writer.vm.project().ok_or("writer: no program loaded")?;
+        let target = self.vm.project().ok_or("reader: no program loaded")?;
+        wang_core::record::migrate_adjacent(source, target, schema, input, seed)
+    }
+
     pub(crate) fn invalid_record(&mut self, message: String) -> WangStatus {
         self.report(WangStatus::Invalid, "", "", message);
         WangStatus::Invalid
