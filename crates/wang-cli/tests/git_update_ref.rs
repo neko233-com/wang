@@ -250,6 +250,7 @@ impl Fixture {
     }
 
     fn conflict(&self, app: &Path, command: &str, update: bool) {
+        eprintln!("checking conflict: {command} update={update} app={:?}", app.file_name());
         let output = self.cli(app, "shared", command, update);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
@@ -314,14 +315,20 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
     assert_eq!(lock(&left), pin_a);
     assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), a);
 
-    // The parent maintainer opts into B before the application does.
-    assert!(f.cli(&left, "shared", "get", true).status.success());
-    assert_eq!(lock(&left), pin_b);
+    // Both maintainers independently opt into B before the application.
+    // No sibling can legally reselect A while collecting diagnostics.
+    // This tests refusal before access, not rollback of the whole cache.
+    for parent in [&left, &right] {
+        let updated = f.cli(parent, "shared", "get", true);
+        assert!(updated.status.success(), "{parent:?}: {updated:?}");
+        assert_eq!(lock(parent), pin_b);
+    }
     for command in ["get", "check", "run"] {
         f.conflict(&app, command, false);
-        assert_eq!(lock(&app), app_a);
-        assert_eq!(lock(&left), pin_b);
-        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
+        assert_eq!(lock(&app), app_a, "{command}: application lock");
+        assert_eq!(lock(&left), pin_b, "{command}: first lock");
+        assert_eq!(lock(&right), pin_b, "{command}: second lock");
+        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b, "{command}: conflict");
     }
     f.resolve_graph(&app, true, &b, &["lib"]);
     f.run_graph(&app, b"44\n");
@@ -337,10 +344,10 @@ fn transitive_pins_bind_the_checkout_and_the_published_graph() {
     f.get(&peer, "shared", false, &a, 11);
     for (command, update) in [("get", false), ("get", true), ("run", false)] {
         f.conflict(&fresh, command, update);
-        assert!(!fresh.join("wang.lock").exists());
-        assert_eq!(lock(&left), pin_b);
-        assert_eq!(lock(&right), pin_a);
-        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b);
+        assert!(!fresh.join("wang.lock").exists(), "{command} update={update}");
+        assert_eq!(lock(&left), pin_b, "{command} update={update}: first lock");
+        assert_eq!(lock(&right), pin_a, "{command} update={update}: second lock");
+        assert_eq!(f.git(&cache, &["rev-parse", "HEAD"]), b, "{command} update={update}");
     }
     assert!(f.cli(&right, "shared", "get", true).status.success());
     f.resolve_graph(&fresh, false, &b, &["lib"]);
