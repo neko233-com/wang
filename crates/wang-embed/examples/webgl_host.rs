@@ -26,15 +26,7 @@ fn archive(src: &str, name: &str) -> Vec<u8> {
         &[("main.wang".to_string(), src.to_string())],
     )
     .expect("fixture source must compile");
-    let build = wang_core::driver::Build {
-        program,
-        allowed_modules: None,
-        pruned_modules: Default::default(),
-        files: Vec::new(),
-        root: PathBuf::from("."),
-        name: name.to_string(),
-        single_file: true,
-    };
+    let build = wang_core::driver::Build::from_checked(program, PathBuf::from("."), name, "0.1.0");
     wang_core::wanglib::encode_for(&build, "server").expect("encode fixture archive")
 }
 

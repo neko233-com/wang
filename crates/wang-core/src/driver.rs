@@ -30,6 +30,26 @@ pub struct Build {
 }
 
 impl Build {
+    /// Construct an artifact input from a program checked entirely in memory.
+    /// No filesystem files are watched and no project policy is inferred.
+    pub fn from_checked(
+        program: Arc<CheckedProject>,
+        root: PathBuf,
+        name: impl Into<String>,
+        package_version: impl Into<String>,
+    ) -> Self {
+        Self {
+            program,
+            allowed_modules: None,
+            pruned_modules: BTreeSet::new(),
+            files: Vec::new(),
+            watch_paths: Vec::new(),
+            root,
+            name: name.into(),
+            package_version: package_version.into(),
+            single_file: true,
+        }
+    }
     /// Record additional modules to prune from the AOT product. Unioned
     /// with the manifest deny set already captured at build time.
     pub fn prune_modules(&mut self, modules: &HashSet<String>) {

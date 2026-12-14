@@ -21,15 +21,12 @@ fn archive_bytes(src: &str, name: &str) -> Vec<u8> {
         &[("main.wang".to_string(), src.to_string())],
     )
     .expect("fixture source must compile");
-    let build = wang_core::driver::Build {
+    let build = wang_core::driver::Build::from_checked(
         program,
-        allowed_modules: None,
-        pruned_modules: Default::default(),
-        files: Vec::new(),
-        root: std::path::PathBuf::from("."),
-        name: name.to_string(),
-        single_file: true,
-    };
+        std::path::PathBuf::from("."),
+        name,
+        "0.1.0",
+    );
     wang_core::wanglib::encode_for(&build, "server").expect("encode fixture archive")
 }
 
