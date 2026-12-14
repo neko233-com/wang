@@ -11,6 +11,8 @@ mod typed_scope;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_drain;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_failure;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -384,6 +386,10 @@ pub struct Vm<H: Host> {
     pub(crate) drain_permit: Option<DrainPermit>,
     #[cfg(not(target_arch = "wasm32"))]
     drain_root: Option<typed_drain::DrainRoot>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failure_root: Option<typed_failure::FailureRoot>,
+    #[cfg(not(target_arch = "wasm32"))]
+    failure_job: Option<typed_failure::Entry>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -436,6 +442,10 @@ impl<H: Host> Vm<H> {
             drain_permit: None,
             #[cfg(not(target_arch = "wasm32"))]
             drain_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failure_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failure_job: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -638,12 +648,13 @@ impl<H: Host> Vm<H> {
                 AwaitProjection::Join
             };
             if crate::ir::TYPED_ASYNC_ENABLED {
-                let edge = project.async_drain_for(&key).filter(|d| key == d.parent_key());
+                let edge = typed_drain::NestedEdge::lookup(&project, &key)
+                    .filter(|d| key == d.parent);
                 if edge.is_some() || self.drain_permit.is_some() {
                     let (permit, d) = self.drain_permit.as_mut().zip(edge).ok_or_else(invalid)?;
                     if !self.in_worker || !permit.belongs_to(&project)
                         || pc != crate::ir::ResumePc::FIRST || site.task_slot != 0
-                        || init.id != d.await_id() || operand.id != d.operand()
+                        || init.id != d.await_id || operand.id != d.operand || !permit.matches_edge(d)
                         || !permit.accept_delivery(self.current_task, captures, result)
                     {
                         return Err(invalid());
@@ -1309,6 +1320,9 @@ impl<H: Host> Vm<H> {
                     return Err(RuntimeError::new(module, call_span, "missing checked nested drain entry"));
                 }
             }
+            if let Some(p) = project.as_deref() {
+                self.enter_failure_job(p, &key, &args, module, call_span)?;
+            }
             let scope = project.as_ref().and_then(|p| p.async_scope_parent(&key));
             match (&mut self.scope_permit, scope) {
                 (Some(permit), Some(proof)) if !permit.entered && self.in_worker
@@ -1565,6 +1579,11 @@ impl<H: Host> Vm<H> {
             if let Some(root) = self.drain_root.take() {
                 root.finish(outcome.is_ok());
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.call_depth == 2 {
+            // Close only outstanding private waits before main drains workers.
+            drop(self.failure_root.take());
         }
         self.packed_local_words.leave(parent);
         outcome
@@ -1964,7 +1983,7 @@ impl<H: Host> Vm<H> {
             let awaited = if starts { None } else {
                 Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
             };
-            let drain = crate::ir::TYPED_ASYNC_ENABLED.then(|| program.async_drain_for(&key)).flatten();
+            let drain = crate::ir::TYPED_ASYNC_ENABLED.then(|| typed_drain::NestedEdge::lookup(&program, &key)).flatten();
             let grant = match drain {
                 Some(edge) => self.drain_frame_entry(edge, &key, direct, &slots, module, span)?,
                 None => None,
@@ -2600,6 +2619,11 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_failure_site(expr.id).is_some_and(|f| {
+                expr.id != f.parent_start() && expr.id != f.leaf_start()
+            }) {
+                return self.eval_failure_call(module, scopes, expr, plan);
+            }
             if project.async_drain_site(expr.id).is_some_and(|d| {
                 expr.id != d.parent_start() && expr.id != d.leaf_start()
             }) {

@@ -792,6 +792,7 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
             vm.set_fallible_task(job.fallible);
             // Only a successfully installed ordinary job may enter a parent.
             // Until its Send commits the permit owns failure notification.
+            let failure_gate = job.scope.as_ref().and_then(|entry| entry.private_failure_gate());
             let mut gated = vm.install_job_permit(job.scope);
             if gated.as_ref().is_some_and(|guard| {
                 !guard.matches(job.task_id, job.module, &job.name, &job.args)
@@ -805,6 +806,9 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 if let Some(guard) = &mut gated { guard.complete(); }
             }
             if let Err(diagnostics) = outcome {
+                if let Some((task, gate)) = job.task_id.zip(failure_gate) {
+                    crate::builtins::private_gate_error(task, gate);
+                }
                 if !cancelled() {
                     for diagnostic in diagnostics {
                         if diagnostic.code.as_deref() == Some("E_TASK_PANIC") {
@@ -856,6 +860,133 @@ mod resume_tests {
         entered.recv_timeout(TIMEOUT).unwrap();
         release
     }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_scoped_failure_tree_keeps_the_first_observer_and_drains_the_sibling() {
+        use crate::builtins::{close_drain_input, probe_task_registry};
+        use crate::ir::MAX_RESUMABLE_TASKS;
+
+        struct Probe {
+            pool: Arc<Scheduler>,
+            mode: &'static str,
+            ids: Option<mpsc::Receiver<[i64; 4]>>,
+            observed: Option<[i64; 4]>,
+            output: String,
+        }
+        impl crate::Host for Probe {
+            fn print(&mut self, text: &str) {
+                self.output.push_str(text);
+                let pool = &self.pool;
+                if text == "dispatch\n" {
+                    if self.mode == "capacity" {
+                        assert_eq!(pool.resumable.swap(MAX_RESUMABLE_TASKS, Ordering::SeqCst), 0);
+                    }
+                    // The target owns one worker. Attach a test-only probe
+                    // to the real callback on the other, before dispatch.
+                    let (tx, rx) = mpsc::channel();
+                    self.ids = Some(rx);
+                    let scheduler = pool.clone();
+                    let interrupt = self.mode == "second";
+                    pool.enqueue(Work::Probe(Box::new(move || {
+                        let mut work = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        let Work::Ordinary(job) = &mut work else { panic!("missing callback") };
+                        let scope = job.task_id.unwrap();
+                        let SendValue::Handle { id: target, .. } = job.args[1] else { panic!("missing target") };
+                        let SendValue::Handle { id: children, .. } = job.args[3] else { panic!("missing channel") };
+                        let Some(crate::interp::JobPermit::Failure(entry)) = job.scope.as_mut() else { panic!("missing grant") };
+                        entry.before_second(move |branch, sibling| {
+                            tx.send([scope, target, branch, sibling]).unwrap();
+                            if interrupt { close_drain_input(children); }
+                        });
+                        assert!(scheduler.enqueue(work));
+                    })));
+                }
+                if text == "before\n" {
+                    let ids = self.ids.take().unwrap().recv_timeout(TIMEOUT).unwrap();
+                    assert_ne!(ids[2], ids[3]);
+                    self.observed = Some(ids);
+                    if self.mode == "second" {
+                        // Keep both receives behind a barrier. The real second
+                        // Send failed, but the first Task is still buffered.
+                        let held = hold_worker(pool, None);
+                        assert_eq!(probe_scope(ids[0]), (1, true, false));
+                        assert_eq!(probe_resume(ids[1]), (1, false, false));
+                        assert_eq!(probe_resume(ids[3]), (0, true, false));
+                        held.send(()).unwrap();
+                    }
+                }
+                if text == "draining\n" {
+                    // The sibling is still gated. Barrier after the worker
+                    // that published the failed branch returned its ticket.
+                    let held = hold_worker(pool, None);
+                    let [scope, target, branch, sibling] = self.observed.unwrap();
+                    assert_eq!(probe_resume(branch), (0, false, true));
+                    assert_eq!(probe_scope(scope), (1, true, false));
+                    assert_eq!(probe_resume(target), (0, false, false));
+                    assert_eq!(probe_resume(sibling), (0, false, false));
+                    assert_eq!(probe_task_registry(pool.identity()), (2, 4, 1, 0));
+                    held.send(()).unwrap();
+                }
+            }
+            fn eprint(&mut self, text: &str) { panic!("{text}"); }
+            fn now_ms(&mut self) -> i64 { 0 }
+        }
+
+        let source = include_str!("../tests/support/typed_unit_scope_failure.wang.txt")
+            .replacen("let scope =", "Io.Println(\"dispatch\"); let scope =", 1)
+            .replacen("let branch =", "Io.Println(\"before\"); let branch =", 1)
+            .replacen("let sibling =", "Io.Println(\"branch\"); let sibling =", 1)
+            .replacen("Assert(!scope.IsDone());", "Io.Println(\"pair\"); Assert(!scope.IsDone());", 1)
+            .replacen("siblings.Send(1);", "Io.Println(\"draining\"); siblings.Send(1);", 1);
+        let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+        for mode in ["normal", "second", "capacity"] {
+            let pool = Scheduler::new(2, Arc::default());
+            let mut vm = Vm::new(Probe { pool: pool.clone(), mode, ids: None, observed: None, output: String::new() });
+            vm.attach_scheduler(pool.clone());
+            vm.load(project.clone(), false).unwrap();
+            for name in ["exercise_failure", "failure_tree", "unaffected", "resumed_parent", "nested_panic"] {
+                assert!(vm.run_function(project.entry, name, vec![]).is_err());
+            }
+            assert_eq!(probe_task_registry(pool.identity()), (0, 0, 0, 0));
+            let result = vm.run();
+            let [scope, target, branch, sibling] = vm.host().observed.expect("first committed observer");
+            assert_eq!(probe_resume(scope), (0, false, true));
+            assert!(!probe_resume(branch).1, "a committed branch was revoked");
+            assert!(!probe_resume(target).1, "the external task was cancelled");
+            match mode {
+                "normal" => {
+                    assert_eq!(result.unwrap(), 0);
+                    assert_eq!(vm.host().output, "dispatch\nbefore\nbranch\npair\ndraining\nfailure propagated without cancelling sibling\n");
+                    assert_eq!(probe_resume(sibling), (0, false, false));
+                }
+                "second" => {
+                    assert!(result.unwrap_err().iter().any(|d| d.message.contains("channel is closed for receive")));
+                    assert_eq!(vm.host().output, "dispatch\nbefore\nbranch\n");
+                    assert_eq!(probe_resume(sibling), (0, true, false));
+                    assert_eq!(probe_resume(target), (0, false, true));
+                    assert_eq!(probe_resume(branch), (0, false, false));
+                }
+                _ => {
+                    // Admission produced a real Failed branch and the pair
+                    // was read before the original source assertion failed.
+                    assert!(result.unwrap_err().iter().any(|d| d.message.contains("assertion failed")));
+                    assert_eq!(vm.host().output, "dispatch\nbefore\nbranch\npair\n");
+                    assert_eq!(probe_resume(branch), (0, false, true));
+                    assert_eq!(probe_resume(sibling), (0, false, true));
+                    assert_eq!(probe_resume(target), (0, false, true));
+                }
+            }
+            let occupied = if mode == "capacity" { MAX_RESUMABLE_TASKS } else { 0 };
+            assert_eq!(pool.resumable.swap(0, Ordering::SeqCst), occupied);
+            let tasks = if mode == "capacity" { 5 } else { 6 };
+            assert_eq!(probe_task_registry(pool.identity()), (0, tasks, 0, 0));
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.workers.load(Ordering::SeqCst), 2);
+        }
+    }
+
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

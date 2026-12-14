@@ -264,6 +264,25 @@ pub(crate) fn scope_handoff_available(id: i64) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn private_gate_error(task: i64, gate: i64) {
+    // Only a proved failure-tree waiter can get here. An abort close is
+    // not a real release and must never resume the leaf with Ready.
+    if channel_is_closed(gate) == Some(true) && !task_is_cancelled(task) {
+        task_mark_failed(task);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn failure_handoff_available(id: i64, committed: usize) -> bool {
+    // The first observer may already have been received when the ordinary
+    // sibling is launched. Never infer the publication index from queue length.
+    channel_slot(id).is_some_and(|slot| {
+        let state = slot.state.lock().expect("channel poisoned");
+        state.capacity == 2 && !state.closed && committed < 2 && state.queue.len() <= committed
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn abort_scope_handoff(parent: i64, channel: i64, unpublished: Option<i64>) {
     if !task_is_cancelled(parent) {
         task_mark_failed(parent);
@@ -273,7 +292,7 @@ pub(crate) fn abort_scope_handoff(parent: i64, channel: i64, unpublished: Option
     if let Some(child) = unpublished {
         task_cancel(child);
     }
-    // No handle was published. Do not strand the unique receiver.
+    // Closing leaves earlier committed observers readable before closed-empty.
     let _ = channel_close(0, Span::default(), channel);
 }
 
