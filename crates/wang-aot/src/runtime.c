@@ -28,11 +28,13 @@
  * from Wang. The compiler owns the -1 leaf PC and the final two spill lanes. */
 #define WANG_RESUME_PRODUCED_I32 (1ull << (WANG_RESUME_LAYOUT_BITS + 1))
 /* Bit 40 selects private Unit delivery on an authenticated capture route.
- * No new scheduler, prologue, frame or spill lane. The pair's second PC
- * selects slot 1; the two registered Task handles may have equal values. */
+ * No new scheduler, prologue, frame or spill lane. PC3 may select slot 2
+ * or revisit slot 0, so the PC number alone never identifies a handle. */
 #define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
 #define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
 #define WANG_RESUME_UNIT_PAIR (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS) | (1ull << 2))
+#define WANG_RESUME_UNIT_CHAIN (WANG_RESUME_UNIT_PAIR | (4ull << WANG_RESUME_SELECTOR_BITS) | (2ull << 4))
+#define WANG_UNIT_CHAIN_EDGES ((1ull << 1) | (1ull << (WANG_RESUME_SITES + 2)))
 /* Admission only: bits 41..42 count captures after two mandatory handles;
  * bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
  * slot 2 is a channel, with an optional non-null owner at slot 3. */
@@ -2328,7 +2330,9 @@ enum { FS_UNIT_READY = 3, FS_UNIT_CANCELLED = 4, FS_UNIT_FAILED = 5 };
 
 static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return (targets == WANG_RESUME_CAPTURED_UNIT && sites == 1 && edges == 0)
-        || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2);
+        || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
+        || (sites == 3 && edges == WANG_UNIT_CHAIN_EDGES &&
+            (targets == WANG_RESUME_UNIT_CHAIN || targets == WANG_RESUME_UNIT_PAIR));
 }
 
 static fs_i64 fs_resume_invoke(FsResume *frame) {
@@ -2337,7 +2341,7 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     if (frame->targets & WANG_RESUME_UNIT_FLAG) {
         if (!fs_unit_route(frame->targets, frame->sites, frame->edges) ||
             frame->pc < 1 || frame->pc > frame->sites || !frame->entry ||
-            !frame->slots[frame->pc - 1] || frame->observed_i32) return -1;
+            !fs_resume_target(frame) || frame->observed_i32) return -1;
         fs_i64 control;
         switch (delivery) {
         case FS_RESUME_COMPLETED: control = FS_UNIT_READY; break;
@@ -2477,7 +2481,15 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
         if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0 || !a1 ||
             extra > 2 || (!extra && a2) || (extra < 2 && a3) || (owner && (!extra || !a2))) return 0;
-        if (route == WANG_RESUME_UNIT_PAIR) {
+        if (sites == 3) {
+            /* Task, Task, Task, Channel or Task, Task, Arc, bool. In the
+             * latter PC3 reuses the first Task, not the retained Arc.
+             * The same registry check below authenticates every Task. */
+            if (extra != 2 || !a2) return 0;
+            if (route == WANG_RESUME_UNIT_CHAIN) {
+                if (owner || !a3) return 0;
+            } else if (!owner || (fs_u64)a3 > 1u) return 0;
+        } else if (route == WANG_RESUME_UNIT_PAIR) {
             /* Task, Task, Channel[, Arc] or Task, Task, Arc, scalar.
              * Both Task slots are authenticated by the normal registry below. */
             if (!a2 || (owner && extra != 2) || (!owner && extra == 2 && !a3)) return 0;

@@ -1278,6 +1278,7 @@ impl<'a> AotCompiler<'a> {
             let internal_float_vector = f.ret == Type::Float32x4
                 || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
+                && !self.program.is_async_driver(&f.key)
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1874,7 +1875,7 @@ impl<'a> AotCompiler<'a> {
                 }).map(|_| key)
             }
             _ => None,
-        }
+        }.filter(|key| !self.program.is_async_driver(key))
     }
 
     fn runtime_ref(
@@ -1931,6 +1932,10 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn task_thunk(&mut self, key: &str) -> Result<FuncId, String> {
+        // A detached spawn has its own checked call, not a named callback.
+        if self.program.is_async_driver(key) {
+            return Err("a private async driver cannot be a task entry".into());
+        }
         if let Some(id) = self.thunk_ids.get(key) {
             return Ok(*id);
         }
@@ -2617,7 +2622,7 @@ impl<'a> AotCompiler<'a> {
                         .map_err(|_| "AOT Result.Try requires a checked temporary borrow")?
                 {
                     let value = self.emit_direct_call(
-                        builder, state, checked.call, checked.module, checked.name, &checked.owned,
+                        builder, state, operand, checked.call, &checked.owned,
                     )?;
                     self.emit_test_failure_check(builder, state)?;
                     value
@@ -3416,18 +3421,33 @@ impl<'a> AotCompiler<'a> {
         Ok(self.coerce_sig_arg(builder, value, expected))
     }
 
+    fn checked_direct_key(&self, source: &Expr, plan: Call<'_>) -> Result<String, String> {
+        let (module, name) = match plan.target {
+            CallTarget::Function { module, name, .. }
+            | CallTarget::Extension { module, name, .. } => (module, name),
+            _ => return Err("expected a direct function call".into()),
+        };
+        let key = format!("m{module}::{name}");
+        if self.program.is_async_driver(&key)
+            && (!matches!(plan.target, CallTarget::Function { is_extern: false, .. })
+                || !self.program.is_async_driver_call(source.id, module, name))
+        {
+            return Err("private async driver requires its checked direct call".into());
+        }
+        Ok(key)
+    }
+
     fn emit_direct_call(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
+        source: &Expr,
         plan: Call<'_>,
-        module: usize,
-        name: &str,
         owned_temporaries: &[usize],
     ) -> Result<Value, String> {
         let arity = plan.arguments().len()
             + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
-        let key = format!("m{module}::{name}");
+        let key = self.checked_direct_key(source, plan)?;
         if self.program.is_async_producer(&key)
             || self.program.continuation(&key)
                 .is_some_and(|p| p.child_start.is_some() || p.unit_await.is_some())
@@ -3497,12 +3517,15 @@ impl<'a> AotCompiler<'a> {
             return self.emit_resume_target(builder, state, &key, args, true);
         }
         match plan.target {
-            CallTarget::Function { module, name, .. }
-            | CallTarget::Extension { module, name, .. } => {
-                self.emit_direct_call(builder, state, plan, module, name, &[])
+            CallTarget::Function { .. } | CallTarget::Extension { .. } => {
+                self.emit_direct_call(builder, state, call_expr, plan, &[])
             }
             CallTarget::ReadWindow { module, reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+                let key = format!("m{module}::{reader}");
+                if self.program.is_async_driver(&key) {
+                    return Err("a private async driver cannot be a read-window callback".into());
+                }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
                 let operands = plan.operands().map(|e| self.expr(builder, state, e)).collect::<Result<Vec<_>, _>>()?;
                 let [owner, start, end] = operands.as_slice() else {
@@ -3517,7 +3540,6 @@ impl<'a> AotCompiler<'a> {
                 let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
-                let key = format!("m{module}::{reader}");
                 let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked reader {key}"))?;
                 let callee = self.module.declare_func_in_func(*reader, builder.func);
                 let call = builder.ins().call(callee, &[view]);
