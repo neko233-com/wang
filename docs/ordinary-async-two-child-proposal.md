@@ -1,6 +1,6 @@
 # S3 私有提案：同一父任务内两次串行 await
 
-**状态：仅决策，未实现、未验收。** 参考 S2 前端 `d322af7`；先等 S2 联合实测，再独立审批实现。不开默认、不改变公开语义或归档。
+**状态：S3 仅设计，未实现、未验收。** S2 前端 `d322af7` 已在私有 `01eca2b20b1d8f305503e06c7edc8956a8c1394f` 联合验证。S3 实现仍须独立审批，不开默认、不改变公开语义或归档。
 
 ## 可证明的形状
 
@@ -25,4 +25,35 @@
 
 - 前端/IR：逐站和逐边证书、作用域与使用身份、第二站错误定位、正常源码归档独立重证。VM：区分新建子任务和等待已捕获 Task，使用不可复制的代际凭证。Win64：编译器选定每站叶入口、校验相应掩码，原子重装观察权，释放控制只清理。
 - 现有单站 bit39、固定叶 PC、唯一观察指针与回调动作不能直接解释第二站。使用独立且可拒绝旧方的私有协议，生成端与 COFF 必须配对；保留 4+12 物理容量不等于二进制兼容。仅源重证且旧方早拒时才考虑保留私有 ABI3；如持久化布局或改变已有解释，须先版本化并在安装前拒绝不匹配。
-- 待验证：双成功、首子失败/单独取消后仍执行第二站且保留父聚合、外部取消跨提交点、第二次拒绝、实参异常、旧票重放、10→10 同位换类型、跨两站保留、归档重证及单站回归。未证明前整体回退到已验证 S2，不外推到任意多站或公开 P01。
+- 待验证：双成功、首子失败/单独取消后仍执行第二站且保留父聚合、外部取消跨提交点、第二次拒绝、同步中段异常、同一叶重复调用、旧票重放、10→10 同位换类型、跨两站保留、归档重证及单站回归。未证明前整体回退到已验证 S2，不外推到任意多站或公开 P01。
+
+## S3 共享接口 v1（仅冻结设计）
+
+**前端 → VM / Win64**。保留 `plan.child_start` 为首站标志；`plan.child_site(pc: ResumePc) -> Option<&ChildStart>` 和 `plan.child_edge(from: ResumePc, to: ResumePc) -> Option<&ChildEdge>` 必须索引确切站点。仅 1→2 有 `ChildEdge { policy: ChildPolicy::AfterExhaustiveMatch, carry_mask, kill_mask, birth_mask }`，三个掩码均为 i64。任一 `child.matches(project, worker, plan)` 重证全图及失败闭包。相同叶函数的定义只核一次，调用和参数 ID 逐次核；同源冷读重建两套使用→定义和实际区间证据，不能拿旧布局或旧证书当输入。
+
+- 仅首站有 `prefix(body)`。PC1 的 `site.instructions(body)` 从 await1 到第二个启动之前；PC2 从 await2 到末尾。各次 `child.argument(body)` 只在前驱正常退出前取一次。启动不能作为普通语句再执行。IR 保留 `RESUME_PRODUCED_I32` 族标识，两个站、`packed_edges() == 2`，不是旧启动权限。
+- `child.live_at(slot: usize) -> Option<&ChildLive>` 权威；`live()` 按 `live_mask()` 置位槽升序排列，低十位可有洞。`plan.spills` 仅镜像 PC1。设入口为 A/B，PC1 为 `Jump(PC2)`，in/out/new/writeback = A/B/birth/0；PC2 为 Stop，B/B/0/0。`A = carry | kill`、`B = carry | birth`，carry 与另两者均不相交，类型和实值不变。kill 与 birth 可重叠。先读取旧定义、按新定义准备独立快照，再提交。
+
+**VM**。序列专用的不可复制 lease 绑定同一池、项目、父与子实例、取消链、站点及代号。真实交付 Move-to-Closed 仅确认本代，不能顺带授予新启动。`NextChild` 只在成功匹配且正常退出中段时产生，不走 `Await(Some)`。提交与外部取消须可线性化：受保护点重验身份与请求、增真实子票并绑定新代快照，锁外登记并确保可领取后才派发。允许上一子已经交付但聚合尚未到父；不能用 children 或 aggregate 作门。旧票、重复确认和中段错误均不得启动二号。
+
+**Win64 私有协议**。不占用旧 layout/flags；新符号和回调均使用 Win64 i64 字，返回 i64。只在双站生成时要求下列新符号；缺符号或不兼容必须在链接或安装前拒绝，禁止退回单站。
+
+| 符号 | 契约 |
+| --- | --- |
+| `wang_task_start_serial_i32_v1(entry,shape1,shape2,carry,kill,birth,a0,a1,packed_await_ids)` | 0 未提交，否则是真实 Task。shape 的 [0..9] 为 live，[10..19] 为 bool 子集，[20..21] 为两站相同的捕获数 1/2，高位零。a0 为符号扩展的 int32，a1 为借用的 Channel 或 0。两个不同 await ID 按低/高 u32 打包，允许单个为 0。 |
+| `wang_serial_enter_v1(raw,pc,operation,token,stage,await_id)` | 唯一回调 `entry(raw,pc,operation,token,stage)` 须先由 C 核实 TLS 当前帧、指针、PC、令牌和站点，再读写。operation 固定 0x5310。每次调用新非零 token，独立于 epoch，不复用、不回绕。PC0 传 ID 0，±1/±2 分别传第一/第二 ID。 |
+| `wang_serial_consume_v1(raw,pc,token,await_id,kind,value)` | 仅正 PC1/2，验证真实交付并关闭本次领取权，不退观察引用。enter、consume 均 1 成功、0 拒绝且无写。 |
+
+`raw` 只读：0–3 捕获或叶实参，4–13 活跃值，14/15 为结果值/种类（Ready=1 携带 int32、Cancelled=2 / Failed=3 值为零），16 为当前 live（PC0 和叶为零），17 恒零。独立 `stage[13]` 初值全零，0–9 为新活跃值，10 为下一实参或叶成功值，11/12 为新 live/bool。验证空洞为零、bool 仅 0/1、int32 正确符号扩展。PC0/1 成功返回 0x5301/0x5302，叶 −1/−2 成功返回 0x5303 且仅 stage[10] 可非零；PC2 返回 0，stage 全零。错误返回 −1，异常退出不提交。旧观察引用与已提交低槽在 consume 后继续保留。换代提交前失败或外部取消只有旧代清理；成功时 C 在锁内复核真实父子、当前 generation、lease、stage 与取消请求，一次绑定下一子、换代、退旧观察引用。C 单独清理，不调旧 release，不关闭或释放借用通道。
+
+**拟验收输出，不是准入条件**。使用同一份 `typed_async_serial.wang.txt`，观察通道容量至少 2；终态后先查长度，禁止未经检查阻塞读取。主控定义 `keep=seed+2, old=seed>0, delta=seed-1`；首子算 `84/delta`，三态投影 x 为原值/4/3。令 `good=x>delta`，old 时送 x；次子以 `d=x-7` 算 `252/d`，投影 y 为原值/−100/−200。末尾仅再送一次：good 时为 `x+y+keep`，否则为 `y+keep`。A=[keep,old,delta]→B=[keep,x,good] 同为 7，carry=1，kill=birth=6。
+
+| seed / 注入 | 预期队列 | 父终态 |
+| --- | --- | --- |
+| 4 / 无 | 28, 46 | Completed |
+| 1 / 首子除零 | 3, −57 | Failed |
+| 4 / 仅首子取消 | 4, −74 | Cancelled |
+| 13 / 次子除零 | 7, −185 | Failed |
+| 4 / 仅次子取消 | 28, −66 | Cancelled |
+| 1 / 首子除零且次子取消 | 3, −94 | Failed |
+| 4 / 改为 `d=(x-7)/(seed-4)` | 28；次子登记次数为零 | Failed |
