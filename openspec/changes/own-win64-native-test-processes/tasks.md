@@ -5,9 +5,13 @@
 - [x] 1.3 Keep file errors separate from test results and retain the original diagnostic.
 - [x] 1.4 Add bounded CLI, finite descendant and concurrent file fixtures.
 
-## 2. Windows verification (pending coordinated build)
+## 2. Windows x64 focused verification ([revision-bound evidence](verification.md))
 
-- [ ] 2.1 Run `openspec validate own-win64-native-test-processes --strict`.
-- [ ] 2.2 Run `cargo test --locked --offline -j2 -p wang-cli --bin wang native_test::`.
-- [ ] 2.3 Run `cargo test --locked --offline -j2 -p wang-cli --test native_first_failure --test native_process_owner -- --test-threads=1` inside an independent bounded Windows Job. Verify the guard never fires and final active count is zero.
-- [ ] 2.4 Record the tested revision, exact CLI digest and observed ownership/exit evidence before acceptance.
+- [x] 2.1 Run `openspec validate own-win64-native-test-processes --strict`.
+- [x] 2.2 Run `cargo test --locked --offline -j2 -p wang-cli --bin wang native_test::` (3/3 at `5e6b758`, not rerun after creator-only fixes).
+- [x] 2.3 Run `cargo test --locked --offline -j2 -p wang-cli --test native_first_failure --test native_process_owner -- --test-threads=1 --nocapture` (4+4 at `8a2eb24`) inside an independent bounded Windows Job. Verify the guard never fires and final active count is zero.
+- [x] 2.4 Record the tested revision, exact CLI digest and observed ownership/exit evidence before acceptance.
+
+## 3. Integration
+
+- [ ] 3.1 Verify the two real CLI paths against the next integrated Windows runtime and record its own hashes and Job evidence. The isolated results are not release signoff.
