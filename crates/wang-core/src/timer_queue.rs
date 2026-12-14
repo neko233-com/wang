@@ -291,9 +291,20 @@ mod tests {
         assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (35, true, reactor));
         held.store(true, Ordering::SeqCst);
         queue.cancellation_changed();
-        for id in 0..32 {
-            assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (id, true, reactor));
+        // The reactor can have scanned the first entries when the shared
+        // cancellation flag flips. Every ticket completes once on this
+        // reactor; FIFO ties are a deadline-order guarantee, not a
+        // guarantee about which concurrent cancellation is noticed first.
+        let mut seen = [false; 32];
+        for _ in 0..seen.len() {
+            let (id, cancelled, which) = done.recv_timeout(TIMEOUT).unwrap();
+            assert!(cancelled);
+            assert_eq!(which, reactor);
+            let slot = seen.get_mut(id).expect("unexpected cancelled ticket");
+            assert!(!*slot, "duplicate cancelled ticket {id}");
+            *slot = true;
         }
+        assert!(seen.into_iter().all(|ticket| ticket));
         queue.wait_idle();
         assert_eq!(queue.state.lock().unwrap().active, 0);
         queue
