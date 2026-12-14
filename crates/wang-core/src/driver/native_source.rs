@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use super::{check_loaded, Build};
 use crate::checker::CheckedProject;
 use crate::loader;
-use crate::manifest::Project;
+use crate::manifest::{ModulePolicy, Project};
 use crate::source::Diagnostic;
 
 /// Owns an immutable checked program. Archives, scripts and caller-built
@@ -44,7 +44,7 @@ pub fn build_native_source(
     let configs = loaded.native_configs.take().expect("native source records consumed config");
     let build = check_loaded(&project, profile, loaded)?;
     let mut input = Framed(Sha256::new());
-    input.bytes(b"wang-checked-native-source-v1");
+    input.bytes(b"wang-checked-native-source-v2");
     input.bytes(build.root.as_os_str().as_encoded_bytes());
     input.text(&build.name);
     input.text(&build.package_version);
@@ -63,10 +63,11 @@ pub fn build_native_source(
         input.number(0);
     }
     input.number(configs.len());
-    for config in configs {
+    for mut config in configs {
         input.bytes(config.root.as_os_str().as_encoded_bytes());
-        // Every parsed manifest field is framed; its maps are ordered. These
-        // are exactly the values the loader consumed, not a disk reread.
+        // Canonicalize only names interpreted as sets by authorization and
+        // pruning. All other consumed fields and exact lock bytes stay bound.
+        canonicalize_module_policy(&mut config.manifest.modules);
         let data = serde_json::to_vec(&config.manifest)
             .map_err(|err| vec![Diagnostic::error_plain(err.to_string())])?;
         input.bytes(&data);
@@ -74,6 +75,20 @@ pub fn build_native_source(
     }
     checked_identity(&build.program, &mut input);
     Ok(CheckedNativeSource { build, fingerprint: input.0.finalize().into() })
+}
+
+fn canonicalize_module_policy(policy: &mut ModulePolicy) {
+    fn set_order(names: &mut Vec<String>) {
+        names.sort_unstable();
+        names.dedup();
+    }
+
+    set_order(&mut policy.allow);
+    set_order(&mut policy.deny);
+    for profile in policy.profiles.values_mut() {
+        set_order(&mut profile.allow);
+        set_order(&mut profile.deny);
+    }
 }
 
 struct Framed(Sha256);

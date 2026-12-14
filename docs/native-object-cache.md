@@ -19,8 +19,12 @@ analysis or linking. Set `WANG_AOT_TIMING=1` to see
 The private key covers the checked source bytes and import graph, typed
 signatures and resolutions, package policy, pruning, exact compiler executable,
 and enabled target ISA/ABI/backend flags. A different compiler binary or lock
-input cannot hit even if the package version is unchanged. This caches one
-whole object, not individual modules or functions.
+input cannot hit even if the package version is unchanged. Reordering or
+repeating exact names in a module `allow` or `deny` list does not change the
+key, including profiles and resolved dependency manifests. Real membership
+changes still miss; the selected profile, source/import order and exact lock
+input are still bound. This caches one whole object, not individual modules
+or functions.
 
 The cache is one bounded slot under the OS-known Local AppData directory. It
 does not accept a cache path, shared entries, repo files, or imported objects.

@@ -61,6 +61,10 @@ impl Drop for Fixture {
         for name in ["wang.toml", "wang.lock", "main.wang", "value.wang", "object-v1", "object-v1.stage-0", "relink.obj", "relink.exe"] {
             let _ = fs::remove_file(self.0.join(name));
         }
+        for name in ["vendor/wang.toml", "vendor/lib.wang"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(self.0.join("vendor"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -223,4 +227,100 @@ fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
     let run = Command::new(second.executable).output().unwrap();
     assert!(run.status.success());
     assert_eq!(run.stdout, b"42\n");
+}
+
+#[test]
+fn policy_list_order_and_duplicates_reuse_exact_native_object() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.0.join("vendor")).unwrap();
+    fixture.write("main.wang", r#"
+import dep;
+fn main() { Io.Println(dep.value()); }
+"#);
+    fixture.write("vendor/lib.wang", "pub fn value() -> int { return 42; }");
+    fixture.write("wang.lock", "version = 1\n");
+    let root = r#"
+[package]
+name = "canonical-policy-key"
+entry = "main.wang"
+[dependencies]
+dep = { path = "vendor" }
+[modules]
+allow = ["dep", "Io", "Math"]
+deny = ["Crypto", "Time"]
+[modules.profiles.dev]
+allow = ["dep", "Io", "Math"]
+deny = ["Json", "Bytes"]
+"#;
+    let equivalent_root = r#"
+[package]
+name = "canonical-policy-key"
+entry = "main.wang"
+[dependencies]
+dep = { path = "vendor" }
+[modules]
+allow = ["Math", "dep", "Io", "dep"]
+deny = ["Time", "Crypto", "Time"]
+[modules.profiles.dev]
+allow = ["Io", "Math", "dep", "Io"]
+deny = ["Bytes", "Json", "Bytes"]
+"#;
+    let dependency = r#"
+[package]
+name = "vendor-proof"
+entry = "lib.wang"
+[modules]
+allow = ["Bytes", "Io"]
+deny = ["Crypto", "Time"]
+[modules.profiles.dev]
+allow = ["Bytes", "Io"]
+deny = ["Task", "Json"]
+"#;
+    let equivalent_dependency = dependency
+        .replace(r#"["Bytes", "Io"]"#, r#"["Io", "Bytes", "Io"]"#)
+        .replace(r#"["Crypto", "Time"]"#, r#"["Time", "Crypto", "Time"]"#)
+        .replace(r#"["Task", "Json"]"#, r#"["Json", "Task", "Json"]"#);
+    fixture.write("wang.toml", root);
+    fixture.write("vendor/wang.toml", dependency);
+
+    let store = fixture.store(1, 10);
+    let baseline = build_native_source(&fixture.0, Some("dev")).unwrap();
+    let first = plan(&baseline, false);
+    let old_key = key(&store, &baseline, &first);
+    let ((object, _, evidence), hit) = get_or_codegen(Some((&store, &old_key)), || first.compile()).unwrap();
+    assert!(!hit, "fresh store must take cold codegen");
+    store.save(&old_key, &object, &evidence);
+
+    fixture.write("wang.toml", equivalent_root);
+    fixture.write("vendor/wang.toml", &equivalent_dependency);
+    let equivalent = build_native_source(&fixture.0, Some("dev")).unwrap();
+    assert_eq!(equivalent.build().allowed_modules, baseline.build().allowed_modules);
+    assert_eq!(equivalent.build().pruned_modules, baseline.build().pruned_modules);
+    assert_eq!(equivalent.fingerprint(), baseline.fingerprint());
+    assert_eq!(plan(&equivalent, false).compile().unwrap().0, object, "fresh COFF matches cold");
+    let reader = fixture.store(1, 10);
+    let new_key = key(&reader, &equivalent, &plan(&equivalent, false));
+    let ((reused, _, _), hit) = get_or_codegen(Some((&reader, &new_key)), || {
+        panic!("equivalent effective policy regenerated code");
+    }).unwrap();
+    assert!(hit);
+    assert_eq!(reused, object);
+
+    // Even an unused grant is a set change, including in a resolved dependency.
+    fixture.write("vendor/wang.toml", &equivalent_dependency.replace(
+        r#"["Io", "Bytes", "Io"]"#, r#"["Io", "Bytes", "Assert", "Io"]"#,
+    ));
+    let changed = build_native_source(&fixture.0, Some("dev")).unwrap();
+    let changed_key = key(&reader, &changed, &plan(&changed, false));
+    assert_ne!(changed_key, new_key);
+    assert!(reader.load(&changed_key).is_none());
+
+    // A deny is authorization, not cache policy. The currently denied
+    // source must fail checking before it can offer any key.
+    fixture.write("wang.toml", &equivalent_root.replace(
+        r#"["Bytes", "Json", "Bytes"]"#, r#"["Bytes", "Io", "Json", "Bytes"]"#,
+    ));
+    let denied = build_native_source(&fixture.0, Some("dev")).err().expect("deny Io");
+    assert!(denied.iter().any(|diag| diag.code.as_deref() == Some("E_MODULE_DENIED")));
+    assert!(reader.load(&new_key).is_some());
 }
