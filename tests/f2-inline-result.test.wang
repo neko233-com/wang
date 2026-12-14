@@ -1,0 +1,86 @@
+var evaluations: int32 = 0;
+var guards: int32 = 0;
+
+fn mark(value: int32) -> int32 {
+    evaluations += 1;
+    return value;
+}
+
+fn try_divide(numerator: int32, denominator: int32) -> Result<int32, int32> {
+    if (denominator == 0) {
+        return Result.Err(mark(0));
+    }
+    if (numerator == -2147483648 && denominator == -1) {
+        return Result.Err(mark(-2147483648));
+    }
+    return Result.Ok(mark(numerator / denominator));
+}
+
+fn pass(input: Result<int32, int32>) -> Result<int32, int32> {
+    return input;
+}
+
+fn payload(input: Result<int32, int32>) -> int32 {
+    return match (input) {
+        Result.Ok(value) => value,
+        Result.Err(error) if (error == 0) => 11,
+        Result.Err(error) => error,
+    };
+}
+
+fn count_guard(value: int32) -> bool {
+    guards += 1;
+    return value > 0;
+}
+
+@test
+fn signed_result_is_not_a_sentinel_or_panic() {
+    evaluations = 0;
+    let zero = try_divide(0, 1);
+    let error = try_divide(5, 0);
+    let low = try_divide(-2147483648, -1);
+    let high = try_divide(2147483647, 1);
+    Assert(zero != error);
+    Assert(zero == Result.Ok(0));
+    Assert(error == Result.Err(0));
+    Assert(low == Result.Err(-2147483648));
+    Assert(high == Result.Ok(2147483647));
+    AssertEq(payload(pass(zero)), 0);
+    AssertEq(payload(pass(error)), 11);
+    AssertEq(payload(pass(low)), -2147483648);
+    AssertEq(payload(pass(high)), 2147483647);
+    AssertEq(payload(Result.Ok(-2147483648)), -2147483648);
+    AssertEq(payload(Result.Err(2147483647)), 2147483647);
+    AssertEq(evaluations, 4);
+}
+
+@test
+fn result_and_option_share_lazy_match_without_sharing_types() {
+    guards = 0;
+    var result: Result<int32, int32> = Result.Err(0);
+    let copied = result;
+    result = Result.Ok(-15);
+    let selected: int32 = match (result) {
+        Result.Ok(number) if (count_guard(number)) => 21,
+        Result.Ok(other) => other,
+        Result.Err(unused) if (count_guard(unused)) => 22,
+        Result.Err(_) => 23,
+    };
+    AssertEq(selected, -15);
+    AssertEq(guards, 1);
+    AssertEq(payload(copied), 11);
+    let maybe: Option<bool> = Option.Some(false);
+    Assert(maybe != Option.None());
+    Assert((maybe as Option<bool>) == maybe);
+    AssertEq(match (maybe) {
+        Option.Some(flag) => flag,
+        Option.None() => true,
+    }, false);
+    Assert((result as Result<int32, int32>) == result);
+}
+
+fn main() {
+    signed_result_is_not_a_sentinel_or_panic();
+    result_and_option_share_lazy_match_without_sharing_types();
+    Io.Println("result int32 passed");
+}

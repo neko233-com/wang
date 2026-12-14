@@ -39,7 +39,7 @@ pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
             out.kind = WangValueKind::Array as i32;
         }
         Value::Obj(_) | Value::Json(_) => out.kind = WangValueKind::Obj as i32,
-        Value::OptionBool(_) | Value::Fn(_) | Value::Int32x4(_) | Value::Record(_) => {
+        Value::OptionBool(_) | Value::ResultI32(_) | Value::Fn(_) | Value::Int32x4(_) | Value::Record(_) => {
             out.kind = WangValueKind::Unsupported as i32;
         }
         Value::Bytes(_) | Value::MemView(_) | Value::Ptr(_) => {

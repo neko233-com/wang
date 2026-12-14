@@ -1300,17 +1300,20 @@ impl Parser {
         let mut value = self.parse_unary();
         if let ExprKind::Call { callee, args } = &value.kind {
             if let ExprKind::Field { base, name } = &callee.kind {
-                if matches!(&base.kind, ExprKind::Ident(owner) if owner == "Option") {
-                    match (name.as_str(), args.as_slice()) {
-                        ("None", []) => return MatchPattern::OptionNone,
-                        ("Some", [arg]) => {
-                            if let ExprKind::Ident(binding) = &arg.kind {
-                                return MatchPattern::OptionSome {
-                                    binding: (binding != "_").then(|| (binding.clone(), arg.span)),
-                                };
+                if let ExprKind::Ident(owner) = &base.kind {
+                    if let Some(variant) = crate::types::InlineVariant::from_member(owner, name) {
+                        match (variant.payload_type(), args.as_slice()) {
+                            (None, []) => return MatchPattern::InlineSum { variant, binding: None },
+                            (Some(_), [arg]) => {
+                                if let ExprKind::Ident(binding) = &arg.kind {
+                                    return MatchPattern::InlineSum {
+                                        variant,
+                                        binding: (binding != "_").then(|| (binding.clone(), arg.span)),
+                                    };
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }

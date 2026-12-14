@@ -1410,11 +1410,9 @@ impl<H: Host> Vm<H> {
                     if !self.match_pattern(module, scopes, &subject, arm.pattern)? {
                         continue;
                     }
-                    let bound = if let (PatternPlan::OptionSome(Some(name)), Value::OptionBool(option)) =
-                        (arm.pattern, &subject)
-                    {
-                        let payload = option.payload().expect("checked present Option pattern");
-                        scopes.push(HashMap::from([(name.to_owned(), Value::Bool(payload))]));
+                    let bound = if let PatternPlan::InlineSum(_, Some(name)) = arm.pattern {
+                        let payload = subject.inline_payload().expect("checked payload pattern");
+                        scopes.push(HashMap::from([(name.to_owned(), payload)]));
                         true
                     } else {
                         false
@@ -1646,8 +1644,7 @@ impl<H: Host> Vm<H> {
     ) -> Result<bool, RuntimeError> {
         match pattern {
             PatternPlan::Any => Ok(true),
-            PatternPlan::OptionNone => Ok(matches!(subject, Value::OptionBool(crate::value::BoolOption::None))),
-            PatternPlan::OptionSome(_) => Ok(matches!(subject, Value::OptionBool(option) if option.payload().is_some())),
+            PatternPlan::InlineSum(variant, _) => Ok(subject.inline_variant() == Some(variant)),
             PatternPlan::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
             PatternPlan::Sequence(sequence) => {
                 let (Value::Array(values) | Value::List(values)) = subject else {
@@ -1698,17 +1695,20 @@ impl<H: Host> Vm<H> {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 crate::builtins::call_builtin(self, name, values, module, span)
             }
-            CallTarget::Option(constructor) => {
-                use crate::{ir::OptionConstructor, value::BoolOption};
-                let option = match (constructor, plan.arguments()) {
-                    (OptionConstructor::None, []) => BoolOption::None,
-                    (OptionConstructor::Some, [arg]) => match self.eval(module, scopes, arg)? {
-                        Value::Bool(payload) => BoolOption::some(payload),
-                        _ => return Err(RuntimeError::new(module, span, "invalid checked Option payload")),
+            CallTarget::InlineSum(variant) => {
+                use crate::{types::InlineVariant, value::{BoolOption, Int32Result}};
+                match (variant, plan.arguments()) {
+                    (InlineVariant::None, []) => Ok(Value::OptionBool(BoolOption::None)),
+                    (InlineVariant::Some, [arg]) => match self.eval(module, scopes, arg)? {
+                        Value::Bool(payload) => Ok(Value::OptionBool(BoolOption::some(payload))),
+                        _ => Err(RuntimeError::new(module, span, "invalid checked Option payload")),
                     },
-                    _ => return Err(RuntimeError::new(module, span, "invalid checked Option constructor")),
-                };
-                Ok(Value::OptionBool(option))
+                    (InlineVariant::Ok | InlineVariant::Err, [arg]) => match self.eval(module, scopes, arg)? {
+                        Value::Int(payload) => Ok(Value::ResultI32(Int32Result::new(variant, payload as i32))),
+                        _ => Err(RuntimeError::new(module, span, "invalid checked Result payload")),
+                    },
+                    _ => Err(RuntimeError::new(module, span, "invalid checked inline-sum constructor")),
+                }
             }
             CallTarget::Simd(op) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
@@ -2035,7 +2035,7 @@ fn checked_any_cast(
     let ok = match ty {
         Type::Any | Type::TypeParam => true,
         Type::Void => matches!(value, Value::Void),
-        Type::OptionBool => false, // unavailable through the checked Any boundary
+        Type::OptionBool | Type::ResultI32 => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Int(target) => match &value {
@@ -2117,7 +2117,7 @@ fn checked_any_cast(
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::OptionBool => Value::Void, // Option needs explicit checked initialization
+        Type::Void | Type::OptionBool | Type::ResultI32 => Value::Void, // source must initialize explicitly
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

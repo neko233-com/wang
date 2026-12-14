@@ -116,6 +116,94 @@ impl FloatTy {
     }
 }
 
+/// The only concrete inline sums in this compiler stage. The tag always
+/// occupies the bit directly above the low, untruncated payload bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InlineSum {
+    BoolOption,
+    Int32Result,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InlineVariant {
+    None,
+    Some,
+    Ok,
+    Err,
+}
+
+impl InlineSum {
+    pub fn from_namespace(name: &str) -> Option<Self> {
+        match name {
+            "Option" => Some(Self::BoolOption),
+            "Result" => Some(Self::Int32Result),
+            _ => None,
+        }
+    }
+
+    pub const fn ty(self) -> Type {
+        match self { Self::BoolOption => Type::OptionBool, Self::Int32Result => Type::ResultI32 }
+    }
+
+    pub const fn tag_mask(self) -> u64 {
+        match self { Self::BoolOption => 1 << 1, Self::Int32Result => 1 << 32 }
+    }
+
+    pub const fn payload_mask(self) -> u64 {
+        self.tag_mask() - 1
+    }
+
+    pub const fn variants(self) -> [InlineVariant; 2] {
+        match self {
+            Self::BoolOption => [InlineVariant::None, InlineVariant::Some],
+            Self::Int32Result => [InlineVariant::Ok, InlineVariant::Err],
+        }
+    }
+}
+
+impl InlineVariant {
+    pub fn from_member(namespace: &str, name: &str) -> Option<Self> {
+        match (namespace, name) {
+            ("Option", "None") => Some(Self::None),
+            ("Option", "Some") => Some(Self::Some),
+            ("Result", "Ok") => Some(Self::Ok),
+            ("Result", "Err") => Some(Self::Err),
+            _ => None,
+        }
+    }
+
+    pub const fn family(self) -> InlineSum {
+        match self {
+            Self::None | Self::Some => InlineSum::BoolOption,
+            Self::Ok | Self::Err => InlineSum::Int32Result,
+        }
+    }
+
+    pub const fn tag(self) -> u64 {
+        match self {
+            Self::None | Self::Ok => 0,
+            Self::Some | Self::Err => self.family().tag_mask(),
+        }
+    }
+
+    pub const fn payload_type(self) -> Option<Type> {
+        match self {
+            Self::None => None,
+            Self::Some => Some(Type::Bool),
+            Self::Ok | Self::Err => Some(Type::Int(IntTy::I32)),
+        }
+    }
+
+    pub fn pattern_name(self) -> &'static str {
+        match self {
+            Self::None => "Option.None()",
+            Self::Some => "Option.Some(_)",
+            Self::Ok => "Result.Ok(_)",
+            Self::Err => "Result.Err(_)",
+        }
+    }
+}
+
 /// Semantic type. Literal types only exist while type checking and are
 /// resolved before code generation or execution.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +212,7 @@ pub enum Type {
     Bool,
     /// Closed, inline specialization; no general optional storage is implied.
     OptionBool,
+    ResultI32,
     Int(IntTy),
     /// Packed four-lane signed integer, not a scalar numeric type.
     Int32x4,
@@ -246,16 +335,27 @@ impl Type {
         }
     }
 
-    pub fn contains_option(&self) -> bool {
+    pub fn direct_inline_sum(&self) -> Option<InlineSum> {
         match self {
-            Type::OptionBool => true,
+            Type::OptionBool => Some(InlineSum::BoolOption),
+            Type::ResultI32 => Some(InlineSum::Int32Result),
+            _ => None,
+        }
+    }
+
+    pub fn inline_sum(&self) -> Option<InlineSum> {
+        match self {
             Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
             | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
-            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_option(),
-            Type::Map(k, v) | Type::ReadOnlyMap(k, v) => k.contains_option() || v.contains_option(),
-            Type::Fn(params, ret) => ret.contains_option() || params.iter().any(Type::contains_option),
-            _ => false,
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.inline_sum(),
+            Type::Map(k, v) | Type::ReadOnlyMap(k, v) => k.inline_sum().or_else(|| v.inline_sum()),
+            Type::Fn(params, ret) => ret.inline_sum().or_else(|| params.iter().find_map(Type::inline_sum)),
+            _ => self.direct_inline_sum(),
         }
+    }
+
+    pub fn contains_inline_sum(&self) -> bool {
+        self.inline_sum().is_some()
     }
 
     pub fn is_literal(&self) -> bool {
@@ -296,6 +396,7 @@ impl Type {
             Void => "void".into(),
             Bool => "bool".into(),
             OptionBool => "option<bool>".into(),
+            ResultI32 => "result<int32,int32>".into(),
             Int32x4 => "int32x4".into(),
             Str => "string".into(),
             Json => "json".into(),
@@ -325,6 +426,7 @@ impl fmt::Display for Type {
             Type::Void => write!(f, "void"),
             Type::Bool => write!(f, "bool"),
             Type::OptionBool => write!(f, "Option<bool>"),
+            Type::ResultI32 => write!(f, "Result<int32, int32>"),
             Type::Int(t) => write!(f, "{}", t.name()),
             Type::Int32x4 => write!(f, "int32x4"),
             Type::UInt(t) => write!(f, "{}", t.name()),

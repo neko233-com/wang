@@ -769,7 +769,27 @@ fn label(value: Option<bool>) -> string {
 
 `Option.None()`、`Option.Some(false)`、`Option.Some(true)` 是三个不同值，可用 `==` / `!=` 和穷尽匹配区分。不需要导入，不把缺失解释成 `false`、`void` 或空指针。布尔载荷只在命中的 `Some` 分支的守卫和结果内可读，名字不能遮盖已有局部或参数；`_` 忽略载荷。守卫不计入覆盖。
 
-本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放 Optional 标记位和载荷，不分配 Optional 堆对象；原生用一个标量槽（内部 8 字节调用槽），不把该表示作为外部 ABI 或紧密数组布局。全局、字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型。任意 `Option<T>`、`Result<T,E>` 和现有 Weak/Channel 缺失结果迁移仍未实现。
+本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放 Optional 标记位和载荷，不分配 Optional 堆对象；原生用一个标量槽（内部 8 字节调用槽），不把该表示作为外部 ABI 或紧密数组布局。全局、字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型。任意 `Option<T>` 与现有 Weak/Channel 缺失结果迁移仍未实现。
+
+### 7.9 可恢复的整数结果 `Result<int32, int32>` [partial]
+
+```wang
+fn checked(value: int32) -> Result<int32, int32> {
+    if (value < 0) { return Result.Err(value); }
+    return Result.Ok(value);
+}
+
+fn read(value: Result<int32, int32>) -> int32 {
+    return match (value) {
+        Result.Ok(number) => number,
+        Result.Err(code) => code,
+    };
+}
+```
+
+`Result.Ok(0)` 与 `Result.Err(0)` 不相等。两个变体都保留完整的 int32 有符号载荷，包括 `-2147483648` 与 `2147483647`。必须区分两个无守卫变体，或显式使用通配。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
+
+同一内联规则将数据存入低 32 位，第 32 位区分成功与失败。VM 带内保持该载荷，Cranelift 使用一个内部 I64 槽；不分配 Result 堆对象，也不改变 C/宿主 ABI。不接受全局、字段、集合、擦除、异步、任务与外部签名。此切片既不是通用 `Result<T,E>`，也不改变现有标准库的错误信封，不支持隐式错误传播语法。
 
 ## 8. 运算符优先级
 

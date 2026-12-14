@@ -1,0 +1,109 @@
+use std::sync::Arc;
+use wang_core::{
+    driver::build_sources,
+    types::{InlineSum, InlineVariant},
+    value::{BoolOption, Int32Result},
+    BufferHost, CheckedProject, Diagnostic, Vm,
+};
+
+fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn rejects(source: &str, code: &str) {
+    let issues = checked(source).expect_err(source);
+    assert!(
+        issues.iter().any(|d| d.code.as_deref() == Some(code)),
+        "{source}: {issues:?}"
+    );
+}
+
+#[test]
+fn checked_wang_recoverable_branch_and_signed_result_execute() {
+    let program = checked(include_str!("../../../tests/f2-inline-result.test.wang")).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "result int32 passed\n");
+}
+
+#[test]
+fn result_and_option_share_a_tag_above_low_unboxed_payload() {
+    assert_eq!(std::mem::size_of::<Int32Result>(), 8);
+    assert_eq!(std::mem::size_of::<BoolOption>(), 1);
+    for payload in [i32::MIN, -1, 0, 1, i32::MAX] {
+        let ok = Int32Result::ok(payload);
+        let err = Int32Result::err(payload);
+        assert_eq!(ok.payload(), payload);
+        assert_eq!(err.payload(), payload);
+        assert_eq!(
+            (ok.variant(), err.variant()),
+            (InlineVariant::Ok, InlineVariant::Err)
+        );
+        assert_eq!(ok.bits(), u64::from(payload as u32));
+        assert_eq!(ok.bits() ^ err.bits(), InlineSum::Int32Result.tag_mask());
+    }
+    assert_eq!(
+        BoolOption::SomeTrue as u64 ^ BoolOption::SomeFalse as u64,
+        InlineSum::BoolOption.payload_mask(),
+    );
+}
+
+#[test]
+fn result_match_requires_both_unconditional_tags_and_binding_is_local() {
+    for source in [
+        "fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(x) => x }; }",
+        "fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(x) => x, Result.Err(y) if(y<0) => y }; }",
+    ] {
+        rejects(source, "E_MATCH_MISSING");
+    }
+    rejects("fn f(v: Result<int32,int32>) -> int32 { return match(v) { Result.Ok(_) => 4, Result.Err(_) => 7, Result.Err(x) => x }; }", "E_MATCH_UNREACHABLE");
+    rejects(
+        "fn f(v: Option<bool>) -> int32 { return match(v) { Result.Ok(x) => x, _ => 0 }; }",
+        "E_MATCH_PATTERN",
+    );
+    rejects("class T { id: int32; } fn f(var used: T, r: Result<int32,int32>) -> int32 { return match(r) { Result.Ok(used) => used, Result.Err(e) => e }; }", "E_RESULT_PATTERN_SHADOW");
+    let outside = checked("fn f(r: Result<int32,int32>) -> int32 { let a = match(r) { Result.Ok(x) => x, Result.Err(e) => e }; return x; }").unwrap_err();
+    assert!(outside
+        .iter()
+        .any(|d| d.message.contains("unknown variable `x`")));
+}
+
+#[test]
+fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
+    rejects(
+        "fn f() -> Result<bool, int32> { return Result.Ok(0); }",
+        "E_RESULT_PAYLOAD",
+    );
+    rejects(
+        "fn f() -> Result<int32, Option<bool>> { return Result.Err(0); }",
+        "E_RESULT_PAYLOAD",
+    );
+    rejects("fn f() { let r = Result.Err(); }", "E_RESULT_CONSTRUCTOR");
+    for source in [
+        "fn f() { let r = Result.Ok(2147483648); }",
+        "fn f() { let r = Result.Err(-2147483649); }",
+    ] {
+        assert!(checked(source)
+            .unwrap_err()
+            .iter()
+            .any(|d| d.message.contains("does not fit")));
+    }
+    for source in [
+        "let global: Result<int32,int32> = Result.Ok(0);",
+        "class T { v: Result<int32,int32>; }",
+        "extern fn f(x: Result<int32,int32>);",
+        "async fn f() { let r = Result.Ok(0); }",
+        "fn f() { let erased: any = Result.Err(0); }",
+        "fn f() { let packed = [Result.Ok(0)]; }",
+        "fn f(v: Channel<Result<int32,int32>>) {}",
+        "fn g(x: Result<int32,int32>) {} fn f() { wang func g(Result.Err(0)); }",
+    ] {
+        rejects(source, "E_RESULT_CONTEXT");
+    }
+}
+
+#[test]
+fn preexisting_result_enum_keeps_unparenthesized_variants() {
+    checked("enum Result { Ok = 0, Err = 1 } fn f(v: Result) -> int32 { return match(v) { Result.Ok => 1, Result.Err => 0 }; }").unwrap();
+}

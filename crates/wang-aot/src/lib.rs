@@ -315,7 +315,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
-        Type::OptionBool => ClTy::I64,
+        Type::OptionBool | Type::ResultI32 => ClTy::I64,
         Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
@@ -1159,9 +1159,9 @@ impl<'a> AotCompiler<'a> {
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
             let sig = signature_for(&f, self)?;
-            let internal_option = f.ret.contains_option()
-                || f.params.iter().any(|(_, ty)| ty.contains_option());
-            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() && !internal_option {
+            let internal_sum = f.ret.contains_inline_sum()
+                || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
+            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() && !internal_sum {
                 Linkage::Export
             } else {
                 Linkage::Local
@@ -2944,20 +2944,23 @@ impl<'a> AotCompiler<'a> {
                 }
                 Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
-            CallTarget::Option(constructor) => {
-                use wang_core::{ir::OptionConstructor, value::BoolOption};
-                match (constructor, args) {
-                    (OptionConstructor::None, []) => {
-                        Ok(builder.ins().iconst(types::I64, BoolOption::None as i64))
+            CallTarget::InlineSum(variant) => {
+                let tag = builder.ins().iconst(types::I64, variant.tag() as i64);
+                match (variant.payload_type(), args) {
+                    (None, []) => Ok(tag),
+                    (Some(Type::Bool), [arg]) => {
+                        let raw = self.expr(builder, state, arg)?;
+                        let boolean = self.as_bool(builder, raw);
+                        let payload = self.bool_widen(builder, boolean);
+                        Ok(builder.ins().bor(tag, payload))
                     }
-                    (OptionConstructor::Some, [arg]) => {
-                        let payload = self.expr(builder, state, arg)?;
-                        let boolean = self.as_bool(builder, payload);
-                        let bit = self.bool_widen(builder, boolean);
-                        let tag = builder.ins().iconst(types::I64, BoolOption::SomeFalse as i64);
-                        Ok(builder.ins().bor(tag, bit))
+                    (Some(Type::Int(wang_core::types::IntTy::I32)), [arg]) => {
+                        let raw = self.expr(builder, state, arg)?;
+                        let low = builder.ins().ireduce(types::I32, raw);
+                        let payload = builder.ins().uextend(types::I64, low);
+                        Ok(builder.ins().bor(tag, payload))
                     }
-                    _ => Err("AOT invalid checked Option constructor".into()),
+                    _ => Err("AOT invalid checked inline-sum constructor".into()),
                 }
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
@@ -4687,6 +4690,7 @@ impl<'a> AotCompiler<'a> {
         to: &Type,
     ) -> Result<Value, String> {
         match (from, to) {
+            (Type::OptionBool | Type::ResultI32, _) if from == to => Ok(value),
             (Type::Enum(a), Type::Enum(b)) if a == b => Ok(value),
             (_, Type::Float(_) | Type::LitFloat(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => Ok(value),
@@ -5041,7 +5045,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::Option(_) => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.

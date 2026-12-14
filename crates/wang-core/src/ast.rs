@@ -350,8 +350,7 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     Any,
-    OptionNone,
-    OptionSome { binding: Option<(String, Span)> },
+    InlineSum { variant: crate::types::InlineVariant, binding: Option<(String, Span)> },
     Constant(Expr),
     /// `rest` is the boundary between prefix and suffix, not an item.
     Sequence { items: Vec<MatchPattern>, rest: Option<usize> },
@@ -360,7 +359,7 @@ pub enum MatchPattern {
 impl MatchPattern {
     pub fn visit(&self, f: &mut impl FnMut(&Expr)) {
         match self {
-            Self::Any | Self::OptionNone | Self::OptionSome { .. } => {}
+            Self::Any | Self::InlineSum { .. } => {}
             Self::Constant(e) => f(e),
             Self::Sequence { items, .. } => {
                 for item in items { item.visit(f); }
@@ -370,7 +369,7 @@ impl MatchPattern {
 
     fn renumber(&mut self, next: &mut ExprId) {
         match self {
-            Self::Any | Self::OptionNone | Self::OptionSome { .. } => {}
+            Self::Any | Self::InlineSum { .. } => {}
             Self::Constant(e) => renumber_expr(e, next),
             Self::Sequence { items, .. } => {
                 for item in items { item.renumber(next); }

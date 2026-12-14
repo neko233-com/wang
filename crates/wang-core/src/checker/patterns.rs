@@ -6,7 +6,7 @@ use super::*;
 enum Key {
     Any,
     Bool(bool),
-    Option(bool),
+    InlineSum(InlineVariant),
     Int(i64),
     Enum(i64),
     Text(String),
@@ -40,13 +40,14 @@ impl Checker {
         let module = self.current_module;
         match pattern {
             MatchPattern::Any => Key::Any,
-            MatchPattern::OptionNone | MatchPattern::OptionSome { .. } => {
-                if *ty != Type::OptionBool {
+            MatchPattern::InlineSum { variant, .. } => {
+                let wanted = variant.family().ty();
+                if *ty != wanted {
                     self.error_code(module, span, "E_MATCH_PATTERN",
-                        format!("Option pattern requires Option<bool>, found {ty}"));
+                        format!("{} pattern requires {wanted}, found {ty}", variant.pattern_name()));
                     return Key::Invalid;
                 }
-                Key::Option(matches!(pattern, MatchPattern::OptionSome { .. }))
+                Key::InlineSum(*variant)
             }
             MatchPattern::Sequence { items, rest } => {
                 let elem = match ty {
@@ -102,9 +103,9 @@ impl Checker {
         match ty {
             Type::Bool => [false, true].into_iter()
                 .filter(|v| !covered.contains(&Key::Bool(*v))).map(|v| v.to_string()).collect(),
-            Type::OptionBool => [false, true].into_iter()
-                .filter(|present| !covered.contains(&Key::Option(*present)))
-                .map(|present| if present { "Option.Some(_)" } else { "Option.None()" }.into()).collect(),
+            Type::OptionBool | Type::ResultI32 => ty.direct_inline_sum().expect("matched sum type").variants().into_iter()
+                .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
+                .map(|variant| variant.pattern_name().into()).collect(),
             Type::Enum(key) => {
                 let def = &self.enums[key];
                 def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
@@ -141,7 +142,7 @@ impl Checker {
             self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
         }
         let finite = match &ty {
-            Type::Bool | Type::OptionBool => Some(2),
+            Type::Bool | Type::OptionBool | Type::ResultI32 => Some(2),
             Type::Enum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
@@ -156,14 +157,18 @@ impl Checker {
                     "unreachable match arm: earlier unguarded patterns already cover it");
             }
             let mut payload_scope = false;
-            if let MatchPattern::OptionSome { binding: Some((name, at)) } = &arm.pattern {
-                if ty == Type::OptionBool {
+            if let MatchPattern::InlineSum { variant, binding: Some((name, at)) } = &arm.pattern {
+                if ty == variant.family().ty() {
                     if self.lookup_local(name).is_some() {
-                        self.error_code(module, *at, "E_OPTION_PATTERN_SHADOW",
-                            format!("Option pattern binding `{name}` cannot shadow a visible local or parameter"));
-                    } else {
+                        let code = match variant.family() {
+                            InlineSum::BoolOption => "E_OPTION_PATTERN_SHADOW",
+                            InlineSum::Int32Result => "E_RESULT_PATTERN_SHADOW",
+                        };
+                        self.error_code(module, *at, code,
+                            format!("{} pattern binding `{name}` cannot shadow a visible local or parameter", variant.pattern_name()));
+                    } else if let Some(payload) = variant.payload_type() {
                         self.scopes.push(HashMap::new());
-                        self.declare(name, Type::Bool, false, *at);
+                        self.declare(name, payload, false, *at);
                         payload_scope = true;
                     }
                 }

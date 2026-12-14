@@ -123,13 +123,13 @@ pub struct ArenaRefInner {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoolOption {
-    None = 0,
-    SomeFalse = 2,
-    SomeTrue = 3,
+    None = crate::types::InlineVariant::None.tag() as u8,
+    SomeFalse = crate::types::InlineVariant::Some.tag() as u8,
+    SomeTrue = (crate::types::InlineVariant::Some.tag() | 1) as u8,
 }
 
 impl BoolOption {
-    pub const PAYLOAD_MASK: u8 = 1;
+    pub const PAYLOAD_MASK: u8 = crate::types::InlineSum::BoolOption.payload_mask() as u8;
 
     pub fn some(payload: bool) -> Self {
         if payload { Self::SomeTrue } else { Self::SomeFalse }
@@ -144,11 +144,36 @@ impl BoolOption {
     }
 }
 
+/// Inline full signed 32-bit payload plus the shared tag-above-payload bit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Int32Result(u64);
+
+impl Int32Result {
+    pub(crate) fn new(variant: crate::types::InlineVariant, payload: i32) -> Self {
+        debug_assert_eq!(variant.family(), crate::types::InlineSum::Int32Result);
+        Self(variant.tag() | u64::from(payload as u32))
+    }
+
+    pub fn ok(payload: i32) -> Self { Self::new(crate::types::InlineVariant::Ok, payload) }
+
+    pub fn err(payload: i32) -> Self { Self::new(crate::types::InlineVariant::Err, payload) }
+
+    pub fn bits(self) -> u64 { self.0 }
+
+    pub fn payload(self) -> i32 { self.0 as u32 as i32 }
+
+    pub fn variant(self) -> crate::types::InlineVariant {
+        use crate::types::{InlineSum, InlineVariant};
+        if self.0 & InlineSum::Int32Result.tag_mask() == 0 { InlineVariant::Ok } else { InlineVariant::Err }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
     Bool(bool),
     OptionBool(BoolOption),
+    ResultI32(Int32Result),
     Int(i64),
     Int32x4(Int32x4),
     /// Inline field bits in declaration order. The checked expression carries
@@ -187,6 +212,24 @@ pub enum Value {
 }
 
 impl Value {
+    pub fn inline_variant(&self) -> Option<crate::types::InlineVariant> {
+        use crate::types::InlineVariant;
+        match self {
+            Value::OptionBool(BoolOption::None) => Some(InlineVariant::None),
+            Value::OptionBool(_) => Some(InlineVariant::Some),
+            Value::ResultI32(result) => Some(result.variant()),
+            _ => None,
+        }
+    }
+
+    pub fn inline_payload(&self) -> Option<Self> {
+        match self {
+            Value::OptionBool(option) => option.payload().map(Value::Bool),
+            Value::ResultI32(result) => Some(Value::Int(i64::from(result.payload()))),
+            _ => None,
+        }
+    }
+
     pub fn str(value: impl Into<String>) -> Value {
         Value::Str(Rc::from(value.into()))
     }
@@ -272,6 +315,7 @@ impl Value {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
             Value::OptionBool(_) => "Option<bool>".to_string(),
+            Value::ResultI32(_) => "Result<int32, int32>".to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
             Value::Record(_) => "value struct".to_string(),
@@ -306,6 +350,7 @@ impl Value {
                 None => "Option.None()".into(),
                 Some(payload) => format!("Option.Some({payload})"),
             },
+            Value::ResultI32(result) => format!("Result.{:?}({})", result.variant(), result.payload()),
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
             Value::Record(_) => "<value struct>".to_string(),
@@ -491,6 +536,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::OptionBool(a), Value::OptionBool(b)) => a == b,
+        (Value::ResultI32(a), Value::ResultI32(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,

@@ -124,6 +124,35 @@ fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
 }
 
 #[test]
+fn signed_inline_result_crosses_wang_modules_in_vm_archive_and_native() {
+    let project = AppScratch(scratch("inline-int32-result"));
+    let dir = &project.0;
+    std::fs::write(dir.join("result_api.wang"), r#"
+pub fn choose(ok: bool, value: int32) -> Result<int32, int32> {
+    if (ok) { return Result.Ok(value); }
+    return Result.Err(value);
+}
+pub fn read(value: Result<int32, int32>) -> int32 {
+    return match (value) {
+        Result.Ok(payload) => payload,
+        Result.Err(error) if (error == 0) => 1,
+        Result.Err(error) => error,
+    };
+}
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "result_api.wang" as api;
+fn main() {
+    Io.Println(api.read(api.choose(true, 0)));
+    Io.Println(api.read(api.choose(false, 0)));
+    Io.Println(api.read(api.choose(false, -2147483648)));
+    Io.Println(api.read(api.choose(true, 2147483647)));
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"0\n1\n-2147483648\n2147483647\n");
+}
+
+#[test]
 fn inline_bool_option_crosses_wang_modules_in_vm_archive_and_native() {
     let project = AppScratch(scratch("inline-bool-option"));
     let dir = &project.0;

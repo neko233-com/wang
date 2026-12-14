@@ -435,9 +435,9 @@ impl Builder {
                 let mut result = None;
                 for arm in arms {
                     arm.pattern.visit(&mut |e| { self.expr(e); });
-                    let scoped = if let MatchPattern::OptionSome { binding: Some((name, span)) } = &arm.pattern {
+                    let scoped = if let MatchPattern::InlineSum { variant, binding: Some((name, span)) } = &arm.pattern {
                         self.scopes.push(HashMap::new());
-                        let _ = self.declare(name, "local", *span, Some("bool".into()), None);
+                        let _ = self.declare(name, "local", *span, variant.payload_type().map(|ty| ty.to_string()), None);
                         true
                     } else {
                         false

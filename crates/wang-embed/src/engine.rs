@@ -224,11 +224,11 @@ impl WangEngine {
             );
             return WangStatus::NoFunction;
         };
-        if function.ret.contains_option()
-            || function.params.iter().any(|(_, ty)| ty.contains_option())
+        if function.ret.contains_inline_sum()
+            || function.params.iter().any(|(_, ty)| ty.contains_inline_sum())
         {
             self.report(WangStatus::UnsupportedValue, module.unwrap_or(""), "",
-                "Option<bool> is not part of the embedding ABI");
+                "inline Option/Result values are not part of the embedding ABI");
             return WangStatus::UnsupportedValue;
         }
 

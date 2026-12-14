@@ -50,7 +50,7 @@ fn eval_runs_main_and_captures_output() {
 }
 
 #[test]
-fn external_calls_reject_option_signatures_before_running_the_body() {
+fn external_calls_reject_inline_sum_signatures_before_running_the_body() {
     let mut e = engine(false);
     let status = e.eval(r#"
 var touched: int32 = 0;
@@ -62,12 +62,14 @@ pub fn accepts(value: Option<bool>) -> bool {
     touched += 2;
     return match (value) { Option.Some(flag) => flag, Option.None() => true };
 }
+pub fn result() -> Result<int32, int32> { touched += 4; return Result.Err(0); }
 pub fn count() -> int32 { return touched; }
 pub fn internally() -> bool { return accepts(optional()); }
 "#, std::ptr::null_mut());
     assert_eq!(status, WangStatus::Ok);
     let mut out = WangValue::default();
     assert_eq!(e.call(None, "optional", &[], &mut out), WangStatus::UnsupportedValue);
+    assert_eq!(e.call(None, "result", &[], &mut out), WangStatus::UnsupportedValue);
     let wrong_tag = WangValue { kind: WangValueKind::Bool as i32, i: 0, ..WangValue::default() };
     assert_eq!(e.call(None, "accepts", &[wrong_tag], &mut out), WangStatus::UnsupportedValue);
     assert_eq!(e.call(None, "count", &[], &mut out), WangStatus::Ok);
