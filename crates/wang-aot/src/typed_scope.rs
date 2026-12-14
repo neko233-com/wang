@@ -1,5 +1,5 @@
 //! A private, synchronous scope parent is callable only from its certified
-//! LaunchScoped expression. The one child is owned by that worker, not by
+//! LaunchScoped or LaunchWith site. The child belongs to that worker, not to
 //! the channel carrying its observation handle to main.
 use super::*;
 use wang_core::ir::{AsyncOutput, ContinuationPlan, ResumeSlot, TYPED_ASYNC_ENABLED};
@@ -8,21 +8,39 @@ use wang_core::ir::{AsyncOutput, ContinuationPlan, ResumeSlot, TYPED_ASYNC_ENABL
 // Real cancellation tokens are aligned pointer values, never -1.
 pub(super) const PARENT: i64 = -1;
 const CHILD: i64 = 1 << 44;
+const TOKEN_MODE: i64 = 1 << 12;
+
+// Private FsScopeContext offsets in runtime.c. Ordinary contexts retain
+// their old arity word and do not have or read a descriptor suffix.
+const ROLES: i32 = 5 * 8;
+const TOKEN: i32 = 6 * 8;
+pub(super) const RELEASE_ONLY: i32 = 8 * 8;
 
 pub(super) struct Launch {
     site: u32,
     reference: u32,
+    token: Option<u32>,
     roles: i64,
 }
 
-fn pack_roles(mut slots: [usize; 3]) -> Result<i64, String> {
-    let [target, handoff, effects] = slots;
-    slots.sort_unstable();
-    if slots != [0, 1, 2] {
-        return Err("invalid scoped parent capture mapping".into());
+fn pack_roles(slots: [usize; 3], owner: Option<usize>, token: bool) -> Result<i64, String> {
+    let width = 3 + usize::from(owner.is_some());
+    let mut roles = 0;
+    let mut seen = 0;
+    for (i, index) in slots.into_iter().chain(owner).enumerate() {
+        if index >= width || (seen & (1 << index)) != 0 {
+            return Err("invalid scoped parent capture mapping".into());
+        }
+        seen |= 1 << index;
+        roles |= ((index + 1) as i64) << (i * 3);
     }
-    // Context[0] initially holds the arity. Encode one-based positions.
-    Ok(((target + 1) | ((handoff + 1) << 2) | ((effects + 1) << 4)) as i64)
+    if token {
+        if owner.is_none() {
+            return Err("token parent lacks the checked owner".into());
+        }
+        roles |= TOKEN_MODE;
+    }
+    Ok(roles)
 }
 
 impl Launch {
@@ -34,15 +52,24 @@ impl Launch {
         let scope = project
             .async_scope_for_launch(source.id)
             .ok_or("missing scoped launch proof")?;
-        let [reference, _, _, _] = plan.arguments() else {
-            return Err("invalid scoped parent arguments".into());
+        let site = scope.launch(source.id).ok_or("missing scoped call site")?;
+        let (token, reference, captures) = match (plan.target, plan.arguments()) {
+            (CallTarget::Builtin("Task.LaunchScoped"), [reference, args @ ..]) => {
+                (None, reference, args)
+            }
+            (CallTarget::Builtin("Task.LaunchWith"), [token, reference, args @ ..]) => {
+                (Some(token.id), reference, args)
+            }
+            _ => return Err("invalid scoped parent entry".into()),
         };
         let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
         else {
             return Err("missing scoped parent reference".into());
         };
         if !TYPED_ASYNC_ENABLED
-            || !matches!(plan.target, CallTarget::Builtin("Task.LaunchScoped"))
+            || captures.len() != 3 + usize::from(scope.owner_slot().is_some())
+            || site.token() != token
+            || site.worker_ref() != reference.id
             || !scope.matches_launch(source.id, reference.id)
             || scope.parent_key() != format!("m{module}::{name}")
             || !scope.matches(project)
@@ -52,12 +79,30 @@ impl Launch {
         Ok(Self {
             site: source.id,
             reference: reference.id,
-            roles: pack_roles(scope.parent_slots())?,
+            token,
+            roles: pack_roles(scope.parent_slots(), scope.owner_slot(), token.is_some())?,
         })
     }
 
-    pub(super) fn roles(&self) -> i64 {
-        self.roles
+    pub(super) fn tokenized(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub(super) fn write_descriptor(
+        &self,
+        builder: &mut FunctionBuilder,
+        ctx: Value,
+        token: Option<Value>,
+    ) {
+        let roles = builder.ins().iconst(types::I64, self.roles);
+        builder
+            .ins()
+            .store(MemFlagsData::trusted(), roles, ctx, ROLES);
+        if let Some(token) = token {
+            builder
+                .ins()
+                .store(MemFlagsData::trusted(), token, ctx, TOKEN);
+        }
     }
 }
 
@@ -71,11 +116,15 @@ pub(super) fn check_entry(
         (Some(scope), Some(permit))
             if scope.matches_launch(permit.site, permit.reference)
                 && scope.parent_key() == key
-                && pack_roles(scope.parent_slots())? == permit.roles =>
+                && scope
+                    .launch(permit.site)
+                    .is_some_and(|site| site.token() == permit.token)
+                && pack_roles(scope.parent_slots(), scope.owner_slot(), permit.tokenized())?
+                    == permit.roles =>
         {
             Ok(())
         }
-        _ => Err("scope parent requires its checked LaunchScoped entry".into()),
+        _ => Err("scope parent requires its certified launch site".into()),
     }
 }
 
@@ -84,12 +133,17 @@ pub(super) fn child_marker(
     plan: &ContinuationPlan,
     targets: i64,
 ) -> Result<i64, String> {
+    use ResumeSlot::{Channel, RetainedArc, Task};
+    let width = match plan.slots.as_slice() {
+        [Task, Channel] => 0,
+        [Task, RetainedArc, Channel] => 1 << 41,
+        _ => return Err("invalid scoped child captures".into()),
+    };
     if !typed
         || plan.unit_await.is_none()
         || plan.sites.len() != 1
         || !plan.spills.is_empty()
-        || plan.slots != [ResumeSlot::Task, ResumeSlot::Channel]
-        || targets != (1 << 40) | 0x10000
+        || targets != ((1 << 40) | 0x10000 | width)
         || plan.packed_edges() != 0
     {
         return Err("invalid scoped Unit registration".into());
@@ -105,11 +159,25 @@ impl AotCompiler<'_> {
         value: Value,
         reason: &str,
     ) -> Result<(), String> {
+        self.require_handoff_or_release(builder, state, value, reason, None)
+    }
+
+    pub(super) fn require_handoff_or_release(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        value: Value,
+        reason: &str,
+        owner: Option<Value>,
+    ) -> Result<(), String> {
         let missing = builder.ins().icmp_imm_s(IntCC::Equal, value, 0);
         let reject = builder.create_block();
         let done = builder.create_block();
         builder.ins().brif(missing, reject, &[], done, &[]);
         builder.switch_to_block(reject);
+        if let Some(retained) = owner {
+            self.own(builder, 222, retained, None);
+        }
         self.emit_fail(builder, reason)?;
         self.emit_test_failure_check(builder, state)?;
         builder
@@ -130,23 +198,9 @@ impl AotCompiler<'_> {
             .program
             .async_scope_parent(&worker.key)
             .ok_or("missing scoped parent")?;
-        let [instruction] = body.instructions.as_ref() else {
-            return Err("only the single checked handoff is permitted".into());
-        };
-        let Statement::Evaluate(send) = &instruction.op else {
-            return Err("missing checked Send".into());
-        };
-        let method = self.call_plan(send)?;
-        let CallTarget::BuiltinMethod {
-            name: "Send",
-            receiver,
-        } = method.target
-        else {
-            return Err("scoped handoff must use Send".into());
-        };
-        let [start] = method.arguments() else {
-            return Err("expected one direct child".into());
-        };
+        let (send, receiver, start, operand) = scope
+            .handoff(body)
+            .ok_or("missing certified scoped handoff")?;
         let call = self.call_plan(start)?;
         let CallTarget::Function {
             module,
@@ -158,7 +212,8 @@ impl AotCompiler<'_> {
         };
         let key = format!("m{module}::{name}");
         if !scope.matches(self.program)
-            || !scope.matches_send(send.id, receiver.id, start.id)
+            || !scope.matches_delivery(send.id, receiver.id, start.id, operand.id)
+            || (operand.id == start.id) != scope.owner_slot().is_none()
             || scope.child_key() != key
             || !self
                 .program
@@ -172,11 +227,22 @@ impl AotCompiler<'_> {
             return Err("invalid checked scope or child operand".into());
         }
 
-        // Evaluate the receiver, then the child once. Do not re-evaluate
-        // the original Send expression or let the child escape to main.
+        // Inline Send evaluates its receiver first. A bound child starts
+        // before the next statement and the local observation is moved once.
         self.emit_cancel_check(builder, state)?;
-        let channel = self.expr(builder, state, receiver)?;
+        let first = if operand.id == start.id {
+            Some(self.expr(builder, state, receiver)?)
+        } else {
+            None
+        };
         let child = self.emit_resume_target(builder, state, &key, call.arguments(), true, true)?;
+        let channel = match first {
+            Some(value) => value,
+            None => {
+                self.emit_cancel_check(builder, state)?;
+                self.expr(builder, state, receiver)?
+            }
+        };
         self.call_runtime(builder, self.runtime.channel_send, &[channel, child])
             .ok_or("missing checked Send result")?;
         // The parent trampoline revokes unpublished children, including a
@@ -231,9 +297,10 @@ fn unit_scope_requires_checked_ids_even_with_a_cached_thunk() {
     assert!(compiler.fn_key_of(reference).is_none());
     assert!(Launch::checked(project, reference, plan).is_err());
     let mut permit = Launch::checked(project, invocation, plan).unwrap();
-    assert_eq!(permit.roles(), 0x39);
-    assert!(pack_roles([1, 0, 1]).is_err());
-    assert!(pack_roles([0, 2, 3]).is_err());
+    assert_eq!(permit.roles, 0xd1);
+    assert!(pack_roles([1, 0, 1], None, false).is_err());
+    assert!(pack_roles([0, 2, 3], None, false).is_err());
+    assert!(pack_roles([0, 1, 2], None, true).is_err());
     assert!(compiler.task_entry_thunk(key, Some(&permit)).is_ok());
     assert!(compiler.task_thunk(key).is_err());
     permit.reference = permit.site;
@@ -244,4 +311,66 @@ fn unit_scope_requires_checked_ids_even_with_a_cached_thunk() {
     assert_eq!(child_marker(true, plan, targets).unwrap(), CHILD | targets);
     assert!(child_marker(false, plan, targets).is_err());
     assert!(child_marker(true, plan, targets | (1 << 41)).is_err());
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn unit_scope_bound_parent_checks_both_arms_and_real_token_operand() {
+    use wang_core::ast::Stmt;
+    assert!(TYPED_ASYNC_ENABLED);
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../wang-core/tests/support/typed_unit_exercise_scope.wang.txt"
+    ));
+    let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let p = compiler.program;
+    let driver = &p.functions[&format!("m{}::exercise_scope", p.entry)];
+    assert!(p.is_async_driver(&driver.key));
+    let parent = &p.functions[&format!("m{}::parent", p.entry)];
+    let scope = p.async_scope_parent(&parent.key).unwrap();
+    let body = executable_body(p, parent).unwrap().unwrap();
+    let (send, recv, start, operand) = scope.handoff(body).unwrap();
+    assert!(scope.matches_delivery(send.id, recv.id, start.id, operand.id));
+    assert!(!scope.matches_delivery(send.id, recv.id, start.id, start.id));
+    let mut observed = Vec::new();
+    for stmt in &driver.body.as_ref().unwrap().stmts {
+        let Stmt::If {
+            then_block,
+            else_block: Some(other),
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        for arm in [then_block, other] {
+            let [Stmt::Assign { value, .. }] = arm.stmts.as_slice() else {
+                continue;
+            };
+            let call = compiler.call_plan(value).unwrap();
+            let mut permit = Launch::checked(p, value, call).unwrap();
+            observed.push(permit.roles);
+            assert!(compiler
+                .task_entry_thunk(&parent.key, Some(&permit))
+                .is_ok());
+            permit.token = if permit.tokenized() {
+                None
+            } else {
+                Some(permit.reference)
+            };
+            assert!(compiler
+                .task_entry_thunk(&parent.key, Some(&permit))
+                .is_err());
+        }
+    }
+    assert_eq!(observed, [0x4e1 | TOKEN_MODE, 0x4e1]);
+    let child = &p.functions[scope.child_key()];
+    let plan = p.continuation(&child.key).unwrap();
+    let targets = compiler.checked_unit_targets(child, plan).unwrap();
+    assert_eq!(child_marker(true, plan, targets).unwrap(), CHILD | targets);
+    assert!(child_marker(true, plan, targets ^ (1 << 41)).is_err());
 }

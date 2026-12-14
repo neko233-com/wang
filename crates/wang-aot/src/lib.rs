@@ -2013,12 +2013,21 @@ impl<'a> AotCompiler<'a> {
                 };
                 args.push(value);
             }
-            // A task cancelled before it starts still owns its Arc arguments.
+            // The same generated release block owns both pre-start cancellation
+            // and a certified parent's failed TLS installation. In the latter
+            // case do not enter Wang code or even query worker-local state.
+            let release = builder.create_block();
+            if permit.is_some() {
+                let drop_only = builder.ins().load(types::I64, MemFlagsData::trusted(), raw, typed_scope::RELEASE_ONLY);
+                let drop_only = builder.ins().icmp_imm_s(IntCC::NotEqual, drop_only, 0);
+                let check = builder.create_block();
+                builder.ins().brif(drop_only, release, &[], check, &[]);
+                builder.switch_to_block(check);
+            }
             let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
                 .expect("cancel check returns a flag");
             let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
             let invoke = builder.create_block();
-            let release = builder.create_block();
             builder.ins().brif(cancelled, release, &[], invoke, &[]);
             builder.switch_to_block(invoke);
             let tref = self.module.declare_func_in_func(target, builder.func);
@@ -2242,6 +2251,8 @@ impl<'a> AotCompiler<'a> {
         };
         let targets = if scoped {
             typed_scope::child_marker(typed, &plan, targets)?
+        } else if typed && plan.slots == [ResumeSlot::Task, ResumeSlot::RetainedArc, ResumeSlot::Channel] {
+            return Err("bound Unit child requires its checked parent".into());
         } else { targets };
         let params = worker.params.clone();
         let zero = builder.ins().iconst(types::I64, 0);
@@ -2345,6 +2356,10 @@ impl<'a> AotCompiler<'a> {
             _ => None,
         };
         typed_scope::check_entry(self.program, key, permit)?;
+        if permit.is_some_and(|site| site.tokenized() != token.is_some()) {
+            return Err("checked scope token mode mismatch".into());
+        }
+        let mut handoff_owner = None;
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
         }
@@ -2374,6 +2389,15 @@ impl<'a> AotCompiler<'a> {
                     values.push(value);
                     continue;
                 }
+                None if permit.is_some() && matches!(ty, Type::Arc(_)) => {
+                    // A checked parent only borrows this local until its
+                    // descriptor exists. No speculative owner on allocation failure.
+                    if handoff_owner.replace(value).is_some() || !matches!(arg.kind, ExprKind::Ident(_)) {
+                        return Err("invalid scoped parent owner".into());
+                    }
+                    values.push(value);
+                    continue;
+                }
                 None if matches!(ty, Type::Arc(_)) => {
                     values.push(self.own_result(builder, arg, value, 222)?);
                     continue;
@@ -2398,15 +2422,18 @@ impl<'a> AotCompiler<'a> {
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
-        if let Some(permit) = permit {
-            if args.len() != 3 || token.is_some() { return Err("invalid scoped handoff arguments".into()); }
-            ctx_args[4] = builder.ins().iconst(types::I64, permit.roles());
+        if permit.is_some() {
+            ctx_args[0] = builder.ins().iconst(types::I64, typed_scope::PARENT);
         }
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
         let thunk = if let Some(permit) = permit {
             self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
+            permit.write_descriptor(builder, ctx, token);
+            if let Some(owner) = handoff_owner {
+                handoff_owner = Some(self.own(builder, 221, owner, None));
+            }
             self.task_entry_thunk(key, Some(permit))?
         } else { self.task_thunk(key)? };
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
@@ -2427,7 +2454,7 @@ impl<'a> AotCompiler<'a> {
         let handle = self.call_runtime(builder, id, &spawn_args)
             .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
         if permit.is_some() {
-            self.require_handoff_value(builder, state, handle, "cannot start scoped parent")?;
+            self.require_handoff_or_release(builder, state, handle, "cannot start scoped parent", handoff_owner)?;
         }
         Ok(handle)
     }
@@ -3553,7 +3580,15 @@ impl<'a> AotCompiler<'a> {
         if let Some(scope) = self.program.async_scope_for_launch(call_expr.id) {
             let launch = typed_scope::Launch::checked(self.program, call_expr, plan)?;
             let key = scope.parent_key().to_owned();
-            return self.emit_task_spawn(builder, state, &key, &args[1..], None, TaskLaunch::Handoff(launch));
+            // LaunchWith evaluates its token before the parent captures.
+            let (token, captures) = if launch.tokenized() {
+                let token = self.expr(builder, state, &args[0])?;
+                self.require_handoff_value(builder, state, token, "missing scoped cancellation token")?;
+                (Some(token), &args[2..])
+            } else {
+                (None, &args[1..])
+            };
+            return self.emit_task_spawn(builder, state, &key, captures, token, TaskLaunch::Handoff(launch));
         }
         if self.program.async_scope_for_start(call_expr.id).is_some() {
             return Err("a scoped Unit start must be the certified Send operand".into());
