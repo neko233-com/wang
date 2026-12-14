@@ -72,7 +72,13 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.wang", "wang.toml", "probe.wanglib", "probe.pack.json"] {
+        for name in [
+            "main.wang",
+            "wang.toml",
+            "wang.lock",
+            "probe.wanglib",
+            "probe.pack.json",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -129,4 +135,53 @@ fn each_build_snapshots_its_policy_even_with_unchanged_source() {
 
     cmd_build_lib(&fixture.0, Some(&archive), "server", false).unwrap();
     assert_eq!(fs::read(&archive).unwrap(), default);
+}
+
+fn checked_outputs(fixture: &Fixture, expected: &[&str]) -> (Vec<u8>, Vec<u8>) {
+    let archive = fs::read(fixture.archive()).unwrap();
+    let report = fs::read(fixture.archive().with_extension("pack.json")).unwrap();
+    let header: wanglib::LibHeader =
+        serde_json::from_slice(archive.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(manifest["format"], "wang-pack/1");
+    let names: Vec<_> = header
+        .files
+        .iter()
+        .map(|file| file.name.rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(names, expected);
+    assert_eq!(manifest["source_files"], header.files.len());
+    let id = manifest["entry_module"].as_u64().unwrap() as usize;
+    assert_eq!(header.files[id].name, header.entry);
+    (archive, report)
+}
+
+#[test]
+fn pack_count_excludes_configuration_but_still_validates_locks() {
+    let fixture = Fixture::new("fn main() {}", "");
+    fixture.build(None).unwrap();
+    let plain = checked_outputs(&fixture, &["main.wang"]);
+    fs::write(fixture.0.join("wang.lock"), "version = 1\n").unwrap();
+    fixture.build(None).unwrap();
+    assert_eq!(checked_outputs(&fixture, &["main.wang"]), plain);
+
+    let broken = Fixture::new("fn main() {}", "");
+    fs::write(broken.0.join("wang.lock"), "version = 0\n").unwrap();
+    assert!(broken.build(None).is_err());
+    broken.assert_unpublished();
+}
+
+#[test]
+fn pack_count_includes_embedded_transitive_sources_once_in_checked_order() {
+    let fixture = Fixture::new(
+        r#"import decimal as price;
+import bigint as wide;
+fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
+        "",
+    );
+    let expected = ["main.wang", "decimal.wang", "bigint.wang"];
+    fixture.build(None).unwrap();
+    let first = checked_outputs(&fixture, &expected);
+    cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false).unwrap();
+    assert_eq!(checked_outputs(&fixture, &expected), first);
 }

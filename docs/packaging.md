@@ -57,6 +57,12 @@ Every native or wasm build writes `wang.pack.json` next to the artifact:
 }
 ```
 
+`source_files` counts checked Wang modules in the same graph as `entry_module`,
+before native trimming. This includes embedded dependencies once, even when
+imported more than once. Manifests and locks can change which sources are
+selected but are not sources themselves. The count is not a watch list or a
+measure of how many modules remain in the linked executable.
+
 A `.wanglib` build writes `<name>.pack.json` with `"mode": "lib"` and a
 `"target"` such as `"wanglib-server"`. The manifest is metadata only; it does
 not change runtime behavior.
