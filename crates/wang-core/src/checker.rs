@@ -2453,10 +2453,10 @@ impl Checker {
                 "named payload enums require a direct local value in an ordinary synchronous free function");
         }
         if let ExprKind::Call { args, .. } = &e.kind {
-            if self.has_payload_arguments(args) && !self.is_private_payload_call(e.id) {
+            if self.has_payload_arguments(args) && !self.is_payload_direct_call(e.id) {
                 self.set_type(e.id, Type::Error);
                 return self.reject_payload_context(e.span,
-                    "named payload arguments require a same-module private direct call");
+                    "named payload arguments require a checked direct Wang source call");
             }
         }
         if generic_class::carries_instance_type(&actual)
@@ -2620,6 +2620,10 @@ impl Checker {
                         self.error_code(module, e.span, "E_GENERIC_TARGET",
                             "specialized generic functions require a direct checked call");
                         return Type::Error;
+                    }
+                    if f.has_payload_signature() {
+                        return self.reject_payload_context(e.span,
+                            "named payload enum functions cannot be used as callable values");
                     }
                     self.set_res(
                         e.id,
@@ -3550,6 +3554,9 @@ impl Checker {
                     if let Some(&target) = self.modules[module].aliases.get(alias) {
                         let key = format!("m{}::{}", target, name);
                         if let Some(f) = self.functions.get(&key).cloned() {
+                            if !self.check_payload_direct_call(&f, Some(alias), callee.span) {
+                                return Type::Error;
+                            }
                             if !f.is_pub && target != module {
                                 self.error(
                                     module,
@@ -3637,6 +3644,9 @@ impl Checker {
         if let ExprKind::Ident(name) = &callee.kind {
             let key = format!("m{}::{}", module, name);
             if let Some(f) = self.functions.get(&key).cloned() {
+                if !self.check_payload_direct_call(&f, None, callee.span) {
+                    return Type::Error;
+                }
                 if f.is_specialization_template() {
                     return self.specialize_call(&f, call.id, args, callee.span);
                 }

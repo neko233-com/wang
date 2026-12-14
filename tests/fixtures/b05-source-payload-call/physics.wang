@@ -1,0 +1,35 @@
+import "./motion.wang" as model;
+
+var trace: int32 = 0;
+
+fn Seed(initial: int32) -> model.Motion {
+    trace = trace * 10 + 3;
+    return model.Motion.Moving(initial);
+}
+
+pub fn step(current: model.Motion, delta: int32) -> model.Motion {
+    trace = trace * 10 + 4;
+    return match (current) {
+        model.Motion.Idle() => model.Motion.Moving(delta),
+        model.Motion.Moving(speed) => model.Motion.Moving(speed + delta),
+        model.Motion.Disabled() => model.Motion.Disabled(),
+    };
+}
+
+fn Score(current: model.Motion) -> int32 {
+    trace = trace * 10 + 5;
+    return match (current) {
+        model.Motion.Idle() => -1,
+        model.Motion.Moving(speed) => speed,
+        model.Motion.Disabled() => -2,
+    };
+}
+
+fn Trace() -> int32 {
+    return trace;
+}
+
+fn Unused(current: model.Motion) -> model.Motion {
+    Io.Println("UNREACHABLE_SOURCE_PUBLIC_PAYLOAD_CALL");
+    return current;
+}

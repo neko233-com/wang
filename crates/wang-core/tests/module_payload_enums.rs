@@ -78,9 +78,9 @@ fn visibility_nominal_identity_and_cross_module_signature_are_closed() {
         MOTION, "E_MATCH_MISSING", "non-exhaustive",
     );
     rejects(
-        r#"import "motion.wang" as a; fn main() { let value = a.Export(); }"#,
-        "enum Motion { Idle(), Moving(int32) } fn Export() -> Motion { return Motion.Idle(); }",
-        "E_PAYLOAD_ENUM_CONTEXT", "private synchronous",
+        r#"import "motion.wang" as a; fn main() { let value = a.private_export(); }"#,
+        "enum Motion { Idle(), Moving(int32) } fn private_export() -> Motion { return Motion.Idle(); }",
+        "E_PAYLOAD_ENUM_CONTEXT", "private to its defining module",
     );
     rejects(
         r#"import "motion.wang" as a;

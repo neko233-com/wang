@@ -1,0 +1,5 @@
+pub enum Motion {
+    Idle(),
+    Moving(int32),
+    Disabled(),
+}

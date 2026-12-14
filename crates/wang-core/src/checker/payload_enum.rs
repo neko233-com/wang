@@ -30,9 +30,17 @@ impl EnumDef {
     }
 }
 
-fn has_private_signature(f: &FnDef) -> bool {
-    !f.is_pub
-        && !f.is_extern
+impl FnDef {
+    /// Named payload words are a Wang source-call carrier, never a host ABI.
+    pub fn has_payload_signature(&self) -> bool {
+        self.ret.contains_payload_enum()
+            || self.params.iter().any(|(_, ty)| ty.contains_payload_enum())
+    }
+}
+
+fn has_closed_payload_signature(f: &FnDef) -> bool {
+    !f.is_extern
+        && f.body.is_some()
         && !f.is_async
         && f.name != "main"
         && f.type_params.is_empty()
@@ -116,10 +124,7 @@ impl Checker {
     ) -> bool {
         let message = if owner != module && !is_pub {
             "named payload enum is private to its defining module"
-        } else if !self.modules[module].source_file_aliases.contains(alias)
-            || self.payload_non_file_modules.contains(&module)
-            || self.payload_non_file_modules.contains(&owner)
-        {
+        } else if !self.proven_payload_file_edge(module, owner, alias) {
             "imported named payload enums require a direct project source-file import, not a package or an unproven alias"
         } else {
             return true;
@@ -201,32 +206,100 @@ impl Checker {
         })
     }
 
-    pub(super) fn is_private_payload_call(&self, id: ExprId) -> bool {
-        let Some(Res::Fn { module, name, .. }) = self.resolutions.get(id as usize) else {
+    pub(super) fn is_payload_direct_call(&self, id: ExprId) -> bool {
+        let Some(Res::Fn { module, name, is_extern: false, .. }) = self.resolutions.get(id as usize) else {
             return false;
         };
-        *module == self.current_module
-            && self
-                .functions
-                .get(&format!("m{module}::{name}"))
-                .is_some_and(has_private_signature)
+        // The two direct free-function call branches admit the signature
+        // before recording this resolution. Dynamic dispatch never reaches it.
+        self.functions.get(&format!("m{module}::{name}"))
+            .is_some_and(FnDef::has_payload_signature)
+    }
+
+    fn proven_payload_file_edge(&self, from: usize, to: usize, alias: &str) -> bool {
+        !self.payload_non_file_modules.contains(&from)
+            && !self.payload_non_file_modules.contains(&to)
+            && self.modules[from].source_file_aliases.contains(alias)
+            && self.modules[from].aliases.get(alias) == Some(&to)
+    }
+
+    fn sees_payload_owner(&self, from: usize, key: &str) -> bool {
+        let Some(owner) = self.enums.get(key).filter(|def| def.is_pub && def.is_payload()) else {
+            return false;
+        };
+        !self.payload_non_file_modules.contains(&from)
+            && (from == owner.module || self.modules[from].source_file_aliases.iter()
+                .any(|alias| self.proven_payload_file_edge(from, owner.module, alias)))
+    }
+
+    /// One exact, directly visible nominal family in an otherwise scalar
+    /// signature. Existing private helper signatures keep their prior policy.
+    fn source_payload_key<'a>(&self, f: &'a FnDef) -> Option<&'a str> {
+        if !f.is_pub || !has_closed_payload_signature(f) {
+            return None;
+        }
+        let mut nominal = None;
+        for ty in f.params.iter().map(|(_, ty)| ty).chain(
+            (f.ret != Type::Void).then_some(&f.ret),
+        ) {
+            match ty {
+                Type::PayloadEnum(key) if nominal.is_none_or(|prior| prior == key.as_str()) => {
+                    nominal = Some(key.as_str());
+                }
+                Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Bool => {}
+                _ => return None,
+            }
+        }
+        nominal.filter(|&key| self.sees_payload_owner(f.module, key))
+    }
+
+    /// Before recording a direct resolution, including a factory that only
+    /// returns the named type. Do not confer a transient type via re-export.
+    pub(super) fn check_payload_direct_call(
+        &mut self, f: &FnDef, qualifier: Option<&str>, span: Span,
+    ) -> bool {
+        if !f.has_payload_signature() {
+            return true;
+        }
+        let caller = self.current_module;
+        if !f.is_pub && caller == f.module && has_closed_payload_signature(f) {
+            return true;
+        }
+        let message = if !f.is_pub {
+            "named payload enum function is private to its defining module"
+        } else if caller != f.module && !qualifier.is_some_and(|alias|
+            self.proven_payload_file_edge(caller, f.module, alias))
+        {
+            "named payload enum calls require a direct project source-file import of the function"
+        } else if let Some(key) = self.source_payload_key(f) {
+            if !self.sees_payload_owner(caller, key) {
+                "caller must directly see the source-public named payload enum declaration"
+            } else {
+                return true;
+            }
+        } else {
+            "source-public named payload enum calls require a synchronous free function with one visible enum family and scalar slots"
+        };
+        self.error_code(caller, span, "E_PAYLOAD_ENUM_CONTEXT", message);
+        false
     }
 
     pub(super) fn check_payload_signatures(&mut self) {
-        let invalid: Vec<_> = self
-            .functions
-            .values()
+        let invalid: Vec<_> = self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
-            .filter(|f| {
-                (f.ret.contains_payload_enum()
-                    || f.params.iter().any(|(_, ty)| ty.contains_payload_enum()))
-                    && !has_private_signature(f)
+            .filter(|f| f.has_payload_signature() && if f.is_pub {
+                self.source_payload_key(f).is_none()
+            } else {
+                !has_closed_payload_signature(f)
             })
-            .map(|f| (f.module, f.span))
+            .map(|f| (f.module, f.span, f.is_pub))
             .collect();
-        for (module, span) in invalid {
-            self.error_code(module, span, "E_PAYLOAD_ENUM_CONTEXT",
-                "named payload enum signatures require a same-module private synchronous free function");
+        for (module, span, public) in invalid {
+            self.error_code(module, span, "E_PAYLOAD_ENUM_CONTEXT", if public {
+                "source-public named payload enum signatures require an ordinary synchronous free function with one directly visible public enum family and scalar slots"
+            } else {
+                "named payload enum signatures require a same-module private synchronous free function"
+            });
         }
     }
 }

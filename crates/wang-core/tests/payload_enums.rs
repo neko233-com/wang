@@ -47,7 +47,7 @@ fn named_enum_cases_are_checked_words_in_real_vm_flow() {
     assert!(
         errors
             .iter()
-            .any(|d| d.message.contains("private checked call")),
+            .any(|d| d.message.contains("checked Wang source call")),
         "{errors:?}"
     );
 }
@@ -67,7 +67,7 @@ fn named_enum_escape_and_same_shape_identity_are_rejected() {
         ("let v = Option.Some(Motion.Move(7));", "requires bool"),
         ("let code:int16=7; let v = Motion.Move(code);", "exact int32"),
         ("let v = Motion.Move(2147483648);", "does not fit"),
-        ("let chosen = dispatch;", "named payload enums"),
+        ("let chosen = dispatch;", "cannot be used as callable values"),
         ("wang func worker(Motion.Idle());", "task slots"),
         ("Task.Launch(worker, Motion.Idle());", "named payload"),
         ("let v = match (Motion.Idle()) { Other.Idle() => 0, _ => 1 };", "this exact enum"),
@@ -101,7 +101,7 @@ fn named_enum_declarations_and_public_or_stored_exposure_are_closed() {
         );
     }
     for tail in [
-        "pub fn expose(p:Motion)->Motion {return p;}",
+        "pub fn expose(p:Motion, borrowed:string)->Motion {return p;}",
         "async fn expose(p:Motion) {}",
         "@NoAlloc fn frame() -> int32 { let v = Motion.Idle(); return 0; }",
         "let stored:Motion = Motion.Idle();",

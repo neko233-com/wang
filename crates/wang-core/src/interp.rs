@@ -987,11 +987,9 @@ impl<H: Host> Vm<H> {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
         if args.iter().any(|value| matches!(value, Value::PayloadEnum(..)))
-            || project.functions.get(&format!("m{module}::{name}")).is_some_and(|f| {
-                f.ret.contains_payload_enum() || f.params.iter().any(|(_, ty)| ty.contains_payload_enum())
-            })
+            || project.functions.get(&format!("m{module}::{name}")).is_some_and(FnDef::has_payload_signature)
         {
-            return Err(vec![Diagnostic::error_plain("named payload enum signatures require a private checked call")]);
+            return Err(vec![Diagnostic::error_plain("named payload enum signatures require a checked Wang source call")]);
         }
         match self.call_function(module, name, args, Span::default()) {
             Ok(value) => {
@@ -1100,6 +1098,10 @@ impl<H: Host> Vm<H> {
         if f.is_specialization_template() || (f.generic_instance.is_some() && !checked_direct_call) {
             return Err(RuntimeError::new(module, call_span,
                 "specialized generic functions require a direct checked call"));
+        }
+        if !checked_direct_call && f.has_payload_signature() {
+            return Err(RuntimeError::new(module, call_span,
+                "named payload enum signatures require a checked Wang source call"));
         }
         if !f.take_params.is_empty() && !checked_direct_call {
             return Err(RuntimeError::new(module, call_span,
@@ -2193,7 +2195,10 @@ impl<H: Host> Vm<H> {
                 }).collect::<Result<Vec<_>, _>>()?;
                 let owns_rc = |operand: &Expr| self.expr_type(operand.id)
                     .direct_inline_sum().is_some_and(|layout| layout.owns_rc());
-                let checked = plan.requires_checked_direct_call() || owns_rc(expr) || plan.operands().any(owns_rc);
+                let checked = plan.requires_checked_direct_call() || owns_rc(expr) || plan.operands().any(owns_rc)
+                    || self.project.as_ref().is_some_and(|project| {
+                        plan.carries_direct_payload(expr.id, &project.types)
+                    });
                 self.invoke_function(target, name, values, span, checked)
             }
             CallTarget::Builtin("Channel.Select") => {

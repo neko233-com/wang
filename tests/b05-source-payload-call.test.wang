@@ -1,0 +1,54 @@
+import "fixtures/b05-source-payload-call/motion.wang" as state;
+import "./fixtures/b05-source-payload-call/motion.wang" as also;
+import "fixtures/b05-source-payload-call/physics.wang" as physics;
+
+var operands: int32 = 0;
+
+fn initial() -> state.Motion {
+    operands = operands * 10 + 1;
+    return state.Motion.Idle();
+}
+
+fn mark(value: int32, digit: int32) -> int32 {
+    operands = operands * 10 + digit;
+    return value;
+}
+
+fn read(state: also.Motion) -> int32 {
+    return match (state) {
+        also.Motion.Idle() => -1,
+        also.Motion.Moving(speed) => speed,
+        also.Motion.Disabled() => -2,
+    };
+}
+
+fn exercise(emit: bool) {
+    let original = initial();
+    let advanced: also.Motion = physics.step(original, mark(7, 2));
+    let backwards = physics.Seed(mark(-8, 3));
+    let stopped = physics.step(backwards, mark(8, 4));
+    let score = physics.Score(stopped);
+    AssertEq(read(original), -1);
+    AssertEq(read(advanced), 7);
+    AssertEq(read(backwards), -8);
+    AssertEq(score, 0);
+    AssertEq(operands, 1234);
+    AssertEq(physics.Trace(), 4345);
+    if emit {
+        Io.Println(read(original));
+        Io.Println(read(advanced));
+        Io.Println(read(backwards));
+        Io.Println(score);
+        Io.Println(operands);
+        Io.Println(physics.Trace());
+    }
+}
+
+@test
+fn third_module_named_values_cross_checked_source_calls() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}

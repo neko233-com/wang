@@ -1,11 +1,11 @@
 //! Resolved call instructions. Qualifiers are not runtime operands; an
 //! actual method or extension receiver is always the first operand.
-use crate::ast::{Expr, ExprKind};
+use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{is_scalar_instance_name, Res};
 
 use super::{Assertion, PayloadCase, SimdOp};
 
-use crate::types::{InlineSum, InlineVariant};
+use crate::types::{InlineSum, InlineVariant, Type};
 
 #[derive(Clone, Copy, Debug)]
 pub enum CallTarget<'a> {
@@ -160,6 +160,14 @@ impl<'a> Call<'a> {
 
     pub fn requires_checked_direct_call(self) -> bool {
         self.transfers() || !self.mutable_params.is_empty() || self.is_specialized_generic()
+    }
+
+    /// A named carrier has no dynamic calling convention, even when its
+    /// top-level declaration is source-visible across ordinary Wang files.
+    pub(crate) fn carries_direct_payload(self, result: ExprId, types: &[Type]) -> bool {
+        matches!(self.target, CallTarget::Function { is_extern: false, .. })
+            && std::iter::once(result).chain(self.arguments().iter().map(|arg| arg.id))
+                .any(|id| types.get(id as usize).is_some_and(Type::contains_payload_enum))
     }
 
     fn is_specialized_generic(self) -> bool {

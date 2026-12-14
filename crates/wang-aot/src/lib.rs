@@ -400,6 +400,9 @@ fn signature_for(f: &FnDef, compiler: &AotCompiler<'_>) -> Result<Signature, Str
     if f.is_extern && (f.ret.contains_simd128() || f.params.iter().any(|(_, t)| t.contains_simd128())) {
         return Err(format!("AOT does not support int32x4 or float32x4 in extern function `{}`", f.key));
     }
+    if f.is_extern && f.has_payload_signature() {
+        return Err(format!("AOT does not expose named payload enums in extern function `{}`", f.key));
+    }
     let mut sig = Signature::new(compiler.call_conv);
     if is_method_key(&f.key) {
         // The receiver (`self`) is an implicit first parameter.
@@ -1243,8 +1246,7 @@ impl<'a> AotCompiler<'a> {
             let sig = signature_for(&f, self)?;
             let internal_sum = f.ret.contains_inline_sum()
                 || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
-            let internal_payload = f.ret.contains_payload_enum()
-                || f.params.iter().any(|(_, ty)| ty.contains_payload_enum());
+            let internal_payload = f.has_payload_signature();
             let internal_float_vector = f.ret == Type::Float32x4
                 || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()

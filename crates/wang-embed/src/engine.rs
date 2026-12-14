@@ -249,6 +249,11 @@ impl WangEngine {
             );
             return WangStatus::NoFunction;
         };
+        if function.has_payload_signature() {
+            self.report(WangStatus::UnsupportedValue, module.unwrap_or(""), "",
+                "named payload enum signatures are not part of the embedding ABI");
+            return WangStatus::UnsupportedValue;
+        }
         if function.ret.contains_inline_sum()
             || function.params.iter().any(|(_, ty)| ty.contains_inline_sum())
         {
