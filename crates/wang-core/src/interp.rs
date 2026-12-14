@@ -1469,11 +1469,15 @@ impl<H: Host> Vm<H> {
                         let rhs = self.eval(module, scopes, right)?;
                         if matches!(bin, BinOp::Eq | BinOp::Ne) {
                             let plan = self.project.as_deref().and_then(|project| {
+                                // Other shapes still use VM dynamic equality; only native
+                                // lowering must reject an unsupported concrete shape.
                                 SequenceEqualityPlan::lower(
                                     bin,
                                     project.types.get(left.id as usize)?,
                                     project.types.get(right.id as usize)?,
                                 )
+                                .ok()
+                                .flatten()
                             });
                             if let Some(plan) = plan {
                                 return Ok(Value::Bool(plan.evaluate(&lhs, &rhs)));

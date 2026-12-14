@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::ast::{BinOp, Expr, ExprKind};
-use crate::value::{values_equal, Value};
+use crate::value::{values_equal, Value, MAX_STRUCTURAL_EQUALITY_DEPTH};
 use crate::Type;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +23,10 @@ impl SequenceKind {
         }
     }
 
+    fn of_concrete(ty: &Type) -> Option<(Self, &Type)> {
+        Self::of(ty).filter(|(kind, _)| *kind != Self::ReadOnlyList)
+    }
+
     /// Readonly views do not determine the kind of their backing storage.
     pub const fn concrete_name(self) -> Option<&'static str> {
         match self {
@@ -33,31 +37,96 @@ impl SequenceKind {
     }
 }
 
-/// Equality for two checked, identical concrete sequence types. An erased,
-/// read-only or recursively structured value is not a scalar sequence plan.
+/// Equality for two checked, identical concrete sequence types. Each child
+/// plan describes one layer, bounded by the same depth rule as VM equality.
 #[derive(Clone, Copy, Debug)]
 pub struct SequenceEqualityPlan<'t> {
     pub kind: SequenceKind,
-    pub element: &'t Type,
+    element: &'t Type,
+    depth: usize,
     negate: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceEqualityItem<'t> {
+    Scalar(&'t Type),
+    Nested(SequenceEqualityPlan<'t>),
+    BeyondDepthLimit,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UnsupportedSequenceEquality<'t> {
+    pub leaf: &'t Type,
+}
+
+impl fmt::Display for UnsupportedSequenceEquality<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "checked sequence equality does not support element type `{}`",
+            self.leaf
+        )
+    }
+}
+
 impl<'t> SequenceEqualityPlan<'t> {
-    pub fn lower(op: BinOp, lhs: &'t Type, rhs: &Type) -> Option<Self> {
+    pub fn lower(
+        op: BinOp,
+        lhs: &'t Type,
+        rhs: &Type,
+    ) -> Result<Option<Self>, UnsupportedSequenceEquality<'t>> {
         let negate = match op {
             BinOp::Eq => false,
             BinOp::Ne => true,
-            _ => return None,
+            _ => return Ok(None),
         };
-        let (kind, element) = SequenceKind::of(lhs)?;
-        if kind == SequenceKind::ReadOnlyList
-            || lhs != rhs
-            || !matches!(element, Type::Bool | Type::Int(_) | Type::UInt(_)
-                | Type::Float(_) | Type::Str | Type::Enum(_))
-        {
-            return None;
+        let Some((kind, element)) = SequenceKind::of_concrete(lhs) else {
+            return Ok(None);
+        };
+
+        // Check the whole shape once, including nominal equality at the leaf.
+        // Walking the type path does not recursively generate comparison code.
+        let (mut a, mut b) = (lhs, rhs);
+        while let Some((a_kind, item)) = SequenceKind::of_concrete(a) {
+            let Some((b_kind, other)) = SequenceKind::of_concrete(b) else {
+                return Ok(None);
+            };
+            if a_kind != b_kind {
+                return Ok(None);
+            }
+            (a, b) = (item, other);
         }
-        Some(Self { kind, element, negate })
+        if a != b {
+            return Ok(None);
+        }
+        if !matches!(
+            a,
+            Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str | Type::Enum(_)
+        ) {
+            return Err(UnsupportedSequenceEquality { leaf: a });
+        }
+        Ok(Some(Self {
+            kind,
+            element,
+            depth: 0,
+            negate,
+        }))
+    }
+
+    pub fn item(self) -> SequenceEqualityItem<'t> {
+        if self.depth >= MAX_STRUCTURAL_EQUALITY_DEPTH {
+            return SequenceEqualityItem::BeyondDepthLimit;
+        }
+        if let Some((kind, element)) = SequenceKind::of_concrete(self.element) {
+            SequenceEqualityItem::Nested(Self {
+                kind,
+                element,
+                depth: self.depth + 1,
+                negate: false,
+            })
+        } else {
+            SequenceEqualityItem::Scalar(self.element)
+        }
     }
 
     pub const fn result(self, equal: bool) -> bool {
@@ -89,7 +158,11 @@ impl<'a, 't> SequenceLiteralPlan<'a, 't> {
         } else {
             return None;
         };
-        Some(Self { items, kind, element })
+        Some(Self {
+            items,
+            kind,
+            element,
+        })
     }
 }
 
@@ -121,17 +194,29 @@ impl fmt::Display for IndexOutOfBounds {
             IndexKind::Bytes => ("byte[]", "length"),
             IndexKind::View => ("memview", "view length"),
         };
-        write!(f, "{kind} index {} out of bounds ({length} {})", self.index, self.length)
+        write!(
+            f,
+            "{kind} index {} out of bounds ({length} {})",
+            self.index, self.length
+        )
     }
 }
 
 impl IndexKind {
     /// Only a verified slot or byte offset can be used to access storage.
-    pub(crate) fn checked_offset(self, index: i64, length: usize) -> Result<usize, IndexOutOfBounds> {
+    pub(crate) fn checked_offset(
+        self,
+        index: i64,
+        length: usize,
+    ) -> Result<usize, IndexOutOfBounds> {
         usize::try_from(index)
             .ok()
             .filter(|offset| *offset < length)
-            .ok_or(IndexOutOfBounds { kind: self, index, length })
+            .ok_or(IndexOutOfBounds {
+                kind: self,
+                index,
+                length,
+            })
     }
 
     /// Stable scoped-task diagnostic, independent of backend-specific getters.

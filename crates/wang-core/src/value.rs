@@ -523,13 +523,15 @@ pub fn format_float(v: f64) -> String {
     }
 }
 
+pub(crate) const MAX_STRUCTURAL_EQUALITY_DEPTH: usize = 32;
+
 /// Structural equality, with a depth limit to keep cyclic structures safe.
 pub fn values_equal(a: &Value, b: &Value) -> bool {
     equal_depth(a, b, 0)
 }
 
 fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
-    if depth > 32 {
+    if depth > MAX_STRUCTURAL_EQUALITY_DEPTH {
         return false;
     }
     match (a, b) {

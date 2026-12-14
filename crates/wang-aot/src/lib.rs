@@ -33,7 +33,8 @@ use wang_core::ir::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
-    Place, SequenceKind, SequenceEqualityPlan, SequenceLiteralPlan, Statement, Store, StoreValue, TextOperand, TextPlan,
+    Place, SequenceEqualityItem, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement,
+    Store, StoreValue, TextOperand, TextPlan,
 };
 use wang_core::types::Type;
 
@@ -4425,7 +4426,9 @@ impl<'a> AotCompiler<'a> {
         rhs_ty: &Type,
         inplace: bool,
     ) -> Result<Value, String> {
-        if let Some(plan) = SequenceEqualityPlan::lower(op, lhs_ty, rhs_ty) {
+        if let Some(plan) = SequenceEqualityPlan::lower(op, lhs_ty, rhs_ty)
+            .map_err(|err| format!("AOT {err}"))?
+        {
             return self.sequence_equality(builder, state, lhs, rhs, plan);
         }
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
@@ -4562,24 +4565,38 @@ impl<'a> AotCompiler<'a> {
         builder.ins().brif(end, done, &[BlockArg::Value(equal)], slot, &[]);
 
         builder.switch_to_block(slot);
-        let a = self.call_runtime(builder, self.runtime.list_get, &[lhs, index])
-            .ok_or("AOT list_get returned no slot")?;
-        let b = self.call_runtime(builder, self.runtime.list_get, &[rhs, index])
-            .ok_or("AOT list_get returned no slot")?;
-        let (a, b) = if matches!(plan.element, Type::Float(_)) {
-            // Float slots store the bits of the binary64 carrier, even for
-            // float32. Reuse scalar IEEE comparison after decoding the slot.
-            (
-                builder.ins().bitcast(types::F64, MemFlagsData::new(), a),
-                builder.ins().bitcast(types::F64, MemFlagsData::new(), b),
-            )
+        let item = plan.item();
+        let same_item = if matches!(item, SequenceEqualityItem::BeyondDepthLimit) {
+            // VM equality stops before reading the next node.
+            builder.ins().iconst(types::I8, 0)
         } else {
-            (
-                self.value_from_slot(builder, a, plan.element),
-                self.value_from_slot(builder, b, plan.element),
-            )
+            let a = self.call_runtime(builder, self.runtime.list_get, &[lhs, index])
+                .ok_or("AOT list_get returned no slot")?;
+            let b = self.call_runtime(builder, self.runtime.list_get, &[rhs, index])
+                .ok_or("AOT list_get returned no slot")?;
+            match item {
+                SequenceEqualityItem::Nested(child) => {
+                    self.sequence_equality(builder, state, a, b, child)?
+                }
+                SequenceEqualityItem::Scalar(ty) => {
+                    let (a, b) = if matches!(ty, Type::Float(_)) {
+                        // Float slots hold the bits of the binary64 carrier,
+                        // even for float32. Decode before scalar IEEE equality.
+                        (
+                            builder.ins().bitcast(types::F64, MemFlagsData::new(), a),
+                            builder.ins().bitcast(types::F64, MemFlagsData::new(), b),
+                        )
+                    } else {
+                        (
+                            self.value_from_slot(builder, a, ty),
+                            self.value_from_slot(builder, b, ty),
+                        )
+                    };
+                    self.binary(builder, state, a, ty, BinOp::Eq, b, ty, false)?
+                }
+                SequenceEqualityItem::BeyondDepthLimit => unreachable!("handled before slot reads"),
+            }
         };
-        let same_item = self.binary(builder, state, a, plan.element, BinOp::Eq, b, plan.element, false)?;
         let next = builder.ins().iadd_imm_s(index, 1);
         builder.ins().brif(same_item, header, &[BlockArg::Value(next)], done, &[BlockArg::Value(different)]);
 

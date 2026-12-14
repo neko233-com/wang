@@ -1,0 +1,68 @@
+fn measured(trace: List<int>, mark: int) -> [[int]] {
+    trace.Push(mark);
+    return [[1, 2], [3]];
+}
+
+fn update_and_copy(items: List<List<int>>) -> List<List<int>> {
+    let child = items.Get(0);
+    child[0] = 19;
+    return [[19, 9], []];
+}
+
+@test
+fn nested_equality_preserves_operand_order_and_storage_boundaries() {
+    let trace: List<int> = List.New();
+    Assert(measured(trace, 1) == measured(trace, 2));
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace[0], 1);
+    AssertEq(trace[1], 2);
+
+    let initial: [[int]] = [[1, 2], [3]];
+    let equal: [[int]] = [[1, 2], [3]];
+    let reshaped: [[int]] = [[1], [2, 3]];
+    let shortened: [[int]] = [[1, 2]];
+    AssertEq(initial, equal);
+    AssertNe(initial, reshaped);
+    Assert(initial != shortened);
+    Assert(!(initial != equal));
+
+    let first: List<List<int>> = [[7, 9], []];
+    Assert(first == update_and_copy(first));
+    AssertEq(first[0][0], 19);
+    let alias = first;
+    alias[0][1] = 31;
+    Assert(first == alias);
+    let changed: List<List<int>> = [[19, 9], []];
+    AssertNe(first, changed);
+
+    let mixed: [List<[string]>] = [[["甲", "🙂"], []], []];
+    let other: [List<[string]>] = [[["甲", "🙂"], []], []];
+    let different: [List<[string]>] = [[["甲", "x"], []], []];
+    Assert(mixed == other);
+    Assert(mixed != different);
+}
+
+@test
+fn nested_floats_check_identity_before_ieee_values_at_each_level() {
+    let zero: float32 = 0.0;
+    let positive: [[float32]] = [[zero], []];
+    let negative: [[float32]] = [[-zero], []];
+    AssertEq(positive, negative);
+
+    let nan = zero / zero;
+    let inner: [float32] = [nan];
+    let first: [[float32]] = [inner, []];
+    let shared: [[float32]] = [inner, []];
+    let distinct: [[float32]] = [[nan], []];
+    Assert(first == shared);
+    Assert(!(first != shared));
+    AssertNe(first, distinct);
+    Assert(first != distinct);
+    Assert(first == first);
+}
+
+fn main() {
+    nested_equality_preserves_operand_order_and_storage_boundaries();
+    nested_floats_check_identity_before_ieee_values_at_each_level();
+    Io.Println("nested sequence equality matched");
+}
