@@ -1641,7 +1641,8 @@ fn write_pack_manifest(
         "compiler_version": env!("CARGO_PKG_VERSION"),
         "mode": mode,
         "target": target,
-        "source_files": build.files.len(),
+        // The checked graph includes embedded sources; watched files also include configuration.
+        "source_files": build.program.modules.len(),
         "entry_module": build.program.entry,
     });
     if let Some(report) = retention {
