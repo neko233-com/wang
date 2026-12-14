@@ -1,18 +1,40 @@
 /* Fixed-size binary buffers share the pointer + explicit length ABI with
  * strings. Mutable views never own or resize their parent's allocation.
  * Only the copying operations cross the boundary into immutable strings. */
-static int bytes_valid_utf8(const unsigned char *s, t_u64 n) {
+/* Valid prefix length; invalid sequences point to their leading byte,
+ * matching std::str::Utf8Error::valid_up_to, not the bad continuation. */
+static t_u64 bytes_utf8_prefix(const unsigned char *s, t_u64 n) {
     for (t_u64 i = 0; i < n;) {
+        t_u64 start = i;
         unsigned char lead = s[i++];
         if (lead < 0x80) continue;
-        if (lead < 0xc2 || lead > 0xf4) return 0;
+        if (lead < 0xc2 || lead > 0xf4) return start;
         unsigned count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
-        if (n - i < count) return 0;
+        if (n - i < count) return start;
         if ((lead == 0xe0 && s[i] < 0xa0) || (lead == 0xed && s[i] >= 0xa0) ||
-            (lead == 0xf0 && s[i] < 0x90) || (lead == 0xf4 && s[i] >= 0x90)) return 0;
-        while (count--) if ((s[i++] & 0xc0) != 0x80) return 0;
+            (lead == 0xf0 && s[i] < 0x90) || (lead == 0xf4 && s[i] >= 0x90)) return start;
+        while (count--) if ((s[i++] & 0xc0) != 0x80) return start;
     }
-    return 1;
+    return n;
+}
+
+static int bytes_valid_utf8(const unsigned char *s, t_u64 n) {
+    return bytes_utf8_prefix(s, n) == n;
+}
+
+static void bytes_fail_utf8(t_u64 offset) {
+    const char prefix[] = "bytes.as_string: invalid UTF-8 at byte ";
+    char message[sizeof(prefix) - 1 + 20]; /* uint64 needs at most 20 decimal digits. */
+    char digits[20];
+    unsigned n = 0;
+    do {
+        digits[n++] = (char)('0' + offset % 10);
+        offset /= 10;
+    } while (offset != 0);
+    unsigned used = sizeof(prefix) - 1;
+    t_copy(message, prefix, used);
+    while (n) message[used++] = digits[--n];
+    wang_fail(message, used);
 }
 
 #define BYTES_ERROR(msg) do { wang_fail(msg, sizeof(msg) - 1); return 0; } while (0)
@@ -66,10 +88,14 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         view->len = view->cap = c - b;
         return (intptr_t)view;
     }
-    case 6:
-        if (!bytes_valid_utf8((const unsigned char *)buf->data, buf->len))
-            BYTES_ERROR("bytes.as_string: invalid UTF-8");
+    case 6: {
+        t_u64 prefix = bytes_utf8_prefix((const unsigned char *)buf->data, buf->len);
+        if (prefix != buf->len) {
+            bytes_fail_utf8(prefix);
+            return 0;
+        }
         /* fall through */
+    }
     case 7: return (intptr_t)t_wstr_new(buf->data, buf->len);
     case 8: {
         TWangStr *out = t_wstr_new(0, buf->len / 2);

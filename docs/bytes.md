@@ -80,7 +80,7 @@ fn read_or_missing(buffer: bytes, index: int64) -> int32 {
 | `view.get(i)` / `view[i]` | 否 | 读底层 buffer |
 | `view.set(i, v)` / `view[i] = v` | 否 | **写穿透**到底层 buffer |
 | `string.as_bytes()` | **拷贝** | 独立 `byte[]` |
-| `bytes.as_string()` | 否（合法 UTF-8 时） | 非法 UTF-8 报错，不用替换字符 |
+| `bytes.AsString()` / `memview.AsString()` | **拷贝**（合法 UTF-8 时） | 不可变字符串快照；非法 UTF-8 报首个坏序列的窗口内起点，不用替换字符 |
 
 ### 写穿透证据
 
@@ -104,7 +104,7 @@ memview index 3 out of bounds (view length 3)
 
 | 函数 | 入参 | 返回 | 失败 |
 |---|---|---|---|
-| `bytes.as_string()` | `byte[]` | `string` | 非法 UTF-8：`bytes.as_string: invalid UTF-8 at byte {pos}` |
+| `bytes.AsString()` / `memview.AsString()` | `byte[]` / `memview` | `string` | 非法 UTF-8：`bytes.as_string: invalid UTF-8 at byte {pos}`；从转换范围的第 0 个字节计，指向首个坏序列的起点 |
 | `string.as_bytes()` | `string` | `byte[]`（拷贝） | 不失败 |
 | `Crypto.HexEncode(value)` | `string`（检查期）；运行时另接受 `byte[]` / `memview` | hex `string` | 传 `byte[]` 仅解释器放行；AOT 类型打通为 [planned] |
 | `Crypto.HexDecodeBytes(hex)` | hex `string` | `byte[]` | 非法 hex 报错 |

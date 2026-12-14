@@ -94,13 +94,13 @@ memview MUST 共享原缓冲区并限制可访问范围。
 #### Scenario: B5-conv 场景
 
 - **Given** `b = "héllo".as_bytes()`，**When** `b.as_string()`，**Then** 返回 `"héllo"`，往返一致。
-- **Given** 含 `0xFF` 的 `byte[]`，**When** 调 `as_string()`，**Then** 报非法 UTF-8 错误，不产出乱码 string。
+- **Given** 子视图实际字节为 `00 F0 9F 98`，**When** 调 `AsString()`，**Then** VM 和默认 Windows x64 PE 拒绝截断的标量，报错位置为视图内的字节 1，不产出字符串。
 
 **B5-conv 约束与验证依据**
 
 | 操作 | 拷贝？ | 失败行为 |
 |---|---|---|
-| `bytes.as_string()` | 零拷贝尝试：仅当字节是合法 UTF-8 时产出 `string`（底层仍是同一 `Vec<u8>`，字符串按需要解引用） | 非法 UTF-8 MUST 报错：`bytes.as_string: invalid UTF-8 at byte {pos}`，**不**用替换字符静默替换 |
+| `bytes.AsString()` / `memview.AsString()` | **拷贝**：合法 UTF-8 产出不受之后写入影响的不可变 `string` | 非法 UTF-8 MUST 报错：`bytes.as_string: invalid UTF-8 at byte {pos}`；位置由实际转换范围的第 0 字节计，指向首个坏序列的起点。**不**用替换字符静默替换 |
 | `string.as_bytes()` | **拷贝**：产出独立 `byte[]`，后续写 bytes 不影响原 string | 永不失败 |
 | `Crypto.HexEncode(value) -> string` | 读拷贝为十六进制文本；运行时接受 `string` / `byte[]` / `memview` | 检查期 / AOT 类型当前只按 `string` 形参校验；传 `byte[]` 仅解释器放行（[partial] 类型打通） |
 | `Crypto.HexDecodeBytes(hex) -> byte[]` | 解码进新 `byte[]` | 非法 hex MUST 报错，与现有 `hex_decode` 同口径 |
