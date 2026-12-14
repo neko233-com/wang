@@ -127,6 +127,28 @@ int32_t wang_embed_hot_reload(WangEngine* engine, const uint8_t* buf, size_t len
 /* Replace the diagnostic callback. */
 void wang_embed_set_error_cb(WangEngine* engine, WangErrorCb cb, void* user);
 
+/*
+ * Portable V1 scalar record, separate from .wanglib and the engine ABI version.
+ * Export reads an initialized @WangRecord global. Empty module means entry;
+ * otherwise pass the exact checked module path. All names are sized UTF-8.
+ * output == NULL && capacity == 0 queries the required size. For a short
+ * buffer returns WANG_ERR_INVALID, sets *needed and leaves output untouched.
+ * Otherwise *needed and output must refer to non-overlapping storage.
+ */
+int32_t wang_embed_record_export(WangEngine* engine,
+                                 const char* module, size_t module_len,
+                                 const char* global, size_t global_len,
+                                 uint8_t* output, size_t capacity, size_t* needed);
+
+/*
+ * Decode into a detached instance of the explicitly expected schema and
+ * return an owned engine-local handle on success. Failure leaves *out and
+ * engine values unchanged. Release with wang_embed_value_release.
+ */
+int32_t wang_embed_record_import(WangEngine* engine,
+                                 const char* schema, size_t schema_len,
+                                 const uint8_t* input, size_t len, uint64_t* out);
+
 /* ---- Cross-boundary container / class-instance values ---------------------
  *
  * Handles are engine-local. The host MUST release every handle it takes with

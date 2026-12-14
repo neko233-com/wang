@@ -26,6 +26,7 @@ pub mod manifest;
 pub mod parser;
 pub mod profiler;
 pub mod project;
+pub mod record;
 pub mod reflection;
 pub mod scheduler;
 mod scoped_failure;

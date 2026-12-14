@@ -216,6 +216,97 @@ pub extern "C" fn wang_embed_set_error_cb(
     }
 }
 
+// ---- Portable host records -----------------------------------------------
+
+/// Read an explicitly sized UTF-8 identifier; zero length never reads a C string.
+unsafe fn record_name<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, WangStatus> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() {
+        return Err(WangStatus::Null);
+    }
+    if len > 4096 {
+        return Err(WangStatus::Invalid);
+    }
+    std::str::from_utf8(std::slice::from_raw_parts(ptr.cast::<u8>(), len))
+        .map_err(|_| WangStatus::Invalid)
+}
+
+/// Export the record for a marked typed global. Zero-capacity null output
+/// queries the size. A short output buffer receives no payload bytes.
+#[no_mangle]
+pub extern "C" fn wang_embed_record_export(
+    engine: *mut WangEngine,
+    module: *const c_char,
+    module_len: usize,
+    global: *const c_char,
+    global_len: usize,
+    output: *mut u8,
+    capacity: usize,
+    needed: *mut usize,
+) -> i32 {
+    if needed.is_null() || (output.is_null() && capacity != 0) {
+        return WangStatus::Null.as_i32();
+    }
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    let (module, global) = match unsafe { record_name(module, module_len).and_then(|m| record_name(global, global_len).map(|g| (m, g))) } {
+        Ok(names) => names,
+        Err(status) => return status.as_i32(),
+    };
+    let bytes = match engine.export_record(module, global) {
+        Ok(bytes) => bytes,
+        Err(status) => return status.as_i32(),
+    };
+    // Caller supplies non-overlapping output storage and written-size slot.
+    unsafe { *needed = bytes.len() };
+    if output.is_null() {
+        return WangStatus::Ok.as_i32();
+    }
+    if capacity < bytes.len() {
+        return WangStatus::Invalid.as_i32();
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+    WangStatus::Ok.as_i32()
+}
+
+/// Decode into a detached typed instance and register it only on success.
+#[no_mangle]
+pub extern "C" fn wang_embed_record_import(
+    engine: *mut WangEngine,
+    schema: *const c_char,
+    schema_len: usize,
+    input: *const u8,
+    len: usize,
+    out: *mut u64,
+) -> i32 {
+    if input.is_null() || out.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    if len == 0 || len > wang_core::record::MAX_RECORD_BYTES {
+        return WangStatus::Invalid.as_i32();
+    }
+    let engine = match unsafe { engine_mut(engine) } {
+        Ok(engine) => engine,
+        Err(status) => return status.as_i32(),
+    };
+    let schema = match unsafe { record_name(schema, schema_len) } {
+        Ok(schema) => schema,
+        Err(status) => return status.as_i32(),
+    };
+    let bytes = unsafe { std::slice::from_raw_parts(input, len) };
+    match engine.import_record(schema, bytes) {
+        Ok(handle) => {
+            unsafe { *out = handle };
+            WangStatus::Ok.as_i32()
+        }
+        Err(status) => status.as_i32(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cross-boundary container / class-instance values.
 //

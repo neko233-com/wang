@@ -178,6 +178,8 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 
 ## 6. 稳定 C ABI 嵌入层（`wang-embed`）
 
+如果宿主需要在进程退出后保存浅层标量记录，使用[独立的便携记录 V1](./portable-records.md)，不要持久化本引擎句柄或将热更快照当作存档。
+
 > 代码：`crates/wang-embed/`（`cdylib` + `staticlib` + `rlib`）。面向 Unity / 原生宿主 / 移动 App 的稳定边界；ABI 版本号 `wang_embed_abi_version()`，当前为 **1**。头文件与 C# 包装样例见 [`../examples/embed/`](../examples/embed/)。
 > 状态标签：`[implemented]` / `[partial]` / `[planned]`。Rust 侧嵌入 API 仍见第 1–3 节；本节只描述跨语言 C ABI。
 

@@ -10,29 +10,31 @@ use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
 const SCHEMA: &str = "WangSchema";
+const RECORD: &str = "WangRecord";
+const RECORD_INVALID: &str = "E_RECORD_SCHEMA_INVALID";
 const FIELD: &str = "WangField";
 const RESERVED: &str = "WangReservedField";
 const INVALID: &str = "E_HOT_SCHEMA_INVALID";
 const INCOMPATIBLE: &str = "E_HOT_SCHEMA_INCOMPATIBLE";
 
 #[derive(Debug, PartialEq, Eq)]
-struct Field<'a> {
-    name: &'a str,
-    ty: &'a Type,
+pub(crate) struct Field<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ty: &'a Type,
 }
 
-struct Schema<'a> {
-    id: &'a str,
-    version: u32,
-    fields: BTreeMap<u32, Field<'a>>,
-    reserved: BTreeSet<u32>,
+pub(crate) struct Schema<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) version: u32,
+    pub(crate) fields: BTreeMap<u32, Field<'a>>,
+    pub(crate) reserved: BTreeSet<u32>,
     span: Span,
 }
 
 type DeclarationError = (Span, String);
 
 fn has_schema_name(anno: &Annotation) -> bool {
-    matches!(anno.name.as_str(), SCHEMA | FIELD | RESERVED)
+    matches!(anno.name.as_str(), SCHEMA | RECORD | FIELD | RESERVED)
 }
 
 fn declaration_error(anno: &Annotation, message: impl Into<String>) -> DeclarationError {
@@ -73,9 +75,38 @@ fn numeric_id(anno: &Annotation) -> Result<u32, DeclarationError> {
         })
 }
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
-    let mut schema_annos = def.annotations.iter().filter(|a| a.name == SCHEMA);
+    read_schema(def, SCHEMA)
+}
+
+pub(crate) fn read_record(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
+    read_schema(def, RECORD)
+}
+
+fn read_schema<'a>(
+    def: &'a StructDef,
+    marker: &str,
+) -> Result<Option<Schema<'a>>, DeclarationError> {
+    let mut schema_annos = def.annotations.iter().filter(|a| a.name == marker);
     let schema_anno = schema_annos.next();
+    // The other opt-in owns these annotations; a record-only class does not
+    // acquire a hot schema, and a hot-only class does not become a record.
+    if schema_anno.is_none()
+        && def
+            .annotations
+            .iter()
+            .any(|a| matches!(a.name.as_str(), SCHEMA | RECORD))
+    {
+        return Ok(None);
+    }
     for anno in &def.annotations {
         if anno.name == FIELD {
             return Err(declaration_error(
@@ -86,7 +117,7 @@ fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
         if anno.name == RESERVED && schema_anno.is_none() {
             return Err(declaration_error(
                 anno,
-                "@WangReservedField requires @WangSchema",
+                "@WangReservedField requires @WangSchema or @WangRecord",
             ));
         }
     }
@@ -106,32 +137,38 @@ fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
         return Ok(None);
     };
     if let Some(duplicate) = schema_annos.next() {
-        return Err(declaration_error(duplicate, "duplicate @WangSchema"));
+        return Err(declaration_error(duplicate, format!("duplicate @{marker}")));
     }
     if def.is_value || !def.type_params.is_empty() {
         return Err(declaration_error(
             anno,
-            "@WangSchema is only supported on nongeneric classes",
+            format!("@{marker} is only supported on nongeneric classes"),
         ));
     }
 
     let invalid_schema_args = || {
         declaration_error(
         anno,
-        "@WangSchema requires an id string of 1–128 ASCII letters, digits, '.', '_' or '-', and a positive uint32 version",
+        format!("@{marker} requires an id string of 1–128 ASCII letters, digits, '.', '_' or '-', and a positive uint32 version"),
     )
     };
     let args = named(anno, &["id", "version"]).ok_or_else(invalid_schema_args)?;
     let AnnoValue::Str(id) = args[0] else {
         return Err(invalid_schema_args());
     };
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
+    if !valid_id(id) {
         return Err(invalid_schema_args());
+    }
+    let kind = if marker == RECORD {
+        "record"
+    } else {
+        "hot schema"
+    };
+    if marker == RECORD && def.fields.len() > crate::record::MAX_FIELDS {
+        return Err(declaration_error(
+            anno,
+            "record class exceeds the field count limit",
+        ));
     }
     let mut schema = Schema {
         id,
@@ -153,7 +190,7 @@ fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
     for (name, ty, annotations) in &def.fields {
         if let Some(anno) = annotations
             .iter()
-            .find(|a| matches!(a.name.as_str(), SCHEMA | RESERVED))
+            .find(|a| matches!(a.name.as_str(), SCHEMA | RECORD | RESERVED))
         {
             return Err(declaration_error(
                 anno,
@@ -180,20 +217,15 @@ fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
         if schema.fields.insert(id, Field { name, ty }).is_some() {
             return Err(declaration_error(anno, format!("duplicate field id {id}")));
         }
-        if !matches!(
+        let scalar = matches!(
             ty,
-            Type::Bool
-                | Type::Int(_)
-                | Type::UInt(_)
-                | Type::Float(_)
-                | Type::Str
-                | Type::Bytes
-                | Type::Json
-        ) {
+            Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str
+        );
+        if !(scalar || marker == SCHEMA && matches!(ty, Type::Bytes | Type::Json)) {
             return Err(declaration_error(
                 anno,
                 format!(
-                    "{}.{} has unsupported hot schema field type {ty}",
+                    "{}.{} has unsupported {kind} field type {ty}",
                     def.name, name
                 ),
             ));
@@ -244,6 +276,35 @@ pub(crate) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             }
         }
     }
+    let mut record_ids = BTreeMap::new();
+    let mut records: Vec<_> = project
+        .structs
+        .values()
+        .filter(|def| def.annotations.iter().any(|a| a.name == RECORD))
+        .collect();
+    records.sort_by_key(|def| (def.module, def.span.start));
+    for def in records {
+        match read_record(def) {
+            Ok(Some(schema)) => {
+                if let Some(first) = record_ids.insert(schema.id, def) {
+                    diagnostics.push(diag(
+                        project,
+                        def.module,
+                        schema.span,
+                        RECORD_INVALID,
+                        format!(
+                            "duplicate record schema id `{}` on class `{}` (also on `{}`)",
+                            schema.id, def.name, first.name
+                        ),
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err((span, message)) => {
+                diagnostics.push(diag(project, def.module, span, RECORD_INVALID, message))
+            }
+        }
+    }
     // These names opt into behavior, not inert metadata on other items.
     let mut misplaced = |module, annotations: &[Annotation]| {
         diagnostics.extend(
@@ -255,11 +316,20 @@ pub(crate) fn check(project: &CheckedProject) -> Vec<Diagnostic> {
                         project,
                         module,
                         anno.span,
-                        INVALID,
-                        format!(
-                            "@{} is only supported in a class hot schema declaration",
-                            anno.name
-                        ),
+                        if anno.name == RECORD {
+                            RECORD_INVALID
+                        } else {
+                            INVALID
+                        },
+                        if anno.name == RECORD {
+                            "@WangRecord is only supported in a class record declaration"
+                                .to_string()
+                        } else {
+                            format!(
+                                "@{} is only supported in a class hot schema declaration",
+                                anno.name
+                            )
+                        },
                     )
                 }),
         );

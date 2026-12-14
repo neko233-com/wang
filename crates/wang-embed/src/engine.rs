@@ -171,6 +171,31 @@ impl WangEngine {
         }
     }
 
+    // ---- portable host records -------------------------------------------
+
+    pub(crate) fn export_record(&mut self, module: &str, global: &str) -> Result<Vec<u8>, WangStatus> {
+        let result = self.vm.project()
+            .ok_or_else(|| "no program loaded".to_string())
+            .and_then(|program| wang_core::record::export_global(program, self.vm.globals(), module, global));
+        result.map_err(|message| {
+            self.report(WangStatus::Invalid, module, "", message);
+            WangStatus::Invalid
+        })
+    }
+
+    pub(crate) fn import_record(&mut self, schema: &str, bytes: &[u8]) -> Result<WangValueHandle, WangStatus> {
+        let result = self.vm.project()
+            .ok_or_else(|| "no program loaded".to_string())
+            .and_then(|program| wang_core::record::import(program, schema, bytes));
+        match result {
+            Ok(value) => Ok(self.values.register(value)),
+            Err(message) => {
+                self.report(WangStatus::Invalid, "", "", message);
+                Err(WangStatus::Invalid)
+            }
+        }
+    }
+
     // ---- calls ------------------------------------------------------------
 
     fn resolve_module(
