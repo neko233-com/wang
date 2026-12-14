@@ -80,19 +80,23 @@ fn nibble_table() -> bytes {
     return table;
 }
 
+// Operands are unsigned 32-bit residues held in int64. Consume one byte
+// per round using two nibble lookups; the last place can reach 2^32 only
+// when both operands have been consumed. Remaining high bytes never overlap.
 fn xor32(table: bytes, lhs: int64, rhs: int64) -> int64 {
-    var a = lhs;
-    var b = rhs;
-    var place: int64 = 1;
-    var result: int64 = 0;
+    var a = lhs as uint64;
+    var b = rhs as uint64;
+    var place: uint64 = 1;
+    var result: uint64 = 0;
     while (a != 0 && b != 0) {
-        let index = ((a % 16) * 16 + b % 16) as int32;
-        result += place * (table[index] as int64);
-        a = a / 16;
-        b = b / 16;
-        place *= 16;
+        let lo = ((a % 16) * 16 + b % 16) as int32;
+        let hi = ((a / 16 % 16) * 16 + b / 16 % 16) as int32;
+        result += place * ((table[lo] as uint64) + 16 * (table[hi] as uint64));
+        a = a / 256;
+        b = b / 256;
+        place *= 256;
     }
-    return result + (a + b) * place;
+    return (result + (a + b) * place) as int64;
 }
 
 fn shift(table: bytes, poly: int64, word: int64) -> int64 {
@@ -152,15 +156,15 @@ pub class Crc32 {
 
     pub fn write_window(data: bytes, offset: int32, length: int32) -> bool {
         if (!window(data, offset, length)) { return false; }
-        var current = self.word;
+        var current = self.word as uint64;
         var i = offset;
         let end = offset + length;
         while (i < end) {
-            let index = xor32(self.table, current % 256, data[i] as int64) as int32;
-            current = xor32(self.table, current / 256, self.lookup.Get(index));
+            let index = xor32(self.table, (current % 256) as int64, data[i] as int64) as int32;
+            current = xor32(self.table, (current / 256) as int64, self.lookup.Get(index)) as uint64;
             i += 1;
         }
-        self.word = current;
+        self.word = current as int64;
         return true;
     }
 

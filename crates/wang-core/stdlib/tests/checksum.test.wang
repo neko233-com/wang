@@ -98,3 +98,48 @@ fn repeated_high_bytes_and_nul() {
     c.write(mixed.Slice(1, mixed.Len()));
     AssertEq(c.sum(), same);
 }
+
+// Independent values for bytes 00..ff, not a one-shot round-trip oracle.
+fn all_octets(state: checksum.Crc32, prefix: int64, suffix: int64, whole: int64, reverse: int64) {
+    let data = Bytes.New(258);
+    for i in 0..256 {
+        data[i + 1] = i;
+    }
+    Assert(state.write_window(data, 1, 127));
+    AssertEq(state.sum(), prefix);
+    Assert(!state.write_window(data, 128, 131));
+    AssertEq(state.combine(suffix, 129), whole);
+    AssertEq(state.sum(), prefix);
+    Assert(state.write_window(data, 128, 129));
+    AssertEq(state.sum(), whole);
+    state.reset();
+    for i in 0..256 {
+        Assert(state.write_window(data, 256 - i, 1));
+    }
+    AssertEq(state.sum(), reverse);
+}
+
+@test
+fn crc_uses_all_octets_and_tracks_split_state() {
+    all_octets(checksum.new_crc32(), 3737420202, 1462566279, 688229491, 3661340938);
+    all_octets(checksum.new_crc32c(), 1815198988, 759087493, 2621708363, 728818567);
+}
+
+@test
+fn crc_combines_maximum_length_without_materializing_suffix() {
+    let ieee = checksum.new_crc32();
+    let castagnoli = checksum.new_crc32c();
+    let data = Bytes.New(256);
+    for i in 0..256 {
+        data[i] = i;
+    }
+    ieee.write(data);
+    castagnoli.write(data);
+    // Each suffix is 2^63 - 1 zero octets, evaluated by an independent
+    // GF(2) matrix for the corresponding reflected polynomial.
+    let count: int64 = 9223372036854775807;
+    AssertEq(ieee.combine(16331846, count), 4247976373);
+    AssertEq(castagnoli.combine(1383945041, count), 2316542414);
+    AssertEq(ieee.sum(), 688229491);
+    AssertEq(castagnoli.sum(), 2621708363);
+}
