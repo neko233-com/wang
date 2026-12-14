@@ -38,6 +38,8 @@ pub(crate) struct Scheduler {
     workers: AtomicUsize,
     resumable: AtomicUsize,
     identity: u64,
+    #[cfg(all(target_os = "windows", test))]
+    timers: std::sync::OnceLock<Arc<TimerQueue>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -185,6 +187,54 @@ impl ResumeJob {
     }
 }
 
+#[cfg(all(target_os = "windows", test))]
+type TimerQueue = crate::timer_queue::TimerQueue<TimerTicket>;
+
+#[cfg(all(target_os = "windows", test))]
+struct TimerTicket {
+    id: i64,
+    cancel: Arc<crate::builtins::TaskCancellation>,
+    _pending: FinishGuard,
+}
+
+#[cfg(all(target_os = "windows", test))]
+impl crate::timer_queue::DeadlineTicket for TimerTicket {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn finish(self) {
+        crate::builtins::task_finish(self.id);
+    }
+}
+
+#[cfg(all(target_os = "windows", test))]
+fn timer_services() -> &'static Mutex<Vec<std::sync::Weak<TimerQueue>>> {
+    static SERVICES: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<TimerQueue>>>> =
+        std::sync::OnceLock::new();
+    SERVICES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(all(target_os = "windows", test))]
+pub(crate) fn notify_timer_cancellation() {
+    let live = {
+        let mut services = timer_services().lock().expect("timer service index poisoned");
+        let mut live = Vec::new();
+        services.retain(|service| {
+            if let Some(service) = service.upgrade() {
+                live.push(service);
+                true
+            } else {
+                false
+            }
+        });
+        live
+    };
+    for service in live {
+        service.cancellation_changed();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Scheduler {
     pub(crate) fn new(parallelism: usize, fs_grants: Arc<crate::builtins::FsGrants>) -> Arc<Self> {
@@ -212,11 +262,37 @@ impl Scheduler {
             workers: AtomicUsize::new(workers),
             resumable: AtomicUsize::new(0),
             identity: NEXT_SCHEDULER.fetch_add(1, Ordering::Relaxed),
+            #[cfg(all(target_os = "windows", test))]
+            timers: std::sync::OnceLock::new(),
         })
     }
 
     pub(crate) fn identity(&self) -> u64 {
         self.identity
+    }
+
+    #[cfg(all(target_os = "windows", test))]
+    fn schedule_deadline(self: &Arc<Self>, parent: Option<i64>, at: std::time::Instant) -> i64 {
+        let service = self.timers.get_or_init(|| {
+            let service = TimerQueue::new();
+            timer_services()
+                .lock()
+                .expect("timer service index poisoned")
+                .push(Arc::downgrade(&service));
+            service
+        });
+        let (task, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
+        self.state.pending.fetch_add(1, Ordering::SeqCst);
+        let ticket = TimerTicket {
+            id: task,
+            cancel,
+            _pending: FinishGuard(self.clone(), false),
+        };
+        if let Err(ticket) = service.register(at, ticket) {
+            crate::builtins::task_mark_failed(task);
+            crate::timer_queue::DeadlineTicket::finish(ticket);
+        }
+        task
     }
 
     pub(crate) fn prepare_resume(
@@ -381,6 +457,13 @@ impl Scheduler {
                 .done
                 .wait(guard)
                 .expect("scheduler wait poisoned");
+        }
+        #[cfg(all(target_os = "windows", test))]
+        {
+            drop(guard);
+            if let Some(service) = self.timers.get() {
+                service.wait_idle();
+            }
         }
     }
 }
@@ -977,6 +1060,71 @@ mod resume_tests {
             }
             task_finish(ids[2]);
         }
+    }
+
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn private_deadlines_feed_the_vm_task_scope_and_resume_queue() {
+        let scheduler = Scheduler::new(1, Arc::default());
+        let project = build_sources(
+            "main.wang",
+            &[(
+                "main.wang".into(),
+                r#"
+            async fn worker(due: Task) {
+                let ready = await due.Join();
+                if ready { Panic("an inherited-cancelled timer delivered success"); }
+            }
+            fn declare(due: Task) { Task.LaunchResumable(worker, due); }
+            fn main() {}
+        "#
+                .into(),
+            )],
+        )
+        .unwrap();
+        let owner = create_task_state(None, None, scheduler.identity()).0;
+        let long = scheduler.schedule_deadline(Some(owner), Instant::now() + Duration::from_secs(60));
+        let (waiter, cancel) = create_task_state(None, None, scheduler.identity());
+        let value = task_object(long);
+        let awaited = resume_target(&value, scheduler.identity(), 0, Span::default()).unwrap();
+        let captures = [Some(SendValue::from_value(&value).unwrap()), None, None, None];
+        let targets = [Some(awaited.clone()), None, None, None];
+        let frame = scheduler.prepare_resume(project, 0, "worker".into(), captures, targets, waiter, cancel).unwrap();
+        register_resume(awaited, waiter, frame);
+        task_finish(owner);
+        assert_eq!(probe_scope(owner), (1, true, false));
+        assert_eq!(probe_resume(long), (1, false, false));
+        assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
+
+        let earlier = scheduler.schedule_deadline(None, Instant::now());
+        let limit = Instant::now() + TIMEOUT;
+        while !probe_scope(earlier).2 {
+            assert!(Instant::now() < limit, "earlier deadline did not preempt the far-future head");
+            std::thread::yield_now();
+        }
+        assert_eq!(probe_resume(earlier), (0, false, false));
+        let due = Instant::now() + Duration::from_millis(40);
+        let later = scheduler.schedule_deadline(None, due);
+        while !probe_scope(later).2 {
+            assert!(Instant::now() < limit, "a short positive timer never matured");
+            std::thread::yield_now();
+        }
+        assert!(Instant::now() >= due);
+        assert_eq!(probe_resume(later), (0, false, false));
+        assert!(!probe_scope(long).2, "short timer drained an unrelated deadline");
+        assert!(cancel_resume_probe(owner));
+        let limit = Instant::now() + TIMEOUT;
+        while !probe_scope(waiter).2 {
+            assert!(Instant::now() < limit, "cancelled timer did not publish and wake the VM");
+            std::thread::yield_now();
+        }
+        scheduler.wait();
+        assert_eq!(probe_resume(long), (0, true, false));
+        assert_eq!(probe_resume(owner), (0, true, false));
+        assert_eq!(probe_resume(waiter), (0, false, false));
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
     }
 
     #[test]

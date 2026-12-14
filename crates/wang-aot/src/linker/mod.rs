@@ -88,6 +88,22 @@ mod selflink_test {
     use std::path::PathBuf;
     use std::process::Command;
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "private timer foundation, compiled by the local focused harness"]
+    fn self_link_private_deadline_probe() {
+        let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("../../build/timer-queue");
+        let probe = std::fs::read(root.join("private_deadline_runtime.obj")).unwrap();
+        let probe_stack = std::fs::read(root.join("private_deadline_chkstk.obj")).unwrap();
+        let objects = [&probe[..], &probe_stack[..]];
+        coff::link_pe32plus(
+            &objects,
+            &root.join("private_deadline_runtime.exe"),
+            WindowsSubsystem::Console,
+        ).unwrap();
+    }
+
     fn hello_obj() -> Option<PathBuf> {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let obj = PathBuf::from(manifest).join("../../build/inspect/hello.obj");

@@ -1,0 +1,277 @@
+//! Private deadline ownership. An entry leaves the queue exactly once, for
+//! delivery or cancellation. It carries one linear ticket supplied by the
+//! caller, never a worker lease or a user callable.
+
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::Instant,
+};
+
+const MAX_PENDING: usize = 256;
+
+pub(crate) trait DeadlineTicket: Send + 'static {
+    fn cancelled(&self) -> bool;
+    fn finish(self);
+}
+
+struct Deadline<T, K = Instant> {
+    at: K,
+    ticket: T,
+}
+
+struct Deadlines<T, K = Instant> {
+    queue: Vec<Deadline<T, K>>,
+}
+
+impl<T, K: Copy + Ord> Deadlines<T, K> {
+    fn add(&mut self, at: K, ticket: T) -> bool {
+        let index = self.queue.partition_point(|deadline| deadline.at <= at);
+        self.queue.insert(index, Deadline { at, ticket });
+        index == 0
+    }
+
+    fn next(&self) -> Option<K> {
+        self.queue.first().map(|entry| entry.at)
+    }
+
+    fn pop_due(&mut self, now: K) -> Option<T> {
+        self.next().filter(|head| *head <= now)?;
+        Some(self.queue.remove(0).ticket)
+    }
+
+    fn pop_cancelled(&mut self, cancelled: impl Fn(&T) -> bool) -> Option<T> {
+        let index = self
+            .queue
+            .iter()
+            .position(|entry| cancelled(&entry.ticket))?;
+        Some(self.queue.remove(index).ticket)
+    }
+}
+
+struct State<T> {
+    deadlines: Deadlines<T>,
+    running: bool,
+    thread: Option<thread::JoinHandle<()>>,
+    // A reactor may own a ticket after it is unlinked and before publishing
+    // terminal outcome. It still counts against the service admission cap.
+    active: usize,
+}
+
+pub(crate) struct TimerQueue<T> {
+    state: Mutex<State<T>>,
+    changed: Condvar,
+}
+
+impl<T: DeadlineTicket> TimerQueue<T> {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                deadlines: Deadlines { queue: Vec::new() },
+                running: false,
+                thread: None,
+                active: 0,
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// On thread creation/admission failure, ownership has not been published.
+    /// The caller still owns the ticket it supplied and must finish its record.
+    pub(crate) fn register(self: &Arc<Self>, at: Instant, ticket: T) -> Result<(), T> {
+        let mut state = self.state.lock().expect("deadline queue poisoned");
+        if state.active == MAX_PENDING {
+            return Err(ticket);
+        }
+        if !state.running {
+            // Hold the gate until the first entry is linked, so the new
+            // service cannot observe an empty queue and leave early.
+            // An idle reactor has released this gate permanently. Join
+            // that generation here before allowing another OS thread.
+            if let Some(previous) = state.thread.take() {
+                previous.join().expect("deadline reactor panicked");
+            }
+            state.running = true;
+            let reactor = self.clone();
+            match thread::Builder::new()
+                .name("wang-deadlines".into())
+                .spawn(move || reactor.run())
+            {
+                Ok(thread) => state.thread = Some(thread),
+                Err(_) => {
+                    state.running = false;
+                    return Err(ticket);
+                }
+            }
+        }
+        let changed = state.deadlines.add(at, ticket);
+        state.active += 1;
+        if changed {
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+
+    /// Flags are published before this call. Locking the same gate as the
+    /// waiter prevents a cancel/rearm notification from being lost.
+    pub(crate) fn cancellation_changed(&self) {
+        let _state = self.state.lock().expect("deadline queue poisoned");
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait_idle(&self) {
+        let state = self.state.lock().expect("deadline queue poisoned");
+        let mut state = self
+            .changed
+            .wait_while(state, |state| state.running)
+            .expect("deadline queue poisoned");
+        if let Some(thread) = state.thread.take() {
+            thread.join().expect("deadline reactor panicked");
+        }
+    }
+
+    fn run(&self) {
+        let mut state = self.state.lock().expect("deadline queue poisoned");
+        loop {
+            let ticket = state
+                .deadlines
+                .pop_cancelled(DeadlineTicket::cancelled)
+                .or_else(|| state.deadlines.pop_due(Instant::now()));
+            if let Some(ticket) = ticket {
+                drop(state);
+                // Never hold the service gate when publishing terminal Task
+                // state or dispatching waiters into the existing scheduler.
+                ticket.finish();
+                state = self.state.lock().expect("deadline queue poisoned");
+                state.active -= 1;
+                continue;
+            }
+            let Some(next) = state.deadlines.next() else {
+                debug_assert_eq!(state.active, 0);
+                state.running = false;
+                self.changed.notify_all();
+                return;
+            };
+            // Idle waiters share this Condvar. Register/cancel notifies all
+            // so none can consume the earliest-head notification.
+            state = self
+                .changed
+                .wait_timeout(state, next.saturating_duration_since(Instant::now()))
+                .expect("deadline queue poisoned")
+                .0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc::{self, Sender},
+        },
+        time::Duration,
+    };
+
+    #[test]
+    fn authored_deadline_order_uses_fifo_ties_and_cancel_claims_once() {
+        let mut deadlines = Deadlines { queue: Vec::new() };
+        assert!(deadlines.add(30, "late"));
+        assert!(deadlines.add(10, "first eligible"));
+        assert!(!deadlines.add(10, "second eligible"));
+        assert!(!deadlines.add(20, "cancelled in middle"));
+        assert_eq!(deadlines.next(), Some(10));
+        assert_eq!(deadlines.pop_due(9), None);
+        assert_eq!(
+            deadlines.pop_cancelled(|t| *t == "cancelled in middle"),
+            Some("cancelled in middle")
+        );
+        assert_eq!(
+            deadlines.pop_cancelled(|t| *t == "cancelled in middle"),
+            None
+        );
+        assert_eq!(deadlines.pop_due(10), Some("first eligible"));
+        assert_eq!(deadlines.pop_due(10), Some("second eligible"));
+        assert_eq!(deadlines.pop_due(10), None);
+        assert_eq!(deadlines.pop_due(30), Some("late"));
+        assert_eq!(deadlines.next(), None);
+    }
+
+    #[derive(Debug)]
+    struct Ticket {
+        id: usize,
+        flag: Arc<AtomicBool>,
+        done: Sender<(usize, bool, thread::ThreadId)>,
+    }
+
+    impl DeadlineTicket for Ticket {
+        fn cancelled(&self) -> bool {
+            self.flag.load(Ordering::SeqCst)
+        }
+        fn finish(self) {
+            self.done
+                .send((self.id, self.cancelled(), thread::current().id()))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn one_reactor_preempts_later_head_cancels_and_restarts_after_idle() {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let queue = TimerQueue::<Ticket>::new();
+        let (send, done) = mpsc::channel();
+        let held = Arc::new(AtomicBool::new(false));
+        let later = Instant::now() + Duration::from_secs(60);
+        for id in 0..32 {
+            queue
+                .register(
+                    later,
+                    Ticket {
+                        id,
+                        flag: Arc::clone(&held),
+                        done: send.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        let now = Instant::now();
+        for id in 32..34 {
+            queue
+                .register(
+                    now,
+                    Ticket {
+                        id,
+                        flag: Arc::default(),
+                        done: send.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        let (id, cancelled, reactor) = done.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!((id, cancelled), (32, false));
+        assert_ne!(reactor, thread::current().id());
+        assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (33, false, reactor));
+        held.store(true, Ordering::SeqCst);
+        queue.cancellation_changed();
+        for id in 0..32 {
+            assert_eq!(done.recv_timeout(TIMEOUT).unwrap(), (id, true, reactor));
+        }
+        queue.wait_idle();
+        assert_eq!(queue.state.lock().unwrap().active, 0);
+        queue
+            .register(
+                Instant::now(),
+                Ticket {
+                    id: 34,
+                    flag: Arc::default(),
+                    done: send,
+                },
+            )
+            .unwrap();
+        let (id, cancelled, next) = done.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!((id, cancelled), (34, false));
+        assert_ne!(reactor, next);
+        queue.wait_idle();
+    }
+}

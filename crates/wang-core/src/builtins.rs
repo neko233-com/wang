@@ -445,6 +445,8 @@ fn wake_cancelled_resumes() {
     let affected: Vec<_> = dormant_resumes().lock().expect("dormant index poisoned")
         .values().filter(|waiter| waiter.cancel.is_cancelled()).cloned().collect();
     for waiter in affected { waiter.cancel(); }
+    #[cfg(all(target_os = "windows", test))]
+    crate::scheduler::notify_timer_cancellation();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -30,6 +30,9 @@ pub mod project;
 pub mod record;
 pub mod reflection;
 pub mod scheduler;
+// Internal Windows deadline experiment; no Wang entry point yet.
+#[cfg(all(target_os = "windows", test))]
+mod timer_queue;
 mod scoped_failure;
 pub mod source;
 pub mod tasks;
