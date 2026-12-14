@@ -32,7 +32,7 @@ static void bytes_fail_utf8(t_u64 offset) {
         offset /= 10;
     } while (offset != 0);
     unsigned used = sizeof(prefix) - 1;
-    t_copy(message, prefix, used);
+    for (unsigned i = 0; i < used; ++i) message[i] = prefix[i];
     while (n) message[used++] = digits[--n];
     wang_fail(message, used);
 }
