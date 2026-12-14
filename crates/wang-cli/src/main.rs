@@ -752,25 +752,23 @@ fn file_modified(path: &Path) -> Option<SystemTime> {
 }
 
 fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool) -> Result<(), String> {
-    let target = target.to_ascii_lowercase();
-    if !matches!(target.as_str(), "server" | "android" | "ios") {
-        return Err(format!(
-            "unsupported `.wanglib` target `{}`; use server, android or ios",
-            target
-        ));
-    }
+    let target = wang_core::wanglib::ArchiveTarget::parse_library_option(target)?;
     let project = Project::discover(path)?;
     if provenance {
-        return wang_core::wanglib::provenance::pack(&project, out, &target).map(|_| ());
+        return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
     }
-    with_lifecycle(&project, || cmd_build_lib_inner(path, out, &target))
+    with_lifecycle(&project, || cmd_build_lib_inner(path, out, target))
 }
 
-fn cmd_build_lib_inner(path: &Path, out: Option<&Path>, target: &str) -> Result<(), String> {
+fn cmd_build_lib_inner(
+    path: &Path,
+    out: Option<&Path>,
+    target: wang_core::wanglib::ArchiveTarget,
+) -> Result<(), String> {
     let build = compile(path).map_err(|_| "build failed".to_string())?;
-    let archive = wang_core::wanglib::pack_for(&build, out, &target)?;
+    let archive = wang_core::wanglib::pack_for_target(&build, out, target)?;
     let manifest = archive.with_extension("pack.json");
-    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target), None)?;
+    write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target.tag()), None)?;
     Ok(())
 }
 
@@ -1508,7 +1506,7 @@ fn cmd_build_inner(
         if !matches!(target, "native") {
             return Err("lib packaging writes a .wanglib; use --target native".to_string());
         }
-        return cmd_build_lib_inner(path, out, "server");
+        return cmd_build_lib_inner(path, out, wang_core::wanglib::ArchiveTarget::Server);
     }
     validate_binary_mode(&mode)?;
     match target {

@@ -97,3 +97,20 @@ iOS 交付 MUST 遵守 App Store 指南 2.5.2：解释代码不得改变应用�
 
 #### Scenario: R5-boundaries 场景
 - **Given** 用户询问“iOS 能否直接下载 `.wanglib` 运行”，**When** 查看当前交付，**Then** 回答需要宿主嵌入 VM 并按平台规则加载，仓库提供 `mobile/` 桥接源码，但仍需 App 用 NDK/Xcode 打包。
+
+### Requirement: R7-typed-archive-deployment — Shared deployment and consumer admission
+
+The archive writer, CLI, VM, native plugin and Embed MUST share checked deployment roles without treating native compiler triples as archive tags. ABI 2, canonical tags, missing-target server default and existing platform restrictions MUST remain compatible.
+
+#### Scenario: Windows plugin and general Embed have different existing roles
+- **WHEN** known archive tags are delivered to the Windows plugin or general Embed entry points
+- **THEN** the plugin accepts server, while general Embed accepts the known tags subject to archive program validation
+- **AND** a rejected tag does not replace already installed Embed state
+
+#### Scenario: Decode rejects mismatched ABI or role before checking source
+- **WHEN** an invalid ABI or a wrong consumer deployment contains invalid Wang source
+- **THEN** the corresponding ABI or target error appears before any Wang source diagnostics
+
+#### Scenario: The library command keeps its public deployment names
+- **WHEN** the command accepts case-insensitive server/mobile names or encounters the internal app tag or a native triple
+- **THEN** successful output keeps its existing canonical target metadata and unsupported inputs do not create an archive

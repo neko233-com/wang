@@ -138,7 +138,7 @@ impl WangEngine {
 
     /// Load a `.wanglib` byte image as the initial program.
     pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match wanglib::open_bytes(bytes) {
+        let package = match wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter) {
             Ok(package) => package,
             Err(message) => {
                 self.report(WangStatus::Compile, "", "", message);
@@ -155,7 +155,7 @@ impl WangEngine {
     /// Hot-swap a new `.wanglib` image. On any failure the previous program,
     /// globals and functions keep serving; the VM rolls back internally.
     pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
-        let package = match wanglib::open_bytes(bytes) {
+        let package = match wanglib::open_bytes_for_consumer(bytes, wanglib::ArchiveConsumer::Interpreter) {
             Ok(package) => package,
             Err(message) => {
                 self.report(WangStatus::Compile, "", "", message);

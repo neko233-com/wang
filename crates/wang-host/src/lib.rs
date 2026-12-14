@@ -42,13 +42,8 @@ fn report(message: impl AsRef<str>) {
 }
 
 fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
-    let target = match std::env::consts::OS {
-        "ios" => "ios",
-        "android" => "android",
-        _ => "server",
-    };
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    wanglib::open_bytes_for(&bytes, target)
+    wanglib::open_bytes_for_consumer(&bytes, wanglib::ArchiveConsumer::NativePlugin)
 }
 
 fn load_and_run(path: &Path, watch: bool) -> i32 {

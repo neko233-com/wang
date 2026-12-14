@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{build_header, encode_header, read_header, write_archive, LibHeader, MAGIC};
+use super::{build_header, encode_header, read_header, write_archive, ArchiveTarget, LibHeader, MAGIC};
 use crate::manifest::{identity_lock::LockedGit, Project};
 use crate::source::{render_diagnostics, Diagnostic, Span};
 use crate::stable_symbols::{check_source, collect, IdentitySource, StableSymbol};
@@ -142,7 +142,7 @@ fn describe(source: &IdentitySource) -> Result<(LibHeader, Claims), String> {
             owner,
         });
     }
-    let mut header = build_header(build, "server", &names)?;
+    let mut header = build_header(build, ArchiveTarget::Server, &names)?;
     canonicalize(&mut header, false)?;
     claims.sort_by(|a, b| a.archive_file.cmp(&b.archive_file));
     Ok((
@@ -206,7 +206,7 @@ fn check_local_transport(header: &LibHeader) -> Result<(), String> {
 /// Publish a new archive with descriptive source claims. No build lifecycle
 /// hooks run. Compatible ordinary loaders continue to ignore these claims.
 pub fn pack(project: &Project, out: Option<&Path>, target: &str) -> Result<PathBuf, String> {
-    if target != "server" {
+    if target != ArchiveTarget::Server.tag() {
         return Err("archive source provenance V1 supports only the server target".into());
     }
     let source = check_source(project, None).map_err(|diags| render_diagnostics(&diags))?;
@@ -289,7 +289,7 @@ pub fn verify(path: &Path, trusted_source: &Project) -> Result<VerifiedArchive, 
     }
     let claims = read_claims(&bytes)?;
     let mut archived = read_header(&bytes).map_err(evidence_error)?;
-    if archived.abi != super::ABI_VERSION || archived.target != "server" {
+    if archived.abi != super::ABI_VERSION || archived.target != ArchiveTarget::Server.tag() {
         return Err(evidence_error(
             "unsupported archive ABI or target for source provenance V1",
         ));

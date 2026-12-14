@@ -33,7 +33,13 @@ archives. The desktop CLI can still read known targets for development;
 `app` is an internal VM bundle mode. Mobile packages reject DLL bindings,
 `Ptr.*` and process exit. These checks are not a sandbox or a signature.
 The watcher reports queued candidates, not successful migration, and joins
-before returning to the host. These changes await consolidated verification.
+before returning to the host. The shared `ArchiveTarget` and `ArchiveConsumer` policy keeps the ABI-2 wire
+and pack manifest values unchanged. Desktop Embed intentionally uses the same
+general reader as desktop CLI inspection; the desktop native plugin is stricter
+and accepts only `server`. Physical Android and iOS requirements apply before
+an explicit Rust caller's requested target. Native compiler triples are not
+archive deployments. This policy has focused Windows evidence; the other host
+roles were tested as policy cases, not on their devices.
 
 The archive is source plus metadata. It is not native machine code and does not
 require JIT permissions. The host loads it with the same VM used by the

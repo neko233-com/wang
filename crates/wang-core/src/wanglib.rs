@@ -12,6 +12,8 @@ use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
 pub mod provenance;
+mod target;
+pub use target::{ArchiveConsumer, ArchiveTarget};
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
 pub const ABI_VERSION: u32 = 2;
@@ -55,7 +57,7 @@ pub struct LibHeader {
 }
 
 fn default_target() -> String {
-    "server".to_string()
+    ArchiveTarget::Server.tag().to_string()
 }
 
 #[derive(Clone)]
@@ -75,11 +77,20 @@ pub struct LibPackage {
 /// The archive is source + metadata, so it is loaded by the interpreter and
 /// can be replaced wholesale for hot updates.
 pub fn pack(build: &Build, out: Option<&Path>) -> Result<PathBuf, String> {
-    pack_for(build, out, "server")
+    pack_for_target(build, out, ArchiveTarget::Server)
 }
 
 pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathBuf, String> {
-    let bytes = encode_for(build, target)?;
+    pack_for_target(build, out, ArchiveTarget::parse_tag(target)?)
+}
+
+/// Pack an already selected deployment without interpreting another string.
+pub fn pack_for_target(
+    build: &Build,
+    out: Option<&Path>,
+    target: ArchiveTarget,
+) -> Result<PathBuf, String> {
+    let bytes = encode_for_target(build, target)?;
     write_archive(build, out, &bytes)
 }
 
@@ -148,6 +159,10 @@ fn publish_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
 /// writing a file. Used by `wang build-bin` to append the program to the
 /// runtime executable.
 pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
+    encode_for_target(build, ArchiveTarget::parse_tag(target)?)
+}
+
+fn encode_for_target(build: &Build, target: ArchiveTarget) -> Result<Vec<u8>, String> {
     let root = build
         .root
         .canonicalize()
@@ -156,9 +171,8 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
     encode_header(&build_header(build, target, &names)?)
 }
 
-fn build_header(build: &Build, target: &str, names: &[String]) -> Result<LibHeader, String> {
-    validate_target(target)?;
-    if matches!(target, "android" | "ios") {
+fn build_header(build: &Build, target: ArchiveTarget, names: &[String]) -> Result<LibHeader, String> {
+    if target.requires_mobile_checks() {
         validate_mobile_program(&build.program)?;
     }
     let entry = names[build.program.entry].clone();
@@ -193,7 +207,7 @@ fn build_header(build: &Build, target: &str, names: &[String]) -> Result<LibHead
         version: env!("CARGO_PKG_VERSION").to_string(),
         package_version: Some(build.package_version.clone()),
         entry,
-        target: target.to_string(),
+        target: target.tag().to_string(),
         files,
         links,
         required,
@@ -219,23 +233,22 @@ pub fn open(path: &Path) -> Result<LibPackage, String> {
 
 /// Read and type-check a `.wanglib` byte image (used by embedded binaries).
 pub fn open_bytes(bytes: &[u8]) -> Result<LibPackage, String> {
-    decode(bytes, None)
+    open_bytes_for_consumer(bytes, ArchiveConsumer::Interpreter)
 }
 
 /// Require the host target before even parsing Wang sources. The target tag
 /// is a compatibility check, not authentication.
 pub fn open_bytes_for(bytes: &[u8], target: &str) -> Result<LibPackage, String> {
-    validate_target(target)?;
-    decode(bytes, Some(target))
+    let expected = ArchiveTarget::parse_tag(target)?;
+    open_bytes_for_consumer(bytes, ArchiveConsumer::Exact(expected))
 }
 
-fn validate_target(target: &str) -> Result<(), String> {
-    // "app" is used internally by the self-contained VM bundle backend.
-    if matches!(target, "app" | "server" | "android" | "ios") {
-        Ok(())
-    } else {
-        Err(format!("unsupported `.wanglib` target `{target}`"))
-    }
+/// Validate the ABI and deployment policy before type-checking any source.
+pub fn open_bytes_for_consumer(
+    bytes: &[u8],
+    consumer: ArchiveConsumer,
+) -> Result<LibPackage, String> {
+    decode(bytes, consumer)
 }
 
 fn validate_mobile_program(program: &CheckedProject) -> Result<(), String> {
@@ -260,7 +273,7 @@ fn include_capabilities(program: &CheckedProject, required: &mut Vec<String>) {
     }
 }
 
-fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
+fn decode(bytes: &[u8], consumer: ArchiveConsumer) -> Result<LibPackage, String> {
     let header = read_header(bytes)?;
     if header.abi != ABI_VERSION {
         return Err(format!(
@@ -268,17 +281,8 @@ fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
             header.abi, ABI_VERSION
         ));
     }
-    validate_target(&header.target)?;
-    let physical = match std::env::consts::OS {
-        "android" => Some("android"),
-        "ios" => Some("ios"),
-        _ => None,
-    };
-    for target in [physical, expected].into_iter().flatten() {
-        if target != header.target {
-            return Err(format!("E_ARCHIVE_TARGET: expected {target}, found {}", header.target));
-        }
-    }
+    let target = ArchiveTarget::parse_tag(&header.target)?;
+    consumer.check_current_host(target)?;
     let sources: Vec<(String, String)> = header.files.into_iter()
         .map(|file| (file.name, file.source)).collect();
     let mut links = HashMap::new();
@@ -296,7 +300,7 @@ fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
     }
     let program = build_sources_with_links(&header.entry, &sources, &links)
         .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
-    if matches!(header.target.as_str(), "android" | "ios") {
+    if target.requires_mobile_checks() {
         validate_mobile_program(&program)?;
     }
     // Extra header capabilities are retained, but importing a package or
