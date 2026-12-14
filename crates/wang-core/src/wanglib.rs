@@ -13,7 +13,9 @@ use crate::manifest::ModulePolicy;
 
 pub mod provenance;
 mod target;
+mod watch;
 pub use target::{ArchiveConsumer, ArchiveTarget};
+pub use watch::ArchiveWatch;
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
 pub const ABI_VERSION: u32 = 2;

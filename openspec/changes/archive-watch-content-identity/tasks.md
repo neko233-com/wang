@@ -1,0 +1,4 @@
+- [x] Reproduce both ordinary Windows metadata/content mismatches with the verified baseline CLI.
+- [x] Use the actual decoded bytes and fixed-size unchanged observations in the CLI watcher.
+- [x] Add a real process regression for idempotence, change, schema rollback, and recovery plus an observer race control.
+- [x] Validate the scoped OpenSpec change and record the exact Windows evidence.

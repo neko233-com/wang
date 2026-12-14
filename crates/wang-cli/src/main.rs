@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
@@ -699,7 +699,12 @@ fn cmd_run(
 }
 
 fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
-    let first = wang_core::wanglib::open(path)?;
+    let (first, observer) = if watch {
+        let (package, observer) = wang_core::wanglib::ArchiveWatch::open(path)?;
+        (package, Some(observer))
+    } else {
+        (wang_core::wanglib::open(path)?, None)
+    };
     if watch && first.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
     }
@@ -719,7 +724,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
     let mut vm = Vm::new(StdHost::with_args(args));
     vm.load(first.program.clone(), false)
         .map_err(|diags| render_diagnostics(&diags))?;
-    if watch {
+    if let Some(mut observer) = observer {
         let slot = vm.reload_slot();
         let lib_path = path.to_path_buf();
         std::thread::spawn(move || {
@@ -727,17 +732,11 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
                 "[wanglib] watching {}; replace it to hot-swap",
                 lib_path.display()
             );
-            let mut last = file_modified(&lib_path);
             loop {
                 std::thread::sleep(Duration::from_millis(200));
-                let latest = file_modified(&lib_path);
-                if latest == last || latest.is_none() {
-                    continue;
-                }
-                last = latest;
                 let started = Instant::now();
-                match wang_core::wanglib::open(&lib_path) {
-                    Ok(package) => {
+                match observer.poll(&lib_path) {
+                    Ok(Some(package)) => {
                         let modules = package.program.modules.len();
                         Vm::<StdHost>::publish_reload(&slot, package.program.clone());
                         eprintln!(
@@ -748,6 +747,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
                             started.elapsed().as_millis()
                         );
                     }
+                    Ok(None) => {}
                     Err(message) => eprintln!("[wanglib] reload rejected: {}", message),
                 }
             }
@@ -780,10 +780,6 @@ fn run_vm_once(vm: &mut Vm<StdHost>, exit_on_error: bool) -> Result<(), String> 
             Ok(())
         }
     }
-}
-
-fn file_modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
 fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool) -> Result<(), String> {

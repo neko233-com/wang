@@ -66,14 +66,14 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 `wang run app.wanglib --watch` 使用同一套安全点机制，区别只在加载源：
 
 1. 启动时 `wanglib::open(path)` 读取归档、校验 ABI、重建 `CheckedProject`，再 `vm.load(program, false)`。
-2. watcher 监控 `.wanglib` 文件的 mtime；变化时重新 `open` 并 `publish_reload`。
-3. VM 在安全点整工程换入，日志为：
+2. CLI watcher 每 200ms 检查归档内容。仅修改时间或暂时缺失，不会把最后观测到的相同字节再次入槽；内容真的变更时，使用实际读取且校验的同一份字节调用 `publish_reload`。即使复制保留了长度与时间戳，合法新版也可生效。推荐用同目录临时归档原子替换；不保证观察到两次轮询之间的中间版本。
+3. watcher 入槽时打印下列日志；VM 在安全点才决定是否接受并换入：
 
 ```text
 [wanglib] unload old + install new: <name> v<version> (N module(s)) in MS ms
 ```
 
-4. 归档损坏、ABI 不匹配或 capability 被拒时 watcher 打印 `[wang-host] hot-swap rejected: ...`，旧模块继续运行。
+4. 无法读取归档、归档损坏、ABI 不匹配或 capability 被拒时，CLI watcher 打印 `[wanglib] reload rejected: ...`（原生插件宿主为 `[wang-host] hot-swap rejected: ...`），旧模块继续运行。
 5. 归档可装载但 schema 不兼容（字段/标量类型冲突、类被删除或重命名）时，VM 装载阶段回滚，打印 `` [wang] hot-swap rejected: `<全局>.<字段>`: expected <v2 类型>, found <旧类型>; old module kept serving ``；坏工程被丢弃，旧模块在原循环里继续跑，进程不重启。
 
 `vm.load(new_program, true)` 的实际装载语义：
@@ -162,7 +162,7 @@ class Room {
 
 ### 1.7 原生插件宿主的边界
 
-Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。
+Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。原生插件宿主仍按 mtime 与长度观测，不使用 CLI 的内容指纹。
 
 验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 

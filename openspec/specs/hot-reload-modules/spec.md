@@ -223,10 +223,16 @@ Opted-in hot objects MUST retain values by field ID and drop retired IDs. Only n
 
 ### Requirement: R7-wanglib-hot-swap — `.wanglib` 监听替换、整模块卸载/装载、失败回滚 [implemented]（2026-12-07 构建与测试实测）
 
-`wang run -w <file>.wanglib` 与 AOT `WANG_PLUGIN` 宿主 MUST 每 200ms 轮询归档 mtime；替换后重新 `open`：成功则把新工程发布到 `reload_slot`，VM 语句边界换装、重启 `main` 并按 R5/R5b 迁移 hot 状态；失败分两层处理：
+`wang run -w <file>.wanglib` MUST 每 200ms 轮询归档内容，以实际交给解码器的字节为观测依据。mtime 单独变化不得重复入槽；不同字节即使同样长度与时间戳，也应重新校验。AOT `WANG_PLUGIN` 宿主仍观察 mtime 与长度。两个入口都只把校验成功的新工程发布到 `reload_slot`，VM 在语句安全点换装、重启 `main` 并按 R5/R5b 迁移 hot 状态；失败分两层处理：
 
 #### Scenario: R7-wanglib-hot-swap 场景
 - **Given** watch 模式运行中的 `.wanglib`，**When** 被可装载新版覆盖，**Then** 出现 `[wanglib] unload old + install new`；**When** 覆盖为 schema 不兼容归档，**Then** 出现 `hot-swap rejected` 诊断，旧模块输出不受影响、进程不重启。
+
+#### Scenario: CLI distinguishes archive contents from metadata
+- **WHEN** the CLI observes an identical image after a touch or a temporary missing-file interval
+- **THEN** it MUST NOT enqueue a replacement or restart the live entry
+- **AND WHEN** a different image replaces it with the same length and modification time
+- **THEN** the CLI MUST check that image and allow compatible code to take effect with hot state intact
 
 **R7-wanglib-hot-swap 约束与验证依据**
 
