@@ -1,0 +1,21 @@
+import utf8;
+
+fn main() {
+    // The two framing bytes are not part of the UTF-8 payload.
+    let packet = Bytes.New(10);
+    packet[0] = 255;
+    packet[9] = 255;
+    AssertEq(utf8.put_scalar(packet, 1, 65), 1);
+    AssertEq(utf8.put_scalar(packet, 2, 33590), 3);
+    AssertEq(utf8.put_scalar(packet, 5, 127861), 4);
+    AssertEq(Crypto.HexEncode(packet), "ff41e88cb6f09f8db5ff");
+    AssertEq(utf8.read_window(packet, 5, 3).size, 0);
+    AssertEq(utf8.read_window(packet, 5, 4).point, 127861);
+    let stream = utf8.validator();
+    Assert(stream.feed_window(packet, 1, 5));
+    AssertEq(stream.completed(), 2);
+    Assert(stream.feed_window(packet, 6, 3));
+    Assert(stream.finish());
+    AssertEq(stream.completed(), 3);
+    Io.Println(Crypto.HexEncode(packet));
+}

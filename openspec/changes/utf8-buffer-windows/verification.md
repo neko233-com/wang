@@ -1,0 +1,12 @@
+# Windows x64 local proof: UTF-8 byte windows
+
+Foshan, Windows x64 MSVC, isolated tree based on `5a1b9051821fb95947468a16170a0a5cac972933`. No compiler, native object or ABI change belongs to this scope.
+
+- Baseline CLI (SHA-256 `446B36EF7DB82C9A17F4A84A71B572571B157C03ECBB7F37BB332B24E1745C52`) returned exit 1 for `wang check examples/utf8_packet.wang --json`: seven calls, only the three missing APIs. The candidate reported `ok=true`, two modules and no diagnostics.
+- Build: `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` in an isolated tree, retain the tracked FS object (SHA-256 `4E7E5E73B074BA3155201BD0029915B3168A7089455ADD6E959C8FEFB3E93F78`) and the three newly built ignored runtime objects. The independently regenerated FS file was not used: it differed from the tracked file at offset 86961. With `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0`, `cargo build -j 2 --locked --offline -p wang-cli --bin wang` produced CLI SHA-256 `F46791DE8B275B77D5A9AB238D9342A7856E1901705A22A1030E12F77BC0038D`. All four chosen object files and the modified UTF-8 source were verified byte-for-byte inside that executable.
+- `wang test crates/wang-core/stdlib/tests/utf8.test.wang --strict -j 2` and its `--native` counterpart each passed **6/6** (3 added). The same commands for `uri.test.wang`, a direct consumer, each passed **5/5**. Zero failures, skips or unsupported cases. The UTF-8 tests cover scalar boundaries, all 11 cuts of a mixed-width payload, empty and invalid windows, sticky errors and unchanged guards.
+- Run `wang run examples/utf8_packet.wang`; build `wang build-lib examples/utf8_packet.wang -o target/utf8-proof/packet.wanglib` then run that archive; build `wang build-bin examples/utf8_packet.wang --no-plugins -o target/utf8-proof/pe` then execute `target/utf8-proof/pe/utf8_packet.exe`. All three returned exit 0 and exactly `ff41e88cb6f09f8db5ff` followed by LF. PE header verified x64; manifest target `bin-aot`, triple `x86_64-pc-windows-msvc`, two modules (example + utf8), plugins off.
+- SHA-256: example `6C8CF2725D7D5BF4661D2EA5F67B673C8152EC38756AB97C2AE4C420F39B750E`, archive `C90E4E982D96DC7C5D1543EEC3B2AD787DED7E3F8B8BA5F9EC6D8E868E068FA4`, PE `9612CC4BB831EAC5C9815E71F50D9BFB15E7E3FED903A0D52EE917D62CF091E6`.
+- Formatting of the three changed Wang files and `openspec validate utf8-buffer-windows --strict` passed.
+
+Scoped proof only. This is not whole-stdlib verification, platform certification, a static NoAlloc proof or a performance claim.

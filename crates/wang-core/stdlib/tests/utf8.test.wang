@@ -4,6 +4,13 @@ fn scalar_case(point: int32, hex: string) {
     let data = Crypto.HexDecodeBytes(hex);
     AssertEq(utf8.width(point), data.Len());
     AssertEq(Crypto.HexEncode(utf8.encode(point)), hex);
+    let guarded = Bytes.New(data.Len() + 2);
+    guarded[0] = 170;
+    guarded[data.Len() + 1] = 255;
+    AssertEq(utf8.put_scalar(guarded, 1, point), data.Len());
+    AssertEq(Crypto.HexEncode(guarded), "aa" + hex + "ff");
+    AssertEq(utf8.read_window(guarded, 1, data.Len()).point, point);
+    AssertEq(utf8.read_window(guarded, 1, data.Len() - 1).size, 0);
     Assert(utf8.valid(data));
     AssertEq(utf8.count(data), 1);
     AssertEq(utf8.first_error(data), -1);
@@ -94,4 +101,74 @@ fn utf8_strict_sequences_and_incomplete_eof() {
     Assert(!state.feed(Crypto.HexDecodeBytes("a080")));
     AssertEq(state.error_at(), 1);
     AssertEq(state.completed(), 1);
+}
+
+@test
+fn utf8_scalar_window_preflight_and_guards() {
+    let packet = Crypto.HexDecodeBytes("ff11223344");
+    AssertEq(utf8.put_scalar(packet, 2, 1114111), 0);
+    AssertEq(utf8.put_scalar(packet, -1, 65), 0);
+    AssertEq(utf8.put_scalar(packet, packet.Len(), 0), 0);
+    AssertEq(utf8.put_scalar(packet, 2147483647, 65), 0);
+    AssertEq(utf8.put_scalar(packet, 0, -1), 0);
+    AssertEq(utf8.put_scalar(packet, 0, 55296), 0);
+    AssertEq(utf8.put_scalar(packet, 0, 57343), 0);
+    AssertEq(utf8.put_scalar(packet, 0, 1114112), 0);
+    AssertEq(Crypto.HexEncode(packet), "ff11223344");
+    AssertEq(utf8.put_scalar(packet, 1, 1114111), 4);
+    AssertEq(Crypto.HexEncode(packet), "fff48fbfbf");
+    AssertEq(utf8.read_window(packet, 1, 4).point, 1114111);
+    AssertEq(utf8.read_window(packet, 1, 3).point, -1);
+    AssertEq(utf8.read_window(packet, 1, 5).size, 0);
+    AssertEq(utf8.read_window(packet, 1, 2147483647).size, 0);
+    AssertEq(utf8.read_window(packet, 1, -1).size, 0);
+    AssertEq(utf8.read_window(packet, -1, 2).point, -1);
+    AssertEq(utf8.read_window(packet, packet.Len(), 0).size, 0);
+    AssertEq(utf8.read_window(packet, 2147483647, 1).point, -1);
+    AssertEq(utf8.read_window(packet, 2, 3).point, -1);
+    AssertEq(utf8.read_window(b"ab", 0, 2).point, 97);
+}
+
+@test
+fn utf8_validator_window_all_cuts_and_retry() {
+    let packet = Crypto.HexDecodeBytes("ff61c3a9e5ad97f09f8db5ff");
+    var cut: int32 = 0;
+    while (cut <= 10) {
+        let stream = utf8.validator();
+        Assert(stream.feed_window(packet, 1, cut));
+        Assert(stream.feed_window(packet, packet.Len(), 0));
+        Assert(!stream.feed_window(packet, -1, 1));
+        Assert(!stream.feed_window(packet, 1, -1));
+        Assert(!stream.feed_window(packet, 1, 2147483647));
+        Assert(!stream.feed_window(packet, 2147483647, 0));
+        Assert(!stream.feed_window(packet, packet.Len(), 1));
+        AssertEq(stream.error_at(), -1);
+        Assert(stream.feed_window(packet, 1 + cut, 10 - cut));
+        Assert(stream.finish());
+        AssertEq(stream.completed(), 4);
+        Assert(!stream.feed_window(packet, 1, 0));
+        Assert(stream.finish());
+        cut += 1;
+    }
+    AssertEq(Crypto.HexEncode(packet), "ff61c3a9e5ad97f09f8db5ff");
+}
+
+@test
+fn utf8_validator_window_logical_error_position() {
+    let stream = utf8.validator();
+    let packet = Crypto.HexDecodeBytes("ffff61edff");
+    Assert(stream.feed_window(packet, 2, 2));
+    packet[3] = 224;
+    Assert(!stream.feed_window(Crypto.HexDecodeBytes("ffa080"), 1, 2));
+    AssertEq(stream.completed(), 1);
+    AssertEq(stream.error_at(), 1);
+    Assert(!stream.feed_window(packet, 2, 1));
+    Assert(!stream.finish());
+    AssertEq(stream.error_at(), 1);
+    let partial = utf8.validator();
+    Assert(partial.feed(b"ab"));
+    Assert(partial.feed_window(Crypto.HexDecodeBytes("fff0908080"), 1, 3));
+    Assert(!partial.finish());
+    AssertEq(partial.error_at(), 2);
+    AssertEq(partial.completed(), 2);
 }
