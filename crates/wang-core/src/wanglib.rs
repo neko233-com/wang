@@ -385,8 +385,10 @@ fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {
 
 fn module_names(build: &Build, root: &Path) -> Vec<String> {
     let mut names = vec![String::new(); build.program.modules.len()];
-    let mut dep_roots: HashMap<PathBuf, String> = HashMap::new();
-    let mut next_dep = 0usize;
+    let mut reserved = std::collections::HashSet::new();
+    let mut external = Vec::new();
+    // A package import may be checked before a local file under deps/pkgN/.
+    // Reserve the whole folder first so relative imports stay together.
     for module in &build.program.modules {
         let path = module
             .source
@@ -396,22 +398,35 @@ fn module_names(build: &Build, root: &Path) -> Vec<String> {
         if let Ok(relative) = path.strip_prefix(root) {
             let name = relative.to_string_lossy().replace('\\', "/");
             if !name.is_empty() && !name.starts_with("../") {
+                // Archive keys are case-sensitive, including on Windows.
+                if let Some((folder, _)) = name
+                    .trim_start_matches("./")
+                    .strip_prefix("deps/")
+                    .and_then(|rest| rest.split_once('/'))
+                {
+                    reserved.insert(folder.to_owned());
+                }
                 names[module.id] = name;
                 continue;
             }
         }
+        external.push((module, path));
+    }
+
+    let mut dep_roots: HashMap<PathBuf, String> = HashMap::new();
+    let mut next_dep = 0usize;
+    for (module, path) in external {
         let package_root = module
             .package_root
             .canonicalize()
             .unwrap_or_else(|_| module.package_root.clone());
-        let prefix = dep_roots
-            .entry(package_root.clone())
-            .or_insert_with(|| {
-                let prefix = format!("deps/pkg{}", next_dep);
-                next_dep += 1;
-                prefix
-            })
-            .clone();
+        let prefix = dep_roots.entry(package_root.clone()).or_insert_with(|| loop {
+            let folder = format!("pkg{next_dep}");
+            next_dep += 1;
+            if !reserved.contains(&folder) {
+                break format!("deps/{folder}");
+            }
+        });
         let relative = path
             .strip_prefix(&package_root)
             .ok()
