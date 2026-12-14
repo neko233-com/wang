@@ -159,6 +159,17 @@ impl Checker {
     pub(super) fn checked_task_outcome(&mut self, operand: &Expr) -> Type {
         let output = match &operand.kind {
             ExprKind::Ident(name) => self.lookup_local(name).and_then(|v| v.task_output),
+            // No general match-to-Task propagation. Only the first binding
+            // in the recognized range can earn this provisional type. Both
+            // captures must still be the original typed Unit parameters.
+            ExprKind::Match { arms, .. }
+                if self.unit_selector_operand == Some(operand.id)
+                    && self.loop_depth == 1 && self.async_depth == 1
+                    && arms.iter().all(|arm| matches!(&arm.result.kind,
+                        ExprKind::Ident(n) if self.lookup_local(n).and_then(|v| v.task_output) == Some(AsyncOutput::Unit))) =>
+            {
+                Some(AsyncOutput::Unit)
+            }
             _ => None,
         };
         match output {
@@ -556,8 +567,12 @@ fn prove_unit_pair(
             return Err("each Unit arm must select a bool or int32 literal".into());
         }
     }
-    let ExprKind::Ident(binding) = &operand.kind else {
-        return Err("a Unit wait requires the exact captured Task".into());
+    let binding = match &operand.kind {
+        ExprKind::Ident(name) => name,
+        // The primary binding names the true arm. The operand ID belongs
+        // to the entire match, never to either individual Task expression.
+        ExprKind::Match { .. } if ContinuationPlan::unit_selector_candidate(f) == Some(operand.id) => &f.params[1].0,
+        _ => return Err("a Unit wait requires the exact captured Task".into()),
     };
     Ok(UnitAwait {
         binding: binding.clone(),
