@@ -78,6 +78,8 @@
 - 探测命令：`.\scripts\install.ps1 -Version v0.1.0`；`sh scripts/install.sh --version v0.1.0`
 - 约束：Windows 用 junction，Unix 用 symlink；不自动删除旧版本；不要求管理员权限。
 
+- 本地证据（不代替完整安装）：[Windows x64 编译器 MSI 构建、只读解包与原生运行，4b341e1](../../../docs/validation/windows-x64-compiler-msi-4b341e1.md)。
+
 #### Scenario: R5-installers 场景
 - **Given** Release 含 `SHA256SUMS`，**When** 安装，**Then** 日志出现 `sha256 ok` 并输出 `wang <version>`。
 - **Given** 校验和不匹配，**When** 安装，**Then** 进程非 0 退出，`current` 保持原版本。
