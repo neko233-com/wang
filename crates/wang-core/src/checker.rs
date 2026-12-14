@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::ast::*;
 use crate::ir::SimdOp;
 use crate::source::{Diagnostic, SourceFile, Span};
-use crate::types::{FloatTy, IntTy, Type, UIntTy};
+use crate::types::{FloatTy, IntTy, Type};
 
 /// Suggest the canonical Go-style full spelling for a rejected short type
 /// name, e.g. `i64` -> `int64`. Returns `None` for unknown names.
@@ -239,6 +239,7 @@ pub enum Res {
     Builtin {
         name: String,
     },
+    Compute { op: crate::ir::Compute },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
         op: SimdOp,
@@ -1985,6 +1986,9 @@ impl Checker {
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
         let actual = self.check_expr_inner(e, expected);
+        if let Some(op) = crate::ir::Compute::lower(e, &actual, &self.resolutions) {
+            self.set_res(e.id, Res::Compute { op });
+        }
         if self.wraps_record(&actual) {
             self.error(self.current_module, e.span, format!("cannot store a value struct in `{actual}`"));
             self.set_type(e.id, Type::Error);

@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -204,6 +203,7 @@ pub struct Vm<H: Host> {
     analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
+    initializing: bool,
     cancel_flag: Option<Arc<AtomicBool>>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -243,6 +243,7 @@ impl<H: Host> Vm<H> {
             analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
+            initializing: false,
             cancel_flag: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
@@ -381,6 +382,11 @@ impl<H: Host> Vm<H> {
     }
 
     fn take_pending_reload(&mut self) -> Option<Arc<CheckedProject>> {
+        // A global initializer may itself execute statements. Do not consume
+        // a second generation while the first one can still roll back.
+        if self.initializing {
+            return None;
+        }
         self.reload_slot
             .lock()
             .ok()
@@ -433,66 +439,39 @@ impl<H: Host> Vm<H> {
                 )]);
             }
         }
-        let old_project = self.project.clone();
-        let old_globals = self.globals.clone();
-        let old_reloads = self.reload_count;
-
-        let mut preserved: HashMap<String, Value> = HashMap::new();
-        if preserve_hot {
-            if let Some(old) = &old_project {
-                for (key, global) in &old.globals {
-                    if global.hot {
-                        if let Some(value) = self.globals.get(key) {
-                            preserved.insert(key.clone(), value.clone());
-                        }
-                    }
-                }
-            }
-        }
-
-        // Code and type metadata are immutable. Each call pins its generation
-        // through the project Arc; only state is instantiated per VM.
-
+        // Stage the complete schema before installing any part of it. Module
+        // indices can change when an import is added or reordered.
         let mut globals = HashMap::new();
-        let mut preserved_keys: Vec<String> = Vec::new();
-        for (key, global) in &project.globals {
-            let default = default_value(&global.ty);
-            if preserve_hot && global.hot {
-                if let Some(old) = preserved.get(key) {
-                    let migrated = match old_project.as_deref() {
-                        Some(previous) => check_hot_enum(previous, &project, key, &global.ty, old)
-                            .and_then(|()| migrate_hot_value(&project, &global.ty, old, &global.name)),
-                        None => Err("missing prior hot state".to_string()),
-                    };
-                    match migrated {
-                        Ok(migrated) => {
-                            globals.insert(key.clone(), migrated);
-                            preserved_keys.push(key.clone());
-                            continue;
-                        }
-                        Err(message) => {
-                            // Schema mismatch: reject the whole swap and roll the
-                            // VM back to the old project so it keeps serving.
-                            self.project = old_project;
-                            self.globals = old_globals;
-                            self.reload_count = old_reloads;
-                            return Err(vec![Diagnostic::error_plain(message)]);
-                        }
-                    }
-                }
+        let mut preserved_keys = BTreeSet::new();
+        let mut dropped = Vec::new();
+        if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
+            let mut migration = HotMigration::new(previous, &project);
+            let mut sources = HashMap::new();
+            for global in previous.globals.values().filter(|g| g.hot) {
+                sources.insert((hot_module(previous, global.module), global.name.as_str()), global);
             }
-            globals.insert(key.clone(), default);
+            for global in project.globals.values().filter(|g| g.hot) {
+                let identity = (hot_module(&project, global.module), global.name.as_str());
+                let Some(prior) = sources.get(&identity) else { continue };
+                let Some(value) = self.globals.get(&prior.key) else { continue };
+                let migrated = migration
+                    .migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0)
+                    .map_err(|message| vec![Diagnostic::error_plain(message)])?;
+                globals.insert(global.key.clone(), migrated);
+                preserved_keys.insert(global.key.clone());
+            }
+            dropped = migration.dropped;
+        }
+        for (key, global) in &project.globals {
+            globals.entry(key.clone()).or_insert_with(|| default_value(&global.ty));
         }
 
-        self.project = Some(project.clone());
-        self.globals = globals;
-        self.reload_count = old_reloads + u64::from(old_project.is_some());
+        let old_project = self.project.replace(project.clone());
+        let old_globals = std::mem::replace(&mut self.globals, globals);
+        let old_rng = self.rng_state;
         #[cfg(target_arch = "wasm32")]
-        {
-            // Pending Web tasks point at the old project's module/function
-            // indices. A reload replaces the project, so drop the old queue.
-            self.coroutines.clear();
-        }
+        let old_coroutines = std::mem::take(&mut self.coroutines);
+        self.initializing = true;
 
         let mut init_globals: Vec<_> = project.globals.values().cloned().collect();
         init_globals.sort_by(|a, b| {
@@ -522,10 +501,18 @@ impl<H: Host> Vm<H> {
                     let diag = err.diagnostic(project.as_ref());
                     self.project = old_project;
                     self.globals = old_globals;
-                    self.reload_count = old_reloads;
+                    self.rng_state = old_rng;
+                    self.initializing = false;
+                    #[cfg(target_arch = "wasm32")]
+                    { self.coroutines = old_coroutines; }
                     return Err(vec![diag]);
                 }
             }
+        }
+        self.initializing = false;
+        self.reload_count += u64::from(old_project.is_some());
+        for name in dropped {
+            eprintln!("[wang] hot-swap: dropped field {}", name);
         }
         Ok(())
     }
@@ -932,14 +919,7 @@ impl<H: Host> Vm<H> {
                 } else {
                     let left = self.eval(module, scopes, target)?;
                     let right = self.eval(module, scopes, value)?;
-                    let bin = match op {
-                        AssignOp::Add => BinOp::Add,
-                        AssignOp::Sub => BinOp::Sub,
-                        AssignOp::Mul => BinOp::Mul,
-                        AssignOp::Div => BinOp::Div,
-                        AssignOp::Mod => BinOp::Mod,
-                        AssignOp::Set => unreachable!(),
-                    };
+                    let bin = crate::ir::compound(*op).expect("compound assignment");
                     self.binary_values(module, *span, bin, left, right, &target_ty)?
                 };
                 self.assign(module, scopes, target, new_value)?;
@@ -1250,7 +1230,6 @@ impl<H: Host> Vm<H> {
                 ))
             }
             ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
-            ExprKind::Await(inner) => self.eval(module, scopes, inner),
             ExprKind::Match { subject, arms } => {
                 let subject = self.eval(module, scopes, subject)?;
                 for arm in arms {
@@ -1263,42 +1242,63 @@ impl<H: Host> Vm<H> {
                 }
                 Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
             }
-            ExprKind::Unary { op, expr: inner } => {
-                let value = self.eval(module, scopes, inner)?;
-                match op {
-                    UnOp::Neg => match value {
-                        Value::Int(v) => Ok(int_value(v.wrapping_neg(), &ty)),
-                        Value::UInt(v) => Ok(Value::UInt(uint_wrap(v.wrapping_neg(), &ty))),
-                        Value::Float(v) => Ok(float_value(-v, &ty)),
-                        other => Err(RuntimeError::new(
+            ExprKind::Unary { .. } | ExprKind::Binary { .. }
+            | ExprKind::Await(_) | ExprKind::Cast { .. } => {
+                use crate::ir::Inputs;
+                let Res::Compute { op } = self.resolution(expr.id) else {
+                    return Err(RuntimeError::new(module, expr.span, "missing checked operation"));
+                };
+                let ty = op.integer.map_or(ty, |i| i.ty());
+                let inputs = op.bind(expr).map_err(|e| RuntimeError::new(module, expr.span, e))?;
+                match inputs {
+                    Inputs::Constant(bits) => Ok(int_value(bits, &ty)),
+                    Inputs::AwaitSync(inner) => self.eval(module, scopes, inner),
+                    Inputs::StopOn(stop, left, right) => {
+                        let lhs = self.eval(module, scopes, left)?;
+                        if cond_truthy(&lhs, module, left.span)? == stop {
+                            return Ok(Value::Bool(stop));
+                        }
+                        let rhs = self.eval(module, scopes, right)?;
+                        Ok(Value::Bool(cond_truthy(&rhs, module, right.span)?))
+                    }
+                    Inputs::Binary(bin, left, right) => {
+                        let lhs = self.eval(module, scopes, left)?;
+                        let rhs = self.eval(module, scopes, right)?;
+                        self.binary_values(module, expr.span, bin, lhs, rhs, &ty)
+                    }
+                    Inputs::Unary(op, inner) => {
+                        let value = self.eval(module, scopes, inner)?;
+                        match op {
+                            UnOp::Neg => match value {
+                                Value::Int(v) => Ok(int_value(v.wrapping_neg(), &ty)),
+                                Value::UInt(v) => Ok(Value::UInt(uint_wrap(v.wrapping_neg(), &ty))),
+                                Value::Float(v) => Ok(float_value(-v, &ty)),
+                                other => Err(RuntimeError::new(
+                                    module,
+                                    expr.span,
+                                    format!("cannot negate `{}`", other.type_name()),
+                                )),
+                            },
+                            UnOp::Not => Ok(Value::Bool(!cond_truthy(&value, module, expr.span)?)),
+                        }
+                    }
+                    Inputs::Cast(inner) => {
+                        let source_ty = self
+                            .project
+                            .as_ref()
+                            .and_then(|project| project.types.get(inner.id as usize))
+                            .cloned();
+                        let value = self.eval(module, scopes, inner)?;
+                        cast_value(
+                            value,
+                            &ty,
+                            source_ty.as_ref(),
+                            self.project.as_deref(),
                             module,
                             expr.span,
-                            format!("cannot negate `{}`", other.type_name()),
-                        )),
-                    },
-                    UnOp::Not => Ok(Value::Bool(!cond_truthy(&value, module, expr.span)?)),
-                }
-            }
-            ExprKind::Binary { op, left, right } => {
-                if *op == BinOp::And {
-                    let lhs = self.eval(module, scopes, left)?;
-                    if !cond_truthy(&lhs, module, left.span)? {
-                        return Ok(Value::Bool(false));
+                        )
                     }
-                    let rhs = self.eval(module, scopes, right)?;
-                    return Ok(Value::Bool(cond_truthy(&rhs, module, right.span)?));
                 }
-                if *op == BinOp::Or {
-                    let lhs = self.eval(module, scopes, left)?;
-                    if cond_truthy(&lhs, module, left.span)? {
-                        return Ok(Value::Bool(true));
-                    }
-                    let rhs = self.eval(module, scopes, right)?;
-                    return Ok(Value::Bool(cond_truthy(&rhs, module, right.span)?));
-                }
-                let lhs = self.eval(module, scopes, left)?;
-                let rhs = self.eval(module, scopes, right)?;
-                self.binary_values(module, expr.span, *op, lhs, rhs, &ty)
             }
             ExprKind::Range { .. } => Err(RuntimeError::new(
                 module,
@@ -1548,22 +1548,6 @@ impl<H: Host> Vm<H> {
                     fields: values,
                 }))
             }
-            ExprKind::Cast { expr: inner, .. } => {
-                let source_ty = self
-                    .project
-                    .as_ref()
-                    .and_then(|project| project.types.get(inner.id as usize))
-                    .cloned();
-                let value = self.eval(module, scopes, inner)?;
-                cast_value(
-                    value,
-                    &ty,
-                    source_ty.as_ref(),
-                    self.project.as_deref(),
-                    module,
-                    expr.span,
-                )
-            }
         }
     }
 
@@ -1780,59 +1764,13 @@ impl<H: Host> Vm<H> {
                 Ok(Value::Bool(result))
             }
             Add | Sub | Mul | Div | Mod => match ty {
-                Type::Int(int_ty) => {
-                    let a = left.as_i64().unwrap_or(0);
-                    let b = right.as_i64().unwrap_or(0);
-                    let raw = match op {
-                        Add => a.wrapping_add(b),
-                        Sub => a.wrapping_sub(b),
-                        Mul => a.wrapping_mul(b),
-                        Div => {
-                            if b == 0 {
-                                return Err(RuntimeError::new(module, span, "division by zero"));
-                            }
-                            if a == i64::MIN && b == -1 {
-                                i64::MIN
-                            } else {
-                                a / b
-                            }
-                        }
-                        Mod => {
-                            if b == 0 {
-                                return Err(RuntimeError::new(module, span, "division by zero"));
-                            }
-                            if a == i64::MIN && b == -1 {
-                                0
-                            } else {
-                                a % b
-                            }
-                        }
-                        _ => unreachable!(),
-                    };
-                    Ok(Value::Int(int_ty.wrap(raw)))
-                }
-                Type::UInt(uint_ty) => {
-                    let a = left.as_u64().unwrap_or(0);
-                    let b = right.as_u64().unwrap_or(0);
-                    let raw = match op {
-                        Add => a.wrapping_add(b),
-                        Sub => a.wrapping_sub(b),
-                        Mul => a.wrapping_mul(b),
-                        Div => {
-                            if b == 0 {
-                                return Err(RuntimeError::new(module, span, "division by zero"));
-                            }
-                            a / b
-                        }
-                        Mod => {
-                            if b == 0 {
-                                return Err(RuntimeError::new(module, span, "division by zero"));
-                            }
-                            a % b
-                        }
-                        _ => unreachable!(),
-                    };
-                    Ok(Value::UInt(uint_ty.wrap(raw)))
+                Type::Int(_) | Type::UInt(_) => {
+                    let integer = crate::ir::Integer::of(ty).unwrap();
+                    let a = left.as_i64().ok_or_else(|| RuntimeError::new(module, span, "expected integer"))?;
+                    let b = right.as_i64().ok_or_else(|| RuntimeError::new(module, span, "expected integer"))?;
+                    let bits = integer.arithmetic(op, a, b)
+                        .map_err(|message| RuntimeError::new(module, span, message))?;
+                    Ok(int_value(bits, ty))
                 }
                 Type::Float(float_ty) => {
                     let a = left.as_f64().unwrap_or(0.0);
@@ -2046,188 +1984,322 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
-// An enum occupies an integer slot. Consult both declaration tables before
-// migrating a hot scalar so a renamed or recycled code cannot change meaning.
-fn check_hot_enum(
-    previous: &CheckedProject,
-    next: &CheckedProject,
-    key: &str,
-    ty: &Type,
-    value: &Value,
-) -> Result<(), String> {
-    let prior = previous.globals.get(key).map(|g| &g.ty);
-    match (prior, ty, value) {
-        (Some(Type::Enum(a)), Type::Enum(b), Value::Int(code)) => {
-            if let (Some(old), Some(new)) = (previous.enums.get(a), next.enums.get(b)) {
-                if old.name == new.name && previous.modules[old.module].path == next.modules[new.module].path
-                    && old.variants.iter().find(|v| v.value == *code)
-                        .and_then(|v| new.variant(&v.name)).is_some_and(|v| v.value == *code)
+// The entry module is a role: a v2 archive can rename its main file. Other
+// modules keep the checked source path, never a transient mN index.
+fn hot_module(project: &CheckedProject, module: usize) -> Option<&str> {
+    (module != project.entry).then(|| project.modules[module].path.as_str())
+}
+
+const MAX_HOT_DEPTH: usize = 32;
+const MAX_HOT_DEFAULTS: usize = 65_536;
+
+struct HotMigration<'a> {
+    previous: &'a CheckedProject,
+    next: &'a CheckedProject,
+    // An address is only an identity within the live source graph. Neither
+    // these keys nor the checked type IDs are written into archives.
+    copies: HashMap<(usize, Type, Type), Value>,
+    dropped: Vec<String>,
+    defaults: usize,
+}
+
+impl<'a> HotMigration<'a> {
+    fn new(previous: &'a CheckedProject, next: &'a CheckedProject) -> Self {
+        Self {
+            previous,
+            next,
+            copies: HashMap::new(),
+            dropped: Vec::new(),
+            defaults: 0,
+        }
+    }
+
+    fn migrate_hot_value(
+        &mut self,
+        prior: &Type,
+        ty: &Type,
+        old: &Value,
+        path: &str,
+        depth: usize,
+    ) -> Result<Value, String> {
+        if depth > MAX_HOT_DEPTH {
+            return Err(format!("`{path}`: cyclic or too deeply nested hot state"));
+        }
+        // Enum slots carry an integer, not their nominal type. Check the
+        // variant in both schemas even inside objects and collections.
+        if matches!(prior, Type::Enum(_)) || matches!(ty, Type::Enum(_)) {
+            if let (Type::Enum(a), Type::Enum(b), Value::Int(code)) = (prior, ty, old) {
+                if let (Some(from), Some(to)) = (self.previous.enums.get(a), self.next.enums.get(b))
                 {
-                    return Ok(());
+                    if from.name == to.name
+                        && hot_module(self.previous, from.module)
+                            == hot_module(self.next, to.module)
+                        && from
+                            .variants
+                            .iter()
+                            .find(|v| v.value == *code)
+                            .and_then(|v| to.variant(&v.name))
+                            .is_some_and(|v| v.value == *code)
+                    {
+                        return Ok(old.clone());
+                    }
                 }
             }
+            return Err(format!("`{path}`: incompatible hot enum type or variant"));
         }
-        (Some(Type::Enum(_)), _, _) | (_, Type::Enum(_), _) => {}
-        _ => return Ok(()),
-    }
-    Err(format!("`{key}`: incompatible hot enum type or variant"))
-}
-
-/// Migrate a preserved hot value onto the v2 schema.
-///
-/// Returns the migrated value on success. `Err` names the exact incompatible
-/// slot (`<global>.<field>`) and the expected vs found types; the caller rolls
-/// the whole VM back and keeps the old module serving.
-fn migrate_hot_value(
-    project: &CheckedProject,
-    ty: &Type,
-    old: &Value,
-    path: &str,
-) -> Result<Value, String> {
-    match (ty, old) {
-        (Type::Bool, Value::Bool(_)) => Ok(old.clone()),
-        (Type::Enum(key), Value::Int(code)) if project.enums.get(key)
-            .is_some_and(|def| def.variants.iter().any(|v| v.value == *code)) => Ok(old.clone()),
-        (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
-        (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
-        (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
-            Ok(old.clone())
-        }
-        (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),
-        (Type::Str, Value::Str(_)) => Ok(old.clone()),
-        (Type::Json, Value::Json(_)) => Ok(old.clone()),
-        (Type::Any, _) | (Type::TypeParam, _) => Ok(old.clone()),
-        (Type::Array(elem), Value::Array(items)) => {
-            let borrowed = items.borrow();
-            let mut out = Vec::with_capacity(borrowed.len());
-            for item in borrowed.iter() {
-                out.push(migrate_hot_value(project, elem, item, path)?);
-            }
-            Ok(Value::array(out))
-        }
-        (Type::List(elem), Value::List(items)) | (Type::List(elem), Value::Array(items)) => {
-            let borrowed = items.borrow();
-            let mut out = Vec::with_capacity(borrowed.len());
-            for item in borrowed.iter() {
-                out.push(migrate_hot_value(project, elem, item, path)?);
-            }
-            Ok(Value::list(out))
-        }
-        (Type::ReadOnlyList(elem), Value::List(items))
-        | (Type::ReadOnlyList(elem), Value::Array(items)) => {
-            let borrowed = items.borrow();
-            let mut out = Vec::with_capacity(borrowed.len());
-            for item in borrowed.iter() {
-                out.push(migrate_hot_value(project, elem, item, path)?);
-            }
-            Ok(Value::list(out))
-        }
-        (Type::Map(k, v), Value::Map(entries)) => {
-            let borrowed = entries.borrow();
-            let mut out = Vec::with_capacity(borrowed.len());
-            for (key, value) in borrowed.iter() {
-                let migrated_key = migrate_hot_value(project, k, key, &format!("{path}.<key>"))?;
-                let migrated_value = migrate_hot_value(project, v, value, path)?;
-                out.push((migrated_key, migrated_value));
-            }
-            Ok(Value::map(out))
-        }
-        (Type::ReadOnlyMap(k, v), Value::Map(entries)) => {
-            let borrowed = entries.borrow();
-            let mut out = Vec::with_capacity(borrowed.len());
-            for (key, value) in borrowed.iter() {
-                let migrated_key = migrate_hot_value(project, k, key, &format!("{path}.<key>"))?;
-                let migrated_value = migrate_hot_value(project, v, value, path)?;
-                out.push((migrated_key, migrated_value));
-            }
-            Ok(Value::map(out))
-        }
-        (Type::Set(_), Value::Set(_)) | (Type::ReadOnlySet(_), Value::Set(_)) => Ok(old.clone()),
-        (Type::Queue(_), Value::Queue(_)) => Ok(old.clone()),
-        (Type::Rc(_), Value::Rc(_))
-        | (Type::Arc(_), Value::Arc(_))
-        | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_))
-        | (Type::Arena, Value::Arena(_))
-        | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
-        (Type::Struct(key), Value::Obj(object)) => {
-            migrate_object(project, key, object, path)
-        }
-        _ => Err(format!(
-            "`{path}`: expected {}, found {}",
-            ty,
-            old.type_name()
-        )),
-    }
-}
-
-/// Field-level migration for a class instance: keep fields that still exist by
-/// name, recursively migrate them, fill new fields with the type zero value or
-/// their `@default` annotation, and log dropped fields.
-fn migrate_object(
-    project: &CheckedProject,
-    key: &str,
-    object: &Rc<RefCell<Obj>>,
-    path: &str,
-) -> Result<Value, String> {
-    let old = object.borrow();
-    let Some(def) = project.structs.get(key) else {
-        return Err(format!(
-            "`{path}`: class `{}` was removed or renamed between versions",
-            old.name
-        ));
-    };
-    let mut fields: Vec<(String, Value)> = Vec::new();
-    for (name, fty, annos) in &def.fields {
-        let migrated = match old.get(name) {
-            Some(old_field) => {
-                migrate_hot_value(project, fty, old_field, &format!("{path}.{name}"))?
-            }
-            None if matches!(fty, Type::Enum(_)) => {
-                return Err(format!("`{path}.{name}`: a new enum field has no implicit default"));
-            }
-            None => field_default(fty, annos, &format!("{path}.{name}"))?,
+        let address = match old {
+            Value::Obj(v) => Rc::as_ptr(v) as usize,
+            Value::Array(v) | Value::List(v) | Value::Set(v) => Rc::as_ptr(v) as usize,
+            Value::Map(v) => Rc::as_ptr(v) as usize,
+            Value::Queue(v) => Rc::as_ptr(v) as usize,
+            Value::Json(v) => Rc::as_ptr(v) as usize,
+            Value::Bytes(v) => Rc::as_ptr(v) as usize,
+            _ => return self.convert(prior, ty, old, path, depth),
         };
-        fields.push((name.clone(), migrated));
+        let id = (address, prior.clone(), ty.clone());
+        if let Some(copy) = self.copies.get(&id) {
+            return Ok(copy.clone());
+        }
+        // Only completed objects enter the cache. A back-edge fails at the
+        // depth bound without leaking a provisional Rc cycle on rejection.
+        let value = self.convert(prior, ty, old, path, depth)?;
+        self.copies.insert(id, value.clone());
+        Ok(value)
     }
-    for (name, _) in &old.fields {
-        if !def.fields.iter().any(|(n, _, _)| n == name) {
-            eprintln!("[wang] hot-swap: dropped field {}", name);
+
+    fn convert(
+        &mut self,
+        prior: &Type,
+        ty: &Type,
+        old: &Value,
+        path: &str,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let mismatch = || format!("`{path}`: expected {}, found {}", ty, old.type_name());
+        match (ty, old) {
+            (Type::Bool, Value::Bool(_)) | (Type::Str, Value::Str(_)) => Ok(old.clone()),
+            (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
+            (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
+            (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
+                Ok(old.clone())
+            }
+            (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),
+            (Type::Json, Value::Json(v)) => Ok(Value::json(v.borrow().clone())),
+            (Type::Bytes, Value::Bytes(v)) => Ok(Value::bytes(v.borrow().clone())),
+            (Type::Any, _) | (Type::TypeParam, _) => Ok(old.clone()),
+            (Type::Array(elem), Value::Array(items))
+            | (
+                Type::List(elem) | Type::ReadOnlyList(elem),
+                Value::List(items) | Value::Array(items),
+            )
+            | (Type::Set(elem) | Type::ReadOnlySet(elem), Value::Set(items)) => {
+                let from = match prior {
+                    Type::Array(t)
+                    | Type::List(t)
+                    | Type::ReadOnlyList(t)
+                    | Type::Set(t)
+                    | Type::ReadOnlySet(t) => t,
+                    _ => return Err(mismatch()),
+                };
+                let borrowed = items.borrow();
+                let mut out = Vec::with_capacity(borrowed.len());
+                for (index, item) in borrowed.iter().enumerate() {
+                    out.push(self.migrate_hot_value(
+                        from,
+                        elem,
+                        item,
+                        &format!("{path}[{index}]"),
+                        depth + 1,
+                    )?);
+                }
+                Ok(match ty {
+                    Type::Array(_) => Value::array(out),
+                    Type::Set(_) | Type::ReadOnlySet(_) => Value::set(out),
+                    _ => Value::list(out),
+                })
+            }
+            (Type::Queue(elem), Value::Queue(items)) => {
+                let Type::Queue(from) = prior else {
+                    return Err(mismatch());
+                };
+                let items = items.borrow();
+                let mut out = std::collections::VecDeque::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    out.push_back(self.migrate_hot_value(
+                        from,
+                        elem,
+                        item,
+                        &format!("{path}[{index}]"),
+                        depth + 1,
+                    )?);
+                }
+                Ok(Value::queue(out))
+            }
+            (Type::Map(k, v) | Type::ReadOnlyMap(k, v), Value::Map(entries)) => {
+                let (Type::Map(pk, pv) | Type::ReadOnlyMap(pk, pv)) = prior else {
+                    return Err(mismatch());
+                };
+                let borrowed = entries.borrow();
+                let mut out = Vec::with_capacity(borrowed.len());
+                for (index, (key, value)) in borrowed.iter().enumerate() {
+                    let key = self.migrate_hot_value(
+                        pk,
+                        k,
+                        key,
+                        &format!("{path}[{index}].<key>"),
+                        depth + 1,
+                    )?;
+                    let value = self.migrate_hot_value(
+                        pv,
+                        v,
+                        value,
+                        &format!("{path}[{index}]"),
+                        depth + 1,
+                    )?;
+                    out.push((key, value));
+                }
+                Ok(Value::map(out))
+            }
+            (Type::Rc(_), Value::Rc(_))
+            | (Type::Arc(_), Value::Arc(_))
+            | (Type::Weak(_), Value::WeakRc(_) | Value::WeakArc(_))
+            | (Type::Arena, Value::Arena(_))
+            | (Type::ArenaRef(_), Value::ArenaRef(_)) => Ok(old.clone()),
+            (Type::Struct(key), Value::Obj(object)) => {
+                self.migrate_object(key, &object.borrow(), path, depth)
+            }
+            _ => Err(mismatch()),
         }
     }
-    Ok(Value::obj(Obj {
-        key: key.to_string(),
-        name: def.name.clone(),
-        fields,
-    }))
+
+    fn migrate_object(
+        &mut self,
+        key: &str,
+        old: &Obj,
+        path: &str,
+        depth: usize,
+    ) -> Result<Value, String> {
+        let incompatible = || {
+            format!(
+                "`{path}`: class `{}` was removed or renamed between versions",
+                old.name
+            )
+        };
+        let from = self
+            .previous
+            .structs
+            .get(&old.key)
+            .ok_or_else(incompatible)?;
+        let def = self.next.structs.get(key).ok_or_else(incompatible)?;
+        if def.is_value
+            || from.name != def.name
+            || hot_module(self.previous, from.module) != hot_module(self.next, def.module)
+        {
+            return Err(incompatible());
+        }
+        let mut fields = Vec::with_capacity(def.fields.len());
+        for (name, fty, annos) in &def.fields {
+            let field_path = format!("{path}.{name}");
+            let value = match old.get(name) {
+                Some(v) => {
+                    let prior = from.field_type(name).ok_or_else(incompatible)?;
+                    self.migrate_hot_value(prior, fty, v, &field_path, depth + 1)?
+                }
+                None => self.field_default(fty, annos, &field_path, depth + 1)?,
+            };
+            fields.push((name.clone(), value));
+        }
+        for (name, _) in &old.fields {
+            if def.field_type(name).is_none() {
+                self.dropped.push(name.clone());
+            }
+        }
+        Ok(Value::obj(Obj {
+            key: key.to_string(),
+            name: def.name.clone(),
+            fields,
+        }))
+    }
+
+    // Implicit construction never invokes a Wang initializer or constructor.
+    // The shared budget also bounds a branching graph of newly added types.
+    fn field_default(
+        &mut self,
+        ty: &Type,
+        annos: &[Annotation],
+        path: &str,
+        depth: usize,
+    ) -> Result<Value, String> {
+        self.defaults += 1;
+        if self.defaults > MAX_HOT_DEFAULTS || depth > MAX_HOT_DEPTH {
+            return Err(format!(
+                "`{path}`: cyclic or excessive hot default expansion"
+            ));
+        }
+        let mut defaults = annos.iter().filter(|a| a.name == "default");
+        if let Some(anno) = defaults.next() {
+            let literal = match anno.args.as_slice() {
+                [AnnoArg::Pos(v)] if defaults.next().is_none() => v,
+                [AnnoArg::Named(n, v)] if n == "value" && defaults.next().is_none() => v,
+                _ => return Err(format!("`{path}`: expected one @default literal")),
+            };
+            return value_from_annotation(ty, literal, path);
+        }
+        match ty {
+            Type::Struct(key) => {
+                let def = self
+                    .next
+                    .structs
+                    .get(key)
+                    .filter(|def| !def.is_value)
+                    .ok_or_else(|| format!("`{path}`: no class default for {ty}"))?;
+                let mut fields = Vec::with_capacity(def.fields.len());
+                for (name, fty, annotations) in &def.fields {
+                    let value =
+                        self.field_default(fty, annotations, &format!("{path}.{name}"), depth + 1)?;
+                    fields.push((name.clone(), value));
+                }
+                Ok(Value::obj(Obj {
+                    key: key.clone(),
+                    name: def.name.clone(),
+                    fields,
+                }))
+            }
+            Type::Enum(_) => Err(format!(
+                "`{path}`: a new enum field has no implicit default"
+            )),
+            _ => match default_value(ty) {
+                Value::Void => Err(format!("`{path}`: no implicit default for {ty}")),
+                value => Ok(value),
+            },
+        }
+    }
 }
 
-/// Zero value for a new field, overridden by a `@default(<literal>)` annotation.
-fn field_default(ty: &Type, annos: &[Annotation], path: &str) -> Result<Value, String> {
-    let Some(anno) = annos.iter().find(|a| a.name == "default") else {
-        return Ok(default_value(ty));
-    };
-    let literal = anno.args.iter().find_map(|arg| match arg {
-        AnnoArg::Pos(value) => Some(value),
-        AnnoArg::Named(name, value) if name == "value" => Some(value),
-        _ => None,
-    });
-    let Some(literal) = literal else {
-        return Ok(default_value(ty));
-    };
-    value_from_annotation(ty, literal, path)
-}
-
-fn value_from_annotation(
-    ty: &Type,
-    literal: &AnnoValue,
-    path: &str,
-) -> Result<Value, String> {
+fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<Value, String> {
     match (ty, literal) {
         (Type::Bool, AnnoValue::Bool(b)) => Ok(Value::Bool(*b)),
-        (Type::Int(_), AnnoValue::Int(i)) => Ok(Value::Int(*i)),
-        (Type::UInt(_), AnnoValue::Int(i)) => Ok(Value::UInt(*i as u64)),
-        (Type::Float(_), AnnoValue::Float(f)) => Ok(Value::Float(*f)),
-        (Type::Float(_), AnnoValue::Int(i)) => Ok(Value::Float(*i as f64)),
+        (Type::Int(t), AnnoValue::Int(i)) if t.wrap(*i) == *i => Ok(Value::Int(*i)),
+        (Type::UInt(t), AnnoValue::Int(i)) if *i >= 0 && (*i as u64) <= t.max() => {
+            Ok(Value::UInt(*i as u64))
+        }
+        (Type::Float(t), AnnoValue::Float(_) | AnnoValue::Int(_)) => {
+            let value = match literal {
+                AnnoValue::Float(v) => *v,
+                AnnoValue::Int(i) => *i as f64,
+                _ => unreachable!(),
+            };
+            let value = if *t == FloatTy::F32 {
+                (value as f32) as f64
+            } else {
+                value
+            };
+            if value.is_finite() {
+                Ok(Value::Float(value))
+            } else {
+                Err(format!("`{path}`: @default literal exceeds {ty}"))
+            }
+        }
         (Type::Str, AnnoValue::Str(s)) => Ok(Value::str(s.clone())),
         _ => Err(format!(
             "`{path}`: @default literal `{}` does not match field type {}",

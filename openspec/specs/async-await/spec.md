@@ -41,7 +41,7 @@
 
 `await expr` MUST 立即同步求值：解释器与代码生成均把 `Await(inner)` 按普通内层表达式求值；不切换线程、不挂起执行流、不注册回调、不分配 Future 对象。
 
-- 依据：`interp.rs` 对 `ExprKind::Await` 同步求值。`crates/wang-aot/src/lib.rs` 当前显式拒绝 `await`，不得把解释器结果当作原生支持。
+- 依据：检查器生成 `await.sync`，VM 与 Cranelift 消费同一单操作数指令，均不创建任务。
 - 约束 1（强制）：v0.1 的同步 `await` MUST NOT 被描述为异步或并发原语；`await` 在此阶段不产生独立执行流。
 - 约束 2：并发 MUST 仍通过 [`../coroutines/spec.md`](../coroutines/spec.md) 的 `go` 表达；不得用 `await` 替代 `go`。
 - 约束 3：求值结果与直接调用被 await 的函数一致；嵌套 `await` 逐层同步返回，无挂起点。

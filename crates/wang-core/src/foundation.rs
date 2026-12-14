@@ -30,7 +30,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "ir",
         priority: "P0",
         status: "partial",
-        scope: "VM 与 Cranelift 共享已检查 AST 和 SIMD 类型化指令，ir 提供只读语句 CFG。",
+        scope: "VM 与 Cranelift 共享运算、短路、转换、同步 await 和 SIMD 指令，语句 CFG 仅供查询。",
     },
     Contract {
         id: "generics",

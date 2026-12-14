@@ -140,3 +140,33 @@ fn ir_exposes_checked_simd_without_marking_ordinary_calls() {
     .unwrap();
     assert_eq!(c.query(&["ir", "main.wang"], false)["ok"], false);
 }
+
+#[test]
+fn ir_shows_folding_without_evaluating_partial_or_lazy_expressions() {
+    let c = Case::new(
+        "async fn add(x: int) -> int { return x + 1; }
+         async fn main() {
+            let n: int8 = (120 + 7) + 1;
+            let wide: uint64 = 0 - 1;
+            let zero = 2 / 0;
+            let lazy = false && zero == 1;
+            let next = await add(42);
+         }",
+    );
+    let doc = c.query(&["ir", "main.wang"], true);
+    let graph = &doc["functions"]["m0::main"];
+    let mut at = graph["entry"].as_u64().unwrap() as usize;
+    for (code, constant) in [
+        ("const.integer", Some("-128")),
+        ("const.integer", Some("18446744073709551615")),
+        ("div", None),
+        ("and.short", None),
+        ("await.sync", None),
+    ] {
+        let block = &graph["blocks"][at];
+        let input = &block["inputs"][0];
+        assert_eq!(input["opcode"], code);
+        assert_eq!(input["constant"].as_str(), constant);
+        at = block["successors"][0].as_u64().unwrap() as usize;
+    }
+}

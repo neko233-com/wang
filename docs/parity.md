@@ -75,7 +75,7 @@
 | A28 | `import` 文件 / 包 | 一致 | 一致（内置包 import 实测 2–3 module；本地跨文件 import 未验证） | 一致 | 一致 | `p20_os` / `p21_stopwatch` / `stdlib_datetime_cron`；`loader.rs` |
 | A29 | `wang func` 协程 | 一致 | 一致 | 一致 | 不一致: W 单线程 FIFO 协作队列，不并行、不抢占（by-design） | `examples/coroutine.wang`；language-reference §12 |
 | A30 | `channel.*` / `task.*` / `cancel.*` | 一致 | 一致 | 一致 | 一致（单线程协作） | `p15_channel.wang`：I/N/C 均 `value=41 joined=true`，native 复测 3/3；回归用例 `Task.Join::launch_join_completes_and_state_visible` |
-| A31 | `async fn` / `await`（同步求值） | 一致 | 显式拒绝: `AOT does not support \`await\` yet` | 一致（同步求值） | 一致 | `r06_async.wang`；`examples/async.wang` |
+| A31 | `async fn` / `await`（同步求值） | 一致 | 通过 `await.sync` 同步求值 | 一致（同步求值） | 一致 | `examples/async.wang`；`tests/typed-operators.test.wang` |
 | A32 | 泛型类 / 泛型函数（类型擦除） | 一致 | 显式拒绝: `AOT cannot interpolate value of type \`<generic>\`` | 一致 | 一致 | `p16_generics.wang` |
 | A33 | 扩展方法 UFCS | 一致 | 显式拒绝: `AOT cannot resolve this call target` | 一致 | 一致 | `p24_ufcs.wang`；language-reference §17.1 |
 | A34 | 集合查询 `where/map/any/all/count/first` | 一致 | 显式拒绝: `AOT cannot resolve variable \`is_even\`` | 一致 | 一致 | `p04_list.wang` |
@@ -226,11 +226,9 @@
 - **改动文件**：`docs/stdlib.md`、`docs/aot-cranelift.md`（分列 N/C/W 覆盖）；不改源码。
 - **工作量**：小。
 
-#### PARITY-P1-3 `async/await` 在 Cranelift native 构建期拒绝
+#### PARITY-P1-3 同步 await 已接入 Cranelift
 
-- **现象**：I/C/W 同步求值可用；N 报 `AOT does not support \`await\` yet`（r06）。现状语义就是同步直调， lowered 难度不高。
-- **改动文件**：`crates/wang-aot/src/lib.rs` async 函数体 lowering（按同步直调对齐即可，状态机仍 [planned]）。
-- **工作量**：中。
+- VM 与原生对照 `examples/async.wang`，嵌套表达式只求值一次。没有挂起状态、Future 或异步调度器。
 
 #### PARITY-P1-4 Wasm 宿主桥接未闭环：JS 封装层 [planned]，fs/net/ws/http 运行期拒绝
 

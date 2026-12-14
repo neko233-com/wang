@@ -1,0 +1,88 @@
+class SmallCounter {
+    value: int8;
+}
+
+fn narrow_next(n: int8) -> int8 {
+    return n + 1;
+}
+
+fn divide_unsigned(n: uint64, d: uint64) -> uint64 {
+    return n / d;
+}
+
+fn order_marker(log: List<int>, n: int) -> int {
+    log.Push(n);
+    return n;
+}
+
+async fn nested_add(n: int) -> int {
+    return n + 1;
+}
+
+async fn sync_score(n: int) -> int {
+    let first = await nested_add(n);
+    return await nested_add(first);
+}
+
+@test
+fn arithmetic_captures_each_width() {
+    let folded: int8 = (120 + 7) + 1;
+    AssertEq(folded, -128);
+    AssertEq(narrow_next(127), folded);
+    let n: int8 = 127;
+    let wide: int64 = 1;
+    AssertEq((n + n) + wide, -1);
+    AssertEq((255 as int8) + wide, 0);
+    var counter = new SmallCounter { value: 127 };
+    counter.value += 1;
+    AssertEq(counter.value, -128);
+    counter.value /= -1;
+    AssertEq(counter.value, -128);
+    var short: int16 = 32767;
+    short += 1;
+    AssertEq(short, -32768);
+    var byte_value: uint8 = 255;
+    byte_value += 1;
+    AssertEq(byte_value, 0);
+    let word: uint32 = 0 - 1;
+    AssertEq(word, 4294967295);
+    let min: int32 = -2147483648;
+    AssertEq(-min, min);
+}
+
+@test
+fn unsigned_operators_use_the_high_bit() {
+    let top = (-1) as uint64;
+    Assert(top > 1);
+    Assert(top >= 1);
+    Assert(1 < top);
+    Assert(1 <= top);
+    AssertEq(divide_unsigned(top, 10), 1844674407370955161);
+    AssertEq(top % 10, 5);
+    Assert((top as float64) > 0.0);
+    AssertEq((-1.0) as uint64, 0);
+    AssertEq(ToString(top), "18446744073709551615");
+    AssertEq("value={top}", "value=18446744073709551615");
+    AssertEq(top + 1, 0);
+}
+
+@test
+fn lazy_and_ordered_operations() {
+    let log: List<int> = List.New();
+    let sum = order_marker(log, 1) + order_marker(log, 2);
+    AssertEq(sum, 3);
+    Assert(true || order_marker(log, 3) == 0);
+    Assert(!(false && order_marker(log, 4) == 0));
+    Assert(true || 1 / 0 == 0);
+    AssertEq(log.Len(), 2);
+    AssertEq(log.Get(0), 1);
+    AssertEq(log.Get(1), 2);
+    AssertEq(sync_score(40), 42);
+}
+
+fn main() {
+    arithmetic_captures_each_width();
+    unsigned_operators_use_the_high_bit();
+    lazy_and_ordered_operations();
+    Io.Println((-1) as uint64);
+}

@@ -29,6 +29,7 @@ use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
 use wang_core::ast::{AssignOp, BinOp, Block as AstBlock, Expr, ExprKind, Stmt, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
+use wang_core::ir::{compound, Inputs, Integer};
 use wang_core::types::Type;
 
 mod linker;
@@ -1756,19 +1757,14 @@ impl<'a> AotCompiler<'a> {
         op: AssignOp,
         value: &Expr,
     ) -> Result<Value, String> {
-        let bin = match op {
-            AssignOp::Set => return self.expr(builder, state, value),
-            AssignOp::Add => BinOp::Add,
-            AssignOp::Sub => BinOp::Sub,
-            AssignOp::Mul => BinOp::Mul,
-            AssignOp::Div => BinOp::Div,
-            AssignOp::Mod => BinOp::Mod,
+        let Some(bin) = compound(op) else {
+            return self.expr(builder, state, value);
         };
         let lhs = self.expr(builder, state, target)?;
         let rhs = self.expr(builder, state, value)?;
         let ty = self.expr_type(target.id)?;
         let result = self.binary(builder, lhs, &ty, bin, rhs, &self.expr_type(value.id)?, false)?;
-        Ok(Self::round_scalar(builder, result, matches!(ty, Type::Float(wang_core::types::FloatTy::F32))))
+        Ok(Self::normalize_number(builder, result, &ty))
     }
 
     fn compile_stmt(
@@ -1831,14 +1827,7 @@ impl<'a> AotCompiler<'a> {
                                 };
                                 (BinOp::Add, self.expr(builder, state, right)?)
                             } else {
-                                let bin = match op {
-                                    AssignOp::Add => BinOp::Add,
-                                    AssignOp::Sub => BinOp::Sub,
-                                    AssignOp::Mul => BinOp::Mul,
-                                    AssignOp::Div => BinOp::Div,
-                                    AssignOp::Mod => BinOp::Mod,
-                                    AssignOp::Set => unreachable!(),
-                                };
+                                let bin = compound(*op).expect("compound assignment");
                                 (bin, self.expr(builder, state, value)?)
                             };
                             let ty = self.expr_type(target.id)?;
@@ -1855,6 +1844,7 @@ impl<'a> AotCompiler<'a> {
                             }
                             result
                         };
+                        let result = Self::normalize_number(builder, result, &self.expr_type(target.id)?);
                         let stored = self.coerce(builder, result, target_ct);
                         if let Some(local) = var {
                             builder.def_var(local, stored);
@@ -2063,6 +2053,26 @@ impl<'a> AotCompiler<'a> {
 
     // The internal call carrier is f64. Round at the checked expression
     // boundary, not just when the final result is packed into a value struct.
+    fn wrap_integer(builder: &mut FunctionBuilder, value: Value, integer: Option<Integer>) -> Value {
+        let Some(integer) = integer else { return value };
+        let narrow = match integer.bits() {
+            8 => types::I8,
+            16 => types::I16,
+            32 => types::I32,
+            _ => return value,
+        };
+        let bits = builder.ins().ireduce(narrow, value);
+        match integer {
+            Integer::Signed(_) => builder.ins().sextend(types::I64, bits),
+            Integer::Unsigned(_) => builder.ins().uextend(types::I64, bits),
+        }
+    }
+
+    fn normalize_number(builder: &mut FunctionBuilder, value: Value, ty: &Type) -> Value {
+        let value = Self::wrap_integer(builder, value, Integer::of(ty));
+        Self::round_scalar(builder, value, matches!(ty, Type::Float(wang_core::types::FloatTy::F32)))
+    }
+
     fn round_scalar(builder: &mut FunctionBuilder, value: Value, single: bool) -> Value {
         if single && builder.func.dfg.value_type(value) == types::F64 {
             let rounded = builder.ins().fdemote(types::F32, value);
@@ -2130,55 +2140,55 @@ impl<'a> AotCompiler<'a> {
                     _ => Err(format!("AOT cannot resolve variable `{}`", name)),
                 }
             }
-            ExprKind::Unary { op, expr: inner } => {
-                let value = self.expr(builder, state, inner)?;
-                match op {
-                    UnOp::Neg => match ty {
-                        Type::Float(_) | Type::LitFloat(_) => Ok(builder.ins().fneg(value)),
-                        _ => Ok(builder.ins().ineg(value)),
-                    },
-                    UnOp::Not => {
-                        let wide = if builder.func.dfg.value_type(value) == types::I8 {
-                            builder.ins().uextend(types::I64, value)
-                        } else {
-                            value
-                        };
-                        let one = builder.ins().iconst(types::I64, 1);
-                        Ok(builder.ins().bxor(wide, one))
-                    }
-                }
-            }
-            ExprKind::Binary { op, left, right } => {
-                if matches!(op, BinOp::And | BinOp::Or) && matches!(ty, Type::Bool) {
-                    return self.logical(builder, state, left, right, *op);
-                }
-                let lhs = self.expr(builder, state, left)?;
-                let rhs = self.expr(builder, state, right)?;
-                let lhs_ty = self.expr_type(left.id)?;
-                let rhs_ty = self.expr_type(right.id)?;
-                let result = self.binary(builder, lhs, &lhs_ty, *op, rhs, &rhs_ty, false)?;
-                if matches!(lhs_ty, Type::Str) && *op == BinOp::Add {
-                    // `a + b` on strings copies into a fresh buffer, so any
-                    // operand this lowering allocated itself is dead once the
-                    // call returns. Operands that came from a variable are
-                    // borrowed and stay untouched.
-                    for operand in [lhs, rhs] {
-                        if state.temps.remove(&operand) {
-                            self.free_rt(builder, operand);
+            ExprKind::Unary { .. } | ExprKind::Binary { .. }
+            | ExprKind::Cast { .. } | ExprKind::Await(_) => {
+                let Some(Res::Compute { op }) = self.program.resolutions.get(expr.id as usize) else {
+                    return Err("AOT missing checked operation".into());
+                };
+                let op = *op;
+                let value = match op.bind(expr)? {
+                    Inputs::Constant(bits) => builder.ins().iconst(types::I64, bits),
+                    Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
+                    Inputs::StopOn(stop, left, right) => self.logical(builder, state, left, right, stop)?,
+                    Inputs::Unary(operator, inner) => {
+                        let value = self.expr(builder, state, inner)?;
+                        match operator {
+                            UnOp::Neg if matches!(ty, Type::Float(_) | Type::LitFloat(_)) => {
+                                let value = if builder.func.dfg.value_type(value) == types::I64 {
+                                    builder.ins().fcvt_from_sint(types::F64, value)
+                                } else { value };
+                                builder.ins().fneg(value)
+                            }
+                            UnOp::Neg => builder.ins().ineg(value),
+                            UnOp::Not => builder.ins().icmp_imm(IntCC::Equal, value, 0),
                         }
                     }
-                    state.temps.insert(result);
-                }
-                Ok(result)
+                    Inputs::Binary(bin, left, right) => {
+                        let lhs = self.expr(builder, state, left)?;
+                        let rhs = self.expr(builder, state, right)?;
+                        let lhs_ty = self.expr_type(left.id)?;
+                        let rhs_ty = self.expr_type(right.id)?;
+                        let result = self.binary(builder, lhs, &lhs_ty, bin, rhs, &rhs_ty, false)?;
+                        if matches!(lhs_ty, Type::Str) && bin == BinOp::Add {
+                            // Concatenation copies both inputs. Never free borrowed operands.
+                            for operand in [lhs, rhs] {
+                                if state.temps.remove(&operand) {
+                                    self.free_rt(builder, operand);
+                                }
+                            }
+                            state.temps.insert(result);
+                        }
+                        result
+                    }
+                    Inputs::Cast(inner) => {
+                        let value = self.expr(builder, state, inner)?;
+                        let from = self.expr_type(inner.id)?;
+                        self.cast(builder, value, &from, &op.integer.map_or(ty, |i| i.ty()))?
+                    }
+                };
+                Ok(Self::wrap_integer(builder, value, op.integer))
             }
             ExprKind::Call { callee, args } => self.call(builder, state, expr, callee, args),
-            ExprKind::Cast { expr: inner, .. } => {
-                let value = self.expr(builder, state, inner)?;
-                let from = self.expr_type(inner.id)?;
-                let to = self.expr_type(expr.id)?;
-                self.cast(builder, value, &from, &to)
-            }
-            ExprKind::Await(_) => Err("AOT does not support `await` yet".to_string()),
             ExprKind::Match { subject, arms } => self.match_value(builder, state, subject, arms, &ty),
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
             ExprKind::Field { base, name } => {
@@ -3632,7 +3642,7 @@ impl<'a> AotCompiler<'a> {
             let v = self.expr(builder, state, &args[0])?;
             let ty = self.expr_type(args[0].id)?;
             return match ty {
-                Type::Json => self.to_string(builder, v, &ty),
+                Type::Json | Type::UInt(_) => self.to_string(builder, v, &ty),
                 Type::Str => Ok(v),
                 Type::Float(_) | Type::LitFloat(_) => self
                     .call_runtime(builder, self.runtime.str_from_float, &[v])
@@ -3913,9 +3923,10 @@ impl<'a> AotCompiler<'a> {
         let value = self.expr(builder, state, &args[0])?;
         let ty = self.expr_type(args[0].id)?;
         let sequence = matches!(&ty, Type::Array(_) | Type::List(_) | Type::ReadOnlyList(_));
+        let unsigned_text = matches!(ty, Type::UInt(wang_core::types::UIntTy::U64));
         let func = match (&ty, println) {
-            (_, true) if sequence => self.runtime.println_str,
-            (_, false) if sequence => self.runtime.print_str,
+            (_, true) if sequence || unsigned_text => self.runtime.println_str,
+            (_, false) if sequence || unsigned_text => self.runtime.print_str,
             (Type::Str | Type::Json | Type::Int32x4, true) => self.runtime.println_str,
             (Type::Str | Type::Json | Type::Int32x4, false) => self.runtime.print_str,
             (Type::Float(_) | Type::LitFloat(_), true) => self.runtime.println_float,
@@ -3933,14 +3944,14 @@ impl<'a> AotCompiler<'a> {
         };
         let value = if matches!(ty, Type::Bool) {
             self.bool_widen(builder, value)
-        } else if sequence || matches!(ty, Type::Json | Type::Int32x4) {
+        } else if sequence || unsigned_text || matches!(ty, Type::Json | Type::Int32x4) {
             self.to_string(builder, value, &ty)?
         } else {
             value
         };
         let callee = self.runtime_ref(func, builder.func);
         builder.ins().call(callee, &[value]);
-        if ty == Type::Int32x4 || sequence {
+        if ty == Type::Int32x4 || sequence || unsigned_text {
             self.free_rt(builder, value);
         }
         Ok(builder.ins().iconst(types::I64, 0))
@@ -4004,14 +4015,19 @@ impl<'a> AotCompiler<'a> {
                 }
             });
         }
+        let unsigned = matches!(lhs_ty, Type::UInt(_));
         Ok(match op {
             BinOp::Add => builder.ins().iadd(lhs, rhs),
             BinOp::Sub => builder.ins().isub(lhs, rhs),
             BinOp::Mul => builder.ins().imul(lhs, rhs),
-            BinOp::Div => self.integer_divrem(builder, lhs, rhs, false)?,
-            BinOp::Mod => self.integer_divrem(builder, lhs, rhs, true)?,
+            BinOp::Div => self.integer_divrem(builder, lhs, rhs, false, unsigned)?,
+            BinOp::Mod => self.integer_divrem(builder, lhs, rhs, true, unsigned)?,
             BinOp::Eq => builder.ins().icmp(IntCC::Equal, lhs, rhs),
             BinOp::Ne => builder.ins().icmp(IntCC::NotEqual, lhs, rhs),
+            BinOp::Lt if unsigned => builder.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs),
+            BinOp::Le if unsigned => builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, lhs, rhs),
+            BinOp::Gt if unsigned => builder.ins().icmp(IntCC::UnsignedGreaterThan, lhs, rhs),
+            BinOp::Ge if unsigned => builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, lhs, rhs),
             BinOp::Lt => builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs),
             BinOp::Le => builder.ins().icmp(IntCC::SignedLessThanOrEqual, lhs, rhs),
             BinOp::Gt => builder.ins().icmp(IntCC::SignedGreaterThan, lhs, rhs),
@@ -4101,6 +4117,7 @@ impl<'a> AotCompiler<'a> {
         lhs: Value,
         rhs: Value,
         remainder: bool,
+        unsigned: bool,
     ) -> Result<Value, String> {
         let error = builder.create_block();
         let valid = builder.create_block();
@@ -4116,6 +4133,12 @@ impl<'a> AotCompiler<'a> {
         builder.ins().jump(end, &[BlockArg::Value(fallback)]);
 
         builder.switch_to_block(valid);
+        if unsigned {
+            let result = if remainder { builder.ins().urem(lhs, rhs) } else { builder.ins().udiv(lhs, rhs) };
+            builder.ins().jump(end, &[BlockArg::Value(result)]);
+            builder.switch_to_block(end);
+            return Ok(builder.block_params(end)[0]);
+        }
         // MIN / -1 wraps to MIN, MIN % -1 is zero: both match a divisor of +1.
         let min = builder.ins().icmp_imm(IntCC::Equal, lhs, i64::MIN);
         let neg_one = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
@@ -4138,14 +4161,14 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         left: &Expr,
         right: &Expr,
-        op: BinOp,
+        stop_on: bool,
     ) -> Result<Value, String> {
         let lhs = self.expr(builder, state, left)?;
         let lhs = self.as_bool(builder, lhs);
         let rhs_block = builder.create_block();
         let end_block = builder.create_block();
         builder.append_block_param(end_block, types::I8);
-        if op == BinOp::And {
+        if !stop_on {
             builder
                 .ins()
                 .brif(lhs, rhs_block, &[], end_block, &[BlockArg::Value(lhs)]);
@@ -4173,7 +4196,8 @@ impl<'a> AotCompiler<'a> {
             (Type::Enum(a), Type::Enum(b)) if a == b => Ok(value),
             (_, Type::Float(_) | Type::LitFloat(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => Ok(value),
-                Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => {
+                Type::UInt(_) => Ok(builder.ins().fcvt_from_uint(types::F64, value)),
+                Type::Int(_) | Type::LitInt(_) => {
                     Ok(builder.ins().fcvt_from_sint(types::F64, value))
                 }
                 Type::Bool => {
@@ -4192,7 +4216,11 @@ impl<'a> AotCompiler<'a> {
                     // `m as int64` divides 0/0 when math.log is stubbed),
                     // taking the whole process down with 0xC00000FD before a
                     // single test line reached stdout.
-                    Ok(builder.ins().fcvt_to_sint_sat(types::I64, value))
+                    Ok(if matches!(to, Type::UInt(_)) {
+                        builder.ins().fcvt_to_uint_sat(types::I64, value)
+                    } else {
+                        builder.ins().fcvt_to_sint_sat(types::I64, value)
+                    })
                 }
                 Type::Bool => Ok(self.bool_widen(builder, value)),
                 Type::Int(_) | Type::UInt(_) | Type::LitInt(_) => Ok(value),
@@ -4269,6 +4297,32 @@ impl<'a> AotCompiler<'a> {
         builder.ins().call(callee, &[value]);
     }
 
+    // Reuse the signed decimal formatter. For numbers with the top bit set
+    // both the unsigned quotient by ten and its last digit fit in int64.
+    fn unsigned_decimal(&mut self, builder: &mut FunctionBuilder, value: Value) -> Result<Value, String> {
+        let small = builder.create_block();
+        let large = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(done, self.module.target_config().pointer_type());
+        let high = builder.ins().icmp_imm(IntCC::SignedLessThan, value, 0);
+        builder.ins().brif(high, large, &[], small, &[]);
+        builder.switch_to_block(small);
+        let text = self.call_runtime(builder, self.runtime.str_from_int, &[value]).ok_or("missing integer text")?;
+        builder.ins().jump(done, &[BlockArg::Value(text)]);
+        builder.switch_to_block(large);
+        let ten = builder.ins().iconst(types::I64, 10);
+        let q = builder.ins().udiv(value, ten);
+        let r = builder.ins().urem(value, ten);
+        let digits = self.call_runtime(builder, self.runtime.str_from_int, &[q]).ok_or("missing integer text")?;
+        let last = self.call_runtime(builder, self.runtime.str_from_int, &[r]).ok_or("missing last digit")?;
+        let text = self.string_binary(builder, digits, BinOp::Add, last, false)?;
+        self.free_rt(builder, digits);
+        self.free_rt(builder, last);
+        builder.ins().jump(done, &[BlockArg::Value(text)]);
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
+    }
+
     fn to_string(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -4293,6 +4347,7 @@ impl<'a> AotCompiler<'a> {
             }
             Type::Bool => self.runtime.str_from_bool,
             Type::Float(_) | Type::LitFloat(_) => self.runtime.str_from_float,
+            Type::UInt(wang_core::types::UIntTy::U64) => return self.unsigned_decimal(builder, value),
             Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => self.runtime.str_from_int,
             _ => return Err(format!("AOT cannot interpolate value of type `{}`", ty)),
         };

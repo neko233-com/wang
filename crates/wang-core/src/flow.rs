@@ -20,6 +20,9 @@ pub struct Operand {
     pub type_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opcode: Option<&'static str>,
+    /// Decimal text avoids losing uint64 precision in JSON consumers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constant: Option<String>,
     pub start: u32,
     pub end: u32,
 }
@@ -50,7 +53,18 @@ impl Builder<'_> {
                 expression: expr.id,
                 type_id: self.project.types[expr.id as usize].key(),
                 opcode: match &self.project.resolutions[expr.id as usize] {
+                    Res::Compute { op } => Some(op.opcode()),
                     Res::Simd { op } => Some(op.opcode()),
+                    _ => None,
+                },
+                constant: match self.project.resolutions.get(expr.id as usize) {
+                    Some(Res::Compute { op }) => match op.code {
+                        crate::ir::Code::Constant(bits) => Some(match op.integer {
+                            Some(crate::ir::Integer::Unsigned(_)) => (bits as u64).to_string(),
+                            _ => bits.to_string(),
+                        }),
+                        _ => None,
+                    },
                     _ => None,
                 },
                 start: expr.span.start,

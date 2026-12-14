@@ -19,7 +19,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | P0 · 强类型与身份 `types` | 静态类型保留到执行入口；查找短名冲突必须报歧义，禁止以 Display 做缓存键。 | [partial] mN::Name 只在当前检查图内唯一；结构化 Type::key 递归保留类别和限定名。 | 同名跨模块嵌套类型不碰撞；去除剩余动态擦除漏洞。 |
 | P0 · 内存模型 `memory` | 值复制，引用共享受限；禁止悬垂、双释、跨线程裸引用、过期 Arena；无法证明拒绝。 | [partial] 显式 Rc/Arc/Weak、Arena；ownership 为可选检查，安全性未闭合。 | 借用/逃逸检查默认开启；跨线程、释放后访问、循环弱边正反例。 |
 | P0 · 值与布局 `layout` | 字段顺序固定，大小、对齐、间距可查；内部载体不等于 ABI。 | [partial] struct 支持 1–4 个 int32/float32；class 仍为引用；layout 可查。 | Vector3 12/4/0,4,8；增加嵌套、固定数组、引用成员的析构与对齐校验。 |
-| P0 · 类型化 IR 与 CFG `ir` | 源信息→解析→类型与效应→统一 Typed IR/CFG→VM、Cranelift。IR 不承诺跨版本稳定。 | [partial] VM 与 Cranelift 共享已检查 AST 和 SIMD 类型化指令，ir 提供只读语句 CFG。 | 表达式求值顺序、短路、异常边和析构一致；两后端实际从同一 IR 执行后再删除旧路径。 |
+| P0 · 类型化 IR 与 CFG `ir` | 源信息→解析→类型与效应→统一 Typed IR/CFG→VM、Cranelift。IR 不承诺跨版本稳定。 | [partial] VM 与 Cranelift 共享运算、短路、转换、同步 await 和 SIMD 指令，语句 CFG 仅供查询。 | 表达式求值顺序、短路、异常边和析构一致；两后端实际从同一 IR 执行后再删除旧路径。 |
 | P0 · 泛型特化 `generics` | 按需实例化，以限定符号和具体类型序列作键；仅布局、生命周期、调用约定同构时共享。 | [partial] 仍有 TypeParam 擦除；值结构和向量禁止进入该边界。 | 多模块同名类型分离、递归实例化预算、热循环产物无装箱。 |
 | P0 · 空值与初始化 `nullability` | 默认非空；Option<T> 代表缺失；读取前所有入边须确定初始化。 | [planned] 尚无统一非空数据流证明或 T? 语法。 | 分支漏赋、循环零次、未完成构造拒绝；合法解包及可选返回对照。 |
 | P0 · 错误通道 `errors` | 可恢复失败用 Result<T,E>，无值用 Option；边界违规 Trap/Panic，不跨 C ABI 展开。 | [partial] 有 Diagnostic、Panic 和部分包的结果信封。 | 统一错误联合、组合传播与网络/文件迁移；验证退出码、代码和位置。 |
@@ -56,7 +56,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 
 ## 执行边界
 
-- 现状：源码 → AST → CheckedProject。检查器将九种内置 SIMD 调用解析为 `SimdOp`，两端共用签名、立即数和运行时操作数约定；其他表达式仍分别消费检查结果。`wang ir` 是语句级类型 CFG，不能当成可重新执行的序列化格式。
+- 现状：源码 → AST → CheckedProject。检查器生成 `Compute` 与 `SimdOp`。两端共用操作数绑定、短路条件、整数宽度和 SIMD 立即数。整数常量折叠与 VM 共用运算；普通调用、分支、作用域与清理仍分端处理。`wang ir` 是语句级类型 CFG，不能当成可重新执行的序列化格式。
 - 目标：以具体类型特化环境构造 Typed IR，显式表达存储、复制/移动、借用、调用、清理和异常边；分析、VM、Cranelift 共用。不做自研通用机器码优化器。现有 PE 链接器限既定平台，新增平台优先工具链。
 - 数据：库优先实现 [SoA](soa.md)、AoS/AoSoA、位集、环形缓冲、内存池；ECS 留给引擎。NoAlloc 等合同的精确范围见 [效应检查](effects.md)。对性能目标必须附真实工作负载与基线，禁止由向量宽度推算提速。
 - 并发：状态按创建→运行→完成/失败/取消请求→清理→可观察终态演进。取消是请求，不是强杀。等待应见到子任务已发布写入；进程正常退出时等待本程序派生的任务。不保证永不返回任务自动结束。
@@ -72,4 +72,4 @@ wang ir examples/value_layout.wang --json
 wang capabilities --json
 ```
 
-查询只解析检查，不执行用户入口。成功和项目诊断都以单份 JSON 写 stdout，失败退出非零；命令行拼写错误仍由参数解析器处理。`check --json` 针对单一项目，与 `--all` 和 `--error-format` 互斥；原 `--error-format json` 仍走 stderr 逐行诊断。四个项目查询接受 `--profile`。源范围是 UTF-8 字节偏移，左闭右开；CFG 后继为块数组索引，分支顺序为真、假。模块 ID 和表达式编号只在当前检查图内有意义。`inputs[].opcode` 仅标识直接解析为 SIMD 指令的操作数（例如 `simd.add`），不展开嵌套表达式；普通调用省略此字段。
+查询只解析检查，不执行用户入口。成功和项目诊断都以单份 JSON 写 stdout，失败退出非零；命令行拼写错误仍由参数解析器处理。`check --json` 针对单一项目，与 `--all` 和 `--error-format` 互斥；原 `--error-format json` 仍走 stderr 逐行诊断。四个项目查询接受 `--profile`。源范围是 UTF-8 字节偏移，左闭右开；CFG 后继为块数组索引，分支顺序为真、假。模块 ID 和表达式编号只在当前检查图内有意义。`inputs[].opcode` 标识直接操作（如 `simd.add`、`and.short`、`await.sync`）。`const.integer` 的 `constant` 为十进制字符串，保留 uint64 精度。这里不展开嵌套表达式；普通调用省略此字段。

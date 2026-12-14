@@ -1,7 +1,8 @@
 //! Executable operations shared by the VM and native lowering. The statement
 //! graph in `flow` is a read-only projection, not an execution format.
-use crate::ast::{Expr, ExprKind};
-use crate::types::{IntTy, Type};
+use crate::ast::{AssignOp, BinOp, Expr, ExprKind, UnOp};
+use crate::checker::Res;
+use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,8 +61,13 @@ impl SimdOp {
         match self {
             Self::Load => SimdEffect::ReadBytes,
             Self::Store => SimdEffect::WriteBytes,
-            Self::Int32x4 | Self::Add | Self::Sub | Self::Mul
-            | Self::Lane(_) | Self::SizeOf | Self::AlignOf => SimdEffect::Value,
+            Self::Int32x4
+            | Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Lane(_)
+            | Self::SizeOf
+            | Self::AlignOf => SimdEffect::Value,
         }
     }
 
@@ -91,9 +97,18 @@ impl SimdOp {
             return Ok(None);
         }
         let op = [
-            Self::Int32x4, Self::Add, Self::Sub, Self::Mul, Self::Lane(0),
-            Self::SizeOf, Self::AlignOf, Self::Load, Self::Store,
-        ].into_iter().find(|op| op.name() == name);
+            Self::Int32x4,
+            Self::Add,
+            Self::Sub,
+            Self::Mul,
+            Self::Lane(0),
+            Self::SizeOf,
+            Self::AlignOf,
+            Self::Load,
+            Self::Store,
+        ]
+        .into_iter()
+        .find(|op| op.name() == name);
         // Arity errors use the common signature diagnostics in the checker.
         if let (Some(Self::Lane(_)), Some(index)) = (op, args.get(1)) {
             return match index.kind {
@@ -109,6 +124,178 @@ impl SimdOp {
         match (self, args) {
             (Self::Lane(_), [_, _]) => &args[..1],
             _ => args,
+        }
+    }
+}
+
+/// The computation width is captured *before* an enclosing numeric promotion.
+/// Bits are carried as i64 on both paths, even when interpreted as unsigned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Integer {
+    Signed(IntTy),
+    Unsigned(UIntTy),
+}
+
+impl Integer {
+    pub fn of(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Int(i) => Some(Self::Signed(*i)),
+            Type::UInt(u) => Some(Self::Unsigned(*u)),
+            _ => None,
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::Signed(i) => i.bits(),
+            Self::Unsigned(u) => u.bits(),
+        }
+    }
+
+    pub fn ty(self) -> Type {
+        match self {
+            Self::Signed(i) => Type::Int(i),
+            Self::Unsigned(u) => Type::UInt(u),
+        }
+    }
+
+    pub fn wrap(self, value: i64) -> i64 {
+        match self {
+            Self::Signed(i) => i.wrap(value),
+            Self::Unsigned(u) => u.wrap(value as u64) as i64,
+        }
+    }
+
+    /// The VM and constant folder deliberately share the fallible operation.
+    pub fn arithmetic(self, op: BinOp, a: i64, b: i64) -> Result<i64, &'static str> {
+        use BinOp::*;
+        let bits = match op {
+            Add => a.wrapping_add(b),
+            Sub => a.wrapping_sub(b),
+            Mul => a.wrapping_mul(b),
+            Div | Mod if b == 0 => return Err("division by zero"),
+            Div if matches!(self, Self::Unsigned(_)) => ((a as u64) / (b as u64)) as i64,
+            Mod if matches!(self, Self::Unsigned(_)) => ((a as u64) % (b as u64)) as i64,
+            Div => a.wrapping_div(b),
+            Mod => a.wrapping_rem(b),
+            _ => return Err("invalid integer operation"),
+        };
+        Ok(self.wrap(bits))
+    }
+}
+
+pub fn compound(op: AssignOp) -> Option<BinOp> {
+    Some(match op {
+        AssignOp::Set => return None,
+        AssignOp::Add => BinOp::Add,
+        AssignOp::Sub => BinOp::Sub,
+        AssignOp::Mul => BinOp::Mul,
+        AssignOp::Div => BinOp::Div,
+        AssignOp::Mod => BinOp::Mod,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compute {
+    pub code: Code,
+    pub integer: Option<Integer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    Constant(i64),
+    Unary(UnOp),
+    Binary(BinOp),
+    /// If the first value equals this flag, return it and skip the second.
+    StopOn(bool),
+    Cast,
+    AwaitSync,
+}
+
+/// Borrow the checked operand trees, without cloning them into a second AST.
+/// Only this projection interprets the source shape; the operation is fixed.
+pub enum Inputs<'a> {
+    Constant(i64),
+    Unary(UnOp, &'a Expr),
+    Binary(BinOp, &'a Expr, &'a Expr),
+    StopOn(bool, &'a Expr, &'a Expr),
+    Cast(&'a Expr),
+    AwaitSync(&'a Expr),
+}
+
+impl Compute {
+    pub(crate) fn lower(expr: &Expr, ty: &Type, resolutions: &[Res]) -> Option<Self> {
+        let integer = Integer::of(ty);
+        let constant = |e: &Expr| match &e.kind {
+            ExprKind::Int(n) => Some(*n),
+            _ => match resolutions.get(e.id as usize) {
+                Some(Res::Compute {
+                    op:
+                        Compute {
+                            code: Code::Constant(bits),
+                            ..
+                        },
+                }) => Some(*bits),
+                _ => None,
+            },
+        };
+        let code = match &expr.kind {
+            ExprKind::Unary { op, .. } => Code::Unary(*op),
+            ExprKind::Await(_) => Code::AwaitSync,
+            ExprKind::Cast { .. } => Code::Cast,
+            ExprKind::Binary { op: BinOp::And, .. } => Code::StopOn(false),
+            ExprKind::Binary { op: BinOp::Or, .. } => Code::StopOn(true),
+            ExprKind::Binary { op, left, right } => {
+                let folded =
+                    integer.and_then(|i| i.arithmetic(*op, constant(left)?, constant(right)?).ok());
+                folded.map_or(Code::Binary(*op), Code::Constant)
+            }
+            _ => return None,
+        };
+        Some(Self { code, integer })
+    }
+
+    pub fn bind(self, expr: &Expr) -> Result<Inputs<'_>, &'static str> {
+        Ok(match (self.code, &expr.kind) {
+            (Code::Constant(bits), ExprKind::Binary { .. }) => Inputs::Constant(bits),
+            (Code::Unary(op), ExprKind::Unary { expr, .. }) => Inputs::Unary(op, expr),
+            (Code::Binary(op), ExprKind::Binary { left, right, .. }) => {
+                Inputs::Binary(op, left, right)
+            }
+            (Code::StopOn(stop), ExprKind::Binary { left, right, .. }) => {
+                Inputs::StopOn(stop, left, right)
+            }
+            (Code::Cast, ExprKind::Cast { expr, .. }) => Inputs::Cast(expr),
+            (Code::AwaitSync, ExprKind::Await(inner)) => Inputs::AwaitSync(inner),
+            _ => return Err("invalid checked instruction operands"),
+        })
+    }
+
+    pub fn opcode(self) -> &'static str {
+        use BinOp::*;
+        match self.code {
+            Code::Constant(_) => "const.integer",
+            Code::Unary(UnOp::Not) => "not",
+            Code::Unary(UnOp::Neg) => "neg",
+            Code::StopOn(false) => "and.short",
+            Code::StopOn(true) => "or.short",
+            Code::Cast => "cast",
+            Code::AwaitSync => "await.sync",
+            Code::Binary(op) => match op {
+                Add => "add",
+                Sub => "sub",
+                Mul => "mul",
+                Div => "div",
+                Mod => "rem",
+                Eq => "eq",
+                Ne => "ne",
+                Lt => "lt",
+                Le => "le",
+                Gt => "gt",
+                Ge => "ge",
+                And => "and",
+                Or => "or",
+            },
         }
     }
 }
