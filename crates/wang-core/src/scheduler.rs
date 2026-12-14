@@ -826,6 +826,101 @@ mod resume_tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_unit_eight_ready_epochs_fill_all_spills_and_drain_the_discarded_call() {
+        use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome, TaskSlot};
+        struct Observer {
+            scheduler: Arc<Scheduler>,
+            replay: bool,
+            held: Option<mpsc::Sender<()>>,
+            observed: Option<(i64, std::sync::Weak<TaskSlot>)>,
+        }
+        impl crate::Host for Observer {
+            fn print(&mut self, text: &str) {
+                let pool = &self.scheduler;
+                if text == "joined\n" {
+                    self.held = Some(hold_worker(pool, None));
+                    return;
+                }
+                assert_eq!(text, "discarded\n");
+                let mut held = self.held.take().unwrap();
+                for (index, used) in [0, 3, 5, 7, 9, 10, 11, 12].into_iter().enumerate() {
+                    let mut wake = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                    let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed))) =
+                        &mut wake else { panic!("missing ready Unit delivery"); };
+                    assert_eq!(frame.pc.number(), index + 1);
+                    let [Some(target), None, None, None] = &frame.targets else { panic!("wrong targets"); };
+                    let pin = Arc::downgrade(target);
+                    let (id, original) = self.observed.get_or_insert_with(|| (frame.id, pin.clone()));
+                    assert_eq!(frame.id, *id);
+                    assert!(original.ptr_eq(&pin));
+                    assert_eq!(probe_task_registry(pool.identity()), (1, 1, 0, 0));
+                    assert_eq!(pool.state.pending.load(Ordering::SeqCst), 1);
+                    assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+                    assert!(pool.rx.lock().unwrap().try_recv().is_err());
+                    assert_eq!(frame.spills.len(), 12);
+                    for (slot, value) in frame.spills.iter().enumerate() {
+                        if slot >= used {
+                            assert!(value.is_none());
+                        } else {
+                            let n = match slot { 1 => 3, 2 => 5, 4 => 7, 6 => 11, 8 => 13, _ => 0 };
+                            assert!(match value {
+                                Some(SendValue::Bool(true)) => n == 0,
+                                Some(SendValue::Int(v)) => n != 0 && *v == n,
+                                _ => false,
+                            }, "invalid spill {slot} at PC{}", index + 1);
+                        }
+                    }
+                    // PC7 cannot import the twelve values committed for PC8.
+                    if self.replay && index == 7 {
+                        frame.pc = frame.program.continuation("m0::maximum").unwrap().sites[6].pc;
+                    }
+                    pool.enqueue(wake);
+                    if index < 7 { held = hold_worker(pool, Some(held)); }
+                }
+                // Leave the final ready frame to the ordinary main exit drain.
+                held.send(()).unwrap();
+            }
+            fn eprint(&mut self, text: &str) { panic!("{text}"); }
+            fn now_ms(&mut self) -> i64 { 0 }
+        }
+
+        // Bracket only the discarded call. Keep the actual worker, the
+        // upstream Join and the host's normal blocking exit path unchanged.
+        let source = include_str!("../tests/support/typed_unit_sequence_limit.wang.txt")
+            .replace("maximum(upstream);", r#"Io.Println("joined"); maximum(upstream); Io.Println("discarded");"#);
+        let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+        for replay in [false, true] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(Observer {
+                scheduler: scheduler.clone(), replay, held: None, observed: None,
+            });
+            vm.attach_scheduler(scheduler.clone());
+            vm.load(project.clone(), false).unwrap();
+            assert_eq!(vm.run().unwrap(), 0);
+            let (id, pin) = vm.host().observed.take().unwrap();
+            assert_eq!(probe_resume(id), (0, false, replay));
+            assert_eq!(probe_task_registry(scheduler.identity()), (0, 2, 0, 0));
+            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(pin.strong_count(), 1); // registry only
+        }
+
+        // A forged ninth site cannot be admitted even with a valid prefix.
+        let mut stale = (*project).clone();
+        let sites = &mut stale.resumable_tasks.get_mut("m0::maximum").unwrap().sites;
+        sites.push(sites[7].clone());
+        let scheduler = Scheduler::new(1, Arc::default());
+        let mut vm = Vm::new(crate::host::BufferHost::default());
+        vm.attach_scheduler(scheduler.clone());
+        vm.load(Arc::new(stale), false).unwrap();
+        assert!(vm.run().unwrap_err().iter().any(|e| e.message.contains("invalid checked async start")));
+        assert_eq!(probe_task_registry(scheduler.identity()), (0, 1, 0, 0));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
     fn p01_unit_driver_owns_all_three_epochs_including_a_repeated_target() {
         use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
         use crate::Value;
