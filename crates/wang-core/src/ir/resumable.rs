@@ -248,6 +248,8 @@ pub struct ResumeLoop {
 /// The private descriptor for the one locally produced deadline. Old plans
 /// never set this bit and keep their existing capture selectors and edges.
 pub const RESUME_PRODUCED_DEADLINE: i64 = 1 << 38;
+/// A checked local int32 child, never a captured Task or timer selector.
+pub const RESUME_PRODUCED_I32: i64 = 1 << 39;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeadlineStart {
@@ -279,6 +281,7 @@ pub struct ContinuationPlan {
     pub spills: Vec<Spill>,
     pub counted_loop: Option<ResumeLoop>,
     pub deadline_start: Option<DeadlineStart>,
+    pub child_start: Option<super::ChildStart>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -298,7 +301,7 @@ impl ContinuationPlan {
     }
 
     pub(crate) fn select_task_slot(&self, pc: ResumePc, budget: i64) -> Option<usize> {
-        if self.deadline_start.is_some() { return None; }
+        if self.deadline_start.is_some() || self.child_start.is_some() { return None; }
         let site = self.site(pc)?;
         let Some(alternate) = site.alternate_task else {
             return Some(site.task_slot);
@@ -330,9 +333,11 @@ impl ContinuationPlan {
     /// Bits 0..16 select captured targets; then four authentication bits,
     /// four trip-bound bits, four alternate-PC bits, two alternate-slot bits
     /// and eight alternate-iteration bits. Zero schedule retains the existing
-    /// parity descriptor. Bit 38 by itself selects a produced deadline; higher bits are reserved.
+    /// parity descriptor. Bit 38 alone selects a produced deadline, bit 39
+    /// alone a produced int32 child. Higher bits are reserved.
     pub fn packed_targets(&self) -> i64 {
         if self.deadline_start.is_some() { return RESUME_PRODUCED_DEADLINE; }
+        if self.child_start.is_some() { return RESUME_PRODUCED_I32; }
         let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
             bits | (i64::from(*kind == ResumeSlot::Task) << slot)
         });
@@ -526,6 +531,25 @@ impl ContinuationPlan {
             spills,
             counted_loop,
             deadline_start: None,
+            child_start: None,
+        })
+    }
+
+    pub(crate) fn for_typed_child(
+        child: super::ChildStart,
+        slots: Vec<ResumeSlot>,
+        wait: &Expr,
+        end: usize,
+    ) -> Result<Self, String> {
+        let mut sites = Vec::new();
+        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, 1..end, 0, None)?;
+        Ok(Self {
+            sites,
+            slots,
+            spills: Vec::new(),
+            counted_loop: None,
+            deadline_start: None,
+            child_start: Some(child),
         })
     }
 
@@ -586,6 +610,7 @@ impl ContinuationPlan {
             slots: slots.to_vec(),
             spills: Vec::new(),
             counted_loop: None,
+            child_start: None,
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }

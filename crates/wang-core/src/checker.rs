@@ -1,5 +1,6 @@
 mod extensions;
 mod initialization;
+mod typed_async;
 mod initialization_order;
 mod inline_array;
 mod packed_local;
@@ -486,6 +487,7 @@ impl CheckedTaskLeafLink {
 pub struct CheckedProject {
     pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     checked_task_leaf_sites: std::collections::BTreeMap<ExprId, (String, CheckedTaskLeafLink)>,
+    async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -633,6 +635,8 @@ pub(crate) fn check_with_watch_bodies(
         deferred_async_deadlines: Vec::new(),
         checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
+        async_entry: false,
+        async_starts: Default::default(),
         generic_params: std::collections::HashSet::new(),
         scalar_specialization: Default::default(),
         class_specialization: Default::default(),
@@ -713,6 +717,9 @@ pub(crate) fn check_with_watch_bodies(
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
     }
+    if crate::ir::TYPED_ASYNC_ENABLED {
+        typed_async::check(&mut project)?;
+    }
     let mut checked_leaves = HashMap::new();
     for (site, key, link) in checked_task_leaf_candidates {
         let proved = *checked_leaves.entry(key.clone()).or_insert_with(|| {
@@ -748,6 +755,7 @@ enum ExprContext {
     Value,
     // Let LaunchResumable issue its own unit-only target diagnostic.
     ResumableTarget,
+    AsyncBinding,
     FixedFieldReceiver,
     Float64OperandHint,
 }
@@ -781,6 +789,8 @@ struct Checker {
     deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
+    async_entry: bool,
+    async_starts: std::collections::BTreeMap<ExprId, crate::ir::AsyncStart>,
     generic_params: std::collections::HashSet<String>,
     scalar_specialization: specialization::ScalarSpecialization,
     class_specialization: generic_class::ClassSpecialization,
@@ -1652,6 +1662,7 @@ impl Checker {
         let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
+        self.async_entry = plain_free && f.module == self.entry && f.name == "main";
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
         self.packed_declared = false;
@@ -1767,6 +1778,7 @@ impl Checker {
         CheckedProject {
             fallible_task_functions: std::collections::BTreeSet::new(),
             checked_task_leaf_sites: std::collections::BTreeMap::new(),
+            async_starts: std::mem::take(&mut self.async_starts),
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,
@@ -2109,6 +2121,8 @@ impl Checker {
                 }
                 let inferred = if let Some(args) = self.result_try_args(init) {
                     self.check_result_try(init, args, declared.as_ref())
+                } else if crate::ir::TYPED_ASYNC_ENABLED && !*mutable && declared.is_none() {
+                    self.check_expr_context(init, None, ExprContext::AsyncBinding)
                 } else {
                     self.check_expr(init, declared.as_ref())
                 };
@@ -2484,8 +2498,12 @@ impl Checker {
     }
 
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
-        let actual = self.check_expr_inner(e, expected, context);
+        let mut actual = self.check_expr_inner(e, expected, context);
+        if crate::ir::TYPED_ASYNC_ENABLED && matches!(&e.kind, ExprKind::Call { .. }) {
+            actual = self.project_async_start(e, context, actual);
+        }
         if actual.contains_payload_enum()
+            && !typed_async::is_outcome(&actual)
             && (self.in_global_init || !self.payload_function || !matches!(actual, Type::PayloadEnum(_)))
         {
             self.set_type(e.id, Type::Error);
@@ -2666,6 +2684,9 @@ impl Checker {
                             "named payload enum functions cannot be used as callable values");
                     }
                     if context != ExprContext::ResumableTarget {
+                        if crate::ir::TYPED_ASYNC_ENABLED && f.is_async {
+                            return self.reject_async(e.span, "an async worker cannot be aliased or passed to a status-only launcher");
+                        }
                         if let Some(AsyncResult::Value(result)) = AsyncResult::of(&f) {
                             self.error_code(module, e.span, "E_ASYNC_RESULT_ERASURE",
                                 format!("async function `{name}` returning `{result}` requires a direct call, not a function value"));
@@ -2708,6 +2729,10 @@ impl Checker {
                     );
                 }
                 let ty = self.check_expr(inner, expected);
+                if crate::ir::TYPED_ASYNC_ENABLED && ty == Type::Task {
+                    // Admission requires the exact immediately preceding child binding.
+                    return Type::PayloadEnum(crate::ir::TaskOutcomeCase::KEY.into());
+                }
                 if ty == Type::Void {
                     self.error(module, inner.span, "cannot await a `void` expression");
                 }
