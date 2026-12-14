@@ -2225,6 +2225,36 @@ int64_t wang_str_lower(int64_t h) {
     return (int64_t)(intptr_t)r;
 }
 
+/* Unicode 17.0 White_Space, matching Rust str::trim. This deliberately
+ * does not change the byte-oriented classifier used by number parsers. */
+static int t_trim_space_width(const char *text, int64_t size) {
+    if (size <= 0) return 0;
+    const unsigned char *b = (const unsigned char *)text;
+    unsigned int cp;
+    int width;
+    if (b[0] < 0x80) {
+        width = 1;
+        cp = b[0];
+    } else if (b[0] == 0xc2 && size >= 2 && (b[1] & 0xc0) == 0x80) {
+        width = 2;
+        cp = ((b[0] & 0x1fU) << 6) | (b[1] & 0x3fU);
+    } else if (b[0] >= 0xe0 && b[0] <= 0xef && size >= 3 &&
+               (b[1] & 0xc0) == 0x80 && (b[2] & 0xc0) == 0x80) {
+        width = 3;
+        cp = ((b[0] & 0x0fU) << 12) | ((b[1] & 0x3fU) << 6) | (b[2] & 0x3fU);
+        if (cp < 0x800) return 0;
+    } else {
+        return 0;
+    }
+    if ((cp >= 0x0009 && cp <= 0x000d) || cp == 0x0020 || cp == 0x0085 ||
+        cp == 0x00a0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+        cp == 0x2028 || cp == 0x2029 || cp == 0x202f || cp == 0x205f ||
+        cp == 0x3000) {
+        return width;
+    }
+    return 0;
+}
+
 int64_t wang_str_trim(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
     if (s == 0) {
@@ -2232,11 +2262,21 @@ int64_t wang_str_trim(int64_t h) {
     }
     int64_t l = 0;
     int64_t r = (int64_t)s->len;
-    while (l < r && t_is_space(s->data[l])) {
-        ++l;
+    int width;
+    while ((width = t_trim_space_width(s->data + l, r - l)) != 0) {
+        l += width;
     }
-    while (r > l && t_is_space(s->data[r - 1])) {
-        --r;
+    while (r > l) {
+        int64_t start = r - 1;
+        /* All White_Space scalars fit in three bytes. A four-byte
+         * scalar or an incomplete sequence cannot match the suffix. */
+        while (start > l && r - start < 3 &&
+               ((unsigned char)s->data[start] & 0xc0) == 0x80) {
+            --start;
+        }
+        width = t_trim_space_width(s->data + start, r - start);
+        if (width == 0 || width != r - start) break;
+        r = start;
     }
     return (int64_t)(intptr_t)t_wstr_new(s->data + l, r - l);
 }

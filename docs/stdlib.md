@@ -605,7 +605,7 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 | `EndsWith` | `needle: string` | `bool` | 是否后缀匹配 |
 | `Substr` | `start: int32`, `len: int32` | `string` | 负数或起点超过字符数时报错；长度超过剩余字符数时截到末尾 |
 | `Split` | `sep: string` | `[string]` | 分隔为数组；空分隔符逐字符拆分 |
-| `Trim` | — | `string` | 去除首尾空白 |
+| `Trim` | — | `string` | 去除首尾 [Unicode 17.0 White_Space](https://www.unicode.org/Public/17.0.0/ucd/PropList.txt)；保留内部空白、嵌入 NUL 和非空白边界字符，如 U+200B、U+FEFF |
 | `ToUpper` | — | `string` | 转大写 |
 | `ToLower` | — | `string` | 转小写 |
 | `ToInt` | — | `int32` | 解析为 int32 |

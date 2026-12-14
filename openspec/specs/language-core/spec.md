@@ -372,3 +372,12 @@ Integer source magnitudes up to uint64::MAX MUST be decoded losslessly. A positi
 
 - **WHEN** an integer exceeds uint64::MAX, or a high positive magnitude lacks uint64 context
 - **THEN** checking reports an integer range diagnostic at the source instead of inferring uint64 or truncating the value.
+
+### Requirement: String Trim uses Unicode White_Space across backends
+
+VM and native String.Trim MUST remove only the leading and trailing Unicode 17.0 White_Space scalars, independent of locale. It MUST preserve all interior bytes and other boundary scalars, including NUL, zero-width space and U+FEFF. An empty or all-White_Space string MUST yield an empty string.
+
+#### Scenario: Trim Unicode boundaries without rewriting the payload
+
+- **WHEN** a string starts and ends with Unicode White_Space and contains combining scalars or embedded NUL
+- **THEN** VM and Cranelift trim the same boundaries and preserve the exact UTF-8 payload

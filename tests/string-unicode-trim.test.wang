@@ -1,0 +1,20 @@
+@test
+fn trim_uses_all_unicode_white_space_scalars() {
+    let all = "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+    AssertEq(all.Len(), 25);
+    AssertEq(all.Trim(), "");
+    let text = "(\u{202F}中\u{00A0}🌱)";
+    AssertEq((all + text + all).Trim(), text);
+}
+
+@test
+fn trim_preserves_nul_and_neighbors_without_normalization() {
+    let kept = "\u{0008}\u{000E}\u{180E}\u{200B}\u{2060}\u{FEFF}\0e\u{0301}🌱";
+    let source = "\u{1680}" + kept + "\u{3000}";
+    let once = source.Trim();
+    AssertEq(once, kept);
+    AssertEq(once.Trim(), kept);
+    AssertEq(once.AsBytes().Len(), kept.AsBytes().Len());
+    AssertEq("\u{00A0}\0\u{3000}".Trim().Len(), 1);
+    AssertEq("".Trim(), "");
+}
