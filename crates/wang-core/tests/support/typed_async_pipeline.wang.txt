@@ -1,0 +1,29 @@
+async fn ratio(divisor: int32) -> int32 {
+    return 84 / divisor;
+}
+
+async fn measure(seed: int32, out: Channel<int32>) {
+    let twice: int32 = seed * 2;
+    let divisor: int32 = twice - 2;
+    let request = ratio(divisor);
+    let delivered = await request;
+    let reading: int32 = match (delivered) {
+        TaskOutcome.Ready(value) => value,
+        TaskOutcome.Cancelled() => -1,
+        TaskOutcome.Failed() => -2
+    };
+    let adjusted: int32 = reading + 1;
+    if adjusted > 0 {
+        out.TrySend(adjusted);
+    } else {
+        out.TrySend(reading);
+    }
+}
+
+fn main() {
+    let out: Channel<int32> = Channel.Create(2);
+    let job = measure(4, out);
+    Assert(job.Join());
+    AssertEq(out.Len(), 1);
+    Io.Println(out.Receive());
+}
