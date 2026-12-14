@@ -1610,12 +1610,22 @@ pub fn call_builtin<H: Host>(
         "Math.Min" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
-            Ok(Value::Float(a.min(b)))
+            // Rust does not fix which equal zero min/max returns. For zero
+            // pairs only the sign differs: OR picks -0, AND picks +0.
+            Ok(Value::Float(if a == 0.0 && b == 0.0 {
+                f64::from_bits(a.to_bits() | b.to_bits())
+            } else {
+                a.min(b)
+            }))
         }
         "Math.Max" => {
             let a = as_f64(&arg(&args, 0, module, span)?, module, span)?;
             let b = as_f64(&arg(&args, 1, module, span)?, module, span)?;
-            Ok(Value::Float(a.max(b)))
+            Ok(Value::Float(if a == 0.0 && b == 0.0 {
+                f64::from_bits(a.to_bits() & b.to_bits())
+            } else {
+                a.max(b)
+            }))
         }
         "Math.Iabs" => Ok(Value::Int(
             as_i64(&arg(&args, 0, module, span)?, module, span)?.wrapping_abs(),

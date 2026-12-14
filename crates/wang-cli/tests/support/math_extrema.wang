@@ -1,0 +1,54 @@
+// Include both raw NaN spellings at the public conversion boundary. They
+// become numeric NaNs here; retaining the original payload is not required.
+fn sample(index: int32) -> float64 {
+    if (index == 0) { return Math.Float64FromBits(0); }
+    if (index == 1) { return Math.Float64FromBits(0x8000_0000_0000_0000); }
+    if (index == 2) { return Math.Float64FromBits(1); }
+    if (index == 3) { return Math.Float64FromBits(0x8000_0000_0000_0001); }
+    if (index == 4) { return Math.Float64FromBits(0x000f_ffff_ffff_ffff); }
+    if (index == 5) { return Math.Float64FromBits(0x800f_ffff_ffff_ffff); }
+    if (index == 6) { return Math.Float64FromBits(0x0010_0000_0000_0000); }
+    if (index == 7) { return Math.Float64FromBits(0x8010_0000_0000_0000); }
+    if (index == 8) { return 12.0; }
+    if (index == 9) { return -3.0; }
+    if (index == 10) { return Math.Float64FromBits(0x7fef_ffff_ffff_ffff); }
+    if (index == 11) { return Math.Float64FromBits(0xffef_ffff_ffff_ffff); }
+    if (index == 12) { return Math.Float64FromBits(0x7ff0_0000_0000_0000); }
+    if (index == 13) { return Math.Float64FromBits(0xfff0_0000_0000_0000); }
+    if (index == 14) { return Math.Float64FromBits(0x7ff8_0000_0000_0000); }
+    return Math.Float64FromBits(0xfff8_0000_0000_0042);
+}
+
+fn report(low: float64, high: float64) {
+    Io.Println(Math.Float64ToBits(low));
+    Io.Println(Math.Float64ToBits(high));
+}
+
+// Accumulate bounds across a missing first sample and a missing last one.
+fn range_of(a: float64, b: float64, c: float64, d: float64) {
+    var low = a;
+    var high = a;
+    low = Math.Min(low, b);
+    high = Math.Max(high, b);
+    low = Math.Min(low, c);
+    high = Math.Max(high, c);
+    low = Math.Min(low, d);
+    high = Math.Max(high, d);
+    report(low, high);
+}
+
+fn main() {
+    var i: int32 = 0;
+    while (i < 16) {
+        let left = sample(i);
+        var j: int32 = 0;
+        while (j < 16) {
+            let right = sample(j);
+            report(Math.Min(left, right), Math.Max(left, right));
+            j += 1;
+        }
+        i += 1;
+    }
+    range_of(sample(14), 12.0, -3.0, sample(15));
+    range_of(sample(15), sample(0), sample(1), sample(14));
+}
