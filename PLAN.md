@@ -78,6 +78,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 1133eba](https://github.com/neko233-com/wang/commit/1133ebae50ce85e7c3c297d0a1bb2dcd845dfe3b) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET、紧密值数组行替换与 Task 参数通过。 |
 | [Windows 稳定批次 a811c02](https://github.com/neko233-com/wang/commit/a811c02e970ccd1f6c52a0413fa7d60b023605e4) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET 与嵌套导入源码诊断通过。 |
 | [Windows 稳定批次 e028ccb](https://github.com/neko233-com/wang/commit/e028ccb3d2d1f26523453f0c3330c6cc037c5d62) | NEKO233 x64：VM／默认 PE 按身份各 56,386，四个预期跳过、0 失败／不支持；真实 C／.NET 与泛型比较、Round 专项通过。 |
+| [Windows 稳定批次 b365033](https://github.com/neko233-com/wang/commit/b365033eb43a5727ca3cc0ac626a87142ec98741) | NEKO233 x64：VM／默认 PE 按身份各 56,386，四个预期跳过、0 失败／不支持；真实 C／.NET、CLI 内容监听与受检普通 Task 叶函数通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -176,6 +177,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S74** [Math.Round 的原始半值比较](openspec/changes/round-original-binary64-fraction/tasks.md)：比较原始小数部分，避免先加半值造成错进位；保留负零、不误改已为整数的大数。源码、归档与 Win64 PE 按位核对；不改其它 Math 或浮点提升规则。
 - [x] **S75** [CLI 归档监听按内容识别](openspec/changes/archive-watch-content-identity/verification.md)：Windows 上仅变更时间戳不会重启；修改同大小同时间戳的归档可生效，不兼容候选保留原状态，恢复可更新。只涉及 CLI 归档监听，不改变宿主／移动接口或保证总体热更开销。
 - [x] **S76** [受检普通 Task 叶函数失败](openspec/changes/recover-checked-ordinary-task-leaves/verification.md)：特定无捕获调用在 Windows VM／默认 PE 先清理已初始化 Arc 再公布 Failed；未关联的父任务仍可完成。普通未获证明调用仍走原路径，未统一所有 Task 错误，未开放公开 ABI 或回收。
+- [x] **S77** [原生玩家按归档内容热换](openspec/changes/native-player-archive-content-identity/verification.md)：实际默认 Win64 玩家不因只改时间戳重启，相同时间戳和大小的新包能接管，不兼容包保留旧会话。仍保留 NativePlugin 校验、一次性入口和原 ABI；未验移动端。
+- [x] **S78** [寄存器标量 match](openspec/changes/execute-checked-register-match/verification.md)：有限的整数／布尔、末尾无守卫通配和已受检的守卫共用 MatchPlan。主体只求值一次，未选分支不执行，错误不重跑；测试中源码和归档各有 16 次寄存器调用，输出与实际默认 PE 一致。未扩展任意模式或公开字节码。
 
 ## 4. 语言先行的执行路线与开发约束
 
