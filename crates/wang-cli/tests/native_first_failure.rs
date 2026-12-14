@@ -108,6 +108,58 @@ fn failed_suite(dir: &Path, source: &str) -> (Output, Output) {
 }
 
 #[test]
+fn native_result_boundary_preserves_output_and_reports_success_and_failure() {
+    let dir = Scratch(support::exclusive_temp_dir("native-result-boundary"));
+    let (vm, native) = failed_suite(
+        &dir.0,
+        r#"
+@test fn a_partial() { Io.Print("step "); Io.Print(1); }
+@test fn b_lines() { Io.Println("line"); Io.Println(""); }
+@test fn c_failure() { Io.Print("unfinished"); Panic("intentional case failure"); }
+@test fn d_recovery() {}
+"#,
+    );
+    let report = String::from_utf8(native.stdout).unwrap();
+    let expected = concat!(
+        "step 1\ntest a_partial ... ok\n",
+        "line\n\ntest b_lines ... ok\n",
+        "unfinished\ntest c_failure ... FAILED\n",
+        "test d_recovery ... ok\n",
+        "native: 3 passed, 1 failed, 0 unsupported, 1 file(s)\n",
+    );
+    assert!(report.ends_with(expected), "{report:?}");
+    assert!(!report.contains('\x1e'));
+    assert!(String::from_utf8_lossy(&native.stderr).contains("intentional case failure"));
+    assert!(String::from_utf8_lossy(&vm.stdout).contains("3 passed, 0 skipped, 1 failed, 4 total"));
+
+    // With just the unterminated pass, the CLI must agree with the native
+    // image's zero exit status, including when output is suppressed.
+    let ok = fixture_process::run(
+        Command::new(env!("CARGO_BIN_EXE_wang"))
+            .current_dir(&dir.0)
+            .env_remove("WANG_AOT_CC")
+            .env_remove("WANG_AOT_MEMSTATS")
+            .env("TMP", &dir.0)
+            .env("TEMP", &dir.0)
+            .args([
+                "test",
+                "cases.test.wang",
+                "a_partial",
+                "--native",
+                "--strict",
+                "-q",
+                "-j",
+                "1",
+            ]),
+    );
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(
+        ok.stdout,
+        b"native: 1 passed, 0 failed, 0 unsupported, 1 file(s)\n"
+    );
+}
+
+#[test]
 fn synchronous_cases_stop_at_the_first_cause_and_recover_in_one_native_file() {
     let dir = Scratch(support::exclusive_temp_dir("native-case-failure"));
     let (vm, native) = failed_suite(

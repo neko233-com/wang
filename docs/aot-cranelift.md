@@ -212,7 +212,7 @@ pub fn build_test_bin(
 产物与输出：
 
 - 每个文件一个原生 exe，排他创建临时目录 `<temp>/wang-native-tests/<pid>-<序号>/`，成功后清理，运行失败保留定位。不杀同名进程；
-- 二进制逐用例打印 `test <name> ... ok` 或 `test <name> ... FAILED`，失败诊断写到 stderr；
+- 测试二进制在每个 `test <name> ... ok` 或 `test <name> ... FAILED` 整行前写入私有分隔符（记录分隔符 `0x1e`、`wang-test/1`、换行），失败诊断写到 stderr。即使 `Io.Print` 未换行，结果也不会粘在用户输出末尾。CLI 仍按顺序与数量检查整行，兼容原有无分隔符的完整状态行；
 - 退出码：全部通过 0；有用例失败 1。
 
 断言与失败语义：
@@ -229,7 +229,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 - `X` / `Y`：二进制输出里的 `ok` / `FAILED` 用例数；进程退出码非零也计失败；
 - `Z`：仅统计 UnsupportedFeature 文件；`--strict` 下任何 unsupported 或零通过均非零退出。解析、链接、工具链失败均计真正失败；
-- `filter` 按用例名子串过滤；`-v` 透传被测程序 stdout。
+- `filter` 按用例名子串过滤。`-v` 或失败时 CLI 隐去测试分隔符，保留用户输出及空行；末尾无换行的文本仅在结果行前补一个换行。普通程序的 `Io.Print` 行为不变。
 
 已知限制（本轮切片）：
 
