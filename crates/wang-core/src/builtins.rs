@@ -278,12 +278,21 @@ pub(crate) struct TaskSlot {
     scheduler: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-enum TaskOutcome {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub(crate) enum TaskOutcome {
     #[default]
     Completed,
     Cancelled,
     Failed,
+}
+
+/// A rejected dependency is not a terminal result of the target. Keep that
+/// distinction (and failure versus cancellation) through the ready queue.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeJoin {
+    Terminal(TaskOutcome),
+    Cycle,
 }
 
 #[derive(Default)]
@@ -426,7 +435,7 @@ fn task_finish_with(id: i64, mut before_publish: impl FnMut(bool, &mut TaskState
         slot.finished.notify_all();
         #[cfg(not(target_arch = "wasm32"))]
         for waiter in waiters.into_values() {
-            waiter.resolve(Some(outcome == TaskOutcome::Completed));
+            waiter.resolve(Some(ResumeJoin::Terminal(outcome)));
         }
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
@@ -455,7 +464,7 @@ impl ResumeRegistration {
         frame
     }
 
-    fn resolve(&self, result: Option<bool>) {
+    fn resolve(&self, result: Option<ResumeJoin>) {
         if let Some(frame) = self.claim() {
             if let Some(result) = result {
                 frame.ready(result);
@@ -531,9 +540,9 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
         if slot.cancel.is_cancelled() {
             None
         } else if slot.cancel.includes(&target.cancel) {
-            Some(false) // existing Task.Join rejects self/ancestors without changing their state
+            Some(ResumeJoin::Cycle) // no registration or mutation of the ancestor
         } else if let Some(outcome) = state.terminal {
-            Some(outcome == TaskOutcome::Completed)
+            Some(ResumeJoin::Terminal(outcome))
         } else {
             state.waiters.insert(id, registration.clone());
             dormant.insert(id, registration.clone());

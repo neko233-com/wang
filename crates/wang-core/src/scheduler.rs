@@ -70,7 +70,7 @@ struct Job {
 #[derive(Clone, Copy)]
 enum ResumeDelivery {
     Start,
-    Ready(bool),
+    Ready(crate::builtins::ResumeJoin),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,7 +100,7 @@ pub(crate) struct ResumeJob {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
-    pub(crate) fn ready(self: Box<Self>, value: bool) {
+    pub(crate) fn ready(self: Box<Self>, value: crate::builtins::ResumeJoin) {
         self.enqueue(ResumeDelivery::Ready(value));
     }
 
@@ -749,6 +749,103 @@ mod resume_tests {
     use std::time::{Duration, Instant};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
+
+    // Inspect the actual queue while its sole worker is held, then put the
+    // exact item back. No production observation hook or timing race.
+    #[test]
+    fn p01_resume_outcome_survives_registration_and_scope_drain() {
+        use crate::builtins::{task_mark_failed, ResumeJoin, TaskOutcome};
+
+        let source = r#"
+            async fn worker(target: Task, expected: bool) {
+                let ready = await target.Join();
+                if ready != expected { Panic("wrong Join projection"); }
+            }
+            fn declare(target: Task, expected: bool) {
+                Task.LaunchResumable(worker, target, expected);
+            }
+            fn main() {}
+        "#;
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        for result in [
+            ResumeJoin::Terminal(TaskOutcome::Completed),
+            ResumeJoin::Terminal(TaskOutcome::Cancelled),
+            ResumeJoin::Terminal(TaskOutcome::Failed),
+            ResumeJoin::Cycle,
+        ] {
+            for already_ready in [false, true] {
+                let scheduler = Scheduler::new(1, Arc::default());
+                let new_task = |parent| create_task_state(None, parent, scheduler.identity());
+                let target = new_task(None).0;
+                let cycle = result == ResumeJoin::Cycle;
+                let (waiting, cancel) = new_task(cycle.then_some(target));
+                let object = task_object(target);
+                let slot = resume_target(&object, scheduler.identity(), 0, Span::default()).unwrap();
+                let expected = matches!(result, ResumeJoin::Terminal(TaskOutcome::Completed));
+                let captures = [
+                    Some(SendValue::from_value(&object).unwrap()),
+                    Some(SendValue::from_value(&crate::Value::Bool(expected)).unwrap()),
+                    None,
+                    None,
+                ];
+                let frame = scheduler.prepare_resume(
+                    project.clone(), 0, "worker".into(), captures,
+                    [Some(slot.clone()), None, None, None], waiting, cancel,
+                ).unwrap();
+
+                let (arrived, held) = mpsc::channel();
+                let (release, resume) = mpsc::channel();
+                scheduler.enqueue(Work::Probe(Box::new(move || {
+                    arrived.send(()).unwrap();
+                    resume.recv_timeout(TIMEOUT).unwrap();
+                })));
+                held.recv_timeout(TIMEOUT).unwrap();
+                let publish = || {
+                    if cycle {
+                        // This ancestor must remain incomplete until the
+                        // waiting child runs, even after its body returns.
+                        task_finish(target);
+                        assert_eq!(probe_scope(target), (1, true, false));
+                        return;
+                    }
+                    let child = new_task(Some(target)).0;
+                    task_finish(target);
+                    assert_eq!(probe_scope(target), (1, true, false));
+                    assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+                    if !expected {
+                        assert!(cancel_resume_probe(child));
+                    }
+                    if result == ResumeJoin::Terminal(TaskOutcome::Failed) {
+                        task_mark_failed(child); // failure outranks cancellation
+                    }
+                    task_finish(child);
+                    assert_eq!(probe_scope(target), (0, true, true));
+                };
+                if already_ready { publish(); }
+                register_resume(slot, waiting, frame);
+                if !already_ready {
+                    assert_eq!(probe_resume(target).0, usize::from(!cycle));
+                    publish();
+                }
+                let item = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                match &item {
+                    Work::Resumed(_, ResumeDelivery::Ready(delivery)) => assert_eq!(*delivery, result),
+                    _ => panic!("expected exactly one queued Join"),
+                }
+                assert_eq!(probe_resume(target).0, 0);
+                assert_eq!(probe_scope(waiting), (0, false, false));
+                assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+                scheduler.enqueue(item);
+                release.send(()).unwrap();
+                scheduler.wait();
+                assert_eq!(probe_resume(waiting), (0, false, false));
+                assert_eq!(probe_scope(waiting), (0, true, true));
+                assert_eq!(probe_scope(target), (0, true, true));
+                assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+                assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
