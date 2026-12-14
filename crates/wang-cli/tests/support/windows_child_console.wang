@@ -1,0 +1,11 @@
+import os;
+
+fn run_child(program: string, cwd: string) {
+    let result = os.exec(program, ["", "two words", "quote\"tail", "slash\\", "中文"], cwd);
+    Io.Println(Json.AsI64(Json.Get(result, "code")));
+    Io.Print("stdout[");
+    Io.Print(Json.AsString(Json.Get(result, "stdout")));
+    Io.Print("]stderr[");
+    Io.Print(Json.AsString(Json.Get(result, "stderr")));
+    Io.Println("]");
+}

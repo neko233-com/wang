@@ -169,6 +169,8 @@ fn main() {
 
 这个原生分支不支持直接执行 `.bat` / `.cmd`，拒绝内嵌 NUL 和过长命令行。每条输出流限制为 16 MiB；超限继续排空管道，最终显式返回 `-1`，不将截断数据当作成功。没有超时机制。子进程和 `Fs.Exists` 不受 `fs` 能力令牌约束，仅适合可信本地工具。此处不承诺其他平台或 Wasm 行为。
 
+Windows x64 的 [子进程回归](../crates/wang-cli/tests/windows_child_console.rs) 在 VM 和默认 Cranelift PE 中调用同一段 `os.exec`，启动仓库自带的 x64 控制台子程序。测试核对子程序没有可见控制台窗口（允许系统创建的后台控制台句柄）、标准输入为 NUL、输出和错误各有管道，以及参数、工作目录和非零退出码。它不是对桌面是否闪过窗口、Wang GUI 或 BlackEngine 启动的观察。
+
 ## 回归
 
 ```powershell
