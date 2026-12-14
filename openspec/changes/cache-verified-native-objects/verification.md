@@ -15,9 +15,12 @@
   dispatch build produces the same output as the VM.
 - `openspec validate --all --strict`: 174 pass.
 
-The AOT cache tests use private filesystem fixtures and a test-only
-authenticated protector, not a production CLI override. The Windows DPAPI
-guard is compiled and the actual running-image hash was verified read-only.
-A live DPAPI cold/warm CLI smoke needs an isolated Windows user profile;
-the owner's production cache and credentials were not changed. This is
-not a stable release gate or a cross-platform persistence claim.
+The Rust tests use private fixtures; a separate production CLI run on
+NEKO233 verified user-scoped DPAPI on source commit `49b9fea`. The dedicated
+cache path was initially absent. Four independent invocations observed
+cold code generation, a warm hit, real recompilation after corrupting one
+byte of the test's own protected receipt, and a recovered hit. All four
+rebuilt and ran fresh PE executables with identical COFF, binary and stdout
+bytes (`11` then `22`, exit 0). No existing user cache was overwritten.
+This is Windows x64 opt-in evidence, not a production release or a
+cross-platform persistence claim.
