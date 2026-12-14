@@ -1,11 +1,11 @@
 //! One checked, scope-local typed child. None of these keys are a persisted
 //! identity; the project is checked afresh when loading a source archive.
 use super::{
-    executable_body, Body, ContinuationPlan, Inputs, MatchPlan, PatternPlan, PayloadCase,
-    PayloadLane, ResumeEdge, ResumePc, ResumeRegion, ResumeSlot, Statement,
+    executable_body, Body, ContinuationPlan, Inputs, Instruction, MatchPlan, PatternPlan,
+    PayloadCase, PayloadLane, ResumeEdge, ResumeRegion, ResumeSlot, Statement, RESUME_SPILLS,
 };
 use crate::ast::{Expr, ExprId, ExprKind};
-use crate::checker::{CheckedProject, FnDef, Res};
+use crate::checker::{settle_literal, CheckedProject, FnDef, Res};
 use crate::types::{IntTy, Type};
 
 /// Temporary, per-compiler semantic boundary. Invalid values must not select
@@ -70,17 +70,31 @@ pub struct UnitAwait {
 }
 
 impl UnitAwait {
-    /// The first capture is the sole dependency. The second is an initialized
-    /// observation channel or retained owner, never a nullable scalar. Optional
-    /// slots use the existing captured-frame lanes, not a new task ABI.
-    pub(crate) fn admits_captures(worker: &FnDef) -> bool {
+    /// Captured Unit frames use the existing four fixed lanes. The second
+    /// dependency is allowed only together with its own authenticated PC.
+    pub(crate) fn admits_captures(worker: &FnDef, sites: usize) -> bool {
         let [(_, Type::Task), (_, handle), rest @ ..] = worker.params.as_slice() else {
             return false;
         };
         let owner = |ty: &Type| matches!(ty,Type::Arc(t) if **t == Type::Int(IntTy::I64));
         let scalar = |ty: &Type| ContinuationPlan::slot(ty) == Some(ResumeSlot::Scalar);
-        (owner(handle)
-            || matches!(handle,Type::Channel(t) if matches!(**t,Type::Int(IntTy::I32 | IntTy::I64))))
+        if sites == 2 {
+            if *handle != Type::Task {
+                return false;
+            }
+            let channel = |ty: &Type| matches!(ty,Type::Channel(t) if **t == Type::Int(IntTy::I64));
+            return match rest {
+                [(_, output)] => channel(output),
+                [(_, output), (_, extra)] => {
+                    (channel(output) && owner(extra))
+                        || (owner(output) && *extra == Type::Int(IntTy::I64))
+                }
+                _ => false,
+            };
+        }
+        sites == 1
+            && (owner(handle)
+                || matches!(handle,Type::Channel(t) if matches!(**t,Type::Int(IntTy::I32 | IntTy::I64))))
             && rest.len() <= 2
             && rest
                 .iter()
@@ -123,15 +137,14 @@ impl UnitAwait {
         (seen == 0b111).then_some(plan)
     }
 
+    /// Authenticate the entire graph before registration, not just PC1.
+    /// Never trust the shape of a mutable copy of a cached checked project.
     pub fn matches(
         &self,
         project: &CheckedProject,
         worker: &FnDef,
         plan: &ContinuationPlan,
     ) -> bool {
-        let [site] = plan.sites.as_slice() else {
-            return false;
-        };
         if !TYPED_ASYNC_ENABLED
             || !worker.is_async
             || worker.ret != Type::Void
@@ -141,17 +154,9 @@ impl UnitAwait {
             || plan.child_start.is_some()
             || plan.deadline_start.is_some()
             || plan.counted_loop.is_some()
-            || !plan.spills.is_empty()
-            || site.pc != ResumePc::FIRST
-            || site.task_slot != 0
-            || site.alternate_task.is_some()
-            || site.edge != ResumeEdge::Stop
-            || site.region != ResumeRegion::ROOT
-            || site.await_id != self.await_id
-            || site.incoming_mask | site.new_spill_mask | site.writeback_mask | site.outgoing_mask
-                != 0
-            || !matches!(worker.params.first(),Some((name,Type::Task)) if name == &self.binding)
-            || !Self::admits_captures(worker)
+            || plan.spills.len() > RESUME_SPILLS
+            || !Self::admits_captures(worker, plan.sites.len())
+            || plan.unit_sites().count() != plan.sites.len()
             || worker.params.len() != plan.slots.len()
             || worker
                 .params
@@ -164,12 +169,81 @@ impl UnitAwait {
         let Ok(Some(body)) = executable_body(project, worker) else {
             return false;
         };
-        let Some(step) = site.instructions(body) else {
-            return false;
-        };
-        if step.len() != body.instructions.len() {
-            return false;
+        let mut start = 0;
+        let mut spill_count = 0;
+        for (index, site) in plan.sites.iter().enumerate() {
+            let Some(unit) = plan.unit_site(site.pc) else {
+                return false;
+            };
+            let next = plan.sites.get(index + 1);
+            let edge = next.map_or(ResumeEdge::Stop, |s| ResumeEdge::Jump(s.pc));
+            let Some(step) = site.instructions(body) else {
+                return false;
+            };
+            let incoming = (1i64 << spill_count) - 1;
+            if site.pc.number() != index + 1
+                || site.task_slot != index
+                || site.region != ResumeRegion::ROOT
+                || site.range.start != start
+                || site.alternate_task.is_some()
+                || site.edge != edge
+                || site.incoming_mask != incoming
+                || site.writeback_mask != 0
+                || site.await_id != unit.await_id
+                || !matches!(worker.params.get(index),Some((name, Type::Task)) if name == &unit.binding)
+                || (index > 0
+                    && (unit.await_id == self.await_id
+                        || unit.operand == self.operand
+                        || unit.match_id == self.match_id
+                        || unit.subject_id == self.subject_id))
+                || !unit.matches_step(project, worker, step)
+            {
+                return false;
+            }
+            if next.is_some() {
+                // Skip the nominal binding *only*. The projected bool is
+                // the first real spill and owned clones keep their own bit.
+                for ins in &step[1..] {
+                    match &ins.op {
+                        Statement::Evaluate(_) => continue,
+                        Statement::Bind { name, init } => {
+                            let Some(spill) = plan.spills.get(spill_count) else {
+                                return false;
+                            };
+                            let Some(ty) = project.types.get(init.id as usize) else {
+                                return false;
+                            };
+                            if spill.mutable
+                                || spill.region != ResumeRegion::ROOT
+                                || name != &spill.binding
+                                || (ty != &spill.ty && settle_literal(ty.clone()) != spill.ty)
+                            {
+                                return false;
+                            }
+                            match ContinuationPlan::slot(&spill.ty) {
+                                Some(ResumeSlot::Scalar) => {}
+                                Some(ResumeSlot::RetainedArc)
+                                    if ContinuationPlan::clones_capture(
+                                        project, worker, init, &spill.ty,
+                                    ) => {}
+                                _ => return false,
+                            }
+                            spill_count += 1;
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+            let outgoing = (1i64 << spill_count) - 1;
+            if site.new_spill_mask != (outgoing ^ incoming) || site.outgoing_mask != outgoing {
+                return false;
+            }
+            start = site.range.end;
         }
+        start == body.instructions.len() && spill_count == plan.spills.len()
+    }
+
+    fn matches_step(&self, project: &CheckedProject, worker: &FnDef, step: &[Instruction]) -> bool {
         let Some(Statement::Bind { init, name }) = step.first().map(|ins| &ins.op) else {
             return false;
         };

@@ -24,7 +24,7 @@ pub(crate) fn check(
     let mut diagnostics = Vec::new();
     for root in roots {
         let unit = project.continuation(&root.target)
-            .and_then(|plan| plan.unit_await.as_ref()).map(|u| (root.module, u));
+            .filter(|plan| plan.unit_await.is_some()).map(|plan| (root.module, plan));
         let mut scan = Scan {
             unit,
             entry: false,
@@ -80,7 +80,7 @@ struct Scan<'a> {
     deadline_start: Option<&'a crate::ir::DeadlineStart>,
     // Keep the Unit restriction through synchronous helpers; only the
     // outer worker owns the site's checked, non-executable patterns.
-    unit: Option<(usize, &'a UnitAwait)>,
+    unit: Option<(usize, &'a crate::ir::ContinuationPlan)>,
     entry: bool,
 }
 
@@ -192,9 +192,9 @@ impl Scan<'_> {
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
-        if let Some((_, unit)) = self.unit {
+        if let Some((_, plan)) = self.unit {
             if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY)
-                && (!self.entry || unit.subject_id != e.id)
+                && (!self.entry || !plan.unit_sites().any(|u| u.subject_id == e.id))
             {
                 return Err("the Unit delivery cannot escape its checked terminal match".into());
             }
@@ -341,9 +341,12 @@ impl Scan<'_> {
                 }
             }
             ExprKind::Match { subject, arms } => {
-                let unit_patterns = match self.unit {
-                    Some((module, unit)) if self.entry && e.id == unit.match_id => {
-                        if self.resume_sites != [unit.await_id] || subject.id != unit.subject_id
+                let projection = self.unit.and_then(|(module, plan)| {
+                    plan.unit_sites().find(|u| e.id == u.match_id).map(|u| (module, u))
+                });
+                let unit_patterns = match projection {
+                    Some((module, unit)) if self.entry => {
+                        if !self.resume_sites.contains(&unit.await_id) || subject.id != unit.subject_id
                             || UnitAwait::terminal_match(self.project, module, e).is_none()
                         {
                             return Err("Unit terminal patterns no longer match the checked await".into());

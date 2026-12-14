@@ -178,7 +178,7 @@ pub struct ResumeSite {
     pub writeback_mask: i64,
     pub outgoing_mask: i64,
     pub region: ResumeRegion,
-    range: Range<usize>,
+    pub(super) range: Range<usize>,
 }
 
 impl ResumeSite {
@@ -283,6 +283,7 @@ pub struct ContinuationPlan {
     pub deadline_start: Option<DeadlineStart>,
     pub child_start: Option<super::ChildStart>,
     pub unit_await: Option<super::UnitAwait>,
+    unit_tail: Vec<super::UnitAwait>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -299,6 +300,16 @@ fn integer(ty: &Type) -> bool {
 impl ContinuationPlan {
     pub fn site(&self, pc: ResumePc) -> Option<&ResumeSite> {
         self.sites.get(pc.number() - 1)
+    }
+
+    /// A missing projection on a typed graph is invalid, never a legacy Join.
+    pub fn unit_site(&self, pc: ResumePc) -> Option<&super::UnitAwait> {
+        let first = self.unit_await.as_ref()?;
+        if pc == ResumePc::FIRST { Some(first) } else { self.unit_tail.get(pc.number() - 2) }
+    }
+
+    pub(crate) fn unit_sites(&self) -> impl Iterator<Item = &super::UnitAwait> {
+        self.unit_await.iter().chain(self.unit_tail.iter())
     }
 
     pub(crate) fn select_task_slot(&self, pc: ResumePc, budget: i64) -> Option<usize> {
@@ -389,6 +400,20 @@ impl ContinuationPlan {
             &mut loop_proof,
         )?;
 
+        Self::finish_regions(project, worker, slot_types, sites, loop_proof, Vec::new())
+    }
+
+    // Both direct Unit observers and explicit Join workers share the same
+    // spill ordering, initialization masks, ownership and edge validation.
+    fn finish_regions(
+        project: &CheckedProject,
+        worker: &FnDef,
+        slot_types: Vec<ResumeSlot>,
+        mut sites: Vec<ResumeSite>,
+        loop_proof: Option<(ResumeLoop, Spill)>,
+        units: Vec<super::UnitAwait>,
+    ) -> Result<Self, String> {
+        let body = worker.body.as_ref().ok_or("missing checked body")?;
         let regions = sites.iter().map(|site| site.region).collect::<Vec<_>>();
         let mut spills = Vec::new();
         let counted_loop = loop_proof.map(|(proof, counter)| {
@@ -449,6 +474,18 @@ impl ContinuationPlan {
                         .as_ref()
                         .is_some_and(|loop_| loop_.initializer == site.pc);
                 for statement in &statements[site.range.clone()] {
+                    if let (Some(unit), Stmt::Let { name, init, .. }) =
+                        (units.get(site.pc.number() - 1), statement)
+                    {
+                        if init.id == unit.await_id {
+                            // Its immediate match consumes this nominal value.
+                            // Reserve the name but never put a delivery in a spill.
+                            if !local_names.insert(name.as_str()) {
+                                return Err("Unit delivery shadows a capture or local".into());
+                            }
+                            continue;
+                        }
+                    }
                     let Some(spill) = Self::spill(
                         project,
                         worker,
@@ -526,6 +563,7 @@ impl ContinuationPlan {
             }
             site.outgoing_mask = shared_outgoing.unwrap_or(incoming);
         }
+        let mut units = units.into_iter();
         Ok(Self {
             sites,
             slots: slot_types,
@@ -533,40 +571,43 @@ impl ContinuationPlan {
             counted_loop,
             deadline_start: None,
             child_start: None,
-            unit_await: None,
+            unit_await: units.next(),
+            unit_tail: units.collect(),
         })
     }
 
     pub(crate) fn for_unit_await(
         project: &CheckedProject,
         worker: &FnDef,
-        wait: &Expr,
-        operand: &Expr,
-        matched: &Expr,
-        subject_id: ExprId,
-        end: usize,
+        pairs: Vec<(usize, super::UnitAwait)>,
     ) -> Result<Self, String> {
-        let slot = Self::capture_index(project, worker, operand)?;
-        if slot != 0 { return Err("the Unit task must be the first capture".into()); }
+        let body = &worker.body.as_ref().ok_or("missing Unit body")?.stmts;
+        if !super::UnitAwait::admits_captures(worker, pairs.len())
+            || !matches!(pairs.first(), Some((0, _)))
+        {
+            return Err("unsupported Unit capture or suspension layout".into());
+        }
         let slots = worker.params.iter().map(|(_, ty)| Self::slot(ty))
             .collect::<Option<Vec<_>>>().ok_or("unsupported Unit capture")?;
-        let mut sites = Vec::new();
-        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, 0..end, slot, None)?;
-        Ok(Self {
-            sites,
-            slots,
-            spills: Vec::new(),
-            counted_loop: None,
-            deadline_start: None,
-            child_start: None,
-            unit_await: Some(super::UnitAwait {
-                binding: worker.params[slot].0.clone(),
-                await_id: wait.id,
-                operand: operand.id,
-                match_id: matched.id,
-                subject_id,
-            }),
-        })
+        let mut sites: Vec<ResumeSite> = Vec::new();
+        let mut units = Vec::new();
+        for (ordinal, unit) in pairs {
+            let wait = body.get(ordinal).and_then(Self::await_binding).ok_or("missing Unit wait")?;
+            let ExprKind::Await(task) = &wait.kind else { return Err("missing Unit operand".into()); };
+            let slot = Self::capture_index(project, worker, task)?;
+            if slot != sites.len() || wait.id != unit.await_id || task.id != unit.operand {
+                return Err("Unit waits must observe their captured Task parameters in order".into());
+            }
+            let pc = Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT,
+                ordinal..body.len(), slot, None)?;
+            if slot > 0 {
+                let previous = &mut sites[slot - 1];
+                previous.range.end = ordinal;
+                previous.edge = ResumeEdge::Jump(pc);
+            }
+            units.push(unit);
+        }
+        Self::finish_regions(project, worker, slots, sites, None, units)
     }
 
     pub(crate) fn for_typed_child(
@@ -585,6 +626,7 @@ impl ContinuationPlan {
             deadline_start: None,
             child_start: Some(child),
             unit_await: None,
+            unit_tail: Vec::new(),
         })
     }
 
@@ -647,6 +689,7 @@ impl ContinuationPlan {
             counted_loop: None,
             child_start: None,
             unit_await: None,
+            unit_tail: Vec::new(),
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }
@@ -932,6 +975,17 @@ impl ContinuationPlan {
         Ok(pc)
     }
 
+    pub(super) fn clones_capture(
+        project: &CheckedProject, worker: &FnDef, init: &Expr, ty: &Type,
+    ) -> bool {
+        let Some(res) = project.resolutions.get(init.id as usize) else { return false; };
+        Call::lower(init, res).is_some_and(|call| {
+            matches!(call.target, CallTarget::BuiltinMethod { name: "Clone", receiver }
+                if matches!(&receiver.kind, ExprKind::Ident(receiver)
+                    if worker.params.iter().any(|(param, param_ty)| param == receiver && param_ty == ty)))
+        })
+    }
+
     fn spill<'a>(
         project: &CheckedProject,
         worker: &FnDef,
@@ -959,13 +1013,7 @@ impl ContinuationPlan {
         match Self::slot(&ty) {
             Some(ResumeSlot::Scalar) => {}
             Some(ResumeSlot::RetainedArc) => {
-                let call = Call::lower(init, &project.resolutions[init.id as usize]);
-                let cloned_capture = call.is_some_and(|call| {
-                    matches!(call.target, CallTarget::BuiltinMethod { name: "Clone", receiver }
-                        if matches!(&receiver.kind, ExprKind::Ident(receiver)
-                            if worker.params.iter().any(|(param, param_ty)| param == receiver && *param_ty == ty)))
-                });
-                if !cloned_capture {
+                if !Self::clones_capture(project, worker, init, &ty) {
                     return Err("an Arc spill must clone a retained Arc capture".into());
                 }
             }
