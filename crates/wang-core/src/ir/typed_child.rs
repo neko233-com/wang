@@ -32,6 +32,20 @@ pub struct AsyncStart {
 
 mod pipeline;
 
+/// Two of the existing frame words are reserved for the typed delivery.
+/// A declaration does not consume a word unless PC1 actually reads it.
+pub const MAX_CHILD_SPILLS: usize = RESUME_SPILLS - 2;
+
+/// A proof over a particular PC0 binding, not a string-only restore list.
+/// Indexed by slot in the same order as ContinuationPlan::spills.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildLive {
+    pub ordinal: usize,
+    pub init: ExprId,
+    pub binding: String,
+    pub ty: Type,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildStart {
     pub producer: ExprId,
@@ -43,6 +57,7 @@ pub struct ChildStart {
     await_operand: ExprId,
     match_id: ExprId,
     subject_id: ExprId,
+    live: Vec<ChildLive>,
     trace: pipeline::Trace,
 }
 
@@ -52,7 +67,10 @@ impl ChildStart {
     pub fn match_id(&self) -> ExprId { self.match_id }
     pub fn subject_id(&self) -> ExprId { self.subject_id }
 
-    /// Synchronous, nonescaping scalar bindings executed only in PC0.
+    pub fn live(&self) -> &[ChildLive] { &self.live }
+    pub fn live_mask(&self) -> i64 { (1i64 << self.live.len()) - 1 }
+
+    /// Evaluated once in PC0. Only the read-only live subset may survive.
     pub fn prefix<'a>(&self, body: &'a Body) -> Option<&'a [Instruction]> {
         self.argument(body)?;
         body.instructions.get(..self.ordinal)

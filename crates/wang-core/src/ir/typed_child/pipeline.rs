@@ -1,5 +1,5 @@
-//! One local child and one delivery. The synchronous prefix dies on the
-//! start edge. Only parameters enter the post-suspension environment.
+//! One local child and one delivery. The single suspension splits two
+//! lexical regions. Resolve each PC1 read before choosing PC0 storage.
 use super::*;
 use crate::ast::{BinOp, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::ir::{Call, CallTarget, Compute};
@@ -8,7 +8,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const I32: Type = Type::Int(IntTy::I32);
 type Checked<T> = Result<T, (Span, &'static str)>;
-type Locals = BTreeMap<String, Type>;
+type Locals = BTreeMap<String, Local>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Definition {
+    Parameter(usize),
+    Prefix { ordinal: usize, init: ExprId },
+    Payload(ExprId),
+    Resumed(ExprId),
+}
+
+#[derive(Clone)]
+struct Local {
+    ty: Type,
+    definition: Definition,
+    depth: usize,
+}
 
 // The statement cache can survive a clone of a checked project. Two
 // independently legal programs cannot lend one another a continuation.
@@ -19,6 +34,7 @@ pub(super) struct Trace(Vec<Node>);
 enum Node {
     Expr(ExprId),
     Name(String),
+    Read(Definition, Type),
     Number(i64),
     Bool(bool),
     Op(Compute),
@@ -38,6 +54,9 @@ struct Flow<'a> {
     trace: Trace,
     ids: BTreeSet<ExprId>,
     helpers: BTreeSet<String>,
+    resumed: bool,
+    // Allocate in declaration order, not first use or branch-taken order.
+    live: BTreeMap<usize, ChildLive>,
 }
 
 fn body<T>(
@@ -185,6 +204,8 @@ impl ChildStart {
                     trace: Trace::default(),
                     ids: BTreeSet::new(),
                     helpers: BTreeSet::new(),
+                    resumed: false,
+                    live: BTreeMap::new(),
                 }
                 .derive(worker, b)
             })
@@ -248,9 +269,14 @@ impl Flow<'_> {
     fn bindings(&mut self, f: &FnDef) -> Checked<Locals> {
         self.node(Node::Name(f.key.clone()));
         let mut names = Locals::new();
-        for (name, ty) in &f.params {
+        for (index, (name, ty)) in f.params.iter().enumerate() {
             self.node(Node::Name(name.clone()));
-            if names.insert(name.clone(), ty.clone()).is_some() {
+            let param = Local {
+                ty: ty.clone(),
+                definition: Definition::Parameter(index),
+                depth: 0,
+            };
+            if names.insert(name.clone(), param).is_some() {
                 return Err((f.span, "duplicate parameter"));
             }
         }
@@ -277,8 +303,7 @@ impl Flow<'_> {
                 ))
             }
         };
-        let mut resumed = self.bindings(worker)?;
-        let mut initial = resumed.clone();
+        let mut initial = self.bindings(worker)?;
         let source = &worker
             .body
             .as_ref()
@@ -298,14 +323,14 @@ impl Flow<'_> {
                 "a child needs its immediate await and outcome match",
             ));
         };
-        for (s, i) in source.iter().zip(prefix) {
+        for (slot, (s, i)) in source.iter().zip(prefix).enumerate() {
             if !matches!(s, Stmt::Let { mutable: false, .. }) {
                 return Err((
                     i.span,
                     "the pre-launch region only admits immutable scalar lets",
                 ));
             }
-            self.bind(i, &mut initial, false)?;
+            self.bind(i, &mut initial, Some(slot), 0)?;
         }
         for (n, i) in [launch, observe, project].into_iter().enumerate() {
             if !matches!(&source[ordinal+n],Stmt::Let{mutable:false,ty,..} if n==2 || ty.is_none())
@@ -394,8 +419,10 @@ impl Flow<'_> {
             return Err((m.subject.span, "match the delivered child outcome directly"));
         }
         self.record(m.subject)?;
-        // Deliberately do not copy initial: PC0 bindings and both handles
-        // are absent from every branch, helper argument and effect at PC1.
+        // The task and its outcome were never ordinary locals. Prefix
+        // entries are now *candidates*: only a PC1 read selects a word.
+        self.resumed = true;
+        let mut resumed = initial;
         let ExprKind::Match { arms, .. } = &matched.kind else {
             return Err((matched.span, "missing terminal arms"));
         };
@@ -420,15 +447,32 @@ impl Flow<'_> {
             let mut lexical = resumed.clone();
             if let Some(name) = binding {
                 self.node(Node::Name(name.to_owned()));
-                lexical.insert(name.to_owned(), I32);
+                let payload = Local {
+                    ty: I32,
+                    definition: Definition::Payload(pattern.id),
+                    depth: 1,
+                };
+                if name == child
+                    || name == delivered
+                    || lexical.insert(name.to_owned(), payload).is_some()
+                {
+                    return Err((pattern.span, "a payload cannot shadow a visible binding"));
+                }
             }
             if self.scalar(arm.result, &lexical, true)? != I32 {
                 return Err((arm.result.span, "terminal projection must produce int32"));
             }
         }
         self.node(Node::Name(result.clone()));
-        resumed.insert(result.clone(), I32);
-        self.tail(tail, resumed)?;
+        resumed.insert(
+            result.clone(),
+            Local {
+                ty: I32,
+                definition: Definition::Resumed(matched.id),
+                depth: 0,
+            },
+        );
+        self.tail(tail, resumed, 0)?;
         ContinuationPlan::for_typed_child(
             ChildStart {
                 producer: call.id,
@@ -440,6 +484,7 @@ impl Flow<'_> {
                 await_operand: operand.id,
                 match_id: matched.id,
                 subject_id: m.subject.id,
+                live: self.live.into_values().collect(),
                 trace: self.trace,
             },
             slots,
@@ -469,24 +514,46 @@ impl Flow<'_> {
         })
     }
 
-    fn bind(&mut self, i: &Instruction, env: &mut Locals, helpers: bool) -> Checked<()> {
+    fn bind(
+        &mut self,
+        i: &Instruction,
+        env: &mut Locals,
+        prefix: Option<usize>,
+        depth: usize,
+    ) -> Checked<()> {
         let Statement::Bind { name, init } = &i.op else {
             return Err((i.span, "expected a scalar let binding"));
         };
         self.node(Node::Bind);
         self.node(Node::Name(name.clone()));
-        let ty = self.scalar(init, env, helpers)?;
-        if env.insert(name.clone(), ty).is_some() {
+        // Initializers resolve in the outer environment before shadowing.
+        let ty = self.scalar(init, env, prefix.is_none())?;
+        if env.get(name).is_some_and(|outer| outer.depth >= depth) {
             return Err((i.span, "ambiguous local in child continuation"));
         }
+        let definition = match prefix {
+            Some(ordinal) => Definition::Prefix {
+                ordinal,
+                init: init.id,
+            },
+            None => Definition::Resumed(init.id),
+        };
+        env.insert(
+            name.clone(),
+            Local {
+                ty,
+                definition,
+                depth,
+            },
+        );
         Ok(())
     }
 
-    fn tail(&mut self, items: &[Instruction], mut env: Locals) -> Checked<()> {
+    fn tail(&mut self, items: &[Instruction], mut env: Locals, depth: usize) -> Checked<()> {
         self.node(Node::Statements(items.len()));
         for i in items {
             match &i.op {
-                Statement::Bind { .. } => self.bind(i, &mut env, true)?,
+                Statement::Bind { .. } => self.bind(i, &mut env, None, depth)?,
                 Statement::Evaluate(e) => {
                     self.node(Node::Evaluate);
                     self.record(e)?;
@@ -501,14 +568,14 @@ impl Flow<'_> {
                     if self.scalar(condition, &env, true)? != Type::Bool {
                         return Err((condition.span, "expected a checked boolean branch"));
                     }
-                    self.tail(&if_true.instructions, env.clone())?;
+                    self.tail(&if_true.instructions, env.clone(), depth + 1)?;
                     if let Some(other) = if_false {
-                        self.tail(&other.instructions, env.clone())?;
+                        self.tail(&other.instructions, env.clone(), depth + 1)?;
                     }
                 }
                 Statement::Scope(inner) => {
                     self.node(Node::Scope);
-                    self.tail(&inner.instructions, env.clone())?;
+                    self.tail(&inner.instructions, env.clone(), depth + 1)?;
                 }
                 _ => {
                     return Err((
@@ -517,6 +584,41 @@ impl Flow<'_> {
                     ))
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, e: &Expr, name: &str, ty: &Type, env: &Locals) -> Checked<()> {
+        let local = env
+            .get(name)
+            .filter(|local| local.ty == *ty)
+            .ok_or((e.span, "unavailable or mistyped lexical local"))?;
+        // record(e) already stored the use ID. Keep its actual definition
+        // even for a repeated use, a helper parameter or an arm-local name.
+        self.node(Node::Name(name.to_owned()));
+        self.node(Node::Read(local.definition, ty.clone()));
+        if !self.resumed {
+            return Ok(());
+        }
+        let Definition::Prefix { ordinal, init } = local.definition else {
+            return Ok(());
+        };
+        if !self.live.contains_key(&ordinal) {
+            if self.live.len() == MAX_CHILD_SPILLS {
+                return Err((
+                    e.span,
+                    "an int32 child can retain at most ten distinct scalar locals across await",
+                ));
+            }
+            self.live.insert(
+                ordinal,
+                ChildLive {
+                    ordinal,
+                    init,
+                    binding: name.to_owned(),
+                    ty: ty.clone(),
+                },
+            );
         }
         Ok(())
     }
@@ -536,8 +638,7 @@ impl Flow<'_> {
             (ExprKind::Int(n),Res::None) if ty==I32 && i32::try_from(*n).is_ok()=>self.node(Node::Number(*n)),
             (ExprKind::Bool(v),Res::None) if ty==Type::Bool=>self.node(Node::Bool(*v)),
             (ExprKind::Ident(name),Res::None)=>{
-                if env.get(name)!=Some(&ty){return Err((e.span,"this local is unavailable after suspension or outside its lexical scope"))}
-                self.node(Node::Name(name.clone()));
+                self.read(e,name,&ty,env)?;
             }
             (ExprKind::Unary{op,expr},Res::Compute{op:checked})=>{
                 // A negated integer token is checked as a signed whole. Its
@@ -632,7 +733,10 @@ impl Flow<'_> {
                         self.record(arg)?;
                         for part in parts {
                             let StrSeg::Text(text) = part else {
-                                return Err((arg.span, "only literal text arguments are supported"));
+                                return Err((
+                                    arg.span,
+                                    "only literal text arguments are supported",
+                                ));
                             };
                             self.node(Node::Name(text.clone()));
                         }
@@ -648,8 +752,7 @@ impl Flow<'_> {
                     return Err((receiver.span, "use the captured channel directly"));
                 };
                 if !matches!(&callee.kind,ExprKind::Field{name:member,..} if member==name)
-                    || !matches!(env.get(n),Some(Type::Channel(t)) if **t==I32)
-                    || Some(&p.types[receiver.id as usize]) != env.get(n)
+                    || !matches!(&p.types[receiver.id as usize],Type::Channel(t) if **t==I32)
                     || !matches!(p.resolutions[receiver.id as usize], Res::None)
                 {
                     return Err((
@@ -657,7 +760,7 @@ impl Flow<'_> {
                         "only the original Channel<int32> receiver may be used",
                     ));
                 }
-                self.node(Node::Name(n.clone()));
+                self.read(receiver, n, &p.types[receiver.id as usize], env)?;
                 let [arg] = args.as_slice() else {
                     return Err((e.span, "expected one scalar channel operand"));
                 };

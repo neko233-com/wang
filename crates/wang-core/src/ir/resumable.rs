@@ -652,10 +652,23 @@ impl ContinuationPlan {
             return Err("missing checked child delivery".into());
         }
         Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, first..end, 0, None)?;
+        if child.live().len() > super::MAX_CHILD_SPILLS {
+            return Err("too many scalar child spills".into());
+        }
+        // PC0 populated the dense prefix of slots. Stop preserves the
+        // incoming metadata but has no outgoing frame or writable spills.
+        let spills = child.live().iter().map(|def| Spill {
+            binding: def.binding.clone(),
+            ty: def.ty.clone(),
+            region: ResumeRegion::ROOT,
+            mutable: false,
+        }).collect();
+        sites[0].incoming_mask = child.live_mask();
+        sites[0].outgoing_mask = child.live_mask();
         Ok(Self {
             sites,
             slots,
-            spills: Vec::new(),
+            spills,
             counted_loop: None,
             deadline_start: None,
             child_start: Some(child),
