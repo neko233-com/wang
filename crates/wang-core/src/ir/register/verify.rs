@@ -4,6 +4,7 @@ use std::{cell::Cell, collections::VecDeque};
 struct Step {
     reads: u128,
     writes: u128,
+    kills: u128,
     target: Option<usize>,
     fallthrough: bool,
 }
@@ -16,8 +17,9 @@ impl Step {
     }
 }
 
-struct RangeRegion {
+struct LoopRegion {
     header: usize,
+    check: usize,
     exit: usize,
 }
 
@@ -25,7 +27,7 @@ fn bit(reg: Reg) -> u128 {
     1u128 << reg.index()
 }
 
-/// Only the checked counted step can create a backward edge. A must-write
+/// Only the matching latch of a closed checked loop can create a backward edge. A must-write
 /// fixed point then checks reads against every incoming path, not just the
 /// first predecessor or the source's lexical order.
 impl Program {
@@ -43,7 +45,7 @@ impl Program {
             return None;
         }
         let params = (1u128 << self.params) - 1;
-        let (regions, hidden) = self.range_regions()?;
+        let (regions, hidden) = self.loop_regions()?;
         if hidden & params != 0 {
             return None;
         }
@@ -52,7 +54,7 @@ impl Program {
             let step = self.check_op(project, pc, hidden)?;
             for next in step.successors(pc) {
                 if next >= self.ops.len()
-                    || (next <= pc && !matches!(self.ops[pc], Op::RangeNext { .. }))
+                    || (next <= pc && !matches!(self.ops[pc], Op::LoopNext { .. }))
                 {
                     return None;
                 }
@@ -62,7 +64,13 @@ impl Program {
                         && !contains(pc)
                         && !(next == region.header && pc + 1 == region.header)
                     {
-                        return None; // no path may skip a range setup or test
+                        return None; // entry cannot skip a setup or guard
+                    }
+                    if (region.header..region.check).contains(&pc) && next > region.check {
+                        return None; // a while guard must finish at its own check
+                    }
+                    if contains(pc) && next > region.exit {
+                        return None; // a lexical loop cannot jump past its exit
                     }
                 }
             }
@@ -76,7 +84,7 @@ impl Program {
         let mut pending = VecDeque::from([0]);
         while let Some(pc) = pending.pop_front() {
             queued[pc] = false;
-            let assigned = incoming[pc]? | steps[pc].writes;
+            let assigned = (incoming[pc]? & !steps[pc].kills) | steps[pc].writes;
             for next in steps[pc].successors(pc) {
                 let old = incoming[next];
                 let intersection = old.map_or(assigned, |prior| prior & assigned);
@@ -99,12 +107,12 @@ impl Program {
         Some(())
     }
 
-    fn range_regions(&self) -> Option<(Vec<RangeRegion>, u128)> {
+    fn loop_regions(&self) -> Option<(Vec<LoopRegion>, u128)> {
         let mut regions = Vec::new();
         let mut nesting = Vec::new();
         let mut hidden = 0;
         for (pc, op) in self.ops.iter().enumerate() {
-            match *op {
+            let (check, exit) = match *op {
                 Op::RangeStart { cursor, limit, .. } => {
                     if self.kinds.get(cursor.index()) != Some(&Kind::Integer)
                         || self.kinds.get(limit.index()) != Some(&Kind::Integer)
@@ -117,6 +125,7 @@ impl Program {
                         return None;
                     }
                     hidden |= bit(cursor) | bit(limit);
+                    continue;
                 }
                 Op::RangeCheck {
                     cursor,
@@ -124,33 +133,73 @@ impl Program {
                     exit,
                     ..
                 } => {
-                    if pc + 1 >= exit
-                        || exit >= self.ops.len()
-                        || !matches!(self.ops.get(pc.checked_sub(1)?), Some(Op::RangeStart {
-                            cursor: c, limit: l, ..
-                        }) if *c == cursor && *l == limit)
+                    if !matches!(self.ops.get(pc.checked_sub(1)?), Some(Op::RangeStart {
+                        cursor: c, limit: l, ..
+                    }) if *c == cursor && *l == limit)
                     {
                         return None;
                     }
-                    while nesting.last().is_some_and(|&end| end <= pc) {
-                        nesting.pop();
-                    }
-                    if nesting.last().is_some_and(|&end| exit >= end) {
-                        return None; // guarded intervals must nest or be disjoint
-                    }
-                    nesting.push(exit);
-                    regions.push(RangeRegion { header: pc, exit });
+                    (pc, exit)
                 }
-                Op::RangeNext { header } => {
+                Op::WhileHead { check, exit, .. } => {
+                    if check <= pc
+                        || !matches!(self.ops.get(check), Some(Op::WhileCheck {
+                        header, ..
+                    }) if *header == pc)
+                    {
+                        return None;
+                    }
+                    for instruction in &self.ops[pc + 1..check] {
+                        if !matches!(
+                            instruction,
+                            Op::Const(..)
+                                | Op::Copy(..)
+                                | Op::Unary { .. }
+                                | Op::Binary { .. }
+                                | Op::If { .. }
+                                | Op::Jump(_)
+                                | Op::Call { .. }
+                        ) {
+                            return None; // only forward scalar evaluation in a guard
+                        }
+                    }
+                    (check, exit)
+                }
+                Op::WhileCheck { header, .. } => {
+                    if !matches!(self.ops.get(header),
+                        Some(Op::WhileHead { check, .. }) if *check == pc)
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                Op::LoopNext { header } => {
                     if header >= pc
                         || !matches!(self.ops.get(header),
-                        Some(Op::RangeCheck { exit, .. }) if pc + 1 == *exit)
+                        Some(Op::RangeCheck { exit, .. } | Op::WhileHead { exit, .. })
+                            if pc + 1 == *exit)
                     {
                         return None;
                     }
+                    continue;
                 }
-                _ => {}
+                _ => continue,
+            };
+            if check + 1 >= exit || exit >= self.ops.len() {
+                return None;
             }
+            while nesting.last().is_some_and(|&end| end <= pc) {
+                nesting.pop();
+            }
+            if nesting.last().is_some_and(|&end| exit >= end) {
+                return None; // guarded intervals must nest or be disjoint
+            }
+            nesting.push(exit);
+            regions.push(LoopRegion {
+                header: pc,
+                check,
+                exit,
+            });
         }
         Some((regions, hidden))
     }
@@ -166,6 +215,7 @@ impl Program {
         let mut fallthrough = true;
         let mut target = None;
         let mut range_writes = 0;
+        let mut kills = 0;
         let wrote = match self.ops[pc] {
             Op::Statement(_) | Op::EndStatement => None,
             Op::Const(dst, bits) => {
@@ -259,16 +309,41 @@ impl Program {
                 target = Some(exit);
                 None
             }
-            Op::RangeNext { header } => {
-                let Op::RangeCheck { cursor, .. } = *self.ops.get(header)? else {
+            Op::WhileHead { check, .. } => {
+                let Op::WhileCheck { input, .. } = *self.ops.get(check)? else {
                     return None;
                 };
-                if read(cursor)? != Kind::Integer {
+                if kind(input)? != Kind::Bool {
                     return None;
+                }
+                // The check must receive a fresh result on every guard path,
+                // not a Bool left over from before the header or last turn.
+                kills = bit(input);
+                None
+            }
+            Op::WhileCheck { header, input } => {
+                let Op::WhileHead { exit, .. } = *self.ops.get(header)? else {
+                    return None;
+                };
+                if read(input)? != Kind::Bool {
+                    return None;
+                }
+                target = Some(exit);
+                None
+            }
+            Op::LoopNext { header } => {
+                match *self.ops.get(header)? {
+                    Op::RangeCheck { cursor, .. } => {
+                        if read(cursor)? != Kind::Integer {
+                            return None;
+                        }
+                        range_writes = bit(cursor);
+                    }
+                    Op::WhileHead { .. } => {}
+                    _ => return None,
                 }
                 target = Some(header);
                 fallthrough = false;
-                range_writes = bit(cursor);
                 None
             }
             Op::Call {
@@ -305,6 +380,7 @@ impl Program {
         Some(Step {
             reads: reads.get(),
             writes: writes | range_writes,
+            kills,
             target,
             fallthrough,
         })

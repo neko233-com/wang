@@ -95,7 +95,16 @@ pub(crate) enum Op {
         exit: usize,
         span: Span,
     },
-    RangeNext {
+    WhileHead {
+        check: usize,
+        exit: usize,
+        span: Span,
+    },
+    WhileCheck {
+        header: usize,
+        input: Reg,
+    },
+    LoopNext {
         header: usize,
     },
     Call {
@@ -232,7 +241,7 @@ mod tests {
                     },
                     Op::Const(Reg(5), 21),
                     Op::Copy(Reg(6), Reg(5)),
-                    Op::RangeNext { header: 3 },
+                    Op::LoopNext { header: 3 },
                     Op::Return(Reg(1)),
                 ]),
                 result: Kind::Integer,
@@ -263,12 +272,78 @@ mod tests {
         assert!(!bypass.verify(&project));
 
         let mut wrong_step = make();
-        wrong_step.ops[7] = Op::RangeNext { header: 4 };
+        wrong_step.ops[7] = Op::LoopNext { header: 4 };
         assert!(!wrong_step.verify(&project));
 
         let mut reset = make();
         reset.ops[5] = Op::Const(Reg(3), 0);
         reset.ops[6] = Op::Copy(Reg(6), Reg(3));
         assert!(!reset.verify(&project));
+    }
+    #[test]
+    fn while_proof_rejects_stale_results_and_bypassed_or_mismatched_guards() {
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+        let make = || Program {
+            params: 2,
+            kinds: Box::new([Kind::Integer, Kind::Bool, Kind::Bool]),
+            result: Kind::Integer,
+            ops: Box::new([
+                Op::Const(Reg(2), 0),
+                Op::WhileHead {
+                    check: 4,
+                    exit: 7,
+                    span: Span::default(),
+                },
+                Op::If {
+                    input: Reg(1),
+                    equals: true,
+                    target: 3,
+                },
+                Op::Copy(Reg(2), Reg(1)),
+                Op::WhileCheck {
+                    header: 1,
+                    input: Reg(2),
+                },
+                Op::Copy(Reg(0), Reg(0)),
+                Op::LoopNext { header: 1 },
+                Op::Return(Reg(0)),
+            ]),
+        };
+        assert!(make().verify(&project));
+
+        let mut stale = make();
+        // The result was initialized before entering the loop, but this
+        // guard path may not use the previous conclusion as a fresh one.
+        stale.ops[2] = Op::If {
+            input: Reg(1),
+            equals: true,
+            target: 4,
+        };
+        assert!(!stale.verify(&project));
+
+        let mut bypass = make();
+        bypass.ops[2] = Op::If {
+            input: Reg(1),
+            equals: true,
+            target: 5,
+        };
+        assert!(!bypass.verify(&project));
+
+        let mut illicit_entry = make();
+        illicit_entry.ops[0] = Op::If {
+            input: Reg(1),
+            equals: false,
+            target: 2,
+        };
+        assert!(!illicit_entry.verify(&project));
+
+        let mut non_scalar_guard = make();
+        non_scalar_guard.ops[3] = Op::Return(Reg(0));
+        assert!(!non_scalar_guard.verify(&project));
+
+        let mut wrong_latch = make();
+        wrong_latch.ops[6] = Op::LoopNext { header: 2 };
+        assert!(!wrong_latch.verify(&project));
     }
 }

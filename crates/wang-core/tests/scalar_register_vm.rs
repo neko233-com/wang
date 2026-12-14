@@ -179,6 +179,7 @@ fn watch_and_unproven_loop_shapes_use_structured_execution_before_effects() {
         fn open(n: int) -> int {
             var i: int = 0;
             while (i < n) {
+                Io.Println(i);
                 i += 1;
             }
             return i;
@@ -193,6 +194,7 @@ fn watch_and_unproven_loop_shapes_use_structured_execution_before_effects() {
         ));
     }
     assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(vm.host().out, "0\n1\n2\n3\n");
     let watch = vm.reload_slot();
     assert!(matches!(
         vm.run_function(0, "counted", vec![Value::Int(9)]).unwrap(),
@@ -223,6 +225,66 @@ fn a_source_range_binding_cannot_modify_the_private_induction_slot() {
         error
             .iter()
             .any(|item| item.message.contains("immutable variable `index`")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn actual_while_dispatch_preserves_every_guard_effect_and_mixed_lexical_latches() {
+    let source = include_str!("../../../tests/checked-register-while.test.wang");
+    let (mut vm, sink) = loaded(source);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "1273112312\n");
+    let state = sink.snapshot();
+    // sweep, bounded x3, mixed, early x2, and nine guard helper calls.
+    assert_eq!(state.register_calls, 16);
+    assert_eq!(state.calls, 28);
+    assert!(state.stack.is_empty());
+}
+
+#[test]
+fn a_later_guard_error_does_not_run_its_suffix_replay_the_loop_or_leak_the_frame() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn note(x: int) -> int { Io.Println(x); return x; }
+        fn trip(limit: int) -> int {
+            var index: int = 0;
+            while (index < limit && note(index) < 20 / (1 - index) && note(8) > 0) {
+                index += 1;
+            }
+            return index;
+        }
+        fn main() {}
+    "#,
+    );
+    let error = vm.run_function(0, "trip", vec![Value::Int(4)]).unwrap_err();
+    assert!(
+        error.iter().any(|d| d.message.contains("division by zero")),
+        "{error:?}"
+    );
+    assert_eq!(vm.host().out, "0\n8\n1\n");
+    assert_eq!(sink.snapshot().register_calls, 1);
+    assert!(sink.snapshot().stack.is_empty());
+    assert!(matches!(
+        vm.run_function(0, "trip", vec![Value::Int(1)]).unwrap(),
+        Value::Int(1)
+    ));
+    assert_eq!(vm.host().out, "0\n8\n1\n0\n8\n");
+    assert_eq!(sink.snapshot().register_calls, 2);
+}
+
+#[test]
+fn while_requires_a_checked_bool_source_condition() {
+    let source = "fn main() { while (4) {} }";
+    let error = build_sources("main.wang", &[("main.wang".into(), source.into())])
+        .err()
+        .unwrap();
+    let start = source.find('4').unwrap();
+    assert!(
+        error.iter().any(
+            |item| item.span == Some(wang_core::Span::new(start, start + 1))
+                && item.message.contains("expected `bool`")
+        ),
         "{error:?}"
     );
 }

@@ -75,7 +75,7 @@ impl Lower<'_> {
         let next = self.ops.len();
         match &mut self.ops[at] {
             Op::If { target, .. } | Op::Jump(target) => *target = next,
-            Op::RangeCheck { exit, .. } => *exit = next,
+            Op::RangeCheck { exit, .. } | Op::WhileHead { exit, .. } => *exit = next,
             _ => unreachable!("lowerer only patches branches"),
         }
     }
@@ -108,6 +108,14 @@ impl Lower<'_> {
                     body,
                 } => {
                     self.range(*id, binding, bounds, body, stmt.span)?;
+                    true
+                }
+                Statement::While {
+                    id,
+                    condition,
+                    body,
+                } => {
+                    self.while_loop(*id, condition, body)?;
                     true
                 }
                 Statement::Jump(jump) => {
@@ -240,27 +248,53 @@ impl Lower<'_> {
             exit: usize::MAX,
             span,
         })?;
+        self.scopes
+            .push(HashMap::from([(binding.to_owned(), cursor)]));
+        let breaks = self.loop_body(id, header, body)?;
+        self.scopes.pop();
+        self.patch_loop_exit(header, breaks);
+        Some(())
+    }
+
+    fn while_loop(&mut self, id: LoopId, condition: &Expr, body: &Body) -> Option<()> {
+        let header = self.emit(Op::WhileHead {
+            check: usize::MAX,
+            exit: usize::MAX,
+            span: condition.span,
+        })?;
+        let input = self.expr(condition)?;
+        let pc = self.emit(Op::WhileCheck { input, header })?;
+        let Op::WhileHead { check, .. } = &mut self.ops[header] else {
+            unreachable!("lowerer just emitted the header")
+        };
+        *check = pc;
+        let breaks = self.loop_body(id, header, body)?;
+        self.patch_loop_exit(header, breaks);
+        Some(())
+    }
+
+    fn loop_body(&mut self, id: LoopId, header: usize, body: &Body) -> Option<Vec<usize>> {
         self.loops.push(LoopEdges {
             id,
             breaks: Vec::new(),
             continues: Vec::new(),
         });
-        self.scopes
-            .push(HashMap::from([(binding.to_owned(), cursor)]));
         let body_live = self.body(body, true)?;
-        self.scopes.pop();
         let edges = self.loops.pop()?;
         if body_live || !edges.continues.is_empty() {
             for at in edges.continues {
                 self.patch(at);
             }
-            self.emit(Op::RangeNext { header })?;
+            self.emit(Op::LoopNext { header })?;
         }
+        Some(edges.breaks)
+    }
+
+    fn patch_loop_exit(&mut self, header: usize, breaks: Vec<usize>) {
         self.patch(header);
-        for at in edges.breaks {
+        for at in breaks {
             self.patch(at);
         }
-        Some(())
     }
 
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {

@@ -144,14 +144,26 @@ impl<H: Host> Vm<H> {
                         pc = exit;
                     }
                 }
-                Op::RangeNext { header } => {
-                    let Op::RangeCheck { cursor, .. } = program.ops[header] else {
-                        unreachable!("verified range backedge");
-                    };
-                    let slot = &mut self.register_words[frame + cursor.index()];
-                    // This path passed the signed exclusive test. The cursor
-                    // is protected and cannot be written by the body.
-                    *slot = slot.wrapping_add(1);
+                Op::WhileHead { span, .. } => self.check_cancelled(module, span)?,
+                Op::WhileCheck { header, input } => {
+                    if self.register_words[frame + input.index()] == 0 {
+                        let Op::WhileHead { exit, .. } = program.ops[header] else {
+                            unreachable!("verified while guard")
+                        };
+                        pc = exit;
+                    }
+                }
+                Op::LoopNext { header } => {
+                    match program.ops[header] {
+                        Op::RangeCheck { cursor, .. } => {
+                            let slot = &mut self.register_words[frame + cursor.index()];
+                            // This path passed the signed exclusive test. The cursor
+                            // is protected and cannot be written by the body.
+                            *slot = slot.wrapping_add(1);
+                        }
+                        Op::WhileHead { .. } => {}
+                        _ => unreachable!("verified loop latch"),
+                    }
                     pc = header;
                 }
                 Op::Call {

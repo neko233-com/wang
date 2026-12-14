@@ -1,0 +1,7 @@
+## Design
+
+Use the checked Statement::While condition, typed Compute/Call operands and exact lexical LoopId. In the private instruction sequence, a while header starts the condition's closed forward-only region, a designated Bool check either enters the body or exits, and an optional shared loop latch jumps to that header. Normal body completion and continue go through the latch; break exits and return bypasses the latch. Range and while can nest with the same typed loop transfer logic. Range induction remains protected.
+
+Verify nested/disjoint intervals, guard identity and both successors, only lexical external entry at the header (or the verified function entry), with no path bypassing the checked condition. A guard can contain scalar instructions and forward short-circuit edges, not an arbitrary return or loop. Kill the condition result's definite-write bit at the header so every invocation of the checked guard must write a fresh Bool on every path. Reach a bounded must-write fixed point using intersections; do not require an ordinary program to terminate or impose new loop fuel.
+
+Keep cancellation observations at the checked condition span on every iteration in the currently eligible execution mode. On errors stop before later operands, body execution or another iteration, and truncate the frame once. Watch, Task/fallible/resumable, ConstEval and unsupported source keep the existing structured route before effects. Archive payloads still do not carry instructions.

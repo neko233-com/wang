@@ -1,0 +1,90 @@
+var trace: int = 0;
+
+fn mark_value(tag: int, value: int) -> int {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn probe(index: int, limit: int) -> bool {
+    return mark_value(index + 1, index) < limit;
+}
+
+fn sweep(n: int) -> int {
+    var total: int = 0;
+    var index: int = 0;
+    var active: bool = true;
+    while (active && probe(index, n)) {
+        index += 1;
+        if (index == 1) {
+            continue;
+        }
+        for inner in index..n {
+            if (inner == 3) {
+                break;
+            }
+            total += mark_value(7, inner);
+        }
+        if (index == 3) {
+            active = false;
+        }
+    }
+    return total * 10 + index;
+}
+
+fn bounded(n: int, stop: bool) -> int {
+    var step: int = 0;
+    while (probe(step, n)) {
+        step += 1;
+        if (stop && step == 2) {
+            break;
+        }
+    }
+    return step;
+}
+
+fn mixed(start: int, end: int) -> int {
+    var total: int = 0;
+    for outer in start..end {
+        var inner: int = 0;
+        while (inner < outer) {
+            inner += 1;
+            if (inner == 1) {
+                continue;
+            }
+            if (inner == 3) {
+                break;
+            }
+            total += inner;
+        }
+        total += 10;
+    }
+    return total;
+}
+
+fn early(n: int) -> int {
+    while (n > 0) {
+        return n;
+    }
+    return -1;
+}
+
+@test
+fn checked_while_uses_fresh_guards_and_lexical_latches() {
+    trace = 0;
+    AssertEq(sweep(5), 23);
+    AssertEq(trace, 1273);
+    AssertEq(bounded(0, false), 0);
+    AssertEq(trace, 12731);
+    AssertEq(bounded(2, false), 2);
+    AssertEq(trace, 12731123);
+    AssertEq(bounded(8, true), 2);
+    AssertEq(trace, 1273112312);
+    AssertEq(mixed(0, 4), 44);
+    AssertEq(early(0), -1);
+    AssertEq(early(77), 77);
+}
+
+fn main() {
+    checked_while_uses_fresh_guards_and_lexical_latches();
+    Io.Println(trace);
+}
