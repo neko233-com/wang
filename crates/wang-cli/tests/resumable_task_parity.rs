@@ -66,8 +66,8 @@ fn verify_case(source: &str, stdout: &[u8], stderr: &[u8]) {
     fs::write(dir.0.join("entry.wang"), source).unwrap();
     let vm = wang(&dir.0, &["run", "entry.wang"]);
     assert_eq!(vm.status.code(), Some(0), "{vm:?}");
-    assert_eq!(vm.stdout, stdout);
-    assert_eq!(vm.stderr, stderr);
+    assert_eq!(vm.stdout, stdout, "{vm:?}");
+    assert_eq!(vm.stderr, stderr, "{vm:?}");
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     {
@@ -79,8 +79,8 @@ fn verify_case(source: &str, stdout: &[u8], stderr: &[u8]) {
         assert!(pack["retention"]["pe_runtime"].is_object());
         let native = bounded(Command::new(dir.0.join("pe/entry.exe")).current_dir(&dir.0));
         assert_eq!(native.status.code(), Some(0), "{native:?}");
-        assert_eq!(native.stdout, stdout);
-        assert_eq!(native.stderr, stderr);
+        assert_eq!(native.stdout, stdout, "{native:?}");
+        assert_eq!(native.stderr, stderr, "{native:?}");
     }
 }
 
@@ -152,7 +152,7 @@ fn checked_ordinary_task_invocation_keeps_source_order_and_one_arc_claim() {
 fn checked_ordinary_task_capture_plan_preserves_existing_native_edges() {
     verify_case(
         include_str!("support/ordinary_task_capture_plan.wang"),
-        b"1\n3\nworker=1,3,70,2\n4\n5\n6\nworker=4,6,84,1\nscalar slots checked\n",
+        b"1\n3\nworker=1,3,70\n4\n5\n6\nworker=4,6,84\nscalar slots checked\n",
         b"",
     );
 }

@@ -8,19 +8,16 @@ fn fresh() -> Arc<int64> {
     return Arc.New(84);
 }
 
-fn parameter_count(owner: Arc<int64>) -> int64 {
-    return owner.StrongCount();
-}
-
 fn work(left: int64, owner: Arc<int64>, right: int64) {
-    let claims = owner.StrongCount() - parameter_count(Arc.New(0)) + 1;
+    // A worker can run before the caller drops its argument temporaries.
+    // Check the payload here, and the caller's owner count only after Join.
     let payload = owner.Get();
     if left == 1 {
-        Assert(right == 3 && payload == 70 && claims == 2);
+        Assert(right == 3 && payload == 70);
     } else {
-        Assert(left == 4 && right == 6 && payload == 84 && claims == 1);
+        Assert(left == 4 && right == 6 && payload == 84);
     }
-    Io.Println("worker={left},{right},{payload},{claims}");
+    Io.Println("worker={left},{right},{payload}");
 }
 
 fn scalar(flag: bool, signed: int64, unsigned: uint64, real: float64) {
