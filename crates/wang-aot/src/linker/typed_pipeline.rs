@@ -4,6 +4,7 @@ use crate::*;
 use wang_core::ir::{ResumeSlot, RESUME_PRODUCED_I32, TYPED_ASYNC_ENABLED};
 
 mod live;
+mod serial;
 
 const SOURCE: &str = include_str!("../../../wang-core/tests/support/typed_async_pipeline.wang.txt");
 

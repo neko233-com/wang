@@ -57,7 +57,7 @@ impl AotCompiler<'_> {
 
     // Compare the full transport word before any narrowing. In particular,
     // 0xffff_ffff is not the sign-extended representation of -1.
-    fn canonical_child_word(
+    pub(super) fn canonical_child_word(
         b: &mut FunctionBuilder,
         word: Value,
         ty: &Type,

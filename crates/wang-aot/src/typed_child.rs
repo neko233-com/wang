@@ -1,6 +1,7 @@
 //! Native projection of one checked, scope-local signed child.
 //! The private worker PC is never a Wang function value or a Task handle.
 mod live;
+mod serial;
 
 use super::*;
 use wang_core::ir::{
