@@ -63,10 +63,38 @@ try {
             $arguments = @('run', $source)
             if ($mode -ne 'VM') {
                 $destination = "$work/$mode-$spec"
-                & $exe build $source --out $destination --no-plugins | Out-Host
-                $pack = Get-Content -LiteralPath "$destination/wang.pack.json" -Raw | ConvertFrom-Json -AsHashtable
+                $buildDestination = $destination
+                if ($mode -eq 'Hosted') {
+                    # Only this invocation's receipt-checked C objects are shared.
+                    # A different runtime source (including thunks) keeps its own key.
+                    $buildDestination = "$work/Hosted-build"
+                    $artifacts = "$stem.exe", "$stem.obj", 'wang.pack.json'
+                    if (Test-Path -LiteralPath $destination) {
+                        throw "Hosted fixture output already exists: $destination"
+                    }
+                    foreach ($artifact in $artifacts) {
+                        if (Test-Path -LiteralPath "$buildDestination/$artifact") {
+                            throw "Hosted stage already contains $artifact"
+                        }
+                    }
+                }
+                & $exe build $source --out $buildDestination --no-plugins | Out-Host
+                $pack = Get-Content -LiteralPath "$buildDestination/wang.pack.json" -Raw | ConvertFrom-Json -AsHashtable
                 if ($pack.target -cne 'bin-aot' -or [bool]$pack.retention.pe_runtime -ne ($mode -eq 'PE')) {
                     throw "Unexpected $mode linker or artifact kind"
+                }
+                if ($mode -eq 'Hosted') {
+                    if ($pack.package -cne $stem) { throw "Unexpected Hosted fixture manifest: $($pack.package)" }
+                    foreach ($artifact in $artifacts) {
+                        if (!(Test-Path -LiteralPath "$buildDestination/$artifact" -PathType Leaf)) {
+                            throw "Hosted build did not create $artifact"
+                        }
+                    }
+                    # Keep exact per-fixture execution and evidence paths.
+                    $null = [IO.Directory]::CreateDirectory($destination)
+                    foreach ($artifact in $artifacts) {
+                        [IO.File]::Move("$buildDestination/$artifact", "$destination/$artifact")
+                    }
                 }
                 $app = "$destination/$stem.exe"
                 $arguments = @()
