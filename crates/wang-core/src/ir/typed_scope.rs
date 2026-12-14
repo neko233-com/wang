@@ -294,9 +294,9 @@ fn checked_call<'a>(p: &'a CheckedProject, e: &'a Expr) -> Option<Call<'a>> {
     Call::lower(e, p.resolutions.get(e.id as usize)?)
 }
 
-fn builtin<'a>(p: &'a CheckedProject, e: &'a Expr, expected: &str) -> Option<&'a [Expr]> {
+fn builtin<'a>(p: &CheckedProject, e: &'a Expr, expected: &str) -> Option<&'a [Expr]> {
     let call = checked_call(p, e)?;
-    let ExprKind::Call { callee, .. } = &e.kind else {
+    let ExprKind::Call { callee, args } = &e.kind else {
         return None;
     };
     let ExprKind::Field { base, name } = &callee.kind else {
@@ -306,7 +306,7 @@ fn builtin<'a>(p: &'a CheckedProject, e: &'a Expr, expected: &str) -> Option<&'a
     (name == method
         && matches!(&base.kind,ExprKind::Ident(n) if n==module)
         && matches!(call.target, CallTarget::Builtin(n) if n==expected))
-    .then(|| call.arguments())
+    .then_some(args.as_slice())
 }
 
 fn method<'a>(
