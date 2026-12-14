@@ -24,6 +24,12 @@
 #define WANG_RESUME_SCHEDULE(layout) (((layout) >> WANG_RESUME_SCHEDULE_SHIFT) & 255u)
 #define WANG_RESUME_LAYOUT_BITS (WANG_RESUME_SCHEDULE_SHIFT + WANG_RESUME_MAX_TRIPS)
 #define WANG_RESUME_PRODUCED_DEADLINE (1ull << WANG_RESUME_LAYOUT_BITS)
+/* One checked local child; no arbitrary handle or function pointer enters
+ * from Wang. The compiler owns the -1 leaf PC and the final two spill lanes. */
+#define WANG_RESUME_PRODUCED_I32 (1ull << (WANG_RESUME_LAYOUT_BITS + 1))
+#define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
+#define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
+enum { FS_CHILD_READY = 1, FS_CHILD_CANCELLED = 2, FS_CHILD_FAILED = 3 };
 #define WANG_RESUME_DEADLINE_SLOT (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
 static int wang_resume_has_edge(unsigned long long edges, long long sites, long long from, long long to) {
     if (from < 1 || from > sites || to < from || to > sites) return 0;
@@ -1874,6 +1880,7 @@ struct FsResume {
     fs_i64 pc;
     FsResumeDelivery delivery;
     int admitted;
+    FsTaskRec *observed_i32; /* one nonescaping observer, never in the Task registry */
 };
 
 struct FsTaskRec {
@@ -1895,6 +1902,9 @@ struct FsTaskRec {
     fs_i32 child_failed;
     fs_i32 terminal_failed;
     fs_i32 deadline_reason;
+    fs_i32 i32_pins; /* zero on all ordinary tasks; otherwise scheduler + observer */
+    fs_i32 i32_staged;
+    fs_i32 i32_value;
     FsResume *waiters;
 
     FsTaskRec *registry_next;
@@ -2021,17 +2031,39 @@ static FsResumeDelivery fs_resume_terminal(const FsTaskRec *target) {
     return FS_RESUME_COMPLETED;
 }
 
+/* Only the private child has pins. Both releases hold the heap gate, so
+ * the losing side can never race a recycled record. */
+static void fs_release_i32(FsTaskRec *child) {
+    if (--child->i32_pins == 0) fs_free_unlocked(child);
+}
+
+static void fs_resume_claim(FsResume *frame, FsTaskRec *target) {
+    frame->delivery = fs_resume_terminal(target);
+    if (frame->targets != WANG_RESUME_PRODUCED_I32) return;
+    /* Copy only the frozen payload, not a live reference. Publication and
+     * registration on a terminal target use this exact same operation. */
+    if (frame->delivery == FS_RESUME_COMPLETED) {
+        frame->slots[WANG_RESUME_I32_KIND] = FS_CHILD_READY;
+        frame->slots[WANG_RESUME_I32_VALUE] = target->i32_value;
+    } else {
+        frame->slots[WANG_RESUME_I32_KIND] =
+            frame->delivery == FS_RESUME_CANCELLED ? FS_CHILD_CANCELLED : FS_CHILD_FAILED;
+        frame->slots[WANG_RESUME_I32_VALUE] = 0;
+    }
+}
+
 static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
     t->body_finished = 1;
     while (t->body_finished && t->children == 0) {
         t->terminal_failed = t->body_failed || t->child_failed;
         t->terminal_cancelled = !t->terminal_failed && (t->child_cancelled || fs_task_cancel_requested(t));
+        if (t->i32_pins && !t->terminal_cancelled && !t->i32_staged) t->terminal_failed = 1;
         FsResume *waiter = t->waiters;
         t->waiters = 0;
         while (waiter != 0) {
             FsResume *next = waiter->next;
             fs_resume_unindex(waiter);
-            waiter->delivery = fs_resume_terminal(t);
+            fs_resume_claim(waiter, t);
             waiter->next = *ready;
             *ready = waiter;
             waiter = next;
@@ -2043,6 +2075,7 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         parent->child_cancelled |= t->terminal_cancelled;
         parent->child_failed |= t->terminal_failed;
         t->parent = 0;
+        if (t->i32_pins) fs_release_i32(t); /* scheduler, after final descendant */
         t = parent;
     }
 }
@@ -2113,6 +2146,9 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->child_failed = 0;
     t->terminal_failed = 0;
     t->deadline_reason = 0;
+    t->i32_pins = 0;
+    t->i32_staged = 0;
+    t->i32_value = 0;
     t->waiters = 0;
 
     t->registry_next = 0;
@@ -2162,9 +2198,11 @@ static void fs_dispatch_resumes(FsResume *ready);
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
     int admitted = frame->admitted;
+    FsTaskRec *observed = frame->observed_i32;
     frame->entry(frame->slots, frame->pc, 2);
     wang_rt_free(frame);
     fs_heap_enter();
+    if (observed) fs_release_i32(observed); /* observer, including early cancellation */
     task->body_failed |= failed;
     if (admitted) --fs_live_resume;
     fs_task_finish(task, ready);
@@ -2185,6 +2223,7 @@ static void fs_resume_discard_batch(FsResume *discard) {
 /* Caller owns the heap gate, and there is no predecessor callback that can
  * still use the intrusive link. A closed target bypasses the wait list. */
 static FsTaskRec *fs_resume_target(FsResume *frame) {
+    if (frame->targets == WANG_RESUME_PRODUCED_I32) return frame->observed_i32;
     if (frame->targets == WANG_RESUME_PRODUCED_DEADLINE) {
         return (FsTaskRec *)(fs_size_t)frame->slots[WANG_RESUME_DEADLINE_SLOT];
     }
@@ -2199,8 +2238,8 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
     }
     /* Re-arming clears the last PC's result. A cancelled waiter with a
      * pending target has no delivery: dispatch will only release its frame. */
-    frame->delivery = cycle ? FS_RESUME_CYCLE
-        : target->done ? fs_resume_terminal(target) : FS_RESUME_WAITING;
+    frame->delivery = cycle ? FS_RESUME_CYCLE : FS_RESUME_WAITING;
+    if (!cycle && target->done) fs_resume_claim(frame, target);
     if (frame->delivery != FS_RESUME_WAITING || fs_task_cancel_requested(frame->task)) {
         frame->next = *ready;
         *ready = frame;
@@ -2218,11 +2257,73 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
 
 static fs_i64 fs_deadline_schedule(fs_i64 delay);
 
+/* An existing continuation starts one compiler-selected signed leaf. The
+ * caller's PC 0 supplies only its checked argument, never a raw task handle.
+ * Allocate the two records before linking; on allocation failure there is
+ * no child ticket. Once linked, even rejection follows ordinary cleanup. */
+static int fs_start_i32_child(FsResume *caller, fs_i64 argument) {
+    if (caller->targets != WANG_RESUME_PRODUCED_I32 || caller->pc != 0 ||
+        caller->sites != 1 || caller->observed_i32 ||
+        argument < -2147483648ll || argument > 2147483647ll) return 0;
+    FsTaskRec *child = (FsTaskRec *)wang_rt_alloc(sizeof(*child));
+    if (!child) return 0;
+    FsResume *frame = (FsResume *)wang_rt_alloc(sizeof(*frame));
+    if (!frame) {
+        wang_rt_free(child);
+        return 0;
+    }
+    wang_memset(child, 0, sizeof(*child));
+    wang_memset(frame, 0, sizeof(*frame));
+    child->fallible = 1;
+    child->i32_pins = 2;
+    frame->task = child;
+    frame->entry = caller->entry;
+    frame->targets = WANG_RESUME_PRODUCED_I32;
+    frame->pc = -1;
+    frame->delivery = FS_RESUME_START;
+    frame->slots[0] = argument;
+
+    fs_heap_enter();
+    if (caller->task->body_failed || fs_task_cancel_requested(caller->task)) {
+        fs_free_unlocked(frame);
+        fs_free_unlocked(child);
+        fs_heap_leave();
+        return 0;
+    }
+    caller->observed_i32 = child;
+    child->parent = caller->task;
+    ++caller->task->children;
+    int accepted = fs_live_resume < WANG_MAX_RESUMABLE_TASKS;
+    if (accepted) {
+        frame->admitted = 1;
+        ++fs_live_resume;
+        ++fs_pending_workers;
+    }
+    fs_heap_leave();
+    FsResume *ready = frame;
+    if (!accepted) {
+        ready = 0;
+        fs_resume_discard(frame, 1, &ready);
+    }
+    fs_dispatch_resumes(ready);
+    return 1;
+}
+
 /* Only this checked Join callback consumes a Bool. The release-only
  * callback (2) remains separate; it is never a target outcome. */
 static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
+    if (frame->targets == WANG_RESUME_PRODUCED_I32) {
+        if (delivery == FS_RESUME_START) {
+            if (frame->pc == -1) {
+                if (frame->sites != 0 || !frame->task->i32_pins) return -1;
+            } else if (frame->pc != 0 || frame->sites != 1 || frame->observed_i32) return -1;
+        } else if (frame->pc != 1 || frame->sites != 1 || !frame->observed_i32 ||
+                   (delivery != FS_RESUME_COMPLETED && delivery != FS_RESUME_CANCELLED &&
+                    delivery != FS_RESUME_FAILED)) return -1;
+        return frame->entry(frame->slots, frame->pc, 0); /* typed lanes, not a Join Bool */
+    }
     switch (delivery) {
     case FS_RESUME_START:
         if (frame->pc != 0 || frame->targets != WANG_RESUME_PRODUCED_DEADLINE) return -1;
@@ -2243,6 +2344,9 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsTaskRec *task = frame->task;
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
     int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
+    int typed = frame->targets == WANG_RESUME_PRODUCED_I32;
+    int launch = typed && frame->pc == 0;
+    int producer = typed && frame->pc == -1;
     fs_i64 action = tls ? fs_resume_invoke(frame) : 0;
     /* The prologue does not yield an arbitrary Task handle. An action in
      * [1, 2^32] transports exactly one signed int32 duration to the existing
@@ -2254,23 +2358,36 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
         fs_i64 delay = bits > 0x7fffffffll ? bits - 0x100000000ll : bits;
         produced = fs_deadline_schedule(delay);
     }
+    if (launch && action == 1) {
+        produced = fs_start_i32_child(frame, frame->slots[WANG_RESUME_I32_VALUE]);
+    }
     if (tls) TlsSetValue(fs_task_tls, (fs_ptr)0);
     FsResume *ready = 0;
     fs_heap_enter();
     CloseHandle(task->thread);
     task->thread = 0;
     int cancelled = fs_task_cancel_requested(task);
-    int can_park = start ? produced != 0
-        : wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
+    if (producer && action == 1 && !cancelled && !task->body_failed) {
+        fs_i64 value = frame->slots[WANG_RESUME_I32_VALUE];
+        if (value < -2147483648ll || value > 2147483647ll) task->body_failed = 1;
+        else {
+            task->i32_value = (fs_i32)value;
+            task->i32_staged = 1; /* not observable until fs_task_finish */
+        }
+    }
+    int can_park = (start || launch) ? produced != 0
+        : !typed && wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
     int suspended = can_park && !cancelled && !task->body_failed;
     if (suspended) {
-        frame->pc = start ? 1 : action;
+        frame->pc = (start || launch) ? 1 : action;
         if (start) frame->slots[WANG_RESUME_DEADLINE_SLOT] = produced;
         fs_resume_arm(frame, &ready);
     }
     fs_heap_leave();
     if (!suspended) {
         int failed = start ? action != 0 && (!duration_ok || (!produced && !cancelled))
+            : launch ? !cancelled && !produced
+            : producer ? !cancelled && action != 1
             : action != 0 && !can_park;
         fs_resume_discard(frame, !tls || failed, &ready);
     }
@@ -2315,7 +2432,9 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
-    int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE;
+    int typed = (fs_u64)targets == WANG_RESUME_PRODUCED_I32;
+    if (typed && (!entry || a2 || a3 || a0 < -2147483648ll || a0 > 2147483647ll)) return 0;
+    int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE || typed;
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
           || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
@@ -2334,6 +2453,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     wang_memset(frame->slots, 0, sizeof(frame->slots));
     frame->pc = starts ? 0 : 1;
     frame->delivery = starts ? FS_RESUME_START : FS_RESUME_WAITING;
+    frame->observed_i32 = 0;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
