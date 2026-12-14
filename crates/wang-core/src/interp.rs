@@ -688,7 +688,7 @@ impl<H: Host> Vm<H> {
                     || unit.operand != operand.id
                     || !matches!(worker.params.get(site.task_slot),
                         Some((name, Type::Task)) if name == &unit.binding)
-                    || !matches!(&operand.kind, ExprKind::Ident(name) if name == &unit.binding)
+                    || !plan.unit_operand_matches(pc, worker, operand)
                 {
                     return Err(invalid());
                 }

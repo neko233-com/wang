@@ -9,6 +9,7 @@ enum Stop {
     Complete,
     FaultAt(usize),
     CancelWaiting(usize),
+    CancelWaitingSlot(usize),
     CancelQueued(usize),
     FaultOnIteration(i64),
     CancelOnIteration(i64),
@@ -114,7 +115,7 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         );
         if !done[slot] {
             assert!(pool.rx.lock().unwrap().try_recv().is_err());
-            if stop == Stop::CancelWaiting(pc) {
+            if stop == Stop::CancelWaiting(pc) || stop == Stop::CancelWaitingSlot(slot) {
                 assert!(cancel_resume_probe(job));
                 break;
             }
@@ -139,7 +140,14 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         }
         assert_eq!(*outcome, subjects[slot]);
         let site = plan.site(frame.pc).unwrap();
-        assert_eq!(site.task_slot, slot);
+        if site.alternate_task.is_some() {
+            assert_eq!(
+                plan.select_task_slot(frame.pc, frame.repeat_budget),
+                Some(slot)
+            );
+        } else {
+            assert_eq!(site.task_slot, slot);
+        }
         assert_eq!(plan.unit_site(frame.pc).unwrap().await_id, site.await_id);
         assert_eq!(site.incoming_mask, mask);
         let iteration = if let Some(control) = &plan.counted_loop {
@@ -217,6 +225,7 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
     let cancelled = matches!(
         stop,
         Stop::CancelWaiting(_)
+            | Stop::CancelWaitingSlot(_)
             | Stop::CancelQueued(_)
             | Stop::CancelOnIteration(_)
             | Stop::CancelAfterStore(_)
@@ -247,6 +256,17 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
     );
     assert!(pool.rx.lock().unwrap().try_recv().is_err());
     held.send(()).unwrap();
+    // Closing this private pool must also release its sole worker's queue.
+    let queue = Arc::downgrade(&pool.rx);
+    drop(pool);
+    let deadline = Instant::now() + TIMEOUT;
+    while queue.strong_count() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "private worker did not release its queue"
+        );
+        std::thread::yield_now();
+    }
 }
 
 fn checked(text: &str) -> Arc<CheckedProject> {
@@ -636,6 +656,61 @@ fn p01_unit_graph_writes_only_committed_sums_at_repeat_and_guard_exit() {
                 path: &[(1, 0), (2, 1), (2, 1), (3, 2)],
                 masks: &[0, 7, 6],
                 layout: &[Induction, Bool(true), WrittenI32(&[0, 1, 3])],
+                stop,
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_alternates_one_ticket_between_distinct_subjects() {
+    use Spill::{Bool, Induction, WrittenI32};
+    use Stop::{
+        CancelAfterStore, CancelOnIteration, CancelWaiting, CancelWaitingSlot, Complete, FaultAt,
+    };
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let p = checked(include_str!(
+        "../../../tests/support/typed_unit_alternating_workers.wang.txt"
+    ));
+    let plan = p.continuation("m0::alternate").unwrap();
+    assert_eq!(plan.sites.len(), 3);
+    assert_eq!(plan.packed_edges(), 0x602);
+    assert_eq!(plan.packed_targets(), 0x224f0034);
+    let repeat = &plan.sites[1];
+    let other = repeat.alternate_task.unwrap();
+    assert_eq!(
+        (repeat.task_slot, other.slot, other.iterations),
+        (1, 2, 0b1010)
+    );
+    assert_eq!(repeat.writeback_mask, 4);
+    assert_eq!(plan.select_task_slot(repeat.pc, -1), None);
+    assert_eq!(plan.select_task_slot(repeat.pc, 4), None);
+
+    // The first two visits arm independent targets. The next two re-use
+    // their respective terminal results; last must not arm before both.
+    for (left, last, stop) in [
+        (Cancelled, Completed, Complete),
+        (Failed, Completed, Complete),
+        (Cancelled, Completed, CancelWaitingSlot(1)),
+        (Cancelled, Completed, CancelWaitingSlot(2)),
+        (Cancelled, Completed, CancelAfterStore(0)),
+        (Cancelled, Completed, CancelAfterStore(1)),
+        (Cancelled, Completed, CancelOnIteration(2)),
+        (Cancelled, Completed, CancelOnIteration(3)),
+        (Cancelled, Completed, CancelAfterStore(3)),
+        (Cancelled, Completed, CancelWaiting(3)),
+        (Cancelled, Failed, FaultAt(3)),
+    ] {
+        probe(
+            &p,
+            Route {
+                name: "alternate",
+                owner_value: None,
+                subjects: [Completed, left, Completed, last],
+                path: &[(1, 0), (2, 1), (2, 2), (2, 1), (2, 2), (3, 3)],
+                masks: &[0, 7, 6],
+                layout: &[Induction, Bool(true), WrittenI32(&[0, -10, 1, -11, 2])],
                 stop,
             },
         );
