@@ -84,7 +84,7 @@ impl AotCompiler<'_> {
         Ok(Some(imports))
     }
 
-    fn require_packet_value(
+    pub(super) fn require_packet_value(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &FnState,

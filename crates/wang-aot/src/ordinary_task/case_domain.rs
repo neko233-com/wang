@@ -1,7 +1,7 @@
 //! Private serial native-case certificate. Only the generated self-linked test constructor
 //! below can install one. W2 and the shipped compiler keep their old policy.
 use super::{ordinary_wang, InvocationPlan, TaskLaunch};
-use crate::{AotCompiler, Build, RuntimeId, types};
+use crate::{AotCompiler, Build, FnState, FunctionBuilder, InstBuilder, RuntimeId, Value, types};
 use std::collections::HashMap;
 use wang_core::ast::{Expr, ExprId, ExprKind, StrSeg};
 use wang_core::checker::{CheckedProject, FnDef, Res};
@@ -21,6 +21,14 @@ struct Site {
     operands: Vec<ExprId>,
 }
 
+// Only selected direct sites: the caller's role and the exact checked
+// duration expression are independent of the Task's eventual outcome.
+#[derive(Clone, Copy)]
+struct DeadlineSite {
+    duration: ExprId,
+    worker: bool,
+}
+
 struct Linked {
     consume: RuntimeId,
     child_error: RuntimeId,
@@ -30,6 +38,7 @@ pub(super) struct CaseRoots {
     // A checked channel is a process-lived borrowed word, not a scalar or
     // an ownership transfer. This proof is independent of W1's raw fallback.
     borrowed: HashMap<ExprId, Site>,
+    deadlines: HashMap<ExprId, DeadlineSite>,
     linked: Option<Linked>,
     imports: (RuntimeId, RuntimeId),
 }
@@ -58,7 +67,8 @@ impl<'a> AotCompiler<'a> {
         if compiler.test_entries != crate::select_tests(p, None)? {
             return Err("CaseV1 requires the complete ordered test selection".into());
         }
-        let borrowed = checked_roots(p, &compiler.test_entries, linked)
+        let mut deadlines = HashMap::new();
+        let borrowed = checked_roots(p, &compiler.test_entries, linked, &mut deadlines)
             .ok_or("CaseV1 cannot prove the complete native test invocation graph")?;
         let (begin, run, linked) = if linked {
             let consume = compiler.hosted_import("wang_case_consume_v2", &[types::I64; 3], &[types::I64])?;
@@ -70,8 +80,46 @@ impl<'a> AotCompiler<'a> {
         let begin = compiler.hosted_import(begin, &[types::I64], &[types::I32])?;
         let run = compiler.hosted_import(run, &[types::I64; 2], &[types::I32])?;
         compiler.packets.as_mut().ok_or("CaseV1 missing packet plan")?.cases =
-            Some(CaseRoots { borrowed, linked, imports: (begin, run) });
+            Some(CaseRoots { borrowed, deadlines, linked, imports: (begin, run) });
         Ok(compiler)
+    }
+
+    pub(crate) fn emit_case_deadline(
+        &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
+        expr: &Expr, args: &[Expr],
+    ) -> Result<Value, String> {
+        self.require_builtin_module("Task", "Task.AfterMs")?;
+        let [delay] = args else { return Err("invalid checked case deadline arity".into()) };
+        let (worker, on_missing) = self.case_deadline_route(expr, delay)?;
+        let ms = self.expr(builder, state, delay)?;
+        let role = builder.ins().iconst(types::I64, i64::from(worker));
+        let schedule = self.hosted_import("wang_case_after_ms_v2", &[types::I64; 2], &[types::I64])?;
+        let task = self.call_runtime(builder, schedule, &[ms, role])
+            .ok_or("missing case deadline registration result")?;
+        // A nonzero handle includes a real Failed receipt. Only no receipt
+        // exits the current root or worker, never the surrounding process.
+        self.require_packet_value(builder, state, task, "cannot register deadline Task", on_missing)?;
+        if worker { self.emit_cancel_check(builder, state)?; }
+        Ok(task)
+    }
+
+    pub(crate) fn case_deadline_route(
+        &self, expr: &Expr, delay: &Expr,
+    ) -> Result<(bool, Option<RuntimeId>), String> {
+        let cases = self.packets.as_ref().and_then(|p| p.cases.as_ref())
+            .ok_or("missing case domain")?;
+        let image = cases.linked.as_ref().ok_or("deadline requires linked case domain")?;
+        let proof = cases.deadlines.get(&expr.id).ok_or("missing case deadline proof")?;
+        if proof.duration != delay.id
+            || self.program.types.get(expr.id as usize) != Some(&Type::Task)
+            || self.program.types.get(delay.id as usize) != Some(&Type::Int(IntTy::I32))
+            || !matches!(call(self.program, expr), Some(op)
+                if matches!((op.target, op.arguments()),
+                    (CallTarget::Builtin("Task.AfterMs"), [arg]) if arg.id == delay.id))
+        {
+            return Err("case deadline site or duration mismatch".into());
+        }
+        Ok((proof.worker, proof.worker.then_some(image.child_error)))
     }
 }
 
@@ -202,8 +250,29 @@ fn certify_site<'a>(
     Some(f)
 }
 
+fn delay_local(ty: &Type, expr: &Expr) -> bool {
+    matches!(ty, Type::Int(IntTy::I32) | Type::LitInt(_))
+        && matches!(expr.kind, ExprKind::Int(value) if i32::try_from(value).is_ok())
+}
+
+fn record_deadline(
+    p: &CheckedProject, deadlines: &mut HashMap<ExprId, DeadlineSite>,
+    locals: &HashMap<&str, &Type>, expr: &Expr, delay: &Expr, worker: bool,
+) -> Option<()> {
+    if p.types.get(expr.id as usize)? != &Type::Task
+        || p.types.get(delay.id as usize)? != &Type::Int(IntTy::I32) { return None; }
+    match &delay.kind {
+        ExprKind::Int(value) => { wang_core::ir::task_delay_ms(*value)?; }
+        ExprKind::Ident(_) if matches!(locals.get(local(p, delay)?).copied()?,
+            Type::Int(IntTy::I32) | Type::LitInt(_)) => {}
+        _ => return None,
+    }
+    deadlines.insert(expr.id, DeadlineSite { duration: delay.id, worker }).is_none().then_some(())
+}
+
 fn checked_parent(
     p: &CheckedProject, parent: &FnDef, sites: &mut HashMap<ExprId, Site>,
+    deadlines: &mut HashMap<ExprId, DeadlineSite>,
 ) -> Option<()> {
     let mut scope: HashMap<&str, &Type> =
         parent.params.iter().map(|(s, t)| (s.as_str(), t)).collect();
@@ -214,23 +283,34 @@ fn checked_parent(
             Statement::Bind { name, init } if !scope.contains_key(name.as_str()) => (Some(name), init),
             _ => return None,
         };
+        let ty = p.types.get(expr.id as usize)?;
+        if let Some(name) = bound.filter(|_| delay_local(ty, expr)) {
+            scope.insert(name.as_str(), ty);
+            continue;
+        }
         let op = call(p, expr)?;
-        let (CallTarget::Builtin("Task.LaunchScoped"), [target, args @ ..]) =
-            (op.target, op.arguments()) else { return None };
-        let leaf = certify_site(p, sites, &scope, expr, target, args, Edge::Scoped)?;
-        checked_leaf(p, leaf)?;
+        match (op.target, op.arguments()) {
+            (CallTarget::Builtin("Task.LaunchScoped"), [target, args @ ..]) => {
+                let leaf = certify_site(p, sites, &scope, expr, target, args, Edge::Scoped)?;
+                checked_leaf(p, leaf)?;
+            }
+            (CallTarget::Builtin("Task.AfterMs"), [delay]) if bound.is_some() =>
+                record_deadline(p, deadlines, &scope, expr, delay, true)?,
+            _ => return None,
+        }
         count += 1;
-        if let Some(name) = bound { scope.insert(name.as_str(), p.types.get(expr.id as usize)?); }
+        if let Some(name) = bound { scope.insert(name.as_str(), ty); }
     }
     (1..=2).contains(&count).then_some(())
 }
 
 // No recursion, shadowing, aliases, stores, escaping calls, detached work,
-// clocks or hidden tail. A failed proof rejects this image, not just one site.
+// unproved clocks or hidden tail. Failed proof rejects the entire image.
 fn checked_roots(
     p: &CheckedProject,
     entries: &[(String, String)],
     linked: bool,
+    deadlines: &mut HashMap<ExprId, DeadlineSite>,
 ) -> Option<HashMap<ExprId, Site>> {
     for global in p.globals_in_initialization_order() {
         if !matches!(global.ty, Type::Int(_)) { return None; }
@@ -260,9 +340,15 @@ fn checked_roots(
                     (Some(name.as_str()), init),
                 _ => return None,
             };
-            let op = call(p, expr)?;
             let ty = p.types.get(expr.id as usize)?;
+            if let Some(name) = binding.filter(|_| linked && delay_local(ty, expr)) {
+                locals.insert(name, ty);
+                continue;
+            }
+            let op = call(p, expr)?;
             match (op.target, op.arguments()) {
+                (CallTarget::Builtin("Task.AfterMs"), [delay]) if linked && binding.is_some() =>
+                    record_deadline(p, deadlines, &locals, expr, delay, false)?,
                 (CallTarget::Builtin("Channel.Create"), [cap])
                     if binding.is_some() && channel(ty) && matches!(cap.kind, ExprKind::Int(1..=1000000)) => {}
                 (CallTarget::Builtin("Cancel.Token"), [])
@@ -279,7 +365,7 @@ fn checked_roots(
                     };
                     let f = certify_site(p, &mut sites, &locals, expr, target, args, edge)?;
                     if checked.insert(f.key.as_str()) {
-                        if linked { checked_parent(p, f, &mut sites)?; }
+                        if linked { checked_parent(p, f, &mut sites, deadlines)?; }
                         else { checked_leaf(p, f)?; }
                     }
                 }

@@ -1946,6 +1946,7 @@ struct FsTaskRec {
     FsTaskRec **case_link;
 #if defined(WANG_FS_CASE_LINKED_V2)
     int case_is_child, case_returned, case_notified;
+    int case_timer_pending; /* charged until the reactor's dispatch returns */
     fs_u64 case_claim;
     FsTaskRec *case_notify_next;
 #endif
