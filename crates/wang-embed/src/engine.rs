@@ -32,6 +32,8 @@ pub struct WangEngine {
     last: LastDiag,
     /// Engine-owned scratch for returned strings; valid until the next call.
     out_str: String,
+    /// Iterator keys and values must both survive the same return.
+    out_key: String,
     /// Cross-boundary container / instance handles.
     values: ValueRegistry,
     /// Handle of the most recent container/obj result; 0 when the last result
@@ -47,6 +49,7 @@ impl WangEngine {
             error_user,
             last: LastDiag::default(),
             out_str: String::new(),
+            out_key: String::new(),
             values: ValueRegistry::default(),
             last_handle: 0,
         })
@@ -369,6 +372,15 @@ impl WangEngine {
     /// Number of unreleased host-side value entries (leak diagnostics).
     pub fn values_live(&self) -> usize {
         self.values.live_count()
+    }
+
+    pub(crate) fn iteration_pair(&mut self, key: &Value, item: &Value) -> (WangValue, WangValue) {
+        self.out_key.clear();
+        self.out_str.clear();
+        (
+            value_to_abi(key, &mut self.out_key),
+            value_to_abi(item, &mut self.out_str),
+        )
     }
 
     /// Clear the returned-string scratch buffer before serializing a value.

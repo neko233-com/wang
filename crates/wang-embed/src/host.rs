@@ -9,7 +9,7 @@ use wang_core::host::Host;
 use wang_core::value::Value;
 
 use crate::abi::{WangHostFn, WangValue};
-use crate::values::{abi_to_value, value_to_abi};
+use crate::values::{abi_to_value, borrowed_value};
 
 /// One registered native function bound to an `extern fn` declaration.
 pub struct HostEntry {
@@ -102,16 +102,15 @@ impl Host for EmbedHost {
             return Err(format!("extern function `{}` has no callback", name));
         };
 
-        let mut scratch = String::new();
-        let mut abi_args: Vec<WangValue> = args
-            .iter()
-            .map(|v| value_to_abi(v, &mut scratch))
-            .collect();
+        // Each string is backed by its own immutable argument, never by a
+        // shared growable buffer. An echoed argument is copied below while
+        // the original Wang values are still alive.
+        let abi_args: Vec<WangValue> = args.iter().map(borrowed_value).collect();
 
         let mut out = WangValue::default();
         let status = cb(
             entry.user,
-            abi_args.as_mut_ptr() as *const WangValue,
+            abi_args.as_ptr(),
             abi_args.len(),
             &mut out,
         );
