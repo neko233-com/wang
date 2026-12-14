@@ -2,6 +2,8 @@
 
 > 已写待验：只读反射元数据（含混合动态参数）、字符串数组显示和[反射裁剪证据](native-retention.md)。修改了 `runtime_types.c`，集中验收须先重建目标运行时；不能直接用旧预编译对象。
 
+> **Windows x64 开发机更新：** `wang_hex_decode` 由 FS 移至 types。拉取后先在同一检出执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，整条命令成功后再 `cargo build --locked -p wang-cli`。脚本不加 `-Force` 也会逐个重建，失败时不要复用中间对象。构建会检查实际选中的 FS／types 各自定义了正确的十六进制函数；缺少伴随对象时的警告仍表示产物不完整。这个检查不能证明同一 ABI 的所有内容都是最新的。已生成的 PE 须重新构建。
+
 > 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照，不代表当前可用命令。
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。

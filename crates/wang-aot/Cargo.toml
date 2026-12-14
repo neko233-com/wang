@@ -22,5 +22,8 @@ sha2 = "0.10"
 [target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
 
+[build-dependencies]
+object.workspace = true
+
 [dev-dependencies]
 hmac = "0.12"

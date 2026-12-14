@@ -6,6 +6,8 @@
 //! go through the toolchain in the caller, not through this module.
 
 mod coff;
+#[path = "../../build_support/runtime_selection.rs"]
+mod runtime_selection;
 
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
@@ -15,10 +17,8 @@ use target_lexicon::{Architecture, OperatingSystem, Triple};
 
 use crate::{AotError, WindowsSubsystem};
 
-/// Prefix selecting the Windows x86-64 freestanding runtime object.
-const RUNTIME_X64_WIN_PREFIX: &str = "runtime-fs-x64-windows";
-/// Prefix reserved for the future `runtime_types` precompiled object.
-const RUNTIME_TYPES_PREFIX: &str = "runtime-types-";
+use runtime_selection::{selected_index, RUNTIME_TYPES_PREFIX, RUNTIME_X64_WIN_PREFIX};
+
 /// Prefix selecting the `sync_runtime.c` precompiled object.
 const RUNTIME_SYNC_PREFIX: &str = "runtime-sync-";
 /// Prefix selecting the `log_runtime.c` precompiled object.
@@ -29,19 +29,14 @@ const REPAIR_RUNTIME: &str = "precompiled freestanding runtime object is missing
     The in-tree linker does not fall back to link.exe or the VM bundle.";
 
 fn embedded_asset(prefix: &str) -> Option<&'static [u8]> {
-    EMBEDDED_ASSETS
-        .iter()
-        .find(|(name, _)| name.starts_with(prefix))
-        .map(|(_, bytes)| *bytes)
+    let index = selected_index(EMBEDDED_ASSETS.iter().map(|(name, _)| *name), prefix)?;
+    Some(EMBEDDED_ASSETS[index].1)
 }
 
 /// Link a Windows x86-64 COFF object into a PE32+ executable at `exe`.
 ///
-/// The embedded freestanding runtime object supplies every `wang_*` helper and
-/// the `mainCRTStartup` entry stub. Any additional precompiled runtime object
-/// (e.g. a future `runtime_types` object) is picked up by name prefix from the
-/// embedded asset list; the object list is generic, not hard-coded to one
-/// runtime file.
+/// The embedded FS object supplies the entry stub. Additional freestanding
+/// helpers come from the separately compiled types, sync and log objects.
 pub(super) fn self_link(
     code_obj: &Path,
     exe: &Path,
@@ -65,7 +60,7 @@ pub(super) fn self_link(
     let mut objects: Vec<&[u8]> = Vec::with_capacity(3);
     objects.push(&code_bytes);
     objects.push(runtime);
-    // Reserved slot for a future separately compiled runtime_types object.
+    // Partial builds retain the original missing-companion diagnostic.
     if let Some(types) = embedded_asset(RUNTIME_TYPES_PREFIX) {
         objects.push(types);
     }

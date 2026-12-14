@@ -13,3 +13,8 @@
 
 - [ ] 3.1 Confirm native implementations and regenerated runtime objects in the integrated CLI.
 - [ ] 3.2 Compare the self-linked AMD64 PE against the successful VM and isolated failures with the same inputs.
+
+## 4. Windows x64 runtime pair
+
+- [x] 4.1 Share asset selection and validate the migrated hex function definitions before embedding.
+- [ ] 4.2 Replay the integrated build script on isolated matching and mixed copies, duplicate-prefix controls and an incomplete directory. Never link or execute the mismatched objects.

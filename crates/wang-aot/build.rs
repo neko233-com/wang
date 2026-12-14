@@ -6,6 +6,8 @@
 
 #[path = "build_support/asset_manifest.rs"]
 mod asset_manifest;
+#[path = "build_support/windows_pair.rs"]
+mod windows_pair;
 
 use std::{env, fs, path::PathBuf};
 
@@ -15,7 +17,13 @@ fn main() {
     let names = asset_manifest::discover(&assets)
         .unwrap_or_else(|e| panic!("cannot enumerate AOT assets in {}: {e}", assets.display()));
 
-    if env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+    if env::var("TARGET").is_ok_and(|t| t.starts_with("x86_64-pc-windows-")) {
+        windows_pair::validate(&assets, &names).unwrap_or_else(|e| {
+            panic!(
+                "Incompatible Windows AOT runtime: {e}. Run pwsh -NoProfile -File \
+                 scripts/build-aot-runtime.ps1 and rebuild wang-cli."
+            )
+        });
         let missing = asset_manifest::missing_windows_objects(&names);
         if !missing.is_empty() {
             println!(

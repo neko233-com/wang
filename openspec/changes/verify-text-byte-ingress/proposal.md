@@ -16,9 +16,10 @@ None.
 
 ### Modified Capabilities
 
+- `build-profiles`: reject mismatched Windows FS and types objects at the hex decoder ownership change.
 - `stdlib-platform`: clarify the text and byte results of existing hex and standard Base64 APIs.
 - `stdlib-fs`: clarify whole-file UTF-8, independent lossy chunks and unchanged bytes.
 
 ## Impact
 
-This lane owns the Wang fixture, these specs, evidence and user documentation. Separate native work owns runtime code and rebuilt objects. It does not change the public ABI or claim the entire strings contract.
+The integrated change includes the Wang fixture, native runtime corrections, the tracked FS object, a build-time role check, these specs, evidence and user documentation. The generated types, sync and log objects remain local. It does not change the public ABI or claim the entire strings contract.
