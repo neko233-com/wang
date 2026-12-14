@@ -30,7 +30,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "ir",
         priority: "P0",
         status: "partial",
-        scope: "VM 与 Cranelift 共享受检语句和运算；有限 int64/bool 自由函数可实际执行私有寄存器程序。",
+        scope: "VM 与 Cranelift 共享受检语句和运算；有限 int64/bool 自由函数（含局部赋值和有符号区间）可实际执行私有寄存器程序。",
     },
     Contract {
         id: "generics",
