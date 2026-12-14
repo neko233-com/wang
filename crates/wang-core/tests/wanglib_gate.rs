@@ -109,11 +109,12 @@ fn capability_host_policy_override_can_permit() {
 
 #[test]
 fn open_bytes_rejects_archive_with_disallowed_required_module() {
-    let err = open_policy(vec!["core"], &["gpu"])
+    // Hold the real builtin grant constant; only the declared extra differs.
+    let err = open_policy(vec!["core", "Io"], &["gpu"])
         .expect_err("archive requiring gpu must be rejected");
     assert!(err.contains("module gpu not allowed"), "diagnostic: {err}");
 
-    let ok = open_policy(vec!["core", "gpu"], &["gpu"]);
+    let ok = open_policy(vec!["core", "gpu", "Io"], &["gpu"]);
     assert!(ok.is_ok(), "gpu in allow list must load");
 }
 
@@ -151,4 +152,116 @@ fn archive_distinguishes_package_version_and_legacy_producer_version() {
     let old = open_bytes(&legacy).unwrap();
     assert_eq!(old.package_version, None);
     assert_eq!(old.display_version(), old.version);
+}
+
+fn policy_build(
+    source: &str,
+    profile: Option<&str>,
+) -> Result<wang_core::Build, Vec<wang_core::Diagnostic>> {
+    use wang_core::driver::build_script;
+    use wang_core::manifest::{Manifest, ModuleProfile, Project};
+    use wang_core::parser::ScriptInput;
+
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut manifest = Manifest::synthetic("builtin-policy", "probe.wang");
+    manifest.modules.allow = vec!["Io".into(), "ToString".into()];
+    manifest.modules.profiles.insert(
+        "display".into(),
+        ModuleProfile {
+            allow: manifest.modules.allow.clone(),
+            deny: vec!["ToString".into()],
+        },
+    );
+    let project = Project {
+        entry: root.join("probe.wang"),
+        root,
+        manifest,
+        single_file: true,
+    };
+    build_script(&project, profile, source.into(), ScriptInput::None).map(|(build, _)| build)
+}
+
+#[test]
+fn free_builtin_policy_follows_resolution_and_points_at_the_callee() {
+    let source = "fn main() { Io.Println(ToString(42)); }";
+    let issues = policy_build(source, Some("display"))
+        .err()
+        .expect("restricted check must refuse a resolved ToString");
+    let denied = issues
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E_MODULE_DENIED"))
+        .expect("module diagnostic");
+    assert!(denied.message.contains("ToString"));
+    let span = denied.span.unwrap();
+    assert_eq!(&source[span.start as usize..span.end as usize], "ToString");
+
+    let typo = policy_build("fn main() { NotABuiltin(); }", Some("display"))
+        .err()
+        .unwrap();
+    assert!(typo.iter().any(|d| d.message.contains("unknown function")));
+    assert!(typo
+        .iter()
+        .all(|d| d.code.as_deref() != Some("E_MODULE_DENIED")));
+}
+
+#[test]
+fn permitted_and_shadowed_builtins_round_trip_without_new_wire_requirements() {
+    use wang_core::wanglib::{encode_for, open_bytes};
+    use wang_core::{BufferHost, Vm};
+
+    let ordinary = "fn main() { Io.Println(ToString(42)); }";
+    let shadow = r#"fn ToString(n: int) -> string { return "local"; }
+fn Math(n: int) -> string { return ToString(n); }
+fn main() { Io.Println(Math(42)); }"#;
+    for (source, profile, expected) in [
+        (ordinary, None, "42\n"),
+        (shadow, Some("display"), "local\n"),
+    ] {
+        let build = policy_build(source, profile).unwrap();
+        let bytes = encode_for(&build, "server").unwrap();
+        let package = open_bytes(&bytes).unwrap();
+        assert!(package.required.is_empty());
+        let mut vm = Vm::new(BufferHost::new());
+        vm.set_allowed_modules(build.allowed_modules.as_ref());
+        vm.load(package.program, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        assert_eq!(vm.host().take_out(), expected);
+    }
+}
+
+#[test]
+fn archive_and_host_admission_require_actual_names_even_with_no_wire_extras() {
+    use wang_core::manifest::ModuleProfile;
+    use wang_core::wanglib::{encode_for, open_bytes};
+
+    // Only encode and open an authorized program. Probe tighter policies
+    // on the checked package without installing it or running any source.
+    let build = policy_build("fn main() { Io.Println(ToString(42)); }", None).unwrap();
+    let mut package = open_bytes(&encode_for(&build, "server").unwrap()).unwrap();
+    assert!(package.required.is_empty());
+    package.policy.deny.push("ToString".into());
+    let error = package.check_capabilities(None, None).unwrap_err();
+    assert!(
+        error.contains("module ToString not allowed by profile default"),
+        "{error}"
+    );
+
+    let mut host = ModulePolicy::default();
+    host.profiles.insert(
+        "headless".into(),
+        ModuleProfile {
+            allow: vec!["ToString".into()],
+            ..ModuleProfile::default()
+        },
+    );
+    let error = package
+        .check_capabilities(Some(&host), Some("headless"))
+        .unwrap_err();
+    assert!(
+        error.contains("module Io not allowed by profile headless"),
+        "{error}"
+    );
+    package
+        .check_capabilities(Some(&ModulePolicy::default()), None)
+        .unwrap();
 }

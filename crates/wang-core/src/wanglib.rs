@@ -358,9 +358,15 @@ impl LibPackage {
         profile: Option<&str>,
     ) -> Result<(), String> {
         let policy = host_policy.unwrap_or(&self.policy);
+        if policy.is_default() {
+            return Ok(());
+        }
+        let allowed = policy.effective_allow(profile);
         let label = profile.unwrap_or("default");
-        for module in &self.required {
-            if !policy.is_allowed(module, profile) {
+        // Preserve additional declarations and check the same resolved uses as the VM.
+        let declared = self.required.iter().map(String::as_str);
+        for module in declared.chain(self.program.referenced_capabilities()) {
+            if !allowed.contains(module) {
                 return Err(format!(
                     "module {} not allowed by profile {}",
                     module, label

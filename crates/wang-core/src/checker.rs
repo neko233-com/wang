@@ -92,7 +92,7 @@ fn dotted_builtin_chain(expr: &Expr) -> Option<(String, String, Span)> {
                 parts.push(name.clone());
                 cur = base;
             }
-            ExprKind::Ident(alias) => {
+            ExprKind::Ident(alias) if !parts.is_empty() => {
                 parts.push(alias.clone());
                 break;
             }
@@ -560,6 +560,15 @@ impl CheckedProject {
         let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
         let windows = self.resolutions.iter().any(|r| matches!(r, Res::ReadWindow { .. }));
         self.imported_packages().chain(simd.then_some(SimdOp::MODULE)).chain(windows.then_some("Bytes"))
+    }
+
+    /// Admission checks also cover resolved builtins, not just wire metadata.
+    /// A free builtin is its own module; a dotted one uses its root namespace.
+    pub(crate) fn referenced_capabilities(&self) -> impl Iterator<Item = &str> {
+        self.required_capabilities().chain(self.resolutions.iter().filter_map(|res| match res {
+            Res::Builtin { name } => name.split('.').next(),
+            _ => None,
+        }))
     }
 
     pub fn imported_packages(&self) -> impl Iterator<Item = &str> {
@@ -3548,19 +3557,8 @@ impl Checker {
                 && is_builtin_namespace(&alias)
                 && !self.modules[module].aliases.contains_key(&alias)
             {
-                if let Some(allowed) = &self.allowed {
-                    if !allowed.contains(&alias) {
-                        self.error_code(
-                            module,
-                            span,
-                            "E_MODULE_DENIED",
-                            format!(
-                                "builtin module `{}` is disabled by the project module policy",
-                                alias
-                            ),
-                        );
-                        return Type::Error;
-                    }
+                if !self.check_builtin_module(&alias, span) {
+                    return Type::Error;
                 }
                 if let Some(ret) = self.check_builtin(call.id, &full, args, span) {
                     return ret;
@@ -3573,19 +3571,8 @@ impl Checker {
                     if is_builtin_namespace(alias)
                         && !self.modules[module].aliases.contains_key(alias)
                     {
-                        if let Some(allowed) = &self.allowed {
-                            if !allowed.contains(alias) {
-                                self.error_code(
-                                    module,
-                                    callee.span,
-                                    "E_MODULE_DENIED",
-                                    format!(
-                                        "builtin module `{}` is disabled by the project module policy",
-                                        alias
-                                    ),
-                                );
-                                return Type::Error;
-                            }
+                        if !self.check_builtin_module(alias, callee.span) {
+                            return Type::Error;
                         }
                         let full = format!("{}.{}", alias, name);
                         if let Some(ret) = self.check_builtin(call.id, &full, args, callee.span) {
@@ -3712,6 +3699,10 @@ impl Checker {
                 return f.ret;
             }
             if let Some(ret) = self.check_builtin(call.id, name, args, call.span) {
+                // Only a resolved free builtin counts, never a user function or typo.
+                if !self.check_builtin_module(name, callee.span) {
+                    return Type::Error;
+                }
                 return ret;
             }
             self.error(module, callee.span, format!("unknown function `{}`", name));
@@ -4311,6 +4302,19 @@ impl Checker {
                 self.checked_task_leaf_candidates.push((id, format!("m{module}::{name}"), link));
             }
         }
+    }
+
+    fn check_builtin_module(&mut self, name: &str, span: Span) -> bool {
+        if self.allowed.as_ref().is_some_and(|allowed| !allowed.contains(name)) {
+            self.error_code(
+                self.current_module,
+                span,
+                "E_MODULE_DENIED",
+                format!("builtin module `{name}` is disabled by the project module policy"),
+            );
+            return false;
+        }
+        true
     }
 
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {

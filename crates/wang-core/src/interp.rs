@@ -211,15 +211,7 @@ struct WebCoroutine {
 /// Package imports and builtin namespaces of the checked program, deduplicated and
 /// sorted. Used by the runtime capability assertion.
 fn referenced_modules(project: &CheckedProject) -> Vec<String> {
-    let mut modules: Vec<String> = project
-        .resolutions
-        .iter()
-        .filter_map(|res| match res {
-            Res::Builtin { name } => name.split('.').next().map(|ns| ns.to_string()),
-            _ => None,
-        })
-        .collect();
-    modules.extend(project.required_capabilities().map(str::to_owned));
+    let mut modules: Vec<String> = project.referenced_capabilities().map(str::to_owned).collect();
     modules.sort();
     modules.dedup();
     modules
