@@ -184,6 +184,10 @@ Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN`
 - 待装载程序存于互斥槽；`load` 同步完成——成功才整体替换工程/全局/函数/结构表，失败整体回滚；装载失败只打 stderr 诊断，不 panic 终止进程。
 - 边界：一个 VM 实例仍由单个解释线程拥有；不在 C 宿主中并发调用同一实例。保留式换装的候选初始化阶段禁止 `wang func` 和 `Task.Launch*` 派发，返回 `E_HOT_RELOAD_UNCOMMITTED_TASK`；需把派发挪到成功装载后的入口。冷装载不受此限制。同步外部 I/O、宿主调用或已共享句柄的写入仍不承诺回滚；可挂起任务的热迁移仍不支持。网络句柄等宿主资源不自动重建。
 
+**保留式热更的文件与进程操作。** 已有程序时，候选全局初始化实际执行到 `Sys.Fs*`、`Sys.Os*`、`Sys.Exec`、`Io.ReadBytes`、`Io.WriteBytes` 或原始 `Fs.*` 的非观察操作，会以 `E_HOT_RELOAD_UNCOMMITTED_IO` 拒绝本次安装。原始 `Fs` 仅保留 `ReadToString`、`Exists`、`ListDir`、`Cwd`、`Canonicalize` 的既有行为。`Sys` 的文件和系统操作即使看似只读也可能建立共享状态，所以包括经 `fs`、`io`、`os` 库或别名间接到达的相应调用。拒绝发生在实参正常求值之后、实际操作之前；导入、未执行的分支及跳过的旧热变量初始式不会单独导致拒绝。
+
+请把这些操作移到提交后的入口函数。首装（包括没有旧程序的保留式装载）和显式冷装载不变。失败仍由旧代码服务。此门禁不提供文件系统快照，不回滚访问时间、已求值实参的其他副作用、标准输入输出、网络或任意外部行为，也不扩大模块或文件权限。
+
 Windows 真 VM 门闩回归：`cargo test -p wang-core --test f4_hot_publication`。发布线程在旧调用中交付候选：旧调用先完整返回，停候 worker 按重排前模块执行，而新入口启动的 worker 按新模块执行。连续 80 次不兼容 admission 拒绝未创建 worker、未改共享旧标记或换装计数，随后成功代可正常派发。
 
 既有并发压测脚本 `tests\hotswap-concurrent.ps1`：3 个 worker job 持续调用插件业务函数，期间 v1 → v2 换装，再覆盖不兼容包；断言在飞 v1 job 跑完旧快照、新 job 跑 v2、无 panic/无失败 job、hot 计数延续、bad 被拒绝后 v2 继续服务。

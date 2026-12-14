@@ -1495,6 +1495,9 @@ pub fn call_builtin<H: Host>(
     module: usize,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    // The checked operands have already run. Do not enter a shared file
+    // registry or perform the operation until the candidate is committed.
+    vm.admit_builtin(name, module, span)?;
     // The embedding builtin adapter takes evaluated values, but uses the
     // same typed assertion decision as an ordinary checked call.
     if let Some(failure) = AssertionFailure::from_builtin(name) {

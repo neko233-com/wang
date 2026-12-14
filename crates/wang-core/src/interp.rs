@@ -228,6 +228,39 @@ enum PublicationPhase {
 enum PublicationEffect<'a> {
     Worker,
     HostCallback(&'a str),
+    Builtin(&'a str),
+}
+
+// Called on canonical builtin names, never on package aliases or source text.
+// Even read-like Sys file/OS calls enter the shared lazy registry. The five
+// raw Fs observations do not publish a handle or mutate persistent VM state.
+fn requires_io_commit(name: &str) -> bool {
+    match name {
+        "Fs.ReadToString" | "Fs.Exists" | "Fs.ListDir" | "Fs.Cwd" | "Fs.Canonicalize" => false,
+        "Sys.Exec" | "Io.ReadBytes" | "Io.WriteBytes" => true,
+        _ => name.starts_with("Fs.") || name.starts_with("Sys.Fs") || name.starts_with("Sys.Os"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hot_io_gate_classifies_operations_without_invoking_them() {
+    for name in [
+        "Fs.WriteString", "Fs.CreateDirAll", "Fs.Remove", "Fs.Future",
+        "Sys.FsSetRoot", "Sys.FsRoot", "Sys.FsCaps", "Sys.FsGrant", "Sys.FsRevoke",
+        "Sys.FsOpenReader", "Sys.FsReadChunk", "Sys.FsSeek", "Sys.FsClose",
+        "Sys.FsWriteTextAtomic", "Sys.FsLockExclusive", "Sys.FsUnlock", "Sys.FsFuture",
+        "Sys.OsSetCwd", "Sys.OsMonotonicMs", "Sys.OsExit", "Sys.OsFuture",
+        "Io.ReadBytes", "Io.WriteBytes", "Sys.Exec",
+    ] {
+        assert!(requires_io_commit(name), "{name}");
+    }
+    for name in [
+        "Fs.ReadToString", "Fs.Exists", "Fs.ListDir", "Fs.Cwd", "Fs.Canonicalize",
+        "Io.Println", "Io.ReadLine", "Os.Platform", "Sys.SyncAtomI64Load", "Sys.Execution",
+    ] {
+        assert!(!requires_io_commit(name), "{name}");
+    }
 }
 
 /// A source-watch candidate carries the effective policy of its checked
@@ -715,6 +748,17 @@ impl<H: Host> Vm<H> {
             .and_then(|mut slot| slot.take())
     }
 
+    #[inline]
+    pub(crate) fn admit_builtin(
+        &self,
+        name: &str,
+        module: usize,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        self.require_committed_effect(PublicationEffect::Builtin(name), module, span)
+    }
+
+    #[inline]
     fn require_committed_effect(
         &self,
         effect: PublicationEffect<'_>,
@@ -725,6 +769,11 @@ impl<H: Host> Vm<H> {
             return Ok(());
         }
         let (code, message) = match effect {
+            PublicationEffect::Builtin(name) if requires_io_commit(name) => (
+                "E_HOT_RELOAD_UNCOMMITTED_IO",
+                format!("cannot call `{name}` in an uncommitted hot initializer; call it after the replacement is installed"),
+            ),
+            PublicationEffect::Builtin(_) => return Ok(()),
             PublicationEffect::Worker => (
                 "E_HOT_RELOAD_UNCOMMITTED_TASK",
                 "cannot start Wang work in an uncommitted hot initializer; launch it after the replacement is installed".into(),
