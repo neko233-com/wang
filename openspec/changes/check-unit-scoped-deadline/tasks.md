@@ -6,6 +6,6 @@
 
 ## 2. Coordinated Windows validation
 
-- [ ] 2.1 Run the direct and scoped checker groups plus targeted VM and native ownership/failure tests.
-- [ ] 2.2 Compare real gated source VM, source-absent cold package and matching self-linked PE; check markers, resources and owned-process cleanup.
-- [ ] 2.3 Confirm disabled rejection and original controls. Distinguish VM Result cleanup from native fatal process exit.
+- [x] 2.1 Run the direct and scoped checker groups plus targeted VM and native ownership/failure tests.
+- [x] 2.2 Compare real gated source VM, source-absent cold package and matching self-linked PE; check markers, resources and owned-process cleanup.
+- [x] 2.3 Confirm disabled rejection and original controls. Distinguish VM Result cleanup from native fatal process exit.
