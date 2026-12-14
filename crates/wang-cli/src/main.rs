@@ -1555,10 +1555,7 @@ fn cmd_build(
     let Some(workspace) = requested_workspace(path, all)? else {
         return cmd_build_one(path, target, out, mode, plugins, module_profile);
     };
-    let outputs = match out {
-        Some(dir) if workspace.members.len() > 1 => workspace_output::plan(&workspace, dir)?,
-        _ => Default::default(),
-    };
+    let outputs = workspace_output::plan(&workspace, out, target, mode)?;
     run_workspace_members(&workspace, |member, _| {
         let member_out = outputs.get(&member.root).map(PathBuf::as_path);
         if let Some(dir) = member_out {
