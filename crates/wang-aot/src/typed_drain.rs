@@ -35,6 +35,7 @@ pub(super) enum Pending {
         channel: Value,
     },
     LocalReceive(u32, Value),
+    LocalReport(u32, Value),
     SelectStep(u32),
     Ancestor(u32),
     Publish(u32),
