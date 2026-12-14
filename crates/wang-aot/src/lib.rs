@@ -472,6 +472,7 @@ struct Runtime {
     task_spawn_fallible: RuntimeId,
     task_spawn_resumable: RuntimeId,
     task_after_ms: RuntimeId,
+    task_deadline_failure_code: RuntimeId,
     task_spawn_detached: RuntimeId,
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
@@ -697,6 +698,7 @@ impl Runtime {
                 &[types::I64],
             )?,
             task_after_ms: declare("wang_task_after_ms", &[types::I64], &[types::I64])?,
+            task_deadline_failure_code: declare("wang_task_deadline_failure_code", &[types::I64], &[types::I64])?,
             task_spawn_detached: declare(
                 "wang_task_spawn_detached",
                 &[types::I64, types::I64],
@@ -4429,6 +4431,12 @@ impl<'a> AotCompiler<'a> {
             let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };
             let receiver = self.expr(builder, state, task)?;
             return self.task_method(builder, state, "Join", receiver, &[]);
+        }
+        if name == "Task.DeadlineFailureCode" {
+            let [operand] = args else { return Err("AOT Task.DeadlineFailureCode requires one Task".into()); };
+            let task = self.expr(builder, state, operand)?;
+            return self.call_runtime(builder, self.runtime.task_deadline_failure_code, &[task])
+                .ok_or("Task.DeadlineFailureCode returned no code".into());
         }
         if name == "Task.AfterMs" {
             let [duration] = args else { return Err("AOT Task.AfterMs requires one argument".into()); };

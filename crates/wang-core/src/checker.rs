@@ -466,8 +466,6 @@ pub struct CheckedProject {
     pub reflection: Reflection,
 }
 
-pub(crate) const TASK_DEADLINE_MAX_MS: i64 = 60_000;
-
 impl CheckedProject {
     /// Layout verified for the current checked project.
     pub fn value_layout(&self, key: &str) -> Option<&crate::layout::ValueLayout> {
@@ -484,7 +482,8 @@ impl CheckedProject {
 
     pub fn uses_deadline_tasks(&self) -> bool {
         self.resolutions.iter().any(|res| {
-            matches!(res, Res::Builtin { name } if name == "Task.AfterMs")
+            matches!(res, Res::Builtin { name }
+                if matches!(name.as_str(), "Task.AfterMs" | "Task.DeadlineFailureCode"))
         })
     }
     /// Checked free-function frames that can receive a scoped Panic return.
@@ -4103,13 +4102,55 @@ impl Checker {
                     self.error_code(module, span, issue,
                         "Task.AfterMs is only allowed directly inside ordinary non-initializer functions");
                 }
-                if !matches!(args, [arg] if matches!(arg.kind,
-                    ExprKind::Int(ms) if (0..=TASK_DEADLINE_MAX_MS).contains(&ms)))
-                {
-                    self.error_code(module, span, issue,
-                        "Task.AfterMs requires one int32 literal between 0 and 60000 milliseconds");
+                if let [arg] = args {
+                    // Check without a coercion target: erased/wider values must
+                    // not acquire an int32 type from the builtin signature.
+                    let actual = self.check_expr(arg, None);
+                    let want = Type::Int(IntTy::I32);
+                    if settle_literal(actual.clone()) == want {
+                        let known = match (&actual, &self.resolutions[arg.id as usize]) {
+                            (Type::LitInt(ms), _) => Some(*ms),
+                            (_, Res::Compute { op })
+                                if op.integer == Some(crate::ir::Integer::Signed(IntTy::I32)) =>
+                            {
+                                if let crate::ir::Code::Constant(bits) = op.code {
+                                    Some(IntTy::I32.wrap(bits))
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if known.is_some_and(|ms| crate::ir::task_delay_ms(ms).is_none()) {
+                            self.error_code(module, arg.span, "E_TASK_DEADLINE_RANGE",
+                                "Task.AfterMs constant delay must be between 0 and 60000 milliseconds");
+                        }
+                        self.set_type(arg.id, want);
+                    } else if !actual.is_error() {
+                        self.error_code(module, arg.span, issue,
+                            format!("Task.AfterMs requires a concrete int32 duration, found {actual}"));
+                    }
+                } else {
+                    for arg in args {
+                        self.check_expr(arg, None);
+                    }
+                    self.error_code(module, span, issue, "Task.AfterMs expects one int32 duration");
                 }
-                simple(self, args, &[Type::Int(IntTy::I32)], Type::Task)
+                Type::Task
+            }
+            "Task.DeadlineFailureCode" => {
+                if args.len() != 1 {
+                    self.error_code(module, span, "E_TASK_DEADLINE",
+                        "Task.DeadlineFailureCode expects one Task");
+                }
+                for arg in args {
+                    let ty = self.check_expr(arg, None);
+                    if ty != Type::Task && !ty.is_error() {
+                        self.error_code(module, arg.span, "E_TASK_DEADLINE",
+                            "Task.DeadlineFailureCode requires a concrete Task handle");
+                    }
+                }
+                Type::Int(IntTy::I32)
             }
             "Task.LaunchResumable" => {
                 let issue = "E_TASK_RESUME_UNPROVEN";

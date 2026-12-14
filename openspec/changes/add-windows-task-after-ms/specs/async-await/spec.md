@@ -2,7 +2,7 @@
 
 ### Requirement: Bounded Windows deadline Tasks feed the ordinary completion protocol
 
-Task.AfterMs SHALL accept a single int32 literal from zero through 60000 in supported ordinary code and return a scoped Task. Windows x64 MSVC VM and self-linked PE SHALL use one lazy monotonic reactor per runtime, no worker lease per timer, and no timer-specific continuation frame. At most 256 timers SHALL remain active. Explicit hosted, unsupported targets and hot modes SHALL be refused.
+Task.AfterMs SHALL accept a checked int32 duration from zero through 60000 in supported ordinary code and return a scoped Task. Windows x64 MSVC VM and self-linked PE SHALL use one lazy monotonic reactor per runtime, no worker lease per timer, and no timer-specific continuation frame. At most 256 timers SHALL remain active. Explicit hosted, unsupported targets and hot modes SHALL be refused.
 
 #### Scenario: Deadline readiness and bounded admission
 
@@ -16,5 +16,5 @@ Task.AfterMs SHALL accept a single int32 literal from zero through 60000 in supp
 
 #### Scenario: Unproved input or unsupported execution route
 
-- **WHEN** the argument is not an allowed literal, the call is in a prohibited context, or the selected runtime mode lacks the timer reactor
+- **WHEN** the argument lacks a concrete int32 type or is a known out-of-range constant, the call is in a prohibited context, or the selected mode lacks the timer reactor
 - **THEN** checking, build preflight or VM load SHALL explicitly refuse the operation without a blocking fallback

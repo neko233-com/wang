@@ -233,7 +233,8 @@ impl Scan<'_> {
                         return Ok(());
                     }
                     CallTarget::Builtin("Panic" | "Io.Print" | "Io.Println" | "Len" | "ToString" | "Channel.Create" | "Channel.Buffered"
-                        | "Channel.Select" | "Channel.Unlimited" | "Time.NowMs" | "Time.SleepMs") => {}
+                        | "Channel.Select" | "Channel.Unlimited" | "Time.NowMs" | "Time.SleepMs"
+                        | "Task.DeadlineFailureCode") => {}
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {
                         Type::Task | Type::Channel(_) if self.resume_sites.is_empty() => true,

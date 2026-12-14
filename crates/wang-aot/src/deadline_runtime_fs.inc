@@ -4,6 +4,14 @@
 #define FS_DEADLINE_MAX_COUNT 256
 #define FS_DEADLINE_MAX_DELAY 60000
 
+/* Stable Wang int32 result codes shared with ir::DeadlineFailure. */
+typedef enum FsDeadlineReason {
+    FS_DEADLINE_NONE = 0,
+    FS_DEADLINE_OUT_OF_RANGE = 1,
+    FS_DEADLINE_CAPACITY = 2,
+    FS_DEADLINE_UNAVAILABLE = 3
+} FsDeadlineReason;
+
 typedef struct FsDeadline {
     WangDeadline link; /* Must be first for intrusive list projection. */
     FsTaskRec *task;
@@ -21,6 +29,7 @@ static void fs_deadline_retire(WangDeadline *node, int failed) {
     FsResume *ready = 0;
     fs_heap_enter();
     task->body_failed |= failed;
+    if (failed) task->deadline_reason = FS_DEADLINE_UNAVAILABLE;
     fs_task_finish(task, &ready);
     fs_heap_leave();
     fs_dispatch_resumes(ready);
@@ -68,23 +77,26 @@ static fs_dword fs_deadline_run(fs_ptr raw) {
 }
 
 static fs_i64 fs_deadline_schedule(fs_i64 delay) {
-    if (delay < 0 || delay > FS_DEADLINE_MAX_DELAY) return 0;
+    FsDeadlineReason reason = delay < 0 || delay > FS_DEADLINE_MAX_DELAY
+        ? FS_DEADLINE_OUT_OF_RANGE : FS_DEADLINE_NONE;
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
-    FsDeadline *deadline = (FsDeadline *)wang_rt_alloc(sizeof(FsDeadline));
-    if (deadline == 0) {
-        wang_rt_free(task);
-        return 0;
+    FsDeadline *deadline = 0;
+    if (reason == FS_DEADLINE_NONE) {
+        deadline = (FsDeadline *)wang_rt_alloc(sizeof(FsDeadline));
+        if (deadline == 0) reason = FS_DEADLINE_UNAVAILABLE;
     }
     wang_memset(task, 0, sizeof(*task));
-    deadline->task = task;
     fs_heap_enter();
     /* A timer can be the very first Task and captured by a resume. */
     if (fs_task_tls == 0xffffffffu) fs_task_tls = TlsAlloc();
-    if (fs_task_tls == 0xffffffffu) goto refuse;
-    fs_u64 now = GetTickCount64();
-    int admitted = fs_deadline_active < FS_DEADLINE_MAX_COUNT;
-    if (admitted && fs_deadline_signal == 0) {
+    if (reason == FS_DEADLINE_NONE && fs_deadline_active >= FS_DEADLINE_MAX_COUNT) {
+        reason = FS_DEADLINE_CAPACITY;
+    }
+    if (reason == FS_DEADLINE_NONE && fs_task_tls == 0xffffffffu) {
+        reason = FS_DEADLINE_UNAVAILABLE;
+    }
+    if (reason == FS_DEADLINE_NONE && fs_deadline_signal == 0) {
         fs_deadline_join_stopped();
         fs_deadline_signal = CreateEventA(0, 0, 0, 0);
         if (fs_deadline_signal != 0) {
@@ -94,10 +106,8 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
                 fs_deadline_signal = 0;
             }
         }
-        admitted = fs_deadline_signal != 0;
+        if (fs_deadline_signal == 0) reason = FS_DEADLINE_UNAVAILABLE;
     }
-    fs_u64 max = ~(fs_u64)0;
-    deadline->link.due_ms = now > max - (fs_u64)delay ? max : now + (fs_u64)delay;
     FsTaskRec *parent = fs_cur_task();
     if (parent != 0 && !parent->detached) {
         task->parent = parent;
@@ -105,9 +115,10 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
     }
     task->registry_next = fs_task_registry;
     fs_task_registry = task;
-    if (!admitted) {
-        /* Publish a failed task, not a zero/forged handle or a worker lease.
-         * This record remains joinable exactly like VM admission failure. */
+    if (reason != FS_DEADLINE_NONE) {
+        /* A proper failed Task, with no queued deadline or started worker.
+         * Its own reason is stable; the scope only aggregates failure. */
+        task->deadline_reason = reason;
         task->body_failed = 1;
         FsResume *ready = 0;
         fs_task_finish(task, &ready);
@@ -116,6 +127,10 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
         fs_dispatch_resumes(ready);
         return (fs_i64)(fs_size_t)task;
     }
+    fs_u64 now = GetTickCount64();
+    fs_u64 max = ~(fs_u64)0;
+    deadline->task = task;
+    deadline->link.due_ms = now > max - (fs_u64)delay ? max : now + (fs_u64)delay;
     ++fs_deadline_active;
     ++fs_pending_workers;
     int changed = wang_deadline_push(&fs_deadlines, &deadline->link);
@@ -124,9 +139,4 @@ static fs_i64 fs_deadline_schedule(fs_i64 delay) {
     if (changed || fs_task_cancel_requested(task)) SetEvent(fs_deadline_signal);
     fs_heap_leave();
     return (fs_i64)(fs_size_t)task;
-refuse:
-    fs_heap_leave();
-    wang_rt_free(deadline);
-    wang_rt_free(task);
-    return 0;
 }

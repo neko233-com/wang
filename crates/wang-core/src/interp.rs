@@ -1453,14 +1453,15 @@ impl<H: Host> Vm<H> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
-            let ms = u64::try_from(delay).ok()
-                .filter(|ms| *ms <= crate::checker::TASK_DEADLINE_MAX_MS as u64)
-                .ok_or_else(|| RuntimeError::new(module, span, "invalid Task.AfterMs delay"))?;
             let scheduler = self.ensure_scheduler();
-            let now = std::time::Instant::now();
-            let at = now.checked_add(std::time::Duration::from_millis(ms))
-                .ok_or_else(|| RuntimeError::new(module, span, "invalid Task.AfterMs deadline"))?;
-            Ok(crate::builtins::task_object(scheduler.schedule_deadline(self.current_task, at)))
+            let task = match crate::ir::task_delay_ms(delay) {
+                None => scheduler.reject_deadline(self.current_task, crate::ir::DeadlineFailure::OutOfRange),
+                Some(ms) => match std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)) {
+                    Some(at) => scheduler.schedule_deadline(self.current_task, at),
+                    None => scheduler.reject_deadline(self.current_task, crate::ir::DeadlineFailure::ServiceUnavailable),
+                },
+            };
+            Ok(crate::builtins::task_object(task))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
         {

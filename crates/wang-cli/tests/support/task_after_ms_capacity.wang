@@ -2,10 +2,12 @@ fn bounded_owner(armed: Channel<int>) {
     for i in 0..256 {
         let pending = Task.AfterMs(60000);
         Assert(!pending.IsDone());
+        Assert(Task.DeadlineFailureCode(pending) == 0);
     }
     let refused = Task.AfterMs(60000);
     Assert(refused.IsDone());
     Assert(refused.IsFailed());
+    Assert(Task.DeadlineFailureCode(refused) == 2);
     Assert(!refused.Join());
     armed.Send(1);
 }

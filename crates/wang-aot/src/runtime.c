@@ -1815,6 +1815,7 @@ struct FsTaskRec {
     fs_i32 body_failed;
     fs_i32 child_failed;
     fs_i32 terminal_failed;
+    fs_i32 deadline_reason;
     FsResume *waiters;
 
     FsTaskRec *registry_next;
@@ -1989,6 +1990,7 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->body_failed = 0;
     t->child_failed = 0;
     t->terminal_failed = 0;
+    t->deadline_reason = 0;
     t->waiters = 0;
 
     t->registry_next = 0;
@@ -2126,6 +2128,15 @@ static void fs_dispatch_resumes(FsResume *ready) {
 
 fs_i64 wang_task_after_ms(fs_i64 delay) {
     return fs_deadline_schedule(delay);
+}
+
+fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
+    FsTaskRec *task = (FsTaskRec *)(fs_size_t)handle;
+    if (task == 0) return 0;
+    fs_heap_enter();
+    fs_i64 result = task->done && task->terminal_failed ? task->deadline_reason : 0;
+    fs_heap_leave();
+    return result;
 }
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,

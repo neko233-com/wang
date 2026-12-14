@@ -413,7 +413,8 @@ fn main() {
 | `Channel.Rendezvous` | — | `Channel<T>` | 当前按容量 1 实现 |
 | `Channel.Select` | `[Channel<T>]` | `int32` | 返回首个就绪下标；不消费值 |
 | `Task.Launch` | `fn`, `args...` | `Task` | 启动任务 |
-| `Task.AfterMs` | `ms: int32` 字面量，0–60,000 | `Task` | 实验性 Windows x64 MSVC 定时任务，不占每任务 worker；原生 `--no-plugins`，详见 [定时任务](resumable-task-join.md#受检定时任务) |
+| `Task.AfterMs` | `ms: int32`，0–60,000 | `Task` | 实验性 Windows x64 MSVC 定时任务，不占每任务 worker；原生 `--no-plugins`，详见 [定时任务](resumable-task-join.md#受检定时任务) |
+| `Task.DeadlineFailureCode` | `Task` | `int32` | 实验性定时任务失败原因：0 无，1 时长越界，2 容量耗尽，3 服务不可用 |
 | `Task.LaunchWith` | `CancellationToken`, `fn`, `args...` | `Task` | 绑定令牌启动 |
 | `Task.Cancel` | `Task` | `bool` | 请求取消 |
 | `Task.Join` | `Task` | `bool` | 等待结束；正常完成 `true` |

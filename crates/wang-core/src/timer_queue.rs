@@ -2,6 +2,8 @@
 //! delivery or cancellation. It carries one linear ticket supplied by the
 //! caller, never a worker lease or a user callable.
 
+use crate::ir::DeadlineFailure;
+
 use std::{
     sync::{Arc, Condvar, Mutex},
     thread,
@@ -82,10 +84,14 @@ impl<T: DeadlineTicket> TimerQueue<T> {
 
     /// On thread creation/admission failure, ownership has not been published.
     /// The caller still owns the ticket it supplied and must finish its record.
-    pub(crate) fn register(self: &Arc<Self>, at: Instant, ticket: T) -> Result<(), T> {
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        at: Instant,
+        ticket: T,
+    ) -> Result<(), (T, DeadlineFailure)> {
         let mut state = self.state.lock().expect("deadline queue poisoned");
         if state.active == MAX_PENDING {
-            return Err(ticket);
+            return Err((ticket, DeadlineFailure::Capacity));
         }
         if !state.running {
             // Hold the gate until the first entry is linked, so the new
@@ -104,7 +110,7 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 Ok(thread) => state.thread = Some(thread),
                 Err(_) => {
                     state.running = false;
-                    return Err(ticket);
+                    return Err((ticket, DeadlineFailure::ServiceUnavailable));
                 }
             }
         }

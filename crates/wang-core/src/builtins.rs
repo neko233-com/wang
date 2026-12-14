@@ -273,6 +273,7 @@ struct TaskState {
     children: usize,
     body_finished: bool,
     outcome: TaskOutcome,
+    deadline_failure: Option<crate::ir::DeadlineFailure>,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: HashMap<i64, Arc<ResumeRegistration>>,
 
@@ -553,6 +554,26 @@ pub(crate) fn task_mark_failed(id: i64) {
             state.outcome = TaskOutcome::Failed;
         }
     }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn task_mark_deadline_failed(id: i64, reason: crate::ir::DeadlineFailure) {
+    let Some(slot) = task_record(id) else { return };
+    let mut state = slot.state.lock().expect("task state poisoned");
+    if state.terminal.is_none() {
+        state.outcome = TaskOutcome::Failed;
+        state.deadline_failure = Some(reason);
+    }
+}
+
+fn task_deadline_failure(id: i64, module: usize, span: Span) -> R<i64> {
+    let slot = task_slot(id, module, span)?;
+    let state = slot.state.lock().expect("task state poisoned");
+    Ok(if state.terminal == Some(TaskOutcome::Failed) {
+        state.deadline_failure.map_or(0, |reason| reason as i64)
+    } else {
+        0
+    })
 }
 
 fn task_is_failed(id: i64) -> bool {
@@ -1500,6 +1521,11 @@ pub fn call_builtin<H: Host>(
         "Task.AfterMs" => {
             let delay = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             vm.launch_deadline(module, delay, span)
+        }
+        "Task.DeadlineFailureCode" => {
+            let value = arg(&args, 0, module, span)?;
+            let id = handle_id(&value, "Task").ok_or_else(|| err(module, span, "expected a Task"))?;
+            task_deadline_failure(id, module, span).map(Value::Int)
         }
         "Task.LaunchResumable" => {
             let mut args = args.into_iter();

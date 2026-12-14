@@ -993,7 +993,8 @@ fn main() {
 | `Task.LaunchScoped(fn, args...)` | 显式挂到当前有句柄的任务；顶层和 `wang func` 中形成新的任务树 |
 | `Task.LaunchFallible(fn, args...)` | 同样挂接；指定的同步调用闭包可捕获语言 `Panic(string)`、断言失败、已检查的数值错误和索引读取越界 |
 | `Task.LaunchResumable(fn, args...)` | [实验] 挂接当前有句柄的任务，使用固定帧休眠等待，不占 worker；见 [非阻塞 Task Join](resumable-task-join.md) |
-| `Task.AfterMs(ms)` | [实验] Windows x64 MSVC 下用单调时钟建立可取消的定时任务；只接收 0–60,000 的 `int32` 字面量。原生用 `wang build --no-plugins`，见 [受检定时任务](resumable-task-join.md#受检定时任务) |
+| `Task.AfterMs(ms)` | [实验] Windows x64 MSVC 下用单调时钟建立可取消的定时任务；接收受检 `int32` 表达式，范围 0–60,000。原生用 `wang build --no-plugins`，见 [受检定时任务](resumable-task-join.md#受检定时任务) |
+| `Task.DeadlineFailureCode(task)` | [实验] 返回本定时任务的 `int32` 失败原因：0 无，1 时长越界，2 容量耗尽，3 服务不可用 |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，取消或显式失败 `false` |
 | `isDone()` | 已结束 |

@@ -1,0 +1,58 @@
+fn computed(ms: int32) -> int32 {
+    Io.Println(ms);
+    return ms;
+}
+
+fn must(value: bool) {
+    if !value { Panic("incorrect dynamic deadline outcome"); }
+}
+
+async fn observe_failure(timer: Task) {
+    let ok = await timer.Join();
+    must(!ok);
+    must(Task.DeadlineFailureCode(timer) == 1);
+    Io.Println("resumable received range rejection");
+}
+
+fn ordinary_worker(ms: int32) {
+    let rejected = Task.AfterMs(computed(ms));
+    Assert(rejected.IsDone());
+    Assert(rejected.IsFailed());
+    Assert(!rejected.IsCancelled());
+    Assert(!rejected.Join());
+    Assert(Task.DeadlineFailureCode(rejected) == 1);
+    Io.Println("ordinary worker continued");
+}
+
+fn main() {
+    let ready = Task.AfterMs(computed(40));
+    Assert(ready.Join());
+    Assert(Task.DeadlineFailureCode(ready) == 0);
+    let zero = Task.AfterMs(computed(0));
+    Assert(zero.Join());
+
+    let negative = Task.AfterMs(computed(-1));
+    Assert(negative.IsDone());
+    Assert(negative.IsFailed());
+    Assert(!negative.Cancel());
+    Assert(!negative.Join());
+    Assert(Task.DeadlineFailureCode(negative) == 1);
+    let observed = Task.LaunchResumable(observe_failure, negative);
+    Assert(observed.Join());
+
+    let worker = Task.Launch(ordinary_worker, 60001);
+    Assert(!worker.Join());
+    Assert(worker.IsFailed());
+    Assert(Task.DeadlineFailureCode(worker) == 0);
+    let min = Task.AfterMs(computed(-2147483648));
+    Assert(min.IsFailed());
+    Assert(Task.DeadlineFailureCode(min) == 1);
+
+    let last = Task.AfterMs(computed(60000));
+    Assert(Task.DeadlineFailureCode(last) == 0);
+    Assert(last.Cancel());
+    Assert(!last.Join());
+    Assert(last.IsCancelled());
+    Assert(Task.DeadlineFailureCode(last) == 0);
+    Io.Println("dynamic deadlines drained");
+}

@@ -63,8 +63,12 @@ static fs_i64 observe_resume(fs_ptr frame, fs_i64 pc, fs_i64 result) {
 fs_i32 main(fs_i32 argc, char **argv) {
     (void)argc;
     (void)argv;
-    EXPECT(fs_deadline_schedule(-1) == 0);
-    EXPECT(fs_deadline_schedule(60001) == 0);
+    fs_i64 negative = fs_deadline_schedule(-1);
+    fs_i64 oversized = fs_deadline_schedule(60001);
+    EXPECT(wang_task_failed(negative) && wang_task_deadline_failure_code(negative) == 1);
+    EXPECT(wang_task_failed(oversized) && wang_task_deadline_failure_code(oversized) == 1);
+    EXPECT(!wang_task_join(negative) && !wang_task_join(oversized));
+    EXPECT(fs_deadline_signal == 0 && fs_deadline_thread == 0 && fs_deadline_active == 0);
     wang_println_int(100);
     EXPECT(step());
 

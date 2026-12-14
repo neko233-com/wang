@@ -821,24 +821,53 @@ fn after_ms_ordinary_wang_can_join_resume_cancel_inherit_and_drain() {
     );
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
-fn after_ms_check_refuses_dynamic_literals_async_and_global_initializers() {
+fn after_ms_runtime_i32_has_explicit_bounds_failure_without_unstructured_trap() {
+    verify_case(
+        include_str!("support/task_after_ms_dynamic.wang"),
+        b"40\n0\n-1\nresumable received range rejection\n60001\nordinary worker continued\n-2147483648\n60000\ndynamic deadlines drained\n",
+        b"",
+    );
+}
+
+#[test]
+fn after_ms_check_refuses_wrong_types_constants_async_and_global_initializers() {
     let dir = Scratch::new();
-    for (source, message) in [
+    for (source, code, message) in [
         (
-            "fn main() { var delay: int32 = 1; Task.AfterMs(delay); }",
-            "requires one int32 literal",
+            "fn main() { let delay: int64 = 40; Task.AfterMs(delay); }",
+            "E_TASK_DEADLINE",
+            "requires a concrete int32",
         ),
-        ("fn main() { Task.AfterMs(-1); }", "requires one int32 literal"),
-        ("fn main() { Task.AfterMs(60001); }", "requires one int32 literal"),
-        ("fn main() { Task.AfterMs(1.5); }", "requires one int32 literal"),
-        ("fn main() { Task.AfterMs(); }", "requires one int32 literal"),
+        (
+            "fn main() { let delay: uint32 = 40; Task.AfterMs(delay); }",
+            "E_TASK_DEADLINE",
+            "requires a concrete int32",
+        ),
+        (
+            "fn main() { let delay: any = 40; Task.AfterMs(delay); }",
+            "E_TASK_DEADLINE",
+            "requires a concrete int32",
+        ),
+        ("fn main() { Task.AfterMs(-1); }", "E_TASK_DEADLINE_RANGE", "constant delay"),
+        ("fn main() { Task.AfterMs(60001); }", "E_TASK_DEADLINE_RANGE", "constant delay"),
+        ("fn main() { Task.AfterMs(60000 + 1); }", "E_TASK_DEADLINE_RANGE", "constant delay"),
+        ("fn main() { Task.AfterMs(1.5); }", "E_TASK_DEADLINE", "requires a concrete int32"),
+        ("fn main() { Task.AfterMs(); }", "E_TASK_DEADLINE", "expects one int32 duration"),
+        (
+            "fn main() { Task.DeadlineFailureCode(1); }",
+            "E_TASK_DEADLINE",
+            "requires a concrete Task handle",
+        ),
         (
             "async fn later() { Task.AfterMs(0); } fn main() {}",
+            "E_TASK_DEADLINE",
             "only allowed directly inside ordinary non-initializer functions",
         ),
         (
             "let deadline = Task.AfterMs(0); fn main() {}",
+            "E_TASK_DEADLINE",
             "only allowed directly inside ordinary non-initializer functions",
         ),
     ] {
@@ -848,7 +877,7 @@ fn after_ms_check_refuses_dynamic_literals_async_and_global_initializers() {
         let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
         assert!(
             json["diagnostics"].as_array().unwrap().iter().any(|diag| {
-                diag["code"] == "E_TASK_DEADLINE"
+                diag["code"] == code
                     && diag["message"].as_str().is_some_and(|value| value.contains(message))
             }),
             "{source}: {json}",

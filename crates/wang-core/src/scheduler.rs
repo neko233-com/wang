@@ -287,8 +287,8 @@ impl Scheduler {
             cancel,
             _pending: FinishGuard(self.clone(), false),
         };
-        if let Err(ticket) = service.register(at, ticket) {
-            crate::builtins::task_mark_failed(task);
+        if let Err((ticket, reason)) = service.register(at, ticket) {
+            crate::builtins::task_mark_deadline_failed(task, reason);
             crate::timer_queue::DeadlineTicket::finish(ticket);
         }
         task
@@ -329,6 +329,20 @@ impl Scheduler {
             #[cfg(test)]
             after_step: None,
         }))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn reject_deadline(
+        &self,
+        parent: Option<i64>,
+        reason: crate::ir::DeadlineFailure,
+    ) -> i64 {
+        // A failed Task still belongs to its scope and registry, but no
+        // pending deadline/worker ticket is allocated for invalid input.
+        let (task, _) = crate::builtins::create_task_state(None, parent, self.identity());
+        crate::builtins::task_mark_deadline_failed(task, reason);
+        crate::builtins::task_finish(task);
+        task
     }
 
     pub(crate) fn parallelism(&self) -> usize {
@@ -1124,6 +1138,21 @@ mod resume_tests {
         assert_eq!(probe_resume(waiter), (0, false, false));
         assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn rejected_deadline_task_never_admits_timer_ticket_or_creates_reactor() {
+        let scheduler = Scheduler::new(1, Arc::default());
+        let parent = create_task_state(None, None, scheduler.identity()).0;
+        let failed = scheduler.reject_deadline(Some(parent), crate::ir::DeadlineFailure::OutOfRange);
+        assert!(scheduler.timers.get().is_none());
+        assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 0);
+        assert_eq!(probe_resume(failed), (0, false, true));
+        assert_eq!(probe_scope(parent), (0, false, false));
+        task_finish(parent);
+        assert_eq!(probe_resume(parent), (0, false, true));
+        scheduler.wait();
     }
 
     #[test]
