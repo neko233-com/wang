@@ -218,7 +218,9 @@ impl UnitAwait {
                     .is_some_and(|a| a.child_key() == worker.key.as_str()))
             || plan.child_start.is_some()
             || plan.deadline_start.is_some()
-            || plan.counted_loop.is_some()
+            // General loops are still denied. Only a reconstructed typed
+            // range can own a repeat, and that proof itself needs a loop.
+            || plan.counted_loop.is_some() != plan.is_unit_range()
             || plan.spills.len() > RESUME_SPILLS
             || plan.unit_sites().count() != plan.sites.len()
             || !Self::valid_spill_profile(project, plan)
@@ -230,6 +232,9 @@ impl UnitAwait {
                 .any(|((_, ty), slot)| ContinuationPlan::slot(ty) != Some(*slot))
         {
             return false;
+        }
+        if plan.is_unit_range() {
+            return !plan.is_unit_select() && plan.matches_unit_range(project, worker);
         }
         if plan.is_unit_select() {
             return plan.matches_unit_select(project, worker);

@@ -116,15 +116,22 @@ fn select_owner<'a>(
     if !owned {
         return (root.key == main && root.params.is_empty()).then_some((id, None));
     }
-    let signature = match root.params.as_slice() {
-        [(_, Type::Bool), (_, Type::Bool), (_, Type::Int(IntTy::I64))] => plan.is_unit_nested(),
-        [(_, Type::Bool), (_, Type::Int(IntTy::I64))] => !plan.is_unit_nested(),
-        _ => false,
+    let signature = if plan.is_unit_range() {
+        // Do not borrow the three-site linear driver's permission. Even
+        // when the signatures coincide this range owns its sole start.
+        match root.params.as_slice() {
+            [(_, Type::Int(IntTy::I64))] => !plan.is_guarded_unit_range(),
+            [(_, Type::Int(IntTy::I64)), (_, Type::Bool)] => plan.is_guarded_unit_range(),
+            _ => false,
+        }
+    } else {
+        match root.params.as_slice() {
+            [(_, Type::Bool), (_, Type::Bool), (_, Type::Int(IntTy::I64))] => plan.is_unit_nested(),
+            [(_, Type::Bool), (_, Type::Int(IntTy::I64))] => !plan.is_unit_nested(),
+            _ => false,
+        }
     };
-    if root.key == main
-        || root.key != format!("m{}::{}", root.module, root.name)
-        || !signature
-    {
+    if root.key == main || root.key != format!("m{}::{}", root.module, root.name) || !signature {
         return None;
     }
     Some((id, Some(root)))
@@ -188,17 +195,17 @@ impl Obligations {
         for (key, plan) in project
             .resumable_tasks
             .iter()
-            .filter(|(_, p)| p.is_unit_select())
+            .filter(|(_, p)| p.is_unit_select() || p.is_unit_range())
         {
             let worker = &project.functions[key];
             let Some((site, driver)) = select_owner(project, worker, plan) else {
                 return Err(error(
                     worker.span,
-                    "a Unit selection needs one immutable root binding in its checked owner",
+                    "a Unit graph needs one immutable root binding in its checked owner",
                 ));
             };
             if let Some(f) = driver {
-                if plan.is_unit_graph() || plan.is_unit_nested() {
+                if plan.is_unit_graph() || plan.is_unit_nested() || plan.is_unit_range() {
                     graph_drivers.insert(f.key.clone());
                 }
                 if self.starts.remove(&site).is_none()
@@ -319,7 +326,7 @@ impl Obligations {
             }) {
                 return Err(error(
                     project.functions[&key].span,
-                    "a Unit selection cannot escape its unique checked start",
+                    "a Unit graph cannot escape its unique checked start",
                 ));
             }
             let Some(calls) = drivers.get_mut(&key) else {

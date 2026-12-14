@@ -290,6 +290,7 @@ pub struct ContinuationPlan {
     unit_select: Option<Box<selection::UnitSelect>>,
     unit_graph: Option<Box<selection::UnitGraph>>,
     unit_nested: Option<Box<selection::NestedGraph>>,
+    unit_range: Option<Box<selection::UnitRange>>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -595,6 +596,7 @@ impl ContinuationPlan {
             unit_select: None,
             unit_graph: None,
             unit_nested: None,
+            unit_range: None,
         })
     }
 
@@ -657,6 +659,7 @@ impl ContinuationPlan {
             unit_select: None,
             unit_graph: None,
             unit_nested: None,
+            unit_range: None,
         })
     }
 
@@ -723,6 +726,7 @@ impl ContinuationPlan {
             unit_select: None,
             unit_graph: None,
             unit_nested: None,
+            unit_range: None,
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }

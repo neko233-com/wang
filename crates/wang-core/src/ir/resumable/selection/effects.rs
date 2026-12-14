@@ -1,6 +1,7 @@
 //! Checked effects of each lexical step, including the predicate that
 //! executes after PC1's statements but before any spill is committed.
 mod nested;
+mod range;
 mod serial;
 use super::*;
 use crate::ast::UnOp;
@@ -233,6 +234,34 @@ impl Trace {
         e: &'e Expr,
         role: Role,
     ) -> Option<(&'e [Expr], &'p str)> {
+        let inputs = [Type::Bool, INT];
+        let notify = [Type::Bool, Type::Channel(Box::new(INT)), INT];
+        let serial = [Type::Bool, INT, INT];
+        let (params, ret): (&[Type], Type) = match role {
+            Role::Predicate => (&inputs[..1], Type::Bool),
+            Role::OwnedPredicate => (&inputs[..], Type::Bool),
+            Role::Flag => (&inputs[..1], Type::Void),
+            Role::CheckOwner | Role::InnerGuard => (&inputs[1..], Type::Void),
+            Role::MarkPhase => (&inputs, Type::Bool),
+            Role::Notify => (&notify, Type::Void),
+            Role::SerialPredicate | Role::OuterOrInner => (&serial, Type::Bool),
+        };
+        let (args, key, ()) = self.checked_call(p, e, params, ret, |f, body| {
+            Some((helper(p, f, body, role)?, ()))
+        })?;
+        Some((args, key))
+    }
+
+    // Both the expression and the callee must have a checked direct
+    // signature. Extra effect evidence must also agree with fresh lowering.
+    fn checked_call<'e, 'p, T: PartialEq>(
+        &mut self,
+        p: &'p CheckedProject,
+        e: &'e Expr,
+        params: &[Type],
+        ret: Type,
+        inspect: impl Fn(&FnDef, &Body) -> Option<(Vec<ExprId>, T)>,
+    ) -> Option<(&'e [Expr], &'p str, T)> {
         let ExprKind::Call { callee, args } = &e.kind else {
             return None;
         };
@@ -248,18 +277,6 @@ impl Trace {
             return None;
         };
         let f = p.functions.get(&format!("m{module}::{name}"))?;
-        let inputs = [Type::Bool, INT];
-        let notify = [Type::Bool, Type::Channel(Box::new(INT)), INT];
-        let serial = [Type::Bool, INT, INT];
-        let (params, ret): (&[Type], Type) = match role {
-            Role::Predicate => (&inputs[..1], Type::Bool),
-            Role::OwnedPredicate => (&inputs[..], Type::Bool),
-            Role::Flag => (&inputs[..1], Type::Void),
-            Role::CheckOwner | Role::InnerGuard => (&inputs[1..], Type::Void),
-            Role::MarkPhase => (&inputs, Type::Bool),
-            Role::Notify => (&notify, Type::Void),
-            Role::SerialPredicate | Role::OuterOrInner => (&serial, Type::Bool),
-        };
         if *module != p.entry
             || f.module != *module
             || &f.name != name
@@ -289,13 +306,13 @@ impl Trace {
         let source = f.body.as_ref()?;
         let cached = executable_body(p, f).ok()??;
         let fresh = Body::lower(p, source).ok()?;
-        let body = helper(p, f, cached, role)?;
-        if helper(p, f, &fresh, role)? != body {
+        let body = inspect(f, cached)?;
+        if inspect(f, &fresh)? != body {
             return None;
         }
         self.ids.extend([e.id, callee.id]);
-        self.calls.push((f.key.clone(), body));
-        Some((args.as_slice(), &f.key))
+        self.calls.push((f.key.clone(), body.0));
+        Some((args.as_slice(), &f.key, body.1))
     }
 }
 
