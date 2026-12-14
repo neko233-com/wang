@@ -1267,3 +1267,243 @@ fn cold_drain_reproves_one_nested_start_before_its_announcement() {
     assert!(error.contains("bundle is missing entry"), "{error}");
     assert_eq!(check(&original.program, "drain"), old);
 }
+
+#[test]
+fn cold_failure_reproves_two_ordered_observers_and_independent_releases() {
+    use wang_core::ast::{Expr, ExprId, ExprKind, Stmt};
+    use wang_core::ir::{Call, CallTarget, ResumeEdge, ResumePc, ResumeSlot};
+
+    const FAILURE: &str = include_str!("support/typed_unit_scope_failure.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format":"wanglib/1", "abi":3, "name":"probe", "version":"1",
+            "entry":"entry.wang", "files":[{"name":"entry.wang", "source":FAILURE}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    fn call<'a>(p: &'a CheckedProject, e: &'a Expr) -> Call<'a> {
+        Call::lower(e, &p.resolutions[e.id as usize]).unwrap()
+    }
+    fn receiver<'a>(p: &'a CheckedProject, e: &'a Expr, method: &str, local: &str) -> &'a Expr {
+        let CallTarget::BuiltinMethod { name, receiver } = call(p, e).target else {
+            panic!("missing method {local}.{method}")
+        };
+        assert_eq!(name, method);
+        assert!(matches!(&receiver.kind, ExprKind::Ident(n) if n == local));
+        receiver
+    }
+    fn ready_effect(body: &[Stmt]) -> &Expr {
+        let [_, _, Stmt::If {
+            then_block,
+            else_block: None,
+            ..
+        }] = body
+        else {
+            panic!("missing Ready-only effect")
+        };
+        let [Stmt::Expr(effect)] = then_block.stmts.as_slice() else {
+            panic!("one effect")
+        };
+        effect
+    }
+
+    fn check(p: &CheckedProject) -> Vec<ExprId> {
+        let role = |name: &str| &p.functions[&format!("m{}::{name}", p.entry)];
+        let driver = role("exercise_failure");
+        let scope = role("failure_tree");
+        let parent = role("resumed_parent");
+        let leaf = role("nested_panic");
+        let sibling = role("unaffected");
+        let f = p.async_failure_for(&scope.key).unwrap();
+        assert!(f.matches(p));
+        for (key, worker) in [
+            (f.scope_key(), scope),
+            (f.parent_key(), parent),
+            (f.leaf_key(), leaf),
+            (f.sibling_key(), sibling),
+        ] {
+            assert_eq!(key, worker.key);
+            assert_eq!(p.async_failure_for(key), Some(f));
+            assert!(p.async_drain_for(key).is_none());
+        }
+        let [Stmt::Expr(invoke)] = role("main").body.as_ref().unwrap().stmts.as_slice() else {
+            panic!("one private driver call")
+        };
+        assert_eq!(f.driver_key(), driver.key);
+        assert_eq!(f.driver_call(), invoke.id);
+        assert!(p.is_async_driver_call(invoke.id, driver.module, &driver.name));
+        assert!(p.async_failure_for(&driver.key).is_none());
+
+        // Reconcile the proof with statement order, not with another copy of its IDs.
+        let [_, _, _, _, _, _, Stmt::Let { init: target, .. }, Stmt::Expr(ready), Stmt::Let { init: launch, .. }, Stmt::Let {
+            name: a,
+            init: first,
+            ..
+        }, Stmt::Let {
+            name: b,
+            init: second,
+            ..
+        }, _, _, Stmt::Expr(release), _, _, _, _, _, Stmt::Expr(other_release), ..] =
+            driver.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("missing ordered handoff or releases")
+        };
+        assert_eq!((a.as_str(), b.as_str()), ("branch", "sibling"));
+        let gate = &call(p, target).arguments()[2];
+        assert!(matches!(&gate.kind, ExprKind::Ident(n) if n == "gate"));
+        assert_eq!(f.target_gate(), gate.id);
+        let seen = &call(p, ready).arguments()[0];
+        receiver(p, seen, "Receive", "ready");
+        receiver(p, first, "Receive", "children");
+        receiver(p, second, "Receive", "children");
+        receiver(p, release, "Send", "gate");
+        receiver(p, other_release, "Send", "siblings");
+
+        let [Stmt::Expr(send_a), Stmt::Expr(send_b)] =
+            scope.body.as_ref().unwrap().stmts.as_slice()
+        else {
+            panic!("two publications")
+        };
+        let start = &call(p, send_a).arguments()[0];
+        let ordinary = &call(p, send_b).arguments()[0];
+        let hosts = [send_a, send_b].map(|send| receiver(p, send, "Send", "children").id);
+        assert_eq!(f.receivers(), hosts);
+        for (i, send) in [send_a, send_b].into_iter().enumerate() {
+            let args = [start.id, ordinary.id];
+            assert!(f.matches_delivery(send.id, hosts[i], args[i]));
+            assert!(!f.matches_delivery(send.id, hosts[1 - i], args[i]));
+            assert!(!f.matches_delivery(send.id, hosts[i], args[1 - i]));
+        }
+        for (job, reference, worker) in [
+            (launch, f.worker_ref(), scope),
+            (ordinary, f.sibling_ref(), sibling),
+        ] {
+            let scoped = call(p, job);
+            assert!(matches!(
+                scoped.target,
+                CallTarget::Builtin("Task.LaunchScoped")
+            ));
+            assert_eq!(reference, scoped.arguments()[0].id);
+            assert!(
+                matches!(&p.resolutions[reference as usize], Res::FnRef {module, name}
+                if *module == worker.module && name == &worker.name)
+            );
+            assert!(p.async_start(job.id).is_none());
+        }
+        assert!(p.continuation(&sibling.key).is_none());
+        assert!(
+            matches!(&call(p, ordinary).arguments()[1].kind, ExprKind::Ident(n) if n == &scope.params[2].0)
+        );
+        let child = ready_effect(&parent.body.as_ref().unwrap().stmts);
+        assert!(
+            matches!(&call(p, child).arguments()[0].kind, ExprKind::Ident(n) if n == &parent.params[1].0)
+        );
+        let effect = ready_effect(&leaf.body.as_ref().unwrap().stmts);
+        assert!(matches!(
+            call(p, effect).target,
+            CallTarget::Builtin("Panic")
+        ));
+
+        let mut ids = vec![
+            invoke.id,
+            gate.id,
+            f.worker_ref(),
+            f.sibling_ref(),
+            hosts[0],
+            hosts[1],
+        ];
+        assert!(ids.iter().all(|&id| p.async_failure_site(id).is_none()));
+        for (id, expr) in [
+            (f.target_launch(), target),
+            (f.ready_receive(), seen),
+            (f.launch(), launch),
+            (f.sends()[0], send_a),
+            (f.parent_start(), start),
+            (f.leaf_start(), child),
+            (f.sends()[1], send_b),
+            (f.sibling_launch(), ordinary),
+            (f.receives()[0], first),
+            (f.receives()[1], second),
+            (f.release(), release),
+            (f.sibling_release(), other_release),
+        ] {
+            assert_eq!(id, expr.id);
+            assert_eq!(p.async_failure_site(id), Some(f));
+            ids.push(id);
+        }
+        for (expr, worker, slots) in [(start, parent, 2), (child, leaf, 1)] {
+            let edge = p.async_start(expr.id).unwrap();
+            assert_eq!(edge.target, worker.key);
+            assert_eq!(edge.result, AsyncOutput::Unit);
+            let plan = p.continuation(&worker.key).unwrap();
+            assert_eq!(plan.slots, vec![ResumeSlot::Task; slots]);
+            let [site] = plan.sites.as_slice() else {
+                panic!("one continuation site")
+            };
+            assert_eq!(
+                (site.pc, site.task_slot, site.edge),
+                (ResumePc::FIRST, 0, ResumeEdge::Stop)
+            );
+            let unit = plan.unit_await.as_ref().unwrap();
+            assert!(unit.matches(p, worker, plan));
+            assert_eq!(unit.binding, worker.params[0].0);
+            if worker.key == parent.key {
+                assert_eq!((f.await_id(), f.operand()), (unit.await_id, unit.operand));
+            }
+            ids.extend([unit.await_id, unit.operand]);
+        }
+        assert_eq!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len(),
+            ids.len()
+        );
+        ids
+    }
+
+    let bytes = encode_for(&build(FAILURE), "server").unwrap();
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    header.entry = "cold-failure/main.wang".into();
+    header.files[0].name = header.entry.clone();
+    let original = open_bytes(&image(&header)).unwrap();
+    let old = check(&original.program);
+    // Same role names, different expression IDs. Old certificates cannot carry over.
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{FAILURE}");
+    let next = open_bytes(&image(&header)).unwrap();
+    let fresh = check(&next.program);
+    assert!(old.iter().zip(&fresh).all(|(a, b)| a != b));
+    let key = format!("m{}::failure_tree", original.program.entry);
+    assert!(!original
+        .program
+        .async_failure_for(&key)
+        .unwrap()
+        .matches(&next.program));
+
+    // Admission only: never install a mutated graph or execute its task bodies.
+    let source = FAILURE.replace("\r\n", "\n");
+    for (before, after) in [
+        ("children.Send(resumed_parent(first, target));\n    children.Send(Task.LaunchScoped(unaffected, siblings));",
+         "children.Send(Task.LaunchScoped(unaffected, siblings)); children.Send(resumed_parent(first, target));"),
+        ("let branch = children.Receive();\n    let sibling = children.Receive();",
+         "let sibling = children.Receive(); let branch = children.Receive();"),
+        ("Channel.Create(2)", "Channel.Create(1)"),
+        ("Task.LaunchScoped(unaffected,", "Task.Launch(unaffected,"),
+        ("stable, target, siblings, children", "stable, target, gate, children"),
+        ("nested_panic(target);", "nested_panic(first);"),
+        ("if ok {\n        Panic", "if !ok {\n        Panic"),
+    ] {
+        header.files[0].source = source.replace(before, after);
+        assert_ne!(header.files[0].source, source);
+        let error = open_bytes(&image(&header)).err().expect(after);
+        assert!(error.contains("E_ASYNC_UNPROVEN"), "{after}: {error}");
+    }
+    header.files.clear();
+    let error = open_bytes(&image(&header)).err().expect("missing source");
+    assert!(error.contains("bundle is missing entry"), "{error}");
+    assert_eq!(check(&original.program), old);
+}
