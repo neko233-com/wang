@@ -1,6 +1,6 @@
 //! Checked scalar monomorphization for explicitly marked functions.
 use super::{settle_literal, Checker, FnDef, Res, StructDef};
-use crate::ast::{Block, Expr, ExprId, ExprKind, FnDecl, Item, Stmt, TypeRef, TypeRefKind};
+use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, FnDecl, Item, Stmt, TypeRef, TypeRefKind};
 use crate::{Span, Type};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -15,7 +15,7 @@ const TEMPLATE_COMPOSITION_HOPS: usize = 16;
 pub(super) struct ScalarSpecialization {
     verified: HashMap<String, TemplateSlots>,
     pub(super) pending: VecDeque<String>,
-    pub(super) checking_template: bool,
+    checking_template: Option<ScalarDomain>,
     instances: usize,
 }
 
@@ -30,6 +30,18 @@ impl ScalarSpecialization {
     pub(super) fn is_verified(&self, key: &str) -> bool {
         self.verified.contains_key(key)
     }
+
+    pub(super) fn enter_template_body(&mut self, key: &str) {
+        self.checking_template = self.verified.get(key).map(|slots| slots.domain);
+    }
+
+    pub(super) fn leave_template_body(&mut self) {
+        self.checking_template = None;
+    }
+
+    pub(super) fn checking_symbolic_integer_add(&self) -> bool {
+        self.checking_template == Some(ScalarDomain::IntegerAdd)
+    }
 }
 
 /// Used only by marked templates. Unmarked generic signatures still use
@@ -38,6 +50,29 @@ impl ScalarSpecialization {
 struct TemplateSlots {
     params: Vec<Option<usize>>,
     result: usize,
+    domain: ScalarDomain,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScalarDomain {
+    Scalar,
+    IntegerAdd,
+}
+
+impl ScalarDomain {
+    fn accepts(self, ty: &Type) -> bool {
+        match self {
+            Self::Scalar => scalar(ty),
+            Self::IntegerAdd => matches!(ty, Type::Int(_) | Type::UInt(_)),
+        }
+    }
+
+    fn inference_description(self) -> &'static str {
+        match self {
+            Self::Scalar => "concrete bool, integer or float type",
+            Self::IntegerAdd => "concrete signed or unsigned integer type",
+        }
+    }
 }
 
 impl TemplateSlots {
@@ -45,6 +80,7 @@ impl TemplateSlots {
         Self {
             params: template.params.iter().map(|(_, ty)| (*ty == Type::TypeParam).then_some(0)).collect(),
             result: 0,
+            domain: ScalarDomain::Scalar,
         }
     }
 
@@ -59,7 +95,7 @@ impl TemplateSlots {
         if !params.contains(&Some(0)) || !params.contains(&Some(1)) {
             return None;
         }
-        Some(Self { params, result })
+        Some(Self { params, result, domain: ScalarDomain::Scalar })
     }
 
     fn permits_return(&self, template: &FnDef, name: &str) -> bool {
@@ -107,6 +143,22 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
         return Some("@Specialize needs a parameter-type result, at least one generic input and only generic or fixed scalar parameters");
     }
     None
+}
+
+// This is a declaration certificate, not arithmetic lowering. No calls,
+// coercions, literals, or nested operators are admitted in this body.
+fn is_closed_integer_add(f: &FnDef, body: &Block) -> bool {
+    let [(a, Type::TypeParam), (b, Type::TypeParam)] = f.params.as_slice() else {
+        return false;
+    };
+    let [Stmt::Return { value: Some(value), .. }] = body.stmts.as_slice() else {
+        return false;
+    };
+    let ExprKind::Binary { op: BinOp::Add, left, right } = &value.kind else {
+        return false;
+    };
+    matches!((&left.kind, &right.kind), (ExprKind::Ident(l), ExprKind::Ident(r))
+        if a != b && ((l == a && r == b) || (l == b && r == a)))
 }
 
 fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[Expr]) -> Option<String> {
@@ -183,12 +235,17 @@ fn body_is_closed(
 // before any concrete function body can request a downstream instance.
 fn composition_problem<'a>(
     graph: &'a BTreeMap<String, Option<String>>,
+    integer_only: &HashSet<String>,
     mut key: &'a str,
 ) -> Option<(&'static str, &'static str)> {
+    let origin = key;
     let mut visited = HashSet::new();
     for _ in 0..=TEMPLATE_COMPOSITION_HOPS {
         if !visited.insert(key) {
             return Some(("E_GENERIC_DECL", "specialization forwarding contains a cycle"));
+        }
+        if key != origin && integer_only.contains(key) {
+            return Some(("E_GENERIC_DECL", "specialization cannot forward to an integer-only addition template"));
         }
         match graph.get(key) {
             Some(Some(next)) => key = next,
@@ -213,6 +270,7 @@ impl Checker {
         let mut failures = Vec::new();
         let mut graph = BTreeMap::new();
         let mut proven_slots = HashMap::new();
+        let mut integer_only = HashSet::new();
         for f in self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.is_specialization_template())
@@ -231,14 +289,21 @@ impl Checker {
                             .all(|(slot, (_, ty))| slot.is_some() == (*ty == Type::TypeParam))
                 }).cloned()
             };
-            let Some(slots) = slots else {
+            let Some(mut slots) = slots else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
                     "each specialized scalar type parameter must have a bare input and the result must name one type parameter"));
                 continue;
             };
             let mut budget = TEMPLATE_STATEMENTS;
             let mut forwarded = None;
-            if f.body.as_ref().is_some_and(|body| {
+            if f.type_params.len() == 1 && method_owner(f).is_none()
+                && f.body.as_ref().is_some_and(|body| is_closed_integer_add(f, body))
+            {
+                slots.domain = ScalarDomain::IntegerAdd;
+                integer_only.insert(f.key.clone());
+                graph.insert(f.key.clone(), None);
+                proven_slots.insert(f.key.clone(), slots);
+            } else if f.body.as_ref().is_some_and(|body| {
                 super::block_returns(body)
                     && body_is_closed(self, f, owner, &slots, body, 0, &mut budget, &mut forwarded)
             }) {
@@ -246,11 +311,11 @@ impl Checker {
                 proven_slots.insert(f.key.clone(), slots);
             } else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
-                    "@Specialize must return a parameter of the declared result type; only single-type free functions may forward one same-module marked call"));
+                    "@Specialize must return a parameter of the declared result type; only single-type free functions may forward one marked call or return the sum of their two generic parameters"));
             }
         }
         for key in graph.keys() {
-            if let Some((code, reason)) = composition_problem(&graph, key) {
+            if let Some((code, reason)) = composition_problem(&graph, &integer_only, key) {
                 let f = &self.functions[key];
                 failures.push((f.module, f.span, code, reason));
             } else {
@@ -280,7 +345,7 @@ impl Checker {
                 "specialized generic calls are not supported in global initializers");
             return Type::Error;
         }
-        if self.scalar_specialization.checking_template {
+        if self.scalar_specialization.checking_template.is_some() {
             // Only the certified forwarding edge can reach here. Check the
             // source template for diagnostics, but don't generate an erased
             // fallback body; only concrete clones are execution targets.
@@ -305,10 +370,12 @@ impl Checker {
             if actual.is_error() {
                 return Type::Error;
             }
-            if !scalar(&concrete) || inferred[slot].as_ref().is_some_and(|previous| *previous != concrete) {
+            if !slots.domain.accepts(&concrete)
+                || inferred[slot].as_ref().is_some_and(|previous| *previous != concrete)
+            {
                 self.error_code(self.current_module, arg.span, "E_GENERIC_INFERENCE", format!(
-                    "all {} operands must have the same concrete bool, integer or float type",
-                    template.type_params[slot]
+                    "all {} operands must have the same {}",
+                    template.type_params[slot], slots.domain.inference_description()
                 ));
                 return Type::Error;
             }

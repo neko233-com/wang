@@ -6599,6 +6599,47 @@ mod tests {
     }
 
     #[test]
+    fn integer_add_instances_emit_private_concrete_windows_definitions() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+        use wang_core::types::{IntTy, UIntTy};
+
+        let build = in_memory_build(r#"
+            @Specialize fn merge<T>(a:T,b:T)->T { return a+b; }
+            fn main() {
+                let i:int8 = 127;
+                let u:uint8 = 255;
+                Io.Println(merge(i,i));
+                Io.Println(merge(u,u));
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::merge"));
+        for ty in [Type::Int(IntTy::I8), Type::UInt(UIntTy::U8)] {
+            let instance = compiler.program.functions.values().find(|f| {
+                f.generic_instance.as_ref().is_some_and(|g| g.concrete_types == [ty.clone()])
+            }).unwrap();
+            assert_eq!(instance.ret, ty);
+            assert!(instance.params.iter().all(|(_, param)| *param == ty));
+            let (id, sig) = &compiler.funcs[&instance.key];
+            // Width and sign are checked in Compute; both use the existing i64 ABI carrier.
+            assert_eq!(sig.params.iter().map(|p| p.value_type).collect::<Vec<_>>(), [types::I64; 2]);
+            assert_eq!(sig.returns.iter().map(|p| p.value_type).collect::<Vec<_>>(), [types::I64]);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(object.format(), object::BinaryFormat::Coff);
+        assert_eq!(object.architecture(), object::Architecture::X86_64);
+        let symbols: Vec<_> = object.symbols().filter(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
+        }).collect();
+        assert_eq!(symbols.len(), 2);
+        assert!(symbols.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
+    }
+
+    #[test]
     fn value_struct_calls_do_not_import_object_storage() {
         let build = in_memory_build(r#"
             struct Sample { x: float32; id: int32; y: float32; }

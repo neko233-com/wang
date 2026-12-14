@@ -179,7 +179,7 @@ let shader = r"vec3 p = position;";
 - 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
 - 十进制、十六进制和二进制整数字面量最高可写到 `18446744073709551615`。超过 `int64` 最大值的正数字面量需要已检查的 `uint64` 上下文，例如 `let mask: uint64 = 0xffff_ffff_ffff_ffff;` 或 `18446744073709551615 as uint64`。没有此上下文时不会自动推断无符号类型；超范围报 `E_INT_LITERAL_RANGE`。普通默认整数仍为有符号类型；`-9223372036854775808` 与 `-0x8000_0000_0000_0000` 都是 `int64` 最小值。
 - 泛型类 `class Box<T>` / `class Pair<T, U>` 和未标注的泛型函数保留旧的类型擦除；内部 `TypeParam` 不等于用户显式的 `any`。
-- `@Specialize` 为限定的同步自由函数和具体类方法启用受检标量特化，从直接调用实参推断具体类型；受限自由函数可各自推断两个标量类型参数，见[标量泛型特化](specialized-scalar-generics.md)。不支持显式 `identity<int>(...)` 写法；通用单态化、约束和泛型类的方法仍待做。内置容器 `List/Map/Set/Queue` 有独立类型参数。
+- `@Specialize` 为限定的同步自由函数和具体类方法启用受检标量特化，从直接调用实参推断具体类型；受限自由函数可各自推断两个标量类型参数，也可用单类型参数执行同型整数加法，见[标量泛型特化](specialized-scalar-generics.md)。不支持显式 `identity<int>(...)` 写法；通用单态化、约束和泛型类的方法仍待做。内置容器 `List/Map/Set/Queue` 有独立类型参数。
 - 所有权句柄类型 `rc<T>` / `arc<T>` / `weak<T>` / `arenaref<T>` 有独立类型参数；`rc<T>` 不能隐式传给 `arc<T>` 形参（检查期报错）。语义见 [`ownership.md`](./ownership.md)。
 
 ```wang

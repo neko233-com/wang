@@ -314,3 +314,76 @@ fn pair_proof_does_not_conflate_wrong_missing_or_unsupported_slots() {
         rejects(&format!("{pair} fn main() {{ {call} }}"), "E_GENERIC_INFERENCE");
     }
 }
+
+#[test]
+fn closed_integer_add_rechecks_one_typed_compute_per_integer_shape() {
+    use wang_core::ast::BinOp;
+    use wang_core::ir::{Code, Compute, Integer};
+    use wang_core::types::UIntTy;
+
+    let project = check(r#"
+        @Specialize fn merge<T>(a:T,b:T)->T { return b+a; }
+        fn main() {
+            let i:int8 = 127;
+            let i_one:int8 = 1;
+            let u:uint8 = 255;
+            let u_one:uint8 = 1;
+            Io.Println(merge(i,i_one));
+            Io.Println(merge(u,u_one));
+            Io.Println(merge(i_one,i_one));
+        }
+    "#).unwrap();
+    let template = &project.functions["m0::merge"];
+    assert!(template.is_specialization_template());
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref().map(|g| (f, g))).collect();
+    assert_eq!(instances.len(), 2);
+    for (ty, integer) in [
+        (Type::Int(IntTy::I8), Integer::Signed(IntTy::I8)),
+        (Type::UInt(UIntTy::U8), Integer::Unsigned(UIntTy::U8)),
+    ] {
+        let (function, instance) = instances.iter().find(|(f, _)| f.ret == ty).unwrap();
+        assert_eq!(instance.concrete_types, [ty.clone()]);
+        assert!(function.params.iter().all(|(_, param)| *param == ty));
+        let Stmt::Return { value: Some(value), .. } = &function.body.as_ref().unwrap().stmts[0] else {
+            panic!("concrete return");
+        };
+        assert_eq!(project.types[value.id as usize], ty);
+        assert!(matches!(project.resolutions[value.id as usize],
+            Res::Compute { op: Compute { code: Code::Binary(BinOp::Add), integer: Some(shape) } }
+                if shape == integer));
+    }
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "-128\n0\n2\n");
+}
+
+#[test]
+fn integer_add_refuses_unproven_shapes_and_unchecked_callers() {
+    let integer = "@Specialize fn merge<T>(a:T,b:T)->T { return a+b; }";
+    for call in [
+        "merge(true,false);",
+        "merge(1.25,2.5);",
+        "let a:any = 1; merge(a,a);",
+        "let a:int8 = 1; let b:uint8 = 2; merge(a,b);",
+        "let a:int8 = 1; let b:int16 = 2; merge(a,b);",
+    ] {
+        rejects(&format!("{integer} fn main() {{ {call} }}"), "E_GENERIC_INFERENCE");
+    }
+    rejects(&format!("{integer} fn outer<T>(a:T,b:T)->T {{ return merge(a,b); }}"), "E_GENERIC_INFERENCE");
+    rejects(&format!("{integer} fn main() {{ let f = merge; f(1,2); }}"), "E_GENERIC_TARGET");
+    rejects(&format!("{integer} @Specialize fn outer<T>(a:T,b:T)->T {{ return merge(a,b); }}"), "E_GENERIC_DECL");
+    for declaration in [
+        "@Specialize fn merge<T>(a:T,b:T)->T { return a-b; }",
+        "@Specialize fn merge<T>(a:T,b:T)->T { return a+a; }",
+        "@Specialize fn merge<T>(a:T,b:T)->T { return a+1; }",
+        "@Specialize fn merge<T>(a:T,b:T)->T { return a+(b+b); }",
+        "@Specialize fn merge<T>(a:T,b:T,flag:bool)->T { if (flag) { return a+b; } return a; }",
+        "@Specialize fn merge<T,U>(a:T,b:U)->T { return a+b; }",
+        "class Acc { @Specialize fn merge<T>(a:T,b:T)->T { return a+b; } }",
+    ] {
+        rejects(declaration, "E_GENERIC_DECL");
+    }
+    assert!(check("fn merge<T>(a:T,b:T)->T { return a+b; }").is_err());
+}

@@ -1440,7 +1440,9 @@ impl Checker {
         if f.body.is_none() || (is_template && !self.scalar_specialization.is_verified(&f.key)) {
             return;
         }
-        self.scalar_specialization.checking_template = is_template;
+        if is_template {
+            self.scalar_specialization.enter_template_body(&f.key);
+        }
         self.current_module = f.module;
         self.current_ret = f.ret.clone();
         self.generic_params = f.type_params.iter().cloned().collect();
@@ -1470,7 +1472,7 @@ impl Checker {
             );
         }
         self.scopes.clear();
-        self.scalar_specialization.checking_template = false;
+        self.scalar_specialization.leave_template_body();
     }
 
     fn finish(&mut self) -> CheckedProject {
@@ -2855,6 +2857,13 @@ impl Checker {
                 return Type::Bool;
             }
             _ => {}
+        }
+        if op == BinOp::Add && self.scalar_specialization.checking_symbolic_integer_add() {
+            // Only the closed, non-executable template passed declaration proof.
+            // Its concrete instances always use the ordinary checked operator below.
+            self.check_expr(left, Some(&Type::TypeParam));
+            self.check_expr(right, Some(&Type::TypeParam));
+            return Type::TypeParam;
         }
         // Arithmetic. Propagate the expected type to help literals.
         let operand_expected = expected.filter(|t| t.is_numeric() || **t == Type::Str);

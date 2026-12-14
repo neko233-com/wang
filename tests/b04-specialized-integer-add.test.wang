@@ -1,0 +1,23 @@
+@Specialize
+fn sum<T>(left: T, right: T) -> T {
+    return left + right;
+}
+
+@test
+fn integer_add_specializes_and_wraps_at_the_concrete_width() {
+    let signed_max: int8 = 127;
+    let signed_one: int8 = 1;
+    let signed_min: int8 = -128;
+    let unsigned_max: uint8 = 255;
+    let unsigned_one: uint8 = 1;
+    let unsigned_zero: uint8 = 0;
+    let wide_max: uint64 = 18446744073709551615;
+    let wide_two: uint64 = 2;
+    let wide_one: uint64 = 1;
+    AssertEq(sum(signed_max, signed_one), signed_min);
+    AssertEq(sum(unsigned_max, unsigned_one), unsigned_zero);
+    AssertEq(sum(wide_max, wide_two), wide_one);
+    Io.Println(sum(signed_max, signed_one));
+    Io.Println(sum(unsigned_max, unsigned_one));
+    Io.Println(sum(wide_max, wide_two));
+}
