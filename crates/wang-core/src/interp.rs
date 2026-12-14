@@ -1582,7 +1582,7 @@ impl<H: Host> Vm<H> {
                 }
                 Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
             }
-            ExprKind::Unary { .. } | ExprKind::Binary { .. }
+            ExprKind::WideInt(_) | ExprKind::Unary { .. } | ExprKind::Binary { .. }
             | ExprKind::Await(_) | ExprKind::Cast { .. } => {
                 use crate::ir::Inputs;
                 let Res::Compute { op } = self.resolution(expr.id) else {

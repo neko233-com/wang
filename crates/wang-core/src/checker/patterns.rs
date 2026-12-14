@@ -8,6 +8,7 @@ enum Key {
     Bool(bool),
     InlineSum(InlineVariant),
     Int(i64),
+    WideInt(u64),
     Enum(i64),
     Text(String),
     Sequence(Vec<Key>, Option<usize>),
@@ -61,11 +62,13 @@ impl Checker {
                 Key::Sequence(keys, *rest)
             }
             MatchPattern::Constant(e) => {
-                let actual = self.check_expr(e, None);
+                let expected = matches!(e.kind, ExprKind::WideInt(_)).then_some(ty);
+                let actual = self.check_expr(e, expected);
                 if actual.is_error() { return Key::Invalid; }
                 let key = match &e.kind {
                     ExprKind::Bool(b) if *ty == Type::Bool => Key::Bool(*b),
                     ExprKind::Int(n) if ty.is_int() => Key::Int(*n),
+                    ExprKind::WideInt(n) => Key::WideInt(*n),
                     ExprKind::Str(parts) if *ty == Type::Str => {
                         let mut text = String::new();
                         for part in parts {

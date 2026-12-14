@@ -6,6 +6,7 @@ use crate::source::{Diagnostic, SourceFile, Span};
 pub enum TokenKind {
     Ident(String),
     Int(i64),
+    WideInt(u64),
     Float(f64),
     Str(Vec<StrPart>),
     /// `b"..."` byte literal; payload is the decoded UTF-8 text whose bytes
@@ -80,6 +81,7 @@ impl TokenKind {
         match self {
             TokenKind::Ident(s) => format!("identifier `{}`", s),
             TokenKind::Int(v) => format!("integer `{}`", v),
+            TokenKind::WideInt(v) => format!("integer `{}`", v),
             TokenKind::Float(v) => format!("float `{}`", v),
             TokenKind::Str(_) => "string literal".to_string(),
             TokenKind::BytesLit(_) => "byte literal".to_string(),
@@ -151,7 +153,7 @@ impl TokenKind {
             TokenKind::StarEq => "*=",
             TokenKind::SlashEq => "/=",
             TokenKind::PercentEq => "%=",
-            TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) | TokenKind::BytesLit(_) => "",
+            TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::WideInt(_) | TokenKind::Float(_) | TokenKind::Str(_) | TokenKind::BytesLit(_) => "",
             TokenKind::Eof => "",
         }
     }
@@ -424,13 +426,7 @@ impl Lexer {
                         self.push(TokenKind::Int(0), start);
                         return;
                     }
-                    match i64::from_str_radix(&raw, 16) {
-                        Ok(v) => self.push(TokenKind::Int(v), start),
-                        Err(_) => {
-                            self.error(self.span(start), "integer literal is too large");
-                            self.push(TokenKind::Int(0), start);
-                        }
-                    }
+                    self.integer_magnitude(&raw, 16, start);
                     return;
                 }
                 Some(b'b') | Some(b'B') => {
@@ -454,13 +450,7 @@ impl Lexer {
                         self.push(TokenKind::Int(0), start);
                         return;
                     }
-                    match i64::from_str_radix(&raw, 2) {
-                        Ok(v) => self.push(TokenKind::Int(v), start),
-                        Err(_) => {
-                            self.error(self.span(start), "integer literal is too large");
-                            self.push(TokenKind::Int(0), start);
-                        }
-                    }
+                    self.integer_magnitude(&raw, 2, start);
                     return;
                 }
                 _ => {}
@@ -530,12 +520,22 @@ impl Lexer {
                 }
             }
         } else {
-            match raw.parse::<i64>() {
-                Ok(v) => self.push(TokenKind::Int(v), start),
-                Err(_) => {
-                    self.error(self.span(start), "integer literal is too large");
-                    self.push(TokenKind::Int(0), start);
-                }
+            self.integer_magnitude(&raw, 10, start);
+        }
+    }
+
+    fn integer_magnitude(&mut self, raw: &str, radix: u32, start: usize) {
+        match u64::from_str_radix(raw, radix) {
+            Ok(magnitude) => match i64::try_from(magnitude) {
+                Ok(signed) => self.push(TokenKind::Int(signed), start),
+                Err(_) => self.push(TokenKind::WideInt(magnitude), start),
+            },
+            Err(_) => {
+                self.diagnostics.push(Diagnostic::error_code(
+                    Some(self.file.clone()), self.span(start), "E_INT_LITERAL_RANGE",
+                    "integer literal is too large for uint64",
+                ));
+                self.push(TokenKind::Int(0), start);
             }
         }
     }

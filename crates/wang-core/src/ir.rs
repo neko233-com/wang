@@ -309,6 +309,9 @@ impl Compute {
             },
         };
         let code = match &expr.kind {
+            ExprKind::WideInt(bits) if integer == Some(Integer::Unsigned(UIntTy::U64)) => {
+                Code::Constant(*bits as i64)
+            }
             ExprKind::Unary { op, .. } => Code::Unary(*op),
             ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
                 .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
@@ -327,7 +330,9 @@ impl Compute {
 
     pub fn bind(self, expr: &Expr) -> Result<Inputs<'_>, &'static str> {
         Ok(match (self.code, &expr.kind) {
-            (Code::Constant(bits), ExprKind::Binary { .. }) => Inputs::Constant(bits),
+            (Code::Constant(bits), ExprKind::Binary { .. } | ExprKind::WideInt(_)) => {
+                Inputs::Constant(bits)
+            }
             (Code::Unary(op), ExprKind::Unary { expr, .. }) => Inputs::Unary(op, expr),
             (Code::Binary(op), ExprKind::Binary { left, right, .. }) => {
                 Inputs::Binary(op, left, right)

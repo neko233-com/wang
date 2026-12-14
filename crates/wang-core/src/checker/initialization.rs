@@ -246,6 +246,7 @@ impl<'a> Scan<'a> {
         }
         match &expr.kind {
             ExprKind::Int(_)
+            | ExprKind::WideInt(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::BytesLit(_)

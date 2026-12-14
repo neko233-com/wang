@@ -1,0 +1,75 @@
+let high_global: uint64 = 18446744073709551615;
+
+enum SignedLimits {
+    Lowest = -9223372036854775808,
+}
+
+fn relay(value: uint64) -> uint64 {
+    return value;
+}
+
+fn high_return() -> uint64 {
+    return 0x8000_0000_0000_0000;
+}
+
+fn choose(value: uint64) -> int {
+    return match (value) {
+        0xffff_ffff_ffff_ffff => 7,
+        _ => 9,
+    };
+}
+
+@test
+fn full_unsigned_magnitudes_keep_their_checked_bits() {
+    let hex: uint64 = 0xffff_ffff_ffff_ffff;
+    let start: uint64 = 0b1000000000000000000000000000000000000000000000000000000000000000;
+    let cast = 18446744073709551615 as uint64;
+    AssertEq(high_global, hex);
+    AssertEq(18446744073709551615, high_global);
+    Assert(high_global == 18446744073709551615);
+    Assert(0xffff_ffff_ffff_ffff == hex);
+    Assert(start < 18446744073709551615);
+    AssertEq(relay(18446744073709551615), cast);
+    AssertEq(high_return(), start);
+    let ascribed: [uint64] = [9223372036854775808, 0xffff_ffff_ffff_ffff];
+    AssertEq(ascribed[1], high_global);
+    let folded: uint64 = 18446744073709551615 + 2;
+    AssertEq(folded, 1 as uint64);
+    AssertEq(choose(high_global), 7);
+    AssertEq(choose(start), 9);
+
+    var current: uint64 = 0;
+    current = 0xffff_ffff_ffff_ffff;
+    Assert(current == hex);
+    var steps: int = 0;
+    for value in start..9223372036854775810 {
+        Assert(value >= 9223372036854775808);
+        steps += 1;
+    }
+    AssertEq(steps, 2);
+}
+
+@test
+fn exact_signed_minimum_keeps_ordinary_int64_semantics() {
+    let lowest: int64 = -9223372036854775808;
+    let hexadecimal: int64 = -0x8000_0000_0000_0000;
+    let inferred = -9223372036854775808;
+    AssertEq(lowest, hexadecimal);
+    AssertEq(lowest, inferred);
+    AssertEq(lowest / -1, lowest);
+    AssertEq(lowest % -1, 0);
+    AssertEq(lowest + 9223372036854775807, -1);
+    AssertEq(match (lowest) {
+        -9223372036854775808 => 1,
+        _ => 0,
+    }, 1);
+}
+
+fn main() {
+    full_unsigned_magnitudes_keep_their_checked_bits();
+    exact_signed_minimum_keeps_ordinary_int64_semantics();
+    Io.Println(high_global);
+    Io.Println(high_return());
+    Io.Println(-9223372036854775808);
+    Io.Println(SignedLimits.Lowest);
+}

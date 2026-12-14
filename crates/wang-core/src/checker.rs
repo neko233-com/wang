@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::ast::*;
 use crate::ir::SimdOp;
 use crate::source::{Diagnostic, SourceFile, Span};
-use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type};
+use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type, UIntTy};
 
 /// Suggest the canonical Go-style full spelling for a rejected short type
 /// name, e.g. `i64` -> `int64`. Returns `None` for unknown names.
@@ -1930,8 +1930,7 @@ impl Checker {
                 body,
                 span,
             } => {
-                let st = self.check_expr(start, None);
-                let et = self.check_expr(end, None);
+                let (st, et) = self.check_numeric_operands(start, end, None);
                 let var_ty = match self.numeric_result(start, st, end, et, *span) {
                     Ok(t) if t.is_int() => t,
                     Ok(_) => {
@@ -2239,6 +2238,16 @@ impl Checker {
         let module = self.current_module;
         match &e.kind {
             ExprKind::Int(v) => Type::LitInt(*v),
+            ExprKind::WideInt(_) if matches!(expected, Some(Type::UInt(UIntTy::U64))) => {
+                Type::UInt(UIntTy::U64)
+            }
+            ExprKind::WideInt(_) => {
+                self.error_code(
+                    module, e.span, "E_INT_LITERAL_RANGE",
+                    "integer literal is too large without a uint64 context",
+                );
+                Type::Error
+            }
             ExprKind::Float(v) => Type::LitFloat(v.to_bits()),
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(segs) => {
@@ -2593,7 +2602,10 @@ impl Checker {
             }
             ExprKind::Cast { expr, ty } => {
                 let target = self.resolve_type(ty, module);
-                let source = self.check_expr(expr, None);
+                let literal_context = (matches!(expr.kind, ExprKind::WideInt(_))
+                    && target == Type::UInt(UIntTy::U64))
+                    .then_some(&target);
+                let source = self.check_expr(expr, literal_context);
                 if source.restores_erased_channel(&target) {
                     return self.reject_channel_erasure(expr.span, &source, &target);
                 }
@@ -2759,6 +2771,27 @@ impl Checker {
         expected.clone()
     }
 
+    fn check_numeric_operands(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+    ) -> (Type, Type) {
+        let wide = |expr: &Expr| matches!(expr.kind, ExprKind::WideInt(_));
+        // Only a pure, otherwise untyped leaf can defer its check. This
+        // does not change executable operand order or the defaults of
+        // ordinary literals.
+        if wide(left) && !wide(right) {
+            let rt = self.check_expr(right, expected);
+            let context = if rt == Type::UInt(UIntTy::U64) { Some(&rt) } else { expected };
+            return (self.check_expr(left, context), rt);
+        }
+        let lt = self.check_expr(left, expected);
+        let context = if wide(right) && lt == Type::UInt(UIntTy::U64) { Some(&lt) } else { expected };
+        let rt = self.check_expr(right, context);
+        (lt, rt)
+    }
+
     fn check_binary(
         &mut self,
         e: &Expr,
@@ -2774,14 +2807,12 @@ impl Checker {
                 return Type::Bool;
             }
             BinOp::Eq | BinOp::Ne => {
-                let lt = self.check_expr(left, None);
-                let rt = self.check_expr(right, None);
+                let (lt, rt) = self.check_numeric_operands(left, right, None);
                 self.check_equality(e.span, &lt, &rt, left, right);
                 return Type::Bool;
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let lt = self.check_expr(left, None);
-                let rt = self.check_expr(right, None);
+                let (lt, rt) = self.check_numeric_operands(left, right, None);
                 if lt == Type::Str && rt == Type::Str {
                     return Type::Bool;
                 }
@@ -2802,8 +2833,7 @@ impl Checker {
         }
         // Arithmetic. Propagate the expected type to help literals.
         let operand_expected = expected.filter(|t| t.is_numeric() || **t == Type::Str);
-        let lt = self.check_expr(left, operand_expected);
-        let rt = self.check_expr(right, operand_expected);
+        let (lt, rt) = self.check_numeric_operands(left, right, operand_expected);
         if op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
             if lt == Type::Str && rt == Type::Str {
                 return Type::Str;
@@ -4116,12 +4146,8 @@ impl Checker {
                 if args.len() != 2 {
                     self.error(module, span, "`assert_eq` expects two arguments");
                 }
-                let lt = args
-                    .first()
-                    .map(|a| self.check_expr(a, None))
-                    .unwrap_or(Type::Error);
-                if let Some(rhs) = args.get(1) {
-                    let rt = self.check_expr(rhs, None);
+                if let [left, right, ..] = args {
+                    let (lt, rt) = self.check_numeric_operands(left, right, None);
                     if !lt.is_error()
                         && !rt.is_error()
                         && lt != rt
@@ -4133,6 +4159,8 @@ impl Checker {
                             format!("cannot compare `{}` with `{}`", lt, rt),
                         );
                     }
+                } else if let Some(arg) = args.first() {
+                    self.check_expr(arg, None);
                 }
                 Type::Void
             }

@@ -540,6 +540,7 @@ impl Proof<'_> {
                 self.expression(expr, state)
             }
             ExprKind::Int(_)
+            | ExprKind::WideInt(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::BytesLit(_)

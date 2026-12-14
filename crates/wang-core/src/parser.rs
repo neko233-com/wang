@@ -32,6 +32,7 @@ fn exported_name(name: &str, explicit_pub: bool) -> bool {
 // chain of additions does not recurse here, but checking and dropping it do.
 pub(crate) const MAX_SYNTAX_DEPTH: usize = 32;
 const MAX_EXPR_HEIGHT: u8 = 64;
+const I64_MIN_MAGNITUDE: u64 = i64::MIN.unsigned_abs();
 
 struct Parser {
     depth: usize,
@@ -373,6 +374,11 @@ impl Parser {
         let token = self.advance();
         let value = match token.kind {
             TokenKind::Int(v) => AnnoValue::Int(if negative { -v } else { v }),
+            TokenKind::WideInt(I64_MIN_MAGNITUDE) if negative => AnnoValue::Int(i64::MIN),
+            TokenKind::WideInt(_) => {
+                self.signed_magnitude_error(token.span);
+                AnnoValue::Int(0)
+            }
             TokenKind::Float(v) => AnnoValue::Float(if negative { -v } else { v }),
             TokenKind::Str(parts) => {
                 let mut text = String::new();
@@ -694,14 +700,30 @@ impl Parser {
         }
     }
 
+    fn signed_magnitude_error(&mut self, span: Span) {
+        self.diagnostics.push(Diagnostic::error_code(
+            Some(self.file.clone()), span, "E_INT_LITERAL_RANGE",
+            "integer literal is too large for int64",
+        ));
+    }
+
     fn parse_enum_value(&mut self) -> i64 {
         let token = self.advance();
         match token.kind {
             TokenKind::Int(v) => v,
+            TokenKind::WideInt(_) => {
+                self.signed_magnitude_error(token.span);
+                0
+            }
             TokenKind::Minus => {
                 let next = self.advance();
                 match next.kind {
                     TokenKind::Int(v) => v.wrapping_neg(),
+                    TokenKind::WideInt(I64_MIN_MAGNITUDE) => i64::MIN,
+                    TokenKind::WideInt(_) => {
+                        self.signed_magnitude_error(token.span.join(next.span));
+                        0
+                    }
                     other => {
                         self.error(
                             next.span,
@@ -1250,14 +1272,13 @@ impl Parser {
             self.advance();
             let expr = self.nested(Self::parse_unary);
             let span = start.join(expr.span);
-            return Expr {
-                id: self.parent_id(span, [&expr]),
-                kind: ExprKind::Unary {
-                    op,
-                    expr: Box::new(expr),
-                },
-                span,
+            let id = self.parent_id(span, [&expr]);
+            let kind = if matches!((op, &expr.kind), (UnOp::Neg, ExprKind::WideInt(I64_MIN_MAGNITUDE))) {
+                ExprKind::Int(i64::MIN)
+            } else {
+                ExprKind::Unary { op, expr: Box::new(expr) }
             };
+            return Expr { id, kind, span };
         }
         let mut expr = self.parse_postfix();
         while self.eat(&TokenKind::As).is_some() {
@@ -1445,6 +1466,11 @@ impl Parser {
             TokenKind::Int(v) => Expr {
                 id: self.alloc_id(),
                 kind: ExprKind::Int(v),
+                span,
+            },
+            TokenKind::WideInt(v) => Expr {
+                id: self.alloc_id(),
+                kind: ExprKind::WideInt(v),
                 span,
             },
             TokenKind::Float(v) => Expr {

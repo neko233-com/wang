@@ -2626,7 +2626,7 @@ impl<'a> AotCompiler<'a> {
                     _ => Err(format!("AOT cannot resolve variable `{}`", name)),
                 }
             }
-            ExprKind::Unary { .. } | ExprKind::Binary { .. }
+            ExprKind::WideInt(_) | ExprKind::Unary { .. } | ExprKind::Binary { .. }
             | ExprKind::Cast { .. } | ExprKind::Await(_) => {
                 let Some(Res::Compute { op }) = self.program.resolutions.get(expr.id as usize) else {
                     return Err("AOT missing checked operation".into());
@@ -5427,6 +5427,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
             }
         }
         ExprKind::Int(_)
+        | ExprKind::WideInt(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::Ident(_)

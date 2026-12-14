@@ -405,6 +405,7 @@ impl Analysis<'_> {
                 }
             }
             ExprKind::Int(_)
+            | ExprKind::WideInt(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::BytesLit(_)

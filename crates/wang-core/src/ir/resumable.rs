@@ -764,7 +764,7 @@ impl ContinuationPlan {
         matches!(
             (&expr.kind, res),
             (ExprKind::Ident(_), Res::None)
-                | (ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_), _)
+                | (ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_), _)
         )
     }
 }

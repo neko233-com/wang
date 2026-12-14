@@ -381,6 +381,8 @@ impl MatchPattern {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
+    /// A positive source magnitude that needs a checked uint64 context.
+    WideInt(u64),
     Float(f64),
     Bool(bool),
     Str(Vec<StrSeg>),
@@ -540,7 +542,7 @@ fn renumber_expr(expr: &mut Expr, next: &mut ExprId) {
     expr.id = *next;
     *next += 1;
     match &mut expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_)
+        ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Ident(_)
         | ExprKind::BytesLit(_) => {}
         ExprKind::Str(segs) => {
             for seg in segs {
