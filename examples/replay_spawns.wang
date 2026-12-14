@@ -17,7 +17,17 @@ fn main() {
     // not the number of spawns: this first ticket required three attempts.
     let checkpoint = minstd.advance(seed as int64, first.consumed as int64);
     AssertEq(checkpoint, first.state as int64);
-    let restored = spawn(checkpoint as int32);
+    // Roll back from the latest checkpoint using only the two raw counts.
+    // Replaying from there must reconstruct both complete spawn events.
+    let before_second = minstd.rewind(second.state as int64, second.consumed as int64);
+    let before_first = minstd.rewind(before_second, first.consumed as int64);
+    AssertEq(before_second, checkpoint);
+    AssertEq(before_first, seed as int64);
+    let replayed = spawn(before_first as int32);
+    AssertEq(replayed.state, first.state);
+    AssertEq(replayed.index, first.index);
+    AssertEq(replayed.consumed, first.consumed);
+    let restored = spawn(replayed.state);
     AssertEq(restored.state, second.state);
     AssertEq(restored.index, second.index);
     AssertEq(restored.consumed, second.consumed);

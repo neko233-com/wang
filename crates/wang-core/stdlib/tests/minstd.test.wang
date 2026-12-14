@@ -91,3 +91,59 @@ fn exhaustion_rolls_back_then_replay_counts_rejections() {
     AssertEq(resumed.state, 232763010);
     AssertEq(resumed.consumed, 1);
 }
+
+@test
+fn reverse_jump_known_answers_cover_zero_period_and_maximum() {
+    AssertEq(minstd.rewind(1, 0), 1);
+    AssertEq(minstd.rewind(2147483646, 0), 2147483646);
+    AssertEq(minstd.rewind(1, 1), 1899818559);
+    AssertEq(minstd.rewind(48271, 1), 1);
+    AssertEq(minstd.rewind(1, 2147483645), 48271);
+    AssertEq(minstd.rewind(1, 2147483646), 1);
+    AssertEq(minstd.rewind(1, 2147483647), 1899818559);
+    AssertEq(minstd.rewind(1, 9223372036854775807), 1501501136);
+    AssertEq(minstd.rewind(2147483646, 9223372036854775807), 645982511);
+}
+
+@test
+fn reverse_jump_inverts_steps_and_composes_without_count_overflow() {
+    var current: int64 = 12648430;
+    var count: int64 = 0;
+    while (count <= 128) {
+        AssertEq(minstd.rewind(current, count), 12648430);
+        current = minstd.step(current);
+        count += 1;
+    }
+    let tail = minstd.rewind(233, 9223372036854775680);
+    let start = minstd.rewind(tail, 127);
+    AssertEq(start, 1957413874);
+    AssertEq(minstd.rewind(233, 9223372036854775807), start);
+    AssertEq(minstd.advance(start, 9223372036854775807), 233);
+    AssertEq(minstd.rewind(minstd.advance(233, 9223372036854775807), 9223372036854775807), 233);
+}
+
+@test
+fn rewind_rejects_invalid_inputs_even_at_zero_distance() {
+    AssertEq(minstd.rewind(0, 0), 0);
+    AssertEq(minstd.rewind(-1, 1), 0);
+    AssertEq(minstd.rewind(-9223372036854775807 - 1, 0), 0);
+    AssertEq(minstd.rewind(2147483647, 0), 0);
+    AssertEq(minstd.rewind(9223372036854775807, 1), 0);
+    AssertEq(minstd.rewind(233, -1), 0);
+    AssertEq(minstd.rewind(233, -9223372036854775807 - 1), 0);
+}
+
+@test
+fn undo_committed_draws_not_event_counts_or_failed_attempts() {
+    let failed = minstd.draw_below(2147483646, 1073741824, 2);
+    AssertEq(failed.index, -2);
+    let seed = minstd.rewind(failed.state as int64, failed.consumed as int64);
+    AssertEq(seed, 2147483646);
+    let first = minstd.draw_below(seed as int32, 1073741824, 3);
+    let second = minstd.draw_below(first.state, 1073741824, 1);
+    let middle = minstd.rewind(second.state as int64, second.consumed as int64);
+    AssertEq(middle, 856088761);
+    AssertEq(minstd.rewind(middle, 1), 1964877853);
+    AssertEq(minstd.rewind(middle, first.consumed as int64), seed);
+    AssertEq(minstd.rewind(second.state as int64, 4), seed);
+}
