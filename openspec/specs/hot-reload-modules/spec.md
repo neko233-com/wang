@@ -376,3 +376,21 @@ The VM MUST reject attempts to dispatch a checked host-bound `extern fn` via `Ho
 - **ABI**：header 增加字段属破坏变更，`wanglib::ABI_VERSION` 升至 2；旧 ABI 1 归档在装载时显式拒绝。
 - 依据：`crates/wang-core/src/wanglib.rs`（`LibHeader.required` / `policy`、`LibPackage::check_capabilities`、`open_bytes` 校验）、`crates/wang-host/src/lib.rs`（watch 拒绝日志 `hot-swap rejected: ...`，导出签名未改）。
 - 测试：`crates/wang-core/tests/wanglib_gate.rs`（默认策略放行、allow 外模块拒绝、宿主策略覆盖、`open_bytes` 拒绝四例）；端到端：`tests/hotswap-smoke.ps1` 第三档 gate 归档（声明所需 `gpu`，策略仅 allow `core`）→ 拒绝且 v2 继续服务。
+
+### Requirement: Restartable VM publication validates the application entry before installation
+
+The VM MUST resolve a checked application entry in its entry module and require zero arguments or one `[string]` argument before installing a pending generation on a restartable `main` frame. Direct library installation for named hosted calls MUST NOT require an application entry.
+
+#### Scenario: An approved library or an incompatible entry is offered to a running application
+- **WHEN** a checked pending project has no entry-module `main`, a different single parameter type, or more than one parameter
+- **THEN** the VM rejects it before candidate initialization, policy changes, state migration or a commit notice, resumes the previous statement, and leaves the installed generation and reload count unchanged
+- **AND** source publication reports `E_HOT_RELOAD_ENTRY` with the entry problem
+
+#### Scenario: A valid application follows a rejected offer
+- **WHEN** a subsequent offer passes the entry and existing installation checks
+- **THEN** the same VM restarts with the new entry, receives the host arguments when requested, preserves compatible hot values, and increments the reload count once
+- **AND** the slot and VM retain no obsolete project ownership after replacement or rejection and the last active frame exits, absent independent owners
+
+#### Scenario: Named hosted calls do not require a main routine
+- **WHEN** an embedder explicitly loads or reloads a library with only named functions
+- **THEN** the VM can execute those functions without requiring `main`, while `run` reports a missing entry
