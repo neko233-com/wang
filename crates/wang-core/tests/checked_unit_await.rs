@@ -448,3 +448,213 @@ fn unit_pair_rejects_unproved_operands_transfers_cleanup_and_aliases() {
         }
     }
 }
+
+const CHAIN: &str = include_str!("support/typed_unit_chain.wang.txt");
+const CHAIN_WORKERS: &str = include_str!("support/typed_unit_chain_workers.wang.txt");
+
+#[test]
+fn unit_triple_preserves_both_transfer_epochs_and_distinct_repeated_target_ids() {
+    use ResumeSlot::{Channel, RetainedArc, Scalar, Task};
+    for (source, name, bindings, first_mask, slots, targets) in [
+        (
+            CHAIN,
+            "chain",
+            &["a", "x", "b", "y"][..],
+            3,
+            [Task, Task, Task, Channel],
+            0x70024,
+        ),
+        (
+            CHAIN,
+            "spill_failure",
+            &["a", "held1", "b", "held2", "saved"][..],
+            3,
+            [Task, Task, RetainedArc, Scalar],
+            0x30004,
+        ),
+        (
+            CHAIN_WORKERS,
+            "parked",
+            &["a", "b"][..],
+            1,
+            [Task, Task, Task, Channel],
+            0x70024,
+        ),
+    ] {
+        let checked = check(source);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(checked.is_err());
+            continue;
+        }
+        let p = checked.unwrap();
+        let key = format!("m{}::{name}", p.entry);
+        let plan = p.continuation(&key).unwrap();
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(&p, &p.functions[&key], plan));
+        assert_eq!(plan.slots, slots);
+        assert_eq!(
+            (plan.packed_targets(), plan.packed_edges()),
+            (targets, 0x402)
+        );
+        let [a, b, c] = plan.sites.as_slice() else {
+            panic!("three waits required")
+        };
+        let end_slot = if name == "spill_failure" { 0 } else { 2 };
+        assert_eq!([a.task_slot, b.task_slot, c.task_slot], [0, 1, end_slot]);
+        assert_eq!(
+            [a.edge, b.edge, c.edge],
+            [
+                ResumeEdge::Jump(b.pc),
+                ResumeEdge::Jump(c.pc),
+                ResumeEdge::Stop
+            ]
+        );
+        let mut ids = std::collections::BTreeSet::new();
+        for site in &plan.sites {
+            let proof = plan.unit_site(site.pc).unwrap();
+            assert_eq!(proof.binding, p.functions[&key].params[site.task_slot].0);
+            assert_eq!(proof.await_id, site.await_id);
+            assert!(ids.insert(proof.await_id) && ids.insert(proof.operand));
+            assert_eq!(site.writeback_mask, 0);
+        }
+        assert_eq!(
+            plan.spills
+                .iter()
+                .map(|s| s.binding.as_str())
+                .collect::<Vec<_>>(),
+            bindings
+        );
+        let full = (1i64 << bindings.len()) - 1;
+        let masks = |i: usize| {
+            let s = &plan.sites[i];
+            (s.incoming_mask, s.new_spill_mask, s.outgoing_mask)
+        };
+        assert_eq!(masks(0), (0, first_mask, first_mask));
+        assert_eq!(masks(1), (first_mask, full ^ first_mask, full));
+        assert_eq!(masks(2), (full, 0, full));
+        for spill in &plan.spills {
+            assert!(!matches!(spill.ty, Type::PayloadEnum(_)));
+            assert_eq!(
+                matches!(spill.ty, Type::Arc(_)),
+                matches!(spill.binding.as_str(), "held1" | "held2")
+            );
+        }
+        if name == "spill_failure" {
+            for helper in ["sign", "divide", "consume", "never", "asNumber"] {
+                assert!(p.may_unwind_fallible_task(&format!("m{}::{helper}", p.entry)));
+            }
+        }
+    }
+    // Only a source check: this deliberately changes the externally gated test.
+    let same = CHAIN_WORKERS.replace("parked(a, b, c, out)", "parked(a, a, a, out)");
+    assert_ne!(same, CHAIN_WORKERS);
+    assert_eq!(check(&same).is_ok(), TYPED_ASYNC_ENABLED);
+}
+
+#[test]
+fn unit_triple_driver_is_a_checked_call_not_a_queued_start_or_a_name_whitelist() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let source = CHAIN.replace("drive(", "control(");
+    let p = check(&source).unwrap();
+    assert!(p.is_async_driver(&format!("m{}::control", p.entry)));
+    assert!(!p.is_async_driver(&format!("m{}::main", p.entry)));
+    assert!(!p.is_async_driver(&format!("m{}::chain", p.entry)));
+    assert!(!p.is_async_driver("control"));
+    let mut calls = 0;
+    let mut starts = 0;
+    for (index, resolution) in p.resolutions.iter().enumerate() {
+        let id = index as ExprId;
+        let driver = p.is_async_driver_call(id, p.entry, "control");
+        assert_eq!(
+            driver,
+            matches!(resolution, Res::Fn {module,name,..} if *module==p.entry && name=="control")
+        );
+        assert!(!p.is_async_driver_call(id, p.entry + 1, "control"));
+        assert!(!p.is_async_driver_call(id, p.entry, "chain"));
+        if driver {
+            assert!(p.async_start(id).is_none());
+            calls += 1;
+        }
+        if let Some(start) = p.async_start(id) {
+            assert_eq!(start.result, AsyncOutput::Unit);
+            starts += 1;
+        }
+    }
+    assert_eq!((calls, starts), (2, 3));
+    assert!(!p.is_async_driver_call(ExprId::MAX, p.entry, "control"));
+}
+
+#[test]
+fn unit_triple_rejects_unowned_driver_edges_and_unproved_capture_epochs() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (before, after) in [
+        ("await third;", "await second;"),
+        ("outcome_c = await first;", "outcome_c = await next;"),
+        ("let held2 = owner.Clone();", "let held2 = held1.Clone();"),
+        (
+            "let held2 = owner.Clone();",
+            "let held2 = owner.Clone(); let escaped = outcome_b;",
+        ),
+        (
+            "let outcome_c = await third;",
+            "let extra = await second; let outcome_c = await third;",
+        ),
+        ("fn drive(", "pub fn drive("),
+        ("fn empty() {}", "fn empty() { drive(1); }"),
+        ("fn empty() {}", "fn empty() { return; drive(1); }"),
+        ("fn empty() {}", "fn empty() { main(); }"),
+        (
+            "fn drive(cancel_pc: int) {",
+            "fn drive(cancel_pc: int) { drive(2);",
+        ),
+        ("drive(4);", "let again = drive; drive(4);"),
+        ("drive(4);", "let again = Task.Launch(drive,4);"),
+        ("drive(4);", "let again = Task.Launch(main);"),
+        ("drive(4);", "wang func drive(4);"),
+        ("drive(4);", "let drive = 4; drive(4);"),
+        ("drive(4);", "main();"),
+        (
+            "let worker = chain(a, b, c, out);",
+            "let extra = chain(a, b, c, out); let worker = chain(a, b, c, out);",
+        ),
+        (
+            "let worker = chain(a, b, c, out);",
+            "chain(a, b, c, out); let worker = chain(a, b, c, out);",
+        ),
+    ] {
+        let changed = CHAIN.replacen(before, after, 1);
+        assert_ne!(changed, CHAIN);
+        let errors = check(&changed).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.span.is_some()),
+            "{after}: {errors:?}"
+        );
+        if matches!(
+            after,
+            "await second;"
+                | "outcome_c = await next;"
+                | "pub fn drive("
+                | "main();"
+                | "fn empty() { drive(1); }"
+        ) {
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.code.as_deref() == Some("E_ASYNC_UNPROVEN")),
+                "{after}: {errors:?}"
+            );
+        }
+    }
+    let never_called = CHAIN.replace("drive(pc);", "").replace("drive(4);", "");
+    assert!(check(&never_called)
+        .unwrap_err()
+        .iter()
+        .any(|e| e.code.as_deref() == Some("E_ASYNC_UNPROVEN")));
+}
