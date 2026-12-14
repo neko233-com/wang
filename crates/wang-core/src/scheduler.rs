@@ -47,6 +47,7 @@ struct Job {
     args: Vec<SendValue>,
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
+    fallible: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,7 +99,7 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
-        self.submit_job(program, module, name, args, None, None);
+        self.submit_job(program, module, name, args, None, None, false);
     }
 
     pub(crate) fn submit_task(
@@ -109,8 +110,9 @@ impl Scheduler {
         args: Vec<SendValue>,
         task_id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
+        fallible: bool,
     ) {
-        self.submit_job(program, module, name, args, Some(cancel), Some(task_id));
+        self.submit_job(program, module, name, args, Some(cancel), Some(task_id), fallible);
     }
 
     fn submit_job(
@@ -121,6 +123,7 @@ impl Scheduler {
         args: Vec<SendValue>,
         cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
+        fallible: bool,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
@@ -131,6 +134,7 @@ impl Scheduler {
             args,
             cancel,
             task_id,
+            fallible,
         };
         if self.tx.send(job).is_err() {
             self.finish();
@@ -229,10 +233,12 @@ fn worker_loop(
                 }
                 return;
             }
+            vm.set_fallible_task(job.fallible);
             let args = job.args.into_iter().map(SendValue::into_value).collect();
             if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
                 if !cancelled() {
                     for diagnostic in diagnostics {
+                        if diagnostic.code.as_deref() == Some("E_TASK_PANIC") { continue; }
                         eprintln!(
                             "[wang] coroutine `{}` failed: {}",
                             job.name, diagnostic.message

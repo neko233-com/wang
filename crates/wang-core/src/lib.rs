@@ -27,6 +27,7 @@ pub mod profiler;
 pub mod project;
 pub mod reflection;
 pub mod scheduler;
+mod scoped_failure;
 pub mod source;
 pub mod tasks;
 pub mod testing;

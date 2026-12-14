@@ -35,6 +35,7 @@ pub struct RuntimeError {
     pub span: Span,
     pub trace: Vec<TraceFrame>,
     pub reload: bool,
+    pub(crate) captured_task_panic: bool,
 }
 
 impl RuntimeError {
@@ -45,6 +46,7 @@ impl RuntimeError {
             span,
             trace: Vec::new(),
             reload: false,
+            captured_task_panic: false,
         }
     }
 
@@ -55,13 +57,18 @@ impl RuntimeError {
             span: Span::default(),
             trace: Vec::new(),
             reload: true,
+            captured_task_panic: false,
         }
     }
 
     pub fn diagnostic(&self, project: &CheckedProject) -> Diagnostic {
         let file = project.modules.get(self.module).map(|m| m.source.clone());
-        let mut diag =
-            Diagnostic::error(file, self.span, format!("runtime error: {}", self.message));
+        let message = format!("runtime error: {}", self.message);
+        let mut diag = if self.captured_task_panic {
+            Diagnostic::error_code(file, self.span, "E_TASK_PANIC", message)
+        } else {
+            Diagnostic::error(file, self.span, message)
+        };
         for frame in &self.trace {
             if let Some(m) = project.modules.get(frame.module) {
                 let (line, col) = m.source.line_col(frame.span.start);
@@ -177,6 +184,7 @@ struct WebCoroutine {
     args: Vec<Value>,
     task_id: Option<i64>,
     cancel: Option<Arc<TaskCancellation>>,
+    fallible: bool,
 }
 
 /// Package imports and builtin namespaces of the checked program, deduplicated and
@@ -211,6 +219,7 @@ pub struct Vm<H: Host> {
     initializing: bool,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
+    fallible_task: bool,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -252,6 +261,7 @@ impl<H: Host> Vm<H> {
             initializing: false,
             cancel_flag: None,
             current_task: None,
+            fallible_task: false,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -303,6 +313,21 @@ impl<H: Host> Vm<H> {
     pub(crate) fn enter_task(&mut self, task_id: Option<i64>, flag: Arc<TaskCancellation>) {
         self.current_task = task_id;
         self.cancel_flag = Some(flag);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_fallible_task(&mut self, enabled: bool) {
+        self.fallible_task = enabled;
+    }
+
+    pub(crate) fn capture_task_panic(&mut self, message: &str) -> bool {
+        if let (true, Some(id)) = (self.fallible_task, self.current_task) {
+            crate::builtins::task_mark_failed(id);
+            self.host.eprint(&format!("wang: task panic: {message}\n"));
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn join_would_cycle(&self, target: &TaskCancellation) -> bool {
@@ -685,6 +710,8 @@ impl<H: Host> Vm<H> {
         while let Some(task) = self.coroutines.pop_front() {
             let previous_task = self.current_task;
             self.current_task = task.task_id;
+            let previous_fallible = self.fallible_task;
+            self.fallible_task = task.fallible;
             let previous_cancel = self.cancel_flag.clone();
             self.cancel_flag = task.cancel.clone();
             if let Err(diagnostics) = self.run_function(task.module, &task.name, task.args) {
@@ -694,6 +721,7 @@ impl<H: Host> Vm<H> {
                     .is_some_and(|flag| flag.is_cancelled());
                 if !cancelled {
                     for diagnostic in diagnostics {
+                        if diagnostic.code.as_deref() == Some("E_TASK_PANIC") { continue; }
                         let line = format!(
                             "[wang] coroutine `{}` failed: {}\n",
                             task.name, diagnostic.message
@@ -704,6 +732,7 @@ impl<H: Host> Vm<H> {
             }
             self.cancel_flag = previous_cancel;
             self.current_task = previous_task;
+            self.fallible_task = previous_fallible;
             if let Some(id) = task.task_id {
                 crate::builtins::task_finish(id);
             }
@@ -1039,6 +1068,7 @@ impl<H: Host> Vm<H> {
                 args,
                 task_id: None,
                 cancel: None,
+                fallible: false,
             });
             Ok(())
         }
@@ -1070,6 +1100,7 @@ impl<H: Host> Vm<H> {
         args: Vec<Value>,
         token: Option<Value>,
         scoped: bool,
+        fallible: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
         let Value::Fn(target) = function else {
@@ -1098,6 +1129,7 @@ impl<H: Host> Vm<H> {
                 args,
                 task_id: Some(task_id),
                 cancel: Some(flag),
+                fallible,
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1123,6 +1155,7 @@ impl<H: Host> Vm<H> {
                 values,
                 task_id,
                 flag,
+                fallible,
             );
             let _ = args;
         }

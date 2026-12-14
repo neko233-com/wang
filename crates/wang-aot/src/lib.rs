@@ -454,6 +454,7 @@ struct Runtime {
     task_ctx_new: RuntimeId,
     task_spawn: RuntimeId,
     task_spawn_scoped: RuntimeId,
+    task_spawn_fallible: RuntimeId,
     task_spawn_detached: RuntimeId,
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
@@ -461,6 +462,8 @@ struct Runtime {
     task_done: RuntimeId,
     task_completed: RuntimeId,
     task_cancelled: RuntimeId,
+    task_failed: RuntimeId,
+    task_failure_pending: RuntimeId,
     token_new: RuntimeId,
     token_cancel: RuntimeId,
     token_cancelled: RuntimeId,
@@ -575,6 +578,7 @@ struct Runtime {
     str_to_i64: RuntimeId,
     str_to_f64: RuntimeId,
     panic_str: RuntimeId,
+    task_panic_str: RuntimeId,
 }
 
 impl Runtime {
@@ -659,6 +663,11 @@ impl Runtime {
                 &[types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
+            task_spawn_fallible: declare(
+                "wang_task_spawn_fallible",
+                &[types::I64, types::I64, types::I64],
+                &[types::I64],
+            )?,
             task_spawn_detached: declare(
                 "wang_task_spawn_detached",
                 &[types::I64, types::I64],
@@ -670,6 +679,8 @@ impl Runtime {
             task_done: declare("wang_task_done", &[types::I64], &[types::I64])?,
             task_completed: declare("wang_task_completed", &[types::I64], &[types::I64])?,
             task_cancelled: declare("wang_task_cancelled", &[types::I64], &[types::I64])?,
+            task_failed: declare("wang_task_failed", &[types::I64], &[types::I64])?,
+            task_failure_pending: declare("wang_task_failure_pending", &[], &[types::I64])?,
             token_new: declare("wang_token_new", &[], &[types::I64])?,
             token_cancel: declare("wang_token_cancel", &[types::I64], &[types::I64])?,
             token_cancelled: declare("wang_token_cancelled", &[types::I64], &[types::I64])?,
@@ -809,6 +820,7 @@ impl Runtime {
             str_to_i64: declare("wang_str_to_i64", &[ptr], &[types::I64])?,
             str_to_f64: declare("wang_str_to_f64", &[ptr], &[types::F64])?,
             panic_str: declare("wang_panic_str", &[ptr], &[])?,
+            task_panic_str: declare("wang_task_panic_str", &[ptr], &[])?,
             imports,
         })
     }
@@ -833,6 +845,13 @@ struct LoopTargets {
     continue_block: Block,
 }
 
+enum TaskLaunch {
+    Detached,
+    Ordinary,
+    Scoped,
+    Fallible,
+}
+
 struct FnState {
     scopes: Vec<HashMap<String, (Variable, Type)>>,
     // SSA flag per string local. Unlike a codegen-time set it follows the
@@ -841,6 +860,7 @@ struct FnState {
     drops: Vec<(Value, i64)>,
     loops: Vec<(LoopId, LoopTargets)>,
     cancel_block: Option<Block>,
+    fallible_task_frame: bool,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
     /// consuming operation copies them, so loops no longer accumulate one
@@ -856,6 +876,7 @@ impl FnState {
             drops: Vec::new(),
             loops: Vec::new(),
             cancel_block: None,
+            fallible_task_frame: false,
             temps: HashSet::new(),
         }
     }
@@ -1235,6 +1256,7 @@ impl<'a> AotCompiler<'a> {
         }
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
+        state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key);
         let method = is_method_key(&f.key);
         let mut index = 0usize;
         if method {
@@ -1648,7 +1670,10 @@ impl<'a> AotCompiler<'a> {
 
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
         // A dropped handle does not detach its task from the process lifetime.
-        if [self.runtime.task_spawn_detached, self.runtime.task_spawn, self.runtime.task_spawn_scoped].into_iter()
+        if [
+            self.runtime.task_spawn_detached, self.runtime.task_spawn,
+            self.runtime.task_spawn_scoped, self.runtime.task_spawn_fallible,
+        ].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
         }
@@ -1661,8 +1686,7 @@ impl<'a> AotCompiler<'a> {
         key: &str,
         args: &[Expr],
         token: Option<Value>,
-        handle: bool,
-        scoped: bool,
+        launch: TaskLaunch,
     ) -> Result<Value, String> {
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
@@ -1706,17 +1730,11 @@ impl<'a> AotCompiler<'a> {
         let ptr = self.module.target_config().pointer_type();
         let entry = builder.ins().func_addr(ptr, thunk_ref);
         let token = token.unwrap_or(zero);
-        let id = if scoped {
-            self.runtime.task_spawn_scoped
-        } else if handle {
-            self.runtime.task_spawn
-        } else {
-            self.runtime.task_spawn_detached
-        };
-        let spawn_args = if handle {
-            vec![entry, ctx, token]
-        } else {
-            vec![entry, ctx]
+        let (id, spawn_args) = match launch {
+            TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
+            TaskLaunch::Ordinary => (self.runtime.task_spawn, vec![entry, ctx, token]),
+            TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
+            TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
         self.call_runtime(builder, id, &spawn_args)
             .ok_or_else(|| "AOT task spawn returned no handle".to_string())
@@ -1733,19 +1751,45 @@ impl<'a> AotCompiler<'a> {
         let flag = self
             .call_runtime(builder, self.runtime.cancel_check, &[])
             .ok_or_else(|| "AOT cancel check returned no value".to_string())?;
-        let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
+        self.emit_task_exit_edge(builder, state, cancel_bb, flag);
+        Ok(())
+    }
+
+    fn emit_task_failure_check(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+    ) -> Result<(), String> {
+        if !state.fallible_task_frame {
+            return Ok(());
+        }
+        let exit = state.cancel_block.expect("fallible task frame must have an exit block");
+        let flag = self
+            .call_runtime(builder, self.runtime.task_failure_pending, &[])
+            .ok_or_else(|| "AOT task failure status returned no value".to_string())?;
+        self.emit_task_exit_edge(builder, state, exit, flag);
+        Ok(())
+    }
+
+    fn emit_task_exit_edge(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        exit: Block,
+        flag: Value,
+    ) {
+        let stop = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
         let cont = builder.create_block();
         if state.drops.is_empty() {
-            builder.ins().brif(cancelled, cancel_bb, &[], cont, &[]);
+            builder.ins().brif(stop, exit, &[], cont, &[]);
         } else {
             let release = builder.create_block();
-            builder.ins().brif(cancelled, release, &[], cont, &[]);
+            builder.ins().brif(stop, release, &[], cont, &[]);
             builder.switch_to_block(release);
             self.cleanup(builder, state, 0);
-            builder.ins().jump(cancel_bb, &[]);
+            builder.ins().jump(exit, &[]);
         }
         builder.switch_to_block(cont);
-        Ok(())
     }
 
     fn assignment_value(
@@ -2029,7 +2073,7 @@ impl<'a> AotCompiler<'a> {
                 let plan = self.call_plan(source)?;
                 let (module, name) = plan.detached_target().map_err(|e| e.message().to_string())?;
                 let key = format!("m{module}::{name}");
-                self.emit_task_spawn(builder, state, &key, plan.arguments(), None, false, false)?;
+                self.emit_task_spawn(builder, state, &key, plan.arguments(), None, TaskLaunch::Detached)?;
             }
             Statement::Scope(block) => {
                 state.push_scope();
@@ -2550,11 +2594,11 @@ impl<'a> AotCompiler<'a> {
                 }
                 let callee = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder.ins().call(callee, &values);
-                Ok(builder
-                    .inst_results(call)
-                    .first()
-                    .copied()
-                    .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
+                let result = builder.inst_results(call).first().copied();
+                // Do not consume a placeholder result or evaluate another
+                // operand until the checked return edge has observed Panic.
+                self.emit_task_failure_check(builder, state)?;
+                Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
             CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
             CallTarget::Builtin(name) => {
@@ -2865,6 +2909,7 @@ impl<'a> AotCompiler<'a> {
             "IsDone" => self.runtime.task_done,
             "IsCompleted" => self.runtime.task_completed,
             "IsCancelled" => self.runtime.task_cancelled,
+            "IsFailed" => self.runtime.task_failed,
             _ => return Err(format!("AOT does not support `Task.{}` yet", name)),
         };
         let out = self
@@ -3604,7 +3649,13 @@ impl<'a> AotCompiler<'a> {
         }
         if name == "Panic" {
             let v = self.expr(builder, state, &args[0])?;
-            self.call_runtime(builder, self.runtime.panic_str, &[v]);
+            let hook = if state.fallible_task_frame {
+                self.runtime.task_panic_str
+            } else {
+                self.runtime.panic_str
+            };
+            self.call_runtime(builder, hook, &[v]);
+            self.emit_task_failure_check(builder, state)?;
             return Ok(builder.ins().iconst(types::I64, 0));
         }
         if name == "Len" {
@@ -3700,7 +3751,7 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.now_ms, &[])
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
         }
-        if matches!(name, "Task.Launch" | "Task.LaunchWith" | "Task.LaunchScoped") {
+        if matches!(name, "Task.Launch" | "Task.LaunchWith" | "Task.LaunchScoped" | "Task.LaunchFallible") {
             let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };
             let fn_arg = args
                 .get(fn_pos)
@@ -3716,9 +3767,12 @@ impl<'a> AotCompiler<'a> {
             } else {
                 None
             };
-            return self.emit_task_spawn(
-                builder, state, &key, &args[fn_pos + 1..], token, true, name == "Task.LaunchScoped",
-            );
+            let launch = match name {
+                "Task.LaunchScoped" => TaskLaunch::Scoped,
+                "Task.LaunchFallible" => TaskLaunch::Fallible,
+                _ => TaskLaunch::Ordinary,
+            };
+            return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, launch);
         }
         if name.starts_with("Compress.") {
             let op = match name {

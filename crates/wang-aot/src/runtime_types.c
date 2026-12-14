@@ -2341,6 +2341,17 @@ double wang_str_to_f64(int64_t h) {
 
 extern void wang_fail(const char *ptr, int64_t len);
 
+extern int64_t wang_task_record_panic(const char *ptr, int64_t len);
+
+/* Only explicit Panic sites in the checked fallible closure call this bridge.
+ * The ordinary wang_fail ABI and the native test harness are unchanged. */
+void wang_task_panic_str(int64_t h) {
+    TWangStr *s = (TWangStr *)(intptr_t)h;
+    const char *ptr = s != 0 && s->data != 0 ? s->data : "";
+    int64_t len = s != 0 && s->data != 0 ? (int64_t)s->len : 0;
+    if (!wang_task_record_panic(ptr, len)) wang_fail(ptr, len);
+}
+
 void wang_panic_str(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
     if (s == 0 || s->data == 0) {

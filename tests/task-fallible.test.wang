@@ -1,0 +1,47 @@
+fn terminal_panic() {
+    Panic("linked-failure");
+}
+
+fn waiting_sibling(release: Channel<int>, effects: Channel<int>) {
+    effects.Send(release.Receive());
+}
+
+fn worker_tree(left: Channel<int>, right: Channel<int>, effects: Channel<int>, tasks: Channel<Task>) {
+    tasks.Send(Task.LaunchFallible(terminal_panic));
+    tasks.Send(Task.LaunchScoped(waiting_sibling, left, effects));
+    tasks.Send(Task.LaunchScoped(waiting_sibling, right, effects));
+}
+
+@test
+fn failure_is_distinct_from_cancellation_and_does_not_cancel_siblings() {
+    let left: Channel<int> = Channel.Create(1);
+    let right: Channel<int> = Channel.Create(1);
+    let effects: Channel<int> = Channel.Create(2);
+    let tasks: Channel<Task> = Channel.Create(3);
+    let root = Task.LaunchScoped(worker_tree, left, right, effects, tasks);
+    let failure = tasks.Receive();
+    let cancelled = tasks.Receive();
+    let sibling = tasks.Receive();
+    Assert(!failure.Join());
+    Assert(failure.IsFailed());
+    Assert(!failure.IsCancelled());
+    Assert(!failure.IsCompleted());
+    Assert(!failure.Cancel());
+    Assert(!root.IsDone());
+    Assert(!sibling.IsCancelled());
+    Assert(cancelled.Cancel());
+    Assert(!cancelled.Join());
+    Assert(cancelled.IsCancelled());
+    Assert(!cancelled.IsFailed());
+    right.Send(99);
+    Assert(!root.Join());
+    Assert(root.IsDone());
+    Assert(root.IsFailed());
+    Assert(!root.IsCancelled());
+    Assert(!root.IsCompleted());
+    Assert(sibling.Join());
+    Assert(sibling.IsCompleted());
+    Assert(!sibling.IsFailed());
+    AssertEq(effects.Len(), 1);
+    AssertEq(effects.Receive(), 99);
+}

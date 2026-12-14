@@ -1,0 +1,37 @@
+fn descend(depth: int) -> int {
+    if (depth > 0) {
+        let value = descend(depth - 1);
+        Io.Println("bad-recursive-return");
+        return value;
+    }
+    Io.Println("before-panic");
+    Panic("scoped-ä-失败");
+    Io.Println("bad-leaf-continuation");
+    return 9;
+}
+
+fn later() -> int {
+    Io.Println("bad-later-argument");
+    return 6;
+}
+
+fn consume(a: int, b: int) {
+    Io.Println("bad-call");
+}
+
+fn child_failure(shared: Arc<int>) {
+    let clone = shared.Clone();
+    consume(descend(3), later());
+    Io.Println("bad-caller-continuation");
+}
+
+fn main() {
+    let shared = Arc.New(42);
+    let before = shared.StrongCount();
+    let root = Task.LaunchFallible(child_failure, shared);
+    Io.Println(root.Join());
+    Io.Println(root.IsFailed());
+    Io.Println(root.IsCancelled());
+    Io.Println(shared.StrongCount() == before);
+    Io.Println("main-survived");
+}

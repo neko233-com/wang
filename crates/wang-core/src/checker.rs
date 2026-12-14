@@ -424,6 +424,7 @@ impl Reflection {
 
 #[derive(Clone, Debug)]
 pub struct CheckedProject {
+    pub(crate) fallible_task_functions: std::collections::BTreeSet<String>,
     pub modules: Vec<CheckedModule>,
     pub entry: usize,
     pub types: Vec<Type>,
@@ -437,6 +438,11 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Checked free-function frames that can receive a scoped Panic return.
+    pub fn may_unwind_fallible_task(&self, key: &str) -> bool {
+        self.fallible_task_functions.contains(key)
+    }
+
     /// Capabilities carried in an archive and enforced again at VM load.
     /// A typed intrinsic does not necessarily have a package import edge.
     pub(crate) fn required_capabilities(&self) -> impl Iterator<Item = &str> {
@@ -489,6 +495,7 @@ pub fn check(
         current_ret: Type::Void,
         loop_depth: 0,
         in_global_init: false,
+        failure_roots: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
         allowed: allowed.cloned(),
@@ -501,7 +508,12 @@ pub fn check(
     {
         return Err(checker.diagnostics);
     }
-    let project = checker.finish();
+    let failure_roots = std::mem::take(&mut checker.failure_roots);
+    let mut project = checker.finish();
+    match crate::scoped_failure::check(&project, failure_roots) {
+        Ok(functions) => project.fallible_task_functions = functions,
+        Err(diagnostics) => return Err(diagnostics),
+    }
     let mut diagnostics = crate::layout::check(&project);
     diagnostics.extend(crate::effects::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
@@ -525,6 +537,7 @@ struct Checker {
     current_ret: Type,
     loop_depth: usize,
     in_global_init: bool,
+    failure_roots: Vec<crate::scoped_failure::Root>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
 }
@@ -1383,6 +1396,7 @@ impl Checker {
             })
             .collect();
         CheckedProject {
+            fallible_task_functions: std::collections::BTreeSet::new(),
             modules,
             entry: self.entry,
             types: self.types.clone(),
@@ -3112,7 +3126,7 @@ impl Checker {
                 "Cancel" => (vec![], Type::Bool),
                 "Join" | "Await" => (vec![], Type::Bool),
                 "IsDone" | "IsCompleted" => (vec![], Type::Bool),
-                "IsCancelled" => (vec![], Type::Bool),
+                "IsCancelled" | "IsFailed" => (vec![], Type::Bool),
                 _ => return None,
             },
             Type::Cancellation => match name {
@@ -3591,7 +3605,7 @@ impl Checker {
                 }
                 Type::Task
             }
-            "Task.LaunchScoped" => {
+            "Task.LaunchScoped" | "Task.LaunchFallible" => {
                 if let Some((target, workers)) = args.split_first() {
                     self.check_expr(target, None);
                     let function = match self.resolutions.get(target.id as usize) {
@@ -3604,17 +3618,22 @@ impl Checker {
                         !f.is_extern && !f.is_async && f.type_params.is_empty() && f.ret == Type::Void
                     }) {
                         self.check_call_args(&function, workers, span);
+                        if name == "Task.LaunchFallible" {
+                            self.failure_roots.push(crate::scoped_failure::Root {
+                                module, span, target: function.key,
+                            });
+                        }
                     } else {
-                        self.error(module, target.span, "`Task.LaunchScoped` requires a named synchronous non-generic Wang function returning void");
+                        self.error(module, target.span, format!("`{name}` requires a named synchronous non-generic Wang function returning void"));
                         for argument in workers {
                             self.check_expr(argument, None);
                         }
                     }
                     if workers.len() > 4 {
-                        self.error(module, span, "`Task.LaunchScoped` supports at most four arguments");
+                        self.error(module, span, format!("`{name}` supports at most four arguments"));
                     }
                 } else {
-                    self.error(module, span, "`Task.LaunchScoped` expects a function and optional args");
+                    self.error(module, span, format!("`{name}` expects a function and optional args"));
                 }
                 Type::Task
             }

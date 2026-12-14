@@ -1693,6 +1693,10 @@ typedef struct FsTaskRec {
     fs_size_t children;
     fs_i32 body_finished;
     fs_i32 child_cancelled;
+    fs_i32 fallible;
+    fs_i32 body_failed;
+    fs_i32 child_failed;
+    fs_i32 terminal_failed;
 } FsTaskRec;
 
 /* Blocking primitives return to generated cancellation checks. Never exit
@@ -1736,11 +1740,13 @@ static int fs_task_cancel_requested(FsTaskRec *t) {
 static void fs_task_finish(FsTaskRec *t) {
     t->body_finished = 1;
     while (t->body_finished && t->children == 0) {
-        t->terminal_cancelled = t->child_cancelled || fs_task_cancel_requested(t);
+        t->terminal_failed = t->body_failed || t->child_failed;
+        t->terminal_cancelled = !t->terminal_failed && (t->child_cancelled || fs_task_cancel_requested(t));
         t->done = 1;
         if (t->parent == 0) return;
         t->parent->children--;
         t->parent->child_cancelled |= t->terminal_cancelled;
+        t->parent->child_failed |= t->terminal_failed;
         t = t->parent;
     }
 }
@@ -1800,6 +1806,10 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->children = 0;
     t->body_finished = 0;
     t->child_cancelled = 0;
+    t->fallible = scoped == 2;
+    t->body_failed = 0;
+    t->child_failed = 0;
+    t->terminal_failed = 0;
     /* Publish the thread handle and parent ticket before completion. */
     fs_heap_enter();
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
@@ -1820,6 +1830,10 @@ fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
 
 fs_i64 wang_task_spawn_scoped(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
     return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 1);
+}
+
+fs_i64 wang_task_spawn_fallible(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
+    return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 2);
 }
 
 fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) {
@@ -1850,7 +1864,7 @@ fs_i64 wang_task_join(fs_i64 h) {
     for (;;) {
         fs_heap_enter();
         int done = t->done;
-        int ok = !t->terminal_cancelled;
+        int ok = !t->terminal_cancelled && !t->terminal_failed;
         fs_heap_leave();
         if (done) return ok;
         if (fs_task_should_stop()) return 0;
@@ -1871,7 +1885,7 @@ fs_i64 wang_task_completed(fs_i64 h) {
     FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
     if (t == 0) return 0;
     fs_heap_enter();
-    int completed = t->done && !t->terminal_cancelled;
+    int completed = t->done && !t->terminal_cancelled && !t->terminal_failed;
     fs_heap_leave();
     return completed;
 }
@@ -1885,6 +1899,39 @@ fs_i64 wang_task_cancelled(fs_i64 h) {
     int cancelled = t->done ? t->terminal_cancelled : fs_task_cancel_requested(t);
     fs_heap_leave();
     return cancelled;
+}
+
+fs_i64 wang_task_failed(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    if (t == 0) return 0;
+    fs_heap_enter();
+    int failed = t->done && t->terminal_failed;
+    fs_heap_leave();
+    return failed;
+}
+
+fs_i64 wang_task_failure_pending(void) {
+    FsTaskRec *t = fs_cur_task();
+    if (t == 0) return 0;
+    fs_heap_enter();
+    int failed = t->body_failed;
+    fs_heap_leave();
+    return failed;
+}
+
+fs_i64 wang_task_record_panic(const char *ptr, fs_i64 len) {
+    FsTaskRec *t = fs_cur_task();
+    if (t == 0 || !t->fallible) return 0;
+    fs_heap_enter();
+    int first = !t->body_failed;
+    t->body_failed = 1;
+    fs_heap_leave();
+    if (first) {
+        fs_write_to(FS_STD_ERROR, "wang: task panic: ", 18);
+        fs_write_to(FS_STD_ERROR, ptr, (fs_size_t)len);
+        fs_write_to(FS_STD_ERROR, "\n", 1);
+    }
+    return 1;
 }
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
@@ -2753,6 +2800,10 @@ typedef struct WTask {
     size_t children; /* protected by mu */
     int body_finished;
     int child_cancelled;
+    int fallible;
+    int body_failed;
+    int child_failed;
+    int failed;
     void (*entry)(void *);
     void *ctx;
 } WTask;
@@ -2967,6 +3018,7 @@ int64_t wang_token_check(int64_t handle) {
 static void wang_task_finish(WTask *task) {
     int body = 1;
     int child_cancelled = 0;
+    int child_failed = 0;
     while (task != NULL) {
         w_mutex_lock(&task->mu);
         if (body) {
@@ -2974,14 +3026,17 @@ static void wang_task_finish(WTask *task) {
         } else {
             task->children--;
             task->child_cancelled |= child_cancelled;
+            task->child_failed |= child_failed;
         }
         if (!task->body_finished || task->children != 0) {
             w_mutex_unlock(&task->mu);
             return;
         }
-        task->cancelled = task->child_cancelled || wang_task_cancel_requested(task);
+        task->failed = task->body_failed || task->child_failed;
+        task->cancelled = !task->failed && (task->child_cancelled || wang_task_cancel_requested(task));
         task->done = 1;
         child_cancelled = task->cancelled;
+        child_failed = task->failed;
         w_cond_broadcast(&task->cv);
         w_mutex_unlock(&task->mu);
         task = task->parent;
@@ -3188,6 +3243,7 @@ static int64_t wang_submit_task(int64_t entry, int64_t ctx, int64_t token_handle
     task->entry = (void (*)(void *))(intptr_t)entry;
     task->ctx = (void *)(intptr_t)ctx;
     task->detached = detached;
+    task->fallible = scoped == 2;
     if (scoped && wang_current_task != NULL && !wang_current_task->detached) {
         task->parent = wang_current_task;
         w_mutex_lock(&task->parent->mu);
@@ -3204,6 +3260,10 @@ int64_t wang_task_spawn(int64_t entry, int64_t ctx, int64_t token_handle) {
 
 int64_t wang_task_spawn_scoped(int64_t entry, int64_t ctx, int64_t token_handle) {
     return wang_submit_task(entry, ctx, token_handle, 0, 1);
+}
+
+int64_t wang_task_spawn_fallible(int64_t entry, int64_t ctx, int64_t token_handle) {
+    return wang_submit_task(entry, ctx, token_handle, 0, 2);
 }
 
 int64_t wang_task_spawn_detached(int64_t entry, int64_t ctx) {
@@ -3238,7 +3298,7 @@ int64_t wang_task_join(int64_t handle) {
         wang_pool_grow_if_blocked();
         w_cond_wait(&task->cv, &task->mu, 5);
     }
-    int ok = !task->cancelled;
+    int ok = !task->cancelled && !task->failed;
     w_mutex_unlock(&task->mu);
     return ok ? 1 : 0;
 }
@@ -3254,7 +3314,7 @@ int64_t wang_task_done(int64_t handle) {
 int64_t wang_task_completed(int64_t handle) {
     WTask *task = wang_task(handle);
     w_mutex_lock(&task->mu);
-    int done = task->done && !task->cancelled;
+    int done = task->done && !task->cancelled && !task->failed;
     w_mutex_unlock(&task->mu);
     return done ? 1 : 0;
 }
@@ -3265,6 +3325,39 @@ int64_t wang_task_cancelled(int64_t handle) {
     int cancelled = task->done ? task->cancelled : wang_task_cancel_requested(task);
     w_mutex_unlock(&task->mu);
     return cancelled;
+}
+
+int64_t wang_task_failed(int64_t handle) {
+    WTask *task = wang_task(handle);
+    w_mutex_lock(&task->mu);
+    int failed = task->done && task->failed;
+    w_mutex_unlock(&task->mu);
+    return failed;
+}
+
+int64_t wang_task_failure_pending(void) {
+    WTask *task = wang_current_task;
+    if (task == NULL) return 0;
+    w_mutex_lock(&task->mu);
+    int failed = task->body_failed;
+    w_mutex_unlock(&task->mu);
+    return failed;
+}
+
+int64_t wang_task_record_panic(const char *ptr, int64_t len) {
+    WTask *task = wang_current_task;
+    if (task == NULL || !task->fallible) return 0;
+    w_mutex_lock(&task->mu);
+    int first = !task->body_failed;
+    task->body_failed = 1;
+    w_mutex_unlock(&task->mu);
+    if (first) {
+        fputs("wang: task panic: ", stderr);
+        if (len != 0) fwrite(ptr, 1, (size_t)len, stderr);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
+    return 1;
 }
 
 void wang_sleep_ms(int64_t ms) {

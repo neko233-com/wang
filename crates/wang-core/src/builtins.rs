@@ -256,13 +256,21 @@ pub(crate) struct TaskSlot {
     parent: Option<Arc<TaskSlot>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum TaskOutcome {
+    #[default]
+    Completed,
+    Cancelled,
+    Failed,
+}
+
 #[derive(Default)]
 struct TaskState {
-    // None is running; Some(cancelled) is an immutable terminal result.
-    terminal: Option<bool>,
+    // None is running; a terminal result is immutable.
+    terminal: Option<TaskOutcome>,
     children: usize,
     body_finished: bool,
-    child_cancelled: bool,
+    outcome: TaskOutcome,
 }
 
 pub(crate) struct TaskCancellation {
@@ -344,22 +352,25 @@ pub(crate) fn task_finish(id: i64) {
     let mut child = None;
     while let Some(slot) = task {
         let mut state = slot.state.lock().expect("task state poisoned");
-        if let Some(cancelled) = child {
+        if let Some(outcome) = child {
             state.children -= 1;
-            state.child_cancelled |= cancelled;
+            state.outcome = state.outcome.max(outcome);
         } else {
             state.body_finished = true;
         }
         if !state.body_finished || state.children != 0 || state.terminal.is_some() {
             return;
         }
-        let cancelled = state.child_cancelled || slot.cancel.is_cancelled();
-        state.terminal = Some(cancelled);
+        if slot.cancel.is_cancelled() {
+            state.outcome = state.outcome.max(TaskOutcome::Cancelled);
+        }
+        let outcome = state.outcome;
+        state.terminal = Some(outcome);
         drop(state);
         slot.finished.notify_all();
         // Only the child publishing its terminal result drops the parent's
         // ticket: no worker needs to park while its descendants execute.
-        child = Some(cancelled);
+        child = Some(outcome);
         task = slot.parent.clone();
     }
 }
@@ -395,9 +406,24 @@ fn task_is_cancelled(id: i64) -> bool {
                 .lock()
                 .expect("task state poisoned")
                 .terminal
-                .unwrap_or_else(|| slot.cancel.is_cancelled())
+                .map_or_else(|| slot.cancel.is_cancelled(), |outcome| outcome == TaskOutcome::Cancelled)
         })
         .unwrap_or(true)
+}
+
+pub(crate) fn task_mark_failed(id: i64) {
+    if let Some(slot) = task_record(id) {
+        let mut state = slot.state.lock().expect("task state poisoned");
+        if state.terminal.is_none() {
+            state.outcome = TaskOutcome::Failed;
+        }
+    }
+}
+
+fn task_is_failed(id: i64) -> bool {
+    task_record(id).is_some_and(|slot| {
+        slot.state.lock().expect("task state poisoned").terminal == Some(TaskOutcome::Failed)
+    })
 }
 
 fn task_cancel(id: i64) -> bool {
@@ -422,7 +448,7 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
     {
         vm.drain_coroutines();
         let terminal = slot.state.lock().expect("task state poisoned").terminal;
-        return terminal.map(|cancelled| !cancelled).ok_or_else(|| {
+        return terminal.map(|outcome| outcome == TaskOutcome::Completed).ok_or_else(|| {
             err(
                 module,
                 span,
@@ -435,8 +461,8 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
         vm.grow_scheduler();
         let mut state = slot.state.lock().expect("task state poisoned");
         loop {
-            if let Some(cancelled) = state.terminal {
-                return Ok(!cancelled);
+            if let Some(outcome) = state.terminal {
+                return Ok(outcome == TaskOutcome::Completed);
             }
             vm.check_cancelled(module, span)?;
             state = slot
@@ -495,7 +521,8 @@ fn call_task_method<H: Host>(
         "Cancel" => Ok(Value::Bool(task_cancel(id))),
         "Join" | "Await" => Ok(Value::Bool(task_join(vm, id, module, span)?)),
         "IsDone" => Ok(Value::Bool(task_is_done(id))),
-        "IsCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id))),
+        "IsCompleted" => Ok(Value::Bool(task_is_done(id) && !task_is_cancelled(id) && !task_is_failed(id))),
+        "IsFailed" => Ok(Value::Bool(task_is_failed(id))),
         "IsCancelled" => Ok(Value::Bool(task_is_cancelled(id))),
         _ => Err(err(module, span, format!("Task has no method `{name}`"))),
     }
@@ -1214,16 +1241,16 @@ pub fn call_builtin<H: Host>(
             let channels = arg(&args, 0, module, span)?;
             channel_select(vm, &channels, module, span)
         }
-        "Task.Launch" | "Task.LaunchScoped" => {
+        "Task.Launch" | "Task.LaunchScoped" | "Task.LaunchFallible" => {
             let function = arg(&args, 0, module, span)?;
             let rest = args.iter().skip(1).cloned().collect();
-            vm.launch_task(module, function, rest, None, name == "Task.LaunchScoped", span)
+            vm.launch_task(module, function, rest, None, name != "Task.Launch", name == "Task.LaunchFallible", span)
         }
         "Task.LaunchWith" => {
             let token = arg(&args, 0, module, span)?;
             let function = arg(&args, 1, module, span)?;
             let rest = args.iter().skip(2).cloned().collect();
-            vm.launch_task(module, function, rest, Some(token), false, span)
+            vm.launch_task(module, function, rest, Some(token), false, false, span)
         }
         "Task.Cancel" => call_task_method(vm, "Cancel", &arg(&args, 0, module, span)?, module, span),
         "Task.Join" => call_task_method(vm, "Join", &arg(&args, 0, module, span)?, module, span),
@@ -1298,11 +1325,12 @@ pub fn call_builtin<H: Host>(
                 .map(Value::Float)
                 .map_err(|_| err(module, span, format!("cannot parse `{}` as f64", s)))
         }
-        "Panic" => Err(err(
-            module,
-            span,
-            as_str(&arg(&args, 0, module, span)?, module, span)?,
-        )),
+        "Panic" => {
+            let message = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            let mut error = err(module, span, &message);
+            error.captured_task_panic = vm.capture_task_panic(&message);
+            Err(error)
+        }
         "Assert" => {
             let ok = as_bool(&arg(&args, 0, module, span)?, module, span)?;
             if ok {
