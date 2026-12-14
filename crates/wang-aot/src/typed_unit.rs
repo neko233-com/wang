@@ -29,7 +29,8 @@ fn capture_marker(slots: &[ResumeSlot]) -> Result<i64, String> {
         | [Task, Channel | RetainedArc, Scalar]
         | [Task, Channel | RetainedArc, Scalar, Scalar]
         | [Task, Task, Channel]
-        | [Task, Task, Channel, RetainedArc] => 0,
+        | [Task, Task, Channel, RetainedArc]
+        | [Task, Task, Task, Channel] => 0,
         [Task, Channel | RetainedArc, RetainedArc]
         | [Task, Channel | RetainedArc | Task, RetainedArc, Scalar] => SLOT2_ARC,
         _ => return Err("invalid Unit captures".into()),
@@ -53,28 +54,43 @@ impl AotCompiler<'_> {
         if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
             return Err("invalid checked Unit await".into());
         }
-        let (targets, edges) = match plan.sites.as_slice() {
-            [only] if only.edge == ResumeEdge::Stop && plan.spills.is_empty() => (1 << 16, 0),
-            [first, last]
-                if first.edge == ResumeEdge::Jump(last.pc)
-                    && last.edge == ResumeEdge::Stop
-                    && first.outgoing_mask == last.incoming_mask
-                    && (1..=RESUME_SPILLS).contains(&plan.spills.len()) =>
+        // The third site may legitimately observe slot zero again. Its
+        // selector word then equals a pair's; only the complete graph binds it.
+        use ResumeSlot::{Channel, RetainedArc, Scalar, Task};
+        let (targets, edges): (i64, i64) = match (plan.sites.len(), plan.slots.as_slice()) {
+            (1, _) if plan.spills.is_empty() => (0x10000, 0),
+            (2, _) if !plan.spills.is_empty() => (0x30004, 2),
+            (3, [Task, Task, Task, Channel]) => (0x70024, 0x402),
+            (3, [Task, Task, RetainedArc, Scalar])
+                if matches!(worker.params.last(), Some((_, Type::Bool))) =>
             {
-                (0x30004, 2)
+                (0x30004, 0x402)
             }
-            _ => return Err("invalid Unit continuation edges or spill boundary".into()),
+            _ => return Err("invalid Unit continuation shape".into()),
         };
+        if plan.spills.len() > RESUME_SPILLS {
+            return Err("Unit continuation exceeds native spill slots".into());
+        }
+        let mut incoming = 0;
         for (index, site) in plan.sites.iter().enumerate() {
             let proof = plan.unit_site(site.pc).ok_or("missing Unit site proof")?;
+            let slot = ((targets >> (2 * index)) & 3) as usize;
+            let edge = plan
+                .sites
+                .get(index + 1)
+                .map_or(ResumeEdge::Stop, |next| ResumeEdge::Jump(next.pc));
             if site.pc.number() != index + 1
-                || site.task_slot != index
+                || site.task_slot != slot
                 || site.alternate_task.is_some()
+                || site.edge != edge
+                || site.incoming_mask != incoming
+                || site.writeback_mask != 0
                 || proof.await_id != site.await_id
-                || worker.params.get(index).map(|(name, _)| name) != Some(&proof.binding)
+                || worker.params.get(slot).map(|(name, _)| name) != Some(&proof.binding)
             {
-                return Err("incorrect Unit site, target or operand".into());
+                return Err("incorrect Unit site, target, spill boundary or operand".into());
             }
+            incoming = site.outgoing_mask;
         }
         if plan.packed_targets() != targets || plan.packed_edges() != edges {
             return Err("invalid native Unit route".into());
@@ -204,4 +220,103 @@ fn paired_unit_rechecks_second_site_and_spill_contract() {
         wrong.sites[1].incoming_mask ^= 1;
         assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
     }
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn unit_chain_rechecks_third_selector_and_spill_epoch() {
+    assert!(wang_core::ir::TYPED_ASYNC_ENABLED);
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../wang-core/tests/support/typed_unit_chain.wang.txt"
+    ));
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    for (name, word, slot, mask) in [
+        ("chain", 0x70024_i64, 2_usize, 15_i64),
+        ("spill_failure", 0x30004 | SLOT2_ARC, 0, 31),
+    ] {
+        let worker = &compiler.program.functions[&format!("m{}::{name}", compiler.program.entry)];
+        let plan = compiler.program.continuation(&worker.key).unwrap();
+        assert_eq!(
+            compiler.checked_unit_targets(worker, plan).unwrap(),
+            UNIT_FLAG | word | (2_i64 << EXTRA_SHIFT)
+        );
+        assert_eq!(plan.packed_edges(), 0x402);
+        assert_eq!(plan.sites[2].task_slot, slot);
+        assert_eq!(plan.sites[2].incoming_mask, mask);
+
+        let mut wrong = plan.clone();
+        wrong.sites[2].task_slot = 2 - slot;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[2].await_id = wrong.sites[0].await_id;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[2].incoming_mask ^= 1;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+        let mut wrong = plan.clone();
+        wrong.sites[1].edge = ResumeEdge::Stop;
+        assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn unit_chain_driver_is_local_and_only_accepts_checked_call_ids() {
+    assert!(wang_core::ir::TYPED_ASYNC_ENABLED);
+    let build = crate::tests::in_memory_build(include_str!(
+        "../../wang-core/tests/support/typed_unit_chain.wang.txt"
+    ));
+    let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let module = compiler.program.entry;
+    let key = format!("m{module}::drive");
+    assert!(compiler.program.is_async_driver(&key));
+    let driver = compiler.funcs[&key].0;
+    assert_eq!(
+        compiler
+            .module
+            .declarations()
+            .get_function_decl(driver)
+            .linkage,
+        Linkage::Local
+    );
+    let main = &compiler.program.functions[&format!("m{module}::main")];
+    let body = executable_body(compiler.program, main).unwrap().unwrap();
+    let call = body
+        .instructions
+        .iter()
+        .find_map(|ins| match &ins.op {
+            Statement::Evaluate(expr)
+                if compiler
+                    .program
+                    .is_async_driver_call(expr.id, module, "drive") =>
+            {
+                Some(expr)
+            }
+            _ => None,
+        })
+        .expect("direct drive(4) from main");
+    let plan = compiler.call_plan(call).unwrap();
+    assert_eq!(compiler.checked_direct_key(call, plan).unwrap(), key);
+    assert!(
+        compiler.fn_key_of(call).is_none(),
+        "driver is not a named callback"
+    );
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!("expected a call");
+    };
+    assert!(compiler.checked_direct_key(callee, plan).is_err());
+    assert!(compiler.task_thunk(&key).is_err());
+    assert!(!compiler.thunk_ids.contains_key(&key));
 }
