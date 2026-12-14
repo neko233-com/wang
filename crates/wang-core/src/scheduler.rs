@@ -62,6 +62,7 @@ struct Job {
     cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
     fallible: bool,
+    scope: Option<crate::interp::ScopePermit>,
 
     ticket: FinishGuard,
 }
@@ -567,7 +568,7 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
     ) {
-        self.submit_job(program, module, name, args, None, None, false);
+        self.submit_job(program, module, name, args, None, None, false, None);
     }
 
     pub(crate) fn submit_task(
@@ -579,7 +580,8 @@ impl Scheduler {
         task_id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
         fallible: bool,
-    ) {
+        scope: Option<crate::interp::ScopePermit>,
+    ) -> bool {
         self.submit_job(
             program,
             module,
@@ -588,7 +590,8 @@ impl Scheduler {
             Some(cancel),
             Some(task_id),
             fallible,
-        );
+            scope,
+        )
     }
 
     fn submit_job(
@@ -600,7 +603,8 @@ impl Scheduler {
         cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
         fallible: bool,
-    ) {
+        scope: Option<crate::interp::ScopePermit>,
+    ) -> bool {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         let job = Job {
             scheduler: self.clone(),
@@ -611,20 +615,20 @@ impl Scheduler {
             cancel,
             task_id,
             fallible,
-
+            scope,
             ticket: FinishGuard(self.clone(), false),
         };
-        self.enqueue(Work::Ordinary(job));
+        self.enqueue(Work::Ordinary(job))
     }
 
-    fn enqueue(&self, job: Work) {
+    fn enqueue(&self, job: Work) -> bool {
         let rejected = if self.workers.load(Ordering::SeqCst) == 0 {
             Some(job)
         } else {
             self.tx.send(job).err().map(|failure| failure.0)
         };
         let Some(rejected) = rejected else {
-            return;
+            return true;
         };
         match rejected {
             Work::Resumed(frame, _) => frame.discard(true),
@@ -634,8 +638,10 @@ impl Scheduler {
                 args,
                 task_id,
                 mut ticket,
+                scope,
                 ..
             }) => {
+                drop(scope);
                 drop(args);
                 ticket.release_slot();
                 if let Some(id) = task_id {
@@ -647,6 +653,7 @@ impl Scheduler {
                 drop(ticket);
             }
         }
+        false
     }
 
     fn finish(&self) {
@@ -768,6 +775,9 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
                 return;
             }
             vm.set_fallible_task(job.fallible);
+            // Only a successfully installed ordinary job may enter a parent.
+            // Until its Send commits the permit owns failure notification.
+            vm.scope_permit = job.scope;
 
             let args = job.args.into_iter().map(SendValue::into_value).collect();
             if let Err(diagnostics) = vm.run_function(job.module, &job.name, args) {
@@ -821,6 +831,164 @@ mod resume_tests {
         }
         entered.recv_timeout(TIMEOUT).unwrap();
         release
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_scoped_send_keeps_the_child_link_and_unblocks_a_failed_handoff() {
+        use crate::builtins::{probe_task_registry, TaskSlot};
+        use crate::ir::MAX_RESUMABLE_TASKS;
+        type Pin = std::sync::Weak<TaskSlot>;
+        struct Observer {
+            pool: Arc<Scheduler>,
+            mode: &'static str,
+            pins: Option<mpsc::Receiver<(i64, i64, Pin, Pin)>>,
+            observed: Option<(i64, Pin, Pin)>,
+        }
+        impl crate::Host for Observer {
+            fn print(&mut self, text: &str) {
+                let pool = &self.pool;
+                if text == "dispatch\n" {
+                    if self.mode == "queue refusal" {
+                        assert_eq!(pool.workers.swap(0, Ordering::SeqCst), 1);
+                        return;
+                    }
+                    if self.mode == "child refusal" {
+                        // Simulate occupied slots, not synthetic child records.
+                        assert_eq!(pool.resumable.swap(MAX_RESUMABLE_TASKS, Ordering::SeqCst), 0);
+                        return;
+                    }
+                    // One worker is available. Inspect the actual ordinary
+                    // parent job, then return it to that same worker.
+                    let (send, receive) = mpsc::channel();
+                    self.pins = Some(receive);
+                    let scheduler = pool.clone();
+                    let stale = self.mode == "wrong entry";
+                    pool.enqueue(Work::Probe(Box::new(move || {
+                        let mut work = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        let Work::Ordinary(parent) = &mut work else { panic!("missing parent"); };
+                        assert!(parent.scope.is_some());
+                        let scope = parent.task_id.unwrap();
+                        let SendValue::Handle { id, .. } = &parent.args[0] else { panic!("missing target"); };
+                        let target = *id;
+                        let pin = |id| Arc::downgrade(&resume_target(
+                            &task_object(id), scheduler.identity(), 0, Span::default(),
+                        ).unwrap());
+                        send.send((scope, target, pin(scope), pin(target))).unwrap();
+                        if stale { parent.name = "empty".into(); }
+                        scheduler.enqueue(work);
+                    })));
+                    return;
+                }
+                assert_eq!(text, "parked\n");
+                let held = hold_worker(pool, None);
+                let (scope, target, parent_pin, target_pin) = self.pins.as_ref().unwrap().recv_timeout(TIMEOUT).unwrap();
+                assert_eq!(probe_scope(scope), (1, true, false));
+                assert_eq!(probe_resume(target), (1, false, false));
+                assert_eq!(probe_task_registry(pool.identity()), (3, 0, 1, 0));
+                assert_eq!(pool.state.pending.load(Ordering::SeqCst), 2);
+                assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+                assert_eq!(parent_pin.strong_count(), 2); // registry + child's drain link
+                assert_eq!(target_pin.strong_count(), 2); // registry + captured target
+                self.observed = Some((target, parent_pin, target_pin));
+                held.send(()).unwrap();
+            }
+            fn eprint(&mut self, text: &str) { panic!("{text}"); }
+            fn now_ms(&mut self) -> i64 { 0 }
+        }
+
+        // Keep the real checked parent, nested Send and continuation. For
+        // dispatch faults the external target must terminate independently:
+        // Vm::run also joins unrelated tasks on an error; it cannot release a
+        // gate which only a later main statement would have opened.
+        let (workers, _) = include_str!("../tests/support/typed_unit_scope_race.wang.txt")
+            .split_once("fn main(").unwrap();
+        let check = |upstream: &str, assertions: &str| {
+            let source = [workers, r#"
+                fn empty() {}
+                fn main() {
+                    let children: Channel<Task> = Channel.Create(1);
+                    let effects: Channel<int> = Channel.Create(2);
+                "#, upstream, r#"
+                    Io.Println("dispatch");
+                    let scope = Task.LaunchScoped(parent, target, children, effects);
+                    let child = children.Receive();
+                "#, assertions, "}"].concat();
+            build_sources("main.wang", &[("main.wang".into(), source)]).unwrap()
+        };
+        let gated = r#"
+            let ready: Channel<int> = Channel.Create(1);
+            let gate: Channel<int> = Channel.Create(1);
+            let target = Task.Launch(gate_worker, ready, gate);
+            AssertEq(ready.Receive(), 1);
+        "#;
+        let completed = check(gated, r#"
+            Io.Println("parked");
+            gate.Send(1);
+            Assert(scope.Join());
+            Assert(child.IsCompleted());
+            Assert(target.Join());
+            AssertEq(effects.Len(), 1);
+            AssertEq(effects.Receive(), 1);
+        "#);
+        let cancelled = check(gated, r#"
+            Io.Println("parked");
+            Assert(scope.Cancel());
+            Assert(!scope.Join());
+            Assert(child.IsCancelled());
+            Assert(!target.IsCancelled());
+            Assert(!target.IsDone());
+            gate.Send(1);
+            Assert(target.Join());
+            AssertEq(effects.Len(), 0);
+        "#);
+        let failed = check("let target = Task.Launch(empty); Assert(target.Join());", r#"
+            Assert(!child.Join());
+            Assert(child.IsFailed());
+            Assert(!scope.Join());
+            Assert(scope.IsFailed());
+            AssertEq(effects.Len(), 0);
+        "#);
+        for mode in ["completed", "cancelled", "queue refusal", "wrong entry", "child refusal"] {
+            let live = matches!(mode, "completed" | "cancelled");
+            let workers = if live { 2 } else { 1 };
+            let pool = Scheduler::new(workers, Arc::default());
+            let mut vm = Vm::new(Observer { pool: pool.clone(), mode, pins: None, observed: None });
+            vm.attach_scheduler(pool.clone());
+            let program = match mode { "completed" => &completed, "cancelled" => &cancelled, _ => &failed };
+            vm.load(program.clone(), false).unwrap();
+            assert!(vm.run_function(0, "parent", vec![]).unwrap_err().iter()
+                .any(|e| e.message.contains("missing checked scoped parent entry")));
+            let result = vm.run();
+            let total = match mode {
+                "queue refusal" => {
+                    pool.workers.store(1, Ordering::SeqCst);
+                    assert!(result.unwrap_err().iter().any(|e| e.message.contains("could not dispatch scoped parent")));
+                    2
+                }
+                "wrong entry" => {
+                    assert!(result.unwrap_err().iter().any(|e| e.message.contains("channel is closed for receive")));
+                    2
+                }
+                _ => {
+                    assert_eq!(result.unwrap(), 0);
+                    if mode == "child refusal" {
+                        assert_eq!(pool.resumable.swap(0, Ordering::SeqCst), MAX_RESUMABLE_TASKS);
+                    }
+                    3
+                }
+            };
+            if live {
+                let (target, parent_pin, target_pin) = vm.host().observed.take().unwrap();
+                assert_eq!(probe_resume(target), (0, false, false));
+                assert_eq!((parent_pin.strong_count(), target_pin.strong_count()), (1, 1));
+            }
+            assert_eq!(probe_task_registry(pool.identity()), (0, total, 0, 0));
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.workers.load(Ordering::SeqCst), workers);
+        }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
