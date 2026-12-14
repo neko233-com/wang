@@ -112,3 +112,21 @@ Cross linking MUST select nonempty `TARGET_CC`, then nonempty `CC_<canonical_tri
 - **WHEN** a Windows host has dummy nonempty values for global and target-specific cross compiler settings and runs `wang targets --json`
 - **THEN** the Android row reports only the winning variable name `TARGET_CC`, lists the NDK as an SDK expectation, and neither runs nor prints the dummy compiler
 - **AND** a default local x64 MSVC host shows the in-tree PE path; the native catalog contains no console or Wasm row
+
+### Requirement: Library builds preserve the selected module profile
+
+`wang build --mode lib --profile NAME` MUST check the project with the selected profile and publish only its effective policy in the archive. It MUST NOT compile under the default policy after validating a profile name. Without a selected profile, ordinary library builds and `wang build-lib` retain the default policy.
+
+#### Scenario: Selected profile denies a reference allowed by default
+- **WHEN** the selected profile denies a module used in the entry and the default policy allows the reference
+- **THEN** both checking and library packaging reject the reference with E_MODULE_DENIED
+- **AND** neither a new archive nor its pack manifest is published
+
+#### Scenario: Selected profile grants a reference denied by default
+- **WHEN** the selected profile grants a referenced module omitted from the default allow list
+- **THEN** library packaging succeeds and the archive retains only the effective profile permissions, including base and selected denials
+
+#### Scenario: Unknown profile or no profile
+- **WHEN** an unknown profile is requested
+- **THEN** library packaging fails without publishing either output
+- **AND** omitting the profile still selects the same default permissions as the dedicated library command
