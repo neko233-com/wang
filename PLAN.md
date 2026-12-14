@@ -69,6 +69,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 5a224a7](https://github.com/neko233-com/wang/commit/5a224a749a76b1f9c25df0534d24528abbcb7b8e) | NEKO233 x64：VM／默认 PE 按身份各 56,373，四个预期 VM 跳过，0 失败／不支持；真实 C、.NET 与独立私有 IOCP 双确认均通过。 |
 | [Windows 稳定批次 2e85dc0](https://github.com/neko233-com/wang/commit/2e85dc0d165d1f91dc65a73cdc94c183b2e76c5d) | NEKO233 x64：VM／默认 PE 按身份各 56,378，四个预期跳过、0 失败／不支持；一轮本机门禁，真实 C 和 .NET 均通过。 |
 | [Windows 稳定批次 9b16440](https://github.com/neko233-com/wang/commit/9b164404e42592a074839acb6100d0afc8c7aaac) | NEKO233 x64：VM／默认 PE 按身份各 56,378，四个预期跳过、0 失败／不支持，真实 C／.NET 与新增实际计时器、监听专项通过。 |
+| [Windows 稳定批次 df56498](https://github.com/neko233-com/wang/commit/df5649893271042602d0772c7598a1ff28f54102) | NEKO233 x64：VM／默认 PE 按身份各 56,379，四个预期跳过、0 失败／不支持，真实 C／.NET；新增同模块叶函数直调专项。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
