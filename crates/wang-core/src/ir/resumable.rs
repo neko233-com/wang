@@ -703,7 +703,7 @@ impl ContinuationPlan {
                 || child.live_mask() != (edge.carry_mask | edge.kill_mask)
                 || second.live_mask() != (edge.carry_mask | edge.birth_mask)
             {
-                return Err("invalid serial child transfer");
+                return Err("invalid serial child transfer".into());
             }
             let pc = Self::push_captured_site(&mut sites, observe, ResumeRegion::ROOT, start..end, 0, None)?;
             sites[0].edge = ResumeEdge::Jump(pc);
