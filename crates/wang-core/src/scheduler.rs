@@ -86,7 +86,7 @@ pub(crate) struct ResumeJob {
     // Drop captures before publishing terminal outcome. The ticket remains
     // owned until even the terminal delivery (and its wakeups) has finished.
     captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
-    drain: Option<crate::interp::DrainPermit>,
+    permit: Option<crate::interp::ResumePermit>,
     program: Arc<CheckedProject>,
     module: usize,
     name: String,
@@ -103,6 +103,11 @@ pub(crate) struct ResumeJob {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
+    pub(crate) fn awaits_unit(&self) -> bool {
+        self.program.continuation(&format!("m{}::{}", self.module, self.name))
+            .is_some_and(|plan| plan.unit_site(self.pc).is_some())
+    }
+
     pub(crate) fn ready(self: Box<Self>, value: crate::builtins::ResumeJoin) {
         self.enqueue(ResumeDelivery::Ready(value));
     }
@@ -121,7 +126,7 @@ impl ResumeJob {
     }
 
     fn finish(self: Box<Self>, result: Result<Option<i32>, ()>) {
-        drop(self.drain);
+        drop(self.permit);
         drop(self.captures);
         drop(self.spills);
         drop(self.targets);
@@ -165,7 +170,7 @@ impl ResumeJob {
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
             vm.load_resume_project(self.program.clone());
-            vm.drain_permit = self.drain.take();
+            if let Some(permit) = self.permit.take() { permit.install(&mut vm); }
             match delivery {
                 ResumeDelivery::Start => vm.run_resume_start(self.module, &self.name, &self.captures),
                 ResumeDelivery::Ready(value) => vm.run_resume_step(
@@ -430,13 +435,13 @@ impl Scheduler {
         targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
         parent: Option<i64>,
         awaited: Option<Arc<crate::builtins::TaskSlot>>,
-        drain: Option<crate::interp::DrainPermit>,
+        permit: Option<crate::interp::ResumePermit>,
     ) -> i64 {
         let (id, cancel) = crate::builtins::create_task_state(None, parent, self.identity());
         if let Some(mut frame) = self.prepare_resume(program, module, name, captures, targets, id, cancel) {
-            if let Some(mut permit) = drain {
+            if let Some(mut permit) = permit {
                 permit.bind_frame(id);
-                frame.drain = Some(permit);
+                frame.permit = Some(permit);
             }
             if let Some(target) = awaited {
                 crate::builtins::register_resume(target, id, frame);
@@ -472,7 +477,7 @@ impl Scheduler {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
         Some(Box::new(ResumeJob {
             captures,
-            drain: None,
+            permit: None,
             program,
             module,
             name,
@@ -860,6 +865,129 @@ mod resume_tests {
         entered.recv_timeout(TIMEOUT).unwrap();
         release
     }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_scoped_ancestor_joins_only_its_own_parent_after_ready() {
+        use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
+        struct Probe {
+            pool: Arc<Scheduler>,
+            stale: bool,
+            ids: Option<mpsc::Receiver<(i64, i64)>>,
+            output: String,
+        }
+        impl crate::Host for Probe {
+            fn print(&mut self, text: &str) {
+                self.output.push_str(text);
+                if text != "dispatch\n" { return; }
+                let pool = self.pool.clone();
+                let stale = self.stale;
+                let (send, rx) = mpsc::channel();
+                self.ids = Some(rx);
+                // Single worker: install a second barrier behind the actual
+                // callback, but before its child can execute.
+                self.pool.enqueue(Work::Probe(Box::new(move || {
+                    let callback = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                    let Work::Ordinary(job) = &callback else { panic!("missing ancestor job") };
+                    let parent = job.task_id.unwrap();
+                    assert!(pool.enqueue(callback));
+                    let scheduler = pool.clone();
+                    pool.enqueue(Work::Probe(Box::new(move || {
+                        let mut work = scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed))) =
+                            &mut work else { panic!("expected one real Ready") };
+                        assert_eq!(frame.pc, crate::ir::ResumePc::FIRST);
+                        assert_eq!(probe_scope(parent), (1, true, false));
+                        assert_eq!(probe_resume(parent).0, 0);
+                        assert!(crate::builtins::has_active_parent(frame.id, parent, Some(&frame.cancel)));
+                        assert!(matches!(&frame.captures[1], Some(SendValue::Handle {id,..}) if *id == parent));
+                        if stale { frame.captures[1] = frame.captures[0].clone(); }
+                        send.send((parent, frame.id)).unwrap();
+                        assert!(scheduler.enqueue(work));
+                    })));
+                })));
+            }
+            fn eprint(&mut self, text: &str) { panic!("{text}"); }
+            fn now_ms(&mut self) -> i64 { 0 }
+        }
+        let source = include_str!("../tests/support/typed_unit_scope_ancestor.wang.txt")
+            .replacen("let scope =", "Io.Println(\"dispatch\"); let scope =", 1);
+        let p = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+        for stale in [false, true] {
+            let pool = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(Probe { pool: pool.clone(), stale, ids: None, output: String::new() });
+            vm.attach_scheduler(pool.clone());
+            vm.load(p.clone(), false).unwrap();
+            for name in ["exercise_ancestor", "ancestor_parent", "constrained"] {
+                assert!(vm.run_function(p.entry, name, vec![]).is_err());
+            }
+            assert_eq!(probe_task_registry(pool.identity()), (0, 0, 0, 0));
+            let result = vm.run();
+            let (parent, child) = vm.host().ids.take().unwrap().recv_timeout(TIMEOUT).unwrap();
+            if stale {
+                assert!(result.unwrap_err().iter().any(|d| d.message.contains("assertion failed")));
+                assert_eq!(vm.host().output, "dispatch\n");
+            } else {
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(vm.host().output, "dispatch\nancestor join delivered false\n");
+            }
+            assert_eq!(probe_resume(parent), (0, false, stale));
+            assert_eq!(probe_resume(child), (0, false, stale));
+            assert_eq!(probe_task_registry(pool.identity()), (0, 3, 0, 0));
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.workers.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_scoped_selected_unit_ancestor_discards_without_waiter_or_delivery() {
+        use crate::builtins::{call_builtin, probe_task_registry};
+        let source = include_str!("../tests/support/typed_unit_scope_ancestor.wang.txt");
+        let p = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        for cancelled in [false, true] {
+            let pool = Scheduler::new(1, Arc::default());
+            let held = hold_worker(&pool, None);
+            let new_task = |parent| create_task_state(None, parent, pool.identity());
+            let (ancestor, _) = new_task(None);
+            let (parent, _) = new_task(Some(ancestor));
+            let (child, flag) = new_task(Some(parent));
+            let target = |id| resume_target(&task_object(id), pool.identity(), 0, Span::default()).unwrap();
+            let selected = target(ancestor);
+            let mut vm = Vm::new(crate::BufferHost::new());
+            let channel = call_builtin(&mut vm, "Channel.Create", vec![crate::Value::Int(1)], 0, Span::default()).unwrap();
+            let captures = [
+                Some(SendValue::from_value(&task_object(ancestor)).unwrap()),
+                Some(SendValue::from_value(&task_object(parent)).unwrap()),
+                Some(SendValue::from_value(&channel).unwrap()),
+                None,
+            ];
+            // Drive the private admission boundary with a real grandparent
+            // in slot 0, not a source-level second await or an injected Cycle.
+            let frame = pool.prepare_resume(p.clone(), p.entry, "constrained".into(), captures,
+                [Some(selected.clone()), Some(target(parent)), None, None], child, flag).unwrap();
+            task_finish(parent);
+            assert_eq!(probe_scope(parent), (1, true, false));
+            if cancelled { assert!(cancel_resume_probe(child)); }
+            register_resume(selected, child, frame);
+            assert!(pool.rx.lock().unwrap().try_recv().is_err());
+            assert_eq!(probe_resume(ancestor), (0, false, false));
+            assert_eq!(probe_scope(ancestor), (0, false, false));
+            assert_eq!(probe_resume(child), (0, cancelled, !cancelled));
+            assert_eq!(probe_resume(parent), (0, cancelled, !cancelled));
+            assert_eq!(probe_scope(parent), (0, true, true));
+            assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
+            assert_eq!(pool.resumable.load(Ordering::SeqCst), 0);
+            task_finish(ancestor);
+            assert_eq!(probe_resume(ancestor), (0, cancelled, !cancelled));
+            assert_eq!(probe_task_registry(pool.identity()), (0, 3, 0, 0));
+            held.send(()).unwrap();
+        }
+    }
+
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]

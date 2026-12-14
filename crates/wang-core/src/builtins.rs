@@ -652,8 +652,27 @@ pub(crate) fn resume_target(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_active_parent(child: i64, parent: i64, current: Option<&Arc<TaskCancellation>>) -> bool {
+    let Some((child, parent)) = task_record(child).zip(task_record(parent)) else { return false };
+    if !current.is_some_and(|flag| Arc::ptr_eq(flag, &child.cancel)) { return false; }
+    let state = child.state.lock().expect("task state poisoned");
+    state.terminal.is_none() && state.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, &parent))
+        && child.cancel.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, &parent.cancel))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
     let slot = task_record(id).expect("new resumed task state");
+    // Only this PC's selected receiver matters. Another captured Task may
+    // legitimately be the parent used by a synchronous boolean Join.
+    if crate::ir::TYPED_ASYNC_ENABLED && slot.cancel.includes(&target.cancel)
+        && frame.awaits_unit()
+    {
+        // No waiter, ready job, invented TaskOutcome or target cancellation.
+        // Release this frame before terminal propagation can re-enter here.
+        frame.discard(!slot.cancel.is_cancelled());
+        return;
+    }
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),

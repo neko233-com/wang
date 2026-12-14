@@ -75,6 +75,7 @@ impl Drop for ReadyGuard {
 
 pub(crate) enum JobPermit {
     Observer(ScopePermit),
+    Ancestor(typed_ancestor::Parent),
     Gated(ReadyGuard),
     Drain(DrainPermit),
     Failure(typed_failure::Entry),
@@ -284,6 +285,7 @@ impl<H: Host> Vm<H> {
     pub(crate) fn install_job_permit(&mut self, permit: Option<JobPermit>) -> Option<ReadyGuard> {
         match permit {
             Some(JobPermit::Observer(permit)) => self.scope_permit = Some(permit),
+            Some(JobPermit::Ancestor(permit)) => self.ancestor_parent = Some(permit),
             Some(JobPermit::Drain(permit)) => self.drain_permit = Some(permit),
             Some(JobPermit::Failure(job)) => self.failure_job = Some(job),
             Some(JobPermit::Gated(guard) | JobPermit::FailureGate(guard)) => return Some(guard),
