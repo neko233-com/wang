@@ -19,6 +19,8 @@ mod typed_select;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_scheduled;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_timer;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -437,6 +439,8 @@ pub struct Vm<H: Host> {
     #[cfg(not(target_arch = "wasm32"))]
     scheduled_parent: Option<Box<typed_scheduled::Parent>>,
     #[cfg(not(target_arch = "wasm32"))]
+    timer_origin: Option<Box<typed_timer::Origin>>,
+    #[cfg(not(target_arch = "wasm32"))]
     select_child: Option<typed_select::Child>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -506,6 +510,8 @@ impl<H: Host> Vm<H> {
             select_parent: None,
             #[cfg(not(target_arch = "wasm32"))]
             scheduled_parent: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            timer_origin: None,
             #[cfg(not(target_arch = "wasm32"))]
             select_child: None,
             rng_state: seed | 1,
@@ -1130,6 +1136,8 @@ impl<H: Host> Vm<H> {
             ReloadPolicy::Keep => None,
             ReloadPolicy::Source(next) => Some(std::mem::replace(&mut self.allowed_modules, next)),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::ir::TYPED_ASYNC_ENABLED { self.clear_unclaimed_timer(); }
         let old_project = self.project.replace(project.clone());
         let old_globals = std::mem::replace(&mut self.globals, globals);
         let old_rng = self.rng_state;
@@ -1663,6 +1671,7 @@ impl<H: Host> Vm<H> {
         let outcome = self.exec_block(f.module, &mut scopes, body, false);
         #[cfg(not(target_arch = "wasm32"))]
         if self.call_depth == 1 {
+            if crate::ir::TYPED_ASYNC_ENABLED { self.clear_unclaimed_timer(); }
             drop(self.select_root.take());
             if let Some(root) = self.drain_root.take() {
                 root.finish(outcome.is_ok());
@@ -2091,6 +2100,11 @@ impl<H: Host> Vm<H> {
             let scheduled = if crate::ir::TYPED_ASYNC_ENABLED {
                 self.scheduled_frame_entry(&program, &key, direct, &slots, module, span)?
             } else { None };
+            if crate::ir::TYPED_ASYNC_ENABLED {
+                if let Some(observer) = program.async_timer_observer_for(&key) {
+                    self.claim_timer(observer, direct, &slots[0], targets[0].as_ref(), module, span)?;
+                }
+            }
             let id = scheduler.admit_resume(
                 program, target.module, target.name.clone(), slots, targets, self.current_task, awaited, grant,
             );
@@ -2729,6 +2743,14 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_timer_observer_producer(expr.id).is_some() {
+                return self.eval_observed_timer(module, scopes, expr, plan);
+            }
+            if let Some(observer) = project.async_timer_observer_site(expr.id) {
+                if !matches!(plan.arguments(), [arg] if observer.operand(expr.id) == Some(arg.id)) {
+                    return Err(RuntimeError::new(module, span, "invalid checked timer operand"));
+                }
+            }
             if project.async_scheduled_site(expr.id).is_some_and(|s| expr.id == s.launch()) {
                 return self.launch_scheduled_parent(module, scopes, expr, plan);
             }

@@ -895,3 +895,177 @@ fn p01_unit_graph_scheduled_discards_only_the_observer_not_its_parent_link() {
         close_pool(pool);
     }
 }
+
+fn await_timer_check(check: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !check() {
+        assert!(Instant::now() < deadline, "timer or observer did not drain");
+        std::thread::yield_now();
+    }
+}
+
+fn close_timers(pool: Arc<Scheduler>, barrier: mpsc::Sender<()>, total: usize) {
+    await_timer_check(|| pool.state.pending.load(Ordering::SeqCst) == 0);
+    assert_eq!(probe_task_registry(pool.identity()), (0, total, 0, 0));
+    assert_eq!(pool.resumable.load(Ordering::SeqCst), 0);
+    assert_eq!(pool.workers.load(Ordering::SeqCst), 1);
+    assert!(pool.rx.lock().unwrap().try_recv().is_err());
+    let service = pool.timers.get().map(Arc::downgrade);
+    barrier.send(()).unwrap();
+    close_pool(pool);
+    // A deadline ticket finishes just before the reactor leaves its
+    // active section. Observe the reactor's own release as well.
+    if let Some(service) = service {
+        await_timer_check(|| service.strong_count() == 0);
+    }
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_timer_claims_only_the_actual_external_terminal() {
+    use crate::{builtins::call_builtin, value::Value};
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let literal = checked(include_str!(
+        "../../../tests/support/typed_unit_task_after_ms.wang.txt"
+    ));
+    let dynamic = checked(include_str!(
+        "../../../tests/support/typed_unit_task_after_ms_dynamic.wang.txt"
+    ));
+    for mode in [
+        "ready",
+        "discarded",
+        "cancel before",
+        "cancel after",
+        "cancel observer",
+        "rejected",
+    ] {
+        let (program, worker, outcome) = match mode {
+            "ready" | "discarded" => (&literal, "m0::deadline_success", Completed),
+            "rejected" => (&dynamic, "m0::observe_failure", Failed),
+            _ => (&literal, "m0::deadline_cancelled", Cancelled),
+        };
+        let discarded = mode == "discarded";
+        let pool = Scheduler::new(1, Arc::default());
+        let mut barrier = hold_worker(&pool, None);
+        let mut vm = Vm::new(crate::host::BufferHost::new());
+        vm.attach_scheduler(pool.clone());
+        vm.load(program.clone(), false).unwrap();
+        let timer = vm.probe_timer_call(worker, discarded, None).unwrap();
+        assert!(vm.probe_timer_call(worker, discarded, None).is_err());
+        if mode == "cancel before" {
+            assert!(cancel_resume_probe(timer));
+            await_timer_check(|| probe_scope(timer).2);
+        }
+        if outcome == Completed {
+            // Same worker, different producer and start. Neither origin is interchangeable.
+            assert!(vm
+                .probe_timer_call(worker, !discarded, Some(timer))
+                .is_err());
+        }
+        let observer = vm.probe_timer_call(worker, discarded, Some(timer)).unwrap();
+        assert_ne!(timer, observer);
+        assert!(vm.probe_timer_call(worker, discarded, Some(timer)).is_err());
+        assert_eq!(pool.resumable.load(Ordering::SeqCst), 1);
+        if matches!(mode, "cancel after" | "cancel observer") {
+            assert_eq!(probe_resume(timer), (1, false, false));
+            assert_eq!(probe_scope(timer), (0, false, false));
+            if mode == "cancel observer" {
+                assert!(cancel_resume_probe(observer));
+                assert_eq!(probe_resume(observer), (0, true, false));
+                assert_eq!(probe_resume(timer), (0, false, false));
+                assert!(!probe_scope(timer).2);
+            }
+            assert!(cancel_resume_probe(timer));
+        }
+        if mode != "cancel observer" {
+            let wake = pool.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(delivery))) = &wake
+            else {
+                panic!("missing timer delivery")
+            };
+            assert_eq!(
+                (*delivery, frame.id, frame.pc.number()),
+                (outcome, observer, 1)
+            );
+            assert!(matches!(&frame.captures[0],Some(SendValue::Handle{id,..}) if *id == timer));
+            assert!(frame.captures[1..].iter().all(Option::is_none));
+            assert!(frame.spills.iter().all(Option::is_none));
+            assert!(pool.enqueue(wake));
+            barrier = hold_worker(&pool, Some(barrier));
+            assert_eq!(probe_resume(observer), (0, false, false));
+            assert!(probe_scope(observer).2);
+        }
+        await_timer_check(|| probe_scope(timer).2);
+        assert_eq!(
+            probe_resume(timer),
+            (0, outcome == Cancelled, outcome == Failed)
+        );
+        let mut code = |id| match call_builtin(
+            &mut vm,
+            "Task.DeadlineFailureCode",
+            vec![task_object(id)],
+            program.entry,
+            Span::default(),
+        )
+        .unwrap()
+        {
+            Value::Int(code) => code,
+            _ => panic!("missing deadline code"),
+        };
+        assert_eq!(code(timer), i64::from(outcome == Failed));
+        assert_eq!(code(observer), 0);
+        let total = if outcome == Failed {
+            // A real range failure propagates the state, not a deadline
+            // failure code, to the owning ordinary task.
+            let parent = create_task_state(None, None, pool.identity()).0;
+            let child = pool.produce_deadline(Some(parent), 60001);
+            task_finish(parent);
+            assert_eq!(probe_resume(parent), (0, false, true));
+            assert_eq!((code(child), code(parent)), (1, 0));
+            assert!(pool.timers.get().is_none());
+            assert_eq!(vm.host().take_out(), "-1\n");
+            4
+        } else {
+            2
+        };
+        drop(vm);
+        close_timers(pool, barrier, total);
+    }
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_timer_aborts_only_unclaimed_production_on_error_or_swap() {
+    use crate::value::Value;
+    let source = include_str!("../../../tests/support/typed_unit_task_after_ms.wang.txt");
+    let p = checked(source);
+    let worker = "m0::deadline_cancelled";
+    for replace in [false, true] {
+        let pool = Scheduler::new(1, Arc::default());
+        let barrier = hold_worker(&pool, None);
+        let mut vm = Vm::new(crate::host::BufferHost::new());
+        vm.attach_scheduler(pool.clone());
+        vm.load(p.clone(), false).unwrap();
+        let unrelated = pool.produce_deadline(None, 60000);
+        let pending = vm.probe_timer_call(worker, false, None).unwrap();
+        assert!(vm.probe_timer_call(worker, false, Some(unrelated)).is_err());
+        assert_eq!(probe_resume(unrelated), (0, false, false));
+        assert_eq!(probe_task_registry(pool.identity()), (2, 0, 0, 0));
+        if replace {
+            vm.load(checked(source), false).unwrap();
+        } else {
+            // Exercise the normal Result error boundary, not panic unwind.
+            let fault = vm
+                .call_function(p.entry, "must", vec![Value::Bool(false)], Span::default())
+                .unwrap_err();
+            assert!(fault.message.contains("invalid deadline delivery"));
+        }
+        await_timer_check(|| probe_scope(pending).2);
+        assert_eq!(probe_resume(pending), (0, true, false));
+        assert!(vm.probe_timer_call(worker, false, Some(pending)).is_err());
+        assert_eq!(probe_scope(unrelated), (0, false, false));
+        assert!(cancel_resume_probe(unrelated));
+        drop(vm);
+        close_timers(pool, barrier, 2);
+    }
+}
