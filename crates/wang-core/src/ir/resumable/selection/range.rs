@@ -1,5 +1,7 @@
 //! A bounded direct Unit range. There is one PC for the entire iteration;
 //! the counter is a lexical binding, not a fourth await or a mutable var.
+#[cfg(test)]
+mod tests;
 use super::*;
 
 const DENIED: &str =

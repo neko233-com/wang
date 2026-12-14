@@ -2636,3 +2636,259 @@ fn unit_select_nested_refuses_unchecked_inner_wait_and_fallthrough() {
         reject_select(NESTED_TASKS, old, new);
     }
 }
+
+const RANGE_COUNTED: &str = include_str!("support/typed_unit_counted_loop.wang.txt");
+const RANGE_GUARDED: &str = include_str!("support/typed_unit_guarded_break.wang.txt");
+
+#[test]
+fn unit_range_authenticates_three_sites_one_counter_and_exact_loop_id() {
+    use wang_core::types::IntTy;
+    for (source, name, trips, ordinal, guard, driver_calls) in [
+        (RANGE_COUNTED, "counted", 8, 5, None, 2),
+        (RANGE_GUARDED, "work", 4, 4, Some(3), 4),
+    ] {
+        let checked = check(source);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(checked.is_err());
+            continue;
+        }
+        let p = checked.unwrap();
+        let key = format!("m{}::{name}", p.entry);
+        let worker = &p.functions[&key];
+        let body = executable_body(&p, worker).unwrap().unwrap();
+        let plan = p.continuation(&key).unwrap();
+        assert!(plan.unit_await.as_ref().unwrap().matches(&p, worker, plan));
+        assert_eq!(
+            (plan.packed_targets(), plan.packed_edges()),
+            ((trips << 20) | 0x70024, 0x602)
+        );
+        assert_eq!(
+            plan.slots,
+            [
+                ResumeSlot::Task,
+                ResumeSlot::Task,
+                ResumeSlot::Task,
+                ResumeSlot::RetainedArc
+            ]
+        );
+        let [first, repeat, last] = plan.sites.as_slice() else {
+            panic!()
+        };
+        let counter = plan.counted_loop.as_ref().unwrap();
+        assert_eq!(
+            (
+                counter.initializer,
+                counter.slot,
+                counter.trips,
+                counter.break_at
+            ),
+            (first.pc, 0, trips, guard)
+        );
+        assert_eq!(first.edge, ResumeEdge::Jump(repeat.pc));
+        assert_eq!(
+            repeat.edge,
+            ResumeEdge::Repeat {
+                again: repeat.pc,
+                exit: last.pc
+            }
+        );
+        assert_eq!(last.edge, ResumeEdge::Stop);
+        let Statement::Range {
+            id,
+            binding,
+            bounds,
+            ..
+        } = &body.instructions[ordinal].op
+        else {
+            panic!()
+        };
+        assert!(matches!(bounds.start.kind, ExprKind::Int(0)));
+        assert!(matches!(bounds.end.kind,ExprKind::Int(n) if n==trips));
+        assert_eq!(repeat.loop_break_target(body, 3), guard.map(|_| *id));
+        assert_eq!(repeat.loop_break_target(body, 2), None);
+        let [index, start, held, root] = plan.spills.as_slice() else {
+            panic!()
+        };
+        assert_eq!((&index.binding, &root.binding), (binding, binding));
+        assert_eq!(index.region, repeat.region);
+        assert_eq!(index.ty, Type::Int(IntTy::I32));
+        assert_eq!(root.ty, Type::Int(IntTy::I64));
+        assert_eq!(start.ty, Type::Bool);
+        assert_eq!(held.ty, worker.params[3].1);
+        assert!(plan.spills[1..].iter().all(|v| v.region.depth() == 0));
+        assert!(plan.spills.iter().all(|v| !v.mutable));
+        let mut ids = std::collections::BTreeSet::new();
+        for (i, s) in plan.sites.iter().enumerate() {
+            let u = plan.unit_site(s.pc).unwrap();
+            assert_eq!(s.pc.number(), i + 1);
+            assert_eq!(s.task_slot, i);
+            assert_eq!(u.binding, worker.params[i].0);
+            assert!(ids.insert(u.await_id) && ids.insert(u.operand));
+            assert!(s.alternate_task.is_none());
+            assert_eq!(s.region.depth(), usize::from(i == 1));
+            assert_eq!(
+                (
+                    s.incoming_mask,
+                    s.new_spill_mask,
+                    s.writeback_mask,
+                    s.outgoing_mask
+                ),
+                [(0, 15, 0, 15), (15, 0, 0, 14), (14, 0, 0, 14)][i]
+            );
+            assert_eq!(
+                s.instructions(body).unwrap().len(),
+                [ordinal, if guard.is_some() { 5 } else { 4 }, 4][i]
+            );
+        }
+        let calls = 0..p.resolutions.len() as ExprId;
+        assert_eq!(
+            calls
+                .clone()
+                .filter(|&id| p.is_async_driver_call(id, p.entry, "drive"))
+                .count(),
+            driver_calls
+        );
+        assert_eq!(calls.filter(|&id| p.async_start(id).is_some()).count(), 1);
+    }
+}
+
+#[test]
+fn unit_range_is_structural_across_boundaries_and_distinct_symbol_tables() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (source, old, name) in [
+        (RANGE_COUNTED, "0..8", "counted"),
+        (RANGE_GUARDED, "0..4", "work"),
+    ] {
+        let shifted = format!(
+            "fn spare() {{}}\n{}",
+            source
+                .replace(&format!("{name}("), "run_epoch(")
+                .replace("observe(", "report(")
+                .replace("drive(", "entry_point(")
+                .replace("index", "cursor")
+                .replace("should_break", "stop_now")
+                .replace("payload < 0", "payload < 1")
+                .replace("limit == -9", "limit == -6")
+                .replace("100 + cursor", "123 + cursor")
+                .replace("900 + cursor", "950 + cursor")
+        );
+        for trips in [1, 3, 8] {
+            let p = check(&shifted.replace(old, &format!("0..{trips}"))).unwrap();
+            let key = format!("m{}::run_epoch", p.entry);
+            let plan = p.continuation(&key).unwrap();
+            assert_eq!(plan.counted_loop.as_ref().unwrap().trips, trips);
+            assert_eq!(plan.packed_targets(), (trips << 20) | 0x70024);
+            assert!(plan
+                .unit_await
+                .as_ref()
+                .unwrap()
+                .matches(&p, &p.functions[&key], plan));
+            assert!(p.is_async_driver(&format!("m{}::entry_point", p.entry)));
+        }
+    }
+}
+
+#[test]
+fn unit_range_rejects_illegal_induction_second_wait_or_wrong_ownership() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        ("0..8", "0..0"),
+        ("0..8", "0..9"),
+        ("0..8", "1..8"),
+        ("0..8", "0..(3+5)"),
+        ("0..8", "0..held.Get()"),
+        ("let i = held.Get();", "var i = held.Get();"),
+        (
+            "let lexical = held.Clone();",
+            "let lexical = owner.Clone();",
+        ),
+        ("await step;", "await first;"),
+        ("await last;", "await step;"),
+        (
+            "let lexical = held.Clone();",
+            "let extra = await step; let lexical = held.Clone();",
+        ),
+        (
+            "let outcome_done = await last;",
+            "Io.Println(1); let outcome_done = await last;",
+        ),
+        (
+            "observe(i, lexical.Get(), ready)",
+            "observe(lexical.Get(), i, ready)",
+        ),
+        (
+            "observe(i, lexical.Get(), ready)",
+            "observe(i, lexical.Get(), start)",
+        ),
+        (
+            "observe(i, lexical.Get(), ready)",
+            "observe(i, held.Get(), ready)",
+        ),
+        ("payload < 0 && index == 2", "index == 2 && payload < 0"),
+        ("if !ready {", "if ready {"),
+        (
+            "start && done && i == held.Get()",
+            "start && (done && i == held.Get())",
+        ),
+        (
+            "TaskOutcome.Ready() => true",
+            "TaskOutcome.Ready() => false",
+        ),
+        (
+            "let task = counted(",
+            "let other = counted(a,b,c,owner); let task = counted(",
+        ),
+        ("drive(41);", "for i in 0..1 {drive(41);}"),
+        ("fn main() {", "fn hidden(){drive(1);} fn main() {"),
+    ] {
+        reject_select(RANGE_COUNTED, old, new);
+    }
+}
+
+#[test]
+fn unit_range_rejects_ambiguous_guard_and_unearned_exit() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        ("break;", "continue;"),
+        ("break;", "Io.Println(1); break;"),
+        ("if should_break(", "if ready {break;} if should_break("),
+        ("if should_break(", "if !should_break("),
+        ("if should_break(", "Io.Println(1); if should_break("),
+        (
+            "should_break(ready, index, local.Get())",
+            "should_break(start, index, local.Get())",
+        ),
+        (
+            "return !ready || index == limit;",
+            "return index == limit || !ready;",
+        ),
+        (
+            "return !ready || index == limit;",
+            "return !ready && index == limit;",
+        ),
+        ("limit == -9 && index == 1", "limit == -9 || index == 1"),
+        ("Io.Println(100 + index);", "Io.Println(index + 100);"),
+        ("Io.Println(900 + index);", "Io.Println(900 + held.Get());"),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        (
+            "let outcome_ready = await step;",
+            "let outcome_ready = await last;",
+        ),
+        (
+            "let outcome_ready = await step;",
+            "let wrong = first; let outcome_ready = await step;",
+        ),
+        ("fn main() {", "fn hidden(){Task.Launch(main);} fn main() {"),
+    ] {
+        reject_select(RANGE_GUARDED, old, new);
+    }
+}
