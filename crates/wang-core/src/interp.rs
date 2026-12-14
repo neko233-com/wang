@@ -2475,7 +2475,7 @@ fn checked_any_cast(
         Type::Set(_) | Type::ReadOnlySet(_) => matches!(value, Value::Set(_)),
         Type::Queue(_) => matches!(value, Value::Queue(_)),
         Type::Channel(_) => false, // the opaque handle cannot prove a payload type
-        Type::Rc(_) => matches!(value, Value::Rc(_)),
+        Type::Rc(_) => value.is_local_rc(),
         Type::Arc(_) => matches!(value, Value::Arc(_)),
         Type::Weak(_) => matches!(value, Value::WeakRc(_) | Value::WeakArc(_)),
         Type::Arena => matches!(value, Value::Arena(_)),

@@ -1,0 +1,5 @@
+## Choice
+
+The checked language already chooses `Rc<T>`. Native represents Rc and Arc backing with a single locked reference-count cell. Its existing weak upgrade retains that cell and its typed consumers already use the Rc result. The VM now carries the retained `Arc<Mutex<Shared>>` under a local Rc value tag rather than under the transportable Arc tag. `Weak::upgrade` remains the only liveness decision; it obtains exactly one strong reference or returns none. No re-boxing, pointer copy of the payload, extra reference count, or new native runtime operation occurs on upgrade. Clone retains the same local capability; downgrade points back to the same shared cell.
+
+The existing checked VM cast recognizes both storage kinds under Rc, never as Arc; task serialization still admits only Arc and both local storage kinds are rejected by the embedding value ABI. Value observations report the local Rc kind. No new type, language editor rule, or persisted/native ABI is introduced. The legacy empty result remains `void`; neither arbitrary Rc/Arc erasure nor a wider hot schema or general lifetime proof is part of this change.

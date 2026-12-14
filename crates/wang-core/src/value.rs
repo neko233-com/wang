@@ -218,6 +218,10 @@ pub enum Value {
     Ptr(u64),
     /// Single-threaded explicit strong reference (`rc<T>`).
     Rc(Rc<RefCell<Value>>),
+    /// The local `Rc<T>` capability returned by upgrading an Arc-backed
+    /// `Weak<T>`. It retains the same control block; it is not a sendable Arc.
+    #[doc(hidden)]
+    RcFromArc(Arc<Mutex<Shared>>),
     /// Single-threaded weak reference (`weak<T>`).
     WeakRc(Weak<RefCell<Value>>),
     /// Cross-threaded explicit strong reference (`arc<T>`); inner payload is
@@ -326,6 +330,10 @@ impl Value {
         })))
     }
 
+    pub(crate) fn is_local_rc(&self) -> bool {
+        matches!(self, Value::Rc(_) | Value::RcFromArc(_))
+    }
+
     pub fn type_name(&self) -> String {
         match self {
             Value::Void => "void".to_string(),
@@ -349,7 +357,7 @@ impl Value {
             Value::Bytes(_) => "byte[]".to_string(),
             Value::MemView(_) => "memview".to_string(),
             Value::Ptr(_) => "ptr".to_string(),
-            Value::Rc(_) => "rc".to_string(),
+            Value::Rc(_) | Value::RcFromArc(_) => "rc".to_string(),
             Value::WeakRc(_) => "weak".to_string(),
             Value::Arc(_) => "arc".to_string(),
             Value::WeakArc(_) => "weak".to_string(),
@@ -425,9 +433,10 @@ impl Value {
                 Some(strong) => format!("weak({})", strong.borrow().display()),
                 None => "weak(<dead>)".to_string(),
             },
-            Value::Arc(inner) => {
+            Value::Arc(inner) | Value::RcFromArc(inner) => {
                 let guard = inner.lock().unwrap();
-                format!("arc({})", guard.clone().into_value().display())
+                let label = if self.is_local_rc() { "rc" } else { "arc" };
+                format!("{label}({})", guard.clone().into_value().display())
             }
             Value::WeakArc(inner) => match inner.upgrade() {
                 Some(strong) => {
@@ -737,7 +746,9 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
         }
         (Value::Ptr(a), Value::Ptr(b)) => a == b,
         (Value::Rc(a), Value::Rc(b)) => Rc::ptr_eq(a, b),
-        (Value::Arc(a), Value::Arc(b)) => Arc::ptr_eq(a, b),
+        (Value::Arc(a), Value::Arc(b)) | (Value::RcFromArc(a), Value::RcFromArc(b)) => {
+            Arc::ptr_eq(a, b)
+        }
         (Value::Arena(a), Value::Arena(b)) => Rc::ptr_eq(a, b),
         (Value::ArenaRef(a), Value::ArenaRef(b)) => Rc::ptr_eq(a, b),
         _ => false,
@@ -836,6 +847,41 @@ mod ownership_tests {
         eprintln!(
             "arc bench: workers={WORKERS} rounds={ROUNDS} final_count=0 release=once elapsed_ms={elapsed_ms:.2}"
         );
+    }
+
+    #[test]
+    fn live_arc_weak_returns_a_local_view_of_the_same_backing() {
+        use crate::{builtins::call_method, interp::SendValue, source::Span, BufferHost, Vm};
+
+        let mut vm = Vm::new(BufferHost::new());
+        let owner = Value::arc(Shared::Int(42));
+        let Value::Arc(backing) = &owner else {
+            panic!("expected original Arc");
+        };
+        let weak = Arc::downgrade(backing);
+        let mut call = |name, value| {
+            call_method(&mut vm, name, value, Vec::new(), 0, Span::default()).unwrap()
+        };
+        let local = call("Upgrade", Value::WeakArc(weak.clone()));
+        let Value::RcFromArc(held) = &local else {
+            panic!("expected local authority, got {local:?}");
+        };
+        assert!(Arc::ptr_eq(backing, held));
+        assert!(SendValue::from_value(&owner).is_ok());
+        assert!(SendValue::from_value(&local).is_err());
+        assert_eq!(local.display(), "rc(42)");
+        assert_eq!(weak.strong_count(), 2);
+        let cloned = call("Clone", local.clone());
+        assert!(values_equal(&local, &cloned));
+        let Value::WeakArc(derived) = call("Downgrade", cloned) else {
+            panic!("expected the original weak backing");
+        };
+        assert!(std::sync::Weak::ptr_eq(&weak, &derived));
+        drop(owner);
+        assert_eq!(derived.strong_count(), 1);
+        assert_eq!(call("Get", local).as_i64(), Some(42));
+        assert_eq!(derived.strong_count(), 0);
+        assert!(matches!(call("Upgrade", Value::WeakArc(derived)), Value::Void));
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub fn value_to_abi(value: &Value, scratch: &mut String) -> WangValue {
             out.kind = WangValueKind::Unsupported as i32
         }
         Value::Rc(_)
+        | Value::RcFromArc(_)
         | Value::WeakRc(_)
         | Value::Arc(_)
         | Value::WeakArc(_)

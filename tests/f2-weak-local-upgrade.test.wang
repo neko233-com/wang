@@ -1,0 +1,64 @@
+fn retained(weak: Weak<int64>) -> Rc<int64> {
+    return weak.Upgrade();
+}
+
+fn inspect(local: Rc<int64>) -> int64 {
+    return local.Get();
+}
+
+fn check_live(weak: Weak<int64>, expected: int64) {
+    AssertEq(weak.StrongCount(), 1);
+    AssertEq(Reflect.TypeOf(weak.Upgrade()), "rc");
+    AssertEq(weak.StrongCount(), 1);
+    {
+        let local: Rc<int64> = retained(weak);
+        AssertEq(Reflect.TypeOf(local), "rc");
+        AssertEq(inspect(local), expected);
+        AssertEq(weak.StrongCount(), 2);
+        let cloned: Rc<int64> = local.Clone();
+        AssertEq(Reflect.TypeOf(cloned), "rc");
+        let again: Weak<int64> = cloned.Downgrade();
+        AssertEq(again.StrongCount(), 3);
+        AssertEq(again.Upgrade().Get(), expected);
+        AssertEq(weak.StrongCount(), 3);
+    }
+    AssertEq(weak.StrongCount(), 1);
+}
+
+fn arc_weak() -> Weak<int64> {
+    let owner: Arc<int64> = Arc.New(-4000000000);
+    let weak = owner.Downgrade();
+    check_live(weak, -4000000000);
+    return weak;
+}
+
+fn rc_weak() -> Weak<int64> {
+    let owner: Rc<int64> = Rc.New(4000000000);
+    let weak = owner.Downgrade();
+    check_live(weak, 4000000000);
+    return weak;
+}
+
+fn last_local() -> Rc<int64> {
+    let original: Arc<int64> = Arc.New(42);
+    let weak = original.Downgrade();
+    return retained(weak);
+}
+
+fn check_dead(weak: Weak<int64>) {
+    AssertEq(weak.StrongCount(), 0);
+    AssertEq(Reflect.TypeOf(weak.Upgrade()), "void");
+    AssertEq(weak.StrongCount(), 0);
+}
+
+fn main() {
+    let arc_dead = arc_weak();
+    let rc_dead = rc_weak();
+    check_dead(arc_dead);
+    check_dead(rc_dead);
+    let last = last_local();
+    AssertEq(inspect(last), 42);
+    let last_weak = last.Downgrade();
+    AssertEq(last_weak.StrongCount(), 1);
+    Io.Println("checked local Weak upgrade passed");
+}

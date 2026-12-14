@@ -2759,16 +2759,25 @@ pub fn call_method<H: Host>(
             "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
             _ => Err(err(module, span, format!("`weak` has no method `{name}`"))),
         },
-        Value::Arc(inner) => match name {
-            "Clone" => Ok(Value::Arc(Arc::clone(&inner))),
-            "Get" => Ok(inner.lock().expect("arc poisoned").clone().into_value()),
-            "StrongCount" => Ok(Value::Int(Arc::strong_count(&inner) as i64)),
-            "Downgrade" => Ok(Value::WeakArc(Arc::downgrade(&inner))),
-            _ => Err(err(module, span, format!("`arc` has no method `{name}`"))),
-        },
+        owner @ (Value::Arc(_) | Value::RcFromArc(_)) => {
+            let (Value::Arc(inner) | Value::RcFromArc(inner)) = &owner else {
+                unreachable!("only shared backing reaches this arm");
+            };
+            match name {
+                "Clone" => Ok(owner.clone()),
+                "Get" => Ok(inner.lock().expect("arc poisoned").clone().into_value()),
+                "StrongCount" => Ok(Value::Int(Arc::strong_count(inner) as i64)),
+                "Downgrade" => Ok(Value::WeakArc(Arc::downgrade(inner))),
+                _ => Err(err(
+                    module,
+                    span,
+                    format!("`{}` has no method `{name}`", owner.type_name()),
+                )),
+            }
+        }
         Value::WeakArc(weak) => match name {
             "Upgrade" => match weak.upgrade() {
-                Some(strong) => Ok(Value::Arc(strong)),
+                Some(strong) => Ok(Value::RcFromArc(strong)),
                 None => Ok(Value::Void),
             },
             "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
