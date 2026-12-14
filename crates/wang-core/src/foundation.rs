@@ -36,7 +36,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "generics",
         priority: "P0",
         status: "partial",
-        scope: "受限标量自由函数可编译成实际具体签名；未标注函数仍有 TypeParam 擦除。",
+        scope: "受限标量自由函数和具体类方法可编译为实际具体签名；未标注函数仍有 TypeParam 擦除。",
     },
     Contract {
         id: "nullability",
