@@ -67,12 +67,12 @@ fn score(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<(Vec<ExprId>, i64
     Some((ids, magnitude?))
 }
 
-fn progress(p: &CheckedProject, f: &FnDef, body: &Body) -> Option<(Vec<ExprId>, ())> {
+fn progress(p: &CheckedProject, f: &FnDef, body: &Body, first: i64) -> Option<(Vec<ExprId>, ())> {
     let [after_first, after_last] = &body.instructions[..] else {
         return None;
     };
     let mut ids = Vec::new();
-    for (step, tick) in [(after_first, 0), (after_last, 3)] {
+    for (step, tick) in [(after_first, first), (after_last, 3)] {
         let Statement::Branch {
             condition,
             if_true,
@@ -120,9 +120,10 @@ impl Trace {
         p: &CheckedProject,
         e: &Expr,
         counter: &str,
+        first: i64,
     ) -> Option<()> {
         let ([index], _, ()) =
-            self.checked_call(p, e, &[INT], Type::Void, |f, b| progress(p, f, b))?
+            self.checked_call(p, e, &[INT], Type::Void, |f, b| progress(p, f, b, first))?
         else {
             return None;
         };

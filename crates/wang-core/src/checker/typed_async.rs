@@ -82,11 +82,16 @@ impl Checker {
         // This is an obligation, not general permission to send task
         // expressions. The exact scoped callback and receiver are checked
         // after the child graph, including its effect closure, is known.
+        // An unobserved call from an ordinary job is provisional. The
+        // scheduled root must discharge this obligation at exactly its
+        // one unlinked Launch callback, not at a general driver edge.
+        let scheduled = context == ExprContext::AsyncDiscard
+            && ContinuationPlan::scheduled_unit_candidate(worker);
         let bound_observer = UnitAwait::scoped_owner(worker);
         let scoped = (if bound_observer {
             context == ExprContext::AsyncBinding
         } else {
-            context == ExprContext::ScopedSend
+            context == ExprContext::ScopedSend || scheduled
         }) && !self.async_entry
             && self.current_module == self.entry
             && self.current_ret == Type::Void
