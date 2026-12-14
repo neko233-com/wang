@@ -71,10 +71,10 @@ pub(crate) struct ResumeJob {
     module: usize,
     name: String,
     pc: crate::ir::ResumePc,
-    next_target: Option<Arc<crate::builtins::TaskSlot>>,
+    targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
     spills: [Option<SendValue>; crate::ir::RESUME_SPILLS],
     #[cfg(test)]
-    before_rearm: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    after_step: Option<(usize, mpsc::Sender<()>, mpsc::Receiver<()>)>,
     id: i64,
     cancel: Arc<crate::builtins::TaskCancellation>,
     ticket: FinishGuard,
@@ -82,12 +82,12 @@ pub(crate) struct ResumeJob {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
-    pub(crate) fn ready(self, value: bool) {
+    pub(crate) fn ready(self: Box<Self>, value: bool) {
         let scheduler = self.ticket.0.clone();
-        scheduler.enqueue(Work::Resumed(Box::new(self), value));
+        scheduler.enqueue(Work::Resumed(self, value));
     }
 
-    pub(crate) fn discard(self, failed: bool) {
+    pub(crate) fn discard(self: Box<Self>, failed: bool) {
         drop(self.captures);
         drop(self.spills);
         let mut ticket = self.ticket;
@@ -99,8 +99,7 @@ impl ResumeJob {
         drop(ticket);
     }
 
-    fn execute(mut self, value: bool, index: usize) {
-        use crate::ir::ResumePc;
+    fn execute(mut self: Box<Self>, value: bool, index: usize) {
         if self.cancel.is_cancelled() {
             self.discard(false);
             return;
@@ -122,20 +121,33 @@ impl ResumeJob {
                 &mut self.spills,
             )
         }));
+        #[cfg(test)]
+        if result.as_ref().is_ok_and(|outcome| outcome.is_ok())
+            && self
+                .after_step
+                .as_ref()
+                .is_some_and(|(pc, ..)| *pc == self.pc.number())
+        {
+            let (_, arrived, release) = self.after_step.take().unwrap();
+            arrived.send(()).expect("test observer alive");
+            release
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("release test probe");
+        }
         match result {
-            Ok(Ok(true)) => {
-                #[cfg(test)]
-                if let Some((arrived, release)) = self.before_rearm.take() {
-                    arrived.send(()).expect("test observer alive");
-                    release
-                        .recv_timeout(std::time::Duration::from_secs(10))
-                        .expect("release test probe");
+            Ok(Ok(Some((next, task_slot)))) => {
+                let Some(target) = self.targets.get(task_slot).and_then(Clone::clone) else {
+                    self.discard(true);
+                    return;
+                };
+                if self.pc.next() != Some(next) {
+                    self.discard(true);
+                    return;
                 }
-                self.pc = ResumePc::Second;
-                let target = self.next_target.take().expect("checked second target");
+                self.pc = next;
                 crate::builtins::register_resume(target, self.id, self);
             }
-            Ok(Ok(false)) => self.discard(false),
+            Ok(Ok(None)) => self.discard(false),
             Ok(Err(diagnostics)) => {
                 let failed = !self.cancel.is_cancelled();
                 if failed {
@@ -199,30 +211,30 @@ impl Scheduler {
         module: usize,
         name: String,
         captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
-        next_target: Option<Arc<crate::builtins::TaskSlot>>,
+        targets: [Option<Arc<crate::builtins::TaskSlot>>; crate::ir::RESUME_SLOTS],
         id: i64,
         cancel: Arc<crate::builtins::TaskCancellation>,
-    ) -> Option<ResumeJob> {
+    ) -> Option<Box<ResumeJob>> {
         self.resumable
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 (count < crate::ir::MAX_RESUMABLE_TASKS).then_some(count + 1)
             })
             .ok()?;
         self.state.pending.fetch_add(1, Ordering::SeqCst);
-        Some(ResumeJob {
+        Some(Box::new(ResumeJob {
             captures,
             program,
             module,
             name,
-            pc: crate::ir::ResumePc::First,
-            next_target,
+            pc: crate::ir::ResumePc::FIRST,
+            targets,
             spills: std::array::from_fn(|_| None),
             id,
             cancel,
             ticket: FinishGuard(self.clone(), true),
             #[cfg(test)]
-            before_rearm: None,
-        })
+            after_step: None,
+        }))
     }
 
     pub(crate) fn parallelism(&self) -> usize {
@@ -478,23 +490,26 @@ mod resume_tests {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
-    // External test driver controls both target completions. It never joins
-    // through Wang, so this test cannot pass by starting a replacement worker.
-    fn check_epoch_two(cancel_phase: &str) {
+    // The harness owns all three terminal events and never calls a blocking
+    // Wang Join (which may grow the pool). A queued probe therefore proves that
+    // the *one* existing worker got back to the queue while the frame was dormant.
+    fn check_cancel_at(pc: usize, point: &str) {
         let scheduler = Scheduler::new(1, Arc::default());
         let program = build_sources(
             "main.wang",
             &[(
                 "main.wang".into(),
                 r#"
-            async fn worker(first: Task, second: Task, owner: Arc<int>) {
+            async fn worker(first: Task, second: Task, third: Task, owner: Arc<int>) {
                 let a = await first.Join();
-                let retained = owner.Clone();
+                let held1 = owner.Clone();
                 let b = await second.Join();
-                Panic("cancelled PC2 cannot execute");
+                let held2 = owner.Clone();
+                let c = await third.Join();
+                let consumed = held1.Get() + held2.Get();
             }
-            fn declare(first: Task, second: Task, owner: Arc<int>) {
-                Task.LaunchResumable(worker, first, second, owner);
+            fn declare(first: Task, second: Task, third: Task, owner: Arc<int>) {
+                Task.LaunchResumable(worker, first, second, third, owner);
             }
             fn main() {}
         "#
@@ -502,88 +517,86 @@ mod resume_tests {
             )],
         )
         .unwrap();
-        let (first, _) = create_task_state(None, None, scheduler.identity());
-        let (second, _) = create_task_state(None, None, scheduler.identity());
+        let ids: [i64; 3] =
+            std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);
         let (waiting, cancel) = create_task_state(None, None, scheduler.identity());
-        let first_slot = resume_target(
-            &task_object(first),
-            scheduler.identity(),
-            0,
-            Span::default(),
-        )
-        .unwrap();
-        let second_slot = resume_target(
-            &task_object(second),
-            scheduler.identity(),
-            0,
-            Span::default(),
-        )
-        .unwrap();
         let owner = Arc::new(Mutex::new(Shared::Int(11)));
-        let captures = [
-            Some(SendValue::from_value(&task_object(first)).unwrap()),
-            Some(SendValue::from_value(&task_object(second)).unwrap()),
-            Some(SendValue::Arc(owner.clone())),
-            None,
-        ];
+        let captures = std::array::from_fn(|i| {
+            if i < ids.len() {
+                Some(SendValue::from_value(&task_object(ids[i])).unwrap())
+            } else {
+                Some(SendValue::Arc(owner.clone()))
+            }
+        });
+        let targets = std::array::from_fn(|i| {
+            ids.get(i).map(|id| {
+                resume_target(&task_object(*id), scheduler.identity(), 0, Span::default()).unwrap()
+            })
+        });
+        let first = targets[0].as_ref().unwrap().clone();
         let mut frame = scheduler
             .prepare_resume(
                 program,
                 0,
                 "worker".into(),
                 captures,
-                Some(second_slot),
+                targets,
                 waiting,
                 cancel,
             )
             .unwrap();
         let (arrived, arrive) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        let gate = cancel_phase == "before-rearm";
-        if gate {
-            frame.before_rearm = Some((arrived.clone(), released));
-        } else {
-            // Queue this after phase one below. While this probe is running
-            // epoch two must be registered and no continuation can execute.
-            let scheduler = scheduler.clone();
-            let start = arrive;
-            register_resume(first_slot, waiting, frame);
-            task_finish(first);
-            scheduler.enqueue(Work::Probe(Box::new(move || {
-                arrived.send(()).unwrap();
-                released.recv_timeout(TIMEOUT).unwrap();
-            })));
-            start.recv_timeout(TIMEOUT).unwrap();
-            assert_eq!(probe_resume(second).0, 1);
-            assert_eq!(Arc::strong_count(&owner), 3);
-            assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
-            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
-            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
-            if cancel_phase == "ready" {
-                task_finish(second);
-            }
-            assert!(cancel_resume_probe(waiting));
-            release.send(()).unwrap();
-            assert_closed(&scheduler, waiting, &owner);
-            if cancel_phase == "dormant" {
-                assert_eq!(probe_resume(second).0, 0);
-                task_finish(second);
-            }
-            return;
+        let mut barrier = Some((arrived, released));
+        if point == "after-delivery" {
+            let (a, r) = barrier.take().unwrap();
+            frame.after_step = Some((pc + 1, a, r));
         }
-        register_resume(first_slot, waiting, frame);
-        task_finish(first);
-        arrive.recv_timeout(TIMEOUT).unwrap();
-        assert_eq!(probe_resume(second).0, 0);
-        assert_eq!(Arc::strong_count(&owner), 3);
-        assert!(cancel_resume_probe(waiting));
-        release.send(()).unwrap();
-        assert_closed(&scheduler, waiting, &owner);
-        assert_eq!(probe_resume(second).0, 0);
-        task_finish(second);
-    }
+        register_resume(first, waiting, frame);
 
-    fn assert_closed(scheduler: &Scheduler, waiting: i64, owner: &Arc<Mutex<Shared>>) {
+        let mut completed = [false; 3];
+        for i in 0..pc {
+            task_finish(ids[i]);
+            completed[i] = true;
+            let (sender, witness) = mpsc::channel();
+            scheduler.enqueue(Work::Probe(Box::new(move || sender.send(()).unwrap())));
+            witness.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!(probe_resume(ids[i + 1]).0, 1);
+        }
+        assert_eq!(probe_resume(ids[pc]).0, 1);
+        assert_eq!(Arc::strong_count(&owner), 2 + pc);
+        assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+
+        match point {
+            "dormant" => assert!(cancel_resume_probe(waiting)),
+            "ready" => {
+                let (a, r) = barrier.take().unwrap();
+                scheduler.enqueue(Work::Probe(Box::new(move || {
+                    a.send(()).unwrap();
+                    r.recv_timeout(TIMEOUT).unwrap();
+                })));
+                arrive.recv_timeout(TIMEOUT).unwrap();
+                task_finish(ids[pc]);
+                completed[pc] = true;
+                assert_eq!(probe_resume(ids[pc]).0, 0);
+                assert!(cancel_resume_probe(waiting));
+                release.send(()).unwrap();
+            }
+            "after-delivery" => {
+                task_finish(ids[pc]);
+                completed[pc] = true;
+                arrive.recv_timeout(TIMEOUT).unwrap();
+                assert_eq!(Arc::strong_count(&owner), 2 + (pc + 1).min(2));
+                if pc + 1 < ids.len() {
+                    assert_eq!(probe_resume(ids[pc + 1]).0, 0);
+                }
+                assert!(cancel_resume_probe(waiting));
+                release.send(()).unwrap();
+            }
+            _ => panic!("unknown cancellation probe"),
+        }
         let deadline = Instant::now() + TIMEOUT;
         while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
             assert!(Instant::now() < deadline, "pending ticket failed to drain");
@@ -592,13 +605,21 @@ mod resume_tests {
         assert_eq!(probe_resume(waiting), (0, true, false));
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
         assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
-        assert_eq!(Arc::strong_count(owner), 1);
+        assert_eq!(Arc::strong_count(&owner), 1);
+        for (i, id) in ids.into_iter().enumerate() {
+            assert_eq!(probe_resume(id).0, 0);
+            if !completed[i] {
+                task_finish(id);
+            }
+        }
     }
 
     #[test]
-    fn one_worker_serves_independent_work_at_second_await_and_cancellation_has_one_owner() {
-        for phase in ["before-rearm", "dormant", "ready"] {
-            check_epoch_two(phase);
+    fn one_worker_can_serve_independent_work_and_cancel_around_each_epoch() {
+        for pc in 0..3 {
+            for point in ["dormant", "ready", "after-delivery"] {
+                check_cancel_at(pc, point);
+            }
         }
     }
 }

@@ -1,14 +1,15 @@
 //! Checked shape of the bounded Task-join machine. Not a persisted frame ABI.
 use crate::{
     ast::{Expr, ExprId, ExprKind, Stmt},
-    checker::{CheckedProject, FnDef, Res},
+    checker::{settle_literal, CheckedProject, FnDef, Res},
     types::Type,
 };
 
 use super::{Call, CallTarget, Inputs};
 
 pub const RESUME_SLOTS: usize = 4;
-pub const RESUME_SPILLS: usize = 3;
+pub const RESUME_SPILLS: usize = 12;
+pub const MAX_RESUME_SITES: usize = 8;
 pub const MAX_RESUMABLE_TASKS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,15 +20,26 @@ pub enum ResumeSlot {
     RetainedArc,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum ResumePc {
-    First = 1,
-    Second = 2,
+/// A one-based machine position. Zero is reserved for terminal/no next PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ResumePc(u8);
+
+impl ResumePc {
+    pub const FIRST: Self = Self(1);
+    pub const fn number(self) -> usize {
+        self.0 as usize
+    }
+    fn from_index(index: usize) -> Option<Self> {
+        (index < MAX_RESUME_SITES).then(|| Self((index + 1) as u8))
+    }
+    pub fn next(self) -> Option<Self> {
+        Self::from_index(self.number())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeSite {
+    pub pc: ResumePc,
     pub await_id: ExprId,
     pub instruction: usize,
     pub task_slot: usize,
@@ -37,12 +49,13 @@ pub struct ResumeSite {
 pub struct Spill {
     pub binding: String,
     pub ty: Type,
+    /// A stage initializes its own slots before handing over its frame.
+    pub initialized_by: ResumePc,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContinuationPlan {
-    pub first: ResumeSite,
-    pub second: Option<ResumeSite>,
+    pub sites: Vec<ResumeSite>,
     pub slots: Vec<ResumeSlot>,
     pub spills: Vec<Spill>,
 }
@@ -60,116 +73,124 @@ fn integer(ty: &Type) -> bool {
 
 impl ContinuationPlan {
     pub fn site(&self, pc: ResumePc) -> Option<&ResumeSite> {
-        match pc {
-            ResumePc::First => Some(&self.first),
-            ResumePc::Second => self.second.as_ref(),
-        }
+        self.sites.get(pc.number() - 1)
+    }
+
+    pub fn successor(&self, pc: ResumePc) -> Option<&ResumeSite> {
+        self.site(pc.next()?)
+    }
+
+    /// Prior stage slots form an initialized prefix because local declarations
+    /// are sequential. This precise mask is verified before a native resume.
+    pub fn initialized_mask(&self, pc: ResumePc) -> i64 {
+        let count = self
+            .spills
+            .iter()
+            .take_while(|spill| spill.initialized_by < pc)
+            .count();
+        (1 << count) - 1
+    }
+
+    /// Two bits per site select an already validated launch capture.
+    pub fn packed_targets(&self) -> i64 {
+        self.sites.iter().fold(0, |bits, site| {
+            bits | (site.task_slot as i64) << (2 * (site.pc.number() - 1))
+        })
     }
 
     pub(crate) fn check(project: &CheckedProject, worker: &FnDef) -> Result<Self, String> {
         let body = worker.body.as_ref().ok_or("worker has no body")?;
-        let Some(Stmt::Let {
-            name,
-            mutable,
-            init,
-            ty: first_annotation,
-            ..
-        }) = body.stmts.first()
-        else {
-            return Err("first statement must bind a checked Task join await".into());
-        };
-        let first = Self::check_site(project, worker, init, 0)?;
-        let next = body
-            .stmts
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(i, stmt)| match stmt {
-                Stmt::Let {
-                    init,
-                    mutable: false,
-                    ty,
-                    ..
-                } if matches!(init.kind, ExprKind::Await(_)) => Some((i, init, ty)),
-                _ => None,
-            });
-        let mut spills = Vec::new();
-        let second = if let Some((i, init, second_annotation)) = next {
-            if *mutable || first_annotation.is_some() || second_annotation.is_some() {
-                return Err("two-await workers require inferred immutable await bindings".into());
-            }
-            let site = Self::check_site(project, worker, init, i)?;
-            if site.task_slot == first.task_slot {
-                return Err("two awaits require two captured Task parameters (the handles may be identical)".into());
-            }
-            let mut names = worker
-                .params
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<std::collections::BTreeSet<_>>();
-            if !names.insert(name.as_str()) {
-                return Err("continuation binding shadows a capture".into());
-            }
-            spills.push(Spill {
-                binding: name.clone(),
-                ty: Type::Bool,
-            });
-            let mut have_scalar = false;
-            let mut have_arc = false;
-            for statement in &body.stmts[1..i] {
-                match statement {
-                    Stmt::Expr(_) => {} // checked closed effects by scoped_failure
-                    Stmt::Let { name, mutable: false, ty: None, init, .. } => {
-                        if !names.insert(name.as_str()) {
-                            return Err("middle binding shadows a capture or local".into());
-                        }
-                        let ty = &project.types[init.id as usize];
-                        match Self::slot(ty) {
-                            Some(ResumeSlot::Scalar) if !have_scalar => have_scalar = true,
-                            Some(ResumeSlot::RetainedArc) if !have_arc => {
-                                let call = Call::lower(init, &project.resolutions[init.id as usize]);
-                                let cloned_capture = call.is_some_and(|call| {
-                                    matches!(call.target, CallTarget::BuiltinMethod { name: "Clone", receiver }
-                                        if matches!(&receiver.kind, ExprKind::Ident(receiver)
-                                            if worker.params.iter().any(|(param, param_ty)| param == receiver && param_ty == ty)))
-                                });
-                                if !cloned_capture {
-                                    return Err("an Arc spill must clone a retained Arc capture".into());
-                                }
-                                have_arc = true;
-                            }
-                            _ => return Err("between awaits only one immutable scalar and one integer Arc spill are allowed".into()),
-                        }
-                        spills.push(Spill { binding: name.clone(), ty: ty.clone() });
-                    }
-                    _ => return Err("between awaits only straight-line immutable bindings and checked expressions are allowed".into()),
-                }
-            }
-            Some(site)
-        } else {
-            None
-        };
-        let slots = worker
+        let slot_types = worker
             .params
             .iter()
             .map(|(_, ty)| {
                 Self::slot(ty).ok_or_else(|| format!("unsupported resumable capture type {ty}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let task_count = slots.iter().filter(|s| **s == ResumeSlot::Task).count();
-        if second.is_none() && task_count != 1 {
-            return Err("only the awaited Task itself may be captured".into());
-        }
-        if second.is_some() && task_count != 2 {
-            return Err("two-await workers capture only the two awaited Tasks".into());
-        }
-        if slots.len() > RESUME_SLOTS || spills.len() > RESUME_SPILLS {
+        if slot_types.len() > RESUME_SLOTS {
             return Err("resumable capture exceeds fixed slots".into());
         }
+        let mut sites = Vec::new();
+        for (i, statement) in body.stmts.iter().enumerate() {
+            let Stmt::Let { init, .. } = statement else {
+                continue;
+            };
+            if !matches!(init.kind, ExprKind::Await(_)) {
+                continue;
+            }
+            let pc = ResumePc::from_index(sites.len())
+                .ok_or("at most eight checked Task awaits are allowed")?;
+            sites.push(Self::check_site(project, worker, pc, init, i)?);
+        }
+        if sites.first().map(|site| site.instruction) != Some(0) {
+            return Err("first binding must be a checked Task join await".into());
+        }
+        let mut task_mask = 0;
+        for site in &sites {
+            task_mask |= 1 << site.task_slot;
+        }
+        if slot_types
+            .iter()
+            .enumerate()
+            .any(|(i, slot)| *slot == ResumeSlot::Task && task_mask & (1 << i) == 0)
+        {
+            return Err("only the awaited Task parameters may be captured".into());
+        }
+        let mut spills = Vec::new();
+        if sites.len() > 1 {
+            let mut names = worker
+                .params
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            for (i, site) in sites.iter().enumerate() {
+                let Stmt::Let {
+                    mutable: false,
+                    ty: None,
+                    ..
+                } = &body.stmts[site.instruction]
+                else {
+                    return Err(
+                        "sequential workers require inferred immutable await bindings".into(),
+                    );
+                };
+                let Some(next) = sites.get(i + 1) else {
+                    break;
+                };
+                for statement in &body.stmts[site.instruction..next.instruction] {
+                    match statement {
+                        Stmt::Expr(_) => {} // closed effects are checked in scoped_failure
+                        Stmt::Let { name, mutable: false, ty: None, init, .. } => {
+                            if !names.insert(name.as_str()) {
+                                return Err("await or middle binding shadows a capture or local".into());
+                            }
+                            let ty = settle_literal(project.types[init.id as usize].clone());
+                            match Self::slot(&ty) {
+                                Some(ResumeSlot::Scalar) => {}
+                                Some(ResumeSlot::RetainedArc) => {
+                                    let call = Call::lower(init, &project.resolutions[init.id as usize]);
+                                    let cloned_capture = call.is_some_and(|call| {
+                                        matches!(call.target, CallTarget::BuiltinMethod { name: "Clone", receiver }
+                                            if matches!(&receiver.kind, ExprKind::Ident(receiver)
+                                                if worker.params.iter().any(|(param, param_ty)| param == receiver && *param_ty == ty)))
+                                    });
+                                    if !cloned_capture { return Err("an Arc spill must clone a retained Arc capture".into()); }
+                                }
+                                _ => return Err("between awaits a spill must be a scalar or integer Arc".into()),
+                            }
+                            if spills.len() == RESUME_SPILLS {
+                                return Err("resumable continuation exceeds twelve spill slots".into());
+                            }
+                            spills.push(Spill { binding: name.clone(), ty, initialized_by: site.pc });
+                        }
+                        _ => return Err("between awaits only straight-line immutable bindings and checked expressions are allowed".into()),
+                    }
+                }
+            }
+        }
         Ok(Self {
-            first,
-            second,
-            slots,
+            sites,
+            slots: slot_types,
             spills,
         })
     }
@@ -177,13 +198,14 @@ impl ContinuationPlan {
     fn check_site(
         project: &CheckedProject,
         worker: &FnDef,
+        pc: ResumePc,
         init: &Expr,
         instruction: usize,
     ) -> Result<ResumeSite, String> {
-        let error = if instruction == 0 {
+        let error = if pc == ResumePc::FIRST {
             "first binding must be a checked Task join await"
         } else {
-            "second binding must be a checked Task join await"
+            "sequential binding must be a checked Task join await"
         };
         if project.types[init.id as usize] != Type::Bool {
             return Err(error.into());
@@ -203,6 +225,7 @@ impl ContinuationPlan {
             .position(|(param, ty)| param == name && *ty == Type::Task)
             .ok_or("awaited Task must be a captured parameter")?;
         Ok(ResumeSite {
+            pc,
             await_id: init.id,
             task_slot,
             instruction,

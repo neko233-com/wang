@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -126,7 +126,41 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
+            if ($spec -eq 'chain_workers') {
+                $state = [IO.Directory]::CreateDirectory("$work/$mode-chain-state").FullName
+                $proc = Launch $app $arguments $state
+                try {
+                    Read-Marker $proc 'baseline'
+                    $before = Get-Ids $proc
+                    $inventory = @()
+                    $gates = 'one', 'two', 'three'
+                    foreach ($pc in 1..3) {
+                        Read-Marker $proc "pc$pc dormant"
+                        $deadline = [Diagnostics.Stopwatch]::StartNew()
+                        do {
+                            $after = Get-Ids $proc
+                            $peReleased = $after.Count -eq ($before.Count - $pc + 1) -and
+                                !(Compare-Object $before $after | Where-Object SideIndicator -eq '=>')
+                            if ($mode -ne 'PE' -or $peReleased) { break }
+                            Start-Sleep -Milliseconds 1 # process inventory only
+                        } while ($deadline.Elapsed.TotalSeconds -lt 5)
+                        if ($mode -eq 'PE' -and !$peReleased) {
+                            throw "$mode PC $pc still owns an extra OS thread while its target is gated"
+                        }
+                        $inventory += $after.Count
+                        [IO.File]::WriteAllText("$state/resume-stage-$($gates[$pc - 1])", '')
+                    }
+                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    if ($got.Out -cne ("third released" + $lf) -or $got.Err.Length -ne 0) {
+                        throw "$mode unexpected third release: $($got.Out) / $($got.Err)"
+                    }
+                    "$mode OS threads while independently gated at PC1, PC2, PC3: $($inventory -join ', ')."
+                } finally { Stop-Child $proc }
+                continue
+            }
             $want = switch ($spec) {
+                'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }
+                'sequence_limit' { @{ Out = "0`n1`n2`n3`n4`n5`n6`n39`n"; Err = '' } }
                 'two_joins' { @{ Out = "21`n41`n21`n-41`n-21`n-1`n21`n41`ntwo-joins-clean`nmain-return`nsecond-drained`n"; Err = "wang: task panic: division by zero`nwang: task panic: division by zero`n" } }
                 'two_race' { @{ Out = "100 second deliveries`n"; Err = '' } }
                 'join' { @{ Out = "42`n5`n5`n3`n7`n13`nresumed-and-clean`n"; Err = "wang: task panic: resumable-target-failure`nwang: task panic: division by zero`n" } }

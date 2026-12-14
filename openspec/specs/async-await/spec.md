@@ -19,8 +19,9 @@
 | R7-typed-task-await | 类型化同步 Task Join | [implemented] |
 | R8-resumable-task-join | 显式启动的首个 Task Join 休眠续体 | [experimental: VM + Win64 MSVC] |
 | R9-bounded-second-task-join | 受限两次 Task Join 与固定保存槽 | [experimental: VM + Win64 MSVC] |
+| R10-sequential-task-joins | 参数化顺序 PC 与有界保存槽 | [experimental: VM + Win64 MSVC] |
 
-> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8/R9 仅实验性支持显式启动时的一到两个受限挂起点，不能跨版本热更。
+> 设计参照：C# ETTask 与 Rust Future；目标是无 GC、可对象池复用、零分配的异步模型。普通入口保持确定性同步求值；R8 至 R10 仅实验性支持显式启动时的受限顺序挂起点，不能跨版本热更。
 
 ---
 
@@ -75,7 +76,7 @@
 
 **R4-state-machine-scheduler 约束与验证依据**
 
-- 解释器与 Cranelift 对普通入口执行 `await.sync` 或 `await.task.join.sync`。R8/R9 可休眠一到两次，但任意挂起点、通用跨点局部值、专用调度器与池化仍是目标。
+- 解释器与 Cranelift 对普通入口执行 `await.sync` 或 `await.task.join.sync`。R10 可顺序休眠至多八次，但任意挂起点、通用跨点局部值、专用调度器与池化仍是目标。
 - 约束 1：状态机生成不得引入 tracing GC 依赖；存活状态 MUST 由 Future 句柄与调度器显式管理（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
 - 约束 2：调度模型（M:N 还是线程池）与 [`../coroutines/spec.md`](../coroutines/spec.md) R6 的调度器取舍一并定稿。
 - 约束 3：未来的状态机在 AOT 与解释器上 MUST 保持局部变量语义一致，按[差分验收](../parity/spec.md)验证。
@@ -113,7 +114,7 @@ VM and Cranelift MUST consume the same checked Task join operand when prefix awa
 
 ### Requirement: R8-resumable-task-join — Experimental bounded continuation
 
-`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding. R9 permits one more top-level suspension in the same bounded mode. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
+`Task.LaunchResumable` SHALL accept a named nongeneric async Wang worker returning void, with a checked Task join in its first local binding. R9/R10 extend the same bounded mode to other sequential top-level suspensions. Its frame SHALL have at most four proven slots (including only the awaited Task); scalar and approved handle captures SHALL be validated and owned before registration. The experimental launch itself SHALL be unlinked, unlike `Task.LaunchScoped`.
 
 #### Scenario: Ready result is injected into the checked continuation
 
@@ -146,5 +147,18 @@ The same experimental launch SHALL execute at most two checked awaits with disti
 
 #### Scenario: Extra control and live state is unproved
 
-- **WHEN** an async worker would require a third await, non-straight-line middle control, a borrowed or owned unsupported spill, or an unvalidated Task operand
+- **WHEN** an async worker would require non-straight-line middle control, a borrowed or owned unsupported spill, or an unvalidated Task operand
 - **THEN** ordinary checking SHALL reject the use explicitly without blocking fallback
+### Requirement: R10-sequential-task-joins — Parameterized bounded resume plan
+
+The existing experimental launch SHALL use one frame and exit ticket with up to eight checked sequential awaits, four guarded captures and twelve initialized spills. Both consumers SHALL validate PC, target selection, result delivery and initialization before executing a phase. Only an immediate successor PC may rearm an active frame.
+
+#### Scenario: At least three independently gated targets
+
+- **WHEN** a worker progresses through three independently pending Task targets
+- **THEN** each waiting phase SHALL release the worker, resume only from its own checked instruction, and not replay completed prior phases
+
+#### Scenario: Bounds and terminal ownership
+
+- **WHEN** typing requires a ninth site or thirteenth spill, or runtime delivery does not match the checked phase
+- **THEN** the use SHALL be rejected without blocking fallback. The single ticket may end only after unwinding the current phase and releasing initialized frame ownership.

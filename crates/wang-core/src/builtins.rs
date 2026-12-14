@@ -397,7 +397,7 @@ pub(crate) fn task_finish(id: i64) {
 struct ResumeRegistration {
     id: i64,
     target: std::sync::Weak<TaskSlot>,
-    frame: Mutex<Option<crate::scheduler::ResumeJob>>,
+    frame: Mutex<Option<Box<crate::scheduler::ResumeJob>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -443,7 +443,7 @@ pub(crate) fn resume_target(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: crate::scheduler::ResumeJob) {
+pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::scheduler::ResumeJob>) {
     let registration = Arc::new(ResumeRegistration {
         id,
         target: Arc::downgrade(&target),

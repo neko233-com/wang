@@ -12,8 +12,7 @@ pub(crate) struct Root {
     pub module: usize,
     pub span: Span,
     pub target: String,
-    pub resume_await: Option<crate::ast::ExprId>,
-    pub second_await: Option<crate::ast::ExprId>,
+    pub resume_sites: Vec<crate::ast::ExprId>,
 }
 
 pub(crate) fn check(
@@ -27,8 +26,7 @@ pub(crate) fn check(
         let mut scan = Scan {
             project,
             todo: vec![root.target.clone()],
-            resume_await: root.resume_await,
-            second_await: root.second_await,
+            resume_sites: &root.resume_sites,
         };
         let mut visited = BTreeSet::new();
         while let Some(key) = scan.todo.pop() {
@@ -43,9 +41,9 @@ pub(crate) fn check(
                 diagnostics.push(Diagnostic::error_code(
                     Some(project.modules[root.module].source.clone()),
                     root.span,
-                    if root.resume_await.is_some() { "E_TASK_RESUME_UNPROVEN" } else { "E_TASK_FAILURE_UNPROVEN" },
+                    if !root.resume_sites.is_empty() { "E_TASK_RESUME_UNPROVEN" } else { "E_TASK_FAILURE_UNPROVEN" },
                     format!("`{}` cannot prove a closed Panic return path through `{key}`: {why}",
-                        if root.resume_await.is_some() { "Task.LaunchResumable" } else { "Task.LaunchFallible" }),
+                        if !root.resume_sites.is_empty() { "Task.LaunchResumable" } else { "Task.LaunchFallible" }),
                 ));
                 break;
             }
@@ -62,8 +60,7 @@ pub(crate) fn check(
 struct Scan<'a> {
     project: &'a CheckedProject,
     todo: Vec<String>,
-    resume_await: Option<crate::ast::ExprId>,
-    second_await: Option<crate::ast::ExprId>,
+    resume_sites: &'a [crate::ast::ExprId],
 }
 
 fn own(ty: &Type) -> bool {
@@ -76,7 +73,7 @@ fn own(ty: &Type) -> bool {
 impl Scan<'_> {
     fn function(&mut self, f: &FnDef, entry: bool) -> Result<(), String> {
         if f.is_extern
-            || (f.is_async && !(entry && self.resume_await.is_some()))
+            || (f.is_async && !(entry && !self.resume_sites.is_empty()))
             || !f.type_params.is_empty()
             || own(&f.ret)
             || f.params
@@ -95,7 +92,7 @@ impl Scan<'_> {
         // The legacy failure closure covers executable synchronous paths.
         // Resumption separately proves its entire source-shaped body and
         // approved await locations, even after an unconditional transfer.
-        let instructions = if self.resume_await.is_some() {
+        let instructions = if !self.resume_sites.is_empty() {
             &block.instructions
         } else {
             block.executable_prefix()
@@ -147,7 +144,7 @@ impl Scan<'_> {
         // Store operands are the evaluated expressions, not the write itself.
         // A static global destination has no locator operand, and plain index
         // writes expose only their base and index, so check the place directly.
-        if self.resume_await.is_some()
+        if !self.resume_sites.is_empty()
             && matches!(store.destination(), Place::Global { .. } | Place::Index { .. })
         {
             return Err("globals and unguarded aggregate operations are outside the resumable tail".into());
@@ -159,12 +156,12 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &Expr, local: bool) -> Result<(), String> {
-        if self.resume_await == Some(e.id) || self.second_await == Some(e.id) {
+        if self.resume_sites.contains(&e.id) {
             return Ok(()); // checked Task join is supplied by the scheduler, never called
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
-        if self.resume_await.is_some() && (
+        if !self.resume_sites.is_empty() && (
             matches!(res, Res::Global { .. } | Res::StructCtor { .. })
                 || matches!(e.kind, ExprKind::BytesLit(_) | ExprKind::Index { .. } | ExprKind::Array(..) | ExprKind::StructLit { .. })
                 || matches!(ty, Type::Arc(_)) && crate::ir::ContinuationPlan::slot(ty).is_none()
@@ -186,7 +183,7 @@ impl Scan<'_> {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
                         let target = self.project.functions.get(&key).ok_or("unresolved helper")?;
-                                                if target.is_async || (self.resume_await.is_some()
+                        if target.is_async || (!self.resume_sites.is_empty()
                             && (!target.take_params.is_empty() || !target.mutable_params.is_empty()))
                         {
                             return Err("async, take or var-parameter helper is outside this closed return graph".into());
@@ -196,10 +193,10 @@ impl Scan<'_> {
                         }
                         self.todo.push(key);
                     }
-                    CallTarget::Simd(_) if self.resume_await.is_none() => {}
+                    CallTarget::Simd(_) if self.resume_sites.is_empty() => {}
                     CallTarget::Builtin("Task.LaunchFallible" | "Assert" | "AssertEq" | "AssertNe"
                         | "Time.SleepMs" | "Channel.Create" | "Channel.Buffered" | "Channel.Select" | "Channel.Unlimited")
-                        if self.resume_await.is_some() =>
+                        if !self.resume_sites.is_empty() =>
                     {
                         return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
                     }
@@ -219,7 +216,7 @@ impl Scan<'_> {
                         | "Channel.Select" | "Channel.Unlimited" | "Time.NowMs" | "Time.SleepMs") => {}
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {
-                        Type::Task | Type::Channel(_) if self.resume_await.is_none() => true,
+                        Type::Task | Type::Channel(_) if self.resume_sites.is_empty() => true,
                         Type::Task => matches!(name, "IsDone" | "IsCompleted" | "IsCancelled" | "IsFailed"),
                         Type::Channel(_) => name == "TrySend",
                         Type::Arc(_) => matches!(name, "Get" | "StrongCount") || (name == "Clone" && local),

@@ -539,8 +539,7 @@ pub fn check(
         let worker = &project.functions[&root.target];
         match crate::ir::ContinuationPlan::check(&project, worker) {
             Ok(plan) => {
-                root.resume_await = Some(plan.first.await_id);
-                root.second_await = plan.second.as_ref().map(|site| site.await_id);
+                root.resume_sites = plan.sites.iter().map(|site| site.await_id).collect();
                 project.resumable_tasks.insert(root.target.clone(), plan);
                 failure_roots.push(root);
             }
@@ -3863,7 +3862,7 @@ impl Checker {
                             }
                         }
                         self.resume_roots.push(crate::scoped_failure::Root {
-                            module, span, target: worker.key, resume_await: None, second_await: None,
+                            module, span, target: worker.key, resume_sites: Vec::new(),
                         });
                     } else {
                         self.error_code(module, target.span, issue,
@@ -3890,7 +3889,7 @@ impl Checker {
                         self.check_call_args(&function, workers, span);
                         if name == "Task.LaunchFallible" {
                             self.failure_roots.push(crate::scoped_failure::Root {
-                                module, span, target: function.key, resume_await: None, second_await: None,
+                                module, span, target: function.key, resume_sites: Vec::new(),
                             });
                         }
                     } else {
@@ -4458,7 +4457,7 @@ fn castable(from: &Type, to: &Type) -> bool {
     )
 }
 
-fn settle_literal(ty: Type) -> Type {
+pub(crate) fn settle_literal(ty: Type) -> Type {
     match ty {
         Type::LitInt(v) => {
             if v >= i32::MIN as i64 && v <= i32::MAX as i64 {

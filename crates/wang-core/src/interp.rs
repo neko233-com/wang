@@ -335,14 +335,13 @@ impl<H: Host> Vm<H> {
         &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
         spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
-    ) -> Result<bool, Vec<Diagnostic>> {
-        use crate::ir::ResumePc;
+    ) -> Result<Option<(crate::ir::ResumePc, usize)>, Vec<Diagnostic>> {
         let project = self.project.clone().expect("resumed project");
-        let result: Result<bool, RuntimeError> = (|| {
+        let result = (|| -> Result<_, RuntimeError> {
             let key = format!("m{module}::{name}");
             let worker = project.functions.get(&key).ok_or_else(|| RuntimeError::new(module, Span::default(), "missing resumable worker"))?;
             let plan = project.continuation(&key).expect("checked continuation");
-            let site = plan.site(pc).expect("checked resume PC");
+            let site = plan.site(pc).ok_or_else(|| RuntimeError::new(module, worker.span, "invalid checked resume PC"))?;
             let body = executable_body(&project, worker)
                 .map_err(|e| RuntimeError::new(module, e.span, e.to_string()))?
                 .ok_or_else(|| RuntimeError::new(module, worker.span, "missing resumable worker body"))?;
@@ -351,27 +350,37 @@ impl<H: Host> Vm<H> {
             for ((name, _), value) in worker.params.iter().zip(captures) {
                 local.insert(name.clone(), value.clone().expect("initialized capture").into_value());
             }
-            if pc == ResumePc::Second {
-                for (spill, value) in plan.spills.iter().zip(spills.iter()) {
-                    local.insert(spill.binding.clone(), value.clone().expect("initialized spill").into_value());
+            let mut present = 0;
+            for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
+                if let Some(value) = value {
+                    present |= 1 << i;
+                    if spill.initialized_by < pc {
+                        local.insert(spill.binding.clone(), value.clone().into_value());
+                    }
                 }
             }
+            if present != plan.initialized_mask(pc) {
+                return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
+            }
             self.ready_await = Some((site.await_id, result));
-            let suspend = pc == ResumePc::First && plan.second.is_some();
-            let end = if suspend { plan.second.as_ref().unwrap().instruction } else { body.instructions.len() };
+            let successor = plan.successor(pc);
+            let end = successor.map_or(body.instructions.len(), |next| next.instruction);
             for instruction in &body.instructions[site.instruction..end] {
                 self.check_cancelled(module, instruction.span)?;
                 if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
-            if suspend {
+            if let Some(next) = successor {
                 for (slot, spill) in spills.iter_mut().zip(&plan.spills) {
-                    *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
-                        .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
+                    if spill.initialized_by == pc {
+                        *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
+                            .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
+                    }
                 }
+                return Ok(Some((next.pc, next.task_slot)));
             }
-            Ok(suspend)
+            Ok(None)
         })();
         self.ready_await = None;
         result.map_err(|mut e| {
@@ -1226,15 +1235,11 @@ impl<H: Host> Vm<H> {
             // A valid awaited task must already belong to this VM's scheduler.
             // In particular, preparing a frame never implicitly creates a pool.
             let scheduler = self.scheduler.as_ref().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?;
-            let mut awaited = None;
-            let mut second = None;
+            let mut targets = std::array::from_fn(|_| None);
             let mut slots = std::array::from_fn(|_| None);
             for (index, arg) in args.enumerate() {
-                if index == plan.first.task_slot {
-                    awaited = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
-                }
-                if plan.second.as_ref().is_some_and(|site| site.task_slot == index) {
-                    second = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
+                if plan.slots[index] == crate::ir::ResumeSlot::Task {
+                    targets[index] = Some(crate::builtins::resume_target(&arg, scheduler.identity(), module, span)?);
                 }
                 let captured = SendValue::from_value(&arg)
                     .map_err(|message| RuntimeError::new(module, span, message))?;
@@ -1251,9 +1256,9 @@ impl<H: Host> Vm<H> {
                 }
                 slots[index] = Some(captured);
             }
-            let awaited = awaited.ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
+            let awaited = targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
             let (id, cancel) = crate::builtins::create_task_state(None, None, scheduler.identity());
-            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, second, id, cancel) {
+            if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
                 crate::builtins::register_resume(awaited, id, frame);
             } else {
                 crate::builtins::task_mark_failed(id);

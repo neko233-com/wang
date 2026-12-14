@@ -1,0 +1,117 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn sign(ok: bool, value: int) -> int {
+    if ok { return value; }
+    return -value;
+}
+
+async fn chain(first: Task, second: Task, third: Task, out: Channel<int>) {
+    let a = await first.Join();
+    let x = sign(a, 1);
+    out.TrySend(x);
+    let b = await Task.Join(second);
+    let y = sign(b, 2);
+    out.TrySend(y);
+    let c = await third.Await();
+    out.TrySend(x + y + sign(c, 4));
+}
+
+fn drive(cancel_pc: int) {
+    let ready: Channel<int> = Channel.Create(3);
+    let out: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    AssertEq(ready.Receive(), 1);
+    AssertEq(ready.Receive(), 1);
+    AssertEq(ready.Receive(), 1);
+    let worker = Task.LaunchResumable(chain, a, b, c, out);
+    Assert(!worker.IsDone());
+    if cancel_pc > 1 {
+        ga.Send(1);
+        AssertEq(out.Receive(), 1);
+        Assert(!worker.IsDone());
+    }
+    if cancel_pc > 2 {
+        Assert(b.Cancel());
+        Assert(!b.Join());
+        AssertEq(out.Receive(), -2);
+        Assert(!worker.IsDone());
+    }
+    if cancel_pc == 4 {
+        gc.Send(1);
+        AssertEq(out.Receive(), 3);
+        Assert(worker.Join());
+        Assert(worker.IsCompleted());
+        Assert(!worker.Cancel());
+        Io.Println("three resumed once");
+    } else {
+        Assert(worker.Cancel());
+        Assert(!worker.Join());
+        Assert(worker.IsCancelled());
+        Assert(!worker.IsFailed());
+        if cancel_pc == 1 { ga.Send(1); }
+        if cancel_pc <= 2 { gb.Send(1); }
+        gc.Send(1);
+    }
+    Assert(a.Join());
+    Assert(c.Join());
+    if cancel_pc <= 2 { Assert(b.Join()); }
+    AssertEq(out.Len(), 0);
+}
+
+fn empty() {}
+
+fn divide(divisor: int) -> int {
+    return 23 / divisor;
+}
+
+fn never() -> int {
+    Io.Println("unexpected next operand");
+    return 0;
+}
+
+fn consume(x: int, y: int) {
+    Io.Println("unexpected consumer");
+}
+
+async fn spill_failure(first: Task, next: Task, owner: Arc<int>, before_third: bool) {
+    let a = await first.Join();
+    let held1 = owner.Clone();
+    let b = await next.Join();
+    let held2 = owner.Clone();
+    let saved = divide(asNumber(!before_third));
+    let c = await first.Join();
+    consume(divide(saved + held1.Get() + held2.Get() - 169), never());
+}
+
+fn asNumber(value: bool) -> int {
+    if value { return 1; }
+    return 0;
+}
+
+fn main() {
+    for pc in 1..4 {
+        drive(pc);
+    }
+    drive(4);
+    let owner = Arc.New(73);
+    let before = owner.StrongCount();
+    let ready = Task.Launch(empty);
+    Assert(ready.Join());
+    let partial = Task.LaunchResumable(spill_failure, ready, ready, owner, true);
+    Assert(!partial.Join());
+    Assert(partial.IsFailed());
+    AssertEq(owner.StrongCount(), before);
+    let after = Task.LaunchResumable(spill_failure, ready, ready, owner, false);
+    Assert(!after.Join());
+    Assert(after.IsFailed());
+    AssertEq(owner.StrongCount(), before);
+    Io.Println("all spill epochs clean");
+}

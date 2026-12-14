@@ -1,0 +1,33 @@
+fn empty() {}
+
+async fn maximum(target: Task) {
+    let a0 = await target.Join();
+    let s0 = 3;
+    let s1 = 5;
+    Io.Println(0);
+    let a1 = await target.Join();
+    let s2 = 7;
+    Io.Println(1);
+    let a2 = await target.Join();
+    let s3 = 11;
+    Io.Println(2);
+    let a3 = await target.Join();
+    let s4 = 13;
+    Io.Println(3);
+    let a4 = await target.Join();
+    Io.Println(4);
+    let a5 = await target.Join();
+    Io.Println(5);
+    let a6 = await target.Join();
+    Io.Println(6);
+    let a7 = await target.Join();
+    if a0 && a1 && a2 && a3 && a4 && a5 && a6 && a7 {
+        Io.Println(s0 + s1 + s2 + s3 + s4);
+    }
+}
+
+fn main() {
+    let upstream = Task.Launch(empty);
+    Assert(upstream.Join());
+    Task.LaunchResumable(maximum, upstream);
+}

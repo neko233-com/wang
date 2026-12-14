@@ -132,7 +132,7 @@ fn unproven_continuations_fail_in_ordinary_check() {
         ("fn worker(t: Task) {}", "t", "named non-generic async Wang worker"),
         ("async fn worker(t: Task) { let x = true; let y = await t.Join(); }", "t", "first binding"),
         ("class C { fn Join() -> bool { return true; } } async fn worker(t: Task) { let x = await new C {}.Join(); }", "t", "first binding"),
-        ("async fn worker(t: Task) { let a = await t.Join(); let b = await t.Join(); }", "t", "two captured Task parameters"),
+        ("async fn worker(t: Task) { let a = await t.Join(); if a { let b = await t.Join(); } }", "t", "await is outside"),
         ("async fn worker(t: Task) { let a = await t.Join(); } fn indirect(t: Task) -> Task { return t; }", "indirect(t)", "unsupported resumable capture"),
         ("async fn worker(t: Task, alias: Task) { let a = await t.Join(); }", "t, t", "only the awaited Task"),
         ("async fn worker(t: Task, items: [int]) { let a = await t.Join(); }", "t, [1]", "unsupported resumable capture"),
@@ -179,16 +179,13 @@ fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
             "only the awaited Task",
         ),
         (
-            "let a = await first.Join(); let b = await second.Join(); let c = await first.Join();",
+            "let a = await first.Join(); let b = await second.Join(); if b { let c = await first.Join(); }",
             "await is outside",
         ),
-        (
-            "let a = await first.Join(); let x = 1; let y = 2; let b = await second.Join();",
-            "one immutable scalar",
-        ),
+
         (
             "let a = await first.Join(); let values = [1]; let b = await second.Join();",
-            "one immutable scalar",
+            "spill must be a scalar",
         ),
         (
             "let a = await first.Join(); let owned = Arc.New(4); let b = await second.Join();",
@@ -266,6 +263,60 @@ fn second_pc_rejects_unproven_spill_and_control_flow_at_check_time() {
         stderr.contains("E_VAR") || stderr.contains("E_TASK_RESUME_UNPROVEN"),
         "{stderr}"
     );
+}
+
+#[test]
+fn sequential_joins_at_three_distinct_targets_and_eight_pcs() {
+    verify_case(
+        include_str!("support/resumable_task_chain.wang"),
+        b"three resumed once\nall spill epochs clean\n",
+        b"wang: task panic: division by zero\nwang: task panic: division by zero\n",
+    );
+    verify_case(
+        include_str!("support/resumable_task_sequence_limit.wang"),
+        b"0\n1\n2\n3\n4\n5\n6\n39\n",
+        b"",
+    );
+}
+
+#[test]
+fn ninth_site_and_thirteenth_spill_are_rejected_without_blocking_fallback() {
+    let dir = Scratch::new();
+    let sites = (0..9)
+        .map(|n| format!("let a{n} = await task.Join();"))
+        .collect::<String>();
+    let scalars = (0..12)
+        .map(|n| format!("let s{n} = {n};"))
+        .collect::<String>();
+    let spills = format!("let first = await task.Join(); {scalars} let last = await task.Join();");
+    for (body, reason) in [(sites, "at most eight"), (spills, "twelve spill slots")] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(
+                r#"
+            fn done() {{}}
+            async fn worker(task: Task) {{ {body} }}
+            fn main() {{
+                let t = Task.Launch(done);
+                Task.LaunchResumable(worker, t);
+            }}
+        "#
+            ),
+        )
+        .unwrap();
+        let rejected = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        let doc: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(
+            doc["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "E_TASK_RESUME_UNPROVEN"
+                    && d["message"].as_str().is_some_and(|m| m.contains(reason))),
+            "{doc}"
+        );
+    }
 }
 
 #[test]
