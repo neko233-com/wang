@@ -102,7 +102,7 @@ let shader = r"vec3 p = position;";
 
 ## 3. 关键字表
 
-下表为 `lexer.rs` 全量词法关键字，共 **24** 个。`self` **不是**关键字，它是方法体内隐式绑定的名字。
+下表为 `lexer.rs` 的全部 **29** 个区分大小写的保留拼写。`val` 与 `let` 共用一个 token。
 
 | 关键字 | 语义 | 状态 |
 |---|---|---|
@@ -112,6 +112,8 @@ let shader = r"vec3 p = position;";
 | `await` | 异步求值表达式前缀，仅在 async 上下文合法 | `[implemented]`，见 §13 |
 | `struct` | 声明按值复制、字段只读的小型数值结构，见 §5.3 | `[partial]` |
 | `class` | 声明引用类型，可定义字段与方法 | `[implemented]` |
+| `interface` | 声明接口，见 §5.3.1 | `[implemented]` |
+| `implements` | 声明类实现接口，见 §5.3.1 | `[implemented]` |
 | `extern` | 声明外部函数（无函数体，以 `;` 结束） | `[implemented]` |
 | `pub` | 标记顶层项跨模块可见 | `[implemented]` |
 | `let` | 声明不可变绑定 | `[implemented]` |
@@ -131,10 +133,10 @@ let shader = r"vec3 p = position;";
 | `new` | 构造结构体实例 | `[implemented]` |
 | `as` | 类型转换关键字（见 §7.6） | `[implemented]` |
 | `import` | 导入文件 / 包 | `[implemented]` |
-| `wang` | 协程启动关键字，固定组合为 `wang func fn(args);` | `[implemented]`（基础，见 §12） |
+| `wang` | 启动协程；`func` 是可选的上下文标记 | `[implemented]`（基础，见 §12） |
 | `readonly` | 只读字段修饰符（见 §5.4） | `[implemented]` |
 
-**非保留字**：`match`（仅在 §7.7 的上下文中识别）、`impl`、`trait`、`switch`、`nil`、`null`、`self`。
+**非保留字**：`go`、`func`、`match`、`impl`、`trait`、`switch`、`nil`、`null` 与 `self`。`func` 和 `match` 只在对应语法上下文发挥作用；`self` 是方法体内隐式绑定的名字。
 
 ## 4. 类型系统
 
@@ -156,7 +158,7 @@ let shader = r"vec3 p = position;";
 | `json` | 动态 JSON 值（见 [`./stdlib.md`](./stdlib.md)） |
 | `any` | 动态类型：可装箱值可隐式装入，取出必须显式 `as` 下转 |
 
-类型名只有表中列出的全称。`i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 等短名不解析，检查期报 `unknown type` 并提示对应全称（如 `i64` → `int64`）。`build-bin`、解释器与 AOT 使用同一套类型解析。
+数值内建类型不提供 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` 等短名别名。这些拼写仍是普通标识符，在未绑定的类型位置报 `unknown type` 并提示规范名称（如 `i64` → `int64`）。源码运行和原生构建使用同一套类型解析。
 
 ### 4.2 复合类型
 
@@ -946,7 +948,7 @@ fn main() {
 > 状态：`[implemented]`（基础；截至 2026-12-07 构建实测）。
 > 探测命令：`target\debug\wang.exe run examples\coroutine.wang`；最小探针 `wang func worker("hi");` 实测输出 `coro hi`，主流程继续执行。
 
-语法：`wang func 函数名(实参...);`，在一个独立执行流里启动自由函数调用。`func` 是固定标记，`wang` 是唯一协程关键字；不存在 `go` 关键字。
+语法：`wang 函数名(实参...);` 或 `wang func 函数名(实参...);`，在独立执行流中启动自由函数。`func` 是可选的上下文标记；`wang func(实参...);` 调用名为 `func` 的函数。`go` 是普通标识符，不能用 `go work();` 启动协程。
 
 ```wang
 fn worker(msg: string) {

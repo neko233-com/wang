@@ -48,7 +48,7 @@
 
 - 依据：检查器生成 `await.sync`，VM 与 Cranelift 消费同一单操作数指令，均不创建任务。
 - 约束 1（强制）：v0.1 的同步 `await` MUST NOT 被描述为异步或并发原语；`await` 在此阶段不产生独立执行流。
-- 约束 2：并发 MUST 仍通过 [`../coroutines/spec.md`](../coroutines/spec.md) 的 `go` 表达；不得用 `await` 替代 `go`。
+- 约束 2：需要新执行流时使用 [`../coroutines/spec.md`](../coroutines/spec.md) 的 `wang` 语句或受支持的 Task 启动接口；普通 `await` 不启动执行流。
 - 约束 3：求值结果与直接调用被 await 的函数一致；嵌套 `await` 逐层同步返回，无挂起点。
 
 #### Scenario: R2-sync-eval 场景

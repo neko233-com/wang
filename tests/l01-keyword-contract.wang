@@ -1,0 +1,31 @@
+fn go(value: int32) -> int32 {
+    return value + 1;
+}
+
+async fn double(value: int32) -> int32 {
+    return value * 2;
+}
+
+fn worker(output: Channel<int32>, value: int32) {
+    output.Send(value);
+}
+
+fn func(output: Channel<int32>, value: int32) {
+    output.Send(value);
+}
+
+async fn main() {
+    val i32: int32 = await double(go(20));
+    let output: Channel<int32> = Channel.Create(1);
+    wang worker(output, i32);
+    Io.Println(output.Receive());
+    wang func worker(output, 43);
+    Io.Println(output.Receive());
+    wang func(output, 44);
+    Io.Println(output.Receive());
+
+    let f64: int32 = 10;
+    let match = 2;
+    let nil = 3;
+    Io.Println(f64 + match + nil);
+}

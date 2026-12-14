@@ -12,11 +12,11 @@
 |---|---|---|
 | R1-file | 源文件与编码 | [implemented] |
 | R2-lex-comments | 注释 | [implemented] |
-| R3-lex-keywords | 关键字集合 | [implemented]（`go` 仅词法） |
+| R3-lex-keywords | 29 个保留拼写；`go` 不是关键字 | [implemented] |
 | R4-lex-strings | 字符串、插值、raw string | [implemented] |
 | R5-lex-numbers | 数字字面量 | [implemented] |
 | R6-decl-items | 顶层项 | [implemented] |
-| R6a-type-names | Go 风格类型名与短名兼容 | [implemented] |
+| R6a-type-names | 数值内建类型全称，不兼容短名 | [implemented] |
 | R7-decl-class | class/struct 与成员 | [implemented] / 方法 [partial] |
 | R8-decl-global | 全局 `let` / `var` / `hot var` | [implemented] |
 | R9-decl-annot | 注解位置 | [implemented] |
@@ -25,7 +25,7 @@
 | R12-import | 模块导入 | [implemented] |
 | R13-entry | `fn main` 与退出码 | [implemented] |
 | R14-diagnostics | 诊断格式 | [implemented] |
-| R15-coroutine-stmt | `go` 语句 | [planned] |
+| R15-coroutine-stmt | `wang` 语句（可选 `func` 标记） | [implemented]（基础） |
 | R16-val-alias | `val` 作为 `let` 的关键字别名（不可变绑定） | [implemented] |
 
 ---
@@ -56,7 +56,7 @@ Wang 源文件 MUST 使用扩展名 `.wang`，内容 MUST 为 UTF-8 文本，单
 
 ### Requirement: R3-lex-keywords — 关键字集合 [implemented]
 
-词法分析器 MUST 识别且仅识别以下关键字：
+词法分析器 MUST 区分大小写，且只保留下列 29 个拼写：
 
 ```
 as async await break class continue else enum extern false fn for hot if
@@ -64,14 +64,16 @@ implements import in interface let new pub readonly return struct true val var w
 ```
 
 - 依据：`crates/wang-core/src/lexer.rs`（`TokenKind` 映射与 `TokenKind::describe`）
-- 约束：`wang` 是协程关键字，固定语法 `wang func fn(args);`；`func` 是上下文标记而非关键字；`go` MUST NOT 作为关键字。`self` MUST NOT 作为关键字，它是方法体内的隐式绑定名。
-- 约束：`match` / `nil` MUST NOT 被当作关键字；它们当前是普通标识符。
+- `val` 与 `let` 共用一个 token，均为不可变绑定。`async` 与 `await` 是两个独立 token；`await` 只在 async 上下文合法。
+- `func` 与 `match` 仅由语法在特定位置识别；`go`、`self`、`nil`、`null` 都保持标识符。`self` 是方法内的隐式绑定。
 
 #### Scenario: R3-lex-keywords 场景
 - **WHEN** 解析顶层的 `hot var` 或 `enum`
 - **THEN** 分别识别为热更全局声明或枚举声明，而非变量名。
-- **WHEN** 解析 `let async = 1;`
-- **THEN** 拒绝将关键字当作变量名。
+- **WHEN** 解析 `let async = 1;` 或用任何其他保留拼写作局部变量名
+- **THEN** 在该词的位置报预期变量名；相似大小写、前缀与后缀不视为同一词。
+- **WHEN** 在普通函数中使用 `await` 表达式
+- **THEN** 检查时拒绝并指出需要 `async fn`。
 
 ### Requirement: Nominal integer enum constants
 The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
@@ -113,7 +115,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 ### Requirement: R6-decl-items — 顶层项 [implemented]
 
-模块 MUST 允许且仅允许四类顶层项：`Fn`、`Struct`（含 `class` 写法）、`Global`、`Import`；其它 token 出现在顶层 MUST 报 `` expected an item (`fn`, `struct`, `import`, `let`, `var`, `extern`), found ... ``。
+模块 MUST 区分六类顶层项：函数（含 `async fn`、`extern` 声明）、值结构／类、枚举、接口、全局及导入。其它顶层 token MUST 报以 `expected an item` 开头的错误并给出实际 token。
 
 - 依据：`crates/wang-core/src/parser.rs`（`parse_item`）、`ast.rs`（`Item`）
 - 约束：`pub` MUST 可出现在注解之前或之后，两种顺序等价。
@@ -124,7 +126,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 ### Requirement: R6a-type-names — Go 风格类型名 [implemented]
 
-类型名 MUST 只接受 Go 风格全称：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`。`int` / `uint` / `float` MUST 分别映射到 64 位有符号、64 位无符号、64 位浮点；`byte` MUST 映射到 `uint8`；`rune` MUST 映射到 `int32`。
+数值内建类型 MUST 使用规范拼写：`int`、`int8`、`int16`、`int32`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`。`int` / `uint` / `float` MUST 分别映射到 64 位有符号、64 位无符号、64 位浮点；`byte` MUST 映射到 `uint8`；`rune` MUST 映射到 `int32`。
 
 #### Scenario: R6a-type-names 场景
 - **Given** `let count: int = 42;` 与 `let small: byte = 255;`，**When** 运行并输出，**Then** 分别得到 `42` 与 `255`。
@@ -133,7 +135,7 @@ MUST 支持十进制整数、带小数点的浮点、指数形式；`..` MUST �
 
 **R6a-type-names 约束与验证依据**
 
-短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；检查期 MUST 报 `unknown type`，诊断里给出对应全称（如 `i64` → `int64`）。语言不保留短名兼容别名。
+短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 是内建类型别名。词法仍将它们视为标识符。在未绑定的类型位置，检查器 MUST 报 `unknown type` 并提示规范拼写。
 
 - 依据：`crates/wang-core/src/types.rs`（`Type::from_name`）、`checker.rs`（`resolve_type`）
 - 约束：`byte` / `rune` 别名不得产生运行时包装或额外分配；解释器、AOT、Wasm 必须同行为。
@@ -274,17 +276,18 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 
 ### Requirement: R15-coroutine-stmt — `wang func` 语句 [implemented]（基础）
 
-`wang func` MUST 作为语句前缀启动一个并发任务（协程）；`wang` 是唯一关键字，`func` 是固定标记，MUST NOT 使用 `go` 关键字。
+`wang` MUST 引入协程语句；`func` 是可选标记，`go` 不启动协程。
 
-- 依据：`crates/wang-core/src/lexer.rs`（`TokenKind::Wang`）、`parser.rs`（`TokenKind::Wang` 分支、`Stmt::Spawn`）、`interp.rs`（M:N 调度提交，退出前 join）
+- 依据：`lexer.rs` 的 `TokenKind::Wang`，`parser.rs` 的 `Stmt::Spawn`。
 - 约束 1：参数限可复制标量、字符串与数组；任务内通过独立 VM 执行。
 - 约束 2：主程序退出前 MUST join 所有已启动协程，避免进程提前结束。
 - 约束 3：wasm 目标 MUST 使用单线程 FIFO 协作队列，不得报“不可用”或静默丢弃任务。
 - 约束 4：当前无取消 / 结构化生命周期 / 抢占，属 `[partial]` 边界，见 [`../coroutines/spec.md`](../coroutines/spec.md)。
 
 #### Scenario: R15-coroutine-stmt 场景
-- **Given** `fn work() { Io.Println("x") } fn main() { wang func work(); }`，**When** 运行，**Then** 输出含 `x`；顺序可能与主线程交错，但退出前必定完成。
-- **Given** `go work();`，**When** 解析，**Then** 报错，`go` 不再是关键字。
+- **Given** `fn work() { Io.Println("x"); }`，**When** 主函数使用 `wang work();` 或 `wang func work();`，**Then** 两种写法都启动任务。
+- **Given** 名为 `func` 的自由函数，**When** 写 `wang func(args);`，**Then** 直接启动该函数调用，不将它当作标记。
+- **Given** `go work();`，**When** 解析，**Then** 报错，`go` 仍可单独作为普通标识符。
 
 ### Requirement: R16-val-alias — `val` 作为 `let` 的关键字别名 [implemented]
 
