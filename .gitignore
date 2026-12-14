@@ -21,6 +21,7 @@
 # AOT 运行时由 scripts/build-aot-runtime.ps1 从源码重建。
 # 当前 Windows FS COFF 是已有且受版本控制的基线；其他本机生成对象不入库。
 /crates/wang-aot/assets/*.obj
+/crates/wang-aot/assets/.runtime-types-x64-windows.stage
 /crates/wang-aot/assets/*.o
 !/crates/wang-aot/assets/runtime-fs-x64-windows.obj
 

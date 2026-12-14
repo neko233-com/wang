@@ -106,3 +106,53 @@ fn missing_companions_are_named_until_the_complete_set_exists() {
     );
     assert!(missing_windows_objects(&names).is_empty());
 }
+
+#[path = "../build_support/windows_types.rs"]
+mod windows_types;
+
+#[test]
+fn windows_types_id_uses_each_raw_file_but_not_the_checkout_path() {
+    let first = Scratch::new("types-a");
+    let second = Scratch::new("types-b");
+    for name in windows_types::INPUTS.lines() {
+        for root in [&first.0, &second.0] {
+            fs::write(root.join(name), b"a\r\nb\0").unwrap();
+        }
+    }
+    let baseline = windows_types::marker(&first.0).unwrap();
+    assert_eq!(baseline, windows_types::marker(&second.0).unwrap());
+    for name in windows_types::INPUTS.lines() {
+        fs::write(second.0.join(name), b"a\nb\0").unwrap();
+        assert_ne!(baseline, windows_types::marker(&second.0).unwrap(), "{name}");
+        fs::write(second.0.join(name), b"a\r\nb\0").unwrap();
+    }
+    fs::remove_file(second.0.join("runtime_types.c")).unwrap();
+    assert!(windows_types::marker(&second.0).is_err());
+}
+
+#[test]
+fn windows_types_list_covers_the_local_includes_in_this_translation_unit() {
+    // The only excluded local includes are the POSIX block in runtime_types.c.
+    // This is a maintenance check for the current literal includes, not a C parser.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let listed = windows_types::INPUTS.lines().collect::<std::collections::BTreeSet<_>>();
+    let mut reachable = std::collections::BTreeSet::new();
+    let mut pending = vec!["runtime_types.c".to_owned()];
+    while let Some(name) = pending.pop() {
+        if !reachable.insert(name.clone()) {
+            continue;
+        }
+        let text = fs::read_to_string(src.join(&name)).unwrap();
+        for line in text.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("#include \"") {
+                let (include, _) = rest.split_once('"').unwrap();
+                if name == "runtime_types.c" && include.starts_with("posix_") {
+                    continue;
+                }
+                assert!(listed.contains(include), "untracked types input: {include}");
+                pending.push(include.to_owned());
+            }
+        }
+    }
+    assert_eq!(reachable.len(), listed.len());
+}

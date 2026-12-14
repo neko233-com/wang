@@ -24,6 +24,7 @@ windows-sys = { version = "0.101", features = ["Win32_Security_Cryptography", "W
 
 [build-dependencies]
 object.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 hmac = "0.12"

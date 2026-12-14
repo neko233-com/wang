@@ -4,6 +4,8 @@
 
 > **Windows x64 开发机更新：** `wang_hex_decode` 由 FS 移至 types。拉取后先在同一检出执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，整条命令成功后再 `cargo build --locked -p wang-cli`。脚本不加 `-Force` 也会逐个重建，失败时不要复用中间对象。构建会检查实际选中的 FS／types 各自定义了正确的十六进制函数；缺少伴随对象时的警告仍表示产物不完整。这个检查不能证明同一 ABI 的所有内容都是最新的。已生成的 PE 须重新构建。
 
+> **只更新 types 时：** 若 FS、sync、log 已与本检出匹配，执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly` 再构建 CLI，无需重编另外三件。与 `-Force` 互斥。构建会核对实际选中的 types 对象与 [本地输入清单](../crates/wang-aot/build_support/windows_types.inputs) 的源码标识；旧手工对象缺少标识时也必须刷新。切分支、回退或改变输入文件换行后按目标检出刷新。暂存文件已被占用时不覆盖；先确认没有在编译，才处理上次中断留下的 `.runtime-types-x64-windows.stage`。不据此证明其他对象、编译选项或工具链版本一致。
+
 > 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照，不代表当前可用命令。
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。

@@ -16,11 +16,16 @@
 
 .EXAMPLE
     pwsh -NoProfile -File scripts/build-aot-runtime.ps1
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly
+    Refresh only Windows types after editing its C or included sources.
 #>
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'All')]
 param(
-    [switch]$Force
+    [Parameter(ParameterSetName = 'All')][switch]$Force,
+    [Parameter(ParameterSetName = 'Types')][switch]$TypesOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +59,37 @@ if (Test-Path -LiteralPath $logSource) {
     $sources += [pscustomobject]@{
         Source = $logSource
         Object = Join-Path $assetDir 'runtime-log-x64-windows.obj'
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Types') {
+    $sources = @($sources | Where-Object { $_.Source -eq $typesSource })
+    if (!$TypesOnly -or $sources.Count -ne 1) { throw 'TypesOnly requires runtime_types.c.' }
+}
+
+# Same wire format as build_support/windows_types.rs: each listed filename and
+# its unmodified file bytes are separate u64 little-endian length-prefixed fields.
+function Get-TypesMarker {
+    if (![BitConverter]::IsLittleEndian) { throw 'Windows x64 types require little-endian hashing.' }
+    $list = Join-Path $repoRoot 'crates\wang-aot\build_support\windows_types.inputs'
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        foreach ($name in [IO.File]::ReadAllLines($list)) {
+            if ($name -cnotmatch '^[a-z0-9_]+\.(c|inc|h)$' -or !$seen.Add($name)) {
+                throw "Invalid or duplicate Windows types input: $name"
+            }
+            $tag = [Text.Encoding]::UTF8.GetBytes($name)
+            $data = [IO.File]::ReadAllBytes((Join-Path $srcDir $name))
+            $hash.AppendData([BitConverter]::GetBytes([uint64]$tag.Length))
+            $hash.AppendData($tag)
+            $hash.AppendData([BitConverter]::GetBytes([uint64]$data.Length))
+            $hash.AppendData($data)
+        }
+        if (!$seen.Contains('runtime_types.c')) { throw 'Missing runtime_types.c in Windows types input list.' }
+        return 'wang_types_input_v1_' + [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
     }
 }
 
@@ -99,7 +135,7 @@ function Find-Vcvars {
 $cl = (Get-Command cl.exe -ErrorAction SilentlyContinue).Source
 $ml = (Get-Command ml64.exe -ErrorAction SilentlyContinue).Source
 $ready = $env:INCLUDE -and $cl -match '\\Host\w+\\x64\\cl\.exe$' -and
-    $ml -and (Split-Path $cl) -eq (Split-Path $ml)
+    ($TypesOnly -or ($ml -and (Split-Path $cl) -eq (Split-Path $ml)))
 if ($ready) {
     Write-Host "[build-aot-runtime] using $cl"
 } else {
@@ -121,14 +157,7 @@ $clFlags = '/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
 $chkstkAsm = Join-Path $srcDir 'chkstk.asm'
 $fsObj = ($sources | Where-Object { [System.IO.Path]::GetFileName($_.Source) -eq 'runtime.c' }).Object
 
-foreach ($entry in $sources) {
-    if (-not (Test-Path -LiteralPath $entry.Source)) {
-        throw "runtime source missing: $($entry.Source)"
-    }
-    Write-Host "[build-aot-runtime] compiling $($entry.Source)"
-
-    $entryFlags = $clFlags
-    if ($entry.Source -eq $syncSource) { $entryFlags += ' /std:c11 /experimental:c11atomics' }
+function Invoke-RuntimeCompiler($entry, [string]$entryFlags) {
     if ($ready) {
         $flags = $entryFlags.Split(' ')
         & $cl @flags $entry.Source "/Fo$($entry.Object)"
@@ -150,6 +179,43 @@ foreach ($entry in $sources) {
             Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue
         }
     }
+}
+
+function Build-Types($entry) {
+    $marker = Get-TypesMarker
+    $stage = Join-Path $assetDir '.runtime-types-x64-windows.stage'
+    # A stable /Fo basename avoids adding a fresh GUID to CodeView on every
+    # build. Refuse an occupied slot, including debris from an interrupted run.
+    $reservation = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
+    $published = $false
+    try {
+        $reservation.Dispose()
+        $inputFile = [pscustomobject]@{Source = $entry.Source; Object = $stage}
+        Invoke-RuntimeCompiler $inputFile "$clFlags /DWANG_TYPES_SOURCE_MARKER=$marker"
+        if ((Get-Item -LiteralPath $stage -Force).Length -eq 0) { throw 'Empty types object.' }
+        if ($marker -cne (Get-TypesMarker)) { throw 'Windows types inputs changed during compilation.' }
+        # Same-directory replacement. On failure keep the previous object,
+        # never replace it by the empty reservation or by a partial /Fo file.
+        [IO.File]::Move($stage, $entry.Object, $true)
+        $published = $true
+        Write-Host "[build-aot-runtime] source marker: $marker"
+    } finally {
+        if (!$published) { [IO.File]::Delete($stage) }
+    }
+}
+
+foreach ($entry in $sources) {
+    if (-not (Test-Path -LiteralPath $entry.Source)) {
+        throw "runtime source missing: $($entry.Source)"
+    }
+    Write-Host "[build-aot-runtime] compiling $($entry.Source)"
+    if ($entry.Source -eq $typesSource) {
+        Build-Types $entry
+    } else {
+        $entryFlags = $clFlags
+        if ($entry.Source -eq $syncSource) { $entryFlags += ' /std:c11 /experimental:c11atomics' }
+        Invoke-RuntimeCompiler $entry $entryFlags
+    }
 
     if (-not (Test-Path -LiteralPath $entry.Object)) {
         throw "expected object not produced: $($entry.Object)"
@@ -162,7 +228,7 @@ foreach ($entry in $sources) {
 }
 
 # Assemble the chkstk intrinsic and merge it into the freestanding runtime obj.
-if (Test-Path -LiteralPath $chkstkAsm) {
+if (!$TypesOnly -and (Test-Path -LiteralPath $chkstkAsm)) {
     $chkstkTmp = Join-Path $env:TEMP ("wang-chkstk-{0}.obj" -f [guid]::NewGuid().ToString('N'))
     if ($ready) {
         & $ml /nologo /c "/Fo$chkstkTmp" $chkstkAsm

@@ -21,7 +21,8 @@ fn main() {
         windows_pair::validate(&assets, &names).unwrap_or_else(|e| {
             panic!(
                 "Incompatible Windows AOT runtime: {e}. Run pwsh -NoProfile -File \
-                 scripts/build-aot-runtime.ps1 and rebuild wang-cli."
+                 scripts/build-aot-runtime.ps1 and rebuild wang-cli. For just a stale types \
+                 marker, pass -TypesOnly to the script."
             )
         });
         let missing = asset_manifest::missing_windows_objects(&names);

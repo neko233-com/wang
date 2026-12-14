@@ -21,6 +21,10 @@
 #define _GNU_SOURCE
 #endif
 #if defined(WANG_FREESTANDING)
+#if defined(_WIN32) && defined(WANG_TYPES_SOURCE_MARKER)
+/* /Gy: the build checks this unreferenced definition; it is not a PE root. */
+void WANG_TYPES_SOURCE_MARKER(void) {}
+#endif
 typedef unsigned char t_u8;
 typedef long long t_i64;
 typedef unsigned long long t_u64;

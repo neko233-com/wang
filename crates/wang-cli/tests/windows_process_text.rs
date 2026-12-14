@@ -9,6 +9,7 @@ mod support;
 
 use object::{NameOrOrdinal, Object};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     fs,
@@ -114,6 +115,7 @@ fn build(dir: &Path) -> PathBuf {
     assert!(!imports.iter().any(
         |item| matches!(item.name(), NameOrOrdinal::Name(bytes) if bytes == b"GetCommandLineA")
     ));
+    eprintln!("process-text PE SHA-256 {:X}", Sha256::digest(&image));
     exe
 }
 
@@ -175,6 +177,7 @@ fn win64_process_text_preserves_unicode_quote_rules_and_read_boundaries() {
     let header: Value =
         serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
     assert_eq!(header["abi"], 2);
+    eprintln!("process-text ABI2 SHA-256 {:X}", Sha256::digest(&bytes));
 
     let edge = "a".repeat(1023);
     let over = format!("{edge}x");
