@@ -2381,3 +2381,258 @@ fn unit_select_graph_rejects_reused_choice_wrong_arm_or_missing_final_wait() {
         reject_select(SERIAL_TASKS, old, new)
     }
 }
+
+const NESTED_ARC: &str = include_str!("support/typed_unit_nested_graph.wang.txt");
+const NESTED_TASKS: &str = include_str!("support/typed_unit_nested_workers.wang.txt");
+
+#[test]
+fn unit_select_nested_keeps_both_truth_orders_and_sparse_lexical_retirement() {
+    use wang_core::types::{FloatTy, IntTy};
+    for (src, owned) in [(NESTED_ARC, true), (NESTED_TASKS, false)] {
+        let checked = check(src);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(checked.is_err());
+            continue;
+        }
+        let p = checked.unwrap();
+        let key = format!("m{}::nested", p.entry);
+        let worker = &p.functions[&key];
+        let body = executable_body(&p, worker).unwrap().unwrap();
+        let plan = p.continuation(&key).unwrap();
+        assert!(plan.unit_await.as_ref().unwrap().matches(&p, worker, plan));
+        assert_eq!(
+            (plan.packed_targets(), plan.packed_edges()),
+            if owned {
+                (0x70a24, 0x0080404010100c22)
+            } else {
+                (0xf0b24, 0x0000404010100c22)
+            }
+        );
+        let expected: &[(usize, i64, i64, i64, usize)] = if owned {
+            &[
+                (0, 0, 7, 7, 4),
+                (1, 7, 56, 63, 4),
+                (2, 63, 0, 63, 8),
+                (0, 63, 0, 63, 6),
+                (2, 63, 0, 7, 5),
+                (2, 7, 0, 7, 5),
+                (0, 7, 64, 71, 2),
+                (0, 71, 0, 71, 4),
+            ]
+        } else {
+            &[
+                (0, 0, 1, 1, 2),
+                (1, 1, 6, 7, 3),
+                (2, 7, 0, 7, 4),
+                (0, 7, 0, 7, 3),
+                (3, 7, 0, 1, 3),
+                (2, 1, 0, 1, 3),
+                (0, 1, 0, 1, 4),
+            ]
+        };
+        assert_eq!(plan.sites.len(), expected.len());
+        let mut ids = std::collections::BTreeSet::new();
+        for (i, (site, &(slot, before, added, after, len))) in
+            plan.sites.iter().zip(expected).enumerate()
+        {
+            assert_eq!(site.pc.number(), i + 1);
+            assert_eq!(site.region.depth(), [0, 1, 2, 2, 1, 1, 0, 0][i]);
+            assert_eq!(site.task_slot, slot);
+            assert_eq!(
+                (
+                    site.incoming_mask,
+                    site.new_spill_mask,
+                    site.writeback_mask,
+                    site.outgoing_mask
+                ),
+                (before, added, 0, after)
+            );
+            let unit = plan.unit_site(site.pc).unwrap();
+            assert_eq!(unit.binding, worker.params[slot].0);
+            assert!(ids.insert(unit.await_id) && ids.insert(unit.operand));
+            assert_eq!(site.instructions(body).unwrap().len(), len);
+            let expected_edge = match i {
+                0 | 1 => {
+                    let branch = if owned { 4 } else { [2, 3][i] };
+                    let condition = site.condition(body, branch).unwrap();
+                    assert!(ids.insert(condition.id));
+                    ResumeEdge::Select {
+                        branch,
+                        on_true: plan.sites[i + 1].pc,
+                        on_false: plan.sites[if i == 0 { 5 } else { 3 }].pc,
+                    }
+                }
+                2 | 3 => ResumeEdge::Jump(plan.sites[4].pc),
+                4 | 5 => ResumeEdge::Jump(plan.sites[6].pc),
+                6 if owned => ResumeEdge::Jump(plan.sites[7].pc),
+                _ => ResumeEdge::Stop,
+            };
+            assert_eq!(site.edge, expected_edge);
+        }
+        let spills = plan
+            .spills
+            .iter()
+            .map(|s| (s.binding.as_str(), s.region.depth()))
+            .collect::<Vec<_>>();
+        if owned {
+            assert_eq!(
+                spills,
+                [
+                    ("a", 0),
+                    ("held", 0),
+                    ("value", 0),
+                    ("b", 1),
+                    ("value", 1),
+                    ("scale", 1),
+                    ("joined", 0)
+                ]
+            );
+            assert_eq!(plan.spills[1].ty, worker.params[3].1);
+            for slot in [2, 4] {
+                assert_eq!(plan.spills[slot].ty, Type::Int(IntTy::I64));
+            }
+            assert_eq!(plan.spills[5].ty, Type::Float(FloatTy::F64));
+            assert_eq!(
+                (0..p.resolutions.len() as ExprId)
+                    .filter(|&id| p.is_async_driver_call(id, p.entry, "drive"))
+                    .count(),
+                5
+            );
+        } else {
+            assert_eq!(spills, [("a", 0), ("b", 1), ("local", 1)]);
+            assert_eq!(plan.spills[2].ty, Type::Int(IntTy::I32));
+        }
+        assert_eq!(
+            (0..p.resolutions.len() as ExprId)
+                .filter(|&id| p.async_start(id).is_some())
+                .count(),
+            1
+        );
+        assert!(p.async_select_scope_for(&key).is_none());
+        assert!(plan.spills.iter().all(|s| !s.mutable));
+    }
+}
+
+#[test]
+fn unit_select_nested_refuses_wrong_owner_shadow_or_failed_helper_path() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let renamed = format!(
+        "fn spare(){{}}\n{}",
+        NESTED_ARC
+            .replace("value", "payload_value")
+            .replace("nested(", "resuming(")
+            .replace("drive(", "relay(")
+    );
+    let p = check(&renamed).unwrap();
+    assert!(p.is_async_driver(&format!("m{}::relay", p.entry)));
+    for (old, new) in [
+        ("decide(a, 10, value)", "decide(a, 10, held.Get())"),
+        ("decide(b, 20, held.Get())", "decide(a, 20, held.Get())"),
+        ("decide(b, 20, held.Get())", "decide(b, 20, value)"),
+        (
+            "marker == 20 && payload == -5",
+            "payload == -5 && marker == 20",
+        ),
+        ("payload == -5", "payload == -7"),
+        ("value == -7", "value == -5"),
+        ("let value = 100 + value;", "let shifted = 100 + value;"),
+        ("100 + value", "100 + held.Get()"),
+        ("1000 + value", "value + 1000"),
+        ("let scale = 1.5;", "let scale = 1.25;"),
+        (
+            "let scale = 1.5;",
+            "let hidden = held.Clone(); let scale = 1.5;",
+        ),
+        ("yes && scale > 1.0", "scale > 1.0 && yes"),
+        ("use_inner(ephemeral.Get());", "use_inner(held.Get());"),
+        ("value + 2000", "2000 + value"),
+        ("converged && scale > 1.0", "b && scale > 1.0"),
+        (
+            "let outcome_converged = await other;",
+            "let outcome_converged = await middle;",
+        ),
+        (
+            "let outcome_joined = await first;",
+            "let outcome_joined = await other;",
+        ),
+        ("final == joined", "final == a"),
+        (
+            "TaskOutcome.Failed() => false",
+            "TaskOutcome.Failed() => true",
+        ),
+        (
+            "let worker = nested(",
+            "let extra = nested(a,b,c,owner); let worker = nested(",
+        ),
+        (
+            "drive(true, true, 5);",
+            "for i in 0..1 { drive(true,true,5); }",
+        ),
+        (
+            "fn main() {",
+            "fn indirect(){drive(true,true,5);} fn main() {",
+        ),
+    ] {
+        reject_select(NESTED_ARC, old, new);
+    }
+    let altered = NESTED_ARC
+        .replace("if inner", "if outer")
+        .replace("drive(true, true,", "drive(true,")
+        .replace("drive(true, false,", "drive(true,")
+        .replace("drive(false, true,", "drive(false,");
+    reject_select(&altered, "outer: bool, inner: bool", "outer: bool");
+}
+
+#[test]
+fn unit_select_nested_refuses_unchecked_inner_wait_and_fallthrough() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        ("decide(a, 1)", "decide(a, 2)"),
+        ("decide(b, 2)", "decide(!b, 2)"),
+        ("phase == 1", "phase == 2"),
+        ("let local = 23;", "let local = 24;"),
+        ("must(c && local == 23);", "must(b && local == 23);"),
+        (
+            "Panic(\"wrong nested arm\")",
+            "Io.Println(\"wrong nested arm\")",
+        ),
+        (
+            "Panic(\"wrong outer arm\")",
+            "Io.Println(\"wrong outer arm\")",
+        ),
+        (
+            "let outcome_c = await first;",
+            "let outcome_c = await inner;",
+        ),
+        (
+            "let outcome_joined = await merge;",
+            "let outcome_joined = await outer;",
+        ),
+        (
+            "let outcome_joined = await merge;",
+            "Io.Println(1); let outcome_joined = await merge;",
+        ),
+        (
+            "let outcome_z = await first;",
+            "Io.Println(2); let outcome_z = await first;",
+        ),
+        (
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        (
+            "let worker = nested(a, b, c, d);",
+            "let worker = a; nested(a,b,c,d);",
+        ),
+        (
+            "fn main() {",
+            "fn detached(){Task.Launch(main);} fn main() {",
+        ),
+    ] {
+        reject_select(NESTED_TASKS, old, new);
+    }
+}
