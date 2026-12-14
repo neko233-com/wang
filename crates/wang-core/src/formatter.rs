@@ -9,8 +9,9 @@
 
 use std::path::Path;
 
+use crate::lexer::{lex_range, TokenKind};
 use crate::parser::parse_file;
-use crate::source::{Severity, SourceFile};
+use crate::source::{Severity, SourceFile, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatResult {
@@ -51,12 +52,26 @@ pub fn format_source(source: &str) -> FormatResult {
 }
 
 fn format_body(source: &str) -> FormatResult {
+    // Editor buffers can be incomplete. Never trust recovered quote
+    // boundaries; the CLI reports syntax errors before reaching this point.
+    let Some(literals) = literal_spans(source) else {
+        return FormatResult {
+            text: source.to_owned(),
+            changed: false,
+        };
+    };
     let mut out = String::with_capacity(source.len());
     let mut indent: usize = 0;
-    let mut state = ScanState::default();
+    let mut state = ScanState {
+        literals: &literals,
+        ..Default::default()
+    };
+    let mut offset = 0;
     let mut previous_blank = false;
 
     for piece in source.split_inclusive('\n') {
+        let start = offset;
+        offset += piece.len();
         let (body, eol) = split_eol(piece);
 
         if out.is_empty() && body.starts_with("#!") {
@@ -64,12 +79,12 @@ fn format_body(source: &str) -> FormatResult {
             continue;
         }
 
-        if state.at_line_start() {
+        if state.protected(start) {
             // Inside a multiline literal or block comment: preserve exactly.
             out.push_str(body);
             out.push_str(eol);
             // A delimiter may close mid-line, followed by executable code.
-            indent = indent.saturating_add_signed(scan_line(body, &mut state) as isize);
+            indent = indent.saturating_add_signed(scan_line(body, start, &mut state) as isize);
             previous_blank = false;
             continue;
         }
@@ -95,10 +110,11 @@ fn format_body(source: &str) -> FormatResult {
                 changed: false,
             };
         }
-        let delta = scan_line(after_closers, &mut state);
+        let code_start = start + body.len() - after_closers.len();
+        let delta = scan_line(after_closers, code_start, &mut state);
         out.push_str(&" ".repeat(indent * 4));
         // On the opening line trailing spaces may already be literal data.
-        out.push_str(if state.at_line_start() {
+        out.push_str(if state.protected(offset) {
             trimmed
         } else {
             trimmed.trim_end_matches([' ', '\t'])
@@ -142,29 +158,64 @@ fn strip_leading_closers(line: &str) -> (usize, &str) {
     (count, rest)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct ScanState {
-    block_depth: usize,
-    in_string: bool,
-    escaped: bool,
-    raw_hashes: Option<usize>,
+/// Ordinary (including interpolated), raw and byte literals each occupy
+/// one lexer token. Keep the original byte range, not its decoded value.
+/// A script's shebang is not code and may itself contain unmatched quotes.
+fn literal_spans(source: &str) -> Option<Vec<Span>> {
+    if !source.contains('"') {
+        return Some(Vec::new());
+    }
+    u32::try_from(source.len()).ok()?;
+    let start = if source.starts_with("#!") {
+        source.find('\n').map_or(source.len(), |i| i + 1)
+    } else {
+        0
+    };
+    let (tokens, diagnostics) =
+        lex_range(SourceFile::new("format.wang", source), start, source.len());
+    if !diagnostics.is_empty() {
+        return None;
+    }
+    Some(
+        tokens
+            .into_iter()
+            .filter_map(|token| {
+                matches!(token.kind, TokenKind::Str(_) | TokenKind::BytesLit(_))
+                    .then_some(token.span)
+            })
+            .collect(),
+    )
 }
 
-impl ScanState {
-    fn at_line_start(&self) -> bool {
-        self.block_depth != 0 || self.in_string || self.raw_hashes.is_some()
+#[derive(Default)]
+struct ScanState<'a> {
+    block_depth: usize,
+    literal_end: usize,
+    literals: &'a [Span],
+}
+
+impl ScanState<'_> {
+    fn protected(&self, offset: usize) -> bool {
+        self.block_depth != 0 || self.literal_end > offset
     }
 }
 
-/// Count net braces outside strings and comments, updating the scanner state.
-fn scan_line(line: &str, state: &mut ScanState) -> i32 {
+/// Count braces only in code. Once a literal opens, skip to its absolute
+/// end and resume scanning immediately, even partway through a later line.
+fn scan_line(line: &str, start: usize, state: &mut ScanState<'_>) -> i32 {
     let bytes = line.as_bytes();
-    let mut i = 0;
+    let mut i = state.literal_end.saturating_sub(start);
     let mut delta: i32 = 0;
-
     while i < bytes.len() {
+        if let Some((span, rest)) = state.literals.split_first() {
+            if span.start as usize == start + i {
+                state.literals = rest;
+                state.literal_end = span.end as usize;
+                i = state.literal_end - start;
+                continue;
+            }
+        }
         let c = bytes[i] as char;
-
         if state.block_depth > 0 {
             if c == '/' && bytes.get(i + 1) == Some(&b'*') {
                 state.block_depth += 1;
@@ -178,62 +229,11 @@ fn scan_line(line: &str, state: &mut ScanState) -> i32 {
             continue;
         }
 
-        if let Some(hashes) = state.raw_hashes {
-            if c == '"' {
-                let mut j = i + 1;
-                let mut matched = true;
-                for _ in 0..hashes {
-                    if bytes.get(j) != Some(&b'#') {
-                        matched = false;
-                        break;
-                    }
-                    j += 1;
-                }
-                if matched {
-                    state.raw_hashes = None;
-                    i = j;
-                    continue;
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        if state.in_string {
-            if state.escaped {
-                state.escaped = false;
-            } else if c == '\\' {
-                state.escaped = true;
-            } else if c == '"' {
-                state.in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-
         match c {
             '/' if bytes.get(i + 1) == Some(&b'/') => break,
             '/' if bytes.get(i + 1) == Some(&b'*') => {
                 state.block_depth = 1;
                 i += 2;
-            }
-            '"' => {
-                state.in_string = true;
-                i += 1;
-            }
-            'r' if is_raw_string_start(bytes, i) => {
-                let mut j = i + 1;
-                let mut hashes = 0;
-                while bytes.get(j) == Some(&b'#') {
-                    hashes += 1;
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'"') {
-                    state.raw_hashes = Some(hashes);
-                    i = j + 1;
-                } else {
-                    i += 1;
-                }
             }
             '{' => {
                 delta += 1;
@@ -247,21 +247,6 @@ fn scan_line(line: &str, state: &mut ScanState) -> i32 {
         }
     }
     delta
-}
-
-fn is_raw_string_start(bytes: &[u8], i: usize) -> bool {
-    // `r"..."` or `r#"..."#`; require a non-identifier byte before `r`.
-    if i > 0 {
-        let prev = bytes[i - 1] as char;
-        if prev.is_alphanumeric() || prev == '_' {
-            return false;
-        }
-    }
-    let mut j = i + 1;
-    while bytes.get(j) == Some(&b'#') {
-        j += 1;
-    }
-    bytes.get(j) == Some(&b'"')
 }
 
 #[cfg(test)]
