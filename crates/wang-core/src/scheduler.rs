@@ -76,12 +76,17 @@ enum ResumeDelivery {
 #[cfg(not(target_arch = "wasm32"))]
 mod child_snapshot;
 #[cfg(not(target_arch = "wasm32"))]
+mod serial;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use serial::SerialLease;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use child_snapshot::ChildSnapshot;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum ResumeStep {
     Deadline(i64),
     ChildI32 { module: usize, name: String, argument: i32, snapshot: ChildSnapshot },
+    NextChild { to: crate::ir::ResumePc, module: usize, name: String, argument: i32, snapshot: ChildSnapshot },
     CompleteI32(i32),
     Await(Option<crate::ir::ResumePc>),
 }
@@ -92,6 +97,7 @@ pub(crate) struct ResumeJob {
     // owned until even the terminal delivery (and its wakeups) has finished.
     captures: [Option<SendValue>; crate::ir::RESUME_SLOTS],
     permit: Option<crate::interp::ResumePermit>,
+    serial: Option<Box<SerialLease>>,
     program: Arc<CheckedProject>,
     module: usize,
     name: String,
@@ -115,7 +121,11 @@ impl ResumeJob {
             .is_some_and(|plan| plan.unit_site(self.pc).is_some())
     }
 
-    pub(crate) fn ready(self: Box<Self>, value: crate::builtins::ResumeJoin) {
+    pub(crate) fn ready(mut self: Box<Self>, target: &std::sync::Weak<crate::builtins::TaskSlot>, value: crate::builtins::ResumeJoin) {
+        if self.serial.as_mut().is_some_and(|lease| !lease.claim(target, value, &self.cancel)) {
+            self.discard(true);
+            return;
+        }
         self.enqueue(ResumeDelivery::Ready(value));
     }
 
@@ -134,6 +144,7 @@ impl ResumeJob {
 
     fn finish(self: Box<Self>, result: Result<Option<i32>, ()>) {
         drop(self.permit);
+        drop(self.serial);
         drop(self.captures);
         drop(self.spills);
         drop(self.targets);
@@ -164,6 +175,10 @@ impl ResumeJob {
             self.discard(false);
             return;
         }
+        if self.serial.is_some() && matches!(&delivery, ResumeDelivery::Start) {
+            self.discard(true);
+            return;
+        }
         #[cfg(test)]
         let step = match &delivery {
             ResumeDelivery::Start => 0,
@@ -190,15 +205,16 @@ impl ResumeJob {
                     }
                     result
                 }
-                ResumeDelivery::Ready(value) => vm.run_resume_step(
+                ResumeDelivery::Ready(value) => vm.advance_resume_step(
                     self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
+                    self.serial.as_deref_mut(),
                 ).map(|next| {
                     // The selected arm and its common tail remain the same
                     // invocation; transfer its grant before parking again.
-                    if next.is_some() {
+                    if matches!(&next, ResumeStep::Await(Some(_))) {
                         self.permit = vm.take_select_grant();
                     }
-                    ResumeStep::Await(next)
+                    next
                 }),
             }
         }));
@@ -238,6 +254,10 @@ impl ResumeJob {
                     self.discard(false);
                     return;
                 }
+                if self.serial_start() {
+                    self.start_serial(crate::ir::ResumePc::FIRST, module, name, argument, snapshot);
+                    return;
+                }
                 // One pool, scope, frame budget and admission-failure path
                 // for both the producer and its non-blocking consumer.
                 let child = self.ticket.0.admit_resume(
@@ -246,6 +266,9 @@ impl ResumeJob {
                     std::array::from_fn(|_| None), Some(self.id), None, None,
                 );
                 crate::builtins::register_child_resume(self.id, child, self, snapshot);
+            }
+            Ok(Ok(ResumeStep::NextChild { to, module, name, argument, snapshot })) => {
+                self.start_serial(to, module, name, argument, snapshot);
             }
             Ok(Ok(ResumeStep::CompleteI32(value))) => self.finish(Ok(Some(value))),
             Ok(Ok(ResumeStep::Await(Some(next)))) => {
@@ -508,6 +531,7 @@ impl Scheduler {
         Some(Box::new(ResumeJob {
             captures,
             permit: None,
+            serial: None,
             program,
             module,
             name,

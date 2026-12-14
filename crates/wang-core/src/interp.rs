@@ -682,12 +682,28 @@ impl<H: Host> Vm<H> {
         result.map_err(|error| vec![error.diagnostic(&project)])
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    // The scalar-loop unit probes do not issue serial starts.
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     pub(crate) fn run_resume_step(
         &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: crate::builtins::ResumeJoin,
         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
         spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
     ) -> Result<Option<crate::ir::ResumePc>, Vec<Diagnostic>> {
+        self.advance_resume_step(module, name, pc, result, captures, spills, None)
+            .map(|step| match step {
+                crate::scheduler::ResumeStep::Await(next) => next,
+                _ => panic!("expected ordinary loop transfer"),
+            })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn advance_resume_step(
+        &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: crate::builtins::ResumeJoin,
+        captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
+        spills: &mut [Option<SendValue>; crate::ir::RESUME_SPILLS],
+        mut serial: Option<&mut crate::scheduler::SerialLease>,
+    ) -> Result<crate::scheduler::ResumeStep, Vec<Diagnostic>> {
+        use crate::scheduler::ResumeStep;
         let project = self.project.clone().expect("resumed project");
         let result = (|| -> Result<_, RuntimeError> {
             let key = format!("m{module}::{name}");
@@ -708,13 +724,26 @@ impl<H: Host> Vm<H> {
             if present != site.incoming_mask {
                 return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
             }
-            if let Some(child) = &plan.child_start {
-                // Reprove the lexical layout and runtime tags before even
-                // inserting a saved value into the post-await scope.
+            let child = plan.child_site(pc);
+            if child.is_some() != plan.child_start.is_some()
+                || serial.is_some() != (child.is_some() && plan.sites.len() == 2)
+            {
+                return Err(RuntimeError::new(module, worker.span, "invalid serial observer"));
+            }
+            if let Some(child) = child {
+                // PC2 may have a hole or an unrelated type in an old slot.
+                // Only this generation's rechecked layout can interpret it.
                 if !crate::ir::TYPED_ASYNC_ENABLED || !child.matches(&project, worker, plan)
                     || !crate::scheduler::ChildSnapshot::valid(child, spills)
                 {
                     return Err(RuntimeError::new(module, worker.span, "invalid checked child snapshot"));
+                }
+                for (index, value) in spills.iter().enumerate() {
+                    if let Some(value) = value {
+                        let live = child.live_at(index).ok_or_else(||
+                            RuntimeError::new(module, worker.span, "missing live child binding"))?;
+                        local.insert(live.binding.clone(), value.clone().into_value());
+                    }
                 }
             }
             let iteration = if matches!(site.edge, crate::ir::ResumeEdge::Repeat { .. }) {
@@ -725,10 +754,12 @@ impl<H: Host> Vm<H> {
                 }
             } else { None };
             scopes.resize_with(site.region.depth() + 1, HashMap::new);
-            for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
-                if present & (1 << i) != 0 {
-                    let scope = &mut scopes[spill.region.depth()];
-                    scope.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
+            if child.is_none() {
+                for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
+                    if present & (1 << i) != 0 {
+                        let scope = &mut scopes[spill.region.depth()];
+                        scope.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
+                    }
                 }
             }
             let instructions = site.instructions(body)
@@ -766,7 +797,7 @@ impl<H: Host> Vm<H> {
                     return Err(invalid());
                 }
                 AwaitProjection::Unit(unit.operand)
-            } else if let Some(child) = &plan.child_start {
+            } else if let Some(child) = child {
                 if child.await_id != site.await_id || child.await_operand() != operand.id
                     || !matches!(&operand.kind, ExprKind::Ident(name) if name == &child.binding)
                 {
@@ -819,8 +850,19 @@ impl<H: Host> Vm<H> {
             for (ordinal, instruction) in instructions.iter().enumerate() {
                 self.check_cancelled(module, instruction.span)?;
                 let flow = self.exec_stmt(module, &mut scopes, instruction)?;
-                if ordinal == 0 && !matches!(self.await_delivery, AwaitDelivery::Closed) {
-                    return Err(RuntimeError::new(module, instruction.span, "unclaimed resume delivery"));
+                if ordinal == 0 {
+                    if !matches!(self.await_delivery, AwaitDelivery::Closed) {
+                        return Err(RuntimeError::new(module, instruction.span, "unclaimed resume delivery"));
+                    }
+                    // Only the actual terminal claim can be closed; neither
+                    // the eventual arm nor an integer value is authority.
+                    if let Some(lease) = serial.as_deref_mut() {
+                        if !self.in_worker || !lease.consume(
+                            self.scheduler.as_ref().ok_or_else(invalid)?, &project,
+                            self.current_task.ok_or_else(invalid)?, self.cancel_flag.as_ref().ok_or_else(invalid)?,
+                            pc, site.await_id, result,
+                        ) { return Err(invalid()); }
+                    }
                 }
                 match flow {
                     Flow::Normal => {}
@@ -831,12 +873,43 @@ impl<H: Host> Vm<H> {
                         break;
                     }
                     Flow::Jump(_) => return Err(RuntimeError::new(module, instruction.span, "unproven resumed loop transfer")),
-                    _ => return Ok(None),
+                    _ if serial.is_some() => return Err(invalid()),
+                    _ => return Ok(ResumeStep::Await(None)),
                 }
+            }
+            if serial.is_some() {
+                let crate::ir::ResumeEdge::Jump(to) = site.edge else {
+                    return if pc.number() == 2 && site.edge == crate::ir::ResumeEdge::Stop {
+                        Ok(ResumeStep::Await(None))
+                    } else { Err(invalid()) };
+                };
+                let edge = plan.child_edge(pc, to).ok_or_else(invalid)?;
+                let second = plan.child_site(to).ok_or_else(invalid)?;
+                let start = project.async_start(second.producer).ok_or_else(invalid)?;
+                if edge.policy != crate::ir::ChildPolicy::AfterExhaustiveMatch
+                    || !matches!(self.await_delivery, AwaitDelivery::Closed)
+                    || start.target != second.target || start.result != crate::ir::AsyncOutput::Int32
+                    || !project.is_async_producer(&second.target)
+                {
+                    return Err(invalid());
+                }
+                let producer = project.functions.get(&second.target).ok_or_else(invalid)?;
+                let argument = second.argument(body).ok_or_else(invalid)?;
+                self.check_cancelled(module, argument.span)?;
+                let Value::Int(n) = self.eval(module, &mut scopes, argument)? else { return Err(invalid()); };
+                let argument = i32::try_from(n).map_err(|_| invalid())?;
+                let snapshot = crate::scheduler::ChildSnapshot::capture(
+                    self.current_task.ok_or_else(invalid)?, second, &scopes[0],
+                ).ok_or_else(invalid)?;
+                // No writeback here. The old layout and closed observer
+                // remain owned by this frame until the scheduler commits.
+                return Ok(ResumeStep::NextChild {
+                    to, module: producer.module, name: producer.name.clone(), argument, snapshot,
+                });
             }
             let mut outgoing = site.outgoing_mask;
             let next = match site.edge {
-                crate::ir::ResumeEdge::Stop => return Ok(None),
+                crate::ir::ResumeEdge::Stop => return Ok(ResumeStep::Await(None)),
                 crate::ir::ResumeEdge::Jump(next) => next,
                 crate::ir::ResumeEdge::Repeat { again, exit } => {
                     let (control, index) = iteration.expect("checked loop stage");
@@ -874,7 +947,7 @@ impl<H: Host> Vm<H> {
             if self.select_child.as_mut().is_some_and(|grant| !grant.advance(next, &spills[0])) {
                 return Err(invalid());
             }
-            Ok(Some(next))
+            Ok(ResumeStep::Await(Some(next)))
         })();
         self.await_delivery = AwaitDelivery::Closed;
         result.map_err(|mut e| {
