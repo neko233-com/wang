@@ -13,6 +13,13 @@ const SLOT2_ARC: i64 = 1 << 43;
 // leaf at PC1, never a count in the two-handle width arithmetic.
 const SINGLE_TASK_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
 const MAXIMUM_EDGES: i64 = 0x0080_4020_1008_0402;
+const SELECT_EDGES: i64 = 0x0008_0806;
+
+pub(super) fn conditional(project: &CheckedProject, key: &str) -> bool {
+    project
+        .continuation(key)
+        .is_some_and(|plan| plan.unit_await.is_some() && plan.sites.len() == 4)
+}
 
 // These are private callback controls, not nominal tags, status Booleans
 // (0/1) or the existing release-only control (2). No spill lane is reserved.
@@ -35,7 +42,7 @@ fn capture_marker(slots: &[ResumeSlot]) -> Result<i64, String> {
         | [Task, Channel | RetainedArc, Scalar, Scalar]
         | [Task, Task, Channel]
         | [Task, Task, Channel, RetainedArc]
-        | [Task, Task, Task, Channel] => 0,
+        | [Task, Task, Task, Channel | RetainedArc | Task] => 0,
         [Task, Channel | RetainedArc, RetainedArc]
         | [Task, Channel | RetainedArc | Task, RetainedArc, Scalar] => SLOT2_ARC,
         _ => return Err("invalid Unit captures".into()),
@@ -44,6 +51,94 @@ fn capture_marker(slots: &[ResumeSlot]) -> Result<i64, String> {
 }
 
 impl AotCompiler<'_> {
+    // A Select's adjacency does not encode which arm is true. Match the
+    // oriented edges and each initialized epoch before lowering the existing
+    // Select. Only root spills can survive either arm's exit.
+    fn conditional_unit_targets(
+        &self,
+        worker: &FnDef,
+        plan: &ContinuationPlan,
+    ) -> Result<i64, String> {
+        use wang_core::{ir::ResumeRegion, types::IntTy};
+        use ResumeSlot::{RetainedArc, Task};
+        let [first, yes, no, last] = plan.sites.as_slice() else {
+            return Err("invalid conditional Unit site count".into());
+        };
+        let integer = Type::Int(IntTy::I64);
+        let (targets, ordinal, mask) = match (
+            plan.slots.as_slice(),
+            worker.params.as_slice(),
+            plan.spills.as_slice(),
+        ) {
+            (
+                [Task, Task, Task, RetainedArc],
+                [_, _, _, (_, Type::Arc(inner))],
+                [flag, held, outer],
+            ) if **inner == integer
+                && flag.ty == Type::Bool
+                && held.ty == worker.params[3].1
+                && outer.ty == integer =>
+            {
+                (0x70024_i64, 4, 7_i64)
+            }
+            ([Task, Task, Task, Task], [_, _, _, (_, Type::Task)], [flag])
+                if flag.ty == Type::Bool =>
+            {
+                (0xf00e4, 2, 1)
+            }
+            _ => return Err("invalid conditional Unit owner or spills".into()),
+        };
+        let body = executable_body(self.program, worker)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing conditional Unit body")?;
+        if worker.key != format!("m{}::{}", worker.module, worker.name)
+            || !self.program.functions.get(&worker.key).is_some_and(|f| {
+                f.module == worker.module && f.name == worker.name && f.params == worker.params
+            })
+            || plan
+                .spills
+                .iter()
+                .any(|s| s.mutable || s.region != ResumeRegion::ROOT)
+            || yes.region == no.region
+            || first.condition(body, ordinal).is_none()
+            || plan.packed_targets() != targets
+            || plan.packed_edges() != SELECT_EDGES
+        {
+            return Err("invalid conditional Unit worker or selector".into());
+        }
+        let edges = [
+            ResumeEdge::Select {
+                branch: ordinal,
+                on_true: yes.pc,
+                on_false: no.pc,
+            },
+            ResumeEdge::Jump(last.pc),
+            ResumeEdge::Jump(last.pc),
+            ResumeEdge::Stop,
+        ];
+        for (i, site) in plan.sites.iter().enumerate() {
+            let slot = ((targets >> (i * 2)) & 3) as usize;
+            let proof = plan
+                .unit_site(site.pc)
+                .ok_or("missing conditional Unit delivery")?;
+            if site.pc.number() != i + 1
+                || site.task_slot != slot
+                || site.region.depth() != usize::from(i == 1 || i == 2)
+                || site.alternate_task.is_some()
+                || site.edge != edges[i]
+                || site.incoming_mask != if i == 0 { 0 } else { mask }
+                || site.new_spill_mask != if i == 0 { mask } else { 0 }
+                || site.writeback_mask != 0
+                || site.outgoing_mask != mask
+                || proof.await_id != site.await_id
+                || !matches!(worker.params.get(slot),Some((name, Type::Task)) if name == &proof.binding)
+            {
+                return Err("invalid conditional Unit edge, operand or ownership epoch".into());
+            }
+        }
+        Ok(targets | capture_marker(&plan.slots)?)
+    }
+
     pub(super) fn checked_unit_targets(
         &self,
         worker: &FnDef,
@@ -58,6 +153,9 @@ impl AotCompiler<'_> {
         // selector words: two parameters may hold the *same* Task handle.
         if !wang_core::ir::TYPED_ASYNC_ENABLED || !unit.matches(self.program, worker, plan) {
             return Err("invalid checked Unit await".into());
+        }
+        if plan.sites.len() == 4 {
+            return self.conditional_unit_targets(worker, plan);
         }
         // The third site may legitimately observe slot zero again. Its
         // selector word then equals a pair's; only the complete graph binds it.
@@ -440,4 +538,126 @@ fn unit_maximum_keeps_all_twelve_spills_and_authenticates_every_pc() {
     let mut wrong = plan.clone();
     wrong.slots.push(ResumeSlot::Channel);
     assert!(compiler.checked_unit_targets(worker, &wrong).is_err());
+}
+
+#[cfg(all(
+    test,
+    target_os = "windows",
+    target_arch = "x86_64",
+    target_env = "msvc"
+))]
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 when building the compiler"]
+fn unit_select_rejects_wrong_orientation_masks_and_worker() {
+    use ResumeSlot::{Channel, RetainedArc, Task};
+    assert!(wang_core::ir::TYPED_ASYNC_ENABLED);
+    for (name, source, route, slot, mask, branch) in [
+        (
+            "run",
+            include_str!("../../wang-core/tests/support/typed_unit_branch.wang.txt"),
+            0x70024_i64,
+            RetainedArc,
+            7_i64,
+            4_usize,
+        ),
+        (
+            "branch",
+            include_str!("../../wang-core/tests/support/typed_unit_branch_workers.wang.txt"),
+            0xf00e4,
+            Task,
+            1,
+            2,
+        ),
+    ] {
+        let build = crate::tests::in_memory_build(source);
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let p = compiler.program;
+        let key = format!("m{}::{name}", p.entry);
+        let worker = &p.functions[&key];
+        let plan = p.continuation(&key).unwrap();
+        let expected = route | UNIT_FLAG | (2_i64 << EXTRA_SHIFT);
+        assert_eq!(
+            compiler.checked_unit_targets(worker, plan).unwrap(),
+            expected
+        );
+        assert_eq!(plan.slots, [Task, Task, Task, slot]);
+        assert_eq!(plan.packed_edges(), SELECT_EDGES);
+        assert_eq!(plan.sites[0].new_spill_mask, mask);
+        assert_eq!(
+            plan.sites[0].edge,
+            ResumeEdge::Select {
+                branch,
+                on_true: plan.sites[1].pc,
+                on_false: plan.sites[2].pc,
+            }
+        );
+        let id = compiler.funcs[&key].0;
+        assert_eq!(
+            compiler.module.declarations().get_function_decl(id).linkage,
+            Linkage::Local
+        );
+        let cached = compiler.resume_thunk(&key).unwrap();
+        assert_eq!(compiler.resume_thunk(&key).unwrap(), cached);
+        assert!(compiler.task_thunk(&key).is_err());
+        let helper = &p.functions[&format!("m{}::choose", p.entry)];
+        assert!(compiler.checked_unit_targets(helper, plan).is_err());
+        let mut wrong = worker.clone();
+        wrong.name = helper.name.clone();
+        assert!(compiler.checked_unit_targets(&wrong, plan).is_err());
+
+        // Check native refusal independently of the shared proof. Swapping
+        // arm polarity changes no bit in the packed adjacency matrix.
+        let rejected = |wrong: &ContinuationPlan| {
+            assert!(compiler.conditional_unit_targets(worker, wrong).is_err());
+            assert!(compiler.checked_unit_targets(worker, wrong).is_err());
+        };
+        let mut wrong = plan.clone();
+        wrong.sites[0].edge = ResumeEdge::Select {
+            branch,
+            on_true: plan.sites[2].pc,
+            on_false: plan.sites[1].pc,
+        };
+        assert_eq!(wrong.packed_edges(), plan.packed_edges());
+        rejected(&wrong);
+        let mut wrong = plan.clone();
+        wrong.sites[0].edge = ResumeEdge::Select {
+            branch: branch + 1,
+            on_true: plan.sites[1].pc,
+            on_false: plan.sites[2].pc,
+        };
+        rejected(&wrong);
+        let mut wrong = plan.clone();
+        wrong.sites[2].region = plan.sites[1].region;
+        rejected(&wrong);
+        let mut wrong = plan.clone();
+        wrong.sites[1].edge = ResumeEdge::Jump(plan.sites[2].pc);
+        rejected(&wrong);
+        for other in [Channel, if slot == Task { RetainedArc } else { Task }] {
+            let mut wrong = plan.clone();
+            wrong.slots[3] = other;
+            rejected(&wrong);
+        }
+        for i in 0..4 {
+            let mut wrong = plan.clone();
+            wrong.sites[i].task_slot ^= 1;
+            rejected(&wrong);
+            let mut wrong = plan.clone();
+            wrong.sites[i].incoming_mask ^= 1;
+            rejected(&wrong);
+            let mut wrong = plan.clone();
+            wrong.sites[i].new_spill_mask ^= 2;
+            rejected(&wrong);
+            let mut wrong = plan.clone();
+            wrong.sites[i].outgoing_mask ^= 1;
+            rejected(&wrong);
+        }
+        let mut wrong = plan.clone();
+        wrong.sites.pop();
+        rejected(&wrong);
+        if slot == RetainedArc {
+            let driver = format!("m{}::drive", p.entry);
+            assert!(p.is_async_driver(&driver));
+            assert!(compiler.task_thunk(&driver).is_err());
+        }
+    }
 }

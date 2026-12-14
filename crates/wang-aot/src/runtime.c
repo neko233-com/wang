@@ -37,6 +37,12 @@
 #define WANG_RESUME_UNIT_PAIR (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS) | (1ull << 2))
 #define WANG_RESUME_UNIT_CHAIN (WANG_RESUME_UNIT_PAIR | (4ull << WANG_RESUME_SELECTOR_BITS) | (2ull << 4))
 #define WANG_UNIT_CHAIN_EDGES ((1ull << 1) | (1ull << (WANG_RESUME_SITES + 2)))
+/* PC1 selects PC2 or PC3, both jump to PC4. The Arc variant observes
+ * slot zero again, so its low word equals the three-site chain. Only
+ * the fourth-Task variant selects slot three and authenticates that bit. */
+#define WANG_UNIT_SELECT_EDGES 0x00080806ull
+#define WANG_UNIT_SELECT_OWNER WANG_RESUME_UNIT_CHAIN
+#define WANG_UNIT_SELECT_LAST (WANG_RESUME_UNIT_CHAIN | (8ull << WANG_RESUME_SELECTOR_BITS) | (3ull << 6))
 /* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
 #define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
 /* Admission only: codes 0..2 in bits 41..42 count captures after two
@@ -2528,6 +2534,14 @@ static int fs_resume_arm(FsResume *frame, FsResume **ready) {
     for (FsTaskRec *scope = frame->task; scope != 0; scope = scope->parent) {
         if (scope == target) { cycle = 1; break; }
     }
+    if (frame->sites == 4 && (frame->targets & WANG_RESUME_UNIT_FLAG)) {
+        /* Check the branch's root spill epoch before linking, even if
+         * the selected target stays dormant forever. The generated thunk
+         * checks it again on delivery and owns all initialized drops. */
+        fs_i64 mask = frame->pc == 1 ? 0 : frame->targets == WANG_UNIT_SELECT_OWNER ? 7 : 1;
+        if (frame->slots[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS] != mask)
+            return fs_task_cancel_requested(frame->task) ? 0 : -1;
+    }
     if (cycle && (frame->targets & WANG_RESUME_UNIT_FLAG)) {
         return fs_task_cancel_requested(frame->task) ? 0 : -1;
     }
@@ -2613,6 +2627,8 @@ static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return ((targets == WANG_RESUME_CAPTURED_UNIT || targets == WANG_RESUME_UNIT_DRAIN) &&
             sites == 1 && edges == 0)
         || (targets == WANG_RESUME_CAPTURED_UNIT && sites == 8 && edges == WANG_UNIT_MAXIMUM_EDGES)
+        || (sites == 4 && edges == WANG_UNIT_SELECT_EDGES &&
+            (targets == WANG_UNIT_SELECT_OWNER || targets == WANG_UNIT_SELECT_LAST))
         || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
         || (sites == 3 && edges == WANG_UNIT_CHAIN_EDGES &&
             (targets == WANG_RESUME_UNIT_CHAIN || targets == WANG_RESUME_UNIT_PAIR));
@@ -2865,7 +2881,11 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             if (extra != 3 || owner || a1 || a2 || a3) return 0;
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
-        if (sites == 3) {
+        if (sites == 4) {
+            /* Width four in both variants. Bit 43 would incorrectly
+             * turn the false-arm Task at slot two into an Arc. */
+            if (extra != 2 || owner || !a2 || !a3) return 0;
+        } else if (sites == 3) {
             /* Task, Task, Task, Channel or Task, Task, Arc, bool. In the
              * latter PC3 reuses the first Task, not the retained Arc.
              * The same registry check below authenticates every Task. */
@@ -2921,6 +2941,18 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             wang_rt_free(frame);
             wang_rt_free(task);
             return 0; /* ownership has not transferred */
+        }
+    }
+    if (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) {
+        /* The checker proves a retained Arc<int>. Reject a registered
+         * Task substituted for it without dereferencing the offered word
+         * as an owner. No reference has transferred on this failure. */
+        for (FsTaskRec *known = fs_task_registry; known; known = known->registry_next) {
+            if ((fs_i64)(fs_size_t)known != a3) continue;
+            fs_heap_leave();
+            wang_rt_free(frame);
+            wang_rt_free(task);
+            return 0;
         }
     }
     frame->sites = (fs_u32)sites;

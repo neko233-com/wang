@@ -1289,6 +1289,7 @@ impl<'a> AotCompiler<'a> {
                 && !self.program.is_async_driver(&f.key)
                 && self.program.async_scope_parent(&f.key).is_none()
                 && !typed_scope::private_graph_member(self.program, &f.key)
+                && !typed_unit::conditional(self.program, &f.key)
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1894,7 +1895,7 @@ impl<'a> AotCompiler<'a> {
             }
             _ => None,
         }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none()
-            && !typed_scope::private_graph_member(self.program, key))
+            && !typed_scope::private_graph_member(self.program, key) && !typed_unit::conditional(self.program, key))
     }
 
     fn runtime_ref(
@@ -1959,6 +1960,9 @@ impl<'a> AotCompiler<'a> {
         typed_scope::check_entry(self.program, key, permit)?;
         if self.program.is_async_driver(key) {
             return Err("a private async driver cannot be a task entry".into());
+        }
+        if typed_unit::conditional(self.program, key) {
+            return Err("a Unit branch requires its checked direct start".into());
         }
         if let Some(id) = self.thunk_ids.get(key) {
             return Ok(*id);
@@ -2261,6 +2265,12 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
+        if typed_unit::conditional(self.program, key)
+            && (scoped || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
+                !matches!(arg.kind, ExprKind::Ident(_)) || self.program.types.get(arg.id as usize) != Some(ty)))
+        {
+            return Err("conditional Unit requires its checked direct captures".into());
+        }
         if !scoped && typed_scope::private_graph_member(self.program, key) {
             return Err("nested start outside its certified owner".into());
         }
@@ -3672,7 +3682,7 @@ impl<'a> AotCompiler<'a> {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
                 let key = format!("m{module}::{reader}");
                 if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some()
-                    || typed_scope::private_graph_member(self.program, &key) {
+                    || typed_scope::private_graph_member(self.program, &key) || typed_unit::conditional(self.program, &key) {
                     return Err("a private async entry cannot be a read-window callback".into());
                 }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
