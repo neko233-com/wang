@@ -32,3 +32,11 @@ cargo test -j 2 -p wang-aot --lib -- --exact typed_unit::tests::private_unit_cap
 ~~~
 
 No Rust, source VM, generated PE, archive, cross-platform or full-suite result is inferred from this C-only probe.
+
+## Foshan Windows x64 combined group-A proof (isolated capability only)
+
+- Tested code `772d513b811ddff0c2a8c02925a2033d13a2f85b`; rebuilt MSVC runtime COFF SHA-256 `b71362fa50da97358491cd9c91a20c22fb6cdb4c63e2d64d75aa2dacbd46e942`; enabled CLI SHA-256 `8ff8240a5f4e762c3c00d375cd9eca3f5160af05c779f5eb87bca4d45394a86f`.
+- Enabled: checker and retained i32/archive groups passed 4+5+4; the scoped scheduler group passed 6, including the independent actual limit/drain proof (259 terminal records, including recorded capacity refusal and the final dropped handle, with pins drained); exact Rust native marker test passed 1. Static comparison of all four A fixtures preserves the previous control/assertion bodies.
+- Migrated `workers`, `limit_drain`, `join` passed source VM, freshly built cold archive with source copies moved away, and actual self-linked Win64 PE. The existing gated checks hold 128 waits at the original OS thread identities: 20→20 in VM and cold archive, 2→2 in Win64 PE. Arc refcount returns to baseline, the 257th admission is refused, the discarded handle completes its scope drain, and expected trap diagnostics match the control byte-for-byte. The cold script recognizes exactly one expected archive-install line; it does not discard error diagnostics.
+- Same candidate with capability off: checker/int32/archive groups passed 4+5+4. Legacy source and default Win64 PE worker, capacity and Join fixtures all passed; the actual emitted ABI 3 package was rejected before installation. Disabled CLI SHA-256: `8e20cfb00507f91f3b158a7685101b5395e24847e2be9c256ca094d4b5fa24c2`. No new Wang process was left by either run.
+- Earlier isolated race plus this group gives four migrated fixtures out of the 29 inventoried, not a public default cutover. No whole-repository, platform, multi-site, or general Task result contract is signed off by these receipts.

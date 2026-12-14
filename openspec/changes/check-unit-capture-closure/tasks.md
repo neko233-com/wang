@@ -6,6 +6,6 @@
 
 ## 2. Coordinated local verification
 
-- [ ] 2.1 Run the isolated checker groups, including the earlier typed child and the unset capability controls.
-- [ ] 2.2 Verify VM, cold archive and Win64 cases in the matrix, including the bounded external-gate worker probe, overflow, cleanup and final root drain.
-- [ ] 2.3 Review the resulting integrated evidence before claiming group A. This is not permission to switch the default.
+- [x] 2.1 Run the isolated checker groups, including the earlier typed child and the unset capability controls.
+- [x] 2.2 Verify VM, cold archive and Win64 cases in the matrix, including the bounded external-gate worker probe, overflow, cleanup and final root drain.
+- [x] 2.3 Review the resulting integrated evidence before claiming group A. This is not permission to switch the default.

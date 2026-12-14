@@ -6,5 +6,5 @@
 
 ## 2. Coordinated integration
 
-- [ ] 2.1 Rebuild the embedded Win64 runtime object and run the focused Rust marker test.
-- [ ] 2.2 Check the migrated worker, capacity/drain and Join fixtures through the enabled VM and actual self-linked PE. Confirm Arc release, scalar transport and original diagnostics.
+- [x] 2.1 Rebuild the embedded Win64 runtime object and run the focused Rust marker test.
+- [x] 2.2 Check the migrated worker, capacity/drain and Join fixtures through the enabled VM and actual self-linked PE. Confirm Arc release, scalar transport and original diagnostics.
