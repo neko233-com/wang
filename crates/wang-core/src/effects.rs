@@ -1,12 +1,12 @@
 //! Conservative Wang-level contracts over the type-checked call graph.
 //! Never trust a callee's annotation. A new AST form must be audited here
 //! before an annotated body containing it can pass.
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
-use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg};
+use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, StructDecl};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::ir::{Code, Integer, SimdEffect};
-use crate::source::Diagnostic;
+use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,6 +33,48 @@ impl Effect {
             _ => Err(format!("type `{ty}` is outside the verified subset")),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Contract {
+    Requires(Effect),
+    Unimplemented,
+}
+
+impl Contract {
+    fn named(name: &str) -> Option<Self> {
+        Some(Self::Requires(match name {
+            "NoAlloc" => Effect::NoAlloc,
+            "NoBlock" => Effect::NoBlock,
+            "Pure" => Effect::Pure,
+            "Deterministic" => Effect::Deterministic,
+            "NoPanic" => Effect::NoPanic,
+            "MainThread" | "ThreadSafe" | "HotReloadable" => return Some(Self::Unimplemented),
+            _ => return None,
+        }))
+    }
+
+    fn target_problem(self, source: &Arc<SourceFile>, annotation: &Annotation) -> Diagnostic {
+        let (code, reason) = match self {
+            Self::Unimplemented => ("E_EFFECT_UNSUPPORTED", "this guarantee is not implemented"),
+            Self::Requires(_) => ("E_EFFECT_TARGET", "requires an ordinary synchronous non-generic function"),
+        };
+        Diagnostic::error_code(Some(source.clone()), annotation.span, code,
+            format!("@{}: {reason}", annotation.name))
+    }
+}
+
+/// Metadata-only generic templates do not add methods or unproved fields to
+/// CheckedProject. Validate the source promises before discarding those members.
+pub(crate) fn unexecutable_class_member_contracts(
+    source: &Arc<SourceFile>,
+    decl: &StructDecl,
+) -> Vec<Diagnostic> {
+    decl.fields.iter().flat_map(|field| &field.annotations)
+        .chain(decl.methods.iter().flat_map(|method| &method.annotations))
+        .filter_map(|annotation| Contract::named(&annotation.name)
+            .map(|contract| contract.target_problem(source, annotation)))
+        .collect()
 }
 
 /// Validate every contract, including unused functions and imported modules.
@@ -99,33 +141,19 @@ impl<'a> Pass<'a> {
     ) {
         for annotation in annotations {
             let name = annotation.name.as_str();
-            let effect = match name {
-                "NoAlloc" => Some(Effect::NoAlloc),
-                "NoBlock" => Some(Effect::NoBlock),
-                "Pure" => Some(Effect::Pure),
-                "Deterministic" => Some(Effect::Deterministic),
-                "NoPanic" => Some(Effect::NoPanic),
-                "MainThread" | "ThreadSafe" | "HotReloadable" => None,
-                _ => continue,
+            let Some(contract) = Contract::named(name) else { continue };
+            let source = &self.project.modules[module].source;
+            let (Contract::Requires(effect), Some(function)) = (contract, target) else {
+                self.diagnostics.push(contract.target_problem(source, annotation));
+                continue;
             };
-            let (code, reason) = match (effect, target) {
-                (None, _) => (
-                    "E_EFFECT_UNSUPPORTED",
-                    "this guarantee is not implemented".into(),
-                ),
-                (_, None) => (
-                    "E_EFFECT_TARGET",
-                    "requires an ordinary synchronous non-generic function".into(),
-                ),
-                _ if !annotation.args.is_empty() => {
-                    ("E_EFFECT_ARGUMENTS", "takes no arguments".into())
-                }
-                (Some(effect), Some(function)) => {
-                    let mut path = Vec::new();
-                    match self.prove(effect, function, &mut path) {
-                        Ok(_) => continue,
-                        Err(why) => ("E_EFFECT_UNPROVEN", format!("{}: {why}", path.join(" -> "))),
-                    }
+            let (code, reason) = if !annotation.args.is_empty() {
+                ("E_EFFECT_ARGUMENTS", "takes no arguments".into())
+            } else {
+                let mut path = Vec::new();
+                match self.prove(effect, function, &mut path) {
+                    Ok(_) => continue,
+                    Err(why) => ("E_EFFECT_UNPROVEN", format!("{}: {why}", path.join(" -> "))),
                 }
             };
             self.diagnostics.push(Diagnostic::error_code(

@@ -73,6 +73,8 @@ impl Checker {
     /// the checked function table, even when an unproven class is unused.
     pub(super) fn register_generic_class(&mut self, key: &str, decl: &StructDecl) {
         let module = self.structs[key].module;
+        let diagnostics = crate::effects::unexecutable_class_member_contracts(&self.file(module), decl);
+        self.diagnostics.extend(diagnostics);
         for method in &decl.methods {
             if let Some(marker) = method.annotations.iter().find(|annotation| annotation.name == "Specialize") {
                 self.error_code(module, marker.span, "E_GENERIC_DECL",

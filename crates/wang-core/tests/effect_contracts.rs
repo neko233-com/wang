@@ -151,3 +151,79 @@ fn no_panic_uses_proven_integer_divisors_and_rejects_unordered_floats() {
         assert!(error.message.contains("NaN"), "{error:?}");
     }
 }
+
+#[test]
+fn generic_class_registration_cannot_drop_a_member_effect_contract() {
+    let source = r#"
+        fn clock() -> int64 { return Time.NowMs(); }
+        class Hidden<T> {
+            @Deterministic readonly payload: T;
+            @Deterministic fn sample() -> T { return clock(); }
+            @MainThread fn other() -> T { return clock(); }
+        }
+    "#;
+    let errors = build_sources("main.wang", &[
+        ("main.wang".into(), "import \"hidden.wang\"; fn main() {}".into()),
+        ("hidden.wang".into(), source.into()),
+    ]).unwrap_err();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for (pos, expected) in source.match_indices('@')
+        .map(|(pos, _)| pos)
+        .zip(["E_EFFECT_TARGET", "E_EFFECT_TARGET", "E_EFFECT_UNSUPPORTED"])
+    {
+        let error = errors.iter().find(|d| d.span.is_some_and(|s| s.start as usize == pos)).unwrap();
+        assert_eq!(error.code.as_deref(), Some(expected));
+        assert!(error.file.as_ref().unwrap().path.ends_with("hidden.wang"));
+        if expected == "E_EFFECT_TARGET" {
+            assert_eq!(error.message, "@Deterministic: requires an ordinary synchronous non-generic function");
+        }
+    }
+    reject("class Hidden<T> { @Pure readonly payload:T; }", "E_EFFECT_TARGET");
+    reject("class Hidden<T> { @NoPanic fn get() -> T { return self.payload; } readonly payload:T; }",
+        "E_EFFECT_TARGET");
+    build_sources("main.wang", &[("main.wang".into(), "class Hidden<T> { @Metadata readonly payload:T; }".into())])
+        .expect("ordinary metadata is not an effect promise");
+}
+
+#[test]
+fn deterministic_direct_proof_still_follows_qualified_ambient_leaves() {
+    let main = r#"
+        import "helper.wang" as h;
+        fn read() -> int64 { return 7; }
+        @Deterministic fn replay() -> int64 { return h.Read(); }
+        fn main() {}
+    "#;
+    for leaf in ["Time.NowMs()", "Random.Int(1, 8)"] {
+        let helper = format!("pub fn Read() -> int64 {{ return read(); }} fn read() -> int64 {{ return {leaf}; }}");
+        let errors = build_sources("main.wang", &[
+            ("main.wang".into(), main.into()),
+            ("helper.wang".into(), helper),
+        ]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let d = &errors[0];
+        assert_eq!(d.code.as_deref(), Some("E_EFFECT_UNPROVEN"));
+        assert_eq!(d.span.unwrap().start as usize, main.find("@Deterministic").unwrap());
+        for name in ["replay", "Read", "read", leaf.split('(').next().unwrap()] {
+            assert!(d.message.contains(name), "{d:?}");
+        }
+    }
+}
+
+#[test]
+fn deterministic_kernel_is_allowed_inside_a_cancellable_task() {
+    let body = r#"
+        @Deterministic fn step(n: int64) -> int64 {
+            var result = n;
+            for i in 0..4 { result = result * 13 + 7; }
+            return result;
+        }
+        fn worker(n: int64, out: Channel<int64>) { out.Send(step(n)); }
+        fn main() {
+            let out: Channel<int64> = Channel.Buffered(1);
+            let handle = Task.LaunchFallible(worker, 9, out);
+            handle.Join();
+        }
+    "#;
+    build_sources("main.wang", &[("main.wang".into(), body.into())])
+        .expect("external cancellation does not invalidate a determinism proof for completed results");
+}

@@ -1,0 +1,26 @@
+fn step(seed: uint32) -> uint32 {
+    return seed * 1664525 + 1013904223;
+}
+
+@Deterministic
+fn fixed_seed_stream(seed: uint32, count: int32) -> uint32 {
+    var state = seed;
+    for i in 0..count {
+        state = step(state);
+    }
+    return state;
+}
+
+@test
+fn explicit_seeds_have_repeatable_distinct_completed_results() {
+    let a: uint32 = 233;
+    let b: uint32 = 234;
+    let expected_a: uint32 = 2357036393;
+    let expected_b: uint32 = 367486826;
+    AssertEq(fixed_seed_stream(a, 128), expected_a);
+    AssertEq(fixed_seed_stream(a, 128), expected_a);
+    AssertEq(fixed_seed_stream(b, 128), expected_b);
+    AssertNe(expected_a, expected_b);
+    Io.Println(fixed_seed_stream(a, 128));
+    Io.Println(fixed_seed_stream(b, 128));
+}

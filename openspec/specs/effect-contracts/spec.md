@@ -8,12 +8,17 @@
 
 ### Requirement: 效果注解不是可忽略的元数据
 
-类型检查通过后，编译器 MUST 检查所有模块中的 `@NoAlloc`、`@NoBlock`、`@Pure`、`@Deterministic` 和 `@NoPanic`。仅允许无参数的普通同步函数声明，多项契约逐项检查。不可证明的契约 MUST 报错并定位注解。
+生成代码之前，编译器 MUST 检查所有模块中的 `@NoAlloc`、`@NoBlock`、`@Pure`、`@Deterministic` 和 `@NoPanic`。仅允许无参数的普通同步函数声明，多项契约逐项检查。不可证明的契约 MUST 报错并定位注解。
 
 #### Scenario: 错误目标和不可用保证
 
 - **WHEN** 效果注解带参、放在非普通函数声明上，或使用尚无法验证的 `@MainThread`、`@ThreadSafe`、`@HotReloadable`
 - **THEN** 检查失败，报告 `E_EFFECT_TARGET`、`E_EFFECT_ARGUMENTS` 或 `E_EFFECT_UNSUPPORTED`；无关的用户注解仍按原规则处理。
+
+#### Scenario: 不生成实例也检查泛型类成员
+
+- **WHEN** 未使用或只在源码中保留的泛型类，其字段或方法带有 `@Deterministic` 等效果注解
+- **THEN** 检查器报告 `E_EFFECT_TARGET`，定位原始注解，不因缺少可执行成员而忽略契约。
 
 ### Requirement: 传递验证而不信任声明
 
@@ -37,6 +42,11 @@
 
 - **WHEN** `@NoAlloc` 使用字符串，`@NoBlock` 进入循环，`@Deterministic` 使用浮点，或 `@NoPanic` 进行未经证明的除法、取模或浮点有序比较
 - **THEN** 拒绝对应契约。其余契约仅在各自的白名单内放行；`@Pure` 不代表一定返回或不会失败。
+
+#### Scenario: 固定种子与外部取消
+
+- **WHEN** 同一个受检内核接受显式种子并正常完成
+- **THEN** 相同输入得到相同结果；本契约不保证外部取消时的完成状态或任务调度顺序。
 
 ### Requirement: 数值无失败证明
 
