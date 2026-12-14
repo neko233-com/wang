@@ -1,0 +1,9 @@
+# Windows x64 verification
+
+NEKO233, detached base `ff1e5d400f3514f4034dd20688fee5d3459d4282`, direct MSVC Rust and three offline jobs. Used the repository's existing Windows runtime regeneration step for baseline/final physical PE builds; no C source, scheduler, archive format, or generated object changed in the patch.
+
+- Before the fix, check-only sources accepted direct and nested erased casts, unresolved generic explicit/implicit restoration, `Arc<any>` owner coercion, and a generic array to a typed readonly channel view. No rejected-source fixture allocates a channel or attempts data access. The new checker refuses those forms with `E_CHANNEL_ERASURE` at the erased operand; same-named enums in separate modules still differ.
+- `cargo test --locked --offline -j 3 -p wang-core --test channel_erasure -p wang-cli --test channel_erasure`: two core and two CLI cases. The CLI pins the exact UTF-8 byte span and rejects ordinary check, run, native build, VM bundle build and .wanglib packaging before output. An older source-shaped archive fixture is rejected when rechecked by the loader. There is no archive-format change.
+- The same nominal enum and bool channel aliases, identity casts, implicit erasure and explicit one-way erasure run on the VM, in a valid source archive, and in a default Windows `bin-aot` PE. Program stdout matches byte-for-byte; the archive alone prints its usual installation status on stderr.
+- `cargo check --workspace --locked --offline -j 3` passed. `wang format . --check` checked 484 files. The full strict VM and native suites each passed 56,312, with 4 expected host/test skips in the VM (native: 216 executable groups, zero unsupported). `openspec validate --all --strict` passed 196 items.
+- General erased value/handle conversions, channel send argument validation, dynamic payload type tags, and hosted Linux/macOS were not expanded or certified by this patch.

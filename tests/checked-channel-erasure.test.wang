@@ -1,0 +1,38 @@
+enum Signal {
+    Ready = 9,
+    Stopped = 17,
+}
+
+fn opaque_intact(value: any) {
+    Io.Println("opaque transport accepted");
+}
+
+fn same_type(input: Channel<Signal>) -> Channel<Signal> {
+    return input;
+}
+
+@test
+fn typed_channels_keep_identity_across_aliases_and_one_way_erasure() {
+    let source: Channel<Signal> = Channel.Create(2);
+    let alias = same_type(source);
+    let identity = alias as Channel<Signal>;
+    let implicit: any = source;
+    let explicit = identity as any;
+    opaque_intact(implicit);
+    opaque_intact(explicit);
+
+    source.Send(Signal.Ready);
+    identity.Send(Signal.Stopped);
+    Assert(alias.Receive() == Signal.Ready);
+    Assert(source.Receive() == Signal.Stopped);
+
+    let booleans: Channel<bool> = Channel.Create(1);
+    let typed_alias = booleans as Channel<bool>;
+    typed_alias.Send(false);
+    Assert(!booleans.Receive());
+}
+
+fn main() {
+    typed_channels_keep_identity_across_aliases_and_one_way_erasure();
+    Io.Println("typed channels preserved");
+}

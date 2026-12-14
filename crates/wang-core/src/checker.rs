@@ -2586,6 +2586,9 @@ impl Checker {
             ExprKind::Cast { expr, ty } => {
                 let target = self.resolve_type(ty, module);
                 let source = self.check_expr(expr, None);
+                if source.restores_erased_channel(&target) {
+                    return self.reject_channel_erasure(expr.span, &source, &target);
+                }
                 if self.is_record(&source) || self.is_record(&target) {
                     self.error(module, e.span, "value struct casts are not supported");
                     return Type::Error;
@@ -2657,11 +2660,25 @@ impl Checker {
         element
     }
 
+    fn reject_channel_erasure(&mut self, span: Span, source: &Type, target: &Type) -> Type {
+        self.error_code(
+            self.current_module,
+            span,
+            "E_CHANNEL_ERASURE",
+            format!("cannot restore a typed channel from `{source}` as `{target}`; keep its original typed handle"),
+        );
+        Type::Error
+    }
+
     fn coerce(&mut self, e: &Expr, actual: Type, expected: &Type) -> Type {
         let module = self.current_module;
         if actual.is_error() || expected.is_error() {
             self.set_type(e.id, expected.clone());
             return expected.clone();
+        }
+        if actual.restores_erased_channel(expected) {
+            self.set_type(e.id, Type::Error);
+            return self.reject_channel_erasure(e.span, &actual, expected);
         }
         if actual != *expected {
             // Contextual matching, arrays and nested call arguments may
@@ -4505,9 +4522,11 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
+        (a, b) if a.restores_erased_channel(b) => false,
         (Int32x4 | InlineSum(_), _) | (_, Int32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
-        // needs an explicit checked `as`. Generic erasure stays bidirectional.
+        // needs an explicit checked `as`. Generic erasure is bidirectional
+        // only outside the typed boundaries checked above.
         (_, Any) => true,
         (TypeParam, _) | (_, TypeParam) => true,
         (List(inner), ReadOnlyList(view)) | (Array(inner), ReadOnlyList(view)) => {

@@ -719,7 +719,7 @@ let i = 3.9 as int;    // 3
 
 支持数值互转以及 `bool` 与整数之间的转换；不允许无定义的类型组合，检查期报错。AOT 与 Wasm 使用同一条 Cast 分派，输出与解释器一致。
 
-`any` 的下转是特例：检查期只要求目标类型可转换，运行期必须校验真实类型。解释器 `checked_any_cast`、AOT `w_cast_checked` / `w_cast_object` / `w_cast_interface`、Wasm 同一套 `cast_value` 路径，三者失败都抛 `cannot cast ...`。`any` 上转不需要 `as`，直接赋值即可。
+`any` 的下转必须用 `as`，并且只能使用所选后端支持的转换。解释器会校验有运行时类型信息的转换；需要已擦除载荷类型的通道转换在普通检查时就拒绝。上转为 `any` 不需要 `as`，直接赋值即可。
 
 ```wang
 let boxed: any = 42;
@@ -965,6 +965,8 @@ fn main() {
 | `Channel.Select([a, b, ...])` | 返回第一个就绪通道的下标；只报告就绪，不消费值 |
 
 通道可跨协程传参，也可放进 `[Channel<int>]` 数组。负载支持标量、字符串、数组，以及 `Channel` / `Task` / `CancellationToken` 句柄；普通 `class`、`Map`、`Set` 仍不能跨协程传递。
+
+`Channel<T>` 的载荷类型由检查器确定，不会随运行时句柄保留。相同 `T` 的别名和转为 `any` 都不复制通道；若还需要按 `T` 收发，请保留原来的类型化别名。不能从 `any` 或未解析的泛型中恢复 `Channel<T>`，也不能通过包含通道的数组、只读视图或所有权包装间接恢复。普通检查会在擦除的操作数上报 `E_CHANNEL_ERASURE`，运行与归档加载同样拒绝。
 
 **Task**
 

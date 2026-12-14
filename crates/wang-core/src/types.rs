@@ -337,8 +337,8 @@ pub enum Type {
     /// Explicit top type: every value is assignable to `any`, but `any` only
     /// flows back to a concrete type through a checked `as` cast.
     Any,
-    /// Internal generic erasure boundary. Unlike `any`, it is intentionally
-    /// compatible in both directions so generic code stays ergonomic.
+    /// Internal generic erasure boundary. Usually compatible in both
+    /// directions, except where a checked type cannot be restored from erasure.
     TypeParam,
     LitInt(i64),
     LitFloat(u64),
@@ -405,6 +405,34 @@ impl Type {
             Type::Fn(params, ret) => {
                 ret.contains_int32x4() || params.iter().any(Type::contains_int32x4)
             }
+            _ => false,
+        }
+    }
+
+    /// A channel's opaque runtime handle cannot witness its payload type.
+    /// Inspect structural wrappers, not nominal types with independent identities.
+    fn contains_channel(&self) -> bool {
+        match self {
+            Self::Channel(_) => true,
+            Self::Array(t) | Self::List(t) | Self::Set(t) | Self::Queue(t)
+            | Self::ReadOnlyList(t) | Self::ReadOnlySet(t)
+            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::ArenaRef(t) => t.contains_channel(),
+            Self::Map(k, v) | Self::ReadOnlyMap(k, v) => k.contains_channel() || v.contains_channel(),
+            Self::Fn(params, ret) => ret.contains_channel() || params.iter().any(Self::contains_channel),
+            _ => false,
+        }
+    }
+
+    /// Catch both direct erasure and the inner erasure admitted by legacy
+    /// compatible ownership and read-only conversions.
+    pub(crate) fn restores_erased_channel(&self, target: &Self) -> bool {
+        match (self, target) {
+            (Self::Any | Self::TypeParam, wanted) => wanted.contains_channel(),
+            (Self::Array(from) | Self::List(from) | Self::ReadOnlyList(from), Self::ReadOnlyList(to))
+            | (Self::Rc(from), Self::Rc(to))
+            | (Self::Arc(from), Self::Arc(to))
+            | (Self::Weak(from), Self::Weak(to))
+            | (Self::ArenaRef(from), Self::ArenaRef(to)) => from.restores_erased_channel(to),
             _ => false,
         }
     }

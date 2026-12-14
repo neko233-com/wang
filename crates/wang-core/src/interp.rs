@@ -2096,6 +2096,13 @@ fn cast_value(
     module: usize,
     span: Span,
 ) -> Result<Value, RuntimeError> {
+    if source.is_some_and(|from| from.restores_erased_channel(ty)) {
+        return Err(RuntimeError::new(
+            module,
+            span,
+            "cannot restore a typed channel from an erased value",
+        ));
+    }
     if matches!(source, Some(Type::Any)) {
         return checked_any_cast(value, ty, project, module, span);
     }
@@ -2158,10 +2165,7 @@ fn checked_any_cast(
         Type::Map(_, _) | Type::ReadOnlyMap(_, _) => matches!(value, Value::Map(_)),
         Type::Set(_) | Type::ReadOnlySet(_) => matches!(value, Value::Set(_)),
         Type::Queue(_) => matches!(value, Value::Queue(_)),
-        Type::Channel(_) => match &value {
-            Value::Obj(obj) => obj.borrow().name == "Channel",
-            _ => false,
-        },
+        Type::Channel(_) => false, // the opaque handle cannot prove a payload type
         Type::Rc(_) => matches!(value, Value::Rc(_)),
         Type::Arc(_) => matches!(value, Value::Arc(_)),
         Type::Weak(_) => matches!(value, Value::WeakRc(_) | Value::WeakArc(_)),

@@ -4824,6 +4824,9 @@ impl<'a> AotCompiler<'a> {
         to: &Type,
     ) -> Result<Value, String> {
         match (from, to) {
+            // A typed channel is still the same handle after identity or
+            // one-way erasure. An erased input never reaches a typed slot.
+            (Type::Channel(_), _) if from == to || matches!(to, Type::Any) => Ok(value),
             (Type::InlineSum(_), _) if from == to => Ok(value),
             (Type::Enum(a), Type::Enum(b)) if a == b => Ok(value),
             (_, Type::Float(_) | Type::LitFloat(_)) => match from {
