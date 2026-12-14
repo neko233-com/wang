@@ -21,6 +21,7 @@ pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
 pub use sequence::{IndexKind, IndexPlan, IndexStorage, SequenceKind, SequenceLiteralPlan};
+pub(crate) use sequence::IndexOutOfBounds;
 pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
 pub use statement::{

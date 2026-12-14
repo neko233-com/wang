@@ -2486,6 +2486,32 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let base = self.expr(builder, state, plan.base)?;
         let index = self.expr(builder, state, plan.index)?;
+        if state.fallible_task_frame {
+            let check = builder.create_block();
+            let failure = builder.create_block();
+            let load = builder.create_block();
+            // The plan already fixes the storage kind. Leave nil handling
+            // to the original runtime getter, not the length probe.
+            let has_storage = builder.ins().icmp_imm_s(IntCC::NotEqual, base, 0);
+            builder.ins().brif(has_storage, check, &[], load, &[]);
+            builder.switch_to_block(check);
+            let length = match plan.storage {
+                IndexStorage::Sequence { .. } => self
+                    .call_runtime(builder, self.runtime.list_len, &[base])
+                    .ok_or("AOT list_len returned no length")?,
+                IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, 1, &[base])?,
+            };
+            // Negative signed indices also fail an unsigned comparison against
+            // the extent of a valid concrete storage/window.
+            let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+            builder.ins().brif(outside, failure, &[], load, &[]);
+            builder.switch_to_block(failure);
+            self.emit_checked_task_failure(builder, state, plan.storage.kind().task_bounds_message())?;
+            // A given helper may also execute outside an opt-in worker;
+            // keep its usual error/placeholder in the original getter.
+            builder.ins().jump(load, &[]);
+            builder.switch_to_block(load);
+        }
         match plan.storage {
             IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, 2, &[base, index]),
             IndexStorage::Sequence { element } => {
@@ -4280,16 +4306,7 @@ impl<'a> AotCompiler<'a> {
 
         builder.switch_to_block(error);
         let message = trap.message();
-        if state.fallible_task_frame {
-            // A helper can also be called from main or an ordinary worker.
-            // Only the currently running opt-in task may take the cleanup edge.
-            let ptr = self.make_c_str(builder, message.as_bytes())?;
-            let len = builder.ins().iconst(types::I64, message.len() as i64);
-            let recorded = self.call_runtime(builder, self.runtime.task_record_panic, &[ptr, len])
-                .ok_or("AOT task panic status returned no value")?;
-            let exit = state.cancel_block.expect("fallible task frame must have an exit block");
-            self.emit_task_exit_edge(builder, state, exit, recorded);
-        }
+        self.emit_checked_task_failure(builder, state, message)?;
         self.emit_fail(builder, message)?;
         // Standalone failure does not return. The current native test harness
         // can return after recording failure; never execute a trapping op.
@@ -4301,6 +4318,25 @@ impl<'a> AotCompiler<'a> {
         builder.ins().jump(end, &[BlockArg::Value(result)]);
         builder.switch_to_block(end);
         Ok(builder.block_params(end)[0])
+    }
+
+    fn emit_checked_task_failure(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        message: &str,
+    ) -> Result<(), String> {
+        if state.fallible_task_frame {
+            // A helper can also be called from main or an ordinary worker.
+            // Only the currently running opt-in task may take the cleanup edge.
+            let ptr = self.make_c_str(builder, message.as_bytes())?;
+            let len = builder.ins().iconst(types::I64, message.len() as i64);
+            let recorded = self.call_runtime(builder, self.runtime.task_record_panic, &[ptr, len])
+                .ok_or("AOT task panic status returned no value")?;
+            let exit = state.cancel_block.expect("fallible task frame must have an exit block");
+            self.emit_task_exit_edge(builder, state, exit, recorded);
+        }
+        Ok(())
     }
 
     fn logical(

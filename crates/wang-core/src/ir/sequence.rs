@@ -1,5 +1,7 @@
 //! Checked sequence construction and load operands. These plans are not
 //! mutable addresses and do not grant write or ownership operations.
+use std::fmt;
+
 use crate::ast::{Expr, ExprKind};
 use crate::Type;
 
@@ -67,6 +69,43 @@ pub enum IndexKind {
     View,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndexOutOfBounds {
+    pub(crate) kind: IndexKind,
+    index: i64,
+    length: usize,
+}
+
+impl fmt::Display for IndexOutOfBounds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, length) = match self.kind {
+            IndexKind::Sequence => ("array", "length"),
+            IndexKind::Bytes => ("byte[]", "length"),
+            IndexKind::View => ("memview", "view length"),
+        };
+        write!(f, "{kind} index {} out of bounds ({length} {})", self.index, self.length)
+    }
+}
+
+impl IndexKind {
+    /// Only a verified slot or byte offset can be used to access storage.
+    pub(crate) fn checked_offset(self, index: i64, length: usize) -> Result<usize, IndexOutOfBounds> {
+        usize::try_from(index)
+            .ok()
+            .filter(|offset| *offset < length)
+            .ok_or(IndexOutOfBounds { kind: self, index, length })
+    }
+
+    /// Stable scoped-task diagnostic, independent of backend-specific getters.
+    pub const fn task_bounds_message(self) -> &'static str {
+        match self {
+            Self::Sequence => "array index out of bounds",
+            Self::Bytes => "byte[] index out of bounds",
+            Self::View => "memview index out of bounds",
+        }
+    }
+}
+
 impl IndexStorage<'_> {
     pub fn of(ty: &Type) -> Option<IndexStorage<'_>> {
         if let Some((_, element)) = SequenceKind::of(ty) {
@@ -106,5 +145,22 @@ impl<'a, 't> IndexPlan<'a, 't> {
             index,
             storage,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IndexKind;
+
+    #[test]
+    fn checked_offsets_do_not_wrap_to_another_slot() {
+        let kind = IndexKind::Sequence;
+        assert_eq!(kind.checked_offset(0, 2).unwrap(), 0);
+        assert_eq!(kind.checked_offset(1, 2).unwrap(), 1);
+        assert!(kind.checked_offset(-1, 2).is_err());
+        assert!(kind.checked_offset(2, 2).is_err());
+        assert!(kind.checked_offset(0, 0).is_err());
+        assert!(kind.checked_offset(i64::MAX, 2).is_err());
+        assert!(kind.checked_offset(1i64 << 32, 2).is_err());
     }
 }

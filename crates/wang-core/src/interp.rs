@@ -10,10 +10,10 @@ use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, IndexKind, IndexPlan,
-    Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap, PatternPlan, Place,
-    SequenceKind, SequenceLiteralPlan, Statement,
-    StoreValue, TextOperand, TextPlan,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, IndexKind,
+    IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
+    PatternPlan, Place, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
+    TextPlan,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1396,49 +1396,27 @@ impl<H: Host> Vm<H> {
                 let target = self.eval(module, scopes, base)?;
                 let idx = self.eval(module, scopes, index)?;
                 let i = idx.as_i64().unwrap_or(-1);
-                match (kind, target) {
+                let loaded = match (kind, target) {
                     (IndexKind::Sequence, Value::Array(items) | Value::List(items)) => {
                         let items = items.borrow();
-                        if i < 0 || i as usize >= items.len() {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                format!("array index {} out of bounds (length {})", i, items.len()),
-                            ));
-                        }
-                        Ok(items[i as usize].clone())
+                        kind.checked_offset(i, items.len()).map(|offset| items[offset].clone())
                     }
                     (IndexKind::Bytes, Value::Bytes(data)) => {
-                        let d = data.borrow();
-                        if i < 0 || i as usize >= d.len() {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                format!("byte[] index {} out of bounds (length {})", i, d.len()),
-                            ));
-                        }
-                        Ok(Value::Int(d[i as usize] as i64))
+                        let data = data.borrow();
+                        kind.checked_offset(i, data.len()).map(|offset| Value::Int(data[offset] as i64))
                     }
                     (IndexKind::View, Value::MemView(view)) => {
-                        let d = view.data.borrow();
-                        if i < 0 || i as usize >= view.len {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                format!(
-                                    "memview index {} out of bounds (view length {})",
-                                    i, view.len
-                                ),
-                            ));
-                        }
-                        Ok(Value::Int(d[view.offset + i as usize] as i64))
+                        let data = view.data.borrow();
+                        kind.checked_offset(i, view.len)
+                            .map(|offset| Value::Int(data[view.offset + offset] as i64))
                     }
-                    (_, other) => Err(RuntimeError::new(
+                    (_, other) => return Err(RuntimeError::new(
                         module,
                         expr.span,
                         format!("cannot index `{}`", other.type_name()),
                     )),
-                }
+                };
+                loaded.map_err(|bounds| self.index_bounds_failure(module, expr.span, bounds))
             }
             ExprKind::Array(_) => {
                 let plan = SequenceLiteralPlan::lower(expr, &ty).ok_or_else(|| {
@@ -1702,6 +1680,14 @@ impl<H: Host> Vm<H> {
                 }
             }
         }
+    }
+
+    fn index_bounds_failure(
+        &mut self, module: usize, span: Span, bounds: IndexOutOfBounds,
+    ) -> RuntimeError {
+        let mut error = RuntimeError::new(module, span, bounds.to_string());
+        error.captured_task_panic = self.capture_task_panic(bounds.kind.task_bounds_message());
+        error
     }
 
     fn numeric_failure(&mut self, module: usize, span: Span, trap: NumericTrap) -> RuntimeError {

@@ -1,0 +1,7 @@
+# Windows x64 verification
+
+- Before the change, exact checked standalone sources reproduced five failures at negative array index, list length, empty-array zero, bytes length and one-byte view length. VM logged an ordinary coroutine diagnostic and reported successful Join; the Cranelift PE evaluated the same receiver and index and then exited 1 before the parent.
+- After the change, the same five fresh PEs and VM execution all exit 0 with raw stdout `base\nindex\nfalse\ntrue\nfalse\nparent completed\n` and one identical typed bounds diagnostic on stderr. Three valid cases (array, bytes, and offset-one view) also match exactly.
+- `wang test tests/index-task-traps.test.wang --strict` and `wang test tests/index-task-traps.test.wang --native --strict` cover exact parent/worker state, Arc cleanup, earlier operand order, later operand suppression, maximum signed index, empty storage, and byte values for the original buffer and view.
+- `cargo test -p wang-cli --test scoped_index_traps` runs the exact fixture as a new Windows bin-aot PE and VM; stderr contains one diagnostic for each of six failures and stdout contains only parent completion. Direct non-opt-in invocation of the checked helper keeps its existing detailed VM or C diagnostic and nonzero exit. Indexing opaque `any` remains a static error and produces no binary.
+- No Store write, runtime C ABI, invalid receiver recovery, generic exception flow, or concurrently mutated list guarantee is claimed; no Unix or Wasm run is used as Windows evidence.

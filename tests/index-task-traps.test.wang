@@ -1,0 +1,119 @@
+let BACKING: bytes = b"AZ";
+let WINDOW: memview = BACKING.View().Sub(1, 2);
+
+fn array_receiver(trace: Channel<int>) -> [int] {
+    trace.Send(1);
+    return [7, 9];
+}
+
+fn list_receiver(trace: Channel<int>) -> List<int> {
+    trace.Send(1);
+    return [11, 12];
+}
+
+fn empty_receiver(trace: Channel<int>) -> [int] {
+    trace.Send(1);
+    return [];
+}
+
+fn bytes_receiver(trace: Channel<int>) -> bytes {
+    trace.Send(1);
+    return b"AB";
+}
+
+fn view_receiver(trace: Channel<int>) -> memview {
+    trace.Send(1);
+    return WINDOW;
+}
+
+fn mark_index(trace: Channel<int>, index: int) -> int {
+    trace.Send(2);
+    return index;
+}
+
+fn later_operand(trace: Channel<int>, n: int) -> int {
+    trace.Send(3);
+    return n;
+}
+
+fn read_array(trace: Channel<int>, index: int) -> int {
+    return array_receiver(trace)[mark_index(trace, index)];
+}
+
+fn array_worker(owner: Arc<int>, trace: Channel<int>, index: int) {
+    let local = owner.Clone();
+    trace.Send(read_array(trace, index) + later_operand(trace, local.Get()));
+}
+
+fn list_worker(trace: Channel<int>, index: int) {
+    trace.Send(list_receiver(trace)[mark_index(trace, index)]);
+}
+
+fn empty_worker(trace: Channel<int>, index: int) {
+    trace.Send(empty_receiver(trace)[mark_index(trace, index)]);
+}
+
+fn bytes_worker(trace: Channel<int>, index: int) {
+    trace.Send(bytes_receiver(trace)[mark_index(trace, index)]);
+}
+
+fn view_worker(trace: Channel<int>, index: int) {
+    trace.Send(view_receiver(trace)[mark_index(trace, index)]);
+}
+
+fn assert_bounds_failure(task: Task, trace: Channel<int>) {
+    Assert(!task.Join());
+    Assert(task.IsDone());
+    Assert(task.IsFailed());
+    Assert(!task.IsCancelled());
+    Assert(!task.IsCompleted());
+    Assert(!task.Cancel());
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.ReceiveOr(-1), 1);
+    AssertEq(trace.ReceiveOr(-1), 2);
+}
+
+fn assert_read(task: Task, trace: Channel<int>, value: int) {
+    Assert(task.Join());
+    Assert(task.IsCompleted());
+    Assert(!task.IsFailed());
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.ReceiveOr(-1), 1);
+    AssertEq(trace.ReceiveOr(-1), 2);
+    AssertEq(trace.ReceiveOr(-1), value);
+}
+
+@test
+fn checked_array_load_rejects_negative_and_huge_offsets() {
+    let trace: Channel<int> = Channel.Create(4);
+    let owner: Arc<int> = Arc.New(70);
+    let before = owner.StrongCount();
+    assert_bounds_failure(Task.LaunchFallible(array_worker, owner, trace, -1), trace);
+    AssertEq(owner.StrongCount(), before);
+    assert_bounds_failure(Task.LaunchFallible(array_worker, owner, trace, 9223372036854775807), trace);
+    AssertEq(owner.StrongCount(), before);
+}
+
+@test
+fn checked_list_and_empty_array_use_their_actual_extent() {
+    let trace: Channel<int> = Channel.Create(4);
+    assert_bounds_failure(Task.LaunchFallible(list_worker, trace, 2), trace);
+    assert_bounds_failure(Task.LaunchFallible(empty_worker, trace, 0), trace);
+    assert_read(Task.LaunchFallible(list_worker, trace, 1), trace, 12);
+}
+
+@test
+fn checked_bytes_and_view_use_separate_bounds_and_offsets() {
+    let trace: Channel<int> = Channel.Create(4);
+    assert_bounds_failure(Task.LaunchFallible(bytes_worker, trace, 2), trace);
+    assert_bounds_failure(Task.LaunchFallible(view_worker, trace, 1), trace);
+    assert_read(Task.LaunchFallible(bytes_worker, trace, 1), trace, 66);
+    assert_read(Task.LaunchFallible(view_worker, trace, 0), trace, 90);
+}
+
+fn main() {
+    checked_array_load_rejects_negative_and_huge_offsets();
+    checked_list_and_empty_array_use_their_actual_extent();
+    checked_bytes_and_view_use_separate_bounds_and_offsets();
+    Io.Println("parent completed");
+}
