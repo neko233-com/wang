@@ -42,13 +42,13 @@ pub const CONTRACTS: &[Contract] = &[
         id: "nullability",
         priority: "P0",
         status: "partial",
-        scope: "Option<bool> 有内联布局和穷尽匹配；暂无统一非空数据流证明或 T? 语法。",
+        scope: "内联标量 Option 有穷尽匹配；暂无统一非空数据流证明或 T? 语法。",
     },
     Contract {
         id: "errors",
         priority: "P0",
         status: "partial",
-        scope: "有 Diagnostic、Panic、受检任务失败和内联 Result<int32,int32>；通用错误传播未完成。",
+        scope: "有 Diagnostic、Panic、受检任务失败和内联标量 Result；通用错误传播未完成。",
     },
     Contract {
         id: "memory-order",
