@@ -1004,9 +1004,9 @@ impl<H: Host> Vm<H> {
         result
     }
 
-    // Isolated native VM trial. Only ordinary handled launches participate;
-    // top-level host calls, deadline/continuation ownership and reentrancy
-    // need separate proofs before this can become the default.
+    // Isolated native VM trial. Own ordinary handled launches and their
+    // direct timers. Top-level host calls, continuation-produced deadlines
+    // and reentrancy need separate proofs before this can become the default.
     #[cfg(not(target_arch = "wasm32"))]
     fn run_invocation(&mut self) -> Result<i32, Vec<Diagnostic>> {
         self.check_root_reuse()?;
@@ -1024,7 +1024,10 @@ impl<H: Host> Vm<H> {
         let mut result = self.run_inner();
         self.root_owner = None;
         if let Err(diagnostics) = &mut result {
-            let drained = owner.close_and_wait(std::time::Instant::now() + budget);
+            let drained = owner.close_and_wait(
+                std::time::Instant::now() + budget,
+                self.scheduler.as_deref(),
+            );
             self.failed_root = Some(owner);
             if !drained {
                 diagnostics.push(Diagnostic::error_plain(
@@ -1732,6 +1735,18 @@ impl<H: Host> Vm<H> {
         }).clone()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reserve_root_admission(
+        &self,
+        module: usize,
+        span: Span,
+    ) -> Result<Option<crate::scheduler::Admission>, RuntimeError> {
+        // Before creating a task, linking a scoped child or dispatching.
+        self.root_owner.as_ref().map(|owner| {
+            owner.reserve().ok_or_else(|| RuntimeError::new(module, span, "root admission closed"))
+        }).transpose()
+    }
+
     pub(crate) fn launch_deadline(
         &mut self,
         module: usize,
@@ -1741,8 +1756,9 @@ impl<H: Host> Vm<H> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
+            let admission = self.reserve_root_admission(module, span)?;
             let scheduler = self.ensure_scheduler();
-            let task = scheduler.produce_deadline(self.current_task, delay);
+            let task = scheduler.produce_deadline(self.current_task, delay, admission);
             Ok(crate::builtins::task_object(task))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -1875,11 +1891,7 @@ impl<H: Host> Vm<H> {
             let Some(program) = self.project.clone() else {
                 return Err(RuntimeError::new(module, span, "no program loaded"));
             };
-            // Reserve before creating a task, linking a scoped child, or
-            // handing anything to a worker. A closed owner cannot escape.
-            let mut admission = self.root_owner.as_ref().map(|owner| {
-                owner.reserve().ok_or_else(|| RuntimeError::new(module, span, "root admission closed"))
-            }).transpose()?;
+            let mut admission = self.reserve_root_admission(module, span)?;
             let scheduler = self.ensure_scheduler();
             let (task_id, flag) = crate::builtins::create_task_state(cancel, parent, scheduler.identity());
             if let Some(ticket) = &mut admission {

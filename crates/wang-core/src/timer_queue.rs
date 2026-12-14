@@ -13,8 +13,11 @@ use std::{
 const MAX_PENDING: usize = 256;
 
 pub(crate) trait DeadlineTicket: Send + 'static {
+    /// Guards returned by terminal publication remain live through the
+    /// matching service accounting. Destructors must run outside the gate.
+    type Retirement;
     fn cancelled(&self) -> bool;
-    fn finish(self);
+    fn finish(self) -> Self::Retirement;
 }
 
 struct Deadline<T, K = Instant> {
@@ -57,6 +60,8 @@ struct State<T> {
     thread: Option<thread::JoinHandle<()>>,
     #[cfg(test)]
     sleeping_on: Option<Instant>,
+    #[cfg(test)]
+    after_publish: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     // A reactor may own a ticket after it is unlinked and before publishing
     // terminal outcome. It still counts against the service admission cap.
     active: usize,
@@ -76,6 +81,8 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 thread: None,
                 #[cfg(test)]
                 sleeping_on: None,
+                #[cfg(test)]
+                after_publish: None,
                 active: 0,
             }),
             changed: Condvar::new(),
@@ -144,6 +151,24 @@ impl<T: DeadlineTicket> TimerQueue<T> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn probe(&self) -> (usize, Option<Instant>) {
+        let state = self.state.lock().unwrap();
+        (state.active, state.sleeping_on)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_after_publish(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (arrive, entered) = std::sync::mpsc::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        let mut state = self.state.lock().unwrap();
+        assert!(state.after_publish.is_none());
+        state.after_publish = Some((arrive, release));
+        (entered, resume)
+    }
+
     fn run(&self) {
         let mut state = self.state.lock().expect("deadline queue poisoned");
         loop {
@@ -152,12 +177,26 @@ impl<T: DeadlineTicket> TimerQueue<T> {
                 .pop_cancelled(DeadlineTicket::cancelled)
                 .or_else(|| state.deadlines.pop_due(Instant::now()));
             if let Some(ticket) = ticket {
+                #[cfg(test)]
+                let pause = state.after_publish.take();
                 drop(state);
                 // Never hold the service gate when publishing terminal Task
                 // state or dispatching waiters into the existing scheduler.
-                ticket.finish();
+                let retirement = ticket.finish();
+                #[cfg(test)]
+                if let Some((arrive, release)) = pause {
+                    arrive.send(()).unwrap();
+                    release
+                        .recv_timeout(std::time::Duration::from_secs(8))
+                        .unwrap();
+                }
                 state = self.state.lock().expect("deadline queue poisoned");
                 state.active -= 1;
+                drop(state);
+                // Do not report an idle invocation before the service has
+                // stopped counting its ticket. Never nest these locks.
+                drop(retirement);
+                state = self.state.lock().expect("deadline queue poisoned");
                 continue;
             }
             let Some(next) = state.deadlines.next() else {
@@ -228,6 +267,8 @@ mod tests {
     }
 
     impl DeadlineTicket for Ticket {
+        type Retirement = ();
+
         fn cancelled(&self) -> bool {
             self.flag.load(Ordering::SeqCst)
         }
