@@ -744,14 +744,14 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
                 match observer.poll(&lib_path) {
                     Ok(Some(package)) => {
                         let modules = package.program.modules.len();
-                        Vm::<StdHost>::publish_reload(&slot, package.program.clone());
-                        eprintln!(
-                            "[wanglib] unload old + install new: {} v{} ({} module(s)) in {} ms",
+                        let notice = format!(
+                            "[wanglib] unload old + install new: {} v{} ({} module(s), checked in {} ms)",
                             package.name,
                             package.display_version(),
                             modules,
                             started.elapsed().as_millis()
                         );
+                        Vm::<StdHost>::publish_reload_with_notice(&slot, package.program, notice);
                     }
                     Ok(None) => {}
                     Err(message) => eprintln!("[wanglib] reload rejected: {}", message),

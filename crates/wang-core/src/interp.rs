@@ -243,6 +243,7 @@ enum PublicationEffect<'a> {
 pub struct PendingReload {
     program: Arc<CheckedProject>,
     policy: ReloadPolicy,
+    commit_notice: Option<String>,
 }
 
 impl PendingReload {
@@ -654,7 +655,21 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn publish_reload(slot: &ReloadSlot, program: Arc<CheckedProject>) {
-        Self::publish_candidate(slot, PendingReload { program, policy: ReloadPolicy::Keep });
+        Self::publish_candidate(slot, PendingReload {
+            program, policy: ReloadPolicy::Keep, commit_notice: None,
+        });
+    }
+
+    /// Offer a checked archive generation together with a line of CLI output
+    /// to emit only if this exact generation commits at a safe point.
+    pub fn publish_reload_with_notice(
+        slot: &ReloadSlot,
+        program: Arc<CheckedProject>,
+        notice: String,
+    ) {
+        Self::publish_candidate(slot, PendingReload {
+            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice),
+        });
     }
 
     /// Offer a checked filesystem generation and its resolved module policy
@@ -664,7 +679,9 @@ impl<H: Host> Vm<H> {
         program: Arc<CheckedProject>,
         allowed: Option<BTreeSet<String>>,
     ) {
-        Self::publish_candidate(slot, PendingReload { program, policy: ReloadPolicy::Source(allowed) });
+        Self::publish_candidate(slot, PendingReload {
+            program, policy: ReloadPolicy::Source(allowed), commit_notice: None,
+        });
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
@@ -1381,7 +1398,12 @@ impl<H: Host> Vm<H> {
         if let Some(candidate) = self.take_pending_reload() {
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_));
             match self.load_with_policy(candidate.program, true, candidate.policy) {
-                Ok(_) => return Err(RuntimeError::hot_reload()),
+                Ok(()) => {
+                    if let Some(notice) = candidate.commit_notice {
+                        self.host.eprint(&format!("{notice}\n"));
+                    }
+                    return Err(RuntimeError::hot_reload());
+                }
                 Err(diagnostics) => {
                     let message = diagnostics
                         .first()
@@ -1390,9 +1412,8 @@ impl<H: Host> Vm<H> {
                             _ => diag.message.clone(),
                         })
                         .unwrap_or_else(|| "hot reload failed".to_string());
-                    let end = if source_watch { "\n" } else { "" };
                     self.host.eprint(&format!(
-                        "[wang] hot-swap rejected: {}; old module kept serving{end}",
+                        "[wang] hot-swap rejected: {}; old module kept serving\n",
                         message
                     ));
                     // A rejected candidate does not change the installed

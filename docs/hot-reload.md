@@ -67,14 +67,14 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 
 1. 启动时 `wanglib::open(path)` 读取归档、校验 ABI、重建 `CheckedProject`，再 `vm.load(program, false)`。
 2. CLI watcher 每 200ms 检查归档内容。仅修改时间或暂时缺失，不会把最后观测到的相同字节再次入槽；内容真的变更时，使用实际读取且校验的同一份字节调用 `publish_reload`。即使复制保留了长度与时间戳，合法新版也可生效。推荐用同目录临时归档原子替换；不保证观察到两次轮询之间的中间版本。
-3. watcher 入槽时打印下列日志；VM 在安全点才决定是否接受并换入：
+3. watcher 入槽不算换装成功。只有 VM 在安全点初始化并提交该候选后，才会打印以下日志并重启 `main`；检查时间不包含候选在槽内等待的时间：
 
 ```text
-[wanglib] unload old + install new: <name> v<version> (N module(s)) in MS ms
+[wanglib] unload old + install new: <name> v<version> (N module(s), checked in MS ms)
 ```
 
 4. 无法读取归档、归档损坏、ABI 不匹配或 capability 被拒时，CLI watcher 打印 `[wanglib] reload rejected: ...`（原生插件宿主为 `[wang-host] hot-swap rejected: ...`），旧模块继续运行。
-5. 归档可装载但 schema 不兼容（字段/标量类型冲突、类被删除或重命名）时，VM 装载阶段回滚，打印 `` [wang] hot-swap rejected: `<全局>.<字段>`: expected <v2 类型>, found <旧类型>; old module kept serving ``；坏工程被丢弃，旧模块在原循环里继续跑，进程不重启。
+5. 可读归档若状态迁移不兼容或新全局初始化失败，VM 在装载阶段回滚，只打印 `[wang] hot-swap rejected: ...; old module kept serving`，不会报已换装。旧模块在原循环里继续跑，进程不重启。
 
 `vm.load(new_program, true)` 的实际装载语义：
 

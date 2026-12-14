@@ -68,7 +68,7 @@ fn main() { Io.Println("incompatible must not execute"); }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["input.wang", "live.wanglib", "parked.wanglib", "v1.wanglib", "v2.wanglib", "v3.wanglib", "incompatible.wanglib"] {
+        for name in ["input.wang", "live.wanglib", "parked.wanglib", "v1.wanglib", "v2.wanglib", "v3.wanglib", "incompatible.wanglib", "bad-init.wanglib"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(self.archive("live"));
@@ -90,7 +90,7 @@ impl Running {
         let mut child = fixture.command().args(["run", "live.wanglib", "--watch"])
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let stdout = lines(child.stdout.take().unwrap());
-        let stderr = logs(child.stderr.take().unwrap());
+        let stderr = lines(child.stderr.take().unwrap());
         Self { child, stdout, stderr, total: 100, local: 0, last_label: String::new() }
     }
 
@@ -145,25 +145,6 @@ fn lines(reader: impl Read + Send + 'static) -> Receiver<String> {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
             if tx.send(line).is_err() {
                 break;
-            }
-        }
-    });
-    rx
-}
-
-fn logs(reader: impl Read + Send + 'static) -> Receiver<String> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut message = Vec::new();
-        for byte in BufReader::new(reader).bytes().map_while(Result::ok) {
-            message.push(byte);
-            // The VM's archive rejection intentionally does not include a
-            // newline. Observe it before allowing the recovery publication.
-            if byte == b'\n' || message.ends_with(b"; old module kept serving") {
-                if tx.send(String::from_utf8_lossy(&message).trim_end().to_owned()).is_err() {
-                    break;
-                }
-                message.clear();
             }
         }
     });
@@ -249,4 +230,48 @@ fn cli_archive_watch_uses_content_and_keeps_state_through_rejection() {
     assert_eq!(watcher.child.id(), id);
     watcher.finish();
     println!("same PID {id}: compatible {applied}, incompatible rejected, recovered {recovered}");
+}
+
+
+#[test]
+fn archive_install_notice_excludes_a_candidate_whose_initialization_failed() {
+    let fixture = Fixture::new();
+    fixture.pack("bad-init", r#"
+hot var total: int = 900;
+fn prepare() -> int {
+    total += 100;
+    Panic("candidate startup aborted");
+    return 0;
+}
+let ready: int = prepare();
+fn main() { Io.Println("bad candidate must not serve"); }
+"#);
+    let live = fixture.archive("live");
+    let mut watcher = Running::new(&fixture);
+    let pid = watcher.child.id();
+    assert_eq!(watcher.wait_label("v1"), "v1:101:1");
+    wait_log(&watcher.stderr, "[wanglib] watching");
+
+    fs::rename(fixture.archive("bad-init"), &live).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let line = watcher.stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("expected VM rejection for a source-checked candidate");
+        assert!(!line.starts_with("[wanglib] unload old + install new:"), "uncommitted candidate reported as installed: {line}");
+        if line.contains("[wang] hot-swap rejected:") {
+            assert!(line.contains("failed to initialize global") && line.contains("candidate startup aborted"), "{line}");
+            assert!(line.contains("old module kept serving"), "{line}");
+            break;
+        }
+    }
+    for _ in 0..5 {
+        assert!(watcher.wait_label("v1").starts_with("v1:"), "old code must keep serving its live counter");
+    }
+
+    fs::rename(fixture.archive("v3"), &live).unwrap();
+    wait_log(&watcher.stderr, "[wanglib] unload old + install new:");
+    assert!(watcher.wait_label("v3").ends_with(":1"));
+    assert!(watcher.wait_label("v3").ends_with(":2"));
+    assert_eq!(watcher.child.id(), pid);
+    watcher.finish();
 }
