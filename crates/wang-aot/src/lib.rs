@@ -5002,6 +5002,20 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, id, &[])
                 .ok_or_else(|| "AOT `uuid.new` returned no value".to_string());
         }
+        if name == "Io.Eprintln" && is_win64_msvc(self.module.isa().triple()) {
+            let [arg] = args else {
+                return Err("AOT `Io.Eprintln` needs one argument".into());
+            };
+            if self.expr_type(arg.id)? != Type::Str {
+                return Err("AOT `Io.Eprintln` only supports string arguments".into());
+            }
+            let text = self.expr(builder, state, arg)?;
+            let ptr = self.module.target_config().pointer_type();
+            let emit = self.hosted_import("wang_eprintln_str", &[ptr], &[])?;
+            self.call_runtime(builder, emit, &[text]);
+            self.release_scalar_text_input(builder, state, arg, text)?;
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
         let (println, supported) = match name {
             "Io.Println" => (true, true),
             "Io.Print" => (false, true),
@@ -6780,6 +6794,35 @@ mod tests {
             &[("main.wang".into(), source.into())],
         ).unwrap();
         Build::from_checked(program, PathBuf::new(), "registers", "0.1.0")
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn win64_eprintln_requires_reachable_checked_text() {
+        use cranelift_object::object::{self, Object, ObjectSymbol};
+
+        fn imports_stderr(source: &str, prune_io: bool) -> Result<bool, String> {
+            let mut build = in_memory_build(source);
+            if prune_io {
+                build.prune_modules(&HashSet::from(["io".to_owned()]));
+            }
+            let compiler = AotCompiler::new(&build, false, None, Vec::new(), false)?;
+            let (bytes, _, _) = compiler.compile()?;
+            let code = object::File::parse(bytes.as_slice()).unwrap();
+            let imported = code.symbols().any(|s| {
+                s.is_undefined() && s.name().ok() == Some("wang_eprintln_str")
+            });
+            Ok(imported)
+        }
+
+        let line = r#"fn main() { Io.Eprintln("text"); }"#;
+        assert!(imports_stderr(line, false).unwrap());
+        let unused = r#"fn unused() { Io.Eprintln("text"); } fn main() { Io.Println("ok"); }"#;
+        assert!(!imports_stderr(unused, false).unwrap());
+        let denied = imports_stderr(line, true).unwrap_err();
+        assert!(denied.contains("module `io` is pruned"), "{denied}");
+        let rejected = imports_stderr("fn main() { Io.Eprintln(true); }", false).unwrap_err();
+        assert!(rejected.contains("only supports string arguments"), "{rejected}");
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

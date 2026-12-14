@@ -140,3 +140,41 @@ fn fresh_scalar_text_inputs_balance_without_retiring_aliases() {
     assert!(twice.0 > n.0, "missing allocation traffic: {n:?}, {twice:?}");
     assert_eq!(twice.1, n.1, "logical balance, not arena capacity or RSS");
 }
+
+#[test]
+fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
+    const OUT: &str = "begin\ncalled\n王\0茶🍵\nend\n";
+    const ERR: &str = "\n王\0茶🍵\nagain:王\0茶🍵\n王\0茶🍵:suffix\ntail\n\n";
+    const NOTICE: &[u8] = b"[wanglib] installed main v0.1.0 (1 module(s), entry main.wang)\n";
+
+    let scratch = Scratch(support::exclusive_temp_dir("stderr-text"));
+    let dir = &scratch.0;
+    let cold = dir.join("cold");
+    fs::create_dir(&cold).unwrap();
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("support/win64_text_stderr.wang"),
+    )
+    .unwrap();
+
+    let cli = Path::new(CLI);
+    let source = run(dir, cli, "run main.wang", false);
+    assert_eq!(source.stdout, OUT.as_bytes());
+    assert_eq!(source.stderr, ERR.as_bytes());
+
+    run(dir, cli, "build-lib main.wang -o app.wanglib", false);
+    fs::copy(dir.join("app.wanglib"), cold.join("app.wanglib")).unwrap();
+    let archive = run(&cold, cli, "run app.wanglib", false);
+    assert_eq!(archive.stdout, OUT.as_bytes());
+    assert_eq!(archive.stderr.strip_prefix(NOTICE), Some(ERR.as_bytes()));
+
+    let image = build(dir);
+    let native = run(dir, &image, "", false);
+    assert_eq!(native.stdout, OUT.as_bytes());
+    assert_eq!(native.stderr, ERR.as_bytes());
+    eprintln!(
+        "source/cold/PE app stdout SHA-256 {:X}, stderr SHA-256 {:X}",
+        Sha256::digest(&native.stdout),
+        Sha256::digest(&native.stderr)
+    );
+}

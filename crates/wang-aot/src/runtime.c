@@ -558,6 +558,31 @@ static void rt_report_memstats(void) {
 
 #endif /* WANG_FREESTANDING */
 
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+/* Borrow text for this call only. Use the same byte sink in the standalone
+ * PE and hosted Win64 builds; normal stderr output is not a test failure. */
+void wang_eprintln_str(const WangStr *s) {
+    if (!s) return;
+#if defined(WANG_FREESTANDING)
+    fs_handle err = GetStdHandle(FS_STD_ERROR);
+    if (!err || err == (fs_handle)(fs_i64)-1) return;
+#else
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    if (!err || err == INVALID_HANDLE_VALUE) return;
+#endif
+    unsigned long written = 0;
+    unsigned long long at = 0;
+    while (at < s->len) {
+        unsigned long long left = s->len - at;
+        unsigned long count = left > 65536 ? 65536 : (unsigned long)left;
+        if (!WriteFile(err, s->data + at, count, &written, 0)
+            || written == 0 || written > count) return;
+        at += written;
+    }
+    WriteFile(err, "\n", 1, &written, 0);
+}
+#endif
+
 /* Native pointer storage has independent ownership. Never put these buffers
  * on the Wang object free list, or dereference an untrusted address to find
  * an allocator header. Both runtime flavours use the same checks. */
