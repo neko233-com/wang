@@ -2317,7 +2317,9 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     if (frame->targets == WANG_RESUME_PRODUCED_I32) {
         if (delivery == FS_RESUME_START) {
             if (frame->pc == -1) {
-                if (frame->sites != 0 || !frame->task->i32_pins) return -1;
+                /* The observer may release its pin concurrently; validate
+                 * only the producer frame's immutable shape here. */
+                if (frame->sites != 0 || frame->observed_i32) return -1;
             } else if (frame->pc != 0 || frame->sites != 1 || frame->observed_i32) return -1;
         } else if (frame->pc != 1 || frame->sites != 1 || !frame->observed_i32 ||
                    (delivery != FS_RESUME_COMPLETED && delivery != FS_RESUME_CANCELLED &&
