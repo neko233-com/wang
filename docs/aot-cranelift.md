@@ -534,6 +534,8 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 
 ### 内存与释放（2026-12-10 实测，`WANG_AOT_MEMSTATS=1`）
 
+默认 freestanding Win64 PE 正常从 `main` 返回时，在 stderr 输出进程级 Wang free-list arena 统计。`alloc_n` 每次成功从该 arena 取得块都会计数，包括复用；不是当前存活数。统计不覆盖系统堆、栈、arena 虚拟内存预留大小或 VM 的 Rust 内部存储。`alloc_bytes` 在首次取块时含头、复用时计对齐载荷，不应作为精确存活或 RSS 字节数。`@NoAlloc` 的语言级范围见[效果契约](effects.md)。
+
 探针：`while i < 200000 { let s = "x" + "{i}"; total += s.len(); }`，native 构建。
 
 | 状态 | alloc_bytes | free_bytes | cur_bytes | peak_bytes |

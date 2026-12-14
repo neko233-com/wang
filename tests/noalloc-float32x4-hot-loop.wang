@@ -1,0 +1,23 @@
+fn step(positions: float32x4, movement: float32x4, dt: float32x4) -> float32x4 {
+    return Simd.AddFloat32(positions, Simd.MulFloat32(movement, dt));
+}
+
+@NoAlloc
+fn integrate_positions(steps: int32) -> float32 {
+    var positions = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+    let movement = Simd.Float32x4(2.0, -1.0, 0.5, 0.25);
+    let dt = Simd.Float32x4(0.5, 0.5, 0.5, 0.5);
+    var tick: int32 = 0;
+    while tick < steps {
+        positions = step(positions, movement, dt);
+        tick += 1;
+    }
+    return Simd.LaneFloat32(positions, 2);
+}
+
+fn main() -> int32 {
+    if integrate_positions(8) != 5.0 {
+        return 19;
+    }
+    return 0;
+}

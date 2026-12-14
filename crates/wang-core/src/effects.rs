@@ -28,6 +28,9 @@ impl Effect {
             | Type::LitInt(_)
             | Type::Enum(_)
             | Type::Int32x4 => Ok(()),
+            // By-value SIMD math is already covered by SimdEffect::Value.
+            // This does not admit byte loads/stores or widen other effects.
+            Type::Float32x4 if self == Self::NoAlloc => Ok(()),
             Type::Float(_) | Type::LitFloat(_) if self != Self::Deterministic => Ok(()),
             Type::Str if self != Self::NoAlloc => Ok(()),
             _ => Err(format!("type `{ty}` is outside the verified subset")),

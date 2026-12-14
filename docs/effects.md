@@ -30,10 +30,12 @@ pub fn score(n: int32) -> int32 {
 首版采用共同白名单，因此某些实际上安全的函数也会被拒绝：
 
 - 接受普通、同步、非泛型的命名函数，支持跨模块直接调用。基础值是整数、布尔、枚举及 `int32x4`。除各自限制外也允许浮点和字符串。允许局部赋值、算术、比较、条件、返回；循环不在 `@NoBlock` 范围内。
-- 内置调用只允许 `Simd.Int32x4`、`Simd.Add`、`Simd.Sub`、`Simd.Mul`、`Simd.Lane`、`Simd.SizeOf`、`Simd.AlignOf`。不包括读写缓冲区的 `Simd.Load` 和 `Simd.Store`。
+- 基础向量白名单包括 `Simd.Int32x4`、`Simd.Add`、`Simd.Sub`、`Simd.Mul`、`Simd.Lane`、`Simd.SizeOf`、`Simd.AlignOf`。仅 `@NoAlloc` 还允许按值的 `float32x4` 和 `Simd.Float32x4`、`Simd.AddFloat32`、`Simd.MulFloat32`、`Simd.LaneFloat32`。不允许整型或浮点向量的字节缓冲区读写；不据此扩大其他效果。
 - `@NoPanic` 的整数除法/取模（含复合赋值）只放行按检查宽度已知非零的字面量或折叠常量；对有符号 `-1` 保守拒绝，不推断一般变量范围。浮点等值比较不受此新增限制。
 - 不接受全局状态、方法与动态分派、FFI、任务、聚合类型、下标、类型转换或模式匹配。递归和超过 64 个函数的直接调用链也拒绝。所有限制均应用到未标注的被调用者。
 - 契约针对 Wang 函数体，不涵盖调用方求实参的开销、模块初始化、VM 管理帧的内部存储、宿主资源耗尽或已有调用栈。它们不承诺硬实时、零机器指令开销或跨线程安全。`@Pure` 本身不保证函数一定返回或不会失败。`@Deterministic` 也不保证任务在外部取消前完成，或多个任务按相同顺序调度。固定种子必须是显式输入，不使用环境随机数或时钟。
+
+Windows [位置积分用例](../tests/noalloc-float32x4-hot-loop.wang)通过源 VM、归档 VM 和独立 PE 验证。PE 在 `WANG_AOT_MEMSTATS=1` 下的 Wang arena 分配事件为零，创建 class 的对照例大于零。VM 的 `live_slots` 只观察当前线程受追踪的存活容器／对象；它不是分配次数，也不计参数 `Vec`、解释器帧或 OS 内存。
 
 ## 诊断与验证
 

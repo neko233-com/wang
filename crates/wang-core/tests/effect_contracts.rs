@@ -227,3 +227,32 @@ fn deterministic_kernel_is_allowed_inside_a_cancellable_task() {
     build_sources("main.wang", &[("main.wang".into(), body.into())])
         .expect("external cancellation does not invalidate a determinism proof for completed results");
 }
+
+#[test]
+fn noalloc_still_rejects_transitive_simd_memory_ops() {
+    for operation in [
+        r#"Simd.LoadFloat32(b"0000000000000000", 0);"#,
+        r#"Simd.StoreFloat32(b"0000000000000000", 0, input);"#,
+    ] {
+        let source = format!(
+            "fn with_buffer(input: float32x4) -> float32x4 {{ {operation} return input; }}\n\
+             @NoAlloc fn pipeline(input: float32x4) -> float32x4 {{ return with_buffer(input); }}"
+        );
+        let error = reject(&source, "E_EFFECT_UNPROVEN");
+        assert!(error.message.contains("pipeline -> m0::with_buffer"), "{error:?}");
+        assert!(error.message.contains("aggregate construction"), "{error:?}");
+    }
+}
+
+#[test]
+fn float32x4_noalloc_does_not_establish_determinism() {
+    let source = r#"
+        @NoAlloc @Deterministic
+        fn doubled(input: float32x4) -> float32x4 {
+            return Simd.AddFloat32(input, input);
+        }
+    "#;
+    let error = reject(source, "E_EFFECT_UNPROVEN");
+    assert!(error.message.contains("@Deterministic"), "{error:?}");
+    assert!(error.message.contains("float32x4"), "{error:?}");
+}
