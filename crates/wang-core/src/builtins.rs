@@ -1379,7 +1379,7 @@ fn serve_http<H: Host>(
         }
         body.truncate(content_length);
         let request = format!("{}{}", header_text, String::from_utf8_lossy(&body));
-        let response = match vm.run_function(module, handler, vec![Value::str(request)]) {
+        let response = match vm.run_http_callback(module, handler, request) {
             Ok(value) => value.display(),
             Err(diagnostics) => {
                 let message = diagnostics
