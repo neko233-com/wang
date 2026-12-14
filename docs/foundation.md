@@ -72,4 +72,4 @@ wang ir examples/value_layout.wang --json
 wang capabilities --json
 ```
 
-查询只解析检查，不执行用户入口。成功和项目诊断都以单份 JSON 写 stdout，失败退出非零；命令行拼写错误仍由参数解析器处理。`check --json` 针对单一项目，与 `--all` 和 `--error-format` 互斥；原 `--error-format json` 仍走 stderr 逐行诊断。四个项目查询接受 `--profile`。源范围是 UTF-8 字节偏移，左闭右开；CFG 后继为块数组索引，分支顺序为真、假。模块 ID 和表达式编号只在当前检查图内有意义。`inputs[].opcode` 标识直接操作（如 `simd.add`、`and.short`、`await.sync`）。`const.integer` 的 `constant` 为十进制字符串，保留 uint64 精度。这里不展开嵌套表达式；普通调用省略此字段。
+查询只解析检查，不执行用户入口。成功和项目诊断都以单份 JSON 写 stdout，失败退出非零；命令行拼写错误仍由参数解析器处理。`check --json` 针对单一项目，与 `--all` 和 `--error-format` 互斥；原 `--error-format json` 仍走 stderr 逐行诊断。四个项目查询接受 `--profile`。源范围是 UTF-8 字节偏移，左闭右开；CFG 后继为块数组索引，分支顺序为真、假。模块 ID 和表达式编号只在当前检查图内有意义。`inputs[].opcode` 标识直接操作（如 `simd.add`、`and.short`、`await.sync`、`await.task.join.sync`）。`const.integer` 的 `constant` 为十进制字符串，保留 uint64 精度。这里不展开嵌套表达式；普通调用省略此字段。

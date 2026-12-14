@@ -12,6 +12,8 @@ mod numeric;
 mod sequence;
 mod statement;
 mod store;
+mod task_await;
+pub use task_await::{TaskJoinForm, TaskJoinOperand};
 mod text;
 pub use text::{BufferText, TextOperand, TextPlan};
 pub use call::{Call, CallTarget, SpawnTargetError};
@@ -250,6 +252,7 @@ pub enum Code {
     StopOn(bool),
     Cast,
     AwaitSync,
+    AwaitTaskJoin(TaskJoinForm),
 }
 
 /// Borrow the checked operand trees, without cloning them into a second AST.
@@ -261,10 +264,16 @@ pub enum Inputs<'a> {
     StopOn(bool, &'a Expr, &'a Expr),
     Cast(&'a Expr),
     AwaitSync(&'a Expr),
+    AwaitTaskJoin(TaskJoinOperand<'a>),
 }
 
 impl Compute {
-    pub(crate) fn lower(expr: &Expr, ty: &Type, resolutions: &[Res]) -> Option<Self> {
+    pub(crate) fn lower(
+        expr: &Expr,
+        ty: &Type,
+        types: &[Type],
+        resolutions: &[Res],
+    ) -> Option<Self> {
         let integer = Integer::of(ty);
         let constant = |e: &Expr| match &e.kind {
             ExprKind::Int(n) => Some(*n),
@@ -281,7 +290,8 @@ impl Compute {
         };
         let code = match &expr.kind {
             ExprKind::Unary { op, .. } => Code::Unary(*op),
-            ExprKind::Await(_) => Code::AwaitSync,
+            ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
+                .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
             ExprKind::Cast { .. } => Code::Cast,
             ExprKind::Binary { op: BinOp::And, .. } => Code::StopOn(false),
             ExprKind::Binary { op: BinOp::Or, .. } => Code::StopOn(true),
@@ -307,6 +317,9 @@ impl Compute {
             }
             (Code::Cast, ExprKind::Cast { expr, .. }) => Inputs::Cast(expr),
             (Code::AwaitSync, ExprKind::Await(inner)) => Inputs::AwaitSync(inner),
+            (Code::AwaitTaskJoin(form), ExprKind::Await(inner)) => {
+                Inputs::AwaitTaskJoin(form.bind(inner).ok_or("invalid checked Task join operand")?)
+            }
             _ => return Err("invalid checked instruction operands"),
         })
     }
@@ -321,6 +334,7 @@ impl Compute {
             Code::StopOn(true) => "or.short",
             Code::Cast => "cast",
             Code::AwaitSync => "await.sync",
+            Code::AwaitTaskJoin(_) => "await.task.join.sync",
             Code::Binary(op) => match op {
                 Add => "add",
                 Sub => "sub",

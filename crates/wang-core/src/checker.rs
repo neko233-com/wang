@@ -2050,7 +2050,7 @@ impl Checker {
 
     fn check_expr(&mut self, e: &Expr, expected: Option<&Type>) -> Type {
         let actual = self.check_expr_inner(e, expected);
-        if let Some(op) = crate::ir::Compute::lower(e, &actual, &self.resolutions) {
+        if let Some(op) = crate::ir::Compute::lower(e, &actual, &self.types, &self.resolutions) {
             self.set_res(e.id, Res::Compute { op });
         }
         if self.wraps_record(&actual) {

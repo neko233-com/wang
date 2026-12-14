@@ -227,3 +227,26 @@ fn ir_shows_folding_without_evaluating_partial_or_lazy_expressions() {
         at = block["successors"][0].as_u64().unwrap() as usize;
     }
 }
+
+#[test]
+fn ir_projects_only_nominal_task_join_awaits() {
+    let c = Case::new(include_str!("../../../tests/typed-task-await.test.wang"));
+    let doc = c.query(&["ir", "main.wang"], true);
+    let mut task = Vec::new();
+    let mut other = Vec::new();
+    for (function, outputs) in [
+        ("m0::typed_task_aliases_evaluate_receiver_once_and_keep_results", &mut task),
+        ("m0::non_task_join_still_uses_ordinary_sync_await", &mut other),
+    ] {
+        for block in doc["functions"][function]["blocks"].as_array().unwrap() {
+            for input in block["inputs"].as_array().unwrap() {
+                if let Some(op) = input["opcode"].as_str().filter(|v| v.starts_with("await.")) {
+                    outputs.push((op, input["type_id"].as_str().unwrap()));
+                }
+            }
+        }
+    }
+    assert_eq!(task, vec![("await.task.join.sync", "bool"); 3]);
+    assert_eq!(other.len(), 2);
+    assert!(other.iter().all(|(op, _)| *op == "await.sync"), "{other:?}");
+}

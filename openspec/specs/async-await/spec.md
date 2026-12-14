@@ -98,3 +98,12 @@
 
 #### Scenario: R6-hot-continuation 场景（目标，当前不成立）
 - **Given** 一个挂起在 await 点的任务持有旧模块局部状态，**When** 触发模块热更，**Then** 该任务被按约定策略处置，不存在旧版本状态机被新模块代码继续驱动。
+
+### Requirement: R7-typed-task-await — Synchronous Task join projection
+
+VM and Cranelift MUST consume the same checked Task join operand when prefix await contains nominal Task.Join or its instance Await alias. The selected operand MUST be evaluated once, then delivered through the existing synchronous join/cancellation behavior. Collection and user-defined Join calls MUST retain ordinary await evaluation.
+
+#### Scenario: Same spelling but different checked receiver
+- **GIVEN** prefix awaits on Task.Join, Task.Await, a text-array Join and a class-defined Join
+- **WHEN** the program is checked and executed
+- **THEN** only the Task forms select the typed wait and all forms keep their existing values and call order

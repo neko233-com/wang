@@ -1,0 +1,39 @@
+var reads: int = 0;
+
+fn finish() {}
+
+fn counted(task: Task) -> Task {
+    reads += 1;
+    return task;
+}
+
+class LocalJoin {
+    value: int;
+
+    fn Join() -> int {
+        return self.value;
+    }
+}
+
+@test
+async fn typed_task_aliases_evaluate_receiver_once_and_keep_results() {
+    reads = 0;
+    let task = Task.Launch(finish);
+    let first = await counted(task).Join();
+    let alias = await counted(task).Await();
+    let static_join = await Task.Join(counted(task));
+    Assert(first);
+    Assert(alias);
+    Assert(static_join);
+    AssertEq(reads, 3);
+}
+
+@test
+async fn non_task_join_still_uses_ordinary_sync_await() {
+    let parts = ["left", "right"];
+    let list_join = await parts.Join("/");
+    AssertEq(list_join, "left/right");
+    let local = new LocalJoin { value: 27 };
+    let user_join = await local.Join();
+    AssertEq(user_join, 27);
+}

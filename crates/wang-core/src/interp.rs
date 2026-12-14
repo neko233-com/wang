@@ -1291,6 +1291,10 @@ impl<H: Host> Vm<H> {
                 match inputs {
                     Inputs::Constant(bits) => Ok(int_value(bits, &ty)),
                     Inputs::AwaitSync(inner) => self.eval(module, scopes, inner),
+                    Inputs::AwaitTaskJoin(join) => {
+                        let task = self.eval(module, scopes, join.task)?;
+                        crate::builtins::call_task_method(self, "Join", &task, module, join.join_span)
+                    }
                     Inputs::StopOn(stop, left, right) => {
                         let lhs = self.eval(module, scopes, left)?;
                         if cond_truthy(&lhs, module, left.span)? == stop {

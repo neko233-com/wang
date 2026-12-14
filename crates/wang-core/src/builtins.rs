@@ -516,7 +516,7 @@ fn token_flag(id: i64, module: usize, span: Span) -> R<Arc<AtomicBool>> {
         .ok_or_else(|| err(module, span, format!("unknown cancellation token id {id}")))
 }
 
-fn call_task_method<H: Host>(
+pub(crate) fn call_task_method<H: Host>(
     vm: &mut Vm<H>,
     name: &str,
     receiver: &Value,

@@ -2193,6 +2193,10 @@ impl<'a> AotCompiler<'a> {
                 let value = match op.bind(expr)? {
                     Inputs::Constant(bits) => builder.ins().iconst(types::I64, bits),
                     Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
+                    Inputs::AwaitTaskJoin(join) => {
+                        let task = self.expr(builder, state, join.task)?;
+                        self.task_method(builder, state, "Join", task, &[])?
+                    }
                     Inputs::StopOn(stop, left, right) => self.logical(builder, state, left, right, stop)?,
                     Inputs::Unary(operator, inner) => {
                         let value = self.expr(builder, state, inner)?;
