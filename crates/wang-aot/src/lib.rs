@@ -915,6 +915,8 @@ enum TaskLaunch<'a> {
 }
 
 struct FnState {
+    #[cfg(test)]
+    private_case_root: bool,
     scopes: Vec<HashMap<String, (Variable, Type)>>,
     // SSA flag per string local. Unlike a codegen-time set it follows the
     // actual path across branch joins and loop backedges.
@@ -936,6 +938,8 @@ struct FnState {
 impl FnState {
     fn new() -> Self {
         Self {
+            #[cfg(test)]
+            private_case_root: false,
             scopes: vec![HashMap::new()],
             unique_strings: HashMap::new(),
             drops: Vec::new(),
@@ -1414,6 +1418,10 @@ impl<'a> AotCompiler<'a> {
         }
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
+        #[cfg(test)]
+        if self.private_arc_context().is_some() {
+            state.private_case_root = self.test_entries.iter().any(|(key, _)| key == &f.key);
+        }
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
             || self.checked_leaf_workers.contains(f.key.as_str());
         let method = is_method_key(&f.key);
@@ -1980,12 +1988,24 @@ impl<'a> AotCompiler<'a> {
                 };
                 args.push(value);
             }
+            let invoke = builder.create_block();
+            let release = builder.create_block();
+            #[cfg(test)]
+            if let Some(private_case::Handoff::ConsumeV1 { disposition, .. }) =
+                self.private_case.map(|hooks| hooks.handoff)
+            {
+                // Only the private packet knows its disposition field. A
+                // cleanup-only call must not depend on a working TLS slot.
+                let mode = self.call_runtime(&mut builder, disposition, &[raw]).expect("packet disposition");
+                let run = builder.ins().icmp_imm_s(IntCC::Equal, mode, 1);
+                let poll = builder.create_block();
+                builder.ins().brif(run, poll, &[], release, &[]);
+                builder.switch_to_block(poll);
+            }
             // A task cancelled before it starts still owns its Arc arguments.
             let flag = self.call_runtime(&mut builder, self.runtime.cancel_check, &[])
                 .expect("cancel check returns a flag");
             let cancelled = builder.ins().icmp_imm_s(IntCC::NotEqual, flag, 0);
-            let invoke = builder.create_block();
-            let release = builder.create_block();
             builder.ins().brif(cancelled, release, &[], invoke, &[]);
             builder.switch_to_block(invoke);
             let tref = self.module.declare_func_in_func(target, builder.func);
@@ -2271,16 +2291,18 @@ impl<'a> AotCompiler<'a> {
         }
         let mut values = Vec::new();
         let worker = self.program.functions.get(key).ok_or("unknown task function")?;
-        #[cfg(test)]
-        if self.private_case.is_some() {
-            self.private_case_check_spawn(worker, &launch, args)?;
-        }
         let checked = match launch {
             TaskLaunch::Ordinary(Some(target)) if targets::is_win64_msvc(self.module.isa().triple()) => {
                 OrdinaryCapturePlan::checked(self.program, target, worker, args)
             }
             _ => None,
         };
+        #[cfg(test)]
+        if self.private_case.is_some() {
+            self.private_case_check_spawn(worker, &launch, args, state, checked.as_ref())?;
+        }
+        #[cfg(test)]
+        let stage_from = state.drops.len();
         let params = worker.params.clone();
         if params.len() != args.len() {
             return Err("AOT task parameter mismatch".into());
@@ -2292,10 +2314,15 @@ impl<'a> AotCompiler<'a> {
             let value = self.expr(builder, state, arg)?;
             match checked.as_ref().map(|plan| plan.slots()[index]) {
                 Some(CaptureOwner::RetainArc) => {
-                    values.push(self.own(builder, 221, value, None));
+                    let retained = self.own(builder, 221, value, None);
+                    #[cfg(test)]
+                    self.private_arc_stage(builder, state, retained)?;
+                    values.push(retained);
                     continue;
                 }
                 Some(CaptureOwner::MoveArcResult) => {
+                    #[cfg(test)]
+                    self.private_arc_stage(builder, state, value)?;
                     values.push(value);
                     continue;
                 }
@@ -2323,12 +2350,15 @@ impl<'a> AotCompiler<'a> {
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
+        let allocate = self.runtime.task_ctx_new;
+        #[cfg(test)]
+        let allocate = self.private_arc_context().unwrap_or(allocate);
         let ctx = self
-            .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
+            .call_runtime(builder, allocate, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
         #[cfg(test)]
         if self.private_case.is_some() {
-            self.private_case_check_admission(builder, state, ctx, None)?;
+            self.private_case_check_admission(builder, state, ctx, None, "case task context unavailable")?;
         }
         let thunk = self.task_thunk(key)?;
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
@@ -2342,11 +2372,20 @@ impl<'a> AotCompiler<'a> {
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
+        #[cfg(test)]
+        if self.private_arc_context().is_some() {
+            // Consume before calling: the worker can finish before the call returns.
+            state.drops.truncate(stage_from);
+        }
         let task = self.call_runtime(builder, id, &spawn_args)
             .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
         #[cfg(test)]
         if let Some(hooks) = self.private_case {
-            self.private_case_check_admission(builder, state, task, Some((hooks.rollback, ctx)))?;
+            let (rollback, reason) = match hooks.handoff {
+                private_case::Handoff::RawRollback(id) => (Some((id, ctx)), "case task dispatch rejected"),
+                private_case::Handoff::ConsumeV1 { .. } => (None, "case task receipt unavailable"),
+            };
+            self.private_case_check_admission(builder, state, task, rollback, reason)?;
         }
         Ok(task)
     }
@@ -2835,7 +2874,7 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
         #[cfg(test)]
-        if self.private_case.is_some() && drop_op(&ty).is_some() {
+        if self.private_case.is_some() && drop_op(&ty).is_some() && !self.private_arc_value(expr, &ty) {
             return Err("private case probe excludes owning values".into());
         }
         simd::check_type(&ty)?;
@@ -3387,6 +3426,10 @@ impl<'a> AotCompiler<'a> {
         let cleanup_from = state.drops.len();
         let mut values = Vec::with_capacity(arity);
         for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
+            #[cfg(test)]
+            if self.private_arc_context().is_some() && drop_op(&self.expr_type(operand.id)?).is_some() {
+                return Err("private case probe excludes direct owner arguments".into());
+            }
             let mut value = self.emit_call_operand(builder, state, operand, param.value_type)?;
             if self.expr_type(operand.id)?.direct_inline_sum().is_some_and(|layout| layout.owns_rc()) {
                 // As in the VM argument vector, the caller keeps this retained

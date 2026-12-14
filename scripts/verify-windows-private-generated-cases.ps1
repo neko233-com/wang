@@ -1,7 +1,8 @@
 #requires -Version 7.4
 # Private Windows x64 experiment. No production runtime asset or CLI is built.
 [CmdletBinding()]
-param([string]$TargetDirectory, [switch]$LinkedOnly)
+param([string]$TargetDirectory, [switch]$LinkedOnly, [switch]$ArcOnly)
+if ($LinkedOnly -and $ArcOnly) { throw 'Choose a single private probe.' }
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'This probe requires Win64 x64 MSVC.'
@@ -71,7 +72,10 @@ $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
 $asset = "$root/crates/wang-aot/assets/runtime-fs-x64-windows.obj"
 $baseline = (Get-FileHash $asset).Hash
 $source = "$root/crates/wang-aot/src"
-$fixture = "$root/crates/wang-aot/tests/fixtures/private_generated_case_runtime.c"
+$fixture = if ($ArcOnly) { "$root/crates/wang-aot/tests/fixtures/private_generated_arc_runtime.c" }
+    else { "$root/crates/wang-aot/tests/fixtures/private_generated_case_runtime.c" }
+$typeFlags = @('/DWANG_FREESTANDING')
+if ($ArcOnly) { $typeFlags += '/Dwang_ownership=probe_real_ownership' }
 $flags = @('/nologo','/O2','/Gy','/Gw','/GS-','/Zl','/Brepro','/TC','/c')
 $save = @{}
 foreach ($key in 'CL','_CL_','WANG_AOT_CC','WANG_AOT_MEMSTATS','WANG_PRIVATE_CASE_DIR',
@@ -88,9 +92,10 @@ try {
     $env:WANG_PRIVATE_CASE_DIR = $work
     $env:CARGO_TARGET_DIR = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } else { "$root/target/private-generated" }
     $null = RunBounded 'adapter' $cl ($flags + @($fixture,"/Fo$work/probe.obj")) 45000
-    $null = RunBounded 'types' $cl ($flags + @('/DWANG_FREESTANDING',"$source/runtime_types.c","/Fo$work/types.obj")) 60000
+    $null = RunBounded 'types' $cl ($flags + $typeFlags + @("$source/runtime_types.c","/Fo$work/types.obj")) 60000
     $null = RunBounded 'stack' $ml @('/nologo','/c',"/Fo$work/stack.obj","$source/chkstk.asm") 30000
-    $filter = if ($LinkedOnly) { 'linker::private_generated_case::self_link_private_linked_cases' }
+    $filter = if ($ArcOnly) { 'linker::private_generated_case::self_link_private_arc_cases' }
+        elseif ($LinkedOnly) { 'linker::private_generated_case::self_link_private_linked_cases' }
         else { 'linker::private_generated_case::self_link_private_generated_cases' }
     $result = RunBounded 'self-link' $cargo @('test','--locked','--offline','-j2','-p','wang-aot',
         '--lib',$filter,'--','--exact','--ignored','--test-threads=1') 450000
@@ -98,7 +103,17 @@ try {
 
     $row = "`u{001e}wang-test/1`ntest "
     $next = "recovered`n${row}b_recovered ... ok`n"
-    if ($LinkedOnly) {
+    if ($ArcOnly) {
+        $failed = "${row}a_arc ... FAILED`n"
+        $passed = "${row}a_arc ... ok`n$next"
+        CheckImage I arc-init 1 "${row}a_init ... FAILED`n" "capture primary`n"
+        CheckImage P arc-partial 1 "$failed$next" "capture primary`n"
+        CheckImage C arc-body 1 "$failed$next" "case task context unavailable`n"
+        CheckImage N arc-body 1 "$failed$next" "case task receipt unavailable`n"
+        CheckImage R arc-body 0 "failed receipt`n$passed" ''
+        CheckImage T arc-body 0 "failed receipt`n$passed" ''
+        CheckImage O arc-body 0 "worker`njoined`n$passed" ''
+    } elseif ($LinkedOnly) {
         $failed = "${row}a_linked ... FAILED`n"
         CheckImage L linked 1 "$failed$next" "linked primary`n"
         CheckImage X linked 1 $failed "linked primary`ncase cleanup timed out; stopped`n"

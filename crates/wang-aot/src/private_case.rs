@@ -6,19 +6,66 @@ use super::*;
 pub(super) struct Hooks {
     pub(super) begin: RuntimeId,
     pub(super) end: RuntimeId,
-    pub(super) rollback: RuntimeId,
+    pub(super) handoff: Handoff,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Handoff {
+    RawRollback(RuntimeId),
+    ConsumeV1 { allocate: RuntimeId, disposition: RuntimeId },
 }
 
 impl AotCompiler<'_> {
     #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
-    pub(super) fn enable_private_cases(&mut self) -> Result<(), String> {
+    pub(super) fn enable_private_cases(&mut self, consume: bool) -> Result<(), String> {
         if !self.test_mode || !self.self_link_win64 || self.private_case.is_some() {
             return Err("private case probe requires a fresh self-linked Win64 test".into());
         }
         let begin = self.hosted_import("wang_probe_case_begin", &[], &[types::I32])?;
         let end = self.hosted_import("wang_probe_case_end", &[types::I32], &[types::I32])?;
-        let rollback = self.hosted_import("wang_probe_case_rollback", &[types::I64], &[])?;
-        self.private_case = Some(Hooks { begin, end, rollback });
+        let handoff = if consume {
+            Handoff::ConsumeV1 {
+                allocate: self.hosted_import("wang_probe_case_ctx_v1", &[types::I64; 5], &[types::I64])?,
+                disposition: self.hosted_import("wang_probe_case_run_v1", &[types::I64], &[types::I64])?,
+            }
+        } else {
+            Handoff::RawRollback(self.hosted_import("wang_probe_case_rollback", &[types::I64], &[])?)
+        };
+        self.private_case = Some(Hooks { begin, end, handoff });
+        Ok(())
+    }
+
+    pub(super) fn private_arc_context(&self) -> Option<RuntimeId> {
+        match self.private_case?.handoff {
+            Handoff::ConsumeV1 { allocate, .. } => Some(allocate),
+            Handoff::RawRollback(_) => None,
+        }
+    }
+
+    pub(super) fn private_arc_value(&self, expr: &Expr, ty: &Type) -> bool {
+        if self.private_arc_context().is_none()
+            || !matches!(ty, Type::Arc(t) if **t == Type::Int(wang_core::types::IntTy::I64))
+        {
+            return false;
+        }
+        match (&expr.kind, self.program.resolutions.get(expr.id as usize)) {
+            (ExprKind::Ident(_), Some(Res::None)) => true,
+            (ExprKind::Call { .. }, Some(Res::Builtin { name })) => name == "Arc.New",
+            _ => false,
+        }
+    }
+
+    pub(super) fn private_arc_stage(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        claim: Value,
+    ) -> Result<(), String> {
+        if self.private_arc_context().is_some() {
+            // Only claims acquired on this prefix exist on a later operand exit.
+            self.private_case_check_admission(builder, state, claim, None, "invalid case Arc capture")?;
+            state.drops.push((claim, 222));
+        }
         Ok(())
     }
 
@@ -44,7 +91,23 @@ impl AotCompiler<'_> {
         worker: &FnDef,
         launch: &TaskLaunch<'_>,
         args: &[Expr],
+        state: &FnState,
+        checked: Option<&ordinary_task::OrdinaryCapturePlan>,
     ) -> Result<(), String> {
+        if self.private_arc_context().is_some() {
+            if !(state.private_case_root || state.test_init_exit.is_some())
+                || !matches!(launch, TaskLaunch::Ordinary(Some(_))) || checked.is_none()
+                || !worker.params.iter().any(|(_, ty)| matches!(ty, Type::Arc(_)))
+            {
+                return Err("private case probe needs a checked ordinary root Arc invocation".into());
+            }
+            for (arg, (_, ty)) in args.iter().zip(&worker.params) {
+                if matches!(ty, Type::Arc(_)) && !self.private_arc_value(arg, ty) {
+                    return Err("private case probe needs a local Arc or direct Arc.New".into());
+                }
+            }
+            return Ok(());
+        }
         if !matches!(launch, TaskLaunch::Ordinary(_) | TaskLaunch::CheckedLeaf | TaskLaunch::Scoped)
             || worker.is_extern || worker.is_async || worker.ret != Type::Void
             || !worker.take_params.is_empty() || !worker.mutable_params.is_empty()
@@ -72,6 +135,7 @@ impl AotCompiler<'_> {
         state: &FnState,
         result: Value,
         rollback: Option<(RuntimeId, Value)>,
+        reason: &str,
     ) -> Result<(), String> {
         let reject = builder.create_block();
         let accepted = builder.create_block();
@@ -81,10 +145,8 @@ impl AotCompiler<'_> {
         if let Some((hook, context)) = rollback {
             // No transfer on dispatch failure. A context is not a Wang string.
             self.call_runtime(builder, hook, &[context]);
-            self.emit_fail(builder, "case task dispatch rejected")?;
-        } else {
-            self.emit_fail(builder, "case task context unavailable")?;
         }
+        self.emit_fail(builder, reason)?;
         let exit = state.cancel_block.or(state.test_init_exit).ok_or("missing case failure exit")?;
         self.cleanup(builder, state, 0);
         builder.ins().jump(exit, &[]);

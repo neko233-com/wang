@@ -1911,6 +1911,9 @@ struct FsTaskRec {
     fs_u64 case_epoch;
     int case_returned, case_notified;
     FsTaskRec *case_notify_parent;
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    int case_packet;
+#endif
 #endif
 };
 
@@ -2109,6 +2112,10 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+#include "private_case_arc_fs.inc"
+#endif
+
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
     /* A scoped probe edge must originate inside an owned, ordinary worker.
@@ -2118,8 +2125,22 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
         if (!caller || caller->parent || caller->detached || (mode & FS_TASK_FALLIBLE)) return 0;
     }
 #endif
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    /* Only the typed root constructor can issue a packet for this harness.
+     * Ordinary external work has no packet or ownership transition. */
+    int packet = fs_probe_root() && !fs_cur_task() && !detached && !tok && !mode &&
+        ctx && ctx == fs_arc_staged;
+    if (packet) fs_arc_staged = 0;
+    if (packet && fs_arc_probe(ARC_RECEIPT, 0)) {
+        fs_arc_consume((fs_task_entry)(fs_size_t)entry, ctx, 0);
+        return 0;
+    }
+#endif
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (t == 0) {
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+        if (packet) fs_arc_consume((fs_task_entry)(fs_size_t)entry, ctx, 0);
+#endif
         return 0;
     }
     /* Allocate the TLS slot before any worker starts, not competitively
@@ -2128,10 +2149,17 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     if (fs_task_tls == 0xFFFFFFFFu) fs_task_tls = TlsAlloc();
     t->worker_id = fs_next_worker_id++;
     fs_heap_leave();
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    if (!packet && fs_task_tls == 0xFFFFFFFFu) {
+#else
     if (fs_task_tls == 0xFFFFFFFFu) {
+#endif
         wang_rt_free(t);
         return 0;
     }
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    t->case_packet = packet;
+#endif
     t->entry = (fs_task_entry)(fs_size_t)entry;
     t->ctx = ctx;
     t->done = 0;
@@ -2157,12 +2185,29 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
     if (!fs_probe_reserve_locked(t)) {
         fs_heap_leave();
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+        if (packet) {
+            t->thread = 0;
+            return fs_arc_denied(t);
+        }
+#endif
         wang_rt_free(t); /* caller still owns its untransferred context */
         return 0;
     }
 #endif
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    if (packet && (fs_task_tls == 0xFFFFFFFFu || fs_arc_probe(ARC_ADMIT, t))) {
+        t->thread = 0;
+    } else
+#endif
     t->thread = CreateThread(0, 0, (fs_ptr)fs_task_tramp, (fs_ptr)t, 0, 0);
     if (t->thread == 0) {
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+        if (packet) {
+            fs_heap_leave();
+            return fs_arc_denied(t);
+        }
+#endif
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
         fs_probe_retire_locked(t->case_epoch);
 #endif
@@ -2553,16 +2598,29 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
      * Only the private fixture's owned scalar contexts are released here. */
     fs_heap_enter();
     fs_u64 epoch = t->case_epoch;
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    int installed = !(t->case_packet && fs_arc_probe(ARC_INSTALL, t)) && TlsSetValue(fs_task_tls, (fs_ptr)t);
+#else
     int installed = TlsSetValue(fs_task_tls, (fs_ptr)t);
+#endif
     if (!installed) t->body_failed = 1;
     fs_heap_leave();
-    if (installed) {
-        t->entry(t->ctx);
-        TlsSetValue(fs_task_tls, (fs_ptr)0);
-    }
-    if (epoch && t->ctx) {
-        wang_rt_free(t->ctx);
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    if (t->case_packet) {
+        fs_arc_consume(t->entry, t->ctx, installed);
         t->ctx = 0;
+        if (installed) TlsSetValue(fs_task_tls, (fs_ptr)0);
+    } else
+#endif
+    {
+        if (installed) {
+            t->entry(t->ctx);
+            TlsSetValue(fs_task_tls, (fs_ptr)0);
+        }
+        if (epoch && t->ctx) {
+            wang_rt_free(t->ctx);
+            t->ctx = 0;
+        }
     }
 #else
     if (fs_task_tls != 0xFFFFFFFFu) {
@@ -2577,6 +2635,9 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     fs_heap_enter();
     CloseHandle(t->thread);
     t->thread = 0;
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+    if (t->case_packet) fs_arc_probe(ARC_PUBLISH, t);
+#endif
     fs_task_finish(t, &ready);
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
     /* Capture this batch's ownership now. A concurrent last child may
@@ -2595,6 +2656,9 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     if (epoch) {
         fs_heap_enter();
         fs_probe_return_locked(t, epoch, published_here);
+#if defined(WANG_PRIVATE_ARC_HANDOFF_PROBE)
+        if (t->case_packet) fs_arc_probe(ARC_RETIRED, t);
+#endif
         fs_heap_leave();
     }
 #endif
