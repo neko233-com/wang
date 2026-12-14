@@ -969,3 +969,141 @@ fn unit_scope_rejects_unproved_incoming_edges_and_nonexclusive_channels() {
         }
     }
 }
+
+const MODES: &str = include_str!("support/typed_unit_exercise_scope.wang.txt");
+
+#[test]
+fn unit_scope_binds_both_entries_to_one_immutable_observer_and_one_driver() {
+    let source = check(MODES);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(source.is_err(), "default cannot run an observer inline");
+        return;
+    }
+    let p = source.unwrap();
+    let key = format!("m{}::parent", p.entry);
+    let driver = format!("m{}::exercise_scope", p.entry);
+    assert!(p.is_async_driver(&driver));
+    assert!(!p.is_async_driver(&key));
+    let scope = p.async_scope_parent(&key).unwrap();
+    assert!(scope.matches(&p));
+    assert_eq!(scope.parent_slots(), [0, 3, 2]);
+    assert_eq!(scope.owner_slot(), Some(1));
+    let child = &p.functions[scope.child_key()];
+    let plan = p.continuation(scope.child_key()).unwrap();
+    assert_eq!(
+        plan.slots,
+        [
+            ResumeSlot::Task,
+            ResumeSlot::RetainedArc,
+            ResumeSlot::Channel
+        ]
+    );
+    assert_eq!(plan.sites.len(), 1);
+    assert!(plan.spills.is_empty());
+    assert!(plan.unit_await.as_ref().unwrap().matches(&p, child, plan));
+
+    let body = executable_body(&p, &p.functions[&key]).unwrap().unwrap();
+    let (send, receiver, start, operand) = scope.handoff(body).unwrap();
+    assert_eq!(p.async_scope_for_start(start.id), Some(scope));
+    assert_eq!(scope.start_id(), start.id);
+    assert_eq!(p.async_scope_for_send(send.id), Some(scope));
+    assert!(p.async_scope_for_start(operand.id).is_none());
+    assert!(matches!(&operand.kind, ExprKind::Ident(name) if name=="child"));
+    assert!(scope.matches_delivery(send.id, receiver.id, start.id, operand.id));
+    assert!(!scope.matches_delivery(send.id, receiver.id, start.id, start.id));
+    assert!(!scope.matches_delivery(send.id, receiver.id, operand.id, operand.id));
+    assert!(scope
+        .handoff(executable_body(&p, child).unwrap().unwrap())
+        .is_none());
+
+    let (mut with, mut linked, mut calls, mut receives) = (None, None, 0, 0);
+    for (i, res) in p.resolutions.iter().enumerate() {
+        let id = i as ExprId;
+        if p.is_async_driver_call(id, p.entry, "exercise_scope") {
+            calls += 1;
+        }
+        if p.async_scope_for_receive(id).is_some() {
+            receives += 1;
+        }
+        let Some(bound) = p.async_scope_for_launch(id) else {
+            continue;
+        };
+        assert_eq!(bound, scope);
+        let site = bound.launch(id).unwrap();
+        assert!(scope.matches_launch(id, site.worker_ref()));
+        assert!(
+            matches!(&p.resolutions[site.worker_ref() as usize],Res::FnRef{module,name} if *module==p.entry && name=="parent")
+        );
+        let pair = (id, site.worker_ref());
+        if let Some(token) = site.token() {
+            assert!(matches!(res, Res::Builtin{name} if name=="Task.LaunchWith"));
+            assert_eq!(p.types[token as usize], Type::Cancellation);
+            assert!(matches!(p.resolutions[token as usize], Res::None));
+            assert!(with.replace(pair).is_none());
+        } else {
+            assert!(matches!(res, Res::Builtin{name} if name=="Task.LaunchScoped"));
+            assert!(linked.replace(pair).is_none());
+        }
+    }
+    let (with, linked) = (with.unwrap(), linked.unwrap());
+    assert!(!scope.matches_launch(with.0, linked.1));
+    assert!(!scope.matches_launch(linked.0, with.1));
+    assert_eq!((calls, receives), (3, 1));
+    assert!(scope.launch(start.id).is_none());
+
+    // C1's operand *is* the start. A C2 let must never acquire that
+    // interpretation, even for an otherwise similar one-site projection.
+    let direct = check(SCOPE_RACE).unwrap();
+    let s1 = direct.async_scope_parent(&key).unwrap();
+    let b1 = executable_body(&direct, &direct.functions[&key])
+        .unwrap()
+        .unwrap();
+    let (s, r, a, o) = s1.handoff(b1).unwrap();
+    assert_eq!(a.id, o.id);
+    assert!(s1.matches_delivery(s.id, r.id, a.id, a.id));
+    assert_eq!(s1.owner_slot(), None);
+    assert!(scope.handoff(b1).is_none());
+    assert!(s1.handoff(body).is_none());
+}
+
+#[test]
+fn unit_scope_rejects_substitution_or_duplicate_effect_before_observation() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old,new) in [
+        ("let child = suspended", "var child = suspended"),
+        ("children.Send(child);","children.Send(target);"),
+        ("children.Send(child);","let copy = child; children.Send(copy);"),
+        ("children.Send(child);","children.Send(child); children.Send(child);"),
+        ("children.Send(child);","child.Join(); children.Send(child);"),
+        ("LaunchWith(token,","LaunchWith(Cancel.Token(),"),
+        ("LaunchWith(token,","LaunchWith(external,"),
+        ("LaunchWith(token, parent, external, owner, out, children)", "LaunchWith(token, parent, external, owner, gate, children)"),
+        ("LaunchWith(token, parent, external, owner, out, children)", "LaunchWith(token, parent, external, owner, out)"),
+        ("LaunchWith(token, parent, external, owner, out, children)", "LaunchWith(token, parent, external, owner, children, out)"),
+        ("let token = Cancel.Token();","let other = Cancel.Token(); let token = other;"),
+        ("var scope = external;", "token.Cancel(); var scope = external;"),
+        ("var scope = external;", "var scope = external; let alias = children;"),
+        ("if mode == 2 {","if external.IsDone() {"),
+        ("scope = Task.LaunchWith", "let another = Task.LaunchWith"),
+        ("scope = Task.LaunchScoped", "scope = Task.Launch"),
+        ("scope = Task.LaunchScoped", "scope = Task.LaunchWith(token, parent, external, owner, out, children); scope = Task.LaunchScoped"),
+        ("let child = children.Receive();","scope.Cancel(); let child = children.Receive();"),
+        ("let child = children.Receive();","let child = children.Receive(); if false { scope = external; }"),
+        ("let child = children.Receive();","let child = children.Receive(); if false { children.Close(); }"),
+        ("children: Channel<Task> = Channel.Create(1)","children: Channel<Task> = Channel.Create(2)"),
+        ("let owner = Arc.New(77);","let origin = Arc.New(77); let owner = origin.Clone();"),
+        ("fn exercise_scope(","pub fn exercise_scope("),
+        ("fn main() {","fn extra() { exercise_scope(0); } fn main() {"),
+        ("fn main() {","fn extra() { let callback = parent; } fn main() {"),
+        ("exercise_scope(0);","Task.Launch(exercise_scope, 0);"),
+        ("exercise_scope(0);","if false { main(); } exercise_scope(0);"),
+        ("exercise_scope(0);","let q: Channel<int> = Channel.Create(1); let t = Task.Launch(gated,q,q); let o = Arc.New(99); let bad = suspended(t,o,q); exercise_scope(0);"),
+    ] {
+        let changed=MODES.replacen(old,new,1);
+        assert_ne!(changed,MODES);
+        let errors=check(&changed).unwrap_err();
+        assert!(errors.iter().any(|e|e.span.is_some() && e.code.as_deref()==Some("E_ASYNC_UNPROVEN")), "{new}: {errors:?}");
+    }
+}

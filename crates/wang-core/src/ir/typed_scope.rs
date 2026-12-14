@@ -558,3 +558,57 @@ fn unit_scope_refuses_mismatched_generations_and_tampered_resolutions() {
     changed.async_scopes.get_mut(&key).unwrap().slots.swap(0, 1);
     assert!(!changed.async_scope_parent(&key).unwrap().matches(&changed));
 }
+
+#[cfg(test)]
+#[test]
+fn unit_scope_does_not_trust_stale_owner_token_assignment_or_delivery() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let source = include_str!("../../tests/support/typed_unit_exercise_scope.wang.txt");
+    let p =
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let key = format!("m{}::parent", p.entry);
+    let proof = p.async_scope_parent(&key).unwrap();
+    let [with, linked] = proof.entry.launches.as_slice() else {
+        panic!("expected two alternatives")
+    };
+    for site in [with, linked] {
+        assert!(proof.matches_handoff(proof.entry.create, site.id, proof.entry.receive));
+        assert!(!proof.matches_handoff(proof.entry.create, site.worker_ref, proof.entry.receive));
+    }
+    let mut ids = vec![
+        proof.operand,
+        proof.captures[1],
+        with.token().unwrap(),
+        with.id,
+        linked.id,
+        with.worker_ref,
+        linked.worker_ref,
+        with.arguments[proof.owner_slot().unwrap()],
+        linked.arguments[proof.owner_slot().unwrap()],
+    ];
+    ids.extend(proof.entry.sources.iter().copied());
+    for id in ids {
+        let mut changed = (*p).clone();
+        changed.resolutions[id as usize] = Res::Global {
+            module: p.entry,
+            name: "substitution".into(),
+        };
+        assert!(
+            !proof.matches(&changed),
+            "accepted unsafe substitution at {id}"
+        );
+    }
+    for mutate in [
+        (|s: &mut AsyncScope| s.owner = Some(2)) as fn(&mut AsyncScope),
+        |s| s.operand = s.start,
+        |s| s.entry.launches.swap(0, 1),
+        |s| s.entry.launches[0].worker_ref = s.entry.launches[1].worker_ref,
+        |s| s.binding = None,
+    ] {
+        let mut changed = (*p).clone();
+        mutate(changed.async_scopes.get_mut(&key).unwrap());
+        assert!(!changed.async_scope_parent(&key).unwrap().matches(&changed));
+    }
+}
