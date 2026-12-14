@@ -1325,6 +1325,9 @@ fn serve_http<H: Host>(
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    if vm.in_http_request() {
+        return Err(err(module, span, "nested HTTP servers are unsupported in an isolated request"));
+    }
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| {
         err(
             module,
@@ -1379,30 +1382,37 @@ fn serve_http<H: Host>(
         }
         body.truncate(content_length);
         let request = format!("{}{}", header_text, String::from_utf8_lossy(&body));
-        let response = match vm.run_http_callback(module, handler, request) {
-            Ok(value) => value.display(),
-            Err(diagnostics) => {
-                let message = diagnostics
-                    .iter()
-                    .map(|d| d.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}", message)
-            }
-        };
-        let response = if response.starts_with("HTTP/") {
-            response
-        } else {
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-                response.len(),
-                response
-            )
-        };
+        // Stop before any further network operation if the request did
+        // not retire. The host boundary retains its original diagnostics.
+        let response = http_response(vm, module, span, handler, request)?;
         let _ = stream.write_all(response.as_bytes());
         let _ = stream.flush();
     }
     Ok(Value::Void)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_response<H: Host>(
+    vm: &mut Vm<H>, module: usize, span: Span, handler: &str, request: String,
+) -> R<String> {
+    use crate::interp::HttpCallbackResult::{Respond, Stop};
+    let response = match vm.run_http_callback(module, handler, request) {
+        Respond(Ok(value)) => value.display(),
+        Respond(Err(diagnostics)) => {
+            let message = diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; ");
+            format!("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}", message)
+        }
+        Stop => return Err(err(module, span, "HTTP request still active; server stopped")),
+    };
+    if response.starts_with("HTTP/") {
+        Ok(response)
+    } else {
+        Ok(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            response.len(),
+            response
+        ))
+    }
 }
 
 fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, span: Span) -> R<Value> {
