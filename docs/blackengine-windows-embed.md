@@ -21,9 +21,15 @@ pwsh -NoProfile -File tests/blackengine-windows-embed.ps1 -BlackEngine <已授�
 
 脚本只把 `.wanglib`、独立探针 EXE 和匹配的 Wang DLL 写入 Wang 的 `target`。探针 C++17 自行编译，仅使用 [Wang Embed C ABI](embedding.md)，不生成 C++、不调用后端私有符号。这是**原生宿主中的 VM**，不是 BlackEngine 原生 AOT 或完整 player。
 
+## 已通过：真实 Demo3D 模板的 68 浮点帧
+
+同一命令追加 `-Gameplay`，从 BlackEngine 目录读取模板声明，用 `git archive` 读取本机已锁定的 Demo3D 源码，在隔离目录执行原 `stage-game.ps1 -GameplayOnly`。同一个宿主按已声明的 `project_create/speed/frame` 调用，该工程版本的两个独立实例、24 tick 向右移动至 x=1.92、拾取只加 1 分、隐藏目标、重置与宿主已读取缓冲不被下一帧改写均通过。函数返回的 68 个值经长度、数值类型、有限性及范围检查后复制，不传回 VM 内部指针。
+
+单次 NEKO233 样本，预热 16 帧后记录 128 次传输：现有 ABI 的结果句柄、长度、68 次标量读取、校验转换、释放合计 p50 / p95 / max 为 **17.7 / 21.9 / 666.2 µs**。p95 约为 16.67 ms 帧预算的 0.13%。测量不含 Wang 模拟、渲染或整个程序的帧成本；不是稳定性门禁。针对这个定长帧暂不需要新 ABI，较大的可变精灵/粒子数据另测。
+
 ## 接下来需要消费者仓库一起改的边界
 
 - 正式接口应由工程声明名称、签名和版本，替换 `Select-String` 搜索 `fn_m0__*` 判断功能/配置的做法。C ABI 的运行时函数查找不替代公开签名和工程能力验证。
-- `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。真实项目还有 **68 个**带边界检查的 frame 数值，以及可选 sprites 的八元组、particles 和 duo；不能把基础几何的逐项读取当每帧性能方案。先用真实项目固定输入验证帧行为和成本，再决定是否为热路径增加一次调用的有界缓冲拷贝。
+- `BEGameCreate/Destroy/Speed/Frame` 可以分别映射到 Wang 函数、同引擎句柄与独立释放。定长 frame 已用一个真实模板实测，但可选 sprites 的八元组、particles 和 duo 仍缺证据；不能把小型帧的逐项读取结论外推到这些热路径。先验证真实工程输入行为，再根据测量决定是否为大批量数据增加有界缓冲拷贝。
 - `BEGameSnapshot/Restore` 是消费者自身的 BES1/配置/哈希协议。Embed 句柄不是保存格式，也不保证成功替换后旧对象自行迁移。必须由消费者明确选择热状态来源、保留已有快照兼容承诺并验证成功换代与失败回退；不能把 Wang 的可移植标量记录直接当 BES1。
 - 资源打包、WGL/D3D12、窗口生命周期、签名验证、实际 EXE/MSI 与真实游戏回放仍归 BlackEngine。这个探针不替代它们，也不验证 Hub、Editor、其他平台或移动设备。

@@ -2,7 +2,9 @@
 // Uses only the public Wang Embed ABI; no generated function symbols.
 #include "wang_embed.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -86,11 +88,84 @@ std::vector<uint8_t> read_archive(const std::filesystem::path& file) {
             "could not read the archive");
     return bytes;
 }
+
+using Frame = std::array<float, 68>;
+
+Frame read_frame(WangEngine* vm, uint64_t session, int64_t ticks, int64_t buttons,
+                 double* read_us = nullptr) {
+    require(ticks >= 0 && ticks <= 8 && buttons >= 0 && buttons <= 255, "invalid frame input");
+    require(call(vm, "project_frame", {
+        handle_value(session), integer(ticks), integer(buttons)
+    }).kind == WANG_KIND_ARRAY, "frame must be a sequence");
+    const auto start = std::chrono::steady_clock::now();
+    const auto handle = wang_embed_result_handle(vm);
+    size_t count = 0;
+    status(wang_embed_value_len(vm, handle, &count), WANG_OK, "frame length");
+    Frame scratch{};
+    require(count == scratch.size(), "frame must contain exactly 68 scalars");
+    for (size_t i = 0; i < scratch.size(); ++i) {
+        WangValue value{};
+        status(wang_embed_value_get_index(vm, handle, i, &value), WANG_OK, "frame element");
+        require(value.kind == WANG_KIND_FLOAT && std::isfinite(value.f)
+                && std::abs(value.f) <= 16777215.0, "invalid frame scalar");
+        scratch[i] = static_cast<float>(value.f);
+    }
+    status(wang_embed_value_release(vm, handle), WANG_OK, "release frame");
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    if (read_us != nullptr)
+        *read_us = std::chrono::duration<double, std::micro>(elapsed).count();
+    return scratch;
+}
+
+uint64_t create_session(WangEngine* vm) {
+    require(call(vm, "project_create").kind == WANG_KIND_OBJ, "session must be opaque");
+    const auto session = wang_embed_result_handle(vm);
+    require(session != 0, "missing session handle");
+    return session;
+}
+
+void game_probe(WangEngine* vm, const std::filesystem::path& path) {
+    const auto archive = read_archive(path);
+    status(wang_embed_load_bytecode(vm, archive.data(), archive.size()), WANG_OK, "load gameplay");
+    const auto playing = create_session(vm);
+    const auto untouched = create_session(vm);
+    require(number(call(vm, "project_speed", {handle_value(playing), integer(2)})) == 2,
+            "speed change");
+    require(number(call(vm, "project_speed", {handle_value(playing), integer(0)})) == 1,
+            "restore default speed");
+    const auto spawn = read_frame(vm, playing, 0, 0);
+    require(spawn[1] == 0.0F && spawn[3] == 3.0F && spawn[4] == 0.0F, "start of real demo");
+    for (int i = 0; i < 2; ++i) read_frame(vm, playing, 8, 2);
+    const auto walked = read_frame(vm, playing, 8, 2);
+    require(std::abs(walked[4] - 1.92F) < 0.0001F && walked[1] == 0.0F, "walk right 24 ticks");
+    const auto pickup = read_frame(vm, playing, 1, 64);
+    require(pickup[1] == 1.0F && pickup[11] == 100.0F, "pickup score and hidden pose");
+    require(read_frame(vm, playing, 1, 64)[1] == 1.0F, "pickup is not repeatable");
+    require(read_frame(vm, untouched, 0, 0) == spawn, "session leak");
+    require(read_frame(vm, playing, 1, 128) == spawn, "soft reset");
+    require(walked[1] == 0.0F && pickup[11] == 100.0F, "host-owned copies changed");
+
+    // Measure only the transfer: handle acquisition, length, 68 indexed
+    // reads, bounds/type conversion and release. Excludes VM simulation.
+    std::array<double, 128> reads{};
+    for (size_t i = 0; i < reads.size() + 16; ++i) {
+        double us = 0.0;
+        read_frame(vm, playing, 1, i % 16 == 15 ? 128 : 2, &us);
+        if (i >= 16) reads[i - 16] = us;
+    }
+    std::sort(reads.begin(), reads.end());
+    status(wang_embed_value_release(vm, untouched), WANG_OK, "release other session");
+    status(wang_embed_value_release(vm, playing), WANG_OK, "release playing session");
+    std::cout << "BlackEngine Demo3D gameplay boundary: 68 floats, x=" << walked[4]
+              << ", score=" << pickup[1] << ", stable copies, reset and isolated session passed; "
+              << "68-value host reads p50/p95/max us=" << reads[63] << '/' << reads[121]
+              << '/' << reads.back() << '\n';
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        require(argc == 2, "pass a BlackEngine windows_player.wanglib");
+        require(argc == 2 || argc == 3, "pass a base-player archive and optionally a gameplay archive");
         require(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION, "wrong Embed ABI");
         const auto archive = read_archive(argv[1]);
         WangConfig settings{};
@@ -166,6 +241,7 @@ int wmain(int argc, wchar_t** argv) {
         std::cout << "BlackEngine Windows source boundary: RGB24, step=" << step
                   << ", event=" << event << ", geometry=" << count
                   << " floats, bad archive kept old state, handles released\n";
+        if (argc == 3) game_probe(vm, argv[2]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
