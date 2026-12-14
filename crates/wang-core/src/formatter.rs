@@ -76,6 +76,11 @@ pub fn format_source(source: &str) -> FormatResult {
         let (leading_closers, after_closers) = strip_leading_closers(trimmed);
         indent = indent.saturating_sub(leading_closers);
 
+        // Editor callers may format an incomplete buffer without validation.
+        // Do not amplify a run of unmatched open braces into quadratic output.
+        if indent > crate::parser::MAX_SYNTAX_DEPTH + 2 {
+            return FormatResult { text: source.to_owned(), changed: false };
+        }
         let delta = scan_line(after_closers, &mut state);
         out.push_str(&" ".repeat(indent * 4));
         // On the opening line trailing spaces may already be literal data.

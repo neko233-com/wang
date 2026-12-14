@@ -121,7 +121,12 @@ pub fn build_sources_with_links(
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     let mut available = HashMap::new();
     for (name, source) in sources {
-        available.insert(normalize_name(name), source.as_str());
+        let key = normalize_name(name);
+        if available.insert(key.clone(), source.as_str()).is_some() {
+            return Err(vec![Diagnostic::error_plain(format!(
+                "E_ARCHIVE_DUPLICATE: repeated source module `{key}`"
+            ))]);
+        }
     }
     let entry_name = normalize_name(entry_name);
     if !available.contains_key(&entry_name) && crate::builtin_packages::lookup(&entry_name).is_none() {
@@ -139,6 +144,7 @@ pub fn build_sources_with_links(
 
     fn load(
         name: &str,
+        depth: usize,
         available: &HashMap<String, &str>,
         links: &HashMap<(String, String), String>,
         modules: &mut Vec<ModuleUnit>,
@@ -148,6 +154,13 @@ pub fn build_sources_with_links(
     ) -> Option<usize> {
         if let Some(&id) = ids.get(name) {
             return Some(id);
+        }
+        // Count only active imports, not siblings or already-interned modules.
+        if depth >= 64 {
+            diagnostics.push(Diagnostic::error_plain(format!(
+                "E_ARCHIVE_DEPTH: import into `{name}` exceeds 64 modules"
+            )));
+            return None;
         }
         // Preserve the embedded package's precedence for bare package keys.
         // Archive links have already mapped the import to its actual file.
@@ -201,6 +214,7 @@ pub fn build_sources_with_links(
                     let target = normalize_relative(name, &path);
                     let Some(target_id) = load(
                         &target,
+                        depth + 1,
                         available,
                         links,
                         modules,
@@ -238,6 +252,7 @@ pub fn build_sources_with_links(
                     };
                     let Some(target_id) = load(
                         &target,
+                        depth + 1,
                         available,
                         links,
                         modules,
@@ -257,6 +272,7 @@ pub fn build_sources_with_links(
 
     let entry = load(
         &entry_name,
+        0,
         &available,
         links,
         &mut modules,

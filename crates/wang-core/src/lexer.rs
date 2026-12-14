@@ -179,6 +179,18 @@ pub fn lex(file: Arc<SourceFile>) -> (Vec<Token>, Vec<Diagnostic>) {
 /// Lex a slice of a source file, keeping absolute spans. Used for string
 /// interpolation expressions.
 pub fn lex_range(file: Arc<SourceFile>, start: usize, end: usize) -> (Vec<Token>, Vec<Diagnostic>) {
+    if file.text.get(start..end).is_none() {
+        // A diagnostic span is itself consumed by UTF-8 line/column lookup.
+        let offset = file.text.floor_char_boundary(start.min(file.text.len()));
+        let span = Span::new(offset, offset);
+        return (
+            vec![Token { kind: TokenKind::Eof, span }],
+            vec![Diagnostic::error_code(
+                Some(file), span, "E_LEX_RANGE",
+                format!("invalid UTF-8 source range {start}..{end}"),
+            )],
+        );
+    }
     let mut lexer = Lexer::new(file, start, end);
     lexer.run();
     (lexer.tokens, lexer.diagnostics)
@@ -234,15 +246,11 @@ impl Lexer {
     }
 
     fn peek_byte(&self) -> Option<u8> {
-        self.file.text.as_bytes().get(self.base + self.pos).copied()
+        self.tail(self.pos).as_bytes().first().copied()
     }
 
     fn peek_next_byte(&self) -> Option<u8> {
-        self.file
-            .text
-            .as_bytes()
-            .get(self.base + self.pos + 1)
-            .copied()
+        self.tail(self.pos).as_bytes().get(1).copied()
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -484,21 +492,9 @@ impl Lexer {
         }
         // Exponent.
         if matches!(self.peek(), Some('e') | Some('E')) {
-            let mut look = self.pos + 1;
-            if matches!(
-                self.file.text.as_bytes().get(self.base + look),
-                Some(b'+') | Some(b'-')
-            ) {
-                look += 1;
-            }
-            if self
-                .file
-                .text
-                .as_bytes()
-                .get(self.base + look)
-                .map(|b| b.is_ascii_digit())
-                .unwrap_or(false)
-            {
+            let exponent = self.tail(self.pos + 1).as_bytes();
+            let offset = usize::from(matches!(exponent.first(), Some(b'+') | Some(b'-')));
+            if exponent.get(offset).is_some_and(u8::is_ascii_digit) {
                 is_float = true;
                 self.bump();
                 if matches!(self.peek(), Some('+') | Some('-')) {
@@ -520,7 +516,14 @@ impl Lexer {
             .collect();
         if is_float {
             match raw.parse::<f64>() {
-                Ok(v) => self.push(TokenKind::Float(v), start),
+                Ok(v) if v.is_finite() => self.push(TokenKind::Float(v), start),
+                Ok(_) => {
+                    self.diagnostics.push(Diagnostic::error_code(
+                        Some(self.file.clone()), self.span(start), "E_FLOAT_RANGE",
+                        "float literal exceeds the finite float64 range",
+                    ));
+                    self.push(TokenKind::Float(0.0), start);
+                }
                 Err(_) => {
                     self.error(self.span(start), "invalid float literal");
                     self.push(TokenKind::Float(0.0), start);
@@ -616,9 +619,11 @@ impl Lexer {
                                     }
                                 }
                                 let hex = self.slice(hex_start, self.pos).to_string();
-                                if self.peek() == Some('}') {
-                                    self.bump();
+                                if self.peek() != Some('}') {
+                                    self.error(self.span(start), "expected `}` after unicode escape");
+                                    continue;
                                 }
+                                self.bump();
                                 match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
                                     Some(c) => text.push(c),
                                     None => self.error(self.span(start), "invalid unicode escape"),
@@ -757,9 +762,11 @@ impl Lexer {
                                     }
                                 }
                                 let hex = self.slice(hex_start, self.pos).to_string();
-                                if self.peek() == Some('}') {
-                                    self.bump();
+                                if self.peek() != Some('}') {
+                                    self.error(self.span(start), "expected `}` after unicode escape");
+                                    continue;
                                 }
+                                self.bump();
                                 match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
                                     Some(c) => text.push(c),
                                     None => self.error(self.span(start), "invalid unicode escape"),

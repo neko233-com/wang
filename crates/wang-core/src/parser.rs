@@ -28,7 +28,14 @@ fn exported_name(name: &str, explicit_pub: bool) -> bool {
             .unwrap_or(false)
 }
 
+// Recursive descent and the tree it builds have independent costs. A flat
+// chain of additions does not recurse here, but checking and dropping it do.
+pub(crate) const MAX_SYNTAX_DEPTH: usize = 32;
+const MAX_EXPR_HEIGHT: u8 = 64;
+
 struct Parser {
+    depth: usize,
+    heights: Vec<u8>,
     file: Arc<SourceFile>,
     tokens: Vec<Token>,
     pos: usize,
@@ -49,6 +56,8 @@ impl Parser {
             pos: 0,
             diagnostics: Vec::new(),
             next_id: 0,
+            depth: 0,
+            heights: Vec::new(),
             deferred: Vec::new(),
             script_body: false,
             script_return: false,
@@ -58,7 +67,52 @@ impl Parser {
     fn alloc_id(&mut self) -> ExprId {
         let id = self.next_id;
         self.next_id += 1;
+        // Explicit-main scripts reparse with IDs starting at zero.
+        self.heights.truncate(id as usize);
+        self.heights.push(1);
         id
+    }
+
+    fn parent_id<'a>(&mut self, span: Span, children: impl IntoIterator<Item = &'a Expr>) -> ExprId {
+        let tallest = children.into_iter()
+            .map(|child| self.heights[child.id as usize])
+            .max().unwrap_or(0);
+        self.alloc_parent(span, tallest)
+    }
+
+    fn alloc_parent(&mut self, span: Span, tallest: u8) -> ExprId {
+        let height = tallest.saturating_add(1);
+        if height > MAX_EXPR_HEIGHT {
+            self.stop_at_limit(span, "expression tree exceeds 64 levels");
+        }
+        let id = self.alloc_id();
+        self.heights[id as usize] = height;
+        id
+    }
+
+    fn stop_at_limit(&mut self, span: Span, reason: &str) {
+        // Terminate this token stream, not the process. EOF is already a
+        // recovery token in each production, including nested script input.
+        self.pos = self.tokens.len() - 1;
+        if !self.depth_error() {
+            self.diagnostics.push(Diagnostic::error_code(
+                Some(self.file.clone()), span, "E_SYNTAX_DEPTH", reason,
+            ));
+        }
+    }
+
+    fn depth_error(&self) -> bool {
+        self.diagnostics.last().and_then(|d| d.code.as_deref()) == Some("E_SYNTAX_DEPTH")
+    }
+
+    fn nested<T>(&mut self, parse: fn(&mut Self) -> T) -> T {
+        if self.depth >= MAX_SYNTAX_DEPTH {
+            self.stop_at_limit(self.peek_span(), "syntax nesting exceeds 32 levels");
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
     }
 
     fn str_parts_text(&mut self, parts: Vec<StrPart>) -> String {
@@ -158,6 +212,9 @@ impl Parser {
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
+        if self.depth_error() {
+            return;
+        }
         self.diagnostics
             .push(Diagnostic::error(Some(self.file.clone()), span, message));
     }
@@ -788,7 +845,7 @@ impl Parser {
     fn parse_type(&mut self) -> TypeRef {
         if self.at(&TokenKind::LBracket) {
             let start = self.advance().span;
-            let inner = self.parse_type();
+            let inner = self.nested(Self::parse_type);
             let end = self
                 .expect(
                     &TokenKind::RBracket,
@@ -825,7 +882,7 @@ impl Parser {
                 self.error(self.peek_span(), "generic type arguments cannot be empty");
             } else {
                 loop {
-                    args.push(self.parse_type());
+                    args.push(self.nested(Self::parse_type));
                     if self.eat(&TokenKind::Comma).is_some() {
                         continue;
                     }
@@ -847,7 +904,7 @@ impl Parser {
         let mut stmts = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
-            if let Some(stmt) = self.parse_statement() {
+            if let Some(stmt) = self.nested(Self::parse_statement) {
                 stmts.push(stmt);
             }
             if self.pos == before {
@@ -939,7 +996,7 @@ impl Parser {
         let then_block = self.parse_block();
         let else_block = if self.eat(&TokenKind::Else).is_some() {
             if self.at(&TokenKind::If) {
-                let nested = self.parse_if();
+                let nested = self.nested(Self::parse_if);
                 Some(Block {
                     span: token_span_stmt(&nested),
                     stmts: vec![nested],
@@ -1059,7 +1116,7 @@ impl Parser {
     }
 
     fn parse_expression(&mut self) -> Expr {
-        self.parse_range()
+        self.nested(Self::parse_range)
     }
 
     fn parse_range(&mut self) -> Expr {
@@ -1068,7 +1125,7 @@ impl Parser {
             let end = self.parse_or();
             let span = start.span.join(end.span);
             Expr {
-                id: self.alloc_id(),
+                id: self.parent_id(span, [&start, &end]),
                 kind: ExprKind::Range {
                     start: Box::new(start),
                     end: Box::new(end),
@@ -1164,10 +1221,10 @@ impl Parser {
     fn parse_unary(&mut self) -> Expr {
         let start = self.peek_span();
         if self.eat(&TokenKind::Await).is_some() {
-            let expr = self.parse_unary();
+            let expr = self.nested(Self::parse_unary);
             let span = start.join(expr.span);
             return Expr {
-                id: self.alloc_id(),
+                id: self.parent_id(span, [&expr]),
                 kind: ExprKind::Await(Box::new(expr)),
                 span,
             };
@@ -1179,10 +1236,10 @@ impl Parser {
         };
         if let Some(op) = op {
             self.advance();
-            let expr = self.parse_unary();
+            let expr = self.nested(Self::parse_unary);
             let span = start.join(expr.span);
             return Expr {
-                id: self.alloc_id(),
+                id: self.parent_id(span, [&expr]),
                 kind: ExprKind::Unary {
                     op,
                     expr: Box::new(expr),
@@ -1195,7 +1252,7 @@ impl Parser {
             let ty = self.parse_type();
             let span = expr.span.join(ty.span);
             expr = Expr {
-                id: self.alloc_id(),
+                id: self.parent_id(span, [&expr]),
                 kind: ExprKind::Cast {
                     expr: Box::new(expr),
                     ty,
@@ -1220,7 +1277,7 @@ impl Parser {
                         self.error(token.span, "only one `..` is allowed in a list pattern");
                     }
                 } else {
-                    items.push(self.parse_match_pattern());
+                    items.push(self.nested(Self::parse_match_pattern));
                 }
                 if self.eat(&TokenKind::Comma).is_none() { break; }
             }
@@ -1242,7 +1299,7 @@ impl Parser {
         let mut arms = Vec::new();
         while !self.at_eof() && !self.at(&TokenKind::RBrace) {
             let at = self.peek_span();
-            let pattern = self.parse_match_pattern();
+            let pattern = self.nested(Self::parse_match_pattern);
             let guard = if self.eat(&TokenKind::If).is_some() {
                 self.expect(&TokenKind::LParen, "expected `(` before match guard");
                 let guard = self.parse_expression();
@@ -1259,8 +1316,15 @@ impl Parser {
             if self.eat(&TokenKind::Comma).is_none() { break; }
         }
         let end = self.expect(&TokenKind::RBrace, "expected `}` or another comma-separated match arm");
+        let mut tallest = self.heights[subject.id as usize];
+        let mut visit = |child: &Expr| tallest = tallest.max(self.heights[child.id as usize]);
+        for arm in &arms {
+            arm.pattern.visit(&mut visit);
+            if let Some(guard) = &arm.guard { visit(guard); }
+            visit(&arm.result);
+        }
         Expr {
-            id: self.alloc_id(),
+            id: self.alloc_parent(start.join(end.span), tallest),
             kind: ExprKind::Match { subject: Box::new(subject), arms },
             span: start.join(end.span),
         }
@@ -1299,7 +1363,7 @@ impl Parser {
                         continue;
                     }
                     expr = Expr {
-                        id: self.alloc_id(),
+                        id: self.parent_id(span, args.iter().chain([&expr])),
                         kind: ExprKind::Call {
                             callee: Box::new(expr),
                             args,
@@ -1312,7 +1376,7 @@ impl Parser {
                     let (name, name_span) = self.expect_member_name("field or method name");
                     let span = expr.span.join(name_span);
                     expr = Expr {
-                        id: self.alloc_id(),
+                        id: self.parent_id(span, [&expr]),
                         kind: ExprKind::Field {
                             base: Box::new(expr),
                             name,
@@ -1328,7 +1392,7 @@ impl Parser {
                         .span;
                     let span = expr.span.join(end);
                     expr = Expr {
-                        id: self.alloc_id(),
+                        id: self.parent_id(span, [&expr, &index]),
                         kind: ExprKind::Index {
                             base: Box::new(expr),
                             index: Box::new(index),
@@ -1379,7 +1443,10 @@ impl Parser {
                     }
                 }
                 Expr {
-                    id: self.alloc_id(),
+                    id: self.parent_id(span, segments.iter().filter_map(|part| match part {
+                        StrSeg::Expr(e) => Some(e),
+                        StrSeg::Text(_) => None,
+                    })),
                     kind: ExprKind::Str(segments),
                     span,
                 }
@@ -1411,7 +1478,7 @@ impl Parser {
                     .expect(&TokenKind::RBracket, "expected `]` after array literal")
                     .span;
                 Expr {
-                    id: self.alloc_id(),
+                    id: self.parent_id(span.join(end), &items),
                     kind: ExprKind::Array(items),
                     span: span.join(end),
                 }
@@ -1433,7 +1500,7 @@ impl Parser {
                     .expect(&TokenKind::RBrace, "expected `}` after struct literal")
                     .span;
                 Expr {
-                    id: self.alloc_id(),
+                    id: self.parent_id(span.join(end), fields.iter().map(|(_, v)| v)),
                     kind: ExprKind::StructLit {
                         module,
                         name,
@@ -1471,6 +1538,8 @@ impl Parser {
             lexer::lex_range(self.file.clone(), span.start as usize, span.end as usize);
         let mut sub = Parser::new(self.file.clone(), tokens);
         sub.next_id = self.next_id;
+        sub.depth = self.depth;
+        sub.heights = std::mem::take(&mut self.heights);
         sub.diagnostics.append(&mut diags);
         let expr = sub.parse_expression();
         if !sub.at_eof() {
@@ -1480,6 +1549,10 @@ impl Parser {
             );
         }
         self.next_id = sub.next_id;
+        if sub.depth_error() {
+            self.pos = self.tokens.len() - 1;
+        }
+        self.heights = sub.heights;
         self.diagnostics.extend(sub.diagnostics);
         if raw.trim().is_empty() {
             None
@@ -1491,7 +1564,7 @@ impl Parser {
     fn binary(&mut self, op: BinOp, left: Expr, right: Expr) -> Expr {
         let span = left.span.join(right.span);
         Expr {
-            id: self.alloc_id(),
+            id: self.parent_id(span, [&left, &right]),
             kind: ExprKind::Binary {
                 op,
                 left: Box::new(left),

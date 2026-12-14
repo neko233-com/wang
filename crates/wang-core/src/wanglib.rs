@@ -224,16 +224,21 @@ fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
             return Err(format!("E_ARCHIVE_TARGET: expected {target}, found {}", header.target));
         }
     }
-    let sources: Vec<(String, String)> = header
-        .files
-        .iter()
-        .map(|file| (file.name.clone(), file.source.clone()))
-        .collect();
-    let links: HashMap<(String, String), String> = header
-        .links
-        .iter()
-        .map(|link| ((link.from.clone(), link.package.clone()), link.to.clone()))
-        .collect();
+    let sources: Vec<(String, String)> = header.files.into_iter()
+        .map(|file| (file.name, file.source)).collect();
+    let mut links = HashMap::new();
+    for link in header.links {
+        let key = (link.from, link.package);
+        if let Some(previous) = links.get(&key) {
+            if previous != &link.to {
+                return Err(format!(
+                    "E_ARCHIVE_DUPLICATE: conflicting targets for `{}` in `{}`", key.1, key.0
+                ));
+            }
+        } else {
+            links.insert(key, link.to);
+        }
+    }
     let program = build_sources_with_links(&header.entry, &sources, &links)
         .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
     if matches!(header.target.as_str(), "android" | "ios") {
