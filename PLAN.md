@@ -192,6 +192,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S87** [工作区测试归属](openspec/changes/scope-workspace-test-ownership/verification.md)：`test --all` 的 VM、原生和分组列举共享成员归属。父子各一条只运行两条；严格模式中无自有测试的父包失败，子包仍独立运行一次。普通目录／单文件、锁和依赖解析不变。
 - [x] **S88** [Wang 标准库的 float32 大小端字段](openspec/changes/binary32-endian-fields/verification.md)：四个纯 Wang 接口读写固定四字节，保留负零、次正规值和无穷；数值 NaN 规范化，原始位可用整数接口原样传输。Windows 源码、归档与默认 PE 一致，非法窗口拒绝写入，既有 float64 和整数接口不变。
 - [x] **S89** [同工程源码公开函数传递载荷枚举](openspec/changes/call-source-public-payload-enums/verification.md)：已受检的直接文件导入可同步按值传入及返回同一可见名义枚举，包括只返回枚举的工厂。Windows 源码、归档与默认 PE 一致；载荷函数保留编译内本地符号，C 宿主调用在副作用前拒绝。未开放包、宿主 ABI、任务或间接调用。
+- [x] **S90** [CSV 多行批量编码](openspec/changes/add-csvstream-batch-encoding/verification.md)：`encode_rows` 复用单行规则，保留行序、引号、Unicode、尾空列和 CRLF，空表输出空串；全部行只拼接一次。Windows 源码、归档、默认 PE 一致，非法参数仍拒绝，不修改读取器。
+- [x] **S91** [布尔和 uint32 命名枚举载荷](openspec/changes/type-named-enum-bool-uint32-payloads/verification.md)：沿用私有 64 位表示，匹配先检查标签，再按声明类型绑定；无载荷、`false`、零与最高位全部区分。Windows 源码、归档、默认 PE 对拍，已受检的源码跨文件传参及原 int32 保持正确。未扩大公开 ABI 或归档格式。
 
 ## 4. 语言先行的执行路线与开发约束
 
