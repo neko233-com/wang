@@ -2,6 +2,9 @@
 //! The callback owns both tasks. Its first observer may already have left
 //! the channel by the time the second is admitted; queue length does not
 //! identify the next legal send or the owner of a parked child.
+#[cfg(test)]
+mod tests;
+
 use super::*;
 use crate::ast::UnOp;
 use crate::ir::Inputs;

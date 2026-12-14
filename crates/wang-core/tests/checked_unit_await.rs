@@ -1320,3 +1320,201 @@ fn unit_scope_drain_rejects_uncertified_roots_and_lost_signal_identity() {
         "unowned leaf",
     );
 }
+
+const SCOPE_FAILURE: &str = include_str!("support/typed_unit_scope_failure.wang.txt");
+
+#[test]
+fn unit_scope_failure_keeps_two_ordered_observers_and_a_private_root_call() {
+    let checked = check(SCOPE_FAILURE);
+    if !TYPED_ASYNC_ENABLED {
+        assert!(checked.is_err());
+        return;
+    }
+    let p = checked.unwrap();
+    let key = |name: &str| format!("m{}::{name}", p.entry);
+    let f = p.async_failure_for(&key("failure_tree")).unwrap();
+    assert!(f.matches(&p));
+    assert_eq!(f.driver_key(), key("exercise_failure"));
+    assert!(p.is_async_driver(f.driver_key()));
+    assert!(p.is_async_driver_call(f.driver_call(), p.entry, "exercise_failure"));
+    assert!(!p.is_async_driver_call(f.launch(), p.entry, "exercise_failure"));
+    assert!(p.async_failure_for(f.driver_key()).is_none());
+    for name in [
+        "failure_tree",
+        "resumed_parent",
+        "nested_panic",
+        "unaffected",
+    ] {
+        assert_eq!(p.async_failure_for(&key(name)), Some(f));
+        assert!(p.async_drain_for(&key(name)).is_none());
+        assert!(!p.is_async_driver(&key(name)));
+    }
+    assert_eq!(f.scope_key(), key("failure_tree"));
+    assert_eq!(f.parent_key(), key("resumed_parent"));
+    assert_eq!(f.leaf_key(), key("nested_panic"));
+    assert_eq!(f.sibling_key(), key("unaffected"));
+    assert!(p.continuation(f.sibling_key()).is_none());
+    assert!(p.async_start(f.sibling_launch()).is_none());
+    let [a, b] = f.sends();
+    let [x, y] = f.receivers();
+    assert_ne!(x, y);
+    assert!(f.matches_delivery(a, x, f.parent_start()));
+    assert!(f.matches_delivery(b, y, f.sibling_launch()));
+    assert!(!f.matches_delivery(a, x, f.sibling_launch()));
+    assert!(!f.matches_delivery(b, x, f.sibling_launch()));
+    assert!(!f.matches_delivery(b, y, f.parent_start()));
+    let [branch, sibling] = f.receives();
+    let sites = [
+        f.target_launch(),
+        f.ready_receive(),
+        f.launch(),
+        a,
+        b,
+        f.parent_start(),
+        f.sibling_launch(),
+        f.leaf_start(),
+        branch,
+        sibling,
+        f.release(),
+        f.sibling_release(),
+    ];
+    assert!(sites
+        .iter()
+        .enumerate()
+        .all(|(i, id)| !sites[..i].contains(id)));
+    for id in 0..p.resolutions.len() as ExprId {
+        assert_eq!(p.async_failure_site(id), sites.contains(&id).then_some(f));
+    }
+    for (name, start, mask) in [
+        (f.parent_key(), f.parent_start(), 0x30000),
+        (f.leaf_key(), f.leaf_start(), 0x10000),
+    ] {
+        let launch = p.async_start(start).unwrap();
+        assert_eq!(launch.target, name);
+        assert_eq!(launch.result, AsyncOutput::Unit);
+        let plan = p.continuation(name).unwrap();
+        assert_eq!(plan.packed_targets(), mask);
+        assert_eq!(plan.packed_edges(), 0);
+        assert!(plan.spills.is_empty());
+        assert_eq!(plan.sites.len(), 1);
+        assert_eq!(plan.sites[0].task_slot, 0);
+        let unit = plan.unit_site(ResumePc::FIRST).unwrap();
+        assert!(unit.matches(&p, &p.functions[name], plan));
+        if name == f.parent_key() {
+            assert_eq!((unit.await_id, unit.operand), (f.await_id(), f.operand()));
+            assert_eq!(plan.slots, [ResumeSlot::Task, ResumeSlot::Task]);
+        } else {
+            assert_ne!(unit.await_id, f.await_id());
+            assert_eq!(plan.slots, [ResumeSlot::Task]);
+        }
+    }
+    // Driver trace points used by controlled worker tests must not add
+    // new roles or depend on the original names or fixed source IDs.
+    let renamed = SCOPE_FAILURE
+        .replace("exercise_failure", "drive_pair")
+        .replace("failure_tree", "publish_pair")
+        .replace("resumed_parent", "fork")
+        .replace("unaffected", "independent")
+        .replace("nested_panic", "fault")
+        .replace("nested-resumable-fault", "other fault")
+        .replace("let scope =", "Io.Println(\"armed\"); let scope =")
+        .replace("let sibling =", "Io.Println(\"first\"); let sibling =")
+        .replace(
+            "siblings.Send(1);",
+            "Io.Println(\"waiting\"); siblings.Send(1);",
+        );
+    let q = check(&renamed).unwrap();
+    let updated = q.async_failure_for(&key("publish_pair")).unwrap();
+    assert!(updated.matches(&q));
+    assert_ne!(updated.launch(), f.launch());
+    assert!(!f.matches(&q));
+    assert!(!f.matches(&check(SCOPE_DRAIN).unwrap()));
+}
+
+#[test]
+fn unit_scope_failure_rejects_order_capacity_linkage_and_driver_substitution() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (old, new) in [
+        (
+            "exercise_failure();",
+            "exercise_failure(); exercise_failure();",
+        ),
+        ("exercise_failure();", "Task.Launch(exercise_failure);"),
+        (
+            "fn main() {",
+            "fn other() { exercise_failure(); } fn main() {",
+        ),
+        (
+            "fn main() {",
+            "fn helper() { let escaped = unaffected; } fn main() {",
+        ),
+        (
+            "fn main() {",
+            "fn helper() { Task.Launch(main); } fn main() {",
+        ),
+        (
+            "fn main() {",
+            "fn helper() { let escaped = failure_tree; } fn main() {",
+        ),
+        ("Channel.Create(2)", "Channel.Create(1)"),
+        ("Channel.Create(2)", "Channel.Create(3)"),
+        ("let stable =", "let escaped = siblings; let stable ="),
+        ("let stable =", "let escaped = children; let stable ="),
+        (
+            "stable, target, siblings, children",
+            "stable, target, gate, children",
+        ),
+        (
+            "resumed_parent(first, target)",
+            "resumed_parent(target, first)",
+        ),
+        ("nested_panic(target);", "nested_panic(first);"),
+        (
+            "Panic(\"nested-resumable-fault\")",
+            "Io.Println(\"nested-resumable-fault\")",
+        ),
+        (
+            "Task.LaunchScoped(unaffected, siblings)",
+            "Task.Launch(unaffected, siblings)",
+        ),
+        (
+            "children.Send(resumed_parent(first, target));",
+            "children.Send(resumed_parent(first, target)); children.Send(first);",
+        ),
+        (
+            "children.Send(Task.LaunchScoped(unaffected, siblings));",
+            "children.Send(first);",
+        ),
+        (
+            "let branch = children.Receive();",
+            "let branch = children.Receive(); children.Close();",
+        ),
+        ("let sibling = children.Receive();", "let sibling = branch;"),
+        ("Assert(!branch.IsDone());", "Assert(!sibling.IsDone());"),
+        ("gate.Send(1);", "siblings.Send(1);"),
+        ("Assert(!branch.Join());", "Assert(branch.Join());"),
+        (
+            "Assert(!sibling.IsCancelled());",
+            "Assert(!scope.IsCancelled());",
+        ),
+        ("siblings.Send(1);", "gate.Send(1);"),
+        ("Assert(sibling.Join());", "Assert(scope.Join());"),
+        ("Assert(!scope.Join());", "Assert(!sibling.Join());"),
+        (
+            "Assert(target.Join());",
+            "Assert(target.Join()); if false { children.Close(); }",
+        ),
+    ] {
+        let source = SCOPE_FAILURE.replacen(old, new, 1);
+        assert_ne!(source, SCOPE_FAILURE);
+        let errors = check(&source).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.span.is_some() && e.code.as_deref() == Some("E_ASYNC_UNPROVEN")),
+            "{new}: {errors:?}"
+        );
+    }
+}
