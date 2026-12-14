@@ -1,0 +1,73 @@
+class ConstructorClass {
+    count: int32;
+    enabled: bool;
+    weight: float64;
+}
+
+struct ConstructorValue {
+    x: int32;
+    y: float32;
+}
+
+fn init_count(trace: List<int>, marker: int, value: int32) -> int32 {
+    trace.Push(marker);
+    return value;
+}
+
+fn init_flag(trace: List<int>, marker: int) -> bool {
+    trace.Push(marker);
+    return true;
+}
+
+fn init_f64(trace: List<int>, marker: int) -> float64 {
+    trace.Push(marker);
+    return 2.5;
+}
+
+fn init_f32(trace: List<int>, marker: int) -> float32 {
+    trace.Push(marker);
+    return 3.5;
+}
+
+@test
+fn reordered_class_keeps_declaration_order_and_field_values() {
+    let trace: List<int> = List.New();
+    let sample = new ConstructorClass {
+        weight: init_f64(trace, 3),
+        enabled: init_flag(trace, 2),
+        count: init_count(trace, 1, 7),
+    };
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 3);
+    AssertEq(sample.count, 7);
+    Assert(sample.enabled);
+    AssertEq(sample.weight, 2.5);
+    sample.enabled = false;
+    Assert(!sample.enabled);
+    Io.Println(trace.Get(0));
+    Io.Println(trace.Get(1));
+    Io.Println(trace.Get(2));
+}
+
+@test
+fn reordered_value_constructor_keeps_slot_order_and_copy_semantics() {
+    let trace: List<int> = List.New();
+    let p = new ConstructorValue { y: init_f32(trace, 2), x: init_count(trace, 1, 6) };
+    var q = p;
+    q = new ConstructorValue { y: 5.5, x: 8 };
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(p.x, 6);
+    AssertEq(p.y, 3.5);
+    AssertEq(q.x, 8);
+    AssertEq(q.y, 5.5);
+}
+
+fn main() {
+    reordered_class_keeps_declaration_order_and_field_values();
+    reordered_value_constructor_keeps_slot_order_and_copy_semantics();
+    Io.Println("checked constructors: 2 scenarios");
+}

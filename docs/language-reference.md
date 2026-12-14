@@ -409,7 +409,7 @@ class Player {
 }
 ```
 
-字段声明以 `;` 结束，初始化条目之间用 `,` 分隔。
+字段声明以 `;` 结束，初始化条目之间用 `,` 分隔。 类和值结构的显式初始化表达式都按字段声明顺序各求值一次，和字面量中书写顺序无关。见[共用构造初始化计划](checked-constructor-execution.md)。
 
 自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/gc.wang`。
 

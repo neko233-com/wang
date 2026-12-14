@@ -10,8 +10,8 @@ use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
 use crate::ir::{
-    executable_body, Body, Call, CallTarget, FloatRelation, Instruction, Jump, MatchPlan,
-    PatternPlan, Place, Statement, StoreValue,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, FloatRelation, Instruction, Jump,
+    MatchPlan, PatternPlan, Place, Statement, StoreValue,
 };
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
@@ -1359,52 +1359,45 @@ impl<H: Host> Vm<H> {
                 }
                 Ok(Value::array(values))
             }
-            ExprKind::StructLit { fields, .. } => {
-                let res = self.resolution(expr.id);
-                let Res::StructCtor { key } = res else {
-                    return Err(RuntimeError::new(
-                        module,
-                        expr.span,
-                        "unresolved struct literal",
-                    ));
-                };
-                let project = self.project.clone();
-                let def = project.as_ref().and_then(|p| p.structs.get(&key)).ok_or_else(|| {
-                    RuntimeError::new(module, expr.span, format!("unknown struct `{}`", key))
+            ExprKind::StructLit { .. } => {
+                let project = self.project.clone().ok_or_else(|| {
+                    RuntimeError::new(module, expr.span, "no program loaded")
                 })?;
-                let mut values: Vec<(String, Value)> = Vec::new();
+                let plan = ConstructorPlan::lower(&project, expr)
+                    .map_err(|e| RuntimeError::new(module, expr.span, e))?;
+                let definition = plan.definition;
+                let mut values = if definition.is_value {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(definition.fields.len())
+                };
                 let mut bits = [0u32; 4];
-                for (index, (field_name, ty, _)) in def.fields.iter().enumerate() {
-                    let value_expr = fields.iter().find(|(n, _)| n == field_name);
-                    let value = if let Some((_, e)) = value_expr {
-                        self.eval(module, scopes, e)?
-                    } else {
-                        return Err(RuntimeError::new(
-                            module,
-                            expr.span,
-                            format!("missing field `{}`", field_name),
-                        ));
-                    };
-                    if def.is_value {
-                        let slot = bits.get_mut(index).ok_or_else(|| {
+                for field in plan.initializers() {
+                    let field = field.map_err(|e| RuntimeError::new(module, expr.span, e))?;
+                    let value = self.eval(module, scopes, field.expression)?;
+                    if definition.is_value {
+                        let slot = bits.get_mut(field.index).ok_or_else(|| {
                             RuntimeError::new(module, expr.span, "too many value struct fields")
                         })?;
-                        *slot = match (ty, value) {
+                        *slot = match (field.ty, value) {
                             (Type::Int(_), Value::Int(n)) => n as u32,
                             (Type::Float(FloatTy::F32), Value::Float(n)) => (n as f32).to_bits(),
-                            _ => return Err(RuntimeError::new(module, expr.span,
-                                format!("invalid value for field `{field_name}`"))),
+                            _ => return Err(RuntimeError::new(
+                                module,
+                                expr.span,
+                                format!("invalid value for field `{}`", field.name),
+                            )),
                         };
                     } else {
-                        values.push((field_name.clone(), value));
+                        values.push((field.name.to_string(), value));
                     }
                 }
-                if def.is_value {
+                if definition.is_value {
                     return Ok(Value::Record(bits));
                 }
                 Ok(Value::obj(Obj {
-                    key,
-                    name: def.name.clone(),
+                    key: definition.key.clone(),
+                    name: definition.name.clone(),
                     fields: values,
                 }))
             }

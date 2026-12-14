@@ -30,8 +30,9 @@ use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{
-    executable_body, Body, Call, CallTarget, Division, DivisionResult, FloatRelation, Inputs,
-    Integer, Jump, LoopId, MatchPlan, NumericTrap, Place, Statement, Store, StoreValue,
+    executable_body, Body, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
+    FloatRelation, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap, Place, Statement, Store,
+    StoreValue,
 };
 use wang_core::types::Type;
 
@@ -2189,7 +2190,10 @@ impl<'a> AotCompiler<'a> {
             }
             ExprKind::Index { base, index } => self.index_access(builder, state, base, index),
             ExprKind::Array(items) => self.array_literal(builder, state, expr, items),
-            ExprKind::StructLit { fields, .. } => self.struct_lit(builder, state, expr, fields),
+            ExprKind::StructLit { .. } => {
+                let plan = ConstructorPlan::lower(self.program, expr)?;
+                self.struct_lit(builder, state, plan)
+            }
             ExprKind::BytesLit(bytes) => self.make_string(builder, bytes),
         }
     }
@@ -2264,33 +2268,27 @@ impl<'a> AotCompiler<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        expr: &Expr,
-        fields: &[(String, Expr)],
+        plan: ConstructorPlan<'_>,
     ) -> Result<Value, String> {
-        let key = match self.program.resolutions.get(expr.id as usize) {
-            Some(Res::StructCtor { key }) => key.clone(),
-            _ => return Err("AOT cannot resolve struct literal".to_string()),
-        };
-        if self.is_value_key(&key) {
-            return self.value_literal(builder, state, &key, fields);
+        if plan.definition.is_value {
+            return self.value_literal(builder, state, plan);
         }
-        let def_count = self.struct_field_count(&key);
-        let count = builder.ins().iconst(types::I64, def_count as i64);
+        let count = builder.ins().iconst(types::I64, plan.definition.fields.len() as i64);
         let obj = self
             .call_runtime(builder, self.runtime.obj_new, &[count])
             .ok_or_else(|| "AOT obj_new returned no handle".to_string())?;
         // Stamp the concrete type so interface dispatch can recognise it.
-        let type_id = builder.ins().iconst(types::I64, type_id_of(&key) as i64);
+        let type_id = builder.ins().iconst(types::I64, type_id_of(&plan.definition.key) as i64);
         let obj = self
             .call_runtime(builder, self.runtime.obj_set_type, &[obj, type_id])
             .unwrap_or(obj);
-        for (fname, value_expr) in fields {
-            let idx = self.struct_field_index(&key, fname)?;
-            let v = self.expr(builder, state, value_expr)?;
-            let ty = self.expr_type(value_expr.id)?;
-            let slot = self.slot_from_value(builder, v, &ty);
-            let idx_v = builder.ins().iconst(types::I64, idx as i64);
-            self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
+        for field in plan.initializers() {
+            let field = field?;
+            let value = self.expr(builder, state, field.expression)?;
+            let ty = self.expr_type(field.expression.id)?;
+            let slot = self.slot_from_value(builder, value, &ty);
+            let index = builder.ins().iconst(types::I64, field.index as i64);
+            self.call_runtime(builder, self.runtime.obj_set, &[obj, index, slot]);
         }
         Ok(obj)
     }
@@ -4547,9 +4545,11 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                 collect_calls_expr(item, program, calls);
             }
         }
-        ExprKind::StructLit { fields, .. } => {
-            for (_, value) in fields {
-                collect_calls_expr(value, program, calls);
+        ExprKind::StructLit { .. } => {
+            if let Ok(plan) = ConstructorPlan::lower(program, expr) {
+                for field in plan.initializers().flatten() {
+                    collect_calls_expr(field.expression, program, calls);
+                }
             }
         }
         ExprKind::Cast { expr, .. } => collect_calls_expr(expr, program, calls),

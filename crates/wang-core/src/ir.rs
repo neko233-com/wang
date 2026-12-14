@@ -6,11 +6,13 @@ use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
 
 mod call;
+mod constructor;
 mod matching;
 mod numeric;
 mod statement;
 mod store;
 pub use call::{Call, CallTarget, SpawnTargetError};
+pub use constructor::{ConstructorPlan, FieldInitializer};
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
 pub use store::{Place, Store, StoreValue, Update};

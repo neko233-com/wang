@@ -52,24 +52,18 @@ impl AotCompiler<'_> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        key: &str,
-        fields: &[(String, Expr)],
+        plan: ConstructorPlan<'_>,
     ) -> Result<Value, String> {
+        let key = &plan.definition.key;
         let layout = self.register_layout(key)?;
-        if fields.len() != layout.fields.len() {
-            return Err(format!("AOT value struct `{key}` requires all fields"));
-        }
         let mut packed = zero_value(builder, types::I32X4);
-        // Initializers can have side effects. Evaluate once in declaration
-        // order even if the literal was written in a different order.
-        for field in &layout.fields {
-            let (_, init) = fields
-                .iter()
-                .find(|(name, _)| name == &field.name)
-                .ok_or_else(|| format!("AOT missing field `{key}.{}`", field.name))?;
-            let raw = self.expr(builder, state, init)?;
+        for init in plan.initializers() {
+            let init = init?;
+            let field = layout.fields.get(init.index).filter(|field| field.name == init.name)
+                .ok_or_else(|| format!("AOT incompatible layout for `{key}.{}`", init.name))?;
+            let raw = self.expr(builder, state, init.expression)?;
             let source = builder.func.dfg.value_type(raw);
-            let bits = match self.struct_field_type(key, &field.name) {
+            let bits = match init.ty {
                 Type::Int(IntTy::I32) if source == types::I64 => {
                     builder.ins().ireduce(types::I32, raw)
                 }
