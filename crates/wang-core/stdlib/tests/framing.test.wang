@@ -97,6 +97,84 @@ fn framing_multibyte_header_one_byte_chunks() {
     AssertEq(tiny.next, 0);
 }
 
+@test
+fn framing_writes_three_formats_into_one_buffer() {
+    let data = Crypto.HexDecodeBytes("00ff");
+    let packet = Bytes.New(22);
+    packet[0] = 170;
+    packet[21] = 221;
+    var pos: int32 = 1;
+    pos += framing.put_frame_le(packet, pos, data);
+    AssertEq(pos, 7);
+    pos += framing.put_frame_be(packet, pos, data);
+    AssertEq(pos, 13);
+    pos += framing.put_frame_varint(packet, pos, data);
+    AssertEq(pos, 16);
+    pos += framing.put_frame_le(packet, pos, b"");
+    AssertEq(pos, 20);
+    pos += framing.put_frame_varint(packet, pos, b"");
+    AssertEq(pos, 21);
+    AssertEq(Crypto.HexEncode(packet), "aa0200000000ff0000000200ff0200ff0000000000dd");
+    let le = framing.decoder("le", 2).next(packet, 1);
+    let be = framing.decoder("be", 2).next(packet, le.next);
+    let v = framing.decoder("varint", 2).next(packet, be.next);
+    Assert(le.ok && le.ready && be.ok && be.ready && v.ok && v.ready);
+    AssertEq(le.payload, data);
+    AssertEq(be.payload, data);
+    AssertEq(v.payload, data);
+    AssertEq(v.next, 16);
+    AssertEq(packet.Slice(1, 7), framing.frame_le(data));
+    AssertEq(packet.Slice(7, 13), framing.frame_be(data));
+    AssertEq(packet.Slice(13, 16), framing.frame_varint(data));
+    data[1] = 1;
+    AssertEq(packet[6], 255);
+    AssertEq(packet[12], 255);
+    AssertEq(packet[15], 255);
+}
+
+@test
+fn framing_failed_puts_preserve_the_whole_buffer() {
+    let packet = Crypto.HexDecodeBytes("1122334455667788");
+    AssertEq(framing.put_frame_le(packet, -1, b""), 0);
+    AssertEq(framing.put_frame_be(packet, 9, b""), 0);
+    AssertEq(framing.put_frame_varint(packet, 8, b""), 0);
+    AssertEq(framing.put_frame_le(packet, 4, b"x"), 0);
+    AssertEq(framing.put_frame_be(packet, 4, b"x"), 0);
+    AssertEq(framing.put_frame_varint(packet, 7, b"x"), 0);
+    AssertEq(framing.put_frame_varint(packet, 2147483647, b"x"), 0);
+    AssertEq(framing.put_frame_le(packet, 0, packet), 0);
+    AssertEq(Crypto.HexEncode(packet), "1122334455667788");
+    AssertEq(framing.put_frame_be(packet, 4, b""), 4);
+    AssertEq(Crypto.HexEncode(packet), "1122334400000000");
+}
+
+@test
+fn framing_put_varint_grows_at_the_prefix_boundary() {
+    let short = Bytes.New(127);
+    short[126] = 31;
+    let long = Bytes.New(128);
+    long[0] = 42;
+    long[127] = 255;
+    let packet = Bytes.New(260);
+    packet[0] = 66;
+    packet[259] = 55;
+    AssertEq(framing.put_frame_varint(packet, 1, short), 128);
+    AssertEq(framing.put_frame_varint(packet, 129, long), 130);
+    AssertEq(packet[1], 127);
+    AssertEq(packet[129], 128);
+    AssertEq(packet[130], 1);
+    AssertEq(packet.Slice(1, 129), framing.frame_varint(short));
+    AssertEq(packet.Slice(129, 259), framing.frame_varint(long));
+    AssertEq(packet[0], 66);
+    AssertEq(packet[259], 55);
+    let too_short = Bytes.New(129);
+    too_short[0] = 9;
+    AssertEq(framing.put_frame_varint(too_short, 0, long), 0);
+    AssertEq(too_short[0], 9);
+    AssertEq(too_short[1], 0);
+    AssertEq(too_short[128], 0);
+}
+
 fn fails(format: string, hex: string, consumed: int32, code: string) {
     let d = framing.decoder(format, 1024);
     let bad = d.next(Crypto.HexDecodeBytes(hex), 0);

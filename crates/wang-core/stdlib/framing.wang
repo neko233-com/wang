@@ -27,6 +27,43 @@ pub fn frame_varint(payload: bytes) -> bytes {
     return data;
 }
 
+// Copy only after checking the whole destination window. A complete frame
+// is always nonempty; zero uniquely means that no output was written.
+fn put_payload(dst: bytes, offset: int32, payload: bytes, prefix: int32) -> int32 {
+    if (offset < 0 || offset > dst.Len()) { return 0; }
+    let remaining = dst.Len() - offset;
+    if (prefix > remaining || payload.Len() > remaining - prefix) { return 0; }
+    if (!binary.copy(dst, offset + prefix, payload, 0, payload.Len())) { return 0; }
+    return prefix + payload.Len();
+}
+
+pub fn put_frame_le(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    let written = put_payload(dst, offset, payload, 4);
+    if (written == 0) { return 0; }
+    binary.write_le(dst, offset, 4, payload.Len());
+    return written;
+}
+
+pub fn put_frame_be(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    let written = put_payload(dst, offset, payload, 4);
+    if (written == 0) { return 0; }
+    binary.write_be(dst, offset, 4, payload.Len());
+    return written;
+}
+
+pub fn put_frame_varint(dst: bytes, offset: int32, payload: bytes) -> int32 {
+    var rest = payload.Len();
+    var prefix: int32 = 1;
+    while (rest >= 128) {
+        rest = rest / 128;
+        prefix += 1;
+    }
+    let written = put_payload(dst, offset, payload, prefix);
+    if (written == 0) { return 0; }
+    binary.put_uvarint(dst, offset, payload.Len() as uint64);
+    return written;
+}
+
 pub class Step {
     ok: bool;
     ready: bool;

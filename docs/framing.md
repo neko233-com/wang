@@ -32,6 +32,18 @@ fn main() {
 
 长度只计算载荷，前两种是四字节无符号长度，第三种使用 [binary.uvarint](binary.md)。编码产生独立缓冲，结果超出 int32 长度时 Panic。空帧合法；[server](server.md) 仅使用 le，另行限制请求不得为空。
 
+### 写入已分配的缓冲
+
+`put_frame_le(dst, offset, payload)`、`put_frame_be(dst, offset, payload)` 和 `put_frame_varint(dst, offset, payload)` 以相同的格式写入调用者已有的 `bytes`。偏移按字节从 0 开始；返回整个帧的字节数，从而能把多条事件依次写入同一缓冲。空载荷仍会写前缀。偏移非法或剩余空间不足返回 0，缓冲完全不变（包括头部）。不分配新的输出缓冲，也不保留载荷引用。
+
+```wang
+let packet = Bytes.New(32);
+let n = framing.put_frame_le(packet, 0, b"spawn");
+if (n == 0) { Panic("frame does not fit"); }
+let m = framing.put_frame_le(packet, n, b"move");
+if (m == 0) { Panic("frame does not fit"); }
+```
+
 ## 调用约定
 
 每条流使用一个 `framing.decoder(format, max_payload)`，上限按每帧的载荷字节数计算。上限 0 只允许空帧，负数或未知格式为配置错误，调用时 Panic。请按业务内存预算设上限。
