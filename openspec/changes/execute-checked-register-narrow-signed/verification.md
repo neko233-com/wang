@@ -1,0 +1,10 @@
+# Windows x64: exact-width narrow signed scalar registers
+
+Base `db6bb26167c5e9ce79aaab1972c2494e367c360e`, detached on NEKO233. The unsigned tranche already verified exact semantic widths; this change admits signed int8, int16 and int32 descriptors and checked signed literals into the same machinery. There is no new arithmetic implementation, native compiler/C change, source syntax, public VM format or archive payload.
+
+- `cargo test --locked --offline -j 2 -p wang-core --lib ir::register::tests`: 5 passed. Narrow signed type/constant pairs reject noncanonical extension and mismatched host value tags. Previously verified unsigned and guarded range/while behavior is still covered.
+- `cargo test --locked --offline -j 2 -p wang-core --test scalar_register_vm -p wang-cli --test scalar_register_vm`: 17 core and 10 physical Windows CLI tests passed, with `RUST_TEST_THREADS=2`. Physical Wang source, actual rechecked `.wanglib`, and a fresh default `bin-aot` Win64 PE exit 0 and print exactly `-2147483648\n`; measured source/archive each execute 8 register calls. The fixture checks signed comparisons, overflow at each of 8/16/32 bits, MIN/-1 quotient (wrap) and remainder (zero), and signed remainder grouping: `(-17 % 5) % 3 == -2`, `-17 % (5 % 3) == -1`, `(17 % -5) % 3 == 2`.
+- Physical VM source and Win64 PE stop on narrow signed divide by zero after exactly `-32768\n` of prior stdout. The core test checks the exact checked source byte span for both division and remainder traps, no suffix effect or replay, and balanced call state. Narrow mixed-width operations, casts and out-of-range/wrong-tag host ingress stay on the prior structured route; canonical ingress/return preserves Value::Int.
+- Wang format, rebuilt CLI capability-doc consistency, strict change/active foundation specs, and staged whitespace checks passed. Local runtime objects were refreshed and not committed.
+
+No narrow unary, range, cast, mixed-width, watch/task/ConstEval or cross-platform expansion. No full Windows gate or performance result claimed.

@@ -24,7 +24,8 @@ impl Kind {
 
     pub(crate) fn of(ty: &Type) -> Option<Self> {
         match ty {
-            Type::Int(IntTy::I64) | Type::LitInt(_) => Some(Self::SIGNED64),
+            Type::Int(width) => Some(Self::Integer(Integer::Signed(*width))),
+            Type::LitInt(_) => Some(Self::SIGNED64),
             Type::UInt(width) => Some(Self::Integer(Integer::Unsigned(*width))),
             Type::Bool => Some(Self::Bool),
             _ => None,
@@ -435,5 +436,40 @@ mod tests {
         assert!(matches!(small.value(255), Some(Value::UInt(255))));
         assert_eq!(wide.bits(&Value::UInt(u64::MAX)), Some(-1));
         assert!(matches!(wide.value(-1), Some(Value::UInt(u64::MAX))));
+    }
+    #[test]
+    fn narrow_signed_register_words_require_canonical_sign_extension() {
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+        for width in [IntTy::I8, IntTy::I16, IntTy::I32] {
+            let integer = Integer::Signed(width);
+            let kind = Kind::Integer(integer);
+            let mut program = Program {
+                params: 0,
+                kinds: Box::new([kind; 3]),
+                result: kind,
+                ops: Box::new([
+                    Op::Const(Reg(0), width.min()),
+                    Op::Const(Reg(1), -1),
+                    Op::Binary {
+                        dst: Reg(2),
+                        operator: BinOp::Div,
+                        left: Reg(0),
+                        right: Reg(1),
+                        width: Some(integer),
+                        span: Span::default(),
+                    },
+                    Op::Return(Reg(2)),
+                ]),
+            };
+            assert!(program.verify(&project));
+            program.ops[0] = Op::Const(Reg(0), width.max() + 1);
+            assert!(!program.verify(&project));
+            assert!(kind.value(width.max() + 1).is_none());
+            assert!(kind.value(width.min() - 1).is_none());
+            assert!(kind.bits(&Value::UInt(width.max() as u64)).is_none());
+            assert!(kind.bits(&Value::Int(width.min() - 1)).is_none());
+            assert!(matches!(kind.value(width.min()), Some(Value::Int(n)) if n == width.min()));
+        }
     }
 }

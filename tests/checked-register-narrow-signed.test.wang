@@ -1,0 +1,51 @@
+fn ring8(high: int8, step: int8, minimum: int8, minus_one: int8) -> bool {
+    var wrapped = high;
+    wrapped += step;
+    return wrapped == minimum && minimum < high && minimum < 0 &&
+    minimum / minus_one == minimum && minimum % minus_one == 0;
+}
+
+fn ring16(high: int16, step: int16, minimum: int16, minus_one: int16) -> bool {
+    let wrapped = high + step;
+    return wrapped == minimum && minimum <= high && high > minimum &&
+    minimum / minus_one == minimum && minimum % minus_one == 0;
+}
+
+fn ring32(factor: int32, scale: int32, minimum: int32, minus_one: int32) -> bool {
+    let wrapped = factor * scale;
+    return wrapped == minimum && factor >= minimum && minimum != factor &&
+    minimum / minus_one == minimum && minimum % minus_one == 0;
+}
+
+fn sub8(left: int8, right: int8) -> int8 {
+    return left - right;
+}
+
+fn left16(a: int16, b: int16, c: int16) -> int16 {
+    return a % b % c;
+}
+
+fn grouped16(a: int16, b: int16, c: int16) -> int16 {
+    return a % (b % c);
+}
+
+fn quotient32(numerator: int32, denominator: int32) -> int32 {
+    return numerator / denominator;
+}
+
+@test
+fn checked_narrow_signed_width_is_not_the_machine_carrier() {
+    Assert(ring8(127, 1, -128, -1));
+    Assert(ring16(32767, 1, -32768, -1));
+    Assert(ring32(1073741824, 2, -2147483648, -1));
+    AssertEq(sub8(-128, 1), 127 as int8);
+
+    AssertEq(left16(-17, 5, 3), -2 as int16);
+    AssertEq(grouped16(-17, 5, 3), -1 as int16);
+    AssertEq(left16(17, -5, 3), 2 as int16);
+}
+
+fn main() {
+    checked_narrow_signed_width_is_not_the_machine_carrier();
+    Io.Println(quotient32(-2147483648, -1));
+}

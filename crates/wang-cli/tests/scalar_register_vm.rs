@@ -297,3 +297,62 @@ fn unsigned_zero_trap_keeps_only_the_prior_effect_in_vm_and_default_pe() {
         );
     }
 }
+
+#[test]
+fn physical_narrow_signed_values_dispatch_in_source_archive_and_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/checked-register-narrow-signed.test.wang"),
+    )
+    .unwrap();
+    let source = wang(dir, &["run", "main.wang"]);
+    assert!(source.status.success(), "{source:?}");
+    assert_eq!(source.stdout, b"-2147483648\n");
+    assert!(source.stderr.is_empty(), "{source:?}");
+
+    let packed = wang(dir, &["build-lib", "main.wang", "-o", "signed.wanglib"]);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = wang(dir, &["run", "signed.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, source.stdout);
+    let package = wang_core::wanglib::open(&dir.join("signed.wanglib")).unwrap();
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(package.program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out.as_bytes(), source.stdout);
+    assert_eq!(sink.snapshot().register_calls, 8);
+
+    let pe = native(dir);
+    assert!(pe.status.success(), "{pe:?}");
+    assert_eq!(pe.stdout, source.stdout);
+    assert_eq!(pe.stderr, source.stderr);
+}
+
+#[test]
+fn narrow_signed_zero_trap_keeps_only_the_prior_effect_in_vm_and_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        r#"
+        fn emit16(value: int16) -> int16 { Io.Println(value); return value; }
+        fn divide16(value: int16, divisor: int16) -> int16 {
+            return emit16(value) / divisor + emit16(9);
+        }
+        fn main() { Io.Println(divide16(-32768, 0)); }
+    "#,
+    )
+    .unwrap();
+    for output in [wang(dir, &["run", "main.wang"]), native(dir)] {
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"-32768\n", "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("division by zero"),
+            "{output:?}"
+        );
+    }
+}

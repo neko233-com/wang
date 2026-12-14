@@ -318,7 +318,7 @@ impl Lower<'_> {
         let dst = self.reg(kind)?;
         let op = match resolution {
             Res::None => match (&expr.kind, kind) {
-                (ExprKind::Int(n), Kind::SIGNED64) => Op::Const(dst, *n),
+                (ExprKind::Int(n), Kind::Integer(Integer::Signed(_))) => Op::Const(dst, *n),
                 (ExprKind::Int(n), Kind::Integer(Integer::Unsigned(_))) if *n >= 0 => {
                     Op::Const(dst, *n)
                 }

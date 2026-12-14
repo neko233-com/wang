@@ -373,3 +373,87 @@ fn unsigned_zero_traps_after_the_first_effect_without_replaying_or_coercing() {
     assert_eq!(sink.snapshot().register_calls, 2);
     assert!(sink.snapshot().stack.is_empty());
 }
+
+#[test]
+fn actual_narrow_signed_dispatch_uses_exact_width_and_value_tags() {
+    let (mut vm, sink) = loaded(include_str!(
+        "../../../tests/checked-register-narrow-signed.test.wang"
+    ));
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "-2147483648\n");
+    assert_eq!(sink.snapshot().register_calls, 8);
+    assert!(matches!(
+        vm.run_function(0, "sub8", vec![Value::Int(-128), Value::Int(1)])
+            .unwrap(),
+        Value::Int(127)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 9);
+}
+
+#[test]
+fn narrow_signed_traps_keep_checked_expression_spans_and_prior_effects() {
+    let source = r#"
+        fn emit16(value: int16) -> int16 { Io.Println(value); return value; }
+        fn divide16(value: int16, divisor: int16) -> int16 {
+            return emit16(value) / divisor + emit16(9);
+        }
+        fn remain16(value: int16, divisor: int16) -> int16 {
+            return emit16(value) % divisor + emit16(7);
+        }
+        fn main() {}
+    "#;
+    let (mut vm, sink) = loaded(source);
+    for (name, operation) in [
+        ("divide16", "emit16(value) / divisor"),
+        ("remain16", "emit16(value) % divisor"),
+    ] {
+        let start = source.find(operation).unwrap();
+        let error = vm
+            .run_function(0, name, vec![Value::Int(-32768), Value::Int(0)])
+            .unwrap_err();
+        assert!(
+            error.iter().any(|d| d.message.contains("division by zero")
+                && d.span == Some(wang_core::Span::new(start, start + operation.len()))),
+            "{error:?}"
+        );
+    }
+    assert_eq!(vm.host().out, "-32768\n-32768\n");
+    assert_eq!(sink.snapshot().register_calls, 2);
+    assert!(sink.snapshot().stack.is_empty());
+}
+
+#[test]
+fn mixed_width_narrow_signed_and_noncanonical_host_values_stay_structured() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn widen(a: int8, b: int32) -> int32 { return a + b; }
+        fn cast_widen(a: int8) -> int32 { return a as int32; }
+        fn keep(a: int8) -> int8 { return a; }
+        fn main() {}
+    "#,
+    );
+    assert!(matches!(
+        vm.run_function(0, "widen", vec![Value::Int(-126), Value::Int(1)])
+            .unwrap(),
+        Value::Int(-125)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "cast_widen", vec![Value::Int(-126)])
+            .unwrap(),
+        Value::Int(-126)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::Int(128)]).unwrap(),
+        Value::Int(128)
+    ));
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::UInt(127)]).unwrap(),
+        Value::UInt(127)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 0);
+    assert!(matches!(
+        vm.run_function(0, "keep", vec![Value::Int(-128)]).unwrap(),
+        Value::Int(-128)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+}

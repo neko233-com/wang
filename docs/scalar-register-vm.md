@@ -12,4 +12,4 @@
 
 宿主的 `AnalysisState.register_calls` 记录实际进入寄存器程序的次数，不是预测或 IR 文件计数。`wang ir` 仍是只读查询，不提供字节码输入、下载、回放或稳定 ABI。当前有 Windows x64 对照证据，没有一般寄存器覆盖、跨平台或性能结论。
 
-见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md)、[Windows 无符号验证](../openspec/changes/execute-checked-register-unsigned/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。
+见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md)、[Windows 无符号验证](../openspec/changes/execute-checked-register-unsigned/verification.md)、[Windows 窄有符号验证](../openspec/changes/execute-checked-register-narrow-signed/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。
