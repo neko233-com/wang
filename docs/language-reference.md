@@ -773,6 +773,8 @@ fn action(state: Status, attempts: int) -> string {
 - 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
 - 可选值的 `Option.Some(name)` 与结果的 `Result.Ok(name)`、`Result.Err(name)` 模式绑定当前分支的只读标量，其类型取对应臂的载荷；其他模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
 
+普通同步标量函数中，以无守卫 `_` 结尾的整型或布尔 `match`，在所有结果类型都与受检标量执行兼容时可运行于[私有寄存器程序](scalar-register-vm.md)。其他匹配仍使用原执行路径，语言求值规则不变。
+
 完整示例见 [订单分派](../examples/dispatch_match.wang)。
 
 ### 7.8 可选标量 `Option<P>` [partial]

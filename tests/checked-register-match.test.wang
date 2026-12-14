@@ -1,0 +1,93 @@
+var trace: int = 0;
+
+fn mark(tag: int, value: int) -> int {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+fn allow(tag: int, value: bool) -> bool {
+    mark(tag, 0);
+    return value;
+}
+
+fn action_score(action: int, accept: bool) -> int {
+    return match (mark(1, action)) {
+        0 if (allow(2, accept)) => mark(3, 10),
+        0 => mark(4, 20),
+        1 if (allow(5, false)) => 20 / mark(9, 0),
+        1 if (allow(6, true)) => mark(7, 30),
+        _ => mark(8, 40),
+    };
+}
+
+fn sweep(start: int, end: int) -> int {
+    var score: int = 0;
+    for code in start..end {
+        let delta: int = match (code) {
+            0 => 2,
+            1 if (code == 1) => 3,
+            _ => 1,
+        };
+        score += delta;
+    }
+    return score;
+}
+
+fn steps(limit: int) -> int {
+    var step: int = 0;
+    while (match (step) {
+        0 => true,
+        _ => step < limit,
+    }) {
+        step += 1;
+    }
+    return step;
+}
+
+fn bool_route(flag: bool) -> bool {
+    return match (flag) {
+        true if (false) => false,
+        true => true,
+        _ => false,
+    };
+}
+
+fn high_dispatch(word: uint64) -> int {
+    return match (word) {
+        18446744073709551615 => 7,
+        9223372036854775808 => 9,
+        _ => 11,
+    };
+}
+
+@test
+fn guarded_scalar_dispatch_preserves_subject_guard_and_selected_result() {
+    trace = 0;
+    AssertEq(action_score(0, true), 10);
+    AssertEq(trace, 123);
+    trace = 0;
+    AssertEq(action_score(0, false), 20);
+    AssertEq(trace, 124);
+    trace = 0;
+    AssertEq(action_score(1, false), 30);
+    AssertEq(trace, 1567);
+    trace = 0;
+    AssertEq(action_score(3, false), 40);
+    AssertEq(trace, 18);
+    AssertEq(sweep(0, 4), 7);
+    AssertEq(steps(4), 4);
+    AssertEq(steps(0), 1);
+    Assert(bool_route(true));
+    Assert(!bool_route(false));
+    let highest: uint64 = 18446744073709551615;
+    let high_bit: uint64 = 9223372036854775808;
+    let low: uint64 = 0;
+    AssertEq(high_dispatch(highest), 7);
+    AssertEq(high_dispatch(high_bit), 9);
+    AssertEq(high_dispatch(low), 11);
+}
+
+fn main() {
+    guarded_scalar_dispatch_preserves_subject_guard_and_selected_result();
+    Io.Println(trace);
+}

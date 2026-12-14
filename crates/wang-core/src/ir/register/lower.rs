@@ -2,7 +2,8 @@ use super::*;
 use crate::ast::{Expr, ExprKind};
 use crate::checker::Res;
 use crate::ir::{
-    Call, CallTarget, Inputs, Jump, LoopId, Place, RangeBounds, Statement, Store, StoreValue,
+    Call, CallTarget, Inputs, Jump, LoopId, MatchPlan, PatternPlan, Place, RangeBounds, Statement,
+    Store, StoreValue,
 };
 use std::collections::HashMap;
 
@@ -298,10 +299,64 @@ impl Lower<'_> {
         }
     }
 
+    fn match_value(&mut self, plan: MatchPlan<'_>, dst: Reg) -> Option<Reg> {
+        let subject = self.expr(plan.subject)?;
+        let mut successes = Vec::new();
+        for arm in plan.arms() {
+            let misses_pattern = match arm.pattern {
+                PatternPlan::Any => None,
+                PatternPlan::Constant(value) => {
+                    let right = self.expr(value)?;
+                    let input = self.reg(Kind::Bool)?;
+                    self.emit(Op::Binary {
+                        dst: input,
+                        operator: BinOp::Eq,
+                        left: subject,
+                        right,
+                        width: None,
+                        span: value.span,
+                    })?;
+                    Some(self.emit(Op::If {
+                        input,
+                        equals: false,
+                        target: usize::MAX,
+                    })?)
+                }
+                _ => return None,
+            };
+            let misses_guard = if let Some(guard) = arm.guard {
+                let input = self.expr(guard)?;
+                Some(self.emit(Op::If {
+                    input,
+                    equals: false,
+                    target: usize::MAX,
+                })?)
+            } else {
+                None
+            };
+            let result = self.expr(arm.result)?;
+            self.emit(Op::Copy(dst, result))?;
+            if arm.is_fallback() {
+                // The verifier sees one write on each predecessor, including
+                // this unconditionally selected final arm.
+                for jump in successes {
+                    self.patch(jump);
+                }
+                return Some(dst);
+            }
+            successes.push(self.emit(Op::Jump(usize::MAX))?);
+            for miss in misses_pattern.into_iter().chain(misses_guard) {
+                self.patch(miss);
+            }
+        }
+        None
+    }
+
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {
         let project = self.project;
         let id = expr.id as usize;
-        let kind = Kind::of(project.types.get(id)?)?;
+        let ty = project.types.get(id)?;
+        let kind = Kind::of(ty)?;
         let resolution = project.resolutions.get(id)?;
         if let Res::None = resolution {
             if let ExprKind::Ident(name) = &expr.kind {
@@ -317,6 +372,11 @@ impl Lower<'_> {
             }
         }
         let dst = self.reg(kind)?;
+        if matches!(resolution, Res::None) {
+            if let Some(plan) = MatchPlan::lower(expr) {
+                return self.match_value(plan.exact_scalar(&project.types, ty)?, dst);
+            }
+        }
         let op = match resolution {
             Res::None => match (&expr.kind, kind) {
                 (ExprKind::Int(n), Kind::Integer(Integer::Signed(_))) => Op::Const(dst, *n),

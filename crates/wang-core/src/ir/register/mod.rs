@@ -241,6 +241,50 @@ mod tests {
         .verify(&project));
     }
     #[test]
+    fn match_join_rejects_a_missing_write_from_every_individual_arm() {
+        let source = r#"
+            fn choose(action: int, allowed: bool) -> int {
+                return match (action) {
+                    1 if (allowed) => 8,
+                    1 => 20,
+                    _ => 34,
+                };
+            }
+            fn main() {}
+        "#;
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let function = &project.functions["m0::choose"];
+        let body = crate::ir::executable_body(&project, function).unwrap().unwrap();
+        let make = || {
+            let (params, result) = signature(function).unwrap();
+            lower::compile(&project, function, body, params, result).unwrap()
+        };
+        let valid = make();
+        assert!(valid.verify(&project));
+        let Some(Op::Return(join)) = valid.ops.last() else {
+            panic!("the checked match result must be returned");
+        };
+        let writes: Vec<_> = valid
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(pc, op)| match op {
+                Op::Copy(dst, src) if dst == join => Some((pc, *src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes.len(), 3);
+        for (pc, initialized) in writes {
+            let mut bad = make();
+            // Keep the CFG and kinds valid; only remove definite assignment on
+            // this predecessor. Includes the final unconditional wildcard.
+            bad.ops[pc] = Op::Copy(initialized, initialized);
+            assert!(!bad.verify(&project));
+        }
+    }
+
+    #[test]
     fn range_verification_rejects_unguarded_edges_and_missing_incoming_writes() {
         let project =
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();

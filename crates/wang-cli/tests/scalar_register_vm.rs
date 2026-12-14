@@ -48,6 +48,10 @@ fn wang(dir: &Path, args: &[&str]) -> Output {
     run(env!("CARGO_BIN_EXE_wang"), dir, args)
 }
 fn native(dir: &Path) -> Output {
+    run(native_image(dir), dir, &[])
+}
+
+fn native_image(dir: &Path) -> PathBuf {
     let build = wang(dir, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     assert!(build.status.success(), "{build:?}");
     let out = dir.join("native");
@@ -56,7 +60,7 @@ fn native(dir: &Path) -> Output {
     assert_eq!(pack["target"], "bin-aot");
     assert!(pack["retention"]["pe_runtime"].is_object(), "{pack}");
     let image = pack["retention"]["image"]["file"].as_str().unwrap();
-    run(out.join(image), dir, &[])
+    out.join(image)
 }
 
 #[test]
@@ -419,5 +423,67 @@ fn a_word_leaf_trap_in_source_and_default_pe_stops_after_the_same_effect() {
             String::from_utf8_lossy(&output.stderr).contains("division by zero"),
             "{output:?}"
         );
+    }
+}
+
+#[test]
+fn scalar_match_physical_source_and_archive_dispatch_match_the_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/checked-register-match.test.wang"),
+    )
+    .unwrap();
+    let source = wang(dir, &["run", "main.wang"]);
+    assert!(source.status.success(), "{source:?}");
+    assert_eq!(source.stdout, b"18\n");
+    assert!(source.stderr.is_empty(), "{source:?}");
+
+    let built = wang(dir, &["build-lib", "main.wang", "-o", "matched.wanglib"]);
+    assert!(built.status.success(), "{built:?}");
+    let archive = wang(dir, &["run", "matched.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, source.stdout);
+    let pack = wang_core::wanglib::open(&dir.join("matched.wanglib")).unwrap();
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(pack.program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out.as_bytes(), source.stdout);
+    assert_eq!(sink.snapshot().register_calls, 16);
+
+    let pe = native(dir);
+    assert!(pe.status.success(), "{pe:?}");
+    assert_eq!(pe.stdout, source.stdout);
+    assert_eq!(pe.stderr, source.stderr);
+}
+
+#[test]
+fn scalar_match_selected_guard_or_result_traps_without_visiting_other_arms() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/fixtures/checked-register-match-traps.wang"),
+    )
+    .unwrap();
+    let native = native_image(dir);
+    let package = wang(dir, &["build-lib", "main.wang", "-o", "traps.wanglib"]);
+    assert!(package.status.success(), "{package:?}");
+    for (action, trace) in [("0", "1\n2\n"), ("1", "1\n3\n")] {
+        for output in [
+            wang(dir, &["run", "main.wang", "--", action, "0"]),
+            wang(dir, &["run", "traps.wanglib", "--", action, "0"]),
+            run(&native, dir, &[action, "0"]),
+        ] {
+            assert!(!output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, trace.as_bytes(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("division by zero"),
+                "{output:?}"
+            );
+        }
     }
 }

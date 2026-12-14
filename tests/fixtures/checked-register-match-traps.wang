@@ -1,0 +1,20 @@
+import os;
+
+fn note(tag: int, value: int) -> int {
+    Io.Println(tag);
+    return value;
+}
+
+fn route(action: int, divisor: int) -> int {
+    return match (note(1, action)) {
+        0 if (20 / note(2, divisor) > 0) => note(6, 6),
+        1 => 20 / note(3, divisor),
+        _ => note(9, 9),
+    };
+}
+
+fn main() {
+    let args = os.args();
+    Io.Println(route(ParseI64(args.Get(0)), ParseI64(args.Get(1))));
+    Io.Println("after");
+}

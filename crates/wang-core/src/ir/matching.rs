@@ -1,6 +1,6 @@
 //! Branch decisions shared by match execution and native reachability.
 use crate::ast::{Expr, ExprKind, MatchArm, MatchPattern};
-use crate::types::InlineVariant;
+use crate::types::{InlineVariant, Type};
 
 pub struct MatchPlan<'a> {
     pub subject: &'a Expr,
@@ -66,6 +66,33 @@ impl<'a> MatchPlan<'a> {
             return None;
         };
         Some(Self { subject, arms })
+    }
+
+    /// A borrowed ordered match with only exact non-owning scalar operands.
+    /// The final unguarded wildcard supplies an unconditional result edge;
+    /// other finite exhaustive shapes do not need a register coverage proof.
+    pub(crate) fn exact_scalar(self, types: &[Type], result: &Type) -> Option<Self> {
+        fn scalar(ty: &Type) -> bool {
+            matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_))
+        }
+        let subject = types.get(self.subject.id as usize)?;
+        if !scalar(subject) || !scalar(result) || self.arms.is_empty() {
+            return None;
+        }
+        for (index, arm) in self.arms().enumerate() {
+            match arm.pattern {
+                PatternPlan::Any => {}
+                PatternPlan::Constant(value) if types.get(value.id as usize) == Some(subject) => {}
+                _ => return None,
+            }
+            if arm.is_fallback() != (index + 1 == self.arms.len())
+                || arm.guard.is_some_and(|guard| types.get(guard.id as usize) != Some(&Type::Bool))
+                || types.get(arm.result.id as usize) != Some(result)
+            {
+                return None;
+            }
+        }
+        Some(self)
     }
 
     pub fn arms(&self) -> impl Iterator<Item = MatchArmPlan<'a>> {
