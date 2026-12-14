@@ -426,6 +426,25 @@ fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn unlisted_task(
+    token: Option<Arc<AtomicBool>>,
+    parent: Option<Arc<TaskSlot>>,
+    #[cfg(not(target_arch = "wasm32"))] scheduler: u64,
+) -> Arc<TaskSlot> {
+    let cancel = Arc::new(TaskCancellation {
+        requested: AtomicBool::new(false),
+        token,
+        parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
+    });
+    Arc::new(TaskSlot {
+        state: Mutex::new(TaskState { parent, ..TaskState::default() }),
+        finished: Condvar::new(),
+        cancel,
+        #[cfg(not(target_arch = "wasm32"))]
+        scheduler,
+    })
+}
+
 pub(crate) fn create_task_state(
     token: Option<Arc<AtomicBool>>,
     parent_id: Option<i64>,
@@ -436,23 +455,59 @@ pub(crate) fn create_task_state(
     if let Some(parent) = &parent {
         parent.state.lock().expect("task state poisoned").children += 1;
     }
-    let cancel = Arc::new(TaskCancellation {
-        requested: AtomicBool::new(false),
-        token,
-        parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
-    });
-    let slot = Arc::new(TaskSlot {
-        state: Mutex::new(TaskState { parent, ..TaskState::default() }),
-        finished: Condvar::new(),
-        cancel: Arc::clone(&cancel),
-        #[cfg(not(target_arch = "wasm32"))]
-        scheduler,
-    });
+    let slot = unlisted_task(token, parent, #[cfg(not(target_arch = "wasm32"))] scheduler);
+    let cancel = slot.cancel.clone();
     task_table()
         .lock()
         .expect("task table poisoned")
         .insert(id, slot);
     (id, cancel)
+}
+
+/// Commit an actual serial child and its parent's next observer together.
+/// The closure performs only a frame move, never evaluation, registration
+/// or dispatch. Keep task_table out of the parent lock (task_is_done).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn commit_serial_child(
+    owner: i64,
+    cancel: &Arc<TaskCancellation>,
+    scheduler: u64,
+    transfer: impl FnOnce(i64, &Arc<TaskSlot>) -> bool,
+) -> Option<(i64, Arc<TaskSlot>, Arc<TaskCancellation>)> {
+    let parent = task_record(owner)?;
+    if !crate::ir::TYPED_ASYNC_ENABLED || parent.scheduler != scheduler
+        || !Arc::ptr_eq(cancel, &parent.cancel)
+    {
+        return None;
+    }
+    let id = next_task_id();
+    let target = unlisted_task(None, Some(parent.clone()), scheduler);
+    {
+        let mut state = parent.state.lock().expect("task state poisoned");
+        // Prior terminal delivery can precede its parent's aggregation.
+        // Neither the number of outstanding tickets nor a child outcome
+        // grants or denies the next launch. Only external cancellation does.
+        if state.body_finished || state.terminal.is_some() || cancel.is_cancelled()
+            || !transfer(id, &target)
+        {
+            return None;
+        }
+        state.children += 1;
+    }
+    task_table().lock().expect("task table poisoned").insert(id, target.clone());
+    Some((id, target.clone(), target.cancel.clone()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn serial_terminal(
+    id: i64,
+    target: &Arc<TaskSlot>,
+    parent: &Arc<TaskCancellation>,
+    result: ResumeJoin,
+) -> bool {
+    task_record(id).is_some_and(|slot| Arc::ptr_eq(&slot, target))
+        && target.cancel.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent))
+        && target.state.lock().expect("task state poisoned").resume_delivery() == Some(result)
 }
 
 pub(crate) fn task_finish(id: i64) {
@@ -583,6 +638,8 @@ struct ResumeRegistration {
     target: std::sync::Weak<TaskSlot>,
     cancel: Arc<TaskCancellation>,
     frame: Mutex<Option<Box<crate::scheduler::ResumeJob>>>,
+    #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    after_delivery: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -600,7 +657,17 @@ impl ResumeRegistration {
     fn resolve(&self, result: Option<ResumeJoin>) {
         if let Some(frame) = self.claim() {
             if let Some(result) = result {
-                frame.ready(result);
+                frame.ready(&self.target, result);
+                #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                {
+                    // Only an explicitly selected serial registration.
+                    // Neither the terminal nor the parent gate is held.
+                    let pause = self.after_delivery.lock().unwrap().take();
+                    if let Some((arrived, release)) = pause {
+                        let _ = arrived.send(());
+                        let _ = release.recv_timeout(Duration::from_secs(10));
+                    }
+                }
             } else {
                 frame.discard(false);
             }
@@ -716,6 +783,8 @@ pub(crate) fn register_resume(target: Arc<TaskSlot>, id: i64, frame: Box<crate::
         target: Arc::downgrade(&target),
         cancel: slot.cancel.clone(),
         frame: Mutex::new(Some(frame)),
+        #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        after_delivery: Mutex::new(None),
     });
     let ready = {
         let mut state = target.state.lock().expect("task state poisoned");
@@ -746,6 +815,31 @@ pub(crate) fn probe_resume(task: i64) -> (usize, bool, bool) {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn cancel_resume_probe(task: i64) -> bool { task_cancel(task) }
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn pause_serial_publication(
+    owner: i64, child: i64, scheduler: u64,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let parent = task_record(owner).unwrap();
+    let target = task_record(child).unwrap();
+    let registration = dormant_resumes().lock().unwrap()[&owner].clone();
+    assert_eq!(parent.scheduler, scheduler);
+    assert_eq!(target.scheduler, scheduler);
+    assert!(Arc::ptr_eq(&registration.cancel, &parent.cancel));
+    assert!(registration.target.ptr_eq(&Arc::downgrade(&target)));
+    assert!(target.cancel.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, &parent.cancel)));
+    let (arrive, arrived) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let previous = registration.after_delivery.lock().unwrap().replace((arrive, resume));
+    assert!(previous.is_none());
+    (arrived, release)
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub(crate) fn capture_dormant_cancel(owner: i64) -> impl FnOnce() {
+    let registration = dormant_resumes().lock().unwrap()[&owner].clone();
+    move || registration.cancel()
+}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn probe_scope(task: i64) -> (usize, bool, bool) {
