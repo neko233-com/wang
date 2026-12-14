@@ -13,6 +13,7 @@ import fs;
 import heap;
 import io;
 import os;
+import png;
 import server;
 import soa;
 import timer;
@@ -337,4 +338,14 @@ fn test_position_columns() {
     p.store4(0, 0, Simd.Int32x4(1, 2, 3, 4));
     p.store4(1, 0, Simd.Add(p.load4(0, 0), p.load4(0, 0)));
     AssertEq(p.get(1, 3), 8);
+}
+
+@test
+fn test_png_atlas_export() {
+    let pixels = Crypto.HexDecodeBytes("7f12408000");
+    let result = png.encode_rgba8(pixels, 1, 1, 1, 4, 73);
+    Assert(result.ok);
+    AssertEq(result.data.Len(), png.encoded_len_rgba8(1, 1));
+    AssertEq(Crypto.HexEncode(result.data.Slice(0, 8)), "89504e470d0a1a0a");
+    AssertEq(Crypto.HexEncode(result.data.Slice(48, 53)), "0012408000");
 }

@@ -1,0 +1,98 @@
+import png;
+import binary;
+
+fn rejected(value: png.Encoded, code: string) {
+    Assert(!value.ok);
+    AssertEq(value.code, code);
+    AssertEq(value.data.Len(), 0);
+}
+
+@test
+fn exact_length_and_integer_boundaries() {
+    AssertEq(png.encoded_len_rgba8(0, 1), -1);
+    AssertEq(png.encoded_len_rgba8(1, -1), -1);
+    AssertEq(png.encoded_len_rgba8(1, 1), 73);
+    AssertEq(png.encoded_len_rgba8(2, 2), 86);
+    AssertEq(png.encoded_len_rgba8(2, 455), 4163);
+    AssertEq(png.encoded_len_rgba8(1024, 1), 4170);
+    AssertEq(png.encoded_len_rgba8(1, 4096), 20568);
+    AssertEq(png.encoded_len_rgba8(536216334, 1), 2147483645);
+    AssertEq(png.encoded_len_rgba8(536216335, 1), -1);
+    AssertEq(png.encoded_len_rgba8(2147483647, 2147483647), -1);
+}
+
+@test
+fn transparent_pixel_keeps_rgb() {
+    let pixel = Crypto.HexDecodeBytes("12408000");
+    let result = png.encode_rgba8(pixel, 0, 1, 1, 2147483647, 73);
+    Assert(result.ok);
+    AssertEq(result.code, "");
+    AssertEq(Crypto.HexEncode(result.data), "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900000010494441547801010500faff0012408000020d00d3cc9ae8040000000049454e44ae426082");
+}
+
+@test
+fn atlas_padding_is_not_image_data() {
+    let atlas = Crypto.HexDecodeBytes("aaff0000ff00ff00ffdead0000ff80ffffffff");
+    let packed = Crypto.HexDecodeBytes("ff0000ff00ff00ff0000ff80ffffffff");
+    rejected(png.encode_rgba8(atlas, 1, 2, 2, 10, 85), "limit_exceeded");
+    rejected(png.encode_rgba8(atlas.Slice(0, 18), 1, 2, 2, 10, 86), "invalid_window");
+    let first = png.encode_rgba8(atlas, 1, 2, 2, 10, 86);
+    let second = png.encode_rgba8(atlas, 1, 2, 2, 10, 86);
+    let tight = png.encode_rgba8(packed, 0, 2, 2, 8, 2147483647);
+    Assert(first.ok && second.ok && tight.ok);
+    AssertEq(first.data.Len(), 86);
+    AssertEq(Crypto.HexEncode(atlas), "aaff0000ff00ff00ffdead0000ff80ffffffff");
+    atlas[1] = 0;
+    AssertEq(Crypto.HexEncode(first.data), "89504e470d0a1a0a0000000d494844520000000200000002080600000072b60d240000001d494441547801011200edff00ff0000ff00ff00ff000000ff80ffffffff474d0978f8976af60000000049454e44ae426082");
+    AssertEq(first.data, second.data);
+    AssertEq(first.data, tight.data);
+    first.data[0] = 0;
+    AssertEq(second.data[0], 137);
+}
+
+@test
+fn invalid_layouts_and_limits_fail_without_output() {
+    let empty = Bytes.New(0);
+    let data = b"abcdefgh";
+    rejected(png.encode_rgba8(empty, 0, 0, 0, 0, -1), "invalid_limit");
+    rejected(png.encode_rgba8(empty, 0, 0, 1, 0, 0), "invalid_dimensions");
+    rejected(png.encode_rgba8(data, 0, 1, 0, 4, 80), "invalid_dimensions");
+    rejected(png.encode_rgba8(data, 0, -1, 1, 4, 80), "invalid_dimensions");
+    rejected(png.encode_rgba8(empty, 0, 2147483647, 2147483647, 0, 0), "too_large");
+    rejected(png.encode_rgba8(empty, 0, 536216335, 1, 2147483647, 2147483647), "too_large");
+    rejected(png.encode_rgba8(data, 0, 1, 1, -1, 80), "invalid_stride");
+    rejected(png.encode_rgba8(data, 0, 2, 1, 7, 80), "invalid_stride");
+    rejected(png.encode_rgba8(empty, 0, 1, 1, 4, 80), "invalid_window");
+    rejected(png.encode_rgba8(data, -1, 1, 1, 4, 80), "invalid_window");
+    rejected(png.encode_rgba8(data, 2147483647, 1, 1, 4, 80), "invalid_window");
+    rejected(png.encode_rgba8(data, 0, 1, 2, 2147483647, 80), "invalid_window");
+    rejected(png.encode_rgba8(data, 0, 1, 1, 4, 0), "limit_exceeded");
+    AssertEq(data.AsString(), "abcdefgh");
+}
+
+@test
+fn stored_block_splits_the_last_pixel() {
+    let pixels = Bytes.New(4096);
+    pixels[4094] = 121;
+    pixels[4095] = 255;
+    let result = png.encode_rgba8(pixels, 0, 1024, 1, 4096, 4170);
+    Assert(result.ok);
+    let out = result.data;
+    AssertEq(out.Len(), 4170);
+    AssertEq(binary.read_be(out, 33, 4), 4113);
+    AssertEq(Crypto.HexEncode(out.Slice(41, 49)), "7801000010ffef00");
+    AssertEq(Crypto.HexEncode(out.Slice(4143, 4150)), "79010100feffff");
+}
+
+@test
+fn filter_byte_can_finish_a_block() {
+    let pixels = Bytes.New(3648);
+    pixels[3640] = 39;
+    pixels[3647] = 255;
+    let result = png.encode_rgba8(pixels, 0, 2, 456, 8, 4177);
+    Assert(result.ok);
+    let out = result.data;
+    AssertEq(out.Len(), 4177);
+    AssertEq(Crypto.HexEncode(out.Slice(4143, 4150)), "00010800f7ff27");
+    AssertEq(out[4156], 255);
+}

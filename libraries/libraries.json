@@ -242,6 +242,16 @@
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Threaded TCP server and Wang RPC client using binary and framing; wire migration pending verification"
+    },
+    {
+      "name": "png",
+      "source": "crates/wang-core/stdlib/png.wang",
+      "tests": "crates/wang-core/stdlib/tests/png.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Bounded deterministic RGBA8 PNG export with stored DEFLATE blocks in Wang"
     }
   ],
   "libraries": [
