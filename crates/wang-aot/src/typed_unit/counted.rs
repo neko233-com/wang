@@ -1,5 +1,6 @@
-//! One checked signed range, no alternate Task. The scheduler owns the
+//! One checked signed range. The scheduler owns the
 //! repeat budget; the compiled body owns induction and checked stores.
+mod parity;
 mod writeback;
 use super::*;
 use wang_core::{ir::ResumeRegion, types::IntTy};
@@ -21,11 +22,15 @@ pub(super) fn targets(
         return Err("invalid counted Unit spill count".into());
     };
     let range = plan.counted_loop.as_ref().ok_or("missing Unit range")?;
-    let (ordinal, iteration_len, writer) = match range.break_at {
-        None => (5, 4, writeback::Writer::None),
-        Some(3) => (4, 5, writeback::Writer::None),
-        Some(5) => (5, 7, writeback::Writer::I32),
-        Some(7) => (4, 10, writeback::Writer::U8),
+    let parity = step.alternate_task.is_some();
+    let (ordinal, iteration_len, writer) = match (parity, range.break_at) {
+        (true, None) if range.trips == 4 && parity::matches(worker, plan) => {
+            (5, 6, writeback::Writer::I32)
+        }
+        (false, None) => (5, 4, writeback::Writer::None),
+        (false, Some(3)) => (4, 5, writeback::Writer::None),
+        (false, Some(5)) => (5, 7, writeback::Writer::I32),
+        (false, Some(7)) => (4, 10, writeback::Writer::U8),
         _ => return Err("unproved Unit break site".into()),
     };
     let permit = if range.break_at.is_some() {
@@ -41,7 +46,10 @@ pub(super) fn targets(
         worker.params.as_slice(),
         plan.spills.as_slice(),
     ) {
-        (writeback::Writer::I32, [Task, Task, Task], [_, _, _], [_, _, _]) => {
+        (writeback::Writer::I32, [Task, Task, Task, Task], [_, _, _, _], [_, _, _]) if parity => {
+            capture_marker(&plan.slots)?
+        }
+        (writeback::Writer::I32, [Task, Task, Task], [_, _, _], [_, _, _]) if !parity => {
             UNIT_FLAG | (1_i64 << EXTRA_SHIFT)
         }
         (
@@ -119,9 +127,10 @@ pub(super) fn targets(
         let proof = plan
             .unit_site(site.pc)
             .ok_or("missing counted Unit delivery")?;
+        let slot = if parity && i == 2 { 3 } else { i };
         if site.pc.number() != i + 1
-            || site.task_slot != i
-            || site.alternate_task.is_some()
+            || site.task_slot != slot
+            || site.alternate_task.is_some() != (parity && i == 1)
             || site.edge != edges[i]
             || site.region.depth() != usize::from(i == 1)
             || site.instructions(body).map(|ops| ops.len()) != Some([ordinal, iteration_len, 4][i])
@@ -130,12 +139,16 @@ pub(super) fn targets(
             || site.new_spill_mask != [live, 0, 0][i]
             || site.writeback_mask != [0, update, 0][i]
             || proof.await_id != site.await_id
-            || !matches!(worker.params.get(i),Some((name,Type::Task)) if name==&proof.binding)
+            || !matches!(worker.params.get(slot),Some((name,Type::Task)) if name==&proof.binding)
         {
             return Err("invalid counted Unit site, mask or repeat edge".into());
         }
     }
-    let route = 0x70024 | (range.trips << 20);
+    let route = if parity {
+        parity::ROUTE
+    } else {
+        0x70024 | (range.trips << 20)
+    };
     if plan.packed_targets() != route || plan.packed_edges() != 0x602 {
         return Err("invalid counted Unit selector or edges".into());
     }

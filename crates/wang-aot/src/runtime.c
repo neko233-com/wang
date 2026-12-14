@@ -71,13 +71,16 @@
 #define WANG_UNIT_SCOPED_CHILD (1ull << (WANG_UNIT_EXTRA_SHIFT + 3))
 /* A proved break in one bounded Unit range. It alone never authorizes
  * root writes. Bits 46..47 are a closed private profile, not independent
- * flags: 00 immutable, 01 three-Task int32, 11 Arc-backed uint8. */
+ * flags: 00 immutable, 01 signed int32, 11 Arc-backed uint8. */
 #define WANG_UNIT_GUARDED_BREAK (1ull << (WANG_UNIT_EXTRA_SHIFT + 4))
 #define WANG_UNIT_WRITER_SHIFT (WANG_UNIT_EXTRA_SHIFT + 5)
 #define WANG_UNIT_WRITER_MASK (3ull << WANG_UNIT_WRITER_SHIFT)
 #define WANG_UNIT_I32_SUM (1ull << WANG_UNIT_WRITER_SHIFT)
 #define WANG_UNIT_U8_SUM (3ull << WANG_UNIT_WRITER_SHIFT)
 #define WANG_UNIT_RANGE_EDGES 0x602ull
+/* Exact unguarded four-Task signed profile. Selectors 0,1,3 with
+ * slot 2 replacing 1 on odd epochs. Zero packed schedule is parity. */
+#define WANG_UNIT_PARITY (WANG_RESUME_UNIT_FLAG | WANG_UNIT_I32_SUM | 0x224f0034ull)
 #define WANG_UNIT_TRIP_MASK (15ull << (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES))
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
 #define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
@@ -2117,7 +2120,16 @@ static void fs_release_i32(FsTaskRec *child) {
     if (--child->i32_pins == 0) fs_free_unlocked(child);
 }
 
+static FsTaskRec *fs_resume_target(FsResume *frame);
+static int fs_counted_epoch(FsResume *f);
 static void fs_resume_claim(FsResume *frame, FsTaskRec *target) {
+    /* Both already-terminal and newly-published deliveries must belong
+     * to the same selected epoch. Never project a mismatched terminal. */
+    if (frame->targets == WANG_UNIT_PARITY &&
+        (!fs_counted_epoch(frame) || fs_resume_target(frame) != target)) {
+        frame->delivery = FS_RESUME_WAITING;
+        return;
+    }
     frame->delivery = fs_resume_terminal(target);
     if (frame->targets != WANG_RESUME_PRODUCED_I32) return;
     /* Copy only the frozen payload, not a live reference. Publication and
@@ -2673,8 +2685,9 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
 }
 
 static int fs_unit_counted(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
-    if (sites != 3 || edges != WANG_UNIT_RANGE_EDGES ||
-        (targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK |
+    if (sites != 3 || edges != WANG_UNIT_RANGE_EDGES) return 0;
+    if (targets == WANG_UNIT_PARITY) return 1;
+    if ((targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK |
                      WANG_UNIT_WRITER_MASK)) != WANG_RESUME_UNIT_CHAIN) return 0;
     fs_u64 writer = targets & WANG_UNIT_WRITER_MASK;
     if (writer && (!(targets & WANG_UNIT_GUARDED_BREAK) ||
@@ -2702,17 +2715,20 @@ static int fs_counted_epoch(FsResume *f) {
     fs_i64 *spill = f->slots + WANG_RESUME_CAPTURES;
     fs_i64 mask = spill[WANG_RESUME_SPILLS];
     unsigned writer = fs_counted_writer(f->targets);
-    int three = writer == 6;
-    if (three != (f->slots[3] == 0)) return 0;
+    int signed_sum = writer == 6;
+    int parity = f->targets == WANG_UNIT_PARITY;
+    if ((signed_sum && !parity) != (f->slots[3] == 0)) return 0;
+    if (parity && (!f->slots[0] || !f->slots[1] || !f->slots[2] ||
+                   f->slots[1] == f->slots[2] || f->task->parent)) return 0;
     if (f->pc == 1) return !index && !mask && !spill[0] && !spill[1] && !spill[2] && !spill[3];
     if ((fs_u64)spill[1] > 1) return 0;
     /* The emitter normalizes every store. Never truncate a forged word.
-     * In the three-input profile bit two is a scalar, not an owner. */
-    if (three) {
+     * In both signed profiles bit two is a scalar, not an owner. */
+    if (signed_sum) {
         if (spill[2] < -2147483648ll || spill[2] > 2147483647ll || spill[3]) return 0;
     } else if (spill[2] != f->slots[3] || (writer == 7 && (fs_u64)spill[3] > 255)) return 0;
-    if (f->pc == 2) return mask == (three ? 7 : 15) && spill[0] == index;
-    if (f->pc != 3 || mask != (three ? 6 : 14)) return 0;
+    if (f->pc == 2) return mask == (signed_sum ? 7 : 15) && spill[0] == index;
+    if (f->pc != 3 || mask != (signed_sum ? 6 : 14)) return 0;
     /* The natural exit wrote N. A guarded break did not increment. */
     return (!f->remaining && spill[0] == trips)
         || ((f->targets & WANG_UNIT_GUARDED_BREAK) && spill[0] == index);
@@ -2755,7 +2771,8 @@ static int fs_graph_epoch(FsResume *frame) {
  * typed cycle. The latter two return ownership to the caller for discharge
  * OUTSIDE the heap gate. No delivery exists for a refused Unit dependency. */
 static int fs_resume_arm(FsResume *frame, FsResume **ready) {
-    if ((frame->targets & WANG_RESUME_UNIT_FLAG) && frame->edges == WANG_UNIT_RANGE_EDGES &&
+    if ((frame->targets & WANG_RESUME_UNIT_FLAG) &&
+        (frame->edges == WANG_UNIT_RANGE_EDGES || WANG_RESUME_ALT_PC(frame->targets)) &&
         !fs_counted_epoch(frame)) return fs_task_cancel_requested(frame->task) ? 0 : -1;
     FsTaskRec *target = fs_resume_target(frame);
     int cycle = 0;
@@ -2895,7 +2912,7 @@ static fs_i64 fs_select_invoke(FsResume *frame, fs_i64 control) {
 }
 
 static fs_i64 fs_counted_invoke(FsResume *frame, fs_i64 control) {
-    if (!fs_counted_epoch(frame) || frame->task != fs_cur_task()) return -1;
+    if (!fs_counted_epoch(frame) || !fs_resume_target(frame) || frame->task != fs_cur_task()) return -1;
     fs_i64 *s = frame->slots;
     fs_i64 pc = frame->pc;
     fs_i64 captures[4] = {s[0], s[1], s[2], s[3]};
@@ -2936,7 +2953,10 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
     if (frame->targets & WANG_RESUME_UNIT_FLAG) {
         if (!fs_unit_route(frame->targets, frame->sites, frame->edges) ||
             frame->pc < 1 || frame->pc > frame->sites || !frame->entry ||
-            !fs_resume_target(frame) || frame->observed_i32) return -1;
+            frame->observed_i32) return -1;
+        /* Counted delivery checks the cursor and remaining budget in
+         * fs_counted_invoke. Never shift parity by an unchecked epoch. */
+        if (frame->edges != WANG_UNIT_RANGE_EDGES && !fs_resume_target(frame)) return -1;
         fs_i64 control;
         switch (delivery) {
         case FS_RESUME_COMPLETED: control = FS_UNIT_READY; break;
@@ -3078,7 +3098,8 @@ static void fs_dispatch_resumes(FsResume *ready) {
         FsTaskRec *task = frame->task;
         fs_heap_enter();
         int cancelled = fs_task_cancel_requested(task);
-        if (!cancelled) {
+        int unclaimed = frame->targets == WANG_UNIT_PARITY && frame->delivery == FS_RESUME_WAITING;
+        if (!cancelled && !unclaimed) {
             task->worker_id = fs_next_worker_id++;
             task->thread = CreateThread(0, 0, (fs_ptr)fs_resume_tramp, (fs_ptr)frame, 0, 0);
         }
@@ -3110,6 +3131,7 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
  * before capacity admission: a Failed handle is still a registered child.
  * None of these transitions authorize an unrelated task or a later PC. */
 static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int leaf) {
+    if (frame->targets == WANG_UNIT_PARITY) return !scoped && !parent;
     if (!scoped) return !parent || parent->scope_phase == FS_SCOPE_NONE;
     if (!parent || parent->detached || parent->body_finished || fs_task_cancel_requested(parent)) return 0;
     fs_i64 *slots = frame->slots;
@@ -3216,7 +3238,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
         int counted = fs_unit_counted(route, sites, (fs_u64)edges);
-        if (counted && fs_counted_writer(route) == 6) {
+        if (counted && fs_counted_writer(route) == 6 && route != WANG_UNIT_PARITY) {
             if (extra != 1 || owner || !a2 || a3) return 0;
         } else if (sites == 4 || counted || fs_unit_graph(route, sites, (fs_u64)edges)) {
             /* Width four in these variants. Bit 43 would incorrectly
@@ -3281,7 +3303,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             return 0; /* ownership has not transferred */
         }
     }
-    if ((a3 && fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges)) ||
+    if ((a3 && (fs_u64)targets != WANG_UNIT_PARITY &&
+         fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges)) ||
         (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
         (sites == 8 && ((fs_u64)targets == WANG_UNIT_GRAPH_OWNER ||
                         (fs_u64)targets == WANG_UNIT_NESTED_OWNER))) {
