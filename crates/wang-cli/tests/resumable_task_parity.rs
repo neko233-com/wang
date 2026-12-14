@@ -140,6 +140,75 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
+fn checked_resume_accumulator_keeps_ordered_typed_stores() {
+    verify_case(
+        include_str!("support/resumable_task_accumulator.wang"),
+        b"0\n4\n1\n10\n0\n4\n1\n14\n2\n24\n3\n34\n34\n0\n4\naccumulator clean\n",
+        b"wang: task panic: division by zero\n",
+    );
+}
+
+#[test]
+fn checked_resume_accumulator_rejects_unproved_destinations_and_types() {
+    let dir = Scratch::new();
+    for (prelude, step, reason) in [
+        (
+            "var sum = 0; var other = 0;",
+            "sum += i;",
+            "only one mutable scalar accumulator",
+        ),
+        (
+            "var sum = Arc.New(1);",
+            "",
+            "accumulator must be a checked scalar",
+        ),
+        (
+            "var sum = 0;",
+            "external += i;",
+            "must target the outer scalar accumulator local",
+        ),
+        (
+            "var sum = 0;",
+            "sum += i; let sum = 7;",
+            "cannot shadow its mutable outer accumulator",
+        ),
+        (
+            "var sum = 0;",
+            "var local = 1; local += i;",
+            "straight-line immutable",
+        ),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(
+                r#"
+                var external: int = 0;
+                async fn worker(t: Task) {{
+                    let a = await t.Join();
+                    {prelude}
+                    for i in 0..2 {{ let ready = await t.Join(); {step} }}
+                    let done = await t.Join();
+                }}
+                fn empty() {{}}
+                fn main() {{ let t = Task.Launch(empty); Task.LaunchResumable(worker, t); }}
+            "#
+            ),
+        )
+        .unwrap();
+        let output = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+                diag["code"] == "E_TASK_RESUME_UNPROVEN"
+                    && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+            }),
+            "{reason}: {doc}"
+        );
+    }
+}
+
+#[test]
 fn checked_guarded_break_converges_without_repeating_or_leaking() {
     verify_case(
         include_str!("support/resumable_task_guarded_break.wang"),

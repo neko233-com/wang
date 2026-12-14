@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, Statement,
+    executable_body, Body, Call, CallTarget, Inputs, Instruction, Jump, LoopId, Place, Statement,
 };
 
 pub const RESUME_SLOTS: usize = 4;
@@ -165,6 +165,7 @@ pub struct ResumeSite {
     pub edge: ResumeEdge,
     pub incoming_mask: i64,
     pub new_spill_mask: i64,
+    pub writeback_mask: i64,
     pub outgoing_mask: i64,
     pub region: ResumeRegion,
     range: Range<usize>,
@@ -223,6 +224,7 @@ pub struct Spill {
     pub binding: String,
     pub ty: Type,
     pub region: ResumeRegion,
+    pub mutable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,18 +321,23 @@ impl ContinuationPlan {
                 .map(|(name, _)| name.as_str())
                 .collect::<BTreeSet<_>>(),
         )]);
-        if let Some(ordinal) = counted_loop.as_ref().and_then(|loop_| loop_.break_at) {
+        let checked_loop = if let Some(loop_) = &counted_loop {
             let checked = executable_body(project, worker)
                 .map_err(|error| error.to_string())?
                 .ok_or("missing checked resumable loop body")?;
-            let repeat = sites
-                .iter()
-                .find(|site| matches!(site.edge, ResumeEdge::Repeat { .. }))
-                .ok_or("missing checked loop repeat")?;
-            if repeat.loop_break_target(checked, ordinal).is_none() {
-                return Err("guarded break does not target the checked resumable range".into());
+            if let Some(ordinal) = loop_.break_at {
+                let repeat = sites
+                    .iter()
+                    .find(|site| matches!(site.edge, ResumeEdge::Repeat { .. }))
+                    .ok_or("missing checked loop repeat")?;
+                if repeat.loop_break_target(checked, ordinal).is_none() {
+                    return Err("guarded break does not target the checked resumable range".into());
+                }
             }
-        }
+            Some(checked)
+        } else {
+            None
+        };
         let multiple = sites.len() > 1;
         let mut masks = vec![None; sites.len()];
         masks[0] = Some(0);
@@ -355,12 +362,25 @@ impl ContinuationPlan {
                     .all(|pc| site.region.contains(regions[pc.number() - 1]))
             {
                 let local_names = names.entry(site.region).or_default();
+                let allow_accumulator = site.region == ResumeRegion::ROOT
+                    && counted_loop
+                        .as_ref()
+                        .is_some_and(|loop_| loop_.initializer == site.pc);
                 for statement in &statements[site.range.clone()] {
-                    let Some(spill) =
-                        Self::spill(project, worker, local_names, statement, site.region)?
+                    let Some(spill) = Self::spill(
+                        project,
+                        worker,
+                        local_names,
+                        statement,
+                        site.region,
+                        allow_accumulator,
+                    )?
                     else {
                         continue;
                     };
+                    if spill.mutable && spills.iter().any(|old| old.mutable) {
+                        return Err("only one mutable scalar accumulator is allowed".into());
+                    }
                     if spills.len() == RESUME_SPILLS {
                         return Err("resumable continuation exceeds twelve spill slots".into());
                     }
@@ -375,6 +395,11 @@ impl ContinuationPlan {
             }
             site.incoming_mask = incoming;
             site.new_spill_mask = written;
+            if matches!(site.edge, ResumeEdge::Repeat { .. }) {
+                let checked = checked_loop.ok_or("missing checked resumable loop body")?;
+                let loop_ = counted_loop.as_ref().ok_or("missing counted loop proof")?;
+                site.writeback_mask = Self::accumulator_writes(site, checked, &spills, loop_.slot)?;
+            }
             let initialized = incoming | written;
             let mut shared_outgoing = None;
             for next in site.edge.targets() {
@@ -509,7 +534,7 @@ impl ContinuationPlan {
                     let mut break_at = None;
                     for (ordinal, item) in iteration.stmts.iter().enumerate() {
                         let valid = match item {
-                            Stmt::Expr(_) => true,
+                            Stmt::Expr(_) | Stmt::Assign { .. } => true,
                             Stmt::If {
                                 then_block,
                                 else_block: None,
@@ -561,6 +586,7 @@ impl ContinuationPlan {
                             binding: var.clone(),
                             ty,
                             region: lexical,
+                            mutable: false,
                         },
                     ));
                     cursor = exit;
@@ -670,6 +696,7 @@ impl ContinuationPlan {
             edge: ResumeEdge::Stop,
             incoming_mask: 0,
             new_spill_mask: 0,
+            writeback_mask: 0,
             outgoing_mask: 0,
         });
         Ok(pc)
@@ -681,10 +708,11 @@ impl ContinuationPlan {
         names: &mut BTreeSet<&'a str>,
         statement: &'a Stmt,
         region: ResumeRegion,
+        allow_accumulator: bool,
     ) -> Result<Option<Spill>, String> {
-        let (name, init) = match statement {
+        let (name, init, mutable) = match statement {
             Stmt::Expr(_) => return Ok(None), // closed effects are checked in scoped_failure
-            Stmt::Let { name, mutable: false, ty: None, init, .. } => (name, init),
+            Stmt::Let { name, mutable, ty: None, init, .. } if !mutable || allow_accumulator => (name, init, *mutable),
             Stmt::Return { .. } => return Err("an await after an unconditional return is not a continuation site".into()),
             _ => return Err("between awaits only straight-line immutable bindings and checked expressions are allowed".into()),
         };
@@ -692,6 +720,9 @@ impl ContinuationPlan {
             return Err("await or middle binding shadows a capture or local".into());
         }
         let ty = settle_literal(project.types[init.id as usize].clone());
+        if mutable && !scalar(&ty) {
+            return Err("a resumable accumulator must be a checked scalar".into());
+        }
         if region != ResumeRegion::ROOT && !scalar(&ty) {
             return Err("only scalars may cross a suspension from a lexical arm".into());
         }
@@ -714,7 +745,55 @@ impl ContinuationPlan {
             binding: name.clone(),
             ty,
             region,
+            mutable,
         }))
+    }
+
+    /// Scope identity here is the root region plus a checked local name. An
+    /// induction or iteration binding must never intercept that local.
+    fn accumulator_writes(
+        site: &ResumeSite,
+        checked: &Body,
+        spills: &[Spill],
+        induction: usize,
+    ) -> Result<i64, String> {
+        let instructions = site
+            .instructions(checked)
+            .ok_or("missing checked iteration instructions")?;
+        let mut written = 0;
+        for instruction in instructions {
+            let Statement::Assign(store) = &instruction.op else {
+                continue;
+            };
+            let Place::Local(name) = store.destination() else {
+                return Err(
+                    "resumable iteration stores must target the outer scalar accumulator local"
+                        .into(),
+                );
+            };
+            let (slot, spill) = spills
+                .iter()
+                .enumerate()
+                .find(|(slot, spill)| {
+                    spill.mutable
+                        && spill.region == ResumeRegion::ROOT
+                        && spill.binding == name
+                        && site.incoming_mask & (1 << slot) != 0
+                })
+                .ok_or(
+                    "resumable iteration stores must target the outer scalar accumulator local",
+                )?;
+            if spill.ty != store.ty || !scalar(&store.ty) {
+                return Err("a resumed store must preserve its checked accumulator type".into());
+            }
+            if spills[induction].binding == name || instructions.iter().any(|item| {
+                matches!(&item.op, Statement::Bind { name: binding, .. } if binding == name)
+            }) {
+                return Err("the iteration cannot shadow its mutable outer accumulator".into());
+            }
+            written |= 1 << slot;
+        }
+        Ok(written)
     }
 
     fn check_site(
@@ -764,7 +843,13 @@ impl ContinuationPlan {
         matches!(
             (&expr.kind, res),
             (ExprKind::Ident(_), Res::None)
-                | (ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_), _)
+                | (
+                    ExprKind::Int(_)
+                        | ExprKind::WideInt(_)
+                        | ExprKind::Float(_)
+                        | ExprKind::Bool(_),
+                    _
+                )
         )
     }
 }

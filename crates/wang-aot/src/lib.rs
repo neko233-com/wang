@@ -1398,20 +1398,7 @@ impl<'a> AotCompiler<'a> {
                     // Do not transfer ownership until the condition completes.
                     // The checked outgoing mask retires out-of-scope scalar slots;
                     // imported owned slots remain under existing frame cleanup.
-                    for (i, spill) in plan.spills.iter().enumerate() {
-                        if site.new_spill_mask & (1 << i) == 0 { continue; }
-                        let mut value = if plan.counted_loop.as_ref().is_some_and(|loop_| loop_.initializer == pc && loop_.slot == i) {
-                            builder.ins().iconst(types::I64, 0)
-                        } else {
-                            let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
-                            builder.use_var(var)
-                        };
-                        if matches!(spill.ty, Type::Arc(_)) {
-                            value = self.own(builder, 221, value, None);
-                        }
-                        let bits = Self::resume_bits(builder, value)?;
-                        builder.ins().store(MemFlagsData::trusted(), bits, raw, ((i + RESUME_SLOTS) * 8) as i32);
-                    }
+                    self.save_resume_slots(builder, state, plan, site, raw)?;
                     builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
                     builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
                 }
@@ -1427,6 +1414,7 @@ impl<'a> AotCompiler<'a> {
                 // The ordinary checked break edge already cleaned lexical
                 // locals. Publish only the checked convergence, not a rearm.
                 builder.switch_to_block(leave);
+                self.save_resume_slots(builder, state, plan, site, raw)?;
                 let mask = builder.ins().iconst(types::I64, site.outgoing_mask);
                 let action = builder.ins().iconst(types::I64, exit.number() as i64);
                 builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
@@ -1449,6 +1437,40 @@ impl<'a> AotCompiler<'a> {
         }
         builder.switch_to_block(cancel_bb);
         self.emit_default_return(builder, &f.ret)?;
+        Ok(())
+    }
+
+    fn save_resume_slots(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        plan: &wang_core::ir::ContinuationPlan,
+        site: &wang_core::ir::ResumeSite,
+        raw: Value,
+    ) -> Result<(), String> {
+        for (i, spill) in plan.spills.iter().enumerate() {
+            let bit = 1 << i;
+            let update = site.writeback_mask & bit != 0;
+            if !update && site.new_spill_mask & bit == 0 { continue; }
+            let mut value = if update {
+                let (var, ty) = state.scopes[0].get(&spill.binding).ok_or("missing checked accumulator local")?;
+                if !spill.mutable || *ty != spill.ty {
+                    return Err("invalid checked mutable spill".into());
+                }
+                builder.use_var(*var)
+            } else if plan.counted_loop.as_ref().is_some_and(|loop_| loop_.initializer == site.pc && loop_.slot == i) {
+                builder.ins().iconst(types::I64, 0)
+            } else {
+                let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
+                builder.use_var(var)
+            };
+            if !update && matches!(spill.ty, Type::Arc(_)) {
+                value = self.own(builder, 221, value, None);
+            }
+            let bits = Self::resume_bits(builder, value)?;
+            let offset = ((i + wang_core::ir::RESUME_SLOTS) * 8) as i32;
+            builder.ins().store(MemFlagsData::trusted(), bits, raw, offset);
+        }
         Ok(())
     }
 

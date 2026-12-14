@@ -860,10 +860,12 @@ mod resume_tests {
                 async fn worker(first: Task, step: Task, exit: Task, owner: Arc<int>) {
                     let a = await first.Join();
                     let held = owner.Clone();
+                    var sum = 0;
                     for i in 0..8 {
                         let ready = await step.Join();
                         let local = held.Clone();
-                        must(ready && i >= 0 && local.Get() == 11);
+                        sum += local.Get();
+                        must(ready && i >= 0 && local.Get() == 11 && sum >= 11);
                     }
                     let done = await exit.Join();
                     Panic("cancelled counted task reached exit");
@@ -875,8 +877,8 @@ mod resume_tests {
             "#;
             let source = if guarded {
                 source.replace(
-                    "must(ready && i >= 0 && local.Get() == 11);",
-                    "must(ready && i >= 0 && local.Get() == 11); if i == 0 { break; }",
+                    "must(ready && i >= 0 && local.Get() == 11 && sum >= 11);",
+                    "must(ready && i >= 0 && local.Get() == 11 && sum >= 11); if i == 0 { break; }",
                 )
             } else {
                 source.into()
@@ -894,6 +896,12 @@ mod resume_tests {
             );
             assert_ne!(site.incoming_mask & (1 << counter.slot), 0);
             assert_eq!(site.outgoing_mask & (1 << counter.slot), 0);
+            let accumulator = plan.spills.iter().position(|spill| spill.mutable).unwrap();
+            assert_eq!(site.writeback_mask, 1 << accumulator);
+            assert_ne!(
+                site.incoming_mask & site.outgoing_mask & (1 << accumulator),
+                0
+            );
 
             let ids: [i64; 3] =
                 std::array::from_fn(|_| create_task_state(None, None, scheduler.identity()).0);

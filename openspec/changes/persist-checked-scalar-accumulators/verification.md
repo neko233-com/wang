@@ -1,0 +1,5 @@
+# Windows verification
+
+A prior compiler refused the exact range with a mutable Store during checking. The phase-3 scratch passed targeted VM and default self-linked PE: uint8 arithmetic wrapped, compound and plain Stores executed in order, guarded exit saved 10 instead of executing the skipped suffix, the full range saved 34, and an injected compound division by zero emitted one diagnostic without executing convergence. Arc strong references returned to baseline.
+
+The deterministic one-worker test asserts the initialized and writeback masks and cancels a dormant frame, after scalar progress before rearm, and after guarded exit before convergence; it preserves one pending ticket and releases all initialized ownership. Separate gates around the first iteration and its convergence measured Windows VM 28/28/28 and PE 4/3/2 actual threads (subsets of baseline), while checking the carried sum. The prior guarded-break fixture still passed. No hosted, cross-platform or broad regression gate was run. The normalized freestanding object remained byte-identical.

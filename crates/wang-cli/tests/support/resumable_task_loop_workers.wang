@@ -11,9 +11,11 @@ async fn counted(first: Task, step: Task, last: Task) {
     let start = await first.Join();
     must(start);
     Io.Println("loop target pending");
+    var sum = 0;
     for i in 0..3 {
         let ready = await step.Join();
         must(ready);
+        sum += i + 1;
         Io.Println(i);
         if i == 1 {
             break;
@@ -21,7 +23,7 @@ async fn counted(first: Task, step: Task, last: Task) {
         Io.Println(10 + i);
     }
     let done = await last.Join();
-    must(done);
+    must(done && sum == 3);
     Io.Println("loop converged");
 }
 

@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers', 'nested_graph', 'nested_workers', 'counted_loop', 'guarded_break', 'loop_workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers', 'nested_graph', 'nested_workers', 'counted_loop', 'guarded_break', 'accumulator', 'loop_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -257,6 +257,7 @@ try {
                 'nested_graph' { @{ Out = "10`n20`n1105`n5`n105`n5`n10`n20`n2107`n7`n107`n7`n10`n14`n11`n10`n20`n10`n20`nnested lexical graph clean`n"; Err = "wang: task panic: nested condition fault`nwang: task panic: nested arm fault`n" } }
                 'counted_loop' { @{ Out = "enter counted range`n0`n1`n2`n3`n4`n5`n6`n7`n41`nenter counted range`n0`n1`n2`ncounted graph clean`n"; Err = "wang: task panic: counted iteration fault`n" } }
                 'guarded_break' { @{ Out = "0`n100`n1`n101`n2`n902`n0`n100`n1`n101`n2`n102`n3`n103`n908`n0`n906`n0`n100`n1`nguarded break clean`n"; Err = "wang: task panic: break guard fault`n" } }
+                'accumulator' { @{ Out = "0`n4`n1`n10`n0`n4`n1`n14`n2`n24`n3`n34`n34`n0`n4`naccumulator clean`n"; Err = "wang: task panic: division by zero`n" } }
                 'branch_scope_race' { @{ Out = "100 conditional scope races`n"; Err = '' } }
                 'scope_race' { @{ Out = "100 scoped cancellation races`n"; Err = '' } }
                 'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }

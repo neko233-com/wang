@@ -437,7 +437,7 @@ impl<H: Host> Vm<H> {
                 }
             };
             for (i, (slot, spill)) in spills.iter_mut().zip(&plan.spills).enumerate() {
-                if site.new_spill_mask & (1 << i) != 0 {
+                if (site.new_spill_mask | site.writeback_mask) & (1 << i) != 0 {
                     *slot = Some(if plan.counted_loop.as_ref().is_some_and(|loop_| loop_.initializer == pc && loop_.slot == i) {
                         SendValue::Int(0)
                     } else {
