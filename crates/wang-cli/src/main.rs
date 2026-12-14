@@ -646,7 +646,7 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
     eprintln!(
         "[wanglib] installed {} v{} ({} module(s), entry {})",
         first.name,
-        first.version,
+        first.display_version(),
         first.program.modules.len(),
         first.entry
     );
@@ -673,11 +673,11 @@ fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String
                 match wang_core::wanglib::open(&lib_path) {
                     Ok(package) => {
                         let modules = package.program.modules.len();
-                        Vm::<StdHost>::publish_reload(&slot, package.program);
+                        Vm::<StdHost>::publish_reload(&slot, package.program.clone());
                         eprintln!(
                             "[wanglib] unload old + install new: {} v{} ({} module(s)) in {} ms",
                             package.name,
-                            package.version,
+                            package.display_version(),
                             modules,
                             started.elapsed().as_millis()
                         );
@@ -1473,6 +1473,8 @@ fn write_pack_manifest(
     let mut doc = serde_json::json!({
         "format": "wang-pack/1",
         "package": build.name,
+        "package_version": build.package_version,
+        "compiler_version": env!("CARGO_PKG_VERSION"),
         "mode": mode,
         "target": target,
         "source_files": build.files.len(),

@@ -63,7 +63,7 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
     report(format!(
         "installed {} v{} ({} module(s), entry {})",
         first.name,
-        first.version,
+        first.display_version(),
         first.program.modules.len(),
         first.entry
     ));
@@ -90,7 +90,7 @@ fn load_and_run(path: &Path, watch: bool) -> i32 {
                 if latest.is_none() { continue; }
                 match open_host(path) {
                     Ok(package) => {
-                        report(format!("queued replacement: {} v{}", package.name, package.version));
+                        report(format!("queued replacement: {} v{}", package.name, package.display_version()));
                         Vm::<StdHost>::publish_reload(&slot, package.program);
                     }
                     Err(error) => report(format!("hot-swap rejected: {error}")),

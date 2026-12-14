@@ -14,6 +14,7 @@ fn package(required: Vec<String>, policy: ModulePolicy) -> LibPackage {
         target: "server".into(),
         name: "gate-test".to_string(),
         version: "0.1.0".to_string(),
+        package_version: None,
         entry: "main.wang".to_string(),
         program,
         required,
@@ -114,4 +115,40 @@ fn open_bytes_rejects_archive_with_disallowed_required_module() {
 
     let ok = open_policy(vec!["core", "gpu"], &["gpu"]);
     assert!(ok.is_ok(), "gpu in allow list must load");
+}
+
+#[test]
+fn archive_distinguishes_package_version_and_legacy_producer_version() {
+    use wang_core::driver::build_script;
+    use wang_core::manifest::{Manifest, Project};
+    use wang_core::parser::ScriptInput;
+    use wang_core::wanglib::{encode_for, open_bytes, LibHeader};
+
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut manifest = Manifest::synthetic("versioned-probe", "metadata-probe.wang");
+    manifest.package.version = "7.2.3".into();
+    let project = Project {
+        entry: root.join("metadata-probe.wang"),
+        root,
+        manifest,
+        single_file: true,
+    };
+    let (build, _) = build_script(
+        &project, None, "fn main() {}".into(), ScriptInput::None,
+    ).unwrap();
+    let modern = encode_for(&build, "server").unwrap();
+    let mut header: LibHeader = serde_json::from_slice(&modern[8..]).unwrap();
+    assert_eq!(header.abi, ABI_VERSION);
+    assert_eq!(header.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(header.package_version.as_deref(), Some("7.2.3"));
+    let pkg = open_bytes(&modern).unwrap();
+    assert_eq!(pkg.display_version(), "7.2.3");
+    assert_eq!(pkg.version, env!("CARGO_PKG_VERSION"));
+
+    header.package_version = None;
+    let mut legacy = modern[..8].to_vec();
+    legacy.extend(serde_json::to_vec(&header).unwrap());
+    let old = open_bytes(&legacy).unwrap();
+    assert_eq!(old.package_version, None);
+    assert_eq!(old.display_version(), old.version);
 }

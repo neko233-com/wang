@@ -32,7 +32,10 @@ pub struct LibHeader {
     pub format: String,
     pub abi: u32,
     pub name: String,
+    /// Legacy producer/compiler version, kept wire-compatible.
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_version: Option<String>,
     pub entry: String,
     #[serde(default = "default_target")]
     pub target: String,
@@ -57,7 +60,9 @@ fn default_target() -> String {
 pub struct LibPackage {
     pub target: String,
     pub name: String,
+    /// Version of the Wang toolchain that wrote this archive.
     pub version: String,
+    pub package_version: Option<String>,
     pub entry: String,
     pub program: Arc<CheckedProject>,
     pub required: Vec<String>,
@@ -176,6 +181,7 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
         abi: ABI_VERSION,
         name: build.name.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        package_version: Some(build.package_version.clone()),
         entry,
         target: target.to_string(),
         files,
@@ -288,6 +294,7 @@ fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
         target: header.target,
         name: header.name,
         version: header.version,
+        package_version: header.package_version,
         entry: header.entry,
         program,
         required,
@@ -318,6 +325,10 @@ fn archive_policy(build: &Build) -> ModulePolicy {
 }
 
 impl LibPackage {
+    /// Prefer the source package release; older archives only recorded the producer.
+    pub fn display_version(&self) -> &str {
+        self.package_version.as_deref().unwrap_or(&self.version)
+    }
     /// Validate that every required module is permitted by the active policy.
     /// A `host_policy` override replaces the archive-baked snapshot; `profile`
     /// selects a named `[modules.profiles]` entry. Returns the first disallowed

@@ -25,6 +25,7 @@ pub struct Build {
     pub watch_paths: Vec<PathBuf>,
     pub root: PathBuf,
     pub name: String,
+    pub package_version: String,
     pub single_file: bool,
 }
 
@@ -99,7 +100,8 @@ fn check_loaded(
     let files = loaded.files;
     let watch_paths = loaded.watch_paths;
     let root = loaded.root.clone();
-    let name = loaded.manifest.package.name.clone();
+    let name = loaded.manifest.package.name;
+    let package_version = loaded.manifest.package.version;
     let allowed = project.manifest.modules.effective_allow(profile);
     let allowed_arg = (!project.manifest.modules.is_default()).then_some(&allowed);
     let pruned = project.manifest.modules.effective_deny(profile);
@@ -112,6 +114,7 @@ fn check_loaded(
         watch_paths,
         root,
         name,
+        package_version,
         single_file: project.single_file,
     })
 }

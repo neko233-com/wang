@@ -363,3 +363,9 @@ yaml engine=wang
 | `wang build-bin` | `auto` 先试 Cranelift，`--backend vm` 选自包含解释器包 | `[implemented: core subset]` |
 | `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
 | `wang build` | `native` 为默认，强制 Cranelift；`wasm` 生成浏览器包 | native `[partial]`；wasm `[experimental]` |
+
+### 归档与原生产物的版本
+
+源清单的 package.version 保存在归档与二进制清单的 package_version 中。
+旧归档的 version 字段始终表示打包工具链版本；缺少 package_version 的旧归档仍可读取。
+二进制清单另外有 compiler_version。ABI/target 校验独立于这两个版本字段，版本元数据不等于签名。
