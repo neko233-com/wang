@@ -62,7 +62,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定主线 20d7bce](https://github.com/neko233-com/wang/commit/20d7bcefb5bc4f1cb284f7a61fd4205fe540ef07) | NEKO233 x64：VM 和原生逐项匹配，各 56,337；4 个预期 VM 跳过、原生 0 unsupported、0 失败，217 项严格规格。日常只一轮，不算发布。 |
 | [Win64 双渲染 009331d](https://github.com/neko233-com/wang/commit/009331d55988597bc55666906a50ad61f1dfa8db) | 真 Demo3D 场景、材质、键盘和玩法在独立嵌入宿主通过 WGL 与 D3D12；隐藏窗口实际 GPU 回读，重置逐字节一致。不是正式播放器换装。 |
 | [Win64 完整性补充 59b3e86](https://github.com/neko233-com/wang/commit/59b3e863ea3f87ce1e6c6ca418fea64abba402c1) | NEKO233 x64：同一批 VM / 原生各 56,339，4 个预期 VM 跳过、0 失败/unsupported、221 项严格规格；并实测新增 Canvas 粒子与跨进程 Demo3D 存档。 |
-| [最近 Windows 稳定批次 cb265ea](https://github.com/neko233-com/wang/commit/cb265ea876f8991ae8e83d3ca896b9a5d8d9c176) | NEKO233 x64：VM / 原生各 56,344，4 个预期 VM 跳过、0 失败/unsupported、226 项严格规格；实际 Demo2D D3D12 精灵通过硬件回读。 |
+| [Windows 稳定批次 cb265ea](https://github.com/neko233-com/wang/commit/cb265ea876f8991ae8e83d3ca896b9a5d8d9c176) | NEKO233 x64：VM / 原生各 56,344，4 个预期 VM 跳过、0 失败/unsupported、226 项严格规格；实际 Demo2D D3D12 精灵通过硬件回读。 |
+| [Windows 稳定批次 217b65e](https://github.com/neko233-com/wang/commit/217b65e68bbcb2305a3a5e9695986d0c1d8c59fd) | NEKO233 x64：VM / 默认 PE 分别 56,352，四个预期 VM 跳过、0 失败／不支持，240 项严格规格；本机 C 和 .NET 验证均通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -95,6 +96,13 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S21** [源码监听内容失效](openspec/changes/watch-source-content/verification.md)：同尺寸同时间戳的改动仍重查；未改模块复用，冷／热结果一致，不覆盖归档热更或增量延迟门槛。
 - [x] **S22** [退休字段的类型约束](openspec/changes/pin-retired-record-wire-types/verification.md)：真实 C 宿主接受旧字节，拒绝改标签并保留活状态；不是任意迁移。
 - [x] **S23** [原生目标配置查询](openspec/changes/centralize-native-target-catalog/verification.md)：CLI 与 AOT 共用目标别名和工具链选择；实测 win64 生成 PE。其余目标只列配置，游戏主机预留。
+
+- [x] **S24** [Unicode 字符串 Trim](openspec/changes/align-unicode-string-trim/verification.md)：原生与 VM 同样识别 25 个 White_Space 字符，只裁首尾并保留 NUL、组合字符和其他边界字节；不改变大小写、归一化或数字解析。
+- [x] **S25** [向量布局查询](openspec/changes/expose-float-simd-layout/verification.md)：int32x4 与 float32x4 同为 16 字节、对齐 16、通道偏移 0/4/8/12，具有不同类型标识，不构成外部 ABI。
+- [x] **S26** [直接局部 arena 生命周期](openspec/changes/check-ended-direct-arena-frames/verification.md)：End 后的 Get/Alloc 在普通检查报 E_ARENA_ENDED，覆盖分支和回边；不做通用别名或跨函数寿命证明。
+- [x] **S27** [浮点向量缓冲区](openspec/changes/checked-float32x4-byte-access/verification.md)：未对齐 16 字节真实 XMM 读取／写入，与 VM 原始位模式逐字节一致；越界不部分写入，不支持裸指针或通用 memview。
+- [x] **S28** [源码热更权限事务](openspec/changes/source-watch-policy-transaction/verification.md)：新代码和缩小后的权限一起提交，扩大权限要求重启；失败保留原代码、原权限和状态，不撤销已运行旧任务或已发句柄。
+- [x] **S29** [动态计时器](openspec/changes/check-runtime-task-deadline/verification.md)：Windows VM／默认 PE 接受运行时 int32；动态越界返回失败 Task、不注册计时器，类型化状态区分范围或容量；托管、跨平台及通用异步 I/O 仍未完成。
 
 ## 4. 语言先行的执行路线与开发约束
 
