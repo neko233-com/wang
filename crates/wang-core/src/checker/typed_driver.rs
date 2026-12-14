@@ -54,9 +54,6 @@ impl Obligations {
             .iter()
             .filter(|(_, plan)| plan.is_single_target_sequence())
             .peekable();
-        if self.starts.is_empty() && drains.peek().is_none() {
-            return Ok(());
-        }
         let error = |span, message: &str| {
             vec![Diagnostic::error_code(
                 Some(project.modules[project.entry].source.clone()),
@@ -65,6 +62,25 @@ impl Obligations {
                 message,
             )]
         };
+        // Neither the callback nor its observer is an authorized driver.
+        // Even an exclusive launch choice needs every incoming edge proved.
+        let mut drivers = Calls::new();
+        for scope in project.async_scopes.values() {
+            let Some(key) = scope.driver_key() else {
+                continue;
+            };
+            if !project.functions.get(key).is_some_and(private_driver)
+                || drivers.insert(key.to_owned(), BTreeSet::new()).is_some()
+            {
+                return Err(error(
+                    project.functions[scope.parent_key()].span,
+                    "a scoped handoff requires a single private synchronous driver",
+                ));
+            }
+        }
+        if self.starts.is_empty() && drains.peek().is_none() && drivers.is_empty() {
+            return Ok(());
+        }
         // A full-capacity observer deliberately discards its handle. The
         // one bare start belongs to the root body itself, not a helper,
         // detached main invocation, nested region or named local.
@@ -90,7 +106,6 @@ impl Obligations {
                 ));
             }
         }
-        let mut drivers = Calls::new();
         // Only an immutable, root-level binding in a private synchronous
         // function can transfer this launch obligation to the enclosing main.
         for f in project

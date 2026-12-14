@@ -69,14 +69,19 @@ impl Checker {
         // This is an obligation, not general permission to send task
         // expressions. The exact scoped callback and receiver are checked
         // after the child graph, including its effect closure, is known.
-        let scoped = context == ExprContext::ScopedSend
-            && !self.async_entry
+        let bound_observer = UnitAwait::scoped_owner(worker);
+        let scoped = (if bound_observer {
+            context == ExprContext::AsyncBinding
+        } else {
+            context == ExprContext::ScopedSend
+        }) && !self.async_entry
             && self.current_module == self.entry
             && self.current_ret == Type::Void
             && self.async_depth == 0
             && captured
             && worker.ret == Type::Void;
         if self.in_global_init
+            || (bound_observer && !scoped)
             || (context != ExprContext::AsyncBinding && !discard && !scoped)
             || *module != self.current_module
             || self

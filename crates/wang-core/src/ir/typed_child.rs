@@ -69,6 +69,13 @@ pub struct UnitAwait {
 }
 
 impl UnitAwait {
+    /// Only the checked handoff may register this shape. A channel in
+    /// slot two is not another scalar or retained owner.
+    pub(crate) fn scoped_owner(worker: &FnDef) -> bool {
+        matches!(worker.params.as_slice(), [(_, Type::Task), (_, Type::Arc(owner)), (_, Type::Channel(out))]
+            if **owner == Type::Int(IntTy::I64) && **out == Type::Int(IntTy::I64))
+    }
+
     /// The checked source and both backends use one capture/PC certificate.
     /// A target slot is not a statement index: the third site may re-observe
     /// slot zero with a new delivery. Never infer this from handle equality.
@@ -78,6 +85,7 @@ impl UnitAwait {
         let channel = |ty: &Type| matches!(ty,Type::Channel(t) if **t == Type::Int(IntTy::I64));
         let scalar = |ty: &Type| ContinuationPlan::slot(ty) == Some(ResumeSlot::Scalar);
         match (sites, worker.params.as_slice()) {
+            (1, _) if Self::scoped_owner(worker) => Some(&[0]),
             (1, [(_, Task), (_, handle), rest @ ..])
                 if (owner(handle)
                     || matches!(handle, Type::Channel(t) if matches!(**t, Type::Int(IntTy::I32 | IntTy::I64))))

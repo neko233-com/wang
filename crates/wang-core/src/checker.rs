@@ -726,8 +726,8 @@ pub(crate) fn check_with_watch_bodies(
     }
     if crate::ir::TYPED_ASYNC_ENABLED {
         typed_async::check(&mut project)?;
-        checker.driver_obligations.prove(&mut project)?;
         crate::ir::check_typed_scopes(&mut project, checker.scope_starts)?;
+        checker.driver_obligations.prove(&mut project)?;
     }
     let mut checked_leaves = HashMap::new();
     for (site, key, link) in checked_task_leaf_candidates {
