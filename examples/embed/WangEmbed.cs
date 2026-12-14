@@ -234,19 +234,51 @@ namespace WangEmbed
         public static extern ulong wang_embed_result_handle(IntPtr engine);
     }
 
+    // Reserve storage before native registration. Publishing a successful
+    // binding must not need another dictionary insertion or allocation.
+    internal sealed class CallbackRoots
+    {
+        internal sealed class Slot
+        {
+            internal readonly string Name;
+            internal WangHostFnDelegate? Current;
+            internal Slot(string name) => Name = name;
+        }
+
+        private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
+
+        internal Slot Prepare(string name)
+        {
+            if (_slots.TryGetValue(name, out var slot)) return slot;
+            slot = new Slot(name);
+            _slots.Add(name, slot);
+            return slot;
+        }
+
+        internal void Commit(Slot slot, WangHostFnDelegate next, bool accepted)
+        {
+            if (accepted) slot.Current = next;
+            else if (slot.Current == null) _slots.Remove(slot.Name);
+        }
+
+        internal void Clear() => _slots.Clear();
+    }
+
     /// <summary>
-    /// One isolated interpreter instance. Wrap in a C# class and dispose on
-    /// engine teardown. Instances are not thread-safe; call from one thread.
+    /// One instance, one owner thread. Serialize all calls, including Dispose.
+    /// Never reenter this instance from a callback or replace bindings via Handle.
     /// </summary>
     public sealed class WangEngineInstance : IDisposable
     {
         private IntPtr _handle;
         private bool _disposed;
 
-        // Keep managed delegates alive so the native side never calls a freed
-        // trampoline.
-        private readonly List<Delegate> _keptDelegates = new();
+        private const uint ExpectedAbi = 1;
+        private static readonly System.Text.UTF8Encoding NameEncoding = new(false, true);
+        private readonly CallbackRoots _callbacks = new();
+        private WangErrorCbDelegate? _diagnostic;
 
+        /// Borrowed only. Keep this instance alive; do not shut it down via the pointer.
         public IntPtr Handle => _handle;
         public bool IsValid => _handle != IntPtr.Zero;
 
@@ -254,14 +286,19 @@ namespace WangEmbed
 
         public static WangEngineInstance Create(bool singleThread = false)
         {
+            var actual = AbiVersion;
+            if (actual != ExpectedAbi)
+                throw new InvalidOperationException($"wang-embed ABI mismatch: expected {ExpectedAbi}, got {actual}");
+
+            var engine = new WangEngineInstance();
             var cfg = new WangConfig { SingleThread = singleThread ? 1 : 0 };
-            var handle = Native.wang_embed_init(ref cfg);
-            if (handle == IntPtr.Zero)
+            engine._handle = Native.wang_embed_init(ref cfg);
+            if (!engine.IsValid)
                 throw new InvalidOperationException("wang_embed_init returned null");
-            return new WangEngineInstance(handle);
+            return engine;
         }
 
-        private WangEngineInstance(IntPtr handle) => _handle = handle;
+        private WangEngineInstance() { }
 
         public WangStatus Eval(string source, out WangValue result)
         {
@@ -276,6 +313,7 @@ namespace WangEmbed
             }
             finally
             {
+                GC.KeepAlive(this);
                 Marshal.FreeHGlobal(ptr);
             }
         }
@@ -295,6 +333,7 @@ namespace WangEmbed
             }
             finally
             {
+                GC.KeepAlive(this);
                 Marshal.FreeHGlobal(ptr);
             }
         }
@@ -336,6 +375,7 @@ namespace WangEmbed
             }
             finally
             {
+                GC.KeepAlive(this);
                 if (argsPtr != IntPtr.Zero) Marshal.FreeHGlobal(argsPtr);
                 Marshal.FreeHGlobal(funcPtr);
                 if (modulePtr != IntPtr.Zero) Marshal.FreeHGlobal(modulePtr);
@@ -345,14 +385,33 @@ namespace WangEmbed
         public WangStatus RegisterHostFn(string name, WangHostFnDelegate fn)
         {
             if (!IsValid) return WangStatus.Null;
-            _keptDelegates.Add(fn);
-            var nameBytes = System.Text.Encoding.UTF8.GetBytes(name);
+            if (fn == null || string.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0)
+                return WangStatus.Invalid;
+
+            byte[] nameBytes;
+            try { nameBytes = NameEncoding.GetBytes(name); }
+            catch (System.Text.EncoderFallbackException) { return WangStatus.Invalid; }
+
             var namePtr = Marshal.AllocHGlobal(nameBytes.Length);
             try
             {
                 Marshal.Copy(nameBytes, 0, namePtr, nameBytes.Length);
-                return (WangStatus)Native.wang_embed_register_host_fn(
-                    _handle, namePtr, (nuint)nameBytes.Length, fn, IntPtr.Zero);
+                var slot = _callbacks.Prepare(name);
+                var previous = slot.Current;
+                var status = WangStatus.Unknown;
+                try
+                {
+                    status = (WangStatus)Native.wang_embed_register_host_fn(
+                        _handle, namePtr, (nuint)nameBytes.Length, fn, IntPtr.Zero);
+                    return status;
+                }
+                finally
+                {
+                    _callbacks.Commit(slot, fn, status == WangStatus.Ok);
+                    GC.KeepAlive(previous);
+                    GC.KeepAlive(fn);
+                    GC.KeepAlive(this);
+                }
             }
             finally
             {
@@ -365,8 +424,18 @@ namespace WangEmbed
         public void SetErrorCallback(WangErrorCbDelegate? cb)
         {
             if (!IsValid) return;
-            if (cb != null) _keptDelegates.Add(cb);
-            Native.wang_embed_set_error_cb(_handle, cb, IntPtr.Zero);
+            var previous = _diagnostic;
+            try
+            {
+                Native.wang_embed_set_error_cb(_handle, cb, IntPtr.Zero);
+                _diagnostic = cb;
+            }
+            finally
+            {
+                GC.KeepAlive(previous);
+                GC.KeepAlive(cb);
+                GC.KeepAlive(this);
+            }
         }
 
         // ---- Container / instance value handles ----------------------------
@@ -485,10 +554,13 @@ namespace WangEmbed
             if (_disposed) return;
             if (_handle != IntPtr.Zero)
             {
-                Native.wang_embed_shutdown(_handle);
+                try { Native.wang_embed_shutdown(_handle); }
+                finally { GC.KeepAlive(this); }
                 _handle = IntPtr.Zero;
             }
-            _keptDelegates.Clear();
+            // Native shutdown has returned; no registered callback remains.
+            _callbacks.Clear();
+            _diagnostic = null;
             _disposed = true;
         }
     }

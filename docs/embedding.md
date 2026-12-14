@@ -262,6 +262,10 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 4. 引擎能力（实体查询、音效、UI）经 `RegisterHostFn` 绑定到 Wang `extern fn`。
 5. 场景退出 `Dispose()`；需要重置全局状态时销毁实例再新建（domain reload）。
 
+**C# 宿主的版本与回调。** `examples/embed/WangEmbed.cs` 的 `Create` 先查版本；不是 ABI 1 就报告期望值与实际值，不调用初始化。该检查不替代原生宿主自己的版本核验。`RegisterHostFn` 按原名精确匹配，区分大小写，不做 Unicode 归一化。空名、含 NUL、含未配对代理项或空函数委托在有效实例上返回 `Invalid`。其他注册失败也不撤销原绑定。显式调用 `SetErrorCallback(null)` 可清除诊断回调。
+
+注册成功后，包装器仅保留该名称的当前委托；诊断回调单独保留一个。场景替换后，已被替换的目标若无其他强引用即可回收。使用同一个拥有者线程串行调用，回调不得重入同一引擎；等调用和回调返回后再替换或 `Dispose`。`Handle` 仅供借用，不能经裸指针抢改回调或销毁引擎，借用期间须保持包装器存活。关闭原生实例后才清除剩余委托。这不是线程安全承诺，也不是 Unity、IL2CPP 或跨平台签收。
+
 ### 6.7 嵌入能力 × 状态（wang-embed 层）
 
 | 能力 | 状态 | 依据 | 备注 |
