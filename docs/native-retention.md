@@ -44,6 +44,7 @@ wang run tools/retention -- --why m0 build/hello/wang.pack.json
 
 - `sections` 每项提供 name、逻辑 size 和 file_bytes，后者不可用时为 null。头部、对齐、符号等并非普通节，节大小之和不要求等于文件大小。
 - `image.imports.libraries` 仅保留可观察库名的末段。无法解析时返回 `image.imports.error`，不写虚假的空集合。这里不枚举延迟加载、运行时动态解析、无符号关联的依赖或附加宿主内部依赖；空列表不能证明静态链接。
+- Windows x64 自链对非关联的合并 `.pdata` 展开表按函数记录判断保留。仅定义表符号或在已裁节中引用它，不会带回其他函数、私有数据或 DLL。存活代码或数据直接取表地址时仍保留整表及其依赖；关联 COMDAT 仍按组处理。统计按实际输入块计，一份展开表不会和拆出的记录重复计数。
 - `pe_runtime.domains` 是由可识别的运行时桥接入口归类、去重得到的能力域，如 `fs`、`net`、`server`、`os`、`exec`、`sync`、`frame_codec` 和 `mixed`，不是全部 Wang 模块的副本。未识别的入口不计入域名列表。
 - `kept_chunks`、`omitted_chunks` 分别计入保留和未保留的可映射运行时输入块，不包括用户对象、调试节、导入跳板；可独立选择的合并展开表按记录拆分计数。`kept_raw_bytes` 和 `omitted_raw_bytes` 只累计对应输入块的原始文件字节，不含 BSS、节间填充、头部、导入表或追加插件。**不能把 omitted_raw_bytes 当成实际节省的文件大小。**
 
