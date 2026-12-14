@@ -7,4 +7,4 @@
 
 - [x] 2.1 Add guarded native compiler rejection cases.
 - [x] 2.2 Run a bounded Win64 C probe with real task and owner accounting and validate this change.
-- [ ] 2.3 Rebuild the embedded runtime and check actual source, archive, PE, idle threads and disabled controls in the coordinated tree.
+- [x] 2.3 Rebuild the embedded runtime and check actual source, archive, PE, idle threads and disabled controls in the coordinated tree.
