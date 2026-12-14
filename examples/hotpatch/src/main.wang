@@ -2,6 +2,6 @@ import "room.wang" as room;
 
 hot var generation: int32 = 1;
 
-async fn main() {
+fn main() {
     Io.Println("server {room.label()} generation={generation}");
 }

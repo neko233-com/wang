@@ -4,14 +4,19 @@ fn blocked(gate: Channel<int>) {
 
 fn empty() {}
 
-fn observe(a: bool, b: bool) {
+fn later_operand() -> bool {
+    Io.Println("bad-later-operand");
+    return true;
+}
+
+fn observe(a: bool, b: bool, c: bool) {
     Io.Println("bad-continuation");
 }
 
-async fn waits(own_handle: Channel<Task>, target: Task, reference: Arc<int>) {
+fn waits(own_handle: Channel<Task>, target: Task, reference: Arc<int>) {
     let retained = reference.Clone();
     let own = own_handle.Receive();
-    observe(own.Cancel(), await target.Join());
+    observe(own.Cancel(), target.Join(), later_operand());
     Io.Println("bad-after-join");
 }
 

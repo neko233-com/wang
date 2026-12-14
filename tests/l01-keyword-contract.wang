@@ -2,7 +2,7 @@ fn go(value: int32) -> int32 {
     return value + 1;
 }
 
-async fn double(value: int32) -> int32 {
+fn double(value: int32) -> int32 {
     return value * 2;
 }
 
@@ -14,8 +14,8 @@ fn func(output: Channel<int32>, value: int32) {
     output.Send(value);
 }
 
-async fn main() {
-    val i32: int32 = await double(go(20));
+fn main() {
+    val i32: int32 = double(go(20));
     let output: Channel<int32> = Channel.Create(1);
     wang worker(output, i32);
     Io.Println(output.Receive());

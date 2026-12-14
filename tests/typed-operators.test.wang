@@ -15,13 +15,13 @@ fn order_marker(log: List<int>, n: int) -> int {
     return n;
 }
 
-async fn nested_add(n: int) -> int {
+fn nested_add(n: int) -> int {
     return n + 1;
 }
 
-async fn sync_score(n: int) -> int {
-    let first = await nested_add(n);
-    return await nested_add(first);
+fn sync_score(n: int) -> int {
+    let first = nested_add(n);
+    return nested_add(first);
 }
 
 @test
