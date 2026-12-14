@@ -1909,6 +1909,8 @@ struct FsTaskRec {
     FsTaskRec *registry_next;
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
     fs_u64 case_epoch;
+    int case_returned, case_notified;
+    FsTaskRec *case_notify_parent;
 #endif
 };
 
@@ -2061,6 +2063,13 @@ static void fs_task_finish(FsTaskRec *t, FsResume **ready) {
         parent->children--;
         parent->child_cancelled |= t->terminal_cancelled;
         parent->child_failed |= t->terminal_failed;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+        /* Only a last child that actually publishes its parent's terminal
+         * state can acknowledge that parent's waiter batch after dispatch. */
+        if (t->case_epoch && parent->body_finished && parent->children == 0) {
+            t->case_notify_parent = parent;
+        }
+#endif
         t->parent = 0;
         t = parent;
     }
@@ -2102,7 +2111,12 @@ enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2 };
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
-    if ((mode & FS_TASK_LINKED) && fs_probe_caller()) return 0; /* N1: unlinked jobs only */
+    /* A scoped probe edge must originate inside an owned, ordinary worker.
+     * Reject a direct root, a fallible link or a deeper graph, never unlink it. */
+    if ((mode & FS_TASK_LINKED) && fs_probe_caller()) {
+        FsTaskRec *caller = fs_cur_task();
+        if (!caller || caller->parent || caller->detached || (mode & FS_TASK_FALLIBLE)) return 0;
+    }
 #endif
     FsTaskRec *t = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (t == 0) {
@@ -2157,6 +2171,9 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
         return 0;
     }
     ++fs_pending_workers;
+#if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
+    if (!detached && !t->case_epoch) ++fs_probe_external_workers;
+#endif
     if (!detached) {
         t->registry_next = fs_task_registry;
         fs_task_registry = t;
@@ -2562,7 +2579,10 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     t->thread = 0;
     fs_task_finish(t, &ready);
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
-    t->case_epoch = 0; /* transfer the final ticket to the trampoline */
+    /* Capture this batch's ownership now. A concurrent last child may
+     * publish the parent as soon as the heap gate is dropped. */
+    int published_here = t->done;
+    if (!epoch && !t->detached) --fs_probe_external_workers;
 #endif
     if (t->detached) {
         wang_rt_free(t->ctx);
@@ -2574,7 +2594,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
 #if defined(WANG_PRIVATE_CASE_OWNER_PROBE)
     if (epoch) {
         fs_heap_enter();
-        fs_probe_retire_locked(epoch);
+        fs_probe_return_locked(t, epoch, published_here);
         fs_heap_leave();
     }
 #endif

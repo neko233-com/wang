@@ -45,12 +45,12 @@ impl AotCompiler<'_> {
         launch: &TaskLaunch<'_>,
         args: &[Expr],
     ) -> Result<(), String> {
-        if !matches!(launch, TaskLaunch::Ordinary(_) | TaskLaunch::CheckedLeaf)
+        if !matches!(launch, TaskLaunch::Ordinary(_) | TaskLaunch::CheckedLeaf | TaskLaunch::Scoped)
             || worker.is_extern || worker.is_async || worker.ret != Type::Void
             || !worker.take_params.is_empty() || !worker.mutable_params.is_empty()
             || args.len() != worker.params.len()
         {
-            return Err("private case probe requires ordinary unlinked tasks".into());
+            return Err("private case probe requires ordinary tasks or direct scoped children".into());
         }
         // None from OrdinaryCapturePlan is not evidence of scalar ownership.
         for (arg, (_, ty)) in args.iter().zip(&worker.params) {

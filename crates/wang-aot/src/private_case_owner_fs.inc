@@ -1,12 +1,16 @@
 /* Private freestanding case-owner proof. Included by runtime.c only in the
  * dedicated C fixture, not the default runtime object. Serial cases, ordinary
- * handled jobs and scalar/channel contexts only. No generated Arc cleanup or AOT ABI. */
+ * handled jobs (including a direct scoped child), scalar/channel contexts
+ * only. No generated Arc cleanup or production AOT ABI. */
 static struct {
     fs_u64 epoch, live, until;
     fs_u32 budget_ms;
     int open, closing, stopped;
 } fs_probe_case;
 static fs_dword fs_probe_tls = 0xffffffffu;
+/* Same gate and interval as physical pending; ordinary host work only.
+ * Unknown/detached service work remains a veto, not a cancellation target. */
+static fs_i64 fs_probe_external_workers;
 
 static fs_u64 fs_probe_root(void) {
     return fs_probe_tls == 0xffffffffu ? 0 : (fs_u64)(fs_size_t)TlsGetValue(fs_probe_tls);
@@ -47,8 +51,12 @@ static int fs_probe_begin(fs_u32 budget_ms) {
 static int fs_probe_reserve_locked(FsTaskRec *task) {
     fs_u64 epoch = fs_probe_caller();
     task->case_epoch = 0;
+    task->case_returned = task->case_notified = 0;
+    task->case_notify_parent = 0;
     if (epoch == 0) return 1;
     if (epoch != fs_probe_case.epoch || !fs_probe_case.open || fs_probe_case.closing) return 0;
+    if (task->parent && (task->parent != fs_cur_task() || task->parent->case_epoch != epoch ||
+            task->parent->body_finished || task->parent->done)) return 0;
     if (!task->detached) {
         task->case_epoch = epoch;
         ++fs_probe_case.live;
@@ -63,6 +71,35 @@ static void fs_probe_retire_locked(fs_u64 epoch) {
         return;
     }
     --fs_probe_case.live;
+}
+
+/* A worker may return without publishing, or publish before returning from
+ * its final dispatch. Neither fact alone releases its invocation ticket.
+ * The links are only the terminals published by THIS batch, not a traversal
+ * of live parents. All callbacks finished before we reacquired the gate. */
+static void fs_probe_return_locked(FsTaskRec *task, fs_u64 epoch, int published_here) {
+    if (task->case_returned || !epoch || task->case_epoch != epoch) {
+        fs_probe_case.stopped = 1;
+        return;
+    }
+    task->case_returned = 1;
+    while (task) {
+        FsTaskRec *next = 0;
+        if (published_here) {
+            if (!task->done || task->case_notified || task->case_epoch != epoch) {
+                fs_probe_case.stopped = 1;
+                return;
+            }
+            next = task->case_notify_parent;
+            task->case_notify_parent = 0;
+            task->case_notified = 1;
+        }
+        if (task->done && task->case_returned && task->case_notified) {
+            task->case_epoch = 0;
+            fs_probe_retire_locked(epoch);
+        }
+        task = next;
+    }
 }
 
 static int fs_probe_cancelled_locked(const FsTaskRec *task) {
@@ -115,8 +152,11 @@ static int fs_probe_end(int status) {
             (status != 0) != fs_probe_case.closing || fs_probe_case.stopped;
         int expired = status && !quiet && GetTickCount64() >= fs_probe_case.until;
         if (invalid || quiet || expired) {
-            int unsafe = invalid || expired || fs_pending_workers != 0 ||
-                fs_deadline_signal != 0 || fs_deadline_thread != 0;
+            /* Only a quiet epoch can have residual unknown work. Pending
+             * ordinary epoch-zero workers are neither debt nor a veto. */
+            int residual = quiet && (fs_pending_workers != fs_probe_external_workers ||
+                fs_deadline_signal != 0 || fs_deadline_thread != 0);
+            int unsafe = invalid || expired || residual;
             if (!TlsSetValue(fs_probe_tls, (fs_ptr)0)) unsafe = 1;
             fs_probe_case.stopped = unsafe;
             if (!unsafe) fs_probe_case.open = 0;

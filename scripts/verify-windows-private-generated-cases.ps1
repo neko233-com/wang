@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Private Windows x64 experiment. No production runtime asset or CLI is built.
 [CmdletBinding()]
-param([string]$TargetDirectory)
+param([string]$TargetDirectory, [switch]$LinkedOnly)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'This probe requires Win64 x64 MSVC.'
@@ -90,20 +90,27 @@ try {
     $null = RunBounded 'adapter' $cl ($flags + @($fixture,"/Fo$work/probe.obj")) 45000
     $null = RunBounded 'types' $cl ($flags + @('/DWANG_FREESTANDING',"$source/runtime_types.c","/Fo$work/types.obj")) 60000
     $null = RunBounded 'stack' $ml @('/nologo','/c',"/Fo$work/stack.obj","$source/chkstk.asm") 30000
-    $filter = 'linker::private_generated_case::self_link_private_generated_cases'
+    $filter = if ($LinkedOnly) { 'linker::private_generated_case::self_link_private_linked_cases' }
+        else { 'linker::private_generated_case::self_link_private_generated_cases' }
     $result = RunBounded 'self-link' $cargo @('test','--locked','--offline','-j2','-p','wang-aot',
         '--lib',$filter,'--','--exact','--ignored','--test-threads=1') 450000
     if ($result.Out -notmatch '1 passed; 0 failed') { throw "Missing private linker proof: $($result.Out)" }
 
     $row = "`u{001e}wang-test/1`ntest "
     $next = "recovered`n${row}b_recovered ... ok`n"
-    $failed = "${row}a_body ... FAILED`n"
-    CheckImage I init 1 "${row}a_init ... FAILED`n${row}b_init ... FAILED`n" "init primary`ninit primary`n"
-    CheckImage B body 1 "partial$failed$next" "body primary`n"
-    CheckImage A body 1 "$failed$next" "case task context unavailable`n"
-    CheckImage D body 1 "$failed$next" "case task dispatch rejected`n"
-    CheckImage W worker 0 "${row}a_worker ... ok`n$next" "wang: task panic: worker local`n"
-    CheckImage S body 1 "partial$failed" "body primary`ncase cleanup timed out; stopped`n"
+    if ($LinkedOnly) {
+        $failed = "${row}a_linked ... FAILED`n"
+        CheckImage L linked 1 "$failed$next" "linked primary`n"
+        CheckImage X linked 1 $failed "linked primary`ncase cleanup timed out; stopped`n"
+    } else {
+        $failed = "${row}a_body ... FAILED`n"
+        CheckImage I init 1 "${row}a_init ... FAILED`n${row}b_init ... FAILED`n" "init primary`ninit primary`n"
+        CheckImage B body 1 "partial$failed$next" "body primary`n"
+        CheckImage A body 1 "$failed$next" "case task context unavailable`n"
+        CheckImage D body 1 "$failed$next" "case task dispatch rejected`n"
+        CheckImage W worker 0 "${row}a_worker ... ok`n$next" "wang: task panic: worker local`n"
+        CheckImage S body 1 "partial$failed" "body primary`ncase cleanup timed out; stopped`n"
+    }
     Get-ChildItem "$work/*.exe" | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" }
 } finally {
     foreach ($key in $save.Keys) {
