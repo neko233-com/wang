@@ -13,7 +13,7 @@
 | R1-targets | 平台标记与归档头 | [implemented] |
 | R2-archive | 源码归档与整模块替换 | [implemented] |
 | R3-host-contract | Android JNI / iOS C ABI 宿主契约 | [partial]（mobile/ 桥接源码 + wang-host ABI；App 打包未代做） |
-| R4-compliance | App Store / Google Play 合规约束 | [implemented]（约束文档化，宿主执行） |
+| R4-compliance | App Store / Google Play 合规约束 | [partial]（发行边界已写，无实机或商店验收） |
 | R5-boundaries | 当前不承诺项 | [implemented] |
 
 ---
@@ -60,31 +60,31 @@
 
 ### Requirement: R3-host-contract — Android JNI / iOS C ABI 宿主契约 [partial]
 
-Android 宿主 MUST 以 JNI 嵌入 VM，并把 VM 调用放在非 UI 线程；iOS 宿主 MUST 以静态库 + C/Objective-C 包装层嵌入；宿主 MUST 校验归档哈希并保留上一版本回滚槽；平台 API MUST 留在已签名原生壳内。
+移动宿主 MUST 在专用线程调用选定的 VM ABI，并负责校验归档与失败回滚。主机桥接源码、句柄化 Embed ABI 与可发布 App 是不同证据，不能相互代替。归档不得携带或加载原生动态库。
 
-#### Scenario: R3-host-contract 场景（目标）
-- **Given** Android 宿主已集成 JNI，**When** 加载 `android` 标记归档并调用入口函数，**Then** 业务逻辑执行，UI 线程不被阻塞。
-- **Given** iOS 宿主已链接静态库，**When** 加载 `ios` 标记归档，**Then** 通过 `wang_vm_load` / `wang_vm_call` 执行；当前仓库未提供这两个符号的生成物。
+#### Scenario: 核对当前桥接源码
 
-**R3-host-contract 约束与验证依据**
+- **WHEN** 追踪仓库中 Kotlin/JNI 和 Swift 的调用
+- **THEN** 它们调用路径型 `wang-host` ABI 1 的 `wang_host_run` / `wang_host_run_watch`，不提供任意函数调用或句柄化 Embed 绑定。
 
-- 依据：`docs/mobile-hot-update.md`、`docs/embedding.md` 第 6 节、`crates/wang-embed/`（稳定 C ABI，`cdylib` + `staticlib` + `rlib`：句柄化实例、eval / call / 归档加载 / 热更 / 宿主函数绑定 / 诊断回调）、`mobile/include/wang_host.h`、`mobile/android/WangHost.kt` + `wang_host_jni.c`、`mobile/ios/WangHost.swift`；旧 `wang-host` 同样可构建 cdylib/staticlib。移动端二进制需用 Android NDK / Xcode 工具链自行构建
-- 约束：仓库提供桥接源码与 C ABI，App 负责打包、签名、下载与 VM 线程；不得写成“开箱即用”。
-- 约束：`.wanglib` MUST NOT 携带或加载原生动态库。
-- 约束：移动端 VM 必须支持 `unload()` 后再 `load()`（对应 `wang_embed_shutdown` + `wang_embed_init` 的 domain reload），宿主需处理加载失败回滚；`wang_embed_hot_reload` 失败时旧程序继续服务。
-- 约束：wang-embed 句柄非线程安全；移动端调用必须放在宿主指定的单一线程上，UI 线程不得阻塞。
+#### Scenario: 以后验收设备宿主
 
-### Requirement: R4-compliance — App Store / Google Play 合规约束 [implemented]
+- **WHEN** 验收 Android 或 iOS 应用
+- **THEN** 分别记录实际 SDK、设备、宿主库/ABI、包内归档和调用、失败及生命周期结果；仅有源码或桌面归档校验不得标为实机通过。
 
-iOS 交付 MUST 遵守 App Store 指南 2.5.2：解释代码不得改变应用主要用途、不得绕过签名；Android 交付 MUST 遵守 Google Play 对受限解释器的要求；`.wanglib` MUST NOT 引入宿主未声明的平台 API。
+### Requirement: R4-compliance — App Store / Google Play 发行边界 [partial]
 
-- 依据：`docs/mobile-hot-update.md` 的 Platform compliance 节
-- 约束：合规判断与上架材料由宿主应用负责；Wang 只保证归档是解释执行的业务源码。
-- 约束：iOS 不得下载可执行原生代码；远程更新只能走解释代码与 Web 内容允许范围。
+iOS App Store 默认方案 MUST 将改变功能的 Wang 代码随已审核应用提供，开发重载不得进入默认发行配置。面向 Google Play 的远程解释执行 MUST 单独核对实际平台 API、权限及内容策略。归档加载测试或签名均不得代替商店政策与审核。
 
-#### Scenario: R4-compliance 场景
-- **Given** iOS 宿主下载 `.wanglib` 并解释执行，**When** 归档只包含业务逻辑、不调用私有 API，**Then** 符合 2.5.2 的解释代码边界。
-- **Given** 归档试图携带 `.dylib` / `.so`，**When** 打包或加载，**Then** 拒绝，不把它当业务归档执行。
+#### Scenario: iOS 发行配置不把开发热更当作发行许可
+
+- **WHEN** 验收默认 iOS 发行候选
+- **THEN** 改变应用功能的 Wang 代码在审核包内，远程功能代码加载路径禁用；解释执行或不调用私有 API 本身不证明符合 [Apple 指南 2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements)。
+
+#### Scenario: Android 单独验收解释器和商店交付
+
+- **WHEN** 评估 Google Play 版本的外部解释脚本
+- **THEN** 按 [设备和网络滥用政策](https://support.google.com/googleplay/android-developer/answer/16559646) 核对实际受限桥接与运行内容；不把解释器例外当成下载 dex 或原生库的授权。
 
 ### Requirement: R5-boundaries — 当前不承诺项 [implemented]
 
@@ -96,7 +96,7 @@ iOS 交付 MUST 遵守 App Store 指南 2.5.2：解释代码不得改变应用�
 - 约束：新增移动端能力前 MUST 先补本规格与宿主契约测试。
 
 #### Scenario: R5-boundaries 场景
-- **Given** 用户询问“iOS 能否直接下载 `.wanglib` 运行”，**When** 查看当前交付，**Then** 回答需要宿主嵌入 VM 并按平台规则加载，仓库提供 `mobile/` 桥接源码，但仍需 App 用 NDK/Xcode 打包。
+- **Given** 用户询问“iOS 能否直接下载 `.wanglib` 运行”，**When** 查看当前交付，**Then** 回答默认 iOS 发行把功能代码随应用提交；只有桌面归档校验与桥接源码，未证明 iOS 设备运行或商店审核。
 
 ### Requirement: R7-typed-archive-deployment — Shared deployment and consumer admission
 

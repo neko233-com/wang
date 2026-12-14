@@ -1,0 +1,1 @@
+The default release policy is conservative: Apple 2.5.2 controls feature changes regardless of interpreter choice. Google Play conditions depend on the actual interpreter bridge and behavior. Neither a loader test nor a checksum establishes store acceptance. Current wrappers are source examples, not device validation.

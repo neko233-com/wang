@@ -1,14 +1,9 @@
 # Mobile hot updates
 
-Wang treats Android and iOS hot updates as first-class delivery targets.
-The unit of delivery is a platform-tagged `.wanglib` archive, interpreted by the
-embedded Wang VM. Business code can be replaced wholesale without shipping a new
-native binary.
-
-This path loads interpreted source; it does not replace machine code. An archive
-alone is not an app or a device test. For each host, verify the target, load v1,
-call it, replace with v2 preserving hot state, reject an incompatible update,
-and call v2 again. Record Android and iOS results separately.
+The Wang VM can load platform-tagged interpreted source archives for development
+or an explicitly approved host profile. This is a language and packaging
+capability, not a recommendation to ship downloaded feature code. Mobile
+release defaults and real-device verification are tracked separately.
 
 ```powershell
 wang build-lib . --target android -o build/android/game.wanglib
@@ -48,42 +43,35 @@ ones. `hot var` values survive when their types match.
 
 ## Host integration
 
-Android:
+The checked-in Android Kotlin/JNI and iOS Swift source under [mobile](../mobile/README.md)
+calls the path-based `wang-host` ABI 1 (`wang_host_run` / `wang_host_run_watch`).
+It is not the handle-based [Wang Embed](embedding.md) ABI and does not expose
+arbitrary function calls. The mobile app owns the worker thread, packaging and
+lifecycle. No built device host or SDK consumer is established by this source.
 
-- Build `libwang.so` for `arm64-v8a` and `x86_64` from this repository (the repo does not ship a prebuilt `.so` yet); integrate it as an app-owned native library.
-- Expose a small JNI surface: `load(byte[] archive)`, `unload()`, `call(String
-  function, Object... args)`.
-- Keep the VM on a dedicated thread; never call it from the Android UI thread.
-- Store downloaded archives in app-private storage and verify SHA-256 before
-  loading.
+When mobile tests begin, separately record the exact SDK and device, linked
+host library and ABI, bundled input, call result, rejection behavior and
+shutdown. Archive target validation on Windows is a different result.
 
-iOS:
+## Distribution profiles
 
-- Link a static `libwang.a` built for `arm64` (device) and `arm64-simulator`.
-- Expose an Objective-C/Swift wrapper over the C ABI: `wang_vm_load`,
-  `wang_vm_unload`, `wang_vm_call`.
-- Load archives only from the app bundle or an app-managed container; do not
-  execute downloaded native code.
-
-## Platform compliance
-
-- App Store Review Guidelines 2.5.2 permit interpreted code that does not change
-  the app's primary purpose. Wang `.wanglib` is interpreted business logic; the
-  native shell, assets, and platform APIs remain in the signed binary.
-- Google Play's device and network abuse policy permits dynamically loaded code
-  that runs in a restricted interpreter and does not introduce new platform
-  APIs. Wang does not grant access to Android APIs beyond the host bridge.
-- Every remote archive must be signed or hash-pinned by the host. Wang's loader
-  does not execute native libraries from `.wanglib`.
-- The host must provide a rollback slot: keep the previous archive and restore
-  it when loading or startup validation fails.
+- For iOS App Store release, bundle feature-changing Wang code with the reviewed
+  app and keep development reload out of the default release. Interpreted source
+  and lack of private API access are not exemptions from
+  [App Review Guideline 2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
+- Google Play restricts native executable downloads. Its conditional interpreter
+  treatment does not certify Wang or any application: review the actual indirect
+  Android API bridge and allowed code/content against
+  [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
+- A signature or hash is an integrity check, not store approval. A content-only
+  update should be verified not to introduce behavior via script or executable
+  configuration. Keep archive validation, device runtime and distribution review
+  as separate evidence. Only the first has focused Windows evidence here.
 
 ## Boundaries
 
 - `wang build-lib --target android|ios` tags and validates the archive; the JNI
   and Objective-C host bridges are application code and are not generated yet.
-- iOS cannot download executable code; updates must stay within Apple's
-  interpreted-code rules and the app's declared purpose.
 - BlackEngine's existing Android and iOS player builds have **not** migrated
   to this VM host and do not run with the current toolchain. Migrate the
   consumer to a supported source archive/Embed or native boundary; do not

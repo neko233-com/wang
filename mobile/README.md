@@ -1,8 +1,9 @@
 # Mobile host bridges
 
 These are the source bridges for embedding the Wang runtime in Android and iOS.
-They are intentionally thin: the app owns archive download, SHA-256/signature
-checks, rollback storage, and the dedicated VM thread.
+They expose path-based wang-host ABI 1. The app owns package integrity,
+rollback storage, and the dedicated VM thread. See the
+[distribution profiles](../docs/mobile-hot-update.md#distribution-profiles).
 
 ## Android
 
@@ -38,8 +39,8 @@ If `target\debug\wang.exe` is missing, the script reuses the committed
    `mobile/ios/WangHost-Bridging-Header.h` as the bridging header.
 3. Link `libwang_host.a`; call `WangHost.run` / `WangHost.runWatch` from a
    dedicated queue.
-4. Load archives only from the bundle or an app-managed container; do not
-   download native code.
+4. For the default iOS App Store profile, ship feature-changing Wang code in the
+   reviewed app bundle; do not include development reload in release.
 
 ## Boundary
 
