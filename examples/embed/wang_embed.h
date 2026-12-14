@@ -135,6 +135,16 @@ int32_t wang_embed_hot_reload(WangEngine* engine, const uint8_t* buf, size_t len
 void wang_embed_set_error_cb(WangEngine* engine, WangErrorCb cb, void* user);
 
 /*
+ * Check one installed @WangRecord writer -> reader declaration pair.
+ * Engines must be live in this library and idle; the same engine is allowed.
+ * Pass a sized UTF-8 schema ID (no trailing NUL). No records are read or
+ * migrated. Declaration failures return WANG_ERR_INVALID and report to the
+ * reader. An older ABI v1 library may lack this additive symbol.
+ */
+int32_t wang_embed_record_preflight(const WangEngine* writer, WangEngine* reader,
+                                    const char* schema, size_t schema_len);
+
+/*
  * Portable V1 scalar record, separate from .wanglib and the engine ABI version.
  * Export reads an initialized @WangRecord global. Empty module means entry;
  * otherwise pass the exact checked module path. All names are sized UTF-8.

@@ -42,6 +42,34 @@ pub fn verify_evolution(
 ) -> Result<(), String> {
     let (_, old) = select(previous, id)?;
     let (_, new) = select(next, id)?;
+    verify_schema_evolution(&old, &new)
+}
+
+/// Check one installed writer -> reader pair, not the contents or provenance
+/// of any particular save. Release history alone permits adding required fields;
+/// V1 import cannot supply them from a writer that never emitted those IDs.
+pub fn verify_read_compatibility(
+    writer: &CheckedProject,
+    reader: &CheckedProject,
+    id: &str,
+) -> Result<(), String> {
+    let (_, old) = select(writer, id).map_err(|message| format!("writer: {message}"))?;
+    let (_, new) = select(reader, id).map_err(|message| format!("reader: {message}"))?;
+    verify_schema_evolution(&old, &new)?;
+    // Existing IDs are already type-checked above. Numeric order ensures a
+    // stable first error, including when class/field spellings have changed.
+    for (field_id, field) in &new.fields {
+        if !old.fields.contains_key(field_id) {
+            return Err(format!(
+                "record `{id}`: writer v{} lacks required field id {field_id} (`{}`) for reader v{}",
+                old.version, field.name, new.version
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_schema_evolution(old: &Schema<'_>, new: &Schema<'_>) -> Result<(), String> {
     if new.version < old.version {
         return Err("record schema version downgraded".into());
     }

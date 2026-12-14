@@ -236,6 +236,34 @@ unsafe fn record_name<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, Wan
         .map_err(|_| WangStatus::Invalid)
 }
 
+/// Compare checked record declarations only. The two live engines may be
+/// the same. A declaration error is reported on the reader, not the writer.
+#[no_mangle]
+pub extern "C" fn wang_embed_record_preflight(
+    writer: *const WangEngine,
+    reader: *mut WangEngine,
+    schema: *const c_char,
+    schema_len: usize,
+) -> i32 {
+    if writer.is_null() || reader.is_null() {
+        return WangStatus::Null.as_i32();
+    }
+    let verdict = {
+        // Caller supplies live engines and a sized UTF-8 name. All borrows
+        // are shared here, even if writer and reader designate one engine.
+        let schema = match unsafe { record_name(schema, schema_len) } {
+            Ok(schema) => schema,
+            Err(status) => return status.as_i32(),
+        };
+        unsafe { (&*reader).preflight_record(&*writer, schema) }
+    };
+    match verdict {
+        Ok(()) => WangStatus::Ok.as_i32(),
+        // The error is owned. No engine or name borrow survives the check.
+        Err(message) => unsafe { (&mut *reader).invalid_record(message) }.as_i32(),
+    }
+}
+
 /// Export the record for a marked typed global. Zero-capacity null output
 /// queries the size. A short output buffer receives no payload bytes.
 #[no_mangle]
