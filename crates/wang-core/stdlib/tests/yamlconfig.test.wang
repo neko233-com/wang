@@ -141,3 +141,55 @@ fn number_text_distinguishes_empty_success_from_refusal() {
     refused(yamlconfig.parse_number_text("0", 1, 0), "line_too_long", 1);
     refused(yamlconfig.parse_number_text("\r\n", 1, 0), "document_too_long", 0);
 }
+
+@test
+fn initial_bom_is_not_part_of_an_asset_key() {
+    let raw = "\u{feff}atlas: hero.png\r\nscale: 1.00";
+    let cfg = yamlconfig.parse(raw);
+    exact_text(Json.Get(cfg, "atlas"), "hero.png");
+    Assert(!Json.Has(cfg, "\u{feff}atlas"));
+    AssertEq(Json.Type(Json.Get(cfg, "scale")), "float");
+    let exact = yamlconfig.parse_number_text(raw, raw.Len(), 16);
+    Assert(exact.ok);
+    exact_text(Json.Get(exact.value, "atlas"), "hero.png");
+    Assert(!Json.Has(exact.value, "\u{feff}atlas"));
+    exact_text(Json.Get(exact.value, "scale"), "1.00");
+}
+
+@test
+fn initial_bom_precedes_first_line_syntax() {
+    let cfg = yamlconfig.parse("\u{feff}---\r\nframes:\r\n  - 图集.png\r\n...");
+    exact_text(Json.Get(cfg, "frames[0]"), "图集.png");
+    let list = yamlconfig.parse("\u{feff}- x\n- y");
+    exact_text(Json.Get(list, "[0]"), "x");
+    exact_text(Json.Get(list, "[1]"), "y");
+    Assert(Json.AsBool(yamlconfig.parse("\u{feff}true")));
+    AssertEq(Json.Type(yamlconfig.parse("\u{feff}")), "null");
+    AssertEq(Json.Type(yamlconfig.parse("\u{feff}# only a comment")), "null");
+}
+
+@test
+fn only_the_first_document_scalar_can_be_a_bom() {
+    let cfg = yamlconfig.parse("'\u{feff}atlas': '\u{feff}hero.png'\n\u{feff}next: p\u{feff}q");
+    exact_text(Json.Get(cfg, "\u{feff}atlas"), "\u{feff}hero.png");
+    exact_text(Json.Get(cfg, "\u{feff}next"), "p\u{feff}q");
+    let escaped = yamlconfig.parse("\"\\uFEFFatlas\": hero.png");
+    exact_text(Json.Get(escaped, "\u{feff}atlas"), "hero.png");
+    exact_text(yamlconfig.parse("\"\u{feff}hero\""), "\u{feff}hero");
+    exact_text(yamlconfig.parse("\u{feff}\u{feff}hero"), "\u{feff}hero");
+    exact_text(yamlconfig.parse("\r\n\u{feff}hero"), "\u{feff}hero");
+}
+
+@test
+fn initial_bom_counts_toward_raw_budgets() {
+    let raw = "\u{feff}+1.00";
+    refused(yamlconfig.parse_number_text(raw, 5, 5), "document_too_long", 0);
+    refused(yamlconfig.parse_number_text(raw, 6, 5), "line_too_long", 1);
+    let result = yamlconfig.parse_number_text(raw, 6, 6);
+    Assert(result.ok);
+    exact_text(result.value, "+1.00");
+    refused(yamlconfig.parse_number_text("\u{feff}\r\n123", 6, 2), "line_too_long", 2);
+    let empty = yamlconfig.parse_number_text("\u{feff}", 1, 1);
+    Assert(empty.ok);
+    AssertEq(Json.Type(empty.value), "null");
+}
