@@ -1,0 +1,140 @@
+import fs;
+import io;
+
+// The expected hex strings are independent of all decoding under test.
+fn compare_text(hex: string, base64: string, expected: string) {
+    AssertEq(Crypto.HexEncode(Crypto.HexDecode(hex)), expected);
+    AssertEq(Crypto.HexEncode(Crypto.Base64Decode(base64)), expected);
+    AssertEq(Crypto.HexEncode(Crypto.HexDecodeBytes(hex)), hex);
+}
+
+@test
+fn decoded_empty_and_valid_utf8() {
+    compare_text("", "", "");
+    compare_text("41", "QQ==", "41");
+    compare_text("4100efbbbf", "QQDvu78=", "4100efbbbf");
+    compare_text("efbbbf004165cc81f09f8db5", "77u/AEFlzIHwn421", "efbbbf004165cc81f09f8db5");
+    compare_text("f09f8db5", "8J+NtQ==", "f09f8db5");
+}
+
+@test
+fn hex_trim_is_outside_the_encoding() {
+    let space = "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+    AssertEq(Crypto.HexDecode(space), "");
+    AssertEq(Crypto.HexDecodeBytes(space).Len(), 0);
+    let text = space + "204a4B0020" + space;
+    AssertEq(Crypto.HexDecode(text), " JK\0 ");
+    AssertEq(Crypto.HexEncode(Crypto.HexDecodeBytes(text)), "204a4b0020");
+}
+
+@test
+fn replacement_groups_malformed_utf8_not_raw_bytes() {
+    compare_text("00ffe88cb6f09f8d", "AP/ojLbwn40=", "00efbfbde88cb6efbfbd");
+    compare_text("e228a1", "4iih", "efbfbd28efbfbd");
+    compare_text("f09f4142", "8J9BQg==", "efbfbd4142");
+    compare_text("eda080", "7aCA", "efbfbdefbfbdefbfbd");
+    compare_text("f4908080", "9JCAgA==", "efbfbdefbfbdefbfbdefbfbd");
+    compare_text("c0af", "wK8=", "efbfbdefbfbd");
+    compare_text("e08080", "4ICA", "efbfbdefbfbdefbfbd");
+}
+
+fn refused(result: json, kind: string, path: string) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), kind);
+    Assert(Json.AsString(Json.Get(result, "message")).Len() > 0);
+    AssertEq(Json.AsString(Json.Get(result, "path")), path);
+    Assert(Json.Has(result, "value"));
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+}
+
+@test
+fn file_text_keeps_bom_and_zero_bytes() {
+    let path = fs.create_temp("text-valid");
+    AssertEq(fs.read_text(path), "");
+    let text = "\u{FEFF}\0Ae\u{0301}🍵";
+    fs.write_byte_buf(path, text.AsBytes());
+    AssertEq(fs.read_text(path), text);
+    AssertEq(io.read_all(path), text);
+    AssertEq(fs.read_bytes(path), "efbbbf004165cc81f09f8db5");
+
+    // Internal file reads are not user-visible chunk boundaries.
+    let across = Bytes.New(4095).AsString() + "🍵\0x";
+    fs.write_byte_buf(path, across.AsBytes());
+    AssertEq(fs.read_text(path), across);
+    AssertEq(fs.read_byte_buf(path), across.AsBytes());
+}
+
+@test
+fn same_file_strict_whole_independent_chunks_and_raw_bytes() {
+    let path = fs.create_temp("text-binary");
+    let hex = "00ffe88cb6f09f8d";
+    fs.write_byte_buf(path, Crypto.HexDecodeBytes(hex));
+    refused(fs.read_text_result(path), "IoError", path);
+    AssertEq(fs.read_bytes(path), hex);
+    AssertEq(Crypto.HexEncode(fs.read_byte_buf(path)), hex);
+
+    let r = fs.open_reader(path);
+    let zero = r.read_chunk(0);
+    let bad = r.read_chunk(1);
+    let lead = r.read_chunk(2);
+    let trail = r.read_chunk(1);
+    let tail = r.read_chunk(16);
+    let early = r.is_eof();
+    let empty = r.read_chunk(16);
+    let ended = r.is_eof();
+    let id = r.handle;
+    r.close();
+    refused(Sys.FsReadChunk(id, 1), "InvalidPath", "");
+
+    AssertEq(zero, "\0");
+    AssertEq(bad, "\u{FFFD}");
+    AssertEq(lead, "\u{FFFD}");
+    AssertEq(trail, "\u{FFFD}");
+    AssertEq(tail, "\u{FFFD}");
+    Assert(!early && ended);
+    AssertEq(empty, "");
+
+    let h = io.open(path, "r");
+    let all = io.read(h, 16);
+    let eof = io.read(h, 16);
+    io.close(h);
+    AssertEq(all, "\0\u{FFFD}茶\u{FFFD}");
+    AssertEq(eof, "");
+    AssertEq(fs.read_bytes(path), hex);
+}
+
+// Each malformed spelling is a separate CLI process, never a recoverable call.
+// ASCII selectors keep Windows command-line decoding out of the vectors.
+fn reject_one(name: string) {
+    if (name == "hex-pair") { Io.Println(Crypto.HexDecode("41zz42").Len()); }
+    if (name == "hex-odd") { Io.Println(Crypto.HexDecode("410").Len()); }
+    if (name == "hex-inner") { Io.Println(Crypto.HexDecode("41  42").Len()); }
+    if (name == "hex-bom") { Io.Println(Crypto.HexDecode("\u{FEFF}41\u{FEFF}").Len()); }
+    if (name == "hex-nul") { Io.Println(Crypto.HexDecode("41\0\0AB").Len()); }
+    if (name == "bytes-pair") { Io.Println(Crypto.HexDecodeBytes("gg").Len()); }
+    if (name == "bytes-odd") { Io.Println(Crypto.HexDecodeBytes("A").Len()); }
+    if (name == "bytes-inner") { Io.Println(Crypto.HexDecodeBytes("41\t\t42").Len()); }
+    if (name == "bytes-zwsp") { Io.Println(Crypto.HexDecodeBytes("\u{200B}41\u{200B}").Len()); }
+    if (name == "bytes-nul") { Io.Println(Crypto.HexDecodeBytes("41\0\0AB").Len()); }
+    if (name == "b64-space") { Io.Println(Crypto.Base64Decode(" Zg==").Len()); }
+    if (name == "b64-alt") { Io.Println(Crypto.Base64Decode("_w==").Len()); }
+    if (name == "b64-short") { Io.Println(Crypto.Base64Decode("Zg").Len()); }
+    if (name == "b64-low4") { Io.Println(Crypto.Base64Decode("Zh==").Len()); }
+    if (name == "b64-low2") { Io.Println(Crypto.Base64Decode("Zm9=").Len()); }
+    Panic("unknown or unexpectedly accepted case");
+}
+
+fn main() {
+    let args = Os.Args();
+    if (args.Len() != 0) {
+        AssertEq(args.Len(), 1);
+        reject_one(args[0]);
+        return;
+    }
+    decoded_empty_and_valid_utf8();
+    hex_trim_is_outside_the_encoding();
+    replacement_groups_malformed_utf8_not_raw_bytes();
+    file_text_keeps_bom_and_zero_bytes();
+    same_file_strict_whole_independent_chunks_and_raw_bytes();
+    Io.Println("text byte ingress: ok");
+}

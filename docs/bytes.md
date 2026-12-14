@@ -111,6 +111,16 @@ memview index 3 out of bounds (view length 3)
 
 `byte[]` 与 `string` 不能直接 `+` 拼接；检查期报错，需先显式 `as_string()` / `as_bytes()`。
 
+### 文本解码与原始字节
+
+`Crypto.HexDecode` 和 `Crypto.HexDecodeBytes` 只裁输入首尾的 Unicode White_Space，允许大小写 hex 混写。空输入和全空白都会成功，结果长度为 0；奇数个数字、内部空白或非法数字（即使恰好一对）都会报错。U+FEFF 和 U+200B 不是可裁空白。`Crypto.Base64Decode` 使用标准字母表、规范填充和零尾位，不去空白、不改用 URL 字母表。三者遇到错误编码都不返回部分结果。
+
+- 要文本：`Crypto.HexDecode` 和 `Crypto.Base64Decode` 对**已成功解码**的字节按 UTF-8 转换，非法序列用 U+FFFD 替换。NUL、BOM、组合字符都保留。例如 `Crypto.HexDecode("f09f4142")` 得到一个 U+FFFD 后接 AB。
+- 要原始字节：`Crypto.HexDecodeBytes("f09f4142")` 返回全部 4 字节；标准带填充 Base64 可用 `baseenc.base64(true).decode(text)` 并先检查 `ok`。字节的 `AsString()` 是严格转换，不替换错误字节。
+- 要文件：`fs.read_text_result` 读取整个文件，非法 UTF-8 返回 `IoError`。`io.read` 和 `fs.Reader.read_chunk` 每次按**输入字节数**独立替换，跨块切开一个合法字符也会损失信息。需要逐字节还原时用 `fs.read_byte_buf`，不要把替换后的文本再转回字节。
+
+以 VM 为准。Windows 原生需使用修复后的运行时重建，并通过[同一组对照](../openspec/changes/verify-text-byte-ingress/verification.md)。旧产物不会自动更新。
+
 ## 7. IO 接驳
 
 解释器新增真字节通路（不经 hex）：
