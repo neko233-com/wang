@@ -69,6 +69,11 @@
 /* Admission only: a single Unit wait issued by a certified scoped parent.
  * Consume before decoding selectors, never store in an armed ticket. */
 #define WANG_UNIT_SCOPED_CHILD (1ull << (WANG_UNIT_EXTRA_SHIFT + 3))
+/* A proved break in one bounded, no-writeback Unit range. This is
+ * neither an ordinary selector nor authority to launch a scoped child. */
+#define WANG_UNIT_GUARDED_BREAK (1ull << (WANG_UNIT_EXTRA_SHIFT + 4))
+#define WANG_UNIT_RANGE_EDGES 0x602ull
+#define WANG_UNIT_TRIP_MASK (15ull << (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES))
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
 #define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
 enum { FS_CHILD_READY = 1, FS_CHILD_CANCELLED = 2, FS_CHILD_FAILED = 3 };
@@ -2662,6 +2667,34 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
     return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
 }
 
+static int fs_unit_counted(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
+    if (sites != 3 || edges != WANG_UNIT_RANGE_EDGES ||
+        (targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK)) != WANG_RESUME_UNIT_CHAIN)
+        return 0;
+    unsigned trips = (unsigned)WANG_RESUME_TRIPS(targets);
+    return trips != 0 && trips <= WANG_RESUME_MAX_TRIPS;
+}
+
+/* Entry and self-rearm see the same epoch relation: only a successful
+ * PC2->2 consumes a unit. Check it before linking or claiming a result,
+ * even for the step that is already terminal on every later iteration. */
+static int fs_counted_epoch(FsResume *f) {
+    if (!fs_unit_counted(f->targets, f->sites, f->edges) || !f->admitted ||
+        !f->task || f->task->scope_phase != FS_SCOPE_NONE) return 0;
+    unsigned trips = (unsigned)WANG_RESUME_TRIPS(f->targets);
+    if (f->remaining >= trips) return 0;
+    fs_i64 index = trips - 1u - f->remaining;
+    fs_i64 *spill = f->slots + WANG_RESUME_CAPTURES;
+    fs_i64 mask = spill[WANG_RESUME_SPILLS];
+    if (f->pc == 1) return !index && !mask && !spill[0];
+    if ((fs_u64)spill[1] > 1 || spill[2] != f->slots[3]) return 0;
+    if (f->pc == 2) return mask == 15 && spill[0] == index;
+    if (f->pc != 3 || mask != 14) return 0;
+    /* The natural exit wrote N. A guarded break did not increment. */
+    return (!f->remaining && spill[0] == trips)
+        || ((f->targets & WANG_UNIT_GUARDED_BREAK) && spill[0] == index);
+}
+
 static int fs_unit_graph(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     return (targets == WANG_UNIT_GRAPH_OWNER && sites == 8 && edges == WANG_UNIT_GRAPH_OWNER_EDGES)
         || (targets == WANG_UNIT_GRAPH_LAST && sites == 7 && edges == WANG_UNIT_GRAPH_EDGES)
@@ -2699,6 +2732,8 @@ static int fs_graph_epoch(FsResume *frame) {
  * typed cycle. The latter two return ownership to the caller for discharge
  * OUTSIDE the heap gate. No delivery exists for a refused Unit dependency. */
 static int fs_resume_arm(FsResume *frame, FsResume **ready) {
+    if ((frame->targets & WANG_RESUME_UNIT_FLAG) && frame->edges == WANG_UNIT_RANGE_EDGES &&
+        !fs_counted_epoch(frame)) return fs_task_cancel_requested(frame->task) ? 0 : -1;
     FsTaskRec *target = fs_resume_target(frame);
     int cycle = 0;
     for (FsTaskRec *scope = frame->task; scope != 0; scope = scope->parent) {
@@ -2801,6 +2836,7 @@ static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
             sites == 1 && edges == 0)
         || (targets == WANG_RESUME_CAPTURED_UNIT && sites == 8 && edges == WANG_UNIT_MAXIMUM_EDGES)
         || fs_unit_graph(targets, sites, edges)
+        || fs_unit_counted(targets, sites, edges)
         || (sites == 4 && edges == WANG_UNIT_SELECT_EDGES &&
             (targets == WANG_UNIT_SELECT_OWNER || targets == WANG_UNIT_SELECT_LAST))
         || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
@@ -2835,6 +2871,40 @@ static fs_i64 fs_select_invoke(FsResume *frame, fs_i64 control) {
     return action;
 }
 
+static fs_i64 fs_counted_invoke(FsResume *frame, fs_i64 control) {
+    if (!fs_counted_epoch(frame) || frame->task != fs_cur_task()) return -1;
+    fs_i64 *s = frame->slots;
+    fs_i64 pc = frame->pc;
+    fs_i64 captures[4] = {s[0], s[1], s[2], s[3]};
+    fs_i64 roots[3] = {s[5], s[6], s[7]};
+    fs_i64 action = frame->entry(s, pc, control);
+    /* No callback may redirect a wait or overwrite an initialized root.
+     * On refusal the release arm still owns the original words. */
+    for (unsigned i = 0; i < WANG_RESUME_CAPTURES; ++i) {
+        if (captures[i] != s[i]) {
+            s[i] = captures[i];
+            action = -1;
+        }
+    }
+    if (pc != 1) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (roots[i] != s[5 + i]) {
+                s[5 + i] = roots[i];
+                action = -1;
+            }
+        }
+        fs_i64 *mask = &s[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS];
+        if (!(*mask & 4)) {
+            *mask |= 4; /* held was already initialized */
+            action = -1;
+        }
+    }
+    if (pc == 3) return !action && fs_counted_epoch(frame) ? 0 : -1;
+    /* Zero from an earlier part is only a generated failure/cancel exit.
+     * The dispatcher handles either under the heap gate. */
+    return action ? action : -1;
+}
+
 static fs_i64 fs_resume_invoke(FsResume *frame) {
     FsResumeDelivery delivery = frame->delivery;
     frame->delivery = FS_RESUME_WAITING; /* the worker owns this one-shot ticket */
@@ -2849,6 +2919,7 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
         case FS_RESUME_FAILED: control = FS_UNIT_FAILED; break;
         default: return -1; /* no cycle, Start or replay is a Unit terminal */
         }
+        if (frame->edges == WANG_UNIT_RANGE_EDGES) return fs_counted_invoke(frame, control);
         if (frame->task && (frame->task->scope_phase == FS_SELECT_CHILD ||
             frame->task->scope_phase == FS_SELECT_MARKED)) return fs_select_invoke(frame, control);
         if (frame->targets == WANG_RESUME_UNIT_DRAIN) {
@@ -2934,6 +3005,8 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
             task->i32_staged = 1; /* not observable until fs_task_finish */
         }
     }
+    if ((frame->targets & WANG_RESUME_UNIT_FLAG) && frame->edges == WANG_UNIT_RANGE_EDGES &&
+        (cancelled || task->body_failed)) action = 0; /* no budget or new wait */
     int can_park = (start || launch) ? produced != 0
         : !typed && wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
     int suspended = can_park && !cancelled && !task->body_failed;
@@ -3101,9 +3174,10 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             if (extra != 3 || owner || a1 || a2 || a3) return 0;
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
-        if (sites == 4 || fs_unit_graph(route, sites, (fs_u64)edges)) {
+        int counted = fs_unit_counted(route, sites, (fs_u64)edges);
+        if (sites == 4 || counted || fs_unit_graph(route, sites, (fs_u64)edges)) {
             /* Width four in these variants. Bit 43 would incorrectly
-             * turn the false-arm Task at slot two into an Arc. */
+             * turn the captured Task at slot two into an Arc. */
             if (extra != 2 || owner || !a2 || !a3) return 0;
         } else if (sites == 3) {
             /* Task, Task, Task, Channel or Task, Task, Arc, bool. In the
@@ -3122,6 +3196,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
          * target selectors across every subsequent registration. */
         targets = (fs_i64)route;
         layout = route & ~WANG_RESUME_UNIT_FLAG;
+        if (counted) layout &= ~WANG_UNIT_GUARDED_BREAK;
     }
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, layout, (fs_u64)edges)
@@ -3163,7 +3238,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             return 0; /* ownership has not transferred */
         }
     }
-    if ((sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
+    if (fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges) ||
+        (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
         (sites == 8 && ((fs_u64)targets == WANG_UNIT_GRAPH_OWNER ||
                         (fs_u64)targets == WANG_UNIT_NESTED_OWNER))) {
         /* The checker proves a retained Arc<int> or scoped channel. Reject a registered
