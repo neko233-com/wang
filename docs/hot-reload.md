@@ -168,12 +168,14 @@ Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN`
 
 ### 1.8 并发换装安全 [implemented 于单解释线程模型]（2026-12-08 并发压测实测）
 
-- 新 program 只在语句安全点被取走：当前在途帧（含已接受连接的处理体）跑完旧代码后才落新版本，VM 不存在半切换状态。
-- 调度器 job 在提交时刻快照 `program` Arc：在飞 job 加载自己的快照跑旧代码，提交于换装之后的 job 才跑新版本。
+- watcher 只在 `Vm::run` 的可重启 `main` 根帧语句边界取走候选；嵌套函数仍按旧代完整返回。命名的 `Vm::run_function` 不消费 watcher，正常返回原代结果；嵌入宿主在调用结束后显式 `load`。要让长期服务换装，在可重启的 `main` 循环下调用有限处理体；不会截断从不返回的嵌套函数。
+- 已入队的原生 VM worker 持有提交时的 `CheckedProject`，包括旧模块号、旧代码和其独立解释器状态。新入口派发的任务取新版本；旧 worker 后续再派发的子任务仍从其旧 VM 取快照。
 - 待装载程序存于互斥槽；`load` 同步完成——成功才整体替换工程/全局/函数/结构表，失败整体回滚；装载失败只打 stderr 诊断，不 panic 终止进程。
-- 边界：VM 为单解释线程，没有 OS 线程共享同一 VM；外部并发请求由连接/运行时模型驱动；async 调度器仍属 [planned]。网络句柄等宿主资源不随迁移自动重建，长驻服务把监听句柄放进 `hot var` 跨 `main` 重启保留。
+- 边界：一个 VM 实例仍由单个解释线程拥有；不在 C 宿主中并发调用同一实例。保留式换装的候选初始化阶段禁止 `wang func` 和 `Task.Launch*` 派发，返回 `E_HOT_RELOAD_UNCOMMITTED_TASK`；需把派发挪到成功装载后的入口。冷装载不受此限制。同步外部 I/O、宿主调用或已共享句柄的写入仍不承诺回滚；可挂起任务的热迁移仍不支持。网络句柄等宿主资源不自动重建。
 
-并发压测脚本 `tests\hotswap-concurrent.ps1`：3 个 worker job 持续调用插件业务函数，期间 v1 → v2 换装，再覆盖不兼容包；断言在飞 v1 job 跑完旧快照、新 job 跑 v2、无 panic/无失败 job、hot 计数延续、bad 被拒绝后 v2 继续服务。
+Windows 真 VM 门闩回归：`cargo test -p wang-core --test f4_hot_publication`。发布线程在旧调用中交付候选：旧调用先完整返回，停候 worker 按重排前模块执行，而新入口启动的 worker 按新模块执行。连续 80 次不兼容 admission 拒绝未创建 worker、未改共享旧标记或换装计数，随后成功代可正常派发。
+
+既有并发压测脚本 `tests\hotswap-concurrent.ps1`：3 个 worker job 持续调用插件业务函数，期间 v1 → v2 换装，再覆盖不兼容包；断言在飞 v1 job 跑完旧快照、新 job 跑 v2、无 panic/无失败 job、hot 计数延续、bad 被拒绝后 v2 继续服务。
 
 ### 1.9 常驻服务动态切业务插件实测 [implemented 解释器 VM + AOT 宿主路径]（2026-12-08 端到端实测）
 

@@ -260,12 +260,32 @@ Opted-in hot objects MUST retain values by field ID and drop retired IDs. Only n
 
 本项 MUST 遵守以下行为与支持边界：
 
-- **边界生效**：新 program 只在语句安全点被取走；当前在途帧（含已接受连接的处理体）跑完旧代码后才落新版本，不出现半切换 VM。
-- **任务快照隔离**：调度器提交 job 时捕获 `program` Arc；在飞 job 加载自己的快照跑旧代码，提交于换装之后的 job 才跑新版本。
+- **边界生效**：只有可重启的 `Vm::run` 根入口语句边界取 watcher 候选；嵌套和命名宿主调用返回原代结果，不在半条表达式中切换。详见 R12b。
+- **任务快照隔离**：调度器提交 job 时捕获其 VM 的 `CheckedProject`；原生在飞 job 用旧模块号与旧代码。新入口派发的任务使用新版本；继续在旧工作 VM 内派发的任务共享旧版本，不由时钟决定。
 - **原子装载**：待装载程序存于互斥槽；`Vm::load` 同步完成——成功才整体替换 project/globals/functions/structs，失败整体回滚；装载失败只走 `eprint` 诊断，不 panic 终止进程。
-- 约束：VM 为单解释线程，没有 OS 线程共享同一 VM；外部并发请求由连接/运行时模型驱动；无 async 调度器（planned）。网络句柄等宿主资源不随迁移自动重建，长驻服务把监听句柄放进 `hot var` 以跨 `main` 重启保留。
+- 约束：VM 为单解释线程，没有 OS 线程共享同一 VM。不会跨代迁移可挂起帧或自动重建宿主资源；外部调用程序仍负责在安全时点装载。
 #### Scenario: R12-reload-concurrency 场景
 - **Given** N 个 job 持续调用插件业务函数，**When** 换装 v1 → v2 且随后覆盖一个不兼容包，**Then** 在飞旧 job 完成旧快照、新 job 跑 v2，无 panic/无失败 job，不兼容包被拒绝后 v2 继续服务。证据：`tests/hotswap-concurrent.ps1`、`crates/wang-core/tests/hotswap.rs`。
+
+### Requirement: R12b-hot-publication-boundary — Restartable entry and committed worker admission
+
+A VM MUST consume asynchronous reloads only at a restartable `Vm::run` entry statement with no nested call active. A named host call MUST finish with its originally installed program and leave watcher work pending. A preserving load MUST reject uncommitted worker admission before creating scheduler jobs or task handles.
+
+#### Scenario: An in-flight host request and worker straddle a successful reload
+- **WHEN** the watcher publishes while a nested root request is active and a worker holds the old checked project
+- **THEN** the nested request finishes in the old module, the restartable entry can publish the compatible candidate afterward, and the old worker retains the original checked module mapping
+- **AND** a job started by the new entry captures the new program
+
+#### Scenario: A named host call gets a watcher publication
+- **WHEN** a host is executing a named function and the watcher offers a compatible program
+- **THEN** the host receives the old call's result, not reload control flow, and the candidate remains pending for a restartable entry
+
+#### Scenario: A provisional initializer launches a worker
+- **WHEN** an initializer attempts to submit any Wang task or detached statement during a preserving replacement
+- **THEN** the load MUST return `E_HOT_RELOAD_UNCOMMITTED_TASK` before admission and leave the old project and live state installed
+- **AND** a later successful committed entry can start work normally
+
+The guard does not roll back arbitrary synchronous external side effects or switch resumable frames between programs.
 
 ### Requirement: R13-service-drill — 常驻服务动态切业务插件实测 [implemented 于解释器 VM + AOT 宿主路径]（2026-12-08 端到端实测）
 

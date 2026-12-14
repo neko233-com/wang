@@ -38,6 +38,7 @@ pub struct RuntimeError {
     pub trace: Vec<TraceFrame>,
     pub reload: bool,
     pub(crate) captured_task_panic: bool,
+    diagnostic_code: Option<&'static str>,
 }
 
 impl RuntimeError {
@@ -49,6 +50,7 @@ impl RuntimeError {
             trace: Vec::new(),
             reload: false,
             captured_task_panic: false,
+            diagnostic_code: None,
         }
     }
 
@@ -60,16 +62,21 @@ impl RuntimeError {
             trace: Vec::new(),
             reload: true,
             captured_task_panic: false,
+            diagnostic_code: None,
         }
     }
 
     pub fn diagnostic(&self, project: &CheckedProject) -> Diagnostic {
         let file = project.modules.get(self.module).map(|m| m.source.clone());
         let message = format!("runtime error: {}", self.message);
-        let mut diag = if self.captured_task_panic {
-            Diagnostic::error_code(file, self.span, "E_TASK_PANIC", message)
+        let code = if self.captured_task_panic {
+            Some("E_TASK_PANIC")
         } else {
-            Diagnostic::error(file, self.span, message)
+            self.diagnostic_code
+        };
+        let mut diag = match code {
+            Some(code) => Diagnostic::error_code(file, self.span, code, message),
+            None => Diagnostic::error(file, self.span, message),
         };
         for frame in &self.trace {
             if let Some(m) = project.modules.get(frame.module) {
@@ -206,6 +213,14 @@ fn referenced_modules(project: &CheckedProject) -> Vec<String> {
     modules
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationPhase {
+    Idle,
+    RestartableMain,
+    ColdInitialization,
+    HotInitialization,
+}
+
 pub struct Vm<H: Host> {
     project: Option<Arc<CheckedProject>>,
     host: H,
@@ -218,7 +233,7 @@ pub struct Vm<H: Host> {
     analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
-    initializing: bool,
+    publication_phase: PublicationPhase,
     cancel_flag: Option<Arc<TaskCancellation>>,
     current_task: Option<i64>,
     fallible_task: bool,
@@ -262,7 +277,7 @@ impl<H: Host> Vm<H> {
             analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
-            initializing: false,
+            publication_phase: PublicationPhase::Idle,
             cancel_flag: None,
             current_task: None,
             fallible_task: false,
@@ -491,8 +506,9 @@ impl<H: Host> Vm<H> {
     }
 
     /// A handle shared with a file watcher. The watcher publishes a newly
-    /// checked program; the VM swaps it in at the next statement boundary and
-    /// restarts `main`, preserving only `hot var` globals.
+    /// checked program; only the restartable `Vm::run` entry may consume it at
+    /// its own statement boundary. Nested and named host calls finish on their
+    /// installed project. A successful swap restarts `main`.
     pub fn reload_slot(&self) -> Arc<Mutex<Option<Arc<CheckedProject>>>> {
         self.reload_slot.clone()
     }
@@ -507,15 +523,29 @@ impl<H: Host> Vm<H> {
     }
 
     fn take_pending_reload(&mut self) -> Option<Arc<CheckedProject>> {
-        // A global initializer may itself execute statements. Do not consume
-        // a second generation while the first one can still roll back.
-        if self.initializing {
+        // The restart sentinel belongs only to `run_inner`. Replacing the
+        // project from a nested or hosted call would abort an in-flight
+        // request and could feed its checked operands to another generation.
+        if self.publication_phase != PublicationPhase::RestartableMain || self.call_depth != 1 {
             return None;
         }
         self.reload_slot
             .lock()
             .ok()
             .and_then(|mut slot| slot.take())
+    }
+
+    fn require_committed_job_admission(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
+        if self.publication_phase == PublicationPhase::HotInitialization {
+            let mut error = RuntimeError::new(
+                module,
+                span,
+                "cannot start Wang work in an uncommitted hot initializer; launch it after the replacement is installed",
+            );
+            error.diagnostic_code = Some("E_HOT_RELOAD_UNCOMMITTED_TASK");
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn project(&self) -> Option<&Arc<CheckedProject>> {
@@ -620,7 +650,12 @@ impl<H: Host> Vm<H> {
         let old_rng = self.rng_state;
         #[cfg(target_arch = "wasm32")]
         let old_coroutines = std::mem::take(&mut self.coroutines);
-        self.initializing = true;
+        let previous_phase = self.publication_phase;
+        self.publication_phase = if preserve_hot && old_project.is_some() {
+            PublicationPhase::HotInitialization
+        } else {
+            PublicationPhase::ColdInitialization
+        };
 
         for global in project.globals_in_initialization_order() {
             if preserved_keys.contains(&global.key) {
@@ -645,14 +680,14 @@ impl<H: Host> Vm<H> {
                     self.project = old_project;
                     self.globals = old_globals;
                     self.rng_state = old_rng;
-                    self.initializing = false;
+                    self.publication_phase = previous_phase;
                     #[cfg(target_arch = "wasm32")]
                     { self.coroutines = old_coroutines; }
                     return Err(vec![diag]);
                 }
             }
         }
-        self.initializing = false;
+        self.publication_phase = previous_phase;
         self.reload_count += u64::from(old_project.is_some());
         for name in dropped {
             eprintln!("[wang] hot-swap: dropped field {}", name);
@@ -733,7 +768,11 @@ impl<H: Host> Vm<H> {
                 )]);
             };
             let (module, name) = (f.module, f.name.clone());
-            match self.call_function(module, &name, args, Span::default()) {
+            let previous_phase = self.publication_phase;
+            self.publication_phase = PublicationPhase::RestartableMain;
+            let outcome = self.call_function(module, &name, args, Span::default());
+            self.publication_phase = previous_phase;
+            match outcome {
                 Ok(Value::Int(code)) => {
                     self.join_coroutines();
                     return Ok(code as i32);
@@ -1166,6 +1205,7 @@ impl<H: Host> Vm<H> {
         call: &Expr,
         span: Span,
     ) -> Result<(), RuntimeError> {
+        self.require_committed_job_admission(module, span)?;
         let resolution = self.resolution(call.id);
         let plan = Call::lower(call, &resolution).ok_or_else(|| {
             RuntimeError::new(module, span, "`wang func` expects a checked function call")
@@ -1230,6 +1270,7 @@ impl<H: Host> Vm<H> {
         args: impl ExactSizeIterator<Item = Value>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        self.require_committed_job_admission(module, span)?;
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (function, args);
@@ -1292,6 +1333,7 @@ impl<H: Host> Vm<H> {
         fallible: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        self.require_committed_job_admission(module, span)?;
         let Value::Fn(target) = function else {
             return Err(RuntimeError::new(
                 module,
