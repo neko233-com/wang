@@ -49,15 +49,7 @@ impl AotCompiler<'_> {
             .async_scheduled_for(key)
             .filter(|s| s.parent_key() == key && s.matches(self.program))
             .ok_or("missing scheduled parent")?;
-        let thunk = self.resume_thunk(s.child_key())?;
-        let thunk = self.module.declare_func_in_func(thunk, b.func);
-        let entry = b
-            .ins()
-            .func_addr(self.module.target_config().pointer_type(), thunk);
-        // Same private generated-code identity slot as seeded selection;
-        // this parent has no seed or transport channel.
-        b.ins().store(MemFlagsData::trusted(), entry, ctx, 11 * 8);
-        Ok(())
+        self.bind_scope_child_entry(b, s.child_key(), ctx)
     }
 
     pub(super) fn emit_scheduled_call(

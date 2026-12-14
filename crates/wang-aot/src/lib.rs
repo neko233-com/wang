@@ -1604,7 +1604,9 @@ impl<'a> AotCompiler<'a> {
             self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
-            if self.program.async_scope_parent(&f.key).is_some() {
+            if self.program.async_scope_parent(&f.key).is_some()
+                || typed_local_deadline::is_scoped(self.program, &f.key)
+            {
                 self.emit_scope_body(builder, state, f, body)?;
             } else {
                 self.compile_block(builder, state, body)?;
@@ -2276,7 +2278,8 @@ impl<'a> AotCompiler<'a> {
         let timer = typed_timer::consume_start(self.program, state, key, captures, scoped, targets)?;
         let local = typed_local_deadline::consume(self.program, state, key, scoped, targets)?;
         if typed_unit::conditional(self.program, key)
-            && ((!scheduled && scoped != self.program.async_select_scope_for(key).is_some())
+            && ((!scheduled && scoped != (self.program.async_select_scope_for(key).is_some()
+                || typed_local_deadline::is_scoped(self.program, key)))
                 || worker.key != key || captures.iter().zip(&worker.params).any(|(arg, (_, ty))|
                 !matches!(arg.kind, ExprKind::Ident(_)) || self.program.types.get(arg.id as usize) != Some(ty)))
         {
@@ -2503,7 +2506,9 @@ impl<'a> AotCompiler<'a> {
             } else {
                 self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
                 permit.write_descriptor(builder, ctx, token);
-                if permit.is_scheduled() {
+                if permit.is_local_deadline() {
+                    self.bind_deadline_report(builder, state, key, ctx, &values)?;
+                } else if permit.is_scheduled() {
                     self.bind_scheduled_entry(builder, key, ctx)?;
                 } else if permit.is_selection() {
                     self.bind_select_seed(builder, state, key, ctx)?;
@@ -3670,6 +3675,11 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(scope) = self.program.async_local_deadline_site(call_expr.id)
+            .and_then(|d| d.scope()).filter(|s| s.launch() == call_expr.id || s.receive() == call_expr.id)
+        {
+            return self.emit_deadline_owner_call(builder, state, call_expr, plan, scope);
+        }
         if let Some(proof) = self.program.async_scheduled_site(call_expr.id) {
             return self.emit_scheduled_call(builder, state, call_expr, plan, proof);
         }

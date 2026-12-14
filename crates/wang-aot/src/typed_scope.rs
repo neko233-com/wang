@@ -18,10 +18,13 @@ const ANCESTOR_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (4 << 6);
 const SELECT_ROLES: i64 = (1 << 13) | 1 | (3 << 3);
 // No channel, token or retained owner; four borrowed Task arguments.
 const SCHEDULED_ROLES: i64 = 1 << 13;
+// [delay, shared Arc, effects, report]; the root service is not a capture.
+const LOCAL_DEADLINE_ROLES: i64 = (1 << 13) | 1 | (4 << 3) | (3 << 6) | (2 << 9);
 pub(super) const SIBLING_ENTRY: i32 = 9 * 8;
 
 pub(super) fn private_graph_member(project: &CheckedProject, key: &str) -> bool {
-    project.async_scheduled_for(key).is_some()
+    typed_local_deadline::is_scoped(project, key)
+        || project.async_scheduled_for(key).is_some()
         || project.async_drain_for(key).is_some()
         || project.async_failure_for(key).is_some()
         || project.async_ancestor_for(key).is_some()
@@ -73,6 +76,32 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(d) = project.async_local_deadline_site(source.id) {
+            let s = d.scope().ok_or("local activation has no scope")?;
+            let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _, _]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid deadline owner launch".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing deadline owner reference".into());
+            };
+            if !TYPED_ASYNC_ENABLED
+                || s.launch() != source.id
+                || s.worker_ref() != reference.id
+                || format!("m{module}::{name}") != s.parent_key()
+                || !d.matches(project)
+            {
+                return Err("invalid deadline owner proof".into());
+            }
+            return Ok(Self {
+                site: source.id,
+                reference: reference.id,
+                token: None,
+                roles: LOCAL_DEADLINE_ROLES,
+            });
+        }
         if let Some(s) = project.async_scheduled_site(source.id) {
             let (CallTarget::Builtin("Task.Launch"), [reference, _, _, _, _]) =
                 (plan.target, plan.arguments())
@@ -251,6 +280,10 @@ impl Launch {
         self.roles == 0
     }
 
+    pub(super) fn is_local_deadline(&self) -> bool {
+        self.roles == LOCAL_DEADLINE_ROLES
+    }
+
     pub(super) fn is_scheduled(&self) -> bool {
         self.roles == SCHEDULED_ROLES
     }
@@ -290,6 +323,23 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(d) = project
+        .async_local_deadline_for(key)
+        .filter(|d| d.scope().is_some())
+    {
+        let s = d.scope().ok_or("missing deadline scope")?;
+        return permit
+            .is_some_and(|p| {
+                key == s.parent_key()
+                    && p.is_local_deadline()
+                    && !p.tokenized()
+                    && p.site == s.launch()
+                    && p.reference == s.worker_ref()
+                    && d.matches(project)
+            })
+            .then_some(())
+            .ok_or_else(|| "unauthorized deadline owner entry".into());
+    }
     if let Some(s) = project.async_scheduled_for(key) {
         return permit
             .is_some_and(|p| {
@@ -394,6 +444,12 @@ pub(super) fn child_marker(
         return Ok(targets | CHILD);
     }
     let expected = match plan.slots.as_slice() {
+        [ResumeSlot::Scalar, RetainedArc, Channel]
+            if plan.deadline_start.is_some()
+                && plan.packed_targets() == wang_core::ir::RESUME_PRODUCED_DEADLINE =>
+        {
+            wang_core::ir::RESUME_PRODUCED_DEADLINE
+        }
         [Task, Channel] => 0x10000,
         [Task, RetainedArc, Channel] => 0x10000 | (1 << 41),
         [Task, Task, Channel] => 0x30000 | (1 << 41),
@@ -414,6 +470,23 @@ pub(super) fn child_marker(
 }
 
 impl AotCompiler<'_> {
+    pub(super) fn bind_scope_child_entry(
+        &mut self,
+        b: &mut FunctionBuilder,
+        key: &str,
+        ctx: Value,
+    ) -> Result<(), String> {
+        let thunk = self.resume_thunk(key)?;
+        let thunk = self.module.declare_func_in_func(thunk, b.func);
+        let entry = b
+            .ins()
+            .func_addr(self.module.target_config().pointer_type(), thunk);
+        // Same private generated-code identity slot as seeded selection;
+        // neither the scheduled nor local deadline parent uses a seed.
+        b.ins().store(MemFlagsData::trusted(), entry, ctx, 11 * 8);
+        Ok(())
+    }
+
     pub(super) fn require_handoff_value(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -456,13 +529,31 @@ impl AotCompiler<'_> {
         worker: &FnDef,
         body: &Body,
     ) -> Result<(), String> {
-        let scope = self
-            .program
-            .async_scope_parent(&worker.key)
-            .ok_or("missing scoped parent")?;
-        let (send, receiver, start, operand) = scope
-            .handoff(body)
-            .ok_or("missing certified scoped handoff")?;
+        let (receiver, start, inline, child_key) = if let Some(scope) =
+            self.program.async_scope_parent(&worker.key)
+        {
+            let (send, receiver, start, operand) = scope
+                .handoff(body)
+                .ok_or("missing certified scoped handoff")?;
+            let inline = operand.id == start.id;
+            if !scope.matches(self.program)
+                || !scope.matches_delivery(send.id, receiver.id, start.id, operand.id)
+                || inline != scope.owner_slot().is_none()
+                || !self
+                    .program
+                    .async_scope_for_start(start.id)
+                    .is_some_and(|proof| {
+                        proof.parent_key() == worker.key && proof.child_key() == scope.child_key()
+                    })
+            {
+                return Err("invalid checked scope handoff".into());
+            }
+            (receiver, start, inline, scope.child_key())
+        } else {
+            let (receiver, start, child) =
+                typed_local_deadline::handoff(self.program, state, worker, body)?;
+            (receiver, start, false, child)
+        };
         let call = self.call_plan(start)?;
         let CallTarget::Function {
             module,
@@ -473,14 +564,7 @@ impl AotCompiler<'_> {
             return Err("scoped child must be a direct function".into());
         };
         let key = format!("m{module}::{name}");
-        if !scope.matches(self.program)
-            || !scope.matches_delivery(send.id, receiver.id, start.id, operand.id)
-            || (operand.id == start.id) != scope.owner_slot().is_none()
-            || scope.child_key() != key
-            || !self
-                .program
-                .async_scope_for_start(start.id)
-                .is_some_and(|proof| proof.parent_key() == worker.key && proof.child_key() == key)
+        if child_key != key
             || !self
                 .program
                 .async_start(start.id)
@@ -492,7 +576,7 @@ impl AotCompiler<'_> {
         // Inline Send evaluates its receiver first. A bound child starts
         // before the next statement and the local observation is moved once.
         self.emit_cancel_check(builder, state)?;
-        let first = if operand.id == start.id {
+        let first = if inline {
             Some(self.expr(builder, state, receiver)?)
         } else {
             None

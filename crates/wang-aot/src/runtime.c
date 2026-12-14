@@ -2231,6 +2231,8 @@ typedef struct FsScopeContext {
 /* Plain Task parent: no transport, owner or token. The exact four
  * existing Task identities and the local entry are the entire permit. */
 #define FS_SCHEDULED_ROLES FS_SCOPE_DRAIN
+/* [delay, shared, effects, report]. No Task argument, token or seed. */
+#define FS_LOCAL_DEADLINE_ROLES (FS_SCOPE_DRAIN | 1ll | (4ll << 3) | (3ll << 6) | (2ll << 9))
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     if (n == FS_SCOPE_TAG) {
@@ -2261,7 +2263,7 @@ enum { FS_SCOPE_NONE, FS_SCOPE_OPEN, FS_SCOPE_BOUND, FS_SCOPE_SENT,
        FS_DRAIN_WAIT, FS_DRAIN_BOUND, FS_DRAIN_SENT, FS_DRAIN_LEAF,
        FS_PAIR_NEXT, FS_PAIR_BOUND, FS_PAIR_SIBLING, FS_PAIR_TARGET, FS_BRANCH_WAIT, FS_BRANCH_BOUND,
        FS_SELF_ACCEPTED, FS_ANCESTOR_CHILD, FS_SEED_TAKEN, FS_SELECT_PUBLISHED,
-       FS_SELECT_CHILD, FS_SELECT_MARKED };
+       FS_SELECT_CHILD, FS_SELECT_MARKED, FS_LOCAL_DEADLINE_CHILD };
 
 enum { FS_ROLE_TARGET = 0, FS_ROLE_HANDOFF = 3, FS_ROLE_EFFECTS = 6, FS_ROLE_OWNER = 9 };
 
@@ -2375,7 +2377,8 @@ static fs_i64 fs_scope_publish(FsChan *ch, fs_i64 child) {
     FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
     int pair = ctx->roles == FS_PAIR_ROLES;
     if (!child || child != ctx->child || fs_chan(fs_scope_role(ctx, FS_ROLE_HANDOFF)) != ch ||
-        (pair && fs_task_should_stop()) || !fs_channel_offer(ch, child)) return 0;
+        ((pair || ctx->roles == FS_LOCAL_DEADLINE_ROLES) && fs_task_should_stop()) ||
+        !fs_channel_offer(ch, child)) return 0;
     /* Commit is irreversible even if the receiver consumes immediately.
      * Never use queue length to choose the next publication. */
     if (pair) ctx->child = 0;
@@ -2438,9 +2441,45 @@ static FsChan *fs_select_reserve(FsScopeContext *ctx) {
     return pipe;
 }
 
+static FsChan *fs_reserve_handoff(fs_i64 handoff, int pair, int drain) {
+    /* The checker proves a fresh private Channel<Task> or announcement.
+     * Do not reserve a closed, full, aliased or previously used handoff. */
+    FsChan *ch = fs_chan(handoff);
+    EnterCriticalSection((fs_ptr)ch->cs);
+    int available = ch->cap == (pair ? 2 : 1) && !ch->len && !ch->closed && !ch->private_handoff;
+    if (available) ch->private_handoff = drain ? FS_PRIVATE_ANNOUNCEMENT : FS_PRIVATE_OBSERVER;
+    LeaveCriticalSection((fs_ptr)ch->cs);
+    return available ? ch : 0;
+}
+
+/* The checked caller owns the empty channels until dispatch. Do not
+ * dereference a substituted Task as a channel, or acquire channel locks
+ * while holding the task registry gate. */
+static FsChan *fs_local_deadline_reserve(const FsScopeContext *ctx) {
+    /* The certified 60 s duration is a value, never the service handle. */
+    if (ctx->token || ctx->sibling_entry || ctx->seed || !ctx->seeded_entry ||
+        ctx->args[0] != 60000) return 0;
+    for (int i = 1; i < 4; ++i) {
+        if (!ctx->args[i]) return 0;
+        for (int j = 0; j < i; ++j) if (ctx->args[i] == ctx->args[j]) return 0;
+    }
+    fs_heap_enter();
+    for (FsTaskRec *t = fs_task_registry; t; t = t->registry_next) {
+        fs_i64 handle = (fs_i64)(fs_size_t)t;
+        if (handle == ctx->args[1] || handle == ctx->args[2] || handle == ctx->args[3]) {
+            fs_heap_leave();
+            return 0;
+        }
+    }
+    fs_heap_leave();
+    if (!fs_pair_fresh_gate(ctx->args[2])) return 0;
+    return fs_reserve_handoff(ctx->args[3], 0, 0);
+}
+
 static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     if (!ctx || ctx->tag != FS_SCOPE_TAG || ctx->child || ctx->release_only) return 0;
     if (ctx->roles == FS_SELECT_ROLES) return fs_select_reserve(ctx);
+    if (ctx->roles == FS_LOCAL_DEADLINE_ROLES) return fs_local_deadline_reserve(ctx);
     if (ctx->seed || ctx->seeded_entry) return 0;
     int drain = ctx->roles == FS_DRAIN_ROLES;
     int pair = ctx->roles == FS_PAIR_ROLES;
@@ -2485,14 +2524,7 @@ static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     fs_heap_leave();
     if (!known || (pair && !fs_pair_fresh_gate(ctx->args[2]))) return 0;
     if (ancestor && (!fs_pair_fresh_gate(ctx->args[1]) || !fs_pair_fresh_gate(effects))) return 0;
-    /* The checker proves a fresh private Channel<Task> or announcement.
-     * Do not reserve a closed, full, aliased or previously used handoff. */
-    FsChan *ch = fs_chan(handoff);
-    EnterCriticalSection((fs_ptr)ch->cs);
-    int available = ch->cap == (pair ? 2 : 1) && !ch->len && !ch->closed && !ch->private_handoff;
-    if (available) ch->private_handoff = drain ? FS_PRIVATE_ANNOUNCEMENT : FS_PRIVATE_OBSERVER;
-    LeaveCriticalSection((fs_ptr)ch->cs);
-    return available ? ch : 0;
+    return fs_reserve_handoff(handoff, pair, drain);
 }
 
 static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 tok, int mode) {
@@ -3004,11 +3036,12 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
             /* No Start projected as a terminal, or bool interpreted as
              * Unit. The actual child slot is installed only after PC0. */
             if (frame->sites != 1 || frame->edges || !frame->task || !frame->entry ||
-                !frame->admitted || frame->task != fs_cur_task() || frame->task->parent ||
+                !frame->admitted || frame->task != fs_cur_task() ||
+                frame->task->scope_phase != (frame->task->parent ? FS_LOCAL_DEADLINE_CHILD : FS_SCOPE_NONE) ||
                 frame->observed_i32 || frame->slots[WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS]) return -1;
             if (frame->pc == 0) {
                 if (delivery != FS_RESUME_START || frame->slots[WANG_RESUME_DEADLINE_SLOT]) return -1;
-                /* The proved duration is delay + 0. Keep signed bits, not
+                /* The proved duration is delay or delay + 0. Keep signed bits, not
                  * a raw handle, and reject any other production action. */
                 fs_i64 expected = (fs_i64)(fs_u32)frame->slots[0] + 1;
                 fs_i64 action = frame->entry(frame->slots, 0, 0);
@@ -3197,6 +3230,23 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
  * before capacity admission: a Failed handle is still a registered child.
  * None of these transitions authorize an unrelated task or a later PC. */
 static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int leaf) {
+    if (frame->targets == WANG_RESUME_UNIT_DEADLINE) {
+        if (!scoped) return !parent;
+        if (!parent || parent != fs_cur_task() || parent->scope_phase != FS_SCOPE_OPEN ||
+            parent->detached || parent->tok || parent->parent || parent->body_finished ||
+            !parent->thread || parent->children || !parent->ctx || fs_task_cancel_requested(parent)) return 0;
+        FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
+        if (ctx->tag != FS_SCOPE_TAG || ctx->roles != FS_LOCAL_DEADLINE_ROLES ||
+            ctx->seeded_entry != (fs_i64)(fs_size_t)frame->entry || ctx->child ||
+            ctx->release_only || ctx->token || ctx->seed || ctx->sibling_entry) return 0;
+        for (int i = 0; i < 3; ++i) if (frame->slots[i] != ctx->args[i]) return 0;
+        /* The parent's context may retire before PC0. Retain only the
+         * linked task edge and its authenticated activation phase. */
+        frame->task->scope_phase = FS_LOCAL_DEADLINE_CHILD;
+        ctx->child = (fs_i64)(fs_size_t)frame->task;
+        parent->scope_phase = FS_SCOPE_BOUND;
+        return 1;
+    }
     if (frame->targets == WANG_UNIT_PARITY) return !scoped && !parent;
     if (frame->targets == WANG_UNIT_SCHEDULED) {
         if (!scoped) return !parent;
@@ -3229,6 +3279,7 @@ static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int lea
     if (!parent->ctx || (parent->scope_phase != FS_SCOPE_OPEN &&
         parent->scope_phase != FS_SEED_TAKEN && parent->scope_phase != FS_SELF_ACCEPTED)) return 0;
     FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
+    if (ctx->roles == FS_LOCAL_DEADLINE_ROLES) return 0;
     if (ctx->roles == FS_SELECT_ROLES) {
         if (parent->scope_phase != FS_SEED_TAKEN || frame->sites != 4 ||
             (fs_i64)(fs_size_t)frame->entry != ctx->seeded_entry ||
@@ -3281,13 +3332,16 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     int typed = (fs_u64)targets == WANG_RESUME_PRODUCED_I32;
     if (typed && (!entry || a2 || a3 || a0 < -2147483648ll || a0 > 2147483647ll)) return 0;
-    int local = (fs_u64)targets == WANG_RESUME_UNIT_DEADLINE;
-    /* The duration may be zero. Only two live, distinct non-Task
-     * captures accompany it, with no scope or selector metadata. */
-    if (local && (!entry || a0 != (fs_i32)a0 || !a1 || !a2 || a1 == a2 || a3)) return 0;
-    int starts = fs_produces_deadline((fs_u64)targets) || typed;
     fs_u64 layout = (fs_u64)targets;
     int scoped = (layout & WANG_UNIT_SCOPED_CHILD) != 0;
+    if (layout == (WANG_RESUME_UNIT_DEADLINE | WANG_UNIT_SCOPED_CHILD)) {
+        /* Keep the owner requirement for fs_scope_bind, not in the frame. */
+        layout = WANG_RESUME_UNIT_DEADLINE;
+        targets = (fs_i64)layout;
+    }
+    int local = layout == WANG_RESUME_UNIT_DEADLINE;
+    if (local && (!entry || a0 != (fs_i32)a0 || !a1 || !a2 || a1 == a2 || a3)) return 0;
+    int starts = fs_produces_deadline(layout) || typed;
     int leaf = 0;
     /* Test before removing the scope bit. A nested leaf cannot become
      * an external wait just by carrying the same one-slot selector. */
@@ -3301,7 +3355,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         layout &= ~WANG_UNIT_SCOPED_CHILD;
         if (layout != (WANG_UNIT_SELECT_OWNER | (2ull << WANG_UNIT_EXTRA_SHIFT)) ||
             (fs_u64)edges != WANG_UNIT_SELECT_EDGES || !a1 || !a2 || !a3) return 0;
-    } else if (scoped) {
+    } else if (scoped && !local) {
         if (sites != 1 || edges != 0 || a3) return 0;
         layout &= ~WANG_UNIT_SCOPED_CHILD;
         leaf = layout == (WANG_RESUME_CAPTURED_UNIT | WANG_UNIT_EXTRA_MASK);
@@ -3386,7 +3440,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
 
     fs_heap_enter();
     if (local) {
-        int valid = !fs_cur_task();
+        int valid = scoped == (fs_cur_task() != 0);
         for (FsTaskRec *known = fs_task_registry; valid && known; known = known->registry_next) {
             fs_i64 handle = (fs_i64)(fs_size_t)known;
             if (handle == a1 || handle == a2) valid = 0;
@@ -3585,7 +3639,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     int dependency = t->scope_phase == FS_PAIR_TARGET;
     FsScopeContext *scope = t->scope_phase == FS_SCOPE_OPEN ? (FsScopeContext *)t->ctx : 0;
     int scheduled = scope && scope->roles == FS_SCHEDULED_ROLES;
-    if (scheduled && tls && fs_cur_task() != t) tls = 0;
+    if ((scheduled || (scope && scope->roles == FS_LOCAL_DEADLINE_ROLES)) && tls && fs_cur_task() != t) tls = 0;
     if ((!scope && !sibling && !dependency) || tls) t->entry(t->ctx);
     else if (dependency) wang_channel_close(((FsScopeContext *)t->ctx)->args[0]);
     else if (scope && fs_scope_role(scope, FS_ROLE_OWNER)) {
