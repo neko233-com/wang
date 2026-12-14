@@ -6,18 +6,22 @@
 #define WANG_FS_CASE_V1 1
 #define WANG_FS_CASE_LINKED_V2 1
 #define WANG_TEST_CASE_EVENTS 1
+#define WANG_TEST_FRAME_CASE_EVENTS 1
+#define wang_case_resume_deadline_v2 actual_frame
 #define WANG_PRIVATE_TIMER_PROBE 1
 #define wang_case_begin_v2 actual_begin
 #define wang_case_run_v2 actual_run
 #define wang_case_after_ms_v2 actual_after_ms
 #include "../../src/runtime.c"
 #undef wang_case_after_ms_v2
+#undef wang_case_resume_deadline_v2
 #undef wang_case_run_v2
 #undef wang_case_begin_v2
 
 static FsTaskRec *root_timer, *worker_timer, *worker, *external_timer;
 static fs_u64 external_due;
-static int opened, failed, drained;
+static int opened, failed, drained, releases;
+static FsTaskRec *released_worker;
 
 static void check(int ok, unsigned code) {
     if (!ok) ExitProcess(code);
@@ -64,14 +68,15 @@ static void start_external(void) {
 }
 
 fs_i32 wang_case_begin_v2(fs_i64 ordinal) {
-    check(ordinal == opened && opened < 4, 107);
-    if (ordinal == 2) start_external();
+    check(ordinal == opened && opened < 8, 107);
+    if (ordinal == 2 || ordinal == 6) start_external();
     fs_i32 status = actual_begin(ordinal);
     fs_heap_enter();
     check(!status && fs_case_root_locked() && fs_case.epoch == (fs_u64)ordinal + 1 &&
           fs_case_empty_locked() && !fs_case.failed, 108);
     ++opened;
-    root_timer = worker_timer = worker = 0;
+    root_timer = worker_timer = worker = released_worker = 0;
+    releases = 0;
     fs_heap_leave();
     return status;
 }
@@ -109,7 +114,67 @@ fs_i64 wang_case_after_ms_v2(fs_i64 delay, fs_i64 from_worker) {
     return handle;
 }
 
+/* No callback replacement: the compiler-supplied thunk is handed directly
+ * to the actual scheduler. Completion may beat the caller's return. */
+fs_i64 wang_case_resume_deadline_v2(fs_i64 entry, fs_i64 ms) {
+    fs_heap_enter();
+    check(fs_case_root_locked() && fs_case_open_locked() && opened >= 5 && opened <= 7 &&
+          entry && ms == (opened == 5 ? 0 : opened == 6 ? 60001 : 60000), 130);
+    fs_heap_leave();
+    fs_i64 receipt = actual_frame(entry, ms);
+    fs_heap_enter();
+    check(receipt && !worker && !root_timer, 131);
+    worker = (FsTaskRec *)(fs_size_t)receipt;
+    check(!worker->case_is_child && (!released_worker || worker == released_worker), 132);
+    fs_heap_leave();
+    return receipt;
+}
+
+static void fs_case_frame_released(FsTaskRec *t, FsTaskRec *target, fs_i64 pc) {
+    fs_heap_enter();
+    check(opened >= 5 && opened <= 7 && !releases++ && pc == 1 &&
+          (!worker || t == worker) && !released_worker && !worker_timer &&
+          !t->thread && !t->case_frame && !t->case_target && !t->body_finished &&
+          !t->done && !t->case_returned && t->case_link && t->case_epoch == fs_case.epoch &&
+          target && target->case_is_child && !target->waiters && !fs_dormant_resumes &&
+          fs_live_resume == 1, 133);
+    released_worker = t;
+    worker_timer = target;
+    fs_heap_leave();
+}
+
+static void wait_for_frame(void) {
+    fs_u64 until = GetTickCount64() + 3000;
+    for (;;) {
+        fs_heap_enter();
+        check(opened == 7 && worker && !releases && fs_case_root_locked() &&
+              fs_case.phase == FS_CASE_BODY, 134);
+        FsResume *f = worker->case_frame;
+        int ready = f && f->dormant_link;
+        if (ready) {
+            external_head_locked();
+            FsTaskRec *t = worker->case_target;
+            check(t && t->parent == worker && t->case_is_child && t->case_timer_pending &&
+                  t->case_epoch == fs_case.epoch && worker->case_epoch == fs_case.epoch &&
+                  t->case_link && worker->case_link && !t->requested && !worker->requested &&
+                  !worker->body_finished && !worker->thread && worker->children == 1 &&
+                  f->task == worker && f->admitted && f->pc == 1 && f->delivery == FS_RESUME_WAITING &&
+                  t->waiters == f && f->target_link == &t->waiters && fs_dormant_resumes == f &&
+                  !f->next_dormant && f->slots[WANG_RESUME_DEADLINE_SLOT] == (fs_i64)(fs_size_t)t &&
+                  !fs_case.reservations && fs_pending_workers == 3 &&
+                  fs_live_resume == 1 && fs_deadline_active == 2, 135);
+            WangDeadline *node = fs_deadlines->next;
+            check(node && !node->next && ((FsDeadline *)node)->task == t &&
+                  ((FsDeadline *)node)->owner_epoch == fs_case.epoch && node->due_ms > external_due, 136);
+        }
+        fs_heap_leave();
+        if (ready) return;
+        tick(until);
+    }
+}
+
 static void fs_case_before_failure(void) {
+    if (opened == 7) { wait_for_frame(); return; }
     fs_u64 until = GetTickCount64() + 3000;
     for (;;) {
         fs_heap_enter();
@@ -148,14 +213,16 @@ static void fs_case_before_failure(void) {
 
 static void fs_case_after_failure(void) {
     fs_heap_enter();
-    check(!failed++ && fs_case.failed && fs_case.first_phase == FS_CASE_BODY &&
-          fs_case.length == sizeof("deadline primary") - 1, 121);
+    check((opened == 3 || opened == 7) && failed == (opened == 7) &&
+          fs_case.failed && fs_case.first_phase == FS_CASE_BODY &&
+          fs_case.length == (opened == 3 ? sizeof("deadline primary") - 1 : sizeof("frame primary") - 1), 121);
+    ++failed;
     external_head_locked();
     fs_heap_leave();
 }
 
 static void fs_case_success_drain(void) {
-    check(!fs_case.failed && opened != 3, 122);
+    check(!fs_case.failed && opened != 3 && opened != 7, 122);
     ++drained;
 }
 
@@ -164,32 +231,39 @@ static void receipt_locked(FsTaskRec *t, int is_timer) {
           !t->thread && !t->ctx && !t->waiters && !t->case_epoch && !t->case_link &&
           !t->case_claim && !t->case_notify_next && !t->case_timer_pending &&
           t->case_returned && t->case_notified, 123);
-    check(!!t->terminal_failed == (opened == 2) && !!t->terminal_cancelled == (opened == 3) &&
-          !!t->body_failed == (opened == 2 && is_timer) &&
-          !!t->child_failed == (opened == 2 && !is_timer) &&
-          t->deadline_reason == (opened == 2 && is_timer ? FS_DEADLINE_OUT_OF_RANGE : 0), 124);
+    int refused = opened == 2 || opened == 6;
+    check(!!t->terminal_failed == refused && !!t->terminal_cancelled == (opened == 3 || opened == 7) &&
+          !!t->body_failed == (refused && is_timer) &&
+          !!t->child_failed == (refused && !is_timer) &&
+          !t->case_frame && !t->case_target &&
+          t->deadline_reason == (refused && is_timer ? FS_DEADLINE_OUT_OF_RANGE : 0), 124);
 }
 
 fs_i32 wang_case_run_v2(const char *name, void (*fn)(void)) {
     fs_i32 status = actual_run(name, fn);
     fs_heap_enter();
-    check(status == (opened == 3) && !fs_case.fault && fs_case_empty_locked() &&
+    int cancelled = opened == 3 || opened == 7;
+    check(status == cancelled && !fs_case.fault && fs_case_empty_locked() &&
           !fs_case_root_locked() && fs_case.phase == FS_CASE_IDLE &&
           fs_case.rows == (fs_u64)opened && drained == opened - failed, 125);
-    receipt_locked(root_timer, 1);
-    if (opened < 4) {
+    if (opened <= 4) receipt_locked(root_timer, 1);
+    if (opened % 4) {
         receipt_locked(worker_timer, 1);
         receipt_locked(worker, 0);
     }
-    if (opened == 3) {
+    check(!fs_live_resume && !fs_dormant_resumes &&
+          releases == (opened >= 5 && opened <= 7) &&
+          (!releases || (worker == released_worker && !root_timer)), 137);
+    if (cancelled) {
         external_head_locked();
-        check(failed == 1 && fs_case.retired <= fs_case.until &&
+        check(failed == (opened == 3 ? 1 : 2) && fs_case.retired <= fs_case.until &&
               fs_pending_workers == 1 && fs_deadline_active == 1 && !fs_deadlines->next &&
-              !*(fs_i64 *)(fs_size_t)worker->tok && worker->child_cancelled, 126);
+              (opened == 3 ? worker->tok && !*(fs_i64 *)(fs_size_t)worker->tok : !worker->tok) &&
+              worker->child_cancelled, 126);
     } else {
         check(!fs_pending_workers && !fs_deadline_active && !fs_deadlines &&
               !fs_deadline_signal && !fs_deadline_thread, 127);
-        if (opened == 4) {
+        if (opened == 4 || opened == 8) {
             check(!worker && !worker_timer && external_timer && external_timer->done &&
                   external_timer->terminal_cancelled && !external_timer->terminal_failed &&
                   !external_timer->case_epoch && !external_timer->case_link, 128);
@@ -198,7 +272,8 @@ fs_i32 wang_case_run_v2(const char *name, void (*fn)(void)) {
     fs_heap_leave();
     /* The independent creator releases its timer only after proving it
      * survived the entire failing case. The last success drains normally. */
-    if (opened == 3) check(wang_task_cancel((fs_i64)(fs_size_t)external_timer) == 1, 129);
+    if (cancelled) check(wang_task_cancel((fs_i64)(fs_size_t)external_timer) == 1, 129);
     if (opened == 4) fs_write("deadline-case-clean\n", sizeof("deadline-case-clean\n") - 1);
+    if (opened == 8) fs_write("deadline-frame-clean\n", sizeof("deadline-frame-clean\n") - 1);
     return status;
 }

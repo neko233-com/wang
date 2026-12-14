@@ -1,5 +1,5 @@
 //! W4: only the private V2 case constructor can acquire a timer ticket.
-//! The generated PE has four ordered ordinary cases, not a C substitute for
+//! One ordered W4/W5 PE uses no C substitute for
 //! the actual scheduler, test root or worker. See deadline_case_runtime.c.
 use super::{coff, WindowsSubsystem};
 use crate::{select_tests, tests::in_memory_build, AotCompiler};
@@ -40,13 +40,39 @@ const DEADLINES: &str = r#"
         let zero = Task.AfterMs(0);
         Io.Println("after deadlines");
     }
+
+    async fn activate(ms: int32) {
+        let timer = Task.AfterMs(ms);
+        let done = await timer.Join();
+        if done {
+            Io.Println("timer ready");
+        } else {
+            Io.Println("timer declined");
+        }
+    }
+    @test fn e_ready() {
+        let first = Task.LaunchResumable(activate, 0);
+    }
+    @test fn f_declined() {
+        let second = Task.LaunchResumable(activate, 60001);
+    }
+    @test fn g_parked() {
+        let ms: int32 = 60000;
+        let third = Task.LaunchResumable(activate, ms);
+        Panic("frame primary");
+        Io.Println("forbidden frame tail");
+    }
+    @test fn h_clean() {
+        Io.Println("after frames");
+    }
 "#;
 
 fn generate(private: bool) -> Vec<u8> {
     let build = in_memory_build(DEADLINES);
     let entries = select_tests(&build.program, None).unwrap();
     assert_eq!(entries.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
-        ["a_finite", "b_range", "c_cancel", "d_clean"]);
+        ["a_finite", "b_range", "c_cancel", "d_clean",
+         "e_ready", "f_declined", "g_parked", "h_clean"]);
     assert!(AotCompiler::case_image(&build, entries.clone()).is_err());
     let compiler = if private {
         AotCompiler::linked_case_image(&build, entries)
@@ -60,10 +86,11 @@ fn generate(private: bool) -> Vec<u8> {
         code.windows(key.len()).any(|s| s == key.as_bytes())
     };
     for symbol in ["wang_case_begin_v2", "wang_case_run_v2", "wang_case_after_ms_v2",
-                   "wang_case_child_error_v2", "wang_case_consume_v2"] {
+                   "wang_case_child_error_v2", "wang_case_consume_v2", "wang_case_resume_deadline_v2"] {
         assert_eq!(has(symbol), private, "{symbol}");
     }
-    for symbol in ["wang_task_after_ms", "wang_test_run", "wang_task_drain"] {
+    assert!(!has("wang_task_join"));
+    for symbol in ["wang_task_after_ms", "wang_test_run", "wang_task_drain", "wang_task_spawn_resumable"] {
         assert_eq!(has(symbol), !private, "{symbol}");
     }
     code
@@ -105,6 +132,34 @@ fn win64_linked_deadlines_use_one_service_not_an_unproved_helper() {
     let build = in_memory_build(&indirect);
     let entries = select_tests(&build.program, None).unwrap();
     assert!(AotCompiler::linked_case_image(&build, entries).is_err());
+}
+
+#[test]
+fn win64_linked_deadlines_require_a_single_checked_frame_and_exact_capture() {
+    use wang_core::ast::ExprKind;
+    let build = in_memory_build(DEADLINES);
+    let p = build.program.as_ref();
+    let compiler = AotCompiler::linked_case_image(&build, select_tests(p, None).unwrap()).unwrap();
+    let root = &p.functions[&format!("m{}::e_ready", p.entry)];
+    let body = executable_body(p, root).unwrap().unwrap();
+    let [launch] = body.instructions.as_ref() else { panic!("missing launch") };
+    let Statement::Bind { init, .. } = &launch.op else { panic!("missing receipt") };
+    let key = compiler.case_frame_key(init).unwrap();
+    assert_eq!(key, format!("m{}::activate", p.entry));
+    let mut wrong = init.clone();
+    let ExprKind::Call { args, .. } = &mut wrong.kind else { panic!("missing target") };
+    let [target, capture] = args.as_mut_slice() else { panic!("missing duration") };
+    capture.id = target.id;
+    assert!(compiler.case_frame_key(&wrong).is_err());
+    for source in [
+        DEADLINES.replace("let first =", "let another = Task.LaunchResumable(activate, 1); let first ="),
+        DEADLINES.replace("Task.AfterMs(ms);\n        let done", "Task.AfterMs(ms + 1);\n        let done"),
+    ] {
+        assert_ne!(source, DEADLINES);
+        let other = in_memory_build(&source);
+        let entries = select_tests(&other.program, None).unwrap();
+        assert!(AotCompiler::linked_case_image(&other, entries).is_err());
+    }
 }
 
 #[test]
