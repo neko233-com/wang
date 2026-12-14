@@ -19,7 +19,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | P0 · 强类型与身份 `types` | 静态类型保留到执行入口；查找短名冲突必须报歧义，禁止以 Display 做缓存键。 | [partial] mN::Name 只在当前检查图内唯一；结构化 Type::key 递归保留类别和限定名。 | 同名跨模块嵌套类型不碰撞；去除剩余动态擦除漏洞。 |
 | P0 · 内存模型 `memory` | 值复制，引用共享受限；禁止悬垂、双释、跨线程裸引用、过期 Arena；无法证明拒绝。 | [partial] 显式 Rc/Arc/Weak、Arena；ownership 为可选检查，安全性未闭合。 | 借用/逃逸检查默认开启；跨线程、释放后访问、循环弱边正反例。 |
 | P0 · 值与布局 `layout` | 字段顺序固定，大小、对齐、间距可查；内部载体不等于 ABI。 | [partial] struct 支持 1–4 个 int32/float32；class 仍为引用；layout 可查。 | Vector3 12/4/0,4,8；增加嵌套、固定数组、引用成员的析构与对齐校验。 |
-| P0 · 类型化 IR 与 CFG `ir` | 源信息→解析→类型与效应→统一 Typed IR/CFG→VM、Cranelift。IR 不承诺跨版本稳定。 | [partial] VM 与 Cranelift 共享运算、短路、转换、同步 await、SIMD 指令和[可执行语句控制流](executable-statement-flow.md)，CFG 查询从语句 IR 投影。 | 表达式求值顺序、短路、异常边和析构一致；两后端实际从同一 IR 执行后再删除旧路径。 |
+| P0 · 类型化 IR 与 CFG `ir` | 源信息→解析→类型与效应→统一 Typed IR/CFG→VM、Cranelift。IR 不承诺跨版本稳定。 | [partial] VM 与 Cranelift 共享运算、短路、转换、同步 await、SIMD 指令和可执行语句控制流。 [CFG 查询](executable-statement-flow.md)从语句 IR 投影。 | 表达式求值顺序、短路、异常边和析构一致；两后端实际从同一 IR 执行后再删除旧路径。 |
 | P0 · 泛型特化 `generics` | 按需实例化，以限定符号和具体类型序列作键；仅布局、生命周期、调用约定同构时共享。 | [partial] 仍有 TypeParam 擦除；值结构和向量禁止进入该边界。 | 多模块同名类型分离、递归实例化预算、热循环产物无装箱。 |
 | P0 · 空值与初始化 `nullability` | 默认非空；Option<T> 代表缺失；读取前所有入边须确定初始化。 | [planned] 尚无统一非空数据流证明或 T? 语法。 | 分支漏赋、循环零次、未完成构造拒绝；合法解包及可选返回对照。 |
 | P0 · 错误通道 `errors` | 可恢复失败用 Result<T,E>，无值用 Option；边界违规 Trap/Panic，不跨 C ABI 展开。 | [partial] 有 Diagnostic、Panic 和部分包的结果信封。 | 统一错误联合、组合传播与网络/文件迁移；验证退出码、代码和位置。 |
