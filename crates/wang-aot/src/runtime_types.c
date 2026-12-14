@@ -2961,9 +2961,9 @@ int64_t wang_pbkdf2_sha256_hex_bytes(int64_t pw_h, int64_t salt_h, int64_t itera
 #if defined(_WIN32)
 /* Minimal sys bindings. CreateDirectoryA from kernel32. */
 extern int CreateDirectoryA(const char *path, void *sec);
-#if defined(_WIN32)
-extern const char *GetCommandLineA(void);
-#endif
+static slot_t t_win_process_args(void);
+static TWangStr *t_win_process_cwd(void);
+static const char t_args_error[] = "cannot decode process arguments";
 
 int64_t wang_fs_mkdir(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
@@ -2984,47 +2984,15 @@ void wang_capture_args(int argc, char **argv) {
 }
 #endif
 
-/* `os.args()` mirrors the interpreter: only script/product arguments are
- * exposed, never the launcher executable. The interpreter skips its own exe
- * and the script path (skip(2)); a native AOT product has only its own exe as
- * argv[0], so it skips just that one entry (skip(1)).
- *
- * The freestanding PE entry receives no argc/argv, so on Windows we re-parse
- * the raw process command line with a quote-aware tokenizer, drop token 0
- * (the exe path) and push the rest. Non-Windows freestanding/hosted lanes keep
- * an empty list until their command-line source is wired. */
-#if defined(_WIN32)
-static void t_args_collect(slot_t list) {
-    const char *cmd = GetCommandLineA();
-    if (cmd == 0) {
-        return;
-    }
-    int argc = 0;
-    while (*cmd != 0) {
-        while (*cmd == ' ' || *cmd == '\t') { ++cmd; }
-        if (*cmd == 0) { break; }
-        char buf[1024];
-        int bi = 0;
-        int in_quote = 0;
-        while (*cmd != 0 && (in_quote || (*cmd != ' ' && *cmd != '\t'))) {
-            if (*cmd == '"') { in_quote = !in_quote; ++cmd; continue; }
-            if (bi < 1023) { buf[bi++] = *cmd; }
-            ++cmd;
-        }
-        buf[bi] = 0;
-        if (argc >= 1) {
-            wang_list_push(list, (slot_t)(intptr_t)t_wstr_new(buf, bi));
-        }
-        ++argc;
-    }
-}
-#endif
-
+/* Every read returns an independent list, without the image name.
+ * The bare Os.Args cannot return an error envelope. Sys.OsArgs uses
+ * the same collector below but reports a decoding failure as IoError. */
 int64_t wang_os_args(void) {
-    slot_t list = (slot_t)(intptr_t)wang_list_new();
 #if defined(_WIN32)
-    t_args_collect(list);
+    slot_t list = t_win_process_args();
+    if (!list) wang_fail(t_args_error, sizeof(t_args_error) - 1);
 #else
+    slot_t list = (slot_t)(intptr_t)wang_list_new();
     for (int i = 1; i < t_argc; ++i) {
         wang_list_push(list, (intptr_t)t_wstr_new(t_argv[i], strlen(t_argv[i])));
     }
@@ -3569,21 +3537,19 @@ static slot_t t_env_map(int ok, const char *kind, const char *message, const cha
 }
 
 int64_t wang_os_cwd(void) {
+#if defined(_WIN32)
+    /* This is a display value, not the filesystem's authority root. */
+    TWangStr *cwd = t_win_process_cwd();
+    if (!cwd) return t_env_map(0, "IoError", "cannot read current directory", "", 0);
+    return t_env_map(1, "", "", cwd->data, (slot_t)(intptr_t)cwd);
+#else
     char buf[1024];
     buf[0] = 0;
-#if defined(WANG_FREESTANDING)
-    extern unsigned long GetCurrentDirectoryA(unsigned long size, char *buf);
-    unsigned long n = GetCurrentDirectoryA(1023, buf);
-    if (n == 0) {
-        return t_env_map(0, "IoError", "cannot read current directory", "", 0);
-    }
-    buf[n < 1023 ? n : 1023] = 0;
-#else
     if (getcwd(buf, sizeof(buf)) == 0) {
         buf[0] = 0;
     }
-#endif
     return t_env_map(1, "", "", buf, (slot_t)(intptr_t)t_wstr_new(buf, (int64_t)t_strlen_(buf)));
+#endif
 }
 
 static const char *t_http_reason(int64_t status) {
@@ -5646,6 +5612,118 @@ slot_t wang_win_read_buffer(int64_t op, slot_t a, slot_t b, slot_t c) {
     return (intptr_t)buf;
 }
 
+/* Read-only Win64 process text. The environment and stream decoders
+ * have their own policies. No path returned here authorizes file I/O. */
+extern const TWide *GetCommandLineW(void);
+extern unsigned long GetCurrentDirectoryW(unsigned long cap, TWide *dst);
+
+enum { T_WIN_STRICT_UTF16 = 0x80 }; /* WC_ERR_INVALID_CHARS */
+
+static TWangStr *t_win_process_utf8(const TWide *text, int count) {
+    if (!count) return t_wstr_new("", 0);
+    int bytes = WideCharToMultiByte(65001, T_WIN_STRICT_UTF16, text, count, 0, 0, 0, 0);
+    if (!bytes) return 0;
+    TWangStr *s = t_wstr_new(0, bytes);
+    if (!s) return 0;
+    if (WideCharToMultiByte(65001, T_WIN_STRICT_UTF16, text, count, s->data, bytes, 0, 0) != bytes) {
+        t_free(s->data);
+        t_free(s);
+        return 0;
+    }
+    return s;
+}
+
+static TWangStr *t_win_process_cwd(void) {
+    /* Insufficient space reports a size including NUL; success excludes it.
+     * A concurrent cwd change may invalidate a previous size query. */
+    unsigned long cap = GetCurrentDirectoryW(0, 0);
+    for (int attempt = 0; attempt < 3 && cap && cap <= 32768; ++attempt) {
+        TWide *buf = (TWide *)t_alloc((t_u64)cap * sizeof(TWide));
+        if (!buf) return 0;
+        unsigned long n = GetCurrentDirectoryW(cap, buf);
+        TWangStr *value = n && n < cap ? t_win_process_utf8(buf, (int)n) : 0;
+        t_free(buf);
+        if (n < cap) return value;
+        cap = n == cap ? cap + 1 : n;
+    }
+    return 0;
+}
+
+/* Match Rust's Windows argv convention, not shell syntax. Emit a compact
+ * sequence of NUL-terminated tokens. Decoding never expands a token and
+ * each separator (or the final NUL) supplies space for its terminator. */
+static int t_win_split_args(const TWide *p, TWide *out) {
+    int quoted = 0, argc = 0;
+    /* argv[0] alone has no backslash escapes. Leading whitespace ends an
+     * empty image argument; it must not swallow the first real argument. */
+    while (*p && (quoted || (*p != ' ' && *p != '\t'))) {
+        if (*p++ == '"') quoted = !quoted;
+    }
+    for (;;) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p) return argc;
+        quoted = 0;
+        ++argc;
+        while (*p && (quoted || (*p != ' ' && *p != '\t'))) {
+            if (*p == '\\') {
+                const TWide *run = p;
+                while (*p == '\\') ++p;
+                int n = (int)(p - run);
+                int keep = *p == '"' ? n / 2 : n;
+                while (keep-- > 0) *out++ = '\\';
+                if (*p == '"' && (n & 1)) *out++ = *p++;
+            } else if (*p == '"') {
+                ++p;
+                if (quoted && *p == '"') *out++ = *p++;
+                else quoted = !quoted;
+            } else {
+                *out++ = *p++;
+            }
+        }
+        *out++ = 0; /* includes a final empty quoted argument */
+    }
+}
+
+static slot_t t_win_process_args(void) {
+    const TWide *cmd = GetCommandLineW();
+    if (!cmd) return 0;
+    int size = 0;
+    while (size < 32767 && cmd[size]) ++size;
+    if (size == 32767) return 0; /* Windows limit includes the NUL */
+    /* Reject malformed input before quote removal can pair two stray halves. */
+    if (size && !WideCharToMultiByte(65001, T_WIN_STRICT_UTF16, cmd, size, 0, 0, 0, 0)) return 0;
+    TWide *buf = (TWide *)t_alloc((t_u64)(size + 1) * sizeof(TWide));
+    if (!buf) return 0;
+    int argc = t_win_split_args(cmd, buf);
+    WangSeq *args = t_seq_alloc(argc < 4 ? 4 : argc);
+    if (!args) {
+        t_free(buf);
+        return 0;
+    }
+    const TWide *p = buf;
+    for (int i = 0; i < argc; ++i) {
+        const TWide *start = p;
+        while (*p) ++p;
+        TWangStr *s = t_win_process_utf8(start, (int)(p - start));
+        if (!s) {
+            /* Do not publish a partially decoded list. */
+            for (int j = 0; j < i; ++j) {
+                TWangStr *old = (TWangStr *)(intptr_t)args->items[j];
+                t_free(old->data);
+                t_free(old);
+            }
+            t_free(args->items);
+            t_free(args);
+            t_free(buf);
+            return 0;
+        }
+        args->items[args->len++] = (slot_t)(intptr_t)s;
+        ++p;
+    }
+    t_free(buf);
+    return (slot_t)(intptr_t)args;
+}
+
 extern unsigned long GetEnvironmentVariableW(const TWide *name, TWide *value, unsigned long cap);
 extern TWide *GetEnvironmentStringsW(void);
 extern int FreeEnvironmentStringsW(TWide *block);
@@ -5705,7 +5783,8 @@ slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
         return t_sys_ok(list);
     }
     else if (op == T_SYS_OS_ARGS) {
-            return t_sys_ok((slot_t)wang_os_args());
+        slot_t list = t_win_process_args();
+        return list ? t_sys_ok(list) : t_sys_err("IoError", t_args_error, "");
     }
     else if (op == T_SYS_OS_CWD) {
         {
