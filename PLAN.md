@@ -104,6 +104,9 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S28** [源码热更权限事务](openspec/changes/source-watch-policy-transaction/verification.md)：新代码和缩小后的权限一起提交，扩大权限要求重启；失败保留原代码、原权限和状态，不撤销已运行旧任务或已发句柄。
 - [x] **S29** [动态计时器](openspec/changes/check-runtime-task-deadline/verification.md)：Windows VM／默认 PE 接受运行时 int32；动态越界返回失败 Task、不注册计时器，类型化状态区分范围或容量；托管、跨平台及通用异步 I/O 仍未完成。
 
+- [x] **S30** [强制常量求值](openspec/changes/enforce-bounded-const-eval/verification.md)：`@ConstEval` 的零参标量函数由同一有界求值器验证；VM 和原生共享常量，副作用、越预算和陷阱编译拒绝，保留实际位置。
+- [x] **S31** [单只读字段泛型类](openspec/changes/instantiate-readonly-generic-classes/verification.md)：由标量或字符串构造实参推断真实的类型和 getter；不同声明与类型隔离，错误赋值在检查阶段拒绝，不覆盖通用泛型类。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
