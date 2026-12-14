@@ -1,4 +1,7 @@
-#![cfg(windows)]
+#![cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_env = "musl", target_arch = "x86_64")
+))]
 
 use serde_json::Value;
 use std::io::ErrorKind;
@@ -79,6 +82,10 @@ fn native_removes_false_roots_without_losing_live_operands_or_cleanup() {
 
         let image = out.join(report["image"]["file"].as_str().unwrap());
         let bytes = std::fs::read(&image).unwrap();
+        #[cfg(windows)]
+        assert!(bytes.starts_with(b"MZ"), "expected a linked PE image");
+        #[cfg(target_os = "linux")]
+        assert!(bytes.starts_with(b"\x7fELF"), "expected a linked ELF image");
         assert_eq!(bytes.windows(module_marker.len()).any(|w| w == module_marker), !prune);
         assert!(!bytes.windows(function_marker.len()).any(|w| w == function_marker));
         let native = Command::new(image).output().unwrap();
