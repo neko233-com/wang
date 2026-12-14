@@ -1,0 +1,93 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn choose(selected: bool) -> bool {
+    Io.Println("choice committed");
+    return selected;
+}
+
+fn must(value: bool) { if !value { Panic("invalid delivery"); } }
+
+async fn branch(first: Task, left: Task, right: Task, last: Task) {
+    let outcome_initial = await first;
+    let initial = match (outcome_initial) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if choose(initial) {
+        let outcome_ready = await left;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        must(ready);
+        Io.Println("true arm completed");
+    } else {
+        let outcome_ready = await right;
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        must(ready);
+        Io.Println("false arm completed");
+    }
+    let outcome_finish = await last;
+    let finish = match (outcome_finish) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(finish);
+    Io.Println("branch convergence completed");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(4);
+    let ga: Channel<int> = Channel.Create(1);
+    let gl: Channel<int> = Channel.Create(1);
+    let gr: Channel<int> = Channel.Create(1);
+    let gz: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let l = Task.Launch(gated, ready, gl);
+    let r = Task.Launch(gated, ready, gr);
+    let z = Task.Launch(gated, ready, gz);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let worker = branch(a, l, r, z);
+    Io.Println("branch baseline");
+    while !Fs.Exists("branch-release-first") { Time.SleepMs(2); }
+    let take_false = Fs.Exists("branch-take-false");
+    if take_false {
+        Assert(a.Cancel());
+        Assert(!a.Join());
+    } else {
+        ga.Send(1);
+        Assert(a.Join());
+    }
+    while !Fs.Exists("branch-release-selected") { Time.SleepMs(2); }
+    if take_false {
+        gr.Send(1);
+    } else {
+        gl.Send(1);
+    }
+    while !Fs.Exists("branch-release-final") { Time.SleepMs(2); }
+    gz.Send(1);
+    Assert(worker.Join());
+    if take_false {
+        Assert(!l.IsDone());
+        gl.Send(1);
+    } else {
+        Assert(!r.IsDone());
+        gr.Send(1);
+    }
+    Assert(l.Join());
+    Assert(r.Join());
+    Assert(z.Join());
+}

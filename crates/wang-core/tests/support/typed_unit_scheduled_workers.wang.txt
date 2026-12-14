@@ -1,0 +1,100 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn score(ready: bool, i: int) -> int {
+    if ready { return 10 + i; }
+    return -10 - i;
+}
+
+fn mark_next(i: int) {
+    if i == 1 { Io.Println("scheduled primary pending"); }
+    if i == 3 { Io.Println("scheduled exit pending"); }
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid scheduled delivery"); }
+}
+
+async fn scheduled(first: Task, left: Task, right: Task, last: Task) {
+    let outcome_start = await first;
+    let start = match (outcome_start) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(start);
+    var sum = 0;
+    Io.Println("scheduled alternate pending");
+    for i in 0..4 {
+        let outcome_ready = await match (!(i < 2) && i <= 3) {
+            true => left,
+            false => right,
+        };
+        let ready = match (outcome_ready) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let value = score(ready, i);
+        sum += value;
+        Io.Println(value);
+        mark_next(i);
+    }
+    let outcome_done = await last;
+    let done = match (outcome_done) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(done && sum == 4);
+    Io.Println("scheduled converged");
+}
+
+fn parent(first: Task, left: Task, right: Task, last: Task) {
+    scheduled(first, left, right, last);
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(4);
+    let ga: Channel<int> = Channel.Create(1);
+    let gl: Channel<int> = Channel.Create(1);
+    let gr: Channel<int> = Channel.Create(1);
+    let gz: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let l = Task.Launch(gated, ready, gl);
+    let r = Task.Launch(gated, ready, gr);
+    let z = Task.Launch(gated, ready, gz);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let pending = scheduled(a, l, r, z);
+    Io.Println("scheduled baseline");
+    while !Fs.Exists("scheduled-release-first") { Time.SleepMs(2); }
+    ga.Send(1);
+    while !Fs.Exists("scheduled-release-alternate") { Time.SleepMs(2); }
+    Assert(r.Cancel());
+    Assert(!r.Join());
+    while !Fs.Exists("scheduled-release-primary") { Time.SleepMs(2); }
+    Assert(!l.IsDone());
+    gl.Send(1);
+    while !Fs.Exists("scheduled-release-final") { Time.SleepMs(2); }
+    gz.Send(1);
+    Assert(pending.Join());
+    Assert(a.Join());
+    Assert(l.Join());
+    Assert(z.Join());
+    let late: Channel<int> = Channel.Create(1);
+    let held = Task.Launch(gated, ready, late);
+    ready.Receive();
+    let scope = Task.Launch(parent, a, l, held, z);
+    while !Fs.Exists("scheduled-release-scope") { Time.SleepMs(2); }
+    Assert(scope.Cancel());
+    Assert(!scope.Join());
+    Assert(!held.IsDone());
+    late.Send(1);
+    Assert(held.Join());
+    Io.Println("scheduled inherited cancel drained");
+}

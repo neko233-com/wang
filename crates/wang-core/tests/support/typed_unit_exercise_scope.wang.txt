@@ -1,0 +1,73 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+async fn suspended(target: Task, owner: Arc<int>, out: Channel<int>) {
+    let outcome_ok = await target;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if ok {
+        out.TrySend(owner.Get());
+    }
+}
+
+fn parent(target: Task, owner: Arc<int>, out: Channel<int>, children: Channel<Task>) {
+    let child = suspended(target, owner, out);
+    children.Send(child);
+}
+
+fn exercise_scope(mode: int) {
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let children: Channel<Task> = Channel.Create(1);
+    let out: Channel<int> = Channel.Create(1);
+    let owner = Arc.New(77);
+    let baseline = owner.StrongCount();
+    let external = Task.Launch(gated, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let token = Cancel.Token();
+    var scope = external;
+    if mode == 2 {
+        scope = Task.LaunchWith(token, parent, external, owner, out, children);
+    } else {
+        scope = Task.LaunchScoped(parent, external, owner, out, children);
+    }
+    let child = children.Receive();
+    Assert(!scope.IsDone());
+    if mode == 0 {
+        gate.Send(1);
+        Assert(scope.Join());
+        Assert(child.IsCompleted());
+        AssertEq(out.Receive(), 77);
+        Io.Println("parent drained child");
+    } else {
+        if mode == 2 {
+            token.Cancel();
+        } else {
+            Assert(scope.Cancel());
+        }
+        Assert(!scope.Join());
+        Assert(!child.Join());
+        Assert(scope.IsCancelled());
+        Assert(child.IsCancelled());
+        Assert(!child.IsFailed());
+        Assert(!external.IsDone());
+        Assert(!external.IsCancelled());
+        AssertEq(out.Len(), 0);
+        if mode == 2 { Io.Println("token woke dormant child"); }
+        else { Io.Println("parent woke dormant child"); }
+        gate.Send(1);
+    }
+    Assert(external.Join());
+    AssertEq(owner.StrongCount(), baseline);
+}
+
+fn main() {
+    exercise_scope(0);
+    exercise_scope(1);
+    exercise_scope(2);
+}

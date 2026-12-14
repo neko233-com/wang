@@ -1,0 +1,72 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn empty() {}
+
+async fn nested_panic(target: Task) {
+    let outcome_ok = await target;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if ok {
+        Panic("nested-resumable-fault");
+    }
+}
+
+async fn resumed_parent(first: Task, target: Task) {
+    let outcome_ok = await first;
+    let ok = match (outcome_ok) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if ok {
+        nested_panic(target);
+    }
+}
+
+fn unaffected(gate: Channel<int>) {
+    gate.Receive();
+}
+
+fn failure_tree(first: Task, target: Task, siblings: Channel<int>, children: Channel<Task>) {
+    children.Send(resumed_parent(first, target));
+    children.Send(Task.LaunchScoped(unaffected, siblings));
+}
+
+fn exercise_failure() {
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let siblings: Channel<int> = Channel.Create(1);
+    let children: Channel<Task> = Channel.Create(2);
+    let stable = Task.Launch(empty);
+    Assert(stable.Join());
+    let target = Task.Launch(gated, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    let scope = Task.LaunchScoped(failure_tree, stable, target, siblings, children);
+    let branch = children.Receive();
+    let sibling = children.Receive();
+    Assert(!scope.IsDone());
+    Assert(!branch.IsDone());
+    gate.Send(1);
+    Assert(!branch.Join());
+    Assert(branch.IsFailed());
+    Assert(!branch.IsCancelled());
+    Assert(!scope.IsDone());
+    Assert(!sibling.IsCancelled());
+    siblings.Send(1);
+    Assert(sibling.Join());
+    Assert(!scope.Join());
+    Assert(scope.IsFailed());
+    Assert(!scope.IsCancelled());
+    Assert(target.Join());
+    Io.Println("failure propagated without cancelling sibling");
+}
+
+fn main() {
+    exercise_failure();
+}
