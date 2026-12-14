@@ -125,7 +125,22 @@ impl fmt::Display for LowerError {
 /// Cloning a checked definition shares its IR, even before initialization.
 /// A newly checked or reloaded definition owns a new cache.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct FunctionBody(Arc<OnceLock<Result<Body, LowerError>>>);
+pub(crate) struct FunctionBody(Arc<BodyCache>);
+
+#[derive(Debug, Default)]
+struct BodyCache {
+    statements: OnceLock<Result<Body, LowerError>>,
+    registers: OnceLock<Option<super::register::Program>>,
+}
+
+pub(crate) fn register_program<'a>(
+    project: &CheckedProject, function: &'a FnDef,
+) -> Option<&'a super::register::Program> {
+    function.statements.0.registers.get_or_init(|| {
+        let body = executable_body(project, function).ok().flatten()?;
+        super::register::compile(project, function, body)
+    }).as_ref()
+}
 
 pub fn executable_body<'a>(
     project: &CheckedProject,
@@ -137,6 +152,7 @@ pub fn executable_body<'a>(
     function
         .statements
         .0
+        .statements
         .get_or_init(|| Body::lower(project, source))
         .as_ref()
         .map(Some)

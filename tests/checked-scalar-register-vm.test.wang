@@ -1,0 +1,38 @@
+var trace: int = 0;
+
+fn mark(tag: int) -> int {
+    trace = trace * 10 + tag;
+    return tag;
+}
+
+fn bundle(left: int, right: int) -> int {
+    return left * 10 + right;
+}
+
+fn select(base: int, enabled: bool) -> int {
+    let candidate = base + 1;
+    if enabled {
+        let candidate = bundle(mark(1), mark(2));
+        return candidate + 100;
+    }
+    return candidate;
+}
+
+fn gate(allowed: bool, tag: int) -> bool {
+    return allowed && mark(tag) > 0;
+}
+
+@test
+fn checked_scalar_register_order() {
+    trace = 0;
+    AssertEq(select(9, false), 10);
+    AssertEq(select(0, true), 112);
+    Assert(!gate(false, 5));
+    Assert(gate(true, 3));
+    AssertEq(trace, 123);
+}
+
+fn main() {
+    checked_scalar_register_order();
+    Io.Println(trace);
+}

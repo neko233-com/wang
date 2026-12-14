@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod register;
+
 use crate::analysis::AnalysisSink;
 use crate::builtins::TaskCancellation;
 use crate::ast::*;
@@ -280,6 +282,7 @@ pub struct Vm<H: Host> {
     globals: HashMap<String, Value>,
     mocks: HashMap<String, Value>,
     call_depth: usize,
+    register_words: Vec<i64>,
     profiler: Option<Profiler>,
     profiler_tag: String,
     analysis: Option<AnalysisSink>,
@@ -324,6 +327,7 @@ impl<H: Host> Vm<H> {
             globals: HashMap::new(),
             mocks: HashMap::new(),
             call_depth: 0,
+            register_words: Vec::new(),
             profiler: None,
             profiler_tag: "main".to_string(),
             analysis: None,
@@ -1157,22 +1161,14 @@ impl<H: Host> Vm<H> {
     fn invoke(
         &mut self,
         f: &FnDef,
-        mut args: Vec<Value>,
+        args: Vec<Value>,
         receiver: Option<Value>,
     ) -> Result<Value, RuntimeError> {
-        let mut scopes = vec![HashMap::new()];
-        if let Some(receiver) = receiver {
-            scopes[0].insert("self".to_string(), receiver);
-        }
-        for (index, (name, _)) in f.params.iter().enumerate() {
-            let value = match args.get_mut(index) {
-                Some(slot) if f.take_params.binary_search(&index).is_ok() =>
-                    std::mem::replace(slot, Value::Void),
-                Some(slot) => slot.clone(),
-                None => Value::Void,
-            };
-            scopes[0].insert(name.clone(), value);
-        }
+        let program = if receiver.is_none() {
+            self.eligible_register_program(f, &args)
+        } else {
+            None
+        };
         let body = executable_body(self.project.as_deref().expect("loaded project"), f)
             .map_err(|e| RuntimeError::new(f.module, e.span, e.to_string()))?
             .ok_or_else(|| RuntimeError::new(f.module, f.span, "function has no body"))?;
@@ -1190,7 +1186,14 @@ impl<H: Host> Vm<H> {
             let otel = crate::profiler::otel_global();
             otel.counter_inc("wang.invocations", 1, Vec::new());
         }
-        let flow_result = self.exec_block(f.module, &mut scopes, body, false);
+        let flow_result = if let Some(program) = program {
+            if let Some(sink) = &analysis {
+                sink.register_call();
+            }
+            self.invoke_register(f.module, program, &args).map(Flow::Return)
+        } else {
+            self.invoke_structured(f, args, receiver, body)
+        };
         if let Some((key, started)) = profile {
             let elapsed = started.elapsed();
             if let Some(profiler) = self.profiler.as_mut() {
@@ -1219,6 +1222,38 @@ impl<H: Host> Vm<H> {
         })
     }
 
+    fn invoke_structured(
+        &mut self,
+        f: &FnDef,
+        mut args: Vec<Value>,
+        receiver: Option<Value>,
+        body: &Body,
+    ) -> Result<Flow, RuntimeError> {
+        let mut scopes = vec![HashMap::new()];
+        if let Some(receiver) = receiver {
+            scopes[0].insert("self".to_string(), receiver);
+        }
+        for (index, (name, _)) in f.params.iter().enumerate() {
+            let value = match args.get_mut(index) {
+                Some(slot) if f.take_params.binary_search(&index).is_ok() =>
+                    std::mem::replace(slot, Value::Void),
+                Some(slot) => slot.clone(),
+                None => Value::Void,
+            };
+            scopes[0].insert(name.clone(), value);
+        }
+        self.exec_block(f.module, &mut scopes, body, false)
+    }
+
+    fn observe_statement(&mut self) {
+        if let Some(sink) = &self.analysis {
+            self.analysis_stmts = self.analysis_stmts.wrapping_add(1);
+            if self.analysis_stmts % 16 == 0 {
+                sink.set_heap(crate::value::heap_live_count());
+            }
+        }
+    }
+
     fn exec_block(
         &mut self,
         module: usize,
@@ -1236,14 +1271,7 @@ impl<H: Host> Vm<H> {
                     Flow::Normal => {}
                     flow => return Ok(flow),
                 }
-                if self.analysis.is_some() {
-                    self.analysis_stmts = self.analysis_stmts.wrapping_add(1);
-                    if self.analysis_stmts % 16 == 0 {
-                        if let Some(sink) = &self.analysis {
-                            sink.set_heap(crate::value::heap_live_count());
-                        }
-                    }
-                }
+                self.observe_statement();
             }
             Ok(Flow::Normal)
         })();

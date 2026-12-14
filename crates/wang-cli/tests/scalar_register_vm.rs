@@ -1,0 +1,118 @@
+#![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+
+use std::{
+    fs,
+    io::ErrorKind,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use wang_core::{AnalysisSink, BufferHost, Vm};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..32 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("wang-register-vm-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create register scratch directory: {e}"),
+            }
+        }
+        panic!("no exclusive register VM directory available");
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(path: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
+    Command::new(path.as_ref())
+        .current_dir(dir)
+        .creation_flags(0x0800_0000)
+        .env_remove("WANG_AOT_CC")
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn wang(dir: &Path, args: &[&str]) -> Output {
+    run(env!("CARGO_BIN_EXE_wang"), dir, args)
+}
+fn native(dir: &Path) -> Output {
+    let build = wang(dir, &["build", "main.wang", "--no-plugins", "-o", "native"]);
+    assert!(build.status.success(), "{build:?}");
+    let out = dir.join("native");
+    let pack: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("wang.pack.json")).unwrap()).unwrap();
+    assert_eq!(pack["target"], "bin-aot");
+    assert!(pack["retention"]["pe_runtime"].is_object(), "{pack}");
+    let image = pack["retention"]["image"]["file"].as_str().unwrap();
+    run(out.join(image), dir, &[])
+}
+
+#[test]
+fn physical_source_archive_and_default_pe_agree_with_real_register_dispatch() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/checked-scalar-register-vm.test.wang"),
+    )
+    .unwrap();
+    let source = wang(dir, &["run", "main.wang"]);
+    assert!(source.status.success(), "{source:?}");
+    assert_eq!(source.stdout, b"123\n");
+    assert!(source.stderr.is_empty());
+
+    let packed = wang(dir, &["build-lib", "main.wang", "-o", "scalar.wanglib"]);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = wang(dir, &["run", "scalar.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, source.stdout);
+    let package = wang_core::wanglib::open(&dir.join("scalar.wanglib")).unwrap();
+    let sink = AnalysisSink::new();
+    let mut loaded = Vm::new(BufferHost::new());
+    loaded.attach_analysis(sink.clone());
+    loaded.load(package.program, false).unwrap();
+    assert_eq!(loaded.run().unwrap(), 0);
+    assert_eq!(loaded.host().out.as_bytes(), source.stdout);
+    assert_eq!(sink.snapshot().register_calls, 5);
+    assert_eq!(sink.snapshot().calls, 10);
+
+    let pe = native(dir);
+    assert!(pe.status.success(), "{pe:?}");
+    assert_eq!(pe.stdout, source.stdout);
+    assert_eq!(pe.stderr, source.stderr);
+}
+
+#[test]
+fn scalar_runtime_error_stops_before_later_effect_in_vm_and_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        r#"
+        fn later() -> int { Io.Println("later"); return 1; }
+        fn checked(n: int) -> int { return 20 / n + later(); }
+        fn main() { Io.Println(checked(0)); }
+    "#,
+    )
+    .unwrap();
+    for output in [wang(dir, &["run", "main.wang"]), native(dir)] {
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("division by zero"),
+            "{output:?}"
+        );
+    }
+}

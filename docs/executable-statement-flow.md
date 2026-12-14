@@ -8,6 +8,8 @@ VM 与 Cranelift 使用同一个已检查的结构化语句 IR。条件保留检
 
 边界：普通调用使用[共用调用计划](checked-call-execution.md)，赋值使用[共用位置计划](checked-store-execution.md)，一般表达式存储及错误展开尚未统一；本阶段不宣称 F1 已全部统一。无语法、ABI 或后端变化。
 
+[受检标量寄存器 VM](scalar-register-vm.md)从这一模型降低有限函数体并实际执行；不受支持的路径仍消费共用语句 IR。
+
 从源码构建后的 Windows x64 对照：
 
 ```powershell

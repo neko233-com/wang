@@ -19,6 +19,7 @@ mod propagation_temps;
 pub use propagation::ResultPropagation;
 pub use propagation_temps::{checked_result_temporary_call, ResultTemporaryCall};
 mod sequence;
+pub(crate) mod register;
 mod statement;
 mod store;
 mod resumable;
@@ -51,6 +52,7 @@ pub use sequence::{
 pub(crate) use sequence::IndexOutOfBounds;
 pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
+pub(crate) use statement::register_program;
 pub use statement::{
     executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, ResultSuccess, Statement,
 };

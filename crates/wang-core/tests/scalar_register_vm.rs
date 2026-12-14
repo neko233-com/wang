@@ -1,0 +1,121 @@
+use wang_core::{driver::build_sources, AnalysisSink, BufferHost, Value, Vm};
+
+fn loaded(source: &str) -> (Vm<BufferHost>, AnalysisSink) {
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(project, false).unwrap();
+    (vm, sink)
+}
+
+#[test]
+fn actual_dispatch_preserves_calls_short_circuit_and_lexical_shadowing() {
+    let (mut vm, sink) = loaded(include_str!(
+        "../../../tests/checked-scalar-register-vm.test.wang"
+    ));
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "123\n");
+    let state = sink.snapshot();
+    // Two select calls, two gate calls and one bundle. Main, the annotated
+    // test driver and the three mutating mark calls stay structured.
+    assert_eq!(state.register_calls, 5);
+    assert_eq!(state.calls, 10);
+    assert!(state.stack.is_empty());
+}
+
+#[test]
+fn register_failure_does_not_retry_or_evaluate_later_operands() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn later() -> int { Io.Println("later"); return 1; }
+        fn checked(n: int) -> int { return 20 / n + later(); }
+        fn signed_min(n: int) -> int { return n / -1; }
+        fn main() {}
+    "#,
+    );
+    let err = vm
+        .run_function(0, "checked", vec![Value::Int(0)])
+        .unwrap_err();
+    assert!(
+        err.iter().any(|d| d.message.contains("division by zero")),
+        "{err:?}"
+    );
+    assert!(
+        err.iter()
+            .flat_map(|d| d.notes.iter())
+            .any(|n| n.contains("checked")),
+        "{err:?}"
+    );
+    assert!(vm.host().out.is_empty());
+    assert_eq!(sink.snapshot().register_calls, 1);
+    assert!(matches!(
+        vm.run_function(0, "checked", vec![Value::Int(2)]).unwrap(),
+        Value::Int(11)
+    ));
+    assert_eq!(vm.host().out, "later\n");
+    assert!(matches!(
+        vm.run_function(0, "signed_min", vec![Value::Int(i64::MIN)])
+            .unwrap(),
+        Value::Int(i64::MIN)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 3);
+}
+
+#[test]
+fn same_key_live_publication_respects_watcher_and_rebuilds_the_private_program() {
+    let source = "fn increase(n: int) -> int { return n + 1; } @ConstEval fn fixed() -> int { return 3; } fn main() { Io.Println(increase(20)); }";
+    let (mut vm, sink) = loaded(source);
+    assert!(matches!(
+        vm.run_function(0, "increase", vec![Value::Int(10)])
+            .unwrap(),
+        Value::Int(11)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+    assert!(matches!(
+        vm.run_function(0, "fixed", vec![]).unwrap(),
+        Value::Int(3)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+    let watch = vm.reload_slot();
+    assert!(matches!(
+        vm.run_function(0, "increase", vec![Value::Int(20)])
+            .unwrap(),
+        Value::Int(21)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 1);
+    let newer = source.replace("n + 1", "n + 2");
+    let new_program = build_sources("main.wang", &[("main.wang".into(), newer)]).unwrap();
+    Vm::<BufferHost>::publish_reload(&watch, new_program);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.reload_count, 1);
+    assert_eq!(vm.host().out, "22\n");
+    assert_eq!(sink.snapshot().register_calls, 1);
+    drop(watch);
+    assert!(matches!(
+        vm.run_function(0, "increase", vec![Value::Int(10)])
+            .unwrap(),
+        Value::Int(12)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 2);
+}
+
+#[test]
+fn a_forward_join_and_an_early_return_both_execute_register_code() {
+    let (mut vm, sink) = loaded(
+        r#"
+        fn choose(flag: bool) -> int {
+            if flag { let temporary = 8; } else { return 9; }
+            return 7;
+        }
+        fn main() {}
+    "#,
+    );
+    for (flag, expected) in [(true, 7), (false, 9)] {
+        let result = vm
+            .run_function(0, "choose", vec![Value::Bool(flag)])
+            .unwrap();
+        assert!(matches!(result, Value::Int(value) if value == expected));
+    }
+    assert_eq!(sink.snapshot().register_calls, 2);
+}

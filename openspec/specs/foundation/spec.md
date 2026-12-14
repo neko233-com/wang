@@ -53,6 +53,20 @@ check --json、layout --json、symbols --json、ir --json 和 capabilities --jso
 - **WHEN** 在循环外使用 break 或 continue，或者传入非布尔条件、非整数区间
 - **THEN** 在检查期拒绝，不生成可执行语句 IR，不运行用户代码。
 
+### Requirement: Bounded private scalar register execution
+
+Eligible synchronous signed int64 and bool helpers MUST execute from verified private registers lowered from the checked statement, arithmetic and call facts. Verification MUST prove types, initialization, forward branches, call signatures and return paths. Unsupported paths MUST choose the existing executor before performing effects.
+
+#### Scenario: Native and VM evaluation parity
+
+- **WHEN** source and a checked archive run a supported helper with branches and direct calls
+- **THEN** the private VM dispatch performs the same short circuit, argument order, scalar results, and failure propagation as the checked source and native executable.
+
+#### Scenario: Unsupported body or mode
+
+- **WHEN** a function contains unsupported operations or executes in a mode without a register proof
+- **THEN** it retains normal structured execution and does not report a register invocation.
+
 ### Requirement: R5 并发生命周期
 主入口正常结束 MUST 等待已派生的任务和其后续派生任务结束，包括没有显式 Join 的 Task.Launch。等待本身不得释放仍由句柄引用的记录。
 
