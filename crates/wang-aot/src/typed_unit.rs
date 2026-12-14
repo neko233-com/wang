@@ -31,6 +31,7 @@ fn capture_marker(slots: &[ResumeSlot]) -> Result<i64, String> {
     let owner = match slots {
         [Task, Channel | RetainedArc]
         | [Task, Channel | RetainedArc, Scalar]
+        | [Task, RetainedArc, Channel]
         | [Task, Channel | RetainedArc, Scalar, Scalar]
         | [Task, Task, Channel]
         | [Task, Task, Channel, RetainedArc]
