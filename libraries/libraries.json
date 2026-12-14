@@ -262,6 +262,16 @@
       "native_windows_x64_tests": true,
       "wasm": false,
       "description": "Explicit non-secure 48271 replay stream with logarithmic skip-ahead and bounded index draws in Wang"
+    },
+    {
+      "name": "hit2d",
+      "source": "crates/wang-core/stdlib/hit2d.wang",
+      "tests": "crates/wang-core/stdlib/tests/hit2d.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Exact int32 orientation, closed segments and bounded odd-even selection over SoA columns in Wang"
     }
   ],
   "libraries": [

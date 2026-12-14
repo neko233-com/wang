@@ -1,0 +1,29 @@
+// Pick a concave L-shaped room stored among other regions in a map table.
+import hit2d;
+import soa;
+
+fn vertex(map: soa.Int32Table, row: int32, x: int32, y: int32) {
+    map.set(1, row, x);
+    map.set(2, row, y);
+}
+
+fn main() {
+    let map = soa.int32_table(8, 3);
+    vertex(map, 1, 0, 0);
+    vertex(map, 2, 8, 0);
+    vertex(map, 3, 8, 3);
+    vertex(map, 4, 3, 3);
+    vertex(map, 5, 3, 8);
+    vertex(map, 6, 0, 8);
+
+    // Only this room's six rows, without materializing point objects per row.
+    let floor = hit2d.locate(map, 1, 2, 1, 6, 6, hit2d.point(2, 6));
+    let wall = hit2d.locate(map, 1, 2, 1, 6, 6, hit2d.point(3, 6));
+    let gap = hit2d.locate(map, 1, 2, 1, 6, 6, hit2d.point(5, 6));
+    AssertEq(floor, 1);
+    AssertEq(wall, 2);
+    AssertEq(gap, 0);
+    Io.Println(floor);
+    Io.Println(wall);
+    Io.Println(gap);
+}

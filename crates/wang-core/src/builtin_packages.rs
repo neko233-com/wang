@@ -145,6 +145,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/minstd.wang"),
     },
+    BuiltinPackage {
+        name: "hit2d",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/hit2d.wang"),
+    },
 ];
 
 pub fn lookup(name: &str) -> Option<&'static BuiltinPackage> {
