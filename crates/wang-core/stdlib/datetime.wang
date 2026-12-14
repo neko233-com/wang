@@ -389,71 +389,85 @@ pub fn parse_at(text: string, pattern: string, default_offset: int32) -> DateTim
     return of_at(year, month, day, hour, minute, second, offset).plus_millis(milli);
 }
 
-pub fn parse_iso(text: string) -> DateTime {
-    let s: string = text.Trim();
-    if s.Len() == 10 {
-        return parse(s, "yyyy-MM-dd");
-    }
-    if s.Len() < 19 {
-        Panic("invalid ISO date: " + s);
-    }
-    let date_part: string = slice_or_empty(s, 0, 10);
-    let sep: string = slice_or_empty(s, 10, 1);
-    let time_part: string = slice_or_empty(s, 11, 8);
-    var offset: int32 = 0;
-    var offset_at: int64 = s.Len();
-    var i: int64 = 19;
-    while i < s.Len() {
-        let ch: string = slice_or_empty(s, i, 1);
-        if ch == "+" {
-            offset_at = i;
-            break;
-        }
-        if ch == "-" {
-            offset_at = i;
-            break;
-        }
-        if ch == "Z" {
-            offset_at = i;
-            break;
-        }
+// The ISO entry point validates a complete ASCII field before construction.
+// Callers prove the two- or four-byte window fits; -1 is never a field value.
+fn iso_digits(data: bytes, start: int32, width: int32) -> int64 {
+    var i = start;
+    var value: int64 = 0;
+    while (i < start + width) {
+        let c = data[i] as int64;
+        if (c < 48 || c > 57) { return -1; }
+        value = value * 10 + c - 48;
         i += 1;
     }
-    if offset_at < s.Len() {
-        let suffix: string = slice_or_empty(s, offset_at, s.Len() - offset_at);
-        if suffix == "Z" {
-            offset = 0;
-        } else {
-            offset = parse_offset(suffix);
-        }
+    return value;
+}
+
+fn iso_offset(data: bytes, start: int32) -> int32 {
+    let width = data.Len() - start;
+    if (width == 0) { return 0; }
+    let sign = data[start] as int32;
+    if (width == 1 && sign == 90) { return 0; } // Z
+    if (sign != 43 && sign != 45) { Panic("invalid ISO suffix"); }
+    // The sign is included in the width: +HH, +HHMM, +HH:MM.
+    if (width != 3 && width != 5 && width != 6) { Panic("invalid ISO offset"); }
+    if (width == 6 && (data[start + 3] as int32) != 58) { Panic("invalid ISO offset"); }
+    let hours = iso_digits(data, start + 1, 2);
+    var minutes: int64 = 0;
+    if (width > 3) { minutes = iso_digits(data, data.Len() - 2, 2); }
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+        Panic("invalid ISO offset");
     }
-    let d: DateTime = parse(date_part, "yyyy-MM-dd");
+    let total = (hours * 60 + minutes) as int32;
+    if (sign == 45) { return -total; }
+    return total;
+}
+
+pub fn parse_iso(text: string) -> DateTime {
+    let s = text.Trim();
+    let data = s.AsBytes();
+    let size = data.Len();
+    if (size != 10 && size < 19) { Panic("invalid ISO date: " + s); }
+
+    let year = iso_digits(data, 0, 4);
+    let month = iso_digits(data, 5, 2);
+    let day = iso_digits(data, 8, 2);
+    if ((data[4] as int32) != 45 || (data[7] as int32) != 45 || year < 0 ||
+    month < 1 || month > 12 || day < 1 || day > days_in_month(year, month)) {
+        Panic("invalid ISO date");
+    }
+    if (size == 10) { return of(year, month, day, 0, 0, 0); }
+
+    let sep = data[10] as int32;
+    if (sep != 84 && sep != 32) { Panic("invalid ISO date separator: " + s); }
+    let hour = iso_digits(data, 11, 2);
+    let minute = iso_digits(data, 14, 2);
+    let second = iso_digits(data, 17, 2);
+    if ((data[13] as int32) != 58 || (data[16] as int32) != 58 || hour < 0 ||
+    hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+        Panic("invalid ISO time");
+    }
+
     var milli: int64 = 0;
-    if sep != "T" && sep != " " {
-        Panic("invalid ISO date separator: " + s);
-    }
-    if s.Len() >= 20 {
-        let dot: string = slice_or_empty(s, 19, 1);
-        if dot == "." {
-            var j: int64 = 20;
-            var digits: string = "";
-            while j < s.Len() && digits.Len() < 3 {
-                let ch: string = slice_or_empty(s, j, 1);
-                if ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9" {
-                    digits += ch;
-                    j += 1;
-                } else {
-                    break;
-                }
+    var i: int32 = 19;
+    if (i < size && (data[i] as int32) == 46) {
+        i += 1;
+        let first = i;
+        var weight: int64 = 100;
+        while (i < size) {
+            let c = data[i] as int64;
+            if (c < 48 || c > 57) { break; }
+            // Truncate after milliseconds, but validate the remaining input.
+            if (weight > 0) {
+                milli += (c - 48) * weight;
+                weight = weight / 10;
             }
-            while digits.Len() < 3 {
-                digits += "0";
-            }
-            milli = ParseI64(digits);
+            i += 1;
         }
+        if (i == first) { Panic("invalid ISO fraction"); }
     }
-    let hms: DateTime = parse(time_part, "HH:mm:ss");
-    return of_at(d.year(), d.month(), d.day(), hms.hour(), hms.minute(), hms.second(), offset).plus_millis(milli);
+    let offset = iso_offset(data, i);
+    return of_at(year, month, day, hour, minute, second, offset).plus_millis(milli);
 }
 
 pub fn days_from_civil(year: int64, month: int64, day: int64) -> int64 {
