@@ -7,4 +7,4 @@
 
 - [x] 2.1 Probe the actual scheduler, handoffs, first and later sites, cancellation and legacy Join with a deadline.
 - [x] 2.2 Add compiler refusal coverage and validate this OpenSpec change.
-- [ ] 2.3 Rebuild the embedded runtime in integration and check source, cold archive, Win64 PE and disabled controls.
+- [x] 2.3 Rebuild the embedded runtime in integration and check source, cold archive, Win64 PE and disabled controls.
