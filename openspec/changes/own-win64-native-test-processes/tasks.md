@@ -14,4 +14,4 @@
 
 ## 3. Integration
 
-- [ ] 3.1 Verify the two real CLI paths against the next integrated Windows runtime and record its own hashes and Job evidence. The isolated results are not release signoff.
+- [x] 3.1 Verify the two real CLI paths against the W31 runtime at `66d9cf0` (2 passed, 5 filtered). Record its own hashes and Job evidence in [verification.md](verification.md); no additional unit or release claims.
