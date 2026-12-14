@@ -49,6 +49,65 @@ fn branch_and_loop_exit_facts_are_joined_only_when_the_path_reaches_the_use() {
 }
 
 #[test]
+fn direct_local_aliases_preserve_the_frame_and_ended_fact() {
+    for (body, at) in [
+        ("let owner = frame; owner.End(); return slot.Get();", "slot"),
+        ("let copy = slot; frame.End(); return copy.Get();", "copy"),
+        ("frame.End(); let late = slot; return late.Get();", "late"),
+        (
+            "let owner = frame; let relay = owner; let value: arenaref<int64> = relay.Alloc(6);
+             let copy = value; let last = copy; frame.End(); return last.Get();",
+            "last",
+        ),
+        (
+            "var current = slot; let saved = current; let other = Arena.Begin();
+             current = other.Alloc(2); frame.End(); return saved.Get();",
+            "saved",
+        ),
+    ] {
+        rejects(
+            &format!("fn f() -> int64 {{ {BEGIN} {body} }}"),
+            at,
+            "read the slot before End",
+        );
+    }
+    rejects(
+        &format!("fn f() {{ {BEGIN} frame.End(); let late = frame; late.Alloc(1); }}"),
+        "late",
+        "allocate before End",
+    );
+}
+
+#[test]
+fn local_aliases_observe_reaching_ends_across_scopes_and_backedges() {
+    rejects(
+        &format!(
+            "fn f(stop: bool) -> int64 {{ {BEGIN}
+             if (stop) {{ let inner = frame; inner.End(); }}
+             let later = slot; return later.Get(); }}"
+        ),
+        "later",
+        "read the slot before End",
+    );
+    rejects(
+        "fn f(repeat: bool) { let frame = Arena.Begin(); let owner = frame;
+         while (repeat) { owner.Alloc(1); frame.End(); continue; } }",
+        "owner",
+        "allocate before End",
+    );
+}
+
+#[test]
+fn live_local_aliases_keep_their_own_identity_in_the_vm() {
+    let source = include_str!("support/checked_arena_aliases.wang.txt");
+    let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "checked local arena aliases passed\n");
+}
+
+#[test]
 fn user_methods_with_the_same_names_are_not_arena_operations() {
     let source = r#"
         class Counter {
