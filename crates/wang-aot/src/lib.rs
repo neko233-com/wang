@@ -2267,11 +2267,14 @@ impl<'a> AotCompiler<'a> {
         if captures.len() != plan.slots.len() || captures.len() != worker.params.len() || captures.len() > RESUME_SLOTS {
             return Err("resumable capture count mismatch".into());
         }
-        // Certify the Unit capture shape before reading or retaining arguments,
+        // Certify the checked shape before reading or retaining arguments,
         // including a repeated call that reuses an already emitted thunk.
         let targets = if plan.unit_await.is_some() {
             self.checked_unit_targets(worker, &plan)?
         } else {
+            if plan.child_start.is_some() {
+                self.validate_child_plan(worker, &plan)?;
+            }
             plan.packed_targets()
         };
         let scheduled = typed_scheduled::consume_start(self.program, state, key, typed, scoped, targets)?;
