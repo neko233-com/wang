@@ -214,7 +214,7 @@ fn worker_loop(
             vm.set_profiler_tag(format!("worker-{index}"));
             let cancel = job.cancel.clone();
             if let Some(flag) = &cancel {
-                vm.set_cancel_flag(flag.clone());
+                vm.enter_task(job.task_id, flag.clone());
             }
             let cancelled = || {
                 cancel

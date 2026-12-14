@@ -1,0 +1,116 @@
+fn leaf_wait(ready: Channel<int>, release: Channel<int>, results: Channel<int>) {
+    ready.Send(1);
+    let result = release.Receive();
+    results.Send(result);
+}
+
+fn middle_wait(ready: Channel<int>, release: Channel<int>, results: Channel<int>) {
+    Task.LaunchScoped(leaf_wait, ready, release, results);
+}
+
+fn root_wait(ready: Channel<int>, release: Channel<int>, results: Channel<int>) {
+    Task.LaunchScoped(middle_wait, ready, release, results);
+}
+
+@test
+fn joins_full_tree_even_when_handles_are_not_kept() {
+    let ready: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let root = Task.Launch(root_wait, ready, release, results);
+    AssertEq(ready.Receive(), 1);
+    Assert(!root.IsDone());
+    release.Send(42);
+    Assert(root.Join());
+    Assert(root.IsCompleted());
+    AssertEq(results.Len(), 1);
+    AssertEq(results.Receive(), 42);
+}
+
+fn scoped_parent(ready: Channel<int>, release: Channel<int>, results: Channel<int>, children: Channel<Task>) {
+    children.Send(Task.LaunchScoped(leaf_wait, ready, release, results));
+}
+
+fn scoped_grandparent(ready: Channel<int>, release: Channel<int>, results: Channel<int>, children: Channel<Task>) {
+    Task.LaunchScoped(scoped_parent, ready, release, results, children);
+}
+
+@test
+fn cancelling_ancestor_reaches_blocked_grandchild() {
+    let ready: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let children: Channel<Task> = Channel.Create(1);
+    let root = Task.LaunchScoped(scoped_grandparent, ready, release, results, children);
+    let child = children.Receive();
+    AssertEq(ready.Receive(), 1);
+    Assert(root.Cancel());
+    Assert(!root.Join());
+    Assert(root.IsCancelled());
+    Assert(child.IsDone());
+    Assert(child.IsCancelled());
+    AssertEq(results.Len(), 0);
+}
+
+fn sibling_wait(release: Channel<int>) {
+    release.Receive();
+}
+
+fn two_children(a: Channel<int>, b: Channel<int>, handles: Channel<Task>) {
+    handles.Send(Task.LaunchScoped(sibling_wait, a));
+    handles.Send(Task.LaunchScoped(sibling_wait, b));
+}
+
+@test
+fn cancelled_child_rolls_up_without_cancelling_sibling() {
+    let a: Channel<int> = Channel.Create(1);
+    let b: Channel<int> = Channel.Create(1);
+    let handles: Channel<Task> = Channel.Create(2);
+    let parent = Task.LaunchScoped(two_children, a, b, handles);
+    let cancelled = handles.Receive();
+    let sibling = handles.Receive();
+    Assert(cancelled.Cancel());
+    Assert(!cancelled.Join());
+    Assert(!parent.IsDone());
+    Assert(!sibling.IsCancelled());
+    b.Send(1);
+    Assert(!parent.Join());
+    Assert(parent.IsCancelled());
+    Assert(sibling.Join());
+}
+
+fn join_ancestor(handles: Channel<Task>, observed: Channel<bool>) {
+    let ancestor = handles.Receive();
+    observed.Send(ancestor.Join());
+}
+
+fn launches_ancestor_waiter(handles: Channel<Task>, observed: Channel<bool>) {
+    Task.LaunchScoped(join_ancestor, handles, observed);
+}
+
+@test
+fn rejects_join_on_ancestor_without_cancelling_tree() {
+    let handles: Channel<Task> = Channel.Create(1);
+    let observed: Channel<bool> = Channel.Create(1);
+    let parent = Task.LaunchScoped(launches_ancestor_waiter, handles, observed);
+    handles.Send(parent);
+    Assert(parent.Join());
+    Assert(!observed.Receive());
+}
+
+fn legacy_parent(ready: Channel<int>, release: Channel<int>, results: Channel<int>) {
+    Task.Launch(leaf_wait, ready, release, results);
+}
+
+@test
+fn legacy_launch_remains_unlinked() {
+    let ready: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let parent = Task.Launch(legacy_parent, ready, release, results);
+    AssertEq(ready.Receive(), 1);
+    Assert(parent.Join());
+    AssertEq(results.Len(), 0);
+    release.Send(123);
+    AssertEq(results.Receive(), 123);
+}

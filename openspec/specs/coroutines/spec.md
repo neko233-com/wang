@@ -18,7 +18,7 @@
 | R6-channel-task-cancel | 通道、任务与协作取消 | [implemented]（native / wasm） |
 | R7-thread-info | `Thread.Id` / `available_parallelism` / `yield_now` | [implemented] |
 
-> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`Task.Join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；仍缺抢占、结构化生命周期与超时。
+> 状态说明：`wang func` 已解析为 `Stmt::Spawn`。native 使用可增长 M:N 工作线程池（逻辑协程数可大于 OS 线程数；`Task.Join` 阻塞时可扩容）；wasm32 使用单线程 FIFO 延迟任务队列。`examples/coroutine.wang`、`examples/mn.wang` 在 native 与 Node Wasm 冒烟中均实跑通过。通道、任务与协作取消已落地（R6）；R11/R12 支持显式任务树；仍缺抢占、通用任务失败传播与超时。
 
 ---
 
@@ -165,3 +165,26 @@ Task completion MUST record the cancellation result once. A late request or late
 - **GIVEN** two running tasks use the same token
 - **WHEN** one handle is cancelled twice
 - **THEN** the first request is accepted, the second is rejected, and its token and peer are not cancelled
+
+### Requirement: R11-scoped-task-trees — Explicit structured task completion
+
+`Task.LaunchScoped` MUST attach the new task to its caller if the caller has a task handle, and start a root otherwise. The worker MUST be a named synchronous non-generic Wang function returning `void` with matching arguments (at most four). Existing launch APIs MUST remain unlinked. A linked parent MUST NOT become terminal before its body and all linked descendants are terminal.
+
+#### Scenario: Descendants outlive their immediate callers
+- **GIVEN** a root body starts a linked child that starts a linked grandchild
+- **WHEN** the root and child bodies return while the grandchild is blocked
+- **THEN** the root remains non-terminal until the grandchild completes and its effects are visible after a successful Join
+
+### Requirement: R12-scoped-task-cancellation — Tree cancellation and cyclic join
+
+A live ancestor's cancellation request MUST reach descendants at cooperative checkpoints. A cancelled descendant MUST make the ancestor's terminal `Join` and `IsCompleted` false without requesting cancellation of remaining siblings. A task joining itself or a linked ancestor MUST get false without waiting or changing the target state.
+
+#### Scenario: Scoped cancellation does not spread sideways
+- **GIVEN** two linked sibling tasks under one root
+- **WHEN** one sibling is cancelled while the other completes
+- **THEN** the root joins unsuccessfully but the other sibling completes normally
+
+#### Scenario: Join within the target's own tree
+- **GIVEN** a linked child holds its ancestor's handle
+- **WHEN** the child joins the ancestor
+- **THEN** the call immediately returns false without cancelling the child or ancestor

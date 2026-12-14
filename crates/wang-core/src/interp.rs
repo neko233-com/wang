@@ -210,6 +210,7 @@ pub struct Vm<H: Host> {
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
     initializing: bool,
     cancel_flag: Option<Arc<TaskCancellation>>,
+    current_task: Option<i64>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -250,6 +251,7 @@ impl<H: Host> Vm<H> {
             reload_slot: Arc::new(Mutex::new(None)),
             initializing: false,
             cancel_flag: None,
+            current_task: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -297,8 +299,14 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    pub(crate) fn set_cancel_flag(&mut self, flag: Arc<TaskCancellation>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn enter_task(&mut self, task_id: Option<i64>, flag: Arc<TaskCancellation>) {
+        self.current_task = task_id;
         self.cancel_flag = Some(flag);
+    }
+
+    pub(crate) fn join_would_cycle(&self, target: &TaskCancellation) -> bool {
+        self.cancel_flag.as_ref().is_some_and(|flag| flag.includes(target))
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -675,6 +683,8 @@ impl<H: Host> Vm<H> {
         }
         self.coroutine_running = true;
         while let Some(task) = self.coroutines.pop_front() {
+            let previous_task = self.current_task;
+            self.current_task = task.task_id;
             let previous_cancel = self.cancel_flag.clone();
             self.cancel_flag = task.cancel.clone();
             if let Err(diagnostics) = self.run_function(task.module, &task.name, task.args) {
@@ -693,6 +703,7 @@ impl<H: Host> Vm<H> {
                 }
             }
             self.cancel_flag = previous_cancel;
+            self.current_task = previous_task;
             if let Some(id) = task.task_id {
                 crate::builtins::task_finish(id);
             }
@@ -1058,6 +1069,7 @@ impl<H: Host> Vm<H> {
         function: Value,
         args: Vec<Value>,
         token: Option<Value>,
+        scoped: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
         let Value::Fn(target) = function else {
@@ -1075,7 +1087,8 @@ impl<H: Host> Vm<H> {
             );
         }
         let cancel = token.as_ref().and_then(crate::builtins::token_flag_value);
-        let (task_id, flag) = crate::builtins::create_task_state(cancel);
+        let parent = if scoped { self.current_task } else { None };
+        let (task_id, flag) = crate::builtins::create_task_state(cancel, parent);
         #[cfg(target_arch = "wasm32")]
         {
             let _ = &values;

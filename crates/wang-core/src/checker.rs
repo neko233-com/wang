@@ -3591,6 +3591,33 @@ impl Checker {
                 }
                 Type::Task
             }
+            "Task.LaunchScoped" => {
+                if let Some((target, workers)) = args.split_first() {
+                    self.check_expr(target, None);
+                    let function = match self.resolutions.get(target.id as usize) {
+                        Some(Res::FnRef { module, name }) => {
+                            self.functions.get(&format!("m{module}::{name}")).cloned()
+                        }
+                        _ => None,
+                    };
+                    if let Some(function) = function.filter(|f| {
+                        !f.is_extern && !f.is_async && f.type_params.is_empty() && f.ret == Type::Void
+                    }) {
+                        self.check_call_args(&function, workers, span);
+                    } else {
+                        self.error(module, target.span, "`Task.LaunchScoped` requires a named synchronous non-generic Wang function returning void");
+                        for argument in workers {
+                            self.check_expr(argument, None);
+                        }
+                    }
+                    if workers.len() > 4 {
+                        self.error(module, span, "`Task.LaunchScoped` supports at most four arguments");
+                    }
+                } else {
+                    self.error(module, span, "`Task.LaunchScoped` expects a function and optional args");
+                }
+                Type::Task
+            }
             "Task.LaunchWith" => {
                 if args.len() < 2 {
                     self.error(

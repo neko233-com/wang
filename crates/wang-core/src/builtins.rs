@@ -250,24 +250,50 @@ fn channel_capacity(id: i64) -> Option<usize> {
 /// State of one launched task. The cancellation flag is shared with the worker
 /// VM so `cancel()` can interrupt at the next cooperative checkpoint.
 pub(crate) struct TaskSlot {
-    // None is running; Some(cancelled) is an immutable terminal result.
-    terminal: Mutex<Option<bool>>,
+    state: Mutex<TaskState>,
     finished: Condvar,
     cancel: Arc<TaskCancellation>,
+    parent: Option<Arc<TaskSlot>>,
+}
+
+#[derive(Default)]
+struct TaskState {
+    // None is running; Some(cancelled) is an immutable terminal result.
+    terminal: Option<bool>,
+    children: usize,
+    body_finished: bool,
+    child_cancelled: bool,
 }
 
 pub(crate) struct TaskCancellation {
     requested: AtomicBool,
     token: Option<Arc<AtomicBool>>,
+    parent: Option<Arc<TaskCancellation>>,
 }
 
 impl TaskCancellation {
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.requested.load(Ordering::SeqCst)
-            || self
-                .token
-                .as_ref()
-                .is_some_and(|token| token.load(Ordering::SeqCst))
+        let mut node = Some(self);
+        while let Some(task) = node {
+            if task.requested.load(Ordering::SeqCst)
+                || task.token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst))
+            {
+                return true;
+            }
+            node = task.parent.as_deref();
+        }
+        false
+    }
+
+    pub(crate) fn includes(&self, member: &Self) -> bool {
+        let mut node = Some(self);
+        while let Some(task) = node {
+            if std::ptr::eq(task, member) {
+                return true;
+            }
+            node = task.parent.as_deref();
+        }
+        false
     }
 }
 
@@ -286,16 +312,25 @@ fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn create_task_state(token: Option<Arc<AtomicBool>>) -> (i64, Arc<TaskCancellation>) {
+pub(crate) fn create_task_state(
+    token: Option<Arc<AtomicBool>>,
+    parent_id: Option<i64>,
+) -> (i64, Arc<TaskCancellation>) {
     let id = next_task_id();
+    let parent = parent_id.and_then(task_record);
+    if let Some(parent) = &parent {
+        parent.state.lock().expect("task state poisoned").children += 1;
+    }
     let cancel = Arc::new(TaskCancellation {
         requested: AtomicBool::new(false),
         token,
+        parent: parent.as_ref().map(|p| Arc::clone(&p.cancel)),
     });
     let slot = Arc::new(TaskSlot {
-        terminal: Mutex::new(None),
+        state: Mutex::new(TaskState::default()),
         finished: Condvar::new(),
         cancel: Arc::clone(&cancel),
+        parent,
     });
     task_table()
         .lock()
@@ -305,28 +340,40 @@ pub(crate) fn create_task_state(token: Option<Arc<AtomicBool>>) -> (i64, Arc<Tas
 }
 
 pub(crate) fn task_finish(id: i64) {
-    if let Some(slot) = task_table()
-        .lock()
-        .expect("task table poisoned")
-        .get(&id)
-        .cloned()
-    {
-        let mut terminal = slot.terminal.lock().expect("task state poisoned");
-        if terminal.is_none() {
-            *terminal = Some(slot.cancel.is_cancelled());
-            drop(terminal);
-            slot.finished.notify_all();
+    let mut task = task_record(id);
+    let mut child = None;
+    while let Some(slot) = task {
+        let mut state = slot.state.lock().expect("task state poisoned");
+        if let Some(cancelled) = child {
+            state.children -= 1;
+            state.child_cancelled |= cancelled;
+        } else {
+            state.body_finished = true;
         }
+        if !state.body_finished || state.children != 0 || state.terminal.is_some() {
+            return;
+        }
+        let cancelled = state.child_cancelled || slot.cancel.is_cancelled();
+        state.terminal = Some(cancelled);
+        drop(state);
+        slot.finished.notify_all();
+        // Only the child publishing its terminal result drops the parent's
+        // ticket: no worker needs to park while its descendants execute.
+        child = Some(cancelled);
+        task = slot.parent.clone();
     }
 }
 
-fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
+fn task_record(id: i64) -> Option<Arc<TaskSlot>> {
     task_table()
         .lock()
         .expect("task table poisoned")
         .get(&id)
         .cloned()
-        .ok_or_else(|| err(module, span, format!("unknown task id {id}")))
+}
+
+fn task_slot(id: i64, module: usize, span: Span) -> R<Arc<TaskSlot>> {
+    task_record(id).ok_or_else(|| err(module, span, format!("unknown task id {id}")))
 }
 
 fn task_is_done(id: i64) -> bool {
@@ -334,7 +381,7 @@ fn task_is_done(id: i64) -> bool {
         .lock()
         .expect("task table poisoned")
         .get(&id)
-        .map(|slot| slot.terminal.lock().expect("task state poisoned").is_some())
+        .map(|slot| slot.state.lock().expect("task state poisoned").terminal.is_some())
         .unwrap_or(true)
 }
 
@@ -344,9 +391,10 @@ fn task_is_cancelled(id: i64) -> bool {
         .expect("task table poisoned")
         .get(&id)
         .map(|slot| {
-            slot.terminal
+            slot.state
                 .lock()
                 .expect("task state poisoned")
+                .terminal
                 .unwrap_or_else(|| slot.cancel.is_cancelled())
         })
         .unwrap_or(true)
@@ -359,18 +407,21 @@ fn task_cancel(id: i64) -> bool {
         .get(&id)
         .cloned();
     let Some(slot) = slot else { return false };
-    let terminal = slot.terminal.lock().expect("task state poisoned");
-    terminal.is_none()
+    let state = slot.state.lock().expect("task state poisoned");
+    state.terminal.is_none()
         && !slot.cancel.is_cancelled()
         && !slot.cancel.requested.swap(true, Ordering::SeqCst)
 }
 
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
     let slot = task_slot(id, module, span)?;
+    if vm.join_would_cycle(&slot.cancel) {
+        return Ok(false);
+    }
     #[cfg(target_arch = "wasm32")]
     {
         vm.drain_coroutines();
-        let terminal = *slot.terminal.lock().expect("task state poisoned");
+        let terminal = slot.state.lock().expect("task state poisoned").terminal;
         return terminal.map(|cancelled| !cancelled).ok_or_else(|| {
             err(
                 module,
@@ -382,15 +433,15 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
     #[cfg(not(target_arch = "wasm32"))]
     {
         vm.grow_scheduler();
-        let mut terminal = slot.terminal.lock().expect("task state poisoned");
+        let mut state = slot.state.lock().expect("task state poisoned");
         loop {
-            if let Some(cancelled) = *terminal {
+            if let Some(cancelled) = state.terminal {
                 return Ok(!cancelled);
             }
             vm.check_cancelled(module, span)?;
-            terminal = slot
+            state = slot
                 .finished
-                .wait_timeout(terminal, std::time::Duration::from_millis(5))
+                .wait_timeout(state, std::time::Duration::from_millis(5))
                 .expect("task state poisoned")
                 .0;
         }
@@ -1163,16 +1214,16 @@ pub fn call_builtin<H: Host>(
             let channels = arg(&args, 0, module, span)?;
             channel_select(vm, &channels, module, span)
         }
-        "Task.Launch" => {
+        "Task.Launch" | "Task.LaunchScoped" => {
             let function = arg(&args, 0, module, span)?;
             let rest = args.iter().skip(1).cloned().collect();
-            vm.launch_task(module, function, rest, None, span)
+            vm.launch_task(module, function, rest, None, name == "Task.LaunchScoped", span)
         }
         "Task.LaunchWith" => {
             let token = arg(&args, 0, module, span)?;
             let function = arg(&args, 1, module, span)?;
             let rest = args.iter().skip(2).cloned().collect();
-            vm.launch_task(module, function, rest, Some(token), span)
+            vm.launch_task(module, function, rest, Some(token), false, span)
         }
         "Task.Cancel" => call_task_method(vm, "Cancel", &arg(&args, 0, module, span)?, module, span),
         "Task.Join" => call_task_method(vm, "Join", &arg(&args, 0, module, span)?, module, span),

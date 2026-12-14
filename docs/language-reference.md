@@ -913,6 +913,7 @@ fn main() {
 |---|---|
 | `Task.Launch(fn, args...)` | 启动一个任务，返回 `Task` |
 | `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
+| `Task.LaunchScoped(fn, args...)` | 显式挂到当前有句柄的任务；顶层和 `wang func` 中形成新的任务树 |
 | `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，被取消 `false` |
 | `isDone()` | 已结束（正常或被取消） |
@@ -922,6 +923,13 @@ fn main() {
 **CancellationToken**
 
 `Cancel.Token()` / `Cancellation.Token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消通知所有仍在运行的绑定任务。任务结束时冻结结果，之后的令牌取消不会改变 Join 或状态查询。
+
+**任务树**
+
+- 父任务结束时同时等待显式挂接子任务及其后代；普通 `Task.Launch` 和 `Task.LaunchWith` 仍不挂接。
+- 取消父任务会被挂接后代在检查点观察到。取消子任务会让树根最终的 `Join` 返回 `false`，但不主动取消兄弟任务。
+- 自己或后代对祖先调用 `Join` 会立即返回 `false`，不改变任何任务状态。任意相互等待环、未捕获错误的统一传播和抢占未纳入此契约。
+- `Task.LaunchScoped` 接受一个具名、同步、非泛型、返回 `void` 的 Wang 函数，目前最多四个实参。
 
 **取消语义**
 

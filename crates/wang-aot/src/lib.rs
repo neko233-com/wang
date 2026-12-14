@@ -453,6 +453,7 @@ struct Runtime {
     channel_capacity: RuntimeId,
     task_ctx_new: RuntimeId,
     task_spawn: RuntimeId,
+    task_spawn_scoped: RuntimeId,
     task_spawn_detached: RuntimeId,
     task_drain: RuntimeId,
     task_cancel: RuntimeId,
@@ -650,6 +651,11 @@ impl Runtime {
             )?,
             task_spawn: declare(
                 "wang_task_spawn",
+                &[types::I64, types::I64, types::I64],
+                &[types::I64],
+            )?,
+            task_spawn_scoped: declare(
+                "wang_task_spawn_scoped",
                 &[types::I64, types::I64, types::I64],
                 &[types::I64],
             )?,
@@ -1642,7 +1648,7 @@ impl<'a> AotCompiler<'a> {
 
     fn drain_workers(&mut self, builder: &mut FunctionBuilder) {
         // A dropped handle does not detach its task from the process lifetime.
-        if [self.runtime.task_spawn_detached, self.runtime.task_spawn].into_iter()
+        if [self.runtime.task_spawn_detached, self.runtime.task_spawn, self.runtime.task_spawn_scoped].into_iter()
             .any(|id| matches!(id, RuntimeId::Slot(i) if self.runtime.imports[i].bound.is_some())) {
             self.call_runtime(builder, self.runtime.task_drain, &[]);
         }
@@ -1656,6 +1662,7 @@ impl<'a> AotCompiler<'a> {
         args: &[Expr],
         token: Option<Value>,
         handle: bool,
+        scoped: bool,
     ) -> Result<Value, String> {
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
@@ -1699,7 +1706,9 @@ impl<'a> AotCompiler<'a> {
         let ptr = self.module.target_config().pointer_type();
         let entry = builder.ins().func_addr(ptr, thunk_ref);
         let token = token.unwrap_or(zero);
-        let id = if handle {
+        let id = if scoped {
+            self.runtime.task_spawn_scoped
+        } else if handle {
             self.runtime.task_spawn
         } else {
             self.runtime.task_spawn_detached
@@ -2020,7 +2029,7 @@ impl<'a> AotCompiler<'a> {
                 let plan = self.call_plan(source)?;
                 let (module, name) = plan.detached_target().map_err(|e| e.message().to_string())?;
                 let key = format!("m{module}::{name}");
-                self.emit_task_spawn(builder, state, &key, plan.arguments(), None, false)?;
+                self.emit_task_spawn(builder, state, &key, plan.arguments(), None, false, false)?;
             }
             Statement::Scope(block) => {
                 state.push_scope();
@@ -3699,7 +3708,7 @@ impl<'a> AotCompiler<'a> {
                 .call_runtime(builder, self.runtime.now_ms, &[])
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
         }
-        if name == "Task.Launch" || name == "Task.LaunchWith" {
+        if matches!(name, "Task.Launch" | "Task.LaunchWith" | "Task.LaunchScoped") {
             let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };
             let fn_arg = args
                 .get(fn_pos)
@@ -3715,7 +3724,9 @@ impl<'a> AotCompiler<'a> {
             } else {
                 None
             };
-            return self.emit_task_spawn(builder, state, &key, &args[fn_pos + 1..], token, true);
+            return self.emit_task_spawn(
+                builder, state, &key, &args[fn_pos + 1..], token, true, name == "Task.LaunchScoped",
+            );
         }
         if name.starts_with("Compress.") {
             let op = match name {

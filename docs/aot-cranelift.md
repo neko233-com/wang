@@ -80,7 +80,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 内建 `math.*` 浮点函数（`Math.Pi()` 直接发出 float64 常量；整型数学实参按数值转换，不重解释位模式；布尔槽位比较统一宽度）：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
 - 容器：字符串数组和 `List<string>` 的 `Join(sep)` 一次预分配，线性构造。数组、列表的 `Get`、`Remove`、`Pop` 按元素类型从槽位还原，包括浮点与布尔值。下标、Get、Set、Insert、Remove 越界或空 Pop 报运行时错误，不能静默返回零、截断位置或忽略写入。
 - 递归调用与多层调用；只编译从 `main` 可达的函数。
-- `wang func`、`Task.Launch`、`Task.LaunchWith`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
+- `wang func`、`Task.Launch`、`Task.LaunchWith`、`Task.LaunchScoped`、`Channel<T>`、`Task`、`Cancellation`；`send` / `receive` / `trySend` / `tryReceive` / `receiveOr` / `close` / `isClosed` / `len` / `capacity`。
 - 协作取消：`Cancel.Token`、`token.cancel`、`Task.Cancel`、`Task.Join`、`isDone` / `isCompleted` / `isCancelled`；循环与阻塞通道等待会轮询取消标志。
 - AOT 任务使用固定上限的 M:N 工作线程池（默认最多 32 个热线程，阻塞时按需增长到 1024），不再为每个 `wang func` 创建一条 OS 线程。
 - 原生 `main(int argc, char** argv)` 包装器。
