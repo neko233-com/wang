@@ -18,6 +18,8 @@ use wang_core::manifest::{self, Project};
 use wang_core::source::{render_diagnostics, render_diagnostics_json};
 use wang_core::Vm;
 
+#[cfg(test)]
+mod library_profile_tests;
 mod bundle;
 mod inspect;
 mod native_test;
@@ -795,15 +797,16 @@ fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool
     if provenance {
         return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
     }
-    with_lifecycle(&project, || cmd_build_lib_inner(path, out, target))
+    with_lifecycle(&project, || cmd_build_lib_inner(path, out, target, None))
 }
 
 fn cmd_build_lib_inner(
     path: &Path,
     out: Option<&Path>,
     target: wang_core::wanglib::ArchiveTarget,
+    module_profile: Option<&str>,
 ) -> Result<(), String> {
-    let build = compile(path).map_err(|_| "build failed".to_string())?;
+    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
     let archive = wang_core::wanglib::pack_for_target(&build, out, target)?;
     let manifest = archive.with_extension("pack.json");
     write_pack_manifest(&build, &manifest, "lib", &format!("wanglib-{}", target.tag()), None)?;
@@ -1596,7 +1599,9 @@ fn cmd_build_inner(
         if !matches!(target, "native") {
             return Err("lib packaging writes a .wanglib; use --target native".to_string());
         }
-        return cmd_build_lib_inner(path, out, wang_core::wanglib::ArchiveTarget::Server);
+        return cmd_build_lib_inner(
+            path, out, wang_core::wanglib::ArchiveTarget::Server, module_profile,
+        );
     }
     validate_binary_mode(&mode)?;
     match target {

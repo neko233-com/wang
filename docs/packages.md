@@ -335,6 +335,8 @@ wang build examples/hello.wang --target native --mode app --no-plugins -o build/
 
 `.wanglib` 是源码归档（内含检查后的工程与 ABI 头），运行期由解释执行承载，**不是原生二进制**。
 
+要按命名模块策略打包，使用 `wang build . --mode lib --profile server -o build/app.wanglib`。这里的 `server` 是 `wang.toml` 中定义的 profile 名。打包与 `wang check . --profile server` 使用同一策略，归档只保存生效权限。未知 profile 或禁用模块会使打包失败，不会生成新归档或更新旁边的 `.pack.json`；原有文件不会自动撤销。旧版曾按默认策略打包指定了 profile 的工程，请按预期 profile 重新构建。省略 `--profile` 或直接调用 `wang build-lib` 仍使用默认策略。
+
 打包 / 装载命令对（2026-12-06 22:10 实测）：
 
 ```text
