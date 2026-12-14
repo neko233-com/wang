@@ -7,4 +7,4 @@
 
 - [x] 2.1 Add bounded freestanding C coverage for admission, terminal edges and exact cleanup.
 - [x] 2.2 Add focused compiler rejection cases and validate this OpenSpec delta.
-- [ ] 2.3 In the integration tree rebuild the embedded runtime and prove gated source, cold archive, actual PE and old disabled controls.
+- [x] 2.3 In the integration tree rebuild the embedded runtime and prove gated source, cold archive, actual PE and old disabled controls.

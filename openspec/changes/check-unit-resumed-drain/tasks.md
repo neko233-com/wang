@@ -6,6 +6,6 @@
 
 ## 2. Joint gates (require actual receipts)
 
-- [ ] 2.1 Run the targeted checker, VM, cold and Win64 tests including missing publication, stale frame, failed child, admission refusal and capture cleanup.
-- [ ] 2.2 Verify exact output and bounded exit on source VM, source-absent ABI3 and self-linked Win64 PE using the matching runtime.
-- [ ] 2.3 Recheck the C2 and eight-site controls, same-source default-off separation and older archive refusal. Verify no new residual process.
+- [x] 2.1 Run the targeted checker, VM, cold and Win64 tests including missing publication, stale frame, failed child, admission refusal and capture cleanup.
+- [x] 2.2 Verify exact output and bounded exit on source VM, source-absent ABI3 and self-linked Win64 PE using the matching runtime.
+- [x] 2.3 Recheck the C2 and eight-site controls, same-source default-off separation and older archive refusal. Verify no new residual process.
