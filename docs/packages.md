@@ -376,7 +376,7 @@ yaml engine=wang
 
 | 命令 | 形态 | 状态 |
 |---|---|---|
-| `wang build-bin` | `auto` 先试 Cranelift，`--backend vm` 选自包含解释器包 | `[implemented: core subset]` |
+| `wang build-bin` | 默认或 `--backend native` 严格使用 Cranelift，失败不回退；自包含解释器包显式选 `--backend vm` 或 `--vm`。旧 `--backend auto` 被拒绝 | `[implemented: core subset]` |
 | `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
 | `wang build` | `native` 为默认，强制 Cranelift；`wasm` 生成浏览器包 | native `[partial]`；wasm `[experimental]` |
 

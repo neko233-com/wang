@@ -6,7 +6,7 @@
 
 1. [实现策略](docs/implementation-policy.md) → [25 项基础契约](docs/foundation.md) → [当前计划](PLAN.md)。
 2. [README](README.md) → [规格入口](openspec/project.md) → [基础规范](openspec/specs/foundation/spec.md) → 本次变更涉及的具体规范。
-3. [语言参考](docs/language-reference.md)、[库边界](docs/libraries.md)、[专项门禁](docs/developer-gates.md)。旧计划、历史变更和 [远期设想](PLAN-2.0.md) 只供追溯，不能覆盖当前协议。
+3. [语言参考](docs/language-reference.md)、[库边界](docs/libraries.md)、[专项门禁](docs/developer-gates.md)。旧计划、历史变更和 [历史证据与旧版远景](EVIDENCE.md#旧版远景) 只供追溯，不能覆盖当前协议。
 4. 先读实际调用者、解释器、检查器、原生实现、相关用例及未提交改动。规格冲突先修规格。不要根据 API 名称、计划或上一次结果推定通过。
 
 ## 2. 架构红线

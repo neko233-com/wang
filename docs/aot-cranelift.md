@@ -386,18 +386,20 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 当前限制：
 
 - 交叉构建必须加 `--no-plugins`，因为 `wang_host` 是平台相关的；
-- Windows 本机默认 MSVC，不负责跨目标链接；请提供 `TARGET_CC`；
+- Windows x64 MSVC 本机自链接不负责跨目标链接；交叉构建请提供 `TARGET_CC`；
 - macOS 目标需要 macOS SDK 与对应 clang。
 
 ## 7. 构建缓存与体积
 
-缓存目录：`<out>/.wang-aot/`。
+本机 Windows x64 MSVC 目标默认用内置链接器把 COFF 链成 PE32+，不走下述宿主 C 运行时编译缓存。设置 `WANG_AOT_CC`（例如 `WANG_AOT_CC=1`）会改走 MSVC 托管链接。判断依据是变量是否存在，恢复默认时须取消该变量。链接失败直接报错，不切换后端。
+
+以下为宿主工具链的运行时缓存路径，目录为 `<out>/.wang-aot/`：
 
 - 运行时 C 源按 `runtime_<hash>.c` 写一次；hash 同时覆盖 `runtime.c` 与任务 thunk，改运行时或改签名会自动失效；
 - 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>[_appended]_<hash>.<obj|o>` 缓存，不会每次重编；
 - 宿主以尾部载荷追加，不生成 `host_blob.c` / 巨型目标文件，`.wang-aot` 缓存保持很小；
 - 用户程序每次重新发射 `.obj` / `.o`，再由链接器生成可执行文件；
-- Windows 原生链接使用 MSVC，Unix 使用 `cc`；交叉使用 `TARGET_CC`。
+- 显式 Windows 托管链接使用 MSVC，Unix 使用 `cc`；交叉使用 `TARGET_CC`。
 
 本机实测（Windows x64，debug CLI，2026-12-07，`examples/hello.wang`）：
 
@@ -551,7 +553,7 @@ MSVC 密集 `switch` 会生成 `.rdata` 里的 32 位绝对偏移跳转表，早
 
 **借用串绑定拷贝（2026-12-10 修复 prometheus native 红点）**：解释器字符串不可变、按 Rc 共享；AOT 的 `WangStr` 是显式所有权。把一个借用句柄（全局槽位、字段、容器元素、参数别名）的 `string` 绑进局部 `var` 时，codegen 先按非破坏拼接（`wang_str_concat_imm`）拷一份私有缓冲区再入槽，避免后续 in-place 拼接在扩容时释放/覆写源所有者。参数别名仍走非破坏拼接保护，不拷贝；`FnState.borrowed` 跟踪被借用的局部变量，借用 lhs 的复合 `+=` 一律走非破坏路径。已知边界：跨 `if` 分支 / 循环回边的局部句柄 SSA 合并仍依赖 Cranelift 前端变量机制，长生命周期字符串的槽值回收仍是 `[partial]`（见下）。
 
-剩余 3.2 MB 是"每个迭代把新串存进同一个局部变量、旧值无人回收"的部分——`let` 重绑定的槽值回收需要逃逸分析/ARC，当前 `[partial]`，见 `PLAN-2.0.md`。
+剩余 3.2 MB 是"每个迭代把新串存进同一个局部变量、旧值无人回收"的部分——`let` 重绑定的槽值回收需要逃逸分析/ARC，此处为当时的 `[partial]` 记录。当前释放要求见 [P0 memory](../PLAN.md#2-基础契约)。
 
 性能对照（Windows x64，debug CLI，同机同参）：
 

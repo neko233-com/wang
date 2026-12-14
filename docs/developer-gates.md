@@ -198,16 +198,16 @@ cargo test
 
   捕获 stdout 时 server 与 app 的输出必须一致（`hello wang, total = 10`）；lib 必须输出 `server room-42 generation=1`；三者均应生成 `wang.pack.json` / `<stem>.pack.json`。Windows 子系统专项使用 `cargo test -p wang-cli --test native_windows_subsystem -- --include-ignored` 验证实际 PE 与无控制台启动。
 
-- **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后必须验证无 C++ 工具链路径：
+- **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后显式测试 VM 包；默认原生产物使用独立目录。以下目录应为本次新建，任一步失败就停止，不读取上次产物。
 
   ```powershell
-  $env:CXX = 'definitely-not-a-compiler'
-  .\target\debug\wang.exe build-bin examples\hello.wang -o build\bin-smoke
+  .\target\debug\wang.exe build-bin examples\hello.wang --backend vm -o build\bin-smoke
   .\build\bin-smoke\hello.exe
-  Remove-Item Env:CXX
+  .\target\debug\wang.exe build-bin examples\hello.wang -o build\bin-native
+  .\build\bin-native\hello.exe
   ```
 
-  必须输出 `hello wang, total = 10`；`build-bin` 不得调用 `cl.exe` / `c++`，不得依赖源码目录，产物复制到仓库外仍可运行。
+  两路退出码均须为 0，输出均为 `hello wang, total = 10`。分别核对 `wang.pack.json`：显式 VM 的 `target` 为 `bin`，不带原生保留报告；默认原生为 `bin-aot`，带 [retention](native-retention.md)。VM 包不得依赖源码目录，复制到仓库外仍须可运行。不能用相同输出代替后端检查；原生错误必须明确失败。
 
 - **`wang pprof` 冒烟**：改动解释器调用链后必须验证：
 
