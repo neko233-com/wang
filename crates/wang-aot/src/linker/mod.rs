@@ -13,7 +13,7 @@ use std::path::Path;
 
 use target_lexicon::{Architecture, OperatingSystem, Triple};
 
-use crate::AotError;
+use crate::{AotError, WindowsSubsystem};
 
 /// Prefix selecting the Windows x86-64 freestanding runtime object.
 const RUNTIME_X64_WIN_PREFIX: &str = "runtime-fs-x64-windows";
@@ -46,6 +46,7 @@ pub(super) fn self_link(
     code_obj: &Path,
     exe: &Path,
     target: &Triple,
+    subsystem: WindowsSubsystem,
 ) -> Result<Option<crate::PeRuntimeSections>, AotError> {
     if target.operating_system != OperatingSystem::Windows
         || target.architecture != Architecture::X86_64
@@ -75,7 +76,7 @@ pub(super) fn self_link(
         objects.push(log);
     }
 
-    let stats = coff::link_pe32plus(&objects, exe).map_err(|e| {
+    let stats = coff::link_pe32plus(&objects, exe, subsystem).map_err(|e| {
         AotError::linker_internal(format!("self-link failed for {}: {}", code_obj.display(), e))
     })?;
     Ok(Some(stats))
@@ -103,7 +104,7 @@ mod selflink_test {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let exe = tmp.join("hello.exe");
-        self_link(&obj, &exe, &Triple::host()).unwrap();
+        self_link(&obj, &exe, &Triple::host(), WindowsSubsystem::Console).unwrap();
         let out = Command::new(&exe).output().unwrap();
         assert!(out.status.success(), "exe exited {:?}", out.status.code());
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -129,7 +130,7 @@ mod selflink_test {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let exe = tmp.join("hello-multi.exe");
-        coff::link_pe32plus(&[&code, runtime, runtime], &exe).unwrap();
+        coff::link_pe32plus(&[&code, runtime, runtime], &exe, WindowsSubsystem::Console).unwrap();
         let out = Command::new(&exe).output().unwrap();
         assert!(out.status.success(), "exe exited {:?}", out.status.code());
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -144,7 +145,7 @@ mod selflink_test {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let code = [0x64u8; 20];
-        let err = coff::link_pe32plus(std::slice::from_ref(&code.as_slice()), &tmp.join("x.exe"))
+        let err = coff::link_pe32plus(std::slice::from_ref(&code.as_slice()), &tmp.join("x.exe"), WindowsSubsystem::Console)
             .unwrap_err();
         let msg = err.message();
         assert!(msg.contains("COFF") || msg.contains("object"), "msg={msg}");
@@ -154,7 +155,7 @@ mod selflink_test {
     fn non_coff_targets_do_not_enter_the_in_tree_linker() {
         for name in ["x86_64-unknown-linux-musl", "aarch64-apple-darwin"] {
             let target: Triple = name.parse().unwrap();
-            let err = self_link(Path::new("unused.obj"), Path::new("unused.bin"), &target)
+            let err = self_link(Path::new("unused.obj"), Path::new("unused.bin"), &target, WindowsSubsystem::Console)
                 .unwrap_err();
             assert_eq!(err.kind(), crate::AotErrorKind::UnsupportedFeature);
             assert!(err.message().contains("only supports Windows x86-64"));

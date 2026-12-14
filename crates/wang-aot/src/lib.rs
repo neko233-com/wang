@@ -982,6 +982,14 @@ pub struct MetadataEvidence {
     pub targets: BTreeSet<String>,
 }
 
+/// Link-time subsystem for native Windows x64 MSVC executables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowsSubsystem {
+    #[default]
+    Console,
+    Gui,
+}
+
 pub struct NativeBuild {
     pub metadata: MetadataEvidence,
     pub executable: PathBuf,
@@ -5345,7 +5353,19 @@ pub fn build_bin_with_plan(
     target: Option<&str>,
     fast_compile: bool,
 ) -> Result<NativeBuild, AotError> {
-    build_bin_impl(build, out, plugins, target, fast_compile, None)
+    build_bin_with_subsystem(build, out, plugins, target, fast_compile, WindowsSubsystem::Console)
+}
+
+/// Like `build_bin_with_plan`, with an explicit Windows subsystem.
+pub fn build_bin_with_subsystem(
+    build: &Build,
+    out: Option<&Path>,
+    plugins: bool,
+    target: Option<&str>,
+    fast_compile: bool,
+    subsystem: WindowsSubsystem,
+) -> Result<NativeBuild, AotError> {
+    build_bin_impl(build, out, plugins, target, fast_compile, None, subsystem)
 }
 
 pub fn native_object_cache_supported(plugins: bool, target: Option<&str>) -> bool {
@@ -5362,9 +5382,23 @@ pub fn build_bin_incremental(
     target: Option<&str>,
     fast_compile: bool,
 ) -> Result<NativeBuild, AotError> {
+    build_bin_incremental_with_subsystem(
+        origin, cache, out, target, fast_compile, WindowsSubsystem::Console,
+    )
+}
+
+/// Select the subsystem during linking; the checked object cache is unchanged.
+pub fn build_bin_incremental_with_subsystem(
+    origin: &wang_core::driver::CheckedNativeSource,
+    cache: &NativeObjectCache,
+    out: Option<&Path>,
+    target: Option<&str>,
+    fast_compile: bool,
+    subsystem: WindowsSubsystem,
+) -> Result<NativeBuild, AotError> {
     let entry = native_object_cache_supported(false, target)
         .then_some((origin, native_cache::store(cache)));
-    build_bin_impl(origin.build(), out, false, target, fast_compile, entry)
+    build_bin_impl(origin.build(), out, false, target, fast_compile, entry, subsystem)
 }
 
 fn build_bin_impl(
@@ -5374,6 +5408,7 @@ fn build_bin_impl(
     target: Option<&str>,
     fast_compile: bool,
     cache: Option<(&wang_core::driver::CheckedNativeSource, &dyn native_cache::Store)>,
+    subsystem: WindowsSubsystem,
 ) -> Result<NativeBuild, AotError> {
     let host = Triple::host();
     let triple = match target {
@@ -5439,6 +5474,7 @@ fn build_bin_impl(
         host.is_some(),
         &thunks,
         None,
+        subsystem,
     )?;
     if timing { eprintln!("[timing] link={:?}", td.elapsed()); }
     if !hit && thunks.is_empty() {
@@ -5569,6 +5605,7 @@ fn build_selected_tests_impl(
         false,
         &thunks,
         runtime,
+        WindowsSubsystem::Console,
     )?;
     Ok(exe_path)
 }
@@ -5599,14 +5636,24 @@ fn link(
     appended_host: bool,
     thunks: &str,
     _test_runtime: Option<&NativeTestRuntime>,
+    subsystem: WindowsSubsystem,
 ) -> Result<Option<PeRuntimeSections>, AotError> {
+    let subsystem = if !cross
+        && target.operating_system == OperatingSystem::Windows
+        && target.architecture == target_lexicon::Architecture::X86_64
+        && target.environment == target_lexicon::Environment::Msvc
+    {
+        subsystem
+    } else {
+        WindowsSubsystem::Console
+    };
     let debug_cc = std::env::var("WANG_AOT_CC").is_ok();
     let self_link_ok = !debug_cc
         && !cross
         && target.operating_system == OperatingSystem::Windows
         && target.architecture == target_lexicon::Architecture::X86_64;
     if self_link_ok {
-        return linker::self_link(obj, exe, target);
+        return linker::self_link(obj, exe, target, subsystem);
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
     if !cross && !plugins && !appended_host && thunks.trim().is_empty() {
@@ -5670,11 +5717,23 @@ fn link(
         {
             // Only the explicit Win64 diagnostic route gets these hosted
             // dependencies. Non-Win64 and cross link contracts stay unchanged.
-            let (sync_arg, sdk_args) = if debug_cc && target.architecture == target_lexicon::Architecture::X86_64 {
+            let mut link_options = Vec::new();
+            let sync_arg = if debug_cc && target.architecture == target_lexicon::Architecture::X86_64 {
                 let sync = windows_sync_object(&cache, target)?;
-                (format!(" \"{}\"", plain(&sync)), " /link Ws2_32.lib")
+                link_options.push("Ws2_32.lib");
+                format!(" \"{}\"", plain(&sync))
             } else {
-                (String::new(), "")
+                String::new()
+            };
+            if subsystem == WindowsSubsystem::Gui {
+                // Wang still supplies main, not WinMain. Use the regular
+                // CRT startup so the hosted runtime is initialized normally.
+                link_options.extend(["/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"]);
+            }
+            let link_args = if link_options.is_empty() {
+                String::new()
+            } else {
+                format!(" /link {}", link_options.join(" "))
             };
             let vcvars = find_vcvars()?;
             let bat = cache.join("link.bat");
@@ -5686,7 +5745,7 @@ fn link(
                 plain(&rt_types_obj),
                 sync_arg,
                 plain(exe),
-                sdk_args,
+                link_args,
             );
             fs::write(&bat, script)
                 .map_err(|e| AotError::config(format!("cannot write {}: {}", bat.display(), e)))?;

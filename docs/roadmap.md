@@ -48,7 +48,7 @@
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
 | B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较模块清单、初始化器、数据、能力域依赖及体积，可达引用被裁项必须构建失败 |
 | B08 P0 W3 | [ffi-dllimport](../openspec/specs/ffi-dllimport/spec.md) | 区分 FFI `ptr` 与未开放的通用 `*T`。校验实际参数、返回值、布局、调用约定、字符串生存期和未绑定 extern 间接调用；不支持的 ABI 明确拒绝，不伪造 0 |
-| B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；auto 仅工具链缺失可提示后回退。app 仍是控制台，不验收为窗口宿主 |
+| B09 P1 W3 | [build-profiles](../openspec/specs/build-profiles/spec.md) | 逐对照 server/app/lib、插件开关、产物元数据、缓存失效、独立目录运行；auto 仅工具链缺失可提示后回退。本机 Windows x64 的 app 已使用 GUI 子系统，不等同窗口宿主 |
 | B10 P2 W5 | [wasm-target](../openspec/specs/wasm-target/spec.md) | [experimental]。复核 Node 与浏览器加载、单线程 FIFO、阻塞操作拒绝、异常和 JS 值映射；不承诺网络或并行，发布前仍执行既定冒烟 |
 | B11 P2 W5 | [mobile-hot-update](../openspec/specs/mobile-hot-update/spec.md) | Android/iOS target 标记不是 SDK。分别用 NDK/Xcode 构建桥接，验证值编组、生命周期、坏包回滚和设备实跑；发布合规另审 |
 | B12 P1 W5 | [engine-runtime](../openspec/specs/engine-runtime/spec.md) | embed ABI 版本、多实例、回调错误、单线程降级和 shutdown/init 先验收；容器跨 ABI、Unity WebGL、组件注册/调度/复制和序列化钩子为 P2。GPU、窗口由外部引擎和 `wang-gui` 负责 |

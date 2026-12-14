@@ -192,12 +192,12 @@ cargo test
   .\target\debug\wang.exe build examples\hello.wang --mode server -o build\pack-server
   .\target\debug\wang.exe build examples\hello.wang --mode app -o build\pack-app
   .\build\pack-server\hello.exe
-  .\build\pack-app\hello.exe
+  .\build\pack-app\hello.exe | Out-Host # 管道明确重定向 GUI 产物的 stdout
   .\target\debug\wang.exe build-lib examples\hotpatch -o build\pack-lib.wanglib
   .\target\debug\wang.exe run build\pack-lib.wanglib
   ```
 
-  server 与 app 的 stdout 必须一致（`hello wang, total = 10`）；lib 必须输出 `server room-42 generation=1`；三者均应生成 `wang.pack.json` / `<stem>.pack.json`。
+  捕获 stdout 时 server 与 app 的输出必须一致（`hello wang, total = 10`）；lib 必须输出 `server room-42 generation=1`；三者均应生成 `wang.pack.json` / `<stem>.pack.json`。Windows 子系统专项使用 `cargo test -p wang-cli --test native_windows_subsystem -- --include-ignored` 验证实际 PE 与无控制台启动。
 
 - **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后必须验证无 C++ 工具链路径：
 

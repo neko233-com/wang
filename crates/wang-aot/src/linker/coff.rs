@@ -55,6 +55,7 @@ const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
+const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 const IMAGE_DIRECTORY_IMPORT: usize = 1;
 const IMAGE_DIRECTORY_EXCEPTION: usize = 3;
@@ -504,7 +505,9 @@ fn parse_coff(data: &[u8], label: &str) -> Result<ObjIn, String> {
 /// `objects[0]` is the generated code object; remaining entries are
 /// precompiled freestanding runtime objects. The list is generic — callers may
 /// pass any number of runtime objects (e.g. a future `runtime_types` object).
-pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<crate::PeRuntimeSections, AotError> {
+pub fn link_pe32plus(
+    objects: &[&[u8]], exe: &Path, subsystem: crate::WindowsSubsystem,
+) -> Result<crate::PeRuntimeSections, AotError> {
     if objects.is_empty() {
         return Err(AotError::linker_internal(
             "self-link: no COFF objects provided",
@@ -794,7 +797,7 @@ pub fn link_pe32plus(objects: &[&[u8]], exe: &Path) -> Result<crate::PeRuntimeSe
         .copied()
         .ok_or_else(|| AotError::linker_internal("runtime entry `mainCRTStartup` not found"))?;
 
-    write_pe(&out, &imports, entry, relocatable, exe)?;
+    write_pe(&out, &imports, entry, relocatable, exe, subsystem)?;
     Ok(plan.stats)
 }
 
@@ -1123,6 +1126,7 @@ fn write_pe(
     entry: u32,
     relocatable: bool,
     exe: &Path,
+    subsystem: crate::WindowsSubsystem,
 ) -> Result<(), AotError> {
     // Emit `.reloc` only when it carries entries; skip the empty section
     // otherwise so the stripped-preferred-base layout stays valid.
@@ -1187,7 +1191,11 @@ fn write_pe(
     put16(&mut image, oh + 48, 6); // MajorSubsystemVersion
     put32(&mut image, oh + 56, image_size(out, &order)); // SizeOfImage
     put32(&mut image, oh + 60, headers_size); // SizeOfHeaders
-    put16(&mut image, oh + 68, IMAGE_SUBSYSTEM_WINDOWS_CUI); // Subsystem
+    let subsystem = match subsystem {
+        crate::WindowsSubsystem::Console => IMAGE_SUBSYSTEM_WINDOWS_CUI,
+        crate::WindowsSubsystem::Gui => IMAGE_SUBSYSTEM_WINDOWS_GUI,
+    };
+    put16(&mut image, oh + 68, subsystem); // Subsystem
     // NX compat only: never advertise DYNAMIC_BASE (see the characteristics
     // note above — ADDR32 references are not covered by the reloc directory).
     let dll_chars: u16 = 0x100;
@@ -1950,7 +1958,7 @@ mod bss_sizing_test {
             let _ = std::fs::remove_dir_all(&tmp);
             std::fs::create_dir_all(&tmp).unwrap();
             let exe = tmp.join("bss.exe");
-            link_pe32plus(std::slice::from_ref(&o.as_slice()), &exe)
+            link_pe32plus(std::slice::from_ref(&o.as_slice()), &exe, crate::WindowsSubsystem::Console)
                 .expect("synthetic object must link");
             let img = std::fs::read(&exe).unwrap();
             let vsize = pe_section_vsize(&img, ".data");

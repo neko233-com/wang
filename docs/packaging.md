@@ -16,7 +16,7 @@ wang build-lib .              -o build/app.wanglib
 | Mode | Output | Compiler / archive settings | Intended use |
 |---|---|---|---|
 | `server` | native executable (`build`) | Cranelift, default mode | Headless workers and services |
-| `app` | native executable (`build`) | Cranelift, `app` in the manifest | Applications |
+| `app` | native executable (`build`) | Cranelift; GUI subsystem for native Windows x64 MSVC | Applications |
 | `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
@@ -31,6 +31,14 @@ wang build-lib .              -o build/app.wanglib
 `wang build` and `wang build --target native` force Cranelift for applications.
 Use `--no-plugins` to omit the plugin bootstrap. A bundled host alone is not
 evidence of working hot reload. `wang build --mode lib` writes a `.wanglib`.
+
+On native Windows x64 MSVC, explicit `--mode app` selects the GUI PE
+subsystem in both the in-tree linker and the explicit hosted MSVC linker.
+Windows does not allocate a console automatically. Wang still calls
+`main`; this does not create a window or supply a GUI runtime. Use a console
+build or redirect standard output when you need terminal output. The default
+`server` profile and native test executables keep the console subsystem.
+VM bundles, Wasm, other targets and the native object cache are unchanged.
 
 ### Backend failure semantics
 

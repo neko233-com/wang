@@ -399,8 +399,8 @@ wang build app.wang --mode app    -o build/app
 wang build app.wang --mode lib    -o build/app.wanglib
 ```
 
-- `server`：服务向 native 构建；`WANG_MODE_SERVER`，优化链接。
-- `app`：桌面程序向 native 构建；`WANG_MODE_APP`。窗口/GPU 宿主尚未接线，当前仍是控制台程序。
+- `server`：默认原生构建；Windows 使用控制台子系统。
+- `app`：Windows x64 MSVC 本机原生构建使用 GUI 子系统，不打开控制台。仍执行 Wang 的 `main`，不附加窗口或 GPU 宿主。
 - `lib`：输出 `.wanglib` 源码归档，用于热替换。
 
 每次 native/Wasm 构建写 `wang.pack.json`；`.wanglib` 写 `<stem>.pack.json`，包含 package、mode、target、source_files、entry_module。

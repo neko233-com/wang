@@ -116,7 +116,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wang-coff-large-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("fixups.bin");
-        let result = super::super::link_pe32plus(&[&obj], &path);
+        let result = super::super::link_pe32plus(&[&obj], &path, crate::WindowsSubsystem::Console);
         let image = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
         std::fs::remove_dir(&dir).unwrap();

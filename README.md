@@ -406,8 +406,8 @@ wang build app.wang --mode app    -o build/app
 wang build app.wang --mode lib    -o build/app.wanglib
 ```
 
-- `server`: service-oriented native build; `WANG_MODE_SERVER`, optimized link.
-- `app`: desktop-style native build; `WANG_MODE_APP`. Window/GPU hosting is not wired yet; it is still a console binary.
+- `server`: default native build; uses the console subsystem on Windows.
+- `app`: native Windows x64 MSVC builds use the GUI subsystem without opening a console. Wang still calls `main`; this does not provide a window or GPU host.
 - `lib`: emits a `.wanglib` source archive for hot replacement.
 
 Every native/Wasm build writes `wang.pack.json`; `.wanglib` writes `<stem>.pack.json` with the package, mode, target, source files, and entry module.

@@ -22,7 +22,7 @@
 
 ### Requirement: R1-modes — 三个打包模式与 CLI 入口 [implemented]
 
-`wang build` MUST 接受 `--mode server|app|lib`；`wang build-bin` MUST 接受 `--mode server|app`，但当前只记录元数据、不产生 AOT 编译差异；`wang build-lib` MUST 继续作为 `.wanglib` 的专用入口。未知模式 MUST 报 `unknown build mode` 并以非 0 退出。
+`wang build` MUST 接受 `--mode server|app|lib`；`wang build-bin` MUST 接受 `--mode server|app`，Windows x64 本机原生模式见 R2；`wang build-lib` MUST 继续作为 `.wanglib` 的专用入口。未知模式 MUST 报 `unknown build mode` 并以非 0 退出。
 
 #### Scenario: R1-modes 场景
 - **Given** `examples/hello.wang`，**When** `wang build examples/hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
@@ -38,7 +38,7 @@
 
 ### Requirement: R2-native-flags — server / app 原生模式
 
-`build`、`build --target native`、`build-bin` 和 `build-bin --backend native` MUST 直接使用 Cranelift，共享严格后端、模块策略及产物清单。server 和 app 仅区分元数据，不注入窗口宿主。任何原生错误 MUST 非零退出且不得生成 VM 包。VM 必须由 `--backend vm` 或 `--vm` 显式选择；不可将两种参数合用。`--runtime` 只在显式 VM 模式可用。
+`build`、`build --target native`、`build-bin` 和 `build-bin --backend native` MUST 直接使用 Cranelift，共享严格后端、模块策略及产物清单。Windows x64 MSVC 本机原生构建中，默认或 `server` MUST 链接控制台子系统，显式 `--mode app` MUST 直接链接 GUI 子系统。两者执行相同的 Wang `main`，不附加窗口宿主。其他平台、交叉构建、测试和 VM 包 MUST 保持原有链接行为。任何原生错误 MUST 非零退出且不得生成 VM 包。VM 必须由 `--backend vm` 或 `--vm` 显式选择；不可将两种参数合用。`--runtime` 只在显式 VM 模式可用。
 
 #### Scenario: R2-native-flags 默认原生构建
 - **WHEN** 执行 `wang build examples/hello.wang --mode app`
@@ -51,6 +51,10 @@
 #### Scenario: 旧路径与矛盾选项显式拒绝
 - **WHEN** 指定 `--backend auto`、原生模式的 `--runtime`、同时指定 `--backend native` 和 `--vm`，或调用已废弃的 `build-cpp`
 - **THEN** 命令失败；不会生成构建产物。
+
+#### Scenario: Windows x64 GUI 子系统
+- **WHEN** 使用默认 Win64 自链接器或显式 MSVC 托管链接器进行本机原生 app 构建
+- **THEN** 新 PE32+ 的 Subsystem 为 2，能无控制台运行，且无需事后修改 PE；同一源码的默认及 server 构建仍为 3。
 
 ### Requirement: R3-lib-archive — lib 模式写入 `.wanglib` [implemented]
 
@@ -80,12 +84,12 @@
 
 ### Requirement: R5-boundaries — 模式边界与禁止事项 [implemented]
 
-模式差异 MUST 只影响构建产物、编译选项与元数据，不得改变语言语义；同一源码在 server / app 下的 stdout 与退出码 MUST 一致（窗口宿主接入后仍须保持）。
+模式差异 MUST 只影响构建产物、编译选项与元数据，不得改变语言语义；同一源码在等价的 stdout 重定向下，server / app 的输出和退出码 MUST 一致。
 
-- 依据：`main.rs` 的模式只改变打包元数据；解释器路径不读取模式
+- 依据：`main.rs` 的模式配置打包与链接；解释器路径不读取模式
 - 约束：不得用模式隐式开启未实现语法或改变类型检查。
-- 约束：app 模式在窗口/GPU 宿主完成前 MUST 继续是可运行的控制台程序，不得产出无法启动的空壳。
+- 约束：app 模式 MUST 继续运行 Wang `main`；通过 GUI 子系统链接不等于提供窗口/GPU 宿主。
 - 约束：新增模式前 MUST 先补本规格、docs 与验收命令。
 
 #### Scenario: R5-boundaries 场景
-- **Given** 同一 `examples/hello.wang`，**When** 分别以 server / app 构建运行，**Then** 两者 stdout 均为 `hello wang, total = 10`，退出码 0。
+- **Given** 同一 `examples/hello.wang`，**When** 分别以 server / app 构建并捕获 stdout 运行，**Then** 两者 stdout 均为 `hello wang, total = 10`，退出码 0。

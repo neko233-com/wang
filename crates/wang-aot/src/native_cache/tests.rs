@@ -206,7 +206,7 @@ fn the_build_entry_point_relinks_after_the_original_outputs_are_removed() {
     let source = build_native_source(&fixture.0, None).unwrap();
     let old = fixture.store(3, 10);
     let compile = |source: &CheckedNativeSource, store: &dyn Store| {
-        super::super::build_bin_impl(source.build(), Some(&fixture.0), false, None, false, Some((source, store))).unwrap()
+        super::super::build_bin_impl(source.build(), Some(&fixture.0), false, None, false, Some((source, store)), crate::WindowsSubsystem::Console).unwrap()
     };
     let first = compile(&source, &old);
     let object = fs::read(&first.object).unwrap();

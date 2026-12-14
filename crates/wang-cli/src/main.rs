@@ -127,8 +127,8 @@ enum Command {
         /// Output directory.
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
-        /// Packaging profile: server or app (metadata only; lib is produced
-        /// by `build-lib` or `build --mode lib`).
+        /// Packaging profile: server (default) or app (Windows x64 native GUI subsystem).
+        /// Use `build-lib` or `build --mode lib` for libraries.
         #[arg(long, default_value = "server")]
         mode: String,
         /// VM runtime executable to wrap. Defaults to the running wang binary.
@@ -183,7 +183,7 @@ enum Command {
         /// Output directory.
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
-        /// Packaging profile: server, app or lib. `lib` writes a `.wanglib`.
+        /// Packaging profile: server, app (Windows x64 native GUI subsystem) or lib.
         #[arg(long, default_value = "server")]
         mode: String,
         /// Compile without the hot-plugin host for maximum AOT performance.
@@ -1385,9 +1385,18 @@ fn cmd_build_bin_inner(
     if timing { eprintln!("[timing] front-end={:?}", t0.elapsed()); }
     let t1 = std::time::Instant::now();
     if !use_bundle {
+        let subsystem = if mode == "app" {
+            wang_aot::WindowsSubsystem::Gui
+        } else {
+            wang_aot::WindowsSubsystem::Console
+        };
         let product = match (checked.as_ref(), cache) {
-            (Some(origin), Some(cache)) => wang_aot::build_bin_incremental(origin, cache, out, target, fast_compile),
-            _ => wang_aot::build_bin_with_plan(build, out, plugins, target, fast_compile),
+            (Some(origin), Some(cache)) => wang_aot::build_bin_incremental_with_subsystem(
+                origin, cache, out, target, fast_compile, subsystem,
+            ),
+            _ => wang_aot::build_bin_with_subsystem(
+                build, out, plugins, target, fast_compile, subsystem,
+            ),
         };
         match product {
             Ok(product) => {

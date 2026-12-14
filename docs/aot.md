@@ -11,6 +11,13 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 
 原生验收须确认 `wang.pack.json` 的 `target` 为 `bin-aot`，运行该目录下的新产物，与 `wang run` 对照输出、退出码及必要的副作用。`build-bin` 默认严格原生；任何原生错误都不会退回 VM。旧 `--backend auto` 调用须改为默认原生、显式 `--backend native` 或显式 `--backend vm`。详见 [Cranelift 支持范围与插件边界](aot-cranelift.md)。
 
+## Windows x64 桌面可执行文件
+
+在本机 Windows x64 MSVC 上，`wang build-bin src/main.wang --backend native --no-plugins --mode app`
+直接链接 GUI 子系统 PE。默认及 `--mode server` 仍为控制台子系统。两者都调用同一个
+Wang `main`，只改变链接行为，不额外提供窗口宿主。显式托管 MSVC 路径也直接生成 GUI
+子系统；无需在构建后修改 PE 头。其他平台、交叉构建和 VM 包不变。
+
 <a id="consumers"></a>
 
 ## BlackEngine 旧调用方：尚未迁移
