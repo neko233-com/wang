@@ -134,6 +134,16 @@
       "description": "Endian fields, full-width uint64, canonical varints, ZigZag, overlap-safe copies and XOR in Wang; extended suite pending verification"
     },
     {
+      "name": "binary_float",
+      "source": "crates/wang-core/stdlib/binary_float.wang",
+      "tests": "crates/wang-core/stdlib/tests/binary_float.test.wang",
+      "status": "partial",
+      "aot": true,
+      "native_windows_x64_tests": true,
+      "wasm": false,
+      "description": "Checked little- and big-endian numeric binary64 fields in Wang, verified on Windows x64"
+    },
+    {
       "name": "framing",
       "source": "crates/wang-core/stdlib/framing.wang",
       "tests": "crates/wang-core/stdlib/tests/framing.test.wang",

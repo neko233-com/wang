@@ -112,6 +112,7 @@ fn main() {
 | bigint | `import bigint;` | 任意精度整数与进制转换（已写待验） | [bigint.md](./bigint.md) |
 | decimal | `import decimal;` | 精确小数与舍入策略（已写待验） | [decimal.md](./decimal.md) |
 | binary | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制（已写待验） | [binary.md](./binary.md) |
+| binary_float | `import binary_float;` | 显式大小端 binary64 数值读写；Windows x64 VM/原生已验证 | [binary-float.md](./binary-float.md) |
 | framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
 | baseenc | `import baseenc;` | Base32 / Base32hex / Base64 / Base64URL 严格字节编解码（已写待验） | [baseenc.md](./baseenc.md) |
 | checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |

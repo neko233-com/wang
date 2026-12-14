@@ -32,6 +32,8 @@ fn main() {
 
 `copy(dst, dst_offset, src, src_offset, length) -> bool` 以字节为单位。窗口有负数或越界返回 false，不作部分复制。允许重叠，不需要创建临时切片。零长度可以指向缓冲尾后的位置，但不能超过它。
 
+需要直接读写数值 `float64` 时，另行 `import binary_float;`，见[定宽浮点字段](binary-float.md)。原 `binary` 只处理整数或字节，不依赖 `Math`，保留包括任意 NaN 载荷在内的全部原始位。
+
 ## 变长整数（已写待验）
 
 每字节低七位传数据，最高位表示后续还有数据，较低的组先发。只接受最短编码，最多十字节。无符号支持整个 uint64 范围；有符号是 ZigZag 再按无符号编码，不是带符号 LEB128，也不是把负 int64 的补码直接当 uint64。

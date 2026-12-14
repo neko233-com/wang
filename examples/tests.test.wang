@@ -1,6 +1,7 @@
 import baseenc;
 import bigint;
 import binary;
+import binary_float;
 import checksum;
 import datetime;
 import decimal;
@@ -119,6 +120,17 @@ fn test_binary_protocol_field() {
     binary.write_le(buf, 0, 3, 66051);
     AssertEq(Crypto.HexEncode(buf), "03020100");
     AssertEq(binary.read_be(buf, 0, 3), 197121);
+}
+
+@test
+fn test_binary_float_telemetry_field() {
+    let packet = Bytes.New(10);
+    packet[0] = 2;
+    packet[9] = 9;
+    binary_float.write_float64_be(packet, 1, -12.5);
+    AssertEq(binary_float.read_float64_be(packet, 1), -12.5);
+    AssertEq(packet[0], 2);
+    AssertEq(packet[9], 9);
 }
 
 @test

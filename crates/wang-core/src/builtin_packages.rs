@@ -46,6 +46,11 @@ const PACKAGES: &[BuiltinPackage] = &[
         source: include_str!("../stdlib/binary.wang"),
     },
     BuiltinPackage {
+        name: "binary_float",
+        version: env!("CARGO_PKG_VERSION"),
+        source: include_str!("../stdlib/binary_float.wang"),
+    },
+    BuiltinPackage {
         name: "framing",
         version: env!("CARGO_PKG_VERSION"),
         source: include_str!("../stdlib/framing.wang"),
