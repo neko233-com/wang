@@ -26,7 +26,7 @@ pub(crate) mod register;
 mod statement;
 mod store;
 mod resumable;
-pub use resumable::{AlternateTask, ContinuationPlan, ResumeEdge, ResumePc, ResumeRegion, ResumeSite, ResumeSlot, MAX_RESUMABLE_TASKS, MAX_RESUME_SITES, RESUME_SLOTS, RESUME_SPILLS};
+pub use resumable::{AlternateTask, ContinuationPlan, DeadlineStart, RESUME_PRODUCED_DEADLINE, ResumeEdge, ResumePc, ResumeRegion, ResumeSite, ResumeSlot, MAX_RESUMABLE_TASKS, MAX_RESUME_SITES, RESUME_SLOTS, RESUME_SPILLS};
 mod channel_select;
 pub use channel_select::ChannelSelectPair;
 mod task_deadline;

@@ -47,7 +47,7 @@ pub(crate) struct Scheduler {
 #[cfg(not(target_arch = "wasm32"))]
 enum Work {
     Ordinary(Job),
-    Resumed(Box<ResumeJob>, bool),
+    Resumed(Box<ResumeJob>, ResumeDelivery),
     #[cfg(test)]
     Probe(Box<dyn FnOnce() + Send>),
 }
@@ -64,6 +64,19 @@ struct Job {
     fallible: bool,
 
     ticket: FinishGuard,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum ResumeDelivery {
+    Start,
+    Ready(bool),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum ResumeStep {
+    Deadline(i64),
+    Await(Option<crate::ir::ResumePc>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -88,8 +101,16 @@ pub(crate) struct ResumeJob {
 #[cfg(not(target_arch = "wasm32"))]
 impl ResumeJob {
     pub(crate) fn ready(self: Box<Self>, value: bool) {
+        self.enqueue(ResumeDelivery::Ready(value));
+    }
+
+    pub(crate) fn begin(self: Box<Self>) {
+        self.enqueue(ResumeDelivery::Start);
+    }
+
+    fn enqueue(self: Box<Self>, delivery: ResumeDelivery) {
         let scheduler = self.ticket.0.clone();
-        scheduler.enqueue(Work::Resumed(self, value));
+        scheduler.enqueue(Work::Resumed(self, delivery));
     }
 
     pub(crate) fn discard(self: Box<Self>, failed: bool) {
@@ -104,7 +125,7 @@ impl ResumeJob {
         drop(ticket);
     }
 
-    fn execute(mut self: Box<Self>, value: bool, index: usize) {
+    fn execute(mut self: Box<Self>, delivery: ResumeDelivery, index: usize) {
         if self.cancel.is_cancelled() {
             self.discard(false);
             return;
@@ -117,21 +138,22 @@ impl ResumeJob {
             vm.enter_task(Some(self.id), self.cancel.clone());
             vm.set_fallible_task(true);
             vm.load_resume_project(self.program.clone());
-            vm.run_resume_step(
-                self.module,
-                &self.name,
-                self.pc,
-                value,
-                &self.captures,
-                &mut self.spills,
-            )
+            match delivery {
+                ResumeDelivery::Start => vm.run_deadline_start(self.module, &self.name, &self.captures).map(ResumeStep::Deadline),
+                ResumeDelivery::Ready(value) => vm.run_resume_step(
+                    self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
+                ).map(ResumeStep::Await),
+            }
         }));
         #[cfg(test)]
         if result.as_ref().is_ok_and(|outcome| outcome.is_ok())
             && self
                 .after_step
                 .as_ref()
-                .is_some_and(|(pc, ..)| *pc == self.pc.number())
+                .is_some_and(|(pc, ..)| *pc == match delivery {
+                    ResumeDelivery::Start => 0,
+                    ResumeDelivery::Ready(_) => self.pc.number(),
+                })
         {
             let (_, arrived, release) = self.after_step.take().unwrap();
             arrived.send(()).expect("test observer alive");
@@ -140,7 +162,22 @@ impl ResumeJob {
                 .expect("release test probe");
         }
         match result {
-            Ok(Ok(Some(next))) => {
+            Ok(Ok(ResumeStep::Deadline(delay))) => {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+                {
+                    if self.cancel.is_cancelled() { self.discard(false); return; }
+                    let scheduler = self.ticket.0.clone();
+                    let produced = scheduler.produce_deadline(Some(self.id), delay);
+                    let value = crate::builtins::task_object(produced);
+                    match crate::builtins::resume_target(&value, scheduler.identity(), self.module, crate::Span::default()) {
+                        Ok(target) => crate::builtins::register_resume(target, self.id, self),
+                        Err(_) => self.discard(true),
+                    }
+                }
+                #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+                { let _ = delay; self.discard(true); }
+            }
+            Ok(Ok(ResumeStep::Await(Some(next)))) => {
                 let budget = self.repeat_budget - i64::from(next == self.pc);
                 if budget < 0 {
                     self.discard(true);
@@ -165,7 +202,7 @@ impl ResumeJob {
                 self.pc = next;
                 crate::builtins::register_resume(target, self.id, self);
             }
-            Ok(Ok(None)) => self.discard(false),
+            Ok(Ok(ResumeStep::Await(None))) => self.discard(false),
             Ok(Err(diagnostics)) => {
                 let failed = !self.cancel.is_cancelled();
                 if failed {
@@ -383,6 +420,17 @@ impl Scheduler {
             #[cfg(test)]
             after_step: None,
         }))
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    pub(crate) fn produce_deadline(self: &Arc<Self>, parent: Option<i64>, delay: i64) -> i64 {
+        match crate::ir::task_delay_ms(delay) {
+            None => self.reject_deadline(parent, crate::ir::DeadlineFailure::OutOfRange),
+            Some(ms) => match std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)) {
+                Some(at) => self.schedule_deadline(parent, at),
+                None => self.reject_deadline(parent, crate::ir::DeadlineFailure::ServiceUnavailable),
+            },
+        }
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -775,6 +823,102 @@ mod resume_tests {
         assert_eq!(host.scope_links, [(2, 0), (1, 0)]);
         assert_eq!(scoped.state.pending.load(Ordering::SeqCst), 0);
         assert_eq!(crate::builtins::probe_task_registry(scoped.identity()), (0, 7, 0, 0));
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    fn local_deadline_single_worker_owns_start_pending_and_ready_cancellation() {
+        let program = build_sources("main.wang", &[("main.wang".into(), r#"
+            async fn worker(ms: int32, output: Channel<int64>, owner: Arc<int64>) {
+                let d = Task.AfterMs(ms);
+                let ready = await d.Join();
+                if ready { output.TrySend(owner.Get()); }
+            }
+            fn declare(ms: int32, output: Channel<int64>, owner: Arc<int64>) {
+                Task.LaunchResumable(worker, ms, output, owner);
+            }
+            fn output() -> Channel<int64> { return Channel.Create(1); }
+            fn count(output: Channel<int64>) -> int64 { return output.Len(); }
+            fn main() {}
+        "#.into())]).unwrap();
+
+        for phase in ["before-start", "pending", "ready"] {
+            let scheduler = Scheduler::new(1, Arc::default());
+            let mut vm = Vm::new(crate::host::BufferHost::default());
+            vm.load(program.clone(), false).unwrap();
+            let output = vm.run_function(0, "output", Vec::new()).unwrap();
+            let owner = Arc::new(Mutex::new(Shared::Int(17)));
+            let (parent, _) = create_task_state(None, None, scheduler.identity());
+            let (waiter, cancel) = create_task_state(None, Some(parent), scheduler.identity());
+            task_finish(parent);
+            let delay = if phase == "ready" { 0 } else { 60000 };
+            let captures = [
+                Some(SendValue::Int(delay)), Some(SendValue::from_value(&output).unwrap()),
+                Some(SendValue::Arc(owner.clone())), None,
+            ];
+            let mut frame = scheduler.prepare_resume(
+                program.clone(), 0, "worker".into(), captures, std::array::from_fn(|_| None), waiter, cancel,
+            ).unwrap();
+
+            let (entered, held) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            let block_worker = move || {
+                entered.send(()).unwrap();
+                proceed.recv_timeout(TIMEOUT).unwrap();
+            };
+            match phase {
+                "before-start" => {
+                    scheduler.enqueue(Work::Probe(Box::new(block_worker)));
+                    held.recv_timeout(TIMEOUT).unwrap();
+                    frame.begin();
+                    assert_eq!(probe_scope(waiter), (0, false, false));
+                    assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
+                }
+                "pending" => {
+                    frame.begin();
+                    scheduler.enqueue(Work::Probe(Box::new(block_worker)));
+                    held.recv_timeout(TIMEOUT).unwrap();
+                    assert_eq!(probe_scope(waiter), (1, false, false));
+                    assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 2);
+                }
+                "ready" => {
+                    let (prepared, start_computed) = mpsc::channel();
+                    let (create_timer, start_released) = mpsc::channel();
+                    frame.after_step = Some((0, prepared, start_released));
+                    frame.begin();
+                    start_computed.recv_timeout(TIMEOUT).unwrap();
+                    assert_eq!(probe_scope(waiter), (0, false, false));
+                    scheduler.enqueue(Work::Probe(Box::new(block_worker)));
+                    create_timer.send(()).unwrap();
+                    held.recv_timeout(TIMEOUT).unwrap();
+                    // The timer publishes its handoff before releasing its
+                    // ticket. The other worker gate still prevents delivery.
+                    let stop = Instant::now() + TIMEOUT;
+                    while scheduler.state.pending.load(Ordering::SeqCst) != 1 {
+                        assert!(Instant::now() < stop, "deadline never reached ready");
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(probe_scope(waiter), (0, false, false));
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+            assert!(cancel_resume_probe(parent));
+            release.send(()).unwrap();
+            let stop = Instant::now() + TIMEOUT;
+            while scheduler.state.pending.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < stop, "deadline/frame failed to drain");
+                std::thread::yield_now();
+            }
+            assert_eq!(probe_resume(waiter), (0, true, false));
+            assert_eq!(probe_resume(parent), (0, true, false));
+            assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+            assert_eq!(Arc::strong_count(&owner), 1);
+            let registered = if phase == "before-start" { 2 } else { 3 };
+            assert_eq!(crate::builtins::probe_task_registry(scheduler.identity()), (0, registered, 0, 0));
+            assert!(matches!(vm.run_function(0, "count", vec![output]).unwrap(), crate::value::Value::Int(0)));
+        }
     }
 
     // The harness owns all three terminal events and never calls a blocking

@@ -1379,7 +1379,7 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         state: &mut FnState,
         f: &FnDef,
-        resume: Option<(wang_core::ir::ResumePc, &wang_core::ir::ContinuationPlan)>,
+        resume: Option<(Option<wang_core::ir::ResumePc>, &wang_core::ir::ContinuationPlan)>,
     ) -> Result<(), String> {
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
@@ -1407,7 +1407,25 @@ impl<'a> AotCompiler<'a> {
             let var = state.bind(builder, name, ct);
             builder.def_var(var, param);
         }
-        if let Some((pc, plan)) = resume {
+        if let Some((None, plan)) = resume {
+            let raw = builder.block_params(entry)[index + 1];
+            let start = plan.deadline_start.as_ref().ok_or("missing checked deadline start")?;
+            let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing deadline start body")?;
+            for instruction in start.prefix(body).ok_or("invalid checked deadline prefix")? {
+                state.temps.clear();
+                self.emit_cancel_check(builder, state)?;
+                self.compile_stmt(builder, state, &instruction.op)?;
+            }
+            self.emit_cancel_check(builder, state)?;
+            let delay = self.expr(builder, state, start.delay(body).ok_or("missing checked duration")?)?;
+            if builder.func.dfg.value_type(delay) != types::I64 { return Err("invalid checked int32 deadline value".into()); }
+            // PC zero returns one tagged int32 value, never an arbitrary Task
+            // identity. The existing runtime creates its scoped deadline.
+            let bits = builder.ins().band_imm_u(delay, 0xffff_ffff);
+            let encoded = builder.ins().iadd_imm_s(bits, 1);
+            builder.ins().store(MemFlagsData::trusted(), encoded, raw, Self::RESUME_ACTION);
+            self.cleanup(builder, state, 0);
+        } else if let Some((Some(pc), plan)) = resume {
             let raw = builder.block_params(entry)[index + 1];
             let site = plan.site(pc).ok_or("missing checked resume PC")?;
             state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
@@ -1508,6 +1526,11 @@ impl<'a> AotCompiler<'a> {
                 self.emit_default_return(builder, &f.ret)?;
             }
             for _ in 0..depth { state.pop_scope(); }
+        } else if self.program.continuation(&f.key).is_some_and(|plan| plan.deadline_start.is_some()) {
+            // A direct checked caller is prohibited by the compiler. Defend
+            // against accidental ordinary entry without emitting a blocking body.
+            self.emit_fail(builder, "locally produced deadline worker is continuation-only")?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
         }
@@ -1981,9 +2004,9 @@ impl<'a> AotCompiler<'a> {
         let n = self.thunk_count;
         self.thunk_count += 1;
         let mut parts = Vec::new();
-        for site in &plan.sites {
-            let pc = site.pc;
-            let ordinal = pc.number();
+        let start = std::iter::once((None, 0, 0)).take(usize::from(plan.deadline_start.is_some()));
+        let resumed = plan.sites.iter().map(|site| (Some(site.pc), site.pc.number(), site.incoming_mask));
+        for (pc, ordinal, mask) in start.chain(resumed) {
             let body = self.module.declare_function(&format!("wang_resume_body_{n}_{ordinal}"), Linkage::Local, &body_sig)
                 .map_err(|e| format!("cannot declare resume body: {e}"))?;
             let mut ctx = Context::new();
@@ -1999,7 +2022,7 @@ impl<'a> AotCompiler<'a> {
             }
             self.module.define_function(body, &mut ctx)
                 .map_err(|e| format!("cannot define resume body: {e:?}"))?;
-            parts.push(body);
+            parts.push((ordinal, mask, body));
         }
 
         let mut sig = Signature::new(self.call_conv);
@@ -2046,14 +2069,18 @@ impl<'a> AotCompiler<'a> {
             args.push(builder.ins().ireduce(types::I8, result));
             args.push(raw);
             let saved = builder.ins().load(types::I64, MemFlagsData::trusted(), raw, Self::RESUME_MASK);
-            for (site, part) in plan.sites.iter().zip(parts) {
+            for (ordinal, mask, part) in parts {
                 let address = builder.create_block();
                 let next = builder.create_block();
-                let matched = builder.ins().icmp_imm_s(IntCC::Equal, pc, site.pc.number() as i64);
+                let matched = builder.ins().icmp_imm_s(IntCC::Equal, pc, ordinal as i64);
                 builder.ins().brif(matched, address, &[], next, &[]);
                 builder.switch_to_block(address);
                 let dispatch = builder.create_block();
-                let initialized = builder.ins().icmp_imm_s(IntCC::Equal, saved, site.incoming_mask);
+                let mut initialized = builder.ins().icmp_imm_s(IntCC::Equal, saved, mask);
+                if ordinal == 0 {
+                    let initial = builder.ins().icmp_imm_s(IntCC::Equal, result, 0);
+                    initialized = builder.ins().band(initialized, initial);
+                }
                 builder.ins().brif(initialized, dispatch, &[], invalid, &[]);
                 builder.switch_to_block(dispatch);
                 let target = self.module.declare_func_in_func(part, builder.func);

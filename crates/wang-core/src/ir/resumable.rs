@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, UnOp},
+    ast::{BinOp, Expr, ExprId, ExprKind, Stmt, StrSeg, UnOp},
     checker::{settle_literal, CheckedProject, FnDef, Res},
     types::Type,
 };
@@ -28,7 +28,7 @@ pub enum ResumeSlot {
     RetainedArc,
 }
 
-/// A one-based machine position. Zero is reserved for terminal/no next PC.
+/// A one-based resolved wait position. The private start node is not a ResumePc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ResumePc(u8);
 
@@ -245,12 +245,40 @@ pub struct ResumeLoop {
     pub break_at: Option<usize>,
 }
 
+/// The private descriptor for the one locally produced deadline. Old plans
+/// never set this bit and keep their existing capture selectors and edges.
+pub const RESUME_PRODUCED_DEADLINE: i64 = 1 << 38;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadlineStart {
+    pub producer: ExprId,
+    pub binding: String,
+    ordinal: usize,
+    operand: ExprId,
+}
+
+impl DeadlineStart {
+    pub fn prefix<'a>(&self, body: &'a Body) -> Option<&'a [Instruction]> {
+        body.instructions.get(..self.ordinal)
+    }
+
+    pub fn delay<'a>(&self, body: &'a Body) -> Option<&'a Expr> {
+        let Statement::Bind { name, init } = &body.instructions.get(self.ordinal)?.op else {
+            return None;
+        };
+        let ExprKind::Call { args, .. } = &init.kind else { return None };
+        let [delay] = args.as_slice() else { return None };
+        (name == &self.binding && init.id == self.producer && delay.id == self.operand).then_some(delay)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContinuationPlan {
     pub sites: Vec<ResumeSite>,
     pub slots: Vec<ResumeSlot>,
     pub spills: Vec<Spill>,
     pub counted_loop: Option<ResumeLoop>,
+    pub deadline_start: Option<DeadlineStart>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -270,6 +298,7 @@ impl ContinuationPlan {
     }
 
     pub(crate) fn select_task_slot(&self, pc: ResumePc, budget: i64) -> Option<usize> {
+        if self.deadline_start.is_some() { return None; }
         let site = self.site(pc)?;
         let Some(alternate) = site.alternate_task else {
             return Some(site.task_slot);
@@ -301,8 +330,9 @@ impl ContinuationPlan {
     /// Bits 0..16 select captured targets; then four authentication bits,
     /// four trip-bound bits, four alternate-PC bits, two alternate-slot bits
     /// and eight alternate-iteration bits. Zero schedule retains the existing
-    /// parity descriptor. Bits >=38 are reserved by this private ABI.
+    /// parity descriptor. Bit 38 by itself selects a produced deadline; higher bits are reserved.
     pub fn packed_targets(&self) -> i64 {
+        if self.deadline_start.is_some() { return RESUME_PRODUCED_DEADLINE; }
         let mask = self.slots.iter().enumerate().fold(0, |bits, (slot, kind)| {
             bits | (i64::from(*kind == ResumeSlot::Task) << slot)
         });
@@ -338,6 +368,9 @@ impl ContinuationPlan {
             .collect::<Result<Vec<_>, _>>()?;
         if slot_types.len() > RESUME_SLOTS {
             return Err("resumable capture exceeds fixed slots".into());
+        }
+        if let Some(plan) = Self::local_deadline(project, worker, &slot_types)? {
+            return Ok(plan);
         }
         let mut sites = Vec::new();
         let mut loop_proof = None;
@@ -492,7 +525,80 @@ impl ContinuationPlan {
             slots: slot_types,
             spills,
             counted_loop,
+            deadline_start: None,
         })
+    }
+
+    fn local_deadline(
+        project: &CheckedProject, worker: &FnDef, slots: &[ResumeSlot],
+    ) -> Result<Option<Self>, String> {
+        let src = &worker.body.as_ref().ok_or("worker has no body")?.stmts;
+        let produces_deadline = |init: &Expr| matches!(
+            project.resolutions.get(init.id as usize), Some(Res::Builtin { name }) if name == "Task.AfterMs"
+        );
+        let Some((ordinal, Stmt::Let { name, mutable, init, .. })) = src.iter().enumerate().find(|(_, stmt)|
+            matches!(stmt, Stmt::Let { init, .. } if produces_deadline(init)))
+        else { return Ok(None); };
+        if (worker.module == project.entry && worker.name == "main")
+            || worker.annotations.iter().any(|a| matches!(a.name.as_str(), "test" | "Test"))
+        {
+            return Err("locally produced deadline requires a continuation-only worker, not main or a test entry".into());
+        }
+        if *mutable || worker.is_pub || slots.contains(&ResumeSlot::Task)
+            || worker.params.iter().any(|(param, _)| param == name)
+        {
+            return Err("locally produced deadline requires an immutable, private, non-escaping Task binding".into());
+        }
+        let ExprKind::Call { args, .. } = &init.kind else { return Err("missing checked deadline producer".into()); };
+        let [delay] = args.as_slice() else { return Err("missing checked deadline duration".into()); };
+        if project.types[delay.id as usize] != Type::Int(crate::types::IntTy::I32)
+            || !Self::deadline_operand(project, delay)
+        {
+            return Err("locally produced deadline requires a checked int32 scalar duration".into());
+        }
+        for stmt in &src[..ordinal] {
+            let Stmt::Expr(expr) = stmt else {
+                return Err("deadline start only allows straight-line literal print effects before its local Task".into());
+            };
+            let Some(call) = Call::lower(expr, &project.resolutions[expr.id as usize]) else {
+                return Err("invalid checked deadline prologue".into());
+            };
+            if !matches!(call.target, CallTarget::Builtin("Io.Print" | "Io.Println"))
+                || !matches!(call.arguments(), [text] if matches!(&text.kind,
+                    ExprKind::Str(parts) if parts.iter().all(|part| matches!(part, StrSeg::Text(_)))))
+            {
+                return Err("deadline start only allows straight-line literal print effects before its local Task".into());
+            }
+        }
+        let start = ordinal + 1;
+        let wait = src.get(start).and_then(Self::await_binding)
+            .ok_or("locally produced deadline must be joined by the immediately following binding")?;
+        let task = Self::checked_task(project, ResumePc::FIRST, wait)?;
+        if !matches!(&task.kind, ExprKind::Ident(binding) if binding == name)
+            || !matches!(project.resolutions[task.id as usize], Res::None)
+        {
+            return Err("the first await must join the local deadline exactly once".into());
+        }
+        let mut sites = Vec::new();
+        Self::push_captured_site(&mut sites, wait, ResumeRegion::ROOT, start..src.len(), 0, None)?;
+        Ok(Some(Self {
+            sites,
+            slots: slots.to_vec(),
+            spills: Vec::new(),
+            counted_loop: None,
+            deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
+        }))
+    }
+
+    fn deadline_operand(project: &CheckedProject, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::WideInt(_) => true,
+            ExprKind::Ident(_) => matches!(project.resolutions[expr.id as usize], Res::None),
+            ExprKind::Unary { op: UnOp::Neg, expr } => Self::deadline_operand(project, expr),
+            ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } =>
+                Self::deadline_operand(project, left) && Self::deadline_operand(project, right),
+            _ => false,
+        }
     }
 
     fn await_binding(statement: &Stmt) -> Option<&Expr> {

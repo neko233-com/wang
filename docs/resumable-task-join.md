@@ -1,6 +1,6 @@
 # 实验性非阻塞 Task Join
 
-`Task.LaunchResumable(worker, args...)` 显式启动一个可休眠的 Wang 任务。具名、非泛型、无 `take`/`var` 参数的 `async fn` 返回 `void`，首句绑定受检的 `await task.Join()`、`await task.Await()` 或 `await Task.Join(task)`。最多支持八个受检挂起位置，每组条件分支的两个潜在位置都计入上限。每个目标必须是已验证的 Task 参数，多个挂起点可以引用同一个参数或句柄。原有单点形式仍支持。
+`Task.LaunchResumable(worker, args...)` 显式启动一个可休眠的 Wang 任务。具名、非泛型、无 `take`/`var` 参数的 `async fn` 返回 `void`，首句绑定受检的 `await task.Join()`、`await task.Await()` 或 `await Task.Join(task)`。最多支持八个受检挂起位置，每组条件分支的两个潜在位置都计入上限。捕获路径中的目标必须来自已验证的 Task 参数，多个挂起点可以引用同一个参数或句柄。原有单点形式仍支持。另有一个[局部定时器入口](#在续体内创建一个定时任务)，不改变捕获路径。
 
 ~~~wang
 fn prepare(ready: Channel<int>) {
@@ -49,11 +49,48 @@ fn main() {
 
 每个 VM 调度器或独立 PE 进程只用一个按需创建的定时服务，最后一个截止记录处理完就关闭。256 个在途定时任务共用该服务；超限的新任务立即以失败终态返回，`Join()` 返回 `false` 且 `IsFailed()` 返回 `true`。正常到期返回 `true`；取消也返回 `false`，但由 `IsCancelled()` 区分。定时任务没有自己的 worker；普通同步 `Join()` 仍会阻塞调用者，使用现有 `Task.LaunchResumable` 才能让等候者也释放 worker。单个已完成句柄并不要求另外保留定时记录或系统线程。
 
-在普通同步函数内可以传入有符号 `int32` 表达式，范围 0–60,000 毫秒。不进行隐式宽度转换或擦除；已知越界的常量由检查器报告 `E_TASK_DEADLINE_RANGE`。运行期时长只求值一次；若越界，返回已失败的正常 Task，不套用默认值、不注册定时器，也不抛出非结构化异常。仍不接受直接全局初始化、直接 async 调用或从受检可失败/续体调用闭包创建计时器。
+在普通同步函数内可以传入有符号 `int32` 表达式，范围 0–60,000 毫秒。不进行隐式宽度转换或擦除；已知越界的常量由检查器报告 `E_TASK_DEADLINE_RANGE`。运行期时长只求值一次；若越界，返回已失败的正常 Task，不套用默认值、不注册定时器，也不抛出非结构化异常。仍不接受全局初始化、普通 async 调用或不受证明的调用闭包；唯一的续体内创建规则见下。
 
 `Task.DeadlineFailureCode(task)` 返回稳定的 `int32` 原因：0 = 此句柄没有自己的定时失败（也用于还未结束、已取消或普通任务），1 = 运行期时长越界，2 = 定时容量耗尽，3 = 定时服务不可用。查询是只读的，可以在续体中确认收到 `false` 的原因。子任务的失败仍向父级聚合，但不会把自己的定时原因写到父任务上。
 
 Windows x64 MSVC VM 可直接运行；原生用 `wang build --no-plugins` 走默认自链接。显式 Hosted、其他目标、Wasm、插件和热更拒绝。阻塞 `Time.SleepMs` 与普通 async 行为不变。
+
+## 在续体内创建一个定时任务
+
+Windows x64 MSVC 源码 VM、冷启动 `.wanglib` 和默认自链接 PE 可在同一个
+受检帧里开始执行、创建一个局部定时 Task，随后释放 worker 等待它。普通
+`async fn` 直接调用不改变。
+
+~~~wang
+async fn wave(delay: int32) {
+    Io.Println("wave queued");
+    let cooldown = Task.AfterMs(delay + 1);
+    let ready = await cooldown.Join();
+    if ready {
+        Io.Println("wave active");
+    }
+}
+fn main() {
+    let delay: int32 = 40;
+    let task = Task.LaunchResumable(wave, delay);
+    Assert(task.Join());
+}
+~~~
+
+- 允许具名私有 async 入口，先执行零个或多个固定文本输出，随后以不可变局部
+  量绑定一个 `Task.AfterMs`，下一句必须直接 await 它的 Join；只允许这一个
+  等待点。延时是受检 `int32` 标量，使用捕获值、整数字面量以及受检加减乘。
+  这条分支不接收捕获的 Task，不支持让局部定时句柄离开这次 await，不支持把
+  前缀局部状态带过等待。
+- 先登记当前帧及父作用域，再在现有 ready 队列上执行一次前缀及延时求值。
+  定时服务以该帧为父级创建定时 Task，待完成时释放正在执行前缀的 worker。
+  定时 Task 不占 worker；后续只投递一个结果，不重新求值延时或重复执行前缀。
+- 有效时限到期给 await `true`。非法动态时限给 `false`，已有定时 Task
+  失败规则让作用域保留 Failed；0 毫秒没有同步完成保证。父级取消短路未投递
+  的前缀/后续，并撤销定时器的等待。已发生的效果不撤回。
+- 这种 worker 只允许以受检的 `Task.LaunchResumable` 入口执行；别名、
+  普通直接调用和逃逸在检查期拒绝。不支持 Hosted 链接、插件/热更、其他目标、
+  任意 Task 产生式或通用异步 I/O。原有捕获 Task 的续体路径不变。
 
 ## 验收
 

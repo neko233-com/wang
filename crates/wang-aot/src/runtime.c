@@ -23,6 +23,8 @@
 #define WANG_RESUME_SCHEDULE_SHIFT (WANG_RESUME_ALT_SLOT_SHIFT + 2)
 #define WANG_RESUME_SCHEDULE(layout) (((layout) >> WANG_RESUME_SCHEDULE_SHIFT) & 255u)
 #define WANG_RESUME_LAYOUT_BITS (WANG_RESUME_SCHEDULE_SHIFT + WANG_RESUME_MAX_TRIPS)
+#define WANG_RESUME_PRODUCED_DEADLINE (1ull << WANG_RESUME_LAYOUT_BITS)
+#define WANG_RESUME_DEADLINE_SLOT (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
 static int wang_resume_has_edge(unsigned long long edges, long long sites, long long from, long long to) {
     if (from < 1 || from > sites || to < from || to > sites) return 0;
     return (int)((edges >> ((from - 1) * WANG_RESUME_SITES + to - 1)) & 1u);
@@ -2162,6 +2164,9 @@ static void fs_resume_discard_batch(FsResume *discard) {
 /* Caller owns the heap gate, and there is no predecessor callback that can
  * still use the intrusive link. A closed target bypasses the wait list. */
 static FsTaskRec *fs_resume_target(FsResume *frame) {
+    if (frame->targets == WANG_RESUME_PRODUCED_DEADLINE) {
+        return (FsTaskRec *)(fs_size_t)frame->slots[WANG_RESUME_DEADLINE_SLOT];
+    }
     return (FsTaskRec *)(fs_size_t)frame->slots[wang_resume_selected_slot(frame->targets, (unsigned)frame->pc, frame->remaining)];
 }
 
@@ -2187,25 +2192,43 @@ static void fs_resume_arm(FsResume *frame, FsResume **ready) {
     }
 }
 
+static fs_i64 fs_deadline_schedule(fs_i64 delay);
+
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
+    int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
     fs_i64 action = tls ? frame->entry(frame->slots, frame->pc, frame->result) : 0;
+    /* The prologue does not yield an arbitrary Task handle. An action in
+     * [1, 2^32] transports exactly one signed int32 duration to the existing
+     * deadline service while this worker has the continuation's scope TLS. */
+    int duration_ok = action > 0 && (fs_u64)action <= 0x100000000ull;
+    fs_i64 produced = 0;
+    if (start && duration_ok && !fs_task_should_stop()) {
+        fs_i64 bits = action - 1;
+        fs_i64 delay = bits > 0x7fffffffll ? bits - 0x100000000ll : bits;
+        produced = fs_deadline_schedule(delay);
+    }
     if (tls) TlsSetValue(fs_task_tls, (fs_ptr)0);
     FsResume *ready = 0;
     fs_heap_enter();
     CloseHandle(task->thread);
     task->thread = 0;
-    int can_park = wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
-    int suspended = can_park && !fs_task_cancel_requested(task) && !task->body_failed;
+    int cancelled = fs_task_cancel_requested(task);
+    int can_park = start ? produced != 0
+        : wang_resume_can_park(frame->edges, frame->sites, frame->pc, action, &frame->remaining);
+    int suspended = can_park && !cancelled && !task->body_failed;
     if (suspended) {
-        frame->pc = action;
+        frame->pc = start ? 1 : action;
+        if (start) frame->slots[WANG_RESUME_DEADLINE_SLOT] = produced;
         fs_resume_arm(frame, &ready);
     }
     fs_heap_leave();
     if (!suspended) {
-        fs_resume_discard(frame, !tls || (action != 0 && !can_park), &ready);
+        int failed = start ? action != 0 && (!duration_ok || (!produced && !cancelled))
+            : action != 0 && !can_park;
+        fs_resume_discard(frame, !tls || failed, &ready);
     }
     fs_dispatch_resumes(ready);
     return 0;
@@ -2248,8 +2271,10 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
 
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
-    if (!wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
-        || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
+    int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE;
+    if (starts ? sites != 1 || edges != 0
+        : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
+          || !wang_resume_distinct((fs_u64)targets, a0, a1, a2, a3)) return 0;
     FsTaskRec *task = (FsTaskRec *)wang_rt_alloc(sizeof(FsTaskRec));
     if (task == 0) return 0;
     FsResume *frame = (FsResume *)wang_rt_alloc(sizeof(FsResume));
@@ -2263,7 +2288,8 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->task = task;
     frame->entry = (fs_resume_entry)(fs_size_t)entry;
     wang_memset(frame->slots, 0, sizeof(frame->slots));
-    frame->pc = 1;
+    frame->pc = starts ? 0 : 1;
+    frame->result = 0;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
@@ -2296,19 +2322,22 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     }
     task->registry_next = fs_task_registry;
     fs_task_registry = task;
-    if (fs_live_resume >= WANG_MAX_RESUMABLE_TASKS) {
+    if (starts && fs_task_tls == 0xffffffffu) fs_task_tls = TlsAlloc();
+    if (fs_live_resume >= WANG_MAX_RESUMABLE_TASKS || (starts && fs_task_tls == 0xffffffffu)) {
         fs_heap_leave();
         FsResume *ready = 0;
         fs_resume_discard(frame, 1, &ready);
         fs_dispatch_resumes(ready);
         return (fs_i64)(fs_size_t)task;
     }
-    /* An awaited registry task has already allocated the shared TLS slot. */
+    /* Existing captured awaits already have a shared TLS slot. A produced
+     * deadline can instead be the very first ready Task in this process. */
     frame->admitted = 1;
     ++fs_live_resume;
     ++fs_pending_workers;
     FsResume *ready = 0;
-    fs_resume_arm(frame, &ready);
+    if (starts) ready = frame;
+    else fs_resume_arm(frame, &ready);
     fs_heap_leave();
     fs_dispatch_resumes(ready);
     return (fs_i64)(fs_size_t)task;

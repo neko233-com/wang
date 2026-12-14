@@ -27,6 +27,7 @@ pub(crate) fn check(
             project,
             todo: vec![root.target.clone()],
             resume_sites: &root.resume_sites,
+            deadline_start: None,
         };
         let mut visited = BTreeSet::new();
         while let Some(key) = scan.todo.pop() {
@@ -59,7 +60,7 @@ pub(crate) fn check(
 
 // The caller has separately limited admission to a single checked leaf.
 pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
-    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[] };
+    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None };
     scan.function(worker, true).is_ok() && scan.todo.is_empty()
 }
 
@@ -67,6 +68,7 @@ struct Scan<'a> {
     project: &'a CheckedProject,
     todo: Vec<String>,
     resume_sites: &'a [crate::ast::ExprId],
+    deadline_start: Option<&'a crate::ir::DeadlineStart>,
 }
 
 fn own(ty: &Type) -> bool {
@@ -91,6 +93,9 @@ impl Scan<'_> {
         let body = executable_body(self.project, f)
             .map_err(|error| error.to_string())?
             .ok_or("missing Wang body")?;
+        self.deadline_start = self.project.continuation(&f.key)
+            .filter(|_| !self.resume_sites.is_empty() && entry)
+            .and_then(|plan| plan.deadline_start.as_ref());
         self.block(body)
     }
 
@@ -173,6 +178,19 @@ impl Scan<'_> {
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
+        if let Some(start) = self.deadline_start {
+            if matches!(&e.kind, ExprKind::Ident(name) if name == &start.binding) {
+                return Err("the local deadline cannot escape its single checked await".into());
+            }
+            if start.producer == e.id {
+                let Some(call) = Call::lower(e, res) else { return Err("missing checked deadline call".into()); };
+                let [delay] = call.arguments() else { return Err("invalid checked deadline operand".into()); };
+                if !matches!(call.target, CallTarget::Builtin("Task.AfterMs")) {
+                    return Err("invalid checked deadline producer".into());
+                }
+                return self.expr(delay, false);
+            }
+        }
         if !self.resume_sites.is_empty() && (
             matches!(res, Res::Global { .. } | Res::StructCtor { .. })
                 || matches!(e.kind, ExprKind::BytesLit(_) | ExprKind::Index { .. } | ExprKind::Array(..) | ExprKind::StructLit { .. })

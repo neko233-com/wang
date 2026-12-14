@@ -629,6 +629,8 @@ pub(crate) fn check_with_watch_bodies(
         in_global_init: false,
         failure_roots: Vec::new(),
         resume_roots: Vec::new(),
+        resume_target_operands: std::collections::BTreeSet::new(),
+        deferred_async_deadlines: Vec::new(),
         checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
@@ -648,6 +650,8 @@ pub(crate) fn check_with_watch_bodies(
     }
     let mut failure_roots = std::mem::take(&mut checker.failure_roots);
     let resume_roots = std::mem::take(&mut checker.resume_roots);
+    let resume_target_operands = std::mem::take(&mut checker.resume_target_operands);
+    let deferred_async_deadlines = std::mem::take(&mut checker.deferred_async_deadlines);
     let checked_task_leaf_candidates = std::mem::take(&mut checker.checked_task_leaf_candidates);
     let mut project = checker.finish();
     let mut diagnostics = crate::layout::check(&mut project);
@@ -670,6 +674,36 @@ pub(crate) fn check_with_watch_bodies(
                 Some(project.modules[root.module].source.clone()), root.span,
                 "E_TASK_RESUME_UNPROVEN", format!("Task.LaunchResumable cannot prove a continuation through `{}`: {reason}", root.target),
             )),
+        }
+    }
+    if !resume_errors.is_empty() {
+        return Err(resume_errors);
+    }
+    if !deferred_async_deadlines.is_empty() {
+        let producers: std::collections::BTreeSet<_> = project.resumable_tasks.values()
+            .filter_map(|plan| plan.deadline_start.as_ref().map(|start| start.producer)).collect();
+        for (operand, module, span) in deferred_async_deadlines {
+            if !producers.contains(&operand) {
+                resume_errors.push(Diagnostic::error_code(
+                    Some(project.modules[module].source.clone()), span, "E_TASK_DEADLINE",
+                    "Task.AfterMs is only allowed directly inside ordinary non-initializer functions or a proven local deadline continuation",
+                ));
+            }
+        }
+        for (index, resolution) in project.resolutions.iter().enumerate() {
+            let (module, name) = match resolution {
+                Res::FnRef { module, name } if !resume_target_operands.contains(&(index as ExprId)) => (module, name),
+                Res::Fn { module, name, .. } | Res::Extension { module, name } => (module, name),
+                _ => continue,
+            };
+            let key = format!("m{module}::{name}");
+            if project.continuation(&key).is_some_and(|plan| plan.deadline_start.is_some()) {
+                let f = &project.functions[&key];
+                resume_errors.push(Diagnostic::error_code(
+                    Some(project.modules[f.module].source.clone()), f.span, "E_TASK_RESUME_ENTRY",
+                    format!("`{name}` is continuation-only and cannot be called or aliased outside Task.LaunchResumable"),
+                ));
+            }
         }
     }
     if !resume_errors.is_empty() {
@@ -741,6 +775,8 @@ struct Checker {
     in_global_init: bool,
     failure_roots: Vec<crate::scoped_failure::Root>,
     resume_roots: Vec<crate::scoped_failure::Root>,
+    resume_target_operands: std::collections::BTreeSet<ExprId>,
+    deferred_async_deadlines: Vec<(ExprId, usize, Span)>,
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
@@ -4469,9 +4505,11 @@ impl Checker {
             }
             "Task.AfterMs" => {
                 let issue = "E_TASK_DEADLINE";
-                if self.in_global_init || self.async_depth > 0 {
+                if self.in_global_init {
                     self.error_code(module, span, issue,
                         "Task.AfterMs is only allowed directly inside ordinary non-initializer functions");
+                } else if self.async_depth > 0 {
+                    self.deferred_async_deadlines.push((id, module, span));
                 }
                 if let [arg] = args {
                     // Check without a coercion target: erased/wider values must
@@ -4549,6 +4587,7 @@ impl Checker {
                                     format!("unsupported resumable capture: expected a local or scalar literal compatible with {ty}"));
                             }
                         }
+                        self.resume_target_operands.insert(target.id);
                         self.resume_roots.push(crate::scoped_failure::Root {
                             module, span, target: worker.key, resume_sites: Vec::new(),
                         });

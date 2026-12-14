@@ -1,0 +1,43 @@
+async fn activate(delay: int32, shared: Arc<int64>, effects: Channel<int64>) {
+    Io.Println("deadline prologue");
+    let deadline = Task.AfterMs(delay);
+    let ready = await deadline.Join();
+    if ready {
+        effects.TrySend(shared.Get());
+    }
+}
+
+fn scene(delay: int32, shared: Arc<int64>, effects: Channel<int64>, report: Channel<Task>) {
+    let activation = Task.LaunchResumable(activate, delay, shared, effects);
+    report.Send(activation);
+}
+
+fn main() {
+    let shared: Arc<int64> = Arc.New(233);
+    let baseline = shared.StrongCount();
+    let effects: Channel<int64> = Channel.Create(1);
+    let report: Channel<Task> = Channel.Create(1);
+    let delay: int32 = 60000;
+    let service = Task.AfterMs(delay);
+    Assert(!service.IsDone());
+    Io.Println("timer baseline");
+    while !Fs.Exists("start-produced-deadline") {
+        Time.SleepMs(2);
+    }
+
+    let scope = Task.LaunchScoped(scene, delay, shared, effects, report);
+    let activation = report.Receive();
+    Assert(!activation.IsDone() && !scope.IsDone());
+    Io.Println("scope waiting");
+    while !Fs.Exists("cancel-produced-deadline") {
+        Time.SleepMs(2);
+    }
+
+    Assert(scope.Cancel());
+    Assert(!activation.Join() && activation.IsCancelled() && !activation.IsFailed());
+    Assert(!scope.Join() && scope.IsCancelled() && !scope.IsFailed());
+    AssertEq(effects.Len(), 0);
+    AssertEq(shared.StrongCount(), baseline);
+    Assert(service.Cancel() && !service.Join());
+    Io.Println("scope cancelled and drained");
+}

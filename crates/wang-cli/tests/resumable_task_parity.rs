@@ -324,6 +324,76 @@ fn windows_checked_scoped_leaf_preserves_unproved_launch_and_target_guards() {
     assert!(!dir.0.join("hosted/wang.pack.json").exists());
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn local_deadline_prologue_and_ready_result_agree_on_source_archive_and_pe() {
+    let source = include_str!("support/resumable_local_deadline.wang");
+    let out = b"wave prologue\nframe activated\nwave prologue\ncooldown expired\nwave prologue\ninvalid cooldown stayed failed\n";
+    verify_case(source, out, b"");
+
+    let dir = Scratch::new();
+    fs::write(dir.0.join("entry.wang"), source).unwrap();
+    let pack = wang(&dir.0, &["build-lib", "entry.wang", "-o", "wave.wanglib"]);
+    assert!(pack.status.success(), "{pack:?}");
+    let archive = wang(&dir.0, &["run", "wave.wanglib"]);
+    assert_eq!(archive.status.code(), Some(0), "{archive:?}");
+    assert_eq!(archive.stdout, out, "{archive:?}");
+    assert_eq!(archive.stderr, b"[wanglib] installed entry v0.1.0 (1 module(s), entry entry.wang)\n", "{archive:?}");
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn local_deadline_proof_refuses_escape_blocking_entry_and_hosted_override() {
+    let dir = Scratch::new();
+    let file = dir.0.join("entry.wang");
+    let source = r#"
+        async fn worker(ms: int32) {
+            let d = Task.AfterMs(ms);
+            let ready = await d.Join();
+            TAIL
+        }
+        fn main() {
+            let ms: int32 = 1;
+            let active = Task.LaunchResumable(worker, ms);
+            ENTRY
+            active.Join();
+        }
+    "#;
+    for (tail, entry, code, detail) in [
+        ("d.IsDone();", "", "E_TASK_RESUME_UNPROVEN", "cannot escape"),
+        ("", "worker(ms);", "E_TASK_RESUME_ENTRY", "continuation-only"),
+        ("", "let alias = worker;", "E_TASK_RESUME_ENTRY", "continuation-only"),
+        ("let second = await d.Join();", "", "E_TASK_RESUME_UNPROVEN", "await is outside"),
+    ] {
+        fs::write(&file, source.replace("TAIL", tail).replace("ENTRY", entry)).unwrap();
+        let checked = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        let json: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(json["diagnostics"][0]["code"], code, "{checked:?}");
+        assert!(json["diagnostics"][0]["message"].as_str().unwrap().contains(detail), "{checked:?}");
+    }
+
+    for ordinary_entry in [
+        "async fn main() { let d = Task.AfterMs(0); let ok = await d.Join(); } fn start() { Task.LaunchResumable(main); }",
+        "@test async fn worker() { let d = Task.AfterMs(0); let ok = await d.Join(); } fn main() { Task.LaunchResumable(worker); }",
+    ] {
+        fs::write(&file, ordinary_entry).unwrap();
+        let check = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(check.status.code(), Some(1), "{check:?}");
+        let json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        assert_eq!(json["diagnostics"][0]["code"], "E_TASK_RESUME_UNPROVEN", "{check:?}");
+        assert!(json["diagnostics"][0]["message"].as_str().unwrap().contains("not main or a test entry"), "{check:?}");
+    }
+    fs::write(&file, source.replace("TAIL", "").replace("ENTRY", "")).unwrap();
+    let hosted = bounded(Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&dir.0)
+        .args(["build", "entry.wang", "-o", "hosted", "--no-plugins"])
+        .env("WANG_AOT_CC", "unused-compiler-override"));
+    assert!(!hosted.status.success(), "{hosted:?}");
+    assert!(String::from_utf8_lossy(&hosted.stderr)
+        .contains("Task.AfterMs requires the default self-linked Windows x64 MSVC backend"), "{hosted:?}");
+    assert!(!dir.0.join("hosted/wang.pack.json").exists());
+}
+
 #[test]
 fn dormant_task_receives_exact_terminal_result_and_releases_captures() {
     verify_case(

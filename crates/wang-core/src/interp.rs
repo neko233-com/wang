@@ -415,6 +415,37 @@ impl<H: Host> Vm<H> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_deadline_start(
+        &mut self, module: usize, name: &str, captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
+    ) -> Result<i64, Vec<Diagnostic>> {
+        let project = self.project.clone().expect("resumed project");
+        let result = (|| -> Result<i64, RuntimeError> {
+            let key = format!("m{module}::{name}");
+            let worker = &project.functions[&key];
+            let fail = || RuntimeError::new(module, worker.span, "invalid checked deadline start");
+            let start = project.continuation(&key).and_then(|plan| plan.deadline_start.as_ref()).ok_or_else(fail)?;
+            let body = executable_body(&project, worker)
+                .map_err(|error| RuntimeError::new(module, error.span, error.to_string()))?
+                .ok_or_else(fail)?;
+            let local = worker.params.iter().zip(captures).map(|((name, _), capture)|
+                capture.clone().map(|v| (name.clone(), v.into_value())).ok_or_else(fail))
+                .collect::<Result<HashMap<_, _>, _>>()?;
+            let mut scopes = vec![local];
+            for instruction in start.prefix(body).ok_or_else(fail)? {
+                self.check_cancelled(module, instruction.span)?;
+                if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
+                    return Err(fail());
+                }
+            }
+            let delay = start.delay(body).ok_or_else(fail)?;
+            self.check_cancelled(module, delay.span)?;
+            let Value::Int(delay) = self.eval(module, &mut scopes, delay)? else { return Err(fail()); };
+            i32::try_from(delay).map(i64::from).map_err(|_| fail())
+        })();
+        result.map_err(|error| vec![error.diagnostic(&project)])
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run_resume_step(
         &mut self, module: usize, name: &str, pc: crate::ir::ResumePc, result: bool,
         captures: &[Option<SendValue>; crate::ir::RESUME_SLOTS],
@@ -1095,6 +1126,11 @@ impl<H: Host> Vm<H> {
         call_span: Span,
         checked_direct_call: bool,
     ) -> Result<Value, RuntimeError> {
+        if self.project.as_ref().and_then(|p| p.continuation(&f.key))
+            .is_some_and(|plan| plan.deadline_start.is_some())
+        {
+            return Err(RuntimeError::new(module, call_span, "locally produced deadline worker is continuation-only"));
+        }
         if f.is_specialization_template() || (f.generic_instance.is_some() && !checked_direct_call) {
             return Err(RuntimeError::new(module, call_span,
                 "specialized generic functions require a direct checked call"));
@@ -1581,13 +1617,7 @@ impl<H: Host> Vm<H> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let scheduler = self.ensure_scheduler();
-            let task = match crate::ir::task_delay_ms(delay) {
-                None => scheduler.reject_deadline(self.current_task, crate::ir::DeadlineFailure::OutOfRange),
-                Some(ms) => match std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)) {
-                    Some(at) => scheduler.schedule_deadline(self.current_task, at),
-                    None => scheduler.reject_deadline(self.current_task, crate::ir::DeadlineFailure::ServiceUnavailable),
-                },
-            };
+            let task = scheduler.produce_deadline(self.current_task, delay);
             Ok(crate::builtins::task_object(task))
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
@@ -1621,9 +1651,12 @@ impl<H: Host> Vm<H> {
             if plan.slots.len() != args.len() || args.len() > crate::ir::RESUME_SLOTS {
                 return Err(RuntimeError::new(module, span, "invalid resumable capture count"));
             }
-            // A valid awaited task must already belong to this VM's scheduler.
-            // In particular, preparing a frame never implicitly creates a pool.
-            let scheduler = self.scheduler.as_ref().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?;
+            let starts = plan.deadline_start.is_some();
+            // Captured awaits cannot select another scheduler. A checked start
+            // instead owns the producer and may initialize its first scheduler.
+            let scheduler = if starts { self.ensure_scheduler() } else {
+                self.scheduler.clone().ok_or_else(|| RuntimeError::new(module, span, "no scheduler for awaited Task"))?
+            };
             let mut targets = std::array::from_fn(|_| None);
             let mut slots = std::array::from_fn(|_| None);
             for (index, arg) in args.enumerate() {
@@ -1653,10 +1686,16 @@ impl<H: Host> Vm<H> {
                     _ => return Err(RuntimeError::new(module, span, "alternating waits require distinct captured Task handles")),
                 }
             }
-            let awaited = targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?;
+            let awaited = if starts { None } else {
+                Some(targets[plan.sites[0].task_slot].clone().ok_or_else(|| RuntimeError::new(module, span, "missing captured Task"))?)
+            };
             let (id, cancel) = crate::builtins::create_task_state(None, self.current_task, scheduler.identity());
             if let Some(frame) = scheduler.prepare_resume(program, target.module, target.name.clone(), slots, targets, id, cancel) {
-                crate::builtins::register_resume(awaited, id, frame);
+                if let Some(awaited) = awaited {
+                    crate::builtins::register_resume(awaited, id, frame);
+                } else {
+                    frame.begin();
+                }
             } else {
                 crate::builtins::task_mark_failed(id);
                 crate::builtins::task_finish(id);
