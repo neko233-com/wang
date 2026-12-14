@@ -312,7 +312,7 @@ fn builtin<'a>(p: &CheckedProject, e: &'a Expr, expected: &str) -> Option<&'a [E
     .then_some(args.as_slice())
 }
 
-fn method<'a>(
+pub(super) fn method<'a>(
     p: &'a CheckedProject,
     e: &'a Expr,
     expected: &str,
@@ -327,7 +327,7 @@ fn method<'a>(
     .then(|| (receiver, call.arguments()))
 }
 
-fn local_name<'a>(p: &CheckedProject, e: &'a Expr, ty: &Type) -> Option<&'a str> {
+pub(super) fn local_name<'a>(p: &CheckedProject, e: &'a Expr, ty: &Type) -> Option<&'a str> {
     let ExprKind::Ident(name) = &e.kind else {
         return None;
     };

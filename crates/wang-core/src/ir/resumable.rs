@@ -15,6 +15,8 @@ use super::{
     PatternPlan, Place, Statement,
 };
 
+mod selection;
+
 pub const RESUME_SLOTS: usize = 4;
 pub const RESUME_SPILLS: usize = 12;
 pub const MAX_RESUME_SITES: usize = 8;
@@ -284,6 +286,8 @@ pub struct ContinuationPlan {
     pub child_start: Option<super::ChildStart>,
     pub unit_await: Option<super::UnitAwait>,
     unit_tail: Vec<super::UnitAwait>,
+    // Ordered truth arms and condition identity are not in packed_edges.
+    unit_select: Option<Box<selection::UnitSelect>>,
 }
 
 fn scalar(ty: &Type) -> bool {
@@ -586,6 +590,7 @@ impl ContinuationPlan {
             child_start: None,
             unit_await: units.next(),
             unit_tail: units.collect(),
+            unit_select: None,
         })
     }
 
@@ -645,6 +650,7 @@ impl ContinuationPlan {
             child_start: Some(child),
             unit_await: None,
             unit_tail: Vec::new(),
+            unit_select: None,
         })
     }
 
@@ -708,6 +714,7 @@ impl ContinuationPlan {
             child_start: None,
             unit_await: None,
             unit_tail: Vec::new(),
+            unit_select: None,
             deadline_start: Some(DeadlineStart { producer: init.id, binding: name.clone(), ordinal, operand: delay.id }),
         }))
     }

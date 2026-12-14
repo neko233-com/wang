@@ -231,6 +231,9 @@ impl UnitAwait {
         {
             return false;
         }
+        if plan.is_unit_select() {
+            return plan.matches_unit_select(project, worker);
+        }
         let Some(route) = Self::route(worker, plan.sites.len()) else {
             return false;
         };
@@ -313,7 +316,12 @@ impl UnitAwait {
         start == body.instructions.len() && spill_count == plan.spills.len()
     }
 
-    fn matches_step(&self, project: &CheckedProject, worker: &FnDef, step: &[Instruction]) -> bool {
+    pub(super) fn matches_step(
+        &self,
+        project: &CheckedProject,
+        worker: &FnDef,
+        step: &[Instruction],
+    ) -> bool {
         let Some(Statement::Bind { init, name }) = step.first().map(|ins| &ins.op) else {
             return false;
         };
