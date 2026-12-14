@@ -126,6 +126,17 @@ lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUS
 - 约束 5：`wang get --update` MUST 先 `git fetch --tags origin` 再 detach 到当前 tag/branch tip，并用新 HEAD 重写 lock rev。
 - 约束 6：声明的 tag/branch 指向与 lock commit 不一致时，MUST 打印一条 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍保持 lock commit；仅 `--update` 允许前进。
 
+#### Scenario: Reject ambiguous selected Git pins before cache access
+
+- **WHEN** multiple lock rows match the same selected dependency name and exact declared Git origin, even if the rows have different references or identical commits
+- **THEN** ordinary load, source watch, durable identity resolution, get and get with update MUST reject the ambiguity before accessing that dependency cache and MUST NOT rewrite the lock
+- **AND** a different name or origin alone MUST NOT collide, and a local path override MUST NOT select or emit a Git pin for its dormant Git metadata
+
+#### Scenario: Do not emit an ambiguous version-1 lock
+
+- **WHEN** two collected Git records would have the same name and origin in the root lock
+- **THEN** get MUST reject the conflict before writing the root lock, rather than allowing a subsequent load to interpret the first row
+
 ### Requirement: R9-branch-support — branch 形态与 CLI 接线 [partial]
 
 清单结构 MUST 允许 `branch` 字段，缓存目录与 lock 字段把 `branch` 当作 tag 的同等待择项；但 `wang add` CLI 当前未提供 `--branch` 写入开关。

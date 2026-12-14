@@ -1,0 +1,31 @@
+## MODIFIED Requirements
+
+### Requirement: R8-tag-pinning — tag 不可变性风险与 commit pin [implemented]
+
+lock 文件 MUST 记录每个 git 依赖解析时的 `commit`；后续解析 MUST 读取 lock，并在调用方（`wang get` / `wang run` / `wang check` 的依赖装载）中强制缓存检出该 commit。
+
+#### Scenario: R8-tag-pinning 场景
+- **Given** `wang.lock` 已固定 `commit`，**When** tag 被强推移动后再次普通 `wang get`，**Then** 缓存被 checkout 回 lock commit，lock 记录仍是旧 rev，编译内容不随 tag 漂移。
+- **Given** lock commit 在远端已不可达，**When** 解析，**Then** 输出无法 checkout pin commit 的错误并非 0 退出。
+- **Given** lock 已固定旧 commit，**When** 执行 `wang get --update`，**Then** 缓存 detach 到 tag/branch 当前 tip，lock 重写为新 HEAD。
+
+**R8-tag-pinning 约束与验证依据**
+
+- 依据：`crates/wang-core/src/manifest.rs`（`resolve_all_inner` 记录 `commit`；`resolve_dependency_locked` / `ensure_commit` 读取并 checkout pin；`refresh_to_tip` 供 `--update` 前进；`loader.rs` 依赖解析走 locked 版本）
+- 约束 1：缓存 HEAD 与 lock commit 不一致时，先 `git fetch --tags origin`，再 `git checkout --detach <commit>`。
+- 约束 2：拿不到 pin commit 时 MUST 报错并中止，不得回退到 tag 当前指向。
+- 约束 3：Git 依赖的 lock 缺失时按 tag 克隆并写锁；已存在但无法读取、损坏或版本不受支持的 lock MUST 明确拒绝，不得按缺失处理。`get` 与 `get --update` 也检验已解析 path 依赖自己的锁，包括无下级依赖的叶子；拒绝时不得写根锁。源码 watch MUST 跟踪包根及导入依赖的 lock，包括尚未存在的文件。
+- 约束 4：普通 `wang get`（未带 `--update`）MUST 保留既有 lock 条目的 `commit`，重写 lock 时沿用旧 rev；缓存检出与 lock 记录都不得被漂移后的 tag / 分支头覆盖。
+- 约束 5：`wang get --update` MUST 先 `git fetch --tags origin` 再 detach 到当前 tag/branch tip，并用新 HEAD 重写 lock rev。
+- 约束 6：声明的 tag/branch 指向与 lock commit 不一致时，MUST 打印一条 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍保持 lock commit；仅 `--update` 允许前进。
+
+#### Scenario: Reject ambiguous selected Git pins before cache access
+
+- **WHEN** multiple lock rows match the same selected dependency name and exact declared Git origin, even if the rows have different references or identical commits
+- **THEN** ordinary load, source watch, durable identity resolution, get and get with update MUST reject the ambiguity before accessing that dependency cache and MUST NOT rewrite the lock
+- **AND** a different name or origin alone MUST NOT collide, and a local path override MUST NOT select or emit a Git pin for its dormant Git metadata
+
+#### Scenario: Do not emit an ambiguous version-1 lock
+
+- **WHEN** two collected Git records would have the same name and origin in the root lock
+- **THEN** get MUST reject the conflict before writing the root lock, rather than allowing a subsequent load to interpret the first row

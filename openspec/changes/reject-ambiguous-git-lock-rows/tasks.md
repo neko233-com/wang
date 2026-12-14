@@ -1,0 +1,4 @@
+- [x] Reproduce normal get accessing a blocked local cache despite two conflicting rows.
+- [x] Require unambiguous selected keys in ordinary, watch, update and identity paths.
+- [x] Reject duplicate generated Git keys before writing; preserve path precedence.
+- [x] Verify the isolated in-process Windows cases and strict change specification.

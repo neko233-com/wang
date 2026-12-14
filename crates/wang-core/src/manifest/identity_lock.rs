@@ -78,16 +78,8 @@ pub(crate) fn resolve(
         origin(declared).ok_or("stable identity requires a credential-free HTTPS Git origin")?;
     let lock = load_lock(parent)?
         .ok_or_else(|| format!("dependency {name} requires an existing wang.lock pin"))?;
-    let mut matching = lock
-        .packages
-        .iter()
-        .filter(|p| p.name == name && p.git.as_deref() == Some(declared));
-    let pin = matching
-        .next()
+    let pin = lock.git_entry(name, declared)?
         .ok_or_else(|| format!("dependency {name} is not pinned by this wang.lock"))?;
-    if matching.next().is_some() {
-        return Err(format!("ambiguous wang.lock entries for dependency {name}"));
-    }
     let reference = dependency.tag.as_deref().or(dependency.branch.as_deref());
     if pin.tag.as_deref() != reference {
         return Err(format!(

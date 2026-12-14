@@ -134,6 +134,8 @@ commit = "..."
 - tag / 分支指向与 lock commit 不一致时：打印 `[wang] lock: ... moved; keeping pinned commit ...` 告警，但仍以 lock commit 为准；要前进到新 tip 必须显式 `wang get --update`。
 - `wang run` / `wang check` 装载工程时按需解析依赖；锁文件由 `get` 步骤落盘。
 
+**如何处理重复锁记录。** 同一个依赖名和完全相同的 Git 地址只能选中一条 `[[packages]]` 记录。即使两个版本号不同、提交相同或其中一条缺少提交，装载、源码监听、`get` 和 `get --update` 都会在访问该依赖缓存前报告 `ambiguous wang.lock entries for dependency ...`，不会按文件顺序选第一条或覆盖原锁。对照清单和已知可用的锁核对来源、版本与提交，只保留正确的一条；若两个传递依赖都需要同名同来源的不同版本，先统一版本或使用不同依赖名，当前格式不能按父包区分。不同名称或不同来源不会仅因另一半键相同而冲突。本地 `path` 覆盖不选用也不生成被覆盖的 Git 信息。
+
 ### 3.3 为什么提交 lock
 
 - 同一台机器、同一份源码在不同时间解析时，分支头或无 tag 依赖可能漂移；lock 记录解析时刻的 `commit`，让构建可复现。
