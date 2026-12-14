@@ -1,0 +1,16 @@
+## Source-only checks
+
+Run `pwsh -NoProfile -File ./openspec/changes/check-nested-unit-selection/verify-source.ps1` to compare the two control files to the isolated conversions. With `WANG_P01_TYPED_ASYNC=1`, the directed checker filter is `cargo test --offline --locked -j 2 -p wang-core --lib --test checked_unit_await -- unit_select_nested`. Repeat the public positive check with the dialect unset to verify refusal.
+
+| Form | Slots by PC | Packed targets | Packed edges | Outgoing masks |
+| --- | --- | --- | --- | --- |
+| Retained | 0,1,2,0,2,2,0,0 | 0x70a24 | 0x0080404010100c22 | 7,63,63,63,7,7,71,71 |
+| Four tasks | 0,1,2,0,3,2,0 | 0xf0b24 | 0x0000404010100c22 | 1,7,7,7,1,1,1 |
+
+The retained frame owns only one Arc spill at index 1. The root and arm integer values have independent initializers at slots 2 and 4. The lexical float uses slot 5. Bit 6 is a final root flag. The three same-named integer definitions are read in lexical order 0,0,1,2,1,1,1,0,0 across the source paths (not a single run). Four-task mode keeps an outer bool and two lexical scalars: bool and int32.
+
+## Bounded execution
+
+Use the corresponding compiler/runtime pair for source VM, source-absent cold archive and self-linked Win64 PE. For the retained fixture require the original stdout sequence by invocation: 10/20/1105/5/105/5; 10/20/2107/7/107/7; 10/14/11; 10/20; 10/20; then `nested lexical graph clean`. Require stderr to contain exactly `wang: task panic: nested condition fault` and `wang: task panic: nested arm fault`, in order. Preserve all owner-baseline and loser assertions.
+
+Never run the worker fixture unattended. Each path uses a fresh private directory. After `nested baseline`, create `nested-release-first`; after `outer condition committed`, release `nested-release-outer`; after `inner condition committed`, release `nested-release-inner`; after `inner arm completed`, release `nested-release-merge`. Expect one `nested converged` and empty stderr. Verify no new thread identities and one fewer PE gate thread after each observed release. Use deadlines and always wait for or reap only the owned process tree.
