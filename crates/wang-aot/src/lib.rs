@@ -51,6 +51,7 @@ mod logging;
 mod ordinary_task;
 mod typed_child;
 mod typed_unit;
+mod typed_scope;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -910,6 +911,7 @@ enum TaskLaunch<'a> {
     Detached,
     Ordinary(Option<&'a Expr>),
     CheckedLeaf,
+    Handoff(typed_scope::Launch),
     Scoped,
     Fallible,
 }
@@ -1279,6 +1281,7 @@ impl<'a> AotCompiler<'a> {
                 || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
                 && !self.program.is_async_driver(&f.key)
+                && self.program.async_scope_parent(&f.key).is_none()
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1587,7 +1590,11 @@ impl<'a> AotCompiler<'a> {
             self.emit_test_failure_check(builder, state)?;
             builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
-            self.compile_block(builder, state, body)?;
+            if self.program.async_scope_parent(&f.key).is_some() {
+                self.emit_scope_body(builder, state, f, body)?;
+            } else {
+                self.compile_block(builder, state, body)?;
+            }
         }
         let block = builder.current_block().expect("function block");
         let terminated = builder
@@ -1875,7 +1882,7 @@ impl<'a> AotCompiler<'a> {
                 }).map(|_| key)
             }
             _ => None,
-        }.filter(|key| !self.program.is_async_driver(key))
+        }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none())
     }
 
     fn runtime_ref(
@@ -1932,7 +1939,12 @@ impl<'a> AotCompiler<'a> {
     }
 
     fn task_thunk(&mut self, key: &str) -> Result<FuncId, String> {
-        // A detached spawn has its own checked call, not a named callback.
+        self.task_entry_thunk(key, None)
+    }
+
+    fn task_entry_thunk(&mut self, key: &str, permit: Option<&typed_scope::Launch>) -> Result<FuncId, String> {
+        // A cached address is not authority for a later, unrelated launch.
+        typed_scope::check_entry(self.program, key, permit)?;
         if self.program.is_async_driver(key) {
             return Err("a private async driver cannot be a task entry".into());
         }
@@ -2205,12 +2217,12 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let (worker, captures) = args.split_first().ok_or("missing checked async worker")?;
         let key = self.fn_key_of(worker).ok_or("unresolved resumable worker")?;
-        self.emit_resume_target(builder, state, &key, captures, false)
+        self.emit_resume_target(builder, state, &key, captures, false, false)
     }
 
     fn emit_resume_target(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
-        key: &str, captures: &[Expr], typed: bool,
+        key: &str, captures: &[Expr], typed: bool, scoped: bool,
     ) -> Result<Value, String> {
         use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
         let plan = self.program.continuation(key).cloned().ok_or("missing checked resume plan")?;
@@ -2228,6 +2240,9 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
+        let targets = if scoped {
+            typed_scope::child_marker(typed, &plan, targets)?
+        } else { targets };
         let params = worker.params.clone();
         let zero = builder.ins().iconst(types::I64, 0);
         let mut values = [zero; RESUME_SLOTS];
@@ -2286,11 +2301,17 @@ impl<'a> AotCompiler<'a> {
                 self.own(builder, 222, values[i], None);
             }
         }
-        self.emit_fail(builder, "cannot register resumable Task")?;
-        // The hook returns inside the harness. Unwind through the ownership
-        // edge, never allowing the rejected handle to reach a caller.
-        self.emit_test_failure_check(builder, state)?;
-        builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+        if scoped {
+            // The parent trampoline owns the exclusive handoff. On a hard
+            // rejection it closes the channel instead of publishing zero.
+            builder.ins().jump(state.cancel_block.ok_or("missing scope exit")?, &[]);
+        } else {
+            self.emit_fail(builder, "cannot register resumable Task")?;
+            // The hook returns inside the harness. Unwind through the ownership
+            // edge, never allowing the rejected handle to reach a caller.
+            self.emit_test_failure_check(builder, state)?;
+            builder.ins().trap(cranelift_codegen::ir::TrapCode::user(1).expect("valid trap code"));
+        }
         builder.switch_to_block(done);
         Ok(task)
     }
@@ -2319,6 +2340,11 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         use ordinary_task::{CaptureOwner, OrdinaryCapturePlan};
 
+        let permit = match &launch {
+            TaskLaunch::Handoff(permit) => Some(permit),
+            _ => None,
+        };
+        typed_scope::check_entry(self.program, key, permit)?;
         if args.len() > 4 {
             return Err("AOT task launch supports at most 4 arguments".to_string());
         }
@@ -2372,10 +2398,17 @@ impl<'a> AotCompiler<'a> {
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
         }
+        if let Some(permit) = permit {
+            if args.len() != 3 || token.is_some() { return Err("invalid scoped handoff arguments".into()); }
+            ctx_args[4] = builder.ins().iconst(types::I64, permit.roles());
+        }
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
-        let thunk = self.task_thunk(key)?;
+        let thunk = if let Some(permit) = permit {
+            self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
+            self.task_entry_thunk(key, Some(permit))?
+        } else { self.task_thunk(key)? };
         let thunk_ref = self.module.declare_func_in_func(thunk, builder.func);
         let ptr = self.module.target_config().pointer_type();
         let entry = builder.ins().func_addr(ptr, thunk_ref);
@@ -2384,11 +2417,19 @@ impl<'a> AotCompiler<'a> {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
             TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
+            TaskLaunch::Handoff(_) => {
+                let marker = builder.ins().iconst(types::I64, typed_scope::PARENT);
+                (self.runtime.task_spawn_scoped, vec![entry, ctx, marker])
+            }
             TaskLaunch::Scoped => (self.runtime.task_spawn_scoped, vec![entry, ctx, token]),
             TaskLaunch::Fallible => (self.runtime.task_spawn_fallible, vec![entry, ctx, token]),
         };
-        self.call_runtime(builder, id, &spawn_args)
-            .ok_or_else(|| "AOT task spawn returned no handle".to_string())
+        let handle = self.call_runtime(builder, id, &spawn_args)
+            .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
+        if permit.is_some() {
+            self.require_handoff_value(builder, state, handle, "cannot start scoped parent")?;
+        }
+        Ok(handle)
     }
 
     fn emit_cancel_check(
@@ -3428,6 +3469,9 @@ impl<'a> AotCompiler<'a> {
             _ => return Err("expected a direct function call".into()),
         };
         let key = format!("m{module}::{name}");
+        if self.program.async_scope_parent(&key).is_some() {
+            return Err("checked scope parent requires Task.LaunchScoped".into());
+        }
         if self.program.is_async_driver(&key)
             && (!matches!(plan.target, CallTarget::Function { is_extern: false, .. })
                 || !self.program.is_async_driver_call(source.id, module, name))
@@ -3506,6 +3550,14 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(scope) = self.program.async_scope_for_launch(call_expr.id) {
+            let launch = typed_scope::Launch::checked(self.program, call_expr, plan)?;
+            let key = scope.parent_key().to_owned();
+            return self.emit_task_spawn(builder, state, &key, &args[1..], None, TaskLaunch::Handoff(launch));
+        }
+        if self.program.async_scope_for_start(call_expr.id).is_some() {
+            return Err("a scoped Unit start must be the certified Send operand".into());
+        }
         if let Some(start) = self.program.async_start(call_expr.id) {
             let CallTarget::Function { module, name, is_extern: false } = plan.target else {
                 return Err("typed start must reference a checked free function".into());
@@ -3514,7 +3566,7 @@ impl<'a> AotCompiler<'a> {
             if start.target != key || start.result != wang_core::ir::AsyncOutput::Unit {
                 return Err("typed child can only be started by its checked continuation".into());
             }
-            return self.emit_resume_target(builder, state, &key, args, true);
+            return self.emit_resume_target(builder, state, &key, args, true, false);
         }
         match plan.target {
             CallTarget::Function { .. } | CallTarget::Extension { .. } => {
@@ -3523,8 +3575,8 @@ impl<'a> AotCompiler<'a> {
             CallTarget::ReadWindow { module, reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
                 let key = format!("m{module}::{reader}");
-                if self.program.is_async_driver(&key) {
-                    return Err("a private async driver cannot be a read-window callback".into());
+                if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some() {
+                    return Err("a private async entry cannot be a read-window callback".into());
                 }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;
                 let operands = plan.operands().map(|e| self.expr(builder, state, e)).collect::<Result<Vec<_>, _>>()?;
@@ -3651,7 +3703,17 @@ impl<'a> AotCompiler<'a> {
                         let result = self.json_method(builder, state, name, receiver, args)?;
                         if name == "Get" { self.json_root(builder, result) } else { Ok(result) }
                     }
-                    Type::Channel(_) => self.channel_method(builder, state, name, receiver, args),
+                    Type::Channel(_) => {
+                        let handoff = self.program.async_scope_for_receive(call_expr.id);
+                        if handoff.is_some_and(|scope| name != "Receive" || !args.is_empty() || !scope.matches(self.program)) {
+                            return Err("invalid checked child handoff".into());
+                        }
+                        let value = self.channel_method(builder, state, name, receiver, args)?;
+                        if handoff.is_some() {
+                            self.require_handoff_value(builder, state, value, "scoped parent did not publish a child")?;
+                        }
+                        Ok(value)
+                    }
                     Type::Task => self.task_method(builder, state, name, receiver, args),
                     Type::Cancellation => self.token_method(builder, state, name, receiver, args),
                     Type::List(_) | Type::Array(_) | Type::ReadOnlyList(_) => {
