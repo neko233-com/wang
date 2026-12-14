@@ -643,7 +643,7 @@ impl<H: Host> Vm<H> {
                 let producer = project.functions.get(&child.target).ok_or_else(fail)?;
                 let argument = child.argument(body).ok_or_else(fail)?;
                 // PC0 owns the pure prefix and the sole evaluation of the
-                // launch operand. No prefix local crosses the suspension.
+                // launch operand. Stage only the proven live scalars.
                 for instruction in child.prefix(body).ok_or_else(fail)? {
                     self.check_cancelled(module, instruction.span)?;
                     if !matches!(self.exec_stmt(module, &mut scopes, instruction)?, Flow::Normal) {
@@ -652,10 +652,15 @@ impl<H: Host> Vm<H> {
                 }
                 self.check_cancelled(module, argument.span)?;
                 let Value::Int(n) = self.eval(module, &mut scopes, argument)? else { return Err(fail()); };
+                let argument = i32::try_from(n).map_err(|_| fail())?;
+                let snapshot = crate::scheduler::ChildSnapshot::capture(
+                    self.current_task.ok_or_else(fail)?, child, &scopes[0],
+                ).ok_or_else(fail)?;
                 return Ok(ResumeStep::ChildI32 {
                     module: producer.module,
                     name: producer.name.clone(),
-                    argument: i32::try_from(n).map_err(|_| fail())?,
+                    argument,
+                    snapshot,
                 });
             }
             let start = plan.deadline_start.as_ref().ok_or_else(fail)?;
@@ -702,6 +707,15 @@ impl<H: Host> Vm<H> {
             });
             if present != site.incoming_mask {
                 return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
+            }
+            if let Some(child) = &plan.child_start {
+                // Reprove the lexical layout and runtime tags before even
+                // inserting a saved value into the post-await scope.
+                if !crate::ir::TYPED_ASYNC_ENABLED || !child.matches(&project, worker, plan)
+                    || !crate::scheduler::ChildSnapshot::valid(child, spills)
+                {
+                    return Err(RuntimeError::new(module, worker.span, "invalid checked child snapshot"));
+                }
             }
             let iteration = if matches!(site.edge, crate::ir::ResumeEdge::Repeat { .. }) {
                 let control = plan.counted_loop.as_ref().ok_or_else(|| RuntimeError::new(module, worker.span, "missing checked loop"))?;
@@ -753,8 +767,7 @@ impl<H: Host> Vm<H> {
                 }
                 AwaitProjection::Unit(unit.operand)
             } else if let Some(child) = &plan.child_start {
-                if !crate::ir::TYPED_ASYNC_ENABLED || child.await_id != site.await_id
-                    || child.await_operand() != operand.id || !child.matches(&project, worker, plan)
+                if child.await_id != site.await_id || child.await_operand() != operand.id
                     || !matches!(&operand.kind, ExprKind::Ident(name) if name == &child.binding)
                 {
                     return Err(invalid());
