@@ -251,3 +251,106 @@ fn cold_unit_race_rechecks_the_captured_task_and_nominal_outcome() {
     assert!(error.contains("E_PAYLOAD_ENUM_PATTERN"), "{error}");
     assert_unit_capture(&original.program, "target");
 }
+
+#[test]
+fn cold_two_unit_waits_rebind_both_operands_and_only_spill_ordinary_values() {
+    use wang_core::ast::ExprKind;
+    use wang_core::ir::{executable_body, Inputs, ResumeEdge, ResumeSlot, Statement};
+    use wang_core::types::{IntTy, Type};
+
+    const PAIR: &str = include_str!("support/typed_unit_two_joins.wang.txt");
+    if !TYPED_ASYNC_ENABLED {
+        let bytes = image(&serde_json::json!({
+            "format": "wanglib/1", "abi": 3, "name": "probe", "version": "1",
+            "entry": "entry.wang", "files": [{"name": "entry.wang", "source": PAIR}]
+        }));
+        let error = open_bytes(&bytes).err().unwrap();
+        assert!(
+            error.starts_with(".wanglib ABI 3 is not supported"),
+            "{error}"
+        );
+        return;
+    }
+
+    let check = |project: &CheckedProject, second_name: &str| {
+        let key = format!("m{}::work", project.entry);
+        let worker = &project.functions[&key];
+        let body = executable_body(project, worker).unwrap().unwrap();
+        let plan = project.continuation(&key).unwrap();
+        assert!(plan
+            .unit_await
+            .as_ref()
+            .unwrap()
+            .matches(project, worker, plan));
+        assert_eq!(
+            plan.slots,
+            [
+                ResumeSlot::Task,
+                ResumeSlot::Task,
+                ResumeSlot::Channel,
+                ResumeSlot::RetainedArc
+            ]
+        );
+        let [first, second] = plan.sites.as_slice() else {
+            panic!("expected two waits")
+        };
+        assert_eq!(first.edge, ResumeEdge::Jump(second.pc));
+        assert_eq!(second.edge, ResumeEdge::Stop);
+        assert_eq!((plan.packed_targets(), plan.packed_edges()), (0x30004, 2));
+        assert_ne!(first.await_id, second.await_id);
+        for (slot, site, name) in [(0, first, "first"), (1, second, second_name)] {
+            assert_eq!(site.pc.number(), slot + 1);
+            assert_eq!(site.task_slot, slot);
+            let unit = plan.unit_site(site.pc).unwrap();
+            let Statement::Bind { init, .. } = &site.instructions(body).unwrap()[0].op else {
+                panic!("missing wait binding")
+            };
+            assert_eq!(unit.await_id, init.id);
+            assert_eq!(site.await_id, init.id);
+            assert_eq!(unit.binding, name);
+            assert_eq!(worker.params[slot].0, name);
+            let Res::Compute { op } = project.resolutions[init.id as usize] else {
+                panic!("missing checked await")
+            };
+            let Inputs::AwaitUnit(task) = op.bind(init).unwrap() else {
+                panic!("expected a captured Unit wait")
+            };
+            assert_eq!(unit.operand, task.id);
+            assert!(matches!(&task.kind, ExprKind::Ident(id) if id == name));
+        }
+        // The projected bool, owned clone and scalar survive; neither nominal outcome does.
+        assert_eq!((first.incoming_mask, first.outgoing_mask), (0, 7));
+        assert_eq!((second.incoming_mask, second.new_spill_mask), (7, 0));
+        let spills: Vec<_> = plan
+            .spills
+            .iter()
+            .map(|s| (s.binding.as_str(), &s.ty))
+            .collect();
+        assert_eq!(
+            spills,
+            [
+                ("first_ok", &Type::Bool),
+                ("retained", &worker.params[3].1),
+                ("saved", &Type::Int(IntTy::I64)),
+            ]
+        );
+    };
+
+    let bytes = encode_for(&build(PAIR), "server").unwrap();
+    let original = open_bytes(&bytes).unwrap();
+    check(&original.program, "second");
+    let mut header: LibHeader = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
+    assert_eq!(header.files.len(), 1);
+    // Perturb both expression positions, then change only the second formal.
+    header.files[0].source = format!("fn extra() -> int {{ return 5; }}\n{PAIR}")
+        .replacen("second: Task", "other: Task", 1)
+        .replacen("await second;", "await other;", 1);
+    check(&open_bytes(&image(&header)).unwrap().program, "other");
+
+    // The same runtime handle may occupy both slots, but the source must select
+    // its own promised slot at PC2. An old checked plan cannot authorize this edit.
+    header.files[0].source = PAIR.replacen("await second;", "await first;", 1);
+    let error = open_bytes(&image(&header)).err().unwrap();
+    assert!(error.contains("E_ASYNC_UNPROVEN"), "{error}");
+    check(&original.program, "second");
+}
