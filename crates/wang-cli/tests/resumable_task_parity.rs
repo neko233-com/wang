@@ -140,6 +140,54 @@ fn independently_selected_branch_groups_share_an_eight_pc_graph() {
 }
 
 #[test]
+fn checked_nested_arms_restore_and_retire_lexical_slots() {
+    verify_case(
+        include_str!("support/resumable_task_nested_graph.wang"),
+        b"10\n20\n1105\n5\n105\n5\n10\n20\n2107\n7\n107\n7\n10\n14\n11\n10\n20\n10\n20\nnested lexical graph clean\n",
+        b"wang: task panic: nested condition fault\nwang: task panic: nested arm fault\n",
+    );
+}
+
+#[test]
+fn checked_nested_graph_fails_closed_for_owned_spill_and_missing_lexical_join() {
+    let dir = Scratch::new();
+    for (body, reason) in [
+        (
+            "if a { let b = await t.Join(); let retained = owner.Clone(); if b { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); Io.Println(retained.Get()); } else { let b = await t.Join(); } let e = await t.Join();",
+            "only scalars may cross a suspension from a lexical arm",
+        ),
+        (
+            "if a { let b = await t.Join(); if b { let c = await t.Join(); } else { let c = await t.Join(); } } else { let b = await t.Join(); } let e = await t.Join();",
+            "immediately following await in its lexical arm",
+        ),
+        (
+            "if a { let b = await t.Join(); if b { let c = await t.Join(); if c { let g = await t.Join(); } else { let g = await t.Join(); } let h = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
+            "at most two nested lexical suspension levels",
+        ),
+        (
+            "if a { let b = await t.Join(); if b && await t.Join() { let c = await t.Join(); } else { let c = await t.Join(); } let d = await t.Join(); } else { let b = await t.Join(); } let e = await t.Join();",
+            "await is outside",
+        ),
+    ] {
+        fs::write(
+            dir.0.join("entry.wang"),
+            format!(r#"
+                async fn worker(t: Task, owner: Arc<int>) {{ let a = await t.Join(); {body} }}
+                fn empty() {{}}
+                fn main() {{ let t = Task.Launch(empty); let owner = Arc.New(4); Task.LaunchResumable(worker, t, owner); }}
+            "#),
+        ).unwrap();
+        let rejected = wang(&dir.0, &["check", "entry.wang", "--json"]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        assert!(doc["diagnostics"].as_array().unwrap().iter().any(|diag| {
+            diag["code"] == "E_TASK_RESUME_UNPROVEN"
+                && diag["message"].as_str().is_some_and(|m| m.contains(reason))
+        }), "{reason}: {doc}");
+    }
+}
+
+#[test]
 fn unsafe_conditional_continuation_shapes_fail_during_check() {
     let dir = Scratch::new();
     for (body, reason) in [
@@ -161,7 +209,7 @@ fn unsafe_conditional_continuation_shapes_fail_during_check() {
         ),
         (
             "if a { let b = await t.Join(); if b { let c = await t.Join(); } } else { let b = await t.Join(); } let d = await t.Join();",
-            "after the arm await only straight-line",
+            "requires an explicit else arm",
         ),
         (
             "if a { let b = await t.Join(); } else { let b = await t.Join(); } let c = await t.Join(); if c { let b = await t.Join(); } else { let b = await t.Join(); } let d = await t.Join(); let e = await t.Join(); let f = await t.Join();",

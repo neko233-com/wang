@@ -1,0 +1,7 @@
+## Checked lexical paths
+
+Resume stages use the same Select and Jump edges at every level. Each recursively lowered lexical arm begins with a checked join and can contain a checked if/else followed immediately by its convergence await in that same region. The first outer binding and private eight-PC limit are unchanged. A checked branch instruction's local ordinal plus choice extends its parent's path; the same path selects its checked Body when restoring instructions or evaluating the condition.
+
+The forward proof annotates each slot with its declaring region. Backends restore slots at their original lexical depth. An outgoing edge may preserve a slot if its declaring region encloses the target region. Other initialized slots must be scalar before their mask bits are retired. All incoming masks at each convergence, and both outgoing masks at each select, must agree. VM clears retired scalar options; native invalidates their bits in the existing private mask. Neither reads a retired value, nor moves or releases a borrowed frame Arc. A successful condition commits new state only after evaluation; abort uses the existing cleanup. Arc locals created and consumed within a step use the existing lexical cleanup; an attempted owned spill in an arm is rejected.
+
+No change to the scheduler, parent propagation, runtime C, or ready/cancel claims. Targets and limits remain checked before admission.

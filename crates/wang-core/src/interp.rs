@@ -376,14 +376,12 @@ impl<H: Host> Vm<H> {
             if present != site.incoming_mask {
                 return Err(RuntimeError::new(module, worker.span, "invalid initialized resume slots"));
             }
+            scopes.resize_with(site.region.depth() + 1, HashMap::new);
             for (i, (spill, value)) in plan.spills.iter().zip(spills.iter()).enumerate() {
                 if present & (1 << i) != 0 {
-                    local.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
+                    let scope = &mut scopes[spill.region.depth()];
+                    scope.insert(spill.binding.clone(), value.clone().expect("checked spill mask").into_value());
                 }
-            }
-            let arm = site.region != crate::ir::ResumeRegion::Outer;
-            if arm {
-                scopes.push(HashMap::new());
             }
             self.ready_await = Some((site.await_id, result));
             let instructions = site.instructions(body)
@@ -394,14 +392,11 @@ impl<H: Host> Vm<H> {
                     return Ok(None);
                 }
             }
-            if arm {
-                scopes.pop(); // no lexical arm local is transferred to convergence
-            }
             let next = match site.edge {
                 crate::ir::ResumeEdge::Stop => return Ok(None),
                 crate::ir::ResumeEdge::Jump(next) => next,
                 crate::ir::ResumeEdge::Select { branch, on_true, on_false } => {
-                    let condition = crate::ir::ResumeEdge::condition(body, branch)
+                    let condition = site.condition(body, branch)
                         .ok_or_else(|| RuntimeError::new(module, worker.span, "missing checked resume condition"))?;
                     self.check_cancelled(module, condition.span)?;
                     let value = self.eval(module, &mut scopes, condition)?;
@@ -410,8 +405,12 @@ impl<H: Host> Vm<H> {
             };
             for (i, (slot, spill)) in spills.iter_mut().zip(&plan.spills).enumerate() {
                 if site.new_spill_mask & (1 << i) != 0 {
-                    *slot = Some(SendValue::from_value(&scopes[0][&spill.binding])
+                    *slot = Some(SendValue::from_value(&scopes[spill.region.depth()][&spill.binding])
                         .map_err(|reason| RuntimeError::new(module, worker.span, reason))?);
+                } else if site.outgoing_mask & (1 << i) == 0 {
+                    // The plan can retire only scalar slots here; owned slots
+                    // still belong to its existing terminal cleanup.
+                    *slot = None;
                 }
             }
             Ok(Some(next))

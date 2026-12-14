@@ -1,0 +1,5 @@
+# Windows verification
+
+Unmodified 8bf416d refused the same nested fixture during ordinary check. VM, default Win64 PE and one explicit Hosted smoke now execute all three selected paths with exact numeric/trace lines and exact injected condition/arm failures. The structured fixture returns root Arc strong counts to baseline. The affected CLI checks also reaffirm the prior independent branch-group behavior and reject owned lexical spills, missing immediate inner convergence, a third level and an await in the condition.
+
+The nested worker probe gates entry, outer arm, inner arm and same-region convergence. Actual VM thread counts stayed 28/28/28/28; default PE showed 5/4/3/2 with no thread ID outside the baseline. One-worker inherited cancellation passed both with the inner frame dormant and after its step before convergence; the same single ticket drained and Arc ownership returned to baseline. No additional full regression or non-Windows gate was claimed. The normalized Windows runtime object remained byte-identical.

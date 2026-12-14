@@ -636,7 +636,14 @@ mod resume_tests {
         }
     }
 
-    fn check_branch(take_true: bool, point: &str, second_fork: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BranchTest {
+        Single,
+        Sequence,
+        Nested,
+    }
+
+    fn check_branch(take_true: bool, point: &str, shape: BranchTest) {
         let scheduler = Scheduler::new(1, Arc::default());
         let source = r#"
                 fn must(value: bool) { if !value { Panic("invalid branch delivery"); } }
@@ -663,7 +670,7 @@ mod resume_tests {
                 }
                 fn main() {}
         "#;
-        let source = if second_fork {
+        let source = if shape == BranchTest::Sequence {
             source.replace(
                 "let final_result =",
                 r#"
@@ -680,6 +687,24 @@ mod resume_tests {
                 }
                 let final_result =
             "#,
+            )
+        } else if shape == BranchTest::Nested {
+            source.replace(
+                "let left_ready = await left.Join();",
+                r#"
+                    let left_ready = await left.Join();
+                    let across_inner = 23;
+                    if left_ready {
+                        let inner = await right.Join();
+                        let nested_owned = held.Clone();
+                        must(inner && across_inner == 23 && nested_owned.Get() == 11);
+                    } else {
+                        let inner = await first.Join();
+                        Panic("wrong nested arm");
+                    }
+                    let nested_join = await first.Join();
+                    must(nested_join && across_inner == 23);
+                "#,
             )
         } else {
             source.into()
@@ -720,7 +745,11 @@ mod resume_tests {
         let (arrive_send, arrive) = mpsc::channel();
         let (release, released) = mpsc::channel();
         if point == "after-arm" {
-            let pc = if second_fork { other + 4 } else { selected + 1 };
+            let pc = match shape {
+                BranchTest::Single => selected + 1,
+                BranchTest::Sequence => other + 4,
+                BranchTest::Nested => 3,
+            };
             frame.after_step = Some((pc, arrive_send, released));
         }
         register_resume(first, waiting, frame);
@@ -738,7 +767,7 @@ mod resume_tests {
         assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
         assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
         assert_eq!(Arc::strong_count(&owner), 3);
-        let (current, owned) = if second_fork {
+        let (current, owned) = if shape != BranchTest::Single {
             task_finish(ids[selected]);
             // First witness follows the completed arm. The next witness also
             // follows the already-ready convergence and its new subscription.
@@ -752,8 +781,9 @@ mod resume_tests {
             assert_eq!(probe_scope(parent), (1, true, false));
             assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
             assert_eq!(scheduler.state.pending.load(Ordering::SeqCst), 1);
-            assert_eq!(Arc::strong_count(&owner), 4);
-            (other, 4)
+            let owned = if shape == BranchTest::Sequence { 4 } else { 3 };
+            assert_eq!(Arc::strong_count(&owner), owned);
+            (other, owned)
         } else {
             (selected, 3)
         };
@@ -791,7 +821,7 @@ mod resume_tests {
         if point == "dormant" {
             task_finish(ids[current]);
         }
-        if !second_fork {
+        if shape == BranchTest::Single {
             task_finish(ids[other]);
         }
     }
@@ -800,9 +830,16 @@ mod resume_tests {
     fn single_worker_conditionally_rearms_without_leaking_arm_locals_or_scope() {
         for take_true in [true, false] {
             for point in ["dormant", "after-arm", "complete"] {
-                check_branch(take_true, point, false);
-                check_branch(take_true, point, true);
+                check_branch(take_true, point, BranchTest::Single);
+                check_branch(take_true, point, BranchTest::Sequence);
             }
+        }
+    }
+
+    #[test]
+    fn nested_inner_arm_is_cancellable_with_one_worker_and_one_ticket() {
+        for point in ["dormant", "after-arm", "complete"] {
+            check_branch(true, point, BranchTest::Nested);
         }
     }
 

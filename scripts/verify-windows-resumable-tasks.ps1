@@ -56,7 +56,7 @@ $previous = $env:WANG_AOT_CC
 try {
     foreach ($mode in 'VM', 'PE', 'Hosted') {
         $env:WANG_AOT_CC = if ($mode -eq 'Hosted') { '1' } else { $null }
-        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers') {
+        foreach ($spec in 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers', 'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers', 'branch_scope_race', 'graph', 'graph_workers', 'nested_graph', 'nested_workers') {
             $stem = "resumable_task_$spec"
             $source = "$fixtures/$stem.wang"
             $app = $exe
@@ -186,11 +186,13 @@ try {
                 } finally { Stop-Child $proc }
                 continue
             }
-            if ($spec -in 'branch_workers', 'graph_workers') {
+            if ($spec -in 'branch_workers', 'graph_workers', 'nested_workers') {
                 $graph = $spec -eq 'graph_workers'
-                foreach ($arm in 'true', 'false') {
+                $nested = $spec -eq 'nested_workers'
+                $orders = if ($nested) { 'true' } else { 'true', 'false' }
+                foreach ($arm in $orders) {
                     $state = [IO.Directory]::CreateDirectory("$work/$mode-$spec-$arm").FullName
-                    $prefix = if ($graph) { 'graph' } else { 'branch' }
+                    $prefix = if ($graph) { 'graph' } elseif ($nested) { 'nested' } else { 'branch' }
                     $falseFlag = if ($graph) { 'graph-right-first' } else { 'branch-take-false' }
                     if ($arm -eq 'false') { [IO.File]::WriteAllText("$state/$falseFlag", '') }
                     $proc = Launch $app $arguments $state
@@ -205,6 +207,9 @@ try {
                             $secondArm = if ($arm -eq 'true') { 'right' } else { 'left' }
                             $markers = 'first choice committed', 'second choice committed', "second $secondArm completed"
                             $gates = 'chosen', 'other', 'final'
+                        } elseif ($nested) {
+                            $markers = 'outer condition committed', 'inner condition committed', 'inner arm completed'
+                            $gates = 'outer', 'inner', 'merge'
                         } else {
                             $markers = 'choice committed', "$arm arm completed"
                             $gates = 'selected', 'final'
@@ -227,7 +232,7 @@ try {
                             [IO.File]::WriteAllText("$state/$prefix-release-$($gates[$epoch - 1])", '')
                         }
                         $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
-                        $terminal = if ($graph) { 'graph converged' } else { 'branch convergence completed' }
+                        $terminal = if ($graph) { 'graph converged' } elseif ($nested) { 'nested converged' } else { 'branch convergence completed' }
                         if ($got.Out -cne ($terminal + $lf) -or $got.Err.Length -ne 0) {
                             throw "$mode $spec $arm output after convergence: $($got.Out) / $($got.Err)"
                         }
@@ -240,6 +245,7 @@ try {
                 'scope' { @{ Out = "parent drained child`nparent woke dormant child`ntoken woke dormant child`nfailure propagated without cancelling sibling`nancestor join delivered false`nmain-return before scope`nscope drained nested frame`n"; Err = "wang: task panic: nested-resumable-fault`n" } }
                 'branch' { @{ Out = "choice evaluated once`ntrue arm`nconverged once`nchoice evaluated once`nfalse arm`nconverged once`nchoice evaluated once`nchoice evaluated once`nbranch ownership clean`n"; Err = "wang: task panic: arm fault`nwang: task panic: condition fault`n" } }
                 'graph' { @{ Out = "10`n11`n20`n22`n82`n10`n12`n20`n21`n128`n10`n11`n20`nmulti-branch graph clean`n"; Err = "wang: task panic: second predicate fault`n" } }
+                'nested_graph' { @{ Out = "10`n20`n1105`n5`n105`n5`n10`n20`n2107`n7`n107`n7`n10`n14`n11`n10`n20`n10`n20`nnested lexical graph clean`n"; Err = "wang: task panic: nested condition fault`nwang: task panic: nested arm fault`n" } }
                 'branch_scope_race' { @{ Out = "100 conditional scope races`n"; Err = '' } }
                 'scope_race' { @{ Out = "100 scoped cancellation races`n"; Err = '' } }
                 'chain' { @{ Out = "three resumed once`nall spill epochs clean`n"; Err = ("wang: task panic: division by zero`n" * 2) } }

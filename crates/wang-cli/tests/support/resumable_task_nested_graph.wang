@@ -1,0 +1,110 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn decide(value: bool, marker: int, payload: int) -> bool {
+    Io.Println(marker);
+    if marker == 20 && payload == -5 { Panic("nested condition fault"); }
+    return value;
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid nested continuation"); }
+}
+
+fn use_inner(value: int) {
+    if value == -7 { Panic("nested arm fault"); }
+}
+
+async fn nested(first: Task, middle: Task, other: Task, owner: Arc<int>) {
+    let a = await first.Join();
+    let held = owner.Clone();
+    let value = held.Get();
+    if decide(a, 10, value) {
+        let b = await middle.Join();
+        let value = 100 + value;
+        let scale = 1.5;
+        if decide(b, 20, held.Get()) {
+            let yes = await other.Await();
+            let ephemeral = held.Clone();
+            let value = 1000 + value;
+            must(yes && scale > 1.0);
+            use_inner(ephemeral.Get());
+            Io.Println(value);
+            Io.Println(ephemeral.Get());
+        } else {
+            let no = await Task.Join(first);
+            let ephemeral = held.Clone();
+            must(no && scale < 2.0);
+            Io.Println(value + 2000);
+            Io.Println(ephemeral.Get());
+        }
+        let converged = await other.Join();
+        let scoped = held.Clone();
+        must(converged && scale > 1.0 && value == 100 + scoped.Get());
+        Io.Println(value);
+    } else {
+        let fallback = await other.Join();
+        let scoped = held.Clone();
+        must(fallback);
+        Io.Println(scoped.Get() + 3);
+    }
+    let joined = await first.Join();
+    let final = await first.Join();
+    must(joined == a && final == joined && value == held.Get());
+    Io.Println(value);
+}
+
+fn drive(outer: bool, inner: bool, value: int) {
+    let owner = Arc.New(value);
+    let baseline = owner.StrongCount();
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let worker = Task.LaunchResumable(nested, a, b, c, owner);
+    if outer {
+        ga.Send(1);
+        if inner {
+            gb.Send(1);
+        } else {
+            Assert(b.Cancel());
+            Assert(!b.Join());
+        }
+    } else {
+        Assert(a.Cancel());
+        Assert(!a.Join());
+    }
+    gc.Send(1);
+    if value > 0 {
+        Assert(worker.Join());
+    } else {
+        Assert(!worker.Join());
+        Assert(worker.IsFailed());
+        Assert(!worker.IsCancelled());
+    }
+    AssertEq(owner.StrongCount(), baseline);
+    if !outer {
+        Assert(!b.IsDone());
+        gb.Send(1);
+    }
+    if outer { Assert(a.Join()); }
+    if inner || !outer { Assert(b.Join()); }
+    Assert(c.Join());
+}
+
+fn main() {
+    drive(true, true, 5);
+    drive(true, false, 7);
+    drive(false, true, 11);
+    drive(true, true, -5);
+    drive(true, true, -7);
+    Io.Println("nested lexical graph clean");
+}

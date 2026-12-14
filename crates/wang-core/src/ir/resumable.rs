@@ -1,5 +1,8 @@
 //! Checked shape of the bounded Task-join machine. Not a persisted frame ABI.
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use crate::{
     ast::{Expr, ExprId, ExprKind, Stmt},
@@ -36,10 +39,67 @@ impl ResumePc {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResumeRegion {
-    Outer,
-    Arm { branch: usize, truth: bool },
+const MAX_RESUME_DEPTH: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ResumeArm {
+    branch: usize,
+    truth: bool,
+}
+
+/// A lexical path through checked branches, relative to the function body.
+/// It is independent of the PC's order in the continuation graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ResumeRegion([Option<ResumeArm>; MAX_RESUME_DEPTH]);
+
+impl ResumeRegion {
+    pub const ROOT: Self = Self([None; MAX_RESUME_DEPTH]);
+
+    pub fn depth(self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
+    fn arm(self, branch: usize, truth: bool) -> Result<Self, String> {
+        let mut path = self.0;
+        *path
+            .get_mut(self.depth())
+            .ok_or("at most two nested lexical suspension levels are allowed")? =
+            Some(ResumeArm { branch, truth });
+        Ok(Self(path))
+    }
+
+    fn contains(self, region: Self) -> bool {
+        let depth = self.depth();
+        self.0[..depth] == region.0[..depth]
+    }
+
+    fn source(self, outer: &crate::ast::Block) -> Option<&crate::ast::Block> {
+        self.0.into_iter().flatten().try_fold(outer, |body, arm| {
+            let Stmt::If {
+                then_block,
+                else_block: Some(else_block),
+                ..
+            } = body.stmts.get(arm.branch)?
+            else {
+                return None;
+            };
+            Some(if arm.truth { then_block } else { else_block })
+        })
+    }
+
+    fn lowered(self, outer: &Body) -> Option<&Body> {
+        self.0.into_iter().flatten().try_fold(outer, |body, arm| {
+            let Statement::Branch {
+                if_true,
+                if_false: Some(if_false),
+                ..
+            } = &body.instructions.get(arm.branch)?.op
+            else {
+                return None;
+            };
+            Some(if arm.truth { if_true } else { if_false })
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,10 +129,31 @@ impl ResumeEdge {
         .into_iter()
         .flatten()
     }
+}
 
-    /// The branch expression is looked up by the same checked instruction
-    /// coordinate used to enter the lexical arm, not re-lowered by a backend.
-    pub fn condition(body: &Body, branch: usize) -> Option<&Expr> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResumeSite {
+    pub pc: ResumePc,
+    pub await_id: ExprId,
+    pub task_slot: usize,
+    pub edge: ResumeEdge,
+    pub incoming_mask: i64,
+    pub new_spill_mask: i64,
+    pub outgoing_mask: i64,
+    pub region: ResumeRegion,
+    range: Range<usize>,
+}
+
+impl ResumeSite {
+    pub fn instructions<'a>(&self, outer: &'a Body) -> Option<&'a [Instruction]> {
+        self.region
+            .lowered(outer)?
+            .instructions
+            .get(self.range.clone())
+    }
+
+    pub fn condition<'a>(&self, outer: &'a Body, branch: usize) -> Option<&'a Expr> {
+        let body = self.region.lowered(outer)?;
         match &body.instructions.get(branch)?.op {
             Statement::Branch {
                 condition,
@@ -85,45 +166,10 @@ impl ResumeEdge {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResumeSite {
-    pub pc: ResumePc,
-    pub await_id: ExprId,
-    pub task_slot: usize,
-    pub edge: ResumeEdge,
-    pub incoming_mask: i64,
-    pub new_spill_mask: i64,
-    pub region: ResumeRegion,
-    range: Range<usize>,
-}
-
-impl ResumeSite {
-    pub fn instructions<'a>(&self, outer: &'a Body) -> Option<&'a [Instruction]> {
-        let body = match self.region {
-            ResumeRegion::Outer => outer,
-            ResumeRegion::Arm { branch, truth } => {
-                let Statement::Branch {
-                    if_true,
-                    if_false: Some(if_false),
-                    ..
-                } = &outer.instructions.get(branch)?.op
-                else {
-                    return None;
-                };
-                if truth {
-                    if_true
-                } else {
-                    if_false
-                }
-            }
-        };
-        body.instructions.get(self.range.clone())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spill {
     pub binding: String,
     pub ty: Type,
+    pub region: ResumeRegion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,129 +233,92 @@ impl ContinuationPlan {
         if slot_types.len() > RESUME_SLOTS {
             return Err("resumable capture exceeds fixed slots".into());
         }
-        let first = body
-            .stmts
-            .first()
-            .and_then(Self::await_binding)
-            .ok_or("first binding must be a checked Task join await")?;
         let mut sites = Vec::new();
-        let mut outer = Self::push_site(
-            project,
-            worker,
-            &mut sites,
-            first,
-            ResumeRegion::Outer,
-            0..1,
-        )?;
-        let mut i = 1;
-        while let Some(statement) = body.stmts.get(i) {
-            if let Some(init) = Self::await_binding(statement) {
-                let next = Self::push_site(
-                    project,
-                    worker,
-                    &mut sites,
-                    init,
-                    ResumeRegion::Outer,
-                    i..i + 1,
-                )?;
-                let source = &mut sites[outer.number() - 1];
-                source.range.end = i;
-                source.edge = ResumeEdge::Jump(next);
-                outer = next;
-            } else if let Stmt::If {
-                then_block,
-                else_block,
-                ..
-            } = statement
-            {
-                let has_await = |arm: &crate::ast::Block| {
-                    arm.stmts.iter().any(|s| Self::await_binding(s).is_some())
-                };
-                if has_await(then_block) || else_block.as_ref().is_some_and(has_await) {
-                    let else_block = else_block.as_ref().ok_or(
-                        "await is outside the supported continuation: a suspending if requires an explicit else arm",
-                    )?;
-                    let join = body.stmts.get(i + 1).and_then(Self::await_binding).ok_or(
-                        "suspending if/else must converge at the immediately following top-level await",
-                    )?;
-                    let on_true = Self::push_arm(project, worker, &mut sites, then_block, i, true)?;
-                    let on_false =
-                        Self::push_arm(project, worker, &mut sites, else_block, i, false)?;
-                    let merge = Self::push_site(
-                        project,
-                        worker,
-                        &mut sites,
-                        join,
-                        ResumeRegion::Outer,
-                        i + 1..i + 2,
-                    )?;
-                    let source = &mut sites[outer.number() - 1];
-                    source.range.end = i;
-                    source.edge = ResumeEdge::Select {
-                        branch: i,
-                        on_true,
-                        on_false,
-                    };
-                    for arm in [on_true, on_false] {
-                        sites[arm.number() - 1].edge = ResumeEdge::Jump(merge);
-                    }
-                    // The join is both this fork's convergence and the new
-                    // outer cursor. No ordinal offsets infer control flow.
-                    outer = merge;
-                    i += 1;
-                }
-            }
-            i += 1;
-        }
-        sites[outer.number() - 1].range.end = body.stmts.len();
+        Self::build_region(project, worker, &mut sites, body, ResumeRegion::ROOT)?;
+
+        let regions = sites.iter().map(|site| site.region).collect::<Vec<_>>();
         let mut spills = Vec::new();
-        let mut names = worker
-            .params
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<BTreeSet<_>>();
+        let mut names = BTreeMap::from([(
+            ResumeRegion::ROOT,
+            worker
+                .params
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<BTreeSet<_>>(),
+        )]);
         let multiple = sites.len() > 1;
         let mut masks = vec![None; sites.len()];
         masks[0] = Some(0);
         for site in &mut sites {
             let incoming =
                 masks[site.pc.number() - 1].ok_or("resume PC has no checked predecessor")?;
+            let statements = &site
+                .region
+                .source(body)
+                .ok_or("missing checked lexical region")?
+                .stmts;
+            if multiple {
+                Self::inferred_await(&statements[site.range.start])?;
+            }
             let mut written = 0;
-            if site.region == ResumeRegion::Outer {
-                if multiple {
-                    Self::inferred_await(&body.stmts[site.range.start])?;
-                }
-                if site.edge != ResumeEdge::Stop {
-                    for statement in &body.stmts[site.range.clone()] {
-                        let Some(spill) = Self::spill(project, worker, &mut names, statement)?
-                        else {
-                            continue;
-                        };
-                        if spills.len() == RESUME_SPILLS {
-                            return Err("resumable continuation exceeds twelve spill slots".into());
-                        }
-                        written |= 1 << spills.len();
-                        spills.push(spill);
+            // A last step leaving an arm can use owned locals in this step,
+            // but does not commit any of them into the enclosing region.
+            if site.edge != ResumeEdge::Stop
+                && site
+                    .edge
+                    .targets()
+                    .all(|pc| site.region.contains(regions[pc.number() - 1]))
+            {
+                let local_names = names.entry(site.region).or_default();
+                for statement in &statements[site.range.clone()] {
+                    let Some(spill) =
+                        Self::spill(project, worker, local_names, statement, site.region)?
+                    else {
+                        continue;
+                    };
+                    if spills.len() == RESUME_SPILLS {
+                        return Err("resumable continuation exceeds twelve spill slots".into());
                     }
+                    written |= 1 << spills.len();
+                    spills.push(spill);
                 }
             }
             site.incoming_mask = incoming;
             site.new_spill_mask = written;
-            // A lexical arm owns its locals only in its current step. Checked
-            // predecessors at every merge must agree on all surviving slots.
-            let outgoing = incoming | written;
+            let initialized = incoming | written;
+            let mut shared_outgoing = None;
             for next in site.edge.targets() {
                 if next <= site.pc {
                     return Err("continuation edges must be forward and acyclic".into());
                 }
-                let mask = masks
-                    .get_mut(next.number() - 1)
+                let target = regions
+                    .get(next.number() - 1)
                     .ok_or("invalid checked resume index")?;
+                let mut outgoing = initialized;
+                for (i, spill) in spills.iter().enumerate() {
+                    if initialized & (1 << i) != 0 && !spill.region.contains(*target) {
+                        if !scalar(&spill.ty) {
+                            return Err(
+                                "cannot retire an owned lexical spill on a continuation edge"
+                                    .into(),
+                            );
+                        }
+                        outgoing &= !(1 << i);
+                    }
+                }
+                if shared_outgoing.is_some_and(|old| old != outgoing) {
+                    return Err(
+                        "conditional continuation edges must agree on surviving slots".into(),
+                    );
+                }
+                shared_outgoing = Some(outgoing);
+                let mask = &mut masks[next.number() - 1];
                 if mask.is_some_and(|old| old != outgoing) {
                     return Err("incompatible spill masks at continuation convergence".into());
                 }
                 *mask = Some(outgoing);
             }
+            site.outgoing_mask = shared_outgoing.unwrap_or(incoming);
         }
         Ok(Self {
             sites,
@@ -340,23 +349,89 @@ impl ContinuationPlan {
         }
     }
 
-    fn push_arm(
+    fn build_region(
         project: &CheckedProject,
         worker: &FnDef,
         sites: &mut Vec<ResumeSite>,
-        arm: &crate::ast::Block,
-        branch: usize,
-        truth: bool,
-    ) -> Result<ResumePc, String> {
-        let first = arm
+        body: &crate::ast::Block,
+        region: ResumeRegion,
+    ) -> Result<(ResumePc, ResumePc), String> {
+        let root = region == ResumeRegion::ROOT;
+        let first = body
             .stmts
             .first()
             .and_then(Self::await_binding)
-            .ok_or("each suspending arm must start with a checked Task join await")?;
-        Self::inferred_await(&arm.stmts[0])?;
-        for statement in &arm.stmts[1..] {
-            if Self::await_binding(statement).is_some()
-                || !matches!(
+            .ok_or(if root {
+                "first binding must be a checked Task join await"
+            } else {
+                "each suspending arm must start with a checked Task join await"
+            })?;
+        let entry = Self::push_site(project, worker, sites, first, region, 0..1)?;
+        let mut cursor = entry;
+        let mut i = 1;
+        while let Some(statement) = body.stmts.get(i) {
+            if let Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } = statement
+            {
+                let has_await = |arm: &crate::ast::Block| {
+                    arm.stmts
+                        .iter()
+                        .any(|stmt| Self::await_binding(stmt).is_some())
+                };
+                if has_await(then_block) || else_block.as_ref().is_some_and(has_await) {
+                    let else_block = else_block.as_ref().ok_or(
+                        "await is outside the supported continuation: a suspending if requires an explicit else arm",
+                    )?;
+                    let join = body.stmts.get(i + 1).and_then(Self::await_binding).ok_or(if root {
+                        "suspending if/else must converge at the immediately following top-level await"
+                    } else {
+                        "nested suspending if/else must converge at the immediately following await in its lexical arm"
+                    })?;
+                    let (on_true, true_exit) = Self::build_region(
+                        project,
+                        worker,
+                        sites,
+                        then_block,
+                        region.arm(i, true)?,
+                    )?;
+                    let (on_false, false_exit) = Self::build_region(
+                        project,
+                        worker,
+                        sites,
+                        else_block,
+                        region.arm(i, false)?,
+                    )?;
+                    let merge =
+                        Self::push_site(project, worker, sites, join, region, i + 1..i + 2)?;
+                    let source = &mut sites[cursor.number() - 1];
+                    source.range.end = i;
+                    source.edge = ResumeEdge::Select {
+                        branch: i,
+                        on_true,
+                        on_false,
+                    };
+                    for arm in [true_exit, false_exit] {
+                        sites[arm.number() - 1].edge = ResumeEdge::Jump(merge);
+                    }
+                    cursor = merge;
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(init) = Self::await_binding(statement) {
+                if !root {
+                    return Err("after the arm await only straight-line immutable bindings and checked expressions are allowed outside a nested convergence".into());
+                }
+                let next = Self::push_site(project, worker, sites, init, region, i..i + 1)?;
+                let source = &mut sites[cursor.number() - 1];
+                source.range.end = i;
+                source.edge = ResumeEdge::Jump(next);
+                cursor = next;
+            } else if !root
+                && !matches!(
                     statement,
                     Stmt::Expr(_)
                         | Stmt::Let {
@@ -366,17 +441,12 @@ impl ContinuationPlan {
                         }
                 )
             {
-                return Err("after the arm await only straight-line immutable bindings and checked expressions are allowed".into());
+                return Err("after the arm await only straight-line immutable bindings and checked expressions are allowed outside a nested convergence".into());
             }
+            i += 1;
         }
-        Self::push_site(
-            project,
-            worker,
-            sites,
-            first,
-            ResumeRegion::Arm { branch, truth },
-            0..arm.stmts.len(),
-        )
+        sites[cursor.number() - 1].range.end = body.stmts.len();
+        Ok((entry, cursor))
     }
 
     fn push_site(
@@ -399,6 +469,7 @@ impl ContinuationPlan {
             edge: ResumeEdge::Stop,
             incoming_mask: 0,
             new_spill_mask: 0,
+            outgoing_mask: 0,
         });
         Ok(pc)
     }
@@ -408,6 +479,7 @@ impl ContinuationPlan {
         worker: &FnDef,
         names: &mut BTreeSet<&'a str>,
         statement: &'a Stmt,
+        region: ResumeRegion,
     ) -> Result<Option<Spill>, String> {
         let (name, init) = match statement {
             Stmt::Expr(_) => return Ok(None), // closed effects are checked in scoped_failure
@@ -419,6 +491,9 @@ impl ContinuationPlan {
             return Err("await or middle binding shadows a capture or local".into());
         }
         let ty = settle_literal(project.types[init.id as usize].clone());
+        if region != ResumeRegion::ROOT && !scalar(&ty) {
+            return Err("only scalars may cross a suspension from a lexical arm".into());
+        }
         match Self::slot(&ty) {
             Some(ResumeSlot::Scalar) => {}
             Some(ResumeSlot::RetainedArc) => {
@@ -437,6 +512,7 @@ impl ContinuationPlan {
         Ok(Some(Spill {
             binding: name.clone(),
             ty,
+            region,
         }))
     }
 

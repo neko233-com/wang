@@ -1318,17 +1318,19 @@ impl<'a> AotCompiler<'a> {
             let site = plan.site(pc).ok_or("missing checked resume PC")?;
             state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
             let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing resume body")?;
-            use wang_core::ir::{ResumeEdge, ResumeRegion, RESUME_SLOTS};
-            for (i, spill) in plan.spills.iter().enumerate() {
-                if site.incoming_mask & (1 << i) != 0 {
-                    let ty = cl_type(&spill.ty)?.ok_or("void spill")?;
-                    let saved = Self::read_resume_slot(builder, raw, i + RESUME_SLOTS, ty)?;
-                    let var = state.bind_typed(builder, &spill.binding, ty, spill.ty.clone());
-                    builder.def_var(var, saved);
+            use wang_core::ir::{ResumeEdge, RESUME_SLOTS};
+            let depth = site.region.depth();
+            for level in 0..=depth {
+                if level != 0 { state.push_scope(); }
+                for (i, spill) in plan.spills.iter().enumerate() {
+                    if spill.region.depth() == level && site.incoming_mask & (1 << i) != 0 {
+                        let ty = cl_type(&spill.ty)?.ok_or("void spill")?;
+                        let saved = Self::read_resume_slot(builder, raw, i + RESUME_SLOTS, ty)?;
+                        let var = state.bind_typed(builder, &spill.binding, ty, spill.ty.clone());
+                        builder.def_var(var, saved);
+                    }
                 }
             }
-            let lexical = site.region != ResumeRegion::Outer;
-            if lexical { state.push_scope(); }
             for instruction in site.instructions(body).ok_or("invalid checked resume region")? {
                 if is_terminated(builder) { break; }
                 state.temps.clear();
@@ -1339,7 +1341,7 @@ impl<'a> AotCompiler<'a> {
                     ResumeEdge::Stop => None,
                     ResumeEdge::Jump(next) => Some(builder.ins().iconst(types::I64, next.number() as i64)),
                     ResumeEdge::Select { branch, on_true, on_false } => {
-                        let condition = ResumeEdge::condition(body, branch).ok_or("missing checked resume condition")?;
+                        let condition = site.condition(body, branch).ok_or("missing checked resume condition")?;
                         state.temps.clear();
                         let v = self.expr(builder, state, condition)?;
                         let v = self.as_bool(builder, v);
@@ -1349,8 +1351,9 @@ impl<'a> AotCompiler<'a> {
                     }
                 };
                 if let Some(action) = next {
-                    // Do not commit frame ownership until the condition has
-                    // completed. Arm locals never transfer into convergence.
+                    // Do not transfer ownership until the condition completes.
+                    // The checked outgoing mask retires out-of-scope scalar slots;
+                    // imported owned slots remain under existing frame cleanup.
                     for (i, spill) in plan.spills.iter().enumerate() {
                         if site.new_spill_mask & (1 << i) == 0 { continue; }
                         let var = state.lookup(&spill.binding).ok_or("missing checked spill local")?;
@@ -1361,13 +1364,13 @@ impl<'a> AotCompiler<'a> {
                         let bits = Self::resume_bits(builder, value)?;
                         builder.ins().store(MemFlagsData::trusted(), bits, raw, ((i + RESUME_SLOTS) * 8) as i32);
                     }
-                    let mask = builder.ins().iconst(types::I64, site.incoming_mask | site.new_spill_mask);
+                    let mask = builder.ins().iconst(types::I64, site.outgoing_mask);
                     builder.ins().store(MemFlagsData::trusted(), mask, raw, Self::RESUME_MASK);
                     builder.ins().store(MemFlagsData::trusted(), action, raw, Self::RESUME_ACTION);
                 }
                 self.cleanup(builder, state, 0);
             }
-            if lexical { state.pop_scope(); }
+            for _ in 0..depth { state.pop_scope(); }
         } else if let Some(body) = executable_body(self.program, f).map_err(|e| e.to_string())? {
             self.compile_block(builder, state, body)?;
         }
