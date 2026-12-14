@@ -10,12 +10,15 @@ enum Stop {
     FaultAt(usize),
     CancelWaiting(usize),
     CancelQueued(usize),
+    FaultOnIteration(i64),
+    CancelOnIteration(i64),
 }
 
 enum Spill {
     Bool(bool),
     Int(i64),
     Float(f64),
+    Induction,
     Retained,
 }
 
@@ -78,6 +81,8 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         None,
     );
     let mut done = [false; 4];
+    let mut live_ticket = None;
+    let mut visits = 0_i64;
     for &(pc, slot) in path {
         // A repeated read of the terminal target must already be
         // queued. Otherwise exactly the next selected task has one waiter.
@@ -130,6 +135,22 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
         assert_eq!(site.task_slot, slot);
         assert_eq!(plan.unit_site(frame.pc).unwrap().await_id, site.await_id);
         assert_eq!(site.incoming_mask, mask);
+        let iteration = if let Some(control) = &plan.counted_loop {
+            // The registration is per wake, but the frame owns just one
+            // pending ticket. Neither entry nor the forward exit spends
+            // budget: only successive deliveries of the same PC do.
+            let ticket = std::ptr::from_ref(&frame.ticket);
+            assert_eq!(*live_ticket.get_or_insert(ticket), ticket);
+            assert!(frame.ticket.1 && Arc::ptr_eq(&frame.ticket.0, &pool));
+            let repeated = matches!(site.edge, crate::ir::ResumeEdge::Repeat { .. });
+            visits += i64::from(repeated);
+            let index = (visits - 1).max(0);
+            assert!(index < control.trips);
+            assert_eq!(frame.repeat_budget, control.trips - 1 - index);
+            repeated.then_some(index)
+        } else {
+            None
+        };
         assert!(matches!(&frame.captures[slot],Some(SendValue::Handle {id,..}) if *id==ids[slot]));
         let actual =
             resume_target(&task_object(ids[slot]), pool.identity(), 0, Span::default()).unwrap();
@@ -143,6 +164,7 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
                 match (&layout[i], spill) {
                     (Spill::Retained, Some(SendValue::Arc(held))) => Arc::ptr_eq(held, &owner),
                     (Spill::Int(want), Some(SendValue::Int(n))) => n == want,
+                    (Spill::Induction, Some(SendValue::Int(n))) => iteration == Some(*n),
                     (Spill::Float(want), Some(SendValue::Float(n))) => n == want,
                     (Spill::Bool(want), Some(SendValue::Bool(v))) => v == want,
                     _ => false,
@@ -150,21 +172,26 @@ fn probe(p: &Arc<CheckedProject>, route: Route<'_>) {
                 "stale or non-projectable spill {i} at PC{pc}"
             );
         }
-        if stop == Stop::CancelQueued(pc) {
+        let cancel = stop == Stop::CancelQueued(pc)
+            || iteration.is_some_and(|i| stop == Stop::CancelOnIteration(i));
+        let fault = stop == Stop::FaultAt(pc)
+            || iteration.is_some_and(|i| stop == Stop::FaultOnIteration(i));
+        if cancel {
             assert!(cancel_resume_probe(job));
         }
         assert!(pool.enqueue(work));
         held = hold_worker(&pool, Some(held));
-        if stop == Stop::FaultAt(pc) || stop == Stop::CancelQueued(pc) {
+        if fault || cancel {
             break;
         }
     }
 
-    let cancelled = matches!(stop, Stop::CancelWaiting(_) | Stop::CancelQueued(_));
-    assert_eq!(
-        probe_resume(job),
-        (0, cancelled, matches!(stop, Stop::FaultAt(_)))
+    let cancelled = matches!(
+        stop,
+        Stop::CancelWaiting(_) | Stop::CancelQueued(_) | Stop::CancelOnIteration(_)
     );
+    let failed = matches!(stop, Stop::FaultAt(_) | Stop::FaultOnIteration(_));
+    assert_eq!(probe_resume(job), (0, cancelled, failed));
     assert_eq!(probe_scope(job), (0, true, true));
     assert_eq!(Arc::strong_count(&owner), 1);
     assert_eq!(pool.state.pending.load(Ordering::SeqCst), 0);
@@ -375,4 +402,75 @@ fn p01_unit_graph_nested_keeps_shadowed_values_and_retires_only_inner_scalars() 
     nested(&owned, Some(7), Completed, Cancelled, CancelWaiting(5));
     nested(&tasks, None, Completed, Completed, CancelWaiting(5));
     nested(&owned, Some(5), Completed, Completed, CancelQueued(7));
+}
+
+fn counted(p: &Arc<CheckedProject>, value: i64, step: TaskOutcome, iterations: usize, stop: Stop) {
+    use Spill::{Bool, Induction, Int, Retained};
+    use TaskOutcome::Completed;
+    let guarded = p.functions.contains_key("m0::work");
+    let name = if guarded { "work" } else { "counted" };
+    let plan = p.continuation(&format!("m0::{name}")).unwrap();
+    let control = plan.counted_loop.as_ref().unwrap();
+    let trips = if guarded { 4 } else { 8 };
+    assert_eq!(control.trips, trips);
+    assert_eq!(control.break_at, guarded.then_some(3));
+    assert_eq!(control.slot, 0);
+    assert_eq!(plan.sites.len(), 3);
+    assert_eq!(plan.packed_edges(), 0x602);
+    assert_eq!(plan.packed_targets(), 0x70024 | (trips << 20));
+    assert_eq!(plan.spills.len(), 4);
+    assert_eq!(plan.spills[0].binding, plan.spills[3].binding);
+    assert_eq!(plan.spills[0].region.depth(), 1);
+    assert_eq!(plan.spills[3].region.depth(), 0);
+    let repeat = &plan.sites[1];
+    assert_eq!(repeat.outgoing_mask, 14);
+    assert_eq!(repeat.new_spill_mask | repeat.writeback_mask, 0);
+
+    // Only the first visit can finish the step subject. Later visits
+    // must each be queued exactly once without adding a second waiter.
+    let mut path = vec![(1, 0)];
+    path.extend((0..iterations).map(|_| (2, 1)));
+    path.push((3, 2));
+    probe(
+        p,
+        Route {
+            name,
+            owner_value: Some(value),
+            subjects: [Completed, step, Completed, Completed],
+            path: &path,
+            masks: &[0, 15, 14],
+            layout: &[Induction, Bool(true), Retained, Int(value)],
+            stop,
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+fn p01_unit_graph_counted_spends_only_backedges_and_breaks_without_replay() {
+    use Stop::{CancelOnIteration, CancelWaiting, Complete, FaultOnIteration};
+    use TaskOutcome::{Cancelled, Completed, Failed};
+    let full = checked(include_str!(
+        "../../../tests/support/typed_unit_counted_loop.wang.txt"
+    ));
+    let guard = checked(include_str!(
+        "../../../tests/support/typed_unit_guarded_break.wang.txt"
+    ));
+
+    counted(&full, 41, Completed, 8, Complete);
+    counted(&guard, 0, Completed, 1, Complete);
+    counted(&guard, 2, Completed, 3, Complete);
+    counted(&guard, 8, Completed, 4, Complete);
+    for step in [Cancelled, Failed] {
+        // A negative observation traps in observe, but is an early exit in
+        // should_break. Only the latter may register on last.
+        counted(&full, 41, step, 1, FaultOnIteration(0));
+        counted(&guard, 6, step, 1, Complete);
+    }
+    counted(&full, -7, Completed, 3, FaultOnIteration(2));
+    counted(&guard, -9, Completed, 2, FaultOnIteration(1));
+    counted(&full, 41, Completed, 8, CancelWaiting(2));
+    counted(&full, 41, Completed, 8, CancelOnIteration(7));
+    counted(&guard, 2, Completed, 3, CancelOnIteration(2));
+    counted(&guard, 0, Completed, 1, CancelWaiting(3));
 }
