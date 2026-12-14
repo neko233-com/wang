@@ -4,6 +4,7 @@
 use super::*;
 use crate::builtins::{probe_task_registry, task_mark_failed, ResumeJoin, TaskOutcome};
 
+mod owned;
 mod pipeline;
 mod serial;
 
