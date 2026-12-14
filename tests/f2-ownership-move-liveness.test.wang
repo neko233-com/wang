@@ -1,0 +1,75 @@
+class F2Cell {
+    n: int;
+}
+
+fn choose_owner(n: int) -> F2Cell {
+    let before = new F2Cell { n: n };
+    if (n > 0) {
+        let after = before;
+        return after;
+    }
+    return before;
+}
+
+@test
+fn ownership_shadow_and_return_edges() {
+    let before = new F2Cell { n: 7 };
+    {
+        let before = new F2Cell { n: 3 };
+        let after = before;
+        AssertEq(after.n, 3);
+    }
+    AssertEq(before.n, 7);
+    AssertEq(choose_owner(11).n, 11);
+    AssertEq(choose_owner(-5).n, -5);
+}
+
+fn reset_both_arms(flag: bool) -> int {
+    var before = new F2Cell { n: 3 };
+    let after = before;
+    if (flag) {
+        before = new F2Cell { n: 11 };
+    } else {
+        before = new F2Cell { n: 19 };
+    }
+    return before.n + after.n;
+}
+
+@test
+fn ownership_definite_reinitialization() {
+    AssertEq(reset_both_arms(true), 14);
+    AssertEq(reset_both_arms(false), 22);
+
+    var before = new F2Cell { n: 0 };
+    var sum: int = 0;
+    for i in 0..4 {
+        let after = before;
+        before = new F2Cell { n: after.n + 1 };
+        if (i == 1) {
+            continue;
+        }
+        sum += after.n;
+    }
+    AssertEq(sum, 5);
+    AssertEq(before.n, 4);
+}
+
+fn break_without_backedge(early: bool) -> int {
+    let before = new F2Cell { n: 13 };
+    var result: int = 1;
+    for i in 0..3 {
+        if (early) {
+            break;
+        }
+        let after = before;
+        result = after.n + i;
+        break;
+    }
+    return result;
+}
+
+@test
+fn ownership_break_is_not_a_backedge() {
+    AssertEq(break_without_backedge(true), 1);
+    AssertEq(break_without_backedge(false), 13);
+}

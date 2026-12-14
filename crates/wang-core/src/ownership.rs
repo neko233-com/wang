@@ -1,345 +1,392 @@
-//! Opt-in ownership analysis ("owned" memory mode).
+//! Opt-in definite liveness for local owners (`wang check --ownership`).
 //!
-//! The default runtime is reference counted with cycle collection. Games and
-//! other latency-sensitive programs can opt into a single-owner model with
-//! `wang check --ownership`, which statically rejects the two mistakes that
-//! make GC-free code unsafe:
-//!
-//! 1. using a value after it was moved (`E_MOVE_USE`);
-//! 2. returning a borrow of a local (`E_BORROW_ESCAPE`, reserved).
-//!
-//! Design goals (see `docs/ownership-model.md`):
-//!
-//! * no lifetime annotations — regions are irrelevant to the programmer;
-//! * moves are visible at the statement that performs them (`let b = a`);
-//! * parameters are borrowed read-only by default, so passing a value never
-//!   silently invalidates the caller's binding;
-//! * owned values never outlive their frame unless returned or stored into an
-//!   arena that the caller owns.
-//!
-//! The analysis is deliberately conservative: a move inside one branch of an
-//! `if` marks the value moved after the `if`, because the compiler cannot know
-//! which branch ran. False positives are always reported as errors, never
-//! silently ignored.
+//! An owned local transferred by a binding or assignment must be live on
+//! every incoming path before it can be read again. This is a static check
+//! on the reference-counted runtime, not a different memory implementation.
+//! Parameters are not moved by this pass; borrow escapes are not checked yet.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::ast::{Block, Expr, ExprKind, Stmt, StrSeg};
+use crate::ast::{AssignOp, Block, Expr, ExprId, ExprKind, Stmt, StrSeg};
 use crate::checker::{CheckedProject, StructDef};
 use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
-/// Stable diagnostic code for "value used after it was moved".
+/// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
 /// Reserved for borrows that outlive their owner (not emitted yet).
 pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 
-#[derive(Clone, Default)]
-struct FnState {
-    owning: HashSet<String>,
-    moved: HashSet<String>,
+/// Both bits describe possibilities, not guarantees. A read is valid only
+/// when no incoming path marks this binding moved.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Binding {
+    owning: bool,
+    moved: bool,
 }
 
-impl FnState {
-    fn is_owning(&self, name: &str) -> bool {
-        self.owning.contains(name)
+#[derive(Clone, Default, PartialEq, Eq)]
+struct State {
+    scopes: Vec<HashMap<String, Binding>>,
+}
+
+impl State {
+    fn enter_scope(&mut self) {
+        self.scopes.push(HashMap::new());
     }
 
-    fn mark_moved(&mut self, name: &str) {
-        if self.is_owning(name) {
-            self.moved.insert(name.to_string());
+    fn leave_scope(&mut self) {
+        self.scopes.pop().expect("ownership scope");
+    }
+
+    fn binding_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name))
+    }
+
+    fn declare(&mut self, name: &str, owning: bool) {
+        self.scopes.last_mut().expect("ownership scope").insert(
+            name.to_owned(),
+            Binding {
+                owning,
+                moved: false,
+            },
+        );
+    }
+
+    fn join(&mut self, other: &Self) {
+        // Join only after popping child scopes. Each remaining binding denotes
+        // the same declaration on both paths, even when names were shadowed.
+        debug_assert_eq!(self.scopes.len(), other.scopes.len());
+        for (ours, theirs) in self.scopes.iter_mut().zip(&other.scopes) {
+            debug_assert_eq!(ours.len(), theirs.len());
+            for (name, from) in theirs {
+                let to = ours
+                    .get_mut(name)
+                    .expect("different bindings at ownership join");
+                to.moved |= from.moved;
+                to.owning |= from.owning;
+            }
         }
     }
+}
 
-    fn redefine(&mut self, name: &str, owning: bool) {
-        self.moved.remove(name);
-        if owning {
-            self.owning.insert(name.to_string());
+fn join_edge(target: &mut Option<State>, source: Option<State>) {
+    if let Some(source) = source {
+        if let Some(target) = target {
+            target.join(&source);
         } else {
-            self.owning.remove(name);
+            *target = Some(source);
         }
-    }
-
-    fn merge(&mut self, other: &FnState) {
-        // Conservative: any branch that moved a value marks it moved after the
-        // join, so a use-after-move can never slip through unnoticed.
-        self.moved.extend(other.moved.iter().cloned());
-        self.owning.extend(other.owning.iter().cloned());
     }
 }
 
-/// Run the owned-mode analysis over an already checked project.
-///
-/// Returns one diagnostic per violation. An empty vector means the program is
-/// safe under the single-owner model as understood by this analysis version.
+/// Each loop consumes its own breaks and continues. A return has no outgoing
+/// edge; a break never feeds the next iteration and a continue never feeds
+/// the rest of its body.
+#[derive(Default)]
+struct Edges {
+    next: Option<State>,
+    breaks: Option<State>,
+    continues: Option<State>,
+}
+
+impl Edges {
+    fn fallthrough(state: State) -> Self {
+        Self {
+            next: Some(state),
+            ..Self::default()
+        }
+    }
+
+    fn join(&mut self, other: Self) {
+        join_edge(&mut self.next, other.next);
+        join_edge(&mut self.breaks, other.breaks);
+        join_edge(&mut self.continues, other.continues);
+    }
+}
+
+/// Run the opt-in owned-mode analysis over an already checked project.
+/// An empty result means no violation of this pass's local-move rules.
 pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    let mut keys: Vec<&String> = project.functions.keys().collect();
+    let mut keys: Vec<_> = project.functions.keys().collect();
     keys.sort();
     for key in keys {
-        let Some(def) = project.functions.get(key) else {
-            continue;
-        };
-        let Some(body) = &def.body else {
-            continue;
-        };
+        let def = &project.functions[key];
+        let Some(body) = &def.body else { continue };
         let Some(module) = project.modules.get(def.module) else {
             continue;
         };
-        let mut state = FnState::default();
-        for (name, _ty) in &def.params {
-            // Parameters are borrowed read-only by default, so they are not
-            // owning bindings and cannot be moved.
-            state.owning.remove(name);
+        let mut state = State::default();
+        state.enter_scope();
+        for (name, _) in &def.params {
+            state.declare(name, false);
         }
-        check_block(project, body, &mut state, &module.source, &mut diagnostics);
+        let mut analysis = Analysis {
+            project,
+            file: &module.source,
+            diagnostics: &mut diagnostics,
+            reported: HashSet::new(),
+        };
+        analysis.block(body, state, None);
     }
     diagnostics
 }
 
-fn check_block(
-    project: &CheckedProject,
-    block: &Block,
-    state: &mut FnState,
-    file: &Arc<SourceFile>,
-    out: &mut Vec<Diagnostic>,
-) {
-    for stmt in &block.stmts {
-        check_stmt(project, stmt, state, file, out);
-    }
+struct Analysis<'a> {
+    project: &'a CheckedProject,
+    file: &'a Arc<SourceFile>,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    reported: HashSet<ExprId>,
 }
 
-fn check_stmt(
-    project: &CheckedProject,
-    stmt: &Stmt,
-    state: &mut FnState,
-    file: &Arc<SourceFile>,
-    out: &mut Vec<Diagnostic>,
-) {
-    match stmt {
-        Stmt::Let { name, init, .. } => {
-            let owning = is_owning_expr(project, init);
-            check_transfer(project, init, state, file, out);
-            state.redefine(name, owning);
+impl Analysis<'_> {
+    fn block(&mut self, block: &Block, mut state: State, index: Option<&str>) -> Edges {
+        state.enter_scope();
+        if let Some(index) = index {
+            state.declare(index, false);
         }
-        Stmt::Assign { target, value, .. } => {
-            // The target is a write, not a read: `x = y` does not use `x`.
-            if let ExprKind::Field { base, .. } = &target.kind {
-                check_expr(project, base, state, file, out);
-            } else if let ExprKind::Index { base, index } = &target.kind {
-                check_expr(project, base, state, file, out);
-                check_expr(project, index, state, file, out);
-            }
-            let owning = is_owning_expr(project, value);
-            check_transfer(project, value, state, file, out);
-            if let ExprKind::Ident(name) = &target.kind {
-                state.redefine(name, owning);
-            }
-        }
-        Stmt::Expr(expr) => check_expr(project, expr, state, file, out),
-        Stmt::If {
-            cond,
-            then_block,
-            else_block,
-            ..
-        } => {
-            check_expr(project, cond, state, file, out);
-            let mut then_state = FnState {
-                owning: state.owning.clone(),
-                moved: state.moved.clone(),
+        let mut flow = Edges::fallthrough(state);
+        for stmt in &block.stmts {
+            let Some(incoming) = flow.next.take() else {
+                break;
             };
-            check_block(project, then_block, &mut then_state, file, out);
-            let mut merged = then_state;
-            if let Some(else_block) = else_block {
-                let mut else_state = FnState {
-                    owning: state.owning.clone(),
-                    moved: state.moved.clone(),
+            let mut outgoing = self.statement(stmt, incoming);
+            // Breaks and continues can leave this block before later locals
+            // are declared. Pop this lexical scope before joining those edges.
+            for state in [&mut outgoing.breaks, &mut outgoing.continues]
+                .into_iter()
+                .flatten()
+            {
+                state.leave_scope();
+            }
+            flow.join(outgoing);
+        }
+        if let Some(state) = &mut flow.next {
+            state.leave_scope();
+        }
+        flow
+    }
+
+    fn statement(&mut self, stmt: &Stmt, mut state: State) -> Edges {
+        match stmt {
+            Stmt::Let { name, init, .. } => {
+                self.expression(init, &mut state, true);
+                state.declare(name, self.is_owning(init));
+            }
+            Stmt::Assign {
+                target, op, value, ..
+            } => {
+                if *op == AssignOp::Set {
+                    self.expression(value, &mut state, true);
+                    if let ExprKind::Ident(name) = &target.kind {
+                        // Plain assignment initializes the target without
+                        // reading it, even when the old value was moved.
+                        if let Some(binding) = state.binding_mut(name) {
+                            *binding = Binding {
+                                owning: self.is_owning(value),
+                                moved: false,
+                            };
+                        }
+                    } else {
+                        self.expression(target, &mut state, false);
+                    }
+                } else {
+                    self.expression(target, &mut state, false);
+                    self.expression(value, &mut state, false);
+                }
+            }
+            Stmt::Expr(expr) => self.expression(expr, &mut state, false),
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.expression(cond, &mut state, false);
+                let mut paths = self.block(then_block, state.clone(), None);
+                paths.join(if let Some(else_block) = else_block {
+                    self.block(else_block, state, None)
+                } else {
+                    Edges::fallthrough(state)
+                });
+                return paths;
+            }
+            Stmt::While { cond, body, .. } => {
+                return self.loop_edges(body, Some(cond), None, state);
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                self.expression(start, &mut state, false);
+                self.expression(end, &mut state, false);
+                return self.loop_edges(body, None, Some(var), state);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    self.expression(value, &mut state, false);
+                }
+                return Edges::default();
+            }
+            Stmt::Spawn { call, .. } => self.expression(call, &mut state, false),
+            Stmt::Block(block) => return self.block(block, state, None),
+            Stmt::Break(_) => {
+                return Edges {
+                    breaks: Some(state),
+                    ..Edges::default()
+                }
+            }
+            Stmt::Continue(_) => {
+                return Edges {
+                    continues: Some(state),
+                    ..Edges::default()
+                }
+            }
+        }
+        Edges::fallthrough(state)
+    }
+
+    fn loop_edges(
+        &mut self,
+        body: &Block,
+        condition: Option<&Expr>,
+        index: Option<&str>,
+        entry: State,
+    ) -> Edges {
+        let mut head = entry.clone();
+        loop {
+            if let Some(condition) = condition {
+                self.expression(condition, &mut head, false);
+            }
+            let body = self.block(body, head.clone(), index);
+            let mut back = Some(entry.clone());
+            join_edge(&mut back, body.next);
+            join_edge(&mut back, body.continues);
+            let next_head = back.expect("loop entry edge");
+            if next_head == head {
+                // The condition might fail before the first iteration or at
+                // any later iteration. A break exits without rechecking it.
+                let mut exit = Some(head);
+                join_edge(&mut exit, body.breaks);
+                return Edges {
+                    next: exit,
+                    ..Edges::default()
                 };
-                check_block(project, else_block, &mut else_state, file, out);
-                merged.merge(&else_state);
             }
-            state.moved = merged.moved;
+            head = next_head;
         }
-        Stmt::While { cond, body, .. } => {
-            check_expr(project, cond, state, file, out);
-            let mut body_state = FnState {
-                owning: state.owning.clone(),
-                moved: state.moved.clone(),
-            };
-            check_block(project, body, &mut body_state, file, out);
-            state.merge(&body_state);
-        }
-        Stmt::For {
-            var,
-            start,
-            end,
-            body,
-            ..
-        } => {
-            check_expr(project, start, state, file, out);
-            check_expr(project, end, state, file, out);
-            let mut body_state = FnState {
-                owning: state.owning.clone(),
-                moved: state.moved.clone(),
-            };
-            body_state.redefine(var, false);
-            check_block(project, body, &mut body_state, file, out);
-            state.merge(&body_state);
-        }
-        Stmt::Return { value, .. } => {
-            if let Some(value) = value {
-                // Returning an owned local hands ownership to the caller.
-                if moved_ident(value).is_none() {
-                    check_expr(project, value, state, file, out);
+    }
+
+    fn expression(&mut self, expr: &Expr, state: &mut State, transfer: bool) {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if let Some(binding) = state.binding_mut(name) {
+                    if binding.moved && self.reported.insert(expr.id) {
+                        let mut diag = Diagnostic::error_code(
+                            Some(self.file.clone()),
+                            expr.span,
+                            E_MOVE_USE,
+                            format!("use of moved value `{name}`: not live on every incoming path"),
+                        );
+                        diag.notes.push(
+                            "fix: use the new owner, or assign a fresh value on every incoming path"
+                                .into(),
+                        );
+                        self.diagnostics.push(diag);
+                    }
+                    binding.moved |= transfer && binding.owning;
+                }
+            }
+            ExprKind::Match { subject, arms } => {
+                self.expression(subject, state, false);
+                if transfer {
+                    // Only the selected arm moves its result. All checked
+                    // matches are exhaustive, so there is no unmatched edge.
+                    let mut result = None;
+                    for arm in arms {
+                        if let Some(guard) = &arm.guard {
+                            self.expression(guard, state, false);
+                        }
+                        let mut selected = state.clone();
+                        self.expression(&arm.result, &mut selected, true);
+                        join_edge(&mut result, Some(selected));
+                    }
+                    if let Some(result) = result {
+                        *state = result;
+                    }
+                } else {
+                    for arm in arms {
+                        if let Some(guard) = &arm.guard {
+                            self.expression(guard, state, false);
+                        }
+                        self.expression(&arm.result, state, false);
+                    }
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::BytesLit(_)
+            | ExprKind::EnumVariant { .. } => {}
+            ExprKind::Str(segments) => {
+                for seg in segments {
+                    if let StrSeg::Expr(inner) = seg {
+                        self.expression(inner, state, false);
+                    }
+                }
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Await(expr) | ExprKind::Cast { expr, .. } => {
+                self.expression(expr, state, false);
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range {
+                start: left,
+                end: right,
+            } => {
+                self.expression(left, state, false);
+                self.expression(right, state, false);
+            }
+            ExprKind::Call { callee, args } => {
+                self.expression(callee, state, false);
+                for arg in args {
+                    self.expression(arg, state, false);
+                }
+            }
+            ExprKind::Field { base, .. } => self.expression(base, state, false),
+            ExprKind::Index { base, index } => {
+                self.expression(base, state, false);
+                self.expression(index, state, false);
+            }
+            ExprKind::Array(items) => {
+                for item in items {
+                    self.expression(item, state, false);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, value) in fields {
+                    self.expression(value, state, false);
                 }
             }
         }
-        Stmt::Spawn { call, .. } => check_expr(project, call, state, file, out),
-        Stmt::Block(block) => {
-            let mut inner = FnState {
-                owning: state.owning.clone(),
-                moved: state.moved.clone(),
-            };
-            check_block(project, block, &mut inner, file, out);
-            state.merge(&inner);
-        }
-        Stmt::Break(_) | Stmt::Continue(_) => {}
     }
-}
 
-// Only the selected result transfers ownership. Check possible transfers
-// independently and merge after the match, not between sibling arms.
-fn check_transfer(
-    project: &CheckedProject,
-    expr: &Expr,
-    state: &mut FnState,
-    file: &Arc<SourceFile>,
-    out: &mut Vec<Diagnostic>,
-) {
-    if let ExprKind::Match { subject, arms } = &expr.kind {
-        check_expr(project, subject, state, file, out);
-        let mut merged = state.clone();
-        for arm in arms {
-            let mut branch = state.clone();
-            if let Some(guard) = &arm.guard { check_expr(project, guard, &mut branch, file, out); }
-            check_transfer(project, &arm.result, &mut branch, file, out);
-            merged.merge(&branch);
-        }
-        *state = merged;
-    } else if let Some(name) = moved_ident(expr) {
-        use_value(project, name, expr, state, file, out);
-        state.mark_moved(name);
-    } else {
-        check_expr(project, expr, state, file, out);
-    }
-}
-
-fn check_expr(
-    project: &CheckedProject,
-    expr: &Expr,
-    state: &mut FnState,
-    file: &Arc<SourceFile>,
-    out: &mut Vec<Diagnostic>,
-) {
-    match &expr.kind {
-        ExprKind::Ident(name) => use_value(project, name, expr, state, file, out),
-        ExprKind::Match { subject, arms } => {
-            check_expr(project, subject, state, file, out);
-            for arm in arms {
-                if let Some(guard) = &arm.guard { check_expr(project, guard, state, file, out); }
-                check_expr(project, &arm.result, state, file, out);
+    fn is_owning(&self, expr: &Expr) -> bool {
+        match self.project.types.get(expr.id as usize) {
+            Some(Type::Struct(key)) => !self
+                .project
+                .structs
+                .get(key)
+                .is_some_and(|def| def.is_value),
+            Some(Type::List(_) | Type::Map(_, _) | Type::Set(_) | Type::Queue(_) | Type::Json) => {
+                true
             }
+            _ => false,
         }
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::BytesLit(_)
-        | ExprKind::EnumVariant { .. } => {}
-        ExprKind::Str(segments) => {
-            for seg in segments {
-                if let StrSeg::Expr(inner) = seg {
-                    check_expr(project, inner, state, file, out);
-                }
-            }
-        }
-        ExprKind::Unary { expr, .. } | ExprKind::Await(expr) | ExprKind::Cast { expr, .. } => {
-            check_expr(project, expr, state, file, out);
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            check_expr(project, left, state, file, out);
-            check_expr(project, right, state, file, out);
-        }
-        ExprKind::Call { callee, args } => {
-            check_expr(project, callee, state, file, out);
-            for arg in args {
-                // Parameters are borrowed by default, so passing a value does
-                // not move it. Escaping a local into a container is caught by
-                // the dedicated arena rules (planned).
-                check_expr(project, arg, state, file, out);
-            }
-        }
-        ExprKind::Field { base, .. } => check_expr(project, base, state, file, out),
-        ExprKind::Index { base, index } => {
-            check_expr(project, base, state, file, out);
-            check_expr(project, index, state, file, out);
-        }
-        ExprKind::Array(items) => {
-            for item in items {
-                check_expr(project, item, state, file, out);
-            }
-        }
-        ExprKind::StructLit { fields, .. } => {
-            for (_, value) in fields {
-                check_expr(project, value, state, file, out);
-            }
-        }
-    }
-}
-
-/// Report `E_MOVE_USE` when `name` has already been moved in this function.
-fn use_value(
-    _project: &CheckedProject,
-    name: &str,
-    expr: &Expr,
-    state: &FnState,
-    file: &Arc<SourceFile>,
-    out: &mut Vec<Diagnostic>,
-) {
-    if state.moved.contains(name) {
-        let mut diag = Diagnostic::error_code(
-            Some(file.clone()),
-            expr.span,
-            E_MOVE_USE,
-            format!(
-                "use of moved value `{name}`: owned mode gives every object a single owner"
-            ),
-        );
-        diag.notes.push(
-            "fix: keep one binding per object, or return it to the caller instead of keeping a copy"
-                .to_string(),
-        );
-        out.push(diag);
-    }
-}
-
-fn moved_ident(expr: &Expr) -> Option<&str> {
-    if let ExprKind::Ident(name) = &expr.kind {
-        Some(name.as_str())
-    } else {
-        None
-    }
-}
-
-fn is_owning_expr(project: &CheckedProject, expr: &Expr) -> bool {
-    match project.types.get(expr.id as usize) {
-        Some(Type::Struct(key)) => !project.structs.get(key).is_some_and(|def| def.is_value),
-        Some(Type::List(_))
-        | Some(Type::Map(_, _))
-        | Some(Type::Set(_))
-        | Some(Type::Queue(_))
-        | Some(Type::Json) => true,
-        _ => false,
     }
 }
 

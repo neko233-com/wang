@@ -87,7 +87,9 @@ Rust 里需要写 `fn tick<'a>(c: &'a Ctx)`，Wang 里什么都不用写。
 | `E_ALLOC_IN_NOGC` | `#nogc` 函数里出现无法证明走 arena 的隐式分配 | 规划 |
 | `E_ARENA_ESCAPE` | arena 内对象逃逸出作用域 | 规划 |
 
-v0 的保守策略：`if` 分支里发生移动，汇合后一律视为已移动（宁可多报，不放过 use-after-move）。参数不参与移动判定。
+`--ownership` 检查局部拥有值移动后的确定存活性。直接返回也是读取。分支只合并仍可到达下一语句的路径，无 `else` 时保留未走分支的状态。赋值可恢复已移动绑定，但必须覆盖所有到达读取点的路径。内层同名变量与外层绑定独立。循环保留零次迭代路径；`continue` 回到循环头，`break` 仅到循环出口，`return` 不再回到函数内。
+
+边界：这不是无初始值变量支持，也不改变 VM 或原生后端的内存管理。此检查不证明借用逃逸、字段/容器的引用别名、类型擦除、跨线程传递或 arena 有效期，也不推断条件常量。用例见 [Rust 拒绝和诊断位置回归](../crates/wang-core/tests/f2_move_liveness.rs)、[VM/native 正例](../tests/f2-ownership-move-liveness.test.wang)。
 
 ---
 
