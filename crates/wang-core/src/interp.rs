@@ -12,7 +12,7 @@ use crate::host::Host;
 use crate::ir::{
     executable_body, Body, Call, CallTarget, ConstructorPlan, FieldPlan, FloatRelation, IndexKind,
     IndexOutOfBounds, IndexPlan, Instruction, IntegerArithmeticError, Jump, MatchPlan, NumericTrap,
-    PatternPlan, Place, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
+    PatternPlan, Place, SequenceEqualityPlan, SequenceKind, SequenceLiteralPlan, Statement, StoreValue, TextOperand,
     TextPlan, ValueFieldKind,
 };
 use crate::profiler::Profiler;
@@ -1462,6 +1462,18 @@ impl<H: Host> Vm<H> {
                     Inputs::Binary(bin, left, right) => {
                         let lhs = self.eval(module, scopes, left)?;
                         let rhs = self.eval(module, scopes, right)?;
+                        if matches!(bin, BinOp::Eq | BinOp::Ne) {
+                            let plan = self.project.as_deref().and_then(|project| {
+                                SequenceEqualityPlan::lower(
+                                    bin,
+                                    project.types.get(left.id as usize)?,
+                                    project.types.get(right.id as usize)?,
+                                )
+                            });
+                            if let Some(plan) = plan {
+                                return Ok(Value::Bool(plan.evaluate(&lhs, &rhs)));
+                            }
+                        }
                         self.binary_values(module, expr.span, bin, lhs, rhs, &ty)
                     }
                     Inputs::Unary(op, inner) => {

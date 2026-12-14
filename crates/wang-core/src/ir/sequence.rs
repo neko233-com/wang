@@ -1,8 +1,9 @@
-//! Checked sequence construction and load operands. These plans are not
+//! Checked sequence construction, loads and equality. These plans are not
 //! mutable addresses and do not grant write or ownership operations.
 use std::fmt;
 
-use crate::ast::{Expr, ExprKind};
+use crate::ast::{BinOp, Expr, ExprKind};
+use crate::value::{values_equal, Value};
 use crate::Type;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,6 +30,43 @@ impl SequenceKind {
             Self::List => Some("list"),
             Self::ReadOnlyList => None,
         }
+    }
+}
+
+/// Equality for two checked, identical concrete sequence types. An erased,
+/// read-only or recursively structured value is not a scalar sequence plan.
+#[derive(Clone, Copy, Debug)]
+pub struct SequenceEqualityPlan<'t> {
+    pub kind: SequenceKind,
+    pub element: &'t Type,
+    negate: bool,
+}
+
+impl<'t> SequenceEqualityPlan<'t> {
+    pub fn lower(op: BinOp, lhs: &'t Type, rhs: &Type) -> Option<Self> {
+        let negate = match op {
+            BinOp::Eq => false,
+            BinOp::Ne => true,
+            _ => return None,
+        };
+        let (kind, element) = SequenceKind::of(lhs)?;
+        if kind == SequenceKind::ReadOnlyList
+            || lhs != rhs
+            || !matches!(element, Type::Bool | Type::Int(_) | Type::UInt(_)
+                | Type::Float(_) | Type::Str | Type::Enum(_))
+        {
+            return None;
+        }
+        Some(Self { kind, element, negate })
+    }
+
+    pub const fn result(self, equal: bool) -> bool {
+        equal != self.negate
+    }
+
+    pub(crate) fn evaluate(self, lhs: &Value, rhs: &Value) -> bool {
+        // Keep the VM's authoritative alias shortcut and element equality.
+        self.result(values_equal(lhs, rhs))
     }
 }
 

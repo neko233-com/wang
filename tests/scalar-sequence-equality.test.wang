@@ -1,0 +1,114 @@
+enum Mode {
+    Ready = -3,
+    Done = 9,
+}
+
+fn measured(trace: List<int>, mark: int, head: int) -> [int] {
+    trace.Push(mark);
+    return [head, 9];
+}
+
+fn update_and_copy(items: List<int>) -> List<int> {
+    items[0] = 19;
+    return [19, 9];
+}
+
+@test
+fn same_shape_sequences_compare_left_then_right_once() {
+    let trace: List<int> = List.New();
+    Assert(measured(trace, 1, 7) == measured(trace, 2, 7));
+    AssertEq(trace.Len(), 2);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    let left: [int] = [7, 9];
+    let right: [int] = [7, 9];
+    let different_order: [int] = [9, 7];
+    let different_length: [int] = [7, 9, 11];
+    let different_last: [int] = [7, 8];
+    AssertEq(left, right);
+    Assert(!(left != right));
+    AssertNe(left, different_order);
+    Assert(left != different_length);
+    Assert(left != different_last);
+    let empty_one: [int] = [];
+    let empty_two: [int] = [];
+    Assert(empty_one == empty_two);
+    Assert(empty_one != left);
+
+    let one: List<int> = [7, 9];
+    let two: List<int> = [7, 9];
+    Assert(one == two);
+    two[1] = 0;
+    Assert(one != two);
+    let alias = one;
+    alias[1] = 5;
+    AssertEq(one.Get(1), 5);
+    Assert(one == alias);
+    let empty_left: List<int> = [];
+    let empty_right: List<int> = List.New();
+    Assert(empty_left == empty_right);
+    Assert(empty_left != one);
+    let updated: List<int> = [7, 9];
+    Assert(updated == update_and_copy(updated));
+    AssertEq(updated.Get(0), 19);
+}
+
+@test
+fn integer_boolean_string_and_enum_elements_are_compared_as_values() {
+    let highest = (-1) as uint64;
+    let large: [uint64] = [highest, 1];
+    let large_copy: [uint64] = [highest, 1];
+    let smaller: [uint64] = [highest - 1, 1];
+    AssertEq(large, large_copy);
+    AssertNe(large, smaller);
+
+    let bits: List<bool> = [true, false];
+    let other_bits: List<bool> = [true, false];
+    let changed_bits: List<bool> = [false, true];
+    Assert(bits == other_bits);
+    Assert(bits != changed_bits);
+
+    let first: List<Mode> = [Mode.Ready, Mode.Done];
+    let second: List<Mode> = [Mode.Ready, Mode.Done];
+    let third: List<Mode> = [Mode.Done, Mode.Ready];
+    Assert(first == second);
+    Assert(first != third);
+
+    let start: string = "full";
+    let words: [string] = [start + "-text", ""];
+    let copies: [string] = ["full-text", ""];
+    let shorter: [string] = ["full", ""];
+    AssertEq(words, copies);
+    AssertNe(words, shorter);
+}
+
+@test
+fn floating_elements_use_ieee_equality_and_aliases_keep_identity() {
+    let zero: float64 = 0.0;
+    let positive: List<float64> = [zero, 1.25];
+    let negative: List<float64> = [-zero, 1.25];
+    AssertEq(positive, negative);
+    let nan = zero / zero;
+    let first: List<float64> = [nan];
+    let second: List<float64> = [nan];
+    AssertNe(first, second);
+    let alias = first;
+    AssertEq(first, alias);
+
+    let single_zero: float32 = 0.0;
+    let one: [float32] = [single_zero];
+    let two: [float32] = [-single_zero];
+    Assert(one == two);
+    let single_nan = single_zero / single_zero;
+    let a: [float32] = [single_nan];
+    let b: [float32] = [single_nan];
+    Assert(a != b);
+    Assert(a == a);
+}
+
+fn main() {
+    same_shape_sequences_compare_left_then_right_once();
+    integer_boolean_string_and_enum_elements_are_compared_as_values();
+    floating_elements_use_ieee_equality_and_aliases_keep_identity();
+    Io.Println("scalar sequence equality matched");
+}

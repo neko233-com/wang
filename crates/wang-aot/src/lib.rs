@@ -33,7 +33,7 @@ use wang_core::ir::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Body, BufferText, Call, CallTarget, ConstructorPlan, Division, DivisionResult,
     FloatRelation, IndexPlan, IndexStorage, Inputs, Integer, Jump, LoopId, MatchPlan, NumericTrap,
-    Place, SequenceKind, SequenceLiteralPlan, Statement, Store, StoreValue, TextOperand, TextPlan,
+    Place, SequenceKind, SequenceEqualityPlan, SequenceLiteralPlan, Statement, Store, StoreValue, TextOperand, TextPlan,
 };
 use wang_core::types::Type;
 
@@ -4428,6 +4428,9 @@ impl<'a> AotCompiler<'a> {
         rhs_ty: &Type,
         inplace: bool,
     ) -> Result<Value, String> {
+        if let Some(plan) = SequenceEqualityPlan::lower(op, lhs_ty, rhs_ty) {
+            return self.sequence_equality(builder, state, lhs, rhs, plan);
+        }
         if self.is_value_type(lhs_ty) || self.is_value_type(rhs_ty) {
             return Err("AOT does not support binary operators on value structs".into());
         }
@@ -4516,6 +4519,75 @@ impl<'a> AotCompiler<'a> {
             BinOp::And => builder.ins().band(lhs, rhs),
             BinOp::Or => builder.ins().bor(lhs, rhs),
         })
+    }
+
+    fn sequence_equality(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        lhs: Value,
+        rhs: Value,
+        plan: SequenceEqualityPlan<'_>,
+    ) -> Result<Value, String> {
+        let distinct = builder.create_block();
+        let lengths = builder.create_block();
+        let header = builder.create_block();
+        let slot = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(header, types::I64);
+        builder.append_block_param(done, types::I8);
+        let equal = builder.ins().iconst(types::I8, i64::from(plan.result(true)));
+        let different = builder.ins().iconst(types::I8, i64::from(plan.result(false)));
+
+        // Both operands already ran. Identity equality applies even when an
+        // aliased sequence contains NaN, as in the VM's Rc shortcut.
+        let same = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+        builder.ins().brif(same, done, &[BlockArg::Value(equal)], distinct, &[]);
+
+        builder.switch_to_block(distinct);
+        let lhs_valid = builder.ins().icmp_imm_s(IntCC::NotEqual, lhs, 0);
+        let rhs_valid = builder.ins().icmp_imm_s(IntCC::NotEqual, rhs, 0);
+        let both_valid = builder.ins().band(lhs_valid, rhs_valid);
+        builder.ins().brif(both_valid, lengths, &[], done, &[BlockArg::Value(different)]);
+
+        builder.switch_to_block(lengths);
+        let len = self.call_runtime(builder, self.runtime.list_len, &[lhs])
+            .ok_or("AOT list_len returned no length")?;
+        let other_len = self.call_runtime(builder, self.runtime.list_len, &[rhs])
+            .ok_or("AOT list_len returned no length")?;
+        let same_len = builder.ins().icmp(IntCC::Equal, len, other_len);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().brif(same_len, header, &[BlockArg::Value(zero)], done, &[BlockArg::Value(different)]);
+
+        builder.switch_to_block(header);
+        let index = builder.block_params(header)[0];
+        let end = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+        builder.ins().brif(end, done, &[BlockArg::Value(equal)], slot, &[]);
+
+        builder.switch_to_block(slot);
+        let a = self.call_runtime(builder, self.runtime.list_get, &[lhs, index])
+            .ok_or("AOT list_get returned no slot")?;
+        let b = self.call_runtime(builder, self.runtime.list_get, &[rhs, index])
+            .ok_or("AOT list_get returned no slot")?;
+        let (a, b) = if matches!(plan.element, Type::Float(_)) {
+            // Float slots store the bits of the binary64 carrier, even for
+            // float32. Reuse scalar IEEE comparison after decoding the slot.
+            (
+                builder.ins().bitcast(types::F64, MemFlagsData::new(), a),
+                builder.ins().bitcast(types::F64, MemFlagsData::new(), b),
+            )
+        } else {
+            (
+                self.value_from_slot(builder, a, plan.element),
+                self.value_from_slot(builder, b, plan.element),
+            )
+        };
+        let same_item = self.binary(builder, state, a, plan.element, BinOp::Eq, b, plan.element, false)?;
+        let next = builder.ins().iadd_imm_s(index, 1);
+        builder.ins().brif(same_item, header, &[BlockArg::Value(next)], done, &[BlockArg::Value(different)]);
+
+        builder.switch_to_block(done);
+        Ok(builder.block_params(done)[0])
     }
 
     fn append_string(

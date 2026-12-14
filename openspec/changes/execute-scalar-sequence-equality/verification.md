@@ -1,0 +1,7 @@
+# Windows x64 verification
+
+- Before editing, the same checked source and actual PE disagreed on distinct equal arrays, Lists, `!=` and positive versus negative floating zero. Rebuilt default bin-aot and VM return identical raw output while preserving single left/right effects, alias identity and distinct NaN inequality.
+- `cargo test -p wang-core --test scalar_sequence_equality` pins exact type/element coverage and the deliberate exclusion of read-only, erased, nested, cross-kind and cross-nominal shapes. `cargo test -p wang-cli --test scalar_sequence_equality` compares the actual default Windows Cranelift PE against the VM; both emit exactly `scalar sequence equality matched\n` and exit successfully.
+- `wang test tests/scalar-sequence-equality.test.wang --strict` and the equivalent `--native --strict` cover both operators, built-in assertions, operand order, a right operand mutating the left alias before comparison, length/last-element differences, empty storage, scalar types, unsigned high bits, and alias/non-alias Float32/64 edge cases.
+- Supplemental fixed-seed executable corpus: 96 independent numeric equality cases plus two 4,096-element Lists differing only at the final slot ran successfully through the default PE and VM. This is a correctness check, not a throughput benchmark.
+- No C or ABI changes, and no broader equality or concurrently mutated list guarantee. No Linux or Wasm runtime was run for this isolated Windows slice.
