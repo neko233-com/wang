@@ -11,7 +11,7 @@ use wang_core::{
 
 const SOURCE: &str = include_str!("../../../tests/f2-direct-strong-temporaries.test.wang");
 
-fn checked(text: &str) -> CheckedProject {
+fn checked(text: &str) -> std::sync::Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), text.into())]).unwrap()
 }
 
@@ -95,7 +95,7 @@ fn extension_resolution_cannot_override_an_incompatible_signature() {
     // Inspect the certificate only. Stale metadata is never handed to a runtime.
     let original = checked(SOURCE);
     for variant in ["extern", "async", "take", "var", "generic"] {
-        let mut project = original.clone();
+        let mut project = (*original).clone();
         let target = project.functions.get_mut("m0::read_offset").unwrap();
         match variant {
             "extern" => target.is_extern = true,
