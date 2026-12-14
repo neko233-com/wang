@@ -73,6 +73,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 010f0ff](https://github.com/neko233-com/wang/commit/010f0ff739ceb1599ed28f7f5f60942d6bc636bd) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET、独立 Task 基线均通过。 |
 | [Windows 稳定批次 f93dbab](https://github.com/neko233-com/wang/commit/f93dbab653fd861be216afbab3cc8e7bf0b93e2c) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET、万帧回放与私有 Task 父边专项通过。 |
 | [Windows 稳定批次 02840b3](https://github.com/neko233-com/wang/commit/02840b34c58cd275ef016c21bbcb797781e0f237) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET、单项目 JSONL 和原生按值 SIMD 专项通过。 |
+| [Windows 稳定批次 6f89020](https://github.com/neko233-com/wang/commit/6f89020c59999afab8f3120536949e1cdd2e3074) | NEKO233 x64：VM／默认 PE 按身份各 56,381，四个预期跳过、0 失败／不支持，真实 C／.NET 与离线路径锁专项通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -162,6 +163,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S65** [单项目检查的 JSONL 诊断](openspec/changes/emit-single-project-check-jsonl/verification.md)：错误流不再混入普通文本；保留原位置、字段、行顺序和退出码。文件或配置错误也仅输出一条无位置的 JSON 诊断；不改文本模式或单文档 JSON 查询。
 - [x] **S66** [按值 float32x4 的 NoAlloc](openspec/changes/noalloc-float32x4-values/tasks.md)：仅已有按值 SIMD 运算获准；Windows 原生位置积分的 Wang 堆计数为 0，对照创建对象确实有分配。仍拒绝经调用读写 SIMD 缓冲区，不代表进程零分配或浮点确定性。
 - [x] **S67** [离线路径依赖锁的一致性](openspec/changes/validate-local-path-dependency-locks/verification.md)：get／update 和 check 校验所选子项目锁；失败不改写父子锁，纯路径项目不创建或改写根锁。Windows 两个本地项目实测，保留混合 Git 锁行为及路径不可冒充固定身份。
+- [x] **S68** [只读局部紧密值数组](openspec/changes/local-packed-pod-record-arrays/verification.md)：嵌套值结构按 12 字节步幅存储，2／8 项分别为 24／96 字节有效载荷；源码、归档和默认 Win64 PE 验证按值取出与越界。已验场景原生 Wang 堆分配为零，VM 预热后不扩容；不支持通用动态数组、写入或逃逸。
 
 ## 4. 语言先行的执行路线与开发约束
 
