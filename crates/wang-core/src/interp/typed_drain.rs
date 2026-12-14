@@ -33,6 +33,7 @@ pub(crate) struct ReadyGuard {
     target: i64,
     worker: (usize, String),
     complete: bool,
+    releases_gate: bool,
 }
 
 impl ReadyGuard {
@@ -43,7 +44,13 @@ impl ReadyGuard {
             target,
             worker,
             complete: false,
+            releases_gate: false,
         }
+    }
+    pub(super) fn release(input: i64, gate: i64, task: i64, worker: (usize, String)) -> Self {
+        let mut grant = Self::new(input, gate, task, worker);
+        grant.releases_gate = true;
+        grant
     }
     pub(crate) fn matches(
         &self,
@@ -69,6 +76,9 @@ impl Drop for ReadyGuard {
     fn drop(&mut self) {
         if !self.complete {
             builtins::close_drain_input(self.ready);
+            if self.releases_gate {
+                builtins::close_drain_input(self.gate);
+            }
         }
     }
 }
@@ -76,6 +86,7 @@ impl Drop for ReadyGuard {
 pub(crate) enum JobPermit {
     Observer(ScopePermit),
     Ancestor(typed_ancestor::Parent),
+    Select(typed_select::Parent),
     Gated(ReadyGuard),
     Drain(DrainPermit),
     Failure(typed_failure::Entry),
@@ -286,6 +297,7 @@ impl<H: Host> Vm<H> {
         match permit {
             Some(JobPermit::Observer(permit)) => self.scope_permit = Some(permit),
             Some(JobPermit::Ancestor(permit)) => self.ancestor_parent = Some(permit),
+            Some(JobPermit::Select(permit)) => self.select_parent = Some(permit),
             Some(JobPermit::Drain(permit)) => self.drain_permit = Some(permit),
             Some(JobPermit::Failure(job)) => self.failure_job = Some(job),
             Some(JobPermit::Gated(guard) | JobPermit::FailureGate(guard)) => return Some(guard),

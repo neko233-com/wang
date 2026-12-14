@@ -257,9 +257,14 @@ pub(crate) fn close_drain_input(channel: i64) {
 // channel. This is not a capacity promise for arbitrary Channel.Send calls.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn scope_handoff_available(id: i64) -> bool {
+    fresh_scope_channel(id, 1)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fresh_scope_channel(id: i64, capacity: usize) -> bool {
     channel_slot(id).is_some_and(|slot| {
         let state = slot.state.lock().expect("channel poisoned");
-        state.capacity == 1 && !state.closed && state.queue.is_empty()
+        state.capacity == capacity && !state.closed && state.queue.is_empty()
     })
 }
 

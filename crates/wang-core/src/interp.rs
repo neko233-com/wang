@@ -15,6 +15,8 @@ mod typed_failure;
 #[cfg(not(target_arch = "wasm32"))]
 mod typed_ancestor;
 #[cfg(not(target_arch = "wasm32"))]
+mod typed_select;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use typed_drain::{DrainPermit, JobPermit};
 
 use crate::analysis::AnalysisSink;
@@ -368,6 +370,7 @@ impl Drop for ScopePermit {
 pub(crate) enum ResumePermit {
     Drain(DrainPermit),
     Ancestor(typed_ancestor::Child),
+    Select(typed_select::Child),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -376,6 +379,7 @@ impl ResumePermit {
         match self {
             Self::Drain(permit) => permit.bind_frame(id),
             Self::Ancestor(permit) => permit.bind_frame(id),
+            Self::Select(permit) => permit.bind_frame(id),
         }
     }
 
@@ -383,6 +387,7 @@ impl ResumePermit {
         match self {
             Self::Drain(permit) => vm.drain_permit = Some(permit),
             Self::Ancestor(permit) => vm.ancestor_child = Some(permit),
+            Self::Select(permit) => vm.select_child = Some(permit),
         }
     }
 }
@@ -423,6 +428,12 @@ pub struct Vm<H: Host> {
     ancestor_parent: Option<typed_ancestor::Parent>,
     #[cfg(not(target_arch = "wasm32"))]
     ancestor_child: Option<typed_ancestor::Child>,
+    #[cfg(not(target_arch = "wasm32"))]
+    select_root: Option<Box<typed_select::Root>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    select_parent: Option<typed_select::Parent>,
+    #[cfg(not(target_arch = "wasm32"))]
+    select_child: Option<typed_select::Child>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -485,6 +496,12 @@ impl<H: Host> Vm<H> {
             ancestor_parent: None,
             #[cfg(not(target_arch = "wasm32"))]
             ancestor_child: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            select_root: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            select_parent: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            select_child: None,
             rng_state: seed | 1,
             #[cfg(not(target_arch = "wasm32"))]
             fs_grants: Arc::default(),
@@ -687,6 +704,15 @@ impl<H: Host> Vm<H> {
                 AwaitProjection::Join
             };
             if crate::ir::TYPED_ASYNC_ENABLED {
+                let select = project.async_select_scope_for(&key).filter(|s| key == s.child_key());
+                if select.is_some() || self.select_child.is_some() {
+                    let (grant, s) = self.select_child.as_ref().zip(select).ok_or_else(invalid)?;
+                    if !self.in_worker || !grant.enter(&project, s, self.current_task,
+                        self.cancel_flag.as_ref(), captures, pc, site.task_slot, &spills[0], result)
+                    {
+                        return Err(invalid());
+                    }
+                }
                 let ancestor = project.async_ancestor_for(&key).filter(|a| key == a.child_key());
                 if ancestor.is_some() || self.ancestor_child.is_some() {
                     let (grant, a) = self.ancestor_child.as_mut().zip(ancestor).ok_or_else(invalid)?;
@@ -771,6 +797,9 @@ impl<H: Host> Vm<H> {
                     // still belong to its existing terminal cleanup.
                     *slot = None;
                 }
+            }
+            if self.select_child.as_mut().is_some_and(|grant| !grant.advance(next, &spills[0])) {
+                return Err(invalid());
             }
             Ok(Some(next))
         })();
@@ -1372,6 +1401,7 @@ impl<H: Host> Vm<H> {
             if let Some(p) = project.as_deref() {
                 self.enter_failure_job(p, &key, &args, module, call_span)?;
                 self.enter_ancestor_job(p, &key, &args, module, call_span)?;
+                self.enter_select_parent(p, &key, &args, module, call_span)?;
             }
             let scope = project.as_ref().and_then(|p| p.async_scope_parent(&key));
             match (&mut self.scope_permit, scope) {
@@ -1626,6 +1656,7 @@ impl<H: Host> Vm<H> {
         let outcome = self.exec_block(f.module, &mut scopes, body, false);
         #[cfg(not(target_arch = "wasm32"))]
         if self.call_depth == 1 {
+            drop(self.select_root.take());
             if let Some(root) = self.drain_root.take() {
                 root.finish(outcome.is_ok());
             }
@@ -2038,6 +2069,10 @@ impl<H: Host> Vm<H> {
             let grant = match drain {
                 Some(edge) => self.drain_frame_entry(edge, &key, direct, &slots, module, span)?
                     .map(ResumePermit::Drain),
+                None if crate::ir::TYPED_ASYNC_ENABLED && program.async_select_scope_for(&key).is_some() => {
+                    let select = program.async_select_scope_for(&key).expect("checked select role");
+                    Some(ResumePermit::Select(self.select_frame_entry(select, &key, direct, &slots, module, span)?))
+                }
                 None if crate::ir::TYPED_ASYNC_ENABLED => match program.async_ancestor_for(&key) {
                     Some(a) => Some(ResumePermit::Ancestor(
                         self.ancestor_frame_entry(a, &key, direct, &slots, module, span)?)),
@@ -2676,6 +2711,9 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
+            if project.async_select_scope_site(expr.id).is_some_and(|s| expr.id != s.start()) {
+                return self.eval_select_call(module, scopes, expr, plan);
+            }
             if project.async_ancestor_site(expr.id).is_some_and(|a| expr.id != a.start()) {
                 return self.eval_ancestor_call(module, scopes, expr, plan);
             }
