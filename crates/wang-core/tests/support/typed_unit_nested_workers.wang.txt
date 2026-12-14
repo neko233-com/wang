@@ -1,0 +1,104 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn decide(value: bool, phase: int) -> bool {
+    if phase == 1 { Io.Println("outer condition committed"); }
+    else { Io.Println("inner condition committed"); }
+    return value;
+}
+
+fn must(value: bool) {
+    if !value { Panic("invalid nested delivery"); }
+}
+
+async fn nested(first: Task, outer: Task, inner: Task, merge: Task) {
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if decide(a, 1) {
+        let outcome_b = await outer;
+        let b = match (outcome_b) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let local = 23;
+        if decide(b, 2) {
+            let outcome_c = await inner;
+            let c = match (outcome_c) {
+                TaskOutcome.Ready() => true,
+                TaskOutcome.Cancelled() => false,
+                TaskOutcome.Failed() => false
+            };
+            must(c && local == 23);
+            Io.Println("inner arm completed");
+        } else {
+            let outcome_c = await first;
+            let c = match (outcome_c) {
+                TaskOutcome.Ready() => true,
+                TaskOutcome.Cancelled() => false,
+                TaskOutcome.Failed() => false
+            };
+            Panic("wrong nested arm");
+        }
+        let outcome_joined = await merge;
+        let joined = match (outcome_joined) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        must(joined && local == 23);
+    } else {
+        let outcome_other = await inner;
+        let other = match (outcome_other) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        Panic("wrong outer arm");
+    }
+    let outcome_z = await first;
+    let z = match (outcome_z) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(z);
+    Io.Println("nested converged");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(4);
+    let ga: Channel<int> = Channel.Create(1);
+    let gb: Channel<int> = Channel.Create(1);
+    let gc: Channel<int> = Channel.Create(1);
+    let gd: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let b = Task.Launch(gated, ready, gb);
+    let c = Task.Launch(gated, ready, gc);
+    let d = Task.Launch(gated, ready, gd);
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    ready.Receive();
+    let worker = nested(a, b, c, d);
+    Io.Println("nested baseline");
+    while !Fs.Exists("nested-release-first") { Time.SleepMs(2); }
+    ga.Send(1);
+    while !Fs.Exists("nested-release-outer") { Time.SleepMs(2); }
+    gb.Send(1);
+    while !Fs.Exists("nested-release-inner") { Time.SleepMs(2); }
+    gc.Send(1);
+    while !Fs.Exists("nested-release-merge") { Time.SleepMs(2); }
+    gd.Send(1);
+    Assert(worker.Join());
+    Assert(a.Join());
+    Assert(b.Join());
+    Assert(c.Join());
+    Assert(d.Join());
+}

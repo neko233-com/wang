@@ -1,0 +1,110 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn choose(ok: bool, value: int) -> bool {
+    Io.Println("choice evaluated once");
+    if value == 0 { Panic("condition fault"); }
+    return ok;
+}
+
+fn check_arm(value: int) {
+    if value < 0 { Panic("arm fault"); }
+}
+
+fn must(value: bool) { if !value { Panic("invalid arm value"); } }
+
+async fn run(first: Task, left: Task, right: Task, owner: Arc<int>) {
+    let outcome_initial = await first;
+    let initial = match (outcome_initial) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let held = owner.Clone();
+    let outer = held.Get();
+    if choose(initial, outer) {
+        let outcome_selected = await left;
+        let selected = match (outcome_selected) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let lexical = held.Clone();
+        check_arm(lexical.Get());
+        must(selected);
+        must(lexical.Get() == outer);
+        Io.Println("true arm");
+    } else {
+        let outcome_selected = await right;
+        let selected = match (outcome_selected) {
+            TaskOutcome.Ready() => true,
+            TaskOutcome.Cancelled() => false,
+            TaskOutcome.Failed() => false
+        };
+        let lexical = held.Clone();
+        must(selected);
+        must(lexical.Get() == outer);
+        Io.Println("false arm");
+    }
+    let outcome_joined = await first;
+    let joined = match (outcome_joined) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    must(joined == initial);
+    must(held.Get() == outer);
+    Io.Println("converged once");
+}
+
+fn drive(take_left: bool, value: int) {
+    let owner = Arc.New(value);
+    let baseline = owner.StrongCount();
+    let ready: Channel<int> = Channel.Create(3);
+    let ga: Channel<int> = Channel.Create(1);
+    let gl: Channel<int> = Channel.Create(1);
+    let gr: Channel<int> = Channel.Create(1);
+    let a = Task.Launch(gated, ready, ga);
+    let left = Task.Launch(gated, ready, gl);
+    let right = Task.Launch(gated, ready, gr);
+    AssertEq(ready.Receive(), 1);
+    AssertEq(ready.Receive(), 1);
+    AssertEq(ready.Receive(), 1);
+    let continuation = run(a, left, right, owner);
+    if take_left {
+        ga.Send(1);
+        gl.Send(1);
+    } else {
+        Assert(a.Cancel());
+        Assert(!a.Join());
+        gr.Send(1);
+    }
+    if value > 0 {
+        Assert(continuation.Join());
+        Assert(continuation.IsCompleted());
+    } else {
+        Assert(!continuation.Join());
+        Assert(continuation.IsFailed());
+        Assert(!continuation.IsCancelled());
+    }
+    AssertEq(owner.StrongCount(), baseline);
+    if take_left {
+        Assert(!right.IsDone());
+        gr.Send(1);
+    } else {
+        Assert(!left.IsDone());
+        gl.Send(1);
+    }
+    Assert(left.Join());
+    Assert(right.Join());
+}
+
+fn main() {
+    drive(true, 13);
+    drive(false, 19);
+    drive(true, -23);
+    drive(false, 0);
+    Io.Println("branch ownership clean");
+}
