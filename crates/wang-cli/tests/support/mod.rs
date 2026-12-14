@@ -25,3 +25,24 @@ pub fn app_stderr(stderr: &[u8], archive: bool) -> &[u8] {
         .expect("missing banner newline");
     &stderr[end + 1..]
 }
+
+/// Reserve a directory no other test process or fixture owns. Wall clocks can
+/// return the same tick to threads, and an older process ID can be reused.
+#[allow(dead_code)]
+pub fn exclusive_temp_dir(label: &str) -> PathBuf {
+    use std::io::ErrorKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let parent = std::env::temp_dir();
+    for _ in 0..128 {
+        let slot = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("wang-{label}-{}-{slot}", std::process::id()));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create disposable Wang fixture directory: {error}"),
+        }
+    }
+    panic!("could not reserve a disposable Wang fixture directory after 128 attempts");
+}
