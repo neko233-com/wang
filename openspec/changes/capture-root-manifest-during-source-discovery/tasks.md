@@ -6,4 +6,4 @@
 
 ## 2. Local acceptance
 
-- [ ] 2.1 Run the bounded Windows `source_watch_root_` group in the `wang-core` integration test `parse_cache`, and verify the CLI compiles with the shared discovery path. Record exact process outcomes. No watcher or archive execution is required.
+- [x] 2.1 Run the bounded Windows `source_watch_root_` group in the `wang-core` integration test `parse_cache`, and verify the CLI compiles with the shared discovery path. Record exact process outcomes. No watcher or archive execution is required.
