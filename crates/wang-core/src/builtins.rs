@@ -114,16 +114,17 @@ fn channel_send_value<H: Host>(
     span: Span,
     id: i64,
     value: Value,
-) -> R<()> {
+    blocking: bool,
+) -> R<bool> {
     let slot = channel_slot(id)
         .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
     let payload = SendValue::from_value(&value)
         .map_err(|message| err(module, span, message))?;
     let mut state = slot.state.lock().expect("channel poisoned");
-    if state.closed {
-        return Err(err(module, span, "channel is closed for send"));
-    }
     let capacity = state.capacity.max(1);
+    if !blocking && (state.closed || state.queue.len() >= capacity) {
+        return Ok(false);
+    }
     while state.queue.len() >= capacity && !state.closed {
         if vm.is_cancelled() {
             return Err(err(module, span, "coroutine cancelled"));
@@ -141,7 +142,7 @@ fn channel_send_value<H: Host>(
     drop(state);
     slot.ready.notify_all();
     wake_channel_waiters();
-    Ok(())
+    Ok(true)
 }
 
 fn channel_try_recv_value(id: i64) -> Option<SendValue> {
@@ -472,15 +473,12 @@ fn call_channel_method<H: Host>(
     match name {
         "Send" | "SendBlocking" => {
             let value = arg(&args, 0, module, span)?.clone();
-            channel_send_value(vm, module, span, id, value)?;
+            channel_send_value(vm, module, span, id, value, true)?;
             Ok(Value::Void)
         }
         "TrySend" => {
             let value = arg(&args, 0, module, span)?.clone();
-            match channel_send_value(vm, module, span, id, value) {
-                Ok(()) => Ok(Value::Bool(true)),
-                Err(_) => Ok(Value::Bool(false)),
-            }
+            Ok(Value::Bool(channel_send_value(vm, module, span, id, value, false).unwrap_or(false)))
         }
         "Receive" | "Recv" => channel_recv_value(vm, module, span, id),
         "TryReceive" | "TryRecv" => {
@@ -1309,10 +1307,9 @@ pub fn call_builtin<H: Host>(
             let Some(project) = vm.project() else {
                 return Err(err(module, span, "reflect.new needs a loaded project"));
             };
-            let def = project
-                .structs
-                .values()
+            let def = project.reflection.types.iter()
                 .find(|s| s.name == target)
+                .and_then(|s| project.structs.get(&s.key))
                 .ok_or_else(|| err(module, span, format!("unknown type `{}`", target)))?;
             let fields: Vec<(String, Value)> = def
                 .fields
@@ -3096,39 +3093,76 @@ fn json_get<'a>(value: &'a JsonValue, path: &[JsonPath]) -> Option<&'a JsonValue
 }
 
 fn json_set(value: &mut JsonValue, path: &[JsonPath], new_value: JsonValue) -> Result<(), String> {
-    if path.is_empty() {
-        *value = new_value;
-        return Ok(());
+    // Preflight the entire path before replacing even the first mismatched
+    // parent. Count only new slots; compare before adding one to an index.
+    if path.len() > 128 {
+        return Err("json set path too deep".into());
     }
-    match &path[0] {
-        JsonPath::Key(key) => {
-            if !value.is_object() {
-                *value = JsonValue::Object(JsonMap::new());
+    let mut budget = 1_048_576usize;
+    let mut existing = Some(&*value);
+    for part in path {
+        existing = match part {
+            JsonPath::Key(key) => existing.and_then(|v| v.get(key)),
+            JsonPath::Index(index) => {
+                let array = existing.and_then(JsonValue::as_array);
+                let len = array.map_or(0, Vec::len);
+                if *index >= len {
+                    let gap = *index - len;
+                    if gap >= budget {
+                        return Err("json set array growth limit exceeded".into());
+                    }
+                    budget -= gap + 1;
+                }
+                array.and_then(|a| a.get(*index))
             }
-            let obj = value.as_object_mut().unwrap();
-            if path.len() == 1 {
-                obj.insert(key.clone(), new_value);
-                Ok(())
-            } else {
-                let child = obj.entry(key.clone()).or_insert(JsonValue::Null);
-                json_set(child, &path[1..], new_value)
+        };
+    }
+    let mut dst = value;
+    for part in path {
+        dst = match part {
+            JsonPath::Key(key) => {
+                if !dst.is_object() {
+                    *dst = JsonValue::Object(JsonMap::new());
+                }
+                dst.as_object_mut().unwrap().entry(key.clone()).or_insert(JsonValue::Null)
             }
+            JsonPath::Index(index) => {
+                if !dst.is_array() {
+                    *dst = JsonValue::Array(Vec::new());
+                }
+                let array = dst.as_array_mut().unwrap();
+                if *index >= array.len() {
+                    array.resize(*index + 1, JsonValue::Null);
+                }
+                &mut array[*index]
+            }
+        };
+    }
+    *dst = new_value;
+    Ok(())
+}
+
+#[cfg(test)]
+mod json_write_tests {
+    use super::{json_set, parse_json_path, JsonValue};
+
+    #[test]
+    fn failed_growth_does_not_replace_the_parent() {
+        let original = serde_json::json!({"keep": 42});
+        let mut doc = original.clone();
+        for text in [
+            "keep[524288].child[524288]".to_string(),
+            format!("keep[{}]", usize::MAX),
+            "keep[1048576]".to_string(),
+        ] {
+            let path = parse_json_path(&text);
+            assert_eq!(json_set(&mut doc, &path, JsonValue::Null).unwrap_err(),
+                       "json set array growth limit exceeded");
+            assert_eq!(doc, original);
         }
-        JsonPath::Index(index) => {
-            if !value.is_array() {
-                *value = JsonValue::Array(Vec::new());
-            }
-            let array = value.as_array_mut().unwrap();
-            while array.len() <= *index {
-                array.push(JsonValue::Null);
-            }
-            if path.len() == 1 {
-                array[*index] = new_value;
-                Ok(())
-            } else {
-                json_set(&mut array[*index], &path[1..], new_value)
-            }
-        }
+        let path = parse_json_path(&"a.".repeat(129));
+        assert_eq!(json_set(&mut doc, &path, JsonValue::Null).unwrap_err(), "json set path too deep");
+        assert_eq!(doc, original);
     }
 }
 
@@ -3183,8 +3217,75 @@ fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
 // on relaxed/acquire/release elision.
 // ============================================================================
 
+#[derive(Default)]
 struct SyncMutex {
-    held: AtomicBool,
+    owner: Mutex<Option<std::thread::ThreadId>>,
+    available: Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SyncMutex {
+    fn acquire(&self, timeout: Option<Duration>) -> bool {
+        let current = std::thread::current().id();
+        let mut owner = self.owner.lock().unwrap();
+        if *owner == Some(current) {
+            return false;
+        }
+        if let Some(limit) = timeout {
+            (owner, _) = self.available.wait_timeout_while(owner, limit, |v| v.is_some()).unwrap();
+            if owner.is_some() {
+                return false;
+            }
+        } else {
+            owner = self.available.wait_while(owner, |v| v.is_some()).unwrap();
+        }
+        *owner = Some(current);
+        true
+    }
+
+    fn release(&self) -> Result<(), SysErr> {
+        let mut owner = self.owner.lock().unwrap();
+        if *owner != Some(std::thread::current().id()) {
+            return Err(SysErr { kind: "InvalidState", message: "mutex not owned by caller".into(), path: String::new() });
+        }
+        *owner = None;
+        self.available.notify_one();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct SyncCondition {
+    queue: Mutex<VecDeque<Arc<Condvar>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SyncCondition {
+    fn wait(&self, mutex: &SyncMutex, timeout: Duration) -> Result<bool, SysErr> {
+        // Holding the queue through release closes the lost-wakeup window.
+        // Only removal by a notifier counts as a signal, never a spurious wake.
+        let waiter = Arc::new(Condvar::new());
+        let mut queue = self.queue.lock().unwrap();
+        mutex.release()?;
+        queue.push_back(waiter.clone());
+        let pending = |q: &mut VecDeque<Arc<Condvar>>| q.iter().any(|w| Arc::ptr_eq(w, &waiter));
+        (queue, _) = waiter.wait_timeout_while(queue, timeout, pending).unwrap();
+        let notified = !pending(&mut queue);
+        if !notified {
+            queue.retain(|w| !Arc::ptr_eq(w, &waiter));
+        }
+        drop(queue);
+        mutex.acquire(None);
+        Ok(notified)
+    }
+
+    fn signal(&self, broadcast: bool) {
+        let mut queue = self.queue.lock().unwrap();
+        while let Some(waiter) = queue.pop_front() {
+            waiter.notify_one();
+            if !broadcast { break; }
+        }
+    }
 }
 struct SyncRwLock {
     readers: AtomicI64,
@@ -3204,9 +3305,40 @@ struct SyncWg {
     wake: Condvar,
 }
 struct SyncBarrier {
-    parties: usize,
-    count: AtomicI64,
-    gen: AtomicI64,
+    parties: i64,
+    state: Mutex<BarrierRound>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct BarrierRound {
+    arrived: i64,
+    generation: u64,
+}
+
+impl SyncBarrier {
+    fn wait(&self, timeout: Duration) -> i64 {
+        let mut state = self.state.lock().unwrap();
+        let generation = state.generation;
+        state.arrived += 1;
+        if state.arrived == self.parties {
+            state.arrived = 0;
+            state.generation = generation.wrapping_add(1);
+            self.wake.notify_all();
+            return 0;
+        }
+        // The last arrival and timeout withdrawal must commit under the same lock.
+        if !timeout.is_zero() {
+            (state, _) = self.wake.wait_timeout_while(state, timeout, |s| {
+                s.generation == generation
+            }).unwrap();
+        }
+        if state.generation != generation {
+            return 0;
+        }
+        state.arrived -= 1;
+        -1
+    }
 }
 
 #[derive(Clone)]
@@ -3214,7 +3346,7 @@ enum SyncObj {
     Mutex(Arc<SyncMutex>),
     RwLock(Arc<SyncRwLock>),
     Sem(Arc<SyncSem>),
-    Cond(Arc<()>),
+    Cond(Arc<SyncCondition>),
     Once(Arc<SyncOnce>),
     Wg(Arc<SyncWg>),
     Barrier(Arc<SyncBarrier>),
@@ -3314,7 +3446,9 @@ fn sys_state() -> &'static Mutex<SysState> {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         Mutex::new(SysState {
-            root,
+            // In particular, Windows TEMP may use an 8.3 alias. Resolve
+            // relative input from the same root used for containment checks.
+            root: canonical_root(&root),
             streams: HashMap::new(),
             locks: HashMap::new(),
             host_fs: None,
@@ -3467,12 +3601,10 @@ fn map_io_err(e: &std::io::Error, path: &str) -> SysErr {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn clean_extended(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        p.to_path_buf()
-    }
+    #[cfg(windows)]
+    { crate::source::plain_path(p) }
+    #[cfg(not(windows))]
+    { p.to_path_buf() }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3530,7 +3662,7 @@ fn lexical_normalize(p: &Path) -> PathBuf {
 fn resolve(
     state: &SysState,
     input: &str,
-    follow: bool,
+    check_leaf: bool,
 ) -> Result<PathBuf, SysErr> {
     let raw = input.trim().to_string();
     if raw.is_empty() {
@@ -3542,10 +3674,9 @@ fn resolve(
     }
     // Strip the Windows extended-length prefix before normalization; the
     // prefix alone must not be able to bypass containment checks.
-    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(raw.as_str());
-    let p = Path::new(cleaned);
-    let candidate = if p.is_absolute() {
-        p.to_path_buf()
+    let cleaned = clean_extended(Path::new(&raw));
+    let candidate = if cleaned.is_absolute() {
+        cleaned
     } else {
         state.root.join(cleaned)
     };
@@ -3558,49 +3689,64 @@ fn resolve(
             path: raw.clone(),
         });
     }
-    if follow {
-        if normalized.exists() {
-            let real = clean_extended(&fs::canonicalize(&normalized).map_err(|e| map_io_err(&e, &raw))?);
-            if normalized.parent().is_some_and(|parent| path_starts_with(parent, &real)) {
+    // Check even dangling links and missing leaf paths. Canonicalizing
+    // only the final path misses redirects back into the sandbox.
+    let mut probe = root_canon.clone();
+    let mut parts = normalized.components().skip(root_canon.components().count()).peekable();
+    while let Some(part) = parts.next() {
+        if !check_leaf && parts.peek().is_none() { break; }
+        probe.push(part);
+        match fs::symlink_metadata(&probe) {
+            Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(SysErr {
                     kind: "SandboxViolation",
-                    message: format!("symlink `{raw}` points to an ancestor directory"),
-                    path: raw.clone(),
+                    message: format!("symlink in sandbox path `{raw}`"),
+                    path: raw,
                 });
             }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(map_io_err(&e, &raw)),
+        }
+    }
+    let checked = if check_leaf { Some(normalized.as_path()) } else { normalized.parent() };
+    if let Some(ancestor) = checked.and_then(|p| p.ancestors().find(|a| a.exists())) {
+        if path_starts_with(ancestor, &root_canon) {
+            let real = clean_extended(&fs::canonicalize(ancestor).map_err(|e| map_io_err(&e, &raw))?);
             if !path_starts_with(&real, &root_canon) {
                 return Err(SysErr {
                     kind: "SandboxViolation",
-                    message: format!("symlink `{raw}` escapes the sandbox root"),
-                    path: raw.clone(),
+                    message: format!("ancestor of `{raw}` escapes the sandbox root"),
+                    path: raw,
                 });
             }
-            return Ok(real);
-        }
-    } else {
-        let root_lexical = lexical_normalize(&state.root);
-        let mut ancestor = normalized.parent();
-        while let Some(a) = ancestor {
-            // Stop once the lexical ancestor leaves the root; parents of the
-            // root are legitimately outside the sandbox and must not be checked.
-            if !path_starts_with(a, &root_lexical) {
-                break;
-            }
-            if a.exists() {
-                let real_a = clean_extended(&fs::canonicalize(a).map_err(|e| map_io_err(&e, &raw))?);
-                if !path_starts_with(&real_a, &root_canon) {
-                    return Err(SysErr {
-                        kind: "SandboxViolation",
-                        message: format!("ancestor of `{raw}` escapes the sandbox root"),
-                        path: raw.clone(),
-                    });
-                }
-                break;
-            }
-            ancestor = a.parent();
         }
     }
     Ok(normalized)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_entry(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const DIRECTORY: u32 = 0x10;
+        const REPARSE_POINT: u32 = 0x400;
+        // A directory symlink is not a directory to is_dir(), but Windows
+        // requires RemoveDirectoryW rather than DeleteFileW for the link.
+        // Never pass a directory reparse point to recursive removal.
+        if meta.file_attributes() & (DIRECTORY | REPARSE_POINT) == (DIRECTORY | REPARSE_POINT) {
+            return fs::remove_dir(path);
+        }
+    }
+    if !meta.is_dir() {
+        fs::remove_file(path)
+    } else if recursive {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_dir(path)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -3670,8 +3816,9 @@ fn sys_walk(dir: &Path, root: &Path, out: &mut Vec<JsonValue>) -> Result<(), Sys
             .unwrap_or(&entry)
             .to_string_lossy()
             .replace('\\', "/");
+        let item = fs::symlink_metadata(&entry).map_err(|e| map_io_err(&e, &rel))?;
         out.push(JsonValue::String(rel));
-        if entry.is_dir() {
+        if item.is_dir() {
             sys_walk(&entry, root, out)?;
         }
     }
@@ -3711,7 +3858,7 @@ fn sys_call_sync<H: Host>(
                 sync_table()
                     .lock()
                     .unwrap()
-                    .insert(id, SyncObj::Mutex(Arc::new(SyncMutex { held: AtomicBool::new(false) })));
+                    .insert(id, SyncObj::Mutex(Arc::new(SyncMutex::default())));
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncMutexLock" => {
@@ -3720,10 +3867,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
                 };
-                let acquired = sync_timed_spin(
-                    &mut || m.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok(),
-                    timeout,
-                );
+                let acquired = m.acquire(Some(Duration::from_millis(timeout.max(0) as u64)));
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncMutexUnlock" => {
@@ -3731,7 +3875,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
                 };
-                m.held.store(false, Ordering::SeqCst);
+                m.release()?;
                 Ok(sys_ok(JsonValue::Null))
             }
 
@@ -3860,39 +4004,28 @@ fn sys_call_sync<H: Host>(
             // ---- std.sync: condvar -----------------------------------------
             "Sys.SyncCondNew" => {
                 let id = next_sync_id();
-                sync_table().lock().unwrap().insert(id, SyncObj::Cond(Arc::new(())));
+                sync_table().lock().unwrap().insert(id, SyncObj::Cond(Arc::new(SyncCondition::default())));
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncCondWait" => {
                 let cond_id = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 let mutex_id = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 2, module, span)?, module, span)?;
-                let _cond = sync_lookup(cond_id).ok_or_else(|| SysErr {
-                    kind: "InvalidState",
-                    message: "unknown condvar handle".into(),
-                    path: String::new(),
-                })?;
-                let _mutex = sync_lookup(mutex_id).ok_or_else(|| SysErr {
-                    kind: "InvalidState",
-                    message: "unknown mutex handle".into(),
-                    path: String::new(),
-                })?;
-                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
-                let _ = cond_id;
-                // No per-condvar state in the interpreter: park on a shared
-                // waker paired with the mutex slot to keep the pairing honest.
-                let (pair_mutex, pair_cond) = channel_waker();
-                let guard = pair_mutex.lock().unwrap();
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let (_g, result) = pair_cond.wait_timeout(guard, remaining).unwrap();
-                Ok(sys_ok(JsonValue::Bool(!result.timed_out())))
+                let Some(SyncObj::Cond(cv)) = sync_lookup(cond_id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown condvar handle".into(), path: String::new() });
+                };
+                let Some(SyncObj::Mutex(m)) = sync_lookup(mutex_id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
+                };
+                let notified = cv.wait(&m, Duration::from_millis(timeout.max(0) as u64))?;
+                Ok(sys_ok(JsonValue::Bool(notified)))
             }
-            "Sys.SyncCondSignal" => {
-                let _id = as_i64(&arg(args, 0, module, span)?, module, span)?;
-                Ok(sys_ok(JsonValue::Null))
-            }
-            "Sys.SyncCondBroadcast" => {
-                let _id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            "Sys.SyncCondSignal" | "Sys.SyncCondBroadcast" => {
+                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let Some(SyncObj::Cond(cv)) = sync_lookup(id) else {
+                    return Err(SysErr { kind: "InvalidState", message: "unknown condvar handle".into(), path: String::new() });
+                };
+                cv.signal(op == "Sys.SyncCondBroadcast");
                 Ok(sys_ok(JsonValue::Null))
             }
 
@@ -3978,9 +4111,9 @@ fn sys_call_sync<H: Host>(
                 sync_table().lock().unwrap().insert(
                     id,
                     SyncObj::Barrier(Arc::new(SyncBarrier {
-                        parties: parties.max(1) as usize,
-                        count: AtomicI64::new(0),
-                        gen: AtomicI64::new(0),
+                        parties: parties.max(1),
+                        state: Mutex::new(BarrierRound::default()),
+                        wake: Condvar::new(),
                     })),
                 );
                 Ok(sys_ok(JsonValue::from(id)))
@@ -3991,23 +4124,8 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::Barrier(b)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown barrier handle".into(), path: String::new() });
                 };
-                let arrived = b.count.fetch_add(1, Ordering::SeqCst);
-                if arrived + 1 == b.parties as i64 {
-                    b.count.store(0, Ordering::SeqCst);
-                    b.gen.fetch_add(1, Ordering::SeqCst);
-                    return Ok(sys_ok(JsonValue::from(0)));
-                }
-                let gen = b.gen.load(Ordering::SeqCst);
-                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
-                loop {
-                    if b.gen.load(Ordering::SeqCst) != gen {
-                        return Ok(sys_ok(JsonValue::from(0)));
-                    }
-                    if Instant::now() >= deadline {
-                        return Ok(sys_ok(JsonValue::from(-1)));
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                let result = b.wait(Duration::from_millis(timeout.max(0) as u64));
+                Ok(sys_ok(JsonValue::from(result)))
             }
 
             // ---- std.sync: atomic int64 -------------------------------------
@@ -4127,7 +4245,7 @@ fn sys_call_native<H: Host>(
             // ---- path helpers -------------------------------------------------
             "Sys.FsNormalize" => {
                 let input = arg_str(0)?;
-                let resolved = resolve(&state, &input, false)?;
+                let resolved = resolve(&state, &input, true)?;
                 Ok(sys_ok(JsonValue::String(resolved.to_string_lossy().to_string())))
             }
             "Sys.FsJoin" => {
@@ -4153,8 +4271,8 @@ fn sys_call_native<H: Host>(
                         path: input,
                     });
                 }
-                state.root = p.clone();
-                Ok(sys_ok(JsonValue::String(p.to_string_lossy().to_string())))
+                state.root = clean_extended(&p);
+                Ok(sys_ok(JsonValue::String(state.root.to_string_lossy().to_string())))
             }
 
             // ---- read / write -------------------------------------------------
@@ -4176,7 +4294,7 @@ fn sys_call_native<H: Host>(
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 fs::write(&path, text).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -4189,7 +4307,7 @@ fn sys_call_native<H: Host>(
                     message: format!("invalid hex payload: {e}"),
                     path: input.clone(),
                 })?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 fs::write(&path, bytes).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -4216,7 +4334,7 @@ fn sys_call_native<H: Host>(
                     }
                 };
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 fs::write(&path, &data).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -4224,7 +4342,7 @@ fn sys_call_native<H: Host>(
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 let mut file = fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -4237,7 +4355,7 @@ fn sys_call_native<H: Host>(
                 let input = arg_str(0)?;
                 let text = arg_str(1)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 let parent = path.parent().ok_or_else(|| SysErr {
                     kind: "InvalidPath",
                     message: "file has no parent directory".to_string(),
@@ -4258,10 +4376,12 @@ fn sys_call_native<H: Host>(
                 ));
                 state.next_id += 1;
                 {
-                    let mut file = File::create(&tmp).map_err(|e| map_io_err(&e, &input))?;
-                    file.write_all(text.as_bytes())
-                        .map_err(|e| map_io_err(&e, &input))?;
-                    file.sync_all().map_err(|e| map_io_err(&e, &input))?;
+                    let mut file = File::create_new(&tmp).map_err(|e| map_io_err(&e, &input))?;
+                    if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_all()) {
+                        drop(file);
+                        let _ = fs::remove_file(&tmp);
+                        return Err(map_io_err(&e, &input));
+                    }
                 }
                 fs::rename(&tmp, &path).map_err(|e| {
                     let _ = fs::remove_file(&tmp);
@@ -4284,7 +4404,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsOpenWriter" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 let file = File::create(&path).map_err(|e| map_io_err(&e, &input))?;
                 let id = state.next_id;
                 state.next_id += 1;
@@ -4294,7 +4414,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsOpenAppend" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 let file = fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -4408,7 +4528,8 @@ fn sys_call_native<H: Host>(
             }
             "Sys.FsExists" => {
                 let input = arg_str(0)?;
-                let path = resolve(&state, &input, false);
+                require_cap(grants, Cap::Read, &input)?;
+                let path = resolve(&state, &input, true);
                 Ok(sys_ok(JsonValue::Bool(path.map(|p| p.exists()).unwrap_or(false))))
             }
 
@@ -4416,39 +4537,31 @@ fn sys_call_native<H: Host>(
             "Sys.FsMkdir" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 fs::create_dir(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsMkdirAll" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 fs::create_dir_all(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
-            "Sys.FsRemove" => {
+            "Sys.FsRemove" | "Sys.FsRemoveAll" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Delete, &input)?;
                 let path = resolve(&state, &input, false)?;
-                if path.is_dir() {
-                    fs::remove_dir(&path)
-                } else {
-                    fs::remove_file(&path)
+                // resolve has checked containment; the reverse prefix test
+                // catches the root itself, including aliases such as "a/..".
+                if path_starts_with(&canonical_root(&state.root), &path) {
+                    return Err(SysErr {
+                        kind: "SandboxViolation",
+                        message: "cannot remove the sandbox root".to_string(),
+                        path: input,
+                    });
                 }
-                .map_err(|e| map_io_err(&e, &input))?;
-                Ok(sys_ok(JsonValue::Null))
-            }
-            "Sys.FsRemoveAll" => {
-                let input = arg_str(0)?;
-                require_cap(grants, Cap::Delete, &input)?;
-                let path = resolve(&state, &input, false)?;
-                if path.is_dir() {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_file(&path)
-                }
-                .map_err(|e| map_io_err(&e, &input))?;
+                remove_entry(&path, op == "Sys.FsRemoveAll").map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsRename" => {
@@ -4457,7 +4570,7 @@ fn sys_call_native<H: Host>(
                 require_cap(grants, Cap::Write, &from)?;
                 require_cap(grants, Cap::Write, &to)?;
                 let from_path = resolve(&state, &from, false)?;
-                let to_path = resolve(&state, &to, false)?;
+                let to_path = resolve(&state, &to, true)?;
                 fs::rename(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -4467,14 +4580,14 @@ fn sys_call_native<H: Host>(
                 require_cap(grants, Cap::Read, &from)?;
                 require_cap(grants, Cap::Write, &to)?;
                 let from_path = resolve(&state, &from, true)?;
-                let to_path = resolve(&state, &to, false)?;
+                let to_path = resolve(&state, &to, true)?;
                 fs::copy(&from_path, &to_path).map_err(|e| map_io_err(&e, &from))?;
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsWalk" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Traverse, &input)?;
-                let dir = resolve(&state, &input, false)?;
+                let dir = resolve(&state, &input, true)?;
                 let mut out = Vec::new();
                 sys_walk(&dir, &dir, &mut out)?;
                 Ok(sys_ok(JsonValue::Array(out)))
@@ -4482,7 +4595,10 @@ fn sys_call_native<H: Host>(
             "Sys.FsTempDir" => {
                 let prefix = arg_str(0)?;
                 require_cap(grants, Cap::Write, "")?;
-                let base = state.root.join(".wang-tmp");
+                if prefix.contains(['/', '\\', '\0']) {
+                    return Err(SysErr { kind: "InvalidPath", message: "invalid temp prefix".into(), path: prefix });
+                }
+                let base = resolve(&state, ".wang-tmp", true)?;
                 fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
                 let stamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -4496,7 +4612,10 @@ fn sys_call_native<H: Host>(
             "Sys.FsCreateTemp" => {
                 let prefix = arg_str(0)?;
                 require_cap(grants, Cap::Write, "")?;
-                let base = state.root.join(".wang-tmp");
+                if prefix.contains(['/', '\\', '\0']) {
+                    return Err(SysErr { kind: "InvalidPath", message: "invalid temp prefix".into(), path: prefix });
+                }
+                let base = resolve(&state, ".wang-tmp", true)?;
                 fs::create_dir_all(&base).map_err(|e| map_io_err(&e, ""))?;
                 let stamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -4504,7 +4623,7 @@ fn sys_call_native<H: Host>(
                     .unwrap_or(0);
                 let file = base.join(format!("{prefix}-{stamp}-{}", state.next_id));
                 state.next_id += 1;
-                File::create(&file).map_err(|e| map_io_err(&e, ""))?;
+                File::create_new(&file).map_err(|e| map_io_err(&e, ""))?;
                 Ok(sys_ok(JsonValue::String(file.to_string_lossy().to_string())))
             }
             "Sys.FsSymlink" => {
@@ -4534,7 +4653,7 @@ fn sys_call_native<H: Host>(
             "Sys.FsLockExclusive" => {
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Write, &input)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 // Process-local advisory lock only. Cross-process OS file locks
                 // are [partial] on this toolchain: the slot keeps the file open
                 // as a hold, but no flock/LockFileEx is taken yet.
@@ -4611,6 +4730,11 @@ fn sys_call_native<H: Host>(
             "Sys.OsEnvAll" => {
                 let mut pairs = Vec::new();
                 for (k, v) in std::env::vars() {
+                    // Windows command processors pass drive directories as
+                    // =C:=... pseudo-variables. These are not user env keys.
+                    if k.is_empty() || k.contains('=') {
+                        continue;
+                    }
                     pairs.push(JsonValue::Array(vec![
                         JsonValue::String(k),
                         JsonValue::String(v),
@@ -4629,13 +4753,13 @@ fn sys_call_native<H: Host>(
             }
             "Sys.OsCwd" => {
                 let cwd = std::env::current_dir()
-                    .map(|p| p.to_string_lossy().to_string())
+                    .map(|p| canonical_root(&p).to_string_lossy().to_string())
                     .unwrap_or_default();
                 Ok(sys_ok(JsonValue::String(cwd)))
             }
             "Sys.OsSetCwd" => {
                 let input = arg_str(0)?;
-                let path = resolve(&state, &input, false)?;
+                let path = resolve(&state, &input, true)?;
                 std::env::set_current_dir(&path).map_err(|e| map_io_err(&e, &input))?;
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -5116,14 +5240,15 @@ fn net_call<H: Host>(
                     format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
                 )
             })?;
-            if off < 0 || len < 0 || off as usize + len as usize > cap {
+            let end = i128::from(off) + i128::from(len);
+            if off < 0 || len < 0 || end > cap as i128 {
                 return Err(err(
                     module,
                     span,
                     format!(
                         "recv_into range {}..{} out of bounds (buffer length {})",
                         off,
-                        off + len,
+                        end,
                         cap
                     ),
                 ));
@@ -5183,14 +5308,15 @@ fn net_call<H: Host>(
                     format!("expected `byte[]` or `memview`, found `{}`", buf.type_name()),
                 )
             })?;
-            if off < 0 || len < 0 || off as usize + len as usize > cap {
+            let end = i128::from(off) + i128::from(len);
+            if off < 0 || len < 0 || end > cap as i128 {
                 return Err(err(
                     module,
                     span,
                     format!(
                         "recv_into range {}..{} out of bounds (buffer length {})",
                         off,
-                        off + len,
+                        end,
                         cap
                     ),
                 ));

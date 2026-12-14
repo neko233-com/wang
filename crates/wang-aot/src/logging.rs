@@ -1,4 +1,4 @@
-//! Console/file diagnostics for the Windows x64 freestanding runtime.
+//! Console/file diagnostics for Windows x64 and hosted POSIX runtimes.
 use super::*;
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
@@ -21,7 +21,7 @@ impl AotCompiler<'_> {
             .module
             .declare_function(symbol, Linkage::Import, &sig)
             .map_err(|e| format!("cannot declare AOT runtime `{symbol}`: {e}"))?;
-        let result = self.call_runtime(builder, id, args);
+        let result = self.call_runtime(builder, RuntimeId::Bound(id), args);
         Ok(result.unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
     }
 
@@ -33,13 +33,14 @@ impl AotCompiler<'_> {
         args: &[Expr],
     ) -> Result<Value, String> {
         let target = self.module.isa().triple();
-        if target.operating_system != OperatingSystem::Windows
-            || target.architecture != target_lexicon::Architecture::X86_64
-            || target != &Triple::host()
-            || std::env::var_os("WANG_AOT_CC").is_some()
+        if self.module.target_config().pointer_type() != types::I64
+            || (target.operating_system == OperatingSystem::Windows
+                && (target.architecture != target_lexicon::Architecture::X86_64
+                    || target != &Triple::host()
+                    || std::env::var_os("WANG_AOT_CC").is_some()))
         {
             return Err(format!(
-                "AOT `{name}` requires the Windows x64 in-tree linker"
+                "AOT `{name}` requires the Windows x64 in-tree linker or 64-bit POSIX runtime"
             ));
         }
         let symbol = match name {

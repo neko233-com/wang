@@ -1,0 +1,57 @@
+import "math.wang" as math;
+import "other.wang";
+
+fn main() {
+    let a = math.sum(5);
+    let b = other.Scale(3);
+    Io.Println(add(trace(a), trace(b)));
+    if (false && side()) {
+        Io.Println("unexpected");
+    }
+    if (true || side()) {
+        Io.Println("short circuit");
+    }
+    var limit: int = 6;
+    var total: int = 0;
+    for i in 0..limit {
+        limit = 0;
+        if (i == 1) {
+            continue;
+        }
+        if (i == 5) {
+            break;
+        }
+        total += i;
+    }
+    while (total < 12) {
+        total += 1;
+    }
+    let title: string = "王" + "语言";
+    Io.Println("{title}={total}");
+    Io.Println(title == "王语言");
+    Io.Println("quote \" slash \\ tab\tend");
+    Io.Println(-17 % 5);
+    var narrow: int8 = 127;
+    narrow += 1;
+    Io.Println(narrow);
+    Io.Println(255 as int8);
+    var inferred = 2147483647;
+    inferred += 1;
+    Io.Println(inferred);
+    Io.Println("aa" < "ab");
+    Io.Println(9223372036854775807 + a);
+}
+
+fn add(left: int, right: int) -> int {
+    return left + right;
+}
+
+fn trace(n: int) -> int {
+    Io.Println(n);
+    return n;
+}
+
+fn side() -> bool {
+    Io.Println("unwanted side effect");
+    return true;
+}

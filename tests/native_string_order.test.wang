@@ -1,0 +1,8 @@
+@test
+fn unsigned_utf8_order() {
+    Assert("本" > "z");
+    Assert("🙂" > "本");
+    Assert("a\0b" < "a\0c");
+    Assert("a" < "ab");
+    Assert("本地".Substr(0, 1) >= " ");
+}

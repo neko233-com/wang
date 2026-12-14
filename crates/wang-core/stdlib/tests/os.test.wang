@@ -9,7 +9,19 @@ fn env_missing_returns_empty() {
 @test
 fn env_all_is_string_pairs_array() {
     let pairs = os.env_all();
-    Assert(Json.Len(pairs) >= 0);
+    AssertEq(Json.Type(pairs), "array");
+    var i = 0;
+    while (i < Json.Len(pairs)) {
+        let pair = Json.Get(pairs, "[" + ToString(i) + "]");
+        AssertEq(Json.Type(pair), "array");
+        AssertEq(Json.Len(pair), 2);
+        AssertEq(Json.Type(Json.Get(pair, "[0]")), "string");
+        AssertEq(Json.Type(Json.Get(pair, "[1]")), "string");
+        let key = Json.AsString(Json.Get(pair, "[0]"));
+        Assert(key.Len() > 0 && key.IndexOf("=") == -1);
+        // env() uses the test host; env_all() enumerates the process instead.
+        i += 1;
+    }
 }
 
 @test
@@ -48,8 +60,21 @@ fn platform_is_known() {
 }
 
 @test
-fn locale_is_nonempty() {
-    Assert(os.locale().Len() > 0);
+fn locale_uses_first_present_variable() {
+    let pairs = os.env_all();
+    let keys = ["LC_ALL", "LC_MESSAGES", "LANG"];
+    for k in 0..3 {
+        var i = 0;
+        while (i < Json.Len(pairs)) {
+            let pair = Json.Get(pairs, "[" + ToString(i) + "]");
+            if (Json.AsString(Json.Get(pair, "[0]")) == keys[k]) {
+                Assert(os.locale() == Json.AsString(Json.Get(pair, "[1]")));
+                return;
+            }
+            i += 1;
+        }
+    }
+    AssertEq(os.locale(), "C");
 }
 
 @test
@@ -66,4 +91,32 @@ fn set_cwd_roundtrips_inside_sandbox() {
 fn stdio_write_does_not_panic() {
     os.stdio_write("stdout", "");
     os.stdio_write("stderr", "");
+}
+
+@test
+fn args_are_fresh_snapshots() {
+    let args = os.args();
+    let n = args.Len();
+    args.Push("local-only");
+    AssertEq(args.Len(), n + 1);
+    AssertEq(os.args().Len(), n);
+}
+
+@test
+fn cwd_matches_normalized_dot() {
+    let current = os.cwd();
+    Assert(fs.is_absolute(current));
+    AssertEq(fs.normalize("."), fs.normalize(current));
+}
+
+@test
+fn monotonic_clock_never_rewinds_in_a_burst() {
+    var previous = os.monotonic_ms();
+    var i = 0;
+    while (i < 128) {
+        let next = os.monotonic_ms();
+        Assert(next >= previous);
+        previous = next;
+        i += 1;
+    }
 }

@@ -44,7 +44,7 @@
 
 - 依据：`crates/wang-core/src/builtins.rs`（`call_builtin` 的 `json.*` 分派臂）
 - 约束 1：`Json.Parse` 输入 `string`，返回 `Value::Json(Rc<RefCell<JsonValue>>)`；入参非 json 报 `` `expected `json`, found `{type}` ``。
-- 约束 2：`Json.Push` 仅接受数组（否则 `Json.Push requires an array`）；`Json.Put` 仅接受对象（否则 `Json.Put requires an object`）；`Json.Len` 对数组/对象/字符串分别取元素数/键数/字符数；`Json.Type` 返回 `object/array/string/number/bool/null` 文本。
+- 约束 2：`Json.Push` 仅接受数组（否则 `json.push requires an array`）；`Json.Put` 仅接受对象（否则 `json.put requires an object`）；`Json.Len` 对数组/对象/字符串分别取元素数/键数/字符数；`Json.Type` 返回 `object/array/string/int/float/bool/null` 文本。
 
 ### Requirement: R2-json-methods — json 值方法全表 [implemented]
 
@@ -73,7 +73,7 @@ json 值 MUST 支持 15 个方法，作为自由函数的接收者别名：`stri
 - 依据：`builtins.rs::parse_json_path`、`json_get`、`json_set`、`json_remove`
 - 约束 1：`Json.Set` 沿途缺失的对象/数组会被自动补建（对象补 `Object`，数组按下标补 `Null` 填充）。
 - 约束 2：`Json.Remove` 不能删除根值（`cannot remove the root json value`）；父级不是对象/数组时报 `json path parent is not an object` / `json array index out of bounds`。
-- 约束 3：路径不支持转义点号、引号键名或通配符；含 `.` 的键必须用 `set/put` 整键写入。
+- 约束 3：路径不支持转义点号、引号键名或通配符；含 `.` 的键必须用 `Json.Put` 整键写入。
 
 #### Scenario: 原生资源清单移除
 - **WHEN** 在解释器和 Windows x64 Cranelift 中访问 `packages.demo`、含 null 的数组元素或不存在的中间路径
@@ -97,7 +97,7 @@ JSON 标量转换 MUST 按下表区分允许的输入与拒绝行为。
 |---|---|---|
 | `Json.AsI64` | 整数；浮点截断为 i64；字符串去空白后解析 i64 | 非数字 → `json value is not a number`；字符串解析失败 → `cannot parse \`{s}\` as i64` |
 | `Json.AsF64` | 浮点；整数；字符串去空白后解析 f64 | 非数字 → `json value is not a number` |
-| `Json.AsBool` | 布尔；整数 0/1 回退 | 其它 → `json value is not a bool` |
+| `Json.AsBool` | 布尔；整数按非零转换 | 其它 → `json value is not a bool` |
 | `Json.AsString` | 字符串原样；`null` → 空串；布尔/数字按文本；对象/数组回退紧凑 JSON 文本 | 不报错 |
 
 - 依据：`builtins.rs` 的 `as_i64/as_f64/as_bool/as_string` 臂
@@ -122,3 +122,32 @@ Wang 原生 `Map` 以 `Vec<(Value, Value)>` 存储，MUST 保持插入顺序；j
 
 #### Scenario: R7-ordering 场景
 - **Given** 对象 `{"b":1,"a":2}` 经 `Json.Parse` 后 `Json.Stringify`，**When** 输出，**Then** 键序为字典序（`a` 在前），而非书写顺序；Wang `Map.New()` 依次 `set("b",1)`、`set("a",2)` 后 `keys` 为插入序 `b, a`。
+
+### Requirement: R8-yamlconfig — Wang 单文档配置解析
+内置包 `yamlconfig` MUST 由 Wang 实现。parse(text: string) 返回 json，支持按空格缩进的映射与序列、序列内紧凑映射、单引号及 JSON 双引号字符串、注释、空值、布尔和十进制数。映射按字面键拒绝重复；非法缩进、多文档、标签、锚点、别名、块标量和不支持的集合语法必须失败，不得降为普通字符串。原正式 Yaml 命名空间不缩减。
+
+#### Scenario: 配置结构和保序
+- **WHEN** 配置含多条服务器记录、引号内的井号、未加引号的布尔值和引号内的数字
+- **THEN** Json 路径按原序读出记录，字符串不被注释截断或转换为数字，缩进错误和重复键被拒绝。
+
+### Requirement: R9-json-scalar-kinds — 标量类型与有符号整数
+解释器、native 与 wang2cpp 的 `Json.Type` MUST 区分 `bool`、`int` 与 `float`。JSON 整数在有符号 64 位范围内 MUST 可精确解析、读取和写回；负零字面量 `-0` 按解释器视为浮点数。
+
+#### Scenario: 业务数量与数字边界
+- **WHEN** 读取数组 `[true,1,1.0,1e0,-0,-9223372036854775808,9223372036854775807]`
+- **THEN** 标签依次为 bool、int、float、float、float、int、int，末两项通过 Json.AsI64 读取及 Json.Stringify 写回均不损失精度。
+
+### Requirement: R10-json-write — 根句柄与快照写入
+正式 json 值 MUST 在赋值和函数参数传递时共享可替换的根，包括 null、数字及字符串。Json.Set 的空路径替换根；其它路径沿用读取分词规则，不匹配的中间节点按所需类型替换，为数组扩展补 null。Json.Get 取出的子树独立；Set、Put、Push 先对输入树取快照再写入，即使源和目标为同一句柄也不得产生环。方法和同名自由函数行为一致。Json.Order 不使用本路径模型。
+
+#### Scenario: 重建根和别名
+- **WHEN** 把 null 赋给别名，经函数写入 items[2].id，再通过别名将空路径改成数字
+- **THEN** 双方先看到带两个空位的数组，随后都看到数字，早先读出的子树保持不变。
+
+#### Scenario: 写入自身
+- **WHEN** 把数组作为元素追加给自己，或用 Put 和 Set 写入同一对象
+- **THEN** 写入前的有限快照可正常序列化，不保留指向父容器的可变引用。
+
+#### Scenario: 写入扩容保护
+- **WHEN** 一次 Set 的有效路径超过 128 段或新增数组槽位合计超过 1048576 个（含补位）
+- **THEN** 写入前分别报告 json set path too deep 或 json set array growth limit exceeded，不部分改变原值。

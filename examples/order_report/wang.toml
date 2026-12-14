@@ -1,0 +1,5 @@
+[package]
+name = "order-report"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Summarize a local order ledger with exact arithmetic"

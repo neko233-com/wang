@@ -1,0 +1,368 @@
+// Socket primitives shared by Net and the threaded RPC backend.
+// Str and Buf have explicit lengths. Never treat a Wang string as a C string.
+fn platform() -> string {
+    return r##"#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#ifdef _MSC_VER
+#pragma comment(lib,"ws2_32.lib")
+#endif
+typedef SOCKET Nfd;
+typedef int Nlen;
+#define N_BAD INVALID_SOCKET
+#define n_close closesocket
+#define n_errno WSAGetLastError()
+#define n_intr WSAEINTR
+#define n_flags 0
+static void n_init(void) {
+    static int ready;
+    if(!ready) {
+        WSADATA data;
+        if(WSAStartup(MAKEWORD(2,2),&data)) fail("net: WSAStartup failed");
+        ready=1;
+    }
+}
+#else
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <unistd.h>
+typedef int Nfd;
+typedef socklen_t Nlen;
+#define N_BAD (-1)
+#define n_close close
+#define n_errno errno
+#define n_intr EINTR
+#ifdef MSG_NOSIGNAL
+#define n_flags MSG_NOSIGNAL
+#else
+#define n_flags 0
+#endif
+static void n_init(void) {}
+#endif
+enum { N_STREAM=1,N_LISTENER,N_UDP };
+static void n_error(const char *op,int64_t h,int code) {
+    fprintf(stderr,"wang: %s on handle %lld: socket error %d\n",op,(long long)h,code);
+    exit(1);
+}
+"##;
+}
+
+fn addresses() -> string {
+    return r##"static void n_addr_error(const char *op,Str addr,int code) {
+    fprintf(stderr,"wang: %s %.*s: socket error %d\n",op,(int)addr.n,addr.p,code);
+    exit(1);
+}
+static struct addrinfo *n_resolve(Str addr,int kind,const char *op) {
+    const char *p=addr.p;
+    size_t i=addr.n;
+    if(!i || memchr(p,0,i)) fail("invalid socket address");
+    while(i && p[i-1]!=':') --i;
+    if(i<2 || i==addr.n) fail("invalid socket address");
+    unsigned port=0;
+    for(size_t j=i;j<addr.n;j++) {
+        unsigned d=(unsigned)(p[j]-'0');
+        if(d>9 || (port=port*10+d)>65535) fail("invalid socket port");
+    }
+    size_t len=i-1;
+    if(p[0]=='[' && len>=3 && p[len-1]==']') { p++; len-=2; }
+    else if(memchr(p,':',len)) fail("invalid IPv6 address");
+    char host[1025],service[8];
+    if(!len || len>=sizeof host) fail("invalid socket host");
+    memcpy(host,p,len); host[len]=0;
+    snprintf(service,sizeof service,"%u",port);
+    struct addrinfo hints={0},*list=NULL;
+    hints.ai_family=AF_UNSPEC;
+    hints.ai_socktype=kind==N_UDP?SOCK_DGRAM:SOCK_STREAM;
+    hints.ai_flags=AI_NUMERICSERV;
+    n_init();
+    int code=getaddrinfo(host,service,&hints,&list);
+    if(code || !list) n_addr_error(op,addr,code);
+    return list;
+}
+static void n_stream_setup(Nfd fd) {
+    int on=1;
+    setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,(const char*)&on,sizeof on);
+#ifdef SO_NOSIGPIPE
+    setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,(const char*)&on,sizeof on);
+#endif
+}
+static Nfd n_open(Str addr,int kind) {
+    const char *op=kind==N_STREAM?"connect":"bind";
+    struct addrinfo *list=n_resolve(addr,kind,op);
+    Nfd fd=N_BAD;
+    int last=0;
+    for(struct addrinfo *a=list;a;a=a->ai_next) {
+        fd=socket(a->ai_family,a->ai_socktype,a->ai_protocol);
+        if(fd==N_BAD) { last=n_errno; continue; }
+#ifndef _WIN32
+        if(kind==N_LISTENER) {
+            int on=1;
+            setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&on,sizeof on);
+        }
+#endif
+        int rc=kind==N_STREAM?connect(fd,a->ai_addr,(Nlen)a->ai_addrlen):bind(fd,a->ai_addr,(Nlen)a->ai_addrlen);
+        if(!rc && kind==N_LISTENER) rc=listen(fd,SOMAXCONN);
+        if(!rc) break;
+        last=n_errno; n_close(fd); fd=N_BAD;
+    }
+    freeaddrinfo(list);
+    if(fd==N_BAD) n_addr_error(op,addr,last);
+    if(kind==N_STREAM) n_stream_setup(fd);
+    return fd;
+}
+"##;
+}
+
+fn format_address() -> string {
+    return r##"static Str n_address(Nfd fd,int peer,int64_t h) {
+    struct sockaddr_storage addr;
+    Nlen len=sizeof addr;
+    struct sockaddr *sa=(struct sockaddr*)&addr;
+    if(peer?getpeername(fd,sa,&len):getsockname(fd,sa,&len)) n_error(peer?"peer address":"local address",h,n_errno);
+    char host[128],service[16];
+    int rc=getnameinfo(sa,len,host,sizeof host,service,sizeof service,NI_NUMERICHOST|NI_NUMERICSERV);
+    if(rc) n_error("format address",h,rc);
+    char *s=reserve(160);
+    int n=snprintf(s,161,sa->sa_family==AF_INET6?"[%s]:%s":"%s:%s",host,service);
+    if(n<0 || n>160) fail("invalid socket address");
+    return str(s,(size_t)n);
+}
+"##;
+}
+
+// Reuse storage, never an identifier. Only the calling Wang thread touches it.
+fn registry() -> string {
+    return r##"typedef struct NetEntry {
+    struct NetEntry *next;
+    int64_t id;
+    Nfd fd;
+    int kind;
+} NetEntry;
+static NetEntry *n_live,*n_free;
+static int64_t n_last;
+static int64_t n_save(Nfd fd,int kind) {
+    if(n_last==INT64_MAX) fail("network handles exhausted");
+    NetEntry *e=n_free;
+    if(e) n_free=e->next;
+    else e=(NetEntry*)arena(sizeof *e);
+    e->id=++n_last; e->fd=fd; e->kind=kind;
+    e->next=n_live; n_live=e;
+    return e->id;
+}
+static NetEntry *n_get(int64_t id,int kind) {
+    for(NetEntry *e=n_live;e;e=e->next) if(e->id==id) {
+        if(!kind || kind==e->kind) return e;
+        const char *expected=kind==N_STREAM?"TCP stream":kind==N_UDP?"UDP socket":"TCP listener";
+        fprintf(stderr,"wang: handle %lld is not a %s\n",(long long)id,expected);
+        exit(1);
+    }
+    fprintf(stderr,"wang: unknown network handle %lld\n",(long long)id);
+    exit(1);
+}
+"##;
+}
+
+fn handles(needs: Map<string, bool>) -> string {
+    var s = registry();
+    if (needs.Has("net_close")) {
+        s += r##"static void net_close(int64_t h) {
+    NetEntry *e=n_get(h,0),**link=&n_live;
+    while(*link!=e) link=&(*link)->next;
+    *link=e->next; n_close(e->fd);
+    e->next=n_free; n_free=e;
+}
+"##;
+    }
+    if (needs.Has("net_listen")) {
+        s += r##"static int64_t net_listen(Str a) { return n_save(n_open(a,N_LISTENER),N_LISTENER); }
+"##;
+    }
+    if (needs.Has("net_connect")) {
+        s += r##"static int64_t net_connect(Str a) { return n_save(n_open(a,N_STREAM),N_STREAM); }
+"##;
+    }
+    if (needs.Has("net_udp_bind")) {
+        s += r##"static int64_t net_udp_bind(Str a) { return n_save(n_open(a,N_UDP),N_UDP); }
+"##;
+    }
+    if (needs.Has("net_accept")) {
+        s += r##"static int64_t net_accept(int64_t h) {
+    Nfd listener=n_get(h,N_LISTENER)->fd,fd;
+    do { fd=accept(listener,NULL,NULL); } while(fd==N_BAD && n_errno==n_intr);
+    if(fd==N_BAD) n_error("accept",h,n_errno);
+    n_stream_setup(fd);
+    return n_save(fd,N_STREAM);
+}
+"##;
+    }
+    if (needs.Has("net_local")) {
+        s += r##"static Str net_local(int64_t h) { return n_address(n_get(h,0)->fd,0,h); }
+"##;
+    }
+    if (needs.Has("net_peer")) {
+        s += r##"static Str net_peer(int64_t h) {
+    NetEntry *e=n_get(h,0);
+    return e->kind==N_LISTENER?str("",0):n_address(e->fd,1,h);
+}
+"##;
+    }
+    if (needs.Has("net_timeout")) {
+        s += r##"static void net_timeout(int64_t h,int32_t ms) {
+    NetEntry *e=n_get(h,0);
+    if(e->kind==N_LISTENER) {
+        fprintf(stderr,"wang: handle %lld does not support timeouts\n",(long long)h);
+        exit(1);
+    }
+    if(ms<0) ms=0;
+#ifdef _WIN32
+    DWORD timeout=(DWORD)ms;
+#else
+    struct timeval timeout={ms/1000,(ms%1000)*1000};
+#endif
+    if(setsockopt(e->fd,SOL_SOCKET,SO_RCVTIMEO,(const char*)&timeout,sizeof timeout)) n_error("set timeout",h,n_errno);
+}
+"##;
+    }
+    return s;
+}
+
+fn writes(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("net_send") || needs.Has("net_send_bytes") || needs.Has("net_send_hex")) {
+        s += r##"static int32_t n_send(int64_t h,const char *p,int count) {
+    Nfd fd=n_get(h,N_STREAM)->fd;
+    for(int off=0;off<count;) {
+        int n=(int)send(fd,p+off,count-off,n_flags);
+        if(n<0 && n_errno==n_intr) continue;
+        if(n<=0) n_error("send",h,n_errno);
+        off+=n;
+    }
+    return count;
+}
+"##;
+    }
+    if (needs.Has("net_send")) {
+        s += r##"static int32_t net_send(int64_t h,Str s) { return n_send(h,s.p,(int)s.n); }
+"##;
+    }
+    if (needs.Has("net_send_bytes")) {
+        s += r##"static int32_t net_send_bytes(int64_t h,Buf b) { return n_send(h,(const char*)b.p,(int)b.n); }
+"##;
+    }
+    if (needs.Has("net_send_hex")) {
+        s += r##"static int32_t net_send_hex(int64_t h,Str s) {
+    Buf b=byte_decode(s);
+    return n_send(h,(const char*)b.p,(int)b.n);
+}
+"##;
+    }
+    if (needs.Has("net_udp_send") || needs.Has("net_udp_send_bytes")) {
+        s += r##"static int32_t n_datagram(int64_t h,Str addr,const char *p,int count) {
+    Nfd fd=n_get(h,N_UDP)->fd;
+    struct addrinfo *list=n_resolve(addr,N_UDP,"udp send to");
+    int n=-1,last=0;
+    for(struct addrinfo *a=list;a;a=a->ai_next) {
+        do { n=(int)sendto(fd,p,count,0,a->ai_addr,(Nlen)a->ai_addrlen); } while(n<0 && n_errno==n_intr);
+        if(n>=0) break;
+        last=n_errno;
+    }
+    freeaddrinfo(list);
+    if(n<0) n_addr_error("udp send to",addr,last);
+    return n;
+}
+"##;
+    }
+    if (needs.Has("net_udp_send")) {
+        s += r##"static int32_t net_udp_send(int64_t h,Str addr,Str s) { return n_datagram(h,addr,s.p,(int)s.n); }
+"##;
+    }
+    if (needs.Has("net_udp_send_bytes")) {
+        s += r##"static int32_t net_udp_send_bytes(int64_t h,Str addr,Buf b) { return n_datagram(h,addr,(const char*)b.p,(int)b.n); }
+"##;
+    }
+    return s;
+}
+
+fn reads(needs: Map<string, bool>) -> string {
+    let into = needs.Has("net_recv_into") || needs.Has("net_udp_recv_into");
+    let text = needs.Has("net_recv") || needs.Has("net_udp_recv");
+    if (!into && !text && !needs.Has("net_recv_hex")) { return ""; }
+    var s = r##"static int n_read(int64_t h,int kind,char *p,int cap) {
+    Nfd fd=n_get(h,kind)->fd;
+    if(kind==N_STREAM && !cap) return 0;
+    for(;;) {
+        int n=(int)recv(fd,p,cap,0);
+        if(n>=0) return n;
+        int code=n_errno;
+        if(code==n_intr) continue;
+#ifdef _WIN32
+        if(kind==N_UDP && code==WSAEMSGSIZE) return cap;
+#endif
+        n_error(kind==N_UDP?"udp recv":"recv",h,code);
+    }
+}
+"##;
+    if (into) {
+        s += r##"static int32_t n_into(int64_t h,int kind,Buf b,int64_t off,int64_t len) {
+    if(off<0 || len<0 || (uint64_t)off>b.n || (uint64_t)len>b.n-(size_t)off) {
+        fprintf(stderr,"wang: recv_into range %lld..",(long long)off);
+        if(len>0 && off>INT64_MAX-len) fprintf(stderr,"%llu",(unsigned long long)off+(unsigned long long)len);
+        else if(len<0 && off<INT64_MIN-len) fputs("underflow",stderr);
+        else fprintf(stderr,"%lld",(long long)(off+len));
+        fprintf(stderr," out of bounds (buffer length %zu)\n",b.n);
+        exit(1);
+    }
+    return n_read(h,kind,(char*)b.p+off,(int)len);
+}
+"##;
+    }
+    if (needs.Has("net_recv_into")) {
+        s += r##"static int32_t net_recv_into(int64_t h,Buf b,int64_t off,int64_t len) { return n_into(h,N_STREAM,b,off,len); }
+"##;
+    }
+    if (needs.Has("net_udp_recv_into")) {
+        s += r##"static int32_t net_udp_recv_into(int64_t h,Buf b,int64_t off,int64_t len) { return n_into(h,N_UDP,b,off,len); }
+"##;
+    }
+    if (text || needs.Has("net_recv_hex")) {
+        s += r##"static Str n_string(int64_t h,int kind,int32_t count,Str (*convert)(const unsigned char*,size_t)) {
+    int limit=kind==N_UDP?65535:16777216;
+    int cap=count<1?1:count>limit?limit:count;
+    unsigned char *p=(unsigned char*)malloc((size_t)cap);
+    if(!p) fail("out of memory");
+    int n=n_read(h,kind,(char*)p,cap);
+    Str result=convert(p,(size_t)n);
+    free(p);
+    return result;
+}
+"##;
+    }
+    if (needs.Has("net_recv")) {
+        s += r##"static Str net_recv(int64_t h,int32_t n) { return n_string(h,N_STREAM,n,decode_text); }
+"##;
+    }
+    if (needs.Has("net_udp_recv")) {
+        s += r##"static Str net_udp_recv(int64_t h,int32_t n) { return n_string(h,N_UDP,n,decode_text); }
+"##;
+    }
+    if (needs.Has("net_recv_hex")) {
+        s += r##"static Str net_recv_hex(int64_t h,int32_t n) { return n_string(h,N_STREAM,n,hex_data); }
+"##;
+    }
+    return s;
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = platform();
+    if (needs.Has("rpc") || needs.Has("net_listen") || needs.Has("net_accept") || needs.Has("net_connect") ||
+    needs.Has("net_udp_bind") || needs.Has("net_udp_send") || needs.Has("net_udp_send_bytes")) {
+        s += addresses();
+    }
+    if (needs.Has("rpc") || needs.Has("net_local") || needs.Has("net_peer")) { s += format_address(); }
+    if (needs.Has("net")) { s += handles(needs) + writes(needs) + reads(needs); }
+    return s;
+}

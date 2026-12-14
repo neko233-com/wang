@@ -1,0 +1,932 @@
+// Standalone C11 emitter. No source identifier or user-supplied string is
+// copied to a C token. A call's arguments are evaluated before the call.
+import "../front/ir.wang" as ir;
+import "runtime.wang" as rt;
+import "host.wang" as host;
+import "logging.wang" as logging;
+import "foreign.wang" as ffi;
+import "ownership.wang" as own;
+import "json.wang" as json_rt;
+import "codec.wang" as codec;
+import "network.wang" as network;
+import "server.wang" as rpc_rt;
+import "parallel.wang" as parallel;
+
+class Writer {
+    scoped: bool;
+    lines: List<string>;
+    serial: int32;
+    needs: Map<string, bool>;
+}
+
+fn reference(ty: string) -> bool {
+    return ty.StartsWith("w") || ty.StartsWith("L:") || ty.StartsWith("A:") || ty.StartsWith("M:") || ty.StartsWith("K:") || ty.StartsWith("S:") || ty.StartsWith("R:");
+}
+
+fn buffer(ty: string) -> bool {
+    return ty == "byte[]" || ty == "memview";
+}
+
+fn opaque(ty: string) -> bool {
+    return ty == "ptr" || ty == "json" || ty == "ordered" || ty.StartsWith("Q:") || ty == "Task" || ty == "CancellationToken" || ty.StartsWith("H:") || ty.StartsWith("O:");
+}
+
+fn ctype(ty: string) -> string {
+    if (ty.StartsWith("own:")) { return "Ow"; }
+    if (opaque(ty)) { return "void *"; }
+    if (reference(ty)) { return "Obj *"; }
+    if (buffer(ty)) { return "Buf"; }
+    if (ty == "float64") { return "double"; }
+    if (ty == "bool") { return "int"; }
+    if (ty == "int8") { return "int8_t"; }
+    if (ty == "int16") { return "int16_t"; }
+    if (ty == "int32") { return "int32_t"; }
+    if (ty == "int64") { return "int64_t"; }
+    if (ty == "uint64") { return "uint64_t"; }
+    if (ty == "string") { return "Str"; }
+    if (ty == "void") { return "void"; }
+    Panic("invalid IR type " + ty);
+    return "";
+}
+
+fn line(w: Writer, s: string) {
+    w.lines.Push(s);
+}
+
+fn temp(w: Writer, ty: string, rhs: string) -> string {
+    let name = "t" + ToString(w.serial);
+    w.serial += 1;
+    var value = rhs;
+    if (ty.StartsWith("own:")) { value = "ow_track(" + rhs + ")"; }
+    else if (ty != "string" && !buffer(ty)) { value = "(" + ctype(ty) + ")(" + rhs + ")"; }
+    line(w, ctype(ty) + " " + name + " = " + value + ";");
+    return name;
+}
+
+fn literal(w: Writer, s: string) -> string {
+    let digits = ir.hex(s);
+    // C11 guarantees only 4095 bytes per string after concatenation. Emit
+    // long literals as static bytes instead; a local compound literal would
+    // dangle when returned from the generated function.
+    if (digits.Len() > 8190) {
+        let name = "lit" + ToString(w.serial);
+        w.serial += 1;
+        line(w, "static const unsigned char " + name + "[] = \{");
+        var at: int32 = 0;
+        while (at < digits.Len()) {
+            var row = "";
+            var count: int32 = 0;
+            while (count < 32 && at < digits.Len()) {
+                row += "0x" + digits.Substr(at, 2) + ",";
+                count += 1;
+                at += 2;
+            }
+            line(w, row);
+        }
+        line(w, "0\};");
+        return "str((const char*)" + name + ", sizeof " + name + " - 1)";
+    }
+    let parts: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < digits.Len()) {
+        parts.Push("\\x" + digits.Substr(i, 2));
+        i += 2;
+    }
+    return "str(\"" + parts.Join("") + "\", " + ToString(i / 2) + ")";
+}
+
+fn binary(w: Writer, op: string, ty: string, a: string, b: string) -> string {
+    if (ty == "json") {
+        w.needs.Set("json", true);
+        w.needs.Set("json_equal", true);
+        if (op == "!=") { return "!json_equal(" + a + ", " + b + ")"; }
+        return "json_equal(" + a + ", " + b + ")";
+    }
+    if (buffer(ty)) {
+        w.needs.Set("byte_equal", true);
+        if (op == "!=") { return "!byte_equal(" + a + ", " + b + ")"; }
+        return "byte_equal(" + a + ", " + b + ")";
+    }
+    if (ty == "string") {
+        if (op == "+") {
+            w.needs.Set("concat", true);
+            return "concat(" + a + ", " + b + ")";
+        }
+        w.needs.Set("compare", true);
+        return "compare(" + a + ", " + b + ") " + op + " 0";
+    }
+    if (ty == "float64" && (op == "+" || op == "-" || op == "*" || op == "/")) {
+        return a + " " + op + " " + b;
+    }
+    if (ty == "uint64" && (op == "/" || op == "%")) {
+        w.needs.Set("udivide", true);
+        if (op == "/") { return "udivide(" + a + ", " + b + ", 0)"; }
+        return "udivide(" + a + ", " + b + ", 1)";
+    }
+    if (ty == "uint64") { return "(uint64_t)(" + a + ") " + op + " (uint64_t)(" + b + ")"; }
+    if (op == "/" || op == "%") {
+        w.needs.Set("divide", true);
+        if (op == "/") { return "divide(" + a + ", " + b + ", 0)"; }
+        return "divide(" + a + ", " + b + ", 1)";
+    }
+    if (op == "+" || op == "-" || op == "*") {
+        return "(int64_t)((uint64_t)" + a + " " + op + " (uint64_t)" + b + ")";
+    }
+    if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") {
+        return a + " " + op + " " + b;
+    }
+    Panic("invalid IR operator " + op);
+    return "";
+}
+
+fn cell(ty: string) -> string {
+    if (opaque(ty)) { return "p"; }
+    if (ty == "float64") { return "d"; }
+    if (buffer(ty)) { return "b"; }
+    if (ty == "string") { return "s"; }
+    if (reference(ty)) { return "p"; }
+    return "i";
+}
+
+fn boxed(ty: string, arg: string) -> string {
+    return "box_" + cell(ty) + "(" + arg + ")";
+}
+
+fn enable_tasks(w: Writer) {
+    w.needs.Set("tasks", true);
+    w.needs.Set("objects", true);
+    w.needs.Set("parallel", true);
+}
+
+fn transferred(w: Writer, ty: string, fragment: string) -> string {
+    if (ty == "own:arc") { return "box_p(ow_hold(" + fragment + ").ctrl)"; }
+    var inner = ty;
+    var depth: int32 = 0;
+    while (inner.StartsWith("A:")) {
+        depth += 1;
+        inner = inner.Substr(2, inner.Len() - 2);
+    }
+    let value = boxed(ty, fragment);
+    if (depth == 0) { return value; }
+    w.needs.Set("px_copy", true);
+    return "px_copy(" + value + ", " + ToString(depth) + ")";
+}
+
+fn launch(w: Writer, e: ir.Expr) -> string {
+    var token = "NULL";
+    if (e.args.Get(0).op != "none") { token = emit(w, e.args.Get(0)); }
+    let frame = temp(w, "A:int64", "record_new(" + ToString(e.args.Len() - 1) + ")");
+    var i: int32 = 1;
+    while (i < e.args.Len()) {
+        let arg = e.args.Get(i);
+        let capture = transferred(w, arg.ty, emit(w, arg));
+        line(w, "seq_set(" + frame + ", " + ToString(i - 1) + ", " + capture + ");");
+        i += 1;
+    }
+    return temp(w, "Task", "job_launch(" + token + ", start_" + e.data + ", " + frame + ")");
+}
+
+fn trampoline(w: Writer, f: ir.Routine) {
+    line(w, "static void start_" + f.label + "(Obj *a) \{");
+    let args: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < f.params) {
+        let ty = f.slots.Get(i);
+        let index = ToString(i);
+        if (ty == "own:arc") {
+            // Adopt the sender's retain before the first cancellation point.
+            let handle = "capture_" + index;
+            line(w, "Ow " + handle + "=\{seq_get(a," + index + ").p,OW_STRONG,0\};");
+            line(w, "ow_track(" + handle + ");");
+            args.Push(handle);
+        } else {
+            var arg = "seq_get(a," + index + ")." + cell(ty);
+            if (ty != "string") { arg = "(" + ctype(ty) + ")" + arg; }
+            args.Push(arg);
+        }
+        i += 1;
+    }
+    line(w, "job_poll();");
+    line(w, "(void)" + f.label + "(" + args.Join(", ") + "); \}");
+}
+
+fn need_log(w: Writer) {
+    w.needs.Set("log", true);
+    w.needs.Set("json", true);
+    w.needs.Set("json_stringify", true);
+    w.needs.Set("now_ms", true);
+}
+
+fn text_of(w: Writer, ty: string, a: string) -> string {
+    if (ty == "string") { return a; }
+    if (ty == "bool") { return temp(w, "string", a + " ? str(\"true\",4) : str(\"false\",5)"); }
+    if (ty == "json") { return temp(w, "string", "json_stringify(" + a + ")"); }
+    if (ty == "float64") {
+        w.needs.Set("real_text", true);
+        w.needs.Set("json", true);
+        w.needs.Set("json_stringify", true);
+        return temp(w, "string", "real_text(" + a + ")");
+    }
+    if (ty == "uint64") {
+        w.needs.Set("unsigned_text", true);
+        return temp(w, "string", "unsigned_text(" + a + ")");
+    }
+    w.needs.Set("number", true);
+    return temp(w, "string", "number(" + a + ")");
+}
+
+fn record(w: Writer, e: ir.Expr) -> string {
+    need_log(w);
+    let args: List<string> = List.New();
+    var i: int32 = 0;
+    // Evaluate all arguments before testing the level. A later argument
+    // can change the threshold, so never pre-format the message here.
+    while (i < e.args.Len()) {
+        args.Push(emit(w, e.args.Get(i)));
+        i += 1;
+    }
+    let level = "L_" + e.data;
+    line(w, "if (lg_visible(" + level + ")) \{");
+    var values = "NULL";
+    if (args.Len() > 1) {
+        values = "lg_values" + ToString(w.serial);
+        w.serial += 1;
+        line(w, "Str " + values + "[" + ToString(args.Len() - 1) + "];");
+        i = 1;
+        while (i < args.Len()) {
+            let item = text_of(w, e.args.Get(i).ty, args.Get(i));
+            line(w, values + "[" + ToString(i - 1) + "] = " + item + ";");
+            i += 1;
+        }
+    }
+    line(w, "lg_record(" + level + ", lg_template(" + args.Get(0) + ", " + ToString(args.Len() - 1) + ", " + values + "), NULL);");
+    line(w, "\}");
+    return "";
+}
+
+fn intrinsic(w: Writer, e: ir.Expr) -> string {
+    let op = e.data;
+    w.needs.Set(op, true);
+    if (op.StartsWith("wp_") || op.StartsWith("wl_")) { ffi.include_op(w.needs, op); }
+    if (op.StartsWith("mock_")) {
+        w.needs.Set("mock", true);
+        w.needs.Set("objects", true);
+    }
+    if (op.StartsWith("lg_")) {
+        need_log(w);
+        if (op == "lg_Configure") {
+            host.include_op(w.needs, "hs_FsMkdirAll");
+            w.needs.Set("hs_FsMkdirAll", true);
+            w.needs.Set("host_open", true);
+        }
+    }
+    if (op == "test_begin" && (w.needs.Has("globals") || w.needs.Has("log") || w.needs.Has("mock"))) { line(w, "reset_state();"); }
+    if (op.StartsWith("hs_")) { host.include_op(w.needs, op); }
+    if (op.StartsWith("sx_")) {
+        w.needs.Set("sync", true);
+        w.needs.Set("json", true);
+        w.needs.Set("objects", true);
+        w.needs.Set("parallel", true);
+        if (op.StartsWith("sx_Mutex")) { w.needs.Set("sx_mutex", true); }
+        else if (op.StartsWith("sx_Cond")) { w.needs.Set("sx_cond", true); }
+        else if (op.StartsWith("sx_Atom")) { w.needs.Set("sx_atom", true); }
+        else if (op.StartsWith("sx_Once")) { w.needs.Set("sx_once", true); }
+        else if (op.StartsWith("sx_Sem")) { w.needs.Set("sx_sem", true); }
+        else if (op.StartsWith("sx_Barrier")) { w.needs.Set("sx_barrier", true); }
+        else if (op.StartsWith("sx_Wg")) { w.needs.Set("sx_wg", true); }
+        else { w.needs.Set("sx_rw", true); }
+    }
+    if (op.StartsWith("ch_")) {
+        w.needs.Set("channels", true);
+        w.needs.Set("objects", true);
+        w.needs.Set("parallel", true);
+    }
+    if (op.StartsWith("px_")) { w.needs.Set("parallel", true); }
+    if (op.StartsWith("tok_")) {
+        w.needs.Set("tokens", true);
+        w.needs.Set("parallel", true);
+    }
+    if (op.StartsWith("job_")) { enable_tasks(w); }
+    if (op.StartsWith("net_")) {
+        w.needs.Set("net", true);
+        if (op == "net_send_hex") {
+            w.needs.Set("byte_decode", true);
+            w.needs.Set("bytes", true);
+            w.needs.Set("text", true);
+        }
+        if (op == "net_recv_hex") {
+            w.needs.Set("hex_text", true);
+            w.needs.Set("bytes", true);
+        }
+        if (op == "net_recv" || op == "net_udp_recv") { w.needs.Set("codec", true); }
+    }
+    if (op.StartsWith("rpc_")) { w.needs.Set("rpc", true); }
+    if (op.StartsWith("frame_")) {
+        w.needs.Set("frame", true);
+        if (op == "frame_wrap" || op == "frame_pack") {
+            w.needs.Set("byte_new", true);
+            w.needs.Set("bytes", true);
+        }
+    }
+    if (op.StartsWith("math_")) { w.needs.Set("math", true); }
+    if (op.StartsWith("queue_")) {
+        w.needs.Set("queue", true);
+        w.needs.Set("objects", true);
+    }
+    if (op.StartsWith("codec_")) {
+        w.needs.Set("codec", true);
+        if (op.StartsWith("codec_sha")) { w.needs.Set("hex_text", true); }
+        if (op.EndsWith("_hex")) { w.needs.Set("byte_decode", true); }
+        if (op != "codec_encode" && op != "codec_decode") { w.needs.Set("bytes", true); }
+    }
+    if (op.StartsWith("order_")) {
+        w.needs.Set("json", true);
+        w.needs.Set("ordered", true);
+        if (op == "order_keys") { w.needs.Set("objects", true); }
+        if (op == "order_i64" || op == "order_f64") { w.needs.Set("text", true); }
+    }
+    if (op.StartsWith("json_")) {
+        w.needs.Set("json", true);
+        if (op == "json_keys") { w.needs.Set("objects", true); }
+        if (op == "json_get" || op == "json_set" || op == "json_remove" || op == "json_has" || op == "json_i64" || op == "json_f64") {
+            w.needs.Set("text", true);
+        }
+    }
+    if (op.StartsWith("seq_") || op == "split" || op == "os_args") { w.needs.Set("objects", true); }
+    if (op.StartsWith("map_")) {
+        w.needs.Set("objects", true);
+        w.needs.Set("maps", true);
+    }
+    if (op.StartsWith("fs_")) { w.needs.Set("paths", true); }
+    if (op == "byte_decode") { w.needs.Set("text", true); }
+    if (op.StartsWith("byte") || op == "hex_text") { w.needs.Set("bytes", true); }
+    if (e.args.Len() > 0 && e.args.Get(0).ty == "string" && op != "panic_msg" && op != "test_begin" && op != "hex_text" && !op.StartsWith("byte")) {
+        w.needs.Set("text", true);
+    }
+    let args: List<string> = List.New();
+    var i: int32 = 0;
+    while (i < e.args.Len()) {
+        let arg = e.args.Get(i);
+        var fragment = emit(w, arg);
+        if (((op == "seq_push" || op == "queue_push") && i == 1) || ((op == "seq_set" || op == "seq_insert" || op == "map_set" || op == "map_default") && i == 2)) {
+            fragment = boxed(arg.ty, fragment);
+        }
+        if (i == 1 && op == "mock_other") { fragment = boxed(arg.ty, fragment); }
+        if (i == 1 && op.StartsWith("map_")) { fragment = "key_" + cell(arg.ty) + "(" + fragment + ")"; }
+        if (i == 1 && (op == "ch_send" || op == "ch_try_send")) { fragment = transferred(w, arg.ty, fragment); }
+        if (i == 1 && op == "ch_receive_or") { fragment = boxed(arg.ty, fragment); }
+        args.Push(fragment);
+        i += 1;
+    }
+    var call = op + "(" + args.Join(", ") + ")";
+    if (op == "ch_receive" || op == "ch_receive_or" || op == "ch_unwrap" || op == "queue_pop" || op == "queue_peek" || op == "seq_get" || op == "seq_pop" || op == "seq_remove" || op == "map_get" || op == "map_default" || op == "map_remove") {
+        call = call + "." + cell(e.ty);
+    }
+    if (e.ty == "void") {
+        line(w, call + ";");
+        return "";
+    }
+    return temp(w, e.ty, call);
+}
+
+// C's target ABI assigns scalar registers and stack slots in source order.
+// Copy the address representation instead of a non-C11 object/function cast.
+fn foreign_call(w: Writer, e: ir.Expr) -> string {
+    let address = emit(w, e.args.Get(0));
+    let args: List<string> = List.New();
+    let types: List<string> = List.New();
+    var i: int32 = 1;
+    while (i < e.args.Len()) {
+        let arg = e.args.Get(i);
+        let part = emit(w, arg);
+        if (buffer(arg.ty)) {
+            types.Push("void *");
+            args.Push(part + ".p");
+        } else {
+            types.Push(ctype(arg.ty));
+            args.Push(part);
+        }
+        i += 1;
+    }
+    if (types.Len() == 0) { types.Push("void"); }
+    let id = "foreign_" + ToString(w.serial);
+    w.serial += 1;
+    line(w, "void *" + id + "_address=" + address + ";");
+    line(w, "if (!" + id + "_address) fail(\"ptr.call: null function pointer\");");
+    line(w, ctype(e.data) + " (*" + id + ")(" + types.Join(", ") + ");");
+    line(w, "_Static_assert(sizeof(" + id + ")==sizeof(void *),\"unsupported function address width\");");
+    line(w, "memcpy(&" + id + ", &" + id + "_address, sizeof(" + id + "));");
+    let call = id + "(" + args.Join(", ") + ")";
+    if (e.ty == "void") {
+        line(w, call + ";");
+        return "";
+    }
+    return temp(w, e.ty, call);
+}
+
+fn reflect_write(w: Writer, e: ir.Expr) -> string {
+    w.needs.Set("objects", true);
+    w.needs.Set("compare", true);
+    let obj = emit(w, e.args.Get(0));
+    let key = emit(w, e.args.Get(1));
+    let rhs = emit(w, e.args.Get(2));
+    let found = temp(w, "bool", "0");
+    var i: int32 = 3;
+    while (i < e.args.Len()) {
+        let slot = e.args.Get(i);
+        let name = emit(w, slot.args.Get(0));
+        line(w, "if (!compare(" + key + "," + name + ")) \{");
+        if (slot.op == "incompatible") {
+            line(w, "fail(\"incompatible reflective field value\");");
+        } else {
+            line(w, "seq_set(" + obj + "," + slot.data + "," + boxed(slot.ty, rhs) + ");");
+            line(w, found + " = 1;");
+        }
+        line(w, "\}");
+        i += 1;
+    }
+    return found;
+}
+
+fn emit(w: Writer, e: ir.Expr) -> string {
+    if (e.op == "reflect_write") { return reflect_write(w, e); }
+    if (e.op == "class_type") {
+        let receiver = emit(w, e.args.Get(0));
+        line(w, "(void)" + receiver + ";");
+        return emit(w, e.args.Get(1));
+    }
+    if (e.op == "foreign") { return foreign_call(w, e); }
+    if (e.op == "log") { return record(w, e); }
+    if (e.op == "class_is") {
+        w.needs.Set("objects", true);
+        let obj = emit(w, e.args.Get(0));
+        let id = e.data.Substr(1, e.data.Len() - 1);
+        return temp(w, "bool", obj + " && " + obj + "->class_id==" + id + "+1");
+    }
+    // Snapshot reads; a later call in the same expression can store to g_*.
+    if (e.op == "global") { return temp(w, e.ty, e.data); }
+    if (e.op == "launch") { return launch(w, e); }
+    if (e.op == "builtin") { return intrinsic(w, e); }
+    if (e.op == "field_store") {
+        w.needs.Set("objects", true);
+        let value = e.args.Get(0);
+        let rhs = emit(w, value);
+        let target = emit(w, e.args.Get(1));
+        line(w, "seq_set(" + target + ", " + e.data + ", " + boxed(value.ty, rhs) + ");");
+        return "";
+    }
+    if (e.op == "indexed_store") {
+        let value = e.args.Get(0);
+        var rhs = emit(w, value);
+        let target = emit(w, e.args.Get(1));
+        let index = emit(w, e.args.Get(2));
+        if (e.data == "seq_set") {
+            w.needs.Set("objects", true);
+            rhs = boxed(value.ty, rhs);
+        } else if (e.data == "byte_set") {
+            w.needs.Set("bytes", true);
+            w.needs.Set("byte_set", true);
+        } else {
+            Panic("invalid indexed store");
+        }
+        line(w, e.data + "(" + target + ", " + index + ", " + rhs + ");");
+        return "";
+    }
+    if (e.op == "array") {
+        w.needs.Set("objects", true);
+        let obj = temp(w, e.ty, "record_new(" + ToString(e.args.Len()) + ")");
+        var i: int32 = 0;
+        while (i < e.args.Len()) {
+            let item = e.args.Get(i);
+            let arg = emit(w, item);
+            line(w, "seq_set(" + obj + ", " + ToString(i) + ", " + boxed(item.ty, arg) + ");");
+            i += 1;
+        }
+        return obj;
+    }
+    if (e.op == "new") {
+        w.needs.Set("objects", true);
+        let obj = temp(w, e.ty, "record_new(" + e.data + ")");
+        line(w, obj + "->class_id=" + e.ty.Substr(1, e.ty.Len() - 1) + "+1;");
+        var k: int32 = 0;
+        while (k < e.args.Len()) {
+            let init = e.args.Get(k);
+            let arg = emit(w, init.args.Get(0));
+            line(w, "seq_set(" + obj + ", " + init.data + ", " + boxed(init.ty, arg) + ");");
+            k += 1;
+        }
+        return obj;
+    }
+    if (e.op == "field") {
+        w.needs.Set("objects", true);
+        let obj = emit(w, e.args.Get(0));
+        return temp(w, e.ty, "seq_get(" + obj + ", " + e.data + ")." + cell(e.ty));
+    }
+    if (e.op == "float") { return e.data; }
+    if (e.op == "int") { return "INT64_C(" + e.data + ")"; }
+    if (e.op == "string") { return literal(w, e.data); }
+    if (e.op == "bool") {
+        if (e.data == "true") { return "1"; }
+        return "0";
+    }
+    if (e.op == "load") { return e.data; }
+    if (e.op == "call") {
+        var call = e.data + "(";
+        var i: int32 = 0;
+        while (i < e.args.Len()) {
+            if (i != 0) { call = call + ", "; }
+            let arg = emit(w, e.args.Get(i));
+            call = call + arg;
+            i += 1;
+        }
+        call = call + ")";
+        if (e.ty == "void") {
+            line(w, call + ";");
+            return "";
+        }
+        return temp(w, e.ty, call);
+    }
+    let first = e.args.Get(0);
+    let a = emit(w, first);
+    if (e.op == "buffer_type") {
+        line(w, "(void)" + a + ";");
+        return literal(w, first.ty);
+    }
+    if (e.op == "cast") { return temp(w, e.ty, "(" + ctype(e.ty) + ")" + a); }
+    if (e.op == "println") {
+        w.needs.Set("print", true);
+        line(w, "println(" + a + ");");
+        return "";
+    }
+    if (e.op == "text") { return text_of(w, first.ty, a); }
+    if (e.op == "!") { return temp(w, e.ty, "!" + a); }
+    if (e.op == "neg" && e.ty == "uint64") { return temp(w, e.ty, "UINT64_C(0) - (uint64_t)" + a); }
+    if (e.op == "neg" && e.ty == "float64") { return temp(w, e.ty, "-(" + a + ")"); }
+    if (e.op == "neg") { return temp(w, e.ty, "(int64_t)(UINT64_C(0) - (uint64_t)" + a + ")"); }
+    if (e.op == "&&" || e.op == "||") {
+        let result = temp(w, "bool", a);
+        var guard = result;
+        if (e.op == "||") { guard = "!" + result; }
+        line(w, "if (" + guard + ") \{");
+        let rhs = emit(w, e.args.Get(1));
+        line(w, result + " = " + rhs + ";");
+        line(w, "\}");
+        return result;
+    }
+    let b = emit(w, e.args.Get(1));
+    return temp(w, e.ty, binary(w, e.op, first.ty, a, b));
+}
+
+fn mark(w: Writer) -> string {
+    if (!w.scoped) { return ""; }
+    let id = "mark_" + ToString(w.serial);
+    w.serial += 1;
+    line(w, "size_t " + id + "=ow_depth;");
+    return id;
+}
+
+fn release(w: Writer, name: string) {
+    if (w.scoped) { line(w, "ow_pop(" + name + ");"); }
+}
+
+// A loop transfer unwinds through nested branches to the iteration mark,
+// not to the nearest branch or the enclosing function.
+fn block(w: Writer, steps: List<ir.Step>, outer_loop: string, iteration: bool) {
+    let scope = mark(w);
+    var loop_mark = outer_loop;
+    if (iteration) { loop_mark = scope; }
+    var i: int32 = 0;
+    while (i < steps.Len()) {
+        if (w.needs.Has("tasks")) { line(w, "job_poll();"); }
+        let s = steps.Get(i);
+        i += 1;
+        if (s.op == "scope") {
+            line(w, "\{");
+            block(w, s.body, loop_mark, false);
+            line(w, "\}");
+            continue;
+        }
+        if (s.op == "break" || s.op == "continue") {
+            release(w, loop_mark);
+            line(w, s.op + ";");
+            continue;
+        }
+        if (s.op == "return") {
+            if (s.value.op == "none") {
+                release(w, "frame_mark");
+                line(w, "return;");
+            } else {
+                let result = emit(w, s.value);
+                if (s.value.ty.StartsWith("own:")) {
+                    line(w, "return ow_take(frame_mark," + result + ");");
+                } else {
+                    release(w, "frame_mark");
+                    line(w, "return " + result + ";");
+                }
+            }
+            continue;
+        }
+        if (s.op == "while") { line(w, "for (;;) \{"); }
+        let expr_mark = mark(w);
+        let v = emit(w, s.value);
+        if (s.op == "put") {
+            w.needs.Set("objects", true);
+            let obj = emit(w, s.limit);
+            line(w, "seq_set(" + obj + ", " + s.slot + ", " + boxed(s.value.ty, v) + ");");
+            release(w, expr_mark);
+        } else if (s.op == "store") {
+            if (s.value.ty.StartsWith("own:")) {
+                line(w, s.slot + " = ow_track(ow_take(" + expr_mark + "," + v + "));");
+            } else {
+                line(w, s.slot + " = " + v + ";");
+                release(w, expr_mark);
+            }
+        } else if (s.op == "eval") {
+            if (v != "") { line(w, "(void)" + v + ";"); }
+            release(w, expr_mark);
+        } else if (s.op == "if") {
+            release(w, expr_mark);
+            line(w, "if (" + v + ") \{");
+            block(w, s.body, loop_mark, false);
+            if (s.alt.Len() > 0) {
+                line(w, "\} else \{");
+                block(w, s.alt, loop_mark, false);
+            }
+            line(w, "\}");
+        } else if (s.op == "while") {
+            release(w, expr_mark);
+            line(w, "if (!(" + v + ")) break;");
+            if (w.needs.Has("tasks")) { line(w, "job_poll();"); }
+            block(w, s.body, loop_mark, true);
+            line(w, "\}");
+        } else if (s.op == "range") {
+            let end = temp(w, "int64", emit(w, s.limit));
+            release(w, expr_mark);
+            line(w, "for (" + s.slot + " = " + v + "; " + s.slot + " < " + end + "; ++" + s.slot + ") \{");
+            if (w.needs.Has("tasks")) { line(w, "job_poll();"); }
+            block(w, s.body, loop_mark, true);
+            line(w, "\}");
+        } else {
+            Panic("invalid IR statement " + s.op);
+        }
+    }
+    release(w, scope);
+}
+
+fn signature(f: ir.Routine) -> string {
+    var s = "static " + ctype(f.result) + " " + f.label + "(";
+    if (f.params == 0) { s = s + "void"; }
+    var i: int32 = 0;
+    while (i < f.params) {
+        if (i > 0) { s = s + ", "; }
+        s = s + ctype(f.slots.Get(i)) + " v" + ToString(i);
+        i += 1;
+    }
+    return s + ")";
+}
+
+fn allocates(needs: Map<string, bool>) -> bool {
+    return needs.Has("ffi_loader") || needs.Has("wp_ReadWide") || needs.Has("unsigned_text") || needs.Has("tokens") || needs.Has("net") || needs.Has("rpc") || needs.Has("codec") || needs.Has("json") || needs.Has("str_replace") || needs.Has("bytes") || needs.Has("concat") || needs.Has("number") || needs.Has("objects") || needs.Has("paths") || needs.Has("lower_ascii") || needs.Has("upper_ascii");
+}
+
+fn preamble(needs: Map<string, bool>) -> string {
+    var s = rt.base();
+    if (needs.Has("host")) {
+        s = "#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE 1\n#endif\n" + s;
+    }
+    if (needs.Has("parallel")) { s += parallel.platform(); }
+    if (allocates(needs)) { s = s + rt.arena(needs.Has("tasks")); }
+    if (needs.Has("text")) { s = s + rt.text(); }
+    if (needs.Has("parse_int32")) {
+        s += r##"static int32_t parse_int32(Str s) {
+    int64_t n=parse_int(s);
+    if(n<INT32_MIN || n>INT32_MAX) fail("invalid int32");
+    return (int32_t)n;
+}
+"##;
+    }
+    if (needs.Has("str_replace")) { s += rt.replace_text(); }
+    if (needs.Has("index_of")) {
+        s = s + r##"static int32_t index_of(Str text,Str needle) {
+    if(!needle.n) return 0;
+    if(needle.n>text.n) return -1;
+    int32_t pos=0;
+    for(size_t i=0;i<=text.n-needle.n;i++) {
+        if(((unsigned char)text.p[i]&192)==128) continue;
+        if(!memcmp(text.p+i,needle.p,needle.n)) return pos;
+        pos++;
+    }
+    return -1;
+}
+"##;
+    }
+    if (needs.Has("host_paths") || needs.Has("fs_read") || needs.Has("byte_text") || needs.Has("json_parse") || needs.Has("order_parse")) { s = s + rt.utf8(); }
+    if (needs.Has("bytes") || needs.Has("byte_equal")) { s = s + rt.buffers(needs); }
+    if (needs.Has("codec")) { s += codec.generate(needs); }
+    if (needs.Has("net") || needs.Has("rpc")) { s += network.generate(needs); }
+    if (needs.Has("frame") || needs.Has("rpc")) { s += rpc_rt.generate(needs); }
+    if (needs.Has("math")) { s += rt.math_ops(needs); }
+    if (needs.Has("now_ms")) {
+        s = s + r##"#include <time.h>
+static int64_t now_ms(void) {
+    struct timespec ts;
+    if(timespec_get(&ts,TIME_UTC)!=TIME_UTC) fail("clock unavailable");
+    return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+"##;
+    }
+    if (needs.Has("test_summary")) {
+        if (needs.Has("tasks")) { s += "PX_TLS "; }
+        s = s + r##"static Str test_current;
+static int32_t test_count,test_skipped;
+static void test_skip(Str name,Str reason) { (void)name; (void)reason; test_skipped++; }
+#ifdef _WIN32
+#define target_windows() 1
+#else
+#define target_windows() 0
+#endif
+#ifdef __linux__
+#define target_linux() 1
+#else
+#define target_linux() 0
+#endif
+#ifdef __APPLE__
+#define target_macos() 1
+#else
+#define target_macos() 0
+#endif
+static void test_begin(Str name) { test_current=name; }
+static void test_pass(void) { test_count++; }
+static void test_summary(void) { printf("result: %d passed, %d skipped, 0 failed, %d total\n",test_count,test_skipped,test_count+test_skipped); }
+static void assert_ok(int ok) {
+    if(!ok) {
+        fwrite(test_current.p,1,test_current.n,stderr);
+        fputs(": assertion failed\n",stderr);
+        exit(1);
+    }
+}
+"##;
+    } else if (needs.Has("assert_ok")) {
+        s = s + r##"static void assert_ok(int ok) { if(!ok) fail("assertion failed"); }
+"##;
+    }
+    if (needs.Has("objects")) { s = s + rt.objects() + rt.sequence_ops(needs); }
+    if (needs.Has("lower_ascii") || needs.Has("upper_ascii")) { s = s + rt.ascii_case(needs); }
+    if (needs.Has("queue")) { s += rt.queue(); }
+    if (needs.Has("json")) { s += json_rt.generate(needs); }
+    if (needs.Has("owned")) { s += own.generate(needs); }
+    if (needs.Has("parallel")) { s += parallel.generate(needs); }
+    if (needs.Has("mock")) { s += rt.mocks(); }
+    if (needs.Has("maps")) { s = s + rt.maps(needs); }
+    if (needs.Has("split")) { s = s + rt.split(); }
+    if (needs.Has("seq_join")) { s = s + rt.join(); }
+    if (needs.Has("host") || needs.Has("os_args") || needs.Has("paths") || needs.Has("ffi_loader")) { s = s + rt.win(); }
+    if (needs.Has("ffi")) { s += ffi.generate(needs); }
+    if (needs.Has("os_args")) { s = s + rt.args(); }
+    if (needs.Has("host")) { s += host.generate(needs); }
+    if (needs.Has("log")) { s += logging.generate(needs.Has("lg_Configure")); }
+    if (needs.Has("real_text")) {
+        s += r##"static Str real_text(double x) {
+    if(isnan(x)) return jlit("NaN");
+    if(isinf(x)) return jlit(x<0?"-Inf":"Inf");
+    if(fabs(x)<1e16 && trunc(x)==x) return jreal(x,0);
+    return jreal(x,1);
+}
+"##;
+    }
+    if (needs.Has("unsigned_text")) {
+        s += r##"static Str unsigned_text(uint64_t x) {
+    char *p=reserve(20);
+    int n=snprintf(p,21,"%llu",(unsigned long long)x);
+    if(n<0 || n>20) fail("unsigned conversion failed");
+    return str(p,(size_t)n);
+}
+"##;
+    }
+    if (needs.Has("udivide")) {
+        s += r##"static uint64_t udivide(uint64_t a,uint64_t b,int mod) {
+    if(!b) fail("division by zero");
+    return mod?a%b:a/b;
+}
+"##;
+    }
+    if (needs.Has("paths")) { s = s + rt.paths(); }
+    if (needs.Has("fs_read")) { s = s + rt.readwin() + rt.readposix(); }
+    if (needs.Has("panic_msg")) {
+        s = s + "static void panic_msg(Str msg) \{ fputs(\"wang: \",stderr); fwrite(msg.p,1,msg.n,stderr); fputc(10,stderr); exit(1); \}\n";
+    }
+    if (needs.Has("print")) {
+        s = s + "static void println(Str s) \{ if (fwrite(s.p,1,s.n,stdout)!=s.n || putchar(10)==EOF) exit(1); \}\n";
+    }
+    if (needs.Has("divide")) {
+        s = s + "static int64_t divide(int64_t a,int64_t b,int mod) \{\n";
+        s = s + "if (!b) \{ fputs(\"division by zero\\n\",stderr); exit(1); \}\n";
+        s = s + "if (a==INT64_MIN && b==-1) return mod ? 0 : INT64_MIN;\nreturn mod ? a%b : a/b;\n\}\n";
+    }
+    if (needs.Has("compare")) {
+        s = s + "static int compare(Str a,Str b) \{ int n=memcmp(a.p,b.p,a.n<b.n?a.n:b.n); return n?n:(a.n>b.n)-(a.n<b.n); \}\n";
+    }
+    if (needs.Has("number")) {
+        s = s + "static Str number(int64_t x) \{ char *p=reserve(21); int n=snprintf(p,22,\"%lld\",(long long)x); if(n<0 || n>21) exit(1); return str(p,(size_t)n); \}\n";
+    }
+    if (needs.Has("concat")) {
+        s = s + "static Str concat(Str a,Str b) \{ if(b.n>SIZE_MAX-a.n) exit(1); char *p=reserve(a.n+b.n);\n";
+        s = s + "memcpy(p,a.p,a.n); memcpy(p+a.n,b.p,b.n); return str(p,a.n+b.n); \}\n";
+    }
+    return s;
+}
+
+fn state_reset(w: Writer, program: ir.Program) {
+    if (program.globals.Len() == 0 && !w.needs.Has("log") && !w.needs.Has("mock")) { return; }
+    line(w, "static void reset_state(void) \{");
+    if (w.needs.Has("log")) { line(w, "lg_reset();"); }
+    if (w.needs.Has("mock")) { line(w, "mock_clear();"); }
+    var i: int32 = 0;
+    while (i < program.globals.Len()) {
+        let f = program.globals.Get(i);
+        let name = "g_" + f.label;
+        if (f.result == "string") { line(w, name + " = str(\"\", 0);"); }
+        else { line(w, "memset(&" + name + ", 0, sizeof(" + name + "));"); }
+        i += 1;
+    }
+    i = 0;
+    while (i < program.globals.Len()) {
+        let f = program.globals.Get(i);
+        line(w, "g_" + f.label + " = " + f.label + "();");
+        i += 1;
+    }
+    line(w, "\}");
+}
+
+pub fn generate(program: ir.Program) -> string {
+    let w = new Writer { scoped: false, lines: List.New(), serial: 0, needs: Map.New() };
+    var i: int32 = 0;
+    let targets: Map<string, bool> = Map.New();
+    if (program.globals.Len() > 0) { w.needs.Set("globals", true); }
+    while (i < program.globals.Len()) {
+        let g = program.globals.Get(i);
+        line(w, "static " + ctype(g.result) + " g_" + g.label + ";");
+        i += 1;
+    }
+    i = 0;
+    while (i < program.functions.Len()) {
+        let f = program.functions.Get(i);
+        line(w, signature(f) + ";");
+        var j: int32 = 0;
+        while (j < f.workers.Len()) {
+            enable_tasks(w);
+            targets.Set(f.workers.Get(j), true);
+            j += 1;
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < program.functions.Len()) {
+        let f = program.functions.Get(i);
+        if (targets.Has(f.label)) { trampoline(w, f); }
+        i += 1;
+    }
+    i = 0;
+    while (i < program.functions.Len()) {
+        let f = program.functions.Get(i);
+        if (f.label == "run_tests") { state_reset(w, program); }
+        line(w, signature(f) + " \{");
+        var j = f.params;
+        while (j < f.slots.Len()) {
+            line(w, ctype(f.slots.Get(j)) + " v" + ToString(j) + ";");
+            j += 1;
+        }
+        w.scoped = own.managed(f);
+        if (w.scoped) {
+            w.needs.Set("owned", true);
+            line(w, "size_t frame_mark=ow_depth;");
+            var param: int32 = 0;
+            while (param < f.params) {
+                if (f.slots.Get(param).StartsWith("own:")) {
+                    line(w, "ow_track(ow_hold(v" + ToString(param) + "));");
+                }
+                param += 1;
+            }
+        }
+        block(w, f.body, "", false);
+        release(w, "frame_mark");
+        line(w, "\}");
+        i += 1;
+    }
+    if (program.entry != "run_tests") { state_reset(w, program); }
+    if (w.needs.Has("os_args")) {
+        line(w, "#ifdef _WIN32\nint wmain(int argc,wchar_t **argv) \{\n#else\nint main(int argc,char **argv) \{\n#endif");
+    } else {
+        line(w, "int main(void) \{");
+    }
+    line(w, "#ifdef _WIN32\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif");
+    if (w.needs.Has("parallel")) { line(w, "px_init();"); }
+    if (w.needs.Has("ptr_memory")) { line(w, "if (atexit(wp_cleanup)) return 1;"); }
+    if (w.needs.Has("ffi_loader")) { line(w, "if (atexit(wl_cleanup)) return 1;"); }
+    if (allocates(w.needs) && !w.needs.Has("tasks")) { line(w, "if (atexit(cleanup)) return 1;"); }
+    if (w.needs.Has("os_args")) { line(w, "init_args(argc,argv);"); }
+    if (program.entry != "run_tests" && (program.globals.Len() > 0 || w.needs.Has("log"))) { line(w, "reset_state();"); }
+    line(w, program.entry + "();");
+    if (w.needs.Has("tasks")) { line(w, "job_cleanup();"); }
+    return preamble(w.needs) + w.lines.Join("\n") + "\nreturn fflush(stdout)!=0;\n\}";
+}

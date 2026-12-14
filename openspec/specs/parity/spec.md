@@ -1,5 +1,7 @@
 # parity — 四执行面完整性矩阵规格
 
+> 主线差分要求解释器、Cranelift 与 wang2cpp；逐端记录支持范围和结果，Wasm 单列实验目标。
+
 ## Purpose
 
 > 范围：把"语言 100% 完整"拆成可核对的分维度清单。覆盖四个执行面：
@@ -98,3 +100,28 @@ node tests\wasm_smoke.mjs <wasm-bundle-dir>
 - 语言没有终点：本规格与 `docs/parity.md` 是当前快照 + 缺口编号，不是"100% 完成"声明。
 - by-design 差异（Wasm 单线程协作队列、native bump arena 无 tracing GC）在矩阵中标 `不一致` 并注明 by-design，不算回归，但必须写清口径。
 - 本规格不授权改源码；发现的缺陷进缺口清单，由对应车道修复。
+
+### Requirement: R2-builtin-catalog — 核对内置包
+官方包目录 MUST 与内置注册表、真实源码和测试文件一一对应，区分已运行和未支持的后端。
+
+#### Scenario: 目录漂移
+- **WHEN** 目录漏登一个内置包或测试路径无效
+- **THEN** 回归检查失败并报告包名。
+
+### Requirement: 集合谓词跨调用边界
+Cranelift native MUST 将集合谓词结果转换为调用目标签名要求的布尔表示，不允许因运行时槽为 i64、布尔形参为 i8 而触发验证器错误。
+
+#### Scenario: 直接传递 Has
+- **WHEN** 将 Map.Has 或 Set.Has 结果不经中间局部变量直接传给接收 bool 的函数
+- **THEN** 命中和未命中的结果都与 VM 一致，且能用 native 编译自举编译器。
+
+### Requirement: 字符串赋值保留已有引用
+Cranelift native MUST 保持字符串值语义。只有能证明当前缓冲区独占时才允许原地拼接；参数、字段、集合读出值、局部副本及插值的源值都不得被改写或提前释放。
+
+#### Scenario: 泛型特化键与声明共用初值
+- **WHEN** 编译器从声明标签初始化局部字符串并循环追加多个类型参数
+- **THEN** 声明标签和先前保存的键不变，多次实例化的 IR 和 C 输出与 VM 相同。
+
+#### Scenario: 循环和分支中的别名
+- **WHEN** 循环中按条件保存局部字符串，然后通过 `+=` 或 `s = s + rhs` 继续拼接
+- **THEN** 获取快照之后的追加不改变先前快照，不论追加是否触发扩容。

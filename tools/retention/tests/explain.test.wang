@@ -1,0 +1,155 @@
+import "../src/explain.wang" as explain;
+
+fn module_sample() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot","entry_module":0,
+        "retention":{
+            "format":"wang-retention/1","granularity":"module","triple":"sample",
+            "modules":[
+                {"id":0,"file":"main.wang","state":"included","excluded":false,"imports":[1],"packages":[["net",1]]},
+                {"id":1,"file":"lib.wang","state":"included","excluded":false,"imports":[0,2],"packages":[]},
+                {"id":2,"file":"lib.wang","state":"excluded","excluded":true,"imports":[],"packages":[]}
+            ],
+            "image":{"bytes":100,"linked_bytes":100,"appended_bytes":0,"imports":{"libraries":["core.dll"]}},
+            "object":{"bytes":42},
+            "pe_runtime":{"kept_chunks":3,"omitted_chunks":8,"kept_raw_bytes":60,"omitted_raw_bytes":240,"domains":["core"]}
+        }
+    }"#);
+}
+
+@test
+fn modules_need_no_function_or_symbol_tables() {
+    let doc = module_sample();
+    let view = explain.describe(doc, "", false, false);
+    Assert(view.ok);
+    Assert(view.text.Contains("sample modules 2/3"));
+    Assert(view.text.Contains("m0 main.wang included"));
+    Assert(view.text.Contains("m1 lib.wang included"));
+    Assert(view.text.Contains("m2 lib.wang excluded"));
+    Assert(!view.text.Contains("functions "));
+    Assert(view.text.Contains("PE runtime domains:"));
+    let all = explain.describe(doc, "m0", true, true);
+    Assert(all.ok);
+    Assert(all.text.Contains("module path: m0"));
+    Assert(all.text.Contains("m2 lib.wang excluded"));
+    Assert(all.text.Contains("observed import libraries:"));
+    Assert(all.text.Contains("core.dll"));
+    Assert(!all.text.Contains("object references:"));
+    let path = explain.describe(doc, "m2", false, false);
+    Assert(path.ok);
+    Assert(path.text.Contains("module path: m0 -> m1 -> m2"));
+    Assert(!path.text.Contains("m0 main.wang included"));
+    AssertEq(explain.describe(doc, "m9", false, false).text, "unknown module key");
+    let detail = explain.describe(doc, "m0::main", false, false);
+    Assert(!detail.ok);
+    Assert(detail.text.Contains("WANG_RETENTION_DETAILS=1"));
+}
+
+@test
+fn reject_invalid_module_rows() {
+    let bad = module_sample();
+    Json.Set(bad, "retention.modules[2].state", Json.FromString("included"));
+    Assert(!explain.describe(bad, "", false, false).ok);
+    let duplicate = module_sample();
+    Json.Set(duplicate, "retention.modules[2].id", Json.FromI64(1));
+    Assert(!explain.describe(duplicate, "", false, false).ok);
+    let unknown = module_sample();
+    Json.Set(unknown, "retention.modules[0].imports[0]", Json.FromI64(9));
+    Assert(!explain.describe(unknown, "", false, false).ok);
+    let wrong = module_sample();
+    Json.Set(wrong, "entry_module", Json.FromI64(2));
+    Assert(!explain.describe(wrong, "", false, false).ok);
+}
+
+fn sample() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-pack/1","target":"bin-aot",
+        "retention":{
+            "format":"wang-retention/1","triple":"sample","retained_count":4,
+            "image":{"bytes":116,"linked_bytes":100,"appended_bytes":16,"imports":{"libraries":["core.dll"]}},
+            "object":{"bytes":42,"referenced":["wang_println_int"]},
+            "globals":[{"key":"m1::cache","emitted":true,"initialized":true}],
+            "functions":[
+                {"key":"m0::main","reason":"entry","object_defined":true,"image_visible":false},
+                {"key":"m1::load","reason":"initializer","parent":"m1::cache","object_defined":true,"image_visible":false},
+                {"key":"m1::leaf","reason":"caller","parent":"m1::load","object_defined":true,"image_visible":true},
+                {"key":"m1::print","reason":"caller","parent":"m0::main","object_defined":true,"image_visible":false},
+                {"key":"m1::dead","reason":"unreachable","object_defined":false,"image_visible":false},
+                {"key":"m2::off","reason":"excluded","object_defined":false,"image_visible":false}
+            ]
+        }
+    }"#);
+}
+
+@test
+fn optional_detail_and_legacy_module_compatibility() {
+    let doc = sample();
+    Json.Set(doc, "entry_module", Json.FromI64(0));
+    Json.Set(doc, "retention.modules", Json.Parse(r#"[{"id":0,"file":"main.wang","excluded":false,"imports":[],"packages":[]}]"#));
+    Assert(explain.describe(doc, "", true, false).text.Contains("m0 main.wang included"));
+    Json.Set(doc, "retention.granularity", Json.FromString("module"));
+    Assert(!explain.describe(doc, "", false, false).ok);
+    Json.Set(doc, "retention.modules[0].state", Json.FromString("included"));
+    let detail = explain.describe(doc, "m1::leaf", false, false);
+    Assert(detail.ok);
+    Assert(detail.text.Contains("init(m1::cache) -> m1::load -> m1::leaf"));
+    Json.Set(doc, "retention.functions[4].object_defined", Json.FromBool(true));
+    Assert(explain.describe(doc, "m0", false, false).ok);
+    Assert(!explain.describe(doc, "m1::leaf", false, false).ok);
+}
+
+@test
+fn retention_explains_roots_and_decisions() {
+    let doc = sample();
+    let init = explain.describe(doc, "m1::leaf", true, true);
+    Assert(init.ok);
+    Assert(init.text.Contains("functions 4/6"));
+    Assert(init.text.Contains("bytes: object 42, linked 100, appended 16, total 116"));
+    Assert(init.text.Contains("init(m1::cache) -> m1::load -> m1::leaf"));
+    Assert(init.text.Contains("core.dll"));
+    Assert(init.text.Contains("wang_println_int"));
+    let call = explain.describe(doc, "m1::print", false, false);
+    Assert(call.text.Contains("m0::main -> m1::print (object: defined; image symbol: not visible)"));
+    Assert(explain.describe(doc, "m1::dead", false, false).text.Contains("unreachable (not emitted)"));
+    Assert(explain.describe(doc, "m2::off", false, false).text.Contains("excluded (not emitted)"));
+    Assert(!explain.describe(doc, "leaf", false, false).ok);
+}
+
+@test
+fn pe_accounting_is_optional_not_implied_by_the_target_name() {
+    let doc = sample();
+    let ordinary = explain.describe(doc, "", false, true);
+    Assert(ordinary.ok);
+    Assert(!ordinary.text.Contains("PE runtime"));
+    let parts = Json.Parse(r#"{"kept_chunks":3,"omitted_chunks":8,"kept_raw_bytes":60,"omitted_raw_bytes":240,"kept_entries":["wang_println_int"]}"#);
+    Json.Set(doc, "retention.pe_runtime", parts);
+    let detail = explain.describe(doc, "", false, true);
+    Assert(detail.ok);
+    Assert(detail.text.Contains("PE runtime chunks: kept 3, omitted 8"));
+    Assert(detail.text.Contains("PE runtime input bytes: kept 60, omitted 240"));
+    Assert(detail.text.Contains("PE runtime entries:"));
+    Json.Set(doc, "retention.pe_runtime.kept_chunks", Json.FromI64(0));
+    Assert(!explain.describe(doc, "", false, true).ok);
+}
+
+@test
+fn retention_rejects_inconsistent_evidence() {
+    let vm = sample();
+    Json.Set(vm, "target", Json.FromString("bin"));
+    Assert(!explain.describe(vm, "", false, false).ok);
+    let wrong = sample();
+    Json.Set(wrong, "retention.image.appended_bytes", Json.FromI64(15));
+    Assert(!explain.describe(wrong, "", false, false).ok);
+    let broken = sample();
+    Json.Set(broken, "retention.functions[4].object_defined", Json.FromBool(true));
+    Assert(!explain.describe(broken, "", false, false).ok);
+    let cycle = sample();
+    Json.Set(cycle, "retention.functions[2].parent", Json.FromString("m1::leaf"));
+    AssertEq(explain.describe(cycle, "m1::leaf", false, false).text, "cycle in retention path");
+    let missing = sample();
+    Json.Set(missing, "retention.globals[0].emitted", Json.FromBool(false));
+    AssertEq(explain.describe(missing, "m1::leaf", false, false).text, "missing initializer");
+    let unavailable = sample();
+    Json.Set(unavailable, "retention.image.imports", Json.Null());
+    Assert(explain.describe(unavailable, "", false, true).text.Contains("image imports unavailable"));
+}

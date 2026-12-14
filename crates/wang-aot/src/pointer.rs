@@ -3,6 +3,17 @@
 use super::*;
 
 impl AotCompiler<'_> {
+    fn supports_pointer_abi(&self) -> bool {
+        let target = self.module.isa().triple();
+        match target.operating_system {
+            OperatingSystem::Windows => self.call_conv == CallConv::WindowsFastcall
+                && target.architecture == target_lexicon::Architecture::X86_64,
+            OperatingSystem::Linux | OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_) =>
+                self.module.target_config().pointer_type() == types::I64,
+            _ => false,
+        }
+    }
+
     // An extern has no Wang body. Emit a real ABI adapter instead of falling
     // through the ordinary function epilogue (which returns a zero value).
     pub(super) fn compile_extern(
@@ -15,8 +26,7 @@ impl AotCompiler<'_> {
             .dll
             .as_ref()
             .ok_or_else(|| format!("extern function `{}` is not bound by the host", f.name))?;
-        if self.call_conv != CallConv::WindowsFastcall
-            || self.module.isa().triple().architecture != target_lexicon::Architecture::X86_64
+        if !self.supports_pointer_abi()
             || dll.is_empty()
             || dll.contains('\0')
             || is_method_key(&f.key)
@@ -78,10 +88,9 @@ impl AotCompiler<'_> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
-        if self.call_conv != CallConv::WindowsFastcall
-            || self.module.isa().triple().architecture != target_lexicon::Architecture::X86_64
+        if !self.supports_pointer_abi()
         {
-            return Err(format!("AOT {name} requires Windows x64"));
+            return Err(format!("AOT {name} requires Windows x64 or 64-bit Linux/macOS"));
         }
         if name == "Ptr.Null" {
             return Ok(builder.ins().iconst(types::I64, 0));
@@ -108,6 +117,7 @@ impl AotCompiler<'_> {
             "Ptr.Alloc" => Some(self.runtime.ptr_alloc),
             "Ptr.Free" => Some(self.runtime.ptr_free),
             "Ptr.ReadCstr" => Some(self.runtime.ptr_read_cstr),
+            "Ptr.ReadWide" => Some(self.runtime.ptr_read_wide),
             "Ptr.ToCstr" => Some(self.runtime.ptr_to_cstr),
             "Ptr.Resolve" => Some(self.runtime.ptr_resolve),
             _ => None,
@@ -180,8 +190,8 @@ impl AotCompiler<'_> {
         addr: Value,
         args: &[Expr],
     ) -> Result<Value, String> {
-        // Cranelift assigns each argument its positional Win64 register or
-        // stack slot, including the shadow space. Do not group by register class.
+        // Cranelift assigns each argument a target ABI register or
+        // stack slot, including Win64 shadow space when applicable. Do not group by register class.
         let mut sig = Signature::new(self.call_conv);
         let mut values = Vec::with_capacity(args.len());
         let mut floats = 0;

@@ -1,0 +1,41 @@
+// Stock updates: a variable-length frame with an unsigned item number
+// followed by a signed ZigZag stock adjustment. No file or socket required.
+import binary;
+import framing;
+
+fn update(item: uint64, change: int64) -> bytes {
+    let buf = Bytes.New(20);
+    let n = binary.put_uvarint(buf, 0, item);
+    let m = binary.put_varint(buf, n, change);
+    return framing.frame_varint(buf.Slice(0, n + m));
+}
+
+fn consume(reader: framing.Decoder, chunk: bytes) {
+    var pos: int32 = 0;
+    while (pos < chunk.Len()) {
+        let part = reader.next(chunk, pos);
+        if (!part.ok) { Panic(part.code); }
+        pos = part.next;
+        if (!part.ready) { continue; }
+        let item = binary.read_uvarint(part.payload, 0);
+        if (!item.ok) { Panic(item.code); }
+        if ((item.value as int64) < 0) { Panic("item number outside inventory range"); }
+        let delta = binary.read_varint(part.payload, item.size);
+        if (!delta.ok) { Panic(delta.code); }
+        if (item.size + delta.size != part.payload.Len()) { Panic("unexpected fields"); }
+        Io.Println("item=" + ToString(item.value as int64) + " change=" + ToString(delta.value));
+    }
+}
+
+fn main() {
+    let first = update(300, -150);
+    let second = update(42, 64);
+    let stream = Bytes.New(first.Len() + second.Len());
+    Assert(binary.copy(stream, 0, first, 0, first.Len()));
+    Assert(binary.copy(stream, first.Len(), second, 0, second.Len()));
+    let reader = framing.decoder("varint", 20);
+    consume(reader, stream.Slice(0, 2));
+    consume(reader, stream.Slice(2, stream.Len()));
+    let error = reader.finish();
+    if (error != "") { Panic(error); }
+}

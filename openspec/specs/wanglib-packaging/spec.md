@@ -22,6 +22,13 @@
 
 ## Requirements
 
+### Requirement: Portable single-file entry paths
+Packaging a bare filename MUST use its working directory as the project root when no manifest is present.
+
+#### Scenario: Sibling import from a bare entry
+- **WHEN** a user runs `wang build-lib main.wang` beside an imported `state.wang`
+- **THEN** both names are relative, contain no host path prefix, and resolve inside the archive.
+
 ### Requirement: R1-delivery-forms — 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 [implemented]（截至 2026-12-07 实测）
 
 构建工具 MUST 明确区分自包含 VM、原生程序与插件归档。
@@ -132,3 +139,14 @@ CLI MUST 提供 `wang build-bin`（快速自包含二进制）、`wang build-cpp
 
 #### Scenario: R6-hot-constraints 场景（目标，当前不成立）
 - **Given** 旧模块卸载时持有若干堆对象与一个挂起协程，**When** 新包接管，**Then** 旧模块对象按 arena/所有权规则释放，协程被取消或安全等待，无旧版本悬挂引用。
+
+### Requirement: R8-bundle-staging — 独占暂存文件
+VM 打包器 MUST 在目标目录独占创建临时文件，写入成功后才重命名，出错时只清理本次创建的暂存文件。
+
+#### Scenario: 同名不同扩展名并发构建
+- **WHEN** 并发打包 app.exe 与 app.bin，且目录已有 app.wangbin.tmp
+- **THEN** 两个包各自携带正确的 payload，既有文件不变。
+
+#### Scenario: 目标拒绝替换
+- **WHEN** 输出路径为已有目录
+- **THEN** 打包失败，原目录不变且不遗留暂存文件。

@@ -1,0 +1,18 @@
+pub class Box {
+    n: int32;
+    names: List<string>;
+
+    pub fn increment(step: int32) -> int32 {
+        self.n += step;
+        self.names.Push(ToString(self.n));
+        return self.n;
+    }
+
+    fn hidden() -> bool {
+        return true;
+    }
+}
+
+pub fn create(seed: int32) -> Box {
+    return new Box { names: List.New(), n: seed };
+}

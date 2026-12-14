@@ -1,0 +1,64 @@
+import binary as codec;
+
+class Trace {
+    count: int32;
+    data: bytes;
+
+    fn get() -> bytes {
+        self.count = self.count * 10 + 1;
+        return self.data;
+    }
+
+    fn offset() -> int32 {
+        self.count = self.count * 10 + 2;
+        return 1;
+    }
+
+    fn value() -> int32 {
+        self.count = self.count * 10 + 3;
+        return 255;
+    }
+}
+
+fn main() {
+    AssertEq("汉🙂a".IndexOf("a"), 2);
+    AssertEq("汉🙂a".IndexOf("🙂"), 1);
+    AssertEq("a".IndexOf(""), 0);
+    AssertEq("汉".IndexOf("b"), -1);
+    let source = "abc";
+    let trace = new Trace { count: 0, data: source.AsBytes() };
+    let previous = trace.data.AsString();
+    trace.get()[trace.offset()] = trace.value();
+    AssertEq(trace.count, 312);
+    trace.count = 0;
+    trace.get().Set(trace.offset(), trace.value());
+    AssertEq(trace.count, 123);
+    AssertEq(previous, "abc");
+    AssertEq(source, "abc");
+    AssertEq(Crypto.HexEncode(trace.data), "61ff63");
+    let copy = trace.data.Slice(1, 3);
+    let window: memview = trace.data.View().Sub(0, 3).Sub(1, 3);
+    window[0] = 0;
+    AssertEq(Reflect.TypeOf(window), "memview");
+    AssertEq(Crypto.HexEncode(window), "0063");
+    AssertEq(Crypto.HexEncode(copy), "ff63");
+    AssertEq(Crypto.HexEncode(trace.data), "610063");
+    let literal = b"abc";
+    literal.Set(0, 65);
+    AssertEq(b"abc".AsString(), "abc");
+    AssertEq(literal.AsString(), "Abc");
+    AssertEq(Crypto.HexEncode(b"\0\u{1f642}"), "00f09f9982");
+    AssertEq(Crypto.HexEncode(b"{x}"), "7b787d");
+    AssertEq(Crypto.HexEncode("汉字"), "e6b189e5ad97");
+    let values: List<bytes> = List.New();
+    values.Push(Bytes.New(5));
+    codec.write_be(values.Get(0), 1, 3, 66051);
+    AssertEq(values[0], Crypto.HexDecodeBytes("0001020300"));
+    let view = values.Get(0).View();
+    AssertEq(view.Sub(5, 5).Len(), 0);
+    let signed = Bytes.New(8);
+    codec.write_signed_le(signed, 0, 8, -9223372036854775807 - 1);
+    AssertEq(codec.read_signed_le(signed, 0, 8), -9223372036854775807 - 1);
+    Io.Println(Crypto.HexEncode(values.Get(0)));
+    Io.Println(Crypto.HexEncode(signed));
+}

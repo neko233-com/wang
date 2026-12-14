@@ -4,11 +4,7 @@
 // leaks until the process or its arena dies; weak<T> is the only built-in way
 // to break a cycle. There is no borrow checker in this slice.
 //
-// Native AOT scope: rc<T> / weak<T> (alive path) / arena<T> are compiled by the
-// Cranelift backend. arc<T> cross-thread handles and the weak-post-release
-// death case live in `ownership_arc.test.wang`; the native backend has no
-// scope destructor and no atomic cross-thread arc transport yet, so those
-// stay interpreter-only.
+// Native coverage: integer handles on Windows x64 and Linux x86_64.
 //
 // Note: `strong_count()` observes the Rust strong count, which includes the
 // short-lived receiver copy held for the duration of a method call. Wang-level
@@ -33,6 +29,25 @@ fn weak_upgrade_revives_alive_handle() {
     let w: weak<int> = x.Downgrade();
     let revived: rc<int> = w.Upgrade();
     AssertEq(revived.Get(), 42);
+}
+
+@test
+fn local_clone_is_released_on_loop_exits() {
+    let owner: rc<int> = Rc.New(17);
+    let before = owner.StrongCount();
+    var n = 0;
+    while (n < 5) {
+        let copy: rc<int> = owner.Clone();
+        AssertEq(copy.Get(), 17);
+        n += 1;
+        if (n == 1) {
+            continue;
+        }
+        if (n == 4) {
+            break;
+        }
+    }
+    AssertEq(owner.StrongCount(), before);
 }
 
 // ---- Frame arena: bump allocation, one bulk release at end() ----------------
@@ -62,4 +77,20 @@ fn arena_nested_scopes_release_in_lifo_order() {
     AssertEq(outer.Len(), 1);
     outer.End();
     AssertEq(outer.Len(), 0);
+}
+
+@test
+fn arena_refs_survive_multiple_slot_reallocations() {
+    let frame = Arena.Begin();
+    let first: arenaref<int> = frame.Alloc(99);
+    var i = 0;
+    while (i < 40) {
+        let next: arenaref<int> = frame.Alloc(i);
+        AssertEq(next.Get(), i);
+        i += 1;
+    }
+    AssertEq(frame.Len(), 41);
+    AssertEq(first.Get(), 99);
+    frame.End();
+    AssertEq(frame.Len(), 0);
 }

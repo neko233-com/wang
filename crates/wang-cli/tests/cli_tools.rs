@@ -16,7 +16,10 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn wang() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_wang"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wang"));
+    // A developer's optional diagnostics must not change the default pack contract.
+    cmd.env_remove("WANG_RETENTION_DETAILS");
+    cmd
 }
 
 fn repo_root() -> PathBuf {
@@ -25,6 +28,821 @@ fn repo_root() -> PathBuf {
         .join("..")
         .canonicalize()
         .expect("repo root")
+}
+
+struct AppScratch(PathBuf);
+
+impl Drop for AppScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn module_report(doc: &serde_json::Value) -> &serde_json::Value {
+    let report = &doc["retention"];
+    assert_eq!(report["format"], "wang-retention/1");
+    assert_eq!(report["granularity"], "module");
+    assert!(!report["modules"].as_array().unwrap().is_empty());
+    for path in [
+        "/functions", "/retained_count", "/globals", "/image/visible_wang_definitions",
+        "/reflection/targets", "/object/undefined", "/object/referenced", "/pe_runtime/kept_entries",
+    ] {
+        assert!(report.pointer(path).is_none(), "unexpected diagnostic field: {path}");
+    }
+    report
+}
+
+fn module_decision<'a>(report: &'a serde_json::Value, file: &str, excluded: bool) -> &'a serde_json::Value {
+    let module = report["modules"].as_array().unwrap().iter()
+        .find(|m| m["file"] == file).unwrap_or_else(|| panic!("missing module: {file}"));
+    assert_eq!(module["excluded"], excluded, "{file}");
+    assert_eq!(module["state"], if excluded { "excluded" } else { "included" }, "{file}");
+    assert!(module["id"].is_u64());
+    assert!(module["imports"].is_array() && module["packages"].is_array());
+    module
+}
+
+fn assert_import(report: &serde_json::Value, file: &str, package: Option<&str>, excluded: bool) {
+    let entry = module_decision(report, "main.wang", false);
+    let dep = module_decision(report, file, excluded);
+    assert!(entry["imports"].as_array().unwrap().contains(&dep["id"]), "missing import: {file}");
+    if let Some(name) = package {
+        assert!(entry["packages"].as_array().unwrap().iter()
+            .any(|item| item[0] == name && item[1] == dep["id"]), "missing package: {name}");
+    }
+}
+
+/// Compare the interpreter, a source archive, explicit Cranelift and wang2cpp.
+/// Do not let an auto fallback or a runtime plugin mask missing AOT support.
+fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
+    let invoke = |args: &[&str]| {
+        let out = wang().current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    };
+    assert_eq!(invoke(&["run", "main.wang"]), expected);
+    invoke(&["build-lib", "main.wang", "-o", "probe.wanglib"]);
+    let archive = std::fs::read(dir.join("probe.wanglib")).unwrap();
+    let header: serde_json::Value = serde_json::from_slice(
+        archive.strip_prefix(b"WANGLIB\x01").unwrap(),
+    ).unwrap();
+    assert_eq!(header["entry"], "main.wang");
+    for file in header["files"].as_array().unwrap() {
+        let name = file["name"].as_str().unwrap();
+        assert!(!Path::new(name).is_absolute() && !name.contains('\\'), "{name}");
+    }
+    assert_eq!(invoke(&["run", "probe.wanglib"]), expected);
+    invoke(&["build-bin", "main.wang", "--backend=native", "--no-plugins", "-o", "out"]);
+    let doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("out/wang.pack.json")).unwrap()
+    ).unwrap();
+    let file = module_report(&doc)["image"]["file"].as_str().unwrap();
+    let native = Command::new(dir.join("out").join(file))
+        .current_dir(dir).output().unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(native.stdout, expected);
+    invoke(&["build-cpp", "main.wang", "--mode", "app", "--no-plugins", "-o", "cpp"]);
+    let mut units = std::fs::read_dir(dir.join("cpp")).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "cpp"));
+    let unit = units.next().expect("missing C++ translation unit");
+    assert!(units.next().is_none());
+    let executable = unit.with_file_name(format!("{}{}",
+        unit.file_stem().unwrap().to_str().unwrap(), std::env::consts::EXE_SUFFIX));
+    let cpp = Command::new(executable).current_dir(dir).output().unwrap();
+    assert!(cpp.status.success(), "{cpp:?}");
+    assert_eq!(cpp.stdout, expected);
+    doc
+}
+
+#[test]
+fn match_expressions_retain_lazy_calls_in_all_artifacts() {
+    let project = AppScratch(scratch("match_patterns"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../tests/match-expressions.test.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, b"SGB\n");
+    module_decision(&doc["retention"], "main.wang", false);
+}
+
+#[test]
+fn inventory_code_uses_the_baseenc_module_in_all_artifacts() {
+    let project = AppScratch(scratch("inventory-code"));
+    let dir = &project.0;
+    std::fs::write(dir.join("main.wang"), include_str!("../../../examples/inventory_code.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, b"-_8\n7P7Q====\n");
+    assert_import(&doc["retention"], "baseenc.wang", Some("baseenc"), false);
+}
+
+#[test]
+fn imported_match_variants_use_their_defining_module() {
+    let project = AppScratch(scratch("match_import"));
+    let dir = &project.0;
+    std::fs::write(dir.join("state.wang"), "pub enum Status { Busy = 3, Ready = 4 }").unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "state.wang" as state;
+fn status(value: state.Status) -> string {
+    return match (value) {
+        state.Status.Busy => "busy",
+        state.Status.Ready => "ready",
+    };
+}
+fn main() { Io.Println(status(state.Status.Ready)); }
+"#).unwrap();
+    let doc = compare_vm_archive_native(dir, b"ready\n");
+    assert_import(&doc["retention"], "state.wang", None, false);
+}
+
+#[test]
+fn enum_constants_cross_module_and_backend_boundaries() {
+    let project = AppScratch(scratch("enum_constants"));
+    let dir = &project.0;
+    std::fs::write(dir.join("states.wang"), r#"
+pub fn Echo(value: State) -> State { return value; }
+pub enum State { Error = -7, Ready = 12 }
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "states.wang" as states;
+var current: states.State = states.State.Ready;
+class Job { state: states.State; }
+fn reset() -> local { return local.New; }
+enum local { New = 5, Old = 6, }
+fn main() {
+    let job = new Job { state: states.Echo(current) };
+    Io.Println(job.state);
+    job.state = states.State.Error;
+    Io.Println(job.state == states.State.Error);
+    Io.Println(ToString(states.Echo(job.state)));
+    Io.Println(reset());
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"12\ntrue\n-7\n5\n");
+}
+
+#[test]
+fn imported_global_writes_and_ordered_snapshots() {
+    let project = AppScratch(scratch("global_order"));
+    let dir = &project.0;
+    std::fs::write(dir.join("counter.wang"), r#"
+pub var Total: int = 0;
+pub fn Replace() -> int {
+    Total = 100;
+    return 2;
+}
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "counter.wang" as counter;
+var selected: int = 0;
+fn change_index() -> int {
+    selected = 1;
+    return 3;
+}
+fn main() {
+    let Total: int = 99;
+    counter.Total = 7;
+    Io.Println(counter.Total + counter.Replace());
+    Io.Println(counter.Total);
+    counter.Total = 5;
+    counter.Total += counter.Replace();
+    Io.Println(counter.Total);
+    Io.Println(Total);
+    let items: List<int> = List.New();
+    items.Push(10);
+    items.Push(20);
+    items[selected] += change_index();
+    Io.Println(items.Get(0));
+    Io.Println(items.Get(1));
+}
+"#).unwrap();
+    compare_vm_archive_native(dir, b"9\n100\n7\n99\n10\n13\n");
+}
+
+#[test]
+fn source_extension_template_and_native_edges() {
+    use std::fs;
+    let project = AppScratch(scratch("extension"));
+    let dir = &project.0;
+    let invoke = |args: &[&str]| wang().current_dir(dir).args(args).output().unwrap();
+    for args in [
+        &["new", "labels", "--template", "extension"][..],
+        &["test", "labels"],
+        &["init", "alternate", "--template", "extension"],
+    ] {
+        let out = invoke(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    fs::create_dir_all(dir.join("protected/src")).unwrap();
+    fs::write(dir.join("protected/src/lib.wang"), "keep").unwrap();
+    assert!(!invoke(&["init", "protected", "--template", "extension"]).status.success());
+    assert_eq!(fs::read_to_string(dir.join("protected/src/lib.wang")).unwrap(), "keep");
+    assert!(!dir.join("protected/wang.toml").exists());
+
+    fs::write(dir.join("wang.toml"), r#"[package]
+name = "probe"
+entry = "main.wang"
+[dependencies]
+labels = { path = "labels" }
+"#).unwrap();
+    let lib = dir.join("labels/src/lib.wang");
+    let source = fs::read_to_string(&lib).unwrap();
+    fs::write(lib, format!("{source}\n@extension\npub fn unused(x: string) -> string {{ return x; }}\n")).unwrap();
+    fs::write(dir.join("main.wang"), r#"
+import labels as tags;
+var trace: string = "";
+fn mark(x: string) -> string { trace = trace + x; return x; }
+fn main() {
+    Io.Println(mark("X").Wrap(mark("L"), mark("R")).Wrap("[", "]"));
+    Io.Println(trace);
+}
+"#).unwrap();
+    let doc = compare_vm_archive_native(dir, b"[LXR]\nXLR\n");
+    assert_import(&doc["retention"], "lib.wang", Some("labels"), false);
+}
+
+#[test]
+fn explicit_extensions_are_scoped_and_ambiguous_calls_are_actionable() {
+    use std::fs;
+    let project = AppScratch(scratch("extension-scope"));
+    let dir = &project.0;
+    let run = |source: &str| {
+        fs::write(dir.join("main.wang"), source).unwrap();
+        wang().current_dir(dir).args(["run", "main.wang"]).output().unwrap()
+    };
+    for name in ["a", "b"] {
+        fs::write(dir.join(format!("{name}.wang")), format!(r#"
+@extension("Tag")
+pub fn tag_text(x: string) -> string {{ return "{name}" + x; }}
+"#)).unwrap();
+    }
+    fs::write(dir.join("bridge.wang"), r#"
+import "a.wang" as a;
+pub fn tagged(x: string) -> string { return x.Tag(); }
+"#).unwrap();
+    let indirect = run(r#"import "bridge.wang" as bridge; fn main() { Io.Println("x".Tag()); }"#);
+    assert!(!indirect.status.success());
+    assert!(String::from_utf8_lossy(&indirect.stderr).contains("no method"));
+    let dual = r#"import "b.wang" as b; import "a.wang" as a;"#;
+    let conflict = run(&format!(r#"{dual} fn main() {{ Io.Println("x".Tag()); }}"#));
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("a.tag_text, b.tag_text"));
+    let ok = run(&format!(r#"{dual}
+fn Tag(x: string) -> string {{ return "local" + x; }}
+fn main() {{ Io.Println(a.tag_text("x") + b.tag_text("x") + "x".Tag()); }}
+"#));
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(ok.stdout, b"axbxlocalx\n");
+    let aliases = run(r#"import "a.wang" as one; import "a.wang" as two;
+fn main() { Io.Println("x".Tag()); }"#);
+    assert!(aliases.status.success(), "{aliases:?}");
+    assert_eq!(aliases.stdout, b"ax\n");
+    for bad in [
+        r#"@extension("fn") pub fn label(x: string) {}"#,
+        r#"@extension("x.y") pub fn label(x: string) {}"#,
+        "@extension pub fn label() {}",
+        "@extension fn label(x: string) {}",
+        "@extension @extension pub fn label(x: string) {}",
+        "@extension class Bad {}",
+    ] {
+        let out = run(&format!("{bad}\nfn main() {{}}"));
+        assert!(!out.status.success(), "{bad}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("@extension"), "{out:?}");
+    }
+}
+
+#[test]
+fn reflection_projections_match_vm_and_archive() {
+    let project = AppScratch(scratch("reflection-schema"));
+    let dir = &project.0;
+    std::fs::copy(repo_root().join("examples/reflection_schema.wang"), dir.join("main.wang")).unwrap();
+    let doc = compare_vm_archive_native(dir, concat!(
+        "type\nglobal\nmethod\n/account\nUsers\nusers\n[entity, entity]\ntrue\nfalse\n",
+        "[name, active]\nstring\ntags=[column]\nu_name\n用户名\ntrue\ntrue\nabc\n"
+    ).as_bytes());
+    let r = &doc["retention"]["reflection"];
+    assert!(r["folded_calls"].as_u64().unwrap() > 0);
+    assert!(r["dynamic_calls"].as_u64().unwrap() > 0);
+    assert!(r["table_bytes"].as_u64().unwrap() > 0);
+    assert!(!r.to_string().contains("u_name"));
+}
+
+#[test]
+fn metadata_respects_the_pruned_module_boundary() {
+    use std::fs;
+    let project = AppScratch(scratch("reflection-trim"));
+    let dir = &project.0;
+    fs::write(dir.join("hidden.wang"), r#"
+@route("ONLY_PUBLIC_ROUTE_42")
+@unrelated("HIDDEN_METADATA_42")
+pub fn action() { Io.Println("HIDDEN_BODY_42"); }
+pub class Hidden { name: string; }
+"#).unwrap();
+    let main = dir.join("main.wang");
+    let app = |body: &str| fs::write(&main, format!(
+        r#"import "hidden.wang" as hidden; fn main() {{ {body} }}"#
+    )).unwrap();
+    app(r#"Io.Println(Reflect.Get("fn:action", "route", "value"));"#);
+    let doc = compare_vm_archive_native(dir, b"ONLY_PUBLIC_ROUTE_42\n");
+    let report = &doc["retention"];
+    assert_eq!(report["reflection"]["folded_calls"], 1);
+    assert_eq!(report["reflection"]["table_bytes"], 0);
+    assert_import(report, "hidden.wang", None, false);
+
+    let build = |backend: &str| wang().current_dir(dir)
+        .args(["build-bin", "main.wang", "--backend", backend, "--no-plugins",
+               "--prune=hidden", "-o", "trim"]).output().unwrap();
+    for body in [
+        r#"Io.Println(Reflect.Get("fn:action", "unused", "value"));"#,
+        r#"let key = "anything"; Io.Println(Reflect.Has(key, "route"));"#,
+        r#"Reflect.New("Hidden");"#,
+    ] {
+        app(body);
+        for backend in ["native", "auto"] {
+            let rejected = build(backend);
+            assert!(!rejected.status.success(), "{body} {backend}");
+            let message = String::from_utf8_lossy(&rejected.stderr);
+            assert!(message.contains("E_TRIM_REFLECTION") && message.contains("hidden"), "{message}");
+        }
+    }
+    app(r#"let key = "anything"; Io.Println(Reflect.Has(key, "absent"));"#);
+    let filtered = build("native");
+    assert!(filtered.status.success(), "{filtered:?}");
+    let trimmed: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.join("trim/wang.pack.json")).unwrap()
+    ).unwrap();
+    let report = module_report(&trimmed);
+    assert_import(report, "hidden.wang", None, true);
+    for kind in ["object", "image"] {
+        let bytes = fs::read(dir.join("trim").join(report[kind]["file"].as_str().unwrap())).unwrap();
+        for marker in ["ONLY_PUBLIC_ROUTE_42", "HIDDEN_METADATA_42", "HIDDEN_BODY_42"] {
+            assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{kind}: {marker}");
+        }
+    }
+    let run = Command::new(dir.join("trim").join(report["image"]["file"].as_str().unwrap()))
+        .current_dir(dir).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"false\n");
+}
+
+fn build_cpp_app(dir: &Path, entry: &str, stem: &str) -> PathBuf {
+    let build = wang().current_dir(dir)
+        .args(["build-cpp", entry, "--no-plugins", "-o", "cpp"])
+        .output().unwrap();
+    assert!(build.status.success(), "{build:?}");
+    dir.join("cpp").join(format!("{stem}{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[test]
+fn json_root_writes_match_across_backends() {
+    let project = AppScratch(scratch("json-root"));
+    let dir = &project.0;
+    std::fs::copy(repo_root().join("tests/json_paths.test.wang"), dir.join("paths.wang")).unwrap();
+    std::fs::write(dir.join("probe.wang"), r#"
+import "paths.wang" as paths;
+
+fn main() {
+    let args = Os.Args();
+    let doc = Json.Null();
+    if (args.Len() > 0) {
+        if (args[0] == "push") {
+            doc.Push(Json.Null());
+        } else if (args[0] == "bool") {
+            doc.AsBool();
+        } else if (args[0] == "put") {
+            Json.Put(doc, "key", Json.Null());
+        } else {
+            doc.Set(args[0], Json.FromI64(42));
+        }
+        return;
+    }
+    paths.verify_paths();
+    doc.Set("items[1].id", Json.FromString("A"));
+    doc.Put("count", Json.FromI64(2));
+    Io.Println(doc);
+}
+"#).unwrap();
+    let exercise = |exe: Option<&Path>| {
+        let run = |args: &[&str]| {
+            let mut command = if let Some(path) = exe {
+                Command::new(path)
+            } else {
+                let mut vm = wang();
+                vm.args(["run", "probe.wang", "--"]);
+                vm
+            };
+            command.current_dir(dir).args(args).output().unwrap()
+        };
+        let ok = run(&[]);
+        assert!(ok.status.success(), "{exe:?}: {ok:?}");
+        assert_eq!(ok.stdout, b"{\"count\":2,\"items\":[null,{\"id\":\"A\"}]}\n");
+        let too_deep = "a.".repeat(129);
+        for (arg, message) in [
+            ("push", "json.push requires an array"),
+            ("bool", "json value is not a bool"),
+            ("put", "json.put requires an object"),
+            ("a[524288].b[524288]", "json set array growth limit exceeded"),
+            ("[18446744073709551615]", "json set array growth limit exceeded"),
+            (too_deep.as_str(), "json set path too deep"),
+        ] {
+            let bad = run(&[arg]);
+            assert!(!bad.status.success(), "{exe:?} accepted {arg}");
+            assert!(String::from_utf8_lossy(&bad.stderr).contains(message), "{exe:?}: {bad:?}");
+        }
+    };
+    exercise(None);
+    let cpp = build_cpp_app(dir, "probe.wang", "probe");
+    exercise(Some(&cpp));
+    if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "native"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let exe = dir.join("native").join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+        exercise(Some(&exe));
+    }
+}
+
+fn check_standalone_app(name: &str, source: &str, expected: &[u8]) {
+    let project = AppScratch(scratch(name));
+    let dir = &project.0;
+    std::fs::write(dir.join("probe.wang"), source).unwrap();
+    let check = |cmd: &mut Command| {
+        let out = cmd.current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "{cmd:?}: {out:?}");
+        assert_eq!(out.stdout, expected, "{name}: {cmd:?}");
+    };
+    check(wang().args(["run", "probe.wang"]));
+    let archive = wang().current_dir(dir).args(["build-lib", "probe.wang", "-o", "probe.wanglib"])
+        .output().unwrap();
+    assert!(archive.status.success(), "{archive:?}");
+    check(wang().args(["run", "probe.wanglib"]));
+    check(&mut Command::new(build_cpp_app(dir, "probe.wang", "probe")));
+    if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "native"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let exe = dir.join("native").join(format!("probe{}", std::env::consts::EXE_SUFFIX));
+        check(&mut Command::new(exe));
+    }
+}
+
+#[test]
+fn order_link_uses_identical_escaped_bytes_across_artifacts() {
+    check_standalone_app(
+        "order-link", include_str!("../../../examples/order_link.wang"),
+        b"https://shop.test/v1/orders/%E8%8C%B6%2F42?tag=new+arrivals&tag=C%2B%2B\nnew arrivals | C++\n",
+    );
+}
+
+#[test]
+fn checksum_combination_across_artifacts() {
+    check_standalone_app(
+        "part-checksum", include_str!("../../../examples/part_checksum.wang"),
+        b"3808858755\n",
+    );
+}
+
+#[test]
+fn inventory_frames_are_identical_across_artifacts() {
+    check_standalone_app(
+        "stock-delta", include_str!("../../../examples/stock_delta.wang"),
+        b"item=300 change=-150\nitem=42 change=64\n",
+    );
+}
+
+#[test]
+fn full_width_wire_values_across_artifacts() {
+    check_standalone_app("wire-values", r#"
+import binary;
+import framing;
+fn main() {
+    let min: int64 = -9223372036854775807 - 1;
+    let high = binary.uvarint(min as uint64);
+    let low = binary.varint(min);
+    AssertEq(binary.read_uvarint(high, 0).value as int64, min);
+    AssertEq(binary.read_varint(low, 0).value, min);
+    let d = framing.decoder("varint", 16);
+    AssertEq(d.next(high, 0).code, "too_large");
+    Io.Println(Crypto.HexEncode(high));
+    Io.Println(Crypto.HexEncode(low));
+    Io.Println(Crypto.HexEncode(framing.frame_be(b"hi")));
+}"#, b"80808080808080808001\nffffffffffffffffff01\n000000026869\n");
+}
+
+#[test]
+fn room_timers_use_identical_frame_budgets_across_artifacts() {
+    let project = AppScratch(scratch("room-timers"));
+    let dir = &project.0;
+    let sample = repo_root().join("examples/room_timers");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    for file in ["wang.toml", "src/main.wang", "src/room.wang"] {
+        std::fs::copy(sample.join(file), dir.join(file)).unwrap();
+    }
+    let expected = concat!(
+        r#"{"at_ms":100,"players":[{"grace_ms":-1,"id":"alice"},{"grace_ms":50,"id":"bob"}],"skipped":0}"#, "\n",
+        r#"{"at_ms":410,"players":[{"grace_ms":-1,"id":"alice"}],"skipped":2}"#, "\n",
+    );
+    let check = |cmd: &mut Command| {
+        let out = cmd.current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "{cmd:?}: {out:?}");
+        assert_eq!(out.stdout, expected.as_bytes(), "{cmd:?}");
+    };
+    check(wang().args(["run", "."]));
+    let archive = wang().current_dir(dir).args(["build-lib", ".", "-o", "room.wanglib"])
+        .output().unwrap();
+    assert!(archive.status.success(), "{archive:?}");
+    check(wang().args(["run", "room.wanglib"]));
+    let cpp = build_cpp_app(dir, ".", "room-timers");
+    check(&mut Command::new(cpp));
+    if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", ".", "--backend=native", "--no-plugins", "-o", "native"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let exe = dir.join("native").join(format!("room-timers{}", std::env::consts::EXE_SUFFIX));
+        check(&mut Command::new(exe));
+    }
+}
+
+#[test]
+fn order_report_cli_contract() {
+    let project = AppScratch(scratch("order-report"));
+    let dir = &project.0;
+    let sample = repo_root().join("examples/order_report");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    for file in ["wang.toml", "src/main.wang", "src/report.wang", "orders.yaml", "orders.csv"] {
+        std::fs::copy(sample.join(file), dir.join(file)).unwrap();
+    }
+    let ledger = std::fs::read_to_string(dir.join("orders.yaml")).unwrap();
+    let csv = std::fs::read_to_string(dir.join("orders.csv")).unwrap();
+    std::fs::write(dir.join("mixed.csv"), csv.replace("CNY,0002", "USD,0002")).unwrap();
+    std::fs::write(dir.join("broken.csv"), format!("{}\r\nCNY,\"incomplete", csv.trim_end())).unwrap();
+    std::fs::write(dir.join("bad.yaml"), ledger.replace("quantity: 1", "quantity: 1.5")).unwrap();
+    let exercise = |exe: Option<&Path>, dest: &str| {
+        let run = |args: &[&str], code: i32| {
+            let mut c = if let Some(path) = exe {
+                Command::new(path)
+            } else {
+                let mut vm = wang();
+                vm.args(["run", ".", "--"]);
+                vm
+            };
+            let out = c.current_dir(dir).env_remove("WANG_SANDBOX").args(args).output().unwrap();
+            assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+            if code != 0 {
+                assert!(out.stdout.is_empty());
+                assert!(String::from_utf8_lossy(&out.stderr).contains("order-report:"));
+            }
+            out.stdout
+        };
+        let compact = run(&["orders.yaml"], 0);
+        assert_eq!(run(&["--csv", "orders.csv"], 0), compact);
+        let json: serde_json::Value = serde_json::from_slice(&compact).unwrap();
+        assert_eq!(json["paid"], "60.17");
+        assert_eq!(json["refunded"], "4.20");
+        assert_eq!(json["net"], "55.97");
+        assert_eq!(json["orders"][0]["id"], "0001");
+        let pretty = run(&["-pspaid", "--status=refunded", "--", "orders.yaml"], 0);
+        assert_eq!(run(&["-cp", "orders.csv"], 0), pretty);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&pretty).unwrap(), json);
+        assert_ne!(compact, pretty);
+        assert!(run(&["-o", dest, "-spaid", "orders.yaml"], 0).is_empty());
+        let path = dir.join(dest);
+        let saved = std::fs::read(&path).unwrap();
+        let csv_paid = run(&["--csv", "-spaid", "orders.csv"], 0);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&csv_paid).unwrap(),
+                   serde_json::from_slice::<serde_json::Value>(&saved).unwrap());
+        let paid: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(paid["net"], "60.17");
+        assert_eq!(paid["orders"].as_array().unwrap().len(), 2);
+        run(&["-o", dest, "orders.yaml"], 1);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        run(&["-pp", "orders.yaml"], 2);
+        run(&["--status=other", "orders.yaml"], 2);
+        run(&["--output", "invalid.json", "-spaid", "bad.yaml"], 1);
+        for file in ["mixed.csv", "broken.csv"] {
+            run(&["--csv", "--output", "invalid.json", "-spaid", file], 1);
+        }
+        assert!(!dir.join("invalid.json").exists());
+        (compact, pretty, saved)
+    };
+    let expected = exercise(None, "vm output.json");
+    let cpp = build_cpp_app(dir, ".", "order-report");
+    assert_eq!(exercise(Some(&cpp), "报表 output.json"), expected);
+    if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", ".", "--backend=native", "--no-plugins", "-o", "out"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let exe = dir.join("out").join(format!("order-report{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(exercise(Some(&exe), "native output.json"), expected);
+    }
+}
+
+#[test]
+fn cpp_app_io_respects_the_same_sandbox_as_the_vm() {
+    use std::fs;
+    let project = AppScratch(scratch("cpp-app-io"));
+    let dir = &project.0;
+    // Never run os.exit inside the test runner. The child exercises the
+    // real argv, permission state, output streams and OS exit status.
+    fs::write(dir.join("probe.wang"), r#"
+import fs;
+import os;
+
+fn rejected(result: json, kind: string, path: string) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), kind);
+    AssertEq(Json.AsString(Json.Get(result, "path")), path);
+    AssertEq(Json.Type(Json.Get(result, "value")), "null");
+}
+
+fn main() {
+    let args = os.args();
+    AssertEq(args.Get(0), "数据 report");
+    AssertEq(args.Get(1), "");
+    let absolute_outside = args.Get(2);
+    AssertEq(os.env("WANG_APP_IO_FIXTURE"), "测试=a b");
+    AssertEq(os.env("WANG_APP_IO_MISSING"), "");
+    AssertEq(os.locale(), "C");
+    AssertEq(os.platform(), Os.Platform());
+    Assert(os.cwd().Len() > 0);
+    Assert(os.now_ms() > 0);
+    let before = os.monotonic_ms();
+    Assert(os.monotonic_ms() >= before);
+    let pairs = os.env_all();
+    var found = false;
+    var i: int32 = 0;
+    while (i < Json.Len(pairs)) {
+        let pair = Json.Get(pairs, "[" + ToString(i) + "]");
+        if (Json.AsString(Json.Get(pair, "[0]")) == "WANG_APP_IO_FIXTURE") {
+            found = Json.AsString(Json.Get(pair, "[1]")) == "测试=a b";
+        }
+        i += 1;
+    }
+    Assert(found);
+    let path = args.Get(0) + "/items.txt";
+    AssertEq(fs.caps().Join(","), "read,write,traverse");
+    Assert(!fs.exists(path));
+    fs.write_text_atomic(path, "旧");
+    Assert(fs.exists(path));
+    fs.write_text_atomic(path, "新🙂\n");
+    AssertEq(fs.read_text(path), "新🙂\n");
+    fs.revoke("read");
+    rejected(Sys.FsExists(path), "PermissionDenied", path);
+    rejected(fs.read_text_result(path), "PermissionDenied", path);
+    fs.grant("read");
+    fs.revoke("write");
+    rejected(Sys.FsWriteTextAtomic(path, "denied"), "PermissionDenied", path);
+    fs.grant("write");
+    AssertEq(fs.read_text(path), "新🙂\n");
+    rejected(fs.read_text_result("../outside"), "SandboxViolation", "../outside");
+    rejected(Sys.FsWriteTextAtomic("../outside", "denied"), "SandboxViolation", "../outside");
+    rejected(fs.read_text_result(absolute_outside), "SandboxViolation", absolute_outside);
+    rejected(Sys.FsWriteTextAtomic(absolute_outside, "denied"), "SandboxViolation", absolute_outside);
+    rejected(fs.read_text_result("missing"), "NotFound", "missing");
+    rejected(fs.read_text_result("invalid"), "IoError", "invalid");
+    Assert(!Json.AsBool(Json.Get(Sys.FsWriteTextAtomic("directory", "bad"), "ok")));
+    if (args.Len() == 4) {
+        rejected(fs.read_text_result("link/items.txt"), "SandboxViolation", "link/items.txt");
+        rejected(Sys.FsWriteTextAtomic("link/new", "denied"), "SandboxViolation", "link/new");
+        rejected(fs.read_text_result("alias"), "SandboxViolation", "alias");
+        rejected(Sys.FsWriteTextAtomic("alias", "denied"), "SandboxViolation", "alias");
+    }
+    os.stdio_write("stdout", "output\n");
+    os.stdio_write("stderr", "error\n");
+    os.exit(7);
+}
+"#).unwrap();
+    fs::write(dir.join("outside"), b"keep").unwrap();
+    let cpp = build_cpp_app(dir, "probe.wang", "probe");
+    for backend in ["vm", "cpp"] {
+        let root = dir.join(format!("{backend} 数据"));
+        fs::create_dir_all(root.join("directory")).unwrap();
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap();
+        let sibling = root.with_file_name(format!("{backend} 数据-other"));
+        fs::write(&sibling, b"untouched").unwrap();
+        fs::write(root.join("invalid"), [0xff_u8]).unwrap();
+        let mut command = if backend == "vm" {
+            let mut vm = wang();
+            vm.args(["run", "probe.wang", "--"]);
+            vm
+        } else {
+            Command::new(&cpp)
+        };
+        command.current_dir(dir).env("WANG_SANDBOX", &root)
+            .env("WANG_APP_IO_FIXTURE", "测试=a b").env_remove("WANG_APP_IO_MISSING")
+            .env("LC_ALL", "C").env("LC_MESSAGES", "fallback").args(["数据 report", ""]).arg(&sibling);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("数据 report", root.join("link")).unwrap();
+            std::os::unix::fs::symlink("../outside", root.join("alias")).unwrap();
+            command.arg("links");
+        }
+        #[cfg(windows)]
+        {
+            // Windows may require Developer Mode or permission to create links.
+            match std::os::windows::fs::symlink_dir("数据 report", root.join("link")) {
+                Ok(()) => {
+                    std::os::windows::fs::symlink_file("../outside", root.join("alias")).unwrap();
+                    command.arg("links");
+                }
+                Err(e) if e.raw_os_error() == Some(1314) => {
+                    eprintln!("{backend}: symlink cases NOT RUN: {e}");
+                }
+                Err(e) => panic!("create test link: {e}"),
+            }
+        }
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(7), "{backend}: {result:?}");
+        assert_eq!(result.stdout, b"output\n");
+        assert_eq!(result.stderr, b"error\n");
+        assert_eq!(fs::read(dir.join("outside")).unwrap(), b"keep");
+        assert_eq!(fs::read(&sibling).unwrap(), b"untouched");
+        let data = root.join("数据 report");
+        assert_eq!(fs::read(data.join("items.txt")).unwrap(), "新🙂\n".as_bytes());
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        assert!(root.join("directory").is_dir());
+        assert!(!fs::read_dir(&root).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains(".tmp-")));
+    }
+}
+
+#[test]
+fn explicit_pruning_never_silently_produces_a_vm_bundle() {
+    for flag in ["--backend=vm", "--vm", "--runtime=fake"] {
+        let result = wang().args(["build-bin", "--prune=json", flag]).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("requires the native backend"));
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn native_pruning_removes_global_data_and_rejects_reachable_calls() {
+    let dir = scratch("native-prune");
+    std::fs::write(
+        dir.join("extra.wang"),
+        r#"var flag: string = "WANG_PRUNED_DATA_942E"; pub fn show() { Io.Println(flag); }"#,
+    ).unwrap();
+    let main = dir.join("main.wang");
+    std::fs::write(&main, r#"import "extra.wang" as extra; fn main() { Io.Println("kept"); }"#).unwrap();
+    let build = |dest: &str, options: &[&str]| {
+        wang().current_dir(&dir)
+            .args(["build-bin", "main.wang", "--no-plugins", "-o", dest])
+            .args(options).output().unwrap()
+    };
+    let marker = b"WANG_PRUNED_DATA_942E";
+    for (dest, prune) in [("plain", false), ("trimmed", true)] {
+        let result = build(dest, if prune { &["--prune=ExTra,json"] } else { &["--backend=native"] });
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let exe = dir.join(dest).join("main.exe");
+        let bytes = std::fs::read(&exe).unwrap();
+        assert_eq!(bytes.windows(marker.len()).any(|w| w == marker), !prune);
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.join(dest).join("wang.pack.json")).unwrap()
+        ).unwrap();
+        let report = module_report(&manifest);
+        assert_import(report, "extra.wang", None, prune);
+        assert_eq!(report["image"]["bytes"], bytes.len() as u64);
+        if prune {
+            assert_eq!(report["requested_pruning"], serde_json::json!(["extra", "json"]));
+        }
+        let run = Command::new(exe).output().unwrap();
+        assert!(run.status.success());
+        assert_eq!(run.stdout, b"kept\n");
+    }
+    // A same-name function in another module is not a spawn root.
+    std::fs::write(dir.join("extra.wang"), r#"
+        pub fn show() { Io.Println(0); }
+        pub fn worker() { Io.Println(1234); }
+    "#).unwrap();
+    std::fs::write(&main, r#"import "extra.wang" as extra;
+        fn worker() { Io.Println(1); }
+        fn main() { wang func worker(); }
+    "#).unwrap();
+    let spawn = build("spawn", &["--prune=extra"]);
+    assert!(spawn.status.success(), "{spawn:?}");
+    let doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("spawn/wang.pack.json")).unwrap()
+    ).unwrap();
+    let report = module_report(&doc);
+    assert_import(report, "extra.wang", None, true);
+    let run = Command::new(dir.join("spawn").join(report["image"]["file"].as_str().unwrap()))
+        .current_dir(&dir).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("1234"), "{run:?}");
+    for (source, module) in [
+        (r#"import "extra.wang" as extra; fn main() { extra.show(); }"#, "extra"),
+        (r#"fn main() { Io.Println("blocked"); }"#, "io"),
+    ] {
+        std::fs::write(&main, source).unwrap();
+        let result = build("refused", &["--prune=extra,io"]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(error.contains(&format!("`{module}` is pruned")), "{error}");
+        assert!(!dir.join("refused/main.exe").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -331,6 +1149,187 @@ fn format_preserves_raw_string_contents() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl"))))]
+#[test]
+fn native_retention_paths_artifacts_and_vm_replacement() {
+    use std::fs;
+    use serde_json::Value;
+    let project = AppScratch(scratch("native-retention"));
+    let dir = &project.0;
+    fs::write(dir.join("main.wang"), r#"
+var cache: int = warm();
+fn warm() -> int { Io.Println(7); return 1; }
+fn leaf(n: int) -> int {
+    if (n < 1) { return 42; }
+    return leaf(n - 1);
+}
+fn alpha() -> int { return leaf(2); }
+fn beta() -> int { return leaf(3); }
+fn unused() { Io.Println("NOT_A_RUNTIME_ROOT_942"); }
+fn main() { Io.Println(beta() + alpha()); }
+"#).unwrap();
+    let pack = dir.join("out/wang.pack.json");
+    let build = |backend: &str| -> Value {
+        let out = wang().current_dir(dir)
+            .args(["build-bin", "main.wang", "--backend", backend, "--no-plugins", "-o", "out"])
+            .output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = fs::read_to_string(&pack).unwrap();
+        assert!(!text.contains("NOT_A_RUNTIME_ROOT_942"));
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()));
+        serde_json::from_str(&text).unwrap()
+    };
+    let doc = build("native");
+    assert_eq!(doc["target"], "bin-aot");
+    let r = module_report(&doc);
+    let entry = module_decision(r, "main.wang", false);
+    assert_eq!(entry["id"], 0);
+    assert!(entry["imports"].as_array().unwrap().is_empty());
+    assert!(entry["packages"].as_array().unwrap().is_empty());
+    let artifact = |kind: &str| dir.join("out").join(r[kind]["file"].as_str().unwrap());
+    for kind in ["object", "image"] {
+        let bytes = fs::read(artifact(kind)).unwrap();
+        assert_eq!(r[kind]["bytes"], bytes.len() as u64);
+        assert!(!r[kind]["sections"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(r["image"]["appended_bytes"], 0);
+    assert_eq!(r["image"]["bytes"], r["image"]["linked_bytes"]);
+    #[cfg(windows)]
+    assert!(r["image"]["imports"]["libraries"].as_array().unwrap().iter()
+        .any(|v| v.as_str().unwrap().eq_ignore_ascii_case("kernel32.dll")));
+    let run = Command::new(artifact("image")).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"7\n84\n");
+    let inspect = || wang().current_dir(dir).env_remove("WANG_SANDBOX")
+        .arg("run").arg(repo_root().join("tools/retention"))
+        .args(["--", "--why", "m0", "--imports", "out/wang.pack.json"])
+        .output().unwrap();
+    let query = inspect();
+    assert!(query.status.success(), "{query:?}");
+    let output = String::from_utf8_lossy(&query.stdout);
+    assert!(output.contains("m0 main.wang included"), "{output}");
+    assert!(output.contains("module path: m0"), "{output}");
+    let again = build("native");
+    assert_eq!(module_report(&again)["modules"], r["modules"]);
+    let vm = build("vm");
+    assert_eq!(vm["target"], "bin");
+    assert!(vm.get("retention").is_none());
+    assert!(!inspect().status.success());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn pe_runtime_domains_do_not_pull_in_unrelated_dlls_or_data() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use object::{Object, ObjectSection};
+    let project = AppScratch(scratch("pe-domains"));
+    let dir = &project.0;
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("empty", "fn main() {}", &[]),
+        ("integer", "fn main() { Io.Println(42); }", &[]),
+        ("clock", "import os; fn main() { Assert(os.now_ms() > 0); }", &["os"]),
+        ("exec", r#"import os; fn main() {
+            let argv: List<string> = List.New();
+            let result = os.exec("wang-absent-native-fs-command-7fd964.exe", argv, "");
+            AssertEq(Json.AsI64(Json.Get(result, "code")), -1);
+            Assert(Json.AsString(Json.Get(result, "stderr")).Len() > 0);
+        }"#, &["exec"]),
+        ("atomic", r#"import sync; fn main() {
+            let a = sync.atomic_i64(7);
+            AssertEq(a.add(3, "seq_cst"), 7);
+        }"#, &["sync"]),
+        ("buffer", "fn main() { let b = Bytes.New(3); b[1] = 35; AssertEq(b[1], 35); }", &[]),
+        ("file", r#"import fs; fn main() {
+            let data = Crypto.HexDecodeBytes("0041ff00");
+            fs.write_byte_buf("probe", data);
+            AssertEq(fs.read_byte_buf("probe"), data);
+        }"#, &["fs"]),
+        ("frame", r#"import server; fn main() {
+            let p = server.pack_i64(-42, 1);
+            AssertEq(server.unpack_i64(p), -42);
+            AssertEq(server.frame_len(server.frame(p)), 16);
+        }"#, &[]),
+        ("sysframe", r#"fn main() {
+            let p = Sys.ServerPackI64(-42, 1);
+            AssertEq(Sys.ServerUnpackI64(p), -42);
+            AssertEq(Sys.ServerFrameLen(Sys.ServerFrame(p)), 16);
+        }"#, &["frame_codec"]),
+        ("udp", r#"fn main() {
+            let s = Net.UdpBind("127.0.0.1:0");
+            Net.SetTimeout(s, 3000);
+            Net.UdpSendBytes(s, Net.LocalAddr(s), b"abc");
+            let buffer = Bytes.New(5);
+            AssertEq(Net.UdpRecvInto(s, buffer, 1, 3), 3);
+            AssertEq(buffer[2], 98);
+            Net.Close(s);
+        }"#, &["net"]),
+        ("rpc", r#"import server; fn main() {
+            let s = server.bind("127.0.0.1:0");
+            let addr = server.addr(s);
+            server.start(s, "echo");
+            let client = server.rpc_client(addr);
+            Net.SetTimeout(client.handle, 3000);
+            AssertEq(client.call(b"echo"), b"echo");
+            client.close();
+            server.shutdown(s, 0);
+            AssertEq(server.count(s), 0);
+        }"#, &["net", "server"]),
+    ];
+    let mut empty_size = 0;
+    for &(name, src, domains) in cases {
+        let source = format!("{name}.wang");
+        fs::write(dir.join(&source), src).unwrap();
+        let vm = wang().current_dir(dir).env_remove("WANG_SANDBOX")
+            .args(["run", &source]).output().unwrap();
+        assert!(vm.status.success(), "{name}: {vm:?}");
+        let build = wang().current_dir(dir).env_remove("WANG_AOT_CC")
+            .args(["build-bin", &source, "--backend=native", "--no-plugins", "-o", "out"])
+            .output().unwrap();
+        assert!(build.status.success(), "{name}: {build:?}");
+        let doc: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.join("out/wang.pack.json")).unwrap()
+        ).unwrap();
+        let r = module_report(&doc);
+        let stats = &r["pe_runtime"];
+        assert!(stats["kept_chunks"].as_u64().unwrap() > 0);
+        assert!(stats["omitted_raw_bytes"].as_u64().unwrap() > 0);
+        let kept: BTreeSet<_> = stats["domains"].as_array().unwrap().iter()
+            .map(|s| s.as_str().unwrap()).collect();
+        assert_eq!(kept, domains.iter().copied().collect::<BTreeSet<_>>(), "{name}");
+        let path = dir.join("out").join(format!("{name}.exe"));
+        let bytes = fs::read(&path).unwrap();
+        let net = domains.contains(&"net");
+        assert_eq!(bytes.windows(10).any(|s| s.eq_ignore_ascii_case(b"ws2_32.dll")), net, "{name}");
+        assert_eq!(bytes.windows(10).any(|s| s == b"WSAStartup"), net, "{name}");
+        let marker = b"server: unknown handle";
+        assert_eq!(bytes.windows(marker.len()).any(|s| s == marker), domains.contains(&"server"), "{name}");
+        if name == "empty" { empty_size = bytes.len(); }
+        if name == "rpc" { assert!(bytes.len() > empty_size); }
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let imports = file.imports().unwrap().collect::<object::Result<Vec<_>>>().unwrap();
+        assert_eq!(imports.iter().any(|s| s.library().eq_ignore_ascii_case(b"ws2_32.dll")), net);
+        let pdata = file.section_by_name(".pdata").expect("MSVC unwind table");
+        let word = |data: &[u8]| u32::from_le_bytes(data[..4].try_into().unwrap());
+        let pe = word(&bytes[0x3c..]) as usize;
+        let exception_dir = pe + 24 + 112 + 3 * 8;
+        assert_eq!(u64::from(word(&bytes[exception_dir..])) + file.relative_address_base(), pdata.address());
+        let count = word(&bytes[exception_dir + 4..]) as usize;
+        assert!(count > 0 && count % 12 == 0);
+        let mut previous = 0;
+        for row in pdata.data().unwrap()[..count].chunks_exact(12) {
+            let start = word(row);
+            let end = word(&row[4..]);
+            let info = word(&row[8..]);
+            assert!(start >= previous && end > start && info != 0, "{name}: {row:?}");
+            previous = end;
+        }
+        let native = Command::new(path).current_dir(dir).env_remove("WANG_SANDBOX").output().unwrap();
+        assert_eq!(native.status.code(), vm.status.code(), "{name}: {native:?}");
+        assert_eq!(native.stdout, vm.stdout, "{name}");
+    }
+}
+
 #[test]
 fn build_bin_aot_compiles_recursion_and_control_flow() {
     let dir = scratch("build-bin-aot-flow");
@@ -402,6 +1401,13 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
     assert!(!out_dir.join("libwang_host.so").exists());
     assert!(!out_dir.join("libwang_host.dylib").exists());
     let exe = out_dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(out_dir.join("wang.pack.json")).unwrap()
+    ).unwrap();
+    let image = &manifest["retention"]["image"];
+    assert_eq!(image["appended_bytes"], 4096 + 16);
+    assert_eq!(image["bytes"], std::fs::metadata(&exe).unwrap().len());
+    assert_eq!(image["linked_bytes"].as_u64().unwrap() + 4096 + 16, image["bytes"].as_u64().unwrap());
     let run = Command::new(&exe).output().expect("run AOT binary");
     assert!(run.status.success(), "{:?}", run);
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "embedded");

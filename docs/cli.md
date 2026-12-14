@@ -4,6 +4,8 @@
 
 `import cli;` 不需要 `wang.toml` 依赖，解释器、AOT 与 Wasm 使用同一份内置源码。
 
+需要解析命令行选项时使用独立的 [flags](./flags.md) 包；只解析参数的程序无需引入终端渲染。
+
 ## 能力
 
 `implemented`：

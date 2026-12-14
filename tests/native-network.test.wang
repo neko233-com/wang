@@ -1,0 +1,133 @@
+import server;
+
+fn read_all(h: int64, size: int32) -> bytes {
+    let buffer = Bytes.New(size);
+    var at: int32 = 0;
+    while (at < size) {
+        let got = Net.TcpRecvInto(h, buffer, at, size - at);
+        Assert(got > 0);
+        if (got <= 0) {
+            break;
+        }
+        at += got as int32;
+    }
+    return buffer;
+}
+
+@test
+fn tcp_addresses_hex_and_eof() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+    AssertEq(Net.PeerAddr(listener), "");
+    let c = Net.TcpConnect(addr);
+    let s = Net.TcpAccept(listener);
+    Net.SetTimeout(s, 3000);
+    Net.SetTimeout(c, 3000);
+    AssertEq(Net.PeerAddr(c), addr);
+    AssertEq(Net.PeerAddr(s), Net.LocalAddr(c));
+    AssertEq(Net.TcpSendHex(c, " 00Ff01 "), 3);
+    AssertEq(read_all(s, 3), Crypto.HexDecodeBytes("00ff01"));
+    AssertEq(Net.TcpSendBytes(s, Crypto.HexDecodeBytes("ff")), 1);
+    AssertEq(Net.TcpRecvHex(c, 1), "ff");
+    AssertEq(Net.TcpSend(c, "hi"), 2);
+    AssertEq(Net.TcpRecv(s, 0), "h");
+    AssertEq(Net.TcpRecv(s, 1), "i");
+    Net.Close(c);
+    AssertEq(Net.TcpRecvInto(s, Bytes.New(1), 0, 1), 0);
+    Net.Close(s);
+    Net.Close(listener);
+}
+
+@test
+fn udp_window_discards_tail_and_preserves_neighbours() {
+    let first = Net.UdpBind("127.0.0.1:0");
+    Net.Close(first);
+    let rx = Net.UdpBind("127.0.0.1:0");
+    Assert(rx > first);
+    let dest = Net.LocalAddr(rx);
+    let tx = Net.UdpBind("127.0.0.1:0");
+    Net.SetTimeout(rx, 3000);
+    let data = Crypto.HexDecodeBytes("112200ff3300");
+    let source: memview = data.View().Sub(2, 6);
+    AssertEq(Net.UdpSendBytes(tx, dest, source), 4);
+    AssertEq(Net.UdpSend(tx, dest, "next"), 4);
+    let buf: bytes = b"abcdef";
+    let window: memview = buf.View().Sub(1, 5);
+    AssertEq(Net.UdpRecvInto(rx, window, 1, 2), 2);
+    AssertEq(buf, Crypto.HexDecodeBytes("616200ff6566"));
+    AssertEq(Net.UdpRecv(rx, 10), "next");
+    Net.UdpSendBytes(tx, dest, Crypto.HexDecodeBytes("41ff42e282"));
+    AssertEq(Net.UdpRecv(rx, 16), "A�B�");
+    Net.SetTimeout(rx, 0);
+    Net.SetTimeout(rx, -1);
+    Net.Close(tx);
+    Net.Close(rx);
+}
+
+@test
+fn rpc_segmented_request_coalesced_followups_and_idle_shutdown() {
+    let srv = server.bind("127.0.0.1:0");
+    let addr = server.addr(srv);
+    server.start(srv, "echo");
+    let slow = Net.TcpConnect(addr);
+    let fast = Net.TcpConnect(addr);
+    Net.SetTimeout(fast, 3000);
+    Net.SetTimeout(slow, 3000);
+    Net.TcpSendHex(slow, "0400");
+    // A partial header must not block other connections.
+    Net.TcpSendHex(fast, "0300000000ff010100000078");
+    AssertEq(read_all(fast, 12), Crypto.HexDecodeBytes("0300000000ff010100000078"));
+    Net.TcpSendHex(slow, "00006162");
+    Net.TcpSend(slow, "cd");
+    AssertEq(read_all(slow, 8), server.frame(b"abcd"));
+    AssertEq(server.count(srv), 2);
+    AssertEq(server.failures(srv), 0);
+    Net.TcpSendHex(slow, "01");
+    let took = server.shutdown(srv, 15);
+    Assert(took >= 0 && took < 3000000);
+    AssertEq(server.count(srv), 0);
+    Net.Close(fast);
+    Net.Close(slow);
+}
+
+@test
+fn rpc_rejects_bad_length_without_poisoning_listener() {
+    let srv = server.bind("127.0.0.1:0");
+    let addr = server.addr(srv);
+    server.start(srv, "add");
+    let empty = Net.TcpConnect(addr);
+    Net.SetTimeout(empty, 3000);
+    Net.TcpSendHex(empty, "00000000");
+    AssertEq(Net.TcpRecv(empty, 1), "");
+    Net.Close(empty);
+    let huge = Net.TcpConnect(addr);
+    Net.SetTimeout(huge, 3000);
+    Net.TcpSendHex(huge, "01000001");
+    AssertEq(Net.TcpRecv(huge, 1), "");
+    Net.Close(huge);
+    let client = server.rpc_client(addr);
+    let high: int64 = 9223372036854775807;
+    let answer = client.call(server.pack_i64(high, 1));
+    AssertEq(server.unpack_i64(answer), -9223372036854775807 - 1);
+    AssertEq(client.call(b"short").Len(), 0);
+    client.close();
+    server.shutdown(srv, 1000);
+    AssertEq(server.count(srv), 0);
+}
+
+@test
+fn rpc_frame_spans_multiple_socket_reads() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    let data = Bytes.New(262145);
+    data[0] = 255;
+    data[65535] = 63;
+    data[65536] = 64;
+    data[262144] = 128;
+    AssertEq(client.call(data), data);
+    AssertEq(client.call(b"after"), b"after");
+    client.close();
+    server.shutdown(srv, 1000);
+    AssertEq(server.count(srv), 0);
+}

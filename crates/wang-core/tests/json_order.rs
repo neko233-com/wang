@@ -1,6 +1,15 @@
 use wang_core::json_order::{parse, WangJson};
 
 #[test]
+fn strict_parse_and_duplicate_keys() {
+    assert_eq!(parse(r#"{"b":0,"a":2,"b":3}"#).unwrap().stringify(), r#"{"b":3,"a":2}"#);
+    for text in ["01", "1.", "-.1", "1e9999", "[true,]", "\"\n\"", r#""\udc00""#, r#""\ud800""#] {
+        assert!(parse(text).is_err(), "{text}");
+    }
+    assert!(parse(&"[".repeat(2048)).is_err());
+}
+
+#[test]
 fn keys_preserve_insertion_order() {
     let v = parse(r#"{"b":1,"a":2}"#).expect("valid json");
     let keys: Vec<&str> = v.keys();

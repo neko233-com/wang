@@ -1,0 +1,21 @@
+@test
+fn replace_empty_at_unicode_boundaries() {
+    AssertEq("中🙂".Replace("", ":"), ":中:🙂:");
+    AssertEq("".Replace("", "x"), "x");
+    AssertEq("abc".Replace("", ""), "abc");
+    AssertEq("é🙂".Replace("", "β"), "βéβ🙂β");
+}
+
+@test
+fn replace_non_overlapping() {
+    AssertEq("aaaaa".Replace("aa", "a"), "aaa");
+    AssertEq("aaa".Replace("a", "aa"), "aaaaaa");
+    AssertEq("猫狗猫".Replace("猫", ""), "狗");
+    AssertEq("ab🙂cd".Replace("🙂", "中"), "ab中cd");
+}
+
+fn main() {
+    replace_empty_at_unicode_boundaries();
+    replace_non_overlapping();
+    Io.Println("中🙂".Replace("", ":"));
+}

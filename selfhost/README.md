@@ -1,18 +1,50 @@
-# selfhost — verifiable Wang-in-Wang subset interpreter
+# selfhost — Wang-in-Wang compiler and interpreter
 
-Status: **subset interpreter, NOT a self-hosted Wang compiler.** No
-`build/selfhost/wang.exe`, no AOT of the interpreted source. A stage-1/2
-bootstrap-identity fixed point IS verified (16/16 goldens; stage1 hosted
-interpreter == stage2 native AOT == full-Wang host == expected), plus a
-stage-3 meta-interpretation identity (case10). True compiler self-hosting
-(stage-N bit-identical rebuild of the compiler's own full-Wang source) remains
-`[blocked]` by subset-vs-Wang language mismatch. Full contract:
+Status: **self-rebuilding subset compiler, not the complete Wang CLI.**
+[`compile.wang`](../docs/selfhost-compiler.md) emits typed IR or C11. After the
+initial native seed, three generations rebuild using only the previous
+compiler and a C toolchain. C matches across Windows x64 and Linux x86_64;
+binaries match within each platform. Run
+`pwsh -NoProfile -File ./selfhost/gates/compile.ps1` from a VS developer pwsh.
+Pass a project directory or a `wang.toml` for offline path dependencies.
+`check` type-checks a library without a main. `--entry` is project-relative;
+`--profile` selects the root module policy, and `--stdlib crates/wang-core/stdlib`
+supplies standard package sources. The compiler rebuilds from `selfhost/project`
+with the actual fs and os packages. Without a standard library directory the
+minimal bootstrap reader remains available. Generic functions and classes
+are specialized by their inferred type arguments in the C11 subset.
+With local wang-cache and wang-guava checkouts add `-WithLibraries` to the
+gate to verify their tests and a combined application. Add
+`-WithProtocolLibraries` for the independent MySQL and Redis test suites. No Git fetch or hooks.
+Pass `--package name file.wang` after `c` or `ir` to link an explicit source package.
+For every conformance suite, add `-Conformance` to the compiler gate. The
+gate compares each C file with the seed output and runs the linked result,
+checking actual per-file counts against the VM. JSON, ordered objects, queues,
+numeric functions, SHA-1/SHA-256 and Base64 are selected by reachable calls;
+on Unix link generated math code with `-lm` and threaded RPC with `-pthread`.
+The standalone TCP/UDP tests use real loopback sockets. Frame-only programs
+omit the socket and worker runtime.
+Use `test-c` or `test-ir` for entry-file tests instead of main. The gate checks
+the unmodified binary, stopwatch, cli, cron, datetime, server and sync packages, including
+their generated test vectors and a package mutation that must fail the
+corresponding assertion. The compiler supports typed nested arrays, including
+contextual literals and shared writes. The lexer itself indexes the scalar
+array returned by `Split("")`. These compiler features are not claims about
+the separate subset interpreter or the full Rust CLI.
+
+Named tasks use system threads. Channels and cancellation tokens retain
+identity; typed arrays are copied across thread boundaries. The generated
+sync runtime selects primitive families by reachability. Link with
+`-pthread` on POSIX. See the [compiler limits](../docs/selfhost-compiler.md).
+
+The separate interpreter entry `main.wang` has 17 golden cases and a
+meta-interpretation check (case10). Full contract:
 [`docs/selfhost.md`](../docs/selfhost.md).
 
 ## What it implements
 
-- `lexer.wang` — integers, string literals (escape-free subset), identifiers,
-  `+ - * / ( ) { } = ; , < > <= >= == != ! : . ->`, `//` comments; explicit error
+- `lexer.wang` — integers, string literals (subset escapes), identifiers,
+  `+ - * / % ( ) { } = ; , < > <= >= == != ! : . ->`, `//` comments; explicit error
   on unsupported characters.
 - `parser.wang` — `let`/`var` (optional type annotation), `return`, `if`/`else`,
   bounded `while`, typed `fn` params/return, `struct` definitions, `new` literals,
@@ -25,6 +57,11 @@ stage-3 meta-interpretation identity (case10). True compiler self-hosting
 - `modules.wang` — explicit-path source merge and `use "relative.wang";`
   text-level includes (depth cap 8). Not Wang's real import semantics.
 - `main.wang` — `os.args()` → load/merge → parse → eval → one result line.
+- `front/graph.wang` — separate AST-based file graph with per-module aliases,
+  cycle checks and dependency-first order. The separate evaluator does not load named packages; the compiler resolves linked and project packages.
+  See [graph verification](../docs/selfhost-parse-bootstrap.md#31-自举前端文件图).
+
+Simple `var` assignments, integer compound assignments (including `%=`), unary `-`/`!` and loop-local `break`/`continue` are executable. The gate also verifies invalid control flow, immutable assignment, remainder by zero, and 17 self-parse summaries.
 
 Values: early `return` value, else last executed bare expression; `let`-only
 programs produce `0`. Strings concat with `+`, compare with `==`/`!=`, and are
@@ -41,7 +78,7 @@ $w = ".\target\debug\wang.exe"
 & $w check selfhost\main.wang
 & $w run selfhost\main.wang -- selfhost\cases\case7_func\input.wang   # 14
 & $w run selfhost\main.wang -- selfhost\cases\case9_module\input.wang # 21
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\runner.ps1"
+pwsh -NoProfile -File ".\selfhost\runner.ps1"
 ```
 
 Direct `& .\selfhost\runner.ps1` is blocked by this machine's execution
@@ -50,8 +87,9 @@ policy; use `-ExecutionPolicy Bypass`.
 Fixed-point / collector / logging gates (all read-only except temp files):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\stage_fixedpoint.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\collector_logging.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\stage_fixedpoint.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\compile.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\collector_logging.ps1"
 ```
 
 `stage_fixedpoint.ps1` builds native AOT of `main.wang` and asserts, for every
@@ -104,19 +142,17 @@ Result: 4 + 8 + 8 tests PASS in both interpreter and native (2026-12-11).
 ## Acceptance gates
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\zero_gc.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\prune_modules.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\selfhost\gates\collector_logging.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\zero_gc.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\prune_modules.ps1"
+pwsh -NoProfile -File ".\selfhost\gates\collector_logging.ps1"
 ```
 
 All three PASS as of 2026-12-11. Details, including unverified items, in
 `selfhost/gates/README.md` and `selfhost/gates/collector_logging.md`.
 
-## Explicitly not implemented
+## Remaining gaps
 
-Real compiler surfaces (`check` diagnostics with spans, `test`, `.wanglib`,
-Wasm, hot reload), `break`/`continue`, unary minus, chained comparisons,
-floats, real `class` methods/`self`, closures/recursion, generics, assignment
-statements, string relational comparison, indexed access `xs[i]`, real `import`,
-AOT of interpreted programs, and any fixed-point self-host proof. Module support is
-explicit-path flat merge plus text includes, not Wang `import` semantics.
+The evaluator uses explicit-path merges and text includes. The compiler resolves
+local files and supports classes, methods, typed lists and string-key maps.
+It does not provide general package linking, user-defined generics, a full
+standard library or a replacement for the Rust CLI.

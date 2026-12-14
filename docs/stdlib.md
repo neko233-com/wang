@@ -1,13 +1,83 @@
 # 标准库函数表
 
+> **实现规则**：[内置库必须用 Wang 编写](implementation-policy.md)，源码位于 `crates/wang-core/stdlib/`。下表同时记录现有宿主命名空间和原语，不表示这些实现已全部迁移到 Wang。新增可由 Wang 表达的算法和库逻辑不得塞进后端。
+
 > 源码依据：`crates/wang-core/src/builtins.rs`（`call_builtin` / `call_method` 分派）、`checker.rs`（签名与检查规则）。
 > 调用方式：命名空间函数以 `ns.fn(...)` 形式调用，**不需要 import**；容器与字符串方法以 `receiver.method(...)` 调用。
 > 配套：[`./language-reference.md`](./language-reference.md) 语法、[`./packages.md`](./packages.md) 包管理。
 
+## 内置包 baseenc（已写待验）
+
+`import baseenc;`，按字节处理，解码不经过 UTF-8，不依赖 `Crypto`。详见 [Base32 与 Base64 字节编码](baseenc.md)。
+
+- `base64(padded: bool) / base64url(padded: bool) / base32(padded: bool) / base32hex(padded: bool) -> Codec`：显式选择字母表和是否要求规范填充。
+- `Codec.encoded_len(length: int32) -> int32`：负数或结果过大返回 -1。 `Codec.encode(data: bytes) -> string`：结果过大时 Panic。
+- `Codec.encode_window(data: bytes, offset: int32, length: int32) -> Encoded`：检查 ok、code、text。
+- `Codec.decode(text: string) / decode_limited(text: string, limit: int32) / decode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Decoded`：检查 ok、code、at、data；limit 是最大输出字节数，失败返回空缓冲，不做宽松解码。
+
+## 内置包 checksum（已写待验）
+
+`import checksum;`，输入为原始 bytes，校验值用非负 int64 表示。参见 [增量校验](checksum.md)。
+
+- `crc32(data) / crc32c(data) / adler32(data) -> int64` 分别计算 IEEE CRC-32、Castagnoli CRC-32C、Adler-32。
+- `new_crc32() / new_crc32c() -> Crc32`、`new_adler32() -> Adler32`。均支持 `write(data: bytes)`、`write_window(data: bytes, offset: int32, length: int32) -> bool`、`sum() -> int64`、`reset()`。
+- `combine(suffix: int64, length: int64) -> int64` 使用同算法后缀校验值与字节数，返回拼接结果，不改变状态，参数非法返回 -1。
+
+## 内置包 utf8 与 uri（已写待验）
+
+- `import utf8;`：[UTF-8 字节与标量](utf8.md)。`width(point: int32) -> int32` 非标量返回 0；`encode(point: int32) -> bytes` 非标量返回空缓冲；`read(data: bytes, offset: int32) -> Scalar` 返回 point、size，失败为 -1、0。
+- `valid(data: bytes) -> bool`、`first_error(data: bytes) -> int32`（成功 -1）、`count(data: bytes) -> int32`（失败 -1）。`validator() -> Validator`，`feed(chunk: bytes) / finish() -> bool`，`error_at() / completed() -> int64`。
+- `import uri;`：[HTTP 引用与表单](uri.md)，依赖 utf8。`escape(text: string) / form_escape(text: string) -> string`；`unescape(text: string) / form_unescape(text: string) -> Decoded`，字段为 ok、code、value。
+- `form(raw: string, max_pairs: int32) -> Form`，字段为 ok、code、pairs；`Form.values(key: string) -> List<string>`、`Form.text() -> string`、`Form.add(key: string, value: string)`。上限只在解析时生效，负数返回 invalid_limit。
+- `parse(raw: string) / resolve(base: string, reference: string) -> Address`，保留原始转义，失败检查 ok、code；`Address.text() -> string` 组合原始各部分。只支持 HTTP(S) 及相对引用，不发送请求。
+
+## 内置包 csvstream（已写待验）
+
+`import csvstream;`，无文件或网络依赖。见 [CSV 分块与错误契约](csvstream.md)。
+
+- `reader(delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Reader`。三个上限必须为正数。分别限制每条记录的列数、原始字符数、全流记录数。
+- `Reader.feed(chunk: string) -> Batch` 和 `Reader.finish() -> Batch`。返回新完成的行，错误含逻辑记录号及列号。字段为字符串，不推断类型。
+- `parse(text: string, delimiter: string, max_columns: int32, max_chars: int32, max_records: int32) -> Batch`。一次解析，失败不返回部分行。
+- `encode_row(fields: ReadOnlyList<string>, delimiter: string) -> string`。至少一列，全部加双引号并追加 CRLF。非法分隔符、非正限额或零列编码属于调用错误，明确 Panic。
+
+## 内置包 heap 与 timer（已写待验）
+
+- `import heap;`：[heap](heap.md) 的 `min_queue() / max_queue() -> PriorityQueue` 创建稳定优先队列。`push(key: string, priority: int64) / change(key: string, priority: int64) -> bool`；`find(key: string) / remove(key: string) / peek() / pop() -> Item`，结果字段为 `ok: bool`、`key: string`、`priority: int64`。`has(key: string) -> bool`、`len() -> int32`、`clear() -> void`。
+- `import timer;`：[timer](timer.md) 的 `schedule(start_ms: int64, capacity: int32) -> Schedule`。时间值均为 int64 毫秒，键均为 string。`at(key, due_ms)`、`after(key, delay_ms)`、`every(key, delay_ms, period_ms)`、`move_to(key, due_ms)`、`cancel(key)`、`has(key)` 返回 bool。`now_ms()`、`next_due_ms()`、`wait_ms()` 返回 int64，后两者无任务时返回 -1。`len() -> int32`、`clear() -> void`。
+- `Schedule.advance(now_ms: int64, budget: int32) -> Batch` 返回 `ok: bool`、`code: string`、`more: bool`、`events: List<Event>`。`Event` 含 `key: string`、`due_ms / late_ms / skipped / next_ms: int64`。只交付事件，不启动线程或执行回调。
+
+## 内置包 flags（已写待验）
+
+`import flags;`，`flags.parser(usage: string) -> Parser`；只解析传入的参数序列，不访问环境、不自动退出。见 [flags](flags.md)。
+
+- `Parser.flag(name, short, help)` 定义开关；`option(name, short, label, help)` 定义单值，`many(name, short, label, help)` 定义多值；`require(name)` 标记必填。参数均为 string，返回 void；定义冲突报错。
+- `Parser.usage() -> string` 按定义顺序生成说明；`parse(argv: ReadOnlyList<string>) -> Parsed`。错误由结果的 `ok/code/error/index` 表示，不返回已解析的部分值。
+- `Parsed.has(name) -> bool`、`enabled(name) -> bool`、`get_or(name, fallback) -> string`、`all(name) -> List<string>` 按长名查询；`positionals` 保留位置参数。
+
+## 内置包 yamlconfig（已写待验）
+
+`import yamlconfig;`，`yamlconfig.parse(text: string) -> json`。用 Wang 解析单文档缩进配置，返回 Json 值树；重复键、非法缩进和不支持的结构报错。不是完整 YAML，也不替换正式 `Yaml.Parse`。详见[配置语法](yamlconfig.md)。
+
+## 内置包 bigint（已写待验）
+
+`import bigint;`，算法全部在 [bigint.wang](../crates/wang-core/stdlib/bigint.wang)，不新增宿主原语。详见 [大整数契约](bigint.md)。
+
+- `is_valid(s: string) -> bool`；`normalize(s)`、`abs(s)`、`neg(s)` 返回规范十进制字符串；`sign(s)`、`compare(a,b)` 返回 int32。
+- `add(a,b)`、`sub(a,b)`、`mul(a,b)`、`div(a,b)`、`rem(a,b)`、`modulo(a,b)`、`gcd(a,b)`、`lcm(a,b)` 以两个十进制字符串为参数并返回字符串。`div_rem(a,b)` 返回 `Division`（quotient、remainder 两个字符串），除法向零截断，modulo 非负。
+- `pow(s: string, exponent: int64) -> string`，指数非负；`from_base(s: string, radix: int32) -> string`、`to_base(s: string, radix: int32) -> string` 支持 2–36 进制。无效运算显式失败。
+
+## 内置包 decimal（已写待验）
+
+`import decimal;`，通过 `import bigint;` 共享整数算法。详见 [精确小数契约](decimal.md)。
+
+- `is_valid(s: string) -> bool`；`normalize(s)`、`neg(s)`、`abs(s)` 返回规范小数串；`sign(s)` 和 `compare(a,b)` 返回 int32。
+- `add(a,b)`、`sub(a,b)`、`mul(a,b)`、`rem(a,b)`、`pow(s, exponent: int32)` 的数值输入与结果均用字符串，幂指数非负。
+- `round(s, places: int32, mode: string)`、`divide(a,b, places: int32, mode: string)` 返回指定小数位的字符串，模式为 toward_zero、away_zero、floor、ceiling、half_up、half_down、half_even、exact。
+
 ## 0. 可用性约定
 
 - **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。容器方法在 native / wasm 均可用；运行时无 `gc` 命名空间（收集器已拆，见 §14）。
-- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。独立保序模型 `json_order` 已落地但尚未接入语言内建，见 [`./json.md`](./json.md)。
+- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。`Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify/AsI64/AsF64/AsBool/AsString` 提供保序模型，键按字面量访问。Windows x64 native [partial]，浮点最短往返和大整数范围不保证，见 [JSON](./json.md)。
 - 返回列中的 `int64` / `float64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
 
 ## 0.1 内置官方包
@@ -16,6 +86,19 @@
 
 | 包 | 导入 | 说明 | 文档 |
 |---|---|---|---|
+| bigint | `import bigint;` | 任意精度整数与进制转换（已写待验） | [bigint.md](./bigint.md) |
+| decimal | `import decimal;` | 精确小数与舍入策略（已写待验） | [decimal.md](./decimal.md) |
+| binary | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制（已写待验） | [binary.md](./binary.md) |
+| framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
+| baseenc | `import baseenc;` | Base32 / Base32hex / Base64 / Base64URL 严格字节编解码（已写待验） | [baseenc.md](./baseenc.md) |
+| checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |
+| utf8 | `import utf8;` | Unicode 标量编解码与跨块校验（已写待验） | [utf8.md](./utf8.md) |
+| uri | `import uri;` | HTTP 引用解析、转义与有序表单（已写待验） | [uri.md](./uri.md) |
+| csvstream | `import csvstream;` | 分块读写分隔文本、引号与记录限额（已写待验） | [csvstream.md](./csvstream.md) |
+| yamlconfig | `import yamlconfig;` | 单文档 YAML 配置子集（已写待验） | [yamlconfig.md](./yamlconfig.md) |
+| flags | `import flags;` | 命令行选项、重复参数与帮助（已写待验） | [flags.md](./flags.md) |
+| heap | `import heap;` | 稳定最小和最大优先队列（已写待验） | [heap.md](./heap.md) |
+| timer | `import timer;` | 显式推进时间、取消和周期调度（已写待验） | [timer.md](./timer.md) |
 | datetime | `import datetime;` | Joda-Time 风格不可变日期时间、格式化、ISO-8601、Duration | [`datetime.md`](./datetime.md) |
 | cron | `import cron;` | 五字段 cron 解析、匹配、`next_after` / `next_matches` | [`cron.md`](./cron.md) |
 | cli | `import cli;` | ANSI/真彩色、表格、进度条、Spinner、光标与超链接 | [`cli.md`](./cli.md) |
@@ -45,7 +128,7 @@
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `Mock.Set` | `name: string, value` | `void` | 写入当前测试 VM 的 mock 值 |
+| `Mock.Set` | `name: string, value` | `void` | 写入当前测试的 mock 值；native 同文件各用例也独立（已写待验） |
 | `Mock.Get` | `name: string` | `string` | 读取字符串值；未注册/类型不符报错 |
 | `Mock.GetI64` | `name: string` | `int64` | 读取整数值 |
 | `Mock.GetBool` | `name: string` | `bool` | 读取布尔值 |
@@ -140,7 +223,7 @@
 | `Ptr.CallVoid` | `fn: ptr`, `a0..a13: int/ptr` | `void` | 裸函数指针调用，无返回值 |
 | `Ptr.ReadCstr` | `p: ptr` | `string` | 读 NUL 结尾 UTF-8/ASCII 缓冲 |
 | `Ptr.ToCstr` | `s: string` | `ptr` | 拷贝字符串并追加 NUL，返回 C 串指针 |
-| `Ptr.ReadWide` | `p: ptr` | `string` | 读 NUL 结尾 UTF-16 缓冲（native AOT 暂不支持） |
+| `Ptr.ReadWide` | `p: ptr` | `string` | 读 NUL 结尾 UTF-16LE，最多 256 个码元（Cranelift 已写待验） |
 
 ## 4.2 `lib` 动态库句柄（FFI 配套）
 
@@ -174,11 +257,11 @@
 | `Json.AsF64` | `j: json` | `float64` | 取浮点；字符串尝试解析 | 非数字报错 |
 | `Json.AsBool` | `j: json` | `bool` | 取布尔；整数按非零转换 | 非布尔报错 |
 | `Json.AsString` | `j: json` | `string` | 取字符串；null 为空串，其他按文本形式 | |
-| `Json.Get` | `j: json`, `path: string` | `json` | 按路径取值，缺失返回 null | 路径支持 `.key` 与 `[idx]` |
+| `Json.Get` | `j: json`, `path: string` | `json` | 返回路径处的独立快照，修改不会写回原树 | 缺失返回 JSON null |
 | `Json.Has` | `j: json`, `path: string` | `bool` | 路径是否存在 | |
-| `Json.Set` | `j: json`, `path: string`, `value: json` | `void` | 按路径写值；沿途自动补对象/数组 | |
-| `Json.Push` | `j: json`, `value: json` | `void` | 追加到数组 | 非数组报 `Json.Push requires an array` |
-| `Json.Put` | `j: json`, `key: string`, `value: json` | `void` | 写入对象键值 | 非对象报 `Json.Put requires an object` |
+| `Json.Set` | `j: json`, `path: string`, `value: json` | `void` | 路径写入快照，空路径替换共享根；缺失父容器自动补齐 | [路径和扩容限制](json.md)：128 段、单次新增数组槽 ≤ 1048576，超限报错 |
+| `Json.Push` | `j: json`, `value: json` | `void` | 追加到数组 | 非数组报 `json.push requires an array` |
+| `Json.Put` | `j: json`, `key: string`, `value: json` | `void` | 按字面键写入值快照 | 非对象报 `json.put requires an object` |
 | `Json.Remove` | `j: json`, `path: string` | `void` | 按路径删除 | 根值不可删除 |
 | `Json.Len` | `j: json` | `int64` | 数组长度 / 对象键数 / 字符串字符数 | 其他类型返回 0 |
 | `Json.Keys` | `j: json` | `[string]` | 对象键名；数组返回下标字符串 | |
@@ -278,6 +361,8 @@
 
 ### 8.2 `channel`、`task`、`cancel`
 
+`ch.TrySend(value: T) -> bool` 在一次临界区内检查容量并入队，不是就绪查询。返回 `true` 时接收方可以取到该项；已满或已关闭时立即返回 `false`。关闭前成功发送的项仍可按 FIFO 顺序取出。需要等待空位时用 `Send`。
+
 这些是语言内置的并发原语，不是外部包；解释器、native 协程池与 wasm 单线程运行时共用同一 API。
 
 | 函数 | 参数 | 返回 | 说明 |
@@ -328,7 +413,7 @@ fn main() {
 ## 9. `net` 网络（仅 native）
 
 句柄（handle）为整数标识；`Net.Close` 释放句柄。wasm 运行时整组不可用。
-AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前只在 Windows x64 有 winsock2 实现，交叉到其它平台时这些函数在运行期返回 `net: sockets are not wired for this target yet`（详见 `docs/cross-compilation.md` 7.4）。
+Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x86_64 musl 的 TCP/UDP 回环。其他平台需独立验证。`build-cpp` 的文本接口不代表可用字节视图；详见 [网络边界](net.md)。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
@@ -339,34 +424,34 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 | `Net.TcpSendHex` | `handle: int64`, `hex: string` | `int32` | 发送十六进制表示的原始字节；用于二进制协议（Postgres/MySQL/Kafka） | AOT 可用 |
 | `Net.TcpRecv` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节（非 UTF-8 会被替换） | AOT 可用 |
 | `Net.TcpRecvHex` | `handle: int64`, `max: int32` | `string` | 接收最多 `max` 字节并返回小写十六进制，字节精确保留 | AOT 可用 |
-| `Net.TcpSendBytes` | `handle: int64`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出，零拷贝，返回发送字节数 | 解释器；native AOT [blocked] |
-| `Net.TcpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入调用方预分配缓冲的 `[off, off+len)` 窗口，返回实际读取字节数；对端干净关闭返回 0 | 解释器；native AOT [blocked] |
-| `Net.UdpSendBytes` | `handle: int64`, `addr: string`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出 UDP 数据报，零拷贝 | 解释器；native AOT [blocked] |
-| `Net.UdpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入缓冲窗口，返回实际接收字节数 | 解释器；native AOT [blocked] |
+| `Net.TcpSendBytes` | `handle: int64`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出，零拷贝，返回发送字节数 | 解释器；Windows x64 / Linux x86_64 native 回环通过 |
+| `Net.TcpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入调用方预分配缓冲的 `[off, off+len)` 窗口，返回实际读取字节数；对端干净关闭返回 0 | 解释器；Windows x64 / Linux x86_64 native 回环通过 |
+| `Net.UdpSendBytes` | `handle: int64`, `addr: string`, `data: byte[]` / `memview` | `int32` | 直接从缓冲视图发出 UDP 数据报，零拷贝 | 解释器；Windows x64 / Linux x86_64 native 回环通过 |
+| `Net.UdpRecvInto` | `handle: int64`, `buf: byte[]` / `memview`, `off: int64`, `len: int64` | `int32` | 直接读入缓冲窗口，返回实际接收字节数 | 解释器；Windows x64 / Linux x86_64 native 回环通过 |
 | `Net.UdpBind` | `addr: string` | `int64` | 绑定 UDP 地址，返回句柄 | AOT 可用 |
 | `Net.UdpSend` | `handle: int64`, `addr: string`, `data: string` | `int32` | 向指定地址发送 UDP 数据 | AOT 可用 |
 | `Net.UdpRecv` | `handle: int64`, `max: int32` | `string` | 接收 UDP 数据报 | AOT 可用 |
-| `Net.SetTimeout` | `handle: int64`, `ms: int32` | `void` | 为句柄设置超时（毫秒） | AOT 可用 |
+| `Net.SetTimeout` | `handle: int64`, `ms: int32` | `void` | 为 TCP 流或 UDP 设置读超时（毫秒），非正值清除 | AOT 可用 |
 | `Net.LocalAddr` | `handle: int64` | `string` | 本地地址 | AOT 可用 |
 | `Net.PeerAddr` | `handle: int64` | `string` | 对端地址 | AOT 可用 |
 | `Net.Close` | `handle: int64` | `void` | 关闭句柄 | AOT 可用 |
 
-## 9.5 `server` 服务端与二进制 RPC（仅 native 解释器）
+## 9.5 `server` 服务端与二进制 RPC
 
 线程化 TCP 服务（acceptor + 每连接 worker OS 线程）+ 长度前缀二进制帧 RPC，复用上表零拷贝字节通路。集群发现 / 心跳 / 成员变更为 `[planned]` 接口冻结。完整 API、线格式、超时/取消、优雅关闭与压测见 [`server.md`](./server.md)。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
-| `server.bind` | `addr: string` | `int64` | 绑定监听地址，返回句柄 | 解释器；native AOT [blocked]（`byte[]` lowering） |
+| `server.bind` | `addr: string` | `int64` | 绑定监听地址，返回句柄 | 解释器；Windows x64 / Linux x86_64 native 回环通过，RPC 请求 1 字节至 16 MiB |
 | `server.start` | `handle: int64`, `mode: string` | `void` | 起 acceptor/worker；`mode` ∈ `echo` / `add` | 同上 |
 | `server.shutdown` | `handle: int64`, `drain_ms: int64` | `int64` | 停止接受 → 排空 → 强关；返回关闭耗时 µs | 同上 |
 | `server.count` | `handle: int64` | `int64` | 在途连接数 | 同上 |
 | `server.addr` | `handle: int64` | `string` | 本地绑定地址 | 同上 |
 | `server.failures` | `handle: int64` | `int64` | OS 拒绝派生 worker 线程的次数 | 同上 |
-| `server.frame` | `payload: byte[]` | `byte[]` | u32 LE 长度前缀封帧 | 同上 |
-| `server.frame_len` | `header: byte[]` | `int64` | 读 4 字节 LE 长度 | 同上 |
-| `server.pack_i64` | `a: int64`, `b: int64` | `byte[]` | 16 字节 i64 LE 对（`add` 入参） | 同上 |
-| `server.unpack_i64` | `reply: byte[]` | `int64` | 读前 8 字节 i64 LE | 同上 |
+| `server.frame` | `payload: byte[]` | `byte[]` | u32 LE 长度前缀封帧 | Wang 实现，已写待验 |
+| `server.frame_len` | `header: byte[]` | `int64` | 读 4 字节 LE 长度 | Wang 实现，已写待验 |
+| `server.pack_i64` | `a: int64`, `b: int64` | `byte[]` | 16 字节 i64 LE 对（`add` 入参） | Wang 实现，已写待验 |
+| `server.unpack_i64` | `reply: byte[]` | `int64` | 读前 8 字节 i64 LE | Wang 实现，已写待验 |
 
 ## 10. `ws` WebSocket（仅 native）
 
@@ -398,6 +483,8 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 | `Reflect.FieldGet` | `target: string`, `field: string`, `anno: string`, `key: string` | `string` | 取字段注解参数值 | 源码补充 |
 | `Reflect.New` | `target: string` | 对象 | 按类型名创建实例，字段取零值（int 0 / float 0.0 / bool false / string "" / 容器空 / 其他 nil） | AOT 可用；同名字段类型取首个匹配 |
 | `Reflect.FieldSet` | `obj`, `field: string`, `value` | `bool` | 按字段名写值；字段不存在返回 `false`，不抛错 | AOT 可用 |
+
+**只读元数据（Cranelift / wang2cpp 已写待验）**：`Kind`、`Fields`、`Annotations`、`Has`、`Get`、`FieldType`、`FieldAnnotations`、`FieldGet` 按检查器快照查询，未命中返回空串、空数组或 `false`。支持字面量、变量及混合实参。调用副作用按顺序发生，不能因静态折叠跳过，数组每次独立。不会因此开放任意方法调用或动态类型构造。见[语言参考](language-reference.md)与[裁剪说明](native-retention.md)。
 
 ## 12. 容器构造函数
 
@@ -465,27 +552,29 @@ AOT 分两条通道：`build-cpp` 全平台可用；Cranelift `build-bin` 目前
 
 ### 12.5 `string` 方法
 
+长度和位置按 Unicode 标量值计算，不按 UTF-8 字节、UTF-16 码元或用户可见字形计算。例：`"汉🙂a".Len()` 为 3，`.IndexOf("a")` 为 2，`.Substr(1, 1)` 为 `"🙂"`。要按字节处理，先调用 `.AsBytes()`。
+
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `len` | — | `int64` | 字符数（按 Unicode 字符计） |
-| `contains` | `needle: string` | `bool` | 是否包含子串 |
-| `starts_with` | `needle: string` | `bool` | 是否前缀匹配 |
-| `ends_with` | `needle: string` | `bool` | 是否后缀匹配 |
-| `substr` | `start: int32`, `len: int32` | `string` | 按字符下标截取；负数 / 越界报错 |
-| `split` | `sep: string` | `[string]` | 分隔为数组；空串按逐字符拆分 |
-| `trim` | — | `string` | 去除首尾空白 |
-| `to_upper` | — | `string` | 转大写 |
-| `to_lower` | — | `string` | 转小写 |
-| `to_int` | — | `int32` | 解析为 int32（同 `parse_i32`） |
-| `to_i64` | — | `int64` | 解析为 int64 |
-| `to_f64` | — | `float64` | 解析为 float64 |
-| `replace` | `from: string`, `to: string` | `string` | 替换全部匹配 |
-| `index_of` | `needle: string` | `int64` | 子串首个字符下标；未找到返回 `-1` |
-| `as_bytes` | — | `byte[]` | 拷贝为字节序列；详见 [`bytes.md`](./bytes.md) |
+| `Len` | — | `int32` | 字符数 |
+| `Contains` | `needle: string` | `bool` | 是否包含子串 |
+| `StartsWith` | `needle: string` | `bool` | 是否前缀匹配 |
+| `EndsWith` | `needle: string` | `bool` | 是否后缀匹配 |
+| `Substr` | `start: int32`, `len: int32` | `string` | 负数或起点超过字符数时报错；长度超过剩余字符数时截到末尾 |
+| `Split` | `sep: string` | `[string]` | 分隔为数组；空分隔符逐字符拆分 |
+| `Trim` | — | `string` | 去除首尾空白 |
+| `ToUpper` | — | `string` | 转大写 |
+| `ToLower` | — | `string` | 转小写 |
+| `ToInt` | — | `int32` | 解析为 int32 |
+| `ToI64` | — | `int64` | 解析为 int64 |
+| `ToF64` | — | `float64` | 解析为 float64 |
+| `Replace` | `from: string`, `to: string` | `string` | 替换全部匹配 |
+| `IndexOf` | `needle: string` | `int32` | 子串首个字符下标；未找到返回 `-1` |
+| `AsBytes` | — | `bytes` | 拷贝为字节序列；详见 [`bytes.md`](./bytes.md) |
 
 ## 12.6 `byte[]` 与 `memview`
 
-> 详见 [`bytes.md`](./bytes.md)。解释器一等字节序列；native AOT 尚未 lowering，遇到即显式 `unsupported`，不回退解释器。
+> 详见 [`bytes.md`](./bytes.md)。Windows x64 native 支持字节缓冲、切片、视图、文件往返和套接字窗口；其余目标须独立验证。
 
 | 函数 / 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -662,7 +751,7 @@ fn main() {
 | `Crypto.Pbkdf2Sha256(password, salt, iterations)` | `string, string, int64` | `string` | PBKDF2-HMAC-SHA-256，输出小写十六进制；`iterations` 必须 ≥ 1 |
 | `Crypto.Base64Encode(text)` | `string` | `string` | 标准 Base64 |
 | `Crypto.Base64Decode(text)` | `string` | `string` | 解码为 UTF-8 字符串；非法 UTF-8 以替换字符呈现 |
-| `Crypto.HexEncode(text)` | `string` | `string` | UTF-8 字节转小写十六进制 |
+| `Crypto.HexEncode(data)` | `string` / `byte[]` / `memview` | `string` | 字符串按 UTF-8 编码；缓冲区与视图按实际字节窗口转小写十六进制 |
 | `Crypto.HexDecode(text)` | `string` | `string` | 十六进制转 UTF-8 字符串 |
 
 ```wang
@@ -739,3 +828,23 @@ fn main() {
 ```
 
 边界：客户端 GET/POST 在 native 解释器可用；AOT 支持 `http://` 的 GET/POST、`Http.Serve` 与路由 helper（端口必须为整数字面量，handler 必须同程序声明；TLS/`https://` 仍拒绝）；Wasm 返回不可用诊断。TLS 使用 rustls + webpki roots。
+
+## binary（内置包）
+
+直接 `import binary;`。整数按 1–8 字节读写，后缀 `le` / `be` 分别表示小端 / 大端，`signed` 表示二补码。原 read_le / read_be 无符号上限为 int64 最大值。范围错误在写入前失败。详见 [binary](binary.md)。
+
+- `read_le / read_be / read_signed_le / read_signed_be(data: byte[], offset: int32, width: int32) -> int64`
+- `write_le / write_be / write_signed_le / write_signed_be(data: byte[], offset: int32, width: int32, value: int64)`
+- `xor_bytes(a: byte[], b: byte[]) -> byte[]`：等长缓冲逐字节异或，结果独立。
+- `copy(dst: bytes, dst_offset: int32, src: bytes, src_offset: int32, length: int32) -> bool` 支持重叠，非法窗口不写入。
+- `read_uint64_le / read_uint64_be(data: bytes, offset: int32) -> uint64`，`write_uint64_le / write_uint64_be(data: bytes, offset: int32, value: uint64)`。固定八字节，保留全部位。
+- `uvarint(value: uint64) / varint(value: int64) -> bytes`；`put_uvarint / put_varint(data: bytes, offset: int32, value) -> int32` 返回写入字节数，失败为 0。有符号入口先做 ZigZag。
+- `read_uvarint(data: bytes, offset: int32) -> UVarint`、`read_varint(data: bytes, offset: int32) -> Varint`，结果含 ok、code、size、value（分别为 uint64、int64）。只接受规范最短表示。
+
+## framing（内置包，已写待验）
+
+`import framing;`，只依赖 [binary](binary.md) 和内存原语。参见 [分块解帧](framing.md)。
+
+- `frame_le / frame_be / frame_varint(payload: bytes) -> bytes`，前缀为无符号四字节小端、大端或变长长度。
+- `decoder(format: string, max_payload: int32) -> Decoder`：格式为 `le`、`be`、`varint`，上限非负，错误配置 Panic。
+- `Decoder.next(chunk: bytes, offset: int32) -> Step`，字段为 ok、ready、code、next、payload。一次最多返回一帧。`Decoder.finish() -> string` 返回空串表示成功，否则为错误码。

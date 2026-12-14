@@ -56,20 +56,37 @@ Wang 源文件 MUST 使用扩展名 `.wang`，内容 MUST 为 UTF-8 文本，单
 
 ### Requirement: R3-lex-keywords — 关键字集合 [implemented]
 
-词法分析器 MUST 识别且仅识别以下 25 个关键字：
+词法分析器 MUST 识别且仅识别以下关键字：
 
 ```
-as break class continue else extern false fn for hot if import in
-let new pub readonly return struct true val var wang while
+as async await break class continue else enum extern false fn for hot if
+implements import in interface let new pub readonly return struct true val var wang while
 ```
 
-- 依据：`crates/wang-core/src/lexer.rs`（`Kw` 映射与 `TokenKind::describe`）
+- 依据：`crates/wang-core/src/lexer.rs`（`TokenKind` 映射与 `TokenKind::describe`）
 - 约束：`wang` 是协程关键字，固定语法 `wang func fn(args);`；`func` 是上下文标记而非关键字；`go` MUST NOT 作为关键字。`self` MUST NOT 作为关键字，它是方法体内的隐式绑定名。
-- 约束：`async` / `await` / `match` / `enum` / `nil` MUST NOT 被当作关键字；它们当前是普通标识符。
+- 约束：`match` / `nil` MUST NOT 被当作关键字；它们当前是普通标识符。
 
 #### Scenario: R3-lex-keywords 场景
-- **Given** 标识符 `hot`，**When** 解析为顶层项，**Then** 被识别为热更全局声明而非变量名。
-- **Given** 源码 `let async = 1`，**When** 执行 `wang check`，**Then** 不因关键字冲突报错（`async` 是普通标识符）。
+- **WHEN** 解析顶层的 `hot var` 或 `enum`
+- **THEN** 分别识别为热更全局声明或枚举声明，而非变量名。
+- **WHEN** 解析 `let async = 1;`
+- **THEN** 拒绝将关键字当作变量名。
+
+### Requirement: Nominal integer enum constants
+The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives, wang2cpp and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
+
+#### Scenario: Forward and imported access
+- **WHEN** a function uses a later local enum or an exported enum through `alias.Type.Variant`
+- **THEN** resolve the constant at the use site, preserve its module-qualified type through parameters and returns and display the declared integer value
+
+#### Scenario: Closed type errors
+- **WHEN** a variant is absent, a private enum is accessed across modules, an enum global has no initializer, or an integer or another enum is assigned to an enum
+- **THEN** reject the program at check time; an instance cannot be used as the enum qualifier
+
+#### Scenario: Hot scalar enum reload
+- **WHEN** a preserved scalar enum no longer has the same type, member name and integer value
+- **THEN** reject the swap without replacing the running module
 
 ### Requirement: R4-lex-strings — 字符串、插值、raw string [implemented]
 
@@ -269,3 +286,62 @@ MUST 支持 `import "相对路径.wang" as 别名;` 与 `import 包名;` 两种�
 - 约束 2：可变性只存在于绑定（`var`）与参数修饰（`var`，`[planned]`）；Wang MUST NOT 引入 `&` / `&mut` 引用语法。
 - 约束 3：`wang format` 只归一缩进与空行，不重写关键字；`val` / `let` 按作者写法保留，格式化不得改变语义。
 - 约束 4：顶层 `val` 视为不可变全局（同 `let`）；`hot` 仍只能搭配 `var`。
+
+### Requirement: R17-native-globals — 全局槽
+Native SHALL 在入口前按 VM 顺序初始化全局槽，同一程序中全局容器只有一份，每个测试重新初始化全局状态。
+
+#### Scenario: 跨函数状态
+- **WHEN** 在不同函数中多次修改同一全局变量
+- **THEN** 后续读取可观察到累计结果，下一用例不继承。
+
+### Requirement: R18-script-entry — 独立脚本入口
+仅脚本入口 SHALL 可使用顶层语句、import 和普通声明。语句原序进入隐式函数，let/var 为局部。导入模块仍用普通语法；显式 main 使用完整模块规则，不得混入自由语句。入口支持 UTF-8 BOM、首行 #!，错误指向原始行列。
+
+#### Scenario: 脚本语句与退出
+- **WHEN** 使用脚本入口且不显式声明 main
+- **THEN** args 为字符串数组。脚本语句及 import 可在完整表达式后于换行、右花括号或 EOF 省略分号。同一行多条语句仍须分号隔开。显式 return 传递整数退出码，空返回为 0。没有脚本级 return 时，末尾未写分号的表达式回显一次（void 除外）。
+
+#### Scenario: 正常模块不变
+- **WHEN** 相同顶层语句交给 run、check 或作为 import 目标
+- **THEN** 仍按普通模块处理，不隐式生成入口。
+
+#### Scenario: 算术结果
+- **WHEN** 脚本裸尾表达式或返回 any 的函数计算整数或浮点算式
+- **THEN** 保留实际计算类型，不能用 any 作为算术运算类型。
+
+### Requirement: R19-native-collections — 可变集合与快照
+以解释器为基准，Cranelift MUST 为 Map、Set、Queue 实现 Clear，清空后可复用，别名看到同一状态。Map.Values 和 Set.Values 必须返回插入顺序的浅快照，后续容器增删不影响快照；只读视图可读取但不能写。Map.GetOr 在键缺失时返回传入的默认值，存在的零值不能误判成缺失。类型槽需保留浮点数和布尔值；环形队列跨尾部扩容不能丢失先入元素。
+
+#### Scenario: 清空、只读访问及缺省
+- **WHEN** 通过只读别名获取快照，原集合 Clear 后查询缺失键，再写入新元素
+- **THEN** 快照仍保留旧元素，别名看到新集合，缺失键返回显式默认值。
+
+#### Scenario: 队列跨界扩容
+- **WHEN** 四个元素入队，移走两个，再加入超过原容量的元素
+- **THEN** 出队顺序与入队顺序一致，Clear 后可正常再次入队。
+
+### Requirement: R20-native-runtime-link — 运行时缺失诊断
+Windows 自研链接器 MUST 在生成 EXE 之前拒绝未解析的内部 wang_ 符号，指出需重建的运行时资产。不得把它们错误导入 kernel32.dll。其他系统外部符号的分类不变。
+
+#### Scenario: 使用旧的集合运行时
+- **WHEN** 生成代码需要 wang_map_clear 而预编译运行时未定义它
+- **THEN** 链接失败并提示更新资产，不能产生加载失败的可执行文件。
+
+### Requirement: Contextual match expressions
+Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, archives, wang2cpp and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
+
+#### Scenario: Exhaustiveness and reachability
+- **WHEN** matching a boolean or nominal enum without a wildcard
+- **THEN** every value must have an unguarded arm; missing names are reported by E_MATCH_MISSING and a previously covered pattern by E_MATCH_UNREACHABLE
+
+#### Scenario: Open domains and structural patterns
+- **WHEN** matching integers, strings, arrays, lists or read-only lists
+- **THEN** check constants against the subject type, require a catch-all for open domains, compare list lengths before indexing and match a single optional `..` against zero or more items without allocating a slice; `_` ignores one value
+
+#### Scenario: Condition, fallback and result
+- **WHEN** a matched pattern has a false boolean guard
+- **THEN** continue with the next arm; guard-only coverage is insufficient, guard and branch effects cannot be speculated, and all results must fit one non-void type
+
+#### Scenario: Compatibility and tooling
+- **WHEN** using a function named `match` without a following arm block
+- **THEN** retain ordinary call semantics, and index references inside subject, variant patterns, guards and arm results as normal source references

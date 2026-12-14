@@ -1,0 +1,154 @@
+// This sample assumes one two-decimal currency and settled or refunded
+// orders. Keep money and unbounded counts as strings in the output.
+import bigint;
+import csvstream;
+import decimal;
+
+pub class Report {
+    ok: bool;
+    error: string;
+    data: json;
+}
+
+fn invalid(message: string) -> Report {
+    return new Report { ok: false, error: message, data: Json.Null() };
+}
+
+fn text_field(obj: json, name: string) -> string {
+    let v = Json.Get(obj, name);
+    if (Json.Type(v) != "string") { return ""; }
+    return Json.AsString(v);
+}
+
+fn quantity_text(row: json) -> string {
+    let field = Json.Get(row, "quantity");
+    if (Json.Type(field) == "int") { return Json.Stringify(field); }
+    if (Json.Type(field) == "string") { return Json.AsString(field); }
+    return "";
+}
+
+fn valid_currency(s: string) -> bool {
+    if (s.Len() != 3) { return false; }
+    var i: int32 = 0;
+    while (i < 3) {
+        if (!"ABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(s.Substr(i, 1))) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+pub fn valid_status(name: string) -> bool {
+    return name == "paid" || name == "refunded";
+}
+
+fn valid_price(s: string) -> bool {
+    if (!decimal.is_valid(s) || s.StartsWith("-")) { return false; }
+    let point = s.IndexOf(".");
+    return point < 0 || s.Len() - point - 1 <= 2;
+}
+
+class Ledger {
+    seen: Set<string>;
+    rows: json;
+    paid: string;
+    refunded: string;
+
+    fn add(id: string, status: string, price: string, qty: string, statuses: ReadOnlyList<string>) -> string {
+        if (id.Trim() == "" || id.Trim() != id) { return "expected a nonempty string id"; }
+        if (!self.seen.Add(id)) { return "duplicate id"; }
+        if (!valid_status(status)) { return "expected paid or refunded"; }
+        if (!valid_price(price)) { return "expected a nonnegative price string with at most two places"; }
+        if (!bigint.is_valid(qty) || bigint.sign(qty) <= 0) { return "expected a positive integer quantity"; }
+
+        // Filtering happens after validation, including duplicate detection.
+        if (statuses.Len() != 0 && !statuses.Contains(status)) { return ""; }
+        let amount = decimal.mul(price, qty);
+        if (status == "paid") {
+            self.paid = decimal.add(self.paid, amount);
+        } else {
+            self.refunded = decimal.add(self.refunded, amount);
+        }
+        let line = Json.Object();
+        Json.Put(line, "amount", Json.FromString(decimal.round(amount, 2, "exact")));
+        Json.Put(line, "id", Json.FromString(id));
+        Json.Put(line, "quantity", Json.FromString(bigint.normalize(qty)));
+        Json.Put(line, "status", Json.FromString(status));
+        Json.Push(self.rows, line);
+        return "";
+    }
+
+    fn result(currency: string) -> Report {
+        let data = Json.Object();
+        Json.Put(data, "currency", Json.FromString(currency));
+        Json.Put(data, "net", Json.FromString(decimal.round(decimal.sub(self.paid, self.refunded), 2, "exact")));
+        Json.Put(data, "orders", self.rows);
+        Json.Put(data, "paid", Json.FromString(decimal.round(self.paid, 2, "exact")));
+        Json.Put(data, "refunded", Json.FromString(decimal.round(self.refunded, 2, "exact")));
+        return new Report { ok: true, error: "", data: data };
+    }
+}
+
+fn ledger() -> Ledger {
+    return new Ledger { seen: Set.New(), rows: Json.Array(), paid: "0", refunded: "0" };
+}
+
+fn valid_filters(statuses: ReadOnlyList<string>) -> bool {
+    var i: int32 = 0;
+    while (i < statuses.Len()) {
+        if (!valid_status(statuses.Get(i))) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+pub fn summarize(input: json, statuses: ReadOnlyList<string>) -> Report {
+    if (Json.Type(input) != "object") { return invalid("expected a mapping"); }
+    let currency = text_field(input, "currency");
+    if (!valid_currency(currency)) { return invalid("expected three uppercase currency letters"); }
+    let orders = Json.Get(input, "orders");
+    if (Json.Type(orders) != "array") { return invalid("expected an orders array"); }
+    if (!valid_filters(statuses)) { return invalid("unknown status filter"); }
+    let book = ledger();
+    var i: int32 = 0;
+    while (i < Json.Len(orders)) {
+        let path = "[" + ToString(i) + "]";
+        let prefix = "orders" + path + ": ";
+        let row = Json.Get(orders, path);
+        i += 1;
+        if (Json.Type(row) != "object") { return invalid(prefix + "expected a mapping"); }
+        let issue = book.add(text_field(row, "id"), text_field(row, "status"), text_field(row, "price"), quantity_text(row), statuses);
+        if (issue != "") { return invalid(prefix + issue); }
+    }
+    return book.result(currency);
+}
+
+pub fn summarize_csv(text: string, statuses: ReadOnlyList<string>) -> Report {
+    if (!valid_filters(statuses)) { return invalid("unknown status filter"); }
+    // This small-file example retains the input and the final JSON in memory.
+    if (text.Len() > 1048576) { return invalid("CSV input too large"); }
+    let batch = csvstream.parse(text, ",", 5, 4096, 10001);
+    if (!batch.ok) {
+        return invalid("CSV record " + ToString(batch.record) + " column " + ToString(batch.column) + ": " + batch.code);
+    }
+    if (batch.rows.Len() < 2) { return invalid("expected CSV header and at least one order"); }
+    let header = batch.rows.Get(0).fields;
+    if (header.Len() != 5 || header.Get(0) != "currency" || header.Get(1) != "id" || header.Get(2) != "status" || header.Get(3) != "price" || header.Get(4) != "quantity") {
+        return invalid("expected CSV header currency,id,status,price,quantity");
+    }
+    let book = ledger();
+    var currency = "";
+    var i: int32 = 1;
+    while (i < batch.rows.Len()) {
+        let fields = batch.rows.Get(i).fields;
+        i += 1;
+        let prefix = "CSV record " + ToString(i) + ": ";
+        if (fields.Len() != 5) { return invalid(prefix + "expected five fields"); }
+        if (i == 2) { currency = fields.Get(0); }
+        if (!valid_currency(currency) || fields.Get(0) != currency) {
+            return invalid(prefix + "expected one uppercase currency for all orders");
+        }
+        let issue = book.add(fields.Get(1), fields.Get(2), fields.Get(3), fields.Get(4), statuses);
+        if (issue != "") { return invalid(prefix + issue); }
+    }
+    return book.result(currency);
+}

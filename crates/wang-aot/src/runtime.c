@@ -644,6 +644,61 @@ WangStr *wang_ptr_read_cstr(const char *p) {
     return out;
 }
 
+/* UTF-16LE, at most 512 bytes like the VM. Snapshot only complete units,
+ * without assuming alignment or reading past a terminator in foreign memory.
+ * Each unit contributes at most 3 UTF-8 bytes (a pair produces 4 total). */
+WangStr *wang_ptr_read_wide(const void *p) {
+    if (!p) ptr_error("ptr.read_wide: null pointer");
+    const unsigned char *src = (const unsigned char *)p;
+    unsigned short w[256];
+    PtrSize units = 0;
+    ptr_enter();
+    PtrSize limit = ptr_remaining((PtrSize)p) / 2;
+    if (limit > 256) limit = 256;
+    while (units < limit) {
+        unsigned int u = src[2 * units] | (src[2 * units + 1] << 8);
+        if (!u) break;
+        w[units++] = (unsigned short)u;
+    }
+    ptr_leave();
+    char text[3 * 256];
+    PtrSize k = 0;
+    for (PtrSize i = 0; i < units; i++) {
+        unsigned short u = w[i];
+        unsigned int cp;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+                cp = 0x10000 + (((unsigned int)(u - 0xD800)) << 10) + (w[i + 1] - 0xDC00);
+                i++;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            cp = 0xFFFD;
+        } else {
+            cp = u;
+        }
+        if (cp <= 0x7Fu) {
+            text[k++] = (char)cp;
+        } else if (cp <= 0x7FFu) {
+            text[k++] = (char)(0xC0 | (cp >> 6));
+            text[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else if (cp <= 0xFFFFu) {
+            text[k++] = (char)(0xE0 | (cp >> 12));
+            text[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            text[k++] = (char)(0x80 | (cp & 0x3Fu));
+        } else {
+            text[k++] = (char)(0xF0 | (cp >> 18));
+            text[k++] = (char)(0x80 | ((cp >> 12) & 0x3Fu));
+            text[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
+            text[k++] = (char)(0x80 | (cp & 0x3Fu));
+        }
+    }
+    WangStr *out = wang_str_new(text, k);
+    if (!out) ptr_error("ptr.read_wide: out of memory");
+    return out;
+}
+
 /* Cache keys must outlive the caller: Ptr.Resolve may pass a temporary
  * string, unlike the static DLL names used in generated extern thunks. */
 typedef struct PtrLibrary {
@@ -1245,61 +1300,6 @@ WangStr *wang_str_new(const char *ptr, fs_size_t len) {
     return s;
 }
 
-/* ptr.read_wide: decode a NUL-terminated UTF-16LE wide string into a Wang
- * string. Pure scalar decoding (no CRT/wide-char API) so it works in the
- * freestanding subset too. Valid surrogate pairs compose to their code point;
- * lone/invalid surrogates become U+FFFD. Mirrors from_utf16_lossy. */
-WangStr *wang_ptr_read_wide(const void *p) {
-    typedef unsigned short fs_u16;
-    const fs_u16 *w = (const fs_u16 *)p;
-    fs_size_t units = 0, i, k;
-    if (p == 0) {
-        return fs_str_alloc(0);
-    }
-    while (w[units] != 0) {
-        units++;
-    }
-    WangStr *s = fs_str_alloc_cap(units * 4u, units * 4u);
-    if (s == 0) {
-        return 0;
-    }
-    k = 0;
-    for (i = 0; i < units; i++) {
-        fs_u16 u = w[i];
-        fs_u32 cp;
-        if (u >= 0xD800 && u <= 0xDBFF) {
-            if (i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
-                cp = 0x10000 + (((fs_u32)(u - 0xD800)) << 10) + (w[i + 1] - 0xDC00);
-                i++;
-            } else {
-                cp = 0xFFFD;
-            }
-        } else if (u >= 0xDC00 && u <= 0xDFFF) {
-            cp = 0xFFFD;
-        } else {
-            cp = u;
-        }
-        if (cp <= 0x7Fu) {
-            s->data[k++] = (char)cp;
-        } else if (cp <= 0x7FFu) {
-            s->data[k++] = (char)(0xC0 | (cp >> 6));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        } else if (cp <= 0xFFFFu) {
-            s->data[k++] = (char)(0xE0 | (cp >> 12));
-            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        } else {
-            s->data[k++] = (char)(0xF0 | (cp >> 18));
-            s->data[k++] = (char)(0x80 | ((cp >> 12) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        }
-    }
-    s->len = k;
-    s->data[k] = '\0';
-    return s;
-}
-
 static fs_size_t fs_capacity_for(fs_size_t need) {
     if (need < 8u) {
         return 8u;
@@ -1419,10 +1419,13 @@ fs_i64 wang_str_cmp(const WangStr *a, const WangStr *b) {
     fs_size_t blen = b == 0 ? 0 : b->len;
     fs_size_t common = alen < blen ? alen : blen;
     for (fs_size_t i = 0; i < common; ++i) {
-        if (a->data[i] < b->data[i]) {
+        /* Match memcmp and the VM for UTF-8 bytes above 0x7f. */
+        unsigned char lhs = (unsigned char)a->data[i];
+        unsigned char rhs = (unsigned char)b->data[i];
+        if (lhs < rhs) {
             return -1;
         }
-        if (a->data[i] > b->data[i]) {
+        if (lhs > rhs) {
             return 1;
         }
     }
@@ -1683,15 +1686,11 @@ typedef struct FsTaskRec {
     fs_i32 detached;
 } FsTaskRec;
 
-/* Cancellation is cooperative in the interpreter (the scheduler aborts a task
- * at safe points). Native tasks are real OS threads, so the equivalent safe
- * point is the blocking primitives: a cancelled task terminates its own thread
- * the next time it sleeps or checks its token. The current record is kept in a
- * Win32 TLS slot because several workers run at once. */
+/* Blocking primitives return to generated cancellation checks. Never exit
+ * the OS thread here: stack locals and thunk captures still need releasing. */
 extern fs_dword TlsAlloc(void);
 extern fs_bool TlsSetValue(fs_dword slot, fs_ptr value);
 extern fs_ptr TlsGetValue(fs_dword slot);
-extern void ExitThread(fs_dword code);
 static fs_dword fs_task_tls = 0xFFFFFFFFu;
 
 static FsTaskRec *fs_cur_task(void) {
@@ -1708,32 +1707,14 @@ static int fs_task_token_cancelled(FsTaskRec *t) {
     return *(volatile fs_i64 *)(fs_size_t)t->tok != 0;
 }
 
-static void fs_task_abort(FsTaskRec *t) {
-    t->cancelled = 1;
-    t->done = 1;
-    if (fs_task_tls != 0xFFFFFFFFu) {
-        TlsSetValue(fs_task_tls, (fs_ptr)0);
-    }
-    if (t->detached) {
-        if (t->thread != 0) {
-            CloseHandle(t->thread);
-        }
-        if (t->ctx != 0) {
-            wang_rt_free(t->ctx);
-        }
-        wang_rt_free(t);
-    }
-    ExitThread(0);
-}
-
-/* True when the running task must stop right now. */
+/* The trampoline marks completion only after generated cleanup. */
 static int fs_task_should_stop(void) {
     FsTaskRec *t = fs_cur_task();
     if (t == 0) {
         return 0;
     }
     if (t->cancelled || fs_task_token_cancelled(t)) {
-        fs_task_abort(t);
+        t->cancelled = 1;
         return 1;
     }
     return 0;
@@ -1874,7 +1855,7 @@ fs_i64 wang_token_check(fs_i64 h) {
     if (*(volatile fs_i64 *)(fs_size_t)h != 0) {
         FsTaskRec *t = fs_cur_task();
         if (t != 0) {
-            fs_task_abort(t);
+            t->cancelled = 1;
         }
         return 1;
     }
@@ -1914,7 +1895,7 @@ fs_i64 wang_now_ms(void) {
 
 /* Test-harness state, mirroring the hosted runtime below. Inside a test the
  * failure is recorded and control returns to the wrapper (the native model has
- * no exceptions to unwind); outside a test the historical abort stands. */
+ * no exceptions to unwind); standalone programs exit with status 1. */
 static volatile int wang_test_active = 0;
 static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
@@ -1932,9 +1913,9 @@ void wang_fail(const char *ptr, fs_size_t len) {
         wang_test_failed = 1;
         return;
     }
-    fs_write("wang: ", 6);
-    fs_write(ptr, len);
-    fs_write("\n", 1);
+    fs_write_to(FS_STD_ERROR, "wang: ", 6);
+    fs_write_to(FS_STD_ERROR, ptr, len);
+    fs_write_to(FS_STD_ERROR, "\n", 1);
     ExitProcess(1);
 }
 
@@ -2084,61 +2065,24 @@ static WangStr *wang_str_alloc(size_t len) {
     return wang_str_alloc_cap(len, len);
 }
 
+/* The hosted backend owns the same two-block string layout as freestanding,
+ * but must release both allocations with its own allocator. */
+void wang_rt_free_str(void *ptr) {
+    WangStr *s = (WangStr *)ptr;
+    if (s == NULL) return;
+    if (s->data != NULL) {
+        rt_record_free(s->cap + 1);
+        free(s->data);
+    }
+    rt_record_free(sizeof(WangStr));
+    free(s);
+}
+
 WangStr *wang_str_new(const char *ptr, size_t len) {
     WangStr *s = wang_str_alloc(len);
     if (len != 0 && ptr != NULL) {
         memcpy(s->data, ptr, len);
     }
-    return s;
-}
-
-/* Read a NUL-terminated UTF-16LE wide string into a Wang string (ptr.read_wide).
- * Mirrors the interpreter's from_utf16_lossy: valid surrogate pairs compose to
- * their code point; lone/invalid surrogates become U+FFFD. */
-WangStr *wang_ptr_read_wide(const void *p) {
-    const uint16_t *w = (const uint16_t *)p;
-    size_t units = 0, i, k;
-    if (p == NULL) {
-        return wang_str_alloc(0);
-    }
-    while (w[units] != 0) {
-        units++;
-    }
-    WangStr *s = wang_str_alloc_cap(units * 4u, units * 4u);
-    k = 0;
-    for (i = 0; i < units; i++) {
-        uint16_t u = w[i];
-        uint32_t cp;
-        if (u >= 0xD800 && u <= 0xDBFF) {
-            if (i + 1 < units && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
-                cp = 0x10000 + (((uint32_t)(u - 0xD800)) << 10) + (w[i + 1] - 0xDC00);
-                i++;
-            } else {
-                cp = 0xFFFD;
-            }
-        } else if (u >= 0xDC00 && u <= 0xDFFF) {
-            cp = 0xFFFD;
-        } else {
-            cp = u;
-        }
-        if (cp <= 0x7Fu) {
-            s->data[k++] = (char)cp;
-        } else if (cp <= 0x7FFu) {
-            s->data[k++] = (char)(0xC0 | (cp >> 6));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        } else if (cp <= 0xFFFFu) {
-            s->data[k++] = (char)(0xE0 | (cp >> 12));
-            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        } else {
-            s->data[k++] = (char)(0xF0 | (cp >> 18));
-            s->data[k++] = (char)(0x80 | ((cp >> 12) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | ((cp >> 6) & 0x3Fu));
-            s->data[k++] = (char)(0x80 | (cp & 0x3Fu));
-        }
-    }
-    s->len = k;
-    s->data[k] = '\0';
     return s;
 }
 
@@ -2289,19 +2233,13 @@ void wang_println_int(int64_t value) {
 void wang_print_float(double value) {
     WangStr *s = wang_str_from_float(value);
     wang_print_str(s);
-    rt_record_free(s->len + 1);
-    free(s->data);
-    rt_record_free(sizeof(WangStr));
-    free(s);
+    wang_rt_free_str(s);
 }
 
 void wang_println_float(double value) {
     WangStr *s = wang_str_from_float(value);
     wang_println_str(s);
-    rt_record_free(s->len + 1);
-    free(s->data);
-    rt_record_free(sizeof(WangStr));
-    free(s);
+    wang_rt_free_str(s);
 }
 
 void wang_print_bool(int64_t value) {
@@ -2332,7 +2270,7 @@ static char wang_test_msg[1024];
 /* Assertion / panic failure entry from compiled Wang code. Inside a test
  * binary the diagnostic and failure flag are recorded; execution returns
  * normally to the harness wrapper (the native model has no exceptions to
- * unwind). Outside a test binary this preserves the historical abort.
+ * unwind). Standalone programs exit with status 1.
  */
 void wang_fail(const char *ptr, size_t len) {
     if (wang_test_active) {
@@ -2353,7 +2291,7 @@ void wang_fail(const char *ptr, size_t len) {
     }
     fputc('\n', stderr);
     fflush(stderr);
-    abort();
+    exit(1);
 }
 
 /* Per-case wrapper called from the test harness main. Returns 0 when the
@@ -2914,12 +2852,9 @@ int64_t wang_token_check(int64_t handle) {
 static void wang_task_run(WTask *task) {
     wang_current_task = task;
     wang_cancel_pending = 0;
-    if (task->token != NULL && task->token->flag) {
-        task->cancelled = 1;
-    } else {
-        task->entry(task->ctx);
-        if (wang_cancel_pending) task->cancelled = 1;
-    }
+    /* Even a pre-cancelled task must enter the thunk to drop captures. */
+    task->entry(task->ctx);
+    if (wang_cancel_pending) task->cancelled = 1;
     wang_current_task = NULL;
     wang_cancel_pending = 0;
     w_mutex_lock(&task->mu);

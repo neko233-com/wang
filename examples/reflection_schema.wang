@@ -1,0 +1,46 @@
+@entity("users", value = "Users")
+@entity("ignored")
+class Account {
+    @column("用户名", "u_name")
+    name: string;
+    active: bool;
+
+    @route("GET", "/account")
+    fn describe() -> string {
+        return self.name;
+    }
+}
+
+@scope("app")
+var trace: string = "";
+
+fn mark(value: string) -> string {
+    trace = trace + value;
+    return value;
+}
+
+fn main() {
+    let target = "type:Account";
+    let field = "name";
+    let key = "+001";
+    let tag = "column";
+    Io.Println(Reflect.Kind(target));
+    Io.Println(Reflect.Kind("global:trace"));
+    Io.Println(Reflect.Kind("fn:Account.describe"));
+    Io.Println(Reflect.Get("fn:Account.describe", "route", key));
+    Io.Println(Reflect.Get("Account", "entity", "value"));
+    Io.Println(Reflect.Get(target, "entity", "00"));
+    Io.Println(Reflect.Annotations(target));
+    Io.Println(Reflect.Has(target, "entity"));
+    Io.Println(Reflect.Has(target, "missing"));
+    var names = Reflect.Fields(target);
+    names[0] = "mutated";
+    Io.Println(Reflect.Fields(target));
+    Io.Println(Reflect.FieldType(target, field));
+    Io.Println("tags={Reflect.FieldAnnotations(target, field)}");
+    Io.Println(Reflect.FieldGet(target, field, tag, key));
+    Io.Println(Reflect.FieldGet(target, field, tag, "value"));
+    Io.Println(Reflect.FieldGet(target, field, tag, "++1") == "");
+    Io.Println(Reflect.FieldGet("Missing", mark("a"), mark("b"), mark("c")) == "");
+    Io.Println(trace);
+}

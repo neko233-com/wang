@@ -1,0 +1,74 @@
+fn hash_boundaries() {
+    let sizes = [0, 1, 55, 56, 63, 64, 119, 120, 127, 128];
+    var i: int32 = 0;
+    var value = "";
+    while (i < sizes.Len()) {
+        while (value.Len() < sizes[i]) { value += "w"; }
+        Io.Println(Crypto.Sha1(value) + ":" + Crypto.Sha256(value));
+        AssertEq(Crypto.Sha256Hex(Crypto.HexEncode(value)), Crypto.Sha256(value));
+        AssertEq(Crypto.Sha1Hex(Crypto.HexEncode(value)), Crypto.Sha1(value));
+        i += 1;
+    }
+    Io.Println(Crypto.Sha256Hex("00ff80"));
+    Io.Println(Crypto.Sha1Hex("00ff80"));
+    AssertEq(Crypto.Base64Decode("8J+Zgg=="), "🙂");
+    AssertEq(Crypto.Base64Decode("/w=="), "�");
+    AssertEq(Crypto.HexDecode(" f09f9880e282 "), "😀�");
+    AssertEq(Crypto.Base64Encode(""), "");
+    AssertEq(Crypto.Base64Decode(""), "");
+    AssertEq(Crypto.Base64Decode(Crypto.Base64Encode("a\0b")), "a\0b");
+}
+
+fn queues() {
+    let q: Queue<int> = Queue.New();
+    var i: int64 = 0;
+    while (i < 4) { q.Push(i); i += 1; }
+    AssertEq(q.Dequeue(), 0);
+    AssertEq(q.Pop(), 1);
+    let copy = q;
+    while (i < 12) { copy.Enqueue(i); i += 1; }
+    AssertEq(q.Len(), 10);
+    i = 2;
+    while (q.Len() > 0) {
+        AssertEq(q.Peek(), i);
+        AssertEq(q.Pop(), i);
+        i += 1;
+    }
+    let nested: Queue<[string]> = Queue.New();
+    nested.Enqueue(["first"]);
+    nested.Clear();
+    nested.Push(["next"]);
+    AssertEq(nested.Pop()[0], "next");
+}
+
+fn ordered() {
+    let o = Json.Order.New();
+    let inner = Json.Order.Parse(r#"{"z":1,"a":true,"z":2}"#);
+    Json.Order.Set(o, "a.b", inner);
+    Json.Order.Set(o, "a", false);
+    Json.Order.Set(inner, "text", "猫");
+    let value = Json.Order.Get(o, "a.b");
+    AssertEq(Json.Order.AsI64(Json.Order.Get(value, "z")), 2);
+    Assert(Json.Order.AsBool(Json.Order.Get(value, "a")));
+    AssertEq(Json.Order.AsString(Json.Order.Get(value, "text")), "猫");
+    AssertEq(Json.Order.Keys(value).Join(","), "z,a,text");
+    Json.Order.Set(o, "f", 1.25);
+    AssertEq(Json.Order.AsF64(Json.Order.Get(o, "f")), 1.25);
+    Io.Println(Json.Order.Stringify(o));
+}
+
+fn main() {
+    hash_boundaries();
+    queues();
+    ordered();
+    AssertEq(Math.Round(-2.5), -3.0);
+    AssertEq(Math.Pow(3, 2), 9.0);
+    AssertEq(Math.Min(2, 3), 2.0);
+    AssertEq(Math.Max(2, 3), 3.0);
+    AssertEq(Math.Cos(0), 1.0);
+    AssertEq(Math.Sin(0), 0.0);
+    AssertEq(Math.Atan2(0, 1), 0.0);
+    AssertEq(Math.Log(Math.Exp(0)), 0.0);
+    Assert(Math.Abs(Math.Tan(Math.Pi() / 4.0) - 1.0) < 0.000001);
+    Io.Println("domains ok");
+}

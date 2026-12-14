@@ -1,0 +1,16 @@
+@test
+fn mock_overwrite_keeps_false_and_zero() {
+    Assert(!Mock.Has("shared"));
+    Mock.Set("shared", 0);
+    AssertEq(Mock.GetI64("shared"), 0);
+    Mock.Set("shared", false);
+    Assert(Mock.Has("shared"));
+    Assert(!Mock.GetBool("shared"));
+}
+
+@test
+fn mock_registry_is_separate_between_tests() {
+    Assert(!Mock.Has("shared"));
+    Mock.Set("shared", "local");
+    AssertEq(Mock.Get("shared"), "local");
+}

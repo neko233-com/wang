@@ -1,0 +1,5 @@
+import local;
+
+pub fn read() -> int64 {
+    return local.value();
+}

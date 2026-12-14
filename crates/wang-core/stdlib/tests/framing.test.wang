@@ -1,0 +1,144 @@
+import framing;
+
+fn drain(reader: framing.Decoder, chunk: bytes, seen: List<string>) {
+    var pos: int32 = 0;
+    while (pos < chunk.Len()) {
+        let part = reader.next(chunk, pos);
+        Assert(part.ok);
+        Assert(part.next > pos && part.next <= chunk.Len());
+        if (part.ready) {
+            seen.Push(Crypto.HexEncode(part.payload));
+        } else {
+            AssertEq(part.next, chunk.Len());
+            AssertEq(part.payload.Len(), 0);
+        }
+        pos = part.next;
+    }
+}
+
+fn every_cut(format: string, hex: string) {
+    let data = Crypto.HexDecodeBytes(hex);
+    var i: int32 = 0;
+    while (i <= data.Len()) {
+        let reader = framing.decoder(format, 3);
+        let seen: List<string> = List.New();
+        drain(reader, data.Slice(0, i), seen);
+        let empty = reader.next(Bytes.New(0), 0);
+        Assert(empty.ok && !empty.ready);
+        drain(reader, data.Slice(i, data.Len()), seen);
+        AssertEq(seen.Join("|"), "00ff||616263");
+        AssertEq(reader.finish(), "");
+        AssertEq(reader.finish(), "");
+        AssertEq(reader.next(b"x", 0).code, "finished");
+        i += 1;
+    }
+}
+
+@test
+fn framing_all_header_and_payload_splits() {
+    every_cut("le", "0200000000ff0000000003000000616263");
+    every_cut("be", "0000000200ff0000000000000003616263");
+    every_cut("varint", "0200ff0003616263");
+}
+
+@test
+fn framing_known_bytes_and_storage() {
+    let raw = Crypto.HexDecodeBytes("00ff");
+    let le = framing.frame_le(raw);
+    AssertEq(Crypto.HexEncode(le), "0200000000ff");
+    AssertEq(Crypto.HexEncode(framing.frame_be(raw)), "0000000200ff");
+    AssertEq(Crypto.HexEncode(framing.frame_varint(raw)), "0200ff");
+    raw[1] = 4;
+    AssertEq(le[5], 255);
+    let d = framing.decoder("le", 2);
+    let first = d.next(le, 0);
+    Assert(first.ready);
+    first.payload[0] = 1;
+    AssertEq(le[4], 0);
+    let chunk = le.Slice(0, 5);
+    Assert(!d.next(chunk, 0).ready);
+    chunk[4] = 1;
+    let last = Crypto.HexDecodeBytes("ff00000000");
+    let complete = d.next(last, 0);
+    Assert(complete.ready);
+    AssertEq(complete.next, 1);
+    last[0] = 0;
+    let empty = d.next(last, complete.next);
+    Assert(empty.ready);
+    AssertEq(empty.payload.Len(), 0);
+    AssertEq(empty.next, last.Len());
+    AssertEq(Crypto.HexEncode(complete.payload), "00ff");
+    AssertEq(Crypto.HexEncode(first.payload), "01ff");
+    AssertEq(d.finish(), "");
+}
+
+@test
+fn framing_multibyte_header_one_byte_chunks() {
+    let data = Bytes.New(128);
+    data[0] = 42;
+    data[127] = 255;
+    let packet = framing.frame_varint(data);
+    AssertEq(packet.Len(), 130);
+    AssertEq(packet[0], 128);
+    AssertEq(packet[1], 1);
+    let d = framing.decoder("varint", 128);
+    var i: int32 = 0;
+    while (i < packet.Len()) {
+        let result = d.next(packet.Slice(i, i + 1), 0);
+        Assert(result.ok);
+        AssertEq(result.next, 1);
+        AssertEq(result.ready, i == 129);
+        if (result.ready) { AssertEq(result.payload, data); }
+        i += 1;
+    }
+    AssertEq(d.finish(), "");
+    let tiny = d.next(packet, 0);
+    Assert(!tiny.ok);
+    AssertEq(tiny.next, 0);
+}
+
+fn fails(format: string, hex: string, consumed: int32, code: string) {
+    let d = framing.decoder(format, 1024);
+    let bad = d.next(Crypto.HexDecodeBytes(hex), 0);
+    Assert(!bad.ok && !bad.ready);
+    AssertEq(bad.code, code);
+    AssertEq(bad.payload.Len(), 0);
+    AssertEq(bad.next, consumed);
+    let retry = d.next(b"ok", 0);
+    AssertEq(retry.code, code);
+    AssertEq(retry.next, 0);
+    AssertEq(d.finish(), code);
+}
+
+@test
+fn framing_rejects_before_allocation() {
+    fails("varint", "800001", 2, "non_canonical");
+    fails("varint", "ffffffffffffffffff02", 10, "overflow");
+    fails("varint", "ffffffffffffffffff01", 10, "too_large");
+    fails("varint", "8108", 2, "too_large");
+    fails("le", "0104000001", 4, "too_large");
+    fails("be", "ffffffff", 4, "too_large");
+    let d = framing.decoder("le", 0);
+    Assert(d.next(Bytes.New(4), 0).ready);
+    AssertEq(d.next(framing.frame_le(b"x"), 0).code, "too_large");
+}
+
+@test
+fn framing_finish_distinguishes_incomplete_states() {
+    let prefix = framing.decoder("varint", 10);
+    Assert(prefix.next(Crypto.HexDecodeBytes("80"), 0).ok);
+    AssertEq(prefix.finish(), "truncated_header");
+    AssertEq(prefix.next(b"x", 0).code, "truncated_header");
+    let fixed = framing.decoder("be", 5);
+    Assert(fixed.next(Bytes.New(3), 0).ok);
+    AssertEq(fixed.finish(), "truncated_header");
+    let body = framing.decoder("le", 10);
+    Assert(body.next(Crypto.HexDecodeBytes("020000000a"), 0).ok);
+    AssertEq(body.finish(), "truncated_payload");
+    AssertEq(body.finish(), "truncated_payload");
+    let no_body = framing.decoder("varint", 10);
+    Assert(!no_body.next(Crypto.HexDecodeBytes("01"), 0).ready);
+    AssertEq(no_body.finish(), "truncated_payload");
+    AssertEq(framing.decoder("le", 10).next(b"x", -1).code, "invalid_offset");
+    AssertEq(framing.decoder("le", 10).next(b"x", 2).code, "invalid_offset");
+}

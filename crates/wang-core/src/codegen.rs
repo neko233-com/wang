@@ -2,12 +2,22 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ast::{AnnoArg, Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, UnOp};
+use std::collections::BTreeMap;
+use crate::ast::{AssignOp, BinOp, Block, Expr, ExprKind, MatchPattern, Stmt, StrSeg, UnOp};
 use crate::checker::{CheckedProject, Res};
 use crate::driver::Build;
 use crate::types::Type;
 
 const RUNTIME: &str = include_str!("wang2cpp_runtime.hpp");
+const PATH_RUNTIME: &str = include_str!("wang2cpp_path.hpp");
+const FS_RUNTIME: &str = include_str!("wang2cpp_fs.hpp");
+const OS_RUNTIME: &str = include_str!("wang2cpp_os.hpp");
+
+// Use the same dispatch table for call emission and runtime inclusion.
+const SYS_BRIDGES: [(&str, &str, &str); 2] = [
+    ("Sys.Fs", "w_fs_builtin", FS_RUNTIME),
+    ("Sys.Os", "w_os_builtin", OS_RUNTIME),
+];
 
 /// Packaging profile for a native build.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -59,7 +69,7 @@ pub fn build_native_mode_with_plugins(
     mode: BuildMode,
     plugins: bool,
 ) -> Result<(), String> {
-    let cpp = generate_with_plugins(&build.program, plugins)?;
+    let cpp = generate_unit(&build.program, plugins, emit_cpp)?;
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
@@ -82,12 +92,12 @@ pub fn build_native_mode_with_plugins(
         })?;
         let bat_path = dir.join(format!("{}.build.bat", stem));
         let bat = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /std:c++17 /EHsc /O2 /DNDEBUG /D{} /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}.obj\" /link /OPT:REF /OPT:ICF\r\n",
+            "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /bigobj /std:c++17 /EHsc /O2 /DNDEBUG /D{} /utf-8 \"{}\" /Fe:\"{}\" /Fo:\"{}\" /link /OPT:REF /OPT:ICF\r\n",
             plain_path(&vcvars),
             mode.define(),
             plain_path(&cpp_path),
             plain_path(&exe_path),
-            stem
+            plain_path(&dir.join(format!("{stem}.obj")))
         );
         std::fs::write(&bat_path, bat)
             .map_err(|e| format!("cannot write {}: {}", bat_path.display(), e))?;
@@ -180,8 +190,18 @@ fn copy_host_runtime(dir: &Path) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn plain_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
+    let text = path.to_string_lossy().replace('/', r"\");
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+#[test]
+fn msvc_paths_normalize_separators_and_preserve_unc() {
+    assert_eq!(plain_path(Path::new("build/app")), r"build\app");
+    assert_eq!(plain_path(Path::new(r"\\?\UNC\host\share")), r"\\host\share");
+    assert_eq!(plain_path(Path::new(r"\\?\C:\space here")), r"C:\space here");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +294,15 @@ fn local(name: &str) -> String {
     format!("v_{}", sanitize(name))
 }
 
+fn cpp_integer(value: i64) -> String {
+    // The positive token in -9223372036854775808 does not fit signed C++17.
+    if value == i64::MIN {
+        "WValue::integer(INT64_MIN)".to_string()
+    } else {
+        format!("WValue::integer({value})")
+    }
+}
+
 fn global_name(key: &str) -> String {
     format!("g_{}", sanitize(key))
 }
@@ -293,8 +322,8 @@ fn cpp_zero_value(ty: &Type) -> &'static str {
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => "WValue::integer(0)",
         Type::Float(_) | Type::LitFloat(_) => "WValue::floating(0.0)",
         Type::Str => "WValue::str(\"\")",
-        Type::Json
-        | Type::Array(_)
+        Type::Json => "w_json_root(WValue::nil())",
+        Type::Array(_)
         | Type::List(_)
         | Type::Map(_, _)
         | Type::Set(_)
@@ -316,7 +345,7 @@ fn cpp_string(value: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
+            '\0' => out.push_str("\\000"),
             c => out.push(c),
         }
     }
@@ -324,7 +353,21 @@ fn cpp_string(value: &str) -> String {
     out
 }
 
+fn cpp_view(text: &str) -> String {
+    format!("std::string_view({}, {})", cpp_string(text), text.len())
+}
+
+fn cpp_text(text: &str) -> String {
+    if text.contains('\0') {
+        format!("WValue::str(std::string({}, {}))", cpp_string(text), text.len())
+    } else {
+        format!("WValue::str({})", cpp_string(text))
+    }
+}
+
 struct Gen<'a> {
+    host_export: bool,
+    metadata_rows: BTreeMap<String, BTreeMap<Vec<String>, crate::reflection::Answer>>,
     program: &'a CheckedProject,
     out: String,
     plugins: bool,
@@ -335,7 +378,13 @@ pub fn generate(program: &CheckedProject) -> Result<String, String> {
 }
 
 pub fn generate_with_plugins(program: &CheckedProject, plugins: bool) -> Result<String, String> {
+    generate_unit(program, plugins, true)
+}
+
+fn generate_unit(program: &CheckedProject, plugins: bool, host_export: bool) -> Result<String, String> {
     let mut gen = Gen {
+        host_export,
+        metadata_rows: BTreeMap::new(),
         program,
         out: String::new(),
         plugins,
@@ -347,6 +396,28 @@ pub fn generate_with_plugins(program: &CheckedProject, plugins: bool) -> Result<
 impl<'a> Gen<'a> {
     fn emit(&mut self) -> Result<(), String> {
         self.out.push_str(RUNTIME);
+        // Changing cwd needs the same fixed sandbox root as file operations,
+        // but must not pull file readers/writers into an OS-only program.
+        let set_cwd = self.program.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name == "Sys.OsSetCwd")
+        });
+        if set_cwd || self.program.resolutions.iter().any(|res| {
+            matches!(res, Res::Builtin { name } if name.starts_with("Sys.Fs"))
+        }) {
+            self.out.push('\n');
+            self.out.push_str(PATH_RUNTIME);
+        }
+        if set_cwd {
+            self.out.push_str("\n#define WANG_CPP_OS_SET_CWD 1\n");
+        }
+        for (prefix, _, bridge) in SYS_BRIDGES {
+            if self.program.resolutions.iter().any(|res| {
+                matches!(res, Res::Builtin { name } if name.starts_with(prefix))
+            }) {
+                self.out.push('\n');
+                self.out.push_str(bridge);
+            }
+        }
         self.out.push_str("\nusing namespace wang;\n\n");
         self.metadata()?;
 
@@ -395,56 +466,13 @@ impl<'a> Gen<'a> {
         for f in fns {
             self.function(f)?;
         }
+        self.metadata_queries()?;
         self.main_wrapper()?;
         Ok(())
     }
 
     fn metadata(&mut self) -> Result<(), String> {
         self.out.push_str("namespace wang {\n");
-        self.out
-            .push_str("std::string w_meta_kind(const std::string& t) {\n");
-        for ty in &self.program.reflection.types {
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return \"type\";",
-                cpp_string(&ty.name)
-            );
-        }
-        for f in &self.program.reflection.functions {
-            let kind = if f.kind == "method" { "method" } else { "fn" };
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return \"{}\";",
-                cpp_string(&f.name),
-                kind
-            );
-        }
-        for g in &self.program.reflection.globals {
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return \"global\";",
-                cpp_string(&g.name)
-            );
-        }
-        self.out.push_str("    return \"\";\n}\n\n");
-
-        self.out
-            .push_str("WValue w_meta_fields(const std::string& t) {\n");
-        for ty in &self.program.reflection.types {
-            let fields: Vec<String> = ty
-                .fields
-                .iter()
-                .map(|f| format!("WValue::str({})", cpp_string(&f.name)))
-                .collect();
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return w_array({{{}}});",
-                cpp_string(&ty.name),
-                fields.join(", ")
-            );
-        }
-        self.out.push_str("    return w_array({});\n}\n\n");
-
         // reflect.new: zero-initialised instance per class. Field defaults are
         // resolved here so the runtime needs no type table of its own.
         self.out
@@ -466,143 +494,13 @@ impl<'a> Gen<'a> {
             }
             self.out.push_str("        return o; }\n");
         }
-        self.out.push_str("    return WValue::nil();\n}\n\n");
-
-        self.out
-            .push_str("WValue w_meta_annotations(const std::string& t) {\n");
-        for ty in &self.program.reflection.types {
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return w_array({{{}}});",
-                cpp_string(&ty.name),
-                anno_array(&ty.annotations)
-            );
-        }
-        for f in &self.program.reflection.functions {
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return w_array({{{}}});",
-                cpp_string(&f.name),
-                anno_array(&f.annotations)
-            );
-        }
-        for g in &self.program.reflection.globals {
-            let _ = writeln!(
-                self.out,
-                "    if (t == {}) return w_array({{{}}});",
-                cpp_string(&g.name),
-                anno_array(&g.annotations)
-            );
-        }
-        self.out.push_str("    return w_array({});\n}\n\n");
-
-        self.out
-            .push_str("bool w_meta_has(const std::string& t, const std::string& a) {\n");
-        for (target, annotations) in self.all_annotations() {
-            for anno in annotations {
-                let _ = writeln!(
-                    self.out,
-                    "    if (t == {} && a == {}) return true;",
-                    cpp_string(&target),
-                    cpp_string(&anno.name)
-                );
-            }
-        }
-        self.out.push_str("    return false;\n}\n\n");
-
-        self.out.push_str(
-            "std::string w_meta_get(const std::string& t, const std::string& a, const std::string& k) {\n",
-        );
-        for (target, annotations) in self.all_annotations() {
-            for anno in annotations {
-                let _ = writeln!(
-                    self.out,
-                    "    if (t == {} && a == {}) {{",
-                    cpp_string(&target),
-                    cpp_string(&anno.name)
-                );
-                for (key, value) in anno_values(&anno) {
-                    let _ = writeln!(
-                        self.out,
-                        "        if (k == {}) return {};",
-                        cpp_string(&key),
-                        cpp_string(&value)
-                    );
-                }
-                self.out.push_str("    }\n");
-            }
-        }
-        self.out.push_str("    return \"\";\n}\n\n");
-
-        self.out.push_str(
-            "std::string w_meta_field_type(const std::string& t, const std::string& f) {\n",
-        );
-        for ty in &self.program.reflection.types {
-            for field in &ty.fields {
-                let _ = writeln!(
-                    self.out,
-                    "    if (t == {} && f == {}) return {};",
-                    cpp_string(&ty.name),
-                    cpp_string(&field.name),
-                    cpp_string(&field.ty.to_string())
-                );
-            }
-        }
-        self.out.push_str("    return \"\";\n}\n\n");
-
-        self.out.push_str(
-            "WValue w_meta_field_annotations(const std::string& t, const std::string& f) {\n",
-        );
-        for ty in &self.program.reflection.types {
-            for field in &ty.fields {
-                let _ = writeln!(
-                    self.out,
-                    "    if (t == {} && f == {}) return w_array({{{}}});",
-                    cpp_string(&ty.name),
-                    cpp_string(&field.name),
-                    anno_array(&field.annotations)
-                );
-            }
-        }
-        self.out.push_str("    return w_array({});\n}\n\n");
-
-        self.out.push_str(
-            "std::string w_meta_field_get(const std::string& t, const std::string& f, const std::string& a, const std::string& k) {\n",
-        );
-        for ty in &self.program.reflection.types {
-            for field in &ty.fields {
-                for anno in &field.annotations {
-                    let _ = writeln!(
-                        self.out,
-                        "    if (t == {} && f == {} && a == {}) {{",
-                        cpp_string(&ty.name),
-                        cpp_string(&field.name),
-                        cpp_string(&anno.name)
-                    );
-                    for (key, value) in anno_values(anno) {
-                        let _ = writeln!(
-                            self.out,
-                            "        if (k == {}) return {};",
-                            cpp_string(&key),
-                            cpp_string(&value)
-                        );
-                    }
-                    self.out.push_str("    }\n");
-                }
-            }
-        }
-        self.out.push_str("    return \"\";\n}\n\n");
+        self.out.push_str("    throw std::runtime_error(\"unknown type `\" + t + \"`\");\n}\n\n");
 
         self.out.push_str("void w_register_interfaces() {\n");
-        for (key, interface) in &self.program.interfaces {
-            let classes = self
-                .program
-                .structs
-                .values()
-                .filter(|def| def.implements.iter().any(|i| i == key))
-                .map(|def| cpp_string(&def.name))
-                .collect::<Vec<_>>()
-                .join(", ");
+        let mut interfaces: Vec<_> = self.program.interfaces.values().collect();
+        interfaces.sort_by(|a, b| a.key.cmp(&b.key));
+        for interface in interfaces {
+            let classes = self.interface_classes(&interface.key);
             let _ = writeln!(
                 self.out,
                 "    w_iface_table()[{}] = {{{}}};",
@@ -614,7 +512,7 @@ impl<'a> Gen<'a> {
 
         self.out.push_str("void w_register_readonly_fields() {\n");
         let mut classes: Vec<_> = self.program.structs.values().collect();
-        classes.sort_by(|a, b| a.name.cmp(&b.name));
+        classes.sort_by(|a, b| a.key.cmp(&b.key));
         for class in classes {
             for field in &class.readonly_fields {
                 let _ = writeln!(
@@ -630,18 +528,59 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    fn all_annotations(&self) -> Vec<(String, Vec<crate::ast::Annotation>)> {
-        let mut out = Vec::new();
-        for ty in &self.program.reflection.types {
-            out.push((ty.name.clone(), ty.annotations.clone()));
+    /// Emit the established host API even when no Wang expression references
+    /// it. A standalone build uses only rows selected by actual Wang calls.
+    fn metadata_queries(&mut self) -> Result<(), String> {
+        use crate::reflection::{self, Answer};
+        self.out.push_str("\nnamespace wang {\n");
+        for (op, symbol, ret, params) in [
+            ("Kind", "kind", "std::string", "t"),
+            ("Fields", "fields", "WValue", "t"),
+            ("Annotations", "annotations", "WValue", "t"),
+            ("Has", "has", "bool", "ta"),
+            ("Get", "get", "std::string", "tak"),
+            ("FieldType", "field_type", "std::string", "tf"),
+            ("FieldAnnotations", "field_annotations", "WValue", "tf"),
+            ("FieldGet", "field_get", "std::string", "tfak"),
+        ] {
+            let builtin = format!("Reflect.{op}");
+            let mut rows = self.metadata_rows.remove(&builtin).unwrap_or_default();
+            if self.host_export {
+                reflection::export(self.program, &builtin)
+                    .ok_or_else(|| format!("unknown reflection operation {builtin}"))?
+                    .merge_into(&mut rows);
+            }
+            let args = params.chars().map(|c| format!("const std::string& {c}"))
+                .collect::<Vec<_>>().join(", ");
+            let _ = writeln!(self.out, "{ret} w_meta_{symbol}({args}) {{");
+            if rows.is_empty() {
+                self.out.push_str("    const WMetaRow* hit = nullptr;\n");
+            } else {
+                self.out.push_str("    static constexpr WMetaRow rows[] = {\n");
+                for (selectors, answer) in rows {
+                    let keys = selectors.iter().map(|s| cpp_view(s)).collect::<Vec<_>>().join(", ");
+                    let payload = match answer {
+                        Answer::Text(value) => value,
+                        Answer::Flag(_) => String::new(),
+                        Answer::Names(names) => names.join("\0"),
+                    };
+                    let _ = writeln!(self.out, "        {{WMetaKey{{{keys}}}, {}}},", cpp_view(&payload));
+                }
+                let key = params.chars().map(|c| {
+                    if c == 'k' { "w_meta_index(k)".to_owned() } else { c.to_string() }
+                }).collect::<Vec<_>>().join(", ");
+                self.out.push_str("    };\n");
+                let _ = writeln!(self.out, "    const auto* hit = w_meta_find(rows, WMetaKey{{{key}}});");
+            }
+            self.out.push_str(match ret {
+                "WValue" => "    return w_meta_names(hit);\n",
+                "bool" => "    return hit != nullptr;\n",
+                _ => "    return hit ? std::string(hit->payload) : std::string();\n",
+            });
+            self.out.push_str("}\n");
         }
-        for f in &self.program.reflection.functions {
-            out.push((f.name.clone(), f.annotations.clone()));
-        }
-        for g in &self.program.reflection.globals {
-            out.push((g.name.clone(), g.annotations.clone()));
-        }
-        out
+        self.out.push_str("} // namespace wang\n\n");
+        Ok(())
     }
 
     fn function(&mut self, f: &crate::checker::FnDef) -> Result<(), String> {
@@ -766,7 +705,14 @@ static int wang_plugin_bootstrap() {
 "#,
             );
         }
-        self.out.push_str("\nint main(int argc, char** argv) {\n");
+        if self.host_export {
+            // Game hosts remove the default entry at the literal main signature.
+            // Keep every conditional and declaration before that seam balanced.
+            self.out.push_str("\n#ifdef _MSC_VER\n#include <shellapi.h>\n#pragma comment(lib, \"shell32.lib\")\n#endif\n");
+            self.out.push_str("// WANG_HOST_ENTRY_V1\nint main(int argc, char** argv) {\n");
+        } else {
+            self.out.push_str("\n#ifdef _MSC_VER\nint wmain(int argc, wchar_t** argv) {\n#else\nint main(int argc, char** argv) {\n#endif\n");
+        }
         self.out.push_str("    w_register_interfaces();\n");
         self.out.push_str("    w_register_readonly_fields();\n");
         if self.plugins {
@@ -774,8 +720,22 @@ static int wang_plugin_bootstrap() {
                 .push_str("    int plugin = wang_plugin_bootstrap();\n");
             self.out.push_str("    if (plugin >= 0) return plugin;\n");
         }
-        self.out.push_str("    w_set_args(argc, argv);\n");
         self.out.push_str("    try {\n");
+        if self.host_export {
+            self.out.push_str(r#"#ifdef _MSC_VER
+        int wide_count = 0;
+        auto wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_count);
+        if (!wide_argv) throw std::runtime_error("cannot decode Windows command line");
+        auto release_args = [](wchar_t** p) { LocalFree(reinterpret_cast<HLOCAL>(p)); };
+        std::unique_ptr<wchar_t*, decltype(release_args)> wide_storage(wide_argv, release_args);
+        w_set_args(wide_count, wide_argv);
+#else
+        w_set_args(argc, argv);
+#endif
+"#);
+        } else {
+            self.out.push_str("        w_set_args(argc, argv);\n");
+        }
         self.out.push_str("        w_init_globals();\n");
         let _ = writeln!(
             self.out,
@@ -796,6 +756,15 @@ static int wang_plugin_bootstrap() {
         self.out.push_str("    }\n");
         self.out.push_str("}\n");
         Ok(())
+    }
+
+    fn interface_classes(&self, key: &str) -> String {
+        let mut names: Vec<_> = self.program.structs.values()
+            .filter(|def| def.implements.iter().any(|i| i == key))
+            .map(|def| cpp_string(&def.name))
+            .collect();
+        names.sort();
+        names.join(", ")
     }
 
     fn emit_interface_dispatch(&mut self) -> Result<(), String> {
@@ -860,75 +829,38 @@ static int wang_plugin_bootstrap() {
                 target, op, value, ..
             } => {
                 let rhs = self.expr(value)?;
+                // As in Vm::assign, finish the read and computation before
+                // resolving the write location. The target can have effects.
+                let rhs = if *op == AssignOp::Set {
+                    rhs
+                } else {
+                    let lhs = self.expr(target)?;
+                    format!("w_bin_ordered('{}', {{{lhs}, {rhs}}})", assign_char(*op))
+                };
+                if let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) {
+                    let slot = global_name(&format!("m{module}::{name}"));
+                    let _ = writeln!(self.out, "{pad}{slot} = {rhs};");
+                    return Ok(());
+                }
                 match &target.kind {
                     ExprKind::Ident(name) => {
-                        let slot = match self.program.resolutions.get(target.id as usize) {
-                            Some(Res::Global { module, name }) => {
-                                global_name(&format!("m{}::{}", module, name))
-                            }
-                            _ => local(name),
-                        };
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(self.out, "{}{} = {};", pad, slot, rhs);
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}{} = w_bin('{}', {}, {});",
-                                pad,
-                                slot,
-                                assign_char(*op),
-                                slot,
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(self.out, "{pad}{} = {rhs};", local(name));
                     }
                     ExprKind::Field { base, name } => {
                         let object = self.expr(base)?;
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_field_set_checked({}, {}, {});",
-                                pad,
-                                object,
-                                cpp_string(name),
-                                rhs
-                            );
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_field_set_checked({}, {}, w_bin('{}', w_field({}, {}), {}));",
-                                pad,
-                                object,
-                                cpp_string(name),
-                                assign_char(*op),
-                                object,
-                                cpp_string(name),
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(
+                            self.out,
+                            "{pad}{{ WValue wang_rhs = {rhs}; w_field_set_checked({object}, {}, wang_rhs); }}",
+                            cpp_string(name)
+                        );
                     }
                     ExprKind::Index { base, index } => {
                         let object = self.expr(base)?;
                         let at = self.expr(index)?;
-                        if *op == AssignOp::Set {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_index_set({}, {}, {});",
-                                pad, object, at, rhs
-                            );
-                        } else {
-                            let _ = writeln!(
-                                self.out,
-                                "{}w_index_set({}, {}, w_bin('{}', w_index({}, {}), {}));",
-                                pad,
-                                object,
-                                at,
-                                assign_char(*op),
-                                object,
-                                at,
-                                rhs
-                            );
-                        }
+                        let _ = writeln!(
+                            self.out,
+                            "{pad}{{ WValue wang_rhs = {rhs}; WValue wang_base = {object}; w_index_set(wang_base, {at}, wang_rhs); }}"
+                        );
                     }
                     _ => return Err("invalid assignment target".to_string()),
                 }
@@ -1108,6 +1040,11 @@ static int wang_plugin_bootstrap() {
                 ))
             }
             Res::Builtin { name } => {
+                if !self.host_export {
+                    if let Some(query) = crate::reflection::project(self.program, &name, args) {
+                        query.merge_into(self.metadata_rows.entry(name.clone()).or_default());
+                    }
+                }
                 if name == "Task.Launch" || name == "Task.LaunchWith" {
                     let fn_pos = if name == "Task.LaunchWith" { 1 } else { 0 };
                     let fn_arg = args.get(fn_pos).ok_or_else(|| {
@@ -1195,16 +1132,32 @@ static int wang_plugin_bootstrap() {
                     }
                 }
                 let values = self.args(args)?;
-                Ok(format!(
-                    "w_builtin({}, {{{}}})",
+                let dispatch = SYS_BRIDGES.into_iter()
+                    .find_map(|(prefix, function, _)| name.starts_with(prefix).then_some(function))
+                    .unwrap_or("w_builtin");
+                let result = format!(
+                    "{dispatch}({}, {{{}}})",
                     cpp_string(&name),
                     values
-                ))
+                );
+                if self.program.types.get(call_id as usize) == Some(&Type::Json) {
+                    Ok(format!("w_json_root({result})"))
+                } else {
+                    Ok(result)
+                }
             }
             Res::Method { name } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
                     return Err("invalid method call".to_string());
                 };
+                if self.program.types.get(base.id as usize) == Some(&Type::Json) {
+                    let method = if name == "TypeName" { "Type" } else { name.as_str() };
+                    let receiver = self.expr(base)?;
+                    let values = self.args(args)?;
+                    let tail = if values.is_empty() { String::new() } else { format!(", {values}") };
+                    let call = format!("w_builtin(\"Json.{method}\", {{{receiver}{tail}}})");
+                    return Ok(if method == "Get" { format!("w_json_root({call})") } else { call });
+                }
                 if matches!(
                     name.as_str(),
                     "Where" | "Map" | "Any" | "All" | "Count" | "First"
@@ -1215,12 +1168,14 @@ static int wang_plugin_bootstrap() {
                 }
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
-                Ok(format!(
-                    "w_method({}, {}, {{{}}})",
-                    receiver,
-                    cpp_string(&name),
-                    values
-                ))
+                // C++ call arguments have unspecified order; the braced list
+                // orders the arguments, but the receiver must precede it.
+                let key = cpp_string(&name);
+                if args.is_empty() {
+                    Ok(format!("w_method({receiver}, {key}, {{}})"))
+                } else {
+                    Ok(format!("([&]() {{ WValue wang_recv = {receiver}; return w_method(wang_recv, {key}, {{{values}}}); }}())"))
+                }
             }
             Res::Extension { module, name } => {
                 let ExprKind::Field { base, .. } = &callee.kind else {
@@ -1259,10 +1214,8 @@ static int wang_plugin_bootstrap() {
                 let receiver = self.expr(base)?;
                 let values = self.args(args)?;
                 Ok(format!(
-                    "{}({}, {{{}}})",
-                    interface_helper(&interface, &method),
-                    receiver,
-                    values
+                    "([&]() {{ WValue wang_recv = {receiver}; return {}(wang_recv, {{{values}}}); }}())",
+                    interface_helper(&interface, &method)
                 ))
             }
             _ => Err(format!(
@@ -1290,18 +1243,45 @@ static int wang_plugin_bootstrap() {
             .unwrap_or_else(|| "<unknown>".to_string())
     }
 
+    fn pattern_test(&mut self, subject: &str, pattern: &MatchPattern) -> Result<String, String> {
+        Ok(match pattern {
+            MatchPattern::Any => "true".into(),
+            MatchPattern::Constant(e) => format!("w_equal({subject}, {})", self.expr(e)?),
+            MatchPattern::Sequence { items, rest } => {
+                // Each nested sequence has its own borrowed subject. Short-circuit
+                // the length check before accessing either end of the vector.
+                let cmp = if rest.is_some() { ">=" } else { "==" };
+                let mut code = format!(
+                    "([&](const WValue& wang_seq) -> bool {{ return wang_seq.kind == WValue::Kind::Array && wang_seq.arr->size() {cmp} {}",
+                    items.len()
+                );
+                for (i, part) in items.iter().enumerate() {
+                    if matches!(part, MatchPattern::Any) { continue; }
+                    let index = if rest.is_some_and(|split| i >= split) {
+                        format!("wang_seq.arr->size() - {}", items.len() - i)
+                    } else { i.to_string() };
+                    let item = format!("(*wang_seq.arr)[{index}]");
+                    write!(code, " && ({})", self.pattern_test(&item, part)?).unwrap();
+                }
+                write!(code, "; }})({subject})").unwrap();
+                code
+            }
+        })
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<String, String> {
         Ok(match &expr.kind {
-            ExprKind::Int(v) => format!("WValue::integer({})", v),
+            ExprKind::Int(v) => cpp_integer(*v),
             ExprKind::Float(v) => format!("WValue::floating({:?})", v),
             ExprKind::Bool(v) => format!("WValue::boolean({})", v),
-            ExprKind::BytesLit(_) => {
-                return Err("byte[] literal is not supported by the C++ backend".to_string())
+            ExprKind::BytesLit(bytes) => {
+                let hex: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
+                format!("WValue::bytes(w_hex_decode(\"{hex}\"))")
             }
             ExprKind::Str(segments) => {
                 if segments.len() == 1 {
                     if let StrSeg::Text(text) = &segments[0] {
-                        format!("WValue::str({})", cpp_string(text))
+                        cpp_text(text)
                     } else {
                         self.interpolation(segments)?
                     }
@@ -1321,8 +1301,24 @@ static int wang_plugin_bootstrap() {
                 ),
                 _ => local(name),
             },
-            ExprKind::EnumVariant { value, .. } => format!("WValue::int({})", value),
+            ExprKind::EnumVariant { value, .. } => cpp_integer(*value),
             ExprKind::Await(inner) => self.expr(inner)?,
+            ExprKind::Match { subject, arms } => {
+                let mut code = format!(
+                    "([&]() -> WValue {{ const WValue wang_subject = {}; ",
+                    self.expr(subject)?
+                );
+                for arm in arms {
+                    let test = self.pattern_test("wang_subject", &arm.pattern)?;
+                    write!(code, "if (({test})").unwrap();
+                    if let Some(guard) = &arm.guard {
+                        write!(code, " && w_truth({})", self.expr(guard)?).unwrap();
+                    }
+                    write!(code, ") return {}; ", self.expr(&arm.result)?).unwrap();
+                }
+                code.push_str("throw std::runtime_error(\"unmatched value in exhaustive match\"); }())");
+                code
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.expr(inner)?;
                 match op {
@@ -1340,7 +1336,7 @@ static int wang_plugin_bootstrap() {
                     BinOp::Or => {
                         format!("WValue::boolean(w_truth({}) || w_truth({}))", lhs, rhs)
                     }
-                    _ => format!("w_bin('{}', {}, {})", bin_char(*op), lhs, rhs),
+                    _ => format!("w_bin_ordered('{}', {{{lhs}, {rhs}}})", bin_char(*op)),
                 }
             }
             ExprKind::Range { .. } => {
@@ -1349,6 +1345,7 @@ static int wang_plugin_bootstrap() {
             ExprKind::Call { callee, args } => self.call(expr.id, callee, args)?,
             ExprKind::Field { base, name } => {
                 match self.program.resolutions.get(expr.id as usize) {
+                    Some(Res::EnumVariant { value, .. }) => cpp_integer(*value),
                     Some(Res::Global { module, name }) => {
                         global_name(&format!("m{}::{}", module, name))
                     }
@@ -1361,7 +1358,7 @@ static int wang_plugin_bootstrap() {
             ExprKind::Index { base, index } => {
                 let object = self.expr(base)?;
                 let at = self.expr(index)?;
-                format!("w_index({}, {})", object, at)
+                format!("([&]() {{ WValue wang_base = {object}; return w_index(wang_base, {at}); }}())")
             }
             ExprKind::Array(items) => {
                 let values = self.args(items)?;
@@ -1395,14 +1392,7 @@ static int wang_plugin_bootstrap() {
                         Some(crate::types::Type::Struct(key))
                             if self.program.interfaces.contains_key(&key) =>
                         {
-                            let classes = self
-                                .program
-                                .structs
-                                .values()
-                                .filter(|def| def.implements.iter().any(|i| i == &key))
-                                .map(|def| cpp_string(&def.name))
-                                .collect::<Vec<_>>()
-                                .join(", ");
+                            let classes = self.interface_classes(&key);
                             format!(
                                 "w_cast_interface({}, {}, {{{}}})",
                                 value,
@@ -1434,7 +1424,7 @@ static int wang_plugin_bootstrap() {
         let mut parts = Vec::new();
         for segment in segments {
             match segment {
-                StrSeg::Text(text) => parts.push(format!("WValue::str({})", cpp_string(text))),
+                StrSeg::Text(text) => parts.push(cpp_text(text)),
                 StrSeg::Expr(expr) => {
                     let value = self.expr(expr)?;
                     parts.push(format!("w_to_string({})", value));
@@ -1478,27 +1468,4 @@ fn ty_name(ty: &crate::ast::TypeRef) -> String {
         crate::ast::TypeRefKind::Named { name, .. } => name.clone(),
         crate::ast::TypeRefKind::Array(_) => "array".to_string(),
     }
-}
-
-fn anno_array(annotations: &[Annotation]) -> String {
-    annotations
-        .iter()
-        .map(|a| format!("WValue::str({})", cpp_string(&a.name)))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn anno_values(annotation: &Annotation) -> Vec<(String, String)> {
-    let mut values = Vec::new();
-    let mut positional = 0usize;
-    for arg in &annotation.args {
-        match arg {
-            AnnoArg::Named(name, value) => values.push((name.clone(), value.as_string())),
-            AnnoArg::Pos(value) => {
-                values.push((positional.to_string(), value.as_string()));
-                positional += 1;
-            }
-        }
-    }
-    values
 }

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wang — 为游戏而生的一门语言</title>
-  <meta name="description" content="Wang 是面向游戏客户端与后端的系统语言：解释执行、wang2cpp AOT、WebAssembly、运行中热重载、注解反射、泛型容器与 Git 包管理。">
+  <meta name="description" content="Wang 是面向游戏客户端与后端的系统语言：解释执行、Cranelift AOT、WebAssembly、运行中热重载、注解反射、泛型容器与 Git 包管理。">
   <meta name="theme-color" content="#08090b">
   <meta property="og:title" content="Wang — 为游戏而生的一门语言">
   <meta property="og:description" content="同一门语言，从客户端跑到后端。解释器 + AOT + 原生热重载，Wasm 为可选实验目标。">
@@ -49,7 +49,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="eyebrow-line"></span> System language for games · v1.0</p>
         <h1><span>WANG</span><br><em>一门语言<br>从客户端跑到后端。</em></h1>
-        <p class="hero-sub">为游戏而生的系统语言。开发期解释执行、运行中热重载；上线走 Cranelift AOT（<code>build-bin</code>）或完整语言面的 wang2cpp AOT（<code>build-cpp</code>）。WebAssembly 为可选实验目标。像 Go 一样简单，像 C# 一样能表达。</p>
+        <p class="hero-sub">为游戏而生的系统语言。开发期解释执行、运行中热重载；上线走 Cranelift AOT 或 wang2cpp。WebAssembly 为可选实验目标。像 Go 一样简单，像 C# 一样能表达。</p>
 
         <div class="hero-download" id="heroDownload">
           <div class="os-tabs" role="tablist" aria-label="选择操作系统">
@@ -166,8 +166,8 @@
         <div class="pipeline-arrow"><span></span><i>same semantics</i></div>
         <article class="pipeline-node">
           <span class="node-tag">SHIP</span>
-          <h3>Cranelift AOT + wang2cpp</h3>
-          <p><code>build-bin</code> 直接生成原生机器码，启动不背 VM；<code>build-cpp</code> 覆盖完整语言面。两者都适合客户端与对启动、内存敏感的服务。</p>
+          <h3>Cranelift 与 wang2cpp 双后端</h3>
+          <p><code>build-bin --backend native</code> 生成原生机器码；<code>build-cpp</code> 可编译或导出 C++17，供游戏宿主集成。两条路径均正式维护。</p>
           <code>wang build-bin game.wang</code>
         </article>
         <div class="pipeline-arrow"><span></span><i>same source</i></div>
@@ -377,7 +377,7 @@ reflect.get(<span class="str">"Player.buff"</span>, <span class="str">"command"<
         </article>
       </div>
 
-      <p class="section-lede">状态说明（<code>v1.0.0</code>，按 <code>main</code> 分支计）：解释器、Cranelift/wang2cpp AOT、热重载（迁移矩阵 + 能力门禁）、注解反射、泛型容器、协程、Git tag 包管理、内置 <code>fs</code>/<code>os</code>、嵌入 C ABI、<code>pprof</code>/<code>analysis</code>、server/app/lib 打包已落地。Wasm 为可选实验目标，本轮不维护。自研链接器进行中：native 仍依赖宿主 C 工具链，Windows x64 干净 PATH 硬验收未达成；零工具链交付是 <code>vm</code> 包（约 25.48 MB），native <code>--no-plugins</code> 约 0.14 MB。性能（release AOT 对 Go）：递归 1.00× 持平、循环落后 2.13×、Channel 1.48×、字符串 7.36×；<code>List</code>/<code>Map</code>/<code>JSON</code> 在原生后端 unsupported。HTTPS/TLS、Unity WebGL 嵌入、跨进程文件锁、OTLP 网络导出仍为 blocked / planned / partial。</p>
+      <p class="section-lede">状态说明（<code>v1.0.0</code>，按 <code>main</code> 分支计）：解释器、Cranelift AOT、热重载（迁移矩阵 + 能力门禁）、注解反射、泛型容器、协程、Git tag 包管理、内置 <code>fs</code>/<code>os</code>、嵌入 C ABI、<code>pprof</code>/<code>analysis</code>、server/app/lib 打包已落地。Wasm 为可选实验目标，本轮不维护。自研链接器进行中：native 仍依赖宿主 C 工具链，Windows x64 干净 PATH 硬验收未达成；零工具链交付是 <code>vm</code> 包（约 25.48 MB），native <code>--no-plugins</code> 约 0.14 MB。性能（release AOT 对 Go）：递归 1.00× 持平、循环落后 2.13×、Channel 1.48×、字符串 7.36×；<code>List</code>/<code>Map</code>/<code>JSON</code> 在原生后端 unsupported。HTTPS/TLS、Unity WebGL 嵌入、跨进程文件锁、OTLP 网络导出仍为 blocked / planned / partial。</p>
 
       <div class="cta-band reveal">
         <div><p class="section-no">IN YOUR BROWSER</p><h3>不用装，先跑一段。</h3><p>官方 playground 由 wang-wasm 驱动，编辑器、stdout、退出码都是真实运行时。</p></div>

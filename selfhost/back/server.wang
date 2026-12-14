@@ -1,0 +1,253 @@
+// Frame helpers are also usable without a socket or threading runtime.
+fn frames(needs: Map<string, bool>) -> string {
+    var s = r##"static uint64_t frame_read(const unsigned char *p,int n) {
+    uint64_t v=0;
+    while(n) v=(v<<8)|p[--n];
+    return v;
+}
+static void frame_write(unsigned char *p,uint64_t v,int n) {
+    for(int i=0;i<n;i++,v>>=8) p[i]=(unsigned char)v;
+}
+"##;
+    if (needs.Has("frame_wrap")) {
+        s += r##"static Buf frame_wrap(Buf payload) {
+    Buf b=byte_new((int64_t)payload.n+4);
+    frame_write(b.p,payload.n,4);
+    memcpy(b.p+4,payload.p,payload.n);
+    return b;
+}
+"##;
+    }
+    if (needs.Has("frame_len")) {
+        s += r##"static int64_t frame_len(Buf b) { return b.n<4?-1:(int64_t)frame_read(b.p,4); }
+"##;
+    }
+    if (needs.Has("frame_pack")) {
+        s += r##"static Buf frame_pack(int64_t a,int64_t b) {
+    Buf out=byte_new(16);
+    frame_write(out.p,(uint64_t)a,8);
+    frame_write(out.p+8,(uint64_t)b,8);
+    return out;
+}
+"##;
+    }
+    if (needs.Has("frame_unpack")) {
+        s += r##"static int64_t frame_unpack(Buf b) {
+    uint64_t v=b.n<8?0:frame_read(b.p,8);
+    return v<=INT64_MAX?(int64_t)v:-1-(int64_t)(UINT64_MAX-v);
+}
+"##;
+    }
+    return s;
+}
+
+// Use bounded readiness waits, not connection timeouts. A partial frame
+// remains valid across polls; forcing shutdown also interrupts blocked writes.
+fn threads() -> string {
+    return r##"#ifdef _WIN32
+#include <process.h>
+typedef HANDLE RThread;
+#define R_PROC unsigned __stdcall
+#define R_DONE 0
+static SRWLOCK r_guard=SRWLOCK_INIT;
+static void r_lock(void) { AcquireSRWLockExclusive(&r_guard); }
+static void r_unlock(void) { ReleaseSRWLockExclusive(&r_guard); }
+static void r_pause(void) { Sleep(1); }
+static int64_t r_us(void) {
+    LARGE_INTEGER t,f;
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    return t.QuadPart/f.QuadPart*1000000+(t.QuadPart%f.QuadPart)*1000000/f.QuadPart;
+}
+static int r_spawn(RThread *joinable,unsigned (__stdcall *run)(void*),void *arg) {
+    HANDLE t=(HANDLE)_beginthreadex(NULL,0,run,arg,0,NULL);
+    if(!t) return 0;
+    if(joinable) *joinable=t;
+    else CloseHandle(t);
+    return 1;
+}
+static void r_join(RThread t) { WaitForSingleObject(t,INFINITE); CloseHandle(t); }
+static int r_nonblock(Nfd fd) { u_long on=1; return !ioctlsocket(fd,FIONBIO,&on); }
+static int r_again(int code) { return code==WSAEWOULDBLOCK || code==WSAEINTR; }
+static int r_ready(Nfd fd,int writing) {
+    fd_set set;
+    FD_ZERO(&set); FD_SET(fd,&set);
+    struct timeval wait={0,10000};
+    return select(0,writing?NULL:&set,writing?&set:NULL,NULL,&wait);
+}
+#else
+#include <pthread.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <time.h>
+typedef pthread_t RThread;
+#define R_PROC void *
+#define R_DONE NULL
+static pthread_mutex_t r_guard=PTHREAD_MUTEX_INITIALIZER;
+static void r_lock(void) { pthread_mutex_lock(&r_guard); }
+static void r_unlock(void) { pthread_mutex_unlock(&r_guard); }
+static void r_pause(void) {
+    struct timespec t={0,1000000};
+    nanosleep(&t,NULL);
+}
+static int64_t r_us(void) {
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t)) fail("clock unavailable");
+    return (int64_t)t.tv_sec*1000000+t.tv_nsec/1000;
+}
+static int r_spawn(RThread *joinable,void *(*run)(void*),void *arg) {
+    pthread_t t;
+    if(pthread_create(&t,NULL,run,arg)) return 0;
+    if(joinable) *joinable=t;
+    else pthread_detach(t);
+    return 1;
+}
+static void r_join(RThread t) { pthread_join(t,NULL); }
+static int r_nonblock(Nfd fd) {
+    int mode=fcntl(fd,F_GETFL);
+    return mode>=0 && fcntl(fd,F_SETFL,mode|O_NONBLOCK)==0;
+}
+static int r_again(int code) { return code==EAGAIN || code==EWOULDBLOCK || code==EINTR; }
+static int r_ready(Nfd fd,int writing) {
+    struct pollfd request={fd,writing?POLLOUT:POLLIN,0};
+    return poll(&request,1,10);
+}
+#endif
+"##;
+}
+
+fn service() -> string {
+    return r##"typedef struct Rpc {
+    struct Rpc *next;
+    int64_t id,active,failures;
+    Str addr;
+    Nfd listener;
+    RThread acceptor;
+    int add,started,stopping,forced;
+} Rpc;
+typedef struct { Rpc *owner; Nfd fd; } RpcClient;
+static Rpc *r_servers;
+static Rpc *r_get(int64_t h) {
+    for(Rpc *s=r_servers;s;s=s->next) if(s->id==h) return s;
+    fprintf(stderr,"wang: unknown server handle %lld\n",(long long)h);
+    exit(1);
+}
+static int r_transfer(RpcClient *c,unsigned char *p,int left,int writing) {
+    while(left) {
+        r_lock(); int stop=c->owner->forced; r_unlock();
+        if(stop) return 0;
+        int n=writing?(int)send(c->fd,(const char*)p,left,n_flags):(int)recv(c->fd,(char*)p,left,0);
+        if(!n) return 0;
+        if(n<0) {
+            if(!r_again(n_errno)) return 0;
+            if(r_ready(c->fd,writing)<0 && n_errno!=n_intr) return 0;
+            continue;
+        }
+        left-=n;
+        p+=n;
+    }
+    return 1;
+}
+static R_PROC r_worker(void *arg) {
+    RpcClient *c=(RpcClient*)arg;
+    Rpc *s=c->owner;
+    unsigned char header[4];
+    while(r_transfer(c,header,4,0)) {
+        uint64_t size=frame_read(header,4);
+        if(!size || size>16777216) break;
+        int n=(int)size;
+        unsigned char *p=(unsigned char*)malloc((size_t)n);
+        if(!p) break;
+        int ok=r_transfer(c,p,n,0);
+        if(ok && s->add) {
+            if(n<16) n=0;
+            else {
+                frame_write(p,frame_read(p,8)+frame_read(p+8,8),8);
+                n=8;
+            }
+            frame_write(header,(uint64_t)n,4);
+        }
+        ok=ok && r_transfer(c,header,4,1) && r_transfer(c,p,n,1);
+        free(p);
+        if(!ok) break;
+    }
+    n_close(c->fd); free(c);
+    r_lock(); s->active--; r_unlock();
+    return R_DONE;
+}
+static R_PROC r_accept(void *arg) {
+    Rpc *s=(Rpc*)arg;
+    for(;;) {
+        r_lock(); int stop=s->stopping; r_unlock();
+        if(stop) break;
+        int ready=r_ready(s->listener,0);
+        if(ready<0) { r_pause(); continue; }
+        if(!ready) continue;
+        Nfd fd=accept(s->listener,NULL,NULL);
+        if(fd==N_BAD) { r_pause(); continue; }
+        if(!r_nonblock(fd)) { n_close(fd); continue; }
+        n_stream_setup(fd);
+        RpcClient *c=(RpcClient*)malloc(sizeof *c);
+        r_lock();
+        if(s->stopping || !c) {
+            if(!c) s->failures++;
+            r_unlock(); n_close(fd); free(c);
+            continue;
+        }
+        c->fd=fd; c->owner=s;
+        s->active++;
+        if(!r_spawn(NULL,r_worker,c)) {
+            s->active--; s->failures++;
+            n_close(fd); free(c);
+        }
+        r_unlock();
+    }
+    return R_DONE;
+}
+static int64_t r_count(Rpc *s,int failures) {
+    r_lock(); int64_t n=failures?s->failures:s->active; r_unlock();
+    return n;
+}
+static int64_t r_stop(Rpc *s,int64_t ms) {
+    if(s->listener==N_BAD) return 0;
+    int64_t start=r_us();
+    r_lock(); s->stopping=1; r_unlock();
+    if(s->started) r_join(s->acceptor);
+    n_close(s->listener); s->listener=N_BAD;
+    while(r_count(s,0) && (r_us()-start)/1000<ms) r_pause();
+    r_lock(); s->forced=1; r_unlock();
+    while(r_count(s,0)) r_pause();
+    return r_us()-start;
+}
+static void r_cleanup(void) {
+    for(Rpc *s=r_servers;s;s=s->next) r_stop(s,0);
+}
+static int64_t rpc_bind(Str addr) {
+    if(!r_servers && atexit(r_cleanup)) fail("server cleanup unavailable");
+    if(r_servers && r_servers->id==INT64_MAX) fail("server handles exhausted");
+    Rpc *s=(Rpc*)arena(sizeof *s);
+    s->id=r_servers?r_servers->id+1:1;
+    s->listener=n_open(addr,N_LISTENER);
+    if(!r_nonblock(s->listener)) n_error("set nonblocking",s->id,n_errno);
+    s->addr=n_address(s->listener,0,s->id);
+    s->next=r_servers; r_servers=s;
+    return s->id;
+}
+static void rpc_start(int64_t h,Str mode) {
+    Rpc *s=r_get(h);
+    if(s->started || s->stopping) fail("server already started");
+    s->add=mode.n==3 && !memcmp(mode.p,"add",3);
+    if(!r_spawn(&s->acceptor,r_accept,s)) fail("cannot start server thread");
+    s->started=1;
+}
+static Str rpc_addr(int64_t h) { return r_get(h)->addr; }
+static int64_t rpc_count(int64_t h) { return r_count(r_get(h),0); }
+static int64_t rpc_failures(int64_t h) { return r_count(r_get(h),1); }
+static int64_t rpc_shutdown(int64_t h,int64_t ms) { return r_stop(r_get(h),ms); }
+"##;
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = frames(needs);
+    if (needs.Has("rpc")) { s += threads() + service(); }
+    return s;
+}

@@ -173,6 +173,7 @@ pub(crate) fn write_json_string(text: &str, out: &mut String) {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
 }
 
 /// Parse a JSON text into a [`WangJson`], preserving object member order.
@@ -180,6 +181,7 @@ pub fn parse(text: &str) -> Result<WangJson, String> {
     let mut p = Parser {
         chars: text.chars().collect(),
         pos: 0,
+        depth: 0,
     };
     p.skip_ws();
     let value = p.parse_value()?;
@@ -193,7 +195,7 @@ pub fn parse(text: &str) -> Result<WangJson, String> {
 impl Parser {
     fn skip_ws(&mut self) {
         while let Some(c) = self.peek() {
-            if c.is_whitespace() {
+            if matches!(c, ' ' | '\n' | '\r' | '\t') {
                 self.pos += 1;
             } else {
                 break;
@@ -217,7 +219,9 @@ impl Parser {
 
     fn parse_value(&mut self) -> Result<WangJson, String> {
         self.skip_ws();
-        match self.peek() {
+        if self.depth > 128 { return Err("JSON nesting exceeds 128".into()); }
+        self.depth += 1;
+        let result = match self.peek() {
             Some('{') => self.parse_object(),
             Some('[') => self.parse_array(),
             Some('"') => Ok(WangJson::Str(Rc::from(self.parse_string()?))),
@@ -226,7 +230,9 @@ impl Parser {
             Some('n') => self.parse_literal("null", WangJson::Null),
             Some(c) if c == '-' || c.is_ascii_digit() => self.parse_number(),
             other => Err(format!("unexpected {:?} at {}", other, self.pos)),
-        }
+        };
+        self.depth -= 1;
+        result
     }
 
     fn parse_literal(&mut self, lit: &str, value: WangJson) -> Result<WangJson, String> {
@@ -239,6 +245,7 @@ impl Parser {
     fn parse_object(&mut self) -> Result<WangJson, String> {
         self.eat('{')?;
         let mut items: Vec<(String, WangJson)> = Vec::new();
+        let mut positions = std::collections::HashMap::<String, usize>::new();
         self.skip_ws();
         if self.peek() == Some('}') {
             self.pos += 1;
@@ -250,7 +257,12 @@ impl Parser {
             self.skip_ws();
             self.eat(':')?;
             let value = self.parse_value()?;
-            items.push((key, value));
+            if let Some(&pos) = positions.get(&key) {
+                items[pos].1 = value;
+            } else {
+                positions.insert(key.clone(), items.len());
+                items.push((key, value));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(',') => {
@@ -311,16 +323,28 @@ impl Parser {
                         Some('n') => out.push('\n'),
                         Some('t') => out.push('\t'),
                         Some('r') => out.push('\r'),
+                        Some('b') => out.push('\x08'),
+                        Some('f') => out.push('\x0c'),
                         Some('u') => {
                             self.pos += 1;
-                            let code = self.parse_hex4()?;
-                            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                            let mut code = self.parse_hex4()?;
+                            if (0xd800..=0xdbff).contains(&code) {
+                                self.eat('\\')?;
+                                self.eat('u')?;
+                                let low = self.parse_hex4()?;
+                                if !(0xdc00..=0xdfff).contains(&low) {
+                                    return Err("invalid low surrogate".into());
+                                }
+                                code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                            }
+                            out.push(char::from_u32(code).ok_or("invalid Unicode escape")?);
                             continue;
                         }
                         other => return Err(format!("invalid escape `\\{:?}`", other)),
                     }
                     self.pos += 1;
                 }
+                Some(c) if c < ' ' => return Err("unescaped control character".into()),
                 Some(c) => {
                     out.push(c);
                     self.pos += 1;
@@ -343,20 +367,18 @@ impl Parser {
 
     fn parse_number(&mut self) -> Result<WangJson, String> {
         let start = self.pos;
-        if self.peek() == Some('-') {
+        if self.peek() == Some('-') { self.pos += 1; }
+        if self.peek() == Some('0') {
             self.pos += 1;
-        }
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
+        } else {
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) { return Err("expected digit".into()); }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) { self.pos += 1; }
         }
         let mut is_float = false;
         if self.peek() == Some('.') {
             is_float = true;
             self.pos += 1;
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) { return Err("expected fraction".into()); }
             while let Some(c) = self.peek() {
                 if c.is_ascii_digit() {
                     self.pos += 1;
@@ -381,9 +403,9 @@ impl Parser {
         }
         let raw: String = self.chars[start..self.pos].iter().collect();
         if is_float {
-            raw.parse::<f64>()
-                .map(WangJson::Float)
-                .map_err(|e| format!("invalid number `{}`: {}", raw, e))
+            let value = raw.parse::<f64>().map_err(|e| format!("invalid number `{raw}`: {e}"))?;
+            if !value.is_finite() { return Err("non-finite number".into()); }
+            Ok(WangJson::Float(value))
         } else {
             raw.parse::<i64>()
                 .map(WangJson::Int)

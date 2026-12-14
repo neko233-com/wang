@@ -1,0 +1,88 @@
+import timer;
+
+// One room, one owner. A connected player's deadline is -1. An expired
+// reservation is never resumable, even if its cleanup is still queued.
+pub class Room {
+    timers: timer.Schedule;
+    limit: int32;
+    members: Map<string, int64>;
+    checkpoint: string;
+    saves: int64;
+
+    pub fn join(id: string) -> bool {
+        if (id.Trim() == "" || self.members.Has(id) || self.members.Len() >= self.limit) {
+            return false;
+        }
+        self.members.Set(id, -1);
+        return true;
+    }
+
+    pub fn disconnect(id: string, grace_ms: int64) -> bool {
+        if (!self.members.Has(id) || self.members.Get(id) != -1) { return false; }
+        // after validates the addition before the room records any changes.
+        if (!self.timers.after("kick:" + id, grace_ms)) { return false; }
+        self.members.Set(id, self.timers.now_ms() + grace_ms);
+        return true;
+    }
+
+    pub fn reconnect(id: string) -> bool {
+        if (!self.members.Has(id) || self.members.Get(id) <= self.timers.now_ms()) {
+            return false;
+        }
+        if (!self.timers.cancel("kick:" + id)) { return false; }
+        self.members.Set(id, -1);
+        return true;
+    }
+
+    fn save(skipped: int64) {
+        let now = self.timers.now_ms();
+        let players = Json.Array();
+        let ids = self.members.Keys();
+        var i: int32 = 0;
+        while (i < ids.Len()) {
+            let id = ids[i];
+            i += 1;
+            let due = self.members.Get(id);
+            if (due >= 0 && due <= now) { continue; }
+            var grace: int64 = -1;
+            if (due >= 0) { grace = due - now; }
+            let player = Json.Object();
+            Json.Put(player, "grace_ms", Json.FromI64(grace));
+            Json.Put(player, "id", Json.FromString(id));
+            Json.Push(players, player);
+        }
+        let data = Json.Object();
+        Json.Put(data, "at_ms", Json.FromI64(now));
+        Json.Put(data, "players", players);
+        Json.Put(data, "skipped", Json.FromI64(skipped));
+        self.checkpoint = Json.Stringify(data);
+        self.saves += 1;
+    }
+
+    pub fn frame(now_ms: int64, budget: int32) -> timer.Batch {
+        let batch = self.timers.advance(now_ms, budget);
+        var i: int32 = 0;
+        while (i < batch.events.Len()) {
+            let event = batch.events.Get(i);
+            if (event.key == "save") {
+                self.save(event.skipped);
+            } else {
+                let id = event.key.Substr(5, event.key.Len() - 5);
+                self.members.Remove(id);
+            }
+            i += 1;
+        }
+        return batch;
+    }
+}
+
+pub fn create(start_ms: int64, limit: int32, save_interval_ms: int64) -> Room {
+    if (limit <= 0 || limit == 2147483647) { Panic("room: invalid player limit"); }
+    let tasks = timer.schedule(start_ms, limit + 1);
+    if (!tasks.every("save", save_interval_ms, save_interval_ms)) {
+        Panic("room: invalid save interval");
+    }
+    return new Room {
+        timers: tasks, limit: limit, members: Map.New(), checkpoint: "", saves: 0
+    };
+}

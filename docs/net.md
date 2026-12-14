@@ -113,7 +113,7 @@ Wang 分析器当前**没有暴露堆分配计数器**，无法给出逐次分�
 |---|---|---|
 | 解释器 TCP 字节收发 | [implemented] | `Net.TcpSendBytes` / `Net.TcpRecvInto`，本机回显实测通过。 |
 | 解释器 UDP 字节收发 | [implemented] | `Net.UdpSendBytes` / `Net.UdpRecvInto`，回环单播实测通过。 |
-| native AOT（Cranelift / `build-bin` native） | **[blocked] 依赖 `byte[]`/`memview` AOT lowering** | native 后端目前不降低 `byte[]`/`memview`；这四个新原语也未在 native 分派表登记。使用它们的程序无法被 lowering 成 native 产物；AOT 侧会按未支持构造显式报错，**不得**静默回退解释器。不要把“解释器能跑”写成“native 可用”。 |
+| native AOT（Cranelift / `build-bin` native） | Windows x64、Linux x86_64 musl 实测 | TCP/UDP 直接读写字节和子视图。Windows 将 WSAEMSGSIZE 的已接收前缀作为截断消息返回，后续数据报独立。macOS 原生未实测。 |
 | wang2cpp（`build-cpp`） | [blocked] | 字节缓冲的 C++ 侧承载与分派未接线；同受 `byte[]` AOT 能力缺口限制。 |
 | WebSocket `ws.*` | 不变 | `ws://` 可用；`wss://` / TLS 在 AOT 路径必须显式报错，不得静默成功。字节通路不覆盖 WS 帧。 |
 | WebAssembly 运行时 | 不可用 | `net.*` 整组在 wasm32 目标返回 `is not available in the WebAssembly runtime`。 |
@@ -150,3 +150,17 @@ fn main() {
 .\target\debug\wang.exe test crates\wang-core\stdlib\tests\net.test.wang -j 4
 cargo test -p wang-core --lib net::
 ```
+
+## 跨平台回归
+
+在仓库根目录以 pwsh 执行：
+
+```powershell
+.\target\debug\wang.exe test tests/native-network.test.wang --strict
+.\target\debug\wang.exe test tests/native-network.test.wang --strict --native
+pwsh -NoProfile -File scripts/verify-hosted-linux.ps1
+```
+
+Windows x64 与 Linux x86_64 musl 的 VM 和原生测试均覆盖地址、hex、EOF、UDP 子视图截断、失效编号不复用、UTF-8 替换、分段/连续帧、超长帧拒绝、半帧关闭和 262145 字节回显。Linux 脚本另起进程验证超时、错误句柄和偏移溢出；超时必须由程序主动报告，外部看门狗终止不算通过。
+
+套接字是进程资源，不要用 fd 猜测 Wang 句柄。关闭后句柄失效。调用方应在关闭前协调同一连接上的任务；并发关闭不保证取消另一个任务正在执行的阻塞操作。服务端使用独立的关闭协议，见 [server](server.md)。

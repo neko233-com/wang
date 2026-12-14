@@ -1,10 +1,13 @@
 # Wang
 
-[English README](README.md)
+[English](README.md) · **简体中文** · [繁體中文](docs/i18n/README-zh-Hant.md) · [日本語](docs/i18n/README-ja.md) · [한국어](docs/i18n/README-ko.md) · [Español](docs/i18n/README-es.md) · [Português (Brasil)](docs/i18n/README-pt-BR.md) · [Français](docs/i18n/README-fr.md) · [Deutsch](docs/i18n/README-de.md) · [Italiano](docs/i18n/README-it.md) · [Русский](docs/i18n/README-ru.md) · [Bahasa Indonesia](docs/i18n/README-id.md) · [हिन्दी](docs/i18n/README-hi.md) · [العربية](docs/i18n/README-ar.md)
 
-Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 出 Cranelift AOT 原生二进制，用 `wang build-cpp`（wang2cpp）出完整语言面的原生代码，业务代码用 `.wanglib` 做模块级热替换。WebAssembly web bundle 是可选的实验性目标，不是主推交付路径。
+英文和简体中文版提供完整参考，其余版本覆盖构建、脚本、依赖、测试和部署。[已发布版本](https://github.com/neko233-com/wang/releases)可能不包含下文的脚本命令。
+
+Wang 是一门**为游戏客户端、游戏后端，最终也为游戏引擎本身设计**的编程语言。同一门语言、同一套工具链、同一套心智模型：开发期用解释器快速迭代，交付期用 `wang build-bin` 出 Cranelift AOT 原生二进制，用 `wang build-cpp` 编译或导出 C++17，业务代码用 `.wanglib` 做模块级热替换。WebAssembly web bundle 是可选的实验性目标，不是主推交付路径。
 
 - 官网与下载：[wang.neko233.com](https://wang.neko233.com)
+- [实现语言与自托管路线](docs/implementation-policy.md)：Rust 写语言，Linux 使用静态 musl。“自托管”指用 Wang 编写自己的内置库、官方二方库、工具和 App，不要求重写编译器和底层运行时。
 - 新手教程：[wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 - [编辑器与 TypeScript API](docs/editor-plugins.md)：Rider / IntelliJ IDEA、VS Code、OpenIDEA。使用 `git submodule update --init --recursive` 获取锁定源码。支持单文档跳转和局部重命名，不是项目级 LSP。
 
@@ -58,15 +61,30 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 7. **体积要小。** release CLI 预算 8 MiB；游戏客户端和后端 sidecar 不应该为浏览器级运行时付费。
 8. **不要隐藏 GC 停顿。** 当前仅引用计数，无 tracing/循环收集器；环引用为设计内泄漏。长期向值类型、所有权/借用、arena 收敛。
 
+## Wang Script
+
+不用创建项目，也不用写入口函数。以下命令使用 PowerShell 7：
+
+```powershell
+wang script -e '6 * 7'
+'{"id":42}' | wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
+wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
+wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+' one ', ' two ' | wang script --each -e '"{lineNo}: {line.Trim()}"'
+```
+
+`wang script --check FILE` 只检查不执行。末尾表达式自动回显，加分号可关闭。脚本权限与普通解释执行相同，只运行可信代码。详见 [脚本指南](docs/script.md)。
+
 ## 执行与打包模型
 
 | 形态 | 命令 | 运行时 | 适用 | 状态 |
 |---|---|---|---|---|
 | 解释执行 | `wang run app.wang` | `wang-core` VM | 开发、工具、热重载 | `[implemented]` |
+| 脚本 | `wang script -e CODE` / `wang script FILE` | `wang-core` VM | 短代码、文件、逐行管道 | `[implemented]` |
 | watch 热重载 | `wang run app.wang --watch` | 语句安全点换入新 program | gameplay / 后端迭代 | `[implemented]` |
 | 快速原生 AOT 二进制 | `wang build-bin app.wang` | Cranelift 生成机器码 + 小型 C 运行时 | 服务端、网关、工具、单文件交付 | `[implemented: 核心子集]` |
 | 旧 VM 自包含包 | `wang build-bin app.wang --vm`（或 `--backend vm`） | Wang VM + 内嵌 `.wanglib` 负载 | 兼容 AOT 尚未覆盖的语言特性 | `[implemented]` |
-| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 追求完整语言覆盖的引擎/后端模块 | `[implemented]` |
+| native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp 生成 C++ + 平台链接器 | 游戏宿主和原生应用 | `[正式维护]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器 playground、Web 实验 | `[experimental: 可选，本轮不维护]` |
 | 热更模块 | `wang build-lib app.wang` | VM 装载源码归档 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[partial: 仅整模块替换]` |
@@ -79,7 +97,7 @@ Wang 想做的事情是：保留 Go 那种**简单、好读、低心智负担**�
 
 原生路径把 Wang 降到 Cranelift IR，发射目标文件并与 `crates/wang-aot/src/runtime.c` 链接；不内嵌 `.wanglib`，也不启动 VM。原生子集覆盖标量、字符串、函数、`let`/`var`、赋值、`if`/`else`、`while`、`for`、`break`/`continue`、`return`、调用、字符串插值、cast、`io.print*`、`time.*`、`wang func`、`task.launch`、`Channel<T>`、`Task`、`Cancellation` 与协作取消。Channel 和 Task 跑在可增长的 M:N 原生工作池上，不是每个任务一条 OS 线程。class、集合、方法、`async`/`await`、`channel.select`、反射和大多数标准库命名空间会在构建期明确报错。
 
-`build-cpp` 走 wang2cpp + C++ 编译器，仍是 class、集合、反射等完整语言面的原生路径。`auto` 下 Cranelift 子集拒绝本机构建时，`build-bin` 打印原因并回退到自包含 VM 包，程序仍产出单文件可执行程序，且构建不依赖 C++ 或 Rust 工具链；交叉构建（`--target`）不回退，直接以 AOT 原因失败，因为 bundle 只能运行在宿主平台。
+`build-cpp` 和 `build --target native` 使用正式的 wang2cpp 后端，`--emit-cpp` 用于[游戏宿主集成](docs/aot.md#consumers)。Cranelift 用 `build-bin --backend native`，打包解释器用 `build-bin --backend vm`。[移动端热更](docs/mobile-hot-update.md)的嵌入式 VM 不替代游戏 APK 的原生编译。
 
 ### 热插件与极致性能
 
@@ -258,10 +276,24 @@ Wang 的官方能力分两种形态。
 
 | 包 | 导入 | 用途 |
 |---|---|---|
+| [`bigint`](docs/bigint.md) | `import bigint;` | 纯 Wang 有符号任意精度整数和进制转换 `[partial：已写待验]` |
+| [`decimal`](docs/decimal.md) | `import decimal;` | 基于 bigint 的精确十进制运算与显式舍入 `[partial：已写待验]` |
+| [`binary`](docs/binary.md) | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制 `[partial：已写待验]` |
+| [`framing`](docs/framing.md) | `import framing;` | 三种长度前缀、帧上限与分块解码 `[partial：已写待验]` |
+| [`checksum`](docs/checksum.md) | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并 `[partial：已写待验]` |
+| [`utf8`](docs/utf8.md) | `import utf8;` | Unicode 标量编解码与跨块校验 `[partial：已写待验]` |
+| [`uri`](docs/uri.md) | `import uri;` | HTTP 引用解析、转义与有序表单 `[partial：已写待验]` |
+| [`csvstream`](docs/csvstream.md) | `import csvstream;` | 分块读写分隔文本、引号与记录限额 `[partial：已写待验]` |
+| [`yamlconfig`](docs/yamlconfig.md) | `import yamlconfig;` | 单文档 YAML 配置子集 `[partial：已写待验]` |
+| [`flags`](docs/flags.md) | `import flags;` | 命令行选项、重复参数与帮助 `[partial：已写待验]` |
+| [`heap`](docs/heap.md) | `import heap;` | 稳定最小和最大优先队列 `[partial：已写待验]` |
+| [`timer`](docs/timer.md) | `import timer;` | 显式推进时间、取消和周期调度 `[partial：已写待验]` |
 | `datetime` | `import datetime;` | 不可变 Joda-Time 风格日期时间、格式化、解析、固定偏移、时长 |
 | `cron` | `import cron;` | 五字段 cron 解析与下一次触发计算 |
 | `cli` | `import cli;` | ANSI/真彩色样式、表格、进度条、Spinner、光标与超链接 |
 | `stopwatch` | `import stopwatch;` | 单调毫秒秒表：链式 start/stop/reset/restart、lap、秒与浮点秒 |
+
+`fs`、`io`、`os`、`sync`、`server` 和后端限制见[完整目录](docs/libraries.md)。共用源码不等于各后端已经验证；Wasm 仍为实验项。[库存变动](examples/stock_delta.wang)、[分块校验](examples/part_checksum.wang)和[订单链接](examples/order_link.wang)都不需要网络。
 
 ```wang
 import datetime;
@@ -272,10 +304,10 @@ import stopwatch;
 fn main() {
     let watch = stopwatch.start_new();
     let now = datetime.now();
-    io.println(now.format("yyyy-MM-dd HH:mm:ss"));
-    io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
-    io.println(cli.bold("wang"));
-    io.println(watch.elapsed_ms() >= 0);
+    Io.Println(now.format("yyyy-MM-dd HH:mm:ss"));
+    Io.Println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    Io.Println(cli.bold("wang"));
+    Io.Println(watch.elapsed_ms() >= 0);
 }
 ```
 
@@ -288,7 +320,7 @@ fn main() {
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | 可用 | 进程内 TTL 缓存 |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | 可用 | Guava 风格字符串、前置条件、集合、Stopwatch、令牌桶限流 |
 | [`wang-dborm`](https://github.com/neko233-com/wang-dborm) | partial | 连接池/builder 可用；wire 未实现 | 连接池、Session、Repository SQL builder；仅内存驱动 |
-| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | builder 可用；wire 未实现 | SQL builder 与协议地基；wire client 等二进制安全传输 |
+| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native/C++ | 本地工作树实测文本查询、参数绑定、二进制结果与事务；不支持 TLS 或 SHA-2 完整认证 |
 
 每个外部库都按 Go module 的方式消费，可写 tag 或本地路径：
 
@@ -301,20 +333,21 @@ redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 .\scripts\sync-libraries.ps1          # 克隆缺失仓库
 .\scripts\sync-libraries.ps1 -Pull    # 拉取并快进已有仓库
 wang task test-builtin                # 内置包测试
-wang test libraries                   # 169 个库测试通过
-wang task aot-libraries               # 构建并运行内置包与外部库 AOT smoke
+wang task test-libraries              # 清单全量 VM 测试，缺库即失败
+wang task native-libraries            # 同上，使用 native
+wang task aot-libraries               # 比较外部库 C++ 与 VM 冒烟输出
 ```
 
 目录清单在 `libraries/libraries.json`（27 条）；用法、状态与库规则见
 `docs/libraries.md`。“implemented”表示测试与解释器/AOT smoke 都通过，不代表库
-README 里所有 planned 项都已实现。本轮 13 个新入库库在 AOT 下与解释器逐字节匹配。
+README 里所有 planned 项都已实现。历史记录中 4 个独立库逐库通过三项验证，另缺 23 个仓库，清单全量门禁未通过；这不是当前候选的验收结果。
 
 `wang-otel` 是监控入口：counter / gauge / histogram、span 与 OTLP-ish JSON
 序列化已落地；OTLP/HTTP 网络导出为 `[partial]`。`wang-bytemsg233` 与 `wang-qcp`
 是无 `wang.toml` 的 Go 仓库对应的 Wang 侧子集实现，不是上游 SDK 移植。
 
-外部库各自在 GitHub 上线，`main` 与版本 tag 均已推送（库自身 tag 如 `v0.1.0`；partial 的
-MySQL / DBORM 为 `v0.1.0-alpha.1`）。消费方可固定 tag、commit 或本地 `path`。
+清单中的历史 tag 不能证明本地改动已发布，部分仓库仅有本地版本。消费方可固定
+tag、commit 或本地 `path`；验证未发布改动应使用本地路径。
 `libraries/wang-datetime`、`libraries/wang-cron` 与 `libraries/wang-cli` 是冻结的
 历史镜像，权威源码在 `crates/wang-core/stdlib/`。
 
@@ -496,7 +529,7 @@ cargo build
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
 ```
 
-native wang2cpp AOT（完整语言面）：
+wang2cpp 正式 C++17 后端：
 
 ```powershell
 .\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
@@ -528,13 +561,14 @@ WebSocket 双进程回显：
 | `wang format [PATH]` | 保守格式化；`--check` | `[implemented]` |
 | `wang build [PATH]` | `--target native\|wasm`、`--mode server\|app\|lib`、`--all` 工作区成员 | `[implemented]`（wasm `[experimental]`） |
 | `wang build-bin [PATH]` | Cranelift AOT 二进制；`--backend auto\|native\|vm`、`--no-plugins`、`--target <triple>`、`--vm` 旧包 | `[implemented: 核心子集]` |
-| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp 原生二进制；`--emit-cpp`、`--mode server\|app` | `[正式维护]` |
 | `wang build-lib [PATH]` | `.wanglib` 归档；`--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | 函数 profile；`--json` | `[implemented]` |
 | `wang analysis [PATH]` | 堆/栈/profile/错误；`--serve` | `[implemented]` |
 | `wang test [PATH] [FILTER]` | 递归 `*.test.wang` 发现；`@test` 函数；`-j`、`--all`、`--native`（不支持计入 unsupported，不回退 VM） | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` 运行器 | `[implemented]` |
 | `wang new PATH` | 脚手架包；`--template default/plugin`、`--lib` | `[implemented]` |
+| `wang new PATH --template extension` | [语言扩展插件](docs/language-extensions.md)，用 Wang 包添加类型方法，不依赖运行时热更宿主 | 已写待验 |
 | `wang get` / `wang add` | Git 依赖解析；`--update` 重新解析并刷新 `wang.lock` | `[implemented]` |
 | `wang clean` | 清理 build/dist | `[implemented]` |
 | `wang docker init/build/run` | 容器工作流 | `[partial]`（`build/run` 未在 Docker 机器实测） |

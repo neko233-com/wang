@@ -1,19 +1,21 @@
 # fs — 沙箱化跨平台文件系统
 
+> Windows x64 原生 `fs.write_byte_buf` / `fs.read_byte_buf` 通过含 NUL 和无效 UTF-8 的二进制往返。该测试不证明跨进程锁、宿主 VFS 或所有路径的沙箱等价性。
+
 `fs` 是内置官方包，`import fs;` 不需要 `wang.toml` 依赖。所有路径先规范化，再校验是否落在沙箱根内；越界操作在触碰磁盘前返回错误信封，不改动任何文件。
 
 底层原语是 `sys.*`（`crates/wang-core/src/builtins.rs`），Wang 层 API 在 `crates/wang-core/stdlib/fs.wang`。
 
 ## 沙箱模型
 
-- **沙箱根**：默认进程 cwd；环境变量 `WANG_SANDBOX` 非空时覆盖。根目录在首次访问时惰性确定。
+- **沙箱根**：默认进程 cwd；环境变量 `WANG_SANDBOX` 非空时覆盖。解释器在首次访问时固定规范根，避免将 Windows 短目录名当作另一个目录；UNC 共享路径保留双反斜杠前缀。
 - **规范化**：剥离 Windows `\\?\` 扩展前缀；词法折叠 `.` / `..`；绝对路径（盘符、UNC、`/`）单独判定。
 - **containment 校验**：
   - 词法规范化后的路径必须位于沙箱根之下，否则 `SandboxViolation`。
   - 已存在路径解析 realpath（canonicalize）后二次校验；symlink 指向根外同样判 `SandboxViolation`。
-  - 解释器跟随指回祖先目录的符号链接也返回 `SandboxViolation`，包括指向根内父目录的循环；`lstat` 仍可查看链接本身。
-  - 不存在的写入目标只校验已存在的祖先链；祖先被 symlink 引向根外判 `SandboxViolation`。
-- **大小写**：Windows 路径比较大小写不敏感，Linux / macOS 敏感；测试按平台显式断言。
+  - 解释器和 Linux hosted native 拒绝通过符号链接祖先读写，即使链接目标在根内、写入的文件尚不存在。读写也拒绝链接叶子；`lstat` 可查看链接本身，递归遍历不进入链接目录。临时文件名前缀不允许路径分隔符。
+  - Linux hosted native 固定根目录描述符，通过 `openat` 与 `O_NOFOLLOW` 逐层访问；原子写使用同目录独占暂存、同步和重命名。解释器按路径检查，不能保证与其他进程并发替换目录时的隔离。文件 API 不隔离子进程。
+- **大小写**：文件查找遵循实际卷的行为。默认 Windows 测试目录不区分、Linux 区分；macOS 两种卷都支持。用不同大小写路径的读写结果确认是否指向同一文件，不自行折叠路径。
 - **宿主 VFS 注入点**：Rust 侧预留 `HostFs` 钩子（`builtins.rs`）。Web / Unity 等宿主应注入虚拟文件系统；未注入时 native 解释器走本机文件系统（受沙箱约束），Wasm 运行时返回 `Unsupported`。
 
 ## 能力令牌（capability）
@@ -22,7 +24,7 @@
 
 | 令牌 | 守卫的操作 |
 |---|---|
-| `read` | 读文本 / 读字节 / 打开 reader / `stat` |
+| `read` | 读文本 / 读字节 / 打开 reader / `stat` / `exists` |
 | `write` | 写文本 / 写字节 / 追加 / 原子写 / 打开 writer / 建目录 / 复制目标 / 重命名 / 建 symlink |
 | `delete` | `remove` / `remove_all` |
 | `traverse` | `walk` 列目录 |
@@ -56,7 +58,7 @@
 | 函数 | 签名 | 说明 |
 |---|---|---|
 | `normalize` | `(path: string) -> string` | 规范化为沙箱内绝对路径 |
-| `join` | `(a: string, b: string) -> string` | 拼接并规范化 |
+| `join` | `(a: string, b: string) -> string` | 相对路径从沙箱根开始按顺序拼接，绝对路径替换前缀；折叠点段。只做词法组合，不替代访问时的沙箱校验 |
 | `is_absolute` | `(path: string) -> bool` | 是否绝对路径（平台语义） |
 | `root` | `() -> string` | 当前沙箱根 |
 
@@ -81,7 +83,7 @@
 | `open_reader(path) -> Reader` | 打开只读流 |
 | `open_writer(path) -> Writer` | 打开截断写流 |
 | `open_append(path) -> Writer` | 打开追加写流 |
-| `Reader.read_chunk(max: int64) -> string` | 读一块；`is_eof()` 标记流结束 |
+| `Reader.read_chunk(max: int64) -> string` | 请求大小限制为 1 至 1,048,576 字节，非正数按 1 字节请求；`is_eof()` 标记流结束 |
 | `Reader.close() -> void` | 关闭 reader |
 | `Writer.write_chunk(data: string) -> int64` | 写一块，返回字节数 |
 | `Writer.close() -> void` | 关闭 writer |
@@ -102,8 +104,8 @@
 |---|---|---|
 | `mkdir` | `(path: string) -> void` | 建单级目录 |
 | `mkdir_all` | `(path: string) -> void` | 递归建目录 |
-| `remove` | `(path: string) -> void` | 删除文件或空目录 |
-| `remove_all` | `(path: string) -> void` | 递归删除 |
+| `remove` | `(path: string) -> void` | 删除文件、空目录或链接本身 |
+| `remove_all` | `(path: string) -> void` | 即使授权删除，也拒绝沙箱根及其别名；只对根内真实子目录递归；链接叶子仅删除链接本身，不遍历目标 |
 | `rename` | `(from: string, to: string) -> void` | 重命名 / 覆盖目标 |
 | `copy` | `(from: string, to: string) -> void` | 复制文件 |
 | `walk` | `(path: string) -> List<string>` | 递归列出相对路径，目录内按名排序 |
@@ -120,7 +122,7 @@
 
 > **[partial]** 跨进程文件锁：当前实现是进程内咨询锁（句柄槽持有文件打开句柄），尚未接 `flock` / `LockFileEx`。同进程内重复加锁返回 `AlreadyExists`。
 
-## 能力矩阵
+## 能力矩阵（解释器，其他后端另列）
 
 | 能力 | Windows | Linux | macOS | 沙箱语义 |
 |---|---|---|---|---|
@@ -180,3 +182,24 @@ fn main() {
 每次新建原生解释器根 VM 时独立创建 read、write、traverse 三项默认授权，delete 关闭。热重载保持授权。该 VM 的任务与协程在自己的调度器内共享这一组令牌，任何一方授权或撤销对同组后续调用生效；并行测试和其他根 VM 互不修改授权。未知令牌不产生部分修改。
 
 此处只隔离令牌，不把同一进程中的 VM 当成隔离不可信代码的安全边界。文件句柄注册表、根路径配置、咨询锁和进程环境并未随令牌拆分；不影响独立 AOT 游戏进程或 Wasm。用 `cargo test -p wang-core --test fs_grants` 复验。
+
+## wang2cpp 独立程序文件接口（已写待验）
+
+[文件桥接](../crates/wang-core/src/wang2cpp_fs.hpp) 只在工程解析到 `Sys.Fs*` 时加入生成的 C++17 源码。按桥接模块选择不等于每个函数或最终机器码均已裁剪。对照入口是 [cpp_fs.rs](../crates/wang-cli/tests/cpp_fs.rs)，两份独立临时根目录分别运行 VM 与 C++。以下为待集中验收的实现范围，不代表实测通过：
+
+| 操作 | 授权与边界 |
+|---|---|
+| `root`、`normalize`、`join`、`is_absolute` | `join` 仅做词法组合，不能用于证明路径有权限；`normalize` 检查沙箱与现有祖先。测试用 `set_root_for_test` 不开放。 |
+| 文本、hex 与原始字节、`stat`、`lstat`、`exists` | 读取要求 read；文本、hex、原始字节写入及文本追加要求 write。普通写不建父目录；非法 hex 在截断前拒绝。 |
+| 创建目录、临时文件/目录、复制、重命名、链接 | 临时前缀只接受单段，独占创建在根下的 `.wang-tmp`。复制要求来源 read 和目标 write，当前按文件整体读入后写出，不承诺复制权限位或时间戳；重命名需要 write。 |
+| `walk`、`remove`、`remove_all` | 遍历要求 traverse，按名称排序的深度优先相对路径。删除要求 delete；递归操作不进入链接，禁止删除或重命名沙箱根。 |
+| 流与锁 | 打开时检查读写授权；读块大小限制为 1–1048576 字节，按块替换非法 UTF-8，读到零字节才表示 EOF。二进制载荷使用字节接口。锁按路径字符串在进程内互斥，使用独立锁文件，打开锁会截断该文件。 |
+
+- `read_text` 要求有效 UTF-8，非法字节返回 `IoError`。撤销 read 后，解释器和 C++ 的 `Sys.FsExists` 均返回 `PermissionDenied`；有权限但路径缺失或拒绝解析时返回成功的 false。需要区分原因时用 `fs.read_text_result`。
+- 根由 `WANG_SANDBOX` 或当前目录确定。POSIX 使用根目录描述符和逐段 `openat`，Windows 使用宽路径和目录句柄、拒绝重解析点。读写不经过符号链接或链接祖先。不承诺防御其他进程并发改动目录树。
+- 原子替换会创建缺失父目录，独占创建同目录暂存，写完并同步后再替换，异常时清理暂存。它允许替换已有文件，不提供“仅当目标不存在时才创建”的并发语义。没有目录项断电持久性保证。
+- 回归入口：`crates/wang-cli/tests/cli_tools.rs` 的 `cpp_app_io_respects_the_same_sandbox_as_the_vm` 及 `order_report_cli_contract`。Windows 创建符号链接受权限限制，未执行链接分支时不可作为该项验收证据。
+
+## C++ 命令行参数
+
+`os.args()` 通过 `Sys.OsArgs()` 返回实参数组，不包括可执行文件名。Windows 和 Linux 的 wang2cpp 产物复用 `Os.Args()` 捕获的 argv，不再固定返回空数组。复核时在 pwsh 里用 `wang run tests/cpp_args.wang -- 3306 'a b' ''`，再用同样的三个参数调用 `wang build-cpp tests/cpp_args.wang -o build/args` 生成的程序，两者都应输出 `argv ok`。

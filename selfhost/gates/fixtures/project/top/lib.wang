@@ -1,0 +1,3 @@
+pub fn value() -> int64 {
+    return 2;
+}

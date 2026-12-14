@@ -1,0 +1,106 @@
+import flags;
+
+fn options() -> flags.Parser {
+    let p = flags.parser("builder [options] FILE");
+    p.flag("verbose", "v", "Show details");
+    p.flag("quiet", "q", "Less output");
+    p.many("define", "D", "KEY=VALUE", "Set property");
+    p.option("output", "o", "PATH", "Output file");
+    p.option("offset", "", "N", "Start at N");
+    return p;
+}
+
+@test
+fn groups_and_boundary() {
+    let result = options().parse(["first", "-vqDk=a=b", "--define", "a b", "-o=新 文件", "-", "--", "-v", "--", ""]);
+    Assert(result.ok);
+    AssertEq(result.index, -1);
+    Assert(result.enabled("verbose"));
+    Assert(result.enabled("quiet"));
+    AssertEq(result.all("define").Join("|"), "k=a=b|a b");
+    AssertEq(result.get_or("define", "unused"), "a b");
+    AssertEq(result.get_or("output", ""), "新 文件");
+    AssertEq(result.positionals.Join("|"), "first|-|-v|--|");
+}
+
+@test
+fn explicit_false_empty_or_missing() {
+    let p = options();
+    let result = p.parse(["--verbose=false", "--output=", "-D", "", "-q=true"]);
+    Assert(result.ok);
+    Assert(result.has("verbose"));
+    Assert(!result.enabled("verbose"));
+    Assert(result.enabled("quiet"));
+    Assert(result.has("output"));
+    AssertEq(result.get_or("output", "default"), "");
+    AssertEq(result.all("define").Len(), 1);
+    AssertEq(result.get_or("offset", "default"), "default");
+    AssertEq(result.all("offset").Len(), 0);
+    Assert(!result.has("v"));
+}
+
+@test
+fn operand_sign_and_dash_values() {
+    let result = options().parse(["--offset", "-.5e+2", "-1", "-o-", "--define=--", "-D--key"]);
+    Assert(result.ok);
+    AssertEq(result.positionals.Get(0), "-1");
+    AssertEq(result.get_or("offset", ""), "-.5e+2");
+    AssertEq(result.get_or("output", ""), "-");
+    AssertEq(result.all("define").Join("|"), "--|--key");
+}
+
+@test
+fn error_is_atomic_and_reusable() {
+    let p = options();
+    let bad = p.parse(["in", "-Dfirst", "-o", "-v"]);
+    Assert(!bad.ok);
+    AssertEq(bad.code, "missing_value");
+    AssertEq(bad.index, 2);
+    Assert(!bad.has("define"));
+    AssertEq(bad.positionals.Len(), 0);
+    AssertEq(p.parse(["--output", "--"]).code, "missing_value");
+    AssertEq(p.parse(["--output"]).code, "missing_value");
+    AssertEq(p.parse(["-vv"]).code, "duplicate");
+    AssertEq(p.parse(["-ofoo", "--output=bar"]).index, 1);
+    AssertEq(p.parse(["-vqz"]).code, "unknown");
+    AssertEq(p.parse(["--=bad"]).code, "unknown");
+    AssertEq(p.parse(["-v="]).code, "boolean");
+    let hidden = p.parse(["--quiet=redacted-value"]);
+    AssertEq(hidden.code, "boolean");
+    Assert(!hidden.error.Contains("redacted-value"));
+    Assert(!p.parse(["--unknown=redacted-value"]).error.Contains("redacted-value"));
+    Assert(p.parse(["--output", "ok"]).ok);
+}
+
+@test
+fn parse_real_list_and_isolate_results() {
+    let argv: List<string> = List.New();
+    argv.Push("-Dtag");
+    argv.Push("--define=tag");
+    let p = options();
+    let first = p.parse(argv);
+    let second = p.parse(argv);
+    let copy = first.all("define");
+    copy.Clear();
+    argv.Clear();
+    AssertEq(first.all("define").Join(","), "tag,tag");
+    AssertEq(second.all("define").Len(), 2);
+    Assert(!p.parse(argv).has("define"));
+}
+
+@test
+fn stable_help_and_required_order() {
+    let p = flags.parser("fetch");
+    p.option("source", "s", "URI", "Input");
+    p.many("tag", "", "TEXT", "Match");
+    p.require("tag");
+    p.require("source");
+    AssertEq(p.usage(), "Usage: fetch\n  -s, --source URI (required)  Input\n  --tag TEXT... (required)  Match");
+    let empty: List<string> = List.New();
+    let missing = p.parse(empty);
+    AssertEq(missing.code, "required");
+    AssertEq(missing.index, 0);
+    Assert(missing.error.Contains("--source"));
+    AssertEq(p.parse(["-s", "a"]).index, 2);
+    Assert(p.parse(["--tag=", "-sa"]).ok);
+}

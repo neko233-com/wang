@@ -1,3 +1,6 @@
+mod extensions;
+mod patterns;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -102,6 +105,9 @@ pub struct CheckedModule {
     pub path: String,
     pub source: Arc<SourceFile>,
     pub aliases: HashMap<String, usize>,
+    /// Declared package name and resolved module ID, in source order.
+    /// File imports are not package capabilities, even if the stems coincide.
+    pub package_imports: Vec<(String, usize)>,
     pub package_root: PathBuf,
     pub is_dep: bool,
 }
@@ -207,6 +213,8 @@ pub struct GlobalDef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Res {
     None,
+    /// A type-qualified constant. Its qualifier is not a runtime expression.
+    EnumVariant { module: usize, value: i64 },
     Fn {
         module: usize,
         name: String,
@@ -417,6 +425,12 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    pub fn imported_packages(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().flat_map(|m| {
+            m.package_imports.iter().map(|(name, _)| name.as_str())
+        })
+    }
+
     pub fn main_key(&self) -> Option<String> {
         let key = format!("m{}::main", self.entry);
         self.functions.get(&key).map(|f| f.key.clone())
@@ -445,6 +459,7 @@ pub fn check(
         types: vec![Type::Void; total],
         resolutions: vec![Res::None; total],
         functions: HashMap::new(),
+        extensions: HashMap::new(),
         structs: HashMap::new(),
         interfaces: HashMap::new(),
         enums: HashMap::new(),
@@ -476,6 +491,7 @@ struct Checker {
     types: Vec<Type>,
     resolutions: Vec<Res>,
     functions: HashMap<String, FnDef>,
+    extensions: HashMap<String, Vec<extensions::Candidate>>,
     structs: HashMap<String, StructDef>,
     interfaces: HashMap<String, InterfaceDef>,
     enums: HashMap<String, EnumDef>,
@@ -541,7 +557,15 @@ impl Checker {
             .flat_map(|m| m.ast.items.iter().cloned().map(move |i| (m.id, i)))
             .collect();
 
+        // Enum types must be available to every signature, including
+        // interfaces and declarations in modules loaded before the owner.
         for (mid, item) in &items {
+            if let Item::Enum(decl) = item {
+                self.register_enum(*mid, decl.clone());
+            }
+        }
+        for (mid, item) in &items {
+            self.index_extensions(*mid, item);
             if let Item::Interface(decl) = item {
                 self.register_interface(*mid, decl.clone());
             }
@@ -557,7 +581,7 @@ impl Checker {
         for (mid, item) in items {
             match item {
                 Item::Struct(decl) => self.register_struct(mid, decl),
-                Item::Enum(decl) => self.register_enum(mid, decl),
+                Item::Enum(_) => {}
                 Item::Fn(decl) => self.register_fn(mid, decl),
                 Item::Interface(_) => {}
                 Item::Global(decl) => self.register_global(mid, decl),
@@ -578,6 +602,9 @@ impl Checker {
                 format!("duplicate type `{}` in this module", decl.name),
             );
             return;
+        }
+        if decl.variants.is_empty() {
+            self.error(module, decl.span, "an enum must declare at least one variant");
         }
         let mut seen_names = std::collections::HashSet::new();
         let mut seen_values = std::collections::HashSet::new();
@@ -614,28 +641,42 @@ impl Checker {
         );
     }
 
-    fn check_enum_access(
-        &mut self,
-        e: &EnumDef,
-        variant: &str,
-        _base_span: Span,
-        variant_span: Span,
-    ) -> Type {
-        if e.variant(variant).is_some() {
-            Type::Enum(e.key.clone())
-        } else {
-            self.error(
-                e.module,
-                variant_span,
-                format!("enum `{}` has no variant `{}`", e.name, variant),
-            );
-            Type::Error
+    fn resolve_enum_variant(&mut self, expr: &Expr, base: &Expr, member: &str) -> Option<Type> {
+        let module = self.current_module;
+        let (owner, name) = match &base.kind {
+            ExprKind::Ident(name) if !self.is_local(name)
+                && self.lookup_global(module, name).is_none()
+                && !self.modules[module].aliases.contains_key(name) => (module, name),
+            ExprKind::Field { base: qualifier, name } => {
+                let ExprKind::Ident(alias) = &qualifier.kind else { return None };
+                if self.is_local(alias) {
+                    return None;
+                }
+                let owner = *self.modules[module].aliases.get(alias)?;
+                if self.lookup_global(owner, name).is_some() {
+                    return None;
+                }
+                (owner, name)
+            }
+            _ => return None,
+        };
+        let key = format!("m{owner}::{name}");
+        let def = self.enums.get(&key)?;
+        if owner != module && !def.is_pub {
+            self.error(module, expr.span, format!("enum `{name}` is private"));
+            return Some(Type::Error);
         }
+        let Some(value) = def.variant(member).map(|v| v.value) else {
+            self.error(module, expr.span, format!("enum `{name}` has no variant `{member}`"));
+            return Some(Type::Error);
+        };
+        self.set_res(expr.id, Res::EnumVariant { module: owner, value });
+        Some(Type::Enum(key))
     }
 
     fn register_interface(&mut self, module: usize, decl: InterfaceDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.interfaces.contains_key(&key) || self.structs.contains_key(&key) {
+        if self.enums.contains_key(&key) || self.interfaces.contains_key(&key) || self.structs.contains_key(&key) {
             self.error(
                 module,
                 decl.span,
@@ -733,7 +774,7 @@ impl Checker {
 
     fn prefill_struct_skeleton(&mut self, module: usize, decl: &StructDecl) {
         let key = format!("m{}::{}", module, decl.name);
-        if self.structs.contains_key(&key) {
+        if self.enums.contains_key(&key) || self.structs.contains_key(&key) {
             return;
         }
         self.structs.insert(
@@ -1106,6 +1147,7 @@ impl Checker {
     fn defaultable(&mut self, ty: &Type, module: usize, span: Span) {
         match ty {
             Type::Void | Type::Error => {}
+            Type::Enum(_) => self.error(module, span, "an enum global needs an initializer"),
             Type::Struct(_) => {
                 self.error(
                     module,
@@ -1215,6 +1257,12 @@ impl Checker {
                 path: m.path.clone(),
                 source: m.source.clone(),
                 aliases: m.aliases.clone(),
+                package_imports: m.ast.items.iter().filter_map(|item| {
+                    let Item::Import(import) = item else { return None };
+                    let ImportPath::Package(name) = &import.path else { return None };
+                    let alias = import.alias.as_ref().unwrap_or(name);
+                    m.aliases.get(alias).map(|&target| (name.clone(), target))
+                }).collect(),
                 package_root: m.package_root.clone(),
                 is_dep: m.is_dep,
             })
@@ -1407,17 +1455,8 @@ impl Checker {
                     builtin
                 } else {
                     let key = format!("m{}::{}", module, name);
-                    if let Some(e) = self.enums.get(&key) {
-                        return if e.is_pub {
-                            Type::Enum(key)
-                        } else {
-                            self.error(
-                                module,
-                                tr.span,
-                                format!("enum `{}` is private", name),
-                            );
-                            Type::Error
-                        };
+                    if self.enums.contains_key(&key) {
+                        return Type::Enum(key);
                     }
                     if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
@@ -1630,7 +1669,11 @@ impl Checker {
                         );
                     }
                 } else if let Some(v) = value {
-                    self.check_expr(v, Some(&self.current_ret.clone()));
+                    // An any return accepts the computed value, not an untyped
+                    // arithmetic operation. Keep the concrete result type for
+                    // evaluation (including script tail expressions).
+                    let expected = (self.current_ret != Type::Any).then(|| self.current_ret.clone());
+                    self.check_expr(v, expected.as_ref());
                 } else {
                     self.error(
                         self.current_module,
@@ -1884,6 +1927,7 @@ impl Checker {
                 }
                 Type::Error
             }
+            ExprKind::Match { subject, arms } => self.check_match(subject, arms, expected, e.span),
             ExprKind::Await(inner) => {
                 if self.async_depth == 0 {
                     self.error(
@@ -1944,15 +1988,12 @@ impl Checker {
             }
             ExprKind::Call { callee, args } => self.check_call(e, callee, args),
             ExprKind::Field { base, name } => {
-                let expr_id = e.id;
+                if let Some(ty) = self.resolve_enum_variant(e, base, name) {
+                    return ty;
+                }
                 if let ExprKind::Ident(alias) = &base.kind {
                     if !self.is_local(alias) {
                         if let Some(&target) = self.modules[module].aliases.get(alias) {
-                            let enum_key = format!("m{}::{}", target, name);
-                            if let Some(def) = self.enums.get(&enum_key).cloned() {
-                                let span = def.span;
-                                return self.check_enum_access(&def, name, span, span);
-                            }
                             let key = format!("m{}::{}", target, name);
                             if let Some(g) = self.globals.get(&key).cloned() {
                                 if !g.is_pub {
@@ -1981,28 +2022,6 @@ impl Checker {
                     }
                 }
                 let base_ty = self.check_expr(base, None);
-                if let Type::Enum(enum_key) = &base_ty {
-                    if let Some(e) = self.enums.get(enum_key) {
-                        let Some(variant_def) = e.variant(name) else {
-                            self.error(
-                                e.module,
-                                e.span,
-                                format!("enum `{}` has no variant `{}`", e.name, name),
-                            );
-                            return Type::Error;
-                        };
-                        let derived = Expr {
-                            id: expr_id,
-                            kind: ExprKind::EnumVariant {
-                                enum_key: e.key.clone(),
-                                variant: name.clone(),
-                                value: variant_def.value,
-                            },
-                            span: e.span,
-                        };
-                        return self.check_expr(&derived, expected);
-                    }
-                }
                 if let Type::Struct(key) = &base_ty {
                     if let Some(field) = self
                         .lookup_struct(key)
@@ -2030,11 +2049,12 @@ impl Checker {
                 Type::Error
             }
             ExprKind::EnumVariant { enum_key, variant, value } => {
-                if let Some(def) = self.enums.get(enum_key) {
-                    let _ = (def, variant, value);
-                    self.set_type(e.id, Type::Enum(enum_key.clone()));
+                if self.enums.get(enum_key).and_then(|def| def.variant(variant))
+                    .is_some_and(|v| v.value == *value)
+                {
                     Type::Enum(enum_key.clone())
                 } else {
+                    self.error(module, e.span, "invalid enum constant");
                     Type::Error
                 }
             }
@@ -2773,38 +2793,10 @@ impl Checker {
         call: &Expr,
     ) -> Option<Type> {
         let module = self.current_module;
-        let mut local = Vec::new();
-        let mut imported = Vec::new();
-        for f in self.functions.values() {
-            if f.name != name || f.params.is_empty() {
-                continue;
-            }
-            let key_parts = f.key.split("::").count();
-            if key_parts != 2 {
-                continue;
-            }
-            if !assignable(recv, &f.params[0].1) {
-                continue;
-            }
-            if f.module == module {
-                local.push(f.clone());
-            } else if f.is_pub {
-                imported.push(f.clone());
-            }
-        }
-        let candidates = if !local.is_empty() { local } else { imported };
-        let f = match candidates.len() {
-            0 => return None,
-            1 => candidates.into_iter().next().unwrap(),
-            _ => {
-                self.error(
-                    module,
-                    span,
-                    format!(
-                        "ambiguous extension method `{}` for type `{}`: multiple candidates",
-                        name, recv
-                    ),
-                );
+        let f = match self.extension_target(recv, name) {
+            Ok(target) => target?,
+            Err(message) => {
+                self.error_code(module, span, "E_EXTENSION_AMBIGUOUS", message);
                 return Some(Type::Error);
             }
         };
@@ -3082,7 +3074,11 @@ impl Checker {
         }
         for (i, arg) in args.iter().enumerate() {
             if let Some(ty) = param_tys.get(i) {
-                self.check_expr(arg, Some(ty));
+                if recv == Type::Arena && name == "Alloc" {
+                    self.check_expr(arg, None);
+                } else {
+                    self.check_expr(arg, Some(ty));
+                }
             } else {
                 self.check_expr(arg, None);
             }
@@ -3269,7 +3265,12 @@ impl Checker {
             }
             for (i, arg) in args.iter().enumerate() {
                 if let Some(ty) = params.get(i) {
-                    checker.check_expr(arg, Some(ty));
+                    // Retain the concrete payload for native boxing and lifetime checks.
+                    if name.starts_with("Json.Order.") && *ty == Type::Any {
+                        checker.check_expr(arg, None);
+                    } else {
+                        checker.check_expr(arg, Some(ty));
+                    }
                 } else {
                     checker.check_expr(arg, None);
                 }
@@ -3306,6 +3307,20 @@ impl Checker {
             "Bytes.New" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Bytes),
             "Bytes.FromString" => simple(self, args, &[Type::Str], Type::Bytes),
             "Crypto.HexDecodeBytes" => simple(self, args, &[Type::Str], Type::Bytes),
+            "Crypto.HexEncode" => {
+                if args.len() != 1 {
+                    self.error(module, span, "`Crypto.HexEncode` expects one argument");
+                }
+                for arg in args {
+                    let ty = self.check_expr(arg, None);
+                    if !matches!(ty, Type::Str | Type::Bytes | Type::MemView | Type::Error) {
+                        self.error(module, arg.span, format!(
+                            "`Crypto.HexEncode` expects string, byte[] or memview, found `{ty}`"
+                        ));
+                    }
+                }
+                Type::Str
+            }
             "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
             | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
                 self,
@@ -3690,8 +3705,17 @@ impl Checker {
             ),
             "Set.New" => simple(self, args, &[], Type::Set(Box::new(Type::Error))),
             "Queue.New" => simple(self, args, &[], Type::Queue(Box::new(Type::Error))),
-            "Rc.New" => simple(self, args, &[Type::Any], Type::Rc(Box::new(Type::Any))),
-            "Arc.New" => simple(self, args, &[Type::Any], Type::Arc(Box::new(Type::Any))),
+            "Rc.New" | "Arc.New" => {
+                let payload = match args {
+                    [arg] => settle_literal(self.check_expr(arg, None)),
+                    _ => simple(self, args, &[Type::Any], Type::Error),
+                };
+                if name == "Rc.New" {
+                    Type::Rc(Box::new(payload))
+                } else {
+                    Type::Arc(Box::new(payload))
+                }
+            }
             "Arena.Begin" => simple(self, args, &[], Type::Arena),
             "Uuid.New" | "Uuid.V7" => simple(self, args, &[], Type::Str),
             "Mock.Set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),
@@ -3707,7 +3731,6 @@ impl Checker {
             | "Crypto.Sha256Hex"
             | "Crypto.Base64Encode"
             | "Crypto.Base64Decode"
-            | "Crypto.HexEncode"
             | "Crypto.HexDecode"
             | "Compress.GzipBase64"
             | "Compress.GunzipBase64"
@@ -3834,6 +3857,10 @@ fn assignable(from: &Type, to: &Type) -> bool {
             assignable(inner, view)
         }
         (ReadOnlyList(inner), ReadOnlyList(view)) => assignable(inner, view),
+        // Views share the original storage. Key lookup and GetOr must keep
+        // the same representation; never widen a key or expose a mutable view.
+        (Map(k, v), ReadOnlyMap(vk, vv)) => k == vk && v == vv,
+        (Set(t), ReadOnlySet(view)) => t == view,
         (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) => {
             assignable(a, b) || matches!(&**a, Type::Any)
         }
@@ -3854,6 +3881,11 @@ fn assignable(from: &Type, to: &Type) -> bool {
 fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
+    }
+    // Dynamic values do not carry an enum identity. Do not let an
+    // arbitrary integer become a nominal variant via `any`.
+    if matches!(to, Type::Enum(_)) {
+        return false;
     }
     // An explicit cast is the only way out of `any`; it is checked at runtime.
     if matches!(from, Type::Any | Type::TypeParam) || matches!(to, Type::Any | Type::TypeParam) {

@@ -6,6 +6,17 @@ use std::time::Duration;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
+// Winsock copies the available prefix, discards the datagram tail and
+// returns WSAEMSGSIZE. Unix instead returns the number of bytes copied.
+fn recv_datagram(socket: &UdpSocket, dst: &mut [u8]) -> std::io::Result<usize> {
+    match socket.recv_from(dst) {
+        Ok((n, _)) => Ok(n),
+        #[cfg(windows)]
+        Err(e) if e.raw_os_error() == Some(10040) => Ok(dst.len()),
+        Err(e) => Err(e),
+    }
+}
+
 pub enum NetHandle {
     TcpListener(TcpListener),
     TcpStream(TcpStream),
@@ -150,8 +161,7 @@ impl NetRegistry {
         match self.handles.get(&id) {
             Some(NetHandle::Udp(socket)) => {
                 let mut buf = vec![0u8; max.clamp(1, 65535) as usize];
-                let (n, _addr) = socket
-                    .recv_from(&mut buf)
+                let n = recv_datagram(socket, &mut buf)
                     .map_err(|e| format!("udp recv on handle {}: {}", id, e))?;
                 Ok(String::from_utf8_lossy(&buf[..n]).to_string())
             }
@@ -165,8 +175,7 @@ impl NetRegistry {
     pub fn udp_recv_into(&mut self, id: i64, dst: &mut [u8]) -> Result<i32, String> {
         match self.handles.get_mut(&id) {
             Some(NetHandle::Udp(socket)) => {
-                let (n, _addr) = socket
-                    .recv_from(dst)
+                let n = recv_datagram(socket, dst)
                     .map_err(|e| format!("udp recv on handle {}: {}", id, e))?;
                 Ok(n as i32)
             }
@@ -367,6 +376,23 @@ mod tests {
         assert_eq!(dst[4], 0);
         registry.close(handle).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn udp_truncation_preserves_prefix_and_message_boundary() {
+        let mut registry = NetRegistry::new();
+        let h = registry.udp_bind("127.0.0.1:0").unwrap();
+        registry.set_timeout(h, 2000).unwrap();
+        let addr = registry.local_addr(h).unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for msg in [b"abcdef".as_slice(), b"xyz", b"done"] {
+            tx.send_to(msg, &addr).unwrap();
+        }
+        let mut window = [9; 4];
+        assert_eq!(registry.udp_recv_into(h, &mut window[1..3]).unwrap(), 2);
+        assert_eq!(window, [9, b'a', b'b', 9]);
+        assert_eq!(registry.udp_recv(h, 1).unwrap(), "x");
+        assert_eq!(registry.udp_recv(h, 10).unwrap(), "done");
     }
 
     #[test]

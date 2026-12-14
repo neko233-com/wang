@@ -1,0 +1,43 @@
+@test
+fn scalar_tags_do_not_coerce() {
+    let a = Json.Parse(r#"[true,1,1.0,1e0,-0,"1",null,{}]"#);
+    AssertEq(Json.Type(a), "array");
+    AssertEq(Json.Type(Json.Get(a, "[0]")), "bool");
+    AssertEq(Json.Type(Json.Get(a, "[1]")), "int");
+    AssertEq(Json.Type(Json.Get(a, "[2]")), "float");
+    AssertEq(Json.Type(Json.Get(a, "[3]")), "float");
+    AssertEq(Json.Type(Json.Get(a, "[4]")), "float");
+    AssertEq(Json.Type(Json.Get(a, "[5]")), "string");
+    AssertEq(Json.Type(Json.Get(a, "[6]")), "null");
+    AssertEq(Json.Type(Json.Get(a, "[7]")), "object");
+    AssertEq(Json.Type(Json.FromBool(false)), "bool");
+    AssertEq(Json.Type(Json.FromF64(1.0)), "float");
+}
+
+@test
+fn signed_boundaries_round_trip() {
+    let text = "[-9223372036854775808,-2305843009213693953,-2305843009213693952,2305843009213693951,2305843009213693952,9223372036854775807]";
+    let a = Json.Parse(text);
+    let max: int64 = 9223372036854775807;
+    let min: int64 = -max - 1;
+    AssertEq(Json.AsI64(Json.Get(a, "[0]")), min);
+    AssertEq(Json.AsI64(Json.Get(a, "[5]")), max);
+    AssertEq(Json.Stringify(a), text);
+    let copy = Json.Array();
+    var i: int32 = 0;
+    while (i < Json.Len(a)) {
+        let item = Json.Get(a, "[" + ToString(i) + "]");
+        AssertEq(Json.Type(item), "int");
+        let wrapped = Json.FromI64(Json.AsI64(item));
+        AssertEq(Json.Type(wrapped), "int");
+        Json.Push(copy, wrapped);
+        i += 1;
+    }
+    AssertEq(Json.Stringify(copy), text);
+}
+
+fn main() {
+    scalar_tags_do_not_coerce();
+    signed_boundaries_round_trip();
+    Io.Println("json scalar kinds ok");
+}

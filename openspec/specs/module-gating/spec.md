@@ -13,7 +13,7 @@
 | M1-manifest-model | `[modules]` allow/deny/profiles 清单结构 | [implemented] |
 | M2-policy-resolution | deny 优先、profile 覆盖、未列即禁用的解析语义 | [implemented] |
 | M3-check-rejection | 禁用模块在 check 阶段结构化报错 | [implemented]（部分：import 与 builtin 命名空间调用；反射按名取 / 插件 manifest 仍 planned） |
-| M4-reachability-prune | 入口静态可达性扫描 + 未用禁用模块不进产物 | [implemented]（部分：Wang 模块函数体 / 全局 / 静态数据剔除 + 引用编译期拒绝；运行时 thunk 注册表按命名空间裁剪仍 planned） |
+| M4-reachability-prune | 入口静态可达性扫描 + 未用禁用模块不进产物 | [implemented]（部分：Wang 模块函数体 / 全局 / 静态数据剔除 + 引用编译期拒绝；运行时按需导入见 module-trimming T11，已写待验） |
 | M5-artifact-proof | 产物符号 / 字符串扫描证明禁用模块未进入产物 | [implemented]（部分：对象符号表 / 字符串扫描方法落地；全量 thunk 注册表摘符号随 M6） |
 | M6-runtime-capability | VM 启动校验引用模块集合 ⊆ 允许集合，越界结构化拒绝 | [implemented]（VM 装载回查；完整注册表枚举仍 planned） |
 | M7-plugin-gating | `.wanglib` manifest 声明所需模块，装载前校验 | [implemented 装载链路；宿主工程策略覆盖 pending] |
@@ -64,7 +64,7 @@
 
 已落地（2026-12-08 实测）：
 
-- `import <mod>;` 外部包导入：`loader.rs` 在进入模块图前判策略；编译内置包（`builtin_packages::lookup` 命中，如 `datetime` / `cron`）绕过策略。
+- `import <mod>;` 的旧实现仅检查外部包，内置包绕过策略。新约束见 M10，以 M10 为准（已写待验）。
 - `mod.*` 形式的 builtin 命名空间调用：`checker.rs::check_call` 在 `check_builtin` 之前判策略，禁用则返回 `Type::Error`。
 - 诊断结构：`source.rs::Diagnostic` 新增 `code: Option<String>`；`Diagnostic::error_code(...)` 构造；渲染首行 `error: [E_MODULE_DENIED] <message>`。`code` 为 `None` 时既有诊断格式不变，保持兼容。
 
@@ -78,7 +78,7 @@
 
 ### Requirement: M4-reachability-prune — 可达性裁剪 [implemented]（部分）
 
-构建期从入口 `main` 做静态可达性 BFS；被禁用（裁剪）模块的代码 MUST 不进入 native 产物。
+裁剪以模块和能力域为单位，内部可选择更细优化；被禁用（裁剪）模块的代码和初始化数据 MUST 不进入 native 产物。
 
 #### Scenario: M4-reachability-prune 场景
 - **Given** `--prune=json` 且程序调用 `Json.Parse`，**When** `build-bin --backend native`，**Then** 编译期报 `AOT: builtin module \`json\` is pruned ... reference to \`Json.Parse\` cannot be compiled`，退出非 0，不回退 vm bundle。
@@ -89,14 +89,14 @@
 - 接口已落地：`Build::prune_modules(&HashSet<String>)` 把裁剪名单 union 进 `Build.pruned_modules`；清单 `[modules].deny`（含 profile deny 并集）由 `ModulePolicy::effective_deny(profile)` 透出，CLI `--prune=<name>,...` 追加同名集合。
 - AOT 后端（`wang-aot`）据此：跳过被裁模块的用户函数体；被裁模块的全局 / 静态数据从 `.wang.globals` 与 load-time 初始化剔除；可达扫描命中被裁模块函数、或代码生成碰到被裁 builtin 命名空间调用，MUST 编译期报错（不生成调用、不拖到链接期崩），错误带模块名与引用符号。
 - 命名匹配：用户文件 / stdlib 模块按源码路径文件名 stem 匹配；builtin 命名空间按调用全名（`<ns>.<fn>`）的前缀匹配。
-- 仍 planned：运行时 thunk 注册表（`wang_<ns>_*` 导入符号）按命名空间裁剪；解释器 / VM bundle 不做代码剔除，不得宣称已剔除。
+- 运行时导入按调用绑定（已写待验），最终链接器对未用节的剔除仍需单独证明；解释器 / VM bundle 不做代码剔除，不得宣称已剔除。
 
 ### Requirement: M5-artifact-proof — 产物证明 [implemented]（部分）
 
 裁剪生效后，MUST 能扫描产物证明被裁模块的 Wang 侧标识不出现。
 
-- 方法：解析生成的 COFF/ELF 对象符号表（`wang_m<id>_<fn>` 用户函数符号），或对 `.obj` / 最终可执行文件做可打印字符串扫描，比对裁前 / 裁后产物；体积按 MB 两位小数记录裁前 / 裁后 / 差值。
-- 边界：当前运行时 thunk 注册表仍一次性声明全量，未用绑定符号未必从导入表摘除；符号证明以 Wang 侧用户函数符号、模块全局与初始化为准。全量 thunk 注册表枚举 / 摘符号随 M6 落地。
+- 方法：对照模块清单、模块专属数据标记或初始化副作用、能力域依赖和实际运行结果，记录裁前与裁后体积。保留模块内不逐函数验收。
+- 边界：不得将链接后缺少符号名视为已剔除的充分证据。函数与符号细节仅用于排障。见 [module-trimming T11/T12](../module-trimming/spec.md)。
 
 #### Scenario: 裁掉未使用的模块
 
@@ -163,7 +163,32 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 **跨车道接口备忘**
 
 - core 已暴露：`Project::is_module_allowed(module: &str, profile: Option<&str>) -> bool`；`ModulePolicy::effective_allow(profile) -> BTreeSet<String>`。
-- 已接入：`Build::prune_modules(&HashSet<String>)`（裁剪集合 union 进 `Build.pruned_modules`）；AOT 后端按可达性剔除被裁模块函数 / 全局 / 静态数据，引用编译期拒绝。遗留：运行时 thunk 注册表按命名空间摘符号。
+- 已接入：`Build::prune_modules(&HashSet<String>)`（裁剪集合 union 进 `Build.pruned_modules`）；AOT 后端按可达性剔除被裁模块函数 / 全局 / 静态数据，引用编译期拒绝。运行时按需绑定已写待验，最终制品的符号与数据仍待核验。
 - 已接入：loader 导入判定、checker builtin 命名空间调用判定（M3 主体）；VM 装载回查（M6）。
 - 待反射 / 运行时车道：反射按名取禁用模块的拦截；集中登记 builtin 命名空间 / stdlib 包 / 反射模块全量注册表。
 - 待 host / 插件车道：宿主嵌入与 `.wanglib` 装载路径调用 `Vm::set_allowed_modules(...)`；`.wanglib` 装载前 capability 校验（M7）。
+
+### Requirement: M9-explicit-prune — 显式裁剪不能降级
+`build-bin --prune` MUST 接受逗号分隔的非空名称，按 ASCII 大小写无关方式匹配模块文件名（不带扩展名）或内置命名空间。与清单禁止集合取并集；显式请求与 VM 模式互斥，auto 不得退回 VM。
+
+#### Scenario: 不执行被裁模块的初始化器
+- **WHEN** 导入一个只含未引用全局量的模块并显式裁剪
+- **THEN** 原生文件不含该全局量的唯一字符串，保留其余模块的输出。
+
+#### Scenario: 拒绝伪裁剪
+- **WHEN** 要求 VM 打包并指定裁剪列表
+- **THEN** 退出非零，说明裁剪需要 native。
+
+### Requirement: M10-stdlib-import — 标准库包与模块策略
+正式工具链 MUST 先按模块策略检查包名，再解析内置或外部来源。无策略默认开放；受限工程按默认或所选 profile 的 allow 放行且 deny 优先。按包名而不是别名检查每条导入，包括传递导入；不能用别名、脚本入口或已加载缓存规避检查。包名与宿主命名空间是独立授权项，文件导入不按文件名猜包权限。编译期拒绝须带 E_MODULE_DENIED 和导入位置。受限 VM 在初始化前复核实际包导入与命名空间。归档记录生效策略快照与包名，打开时对实际包导入与头部声明取并集。
+
+#### Scenario: 禁用已注册内置包
+- **WHEN** 默认或所选 profile 禁用 bigint，入口或依赖用别名导入
+- **THEN** 在导入处拒绝并报告真实包名；未授权的归档不能靠省略 required 中的包名通过装载。
+
+### Requirement: M11-lazy-package — 只取已用包的源码
+内存构建 MUST 按实际导入读取嵌入源码。重复别名共享一个模块；显式归档链接优先。未导入的库不因注册就生成模块或加入用户归档，不能将此视作 VM 宿主二进制已移除注册表。
+
+#### Scenario: 最小工程
+- **WHEN** 内存入口没有导入，或使用两个别名指向同一内置包
+- **THEN** 前者只含入口模块，后者只增加一份包模块及其实际依赖。

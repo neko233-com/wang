@@ -430,6 +430,17 @@ impl Builder {
                 return Some(ty.display());
             }
             ExprKind::Await(expr) => return self.expr(expr),
+            ExprKind::Match { subject, arms } => {
+                self.expr(subject);
+                let mut result = None;
+                for arm in arms {
+                    arm.pattern.visit(&mut |e| { self.expr(e); });
+                    if let Some(guard) = &arm.guard { self.expr(guard); }
+                    let ty = self.expr(&arm.result);
+                    if result.is_none() { result = ty; }
+                }
+                return result;
+            }
             ExprKind::Unary { expr, .. } => {
                 self.expr(expr);
             }
@@ -474,6 +485,29 @@ mod tests {
         }
         assert!(idx.query(0, None).is_err());
         assert!(Index::new("fn f(){let n = ;}").is_err());
+    }
+
+    #[test]
+    fn match_subject_pattern_guard_and_result_references() {
+        let src = "enum A { Ready = 1 } fn f(a: A, b: bool) -> bool { return match (a) { A.Ready if (b) => b, _ => false }; }";
+        let idx = Index::new(src).unwrap();
+        let subject = idx.query(src.find("(a)").unwrap() + 1, None).unwrap();
+        assert_eq!(subject.offsets.len(), 2);
+        let member = idx.query(src.rfind("Ready").unwrap(), None).unwrap();
+        assert_eq!(member.offsets.len(), 2);
+        let b = idx.query(src.find("(b)").unwrap() + 1, Some("ok")).unwrap();
+        assert_eq!(b.offsets.len(), 3);
+    }
+
+    #[test]
+    fn enum_member_references_are_qualified_by_type() {
+        let src = "enum A { Ready = 1 } enum B { Ready = 1 } fn f() -> B { return B.Ready; }";
+        let idx = Index::new(src).unwrap();
+        let use_at = src.rfind("Ready").unwrap();
+        let variant = idx.query(use_at, None).unwrap();
+        assert_eq!(variant.kind, "variant");
+        assert_eq!(variant.offsets, vec![src.find("B { Ready").unwrap() + 4, use_at]);
+        assert_eq!(idx.query(src.find("Ready").unwrap(), None).unwrap().offsets.len(), 1);
     }
 
     #[test]

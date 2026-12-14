@@ -5,6 +5,11 @@ The unit of delivery is a platform-tagged `.wanglib` archive, interpreted by the
 embedded Wang VM. Business code can be replaced wholesale without shipping a new
 native binary.
 
+This path does not use wang2cpp or replace executable machine code. An archive
+alone is not an app or a device test. For each host, verify the target, load v1,
+call it, replace with v2 preserving hot state, reject an incompatible update,
+and call v2 again. Record Android and iOS results separately.
+
 ```powershell
 wang build-lib . --target android -o build/android/game.wanglib
 wang build-lib . --target ios     -o build/ios/game.wanglib
@@ -21,7 +26,14 @@ wang build-lib . --target ios     -o build/ios/game.wanglib
 | `ios` | iOS host embedding the Wang VM |
 
 Old archives without `target` deserialize as `server`. Unknown targets are
-rejected by `wang build-lib`.
+rejected by `wang build-lib`. The target-aware reader `open_bytes_for` checks the header
+before compiling source; on Android and iOS the platform also constrains the
+generic reader. The desktop `wang_host_run[_watch]` entry accepts server
+archives. The desktop CLI can still read known targets for development;
+`app` is an internal VM bundle mode. Mobile packages reject DLL bindings,
+`Ptr.*` and process exit. These checks are not a sandbox or a signature.
+The watcher reports queued candidates, not successful migration, and joins
+before returning to the host. These changes await consolidated verification.
 
 The archive is source plus metadata. It is not native machine code and does not
 require JIT permissions. The host loads it with the same VM used by the
@@ -66,6 +78,11 @@ iOS:
   and Objective-C host bridges are application code and are not generated yet.
 - iOS cannot download executable code; updates must stay within Apple's
   interpreted-code rules and the app's declared purpose.
-- `wang build-cpp` (wang2cpp) remains the path for performance-critical native
-  modules; hot-updated `.wanglib` code is interpreted. `wang build-bin` defaults to Cranelift AOT; `--vm` is a
-  legacy self-contained runtime pack, not the default AOT path.
+- The VM route described here is not the existing BlackEngine player build.
+  BlackEngine's Android packer uses `build-cpp --emit-cpp --no-plugins` and
+  compiles the player with the NDK into `libblackengine.so`. Its iOS packer
+  also consumes C++ output. Neither is evidence of a VM migration.
+- The offline Wang Playground APK runs bundled WebAssembly in a WebView.
+  It does not invoke the C++ backend or exercise the mobile VM host.
+- wang2cpp is a maintained production target. Keep C++ export and VM reload
+  independently tested. See the [dependency inventory](aot.md#consumers).

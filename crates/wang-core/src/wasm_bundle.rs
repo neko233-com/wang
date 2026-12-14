@@ -142,9 +142,23 @@ fn bundle_root(
     common_parent(&local).unwrap_or(plain_root)
 }
 
+// Bundle metadata can come from a different host. On Unix Path treats the
+// backslashes of a Windows drive/UNC path as part of a single filename.
+fn bundle_path(raw: &Path) -> PathBuf {
+    let path = crate::source::plain_path(raw);
+    #[cfg(not(windows))]
+    if let Some(s) = path.to_str() {
+        if s.starts_with(r"\\") || s.as_bytes().get(1..3) == Some(b":\\") {
+            return PathBuf::from(s.replace('\\', "/"));
+        }
+    }
+    path
+}
+
 /// Longest common ancestor directory of a list of paths.
 fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
-    let mut iter = paths.iter();
+    let normalized: Vec<_> = paths.iter().map(|p| bundle_path(p)).collect();
+    let mut iter = normalized.iter();
     let first = iter.next()?.components();
     let mut common: Vec<_> = first.collect();
     for path in iter {
@@ -172,12 +186,12 @@ fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
 /// file name is used so the key never leaks a host absolute path or a drive
 /// letter.
 fn relative_module_key(root: &Path, raw_path: &Path, fallback: &str) -> String {
-    let plain_root = crate::source::plain_path(root);
-    let plain = crate::source::plain_path(raw_path);
+    let plain_root = bundle_path(root);
+    let plain = bundle_path(raw_path);
     if plain.starts_with("<wang-stdlib>") {
         return plain.to_string_lossy().to_string();
     }
-    if let Ok(relative) = plain.strip_prefix(&plain_root) {
+    if let Some(relative) = plain.strip_prefix(&plain_root).ok().filter(|_| !plain_root.as_os_str().is_empty()) {
         let name = relative.to_string_lossy().replace('\\', "/");
         if !name.is_empty() && !name.starts_with("../") {
             return name;
@@ -521,7 +535,7 @@ mod tests {
             PathBuf::from(r"C:\proj\BlackEngine\src\render\pipeline.wang"),
         ];
         let parent = common_parent(&paths).unwrap();
-        assert_eq!(parent, PathBuf::from(r"C:\proj\BlackEngine\src"));
+        assert_eq!(parent.to_string_lossy().replace('\\', "/"), "C:/proj/BlackEngine/src");
     }
 
     #[test]

@@ -1,0 +1,799 @@
+import "process.wang" as process;
+
+// Select by reachable typed operations, never by scanning the input source.
+pub fn include_op(needs: Map<string, bool>, op: string) {
+    needs.Set("host", true);
+    needs.Set("json", true);
+    if (op == "hs_OsArgs") {
+        needs.Set("os_args", true);
+        needs.Set("objects", true);
+    }
+    if (op == "hs_OsNowMs") { needs.Set("now_ms", true); }
+    if (op.StartsWith("hs_Fs") || op == "hs_present" || op == "hs_OsCwd" || op == "hs_OsSetCwd" || op == "hs_Exec") {
+        needs.Set("host_paths", true);
+        needs.Set("text", true);
+    }
+    if (op == "hs_FsReadChunk" || op == "hs_OsEnvAll" || op == "hs_Exec") {
+        needs.Set("codec", true);
+        needs.Set("lossy", true);
+    }
+    if (op == "hs_FsReadBytes") {
+        needs.Set("bytes", true);
+        needs.Set("hex_text", true);
+    }
+    if (op == "hs_FsWriteBytes") {
+        needs.Set("bytes", true);
+        needs.Set("byte_decode", true);
+    }
+    if (op == "hs_FsRemove" || op == "hs_FsRemoveAll" || op == "hs_FsWalk") {
+        needs.Set("host_tree", true);
+        needs.Set("objects", true);
+    }
+    if (op.StartsWith("hs_FsOpen") || op.EndsWith("Chunk") || op == "hs_FsClose" || op == "hs_FsSeek" || op == "hs_FsLockExclusive" || op == "hs_FsUnlock" || op == "hs_FsSetRoot") {
+        needs.Set("host_streams", true);
+    }
+    if (op.StartsWith("hs_FsRead") || op.StartsWith("hs_FsWrite") || op.StartsWith("hs_FsOpen") || op == "hs_FsAppendText" || op == "hs_FsCopy" || op == "hs_FsTempDir" || op == "hs_FsCreateTemp") {
+        needs.Set("host_open", true);
+    }
+}
+
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = foundation();
+    if (needs.Has("host_paths")) { s += paths(); }
+    if (needs.Has("hs_FsGrant") || needs.Has("hs_FsRevoke") || needs.Has("hs_FsCaps")) { s += caps(); }
+    if (needs.Has("host_open") || needs.Has("host_streams")) { s += open_ops(); }
+    if (needs.Has("hs_FsReadText") || needs.Has("hs_FsReadBytes") || needs.Has("hs_FsReadByteBuf")) { s += read_file(); }
+    if (needs.Has("hs_FsReadText")) { s += read_text(); }
+    if (needs.Has("hs_FsReadBytes")) { s += read_hex(); }
+    if (needs.Has("hs_FsReadByteBuf")) { s += read_bytes(); }
+    if (needs.Has("hs_FsWriteText") || needs.Has("hs_FsAppendText") || needs.Has("hs_FsWriteBytes") || needs.Has("hs_FsWriteByteBuf")) { s += write_file(); }
+    if (needs.Has("hs_FsWriteBytes")) { s += write_hex(); }
+    if (needs.Has("host_streams")) { s += streams(); }
+    if (needs.Has("hs_FsReadChunk")) { s += chunk(); }
+    if (needs.Has("hs_FsSetRoot")) { s += set_root(); }
+    let tmp = needs.Has("hs_FsTempDir") || needs.Has("hs_FsCreateTemp");
+    if (tmp || needs.Has("hs_FsMkdir") || needs.Has("hs_FsMkdirAll")) { s += dirs(); }
+    if (tmp || needs.Has("hs_FsWriteTextAtomic")) { s += unique(); }
+    if (tmp) { s += temporary(); }
+    if (needs.Has("lg_Configure") || needs.Has("hs_FsRename") || needs.Has("hs_FsWriteTextAtomic")) { s += move_file(); }
+    if (needs.Has("hs_FsWriteTextAtomic")) { s += atomic_write(); }
+    if (needs.Has("hs_FsCopy")) { s += copy_file(); }
+    if (needs.Has("hs_FsSymlink")) { s += symlink(); }
+    if (needs.Has("host_tree")) { s += tree(); }
+    if (needs.Has("hs_OsEnv") || needs.Has("hs_OsLocale")) { s += process.env_ops(); }
+    if (needs.Has("hs_OsEnvAll")) { s += process.env_all(); }
+    if (needs.Has("hs_OsArgs")) { s += process.argv(); }
+    if (needs.Has("hs_OsCwd")) { s += process.cwd(); }
+    if (needs.Has("hs_OsSetCwd")) { s += process.change_dir(); }
+    if (needs.Has("hs_OsPlatform") || needs.Has("hs_OsStdioWrite") || needs.Has("hs_OsExit")) { s += process.system_ops(); }
+    if (needs.Has("hs_OsMonotonicMs")) { s += process.monotonic(); }
+    if (needs.Has("hs_OsNowMs")) { s += process.wall_clock(); }
+    if (needs.Has("hs_Exec")) { s += process.execute(); }
+    return s;
+}
+
+fn foundation() -> string {
+    return r##"#include <errno.h>
+#include <time.h>
+#include <ctype.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <share.h>
+#include <process.h>
+#include <sys/stat.h>
+#else
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <dirent.h>
+#endif
+static int hs_eq(Str a,Str b) { return a.n==b.n && !memcmp(a.p,b.p,a.n); }
+static int hs_nul(Str s) { return memchr(s.p,0,s.n)!=NULL; }
+static char *hs_z(Str s) { char *p=reserve(s.n); memcpy(p,s.p,s.n); return p; }
+static JNode *hs_envelope(const char *kind,const char *msg,Str path,JNode *v) {
+    JNode *e=json_object();
+    jput(e,jlit("ok"),json_from_bool(!*kind));
+    jput(e,jlit("message"),json_from_string(jlit(msg)));
+    jput(e,jlit("kind"),json_from_string(jlit(kind)));
+    jput(e,jlit("path"),json_from_string(path));
+    jput(e,jlit("value"),v);
+    return e;
+}
+static JNode *hs_ok(JNode *v) { return hs_envelope("","",jlit(""),v); }
+static JNode *hs_text(Str v) { return hs_ok(json_from_string(v)); }
+static JNode *hs_num(int64_t n) { return hs_ok(json_from_i64(n)); }
+static JNode *hs_done(void) { return hs_ok(json_null()); }
+static JNode *hs_error(Str path,const char *kind,const char *msg) { return hs_envelope(kind,msg,path,json_null()); }
+static JNode *hs_bad(Str path,const char *msg) { return hs_error(path,"InvalidPath",msg); }
+static JNode *hs_io(Str path,int err) {
+    const char *kind=err==ENOENT?"NotFound":err==EEXIST?"AlreadyExists":
+        (err==EPERM || err==EACCES)?"PermissionDenied":err==EINVAL?"InvalidPath":"IoError";
+    return hs_error(path,kind,strerror(err?err:EIO));
+}
+#ifdef _WIN32
+static int hs_win_error(void) {
+    switch(GetLastError()) {
+        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: return ENOENT;
+        case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return EEXIST;
+        case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: return EACCES;
+        case ERROR_INVALID_NAME: return EINVAL;
+        default: return EIO;
+    }
+}
+#endif
+"##;
+}
+
+fn paths() -> string {
+    return r##"enum { HS_READ=1, HS_WRITE=2, HS_DELETE=4, HS_TRAVERSE=8 };
+static unsigned hs_rights=HS_READ|HS_WRITE|HS_TRAVERSE;
+static const char *hs_names[]={"read","write","delete","traverse"};
+static JNode *hs_violation(Str p) { return hs_error(p,"SandboxViolation","path escapes sandbox or contains a link"); }
+static JNode *hs_need(Str path,unsigned cap) {
+    return (hs_rights&cap)==cap?NULL:hs_error(path,"PermissionDenied","missing filesystem capability");
+}
+static Str hs_cwd(void) {
+#ifdef _WIN32
+    DWORD n=GetCurrentDirectoryW(0,NULL);
+    wchar_t *w=(wchar_t*)arena((size_t)n*sizeof(wchar_t));
+    if(!n || !GetCurrentDirectoryW(n,w)) fail("cwd unavailable");
+    return from_wide(w);
+#else
+    char *p=reserve(65536);
+    if(!getcwd(p,65536)) fail("cwd unavailable");
+    return jlit(p);
+#endif
+}
+static Str hs_base;
+static Str hs_root(void) {
+    if(hs_base.n) return hs_base;
+#ifdef _WIN32
+    const wchar_t *env=_wgetenv(L"WANG_SANDBOX");
+    wchar_t *root=(env && *env)?(wchar_t*)env:to_wide(hs_cwd());
+    HANDLE h=CreateFileW(root,0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,NULL);
+    if(h==INVALID_HANDLE_VALUE) fail("invalid sandbox root");
+    wchar_t *p=(wchar_t*)arena(32768*sizeof(wchar_t));
+    DWORD n=GetFinalPathNameByHandleW(h,p,32768,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if(n<7 || n>=32768 || wcsncmp(p,L"\\\\?\\",4) || p[5]!=L':' || !(GetFileAttributesW(p)&FILE_ATTRIBUTE_DIRECTORY))
+        fail("expected a local sandbox directory");
+    hs_base=from_wide(p+4);
+#else
+    const char *env=getenv("WANG_SANDBOX");
+    char *p=realpath((env && *env)?env:".",NULL);
+    struct stat st;
+    if(!p || stat(p,&st) || !S_ISDIR(st.st_mode)) fail("invalid sandbox root");
+    hs_base=jlit(hs_z(jlit(p))); free(p);
+#endif
+    return hs_base;
+}
+#ifdef _WIN32
+#define HS_SEP '\\'
+static int hs_sep(char c) { return c=='/' || c=='\\'; }
+static int hs_absolute(Str s) { return s.n>=3 && s.p[1]==':' && hs_sep(s.p[2]); }
+static int hs_reserved(const char *p,size_t n) {
+    size_t i=0;
+    while(i<n && p[i]!='.') i++;
+    while(i && p[i-1]==' ') i--;
+    if(i==3 && (!_strnicmp(p,"con",3) || !_strnicmp(p,"nul",3) ||
+                !_strnicmp(p,"prn",3) || !_strnicmp(p,"aux",3))) return 1;
+    return i>=4 && (!_strnicmp(p,"com",3) || !_strnicmp(p,"lpt",3)) &&
+           ((i==4 && isdigit((unsigned char)p[3])) || (i==5 && (unsigned char)p[3]==194));
+}
+#else
+#define HS_SEP '/'
+static int hs_sep(char c) { return c=='/'; }
+static int hs_absolute(Str s) { return s.n && s.p[0]=='/'; }
+#endif
+static Str hs_join(Str a,Str b,char sep) {
+    if(!a.n || hs_absolute(b)) return b;
+    if(!b.n) return a;
+    char *z=reserve(a.n+b.n+1);
+    memcpy(z,a.p,a.n); size_t n=a.n;
+    if(!hs_sep(z[n-1])) z[n++]=sep;
+    memcpy(z+n,b.p,b.n);
+    return str(z,n+b.n);
+}
+typedef struct {
+    int file,dir,link; int64_t size,modified,permissions;
+} HsMeta;
+static int hs_meta(Str path,HsMeta *m) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if(!GetFileAttributesExW(to_wide(path),GetFileExInfoStandard,&d)) return hs_win_error();
+    DWORD bits=d.dwFileAttributes;
+    m->link=(bits&FILE_ATTRIBUTE_REPARSE_POINT)!=0;
+    m->dir=(bits&FILE_ATTRIBUTE_DIRECTORY)!=0;
+    m->file=!m->dir && !m->link;
+    m->size=(int64_t)(((uint64_t)d.nFileSizeHigh<<32)|d.nFileSizeLow);
+"## +
+    r##"    uint64_t t=((uint64_t)d.ftLastWriteTime.dwHighDateTime<<32)|d.ftLastWriteTime.dwLowDateTime;
+    m->modified=t<116444736000000000ULL?0:(int64_t)((t-116444736000000000ULL)/10000);
+    m->permissions=(bits&FILE_ATTRIBUTE_READONLY)?0444:0644;
+#else
+    struct stat st;
+    if(lstat(path.p,&st)) return errno;
+    m->link=S_ISLNK(st.st_mode); m->dir=S_ISDIR(st.st_mode); m->file=S_ISREG(st.st_mode);
+    m->size=st.st_size; m->permissions=st.st_mode;
+#ifdef __APPLE__
+    m->modified=(int64_t)st.st_mtimespec.tv_sec*1000+st.st_mtimespec.tv_nsec/1000000;
+#else
+    m->modified=(int64_t)st.st_mtim.tv_sec*1000+st.st_mtim.tv_nsec/1000000;
+#endif
+#endif
+    return 0;
+}
+/* -1 is lexical join only. 0 admits a link at the leaf (lstat/unlink).
+   Reject redirects on every existing ancestor, including dangling links. */
+static JNode *hs_path(Str raw,unsigned cap,int leaf,Str *out) {
+    JNode *err=hs_need(raw,cap);
+    if(err) return err;
+    Str root=hs_root(),s=trim(raw);
+    if(!s.n || hs_nul(s)) return hs_bad(raw,"invalid path");
+    if(s.n>=4 && !memcmp(s.p,"\\\\?\\",4)) s=str(s.p+4,s.n-4);
+    if(!s.n) return hs_bad(raw,"empty path");
+    size_t start=0;
+#ifdef _WIN32
+    char *norm=hs_z(s);
+    for(size_t k=0;k<s.n;k++) if(norm[k]=='/') norm[k]='\\';
+    s.p=norm;
+    if(hs_sep(s.p[0])) return hs_violation(raw);
+#endif
+    if(hs_absolute(s)) {
+        if(s.n<root.n || (s.n>root.n && !hs_sep(root.p[root.n-1]) && !hs_sep(s.p[root.n]))) return hs_violation(raw);
+#ifdef _WIN32
+        if(!valid_utf8((const unsigned char*)s.p,root.n) ||
+           CompareStringOrdinal(to_wide(str(s.p,root.n)),-1,to_wide(root),-1,TRUE)!=CSTR_EQUAL) return hs_violation(raw);
+#else
+        if(memcmp(s.p,root.p,root.n)) return hs_violation(raw);
+#endif
+        start=root.n;
+    }
+    char *p=reserve(root.n+s.n+1);
+    memcpy(p,root.p,root.n);
+    size_t n=root.n;
+    for(size_t i=start;i<s.n;) {
+        if(hs_sep(s.p[i])) { i++; continue; }
+        size_t a=i;
+        while(i<s.n && !hs_sep(s.p[i])) ++i;
+        size_t len=i-a;
+        if(len==1 && s.p[a]=='.') continue;
+        if(len==2 && !memcmp(s.p+a,"..",2)) {
+            if(n==root.n) return hs_violation(raw);
+            while(n>root.n && !hs_sep(p[n-1])) n--;
+            if(n>root.n) --n;
+            continue;
+        }
+#ifdef _WIN32
+        if(memchr(s.p+a,':',len) || s.p[i-1]==' ' || s.p[i-1]=='.' || hs_reserved(s.p+a,len)) return hs_violation(raw);
+#endif
+        if(!hs_sep(p[n-1])) p[n++]=HS_SEP;
+        memcpy(p+n,s.p+a,len); n+=len;
+    }
+    p[n]=0;
+    *out=str(p,n);
+    if(leaf<0) return NULL;
+    for(size_t i=root.n;i<=n;i++) {
+        if(i==root.n || (i<n && !hs_sep(p[i]))) continue;
+        if(i==n && !leaf) break;
+        char old=p[i]; p[i]=0;
+        HsMeta m;
+        int code=hs_meta(str(p,i),&m);
+        p[i]=old;
+        if(code==ENOENT) break;
+        if(code) return hs_io(raw,code);
+        if(m.link) return hs_violation(raw);
+        if(i<n && !m.dir) return hs_bad(raw,"not a directory");
+    }
+    return NULL;
+}
+#define HS_PATH(v,input,right,leaf) Str v; JNode *v##_err=hs_path(input,right,leaf,&v); if(v##_err) return v##_err
+static JNode *hs_FsNormalize(Str path) { HS_PATH(p,path,0,1); return hs_text(p); }
+static JNode *hs_FsJoin(Str a,Str b) {
+    if(!a.n && !b.n) return hs_text(hs_root());
+    HS_PATH(p,hs_join(a,b,HS_SEP),0,-1);
+    return hs_text(p);
+}
+"## +
+    r##"static JNode *hs_FsIsAbsolute(Str path) { return hs_ok(json_from_bool(hs_absolute(path))); }
+static JNode *hs_FsRoot(void) { return hs_text(hs_root()); }
+static int hs_present(Str path) {
+    Str p;
+    HsMeta m;
+    return !hs_path(path,0,1,&p) && !hs_meta(p,&m);
+}
+static JNode *hs_FsExists(Str path) { return hs_ok(json_from_bool(hs_present(path))); }
+static JNode *hs_FsStat(Str path,int follow) {
+    HS_PATH(p,path,HS_READ,follow);
+    HsMeta m; int code=hs_meta(p,&m);
+    if(code) return hs_io(path,code);
+    JNode *v=json_object();
+    jput(v,jlit("size"),json_from_i64(m.size));
+    jput(v,jlit("modified"),json_from_i64(m.modified));
+    jput(v,jlit("permissions"),json_from_i64(m.permissions));
+    jput(v,jlit("is_file"),json_from_bool(m.file));
+    jput(v,jlit("is_dir"),json_from_bool(m.dir && !m.link));
+    jput(v,jlit("is_symlink"),json_from_bool(m.link));
+    return hs_ok(v);
+}
+"##;
+}
+
+fn caps() -> string {
+    return r##"static JNode *hs_cap(Str cap,int grant) {
+    unsigned mask=hs_eq(cap,jlit("all"))?15:0;
+    for(int i=0;i<4;i++) if(hs_eq(cap,jlit(hs_names[i]))) mask=1u<<i;
+    if(!mask) return hs_bad(cap,"unknown capability");
+    if(grant) hs_rights|=mask; else hs_rights&=~mask;
+    return hs_done();
+}
+static JNode *hs_FsGrant(Str cap) { return hs_cap(cap,1); }
+static JNode *hs_FsRevoke(Str cap) { return hs_cap(cap,0); }
+static JNode *hs_FsCaps(void) {
+    JNode *v=json_array();
+    for(int i=0;i<4;i++) if(hs_rights&(1u<<i)) jappend(v,json_from_string(jlit(hs_names[i])));
+    return hs_ok(v);
+}
+"##;
+}
+
+fn open_ops() -> string {
+    return r##"/* Open a regular file only. Never reopen a temporary by its name. */
+#ifdef _WIN32
+#define hs_seek _fseeki64
+#define hs_tell _ftelli64
+#else
+#define hs_seek fseeko
+#define hs_tell ftello
+#endif
+static FILE *hs_open(Str p,char mode) {
+    HsMeta meta;
+    int code=hs_meta(p,&meta);
+    if(!code && !meta.file) { errno=EACCES; return NULL; }
+    if(code && code!=ENOENT) { errno=code; return NULL; }
+#ifdef _WIN32
+    if(mode=='x') {
+        int fd=-1;
+        int e=_wsopen_s(&fd,to_wide(p),_O_CREAT|_O_EXCL|_O_WRONLY|_O_BINARY|_O_NOINHERIT,_SH_DENYRW,_S_IREAD|_S_IWRITE);
+        if(e) { errno=e; return NULL; }
+        FILE *fp=_fdopen(fd,"wb");
+        if(!fp) _close(fd);
+        return fp;
+    }
+    return _wfsopen(to_wide(p),mode=='r'?L"rbN":mode=='a'?L"abN":L"wbN",_SH_DENYNO);
+#else
+    int flags=mode=='r'?O_RDONLY:O_WRONLY|O_CREAT|(mode=='a'?O_APPEND:mode=='x'?O_EXCL:O_TRUNC);
+    int fd=open(p.p,flags|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0) return NULL;
+    FILE *fp=fdopen(fd,mode=='r'?"rb":mode=='a'?"ab":"wb");
+    if(!fp) { int e=errno; close(fd); errno=e; }
+    return fp;
+#endif
+}
+static int hs_write(FILE *fp,const void *p,size_t n) {
+    if(fwrite(p,1,n,fp)!=n || fflush(fp)) return errno?errno:EIO;
+    return 0;
+}
+"##;
+}
+
+fn read_file() -> string {
+    return r##"static JNode *hs_read(Str path,Buf *b) {
+    HS_PATH(p,path,HS_READ,1);
+    FILE *f=hs_open(p,'r');
+    if(!f) return hs_io(path,errno);
+    int64_t n=hs_seek(f,0,SEEK_END)?-1:hs_tell(f);
+    if(n<0 || n>INT32_MAX || hs_seek(f,0,SEEK_SET)) {
+        fclose(f); return hs_error(path,"IoError","invalid file length");
+    }
+    b->n=(size_t)n; b->p=(unsigned char*)reserve(b->n); b->view=0;
+    size_t got=fread(b->p,1,b->n,f);
+    int err=ferror(f);
+    fclose(f);
+    if(err || got!=b->n) return hs_error(path,"IoError","incomplete read");
+    return NULL;
+}
+"##;
+}
+
+fn read_text() -> string {
+    return r##"static JNode *hs_FsReadText(Str path) {
+    Buf b;
+    JNode *err=hs_read(path,&b);
+    if(err) return err;
+    if(!valid_utf8(b.p,b.n)) return hs_error(path,"IoError","invalid source UTF-8");
+    return hs_text(str((const char*)b.p,b.n));
+}
+"##;
+}
+
+fn read_hex() -> string {
+    return r##"static JNode *hs_FsReadBytes(Str path) {
+    Buf b;
+    JNode *err=hs_read(path,&b);
+    return err?err:hs_text(hex_data(b.p,b.n));
+}
+"##;
+}
+
+fn read_bytes() -> string {
+    return r##"static Buf hs_FsReadByteBuf(Str path) {
+    Buf b;
+    JNode *err=hs_read(path,&b);
+    if(err) {
+        Str kind=err->items[jfind(err,jlit("kind"))].value->scalar;
+        fprintf(stderr,"wang: [%.*s] cannot read file: %.*s\n",(int)kind.n,kind.p,(int)path.n,path.p);
+        exit(1);
+    }
+    return b;
+}
+"##;
+}
+
+fn write_file() -> string {
+    return r##"static JNode *hs_store(Str path,const void *bytes,size_t n,char mode) {
+    HS_PATH(p,path,HS_WRITE,1);
+    FILE *f=hs_open(p,mode);
+    if(!f) return hs_io(path,errno);
+    int err=hs_write(f,bytes,n);
+    if(fclose(f) && !err) err=errno;
+    return err?hs_io(path,err):hs_done();
+}
+static JNode *hs_FsWriteText(Str path,Str text) { return hs_store(path,text.p,text.n,'w'); }
+static JNode *hs_FsAppendText(Str path,Str text) { return hs_store(path,text.p,text.n,'a'); }
+static JNode *hs_FsWriteByteBuf(Str path,Buf buf) { return hs_store(path,buf.p,buf.n,'w'); }
+"##;
+}
+
+fn write_hex() -> string {
+    return r##"static JNode *hs_FsWriteBytes(Str path,Str hex) {
+    HS_PATH(p,path,HS_WRITE,1);
+    for(size_t i=0;i<hex.n;i++) if(!isxdigit((unsigned char)hex.p[i])) return hs_bad(path,"invalid hex");
+    if(hex.n%2) return hs_bad(path,"odd hex length");
+    return hs_FsWriteByteBuf(path,byte_decode(hex));
+}
+"##;
+}
+
+fn streams() -> string {
+    return r##"typedef struct HsStream {
+    FILE *fp; Str path; char mode; int64_t id;
+    struct HsStream *next;
+} HsStream;
+static HsStream *hs_files;
+static int64_t hs_last;
+static HsStream *hs_find(int64_t id) {
+    for(HsStream *s=hs_files;s;s=s->next) if(s->id==id && s->fp) return s;
+    return NULL;
+}
+static JNode *hs_handle(Str path,char mode) {
+    HS_PATH(p,path,mode=='r'?HS_READ:HS_WRITE,1);
+    HsStream *slot=NULL;
+    for(HsStream *s=hs_files;s;s=s->next) {
+        if(!s->fp) slot=s;
+        else if(mode=='l' && s->mode=='l' && hs_eq(s->path,p)) return hs_error(path,"AlreadyExists","already locked");
+    }
+    FILE *fp=hs_open(p,mode=='l'?'w':mode);
+    if(!fp) return hs_io(path,errno);
+    if(!slot) {
+        slot=(HsStream*)arena(sizeof(HsStream));
+        slot->next=hs_files; hs_files=slot;
+    }
+    slot->fp=fp; slot->mode=mode; slot->path=p; slot->id=++hs_last;
+    return hs_num(slot->id);
+}
+static JNode *hs_release(int64_t id,int lock) {
+    HsStream *s=hs_find(id);
+    if(s && ((s->mode=='l')==lock)) {
+        FILE *fp=s->fp; s->fp=NULL;
+        if(fclose(fp)) return hs_io(s->path,errno);
+    }
+    return hs_done();
+}
+static JNode *hs_FsClose(int64_t id) { return hs_release(id,0); }
+static JNode *hs_FsOpenReader(Str path) { return hs_handle(path,'r'); }
+static JNode *hs_FsOpenWriter(Str path) { return hs_handle(path,'w'); }
+static JNode *hs_FsOpenAppend(Str path) { return hs_handle(path,'a'); }
+static JNode *hs_FsLockExclusive(Str path) { return hs_handle(path,'l'); }
+static JNode *hs_FsUnlock(int64_t id) { return hs_release(id,1); }
+static JNode *hs_FsWriteChunk(int64_t id,Str data) {
+    HsStream *s=hs_find(id);
+    if(!s || (s->mode!='w' && s->mode!='a')) return hs_bad(jlit(""),"invalid writer handle");
+    int code=hs_write(s->fp,data.p,data.n);
+    return code?hs_io(s->path,code):hs_num((int64_t)data.n);
+}
+static JNode *hs_FsSeek(int64_t id,int64_t offset,int64_t whence) {
+    HsStream *s=hs_find(id);
+    if(!s || s->mode=='l') return hs_bad(jlit(""),"invalid stream handle");
+    if(whence<0 || whence>2) return hs_bad(jlit(""),"invalid seek whence");
+    if(hs_seek(s->fp,offset,whence==0?SEEK_SET:whence==1?SEEK_CUR:SEEK_END)) return hs_io(s->path,errno);
+    int64_t pos=hs_tell(s->fp);
+    return pos<0?hs_io(s->path,errno):hs_num(pos);
+}
+"##;
+}
+
+fn chunk() -> string {
+    return r##"static JNode *hs_FsReadChunk(int64_t id,int64_t max) {
+    HsStream *s=hs_find(id);
+    if(!s || s->mode!='r') return hs_bad(jlit(""),"invalid reader handle");
+    size_t size=max<1?1:max>1048576?1048576:(size_t)max;
+    unsigned char *p=(unsigned char*)reserve(size);
+    clearerr(s->fp);
+    size_t n=fread(p,1,size,s->fp);
+    if(ferror(s->fp)) return hs_io(s->path,errno);
+    JNode *v=json_object();
+    jput(v,jlit("data"),json_from_string(decode_text(p,n)));
+    jput(v,jlit("eof"),json_from_bool(!n));
+    return hs_ok(v);
+}
+"##;
+}
+
+fn set_root() -> string {
+    return r##"static JNode *hs_FsSetRoot(Str path) {
+    /* Even a test helper must not expand the configured sandbox. */
+    HS_PATH(p,path,0,1);
+    HsMeta m;
+    int err=hs_meta(p,&m);
+    if(err) return hs_io(path,err);
+    if(!m.dir) return hs_bad(path,"expected directory");
+    for(HsStream *s=hs_files;s;s=s->next) if(s->fp) return hs_bad(path,"open handles on old sandbox");
+    hs_base=p;
+    return hs_text(p);
+}
+"##;
+}
+
+fn dirs() -> string {
+    return r##"static int hs_mkdir(Str path) {
+#ifdef _WIN32
+    return _wmkdir(to_wide(path))?errno:0;
+#else
+    return mkdir(path.p,0700)?errno:0;
+#endif
+}
+static JNode *hs_FsMkdir(Str path) {
+    HS_PATH(p,path,HS_WRITE,1);
+    int err=hs_mkdir(p);
+    return err?hs_io(path,err):hs_done();
+}
+static JNode *hs_FsMkdirAll(Str path) {
+    HS_PATH(p,path,HS_WRITE,1);
+    char *z=hs_z(p);
+    for(size_t i=hs_root().n+1;i<=p.n;i++) {
+        if(i!=p.n && !hs_sep(z[i])) continue;
+        char old=z[i]; z[i]=0;
+        Str part=str(z,i);
+        int err=hs_mkdir(part);
+        if(err && err!=EEXIST) return hs_io(path,err);
+        HsMeta m;
+        if(hs_meta(part,&m) || m.link || !m.dir) return hs_bad(path,"expected a directory");
+        z[i]=old;
+    }
+    return hs_done();
+}
+"##;
+}
+
+fn unique() -> string {
+    return r##"static Str hs_unique(Str prefix) {
+    static unsigned long serial;
+#ifdef _WIN32
+    unsigned long pid=GetCurrentProcessId();
+#else
+    unsigned long pid=(unsigned long)getpid();
+#endif
+    char *p=reserve(prefix.n+72);
+    memcpy(p,prefix.p,prefix.n);
+    int count=snprintf(p+prefix.n,72,"-%lu-%lu-%lu",pid,(unsigned long)time(NULL),++serial);
+    if(count<0 || count>=72) fail("invalid temporary file name");
+    return str(p,prefix.n+(size_t)count);
+}
+"##;
+}
+
+fn temporary() -> string {
+    return r##"static JNode *hs_temp(Str prefix,int directory) {
+    if(hs_nul(prefix) || memchr(prefix.p,'/',prefix.n) || memchr(prefix.p,'\\',prefix.n) ||
+       memchr(prefix.p,':',prefix.n)) return hs_bad(prefix,"invalid temp prefix");
+    HS_PATH(base,jlit(".wang-tmp"),HS_WRITE,1);
+    int code=hs_mkdir(base);
+    if(code && code!=EEXIST) return hs_io(base,code);
+    for(int i=0;i<128;i++) {
+        HS_PATH(p,hs_join(base,hs_unique(prefix),HS_SEP),HS_WRITE,1);
+        if(directory) code=hs_mkdir(p);
+        else {
+            FILE *f=hs_open(p,'x');
+            code=f?(fclose(f)?errno:0):errno;
+        }
+        if(!code) return hs_text(p);
+        if(code!=EEXIST) return hs_io(p,code);
+    }
+    return hs_io(base,EEXIST);
+}
+static JNode *hs_FsTempDir(Str prefix) { return hs_temp(prefix,1); }
+static JNode *hs_FsCreateTemp(Str prefix) { return hs_temp(prefix,0); }
+"##;
+}
+
+fn move_file() -> string {
+    return r##"static int hs_move(Str from,Str to) {
+#ifdef _WIN32
+    return MoveFileExW(to_wide(from),to_wide(to),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)?0:hs_win_error();
+#else
+    return rename(from.p,to.p)?errno:0;
+#endif
+}
+static JNode *hs_FsRename(Str from,Str to) {
+    HS_PATH(a,from,HS_WRITE,0);
+    HS_PATH(b,to,HS_WRITE,1);
+    if(a.n==hs_root().n || b.n==hs_root().n) return hs_violation(from);
+    int err=hs_move(a,b);
+    return err?hs_io(from,err):hs_done();
+}
+"##;
+}
+
+fn atomic_write() -> string {
+    return r##"static JNode *hs_FsWriteTextAtomic(Str path,Str data) {
+    HS_PATH(target,path,HS_WRITE,1);
+    if(target.n==hs_root().n) return hs_violation(path);
+    size_t n=target.n;
+    while(n && !hs_sep(target.p[n-1])) --n;
+    Str parent=str(target.p,n);
+    for(int i=0;i<128;i++) {
+        Str tmp=hs_join(parent,hs_unique(jlit(".tmp")),HS_SEP);
+        FILE *f=hs_open(tmp,'x');
+        if(!f && errno==EEXIST) continue;
+        if(!f) return hs_io(path,errno);
+        int err=hs_write(f,data.p,data.n);
+#ifdef _WIN32
+        if(!err && _commit(_fileno(f))) err=errno;
+#else
+        if(!err && fsync(fileno(f))) err=errno;
+#endif
+        if(fclose(f) && !err) err=errno;
+        if(!err) err=hs_move(tmp,target);
+        if(!err) return hs_done();
+#ifdef _WIN32
+        DeleteFileW(to_wide(tmp));
+#else
+        unlink(tmp.p);
+#endif
+        return hs_io(path,err);
+    }
+    return hs_io(path,EEXIST);
+}
+"##;
+}
+
+fn copy_file() -> string {
+    return r##"static JNode *hs_FsCopy(Str from,Str to) {
+    HS_PATH(a,from,HS_READ,1);
+    HS_PATH(b,to,HS_WRITE,1);
+    if(hs_eq(a,b)) return hs_bad(to,"same copy destination");
+#ifdef _WIN32
+    if(!CopyFileW(to_wide(a),to_wide(b),FALSE)) return hs_io(from,hs_win_error());
+#else
+    struct stat src,dst;
+    if(stat(a.p,&src)) return hs_io(from,errno);
+    if(!stat(b.p,&dst) && src.st_dev==dst.st_dev && src.st_ino==dst.st_ino) return hs_bad(to,"same copy destination");
+    FILE *input=hs_open(a,'r');
+    if(!input) return hs_io(from,errno);
+    FILE *output=hs_open(b,'w');
+    if(!output) { int e=errno; fclose(input); return hs_io(to,e); }
+    int err=0;
+    unsigned char buf[16384];
+    for(;;) {
+        size_t n=fread(buf,1,sizeof(buf),input);
+        if(!n) { if(ferror(input)) err=EIO; break; }
+        if((err=hs_write(output,buf,n))) break;
+    }
+    fclose(input);
+    if(fclose(output) && !err) err=errno;
+    if(err) return hs_io(to,err);
+#endif
+    return hs_done();
+}
+"##;
+}
+
+fn symlink() -> string {
+    return r##"static JNode *hs_FsSymlink(Str target,Str path) {
+    HS_PATH(p,path,HS_WRITE,0);
+    if(!target.n || hs_nul(target)) return hs_bad(path,"invalid symlink target");
+#ifdef _WIN32
+    wchar_t *dest=to_wide(target);
+    DWORD attrs=GetFileAttributesW(dest);
+    DWORD flag=(attrs!=INVALID_FILE_ATTRIBUTES && (attrs&FILE_ATTRIBUTE_DIRECTORY))?SYMBOLIC_LINK_FLAG_DIRECTORY:0;
+    if(!CreateSymbolicLinkW(to_wide(p),dest,flag|2) && !CreateSymbolicLinkW(to_wide(p),dest,flag))
+        return hs_io(path,hs_win_error());
+#else
+    if(symlink(hs_z(target),p.p)) return hs_io(path,errno);
+#endif
+    return hs_done();
+}
+"##;
+}
+
+fn tree() -> string {
+    return r##"static int hs_cmp(const void *a,const void *b) {
+    Str x=((const Cell*)a)->s,y=((const Cell*)b)->s;
+    int diff=memcmp(x.p,y.p,x.n<y.n?x.n:y.n);
+    return diff?diff:(x.n>y.n)-(x.n<y.n);
+}
+static int hs_names_in(Str p,Obj *names) {
+    int err=0;
+#ifdef _WIN32
+    WIN32_FIND_DATAW d;
+    HANDLE search=FindFirstFileW(to_wide(hs_join(p,jlit("*"),HS_SEP)),&d);
+    if(search==INVALID_HANDLE_VALUE) return GetLastError()==ERROR_FILE_NOT_FOUND?0:hs_win_error();
+    do {
+        if(wcscmp(d.cFileName,L".") && wcscmp(d.cFileName,L".."))
+            seq_push(names,box_s(from_wide(d.cFileName)));
+    } while(FindNextFileW(search,&d));
+    if(GetLastError()!=ERROR_NO_MORE_FILES) err=hs_win_error();
+    FindClose(search);
+#else
+    int fd=open(p.p,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0) return errno;
+    DIR *d=fdopendir(fd);
+    if(!d) { err=errno; close(fd); return err; }
+    for(;;) {
+        errno=0;
+        struct dirent *ent=readdir(d);
+        if(!ent) { err=errno; break; }
+        const char *name=ent->d_name;
+        if(strcmp(name,".") && strcmp(name,"..")) seq_push(names,box_s(jlit(hs_z(jlit(name)))));
+    }
+    closedir(d);
+#endif
+    if(names->len>1) qsort(names->v,(size_t)names->len,sizeof(Cell),hs_cmp);
+    return err;
+}
+static int hs_unlink(Str path,int directory) {
+#ifdef _WIN32
+    wchar_t *z=to_wide(path);
+    return (directory?RemoveDirectoryW(z):DeleteFileW(z))?0:hs_win_error();
+#else
+    return (directory?rmdir(path.p):unlink(path.p))?errno:0;
+#endif
+}
+/* A non-null list means walk, never delete. Do not recurse into links. */
+static int hs_tree(Str p,Str rel,JNode *list,unsigned depth) {
+    if(depth>512) return EINVAL;
+    Obj *names=seq_new();
+    int err=hs_names_in(p,names);
+    if(err) return err;
+    for(int32_t i=0;i<names->len;i++) {
+        Str name=names->v[i].s;
+        Str child=hs_join(p,name,HS_SEP),key=hs_join(rel,name,'/');
+        HsMeta meta;
+        if((err=hs_meta(child,&meta))) return err;
+        if(list) jappend(list,json_from_string(key));
+        if(meta.dir && !meta.link && (err=hs_tree(child,key,list,depth+1))) return err;
+        if(!list && (err=hs_unlink(child,meta.dir))) return err;
+    }
+    return 0;
+}
+static JNode *hs_FsWalk(Str path) {
+    HS_PATH(p,path,HS_TRAVERSE,1);
+    JNode *list=json_array();
+    int err=hs_tree(p,jlit(""),list,0);
+    return err?hs_io(path,err):hs_ok(list);
+}
+static JNode *hs_remove(Str path,int recurse) {
+    HS_PATH(p,path,HS_DELETE,0);
+    if(p.n==hs_root().n) return hs_violation(path);
+    HsMeta m;
+    int err=hs_meta(p,&m);
+    if(!err && recurse && m.dir && !m.link) err=hs_tree(p,jlit(""),NULL,0);
+    if(!err) err=hs_unlink(p,m.dir);
+    return err?hs_io(path,err):hs_done();
+}
+static JNode *hs_FsRemove(Str p) { return hs_remove(p,0); }
+static JNode *hs_FsRemoveAll(Str p) { return hs_remove(p,1); }
+"##;
+}

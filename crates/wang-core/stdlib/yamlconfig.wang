@@ -1,0 +1,235 @@
+// yamlconfig: a single indentation-based configuration document.
+// The stack holds unfinished containers. Json.Put/Push may copy their value,
+// so a child must be complete before it is attached to the parent.
+class Frame {
+    indent: int32;
+    sequence: bool;
+    value: json;
+    keys: Map<string, bool>;
+    pending: bool;
+    key: string;
+}
+
+fn fail(line: int32, message: string) {
+    Panic("yamlconfig line " + ToString(line) + ": " + message);
+}
+
+fn space(c: string) -> bool {
+    return c == " " || c == "\t";
+}
+
+// Only a quote beginning a scalar/key starts a quoted span. In particular,
+// neither the apostrophe in "don't" nor the hash in a URL begins syntax.
+fn boundary(text: string, comment: bool, line: int32) -> int32 {
+    let chars = text.Split("");
+    var i: int32 = 0;
+    var quote = "";
+    var start = true;
+    while (i < chars.Len()) {
+        let c = chars[i];
+        if (quote != "") {
+            if (quote == "\"" && c == "\\") {
+                i += 1;
+            } else if (quote == "'" && c == "'" && i + 1 < chars.Len() && chars[i + 1] == "'") {
+                i += 1;
+            } else if (c == quote) {
+                quote = "";
+            }
+        } else if (c == "#" && (i == 0 || space(chars[i - 1]))) {
+            if (comment) { return i; }
+            return -1;
+        } else if (start && (c == "'" || c == "\"")) {
+            quote = c;
+            start = false;
+        } else if ((c == ":" || (start && c == "-")) && (i + 1 == chars.Len() || space(chars[i + 1]))) {
+            if (!comment && c == ":") { return i; }
+            start = true;
+        } else if (!space(c)) {
+            start = false;
+        }
+        i += 1;
+    }
+    if (quote != "") { fail(line, "unterminated quote"); }
+    return -1;
+}
+
+fn plain_text(s: string, line: int32) -> string {
+    if (s.StartsWith("\"")) { return Json.AsString(Json.Parse(s)); }
+    if (s.StartsWith("'")) {
+        if (s.Len() < 2 || !s.EndsWith("'")) { fail(line, "invalid quoted text"); }
+        let body = s.Substr(1, s.Len() - 2);
+        if (body.Replace("''", "").Contains("'")) { fail(line, "invalid single quote"); }
+        return body.Replace("''", "'");
+    }
+    if (s == "" || "!&*|>[%@?\{\}".Contains(s.Substr(0, 1)) || s.StartsWith("- ")) {
+        fail(line, "unsupported scalar");
+    }
+    return s;
+}
+
+fn digit(c: string) -> bool {
+    return "0123456789".Contains(c);
+}
+
+// Match the entire decimal token. A dotted version, address or date is text.
+fn number(s: string) -> bool {
+    let chars = s.Split("");
+    var i: int32 = 0;
+    if (chars[0] == "-" || chars[0] == "+") { i += 1; }
+    let first = i;
+    while (i < chars.Len() && digit(chars[i])) { i += 1; }
+    if (i == first || (i - first > 1 && chars[first] == "0")) { return false; }
+    if (i < chars.Len() && chars[i] == ".") {
+        i += 1;
+        let point = i;
+        while (i < chars.Len() && digit(chars[i])) { i += 1; }
+        if (i == point) { return false; }
+    }
+    if (i < chars.Len() && (chars[i] == "e" || chars[i] == "E")) {
+        i += 1;
+        if (i < chars.Len() && (chars[i] == "+" || chars[i] == "-")) { i += 1; }
+        let exponent = i;
+        while (i < chars.Len() && digit(chars[i])) { i += 1; }
+        if (i == exponent) { return false; }
+    }
+    return i == chars.Len();
+}
+
+fn scalar(s: string, line: int32) -> json {
+    if (s == "" || s == "~" || s == "null" || s == "Null" || s == "NULL") { return Json.Null(); }
+    if (s == "true" || s == "True" || s == "TRUE") { return Json.FromBool(true); }
+    if (s == "false" || s == "False" || s == "FALSE") { return Json.FromBool(false); }
+    if (s == "[]") { return Json.Array(); }
+    if (s == "\{\}") { return Json.Object(); }
+    if (number(s)) {
+        if (s.StartsWith("+")) { return Json.Parse(s.Substr(1, s.Len() - 1)); }
+        return Json.Parse(s);
+    }
+    if (boundary(s, false, line) >= 0) { fail(line, "unexpected mapping separator"); }
+    return Json.FromString(plain_text(s, line));
+}
+
+fn frame(indent: int32, sequence: bool) -> Frame {
+    var value = Json.Object();
+    if (sequence) { value = Json.Array(); }
+    return new Frame {
+        indent: indent, sequence: sequence, value: value,
+        keys: Map.New(), pending: false, key: ""
+    };
+}
+
+fn attach(parent: Frame, item: json) {
+    if (parent.sequence) {
+        Json.Push(parent.value, item);
+    } else {
+        Json.Put(parent.value, parent.key, item);
+    }
+    parent.pending = false;
+}
+
+fn top(stack: List<Frame>) -> Frame {
+    return stack.Get(stack.Len() - 1);
+}
+
+fn close_child(stack: List<Frame>) {
+    let child = stack.Pop();
+    if (child.pending) { attach(child, Json.Null()); }
+    attach(top(stack), child.value);
+}
+
+fn begin_item(stack: List<Frame>, indent: int32, sequence: bool, line: int32) -> Frame {
+    if (stack.Len() == 0) {
+        if (indent != 0) { fail(line, "indented root"); }
+        stack.Push(frame(indent, sequence));
+    } else if (indent > top(stack).indent) {
+        if (!top(stack).pending) { fail(line, "unexpected indentation"); }
+        if (stack.Len() >= 64) { fail(line, "nesting exceeds 64"); }
+        stack.Push(frame(indent, sequence));
+    } else {
+        while (stack.Len() > 1 && indent < top(stack).indent) { close_child(stack); }
+        if (top(stack).indent != indent) { fail(line, "inconsistent dedent"); }
+    }
+    let current = top(stack);
+    if (current.sequence != sequence) { fail(line, "mixed mapping and sequence"); }
+    if (current.pending) { attach(current, Json.Null()); }
+    current.pending = true;
+    return current;
+}
+
+fn dash(s: string) -> bool {
+    return s == "-" || s.StartsWith("- ");
+}
+
+fn item(stack: List<Frame>, column: int32, text: string, line: int32) {
+    var indent = column;
+    var rest = text;
+    // "- key: value" is a sequence item whose mapping starts at key.
+    // Keep that column so following keys must align exactly.
+    while (dash(rest)) {
+        let list = begin_item(stack, indent, true, line);
+        let tail = rest.Substr(1, rest.Len() - 1).Trim();
+        if (tail == "") { return; }
+        if (!dash(tail) && boundary(tail, false, line) < 0) {
+            attach(list, scalar(tail, line));
+            return;
+        }
+        indent += rest.Len() - tail.Len();
+        rest = tail;
+    }
+    let split = boundary(rest, false, line);
+    if (split <= 0) { fail(line, "expected mapping key"); }
+    let key = plain_text(rest.Substr(0, split).Trim(), line);
+    let obj = begin_item(stack, indent, false, line);
+    if (obj.keys.Has(key)) { fail(line, "duplicate key " + key); }
+    obj.keys.Set(key, true);
+    obj.key = key;
+    let value = rest.Substr(split + 1, rest.Len() - split - 1).Trim();
+    if (value != "") { attach(obj, scalar(value, line)); }
+}
+
+pub fn parse(text: string) -> json {
+    let lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split("\n");
+    let stack: List<Frame> = List.New();
+    var marked = false;
+    var ended = false;
+    var single = false;
+    var result = Json.Null();
+    var i: int32 = 0;
+    while (i < lines.Len()) {
+        let raw = lines[i];
+        i += 1;
+        let chars = raw.Split("");
+        var indent: int32 = 0;
+        while (indent < chars.Len() && chars[indent] == " ") { indent += 1; }
+        if (indent < chars.Len() && chars[indent] == "\t") { fail(i, "tab indentation"); }
+        let end = boundary(raw, true, i);
+        var row = raw.Trim();
+        if (end >= 0) { row = raw.Substr(0, end).Trim(); }
+        if (row == "") { continue; }
+        if (ended) { fail(i, "content after document end"); }
+        if (row == "---") {
+            if (indent != 0 || marked || single || stack.Len() > 0) { fail(i, "multiple documents"); }
+            marked = true;
+            continue;
+        }
+        if (row == "...") {
+            if (indent != 0) { fail(i, "indented document end"); }
+            ended = true;
+            continue;
+        }
+        if (row.StartsWith("--- ") || row.StartsWith("... ")) { fail(i, "invalid document marker"); }
+        if (single) { fail(i, "content after scalar"); }
+        if (stack.Len() == 0 && !dash(row) && boundary(row, false, i) < 0) {
+            if (indent != 0) { fail(i, "indented root"); }
+            result = scalar(row, i);
+            single = true;
+        } else {
+            item(stack, indent, row, i);
+        }
+    }
+    if (stack.Len() == 0) { return result; }
+    while (stack.Len() > 1) { close_child(stack); }
+    let root = top(stack);
+    if (root.pending) { attach(root, Json.Null()); }
+    return root.value;
+}

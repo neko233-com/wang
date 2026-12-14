@@ -1,0 +1,126 @@
+import timer;
+
+@test
+fn once_cancel_move_and_capacity() {
+    let s = timer.schedule(100, 2);
+    AssertEq(s.wait_ms(), -1);
+    AssertEq(s.next_due_ms(), -1);
+    Assert(s.after("alice", 50));
+    Assert(!s.at("alice", 1));
+    Assert(s.at("bob", 150));
+    Assert(!s.after("cara", 1));
+    AssertEq(s.wait_ms(), 50);
+    Assert(s.cancel("alice"));
+    Assert(!s.cancel("alice"));
+    Assert(s.after("cara", 50));
+    Assert(s.move_to("bob", 160));
+    AssertEq(s.advance(149, 1).events.Len(), 0);
+    AssertEq(s.wait_ms(), 1);
+    let batch = s.advance(150, 2);
+    Assert(batch.ok);
+    Assert(!batch.more);
+    AssertEq(batch.events.Len(), 1);
+    AssertEq(batch.events.Get(0).key, "cara");
+    AssertEq(batch.events.Get(0).late_ms, 0);
+    AssertEq(batch.events.Get(0).next_ms, -1);
+    Assert(!s.has("cara"));
+    Assert(!s.move_to("cara", 2));
+    AssertEq(s.advance(170, 1).events.Get(0).late_ms, 10);
+    AssertEq(s.len(), 0);
+}
+
+@test
+fn periodic_phase_coalescing_and_bounded_drain() {
+    let s = timer.schedule(0, 4);
+    Assert(s.every("save", 5, 10));
+    Assert(s.at("timeout", 5));
+    Assert(s.at("report", 45));
+    let advance_only = s.advance(36, 0);
+    Assert(advance_only.ok && advance_only.more);
+    AssertEq(advance_only.events.Len(), 0);
+    AssertEq(s.wait_ms(), 0);
+    let first = s.advance(36, 1);
+    Assert(first.more);
+    let event = first.events.Get(0);
+    AssertEq(event.key, "save");
+    AssertEq(event.due_ms, 5);
+    AssertEq(event.late_ms, 31);
+    AssertEq(event.skipped, 3);
+    AssertEq(event.next_ms, 45);
+    event.key = "unrelated";
+    event.next_ms = 99;
+    let second = s.advance(36, 1);
+    Assert(!second.more);
+    AssertEq(second.events.Get(0).key, "timeout");
+    AssertEq(s.next_due_ms(), 45);
+    let third = s.advance(45, 10);
+    AssertEq(third.events.Len(), 2);
+    AssertEq(third.events.Get(0).key, "save");
+    AssertEq(third.events.Get(0).skipped, 0);
+    AssertEq(third.events.Get(1).key, "report");
+    AssertEq(s.wait_ms(), 10);
+}
+
+@test
+fn invalid_inputs_never_mutate_the_schedule() {
+    let s = timer.schedule(12, 2);
+    Assert(!s.at(" ", 0));
+    Assert(!s.after("bad", -1));
+    Assert(!s.at("bad", -1));
+    Assert(!s.every("bad", 0, 0));
+    Assert(!s.every("bad", -1, 10));
+    Assert(!s.every("bad", 0, -1));
+    AssertEq(s.len(), 0);
+    Assert(s.at("past", 3));
+    Assert(!s.move_to("past", -1));
+    let bad = s.advance(11, 1);
+    Assert(!bad.ok);
+    AssertEq(bad.code, "clock_reversed");
+    AssertEq(bad.events.Len(), 0);
+    AssertEq(s.advance(50, -1).code, "invalid_budget");
+    AssertEq(s.now_ms(), 12);
+    AssertEq(s.next_due_ms(), 3);
+    AssertEq(s.advance(12, 1).events.Get(0).late_ms, 9);
+}
+
+@test
+fn max_time_does_not_wrap_or_loop() {
+    let high: int64 = 9223372036854775807;
+    let s = timer.schedule(0, 2);
+    Assert(s.every("pulse", 0, 1));
+    Assert(s.every("slow", 0, high));
+    let early = s.advance(high - 1, 10);
+    AssertEq(early.events.Len(), 2);
+    AssertEq(early.events.Get(0).skipped, high - 1);
+    AssertEq(early.events.Get(1).skipped, 0);
+    AssertEq(s.next_due_ms(), high);
+    Assert(!s.advance(high, 10).more);
+    AssertEq(s.len(), 0);
+    Assert(!s.after("bad", 1));
+    Assert(!s.every("bad", 1, 1));
+    Assert(s.after("now", 0));
+    AssertEq(s.advance(high, 1).events.Get(0).next_ms, -1);
+    let from_zero = timer.schedule(0, 1);
+    Assert(from_zero.every("ticks", 0, 1));
+    let final_event = from_zero.advance(high, 1).events.Get(0);
+    AssertEq(final_event.skipped, high);
+    AssertEq(final_event.next_ms, -1);
+    Assert(!from_zero.has("ticks"));
+}
+
+@test
+fn move_cancel_reuse_and_clear_preserve_clock() {
+    let s = timer.schedule(0, 1);
+    Assert(s.every("heartbeat", 0, 7));
+    Assert(s.move_to("heartbeat", 5));
+    AssertEq(s.advance(12, 1).events.Get(0).next_ms, 19);
+    Assert(s.cancel("heartbeat"));
+    Assert(s.after("heartbeat", 0));
+    AssertEq(s.advance(12, 1).events.Get(0).next_ms, -1);
+    Assert(s.every("heartbeat", 0, 2));
+    s.clear();
+    AssertEq(s.now_ms(), 12);
+    AssertEq(s.wait_ms(), -1);
+    Assert(s.after("heartbeat", 1));
+    AssertEq(s.advance(13, 1).events.Get(0).next_ms, -1);
+}

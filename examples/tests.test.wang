@@ -1,9 +1,124 @@
+import baseenc;
+import bigint;
+import binary;
+import checksum;
 import datetime;
+import decimal;
 import cron;
+import csvstream;
+import flags;
+import framing;
 import fs;
+import heap;
 import io;
 import os;
 import server;
+import timer;
+import uri;
+import utf8;
+import yamlconfig;
+
+@test
+fn test_binary_inventory_code() {
+    let codec = baseenc.base64url(false);
+    let shelf = codec.decode_limited("-_8", 2);
+    Assert(shelf.ok);
+    AssertEq(shelf.data[0], 251);
+    AssertEq(shelf.data[1], 255);
+    AssertEq(baseenc.base32(true).encode(shelf.data), "7P7Q====");
+    AssertEq(codec.decode("-_9").code, "non_canonical");
+}
+
+@test
+fn test_order_link_and_text() {
+    let item = "茶/42";
+    AssertEq(utf8.count(item.AsBytes()), 4);
+    let link = uri.resolve("https://shop.test/v1/orders/", uri.escape(item) + "?tag=A+B&tag=C%2BD");
+    Assert(link.ok);
+    AssertEq(link.path, "/v1/orders/%E8%8C%B6%2F42");
+    AssertEq(uri.form(link.query, 2).values("tag").Join(","), "A B,C+D");
+}
+
+@test
+fn test_csvstream_order_row() {
+    let line = csvstream.encode_row(["0001", "A,B", "19.99"], ",");
+    let result = csvstream.parse(line, ",", 3, 64, 1);
+    Assert(result.ok);
+    AssertEq(result.rows.Get(0).fields.Join("|"), "0001|A,B|19.99");
+}
+
+@test
+fn test_room_frame_budget() {
+    let q = heap.max_queue();
+    Assert(q.push("save", 10));
+    Assert(q.push("expire", 20));
+    let clock = timer.schedule(0, 2);
+    Assert(clock.after(q.pop().key, 50));
+    Assert(clock.after(q.pop().key, 50));
+    let frame = clock.advance(50, 1);
+    Assert(frame.more);
+    AssertEq(frame.events.Get(0).key, "expire");
+    AssertEq(clock.advance(50, 1).events.Get(0).key, "save");
+}
+
+@test
+fn test_flags_for_order_report() {
+    let p = flags.parser("order-report [options] FILE");
+    p.flag("pretty", "p", "Indent JSON");
+    p.many("status", "s", "STATUS", "Select status");
+    let args = p.parse(["-pspaid", "orders.yaml", "--status=refunded"]);
+    Assert(args.ok);
+    Assert(args.enabled("pretty"));
+    AssertEq(args.all("status").Join(","), "paid,refunded");
+    AssertEq(args.positionals.Get(0), "orders.yaml");
+}
+
+@test
+fn test_order_from_config() {
+    let cfg = yamlconfig.parse("order:\n  price: '19.99'\n  count: 3\n");
+    let price = Json.AsString(Json.Get(cfg, "order.price"));
+    let count = Json.AsI64(Json.Get(cfg, "order.count"));
+    AssertEq(decimal.mul(price, ToString(count)), "59.97");
+}
+
+@test
+fn test_decimal_exact_price() {
+    let total = decimal.mul("19.99", "3");
+    AssertEq(decimal.round(total, 2, "exact"), "59.97");
+}
+
+@test
+fn test_bigint_exact_totals() {
+    let total = bigint.add("18446744073709551615", "1");
+    AssertEq(bigint.to_base(total, 16), "10000000000000000");
+    AssertEq(bigint.div(total, "4294967296"), "4294967296");
+}
+
+@test
+fn test_message_crc32c() {
+    let state = checksum.new_crc32c();
+    state.write(b"1234");
+    AssertEq(state.combine(checksum.crc32c(b"56789"), 5), 3808858755);
+}
+
+@test
+fn test_binary_stock_adjustment() {
+    let packet = framing.frame_varint(binary.varint(-150));
+    let d = framing.decoder("varint", 10);
+    Assert(!d.next(packet.Slice(0, 2), 0).ready);
+    let step = d.next(packet.Slice(2, 3), 0);
+    Assert(step.ok && step.ready);
+    AssertEq(binary.read_varint(step.payload, 0).value, -150);
+    AssertEq(d.finish(), "");
+}
+
+@test
+fn test_binary_protocol_field() {
+    let buf = Bytes.New(4);
+    binary.write_le(buf, 0, 3, 66051);
+    AssertEq(Crypto.HexEncode(buf), "03020100");
+    AssertEq(binary.read_be(buf, 0, 3), 197121);
+}
 
 @test
 fn test_arithmetic() {

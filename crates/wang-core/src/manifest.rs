@@ -178,6 +178,9 @@ impl Project {
         if metadata.is_file() {
             let start = path
                 .parent()
+                // A bare filename has an empty parent. Canonicalizing "" fails,
+                // which would leak absolute host paths into the archive.
+                .filter(|parent| !parent.as_os_str().is_empty())
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."));
             let name = path

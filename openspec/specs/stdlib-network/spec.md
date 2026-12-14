@@ -16,7 +16,7 @@
 | R4-blocking-model | 阻塞式同步调用模型 | [implemented]；异步 [planned] |
 | R5-error-semantics | 连接/超时/句柄错误诊断形式 | [implemented] |
 | R6-resource-release | 句柄关闭与注册表回收 | [implemented]；关闭幂等性 [partial] |
-| R7-byte-api | 字节级零拷贝收发原语（TCP + UDP） | [implemented] 解释器；native AOT [blocked] 依赖 `byte[]`/`memview` lowering |
+| R7-byte-api | 字节级零拷贝收发原语（TCP + UDP） | 解释器、Windows x64 和 Linux x86_64 native；wang2cpp 另计 |
 
 ---
 
@@ -133,7 +133,7 @@ WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
 - **Given** `let h = Net.TcpConnect("127.0.0.1:80"); Net.Close(h);`，**When** 再次 `Net.Close(h)`，**Then** 第二次调用诊断含 `unknown network handle`（当前非幂等）。
 - **Given** 程序退出而持有未关闭的监听句柄，**When** VM 析构，**Then** 注册表 Drop 清空句柄列表，底层套接字由 OS 释放。
 
-### Requirement: R7-byte-api — 字节级零拷贝收发原语 [implemented] 解释器；native AOT [blocked]
+### Requirement: R7-byte-api — 字节级零拷贝收发原语
 
 在既有字符串 / hex 通路之外，提供直接读写 `byte[]` / `memview` 缓冲的原语；通路本身 MUST NOT 分配中间 `String`，也 MUST NOT 构造中间 `Vec<u8>` 缓冲。
 
@@ -156,7 +156,7 @@ WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
 - 约束 2（窗口校验）：`off < 0`、`len < 0`、`off + len > 缓冲长度` MUST 报 `recv_into range {off}..{off+len} out of bounds (buffer length {cap})`；非 `byte[]` / `memview` 实参 MUST 报 `expected `byte[]` or `memview`, found `{type}``。
 - 约束 3（部分 IO）：send 侧 `write_all` 写满视图后返回；recv 侧单次系统调用返回多少即返回多少，调用方负责按帧循环收满。TCP EOF 返回 `0`；UDP 数据报超出窗口按窗口长度截断。
 - 约束 4（错误前缀）：连接 / IO / 句柄错误沿用 R5 既有前缀与文案。
-- 约束 5（AOT 边界）：native AOT（Cranelift `build-bin` native）与 wang2cpp **[blocked]**，根因是 `byte[]`/`memview` 尚未 AOT lowering；这四个原语未登记进 native 分派表。使用它们的程序 MUST 不能被静默编译成 native 产物；文档 MUST NOT 把解释器通过写成 native 可用。wasm32 同 R3 不可用。
+- 约束 5（AOT 边界）：Windows x64 与 Linux x86_64 native MUST 直接访问缓冲窗口；其他目标、wang2cpp 和 Wasm 的可用性分别验收，禁止静默回退解释器。
 - 约束 6（配套时钟）：`Time.NowUs` 返回进程启动起单调微秒数（native 基于 `Instant`；wasm32 退化为毫秒 ×1000），专供微秒级延迟基准；不替代 `Time.NowMs`。
 
 回归证据：
@@ -164,3 +164,17 @@ WebSocket 的客户端和服务端 MUST 使用以下签名和错误约定。
 - Rust 单测：`net::tests::tcp_byte_into_roundtrip`、`net::tests::tcp_recv_into_partial_window`、`net::tests::udp_byte_into_roundtrip`。
 - Wang 用例：`crates/wang-core/stdlib/tests/net.test.wang`（TCP 回显、偏移窗口部分接收、UDP 回环）。
 - 基准：`examples/net_bench_bytes.wang`（吞吐 / 分配代理 / 64B P50/P99，原始数字见 [`../../docs/net.md`](../../../docs/net.md) §实测数据）。
+
+### Requirement: R8-hosted — Linux musl 原生套接字
+Linux hosted native MUST 支持 TCP/UDP 句柄、地址、超时、文本、hex 与二进制窗口。监听器不能设置读超时；零和负值取消读超时。关闭后编号不得重用。非法句柄、类型、地址和窗口在访问缓冲或阻塞前诊断。
+
+#### Scenario: 回环与错误
+- **WHEN** 传输含 NUL、非法 UTF-8 的数据，清除读超时、读取 EOF 或重复关闭
+- **THEN** 字节路径不改写载荷，TCP EOF 返回零，超时或重复关闭产生可定位诊断。
+
+### Requirement: R9-native-parity — 原生句柄与消息一致性
+Windows x64 和 Linux x86_64 原生网络 MUST 使用有类型、递增且关闭后不可复用的数字句柄，不得将迟到的旧编号操作转给新的连接。读超时不改变写超时，ms <= 0 取消。UDP 超长消息按窗口截断，文本读取采用有损 UTF-8，二进制路径保留所有字节。
+
+#### Scenario: 关闭、重新分配与数据报
+- **WHEN** 关闭第一个套接字，创建第二个，将长报文读入其子视图后再接收一条消息
+- **THEN** 新编号大于旧编号，接收窗口以外字节保持不变，后一条消息单独返回，使用旧编号报错。

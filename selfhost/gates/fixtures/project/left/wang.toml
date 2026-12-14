@@ -1,0 +1,6 @@
+[package]
+name = "child"
+entry = 'api.wang'
+
+[dependencies.local]
+path = "../inner"

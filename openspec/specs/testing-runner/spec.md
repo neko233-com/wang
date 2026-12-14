@@ -100,9 +100,10 @@
 - 依据：`builtins.rs` 的 `mock.*`、`Vm` 的 `mocks` 表、`examples/mock.test.wang`
 - 约束：注册表只替换显式读取的 mock 值，不自动改写函数调用。
 - 约束：自动 mock 生成需要闭包/函数值，仍为 `[planned]`。
-- 约束：AOT 代码生成遇到 `mock.*` MUST 显式拒绝，不得静默生成不可用二进制。
+- 约束：各编译后端 MUST 实现相同的注册表与错误行为，未支持的后端（例如 wang2cpp）必须显式拒绝，不得静默生成不可用二进制。自举目标见 selfhost-subset S37。
 
 #### Scenario: R6-mock 场景
+- **Given** 同文件前一测试写入 `Mock.Set("shared", false)` 且未清理，**When** 下一个测试开始，**Then** VM 和 native 均在全局初始化前提供空注册表，`Mock.Has("shared")` 为 `false`。
 - **Given** `Mock.Set("player", "Neko")`，**When** `Mock.Get("player")`，**Then** 输出 `Neko`；`Mock.Clear()` 后 `Mock.Has("player")` 为 `false`。
 - **Given** `examples/mock.test.wang` 中的 `Greeter` 真实类/假类，**When** `wang test examples/mock.test.wang -j 2`，**Then** 3 passed。
 
@@ -124,3 +125,39 @@
 - 约束 3：目录模式下某文件没有 `@test` 函数 MUST 打印 `no tests in <file>`，不计入失败；目录里没有任何 `*.test.wang` 文件 MUST 打印 `no *.test.wang files found` 且退出码 0。
 - 约束 4：目录模式末尾仍打印一行全局汇总 `result: N passed, M skipped, K failed, T total`，计数跨文件聚合；任一文件编译失败或用例失败即退出码非 0。
 - 约束 5：`smoke.wang` 等 AOT 冒烟程序不属于 `*.test.wang`，不被测试运行器发现。
+
+### Requirement: R8-test-groups — 分层测试组与严格执行
+测试器 SHALL 用相对文件路径去掉 .test.wang 作为组名，--group 精确匹配组及子树，--list-groups 不执行用例。--strict MUST 拒绝零执行及未支持文件。native MUST 按过滤结果生成入口，按文件限制并发，核对退出码和预期结果，禁止清理其它进程。
+
+#### Scenario: 父组和函数过滤
+- **WHEN** 对包含 math/add.test.wang 和 math2/a.test.wang 的目录运行 test 且指定 --group math 与函数子串
+- **THEN** 只执行 math 下匹配的用例，串行与并行计数相同。
+
+#### Scenario: 未覆盖文件
+- **WHEN** 原生严格运行中某文件不能编译
+- **THEN** 诊断标明文件且退出非零，不回退解释器。
+
+#### Scenario: 文件间工作目录隔离
+- **WHEN** 解析到 Sys.OsSetCwd 时
+- **THEN** 该程序内各用例独占进程工作目录，结束时恢复目录，其他用例执行和项目加载不得并发读到临时目录。
+
+### Requirement: R9-cross-evidence — 跨平台回归与脚本基准
+测试门禁 MUST 核对超过 50,000 条具名确定性向量的分组、唯一性和执行结果。基准 SHALL 对比相同任务的实际输出，报告样本、平台和耗时；未测内存不得记成零。macOS 原生和 Linux 容器结果必须独立记录。
+
+#### Scenario: 不重复计数
+- **WHEN** 同一语料执行串行和并行测试
+- **THEN** 按文件和函数逐条核实，两个后端及重复执行不累计用例数。
+
+### Requirement: R10-builtin-vectors — 内置包回归
+内置包门禁 MUST 在九个导入入口上覆盖正常使用与边界条件。生成的测试必须有独立预期值，按包名归组，可复现且不能把同一测试的重复运行累加。
+
+#### Scenario: 内置包检查
+- **WHEN** 检查生成的包级向量时
+- **THEN** 内容漂移或重复的测试体报错，运行时无需生成器。
+
+### Requirement: R11-platform — 平台限定测试
+测试器 MUST 解析 @test 上唯一的 @platform("windows")、@platform("linux") 或 @platform("macos")，根据测试进程的宿主系统选择用例。无效参数和重复注解必须报错，不能静默跳过。
+
+#### Scenario: Windows 专用系统调用
+- **WHEN** 在 Linux 运行同时包含 Windows 限定和通用测试的文件
+- **THEN** VM 将受限用例列为 skipped，native 不生成其测试入口，其他用例照常执行；严格模式仍拒绝零执行。

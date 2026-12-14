@@ -1,0 +1,39 @@
+import "shape.wang" as shapes;
+
+class Counter implements shapes.Scored {
+    total: int64;
+
+    pub fn increment() {
+        self.total += 10;
+    }
+
+    pub fn score(extra: int64) -> int64 {
+        return self.total - extra;
+    }
+}
+
+fn choose(flag: bool) -> shapes.Scored {
+    if (flag) { return new Counter { total: 9 }; }
+    return new shapes.Counter { total: 3 };
+}
+
+fn exercise(item: shapes.Scored) -> int64 {
+    item.increment();
+    return item.score(1);
+}
+
+fn main() {
+    let items: List<shapes.Scored> = List.New();
+    let remote = new shapes.Counter { total: 4 };
+    let named: shapes.Named = remote;
+    items.Push(remote);
+    items.Push(choose(true));
+    var selected: shapes.Scored = items.Get(0);
+    AssertEq(exercise(selected), 6);
+    AssertEq(remote.total, 5);
+    selected = items.Get(1);
+    AssertEq(exercise(selected), 18);
+    AssertEq(exercise(choose(false)), 5);
+    AssertEq(named.label(), "remote");
+    Io.Println("dispatch {selected.score(0)} {named.label()}");
+}

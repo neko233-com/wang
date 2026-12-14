@@ -70,7 +70,14 @@ fn symlink_escape_is_rejected() {
         let result = fs.read_text_result(link);
         Assert(!Json.AsBool(Json.Get(result, "ok")));
         AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
+        fs.grant("delete");
+        fs.remove_all(link);
+        Assert(fs.exists(dir));
+        fs.revoke("delete");
     }
+    fs.grant("delete");
+    fs.remove(dir);
+    fs.revoke("delete");
 }
 
 @test
@@ -93,16 +100,15 @@ fn sys_remove(path: string) -> json {
 fn streaming_eight_megabytes_roundtrips() {
     let dir = fs.temp_dir("stream");
     let path = fs.join(dir, "big.bin");
-    let block = "0123456789abcdef";
+    // Construct one 64 KiB block by doubling, not by 524,288 string appends.
+    var piece = "0123456789abcdef";
+    while (piece.Len() < 65536) {
+        piece = piece + piece;
+    }
+    AssertEq(piece.Len(), 65536);
     let writer = fs.open_writer(path);
     var chunk: int64 = 0;
-    while chunk < 128 {
-        var inner: int64 = 0;
-        var piece: string = "";
-        while inner < 4096 {
-            piece += block;
-            inner += 1;
-        }
+    while (chunk < 128) {
         writer.write_chunk(piece);
         chunk += 1;
     }
@@ -115,7 +121,8 @@ fn streaming_eight_megabytes_roundtrips() {
     var total: int64 = 0;
     var chunks: int64 = 0;
     var data: string = reader.read_chunk(65536);
-    while !reader.is_eof() {
+    while (!reader.is_eof()) {
+        AssertEq(data, piece);
         total += data.Len();
         chunks += 1;
         data = reader.read_chunk(65536);
@@ -123,6 +130,17 @@ fn streaming_eight_megabytes_roundtrips() {
     reader.close();
     AssertEq(total, 8388608);
     AssertEq(chunks, 128);
+
+    let limits = fs.open_reader(path);
+    AssertEq(limits.read_chunk(-1), "0");
+    AssertEq(limits.read_chunk(0), "1");
+    AssertEq(limits.read_chunk(1048577).Len(), 1048576);
+    AssertEq(limits.read_chunk(1), "2");
+    limits.close();
+    fs.grant("delete");
+    fs.remove(path);
+    fs.remove(dir);
+    fs.revoke("delete");
 }
 
 @test
@@ -176,7 +194,7 @@ fn sys_write_bytes(path: string, hex: string) -> json {
 @test
 fn path_helpers_normalize_and_join() {
     let normalized = fs.normalize("a/./b/../c");
-    Assert(!normalized.Contains("."));
+    AssertEq(normalized, fs.join("a", "c"));
     let joined = fs.join("dir", "file.txt");
     Assert(joined.Contains("file.txt"));
     if os.platform() == "windows" {
@@ -193,9 +211,55 @@ fn case_sensitivity_matches_platform() {
     let path = fs.join(dir, "Case.txt");
     fs.write_text(path, "x");
     let lower = fs.join(dir, "case.txt");
-    if os.platform() == "windows" {
-        Assert(fs.exists(lower));
-    } else {
-        Assert(!fs.exists(lower));
+    let aliases = fs.exists(lower);
+    if (os.platform() == "windows") {
+        Assert(aliases);
+    } else if (os.platform() == "linux") {
+        Assert(!aliases);
     }
+    // macOS volumes can use either mode. Verify lookup against actual I/O.
+    fs.write_text(lower, "y");
+    AssertEq(fs.read_text(lower), "y");
+    if (aliases) {
+        AssertEq(fs.read_text(path), "y");
+    } else {
+        AssertEq(fs.read_text(path), "x");
+    }
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+@test
+fn terminal_parent_removes_separator() {
+    AssertEq(fs.normalize("first/second/.."), fs.normalize("first"));
+    AssertEq(fs.join("first/second", ".."), fs.normalize("first"));
+}
+
+@test
+fn repeated_parent_stops_at_sandbox_root() {
+    AssertEq(fs.join("first/second", "../.."), fs.normalize("."));
+    AssertEq(fs.normalize("first/second/../../."), fs.normalize("."));
+}
+
+@test
+fn absolute_suffix_replaces_join_prefix() {
+    let target = fs.normalize("folder");
+    AssertEq(fs.join("ignored", target), target);
+    AssertEq(fs.join(target, ""), target);
+    AssertEq(fs.join("", ""), fs.normalize("."));
+}
+
+@test
+fn normalize_rejects_escape_without_accessing_target() {
+    let result = Sys.FsNormalize("../outside");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "SandboxViolation");
+}
+
+@test
+fn normalize_rejects_blank_input() {
+    let result = Sys.FsNormalize("   ");
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    AssertEq(Json.AsString(Json.Get(result, "kind")), "InvalidPath");
 }

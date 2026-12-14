@@ -1,0 +1,20 @@
+fn identity(flag: bool) -> bool {
+    return flag;
+}
+
+@test
+fn collection_predicate_as_argument() {
+    let values: Map<string, bool> = Map.New();
+    values.Set("x", false);
+    Assert(identity(values.Has("x")));
+    Assert(!identity(values.Has("y")));
+    let keys: Set<string> = Set.New();
+    keys.Add("x");
+    Assert(identity(keys.Has("x")));
+    Assert(!identity(keys.Has("y")));
+}
+
+fn main() {
+    collection_predicate_as_argument();
+    Io.Println("bool arguments ok");
+}

@@ -1,0 +1,304 @@
+// Host environment, argv, clocks and shell-free process execution.
+pub fn env_ops() -> string {
+    return r##"static Str hs_env(Str key) {
+    if(!key.n || hs_nul(key) || memchr(key.p,'=',key.n)) return jlit("");
+#ifdef _WIN32
+    wchar_t *name=to_wide(key);
+    DWORD n=GetEnvironmentVariableW(name,NULL,0);
+    if(!n) return jlit("");
+    wchar_t *p=(wchar_t*)arena((size_t)n*sizeof(wchar_t));
+    return GetEnvironmentVariableW(name,p,n)?from_wide(p):jlit("");
+#else
+    const char *p=getenv(hs_z(key));
+    return p?jlit(hs_z(jlit(p))):jlit("");
+#endif
+}
+static JNode *hs_OsEnv(Str key) { return hs_text(hs_env(key)); }
+static JNode *hs_OsLocale(void) {
+    const char *keys[]={"LC_ALL","LC_MESSAGES","LANG"};
+    for(int i=0;i<3;i++) {
+        Str value=hs_env(jlit(keys[i]));
+        if(value.n) return hs_text(value);
+    }
+    return hs_text(jlit("C"));
+}
+"##;
+}
+
+pub fn env_all() -> string {
+    return r##"static void hs_env_pair(JNode *list,Str pair) {
+    const char *eq=(const char*)memchr(pair.p,'=',pair.n);
+    if(!eq || eq==pair.p) return;
+    JNode *entry=json_array();
+    jappend(entry,json_from_string(str(pair.p,(size_t)(eq-pair.p))));
+    jappend(entry,json_from_string(str(eq+1,pair.n-(size_t)(eq-pair.p)-1)));
+    jappend(list,entry);
+}
+#ifdef __APPLE__
+#include <crt_externs.h>
+#elif !defined(_WIN32)
+extern char **environ;
+#endif
+static JNode *hs_OsEnvAll(void) {
+    JNode *a=json_array();
+#ifdef _WIN32
+    LPWCH block=GetEnvironmentStringsW();
+    if(!block) return hs_io(jlit(""),hs_win_error());
+    for(wchar_t *p=block;*p;p+=wcslen(p)+1) hs_env_pair(a,from_wide(p));
+    FreeEnvironmentStringsW(block);
+#else
+#ifdef __APPLE__
+    char **env=*_NSGetEnviron();
+#else
+    char **env=environ;
+#endif
+    for(;*env;env++) hs_env_pair(a,decode_text((const unsigned char*)*env,strlen(*env)));
+#endif
+    return hs_ok(a);
+}
+"##;
+}
+
+pub fn argv() -> string {
+    return r##"static JNode *hs_OsArgs(void) {
+    JNode *v=json_array();
+    for(int32_t i=0;i<arguments->len;i++) jappend(v,json_from_string(arguments->v[i].s));
+    return hs_ok(v);
+}
+"##;
+}
+
+pub fn cwd() -> string {
+    return r##"static JNode *hs_OsCwd(void) { return hs_text(hs_cwd()); }
+"##;
+}
+
+pub fn change_dir() -> string {
+    return r##"static JNode *hs_OsSetCwd(Str path) {
+    HS_PATH(p,path,0,1);
+#ifdef _WIN32
+    if(!SetCurrentDirectoryW(to_wide(p))) return hs_io(path,hs_win_error());
+#else
+    if(chdir(p.p)) return hs_io(path,errno);
+#endif
+    return hs_done();
+}
+"##;
+}
+
+pub fn system_ops() -> string {
+    return r##"static JNode *hs_OsPlatform(void) {
+#ifdef _WIN32
+    return hs_text(jlit("windows"));
+#elif defined(__APPLE__)
+    return hs_text(jlit("macos"));
+#else
+    return hs_text(jlit("linux"));
+#endif
+}
+static JNode *hs_OsStdioWrite(Str dest,Str text) {
+    FILE *fp=hs_eq(dest,jlit("stderr"))?stderr:stdout;
+    if(fwrite(text.p,1,text.n,fp)!=text.n || fflush(fp)) return hs_io(dest,errno);
+    return hs_done();
+}
+static JNode *hs_OsExit(int64_t code) { exit((int)code); return NULL; }
+"##;
+}
+
+pub fn monotonic() -> string {
+    return r##"static JNode *hs_OsMonotonicMs(void) {
+#ifdef _WIN32
+    return hs_num((int64_t)GetTickCount64());
+#else
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)) return hs_io(jlit(""),errno);
+    return hs_num((int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000);
+#endif
+}
+"##;
+}
+
+pub fn wall_clock() -> string {
+    return r##"static JNode *hs_OsNowMs(void) { return hs_num(now_ms()); }
+"##;
+}
+
+pub fn execute() -> string {
+    return r##"static JNode *hs_result(int64_t code,Str out,Str err) {
+    JNode *r=json_object();
+    jput(r,jlit("code"),json_from_i64(code));
+    jput(r,jlit("stdout"),json_from_string(out));
+    jput(r,jlit("stderr"),json_from_string(err));
+    return r;
+}
+static JNode *hs_spawn_error(const char *kind) { return hs_result(-1,jlit(""),jlit(kind)); }
+#ifdef _WIN32
+#include <process.h>
+/* Quote every argument, including an empty one. A run of backslashes before
+   a quote or the closing delimiter must be doubled for the Windows CRT. */
+static wchar_t *hs_quote(wchar_t *dst,const wchar_t *src) {
+    *dst++=L'"';
+    while(*src) {
+        size_t n=0;
+        while(*src==L'\\') { src++; n++; }
+        if(!*src || *src==L'"') n*=2;
+        while(n) { *dst++=L'\\'; n--; }
+        if(*src==L'"') *dst++=L'\\';
+        if(*src) *dst++=*src++;
+    }
+    *dst++=L'"'; *dst=0; return dst;
+}
+typedef struct { HANDLE read,write,thread; unsigned char *p; size_t len,cap; int failed; } HsPipe;
+static unsigned __stdcall hs_drain(void *data) {
+    HsPipe *pipe=(HsPipe*)data;
+    unsigned char buf[16384]; DWORD got;
+    for(;;) {
+        if(!ReadFile(pipe->read,buf,sizeof(buf),&got,NULL)) {
+            if(GetLastError()!=ERROR_BROKEN_PIPE) pipe->failed=1;
+            break;
+        }
+        if(!got) break;
+        if(pipe->failed) continue;
+        if(got>INT32_MAX-pipe->len) { pipe->failed=1; continue; }
+        if(pipe->len+got>pipe->cap) {
+            size_t size=(pipe->len+got)*2;
+            void *next=realloc(pipe->p,size);
+            if(!next) { pipe->failed=1; continue; }
+            pipe->p=(unsigned char*)next; pipe->cap=size;
+        }
+        memcpy(pipe->p+pipe->len,buf,got); pipe->len+=got;
+    }
+    return 0;
+}
+static JNode *hs_process(Str program,Obj *args,Str cwd) {
+    size_t cap=program.n*2+4;
+    for(int32_t i=0;i<args->len;i++) cap+=args->v[i].s.n*2+4;
+    if(cap>INT32_MAX) return hs_spawn_error("command line too long");
+    wchar_t *cmd=(wchar_t*)arena(cap*sizeof(wchar_t));
+    wchar_t *pos=hs_quote(cmd,to_wide(program));
+    for(int32_t i=0;i<args->len;i++) { *pos++=L' '; pos=hs_quote(pos,to_wide(args->v[i].s)); }
+    HsPipe pipes[2]={{0}};
+    SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
+    HANDLE input=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,NULL);
+    HANDLE inherit[3]={input,NULL,NULL};
+    STARTUPINFOEXW si={0};
+    PROCESS_INFORMATION proc={0};
+    SIZE_T bytes=0;
+    int ready=0,launched=0;
+    DWORD status=0,err=0;
+    if(input==INVALID_HANDLE_VALUE) goto finish;
+    for(int i=0;i<2;i++) {
+        HsPipe *p=&pipes[i];
+        if(!CreatePipe(&p->read,&p->write,&sa,0) || !SetHandleInformation(p->read,HANDLE_FLAG_INHERIT,0)) goto finish;
+        p->thread=(HANDLE)_beginthreadex(NULL,0,hs_drain,p,0,NULL);
+        if(!p->thread) goto finish;
+        inherit[i+1]=p->write;
+    }
+    si.StartupInfo.cb=sizeof(si);
+    si.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput=input;
+    si.StartupInfo.hStdOutput=inherit[1]; si.StartupInfo.hStdError=inherit[2];
+    InitializeProcThreadAttributeList(NULL,1,0,&bytes);
+    if(!bytes) goto finish;
+    si.lpAttributeList=(LPPROC_THREAD_ATTRIBUTE_LIST)arena(bytes);
+    if(!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes)) goto finish;
+    ready=1;
+"## +
+    r##"    if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherit,sizeof(inherit),NULL,NULL)) goto finish;
+    launched=CreateProcessW(NULL,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,NULL,
+                            cwd.n?to_wide(cwd):NULL,&si.StartupInfo,&proc);
+finish:
+    err=GetLastError();
+    if(ready) DeleteProcThreadAttributeList(si.lpAttributeList);
+    if(input!=INVALID_HANDLE_VALUE) CloseHandle(input);
+    for(int i=0;i<2;i++) if(pipes[i].write) CloseHandle(pipes[i].write);
+    if(launched) {
+        CloseHandle(proc.hThread);
+        WaitForSingleObject(proc.hProcess,INFINITE);
+        if(!GetExitCodeProcess(proc.hProcess,&status)) status=(DWORD)-1;
+        CloseHandle(proc.hProcess);
+    }
+    Str text[2];
+    for(int i=0;i<2;i++) {
+        HsPipe *p=&pipes[i];
+        if(p->thread) { WaitForSingleObject(p->thread,INFINITE); CloseHandle(p->thread); }
+        if(p->read) CloseHandle(p->read);
+        text[i]=p->len?decode_text(p->p,p->len):jlit("");
+        free(p->p);
+    }
+    if(!launched) {
+        char *msg=reserve(64);
+        snprintf(msg,64,"cannot launch program (Windows error %lu)",(unsigned long)err);
+        return hs_spawn_error(msg);
+    }
+    if(pipes[0].failed || pipes[1].failed) return hs_spawn_error("child output read failed");
+    return hs_result((int32_t)status,text[0],text[1]);
+}
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
+static int hs_capture(FILE *f,Str *s) {
+    off_t size=ftello(f);
+    if(size<0 || size>INT32_MAX || fseeko(f,0,SEEK_SET)) return 0;
+    unsigned char *p=(unsigned char*)reserve((size_t)size);
+    if(fread(p,1,(size_t)size,f)!=(size_t)size) return 0;
+    *s=decode_text(p,(size_t)size);
+    return 1;
+}
+static JNode *hs_process(Str program,Obj *args,Str cwd) {
+    char **argv=(char**)arena(((size_t)args->len+2)*sizeof(char*));
+    argv[0]=hs_z(program);
+    for(int32_t i=0;i<args->len;i++) argv[i+1]=hs_z(args->v[i].s);
+    argv[args->len+1]=NULL;
+    /* Anonymous spool files avoid pipe capacity and reader-thread deadlock. */
+    FILE *out=tmpfile(),*err=tmpfile();
+    if(!out || !err) {
+        if(out) fclose(out);
+        if(err) fclose(err);
+        return hs_spawn_error("child output unavailable");
+    }
+    posix_spawn_file_actions_t actions;
+    int rc=posix_spawn_file_actions_init(&actions);
+    int initialized=!rc;
+    if(!rc) rc=posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0);
+    if(!rc) rc=posix_spawn_file_actions_adddup2(&actions,fileno(out),1);
+    if(!rc) rc=posix_spawn_file_actions_adddup2(&actions,fileno(err),2);
+    if(!rc) rc=posix_spawn_file_actions_addclose(&actions,fileno(out));
+    if(!rc) rc=posix_spawn_file_actions_addclose(&actions,fileno(err));
+    if(!rc && cwd.n) rc=posix_spawn_file_actions_addchdir_np(&actions,hs_z(cwd));
+    pid_t pid;
+#ifdef __APPLE__
+    char **env=*_NSGetEnviron();
+#else
+    char **env=environ;
+#endif
+    if(!rc) rc=posix_spawnp(&pid,argv[0],&actions,NULL,argv,env);
+    if(initialized) posix_spawn_file_actions_destroy(&actions);
+    int status=0;
+    if(!rc) {
+        pid_t done;
+        do { done=waitpid(pid,&status,0); } while(done<0 && errno==EINTR);
+        if(done<0) rc=errno;
+    }
+    Str a=jlit(""),b=jlit("");
+    if(!rc && (!hs_capture(out,&a) || !hs_capture(err,&b))) rc=EIO;
+"## +
+    r##"    fclose(out); fclose(err);
+    if(rc) return hs_spawn_error(strerror(rc));
+    return hs_result(WIFEXITED(status)?WEXITSTATUS(status):-1,a,b);
+}
+#endif
+static JNode *hs_Exec(Str program,Obj *args,Str dir) {
+    if(!program.n || hs_nul(program) || hs_nul(dir)) return hs_spawn_error("invalid program or cwd");
+    for(int32_t i=0;i<args->len;i++) if(hs_nul(args->v[i].s)) return hs_spawn_error("NUL in argument");
+    Str cwd=jlit("");
+    if(dir.n && hs_path(dir,0,1,&cwd)) return hs_spawn_error("invalid child working directory");
+    return hs_process(program,args,cwd);
+}
+"##;
+}

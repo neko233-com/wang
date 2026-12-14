@@ -1,0 +1,134 @@
+import uri;
+
+@test
+fn uri_escape_modes() {
+    AssertEq(uri.escape("A-._~ */+?%茶"), "A-._~%20%2A%2F%2B%3F%25%E8%8C%B6");
+    AssertEq(uri.form_escape("A-._~ */+?%茶"), "A-._%7E+*%2F%2B%3F%25%E8%8C%B6");
+    AssertEq(uri.unescape("%e8%8c%b6+%2b").value, "茶++");
+    AssertEq(uri.form_unescape("茶+%2B").value, "茶 +");
+    AssertEq(uri.unescape("%252F").value, "%2F");
+    AssertEq(uri.unescape("%00").value.AsBytes().Len(), 1);
+    AssertEq(uri.unescape("%F0%9F%8D%B5").value, "🍵");
+    Assert(uri.unescape("").ok);
+    AssertEq(uri.unescape("ok%").code, "bad_escape");
+    AssertEq(uri.unescape("%2").code, "bad_escape");
+    AssertEq(uri.unescape("%g4").code, "bad_escape");
+    AssertEq(uri.unescape("%4z").code, "bad_escape");
+    AssertEq(uri.unescape("%C0%80").code, "invalid_utf8");
+    AssertEq(uri.unescape("%E2%82").code, "invalid_utf8");
+}
+
+@test
+fn uri_ordered_form() {
+    let params = uri.form("&tag=a%26b&&tag=+&empty=&flag&=v&x%3Dy=a=b&", 6);
+    Assert(params.ok);
+    AssertEq(params.pairs.Len(), 6);
+    AssertEq(params.values("tag").Join("|"), "a&b| ");
+    Assert(params.pairs.Get(2).has_equals);
+    Assert(!params.pairs.Get(3).has_equals);
+    AssertEq(params.values("missing").Len(), 0);
+    AssertEq(params.values("").Get(0), "v");
+    AssertEq(params.values("x=y").Get(0), "a=b");
+    params.values("tag").Clear();
+    params.add("tag", "C++");
+    AssertEq(params.text(), "tag=a%26b&tag=+&empty=&flag&=v&x%3Dy=a%3Db&tag=C%2B%2B");
+    AssertEq(uri.form(params.text(), 7).values("tag").Join("|"), "a&b| |C++");
+    Assert(uri.form("&&", 0).ok);
+    AssertEq(uri.form("", -1).code, "invalid_limit");
+    AssertEq(uri.form("a&b", 1).code, "too_many_pairs");
+    AssertEq(uri.form("a&b", 1).pairs.Len(), 0);
+    AssertEq(uri.form("a&%=1", 2).code, "bad_escape");
+    let bad = uri.form("ok=yes&name=%ED%A0%80", 2);
+    Assert(!bad.ok);
+    AssertEq(bad.code, "invalid_utf8");
+    AssertEq(bad.pairs.Len(), 0);
+}
+
+fn roundtrip(raw: string) {
+    let ref = uri.parse(raw);
+    Assert(ref.ok);
+    AssertEq(ref.text(), raw);
+}
+
+@test
+fn uri_preserves_spelling_and_empty_parts() {
+    roundtrip("");
+    roundtrip("?#");
+    roundtrip("../a:b//c;%2F?x=+?q#?abc");
+    roundtrip("HTTP://Example.Test.:00080/path%2f?#");
+    roundtrip("https://[::]:0");
+    roundtrip("https://[::ffff:192.0.2.1]/");
+    roundtrip("https://[1:2:3:4:5:6:7:8]:65535/");
+    roundtrip("//127.0.0.1/hello");
+    let ref = uri.parse("//[2001:db8::1]:8080/path?#");
+    Assert(ref.ok);
+    AssertEq(ref.host, "[2001:db8::1]");
+    AssertEq(ref.port, "8080");
+    AssertEq(ref.path, "/path");
+    Assert(ref.has_query);
+    Assert(ref.has_fragment);
+    AssertEq(ref.query, "");
+    AssertEq(ref.fragment, "");
+}
+
+fn rejects(raw: string, reason: string) {
+    let ref = uri.parse(raw);
+    Assert(!ref.ok);
+    AssertEq(ref.code, reason);
+    AssertEq(ref.text(), "");
+    AssertEq(ref.host, "");
+}
+
+@test
+fn uri_rejects_invalid_inputs() {
+    rejects("https:path", "missing_authority");
+    rejects("file:///x", "unsupported_scheme");
+    rejects("http://", "bad_host");
+    rejects("//user@host", "userinfo");
+    rejects("//host:", "bad_port");
+    rejects("//host:65536", "bad_port");
+    rejects("//host:9a", "bad_port");
+    rejects("//foo..test", "bad_host");
+    rejects("//-foo.test", "bad_host");
+    rejects("//01.2.3.4", "bad_host");
+    rejects("//1.2.3.256", "bad_host");
+    rejects("//[::1", "bad_host");
+    rejects("//[::1]a", "bad_host");
+    rejects("//[1:2:3]", "bad_host");
+    rejects("//[1::2::3]", "bad_host");
+    rejects("//[:::1]", "bad_host");
+    rejects("//[1:2:3:4:5:6:7:8::]", "bad_host");
+    rejects("//[::ffff:192.0.2.300]", "bad_host");
+    rejects("/a\\b", "bad_character");
+    rejects("/path 空", "bad_character");
+    rejects("/茶", "bad_character");
+    rejects("?x=\r\n", "bad_character");
+    rejects("/path%2?3", "bad_escape");
+    rejects("?x=%0#", "bad_escape");
+    rejects("#a#b", "bad_character");
+}
+
+fn resolved(ref: string, expected: string) {
+    let link = uri.resolve("https://shop.test:443/a/b/c?q=1#old", ref);
+    Assert(link.ok);
+    AssertEq(link.text(), expected);
+}
+
+@test
+fn uri_merge_and_dot_segments() {
+    resolved("", "https://shop.test:443/a/b/c?q=1");
+    resolved("#", "https://shop.test:443/a/b/c?q=1#");
+    resolved("?", "https://shop.test:443/a/b/c?");
+    resolved("?p=../q#./a", "https://shop.test:443/a/b/c?p=../q#./a");
+    resolved("../x%2Fy?", "https://shop.test:443/a/x%2Fy?");
+    resolved("./", "https://shop.test:443/a/b/");
+    resolved("..", "https://shop.test:443/a/");
+    resolved("../../../../", "https://shop.test:443/");
+    resolved("/a//b/..", "https://shop.test:443/a//");
+    resolved("%2e%2e/%2F", "https://shop.test:443/a/b/%2e%2e/%2F");
+    resolved("//other.test:80/a/./x", "https://other.test:80/a/x");
+    resolved("http://remote.test/one/../two", "http://remote.test/two");
+    AssertEq(uri.resolve("https://example.test", "x").path, "/x");
+    AssertEq(uri.resolve("a/b", "c").code, "bad_base");
+    AssertEq(uri.resolve("https://a", "%").code, "bad_escape");
+}

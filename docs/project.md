@@ -97,6 +97,7 @@ fn main() -> int {
 ```text
 wang new <path>                  # 默认最小工程（应用或 --lib 库包）
 wang new <path> --template plugin # 可运行热更插件工程
+wang new labels --template extension # Wang 语言扩展库（已写待验），见 language-extensions.md
 ```
 
 `plugin` 模板生成：
@@ -158,15 +159,19 @@ allow = ["core", "http", "db", "otel"]
 
 编译期拒绝（2026-12-08 实测）：被禁用模块的外部包 `import` 与 `mod.*` builtin 命名空间调用在 `check` 阶段报 `E_MODULE_DENIED`（错误码 + 模块名 + span + 允许列表 note），退出非 0，不静默回退解释器。
 
+**内置包授权变更（已写待验）**：内置包免写依赖声明，不再免模块授权。受限工程应把实际使用的内置包和传递依赖加入生效 allow，并保留各自的宿主命名空间授权。例如 `import bigint as wide;` 检查 `bigint`，不是 `wide`；选中 profile 的 deny 仍压过 allow。文件路径导入不根据同名文件推断包权限。无策略工程无需改动。
+
+内存构建按导入取嵌入源码；VM 在迁移旧状态前同时回查原始包名和宿主命名空间。新生成的 `.wanglib` 保存构建所选 profile 的生效快照，非整个工程的可选 profile 列表；打开时将头部 required 与实际导入包名取并集。该行为不等于完整宿主授权或归档签名校验。
+
 运行时回查：VM 装载完成后比对程序引用的模块集合 ⊆ 允许集合；越界返回结构化 `E_MODULE_DENIED` 诊断并终止，不打印警告继续跑。`wang run` 从构建结果注入允许集合；宿主嵌入 / `.wanglib` 装载路径由 host 车道接入同一接口。
 
 native AOT 裁剪（2026-12-10 实测）：`build-bin --backend native` 把清单 `[modules].deny`（含选中 profile 的 `deny` 并集）连同 CLI `--prune=<name>,...` 一起作为裁剪集合注入 `Build.pruned_modules`。AOT 后端按模块可达性处理：被裁模块的用户函数体、模块全局 / 静态数据不发射；可达扫描一旦碰到被裁模块的函数，或代码生成碰到被裁 builtin 命名空间调用，**编译期直接报错**（不生成调用、不拖到链接期崩）。`--profile` 透传不变。VM bundle（`--backend vm` / `build-lib`）不做代码剔除，仍走 check 拒绝 + VM 装载回查。
 
-> 边界：native 产物里运行时 thunk 注册表（`wang_<ns>_*` 导入符号）目前仍一次性声明全量；按命名空间裁剪这份注册表枚举随 M6 全量注册表一起落地。当前裁剪保证的是“Wang 侧被裁模块代码 / 数据不进产物、引用编译期拒绝”，不等于全部运行时绑定符号都已从导入表摘掉。
+> 已写待验：native 构建按实际生成的调用声明运行时导入，并在 `wang.pack.json` 记录[保留路径与对象、映像证据](native-retention.md)。能证明调用被拒、对象未声明某个符号和最终制品没有对应代码或数据，是三件不同的事。
 
 诊断机器可读：`check` / `run` 支持 `--error-format json`，每条诊断一行 JSON（`code` / `severity` / `message` / `file` / `line` / `column` / `end_line` / `end_column` / `notes`）；默认文本格式不变，同一输入两次 JSON 逐字节一致。
 
-> 边界（截至 2026-12-10）：反射按字符串名取禁用模块、builtins 全量注册表枚举（含 native 运行时 thunk 按命名空间摘导入符号）、`.wanglib` 装载前校验仍未接线，见 [`../openspec/specs/module-gating/spec.md`](../openspec/specs/module-gating/spec.md)。native AOT 的 Wang 侧模块代码 / 数据裁剪与引用编译期拒绝已落地；当前不要把该能力当成已生效的运行时安全边界。
+> 边界：反射按字符串取模块、完整能力注册表及插件宿主权限仍要分别核验。按需导入不是运行时安全边界，见 [module-gating](../openspec/specs/module-gating/spec.md)。
 
 ## 6. 已知缺口
 

@@ -1,0 +1,5 @@
+[package]
+name = "wang-retention"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Explain native Wang module retention from a wang-pack/1 manifest"

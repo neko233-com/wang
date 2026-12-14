@@ -1,0 +1,46 @@
+fn quotient(x: int64, y: int64) -> int64 {
+    return x / y;
+}
+
+fn remainder(x: int64, y: int64) -> int64 {
+    return x % y;
+}
+
+@test
+fn signed_division_boundaries() {
+    let m: int64 = -9223372036854775807 - 1;
+    AssertEq(quotient(m, -1), m);
+    AssertEq(remainder(m, -1), 0);
+    AssertEq(quotient(-7, 3), -2);
+    AssertEq(remainder(-7, 3), -1);
+    AssertEq(quotient(7, -1), -7);
+    AssertEq(remainder(7, -3), 1);
+    var x: int64 = m;
+    x /= -1;
+    AssertEq(x, m);
+    x %= -1;
+    AssertEq(x, 0);
+    Assert(true || quotient(1, 0) == 0);
+}
+
+@test
+fn signed_wrapping_and_comparison() {
+    let high: int64 = 9223372036854775807;
+    let low: int64 = -9223372036854775807 - 1;
+    AssertEq(high + 1, low);
+    AssertEq(low - 1, high);
+    AssertEq(-low, low);
+    AssertEq(low * -1, low);
+    Assert(low < low + 1);
+    Assert(low != low + 1);
+    Assert(high > high - 1);
+    AssertNe(high, high - 1);
+    Assert(9007199254740992 != 9007199254740993);
+}
+
+fn main() {
+    signed_division_boundaries();
+    signed_wrapping_and_comparison();
+    Io.Println(quotient(-9223372036854775807 - 1, -1));
+    Io.Println(remainder(-9223372036854775807 - 1, -1));
+}

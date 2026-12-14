@@ -1,0 +1,263 @@
+// flags: parse an already tokenized argv. No OS, terminal or process state.
+class Rule {
+    name: string;
+    short: string;
+    label: string;
+    help: string;
+    repeated: bool;
+    required: bool;
+}
+
+class Occurrences {
+    items: List<string>;
+}
+
+pub class Parsed {
+    ok: bool;
+    code: string;
+    error: string;
+    index: int32;
+    positionals: List<string>;
+    values: Map<string, Occurrences>;
+
+    pub fn has(name: string) -> bool {
+        return self.values.Has(name);
+    }
+
+    pub fn enabled(name: string) -> bool {
+        return self.get_or(name, "false") == "true";
+    }
+
+    pub fn get_or(name: string, fallback: string) -> string {
+        if (!self.values.Has(name)) { return fallback; }
+        let items = self.values.Get(name).items;
+        return items.Get(items.Len() - 1);
+    }
+
+    pub fn all(name: string) -> List<string> {
+        let copy: List<string> = List.New();
+        if (self.values.Has(name)) {
+            let items = self.values.Get(name).items;
+            var i: int32 = 0;
+            while (i < items.Len()) {
+                copy.Push(items.Get(i));
+                i += 1;
+            }
+        }
+        return copy;
+    }
+}
+
+fn result(code: string, message: string, index: int32) -> Parsed {
+    return new Parsed {
+        ok: code == "", code: code, error: message, index: index,
+        positionals: List.New(), values: Map.New()
+    };
+}
+
+fn letter(s: string) -> bool {
+    return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".Contains(s);
+}
+
+fn digit(s: string) -> bool {
+    return "0123456789".Contains(s);
+}
+
+fn valid_name(s: string) -> bool {
+    if (s == "" || !letter(s.Substr(0, 1))) { return false; }
+    var i: int32 = 1;
+    while (i < s.Len()) {
+        let c = s.Substr(i, 1);
+        if (!letter(c) && !digit(c) && c != "-" && c != "_") { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Numeric short names are forbidden, so negative decimal operands are
+// unambiguous. Never convert them here: the application owns numeric precision.
+fn negative(s: string) -> bool {
+    if (!s.StartsWith("-") || s.Len() < 2) { return false; }
+    let chars = s.Split("");
+    var i: int32 = 1;
+    var digits: int32 = 0;
+    while (i < chars.Len() && digit(chars[i])) {
+        digits += 1;
+        i += 1;
+    }
+    if (i < chars.Len() && chars[i] == ".") {
+        i += 1;
+        while (i < chars.Len() && digit(chars[i])) {
+            digits += 1;
+            i += 1;
+        }
+    }
+    if (digits == 0) { return false; }
+    if (i < chars.Len() && (chars[i] == "e" || chars[i] == "E")) {
+        i += 1;
+        if (i < chars.Len() && (chars[i] == "+" || chars[i] == "-")) { i += 1; }
+        let first = i;
+        while (i < chars.Len() && digit(chars[i])) { i += 1; }
+        if (i == first) { return false; }
+    }
+    return i == chars.Len();
+}
+
+fn option_token(s: string) -> bool {
+    return s.StartsWith("-") && s != "-" && !negative(s);
+}
+
+fn record(parsed: Parsed, name: string, value: string) {
+    if (!parsed.values.Has(name)) {
+        parsed.values.Set(name, new Occurrences { items: List.New() });
+    }
+    let group = parsed.values.Get(name);
+    group.items.Push(value);
+}
+
+pub class Parser {
+    synopsis: string;
+    rules: List<Rule>;
+    by_name: Map<string, Rule>;
+    by_short: Map<string, Rule>;
+
+    fn register(name: string, short: string, label: string, help: string, repeated: bool) {
+        if (!valid_name(name)) { Panic("flags: invalid long name"); }
+        if (short != "" && (short.Len() != 1 || !letter(short))) {
+            Panic("flags: invalid short name");
+        }
+        if (self.by_name.Has(name)) { Panic("flags: duplicate long name " + name); }
+        if (short != "" && self.by_short.Has(short)) { Panic("flags: duplicate short name " + short); }
+        let rule = new Rule {
+            name: name, short: short, label: label, help: help,
+            repeated: repeated, required: false
+        };
+        self.rules.Push(rule);
+        self.by_name.Set(name, rule);
+        if (short != "") { self.by_short.Set(short, rule); }
+    }
+
+    pub fn flag(name: string, short: string, help: string) {
+        self.register(name, short, "", help, false);
+    }
+
+    pub fn option(name: string, short: string, label: string, help: string) {
+        if (label.Trim() == "") { Panic("flags: empty value label"); }
+        self.register(name, short, label, help, false);
+    }
+
+    pub fn many(name: string, short: string, label: string, help: string) {
+        if (label.Trim() == "") { Panic("flags: empty value label"); }
+        self.register(name, short, label, help, true);
+    }
+
+    pub fn require(name: string) {
+        if (!self.by_name.Has(name)) { Panic("flags: unknown required option " + name); }
+        let rule = self.by_name.Get(name);
+        rule.required = true;
+    }
+
+    pub fn usage() -> string {
+        let lines: List<string> = List.New();
+        lines.Push("Usage: " + self.synopsis);
+        var i: int32 = 0;
+        while (i < self.rules.Len()) {
+            let rule = self.rules.Get(i);
+            var line = "  ";
+            if (rule.short != "") { line += "-" + rule.short + ", "; }
+            line += "--" + rule.name;
+            if (rule.label != "") { line += " " + rule.label; }
+            if (rule.repeated) { line += "..."; }
+            if (rule.required) { line += " (required)"; }
+            if (rule.help != "") { line += "  " + rule.help; }
+            lines.Push(line);
+            i += 1;
+        }
+        return lines.Join("\n");
+    }
+
+    pub fn parse(argv: ReadOnlyList<string>) -> Parsed {
+        let parsed = result("", "", -1);
+        var ended = false;
+        var i: int32 = 0;
+        while (i < argv.Len()) {
+            let index = i;
+            let arg = argv.Get(i);
+            i += 1;
+            if (ended || !option_token(arg)) {
+                parsed.positionals.Push(arg);
+                continue;
+            }
+            if (arg == "--") {
+                ended = true;
+                continue;
+            }
+
+            let long_form = arg.StartsWith("--");
+            let length = arg.Len();
+            var cursor: int32 = 1;
+            while (cursor < length) {
+                var name = "";
+                if (long_form) {
+                    var end = arg.IndexOf("=");
+                    if (end < 0) { end = length; }
+                    name = arg.Substr(2, end - 2);
+                    cursor = end;
+                    if (!self.by_name.Has(name)) {
+                        return result("unknown", "unknown long option", index);
+                    }
+                } else {
+                    let short = arg.Substr(cursor, 1);
+                    cursor += 1;
+                    if (!self.by_short.Has(short)) {
+                        return result("unknown", "unknown short option", index);
+                    }
+                    name = self.by_short.Get(short).name;
+                }
+
+                let rule = self.by_name.Get(name);
+                if (!rule.repeated && parsed.has(name)) {
+                    return result("duplicate", "duplicate option --" + name, index);
+                }
+                let equals = cursor < length && arg.Substr(cursor, 1) == "=";
+                var value = "true";
+                if (equals) {
+                    cursor += 1;
+                    value = arg.Substr(cursor, length - cursor);
+                    cursor = length;
+                    if (rule.label == "" && value != "true" && value != "false") {
+                        return result("boolean", "expected true or false for --" + name, index);
+                    }
+                } else if (rule.label != "") {
+                    if (cursor < length) {
+                        value = arg.Substr(cursor, length - cursor);
+                        cursor = length;
+                    } else {
+                        if (i >= argv.Len() || option_token(argv.Get(i))) {
+                            return result("missing_value", "missing value for --" + name, index);
+                        }
+                        value = argv.Get(i);
+                        i += 1;
+                    }
+                }
+                record(parsed, name, value);
+            }
+        }
+
+        var r: int32 = 0;
+        while (r < self.rules.Len()) {
+            let rule = self.rules.Get(r);
+            if (rule.required && !parsed.has(rule.name)) {
+                return result("required", "required option --" + rule.name, argv.Len());
+            }
+            r += 1;
+        }
+        return parsed;
+    }
+}
+
+pub fn parser(usage: string) -> Parser {
+    return new Parser {
+        synopsis: usage, rules: List.New(), by_name: Map.New(), by_short: Map.New()
+    };
+}

@@ -1,0 +1,873 @@
+// C11 support fragments, compiled into the Wang compiler as raw strings.
+// Fragments are emitted according to the reachable IR, not read at runtime.
+
+pub fn base() -> string {
+    return r##"#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE 1
+#elif !defined(_WIN32)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#endif
+typedef struct { unsigned char *p; size_t n; int view; } Buf;
+typedef struct { const char *p; size_t n; int32_t chars; } Str;
+static Str str(const char *p, size_t n) {
+    if(n > INT32_MAX) exit(1);
+    int32_t count = 0;
+    for(size_t i=0;i<n;i++) count += ((unsigned char)p[i]&192)!=128;
+    Str result={p,n,count};
+    return result;
+}
+static void fail(const char *what) { fprintf(stderr,"wang: %s\n",what); exit(1); }
+"##;
+}
+
+pub fn arena(threaded: bool) -> string {
+    var s = r##"/* One arena per generated process, freed on normal exit and panic. */
+typedef struct Chunk { struct Chunk *prev; size_t used,cap; } Chunk;
+static Chunk *head;
+static void cleanup(void) {
+    while(head) { Chunk *p=head; head=p->prev; free(p); }
+}
+static void *arena(size_t size) {
+    if(size>SIZE_MAX-sizeof(Chunk)-8) fail("allocation overflow");
+"##;
+    if (threaded) { s += "    heap_lock();\n"; }
+    s += r##"    size_t n=(size+7u)&~(size_t)7u;
+    if(!head || head->cap-head->used<n) {
+        size_t cap=n>65536?n:65536;
+        Chunk *p=(Chunk*)calloc(1,sizeof(Chunk)+cap);
+        if(!p) fail("out of memory");
+        p->prev=head; p->cap=cap; head=p;
+    }
+    char *mem=(char*)(head+1)+head->used;
+    head->used+=n;
+"##;
+    if (threaded) { s += "    heap_unlock();\n"; }
+    return s + r##"    return mem;
+}
+static char *reserve(size_t n) {
+    if(n>INT32_MAX) fail("string too long");
+    return (char*)arena(n+1);
+}
+"##;
+}
+
+pub fn text() -> string {
+    return r##"static int32_t str_len(Str s) { return s.chars; }
+static size_t offset(Str s,int32_t pos) {
+    if(pos<0 || pos>s.chars) fail("substr start is out of bounds");
+    if((size_t)s.chars==s.n) return (size_t)pos;
+    size_t i=0;
+    while(i<s.n && pos>0) {
+        i++;
+        while(i<s.n && ((unsigned char)s.p[i]&192)==128) i++;
+        pos--;
+    }
+    return i;
+}
+static Str substring(Str s,int32_t at,int32_t count) {
+    size_t a=offset(s,at);
+    if(count<0) fail("substr start and length must be non-negative");
+    if(count>s.chars-at) count=s.chars-at;
+    return str(s.p+a,offset(s,at+count)-a);
+}
+static int prefix(Str s,Str sub) { return s.n>=sub.n && !memcmp(s.p,sub.p,sub.n); }
+static int suffix(Str s,Str sub) { return s.n>=sub.n && !memcmp(s.p+s.n-sub.n,sub.p,sub.n); }
+static int contains(Str s,Str sub) {
+    if(sub.n>s.n) return 0;
+    for(size_t i=0;i<=s.n-sub.n;i++) if(!memcmp(s.p+i,sub.p,sub.n)) return 1;
+    return 0;
+}
+static int whitespace(const unsigned char *p,size_t n) {
+    if(n==1) return p[0]==' ' || (p[0]>=9 && p[0]<=13);
+    if(n==2) return p[0]==194 && (p[1]==133 || p[1]==160);
+    if(n!=3) return 0;
+    if(p[0]==225) return p[1]==154 && p[2]==128;
+    if(p[0]==227) return p[1]==128 && p[2]==128;
+    if(p[0]!=226) return 0;
+    if(p[1]==129) return p[2]==159;
+    return p[1]==128 && (p[2]<=138 || p[2]==168 || p[2]==169 || p[2]==175);
+}
+static Str trim(Str s) {
+    size_t i=0,first=s.n,end=s.n;
+    while(i<s.n) {
+        size_t start=i++;
+        while(i<s.n && ((unsigned char)s.p[i]&192)==128) i++;
+        if(!whitespace((const unsigned char*)s.p+start,i-start)) {
+            if(first==s.n) first=start;
+            end=i;
+        }
+    }
+    return str(s.p+first,end-first);
+}
+static int64_t parse_int(Str s) {
+    s=trim(s);
+    int neg=s.n && s.p[0]=='-';
+    size_t i=neg || (s.n && s.p[0]=='+');
+    uint64_t limit=(uint64_t)INT64_MAX+neg,n=0;
+    if(i>=s.n) fail("invalid integer");
+    for(;i<s.n;i++) {
+        unsigned d=(unsigned)(s.p[i]-'0');
+        if(d>9 || n>(limit-d)/10) fail("invalid integer");
+        n=n*10+d;
+    }
+    if(neg && n>INT64_MAX) return INT64_MIN;
+    return neg?-(int64_t)n:(int64_t)n;
+}
+"##;
+}
+
+pub fn utf8() -> string {
+    return r##"static int valid_utf8(const unsigned char *p,size_t len) {
+    for(size_t i=0;i<len;) {
+        unsigned c=p[i++];
+        if(c<128) continue;
+        if(c<194 || c>244) return 0;
+        unsigned left=c<224?1:(c<240?2:3);
+        if(len-i<left || (c==224 && p[i]<160) || (c==237 && p[i]>=160) ||
+           (c==240 && p[i]<144) || (c==244 && p[i]>=144)) return 0;
+        while(left--) if((p[i++]&192)!=128) return 0;
+    }
+    return 1;
+}
+static void check_utf8(const unsigned char *p,size_t len,const char *error) {
+    if(!valid_utf8(p,len)) fail(error);
+}
+"##;
+}
+
+// The arena never moves a live allocation. A subview can therefore share a
+// range, whereas conversion to or from immutable text must take a snapshot.
+pub fn buffers(needs: Map<string, bool>) -> string {
+    var code = "";
+    if (needs.Has("byte_new") || needs.Has("bytes_from") || needs.Has("byte_slice") || needs.Has("byte_decode")) {
+        code += r##"static Buf byte_new(int64_t n) {
+    if(n<0 || n>INT32_MAX) fail("invalid buffer length");
+    Buf b={(unsigned char*)reserve((size_t)n),(size_t)n,0};
+    return b;
+}
+"##;
+    }
+    if (needs.Has("bytes_from")) {
+        code += r##"static Buf bytes_from(Str s) {
+    Buf b=byte_new((int64_t)s.n);
+    memcpy(b.p,s.p,s.n);
+    return b;
+}
+"##;
+    }
+    if (needs.Has("byte_len")) {
+        code += r##"static int32_t byte_len(Buf b) { return (int32_t)b.n; }
+"##;
+    }
+    if (needs.Has("byte_get") || needs.Has("byte_set")) {
+        code += r##"static unsigned char *byte_at(Buf b,int32_t index) {
+    if(index<0 || (size_t)index>=b.n) {
+        fprintf(stderr,"wang: %s index %d out of bounds (%slength %zu)\n",
+                b.view?"memview":"byte[]",(int)index,b.view?"view ":"",b.n);
+        exit(1);
+    }
+    return b.p+(size_t)index;
+}
+"##;
+    }
+    if (needs.Has("byte_get")) {
+        code += r##"static int32_t byte_get(Buf b,int32_t i) { return *byte_at(b,i); }
+"##;
+    }
+    if (needs.Has("byte_set")) {
+        code += r##"static void byte_set(Buf b,int32_t i,int32_t x) { *byte_at(b,i)=(unsigned char)x; }
+"##;
+    }
+    if (needs.Has("byte_view")) {
+        code += r##"static Buf byte_view(Buf b) { b.view=1; return b; }
+"##;
+    }
+    if (needs.Has("byte_sub") || needs.Has("byte_slice")) {
+        code += r##"static Buf byte_sub(Buf b,int32_t lo,int32_t hi) {
+    if(lo<0 || hi<lo || (size_t)hi>b.n) fail("byte range out of bounds");
+    Buf window={b.p+lo,(size_t)(hi-lo),1};
+    return window;
+}
+"##;
+    }
+    if (needs.Has("byte_slice")) {
+        code += r##"static Buf byte_slice(Buf b,int32_t lo,int32_t hi) {
+    Buf v=byte_sub(b,lo,hi), out=byte_new((int64_t)v.n);
+    memcpy(out.p,v.p,v.n);
+    return out;
+}
+"##;
+    }
+    if (needs.Has("byte_text")) {
+        code += r##"static Str byte_text(Buf b) {
+    check_utf8(b.p,b.n,"invalid UTF-8 in buffer");
+    char *p=reserve(b.n);
+    memcpy(p,b.p,b.n);
+    return str(p,b.n);
+}
+"##;
+    }
+    if (needs.Has("byte_equal")) {
+        code += r##"static int byte_equal(Buf a,Buf b) { return a.n==b.n && !memcmp(a.p,b.p,a.n); }
+"##;
+    }
+    if (needs.Has("byte_encode") || needs.Has("hex_text")) {
+        code += r##"static Str hex_data(const unsigned char *p,size_t n) {
+    const char *digits="0123456789abcdef";
+    if(n>INT32_MAX/2) fail("hex output too long");
+    char *s=reserve(n*2);
+    for(size_t i=0;i<n;i++) { s[2*i]=digits[p[i]>>4]; s[2*i+1]=digits[p[i]&15]; }
+    return str(s,n*2);
+}
+"##;
+    }
+    if (needs.Has("byte_encode")) {
+        code += r##"static Str byte_encode(Buf b) { return hex_data(b.p,b.n); }
+"##;
+    }
+    if (needs.Has("hex_text")) {
+        code += r##"static Str hex_text(Str s) { return hex_data((const unsigned char*)s.p,s.n); }
+"##;
+    }
+    if (needs.Has("byte_decode")) {
+        code += r##"static unsigned nibble(unsigned char c) {
+    if(c>='0' && c<='9') return c-'0';
+    if(c>='a' && c<='f') return c-'a'+10;
+    if(c>='A' && c<='F') return c-'A'+10;
+    fail("invalid hex digit"); return 0;
+}
+static Buf byte_decode(Str s) {
+    s=trim(s);
+    if(s.n%2) fail("odd hex length");
+    Buf b=byte_new((int64_t)(s.n/2));
+    for(size_t i=0;i<b.n;i++) b.p[i]=(unsigned char)(nibble(s.p[2*i])*16+nibble(s.p[2*i+1]));
+    return b;
+}
+"##;
+    }
+    return code;
+}
+
+// Test-local registry. The tag distinguishes false/0 from a missing key.
+// Other values are retained for Has but have no typed accessor in the VM.
+pub fn mocks() -> string {
+    return r##"typedef struct MockEntry {
+    Str key;
+    int tag;
+    Cell value;
+    struct MockEntry *next;
+} MockEntry;
+static MockEntry *mock_head;
+static void mock_clear(void) { mock_head=NULL; }
+static MockEntry *mock_lookup(Str key) {
+    for(MockEntry *p=mock_head;p;p=p->next)
+        if(p->key.n==key.n && !memcmp(p->key.p,key.p,key.n)) return p;
+    return NULL;
+}
+static int mock_has(Str key) { return mock_lookup(key)!=NULL; }
+static void mock_set(Str key,int tag,Cell value) {
+    MockEntry *p=mock_lookup(key);
+    if(!p) {
+        p=(MockEntry*)arena(sizeof(MockEntry));
+        p->key=key; p->next=mock_head; mock_head=p;
+    }
+    p->tag=tag; p->value=value;
+}
+static Cell mock_need(Str key,int tag,const char *error) {
+    MockEntry *p=mock_lookup(key);
+    if(!p || p->tag!=tag) {
+        fputs("wang: mock value ",stderr);
+        fputc(96,stderr); fwrite(key.p,1,key.n,stderr); fputc(96,stderr);
+        fprintf(stderr," is not %s\n",p?error:"registered");
+        exit(1);
+    }
+    return p->value;
+}
+static void mock_string(Str key,Str v) { mock_set(key,1,box_s(v)); }
+static void mock_integer(Str key,int64_t v) { mock_set(key,2,box_i(v)); }
+static void mock_bool(Str key,int v) { mock_set(key,3,box_i(v)); }
+static void mock_other(Str key,Cell v) { mock_set(key,4,v); }
+static Str mock_get(Str key) { return mock_need(key,1,"a string").s; }
+static int64_t mock_i64(Str key) { return mock_need(key,2,"an integer").i; }
+static int mock_flag(Str key) { return (int)mock_need(key,3,"a bool").i; }
+"##;
+}
+
+pub fn objects() -> string {
+    return r##"typedef struct Obj Obj;
+typedef union { int64_t i; double d; Str s; Buf b; void *p; } Cell;
+typedef struct { int tag; Cell value; } MapKey;
+struct Obj { int32_t len,cap,class_id; Cell *v; MapKey *keys; };
+static Cell box_i(int64_t i) { Cell c; c.i=i; return c; }
+static Cell box_s(Str s) { Cell c; c.s=s; return c; }
+static Cell box_d(double d) { Cell c; c.d=d; return c; }
+static Cell box_b(Buf b) { Cell c; c.b=b; return c; }
+static Cell box_p(void *p) { Cell c; c.p=p; return c; }
+static Obj *seq_new(void) { return (Obj*)arena(sizeof(Obj)); }
+static Obj *record_new(int32_t n) {
+    Obj *o=seq_new(); o->len=n; o->cap=n;
+    o->v=(Cell*)arena((size_t)n*sizeof(Cell)); return o;
+}
+static int32_t seq_len(Obj *o) { return o->len; }
+static Cell seq_get(Obj *o,int64_t i) {
+    if(i<0 || i>=o->len) fail("index out of bounds");
+    return o->v[i];
+}
+static void seq_set(Obj *o,int64_t i,Cell value) {
+    if(i<0 || i>=o->len) fail("index out of bounds");
+    o->v[i]=value;
+}
+static void grow(Obj *o,int map) {
+    if(o->cap>o->len) return;
+    if(o->cap>INT32_MAX/2) fail("collection too large");
+    o->cap=o->len?o->len*2:4;
+    Cell *v=(Cell*)arena(sizeof(Cell)*(size_t)o->cap);
+    if(o->len) memcpy(v,o->v,sizeof(Cell)*(size_t)o->len);
+    o->v=v;
+    if(map) {
+        MapKey *keys=(MapKey*)arena(sizeof(MapKey)*(size_t)o->cap);
+        if(o->len) memcpy(keys,o->keys,sizeof(MapKey)*(size_t)o->len);
+        o->keys=keys;
+    }
+}
+static void seq_push(Obj *o,Cell value) { grow(o,0); o->v[o->len++]=value; }
+static Cell seq_pop(Obj *o) {
+    if(!o->len) fail("pop from empty list");
+    return o->v[--o->len];
+}
+"##;
+}
+
+pub fn sequence_ops(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("seq_clear")) {
+        s += r##"static void seq_clear(Obj *o) { o->len=0; }
+"##;
+    }
+    if (needs.Has("seq_insert")) {
+        s += r##"static void seq_insert(Obj *o,int32_t i,Cell v) {
+    if(i<0 || i>o->len) fail("insert index out of bounds");
+    grow(o,0);
+    if(i<o->len) memmove(o->v+i+1,o->v+i,(size_t)(o->len-i)*sizeof(Cell));
+    o->v[i]=v; o->len++;
+}
+"##;
+    }
+    if (needs.Has("seq_remove")) {
+        s += r##"static Cell seq_remove(Obj *o,int32_t i) {
+    Cell v=seq_get(o,i);
+    o->len--;
+    if(i<o->len) memmove(o->v+i,o->v+i+1,(size_t)(o->len-i)*sizeof(Cell));
+    return v;
+}
+"##;
+    }
+    if (needs.Has("seq_has_i")) {
+        s += r##"static int seq_has_i(Obj *o,int64_t v) {
+    for(int32_t i=0;i<o->len;i++) if(o->v[i].i==v) return 1;
+    return 0;
+}
+"##;
+    }
+    if (needs.Has("seq_has_d")) {
+        s += r##"static int seq_has_d(Obj *o,double v) {
+    for(int32_t i=0;i<o->len;i++) if(o->v[i].d==v) return 1;
+    return 0;
+}
+"##;
+    }
+    if (needs.Has("seq_has_s")) {
+        s += r##"static int seq_has_s(Obj *o,Str v) {
+    for(int32_t i=0;i<o->len;i++) {
+        Str t=o->v[i].s;
+        if(t.n==v.n && (!v.n || !memcmp(t.p,v.p,v.n))) return 1;
+    }
+    return 0;
+}
+"##;
+    }
+    return s;
+}
+
+pub fn ascii_case(needs: Map<string, bool>) -> string {
+    var s = r##"static Str ascii_case(Str text,int upper) {
+    char *p=arena(text.n+1);
+    for(size_t i=0;i<text.n;i++) {
+        unsigned char c=(unsigned char)text.p[i];
+        if(c>=128) fail("non-ASCII case mapping not supported");
+        if(upper && c>='a' && c<='z') c-=32;
+        else if(!upper && c>='A' && c<='Z') c+=32;
+        p[i]=(char)c;
+    }
+    return str(p,text.n);
+}
+"##;
+    if (needs.Has("lower_ascii")) {
+        s += r##"static Str lower_ascii(Str text) { return ascii_case(text,0); }
+"##;
+    }
+    if (needs.Has("upper_ascii")) {
+        s += r##"static Str upper_ascii(Str text) { return ascii_case(text,1); }
+"##;
+    }
+    return s;
+}
+
+pub fn maps(needs: Map<string, bool>) -> string {
+    var s = r##"static MapKey key_s(Str s) { MapKey k={0,box_s(s)}; return k; }
+static MapKey key_i(int64_t n) { MapKey k={1,box_i(n)}; return k; }
+static MapKey key_d(double d) { MapKey k={2,box_d(d)}; return k; }
+static int32_t map_index(Obj *o,MapKey key) {
+    Cell b=key.value;
+    for(int32_t i=0;i<o->len;i++) {
+        Cell a=o->keys[i].value;
+        if(key.tag==0 ? (a.s.n==b.s.n && !memcmp(a.s.p,b.s.p,a.s.n)) :
+           key.tag==1 ? a.i==b.i : a.d==b.d) return i;
+    }
+    return -1;
+}
+"##;
+    if (needs.Has("map_has")) {
+        s += r##"static int map_has(Obj *o,MapKey key) { return map_index(o,key)>=0; }
+"##;
+    }
+    if (needs.Has("map_get")) {
+        s += r##"static Cell map_get(Obj *o,MapKey key) {
+    int32_t i=map_index(o,key);
+    if(i<0) fail("map key not found");
+    return o->v[i];
+}
+"##;
+    }
+    if (needs.Has("map_default")) {
+        s += r##"static Cell map_default(Obj *o,MapKey key,Cell fallback) {
+    int32_t i=map_index(o,key);
+    return i<0 ? fallback : o->v[i];
+}
+"##;
+    }
+    if (needs.Has("map_set")) {
+        s += r##"static void map_set(Obj *o,MapKey key,Cell value) {
+    int32_t i=map_index(o,key);
+    if(i<0) { grow(o,1); i=o->len++; o->keys[i]=key; }
+    o->v[i]=value;
+}
+"##;
+    }
+    if (needs.Has("map_add_key")) {
+        s += r##"static int map_add_key(Obj *o,MapKey key) {
+    if(map_index(o,key)>=0) return 0;
+    grow(o,1);
+    o->keys[o->len]=key; o->v[o->len++]=box_i(1);
+    return 1;
+}
+"##;
+    }
+    if (needs.Has("map_remove") || needs.Has("map_drop_key")) {
+        s += r##"static Cell map_delete_at(Obj *o,int32_t i) {
+    Cell result=o->v[i];
+    --o->len;
+    if(i<o->len) {
+        memmove(o->keys+i,o->keys+i+1,(size_t)(o->len-i)*sizeof(MapKey));
+        memmove(o->v+i,o->v+i+1,(size_t)(o->len-i)*sizeof(Cell));
+    }
+    return result;
+}
+"##;
+    }
+    if (needs.Has("map_remove")) {
+        s += r##"static Cell map_remove(Obj *o,MapKey key) {
+    int32_t i=map_index(o,key);
+    if(i<0) fail("map key not found");
+    return map_delete_at(o,i);
+}
+"##;
+    }
+    if (needs.Has("map_drop_key")) {
+        s += r##"static int map_drop_key(Obj *o,MapKey key) {
+    int32_t i=map_index(o,key);
+    if(i<0) return 0;
+    map_delete_at(o,i);
+    return 1;
+}
+"##;
+    }
+    if (needs.Has("map_keys")) {
+        s += r##"static Obj *map_keys(Obj *o) {
+    Obj *snapshot=record_new(o->len);
+    for(int32_t i=0;i<o->len;i++) snapshot->v[i]=o->keys[i].value;
+    return snapshot;
+}
+"##;
+    }
+    if (needs.Has("map_values")) {
+        s += r##"static Obj *map_values(Obj *o) {
+    Obj *snapshot=record_new(o->len);
+    if(o->len) memcpy(snapshot->v,o->v,(size_t)o->len*sizeof(Cell));
+    return snapshot;
+}
+"##;
+    }
+    return s;
+}
+
+pub fn split() -> string {
+    return r##"static Obj *split(Str s,Str sep) {
+    Obj *out=seq_new();
+    if(!sep.n) {
+        size_t i=0;
+        while(i<s.n) {
+            size_t at=i++;
+            while(i<s.n && ((unsigned char)s.p[i]&192)==128) i++;
+            seq_push(out,box_s(str(s.p+at,i-at)));
+        }
+        return out;
+    }
+    size_t start=0,i=0;
+    while(i+sep.n<=s.n) {
+        if(!memcmp(s.p+i,sep.p,sep.n)) {
+            seq_push(out,box_s(str(s.p+start,i-start)));
+            i+=sep.n; start=i;
+        } else i++;
+    }
+    seq_push(out,box_s(str(s.p+start,s.n-start)));
+    return out;
+}
+"##;
+}
+
+pub fn join() -> string {
+    return r##"static Str seq_join(Obj *items,Str sep) {
+    size_t n=0;
+    for(int32_t i=0;i<items->len;i++) {
+        n+=items->v[i].s.n+(i?sep.n:0);
+        if(n>INT32_MAX) fail("joined string too long");
+    }
+    char *out=reserve(n);
+    size_t pos=0;
+    for(int32_t i=0;i<items->len;i++) {
+        if(i) { memcpy(out+pos,sep.p,sep.n); pos+=sep.n; }
+        Str part=items->v[i].s;
+        memcpy(out+pos,part.p,part.n); pos+=part.n;
+    }
+    return str(out,n);
+}
+"##;
+}
+
+pub fn win() -> string {
+    return r##"#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wchar.h>
+static Str from_wide(const wchar_t *src) {
+    int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,src,-1,NULL,0,NULL,NULL);
+    if(!n) fail("invalid UTF-16");
+    char *p=reserve(n);
+    if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,src,-1,p,n,NULL,NULL)) fail("invalid UTF-16");
+    return str(p,(size_t)n-1);
+}
+static wchar_t *to_wide(Str s) {
+    if(!s.n) return (wchar_t*)arena(sizeof(wchar_t));
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.p,(int)s.n,NULL,0);
+    if(!n) fail("invalid UTF-8");
+    wchar_t *p=(wchar_t*)arena(((size_t)n+1)*sizeof(wchar_t));
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.p,(int)s.n,p,n)) fail("invalid UTF-8");
+    return p;
+}
+#endif
+"##;
+}
+
+pub fn math_ops(needs: Map<string, bool>) -> string {
+    var s = r##"#include <math.h>
+"##;
+    if (needs.Has("math_pi")) { s += r##"static double math_pi(void) { return 3.14159265358979323846; }
+"##; }
+    if (needs.Has("math_fabs")) { s += r##"#define math_fabs fabs
+"##; }
+    if (needs.Has("math_fmin")) { s += r##"#define math_fmin fmin
+"##; }
+    if (needs.Has("math_fmax")) { s += r##"#define math_fmax fmax
+"##; }
+    if (needs.Has("math_floor")) { s += r##"#define math_floor floor
+"##; }
+    if (needs.Has("math_ceil")) { s += r##"#define math_ceil ceil
+"##; }
+    if (needs.Has("math_round")) { s += r##"#define math_round round
+"##; }
+    if (needs.Has("math_sqrt")) { s += r##"#define math_sqrt sqrt
+"##; }
+    if (needs.Has("math_pow")) { s += r##"#define math_pow pow
+"##; }
+    if (needs.Has("math_sin")) { s += r##"#define math_sin sin
+"##; }
+    if (needs.Has("math_cos")) { s += r##"#define math_cos cos
+"##; }
+    if (needs.Has("math_tan")) { s += r##"#define math_tan tan
+"##; }
+    if (needs.Has("math_log")) { s += r##"#define math_log log
+"##; }
+    if (needs.Has("math_exp")) { s += r##"#define math_exp exp
+"##; }
+    if (needs.Has("math_atan2")) { s += r##"#define math_atan2 atan2
+"##; }
+    if (needs.Has("math_iabs")) { s += r##"static int64_t math_iabs(int64_t x) { return x<0?(int64_t)(UINT64_C(0)-(uint64_t)x):x; }
+"##; }
+    if (needs.Has("math_imin")) { s += r##"static int64_t math_imin(int64_t x,int64_t y) { return x<y?x:y; }
+"##; }
+    if (needs.Has("math_imax")) { s += r##"static int64_t math_imax(int64_t x,int64_t y) { return x>y?x:y; }
+"##; }
+    return s;
+}
+
+pub fn queue() -> string {
+    return r##"typedef struct { size_t first,len,cap; Cell *data; } Ring;
+static Ring *queue_new(void) { return (Ring*)arena(sizeof(Ring)); }
+static int32_t queue_len(Ring *q) { return (int32_t)q->len; }
+static void queue_clear(Ring *q) { q->first=0; q->len=0; }
+static void queue_push(Ring *q,Cell value) {
+    if(q->len==q->cap) {
+        if(q->cap>INT32_MAX/2 || q->cap>SIZE_MAX/2/sizeof(Cell)) fail("queue too large");
+        size_t cap=q->cap?q->cap*2:4;
+        Cell *data=(Cell*)arena(cap*sizeof(Cell));
+        for(size_t i=0;i<q->len;i++) data[i]=q->data[(q->first+i)%q->cap];
+        q->data=data; q->cap=cap; q->first=0;
+    }
+    q->data[(q->first+q->len)%q->cap]=value; q->len++;
+}
+static Cell queue_peek(Ring *q) {
+    if(!q->len) fail("peek on empty queue");
+    return q->data[q->first];
+}
+static Cell queue_pop(Ring *q) {
+    if(!q->len) fail("pop from empty queue");
+    Cell c=q->data[q->first]; q->first=(q->first+1)%q->cap; q->len--;
+    return c;
+}
+"##;
+}
+
+pub fn replace_text() -> string {
+    return r##"static Str str_replace(Str s,Str old,Str replacement) {
+    size_t hits=0;
+    if(!old.n) hits=(size_t)s.chars+1;
+    else for(size_t i=0;i+old.n<=s.n;) {
+        if(memcmp(s.p+i,old.p,old.n)) i++;
+        else { hits++; i+=old.n; }
+    }
+    if(!hits) return s;
+    size_t kept=s.n-hits*old.n;
+    if(replacement.n>(INT32_MAX-kept)/hits) fail("string too long");
+    size_t len=kept+hits*replacement.n, pos=0;
+    char *p=reserve(len);
+    for(size_t i=0;i<=s.n;) {
+        if(!old.n) {
+            if(i==s.n || ((unsigned char)s.p[i]&192)!=128) {
+                memcpy(p+pos,replacement.p,replacement.n); pos+=replacement.n;
+            }
+        } else if(i+old.n<=s.n && !memcmp(s.p+i,old.p,old.n)) {
+            memcpy(p+pos,replacement.p,replacement.n); pos+=replacement.n;
+            i+=old.n; continue;
+        }
+        if(i==s.n) break;
+        p[pos++]=s.p[i++];
+    }
+    return str(p,len);
+}
+"##;
+}
+
+pub fn args() -> string {
+    return r##"static Obj *arguments;
+static Obj *os_args(void) {
+    Obj *copy=record_new(arguments->len);
+    if(copy->len) memcpy(copy->v,arguments->v,(size_t)copy->len*sizeof(Cell));
+    return copy;
+}
+#ifdef _WIN32
+static void init_args(int argc,wchar_t **argv) {
+    arguments=seq_new();
+    for(int i=1;i<argc;i++) seq_push(arguments,box_s(from_wide(argv[i])));
+}
+#else
+static void init_args(int argc,char **argv) {
+    arguments=seq_new();
+    for(int i=1;i<argc;i++) seq_push(arguments,box_s(str(argv[i],strlen(argv[i]))));
+}
+#endif
+"##;
+}
+
+pub fn paths() -> string {
+    return r##"/* Source reads only, rooted at the working directory. */
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+static Str base_dir(void) {
+    static Str root;
+    if(root.n) return root;
+    const char *policy=getenv("WANG_SANDBOX");
+    if(policy && *policy) fail("SandboxViolation: custom root not supported");
+#ifdef _WIN32
+    wchar_t cwd[32768];
+    DWORD n=GetCurrentDirectoryW(32768,cwd);
+    if(n<4 || n>=32768 || cwd[1]!=L':') fail("unsupported working directory");
+    root=from_wide(cwd);
+#else
+    char *cwd=reserve(65536);
+    if(!getcwd(cwd,65536) || !cwd[1]) fail("unsupported working directory");
+    root=str(cwd,strlen(cwd));
+#endif
+    return root;
+}
+static int sep(char c) {
+#ifdef _WIN32
+    return c=='/' || c=='\\';
+#else
+    return c=='/';
+#endif
+}
+static int absolute(Str path) {
+#ifdef _WIN32
+    if(path.n>=2 && path.p[1]==':') return 1;
+#endif
+    return path.n && sep(path.p[0]);
+}
+static Str fs_normalize(Str path) {
+    Str root=base_dir();
+    if(!trim(path).n) fail("InvalidPath: blank path");
+    if(memchr(path.p,0,path.n)) fail("SandboxViolation: NUL in path");
+    size_t i=0;
+    if(absolute(path)) {
+        if(path.n<root.n || memcmp(root.p,path.p,root.n) ||
+           (path.n>root.n && !sep(path.p[root.n]))) fail("SandboxViolation: outside root");
+        i=root.n;
+    }
+    char *p=reserve(root.n+path.n+2);
+    memcpy(p,root.p,root.n);
+    size_t n=root.n;
+    while(i<path.n) {
+        if(sep(path.p[i])) { i++; continue; }
+        size_t start=i;
+        while(i<path.n && !sep(path.p[i])) i++;
+        size_t count=i-start;
+        if(count==1 && path.p[start]=='.') continue;
+        if(count==2 && !memcmp(path.p+start,"..",2)) {
+            if(n==root.n) fail("SandboxViolation: parent escape");
+            while(n>root.n && !sep(p[n-1])) n--;
+            n--;
+            continue;
+        }
+#ifdef _WIN32
+        if(memchr(path.p+start,':',count) || path.p[i-1]==' ' || path.p[i-1]=='.')
+            fail("SandboxViolation: invalid component");
+        p[n++]='\\';
+#else
+        p[n++]='/';
+#endif
+        memcpy(p+n,path.p+start,count); n+=count;
+    }
+    p[n]=0;
+    return str(p,n);
+}
+static Str fs_join(Str a,Str b) {
+    if(!a.n && !b.n) return base_dir();
+    if(absolute(b) || !a.n) return fs_normalize(b);
+    char *p=reserve(a.n+b.n+1);
+    memcpy(p,a.p,a.n); p[a.n]='/'; memcpy(p+a.n+1,b.p,b.n);
+    return fs_normalize(str(p,a.n+b.n+1));
+}
+"##;
+}
+
+pub fn readwin() -> string {
+    return r##"#ifdef _WIN32
+static Str fs_read(Str name) {
+    Str path=fs_normalize(name);
+    wchar_t *p=to_wide(path);
+    size_t start=wcslen(to_wide(base_dir()));
+    for(size_t i=start+1;p[i];i++) {
+        if(p[i]!=L'\\') continue;
+        p[i]=0;
+        DWORD attrs=GetFileAttributesW(p);
+        p[i]=L'\\';
+        if(attrs==INVALID_FILE_ATTRIBUTES || (attrs&FILE_ATTRIBUTE_REPARSE_POINT))
+            fail("SandboxViolation: invalid directory");
+    }
+    HANDLE h=CreateFileW(p,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if(h==INVALID_HANDLE_VALUE) fail("cannot open source");
+    wchar_t final_name[32768];
+    DWORD n=GetFinalPathNameByHandleW(h,final_name,32768,FILE_NAME_NORMALIZED);
+    BY_HANDLE_FILE_INFORMATION info;
+    if(n<4 || n>=32768 || wcsncmp(final_name,L"\\\\?\\",4) ||
+       CompareStringOrdinal(final_name+4,-1,p,-1,TRUE)!=CSTR_EQUAL ||
+       GetFileType(h)!=FILE_TYPE_DISK || !GetFileInformationByHandle(h,&info) ||
+       (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))
+        fail("SandboxViolation: redirected source");
+    if(info.nFileSizeHigh || info.nFileSizeLow>67108864) fail("source too large");
+    DWORD size=info.nFileSizeLow,read_count=0;
+    char *out=reserve(size);
+    if(!ReadFile(h,out,size,&read_count,NULL) || read_count!=size) fail("cannot read source");
+    CloseHandle(h);
+    if(size && !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,out,(int)size,NULL,0))
+        fail("invalid source UTF-8");
+    return str(out,size);
+}
+"##;
+}
+
+pub fn readposix() -> string {
+    return r##"#else
+static Str fs_read(Str name) {
+    Str path=fs_normalize(name);
+    size_t base=base_dir().n;
+    if(path.n<=base) fail("expected source file");
+    const char *p=path.p+base+1;
+    int dir=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(dir<0) fail("cannot open working directory");
+    const char *slash;
+    while((slash=strchr(p,'/'))!=NULL) {
+        size_t len=(size_t)(slash-p);
+        char *part=reserve(len);
+        memcpy(part,p,len);
+        int child=openat(dir,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        close(dir);
+        if(child<0) fail("SandboxViolation: invalid directory");
+        dir=child; p=slash+1;
+    }
+    int fd=openat(dir,p,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    close(dir);
+    struct stat st;
+    if(fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode)) fail("cannot open regular source");
+    if(st.st_size<0 || st.st_size>67108864) fail("source too large");
+    size_t size=(size_t)st.st_size,pos=0;
+    char *out=reserve(size);
+    while(pos<size) {
+        ssize_t n=read(fd,out+pos,size-pos);
+        if(n<0 && errno==EINTR) continue;
+        if(n<=0) fail("cannot read source");
+        pos+=(size_t)n;
+    }
+    close(fd);
+    check_utf8((const unsigned char*)out,size,"invalid source UTF-8");
+    return str(out,size);
+}
+#endif
+"##;
+}

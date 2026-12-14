@@ -1,0 +1,197 @@
+// baseenc: binary-safe Base32 and Base64. No implicit alphabet or padding fallback.
+pub class Encoded {
+    ok: bool;
+    code: string;
+    text: string;
+}
+
+pub class Decoded {
+    ok: bool;
+    code: string;
+    at: int32;
+    data: bytes;
+}
+
+fn failed(code: string, at: int32) -> Decoded {
+    return new Decoded { ok: false, code: code, at: at, data: Bytes.New(0) };
+}
+
+fn window(data: bytes, offset: int32, length: int32) -> bool {
+    return offset >= 0 && length >= 0 && offset <= data.Len() - length;
+}
+
+fn alphabet(six: bool, alternate: bool) -> bytes {
+    if (six) {
+        if (alternate) { return b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; }
+        return b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    }
+    if (alternate) { return b"0123456789ABCDEFGHIJKLMNOPQRSTUV"; }
+    return b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+}
+
+fn symbols(length: int32, six: bool) -> int64 {
+    let bits = (length as int64) * 8;
+    if (six) { return (bits + 5) / 6; }
+    return (bits + 4) / 5;
+}
+
+fn padding(count: int64, six: bool) -> int64 {
+    if (six) { return (4 - count % 4) % 4; }
+    return (8 - count % 8) % 8;
+}
+
+pub class Codec {
+    readonly six: bool;
+    readonly alternate: bool;
+    readonly padded: bool;
+
+    pub fn encoded_len(length: int32) -> int32 {
+        if (length < 0) { return -1; }
+        var size = symbols(length, self.six);
+        if (self.padded) { size += padding(size, self.six); }
+        if (size > 2147483647) { return -1; }
+        return size as int32;
+    }
+
+    pub fn encode_window(data: bytes, offset: int32, length: int32) -> Encoded {
+        if (!window(data, offset, length)) {
+            return new Encoded { ok: false, code: "invalid_window", text: "" };
+        }
+        let size = self.encoded_len(length);
+        if (size < 0) { return new Encoded { ok: false, code: "too_large", text: "" }; }
+        let letters = alphabet(self.six, self.alternate);
+        let radix = letters.Len();
+        let output = Bytes.New(size);
+        let end = offset + length;
+        var i = offset;
+        var out: int32 = 0;
+        // scale = 2^(number of pending bits). After emitting each group
+        // pending < scale < radix, so multiplying by 256 stays below 16384.
+        var pending: int32 = 0;
+        var scale: int32 = 1;
+        while (i < end) {
+            pending = pending * 256 + (data[i] as int32);
+            scale *= 256;
+            while (scale >= radix) {
+                scale = scale / radix;
+                output[out] = letters[pending / scale] as int32;
+                out += 1;
+                pending = pending % scale;
+            }
+            i += 1;
+        }
+        if (scale > 1) {
+            output[out] = letters[pending * (radix / scale)] as int32;
+            out += 1;
+        }
+        while (out < size) {
+            output[out] = 61;
+            out += 1;
+        }
+        return new Encoded { ok: true, code: "", text: output.AsString() };
+    }
+
+    pub fn encode(data: bytes) -> string {
+        let result = self.encode_window(data, 0, data.Len());
+        if (!result.ok) { Panic("baseenc: encoded value too large"); }
+        return result.text;
+    }
+
+    pub fn decode_window(data: bytes, offset: int32, length: int32, limit: int32) -> Decoded {
+        if (!window(data, offset, length)) { return failed("invalid_window", -1); }
+        if (limit < 0) { return failed("invalid_limit", -1); }
+
+        // Zero means invalid. The +1 representation keeps digit zero distinct.
+        let letters = alphabet(self.six, self.alternate);
+        let radix = letters.Len();
+        let lookup = Bytes.New(256);
+        var i: int32 = 0;
+        while (i < radix) {
+            lookup[letters[i] as int32] = i + 1;
+            i += 1;
+        }
+
+        let end = offset + length;
+        i = offset;
+        while (i < end && data[i] != 61) {
+            if (lookup[data[i] as int32] == 0) { return failed("invalid_character", i); }
+            i += 1;
+        }
+        let stop = i;
+        if (!self.padded && stop < end) { return failed("invalid_padding", stop); }
+        while (i < end) {
+            if (data[i] != 61) { return failed("invalid_padding", i); }
+            i += 1;
+        }
+
+        // Reject impossible final quanta before output allocation. A valid
+        // unpadded length equals ceil(8 * floor(digits * width / 8) / width).
+        let count = (stop - offset) as int64;
+        var width: int64 = 5;
+        if (self.six) { width = 6; }
+        let size = (count * width / 8) as int32;
+        if (symbols(size, self.six) != count) { return failed("invalid_length", stop); }
+        if (self.padded) {
+            let pads = padding(count, self.six) as int32;
+            if (end - stop < pads) { return failed("invalid_padding", end); }
+            if (end - stop > pads) { return failed("invalid_padding", stop + pads); }
+        }
+        if (size > limit) { return failed("limit_exceeded", -1); }
+
+        // The last digit must have zeroes in all unused low positions.
+        let spare = count * width - (size as int64) * 8;
+        var mask: int32 = 1;
+        var bit: int64 = 0;
+        while (bit < spare) {
+            mask *= 2;
+            bit += 1;
+        }
+        if (spare > 0 && ((lookup[data[stop - 1] as int32] as int32) - 1) % mask != 0) {
+            return failed("non_canonical", stop - 1);
+        }
+
+        let output = Bytes.New(size);
+        var pending: int32 = 0;
+        var scale: int32 = 1;
+        var out: int32 = 0;
+        i = offset;
+        while (i < stop) {
+            let digit = (lookup[data[i] as int32] as int32) - 1;
+            pending = pending * radix + digit;
+            scale *= radix;
+            if (scale >= 256) {
+                scale = scale / 256;
+                output[out] = pending / scale;
+                out += 1;
+                pending = pending % scale;
+            }
+            i += 1;
+        }
+        return new Decoded { ok: true, code: "", at: -1, data: output };
+    }
+
+    pub fn decode_limited(text: string, limit: int32) -> Decoded {
+        let data = Bytes.FromString(text);
+        return self.decode_window(data, 0, data.Len(), limit);
+    }
+
+    pub fn decode(text: string) -> Decoded {
+        return self.decode_limited(text, 2147483647);
+    }
+}
+
+pub fn base64(padded: bool) -> Codec {
+    return new Codec { six: true, alternate: false, padded: padded };
+}
+
+pub fn base64url(padded: bool) -> Codec {
+    return new Codec { six: true, alternate: true, padded: padded };
+}
+
+pub fn base32(padded: bool) -> Codec {
+    return new Codec { six: false, alternate: false, padded: padded };
+}
+
+pub fn base32hex(padded: bool) -> Codec {
+    return new Codec { six: false, alternate: true, padded: padded };
+}

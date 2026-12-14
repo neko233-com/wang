@@ -1,0 +1,19 @@
+import "room.wang" as room;
+
+fn main() {
+    let lobby = room.create(0, 2, 100);
+    lobby.join("alice");
+    lobby.join("bob");
+    lobby.disconnect("alice", 100);
+    lobby.disconnect("bob", 150);
+
+    lobby.frame(90, 1);
+    lobby.reconnect("alice");
+    lobby.frame(100, 1);
+    Io.Println(lobby.checkpoint);
+
+    // A stalled frame: handle one expiration and then one coalesced save.
+    let first = lobby.frame(410, 1);
+    if (first.more) { lobby.frame(410, 1); }
+    Io.Println(lobby.checkpoint);
+}

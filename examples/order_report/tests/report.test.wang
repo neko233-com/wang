@@ -1,0 +1,99 @@
+import "../src/report.wang" as report;
+import yamlconfig;
+
+fn sample() -> json {
+    return yamlconfig.parse(r#"currency: CNY
+orders:
+  - id: '0001'
+    status: paid
+    price: '19.99'
+    quantity: 3
+  - id: '0002'
+    status: refunded
+    price: '4.20'
+    quantity: 1
+  - id: '0003'
+    status: paid
+    price: '0.10'
+    quantity: 2"#);
+}
+
+@test
+fn csv_and_yaml_have_the_same_ledger_rules() {
+    let header = "\u{feff}currency,id,status,price,quantity\r\n";
+    let rows = "CNY,0001,paid,19.99,3\r\nCNY,0002,refunded,4.20,1\r\nCNY,0003,paid,0.10,2";
+    let none: List<string> = List.New();
+    let csv = report.summarize_csv(header + rows, none);
+    Assert(csv.ok);
+    AssertEq(Json.Stringify(csv.data), Json.Stringify(report.summarize(sample(), none).data));
+    let large = report.summarize_csv(header + "USD,\"00,\"\"1\",paid,0.01,18446744073709551616", ["paid"]);
+    Assert(large.ok);
+    AssertEq(Json.AsString(Json.Get(large.data, "orders[0].id")), "00,\"1");
+    AssertEq(Json.AsString(Json.Get(large.data, "net")), "184467440737095516.16");
+}
+
+@test
+fn csv_never_publishes_invalid_or_mixed_ledgers() {
+    let header = "currency,id,status,price,quantity\n";
+    let first = header + "USD,x,paid,1.00,1\n";
+    Assert(!report.summarize_csv(header, ["paid"]).ok);
+    Assert(!report.summarize_csv(first.Replace("id,status", "status,id"), ["paid"]).ok);
+    Assert(!report.summarize_csv(first, ["other"]).ok);
+    Assert(!report.summarize_csv(first + "USD,y,refunded,0.01", ["paid"]).ok);
+    Assert(!report.summarize_csv(first + "USD,y,refunded,0.01,1,", ["paid"]).ok);
+    Assert(!report.summarize_csv(first + "USD,y,refunded,0.011,1", ["paid"]).ok);
+    Assert(!report.summarize_csv(first + "USD,y,refunded,0.01,0", ["paid"]).ok);
+    let mixed = report.summarize_csv(first + "CNY,y,refunded,0.01,1", ["paid"]);
+    Assert(!mixed.ok);
+    AssertEq(Json.Type(mixed.data), "null");
+    let duplicate = report.summarize_csv(first + "USD,x,refunded,0.01,1", ["paid"]);
+    AssertEq(duplicate.error, "CSV record 3: duplicate id");
+    let broken = report.summarize_csv(first + "USD,\"private", ["paid"]);
+    AssertEq(broken.error, "CSV record 3 column 2: unterminated_quote");
+}
+
+@test
+fn order_ledger() {
+    let none: List<string> = List.New();
+    let result = report.summarize(sample(), none);
+    Assert(result.ok);
+    AssertEq(Json.AsString(Json.Get(result.data, "paid")), "60.17");
+    AssertEq(Json.AsString(Json.Get(result.data, "refunded")), "4.20");
+    AssertEq(Json.AsString(Json.Get(result.data, "net")), "55.97");
+    AssertEq(Json.AsString(Json.Get(result.data, "orders[0].id")), "0001");
+    AssertEq(Json.AsString(Json.Get(result.data, "orders[0].amount")), "59.97");
+    let paid = report.summarize(sample(), ["paid", "paid"]);
+    Assert(paid.ok);
+    AssertEq(Json.Len(Json.Get(paid.data, "orders")), 2);
+    AssertEq(Json.AsString(Json.Get(paid.data, "orders[1].id")), "0003");
+    AssertEq(Json.AsString(Json.Get(paid.data, "net")), "60.17");
+    let refunds = report.summarize(sample(), ["refunded"]);
+    AssertEq(Json.AsString(Json.Get(refunds.data, "net")), "-4.20");
+}
+
+@test
+fn huge_quantity_keeps_every_digit() {
+    let input = Json.Parse(r#"{"currency":"USD","orders":[{"id":"A","price":"0.01","quantity":"18446744073709551616","status":"paid"}]}"#);
+    let result = report.summarize(input, ["paid"]);
+    Assert(result.ok);
+    AssertEq(Json.AsString(Json.Get(result.data, "net")), "184467440737095516.16");
+}
+
+@test
+fn filter_cannot_hide_invalid_rows() {
+    let duplicate = sample();
+    Json.Set(duplicate, "orders[1].id", Json.FromString("0001"));
+    let result = report.summarize(duplicate, ["paid"]);
+    Assert(!result.ok);
+    Assert(result.error.Contains("orders[1]: duplicate id"));
+    AssertEq(Json.Type(result.data), "null");
+    let invalid = sample();
+    Json.Set(invalid, "orders[1].quantity", Json.FromI64(0));
+    Assert(!report.summarize(invalid, ["paid"]).ok);
+    Json.Set(invalid, "orders[1].quantity", Json.FromI64(1));
+    Json.Set(invalid, "orders[1].price", Json.FromString("4.333"));
+    Assert(!report.summarize(invalid, ["paid"]).ok);
+    Json.Set(invalid, "orders[1].price", Json.FromF64(4.2));
+    Assert(!report.summarize(invalid, ["paid"]).ok);
+    Assert(!report.summarize(sample(), ["unknown"]).ok);
+}

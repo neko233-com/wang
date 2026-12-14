@@ -1,0 +1,13 @@
+import cache;
+import guava;
+
+fn main() {
+    let c = cache.new_cache_with_capacity(2);
+    let keys = guava.distinct(["playerHp", "actorId", "playerHp"]);
+    AssertEq(keys.Len(), 2);
+    c.set_at(keys[0], guava.camel_to_snake(keys[0]), 10, 100);
+    c.set_at(keys[1], guava.camel_to_snake(keys[1]), 10, 105);
+    AssertEq(c.purge_expired_at(110), 1);
+    Assert(!c.has_at(keys[0], 110));
+    Io.Println(c.get_at(keys[1], 110));
+}

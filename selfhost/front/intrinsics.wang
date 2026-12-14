@@ -1,0 +1,395 @@
+// Closed signatures: opcode, result, then explicit arguments. The backend
+// never derives a C symbol from an unvalidated source-level method name.
+pub fn member(ty: string, name: string) -> string {
+    if (ty.StartsWith("R:")) {
+        if (name == "Len" || name == "Has" || name == "Get" || name == "GetOr" || name == "Keys" || name == "Values" || name == "Contains" || name == "[]") {
+            return member(ty.Substr(2, ty.Len() - 2), name);
+        }
+        Panic("unsupported read-only collection operation " + name);
+    }
+    if (ty == "string") {
+        if (name == "AsBytes") { return "bytes_from byte[]"; }
+        if (name == "Len") { return "str_len int32"; }
+        if (name == "Substr") { return "substring string int32 int32"; }
+        if (name == "StartsWith") { return "prefix bool string"; }
+        if (name == "EndsWith") { return "suffix bool string"; }
+        if (name == "IndexOf") { return "index_of int32 string"; }
+        if (name == "Contains") { return "contains bool string"; }
+        if (name == "Trim") { return "trim string"; }
+        if (name == "Replace") { return "str_replace string string string"; }
+        if (name == "Split") { return "split A:string string"; }
+        if (name == "ToUpper") { return "upper_ascii string"; }
+        if (name == "ToLower") { return "lower_ascii string"; }
+        if (name == "ToI64") { return "parse_int int64"; }
+    }
+    if (ty == "byte[]" || ty == "memview") {
+        if (name == "Set") { return "byte_set void int32 int32"; }
+        if (name == "AsString") { return "byte_text string"; }
+        if (ty == "byte[]" && name == "Slice") { return "byte_slice byte[] int32 int32"; }
+        if (ty == "byte[]" && name == "View") { return "byte_view memview"; }
+        if (ty == "memview" && name == "Sub") { return "byte_sub memview int32 int32"; }
+        if (name == "Len") { return "byte_len int32"; }
+        if (name == "Get") { return "byte_get int32 int32"; }
+    }
+    if (ty.StartsWith("L:") || ty.StartsWith("A:")) {
+        let element = ty.Substr(2, ty.Len() - 2);
+        if (name == "[]") { return "seq_get " + element + " int64"; }
+        if (name == "[]=") { return "seq_set void int64 " + element; }
+        if (name == "Clear") { return "seq_clear void"; }
+        if (name == "Insert") { return "seq_insert void int32 " + element; }
+        if (name == "Remove") { return "seq_remove " + element + " int32"; }
+        if (name == "Contains") {
+            if (element == "string") { return "seq_has_s bool string"; }
+            if (element == "float64") { return "seq_has_d bool float64"; }
+            if (element == "bool" || element.StartsWith("int")) { return "seq_has_i bool " + element; }
+        }
+        if (name == "Len") { return "seq_len int32"; }
+        if (name == "Get") { return "seq_get " + element + " int32"; }
+        if (name == "Set") { return "seq_set void int32 " + element; }
+        if (name == "Push") { return "seq_push void " + element; }
+        if (name == "Pop") { return "seq_pop " + element; }
+        if (name == "Join" && element == "string") { return "seq_join string string"; }
+    }
+    if (ty.StartsWith("Q:")) {
+        let element = ty.Substr(2, ty.Len() - 2);
+        if (name == "Len") { return "queue_len int32"; }
+        if (name == "Clear") { return "queue_clear void"; }
+        if (name == "Push" || name == "Enqueue") { return "queue_push void " + element; }
+        if (name == "Pop" || name == "Dequeue") { return "queue_pop " + element; }
+        if (name == "Peek") { return "queue_peek " + element; }
+    }
+    if (ty.StartsWith("M:") || ty.StartsWith("K:")) {
+        var key = "string";
+        var element = ty.Substr(2, ty.Len() - 2);
+        if (ty.StartsWith("K:")) {
+            let cut = element.IndexOf(":");
+            key = element.Substr(0, cut);
+            element = element.Substr(cut + 1, element.Len() - cut - 1);
+        }
+        if (name == "Len") { return "seq_len int32"; }
+        if (name == "Get") { return "map_get " + element + " " + key; }
+        if (name == "GetOr") { return "map_default " + element + " " + key + " " + element; }
+        if (name == "Remove") { return "map_remove " + element + " " + key; }
+        if (name == "Clear") { return "seq_clear void"; }
+        if (name == "Keys") { return "map_keys A:" + key; }
+        if (name == "Values") { return "map_values A:" + element; }
+        if (name == "Has") { return "map_has bool " + key; }
+        if (name == "Set") { return "map_set void " + key + " " + element; }
+    }
+    if (ty.StartsWith("S:")) {
+        let item = ty.Substr(2, ty.Len() - 2);
+        if (name == "Len") { return "seq_len int32"; }
+        if (name == "Has") { return "map_has bool " + item; }
+        if (name == "Add") { return "map_add_key bool " + item; }
+        if (name == "Remove") { return "map_drop_key bool " + item; }
+        if (name == "Values") { return "map_keys A:" + item; }
+        if (name == "Clear") { return "seq_clear void"; }
+    }
+    Panic("unsupported member " + ty + "." + name);
+    return "";
+}
+
+pub fn package_call(pkg: string, name: string) -> string {
+    if (pkg == "os" && name == "now_ms") { return "now_ms int64"; }
+    if (pkg == "os" && name == "args") { return "os_args L:string"; }
+    if (pkg == "fs") {
+        if (name == "normalize") { return "fs_normalize string string"; }
+        if (name == "join") { return "fs_join string string string"; }
+        if (name == "read_text") { return "fs_read string string"; }
+    }
+    Panic("unsupported package function " + pkg + "." + name);
+    return "";
+}
+
+// Free functions and methods share the same typed receiver signature.
+pub fn json_call(name: string, method: bool) -> string {
+    if (method && name == "TypeName") { return "json_type string json"; }
+    if (!method && name == "Parse") { return "json_parse json string"; }
+    if (name == "Stringify") { return "json_stringify string json"; }
+    if (name == "Pretty") { return "json_pretty string json"; }
+    if (name == "Get") { return "json_get json json string"; }
+    if (name == "Has") { return "json_has bool json string"; }
+    if (name == "Set") { return "json_set void json string json"; }
+    if (name == "Remove") { return "json_remove void json string"; }
+    if (name == "Push") { return "json_push void json json"; }
+    if (name == "Put") { return "json_put void json string json"; }
+    if (name == "Keys") { return "json_keys A:string json"; }
+    if (name == "Len") { return "json_len int32 json"; }
+    if (!method && name == "Type") { return "json_type string json"; }
+    if (name == "AsI64") { return "json_i64 int64 json"; }
+    if (name == "AsF64") { return "json_f64 float64 json"; }
+    if (name == "AsBool") { return "json_bool bool json"; }
+    if (name == "AsString") { return "json_string string json"; }
+    if (!method && name == "Object") { return "json_object json"; }
+    if (!method && name == "Array") { return "json_array json"; }
+    if (!method && name == "Null") { return "json_null json"; }
+    if (!method && name == "FromI64") { return "json_from_i64 json int64"; }
+    if (!method && name == "FromF64") { return "json_from_f64 json float64"; }
+    if (!method && name == "FromString") { return "json_from_string json string"; }
+    if (!method && name == "FromBool") { return "json_from_bool json bool"; }
+    Panic("unsupported Json operation " + name);
+    return "";
+}
+
+pub fn net_call(name: string) -> string {
+    if (name == "TcpListen") { return "net_listen int64 string"; }
+    if (name == "TcpConnect") { return "net_connect int64 string"; }
+    if (name == "TcpAccept") { return "net_accept int64 int64"; }
+    if (name == "TcpSend") { return "net_send int32 int64 string"; }
+    if (name == "TcpSendHex") { return "net_send_hex int32 int64 string"; }
+    if (name == "TcpRecv") { return "net_recv string int64 int32"; }
+    if (name == "TcpRecvHex") { return "net_recv_hex string int64 int32"; }
+    if (name == "TcpSendBytes") { return "net_send_bytes int32 int64 buffer"; }
+    if (name == "TcpRecvInto") { return "net_recv_into int32 int64 buffer int64 int64"; }
+    if (name == "UdpBind") { return "net_udp_bind int64 string"; }
+    if (name == "UdpSend") { return "net_udp_send int32 int64 string string"; }
+    if (name == "UdpRecv") { return "net_udp_recv string int64 int32"; }
+    if (name == "UdpSendBytes") { return "net_udp_send_bytes int32 int64 string buffer"; }
+    if (name == "UdpRecvInto") { return "net_udp_recv_into int32 int64 buffer int64 int64"; }
+    if (name == "SetTimeout") { return "net_timeout void int64 int32"; }
+    if (name == "LocalAddr") { return "net_local string int64"; }
+    if (name == "PeerAddr") { return "net_peer string int64"; }
+    if (name == "Close") { return "net_close void int64"; }
+    Panic("unsupported net operation " + name);
+    return "";
+}
+
+pub fn concurrent(ty: string, name: string) -> string {
+    if (ty == "Task") {
+        if (name == "Join" || name == "Await") { return "job_join bool Task"; }
+        if (name == "IsDone" || name == "IsCompleted") { return "job_done bool Task"; }
+        if (name == "Cancel") { return "job_cancel bool Task"; }
+        if (name == "IsCancelled") { return "job_cancelled bool Task"; }
+    }
+    if (ty == "CancellationToken") {
+        if (name == "Cancel") { return "tok_cancel void CancellationToken"; }
+        if (name == "IsCancelled") { return "tok_cancelled bool CancellationToken"; }
+        if (name == "ThrowIfCancelled") { return "tok_throw void CancellationToken"; }
+    }
+    if (ty.StartsWith("H:")) {
+        let element = ty.Substr(2, ty.Len() - 2);
+        let pair = ty + " " + element;
+        if (name == "Send" || name == "SendBlocking") { return "ch_send void " + pair; }
+        if (name == "TrySend") { return "ch_try_send bool " + pair; }
+        if (name == "Receive" || name == "Recv") { return "ch_receive " + element + " " + ty; }
+        if (name == "TryReceive" || name == "TryRecv") { return "ch_try_receive O:" + element + " " + ty; }
+        if (name == "ReceiveOr") { return "ch_receive_or " + element + " " + pair; }
+        if (name == "Close") { return "ch_close void " + ty; }
+        if (name == "Len" || name == "Size") { return "ch_len int32 " + ty; }
+        if (name == "Capacity") { return "ch_capacity int32 " + ty; }
+        if (name == "IsClosed" || name == "IsClosedForSend" || name == "IsClosedForReceive") { return "ch_closed bool " + ty; }
+    }
+    Panic("unsupported concurrent method " + ty + "." + name);
+    return "";
+}
+
+pub fn sys_call(name: string) -> string {
+    if (name == "FsNormalize") { return "hs_FsNormalize json string"; }
+    if (name == "FsJoin") { return "hs_FsJoin json string string"; }
+    if (name == "FsIsAbsolute") { return "hs_FsIsAbsolute json string"; }
+    if (name == "FsRoot") { return "hs_FsRoot json"; }
+    if (name == "FsSetRoot") { return "hs_FsSetRoot json string"; }
+    if (name == "FsReadText") { return "hs_FsReadText json string"; }
+    if (name == "FsReadBytes") { return "hs_FsReadBytes json string"; }
+    if (name == "FsReadByteBuf") { return "hs_FsReadByteBuf byte[] string"; }
+    if (name == "FsWriteByteBuf") { return "hs_FsWriteByteBuf json string buffer"; }
+    if (name == "FsWriteText") { return "hs_FsWriteText json string string"; }
+    if (name == "FsWriteBytes") { return "hs_FsWriteBytes json string string"; }
+    if (name == "FsAppendText") { return "hs_FsAppendText json string string"; }
+    if (name == "FsWriteTextAtomic") { return "hs_FsWriteTextAtomic json string string"; }
+    if (name == "FsOpenReader") { return "hs_FsOpenReader json string"; }
+    if (name == "FsOpenWriter") { return "hs_FsOpenWriter json string"; }
+    if (name == "FsOpenAppend") { return "hs_FsOpenAppend json string"; }
+    if (name == "FsReadChunk") { return "hs_FsReadChunk json int64 int64"; }
+    if (name == "FsWriteChunk") { return "hs_FsWriteChunk json int64 string"; }
+    if (name == "FsClose") { return "hs_FsClose json int64"; }
+    if (name == "FsSeek") { return "hs_FsSeek json int64 int64 int64"; }
+    if (name == "FsStat") { return "hs_FsStat json string bool"; }
+    if (name == "FsExists") { return "hs_FsExists json string"; }
+    if (name == "FsMkdir") { return "hs_FsMkdir json string"; }
+    if (name == "FsMkdirAll") { return "hs_FsMkdirAll json string"; }
+    if (name == "FsRemove") { return "hs_FsRemove json string"; }
+    if (name == "FsRemoveAll") { return "hs_FsRemoveAll json string"; }
+    if (name == "FsRename") { return "hs_FsRename json string string"; }
+    if (name == "FsCopy") { return "hs_FsCopy json string string"; }
+    if (name == "FsWalk") { return "hs_FsWalk json string"; }
+    if (name == "FsTempDir") { return "hs_FsTempDir json string"; }
+    if (name == "FsCreateTemp") { return "hs_FsCreateTemp json string"; }
+    if (name == "FsSymlink") { return "hs_FsSymlink json string string"; }
+    if (name == "FsLockExclusive") { return "hs_FsLockExclusive json string"; }
+    if (name == "FsUnlock") { return "hs_FsUnlock json int64"; }
+    if (name == "FsGrant") { return "hs_FsGrant json string"; }
+    if (name == "FsRevoke") { return "hs_FsRevoke json string"; }
+    if (name == "FsCaps") { return "hs_FsCaps json"; }
+    if (name == "OsEnv") { return "hs_OsEnv json string"; }
+    if (name == "OsEnvAll") { return "hs_OsEnvAll json"; }
+    if (name == "OsArgs") { return "hs_OsArgs json"; }
+    if (name == "OsCwd") { return "hs_OsCwd json"; }
+    if (name == "OsSetCwd") { return "hs_OsSetCwd json string"; }
+    if (name == "OsExit") { return "hs_OsExit json int64"; }
+    if (name == "OsNowMs") { return "hs_OsNowMs json"; }
+    if (name == "OsMonotonicMs") { return "hs_OsMonotonicMs json"; }
+    if (name == "OsLocale") { return "hs_OsLocale json"; }
+    if (name == "OsStdioWrite") { return "hs_OsStdioWrite json string string"; }
+    if (name == "OsPlatform") { return "hs_OsPlatform json"; }
+    if (name == "Exec") { return "hs_Exec json string L:string string"; }
+    if (name == "SyncMutexNew") { return "sx_MutexNew json"; }
+    if (name == "SyncMutexLock") { return "sx_MutexLock json int64 int64"; }
+    if (name == "SyncMutexUnlock") { return "sx_MutexUnlock json int64"; }
+    if (name == "SyncRwlockNew") { return "sx_RwlockNew json"; }
+    if (name == "SyncRlock") { return "sx_Rlock json int64 int64"; }
+    if (name == "SyncWlock") { return "sx_Wlock json int64 int64"; }
+    if (name == "SyncRunlock") { return "sx_Runlock json int64"; }
+    if (name == "SyncWunlock") { return "sx_Wunlock json int64"; }
+    if (name == "SyncSemNew") { return "sx_SemNew json int64"; }
+    if (name == "SyncSemAcquire") { return "sx_SemAcquire json int64 int64"; }
+    if (name == "SyncSemRelease") { return "sx_SemRelease json int64 int64"; }
+    if (name == "SyncCondNew") { return "sx_CondNew json"; }
+    if (name == "SyncCondWait") { return "sx_CondWait json int64 int64 int64"; }
+    if (name == "SyncCondSignal") { return "sx_CondSignal json int64"; }
+    if (name == "SyncCondBroadcast") { return "sx_CondBroadcast json int64"; }
+    if (name == "SyncOnceNew") { return "sx_OnceNew json"; }
+    if (name == "SyncOnceEnter") { return "sx_OnceEnter json int64"; }
+    if (name == "SyncOnceDone") { return "sx_OnceDone json int64"; }
+    if (name == "SyncWgNew") { return "sx_WgNew json"; }
+    if (name == "SyncWgAdd") { return "sx_WgAdd json int64 int64"; }
+    if (name == "SyncWgDone") { return "sx_WgDone json int64"; }
+    if (name == "SyncWgWait") { return "sx_WgWait json int64 int64"; }
+    if (name == "SyncBarrierNew") { return "sx_BarrierNew json int64"; }
+    if (name == "SyncBarrierWait") { return "sx_BarrierWait json int64 int64"; }
+    if (name == "SyncAtomI64New") { return "sx_AtomI64New json int64"; }
+    if (name == "SyncAtomI64Load") { return "sx_AtomI64Load json int64 string"; }
+    if (name == "SyncAtomI64Store") { return "sx_AtomI64Store json int64 int64 string"; }
+    if (name == "SyncAtomI64Add") { return "sx_AtomI64Add json int64 int64 string"; }
+    if (name == "SyncAtomI64Sub") { return "sx_AtomI64Sub json int64 int64 string"; }
+    if (name == "SyncAtomI64Cas") { return "sx_AtomI64Cas json int64 int64 int64 string"; }
+    if (name == "SyncAtomBoolNew") { return "sx_AtomBoolNew json bool"; }
+    if (name == "SyncAtomBoolLoad") { return "sx_AtomBoolLoad json int64 string"; }
+    if (name == "SyncAtomBoolStore") { return "sx_AtomBoolStore json int64 bool string"; }
+    if (name == "SyncAtomBoolCas") { return "sx_AtomBoolCas json int64 bool bool string"; }
+    if (name == "ServerBind") { return "rpc_bind int64 string"; }
+    if (name == "ServerStart") { return "rpc_start void int64 string"; }
+    if (name == "ServerCount") { return "rpc_count int64 int64"; }
+    if (name == "ServerFailures") { return "rpc_failures int64 int64"; }
+    if (name == "ServerAddr") { return "rpc_addr string int64"; }
+    if (name == "ServerShutdown") { return "rpc_shutdown int64 int64 int64"; }
+    if (name == "ServerFrame") { return "frame_wrap byte[] buffer"; }
+    if (name == "ServerFrameLen") { return "frame_len int64 buffer"; }
+    if (name == "ServerPackI64") { return "frame_pack byte[] int64 int64"; }
+    if (name == "ServerUnpackI64") { return "frame_unpack int64 buffer"; }
+    Panic("unsupported sys operation " + name);
+    return "";
+}
+
+pub fn owned(ty: string, name: string) -> string {
+    if (ty == "own:arena") {
+        if (name == "Alloc") { return "ow_alloc own:arenaref own:arena int64"; }
+        if (name == "End") { return "ow_end void own:arena"; }
+        if (name == "Len") { return "ow_len int64 own:arena"; }
+    }
+    if (ty == "own:arenaref" && name == "Get") { return "ow_slot int64 own:arenaref"; }
+    if (ty == "own:rc" || ty == "own:arc") {
+        if (name == "Clone") { return "ow_clone " + ty + " " + ty; }
+        if (name == "Get") { return "ow_get int64 " + ty; }
+        if (name == "Downgrade") { return "ow_down own:weak " + ty; }
+        if (name == "StrongCount") { return "ow_count int64 " + ty; }
+    }
+    if (ty == "own:weak") {
+        if (name == "Upgrade") { return "ow_up own:rc own:weak"; }
+        if (name == "StrongCount") { return "ow_count int64 own:weak"; }
+    }
+    Panic("unsupported ownership method " + ty + "." + name);
+    return "";
+}
+
+pub fn pointer_call(space: string, name: string) -> string {
+    if (space == "Lib") {
+        if (name == "Open") { return "wl_open ptr string"; }
+        if (name == "Sym") { return "wl_sym ptr ptr string"; }
+        if (name == "Close") { return "wl_close void ptr"; }
+        Panic("unsupported library operation " + name);
+    }
+    if (name == "Null") { return "wp_null ptr"; }
+    if (name == "IsNull") { return "wp_is_null bool ptr"; }
+    if (name == "Cast") { return "wp_cast ptr ptr"; }
+    if (name == "Alloc") { return "wp_alloc ptr int64"; }
+    if (name == "Add") { return "wp_add ptr ptr int64"; }
+    if (name == "Free") { return "wp_free void ptr"; }
+    if (name == "LoadU8" || name == "LoadI32" || name == "LoadI64") { return "wp_" + name + " int64 ptr"; }
+    if (name == "LoadF64") { return "wp_LoadF64 float64 ptr"; }
+    if (name == "LoadPtr") { return "wp_LoadPtr ptr ptr"; }
+    if (name == "StorePtr") { return "wp_StorePtr void ptr ptr"; }
+    if (name == "StoreI32" || name == "StoreI64") { return "wp_" + name + " void ptr int64"; }
+    if (name == "StoreF64") { return "wp_StoreF64 void ptr float64"; }
+    if (name == "ReadCstr" || name == "ReadWide") { return "wp_" + name + " string ptr"; }
+    if (name == "ToCstr") { return "wp_ToCstr ptr string"; }
+    if (name == "Resolve") { return "wl_resolve ptr string string"; }
+    Panic("unsupported pointer operation " + name);
+    return "";
+}
+
+pub fn log_call(name: string) -> string {
+    if (name == "Configure") { return "lg_Configure void string string int64 int64"; }
+    if (name == "Level") { return "lg_Level string"; }
+    if (name == "Flush") { return "lg_Flush void"; }
+    if (name == "SetClock" || name == "SetMaxLines") { return "lg_" + name + " void int64"; }
+    if (name == "SetFormat" || name == "SetLevel" || name == "SetAppender" || name == "SetLogger") {
+        return "lg_" + name + " void string";
+    }
+    if (name == "InfoFields") { return "lg_InfoFields void string json"; }
+    if (name == "Event") { return "lg_Event void string string json"; }
+    Panic("unsupported log operation " + name);
+    return "";
+}
+
+pub fn math_call(name: string) -> string {
+    if (name == "Pi") { return "math_pi float64"; }
+    if (name == "Abs") { return "math_fabs float64 float64"; }
+    if (name == "Min") { return "math_fmin float64 float64 float64"; }
+    if (name == "Max") { return "math_fmax float64 float64 float64"; }
+    if (name == "Floor") { return "math_floor float64 float64"; }
+    if (name == "Ceil") { return "math_ceil float64 float64"; }
+    if (name == "Round") { return "math_round float64 float64"; }
+    if (name == "Sqrt") { return "math_sqrt float64 float64"; }
+    if (name == "Pow") { return "math_pow float64 float64 float64"; }
+    if (name == "Sin") { return "math_sin float64 float64"; }
+    if (name == "Cos") { return "math_cos float64 float64"; }
+    if (name == "Tan") { return "math_tan float64 float64"; }
+    if (name == "Log") { return "math_log float64 float64"; }
+    if (name == "Exp") { return "math_exp float64 float64"; }
+    if (name == "Atan2") { return "math_atan2 float64 float64 float64"; }
+    if (name == "Iabs") { return "math_iabs int64 int64"; }
+    if (name == "Imin") { return "math_imin int64 int64 int64"; }
+    if (name == "Imax") { return "math_imax int64 int64 int64"; }
+    Panic("unsupported math operation " + name);
+    return "";
+}
+
+pub fn order_call(name: string) -> string {
+    if (name == "New") { return "order_new ordered"; }
+    if (name == "Parse") { return "order_parse ordered string"; }
+    if (name == "Get") { return "order_get ordered ordered string"; }
+    if (name == "Set") { return "order_set void ordered string ordered"; }
+    if (name == "Has") { return "order_has bool ordered string"; }
+    if (name == "Keys") { return "order_keys A:string ordered"; }
+    if (name == "Remove") { return "order_remove void ordered string"; }
+    if (name == "Stringify") { return "order_stringify string ordered"; }
+    if (name == "AsI64") { return "order_i64 int64 ordered"; }
+    if (name == "AsF64") { return "order_f64 float64 ordered"; }
+    if (name == "AsBool") { return "order_bool bool ordered"; }
+    if (name == "AsString") { return "order_string string ordered"; }
+    Panic("unsupported order operation " + name);
+    return "";
+}
+
+pub fn codec_call(name: string) -> string {
+    if (name == "HexDecode") { return "codec_hex string string"; }
+    if (name == "Base64Encode") { return "codec_encode string string"; }
+    if (name == "Base64Decode") { return "codec_decode string string"; }
+    if (name == "Sha1") { return "codec_sha1 string string"; }
+    if (name == "Sha1Hex") { return "codec_sha1_hex string string"; }
+    if (name == "Sha256") { return "codec_sha256 string string"; }
+    if (name == "Sha256Hex") { return "codec_sha256_hex string string"; }
+    Panic("unsupported codec operation " + name);
+    return "";
+}

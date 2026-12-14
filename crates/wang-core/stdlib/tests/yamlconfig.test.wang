@@ -1,0 +1,49 @@
+import yamlconfig;
+
+@test
+fn service_configuration() {
+    let cfg = yamlconfig.parse(r##"---
+services:
+  - name: '业务 #1'
+    port: 8080
+    targets:
+      - https://example.org/a#b
+      - 'don''t'
+  - name: "备用"
+    port: 9000 # comment
+    targets: []
+enabled: true
+...
+"##);
+    AssertEq(Json.Len(Json.Get(cfg, "services")), 2);
+    AssertEq(Json.AsString(Json.Get(cfg, "services[0].name")), "业务 #1");
+    AssertEq(Json.AsString(Json.Get(cfg, "services[0].targets[0]")), "https://example.org/a#b");
+    AssertEq(Json.AsString(Json.Get(cfg, "services[0].targets[1]")), "don't");
+    AssertEq(Json.AsI64(Json.Get(cfg, "services[1].port")), 9000);
+    AssertEq(Json.Len(Json.Get(cfg, "services[1].targets")), 0);
+    Assert(Json.AsBool(Json.Get(cfg, "enabled")));
+}
+
+@test
+fn empty_values_and_scalars() {
+    let cfg = yamlconfig.parse("a:\r\nb: '03'\r\nc: -2.5e2\r\nd: ~\r\ne:\r\n");
+    Assert(Json.Has(cfg, "a"));
+    AssertEq(Json.Type(Json.Get(cfg, "a")), "null");
+    AssertEq(Json.AsString(Json.Get(cfg, "b")), "03");
+    AssertEq(Json.AsF64(Json.Get(cfg, "c")), -250.0);
+    AssertEq(Json.Type(Json.Get(cfg, "d")), "null");
+    Assert(Json.Has(cfg, "e"));
+    AssertEq(Json.Type(Json.Get(cfg, "e")), "null");
+    AssertEq(Json.Type(yamlconfig.parse("# empty\n")), "null");
+    AssertEq(Json.AsString(yamlconfig.parse("\"#\"")), "#");
+    AssertEq(Json.AsI64(yamlconfig.parse("+42")), 42);
+}
+
+@test
+fn nested_sequences_and_literal_keys() {
+    let matrix = yamlconfig.parse("- - 1\n  - 2\n- - 3\n  - 4");
+    AssertEq(Json.AsI64(Json.Get(matrix, "[1][0]")), 3);
+    let data = yamlconfig.parse("'key: name': \"x # y\" # ignored\nx.y: false");
+    AssertEq(Json.AsString(Json.Get(data, "key: name")), "x # y");
+    Assert(Json.Keys(data).Contains("x.y"));
+}

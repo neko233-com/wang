@@ -1,0 +1,34 @@
+import "model.wang" as m;
+import os as system;
+import fs;
+
+class Registry {
+    boxes: Map<string, List<m.Box>>;
+}
+
+fn main() {
+    let x = m.create(7);
+    let list: List<m.Box> = List.New();
+    list.Push(x);
+    let registry = new Registry { boxes: Map.New() };
+    registry.boxes.Set("a", list);
+    let y = registry.boxes.Get("a").Get(0);
+    Io.Println(y.increment(2));
+    x.n += 1;
+    Io.Println(y.n);
+    Io.Println(x.names.Join(","));
+    Io.Println(list.Pop().n);
+    let text = r##"原始{内容}"#\tail"##;
+    Io.Println(text.Substr(0, 2));
+    Io.Println(text.Len());
+    Io.Println(text);
+    let bytes = Bytes.FromString(text);
+    Io.Println(bytes[0] as int32);
+    Io.Println("  123 ".Trim().ToI64());
+    let bits = "a|b|c".Split("|");
+    bits.Set(1, "改");
+    Io.Println(bits.Join("/"));
+    Io.Println(system.args().Join("|"));
+    let path = fs.join("selfhost/gates/fixtures/objects", "model.wang");
+    Io.Println(fs.read_text(path).Contains("pub class Box"));
+}

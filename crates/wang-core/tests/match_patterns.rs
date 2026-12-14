@@ -1,0 +1,58 @@
+use wang_core::{driver::build_sources, ownership};
+
+fn reject(source: &str, code: &str, message: &str) {
+    let files = [("main.wang".into(), source.to_string())];
+    let errors = build_sources("main.wang", &files).expect_err("expected rejected match");
+    assert!(errors.iter().any(|d| {
+        d.span.is_some() && (code.is_empty() || d.code.as_deref() == Some(code))
+            && d.message.contains(message)
+    }), "{source}: {errors:?}");
+}
+
+#[test]
+fn finite_cases_and_guards_have_actionable_diagnostics() {
+    reject("enum Mode { Off = 0, On = 1 } fn main() { let m = match (Mode.On) { Mode.Off => 1 }; }",
+        "E_MATCH_MISSING", "Mode.On");
+    reject("fn main() { let m = match (true) { true if (true) => 1, false => 2 }; }",
+        "E_MATCH_MISSING", "true");
+    reject("fn main() { let m = match (1) { 1 => 2, 1 if (true) => 3, _ => 0 }; }",
+        "E_MATCH_UNREACHABLE", "unreachable");
+    reject("fn main() { let m = match (false) { true => 1, false => 2, _ => 3 }; }",
+        "E_MATCH_UNREACHABLE", "unreachable");
+    reject("enum A { K = 1 } enum B { K = 1 } fn main() { let m = match (A.K) { B.K => 1, _ => 2 }; }",
+        "", "type mismatch");
+    reject("fn main() { let m = match (1) { 0 if (3) => 1, _ => 2 }; }", "", "type mismatch");
+    reject("fn main() { let m = match (1) { 0 => true, _ => 2 }; }", "", "type mismatch");
+    reject("fn main() { let m = match (1) { _ => Io.Println(1) }; }", "E_MATCH_RESULT", "value");
+    reject("fn main() { let n = 1; let m = match (1) { n => 1, _ => 0 }; }",
+        "E_MATCH_PATTERN", "constant");
+    reject("fn main() { let m = match (1, 2) { _ => 3 }; }", "", "exactly one subject");
+}
+
+#[test]
+fn list_patterns_reject_invalid_shapes() {
+    reject("fn main() { let m = match ([1]) { [.., ..] => 1 }; }", "", "only one");
+    reject("fn main() { let m = match ([1]) { [1, ..] => 0 }; }", "E_MATCH_MISSING", "_");
+    reject("fn main() { let m = match ([1]) { [1, ..] => 0, [1, 2] => 1, _ => 2 }; }",
+        "E_MATCH_UNREACHABLE", "unreachable");
+    reject("fn main() { let m = match (1) { [1] => 0, _ => 1 }; }",
+        "E_MATCH_PATTERN", "array or list");
+}
+
+#[test]
+fn possible_moves_merge_after_all_arms() {
+    let source = r#"
+class Cell { n: int; }
+fn main() {
+    let before = new Cell { n: 2 };
+    let after = match (true) { true => before, false => before };
+    Io.Println(after.n);
+    Io.Println(before.n);
+}
+"#;
+    let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+    let problems = ownership::check(&program);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].code.as_deref(), Some("E_MOVE_USE"));
+    assert_eq!(problems[0].span.unwrap().start as usize, source.rfind("before.n").unwrap());
+}

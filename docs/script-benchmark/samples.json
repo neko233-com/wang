@@ -1,0 +1,962 @@
+{
+  "environment": {
+    "utc": "2026-12-12T16:24:33.3873728Z",
+    "os": "Microsoft Windows 10.0.26300",
+    "arch": "X64",
+    "cpu": "AMD Ryzen 9 7900X3D 12-Core Processor          ",
+    "wang": "wang 1.0.0",
+    "wangSHA256": "BB096EDF8ADD4ABDC0F1052493F2AC336AD67C7A7D50A37CE915CE89309252BA",
+    "go": "go version go1.27.4 windows/amd64",
+    "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "node": "v26.13.1",
+    "pwsh": "7.7.0"
+  },
+  "runs": 9,
+  "samples": [
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 1,
+      "ms": 9.3205,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 1,
+      "ms": 9.1857,
+      "peakBytes": 6664192
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 1,
+      "ms": 71.2073,
+      "peakBytes": 78987264
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 1,
+      "ms": 218.2686,
+      "peakBytes": 81874944
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 1,
+      "ms": 9.1437,
+      "peakBytes": 7258112
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 2,
+      "ms": 8.5752,
+      "peakBytes": 6721536
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 2,
+      "ms": 79.5259,
+      "peakBytes": 79196160
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 2,
+      "ms": 239.119,
+      "peakBytes": 81301504
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 2,
+      "ms": 10.6928,
+      "peakBytes": 7262208
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 2,
+      "ms": 9.5982,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 3,
+      "ms": 70.4965,
+      "peakBytes": 79060992
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 3,
+      "ms": 244.8675,
+      "peakBytes": 82219008
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 3,
+      "ms": 9.5663,
+      "peakBytes": 7249920
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 3,
+      "ms": 8.1134,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 3,
+      "ms": 11.1412,
+      "peakBytes": 6787072
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 4,
+      "ms": 228.9358,
+      "peakBytes": 81936384
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 4,
+      "ms": 8.652,
+      "peakBytes": 7249920
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 4,
+      "ms": 6.1169,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 4,
+      "ms": 9.4668,
+      "peakBytes": 6778880
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 4,
+      "ms": 71.3367,
+      "peakBytes": 78950400
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 5,
+      "ms": 9.3553,
+      "peakBytes": 7254016
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 5,
+      "ms": 6.6631,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 5,
+      "ms": 9.2102,
+      "peakBytes": 6684672
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 5,
+      "ms": 73.7468,
+      "peakBytes": 79134720
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 5,
+      "ms": 224.7957,
+      "peakBytes": 81793024
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 6,
+      "ms": 7.2093,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 6,
+      "ms": 9.7814,
+      "peakBytes": 6782976
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 6,
+      "ms": 74.4147,
+      "peakBytes": 79110144
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 6,
+      "ms": 233.7221,
+      "peakBytes": 84070400
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 6,
+      "ms": 9.039,
+      "peakBytes": 7241728
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 7,
+      "ms": 9.6887,
+      "peakBytes": 6672384
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 7,
+      "ms": 67.7373,
+      "peakBytes": 79032320
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 7,
+      "ms": 208.068,
+      "peakBytes": 81707008
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 7,
+      "ms": 9.384,
+      "peakBytes": 7237632
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 7,
+      "ms": 5.82,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 8,
+      "ms": 70.0669,
+      "peakBytes": 79142912
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 8,
+      "ms": 227.2808,
+      "peakBytes": 82497536
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 8,
+      "ms": 8.7479,
+      "peakBytes": 7262208
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 8,
+      "ms": 5.8842,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 8,
+      "ms": 9.3615,
+      "peakBytes": 6672384
+    },
+    {
+      "task": "start",
+      "engine": "pwsh",
+      "run": 9,
+      "ms": 228.7978,
+      "peakBytes": 82071552
+    },
+    {
+      "task": "start",
+      "engine": "Wang Script",
+      "run": 9,
+      "ms": 8.8867,
+      "peakBytes": 7221248
+    },
+    {
+      "task": "start",
+      "engine": "Rust",
+      "run": 9,
+      "ms": 6.8815,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "start",
+      "engine": "Go",
+      "run": 9,
+      "ms": 9.1429,
+      "peakBytes": 6664192
+    },
+    {
+      "task": "start",
+      "engine": "TypeScript",
+      "run": 9,
+      "ms": 83.6363,
+      "peakBytes": 78995456
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 1,
+      "ms": 10.107,
+      "peakBytes": 5001216
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 1,
+      "ms": 15.984,
+      "peakBytes": 6742016
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 1,
+      "ms": 86.6532,
+      "peakBytes": 79204352
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 1,
+      "ms": 516.3201,
+      "peakBytes": 133742592
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 1,
+      "ms": 64.5574,
+      "peakBytes": 7282688
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 2,
+      "ms": 11.688,
+      "peakBytes": 6778880
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 2,
+      "ms": 81.957,
+      "peakBytes": 79331328
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 2,
+      "ms": 491.7139,
+      "peakBytes": 137080832
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 2,
+      "ms": 62.0996,
+      "peakBytes": 7237632
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 2,
+      "ms": 7.9942,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 3,
+      "ms": 66.9873,
+      "peakBytes": 79314944
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 3,
+      "ms": 493.9562,
+      "peakBytes": 133771264
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 3,
+      "ms": 76.8348,
+      "peakBytes": 7249920
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 3,
+      "ms": 8.9352,
+      "peakBytes": 5005312
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 3,
+      "ms": 12.04,
+      "peakBytes": 6844416
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 4,
+      "ms": 540.6122,
+      "peakBytes": 133791744
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 4,
+      "ms": 68.8538,
+      "peakBytes": 7262208
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 4,
+      "ms": 8.8757,
+      "peakBytes": 5001216
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 4,
+      "ms": 12.1358,
+      "peakBytes": 6717440
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 4,
+      "ms": 82.9873,
+      "peakBytes": 79376384
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 5,
+      "ms": 71.0613,
+      "peakBytes": 7249920
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 5,
+      "ms": 12.5029,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 5,
+      "ms": 13.0438,
+      "peakBytes": 6852608
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 5,
+      "ms": 80.5806,
+      "peakBytes": 79183872
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 5,
+      "ms": 535.6959,
+      "peakBytes": 133652480
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 6,
+      "ms": 7.8757,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 6,
+      "ms": 10.2953,
+      "peakBytes": 6782976
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 6,
+      "ms": 75.6228,
+      "peakBytes": 79278080
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 6,
+      "ms": 511.9181,
+      "peakBytes": 134197248
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 6,
+      "ms": 64.5947,
+      "peakBytes": 7282688
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 7,
+      "ms": 9.5486,
+      "peakBytes": 6729728
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 7,
+      "ms": 65.7176,
+      "peakBytes": 79216640
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 7,
+      "ms": 518.0667,
+      "peakBytes": 134299648
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 7,
+      "ms": 77.5191,
+      "peakBytes": 7286784
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 7,
+      "ms": 7.3779,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 8,
+      "ms": 72.2339,
+      "peakBytes": 79552512
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 8,
+      "ms": 496.0585,
+      "peakBytes": 133775360
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 8,
+      "ms": 71.3008,
+      "peakBytes": 7245824
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 8,
+      "ms": 7.7054,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 8,
+      "ms": 9.5467,
+      "peakBytes": 6664192
+    },
+    {
+      "task": "compute",
+      "engine": "pwsh",
+      "run": 9,
+      "ms": 580.6946,
+      "peakBytes": 134696960
+    },
+    {
+      "task": "compute",
+      "engine": "Wang Script",
+      "run": 9,
+      "ms": 68.4909,
+      "peakBytes": 7290880
+    },
+    {
+      "task": "compute",
+      "engine": "Rust",
+      "run": 9,
+      "ms": 6.838,
+      "peakBytes": 5005312
+    },
+    {
+      "task": "compute",
+      "engine": "Go",
+      "run": 9,
+      "ms": 9.9835,
+      "peakBytes": 6787072
+    },
+    {
+      "task": "compute",
+      "engine": "TypeScript",
+      "run": 9,
+      "ms": 70.6584,
+      "peakBytes": 79077376
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 1,
+      "ms": 14.8954,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 1,
+      "ms": 17.5793,
+      "peakBytes": 7180288
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 1,
+      "ms": 75.4262,
+      "peakBytes": 80056320
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 1,
+      "ms": 480.0658,
+      "peakBytes": 122531840
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 1,
+      "ms": 52.2347,
+      "peakBytes": 9142272
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 2,
+      "ms": 16.797,
+      "peakBytes": 7008256
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 2,
+      "ms": 80.0061,
+      "peakBytes": 79798272
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 2,
+      "ms": 445.0873,
+      "peakBytes": 121593856
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 2,
+      "ms": 45.9589,
+      "peakBytes": 9121792
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 2,
+      "ms": 14.821,
+      "peakBytes": 5005312
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 3,
+      "ms": 94.4509,
+      "peakBytes": 80064512
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 3,
+      "ms": 405.7291,
+      "peakBytes": 121786368
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 3,
+      "ms": 50.9076,
+      "peakBytes": 9125888
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 3,
+      "ms": 13.9283,
+      "peakBytes": 5017600
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 3,
+      "ms": 15.4568,
+      "peakBytes": 7049216
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 4,
+      "ms": 413.4596,
+      "peakBytes": 121749504
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 4,
+      "ms": 56.752,
+      "peakBytes": 9105408
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 4,
+      "ms": 17.1887,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 4,
+      "ms": 18.0263,
+      "peakBytes": 7049216
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 4,
+      "ms": 86.8845,
+      "peakBytes": 79798272
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 5,
+      "ms": 53.5238,
+      "peakBytes": 9138176
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 5,
+      "ms": 16.0254,
+      "peakBytes": 4993024
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 5,
+      "ms": 16.3154,
+      "peakBytes": 7094272
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 5,
+      "ms": 111.5336,
+      "peakBytes": 79867904
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 5,
+      "ms": 436.1944,
+      "peakBytes": 121700352
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 6,
+      "ms": 15.1156,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 6,
+      "ms": 16.1729,
+      "peakBytes": 7184384
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 6,
+      "ms": 92.9895,
+      "peakBytes": 80416768
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 6,
+      "ms": 422.938,
+      "peakBytes": 122998784
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 6,
+      "ms": 40.9394,
+      "peakBytes": 9150464
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 7,
+      "ms": 14.2529,
+      "peakBytes": 7106560
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 7,
+      "ms": 76.5662,
+      "peakBytes": 79642624
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 7,
+      "ms": 388.2496,
+      "peakBytes": 121602048
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 7,
+      "ms": 41.4941,
+      "peakBytes": 9142272
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 7,
+      "ms": 13.21,
+      "peakBytes": 5013504
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 8,
+      "ms": 76.8904,
+      "peakBytes": 79785984
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 8,
+      "ms": 422.3045,
+      "peakBytes": 121274368
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 8,
+      "ms": 47.9149,
+      "peakBytes": 9150464
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 8,
+      "ms": 14.4401,
+      "peakBytes": 5009408
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 8,
+      "ms": 15.2387,
+      "peakBytes": 7069696
+    },
+    {
+      "task": "filter",
+      "engine": "pwsh",
+      "run": 9,
+      "ms": 399.605,
+      "peakBytes": 122109952
+    },
+    {
+      "task": "filter",
+      "engine": "Wang Script",
+      "run": 9,
+      "ms": 42.6981,
+      "peakBytes": 9146368
+    },
+    {
+      "task": "filter",
+      "engine": "Rust",
+      "run": 9,
+      "ms": 13.2385,
+      "peakBytes": 5005312
+    },
+    {
+      "task": "filter",
+      "engine": "Go",
+      "run": 9,
+      "ms": 14.2008,
+      "peakBytes": 7225344
+    },
+    {
+      "task": "filter",
+      "engine": "TypeScript",
+      "run": 9,
+      "ms": 77.9892,
+      "peakBytes": 79958016
+    }
+  ]
+}

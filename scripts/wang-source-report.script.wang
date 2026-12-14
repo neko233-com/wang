@@ -1,0 +1,31 @@
+#!/usr/bin/env -S wang script
+// Summarize a local source tree, not GitHub adoption or contributor counts.
+import fs
+
+if (args.Len() != 1) {
+    Io.Eprintln("usage: wang script scripts/wang-source-report.script.wang -- <directory>")
+    return 2
+}
+let root = args[0]
+if (!fs.exists(root)) {
+    Io.Eprintln("not found: {root}")
+    return 1
+}
+
+let paths = fs.walk(root)
+var modules = 0
+var scripts = 0
+var tests = 0
+var i = 0
+while (i < paths.Len()) {
+    let path = paths.Get(i)
+    if (path.EndsWith(".test.wang")) {
+        tests += 1
+    } else if (path.EndsWith(".script.wang")) {
+        scripts += 1
+    } else if (path.EndsWith(".wang")) {
+        modules += 1
+    }
+    i += 1
+}
+Io.Println("modules={modules} scripts={scripts} tests={tests}")

@@ -1,10 +1,13 @@
 # Wang
 
-[Chinese README](README-cn.md)
+**English** · [Simplified Chinese](README-cn.md) · [Traditional Chinese](docs/i18n/README-zh-Hant.md) · [Japanese](docs/i18n/README-ja.md) · [Korean](docs/i18n/README-ko.md) · [Spanish](docs/i18n/README-es.md) · [Brazilian Portuguese](docs/i18n/README-pt-BR.md) · [French](docs/i18n/README-fr.md) · [German](docs/i18n/README-de.md) · [Italian](docs/i18n/README-it.md) · [Russian](docs/i18n/README-ru.md) · [Indonesian](docs/i18n/README-id.md) · [Hindi](docs/i18n/README-hi.md) · [Arabic](docs/i18n/README-ar.md)
 
-Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, full-surface native code through `wang build-cpp` (wang2cpp), and `.wanglib` modules for business-code hot replacement. A WebAssembly web bundle exists as an optional, experimental target; it is not a primary delivery path.
+English and Simplified Chinese include the full reference. Other editions cover building, scripting, packages, tests, and deployment. Check [published releases](https://github.com/neko233-com/wang/releases) before installing: older binaries may lack the script commands below.
+
+Wang is a game-first programming language for **client, backend, and eventually the engine itself**. One language, one toolchain, one mental model: fast iteration through an interpreter, Cranelift AOT binaries through `wang build-bin`, C++17 export via `wang build-cpp`, and `.wanglib` modules for business-code hot replacement. A WebAssembly web bundle exists as an optional, experimental target; it is not a primary delivery path.
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
+- [Implementation policy](docs/implementation-policy.md): Rust powers the language, with static musl on Linux. Wang is used for built-in libraries, official external libraries, tools and applications. Rewriting the compiler or low-level runtime in Wang is not a requirement.
 - Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 - [Editor plugins and TypeScript API](editors/README.md): Rider / IntelliJ IDEA, VS Code, OpenIDEA and a browser library. Use `git submodule update --init --recursive` to fetch the pinned sources. Single-file navigation and local rename are partial; this is not a project-wide LSP.
 
@@ -58,15 +61,30 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 7. **Small binaries matter.** The release CLI has an 8 MiB budget. Game clients and backend sidecars should not pay for a browser-sized runtime.
 8. **No hidden GC pauses.** The current runtime is reference counted only, with no tracing or cycle collector; reference cycles are a documented leak. The long-term direction is value types, ownership/borrowing, and arenas where possible.
 
+## Wang Script
+
+Run an expression, a UTF-8 file or a stream without creating a project or writing a main function. These examples use PowerShell 7:
+
+```powershell
+wang script -e '6 * 7'
+'{"id":42}' | wang script --input -e 'Json.Order.Get(Json.Order.Parse(input), "id")'
+wang script -e 'let who = args[0]; "Hello, {who}!"' -- Wang
+wang script scripts/wang-source-report.script.wang -- crates/wang-core/stdlib
+' one ', ' two ' | wang script --each -e '"{lineNo}: {line.Trim()}"'
+```
+
+Use `wang script --check FILE` to check without running. A bare final expression echoes its value; add a semicolon to suppress output. Script syntax only applies to the entry file. The interpreter uses the normal host permissions, so only run trusted scripts. See [the script guide](docs/script.md).
+
 ## Execution and packaging model
 
 | Form | Command | Runtime | Best for | Status |
 |---|---|---|---|---|
 | Interpreted source | `wang run app.wang` | `wang-core` VM | development, tools, hot reload | `[implemented]` |
+| Script | `wang script -e CODE` / `wang script FILE` | `wang-core` VM | short programs and line-oriented pipelines | `[implemented]` |
 | Watch mode | `wang run app.wang --watch` | VM reload at statement boundary | gameplay/backend iteration | `[implemented]` |
 | Fast native AOT binary | `wang build-bin app.wang` | Cranelift-generated machine code + small C runtime | servers, gateways, tools, single-file delivery | `[implemented: core subset]` |
 | Legacy VM bundle | `wang build-bin app.wang --vm` (or `--backend vm`) | Wang runtime with an embedded `.wanglib` payload | compatibility and maximum language coverage | `[implemented]` |
-| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | maximum coverage of the full language surface | `[implemented]` |
+| Native C++ AOT | `wang build-cpp app.wang` / `wang build --target native` | wang2cpp-generated C++ + platform linker | engine integration and native apps | `[maintained]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web experiments | `[experimental: optional, not maintained this cycle]` |
 | Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary with embedded `wang_host` | ship one AOT file, patch business modules; v1→v2 / v1→v3 migration matrix + capability gating | `[partial: whole-module swap only]` |
@@ -79,7 +97,7 @@ The long-term goal is not “a scripting language attached to Unity”. It is a 
 
 The native path lowers Wang to Cranelift IR, emits a native object, and links with `crates/wang-aot/src/runtime.c`; it does not embed a `.wanglib` and does not start a VM. The native slice covers scalar values, strings, functions, `let`/`var`, assignment, `if`/`else`, `while`, `for`, `break`/`continue`, `return`, calls, string interpolation, casts, `io.print*`, `time.*`, `wang func`, `task.launch`, `Channel<T>`, `Task`, `Cancellation` and cooperative cancellation. Channels and tasks run on a growable native M:N worker pool, not one OS thread per task. Classes, collections, methods, `async`/`await`, `channel.select`, reflection and most standard-library namespaces fail loudly at build time.
 
-`build-cpp`, which goes through wang2cpp and a C++ compiler, remains the full-surface native path for classes, collections and reflection. When the Cranelift subset rejects a native build under `auto`, `build-bin` prints the reason and falls back to the self-contained VM bundle, so the program still produces one runnable executable with no C++ or Rust toolchain involved at build time. Cross builds (`--target`) do not fall back: they fail with the AOT reason because the bundle is host-only.
+`build-cpp` and `build --target native` use wang2cpp, a maintained backend. Use `--emit-cpp` for the [engine integration contract](docs/aot.md#consumers). Use `build-bin --backend native` for Cranelift, `build-bin --backend vm` for VM bundles, and the [embedded VM](docs/mobile-hot-update.md) for mobile hot updates. Packaging an archive does not establish device support.
 
 ### Hot plugins and maximum-performance builds
 
@@ -261,10 +279,24 @@ use the same source.
 
 | Package | Import | Purpose |
 |---|---|---|
+| [`bigint`](docs/bigint.md) | `import bigint;` | Signed arbitrary-precision integers and radix conversion in Wang `[partial: unverified]` |
+| [`decimal`](docs/decimal.md) | `import decimal;` | Exact decimal arithmetic with explicit rounding, built on bigint `[partial: unverified]` |
+| [`binary`](docs/binary.md) | `import binary;` | Checked endian fields, full-width uint64, ZigZag, unsigned varints and overlapping copies `[partial: unverified]` |
+| [`framing`](docs/framing.md) | `import framing;` | Bounded incremental frames with three length prefixes `[partial: unverified]` |
+| [`checksum`](docs/checksum.md) | `import checksum;` | CRC-32, CRC-32C and Adler-32 with ordered chunk combination `[partial: unverified]` |
+| [`utf8`](docs/utf8.md) | `import utf8;` | Unicode scalar codec and incremental byte validation `[partial: unverified]` |
+| [`uri`](docs/uri.md) | `import uri;` | HTTP references, escaping, ordered form pairs `[partial: unverified]` |
+| [`csvstream`](docs/csvstream.md) | `import csvstream;` | Streaming delimited text, quoted records and limits `[partial: unverified]` |
+| [`yamlconfig`](docs/yamlconfig.md) | `import yamlconfig;` | Single-document YAML configuration subset `[partial: unverified]` |
+| [`flags`](docs/flags.md) | `import flags;` | CLI options, repeated arguments and help `[partial: unverified]` |
+| [`heap`](docs/heap.md) | `import heap;` | Stable min and max priority queues `[partial: unverified]` |
+| [`timer`](docs/timer.md) | `import timer;` | Explicit clock advancement, cancellation and periodic scheduling `[partial: unverified]` |
 | `datetime` | `import datetime;` | Immutable Joda-Time-style date/time, formatting, parsing, fixed offsets, durations |
 | `cron` | `import cron;` | Five-field cron parser and next-occurrence engine |
 | `cli` | `import cli;` | ANSI/truecolor styling, tables, progress bars, spinners, cursor and hyperlink helpers |
 | `stopwatch` | `import stopwatch;` | Monotonic millisecond stopwatch: chained start/stop/reset/restart, laps, seconds and float seconds |
+
+See the [full catalog](docs/libraries.md) for `fs`, `io`, `os`, `sync`, `server` and backend limits. A shared source does not imply identical coverage. Wasm is experimental. Try the [inventory stream](examples/stock_delta.wang), [part checksums](examples/part_checksum.wang) and [order links](examples/order_link.wang) without a network connection.
 
 ```wang
 import datetime;
@@ -275,10 +307,10 @@ import stopwatch;
 fn main() {
     let watch = stopwatch.start_new();
     let now = datetime.now();
-    io.println(now.format("yyyy-MM-dd HH:mm:ss"));
-    io.println(cron.next("*/15 * * * *", now.to_epoch_ms()));
-    io.println(cli.bold("wang"));
-    io.println(watch.elapsed_ms() >= 0);
+    Io.Println(now.format("yyyy-MM-dd HH:mm:ss"));
+    Io.Println(cron.next("*/15 * * * *", now.to_epoch_ms()));
+    Io.Println(cli.bold("wang"));
+    Io.Println(watch.elapsed_ms() >= 0);
 }
 ```
 
@@ -291,7 +323,7 @@ vendored here; the parent tracks only the catalog and sync scripts.
 | [`wang-cache`](https://github.com/neko233-com/wang-cache) | implemented | yes | In-process TTL cache |
 | [`wang-guava`](https://github.com/neko233-com/wang-guava) | implemented | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | [`wang-dborm`](https://github.com/neko233-com/wang-dborm) | partial | pool/builder yes; wire no | Connection pool, sessions, repository SQL builder; in-memory driver only |
-| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | builder yes; wire no | SQL builders and protocol groundwork; wire client waits for binary-safe transport |
+| [`wang-mysql`](https://github.com/neko233-com/wang-mysql) | partial | Linux x86_64 VM/native/C++ | Local working tree: text queries, bound parameters, binary rows, transactions; no TLS or full SHA-2 authentication |
 
 Each external library is consumed like a Go module, with a tag or a local path:
 
@@ -304,23 +336,23 @@ redis = { git = "https://github.com/neko233-com/wang-redis", tag = "v0.1.0" }
 .\scripts\sync-libraries.ps1          # clone missing repositories
 .\scripts\sync-libraries.ps1 -Pull    # fetch and fast-forward existing ones
 wang task test-builtin                # builtin package tests
-wang test libraries                   # 169 library tests pass
-wang task aot-libraries               # built-in and external AOT smokes
+wang task test-libraries              # VM tests, require every catalog checkout
+wang task native-libraries            # native tests, same checkout requirement
+wang task aot-libraries               # compare external C++ smoke with VM output
 ```
 
 The catalog lives in `libraries/libraries.json` (27 entries); usage, status, and library
 rules are in `docs/libraries.md`. "Implemented" means tests and both the
 interpreter and AOT smoke pass, not that every planned feature in the library
-README is present. This round 13 newly catalogued libraries match the interpreter
-byte-for-byte under AOT.
+README is present. A previous run covered four checkouts individually; 23 were missing, so the full catalog did not pass. It is not evidence for the current candidate.
 
 `wang-otel` is the monitoring entry: counters, gauges, histograms, spans, and
 OTLP-ish JSON serialization are present; OTLP/HTTP network export is `[partial]`.
 `wang-bytemsg233` and `wang-qcp` are Wang-side subset implementations of Go
 repositories that have no `wang.toml`; they are not upstream SDK ports.
 
-External repositories are live on GitHub with `main` and version tags
-(`v0.1.0`, or `v0.1.0-alpha.1` for the partial MySQL and DBORM libraries).
+Catalog tags are not proof of the contents of a local working tree. Some
+repositories are local only. Use a path dependency for unpublished changes.
 Consumers can pin a tag, a commit, or a local `path`. The
 `libraries/wang-datetime`, `libraries/wang-cron` and `libraries/wang-cli`
 directories are frozen historical mirrors; the built-in sources under
@@ -515,7 +547,7 @@ Fast native AOT binary (Cranelift; no wang2cpp, no embedded VM):
 .\target\debug\wang.exe build-bin examples\tour.wang -o build\vm --vm
 ```
 
-Native wang2cpp AOT (full language surface):
+Native C++17 backend (wang2cpp):
 
 ```powershell
 .\target\debug\wang.exe build-cpp examples\tour.wang -o build\cpp
@@ -548,13 +580,14 @@ WebSocket two-process echo:
 | `wang editor --offset N [--rename NAME]` | read source on stdin, locate a symbol or validate a local rename using UTF-16 offsets | `[partial]` |
 | `wang build [PATH]` | `--target native\|wasm`, `--mode server\|app\|lib`, `--all` workspace members | `[implemented]` (wasm `[experimental]`) |
 | `wang build-bin [PATH]` | Cranelift AOT binary; `--backend auto\|native\|vm`, `--no-plugins`, `--target <triple>`, `--vm` legacy bundle | `[implemented: core subset]` |
-| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[implemented]` |
+| `wang build-cpp [PATH]` | wang2cpp native binary; `--emit-cpp`, `--mode server\|app` | `[maintained]` |
 | `wang build-lib [PATH]` | `.wanglib` archive; `--target server\|android\|ios` | `[implemented]` |
 | `wang pprof [PATH]` | function profile; `--json` | `[implemented]` |
 | `wang analysis [PATH]` | heap/stack/profile/errors; `--serve` | `[implemented]` |
 | `wang test [PATH] [FILTER]` | recursive `*.test.wang` discovery; `@test` functions; `-j`, `--all`, `--native` (unsupported counted, no VM fallback) | `[implemented]` |
 | `wang task [NAME]` | `wang.tasks.toml` runner | `[implemented]` |
 | `wang new PATH` | scaffold a package; `--template default\|plugin`, `--lib` | `[implemented]` |
+| `wang new PATH --template extension` | [Wang source extensions](docs/language-extensions.md) for typed methods; no runtime host required | pending verification |
 | `wang get` / `wang add` | Git dependency resolution; `--update` re-resolves and refreshes `wang.lock` | `[implemented]` |
 | `wang clean` | remove build/dist | `[implemented]` |
 | `wang docker init/build/run` | container workflow | `[partial]` (`build/run` not tested on a Docker host) |

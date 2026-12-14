@@ -1,0 +1,15 @@
+// Build an order URL locally. The slash in the identifier is data.
+import uri;
+
+fn main() {
+    let filters = uri.form("", 0);
+    filters.add("tag", "new arrivals");
+    filters.add("tag", "C++");
+    let link = uri.resolve("https://shop.test/v1/orders/", uri.escape("茶/42") + "?" + filters.text());
+    if (!link.ok) { Panic(link.code); }
+    Io.Println(link.text());
+
+    let query = uri.form(link.query, 8);
+    if (!query.ok) { Panic(query.code); }
+    Io.Println(query.values("tag").Join(" | "));
+}

@@ -1,0 +1,15 @@
+fn main() {
+    Log.SetClock(0);
+    Log.SetAppender("console");
+    Log.SetLogger("自举");
+    Log.SetLevel("warning");
+    Log.Info("filtered \{}");
+    Log.Warn("控制台 \{} \{}", -42, true);
+    Log.SetLevel("trace");
+    let fields = Json.Parse(r#"{"z":true,"key":["汉字",3]}"#);
+    Log.InfoFields("event", fields);
+    Log.SetFormat("json");
+    Log.Event("error", "多行\n消息", fields);
+    Log.Trace("value \{} \{}", 3.25, -1 as uint64);
+    Log.Flush();
+}

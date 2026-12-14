@@ -1,0 +1,7 @@
+fn hidden(n: int) -> int {
+    return n * 10;
+}
+
+fn Scale(n: int) -> int {
+    return hidden(n);
+}

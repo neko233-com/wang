@@ -14,9 +14,12 @@
  *                wang_bits_f64
  *
  * Tag for structural equality (passed from generated code):
- *   0 = scalar int, 1 = string, 2 = opaque handle (pointer identity)
+ *   0 = scalar int, 1 = string, 2 = opaque handle, 3 = floating-point equality
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if defined(WANG_FREESTANDING)
 typedef unsigned char t_u8;
 typedef long long t_i64;
@@ -67,6 +70,18 @@ typedef unsigned char uint8_t;
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+#endif
+
+extern void wang_fail(const char *ptr, int64_t len);
+#define t_free(p) free(p)
+#define t_zero(p, n) memset((p), 0, (n))
+#define t_copy(p, src, n) memcpy((p), (src), (n))
 
 typedef int64_t slot_t;
 
@@ -137,6 +152,12 @@ enum {
 /* ------------------------------------------------------------------ */
 
 static int t_slot_eq(slot_t a, slot_t b, int64_t tag) {
+    if (tag == 3) {
+        union { slot_t bits; double value; } left, right;
+        left.bits = a;
+        right.bits = b;
+        return left.value == right.value;
+    }
     if (tag == 1) {
         const TWangStr *sa = (const TWangStr *)(intptr_t)a;
         const TWangStr *sb = (const TWangStr *)(intptr_t)b;
@@ -165,6 +186,7 @@ static slot_t *t_slot_grow(slot_t *old, int64_t old_cap, int64_t new_cap) {
 #if defined(WANG_FREESTANDING)
     slot_t *n = (slot_t *)t_alloc((t_u64)new_cap * sizeof(slot_t));
     if (n == 0) {
+        wang_fail("collection allocation failed", 28);
         return old;
     }
     if (old != 0) {
@@ -173,7 +195,8 @@ static slot_t *t_slot_grow(slot_t *old, int64_t old_cap, int64_t new_cap) {
     return n;
 #else
     slot_t *n = (slot_t *)realloc(old, (size_t)new_cap * sizeof(slot_t));
-    return n == NULL ? old : n;
+    if (n == NULL) wang_fail("collection allocation failed", 28);
+    return n;
 #endif
 }
 
@@ -298,13 +321,12 @@ void wang_list_clear(int64_t h) {
 /* Join a List<string> with `sep`. Slots mirror WangStr* (data/len/cap), so a
  * null slot contributes an empty string. The accumulator is sized in one
  * pass to stay linear (no repeated growing concatenation). */
-int64_t wang_list_join(int64_t h, int64_t sep_h) {
+static int64_t t_join_strings(int64_t h, const TWangStr *sep, int brackets) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
-    TWangStr *sep = (TWangStr *)(intptr_t)sep_h;
     int64_t n = s == 0 ? 0 : s->len;
     int64_t seplen = sep == 0 ? 0 : (int64_t)sep->len;
 
-    int64_t total = 0;
+    int64_t total = brackets ? 2 : 0;
     for (int64_t i = 0; i < n; ++i) {
         TWangStr *v = (TWangStr *)(intptr_t)s->items[i];
         total += v == 0 ? 0 : (int64_t)v->len;
@@ -319,6 +341,7 @@ int64_t wang_list_join(int64_t h, int64_t sep_h) {
     out->cap = (t_u64)total;
 
     int64_t off = 0;
+    if (brackets) out->data[off++] = '[';
     for (int64_t i = 0; i < n; ++i) {
         if (i > 0) {
             t_copy(out->data + off, sep->data, (t_u64)seplen);
@@ -331,13 +354,26 @@ int64_t wang_list_join(int64_t h, int64_t sep_h) {
         }
         off += vl;
     }
+    if (brackets) out->data[off++] = ']';
     out->data[total] = '\0';
     return (int64_t)(intptr_t)out;
+}
+
+int64_t wang_list_join(int64_t h, int64_t sep_h) {
+    return t_join_strings(h, (const TWangStr *)(intptr_t)sep_h, 0);
+}
+
+int64_t wang_string_list_display(int64_t h) {
+    TWangStr sep;
+    sep.data = ", ";
+    sep.len = sep.cap = 2;
+    return t_join_strings(h, &sep, 1);
 }
 
 slot_t wang_list_pop(int64_t h) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->len <= 0) {
+        wang_fail("pop from empty list", sizeof("pop from empty list") - 1);
         return 0;
     }
     return s->items[--s->len];
@@ -346,6 +382,7 @@ slot_t wang_list_pop(int64_t h) {
 slot_t wang_list_get(int64_t h, int64_t i) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
+        wang_fail("get index out of bounds", sizeof("get index out of bounds") - 1);
         return 0;
     }
     return s->items[i];
@@ -354,6 +391,7 @@ slot_t wang_list_get(int64_t h, int64_t i) {
 void wang_list_set(int64_t h, int64_t i, slot_t slot) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
+        wang_fail("set index out of bounds", sizeof("set index out of bounds") - 1);
         return;
     }
     s->items[i] = slot;
@@ -502,6 +540,7 @@ slot_t wang_arena_ref_get(int64_t h) {
 void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || i < 0 || i > s->len) {
+        wang_fail("insert index out of bounds", sizeof("insert index out of bounds") - 1);
         return;
     }
     t_seq_grow(s);
@@ -515,6 +554,7 @@ void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
 slot_t wang_list_remove(int64_t h, int64_t i) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || i < 0 || i >= s->len) {
+        wang_fail("remove index out of bounds", sizeof("remove index out of bounds") - 1);
         return 0;
     }
     slot_t out = s->items[i];
@@ -580,6 +620,7 @@ static WangMapEntry *t_map_grow(WangMap *m) {
     WangMapEntry *n =
         (WangMapEntry *)t_alloc((t_u64)new_cap * sizeof(WangMapEntry));
     if (n == 0) {
+        wang_fail("collection allocation failed", 28);
         return m->entries;
     }
     t_copy(n, m->entries, (t_u64)m->cap * sizeof(WangMapEntry));
@@ -587,6 +628,7 @@ static WangMapEntry *t_map_grow(WangMap *m) {
     WangMapEntry *n = (WangMapEntry *)realloc(
         m->entries, (size_t)new_cap * sizeof(WangMapEntry));
     if (n == NULL) {
+        wang_fail("collection allocation failed", 28);
         return m->entries;
     }
 #endif
@@ -620,6 +662,17 @@ slot_t wang_map_get(int64_t h, slot_t key, int64_t tag) {
     return hit >= 0 ? m->entries[hit].val : 0;
 }
 
+slot_t wang_map_get_or(int64_t h, slot_t key, int64_t tag, slot_t fallback) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    int hit = m ? t_map_find(m, key, tag) : -1;
+    return hit >= 0 ? m->entries[hit].val : fallback;
+}
+
+void wang_map_clear(int64_t h) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m) m->len = 0;
+}
+
 int64_t wang_map_has(int64_t h, slot_t key, int64_t tag) {
     WangMap *m = (WangMap *)(intptr_t)h;
     if (m == 0) {
@@ -650,17 +703,20 @@ int64_t wang_map_len(int64_t h) {
     return m == 0 ? 0 : m->len;
 }
 
-int64_t wang_map_keys(int64_t h) {
+static int64_t t_map_snapshot(int64_t h, int values) {
     WangMap *m = (WangMap *)(intptr_t)h;
     int64_t list = wang_list_new();
     if (m == 0) {
         return list;
     }
     for (int64_t i = 0; i < m->len; ++i) {
-        wang_list_push(list, m->entries[i].key);
+        wang_list_push(list, values ? m->entries[i].val : m->entries[i].key);
     }
     return list;
 }
+
+int64_t wang_map_keys(int64_t h) { return t_map_snapshot(h, 0); }
+int64_t wang_map_values(int64_t h) { return t_map_snapshot(h, 1); }
 
 /* ------------------------------------------------------------------ */
 /* set                                                                 */
@@ -705,6 +761,15 @@ int64_t wang_set_len(int64_t h) {
     return wang_list_len(h);
 }
 
+int64_t wang_set_values(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    int64_t list = wang_list_new();
+    if (s) {
+        for (int64_t i = 0; i < s->len; ++i) wang_list_push(list, s->items[i]);
+    }
+    return list;
+}
+
 /* ------------------------------------------------------------------ */
 /* queue (ring over WangSeq)                                           */
 /* ------------------------------------------------------------------ */
@@ -719,7 +784,12 @@ void wang_queue_push(int64_t h, slot_t slot) {
     if (s == 0) {
         return;
     }
-    t_seq_grow(s);
+    if (s->len == s->cap) {
+        int64_t old_cap = s->cap;
+        t_seq_grow(s);
+        /* The wrapped prefix now follows the old last slot, not the new last slot. */
+        for (int64_t i = 0; i < s->head; ++i) s->items[old_cap + i] = s->items[i];
+    }
     int64_t tail = (s->head + s->len) % s->cap;
     s->items[tail] = slot;
     ++s->len;
@@ -821,6 +891,7 @@ static TWangStr *t_wstr_new(const char *src, int64_t len) {
         return 0;
     }
     s->data = (char *)t_alloc((t_u64)len + 1u);
+    if (!s->data) return 0;
     if (len > 0 && src != 0) {
 #if defined(WANG_FREESTANDING)
         t_copy(s->data, src, (t_u64)len);
@@ -832,6 +903,92 @@ static TWangStr *t_wstr_new(const char *src, int64_t len) {
     s->len = (t_u64)len;
     s->cap = (t_u64)len;
     return s;
+}
+
+/* Read-only reflection projections. All lengths are little endian byte
+ * counts; no alignment or NUL termination is assumed. A hit is a pointer
+ * into compiler-owned constant data, never exposed as a Wang string. */
+static uint32_t t_meta_len(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static const uint8_t *t_meta_next(const uint8_t *p, const uint8_t *end) {
+    if (end - p < 4 || (uint64_t)t_meta_len(p) > (uint64_t)(end - p - 4)) {
+        wang_fail("invalid metadata projection", sizeof("invalid metadata projection") - 1);
+        return 0;
+    }
+    return p + 4 + t_meta_len(p);
+}
+
+/* Match Annotation::get_arg's unsigned position syntax without integer
+ * overflow. An arbitrarily large key never matches a generated index. */
+static uint64_t t_meta_skip(const TWangStr *s) {
+    if (!s || !s->len) return 0;
+    uint64_t start = s->data[0] == '+' ? 1 : 0;
+    if (start == s->len) return 0;
+    for (uint64_t i = start; i < s->len; i++) {
+        if (s->data[i] < '0' || s->data[i] > '9') return 0;
+    }
+    while (start + 1 < s->len && s->data[start] == '0') start++;
+    return start;
+}
+
+const uint8_t *wang_meta_find(const uint8_t *p, int64_t len,
+        const TWangStr *a, const TWangStr *b, const TWangStr *c, const TWangStr *d) {
+    if (!p || len < 2 || p[0] < 1 || p[0] > 4 || p[1] > 1) {
+        wang_fail("invalid metadata header", sizeof("invalid metadata header") - 1);
+        return 0;
+    }
+    const TWangStr *args[4] = {a, b, c, d};
+    const uint8_t *end = p + len;
+    unsigned width = p[0];
+    uint64_t skip = p[1] ? t_meta_skip(args[width - 1]) : 0;
+    p += 2;
+    while (p < end) {
+        int matched = 1;
+        for (unsigned i = 0; i < width; i++) {
+            const uint8_t *next = t_meta_next(p, end);
+            if (!next) return 0;
+            const TWangStr *s = args[i];
+            uint64_t offset = i + 1 == width ? skip : 0;
+            uint32_t size = t_meta_len(p);
+            if (!s || s->len - offset != size) matched = 0;
+            if (matched) {
+                for (uint64_t j = 0; j < size; j++) {
+                    if (p[4 + j] != (uint8_t)s->data[offset + j]) {
+                        matched = 0;
+                        break;
+                    }
+                }
+            }
+            p = next;
+        }
+        const uint8_t *next = t_meta_next(p, end);
+        if (!next) return 0;
+        if (matched) return p;
+        p = next;
+    }
+    return 0;
+}
+
+int64_t wang_meta_text(const uint8_t *hit) {
+    return (int64_t)(intptr_t)t_wstr_new(hit ? (const char *)(hit + 4) : "",
+                                        hit ? t_meta_len(hit) : 0);
+}
+
+int64_t wang_meta_names(const uint8_t *hit) {
+    int64_t list = wang_list_new();
+    if (!hit) return list;
+    const uint8_t *p = hit + 4;
+    const uint8_t *end = p + t_meta_len(hit);
+    while (p < end) {
+        const uint8_t *next = t_meta_next(p, end);
+        if (!next) return list;
+        wang_list_push(list, wang_meta_text(p));
+        p = next;
+    }
+    return list;
 }
 
 /* Non-destructive concat: allocates a fresh string and copies both operands;
@@ -891,197 +1048,7 @@ static void jp_ws(TJsonParser *j) {
     }
 }
 
-static slot_t jp_string(TJsonParser *j) {
-    if (j->i >= j->len || j->p[j->i] != '"') {
-        return 0;
-    }
-    ++j->i;
-    char buf[256];
-    int64_t n = 0;
-    while (j->i < j->len && j->p[j->i] != '"') {
-        char c = j->p[j->i++];
-        if (c == '\\' && j->i < j->len) {
-            char e = j->p[j->i++];
-            switch (e) {
-                case 'n': c = '\n'; break;
-                case 't': c = '\t'; break;
-                case 'r': c = '\r'; break;
-                case '"': c = '"'; break;
-                case '\\': c = '\\'; break;
-                case '/': c = '/'; break;
-                case 'u': c = '?'; break;
-                default: c = e; break;
-            }
-        }
-        if (n < 255) {
-            buf[n++] = c;
-        }
-    }
-    if (j->i < j->len) {
-        ++j->i; /* closing quote */
-    }
-    TWangStr *s = t_wstr_new(buf, n);
-    return (slot_t)(intptr_t)s;
-}
-
-static slot_t jp_number(TJsonParser *j) {
-    int64_t start = j->i;
-    if (j->p[j->i] == '-') {
-        ++j->i;
-    }
-    while (j->i < j->len && j->p[j->i] >= '0' && j->p[j->i] <= '9') {
-        ++j->i;
-    }
-    /* Fractional part is truncated to an integer in this slice. */
-    while (j->i < j->len &&
-           (j->p[j->i] >= '0' && j->p[j->i] <= '9' || j->p[j->i] == '.' ||
-            j->p[j->i] == 'e' || j->p[j->i] == 'E' || j->p[j->i] == '+' ||
-            j->p[j->i] == '-')) {
-        ++j->i;
-    }
-    int64_t v = 0;
-    int64_t k = start;
-    int neg = 0;
-    if (k < j->len && j->p[k] == '-') {
-        neg = 1;
-        ++k;
-    }
-    while (k < j->i && j->p[k] >= '0' && j->p[k] <= '9') {
-        v = v * 10 + (j->p[k] - '0');
-        ++k;
-    }
-    return t_json_int(neg ? -v : v);
-}
-
-static slot_t jp_object(TJsonParser *j);
-static slot_t jp_array(TJsonParser *j);
-
-static slot_t jp_value(TJsonParser *j) {
-    jp_ws(j);
-    if (j->i >= j->len) {
-        return 0;
-    }
-    char c = j->p[j->i];
-    if (c == '"') {
-        return jp_string(j);
-    }
-    if (c == '{') {
-        return jp_object(j);
-    }
-    if (c == '[') {
-        return jp_array(j);
-    }
-    if (c == '-' || (c >= '0' && c <= '9')) {
-        return jp_number(j);
-    }
-    if (j->i + 4 <= j->len && j->p[j->i] == 't') {
-        j->i += 4;
-        return t_json_bool(1);
-    }
-    if (j->i + 5 <= j->len && j->p[j->i] == 'f') {
-        j->i += 5;
-        return t_json_bool(0);
-    }
-    if (j->i + 4 <= j->len && j->p[j->i] == 'n') {
-        j->i += 4;
-        return 0;
-    }
-    ++j->i;
-    return 0;
-}
-
-static slot_t jp_object(TJsonParser *j) {
-    int64_t map = wang_map_new();
-    if (j->i < j->len && j->p[j->i] == '{') {
-        ++j->i;
-    }
-    for (;;) {
-        jp_ws(j);
-        if (j->i >= j->len || j->p[j->i] == '}') {
-            break;
-        }
-        slot_t key = jp_string(j);
-        jp_ws(j);
-        if (j->i < j->len && j->p[j->i] == ':') {
-            ++j->i;
-        }
-        slot_t val = jp_value(j);
-        wang_map_set(map, key, val, 1);
-        jp_ws(j);
-        if (j->i < j->len && j->p[j->i] == ',') {
-            ++j->i;
-        }
-    }
-    if (j->i < j->len && j->p[j->i] == '}') {
-        ++j->i;
-    }
-    return (slot_t)(intptr_t)(intptr_t)map;
-}
-
-static slot_t jp_array(TJsonParser *j) {
-    int64_t seq = wang_list_new();
-    if (j->i < j->len && j->p[j->i] == '[') {
-        ++j->i;
-    }
-    for (;;) {
-        jp_ws(j);
-        if (j->i >= j->len || j->p[j->i] == ']') {
-            break;
-        }
-        slot_t val = jp_value(j);
-        wang_list_push(seq, val);
-        jp_ws(j);
-        if (j->i < j->len && j->p[j->i] == ',') {
-            ++j->i;
-        }
-    }
-    if (j->i < j->len && j->p[j->i] == ']') {
-        ++j->i;
-    }
-    return (slot_t)(intptr_t)(intptr_t)seq;
-}
-
-int64_t wang_json_parse(int64_t str_handle) {
-    TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
-    int64_t empty = wang_map_new();
-    if (doc == 0 || doc->data == 0) {
-        return empty;
-    }
-    TJsonParser j;
-    j.p = doc->data;
-    j.len = (int64_t)doc->len;
-    j.i = 0;
-    jp_ws(&j);
-    if (j.i >= j.len) {
-        return empty;
-    }
-    if (j.p[j.i] == '[') {
-        return (int64_t)jp_array(&j);
-    }
-    if (j.p[j.i] == '{') {
-        int64_t map = wang_map_new();
-        ++j.i;
-        for (;;) {
-            jp_ws(&j);
-            if (j.i >= j.len || j.p[j.i] == '}') {
-                break;
-            }
-            slot_t key = jp_string(&j);
-            jp_ws(&j);
-            if (j.i < j.len && j.p[j.i] == ':') {
-                ++j.i;
-            }
-            slot_t val = jp_value(&j);
-            wang_map_set(map, key, val, 1);
-            jp_ws(&j);
-            if (j.i < j.len && j.p[j.i] == ',') {
-                ++j.i;
-            }
-        }
-        return map;
-    }
-    return empty;
-}
+#include "json_parse.inc"
 
 /* ---- slot classification ----
  *
@@ -1103,7 +1070,18 @@ int64_t wang_json_parse(int64_t str_handle) {
 #define T_JSON_INT_BITS 2
 #define T_JSON_BOOL_BITS 3
 
+typedef struct TJsonWide {
+    int64_t tag; /* 7: signed values too wide for the immediate encoding */
+    int64_t value;
+} TJsonWide;
+
 static slot_t t_json_int(int64_t v) {
+    if (v < -(1LL << 61) || v >= (1LL << 61)) {
+        TJsonWide *wide = (TJsonWide *)t_alloc(sizeof(TJsonWide));
+        wide->tag = 7;
+        wide->value = v;
+        return (slot_t)(intptr_t)wide;
+    }
     return (slot_t)(((uint64_t)v << 2) | (uint64_t)T_JSON_INT_BITS);
 }
 
@@ -1145,6 +1123,7 @@ static int t_json_kind(slot_t s) {
     if (tag == 6) {
         return T_JSON_FLOAT;
     }
+    if (tag == 7) return T_JSON_NUM;
     return T_JSON_STR;
 }
 
@@ -1169,6 +1148,7 @@ int64_t wang_json_as_i64(int64_t s) {
     if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
         return (int64_t)((TJsonFloat *)(intptr_t)s)->value;
     }
+    if (t_json_kind((slot_t)s) == T_JSON_NUM) return ((TJsonWide *)(intptr_t)s)->value;
     return 0;
 }
 
@@ -1214,6 +1194,7 @@ double wang_json_as_f64(int64_t s) {
     if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
         return ((TJsonFloat *)(intptr_t)s)->value;
     }
+    if (t_json_kind((slot_t)s) == T_JSON_NUM) return (double)wang_json_as_i64(s);
     return 0.0;
 }
 
@@ -1228,11 +1209,13 @@ int64_t wang_json_type(int64_t slot) {
         case T_JSON_STR:
             k = "string"; n = 6; break;
         case T_JSON_BOOL:
-            k = "boolean"; n = 7; break;
-        case T_JSON_NULL:
-            k = "null"; n = 4; break;
+            k = "bool"; n = 4; break;
+        case T_JSON_FLOAT:
+            k = "float"; n = 5; break;
+        case T_JSON_NUM:
+            k = "int"; n = 3; break;
         default:
-            k = "number"; n = 6; break;
+            k = "null"; n = 4; break;
     }
     return (int64_t)(intptr_t)t_wstr_new(k, n);
 }
@@ -1313,7 +1296,21 @@ static int t_json_key_ord(slot_t ka, slot_t kb) {
     return 0;
 }
 
-static void t_j_write(TStrBuf *b, slot_t s);
+/* Keep Json.Order in insertion order. Ordinary JSON has the VM's
+ * lexicographic key order in Keys, Stringify and Pretty. */
+static int64_t *t_json_sorted_keys(WangMap *m) {
+    if (!m->len) return 0;
+    int64_t *order = (int64_t *)t_alloc((t_u64)m->len * sizeof(int64_t));
+    for (int64_t i = 0; i < m->len; ++i) {
+        int64_t j = i;
+        while (j > 0 && t_json_key_ord(m->entries[order[j - 1]].key, m->entries[i].key) > 0) {
+            order[j] = order[j - 1];
+            --j;
+        }
+        order[j] = i;
+    }
+    return order;
+}
 
 static void t_j_write_str(TStrBuf *b, const char *data, int64_t n) {
     t_buf_putc(b, '"');
@@ -1332,10 +1329,10 @@ static void t_j_write_str(TStrBuf *b, const char *data, int64_t n) {
             char esc[7];
             int e = 0;
             esc[e++] = '\\'; esc[e++] = 'u';
-            static const char *h = "0123456789abcdef";
+            static const char *h = "0123456789ABCDEF";
+            esc[e++] = '0'; esc[e++] = '0';
             esc[e++] = h[((unsigned char)c >> 4) & 0xF];
             esc[e++] = h[(unsigned char)c & 0xF];
-            esc[e++] = '0'; esc[e++] = '0';
             t_buf_puts(b, esc, e);
         } else {
             t_buf_putc(b, c);
@@ -1344,11 +1341,9 @@ static void t_j_write_str(TStrBuf *b, const char *data, int64_t n) {
     t_buf_putc(b, '"');
 }
 
-static void t_j_write_num(TStrBuf *b, int64_t v) {
+static void t_write_magnitude(TStrBuf *b, uint64_t u, int neg) {
     char tmp[24];
     int64_t i = 24;
-    int neg = v < 0;
-    uint64_t u = (uint64_t)(neg ? -v : v);
     if (u == 0) {
         t_buf_putc(b, '0');
         return;
@@ -1363,22 +1358,29 @@ static void t_j_write_num(TStrBuf *b, int64_t v) {
     t_buf_puts(b, tmp + i, 24 - i);
 }
 
-static void t_j_write(TStrBuf *b, slot_t s) {
+static void t_j_write_num(TStrBuf *b, int64_t v) {
+    t_write_magnitude(b, v < 0 ? 0ULL - (uint64_t)v : (uint64_t)v, v < 0);
+}
+
+static void t_j_write(TStrBuf *b, slot_t s, int sorted) {
     switch (t_json_kind(s)) {
         case T_JSON_OBJECT: {
             WangMap *m = (WangMap *)(intptr_t)s;
+            int64_t *order = sorted ? t_json_sorted_keys(m) : 0;
             t_buf_putc(b, '{');
             for (int64_t i = 0; i < m->len; ++i) {
                 if (i > 0) {
                     t_buf_putc(b, ',');
                 }
-                TWangStr *ks = (TWangStr *)(intptr_t)m->entries[i].key;
+                const WangMapEntry *entry = &m->entries[order ? order[i] : i];
+                TWangStr *ks = (TWangStr *)(intptr_t)entry->key;
                 if (ks != 0) {
                     t_j_write_str(b, ks->data, (int64_t)ks->len);
                 }
                 t_buf_putc(b, ':');
-                t_j_write(b, m->entries[i].val);
+                t_j_write(b, entry->val, sorted);
             }
+            if (order) t_free(order);
             t_buf_putc(b, '}');
             break;
         }
@@ -1389,7 +1391,7 @@ static void t_j_write(TStrBuf *b, slot_t s) {
                 if (i > 0) {
                     t_buf_putc(b, ',');
                 }
-                t_j_write(b, q->items[i]);
+                t_j_write(b, q->items[i], sorted);
             }
             t_buf_putc(b, ']');
             break;
@@ -1425,11 +1427,32 @@ static void t_j_write(TStrBuf *b, slot_t s) {
     }
 }
 
-int64_t wang_json_stringify(int64_t slot) {
+static int64_t t_json_render(int64_t slot, int sorted) {
     TStrBuf b = {0, 0, 0};
-    t_j_write(&b, (slot_t)slot);
+    t_j_write(&b, (slot_t)slot, sorted);
     TWangStr *out = t_wstr_new(b.d != 0 ? b.d : "", b.len);
     return (int64_t)(intptr_t)out;
+}
+
+int64_t wang_json_stringify(int64_t slot) { return t_json_render(slot, 0); }
+int64_t wang_json_sorted(int64_t slot) { return t_json_render(slot, 1); }
+
+/* Json.Order uses literal keys (including dots), not Json.Get paths. */
+int64_t wang_json_order(int64_t op, slot_t doc, slot_t key, slot_t value) {
+    int kind = t_json_kind(doc);
+    if (op == 5) return kind == T_JSON_STR ? doc : wang_json_stringify(doc);
+    if (kind != T_JSON_OBJECT) {
+        wang_fail("json.order object expected", 26);
+        return 0;
+    }
+    switch (op) {
+        case 0: return wang_map_get(doc, key, 1);
+        case 1: return wang_map_has(doc, key, 1);
+        case 2: wang_map_remove(doc, key, 1); break;
+        case 3: wang_map_set(doc, key, value, 1); break;
+        case 4: return wang_map_keys(doc);
+    }
+    return 0;
 }
 
 static void t_j_write_indent(TStrBuf *b, int depth) {
@@ -1450,21 +1473,7 @@ static void t_j_write_pretty(TStrBuf *b, slot_t s, int depth) {
                 break;
             }
             int64_t n = m->len;
-            int64_t *order = (int64_t *)t_alloc((t_u64)(n * sizeof(int64_t)));
-            for (int64_t i = 0; i < n; ++i) {
-                order[i] = i;
-            }
-            /* Insertion sort ascending by key, matching serde_json's sorted
-             * object keys. The underlying map keeps insertion order. */
-            for (int64_t i = 1; i < n; ++i) {
-                int64_t cur = order[i];
-                int64_t j = i - 1;
-                while (j >= 0 && t_json_key_ord(m->entries[order[j]].key, m->entries[cur].key) > 0) {
-                    order[j + 1] = order[j];
-                    --j;
-                }
-                order[j + 1] = cur;
-            }
+            int64_t *order = t_json_sorted_keys(m);
             t_buf_putc(b, '{');
             for (int64_t i = 0; i < n; ++i) {
                 int64_t e = order[i];
@@ -1507,7 +1516,7 @@ static void t_j_write_pretty(TStrBuf *b, slot_t s, int depth) {
             break;
         }
         default:
-            t_j_write(b, s);
+            t_j_write(b, s, 1);
             break;
     }
 }
@@ -1614,8 +1623,118 @@ static slot_t t_path_walk(slot_t cur, TWangStr *path, int op) {
 }
 #undef T_PATH_ERROR
 
+/* Only language-level json values are shared mutable roots. Trees and
+ * internal Sys envelopes keep the raw tagged slot layout. */
+slot_t wang_json_root(slot_t value) {
+    slot_t *cell = (slot_t *)t_alloc(sizeof(slot_t));
+    *cell = value;
+    return (slot_t)(intptr_t)cell;
+}
+
+slot_t wang_json_raw(slot_t root) {
+    return root ? *(slot_t *)(intptr_t)root : 0;
+}
+
+static int t_json_equal(slot_t a, slot_t b) {
+    if (a == b) return 1;
+    int kind = t_json_kind(a);
+    if (kind != t_json_kind(b)) return 0;
+    switch (kind) {
+        case T_JSON_ARRAY: {
+            WangSeq *x = (WangSeq *)(intptr_t)a, *y = (WangSeq *)(intptr_t)b;
+            if (x->len != y->len) return 0;
+            for (int64_t i = 0; i < x->len; ++i)
+                if (!t_json_equal(x->items[i], y->items[i])) return 0;
+            return 1;
+        }
+        case T_JSON_OBJECT: {
+            WangMap *x = (WangMap *)(intptr_t)a, *y = (WangMap *)(intptr_t)b;
+            if (x->len != y->len) return 0;
+            for (int64_t i = 0; i < x->len; ++i) {
+                int j = t_map_find(y, x->entries[i].key, 1);
+                if (j < 0 || !t_json_equal(x->entries[i].val, y->entries[j].val)) return 0;
+            }
+            return 1;
+        }
+        case T_JSON_NUM: return wang_json_as_i64(a) == wang_json_as_i64(b);
+        case T_JSON_FLOAT: return wang_json_as_f64(a) == wang_json_as_f64(b);
+        case T_JSON_STR: return t_slot_eq(a, b, 1);
+        default: return 0;
+    }
+}
+
+int64_t wang_json_equal(slot_t a, slot_t b) {
+    return t_json_equal(wang_json_raw(a), wang_json_raw(b));
+}
+
+static slot_t t_json_snapshot(slot_t value) {
+    switch (t_json_kind(value)) {
+        case T_JSON_ARRAY: {
+            WangSeq *a = (WangSeq *)(intptr_t)value;
+            slot_t copy = wang_list_new();
+            for (int64_t i = 0; i < a->len; ++i)
+                wang_list_push(copy, t_json_snapshot(a->items[i]));
+            return copy;
+        }
+        case T_JSON_OBJECT: {
+            WangMap *m = (WangMap *)(intptr_t)value;
+            slot_t copy = wang_map_new();
+            WangMap *out = (WangMap *)(intptr_t)copy;
+            for (int64_t i = 0; i < m->len; ++i) {
+                t_map_grow(out);
+                out->entries[i].key = m->entries[i].key;
+                out->entries[i].val = t_json_snapshot(m->entries[i].val);
+                ++out->len;
+            }
+            return copy;
+        }
+        default: return value; /* strings, boxed numbers and immediate values are immutable */
+    }
+}
+
 slot_t wang_json_get_path(int64_t doc, int64_t key) {
-    return t_path_walk(doc, (TWangStr *)(intptr_t)key, T_PATH_GET);
+    return t_json_snapshot(t_path_walk(doc, (TWangStr *)(intptr_t)key, T_PATH_GET));
+}
+
+int64_t wang_json_len(slot_t value) {
+    extern int64_t wang_str_len(int64_t);
+    switch (t_json_kind(value)) {
+        case T_JSON_OBJECT: return wang_map_len(value);
+        case T_JSON_ARRAY: return wang_list_len(value);
+        case T_JSON_STR: return wang_str_len(value);
+        default: return 0;
+    }
+}
+
+slot_t wang_json_keys(slot_t value) {
+    slot_t keys = wang_list_new();
+    if (t_json_kind(value) == T_JSON_OBJECT) {
+        WangMap *m = (WangMap *)(intptr_t)value;
+        int64_t *order = t_json_sorted_keys(m);
+        for (int64_t i = 0; i < m->len; ++i) wang_list_push(keys, m->entries[order[i]].key);
+        if (order) t_free(order);
+    } else if (t_json_kind(value) == T_JSON_ARRAY) {
+        extern void *wang_str_from_int(int64_t);
+        for (int64_t i = 0; i < wang_list_len(value); ++i)
+            wang_list_push(keys, (slot_t)(intptr_t)wang_str_from_int(i));
+    }
+    return keys;
+}
+
+slot_t wang_json_as_string(slot_t value) {
+    if (!value) return (slot_t)(intptr_t)t_wstr_new("", 0);
+    if (t_json_kind(value) == T_JSON_STR) return value;
+    return wang_json_sorted(value);
+}
+
+int64_t wang_json_checked_bool(slot_t value) {
+    switch (t_json_kind(value)) {
+        case T_JSON_BOOL: return wang_json_as_bool(value);
+        case T_JSON_NUM: return wang_json_as_i64(value) != 0;
+        default:
+            wang_fail("json value is not a bool", sizeof("json value is not a bool") - 1);
+            return 0;
+    }
 }
 
 int64_t wang_json_has_path(int64_t doc, int64_t key) {
@@ -1630,92 +1749,78 @@ slot_t wang_json_get(int64_t doc, int64_t key) {
     return wang_map_get(doc, key, 1);
 }
 
+/* Internal system envelopes have literal field names and already own
+ * their child values. They are not calls to the Wang Json.Set API. */
 void wang_json_set(int64_t doc, int64_t key, slot_t val) {
-    TWangStr *k = (TWangStr *)(intptr_t)key;
-    slot_t cur = (slot_t)doc;
-    int64_t i = 0;
-    int64_t n;
-    const char *p;
-    if (k == 0 || k->data == 0) {
-        wang_map_set(doc, key, val, 1);
+    wang_map_set(doc, key, val, 1);
+}
+
+#define T_JSON_REJECT(msg) do { wang_fail(msg, sizeof(msg) - 1); return; } while (0)
+
+/* op: 0 = Set path, 1 = Put literal key, 2 = Push. */
+void wang_json_write(int64_t op, slot_t root, slot_t key, slot_t value) {
+    if (!root) T_JSON_REJECT("uninitialized json root");
+    slot_t *dst = (slot_t *)(intptr_t)root;
+    if (op == 1) {
+        if (t_json_kind(*dst) != T_JSON_OBJECT) T_JSON_REJECT("json.put requires an object");
+        wang_map_set(*dst, key, t_json_snapshot(value), 1);
         return;
     }
-    p = k->data;
-    n = (int64_t)k->len;
-    while (i < n) {
-        int64_t j;
-        if (p[i] == '.') {
-            ++i;
-            continue;
-        }
-        if (p[i] == '[') {
-            int64_t idx = 0;
-            ++i;
-            while (i < n && p[i] >= '0' && p[i] <= '9') {
-                idx = idx * 10 + (p[i] - '0');
-                ++i;
-            }
-            if (i < n && p[i] == ']') {
-                ++i;
-            }
-            if (t_json_kind(cur) != T_JSON_ARRAY) {
-                return;
-            }
-            while (wang_list_len((int64_t)cur) <= idx) {
-                wang_list_push((int64_t)cur, 0);
-            }
-            j = i;
-            while (j < n && p[j] == '.') {
-                ++j;
-            }
-            if (j >= n) {
-                wang_list_set((int64_t)cur, idx, val);
-                return;
-            }
-            {
-                slot_t child = wang_list_get((int64_t)cur, idx);
-                slot_t nc = (slot_t)wang_map_new();
-                if (p[j] == '[') {
-                    nc = (slot_t)wang_list_new();
-                }
-                if (t_json_kind(child) != t_json_kind(nc)) {
-                    wang_list_set((int64_t)cur, idx, nc);
-                    child = nc;
-                }
-                cur = child;
-            }
-            continue;
-        }
-        {
-            int64_t start = i;
-            TWangStr *sk;
-            while (i < n && p[i] != '.' && p[i] != '[') {
-                ++i;
-            }
-            sk = t_wstr_new(p + start, i - start);
-            j = i;
-            while (j < n && p[j] == '.') {
-                ++j;
-            }
-            if (j >= n) {
-                wang_map_set((int64_t)cur, (slot_t)(intptr_t)sk, val, 1);
-                return;
-            }
-            {
-                slot_t child = wang_map_get((int64_t)cur, (slot_t)(intptr_t)sk, 1);
-                slot_t nc = (slot_t)wang_map_new();
-                if (p[j] == '[') {
-                    nc = (slot_t)wang_list_new();
-                }
-                if (t_json_kind(child) != t_json_kind(nc)) {
-                    wang_map_set((int64_t)cur, (slot_t)(intptr_t)sk, nc, 1);
-                    child = nc;
-                }
-                cur = child;
-            }
+    if (op == 2) {
+        if (t_json_kind(*dst) != T_JSON_ARRAY) T_JSON_REJECT("json.push requires an array");
+        wang_list_push(*dst, t_json_snapshot(value));
+        return;
+    }
+
+    TWangStr *path = (TWangStr *)(intptr_t)key;
+    TPathPart part = {0};
+    int64_t offset = 0, depth = 0;
+    while (t_path_next(path, &offset, &part)) {
+        if (++depth > 128) T_JSON_REJECT("json set path too deep");
+    }
+    slot_t existing = *dst;
+    uint64_t budget = 1048576;
+    offset = 0;
+    while (t_path_next(path, &offset, &part)) {
+        if (part.indexed) {
+            uint64_t len = t_json_kind(existing) == T_JSON_ARRAY ? (uint64_t)wang_list_len(existing) : 0;
+            if (part.index >= len) {
+                uint64_t gap = part.index - len;
+                if (gap >= budget) T_JSON_REJECT("json set array growth limit exceeded");
+                budget -= gap + 1;
+                existing = 0;
+            } else existing = wang_list_get(existing, (int64_t)part.index);
+        } else {
+            existing = t_json_kind(existing) == T_JSON_OBJECT
+                ? wang_map_get(existing, (slot_t)(intptr_t)&part.key, 1) : 0;
         }
     }
+
+    /* Capture self-insertion before creating any intermediate parents. */
+    slot_t snapshot = t_json_snapshot(value);
+    offset = 0;
+    while (t_path_next(path, &offset, &part)) {
+        if (part.indexed) {
+            if (t_json_kind(*dst) != T_JSON_ARRAY) *dst = wang_list_new();
+            while ((uint64_t)wang_list_len(*dst) <= part.index) wang_list_push(*dst, 0);
+            WangSeq *a = (WangSeq *)(intptr_t)*dst;
+            dst = &a->items[part.index];
+        } else {
+            if (t_json_kind(*dst) != T_JSON_OBJECT) *dst = wang_map_new();
+            WangMap *m = (WangMap *)(intptr_t)*dst;
+            int64_t pos = t_map_find(m, (slot_t)(intptr_t)&part.key, 1);
+            if (pos < 0) {
+                t_map_grow(m);
+                pos = m->len++;
+                m->entries[pos].key = (slot_t)(intptr_t)t_wstr_new(part.key.data, part.key.len);
+                m->entries[pos].val = 0;
+            }
+            dst = &m->entries[pos].val;
+        }
+    }
+    *dst = snapshot;
 }
+#undef T_JSON_REJECT
 
 int64_t wang_yaml_parse(int64_t str_handle) {
     TWangStr *doc = (TWangStr *)(intptr_t)str_handle;
@@ -1957,13 +2062,17 @@ int64_t wang_str_substr(int64_t h, int64_t start, int64_t len) {
     }
     int64_t total_b = (int64_t)s->len;
     int64_t total_c = t_cp_count(s->data, total_b);
-    if (start < 0) {
-        start = 0;
+    if (start < 0 || len < 0) {
+        const char msg[] = "substr start and length must be non-negative";
+        wang_fail(msg, sizeof(msg) - 1);
+        return 0;
     }
     if (start > total_c) {
-        start = total_c;
+        const char msg[] = "substr start is out of bounds";
+        wang_fail(msg, sizeof(msg) - 1);
+        return 0;
     }
-    if (len < 0 || start + len > total_c) {
+    if (len > total_c - start) {
         len = total_c - start;
     }
     int64_t b0 = t_cp_offset(s->data, total_b, start);
@@ -1975,7 +2084,7 @@ int64_t wang_str_replace(int64_t h, int64_t old, int64_t new) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
     TWangStr *so = (TWangStr *)(intptr_t)old;
     TWangStr *sn = (TWangStr *)(intptr_t)new;
-    if (s == 0 || so == 0 || sn == 0 || so->len == 0) {
+    if (s == 0 || so == 0 || sn == 0) {
         return h;
     }
     /* Measure the non-overlapping matches first. Write directly to the
@@ -1984,6 +2093,29 @@ int64_t wang_str_replace(int64_t h, int64_t old, int64_t new) {
     const int64_t slen = (int64_t)s->len;
     const int64_t olen = (int64_t)so->len;
     const int64_t nlen = (int64_t)sn->len;
+    if (!olen) {
+        /* An empty needle matches scalar boundaries, including both ends. */
+        int64_t count = 1;
+        for (int64_t i = 0; i < slen; i++) {
+            if ((s->data[i] & 0xc0) != 0x80) ++count;
+        }
+        if (nlen > (0x7ffffffffffffffeLL - slen) / count) {
+            const char msg[] = "Replace result too large";
+            wang_fail(msg, sizeof(msg) - 1);
+            return 0;
+        }
+        TWangStr *result = t_wstr_new(0, slen + count * nlen);
+        if (!result) return 0;
+        int64_t pos = 0;
+        for (int64_t i = 0; i <= slen; i++) {
+            if (i == slen || (s->data[i] & 0xc0) != 0x80) {
+                if (nlen) t_copy(result->data + pos, sn->data, (t_u64)nlen);
+                pos += nlen;
+            }
+            if (i < slen) result->data[pos++] = s->data[i];
+        }
+        return (int64_t)(intptr_t)result;
+    }
     int64_t size = slen;
     int64_t i = 0;
     while (i < slen) {
@@ -2571,6 +2703,7 @@ int64_t wang_pbkdf2_sha256_hex_bytes(int64_t pw_h, int64_t salt_h, int64_t itera
     return (int64_t)(intptr_t)t_hex_str(out, 32);
 }
 
+#if defined(_WIN32)
 /* Minimal sys bindings. CreateDirectoryA from kernel32. */
 extern int CreateDirectoryA(const char *path, void *sec);
 #if defined(_WIN32)
@@ -2585,6 +2718,16 @@ int64_t wang_fs_mkdir(int64_t h) {
     int ok = CreateDirectoryA(s->data, 0);
     return ok != 0 ? 1 : 0;
 }
+#else
+/* argc and argv have process lifetime. Expose a fresh, independently
+ * mutable list on every call, not a pointer to a cached Wang container. */
+static int t_argc;
+static char **t_argv;
+void wang_capture_args(int argc, char **argv) {
+    t_argc = argc;
+    t_argv = argv;
+}
+#endif
 
 /* `os.args()` mirrors the interpreter: only script/product arguments are
  * exposed, never the launcher executable. The interpreter skips its own exe
@@ -2627,7 +2770,9 @@ int64_t wang_os_args(void) {
 #if defined(_WIN32)
     t_args_collect(list);
 #else
-    /* Command-line capture not wired on this lane yet. */
+    for (int i = 1; i < t_argc; ++i) {
+        wang_list_push(list, (intptr_t)t_wstr_new(t_argv[i], strlen(t_argv[i])));
+    }
 #endif
     return (int64_t)list;
 }
@@ -2996,10 +3141,10 @@ double wang_math_round(double a) {
         return a; /* NaN */
     }
     if (a >= 0.0) {
-        double r = floor(a + 0.5);
+        double r = wang_math_floor(a + 0.5);
         return r;
     }
-    double r = ceil(a - 0.5);
+    double r = wang_math_ceil(a - 0.5);
     if (r == 0.0) {
         return -0.0; /* keep the negative zero sign */
     }
@@ -3147,11 +3292,13 @@ int64_t wang_http_response(int64_t status, int64_t content_type, int64_t body_h)
 
 typedef struct TWangStr t_sys_wstr;
 
+#if defined(_WIN32)
 extern void *CreateFileA(const char *name, unsigned long access, unsigned long share,
                          void *sec, unsigned long disp, unsigned long flags, void *tmpl);
 extern int ReadFile(void *h, void *buf, unsigned long n, unsigned long *got, void *ov);
 extern int WriteFile(void *h, const void *buf, unsigned long n, unsigned long *put, void *ov);
 extern int CloseHandle(void *h);
+extern unsigned long WaitForSingleObject(void *h, unsigned long ms);
 extern int DeleteFileA(const char *p);
 extern int RemoveDirectoryA(const char *p);
 extern int CreateDirectoryA(const char *p, void *sec);
@@ -3161,9 +3308,7 @@ extern unsigned long GetFileAttributesA(const char *p);
 extern unsigned long GetCurrentDirectoryA(unsigned long n, char *b);
 extern unsigned long GetTempPathA(unsigned long n, char *b);
 extern int SetCurrentDirectoryA(const char *p);
-extern unsigned long GetEnvironmentVariableA(const char *n, char *b, unsigned long cap);
-extern char *GetEnvironmentStringsA(void);
-extern int FreeEnvironmentStringsA(char *p);
+
 extern unsigned long long GetTickCount64(void);
 extern void GetSystemTimeAsFileTime(void *ft);
 extern void *GetStdHandle(unsigned long which);
@@ -3193,8 +3338,8 @@ extern int syncrt_sem_acquire(int64_t id, int64_t timeout_ms);
 extern void syncrt_sem_release(int64_t id, int64_t n);
 extern int64_t syncrt_cond_new(void);
 extern int syncrt_cond_wait(int64_t cond_id, int64_t mutex_id, int64_t timeout_ms);
-extern void syncrt_cond_signal(int64_t id);
-extern void syncrt_cond_broadcast(int64_t id);
+extern int syncrt_cond_signal(int64_t id);
+extern int syncrt_cond_broadcast(int64_t id);
 extern int64_t syncrt_once_new(void);
 extern int syncrt_once_enter(int64_t id);
 extern int syncrt_once_done(int64_t id);
@@ -3322,11 +3467,11 @@ static int t_sys_norm(const char *in, char *out, int64_t cap) {
             if (o <= seg_start) {
                 return -1;
             }
-            /* drop the trailing separator then the previous segment */
-            --o;
+            /* Pop the segment including its separator, but keep the drive root. */
             while (o > seg_start && out[o - 1] != '\\') {
                 --o;
             }
+            if (o > seg_start) --o;
             out[o] = 0;
             continue;
         }
@@ -3363,8 +3508,18 @@ static const char *t_sys_root_ptr(void) {
     return t_sys_root;
 }
 
+#endif
+
 static int64_t t_sys_str(const char *s, int64_t n) {
     return (int64_t)(intptr_t)t_wstr_new(s, n);
+}
+
+/* JSON environment entries are [key, value] arrays, not "key=value" strings. */
+static void t_env_push_pair(slot_t list, slot_t key, slot_t value) {
+    slot_t pair = wang_list_new();
+    wang_list_push(pair, key);
+    wang_list_push(pair, value);
+    wang_list_push(list, pair);
 }
 
 static slot_t t_sys_ok(slot_t value) { return t_env_map(1, "", "", "", value); }
@@ -3373,6 +3528,7 @@ static slot_t t_sys_err(const char *kind, const char *message, const char *path)
     return t_env_map(0, kind, message, path != 0 ? path : "", 0);
 }
 
+#if defined(_WIN32)
 static const char *t_sys_kind_of_error(unsigned long e) {
     if (e == 2 || e == 3) return "NotFound";
     if (e == 5) return "PermissionDenied";
@@ -3392,13 +3548,17 @@ static slot_t t_sys_io_err(const char *path) {
 
 /* Resolve a user path against the sandbox root. Returns 0 on success. On failure
  * stores an envelope in `*err`. */
-static int t_sys_resolve(const char *input, char *out, slot_t *err) {
+static int t_sys_resolve_entry(const char *input, char *out, slot_t *err, int deleting) {
     char *tmp = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *joined = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *root_norm = (char *)t_alloc((t_u64)T_SYS_PATH);
     char *probe = (char *)t_alloc((t_u64)T_SYS_PATH);
     const char *raw = input != 0 ? input : "";
     int64_t len = t_sys_len(raw);
+    if (len >= T_SYS_PATH) {
+        *err = t_sys_err("InvalidPath", "path too long", "");
+        return -1;
+    }
     while (len > 0 && (raw[0] == ' ' || raw[0] == '\t')) {
         ++raw;
         --len;
@@ -3420,11 +3580,13 @@ static int t_sys_resolve(const char *input, char *out, slot_t *err) {
     } else {
         t_sys_copy(joined, T_SYS_PATH, t_sys_root_ptr());
         int64_t at = t_sys_len(joined);
-        if (at + 1 < T_SYS_PATH) {
-            joined[at++] = '\\';
-            joined[at] = 0;
-            t_sys_copy(joined + at, T_SYS_PATH - at, tmp);
+        if (at + 1 + t_sys_len(tmp) >= T_SYS_PATH) {
+            *err = t_sys_err("InvalidPath", "path too long", "");
+            return -1;
         }
+        joined[at++] = '\\';
+        joined[at] = 0;
+        t_sys_copy(joined + at, T_SYS_PATH - at, tmp);
     }
     if (t_sys_norm(joined, out, T_SYS_PATH) != 0) {
         *err = t_sys_err("SandboxViolation", "path escapes the sandbox root", input);
@@ -3449,6 +3611,11 @@ static int t_sys_resolve(const char *input, char *out, slot_t *err) {
     }
     /* Reject symlink / reparse redirects anywhere below the root. */
     t_sys_copy(probe, T_SYS_PATH, out);
+    if (out[rn] == 0) {
+        if (!deleting) return 0;
+        *err = t_sys_err("SandboxViolation", "cannot remove the sandbox root", input);
+        return -1;
+    }
     int64_t start = rn + 1;
     for (int64_t i = start; probe[i] != 0; ++i) {
         if (probe[i] != '\\') {
@@ -3462,6 +3629,18 @@ static int t_sys_resolve(const char *input, char *out, slot_t *err) {
             *err = t_sys_err("SandboxViolation", "symlink escapes the sandbox root", input);
             return -1;
         }
+    }
+    return 0;
+}
+
+/* Only lstat and unlink operations may observe a reparse point at the
+ * leaf. Checking parents alone would still allow opening its target. */
+static int t_sys_resolve(const char *input, char *out, slot_t *err) {
+    if (t_sys_resolve_entry(input, out, err, 0) != 0) return -1;
+    unsigned long attrs = GetFileAttributesA(out);
+    if (attrs != T_INVALID_ATTRIBUTES && (attrs & T_FILE_ATTRIBUTE_REPARSE)) {
+        *err = t_sys_err("SandboxViolation", "cannot follow a sandbox redirect", input);
+        return -1;
     }
     return 0;
 }
@@ -3559,16 +3738,18 @@ static int t_sys_write_all(const char *path, const char *data, int64_t n, int ap
     return 0;
 }
 
+#endif
 static const char *t_hex_digits = "0123456789abcdef";
 
 static int64_t t_sys_hex_enc(const unsigned char *in, int64_t n) {
-    char *buf = (char *)t_alloc((t_u64)n * 2u + 1u);
+    TWangStr *out = t_wstr_new(0, n * 2);
+    char *buf = out->data;
     for (int64_t i = 0; i < n; ++i) {
         buf[i * 2] = t_hex_digits[(in[i] >> 4) & 0xF];
         buf[i * 2 + 1] = t_hex_digits[in[i] & 0xF];
     }
     buf[n * 2] = 0;
-    return t_sys_str(buf, n * 2);
+    return (intptr_t)out;
 }
 
 static int t_sys_hex_val(int c) {
@@ -3593,6 +3774,7 @@ static int t_sys_hex_dec(const char *s, int64_t n, unsigned char *out) {
     return 0;
 }
 
+#if defined(_WIN32)
 static int64_t t_sys_now_ms(void) {
     unsigned long long ft[2];
     ft[0] = 0;
@@ -3617,7 +3799,7 @@ static slot_t t_sys_stat_value(const char *path, int follow) {
     int64_t mtime = 0;
     int is_dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
     int is_link = (attrs & T_FILE_ATTRIBUTE_REPARSE) != 0;
-    if (!is_dir) {
+    if (!is_dir && !is_link) {
         void *h = CreateFileA(path, 0x80000000ul, 7ul, 0, 3ul, 0x80ul, 0);
         if (h != (void *)(intptr_t)-1 && h != 0) {
             unsigned long long pair[2];
@@ -3748,6 +3930,7 @@ static int t_sys_walk_into(const char *dir, const char *rel, t_sys_list *out, in
 
 /* ---- dispatch ------------------------------------------------------ */
 
+#endif
 enum {
     T_SYS_FS_NORMALIZE = 1,
     T_SYS_FS_JOIN,
@@ -3813,6 +3996,29 @@ enum {
     T_FS_EXISTS      /* 62: plain bool, distinct from Sys.FsExists */
 };
 
+static slot_t t_utf8_lossy(TStrBuf data);
+static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {
+    TStrBuf msg = {0};
+    t_buf_puts(&msg, "recv_into range ", 16);
+    t_j_write_num(&msg, off);
+    t_buf_puts(&msg, "..", 2);
+    /* Format the mathematical end even when the sum exceeds int64. */
+    if (off >= 0 && len >= 0) {
+        t_write_magnitude(&msg, (uint64_t)off + (uint64_t)len, 0);
+    } else if (off < 0 && len < 0) {
+        uint64_t magnitude = 0ULL - (uint64_t)off - (uint64_t)len;
+        if (!magnitude) t_buf_puts(&msg, "-18446744073709551616", 21);
+        else t_write_magnitude(&msg, magnitude, 1);
+    } else {
+        t_j_write_num(&msg, off + len);
+    }
+    t_buf_puts(&msg, " out of bounds (buffer length ", 30);
+    t_write_magnitude(&msg, cap, 0);
+    t_buf_putc(&msg, ')');
+    wang_fail(msg.d, msg.len);
+    t_free(msg.d);
+    return 0;
+}
 #if defined(_WIN32)
 /* ---- sockets -----------------------------------------------------------
  * `net.*` mirrors the interpreter: handles and byte counts stay integers,
@@ -3838,58 +4044,95 @@ extern int getaddrinfo(const char *node, const char *service, const void *hints,
 extern void freeaddrinfo(void *res);
 extern const char *inet_ntop(int af, const void *addr, char *dst, int size);
 
-#define T_NET_MAX_HANDLES 64
 #define T_AF_INET 2
 #define T_SOCK_STREAM 1
 #define T_SOCK_DGRAM 2
 #define T_SOL_SOCKET 0xFFFF
 #define T_SO_RCVTIMEO 0x1006
-#define T_SO_SNDTIMEO 0x1005
+#define T_WSAEMSGSIZE 10040
 #define T_NET_INVALID (~0ULL)
 
-static unsigned long long t_net_handles[T_NET_MAX_HANDLES];
-static int t_net_ready = 0;
+extern void AcquireSRWLockExclusive(void **);
+extern void ReleaseSRWLockExclusive(void **);
+enum TNetKind { TN_ANY, TN_LISTENER, TN_STREAM, TN_UDP };
+typedef struct TNetHandle {
+    struct TNetHandle *next;
+    int64_t id;
+    t_u64 socket;
+    enum TNetKind kind;
+} TNetHandle;
+
+static void *t_net_lock;
+static TNetHandle *t_net_handles;
+static int64_t t_net_next;
+static int t_net_ready;
 
 static void t_net_fail(const char *what) {
     wang_fail(what, t_sys_len(what));
 }
 
+static void t_net_handle_error(int64_t id, const char *suffix) {
+    TStrBuf message = {0};
+    if (suffix) t_buf_puts(&message, "handle ", 7);
+    else t_buf_puts(&message, "unknown network handle ", 23);
+    t_j_write_num(&message, id);
+    if (suffix) t_buf_puts(&message, suffix, t_sys_len(suffix));
+    wang_fail(message.d, message.len);
+    t_free(message.d);
+}
+
 static int t_net_init(void) {
+    AcquireSRWLockExclusive(&t_net_lock);
     if (!t_net_ready) {
         unsigned char data[512];
-        for (int i = 0; i < 512; ++i) {
-            data[i] = 0;
-        }
-        if (WSAStartup((unsigned short)0x0202, data) != 0) {
-            return -1;
-        }
-        t_net_ready = 1;
+        t_net_ready = WSAStartup((unsigned short)0x0202, data) == 0;
     }
-    return 0;
+    int ready = t_net_ready;
+    ReleaseSRWLockExclusive(&t_net_lock);
+    return ready ? 0 : -1;
 }
 
-static int64_t t_net_add(unsigned long long s) {
-    for (int64_t i = 0; i < T_NET_MAX_HANDLES; ++i) {
-        if (t_net_handles[i] == 0) {
-            t_net_handles[i] = s;
-            return i + 1;
-        }
-    }
-    closesocket(s);
-    return -1;
+static int64_t t_net_add(t_u64 socket, enum TNetKind kind) {
+    TNetHandle *entry = (TNetHandle *)t_alloc(sizeof(*entry));
+    if (!entry) { closesocket(socket); return -1; }
+    AcquireSRWLockExclusive(&t_net_lock);
+    int64_t id = ++t_net_next;
+    entry->id = id;
+    entry->socket = socket;
+    entry->kind = kind;
+    entry->next = t_net_handles;
+    t_net_handles = entry;
+    ReleaseSRWLockExclusive(&t_net_lock);
+    return id;
 }
 
-static unsigned long long t_net_get(int64_t id) {
-    if (id <= 0 || id > T_NET_MAX_HANDLES) {
+static t_u64 t_net_lookup(int64_t id, enum TNetKind expected, enum TNetKind *actual) {
+    AcquireSRWLockExclusive(&t_net_lock);
+    TNetHandle *entry = t_net_handles;
+    while (entry && entry->id != id) entry = entry->next;
+    t_u64 socket = entry ? entry->socket : 0;
+    enum TNetKind kind = entry ? entry->kind : TN_ANY;
+    ReleaseSRWLockExclusive(&t_net_lock);
+    if (actual) *actual = kind;
+    if (!kind) t_net_handle_error(id, 0);
+    else if (expected && kind != expected) {
+        t_net_handle_error(id, expected == TN_STREAM ? " is not a TCP stream" :
+            expected == TN_LISTENER ? " is not a TCP listener" : " is not a UDP socket");
         return 0;
     }
-    return t_net_handles[id - 1];
+    return socket;
 }
 
 static void t_net_drop(int64_t id) {
-    if (id >= 1 && id <= T_NET_MAX_HANDLES) {
-        t_net_handles[id - 1] = 0;
-    }
+    AcquireSRWLockExclusive(&t_net_lock);
+    TNetHandle **link = &t_net_handles;
+    while (*link && (*link)->id != id) link = &(*link)->next;
+    TNetHandle *entry = *link;
+    if (entry) *link = entry->next;
+    ReleaseSRWLockExclusive(&t_net_lock);
+    if (!entry) { t_net_handle_error(id, 0); return; }
+    closesocket(entry->socket);
+    t_free(entry);
 }
 
 /* Splits the interpreter's `host:port` form. IPv6 literals are not part of the
@@ -3998,65 +4241,42 @@ static slot_t t_net_addr_str(unsigned long long s, int peer) {
     return (slot_t)t_sys_str(out, (int64_t)n);
 }
 
-static int t_net_hex_digit(char ch) {
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
-    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-    return -1;
+static int t_net_space(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
-static char *t_net_hex_decode(const char *src, int64_t *out_len) {
-    int64_t n = t_sys_len(src);
-    char *out = (char *)t_alloc((t_u64)(n / 2 + 1));
-    if (out == 0) {
-        return 0;
-    }
-    int64_t k = 0;
-    int half = -1;
-    for (int64_t i = 0; i < n; ++i) {
-        char ch = src[i];
-        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
-            continue;
-        }
-        int d = t_net_hex_digit(ch);
-        if (d < 0) {
-            return 0;
-        }
-        if (half < 0) {
-            half = d;
-        } else {
-            out[k++] = (char)(half * 16 + d);
-            half = -1;
-        }
-    }
-    if (half >= 0) {
-        return 0;
-    }
-    *out_len = k;
-    return out;
-}
-
-static slot_t t_net_hex_encode(const char *src, int64_t n) {
-    static const char digits[17] = "0123456789abcdef";
-    char *out = (char *)t_alloc((t_u64)(n * 2 + 1));
-    if (out == 0) {
-        t_net_fail("net: out of memory");
-        return 0;
-    }
-    for (int64_t i = 0; i < n; ++i) {
-        unsigned char ch = (unsigned char)src[i];
-        out[i * 2] = digits[ch >> 4];
-        out[i * 2 + 1] = digits[ch & 15];
-    }
-    return (slot_t)t_sys_str(out, n * 2);
+static char *t_net_hex_decode(const char *src, int64_t *len) {
+    int64_t n = *len;
+    while (n && t_net_space(*src)) { ++src; --n; }
+    while (n && t_net_space(src[n - 1])) --n;
+    unsigned char *out = (unsigned char *)t_alloc((t_u64)(n / 2 + 1));
+    if (!out) return 0;
+    if (t_sys_hex_dec(src, n, out)) { t_free(out); return 0; }
+    *len = n / 2;
+    return (char *)out;
 }
 
 #endif /* _WIN32 sockets */
 
+#if defined(_WIN32)
+slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c);
+#endif
+#include "server_runtime.inc"
+#include "ownership_runtime.inc"
+
+static slot_t t_exec_result(int64_t code, slot_t out, slot_t err) {
+    int64_t m = wang_map_new();
+    wang_json_set(m, t_sys_str("code", 4), t_json_int(code));
+    wang_json_set(m, t_sys_str("stdout", 6), out);
+    wang_json_set(m, t_sys_str("stderr", 6), err);
+    return (slot_t)m;
+}
+
+#if defined(_WIN32)
 static t_sys_wstr *t_sys_arg_str(slot_t a) { return (t_sys_wstr *)(intptr_t)a; }
 
 /* std.sync bridge: wrap plain sync_runtime.c results in sys envelopes. */
-static slot_t t_sys_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
+slot_t wang_win_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
     int64_t ai = (int64_t)a;
     int64_t bi = (int64_t)b;
     int64_t ci = (int64_t)c;
@@ -4073,9 +4293,12 @@ static slot_t t_sys_sync(int64_t op, slot_t a, slot_t b, slot_t c) {
         case 109: return t_sys_ok(t_json_bool(syncrt_sem_acquire(ai, bi)));
         case 110: syncrt_sem_release(ai, bi); return t_sys_ok(0);
         case 111: return t_sys_ok(t_json_int(syncrt_cond_new()));
-        case 112: return t_sys_ok(t_json_bool(syncrt_cond_wait(ai, bi, ci)));
-        case 113: syncrt_cond_signal(ai); return t_sys_ok(0);
-        case 114: syncrt_cond_broadcast(ai); return t_sys_ok(0);
+        case 112: case 113: case 114: {
+            int result = op == 112 ? syncrt_cond_wait(ai, bi, ci)
+                       : op == 113 ? syncrt_cond_signal(ai) : syncrt_cond_broadcast(ai);
+            if (result < 0) return t_sys_err("InvalidState", "invalid condition or mutex", "");
+            return t_sys_ok(op == 112 ? t_json_bool(result) : 0);
+        }
         case 115: return t_sys_ok(t_json_int(syncrt_once_new()));
         case 116: return t_sys_ok(t_json_bool(syncrt_once_enter(ai)));
         case 117: return t_sys_ok(t_json_bool(syncrt_once_done(ai)));
@@ -4183,7 +4406,6 @@ extern int CreateProcessW(const TWide *app, TWide *cmd, void *psec, void *tsec, 
                           TStartupInfoExW *si, TProcessInfo *pi);
 extern int PeekNamedPipe(void *h, void *buf, unsigned long n, unsigned long *read,
                          unsigned long *avail, unsigned long *left);
-extern unsigned long WaitForSingleObject(void *h, unsigned long ms);
 extern int GetExitCodeProcess(void *h, unsigned long *code);
 
 #define T_EXEC_MAX (16 * 1024 * 1024)
@@ -4261,14 +4483,6 @@ static slot_t t_exec_text(TExecBuf *b) {
     int ok = n && s && WideCharToMultiByte(65001, 0, wide, chars, s->data, n, 0, 0) == n;
     t_free(wide);
     return ok ? (slot_t)(intptr_t)s : 0;
-}
-
-static slot_t t_exec_result(int64_t code, slot_t out, slot_t err) {
-    int64_t m = wang_map_new();
-    wang_json_set(m, t_sys_str("code", 4), t_json_int(code));
-    wang_json_set(m, t_sys_str("stdout", 6), out);
-    wang_json_set(m, t_sys_str("stderr", 6), err);
-    return (slot_t)m;
 }
 
 /* Read at most one block per turn to avoid starving the other pipe. Continue
@@ -4382,8 +4596,14 @@ cleanup:
 }
 #endif
 
-slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
-    (void)c;
+/* Each exported operation domain is its own link root. Do not route
+ * through an umbrella dispatcher: that retains every branch and DLL. */
+slot_t wang_win_exec(int64_t op, slot_t a, slot_t b, slot_t c) {
+    (void)op;
+    return t_sys_exec(a, b, c);
+}
+
+slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     char path[T_SYS_PATH];
     slot_t err = 0;
     t_sys_wstr *sa = t_sys_arg_str(a);
@@ -4393,31 +4613,36 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     if (op == T_FS_EXISTS) {
         return t_fs_exists(sa);
     }
-    if (op == T_SYS_EXEC) {
-        return t_sys_exec(a, b, c);
+    if (op == T_SYS_OS_SET_CWD) {
+        const char *raw = sa != 0 ? sa->data : "";
+        if (t_sys_resolve(raw, path, &err) != 0) return err;
+        if (!SetCurrentDirectoryA(path)) return t_sys_io_err(raw);
+        return t_sys_ok(0);
     }
     else if (op == T_SYS_FS_NORMALIZE) {
-        {
-            char out[T_SYS_PATH];
-            if (t_sys_norm(sa != 0 ? sa->data : "", out, T_SYS_PATH) != 0) {
-                return t_sys_err("InvalidPath", "cannot normalize path", sa != 0 ? sa->data : "");
-            }
-            return t_sys_ok(t_sys_str(out, t_sys_len(out)));
-        }
+        if (t_sys_resolve(sa != 0 ? sa->data : "", path, &err) != 0) return err;
+        return t_sys_ok(t_sys_str(path, t_sys_len(path)));
     }
     else if (op == T_SYS_FS_JOIN) {
-        {
-            char out[T_SYS_PATH];
-            const char *x = sa != 0 ? sa->data : "";
-            const char *y = sb != 0 ? sb->data : "";
-            t_sys_copy(out, T_SYS_PATH, x);
-            int64_t n = t_sys_len(out);
-            if (n > 0 && !t_sys_is_sep(out[n - 1]) && y[0] != 0) {
-                out[n++] = '\\';
-            }
-            t_sys_copy(out + n, T_SYS_PATH - n, y);
-            return t_sys_ok(t_sys_str(out, t_sys_len(out)));
+        /* Like the interpreter: lexical join, not an access to the filesystem.
+         * An absolute component replaces the preceding path. */
+        const char *parts[3] = { t_sys_root_ptr(), sa ? sa->data : "", sb ? sb->data : "" };
+        char joined[T_SYS_PATH];
+        int64_t n = 0;
+        for (int k = 0; k < 3; ++k) {
+            const char *part = parts[k];
+            if (!part[0]) continue;
+            if (t_sys_abs(part)) n = 0;
+            int sep = n && !t_sys_is_sep(joined[n - 1]);
+            int64_t len = t_sys_len(part);
+            if (n + sep + len >= T_SYS_PATH) return t_sys_err("InvalidPath", "path too long", "");
+            if (sep) joined[n++] = '\\';
+            t_sys_copy(joined + n, T_SYS_PATH - n, part);
+            n += len;
         }
+        if (!n || t_sys_norm(joined, path, T_SYS_PATH) != 0)
+            return t_sys_err("InvalidPath", "cannot normalize joined path", "");
+        return t_sys_ok(t_sys_str(path, t_sys_len(path)));
     }
     else if (op == T_SYS_FS_IS_ABS) {
             return t_sys_ok(t_json_bool(t_sys_abs(sa != 0 ? sa->data : "")));
@@ -4562,9 +4787,8 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
         {
             int64_t id = (int64_t)a;
             int64_t max = (int64_t)b;
-            if (max <= 0) {
-                max = 65536;
-            }
+            if (max < 1) max = 1;
+            if (max > (1 << 20)) max = 1 << 20;
             void *h = t_sys_handle_get(id);
             if (h == 0) {
                 return t_sys_err("InvalidPath", "handle is closed", "");
@@ -4637,7 +4861,10 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            int resolved = op == T_SYS_FS_STAT && !b
+                ? t_sys_resolve_entry(raw, path, &err, 0)
+                : t_sys_resolve(raw, path, &err);
+            if (resolved != 0) {
                 if (op == T_SYS_FS_EXISTS) {
                     return t_sys_ok(t_json_bool(0));
                 }
@@ -4673,7 +4900,9 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             if (cap_err != 0) {
                 return cap_err;
             }
-            if (t_sys_resolve(raw, path, &err) != 0) {
+            int resolved = is_delete ? t_sys_resolve_entry(raw, path, &err, 1)
+                                     : t_sys_resolve(raw, path, &err);
+            if (resolved != 0) {
                 return err;
             }
             if (op == T_SYS_FS_MKDIR || op == T_SYS_FS_MKDIR_ALL) {
@@ -4712,7 +4941,7 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             int dir = (attrs & T_FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (is_delete) {
                 if (op == T_SYS_FS_REMOVE_ALL) {
-                    if (dir) {
+                    if (dir && !(attrs & T_FILE_ATTRIBUTE_REPARSE)) {
                         t_sys_list list;
                         list.items = 0;
                         list.len = 0;
@@ -4958,33 +5187,78 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             return t_sys_ok(arr);
         }
     }
-    else if (op == T_SYS_OS_ENV) {
-        {
-            const char *name = sa != 0 ? sa->data : "";
-            static char buf[T_SYS_PATH];
-            unsigned long n = GetEnvironmentVariableA(name, buf, T_SYS_PATH);
-            if (n == 0 || n >= T_SYS_PATH) {
-                return t_sys_ok(t_sys_str("", 0));
-            }
-            buf[n] = 0;
-            return t_sys_ok(t_sys_str(buf, (int64_t)n));
-        }
+    return t_sys_err("IoError", "unknown filesystem operation", "");
+}
+
+slot_t wang_win_read_buffer(int64_t op, slot_t a, slot_t b, slot_t c) {
+    (void)op; (void)b; (void)c;
+    /* Same sandbox, capability and length-preserving read as the file API. */
+    slot_t envelope = wang_win_fs(T_SYS_FS_READ_TEXT, a, 0, 0);
+    if (!wang_json_as_bool(wang_json_get(envelope, (intptr_t)t_wstr_new("ok", 2)))) {
+        const char *msg = "fs: read_byte_buf failed";
+        wang_fail(msg, t_sys_len(msg));
+        return 0;
+    }
+    return wang_json_get(envelope, (intptr_t)t_wstr_new("value", 5));
+}
+
+extern unsigned long GetEnvironmentVariableW(const TWide *name, TWide *value, unsigned long cap);
+extern TWide *GetEnvironmentStringsW(void);
+extern int FreeEnvironmentStringsW(TWide *block);
+
+static slot_t t_env_utf8(const TWide *src, int chars) {
+    if (!chars) return t_sys_str("", 0);
+    int bytes = WideCharToMultiByte(65001, 0, src, chars, 0, 0, 0, 0);
+    if (!bytes) return 0;
+    TWangStr *s = t_wstr_new(0, bytes);
+    if (!s || WideCharToMultiByte(65001, 0, src, chars, s->data, bytes, 0, 0) != bytes) return 0;
+    return (slot_t)(intptr_t)s;
+}
+
+/* Zero means absent; an explicitly empty variable is a real string. */
+static slot_t t_win_env(const char *name, int64_t len) {
+    TWide *key = t_sys_wide(name, len);
+    if (!key) return 0;
+    unsigned long cap = GetEnvironmentVariableW(key, 0, 0);
+    TWide *buf = cap ? (TWide *)t_alloc((t_u64)cap * sizeof(TWide)) : 0;
+    unsigned long n = buf ? GetEnvironmentVariableW(key, buf, cap) : 0;
+    slot_t value = buf && n < cap ? t_env_utf8(buf, (int)n) : 0;
+    if (buf) t_free(buf);
+    t_free(key);
+    return value;
+}
+
+slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
+    (void)c;
+    t_sys_wstr *sa = t_sys_arg_str(a);
+    t_sys_wstr *sb = t_sys_arg_str(b);
+    if (op == T_SYS_OS_ENV) {
+        slot_t value = sa ? t_win_env(sa->data, (int64_t)sa->len) : 0;
+        return t_sys_ok(value ? value : t_sys_str("", 0));
     }
     else if (op == T_SYS_OS_ENV_ALL) {
-        {
-            slot_t arr = (slot_t)(intptr_t)wang_list_new();
-            char *block = GetEnvironmentStringsA();
-            if (block != 0) {
-                const char *p = block;
-                while (p[0] != 0) {
-                    int64_t n = t_sys_len(p);
-                    wang_list_push(arr, (slot_t)(intptr_t)t_wstr_new(p, n));
-                    p += n + 1;
+        TWide *block = GetEnvironmentStringsW();
+        if (!block) return t_sys_err("IoError", "cannot enumerate environment", "");
+        slot_t list = wang_list_new();
+        for (const TWide *p = block; *p; ) {
+            const TWide *eq = p;
+            while (*eq && *eq != '=') ++eq;
+            const TWide *end = eq;
+            while (*end) ++end;
+            /* Skip drive-current-directory entries such as =C:=... */
+            if (*eq && eq != p) {
+                slot_t key = t_env_utf8(p, (int)(eq - p));
+                slot_t value = t_env_utf8(eq + 1, (int)(end - eq - 1));
+                if (!key || !value) {
+                    FreeEnvironmentStringsW(block);
+                    return t_sys_err("IoError", "cannot decode environment", "");
                 }
-                FreeEnvironmentStringsA(block);
+                t_env_push_pair(list, key, value);
             }
-            return t_sys_ok(arr);
+            p = end + 1;
         }
+        FreeEnvironmentStringsW(block);
+        return t_sys_ok(list);
     }
     else if (op == T_SYS_OS_ARGS) {
             return t_sys_ok((slot_t)wang_os_args());
@@ -4993,18 +5267,6 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
         {
             slot_t env = (slot_t)wang_os_cwd();
             return env;
-        }
-    }
-    else if (op == T_SYS_OS_SET_CWD) {
-        {
-            const char *raw = sa != 0 ? sa->data : "";
-            if (t_sys_resolve(raw, path, &err) != 0) {
-                return err;
-            }
-            if (!SetCurrentDirectoryA(path)) {
-                return t_sys_io_err(raw);
-            }
-            return t_sys_ok(0);
         }
     }
     else if (op == T_SYS_OS_NOW_MS) {
@@ -5017,16 +5279,10 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             return t_sys_ok(t_sys_str("windows", 7));
     }
     else if (op == T_SYS_OS_LOCALE) {
-        {
-            char buf[64];
-            unsigned long n = GetEnvironmentVariableA("LANG", buf, 64);
-            if (n == 0 || n >= 64) {
-                t_sys_copy(buf, 64, "en-US");
-                n = 5;
-            }
-            buf[n] = 0;
-            return t_sys_ok(t_sys_str(buf, (int64_t)n));
-        }
+        slot_t locale = t_win_env("LC_ALL", 6);
+        if (!locale) locale = t_win_env("LC_MESSAGES", 11);
+        if (!locale) locale = t_win_env("LANG", 4);
+        return t_sys_ok(locale ? locale : t_sys_str("C", 1));
     }
     else if (op == T_SYS_OS_STDIO_WRITE) {
         {
@@ -5047,8 +5303,14 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             ExitProcess((unsigned int)a);
             return 0;
     }
-#if defined(_WIN32)
-    else if (op == T_SYS_NET_CONNECT || op == T_SYS_NET_LISTEN || op == T_SYS_NET_UDP_BIND) {
+    return t_sys_err("IoError", "unknown OS operation", "");
+}
+
+slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
+    t_sys_wstr *sa = t_sys_arg_str(a);
+    t_sys_wstr *sb = t_sys_arg_str(b);
+    t_sys_wstr *sc = t_sys_arg_str(c);
+    if (op == T_SYS_NET_CONNECT || op == T_SYS_NET_LISTEN || op == T_SYS_NET_UDP_BIND) {
         {
             const char *spec = sa != 0 ? sa->data : "";
             char addr[16];
@@ -5083,7 +5345,8 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
                 t_net_fail("net: listen failed");
                 return 0;
             }
-            int64_t id = t_net_add(s);
+            int64_t id = t_net_add(s, op == T_SYS_NET_LISTEN ? TN_LISTENER :
+                op == T_SYS_NET_CONNECT ? TN_STREAM : TN_UDP);
             if (id < 0) {
                 t_net_fail("net: too many open sockets");
                 return 0;
@@ -5093,11 +5356,8 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_ACCEPT) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: accept on a closed handle");
-                return 0;
-            }
+            t_u64 s = t_net_lookup(a, TN_LISTENER, 0);
+            if (!s) return 0;
             char addr[16];
             for (int i = 0; i < 16; ++i) {
                 addr[i] = 0;
@@ -5108,7 +5368,7 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
                 t_net_fail("net: accept failed");
                 return 0;
             }
-            int64_t id = t_net_add(c);
+            int64_t id = t_net_add(c, TN_STREAM);
             if (id < 0) {
                 t_net_fail("net: too many open sockets");
                 return 0;
@@ -5118,11 +5378,8 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_SEND || op == T_SYS_NET_SEND_HEX) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: send on a closed handle");
-                return 0;
-            }
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            if (!s) return 0;
             const char *data = sb != 0 ? sb->data : "";
             int64_t n = sb != 0 ? (int64_t)sb->len : 0;
             if (op == T_SYS_NET_SEND_HEX) {
@@ -5137,8 +5394,10 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             while (sent < n) {
                 int put = send(s, data + sent, (int)(n - sent), 0);
                 if (put <= 0) {
+                    if (op == T_SYS_NET_SEND_HEX) t_free((void *)data);
                     t_net_fail("net: send failed");
-                    return (slot_t)sent;
+                    if (op == T_SYS_NET_SEND_HEX) t_free((void *)data);
+            return (slot_t)sent;
                 }
                 sent += put;
             }
@@ -5147,15 +5406,11 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_RECV || op == T_SYS_NET_RECV_HEX) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: recv on a closed handle");
-                return 0;
-            }
-            int64_t max = (int64_t)b;
-            if (max <= 0) {
-                max = 65536;
-            }
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            if (!s) return 0;
+            int64_t max = (int)b;
+            if (max < 1) max = 1;
+            if (max > 16777216) max = 16777216;
             char *buf = (char *)t_alloc((t_u64)max + 1);
             if (buf == 0) {
                 t_net_fail("net: out of memory");
@@ -5163,59 +5418,51 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             }
             int got = recv(s, buf, (int)max, 0);
             if (got < 0) {
+                t_free(buf);
                 t_net_fail("net: recv failed");
                 return 0;
             }
-            if (op == T_SYS_NET_RECV_HEX) {
-                return t_net_hex_encode(buf, (int64_t)got);
-            }
-            return (slot_t)t_sys_str(buf, (int64_t)got);
+            TStrBuf data = {buf, got, max};
+            slot_t result = op == T_SYS_NET_RECV_HEX ?
+                t_sys_hex_enc((const unsigned char *)buf, got) : t_utf8_lossy(data);
+            t_free(buf);
+            return result;
         }
     }
     else if (op == T_SYS_NET_CLOSE) {
         {
-            int64_t id = (int64_t)a;
-            unsigned long long s = t_net_get(id);
-            if (s != 0) {
-                closesocket(s);
-                t_net_drop(id);
-            }
+            t_net_drop(a);
             return 0;
         }
     }
     else if (op == T_SYS_NET_SET_TIMEOUT) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: set_timeout on a closed handle");
+            enum TNetKind kind;
+            t_u64 s = t_net_lookup(a, TN_ANY, &kind);
+            if (!s) return 0;
+            if (kind == TN_LISTENER) {
+                t_net_handle_error(a, " does not support timeouts");
                 return 0;
             }
-            unsigned int ms = (unsigned int)b;
-            if (ms == 0) {
-                ms = 1;
-            }
-            setsockopt(s, T_SOL_SOCKET, T_SO_RCVTIMEO, (const char *)&ms, 4);
-            setsockopt(s, T_SOL_SOCKET, T_SO_SNDTIMEO, (const char *)&ms, 4);
+            unsigned int ms = (int)b > 0 ? (unsigned int)b : 0;
+            if (setsockopt(s, T_SOL_SOCKET, T_SO_RCVTIMEO, (const char *)&ms, 4))
+                t_net_fail("net: set_timeout failed");
             return 0;
         }
     }
     else if (op == T_SYS_NET_LOCAL_ADDR || op == T_SYS_NET_PEER_ADDR) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: address lookup on a closed handle");
-                return 0;
-            }
+            enum TNetKind kind;
+            t_u64 s = t_net_lookup(a, TN_ANY, &kind);
+            if (!s) return 0;
+            if (kind == TN_LISTENER && op == T_SYS_NET_PEER_ADDR) return t_sys_str("", 0);
             return t_net_addr_str(s, op == T_SYS_NET_PEER_ADDR);
         }
     }
     else if (op == T_SYS_NET_UDP_SEND) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: udp_send on a closed handle");
-                return 0;
-            }
+            t_u64 s = t_net_lookup(a, TN_UDP, 0);
+            if (!s) return 0;
             const char *spec = sb != 0 ? sb->data : "";
             const char *data = sc != 0 ? sc->data : "";
             int64_t n = sc != 0 ? (int64_t)sc->len : 0;
@@ -5235,15 +5482,11 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_UDP_RECV) {
         {
-            unsigned long long s = t_net_get((int64_t)a);
-            if (s == 0) {
-                t_net_fail("net: udp_recv on a closed handle");
-                return 0;
-            }
-            int64_t max = (int64_t)b;
-            if (max <= 0) {
-                max = 65536;
-            }
+            t_u64 s = t_net_lookup(a, TN_UDP, 0);
+            if (!s) return 0;
+            int64_t max = (int)b;
+            if (max < 1) max = 1;
+            if (max > 65535) max = 65535;
             char *buf = (char *)t_alloc((t_u64)max + 1);
             if (buf == 0) {
                 t_net_fail("net: out of memory");
@@ -5255,23 +5498,58 @@ slot_t wang_sys_dispatch(int64_t op, slot_t a, slot_t b, slot_t c) {
             }
             int from_len = 16;
             int got = recvfrom(s, buf, (int)max, 0, from, &from_len);
+            if (got < 0 && WSAGetLastError() == T_WSAEMSGSIZE) got = (int)max;
             if (got < 0) {
+                t_free(buf);
                 t_net_fail("net: udp_recv failed");
                 return 0;
             }
-            return (slot_t)t_sys_str(buf, (int64_t)got);
+            TStrBuf data = {buf, got, max};
+            slot_t result = t_utf8_lossy(data);
+            t_free(buf);
+            return result;
         }
     }
-#else
-    else if (op >= T_SYS_NET_CONNECT && op <= T_SYS_NET_UDP_RECV) {
-        const char *netmsg = "net: sockets are not wired for this target yet";
-        wang_fail(netmsg, t_sys_len(netmsg));
-        return 0;
-    }
+    t_net_fail("net: unknown socket operation");
+    return 0;
+}
+
 #endif
-    else if (op >= 100 && op <= 133) {
-        return t_sys_sync(op, a, b, c);
+#include "bytes_runtime.inc"
+
+/* As in String::from_utf8_lossy, replace an ill-formed prefix once, not
+ * once per continuation byte. A valid prefix ending at EOF is also lossy. */
+static slot_t t_utf8_lossy(TStrBuf data) {
+    const unsigned char *s = (const unsigned char *)data.d;
+    if (bytes_valid_utf8(s, data.len)) return t_sys_str(data.d, data.len);
+    TStrBuf out = {0};
+    for (int64_t i = 0; i < data.len;) {
+        unsigned char lead = s[i];
+        if (lead < 0x80) { t_buf_putc(&out, data.d[i++]); continue; }
+        int n = lead < 0xc2 || lead > 0xf4 ? 0 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        int used = 1;
+        while (used < n && i + used < data.len) {
+            unsigned char c = s[i + used];
+            if ((c & 0xc0) != 0x80) break;
+            if (used == 1 && ((lead == 0xe0 && c < 0xa0) || (lead == 0xed && c >= 0xa0) ||
+                              (lead == 0xf0 && c < 0x90) || (lead == 0xf4 && c >= 0x90))) break;
+            ++used;
+        }
+        if (used == n) t_buf_puts(&out, data.d + i, n);
+        else t_buf_puts(&out, "\xef\xbf\xbd", 3);
+        i += used;
     }
-    else {
-            return t_sys_err("IoError", "unknown sys operation", "");
-    }}
+    slot_t text = t_sys_str(out.d, out.len);
+    t_free(out.d);
+    return text;
+}
+#if !defined(_WIN32)
+#include "posix_sync.inc"
+#include "posix_os.inc"
+#include "posix_fs.inc"
+#include "posix_net.inc"
+#include "posix_server.inc"
+#if defined(__linux__) || defined(__APPLE__)
+#include "posix_exec.inc"
+#endif
+#endif

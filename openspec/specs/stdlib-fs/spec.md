@@ -27,9 +27,14 @@
 - 已存在路径 MUST 再做 realpath（canonicalize）二次校验；symlink 指向根外 MUST 返回 `SandboxViolation`。
 - 不存在的写入目标校验已存在的祖先链；祖先被 symlink 引向根外 MUST 返回 `SandboxViolation`。
 - 绝对路径（盘符、UNC、`/`）与相对路径一视同仁：落在根外即拒绝。
-- 大小写：Windows 比较大小写不敏感，Linux / macOS 敏感；测试必须按平台显式断言。
+- 大小写：默认 Windows 测试目录不区分大小写，Linux 区分。macOS 卷允许两种模式；`exists` 判断的别名关系 MUST 与实际写入、读取一致。
 
 #### Scenario: R1-sandbox 场景
+
+- **WHEN** Windows 进程从 8.3 短路径启动且未另设沙箱
+- **THEN** 解释器的 os.cwd() 和 fs.root() 使用相同的规范形式，拼接子目录后可供 os.set_cwd 使用。
+
+- **Given** Windows 沙箱根经盘符短名或扩展路径指定，**When** 读取相对路径，**Then** 以规范根为基准解析，父级和链接检查仍然适用。
 
 - **Given** 沙箱根为仓库目录，**When** `fs.read_text("../secret")`，**Then** 信封 `kind == "SandboxViolation"`，文件未被读取。
 - **Given** 绝对路径指向根外（Windows `C:/Windows`，POSIX `/etc`），**When** 读取，**Then** `kind == "SandboxViolation"`。
@@ -39,14 +44,18 @@
 
 默认授予 `read` + `write` + `traverse`；`delete` 默认撤销。令牌分四类：`read`、`write`、`delete`、`traverse`；`all` 一次授予全部。
 
-- `read` 守卫读文本 / 读字节 / reader 打开 / `stat`。
+- `read` 守卫读文本 / 读字节 / reader 打开 / `stat` / `exists`。
 - `write` 守卫写文本 / 写字节 / 追加 / 原子写 / writer 打开 / 建目录 / 复制目标 / 重命名 / 建 symlink。
 - `delete` 守卫 `remove` / `remove_all`。
+- 授权删除也 MUST 在遍历前拒绝删除沙箱根。
 - `traverse` 守卫 `walk`。
 - 未授权操作 MUST 返回 `PermissionDenied`，且不改动文件。
 - `fs.grant(cap)` / `fs.revoke(cap)` 接受上述令牌名；未知令牌名返回 `InvalidPath`。
 
 #### Scenario: R2-cap 场景
+
+- **WHEN** 已授权删除，调用 remove 或 remove_all 删除 . 或 child/..
+- **THEN** 返回 SandboxViolation，根内文件不变。
 
 - **Given** 默认能力，**When** 删除文件，**Then** `kind == "PermissionDenied"`，文件仍存在。
 - **Given** `fs.grant("delete")`，**When** 删除，**Then** 成功。
@@ -75,6 +84,7 @@
 ### Requirement: R4-os — 进程环境与时钟 [implemented]
 
 `os` MUST 提供：`env`、`env_all`、`args`、`cwd`、`set_cwd`、`exit`、`now_ms`、`monotonic_ms`、`locale`、`stdio_write`、`platform`。
+- `env_all` MUST 只返回合法的非空变量名与其原值，排除 Windows 子进程继承的 `=C:` 等盘符伪变量。
 
 - `set_cwd` 目标 MUST 过沙箱 containment 校验。
 - `monotonic_ms` MUST 单调不回退，与墙钟无关。
@@ -111,7 +121,7 @@ Wang 层 panic 风格函数失败时抛出 `[kind] message: path`；需要代码
 
 - **native 解释器**：R1–R5 全量可用。
 - **Wasm**：fs / os 原语返回 `Unsupported`；不直连本机文件系统。
-- **AOT（wang2cpp）**：仅 `Sys.FsReadText` 与 `Sys.OsArgs` 为 smoke 最小实现；其余 `sys.*` 在 C++ 运行时抛 `not implemented`，不得宣传为已支持。
+- **AOT（wang2cpp）**：R11 范围已写待验；其余未实现的 `sys.*` 在 C++ 运行时显式失败。
 - **跨进程文件锁**：[partial] 当前为进程内咨询锁，未接 `flock` / `LockFileEx`。
 - **宿主 VFS**：预留 `HostFs` 注入点；Web / Unity 场景 MUST 走宿主虚拟文件系统，未注入时不得直连真实磁盘。
 - **locale 系统 API**：[partial] 未接 Windows `GetUserDefaultLocaleName` / macOS 原生 locale。
@@ -128,3 +138,87 @@ Wang 层 panic 风格函数失败时抛出 `[kind] message: path`；需要代码
 - 不提供文件监视（watch）、文件锁的跨进程强一致语义、配额 / 磁盘额度。
 - 不解析或校验符号链接目标的业务权限；只做沙箱 containment。
 - 不引入新的语言语法（无 `try` / `Result` 内建类型）；错误判定走信封 JSON。
+
+### Requirement: R12-cpp-files — C++ 沙箱文件、目录与流
+在独立 C++17 产物中，已有 `Sys.Fs*` 的读写、复制、重命名、目录、元信息、临时项、遍历、流和进程内咨询锁 MUST 通过 R1–R5 的能力及错误契约；Wang 仍负责易用封装。路径合成不授予访问权。每次操作检查祖先，不跟随链接；仅 lstat、删除和重命名源可直接处理链接叶子。目录遍历按名排序且不递归进入链接，删除不能以沙箱根为目标。临时项必须在根下独占创建。宿主测试挂钩 `FsSetRoot` 不是独立产物的公共能力。
+
+#### Scenario: 含零字节及元信息
+- **WHEN** 写入带零字节及非 UTF-8 的 hex 或字节缓冲区，再经字节和文本接口读取
+- **THEN** 字节完全保留，文本读取返回 IoError，元信息报告字节长度，非法 hex 不影响旧文件。
+
+#### Scenario: 目录与多路径操作
+- **WHEN** 复制时撤销目标写权限，或尝试越界重命名、穿越链接、删除链接目录树
+- **THEN** 拒绝未授权及越界操作并保留原内容；有删除授权时仅删除链接本身，外部目标和内容保持不变。
+
+#### Scenario: 流与句柄
+- **WHEN** 分块读写、追加、定位、关闭或将读句柄用于写
+- **THEN** 每次读取限制为 1 至 1048576 字节，读到零字节才标记 EOF；类型不匹配或已关闭句柄读写返回 InvalidPath，重复关闭安全。
+
+### Requirement: R7-path-chunk-parity — 原生路径与读取一致性
+原生 Sys.FsNormalize MUST 使用与文件访问相同的沙箱根和路径检查；相对路径的 Sys.FsJoin 必须从沙箱根开始并规范化点段。Sys.FsReadChunk 的 max 参数 MUST 按解释器限制在 1 至 1048576 字节。
+
+#### Scenario: 读零请求与路径组合
+- **WHEN** 连接两个相对路径，或传入 0 字节的读取上限
+- **THEN** 连接结果为规范化绝对路径，读取上限按 1 字节处理，文件尾仍返回空串。
+
+### Requirement: R8-posix — hosted 文件和进程边界
+Linux hosted native MUST 按沙箱根解析路径及文件祖先，拒绝越界读写、空路径和符号链接重定向。流、文件操作与环境接口遵循既有信封。命令行参数由宿主 main 传入，不包含 argv[0]。
+
+#### Scenario: 参数与数据
+- **WHEN** 在 Kiri 的 Linux 进程中传入含空格、空串和 Unicode 的参数，读写含零字节文件
+- **THEN** 参数列表按原始顺序保留，二进制文件按长度往返，非法路径有明确失败结果。
+
+### Requirement: R9-spawn — POSIX 原生子进程
+Linux musl 与 macOS native 的 os.exec MUST 沿用解释器的直接 argv 语义，不拼接 shell；继承或指定子进程工作目录，标准输入接空设备，并发排空标准输出与错误。该接口运行受信任的程序，不承诺子进程处于文件 API 的沙箱中。
+
+#### Scenario: Direct argument on Darwin
+- **WHEN** os.exec runs /bin/echo with a single argument containing spaces and a dollar sign
+- **THEN** the argument is returned literally and the exit code is zero.
+
+#### Scenario: 非零退出与启动失败
+- **WHEN** 启动子进程传入空参数、空格与非 ASCII 字符，或指定一个不存在的命令
+- **THEN** 参数与两路输出保持独立，非零退出码原样返回；启动失败返回 code=-1 及非空 stderr。
+
+### Requirement: R10-ancestors — 命名路径一致性
+解释器与 Linux native MUST 拒绝沙箱内路径经任何符号链接祖先重定向，包括指向根内目录的链接及写入尚不存在的叶子。直接读写拒绝符号链接叶子；lstat 与删除允许处理链接本身。临时文件前缀不能包含路径分隔符。
+
+#### Scenario: 目录别名和临时文件
+- **WHEN** 通过指向当前目录的符号链接访问文件或传入多段临时前缀
+- **THEN** 分别返回 SandboxViolation 和 InvalidPath，不新增目标。
+
+#### Scenario: VM 与 wang2cpp 删除链接叶子
+- **WHEN** 已授予 delete，调用 `remove` 或 `remove_all` 删除指向非空目录的符号链接叶子
+- **THEN** 两端 MUST 只解除链接，Windows 依据链接本身的目录属性选择非递归目录删除；通过链接访问子路径或直接删除沙箱根仍返回 SandboxViolation。
+
+### Requirement: C++ process argument envelope
+wang2cpp 的 `Sys.OsArgs()` 成功信封 MUST 返回与 `Os.Args()` 相同的真实实参数组，不含可执行文件名，不将空参删除或把含空格的参数拆分。
+
+#### Scenario: 从命令行传入测试端口
+- **WHEN** 使用 `os.args()` 读取调用者传入的端口、带空格文本和空字符串
+- **THEN** 依次取得三个原始参数，不能以固定空数组代替。
+
+### Requirement: R11-cpp-app — C++ 命令行程序的文件和进程原语
+wang2cpp 的独立程序 MUST 通过已有 Sys 原语提供参数、平台、环境变量与 locale、工作目录读取、墙钟与单调时钟、标准输出与错误、进程退出、UTF-8 文件读取、存在性查询、同目录原子替换和能力查询及授撤。读取、存在性查询 MUST 要求 read，原子写 MUST 要求 write；只有具备读权限时才可将无法解析或缺失的路径报告为不存在。读写拒绝越界、符号链接祖先与链接叶子。原子写创建缺失父目录，独占创建暂存文件，写入并同步后才替换，失败清理自己的暂存文件。未引用 Sys.Fs 的程序 MUST 不注入此文件桥接实现。没有 Sys.Os 调用时不得注入专属进程桥接实现。不得将宿主文件原语扩充为报表或参数解析库。
+
+#### Scenario: 不同后端消费同一订单
+- **WHEN** 用包含空格的文件名读写订单，重复指定一次性参数，或再次指定已经存在的输出
+- **THEN** 成功报表内容与 VM 一致，参数和文件错误分别退出 2 和 1，诊断只进 stderr，旧文件内容不变。
+
+#### Scenario: 沙箱和能力
+- **WHEN** 设置 WANG_SANDBOX，向嵌套目录原子写入并替换文件，撤销 read 或 write，或尝试经符号链接访问
+- **THEN** 正常读回完整 UTF-8，权限不足返回 PermissionDenied，链接读写返回 SandboxViolation，失败不改变目标，错误信封保留输入路径。
+
+#### Scenario: 环境、时钟与平台
+- **WHEN** 子进程读取宿主注入的 Unicode 环境值、不存在的变量、LC_ALL、工作目录与两次单调时钟
+- **THEN** 依次得到真实值、空串、优先级最高的 locale、实际进程目录和非递减计时；环境枚举为键值对数组。
+
+### Requirement: R13-cpp-os-cwd — C++ 工作目录与沙箱根分离
+wang2cpp 独立程序的 `Sys.OsSetCwd` MUST 使用和文件访问同一固定沙箱根，校验目标及每个目录祖先，拒绝经过链接或重解析点的路径。成功更改的是进程工作目录，不是沙箱根；不授撤文件能力，不创建目录，不以当前目录作为下一次相对访问的起点。失败 MUST 返回既有错误信封且不改变工作目录。没有文件调用的程序不得注入文件操作桥接；纯工作目录读取不需要路径校验组件。
+
+#### Scenario: 目录切换不重定位沙箱
+- **WHEN** 设置独立的绝对沙箱根并先后切换到其中两个同级目录，再切换到 `.`
+- **THEN** 每次 `os.cwd()` 反映实际工作目录，`.` 指向最初的沙箱根，根内已有的文件依然可按根相对路径读取。
+
+#### Scenario: 拒绝无效目录
+- **WHEN** 请求空路径、缺失路径、普通文件、根外路径、链接叶子或链接祖先
+- **THEN** 失败信封包含分类、消息和路径；缺失目录不被创建，失败前后 `os.cwd()` 不变。

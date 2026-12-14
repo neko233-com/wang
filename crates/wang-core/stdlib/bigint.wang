@@ -1,0 +1,412 @@
+// bigint: signed decimal values at the public boundary; little-endian
+// base 10^9 limbs internally. The empty magnitude is the only zero.
+// (base - 1)^2 + 2*(base - 1) fits in int64, even in schoolbook products.
+class Number {
+    negative: bool;
+    limbs: List<int64>;
+}
+
+pub class Division {
+    quotient: string;
+    remainder: string;
+}
+
+fn zero() -> Number {
+    return new Number { negative: false, limbs: List.New() };
+}
+
+fn trim_high(x: Number) {
+    while (x.limbs.Len() > 0 && x.limbs.Get(x.limbs.Len() - 1) == 0) {
+        x.limbs.Pop();
+    }
+    if (x.limbs.Len() == 0) { x.negative = false; }
+}
+
+fn digit(c: int32) -> int32 {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 65 && c <= 90) { return c - 55; }
+    if (c >= 97 && c <= 122) { return c - 87; }
+    return -1;
+}
+
+fn first_digit(data: bytes) -> int32 {
+    if (data.Len() > 0 && ((data[0] as int32) == 43 || (data[0] as int32) == 45)) { return 1; }
+    return 0;
+}
+
+pub fn is_valid(s: string) -> bool {
+    let data = Bytes.FromString(s);
+    var i = first_digit(data);
+    if (i == data.Len()) { return false; }
+    while (i < data.Len()) {
+        let c = data[i] as int32;
+        if (c < 48 || c > 57) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse(s: string) -> Number {
+    let data = Bytes.FromString(s);
+    let start = first_digit(data);
+    if (start == data.Len()) { Panic("bigint: expected decimal digits"); }
+    let x = zero();
+    x.negative = (data[0] as int32) == 45;
+    var end = data.Len();
+    while (end > start) {
+        var i = end - 9;
+        if (i < start) { i = start; }
+        let left = i;
+        var part: int64 = 0;
+        while (i < end) {
+            let c = data[i] as int64;
+            if (c < 48 || c > 57) { Panic("bigint: expected decimal digits"); }
+            part = part * 10 + (c - 48);
+            i += 1;
+        }
+        x.limbs.Push(part);
+        end = left;
+    }
+    trim_high(x);
+    return x;
+}
+
+fn render(x: Number) -> string {
+    var i = x.limbs.Len();
+    if (i == 0) { return "0"; }
+    let parts: List<string> = List.New();
+    if (x.negative) { parts.Push("-"); }
+    i -= 1;
+    parts.Push(ToString(x.limbs.Get(i)));
+    while (i > 0) {
+        i -= 1;
+        let part = ToString(x.limbs.Get(i));
+        parts.Push("000000000".Substr(0, 9 - part.Len()));
+        parts.Push(part);
+    }
+    return parts.Join("");
+}
+
+pub fn normalize(s: string) -> string {
+    return render(parse(s));
+}
+
+pub fn abs(s: string) -> string {
+    let x = parse(s);
+    x.negative = false;
+    return render(x);
+}
+
+pub fn neg(s: string) -> string {
+    let x = parse(s);
+    if (x.limbs.Len() > 0) { x.negative = !x.negative; }
+    return render(x);
+}
+
+pub fn sign(s: string) -> int32 {
+    let x = parse(s);
+    if (x.negative) { return -1; }
+    if (x.limbs.Len() == 0) { return 0; }
+    return 1;
+}
+
+fn magnitude_order(x: Number, y: Number) -> int32 {
+    if (x.limbs.Len() < y.limbs.Len()) { return -1; }
+    if (x.limbs.Len() > y.limbs.Len()) { return 1; }
+    var i = x.limbs.Len();
+    while (i > 0) {
+        i -= 1;
+        if (x.limbs.Get(i) < y.limbs.Get(i)) { return -1; }
+        if (x.limbs.Get(i) > y.limbs.Get(i)) { return 1; }
+    }
+    return 0;
+}
+
+pub fn compare(a: string, b: string) -> int32 {
+    let x = parse(a);
+    let y = parse(b);
+    if (x.negative != y.negative) {
+        if (x.negative) { return -1; }
+        return 1;
+    }
+    let order = magnitude_order(x, y);
+    if (x.negative) { return -order; }
+    return order;
+}
+
+fn limb(x: Number, i: int32) -> int64 {
+    if (i < x.limbs.Len()) { return x.limbs.Get(i); }
+    return 0;
+}
+
+// The caller owns x and guarantees |x| >= |y|.
+fn subtract_in_place(x: Number, y: Number) {
+    var borrow: int64 = 0;
+    var i: int32 = 0;
+    while (i < y.limbs.Len() || borrow != 0) {
+        var part = x.limbs.Get(i) - limb(y, i) - borrow;
+        borrow = 0;
+        if (part < 0) {
+            part += 1000000000;
+            borrow = 1;
+        }
+        x.limbs.Set(i, part);
+        i += 1;
+    }
+    trim_high(x);
+}
+
+fn sum(x: Number, y: Number) -> Number {
+    if (x.negative != y.negative) {
+        if (magnitude_order(x, y) < 0) {
+            subtract_in_place(y, x);
+            return y;
+        }
+        subtract_in_place(x, y);
+        return x;
+    }
+    let result = zero();
+    result.negative = x.negative;
+    var i: int32 = 0;
+    var carry: int64 = 0;
+    while (i < x.limbs.Len() || i < y.limbs.Len() || carry > 0) {
+        let part = limb(x, i) + limb(y, i) + carry;
+        result.limbs.Push(part % 1000000000);
+        carry = part / 1000000000;
+        i += 1;
+    }
+    return result;
+}
+
+pub fn add(a: string, b: string) -> string {
+    return render(sum(parse(a), parse(b)));
+}
+
+pub fn sub(a: string, b: string) -> string {
+    let x = parse(a);
+    let y = parse(b);
+    if (y.limbs.Len() > 0) { y.negative = !y.negative; }
+    return render(sum(x, y));
+}
+
+fn product(x: Number, y: Number) -> Number {
+    let result = zero();
+    if (x.limbs.Len() == 0 || y.limbs.Len() == 0) { return result; }
+    result.negative = x.negative != y.negative;
+    var i: int32 = 0;
+    while (i < y.limbs.Len()) {
+        result.limbs.Push(0);
+        i += 1;
+    }
+    i = 0;
+    while (i < x.limbs.Len()) {
+        var carry: int64 = 0;
+        var j: int32 = 0;
+        let left = x.limbs.Get(i);
+        while (j < y.limbs.Len()) {
+            let part = left * y.limbs.Get(j) + carry + result.limbs.Get(i + j);
+            result.limbs.Set(i + j, part % 1000000000);
+            carry = part / 1000000000;
+            j += 1;
+        }
+        result.limbs.Push(carry);
+        i += 1;
+    }
+    trim_high(result);
+    return result;
+}
+
+pub fn mul(a: string, b: string) -> string {
+    return render(product(parse(a), parse(b)));
+}
+
+pub fn pow(s: string, exponent: int64) -> string {
+    if (exponent < 0) { Panic("bigint: negative exponent"); }
+    var factor = parse(s);
+    var result = parse("1");
+    var n = exponent;
+    while (n > 0) {
+        if (n % 2 == 1) { result = product(result, factor); }
+        n = n / 2;
+        if (n > 0) { factor = product(factor, factor); }
+    }
+    return render(result);
+}
+
+// Divide the magnitude in place. The previous residue is below divisor,
+// which is itself strictly below the limb base.
+fn short_divide(x: Number, divisor: int64) -> int64 {
+    var carry: int64 = 0;
+    var i = x.limbs.Len();
+    while (i > 0) {
+        i -= 1;
+        let part = carry * 1000000000 + x.limbs.Get(i);
+        x.limbs.Set(i, part / divisor);
+        carry = part % divisor;
+    }
+    trim_high(x);
+    return carry;
+}
+
+fn trial_product(out: Number, y: Number, multiplier: int64) {
+    out.limbs.Clear();
+    var carry: int64 = 0;
+    var i: int32 = 0;
+    while (i < y.limbs.Len()) {
+        let part = y.limbs.Get(i) * multiplier + carry;
+        out.limbs.Push(part % 1000000000);
+        carry = part / 1000000000;
+        i += 1;
+    }
+    if (carry != 0) { out.limbs.Push(carry); }
+}
+
+// Each step brings down exactly one limb. The new partial dividend
+// is below y * base. Reuse one scratch buffer for all trial products.
+fn quotient_limb(r: Number, y: Number, scratch: Number) -> int64 {
+    if (magnitude_order(r, y) < 0) { return 0; }
+    var lo: int64 = 1;
+    var hi: int64 = 1000000000;
+    while (hi - lo > 1) {
+        let mid = lo + (hi - lo) / 2;
+        trial_product(scratch, y, mid);
+        if (magnitude_order(scratch, r) <= 0) { lo = mid; }
+        else { hi = mid; }
+    }
+    trial_product(scratch, y, lo);
+    subtract_in_place(r, scratch);
+    return lo;
+}
+
+// Writes a fresh quotient, returns a fresh residue. Neither input is
+// modified; gcd can reuse its divisor on the next iteration.
+fn divide(x: Number, y: Number, q: Number) -> Number {
+    if (y.limbs.Len() == 0) { Panic("bigint: division by zero"); }
+    let r = zero();
+    var i: int32 = 0;
+    if (y.limbs.Len() == 1) {
+        while (i < x.limbs.Len()) {
+            q.limbs.Push(x.limbs.Get(i));
+            i += 1;
+        }
+        let residue = short_divide(q, y.limbs.Get(0));
+        if (residue != 0) { r.limbs.Push(residue); }
+    } else {
+        let scratch = zero();
+        while (i < x.limbs.Len()) {
+            q.limbs.Push(0);
+            i += 1;
+        }
+        while (i > 0) {
+            i -= 1;
+            let part = x.limbs.Get(i);
+            if (r.limbs.Len() > 0 || part != 0) { r.limbs.Insert(0, part); }
+            q.limbs.Set(i, quotient_limb(r, y, scratch));
+        }
+        trim_high(q);
+    }
+    q.negative = q.limbs.Len() > 0 && (x.negative != y.negative);
+    r.negative = r.limbs.Len() > 0 && x.negative;
+    return r;
+}
+
+pub fn div_rem(a: string, b: string) -> Division {
+    let q = zero();
+    let r = divide(parse(a), parse(b), q);
+    return new Division { quotient: render(q), remainder: render(r) };
+}
+
+pub fn div(a: string, b: string) -> string {
+    let q = zero();
+    divide(parse(a), parse(b), q);
+    return render(q);
+}
+
+pub fn rem(a: string, b: string) -> string {
+    return render(divide(parse(a), parse(b), zero()));
+}
+
+pub fn modulo(a: string, b: string) -> string {
+    let x = parse(a);
+    let y = parse(b);
+    y.negative = false;
+    let r = divide(x, y, zero());
+    if (!r.negative) { return render(r); }
+    subtract_in_place(y, r);
+    return render(y);
+}
+
+fn common_factor(x: Number, y: Number) -> Number {
+    var left = x;
+    var right = y;
+    while (right.limbs.Len() != 0) {
+        let residue = divide(left, right, zero());
+        left = right;
+        right = residue;
+    }
+    return left;
+}
+
+pub fn gcd(a: string, b: string) -> string {
+    let x = parse(a);
+    let y = parse(b);
+    x.negative = false;
+    y.negative = false;
+    return render(common_factor(x, y));
+}
+
+pub fn lcm(a: string, b: string) -> string {
+    let x = parse(a);
+    let y = parse(b);
+    if (x.limbs.Len() == 0 || y.limbs.Len() == 0) { return "0"; }
+    x.negative = false;
+    y.negative = false;
+    let q = zero();
+    divide(x, common_factor(x, y), q);
+    return render(product(q, y));
+}
+
+fn check_base(radix: int32) {
+    if (radix < 2 || radix > 36) { Panic("bigint: radix must be in 2..36"); }
+}
+
+pub fn from_base(s: string, radix: int32) -> string {
+    check_base(radix);
+    if (radix == 10) { return normalize(s); }
+    let data = Bytes.FromString(s);
+    var i = first_digit(data);
+    if (i == data.Len()) { Panic("bigint: missing digits"); }
+    let x = zero();
+    while (i < data.Len()) {
+        let d = digit(data[i] as int32);
+        if (d < 0 || d >= radix) { Panic("bigint: digit outside radix"); }
+        var carry = d as int64;
+        var j: int32 = 0;
+        while (j < x.limbs.Len()) {
+            let part = x.limbs.Get(j) * (radix as int64) + carry;
+            x.limbs.Set(j, part % 1000000000);
+            carry = part / 1000000000;
+            j += 1;
+        }
+        if (carry != 0) { x.limbs.Push(carry); }
+        i += 1;
+    }
+    x.negative = (data[0] as int32) == 45 && x.limbs.Len() > 0;
+    return render(x);
+}
+
+pub fn to_base(s: string, radix: int32) -> string {
+    check_base(radix);
+    let x = parse(s);
+    if (radix == 10 || x.limbs.Len() == 0) { return render(x); }
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    let reversed: List<string> = List.New();
+    let result: List<string> = List.New();
+    if (x.negative) { result.Push("-"); }
+    while (x.limbs.Len() > 0) {
+        let part = short_divide(x, radix as int64);
+        reversed.Push(alphabet.Substr(part as int32, 1));
+    }
+    while (reversed.Len() > 0) { result.Push(reversed.Pop()); }
+    return result.Join("");
+}

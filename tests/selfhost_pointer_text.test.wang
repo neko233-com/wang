@@ -1,0 +1,18 @@
+// On the supported little-endian targets, two packed UTF-16 units per word.
+@test
+fn pointer_utf16_pair_and_zero_terminator() {
+    let p = Ptr.Alloc(12);
+    Ptr.StoreI32(p, 0xD83D0041);
+    Ptr.StoreI32(Ptr.Add(p, 4), 0x0042DE00);
+    AssertEq(Ptr.ReadWide(p), "A😀B");
+    AssertEq(Ptr.LoadU8(Ptr.Add(p, 0b0100)), 0);
+    Ptr.Free(p);
+}
+
+@test
+fn pointer_utf16_replaces_lone_surrogates() {
+    let p = Ptr.Alloc(8);
+    Ptr.StoreI32(p, 0xD800DC00);
+    AssertEq(Ptr.ReadWide(p), "��");
+    Ptr.Free(p);
+}

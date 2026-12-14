@@ -1,0 +1,9 @@
+@test
+fn pointer_text_stops_at_allocation_end() {
+    let p = Ptr.Alloc(4);
+    Ptr.StoreI32(p, 0x41004243);
+    AssertEq(Ptr.ReadWide(Ptr.Add(p, 1)), "B");
+    AssertEq(Ptr.ReadWide(Ptr.Add(p, 3)), "");
+    AssertEq(Ptr.ReadCstr(Ptr.Add(p, 3)), "A");
+    Ptr.Free(p);
+}

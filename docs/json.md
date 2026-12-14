@@ -7,6 +7,10 @@
 - 旧 `json.*` 内建仍走 `serde_json::Value`：对象在解析期进入 `BTreeMap`，按键排序，**不保留插入序**。本轮未改动旧路径，既有日志 fixture 哈希不变。
 - 新增独立保序模型 `wang_core::json_order::WangJson`（`crates/wang-core/src/json_order.rs`）：对象载荷为 `Vec<(String, WangJson)>`，`keys()` 按插入序返回，`stringify` 按插入序输出。
 
+## 业务字段类型（原生端改动已写，待集中验收）
+
+`Json.Type` 返回 `null`、`bool`、`int`、`float`、`string`、`array` 或 `object`。例如 `1` 是整数，`1.0`、`1e0`、`-0` 是浮点数。验证整数数量时先判类型，避免转换截断小数。跨后端的整数边界用有符号 64 位；更大的精确数量应使用字符串和 [bigint](./bigint.md)。这不保证对象键序或浮点格式完全一致。
+
 ## 序列化口径（三端共用目标）
 
 - 字符串转义：`"` `\` `\n` `\t` `\r`；其余控制字符 `< 0x20` → `\u00XX`；非 ASCII 原样 UTF-8 不转义。
@@ -19,13 +23,44 @@
 |---|---|---|---|---|
 | 解释器 | [implemented] | [implemented] | [implemented] | [implemented] |
 | wang2cpp | [blocked] 仍 `std::map` 排序 | [blocked] | [blocked] | [blocked] |
-| Cranelift native | [blocked] `WangMap.entries[]` 已保序，待接同一 ABI | [blocked] | [blocked] | [blocked] |
+| Cranelift native（Windows x64） | [partial] | [implemented] | [implemented] | [partial] |
 
 三端 `stringify` 逐字节比对（`scripts/json-parity.ps1`）属后续步骤，本轮未落地。
 
-## 未接入语言内建
+## 普通 JSON：修改与复制（已写待验）
 
-`WangJson` 当前是 Rust 侧独立模块，经 `crates/wang-core/tests/json_order.rs` 集成测试验证；尚未暴露为 Wang 语言的 `json.order.*` 调用面。
+普通 `json` 值是一个可变根。赋值和参数传递共享它；`Json.Get` 返回独立快照，`Json.Put`、`Json.Push` 和 `Json.Set` 在写入前复制源树。修改读出的子树不会自动写回，必须显式调用 Set。数组追加自身只追加修改前的内容，不形成循环。
+
+```wang
+fn main() {
+    let order = Json.Null();
+    let alias = order;
+    alias.Set("items[2].id", Json.FromString("A"));
+    let items = order.Get("items");
+    items.Set("[2].id", Json.FromString("B"));
+    Io.Println(order.Get("items[2].id").AsString()); // A
+    order.Set("items", items);
+    Io.Println(alias.Get("items[2].id").AsString()); // B
+    alias.Set("", Json.FromI64(7));
+    Io.Println(order.TypeName()); // int
+}
+```
+
+- 空路径替换根，包括原本是字符串、数字或 null 的根。中间节点类型不符会替换为所需容器；超出现有数组长度的空位补 null。
+- 路径遵循读取规则：用 `items[2].id` 表示数组元素字段；末段的裸数字也可表示下标，非末段的裸数字是对象键。含点号的字面键用 `Json.Put`，不能用 Set 代替。
+- 单次 Set 最多 128 个有效段，最多新增 1,048,576 个数组槽（包含填充项，跨层累计）。超过限制分别报 `json set path too deep` 或 `json set array growth limit exceeded`，原树不变。限制不是整个文档的内存上限。
+- `Json.Keys` 对普通对象按键排序，对数组返回十进制下标字符串，对标量返回空数组。`Json.Len` 计算字符串的 Unicode 标量数，不是 UTF-8 字节数。普通 JSON 的紧凑输出和缩进输出均按键排序，独立 `Json.Order` 仍要求插入序。
+- 复制子树的成本与内容大小相关。测试入口：[Wang 路径用例](../tests/json_paths.test.wang)、[子进程用例](../crates/wang-cli/tests/cli_tools.rs) 的 `json_root_writes_match_across_backends`。解释器、native、wang2cpp 和归档均待集中验收，不能据此推断浮点格式或所有数值转换已一致。
+
+## 普通 JSON 的 C++ 回归
+
+`tests/json_paths.test.wang` 验证代理对和 BMP 转义、重复键末值、显式 null、下标删除、数组压缩及缩进输出。C++ 解析器不再将非 ASCII 转义替换成问号；写出时转义控制字节。畸形转义、孤立代理项、过深嵌套、残缺数字和输入尾随其他值均报错。`selfhost/gates/json-input.ps1` 将相同文本直接传入 VM 和 C++ 程序验证。该回归不代表 C++ 已覆盖普通 JSON 的全部方法、数值范围和深拷贝语义。独立的 Wang 子集编译器使用自己生成的 C11 运行时，见[自举 JSON](selfhost-compiler.md#json队列数学与编码)。
+
+## 保序调用面
+
+`Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify` 使用字面量键（点号不表示路径），重复键保留首位置、末值。读取标量用 `AsI64/AsF64/AsBool/AsString`。解析拒绝非法转义、孤立代理项与超过 128 层的值；支持代理对和超过 255 字节的字符串。
+
+原生使用带标签的整数槽（解析范围 −2⁶¹ 到 2⁶¹−1），小数尾数和指数有界；不承诺任意双精度数字最短往返、异常类型转换和循环对象序列化。对照用例：`crates/wang-core/stdlib/tests/json_order.test.wang`。
 
 ## 嵌套资源清单
 

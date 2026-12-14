@@ -12,9 +12,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 门禁定义：
-# AOT 门禁 = 同一 .wang 样本在解释器（wang run）与 AOT 原生产物
-# （wang build-cpp）下 stdout 逐字节一致；不一致即硬失败，不做容错。
+# 主线：Cranelift 和 wang2cpp 各自对照解释器，禁止 VM 回退冒充。
 
 jobs:
   check:
@@ -33,6 +31,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -42,9 +42,10 @@ jobs:
           cargo --version
           rustc --version
 
-      # TODO: 源码 rustfmt 化后改为硬门禁（去掉 continue-on-error）。
-      # 当前源码尚未 rustfmt 化，`cargo fmt --all --check` 必然失败；
-      # 本步骤只做提示，不能让 CI 因此变红。
+      - name: Rustfmt check (formatter and contract suites)
+        run: rustfmt --edition 2021 --check crates/wang-core/src/formatter.rs crates/wang-core/tests/format_matrix.rs crates/wang-core/tests/lex_contracts.rs crates/wang-core/tests/package_contracts.rs
+
+      # 全仓旧文件仍待统一格式；上面的定向检查是硬门禁。
       - name: Rustfmt check (non-blocking)
         run: cargo fmt --all --check
         continue-on-error: true
@@ -58,8 +59,59 @@ jobs:
       - name: Cargo check
         run: cargo check --workspace --all-targets
 
+      - name: Compile freestanding runtime for native tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build-aot-runtime.ps1
+
       - name: Cargo build (release)
         run: cargo build --workspace --release
+
+      - name: Consume wang2cpp exports with standalone, shared and replacement hosts
+        shell: pwsh
+        run: |
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          $options = @{ Wang = $wang }
+          if ($IsMacOS) { $options.AppleMobile = $true }
+          if ($IsLinux) {
+            $ndk = $env:ANDROID_NDK_HOME
+            if (!$ndk) { $ndk = $env:ANDROID_NDK_LATEST_HOME }
+            if (!$ndk) { throw 'Install Android NDK for the C++ player link gate' }
+            $options.AndroidNdk = $ndk
+          }
+          & ./scripts/verify-cpp-host.ps1 @options
+
+      - name: Check Wang Script pipes and arguments
+        shell: pwsh
+        run: |
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          pwsh -NoProfile -File scripts/script-smoke.ps1 -Wang $wang
+
+      - name: macOS full VM suite
+        if: runner.os == 'macOS'
+        shell: pwsh
+        run: ./target/release/wang test . --strict -q -j 8
+
+      - name: Check Wang formatting and built-in package vectors
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/generate-builtin-tests.ps1 -Check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wang = if ($IsWindows) { './target/release/wang.exe' } else { './target/release/wang' }
+          & $wang format . --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $wang test crates/wang-core/stdlib/tests --strict -q -j 8
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($IsWindows) { & $wang test crates/wang-core/stdlib/tests --native --strict -q -j 8 }
+
+      - name: Compare serial and parallel conformance cases
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang ./target/release/wang.exe
+          } else {
+            pwsh -NoProfile -File scripts/verify-conformance.ps1 -Wang ./target/release/wang -VmOnly
+          }
 
       - name: Cargo test
         run: cargo test --workspace --all-targets
@@ -175,34 +227,13 @@ jobs:
           fi
           echo "$out"
           echo "$out" | grep -q 'Player(Neko, hp=100)'
-          cat > hot-v1.wang <<'EOF'
-          fn main() {
-              while (true) {
-                  io.println("plugin-v1");
-                  time.sleep_ms(100);
-              }
-          }
-          EOF
-          cat > hot-v2.wang <<'EOF'
-          fn main() {
-              while (true) {
-                  io.println("plugin-v2");
-                  time.sleep_ms(100);
-              }
-          }
-          EOF
-          cargo run -p wang-cli -- build-lib hot-v1.wang -o hot-v1.wanglib 2>/dev/null
-          cargo run -p wang-cli -- build-lib hot-v2.wang -o hot-v2.wanglib 2>/dev/null
-          cp hot-v1.wanglib hot-run.wanglib
-          timeout 6 env WANG_PLUGIN="$PWD/hot-run.wanglib" dist-bin/hello > hot.log 2> hot.err &
-          HOT_PID=$!
-          sleep 1
-          cp hot-v2.wanglib hot-run.wanglib
-          sleep 1
-          wait "$HOT_PID" || true
-          grep -q 'plugin-v1' hot.log
-          grep -q 'plugin-v2' hot.log
-          grep -q 'unload old + install new' hot.err
+
+      - name: Check in-process archive replacement in the native player
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/verify-player-reload.ps1 -Wang ./target/debug/wang -Player ./dist-bin/hello
+
+      - name: Assert standalone native and VM binaries
+        run: |
           CXX=/nonexistent/wang-cxx cargo run -p wang-cli -- build-bin examples/hello.wang -o dist-bin-np --no-plugins 2>/dev/null
           test -f dist-bin-np/hello
           test ! -e dist-bin-np/libwang_host.so
@@ -238,7 +269,32 @@ jobs:
           test -f dist-cpp/hello.cpp
 
   aot:
-    name: AOT consistency (ubuntu)
+    name: Cranelift consistency (ubuntu)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare VM and native output (no fallback)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release -p wang-cli
+          $wang = './target/release/wang'
+          foreach ($sample in 'hello','tour','class','gc','interface') {
+            $src = "examples/$sample.wang"
+            & $wang run $src > vm.out
+            & $wang build-bin $src --backend native --no-plugins -o "dist-native/$sample"
+            & "./dist-native/$sample/$sample" > native.out
+            if ((Get-FileHash vm.out).Hash -ne (Get-FileHash native.out).Hash) {
+              throw "Cranelift output mismatch: $sample"
+            }
+          }
+
+  wang2cpp:
+    name: wang2cpp consistency (ubuntu)
     needs: check
     runs-on: ubuntu-latest
     defaults:

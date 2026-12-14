@@ -1,0 +1,253 @@
+// The two block implementations are embedded from runtime_types.c. The gate
+// checks their source bytes; generated tools never read a Rust checkout.
+pub fn generate(needs: Map<string, bool>) -> string {
+    var s = "";
+    if (needs.Has("lossy") || needs.Has("codec_hex") || needs.Has("codec_decode") || needs.Has("net_recv") || needs.Has("net_udp_recv")) { s += lossy(); }
+    if (needs.Has("codec_hex")) {
+        s += r##"static Str codec_hex(Str text) {
+    Buf b=byte_decode(text);
+    return decode_text(b.p,b.n);
+}
+"##;
+    }
+    if (needs.Has("codec_encode")) { s += encode(); }
+    if (needs.Has("codec_decode")) { s += decode(); }
+    if (needs.Has("codec_sha1") || needs.Has("codec_sha1_hex")) {
+        s += sha1() + r##"static Str digest1(const unsigned char *p,size_t n) {
+    unsigned char out[20]; t_sha1(p,(int64_t)n,out); return hex_data(out,20);
+}
+"##;
+    }
+    if (needs.Has("codec_sha1")) {
+        s += r##"static Str codec_sha1(Str text) { return digest1((const unsigned char*)text.p,text.n); }
+"##;
+    }
+    if (needs.Has("codec_sha1_hex")) {
+        s += r##"static Str codec_sha1_hex(Str text) { Buf b=byte_decode(text); return digest1(b.p,b.n); }
+"##;
+    }
+    if (needs.Has("codec_sha256") || needs.Has("codec_sha256_hex")) {
+        s += sha256() + r##"static Str digest256(const unsigned char *p,size_t n) {
+    unsigned char out[32]; t_sha256(p,(int64_t)n,out); return hex_data(out,32);
+}
+"##;
+    }
+    if (needs.Has("codec_sha256")) {
+        s += r##"static Str codec_sha256(Str text) { return digest256((const unsigned char*)text.p,text.n); }
+"##;
+    }
+    if (needs.Has("codec_sha256_hex")) {
+        s += r##"static Str codec_sha256_hex(Str text) { Buf b=byte_decode(text); return digest256(b.p,b.n); }
+"##;
+    }
+    return s;
+}
+
+fn lossy() -> string {
+    return r##"/* Replace each maximal invalid UTF-8 subpart once, like from_utf8_lossy. */
+static Str decode_text(const unsigned char *p,size_t n) {
+    char *out=NULL; size_t len=0;
+    for(int pass=0;pass<2;pass++) {
+        len=0;
+        for(size_t i=0;i<n;) {
+            size_t start=i;
+            unsigned c=p[i++], need=c<128?0:(c<194 || c>244?4:(c<224?1:(c<240?2:3)));
+            if(need && need!=4 && i<n && !(c==224 && p[i]<160) && !(c==237 && p[i]>=160)
+               && !(c==240 && p[i]<144) && !(c==244 && p[i]>=144)) {
+                while(need && i<n && (p[i]&192)==128) { i++; need--; }
+            }
+            size_t take=need?3:i-start;
+            if(take>INT32_MAX-len) fail("decoded text too long");
+            if(out) memcpy(out+len,need?"\xef\xbf\xbd":(const char*)p+start,take);
+            len+=take;
+        }
+        if(!out) out=reserve(len);
+    }
+    return str(out,len);
+}
+"##;
+}
+
+fn encode() -> string {
+    return r##"static Str codec_encode(Str text) {
+    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char *p=(const unsigned char*)text.p;
+    char *out=reserve(((text.n+2)/3)*4);
+    size_t n=0;
+    for(size_t i=0;i<text.n;i+=3) {
+        unsigned v=((unsigned)p[i])<<16;
+        if(i+1<text.n) v|=((unsigned)p[i+1])<<8;
+        if(i+2<text.n) v|=p[i+2];
+        out[n++]=alphabet[v>>18];
+        out[n++]=alphabet[(v>>12)&63];
+        out[n++]=i+1<text.n?alphabet[(v>>6)&63]:'=';
+        out[n++]=i+2<text.n?alphabet[v&63]:'=';
+    }
+    return str(out,n);
+}
+"##;
+}
+
+fn decode() -> string {
+    return r##"static unsigned b64digit(unsigned char c) {
+    if(c>='A' && c<='Z') return c-'A';
+    if(c>='a' && c<='z') return c-'a'+26;
+    if(c>='0' && c<='9') return c-'0'+52;
+    if(c=='+') return 62;
+    if(c=='/') return 63;
+    fail("invalid base64 digit"); return 0;
+}
+static Str codec_decode(Str s) {
+    if(s.n%4) fail("invalid base64 length");
+    unsigned char *out=(unsigned char*)reserve((s.n/4)*3); size_t n=0;
+    for(size_t i=0;i<s.n;i+=4) {
+        const unsigned char *p=(const unsigned char*)s.p+i;
+        int last=i+4==s.n, pad2=p[2]=='=', pad3=p[3]=='=';
+        if((pad2 && !pad3) || (!last && pad3)) fail("invalid base64 padding");
+        unsigned a=b64digit(p[0]),b=b64digit(p[1]),c=pad2?0:b64digit(p[2]),d=pad3?0:b64digit(p[3]);
+        if((pad2 && (b&15)) || (pad3 && (c&3))) fail("invalid base64 trailing bits");
+        out[n++]=(unsigned char)((a<<2)|(b>>4));
+        if(!pad2) out[n++]=(unsigned char)((b<<4)|(c>>2));
+        if(!pad3) out[n++]=(unsigned char)((c<<6)|d);
+    }
+    return decode_text(out,n);
+}
+"##;
+}
+
+fn sha256() -> string {
+    return r##"static uint32_t t_rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+static const uint32_t t_k256[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+static void t_sha256_compress(uint32_t h[8], const unsigned char block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[4 * i] << 24) |
+               ((uint32_t)block[4 * i + 1] << 16) |
+               ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = t_rotr(w[i - 15], 7) ^ t_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = t_rotr(w[i - 2], 17) ^ t_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5],
+             g = h[6], hh = h[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = t_rotr(e, 6) ^ t_rotr(e, 11) ^ t_rotr(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = hh + S1 + ch + t_k256[i] + w[i];
+        uint32_t S0 = t_rotr(a, 2) ^ t_rotr(a, 13) ^ t_rotr(a, 22);
+        uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + mj;
+        hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f;
+    h[6] += g; h[7] += hh;
+}
+
+static void t_sha256(const unsigned char *data, int64_t len, unsigned char out[32]) {
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    uint64_t bitlen = (uint64_t)len * 8;
+    int64_t processed = 0;
+    unsigned char block[64];
+    /* Full 64-byte blocks, no padding. */
+    while (len - processed >= 64) {
+        t_sha256_compress(h, data + processed);
+        processed += 64;
+    }
+    /* Final block(s): remainder || 0x80 || zero pad || 64-bit big-endian length. */
+    int64_t rem = len - processed;
+    for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
+    block[rem] = 0x80;
+    /* A two-block suffix still contains message bytes beyond offset 55. */
+    for (int64_t i = rem + 1; i < 64; ++i) block[i] = 0;
+    if (rem >= 56) {
+        t_sha256_compress(h, block);
+        for (int i = 0; i < 56; ++i) block[i] = 0;
+    }
+    for (int i = 0; i < 8; ++i) block[56 + i] =
+        (unsigned char)(bitlen >> (56 - 8 * i));
+    t_sha256_compress(h, block);
+    for (int i = 0; i < 8; ++i) {
+        out[4 * i] = (unsigned char)(h[i] >> 24);
+        out[4 * i + 1] = (unsigned char)(h[i] >> 16);
+        out[4 * i + 2] = (unsigned char)(h[i] >> 8);
+        out[4 * i + 3] = (unsigned char)h[i];
+    }
+}
+"##;
+}
+
+fn sha1() -> string {
+    return r##"static void t_sha1_compress(uint32_t h[5], const unsigned char block[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[4 * i] << 24) |
+               ((uint32_t)block[4 * i + 1] << 16) |
+               ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+    }
+    for (int i = 16; i < 80; ++i) {
+        uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (v << 1) | (v >> 31);
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        uint32_t t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+static void t_sha1(const unsigned char *data, int64_t len, unsigned char out[20]) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    uint64_t bitlen = (uint64_t)len * 8;
+    int64_t processed = 0;
+    unsigned char block[64];
+    while (len - processed >= 64) {
+        t_sha1_compress(h, data + processed);
+        processed += 64;
+    }
+    int64_t rem = len - processed;
+    for (int64_t i = 0; i < rem; ++i) block[i] = data[processed + i];
+    block[rem] = 0x80;
+    /* A two-block suffix still contains message bytes beyond offset 55. */
+    for (int64_t i = rem + 1; i < 64; ++i) block[i] = 0;
+    if (rem >= 56) {
+        t_sha1_compress(h, block);
+        for (int i = 0; i < 56; ++i) block[i] = 0;
+    }
+    for (int i = 0; i < 8; ++i) block[56 + i] =
+        (unsigned char)(bitlen >> (56 - 8 * i));
+    t_sha1_compress(h, block);
+    out[0] = (unsigned char)(h[0] >> 24); out[1] = (unsigned char)(h[0] >> 16);
+    out[2] = (unsigned char)(h[0] >> 8); out[3] = (unsigned char)h[0];
+    out[4] = (unsigned char)(h[1] >> 24); out[5] = (unsigned char)(h[1] >> 16);
+    out[6] = (unsigned char)(h[1] >> 8); out[7] = (unsigned char)h[1];
+    out[8] = (unsigned char)(h[2] >> 24); out[9] = (unsigned char)(h[2] >> 16);
+    out[10] = (unsigned char)(h[2] >> 8); out[11] = (unsigned char)h[2];
+    out[12] = (unsigned char)(h[3] >> 24); out[13] = (unsigned char)(h[3] >> 16);
+    out[14] = (unsigned char)(h[3] >> 8); out[15] = (unsigned char)h[3];
+    out[16] = (unsigned char)(h[4] >> 24); out[17] = (unsigned char)(h[4] >> 16);
+    out[18] = (unsigned char)(h[4] >> 8); out[19] = (unsigned char)h[4];
+}
+"##;
+}

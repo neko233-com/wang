@@ -1,0 +1,100 @@
+import checksum;
+
+@test
+fn known_answers() {
+    let empty = Bytes.New(0);
+    AssertEq(checksum.crc32(empty), 0);
+    AssertEq(checksum.crc32c(empty), 0);
+    AssertEq(checksum.adler32(empty), 1);
+    AssertEq(checksum.crc32(b"123456789"), 3421780262);
+    AssertEq(checksum.crc32c(b"123456789"), 3808858755);
+    AssertEq(checksum.adler32(b"123456789"), 152961502);
+    AssertEq(checksum.crc32(b"abc"), 891568578);
+    AssertEq(checksum.crc32c(b"abc"), 910901175);
+    AssertEq(checksum.adler32(b"abc"), 38600999);
+}
+
+fn all_crc_cuts(left: checksum.Crc32, right: checksum.Crc32, expected: int64) {
+    let data = b"x123456789y";
+    var i: int32 = 0;
+    while (i <= 9) {
+        left.reset();
+        right.reset();
+        Assert(left.write_window(data, 1, i));
+        Assert(right.write_window(data, i + 1, 9 - i));
+        let before = left.sum();
+        AssertEq(left.combine(right.sum(), 9 - i), expected);
+        AssertEq(left.sum(), before);
+        left.write(data.Slice(i + 1, 10));
+        AssertEq(left.sum(), expected);
+        i += 1;
+    }
+    Assert(left.write_window(data, data.Len(), 0));
+    Assert(!left.write_window(data, -1, 1));
+    Assert(!left.write_window(data, 0, -1));
+    Assert(!left.write_window(data, 1, 2147483647));
+    AssertEq(left.sum(), expected);
+    AssertEq(left.combine(0, -1), -1);
+    AssertEq(left.combine(-1, 1), -1);
+    AssertEq(left.combine(4294967296, 1), -1);
+    AssertEq(left.combine(1, 0), -1);
+}
+
+@test
+fn crc_combine_and_windows() {
+    all_crc_cuts(checksum.new_crc32(), checksum.new_crc32(), 3421780262);
+    all_crc_cuts(checksum.new_crc32c(), checksum.new_crc32c(), 3808858755);
+}
+
+@test
+fn adler_combine_and_windows() {
+    let data = b"x123456789y";
+    let left = checksum.new_adler32();
+    let right = checksum.new_adler32();
+    var i: int32 = 0;
+    while (i <= 9) {
+        left.reset();
+        right.reset();
+        Assert(left.write_window(data, 1, i));
+        Assert(right.write_window(data, i + 1, 9 - i));
+        let before = left.sum();
+        AssertEq(left.combine(right.sum(), 9 - i), 152961502);
+        AssertEq(left.sum(), before);
+        left.write(data.Slice(i + 1, 10));
+        AssertEq(left.sum(), 152961502);
+        i += 1;
+    }
+    Assert(!left.write_window(data, data.Len(), 1));
+    Assert(!left.write_window(data, 0, -1));
+    Assert(!left.write_window(data, -1, 0));
+    AssertEq(left.sum(), 152961502);
+    AssertEq(left.combine(1, -1), -1);
+    AssertEq(left.combine(0, 0), -1);
+    AssertEq(left.combine(65521, 1), -1);
+    AssertEq(left.combine(4294967295, 1), -1);
+    // A multiple of 65521 zero bytes has Adler-32 equal to 1.
+    let huge: int64 = 65521;
+    AssertEq(left.combine(1, huge * 100000000000000), left.sum());
+}
+
+@test
+fn repeated_high_bytes_and_nul() {
+    let data = Bytes.New(257);
+    let left = checksum.new_adler32();
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        data[i] = 255;
+        i += 1;
+    }
+    left.write(data);
+    AssertEq(left.sum() % 65536, 15);
+    let c = checksum.new_crc32c();
+    c.write(Bytes.New(32));
+    AssertEq(c.sum(), 2324772522);
+    c.reset();
+    let mixed = Crypto.HexDecodeBytes("ff0080fe0000ff");
+    let same = checksum.crc32c(mixed);
+    c.write(mixed.Slice(0, 1));
+    c.write(mixed.Slice(1, mixed.Len()));
+    AssertEq(c.sum(), same);
+}

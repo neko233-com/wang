@@ -1,0 +1,276 @@
+// Offline subset of wang.toml. Parse input, never execute hooks or fetch Git.
+// Unknown keys are errors: silently accepting a policy we cannot apply is unsafe.
+import fs;
+
+pub class Rules {
+    allow: [string];
+    deny: [string];
+}
+
+fn rules() -> Rules {
+    return new Rules { allow: [], deny: [] };
+}
+
+pub class Config {
+    name: string;
+    version: string;
+    entry: string;
+    description: string;
+    authors: [string];
+    paths: Map<string, string>;
+    modules: Rules;
+    profiles: Map<string, Rules>;
+}
+
+pub fn empty() -> Config {
+    return new Config {
+        name: "", version: "0.1.0", entry: "src/main.wang", description: "",
+        authors: [], paths: Map.New(), modules: rules(), profiles: Map.New()
+    };
+}
+
+pub class Policy {
+    active: bool;
+    allow: [string];
+    deny: [string];
+
+    pub fn require_module(name: string, file: string) {
+        if (self.active && (!self.allow.Contains(name) || self.deny.Contains(name))) {
+            Panic("E_MODULE_DENIED: " + name + " in " + file);
+        }
+    }
+}
+
+pub fn select_policy(cfg: Config, profile: string) -> Policy {
+    let base = cfg.modules;
+    let active = base.allow.Len() > 0 || base.deny.Len() > 0 || cfg.profiles.Len() > 0;
+    let policy = new Policy { active: active, allow: base.allow, deny: [] };
+    var i: int32 = 0;
+    while (i < base.deny.Len()) {
+        policy.deny.Push(base.deny[i]);
+        i += 1;
+    }
+    if (profile != "") {
+        if (!cfg.profiles.Has(profile)) { Panic("unknown profile " + profile); }
+        let selected = cfg.profiles.Get(profile);
+        policy.allow = selected.allow;
+        i = 0;
+        while (i < selected.deny.Len()) {
+            policy.deny.Push(selected.deny[i]);
+            i += 1;
+        }
+    }
+    return policy;
+}
+
+class Reader {
+    source: string;
+    chars: [string];
+    pos: int32;
+    line: int32;
+
+    fn bad(reason: string) {
+        Panic("invalid wang.toml: " + self.source + ":" + ToString(self.line) + ": " + reason);
+    }
+
+    fn peek() -> string {
+        if (self.pos >= self.chars.Len()) { return ""; }
+        return self.chars[self.pos];
+    }
+
+    fn take() -> string {
+        let ch = self.peek();
+        if (ch == "") { self.bad("unexpected end of file"); }
+        self.pos += 1;
+        if (ch == "\n") { self.line += 1; }
+        return ch;
+    }
+
+    fn spaces() {
+        while (self.peek() == " " || self.peek() == "\t") { self.take(); }
+    }
+
+    fn expect(ch: string) {
+        self.spaces();
+        if (self.peek() != ch) { self.bad("expected " + ch); }
+        self.take();
+    }
+
+    fn end_line() {
+        self.spaces();
+        if (self.peek() == "#") {
+            while (self.peek() != "" && self.peek() != "\n" && self.peek() != "\r") { self.take(); }
+        }
+        if (self.peek() == "") { return; }
+        if (self.peek() == "\r") { self.take(); }
+        if (self.peek() != "\n") { self.bad("unexpected text after value"); }
+        self.take();
+    }
+
+    fn gap() {
+        self.spaces();
+        while (self.peek() == "#" || self.peek() == "\n" || self.peek() == "\r") {
+            self.end_line();
+            self.spaces();
+        }
+    }
+
+    fn quoted() -> string {
+        self.spaces();
+        let quote = self.take();
+        if (quote != "\"" && quote != "'") { self.bad("expected quoted string"); }
+        let pieces: List<string> = List.New();
+        while (self.peek() != quote) {
+            var c = self.take();
+            if (c < " " && c != "\t") { self.bad("invalid control character in string"); }
+            if (quote == "\"" && c == "\\") {
+                c = self.take();
+                if (c == "n") { c = "\n"; }
+                else if (c == "t") { c = "\t"; }
+                else if (c == "r") { c = "\r"; }
+                else if (c != "\\" && c != "\"") { self.bad("unsupported string escape"); }
+            }
+            pieces.Push(c);
+        }
+        self.take();
+        return pieces.Join("");
+    }
+
+    fn key() -> string {
+        self.spaces();
+        let valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+        var key = "";
+        while (self.peek() != "" && valid.Contains(self.peek())) { key += self.take(); }
+        if (key == "") { self.bad("expected bare key"); }
+        return key;
+    }
+
+    fn strings() -> [string] {
+        self.expect("[");
+        let items: [string] = [];
+        self.gap();
+        while (self.peek() != "]") {
+            items.Push(self.quoted());
+            self.gap();
+            if (self.peek() == "]") { break; }
+            self.expect(",");
+            self.gap();
+        }
+        self.take();
+        return items;
+    }
+}
+
+fn unique(r: Reader, seen: Map<string, bool>, key: string) {
+    if (seen.Has(key)) { r.bad("duplicate key " + key); }
+    seen.Set(key, true);
+}
+
+fn dep_field(r: Reader, fields: Map<string, string>, key: string) {
+    if (key != "path" && key != "git" && key != "tag" && key != "branch") {
+        r.bad("unsupported dependency key " + key);
+    }
+    if (fields.Has(key)) { r.bad("duplicate dependency key " + key); }
+    r.expect("=");
+    let value = r.quoted();
+    if (value.Trim() == "") { r.bad("blank dependency " + key); }
+    fields.Set(key, value);
+}
+
+fn dependency(r: Reader, cfg: Config, name: string, fields: Map<string, string>) {
+    if (cfg.paths.Has(name)) { r.bad("duplicate dependency " + name); }
+    if (!fields.Has("path") && !fields.Has("git")) { r.bad("dependency needs either git or path"); }
+    // Empty sentinel means a Git-only declaration, rejected if referenced.
+    cfg.paths.Set(name, fields.GetOr("path", ""));
+}
+
+fn inline_dep(r: Reader, cfg: Config, name: string) {
+    r.expect("\{");
+    let fields: Map<string, string> = Map.New();
+    while (true) {
+        let key = r.key();
+        dep_field(r, fields, key);
+        r.spaces();
+        if (r.peek() == "\}") { break; }
+        r.expect(",");
+    }
+    r.take();
+    dependency(r, cfg, name, fields);
+}
+
+pub fn parse(source: string, text: string) -> Config {
+    let r = new Reader { source: source, chars: text.Split(""), pos: 0, line: 1 };
+    let cfg = empty();
+    let seen: Map<string, bool> = Map.New();
+    var section = "";
+    var current = cfg.modules;
+    var dep = "";
+    var fields: Map<string, string> = Map.New();
+    r.gap();
+    while (r.peek() != "") {
+        if (r.peek() == "[") {
+            if (dep != "") {
+                dependency(r, cfg, dep, fields);
+                dep = "";
+                fields = Map.New();
+            }
+            r.take();
+            section = r.key();
+            r.spaces();
+            if (section == "dependencies" && r.peek() == ".") {
+                r.take();
+                dep = r.key();
+                section += "." + dep;
+            } else if (section == "modules") {
+                current = cfg.modules;
+                if (r.peek() == ".") {
+                    r.take();
+                    if (r.key() != "profiles") { r.bad("expected modules.profiles"); }
+                    r.expect(".");
+                    let profile = r.key();
+                    section += ".profiles." + profile;
+                    current = rules();
+                    cfg.profiles.Set(profile, current);
+                }
+            } else if (section != "package" && section != "dependencies") {
+                r.bad("unsupported section " + section);
+            }
+            unique(r, seen, "[" + section + "]");
+            r.expect("]");
+        } else {
+            let key = r.key();
+            unique(r, seen, section + "." + key);
+            if (dep != "") {
+                dep_field(r, fields, key);
+            } else {
+                r.expect("=");
+                if (section == "package") {
+                    if (key == "name") { cfg.name = r.quoted(); }
+                    else if (key == "entry") { cfg.entry = r.quoted(); }
+                    else if (key == "version") { cfg.version = r.quoted(); }
+                    else if (key == "authors") { cfg.authors = r.strings(); }
+                    else if (key == "description") { cfg.description = r.quoted(); }
+                    else { r.bad("unsupported package key " + key); }
+                } else if (section == "dependencies") {
+                    inline_dep(r, cfg, key);
+                } else if (section == "modules" || section.StartsWith("modules.profiles.")) {
+                    if (key == "allow") { current.allow = r.strings(); }
+                    else if (key == "deny") { current.deny = r.strings(); }
+                    else { r.bad("unsupported policy key " + key); }
+                } else {
+                    r.bad("expected a section header");
+                }
+            }
+        }
+        r.end_line();
+        r.gap();
+    }
+    if (dep != "") { dependency(r, cfg, dep, fields); }
+    if (cfg.name.Trim() == "") { r.bad("missing package.name"); }
+    if (!cfg.entry.EndsWith(".wang")) { r.bad("expected a .wang entry"); }
+    return cfg;
+}
+
+pub fn load(path: string) -> Config {
+    return parse(path, fs.read_text(path));
+}

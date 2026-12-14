@@ -23,16 +23,16 @@
 
 旧 `json.*` 内建走 `serde_json::Value`：对象在解析期进入 `serde_json::Map`（默认 `BTreeMap`，按键排序），插入序已丢失；wang2cpp 侧对象用 `std::map<std::string, WValue>`，同样排序。本规格定义独立的保序 JSON 模型，作为后续替换旧 json 表面的前提。
 
-本轮（第 1+2 步）只落地解释器侧独立容器与单测；旧 `json.*` 行为不变，避免一次性大改冲掉既有基线。
+有序接口与原有 Json 路径独立。
 
 **状态矩阵**
 
 | 能力 | 解释器 | wang2cpp | Cranelift native |
 |---|---|---|---|
-| 有序对象容器 `WangJson`（`Vec<(String, WangJson)>`） | [implemented] `crates/wang-core/src/json_order.rs` | [blocked] 待对齐（仍 `std::map` 排序） | [blocked] 待对齐（native `WangMap.entries[]` 已保序，需接入同一 ABI） |
-| `parse` 保留文本键序 | [implemented] | [blocked] | [blocked] |
-| `keys()` 插入序 | [implemented] | [blocked] | [blocked] |
-| `stringify` 插入序 + 转义/数字口径 | [implemented] | [blocked] | [blocked] |
+| 有序对象容器 `WangJson`（`Vec<(String, WangJson)>`） | [implemented] `crates/wang-core/src/json_order.rs` | [blocked] 待对齐（仍 `std::map` 排序） | [partial] Windows x64 |
+| `parse` 保留文本键序 | [implemented] | [blocked] | [partial] Windows x64 |
+| `keys()` 插入序 | [implemented] | [blocked] | [partial] Windows x64 |
+| `stringify` 插入序 + 转义/数字口径 | [implemented] | [blocked] | [partial] Windows x64 |
 | 三端 `stringify` 逐字节一致 | [planned] 待三端对齐后用 `scripts/json-parity.ps1` 比对 | [planned] | [planned] |
 
 **数据模型 MUST**
@@ -61,5 +61,12 @@
 
 - 本轮不把 `Value::Json` 切换到 `WangJson`；旧 `json.*` 与既有 serde 行为保持不变。
 - 不开全局 `serde_json` `preserve_order` feature（边界禁止改 `Cargo.toml` serde 配置）。
-- 未接入 Wang 语言内建命名空间；容器当前为 Rust 侧独立模块，经集成测试验证。
+- `Json.Order.*` 已接入，原生大数、复杂类型与浮点精度限制见 docs/json.md。
 - 三端字节比对、native 字段句柄绑定到日志记录器，属后续步骤。
+
+### Requirement: ordered-native — 原生有序对象子集
+Windows x64 native SHALL 按插入顺序保存对象键，点号按字面量处理；解析 MUST 拒绝截断、非法转义、越界数字和过深嵌套，不得静默截断长字符串或浮点小数。
+
+#### Scenario: 重复与点号
+- **WHEN** 对重复键和含点号的键解析、设置和删除
+- **THEN** 保留首次插入位置和最后一次写入的值；其余键相对顺序不变。

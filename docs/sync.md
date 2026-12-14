@@ -1,5 +1,7 @@
 # `std.sync` — 语言原生并发原语
 
+> Cranelift 已接入 `Sys.Sync*` 的运行时分派。CAS 的第 4 个顺序实参仍求值，底层沿用强序；不是对全部弱内存序优化的承诺。
+
 > 内置包（非外挂库）：门面在 `crates/wang-core/stdlib/sync.wang`，宿主原语在
 > `crates/wang-core/src/builtins.rs`（解释器 / Rust `std::sync` 后端）与
 > `crates/wang-aot/src/sync_runtime.c`（Cranelift native 后端）。
@@ -29,7 +31,8 @@
   任务会占住其 worker 直到调用返回（与 `Time.SleepMs`、通道阻塞同一模型）。
   多参与方会合（barrier / condvar / waitgroup 等待）在解释器固定 worker 池下属于
   尽力而为；需要可靠会合与吞吐证明时以 native 后端为准。
-- **Cranelift native**：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
+- **Linux x86_64 hosted native**：`posix_sync.inc` 用 pthread 互斥锁和条件变量维护句柄表、原子操作与等待队列，计时采用单调时钟。采用进程内锁，不承诺无锁。
+- **Windows x64 Cranelift native**：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
   计数器与原子量由进程内全局门锁串行；纯 freestanding、自声明 extern，不引入 Windows 头，
   也不依赖 Wang JSON 层。不调用 `Interlocked*` 导出符号。
 - **wang2cpp**：本包当前**未在 wang2cpp 后端对齐**；在该后端调用 `sys.sync_*` 属
@@ -90,7 +93,7 @@ cv.broadcast()                      // void
 ```
 
 `wait` MUST 原子地释放传入的互斥锁并在唤醒/超时后重新取得；返回 `true` 表示被
-信号唤醒，`false` 表示超时。
+信号唤醒，`false` 表示超时。调用方须先持有锁。`signal` 只通知一个已登记的等待者，`broadcast` 通知当前全部等待者。没有等待者时不积累信号。调用方仍应在锁内循环检查业务条件。回归：`tests/sync-notify.test.wang`，另覆盖 AtomicI64 跨符号边界时的 64 位返回值。
 
 ### 2.5 `Once`
 
@@ -116,7 +119,7 @@ let b = sync.barrier(parties: int64);
 b.wait(timeout_ms)  // int64：0 到达并放行；-1 超时
 ```
 
-第 `parties` 个到达者触发放行；其余等待者在同一代际被唤醒。
+第 `parties` 个到达者触发放行；其余等待者在同一代际被唤醒。屏障可复用，每轮重新计数。超时返回 `-1` 的参与者不计入后续会合；`timeout_ms <= 0` 只尝试一次。上一轮放行不影响下一轮。
 
 ### 2.8 原子量
 

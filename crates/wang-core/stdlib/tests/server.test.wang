@@ -1,6 +1,65 @@
 import server;
 
 @test
+fn binary_frames_and_short_headers() {
+    let payload: bytes = Crypto.HexDecodeBytes("00ff0001");
+    let frame = server.frame(payload);
+    AssertEq(server.frame_len(frame), 4);
+    AssertEq(frame[4], 0);
+    AssertEq(frame[5], 255);
+    AssertEq(server.frame_len(b"x"), -1);
+    AssertEq(server.unpack_i64(b"short"), 0);
+    AssertEq(server.unpack_i64(server.pack_i64(-42, 1)), -42);
+}
+
+@test
+fn server_codec_matches_existing_wire_contract() {
+    let min: int64 = -9223372036854775807 - 1;
+    let params = server.pack_i64(min, 9223372036854775807);
+    AssertEq(Crypto.HexEncode(params), "0000000000000080ffffffffffffff7f");
+    AssertEq(server.unpack_i64(params), min);
+    AssertEq(server.frame_len(Crypto.HexDecodeBytes("ffffffff")), 4294967295);
+    AssertEq(server.frame_len(b"abc"), -1);
+    AssertEq(server.unpack_i64(b"1234567"), 0);
+    AssertEq(Crypto.HexEncode(server.frame(Bytes.New(0))), "00000000");
+    let packet = server.frame(params);
+    params[0] = 123;
+    AssertEq(packet[4], 0);
+    AssertEq(server.frame_len(packet), 16);
+}
+
+@test
+fn rpc_reuses_stream_across_send_boundary() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    Net.SetTimeout(client.handle, 3000);
+    let small = Bytes.New(256);
+    let large = Bytes.New(257);
+    small[255] = 255;
+    large[256] = 128;
+    AssertEq(client.call(small), small);
+    AssertEq(client.call(large), large);
+    AssertEq(client.call(b"last"), b"last");
+    client.close();
+    server.shutdown(srv, 1000);
+}
+
+@test
+fn reuse_connection_and_shutdown_idle_peer() {
+    let srv = server.bind("127.0.0.1:0");
+    server.start(srv, "echo");
+    let client = server.rpc_client(server.addr(srv));
+    let payload: bytes = Crypto.HexDecodeBytes("00ff0001");
+    AssertEq(client.call(payload), payload);
+    AssertEq(client.call(b"second"), b"second");
+    AssertEq(server.count(srv), 1);
+    AssertEq(server.failures(srv), 0);
+    Assert(server.shutdown(srv, 0) >= 0);
+    client.close();
+}
+
+@test
 fn echo_rpc_roundtrip() {
     let srv = server.bind("127.0.0.1:0");
     server.start(srv, "echo");

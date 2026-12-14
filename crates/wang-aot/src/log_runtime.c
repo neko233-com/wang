@@ -1,15 +1,13 @@
-/* Freestanding log runtime for the Wang Cranelift native backend.
+/* Shared log runtime for the Wang Cranelift native backend.
  *
  * Mirrors crates/wang-core/src/logging.rs byte-for-byte on the supported
  * surface: five levels (trace/debug/info/warn/error), `{}` placeholder
  * substitution, pinned clock, pattern + json layouts, count-based rolling
  * file sink with the deterministic `stem-YYYY-MM-DD.N.ext` naming.
  *
- * No CRT: no snprintf/fopen/time/localtime. Integer rendering, civil-date
- * conversion and file I/O are hand-written over kernel32. File writes are
- * binary so a literal `\n` never becomes `\r\n`.
- *
- * Only the Windows x86-64 self-linker consumes this object.
+ * The Windows self-linker uses kernel32 without a CRT. On POSIX this
+ * source follows runtime.c in the same translation unit. Both platforms
+ * use the same renderer and serialize configuration, rotation and output.
  */
 
 #if defined(WANG_FREESTANDING)
@@ -49,9 +47,37 @@ typedef struct WangStrL {
     ls_u64 cap;
 } WangStrL;
 extern WangStrL *wang_str_new(const char *data, ls_size_t len);
-#define LS_FAIL(msg) wang_fail("runtime error: " msg, sizeof("runtime error: " msg) - 1)
-
 #define LS_INVALID_ATTR 0xFFFFFFFFul
+extern void AcquireSRWLockExclusive(void **);
+extern void ReleaseSRWLockExclusive(void **);
+static void *ls_mutex;
+static void ls_lock(void) { AcquireSRWLockExclusive(&ls_mutex); }
+static void ls_unlock(void) { ReleaseSRWLockExclusive(&ls_mutex); }
+#define ls_alloc wang_rt_alloc
+#define ls_free wang_rt_free
+static int ls_sep(char c) { return c == '/' || c == '\\'; }
+static int ls_remove(const char *path) { return DeleteFileA(path); }
+static int ls_move(const char *src, const char *dst) { return MoveFileExA(src, dst, 1ul); }
+static int ls_mkdir(const char *path) { return CreateDirectoryA(path, 0); }
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+typedef unsigned char ls_u8;
+typedef int64_t ls_i64;
+typedef uint64_t ls_u64;
+typedef WangStr WangStrL;
+static pthread_mutex_t ls_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void ls_lock(void) { pthread_mutex_lock(&ls_mutex); }
+static void ls_unlock(void) { pthread_mutex_unlock(&ls_mutex); }
+#define ls_alloc malloc
+#define ls_free free
+static int ls_sep(char c) { return c == '/'; }
+static int ls_remove(const char *path) { return unlink(path) == 0; }
+static int ls_move(const char *src, const char *dst) { return rename(src, dst) == 0; }
+static int ls_mkdir(const char *path) { return mkdir(path, 0777) == 0; }
+#endif
+#define LS_FAIL(msg) wang_fail("runtime error: " msg, sizeof("runtime error: " msg) - 1)
 
 /* Level codes, matching logging.rs Level order. */
 enum { LS_TRACE = 0, LS_DEBUG = 1, LS_INFO = 2, LS_WARN = 3, LS_ERROR = 4, LS_OFF = 5 };
@@ -209,13 +235,16 @@ static ls_i64 ls_level_code(const WangStrL *s) {
 
 /* ---- public configuration entry points --------------------------------- */
 
-void wang_log_configure(WangStrL *path, WangStrL *level, ls_i64 max_bytes, ls_i64 max_files) {
+static void ls_configure(WangStrL *path, WangStrL *level, ls_i64 max_bytes, ls_i64 max_files) {
     if (path == 0) { LS_FAIL("missing log path"); return; }
     for (ls_u64 i = 0; i < path->len; ++i) {
-        if (!path->data[i] || (ls_u8)path->data[i] >= 128) {
+        if (!path->data[i]) { LS_FAIL("log path contains NUL"); return; }
+#if defined(WANG_FREESTANDING)
+        if ((ls_u8)path->data[i] >= 128) {
             LS_FAIL("native log path must be ASCII without NUL");
             return;
         }
+#endif
     }
     ls_copy(lg_path, &lg_path_len, path, sizeof(lg_path));
     lg_level = ls_level_code(level);
@@ -225,15 +254,19 @@ void wang_log_configure(WangStrL *path, WangStrL *level, ls_i64 max_bytes, ls_i6
     lg_lines = 0;
 }
 
-void wang_log_set_clock(ls_i64 ms) { lg_clock = ms < 0 ? -1 : ms; }
+void wang_log_set_clock(ls_i64 ms) {
+    ls_lock();
+    lg_clock = ms < 0 ? -1 : ms;
+    ls_unlock();
+}
 
-void wang_log_set_format(WangStrL *fmt) {
+static void ls_set_format(WangStrL *fmt) {
     if (fmt != 0 && ls_eq_ci(fmt->data, fmt->len, "json")) lg_format = 1;
     else if (fmt && (ls_eq_ci(fmt->data, fmt->len, "pattern") || ls_eq_ci(fmt->data, fmt->len, "text"))) lg_format = 0;
     else ls_unknown("format `", fmt, "` (use pattern, text or json)");
 }
 
-void wang_log_set_appender(WangStrL *kind) {
+static void ls_set_appender(WangStrL *kind) {
     if (kind == 0) { LS_FAIL("missing log appender"); return; }
     if (ls_eq_ci(kind->data, kind->len, "console")) lg_appender = 0;
     else if (ls_eq_ci(kind->data, kind->len, "file")) lg_appender = 1;
@@ -241,18 +274,32 @@ void wang_log_set_appender(WangStrL *kind) {
     else ls_unknown("appender `", kind, "` (use console, file or both)");
 }
 
-void wang_log_set_logger(WangStrL *name) { ls_copy(lg_logger, &lg_logger_len, name, sizeof(lg_logger)); }
+void wang_log_set_logger(WangStrL *name) {
+    ls_lock();
+    ls_copy(lg_logger, &lg_logger_len, name, sizeof(lg_logger));
+    ls_unlock();
+}
 
-void wang_log_set_max_lines(ls_i64 n) { lg_max_lines = n < 0 ? 0 : n; }
+void wang_log_set_max_lines(ls_i64 n) {
+    ls_lock();
+    lg_max_lines = n < 0 ? 0 : n;
+    ls_unlock();
+}
 
-void wang_log_set_level(WangStrL *level) { lg_level = ls_level_code(level); }
+void wang_log_set_level(WangStrL *level) {
+    ls_lock();
+    lg_level = ls_level_code(level);
+    ls_unlock();
+}
 
-ls_i64 wang_log_enabled(ls_i64 level) {
+static ls_i64 ls_enabled(ls_i64 level) {
     return lg_level != LS_OFF && level >= lg_level;
 }
 
 WangStrL *wang_log_level(void) {
+    ls_lock();
     const char *name = ls_level_name(lg_level);
+    ls_unlock();
     return wang_str_new(name, ls_strlen(name));
 }
 
@@ -344,14 +391,19 @@ static void ls_json_escape(char *out, ls_u64 *pos, ls_u64 cap, const char *in, l
 /* ---- rolling file sink -------------------------------------------------- */
 
 static int ls_exists(const char *path) {
+#if defined(WANG_FREESTANDING)
     return GetFileAttributesA(path) != LS_INVALID_ATTR;
+#else
+    struct stat info;
+    return lstat(path, &info) == 0;
+#endif
 }
 
 /* Split lg_path into parent / stem / ext; fill the numbered slot. */
 static void ls_numbered(ls_u64 index, const char *date, char *out, ls_u64 cap) {
     ls_u64 slash = 0;
     for (ls_u64 i = 0; i < lg_path_len; ++i) {
-        if (lg_path[i] == '/' || lg_path[i] == '\\') slash = i + 1;
+        if (ls_sep(lg_path[i])) slash = i + 1;
     }
     ls_u64 dot = lg_path_len;
     for (ls_u64 i = lg_path_len; i > slash + 1; --i) {
@@ -370,6 +422,7 @@ static void ls_numbered(ls_u64 index, const char *date, char *out, ls_u64 cap) {
     }
 }
 
+#if defined(WANG_FREESTANDING)
 static int ls_handle_invalid(ls_ptr h) {
     return h == 0 || (ls_u64)h == ~(ls_u64)0;
 }
@@ -383,22 +436,30 @@ static ls_i64 ls_file_size(const char *path) {
     return size;
 }
 
-static void ls_rotate(const char *date) {
+#else
+static ls_i64 ls_file_size(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0 ? info.st_size : 0;
+}
+#endif
+
+static int ls_rotate(const char *date) {
     ls_i64 max_files = lg_max_files < 1 ? 1 : lg_max_files;
     char oldest[2048];
     ls_numbered((ls_u64)max_files, date, oldest, sizeof(oldest));
-    if (ls_exists(oldest) && !DeleteFileA(oldest)) { LS_FAIL("cannot remove old log"); return; }
+    if (ls_exists(oldest) && !ls_remove(oldest)) { LS_FAIL("cannot remove old log"); return 0; }
 
     for (ls_i64 idx = max_files - 1; idx >= 1; --idx) {
         char from[2048], to[2048];
         ls_numbered((ls_u64)idx, date, from, sizeof(from));
         ls_numbered((ls_u64)(idx + 1), date, to, sizeof(to));
-        if (ls_exists(from) && !MoveFileExA(from, to, 1ul)) { LS_FAIL("cannot rotate log"); return; }
+        if (ls_exists(from) && !ls_move(from, to)) { LS_FAIL("cannot rotate log"); return 0; }
     }
     char first[2048];
     ls_numbered(1, date, first, sizeof(first));
-    if (ls_exists(lg_path) && !MoveFileExA(lg_path, first, 1ul)) { LS_FAIL("cannot rotate log"); return; }
+    if (ls_exists(lg_path) && !ls_move(lg_path, first)) { LS_FAIL("cannot rotate log"); return 0; }
     lg_lines = 0;
+    return 1;
 }
 
 static void ls_append_file(const char *line, ls_u64 len, const char *date) {
@@ -406,10 +467,12 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
     char parent[sizeof(lg_path)];
     ls_memcpy(parent, lg_path, lg_path_len + 1);
     for (ls_u64 i = 1; i < lg_path_len; ++i) {
-        if (parent[i] != '/' && parent[i] != '\\') continue;
+        if (!ls_sep(parent[i])) continue;
+#if defined(WANG_FREESTANDING)
         if (parent[i - 1] == ':') continue;
+#endif
         parent[i] = 0;
-        if (!ls_exists(parent) && !CreateDirectoryA(parent, 0) && !ls_exists(parent)) {
+        if (!ls_exists(parent) && !ls_mkdir(parent) && !ls_exists(parent)) {
             LS_FAIL("cannot create log directory");
             return;
         }
@@ -417,9 +480,10 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
     }
     ls_i64 size_roll = 0;
     ls_i64 cur = ls_file_size(lg_path);
-    if (cur > 0 && cur + (ls_i64)len > lg_max_bytes) size_roll = 1;
+    if (cur > 0 && (ls_i64)len > lg_max_bytes - cur) size_roll = 1;
     ls_i64 count_roll = (lg_max_lines > 0 && lg_lines >= lg_max_lines) ? 1 : 0;
-    if (size_roll || count_roll) ls_rotate(date);
+    if ((size_roll || count_roll) && !ls_rotate(date)) return;
+#if defined(WANG_FREESTANDING)
 
     ls_ptr h = CreateFileA(lg_path, 0x4ul, 7ul, 0, 4ul, 0x80ul, 0);
     if (ls_handle_invalid(h)) { LS_FAIL("cannot open log file"); return; }
@@ -431,6 +495,18 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
         off += put;
     }
     CloseHandle(h);
+#else
+    int fd = open(lg_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0666);
+    if (fd < 0) { LS_FAIL("cannot open log file"); return; }
+    ls_u64 off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, line + off, len - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        off += (ls_u64)n;
+    }
+    if (close(fd) != 0) { LS_FAIL("cannot close log file"); return; }
+#endif
     if (off < len) { LS_FAIL("cannot write log file"); return; }
     lg_lines += 1;
 }
@@ -439,6 +515,7 @@ static void ls_append_file(const char *line, ls_u64 len, const char *date) {
  * never becomes `\r\n`. warn/error go to stderr, debug/info/trace to stdout,
  * matching logging.rs `emit_log`. */
 static void ls_write_console(const char *line, ls_u64 len, ls_i64 level) {
+#if defined(WANG_FREESTANDING)
     ls_dword which = (level >= LS_WARN) ? LS_STD_ERROR : LS_STD_OUTPUT;
     ls_ptr h = GetStdHandle(which);
     ls_dword written = 0;
@@ -452,12 +529,17 @@ static void ls_write_console(const char *line, ls_u64 len, ls_i64 level) {
         line += written;
         len -= written;
     }
+#else
+    FILE *stream = level >= LS_WARN ? stderr : stdout;
+    if (fwrite(line, 1, len, stream) != len || fflush(stream) != 0)
+        LS_FAIL("cannot write log console");
+#endif
 }
 
 /* ---- record entry point ------------------------------------------------- */
 
-void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
-    if (!wang_log_enabled(level)) return;
+static void ls_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
+    if (!ls_enabled(level)) return;
     if (tmpl == 0) { LS_FAIL("missing log template"); return; }
     ls_u64 placeholders = ls_count_placeholders(tmpl);
     if ((ls_i64)placeholders != argc) {
@@ -472,19 +554,18 @@ void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64
         return;
     }
 
-    /* Every string is already resident in the bounded freestanding heap;
-     * size for the actual substitutions and worst-case JSON escaping. */
+    /* Size for the actual substitutions and worst-case JSON escaping. */
     ls_u64 msg_cap = tmpl->len - 2 * placeholders + 1;
     for (ls_i64 i = 0; i < argc; ++i) {
         if (!args[i]) { LS_FAIL("missing log argument"); return; }
         msg_cap += args[i]->len;
     }
     ls_u64 line_cap = 256 + (lg_logger_len + msg_cap) * (lg_format == 1 ? 6 : 1);
-    char *msg = (char *)wang_rt_alloc(msg_cap);
-    char *line = (char *)wang_rt_alloc(line_cap);
+    char *msg = (char *)ls_alloc(msg_cap);
+    char *line = (char *)ls_alloc(line_cap);
     if (!msg || !line) {
-        if (msg) wang_rt_free(msg);
-        if (line) wang_rt_free(line);
+        if (msg) ls_free(msg);
+        if (line) ls_free(line);
         LS_FAIL("log record allocation failed");
         return;
     }
@@ -538,8 +619,38 @@ void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64
     if (lg_appender == 0 || lg_appender == 2) {
         ls_write_console(line, lp, level);
     }
-    wang_rt_free(line);
-    wang_rt_free(msg);
+    ls_free(line);
+    ls_free(msg);
 }
 
-#endif
+/* Keep early returns, including test-mode failures, inside the lock. */
+void wang_log_configure(WangStrL *path, WangStrL *level, ls_i64 bytes, ls_i64 files) {
+    ls_lock();
+    ls_configure(path, level, bytes, files);
+    ls_unlock();
+}
+
+void wang_log_set_format(WangStrL *fmt) {
+    ls_lock();
+    ls_set_format(fmt);
+    ls_unlock();
+}
+
+void wang_log_set_appender(WangStrL *kind) {
+    ls_lock();
+    ls_set_appender(kind);
+    ls_unlock();
+}
+
+ls_i64 wang_log_enabled(ls_i64 level) {
+    ls_lock();
+    ls_i64 result = ls_enabled(level);
+    ls_unlock();
+    return result;
+}
+
+void wang_log_record(ls_i64 level, WangStrL *tmpl, WangStrL *const *args, ls_i64 argc) {
+    ls_lock();
+    ls_record(level, tmpl, args, argc);
+    ls_unlock();
+}

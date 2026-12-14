@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="880" viewBox="0 0 1160 880" role="img" aria-labelledby="title">
+<title id="title">Wang Script、Rust、Go、TypeScript 与 pwsh 进程耗时及峰值内存中位数</title>
+<rect width="1160" height="880" fill="#f1f5f9"/>
+<g font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" fill="#132f44">
+<text x="36" y="50" font-size="30" font-weight="700">Wang Script  /  短任务实测</text>
+<text x='36' y='82' font-size='16' fill='#425568'>Microsoft Windows 10.0.26300 · X64 · AMD Ryzen 9 7900X3D 12-Core Processor</text>
+<text x='1120' y='48' text-anchor='end' font-size='17'>每项 9 次 · 中位数 · 越小越好</text>
+<text x="212" y="126" font-size="17" font-weight="600">端到端耗时（ms）</text>
+<text x="702" y="126" font-size="17" font-weight="600">峰值驻留内存（MiB）</text>
+<rect x='24' y='142' width='1112' height='211' rx='12' fill='white'/>
+<text x='44' y='172' font-size='17' font-weight='700'>启动 · 输出 42</text>
+<text x='44' y='203' font-size='16' font-weight='600' fill='#03685e'>Wang Script</text>
+<rect x='212' y='190' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='190' width='12.99' height='14' rx='3' fill='#03685e'/>
+<text x='615' y='203' text-anchor='end' font-size='16'>9.14</text>
+<rect x='702' y='190' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='190' width='28.76' height='14' rx='3' fill='#03685e'/>
+<text x='1105' y='203' text-anchor='end' font-size='16'>6.91</text>
+<text x='44' y='235' font-size='16' font-weight='600' fill='#bb511f'>Rust</text>
+<rect x='212' y='222' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='222' width='9.77' height='14' rx='3' fill='#bb511f'/>
+<text x='615' y='235' text-anchor='end' font-size='16'>6.88</text>
+<rect x='702' y='222' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='222' width='19.89' height='14' rx='3' fill='#bb511f'/>
+<text x='1105' y='235' text-anchor='end' font-size='16'>4.78</text>
+<text x='44' y='267' font-size='16' font-weight='600' fill='#1172a7'>Go</text>
+<rect x='212' y='254' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='254' width='13.3' height='14' rx='3' fill='#1172a7'/>
+<text x='615' y='267' text-anchor='end' font-size='16'>9.36</text>
+<rect x='702' y='254' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='254' width='26.51' height='14' rx='3' fill='#1172a7'/>
+<text x='1105' y='267' text-anchor='end' font-size='16'>6.38</text>
+<text x='44' y='299' font-size='16' font-weight='600' fill='#5746b3'>TypeScript</text>
+<rect x='212' y='286' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='286' width='101.33' height='14' rx='3' fill='#5746b3'/>
+<text x='615' y='299' text-anchor='end' font-size='16'>71.34</text>
+<rect x='702' y='286' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='286' width='313.59' height='14' rx='3' fill='#5746b3'/>
+<text x='1105' y='299' text-anchor='end' font-size='16'>75.40</text>
+<text x='44' y='331' font-size='16' font-weight='600' fill='#64748b'>pwsh</text>
+<rect x='212' y='318' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='318' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='615' y='331' text-anchor='end' font-size='16'>228.80</text>
+<rect x='702' y='318' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='318' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='1105' y='331' text-anchor='end' font-size='16'>78.14</text>
+<rect x='24' y='366' width='1112' height='211' rx='12' fill='white'/>
+<text x='44' y='396' font-size='17' font-weight='700'>整数计算 · 20 万轮</text>
+<text x='44' y='427' font-size='16' font-weight='600' fill='#03685e'>Wang Script</text>
+<rect x='212' y='414' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='414' width='43.34' height='14' rx='3' fill='#03685e'/>
+<text x='615' y='427' text-anchor='end' font-size='16'>68.85</text>
+<rect x='702' y='414' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='414' width='17.64' height='14' rx='3' fill='#03685e'/>
+<text x='1105' y='427' text-anchor='end' font-size='16'>6.93</text>
+<text x='44' y='459' font-size='16' font-weight='600' fill='#bb511f'>Rust</text>
+<rect x='212' y='446' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='446' width='5.03' height='14' rx='3' fill='#bb511f'/>
+<text x='615' y='459' text-anchor='end' font-size='16'>7.99</text>
+<rect x='702' y='446' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='446' width='12.17' height='14' rx='3' fill='#bb511f'/>
+<text x='1105' y='459' text-anchor='end' font-size='16'>4.78</text>
+<text x='44' y='491' font-size='16' font-weight='600' fill='#1172a7'>Go</text>
+<rect x='212' y='478' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='478' width='7.36' height='14' rx='3' fill='#1172a7'/>
+<text x='615' y='491' text-anchor='end' font-size='16'>11.69</text>
+<rect x='702' y='478' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='478' width='16.47' height='14' rx='3' fill='#1172a7'/>
+<text x='1105' y='491' text-anchor='end' font-size='16'>6.46</text>
+<text x='44' y='523' font-size='16' font-weight='600' fill='#5746b3'>TypeScript</text>
+<rect x='212' y='510' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='510' width='47.6' height='14' rx='3' fill='#5746b3'/>
+<text x='615' y='523' text-anchor='end' font-size='16'>75.62</text>
+<rect x='702' y='510' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='510' width='192.58' height='14' rx='3' fill='#5746b3'/>
+<text x='1105' y='523' text-anchor='end' font-size='16'>75.61</text>
+<text x='44' y='555' font-size='16' font-weight='600' fill='#64748b'>pwsh</text>
+<rect x='212' y='542' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='542' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='615' y='555' text-anchor='end' font-size='16'>516.32</text>
+<rect x='702' y='542' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='542' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='1105' y='555' text-anchor='end' font-size='16'>127.59</text>
+<rect x='24' y='590' width='1112' height='211' rx='12' fill='white'/>
+<text x='44' y='620' font-size='17' font-weight='700'>管道 · 筛选 2 万行</text>
+<text x='44' y='651' font-size='16' font-weight='600' fill='#03685e'>Wang Script</text>
+<rect x='212' y='638' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='638' width='36.87' height='14' rx='3' fill='#03685e'/>
+<text x='615' y='651' text-anchor='end' font-size='16'>47.91</text>
+<rect x='702' y='638' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='638' width='24.4' height='14' rx='3' fill='#03685e'/>
+<text x='1105' y='651' text-anchor='end' font-size='16'>8.72</text>
+<text x='44' y='683' font-size='16' font-weight='600' fill='#bb511f'>Rust</text>
+<rect x='212' y='670' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='670' width='11.41' height='14' rx='3' fill='#bb511f'/>
+<text x='615' y='683' text-anchor='end' font-size='16'>14.82</text>
+<rect x='702' y='670' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='670' width='13.37' height='14' rx='3' fill='#bb511f'/>
+<text x='1105' y='683' text-anchor='end' font-size='16'>4.78</text>
+<text x='44' y='715' font-size='16' font-weight='600' fill='#1172a7'>Go</text>
+<rect x='212' y='702' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='702' width='12.45' height='14' rx='3' fill='#1172a7'/>
+<text x='615' y='715' text-anchor='end' font-size='16'>16.17</text>
+<rect x='702' y='702' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='702' width='18.94' height='14' rx='3' fill='#1172a7'/>
+<text x='1105' y='715' text-anchor='end' font-size='16'>6.77</text>
+<text x='44' y='747' font-size='16' font-weight='600' fill='#5746b3'>TypeScript</text>
+<rect x='212' y='734' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='734' width='61.57' height='14' rx='3' fill='#5746b3'/>
+<text x='615' y='747' text-anchor='end' font-size='16'>80.01</text>
+<rect x='702' y='734' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='734' width='213.2' height='14' rx='3' fill='#5746b3'/>
+<text x='1105' y='747' text-anchor='end' font-size='16'>76.17</text>
+<text x='44' y='779' font-size='16' font-weight='600' fill='#64748b'>pwsh</text>
+<rect x='212' y='766' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='212' y='766' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='615' y='779' text-anchor='end' font-size='16'>422.30</text>
+<rect x='702' y='766' width='325' height='14' rx='3' fill='#edf2f7'/>
+<rect x='702' y='766' width='325' height='14' rx='3' fill='#64748b'/>
+<text x='1105' y='779' text-anchor='end' font-size='16'>116.11</text>
+<text x="36" y="834" font-size="15">每组每列独立线性刻度，从零开始。含进程启动和标准流；不含预编译。每轮按相同预期校验完整输出。</text>
+<text x="36" y="859" font-size="15">Wang 使用解释器；Rust 与 Go 预编译；TypeScript 由 Node 直接运行；pwsh 不加载用户配置。</text>
+</g></svg>

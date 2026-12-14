@@ -1,0 +1,51 @@
+fn producer(grid: [[int]], out: Channel<[int]>) {
+    grid[0][0] = 42;
+    out.Send(grid[0]);
+    grid[0][0] = 99;
+}
+
+fn blocked(ready: Channel<int>, queue: Channel<int>, send: bool) {
+    ready.Send(1);
+    if (send) {
+        queue.Send(2);
+    } else {
+        queue.Receive();
+    }
+}
+
+fn main() {
+    let grid: [[int]] = [[7]];
+    let output: Channel<[int]> = Channel.Create(1);
+    let worker: Task = Task.Launch(producer, grid, output);
+    Assert(worker.Join());
+    Assert(worker.IsDone());
+    Assert(!worker.Cancel());
+    AssertEq(grid[0][0], 7);
+    let row = output.Receive();
+    AssertEq(row[0], 42);
+    let ready: Channel<int> = Channel.Buffered(2);
+    let empty: Channel<int> = Channel.Create(1);
+    let full: Channel<int> = Channel.Create(1);
+    Assert(Reflect.IsType(empty.TryReceive(), "void"));
+    Assert(full.TrySend(0));
+    AssertEq(Channel.Select([empty, full]), 1);
+    let token = Cancel.Token();
+    let a: Task = Task.LaunchWith(token, blocked, ready, empty, false);
+    let b: Task = Task.LaunchWith(token, blocked, ready, full, true);
+    ready.Receive();
+    ready.Receive();
+    token.Cancel();
+    Assert(!a.Join());
+    Assert(!b.Join());
+    Assert(a.IsCancelled());
+    Assert(b.IsCancelled());
+    AssertEq(empty.Len(), 0);
+    let item = full.TryReceive();
+    Assert(!Reflect.IsType(item, "void"));
+    AssertEq(item as int64, 0);
+    AssertEq(full.ReceiveOr(9), 9);
+    empty.Close();
+    AssertEq(Channel.Select([empty, full]), 0);
+    Assert(Thread.AvailableParallelism() > 0);
+    Io.Println("copied={row[0]} cancelled={token.IsCancelled()}");
+}

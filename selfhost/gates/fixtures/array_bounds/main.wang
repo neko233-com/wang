@@ -1,0 +1,23 @@
+import os;
+
+fn main() {
+    let mode = os.args().Get(0);
+    let x: [int32] = [1];
+    let big: int64 = 4294967296;
+    if (mode == "read") {
+        Io.Println(x[big]);
+    } else if (mode == "write") {
+        x[big] = 9;
+    } else if (mode == "insert") {
+        x.Insert(2, 42);
+    } else if (mode == "remove") {
+        x.Remove(-1);
+    } else if (mode == "get") {
+        x.Get(1);
+    } else if (mode == "set") {
+        x.Set(1, 2);
+    } else {
+        x.Clear();
+        x.Pop();
+    }
+}

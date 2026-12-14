@@ -1,0 +1,68 @@
+class Destination {
+    item: int32;
+}
+
+class EvalTrace {
+    order: int32;
+    target: Destination;
+    items: List<int32>;
+
+    fn object() -> Destination {
+        self.order = self.order * 10 + 1;
+        return self.target;
+    }
+
+    fn list() -> List<int32> {
+        self.order = self.order * 10 + 1;
+        return self.items;
+    }
+
+    fn index() -> int32 {
+        self.order = self.order * 10 + 2;
+        return 0;
+    }
+
+    fn rhs() -> int32 {
+        self.order = self.order * 10 + 3;
+        return 42;
+    }
+}
+
+@test
+fn assignment_evaluates_value_before_destination() {
+    let xs: List<int32> = List.New();
+    xs.Push(0);
+    let t = new EvalTrace { order: 0, target: new Destination { item: 0 }, items: xs };
+    t.object().item = t.rhs();
+    AssertEq(t.order, 31);
+    AssertEq(t.target.item, 42);
+    t.order = 0;
+    t.list()[t.index()] = t.rhs();
+    AssertEq(t.order, 312);
+    t.order = 0;
+    AssertEq(t.list()[t.index()], 42);
+    AssertEq(t.order, 12);
+    t.order = 0;
+    t.list().Set(t.index(), t.rhs());
+    AssertEq(t.order, 123);
+}
+
+@test
+fn string_methods_use_scalar_offsets() {
+    let s = "汉🙂a";
+    AssertEq(s.Len(), 3);
+    AssertEq(s.IndexOf("a"), 2);
+    AssertEq(s.Substr(1, 1), "🙂");
+    AssertEq(s.Substr(2, 20), "a");
+    AssertEq(s.Substr(3, 1), "");
+    let parts = s.Split("");
+    AssertEq(parts.Len(), 3);
+    AssertEq(parts.Get(1), "🙂");
+    AssertEq("".Split("").Len(), 0);
+}
+
+fn main() {
+    assignment_evaluates_value_before_destination();
+    string_methods_use_scalar_offsets();
+    Io.Println("eval order and Unicode ok");
+}

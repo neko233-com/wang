@@ -7,6 +7,10 @@
 > 源码依据：`crates/wang-core/src/lexer.rs`、`parser.rs`、`ast.rs`、`types.rs`、`checker.rs`、`interp.rs`。
 > 配套文档：[`./packages.md`](./packages.md)（包与依赖）、[`./stdlib.md`](./stdlib.md)（标准库）、[`./style-guide.md`](./style-guide.md)（风格指南）、[`./hot-reload.md`](./hot-reload.md)（热重载）。规格见 [`../openspec/specs/language-core/spec.md`](../openspec/specs/language-core/spec.md)。
 
+## 脚本入口 [implemented]
+
+`wang script` 允许在入口文件直接写语句。完整语句可在换行、右花括号或文件末尾省略分号。未写脚本级 return 时，末尾未以分号结束的表达式回显非 void 结果；有 return 时按整数退出码处理。隐式入口提供 `args: [string]`，逐行模式还提供 `line: string`、`lineNo: int`。普通模块不变。返回 any 时保留表达式的实际计算类型，避免整数、浮点算式被当作无类型运算。示例和边界见 [Wang Script](script.md)。
+
 ## 1. 文件与包
 
 一个 Wang 程序由一个入口文件和若干被导入的模块组成。
@@ -100,6 +104,7 @@ let shader = r"vec3 p = position;";
 | 关键字 | 语义 | 状态 |
 |---|---|---|
 | `fn` | 声明函数 / 方法 | `[implemented]` |
+| `enum` | 显式整数枚举，见 §4.7 | `[partial]` 双后端待集中验收 |
 | `async` | 标记异步函数（顶层函数与类内方法均可） | `[implemented]`，见 §13 |
 | `await` | 异步求值表达式前缀，仅在 async 上下文合法 | `[implemented]`，见 §13 |
 | `struct` | 声明结构体（与 `class` 同一 AST 节点，兼容别名） | `[implemented]` |
@@ -126,7 +131,7 @@ let shader = r"vec3 p = position;";
 | `wang` | 协程启动关键字，固定组合为 `wang func fn(args);` | `[implemented]`（基础，见 §12） |
 | `readonly` | 只读字段修饰符（见 §5.4） | `[implemented]` |
 
-**不存在**的关键字：`match` `enum` `impl` `trait` `switch` `nil` `null` `self`。
+**非保留字**：`match`（仅在 §7.7 的上下文中识别）、`impl`、`trait`、`switch`、`nil`、`null`、`self`。
 
 ## 4. 类型系统
 
@@ -139,6 +144,7 @@ let shader = r"vec3 p = position;";
 | `int` `int8` `int16` `int32` `int64` | 有符号整数；`int` 为 64 位 |
 | `uint` `uint8` `uint16` `uint32` `uint64` | 无符号整数；`uint` 为 64 位 |
 | `byte` | `uint8` 的别名 |
+| `byte[]` / `bytes` | 可变字节缓冲，按引用传递；不是普通数组 `[byte]`。只有 byte 支持后缀空方括号。见 [binary](binary.md) |
 | `rune` | `int32` 的别名，表示 Unicode 码点 |
 | `float` `float32` `float64` | 浮点；`float` 为 64 位 |
 | `string` | UTF-8 字符串 |
@@ -270,28 +276,39 @@ fn main() {
 - `List<T>` / `[T]` 可赋给 `ReadOnlyList<T>`；`ReadOnlyList` 元素类型协变。
 - 读取面：`len/get/contains/join/where/map/any/all/count/first` 与索引 `values[i]`。
 - `push/pop/set/insert/remove/clear` 在只读类型上直接编译错误：`mutates a ReadOnlyList`。
-- `ReadOnlyMap` 保留 `len/get/get_or/has/keys/values`；`ReadOnlySet` 保留 `len/has/values`。
-- 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
-
-### 4.7 没有 `enum` 时怎么表达"固定几个选项"
-
-Wang 没有 `enum`/标签联合。要在编译期收窄取值，**只有一种推荐写法**：用 `int` 常量 + 具名函数做边界，不要用裸字符串分发。
+- `Map<K, V>` 可直接赋给相同键值类型的 `ReadOnlyMap<K, V>`，保留 `Len/Get/GetOr/Has/Keys/Values`。`Set<T>` 可赋给同元素类型的 `ReadOnlySet<T>`，保留 `Len/Has/Values`。这两种视图共享原容器，不允许反向赋值或写入。
+- `Map.GetOr(key, fallback)` 仅在键不存在时返回默认值；值为零、空串或 false 仍算命中。`Map.Keys()`、`Map.Values()` 和 `Set.Values()` 按插入顺序生成独立的浅快照，不随原容器增删而改变。`Clear()` 清空原集合，保留可用句柄和别名，队列重新入队仍按 FIFO 读取。
 
 ```wang
-// 轴：0 = X, 1 = Y, 2 = Z
-fn axis_name(axis: int) -> string {
-    if (axis == 0) { return "x"; }
-    if (axis == 1) { return "y"; }
-    if (axis == 2) { return "z"; }
-    throw "axis out of range: " + int_text(axis);
+let m: Map<string, int> = Map.New();
+m.Set("a", 0);
+let view: ReadOnlyMap<string, int> = m;
+let saved = view.Values();
+AssertEq(view.GetOr("a", 9), 0);
+m.Clear();
+AssertEq(view.GetOr("a", 9), 9);
+AssertEq(saved[0], 0);
+```
+- 运行时仍是同一个 `List` / `Map` / `Set` 值，无额外包装；只读是编译期契约，zero-cost。
+
+### 4.7 显式整数枚举 [partial]
+
+```wang
+enum Axis { X = 0, Y = 1, Z = 2 }
+
+fn horizontal(axis: Axis) -> bool {
+    return axis == Axis.X;
 }
 
-fn axis_ok(axis: int) -> bool {
-    return axis >= 0 && axis <= 2;
+fn main() {
+    Io.Println(horizontal(Axis.X));
+    Io.Println(Axis.Z);
 }
 ```
 
-调用侧先 `axis_ok(a)` 再进入业务，越界在函数入口显式 `throw`。**代价要说清**：字符串轴名（`"x"`/`"y"`/`"z"`）没有编译期校验，拼错要到运行期才炸——这是当前没有 `enum` 的真实短板，不要用"约定"糊过去。
+每个成员必须显式指定整数，名称和值在同一枚举内均不能重复。成员之间用逗号，末尾逗号可省略。函数可以在枚举声明之前引用它。大写开头或显式 `pub` 的类型可从其他模块使用，例如 `let a: geom.Axis = geom.Axis.Y;`。
+
+同一枚举可用 `==` / `!=` 比较；不同枚举即使值相同也不能直接比较、赋值，不能直接传整数代替枚举。全局枚举变量必须初始化。上例预期输出 `true` 与 `2`，显示的是整数而非名称。热更保留标量枚举时，原类型、成员名和值必须一致，否则回滚。带数据的变体、模式穷尽检查和跨 FFI 传递不在此范围。
 
 ### 4.8 数值网格吸附的惯用写法
 
@@ -512,6 +529,10 @@ y %= 2;
 
 赋值目标可以是局部变量、字段（`self.hp += amount`）或索引位置。
 
+普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。
+
+普通二元运算先取左值再取右值，`&&` 和 `||` 短路时不执行右侧。复合赋值按“读旧值、算右侧、定位并写回”执行。`base()[index()] += rhs();` 的调用顺序是 `base → index → rhs → base → index`。两次定位可能返回不同目标；如只需定位一次，请先把接收者和下标保存到局部变量。`mod.Total += n;` 直接读写导入模块的公开可变全局变量，不受同名局部变量影响。
+
 ### 6.3 条件 `if` / `else`
 
 ```wang
@@ -598,6 +619,7 @@ let b = !true;
 算术 `+ - * / %`；相等 `== !=`；比较 `< <= > >=`；逻辑 `&& ||`。
 
 - 整数与浮点不能直接混算，需显式转换；有符号与无符号不能直接混算（检查期报错并提示加 cast）。
+- `int` / `int64` 的加、减、乘和取负按 64 位补码回绕，比较不经浮点转换。整数除法向零截断，非零余数与被除数同号。最小值 `-9223372036854775808` 除以 `-1` 回绕为最小值，余数为 0。除数为 0 时，除法与取余都报运行期错误 `division by zero`。
 - `+` 可用于字符串拼接。
 
 ### 7.4 调用、字段、索引
@@ -641,6 +663,29 @@ let n = boxed as int;        // ok
 // let s = boxed as string;  // runtime error: cannot cast ...
 ```
 
+
+### 7.7 模式匹配表达式 `match` [partial · 已写待验]
+
+```wang
+enum Status { Pending = 1, Shipped = 2 }
+
+fn action(state: Status, attempts: int) -> string {
+    return match (state) {
+        Status.Pending if (attempts > 2) => "review",
+        Status.Pending => "retry",
+        Status.Shipped => "track",
+    };
+}
+```
+
+只求值一次 `state`。按源码顺序尝试模式，匹配后才计算可选的布尔守卫；守卫为假继续向下。只计算命中分支的结果，所有分支都要通过类型检查，结果须能赋给同一个非 `void` 类型。普通调用 `match(n)` 和名为 `match` 的局部变量保持原义。
+
+- 枚举或布尔值要列全无守卫分支，或使用 `_` 兜底。新增成员后遗漏的分支由 `E_MATCH_MISSING` 列明；已有无守卫模式完全覆盖的重复分支报 `E_MATCH_UNREACHABLE`。守卫不计入穷尽覆盖。
+- 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
+- 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
+- 目前不支持从模式中绑定新变量。四条执行路径、移动宿主和编辑器仍待集中验收；不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+
+完整示例见 [订单分派](../examples/dispatch_match.wang)。
 
 ## 8. 运算符优先级
 
@@ -728,6 +773,8 @@ fn main(args: [string]) {
 
 > 源码另提供 `Reflect.FieldAnnotations(target, field)` 与 `Reflect.FieldGet(target, field, anno, key)`，用于字段级注解查询，示例见 `examples/class.wang`。
 
+目标可以使用名称或检查器完整键，未限定时按类型、函数（含方法）、全局变量查找；`type:`、`fn:`、`global:` 限定种类，例如 `fn:Account.describe`。重复同名注解按声明顺序列出，取参数时只查第一个。`"value"` 优先使用同名参数，否则取首个位置参数；`"+001"` 与 `"1"` 都表示第二个位置参数。字段与注解列表可以独立修改，后续查询不受影响。示例：[reflection_schema.wang](../examples/reflection_schema.wang)。
+
 反射目标名约定：类型用类型名（如 `"Player"`）；方法用 `"Class.method"`（如 `"Player.heal"`）。
 
 ```wang
@@ -801,7 +848,7 @@ fn main() {
 | `Channel.Unlimited()` | 近似无界（容量 1,000,000） |
 | `Channel.Rendezvous()` | 当前按容量 1 实现，不是严格同步交接 |
 | `send(v)` / `sendBlocking(v)` | 队列满时阻塞，直到可写或被取消 |
-| `trySend(v) -> bool` | 不阻塞；失败返回 `false` |
+| `TrySend(v) -> bool` | 不等待空位；成功时恰好入队一次并返回 `true`；已满或已关闭时返回 `false`，不改变队列 |
 | `receive()` / `recv()` | 队列空时阻塞；关闭且空时报错 |
 | `tryReceive()` / `tryRecv()` | 不阻塞；无数据返回 `void` |
 | `receiveOr(fallback)` | 无数据时返回默认值 |
@@ -917,6 +964,8 @@ error: `await` is only allowed inside an `async fn`
 
 ## 14. 测试与任务运行器（基础）
 
+在 `@test` 函数前可加一个 `@platform("windows")`、`@platform("linux")` 或 `@platform("macos")`。不匹配宿主时，解释器报告 `skipped`，native 与 `@skip` 一样不生成该测试入口。文件仍参与检查；平台拼写错误、重复注解均为测试错误。`--strict` 仍要求至少一个用例实际执行。
+
 - **`wang test`** `[implemented]`（基础；截至 2026-12-06 21:25 构建实测）：收集挂 `@test` 注解的函数，按 `-j/--jobs` 并发执行。
   - 探测命令：`target\debug\wang.exe test examples\tests.wang -j 2`
   - 实测输出：`running 12 test(s) with 8 thread(s)`，逐条 `test <name> ... ok (0 ms)`；`@skip` 显示 `skipped`，末尾 `result: 11 passed, 1 skipped, 0 failed, 12 total`。
@@ -988,6 +1037,8 @@ fn main() {
 ```
 
 解析顺序：内置方法 → 结构体 / 接口方法 → 扩展函数。当前模块优先；其他模块的扩展必须是 `pub`；同优先级多个候选报歧义。没有 `extend Type { ... }` 声明块。
+
+**显式语言扩展插件（已写待验）**：`@extension("Wrap") pub fn wrap_text(text: string, left: string, right: string) -> string` 让直接导入该包的文件可以写 `"Wang".Wrap("[", "]")`。原函数仍可写为 `labels.wrap_text("Wang", "[", "]")`。不传别名的 `@extension` 使用函数名。仅显式扩展要求直接导入；普通 UFCS 的规则不变。见[扩展包开发](language-extensions.md)。
 
 ### 17.2 集合查询
 

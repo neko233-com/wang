@@ -1,0 +1,19 @@
+@test
+fn try_send_enqueues_once_without_waiting() {
+    let ch: Channel<int> = Channel.Create(1);
+    Assert(ch.TrySend(41));
+    Assert(!ch.TrySend(42));
+    AssertEq(ch.Len(), 1);
+    AssertEq(ch.Receive(), 41);
+    Assert(ch.TrySend(43));
+    ch.Close();
+    Assert(!ch.TrySend(44));
+    AssertEq(ch.Receive(), 43);
+    Assert(!ch.TrySend(45));
+    AssertEq(ch.Len(), 0);
+}
+
+fn main() {
+    try_send_enqueues_once_without_waiting();
+    Io.Println("try_send ok");
+}

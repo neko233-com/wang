@@ -38,6 +38,27 @@ fn pinned_clock_and_both_layouts_are_exact() {
     fs.revoke("delete");
 }
 
+@platform("linux")
+@test
+fn utf8_log_path_rotates_by_bytes_without_splitting_records() {
+    let dir = fs.temp_dir("native-log-bytes");
+    let path = dir + "/日志/服务.log";
+    Log.Configure(path, "info", 8, 1);
+    Log.SetLogger("字节");
+    Log.SetClock(0);
+    Log.SetAppender("file");
+    Log.SetMaxLines(0);
+    Log.Info("一");
+    Log.Info("二");
+    Log.Info("三");
+    let prefix = "1970-01-01T00:00:00.000Z INFO  [字节] ";
+    AssertEq(fs.read_text(dir + "/日志/服务-1970-01-01.1.log"), prefix + "二\n");
+    AssertEq(fs.read_text(path), prefix + "三\n");
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
 fn disable_logging() -> int64 {
     Log.SetLevel("off");
     return 1;

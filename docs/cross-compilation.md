@@ -115,7 +115,7 @@ $env:CC_aarch64_apple_ios = "xcrun --sdk iphoneos clang"
 
 ### 7.4 交叉目标的运行时边界（不得写成已支持）
 
-- `net.*` 的 Cranelift 运行时目前只有 Windows/winsock2 实现。交叉到 Linux/macOS/Android/iOS 时，`net.*` 在运行期返回 `net: sockets are not wired for this target yet`（不崩、不假装成功）。这些平台联网暂时走 wang2cpp 通道。
+- Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 musl 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 只有交叉检查，未实跑。不得推断 Android/iOS 或 WebSocket/TLS 支持。
 - `ws.*` 只有 wang2cpp 通道有实现；Cranelift 通道调用即编译期报不支持。
 - `https://` / `wss://` 在所有 AOT 通道显式拒绝，错误文本含 `not available in the AOT backend yet`。
 - 交叉产物不含宿主插件、不含 profiler 插桩。

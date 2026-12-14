@@ -1,8 +1,41 @@
-# AOT：wang2cpp 原生编译
+# wang2cpp：正式 C++17 编译与宿主导出
+
+> wang2cpp 与 [Cranelift](aot-cranelift.md) 都是正式维护后端。日期和样本只说明当时结果；主线要求两个后端分别对照 VM，另验收引擎平台编译、运行和热更。
 
 > 现状 **[implemented]（截至 2026-12-06 构建实测）**：`wang build-cpp` 一条命令产出可执行文件；`--emit-cpp` 只输出 C++ 源码供审阅。`wang build --target native` 保留为兼容别名。本文记录 wang2cpp 路径、架构、支持子集、语义对齐与验收门禁。
 > `wang build-bin` 自 2026-12-07 起默认走 Cranelift AOT，不再内嵌 `.wanglib`；旧行为保留为 `--vm`。Cranelift 后端见 [`./aot-cranelift.md`](./aot-cranelift.md)。
 > 解释器现状见 [`./embedding.md`](./embedding.md)；Wasm 目标见 [`./wasm.md`](./wasm.md)；规格归属 `openspec/specs/aot-wang2cpp/spec.md`（规划路径）。
+
+<a id="consumers"></a>
+## 仍在使用的调用方（2026-12-13 源码记录，非实机验收）
+
+**导出契约（已写待验）**：`--emit-cpp` 输出单一 C++17 翻译单元，默认入口前的标记为 `// WANG_HOST_ENTRY_V1`。现有宿主也可继续在最后一个 `int main(int argc, char** argv)` 处截断；前缀内条件编译已经闭合。保留 `w_register_interfaces`、`w_register_readonly_fields`、`w_init_globals` 与 `fn_m0__*`。若不截断，MSVC 导出入口用系统宽字符命令行转换，普通本机构建仍用 wmain。
+
+**反射**：两端由同一检查器投影生成只读元数据。C++ 通过排序的只读表查找，列表每次独立构造。普通 C++ 编译只保留生成的 Wang 调用能查询的行；显式导出保留完整查询表，供宿主在源码之外调用，例如快照需要 `w_meta_kind`、`w_meta_fields`、`w_meta_field_type`。未调用的函数体是否移除由独立的可达性和链接规则决定。
+
+同级 BlackEngine 仓库有脚本依赖 `build-cpp --emit-cpp` 生成单个翻译单元，还会追加宿主代码。保留命令名、生成入口与现有文件结构。不要把 `build-bin` 的独立可执行文件直接当作可嵌入的替代品。
+
+| 场景 | 入口 | 用途 |
+|---|---|---|
+| BlackEngine Android 游戏 APK | `tools/pack-apk.wang.ps1` | 游戏入口转 C++，追加平台适配后用 NDK 编成各 ABI 的 `libblackengine.so`。可选变体另编 `libbevariant.so`。使用 `--no-plugins`，不是 Wang VM 热更。 |
+| BlackEngine iOS / Windows | `tools/pack-ios.ps1`、`tools/windows/build.ps1` | 生成玩家程序源码，接入各自宿主。 |
+| BlackEngine Web / 重载和回归 | `web/compile-game.ps1`、`tools/build-reload.ps1`、`tools/test-game-snapshot.ps1`、`tools/test-game-budget.ps1` | 编译游戏翻译单元，供后续工具链和测试使用。 |
+| Wang 离线 Playground APK | [build-apk.ps1](../scripts/build-apk.ps1) | **不用 wang2cpp**。生成或复用网页和 Wasm，由 WebView 加载。 |
+
+两个后端都需分别验收原生游戏循环、渲染、输入、平台 ABI 和业务脚本热更。VM + `.wanglib` 可承担脚本替换，不自动提供游戏宿主、原生导出或打包流程。
+
+### 独立宿主门禁（已写待验）
+
+```powershell
+wang task cpp-host
+# 在相应平台附加移动工具链；使用同一候选。
+pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang ./target/release/wang.exe -AndroidNdk $env:ANDROID_NDK_HOME
+pwsh -NoProfile -File scripts/verify-cpp-host.ps1 -Wang ./target/release/wang -AppleMobile
+```
+
+[脚本](../scripts/verify-cpp-host.ps1)要求两条 CLI 路径导出的源码一致，以 [player 样例](../examples/host_player.wang)分别构建独立程序、截断后接管入口的程序、包含完整源码的动态库。独立程序对照 VM；另两种由独立宿主连续初始化并读取几何数据、旋转、八参数调用及反射快照，检查实际返回值。工件和输出在 `build/cpp-host/<唯一编号>/`。
+
+NDK 额外链接 arm64 和 x86_64 共享库；Xcode 构建 iOS 设备及模拟器 arm64 静态库。两者都是工具链证据，不是可安装包、真机执行或实际 BlackEngine 工程通过。后者仍必须在对应仓库用真实玩家和游戏工程验收。
 
 ## 1. 现状 [implemented]（截至 2026-12-06 构建实测）
 

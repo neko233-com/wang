@@ -1,0 +1,4 @@
+currency,id,status,price,quantity
+CNY,0001,paid,19.99,3
+CNY,0002,refunded,4.20,1
+CNY,0003,paid,0.10,2

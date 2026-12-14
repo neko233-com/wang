@@ -12,12 +12,12 @@
 |---|---|---|
 | S1-lifecycle | `bind` / `start` / `shutdown` / `count` / `addr` 句柄模型 | [implemented] 解释器 |
 | S2-concurrency | acceptor OS 线程 + 每连接 worker OS 线程 | [implemented] 解释器；事件循环 [planned] |
-| S3-frame-rpc | 长度前缀二进制帧，`echo` / `add` 方法，byte[] 直出直读 | [implemented] 解释器；native AOT [blocked] |
+| S3-frame-rpc | 长度前缀二进制帧，`echo` / `add` 方法，byte[] 直出直读 | [implemented] 解释器；Windows x64 和 Linux x86_64 native [partial] |
 | S4-shutdown | 停止接受 → 排空（带超时）→ 强关，返回关闭耗时 µs | [implemented] |
 | S5-timeout-cancel | 读超时沿用 `Net.SetTimeout`；worker 随连接退出 | [implemented] 解释器；请求粒度取消 [planned] |
 | S6-async | 语言无调度器；`async fn` / `await` 同步求值 | 现状冻结，不得假装真调度器 |
 | S7-cluster | `cluster.discover` / `heartbeat` / `membership` 接口冻结 | **[planned]**，调用显式报错 |
-| S8-wasm-aot | wasm32 不可用；native AOT 受 `byte[]` lowering 缺口阻塞 | [implemented] 边界 |
+| S8-wasm-aot | wasm32 不可用，Windows 和 Linux 的 native 子集见 S9–S12 | [partial] |
 
 ---
 
@@ -63,7 +63,7 @@
 - 约束 3：解释器 worker Vm 各自持有独立 `NetRegistry`，socket 句柄不能跨 Vm 共享；并发服务循环因此落在 Rust 后端，Wang 代码层不自行 fan-out 连接。
 - 实测（debug 构建，本机回环，`docs/server.md` 压测小节）：2000 连接 / 30 s 0 丢失、峰值 RSS 82.25 MB（约 2009 线程）；10000 连接 / 60 s 0 丢失、0 错误、峰值 RSS 350.07 MB。万级线程为当前模型上限边界。
 
-### Requirement: S3-frame-rpc — 二进制帧 RPC [implemented] 解释器；native AOT [blocked]
+### Requirement: S3-frame-rpc — 二进制帧 RPC [implemented] 解释器；Windows x64 / Linux x86_64 native [partial]
 
 二进制 RPC 帧 MUST 使用四字节小端长度前缀，随后直接传输有效载荷。
 
@@ -87,9 +87,9 @@
 - `echo`：回包 = 请求 payload 原样。
 - `add`：入参 16 字节（两 i64 LE），回包 8 字节（和的 i64 LE）。
 
-- 约束 1（零拷贝）：帧收发复用 `Net.TcpSendBytes` / `Net.TcpRecvInto`；通路内 MUST NOT 产生中间 `String`。`frame`/`pack_i64` 产出的 `byte[]` 是后端打包缓冲，不属于字符串中转。
+- 约束 1（零拷贝）：帧收发复用 `Net.TcpSendBytes` / `Net.TcpRecvInto`；通路内 MUST NOT 产生中间 `String`。`frame`/`pack_i64` 产出的 `byte[]` 是显式打包缓冲，不属于字符串中转。
 - 约束 2（帧完整性）：worker 内 `read_exact` 收满 4 字节头再收满 payload；EOF / 重置 / 写失败即断开该连接，不向其它连接传播错误。
-- 约束 3（AOT 边界）：native AOT（Cranelift `build-bin` native）与 wang2cpp **[blocked]**，根因是 `byte[]`/`memview` 尚未 AOT lowering；使用本包的程序 MUST 不能被静默编译成 native 产物。文档 MUST NOT 把解释器通过写成 native 可用。
+- 约束 3（AOT 边界）：Windows x64 与 Linux x86_64 Cranelift 已接入帧与服务生命周期；wang2cpp [blocked]。
 
 回归证据：
 
@@ -101,8 +101,8 @@
 `shutdown(handle, drain_ms)` 顺序 MUST 为：
 
 1. 置 `stopping`，关闭监听，停止接受新连接；
-2. 轮询等待在途连接排空（上限 `drain_ms`，1 ms 粒度）；
-3. 超时后清空连接表、强关剩余连接；
+2. 等待在途连接排空（上限 `drain_ms`）；
+3. 超时后打断剩余连接并等待 worker 注销；
 4. 返回经过墙钟时间（µs）。
 
 - 约束 1：`drain_ms <= 0` 表示不等待，直接强关。
@@ -118,8 +118,8 @@
 
 本项 MUST 遵守以下行为与支持边界：
 
-- 约束 1：读超时沿用 `Net.SetTimeout(handle, ms)`；server 连接句柄在后端持有，worker 阻塞读受同一超时约束。
-- 约束 2：既有 `Task.Cancel` / `token.cancel` 在 sleep / 通道阻塞点自杀式退出；server worker 没有独立可取消句柄，**按请求粒度的在线取消为 `[planned]`**。
+- 约束 1：`Net.SetTimeout(handle, ms)` 只对持有的流或 UDP 句柄生效，不设置另一端私有 worker 的请求期限。
+- 约束 2：既有 `Task.Cancel` / `token.cancel` 在 sleep / 通道阻塞点协作返回；生成代码 MUST 清理局部所有权句柄并由任务入口释放捕获的 Arc；server worker 没有独立可取消句柄，**按请求粒度的在线取消为 `[planned]`**。
 - 约束 3：连接关闭即 worker 退出；不提供服务端主动踢除单连接的 API。
 
 #### Scenario: 设置连接超时
@@ -157,9 +157,45 @@
 本项 MUST 遵守以下行为与支持边界：
 
 - wasm32：`sys.server_*` / `sys.cluster_*` 整组返回 `` `<name>` is not available in the WebAssembly runtime ``。
-- native AOT：见 S3 约束 3，受 `byte[]` lowering 缺口阻塞；不得在 AOT 分派表伪登记。
+- native AOT：见 S3 与 S9；禁止静默回退解释器。
 
 #### Scenario: WebAssembly 访问服务原语
 
 - **WHEN** WebAssembly 访问服务原语
 - **THEN** 返回不可用错误。
+
+### Requirement: S9-loopback — 可靠 RPC 回环
+解释器和 Windows x64 native SHALL 支持完整帧读写、echo 和二进制 add，按补码回绕求和；单帧上限 16 MiB。停止服务 MUST 退出 accept 循环并在排空期限后断开未完成连接。
+
+#### Scenario: 分段和重用
+- **WHEN** 复用连接发送多条请求，或客户端在关闭时保持空闲
+- **THEN** 帧之间不串包，关闭后不再保留监听器和活动连接。
+
+### Requirement: S10-codec — 帧编码独立于传输
+Windows 与 Linux native MUST 在不需要 RPC 服务端或套接字的情况下实现相同的小端帧编码、长度读取、int64 对打包和首整数读取。Linux hosted 链接仅调用编解码的程序时不得引入监听或连接依赖。
+
+#### Scenario: 字节往返
+- **WHEN** 打包负数、空帧、含零字节的负载并读取短帧
+- **THEN** 字节与解释器一致，短帧长度为 -1，短整数读取为 0。
+
+### Requirement: S11-hosted — Linux musl 原生 RPC
+Linux hosted native MUST 使用独立接收线程及每连接工作线程，支持跨读分片的帧、多帧复用、echo、补码回绕 add、并发连接与单调时钟限时排空。空请求、超限和截断必须关闭对应连接，不能终止服务进程。
+
+#### Scenario: 存在半帧连接时关闭
+- **WHEN** 一条连接只发送部分帧头，另一连接完成请求，随后以有界预算关闭服务
+- **THEN** 完整请求先得到正确响应，超时后半帧连接被释放，活动数归零，监听端口可重新绑定。
+
+### Requirement: S12-interruption — 关闭不依赖对端继续发送
+Windows 和 Linux 解释器及原生服务 MUST 在排空期限届满时打断阻塞的工作线程，完成注销后才返回；不能要求客户端先关闭。等待请求分片期间不得因内部轮询超时而截断有效帧。
+
+#### Scenario: Windows 半帧断开
+- **WHEN** 保持两个连接，一个只发出下一帧的单字节头，服务端发起限时关闭
+- **THEN** 无需客户端进一步写入或关闭即返回，活动连接数为零。
+
+### Requirement: S13-wang-wire — Wang 负责帧与参数
+
+server 的公开编解码入口和 RpcClient 的长度读写 MUST 使用 Wang 的 binary / framing，不调用 Sys.ServerFrame、Sys.ServerFrameLen、Sys.ServerPackI64 或 Sys.ServerUnpackI64。保留已有宿主原语供直接调用者使用。客户端发送大帧时 MUST 直接使用原始负载缓冲，先写完整头再写载荷，不能分配第二份等长请求。单连接按请求顺序使用，不承诺并发复用。
+
+#### Scenario: 分开验证裁剪与宿主兼容性
+- **WHEN** Windows x64 或 Linux x86_64 musl native 分别构建仅用 server 编解码、直接使用 Sys 帧原语和完整 RPC 的程序
+- **THEN** 只有直接调用 Sys 帧原语者保留 wang_frame_codec，只有 RPC 服务使用网络及服务入口；四个公开编解码函数的返回值与既有协议一致。

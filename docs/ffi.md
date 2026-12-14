@@ -2,9 +2,9 @@
 
 > 状态：解释器侧跨平台加载抽象 + 三套 ABI 槽位模型已落地；Win64 在 Windows x64
 > 解释器与 native AOT 双侧实跑通过（Vulkan loader 探针双侧 stdout 一致，见 §8）。
-> SysV AMD64（Linux x86_64）与 AAPCS64（Android/Linux/macOS ARM64）
-> 目前**仅由 Rust 槽位布局单测覆盖，未在目标平台实跑**（本机无 Linux/macOS/
-> Android 环境，WSL 与 Docker 均不可用）；不得在别处写成已端到端支持。
+> Linux x86_64 musl：Kiri 中解释器和 Cranelift 已实测裸指针、整数/浮点槽、
+> 指针槽、UTF-8 C 字符串与缺库失败。SysV AMD64 和 AAPCS64 真实外部函数
+> 调用仍未端到端验收；槽位布局单测不代表任意动态库可用。
 
 ## 1. 声明语法
 
@@ -134,7 +134,7 @@ SysV AMD64 与 AAPCS64 的标量整型/指针、浮点按类计数；Win64 的�
 | `Ptr.CallVoid(fn: ptr, a0..a13: int/ptr) -> void` | 裸函数指针间接调用，无返回值 |
 | `Ptr.ReadCstr(p: ptr) -> string` | 读 NUL 结尾 UTF-8/ASCII 缓冲到 Wang 字符串（native AOT 已支持） |
 | `Ptr.ToCstr(s: string) -> ptr` | 支持字符串表达式；拷贝 UTF-8 并追加 NUL，返回独立指针，调用方用 `Ptr.Free` 释放 |
-| `Ptr.ReadWide(p: ptr) -> string` | 读 NUL 结尾 UTF-16 缓冲到 Wang 字符串（native AOT 暂不支持，显式报错） |
+| `Ptr.ReadWide(p: ptr) -> string` | 读 NUL 结尾 UTF-16LE，最多 256 个码元；孤立代理项替换为 U+FFFD（Cranelift 已写待验） |
 
 ### 裸函数指针调用约定（`ptr.call_*`）
 
@@ -205,19 +205,20 @@ SysV AMD64 与 AAPCS64 的标量整型/指针、浮点按类计数；Win64 的�
   `ffi: cannot resolve `WangNoSuchExport` in library "kernel32.dll"`，退出码 1。
 - [x] `Ptr.Resolve` + 裸 `Ptr.CallI32` 与直接 extern thunk 结果一致（`ptr_call.test.wang`）。
 
-### 未在目标平台实跑（如实标注）
+### 跨平台实测与待验收项
 
-- [ ] **Linux x86_64（SysV AMD64）**：槽位分配由 `ffi_abi.rs` 单测断言；本机无
-      Linux 环境、无 WSL / Docker，未做真实 `dlopen` + SysV 调用。
+- [x] **Linux x86_64 裸指针**：`scripts/verify-hosted-linux.ps1 -Full` 验证分配、读写、
+      空指针、从已知缓冲区内起始的跨界读、非基址释放和重复释放。外部地址不具备通用边界检查。
+- [ ] **Linux x86_64（SysV AMD64）**：目标 ABI 已接线；静态 musl 探针只验证缺库失败，未做成功的 `dlopen` + SysV 调用。
 - [ ] **macOS / Android ARM64（AAPCS64）**：同上，仅槽位模型单测覆盖，未在目标机器实跑。
-- [ ] AOT freestanding 分支非 Windows FFI：`[blocked]`；hosted `dlopen` 分支未经目标平台编译验证。
+- [ ] AOT freestanding 分支非 Windows FFI：`[blocked]`，与 hosted 分支分开验收。
 
 ### native AOT（Cranelift）现状
 
 - [x] Cranelift native thunk：`wang_ffi_resolve` 解析地址 → `call_indirect` 按目标
       默认调用约定间接调用；Win64 寄存器顺序此前已反汇编核对。
 - [x] Windows x64：`pwsh -NoProfile -File scripts/verify-native-ffi.ps1` 验证 DLL 绑定、裸指针、负例、整数/指针双端输出。浮点与混参用 native 的 sqrt、ldexp 验算；解释器的固定 thunk 不保证混参等价。
-- [partial] 仅跟踪运行时自有分配；无法保证外部裸地址、过期别名或 DLL 输入的内存安全。未绑定的 extern、非标量签名及 ReadWide 不得作为已支持接口使用。
+- [partial] 仅跟踪运行时自有分配；无法保证外部裸地址、过期别名或 DLL 输入的内存安全。未绑定的 extern、非标量签名不得作为已支持接口使用。`Ptr.ReadCstr`（最多 4096 字节）和 `Ptr.ReadWide` 从自有分配内起读时，在分配末尾之前只读完整码元，空指针报错。
 - [ ] `lib.*` 内置目前仅解释器侧分派；native AOT 尚未接线 `Lib.Open/sym/close`。
 
 ### Vulkan loader 探针（Windows x64，双侧实跑）

@@ -1,0 +1,15 @@
+// Use with --each. Emit a field as JSON, retaining types and literal dotted keys.
+if (args.Len() != 1) {
+    Io.Eprintln("usage: wang script --each scripts/json-field.script.wang -- <field>")
+    return 2
+}
+if (line.Trim().Len() == 0) {
+    return
+}
+let row = Json.Order.Parse(line)
+let key = args[0]
+if (!Json.Order.Has(row, key)) {
+    Io.Eprintln("record {lineNo}: missing field {key}")
+    return 1
+}
+Io.Println(Json.Order.Stringify(Json.Order.Get(row, key)))

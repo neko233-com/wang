@@ -1,6 +1,14 @@
 # server — 线程化 TCP 服务 + 长度前缀二进制 RPC
 
-`server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 侧门面在 `crates/wang-core/stdlib/server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
+`server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 协议实现在 `crates/wang-core/stdlib/server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
+
+**当前候选已写待验。** 受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。本页历史实测描述迁移前的版本。
+
+## 帧限制与完整性
+
+Linux x86_64 hosted native 的历史版本实测过 TCP 回环与 RPC 服务。当前[模块门禁](../scripts/verify-hosted-linux.ps1)已写待验：帧编码程序可保留编码能力，但不应带入网络收发或 RPC 服务；UDP 程序不应带入 RPC 服务；RPC 程序必须实际完成回环请求、响应和关停。按静态 ELF 的能力域与运行结果判断，不要求某个函数符号必须存在。
+
+RPC 请求为 1 字节至 16 MiB，空请求、超限及截断响应报错。客户端循环读取直至收齐头与载荷，允许空响应；服务端遇到零长度或超限请求断开。add 按 64 位补码回绕。停止服务先等待 acceptor 退出，再排空或中断剩余连接。Windows x64 native 以毫秒粒度报告微秒，保留已关闭服务的状态以供查询。
 
 ## 架构与并发模型
 
@@ -25,9 +33,11 @@ bind ──► start ──► serve (accept + per-conn worker)
 `shutdown` 顺序：
 
 1. 置 `stopping`，关闭监听，**停止接受新连接**；
-2. 轮询等待在途连接排空（上限 `drain_ms`，1 ms 轮询一次）；
-3. 超时后清空连接表，**强关剩余连接**；
-4. 返回经过的墙钟时间（微秒）。
+2. 等待在途连接自然排空，上限 `drain_ms`；
+3. 超时后中断剩余连接，等待 worker 从登记表移除连接；
+4. 返回经过时间（微秒），包含退出和清理开销，故可能略高于排空预算。
+
+Windows 上单独调用 shutdown 不能可靠打断已经等待的 recv。解释器及原生 worker 在套接字暂不可用时使用 20 ms 的 WSAPoll 唤醒间隔，期间保留半帧进度，排空期限届满后检查退出标志。Linux 原生接收线程用管道唤醒 poll，工作线程阻塞读写，强关时由 shutdown 打断。
 
 关闭耗时在示例 `shutdown drain=53 us` 量级（空闲排空）。`drain_ms <= 0` 表示不等待，直接强关。
 
@@ -37,8 +47,8 @@ bind ──► start ──► serve (accept + per-conn worker)
 
 ## 超时与取消
 
-- **读超时**：沿用 `Net.SetTimeout(handle, ms)`；server 连接句柄在后端持有，worker 内的阻塞读受同一套超时约束。`ms <= 0` 清除超时。
-- **任务取消**：既有 `Task.Cancel` / `token.cancel` 已具备，取消在 sleep / 通道阻塞点自杀式退出。server 侧 worker 没有独立的可取消句柄；连接关闭即 worker 退出，不提供按请求粒度的在线取消。
+- **读超时**：`Net.SetTimeout(handle, ms)` 只作用于该 TCP 流或 UDP 套接字，`ms <= 0` 清除超时。服务端 worker 的私有连接不向调用者暴露，客户端读超时不设置服务端请求期限。
+- **任务取消**：既有 `Task.Cancel` / `token.cancel` 已具备，取消在 sleep / 通道阻塞点协作返回，清理局部句柄和任务捕获的 Arc。server 侧 worker 没有独立的可取消句柄；连接关闭即 worker 退出，不提供按请求粒度的在线取消。
 
 ## RPC 线格式（二进制，禁止 JSON 中转）
 
@@ -55,7 +65,7 @@ payload = 方法参数字节（按方法约定解释）
 | `echo` | 任意 payload | 原样回包，字节与请求一致 |
 | `add` | 16 字节：两个 i64 LE（`a` 低 8 字节 + `b` 高 8 字节） | 8 字节：和的 i64 LE |
 
-参数打包 / 解包由后端原语完成，避免在 Wang 层做位运算：
+公开的四个函数现在由 Wang 实现：`server.frame` 复用 `framing.frame_le`，整数参数和长度读写使用 `binary`。无需用字符串传递任意字节。宿主的 `Sys.ServerFrame` 等旧入口仍可直接调用，独立检查其符号；服务端 worker 与套接字仍由宿主实现。
 
 | 函数 | 签名 | 返回 | 说明 |
 |---|---|---|---|
@@ -74,7 +84,7 @@ let reply = client.call(payload);   // 发一帧、读一帧
 client.close();
 ```
 
-`RpcClient` 内部：`server.frame` 封帧 → `Net.TcpSendBytes` 直发 → `tcp_recv_into` 收 4 字节头 → `frame_len` 取长度 → 预分配回包缓冲 → 收满帧。
+`RpcClient` 在一条连接上顺序执行请求。1–256 字节请求用 `server.frame` 合并后发送；257 字节至 16 MiB 的请求先发送四字节长度，再直接发送原始载荷，不创建等长的第二份请求。两条路径使用的都是 `Net.TcpSendBytes`。随后 `Net.TcpRecvInto` 循环收齐头，`frame_len` 核对上限后分配回包缓冲并读满。请勿在同一连接交错调用，也不要在发送期间改写源缓冲。
 
 ## API
 
@@ -112,7 +122,7 @@ client.close();
 | 就绪多路复用 | `[planned]` | epoll / IOCP / kqueue 事件循环未实现 |
 | 真异步调度器 | `[planned]` | 语言无调度器；`async fn` / `await` 同步求值 |
 | 集群发现 / 心跳 / 成员 | `[planned]` | 见上节，调用显式报错 |
-| native AOT（Cranelift / `build-bin` native） | **[blocked] 依赖 `byte[]`/`memview` AOT lowering** | 本包帧编解码与 RPC 回包都走 `byte[]`；native 后端尚未降低 `byte[]`/`memview`，使用本包的程序无法 lowering 成 native 产物。AOT 侧按未支持构造显式报错，不得静默回退解释器。 |
+| native AOT（Cranelift Windows x64 / Linux x86_64 musl） | [partial] | 实测 echo / add、连续帧、分片、262145 字节负载、非法长度、半帧与空闲连接关闭。其他平台和高并发压力尚未验证。 |
 | WebAssembly 运行时 | 不可用 | `sys.server_*` 整组在 wasm32 目标返回 `is not available in the WebAssembly runtime` |
 | 每连接线程上限 | 已知边界 | 线程栈与调度开销随连接数线性增长；万级长连接的实测数字见下方压测，达不到的部分如实记录卡点（errno / 句柄 / 线程数），不谎报 |
 
@@ -181,9 +191,9 @@ fn main() {
 let srv = server.bind("127.0.0.1:0");
 server.start(srv, "add");
 let client = server.rpc_client(server.addr(srv));
-let params: bytes = Sys.ServerPackI64(40, 2);
+let params: bytes = server.pack_i64(40, 2);
 let reply = client.call(params);
-let sum = Sys.ServerUnpackI64(reply);   // 42
+let sum = server.unpack_i64(reply);   // 42
 ```
 
 ## 回归

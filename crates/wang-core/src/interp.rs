@@ -175,7 +175,7 @@ struct WebCoroutine {
     cancel: Option<Arc<AtomicBool>>,
 }
 
-/// Builtin namespaces referenced by the checked program, deduplicated and
+/// Package imports and builtin namespaces of the checked program, deduplicated and
 /// sorted. Used by the runtime capability assertion.
 fn referenced_modules(project: &CheckedProject) -> Vec<String> {
     let mut modules: Vec<String> = project
@@ -186,6 +186,7 @@ fn referenced_modules(project: &CheckedProject) -> Vec<String> {
             _ => None,
         })
         .collect();
+    modules.extend(project.imported_packages().map(str::to_owned));
     modules.sort();
     modules.dedup();
     modules
@@ -414,6 +415,24 @@ impl<H: Host> Vm<H> {
         project: Arc<CheckedProject>,
         preserve_hot: bool,
     ) -> Result<(), Vec<Diagnostic>> {
+        // Check before migrating state or evaluating any initializer.
+        if let Some(allowed) = &self.allowed_modules {
+            let denied: Vec<_> = referenced_modules(&project)
+                .into_iter()
+                .filter(|module| !allowed.contains(module))
+                .collect();
+            if !denied.is_empty() {
+                return Err(vec![Diagnostic::error_code(
+                    None,
+                    Span::default(),
+                    "E_MODULE_DENIED",
+                    format!(
+                        "runtime module capability violation: module(s) {} are not allowed",
+                        denied.join(", ")
+                    ),
+                )]);
+            }
+        }
         let old_project = self.project.clone();
         let old_globals = self.globals.clone();
         let old_reloads = self.reload_count;
@@ -440,7 +459,12 @@ impl<H: Host> Vm<H> {
             let default = default_value(&global.ty);
             if preserve_hot && global.hot {
                 if let Some(old) = preserved.get(key) {
-                    match migrate_hot_value(&project, &global.ty, old, &global.name) {
+                    let migrated = match old_project.as_deref() {
+                        Some(previous) => check_hot_enum(previous, &project, key, &global.ty, old)
+                            .and_then(|()| migrate_hot_value(&project, &global.ty, old, &global.name)),
+                        None => Err("missing prior hot state".to_string()),
+                    };
+                    match migrated {
                         Ok(migrated) => {
                             globals.insert(key.clone(), migrated);
                             preserved_keys.push(key.clone());
@@ -458,32 +482,6 @@ impl<H: Host> Vm<H> {
                 }
             }
             globals.insert(key.clone(), default);
-        }
-
-        // Runtime capability backstop: every module referenced by the loaded
-        // program must be within the permitted set. Violations abort the load
-        // with a structured diagnostic; this is not a warning.
-        if let Some(allowed) = &self.allowed_modules {
-            let mut denied: Vec<String> = referenced_modules(&project)
-                .into_iter()
-                .filter(|module| !allowed.contains(module))
-                .collect();
-            denied.sort();
-            denied.dedup();
-            if !denied.is_empty() {
-                self.project = old_project;
-                self.globals = old_globals;
-                self.reload_count = old_reloads;
-                return Err(vec![Diagnostic::error_code(
-                    None,
-                    Span::default(),
-                    "E_MODULE_DENIED",
-                    format!(
-                        "runtime module capability violation: module(s) {} are not allowed",
-                        denied.join(", ")
-                    ),
-                )]);
-            }
         }
 
         self.project = Some(project.clone());
@@ -1253,6 +1251,18 @@ impl<H: Host> Vm<H> {
             }
             ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
             ExprKind::Await(inner) => self.eval(module, scopes, inner),
+            ExprKind::Match { subject, arms } => {
+                let subject = self.eval(module, scopes, subject)?;
+                for arm in arms {
+                    if !self.match_pattern(module, scopes, &subject, &arm.pattern)? { continue; }
+                    if let Some(guard) = &arm.guard {
+                        let pass = self.eval(module, scopes, guard)?;
+                        if !cond_truthy(&pass, module, guard.span)? { continue; }
+                    }
+                    return self.eval(module, scopes, &arm.result);
+                }
+                Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
+            }
             ExprKind::Unary { op, expr: inner } => {
                 let value = self.eval(module, scopes, inner)?;
                 match op {
@@ -1386,6 +1396,9 @@ impl<H: Host> Vm<H> {
             }
             ExprKind::Field { base, name } => {
                 let res = self.resolution(expr.id);
+                if let Res::EnumVariant { value, .. } = &res {
+                    return Ok(Value::Int(*value));
+                }
                 if let Res::Global { module, name } = res {
                     let key = format!("m{}::{}", module, name);
                     return self.globals.get(&key).cloned().ok_or_else(|| {
@@ -1511,6 +1524,34 @@ impl<H: Host> Vm<H> {
                     module,
                     expr.span,
                 )
+            }
+        }
+    }
+
+    fn match_pattern(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        subject: &Value,
+        pattern: &MatchPattern,
+    ) -> Result<bool, RuntimeError> {
+        match pattern {
+            MatchPattern::Any => Ok(true),
+            MatchPattern::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
+            MatchPattern::Sequence { items, rest } => {
+                let (Value::Array(values) | Value::List(values)) = subject else { return Ok(false) };
+                let values = values.borrow();
+                if values.len() < items.len() || (rest.is_none() && values.len() != items.len()) {
+                    return Ok(false);
+                }
+                for (i, part) in items.iter().enumerate() {
+                    if matches!(part, MatchPattern::Any) { continue; }
+                    let at = if rest.is_some_and(|split| i >= split) {
+                        values.len() - (items.len() - i)
+                    } else { i };
+                    if !self.match_pattern(module, scopes, &values[at], part)? { return Ok(false); }
+                }
+                Ok(true)
             }
         }
     }
@@ -1898,7 +1939,7 @@ fn checked_any_cast(
             _ => false,
         },
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
-        Type::Enum(_) => matches!(value, Value::Int(_) | Value::UInt(_)),
+        Type::Enum(_) => false, // an erased integer cannot prove its original enum identity
         Type::Struct(key) => match &value {
             Value::Obj(obj) => {
                 let obj = obj.borrow();
@@ -1964,6 +2005,33 @@ fn default_value(ty: &Type) -> Value {
     }
 }
 
+// An enum occupies an integer slot. Consult both declaration tables before
+// migrating a hot scalar so a renamed or recycled code cannot change meaning.
+fn check_hot_enum(
+    previous: &CheckedProject,
+    next: &CheckedProject,
+    key: &str,
+    ty: &Type,
+    value: &Value,
+) -> Result<(), String> {
+    let prior = previous.globals.get(key).map(|g| &g.ty);
+    match (prior, ty, value) {
+        (Some(Type::Enum(a)), Type::Enum(b), Value::Int(code)) => {
+            if let (Some(old), Some(new)) = (previous.enums.get(a), next.enums.get(b)) {
+                if old.name == new.name && previous.modules[old.module].path == next.modules[new.module].path
+                    && old.variants.iter().find(|v| v.value == *code)
+                        .and_then(|v| new.variant(&v.name)).is_some_and(|v| v.value == *code)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        (Some(Type::Enum(_)), _, _) | (_, Type::Enum(_), _) => {}
+        _ => return Ok(()),
+    }
+    Err(format!("`{key}`: incompatible hot enum type or variant"))
+}
+
 /// Migrate a preserved hot value onto the v2 schema.
 ///
 /// Returns the migrated value on success. `Err` names the exact incompatible
@@ -1977,6 +2045,8 @@ fn migrate_hot_value(
 ) -> Result<Value, String> {
     match (ty, old) {
         (Type::Bool, Value::Bool(_)) => Ok(old.clone()),
+        (Type::Enum(key), Value::Int(code)) if project.enums.get(key)
+            .is_some_and(|def| def.variants.iter().any(|v| v.value == *code)) => Ok(old.clone()),
         (Type::Int(t), Value::Int(v)) if *v == t.wrap(*v) => Ok(old.clone()),
         (Type::UInt(t), Value::UInt(v)) if *v == t.wrap(*v) => Ok(old.clone()),
         (Type::Float(FloatTy::F32), Value::Float(v)) if *v == (*v as f32) as f64 => {
@@ -2070,6 +2140,9 @@ fn migrate_object(
         let migrated = match old.get(name) {
             Some(old_field) => {
                 migrate_hot_value(project, fty, old_field, &format!("{path}.{name}"))?
+            }
+            None if matches!(fty, Type::Enum(_)) => {
+                return Err(format!("`{path}.{name}`: a new enum field has no implicit default"));
             }
             None => field_default(fty, annos, &format!("{path}.{name}"))?,
         };

@@ -1,0 +1,97 @@
+import utf8;
+
+fn scalar_case(point: int32, hex: string) {
+    let data = Crypto.HexDecodeBytes(hex);
+    AssertEq(utf8.width(point), data.Len());
+    AssertEq(Crypto.HexEncode(utf8.encode(point)), hex);
+    Assert(utf8.valid(data));
+    AssertEq(utf8.count(data), 1);
+    AssertEq(utf8.first_error(data), -1);
+    let item = utf8.read(data, 0);
+    AssertEq(item.point, point);
+    AssertEq(item.size, data.Len());
+}
+
+@test
+fn utf8_scalar_boundaries() {
+    scalar_case(0, "00");
+    scalar_case(127, "7f");
+    scalar_case(128, "c280");
+    scalar_case(2047, "dfbf");
+    scalar_case(2048, "e0a080");
+    scalar_case(55295, "ed9fbf");
+    scalar_case(57344, "ee8080");
+    scalar_case(65535, "efbfbf");
+    scalar_case(65536, "f0908080");
+    scalar_case(1114111, "f48fbfbf");
+    AssertEq(utf8.encode(-1).Len(), 0);
+    AssertEq(utf8.encode(55296).Len(), 0);
+    AssertEq(utf8.encode(57343).Len(), 0);
+    AssertEq(utf8.encode(1114112).Len(), 0);
+}
+
+@test
+fn utf8_byte_offsets_and_stream_cuts() {
+    let data = Bytes.FromString("aé字🍵");
+    AssertEq(utf8.count(data), 4);
+    AssertEq(utf8.read(data, 1).point, 233);
+    AssertEq(utf8.read(data, 3).point, 23383);
+    AssertEq(utf8.read(data, 6).point, 127861);
+    AssertEq(utf8.read(data, 2).size, 0);
+    AssertEq(utf8.read(data, -1).point, -1);
+    AssertEq(utf8.read(data, data.Len()).size, 0);
+    var i: int32 = 0;
+    while (i <= data.Len()) {
+        let state = utf8.validator();
+        Assert(state.feed(data.Slice(0, i)));
+        Assert(state.feed(Bytes.New(0)));
+        Assert(state.feed(data.Slice(i, data.Len())));
+        Assert(state.finish());
+        Assert(state.finish());
+        Assert(!state.feed(b"x"));
+        AssertEq(state.completed(), 4);
+        AssertEq(state.error_at(), -1);
+        i += 1;
+    }
+    AssertEq(utf8.count(Bytes.New(0)), 0);
+}
+
+fn bad_sequence(hex: string) {
+    let data = Crypto.HexDecodeBytes("616263" + hex);
+    AssertEq(utf8.count(data), -1);
+    AssertEq(utf8.first_error(data), 3);
+    Assert(!utf8.valid(data));
+    AssertEq(utf8.read(data, 3).size, 0);
+    let state = utf8.validator();
+    var i: int32 = 0;
+    while (i < data.Len()) {
+        state.feed(data.Slice(i, i + 1));
+        i += 1;
+    }
+    Assert(!state.finish());
+    Assert(!state.feed(b"ok"));
+    AssertEq(state.completed(), 3);
+    AssertEq(state.error_at(), 3);
+}
+
+@test
+fn utf8_strict_sequences_and_incomplete_eof() {
+    bad_sequence("80");
+    bad_sequence("c080");
+    bad_sequence("df");
+    bad_sequence("e09fbf");
+    bad_sequence("eda080");
+    bad_sequence("e18061");
+    bad_sequence("f08fbfbf");
+    bad_sequence("f4908080");
+    bad_sequence("f5808080");
+    bad_sequence("f09080");
+    bad_sequence("ff");
+    let state = utf8.validator();
+    let prefix = Crypto.HexDecodeBytes("61ed");
+    Assert(state.feed(prefix));
+    prefix[1] = 224;
+    Assert(!state.feed(Crypto.HexDecodeBytes("a080")));
+    AssertEq(state.error_at(), 1);
+    AssertEq(state.completed(), 1);
+}

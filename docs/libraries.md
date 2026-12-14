@@ -2,6 +2,8 @@
 
 Wang delivers official capability through two channels.
 
+**Implementation policy:** Built-in libraries must be implemented in Wang, not as thin wrappers over a host-language library. Official second-party libraries and new tools are written in Wang as well. Rust provides the production compiler, runtime and minimal host primitives; Linux targets static musl. See the [long-term architecture decision](implementation-policy.md).
+
 Future libraries (Postgres, ORM, MongoDB, Kafka client, message queues) and their
 blocking prerequisites are planned in
 [`library-roadmap.md`](./library-roadmap.md).
@@ -15,9 +17,30 @@ same Wang source is used by the interpreter, native AOT, Wasm bundles, and
 
 | Package | Import | Source | Tests | Status |
 |---|---|---|---|---|
-| `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.wang` | implemented |
-| `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.wang` | implemented |
-| `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.wang` | implemented |
+| `bigint` | `import bigint;` | `crates/wang-core/stdlib/bigint.wang` | `crates/wang-core/stdlib/tests/bigint.test.wang` | partial (written, not run) |
+| `decimal` | `import decimal;` | `crates/wang-core/stdlib/decimal.wang` | `crates/wang-core/stdlib/tests/decimal.test.wang` | partial (written, not run) |
+| `yamlconfig` | `import yamlconfig;` | `crates/wang-core/stdlib/yamlconfig.wang` | `crates/wang-core/stdlib/tests/yamlconfig.test.wang` | partial (written, not run) |
+| `flags` | `import flags;` | `crates/wang-core/stdlib/flags.wang` | `crates/wang-core/stdlib/tests/flags.test.wang` | partial (written, not run) |
+| `heap` | `import heap;` | `crates/wang-core/stdlib/heap.wang` | `crates/wang-core/stdlib/tests/heap.test.wang` | partial (written, not run) |
+| `timer` | `import timer;` | `crates/wang-core/stdlib/timer.wang` | `crates/wang-core/stdlib/tests/timer.test.wang` | partial (written, not run) |
+| `csvstream` | `import csvstream;` | `crates/wang-core/stdlib/csvstream.wang` | `crates/wang-core/stdlib/tests/csvstream.test.wang` | partial (written, not run) |
+| `utf8` | `import utf8;` | `crates/wang-core/stdlib/utf8.wang` | `crates/wang-core/stdlib/tests/utf8.test.wang` | partial (written, not run) |
+| `uri` | `import uri;` | `crates/wang-core/stdlib/uri.wang` | `crates/wang-core/stdlib/tests/uri.test.wang` | partial (written, not run) |
+| `binary` | `import binary;` | `crates/wang-core/stdlib/binary.wang` | `crates/wang-core/stdlib/tests/binary.test.wang` | partial (extensions pending) |
+| `framing` | `import framing;` | `crates/wang-core/stdlib/framing.wang` | `crates/wang-core/stdlib/tests/framing.test.wang` | partial (written, not run) |
+| `baseenc` | `import baseenc;` | `crates/wang-core/stdlib/baseenc.wang` | `crates/wang-core/stdlib/tests/baseenc.test.wang` | partial (written, not run) |
+| `checksum` | `import checksum;` | `crates/wang-core/stdlib/checksum.wang` | `crates/wang-core/stdlib/tests/checksum.test.wang` | partial (written, not run) |
+| `datetime` | `import datetime;` | `crates/wang-core/stdlib/datetime.wang` | `crates/wang-core/stdlib/tests/datetime.test.wang` | implemented |
+| `cron` | `import cron;` | `crates/wang-core/stdlib/cron.wang` | `crates/wang-core/stdlib/tests/cron.test.wang` | implemented |
+| `cli` | `import cli;` | `crates/wang-core/stdlib/cli.wang` | `crates/wang-core/stdlib/tests/cli.test.wang` | implemented |
+| `stopwatch` | `import stopwatch;` | `crates/wang-core/stdlib/stopwatch.wang` | `crates/wang-core/stdlib/tests/stopwatch.test.wang` | implemented |
+| `fs` | `import fs;` | `crates/wang-core/stdlib/fs.wang` | `crates/wang-core/stdlib/tests/fs.test.wang` | partial |
+| `io` | `import io;` | `crates/wang-core/stdlib/io.wang` | `crates/wang-core/stdlib/tests/io.test.wang` | partial |
+| `os` | `import os;` | `crates/wang-core/stdlib/os.wang` | `crates/wang-core/stdlib/tests/os.test.wang` | partial |
+| `sync` | `import sync;` | `crates/wang-core/stdlib/sync.wang` | `crates/wang-core/stdlib/tests/sync.test.wang` | partial |
+| `server` | `import server;` | `crates/wang-core/stdlib/server.wang` | `crates/wang-core/stdlib/tests/server.test.wang` | partial |
+
+The built-in packages share the workspace version. Historical VM and Windows x64 Cranelift results cover older suites, not the new bigint, decimal, yamlconfig, flags, heap, timer, csvstream, utf8, uri, framing, baseenc and checksum packages, the changes to binary and server or the current candidate. In `libraries.json`, a false backend flag is not a passing result; it may indicate a pending check. Wasm is experimental. External libraries require independent verification.
 
 ```wang
 import datetime;
@@ -32,12 +55,9 @@ fn main() {
 }
 ```
 
-The registry is `crates/wang-core/src/builtin_packages.rs`. Resolution order for
-`import name;` is: project source, built-in package, then declared `wang.toml`
-dependency. A project file with the same module name wins, which keeps local
-overrides possible.
+The registry is `crates/wang-core/src/builtin_packages.rs`. For `import name;`, the project policy is checked against the declared package name before choosing the embedded source or a declared dependency. Use a quoted path for a local file. Explicit archive links resolve the bundled package source, not the current compiler's version.
 
-Details: [`datetime.md`](./datetime.md), [`cron.md`](./cron.md), [`cli.md`](./cli.md).
+Details: [baseenc](./baseenc.md), [checksum](./checksum.md), [framing](./framing.md), [binary](./binary.md), [server](./server.md), [utf8](./utf8.md), [uri](./uri.md), [csvstream](./csvstream.md), [heap](./heap.md), [timer](./timer.md), [flags](./flags.md), [yamlconfig](./yamlconfig.md), [decimal](./decimal.md), [bigint](./bigint.md), [`datetime.md`](./datetime.md), [`cron.md`](./cron.md), [`cli.md`](./cli.md).
 
 ## 2. External libraries
 
@@ -58,7 +78,7 @@ branches, and local paths, so the parent repository only needs a catalog.
 
 ### Catalog
 
-Entries marked `local-only` have no reachable GitHub remote yet: there is no published tag, and the current version lives in that library's own `wang.toml`.
+This table is a catalog, not a test report. A `local-only` entry may be absent from a checkout. See the verification section for current working-copy evidence; tags do not include unpublished edits.
 
 | Repository | Tag | Status | Interpreter | AOT | Purpose |
 |---|---|---|---|---|---|
@@ -67,7 +87,7 @@ Entries marked `local-only` have no reachable GitHub remote yet: there is no pub
 | `wang-guava` | `v0.1.0` | implemented | yes | yes | Guava-style strings, preconditions, collections, stopwatch, token-bucket limiter |
 | `wang-orm` | local-only | partial | yes (DDL/CRUD/memory) | yes (DDL/CRUD/memory) | Metadata-driven ORM: entity metadata, DDL, add-only migrations, CRUD SQL, sessions over pg/mysql, raw SQL; no relations or lazy loading |
 | `wang-pg` | local-only | partial | yes | yes | PostgreSQL wire client: startup, SCRAM-SHA-256, simple query text results; no TLS or extended protocol |
-| `wang-mysql` | `v0.1.0-alpha.1` | partial | yes | yes | MySQL wire client: handshake, native / caching_sha2 fast auth, COM_QUERY text results; plus SQL builders |
+| `wang-mysql` | `v0.1.0-alpha.1` | partial | partial | partial | Local checkout: SQL builders, MySQL text and prepared queries, transactions; no TLS or full SHA-2 authentication |
 | `wang-kafka` | local-only | partial | yes (codec) | yes (codec) | Kafka wire codec: primitives, CRC32C, request frames, record batch v2, response decoding; no TCP client |
 | `wang-jwt` | local-only | implemented | yes | yes | JWT HS256 signing, verification, claims helpers, base64url codec |
 | `wang-id` | local-only | implemented | yes | yes | Snowflake IDs with injectable clock, rollback clamping, parse helpers, Base62 |
@@ -176,33 +196,57 @@ From the parent repository:
 ```powershell
 wang task test-builtin
 wang task test-libraries
+wang task native-libraries
 wang task aot-libraries
 ```
 
-`test-builtin` runs datetime 7, cron 5, cli 3 and stopwatch 4 tests. `test-libraries` runs
-the 154 external library tests: the existing 97 (redis 6, pg 5, mysql 9, cache 7,
-guava 6, orm 7, kafka 10, jwt 5, id 6, csv 7, mail 8, prometheus 6, bytemsg233 11,
-qcp 4) plus 57 new offline utilities (url 5, base64 5, semver 5, retry 4, pool 3,
-ringbuffer 4, bloom 3, validation 5, log 4, otel 5, timeutil 4, uuid 4, http 6).
-`aot-libraries` builds and runs the AOT smoke for the built-in packages plus all
-external repositories; the wang-pg, wang-mysql and wang-orm smokes cover codecs,
-SQL generation and offline auth vectors, not a live connection. A real Postgres
-loopback was run manually against `wang-pg` and `wang-orm` on 2026-12-07; no
-MySQL server was available locally.
+All three external gates read the same 27-entry catalog. Each reports every
+absent checkout and continues with the rest, then fails if any entry was
+missing or failed. The VM and native suites require actual passing tests.
+The wang2cpp gate builds each smoke program in a fresh directory, locates
+the generated executable rather than assuming its name, and compares its
+stdout byte for byte with the VM. Prefer hex for protocol frames and explicit
+JSON scalar extraction when printing smoke output.
 
-Smoke programs must print newline-free payloads (hex, numbers, labels) when
-they carry CRLF. Three backend gaps are known and deliberately avoided rather
-than hidden:
+2026-12-13 local working trees (not new tags):
 
-- AOT stdout on Windows translates `\n` to CRLF (and turns an existing `\r\n`
-  into `\r\r\n`), so a byte diff of raw wire frames fails even when the library
-  bytes are correct.
-- The interpreter prints a JSON string value with quotes; AOT prints it bare.
-  Smoke output therefore goes through `Json.AsString` / `Json.AsI64`.
-- `string.substr` is character-indexed in the interpreter and byte-indexed in
-  AOT. Libraries that parse byte-length protocols keep their slicing on ASCII
-  (hex, base64, CRLF headers), and `wang-mail`'s ASCII check walks the hex form
-  instead of slicing multibyte text.
+| Library | Strict tests, each of VM and native on Windows x64 and Linux x86_64 | Windows wang2cpp smoke |
+|---|---:|---|
+| wang-redis | 6 | matches |
+| wang-mysql | 8 | matches |
+| wang-cache | 9 | matches |
+| wang-guava | 6 | matches |
+
+All three full Windows gates exit nonzero: 4 passed, 23 missing, 0 failed
+among present repositories. This includes a missing wang-kafka checkout.
+The 29 tests above are included in the root suite when those libraries are
+present, not extra cases to be added to it. To run just these four:
+
+```powershell
+$only = 'wang-redis,wang-mysql,wang-cache,wang-guava'
+foreach ($mode in 'vm','native','cpp') {
+    pwsh -NoProfile -File ./scripts/verify-libraries.ps1 -Mode $mode -Only $only
+    if ($LASTEXITCODE) { throw "Library verification failed: $mode" }
+}
+pwsh -NoProfile -File ./libraries/wang-redis/tests/reject.ps1 -Wang ./target/debug/wang.exe
+```
+
+Redis 7.4.12 was separately exercised in a disposable Kiri Linux x86_64
+container without host port mappings (`--network none`, loopback only).
+The VM, static musl native executable and Linux wang2cpp program all ran
+`wang-redis/tests/live.wang`: a multi-read UTF-8 value with CRLF, SCAN,
+null, hash, list, a five-command pipeline, connection reuse and cleanup.
+Nine malformed RESP inputs were rejected by both VM and native on both
+platforms. Neither this test nor SQL output proves MySQL or Kafka connectivity.
+
+A separate isolated MySQL 8.4.13 service ran `wang-mysql/tests/live.wang`
+on Linux x86_64 (VM, native, and statically linked wang2cpp output).
+This exercised temporary InnoDB tables, bound parameters, text and binary
+rows, NULL vs empty, transaction rollback, 300 rows with sequence rollover,
+error recovery and plugin switching. A disposable account with a server-generated
+nonempty credential also passed native-password authentication in all three paths.
+The Windows VM, native and C++ mock suites each cover a split response and nine
+rejections. These are working-tree results, **not** features verified at the tag.
 
 ### Adding a library
 
@@ -223,10 +267,7 @@ than hidden:
 - `wang-pg` speaks the v3 simple-query protocol over plain TCP with SCRAM-SHA-256
   and no channel binding. TLS, the extended protocol (binary parameters),
   `COPY`, `LISTEN` and pooling are not implemented. Every value arrives as text.
-- `wang-mysql` speaks protocol 10 with `mysql_native_password` and the
-  `caching_sha2_password` fast-auth path only. A server demanding full
-  authentication is rejected explicitly; prepared statements, TLS, compression
-  and pooling are not implemented.
+- `wang-mysql` uses synchronous plain TCP. No TLS, RSA full authentication, pooling, multi-results, LOCAL INFILE or multi-packet messages. Do not use it on untrusted networks.
 - `wang-orm` is metadata-driven, not annotation-driven: Wang has no source-level
   attribute reflection, so entities are declared with a builder. It generates
   DDL/CRUD SQL and runs it through `wang-pg`/`wang-mysql`, but has no relations,
@@ -236,12 +277,8 @@ than hidden:
   Pub/Sub receive loops, connection pools, and binary-safe values are planned.
   Keys are encoded as raw strings, so untrusted keys must be validated.
 - `wang-cache` is in-process only: no cross-process locking, no persistence, no
-  background sweeper. Expiry is lazy and the empty string is the missing
-  sentinel.
-- `wang-kafka` ships the wire codec, not a client. `Net.TcpRecv` returns a
-  lossy UTF-8 `String`, so broker responses containing record batches would be
-  corrupted; a real client needs a binary-safe `bytes` value or a hex
-  transport. `wss://`-style TLS is not involved, but SASL is not implemented.
+  background sweeper. Expiry is lazy. Use `has` to distinguish empty strings from missing keys. Bounded caches purge expired entries before LRU eviction; `peek` does not affect recency.
+- `wang-kafka` is catalogued as a codec, not a tested broker client. It is not present in this checkout. Wang has binary-safe TCP byte and hex transport; no broker test was performed.
 - `wang-jwt` implements HS256 only. RS/ES/EdDSA algorithms and JWKS fetching are
   planned; verification compares signatures in constant time but does not
   enforce `nbf`, and callers must check `exp` with `is_expired`.

@@ -3,5 +3,5 @@ import os;
 
 fn main() {
     let a = os.args();
-    Io.Println(to_string(a.len()));
+    Io.Println(a.Len());
 }

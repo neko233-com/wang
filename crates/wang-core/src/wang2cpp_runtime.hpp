@@ -7,8 +7,10 @@
 #endif
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -33,6 +35,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -55,8 +58,16 @@ namespace wang {
 inline thread_local long long w_worker_id = 1;
 inline size_t w_pool_size();
 
+struct WByteWindow {
+    std::shared_ptr<std::string> storage;
+    size_t offset, length;
+    char* data() const { return storage->data() + offset; }
+    std::string_view view() const { return {data(), length}; }
+};
+inline std::string w_hex_lower(const std::string& bytes);
+
 struct WValue {
-    enum class Kind { Nil, Bool, Int, Float, Str, Array, Object };
+    enum class Kind { Nil, Bool, Int, Float, Str, Array, Object, Bytes };
     Kind kind = Kind::Nil;
     bool b = false;
     long long i = 0;
@@ -64,6 +75,10 @@ struct WValue {
     std::string s;
     std::shared_ptr<std::vector<WValue>> arr;
     std::shared_ptr<std::map<std::string, WValue>> obj;
+    std::shared_ptr<WByteWindow> buf;
+    // Only language-level JSON handles have this field. Children are raw
+    // JSON trees, never references back into their parents.
+    std::shared_ptr<WValue> json_root;
     std::string cls;
 
     static WValue nil() { return WValue{}; }
@@ -90,6 +105,14 @@ struct WValue {
         x.kind = Kind::Str;
         x.s = std::move(v);
         return x;
+    }
+    static WValue bytes(std::string data) {
+        WValue v;
+        v.kind = Kind::Bytes;
+        v.cls = "byte[]";
+        auto storage = std::make_shared<std::string>(std::move(data));
+        v.buf = std::make_shared<WByteWindow>(WByteWindow{storage, 0, storage->size()});
+        return v;
     }
     static WValue array();
     static WValue object(std::string cls_name);
@@ -132,6 +155,9 @@ inline WValue WValue::object(std::string cls_name) {
     x.kind = Kind::Object;
     x.obj = std::make_shared<std::map<std::string, WValue>>();
     x.cls = std::move(cls_name);
+    // Maps keep their typed insertion order across aliases. The object
+    // index alone sorts keys and loses their Wang types.
+    if (x.cls == "Map") x.arr = std::make_shared<std::vector<WValue>>();
     return x;
 }
 
@@ -212,10 +238,26 @@ inline std::string w_float_text(double v) {
 }
 
 
+inline WValue w_json_root(WValue value) {
+    if (value.json_root) return value;
+    WValue handle;
+    handle.json_root = std::make_shared<WValue>(std::move(value));
+    return handle;
+}
+
+inline const WValue& w_json_raw(const WValue& value) {
+    return value.json_root ? *value.json_root : value;
+}
+
+inline std::string w_json_write(const WValue& v, int indent, int depth);
 inline std::string w_display(const WValue& v);
 
 inline std::string w_display(const WValue& v) {
+    if (v.json_root) return w_json_write(*v.json_root, 0, 0);
     switch (v.kind) {
+        case WValue::Kind::Bytes:
+            return (v.cls == "memview" ? "memview(" + std::to_string(v.buf->length) + ") " : "")
+                + std::string("b\"") + w_hex_lower(std::string(v.buf->view())) + "\"";
         case WValue::Kind::Nil:
             return "";
         case WValue::Kind::Bool:
@@ -238,10 +280,11 @@ inline std::string w_display(const WValue& v) {
             if (v.cls == "Map") {
                 std::string out = "{";
                 bool first = true;
-                for (const auto& [key, value] : *v.obj) {
+                for (const auto& original : *v.arr) {
+                    const auto key = w_display(original);
                     if (!first) out += ", ";
                     first = false;
-                    out += key + ": " + w_display(value);
+                    out += key + ": " + w_display(v.obj->at(key));
                 }
                 return out + "}";
             }
@@ -259,7 +302,9 @@ inline std::string w_display(const WValue& v) {
 }
 
 inline std::string w_type_name(const WValue& v) {
+    if (v.json_root) return "json";
     switch (v.kind) {
+        case WValue::Kind::Bytes: return v.cls;
         case WValue::Kind::Nil: return "void";
         case WValue::Kind::Bool: return "bool";
         case WValue::Kind::Int: return "i64";
@@ -272,6 +317,7 @@ inline std::string w_type_name(const WValue& v) {
 }
 
 inline WValue w_default(const std::string& ty) {
+    if (ty == "json") return w_json_root(WValue::nil());
     if (ty == "bool") return WValue::boolean(false);
     if (ty == "string") return WValue::str("");
     if (ty == "f32" || ty == "f64") return WValue::floating(0.0);
@@ -288,10 +334,34 @@ inline bool w_truth(const WValue& v) {
     throw std::runtime_error("expected `bool`, found `" + w_type_name(v) + "`");
 }
 
-inline bool w_equal(const WValue& a, const WValue& b) {
-    if (a.is_number() && b.is_number()) return a.number() == b.number();
+inline bool w_json_equal(const WValue& a, const WValue& b) {
     if (a.kind != b.kind) return false;
     switch (a.kind) {
+        case WValue::Kind::Nil: return true;
+        case WValue::Kind::Bool: return a.b == b.b;
+        case WValue::Kind::Int: return a.i == b.i;
+        case WValue::Kind::Float: return a.f == b.f;
+        case WValue::Kind::Str: return a.s == b.s;
+        case WValue::Kind::Array:
+            return a.arr->size() == b.arr->size() &&
+                std::equal(a.arr->begin(), a.arr->end(), b.arr->begin(), w_json_equal);
+        case WValue::Kind::Object:
+            if (a.obj->size() != b.obj->size()) return false;
+            for (const auto& [key, item] : *a.obj) {
+                auto it = b.obj->find(key);
+                if (it == b.obj->end() || !w_json_equal(item, it->second)) return false;
+            }
+            return true;
+        default: return false;
+    }
+}
+
+inline bool w_equal(const WValue& a, const WValue& b) {
+    if (a.json_root || b.json_root)
+        return a.json_root && b.json_root && w_json_equal(*a.json_root, *b.json_root);
+    if (a.kind != b.kind) return a.is_number() && b.is_number() && a.number() == b.number();
+    switch (a.kind) {
+        case WValue::Kind::Bytes: return a.buf->view() == b.buf->view();
         case WValue::Kind::Nil: return true;
         case WValue::Kind::Bool: return a.b == b.b;
         case WValue::Kind::Int: return a.i == b.i;
@@ -303,24 +373,48 @@ inline bool w_equal(const WValue& a, const WValue& b) {
     return false;
 }
 
+// Convert the low 64 bits without signed overflow or an out-of-range C++17 cast.
+inline WValue w_wrapped_int(std::uint64_t bits) {
+    return WValue::integer(bits <= INT64_MAX ? static_cast<long long>(bits)
+                                             : -1LL - static_cast<long long>(~bits));
+}
+
 inline WValue w_bin(char op, const WValue& a, const WValue& b) {
     if (op == '+' && (a.kind == WValue::Kind::Str || b.kind == WValue::Kind::Str)) {
         return WValue::str(w_display(a) + w_display(b));
     }
-    if (a.is_number() && b.is_number()) {
-        bool use_float = a.kind == WValue::Kind::Float || b.kind == WValue::Kind::Float;
+    if (a.kind == WValue::Kind::Int && b.kind == WValue::Kind::Int) {
+        const auto x = static_cast<std::uint64_t>(a.i);
+        const auto y = static_cast<std::uint64_t>(b.i);
+        switch (op) {
+            case '+': return w_wrapped_int(x + y);
+            case '-': return w_wrapped_int(x - y);
+            case '*': return w_wrapped_int(x * y);
+            case '/':
+            case '%':
+                if (b.i == 0) throw std::runtime_error("division by zero");
+                if (a.i == INT64_MIN && b.i == -1) return WValue::integer(op == '/' ? a.i : 0);
+                return WValue::integer(op == '/' ? a.i / b.i : a.i % b.i);
+            case '<': return WValue::boolean(a.i < b.i);
+            case 'l': return WValue::boolean(a.i <= b.i);
+            case '>': return WValue::boolean(a.i > b.i);
+            case 'g': return WValue::boolean(a.i >= b.i);
+            case '=': return WValue::boolean(a.i == b.i);
+            case '!': return WValue::boolean(a.i != b.i);
+        }
+    } else if (a.is_number() && b.is_number()) {
         double x = a.number();
         double y = b.number();
         switch (op) {
-            case '+': return use_float ? WValue::floating(x + y) : WValue::integer(a.i + b.i);
-            case '-': return use_float ? WValue::floating(x - y) : WValue::integer(a.i - b.i);
-            case '*': return use_float ? WValue::floating(x * y) : WValue::integer(a.i * b.i);
+            case '+': return WValue::floating(x + y);
+            case '-': return WValue::floating(x - y);
+            case '*': return WValue::floating(x * y);
             case '/':
                 if (y == 0) throw std::runtime_error("division by zero");
-                return use_float ? WValue::floating(x / y) : WValue::integer(a.i / b.i);
+                return WValue::floating(x / y);
             case '%':
                 if (y == 0) throw std::runtime_error("division by zero");
-                return use_float ? WValue::floating(std::fmod(x, y)) : WValue::integer(a.i % b.i);
+                return WValue::floating(std::fmod(x, y));
             case '<': return WValue::boolean(x < y);
             case 'l': return WValue::boolean(x <= y);
             case '>': return WValue::boolean(x > y);
@@ -342,8 +436,15 @@ inline WValue w_bin(char op, const WValue& a, const WValue& b) {
     throw std::runtime_error("invalid operands for operator");
 }
 
+// C++17 sequences aggregate initializers left-to-right, unlike function
+// arguments. Capture the first WValue before the second can change its slot.
+struct WOperands { WValue left, right; };
+inline WValue w_bin_ordered(char op, const WOperands& operands) {
+    return w_bin(op, operands.left, operands.right);
+}
+
 inline WValue w_neg(const WValue& v) {
-    if (v.kind == WValue::Kind::Int) return WValue::integer(-v.i);
+    if (v.kind == WValue::Kind::Int) return w_wrapped_int(0ULL - static_cast<std::uint64_t>(v.i));
     if (v.kind == WValue::Kind::Float) return WValue::floating(-v.f);
     throw std::runtime_error("unary `-` requires a number");
 }
@@ -408,34 +509,115 @@ inline void w_field_set_checked(const WValue& object, const std::string& name, W
     (*object.obj)[name] = std::move(value);
 }
 
-inline bool w_json_lookup(const WValue& root, const std::string& path, WValue& out) {
-    WValue current = root;
-    size_t i = 0;
-    while (i < path.size()) {
+struct WJsonSegment { bool index; size_t at; std::string key; };
+
+inline std::vector<WJsonSegment> w_json_path(const std::string& path) {
+    std::vector<WJsonSegment> parts;
+    for (size_t i = 0; i < path.size();) {
         if (path[i] == '.') { ++i; continue; }
-        if (path[i] == '[') {
-            const size_t end = path.find(']', i);
-            if (end == std::string::npos) return false;
-            const std::string raw = path.substr(i + 1, end - i - 1);
-            if (current.kind != WValue::Kind::Array) return false;
-            try {
-                const size_t at = static_cast<size_t>(std::stoull(raw));
-                if (at >= current.arr->size()) return false;
-                current = (*current.arr)[at];
-            } catch (...) {
+        const bool bracket = path[i] == '[';
+        if (bracket) ++i;
+        const auto start = i;
+        while (i < path.size() && (bracket ? path[i] != ']' : path[i] != '.' && path[i] != '[')) ++i;
+        std::string key = path.substr(start, i - start);
+        if (bracket && i < path.size()) ++i;
+        if (bracket || i == path.size()) {
+            if (bracket) {
+                const auto head = key.find_first_not_of(" \n\r\t\f\v");
+                if (head == std::string::npos) continue;
+                key = key.substr(head, key.find_last_not_of(" \n\r\t\f\v") - head + 1);
+            }
+            size_t first = !key.empty() && key[0] == '+' ? 1 : 0;
+            if (key.size() > first && key.find_first_not_of("0123456789", first) == std::string::npos) {
+                try {
+                    parts.push_back({true, static_cast<size_t>(std::stoull(key)), {}});
+                    continue;
+                } catch (const std::out_of_range&) {}
+            }
+            if (bracket) continue;
+        }
+        parts.push_back({false, 0, std::move(key)});
+    }
+    return parts;
+}
+
+inline WValue w_json_snapshot(const WValue& value) {
+    if (value.kind == WValue::Kind::Array) {
+        auto result = WValue::array();
+        result.arr->reserve(value.arr->size());
+        for (const auto& item : *value.arr) result.arr->push_back(w_json_snapshot(item));
+        return result;
+    }
+    if (value.kind == WValue::Kind::Object) {
+        auto result = WValue::object("Json");
+        for (const auto& [key, item] : *value.obj) result.obj->emplace(key, w_json_snapshot(item));
+        return result;
+    }
+    return value;
+}
+
+inline void w_json_set(WValue& root, const std::string& path, const WValue& source) {
+    const auto parts = w_json_path(path);
+    if (parts.size() > 128) throw std::runtime_error("json set path too deep");
+    size_t budget = 1048576;
+    const WValue* existing = &root;
+    for (const auto& part : parts) {
+        if (part.index) {
+            const size_t n = existing && existing->kind == WValue::Kind::Array ? existing->arr->size() : 0;
+            if (part.at >= n) {
+                const size_t gap = part.at - n;
+                if (gap >= budget) throw std::runtime_error("json set array growth limit exceeded");
+                budget -= gap + 1;
+                existing = nullptr;
+            } else existing = &existing->arr->at(part.at);
+        } else if (existing && existing->kind == WValue::Kind::Object) {
+            const auto it = existing->obj->find(part.key);
+            existing = it == existing->obj->end() ? nullptr : &it->second;
+        } else existing = nullptr;
+    }
+    auto snapshot = w_json_snapshot(source);
+    WValue* dst = &root;
+    for (const auto& part : parts) {
+        if (part.index) {
+            if (dst->kind != WValue::Kind::Array) *dst = WValue::array();
+            if (dst->arr->size() <= part.at) dst->arr->resize(part.at + 1);
+            dst = &dst->arr->at(part.at);
+        } else {
+            if (dst->kind != WValue::Kind::Object) *dst = WValue::object("Json");
+            dst = &(*dst->obj)[part.key];
+        }
+    }
+    *dst = std::move(snapshot);
+}
+
+inline bool w_json_lookup(const WValue& root, const std::string& path, WValue& out, bool remove = false) {
+    const auto parts = w_json_path(path);
+    if (remove && parts.empty()) throw std::runtime_error("cannot remove the root json value");
+    WValue current = root;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto& part = parts[i];
+        const bool erase = remove && i + 1 == parts.size();
+        if (part.index) {
+            if (current.kind != WValue::Kind::Array) {
+                if (erase) throw std::runtime_error("json path parent is not an array");
                 return false;
             }
-            i = end + 1;
-            continue;
+            if (part.at >= current.arr->size()) {
+                if (erase) throw std::runtime_error("json array index out of bounds");
+                return false;
+            }
+            if (erase) { current.arr->erase(current.arr->begin() + part.at); return true; }
+            current = (*current.arr)[part.at];
+        } else {
+            if (current.kind != WValue::Kind::Object) {
+                if (erase) throw std::runtime_error("json path parent is not an object");
+                return false;
+            }
+            if (erase) { current.obj->erase(part.key); return true; }
+            auto it = current.obj->find(part.key);
+            if (it == current.obj->end()) return false;
+            current = it->second;
         }
-        const size_t start = i;
-        while (i < path.size() && path[i] != '.' && path[i] != '[') ++i;
-        const std::string key = path.substr(start, i - start);
-        if (key.empty()) continue;
-        if (current.kind != WValue::Kind::Object) return false;
-        auto it = current.obj->find(key);
-        if (it == current.obj->end()) return false;
-        current = it->second;
     }
     out = current;
     return true;
@@ -461,8 +643,28 @@ inline double w_as_double(const WValue& v) {
     return 0.0;
 }
 
+// Wang string offsets are Unicode scalar positions, not UTF-8 byte offsets.
+inline long long w_char_count(std::string_view s) {
+    long long count = 0;
+    for (unsigned char c : s) if ((c & 0xc0) != 0x80) ++count;
+    return count;
+}
+
+inline size_t w_advance_chars(std::string_view s, size_t pos, long long count) {
+    for (; count > 0; --count) {
+        if (pos >= s.size()) return std::string_view::npos;
+        do { ++pos; } while (pos < s.size() && (s[pos] & 0xc0) == 0x80);
+    }
+    return pos;
+}
+
 inline WValue w_index(const WValue& base, const WValue& index) {
     long long at = w_as_int(index);
+    if (base.kind == WValue::Kind::Bytes) {
+        if (at < 0 || static_cast<size_t>(at) >= base.buf->length)
+            throw std::runtime_error("byte[] index out of bounds");
+        return WValue::integer(static_cast<unsigned char>(base.buf->data()[at]));
+    }
     if (base.kind == WValue::Kind::Array) {
         if (at < 0 || static_cast<size_t>(at) >= base.arr->size()) {
             throw std::runtime_error("array index out of bounds");
@@ -470,16 +672,23 @@ inline WValue w_index(const WValue& base, const WValue& index) {
         return (*base.arr)[static_cast<size_t>(at)];
     }
     if (base.kind == WValue::Kind::Str) {
-        if (at < 0 || static_cast<size_t>(at) >= base.s.size()) {
+        size_t begin = w_advance_chars(base.s, 0, at);
+        if (at < 0 || begin >= base.s.size()) {
             throw std::runtime_error("string index out of bounds");
         }
-        return WValue::str(base.s.substr(static_cast<size_t>(at), 1));
+        return WValue::str(base.s.substr(begin, w_advance_chars(base.s, begin, 1) - begin));
     }
     throw std::runtime_error("cannot index `" + w_type_name(base) + "`");
 }
 
 inline void w_index_set(const WValue& base, const WValue& index, WValue value) {
     long long at = w_as_int(index);
+    if (base.kind == WValue::Kind::Bytes) {
+        if (at < 0 || static_cast<size_t>(at) >= base.buf->length)
+            throw std::runtime_error("byte[] index out of bounds");
+        base.buf->data()[at] = static_cast<char>(static_cast<unsigned char>(w_as_int(value)));
+        return;
+    }
     if (base.kind != WValue::Kind::Array) {
         throw std::runtime_error("cannot index-assign `" + w_type_name(base) + "`");
     }
@@ -661,15 +870,15 @@ inline bool w_channel_ready(const WValue& v) {
 inline WValue w_channel_send(const WValue& v, WValue value, bool blocking) {
     auto state = w_channel_state(v);
     std::unique_lock<std::mutex> lock(state->mu);
-    if (!blocking) {
-        return WValue::boolean(!state->closed && state->queue.size() < state->capacity);
+    if (!blocking && (state->closed || state->queue.size() >= state->capacity)) {
+        return WValue::boolean(false);
     }
-    if (state->closed) throw std::runtime_error("send on closed channel");
     while (state->queue.size() >= state->capacity) {
         if (state->closed) throw std::runtime_error("send on closed channel");
         w_cancel_check();
         state->cv.wait_for(lock, std::chrono::milliseconds(5));
     }
+    if (state->closed) throw std::runtime_error("send on closed channel");
     state->queue.push_back(std::move(value));
     state->cv.notify_all();
     return WValue::boolean(true);
@@ -773,7 +982,46 @@ inline WValue w_task_new(const std::shared_ptr<WTaskState>& state) {
 inline WValue w_task_launch(std::function<void()> fn);
 inline WValue w_task_launch_with(WValue token, std::function<void()> fn);
 
+inline bool w_valid_utf8(std::string_view bytes) {
+    size_t pos = 0;
+    while (pos < bytes.size()) {
+        const unsigned char c = bytes[pos++];
+        if (c < 128) continue;
+        if (c < 0xc2 || c > 0xf4) return false;
+        int n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        if (bytes.size() - pos < static_cast<size_t>(n)) return false;
+        const unsigned char next = bytes[pos];
+        if ((c == 0xe0 && next < 0xa0) || (c == 0xed && next >= 0xa0) ||
+            (c == 0xf0 && next < 0x90) || (c == 0xf4 && next >= 0x90)) return false;
+        while (n--) if ((bytes[pos++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
+
 inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) {
+    if (recv.kind == WValue::Kind::Str && name == "AsBytes") return WValue::bytes(recv.s);
+    if (recv.kind == WValue::Kind::Bytes) {
+        const auto& b = *recv.buf;
+        if (name == "Len") return WValue::integer(b.length);
+        if (name == "Get") return w_index(recv, args[0]);
+        if (name == "Set") { w_index_set(recv, args[0], args[1]); return WValue::nil(); }
+        if (name == "AsString") {
+            if (!w_valid_utf8(b.view())) throw std::runtime_error("bytes.as_string: invalid UTF-8");
+            return WValue::str(std::string(b.view()));
+        }
+        if (name == "Sub" || name == "Slice" || name == "View") {
+            const long long lo = name == "View" ? 0 : w_as_int(args[0]);
+            const long long hi = name == "View" ? static_cast<long long>(b.length) : w_as_int(args[1]);
+            if (lo < 0 || hi < lo || static_cast<size_t>(hi) > b.length)
+                throw std::runtime_error("byte[] slice out of bounds");
+            if (name == "Slice") return WValue::bytes(std::string(b.data() + lo, hi - lo));
+            WValue v = recv;
+            v.cls = "memview";
+            v.buf = std::make_shared<WByteWindow>(WByteWindow{b.storage,
+                b.offset + static_cast<size_t>(lo), static_cast<size_t>(hi - lo)});
+            return v;
+        }
+    }
     if (recv.kind == WValue::Kind::Object && recv.cls == "Channel") {
         auto state = w_channel_state(recv);
         if (name == "Send" || name == "SendBlocking") {
@@ -864,7 +1112,11 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
                 return WValue::boolean(false);
             }
             if (name == "Clear") { recv.arr->clear(); return WValue::nil(); }
-            if (name == "Values") return recv;
+            if (name == "Values") {
+                WValue snapshot = WValue::array();
+                *snapshot.arr = *recv.arr;
+                return snapshot;
+            }
         }
         if (recv.cls == "Queue") {
             if (name == "Len") return WValue::integer(static_cast<long long>(recv.arr->size()));
@@ -921,7 +1173,9 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
         }
         if (name == "Insert") {
             long long at = w_as_int(args[0]);
-            at = std::clamp<long long>(at, 0, static_cast<long long>(recv.arr->size()));
+            if (at < 0 || static_cast<size_t>(at) > recv.arr->size()) {
+                throw std::runtime_error("insert index out of bounds");
+            }
             recv.arr->insert(recv.arr->begin() + at, args[1]);
             return WValue::nil();
         }
@@ -953,7 +1207,9 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
         auto& map = *recv.obj;
         if (name == "Len") return WValue::integer(static_cast<long long>(map.size()));
         if (name == "Set" || name == "Put") {
-            map[w_display(args[0])] = args[1];
+            const auto key = w_display(args[0]);
+            if (!map.count(key)) recv.arr->push_back(args[0]);
+            map[key] = args[1];
             return WValue::nil();
         }
         if (name == "Get" || name == "GetOr") {
@@ -967,21 +1223,27 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
             auto it = map.find(w_display(args[0]));
             if (it == map.end()) throw std::runtime_error("map has no key");
             WValue out = it->second;
+            for (auto entry = recv.arr->begin(); entry != recv.arr->end(); ++entry) {
+                if (w_display(*entry) == it->first) {
+                    recv.arr->erase(entry);
+                    break;
+                }
+            }
             map.erase(it);
             return out;
         }
-        if (name == "Clear") { map.clear(); return WValue::nil(); }
+        if (name == "Clear") { map.clear(); recv.arr->clear(); return WValue::nil(); }
         if (name == "Keys" || name == "Values") {
             WValue out = WValue::array();
-            for (const auto& [key, value] : map) {
-                out.arr->push_back(name == "Keys" ? WValue::str(key) : value);
+            for (const auto& key : *recv.arr) {
+                out.arr->push_back(name == "Keys" ? key : map.at(w_display(key)));
             }
             return out;
         }
     }
     if (recv.kind == WValue::Kind::Str) {
         const std::string& s = recv.s;
-        if (name == "Len") return WValue::integer(static_cast<long long>(s.size()));
+        if (name == "Len") return WValue::integer(w_char_count(s));
         if (name == "Contains") return WValue::boolean(s.find(w_display(args[0])) != std::string::npos);
         if (name == "StartsWith") return WValue::boolean(s.rfind(w_display(args[0]), 0) == 0);
         if (name == "EndsWith") {
@@ -992,15 +1254,21 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
         if (name == "Substr") {
             long long start = w_as_int(args[0]);
             long long len = w_as_int(args[1]);
-            if (start < 0) start = 0;
-            if (len < 0) len = 0;
-            return WValue::str(s.substr(static_cast<size_t>(start), static_cast<size_t>(len)));
+            if (start < 0 || len < 0) throw std::runtime_error("substr start and length must be non-negative");
+            size_t begin = w_advance_chars(s, 0, start);
+            if (begin == std::string::npos) throw std::runtime_error("substr start is out of bounds");
+            size_t end = w_advance_chars(s, begin, len);
+            return WValue::str(s.substr(begin, end == std::string::npos ? end : end - begin));
         }
         if (name == "Split") {
             std::string sep = w_display(args[0]);
             WValue out = WValue::array();
             if (sep.empty()) {
-                for (char c : s) out.arr->push_back(WValue::str(std::string(1, c)));
+                for (size_t pos = 0; pos < s.size();) {
+                    size_t next = w_advance_chars(s, pos, 1);
+                    out.arr->push_back(WValue::str(s.substr(pos, next - pos)));
+                    pos = next;
+                }
                 return out;
             }
             size_t at = 0;
@@ -1036,19 +1304,27 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
         if (name == "Replace") {
             std::string from = w_display(args[0]);
             std::string to = w_display(args[1]);
-            std::string out = s;
-            if (!from.empty()) {
-                size_t at = 0;
-                while ((at = out.find(from, at)) != std::string::npos) {
-                    out.replace(at, from.size(), to);
-                    at += to.size();
+            std::string out;
+            if (from.empty()) {
+                for (char ch : s) {
+                    if ((ch & 0xc0) != 0x80) out += to;
+                    out += ch;
                 }
+                out += to;
+            } else {
+                size_t start = 0, at;
+                while ((at = s.find(from, start)) != std::string::npos) {
+                    out.append(s, start, at - start);
+                    out += to;
+                    start = at + from.size();
+                }
+                out.append(s, start);
             }
             return WValue::str(out);
         }
         if (name == "IndexOf") {
             size_t at = s.find(w_display(args[0]));
-            return WValue::integer(at == std::string::npos ? -1 : static_cast<long long>(at));
+            return WValue::integer(at == std::string::npos ? -1 : w_char_count(std::string_view(s).substr(0, at)));
         }
     }
     throw std::runtime_error("type `" + w_type_name(recv) + "` has no method `" + name + "`");
@@ -1058,15 +1334,22 @@ inline WValue w_method(const WValue& recv, const std::string& name, WArgs args) 
  * stdio text mode so a literal `\n` reaches the pipe/console as LF instead
  * of being translated to CRLF on Windows, matching the interpreter output.
  */
-inline void w_write_raw(int fd, const std::string& text) {
-    if (text.empty()) return;
+inline bool w_write_raw(int fd, const std::string& text) {
+    size_t offset = 0;
+    while (offset < text.size()) {
+        const auto count = std::min<size_t>(text.size() - offset, 1u << 20);
 #ifdef _WIN32
-    HANDLE h = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
-    DWORD written = 0;
-    WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+        HANDLE h = GetStdHandle(fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+        DWORD written = 0;
+        if (!WriteFile(h, text.data() + offset, static_cast<DWORD>(count), &written, nullptr)) return false;
 #else
-    write(fd, text.data(), text.size());
+        auto written = write(fd, text.data() + offset, count);
+        if (written < 0 && errno == EINTR) continue;
 #endif
+        if (written <= 0) return false;
+        offset += static_cast<size_t>(written);
+    }
+    return true;
 }
 
 inline void w_print_text(const std::string& text) { w_write_raw(1, text); }
@@ -1083,7 +1366,15 @@ inline std::string w_json_escape(const std::string& text) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
-            default: out += c;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 32) {
+                    static constexpr char digits[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += digits[c >> 4];
+                    out += digits[c & 15];
+                } else out += c;
         }
     }
     return out;
@@ -1092,6 +1383,7 @@ inline std::string w_json_escape(const std::string& text) {
 inline std::string w_json_write(const WValue& v, int indent, int depth) {
     auto pad = [&](int n) { return std::string(static_cast<size_t>(n), ' '); };
     switch (v.kind) {
+        case WValue::Kind::Bytes: throw std::runtime_error("bytes require explicit encoding before JSON");
         case WValue::Kind::Nil: return "null";
         case WValue::Kind::Bool: return v.b ? "true" : "false";
         case WValue::Kind::Int: return std::to_string(v.i);
@@ -1129,8 +1421,10 @@ class WJsonParser {
     explicit WJsonParser(const std::string& text) : text_(text) {}
     WValue parse() {
         skip();
-        WValue out = value();
+        if (!w_valid_utf8(text_)) throw std::runtime_error("invalid json: invalid UTF-8");
+        WValue out = value(0);
         skip();
+        if (pos_ != text_.size()) throw std::runtime_error("invalid json: trailing input");
         return out;
     }
 
@@ -1139,7 +1433,7 @@ class WJsonParser {
     size_t pos_ = 0;
 
     void skip() {
-        while (pos_ < text_.size() && std::isspace(static_cast<unsigned char>(text_[pos_]))) ++pos_;
+        while (peek() == ' ' || peek() == '\r' || peek() == '\n' || peek() == '\t') ++pos_;
     }
     char peek() const { return pos_ < text_.size() ? text_[pos_] : '\0'; }
     char take() {
@@ -1150,11 +1444,13 @@ class WJsonParser {
         skip();
         if (take() != c) throw std::runtime_error(std::string("expected `") + c + "` in JSON");
     }
-    WValue value() {
+    WValue value(unsigned depth) {
         skip();
         char c = peek();
-        if (c == '{') return object();
-        if (c == '[') return array();
+        if (depth >= 127 && (c == '{' || c == '['))
+            throw std::runtime_error("invalid json: recursion limit exceeded");
+        if (c == '{') return object(depth + 1);
+        if (c == '[') return array(depth + 1);
         if (c == '"') return WValue::str(string());
         if (c == 't') { literal("true"); return WValue::boolean(true); }
         if (c == 'f') { literal("false"); return WValue::boolean(false); }
@@ -1166,12 +1462,41 @@ class WJsonParser {
         if (text_.compare(pos_, len, word) != 0) throw std::runtime_error("invalid JSON literal");
         pos_ += len;
     }
+    unsigned hex4() {
+        unsigned result = 0;
+        for (int i = 0; i < 4; ++i) {
+            char c = take();
+            result <<= 4;
+            if (c >= '0' && c <= '9') result += c - '0';
+            else if (c >= 'a' && c <= 'f') result += c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') result += c - 'A' + 10;
+            else throw std::runtime_error("invalid json: bad unicode escape");
+        }
+        return result;
+    }
+    void unicode(std::string& out) {
+        unsigned cp = hex4();
+        if (cp >= 0xd800 && cp <= 0xdbff) {
+            if (take() != '\\' || take() != 'u') throw std::runtime_error("invalid json: missing low surrogate");
+            unsigned low = hex4();
+            if (low < 0xdc00 || low > 0xdfff) throw std::runtime_error("invalid json: bad low surrogate");
+            cp = 0x10000 + ((cp - 0xd800) << 10) + low - 0xdc00;
+        } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+            throw std::runtime_error("invalid json: lone low surrogate");
+        }
+        if (cp < 128) { out += static_cast<char>(cp); return; }
+        int trailing = cp < 0x800 ? 1 : (cp < 0x10000 ? 2 : 3);
+        unsigned prefix = trailing == 1 ? 0xc0 : (trailing == 2 ? 0xe0 : 0xf0);
+        out += static_cast<char>(prefix | (cp >> (6 * trailing)));
+        while (trailing) out += static_cast<char>(0x80 | ((cp >> (6 * --trailing)) & 63));
+    }
     std::string string() {
         expect('"');
         std::string out;
         while (true) {
             char c = take();
             if (c == '"') break;
+            if (static_cast<unsigned char>(c) < 32) throw std::runtime_error("invalid json: unescaped control");
             if (c != '\\') { out += c; continue; }
             char esc = take();
             switch (esc) {
@@ -1183,15 +1508,8 @@ class WJsonParser {
                 case 'n': out += '\n'; break;
                 case 'r': out += '\r'; break;
                 case 't': out += '\t'; break;
-                case 'u': {
-                    if (pos_ + 4 > text_.size()) throw std::runtime_error("bad unicode escape");
-                    int code = std::stoi(text_.substr(pos_, 4), nullptr, 16);
-                    pos_ += 4;
-                    if (code < 128) out += static_cast<char>(code);
-                    else out += '?';
-                    break;
-                }
-                default: out += esc;
+                case 'u': unicode(out); break;
+                default: throw std::runtime_error("invalid json: bad escape");
             }
         }
         return out;
@@ -1200,29 +1518,30 @@ class WJsonParser {
         size_t start = pos_;
         bool floating = false;
         if (peek() == '-') ++pos_;
-        while (pos_ < text_.size()) {
-            char c = text_[pos_];
-            if (std::isdigit(static_cast<unsigned char>(c))) { ++pos_; continue; }
-            if (c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                floating = true;
-                ++pos_;
-                continue;
-            }
-            break;
+        auto digits = [&]() {
+            if (peek() < '0' || peek() > '9') throw std::runtime_error("invalid json: expected digit");
+            do { ++pos_; } while (peek() >= '0' && peek() <= '9');
+        };
+        if (peek() == '0') ++pos_; else digits();
+        if (peek() == '.') { ++pos_; floating = true; digits(); }
+        if (peek() == 'e' || peek() == 'E') {
+            ++pos_;
+            if (peek() == '-' || peek() == '+') ++pos_;
+            floating = true;
+            digits();
         }
         std::string raw = text_.substr(start, pos_ - start);
-        if (raw.empty()) throw std::runtime_error("invalid JSON number");
-        if (floating) return WValue::floating(std::stod(raw));
+        if (floating || raw == "-0") return WValue::floating(std::stod(raw));
         return WValue::integer(std::stoll(raw));
     }
-    WValue array() {
+    WValue array(unsigned depth) {
         expect('[');
         WValue out = WValue::array();
         out.cls = "JsonArray";
         skip();
         if (peek() == ']') { ++pos_; return out; }
         while (true) {
-            out.arr->push_back(value());
+            out.arr->push_back(value(depth));
             skip();
             char c = take();
             if (c == ']') break;
@@ -1230,7 +1549,7 @@ class WJsonParser {
         }
         return out;
     }
-    WValue object() {
+    WValue object(unsigned depth) {
         expect('{');
         WValue out = WValue::object("Json");
         skip();
@@ -1239,7 +1558,7 @@ class WJsonParser {
             skip();
             std::string key = string();
             expect(':');
-            (*out.obj)[key] = value();
+            (*out.obj)[key] = value(depth);
             skip();
             char c = take();
             if (c == '}') break;
@@ -1305,9 +1624,41 @@ inline std::string w_trim_copy(std::string text) {
 
 inline WValue w_args_array();
 
-// Metadata is emitted by wang2cpp for every class, field, method and global
-// that carries annotations. Defining these in the generated unit keeps the
-// runtime header self-contained.
+// Metadata selectors are compared bytewise, in the same order as the
+// compiler's BTreeMap. No per-row allocations or global constructors.
+using WMetaKey = std::array<std::string_view, 4>;
+struct WMetaRow {
+    WMetaKey key;
+    std::string_view payload;
+};
+template<size_t N>
+inline const WMetaRow* w_meta_find(const WMetaRow (&rows)[N], const WMetaKey& key) {
+    const auto* end = rows + N;
+    const auto* it = std::lower_bound(rows, end, key,
+        [](const WMetaRow& row, const WMetaKey& target) { return row.key < target; });
+    return it != end && it->key == key ? it : nullptr;
+}
+inline std::string_view w_meta_index(std::string_view key) {
+    const size_t first = !key.empty() && key.front() == '+' ? 1 : 0;
+    if (first == key.size() || key.find_first_not_of("0123456789", first) != std::string_view::npos)
+        return key;
+    const auto digit = key.find_first_not_of('0', first);
+    return key.substr(digit == std::string_view::npos ? key.size() - 1 : digit);
+}
+inline WValue w_meta_names(const WMetaRow* hit) {
+    auto result = WValue::array();
+    if (!hit) return result;
+    // Only identifiers are packed this way. Annotation text is a separate
+    // length-aware scalar and may itself contain embedded NULs.
+    auto names = hit->payload;
+    while (!names.empty()) {
+        const auto end = names.find('\0');
+        result.arr->push_back(WValue::str(std::string(names.substr(0, end))));
+        if (end == std::string_view::npos) break;
+        names.remove_prefix(end + 1);
+    }
+    return result;
+}
 std::string w_meta_kind(const std::string& target);
 WValue w_meta_fields(const std::string& target);
 WValue w_meta_annotations(const std::string& target);
@@ -2290,11 +2641,21 @@ inline long long w_net_tcp_connect(const std::string& address) {
     return w_net_store(handle);
 }
 
-inline long long w_net_tcp_send(long long id, const std::string& data) {
+inline long long w_net_tcp_send(long long id, std::string_view data) {
     auto handle = w_net_handle(id);
-    int sent = static_cast<int>(send(handle->fd, data.data(), static_cast<int>(data.size()), 0));
-    if (sent < 0) throw std::runtime_error("net.tcp_send: " + w_net_error());
-    return sent;
+    size_t done = 0;
+    while (done < data.size()) {
+        const auto count = static_cast<int>(std::min<size_t>(data.size() - done, 0x7fffffff));
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0;
+#endif
+        int sent = static_cast<int>(send(handle->fd, data.data() + done, count, flags));
+        if (sent <= 0) throw std::runtime_error("net.tcp_send: " + w_net_error());
+        done += static_cast<size_t>(sent);
+    }
+    return static_cast<long long>(done);
 }
 
 inline std::string w_net_tcp_recv(long long id, long long max_bytes) {
@@ -2790,6 +3151,7 @@ inline std::string w_uuid_string(bool v7) {
 inline std::string w_value_type_name(const WValue& v) {
     switch (v.kind) {
         case WValue::Kind::Nil: return "void";
+        case WValue::Kind::Bytes: return v.cls;
         case WValue::Kind::Bool: return "bool";
         case WValue::Kind::Int: return "int";
         case WValue::Kind::Float: return "float64";
@@ -2845,8 +3207,27 @@ inline bool w_reflect_is_type(const WValue& v, const std::string& target) {
     return false;
 }
 
+inline WValue w_sys_result(WValue value, std::string kind = {}, std::string message = {}, std::string path = {}) {
+    WValue out = WValue::object("Json");
+    auto& fields = *out.obj;
+    fields["ok"] = WValue::boolean(kind.empty());
+    fields["kind"] = WValue::str(std::move(kind));
+    fields["message"] = WValue::str(std::move(message));
+    fields["path"] = WValue::str(std::move(path));
+    fields["value"] = std::move(value);
+    return out;
+}
+
 inline WValue w_builtin(const std::string& name, WArgs args) {
     auto text = [&](size_t i) { return i < args.size() ? w_display(args[i]) : std::string(); };
+    if (name == "Bytes.New") {
+        const auto size = w_as_int(args[0]);
+        return WValue::bytes(std::string(size > 0 ? static_cast<size_t>(size) : 0, '\0'));
+    }
+    if (name == "Bytes.FromString") return WValue::bytes(args[0].s);
+    if (name == "Crypto.HexDecodeBytes") return WValue::bytes(w_hex_decode(args[0].s));
+    if (name == "Crypto.HexEncode" && args[0].kind == WValue::Kind::Bytes)
+        return WValue::str(w_hex_lower(std::string(args[0].buf->view())));
     if (name == "Io.Print" || name == "Io.Println" || name == "Io.Eprintln") {
         std::string out = text(0);
         if (name != "Io.Print") out += "\n";
@@ -2939,12 +3320,12 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
         return WValue::nil();
     }
     if (name == "Log.InfoFields") {
-        w_log_write("info", text(0), args.size() > 1 ? &args[1] : nullptr);
+        w_log_write("info", text(0), args.size() > 1 ? &w_json_raw(args[1]) : nullptr);
         return WValue::nil();
     }
     if (name == "Log.Event") {
         w_log_write(w_log_normalize(text(0)), args.size() > 1 ? text(1) : std::string(),
-                    args.size() > 2 ? &args[2] : nullptr);
+                    args.size() > 2 ? &w_json_raw(args[2]) : nullptr);
         return WValue::nil();
     }
     if (name == "Math.Abs") return WValue::floating(std::fabs(w_as_double(args[0])));
@@ -3020,10 +3401,11 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
         return WValue::floating(std::uniform_real_distribution<double>(0.0, 1.0)(rng));
     }
     if (name == "Len") {
-        WValue v = args[0];
+        const auto& v = w_json_raw(args[0]);
         if (v.kind == WValue::Kind::Array) return WValue::integer(static_cast<long long>(v.arr->size()));
-        if (v.kind == WValue::Kind::Str) return WValue::integer(static_cast<long long>(v.s.size()));
+        if (v.kind == WValue::Kind::Str) return WValue::integer(w_char_count(v.s));
         if (v.kind == WValue::Kind::Object) return WValue::integer(static_cast<long long>(v.obj->size()));
+        if (args[0].json_root) return WValue::integer(0);
         throw std::runtime_error("len() expects a string, array, map or object");
     }
     if (name == "ToString") return WValue::str(text(0));
@@ -3033,6 +3415,22 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
     if (name == "Net.TcpAccept") return WValue::integer(w_net_tcp_accept(w_as_int(args[0])));
     if (name == "Net.TcpConnect") return WValue::integer(w_net_tcp_connect(text(0)));
     if (name == "Net.TcpSend") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), text(1)));
+    if (name == "Net.TcpSendBytes" || name == "Net.TcpRecvInto") {
+        if (args[1].kind != WValue::Kind::Bytes)
+            throw std::runtime_error("expected byte[] or memview");
+        const auto& b = *args[1].buf;
+        const auto id = w_as_int(args[0]);
+        if (name == "Net.TcpSendBytes") return WValue::integer(w_net_tcp_send(id, b.view()));
+        const auto off = w_as_int(args[2]), len = w_as_int(args[3]);
+        if (off < 0 || len < 0 || len > 0x7fffffff || static_cast<size_t>(off) > b.length ||
+            static_cast<size_t>(len) > b.length - static_cast<size_t>(off))
+            throw std::runtime_error("net.tcp_recv_into: range out of bounds");
+        auto handle = w_net_handle(id);
+        if (!len) return WValue::integer(0);
+        int n = static_cast<int>(recv(handle->fd, b.data() + off, static_cast<int>(len), 0));
+        if (n < 0) throw std::runtime_error("net.tcp_recv_into: " + w_net_error());
+        return WValue::integer(n);
+    }
     if (name == "Net.TcpSendHex") return WValue::integer(w_net_tcp_send(w_as_int(args[0]), w_hex_decode(text(1))));
     if (name == "Net.TcpRecv") return WValue::str(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1])));
     if (name == "Net.TcpRecvHex") return WValue::str(w_hex_lower(w_net_tcp_recv(w_as_int(args[0]), w_as_int(args[1]))));
@@ -3071,57 +3469,69 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
         return out;
     }
     if (name == "Json.Parse") return w_json_parse(text(0));
-    if (name == "Json.Stringify") return WValue::str(w_json_write(args[0], 0, 0));
-    if (name == "Json.Pretty") return WValue::str(w_json_write(args[0], 2, 0));
-    if (name == "Json.Get") {
-        WValue out;
-        if (w_json_lookup(args[0], text(1), out)) return out;
+    if (name == "Json.Set") {
+        if (!args[0].json_root) throw std::runtime_error("uninitialized json root");
+        w_json_set(*args[0].json_root, text(1), w_json_raw(args[2]));
         return WValue::nil();
     }
-    if (name == "Json.Has") {
-        WValue out;
-        return WValue::boolean(w_json_lookup(args[0], text(1), out));
-    }
-    if (name == "Json.AsString") {
-        return WValue::str(args[0].kind == WValue::Kind::Str ? args[0].s : w_display(args[0]));
-    }
-    if (name == "Json.AsI64") return WValue::integer(w_as_int(args[0]));
-    if (name == "Json.AsF64") return WValue::floating(w_as_double(args[0]));
-    if (name == "Json.AsBool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
-    if (name == "Json.Type") {
-        if (args[0].is_nil()) return WValue::str("null");
-        if (args[0].kind == WValue::Kind::Bool) return WValue::str("bool");
-        if (args[0].is_number()) return WValue::str("number");
-        if (args[0].kind == WValue::Kind::Str) return WValue::str("string");
-        if (args[0].kind == WValue::Kind::Array) return WValue::str("array");
-        return WValue::str("object");
-    }
-    if (name == "Json.Len") {
-        if (args[0].kind == WValue::Kind::Array) return WValue::integer(static_cast<long long>(args[0].arr->size()));
-        if (args[0].kind == WValue::Kind::Object) return WValue::integer(static_cast<long long>(args[0].obj->size()));
-        if (args[0].kind == WValue::Kind::Str) return WValue::integer(static_cast<long long>(args[0].s.size()));
-        return WValue::integer(0);
-    }
-    if (name == "Json.Keys") {
-        WValue out = WValue::array();
-        if (args[0].kind == WValue::Kind::Object) {
-            for (const auto& [key, value] : *args[0].obj) out.arr->push_back(WValue::str(key));
+    if (name.rfind("Json.", 0) == 0 && !args.empty()) {
+        const auto& doc = w_json_raw(args[0]);
+        if (name == "Json.Stringify") return WValue::str(w_json_write(doc, 0, 0));
+        if (name == "Json.Pretty") return WValue::str(w_json_write(doc, 2, 0));
+        if (name == "Json.Get" || name == "Json.Has" || name == "Json.Remove") {
+            WValue out;
+            const bool hit = w_json_lookup(doc, text(1), out, name == "Json.Remove");
+            if (name == "Json.Has") return WValue::boolean(hit);
+            if (name == "Json.Get" && hit) return w_json_snapshot(out);
+            return WValue::nil();
         }
-        return out;
-    }
-    if (name == "Json.Push") {
-        if (args[0].kind != WValue::Kind::Array) {
-            throw std::runtime_error("json.push requires an array");
+        if (name == "Json.AsString") {
+            if (doc.is_nil()) return WValue::str("");
+            if (doc.kind == WValue::Kind::Str) return doc;
+            return WValue::str(w_json_write(doc, 0, 0));
         }
-        args[0].arr->push_back(args[1]);
-        return WValue::nil();
-    }
-    if (name == "Json.Put") {
-        if (args[0].kind != WValue::Kind::Object) {
-            throw std::runtime_error("json.put requires an object");
+        if (name == "Json.AsI64") return WValue::integer(w_as_int(doc));
+        if (name == "Json.AsF64") return WValue::floating(w_as_double(doc));
+        if (name == "Json.AsBool") {
+            if (doc.kind == WValue::Kind::Bool) return doc;
+            if (doc.kind == WValue::Kind::Int) return WValue::boolean(doc.i != 0);
+            throw std::runtime_error("json value is not a bool");
         }
-        (*args[0].obj)[text(1)] = args[2];
-        return WValue::nil();
+        if (name == "Json.Type") {
+            if (doc.is_nil()) return WValue::str("null");
+            if (doc.kind == WValue::Kind::Bool) return WValue::str("bool");
+            if (doc.kind == WValue::Kind::Int) return WValue::str("int");
+            if (doc.kind == WValue::Kind::Float) return WValue::str("float");
+            if (doc.kind == WValue::Kind::Str) return WValue::str("string");
+            if (doc.kind == WValue::Kind::Array) return WValue::str("array");
+            return WValue::str("object");
+        }
+        if (name == "Json.Len") {
+            if (doc.kind == WValue::Kind::Array) return WValue::integer(static_cast<long long>(doc.arr->size()));
+            if (doc.kind == WValue::Kind::Object) return WValue::integer(static_cast<long long>(doc.obj->size()));
+            if (doc.kind == WValue::Kind::Str) return WValue::integer(w_char_count(doc.s));
+            return WValue::integer(0);
+        }
+        if (name == "Json.Keys") {
+            WValue out = WValue::array();
+            if (doc.kind == WValue::Kind::Object) {
+                for (const auto& kv : *doc.obj) out.arr->push_back(WValue::str(kv.first));
+            } else if (doc.kind == WValue::Kind::Array) {
+                for (size_t i = 0; i < doc.arr->size(); ++i) out.arr->push_back(WValue::str(std::to_string(i)));
+            }
+            return out;
+        }
+        if (name == "Json.Push") {
+            if (doc.kind != WValue::Kind::Array) throw std::runtime_error("json.push requires an array");
+            doc.arr->push_back(w_json_snapshot(w_json_raw(args[1])));
+            return WValue::nil();
+        }
+        if (name == "Json.Put") {
+            if (doc.kind != WValue::Kind::Object) throw std::runtime_error("json.put requires an object");
+            auto snapshot = w_json_snapshot(w_json_raw(args[2]));
+            (*doc.obj)[text(1)] = std::move(snapshot);
+            return WValue::nil();
+        }
     }
     if (name == "Json.Array") return WValue::array();
     if (name == "Json.Object") return WValue::object("Json");
@@ -3131,7 +3541,7 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
     if (name == "Json.FromF64") return WValue::floating(w_as_double(args[0]));
     if (name == "Json.FromBool") return WValue::boolean(args[0].kind == WValue::Kind::Bool && args[0].b);
     if (name == "Yaml.Parse") return w_yaml_parse(text(0));
-    if (name == "Yaml.Stringify") return WValue::str(w_json_write(args[0], 0, 0));
+    if (name == "Yaml.Stringify") return WValue::str(w_json_write(w_json_raw(args[0]), 0, 0));
     if (name == "Map.New") return WValue::object("Map");
     if (name == "Os.Args") return w_args_array();
     if (name == "Reflect.Kind") return WValue::str(w_meta_kind(text(0)));
@@ -3210,35 +3620,6 @@ inline WValue w_builtin(const std::string& name, WArgs args) {
     if (name == "Http.Response") return WValue::str(w_http_response_text(static_cast<int>(w_as_int(args[0])), text(1), text(2)));
     if (name == "Http.Get") return w_http_json(text(0), "GET", "");
     if (name == "Http.Post") return w_http_json(text(0), "POST", text(1));
-    if (name == "Sys.FsReadText") {
-        std::ifstream in(text(0), std::ios::binary);
-        WValue o = WValue::object("Json");
-        if (!in) {
-            (*o.obj)["ok"] = WValue::boolean(false);
-            (*o.obj)["kind"] = WValue::str("NotFound");
-            (*o.obj)["message"] = WValue::str("cannot open file");
-            (*o.obj)["path"] = WValue::str(text(0));
-            (*o.obj)["value"] = WValue::nil();
-            return o;
-        }
-        std::ostringstream out;
-        out << in.rdbuf();
-        (*o.obj)["ok"] = WValue::boolean(true);
-        (*o.obj)["kind"] = WValue::str("");
-        (*o.obj)["message"] = WValue::str("");
-        (*o.obj)["path"] = WValue::str("");
-        (*o.obj)["value"] = WValue::str(out.str());
-        return o;
-    }
-    if (name == "Sys.OsArgs") {
-        WValue o = WValue::object("Json");
-        (*o.obj)["ok"] = WValue::boolean(true);
-        (*o.obj)["kind"] = WValue::str("");
-        (*o.obj)["message"] = WValue::str("");
-        (*o.obj)["path"] = WValue::str("");
-        (*o.obj)["value"] = WValue::array();
-        return o;
-    }
     throw std::runtime_error("builtin `" + name + "` is not implemented by the wang2cpp runtime yet");
 }
 
@@ -3360,6 +3741,23 @@ inline void w_join_all() {
 }
 
 inline std::vector<std::string> w_args;
+#ifdef _WIN32
+inline std::string w_utf8_from_wide(const wchar_t* value) {
+    const int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+    if (!n) throw std::runtime_error("invalid Unicode text");
+    std::string text(static_cast<size_t>(n), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, text.data(), n, nullptr, nullptr))
+        throw std::runtime_error("cannot convert Unicode text");
+    text.pop_back();
+    return text;
+}
+#endif
+#ifdef _MSC_VER
+inline void w_set_args(int argc, wchar_t** argv) {
+    w_args.clear();
+    for (int i = 1; i < argc; ++i) w_args.push_back(w_utf8_from_wide(argv[i]));
+}
+#endif
 inline void w_set_args(int argc, char** argv) {
     w_args.clear();
     for (int i = 1; i < argc; ++i) w_args.push_back(argv[i]);

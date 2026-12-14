@@ -5,12 +5,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{ImportPath, Item};
 use crate::checker::CheckedProject;
 use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
-use crate::parser;
-use crate::source::SourceFile;
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
 pub const ABI_VERSION: u32 = 2;
@@ -40,7 +37,7 @@ pub struct LibHeader {
     pub files: Vec<LibFile>,
     #[serde(default)]
     pub links: Vec<LibLink>,
-    /// External module / package capabilities this archive imports. The host
+    /// Built-in and external package capabilities this archive imports. The host
     /// validates this set against its active allow list before installation.
     #[serde(default)]
     pub required: Vec<String>,
@@ -56,6 +53,7 @@ fn default_target() -> String {
 
 #[derive(Clone)]
 pub struct LibPackage {
+    pub target: String,
     pub name: String,
     pub version: String,
     pub entry: String,
@@ -103,6 +101,10 @@ pub fn pack_for(build: &Build, out: Option<&Path>, target: &str) -> Result<PathB
 /// writing a file. Used by `wang build-bin` to append the program to the
 /// runtime executable.
 pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
+    validate_target(target)?;
+    if matches!(target, "android" | "ios") {
+        validate_mobile_program(&build.program)?;
+    }
     let root = build
         .root
         .canonicalize()
@@ -119,26 +121,14 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
     }
 
     let mut links = Vec::new();
-    let mut required: Vec<String> = Vec::new();
+    let mut required = Vec::new();
     for module in &build.program.modules {
-        let (ast, _) = parser::parse_file(SourceFile::new(
-            PathBuf::from(&names[module.id]),
-            module.source.text.clone(),
-        ));
-        for item in &ast.items {
-            let Item::Import(import) = item else {
-                continue;
-            };
-            let ImportPath::Package(package) = &import.path else {
-                continue;
-            };
+        // Use the checked import edges, including aliases, rather than parsing
+        // source a second time (a script entry need not be a normal file).
+        for (package, target) in &module.package_imports {
             if !required.contains(package) {
                 required.push(package.clone());
             }
-            let alias = import.alias.clone().unwrap_or_else(|| package.clone());
-            let Some(target) = module.aliases.get(&alias) else {
-                continue;
-            };
             links.push(LibLink {
                 from: names[module.id].clone(),
                 package: package.clone(),
@@ -157,7 +147,7 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
         files,
         links,
         required,
-        policy: ModulePolicy::default(),
+        policy: archive_policy(build),
     };
     let json = serde_json::to_vec(&header)
         .map_err(|e| format!("cannot serialize .wanglib header: {}", e))?;
@@ -176,12 +166,57 @@ pub fn open(path: &Path) -> Result<LibPackage, String> {
 
 /// Read and type-check a `.wanglib` byte image (used by embedded binaries).
 pub fn open_bytes(bytes: &[u8]) -> Result<LibPackage, String> {
+    decode(bytes, None)
+}
+
+/// Require the host target before even parsing Wang sources. The target tag
+/// is a compatibility check, not authentication.
+pub fn open_bytes_for(bytes: &[u8], target: &str) -> Result<LibPackage, String> {
+    validate_target(target)?;
+    decode(bytes, Some(target))
+}
+
+fn validate_target(target: &str) -> Result<(), String> {
+    // "app" is used internally by the self-contained VM bundle backend.
+    if matches!(target, "app" | "server" | "android" | "ios") {
+        Ok(())
+    } else {
+        Err(format!("unsupported `.wanglib` target `{target}`"))
+    }
+}
+
+fn validate_mobile_program(program: &CheckedProject) -> Result<(), String> {
+    if program.functions.values().any(|f| f.dll.is_some()) {
+        return Err("E_MOBILE_NATIVE: DLL imports are not allowed in mobile archives".into());
+    }
+    for res in &program.resolutions {
+        if let crate::checker::Res::Builtin { name } = res {
+            if name.starts_with("Ptr.") || name == "Sys.OsExit" {
+                return Err(format!("E_MOBILE_NATIVE: {name} is not allowed in mobile archives"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
     let header = read_header(bytes)?;
     if header.abi != ABI_VERSION {
         return Err(format!(
             ".wanglib ABI {} is not supported by this runtime (expected ABI {}); rebuild it with `wang build-lib`",
             header.abi, ABI_VERSION
         ));
+    }
+    validate_target(&header.target)?;
+    let physical = match std::env::consts::OS {
+        "android" => Some("android"),
+        "ios" => Some("ios"),
+        _ => None,
+    };
+    for target in [physical, expected].into_iter().flatten() {
+        if target != header.target {
+            return Err(format!("E_ARCHIVE_TARGET: expected {target}, found {}", header.target));
+        }
     }
     let sources: Vec<(String, String)> = header
         .files
@@ -195,16 +230,47 @@ pub fn open_bytes(bytes: &[u8]) -> Result<LibPackage, String> {
         .collect();
     let program = build_sources_with_links(&header.entry, &sources, &links)
         .map_err(|diagnostics| crate::source::render_diagnostics(&diagnostics))?;
+    if matches!(header.target.as_str(), "android" | "ios") {
+        validate_mobile_program(&program)?;
+    }
+    // A header can request extra capabilities, but cannot hide real imports.
+    let mut required = header.required;
+    for name in program.imported_packages() {
+        if !required.iter().any(|item| item == name) {
+            required.push(name.to_owned());
+        }
+    }
     let package = LibPackage {
+        target: header.target,
         name: header.name,
         version: header.version,
         entry: header.entry,
         program,
-        required: header.required,
+        required,
         policy: header.policy,
     };
     package.check_capabilities(None, None)?;
     Ok(package)
+}
+
+/// Store the selected profile's effective permissions, not every profile in
+/// the source project. Native-only prune flags do not turn an open VM into
+/// a deny-all policy.
+fn archive_policy(build: &Build) -> ModulePolicy {
+    let Some(allowed) = &build.allowed_modules else {
+        return ModulePolicy::default();
+    };
+    let mut policy = ModulePolicy {
+        allow: allowed.iter().cloned().collect(),
+        deny: build.pruned_modules.iter().cloned().collect(),
+        ..ModulePolicy::default()
+    };
+    if policy.is_default() {
+        // An explicitly empty profile rejects everything, whereas an absent
+        // policy permits everything. Preserve that distinction in ABI 2.
+        policy.profiles.insert("default".into(), Default::default());
+    }
+    policy
 }
 
 impl LibPackage {

@@ -1,5 +1,7 @@
 # Packaging profiles: server, app, lib
 
+`wang build-lib main.wang` stores a bare entry and its sibling imports relative to the project root (the current directory without a manifest), not as machine-specific absolute paths.
+
 Wang uses one command surface for three delivery shapes. The profile is
 explicit, recorded in build metadata, and never guessed from the source.
 
@@ -58,6 +60,8 @@ A `.wanglib` build writes `<name>.pack.json` with `"mode": "lib"` and a
 not change runtime behavior.
 
 ## Current boundaries
+
+VM bundles use an exclusively created staging file in the destination directory. Concurrent builds of `app.exe` and `app.bin` do not share a temporary path. A failed replacement leaves the previous destination intact.
 
 - `server` and `app` currently produce the same executable shape. The only
   difference is the compile-time `WANG_MODE_*` define and metadata; the native

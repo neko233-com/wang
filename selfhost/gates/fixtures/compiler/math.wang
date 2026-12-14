@@ -1,0 +1,14 @@
+pub fn sum(n: int64) -> int64 {
+    if (n <= 0) {
+        return 0;
+    }
+    return hidden(n) + sum(n - 1);
+}
+
+fn hidden(n: int64) -> int64 {
+    return n;
+}
+
+fn omit() {
+    Io.Println("UNREACHABLE_MARKER");
+}

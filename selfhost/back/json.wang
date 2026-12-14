@@ -1,0 +1,639 @@
+// C11 runtime for ordinary JSON and separate insertion-ordered values. No VM or external JSON library.
+// Features are selected from reachable typed IR, never from source text.
+pub fn generate(needs: Map<string, bool>) -> string {
+    let paths = needs.Has("json_has") || needs.Has("json_get") || needs.Has("json_set") || needs.Has("json_remove");
+    let copies = needs.Has("json_get") || needs.Has("json_set") || needs.Has("json_put") || needs.Has("json_push");
+    let parse = needs.Has("json_parse") || needs.Has("order_parse");
+    let convert = needs.Has("order_i64") || needs.Has("order_f64") || needs.Has("json_i64") || needs.Has("json_f64") || needs.Has("json_bool");
+    var s = base() + constructors();
+    if (parse || paths || copies || needs.Has("host") || needs.Has("sync") || needs.Has("ordered")) { s += collection(); }
+    if (copies) { s += clone_tree(); }
+    if (needs.Has("json_equal")) { s += equal(); }
+    if (needs.Has("json_keys") || needs.Has("order_keys")) { s += keys(); }
+    if (needs.Has("json_push")) { s += push(); }
+    if (needs.Has("json_put")) { s += put(); }
+    if (parse || paths || convert) { s += decimal(); }
+    if (convert) { s += conversions(); }
+    if (parse) { s += reader() + parse_tree(); }
+    if (paths) { s += path(); }
+    if (needs.Has("json_has")) { s += has(); }
+    if (needs.Has("json_get")) { s += get(); }
+    if (needs.Has("json_set")) { s += set(); }
+    if (needs.Has("json_remove")) { s += remove(); }
+    if (needs.Has("order_stringify") || needs.Has("order_string") || needs.Has("json_stringify") || needs.Has("json_pretty") || needs.Has("json_string")) {
+        s += float_text() + writer();
+    }
+    if (needs.Has("ordered")) { s += order_ops(needs); }
+    return s;
+}
+
+fn order_ops(needs: Map<string, bool>) -> string {
+    var s = r##"static JNode *order_new(void) { return jnew(J_OBJ); }
+static size_t order_find(JNode *obj,Str key) {
+    if(obj->tag!=J_OBJ) fail("json.order object expected");
+    size_t i=0;
+    while(i<obj->count && jcmp(obj->items[i].key,key)) i++;
+    return i;
+}
+static void order_set(JNode *obj,Str key,JNode *value) {
+    size_t i=order_find(obj,key);
+    if(i==obj->count) jinsert(obj,i,key,value);
+    else obj->items[i].value=value;
+}
+static JNode *order_get(JNode *obj,Str key) {
+    size_t i=order_find(obj,key);
+    return i==obj->count?jnew(J_NULL):obj->items[i].value;
+}
+static int order_has(JNode *obj,Str key) { return order_find(obj,key)!=obj->count; }
+static void order_remove(JNode *obj,Str key) {
+    size_t i=order_find(obj,key);
+    if(i==obj->count) return;
+    obj->count--;
+    if(i<obj->count) memmove(obj->items+i,obj->items+i+1,(obj->count-i)*sizeof(JEntry));
+}
+static int order_bool(JNode *v) {
+    if(v->tag!=J_BOOL) fail("expected a bool");
+    return v->scalar.p[0]=='t';
+}
+"##;
+    if (needs.Has("order_keys")) {
+        s += r##"static Obj *order_keys(JNode *v) {
+    if(v->tag!=J_OBJ) fail("json.order object expected");
+    return json_keys(v);
+}
+"##;
+    }
+    if (needs.Has("order_parse")) {
+        s += r##"static JNode *order_parse(Str s) { return jparse(s,order_set); }
+"##;
+    }
+    if (needs.Has("order_i64") || needs.Has("order_f64")) {
+        s += r##"static int64_t order_i64(JNode *v) {
+    if(v->tag!=J_INT && v->tag!=J_FLOAT) fail("expected an integer");
+    return json_i64(v);
+}
+static double order_f64(JNode *v) {
+    if(v->tag!=J_INT && v->tag!=J_FLOAT) fail("expected a number");
+    return json_f64(v);
+}
+"##;
+    }
+    if (needs.Has("order_stringify") || needs.Has("order_string")) {
+        s += r##"static Str order_stringify(JNode *v) { return jformat(v,0,1); }
+static Str order_string(JNode *v) {
+    if(v->tag==J_NULL) return str("",0);
+    if(v->tag==J_STR) return v->scalar;
+    return order_stringify(v);
+}
+"##;
+    }
+    return s;
+}
+
+fn base() -> string {
+    return r##"/* JSON values: assignment shares a root; explicit subtree reads and writes copy. */
+#include <math.h>
+typedef struct JNode JNode;
+typedef struct { Str key; JNode *value; } JEntry;
+enum JTag { J_NULL,J_BOOL,J_INT,J_FLOAT,J_STR,J_ARR,J_OBJ };
+struct JNode {
+    enum JTag tag;
+    Str scalar;
+    double real;
+    JEntry *items;
+    size_t count,cap;
+};
+static JNode *jnew(enum JTag tag) {
+    JNode *j=(JNode*)arena(sizeof(JNode));
+    j->tag=tag; return j;
+}
+static Str jlit(const char *s) { return str(s,strlen(s)); }
+static int jcmp(Str a,Str b) {
+    size_t common=a.n<b.n?a.n:b.n;
+    int cmp=common?memcmp(a.p,b.p,common):0;
+    return cmp?cmp:(a.n>b.n)-(a.n<b.n);
+}
+static JNode *jscalar(enum JTag tag,Str text) {
+    JNode *j=jnew(tag); j->scalar=text; return j;
+}
+static JNode *jfloat(double x) {
+    if(!isfinite(x)) return jnew(J_NULL);
+    JNode *j=jnew(J_FLOAT); j->real=x; return j;
+}
+static void jdepth(size_t depth) {
+    if(depth>=128) fail("invalid json: recursion limit exceeded");
+}
+"##;
+}
+
+fn collection() -> string {
+    return r##"static size_t jfind(JNode *obj,Str key) {
+    size_t lo=0,hi=obj->count;
+    while(lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if(jcmp(obj->items[mid].key,key)<0) lo=mid+1; else hi=mid;
+    }
+    return lo;
+}
+static void jinsert(JNode *obj,size_t at,Str key,JNode *value) {
+    if(obj->count==obj->cap) {
+        if(obj->cap>=INT32_MAX/2 || obj->cap>SIZE_MAX/2/sizeof(JEntry)) fail("json too large");
+        obj->cap=obj->cap?obj->cap*2:4;
+        JEntry *items=(JEntry*)arena(obj->cap*sizeof(JEntry));
+        if(obj->count) memcpy(items,obj->items,obj->count*sizeof(JEntry));
+        obj->items=items;
+    }
+    if(at<obj->count) memmove(obj->items+at+1,obj->items+at,(obj->count-at)*sizeof(JEntry));
+    obj->items[at].key=key; obj->items[at].value=value; obj->count++;
+}
+static void jput(JNode *obj,Str key,JNode *child) {
+    size_t at=jfind(obj,key);
+    if(at<obj->count && !jcmp(obj->items[at].key,key)) obj->items[at].value=child;
+    else jinsert(obj,at,key,child);
+}
+static void jappend(JNode *a,JNode *child) { jinsert(a,a->count,str("",0),child); }
+"##;
+}
+
+fn clone_tree() -> string {
+    return r##"static JNode *jcopy(JNode *src,size_t depth) {
+    jdepth(depth);
+    JNode *v=jscalar(src->tag,src->scalar); v->real=src->real;
+    for(size_t i=0;i<src->count;i++) {
+        JEntry e=src->items[i];
+        jinsert(v,i,e.key,jcopy(e.value,depth+1));
+    }
+    return v;
+}
+"##;
+}
+
+fn equal() -> string {
+    return r##"static int json_equal(JNode *a,JNode *b) {
+    if(a==b) return 1;
+    if(a->tag!=b->tag || a->count!=b->count || a->real!=b->real || jcmp(a->scalar,b->scalar)) return 0;
+    for(size_t i=0;i<a->count;i++) {
+        if(jcmp(a->items[i].key,b->items[i].key) || !json_equal(a->items[i].value,b->items[i].value)) return 0;
+    }
+    return 1;
+}
+"##;
+}
+
+fn constructors() -> string {
+    return r##"static JNode *json_object(void) { return jnew(J_OBJ); }
+static JNode *json_array(void) { return jnew(J_ARR); }
+static JNode *json_null(void) { return jnew(J_NULL); }
+static JNode *json_from_bool(int b) { return jscalar(J_BOOL,jlit(b?"true":"false")); }
+static JNode *json_from_i64(int64_t x) {
+    char *p=reserve(21); int n=snprintf(p,22,"%lld",(long long)x);
+    if(n<0 || n>21) fail("invalid integer");
+    return jscalar(J_INT,str(p,(size_t)n));
+}
+static JNode *json_from_f64(double x) { return jfloat(x); }
+static JNode *json_from_string(Str s) { return jscalar(J_STR,s); }
+static Str json_type(JNode *v) {
+    static const char *names[]={"null","bool","int","float","string","array","object"};
+    return jlit(names[v->tag]);
+}
+static int32_t json_len(JNode *v) { return v->tag==J_STR?v->scalar.chars:(int32_t)v->count; }
+"##;
+}
+
+fn keys() -> string {
+    return r##"static Obj *json_keys(JNode *v) {
+    Obj *a=seq_new();
+    for(size_t i=0;i<v->count;i++) {
+        Str key=v->items[i].key;
+        if(v->tag==J_ARR) {
+            char *p=reserve(21); int n=snprintf(p,22,"%llu",(unsigned long long)i);
+            if(n<0 || n>21) fail("invalid index");
+            key=str(p,(size_t)n);
+        }
+        seq_push(a,box_s(key));
+    }
+    return a;
+}
+"##;
+}
+
+fn push() -> string {
+    return r##"static void json_push(JNode *a,JNode *value) {
+    if(a->tag!=J_ARR) fail("json.push requires an array");
+    jappend(a,jcopy(value,1));
+}
+"##;
+}
+
+fn put() -> string {
+    return r##"static void json_put(JNode *obj,Str key,JNode *value) {
+    if(obj->tag!=J_OBJ) fail("json.put requires an object");
+    jput(obj,key,jcopy(value,1));
+}
+"##;
+}
+
+fn decimal() -> string {
+    return r##"static double jdecimal(Str text,const char *error) {
+    if(!text.n) fail(error);
+    char *p=reserve(text.n), *end=NULL;
+    memcpy(p,text.p,text.n);
+    for(size_t i=0;i<text.n;i++) {
+        char c=p[i];
+        if((c<'0' || c>'9') && c!='+' && c!='-' && c!='e' && c!='E' && c!='.') fail(error);
+    }
+    double x=strtod(p,&end);
+    if(end!=p+text.n || !isfinite(x)) fail(error);
+    return x;
+}
+static int ju64(Str s,uint64_t *out) {
+    uint64_t v=0;
+    if(!s.n) return 0;
+    for(size_t i=0;i<s.n;i++) {
+        unsigned d=(unsigned)(s.p[i]-'0');
+        if(d>9 || v>(UINT64_MAX-d)/10) return 0;
+        v=v*10+d;
+    }
+    *out=v; return 1;
+}
+"##;
+}
+
+fn conversions() -> string {
+    return r##"static int64_t json_i64(JNode *j) {
+    if(j->tag==J_STR) return parse_int(j->scalar);
+    if(j->tag==J_INT) {
+        uint64_t n=0;
+        if(ju64(j->scalar,&n) && n>INT64_MAX) return INT64_MAX;
+        return parse_int(j->scalar);
+    }
+    if(j->tag!=J_FLOAT) fail("json value is not a number");
+    if(j->real>=(double)INT64_MAX) return INT64_MAX;
+    if(j->real<=(double)INT64_MIN) return INT64_MIN;
+    return (int64_t)j->real;
+}
+static double json_f64(JNode *j) {
+    if(j->tag==J_FLOAT) return j->real;
+    if(j->tag!=J_INT && j->tag!=J_STR) fail("json value is not a number");
+    return jdecimal(trim(j->scalar),"cannot parse json as float64");
+}
+static int json_bool(JNode *j) {
+    if(j->tag==J_BOOL) return j->scalar.p[0]=='t';
+    uint64_t n=0;
+    if(j->tag==J_INT && !(ju64(j->scalar,&n) && n>INT64_MAX)) return json_i64(j)!=0;
+    fail("json value is not a bool"); return 0;
+}
+"##;
+}
+
+fn reader() -> string {
+    return r##"typedef void (*JPut)(JNode*,Str,JNode*);
+typedef struct { const char *p,*end; JPut store; } JReader;
+static void jbad(void) { fail("invalid json: malformed input"); }
+static char jpeek(JReader *r) { return r->p==r->end?0:*r->p; }
+static int jtake(JReader *r,char c) {
+    if(jpeek(r)!=c) return 0;
+    r->p++; return 1;
+}
+static void jspace(JReader *r) {
+    while(jtake(r,' ') || jtake(r,'\t') || jtake(r,'\n') || jtake(r,'\r')) {}
+}
+static unsigned jhex4(JReader *r) {
+    unsigned val=0;
+    for(int k=0;k<4;k++) {
+        char c=jpeek(r); val*=16;
+        if(c>='0' && c<='9') val+=(unsigned)(c-'0');
+        else if(c>='a' && c<='f') val+=10u+(unsigned)(c-'a');
+        else if(c>='A' && c<='F') val+=10u+(unsigned)(c-'A');
+        else jbad();
+        r->p++;
+    }
+    return val;
+}
+static size_t junicode(JReader *r,char *p) {
+    unsigned v=jhex4(r);
+    if(v>=0xd800 && v<=0xdbff) {
+        if(!jtake(r,'\\') || !jtake(r,'u')) jbad();
+        unsigned low=jhex4(r);
+        if(low<0xdc00 || low>0xdfff) jbad();
+        v=0x10000u+((v-0xd800u)<<10)+(low-0xdc00u);
+    } else if(v>=0xdc00 && v<=0xdfff) jbad();
+    if(v<128) { *p=(char)v; return 1; }
+    size_t n=v<=0x7ff?2:(v<=0xffff?3:4);
+    for(size_t i=n-1;i>0;i--) { p[i]=(char)(128|(v&63)); v>>=6; }
+    p[0]=(char)((n==2?192:(n==3?224:240))|v); return n;
+}
+static Str jreadstr(JReader *r) {
+    if(!jtake(r,'"')) jbad();
+    const char *s=r->p,*q=s;
+    int escapes=0;
+    while(q<r->end && *q!='"') {
+        if((unsigned char)*q<32) jbad();
+        if(*q++=='\\') {
+            escapes=1;
+            if(q==r->end) jbad();
+            q++;
+        }
+    }
+    if(q==r->end) jbad();
+    if(!escapes) { r->p=q+1; return str(s,(size_t)(q-s)); }
+    char *p=reserve((size_t)(q-s)); size_t n=0;
+    while(r->p<q) {
+        char c=*r->p++;
+        if(c=='\\') {
+            c=*r->p++;
+            if(c=='u') { n+=junicode(r,p+n); continue; }
+            if(c=='n') c='\n';
+            else if(c=='t') c='\t';
+            else if(c=='r') c='\r';
+            else if(c=='b') c='\b';
+            else if(c=='f') c='\f';
+            else if(c!='\\' && c!='/' && c!='"') jbad();
+        }
+        p[n++]=c;
+    }
+    r->p++; return str(p,n);
+}
+"##;
+}
+
+fn parse_tree() -> string {
+    return r##"static int jdigit(char c) { return c>='0' && c<='9'; }
+static void jdigits(JReader *r) {
+    if(!jdigit(jpeek(r))) jbad();
+    do { r->p++; } while(jdigit(jpeek(r)));
+}
+static JNode *jreadnum(JReader *r) {
+    const char *start=r->p;
+    int neg=jtake(r,'-'), decimal=0;
+    if(!jtake(r,'0')) jdigits(r);
+    if(jtake(r,'.')) { decimal=1; jdigits(r); }
+    if(jtake(r,'e') || jtake(r,'E')) {
+        decimal=1;
+        if(!jtake(r,'+')) jtake(r,'-');
+        jdigits(r);
+    }
+    Str s=str(start,(size_t)(r->p-start)); uint64_t n=0;
+    if(!decimal && r->store!=jput) {
+        if(!ju64(str(start+neg,s.n-(size_t)neg),&n) || n>(uint64_t)INT64_MAX+(unsigned)neg)
+            fail("invalid json: ordered integer out of range");
+        return jscalar(J_INT,n?s:jlit("0"));
+    }
+    if(!decimal && ju64(str(start+neg,s.n-(size_t)neg),&n) &&
+       (!neg || (n && n<=UINT64_C(9223372036854775808)))) return jscalar(J_INT,s);
+    return jfloat(jdecimal(s,"invalid json: number out of range"));
+}
+static JNode *jread(JReader *r,size_t depth) {
+    jdepth(depth); jspace(r);
+    char c=jpeek(r);
+    if(c=='"') return jscalar(J_STR,jreadstr(r));
+    if(c=='t' || c=='f' || c=='n') {
+        const char *word=c=='t'?"true":(c=='f'?"false":"null");
+        for(const char *p=word;*p;p++) if(!jtake(r,*p)) jbad();
+        return c=='n'?jnew(J_NULL):jscalar(J_BOOL,jlit(word));
+    }
+    if(c!='{' && c!='[') return jreadnum(r);
+    jdepth(depth+1);
+    r->p++; jspace(r);
+    int obj=c=='{'; char end=obj?'}':']';
+    JNode *v=jnew(obj?J_OBJ:J_ARR);
+    if(jtake(r,end)) return v;
+    for(;;) {
+        jspace(r);
+        if(obj) {
+            Str key=jreadstr(r); jspace(r);
+            if(!jtake(r,':')) jbad();
+            r->store(v,key,jread(r,depth+1));
+        } else jappend(v,jread(r,depth+1));
+        jspace(r);
+        if(jtake(r,end)) return v;
+        if(!jtake(r,',')) jbad();
+    }
+}
+static JNode *jparse(Str s,JPut store) {
+    check_utf8((const unsigned char*)s.p,s.n,"invalid json: invalid UTF-8");
+    JReader reader={s.p,s.p+s.n,store};
+    JNode *value=jread(&reader,0); jspace(&reader);
+    if(reader.p!=reader.end) jbad();
+    return value;
+}
+static JNode *json_parse(Str s) { return jparse(s,jput); }
+"##;
+}
+
+fn path() -> string {
+    return r##"typedef struct { int index; size_t pos; Str key; } JStep;
+/* Only a final unbracketed decimal is an index. Other names are literal keys. */
+static int jstep(Str path,size_t *i,JStep *step) {
+    while(*i<path.n) {
+        if(path.p[*i]=='.') { (*i)++; continue; }
+        int bracket=path.p[*i]=='[';
+        if(bracket) (*i)++;
+        size_t start=*i;
+        while(*i<path.n) {
+            char c=path.p[*i];
+            if(bracket?c==']':(c=='[' || c=='.')) break;
+            (*i)++;
+        }
+        Str name=str(path.p+start,*i-start); step->key=name;
+        if(bracket && *i<path.n) (*i)++;
+        if(bracket || *i==path.n) {
+            if(bracket) name=trim(name);
+            if(name.n && *name.p=='+') { name.p++; name.n--; }
+            uint64_t n;
+            if(ju64(name,&n) && n<=SIZE_MAX) {
+                step->index=1; step->pos=(size_t)n; return 1;
+            }
+            if(bracket) continue;
+        }
+        step->index=0; step->pos=0; return 1;
+    }
+    return 0;
+}
+static JNode *jchild(JNode *v,JStep *s) {
+    if(s->index) return (v->tag==J_ARR && s->pos<v->count)?v->items[s->pos].value:NULL;
+    if(v->tag!=J_OBJ) return NULL;
+    size_t i=jfind(v,s->key);
+    return (i<v->count && !jcmp(v->items[i].key,s->key))?v->items[i].value:NULL;
+}
+static JNode *jlookup(JNode *v,Str path) {
+    size_t i=0; JStep step;
+    while(v && jstep(path,&i,&step)) v=jchild(v,&step);
+    return v;
+}
+"##;
+}
+
+fn get() -> string {
+    return r##"static JNode *json_get(JNode *root,Str path) {
+    JNode *v=jlookup(root,path);
+    return v?jcopy(v,0):jnew(J_NULL);
+}
+"##;
+}
+
+fn has() -> string {
+    return r##"static int json_has(JNode *v,Str path) { return jlookup(v,path)!=NULL; }
+"##;
+}
+
+fn set() -> string {
+    return r##"static void json_set(JNode *v,Str path,JNode *value) {
+    size_t i=0,depth=0; JStep step;
+    while(jstep(path,&i,&step)) jdepth(++depth);
+    JNode *copy=jcopy(value,depth);
+    i=0;
+    while(jstep(path,&i,&step)) {
+        enum JTag tag=step.index?J_ARR:J_OBJ;
+        if(v->tag!=tag) { memset(v,0,sizeof(*v)); v->tag=tag; }
+        if(step.index) {
+            if(step.pos>=v->count && step.pos-v->count>=1048576) fail("json array expansion too large");
+            while(v->count<=step.pos) jappend(v,jnew(J_NULL));
+            v=v->items[step.pos].value;
+        } else {
+            JNode *child=jchild(v,&step);
+            if(!child) { child=jnew(J_NULL); jput(v,step.key,child); }
+            v=child;
+        }
+    }
+    *v=*copy;
+}
+"##;
+}
+
+fn remove() -> string {
+    return r##"static void json_remove(JNode *v,Str path) {
+    size_t i=0; JStep step,next;
+    if(!jstep(path,&i,&step)) fail("cannot remove the root json value");
+    while(jstep(path,&i,&next)) {
+        v=jchild(v,&step); if(!v) return;
+        step=next;
+    }
+    size_t pos=step.pos;
+    if(step.index) {
+        if(v->tag!=J_ARR) fail("json path parent is not an array");
+        if(pos>=v->count) fail("json array index out of bounds");
+    } else {
+        if(v->tag!=J_OBJ) fail("json path parent is not an object");
+        pos=jfind(v,step.key);
+        if(pos==v->count || jcmp(v->items[pos].key,step.key)) return;
+    }
+    v->count--;
+    if(pos<v->count) memmove(v->items+pos,v->items+pos+1,(v->count-pos)*sizeof(JEntry));
+}
+"##;
+}
+
+fn float_text() -> string {
+    return r##"/* Select round-tripping significant digits, then normalize exponent spelling. */
+static Str jreal(double value,int ordered) {
+    char *dst=reserve(ordered?350:48); size_t n=0;
+    if(signbit(value)) { dst[n++]='-'; value=-value; }
+    char scientific[48],digits[20]; size_t count=0;
+    for(int precision=0;precision<=16;precision++) {
+        int written=snprintf(scientific,sizeof(scientific),"%.*e",precision,value);
+        if(written<=0 || written>=(int)sizeof(scientific)) fail("cannot format json number");
+        if(strtod(scientific,NULL)==value) break;
+    }
+    const char *e=strchr(scientific,'e');
+    if(!e) fail("cannot format json exponent");
+    int exp=atoi(e+1);
+    for(const char *s=scientific;s<e;s++) if(*s!='.') digits[count++]=*s;
+    if(!ordered && (exp < -5 || exp>=16)) {
+        dst[n++]=digits[0];
+        if(count>1) {
+            dst[n++]='.'; memcpy(dst+n,digits+1,count-1); n+=count-1;
+        }
+        int extra=snprintf(dst+n,48-n,"e%+d",exp);
+        if(extra<0 || (size_t)extra>=48-n) fail("cannot format json exponent");
+        n+=(size_t)extra;
+    } else if(exp<0) {
+        dst[n++]='0'; dst[n++]='.';
+        for(int i=-1;i>exp;i--) dst[n++]='0';
+        memcpy(dst+n,digits,count); n+=count;
+    } else {
+        size_t point=(size_t)exp+1;
+        for(size_t i=0;i<point;i++) dst[n++]=i<count?digits[i]:'0';
+        if(ordered && count<=point) return str(dst,n);
+        dst[n++]='.';
+        if(count<=point) dst[n++]='0';
+        else { memcpy(dst+n,digits+point,count-point); n+=count-point; }
+    }
+    return str(dst,n);
+}
+"##;
+}
+
+fn writer() -> string {
+    return r##"typedef struct { char *p; size_t len,cap; int pretty,ordered; } JWriter;
+static void jwrite(JWriter *w,const char *s,size_t n) {
+    if(n>INT32_MAX-w->len) fail("json too large");
+    if(!n) return;
+    if(w->len+n>w->cap) {
+        size_t size=w->len+n;
+        size_t cap=size<64?128:(size>INT32_MAX/2?INT32_MAX:size*2);
+        char *p=reserve(cap);
+        if(w->len) memcpy(p,w->p,w->len);
+        w->p=p; w->cap=cap;
+    }
+    memcpy(w->p+w->len,s,n); w->len+=n;
+}
+static void jchar(JWriter *w,char c) { jwrite(w,&c,1); }
+static void jquote(JWriter *w,Str text) {
+    static const char hex[]="0123456789abcdef";
+    jchar(w,'"');
+    for(size_t i=0;i<text.n;i++) {
+        unsigned char c=(unsigned char)text.p[i];
+        if(c=='"' || c=='\\') { jchar(w,'\\'); jchar(w,(char)c); }
+        else if(c=='\b') jwrite(w,"\\b",2);
+        else if(c=='\f') jwrite(w,"\\f",2);
+        else if(c=='\n') jwrite(w,"\\n",2);
+        else if(c=='\r') jwrite(w,"\\r",2);
+        else if(c=='\t') jwrite(w,"\\t",2);
+        else if(c<32) { jwrite(w,"\\u00",4); jchar(w,hex[c>>4]); jchar(w,hex[c&15]); }
+        else jchar(w,(char)c);
+    }
+    jchar(w,'"');
+}
+static void jindent(JWriter *w,size_t depth) {
+    if(w->pretty) {
+        jchar(w,'\n');
+        for(size_t k=0;k<depth;k++) jwrite(w,"  ",2);
+    }
+}
+static void jemit(JWriter *w,JNode *v,size_t depth) {
+    jdepth(depth);
+    if(v->tag==J_NULL) { jwrite(w,"null",4); return; }
+    if(v->tag==J_STR) { jquote(w,v->scalar); return; }
+    if(v->tag!=J_OBJ && v->tag!=J_ARR) {
+        Str text=v->tag==J_FLOAT?jreal(v->real,w->ordered):v->scalar;
+        jwrite(w,text.p,text.n); return;
+    }
+    int obj=v->tag==J_OBJ;
+    jchar(w,obj?'{':'[');
+    for(size_t i=0;i<v->count;i++) {
+        JEntry item=v->items[i];
+        if(i) jchar(w,',');
+        jindent(w,depth+1);
+        if(obj) {
+            jquote(w,item.key); jchar(w,':');
+            if(w->pretty) jchar(w,' ');
+        }
+        jemit(w,item.value,depth+1);
+    }
+    if(v->count) jindent(w,depth);
+    jchar(w,obj?'}':']');
+}
+static Str jformat(JNode *v,int pretty,int ordered) {
+    JWriter w={0}; w.pretty=pretty; w.ordered=ordered; jemit(&w,v,0);
+    return str(w.p,w.len);
+}
+static Str json_stringify(JNode *v) { return jformat(v,0,0); }
+static Str json_pretty(JNode *v) { return jformat(v,1,0); }
+static Str json_string(JNode *v) {
+    if(v->tag==J_STR) return v->scalar;
+    if(v->tag==J_NULL) return str("",0);
+    return jformat(v,0,0);
+}
+"##;
+}

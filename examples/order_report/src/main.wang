@@ -1,0 +1,76 @@
+import flags;
+import fs;
+import os;
+import yamlconfig;
+import "report.wang" as report;
+
+fn abort(message: string, code: int64) {
+    os.stdio_write("stderr", "order-report: " + message + "\n");
+    os.exit(code);
+}
+
+fn read_report(text: string, csv: bool, statuses: ReadOnlyList<string>) -> report.Report {
+    if (csv) { return report.summarize_csv(text, statuses); }
+    return report.summarize(yamlconfig.parse(text), statuses);
+}
+
+fn main() {
+    let p = flags.parser("order-report [options] FILE");
+    p.flag("help", "h", "Show this help");
+    p.flag("pretty", "p", "Indent JSON");
+    p.flag("csv", "c", "Read a CSV ledger instead of YAML");
+    p.many("status", "s", "STATUS", "Include paid or refunded orders; default: both");
+    p.option("output", "o", "PATH", "Write a new file instead of stdout");
+    let args = p.parse(os.args());
+    if (!args.ok) {
+        abort(args.error + "\n" + p.usage(), 2);
+        return;
+    }
+    if (args.enabled("help")) {
+        Io.Println(p.usage());
+        return;
+    }
+    if (args.positionals.Len() != 1) {
+        abort("expected one input file\n" + p.usage(), 2);
+        return;
+    }
+    let statuses = args.all("status");
+    var i: int32 = 0;
+    while (i < statuses.Len()) {
+        if (!report.valid_status(statuses.Get(i))) {
+            abort("--status expects paid or refunded", 2);
+            return;
+        }
+        i += 1;
+    }
+    let output = args.get_or("output", "");
+    if (args.has("output") && output.Trim() == "") {
+        abort("empty output path", 2);
+        return;
+    }
+    let source = fs.read_text_result(args.positionals.Get(0));
+    if (!Json.AsBool(Json.Get(source, "ok"))) {
+        abort("cannot read input: " + Json.AsString(Json.Get(source, "kind")), 1);
+        return;
+    }
+    let summary = read_report(Json.AsString(Json.Get(source, "value")), args.enabled("csv"), statuses);
+    if (!summary.ok) {
+        abort(summary.error, 1);
+        return;
+    }
+    var content = "";
+    if (args.enabled("pretty")) {
+        content = Json.Pretty(summary.data);
+    } else {
+        content = Json.Stringify(summary.data);
+    }
+    if (output == "") {
+        Io.Println(content);
+    } else {
+        if (fs.exists(output)) {
+            abort("output already exists", 1);
+            return;
+        }
+        fs.write_text_atomic(output, content + "\n");
+    }
+}
