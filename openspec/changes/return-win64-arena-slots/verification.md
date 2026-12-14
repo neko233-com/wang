@@ -1,6 +1,6 @@
-# R7 private Windows validation plan
+# R7 private Windows validation
 
-These are required integration checks, not a recorded run. Use a fresh
+To reproduce, use a fresh
 Foshan workspace on Windows x64 with pwsh 7 and an initialized x64 MSVC
 environment. Run processes under a private Windows Job with a deadline,
 wait for owned handles on every exit and confirm zero surviving children.
@@ -63,3 +63,13 @@ stderr and exit zero. The fixture must include
 `growing_inner_frame_does_not_release_outer_slots`. Record source/object/PE
 identities and process retirement. This verifies the actual lowering and import
 path, not allocator-level counts. Neither check replaces the other.
+
+## Corrected fixture and integrated product
+
+The corrected fixture at `52a16550878120a78a9925848636126294a68ca4`, with production code unchanged from `9ba5090`, passed once under separate bounded compiler and probe Jobs on Foshan (MSVC 19.44.35228.0). Both exited 0, stderr empty, with zero active processes after waiting. The probe reported:
+
+```text
+arena slots: alloc=1029 returned=1029 live=0 live_bytes=0 peak_bytes=1536 cycles=256
+```
+
+Probe executable SHA-256 `A96334E1E6A1DBA366547DFAE846B3B8E23109D87650032F9E4AC2898463C274`; raw stdout SHA-256 `5729673FA5CAF7976DA8E1BC3A913C5FF893556D8E85205DD578929AD5C7DEF9`. The integrated tree retained the same source and fixture, so this ledger was not repeated. The [real VM, cold archive and PE comparison](../release-ended-vm-arena-storage/verification.md) used the [matching types object and CLI](../bind-win64-types-inputs/verification.md). Neither general allocation counters nor RSS were used to infer the slot-array count.

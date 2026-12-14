@@ -687,3 +687,13 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] [Windows x64 原生测试按文件监管进程树](openspec/changes/own-win64-native-test-processes/verification.md)：`wang test --native` 默认在创建时分配独立 Job，不设执行时限。可选 `--native-timeout-ms 1500` 只给每个已构建的测试 PE 计时，不包含排队、编译或项目钩子。超时只回收本文件的 Job，保留原始首错，文件报错而不把部分输出计作已通过或失败的用例；其余文件继续。
 - 集成源码 `66d9cf0`，沿用第三十一批同源四枚对象。两项真实 CLI 验证通过：无时限正常执行并核对双路输出；显式超时回收已确认运行的子进程，独立同名进程和健康测试文件正常结束。外层限时保护未触发，活动进程归零。未重复计算隔离回归；未跑整仓、其他平台或 GitHub Actions。
 - [ ] 逐用例可信回执、进程内任务所有权与内存收尾仍需独立验证。本批不接管未归属的用户程序，不改变默认异步。
+
+### Foshan 第三十三批局部稳定版
+
+按 §0，能力域估算 82／79.9／77.1／87.8／0，即 **总进度 64.47%，Windows 核心 80.93%，其他四平台正式验收 0%**。完整基础契约仍为 1/25。运行时上调 0.8 个百分点，Windows 构建门禁上调 0.3 个百分点，加权增加 0.214 个百分点。
+
+- [x] [Windows 进程参数与当前目录显示](openspec/changes/fix-win64-process-text-ingress/verification.md)：同一夹具以源码、移走源码后的 ABI 2 包及真实 Win64 PE 验证 Unicode、空参数、引号和跨旧截断边界的长参数。只有已确认导入宽字符接口的新 PE 执行四个非法 UTF-16 拒绝对照。没有改变文件系统授权。
+- [x] **Arena 结束时释放槽数组。** [VM](openspec/changes/release-ended-vm-arena-storage/verification.md) 实际分配 100,000 个槽，有别名留存时容量仍从 131,072 降到 0；[Win64 独立探针](openspec/changes/return-win64-arena-slots/verification.md) 统计槽数组成功分配和归还均为 1,029 次，256 轮后存活 0。真实整数夹具的源码、隔离冷包与 Win64 PE 输出一致。这不是 RSS 或整个堆的回收证明。
+- [x] [生成的 Windows types 对象与本地输入绑定](openspec/changes/bind-win64-types-inputs/verification.md)。已有同版 FS、sync、log 时执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly`，再编译 CLI 和目标程序。缺少其他对象或切回旧协议时按对应版本完整重建。只校验这一条生成链的源码标识，不保证工具链或其他缓存的新旧。
+- 集成源码 `1d1b212`。三组定向测试 6＋1＋7 项、单独 VM 容量用例、三例冒烟及四项变更与三份规范通过。19 个集成作业和 7 个规范作业均按预期退出。未跑整仓、其他平台或 GitHub Actions。
+- [ ] 目录变更竞态、特殊路径、OS 其他文字接口、跨任务与复杂引用的生命周期、长稳内存和其余平台分别验收。本批不改变默认异步。
