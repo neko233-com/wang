@@ -493,6 +493,7 @@ pub struct CheckedProject {
     pub(crate) async_scopes: std::collections::BTreeMap<String, crate::ir::AsyncScope>,
     pub(crate) async_drain: Option<Box<crate::ir::AsyncDrain>>,
     pub(crate) async_failure: Option<Box<crate::ir::AsyncFailure>>,
+    pub(crate) async_ancestor: Option<Box<crate::ir::AsyncAncestor>>,
     pub(crate) resumable_tasks: HashMap<String, crate::ir::ContinuationPlan>,
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
@@ -728,7 +729,7 @@ pub(crate) fn check_with_watch_bodies(
         Err(diagnostics) => return Err(diagnostics),
     }
     if crate::ir::TYPED_ASYNC_ENABLED {
-        typed_async::check(&mut project, checker.drain_starts)?;
+        typed_async::check(&mut project, checker.drain_starts, &mut checker.scope_starts)?;
         crate::ir::check_typed_scopes(&mut project, checker.scope_starts)?;
         checker.driver_obligations.prove(&mut project)?;
     }
@@ -1802,6 +1803,7 @@ impl Checker {
             async_scopes: Default::default(),
             async_drain: None,
             async_failure: None,
+            async_ancestor: None,
             resumable_tasks: HashMap::new(),
             const_eval_returns: HashMap::new(),
             modules,

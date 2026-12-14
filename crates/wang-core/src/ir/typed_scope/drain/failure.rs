@@ -5,9 +5,8 @@
 #[cfg(test)]
 mod tests;
 
+use super::handoff::*;
 use super::*;
-use crate::ast::UnOp;
-use crate::ir::Inputs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncFailure {
@@ -49,7 +48,7 @@ struct Sibling {
 
 impl CheckedProject {
     pub fn async_failure_for(&self, key: &str) -> Option<&AsyncFailure> {
-        if self.async_drain.is_some() {
+        if self.async_drain.is_some() || self.async_ancestor.is_some() {
             return None;
         }
         let f = self.async_failure.as_deref()?;
@@ -59,7 +58,7 @@ impl CheckedProject {
     }
 
     pub fn async_failure_site(&self, id: ExprId) -> Option<&AsyncFailure> {
-        if self.async_drain.is_some() {
+        if self.async_drain.is_some() || self.async_ancestor.is_some() {
             return None;
         }
         let f = self.async_failure.as_deref()?;
@@ -164,6 +163,7 @@ impl AsyncFailure {
     pub fn matches(&self, p: &CheckedProject) -> bool {
         TYPED_ASYNC_ENABLED
             && p.async_drain.is_none()
+            && p.async_ancestor.is_none()
             && p.async_failure.as_deref() == Some(self)
             && Self::prove(p).as_ref() == Some(self)
             && p.functions
@@ -183,36 +183,7 @@ impl AsyncFailure {
     }
 
     pub(super) fn prove(p: &CheckedProject) -> Option<Self> {
-        let entry = p.functions.get(&p.main_key()?)?;
-        let (driver, call) = checked_body(p, entry, false, &[], |ops| {
-            let [only] = ops else { return None };
-            let e = evaluate(only)?;
-            let ExprKind::Call { callee, args } = &e.kind else {
-                return None;
-            };
-            let Res::Fn {
-                module,
-                name,
-                is_extern: false,
-                dll: None,
-                take_params,
-                mutable_params,
-            } = p.resolutions.get(e.id as usize)?
-            else {
-                return None;
-            };
-            if *module != p.entry
-                || name == "main"
-                || !args.is_empty()
-                || !mutable_params.is_empty()
-                || !take_params.is_empty()
-                || p.types.get(e.id as usize) != Some(&Type::Void)
-                || !matches!(&callee.kind,ExprKind::Ident(n) if n==name)
-            {
-                return None;
-            }
-            Some((format!("m{module}::{name}"), e.id))
-        })?;
+        let (driver, call) = driver_entry(p)?;
         let root = checked_body(p, p.functions.get(&driver)?, false, &[], |ops| {
             Root::prove(p, ops)
         })?;
@@ -301,84 +272,6 @@ impl AsyncFailure {
         }
         Some(f)
     }
-}
-
-fn transport() -> Type {
-    Type::Channel(Box::new(Type::Task))
-}
-
-fn send_task<'a>(
-    p: &'a CheckedProject,
-    op: &'a Instruction,
-    channel: &str,
-) -> Option<(Signal, &'a Expr)> {
-    let send = evaluate(op)?;
-    let (receiver, [arg]) = method(p, send, "Send")? else {
-        return None;
-    };
-    (local_name(p, receiver, &transport())? == channel
-        && p.types.get(arg.id as usize) == Some(&Type::Task)
-        && p.types.get(send.id as usize) == Some(&Type::Void))
-    .then_some((
-        Signal {
-            id: send.id,
-            channel: receiver.id,
-        },
-        arg,
-    ))
-}
-
-fn receive_task<'a>(
-    p: &CheckedProject,
-    op: &'a Instruction,
-    channel: &str,
-) -> Option<(&'a str, Signal)> {
-    let (name, e) = binding(op)?;
-    let (receiver, []) = method(p, e, "Receive")? else {
-        return None;
-    };
-    (local_name(p, receiver, &transport())? == channel
-        && p.types.get(e.id as usize) == Some(&Type::Task))
-    .then_some((
-        name,
-        Signal {
-            id: e.id,
-            channel: receiver.id,
-        },
-    ))
-}
-
-fn task_assertion(
-    p: &CheckedProject,
-    op: &Instruction,
-    owner: &str,
-    expected: &str,
-    positive: bool,
-) -> Option<Signal> {
-    let test = assertion(p, op, "Assert")?;
-    let e = if positive {
-        test
-    } else {
-        let Res::Compute { op } = p.resolutions.get(test.id as usize)? else {
-            return None;
-        };
-        let Inputs::Unary(UnOp::Not, inner) = op.bind(test).ok()? else {
-            return None;
-        };
-        if !matches!(test.kind, ExprKind::Unary { op: UnOp::Not, .. }) {
-            return None;
-        }
-        inner
-    };
-    let (receiver, []) = method(p, e, expected)? else {
-        return None;
-    };
-    (local_name(p, receiver, &Type::Task)? == owner
-        && p.types.get(e.id as usize) == Some(&Type::Bool))
-    .then_some(Signal {
-        id: e.id,
-        channel: receiver.id,
-    })
 }
 
 impl Root {

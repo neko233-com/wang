@@ -78,16 +78,25 @@ impl Obligations {
                 ));
             }
         }
-        // Only the ordered observer protocol can nominate an empty
+        // Only a closed observer protocol can nominate an empty
         // signature. Do not widen the general three-site (int) driver.
-        if let Some(failure) = project.async_failure.as_deref() {
-            let key = failure.driver_key();
-            if !self.main_calls.contains(&failure.driver_call())
+        let observer = project
+            .async_failure
+            .as_deref()
+            .map(|f| (f.driver_key(), f.driver_call()))
+            .or_else(|| {
+                project
+                    .async_ancestor
+                    .as_deref()
+                    .map(|a| (a.driver_key(), a.driver_call()))
+            });
+        if let Some((key, call)) = observer {
+            if !self.main_calls.contains(&call)
                 || drivers.insert(key.to_owned(), BTreeSet::new()).is_some()
             {
                 return Err(error(
                     project.functions[key].span,
-                    "a failure observer needs one unshadowed root entry",
+                    "a scoped observer needs one unshadowed root entry",
                 ));
             }
         }
@@ -215,6 +224,14 @@ impl Obligations {
                 return Err(error(
                     project.functions[failure.driver_key()].span,
                     "the nested failure observer lost its checked entry or cleanup graph",
+                ));
+            }
+        }
+        if let Some(ancestor) = project.async_ancestor.as_deref() {
+            if !ancestor.matches(project) {
+                return Err(error(
+                    project.functions[ancestor.driver_key()].span,
+                    "the ancestor observer lost its checked entry or cleanup graph",
                 ));
             }
         }

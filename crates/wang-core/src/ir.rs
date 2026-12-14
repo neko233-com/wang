@@ -8,7 +8,7 @@ use crate::Span;
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
 mod typed_scope;
-pub use typed_scope::{AsyncDrain, AsyncFailure, AsyncScope, ScopeLaunch};
+pub use typed_scope::{AsyncAncestor, AsyncDrain, AsyncFailure, AsyncScope, ScopeLaunch};
 pub(crate) use typed_scope::{check_typed_drain, check_typed_scopes};
 mod typed_child;
 pub use typed_child::{AsyncOutput, AsyncStart, ChildStart, TaskOutcomeCase, UnitAwait, TYPED_ASYNC_ENABLED};

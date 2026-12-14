@@ -210,7 +210,12 @@ impl UnitAwait {
             || project.continuation(&worker.key) != Some(plan)
             || !project.may_unwind_fallible_task(&worker.key)
             || plan.unit_await.as_ref() != Some(self)
-            || (plan.requires_nested_drain() && !project.owns_nested_worker(&worker.key))
+            // A captured ancestor and a resumed parent share a physical
+            // layout, never the right to launch another child.
+            || (plan.requires_nested_drain()
+                && !project.owns_nested_worker(&worker.key)
+                && !project.async_ancestor_for(&worker.key)
+                    .is_some_and(|a| a.child_key() == worker.key.as_str()))
             || plan.child_start.is_some()
             || plan.deadline_start.is_some()
             || plan.counted_loop.is_some()
