@@ -1263,6 +1263,13 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    fn require_payload_module(&self, case: &wang_core::ir::PayloadCase) -> Result<(), String> {
+        if let Some(name) = self.pruned_modules.get(&case.owner_module()) {
+            return Err(format!("AOT: module `{name}` is pruned from the product; named payload enum case cannot be compiled"));
+        }
+        Ok(())
+    }
+
     fn global_address(&mut self, builder: &mut FunctionBuilder, key: &str) -> Result<Value, String> {
         if let Some(name) = self.program.globals.get(key).and_then(|g| self.pruned_modules.get(&g.module)) {
             return Err(format!("AOT: module `{name}` is pruned from the product; reference to global `{key}` cannot be compiled"));
@@ -3339,6 +3346,7 @@ impl<'a> AotCompiler<'a> {
                 Ok(result)
             }
             CallTarget::PayloadCase(case) => {
+                self.require_payload_module(case)?;
                 let tag = builder.ins().iconst(types::I64, case.tag_word() as i64);
                 match (case.carries_int32(), plan.arguments()) {
                     (false, []) => Ok(tag),

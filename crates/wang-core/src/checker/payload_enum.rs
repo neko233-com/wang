@@ -1,7 +1,26 @@
-//! Closed local named value enums. Source type checks are nominal; the
+//! Closed named value enums. Source type checks are nominal; the
 //! private word codec is shared only after the case and type have been proved.
 use super::*;
 use crate::ir::PayloadCase;
+
+/// A package link (or any edge without ordinary file provenance) quarantines
+/// its target graph for imported named enums. A second quoted alias cannot
+/// turn a package target into a local source declaration.
+pub(super) fn non_file_modules(modules: &[ModuleUnit]) -> HashSet<usize> {
+    let mut todo = Vec::new();
+    for module in modules {
+        todo.extend(module.aliases.iter().filter_map(|(alias, &target)| {
+            (!module.source_file_aliases.contains(alias)).then_some(target)
+        }));
+    }
+    let mut excluded = HashSet::new();
+    while let Some(id) = todo.pop() {
+        if excluded.insert(id) {
+            todo.extend(modules[id].aliases.values().copied());
+        }
+    }
+    excluded
+}
 
 impl EnumDef {
     pub(super) fn is_payload(&self) -> bool {
@@ -67,40 +86,70 @@ impl Checker {
         Type::Error
     }
 
-    // Match the same lexical type-qualifier boundaries as integral enum reads.
-    // No evaluation of a type qualifier or of an unchosen pattern constructor.
-    fn payload_qualifier(&self, callee: &Expr) -> Option<(String, String)> {
-        let ExprKind::Field { base, name } = &callee.kind else {
-            return None;
-        };
-        let ExprKind::Ident(owner) = &base.kind else {
-            return None;
-        };
+    /// The existing integral-enum lexical boundary also applies to named
+    /// cases. The qualifier is syntax; it is never executed as an operand.
+    pub(super) fn enum_qualifier<'a>(
+        &self, base: &'a Expr,
+    ) -> Option<(usize, &'a str, Option<&'a str>)> {
         let module = self.current_module;
-        if self.is_local(owner)
-            || self.lookup_global(module, owner).is_some()
-            || self.modules[module].aliases.contains_key(owner)
-        {
-            return None;
+        match &base.kind {
+            ExprKind::Ident(name) if !self.is_local(name)
+                && self.lookup_global(module, name).is_none()
+                && !self.modules[module].aliases.contains_key(name) => Some((module, name, None)),
+            ExprKind::Field { base: qualifier, name } => {
+                let ExprKind::Ident(alias) = &qualifier.kind else { return None };
+                if self.is_local(alias) {
+                    return None;
+                }
+                let owner = *self.modules[module].aliases.get(alias)?;
+                if self.lookup_global(owner, name).is_some() {
+                    return None;
+                }
+                Some((owner, name, Some(alias)))
+            }
+            _ => None,
         }
-        let key = format!("m{module}::{owner}");
-        self.enums.get(&key).filter(|def| def.is_payload())?;
-        Some((key, name.clone()))
     }
 
-    pub(super) fn resolve_payload_case(&self, callee: &Expr) -> Option<PayloadCase> {
-        let (key, name) = self.payload_qualifier(callee)?;
-        let def = self.enums.get(&key)?;
-        let (ordinal, variant) = def
-            .variants
-            .iter()
-            .enumerate()
-            .find(|(_, v)| v.name == name)?;
-        PayloadCase::new(
-            &key,
-            ordinal,
-            matches!(variant.case_signature, Some(EnumCaseSignature::Value(_))),
-        )
+    pub(super) fn check_payload_import(
+        &mut self, module: usize, owner: usize, alias: &str, is_pub: bool, span: Span,
+    ) -> bool {
+        let message = if owner != module && !is_pub {
+            "named payload enum is private to its defining module"
+        } else if !self.modules[module].source_file_aliases.contains(alias)
+            || self.payload_non_file_modules.contains(&module)
+            || self.payload_non_file_modules.contains(&owner)
+        {
+            "imported named payload enums require a direct project source-file import, not a package or an unproven alias"
+        } else {
+            return true;
+        };
+        self.error_code(module, span, "E_PAYLOAD_ENUM_CONTEXT", message);
+        false
+    }
+
+    /// None is not a named enum qualifier; Err already has its diagnostic.
+    pub(super) fn resolve_payload_case(
+        &mut self, callee: &Expr,
+    ) -> Option<Result<PayloadCase, ()>> {
+        let ExprKind::Field { base, name } = &callee.kind else { return None };
+        let (owner, type_name, alias) = self.enum_qualifier(base)?;
+        let key = format!("m{owner}::{type_name}");
+        let def = self.enums.get(&key).filter(|def| def.is_payload())?;
+        let is_pub = def.is_pub;
+        if let Some(alias) = alias {
+            if !self.check_payload_import(self.current_module, owner, alias, is_pub, callee.span) {
+                return Some(Err(()));
+            }
+        }
+        let case = self.enums[&key].variants.iter().enumerate()
+            .find(|(_, variant)| variant.name == *name)
+            .and_then(|(ordinal, variant)| PayloadCase::new(
+                owner, &key, ordinal, matches!(variant.case_signature, Some(EnumCaseSignature::Value(_))),
+            ));
+        Some(case.ok_or_else(|| self.error_code(
+            self.current_module, callee.span, "E_PAYLOAD_ENUM_CASE", "unknown named payload enum case",
+        )))
     }
 
     pub(super) fn check_payload_constructor(
@@ -109,17 +158,8 @@ impl Checker {
         callee: &Expr,
         args: &[Expr],
     ) -> Option<Type> {
-        self.payload_qualifier(callee)?;
         let module = self.current_module;
-        let Some(case) = self.resolve_payload_case(callee) else {
-            self.error_code(
-                module,
-                callee.span,
-                "E_PAYLOAD_ENUM_CASE",
-                "unknown named payload enum case",
-            );
-            return Some(Type::Error);
-        };
+        let Ok(case) = self.resolve_payload_case(callee)? else { return Some(Type::Error) };
         if args.len() != usize::from(case.carries_int32()) {
             self.error_code(
                 module,

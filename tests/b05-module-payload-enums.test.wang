@@ -1,0 +1,35 @@
+import "fixtures/b05-module-payload/motion.wang" as one;
+import "./fixtures/b05-module-payload/motion.wang" as also;
+import "fixtures/b05-module-payload/physics.wang" as physics;
+
+fn read(state: one.Motion) -> int32 {
+    return match (state) {
+        one.Motion.Idle() => -1,
+        also.Motion.Moving(speed) => speed,
+        one.Motion.Disabled() => -2,
+    };
+}
+
+fn validate_imports() {
+    let moving: one.Motion = also.Motion.Moving(9);
+    AssertEq(read(moving), 9);
+    AssertEq(read(also.Motion.Idle()), -1);
+    AssertEq(read(one.Motion.Disabled()), -2);
+    Assert(also.Legacy.Active != one.Legacy.Inactive);
+}
+
+@test
+fn quoted_named_enum_imports_share_identity() {
+    validate_imports();
+}
+
+fn main() {
+    validate_imports();
+    let moving: one.Motion = also.Motion.Moving(9);
+    Io.Println(read(moving));
+    Io.Println(physics.Score(-7));
+    Io.Println(physics.Score(0));
+    Io.Println(physics.Score(7));
+    Io.Println(read(also.Motion.Disabled()));
+    Io.Println(also.Legacy.Active);
+}

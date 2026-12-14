@@ -161,12 +161,13 @@ impl SourceWatchSession {
 fn same_module(current: &ModuleUnit, checked: &CheckedModule) -> bool {
     // Destructure exhaustively so a new checker module input gets reviewed
     // here. Parsed AST is determined by exact source bytes in this process.
-    let ModuleUnit { id, path, source, ast: _, aliases, package_root, is_dep } = current;
+    let ModuleUnit { id, path, source, ast: _, aliases, source_file_aliases, package_root, is_dep } = current;
     *id == checked.id
         && *path == checked.path
         && *is_dep == checked.is_dep
         && *package_root == checked.package_root
         && *aliases == checked.aliases
+        && *source_file_aliases == checked.source_file_aliases
         && (Arc::ptr_eq(source, &checked.source)
             || (source.path == checked.source.path && source.text == checked.source.text))
 }

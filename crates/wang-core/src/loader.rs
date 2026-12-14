@@ -91,6 +91,25 @@ pub(crate) fn load_watch_snapshot(
     load_mode(project, profile, None, Some(cache), LoadMode::ConfigSnapshot, Some(failed))
 }
 
+/// Project-relative target without using the filesystem or escaping the
+/// supplied virtual root. The loaders additionally compare the actual file.
+pub(crate) fn local_file_import(base: &Path, request: &Path) -> Option<PathBuf> {
+    use std::path::Component::*;
+    if !base.components().all(|piece| matches!(piece, Normal(_))) {
+        return None;
+    }
+    let mut target = base.parent()?.to_path_buf();
+    for piece in request.components() {
+        match piece {
+            Normal(name) => target.push(name),
+            CurDir => {}
+            ParentDir if target.pop() => {}
+            _ => return None,
+        }
+    }
+    (!target.as_os_str().is_empty()).then_some(target)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadMode {
     Ordinary,
@@ -357,6 +376,7 @@ impl<'a> Loader<'a> {
             source: source.clone(),
             ast,
             aliases: HashMap::new(),
+            source_file_aliases: Default::default(),
             package_root: package_root.to_path_buf(),
             is_dep,
         });
@@ -373,6 +393,7 @@ impl<'a> Loader<'a> {
             .collect();
 
         let mut aliases: HashMap<String, usize> = HashMap::new();
+        let mut source_file_aliases = std::collections::HashSet::new();
         for import in imports {
             let alias = match &import.path {
                 ImportPath::File(path) => {
@@ -414,7 +435,14 @@ impl<'a> Loader<'a> {
                         ));
                         continue;
                     }
-                    (alias, target_id)
+                    let checked_file = source.path.strip_prefix(package_root).ok()
+                        .and_then(|base| local_file_import(base, relative))
+                        .is_some_and(|expected| {
+                            let loaded = &self.modules[target_id];
+                            loaded.package_root == package_root
+                                && loaded.source.path.strip_prefix(package_root).ok() == Some(expected.as_path())
+                        });
+                    (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
                     // Authorize the declared package, not its local alias or origin.
@@ -465,7 +493,7 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         }
-                        (alias, dep_id)
+                        (alias, dep_id, false)
                     } else {
                         let Some(dep) = manifest.dependencies.get(name).cloned() else {
                             self.diagnostics.push(Diagnostic::error(
@@ -517,7 +545,7 @@ impl<'a> Loader<'a> {
                             ));
                             continue;
                         }
-                        (alias, dep_id)
+                        (alias, dep_id, false)
                     }
                 }
             };
@@ -528,10 +556,14 @@ impl<'a> Loader<'a> {
                     format!("duplicate import alias `{}`", alias.0),
                 ));
             } else {
+                if alias.2 {
+                    source_file_aliases.insert(alias.0.clone());
+                }
                 aliases.insert(alias.0, alias.1);
             }
         }
         self.modules[id].aliases = aliases;
+        self.modules[id].source_file_aliases = source_file_aliases;
         let _ = self.project;
         let _ = Span::default();
         Some(id)

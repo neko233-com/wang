@@ -1,0 +1,14 @@
+pub enum Motion {
+    Idle(),
+    Moving(int32),
+    Disabled(),
+}
+
+enum Legacy {
+    Inactive = 1,
+    Active = 17,
+}
+
+fn UnusedProof() {
+    Io.Println("UNREACHABLE_NAMED_ENUM_MODULE_HELPER");
+}

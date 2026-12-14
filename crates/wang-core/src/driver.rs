@@ -200,6 +200,7 @@ pub fn build_sources_with_links(
     let mut modules: Vec<ModuleUnit> = Vec::new();
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut diagnostics = Vec::new();
+    let mut ambiguous_aliases = false;
     let mut imports_by_module: Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>> =
         Vec::new();
 
@@ -212,6 +213,7 @@ pub fn build_sources_with_links(
         ids: &mut HashMap<String, usize>,
         imports_by_module: &mut Vec<Vec<(ImportPath, Option<String>, crate::source::Span)>>,
         diagnostics: &mut Vec<Diagnostic>,
+        ambiguous_aliases: &mut bool,
     ) -> Option<usize> {
         if let Some(&id) = ids.get(name) {
             return Some(id);
@@ -260,6 +262,7 @@ pub fn build_sources_with_links(
             source,
             ast,
             aliases: HashMap::new(),
+            source_file_aliases: Default::default(),
             package_root: PathBuf::from("."),
             is_dep: false,
         });
@@ -270,8 +273,9 @@ pub fn build_sources_with_links(
         }
         let imports = imports_by_module[id].clone();
         let mut aliases = HashMap::new();
+        let mut source_file_aliases = std::collections::HashSet::new();
         for (path, alias, span) in imports {
-            match path {
+            let (alias, target_id, checked_file) = match path {
                 ImportPath::File(path) => {
                     let target = normalize_relative(name, &path);
                     let Some(target_id) = load(
@@ -283,6 +287,7 @@ pub fn build_sources_with_links(
                         ids,
                         imports_by_module,
                         diagnostics,
+                        ambiguous_aliases,
                     ) else {
                         continue;
                     };
@@ -293,7 +298,13 @@ pub fn build_sources_with_links(
                             .unwrap_or("module")
                             .to_string()
                     });
-                    aliases.insert(alias, target_id);
+                    // A bare embedded fallback or a non-relative file
+                    // spelling is not a checked source-file edge.
+                    let checked_file = available.contains_key(&target)
+                        && crate::builtin_packages::lookup(&target).is_none()
+                        && loader::local_file_import(Path::new(name), Path::new(&path))
+                            .as_deref() == Some(Path::new(&target));
+                    (alias, target_id, checked_file)
                 }
                 ImportPath::Package(name) => {
                     let target = if let Some(target) = links.get(&(module_name.clone(), name.clone()))
@@ -321,14 +332,20 @@ pub fn build_sources_with_links(
                         ids,
                         imports_by_module,
                         diagnostics,
+                        ambiguous_aliases,
                     ) else {
                         continue;
                     };
-                    aliases.insert(alias.unwrap_or(name), target_id);
+                    (alias.unwrap_or(name), target_id, false)
                 }
+            };
+            if checked_file {
+                source_file_aliases.insert(alias.clone());
             }
+            *ambiguous_aliases |= aliases.insert(alias, target_id).is_some();
         }
         modules[id].aliases = aliases;
+        modules[id].source_file_aliases = source_file_aliases;
         Some(id)
     }
 
@@ -341,12 +358,20 @@ pub fn build_sources_with_links(
         &mut ids,
         &mut imports_by_module,
         &mut diagnostics,
+        &mut ambiguous_aliases,
     );
     let Some(entry) = entry else {
         return Err(diagnostics);
     };
     if crate::source::has_errors(&diagnostics) {
         return Err(diagnostics);
+    }
+    if ambiguous_aliases {
+        // Keep legacy archive resolution for other language features, but
+        // a lossy import graph cannot prove named-enum source provenance.
+        for module in &mut modules {
+            module.source_file_aliases.clear();
+        }
     }
     checker::check(modules, entry, None).map(Arc::new)
 }

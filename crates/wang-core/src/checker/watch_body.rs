@@ -184,7 +184,7 @@ fn compare_generation(old: &CheckedProject, new: &[ModuleUnit], entry: usize) ->
     for (before, after) in old.modules.iter().zip(new) {
         if before.id != after.id || before.path != after.path || before.source.path != after.source.path
             || before.package_root != after.package_root || before.is_dep != after.is_dep
-            || before.aliases != after.aliases {
+            || before.aliases != after.aliases || before.source_file_aliases != after.source_file_aliases {
             return None;
         }
         if !Arc::ptr_eq(&before.source, &after.source) && before.source.text != after.source.text {

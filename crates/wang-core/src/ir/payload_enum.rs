@@ -5,6 +5,7 @@ use crate::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayloadCase {
+    owner_module: usize,
     enum_key: Arc<str>,
     ordinal: u8,
     carries_int32: bool,
@@ -15,15 +16,20 @@ impl PayloadCase {
     pub const LANE_MASK: u64 = u32::MAX as u64;
     pub(crate) const MAX_CASES: usize = 16;
 
-    pub(crate) fn new(enum_key: &str, ordinal: usize, carries_int32: bool) -> Option<Self> {
+    pub(crate) fn new(owner_module: usize, enum_key: &str, ordinal: usize, carries_int32: bool) -> Option<Self> {
         if ordinal >= Self::MAX_CASES {
             return None;
         }
         Some(Self {
+            owner_module,
             enum_key: Arc::from(enum_key),
             ordinal: ordinal as u8,
             carries_int32,
         })
+    }
+
+    pub fn owner_module(&self) -> usize {
+        self.owner_module
     }
 
     pub fn enum_key(&self) -> &str {

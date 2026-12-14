@@ -1,0 +1,20 @@
+import "./motion.wang" as wire;
+
+fn sample(speed: int32) -> wire.Motion {
+    Io.Println(10);
+    return wire.Motion.Moving(speed);
+}
+
+fn test_speed(speed: int32) -> bool {
+    Io.Println(20);
+    return speed > 0;
+}
+
+fn Score(speed: int32) -> int32 {
+    return match (sample(speed)) {
+        wire.Motion.Moving(value) if (test_speed(value)) => value + 1,
+        wire.Motion.Moving(value) => value,
+        wire.Motion.Idle() => -1,
+        wire.Motion.Disabled() => -2,
+    };
+}

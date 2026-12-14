@@ -105,9 +105,16 @@ impl Checker {
     }
 
     fn payload_pattern(&mut self, expression: &Expr, key: &str) -> Key {
+        let candidate = match &expression.kind {
+            ExprKind::Call { callee, args } => match self.resolve_payload_case(callee) {
+                Some(Ok(case)) => Some((case, args)),
+                Some(Err(())) => return Key::Invalid,
+                None => None,
+            },
+            _ => None,
+        };
         let proof = (|| {
-            let ExprKind::Call { callee, args } = &expression.kind else { return None };
-            let case = self.resolve_payload_case(callee)?;
+            let (case, args) = candidate?;
             if case.enum_key() != key { return None; }
             let binding = match (case.carries_int32(), args.as_slice()) {
                 (false, []) => None,

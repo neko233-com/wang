@@ -24,6 +24,7 @@ impl AotCompiler<'_> {
                 require(builder, matched, miss);
             }
             PatternPlan::PayloadCase(case, _) => {
+                self.require_payload_module(case)?;
                 if !matches!(ty, Type::PayloadEnum(key) if key == case.enum_key()) {
                     return Err("invalid checked named enum case".into());
                 }

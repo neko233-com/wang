@@ -16,7 +16,7 @@ mod watch_body;
 pub(crate) use watch_body::{BodyProofs, WatchBodyCheck};
 pub use watch_body::WatchBodyStats;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -112,6 +112,8 @@ pub struct ModuleUnit {
     pub source: Arc<SourceFile>,
     pub ast: ModuleAst,
     pub aliases: HashMap<String, usize>,
+    /// Loader-proven direct file aliases, not package links or implicit fallbacks.
+    pub(crate) source_file_aliases: HashSet<String>,
     pub package_root: PathBuf,
     pub is_dep: bool,
 }
@@ -122,6 +124,7 @@ pub struct CheckedModule {
     pub path: String,
     pub source: Arc<SourceFile>,
     pub aliases: HashMap<String, usize>,
+    pub(crate) source_file_aliases: HashSet<String>,
     /// Declared package name and resolved module ID, in source order.
     /// File imports are not package capabilities, even if the stems coincide.
     pub package_imports: Vec<(String, usize)>,
@@ -601,6 +604,7 @@ pub(crate) fn check_with_watch_bodies(
         }
     }
     let total = next_id as usize;
+    let payload_non_file_modules = payload_enum::non_file_modules(&modules);
     let mut checker = Checker {
         modules,
         entry,
@@ -618,6 +622,7 @@ pub(crate) fn check_with_watch_bodies(
         packed_records: Default::default(),
         packed_function: None,
         payload_function: false,
+        payload_non_file_modules,
         packed_declared: false,
         current_ret: Type::Void,
         loop_depth: 0,
@@ -729,6 +734,7 @@ struct Checker {
     packed_records: crate::ir::PackedRecords,
     packed_function: Option<String>,
     payload_function: bool,
+    payload_non_file_modules: HashSet<usize>,
     packed_declared: bool,
     current_ret: Type,
     loop_depth: usize,
@@ -881,23 +887,7 @@ impl Checker {
 
     fn resolve_enum_variant(&mut self, expr: &Expr, base: &Expr, member: &str) -> Option<Type> {
         let module = self.current_module;
-        let (owner, name) = match &base.kind {
-            ExprKind::Ident(name) if !self.is_local(name)
-                && self.lookup_global(module, name).is_none()
-                && !self.modules[module].aliases.contains_key(name) => (module, name),
-            ExprKind::Field { base: qualifier, name } => {
-                let ExprKind::Ident(alias) = &qualifier.kind else { return None };
-                if self.is_local(alias) {
-                    return None;
-                }
-                let owner = *self.modules[module].aliases.get(alias)?;
-                if self.lookup_global(owner, name).is_some() {
-                    return None;
-                }
-                (owner, name)
-            }
-            _ => return None,
-        };
+        let (owner, name, _) = self.enum_qualifier(base)?;
         let key = format!("m{owner}::{name}");
         let def = self.enums.get(&key)?;
         if def.is_payload() {
@@ -1725,6 +1715,7 @@ impl Checker {
                 path: m.path.clone(),
                 source: m.source.clone(),
                 aliases: m.aliases.clone(),
+                source_file_aliases: m.source_file_aliases.clone(),
                 package_imports: m.ast.items.iter().filter_map(|item| {
                     let Item::Import(import) = item else { return None };
                     let ImportPath::Package(name) = &import.path else { return None };
@@ -1937,9 +1928,11 @@ impl Checker {
                     let key = format!("m{}::{}", target, name);
                     if let Some(e) = self.enums.get(&key) {
                         if e.is_payload() {
-                            self.error_code(module, tr.span, "E_PAYLOAD_ENUM_CONTEXT",
-                                "named payload enums are private to their defining module");
-                            return Type::Error;
+                            return if self.check_payload_import(module, target, q, e.is_pub, tr.span) {
+                                Type::PayloadEnum(key)
+                            } else {
+                                Type::Error
+                            };
                         }
                         return if e.is_pub {
                             Type::Enum(key)
@@ -3054,6 +3047,13 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return self.reject_generic_class_use(e.span,
                 "an inferred generic class cannot change its concrete instance or cross a dynamic boundary");
+        }
+        if actual != *expected
+            && matches!((&actual, expected), (Type::PayloadEnum(_), Type::PayloadEnum(_)))
+        {
+            self.set_type(e.id, Type::Error);
+            return self.reject_payload_context(e.span,
+                "type mismatch: named payload enum declarations are different, even if their names and cases agree");
         }
         if actual.restores_erased_channel(expected) {
             self.set_type(e.id, Type::Error);

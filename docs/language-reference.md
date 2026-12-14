@@ -336,7 +336,9 @@ fn distance(value: Motion) -> int32 {
 
 用 `Motion.Idle()`、`Motion.Move(4)` 构造；`Motion.Move(0)` 与无载荷的 `Idle()` 是不同变体。每个声明可有 2–16 个变体，至少一个无载荷、一个恰好含 int32；不能与整数枚举的 `= 值` 声明混写。模式中 int32 载荷可绑定至当前分支或用 `_` 忽略。守卫为真才会选中分支，带守卫的分支不计入穷尽覆盖；分支类型必须满足原有匹配约束。
 
-值只在同模块的普通同步自由函数里用作局部变量，或在私有直接调用中传递和返回。同形不同声明仍是不同类型。不支持装箱、显式类型转化、整值比较、集合、字段、全局、任务捕获、宿主、持久化或 FFI。内部携带方式不是公开 ABI。见 [Windows 实机证据](../openspec/changes/execute-private-named-payload-enums/verification.md)。
+普通同步自由函数可以用局部变量持有枚举；带此枚举的函数签名仍为模块私有，只能在该函数所在模块直接调用。项目中的普通文件可用 `import "motion.wang" as game;` 导入源码可见的枚举（声明名首字母大写或显式 `pub`），写 `game.Motion`、`game.Motion.Move(4)` 或 `game.Motion.Move(speed)` 模式。两个别名指向同一声明时是同一类型；包导入、遮蔽的表达式别名和无法证明的文件边界不支持此用法。原生构建若裁掉定义模块，保留的此枚举构造或模式会报错。见[跨源码模块实机证据](../openspec/changes/import-local-named-payload-enums/verification.md)。
+
+同形不同声明仍是不同类型。不支持装箱、显式类型转化、整值比较、集合、字段、全局、任务捕获、宿主、持久化或 FFI。内部携带方式不是公开 ABI。见 [Windows 实机证据](../openspec/changes/execute-private-named-payload-enums/verification.md)。
 
 ### 4.8 数值网格吸附的惯用写法
 
