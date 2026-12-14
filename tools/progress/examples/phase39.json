@@ -1,0 +1,11 @@
+{
+  "format": "wang-plan-estimate/1",
+  "commit": "bc1e09e010e16a49c6a33e07b4baf511a419a6dd",
+  "windows_language": 71,
+  "windows_runtime": 61,
+  "wang_upper_layers": 45,
+  "windows_quality": 60,
+  "other_platform_formal": 0,
+  "contracts_signed_off": 1,
+  "contracts_total": 25
+}

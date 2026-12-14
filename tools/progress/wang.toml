@@ -1,0 +1,5 @@
+[package]
+name = "wang-progress"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Render the weighted Wang PLAN estimate and label stable evidence separately"

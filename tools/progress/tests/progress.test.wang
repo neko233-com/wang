@@ -1,0 +1,81 @@
+import "../src/report.wang" as report;
+
+fn estimate() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-plan-estimate/1",
+        "commit":"bc1e09e010e16a49c6a33e07b4baf511a419a6dd",
+        "windows_language":71,
+        "windows_runtime":61,
+        "wang_upper_layers":45,
+        "windows_quality":60,
+        "other_platform_formal":0,
+        "contracts_signed_off":1,
+        "contracts_total":25
+    }"#);
+}
+
+fn receipt() -> json {
+    return Json.Parse(r#"{
+        "format":"wang-local-ci/1",
+        "commit":"bc1e09e010e16a49c6a33e07b4baf511a419a6dd",
+        "platform":"windows-amd64-msvc",
+        "scope":"Stable",
+        "cases":{"matched":true,"passed_per_backend":56402,"vm_expected_skipped":4}
+    }"#);
+}
+
+@test
+fn weights_keep_progress_and_case_counts_separate() {
+    let with_receipt = report.summarize(estimate(), receipt(), true);
+    let only_estimate = report.summarize(estimate(), Json.Object(), false);
+    Assert(with_receipt.ok);
+    Assert(only_estimate.ok);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "total_basis_points")), 4690);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "total_estimate_pct")), 47);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "windows_core_estimate_pct")), 66);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "contracts_signed_off")), 1);
+    AssertEq(Json.AsI64(Json.Get(with_receipt.value, "supplied_windows_receipt.passed_per_backend")), 56402);
+    AssertEq(Json.AsI64(Json.Get(only_estimate.value, "total_estimate_pct")), 47);
+}
+
+@test
+fn reject_unproved_other_platforms_and_invalid_scores() {
+    let malformed = estimate();
+    Json.Set(malformed, "commit", Json.FromString("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+    Assert(!report.summarize(malformed, Json.Object(), false).ok);
+    let data = estimate();
+    Json.Set(data, "other_platform_formal", Json.FromI64(1));
+    Assert(!report.summarize(data, Json.Object(), false).ok);
+    Json.Set(data, "other_platform_formal", Json.FromI64(0));
+    Json.Set(data, "wang_upper_layers", Json.FromI64(101));
+    Assert(!report.summarize(data, Json.Object(), false).ok);
+    Json.Set(data, "wang_upper_layers", Json.FromString("45"));
+    Assert(!report.summarize(data, Json.Object(), false).ok);
+}
+
+@test
+fn only_matching_receipts_are_listed() {
+    let sample = receipt();
+    Json.Set(sample, "cases.matched", Json.FromBool(false));
+    Assert(!report.summarize(estimate(), sample, true).ok);
+    Json.Set(sample, "cases.matched", Json.FromBool(true));
+    Json.Set(sample, "commit", Json.FromString("another-sha"));
+    Assert(!report.summarize(estimate(), sample, true).ok);
+}
+
+@test
+fn full_scores_can_reach_one_hundred() {
+    let malformed = estimate();
+    Json.Set(malformed, "commit", Json.FromString("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+    Assert(!report.summarize(malformed, Json.Object(), false).ok);
+    let data = estimate();
+    Json.Set(data, "windows_language", Json.FromI64(100));
+    Json.Set(data, "windows_runtime", Json.FromI64(100));
+    Json.Set(data, "wang_upper_layers", Json.FromI64(100));
+    Json.Set(data, "windows_quality", Json.FromI64(100));
+    Json.Set(data, "other_platform_formal", Json.FromI64(100));
+    let result = report.summarize(data, Json.Object(), false);
+    Assert(result.ok);
+    AssertEq(Json.AsI64(Json.Get(result.value, "total_estimate_pct")), 100);
+    AssertEq(Json.AsI64(Json.Get(result.value, "windows_core_estimate_pct")), 100);
+}

@@ -1,0 +1,104 @@
+// An estimate is a human admission; CI counts never enter the weights.
+pub class Report {
+    ok: bool;
+    value: json;
+    error: string;
+}
+
+fn invalid(message: string) -> Report {
+    return new Report { ok: false, value: Json.Object(), error: message };
+}
+
+fn number(doc: json, key: string) -> int64 {
+    let value = Json.Get(doc, key);
+    if (Json.Type(value) != "int") {
+        return -1;
+    }
+    return Json.AsI64(value);
+}
+
+fn score(doc: json, key: string) -> int64 {
+    let value = number(doc, key);
+    if (value < 0 || value > 100) {
+        return -1;
+    }
+    return value;
+}
+
+fn text(doc: json, key: string) -> string {
+    let value = Json.Get(doc, key);
+    if (Json.Type(value) != "string") {
+        return "";
+    }
+    return Json.AsString(value);
+}
+
+fn full_commit_id(commit: string) -> bool {
+    let raw = Bytes.FromString(commit);
+    if (raw.Len() != 40) {
+        return false;
+    }
+    var i: int32 = 0;
+    while (i < raw.Len()) {
+        let b = raw[i];
+        if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+pub fn summarize(estimate: json, receipt: json, use_receipt: bool) -> Report {
+    if (text(estimate, "format") != "wang-plan-estimate/1") {
+        return invalid("expected wang-plan-estimate/1");
+    }
+    let commit = text(estimate, "commit");
+    if (!full_commit_id(commit)) {
+        return invalid("estimate requires a full commit id");
+    }
+    let language = score(estimate, "windows_language");
+    let runtime = score(estimate, "windows_runtime");
+    let upper = score(estimate, "wang_upper_layers");
+    let quality = score(estimate, "windows_quality");
+    let platforms = score(estimate, "other_platform_formal");
+    if (language < 0 || runtime < 0 || upper < 0 || quality < 0 || platforms < 0) {
+        return invalid("each of the five scores must be an integer in 0..100");
+    }
+    if (platforms > 0 && (language != 100 || runtime != 100)) {
+        return invalid("other formal platforms start after Windows language and runtime");
+    }
+    let signed_off = number(estimate, "contracts_signed_off");
+    let contract_total = number(estimate, "contracts_total");
+    if (contract_total < 1 || signed_off < 0 || signed_off > contract_total) {
+        return invalid("invalid formal contract counts");
+    }
+    let core = 22 * language + 23 * runtime;
+    let total = core + 25 * upper + 10 * quality + 20 * platforms;
+    let report = Json.Object();
+    Json.Set(report, "format", Json.FromString("wang-plan-progress/1"));
+    Json.Set(report, "commit", Json.FromString(commit));
+    Json.Set(report, "total_basis_points", Json.FromI64(total));
+    Json.Set(report, "total_estimate_pct", Json.FromI64((total + 50) / 100));
+    Json.Set(report, "windows_core_estimate_pct", Json.FromI64((core + 22) / 45));
+    Json.Set(report, "other_platform_formal_pct", Json.FromI64(platforms));
+    Json.Set(report, "contracts_signed_off", Json.FromI64(signed_off));
+    Json.Set(report, "contracts_total", Json.FromI64(contract_total));
+    if (use_receipt) {
+        if (text(receipt, "format") != "wang-local-ci/1" || text(receipt, "commit") != commit
+        || text(receipt, "platform") != "windows-amd64-msvc" || text(receipt, "scope") != "Stable") {
+            return invalid("stable Windows receipt does not match this commit");
+        }
+        let matched = Json.Get(receipt, "cases.matched");
+        let passed = number(receipt, "cases.passed_per_backend");
+        let skips = number(receipt, "cases.vm_expected_skipped");
+        if (Json.Type(matched) != "bool" || !Json.AsBool(matched) || passed <= 0 || skips < 0) {
+            return invalid("stable receipt is missing matched VM/native case counts");
+        }
+        let listed = Json.Object();
+        Json.Set(listed, "passed_per_backend", Json.FromI64(passed));
+        Json.Set(listed, "vm_expected_skipped", Json.FromI64(skips));
+        Json.Set(report, "supplied_windows_receipt", listed);
+    }
+    return new Report { ok: true, value: report, error: "" };
+}
