@@ -43,7 +43,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [ ] | P0 simd | SIMD128 实际向量，通道/对齐/未对齐语义和尾部边界明确；核对逐路 NaN/舍入和归约，数据路径不悄悄装箱。 |
 | [ ] | P0 views | Span/Slice/Buffer View 带拥有者、范围、读写与生命周期。重分配、别名写、跨 await 或逃逸不可静默通过。 |
 | [ ] | P0 determinism | 默认/确定性两种模式；固定随机种子/算法、注入时钟、稳定遍历、数学/归约、调度与 I/O 隔离；同输入 10,000 帧逐帧定位首次差异。 |
-| [ ] | P0 tasks | wang func/Task/Channel/Cancellation/async 统一生命周期；父子树取消、失败、释放及终态一致，等待不占 worker，不用每次等待一个线程；按 [Task 生命周期迁移](openspec/changes/design-task-observer-retention/tasks.md) 验证观察者／调度引用分离和安全回收。另按 [启动参数所有权交接](openspec/changes/design-owned-task-invocation-handoff/tasks.md) 验证提交成功及拒绝时的清理；目前未实现这些回收。 |
+| [ ] | P0 tasks | wang func/Task/Channel/Cancellation/async 统一生命周期；父子树取消、失败、释放及终态一致，等待不占 worker，不用每次等待一个线程；按 [Task 生命周期迁移](openspec/changes/design-task-observer-retention/tasks.md) 验证观察者／调度引用分离和安全回收。另按 [启动参数所有权交接](openspec/changes/design-owned-task-invocation-handoff/tasks.md) 验证提交成功及拒绝时的清理；目前未实现这些回收；普通任务的双端失败差异按 [先清理后发布 Failed](openspec/changes/plan-checked-task-terminal-failure/verification.md) 收敛，并未完成。 |
 | [ ] | P0 schema | 持久 SchemaId/FieldId 不等于字段名、偏移或对象地址；未知字段、显式迁移、删除墓碑、拒绝降级与损坏后无副作用。 |
 | [ ] | P0 capabilities | 时钟、文件、网络、进程、FFI 等最小授权；编译与运行二次拒绝。反射、导入、插件、裁切不能绕过。 |
 | [x] | P1 const-eval | [已验的必需纯标量子集](docs/const-eval.md)：128 个表达式访问、16 层、每帧最多 8 个标量，禁止宿主及 Wang 对象分配；同一整数规则，陷阱保留实际表达式位置。Windows 双端通过；不代表通用 CTFE 或其他平台。 |
@@ -77,6 +77,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 d0ec00f](https://github.com/neko233-com/wang/commit/d0ec00f1a7c83767cdc24d82a7acac07b03cdf5b) | NEKO233 x64：VM／默认 PE 按身份各 56,382，四个预期跳过、0 失败／不支持，真实 C／.NET 与只读局部紧密值数组专项通过。 |
 | [Windows 稳定批次 1133eba](https://github.com/neko233-com/wang/commit/1133ebae50ce85e7c3c297d0a1bb2dcd845dfe3b) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET、紧密值数组行替换与 Task 参数通过。 |
 | [Windows 稳定批次 a811c02](https://github.com/neko233-com/wang/commit/a811c02e970ccd1f6c52a0413fa7d60b023605e4) | NEKO233 x64：VM／默认 PE 按身份各 56,383，四个预期跳过、0 失败／不支持，真实 C／.NET 与嵌套导入源码诊断通过。 |
+| [Windows 稳定批次 e028ccb](https://github.com/neko233-com/wang/commit/e028ccb3d2d1f26523453f0c3330c6cc037c5d62) | NEKO233 x64：VM／默认 PE 按身份各 56,386，四个预期跳过、0 失败／不支持；真实 C／.NET 与泛型比较、Round 专项通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
