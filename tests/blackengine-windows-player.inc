@@ -91,7 +91,7 @@ int run_cooked_player() {
                             0, 0, side, side, nullptr, nullptr, wc.hInstance, &keyboard),
             &DestroyWindow);
         require(window && !IsWindowVisible(window.get()), "create hidden cooked player window");
-        BeWGL presenter(window.get(), true);
+        BePresentation presenter(window.get(), true);
         const auto mesh = presenter.mesh(geometry.data() + 21, scene.size - 84);
         const auto texture = presenter.texture(texture_w, texture_h, layers, detail.bytes + 12);
         require(mesh && texture && presenter.bind(mesh, texture, geometry.data()), "upload cooked scene and texture");
@@ -105,6 +105,7 @@ int run_cooked_player() {
             if (ticks > 0) keyboard.taps = 0;
             return read_frame(vm, session, ticks, buttons);
         };
+        unsigned presented = 0;
         const auto present = [&](const Frame& poses) {
             std::array<float, 96> constants{};
             std::copy_n(geometry.begin(), 21, constants.begin());
@@ -113,8 +114,15 @@ int run_cooked_player() {
             std::copy(poses.begin(), poses.end(), constants.begin() + 24);
             constants[93] = 1.0F;
             std::vector<BYTE> pixels(side * side * 4);
-            require(presenter.draw(side, side, texture, mesh, vertices, constants.data(),
-                                   nullptr, pixels.data()), "draw cooked player with real WGL");
+            const bool swap_ok = presenter.draw(side, side, texture, mesh, vertices,
+                                                        constants.data(), nullptr, pixels.data());
+            presented += swap_ok ? 1 : 0;
+#ifndef WANG_BE_D3D12
+            require(swap_ok, "WGL swap failed");
+#endif
+            // A hidden DXGI swapchain can return DXGI_STATUS_OCCLUDED. Its
+            // original renderer still waits for and copies the GPU buffer.
+            // Surface visibility and verified pixels are checked independently.
             require(!IsWindowVisible(window.get()), "cooked player became visible");
             return pixels;
         };
@@ -145,10 +153,16 @@ int run_cooked_player() {
         presenter.dropMesh(mesh);
         presenter.dropTexture(texture);
         status(wang_embed_value_release(vm, session), WANG_OK, "release cooked player's session");
-        std::cout << "BlackEngine cooked Embed player: " << side << 'x' << side << ", triangles="
+#ifdef WANG_BE_D3D12
+        constexpr char backend[] = "D3D12";
+#else
+        constexpr char backend[] = "WGL";
+#endif
+        std::cout << "BlackEngine cooked Embed player (" << backend << "): " << side << 'x' << side << ", triangles="
                   << vertices / 3 << ", texture=" << texture_w << 'x' << texture_h << 'x' << layers
                   << ", walk-changed=" << walk_delta << ", pickup-changed=" << pick_delta
-                  << ", reset matched BGRA, application exited normally\n";
+                  << ", reset matched BGRA, swap successes=" << presented
+                  << ", application exited normally\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -6,15 +6,20 @@ param(
     [string] $Embed = './target/debug/wang_embed.dll',
     [switch] $Gameplay,
     [switch] $Wgl,
-    [switch] $CookedPlayer
+    [switch] $CookedPlayer,
+    [switch] $D3D12
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64') {
     throw 'Use a Windows x64 MSVC developer pwsh.'
 }
-if ($CookedPlayer) { $Gameplay = $true; $Wgl = $true }
-if ($Wgl -and !$Gameplay) { throw 'The hidden WGL probe requires the real -Gameplay poses.' }
+if ($D3D12 -and (!$CookedPlayer -or $Wgl)) {
+    throw 'D3D12 requires -CookedPlayer and cannot be combined with -Wgl.'
+}
+if ($CookedPlayer) { $Gameplay = $true }
+$gpuProbe = $Wgl -or $CookedPlayer
+if ($gpuProbe -and !$Gameplay) { throw 'The hidden WGL probe requires the real -Gameplay poses.' }
 $root = Split-Path -Parent $PSScriptRoot
 $consumer = (Get-Item -LiteralPath $BlackEngine).FullName
 $source = (Get-Item -LiteralPath (Join-Path $consumer 'src/windows_player.wang')).FullName
@@ -35,10 +40,10 @@ try {
     Copy-Item -LiteralPath $library -Destination (Join-Path $output 'wang_embed.dll')
     $compile = @('/nologo','/std:c++17','/EHsc',"/I$(Join-Path $root 'examples/embed')",
                 "/Fo$(Join-Path $output 'host.obj')","/Fe$exe")
-    if ($Wgl) {
-        $unit = Join-Path $output 'hidden-wgl.cpp'
+    if ($gpuProbe) {
+        $unit = Join-Path $output 'hidden-player.cpp'
         [IO.File]::WriteAllText($unit, @'
-#define WANG_BE_WGL_PROBE 1
+#define WANG_BE_GPU_PROBE 1
 #define BE_PROJECT_GAME 1
 #define BE_FRAME_COUNT 1
 #include <windows.h>
@@ -49,10 +54,18 @@ try {
 #include <string>
 #include <vector>
 '@ + [Environment]::NewLine)
-        # The unchanged BlackEngine scripts emit their actual GLSL and WGL
-        # presentation adapter. Frame count mode deliberately disables journals.
+        # The unchanged BlackEngine emitters implement presentation. Frame
+        # count mode deliberately disables journals.
         & (Join-Path $consumer 'tools/windows/emit-log.ps1') -Unit $unit
-        & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit
+        if ($D3D12) {
+            Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#define WANG_BE_D3D12 1'
+            & (Join-Path $consumer 'tools/windows/emit-d3d12.ps1') -Unit $unit
+            & (Join-Path $consumer 'tools/windows/emit-recovery.ps1') -Unit $unit
+        }
+        else {
+            & (Join-Path $consumer 'tools/windows/emit-wgl.ps1') -Unit $unit
+            Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value 'using BePresentation = BeWGL;'
+        }
         if ($CookedPlayer) {
             Add-Content -LiteralPath $unit -Encoding utf8NoBOM -Value '#define WANG_BE_COOKED_PLAYER 1'
             $keys = & (Join-Path $consumer 'tools/keyboard-map.ps1') -Map $null
@@ -99,7 +112,7 @@ try {
     & (Join-Path $consumer 'tools/stage-game.ps1') -Project $project -Stage $stage -Entry $entry -GameplayOnly
     $gameArchive = Join-Path $output 'demo3d-gameplay.wanglib'
     & $cli build-lib $entry -o $gameArchive
-    if (!$Wgl) {
+    if (!$gpuProbe) {
         & $exe $archive $gameArchive
         return
     }
@@ -119,8 +132,13 @@ try {
         & (Join-Path $consumer 'tools/update-player.ps1') -Scene -ValidatePayload ([IO.File]::ReadAllBytes($mesh)) -PairedTexture ([IO.File]::ReadAllBytes($tex))
         Push-Location -LiteralPath $output
         try {
-            @('301 RCDATA "arena.betex"','303 RCDATA "arena.bemesh"','311 RCDATA "demo3d-gameplay.wanglib"') |
-                Set-Content -LiteralPath player.rc -Encoding ascii
+            $resources = @('301 RCDATA "arena.betex"','303 RCDATA "arena.bemesh"','311 RCDATA "demo3d-gameplay.wanglib"')
+            if ($D3D12) {
+                $fxc = (Get-Command fxc.exe -CommandType Application).Source
+                & (Join-Path $consumer 'tools/windows/emit-hlsl.ps1') -Directory $output -Fxc $fxc
+                $resources += '305 RCDATA "vertex.cso"','306 RCDATA "pixel.cso"'
+            }
+            $resources | Set-Content -LiteralPath player.rc -Encoding ascii
             & rc.exe /nologo /fo player.res player.rc
             & cl.exe @compile /W3 "/I$PSScriptRoot" $unit $imports player.res /link /MACHINE:X64 /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib
         }
@@ -154,11 +172,11 @@ try {
         $stderr = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(30000)) {
             $process.Kill()
-            throw 'Hidden WGL probe timed out.'
+            throw 'Hidden Windows GPU probe timed out.'
         }
         Write-Output ($stdout.GetAwaiter().GetResult().Trim())
         Write-Output ($stderr.GetAwaiter().GetResult().Trim())
-        if ($process.ExitCode -ne 0) { throw "Hidden WGL probe exited $($process.ExitCode)." }
+        if ($process.ExitCode -ne 0) { throw "Hidden Windows GPU probe exited $($process.ExitCode)." }
     }
     finally {
         $process.Dispose()

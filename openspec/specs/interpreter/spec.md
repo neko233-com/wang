@@ -167,3 +167,13 @@ An opt-in Windows x64 consuming probe MUST package its own gameplay source archi
 - **WHEN** the host starts with only its EXE and DLL and receives right, pick-up and reset messages on its own HWND
 - **THEN** the cooked mesh, material and real project poses render to GPU pixels, movement and pick-up change the readback, and reset matches the initial BGRA bytes
 - **AND** the bounded acceptance process exits successfully without generating Wang C++ or editing the consumer checkout
+
+### Requirement: R13-windows-consumer-d3d12-readback — Hardware D3D12 for the same cooked player
+
+The optional Windows x64 D3D12 consuming probe MUST use the original BlackEngine HLSL and presentation emitters with the same cooked scene, texture and checked Embed gameplay as the WGL probe. It MUST compile with the installed SDK, remain hidden, and reject unavailable D3D12 rather than falling back to WGL or software. Neither change to the release package nor device-loss recovery is implied.
+
+#### Scenario: The independent cooked player draws through local D3D12 hardware
+
+- **WHEN** the player opens its embedded shaders and cooked resources in an independent hidden process and receives the existing right, pick-up and reset inputs
+- **THEN** its D3D12 readback must change with the two input outcomes and reset to its own original BGRA bytes
+- **AND** no visible presentation or bytewise agreement between render backends is claimed

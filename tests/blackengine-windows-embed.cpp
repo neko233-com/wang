@@ -2,7 +2,7 @@
 // Uses only the public Wang Embed ABI; no generated function symbols.
 #include "wang_embed.h"
 
-#ifdef WANG_BE_WGL_PROBE
+#ifdef WANG_BE_GPU_PROBE
 #include <shellapi.h>
 #endif
 #include <algorithm>
@@ -128,7 +128,7 @@ uint64_t create_session(WangEngine* vm) {
     return session;
 }
 
-#ifdef WANG_BE_WGL_PROBE
+#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12)
 #include "blackengine-windows-wgl.inc"
 #endif
 #ifdef WANG_BE_COOKED_PLAYER
@@ -157,7 +157,7 @@ void game_probe(WangEngine* vm, const std::filesystem::path& path,
     require(read_frame(vm, playing, 1, 128) == spawn, "soft reset");
     require(walked[1] == 0.0F && pickup[11] == 100.0F, "host-owned copies changed");
 
-#ifdef WANG_BE_WGL_PROBE
+#if defined(WANG_BE_GPU_PROBE) && !defined(WANG_BE_D3D12)
     wgl_probe(vm, playing, geometry);
 #endif
     // Measure only the transfer: handle acquisition, length, 68 indexed
@@ -264,7 +264,7 @@ static int run_probe(int argc, wchar_t** argv) {
     }
 }
 
-#ifdef WANG_BE_WGL_PROBE
+#ifdef WANG_BE_GPU_PROBE
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #ifdef WANG_BE_COOKED_PLAYER
     return run_cooked_player();
