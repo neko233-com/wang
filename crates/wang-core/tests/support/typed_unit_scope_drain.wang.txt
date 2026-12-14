@@ -1,0 +1,49 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+fn empty() {}
+
+async fn drain_leaf(target: Task) {
+    let outcome_completed = await target;
+    let completed = match (outcome_completed) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if completed {
+        Io.Println("scope drained nested frame");
+    }
+}
+
+async fn drain_parent(started: Task, target: Task, announced: Channel<int>) {
+    let outcome_ready = await started;
+    let ready = match (outcome_ready) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    if ready {
+        drain_leaf(target);
+        announced.TrySend(1);
+    }
+}
+
+fn drain_scope(started: Task, target: Task, announced: Channel<int>) {
+    drain_parent(started, target, announced);
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(1);
+    let gate: Channel<int> = Channel.Create(1);
+    let announced: Channel<int> = Channel.Create(1);
+    let started = Task.Launch(empty);
+    Assert(started.Join());
+    let target = Task.Launch(gated, ready, gate);
+    AssertEq(ready.Receive(), 1);
+    Task.LaunchScoped(drain_scope, started, target, announced);
+    AssertEq(announced.Receive(), 1);
+    Io.Println("main-return before scope");
+    gate.Send(1);
+}
