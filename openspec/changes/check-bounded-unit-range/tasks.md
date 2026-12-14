@@ -7,5 +7,5 @@
 ## 2. Windows joint verification
 
 - [ ] 2.1 Verify the focused checker and cold reconstruction groups, including disabled-dialect refusal and unchanged prior controls.
-- [ ] 2.2 Exercise repeated tickets and malformed cursor/budget states, early guard exit, cancellation before rearm, error cleanup and frame release in the private backends.
-- [ ] 2.3 Compare both full control programs under source VM, source-absent cold and self-linked Win64 PE. Verify all owner baselines, final-target independence and no residual processes.
+- [x] 2.2 Exercise repeated tickets and malformed cursor/budget states, early guard exit, cancellation before rearm, error cleanup and frame release in the private backends.
+- [x] 2.3 Compare both full control programs under source VM, source-absent cold and self-linked Win64 PE. Verify all owner baselines, final-target independence and no residual processes.
