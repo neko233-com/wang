@@ -826,6 +826,82 @@ mod resume_tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
+    fn p01_unit_capacity_drains_the_discarded_call_and_releases_its_last_pin() {
+        use crate::builtins::{probe_task_registry, ResumeJoin, TaskOutcome};
+
+        assert!(crate::ir::TYPED_ASYNC_ENABLED);
+        let source = include_str!("../tests/support/typed_unit_limit_drain.wang.txt");
+        let program = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let scheduler = Scheduler::new(1, Arc::default());
+        let mut vm = Vm::new(crate::host::BufferHost::default());
+        vm.attach_scheduler(scheduler.clone());
+        vm.mark_worker(); // inspect the real tickets before the host's final drain
+        vm.load(program, false).unwrap();
+        let held = hold_worker(&scheduler, None);
+        vm.run_function(0, "main", vec![]).unwrap();
+        assert_eq!(vm.host().out, "main-return\n");
+        assert!(vm.host().err.is_empty());
+
+        // The fixture checked 256 parked captures, the failed excess
+        // handle, cancellation and restored Arc baseline. Only its unjoined
+        // target and discarded final call should still own pending tickets.
+        let records = || probe_task_registry(scheduler.identity());
+        let pending = || scheduler.state.pending.load(Ordering::SeqCst);
+        assert_eq!(records(), (2, 257, 0, 0));
+        assert_eq!(pending(), 2);
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 1);
+        let next = || scheduler.rx.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        let launch = next();
+        let Work::Ordinary(job) = &launch else { panic!("missing unjoined target"); };
+        let target = job.task_id.unwrap();
+        assert_eq!(probe_resume(target), (1, false, false));
+        assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+
+        scheduler.enqueue(launch);
+        let held = hold_worker(&scheduler, Some(held));
+        assert_eq!(records(), (1, 258, 0, 0));
+        assert_eq!(pending(), 1);
+        assert_eq!(probe_scope(target), (0, true, true));
+        assert_eq!(probe_resume(target), (0, false, false));
+        let delivery = next();
+        let Work::Resumed(frame, ResumeDelivery::Ready(ResumeJoin::Terminal(TaskOutcome::Completed))) =
+            &delivery else { panic!("missing discarded call delivery"); };
+        let last = frame.id;
+        assert_eq!(frame.name, "dropped_handle");
+        assert_eq!(probe_scope(last), (0, false, false));
+        let [
+            Some(SendValue::Handle { name, id }),
+            Some(SendValue::Arc(owner)),
+            Some(SendValue::Int(2)),
+            None,
+        ] = &frame.captures else { panic!("wrong live captures"); };
+        assert_eq!(name, "Task");
+        assert_eq!(*id, target);
+        assert_eq!(Arc::strong_count(owner), 1);
+        let owner = Arc::downgrade(owner);
+        let target_slot = Arc::downgrade(frame.targets[0].as_ref().unwrap());
+        assert!(scheduler.rx.lock().unwrap().try_recv().is_err());
+        scheduler.enqueue(delivery);
+        held.send(()).unwrap();
+
+        let state = &scheduler.state;
+        let (lock, _) = state.done.wait_timeout_while(
+            state.lock.lock().unwrap(), TIMEOUT, |_| pending() != 0,
+        ).unwrap();
+        assert_eq!(pending(), 0, "discarded call did not drain");
+        drop(lock);
+        assert_eq!(probe_scope(last), (0, true, true));
+        assert_eq!(probe_resume(last), (0, false, false));
+        assert_eq!(records(), (0, 259, 0, 0));
+        assert_eq!(scheduler.resumable.load(Ordering::SeqCst), 0);
+        assert_eq!(scheduler.workers.load(Ordering::SeqCst), 1);
+        assert!(owner.upgrade().is_none());
+        assert_eq!(target_slot.strong_count(), 1, "only the registry pin may remain");
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[test]
+    #[ignore = "requires WANG_P01_TYPED_ASYNC=1 at compile time; run with --ignored"]
     fn p01_unit_await_observes_only_the_named_target_after_scope_drain() {
         use crate::builtins::{probe_task_registry, task_mark_failed, ResumeJoin, TaskOutcome};
         use crate::Value;
