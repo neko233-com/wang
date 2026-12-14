@@ -500,7 +500,7 @@ Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、
 **阻塞点与降级**：
 
 - Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② 当时 plugins-on 的宿主提取未实现；Windows x64 自链接入口后续已接通（见 `5）；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
-- 降级：`WANG_AOT_CC=1` 走旧宿主 C 工具链 debug 路径；无工具链时显式 `--vm` 出 bundle。自研链接器缺陷归 `LinkerInternal`，不静默降级。
+- 显式宿主诊断：Windows x64 设置 `WANG_AOT_CC=1` 才走 MSVC 托管链接；从当前 SDK 取得 `Ws2_32.lib`，缓存 Windows 同步对象。默认仍自链接；失败不切换后端。需要 VM 时显式使用 `--backend vm`。
 - thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `Task.Launch` 程序仍需 C 编译。
 
 ## 9. 测试

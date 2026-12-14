@@ -4972,15 +4972,25 @@ fn link(
     } else {
         #[cfg(windows)]
         {
+            // Only the explicit Win64 diagnostic route gets these hosted
+            // dependencies. Non-Win64 and cross link contracts stay unchanged.
+            let (sync_arg, sdk_args) = if debug_cc && target.architecture == target_lexicon::Architecture::X86_64 {
+                let sync = windows_sync_object(&cache, target)?;
+                (format!(" \"{}\"", plain(&sync)), " /link Ws2_32.lib")
+            } else {
+                (String::new(), "")
+            };
             let vcvars = find_vcvars()?;
             let bat = cache.join("link.bat");
             let script = format!(
-                "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /DNDEBUG \"{}\" \"{}\" \"{}\" /Fe:\"{}\"\r\n",
+                "@echo off\r\ncall \"{}\" >nul\r\ncl /nologo /O2 /DNDEBUG \"{}\" \"{}\" \"{}\"{} /Fe:\"{}\"{}\r\n",
                 plain(&vcvars),
                 plain(obj),
                 plain(&runtime_obj),
                 plain(&rt_types_obj),
-                plain(exe)
+                sync_arg,
+                plain(exe),
+                sdk_args,
             );
             fs::write(&bat, script)
                 .map_err(|e| AotError::config(format!("cannot write {}: {}", bat.display(), e)))?;
@@ -5099,6 +5109,24 @@ fn cross_link(
         )));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_sync_object(cache: &Path, target: &Triple) -> Result<PathBuf, AotError> {
+    let source = include_str!("sync_runtime.c");
+    let mut hash = DefaultHasher::new();
+    source.hash(&mut hash);
+    target.to_string().hash(&mut hash);
+    runtime_c_flags(target).hash(&mut hash);
+    let stem = format!("runtime_sync_{:016x}", hash.finish());
+    let object = cache.join(format!("{stem}.obj"));
+    if !object.is_file() {
+        let file = cache.join(format!("{stem}.c"));
+        fs::write(&file, source)
+            .map_err(|e| AotError::config(format!("cannot write {}: {}", file.display(), e)))?;
+        compile_c(&file, &object, &[], target, false)?;
+    }
+    Ok(object)
 }
 
 fn compile_c(
