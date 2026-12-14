@@ -1,0 +1,61 @@
+fn same<T>(left: T, right: T) -> bool {
+    return left == right;
+}
+
+fn different<T>(left: T, right: T) -> bool {
+    return right != left;
+}
+
+var trace: int = 0;
+
+fn once(tag: int, value: float32) -> float32 {
+    trace = trace * 10 + tag;
+    return value;
+}
+
+@test
+fn ordinary_generic_predicates_are_checked_with_real_operand_types() {
+    trace = 0;
+    let n32: float32 = -0.0;
+    let p32: float32 = 0.0;
+    let n64: float64 = -0.0;
+    let p64: float64 = 0.0;
+    let q32 = Math.Float32FromBits(2143289344);
+    let q64 = Math.Float64FromBits(9221120237041090560);
+    Assert(same(once(1, n32), once(2, p32)));
+    AssertEq(trace, 12);
+    Assert(same(n32, p32));
+    Assert(same(n64, p64));
+    Assert(!different(n32, p32));
+    Assert(!different(n64, p64));
+    Assert(!(q32 == q32));
+    Assert(!(q64 == q64));
+    Assert(!same(q32, q32));
+    Assert(!same(q64, q64));
+    Assert(different(q32, q32));
+    Assert(different(q64, q64));
+    let low: int8 = -128;
+    let high: int8 = 127;
+    let high_bit: uint64 = 9223372036854775808;
+    let maximum: uint64 = 18446744073709551615;
+    Assert(same(low, low));
+    Assert(different(low, high));
+    Assert(same(high_bit, high_bit));
+    Assert(different(high_bit, maximum));
+    Assert(same(false, false));
+    Assert(different(true, false));
+    Assert(!different(true, true));
+}
+
+fn main() {
+    ordinary_generic_predicates_are_checked_with_real_operand_types();
+    let n32: float32 = -0.0;
+    let p32: float32 = 0.0;
+    let n64: float64 = -0.0;
+    let p64: float64 = 0.0;
+    Io.Println(same(n32, p32));
+    Io.Println(same(n64, p64));
+    Io.Println(different(n32, p32));
+    Io.Println(different(n64, p64));
+    Io.Println(trace);
+}

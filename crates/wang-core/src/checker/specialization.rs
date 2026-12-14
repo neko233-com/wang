@@ -1,4 +1,4 @@
-//! Checked scalar monomorphization for explicitly marked functions.
+//! Checked scalar monomorphization for closed qualified or explicitly marked functions.
 use super::{settle_literal, Checker, FnDef, Res, StructDef};
 use crate::ast::{BinOp, Block, Expr, ExprId, ExprKind, FnDecl, Item, Stmt, TypeRef, TypeRefKind};
 use crate::{Span, Type};
@@ -12,11 +12,21 @@ const TEMPLATE_STATEMENTS: usize = 128;
 const TEMPLATE_COMPOSITION_HOPS: usize = 16;
 
 pub(super) fn plain_template_slots(decl: &FnDecl) -> Option<&[String]> {
-    if decl.annotations.is_empty() && bare_slot(&decl.type_params, decl.ret.as_ref()?).is_some() {
-        Some(&decl.type_params)
-    } else {
-        None
+    if !decl.annotations.is_empty() {
+        return None;
     }
+    let ret = decl.ret.as_ref()?;
+    if bare_slot(&decl.type_params, ret).is_some() {
+        return Some(&decl.type_params);
+    }
+    let [a, b] = decl.params.as_slice() else { return None };
+    (decl.type_params.len() == 1
+        && matches!(&ret.kind, TypeRefKind::Named { module: None, name, args }
+            if name == "bool" && args.is_empty())
+        && bare_slot(&decl.type_params, &a.ty) == Some(0)
+        && bare_slot(&decl.type_params, &b.ty) == Some(0)
+        && decl.body.as_ref().is_some_and(|body| is_closed_equality(body, &a.name, &b.name)))
+        .then_some(&decl.type_params)
 }
 
 pub(super) fn bare_slot(params: &[String], ty: &TypeRef) -> Option<usize> {
@@ -67,8 +77,23 @@ impl ScalarSpecialization {
 #[derive(Clone)]
 struct TemplateSlots {
     params: Vec<Option<usize>>,
-    result: usize,
+    result: TemplateResult,
     domain: ScalarDomain,
+}
+
+#[derive(Clone, Copy)]
+enum TemplateResult {
+    Slot(usize),
+    Bool,
+}
+
+impl TemplateResult {
+    fn resolve(self, concrete: &[Type]) -> Type {
+        match self {
+            Self::Slot(ordinal) => concrete[ordinal].clone(),
+            Self::Bool => Type::Bool,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +125,7 @@ impl TemplateSlots {
     fn single(template: &FnDef) -> Self {
         Self {
             params: template.params.iter().map(|(_, ty)| (*ty == Type::TypeParam).then_some(0)).collect(),
-            result: 0,
+            result: TemplateResult::Slot(0),
             domain: ScalarDomain::Scalar,
         }
     }
@@ -115,7 +140,19 @@ impl TemplateSlots {
             }
             _ => None,
         };
-        let result = ordinal(&template.ret)?;
+        if template.ret == Type::Bool {
+            let [(a, at), (b, bt)] = template.params.as_slice() else { return None };
+            return (template.type_params.len() == 1
+                && ordinal(at) == Some(0)
+                && ordinal(bt) == Some(0)
+                && template.body.as_ref().is_some_and(|body| is_closed_equality(body, a, b)))
+                .then(|| Self {
+                    params: vec![Some(0), Some(0)],
+                    result: TemplateResult::Bool,
+                    domain: ScalarDomain::Scalar,
+                });
+        }
+        let result = TemplateResult::Slot(ordinal(&template.ret)?);
         let params = template.params.iter().map(|(_, ty)| {
             if let Some(slot) = ordinal(ty) {
                 Some(Some(slot))
@@ -131,7 +168,7 @@ impl TemplateSlots {
 
     fn pair(decl: &FnDecl) -> Option<Self> {
         let position = |ty: &TypeRef| bare_slot(&decl.type_params, ty);
-        let result = position(decl.ret.as_ref()?)?;
+        let result = TemplateResult::Slot(position(decl.ret.as_ref()?)?);
         let params: Vec<_> = decl.params.iter().map(|param| position(&param.ty)).collect();
         if !params.contains(&Some(0)) || !params.contains(&Some(1)) {
             return None;
@@ -145,7 +182,7 @@ impl TemplateSlots {
     }
 
     fn permits_return(&self, template: &FnDef, name: &str) -> bool {
-        self.parameter(template, name) == Some(self.result)
+        matches!(self.result, TemplateResult::Slot(slot) if self.parameter(template, name) == Some(slot))
     }
 }
 
@@ -191,6 +228,19 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
         return Some("@Specialize needs a parameter-type result, at least one generic input and only generic or fixed scalar parameters");
     }
     None
+}
+
+// The non-executable template can mention just the two distinct inputs. The
+// concrete comparison is checked by normal expression checking, not by proof.
+fn is_closed_equality(body: &Block, a: &str, b: &str) -> bool {
+    let [Stmt::Return { value: Some(value), .. }] = body.stmts.as_slice() else {
+        return false;
+    };
+    let ExprKind::Binary { op: BinOp::Eq | BinOp::Ne, left, right } = &value.kind else {
+        return false;
+    };
+    matches!((&left.kind, &right.kind), (ExprKind::Ident(l), ExprKind::Ident(r))
+        if a != b && ((l == a && r == b) || (l == b && r == a)))
 }
 
 // This is a declaration certificate, not arithmetic lowering. No calls,
@@ -264,7 +314,7 @@ fn body_is_closed(
             Stmt::Return { value: Some(value), .. } => match &value.kind {
                 ExprKind::Ident(name) => {
                     let input = slots.parameter(f, name);
-                    if input == Some(slots.result) {
+                    if slots.permits_return(f, name) {
                         true
                     } else {
                         if f.has_qualified_generic_slots() {
@@ -380,7 +430,12 @@ impl Checker {
             };
             let mut budget = TEMPLATE_STATEMENTS;
             let mut proof = BodyCertificate::default();
-            if f.type_params.len() == 1 && method_owner(f).is_none()
+            if matches!(slots.result, TemplateResult::Bool) {
+                // qualified() proved exactly one direct comparison. This
+                // certificate has no outgoing generic call or forwarding.
+                graph.insert(f.key.clone(), None);
+                proven_slots.insert(f.key.clone(), slots);
+            } else if f.type_params.len() == 1 && method_owner(f).is_none()
                 && f.body.as_ref().is_some_and(|body| is_closed_integer_add(f, &slots, body))
             {
                 slots.domain = ScalarDomain::IntegerAdd;
@@ -393,10 +448,12 @@ impl Checker {
             }) {
                 graph.insert(f.key.clone(), proof.forwarded);
                 proven_slots.insert(f.key.clone(), slots);
-            } else if let Some((span, returned)) = proof.wrong_result_slot {
+            } else if let (Some((span, returned)), TemplateResult::Slot(result)) =
+                (proof.wrong_result_slot, slots.result)
+            {
                 failures.push((f.module, span, "E_GENERIC_SLOT", format!(
                     "cannot return type parameter {} as declared result parameter {}",
-                    f.type_params[returned], f.type_params[slots.result],
+                    f.type_params[returned], f.type_params[result],
                 )));
             } else {
                 failures.push((f.module, f.span, "E_GENERIC_DECL",
@@ -475,7 +532,7 @@ impl Checker {
         }
         let concrete: Vec<_> = inferred.into_iter().take(template.type_params.len())
             .map(|ty| ty.expect("verified type parameter has an input")).collect();
-        let result_type = concrete[slots.result].clone();
+        let result_type = slots.result.resolve(&concrete);
         let mut name = format!("{PREFIX}{}", template.name);
         for ty in &concrete {
             name.push('$');

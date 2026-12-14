@@ -158,6 +158,9 @@ impl FnDef {
 
     pub(crate) fn has_qualified_generic_slots(&self) -> bool {
         matches!(self.ret, Type::GenericSlot { .. })
+            || self.params.iter().any(|(_, ty)| {
+                matches!(ty, Type::GenericSlot { declaration, .. } if declaration == &self.key)
+            })
     }
 }
 
