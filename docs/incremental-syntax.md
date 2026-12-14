@@ -27,7 +27,13 @@ importer. This applies only within the canonical local project root. The
 initial missing observation comes from the failed resolver; until the
 path is a regular file, the extra probe only reads metadata. Missing
 directories, package entries, and paths outside the scoped local root are
-not discovered this way. Failed attempts supply the input observations
+not discovered this way. If the first read of an ordinary local sibling
+file fails UTF-8 decoding, the watcher keeps a digest of those rejected
+bytes. Repairing just that file triggers a checked retry even if its size
+and mtime are unchanged. Invalid bytes never become a syntax-cache entry,
+and an unchanged error does not trigger repeated attempts.
+
+Failed attempts supply the input observations
 they actually reached, with no separate recovery parse pass. The last
 checked graph remains live until a complete retry succeeds.
 When a checked build is offered, the VM installs its program and module

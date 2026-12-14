@@ -1,0 +1,4 @@
+- [x] Reproduce a missed repair after a missing ordinary local import first saves invalid UTF-8.
+- [x] Observe the bytes of the failed local read without caching invalid syntax or acknowledging a later save.
+- [x] Verify unchanged failure, preserved mtime and size, dependency-only repair, cold equality, snapshot race and package exclusion.
+- [x] Record focused Windows source-watch and specification results.

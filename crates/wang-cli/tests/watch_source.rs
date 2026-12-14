@@ -554,3 +554,97 @@ fn failed_attempt_does_not_acknowledge_a_leaf_saved_before_its_snapshot() {
     let failed = before.after_failed_attempt(&initial.watch_paths, Some(attempt));
     assert_ne!(failed.recapture(), failed, "a post-failure save was silently acknowledged");
 }
+
+#[test]
+fn invalid_utf8_watch_leaf_recovers_on_dependency_only_repair() {
+    let fixture = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    let later = fixture.0.join("later.wang");
+    let watcher = Running::new(&fixture.0, true);
+    assert_eq!(wait_for(&watcher.stdout, "value=11"), "value=11");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    let changed = MAIN.replace("dep.wang", "later.wang");
+    replace_input(&main, &changed);
+    wait_for(&watcher.stderr, "cannot open");
+    wait_for(&watcher.stderr, "semantic phase=reload");
+    let mut invalid = NEW.as_bytes().to_vec();
+    invalid[0] = 0xff;
+    fs::write(&later, &invalid).unwrap();
+    wait_for(&watcher.stderr, "cannot read");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=0 checked=false");
+    assert!(matches!(watcher.stderr.recv_timeout(Duration::from_millis(450)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "invalid input caused a retry loop");
+    assert!(matches!(watcher.stdout.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    let original_mtime = file_time(&later);
+    {
+        let mut repair = OpenOptions::new().write(true).open(&later).unwrap();
+        repair.write_all(NEW.as_bytes()).unwrap();
+        repair.set_times(FileTimes::new().set_modified(original_mtime)).unwrap();
+    }
+    assert_eq!(file_time(&later), original_mtime);
+    assert_eq!(fs::read_to_string(&main).unwrap(), changed);
+    assert_eq!(wait_for(&watcher.stderr, "syntax phase=reload"),
+        "[wang] source-watch syntax phase=reload hits=1 misses=1 checked=true");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=1 checked=true");
+    let reloaded = wait_for(&watcher.stdout, "value=22");
+    let cold = Running::new(&fixture.0, false);
+    assert_eq!(reloaded, wait_for(&cold.stdout, "value=22"));
+    println!("PID {}: missing -> invalid UTF-8 -> repaired with same length/mtime; warm=cold={reloaded}",
+        watcher.child.id());
+}
+
+#[test]
+fn invalid_utf8_watch_baseline_uses_the_failed_read_not_a_later_save() {
+    use wang_core::driver::SourceWatchSession;
+    use wang_core::manifest::Project;
+
+    let fixture = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    let new_dep = fixture.0.join("new_dep.wang");
+    let project = Project::discover(&main).unwrap();
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let baseline = SourceWatchSnapshot::for_build(&initial, None);
+    replace_input(&main, &MAIN.replace("dep.wang", "new_dep.wang"));
+    fs::write(&new_dep, [0xf0, 0x9f]).unwrap(); // half a UTF-8 scalar
+    let before = baseline.recapture();
+    let diagnostics = session.build_project(&project, None).err().unwrap();
+    let cold = build(&main).err().unwrap();
+    assert!(diagnostics[0].message.contains("cannot read"), "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, cold[0].message);
+    let attempt = session.take_failed_watch().unwrap();
+    replace_input(&new_dep, NEW); // repair before snapshot construction
+    let failed = before.after_failed_attempt(&initial.watch_paths, Some(attempt));
+    assert_ne!(failed.recapture(), failed, "a post-failure repair was silently acknowledged");
+}
+
+#[test]
+fn invalid_utf8_watch_does_not_expand_into_dependency_package() {
+    use wang_core::driver::SourceWatchSession;
+    use wang_core::manifest::{Dependency, Project};
+
+    let fixture = Fixture::new();
+    let external = Fixture::new();
+    let main = fixture.0.join("main.wang");
+    let mut project = Project::discover(&main).unwrap();
+    project.manifest.dependencies.insert("external".into(), Dependency {
+        path: Some(external.0.to_str().unwrap().into()),
+        ..Dependency::default()
+    });
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let baseline = SourceWatchSnapshot::for_build(&initial, None);
+    fs::write(external.0.join("wang.toml"), "[package]\nname='external'\nentry='main.wang'\n").unwrap();
+    fs::write(external.0.join("dep.wang"), [0xff]).unwrap();
+    replace_input(&main, "import external; fn main() {}");
+    let before = baseline.recapture();
+    let diagnostics = session.build_project(&project, None).err().unwrap();
+    assert!(diagnostics.iter().any(|d| d.message.contains("cannot read")), "{diagnostics:?}");
+    let failed = before.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+    fs::write(external.0.join("dep.wang"), NEW).unwrap();
+    assert_eq!(failed.recapture(), failed, "failed package imports are not local recovery edges");
+}
