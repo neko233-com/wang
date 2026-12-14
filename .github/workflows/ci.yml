@@ -1,11 +1,8 @@
 name: CI
 
+# Routine pushes are verified locally. This hosted matrix is opt-in for
+# targets unavailable on the developer's machines or release rehearsals.
 on:
-  push:
-    branches:
-      - main
-      - 'dev/**'
-  pull_request:
   workflow_dispatch:
 
 concurrency:

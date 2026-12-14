@@ -50,7 +50,7 @@
 
 ## 质量门禁
 
-**当前仅本地 main**：先完成整批实现、规范、文档和回归用例，再集中跑本地门禁。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验，不提交有语言错误的版本。不自动同步 Git、开 PR、轮询 CI 或发布。稳定后由用户明确恢复[远端流程](parallel-delivery.md)。
+**本机 CI 优先**：在同一精确提交上集中跑 Windows 与 [Kiri 稳定门禁](local-ci.md)。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验。通过后按[已授权分阶段流程](parallel-delivery.md)推进正式 main，不为日常推送启动 GitHub Actions，不自动发布。
 
 Windows x64 使用 VS 开发者 pwsh 7.5+、MSVC Rust、Windows SDK、Python、OpenSpec 及已缓存的 Cargo 依赖。两条命令按阶段**二选一**，使用当前工作树，不需要 GitHub：
 

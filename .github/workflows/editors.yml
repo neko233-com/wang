@@ -6,13 +6,7 @@ on:
       tag:
         type: string
         required: true
-  push:
-    branches: [main]
-    paths: ['editors/**', 'crates/wang-core/**', 'crates/wang-cli/**', 'crates/wang-aot/**', 'Cargo.*', '.gitmodules', '.github/workflows/editors.yml']
-  pull_request:
-    paths: ['editors/**', 'crates/wang-core/**', 'crates/wang-cli/**', 'crates/wang-aot/**', 'Cargo.*', '.gitmodules', '.github/workflows/editors.yml']
-  schedule:
-    - cron: '37 4 * * 1'
+
 
 permissions:
   contents: read

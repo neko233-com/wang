@@ -4,7 +4,7 @@
 
 ## 1. 当前决策
 
-**语言基座优先，`main` 是最终集成主线。** 独立部分用隔离工作树并行开发，接口和最终验收由集成负责人统一。每个阶段本地通过后推候选，达到对应的 CI 门禁后以快进或受保护的 PR 合入 `main`。不强推、不自动发版，不把未完成的契约记作通过。
+**语言基座优先，`main` 是最终集成主线。** 独立部分用隔离工作树并行开发，接口和最终验收由集成负责人统一。每个阶段先在同一提交上完成本机 CI，再以快进或受保护的 PR 合入 `main`。日常推送不触发 GitHub Actions；本机没有的真实平台按需手动验证。不强推、不自动发版，不把未完成的契约记作通过。
 
 - **Rust 写语言，Wang 写库和应用**。编译器、底层运行时、分配器、平台抽象和必要系统原语保留原生实现。内置标准库、二方库、工具、插件与 App 用 Wang 写；这就是本项目的“自托管”。`selfhost/` 是独立研究，不是业务交付前提。
 - 解释器定义语义。Cranelift 为唯一原生后端，默认构建不回退 VM。Wasm 保持实验状态。
@@ -53,7 +53,7 @@
 ## 3. 下一轮先做什么
 
 1. **P0 · 本地主线稳定**：按 §7 在同一候选上集中测试，消除语言错误并解释跳过。先保留本地可复现提交，候选验证后按当前交付流程合入 main。
-2. **P0 · 平台补证**：在 Kiri 的 linux/amd64 运行当前源码静态 musl；在 Apple Silicon 原生构建并跑 VM、native、POSIX 子进程。普通 Ubuntu CI 不证明静态链接，交叉检查不证明实机运行。
+2. **P0 · 平台补证**：日常在本机 Kiri 的 linux/amd64 构建并运行当前提交的静态 musl；在 Apple Silicon 原生构建并跑 VM、native、POSIX 子进程。Linux 容器不能代替 macOS，普通 Ubuntu CI 不证明静态链接，交叉检查不证明实机运行。
 3. **P0 · 真实消费**：用 BlackEngine、Hub、Editor 验证 Windows 图形程序及其子进程不弹控制台；Android NDK、iOS Xcode 分别交叉链接并在设备上验证加载、更新、失败回滚。宿主和设备证据分开记录。
    - [x] Windows 自链接 PE：插件启动、ABI/目标拒绝和同进程替换已通过 [Windows x64 本机验收](openspec/changes/windows-native-plugin-startup/verification.md)。
 4. **P1 · 库与语言**：先用 MySQL、Redis、Kafka 真实服务和 Wang 消费工程暴露缺口；按需补泛型约束、解构、借用、取消、FFI 回调、热更迁移和用户插件 API。每次围绕一个可复现的需求。
@@ -149,6 +149,7 @@ Windows x64：同一批次只选一个入口。一般批次省略 `-Stable`；�
 
 ```powershell
 pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
+pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable -Jobs 4
 ```
 
 ## 8. 正确性和兼容性门禁 [planned]
