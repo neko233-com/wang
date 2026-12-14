@@ -3393,8 +3393,24 @@ double wang_math_atan2(double y, double x) {
     extern double atan2(double, double);
     return atan2(y, x);
 }
+#if defined(_WIN64) && defined(WANG_FREESTANDING)
+/* Scalar extrema ignore a single NaN. Equal zeros need an explicit sign
+ * choice; plain comparison would return whichever operand came last. */
+static double t_numeric_extreme(double a, double b, int maximum) {
+    if (t_nan_d(a)) return b;
+    if (t_nan_d(b)) return a;
+    if (a == 0.0 && b == 0.0) {
+        uint64_t x = t_d_bits(a), y = t_d_bits(b);
+        return t_bits_d(maximum ? (x & y) : (x | y));
+    }
+    return (maximum ? a > b : a < b) ? a : b;
+}
+double wang_math_min(double a, double b) { return t_numeric_extreme(a, b, 0); }
+double wang_math_max(double a, double b) { return t_numeric_extreme(a, b, 1); }
+#else
 double wang_math_min(double a, double b) { return a < b ? a : b; }
 double wang_math_max(double a, double b) { return a > b ? a : b; }
+#endif
 
 /* Exact binary64 truncation remainder. The significands start as 53-bit
  * integers. After one subtraction the partial remainder is below the

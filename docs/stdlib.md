@@ -348,8 +348,8 @@ fn main() {
 | `Math.Float64FromBits` | `bits: uint64` | `float64` | IEEE-754 binary64 位解释，不是数值转换 | NaN 解释为正向静默 NaN；原始载荷应留在整数或字节中 |
 | `Math.Abs` | `x: float64` | `float64` | 浮点绝对值 | |
 | `Math.Iabs` | `x: int64` | `int64` | 整数绝对值（wrapping abs） | |
-| `Math.Min` | `a`, `b: float64` | `float64` | 浮点较小值 | |
-| `Math.Max` | `a`, `b: float64` | `float64` | 浮点较大值 | |
+| `Math.Min` | `a`, `b: float64` | `float64` | 浮点较小值 | VM、Win64 自链接：忽略单个 NaN，混合零取 -0 |
+| `Math.Max` | `a`, `b: float64` | `float64` | 浮点较大值 | VM、Win64 自链接：忽略单个 NaN，混合零取 +0 |
 | `Math.Imin` | `a`, `b: int64` | `int64` | 整数较小值 | |
 | `Math.Imax` | `a`, `b: int64` | `int64` | 整数较大值 | |
 | `Math.Floor` | `x: float64` | `float64` | 向下取整 | |
@@ -365,7 +365,7 @@ fn main() {
 | `Math.Atan2` | `y`, `x: float64` | `float64` | 二象限反正切 | |
 | `Math.Random` | — | `float64` | `[0,1)` 随机浮点 | 与 `Random.Float` 同源；native AOT 显式报 unsupported |
 
-> Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（经 msvcrt/libm，入参按解释器口径转 double、返回浮点），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random` 在 native AOT 仍显式报 unsupported。
+> Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（入参按解释器口径转 double、返回浮点；[极值的 NaN 与零符号规则](numeric-failure-edges.md)），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random` 在 native AOT 仍显式报 unsupported。
 
 两个 binary32 转换在 VM 和 Cranelift 上只计算一次参数，不调用 C 浮点库。保留有限值、次正规数、无穷和符号零；如需保留任意 NaN 的原始位型，请始终使用 uint32 与 [SoA 原始列](soa.md)，不要进入数值域。转换受 Math 模块策略约束。
 
