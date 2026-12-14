@@ -80,6 +80,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 | [Windows 稳定批次 e028ccb](https://github.com/neko233-com/wang/commit/e028ccb3d2d1f26523453f0c3330c6cc037c5d62) | NEKO233 x64：VM／默认 PE 按身份各 56,386，四个预期跳过、0 失败／不支持；真实 C／.NET 与泛型比较、Round 专项通过。 |
 | [Windows 稳定批次 b365033](https://github.com/neko233-com/wang/commit/b365033eb43a5727ca3cc0ac626a87142ec98741) | NEKO233 x64：VM／默认 PE 按身份各 56,386，四个预期跳过、0 失败／不支持；真实 C／.NET、CLI 内容监听与受检普通 Task 叶函数通过。 |
 | [Windows 稳定批次 8f11910](https://github.com/neko233-com/wang/commit/8f119104ef26032cbba7e4c6d761a2ef011b3b8a) | NEKO233 x64：VM／默认 PE 按身份各 56,387，四个预期跳过、0 失败／不支持，真实 C／.NET，原生内容热换与寄存器 match 专项通过。 |
+| [Windows 稳定批次 dd2098a](https://github.com/neko233-com/wang/commit/dd2098a006f4ccaa2359dc35b812b91d4e22039e) | NEKO233 x64：VM／默认 PE 按身份各 56,387，四个预期跳过、0 失败／不支持，真实 C／.NET，关联 Task 叶函数错误传播专项通过。 |
 | [原生 MSI](docs/validation/windows-x64-compiler-msi-4b341e1.md)、[Hub](docs/validation/windows-x64-hub-views-4b341e1.md)、[Editor](docs/validation/windows-x64-editor-headless-4b341e1.md) | 证据精确绑定 4b341e1：Wang 编译器 x64 MSI 实际建包、只读解包并编译执行；Hub 无窗口实际项目视图；Editor 无窗口 VM / 原生各 42 项和直接生成 GUI PE。没有安装或真实窗口操作。 |
 
 - [x] **S01** 共用部分已检查执行计划：表达式基础运算、分支/循环、调用操作数、赋值次序、构造、模式/字段/序列、数值失败边、部分任务失败控制。见 [语句 IR](docs/executable-statement-flow.md)、[数值行为](docs/numeric-failure-edges.md)。
@@ -181,6 +182,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S77** [原生玩家按归档内容热换](openspec/changes/native-player-archive-content-identity/verification.md)：实际默认 Win64 玩家不因只改时间戳重启，相同时间戳和大小的新包能接管，不兼容包保留旧会话。仍保留 NativePlugin 校验、一次性入口和原 ABI；未验移动端。
 - [x] **S78** [寄存器标量 match](openspec/changes/execute-checked-register-match/verification.md)：有限的整数／布尔、末尾无守卫通配和已受检的守卫共用 MatchPlan。主体只求值一次，未选分支不执行，错误不重跑；测试中源码和归档各有 16 次寄存器调用，输出与实际默认 PE 一致。未扩展任意模式或公开字节码。
 - [x] **S79** [受检关联 Task 的失败](openspec/changes/recover-checked-scoped-task-leaves/verification.md)：Windows 上符合条件的 LaunchScoped 叶函数把 Failed 汇入父任务而不取消兄弟；父级随后取消时，等待的兄弟收到取消，父级仍保留此前的失败。相同叶函数的普通 Launch 保持无关联，未扩大到通用取消竞态、所有任务或公开 ABI。
+- [x] **S80** [受检浮点除余不会 panic](openspec/changes/prove-nontrapping-float-divrem/tasks.md)：NoPanic 接受已检查的 float32／float64 除法、取余及局部复合赋值；IEEE 无穷／NaN 等既有结果不变，整数未知除数、NaN 有序比较及调用副作用仍分开检查。Windows 源码、归档与默认 PE 位结果一致。
 
 ## 4. 语言先行的执行路线与开发约束
 
