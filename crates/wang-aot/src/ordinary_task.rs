@@ -4,6 +4,8 @@
 
 pub(super) mod packet;
 mod packet_sites;
+#[cfg(test)]
+mod case_domain;
 
 use super::TaskLaunch;
 use wang_core::ast::{Expr, ExprKind};
