@@ -199,6 +199,9 @@ try {
     Step 'OpenSpec' { openspec validate --all --strict --no-interactive }
     Step 'Wang format' { & $cli format . --check }
     if ($Stable) {
+        Step 'Windows self-linked player' { pwsh -NoProfile -File scripts/verify-windows-player.ps1 -Wang $cli }
+    }
+    if ($Stable) {
         $caseRun = @{
             root = $PWD.Path
             dir = [IO.Directory]::CreateDirectory("$PWD/build/stability/cases-$([guid]::NewGuid().ToString('N'))").FullName

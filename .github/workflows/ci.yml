@@ -67,6 +67,11 @@ jobs:
       - name: Cargo build (release)
         run: cargo build --workspace --release
 
+      - name: Verify Windows self-linked player host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/verify-windows-player.ps1 -Wang ./target/release/wang.exe
+
       - name: Check column layout and value semantics in VM and native
         shell: pwsh
         run: |

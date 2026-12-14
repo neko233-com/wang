@@ -343,11 +343,11 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 ## 5. 插件：默认开启，可编译关闭
 
-以下是 **hosted runtime** 的插件启动流程。Windows x64 自链接 PE 的 freestanding 版本仍是占位入口，直接执行原生 main；追加宿主字节不等于已加载插件。验收时用 [进程内替换脚本](../scripts/verify-player-reload.ps1) 核对 v1 输出、v2 入队、同一进程实际运行 v2 并正常退出，不以入队通知单独判定成功。
+以下流程由 hosted 与 Windows x64 自链接 PE 支持，两者使用同一 Rust 宿主 ABI。用 [Windows 专项](../scripts/verify-windows-player.ps1) 验证自链接产物的默认入口、中文归档路径、显式拒绝及同一进程 v1→v2 和正常退出；单有宿主字节或入队通知不算通过。
 
 1. 构建时读取 CLI 旁边的 `wang_host` 运行时，追加到可执行文件尾部（`[host][u64 长度]["WANGHOST"]`）；不生成巨型 C 数组，构建缓存仍然很小。
 2. 启动时读 `WANG_PLUGIN`；未设置时直接执行 AOT `main`，不解压任何文件。
-3. 设置后把内嵌宿主写到临时文件并加载（Unix 加载后立即 `unlink`；Windows 标记重启删除）。
+3. Windows 自链接产物优先从尾部读取宿主并写入独立临时目录，卸载后清理；无尾部时只尝试可执行文件旁的 `wang_host.dll`。不从工作目录或 PATH 选宿主。hosted 平台按各自加载流程处理。
 4. 校验 `wang_host_abi_version == 1`。
 5. 调 `wang_host_run_watch`（默认）或 `wang_host_run`（`WANG_PLUGIN_ONCE`）。
 6. 宿主返回值 `>= 0` 时作为进程退出码，不再执行 AOT `main`。
@@ -468,7 +468,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
 2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
 3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
-4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；obj **不入库**（`git rm --cached` + `.gitignore`），构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；现有 Windows x64 freestanding 对象随源码更新，其余生成物按实际追踪清单处理，构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
 
 #### Windows x64 大型 COFF 输入节
 
@@ -499,7 +499,7 @@ Windows 的 `wang_win_os`、`wang_win_fs`、`wang_win_exec`、`wang_win_sync`、
 
 **阻塞点与降级**：
 
-- Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② plugins-on 的宿主提取与 `LoadLibrary`/`dlopen` 绑定未在 freestanding 实现；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
+- Win x64 hello 切片已跑通；剩余阻塞：① 类型系统未放开 struct/容器/数组/DateTime 等，`tour`/`gc` 到不了链接阶段；② 当时 plugins-on 的宿主提取未实现；Windows x64 自链接入口后续已接通（见 `5）；③ ELF64/Mach-O/ARM64/macOS 未做，本机无对应验证环境。
 - 降级：`WANG_AOT_CC=1` 走旧宿主 C 工具链 debug 路径；无工具链时显式 `--vm` 出 bundle。自研链接器缺陷归 `LinkerInternal`，不静默降级。
 - thunk 问题延续 §8.1 阻塞点 1：每程序生成的 C thunk 需改由 Cranelift 直接发射成第二个目标文件，否则 `Task.Launch` 程序仍需 C 编译。
 

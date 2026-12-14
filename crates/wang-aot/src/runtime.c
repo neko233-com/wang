@@ -2042,16 +2042,7 @@ WangStr *wang_hex_decode(const WangStr *s) {
     return out;
 }
 
-/* Hot-plugin bootstrap for the freestanding slice.
- *
- * `WANG_PLUGIN` unset/empty -> return -1 so the wrapper proceeds to `main`.
- * The real `LoadLibraryA`/`GetProcAddress`/ABI-check host branch is deferred:
- * the freestanding object emits no `.pdata` unwind tables the linker carries,
- * and appended-host trailer extraction needs file I/O this slice does not
- * expose yet. Until that lands the freestanding default path only honors
- * "no plugin -> run main".
- */
-fs_i32 wang_plugin_bootstrap(void) { return -1; }
+#include "plugin_windows.inc"
 
 /* PE entry stub: call the generated `main` (argc, argv) and exit with its code. */
 extern fs_i32 main(fs_i32, char **);

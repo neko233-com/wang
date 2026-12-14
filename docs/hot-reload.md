@@ -123,7 +123,7 @@ v2 c=4 hp=120 level=3 label=v2-room extra=7
 
 ### 1.7 原生插件宿主的边界
 
-支持插件引导的 Cranelift hosted runtime 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows x64 自链接 PE 的 freestanding 入口不能仅凭宿主字节已嵌入就判为支持热替换。
+Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。
 
 验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 
