@@ -176,6 +176,17 @@ impl WangEngine {
 
     // ---- portable host records -------------------------------------------
 
+    pub(crate) fn preflight_record(&self, writer: &Self, schema: &str) -> Result<(), String> {
+        let source = writer.vm.project().ok_or("writer: no program loaded")?;
+        let target = self.vm.project().ok_or("reader: no program loaded")?;
+        wang_core::record::verify_read_compatibility(source, target, schema)
+    }
+
+    pub(crate) fn invalid_record(&mut self, message: String) -> WangStatus {
+        self.report(WangStatus::Invalid, "", "", message);
+        WangStatus::Invalid
+    }
+
     pub(crate) fn export_record(&mut self, module: &str, global: &str) -> Result<Vec<u8>, WangStatus> {
         let result = self.vm.project()
             .ok_or_else(|| "no program loaded".to_string())
@@ -192,10 +203,7 @@ impl WangEngine {
             .and_then(|program| wang_core::record::import(program, schema, bytes));
         match result {
             Ok(value) => self.values.register(value),
-            Err(message) => {
-                self.report(WangStatus::Invalid, "", "", message);
-                Err(WangStatus::Invalid)
-            }
+            Err(message) => Err(self.invalid_record(message)),
         }
     }
 
