@@ -113,6 +113,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 
 - [x] **S35** [固定长度内联数组字段](openspec/changes/checked-inline-fixed-array-fields/verification.md)：固定 int32／float32 字段置于值结构中，实测大小 12、对齐 4、偏移 0/8，Windows VM 与原生的构造顺序和按值复制一致。仅支持常量索引，不支持独立数组值或动态写入。
 
+- [x] **S36** [VM 弱引用诊断表维护](openspec/changes/bound-vm-diagnostic-weak-registry/verification.md)：十万个短寿命容器不请求快照时，遗留表槽保持在批量上限内，仍保留唯一活槽；释放大批对象后快照准确。不代表 RSS、分配字节或环自动回收。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
