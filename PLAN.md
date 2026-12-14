@@ -118,6 +118,8 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S37** [泛型类的效应标注](openspec/changes/validate-effects-on-generic-class-members/verification.md)：即使类型未实例化，被省略的成员也不能吞掉错误的标注；固定种子 VM／PE 结果一致，不保证取消后返回值或全局调度确定性。
 - [x] **S38** [Embed 句柄隔离](openspec/changes/isolate-embed-value-handles/verification.md)：真实 Windows C 宿主拒绝跨引擎和已退休值句柄，保留输出及引擎状态；有效同引擎句柄继续工作，公开 ABI 版本没有变化。
 
+- [x] **S39** [受检双通道等待](openspec/changes/check-windows-channel-select-pair/verification.md)：Windows VM／默认 PE 检查有限的同型整数通道，不消费消息；已等待的任务取消后不返回可用下标。实际 PE 的两个等待周期无额外等待线程。不是通用 select、跨平台或异步 I/O。
+
 ## 4. 语言先行的执行路线与开发约束
 
 1. **L0 · 先定后实现：** 统一 Checked Typed IR/CFG、值布局/生命周期、内部与外部 ABI、运行时原语和平台中性目标入口；保留经证明的实现，撤掉重复语义。任何后端能力成功必须能按当前版本重新构建。
