@@ -151,6 +151,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S57** [仅启动计时器的程序排空](openspec/changes/drain-timer-only-native-root/tasks.md)：根函数可以丢弃 Task 句柄，进程退出仍须完成计时器；默认 PE 现在与 VM 一致，无任务程序不会引入排空。
 - [x] **S58** [受限函数体复用](openspec/changes/reuse-closed-watch-bodies/verification.md)：需显式启用；只重放受限、无外部依赖的 int64 函数体类型结果，声明和整图语义仍重验。固定样例每次复用 392/501 个函数体，100 次实际修改都与冷运行一致，未证明整体延迟收益。
 - [x] **S59** [同模块标量叶函数直调](openspec/changes/execute-direct-register-leaf-calls/verification.md)：寄存器值直接传入已验证且不再调用其它函数的叶函数，保持原有调用深度、定位、统计和失败次序；源码与归档实测直调，并与默认 Win64 PE 对照。跨模块、递归及不满足条件的调用保留原路径。
+- [x] **S60** [已定型 binary32 的四则运算](openspec/changes/preserve-checked-binary32-binary-width/tasks.md)：两个已定型 float32 的加减乘除先按 binary32 执行，外层提升不改变内层舍入。VM、归档和默认 Win64 PE 按位对照；真正混合宽度和字面量仍沿既有规则。不是 FMA、SIMD 或归约契约。
 
 ## 4. 语言先行的执行路线与开发约束
 
