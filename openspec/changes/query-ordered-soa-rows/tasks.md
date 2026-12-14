@@ -7,6 +7,8 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Verify only the soa Wang test file under VM and strict native using a CLI containing this package.
-- [ ] 2.2 Check the example and reference batch under source VM, isolated ABI 2 archive VM and Win64 self-linked PE; retain outputs, hashes and owned process receipts.
-- [ ] 2.3 Validate `query-ordered-soa-rows` and `soa` with OpenSpec strict and record exact tested scope.
+- [x] 2.1 Verify only the soa Wang test file under VM and strict native using a CLI containing this package.
+- [x] 2.2 Check the example and reference batch under source VM, isolated ABI 2 archive VM and Win64 self-linked PE; retain outputs, hashes and owned process receipts.
+- [x] 2.3 Validate `query-ordered-soa-rows` and `soa` with OpenSpec strict and record exact tested scope.
+
+[Windows results, hashes and limits](verification.md)
