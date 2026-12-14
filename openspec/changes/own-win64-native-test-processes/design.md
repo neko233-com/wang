@@ -8,8 +8,16 @@ not turn stdout into authenticated receipts or assign a meaning to exit 86.
 
 One private, unnamed, non-inheritable Job with kill-on-close per executable. Use
 STARTUPINFOEX with JOB_LIST and HANDLE_LIST, explicit application path, NUL stdin,
-two independent pipes and a suspended primary thread. Release the parent's writes,
-check membership and resume the returned thread. No late attach, shell, PID lookup,
+two independent pipes and a suspended primary thread. Use DETACHED_PROCESS with
+STARTF_USESTDHANDLES: this detaches the console, **not** the Job. CREATE_NO_WINDOW
+could leave a second Job member past the exit of a program that launched no child
+([controlled comparison](verification.md)). Never ignore a member by name or assume
+it is a console host. Compare the original root ID only while its process handle is
+held; a signaled root can still appear in accounting. Require zero active members
+before success.
+
+After successful creation, release the parent's write handles, check membership
+and resume the returned thread. No late attach, shell, PID-based handle lookup,
 named cancellation, or unsupervised fallback on unsupported hosts.
 
 After compilation each worker services both pipes incrementally and checks the root
@@ -25,4 +33,7 @@ accounting and parallel selection remain intact.
 Revert this isolated CLI change to remove the flag and Job path. No runtime asset
 changes. Compatibility requires Windows JOB_LIST support and nested Job admission;
 failure is explicit. Timeouts do not cover build, discovery, hooks or queued files.
-The default remains unlimited for legitimate long-running tests.
+The default owns the tree but imposes no execution deadline. An indefinitely running
+root can therefore still wait indefinitely. This scope does not promise immediate
+disappearance of every descendant at root exit, containment of external services,
+per-invocation task-memory retirement/notification, or general scheduler quiescence.
