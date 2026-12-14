@@ -175,7 +175,14 @@ impl ResumeJob {
                 ResumeDelivery::Start => vm.run_resume_start(self.module, &self.name, &self.captures),
                 ResumeDelivery::Ready(value) => vm.run_resume_step(
                     self.module, &self.name, self.pc, value, &self.captures, &mut self.spills,
-                ).map(ResumeStep::Await),
+                ).map(|next| {
+                    // The selected arm and its common tail remain the same
+                    // invocation; transfer its grant before parking again.
+                    if next.is_some() {
+                        self.permit = vm.take_select_grant();
+                    }
+                    ResumeStep::Await(next)
+                }),
             }
         }));
         #[cfg(test)]
@@ -563,6 +570,12 @@ impl Scheduler {
         self.workers.load(Ordering::SeqCst) >= 2
     }
 
+    // The seeded branch has three independent blocking gate workers.
+    // Its ordinary parent must still be able to receive and acknowledge.
+    pub(crate) fn can_dispatch_select(&self) -> bool {
+        self.workers.load(Ordering::SeqCst) >= 4
+    }
+
     pub(crate) fn parallelism(&self) -> usize {
         self.parallelism
     }
@@ -835,6 +848,8 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod resume_tests {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    mod typed_select;
     use super::*;
     use crate::{
         builtins::{
