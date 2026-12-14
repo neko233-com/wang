@@ -6,10 +6,12 @@ mod ancestor;
 mod composition;
 mod failure;
 mod handoff;
+mod scheduled;
 mod selection;
-pub use selection::AsyncSelectScope;
 pub use ancestor::AsyncAncestor;
 pub use failure::AsyncFailure;
+pub use scheduled::AsyncScheduled;
+pub use selection::AsyncSelectScope;
 
 #[cfg(test)]
 mod tests;
@@ -228,6 +230,65 @@ impl AsyncDrain {
     }
 }
 
+/// One checked two-channel job shared by the selective handoff and
+/// scheduled wait proofs. Neither protocol authorizes the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Job {
+    id: ExprId,
+    args: [ExprId; 3],
+    key: String,
+    body: [Signal; 2],
+}
+
+impl Job {
+    // The inputs wait on independent gates. The trigger is their
+    // dual: it first waits for fire, then releases only the selected gate.
+    fn prove<'a>(
+        p: &CheckedProject,
+        op: &'a Instruction,
+        a: &str,
+        b: &str,
+        trigger: bool,
+    ) -> Option<(&'a str, Self)> {
+        let (name, launch) = binding(op)?;
+        let [reference, first, second] = builtin(p, launch, "Task.Launch")? else {
+            return None;
+        };
+        if local_name(p, first, &signal_type())? != a
+            || local_name(p, second, &signal_type())? != b
+            || p.types.get(launch.id as usize) != Some(&Type::Task)
+        {
+            return None;
+        }
+        let f = callback(p, reference)?;
+        let body = checked_body(p, f, false, &[signal_type(), signal_type()], |body| {
+            let [x, y] = body else { return None };
+            let one = &f.params[0].0;
+            let two = &f.params[1].0;
+            if trigger {
+                Some([
+                    receive(p, evaluate(x)?, one)?,
+                    send_one(p, evaluate(y)?, "Send", two)?,
+                ])
+            } else {
+                Some([
+                    send_one(p, evaluate(x)?, "Send", one)?,
+                    receive(p, evaluate(y)?, two)?,
+                ])
+            }
+        })?;
+        Some((
+            name,
+            Self {
+                id: launch.id,
+                args: [reference.id, first.id, second.id],
+                key: f.key.clone(),
+                body,
+            },
+        ))
+    }
+}
+
 /// A resolution anywhere counts, including an unused helper, a callback,
 /// code after a return or a second launch in a different region.
 fn exclusive_entries(p: &CheckedProject, permitted: &[(&str, ExprId)]) -> bool {
@@ -286,6 +347,17 @@ fn checked_body<T: PartialEq>(
             _ => false,
         })
     }
+    checked_body_where(p, f, asynchronous, params, immutable, prove)
+}
+
+fn checked_body_where<T: PartialEq>(
+    p: &CheckedProject,
+    f: &FnDef,
+    asynchronous: bool,
+    params: &[Type],
+    valid_source: impl Fn(&Block) -> bool,
+    prove: impl Fn(&[Instruction]) -> Option<T>,
+) -> Option<T> {
     let source = f.body.as_ref()?;
     if f.module != p.entry
         || f.key != format!("m{}::{}", p.entry, f.name)
@@ -303,7 +375,7 @@ fn checked_body<T: PartialEq>(
             .iter()
             .enumerate()
             .any(|(i, (name, _))| f.params[..i].iter().any(|(other, _)| other == name))
-        || !immutable(source)
+        || !valid_source(source)
     {
         return None;
     }

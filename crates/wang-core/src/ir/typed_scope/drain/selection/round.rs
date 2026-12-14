@@ -28,63 +28,6 @@ pub(super) struct Round {
     effects: Vec<ExprId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Job {
-    pub(super) id: ExprId,
-    pub(super) args: [ExprId; 3],
-    key: String,
-    body: [Signal; 2],
-}
-
-impl Job {
-    // The three inputs wait on independent gates. The trigger is their
-    // dual: it first waits for fire, then releases only the selected gate.
-    fn prove<'a>(
-        p: &CheckedProject,
-        op: &'a Instruction,
-        a: &str,
-        b: &str,
-        trigger: bool,
-    ) -> Option<(&'a str, Self)> {
-        let (name, launch) = binding(op)?;
-        let [reference, first, second] = builtin(p, launch, "Task.Launch")? else {
-            return None;
-        };
-        if local_name(p, first, &signal_type())? != a
-            || local_name(p, second, &signal_type())? != b
-            || p.types.get(launch.id as usize) != Some(&Type::Task)
-        {
-            return None;
-        }
-        let f = callback(p, reference)?;
-        let body = checked_body(p, f, false, &[signal_type(), signal_type()], |body| {
-            let [x, y] = body else { return None };
-            let one = &f.params[0].0;
-            let two = &f.params[1].0;
-            if trigger {
-                Some([
-                    receive(p, evaluate(x)?, one)?,
-                    send_one(p, evaluate(y)?, "Send", two)?,
-                ])
-            } else {
-                Some([
-                    send_one(p, evaluate(x)?, "Send", one)?,
-                    receive(p, evaluate(y)?, two)?,
-                ])
-            }
-        })?;
-        Some((
-            name,
-            Self {
-                id: launch.id,
-                args: [reference.id, first.id, second.id],
-                key: f.key.clone(),
-                body,
-            },
-        ))
-    }
-}
-
 impl Round {
     pub(super) fn prove(p: &CheckedProject) -> Option<Self> {
         let main = p.functions.get(&p.main_key()?)?;

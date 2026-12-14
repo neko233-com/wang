@@ -12,7 +12,7 @@ mod admissions;
 mod drain;
 pub use admissions::ScopeLaunch;
 pub(crate) use drain::check_typed_drain;
-pub use drain::{AsyncAncestor, AsyncDrain, AsyncFailure, AsyncSelectScope};
+pub use drain::{AsyncAncestor, AsyncDrain, AsyncFailure, AsyncScheduled, AsyncSelectScope};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncScope {
@@ -441,6 +441,7 @@ pub(crate) fn check_typed_scopes(
     p: &mut CheckedProject,
     mut starts: BTreeMap<ExprId, Span>,
 ) -> Result<(), Vec<Diagnostic>> {
+    AsyncScheduled::claim(p, &mut starts)?;
     AsyncSelectScope::claim(p, &mut starts)?;
     if starts.is_empty() {
         return Ok(());

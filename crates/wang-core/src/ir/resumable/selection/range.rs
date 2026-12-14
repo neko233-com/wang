@@ -9,7 +9,7 @@ use accumulator::{Accumulator, Writeback};
 use parity::{Parity, SelectorProof};
 
 const DENIED: &str =
-    "expected one 0..N Unit range (1..8), one fixed target, and a checked convergence";
+    "expected one 0..N Unit range (1..8), a checked target schedule and a checked convergence";
 const INDEX: Type = Type::Int(IntTy::I32);
 const INT: Type = Type::Int(IntTy::I64);
 
@@ -70,6 +70,13 @@ impl ContinuationPlan {
         let Some(proof) = self.unit_range.as_deref() else {
             return false;
         };
+        if self.is_scheduled_unit_range()
+            && !p
+                .async_scheduled_for(&worker.key)
+                .is_some_and(|s| s.child_key() == worker.key && s.matches_path(p))
+        {
+            return false;
+        }
         let mut units = self.unit_sites().cloned();
         proof.stages.iter().all(|s| s.helpers_proved(p))
             && Self::for_unit_range(p, worker, |_| units.next().ok_or_else(|| DENIED.to_owned()))
@@ -181,7 +188,7 @@ impl ContinuationPlan {
                 .ok_or(DENIED)?;
             let unit = pair(statements)?;
             let (slot, alternate) = match (selector, slot) {
-                (Some(proof), 1) if proof.operand == unit.operand => (1, Some(parity::ALTERNATE)),
+                (Some(proof), 1) if proof.operand == unit.operand => (1, Some(proof.alternate())),
                 (Some(_), 1) => return Err(DENIED.into()),
                 (Some(_), 2) => (3, None),
                 _ => (slot, None),
@@ -258,7 +265,7 @@ impl ContinuationPlan {
                 .any(|(s, m)| {
                     let expected = selector
                         .filter(|_| s.pc.number() == 2)
-                        .map(|_| parity::ALTERNATE);
+                        .map(SelectorProof::alternate);
                     s.alternate_task != expected
                         || (
                             s.incoming_mask,

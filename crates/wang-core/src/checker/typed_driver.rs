@@ -209,6 +209,18 @@ impl Obligations {
             .filter(|(_, p)| p.is_unit_select() || p.is_unit_range())
         {
             let worker = &project.functions[key];
+            if plan.is_scheduled_unit_range() {
+                let Some(s) = project.async_scheduled_for(key).filter(|s| {
+                    project.async_starts.len() == 2
+                        && s.child_key() == key.as_str()
+                        && s.matches(project)
+                }) else {
+                    return Err(error(worker.span,
+                        "a scheduled Unit worker requires one root start and one inherited callback"));
+                };
+                select_starts.insert(key.clone(), (s.root_start(), Some(s.child_start())));
+                continue;
+            }
             let Some((site, driver)) = select_owner(project, worker, plan) else {
                 return Err(error(
                     worker.span,
@@ -228,7 +240,7 @@ impl Obligations {
                     ));
                 }
             }
-            select_starts.insert(key.clone(), site);
+            select_starts.insert(key.clone(), (site, None));
         }
         if self.starts.is_empty()
             && drains.peek().is_none()
@@ -325,8 +337,8 @@ impl Obligations {
                     "main owns a checked drain and cannot itself be called or passed as a value",
                 ));
             }
-            if select_starts.get(&key).is_some_and(|&site| {
-                site != index as ExprId
+            if select_starts.get(&key).is_some_and(|&(site, inherited)| {
+                (site != index as ExprId && inherited != Some(index as ExprId))
                     || !matches!(
                         resolution,
                         Res::Fn {
@@ -337,7 +349,7 @@ impl Obligations {
             }) {
                 return Err(error(
                     project.functions[&key].span,
-                    "a Unit graph cannot escape its unique checked start",
+                    "a Unit graph cannot escape its checked start sites",
                 ));
             }
             let Some(calls) = drivers.get_mut(&key) else {
