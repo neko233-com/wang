@@ -1,6 +1,9 @@
 //! Scoped read-only byte consumers are verified over checked executable bodies.
 use super::*;
-use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, StoreValue};
+use crate::ir::{
+    executable_body, Body, Call, CallTarget, Code, Integer, MatchPlan, PatternPlan, Place, Statement,
+    StoreValue,
+};
 use std::collections::BTreeSet;
 
 impl Checker {
@@ -166,14 +169,48 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn scalar(&self, expr: &Expr) -> Result<(), Span> {
-        if !matches!(
-            self.project.types.get(expr.id as usize),
-            Some(Type::Bool | Type::Int(_) | Type::UInt(_) | Type::LitInt(_))
-        ) {
-            return Err(expr.span);
+    fn scalar_match(&self, expr: &Expr, result: &Type) -> Result<(), Span> {
+        let plan = MatchPlan::lower(expr)
+            .and_then(|plan| plan.exact_scalar(&self.project.types, result))
+            .ok_or(expr.span)?;
+        self.scalar(plan.subject)?;
+        // This is a proof for all checked source arms, not an execution walk.
+        // A failing guard or a known subject never exempts another operand.
+        for arm in plan.arms() {
+            match arm.pattern {
+                PatternPlan::Any => {}
+                PatternPlan::Constant(value) => {
+                    if matches!(value.kind, ExprKind::WideInt(_)) {
+                        if !matches!(
+                            self.project.resolutions.get(value.id as usize),
+                            Some(Res::Compute { op })
+                                if matches!(op.code, Code::Constant(_))
+                                    && op.integer == Some(Integer::Unsigned(UIntTy::U64))
+                        ) {
+                            return Err(value.span);
+                        }
+                    } else {
+                        self.scalar(value)?;
+                    }
+                }
+                _ => return Err(expr.span),
+            }
+            if let Some(guard) = arm.guard {
+                self.scalar(guard)?;
+            }
+            self.scalar(arm.result)?;
         }
+        Ok(())
+    }
+
+    fn scalar(&self, expr: &Expr) -> Result<(), Span> {
+        let Some(ty @ (Type::Bool | Type::Int(_) | Type::UInt(_) | Type::LitInt(_))) =
+            self.project.types.get(expr.id as usize)
+        else {
+            return Err(expr.span);
+        };
         match &expr.kind {
+            ExprKind::Match { .. } => self.scalar_match(expr, ty),
             ExprKind::Int(_) | ExprKind::Bool(_) => Ok(()),
             ExprKind::Ident(_)
                 if !matches!(

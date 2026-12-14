@@ -1,0 +1,14 @@
+# Windows x64: proof coverage for read-only byte-window matches
+
+NEKO233, isolated official base `dd2098a006f4ccaa2359dc35b812b91d4e22039e`, baseline compiler SHA-256 `C35F484E563150E1E0F349A620F8953F3665269C53CD73C6609D575DC44018AB`.
+
+| Check | Observed result |
+|---|---|
+| Exact baseline, ordinary byte-tag decoder | `wang run` and default `wang build` both refused a guarded scalar match passed to `Bytes.WithReadWindow`, with `E_READ_WINDOW_READER` on the whole match at UTF-8 bytes [127, 237). On that same base, the ordinary decoder with raw Sub and equivalent if/else under the checked window both ran on source and newly linked Win64 bin-aot PE with `65\n69\n-1\n0\n`. This was shared checker refusal, not a differing runtime value. |
+| `cargo test --locked --offline -j 2 -p wang-core --test scoped_window_match --test f2_scoped_window --test f2_imported_window -p wang-cli --test scoped_window_match -- --nocapture` | 13 focused tests passed (11 core, 2 CLI). New source, freshly built/rechecked archive and actual default Win64 PE with runtime receipt return the same `65\n69\n-1\n0\n` and no application stderr. The scope covers bounds operand order, nonzero subranges, empty endpoint, skipped guards/results, Boolean dispatch and uint64 maximum-pattern keys. Core checks that calls resolve to checked ReadWindow targets. |
+| Reject all invalid operands, including syntactically dead results | Global subject, unreachable global guard, unselected delegation, fresh subview, global fallback result and unsupported shape still fail with `E_READ_WINDOW_READER`. The same reader cannot bypass owner exposure diagnostics. Existing direct imported-reader and owner/range contracts pass. |
+| Actual native descriptor path | MSVC `dumpbin /DISASM` and `/RELOCATIONS` on the emitted Win64 COFF show a caller stack address (e.g. `lea rdx,[rsp+30h]`) passed in the fifth argument, `ecx=0Ch`, `wang_bytes_op`, and the returned pointer passed to the direct `read_action` call. This preserves the existing 24-byte descriptor and doesn't add an object or general span ABI. |
+| Native allocation control | Two fresh default PEs use the same own Bytes.New buffer and assert the same results. Direct-index control and 64 checked window/match operations both return `alloc_n=2 alloc_bytes=112`. These are Wang-native allocation counters, not native call-frame size, total process memory, or VM allocations. |
+| Wang formatter, strict change and language-core spec, staged whitespace | Passed. The final two physical tests were also rerun after the archive stderr assertion and fixture formatting. |
+
+No runtime/C/native compiler, type layout, owner authorization, escape, dynamic window, task, host ABI, cross-platform or full stable claim. The VM retains the existing reference-counted view descriptor, which may allocate separately from its shared byte payload.

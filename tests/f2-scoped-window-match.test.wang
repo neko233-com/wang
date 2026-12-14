@@ -1,0 +1,61 @@
+var bound_order: int32 = 0;
+
+fn bound(tag: int32, index: int64) -> int64 {
+    bound_order = bound_order * 10 + tag;
+    return index;
+}
+
+fn read_action(window: memview) -> int32 {
+    if (window.Len() == 0) {
+        return 0;
+    }
+    let tag: int32 = window[0];
+    return match (tag) {
+        67 if (window.Get(window.Len()) > 0) => 111,
+        68 if (window.Len() > 2) => window.Get(1),
+        68 => tag + 1,
+        _ => -1,
+    };
+}
+
+fn read_unsigned(window: memview) -> int32 {
+    let key = (0 - (window.Len() as int64)) as uint64;
+    return match (key) {
+        18446744073709551615 => window.Get(0),
+        _ => 77,
+    };
+}
+
+fn read_boolean(window: memview) -> int32 {
+    return match (window.Len() > 0) {
+        false if (false) => window.Get(0),
+        true => window[0],
+        _ => 0,
+    };
+}
+
+@test
+fn scoped_match_preserves_subwindow_and_pure_scalar_paths() {
+    bound_order = 0;
+    let owner = b"qDA!z";
+    AssertEq(Bytes.WithReadWindow(owner, bound(1, 1), bound(2, 4), read_action), 65);
+    AssertEq(bound_order, 12);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, read_action), 69);
+    AssertEq(Bytes.WithReadWindow(owner, 2, 4, read_action), -1);
+    AssertEq(Bytes.WithReadWindow(owner, owner.Len(), owner.Len(), read_action), 0);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, read_unsigned), 68);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 4, read_unsigned), 77);
+    AssertEq(Bytes.WithReadWindow(owner, 1, 2, read_boolean), 68);
+    AssertEq(Bytes.WithReadWindow(owner, 5, 5, read_boolean), 0);
+    AssertEq(owner.Get(0), 113);
+    AssertEq(owner.Get(4), 122);
+}
+
+fn main() {
+    scoped_match_preserves_subwindow_and_pure_scalar_paths();
+    let owner = b"qDA!z";
+    Io.Println(Bytes.WithReadWindow(owner, 1, 4, read_action));
+    Io.Println(Bytes.WithReadWindow(owner, 1, 2, read_action));
+    Io.Println(Bytes.WithReadWindow(owner, 2, 4, read_action));
+    Io.Println(Bytes.WithReadWindow(owner, owner.Len(), owner.Len(), read_action));
+}
