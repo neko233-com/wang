@@ -431,6 +431,8 @@ pub enum Type {
     /// Fully qualified enum key, e.g. `m0::Color`. Values are carried as
     /// plain integers; the checker enforces the closed set at the boundary.
     Enum(String),
+    /// Private nominal tagged value, never an integer or built-in sum.
+    PayloadEnum(String),
     /// Function reference: parameter types and return type.
     Fn(Vec<Type>, Box<Type>),
     /// Explicit top type: every value is assignable to `any`, but `any` only
@@ -501,6 +503,20 @@ impl Type {
 
     pub fn contains_int32x4(&self) -> bool {
         self.contains_vector(|ty| *ty == Self::Int32x4)
+    }
+
+    pub fn contains_payload_enum(&self) -> bool {
+        match self {
+            Self::PayloadEnum(_) => true,
+            Self::Array(t) | Self::List(t) | Self::Set(t) | Self::Queue(t)
+            | Self::ReadOnlyList(t) | Self::ReadOnlySet(t) | Self::Channel(t)
+            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::ArenaRef(t) => t.contains_payload_enum(),
+            Self::Map(k, v) | Self::ReadOnlyMap(k, v) => {
+                k.contains_payload_enum() || v.contains_payload_enum()
+            }
+            Self::Fn(params, ret) => ret.contains_payload_enum() || params.iter().any(Self::contains_payload_enum),
+            _ => false,
+        }
     }
 
     pub fn contains_simd128(&self) -> bool {
@@ -590,6 +606,7 @@ impl Type {
         match self {
             Struct(k) => format!("nominal:{}:{k}", k.len()),
             Enum(k) => format!("enum:{}:{k}", k.len()),
+            PayloadEnum(k) => format!("payload-enum:{}:{k}", k.len()),
             Fn(args, ret) => format!("fn({})->{}", args.iter().map(Type::key).collect::<Vec<_>>().join(","), ret.key()),
             Map(k, v) => format!("map<{},{}>", k.key(), v.key()),
             ReadOnlyMap(k, v) => format!("readonly-map<{},{}>", k.key(), v.key()),
@@ -680,7 +697,7 @@ impl fmt::Display for Type {
             Type::Task => write!(f, "Task"),
             Type::Cancellation => write!(f, "Cancellation"),
             Type::Struct(key) => write!(f, "{}", key.rsplit("::").next().unwrap_or(key)),
-            Type::Enum(key) => write!(f, "enum {}", key.rsplit("::").next().unwrap_or(key)),
+            Type::Enum(key) | Type::PayloadEnum(key) => write!(f, "enum {}", key.rsplit("::").next().unwrap_or(key)),
             Type::Fn(params, ret) => {
                 write!(f, "fn(")?;
                 for (i, p) in params.iter().enumerate() {

@@ -662,8 +662,16 @@ impl Parser {
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let (variant_name, variant_span) = self.expect_ident("enum variant name");
-            let value = if self.eat(&TokenKind::Eq).is_some() {
-                self.parse_enum_value()
+            let (value, case_signature) = if self.eat(&TokenKind::Eq).is_some() {
+                (self.parse_enum_value(), None)
+            } else if self.eat(&TokenKind::LParen).is_some() {
+                let case = if self.at(&TokenKind::RParen) {
+                    EnumCaseSignature::Unit
+                } else {
+                    EnumCaseSignature::Value(self.parse_type())
+                };
+                self.expect(&TokenKind::RParen, "expected `)` after enum case");
+                (0, Some(case))
             } else {
                 self.error(
                     variant_span,
@@ -672,11 +680,12 @@ impl Parser {
                         variant_name, variant_name
                     ),
                 );
-                0
+                (0, None)
             };
             variants.push(EnumVariant {
                 name: variant_name,
                 value,
+                case_signature,
                 span: variant_span,
             });
             if self.eat(&TokenKind::Comma).is_none() {

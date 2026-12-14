@@ -3,6 +3,7 @@ mod initialization;
 mod initialization_order;
 mod inline_array;
 mod packed_local;
+mod payload_enum;
 mod patterns;
 mod generic_class;
 mod specialization;
@@ -252,6 +253,8 @@ pub struct GlobalDef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Res {
     None,
+    PayloadConstructor(crate::ir::PayloadCase),
+    PayloadPattern { case: crate::ir::PayloadCase, binding: Option<(String, Span)> },
     /// A type-qualified constant. Its qualifier is not a runtime expression.
     EnumVariant { module: usize, value: i64 },
     Fn {
@@ -614,6 +617,7 @@ pub(crate) fn check_with_watch_bodies(
         scopes: Vec::new(),
         packed_records: Default::default(),
         packed_function: None,
+        payload_function: false,
         packed_declared: false,
         current_ret: Type::Void,
         loop_depth: 0,
@@ -629,6 +633,7 @@ pub(crate) fn check_with_watch_bodies(
         allowed: allowed.cloned(),
     };
     checker.run(watch);
+    checker.check_payload_signatures();
     if checker
         .diagnostics
         .iter()
@@ -723,6 +728,7 @@ struct Checker {
     scopes: Vec<HashMap<String, VarInfo>>,
     packed_records: crate::ir::PackedRecords,
     packed_function: Option<String>,
+    payload_function: bool,
     packed_declared: bool,
     current_ret: Type,
     loop_depth: usize,
@@ -839,6 +845,7 @@ impl Checker {
         }
         let mut seen_names = std::collections::HashSet::new();
         let mut seen_values = std::collections::HashSet::new();
+        self.check_payload_enum_declaration(module, &decl);
         for variant in &decl.variants {
             if !seen_names.insert(variant.name.clone()) {
                 self.error(
@@ -847,7 +854,7 @@ impl Checker {
                     format!("duplicate enum variant `{}` in `{}`", variant.name, decl.name),
                 );
             }
-            if !seen_values.insert(variant.value) {
+            if variant.case_signature.is_none() && !seen_values.insert(variant.value) {
                 self.error(
                     module,
                     variant.span,
@@ -893,6 +900,9 @@ impl Checker {
         };
         let key = format!("m{owner}::{name}");
         let def = self.enums.get(&key)?;
+        if def.is_payload() {
+            return Some(self.reject_payload_context(expr.span, "use a direct case constructor with parentheses"));
+        }
         if owner != module && !def.is_pub {
             self.error(module, expr.span, format!("enum `{name}` is private"));
             return Some(Type::Error);
@@ -1137,6 +1147,10 @@ impl Checker {
             }
             if let Some(family) = ty.inline_sum() {
                 self.reject_sum(module, field.span, family, "class fields");
+            }
+            if ty.contains_payload_enum() {
+                self.error_code(module, field.span, "E_PAYLOAD_ENUM_CONTEXT",
+                    "named payload enums cannot be stored in fields");
             }
             if ty.contains_simd128() {
                 self.error(module, field.span, "class fields cannot contain SIMD vectors (`int32x4` or `float32x4`)");
@@ -1454,6 +1468,10 @@ impl Checker {
             return;
         }
         let declared = decl.ty.as_ref().map(|t| self.resolve_type(t, module));
+        if declared.as_ref().is_some_and(Type::contains_payload_enum) {
+            self.error_code(module, decl.span, "E_PAYLOAD_ENUM_CONTEXT",
+                "named payload enums cannot be stored in globals");
+        }
         if declared.as_ref() == Some(&Type::Void) {
             self.error(module, decl.span, "globals cannot have type `void`");
         }
@@ -1551,6 +1569,8 @@ impl Checker {
         match ty {
             Type::Void | Type::Error => {}
             Type::Enum(_) => self.error(module, span, "an enum global needs an initializer"),
+            Type::PayloadEnum(_) => self.error_code(module, span, "E_PAYLOAD_ENUM_CONTEXT",
+                "named payload enums cannot be stored in globals"),
             Type::Struct(_) => {
                 self.error(
                     module,
@@ -1601,9 +1621,11 @@ impl Checker {
         self.loop_depth = 0;
         self.in_global_init = false;
         self.async_depth = usize::from(f.is_async);
-        self.packed_function = (!f.is_async && !f.is_extern && f.type_params.is_empty()
+        let plain_free = !f.is_async && !f.is_extern && f.type_params.is_empty()
             && f.generic_instance.is_none() && f.annotations.is_empty()
-            && f.key == format!("m{}::{}", f.module, f.name)).then(|| f.key.clone());
+            && f.key == format!("m{}::{}", f.module, f.name);
+        self.packed_function = plain_free.then(|| f.key.clone());
+        self.payload_function = plain_free;
         self.packed_declared = false;
         self.scopes.clear();
         self.scopes.push(HashMap::new());
@@ -1741,6 +1763,17 @@ impl Checker {
     // ------------------------------------------------------------------
 
     fn resolve_type(&mut self, tr: &TypeRef, module: usize) -> Type {
+        let ty = self.resolve_type_inner(tr, module);
+        if ty.contains_payload_enum() && !matches!(ty, Type::PayloadEnum(_)) {
+            self.error_code(module, tr.span, "E_PAYLOAD_ENUM_CONTEXT",
+                "named payload enums cannot appear in containers, references or function values");
+            Type::Error
+        } else {
+            ty
+        }
+    }
+
+    fn resolve_type_inner(&mut self, tr: &TypeRef, module: usize) -> Type {
         match &tr.kind {
             TypeRefKind::FixedArray { .. } => {
                 self.error_code(module, tr.span, "E_FIXED_ARRAY_CONTEXT",
@@ -1903,6 +1936,11 @@ impl Checker {
                     };
                     let key = format!("m{}::{}", target, name);
                     if let Some(e) = self.enums.get(&key) {
+                        if e.is_payload() {
+                            self.error_code(module, tr.span, "E_PAYLOAD_ENUM_CONTEXT",
+                                "named payload enums are private to their defining module");
+                            return Type::Error;
+                        }
                         return if e.is_pub {
                             Type::Enum(key)
                         } else {
@@ -1948,8 +1986,8 @@ impl Checker {
                     builtin
                 } else {
                     let key = format!("m{}::{}", module, name);
-                    if self.enums.contains_key(&key) {
-                        return Type::Enum(key);
+                    if let Some(def) = self.enums.get(&key) {
+                        return if def.is_payload() { Type::PayloadEnum(key) } else { Type::Enum(key) };
                     }
                     if self.structs.contains_key(&key) || self.interfaces.contains_key(&key) {
                         Type::Struct(key)
@@ -2224,6 +2262,9 @@ impl Checker {
                             self.error(self.current_module, *span, error.message());
                         }
                     }
+                    if result.contains_payload_enum() || self.has_payload_arguments(args) {
+                        self.reject_payload_context(*span, "named payload enums cannot cross task slots");
+                    }
                     let record_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
                         if self.types.get(base.id as usize).is_some_and(|t| self.is_record(t)));
                     if record_receiver || self.is_record(&result) || self.has_record_arg(args) {
@@ -2411,6 +2452,20 @@ impl Checker {
 
     fn check_expr_context(&mut self, e: &Expr, expected: Option<&Type>, context: ExprContext) -> Type {
         let actual = self.check_expr_inner(e, expected, context);
+        if actual.contains_payload_enum()
+            && (self.in_global_init || !self.payload_function || !matches!(actual, Type::PayloadEnum(_)))
+        {
+            self.set_type(e.id, Type::Error);
+            return self.reject_payload_context(e.span,
+                "named payload enums require a direct local value in an ordinary synchronous free function");
+        }
+        if let ExprKind::Call { args, .. } = &e.kind {
+            if self.has_payload_arguments(args) && !self.is_private_payload_call(e.id) {
+                self.set_type(e.id, Type::Error);
+                return self.reject_payload_context(e.span,
+                    "named payload arguments require a same-module private direct call");
+            }
+        }
         if generic_class::carries_instance_type(&actual)
             && (!matches!(actual, Type::Struct(_)) || self.in_global_init || self.async_depth > 0)
         {
@@ -2520,6 +2575,9 @@ impl Checker {
                         }
                         if self.is_record(&ty) {
                             self.error(module, inner.span, "cannot interpolate a value struct; use its fields");
+                        }
+                        if ty.contains_payload_enum() {
+                            self.reject_payload_context(inner.span, "named payload enums cannot be interpolated");
                         }
                         if let Some(family) = ty.inline_sum() {
                             self.reject_sum(module, inner.span, family, "string interpolation");
@@ -2742,7 +2800,7 @@ impl Checker {
                 Type::Error
             }
             ExprKind::EnumVariant { enum_key, variant, value } => {
-                if self.enums.get(enum_key).and_then(|def| def.variant(variant))
+                if self.enums.get(enum_key).filter(|def| !def.is_payload()).and_then(|def| def.variant(variant))
                     .is_some_and(|v| v.value == *value)
                 {
                     Type::Enum(enum_key.clone())
@@ -3207,6 +3265,10 @@ impl Checker {
     }
 
     fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
+        if lt.contains_payload_enum() || rt.contains_payload_enum() {
+            self.reject_payload_context(span, "match named payload enum cases instead of comparing complete values");
+            return;
+        }
         if [lt, rt].into_iter().any(|ty| ty.direct_inline_sum().is_some_and(InlineSum::owns_rc)) {
             self.reject_sum(self.current_module, span, InlineSum::RcOptionI64, "equality; match the optional reference instead");
             return;
@@ -3410,6 +3472,9 @@ impl Checker {
             return self.reject_packed_use(callee);
         }
         let module = self.current_module;
+        if let Some(result) = self.check_payload_constructor(call, callee, args) {
+            return result;
+        }
         if self.result_try_args(call).is_some() {
             self.error_code(module, call.span, "E_RESULT_PROPAGATION_CONTEXT",
                 "Result.Try must be a whole local initializer or the direct payload of a returned Result.Ok");
@@ -5119,6 +5184,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
+        (a, b) if a.contains_payload_enum() || b.contains_payload_enum() => false,
         (GenericSlot { .. }, _) | (_, GenericSlot { .. }) => false,
         (a, b) if a.restores_erased_channel(b) => false,
         (Int32x4 | Float32x4 | InlineSum(_), _) | (_, Int32x4 | Float32x4 | InlineSum(_)) => false,
@@ -5153,6 +5219,9 @@ fn assignable(from: &Type, to: &Type) -> bool {
 }
 
 fn castable(from: &Type, to: &Type) -> bool {
+    if from.contains_payload_enum() || to.contains_payload_enum() {
+        return false;
+    }
     if from == to {
         return true;
     }

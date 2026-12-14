@@ -1,10 +1,14 @@
 //! Branch decisions shared by match execution and native reachability.
 use crate::ast::{Expr, ExprKind, MatchArm, MatchPattern};
+use crate::checker::Res;
 use crate::types::{InlineVariant, Type};
+
+use super::PayloadCase;
 
 pub struct MatchPlan<'a> {
     pub subject: &'a Expr,
     arms: &'a [MatchArm],
+    resolutions: Option<&'a [Res]>,
 }
 
 #[derive(Clone, Copy)]
@@ -18,6 +22,7 @@ pub struct MatchArmPlan<'a> {
 pub enum PatternPlan<'a> {
     Any,
     InlineSum(InlineVariant, Option<&'a str>),
+    PayloadCase(&'a PayloadCase, Option<&'a str>),
     Constant(&'a Expr),
     Sequence(SequencePlan<'a>),
 }
@@ -65,7 +70,13 @@ impl<'a> MatchPlan<'a> {
         let ExprKind::Match { subject, arms } = &expr.kind else {
             return None;
         };
-        Some(Self { subject, arms })
+        Some(Self { subject, arms, resolutions: None })
+    }
+
+    pub fn checked(expr: &'a Expr, resolutions: &'a [Res]) -> Option<Self> {
+        let mut plan = Self::lower(expr)?;
+        plan.resolutions = Some(resolutions);
+        Some(plan)
     }
 
     /// A borrowed ordered match with only exact non-owning scalar operands.
@@ -96,8 +107,9 @@ impl<'a> MatchPlan<'a> {
     }
 
     pub fn arms(&self) -> impl Iterator<Item = MatchArmPlan<'a>> {
-        self.arms.iter().map(|arm| MatchArmPlan {
-            pattern: PatternPlan::lower(&arm.pattern),
+        let resolutions = self.resolutions;
+        self.arms.iter().map(move |arm| MatchArmPlan {
+            pattern: PatternPlan::lower(&arm.pattern, resolutions),
             guard: arm.guard.as_ref(),
             result: &arm.result,
         })
@@ -111,11 +123,18 @@ impl MatchArmPlan<'_> {
 }
 
 impl<'a> PatternPlan<'a> {
-    fn lower(pattern: &'a MatchPattern) -> Self {
+    fn lower(pattern: &'a MatchPattern, resolutions: Option<&'a [Res]>) -> Self {
         match pattern {
             MatchPattern::Any => Self::Any,
             MatchPattern::InlineSum { variant, binding } => Self::InlineSum(*variant, binding.as_ref().map(|(name, _)| name.as_str())),
-            MatchPattern::Constant(value) => Self::Constant(value),
+            MatchPattern::Constant(value) => {
+                match resolutions.and_then(|r| r.get(value.id as usize)) {
+                    Some(Res::PayloadPattern { case, binding }) => {
+                        Self::PayloadCase(case, binding.as_ref().map(|(name, _)| name.as_str()))
+                    }
+                    _ => Self::Constant(value),
+                }
+            }
             MatchPattern::Sequence { items, rest } => Self::Sequence(SequencePlan {
                 items,
                 rest: *rest,
@@ -125,7 +144,7 @@ impl<'a> PatternPlan<'a> {
 
     pub fn visit_constants(self, visit: &mut impl FnMut(&Expr)) {
         match self {
-            Self::Any | Self::InlineSum(..) => {}
+            Self::Any | Self::InlineSum(..) | Self::PayloadCase(..) => {}
             Self::Constant(value) => visit(value),
             Self::Sequence(sequence) => {
                 for (_, pattern) in sequence.parts() {
@@ -149,7 +168,7 @@ impl<'a> SequencePlan<'a> {
         let count = self.items.len();
         let split = self.rest.unwrap_or(count);
         self.items.iter().enumerate().filter_map(move |(i, part)| {
-            let plan = PatternPlan::lower(part);
+            let plan = PatternPlan::lower(part, None);
             if matches!(plan, PatternPlan::Any) {
                 return None;
             }

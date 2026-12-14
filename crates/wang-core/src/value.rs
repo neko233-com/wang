@@ -208,6 +208,8 @@ pub enum Value {
     Bool(bool),
     InlineSum(InlineSumValue),
     #[doc(hidden)]
+    PayloadEnum(Arc<str>, u64),
+    #[doc(hidden)]
     LocalRcOption(LocalRcOption),
     Int(i64),
     Int32x4(Int32x4),
@@ -367,6 +369,7 @@ impl Value {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
             Value::InlineSum(value) => value.layout().to_string(),
+            Value::PayloadEnum(key, _) => format!("enum {}", key.rsplit("::").next().unwrap_or(key)),
             Value::LocalRcOption(_) => InlineSum::RcOptionI64.to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
@@ -399,6 +402,7 @@ impl Value {
         match self {
             Value::Void => String::new(),
             Value::Bool(v) => v.to_string(),
+            Value::PayloadEnum(key, _) => format!("enum {}", key.rsplit("::").next().unwrap_or(key)),
             Value::InlineSum(value) => {
                 let family = match value.layout().family() { InlineFamily::Option => "Option", InlineFamily::Result => "Result" };
                 let variant = value.variant();

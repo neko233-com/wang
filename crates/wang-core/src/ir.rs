@@ -13,6 +13,8 @@ pub(crate) use constant_call::check_required as check_required_const_eval;
 mod constructor;
 mod field;
 mod matching;
+mod payload_enum;
+pub use payload_enum::PayloadCase;
 mod numeric;
 mod packed_record;
 mod propagation;

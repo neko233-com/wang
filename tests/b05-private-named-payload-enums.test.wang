@@ -1,0 +1,79 @@
+enum Motion {
+    Idle(),
+    Move(int32),
+    Stopped(),
+    Teleport(int32),
+}
+
+enum Legacy {
+    Dropped = -1,
+    Accepted = 0,
+}
+
+var trace: int32 = 0;
+
+fn observe(value: Motion) -> Motion {
+    trace = trace * 10 + 1;
+    return value;
+}
+
+fn allowed(value: bool) -> bool {
+    trace = trace * 10 + 2;
+    return value;
+}
+
+fn advance(input: Motion, permit: bool) -> Motion {
+    return match (observe(input)) {
+        Motion.Idle() => Motion.Move(0),
+        Motion.Move(ticks) if (allowed(permit)) => Motion.Move(ticks + 1),
+        Motion.Move(_) => Motion.Stopped(),
+        Motion.Stopped() => Motion.Idle(),
+        Motion.Teleport(ticks) => Motion.Move(ticks),
+    };
+}
+
+fn score(input: Motion) -> int32 {
+    return match (input) {
+        Motion.Idle() => -1,
+        Motion.Stopped() => -2,
+        Motion.Move(ticks) => ticks,
+        Motion.Teleport(ticks) => ticks,
+    };
+}
+
+fn validate_private_state() {
+    trace = 0;
+    let idle = Motion.Idle();
+    let first = advance(idle, true);
+    let second = advance(first, true);
+    let stopped = advance(second, false);
+    let minimum = advance(Motion.Teleport(-2147483648), true);
+    let maximum = Motion.Teleport(2147483647);
+    AssertEq(score(idle), -1);
+    AssertEq(score(first), 0);
+    AssertEq(score(second), 1);
+    AssertEq(score(stopped), -2);
+    AssertEq(score(minimum), -2147483648);
+    AssertEq(score(maximum), 2147483647);
+    AssertEq(trace, 112121);
+    Assert(Legacy.Dropped != Legacy.Accepted);
+}
+
+@test
+fn checked_motion_transitions_preserve_int32_payloads() {
+    validate_private_state();
+}
+
+fn main() {
+    validate_private_state();
+    trace = 0;
+    var state: Motion = Motion.Idle();
+    Io.Println(score(state));
+    state = advance(state, true);
+    Io.Println(score(state));
+    state = advance(state, true);
+    Io.Println(score(state));
+    state = advance(state, false);
+    Io.Println(score(state));
+    Io.Println(trace);
+}

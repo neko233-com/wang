@@ -287,7 +287,7 @@ fn call_targets(project: &CheckedProject, expr: &Expr, out: &mut Vec<String>) {
             }
         }
         ExprKind::Match { .. } => {
-            let plan = MatchPlan::lower(expr).expect("checked match");
+            let plan = MatchPlan::checked(expr, &project.resolutions).expect("checked match");
             visit(plan.subject);
             for arm in plan.arms() {
                 arm.pattern.visit_constants(&mut visit);

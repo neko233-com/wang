@@ -3,7 +3,7 @@
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{is_scalar_instance_name, Res};
 
-use super::{Assertion, SimdOp};
+use super::{Assertion, PayloadCase, SimdOp};
 
 use crate::types::{InlineSum, InlineVariant};
 
@@ -22,6 +22,7 @@ pub enum CallTarget<'a> {
     Builtin(&'a str),
     Simd(SimdOp),
     InlineSum { variant: InlineVariant, layout: InlineSum },
+    PayloadCase(&'a PayloadCase),
     ReadWindow { module: usize, reader: &'a str },
     BuiltinMethod {
         name: &'a str,
@@ -90,6 +91,7 @@ impl<'a> Call<'a> {
             Res::Builtin { name } => CallTarget::Builtin(name),
             Res::Simd { op } => CallTarget::Simd(*op),
             Res::InlineSum { variant, layout } => CallTarget::InlineSum { variant: *variant, layout: *layout },
+            Res::PayloadConstructor(case) => CallTarget::PayloadCase(case),
             Res::ReadWindow { module, reader } if args.len() == 4 => CallTarget::ReadWindow { module: *module, reader },
             Res::Method { name } => CallTarget::BuiltinMethod {
                 name,
@@ -136,7 +138,7 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::ReadWindow { .. } => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) | CallTarget::ReadWindow { .. } => None,
         };
         let args = match self.target {
             CallTarget::Simd(op) => op.operands(self.args),

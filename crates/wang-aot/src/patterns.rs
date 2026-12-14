@@ -2,7 +2,7 @@
 //! have effects and an unmatched list may be shorter than either end pattern.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ir::{PatternIndex, PatternLength, PatternPlan};
+use wang_core::ir::{PatternIndex, PatternLength, PatternPlan, PayloadCase};
 
 fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
     let pass = builder.create_block();
@@ -21,6 +21,18 @@ impl AotCompiler<'_> {
                 let layout = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family())
                     .ok_or("AOT invalid checked inline-sum pattern")?;
                 let matched = inline_sum::is_variant(builder, layout, subject, variant);
+                require(builder, matched, miss);
+            }
+            PatternPlan::PayloadCase(case, _) => {
+                if !matches!(ty, Type::PayloadEnum(key) if key == case.enum_key()) {
+                    return Err("invalid checked named enum case".into());
+                }
+                let matched = if case.carries_int32() {
+                    let tag = builder.ins().ushr_imm_u(subject, PayloadCase::SHIFT);
+                    builder.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(case.ordinal()) + 1)
+                } else {
+                    builder.ins().icmp_imm_s(IntCC::Equal, subject, case.tag_word() as i64)
+                };
                 require(builder, matched, miss);
             }
             PatternPlan::Constant(e) => {
@@ -97,6 +109,16 @@ impl AotCompiler<'_> {
                 let ct = cl_type(&payload_ty)?.ok_or("AOT checked sum pattern has no payload register")?;
                 state.push_scope();
                 let slot = state.bind_typed(builder, name, ct, payload_ty);
+                builder.def_var(slot, payload);
+                true
+            } else if let PatternPlan::PayloadCase(case, Some(name)) = arm.pattern {
+                if !case.carries_int32() {
+                    return Err("checked unit case has no payload".into());
+                }
+                let ty = Type::Int(wang_core::types::IntTy::I32);
+                let payload = Self::normalize_number(builder, input, &ty);
+                state.push_scope();
+                let slot = state.bind_typed(builder, name, ClTy::I64, ty);
                 builder.def_var(slot, payload);
                 true
             } else {

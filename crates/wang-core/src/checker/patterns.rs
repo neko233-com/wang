@@ -7,6 +7,7 @@ enum Key {
     Any,
     Bool(bool),
     InlineSum(InlineVariant),
+    Payload(u8),
     Int(i64),
     WideInt(u64),
     Enum(i64),
@@ -62,6 +63,9 @@ impl Checker {
                 Key::Sequence(keys, *rest)
             }
             MatchPattern::Constant(e) => {
+                if let Type::PayloadEnum(key) = ty {
+                    return self.payload_pattern(e, key);
+                }
                 let expected = matches!(e.kind, ExprKind::WideInt(_)).then_some(ty);
                 let actual = self.check_expr(e, expected);
                 if actual.is_error() { return Key::Invalid; }
@@ -100,6 +104,31 @@ impl Checker {
         }
     }
 
+    fn payload_pattern(&mut self, expression: &Expr, key: &str) -> Key {
+        let proof = (|| {
+            let ExprKind::Call { callee, args } = &expression.kind else { return None };
+            let case = self.resolve_payload_case(callee)?;
+            if case.enum_key() != key { return None; }
+            let binding = match (case.carries_int32(), args.as_slice()) {
+                (false, []) => None,
+                (true, [arg]) => {
+                    let ExprKind::Ident(name) = &arg.kind else { return None };
+                    (name != "_").then(|| (name.clone(), arg.span))
+                }
+                _ => return None,
+            };
+            Some((case, binding))
+        })();
+        let Some((case, binding)) = proof else {
+            self.error_code(self.current_module, expression.span, "E_PAYLOAD_ENUM_PATTERN",
+                "use a case of this exact enum with () or one payload binding (_ ignores it)");
+            return Key::Invalid;
+        };
+        let ordinal = case.ordinal();
+        self.set_res(expression.id, Res::PayloadPattern { case, binding });
+        Key::Payload(ordinal)
+    }
+
     fn missing_patterns(&self, ty: &Type, covered: &[Key]) -> Vec<String> {
         if covered.contains(&Key::Any) { return Vec::new(); }
         match ty {
@@ -108,6 +137,12 @@ impl Checker {
             Type::InlineSum(layout) => layout.family().variants().into_iter()
                 .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
                 .map(|variant| variant.pattern_name().into()).collect(),
+            Type::PayloadEnum(key) => {
+                let def = &self.enums[key];
+                def.variants.iter().enumerate()
+                    .filter(|(ordinal, _)| !covered.contains(&Key::Payload(*ordinal as u8)))
+                    .map(|(_, v)| format!("{}.{}", def.name, v.name)).collect()
+            }
             Type::Enum(key) => {
                 let def = &self.enums[key];
                 def.variants.iter().filter(|v| !covered.contains(&Key::Enum(v.value)))
@@ -146,7 +181,7 @@ impl Checker {
         }
         let finite = match &ty {
             Type::Bool | Type::InlineSum(_) => Some(2),
-            Type::Enum(key) => self.enums.get(key).map(|e| e.variants.len()),
+            Type::Enum(key) | Type::PayloadEnum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
         let mut covered: Vec<Key> = Vec::new();
@@ -172,6 +207,20 @@ impl Checker {
                     } else if let Some(payload) = layout.payload_type(*variant) {
                         self.scopes.push(HashMap::new());
                         self.declare(name, payload, false, *at);
+                        payload_scope = true;
+                    }
+                }
+            }
+            if let MatchPattern::Constant(value) = &arm.pattern {
+                if let Some(Res::PayloadPattern { binding: Some((name, at)), .. }) =
+                    self.resolutions.get(value.id as usize).cloned()
+                {
+                    if self.lookup_local(&name).is_some() {
+                        self.error_code(module, at, "E_PAYLOAD_ENUM_PATTERN",
+                            format!("payload binding {name} cannot shadow a visible local or parameter"));
+                    } else {
+                        self.scopes.push(HashMap::new());
+                        self.declare(&name, Type::Int(IntTy::I32), false, at);
                         payload_scope = true;
                     }
                 }

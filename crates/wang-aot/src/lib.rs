@@ -333,7 +333,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
-        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
+        Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) | Type::PayloadEnum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
         t if drop_op(t).is_some() => ClTy::I64,
@@ -1243,10 +1243,12 @@ impl<'a> AotCompiler<'a> {
             let sig = signature_for(&f, self)?;
             let internal_sum = f.ret.contains_inline_sum()
                 || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
+            let internal_payload = f.ret.contains_payload_enum()
+                || f.params.iter().any(|(_, ty)| ty.contains_payload_enum());
             let internal_float_vector = f.ret == Type::Float32x4
                 || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
-                && !internal_sum && !internal_float_vector && f.generic_instance.is_none()
+                && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
             } else {
@@ -2894,7 +2896,7 @@ impl<'a> AotCompiler<'a> {
                 self.call(builder, state, expr)
             }
             ExprKind::Match { .. } => {
-                let plan = MatchPlan::lower(expr).expect("checked match expression");
+                let plan = MatchPlan::checked(expr, &self.program.resolutions).expect("checked match expression");
                 self.match_value(builder, state, plan, &ty)
             }
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
@@ -3335,6 +3337,21 @@ impl<'a> AotCompiler<'a> {
                 let result = builder.inst_results(call)[0];
                 self.emit_task_failure_check(builder, state)?;
                 Ok(result)
+            }
+            CallTarget::PayloadCase(case) => {
+                let tag = builder.ins().iconst(types::I64, case.tag_word() as i64);
+                match (case.carries_int32(), plan.arguments()) {
+                    (false, []) => Ok(tag),
+                    (true, [arg]) => {
+                        let payload = self.expr(builder, state, arg)?;
+                        if builder.func.dfg.value_type(payload) != types::I64 {
+                            return Err("invalid checked named enum payload type".into());
+                        }
+                        let lane = builder.ins().band_imm_u(payload, wang_core::ir::PayloadCase::LANE_MASK as i64);
+                        Ok(builder.ins().bor(tag, lane))
+                    }
+                    _ => Err("invalid checked named enum constructor".into()),
+                }
             }
             CallTarget::InlineSum { variant, layout } => {
                 let payload = match args {
@@ -5694,7 +5711,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum { .. } => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.
@@ -5705,7 +5722,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
         ExprKind::Unary { expr, .. } => collect_calls_expr(expr, program, calls),
         ExprKind::Await(expr) => collect_calls_expr(expr, program, calls),
         ExprKind::Match { .. } => {
-            let plan = MatchPlan::lower(expr).expect("checked match expression");
+            let plan = MatchPlan::checked(expr, &program.resolutions).expect("checked match expression");
             collect_calls_expr(plan.subject, program, calls);
             for arm in plan.arms() {
                 arm.pattern.visit_constants(&mut |e| collect_calls_expr(e, program, calls));

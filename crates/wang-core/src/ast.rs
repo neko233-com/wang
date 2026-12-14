@@ -17,10 +17,8 @@ pub enum Item {
     Import(ImportDecl),
 }
 
-/// Java/C#-style closed enumeration. Every variant must carry an explicit
-/// integer literal (`Red = 0`); implicit `= previous + 1` is intentionally
-/// rejected at compile time. Variant names and variant numeric values must
-/// both be unique inside the declaration.
+/// An integral enumeration or a private parenthesized value enumeration.
+/// Integral cases still require explicit, distinct integer values.
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
@@ -33,8 +31,16 @@ pub struct EnumDecl {
 #[derive(Debug, Clone)]
 pub struct EnumVariant {
     pub name: String,
+    /// Integral enums have no parenthesized case signature.
     pub value: i64,
+    pub case_signature: Option<EnumCaseSignature>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum EnumCaseSignature {
+    Unit,
+    Value(TypeRef),
 }
 
 #[derive(Debug, Clone)]

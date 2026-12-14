@@ -986,6 +986,13 @@ impl<H: Host> Vm<H> {
         let Some(project) = self.project.clone() else {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
+        if args.iter().any(|value| matches!(value, Value::PayloadEnum(..)))
+            || project.functions.get(&format!("m{module}::{name}")).is_some_and(|f| {
+                f.ret.contains_payload_enum() || f.params.iter().any(|(_, ty)| ty.contains_payload_enum())
+            })
+        {
+            return Err(vec![Diagnostic::error_plain("named payload enum signatures require a private checked call")]);
+        }
         match self.call_function(module, name, args, Span::default()) {
             Ok(value) => {
                 self.join_coroutines();
@@ -1797,25 +1804,46 @@ impl<H: Host> Vm<H> {
                 ))
             }
             ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
-            ExprKind::Match { .. } => {
-                let plan = MatchPlan::lower(expr).expect("checked match expression");
+            ExprKind::Match { subject: source, .. } => {
+                let subject_type = self.expr_type(source.id);
+                let project = matches!(subject_type, Type::PayloadEnum(_))
+                    .then(|| self.project.as_ref().expect("loaded project").clone());
+                let plan = match project.as_ref() {
+                    Some(project) => MatchPlan::checked(expr, &project.resolutions),
+                    None => MatchPlan::lower(expr),
+                }.expect("checked match expression");
                 let subject = self.eval(module, scopes, plan.subject)?;
-                if let Some(layout) = self.expr_type(plan.subject.id).direct_inline_sum() {
+                if let Some(layout) = subject_type.direct_inline_sum() {
                     if subject.inline_layout() != Some(layout) {
                         return Err(RuntimeError::new(module, expr.span, "invalid checked inline-sum layout"));
+                    }
+                }
+                if let Type::PayloadEnum(key) = subject_type {
+                    if !matches!(&subject, Value::PayloadEnum(actual, _) if actual.as_ref() == key) {
+                        return Err(RuntimeError::new(module, expr.span, "invalid checked named enum identity"));
                     }
                 }
                 for arm in plan.arms() {
                     if !self.match_pattern(module, scopes, &subject, arm.pattern)? {
                         continue;
                     }
-                    let bound = if let PatternPlan::InlineSum(_, Some(name)) = arm.pattern {
-                        let payload = subject.inline_payload().expect("checked payload pattern");
+                    let binding = match arm.pattern {
+                        PatternPlan::InlineSum(_, Some(name)) => Some((
+                            name,
+                            subject.inline_payload().expect("checked payload pattern"),
+                        )),
+                        PatternPlan::PayloadCase(case, Some(name)) => Some((
+                            name,
+                            case.payload(&subject).ok_or_else(|| RuntimeError::new(
+                                module, arm.result.span, "invalid checked named enum payload",
+                            ))?,
+                        )),
+                        _ => None,
+                    };
+                    let bound = if let Some((name, payload)) = binding {
                         scopes.push(HashMap::from([(name.to_owned(), payload)]));
                         true
-                    } else {
-                        false
-                    };
+                    } else { false };
                     let result = (|| {
                         if let Some(guard) = arm.guard {
                             let pass = self.eval(module, scopes, guard)?;
@@ -2114,6 +2142,7 @@ impl<H: Host> Vm<H> {
         match pattern {
             PatternPlan::Any => Ok(true),
             PatternPlan::InlineSum(variant, _) => Ok(subject.inline_variant() == Some(variant)),
+            PatternPlan::PayloadCase(case, _) => Ok(case.matches(subject)),
             PatternPlan::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
             PatternPlan::Sequence(sequence) => {
                 let (Value::Array(values) | Value::List(values)) = subject else {
@@ -2215,6 +2244,14 @@ impl<H: Host> Vm<H> {
                 let view = read_window_view(owner, *start, *end)
                     .ok_or_else(|| RuntimeError::new(module, span, "read window range out of bounds"))?;
                 self.invoke_function(target, reader, vec![view], span, false)
+            }
+            CallTarget::PayloadCase(case) => {
+                let payload = match plan.arguments() {
+                    [] => None,
+                    [arg] => Some(self.eval(module, scopes, arg)?),
+                    _ => return Err(RuntimeError::new(module, span, "invalid checked named enum arity")),
+                };
+                case.encode(payload).ok_or_else(|| RuntimeError::new(module, span, "invalid checked named enum payload"))
             }
             CallTarget::InlineSum { variant, layout } => {
                 if layout.owns_rc() {
@@ -2625,7 +2662,7 @@ fn checked_any_cast(
             _ => false,
         },
         Type::Fn(_, _) => matches!(value, Value::Fn(_)),
-        Type::Enum(_) => false, // an erased integer cannot prove its original enum identity
+        Type::Enum(_) | Type::PayloadEnum(_) => false, // nominal enum identity cannot be restored from erasure
         Type::Struct(key) => match &value {
             Value::Obj(obj) => {
                 let obj = obj.borrow();
@@ -2729,7 +2766,7 @@ fn default_value(ty: &Type) -> Value {
         Type::ReadOnlyList(_) => Value::list(Vec::new()),
         Type::ReadOnlyMap(_, _) => Value::map(Vec::new()),
         Type::ReadOnlySet(_) => Value::set(Vec::new()),
-        Type::Struct(_) | Type::Enum(_) => Value::Void,
+        Type::Struct(_) | Type::Enum(_) | Type::PayloadEnum(_) => Value::Void,
         Type::Fn(_, _) => Value::Void,
         Type::Any | Type::TypeParam => Value::Void,
         Type::LitInt(v) => Value::Int(*v),

@@ -420,7 +420,7 @@ impl Proof<'_> {
     fn pattern(&mut self, pattern: PatternPlan<'_>, state: &mut State) {
         match pattern {
             // Inline-sum payloads cannot shadow tracked locals (checked before this proof).
-            PatternPlan::Any | PatternPlan::InlineSum(..) => {}
+            PatternPlan::Any | PatternPlan::InlineSum(..) | PatternPlan::PayloadCase(..) => {}
             PatternPlan::Constant(expr) => self.expression(expr, state),
             PatternPlan::Sequence(seq) => {
                 // Length or any preceding comparison may fail, before later parts.
@@ -499,7 +499,7 @@ impl Proof<'_> {
                 self.expression(end, state);
             }
             ExprKind::Match { .. } => {
-                let plan = MatchPlan::lower(expr).expect("checked match");
+                let plan = MatchPlan::checked(expr, &self.project.resolutions).expect("checked match");
                 self.expression(plan.subject, state);
                 let mut remaining = state.clone();
                 let mut results = None;
