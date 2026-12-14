@@ -11,6 +11,7 @@ import flags;
 import framing;
 import fs;
 import heap;
+import hit2d;
 import io;
 import minstd;
 import os;
@@ -370,4 +371,14 @@ fn test_minstd_spawn_checkpoint() {
     let replay = minstd.draw_below(checkpoint as int32, 1073741824, 3);
     AssertEq(replay.index, 232763009);
     AssertEq(replay.state, 232763010);
+}
+
+@test
+fn test_hit2d_triangle_selection() {
+    let map = soa.int32_table(3, 2);
+    map.set(0, 1, 8);
+    map.set(1, 2, 8);
+    AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(3, 4)), 1);
+    AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(4, 4)), 2);
+    AssertEq(hit2d.locate(map, 0, 1, 0, 3, 3, hit2d.point(4, 5)), 0);
 }

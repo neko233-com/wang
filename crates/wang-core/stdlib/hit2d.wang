@@ -1,0 +1,104 @@
+// hit2d: exact integer predicates for point selection in a columnar map.
+import soa;
+
+pub struct Point {
+    x: int32;
+    y: int32;
+}
+
+pub fn point(x: int32, y: int32) -> Point {
+    return new Point { x: x, y: y };
+}
+
+fn magnitude(delta: int64) -> uint64 {
+    if (delta < 0) { return (-delta) as uint64; }
+    return delta as uint64;
+}
+
+fn negative_product(a: int64, b: int64) -> bool {
+    return (a < 0 && b > 0) || (a > 0 && b < 0);
+}
+
+// A coordinate difference fits int64, but a product can exceed INT64_MAX.
+// Each magnitude fits uint64. Compare signed products without subtracting.
+fn turn(ax: int32, ay: int32, bx: int32, by: int32, px: int32, py: int32) -> int32 {
+    let dx = (bx as int64) - (ax as int64);
+    let dy = (by as int64) - (ay as int64);
+    let x = (px as int64) - (ax as int64);
+    let y = (py as int64) - (ay as int64);
+    let neg = negative_product(dx, y);
+    if (neg != negative_product(dy, x)) {
+        if (neg) { return -1; }
+        return 1;
+    }
+    let left = magnitude(dx) * magnitude(y);
+    let right = magnitude(dy) * magnitude(x);
+    if (left == right) { return 0; }
+    if ((left < right) != neg) { return -1; }
+    return 1;
+}
+
+pub fn orientation(a: Point, b: Point, c: Point) -> int32 {
+    return turn(a.x, a.y, b.x, b.y, c.x, c.y);
+}
+
+fn between(value: int32, a: int32, b: int32) -> bool {
+    return (a <= value && value <= b) || (b <= value && value <= a);
+}
+
+fn in_box(p: Point, a: Point, b: Point) -> bool {
+    return between(p.x, a.x, b.x) && between(p.y, a.y, b.y);
+}
+
+pub fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let abc = orientation(a, b, c);
+    let abd = orientation(a, b, d);
+    let cda = orientation(c, d, a);
+    let cdb = orientation(c, d, b);
+    if (abc == 0 && in_box(c, a, b)) { return true; }
+    if (abd == 0 && in_box(d, a, b)) { return true; }
+    if (cda == 0 && in_box(a, c, d)) { return true; }
+    if (cdb == 0 && in_box(b, c, d)) { return true; }
+    return abc * abd < 0 && cda * cdb < 0;
+}
+
+// 0 outside, 1 inside, 2 on any closed edge. A malformed request (-1)
+// takes precedence over a valid contour exceeding the vertex budget (-2).
+pub fn locate(table: soa.Int32Table, x_col: int32, y_col: int32, first: int32, count: int32, max_vertices: int32, query: Point) -> int32 {
+    if (table.columns < 2 || table.rows < 0 || table.rows > 536870911 / table.columns) { return -1; }
+    if (table.data.Len() != table.rows * table.columns * 4) { return -1; }
+    if (x_col < 0 || y_col < 0 || x_col >= table.columns || y_col >= table.columns || x_col == y_col) { return -1; }
+    if (first < 0 || count < 3 || first > table.rows - count || max_vertices < 0) { return -1; }
+    if (count > max_vertices) { return -2; }
+
+    let px = query.x;
+    let py = query.y;
+    let start_x = table.get(x_col, first);
+    let start_y = table.get(y_col, first);
+    var ax = start_x;
+    var ay = start_y;
+    var i = first + 1;
+    let end = first + count;
+    var parity: int32 = 0;
+    while (i <= end) {
+        var bx = start_x;
+        var by = start_y;
+        if (i < end) {
+            bx = table.get(x_col, i);
+            by = table.get(y_col, i);
+        }
+        if (between(py, ay, by)) {
+            let side = turn(ax, ay, bx, by, px, py);
+            if (side == 0 && between(px, ax, bx)) { return 2; }
+            // Count only crossings to the right. Include the lower endpoint
+            // and exclude the upper; horizontal edges never toggle parity.
+            if ((ay <= py && py < by && side > 0) || (by <= py && py < ay && side < 0)) {
+                parity = 1 - parity;
+            }
+        }
+        ax = bx;
+        ay = by;
+        i += 1;
+    }
+    return parity;
+}
