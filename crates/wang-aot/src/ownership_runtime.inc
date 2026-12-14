@@ -24,6 +24,41 @@ static void own_leave(void) { pthread_mutex_unlock(&own_lock); }
 #endif
 #define OWN_FAIL(msg) wang_fail(msg, sizeof(msg) - 1)
 
+/* Only the slot array uses this allocator. The freestanding Wang heap
+ * does not recycle large buffers. Keep even the first 16/32 slots on
+ * the same heap as their successors; never infer ownership from size. */
+#if defined(_WIN64) && defined(WANG_FREESTANDING)
+extern void *GetProcessHeap(void);
+extern void *HeapAlloc(void *heap, unsigned long flags, uint64_t bytes);
+extern int HeapFree(void *heap, unsigned long flags, void *p);
+
+static slot_t *own_slots_new(uint64_t bytes) {
+    void *heap = GetProcessHeap();
+    return heap ? (slot_t *)HeapAlloc(heap, 0, bytes) : 0;
+}
+
+static int own_slots_release(slot_t *p) {
+    void *heap = GetProcessHeap();
+    return heap && HeapFree(heap, 0, p);
+}
+#else
+static slot_t *own_slots_new(uint64_t bytes) {
+    return (slot_t *)t_alloc(bytes);
+}
+
+static int own_slots_release(slot_t *p) {
+    t_free(p);
+    return 1;
+}
+#endif
+
+/* Bound both signed doubling and byte count before multiplication. */
+static int64_t own_slots_next(int64_t cap) {
+    const uint64_t max_slots = ((uint64_t)-1 >> 1) / sizeof(slot_t);
+    if ((uint64_t)cap > max_slots / 2) return 0;
+    return cap ? cap * 2 : 16;
+}
+
 slot_t wang_ownership(int64_t op, slot_t a, slot_t b) {
     if (op == 220) {
         OwnCell *cell = (OwnCell *)t_alloc(sizeof(OwnCell));
@@ -71,15 +106,19 @@ slot_t wang_ownership(int64_t op, slot_t a, slot_t b) {
     if (op == 229) {
         if (frame->ended) { OWN_FAIL("arena: frame has ended"); return 0; }
         if (frame->len == frame->cap) {
-            int64_t cap = frame->cap ? frame->cap * 2 : 16;
-            slot_t *slots = (slot_t *)t_alloc(cap * sizeof(slot_t));
+            int64_t cap = own_slots_next(frame->cap);
+            if (!cap) { OWN_FAIL("arena: allocation failed"); return 0; }
+            slot_t *slots = own_slots_new((uint64_t)cap * sizeof(slot_t));
             if (!slots) { OWN_FAIL("arena: allocation failed"); return 0; }
-            if (frame->slots) {
-                t_copy(slots, frame->slots, frame->len * sizeof(slot_t));
-                t_free(frame->slots);
-            }
+            /* References hold indices, not element addresses. */
+            slot_t *old = frame->slots;
+            if (old) t_copy(slots, old, (uint64_t)frame->len * sizeof(slot_t));
             frame->cap = cap;
             frame->slots = slots;
+            if (old && !own_slots_release(old)) {
+                OWN_FAIL("arena: slot release failed");
+                return 0;
+            }
         }
         ref = (OwnRef *)t_alloc(sizeof(OwnRef));
         if (!ref) { OWN_FAIL("arena: allocation failed"); return 0; }
@@ -97,10 +136,11 @@ slot_t wang_ownership(int64_t op, slot_t a, slot_t b) {
     if (op == 233) { --frame->refs; t_free(ref); }
     if (op == 234) --frame->owners;
     if (op == 231 || !frame->owners) {
+        slot_t *slots = frame->slots;
         frame->ended = 1;
-        if (frame->slots) t_free(frame->slots);
         frame->slots = 0;
         frame->len = frame->cap = 0;
+        if (slots && !own_slots_release(slots)) OWN_FAIL("arena: slot release failed");
     }
     if (!frame->owners && !frame->refs) t_free(frame);
     return 0;
