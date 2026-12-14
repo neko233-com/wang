@@ -3,11 +3,11 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use crate::ast::{self, AssignOp, Expr};
-use crate::checker::{CheckedProject, FnDef};
+use crate::ast::{self, Expr};
+use crate::checker::{CheckedProject, FnDef, Res};
 use crate::{Span, Type};
 
-use super::Integer;
+use super::{Integer, Store};
 
 /// A lexical region. Only the outermost region shares the parameter scope.
 /// Falling out of a child region leaves its locals before taking the next edge.
@@ -29,11 +29,7 @@ pub enum Statement {
         name: String,
         init: Expr,
     },
-    Assign {
-        target: Expr,
-        op: AssignOp,
-        value: Expr,
-    },
+    Assign(Store),
     Evaluate(Expr),
     Spawn(Expr),
     Scope(Body),
@@ -131,6 +127,7 @@ impl Body {
     pub(crate) fn lower(project: &CheckedProject, source: &ast::Block) -> Result<Self, LowerError> {
         Lowerer {
             types: &project.types,
+            resolutions: &project.resolutions,
             next: 0,
         }
         .block(source, None)
@@ -139,6 +136,7 @@ impl Body {
 
 struct Lowerer<'a> {
     types: &'a [Type],
+    resolutions: &'a [Res],
     next: usize,
 }
 
@@ -175,6 +173,21 @@ impl Lowerer<'_> {
         Ok(expr.clone())
     }
 
+    fn store(
+        &self,
+        target: &Expr,
+        op: ast::AssignOp,
+        rhs: &Expr,
+    ) -> Result<Store, LowerError> {
+        let bad_store = LowerError {
+            span: target.span,
+            message: "missing checked store destination",
+        };
+        let ty = self.types.get(target.id as usize).ok_or(bad_store)?;
+        let resolution = self.resolutions.get(target.id as usize).ok_or(bad_store)?;
+        Store::lower(target, op, rhs, ty, resolution).ok_or(bad_store)
+    }
+
     fn instruction(
         &mut self,
         source: &ast::Stmt,
@@ -191,11 +204,7 @@ impl Lowerer<'_> {
             ),
             Stmt::Assign { target, op, value, span } => (
                 *span,
-                Statement::Assign {
-                    target: target.clone(),
-                    op: *op,
-                    value: value.clone(),
-                },
+                Statement::Assign(self.store(target, *op, value)?),
             ),
             Stmt::Expr(expr) => (expr.span, Statement::Evaluate(expr.clone())),
             Stmt::Spawn { call, span } => (*span, Statement::Spawn(call.clone())),

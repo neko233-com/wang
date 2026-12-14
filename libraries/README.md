@@ -91,7 +91,7 @@ Catalog entries do not imply local availability or current verification. Histori
 
 ### Verification
 
-2026-12-13: four worktrees present. Strict VM and native tests on Windows x64
+Historical snapshot, 2026-12-13: four worktrees present. The C++ exporter used in this snapshot is retired; current smoke uses Cranelift. Strict VM and native tests on Windows x64
 and Linux x86_64: Redis 6, MySQL 8 offline tests, cache 9, Guava 6. Each Windows
 wang2cpp smoke matched its VM output. Redis 7.4.12 and MySQL 8.4.13 were also exercised on Linux
 in all three modes. The other 23 entries are missing here, including Kafka;

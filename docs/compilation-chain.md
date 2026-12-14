@@ -18,7 +18,7 @@ pwsh -NoProfile -File .\scripts\chain_gate.ps1
 
 实跑结果：**11 PASS / 0 FAIL / 0 SKIP，exit 0**（连续跑三次一致）。
 
-## 逐步命令、真实输出、结论
+## 旧版逐步命令、真实输出、结论（不要按此表运行）
 
 | # | 命令 | 真实输出摘要（实测） | 状态 |
 |---|---|---|---|
@@ -36,7 +36,7 @@ pwsh -NoProfile -File .\scripts\chain_gate.ps1
 
 步骤 3/4/5/6/7a/8 六条路径输出同一 SHA256 `151e155c…454ac3`——解释器、Cranelift AOT、wang2cpp C++、wasm Node smoke、`.wanglib` 消费、二次 run 的 stdout 完全字节一致。
 
-## 可用 / 不可用矩阵
+## 旧版可用 / 不可用矩阵（不表示当前支持）
 
 | 能力 | 状态 | 证据 |
 |---|---|---|
@@ -63,6 +63,6 @@ pwsh -NoProfile -File .\scripts\chain_gate.ps1
 - **任意非 hello 入口**：`-Entry` 参数可用，但未用其它入口实跑；非终止型入口在步骤 7a 一次性消费会超时，脚本按“前缀一致”放行并标注。
 - **失败分支（SKIP / FAIL 输出路径）**：逻辑已写但未通过人为移除工具链实测；本轮所有步骤均 PASS。
 
-## 产物位置
+## 旧版产物位置
 
 `%TEMP%\opencode\chain-gate\`：`step03.run.stdout`/`.stderr`、`profile-fixture\`、`bin\hello.exe`、`cpp\hello.cpp` + `hello.exe`、`wasm\`（`index.html`/`wang_wasm.wasm`/`bundle.json`/`wang.pack.json`）、`entry.wanglib`、`hot\`（v1/v2/live `.wanglib` 与 watch 日志）。每次运行先清空，可被安全删除。

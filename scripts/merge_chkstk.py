@@ -6,8 +6,9 @@ object itself.
 
 Only `.text*` sections and their EXTERNAL main symbols from the add object are
 carried over; debug/data sections and compiler-generated absolute/section
-symbols are dropped. Base object records (sections, raw data, relocation
-tables, aux symbol records) are preserved verbatim.
+symbols are dropped. Runtime section numbers, raw bytes, relocations and aux
+records are preserved. The embedded runtime does not use CodeView or MSVC
+section checksums: clear those payloads, which can contain host checkout paths.
 """
 import struct, sys
 
@@ -51,16 +52,44 @@ def parse(path):
         else:
             nm = name_raw.split(b'\0')[0].decode('latin1')
         value, section, typ, cls, aux = struct.unpack_from('<IhHBB', raw, 8)
-        syms.append(dict(raw=raw, section=section, cls=cls, aux=aux,
+        syms.append(dict(raw=raw, section=section, cls=cls, aux=aux, index=i,
                          name=nm, value=value, typ=typ))
         i += 1 + aux
     return dict(machine=machine, sections=sections, syms=syms,
                 raw_sym=raw_sym, str_payload=str_payload, chars=chars)
 
+def without_compiler_metadata(base):
+    sections = [dict(s) for s in base['sections']]
+    removed = {
+        i for i, section in enumerate(sections, start=1)
+        if section['name'].startswith('.debug') or section['name'] == '.chks64'
+    }
+    symbols = bytearray(base['raw_sym'])
+    discarded_indices = set()
+    for symbol in base['syms']:
+        if symbol['section'] not in removed:
+            continue
+        discarded_indices.add(symbol['index'])
+        section_name = sections[symbol['section'] - 1]['name']
+        if (symbol['cls'] == 3 and symbol['aux'] == 1
+                and symbol['value'] == 0 and symbol['name'] == section_name):
+            # Clear Section Definition length, relocation/line counts and CRC.
+            # Leave COMDAT selection and associated section numbers untouched.
+            aux_offset = (symbol['index'] + 1) * SYM_REC
+            symbols[aux_offset:aux_offset + 12] = b'\0' * 12
+    for index, section in enumerate(sections, start=1):
+        if index in removed:
+            section.update(raw=b'', relocs=[], vsize=0)
+        elif any(symbol in discarded_indices for _, symbol, _ in section['relocs']):
+            raise ValueError("runtime section unexpectedly references compiler metadata")
+    return sections, bytes(symbols)
+
+
 def build(base, add, out_path):
     add_secs = [s for s in add['sections'] if s['name'].startswith('.text')]
-    base_nsec = len(base['sections'])
-    out_sections = list(base['sections']) + [dict(s) for s in add_secs]
+    base_sections, base_symbols = without_compiler_metadata(base)
+    base_nsec = len(base_sections)
+    out_sections = base_sections + [dict(s) for s in add_secs]
 
     add_sec_map = {}
     for ai, s in enumerate(add['sections']):
@@ -80,8 +109,8 @@ def build(base, add, out_path):
         print(f"  add symbol {sym['name']} -> sect {new_sec}")
 
     nsec = len(out_sections)
-    base_nsym = len(base['raw_sym']) // SYM_REC
-    sym_bytes = base['raw_sym'] + extra
+    base_nsym = len(base_symbols) // SYM_REC
+    sym_bytes = base_symbols + extra
     nsym = base_nsym + len(extra) // SYM_REC
 
     sec_tab_off = 20

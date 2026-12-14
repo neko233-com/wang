@@ -1255,6 +1255,20 @@ impl Checker {
                     "a struct global needs an initializer (structs have no default value)",
                 );
             }
+            Type::MemView
+            | Type::Channel(_)
+            | Type::Task
+            | Type::Cancellation
+            | Type::Rc(_)
+            | Type::Arc(_)
+            | Type::Weak(_)
+            | Type::Arena
+            | Type::ArenaRef(_) => self.error_code(
+                module,
+                span,
+                "E_GLOBAL_INIT_REQUIRED",
+                format!("a `{ty}` global needs an initializer (no valid default value)"),
+            ),
             _ => {}
         }
     }
@@ -1815,6 +1829,17 @@ impl Checker {
                 }
                 let result = self.check_expr(call, None);
                 if let ExprKind::Call { callee, args } = &call.kind {
+                    if !result.is_error() {
+                        let target_error = self.resolutions
+                            .get(call.id as usize)
+                            .and_then(|res| crate::ir::Call::lower(call, res))
+                            .map_or(Some(crate::ir::SpawnTargetError::NotFreeFunction), |plan| {
+                                plan.detached_target().err()
+                            });
+                        if let Some(error) = target_error {
+                            self.error(self.current_module, *span, error.message());
+                        }
+                    }
                     let record_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
                         if self.types.get(base.id as usize).is_some_and(|t| self.is_record(t)));
                     if record_receiver || self.is_record(&result) || self.has_record_arg(args) {

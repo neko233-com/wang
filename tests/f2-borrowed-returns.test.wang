@@ -1,0 +1,59 @@
+class F2BorrowCell {
+    n: int;
+
+    fn read() -> int {
+        return self.n;
+    }
+}
+
+struct F2CopiedPoint {
+    x: int32;
+}
+
+fn copy_point(input: F2CopiedPoint) -> F2CopiedPoint {
+    return input;
+}
+
+fn snapshot_cell(input: F2BorrowCell) -> F2BorrowCell {
+    let alias = input;
+    return new F2BorrowCell { n: alias.read() };
+}
+
+fn copy_prefix(input: bytes) -> bytes {
+    let same_view = input.View().Sub(0, 1);
+    AssertEq(same_view.Get(0), 97);
+    return input.Slice(0, 1);
+}
+
+fn replace_alias(input: F2BorrowCell, choose: bool) -> F2BorrowCell {
+    var result = input;
+    if (choose) {
+        result = new F2BorrowCell { n: 2 };
+    } else {
+        result = new F2BorrowCell { n: 3 };
+    }
+    return result;
+}
+
+@test
+fn ownership_copied_scalars_and_records_can_return() {
+    let point = new F2CopiedPoint { x: 7 };
+    let copy = copy_point(point);
+    AssertEq(copy.x, 7);
+    let original = new F2BorrowCell { n: 11 };
+    AssertEq(snapshot_cell(original).n, 11);
+    AssertEq(original.n, 11);
+}
+
+@test
+fn ownership_independent_bytes_and_reassigned_aliases_can_return() {
+    let original = b"abc";
+    let prefix = copy_prefix(original);
+    AssertEq(prefix.Len(), 1);
+    prefix.Set(0, 100);
+    AssertEq(original.Get(0), 97);
+
+    let source = new F2BorrowCell { n: 1 };
+    AssertEq(replace_alias(source, true).n, 2);
+    AssertEq(replace_alias(source, false).n, 3);
+}

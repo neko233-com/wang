@@ -1,0 +1,87 @@
+fn wait_for_release(ch: Channel<int>) {
+    let result = ch.Receive();
+    AssertEq(result, 1);
+}
+
+fn complete() {}
+
+@test
+fn success_is_unchanged_after_late_cancellation() {
+    let token = Cancel.Token();
+    let task = Task.LaunchWith(token, complete);
+    Assert(task.Join());
+    Assert(task.IsDone());
+    Assert(task.IsCompleted());
+    Assert(!task.IsCancelled());
+    Assert(!task.Cancel());
+    token.Cancel();
+    Assert(task.Join());
+    Assert(task.IsCompleted());
+    Assert(!task.IsCancelled());
+}
+
+@test
+fn cancelling_one_task_does_not_cancel_its_token_or_peer() {
+    let token = Cancel.Token();
+    let left: Channel<int> = Channel.Create(1);
+    let right: Channel<int> = Channel.Create(1);
+    let first = Task.LaunchWith(token, wait_for_release, left);
+    let second = Task.LaunchWith(token, wait_for_release, right);
+    let first_request = first.Cancel();
+    let repeated_request = first.Cancel();
+    let token_cancelled = token.IsCancelled();
+    left.Send(1);
+    right.Send(1);
+    let first_join = first.Join();
+    let second_join = second.Join();
+    Assert(first_request);
+    Assert(!repeated_request);
+    Assert(!token_cancelled);
+    Assert(!first_join);
+    Assert(first.IsDone());
+    Assert(!first.IsCompleted());
+    Assert(first.IsCancelled());
+    Assert(second_join);
+    Assert(second.IsCompleted());
+    Assert(!second.IsCancelled());
+}
+
+@test
+fn cancelling_a_token_reaches_all_bound_running_tasks() {
+    let token = Cancel.Token();
+    let left: Channel<int> = Channel.Create(1);
+    let right: Channel<int> = Channel.Create(1);
+    let first = Task.LaunchWith(token, wait_for_release, left);
+    let second = Task.LaunchWith(token, wait_for_release, right);
+    token.Cancel();
+    left.Send(1);
+    right.Send(1);
+    let first_join = first.Join();
+    let second_join = second.Join();
+    Assert(!first_join);
+    Assert(!second_join);
+    Assert(!first.IsCompleted());
+    Assert(!second.IsCompleted());
+    Assert(first.IsCancelled());
+    Assert(second.IsCancelled());
+}
+
+fn join_and_report(task: Task, output: Channel<bool>) {
+    let joined = task.Join();
+    output.Send(joined);
+}
+
+@test
+fn concurrent_joiners_observe_the_same_terminal_result() {
+    let latch: Channel<int> = Channel.Create(1);
+    let output: Channel<bool> = Channel.Create(2);
+    let shared = Task.Launch(wait_for_release, latch);
+    let first = Task.Launch(join_and_report, shared, output);
+    let second = Task.Launch(join_and_report, shared, output);
+    latch.Send(1);
+    let left = output.Receive();
+    let right = output.Receive();
+    let first_join = first.Join();
+    let second_join = second.Join();
+    Assert(left && right && first_join && second_join);
+}

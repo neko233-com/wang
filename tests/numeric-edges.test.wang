@@ -1,0 +1,47 @@
+fn numeric_input(value: float64) -> float64 {
+    return value;
+}
+
+@test
+fn numeric_ieee_equalities_and_ordered_boundaries() {
+    let zero = numeric_input(0.0);
+    let unordered = zero / zero;
+    Assert(!(unordered == unordered));
+    Assert(unordered != unordered);
+    Assert(!(unordered == zero));
+    Assert(zero != unordered);
+    AssertEq(zero, -zero);
+    Assert(zero <= -zero);
+    Assert(!(zero < -zero));
+    let high = numeric_input(1.0) / zero;
+    let low = numeric_input(-1.0) / zero;
+    Assert(high > numeric_input(100.0));
+    Assert(low < numeric_input(-100.0));
+    Assert(high >= high);
+    Assert(low <= low);
+    Assert(!(low >= high));
+    let high32: float32 = 1.0 / 0.0;
+    let one32: float32 = 1.0;
+    Assert(high32 > one32);
+}
+
+fn numeric_signed_div(a: int64, b: int64) -> int64 {
+    return a / b;
+}
+
+@test
+fn numeric_division_and_remainder_share_boundary_rules() {
+    let low: int64 = -9223372036854775807 - 1;
+    AssertEq(numeric_signed_div(low, -1), low);
+    AssertEq(low % -1, 0);
+    AssertEq(numeric_signed_div(-7, 3), -2);
+    let top = (-1) as uint64;
+    AssertEq(top / 10, 1844674407370955161);
+    AssertEq(top % 10, 5);
+}
+
+fn main() {
+    numeric_ieee_equalities_and_ordered_boundaries();
+    numeric_division_and_remainder_share_boundary_rules();
+    Io.Println("numeric edges: 2 scenarios");
+}

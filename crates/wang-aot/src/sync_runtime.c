@@ -32,7 +32,8 @@ typedef struct {
     void *h1;          /* primary HANDLE */
     void *h2;          /* secondary HANDLE */
     t_long l1;         /* readers / latch */
-    t_long l2;         /* writers / wait-group count */
+    t_long l2;         /* active writer / wait-group count */
+    t_long rw_waiting; /* writers queued for admission, under the RW gate */
     t_i64 v;           /* atomic i64 value */
 } TSync;
 
@@ -73,6 +74,7 @@ static int64_t sync_alloc(int kind) {
             g_sync[i].h2 = 0;
             g_sync[i].l1 = 0;
             g_sync[i].l2 = 0;
+            g_sync[i].rw_waiting = 0;
             g_sync[i].v = 0;
             gate_unlock();
             return i + 1;
@@ -148,16 +150,16 @@ int syncrt_rlock(int64_t id, int64_t timeout_ms) {
     TSync *s = sync_get(id);
     if (s == 0) { return -1; }
     unsigned long long t0 = GetTickCount64();
-    unsigned long long limit = timeout_ms < 0 ? 0xFFFFFFFFull : (unsigned long long)timeout_ms;
+    unsigned long long limit = timeout_ms <= 0 ? 0 : (unsigned long long)timeout_ms;
     for (;;) {
         rw_gate_lock(s);
-        if (s->l2 == 0 && s->l1 >= 0) {
+        if (s->l2 == 0 && s->rw_waiting == 0) {
             s->l1 += 1;
             rw_gate_unlock(s);
             return 1;
         }
         rw_gate_unlock(s);
-        if (timeout_ms >= 0 && (unsigned long long)(GetTickCount64() - t0) >= limit) {
+        if (GetTickCount64() - t0 >= limit) {
             return 0;
         }
         Sleep(0);
@@ -168,19 +170,24 @@ int syncrt_wlock(int64_t id, int64_t timeout_ms) {
     TSync *s = sync_get(id);
     if (s == 0) { return -1; }
     unsigned long long t0 = GetTickCount64();
-    unsigned long long limit = timeout_ms < 0 ? 0xFFFFFFFFull : (unsigned long long)timeout_ms;
+    unsigned long long limit = timeout_ms <= 0 ? 0 : (unsigned long long)timeout_ms;
+    rw_gate_lock(s);
+    s->rw_waiting++;
     for (;;) {
-        rw_gate_lock(s);
         if (s->l1 == 0 && s->l2 == 0) {
+            s->rw_waiting--;
             s->l2 = 1;
             rw_gate_unlock(s);
             return 1;
         }
-        rw_gate_unlock(s);
-        if (timeout_ms >= 0 && (unsigned long long)(GetTickCount64() - t0) >= limit) {
+        if (GetTickCount64() - t0 >= limit) {
+            s->rw_waiting--;
+            rw_gate_unlock(s);
             return 0;
         }
+        rw_gate_unlock(s);
         Sleep(0);
+        rw_gate_lock(s);
     }
 }
 

@@ -1,0 +1,42 @@
+enum F2Mode { Done = 2, Pending = 7 }
+
+class F2InitPacket {
+    first: int;
+    second: int;
+}
+
+var count: int;
+var valid: bool;
+var name: string;
+var numbers: List<int>;
+var source: bytes = b"abc";
+var view: memview = source.View();
+var mode: F2Mode = F2Mode.Pending;
+
+fn packet(choice: bool) -> F2InitPacket {
+    return match (choice) {
+        true => new F2InitPacket { first: 1, second: 2 },
+        false => new F2InitPacket { second: 4, first: 3 },
+    };
+}
+
+@test
+fn globals_retain_valid_defaults_and_accept_explicit_views() {
+    AssertEq(count, 0);
+    AssertEq(valid, false);
+    AssertEq(name, "");
+    AssertEq(numbers.Len(), 0);
+    AssertEq(view.Len(), 3);
+    AssertEq(view.Get(1), 98);
+    AssertEq(mode, F2Mode.Pending);
+}
+
+@test
+fn all_complete_constructor_paths_can_be_read() {
+    let selected = packet(true);
+    var other = packet(false);
+    AssertEq(selected.first, 1);
+    AssertEq(selected.second, 2);
+    AssertEq(other.first, 3);
+    AssertEq(other.second, 4);
+}

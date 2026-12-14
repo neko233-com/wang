@@ -1,7 +1,7 @@
 # Wang 所有权模型（owned 模式，无 GC）
 
 > 状态：`[partial]`。静态检查 v0 已落地：`wang check <path> --ownership` 报 `E_MOVE_USE`（use-after-move），测试见 `crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-> 运行时 arena、`take`/`clone` 语法、借用逃逸检查仍为 `[planned]`，见 `openspec/specs/gc-free-mode/spec.md`。
+> 已实现可追踪的参数借用返回与显式存储检查。完整的借用逃逸、`take`/`clone` 语法及 owned 模式的 arena 仍未完成，见 `openspec/specs/gc-free-mode/spec.md`。
 > 目标：给游戏引擎与超高性能系统用，**没有 GC 停顿**，但比 Rust 心智负担低。
 
 ---
@@ -83,14 +83,16 @@ Rust 里需要写 `fn tick<'a>(c: &'a Ctx)`，Wang 里什么都不用写。
 | 码 | 含义 | 状态 |
 | --- | --- | --- |
 | `E_MOVE_USE` | 使用已移动的值 | 已实现（v0，`--ownership`） |
-| `E_BORROW_ESCAPE` | 借用逃逸（存字段/容器/返回值/跨 yield） | 预留，未触发 |
+| `E_BORROW_ESCAPE` | 返回或显式存储保留可追踪的输入借用 | 部分实现（`--ownership`） |
 | `E_ALLOC_IN_NOGC` | `#nogc` 函数里出现无法证明走 arena 的隐式分配 | 规划 |
 | `E_ARENA_ESCAPE` | arena 内对象逃逸出作用域 | 规划 |
 
 `--ownership` 检查局部拥有值移动后的确定存活性。直接返回也是读取。分支只合并仍可到达下一语句的路径，无 `else` 时保留未走分支的状态。赋值可恢复已移动绑定，但必须覆盖所有到达读取点的路径。内层同名变量与外层绑定独立。循环保留零次迭代路径；`continue` 回到循环头，`break` 仅到循环出口，`return` 不再回到函数内。
 
-边界：这不是无初始值变量支持，也不改变 VM 或原生后端的内存管理。此检查不证明借用逃逸、字段/容器的引用别名、类型擦除、跨线程传递或 arena 有效期，也不推断条件常量。用例见 [Rust 拒绝和诊断位置回归](../crates/wang-core/tests/f2_move_liveness.rs)、[VM/native 正例](../tests/f2-ownership-move-liveness.test.wang)。
+边界：这不是无初始值变量支持，也不改变 VM 或原生后端的内存管理。此移动检查不证明字段/容器的引用别名、类型擦除、跨线程传递或 arena 有效期，也不推断条件常量。用例见 [Rust 拒绝和诊断位置回归](../crates/wang-core/tests/f2_move_liveness.rs)、[VM/native 正例](../tests/f2-ownership-move-liveness.test.wang)。
 
+`E_BORROW_ESCAPE` 检查返回值是否保留可追踪的参数或 class 接收者 `self` 引用。来源随局部变量、分支/循环、透明字段/下标/转换、`match` 结果、直接构造及部分已解析的内置投影传播。已知来源即使赋给 `any` 局部也会保留；返回字段中的标量、独立新对象或 `Bytes.Slice` 拷贝可以通过，直接返回输入的 `View().Sub(...)` 不可。另检查显式的全局/字段/下标赋值和指定的内置容器保留参数。它不覆盖构造时存储、任意调用副作用、已擦除的未知输入、异步/跨线程和 arena。见 [诊断回归](../crates/wang-core/tests/f2_borrowed_returns.rs) 与 [双后端正例](../tests/f2-borrowed-returns.test.wang)。
+写入检查见 [拒绝位置回归](../crates/wang-core/tests/f2_borrow_retention.rs) 与 [双后端复制正例](../tests/f2-borrow-retention.test.wang)。容器方法使用已解析的类型与操作身份，用户类同名方法没有自动的保留语义。
 ---
 
 ## 5. 引擎怎么用
@@ -111,7 +113,7 @@ Rust 里需要写 `fn tick<'a>(c: &'a Ctx)`，Wang 里什么都不用写。
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | v0 | `wang check --ownership`：`let b = a` 移动 + use-after-move 检测 + 测试 | `[implemented]` 2026-12-09 |
-| v1 | `take` / `var` 参数修饰、`clone` 显式深拷贝、借用逃逸检查 | `[planned]` |
+| v1 | `take` / `var` 参数修饰、`clone` 显式深拷贝、借用逃逸检查 | `[partial]` 可追踪返回值与显式写入；完整契约待做 |
 | v2 | 解释器 arena 分配器、`arena { }` 语句、`E_ALLOC_IN_NOGC` | `[planned]` |
 | v3 | AOT 侧 arena + 零分配验证（`wang bench --alloc`） | `[planned]` |
 | v4 | `#nogc` 模块默认开启，BlackEngine 热路径迁移 | `[planned]` |

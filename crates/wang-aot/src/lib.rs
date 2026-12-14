@@ -26,10 +26,13 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
-use wang_core::ast::{AssignOp, BinOp, Expr, ExprKind, StrSeg, UnOp};
+use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
-use wang_core::ir::{compound, executable_body, Body, Inputs, Integer, Jump, LoopId, Statement};
+use wang_core::ir::{
+    executable_body, Body, Call, CallTarget, Division, DivisionResult, FloatRelation, Inputs,
+    Integer, Jump, LoopId, MatchPlan, NumericTrap, Place, Statement, Store, StoreValue,
+};
 use wang_core::types::Type;
 
 mod linker;
@@ -1658,6 +1661,9 @@ impl<'a> AotCompiler<'a> {
         }
         let mut values = Vec::new();
         let params = self.program.functions.get(key).ok_or("unknown task function")?.params.clone();
+        if params.len() != args.len() {
+            return Err("AOT task parameter mismatch".into());
+        }
         for (arg, (_, ty)) in args.iter().zip(&params) {
             if ty.contains_int32x4() || self.expr_type(arg.id)?.contains_int32x4() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
@@ -1668,10 +1674,17 @@ impl<'a> AotCompiler<'a> {
             } else if drop_op(ty).is_some() {
                 return Err("AOT does not support non-Arc handles in a worker".into());
             } else {
-                values.push(value);
+                // The context allocator takes i64 slots; the trampoline
+                // reconstructs the checked ABI type before calling the worker.
+                let slot = match builder.func.dfg.value_type(value) {
+                    types::I64 => value,
+                    types::I8 => self.bool_widen(builder, value),
+                    types::F64 => builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
+                    _ => return Err(format!("AOT task slot does not support {ty}")),
+                };
+                values.push(slot);
             }
         }
-        if values.len() != args.len() { return Err("AOT task parameter mismatch".into()); }
         let zero = builder.ins().iconst(types::I64, 0);
         let mut ctx_args = vec![builder.ins().iconst(types::I64, values.len() as i64)];
         for i in 0..4 {
@@ -1725,24 +1738,118 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
-    // Capture the old value before the RHS, but resolve the destination
-    // again afterwards, exactly like Vm::eval followed by Vm::assign.
     fn assignment_value(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        target: &Expr,
-        op: AssignOp,
-        value: &Expr,
+        store: &Store,
     ) -> Result<Value, String> {
-        let Some(bin) = compound(op) else {
-            return self.expr(builder, state, value);
-        };
-        let lhs = self.expr(builder, state, target)?;
-        let rhs = self.expr(builder, state, value)?;
-        let ty = self.expr_type(target.id)?;
-        let result = self.binary(builder, lhs, &ty, bin, rhs, &self.expr_type(value.id)?, false)?;
-        Ok(Self::normalize_number(builder, result, &ty))
+        match store.value_plan() {
+            StoreValue::Set(rhs) => self.expr(builder, state, rhs),
+            StoreValue::Compound { read, operator, rhs } => {
+                let left = self.expr(builder, state, read)?;
+                let right = self.expr(builder, state, rhs)?;
+                let result = self.binary(
+                    builder, left, &store.ty, operator, right, &self.expr_type(rhs.id)?, false,
+                )?;
+                if state.temps.remove(&right) {
+                    self.free_rt(builder, right);
+                }
+                Ok(Self::normalize_number(builder, result, &store.ty))
+            }
+        }
+    }
+
+    fn compile_store(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        store: &Store,
+    ) -> Result<(), String> {
+        if drop_op(&self.expr_type(store.rhs.id)?).is_some() {
+            return Err("AOT does not support ownership reassignment".into());
+        }
+        match store.destination() {
+            Place::Local(name) => {
+                let var = state
+                    .lookup(name)
+                    .ok_or_else(|| format!("AOT cannot assign unknown local `{name}`"))?;
+                let target_ct = self.register_type(&store.ty)?.ok_or("AOT void local")?;
+                // Optimise a checked string append to the very same local,
+                // not general numeric expression instructions or field writes.
+                let append = if store.ty == Type::Str {
+                    match store.value_plan() {
+                        StoreValue::Set(rhs) => match &rhs.kind {
+                            ExprKind::Binary { op: BinOp::Add, left, right }
+                                if matches!(&left.kind, ExprKind::Ident(n) if n == name) =>
+                            {
+                                Some(right.as_ref())
+                            }
+                            _ => None,
+                        },
+                        StoreValue::Compound { operator: BinOp::Add, rhs, .. } => Some(rhs),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let (value, fresh) = if let Some(operand) = append {
+                    let lhs = builder.use_var(var);
+                    let rhs = self.expr(builder, state, operand)?;
+                    // Evaluating the RHS may publish an alias to the old buffer.
+                    let flag = state.unique_strings.get(&var.as_u32()).copied();
+                    let value = self.append_string(builder, lhs, rhs, flag)?;
+                    if state.temps.remove(&rhs) {
+                        self.free_rt(builder, rhs);
+                    }
+                    (value, true)
+                } else {
+                    let value = self.assignment_value(builder, state, store)?;
+                    (value, state.temps.contains(&value))
+                };
+                let value = Self::normalize_number(builder, value, &store.ty);
+                let value = self.coerce(builder, value, target_ct);
+                builder.def_var(var, value);
+                state.mark_unique(builder, var, fresh);
+            }
+            Place::Global { module, name } => {
+                let value = self.assignment_value(builder, state, store)?;
+                let address = self.global_address(builder, &format!("m{module}::{name}"))?;
+                let target_ct = self.register_type(&store.ty)?.ok_or("AOT void global")?;
+                let value = Self::normalize_number(builder, value, &store.ty);
+                let value = self.coerce(builder, value, target_ct);
+                builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+            }
+            Place::Field { base, name } => {
+                let value = self.assignment_value(builder, state, store)?;
+                let object = self.expr(builder, state, base)?;
+                let Type::Struct(key) = self.expr_type(base.id)? else {
+                    return Err("AOT field write requires a class".into());
+                };
+                if self.is_value_key(&key) {
+                    return Err(format!("AOT cannot assign to immutable value field `{key}.{name}`"));
+                }
+                let field = self.struct_field_index(&key, name)?;
+                let offset = builder.ins().iconst(types::I64, field as i64);
+                let slot = self.slot_from_value(builder, value, &store.ty);
+                self.call_runtime(builder, self.runtime.obj_set, &[object, offset, slot]);
+            }
+            Place::Index { base, index } => {
+                let value = self.assignment_value(builder, state, store)?;
+                let base_value = self.expr(builder, state, base)?;
+                let index_value = self.expr(builder, state, index)?;
+                let base_ty = self.expr_type(base.id)?;
+                if matches!(base_ty, Type::Bytes | Type::MemView) {
+                    self.bytes_call(builder, 3, &[base_value, index_value, value])?;
+                } else if matches!(base_ty, Type::Array(_) | Type::List(_)) {
+                    let slot = self.slot_from_value(builder, value, &store.ty);
+                    self.call_runtime(builder, self.runtime.list_set, &[base_value, index_value, slot]);
+                } else {
+                    return Err(format!("AOT index write on non-list/array `{base_ty}`"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn compile_stmt(
@@ -1771,107 +1878,7 @@ impl<'a> AotCompiler<'a> {
                     state.mark_unique(builder, var, state.temps.contains(&value));
                 }
             }
-            Statement::Assign { target, op, value } => {
-                if drop_op(&self.expr_type(value.id)?).is_some() {
-                    return Err("AOT does not support ownership reassignment".into());
-                }
-                match &target.kind {
-                    ExprKind::Ident(name) => {
-                        let var = state.lookup(name);
-                        let target_ct = self.register_type(&self.expr_type(target.id)?)?.unwrap_or(ClTy::I64);
-                        let address = if var.is_none() {
-                            let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) else {
-                                return Err(format!("AOT cannot assign unknown variable `{}`", name));
-                            };
-                            Some(self.global_address(builder, &format!("m{module}::{name}"))?)
-                        } else { None };
-                        // Both append forms may reuse a buffer, but being a local
-                        // alone does not imply ownership (e.g. var key = base.label).
-                        let self_add = matches!(&value.kind,
-                            ExprKind::Binary { op: BinOp::Add, left, .. }
-                            if matches!(left.kind, ExprKind::Ident(ref n) if n == name));
-                        let result = if *op == AssignOp::Set && !self_add {
-                            self.expr(builder, state, value)?
-                        } else {
-                            let lhs = match var {
-                                Some(local) => builder.use_var(local),
-                                None => builder.ins().load(target_ct.ir(), MemFlagsData::trusted(), address.unwrap(), 0),
-                            };
-                            let (bin, rhs) = if *op == AssignOp::Set {
-                                let ExprKind::Binary { right, .. } = &value.kind else {
-                                    return Err("internal: self-add RHS mismatch".to_string());
-                                };
-                                (BinOp::Add, self.expr(builder, state, right)?)
-                            } else {
-                                let bin = compound(*op).expect("compound assignment");
-                                (bin, self.expr(builder, state, value)?)
-                            };
-                            let ty = self.expr_type(target.id)?;
-                            let result = if matches!(ty, Type::Str) && bin == BinOp::Add {
-                                // Read the flag *after* the RHS, which can itself
-                                // publish an alias (e.g. s += remember(s)).
-                                let flag = var.and_then(|v| state.unique_strings.get(&v.as_u32()).copied());
-                                self.append_string(builder, lhs, rhs, flag)?
-                            } else {
-                                self.binary(builder, lhs, &ty, bin, rhs, &self.expr_type(value.id)?, false)?
-                            };
-                            if state.temps.remove(&rhs) {
-                                self.free_rt(builder, rhs);
-                            }
-                            result
-                        };
-                        let result = Self::normalize_number(builder, result, &self.expr_type(target.id)?);
-                        let stored = self.coerce(builder, result, target_ct);
-                        if let Some(local) = var {
-                            builder.def_var(local, stored);
-                            let fresh = self_add || *op == AssignOp::Add || state.temps.contains(&result);
-                            state.mark_unique(builder, local, fresh);
-                        } else {
-                            builder.ins().store(MemFlagsData::trusted(), stored, address.unwrap(), 0);
-                        }
-                    }
-                    ExprKind::Field { base, name } => {
-                        let result = self.assignment_value(builder, state, target, *op, value)?;
-                        if let Some(Res::Global { module, name }) = self.program.resolutions.get(target.id as usize) {
-                            let address = self.global_address(builder, &format!("m{module}::{name}"))?;
-                            let ct = cl_type(&self.expr_type(target.id)?)?.ok_or("void global")?;
-                            let stored = self.coerce(builder, result, ct);
-                            builder.ins().store(MemFlagsData::trusted(), stored, address, 0);
-                            return Ok(());
-                        }
-                        let obj = self.expr(builder, state, base)?;
-                        let base_ty = self.expr_type(base.id)?;
-                        let Type::Struct(key) = base_ty else {
-                            return Err(format!("AOT field write on non-struct `{}`", base_ty));
-                        };
-                        if self.is_value_key(&key) {
-                            return Err(format!("AOT cannot assign to immutable value field `{key}.{name}`"));
-                        }
-                        let def_idx = self.struct_field_index(&key, name)?;
-                        let field_ty = self.struct_field_type(&key, name);
-                        let idx_v = builder.ins().iconst(types::I64, def_idx as i64);
-                        let slot = self.slot_from_value(builder, result, &field_ty);
-                        self.call_runtime(builder, self.runtime.obj_set, &[obj, idx_v, slot]);
-                    }
-                    ExprKind::Index { base, index } => {
-                        let result = self.assignment_value(builder, state, target, *op, value)?;
-                        let h = self.expr(builder, state, base)?;
-                        let i = self.expr(builder, state, index)?;
-                        let base_ty = self.expr_type(base.id)?;
-                        if matches!(base_ty, Type::Bytes | Type::MemView) {
-                            self.bytes_call(builder, 3, &[h, i, result])?;
-                            return Ok(());
-                        }
-                        let inner = match &base_ty {
-                            Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => t.as_ref(),
-                            other => return Err(format!("AOT index write on non-list/array `{}`", other)),
-                        };
-                        let slot = self.slot_from_value(builder, result, inner);
-                        self.call_runtime(builder, self.runtime.list_set, &[h, i, slot]);
-                    }
-                    _ => return Err("AOT only supports assignment to locals, fields and indexes".to_string()),
-                }
-            }
+            Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
                 let value = self.expr(builder, state, expr)?;
                 if let Some(op) = drop_op(&self.expr_type(expr.id)?) {
@@ -2008,14 +2015,11 @@ impl<'a> AotCompiler<'a> {
                     builder.ins().return_(&[]);
                 }
             }
-            Statement::Spawn(call) => {
-                let ExprKind::Call { callee: _, args } = &call.kind else {
-                    return Err("`wang func` expects a call".to_string());
-                };
-                let key = self
-                    .fn_key_of(call)
-                    .ok_or_else(|| "AOT `wang func` requires a named function".to_string())?;
-                self.emit_task_spawn(builder, state, &key, args, None, false)?;
+            Statement::Spawn(source) => {
+                let plan = self.call_plan(source)?;
+                let (module, name) = plan.detached_target().map_err(|e| e.message().to_string())?;
+                let key = format!("m{module}::{name}");
+                self.emit_task_spawn(builder, state, &key, plan.arguments(), None, false)?;
             }
             Statement::Scope(block) => {
                 state.push_scope();
@@ -2163,8 +2167,11 @@ impl<'a> AotCompiler<'a> {
                 };
                 Ok(Self::wrap_integer(builder, value, op.integer))
             }
-            ExprKind::Call { callee, args } => self.call(builder, state, expr, callee, args),
-            ExprKind::Match { subject, arms } => self.match_value(builder, state, subject, arms, &ty),
+            ExprKind::Call { .. } => self.call(builder, state, expr),
+            ExprKind::Match { .. } => {
+                let plan = MatchPlan::lower(expr).expect("checked match expression");
+                self.match_value(builder, state, plan, &ty)
+            }
             ExprKind::Range { .. } => Err("AOT ranges are only supported in `for`".to_string()),
             ExprKind::Field { base, name } => {
                 if let Some(Res::EnumVariant { module, value }) = self.program.resolutions.get(expr.id as usize) {
@@ -2467,27 +2474,59 @@ impl<'a> AotCompiler<'a> {
         Ok(h)
     }
 
+    fn call_plan<'b>(&self, source: &'b Expr) -> Result<Call<'b>, String>
+    where
+        'a: 'b,
+    {
+        self.program
+            .resolutions
+            .get(source.id as usize)
+            .and_then(|resolution| Call::lower(source, resolution))
+            .ok_or_else(|| "AOT cannot resolve this call target".to_string())
+    }
+
+    fn emit_call_operand(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &mut FnState,
+        operand: &Expr,
+        expected: ClType,
+    ) -> Result<Value, String> {
+        let value = self.expr(builder, state, operand)?;
+        self.adapt_typed_operand(builder, operand, value, expected)
+    }
+
+    fn adapt_typed_operand(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        operand: &Expr,
+        value: Value,
+        expected: ClType,
+    ) -> Result<Value, String> {
+        simd::check_abi(builder, value, expected == types::I32X4)?;
+        if expected == types::F64 && builder.func.dfg.value_type(value) == types::I64 {
+            // Numeric conversion is distinct from unpacking an erased i64 ABI slot.
+            return Ok(match self.expr_type(operand.id)? {
+                Type::UInt(_) => builder.ins().fcvt_from_uint(types::F64, value),
+                Type::Int(_) | Type::LitInt(_) => builder.ins().fcvt_from_sint(types::F64, value),
+                _ => self.coerce_sig_arg(builder, value, expected),
+            });
+        }
+        Ok(self.coerce_sig_arg(builder, value, expected))
+    }
+
     fn call(
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
         call_expr: &Expr,
-        _callee: &Expr,
-        args: &[Expr],
     ) -> Result<Value, String> {
-        match self.program.resolutions.get(call_expr.id as usize) {
-            Some(res @ (Res::Fn { module, name, .. } | Res::Extension { module, name })) => {
-                // Extension aliases are resolved by the checker. Lower the actual
-                // function with its receiver evaluated exactly once before args.
-                let receiver = if matches!(res, Res::Extension { .. }) {
-                    let ExprKind::Field { base, .. } = &_callee.kind else {
-                        return Err("invalid AOT extension call".to_string());
-                    };
-                    Some(base.as_ref())
-                } else {
-                    None
-                };
-                let arity = args.len() + usize::from(receiver.is_some());
+        let plan = self.call_plan(call_expr)?;
+        let args = plan.arguments();
+        match plan.target {
+            CallTarget::Function { module, name, .. }
+            | CallTarget::Extension { module, name, .. } => {
+                let arity = args.len() + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
                 let key = format!("m{}::{}", module, name);
                 let (func_id, sig) = self
                     .funcs
@@ -2498,28 +2537,8 @@ impl<'a> AotCompiler<'a> {
                     return Err(format!("AOT call arity mismatch for `{}`", key));
                 }
                 let mut values = Vec::with_capacity(arity);
-                for (i, arg) in receiver.into_iter().chain(args).enumerate() {
-                    let v = self.expr(builder, state, arg)?;
-                    let expected = sig
-                        .params
-                        .get(i)
-                        .map(|p| p.value_type)
-                        .unwrap_or(types::I64);
-                    // The interpreter implicitly widens integer literals to a
-                    // float parameter (`fn f(x: float64)` called with `3`), so
-                    // the native call must insert the same conversion.
-                    let arg_ty = self.expr_type(arg.id)?;
-                    simd::check_abi(builder, v, expected == types::I32X4)?;
-                    let coerced = if expected == types::F64
-                        && matches!(
-                            arg_ty,
-                            Type::Int(_) | Type::UInt(_) | Type::LitInt(_)
-                        ) {
-                        builder.ins().fcvt_from_sint(types::F64, v)
-                    } else {
-                        self.coerce_sig_arg(builder, v, expected)
-                    };
-                    values.push(coerced);
+                for (operand, param) in plan.operands().zip(&sig.params) {
+                    values.push(self.emit_call_operand(builder, state, operand, param.value_type)?);
                 }
                 let callee = self.module.declare_func_in_func(func_id, builder.func);
                 let call = builder.ins().call(callee, &values);
@@ -2529,8 +2548,8 @@ impl<'a> AotCompiler<'a> {
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
-            Some(Res::Simd { op }) => self.simd_call(builder, state, *op, args),
-            Some(Res::Builtin { name }) => {
+            CallTarget::Simd(op) => self.simd_call(builder, state, op, args),
+            CallTarget::Builtin(name) => {
                 let result = self.builtin_call(builder, state, name, args)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
                     self.json_root(builder, result)
@@ -2538,16 +2557,13 @@ impl<'a> AotCompiler<'a> {
                     Ok(result)
                 }
             }
-            Some(Res::Method { name }) => {
+            CallTarget::BuiltinMethod { name, receiver: base } => {
                 self.reject_vector_args(name, args)?;
-                let ExprKind::Field { base, .. } = &_callee.kind else {
-                    return Err("invalid AOT method call".to_string());
-                };
                 let recv_ty = self.expr_type(base.id)?;
                 let receiver = self.expr(builder, state, base)?;
                 match recv_ty {
                     ref ty if drop_op(ty).is_some() => {
-                        let op = match (ty, name.as_str()) {
+                        let op = match (ty, name) {
                             (Type::Rc(_) | Type::Arc(_), "Clone") => 221,
                             (Type::Rc(_) | Type::Arc(_), "Downgrade") => 223,
                             (Type::Weak(_), "Upgrade") => 225,
@@ -2586,7 +2602,7 @@ impl<'a> AotCompiler<'a> {
                         self.queue_method(builder, state, name, receiver, &recv_ty, args)
                     }
                     Type::Bytes | Type::MemView => {
-                        let op = match name.as_str() {
+                        let op = match name {
                             "Len" => 1, "Get" => 2, "Set" => 3, "Slice" => 4,
                             "Sub" => 5, "AsString" => 6, "View" => 9,
                             _ => return Err(format!("unsupported byte method {name}")),
@@ -2600,10 +2616,7 @@ impl<'a> AotCompiler<'a> {
                     other => Err(format!("AOT does not support methods on `{}` yet", other)),
                 }
             }
-            Some(Res::UserMethod { key, .. }) => {
-                let ExprKind::Field { base, .. } = &_callee.kind else {
-                    return Err("invalid AOT method call".to_string());
-                };
+            CallTarget::UserMethod { key, receiver: base } => {
                 let (func_id, sig) = self
                     .funcs
                     .get(key)
@@ -2613,14 +2626,8 @@ impl<'a> AotCompiler<'a> {
                 let mut values = Vec::with_capacity(args.len() + 1);
                 values.push(receiver);
                 for (i, arg) in args.iter().enumerate() {
-                    let v = self.expr(builder, state, arg)?;
-                    let expected = sig
-                        .params
-                        .get(i + 1)
-                        .map(|p| p.value_type)
-                        .unwrap_or(types::I64);
-                    simd::check_abi(builder, v, expected == types::I32X4)?;
-                    values.push(self.coerce_sig_arg(builder, v, expected));
+                    let expected = sig.params.get(i + 1).map(|p| p.value_type).unwrap_or(types::I64);
+                    values.push(self.emit_call_operand(builder, state, arg, expected)?);
                 }
                 if sig.params.len() != values.len() {
                     return Err(format!("AOT method arity mismatch for `{}`", key));
@@ -2633,10 +2640,7 @@ impl<'a> AotCompiler<'a> {
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
-            Some(Res::InterfaceMethod { interface, method }) => {
-                let ExprKind::Field { base, .. } = &_callee.kind else {
-                    return Err("invalid AOT interface method call".to_string());
-                };
+            CallTarget::InterfaceMethod { interface, method, receiver: base } => {
                 let receiver = self.expr(builder, state, base)?;
                 let tag = self
                     .call_runtime(builder, self.runtime.obj_type, &[receiver])
@@ -2667,15 +2671,13 @@ impl<'a> AotCompiler<'a> {
                     .unwrap_or(types::I64);
                 let mut values = vec![receiver];
                 for (i, arg) in args.iter().enumerate() {
-                    let v = self.expr(builder, state, arg)?;
                     let expected = candidates[0]
                         .3
                         .params
                         .get(i + 1)
                         .map(|p| p.value_type)
                         .unwrap_or(types::I64);
-                    simd::check_abi(builder, v, expected == types::I32X4)?;
-                    values.push(self.coerce_sig_arg(builder, v, expected));
+                    values.push(self.emit_call_operand(builder, state, arg, expected)?);
                 }
                 let zero = zero_value(builder, ret_ty);
                 let merge = builder.create_block();
@@ -2712,7 +2714,6 @@ impl<'a> AotCompiler<'a> {
                 builder.switch_to_block(merge);
                 Ok(builder.block_params(merge)[0])
             }
-            _ => Err("AOT cannot resolve this call target".to_string()),
         }
     }
 
@@ -3973,17 +3974,31 @@ impl<'a> AotCompiler<'a> {
             return self.string_binary(builder, lhs, op, rhs, inplace);
         }
         if matches!(lhs_ty, Type::Float(_) | Type::LitFloat(_)) {
+            if let Some(relation) = FloatRelation::lower(op) {
+                let condition = match relation {
+                    FloatRelation::Equal => FloatCC::Equal,
+                    FloatRelation::NotEqual => FloatCC::NotEqual,
+                    FloatRelation::Less => FloatCC::LessThan,
+                    FloatRelation::LessEqual => FloatCC::LessThanOrEqual,
+                    FloatRelation::Greater => FloatCC::GreaterThan,
+                    FloatRelation::GreaterEqual => FloatCC::GreaterThanOrEqual,
+                };
+                if let Some(trap) = relation.unordered_trap() {
+                    let unordered = builder.ins().fcmp(FloatCC::Unordered, lhs, rhs);
+                    return self.numeric_guard(builder, unordered, trap, types::I8, |builder| {
+                        builder.ins().fcmp(condition, lhs, rhs)
+                    });
+                }
+                return Ok(builder.ins().fcmp(condition, lhs, rhs));
+            }
             return Ok(match op {
                 BinOp::Add => builder.ins().fadd(lhs, rhs),
                 BinOp::Sub => builder.ins().fsub(lhs, rhs),
                 BinOp::Mul => builder.ins().fmul(lhs, rhs),
                 BinOp::Div => builder.ins().fdiv(lhs, rhs),
-                BinOp::Eq => builder.ins().fcmp(FloatCC::Equal, lhs, rhs),
-                BinOp::Ne => builder.ins().fcmp(FloatCC::NotEqual, lhs, rhs),
-                BinOp::Lt => builder.ins().fcmp(FloatCC::LessThan, lhs, rhs),
-                BinOp::Le => builder.ins().fcmp(FloatCC::LessThanOrEqual, lhs, rhs),
-                BinOp::Gt => builder.ins().fcmp(FloatCC::GreaterThan, lhs, rhs),
-                BinOp::Ge => builder.ins().fcmp(FloatCC::GreaterThanOrEqual, lhs, rhs),
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    unreachable!("float relation already lowered")
+                }
                 BinOp::Mod => return Err("AOT does not support float modulo".to_string()),
                 BinOp::And | BinOp::Or => {
                     return Err("AOT boolean operators need bool operands".to_string())
@@ -3991,12 +4006,14 @@ impl<'a> AotCompiler<'a> {
             });
         }
         let unsigned = matches!(lhs_ty, Type::UInt(_));
+        if let Some(division) = Division::lower(op, unsigned) {
+            return self.integer_divrem(builder, lhs, rhs, division);
+        }
         Ok(match op {
             BinOp::Add => builder.ins().iadd(lhs, rhs),
             BinOp::Sub => builder.ins().isub(lhs, rhs),
             BinOp::Mul => builder.ins().imul(lhs, rhs),
-            BinOp::Div => self.integer_divrem(builder, lhs, rhs, false, unsigned)?,
-            BinOp::Mod => self.integer_divrem(builder, lhs, rhs, true, unsigned)?,
+            BinOp::Div | BinOp::Mod => unreachable!("integer division already lowered"),
             BinOp::Eq => builder.ins().icmp(IntCC::Equal, lhs, rhs),
             BinOp::Ne => builder.ins().icmp(IntCC::NotEqual, lhs, rhs),
             BinOp::Lt if unsigned => builder.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs),
@@ -4091,40 +4108,51 @@ impl<'a> AotCompiler<'a> {
         builder: &mut FunctionBuilder,
         lhs: Value,
         rhs: Value,
-        remainder: bool,
-        unsigned: bool,
+        plan: Division,
+    ) -> Result<Value, String> {
+        let zero = builder.ins().icmp_imm_s(IntCC::Equal, rhs, 0);
+        self.numeric_guard(builder, zero, plan.zero_trap(), types::I64, |builder| {
+            let rhs = if let Some(repair) = plan.repair() {
+                let min = builder.ins().icmp_imm_s(IntCC::Equal, lhs, repair.dividend);
+                let neg_one = builder.ins().icmp_imm_s(IntCC::Equal, rhs, repair.divisor);
+                let overflow = builder.ins().band(min, neg_one);
+                let replacement = builder.ins().iconst(types::I64, repair.replacement);
+                builder.ins().select(overflow, replacement, rhs)
+            } else {
+                rhs
+            };
+            match (plan.result, plan.unsigned) {
+                (DivisionResult::Quotient, true) => builder.ins().udiv(lhs, rhs),
+                (DivisionResult::Remainder, true) => builder.ins().urem(lhs, rhs),
+                (DivisionResult::Quotient, false) => builder.ins().sdiv(lhs, rhs),
+                (DivisionResult::Remainder, false) => builder.ins().srem(lhs, rhs),
+            }
+        })
+    }
+
+    fn numeric_guard(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        invalid: Value,
+        trap: NumericTrap,
+        result_type: ClType,
+        valid_value: impl FnOnce(&mut FunctionBuilder) -> Value,
     ) -> Result<Value, String> {
         let error = builder.create_block();
         let valid = builder.create_block();
         let end = builder.create_block();
-        builder.append_block_param(end, types::I64);
-        let zero = builder.ins().icmp_imm(IntCC::Equal, rhs, 0);
-        builder.ins().brif(zero, error, &[], valid, &[]);
+        builder.append_block_param(end, result_type);
+        builder.ins().brif(invalid, error, &[], valid, &[]);
 
         builder.switch_to_block(error);
-        self.emit_fail(builder, "division by zero")?;
-        // The test harness records the error and returns. Never fall through to idiv.
-        let fallback = builder.ins().iconst(types::I64, 0);
+        self.emit_fail(builder, trap.message())?;
+        // Standalone failure does not return. The current native test harness
+        // can return after recording failure; never execute a trapping op.
+        let fallback = zero_value(builder, result_type);
         builder.ins().jump(end, &[BlockArg::Value(fallback)]);
 
         builder.switch_to_block(valid);
-        if unsigned {
-            let result = if remainder { builder.ins().urem(lhs, rhs) } else { builder.ins().udiv(lhs, rhs) };
-            builder.ins().jump(end, &[BlockArg::Value(result)]);
-            builder.switch_to_block(end);
-            return Ok(builder.block_params(end)[0]);
-        }
-        // MIN / -1 wraps to MIN, MIN % -1 is zero: both match a divisor of +1.
-        let min = builder.ins().icmp_imm(IntCC::Equal, lhs, i64::MIN);
-        let neg_one = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
-        let overflow = builder.ins().band(min, neg_one);
-        let one = builder.ins().iconst(types::I64, 1);
-        let divisor = builder.ins().select(overflow, one, rhs);
-        let result = if remainder {
-            builder.ins().srem(lhs, divisor)
-        } else {
-            builder.ins().sdiv(lhs, divisor)
-        };
+        let result = valid_value(builder);
         builder.ins().jump(end, &[BlockArg::Value(result)]);
         builder.switch_to_block(end);
         Ok(builder.block_params(end)[0])
@@ -4417,9 +4445,10 @@ fn collect_calls_block(block: &Body, program: &CheckedProject, calls: &mut BTree
     for instruction in &block.instructions {
         match &instruction.op {
             Statement::Bind { init, .. } => collect_calls_expr(init, program, calls),
-            Statement::Assign { target, value, .. } => {
-                collect_calls_expr(target, program, calls);
-                collect_calls_expr(value, program, calls);
+            Statement::Assign(store) => {
+                for operand in store.operands() {
+                    collect_calls_expr(operand, program, calls);
+                }
             }
             Statement::Evaluate(expr) => collect_calls_expr(expr, program, calls),
             Statement::Branch { condition, if_true, if_false } => {
@@ -4454,61 +4483,50 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
         calls.insert(format!("m{}::{}", module, name));
     }
     match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let Some(Res::Fn { module, name, .. } | Res::FnRef { module, name }
-                | Res::Extension { module, name }) =
-                program.resolutions.get(expr.id as usize)
-            {
-                calls.insert(format!("m{}::{}", module, name));
-            }
-            if let Some(Res::UserMethod { key, .. }) = program.resolutions.get(expr.id as usize) {
-                calls.insert(key.clone());
-            }
-            if let Some(Res::InterfaceMethod { interface, method }) =
-                program.resolutions.get(expr.id as usize)
-            {
-                // Dispatch is a compile-time chain over every implementer, so
-                // all of their methods must be compiled even though the source
-                // only names the interface.
-                for (key, def) in &program.structs {
-                    if def.implements.iter().any(|i| i == interface) {
-                        calls.insert(format!("{}::{}", key, method));
-                    }
+        ExprKind::Call { .. } => {
+            let Some(plan) = program
+                .resolutions
+                .get(expr.id as usize)
+                .and_then(|resolution| Call::lower(expr, resolution))
+            else {
+                // Codegen rejects an unresolved call; do not guess retention.
+                return;
+            };
+            match plan.target {
+                CallTarget::Function { module, name, .. }
+                | CallTarget::Extension { module, name, .. } => {
+                    calls.insert(format!("m{module}::{name}"));
                 }
-            }
-            if let Some(Res::Builtin { name }) = program.resolutions.get(expr.id as usize) {
-                if name == "Task.Launch" || name == "Task.LaunchWith" {
-                    let pos = if name == "Task.LaunchWith" { 1 } else { 0 };
-                    if let Some(arg) = args.get(pos) {
-                        if let Some(Res::FnRef { module, name }) =
-                            program.resolutions.get(arg.id as usize)
-                        {
-                            calls.insert(format!("m{}::{}", module, name));
+                CallTarget::UserMethod { key, .. } => {
+                    calls.insert(key.to_string());
+                }
+                CallTarget::InterfaceMethod { interface, method, .. } => {
+                    // Interface dispatch can reach any checked implementer.
+                    for (key, def) in &program.structs {
+                        if def.implements.iter().any(|i| i == interface) {
+                            calls.insert(format!("{key}::{method}"));
                         }
                     }
                 }
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) => {}
             }
-            // SIMD is an instruction, not a call-graph node. Its operands can
-            // still retain functions, including under SizeOf and AlignOf.
-            let operands = match program.resolutions.get(expr.id as usize) {
-                Some(Res::Simd { op }) => op.operands(args),
-                _ => {
-                    collect_calls_expr(callee, program, calls);
-                    args.as_slice()
-                }
-            };
-            for arg in operands {
-                collect_calls_expr(arg, program, calls);
+            // A direct FnRef operand (e.g. Task.Launch or a query predicate)
+            // is retained by the recursive visit, not by guessing its name.
+            for operand in plan.operands() {
+                collect_calls_expr(operand, program, calls);
             }
         }
         ExprKind::Unary { expr, .. } => collect_calls_expr(expr, program, calls),
         ExprKind::Await(expr) => collect_calls_expr(expr, program, calls),
-        ExprKind::Match { subject, arms } => {
-            collect_calls_expr(subject, program, calls);
-            for arm in arms {
-                arm.pattern.visit(&mut |e| collect_calls_expr(e, program, calls));
-                if let Some(guard) = &arm.guard { collect_calls_expr(guard, program, calls); }
-                collect_calls_expr(&arm.result, program, calls);
+        ExprKind::Match { .. } => {
+            let plan = MatchPlan::lower(expr).expect("checked match expression");
+            collect_calls_expr(plan.subject, program, calls);
+            for arm in plan.arms() {
+                arm.pattern.visit_constants(&mut |e| collect_calls_expr(e, program, calls));
+                if let Some(guard) = arm.guard {
+                    collect_calls_expr(guard, program, calls);
+                }
+                collect_calls_expr(arm.result, program, calls);
             }
         }
         ExprKind::Binary { left, right, .. } => {

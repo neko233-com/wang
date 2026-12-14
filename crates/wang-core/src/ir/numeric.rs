@@ -1,0 +1,128 @@
+//! Shared numeric decisions for the VM, folder, and native guards.
+use crate::ast::BinOp;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NumericTrap {
+    ZeroDivisor,
+    UnorderedComparison,
+}
+
+impl NumericTrap {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ZeroDivisor => "division by zero",
+            Self::UnorderedComparison => "cannot compare NaN",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DivisionResult {
+    Quotient,
+    Remainder,
+}
+
+/// Values use a sign- or zero-extended i64 carrier. The checked result
+/// width is applied by the caller after executing the operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Division {
+    pub result: DivisionResult,
+    pub unsigned: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DivisorRepair {
+    pub dividend: i64,
+    pub divisor: i64,
+    pub replacement: i64,
+}
+
+impl Division {
+    pub fn lower(op: BinOp, unsigned: bool) -> Option<Self> {
+        let result = match op {
+            BinOp::Div => DivisionResult::Quotient,
+            BinOp::Mod => DivisionResult::Remainder,
+            _ => return None,
+        };
+        Some(Self { result, unsigned })
+    }
+
+    pub const fn zero_trap(self) -> NumericTrap {
+        NumericTrap::ZeroDivisor
+    }
+
+    /// MIN / +1 and MIN % +1 give the Wang results for MIN and -1.
+    pub fn repair(self) -> Option<DivisorRepair> {
+        (!self.unsigned).then_some(DivisorRepair {
+            dividend: i64::MIN,
+            divisor: -1,
+            replacement: 1,
+        })
+    }
+
+    pub fn evaluate(self, left: i64, mut right: i64) -> Result<i64, NumericTrap> {
+        if right == 0 {
+            return Err(self.zero_trap());
+        }
+        if let Some(repair) = self.repair() {
+            if left == repair.dividend && right == repair.divisor {
+                right = repair.replacement;
+            }
+        }
+        Ok(match (self.result, self.unsigned) {
+            (DivisionResult::Quotient, true) => ((left as u64) / (right as u64)) as i64,
+            (DivisionResult::Remainder, true) => ((left as u64) % (right as u64)) as i64,
+            (DivisionResult::Quotient, false) => left / right,
+            (DivisionResult::Remainder, false) => left % right,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatRelation {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+impl FloatRelation {
+    pub fn lower(op: BinOp) -> Option<Self> {
+        Some(match op {
+            BinOp::Eq => Self::Equal,
+            BinOp::Ne => Self::NotEqual,
+            BinOp::Lt => Self::Less,
+            BinOp::Le => Self::LessEqual,
+            BinOp::Gt => Self::Greater,
+            BinOp::Ge => Self::GreaterEqual,
+            _ => return None,
+        })
+    }
+
+    pub const fn unordered_trap(self) -> Option<NumericTrap> {
+        match self {
+            Self::Equal | Self::NotEqual => None,
+            Self::Less | Self::LessEqual | Self::Greater | Self::GreaterEqual => {
+                Some(NumericTrap::UnorderedComparison)
+            }
+        }
+    }
+
+    pub fn evaluate(self, left: f64, right: f64) -> Result<bool, NumericTrap> {
+        if let Some(trap) = self.unordered_trap() {
+            if left.is_nan() || right.is_nan() {
+                return Err(trap);
+            }
+        }
+        Ok(match self {
+            Self::Equal => left == right,
+            Self::NotEqual => left != right,
+            Self::Less => left < right,
+            Self::LessEqual => left <= right,
+            Self::Greater => left > right,
+            Self::GreaterEqual => left >= right,
+        })
+    }
+}

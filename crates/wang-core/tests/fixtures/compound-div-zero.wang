@@ -1,0 +1,16 @@
+fn store_error_index() -> int {
+    Io.Println("locate");
+    return 0;
+}
+
+fn store_error_rhs() -> int {
+    Io.Println("rhs");
+    return 0;
+}
+
+fn main() {
+    let items: List<int> = List.New();
+    items.Push(8);
+    items[store_error_index()] /= store_error_rhs();
+    Io.Println("unreachable");
+}

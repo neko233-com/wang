@@ -30,25 +30,30 @@
 
 - 依据：`parser.rs::parse_statement`（`TokenKind::Wang` 分支）、`ast.rs::Stmt::Spawn`
 - 约束 1：缺 `;` 报 `` expected `;` after `wang func` coroutine ``。
-- 约束 2：`wang func` 后不是调用表达式时，运行期报 `` `wang func` expects a function call ``（解析层先按表达式接受，类型/目标校验在运行期完成）。
+- 约束 2：`wang func` 后不是调用表达式时，检查期报 `` `wang func` expects a function call ``（解析层先按表达式接受）。
 - 约束 3：语句形态对齐 `wang func f(args)`；`wang func` 表达式本身不产生可绑定的值。
 
 #### Scenario: R1-spawn-syntax 场景
 - **Given** `fn work(id: int32) { Io.Println("worker {id} done") } fn main() { wang func work(1); }`，**When** 解析并运行（native），**Then** 独立执行 `work(1)`，主流程不等待其单步返回。
-- **Given** `wang func 1 + 2;`，**When** 运行，**Then** 诊断含 `` `wang func` expects a function call ``。
+- **Given** `wang func 1 + 2;`，**When** 检查，**Then** 诊断含 `` `wang func` expects a function call ``。
 
 ### Requirement: R2-spawn-target — 可启动的目标与参数可拷贝限制 [partial]
 
-`wang func` MUST 仅能启动 Wang 代码声明的自由函数；`extern fn`、方法接收者、闭包当前 MUST NOT 支持；参数 MUST 可经 `SendValue` 拷贝。
+`wang func` MUST 仅能启动 Wang 代码声明的自由函数；`extern fn`、方法、扩展方法、内置函数、闭包 MUST NOT 作为启动目标；检查器 MUST 在执行前拒绝不合法目标。参数从左到右各求值一次；VM 参数 MUST 可经 `SendValue` 拷贝。
 
 #### Scenario: R2-spawn-target 场景
-- **Given** `wang func external(1)`（`external` 为 `extern fn`），**When** 运行，**Then** 诊断含 `` `wang func` cannot spawn an `extern fn` ``。
+- **Given** `wang func external(1)`（`external` 为 `extern fn`），**When** 检查，**Then** 诊断含 `` `wang func` cannot spawn an `extern fn` ``。
 - **Given** `wang func worker(someMap)`，`someMap` 为 Map，**When** 运行，**Then** 诊断含 `coroutine arguments must be copyable` 与 `map`。
 - **Given** 字符串与整型参数 `wang func worker("a", 3)`，**When** 运行，**Then** 参数拷贝成功并进入新执行流。
 
+#### Scenario: 标量参数保留类型
+- **GIVEN** `wang func` 把 bool、float64 与最高位为 1 的 uint64 传递给任务
+- **WHEN** 任务读取参数
+- **THEN** VM 与 Cranelift 都保留布尔值、浮点数值及无符号数的全位宽。
+
 **R2-spawn-target 约束与验证依据**
 
-- 依据：`interp.rs::spawn_coroutine`（`Res::Fn` 匹配、`is_extern` 分支）、`SendValue::from_value`
+- 依据：`ir/call.rs` 的已检查目标计划、`interp.rs::spawn_coroutine`、`SendValue::from_value` 及 Cranelift 任务槽编码。
 - 约束 1：非自由函数目标报 `` `wang func` currently supports free functions declared in Wang code ``；extern 报 `` `wang func` cannot spawn an `extern fn` ``。
 - 约束 2：可拷贝参数包括 `Void/Bool/Int/UInt/Float/Str`、`Array/List`（递归拷贝元素），以及 `Channel` / `Task` / `CancellationToken` 句柄；`Map/Set/Queue/普通 Obj/Json` 传入 MUST 报 `coroutine arguments must be copyable scalars or arrays, found \`{type}\``。
 - 约束 3：数组/列表参数在跨执行流前深拷贝；字符串以 `Rc<str>` 转普通 `String` 后再重建。
@@ -146,3 +151,17 @@ wasm32 下 `wang func` MUST 入队延迟任务，不创建线程、不阻塞页�
 #### Scenario: 容量一
 - **WHEN** 空通道连续尝试发送 41 和 42，取出后尝试发送 43 再关闭
 - **THEN** 前两次依次返回 true、false，取出 41；关闭后仍可取出 43，再尝试发送返回 false。
+
+### Requirement: R10-task-terminal-state — Stable task cancellation and result
+
+Task completion MUST record the cancellation result once. A late request or late shared-token cancellation MUST NOT change a terminal Task result. Task.Cancel MUST request cancellation of only the running handle, and return false if it has already finished or already has a cancellation request. CancellationToken.Cancel MAY still request cancellation of every bound running task. Task.IsCompleted MUST be false for a terminal cancelled task.
+
+#### Scenario: Late request does not rewrite success
+- **GIVEN** a task has joined successfully
+- **WHEN** its handle and its shared token are cancelled
+- **THEN** Task.Cancel returns false and all later Join and status calls report the original success
+
+#### Scenario: A task cancellation does not cancel its peers
+- **GIVEN** two running tasks use the same token
+- **WHEN** one handle is cancelled twice
+- **THEN** the first request is accepted, the second is rejected, and its token and peer are not cancelled

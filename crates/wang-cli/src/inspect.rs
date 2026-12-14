@@ -185,18 +185,95 @@ pub fn query(input: Input, view: View) {
             output(value, input.json);
         }
         Err(errors) => {
-            let diags: Vec<Value> = errors
-                .iter()
-                .map(|d| {
-                    serde_json::from_str(&d.json_line())
-                        .expect("diagnostics must encode valid JSON")
-                })
-                .collect();
+            let diags = query_diagnostics(&errors);
             output(
                 json!({"format":format,"ok":false,"diagnostics":diags}),
                 input.json,
             );
             std::process::exit(1);
         }
+    }
+}
+
+/// Single-document query diagnostics use positions that can address the
+/// original UTF-8 source, independent of presentation columns.
+fn query_diagnostics(errors: &[Diagnostic]) -> Vec<Value> {
+    let mut rows: Vec<_> = errors
+        .iter()
+        .map(|d| {
+            let path = d.file.as_ref().map(|file| file.display_path());
+            let span = path.as_ref().and(d.span).map(|span| (span.start, span.end));
+            (path, span, d, d.json_line())
+        })
+        .collect();
+    let warning = |d: &Diagnostic| matches!(d.severity, wang_core::source::Severity::Warning);
+    rows.sort_by(|(path_a, span_a, a, json_a), (path_b, span_b, b, json_b)| {
+        path_a
+            .cmp(path_b)
+            .then_with(|| span_a.cmp(span_b))
+            .then_with(|| warning(a).cmp(&warning(b)))
+            .then_with(|| a.code.cmp(&b.code))
+            .then_with(|| a.message.cmp(&b.message))
+            .then_with(|| a.notes.cmp(&b.notes))
+            .then_with(|| json_a.cmp(json_b))
+    });
+    rows.into_iter()
+        .map(|(_, span, _, json)| {
+            let mut value: Value =
+                serde_json::from_str(&json).expect("diagnostics must encode valid JSON");
+            value["span"] = span.map_or(Value::Null, |(start, end)| {
+                json!({ "start": start, "end": end })
+            });
+            value
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use wang_core::{source::SourceFile, Span};
+
+    #[test]
+    fn equal_locations_use_stable_severity_code_message_and_note_ties() {
+        let file = SourceFile::new("same.wang", "é🌱");
+        let span = Span::new(2, 6);
+        let tagged = |code, message| Diagnostic::error_code(Some(file.clone()), span, code, message);
+        let mut file_only = Diagnostic::error(Some(file.clone()), span, "file only");
+        file_only.span = None;
+        let input = vec![
+            tagged("E_B", "a"),
+            tagged("E_A", "b"),
+            Diagnostic::warning(Some(file.clone()), span, "first warning"),
+            tagged("E_A", "a").with_note("z note"),
+            tagged("E_A", "a").with_note("a note"),
+            file_only,
+            Diagnostic::error(None, span, "span without source"),
+        ];
+        let expected = query_diagnostics(&input);
+        let reversed: Vec<_> = input.into_iter().rev().collect();
+        assert_eq!(expected, query_diagnostics(&reversed));
+        assert_eq!(expected[0]["file"], Value::Null);
+        assert_eq!(expected[0]["span"], Value::Null);
+        assert_eq!(expected[1]["file"], "same.wang");
+        assert_eq!(expected[1]["span"], Value::Null);
+        assert_eq!(expected[2]["notes"][0], "a note");
+        assert_eq!(expected[3]["notes"][0], "z note");
+        assert_eq!(expected[4]["message"], "b");
+        assert_eq!(expected[5]["code"], "E_B");
+        assert_eq!(expected[6]["severity"], "warning");
+        assert_eq!(expected[2]["span"], json!({"start": 2, "end": 6}));
+    }
+
+    #[test]
+    fn identical_sort_fields_with_distinct_display_positions_are_totally_ordered() {
+        let plain = SourceFile::new("same.wang", "foobar");
+        let multiline = SourceFile::new("same.wang", "foo\nxx");
+        let span = Span::new(4, 5);
+        let a = Diagnostic::error(Some(plain), span, "same message");
+        let b = Diagnostic::error(Some(multiline), span, "same message");
+        let first = query_diagnostics(&[a.clone(), b.clone()]);
+        assert_eq!(first, query_diagnostics(&[b, a]));
+        assert_ne!(first[0]["line"], first[1]["line"]);
     }
 }

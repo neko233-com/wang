@@ -370,6 +370,7 @@ typedef struct WangStr {
 #include <io.h>
 #else
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
 #include <dlfcn.h>
@@ -1673,7 +1674,7 @@ fs_i64 wang_channel_capacity(fs_i64 h) {
  * CreateThread needs no CRT, and the per-task record lives on the shared
  * free-list arena (`wang_rt_alloc`), so nothing here pulls in libc. */
 extern fs_handle CreateThread(fs_ptr sa, fs_size_t stack, fs_ptr start, fs_ptr param, fs_dword flags, fs_dword *tid);
-extern fs_dword WaitForSingleObject(fs_handle h, fs_dword ms);
+
 extern fs_bool CloseHandle(fs_handle h);
 
 typedef void (*fs_task_entry)(fs_ptr);
@@ -1683,8 +1684,9 @@ typedef struct FsTaskRec {
     fs_handle thread;
     fs_task_entry entry;
     fs_ptr ctx;
-    volatile fs_i32 done;
-    volatile fs_i32 cancelled;
+    fs_i32 done; /* protected by the heap lock */
+    fs_i32 requested; /* protected by the heap lock */
+    fs_i32 terminal_cancelled; /* protected by the heap lock */
     fs_i64 tok; /* cancellation token pointer, 0 when the task has none */
     fs_i32 detached;
 } FsTaskRec;
@@ -1723,7 +1725,7 @@ static int fs_task_token_cancelled(FsTaskRec *t) {
     if (t == 0 || t->tok == 0) {
         return 0;
     }
-    return *(volatile fs_i64 *)(fs_size_t)t->tok != 0;
+    return *(fs_i64 *)(fs_size_t)t->tok != 0;
 }
 
 /* The trampoline marks completion only after generated cleanup. */
@@ -1732,11 +1734,10 @@ static int fs_task_should_stop(void) {
     if (t == 0) {
         return 0;
     }
-    if (t->cancelled || fs_task_token_cancelled(t)) {
-        t->cancelled = 1;
-        return 1;
-    }
-    return 0;
+    fs_heap_enter();
+    int stop = t->requested || fs_task_token_cancelled(t);
+    fs_heap_leave();
+    return stop;
 }
 
 static fs_dword fs_task_tramp(fs_ptr raw);
@@ -1773,7 +1774,8 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->entry = (fs_task_entry)(fs_size_t)entry;
     t->ctx = ctx;
     t->done = 0;
-    t->cancelled = 0;
+    t->requested = 0;
+    t->terminal_cancelled = 0;
     t->tok = tok;
     t->detached = detached;
     /* Publish the thread handle before the child can dispose of its record. */
@@ -1802,8 +1804,11 @@ fs_i64 wang_task_cancel(fs_i64 h) {
     if (t == 0) {
         return 0;
     }
-    t->cancelled = 1;
-    return 1;
+    fs_heap_enter();
+    int accepted = !t->done && !t->requested && !fs_task_token_cancelled(t);
+    if (accepted) t->requested = 1;
+    fs_heap_leave();
+    return accepted;
 }
 
 fs_i64 wang_task_join(fs_i64 h) {
@@ -1811,29 +1816,45 @@ fs_i64 wang_task_join(fs_i64 h) {
     if (t == 0) {
         return 0;
     }
-    if (t->thread != 0) {
-        WaitForSingleObject(t->thread, 0xFFFFFFFFu);
-        CloseHandle(t->thread);
-        t->thread = 0;
+    /* The trampoline owns the OS handle; multiple joiners only read state. */
+    for (;;) {
+        fs_heap_enter();
+        int done = t->done;
+        int ok = !t->terminal_cancelled;
+        fs_heap_leave();
+        if (done) return ok;
+        if (fs_task_should_stop()) return 0;
+        Sleep(1);
     }
-    /* Mirrors the interpreter: join blocks until completion, then reports
-     * success unless the task was cancelled (record flag or token flag). */
-    return (t->done && !t->cancelled && !fs_task_token_cancelled(t)) ? 1 : 0;
 }
 
 fs_i64 wang_task_done(fs_i64 h) {
     FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
-    return t == 0 ? 0 : t->done;
+    if (t == 0) return 0;
+    fs_heap_enter();
+    int done = t->done;
+    fs_heap_leave();
+    return done;
 }
 
-fs_i64 wang_task_completed(fs_i64 h) { return wang_task_done(h); }
+fs_i64 wang_task_completed(fs_i64 h) {
+    FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
+    if (t == 0) return 0;
+    fs_heap_enter();
+    int completed = t->done && !t->terminal_cancelled;
+    fs_heap_leave();
+    return completed;
+}
 
 fs_i64 wang_task_cancelled(fs_i64 h) {
     FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;
     if (t == 0) {
         return 0;
     }
-    return (t->cancelled || fs_task_token_cancelled(t)) ? 1 : 0;
+    fs_heap_enter();
+    int cancelled = t->done ? t->terminal_cancelled : (t->requested || fs_task_token_cancelled(t));
+    fs_heap_leave();
+    return cancelled;
 }
 
 static fs_dword fs_task_tramp(fs_ptr raw) {
@@ -1842,13 +1863,15 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
         TlsSetValue(fs_task_tls, (fs_ptr)t);
     }
     t->entry(t->ctx);
-    t->done = 1;
     if (fs_task_tls != 0xFFFFFFFFu) {
         TlsSetValue(fs_task_tls, (fs_ptr)0);
     }
     fs_heap_enter();
+    t->terminal_cancelled = t->requested || fs_task_token_cancelled(t);
+    t->done = 1;
+    CloseHandle(t->thread);
+    t->thread = 0;
     if (t->detached) {
-        CloseHandle(t->thread);
         wang_rt_free(t->ctx);
         wang_rt_free(t);
     }
@@ -1872,29 +1895,34 @@ fs_i64 wang_token_cancel(fs_i64 h) {
     if (h == 0) {
         return 0;
     }
-    *(volatile fs_i64 *)(fs_size_t)h = 1;
-    return 1;
+    fs_heap_enter();
+    fs_i64 *flag = (fs_i64 *)(fs_size_t)h;
+    int accepted = *flag == 0;
+    *flag = 1;
+    fs_heap_leave();
+    return accepted;
 }
 
 fs_i64 wang_token_cancelled(fs_i64 h) {
     if (h == 0) {
         return 0;
     }
-    return *(volatile fs_i64 *)(fs_size_t)h != 0 ? 1 : 0;
+    fs_heap_enter();
+    int cancelled = *(fs_i64 *)(fs_size_t)h != 0;
+    fs_heap_leave();
+    return cancelled;
 }
 
 fs_i64 wang_token_check(fs_i64 h) {
     if (h == 0) {
         return 0;
     }
-    if (*(volatile fs_i64 *)(fs_size_t)h != 0) {
-        FsTaskRec *t = fs_cur_task();
-        if (t != 0) {
-            t->cancelled = 1;
-        }
-        return 1;
-    }
-    return 0;
+    fs_heap_enter();
+    int cancelled = *(fs_i64 *)(fs_size_t)h != 0;
+    FsTaskRec *t = fs_cur_task();
+    if (cancelled && t != 0) t->requested = 1;
+    fs_heap_leave();
+    return cancelled;
 }
 
 fs_i64 wang_cancel_check(void) {
@@ -2628,8 +2656,18 @@ int wang_plugin_bootstrap(void) {
  * These are AOT primitives: handles are pointers widened to int64_t. The
  * generated code calls them directly; no VM or interpreter is involved.
  */
+#if defined(_WIN32)
+typedef volatile LONG WCancelFlag;
+static int w_cancel_get(WCancelFlag *flag) { return InterlockedCompareExchange(flag, 0, 0) != 0; }
+static int w_cancel_set(WCancelFlag *flag) { return InterlockedExchange(flag, 1) == 0; }
+#else
+typedef _Atomic(int) WCancelFlag;
+static int w_cancel_get(WCancelFlag *flag) { return *flag != 0; }
+static int w_cancel_set(WCancelFlag *flag) { return atomic_exchange(flag, 1) == 0; }
+#endif
+
 typedef struct WToken {
-    volatile int flag;
+    WCancelFlag flag;
 } WToken;
 
 #if defined(_WIN32)
@@ -2679,8 +2717,9 @@ typedef struct WTask {
     WMutex mu;
     WCond cv;
     WToken *token;
-    volatile int done;
-    volatile int cancelled;
+    int done; /* protected by mu */
+    int cancelled; /* protected by mu */
+    WCancelFlag requested;
     void (*entry)(void *);
     void *ctx;
 } WTask;
@@ -2731,7 +2770,7 @@ static WChannel *wang_channel(int64_t handle) {
 
 int64_t wang_cancel_check(void) {
     WTask *task = wang_current_task;
-    if (task != NULL && task->token != NULL && task->token->flag) {
+    if (task != NULL && (w_cancel_get(&task->requested) || (task->token != NULL && w_cancel_get(&task->token->flag)))) {
         wang_cancel_pending = 1;
         return 1;
     }
@@ -2876,17 +2915,15 @@ static WToken *wang_token(int64_t handle) {
 
 int64_t wang_token_cancel(int64_t handle) {
     WToken *token = wang_token(handle);
-    int was = token->flag;
-    token->flag = 1;
-    return was ? 0 : 1;
+    return w_cancel_set(&token->flag);
 }
 
 int64_t wang_token_cancelled(int64_t handle) {
-    return wang_token(handle)->flag ? 1 : 0;
+    return w_cancel_get(&wang_token(handle)->flag);
 }
 
 int64_t wang_token_check(int64_t handle) {
-    if (wang_token(handle)->flag) return wang_cancel_check();
+    if (w_cancel_get(&wang_token(handle)->flag)) return wang_cancel_check();
     return 0;
 }
 
@@ -2895,11 +2932,11 @@ static void wang_task_run(WTask *task) {
     wang_cancel_pending = 0;
     /* Even a pre-cancelled task must enter the thunk to drop captures. */
     task->entry(task->ctx);
-    if (wang_cancel_pending) task->cancelled = 1;
+    w_mutex_lock(&task->mu);
+    task->cancelled = wang_cancel_pending || w_cancel_get(&task->requested) || (task->token != NULL && w_cancel_get(&task->token->flag));
+    task->done = 1;
     wang_current_task = NULL;
     wang_cancel_pending = 0;
-    w_mutex_lock(&task->mu);
-    task->done = 1;
     w_cond_broadcast(&task->cv);
     w_mutex_unlock(&task->mu);
 }
@@ -3088,7 +3125,7 @@ static int64_t wang_submit_task(int64_t entry, int64_t ctx, int64_t token_handle
     if (task == NULL) wang_runtime_error("out of memory creating task");
     w_mutex_init(&task->mu);
     w_cond_init(&task->cv);
-    task->token = token_handle == 0 ? (WToken *)calloc(1, sizeof(WToken)) : wang_token(token_handle);
+    task->token = token_handle == 0 ? NULL : wang_token(token_handle);
     task->entry = (void (*)(void *))(intptr_t)entry;
     task->ctx = (void *)(intptr_t)ctx;
     task->detached = detached;
@@ -3111,10 +3148,11 @@ static WTask *wang_task(int64_t handle) {
 
 int64_t wang_task_cancel(int64_t handle) {
     WTask *task = wang_task(handle);
-    if (task->token == NULL) return 0;
-    int was = task->token->flag;
-    task->token->flag = 1;
-    return was ? 0 : 1;
+    w_mutex_lock(&task->mu);
+    int accepted = !task->done && !w_cancel_get(&task->requested) && (task->token == NULL || !w_cancel_get(&task->token->flag));
+    if (accepted) w_cancel_set(&task->requested);
+    w_mutex_unlock(&task->mu);
+    return accepted;
 }
 
 int64_t wang_task_join(int64_t handle) {
@@ -3151,7 +3189,10 @@ int64_t wang_task_completed(int64_t handle) {
 
 int64_t wang_task_cancelled(int64_t handle) {
     WTask *task = wang_task(handle);
-    return (task->token != NULL && task->token->flag) ? 1 : 0;
+    w_mutex_lock(&task->mu);
+    int cancelled = task->done ? task->cancelled : (w_cancel_get(&task->requested) || (task->token != NULL && w_cancel_get(&task->token->flag)));
+    w_mutex_unlock(&task->mu);
+    return cancelled;
 }
 
 void wang_sleep_ms(int64_t ms) {

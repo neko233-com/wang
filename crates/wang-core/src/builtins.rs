@@ -250,9 +250,25 @@ fn channel_capacity(id: i64) -> Option<usize> {
 /// State of one launched task. The cancellation flag is shared with the worker
 /// VM so `cancel()` can interrupt at the next cooperative checkpoint.
 pub(crate) struct TaskSlot {
-    done: Mutex<bool>,
+    // None is running; Some(cancelled) is an immutable terminal result.
+    terminal: Mutex<Option<bool>>,
     finished: Condvar,
-    flag: Arc<AtomicBool>,
+    cancel: Arc<TaskCancellation>,
+}
+
+pub(crate) struct TaskCancellation {
+    requested: AtomicBool,
+    token: Option<Arc<AtomicBool>>,
+}
+
+impl TaskCancellation {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+            || self
+                .token
+                .as_ref()
+                .is_some_and(|token| token.load(Ordering::SeqCst))
+    }
 }
 
 fn task_table() -> &'static Mutex<HashMap<i64, Arc<TaskSlot>>> {
@@ -270,19 +286,22 @@ fn token_table() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn create_task_state(flag: Option<Arc<AtomicBool>>) -> (i64, Arc<AtomicBool>) {
+pub(crate) fn create_task_state(token: Option<Arc<AtomicBool>>) -> (i64, Arc<TaskCancellation>) {
     let id = next_task_id();
-    let flag = flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let cancel = Arc::new(TaskCancellation {
+        requested: AtomicBool::new(false),
+        token,
+    });
     let slot = Arc::new(TaskSlot {
-        done: Mutex::new(false),
+        terminal: Mutex::new(None),
         finished: Condvar::new(),
-        flag: flag.clone(),
+        cancel: Arc::clone(&cancel),
     });
     task_table()
         .lock()
         .expect("task table poisoned")
         .insert(id, slot);
-    (id, flag)
+    (id, cancel)
 }
 
 pub(crate) fn task_finish(id: i64) {
@@ -292,10 +311,10 @@ pub(crate) fn task_finish(id: i64) {
         .get(&id)
         .cloned()
     {
-        let mut done = slot.done.lock().expect("task state poisoned");
-        if !*done {
-            *done = true;
-            drop(done);
+        let mut terminal = slot.terminal.lock().expect("task state poisoned");
+        if terminal.is_none() {
+            *terminal = Some(slot.cancel.is_cancelled());
+            drop(terminal);
             slot.finished.notify_all();
         }
     }
@@ -315,7 +334,7 @@ fn task_is_done(id: i64) -> bool {
         .lock()
         .expect("task table poisoned")
         .get(&id)
-        .map(|slot| *slot.done.lock().expect("task state poisoned"))
+        .map(|slot| slot.terminal.lock().expect("task state poisoned").is_some())
         .unwrap_or(true)
 }
 
@@ -324,7 +343,12 @@ fn task_is_cancelled(id: i64) -> bool {
         .lock()
         .expect("task table poisoned")
         .get(&id)
-        .map(|slot| slot.flag.load(Ordering::Relaxed))
+        .map(|slot| {
+            slot.terminal
+                .lock()
+                .expect("task state poisoned")
+                .unwrap_or_else(|| slot.cancel.is_cancelled())
+        })
         .unwrap_or(true)
 }
 
@@ -334,13 +358,11 @@ fn task_cancel(id: i64) -> bool {
         .expect("task table poisoned")
         .get(&id)
         .cloned();
-    match slot {
-        Some(slot) if !*slot.done.lock().expect("task state poisoned") => {
-            slot.flag.store(true, Ordering::SeqCst);
-            true
-        }
-        _ => false,
-    }
+    let Some(slot) = slot else { return false };
+    let terminal = slot.terminal.lock().expect("task state poisoned");
+    terminal.is_none()
+        && !slot.cancel.is_cancelled()
+        && !slot.cancel.requested.swap(true, Ordering::SeqCst)
 }
 
 fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<bool> {
@@ -348,24 +370,30 @@ fn task_join<H: Host>(vm: &mut Vm<H>, id: i64, module: usize, span: Span) -> R<b
     #[cfg(target_arch = "wasm32")]
     {
         vm.drain_coroutines();
-        let done = *slot.done.lock().expect("task state poisoned");
-        if !done {
-            return Err(err(
+        let terminal = *slot.terminal.lock().expect("task state poisoned");
+        return terminal.map(|cancelled| !cancelled).ok_or_else(|| {
+            err(
                 module,
                 span,
                 "task.join would block on the single-threaded WebAssembly runtime",
-            ));
-        }
-        return Ok(!slot.flag.load(Ordering::Relaxed));
+            )
+        });
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         vm.grow_scheduler();
-        let mut done = slot.done.lock().expect("task state poisoned");
-        while !*done {
-            done = slot.finished.wait(done).expect("task state poisoned");
+        let mut terminal = slot.terminal.lock().expect("task state poisoned");
+        loop {
+            if let Some(cancelled) = *terminal {
+                return Ok(!cancelled);
+            }
+            vm.check_cancelled(module, span)?;
+            terminal = slot
+                .finished
+                .wait_timeout(terminal, std::time::Duration::from_millis(5))
+                .expect("task state poisoned")
+                .0;
         }
-        Ok(!slot.flag.load(Ordering::Relaxed))
     }
 }
 
@@ -3344,10 +3372,65 @@ impl SyncCondition {
         }
     }
 }
+#[derive(Default)]
 struct SyncRwLock {
-    readers: AtomicI64,
-    writers: AtomicI64,
-    waiting: AtomicI64,
+    state: Mutex<SyncRwState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct SyncRwState {
+    readers: usize,
+    writer: bool,
+    waiting_writers: usize,
+}
+
+impl SyncRwLock {
+    fn acquire(&self, write: bool, timeout_ms: i64) -> bool {
+        let start = Instant::now();
+        let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+        let mut state = self.state.lock().unwrap();
+        if write {
+            state.waiting_writers += 1;
+        }
+        loop {
+            let ready = !state.writer
+                && if write { state.readers == 0 } else { state.waiting_writers == 0 };
+            if ready {
+                if write {
+                    state.waiting_writers -= 1;
+                    state.writer = true;
+                } else {
+                    state.readers += 1;
+                }
+                return true;
+            }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                if write {
+                    state.waiting_writers -= 1;
+                    if state.waiting_writers == 0 {
+                        self.changed.notify_all();
+                    }
+                }
+                return false;
+            }
+            state = self.changed.wait_timeout(state, remaining).unwrap().0;
+        }
+    }
+
+    fn release(&self, write: bool) {
+        let mut state = self.state.lock().unwrap();
+        if write {
+            state.writer = false;
+            self.changed.notify_all();
+        } else if state.readers != 0 {
+            state.readers -= 1;
+            if state.readers == 0 {
+                self.changed.notify_all();
+            }
+        }
+    }
 }
 struct SyncSem {
     count: Mutex<isize>,
@@ -3433,22 +3516,7 @@ fn sync_lookup(id: i64) -> Option<SyncObj> {
     sync_table().lock().unwrap().get(&id).cloned()
 }
 
-/// Poll `try` until it succeeds or the deadline elapses. Returns true on
-/// acquisition, false on timeout. Used to give lock acquisitions a bounded
-/// wait instead of an unbounded block.
-fn sync_timed_spin(acquire: &mut dyn FnMut() -> bool, timeout_ms: i64) -> bool {
-    let timeout = timeout_ms.max(0) as u64;
-    let deadline = Instant::now() + Duration::from_millis(timeout);
-    loop {
-        if acquire() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::yield_now();
-    }
-}
+
 
 // ============================================================================
 // `sys.*` — sandboxed filesystem / OS primitives backing the `fs` and `os`
@@ -3941,11 +4009,7 @@ fn sys_call_sync<H: Host>(
                 let id = next_sync_id();
                 sync_table().lock().unwrap().insert(
                     id,
-                    SyncObj::RwLock(Arc::new(SyncRwLock {
-                        readers: AtomicI64::new(0),
-                        writers: AtomicI64::new(0),
-                        waiting: AtomicI64::new(0),
-                    })),
+                    SyncObj::RwLock(Arc::new(SyncRwLock::default())),
                 );
                 Ok(sys_ok(JsonValue::from(id)))
             }
@@ -3955,19 +4019,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
-                let acquired = sync_timed_spin(
-                    &mut || {
-                        if rw.writers.load(Ordering::SeqCst) == 0
-                            && rw.waiting.load(Ordering::SeqCst) == 0
-                        {
-                            rw.readers.fetch_add(1, Ordering::SeqCst);
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                    timeout,
-                );
+                let acquired = rw.acquire(false, timeout);
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncWlock" => {
@@ -3976,23 +4028,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
-                rw.waiting.fetch_add(1, Ordering::SeqCst);
-                let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
-                let mut acquired = false;
-                loop {
-                    if rw.readers.load(Ordering::SeqCst) == 0
-                        && rw.writers.load(Ordering::SeqCst) == 0
-                    {
-                        rw.writers.store(1, Ordering::SeqCst);
-                        acquired = true;
-                        break;
-                    }
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::yield_now();
-                }
-                rw.waiting.fetch_sub(1, Ordering::SeqCst);
+                let acquired = rw.acquire(true, timeout);
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncRunlock" => {
@@ -4000,7 +4036,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
-                rw.readers.fetch_sub(1, Ordering::SeqCst);
+                rw.release(false);
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncWunlock" => {
@@ -4008,7 +4044,7 @@ fn sys_call_sync<H: Host>(
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
-                rw.writers.store(0, Ordering::SeqCst);
+                rw.release(true);
                 Ok(sys_ok(JsonValue::Null))
             }
 

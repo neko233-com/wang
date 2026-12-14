@@ -222,11 +222,11 @@ Historical results before removal of the C++ exporter (not current verification)
 All three full Windows gates exit nonzero: 4 passed, 23 missing, 0 failed
 among present repositories. This includes a missing wang-kafka checkout.
 The 29 tests above are included in the root suite when those libraries are
-present, not extra cases to be added to it. To run just these four:
+present, not extra cases to be added to it. To recheck these four with the current VM and Cranelift (not to reproduce the retired exporter):
 
 ```powershell
 $only = 'wang-redis,wang-mysql,wang-cache,wang-guava'
-foreach ($mode in 'vm','native','cpp') {
+foreach ($mode in 'vm','native','aot') {
     pwsh -NoProfile -File ./scripts/verify-libraries.ps1 -Mode $mode -Only $only
     if ($LASTEXITCODE) { throw "Library verification failed: $mode" }
 }

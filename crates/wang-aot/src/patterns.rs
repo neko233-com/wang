@@ -2,7 +2,7 @@
 //! have effects and an unmatched list may be shorter than either end pattern.
 use super::*;
 use cranelift_codegen::ir::TrapCode;
-use wang_core::ast::{MatchArm, MatchPattern};
+use wang_core::ir::{PatternIndex, PatternLength, PatternPlan};
 
 fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
     let pass = builder.create_block();
@@ -13,11 +13,11 @@ fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
 impl AotCompiler<'_> {
     fn pattern_test(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
-        subject: Value, ty: &Type, pattern: &MatchPattern, miss: Block,
+        subject: Value, ty: &Type, pattern: PatternPlan<'_>, miss: Block,
     ) -> Result<(), String> {
         match pattern {
-            MatchPattern::Any => {}
-            MatchPattern::Constant(e) => {
+            PatternPlan::Any => {}
+            PatternPlan::Constant(e) => {
                 let expected = self.expr(builder, state, e)?;
                 let equal = self.binary(builder, subject, ty, BinOp::Eq, expected, ty, false)?;
                 if state.temps.remove(&expected) {
@@ -25,24 +25,23 @@ impl AotCompiler<'_> {
                 }
                 require(builder, equal, miss);
             }
-            MatchPattern::Sequence { items, rest } => {
+            PatternPlan::Sequence(sequence) => {
                 let elem = match ty {
                     Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) => t.as_ref(),
                     other => return Err(format!("AOT cannot match a list pattern against {other}")),
                 };
                 let len = self.call_runtime(builder, self.runtime.list_len, &[subject])
                     .ok_or("AOT list_len returned no length")?;
-                let cmp = if rest.is_some() { IntCC::UnsignedGreaterThanOrEqual } else { IntCC::Equal };
-                let want = builder.ins().iconst(types::I64, items.len() as i64);
-                let fits = builder.ins().icmp(cmp, len, want);
+                let (comparison, count) = match sequence.length() {
+                    PatternLength::Exactly(count) => (IntCC::Equal, count),
+                    PatternLength::AtLeast(count) => (IntCC::UnsignedGreaterThanOrEqual, count),
+                };
+                let fits = builder.ins().icmp_imm_s(comparison, len, count as i64);
                 require(builder, fits, miss);
-                for (i, part) in items.iter().enumerate() {
-                    if matches!(part, MatchPattern::Any) { continue; }
-                    let index = if rest.is_some_and(|split| i >= split) {
-                        let back = builder.ins().iconst(types::I64, (items.len() - i) as i64);
-                        builder.ins().isub(len, back)
-                    } else {
-                        builder.ins().iconst(types::I64, i as i64)
+                for (index, part) in sequence.parts() {
+                    let index = match index {
+                        PatternIndex::FromStart(index) => builder.ins().iconst(types::I64, index as i64),
+                        PatternIndex::FromEnd(offset) => builder.ins().iadd_imm_s(len, -(offset as i64)),
                     };
                     let slot = self.call_runtime(builder, self.runtime.list_get, &[subject, index])
                         .ok_or("AOT list_get returned no slot")?;
@@ -56,34 +55,35 @@ impl AotCompiler<'_> {
 
     pub(super) fn match_value(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
-        subject: &Expr, arms: &[MatchArm], result_ty: &Type,
+        plan: MatchPlan<'_>, result_ty: &Type,
     ) -> Result<Value, String> {
         let ct = self.register_type(result_ty)?.ok_or("AOT match requires a result value")?;
+        let subject = plan.subject;
         let ty = self.expr_type(subject.id)?;
         let input = self.expr(builder, state, subject)?;
         let join = builder.create_block();
         builder.append_block_param(join, ct.ir());
         let mut fresh = matches!(result_ty, Type::Str);
         let mut fallback = false;
-        for arm in arms {
+        for arm in plan.arms() {
             let miss = builder.create_block();
-            self.pattern_test(builder, state, input, &ty, &arm.pattern, miss)?;
-            if let Some(guard) = &arm.guard {
+            self.pattern_test(builder, state, input, &ty, arm.pattern, miss)?;
+            if let Some(guard) = arm.guard {
                 let condition = self.expr(builder, state, guard)?;
                 let pass = self.as_bool(builder, condition);
                 require(builder, pass, miss);
             }
-            let raw = self.expr(builder, state, &arm.result)?;
+            let raw = self.expr(builder, state, arm.result)?;
             fresh &= state.temps.remove(&raw);
             let result = if let Some(op) = drop_op(result_ty) {
-                self.own_result(builder, &arm.result, raw, op)?
-            } else if ct == ClTy::F64 && matches!(arm.result.kind, ExprKind::Int(_)) {
-                builder.ins().fcvt_from_sint(types::F64, raw)
+                self.own_result(builder, arm.result, raw, op)?
+            } else if ct == ClTy::F64 {
+                self.adapt_typed_operand(builder, arm.result, raw, ct.ir())?
             } else {
                 self.coerce(builder, raw, ct)
             };
             builder.ins().jump(join, &[BlockArg::Value(result)]);
-            if matches!(arm.pattern, MatchPattern::Any) && arm.guard.is_none() {
+            if arm.is_fallback() {
                 fallback = true;
                 break;
             }

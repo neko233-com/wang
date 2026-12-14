@@ -3,7 +3,8 @@
 //! An owned local transferred by a binding or assignment must be live on
 //! every incoming path before it can be read again. This is a static check
 //! on the reference-counted runtime, not a different memory implementation.
-//! Parameters are not moved by this pass; borrow escapes are not checked yet.
+//! Borrowed inputs are not moved. The same flow checks whether a return
+//! or a known persistent store carries an input reference; this is not lifetime checking.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -13,17 +14,20 @@ use crate::checker::{CheckedProject, StructDef};
 use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
+mod borrowed;
+
 /// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
-/// Reserved for borrows that outlive their owner (not emitted yet).
+/// Stable diagnostic code for an escape of a tracked input borrow.
 pub const E_BORROW_ESCAPE: &str = "E_BORROW_ESCAPE";
 
-/// Both bits describe possibilities, not guarantees. A read is valid only
+/// These bits describe possibilities, not guarantees. A read is valid only
 /// when no incoming path marks this binding moved.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Binding {
     owning: bool,
     moved: bool,
+    borrowed: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -44,14 +48,15 @@ impl State {
         self.scopes.iter_mut().rev().find_map(|s| s.get_mut(name))
     }
 
-    fn declare(&mut self, name: &str, owning: bool) {
-        self.scopes.last_mut().expect("ownership scope").insert(
-            name.to_owned(),
-            Binding {
-                owning,
-                moved: false,
-            },
-        );
+    fn binding(&self, name: &str) -> Option<&Binding> {
+        self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn declare(&mut self, name: &str, binding: Binding) {
+        self.scopes
+            .last_mut()
+            .expect("ownership scope")
+            .insert(name.to_owned(), binding);
     }
 
     fn join(&mut self, other: &Self) {
@@ -66,6 +71,7 @@ impl State {
                     .expect("different bindings at ownership join");
                 to.moved |= from.moved;
                 to.owning |= from.owning;
+                to.borrowed |= from.borrowed;
             }
         }
     }
@@ -107,7 +113,7 @@ impl Edges {
 }
 
 /// Run the opt-in owned-mode analysis over an already checked project.
-/// An empty result means no violation of this pass's local-move rules.
+/// An empty result means no violation of the supported local-move or borrow-escape rules.
 pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut keys: Vec<_> = project.functions.keys().collect();
@@ -120,14 +126,36 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         };
         let mut state = State::default();
         state.enter_scope();
-        for (name, _) in &def.params {
-            state.declare(name, false);
+        if let Some((owner, _)) = def.key.rsplit_once("::") {
+            if project
+                .structs
+                .get(owner)
+                .is_some_and(|owner| !owner.is_value)
+            {
+                state.declare(
+                    "self",
+                    Binding {
+                        borrowed: true,
+                        ..Binding::default()
+                    },
+                );
+            }
+        }
+        for (name, ty) in &def.params {
+            state.declare(
+                name,
+                Binding {
+                    borrowed: borrowed::is_reference_type(project, ty),
+                    ..Binding::default()
+                },
+            );
         }
         let mut analysis = Analysis {
             project,
             file: &module.source,
             diagnostics: &mut diagnostics,
             reported: HashSet::new(),
+            reported_borrows: HashSet::new(),
         };
         analysis.block(body, state, None);
     }
@@ -139,13 +167,14 @@ struct Analysis<'a> {
     file: &'a Arc<SourceFile>,
     diagnostics: &'a mut Vec<Diagnostic>,
     reported: HashSet<ExprId>,
+    reported_borrows: HashSet<ExprId>,
 }
 
 impl Analysis<'_> {
     fn block(&mut self, block: &Block, mut state: State, index: Option<&str>) -> Edges {
         state.enter_scope();
         if let Some(index) = index {
-            state.declare(index, false);
+            state.declare(index, Binding::default());
         }
         let mut flow = Edges::fallthrough(state);
         for stmt in &block.stmts {
@@ -172,22 +201,29 @@ impl Analysis<'_> {
     fn statement(&mut self, stmt: &Stmt, mut state: State) -> Edges {
         match stmt {
             Stmt::Let { name, init, .. } => {
+                let binding = self.assigned_value(init, &state);
                 self.expression(init, &mut state, true);
-                state.declare(name, self.is_owning(init));
+                state.declare(name, binding);
             }
             Stmt::Assign {
                 target, op, value, ..
             } => {
                 if *op == AssignOp::Set {
+                    let assigned = self.assigned_value(value, &state);
                     self.expression(value, &mut state, true);
+                    if assigned.borrowed
+                        && borrowed::is_persistent_destination(self.project, target)
+                    {
+                        self.report_borrow_escape(
+                            value,
+                            "stored value may retain a borrowed parameter or receiver",
+                        );
+                    }
                     if let ExprKind::Ident(name) = &target.kind {
                         // Plain assignment initializes the target without
                         // reading it, even when the old value was moved.
                         if let Some(binding) = state.binding_mut(name) {
-                            *binding = Binding {
-                                owning: self.is_owning(value),
-                                moved: false,
-                            };
+                            *binding = assigned;
                         }
                     } else {
                         self.expression(target, &mut state, false);
@@ -230,6 +266,12 @@ impl Analysis<'_> {
             Stmt::Return { value, .. } => {
                 if let Some(value) = value {
                     self.expression(value, &mut state, false);
+                    if borrowed::retains_input(self.project, &state, value) {
+                        self.report_borrow_escape(
+                            value,
+                            "returned value may retain a borrowed parameter or receiver",
+                        );
+                    }
                 }
                 return Edges::default();
             }
@@ -356,6 +398,14 @@ impl Analysis<'_> {
                 for arg in args {
                     self.expression(arg, state, false);
                 }
+                for arg in borrowed::retaining_arguments(self.project, expr, callee, args) {
+                    if borrowed::retains_input(self.project, state, arg) {
+                        self.report_borrow_escape(
+                            arg,
+                            "container store may retain a borrowed parameter or receiver",
+                        );
+                    }
+                }
             }
             ExprKind::Field { base, .. } => self.expression(base, state, false),
             ExprKind::Index { base, index } => {
@@ -372,6 +422,29 @@ impl Analysis<'_> {
                     self.expression(value, state, false);
                 }
             }
+        }
+    }
+
+    fn report_borrow_escape(&mut self, expr: &Expr, message: &'static str) {
+        if self.reported_borrows.insert(expr.id) {
+            let mut diagnostic = Diagnostic::error_code(
+                Some(self.file.clone()),
+                expr.span,
+                E_BORROW_ESCAPE,
+                message,
+            );
+            diagnostic
+                .notes
+                .push("fix: use an independently owned value or copy the needed data".into());
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    fn assigned_value(&self, expr: &Expr, state: &State) -> Binding {
+        Binding {
+            owning: self.is_owning(expr),
+            borrowed: borrowed::retains_input(self.project, state, expr),
+            moved: false,
         }
     }
 

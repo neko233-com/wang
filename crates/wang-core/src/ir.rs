@@ -5,7 +5,15 @@ use crate::checker::Res;
 use crate::types::{IntTy, Type, UIntTy};
 use crate::Span;
 
+mod call;
+mod matching;
+mod numeric;
 mod statement;
+mod store;
+pub use call::{Call, CallTarget, SpawnTargetError};
+pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
+pub use numeric::{Division, DivisionResult, DivisorRepair, FloatRelation, NumericTrap};
+pub use store::{Place, Store, StoreValue, Update};
 pub(crate) use statement::FunctionBody;
 pub use statement::{
     executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, Statement,
@@ -175,16 +183,15 @@ impl Integer {
     /// The VM and constant folder deliberately share the fallible operation.
     pub fn arithmetic(self, op: BinOp, a: i64, b: i64) -> Result<i64, &'static str> {
         use BinOp::*;
-        let bits = match op {
-            Add => a.wrapping_add(b),
-            Sub => a.wrapping_sub(b),
-            Mul => a.wrapping_mul(b),
-            Div | Mod if b == 0 => return Err("division by zero"),
-            Div if matches!(self, Self::Unsigned(_)) => ((a as u64) / (b as u64)) as i64,
-            Mod if matches!(self, Self::Unsigned(_)) => ((a as u64) % (b as u64)) as i64,
-            Div => a.wrapping_div(b),
-            Mod => a.wrapping_rem(b),
-            _ => return Err("invalid integer operation"),
+        let bits = if let Some(division) = Division::lower(op, matches!(self, Self::Unsigned(_))) {
+            division.evaluate(a, b).map_err(NumericTrap::message)?
+        } else {
+            match op {
+                Add => a.wrapping_add(b),
+                Sub => a.wrapping_sub(b),
+                Mul => a.wrapping_mul(b),
+                _ => return Err("invalid integer operation"),
+            }
         };
         Ok(self.wrap(bits))
     }

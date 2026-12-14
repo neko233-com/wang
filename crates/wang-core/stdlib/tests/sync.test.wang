@@ -161,8 +161,9 @@ fn barrier_timeout_withdraws_and_rounds_do_not_leak() {
 
 fn reader_worker(rw_h: int64, stop_h: int64, ch: Channel<int>) {
     while boolv(Sys.SyncAtomBoolLoad(stop_h, "seq_cst")) == false {
-        Sys.SyncRlock(rw_h, 500);
-        Sys.SyncRunlock(rw_h);
+        if boolv(Sys.SyncRlock(rw_h, 500)) {
+            Sys.SyncRunlock(rw_h);
+        }
     }
     ch.Send(1);
 }
@@ -178,10 +179,10 @@ fn rwlock_writer_acquires_within_budget() {
         k += 1;
     }
 
-    let start: int64 = os.now_ms();
     let got: bool = boolv(Sys.SyncWlock(rwh, 1000));
-    let waited: int64 = os.now_ms() - start;
-    Sys.SyncWunlock(rwh);
+    if got {
+        Sys.SyncWunlock(rwh);
+    }
 
     Sys.SyncAtomBoolStore(stop_h, true, "seq_cst");
     k = 0;
@@ -190,6 +191,25 @@ fn rwlock_writer_acquires_within_budget() {
         k += 1;
     }
     Assert(got == true);
+}
+
+@test
+fn rwlock_timeout_withdraws_and_preserves_shared_and_exclusive_state() {
+    let lock: int64 = i64v(Sys.SyncRwlockNew());
+    Assert(boolv(Sys.SyncRlock(lock, 0)));
+    Assert(!boolv(Sys.SyncWlock(lock, -1)));
+    Assert(!boolv(Sys.SyncWlock(lock, 5)));
+    Assert(boolv(Sys.SyncRlock(lock, 0)));
+    Sys.SyncRunlock(lock);
+    Assert(!boolv(Sys.SyncWlock(lock, 0)));
+    Sys.SyncRunlock(lock);
+
+    Assert(boolv(Sys.SyncWlock(lock, 0)));
+    Assert(!boolv(Sys.SyncRlock(lock, -1)));
+    Assert(!boolv(Sys.SyncWlock(lock, 0)));
+    Sys.SyncWunlock(lock);
+    Assert(boolv(Sys.SyncWlock(lock, 0)));
+    Sys.SyncWunlock(lock);
 }
 
 // ---- Deadlock must time out, not hang ---------------------------------------

@@ -1,0 +1,94 @@
+interface CallScorer {
+    fn score(a: int, b: int) -> int;
+}
+
+class CallMarker implements CallScorer {
+    bias: int;
+
+    fn score(a: int, b: int) -> int {
+        return self.bias + a + b;
+    }
+}
+
+fn call_note(log: List<int>, n: int) -> int {
+    log.Push(n);
+    return n;
+}
+
+fn call_note_class(log: List<int>, n: int) -> CallMarker {
+    return new CallMarker { bias: call_note(log, n) };
+}
+
+fn call_note_interface(log: List<int>, n: int) -> CallScorer {
+    return call_note_class(log, n);
+}
+
+fn call_note_list(log: List<int>, n: int) -> List<int> {
+    let items: List<int> = List.New();
+    items.Push(call_note(log, n));
+    return items;
+}
+
+fn call_extension(receiver: CallMarker, a: int, b: int) -> int {
+    return receiver.bias + a + b;
+}
+
+fn call_pair(a: int, b: int) -> int {
+    return a * 10 + b;
+}
+
+@test
+fn calls_evaluate_receiver_first_then_each_argument_once() {
+    let trace: List<int> = List.New();
+    AssertEq(call_pair(call_note(trace, 1), call_note(trace, 2)), 12);
+    AssertEq(call_note_class(trace, 3).score(call_note(trace, 4), call_note(trace, 5)), 12);
+    AssertEq(call_note_interface(trace, 6).score(call_note(trace, 7), call_note(trace, 8)), 21);
+    AssertEq(call_note_class(trace, 9).call_extension(call_note(trace, 10), call_note(trace, 11)), 30);
+    call_note_list(trace, 12).Set((call_note(trace, 13) - 13) as int32, call_note(trace, 14));
+    Assert(true || call_note(trace, 99) == 99);
+    AssertEq(trace.Len(), 14);
+    for i in 0..14 {
+        AssertEq(trace.Get(i), i + 1);
+    }
+}
+
+fn task_ready(log: List<int>) -> bool {
+    return call_note(log, 1) == 1;
+}
+
+fn task_sample(log: List<int>) -> float64 {
+    call_note(log, 2);
+    return 2.5;
+}
+
+fn task_token(log: List<int>) -> uint64 {
+    call_note(log, 3);
+    return (-1) as uint64;
+}
+
+fn typed_call_worker(ch: Channel<int>, ready: bool, sample: float64, token: uint64) {
+    if (ready && sample == 2.5 && ToString(token) == "18446744073709551615") {
+        ch.Send(22);
+    } else {
+        ch.Send(11);
+    }
+}
+
+@test
+fn detached_call_keeps_bool_float_uint_and_caller_evaluation_order() {
+    let ch: Channel<int> = Channel.Create(1);
+    let trace: List<int> = List.New();
+    wang func typed_call_worker(ch, task_ready(trace), task_sample(trace), task_token(trace));
+    AssertEq(ch.Receive(), 22);
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 3);
+    ch.Close();
+}
+
+fn main() {
+    calls_evaluate_receiver_first_then_each_argument_once();
+    detached_call_keeps_bool_float_uint_and_caller_evaluation_order();
+    Io.Println("checked calls: 2 scenarios");
+}

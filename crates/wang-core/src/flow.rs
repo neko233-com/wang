@@ -92,8 +92,8 @@ impl Builder<'_> {
             let span = instruction.span;
             next = match &instruction.op {
                 Statement::Bind { init, .. } => self.node("bind", span, &[init], vec![next]),
-                Statement::Assign { target, value, .. } => {
-                    self.node("assign", span, &[target, value], vec![next])
+                Statement::Assign(store) => {
+                    self.node("assign", span, &[&store.target, &store.rhs], vec![next])
                 }
                 Statement::Evaluate(expr) => self.node("eval", span, &[expr], vec![next]),
                 Statement::Spawn(call) => self.node("spawn", span, &[call], vec![next]),

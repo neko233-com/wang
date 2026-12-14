@@ -10,7 +10,7 @@
 //! returns. Wasm uses a separate single-thread FIFO queue in `interp.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
@@ -45,7 +45,7 @@ struct Job {
     module: usize,
     name: String,
     args: Vec<SendValue>,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<crate::builtins::TaskCancellation>>,
     task_id: Option<i64>,
 }
 
@@ -108,7 +108,7 @@ impl Scheduler {
         name: String,
         args: Vec<SendValue>,
         task_id: i64,
-        cancel: Arc<AtomicBool>,
+        cancel: Arc<crate::builtins::TaskCancellation>,
     ) {
         self.submit_job(program, module, name, args, Some(cancel), Some(task_id));
     }
@@ -119,7 +119,7 @@ impl Scheduler {
         module: usize,
         name: String,
         args: Vec<SendValue>,
-        cancel: Option<Arc<AtomicBool>>,
+        cancel: Option<Arc<crate::builtins::TaskCancellation>>,
         task_id: Option<i64>,
     ) {
         self.state.pending.fetch_add(1, Ordering::SeqCst);
@@ -219,7 +219,7 @@ fn worker_loop(
             let cancelled = || {
                 cancel
                     .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    .is_some_and(|flag| flag.is_cancelled())
             };
             if let Err(diagnostics) = vm.load(job.program, false) {
                 if !cancelled() {

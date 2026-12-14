@@ -497,6 +497,7 @@ pub var shared: int = 0;     // 跨模块可见
 
 - `hot` 只能搭配 `var`；写成 `hot let` 报错：`` `hot` globals must be declared with `var` so their state can be restored ``。
 - hot 全局在热重载时保留旧值，机制与边界见 [`./hot-reload.md`](./hot-reload.md)。
+- 显式标量或集合类型的全局可以使用已有的类型默认值。`memview`、`Channel<T>`、`Task`、`Cancellation` 和显式所有权/arena 句柄没有合法默认实例，必须写初始化表达式，否则普通检查报 `E_GLOBAL_INIT_REQUIRED`。枚举和引用类的全局仍须按原规则初始化。局部 `let/val/var` 一直要求初始化表达式；普通 `new` 构造必须给出每个字段。本规则不改变全局初始化顺序或反射构造。
 
 ### 5.7 可见性：大写 public / 小写 private
 
@@ -575,9 +576,9 @@ y %= 2;
 
 赋值目标可以是局部变量、字段（`self.hp += amount`）或索引位置。
 
-普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。
+普通赋值 `=` 先求右值，再定位写入目标。例如 `obj.list()[obj.index()] = obj.value();` 依次调用 `value`、`list`、`index`，每个只调用一次。方法调用 `obj.list().Set(obj.index(), obj.value());` 则先求接收者，再从左到右求实参，依次调用 `list`、`index`、`value`。自由函数、类方法、接口分派和扩展方法使用同一[调用计划](checked-call-execution.md)。
 
-普通二元运算先取左值再取右值，`&&` 和 `||` 短路时不执行右侧。复合赋值按“读旧值、算右侧、定位并写回”执行。`base()[index()] += rhs();` 的调用顺序是 `base → index → rhs → base → index`。两次定位可能返回不同目标；如只需定位一次，请先把接收者和下标保存到局部变量。`mod.Total += n;` 直接读写导入模块的公开可变全局变量，不受同名局部变量影响。
+普通二元运算先取左值再取右值，`&&` 和 `||` 短路时不执行右侧。复合赋值按“读旧值、算右侧、定位并写回”执行。`base()[index()] += rhs();` 的调用顺序是 `base → index → rhs → base → index`。两次定位可能返回不同目标；如只需定位一次，请先把接收者和下标保存到局部变量。`mod.Total += n;` 直接读写导入模块的公开可变全局变量，不受同名局部变量影响。两端共用[赋值位置计划](checked-store-execution.md)；计算失败不会执行写回的第二次定位。
 
 ### 6.3 条件 `if` / `else`
 
@@ -711,7 +712,7 @@ let n = boxed as int;        // ok
 ```
 
 
-### 7.7 模式匹配表达式 `match` [partial · 已写待验]
+### 7.7 模式匹配表达式 `match` [partial · Windows 双端已验]
 
 ```wang
 enum Status { Pending = 1, Shipped = 2 }
@@ -730,7 +731,7 @@ fn action(state: Status, attempts: int) -> string {
 - 枚举或布尔值要列全无守卫分支，或使用 `_` 兜底。新增成员后遗漏的分支由 `E_MATCH_MISSING` 列明；已有无守卫模式完全覆盖的重复分支报 `E_MATCH_UNREACHABLE`。守卫不计入穷尽覆盖。
 - 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
 - 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
-- 目前不支持从模式中绑定新变量。四条执行路径、移动宿主和编辑器仍待集中验收；不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+- 目前不支持从模式中绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径、移动宿主和编辑器仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
 
 完整示例见 [订单分派](../examples/dispatch_match.wang)。
 
@@ -865,7 +866,7 @@ fn main() {
 - **执行模型是运行到完成**：`Time.SleepMs` 等阻塞宿主调用会占住一个 worker，直到调用返回；当前没有栈切换、抢占或通用阻塞感知扩容。`Task.Join` 是唯一会主动扩容的阻塞点。
 - worker 内 panic 会被捕获并打印 `[wang] a coroutine panicked`，不会击穿主进程；协程失败诊断写 stderr，不回传主 VM。
 - 等待 native 协程结束由调度器 `pending` 归零控制；程序退出会等待全部协程。wasm 下在协作让出点或退出时按顺序执行完队列。
-- 仅支持 Wang 代码内的自由函数；不能 `wang func` 一个 `extern fn`。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
+- 实参在调用者内从左到右各求值一次。仅支持 Wang 代码内的自由函数；`extern fn`、方法和内置目标在检查期拒绝。匿名 `wang func() { ... }()` 依赖闭包，当前未支持。
 - 不开放裸线程创建：没有 `thread.create` / `thread.spawn`；用户只通过 `wang func` 创建逻辑协程。
 - 线程信息命名空间：`Thread.Id()`（native 返回调度器 worker id，主线程 1、worker 从 2 起；wasm 恒为 0）、`Thread.AvailableParallelism()`（native 返回池大小；wasm 恒为 1）、`Thread.YieldNow()`（wasm 触发协作让出）。`examples/thread.wang` 与 `examples/mn.wang` 可跑。
 
@@ -912,15 +913,15 @@ fn main() {
 |---|---|
 | `Task.Launch(fn, args...)` | 启动一个任务，返回 `Task` |
 | `Task.LaunchWith(token, fn, args...)` | 绑定取消令牌后启动 |
-| `cancel() -> bool` | 请求取消；已完成或已取消返回 `false` |
+| `cancel() -> bool` | 只请求取消该任务，不取消共享令牌；已结束或已请求取消返回 `false` |
 | `join()` / `await() -> bool` | 等待结束；正常完成 `true`，被取消 `false` |
 | `isDone()` | 已结束（正常或被取消） |
 | `isCompleted()` | 正常完成且未被取消 |
-| `isCancelled()` | 取消标志已置位 |
+| `isCancelled()` | 正在运行时有取消请求；结束后返回保存的结果 |
 
 **CancellationToken**
 
-`Cancel.Token()` / `Cancellation.Token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消全部生效。
+`Cancel.Token()` / `Cancellation.Token()` 创建令牌；`cancel()` 置位，`isCancelled()` 查询，`throwIfCancelled()` 在已取消时抛错。多个任务可以共享同一个令牌，一次取消通知所有仍在运行的绑定任务。任务结束时冻结结果，之后的令牌取消不会改变 Join 或状态查询。
 
 **取消语义**
 
@@ -1166,6 +1167,6 @@ wang version
 
 ### 整数求值与求值顺序
 
-整数的加减乘、取负和显式整数转换在每一步按结果位宽回绕，复合赋值在写回前同样收窄。外层提升到较宽类型不改变已经完成的内层操作。例如 `(255 as int8) + (1 as int64)` 为 0。除法向零截断，余数随被除数；有符号最小值除以 -1 为自身，余数为 0。整数除零是运行时错误。无符号排序、除余、浮点转换及十进制输出不把最高位当成符号。
+整数的加减乘、取负和显式整数转换在每一步按结果位宽回绕，复合赋值在写回前同样收窄。外层提升到较宽类型不改变已经完成的内层操作。例如 `(255 as int8) + (1 as int64)` 为 0。除法向零截断，余数随被除数；有符号最小值除以 -1 为自身，余数为 0。整数除零是运行时错误。浮点有序比较遇到 NaN 报错，等于和不等于仍按 IEEE 规则。见[共用数值失败边](numeric-failure-edges.md)。无符号排序、除余、浮点转换及十进制输出不把最高位当成符号。
 
 检查器仅对已知的纯整数算术子树折叠常量。除零不折叠，不会提前执行未选中的 `&&` 或 `||` 右侧。普通操作数从左到右求值；`await` 在 VM 与 Cranelift 中都同步求值一次，不能用它隐式启动后台任务。见[回归样例](../tests/typed-operators.test.wang)。

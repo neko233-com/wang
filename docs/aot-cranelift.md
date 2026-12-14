@@ -468,7 +468,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 1. 读 Cranelift 目标文件 + 内嵌运行时目标文件（CI 预编译，按 target 分表 `include_bytes!`；目标机无编译器）。
 2. 段合并（`.text/.rdata/.data/.bss`）、VA 分配、符号解析、重定位应用（PE `ADDR64/ADDR32NB/REL32/REL32_n/SECREL`；ELF `R_X86_64_PC32/PLT32/64` 及 AArch64 对应项；Mach-O `X86_64_RELOC_*` / `ARM64_RELOC_*`）。
 3. 自写可执行头；Windows 生成导入表（仅 kernel32 / ntdll 若干函数）；Linux / macOS 直接 syscall，无动态依赖。
-4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；现有 Windows x64 freestanding 对象随源码更新，其余生成物按实际追踪清单处理，构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
+4. 运行时目标文件预编译：dev/CI 期由 `scripts/build-aot-runtime.ps1` 探测 vcvars，固定参数 `/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c` 编译 `runtime.c`、`runtime_types.c`、`sync_runtime.c`、`log_runtime.c`到 `crates/wang-aot/assets/`，打印每个 obj 的 SHA256 与体积；跟踪的 freestanding 对象在合入 chkstk 时清空非运行时 CodeView 与编译器校验元数据，不带开发机检出路径；其余 Windows x64 对象按源码本地生成，其余生成物按实际追踪清单处理，构建期 `build.rs` 扫描 `assets/*.obj|*.o` 生成内嵌清单，缺失时链接期报修复命令，不回退 `link.exe`/VM。发布期 CI 按 target 分表 clang 预编译各目标 `.o`。
 
 #### Windows x64 大型 COFF 输入节
 

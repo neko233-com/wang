@@ -1,0 +1,81 @@
+class StoreCursor {
+    next: int;
+
+    fn locate(log: List<int>) -> int {
+        log.Push(2);
+        let at = self.next;
+        self.next += 1;
+        return at;
+    }
+}
+
+fn store_base(log: List<int>, items: List<int>) -> List<int> {
+    log.Push(1);
+    return items;
+}
+
+fn store_index(log: List<int>, position: int) -> int {
+    log.Push(2);
+    return position;
+}
+
+fn store_rhs(log: List<int>, value: int) -> int {
+    log.Push(3);
+    return value;
+}
+
+@test
+fn plain_store_evaluates_rhs_before_location() {
+    let trace: List<int> = List.New();
+    let items: List<int> = List.New();
+    items.Push(10);
+    store_base(trace, items)[store_index(trace, 0)] = store_rhs(trace, 8);
+    AssertEq(items.Get(0), 8);
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 3);
+    AssertEq(trace.Get(1), 1);
+    AssertEq(trace.Get(2), 2);
+}
+
+@test
+fn compound_store_can_write_to_a_different_place_than_it_read() {
+    let trace: List<int> = List.New();
+    let items: List<int> = List.New();
+    items.Push(10);
+    items.Push(20);
+    let cursor = new StoreCursor { next: 0 };
+    store_base(trace, items)[cursor.locate(trace)] += store_rhs(trace, 7);
+    AssertEq(cursor.next, 2);
+    AssertEq(items.Get(0), 10);
+    AssertEq(items.Get(1), 17);
+    AssertEq(trace.Len(), 5);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 3);
+    AssertEq(trace.Get(3), 1);
+    AssertEq(trace.Get(4), 2);
+}
+
+fn store_publish(values: List<string>, current: string) -> string {
+    values.Push(current);
+    return " appended";
+}
+
+@test
+fn checked_local_store_wraps_and_append_keeps_published_alias() {
+    var n: int8 = 127;
+    n = n + 1;
+    AssertEq(n, -128);
+    let aliases: List<string> = List.New();
+    var text = "original text stored in the current buffer";
+    text = text + store_publish(aliases, text);
+    AssertEq(text, "original text stored in the current buffer appended");
+    AssertEq(aliases.Get(0), "original text stored in the current buffer");
+}
+
+fn main() {
+    plain_store_evaluates_rhs_before_location();
+    compound_store_can_write_to_a_different_place_than_it_read();
+    checked_local_store_wraps_and_append_keeps_published_alias();
+    Io.Println("checked stores: 3 scenarios");
+}

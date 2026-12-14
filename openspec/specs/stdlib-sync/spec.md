@@ -27,7 +27,7 @@
 - `Mutex.lock(timeout_ms)` MUST 返回 `bool`：拿到为 `true`，超时为 `false`；
   `unlock()` MUST 释放。`Mutex` 不可重入：同线程重入 MUST 超时返回 `false`，不得挂死。
 - `RwLock.read_lock/write_lock(timeout_ms)` 与 `read_unlock/write_unlock` MUST 提供
-  读者并发、写者独占语义；写者不得被读者无限饿死（实现为计数轮换，不承诺严格公平）。
+  读者并发、写者独占。已登记等待的写者 MUST 阻止新读者进入；超时 MUST 撤销登记。不承诺写者之间严格按先后排队。
 - `timeout_ms <= 0` 为非阻塞尝试一次。
 
 #### Scenario: R1-lock 场景
@@ -121,7 +121,7 @@
 **非目标**
 
 - 不实现调度器 / 协程状态机 / 抢占式调度；`std.sync` 只保护共享状态。
-- 不做 `RwLock` 严格公平队列或写者优先；不提供超时以外的取消回调。
+- 不做 `RwLock` 严格公平队列；不提供超时以外的取消回调。
 - 不把同步对象以值拷贝方式跨线程共享；跨线程仅传数值句柄。
 
 #### Scenario: 检查并行分派支持范围

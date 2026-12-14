@@ -2,14 +2,17 @@ use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::analysis::AnalysisSink;
+use crate::builtins::TaskCancellation;
 use crate::ast::*;
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::host::Host;
-use crate::ir::{executable_body, Body, Instruction, Jump, Statement};
+use crate::ir::{
+    executable_body, Body, Call, CallTarget, FloatRelation, Instruction, Jump, MatchPlan,
+    PatternPlan, Place, Statement, StoreValue,
+};
 use crate::profiler::Profiler;
 use crate::source::{Diagnostic, Span};
 use crate::types::{FloatTy, Type};
@@ -86,6 +89,7 @@ pub(crate) enum SendValue {
     Void,
     Bool(bool),
     Int(i64),
+    UInt(u64),
     Float(f64),
     Str(String),
     Array(Vec<SendValue>),
@@ -104,7 +108,7 @@ impl SendValue {
             Value::Void => SendValue::Void,
             Value::Bool(v) => SendValue::Bool(*v),
             Value::Int(v) => SendValue::Int(*v),
-            Value::UInt(v) => SendValue::Int(*v as i64),
+            Value::UInt(v) => SendValue::UInt(*v),
             Value::Float(v) => SendValue::Float(*v),
             Value::Str(v) => SendValue::Str(v.to_string()),
             Value::Array(items) | Value::List(items) => SendValue::Array(
@@ -149,6 +153,7 @@ impl SendValue {
             SendValue::Void => Value::Void,
             SendValue::Bool(v) => Value::Bool(v),
             SendValue::Int(v) => Value::Int(v),
+            SendValue::UInt(v) => Value::UInt(v),
             SendValue::Float(v) => Value::Float(v),
             SendValue::Str(v) => Value::str(v),
             SendValue::Array(items) => {
@@ -171,7 +176,7 @@ struct WebCoroutine {
     name: String,
     args: Vec<Value>,
     task_id: Option<i64>,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<TaskCancellation>>,
 }
 
 /// Package imports and builtin namespaces of the checked program, deduplicated and
@@ -204,7 +209,7 @@ pub struct Vm<H: Host> {
     pub reload_count: u64,
     reload_slot: Arc<Mutex<Option<Arc<CheckedProject>>>>,
     initializing: bool,
-    cancel_flag: Option<Arc<AtomicBool>>,
+    cancel_flag: Option<Arc<TaskCancellation>>,
     rng_state: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fs_grants: Arc<crate::builtins::FsGrants>,
@@ -292,14 +297,14 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    pub(crate) fn set_cancel_flag(&mut self, flag: Arc<AtomicBool>) {
+    pub(crate) fn set_cancel_flag(&mut self, flag: Arc<TaskCancellation>) {
         self.cancel_flag = Some(flag);
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel_flag
             .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            .is_some_and(|flag| flag.is_cancelled())
     }
 
     pub(crate) fn check_cancelled(&self, module: usize, span: Span) -> Result<(), RuntimeError> {
@@ -456,7 +461,14 @@ impl<H: Host> Vm<H> {
                 let Some(value) = self.globals.get(&prior.key) else { continue };
                 let migrated = migration
                     .migrate_hot_value(&prior.ty, &global.ty, value, &global.name, 0)
-                    .map_err(|message| vec![Diagnostic::error_plain(message)])?;
+                    .map_err(|message| {
+                        vec![Diagnostic::error_code(
+                            None,
+                            Span::default(),
+                            "E_HOT_SCHEMA_INCOMPATIBLE",
+                            message,
+                        )]
+                    })?;
                 globals.insert(global.key.clone(), migrated);
                 preserved_keys.insert(global.key.clone());
             }
@@ -669,7 +681,7 @@ impl<H: Host> Vm<H> {
                 let cancelled = task
                     .cancel
                     .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                    .is_some_and(|flag| flag.is_cancelled());
                 if !cancelled {
                     for diagnostic in diagnostics {
                         let line = format!(
@@ -900,17 +912,16 @@ impl<H: Host> Vm<H> {
                     .insert(name.clone(), value);
                 Ok(Flow::Normal)
             }
-            Statement::Assign { target, op, value } => {
-                let target_ty = self.expr_type(target.id);
-                let new_value = if *op == AssignOp::Set {
-                    self.eval(module, scopes, value)?
-                } else {
-                    let left = self.eval(module, scopes, target)?;
-                    let right = self.eval(module, scopes, value)?;
-                    let bin = crate::ir::compound(*op).expect("compound assignment");
-                    self.binary_values(module, span, bin, left, right, &target_ty)?
+            Statement::Assign(store) => {
+                let value = match store.value_plan() {
+                    StoreValue::Set(rhs) => self.eval(module, scopes, rhs)?,
+                    StoreValue::Compound { read, operator, rhs } => {
+                        let left = self.eval(module, scopes, read)?;
+                        let right = self.eval(module, scopes, rhs)?;
+                        self.binary_values(module, span, operator, left, right, &store.ty)?
+                    }
                 };
-                self.assign(module, scopes, target, new_value)?;
+                self.write_place(module, scopes, store.destination(), store.target.span, value)?;
                 Ok(Flow::Normal)
             }
             Statement::Evaluate(e) => {
@@ -993,35 +1004,16 @@ impl<H: Host> Vm<H> {
         call: &Expr,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        let ExprKind::Call { args, .. } = &call.kind else {
-            return Err(RuntimeError::new(
-                module,
-                span,
-                "`wang func` expects a function call",
-            ));
-        };
-        let Res::Fn {
-            module: target_module,
-            name,
-            is_extern,
-            dll: _,
-        } = self.resolution(call.id)
-        else {
-            return Err(RuntimeError::new(
-                module,
-                span,
-                "`wang func` currently supports free functions declared in Wang code",
-            ));
-        };
-        if is_extern {
-            return Err(RuntimeError::new(
-                module,
-                span,
-                "`wang func` cannot spawn an `extern fn`",
-            ));
-        }
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
+        let resolution = self.resolution(call.id);
+        let plan = Call::lower(call, &resolution).ok_or_else(|| {
+            RuntimeError::new(module, span, "`wang func` expects a checked function call")
+        })?;
+        let (target_module, name) = plan
+            .detached_target()
+            .map_err(|e| RuntimeError::new(module, span, e.message()))?;
+        let name = name.to_string();
+        let mut values = Vec::with_capacity(plan.arguments().len());
+        for arg in plan.operands() {
             let value = self.eval(module, scopes, arg)?;
             let value = SendValue::from_value(&value)
                 .map_err(|e| RuntimeError::new(module, arg.span, e))?;
@@ -1185,15 +1177,20 @@ impl<H: Host> Vm<H> {
                 ))
             }
             ExprKind::EnumVariant { value, .. } => Ok(Value::Int(*value)),
-            ExprKind::Match { subject, arms } => {
-                let subject = self.eval(module, scopes, subject)?;
-                for arm in arms {
-                    if !self.match_pattern(module, scopes, &subject, &arm.pattern)? { continue; }
-                    if let Some(guard) = &arm.guard {
-                        let pass = self.eval(module, scopes, guard)?;
-                        if !cond_truthy(&pass, module, guard.span)? { continue; }
+            ExprKind::Match { .. } => {
+                let plan = MatchPlan::lower(expr).expect("checked match expression");
+                let subject = self.eval(module, scopes, plan.subject)?;
+                for arm in plan.arms() {
+                    if !self.match_pattern(module, scopes, &subject, arm.pattern)? {
+                        continue;
                     }
-                    return self.eval(module, scopes, &arm.result);
+                    if let Some(guard) = arm.guard {
+                        let pass = self.eval(module, scopes, guard)?;
+                        if !cond_truthy(&pass, module, guard.span)? {
+                            continue;
+                        }
+                    }
+                    return self.eval(module, scopes, arm.result);
                 }
                 Err(RuntimeError::new(module, expr.span, "unmatched value in exhaustive match"))
             }
@@ -1260,99 +1257,7 @@ impl<H: Host> Vm<H> {
                 expr.span,
                 "range expressions are only valid in `for` loops",
             )),
-            ExprKind::Call { callee, args } => {
-                let res = self.resolution(expr.id);
-                match res {
-                    Res::Fn {
-                        module: target,
-                        name,
-                        ..
-                    } => {
-                        let values = self.eval_args(module, scopes, args)?;
-                        self.call_function(target, &name, values, expr.span)
-                    }
-                    Res::Builtin { name } => {
-                        let values = self.eval_args(module, scopes, args)?;
-                        crate::builtins::call_builtin(self, &name, values, module, expr.span)
-                    }
-                    Res::Simd { op } => {
-                        let values = self.eval_args(module, scopes, op.operands(args))?;
-                        crate::builtins::call_simd(op, &values, module, expr.span)
-                    }
-                    Res::Method { name } => {
-                        let ExprKind::Field { base, .. } = &callee.kind else {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                "invalid method call",
-                            ));
-                        };
-                        let receiver = self.eval(module, scopes, base)?;
-                        let values = self.eval_args(module, scopes, args)?;
-                        crate::builtins::call_method(
-                            self, &name, receiver, values, module, expr.span,
-                        )
-                    }
-                    Res::UserMethod { key, owner: _ } => {
-                        let ExprKind::Field { base, .. } = &callee.kind else {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                "invalid method call",
-                            ));
-                        };
-                        let receiver = self.eval(module, scopes, base)?;
-                        let values = self.eval_args(module, scopes, args)?;
-                        self.call_method(&key, receiver, values, expr.span)
-                    }
-                    Res::Extension {
-                        module: target,
-                        name,
-                    } => {
-                        let ExprKind::Field { base, .. } = &callee.kind else {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                "invalid extension call",
-                            ));
-                        };
-                        let receiver = self.eval(module, scopes, base)?;
-                        let mut values = vec![receiver];
-                        values.extend(self.eval_args(module, scopes, args)?);
-                        self.call_function(target, &name, values, expr.span)
-                    }
-                    Res::InterfaceMethod { method, .. } => {
-                        let ExprKind::Field { base, .. } = &callee.kind else {
-                            return Err(RuntimeError::new(
-                                module,
-                                expr.span,
-                                "invalid interface method call",
-                            ));
-                        };
-                        let receiver = self.eval(module, scopes, base)?;
-                        let runtime_key = match &receiver {
-                            Value::Obj(obj) => {
-                                let key = obj.borrow().key.clone();
-                                format!("{}::{}", key, method)
-                            }
-                            _ => {
-                                return Err(RuntimeError::new(
-                                    module,
-                                    expr.span,
-                                    "interface method receiver is not a class instance",
-                                ))
-                            }
-                        };
-                        let values = self.eval_args(module, scopes, args)?;
-                        self.call_method(&runtime_key, receiver, values, expr.span)
-                    }
-                    _ => Err(RuntimeError::new(
-                        module,
-                        expr.span,
-                        "unresolved function call",
-                    )),
-                }
-            }
+            ExprKind::Call { .. } => self.eval_call(module, scopes, expr),
             ExprKind::Field { base, name } => {
                 let res = self.resolution(expr.id);
                 if let Res::EnumVariant { value, .. } = &res {
@@ -1511,84 +1416,119 @@ impl<H: Host> Vm<H> {
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
         subject: &Value,
-        pattern: &MatchPattern,
+        pattern: PatternPlan<'_>,
     ) -> Result<bool, RuntimeError> {
         match pattern {
-            MatchPattern::Any => Ok(true),
-            MatchPattern::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
-            MatchPattern::Sequence { items, rest } => {
-                let (Value::Array(values) | Value::List(values)) = subject else { return Ok(false) };
+            PatternPlan::Any => Ok(true),
+            PatternPlan::Constant(e) => Ok(values_equal(subject, &self.eval(module, scopes, e)?)),
+            PatternPlan::Sequence(sequence) => {
+                let (Value::Array(values) | Value::List(values)) = subject else {
+                    return Ok(false);
+                };
                 let values = values.borrow();
-                if values.len() < items.len() || (rest.is_none() && values.len() != items.len()) {
+                if !sequence.length().accepts(values.len()) {
                     return Ok(false);
                 }
-                for (i, part) in items.iter().enumerate() {
-                    if matches!(part, MatchPattern::Any) { continue; }
-                    let at = if rest.is_some_and(|split| i >= split) {
-                        values.len() - (items.len() - i)
-                    } else { i };
-                    if !self.match_pattern(module, scopes, &values[at], part)? { return Ok(false); }
+                for (index, part) in sequence.parts() {
+                    let at = index.resolve(values.len()).expect("guarded match pattern index");
+                    if !self.match_pattern(module, scopes, &values[at], part)? {
+                        return Ok(false);
+                    }
                 }
                 Ok(true)
             }
         }
     }
 
-    fn eval_args(
+    fn eval_call(
         &mut self,
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
-        args: &[Expr],
-    ) -> Result<Vec<Value>, RuntimeError> {
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            values.push(self.eval(module, scopes, arg)?);
+        expr: &Expr,
+    ) -> Result<Value, RuntimeError> {
+        let resolution = self.resolution(expr.id);
+        let plan = Call::lower(expr, &resolution)
+            .ok_or_else(|| RuntimeError::new(module, expr.span, "unresolved function call"))?;
+        let span = expr.span;
+        match plan.target {
+            CallTarget::Function { module: target, name, .. }
+            | CallTarget::Extension { module: target, name, .. } => {
+                let values = self.eval_args(module, scopes, plan.operands())?;
+                self.call_function(target, name, values, span)
+            }
+            CallTarget::Builtin(name) => {
+                let values = self.eval_args(module, scopes, plan.operands())?;
+                crate::builtins::call_builtin(self, name, values, module, span)
+            }
+            CallTarget::Simd(op) => {
+                let values = self.eval_args(module, scopes, plan.operands())?;
+                crate::builtins::call_simd(op, &values, module, span)
+            }
+            CallTarget::BuiltinMethod { name, receiver } => {
+                let receiver = self.eval(module, scopes, receiver)?;
+                let values = self.eval_args(module, scopes, plan.arguments())?;
+                crate::builtins::call_method(self, name, receiver, values, module, span)
+            }
+            CallTarget::UserMethod { key, receiver } => {
+                let receiver = self.eval(module, scopes, receiver)?;
+                let values = self.eval_args(module, scopes, plan.arguments())?;
+                self.call_method(key, receiver, values, span)
+            }
+            CallTarget::InterfaceMethod { method, receiver, .. } => {
+                let receiver = self.eval(module, scopes, receiver)?;
+                let runtime_key = match &receiver {
+                    Value::Obj(obj) => format!("{}::{}", obj.borrow().key, method),
+                    _ => {
+                        return Err(RuntimeError::new(
+                            module,
+                            span,
+                            "interface method receiver is not a class instance",
+                        ))
+                    }
+                };
+                let values = self.eval_args(module, scopes, plan.arguments())?;
+                self.call_method(&runtime_key, receiver, values, span)
+            }
         }
-        Ok(values)
     }
 
-    fn assign(
+    fn eval_args<'a>(
         &mut self,
         module: usize,
         scopes: &mut Vec<HashMap<String, Value>>,
-        target: &Expr,
+        args: impl IntoIterator<Item = &'a Expr>,
+    ) -> Result<Vec<Value>, RuntimeError> {
+        args.into_iter()
+            .map(|arg| self.eval(module, scopes, arg))
+            .collect()
+    }
+
+    fn write_place(
+        &mut self,
+        module: usize,
+        scopes: &mut Vec<HashMap<String, Value>>,
+        place: Place<'_>,
+        span: Span,
         value: Value,
     ) -> Result<(), RuntimeError> {
-        match &target.kind {
-            ExprKind::Ident(name) => {
-                for scope in scopes.iter_mut().rev() {
-                    if let Some(slot) = scope.get_mut(name) {
-                        *slot = value;
-                        return Ok(());
-                    }
-                }
-                let key = match self.resolution(target.id) {
-                    Res::Global { module, name } => format!("m{}::{}", module, name),
-                    _ => format!("m{}::{}", module, name),
-                };
-                if self.globals.contains_key(&key) {
-                    self.globals.insert(key, value);
-                    Ok(())
-                } else {
-                    Err(RuntimeError::new(
-                        module,
-                        target.span,
-                        format!("unknown variable `{}`", name),
-                    ))
-                }
+        match place {
+            Place::Local(name) => {
+                let slot = scopes
+                    .iter_mut()
+                    .rev()
+                    .find_map(|scope| scope.get_mut(name))
+                    .ok_or_else(|| RuntimeError::new(module, span, format!("unknown local `{name}`")))?;
+                *slot = value;
+                Ok(())
             }
-            ExprKind::Field { base, name } => {
-                if let Res::Global {
-                    module: target_module,
-                    name: global_name,
-                } = self.resolution(target.id)
-                {
-                    let key = format!("m{}::{}", target_module, global_name);
-                    if self.globals.contains_key(&key) {
-                        self.globals.insert(key, value);
-                        return Ok(());
-                    }
-                }
+            Place::Global { module: target_module, name } => {
+                let key = format!("m{target_module}::{name}");
+                let slot = self.globals.get_mut(&key)
+                    .ok_or_else(|| RuntimeError::new(module, span, format!("unknown global `{name}`")))?;
+                *slot = value;
+                Ok(())
+            }
+            Place::Field { base, name } => {
                 let object = self.eval(module, scopes, base)?;
                 match object {
                     Value::Obj(obj) => {
@@ -1599,19 +1539,19 @@ impl<H: Host> Vm<H> {
                         } else {
                             Err(RuntimeError::new(
                                 module,
-                                target.span,
+                                span,
                                 format!("object has no field `{}`", name),
                             ))
                         }
                     }
                     other => Err(RuntimeError::new(
                         module,
-                        target.span,
+                        span,
                         format!("cannot assign a field of `{}`", other.type_name()),
                     )),
                 }
             }
-            ExprKind::Index { base, index } => {
+            Place::Index { base, index } => {
                 let array = self.eval(module, scopes, base)?;
                 let idx = self.eval(module, scopes, index)?;
                 let i = idx.as_i64().unwrap_or(-1);
@@ -1621,7 +1561,7 @@ impl<H: Host> Vm<H> {
                         if i < 0 || i as usize >= items.len() {
                             return Err(RuntimeError::new(
                                 module,
-                                target.span,
+                                span,
                                 format!("array index {} out of bounds (length {})", i, items.len()),
                             ));
                         }
@@ -1633,7 +1573,7 @@ impl<H: Host> Vm<H> {
                         if i < 0 || i as usize >= d.len() {
                             return Err(RuntimeError::new(
                                 module,
-                                target.span,
+                                span,
                                 format!("byte[] index {} out of bounds (length {})", i, d.len()),
                             ));
                         }
@@ -1646,7 +1586,7 @@ impl<H: Host> Vm<H> {
                         if i < 0 || i as usize >= view.len {
                             return Err(RuntimeError::new(
                                 module,
-                                target.span,
+                                span,
                                 format!(
                                     "memview index {} out of bounds (view length {})",
                                     i, view.len
@@ -1659,16 +1599,11 @@ impl<H: Host> Vm<H> {
                     }
                     other => Err(RuntimeError::new(
                         module,
-                        target.span,
+                        span,
                         format!("cannot assign an index of `{}`", other.type_name()),
                     )),
                 }
             }
-            _ => Err(RuntimeError::new(
-                module,
-                target.span,
-                "expression is not assignable",
-            )),
         }
     }
 
@@ -1682,6 +1617,14 @@ impl<H: Host> Vm<H> {
         ty: &Type,
     ) -> Result<Value, RuntimeError> {
         use BinOp::*;
+        if let (Value::Float(left), Value::Float(right), Some(relation)) =
+            (&left, &right, FloatRelation::lower(op))
+        {
+            return relation
+                .evaluate(*left, *right)
+                .map(Value::Bool)
+                .map_err(|error| RuntimeError::new(module, span, error.message()));
+        }
         match op {
             Add if matches!(left, Value::Str(_)) || matches!(right, Value::Str(_)) => {
                 Ok(Value::str(format!("{}{}", left.display(), right.display())))
@@ -1693,9 +1636,6 @@ impl<H: Host> Vm<H> {
                     (Value::Str(a), Value::Str(b)) => a.cmp(b),
                     (Value::Int(a), Value::Int(b)) => a.cmp(b),
                     (Value::UInt(a), Value::UInt(b)) => a.cmp(b),
-                    (Value::Float(a), Value::Float(b)) => a
-                        .partial_cmp(b)
-                        .ok_or_else(|| RuntimeError::new(module, span, "cannot compare NaN"))?,
                     _ => {
                         return Err(RuntimeError::new(
                             module,
@@ -2011,13 +1951,23 @@ impl<'a> HotMigration<'a> {
             Value::Bytes(v) => Rc::as_ptr(v) as usize,
             _ => return self.convert(prior, ty, old, path, depth),
         };
-        let id = (address, prior.clone(), ty.clone());
+        // Runtime bytes and JSON tags define self-contained snapshot layouts.
+        // A typed slot and an erased alias must resolve to the same candidate
+        // copy, regardless of which slot is migrated first.
+        let (source, target) = match (ty, old) {
+            (Type::Bytes | Type::Any | Type::TypeParam, Value::Bytes(_)) => {
+                (&Type::Bytes, &Type::Bytes)
+            }
+            (Type::Json | Type::Any | Type::TypeParam, Value::Json(_)) => (&Type::Json, &Type::Json),
+            _ => (prior, ty),
+        };
+        let id = (address, source.clone(), target.clone());
         if let Some(copy) = self.copies.get(&id) {
             return Ok(copy.clone());
         }
         // Only completed objects enter the cache. A back-edge fails at the
         // depth bound without leaking a provisional Rc cycle on rejection.
-        let value = self.convert(prior, ty, old, path, depth)?;
+        let value = self.convert(source, target, old, path, depth)?;
         self.copies.insert(id, value.clone());
         Ok(value)
     }
@@ -2041,7 +1991,19 @@ impl<'a> HotMigration<'a> {
             (Type::Float(FloatTy::F64), Value::Float(_)) => Ok(old.clone()),
             (Type::Json, Value::Json(v)) => Ok(Value::json(v.borrow().clone())),
             (Type::Bytes, Value::Bytes(v)) => Ok(Value::bytes(v.borrow().clone())),
-            (Type::Any, _) | (Type::TypeParam, _) => Ok(old.clone()),
+            (
+                Type::Any | Type::TypeParam,
+                Value::Void
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::UInt(_)
+                | Value::Float(_)
+                | Value::Str(_),
+            ) => Ok(old.clone()),
+            (Type::Any | Type::TypeParam, _) => Err(format!(
+                "`{path}`: cannot isolate erased hot `{}` state; use a supported declared hot type or reinitialize it",
+                old.type_name()
+            )),
             (Type::Array(elem), Value::Array(items))
             | (
                 Type::List(elem) | Type::ReadOnlyList(elem),

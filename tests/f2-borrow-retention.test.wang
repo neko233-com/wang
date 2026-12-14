@@ -1,0 +1,43 @@
+class F2StoreCell {
+    n: int;
+}
+
+class F2BorrowReader {
+    n: int;
+
+    fn Push(input: F2StoreCell) {
+        self.n = input.n;
+    }
+}
+
+class F2SnapshotHolder {
+    cell: F2StoreCell;
+}
+
+fn append_snapshot(destination: List<F2StoreCell>, source: F2StoreCell) {
+    destination.Push(new F2StoreCell { n: source.n });
+}
+
+fn set_snapshot(destination: F2SnapshotHolder, source: F2StoreCell) {
+    destination.cell = new F2StoreCell { n: source.n };
+}
+
+@test
+fn ownership_fresh_copies_can_be_stored() {
+    let original = new F2StoreCell { n: 9 };
+    let list: List<F2StoreCell> = List.New();
+    append_snapshot(list, original);
+    let holder = new F2SnapshotHolder { cell: new F2StoreCell { n: 0 } };
+    set_snapshot(holder, original);
+    AssertEq(list.Get(0).n, 9);
+    AssertEq(holder.cell.n, 9);
+}
+
+@test
+fn ownership_user_method_named_push_is_not_a_container_sink() {
+    let original = new F2StoreCell { n: 15 };
+    let reader = new F2BorrowReader { n: 0 };
+    reader.Push(original);
+    AssertEq(reader.n, 15);
+    AssertEq(original.n, 15);
+}

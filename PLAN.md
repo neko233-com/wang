@@ -33,9 +33,11 @@
 
 [2026-12-14 本地验收记录](docs/validation/foundation-69a39d0.md)：只对候选 `69a39d0` 及所列平台有效。全仓逐项身份比对不等于 G1 中所有能力都已有正反例。
 
-- **F1 / B02 / F5**：共享一元、普通二元、布尔短路、转换、同步 await 和 SIMD 指令；整数常量折叠与执行共用回绕规则。[边界回归](tests/typed-operators.test.wang)。两端已从[同一语句 IR](docs/executable-statement-flow.md)执行条件分支、循环和局部作用域；一般调用和异常清理仍未统一。
-- **F2 / F3**：[SoA](docs/soa.md) 共享缓冲区与批量运算，固定种子 233 的[粒子回放](examples/particle_replay.wang)按 10,000 帧独立预期和双端输出验收。不是任意应用的确定性保证。显式所有权检查新增[本地移动数据流](tests/f2-ownership-move-liveness.test.wang)；不代表借用、逃逸和确定初始化已完整。
-- **F4 / C04**：[热更事务](docs/hot-reload.md)覆盖路径身份、嵌套默认值、别名与失败回滚；[循环换装](crates/wang-core/tests/hot_transactions.rs)不替代在途帧、签名和真机验证。
+- **F1 / B02 / F5**：共享一元、普通二元、布尔短路、转换、同步 await 和 SIMD 指令；整数常量折叠与执行共用回绕规则。[边界回归](tests/typed-operators.test.wang)。两端已从[同一语句 IR](docs/executable-statement-flow.md)执行条件分支、循环和局部作用域；[调用操作数](docs/checked-call-execution.md)、[存储与复合赋值顺序](docs/checked-store-execution.md)、[匹配](docs/checked-match-execution.md)与[数值失败规则](docs/numeric-failure-edges.md)已接入两端；通用异常清理和完整泛型实例 IR 仍待完成。
+- **F2 / F3**：[SoA](docs/soa.md) 共享缓冲区与批量运算，固定种子 233 的[粒子回放](examples/particle_replay.wang)按 10,000 帧独立预期和双端输出验收。不是任意应用的确定性保证。显式所有权检查新增[本地移动数据流](tests/f2-ownership-move-liveness.test.wang)与[输入借用逃逸检查](docs/ownership-model.md)；不允许无合法默认值的全局句柄在未初始化时读到 void。任意调用保留、跨线程借用和 arena 生命周期仍待完成。
+- **F3 / C02**：[任务终态](tests/task-terminal-state.test.wang)固定成功和取消结果，句柄直接取消不传染同令牌任务；读写锁阻止新读者绕过排队写者。作用域、失败传播及完整 async 状态机未完成。
+- **F5 / G01**：[只读查询诊断](docs/query-diagnostics.md)稳定排序并保留 UTF-8 字节区间；不改变原 stderr JSONL；嵌入 Win64 COFF 在相同工具链下按字节独立于检出路径，增量编译缓存仍待验。
+- **F4 / C04**：[热更事务](docs/hot-reload.md)覆盖路径身份、嵌套默认值、别名与失败回滚；[循环换装](crates/wang-core/tests/hot_transactions.rs)不替代在途帧、签名和真机验证。bytes/JSON 的类型擦除别名在候选图内共享副本，初始化失败不回写旧图。
 - **G1 / D02 / G01**：[只读发现](docs/testing.md) 对照全目录 VM 串并行、native 文件与函数清单；保留生成语料独立四轮比对。**C02 / §9**：[两实例并发与授权隔离](docs/concurrency-stability.md)每实例 100 轮。**B01 / G3**：[10 万轮输入专项](docs/input-robustness.md)覆盖指定生成器，不等于所有异常路径安全。
 - **仍需外部证据**：23 个独立库源码、移动消费迁移、跨平台实机、72 小时服务、独立服务互通及发布演练。这些证据仍是后续阶段；不因语言阶段合入而自动发布或签收。
 

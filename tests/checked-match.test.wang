@@ -1,0 +1,58 @@
+fn match_float(yes: bool) -> float64 {
+    return match (yes) {
+        true => 3,
+        false => 4.5,
+    };
+}
+
+@test
+fn checked_match_coerces_literal_once() {
+    AssertEq(match_float(true), 3.0);
+    AssertEq(match_float(false), 4.5);
+    let narrow: float32 = match (true) {
+        true => 3,
+        false => 0.5,
+    };
+    AssertEq(narrow, 3.0);
+}
+
+fn match_subject(trace: List<int>, source: List<int>) -> List<int> {
+    trace.Push(1);
+    return source;
+}
+
+fn match_guard(trace: List<int>, source: List<int>) -> bool {
+    trace.Push(2);
+    source.Push(9);
+    return false;
+}
+
+fn match_result(trace: List<int>, marker: int) -> int {
+    trace.Push(marker);
+    return marker * 10;
+}
+
+@test
+fn checked_pattern_guards_do_not_speculate_and_recheck_length() {
+    let trace: List<int> = List.New();
+    let source: List<int> = List.New();
+    source.Push(7);
+    let result = match (match_subject(trace, source)) {
+        [7, .., 9] => match_result(trace, 99),
+        [7] if (match_guard(trace, source)) => match_result(trace, 98),
+        [.., 9] => match_result(trace, 3),
+        _ => match_result(trace, 97),
+    };
+    AssertEq(result, 30);
+    AssertEq(trace.Len(), 3);
+    AssertEq(trace.Get(0), 1);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 3);
+    AssertEq(source.Len(), 2);
+}
+
+fn main() {
+    checked_match_coerces_literal_once();
+    checked_pattern_guards_do_not_speculate_and_recheck_length();
+    Io.Println("checked match: 2 scenarios");
+}
