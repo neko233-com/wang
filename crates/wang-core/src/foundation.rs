@@ -138,7 +138,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "const-eval",
         priority: "P1",
         status: "partial",
-        scope: "Cranelift 对可证明的纯标量调用使用有界常量折叠，其余保留原运行路径。",
+        scope: "强制求值零参纯标量返回，VM / Cranelift 读取同一结果；普通 `@Pure` 保留原运行路径。",
     },
     Contract {
         id: "observability",
