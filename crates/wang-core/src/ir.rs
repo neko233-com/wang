@@ -7,6 +7,8 @@ use crate::Span;
 
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
+mod async_call;
+pub(crate) use async_call::AsyncResult;
 mod call;
 mod constant_call;
 pub(crate) use constant_call::check_required as check_required_const_eval;
