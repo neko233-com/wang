@@ -13,7 +13,11 @@ pub(super) struct Root {
     pub(super) trace: Trace,
 }
 
-fn pair<'a>(p: &CheckedProject, e: &'a Expr, want: BinOp) -> Option<(&'a Expr, &'a Expr)> {
+pub(super) fn pair<'a>(
+    p: &CheckedProject,
+    e: &'a Expr,
+    want: BinOp,
+) -> Option<(&'a Expr, &'a Expr)> {
     if !matches!(e.kind,ExprKind::Binary{op,..} if op==want)
         || p.types.get(e.id as usize) != Some(&Type::Bool)
     {
@@ -29,7 +33,7 @@ fn pair<'a>(p: &CheckedProject, e: &'a Expr, want: BinOp) -> Option<(&'a Expr, &
     }
 }
 
-fn equal<'a>(p: &CheckedProject, stmt: &'a Instruction) -> Option<(&'a Expr, &'a Expr)> {
+pub(super) fn equal<'a>(p: &CheckedProject, stmt: &'a Instruction) -> Option<(&'a Expr, &'a Expr)> {
     let call = evaluate(stmt)?;
     let ExprKind::Call { callee, args } = &call.kind else {
         return None;
@@ -43,7 +47,7 @@ fn equal<'a>(p: &CheckedProject, stmt: &'a Instruction) -> Option<(&'a Expr, &'a
     .then_some((l, r))
 }
 
-fn check_task(
+pub(super) fn check_task(
     p: &CheckedProject,
     e: &Expr,
     name: &str,
@@ -59,7 +63,7 @@ fn check_task(
         .then_some(call.id)
 }
 
-fn strong_count(p: &CheckedProject, e: &Expr, arc: &str) -> Option<()> {
+pub(super) fn strong_count(p: &CheckedProject, e: &Expr, arc: &str) -> Option<()> {
     let (receiver, []) = method(p, e, "StrongCount")? else {
         return None;
     };

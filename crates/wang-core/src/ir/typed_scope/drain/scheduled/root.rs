@@ -1,9 +1,7 @@
 //! Binding and observation order in the private root. An input task stays
 //! independent even while its handle is captured by a parent's child.
-use super::handoff::task_assertion;
+use super::handoff::{release_barrier, task_assertion};
 use super::*;
-use crate::ast::UnOp;
-use crate::ir::Inputs;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,43 +74,6 @@ fn literal(e: &Expr) -> Option<&str> {
         return None;
     };
     (!s.is_empty()).then_some(s)
-}
-
-fn release_barrier<'a>(p: &CheckedProject, op: &'a Instruction) -> Option<&'a str> {
-    let Statement::While {
-        condition, body, ..
-    } = &op.op
-    else {
-        return None;
-    };
-    let Res::Compute { op } = p.resolutions.get(condition.id as usize)? else {
-        return None;
-    };
-    let Inputs::Unary(UnOp::Not, exists) = op.bind(condition).ok()? else {
-        return None;
-    };
-    let [path] = builtin(p, exists, "Fs.Exists")? else {
-        return None;
-    };
-    let [pause] = &body.instructions[..] else {
-        return None;
-    };
-    let pause = evaluate(pause)?;
-    let [delay] = builtin(p, pause, "Time.SleepMs")? else {
-        return None;
-    };
-    if !matches!(condition.kind, ExprKind::Unary { op: UnOp::Not, .. })
-        || p.types.get(condition.id as usize) != Some(&Type::Bool)
-        || p.types.get(exists.id as usize) != Some(&Type::Bool)
-        || p.types.get(path.id as usize) != Some(&Type::Str)
-        || p.types.get(pause.id as usize) != Some(&Type::Void)
-        || !matches!(delay.kind, ExprKind::Int(2))
-        || !matches!(p.resolutions.get(delay.id as usize), Some(Res::None))
-        || p.types.get(delay.id as usize) != Some(&Type::Int(IntTy::I32))
-    {
-        return None;
-    }
-    literal(path)
 }
 
 impl Root {

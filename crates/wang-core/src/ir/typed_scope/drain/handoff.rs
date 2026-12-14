@@ -4,6 +4,51 @@ use super::*;
 use crate::ast::UnOp;
 use crate::ir::Inputs;
 
+// File barriers are read-only milestones in the checked root. Sharing
+// the predicate does not grant either worker graph the other's starts.
+pub(super) fn release_barrier<'a>(p: &CheckedProject, op: &'a Instruction) -> Option<&'a str> {
+    let Statement::While {
+        condition, body, ..
+    } = &op.op
+    else {
+        return None;
+    };
+    let Res::Compute { op } = p.resolutions.get(condition.id as usize)? else {
+        return None;
+    };
+    let Inputs::Unary(UnOp::Not, exists) = op.bind(condition).ok()? else {
+        return None;
+    };
+    let [path] = builtin(p, exists, "Fs.Exists")? else {
+        return None;
+    };
+    let [pause] = &body.instructions[..] else {
+        return None;
+    };
+    let pause = evaluate(pause)?;
+    let [delay] = builtin(p, pause, "Time.SleepMs")? else {
+        return None;
+    };
+    if !matches!(condition.kind, ExprKind::Unary { op: UnOp::Not, .. })
+        || p.types.get(condition.id as usize) != Some(&Type::Bool)
+        || p.types.get(exists.id as usize) != Some(&Type::Bool)
+        || p.types.get(path.id as usize) != Some(&Type::Str)
+        || p.types.get(pause.id as usize) != Some(&Type::Void)
+        || !matches!(delay.kind, ExprKind::Int(2))
+        || !matches!(p.resolutions.get(delay.id as usize), Some(Res::None))
+        || p.types.get(delay.id as usize) != Some(&Type::Int(IntTy::I32))
+    {
+        return None;
+    }
+    let ExprKind::Str(parts) = &path.kind else {
+        return None;
+    };
+    let [StrSeg::Text(s)] = &parts[..] else {
+        return None;
+    };
+    (!s.is_empty()).then_some(s)
+}
+
 pub(super) enum Driver {
     Failure,
     Ancestor,

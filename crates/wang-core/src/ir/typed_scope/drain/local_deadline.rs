@@ -2,6 +2,8 @@
 //! caller. Its expression describes one PC0 operation. Only the terminal
 //! continuation may use the result; no Task value is exposed to the tail.
 mod root;
+mod scope;
+pub use scope::LocalDeadlineScope;
 #[cfg(test)]
 mod tests;
 use super::*;
@@ -20,14 +22,20 @@ fn owner() -> Type {
 pub struct AsyncLocalDeadline {
     worker: String,
     step: Step,
-    root: Root,
+    root: Owner,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Owner {
+    Direct(Root),
+    Scoped(Box<LocalDeadlineScope>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Step {
     producer: ExprId,
     wait: UnitAwait,
-    signals: [ExprId; 2],
+    signals: Vec<ExprId>,
     trace: Trace,
 }
 
@@ -35,7 +43,15 @@ impl CheckedProject {
     pub fn async_local_deadline_for(&self, key: &str) -> Option<&AsyncLocalDeadline> {
         self.async_local_deadline
             .as_deref()
-            .filter(|d| d.worker_key() == key)
+            .filter(|d| d.worker_key() == key || d.scope().is_some_and(|s| s.parent_key() == key))
+    }
+
+    /// Only an identity check for a service owned by this main invocation.
+    /// It is not a launch permission or an edge of the scoped task graph.
+    pub fn async_local_deadline_service(&self, id: ExprId) -> Option<&AsyncLocalDeadline> {
+        self.async_local_deadline
+            .as_deref()
+            .filter(|d| d.scope().is_some_and(|s| s.service() == id))
     }
     pub fn async_local_deadline_site(&self, id: ExprId) -> Option<&AsyncLocalDeadline> {
         self.async_local_deadline.as_deref().filter(|d| {
@@ -43,6 +59,9 @@ impl CheckedProject {
                 || d.is_direct_start(id)
                 || d.signals().contains(&id)
                 || d.root_receives().contains(&id)
+                || d.scope().is_some_and(|s| {
+                    [s.launch(), s.child_start(), s.send(), s.receive()].contains(&id)
+                })
         })
     }
 }
@@ -63,20 +82,50 @@ impl AsyncLocalDeadline {
     pub fn signals(&self) -> &[ExprId] {
         &self.step.signals
     }
+    pub fn scope(&self) -> Option<&LocalDeadlineScope> {
+        match &self.root {
+            Owner::Scoped(s) => Some(s),
+            Owner::Direct(_) => None,
+        }
+    }
     pub fn channel(&self) -> ExprId {
-        self.root.channel
+        match &self.root {
+            Owner::Direct(r) => r.channel,
+            Owner::Scoped(s) => s.channel(),
+        }
     }
     pub fn starts(&self) -> &[ExprId] {
-        &self.root.starts
+        match &self.root {
+            Owner::Direct(r) => &r.starts,
+            Owner::Scoped(_) => &[],
+        }
     }
     pub fn root_receives(&self) -> &[ExprId] {
-        &self.root.receives
+        match &self.root {
+            Owner::Direct(r) => &r.receives,
+            Owner::Scoped(_) => &[],
+        }
     }
     pub fn root_joins(&self) -> &[ExprId] {
-        &self.root.joins
+        match &self.root {
+            Owner::Direct(r) => &r.joins,
+            Owner::Scoped(_) => &[],
+        }
     }
     pub fn is_direct_start(&self, id: ExprId) -> bool {
         self.starts().contains(&id)
+    }
+
+    // The parameter order also fixes the ownership protocol. Never infer
+    // scoped admission from a call's arity or a raw packed descriptor.
+    fn scoped_signature(f: &FnDef) -> bool {
+        f.params
+            .iter()
+            .map(|(_, t)| t)
+            .eq([I32, owner(), signal_type()].iter())
+    }
+    pub(crate) fn scoped_candidate(f: &FnDef, entry: usize) -> bool {
+        Self::scoped_signature(f) && Self::candidate(f, entry).is_some()
     }
 
     /// The only provisional typing decision: which immutable binding can
@@ -95,11 +144,11 @@ impl AsyncLocalDeadline {
             || !f.mutable_params.is_empty()
             || !f.take_params.is_empty()
             || f.key != format!("m{entry}::{}", f.name)
-            || !f
-                .params
-                .iter()
-                .map(|(_, t)| t)
-                .eq([I32, signal_type(), owner()].iter())
+            || !(Self::scoped_signature(f)
+                || f.params
+                    .iter()
+                    .map(|(_, t)| t)
+                    .eq([I32, signal_type(), owner()].iter()))
         {
             return None;
         }
@@ -159,25 +208,42 @@ impl AsyncLocalDeadline {
             || p.async_drain.is_some()
             || p.async_failure.is_some()
             || p.async_select_scope.is_some()
-            || !exclusive_entries(p, &[])
         {
             return None;
         }
         let step = Step::prove(p, f)?;
-        let root = Root::prove(p, &f.key)?;
+        let root = if Self::scoped_signature(f) {
+            Owner::Scoped(Box::new(LocalDeadlineScope::prove(p, &f.key)?))
+        } else {
+            Owner::Direct(Root::prove(p, &f.key)?)
+        };
+        let (trace, allowed): (&Trace, &[ExprId]) = match &root {
+            Owner::Direct(d) => {
+                if !exclusive_entries(p, &[]) {
+                    return None;
+                }
+                (&d.trace, &d.starts)
+            }
+            Owner::Scoped(s) => {
+                if !exclusive_entries(p, &[(s.parent_key(), s.worker_ref())]) {
+                    return None;
+                }
+                (&s.trace, std::slice::from_ref(&s.start.id))
+            }
+        };
         let mut ids = BTreeSet::new();
         if !step
             .trace
             .ids
             .iter()
-            .chain(root.trace.ids.iter())
+            .chain(trace.ids.iter())
             .all(|id| ids.insert(*id))
         {
             return None;
         }
         for (i, res) in p.resolutions.iter().enumerate() {
             let id = i as ExprId;
-            if p.async_start(id).is_some() && !root.starts.contains(&id) {
+            if p.async_start(id).is_some() && !allowed.contains(&id) {
                 return None;
             }
             let (module, name) = match res {
@@ -190,7 +256,7 @@ impl AsyncLocalDeadline {
                 } => (*module, name),
                 _ => continue,
             };
-            if module == p.entry && name == &f.name && !root.starts.contains(&id) {
+            if module == p.entry && name == &f.name && !allowed.contains(&id) {
                 return None;
             }
         }
@@ -201,7 +267,10 @@ impl AsyncLocalDeadline {
         })
     }
 
-    pub(crate) fn claim(p: &mut CheckedProject) -> Result<(), Vec<Diagnostic>> {
+    pub(crate) fn claim(
+        p: &mut CheckedProject,
+        pending: &mut BTreeMap<ExprId, Span>,
+    ) -> Result<(), Vec<Diagnostic>> {
         let Some((key, _)) = p
             .resumable_tasks
             .iter()
@@ -210,9 +279,17 @@ impl AsyncLocalDeadline {
             return Ok(());
         };
         let f = &p.functions[key];
-        let proof=Self::prove(p,f).ok_or_else(||vec![Diagnostic::error_code(
+        let invalid = || {
+            vec![Diagnostic::error_code(
             Some(p.modules[f.module].source.clone()),f.span,"E_ASYNC_UNPROVEN",
-            "a local typed deadline requires a unique producer and exclusive joined signal receipts")])?;
+            "a local typed deadline requires a unique producer and its exclusive joined or scoped owner")]
+        };
+        let proof = Self::prove(p, f).ok_or_else(invalid)?;
+        if let Some(s) = proof.scope() {
+            if pending.len() != 1 || pending.remove(&s.child_start()).is_none() {
+                return Err(invalid());
+            }
+        }
         p.async_local_deadline = Some(Box::new(proof));
         Ok(())
     }
@@ -221,6 +298,28 @@ impl AsyncLocalDeadline {
 impl Step {
     fn prove(p: &CheckedProject, f: &FnDef) -> Option<Self> {
         let candidate = AsyncLocalDeadline::candidate(f, p.entry)?;
+        let scoped = AsyncLocalDeadline::scoped_signature(f);
+        let (effects, shared, slots) = if scoped {
+            (
+                2,
+                1,
+                [
+                    ResumeSlot::Scalar,
+                    ResumeSlot::RetainedArc,
+                    ResumeSlot::Channel,
+                ],
+            )
+        } else {
+            (
+                1,
+                2,
+                [
+                    ResumeSlot::Scalar,
+                    ResumeSlot::Channel,
+                    ResumeSlot::RetainedArc,
+                ],
+            )
+        };
         let plan = p.continuation(&f.key)?;
         let unit = plan.unit_await.as_ref()?;
         // Reconstruct the full plan, including the private start ordinal,
@@ -228,12 +327,7 @@ impl Step {
         if ContinuationPlan::for_unit_deadline(p, f, unit.clone())
             .ok()?
             .ne(plan)
-            || plan.slots
-                != [
-                    ResumeSlot::Scalar,
-                    ResumeSlot::Channel,
-                    ResumeSlot::RetainedArc,
-                ]
+            || plan.slots != slots
             || !matches!(&plan.sites[..],[s] if s.pc==ResumePc::FIRST
                 && s.region==ResumeRegion::ROOT && s.range==(2..5) && s.edge==ResumeEdge::Stop)
         {
@@ -257,7 +351,7 @@ impl Step {
             let Statement::Branch {
                 condition,
                 if_true,
-                if_false: Some(other),
+                if_false,
             } = &branch.op
             else {
                 return None;
@@ -302,20 +396,27 @@ impl Step {
                     return None;
                 }
             }
-            let Res::Compute { op } = p.resolutions.get(delay.id as usize)? else {
-                return None;
-            };
-            let Inputs::Binary(BinOp::Add, left, right) = op.bind(delay).ok()? else {
-                return None;
-            };
-            if op.integer != Some(Integer::Signed(IntTy::I32))
-                || !matches!(delay.kind, ExprKind::Binary { op: BinOp::Add, .. })
-                || p.types.get(delay.id as usize) != Some(&I32)
-                || local_name(p, left, &I32)? != f.params[0].0
-                || !integer(p, right, 0)
-                || p.types.get(right.id as usize) != Some(&I32)
-            {
-                return None;
+            if scoped {
+                if local_name(p, delay, &I32)? != f.params[0].0 || if_false.is_some() {
+                    return None;
+                }
+            } else {
+                let Res::Compute { op } = p.resolutions.get(delay.id as usize)? else {
+                    return None;
+                };
+                let Inputs::Binary(BinOp::Add, left, right) = op.bind(delay).ok()? else {
+                    return None;
+                };
+                if op.integer != Some(Integer::Signed(IntTy::I32))
+                    || !matches!(delay.kind, ExprKind::Binary { op: BinOp::Add, .. })
+                    || p.types.get(delay.id as usize) != Some(&I32)
+                    || local_name(p, left, &I32)? != f.params[0].0
+                    || !integer(p, right, 0)
+                    || p.types.get(right.id as usize) != Some(&I32)
+                    || if_false.is_none()
+                {
+                    return None;
+                }
             }
             let send = |arm: &Body, yes: bool| {
                 let [only] = &arm.instructions[..] else {
@@ -325,7 +426,7 @@ impl Step {
                 let (receiver, [value]) = method(p, call, "TrySend")? else {
                     return None;
                 };
-                if local_name(p, receiver, &signal_type())? != f.params[1].0
+                if local_name(p, receiver, &signal_type())? != f.params[effects].0
                     || p.types.get(call.id as usize) != Some(&Type::Bool)
                     || p.types.get(value.id as usize) != Some(&I64)
                 {
@@ -335,7 +436,7 @@ impl Step {
                     let (held, []) = method(p, value, "Get")? else {
                         return None;
                     };
-                    if local_name(p, held, &owner())? != f.params[2].0 {
+                    if local_name(p, held, &owner())? != f.params[shared].0 {
                         return None;
                     }
                 } else if !integer(p, unary(p, value, UnOp::Neg)?, 1) {
@@ -343,10 +444,14 @@ impl Step {
                 }
                 Some(call.id)
             };
+            let mut signals = vec![send(if_true, true)?];
+            if let Some(other) = if_false {
+                signals.push(send(other, false)?);
+            }
             Some(Self {
                 producer: producer.id,
                 wait: unit.clone(),
-                signals: [send(if_true, true)?, send(other, false)?],
+                signals,
                 trace: Trace::read(&body.instructions)?,
             })
         };
@@ -376,6 +481,7 @@ fn unary<'a>(p: &CheckedProject, e: &'a Expr, want: UnOp) -> Option<&'a Expr> {
 struct Trace {
     ids: Vec<ExprId>,
     names: Vec<String>,
+    loops: Vec<crate::ir::LoopId>,
 }
 impl Trace {
     fn read(ops: &[Instruction]) -> Option<Self> {
@@ -391,6 +497,15 @@ impl Trace {
                     self.expr(init)?;
                 }
                 Statement::Evaluate(e) => self.expr(e)?,
+                Statement::While {
+                    id,
+                    condition,
+                    body,
+                } => {
+                    self.loops.push(*id);
+                    self.expr(condition)?;
+                    self.block(&body.instructions)?;
+                }
                 Statement::Branch {
                     condition,
                     if_true,

@@ -87,7 +87,10 @@ impl Checker {
         // one unlinked Launch callback, not at a general driver edge.
         let scheduled = context == ExprContext::AsyncDiscard
             && ContinuationPlan::scheduled_unit_candidate(worker);
-        let bound_observer = UnitAwait::scoped_owner(worker);
+        // A local timer carries no Task parameter. Its sole bound start
+        // is still provisional until the scoped publication is certified.
+        let scoped_timer = crate::ir::AsyncLocalDeadline::scoped_candidate(worker, self.entry);
+        let bound_observer = UnitAwait::scoped_owner(worker) || scoped_timer;
         let scoped = (if bound_observer {
             context == ExprContext::AsyncBinding
         } else {
@@ -96,7 +99,7 @@ impl Checker {
             && self.current_module == self.entry
             && self.current_ret == Type::Void
             && self.async_depth == 0
-            && captured
+            && (captured || scoped_timer)
             && worker.ret == Type::Void;
         if self.in_global_init
             || (bound_observer && !scoped)
@@ -112,7 +115,7 @@ impl Checker {
         {
             return self.reject_async(expr.span, "an ordinary async start needs Task capability and a private, unshadowed direct binding (discard only in main or on a proved scoped edge)");
         }
-        if captured {
+        if captured || scoped_timer {
             let ExprKind::Call { args, .. } = &expr.kind else {
                 unreachable!()
             };
@@ -305,7 +308,7 @@ pub(super) fn check(
     // A root timer receipt must be established before considering the
     // same one-Task layout as a nested child. No general exemption.
     crate::ir::AsyncTimerObserver::claim(project)?;
-    crate::ir::AsyncLocalDeadline::claim(project)?;
+    crate::ir::AsyncLocalDeadline::claim(project, scope_starts)?;
     crate::ir::check_typed_drain(project, drain_starts)?;
     if !unit_roots.is_empty() {
         let closure = crate::scoped_failure::check(project, unit_roots)?;

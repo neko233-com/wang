@@ -59,10 +59,13 @@ fn unit_local_deadline_defends_owned_start_pc_and_receipt_identity() {
     for i in 0..4 {
         let mut changed = (*p).clone();
         let proof = changed.async_local_deadline.as_deref_mut().unwrap();
+        let Owner::Direct(root) = &mut proof.root else {
+            panic!()
+        };
         match i {
-            0 => proof.root.starts.swap(0, 2),
-            1 => proof.root.joins.swap(0, 1),
-            2 => proof.root.receives.swap(1, 2),
+            0 => root.starts.swap(0, 2),
+            1 => root.joins.swap(0, 1),
+            2 => root.receives.swap(1, 2),
             _ => proof.step.signals.swap(0, 1),
         }
         assert!(
