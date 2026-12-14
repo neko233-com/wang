@@ -47,6 +47,99 @@ fn numeric_nan_is_canonical_but_raw_binary_retains_its_payload() {
     AssertEq(Crypto.HexEncode(original), "aafff00000000020ab55");
 }
 
+fn check_half(word: string, bits: uint32, canonical: string) {
+    let src = Crypto.HexDecodeBytes("a5" + word + "5a");
+    let x = binary_float.read_float16_be(src, 1);
+    AssertEq(Math.Float32ToBits(x), bits);
+    let converted = Crypto.HexDecodeBytes("a5ffff5a");
+    binary_float.write_float16_le(converted, 1, x);
+    AssertEq(Math.Float32ToBits(binary_float.read_float16_le(converted, 1)), bits);
+    let expected = Crypto.HexDecodeBytes(canonical);
+    AssertEq(converted[0], 165);
+    AssertEq(converted[1], expected[1]);
+    AssertEq(converted[2], expected[0]);
+    AssertEq(converted[3], 90);
+    AssertEq(Crypto.HexEncode(src), "a5" + word + "5a");
+}
+
+@test
+fn binary16_expands_zeros_subnormals_normals_and_infinities() {
+    check_half("0000", 0, "0000");
+    check_half("8000", 2147483648, "8000");
+    check_half("0001", 864026624, "0001");
+    check_half("03ff", 947896320, "03ff");
+    check_half("0400", 947912704, "0400");
+    check_half("c000", 3221225472, "c000");
+    check_half("7bff", 1199562752, "7bff");
+    check_half("fbff", 3347046400, "fbff");
+    check_half("7c00", 2139095040, "7c00");
+    check_half("fc00", 4286578688, "fc00");
+}
+
+@test
+fn binary16_quiets_nan_without_changing_raw_payload() {
+    check_half("7c01", 2143289344, "7e00");
+    check_half("fd35", 2143289344, "7e00");
+    check_half("ffff", 2143289344, "7e00");
+    let dst = Bytes.New(2);
+    binary_float.write_float16_be(dst, 0, Math.Float32FromBits(4290847557));
+    AssertEq(Crypto.HexEncode(dst), "7e00");
+}
+
+fn check_narrow(bits: uint32, word: string) {
+    let dst = Crypto.HexDecodeBytes("a5ffff5a");
+    binary_float.write_float16_be(dst, 1, Math.Float32FromBits(bits));
+    AssertEq(Crypto.HexEncode(dst), "a5" + word + "5a");
+}
+
+@test
+fn binary16_rounds_once_at_subnormal_boundaries() {
+    // Binary32 neighbours of 2^-25; the central tie rounds to signed zero.
+    check_narrow(1, "0000");
+    check_narrow(2147483649, "8000");
+    check_narrow(855638015, "0000");
+    check_narrow(855638016, "0000");
+    check_narrow(855638017, "0001");
+    check_narrow(3003121664, "8000");
+    check_narrow(3003121665, "8001");
+    check_narrow(868220928, "0002");
+    check_narrow(947904511, "03ff");
+    check_narrow(947904512, "0400");
+    check_narrow(947904513, "0400");
+}
+
+@test
+fn binary16_ties_to_even_and_carries_into_the_exponent() {
+    // Neighbours and alternating ties above one, then carry through 2 and infinity.
+    check_narrow(1065357311, "3c00");
+    check_narrow(1065357312, "3c00");
+    check_narrow(1065357313, "3c01");
+    check_narrow(1065365503, "3c01");
+    check_narrow(1065365504, "3c02");
+    check_narrow(1065365505, "3c02");
+    check_narrow(1073737728, "4000");
+    check_narrow(1199566847, "7bff");
+    check_narrow(1199566848, "7c00");
+    check_narrow(3347050496, "fc00");
+    check_narrow(4286578687, "fc00");
+}
+
+@test
+fn binary16_short_fields_reject_before_mutation_and_can_retry() {
+    let dst = Crypto.HexDecodeBytes("a512345a");
+    AssertEq(binary_float.put_float16_le(dst, -1, 1.5), 0);
+    AssertEq(binary_float.put_float16_be(dst, 3, 1.5), 0);
+    AssertEq(binary_float.put_float16_le(dst, 2147483647, 1.5), 0);
+    AssertEq(binary_float.put_float16_be(Bytes.New(0), 0, 0.0), 0);
+    AssertEq(Crypto.HexEncode(dst), "a512345a");
+    AssertEq(binary_float.put_float16_le(dst, 1, -2.5), 2);
+    AssertEq(Crypto.HexEncode(dst), "a500c15a");
+    AssertEq(binary_float.read_float16_le(dst, 1), -2.5);
+    AssertEq(binary_float.put_float16_be(dst, 1, 1.5), 2);
+    AssertEq(Crypto.HexEncode(dst), "a53e005a");
+    AssertEq(binary_float.read_float16_be(dst, 1), 1.5);
+}
+
 fn main() {
     unaligned_binary64_byte_order_and_finite_value();
     binary64_preserves_signed_zero_infinity_and_subnormal();

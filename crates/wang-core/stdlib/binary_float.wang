@@ -1,4 +1,4 @@
-// binary_float opts into numeric binary32 and binary64; raw binary stays Math-free.
+// binary_float opts into numeric binary16, binary32 and binary64; raw binary stays Math-free.
 import binary;
 
 pub fn read_float32_le(data: bytes, offset: int32) -> float32 {
@@ -31,4 +31,82 @@ pub fn write_float64_le(data: bytes, offset: int32, value: float64) {
 
 pub fn write_float64_be(data: bytes, offset: int32, value: float64) {
     binary.write_uint64_be(data, offset, Math.Float64ToBits(value));
+}
+
+// IEEE binary16 is a storage format. Convert fields as nonnegative int64
+// values, never by truncating binary32 or doing host floating arithmetic.
+fn widen_half(word: int64) -> float32 {
+    let sign = word / 32768 * 2147483648;
+    let exponent = word / 1024 % 32;
+    var fraction = word % 1024;
+    if (exponent == 31) {
+        if (fraction != 0) { return Math.Float32FromBits(2143289344); }
+        return Math.Float32FromBits((sign + 2139095040) as uint32);
+    }
+    var biased = exponent + 112;
+    if (exponent == 0) {
+        if (fraction == 0) { return Math.Float32FromBits(sign as uint32); }
+        // Normalize a subnormal starting at exponent -14 (binary32 bias 127).
+        biased = 113;
+        while (fraction < 1024) {
+            fraction *= 2;
+            biased -= 1;
+        }
+        fraction -= 1024;
+    }
+    return Math.Float32FromBits((sign + biased * 8388608 + fraction * 8192) as uint32);
+}
+
+fn nearest_even(n: int64, step: int64) -> int64 {
+    let whole = n / step;
+    let twice = n % step * 2;
+    if (twice > step || (twice == step && whole % 2 == 1)) { return whole + 1; }
+    return whole;
+}
+
+fn narrow_half(value: float32) -> int64 {
+    let bits = Math.Float32ToBits(value) as int64;
+    let sign = bits / 2147483648 * 32768;
+    let exponent = bits / 8388608 % 256;
+    let fraction = bits % 8388608;
+    if (exponent == 255 && fraction != 0) { return 32256; }
+    if (exponent > 142) { return sign + 31744; }
+    if (exponent < 102) { return sign; }
+    if (exponent < 113) {
+        // In units of 2^-24, keeping the implicit bit and rounding once.
+        // The midpoint at 2^-25 ties to zero; 1024 promotes to the first normal.
+        var step: int64 = 8192;
+        var e = exponent;
+        while (e < 113) {
+            step *= 2;
+            e += 1;
+        }
+        return sign + nearest_even(8388608 + fraction, step);
+    }
+    // A rounded fraction of 1024 carries into the exponent, even at 65520.
+    return sign + (exponent - 112) * 1024 + nearest_even(fraction, 8192);
+}
+
+pub fn read_float16_le(data: bytes, offset: int32) -> float32 {
+    return widen_half(binary.read_le(data, offset, 2));
+}
+
+pub fn read_float16_be(data: bytes, offset: int32) -> float32 {
+    return widen_half(binary.read_be(data, offset, 2));
+}
+
+pub fn write_float16_le(data: bytes, offset: int32, value: float32) {
+    binary.write_le(data, offset, 2, narrow_half(value));
+}
+
+pub fn write_float16_be(data: bytes, offset: int32, value: float32) {
+    binary.write_be(data, offset, 2, narrow_half(value));
+}
+
+pub fn put_float16_le(data: bytes, offset: int32, value: float32) -> int32 {
+    return binary.put_uint_le(data, offset, 2, narrow_half(value) as uint64);
+}
+
+pub fn put_float16_be(data: bytes, offset: int32, value: float32) -> int32 {
+    return binary.put_uint_be(data, offset, 2, narrow_half(value) as uint64);
 }
