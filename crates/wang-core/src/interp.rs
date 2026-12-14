@@ -3192,6 +3192,25 @@ impl<'a> HotMigration<'a> {
             let literal = match anno.args.as_slice() {
                 [AnnoArg::Pos(v)] if defaults.next().is_none() => v,
                 [AnnoArg::Named(n, v)] if n == "value" && defaults.next().is_none() => v,
+                [AnnoArg::Named(n, AnnoValue::Str(member))]
+                    if n == "member" && defaults.next().is_none() =>
+                {
+                    let Type::Enum(key) = ty else {
+                        return Err(format!(
+                            "`{path}`: @default(member = ...) requires a regular enum field"
+                        ));
+                    };
+                    // Only a newly constructed field reaches this point. The
+                    // checker enforces unique names/codes within this exact
+                    // declaration; never search by a display name or number.
+                    let variant = self.next.enums.get(key)
+                        .filter(|def| def.declared_type() == *ty)
+                        .and_then(|def| def.variant(member))
+                        .ok_or_else(|| format!(
+                            "`{path}`: unknown @default member `{member}` for {ty}"
+                        ))?;
+                    return Ok(Value::Int(variant.value));
+                }
                 _ => return Err(format!("`{path}`: expected one @default literal")),
             };
             return value_from_annotation(ty, literal, path);
