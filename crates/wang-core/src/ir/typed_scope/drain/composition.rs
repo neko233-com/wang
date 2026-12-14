@@ -209,7 +209,13 @@ impl CheckedProject {
             self.async_failure.as_deref(),
             self.async_ancestor.as_deref(),
         ) {
-            (Some(d), Some(f), Some(a)) => d.composition.as_ref().is_some_and(|c| c.binds(f, a)),
+            // The seed/ACK root owns a different private main. Do not let
+            // a stale selection witness coexist with the combined graph
+            // even when all the original calls and layouts still match.
+            (Some(d), Some(f), Some(a)) => {
+                self.async_select_scope.is_none()
+                    && d.composition.as_ref().is_some_and(|c| c.binds(f, a))
+            }
             (Some(d), None, None) => d.composition.is_none(),
             (None, None, _) | (None, Some(_), None) => true,
             _ => false,

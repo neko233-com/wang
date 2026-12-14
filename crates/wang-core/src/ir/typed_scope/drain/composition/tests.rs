@@ -129,3 +129,53 @@ fn unit_scope_composition_rechecks_all_effects_and_rejects_downgrade() {
     then_block.stmts.swap(0, 1);
     assert!(!f.matches(&stale) && !d.matches(&stale));
 }
+
+#[test]
+fn unit_scope_composition_refuses_a_stale_scoped_selection_in_either_root() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let load = |source: &str| {
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
+    };
+    let composed = load(SOURCE);
+    let seeded = load(include_str!(
+        "../../../../../tests/support/typed_unit_branch_scope_race.wang.txt"
+    ));
+    let d = composed.async_drain.as_deref().unwrap();
+    let f = composed.async_failure.as_deref().unwrap();
+    let a = composed.async_ancestor.as_deref().unwrap();
+    let owner = composed
+        .async_scope_parent(&d.composition.as_ref().unwrap().choice.parent)
+        .unwrap();
+    let s = seeded.async_select_scope.as_deref().unwrap();
+    assert!(
+        d.matches(&composed)
+            && f.matches(&composed)
+            && a.matches(&composed)
+            && owner.matches(&composed)
+    );
+    assert!(s.matches(&seeded));
+
+    // Copy only a real graph witness. Every original body's resolution,
+    // continuation and cleanup set remains intact in its own project.
+    let mut stale = (*composed).clone();
+    stale.async_select_scope = seeded.async_select_scope.clone();
+    assert!(stale.async_drain_site(d.launch()).is_none());
+    assert!(stale.async_ancestor_site(a.launch()).is_none());
+    assert!(stale.async_failure_for(f.scope_key()).is_none());
+    assert!(stale.async_select_scope_site(s.launch()).is_none());
+    assert!(
+        !d.matches(&stale) && !f.matches(&stale) && !a.matches(&stale) && !owner.matches(&stale)
+    );
+    stale.async_select_scope = None;
+    assert!(d.matches(&stale));
+
+    let mut other = (*seeded).clone();
+    other.async_drain = composed.async_drain.clone();
+    assert!(other.async_select_scope_for(s.child_key()).is_none());
+    assert!(other.async_drain_site(d.launch()).is_none());
+    assert!(!s.matches(&other));
+    other.async_drain = None;
+    assert!(s.matches(&other));
+}
