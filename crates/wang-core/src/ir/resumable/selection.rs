@@ -2,6 +2,8 @@
 //! sequence. The native edge bitmap intentionally loses the truth order;
 //! never use it to reconstruct the condition or to authorize an arm.
 mod effects;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::ir::{PatternPlan, TaskOutcomeCase, UnitAwait};
 use crate::types::IntTy;

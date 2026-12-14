@@ -1742,3 +1742,258 @@ fn unit_scope_ancestor_rejects_ambiguous_channels_wrong_join_and_forged_effects(
         );
     }
 }
+
+const SELECT_ARC: &str = include_str!("support/typed_unit_branch.wang.txt");
+const SELECT_TASKS: &str = include_str!("support/typed_unit_branch_workers.wang.txt");
+
+#[test]
+fn unit_select_diamond_keeps_truth_order_one_condition_and_only_root_spills() {
+    for (src, name, owned) in [(SELECT_ARC, "run", true), (SELECT_TASKS, "branch", false)] {
+        let checked = check(src);
+        if !TYPED_ASYNC_ENABLED {
+            assert!(checked.is_err(), "no synchronous branch fallback");
+            continue;
+        }
+        let p = checked.unwrap();
+        let key = format!("m{}::{name}", p.entry);
+        let worker = &p.functions[&key];
+        let plan = p.continuation(&key).unwrap();
+        let unit = plan.unit_await.as_ref().unwrap();
+        assert!(unit.matches(&p, worker, plan));
+        assert_eq!(plan.packed_edges(), 0x80806);
+        assert_eq!(plan.packed_targets(), if owned { 0x70024 } else { 0xf00e4 });
+        let [first, left, right, last] = plan.sites.as_slice() else {
+            panic!()
+        };
+        let branch = if owned { 4 } else { 2 };
+        assert_eq!(
+            first.edge,
+            ResumeEdge::Select {
+                branch,
+                on_true: left.pc,
+                on_false: right.pc
+            }
+        );
+        assert_eq!(left.edge, ResumeEdge::Jump(last.pc));
+        assert_eq!(right.edge, ResumeEdge::Jump(last.pc));
+        assert_eq!(last.edge, ResumeEdge::Stop);
+        assert_ne!(left.region, right.region);
+        let body = executable_body(&p, worker).unwrap().unwrap();
+        let condition = first.condition(body, branch).unwrap();
+        assert!(matches!(&p.resolutions[condition.id as usize],Res::Fn{name,..} if name=="choose"));
+        let mask = if owned { 7 } else { 1 };
+        let mut ids = std::collections::BTreeSet::new();
+        for (i, site) in plan.sites.iter().enumerate() {
+            let proof = plan.unit_site(site.pc).unwrap();
+            assert_eq!(site.pc.number(), i + 1);
+            assert_eq!(site.task_slot, if owned && i == 3 { 0 } else { i });
+            assert_eq!(site.region.depth(), usize::from(i == 1 || i == 2));
+            assert_eq!(proof.binding, worker.params[site.task_slot].0);
+            assert!(ids.insert(proof.await_id));
+            assert!(ids.insert(proof.operand));
+            assert_eq!(site.incoming_mask, if i == 0 { 0 } else { mask });
+            assert_eq!(site.new_spill_mask, if i == 0 { mask } else { 0 });
+            assert_eq!(site.outgoing_mask, mask);
+            assert_eq!(site.writeback_mask, 0);
+            let instructions = site.instructions(body).unwrap();
+            assert_eq!(
+                instructions.len(),
+                if owned {
+                    [4, 7, 6, 5][i]
+                } else {
+                    [2, 4, 4, 4][i]
+                }
+            );
+            let Statement::Bind { init, .. } = &instructions[0].op else {
+                panic!()
+            };
+            let Res::Compute { op } = p.resolutions[init.id as usize] else {
+                panic!()
+            };
+            assert!(matches!(op.bind(init),Ok(Inputs::AwaitUnit(e)) if e.id==proof.operand));
+        }
+        let spills: Vec<_> = plan.spills.iter().map(|s| s.binding.as_str()).collect();
+        assert_eq!(
+            spills,
+            if owned {
+                vec!["initial", "held", "outer"]
+            } else {
+                vec!["initial"]
+            }
+        );
+        assert!(plan
+            .spills
+            .iter()
+            .all(|s| s.region.depth() == 0 && !s.mutable));
+        assert!(p.may_unwind_fallible_task(&format!("m{}::choose", p.entry)));
+        assert!(p.may_unwind_fallible_task(&format!("m{}::must", p.entry)));
+        if owned {
+            assert_eq!(plan.spills[1].ty, worker.params[3].1);
+            assert!(p.may_unwind_fallible_task(&format!("m{}::check_arm", p.entry)));
+            assert!(p.is_async_driver(&format!("m{}::drive", p.entry)));
+            let count = (0..p.resolutions.len() as ExprId)
+                .filter(|&id| p.is_async_driver_call(id, p.entry, "drive"))
+                .count();
+            assert_eq!(count, 4);
+        } else {
+            assert!(!p.is_async_driver(&format!("m{}::main", p.entry)));
+        }
+    }
+}
+
+#[test]
+fn unit_select_diamond_rechecks_resolution_and_rejects_an_unproved_driver() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let shifted = format!(
+        "fn noop() -> int {{ return 5; }}\n{}",
+        SELECT_ARC
+            .replace("drive", "drive_local")
+            .replace("choose", "pick")
+            .replace("run(", "explore(")
+    );
+    let p = check(&shifted).unwrap();
+    let key = format!("m{}::explore", p.entry);
+    let plan = p.continuation(&key).unwrap();
+    assert!(plan
+        .unit_await
+        .as_ref()
+        .unwrap()
+        .matches(&p, &p.functions[&key], plan));
+    assert!(p.is_async_driver(&format!("m{}::drive_local", p.entry)));
+    for (src, old, new) in [
+        (
+            SELECT_ARC,
+            "fn main() {",
+            "fn bypass(){ drive(true,8); } fn main() {",
+        ),
+        (
+            SELECT_ARC,
+            "fn main() {",
+            "fn hidden(){ let escaped = drive; } fn main() {",
+        ),
+        (
+            SELECT_ARC,
+            "fn main() {",
+            "fn indirect(){ Task.Launch(main); } fn main() {",
+        ),
+        (
+            SELECT_ARC,
+            "drive(true, 13);",
+            "Task.Launch(drive,true,13);",
+        ),
+        (
+            SELECT_ARC,
+            "let continuation = run",
+            "let extra = run(a,left,right,owner); let continuation = run",
+        ),
+        (
+            SELECT_TASKS,
+            "let worker = branch",
+            "let second = branch(a,l,r,z); let worker = branch",
+        ),
+        (
+            SELECT_TASKS,
+            "let worker = branch(a, l, r, z);",
+            "let worker = a; branch(a,l,r,z);",
+        ),
+        (
+            SELECT_TASKS,
+            "fn main() {",
+            "fn indirect(){ Task.Launch(main); } fn main() {",
+        ),
+    ] {
+        reject_select(src, old, new);
+    }
+}
+
+fn reject_select(src: &str, old: &str, new: &str) {
+    let changed = src.replacen(old, new, 1);
+    assert_ne!(changed, src);
+    let errors = check(&changed).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.span.is_some() && e.code.as_deref() == Some("E_ASYNC_UNPROVEN")),
+        "{new}: {errors:?}"
+    );
+}
+
+#[test]
+fn unit_select_diamond_refuses_wrong_projection_region_predicate_or_ownership() {
+    if !TYPED_ASYNC_ENABLED {
+        return;
+    }
+    for (src, old, new) in [
+        (SELECT_TASKS, "await left;", "await right;"),
+        (SELECT_TASKS, "await right;", "await left;"),
+        (SELECT_TASKS, "await last;", "await first;"),
+        (SELECT_TASKS, "choose(initial)", "choose(!initial)"),
+        (SELECT_TASKS, "choose(initial)", "!choose(initial)"),
+        (SELECT_TASKS, "return selected;", "return !selected;"),
+        (
+            SELECT_TASKS,
+            "TaskOutcome.Cancelled() => false",
+            "TaskOutcome.Cancelled() => true",
+        ),
+        (
+            SELECT_TASKS,
+            "TaskOutcome.Ready() => true",
+            "TaskOutcome.Ready() => false",
+        ),
+        (SELECT_TASKS, "must(ready);", "must(initial);"),
+        (
+            SELECT_TASKS,
+            "let outcome_ready =",
+            "Io.Println(\"early\"); let outcome_ready =",
+        ),
+        (
+            SELECT_TASKS,
+            "let outcome_finish =",
+            "Io.Println(\"gap\"); let outcome_finish =",
+        ),
+        (SELECT_TASKS, "must(finish);", "if finish { must(finish); }"),
+        (
+            SELECT_ARC,
+            "choose(initial, outer)",
+            "choose(initial, held.Get())",
+        ),
+        (
+            SELECT_ARC,
+            "choose(initial, outer)",
+            "choose(initial, outer+0)",
+        ),
+        (SELECT_ARC, "value == 0", "value != 0"),
+        (SELECT_ARC, "let held = owner.Clone();", "let held = owner;"),
+        (
+            SELECT_ARC,
+            "let lexical = held.Clone();",
+            "let lexical = owner.Clone();",
+        ),
+        (SELECT_ARC, "check_arm(lexical.Get());", "check_arm(outer);"),
+        (
+            SELECT_ARC,
+            "must(lexical.Get() == outer);",
+            "must(held.Get() == outer);",
+        ),
+        (
+            SELECT_ARC,
+            "let outcome_joined = await first;",
+            "let outcome_joined = await right;",
+        ),
+        (
+            SELECT_ARC,
+            "must(joined == initial);",
+            "must(joined != initial);",
+        ),
+    ] {
+        reject_select(src, old, new);
+    }
+    // A scalar observer can ordinarily project int32; not this exact
+    // predicate and lexical-merge protocol, even with a bool check after it.
+    let start = SELECT_TASKS.find("let finish = match").unwrap();
+    let end = SELECT_TASKS.find("must(finish);").unwrap() + "must(finish);".len();
+    reject_select(SELECT_TASKS,&SELECT_TASKS[start..end],
+        "let finish:int32 = match (outcome_finish) { TaskOutcome.Ready() => 1, TaskOutcome.Cancelled() => 2, TaskOutcome.Failed() => 3 }; must(finish == 1);");
+}
