@@ -453,6 +453,7 @@ pub struct CheckedProject {
     pub resolutions: Vec<Res>,
     pub functions: HashMap<String, FnDef>,
     pub structs: HashMap<String, StructDef>,
+    pub(crate) value_layouts: HashMap<String, crate::layout::ValueLayout>,
     pub interfaces: HashMap<String, InterfaceDef>,
     pub enums: HashMap<String, EnumDef>,
     pub globals: HashMap<String, GlobalDef>,
@@ -461,6 +462,11 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Layout verified for the current checked project.
+    pub fn value_layout(&self, key: &str) -> Option<&crate::layout::ValueLayout> {
+        self.value_layouts.get(key)
+    }
+
     pub fn continuation(&self, key: &str) -> Option<&crate::ir::ContinuationPlan> {
         self.resumable_tasks.get(key)
     }
@@ -550,6 +556,10 @@ pub fn check(
     let mut failure_roots = std::mem::take(&mut checker.failure_roots);
     let resume_roots = std::mem::take(&mut checker.resume_roots);
     let mut project = checker.finish();
+    let mut diagnostics = crate::layout::check(&mut project);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
     let mut resume_errors = Vec::new();
     for mut root in resume_roots {
         let worker = &project.functions[&root.target];
@@ -572,7 +582,6 @@ pub fn check(
         Ok(functions) => project.fallible_task_functions = functions,
         Err(diagnostics) => return Err(diagnostics),
     }
-    let mut diagnostics = crate::layout::check(&project);
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
     diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
@@ -982,12 +991,14 @@ impl Checker {
                 readonly_fields.push(field.name.clone());
             }
             let ty = self.resolve_type(&field.ty, module);
-            if decl.is_value && !matches!(&field.ty.kind,
-                TypeRefKind::Named { module: None, name, args }
-                    if args.is_empty() && matches!(name.as_str(), "int32" | "float32"))
+            if decl.is_value
+                && !ty.is_error()
+                && !matches!(&ty, Type::Int(IntTy::I32) | Type::Float(FloatTy::F32))
+                && !self.is_record(&ty)
             {
-                self.error(module, field.span, "value struct fields must be `int32` or `float32`");
-            } else if self.is_record(&ty) {
+                self.error_code(module, field.span, "E_VALUE_LAYOUT",
+                    "value struct fields must be `int32`, `float32` or a value struct");
+            } else if !decl.is_value && self.is_record(&ty) {
                 self.error(module, field.span, "class fields cannot contain a value struct");
             }
             if let Some(family) = ty.inline_sum() {
@@ -1555,6 +1566,7 @@ impl Checker {
             resolutions: self.resolutions.clone(),
             functions: self.functions.clone(),
             structs: self.structs.clone(),
+            value_layouts: HashMap::new(),
             interfaces: self.interfaces.clone(),
             enums: self.enums.clone(),
             globals: self.globals.clone(),
@@ -2232,6 +2244,15 @@ impl Checker {
         }
         if let Some(op) = crate::ir::Compute::lower(e, &actual, &self.types, &self.resolutions) {
             self.set_res(e.id, Res::Compute { op });
+        }
+        if self.async_depth > 0 && matches!(&actual, Type::Struct(key)
+            if self.structs.get(key).is_some_and(|d| d.is_value
+                && d.fields.iter().any(|(_, ty, _)| self.is_record(ty))))
+        {
+            self.error_code(self.current_module, e.span, "E_VALUE_LAYOUT",
+                "nested value structs are not supported in async bodies");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
         }
         if self.wraps_record(&actual) {
             self.error(self.current_module, e.span, format!("cannot store a value struct in `{actual}`"));

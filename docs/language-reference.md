@@ -389,10 +389,10 @@ fn main() {
 
 值结构目前支持以下范围：
 
-- 必须有 1–4 个字段，类型只写 `int32` 或 `float32`。构造时必须显式初始化每个字段且仅一次。初始化表达式按字段声明顺序求值，即使字面量中的顺序不同。
+- 可嵌套其他值结构，展开后有 1–4 个 `int32` 或 `float32` 叶字段，最多 16 层；不接受循环或引用。构造时必须显式初始化每个字段且仅一次。初始化表达式按字段声明顺序求值，即使字面量中的顺序不同。
 - 字段公开且只读。`var q` 可以整体重新赋值，不能写 `q.x = 2.0;`。按字段比较或打印；整值比较、打印、插值、装箱和反射构造不支持。
-- 可作局部值和普通同步非泛型函数的参数或返回值。不能声明方法、泛型结构或实现接口；不支持嵌套、存入类字段、全局、集合或泛型，也不能经入口、任务、接口、异步或外部函数签名传递。
-- 逻辑布局按声明顺序排布，每字段 4 字节，整体对齐 4 字节。`Vector3` 的三个字段偏移分别为 0、4、8，大小为 12 字节。后端寄存器中未使用的字节不计入大小；这不是 C ABI 或序列化格式。
+- 可作局部值和普通同步非泛型函数的参数或返回值。不能声明方法、泛型结构或实现接口；不能存入类字段、全局、集合或泛型，也不能经入口、任务、接口、异步或外部函数签名传递。
+- 逻辑布局按声明顺序排布，每个标量叶字段占 4 字节，整体对齐 4 字节。`Vector3` 的三个字段偏移分别为 0、4、8，大小为 12 字节。嵌套 `Point { xy: Vec2; z: float32; }`（`Vec2` 有两个 `float32`）大小也是 12 字节，直接字段偏移为 0、8。`wang layout --json` 的嵌套字段带 `nested_layout_hash`，表示当前子布局；外层指纹随子布局改变，不受导入顺序影响。后端寄存器中未用字节不计入大小；这不是 C ABI 或序列化格式。
 
 如果需要共享状态、方法、引用字段或递归数据结构，请改用类：
 
@@ -1130,7 +1130,7 @@ error: `await` is only allowed inside an `async fn`
 |---|---|---|
 | 语法解析 / 类型检查 / 解释执行 | `[implemented]` | `examples/hello.wang`、`examples/tour.wang` 实机通过 |
 | class + 字段 + 注解 | `[implemented]` | `examples/class.wang` |
-| struct 数值副本 | `[partial]` | 仅限 1–4 个 `int32` / `float32` 字段；见 §5.3 与 [回归用例](../tests/value-struct.test.wang) |
+| struct 数值副本 | `[partial]` | 可嵌套，最多 4 个 `int32` / `float32` 叶字段；见 §5.3 与 [回归用例](../tests/nested-value-struct.test.wang) |
 | class 方法（隐式 self，形参参与运算） | `[implemented]` | 21:25 实测 `dbl=8`、`add=3`，回归测试 `class_methods_dispatch_with_field_mutation`，见 §5.5 |
 | 注解反射 `reflect.*` | `[implemented]` | 实机 `has/get/fields/field_type` 通过 |
 | hot var + 解释器热重载 | `[implemented]` | `wang run -w`，`preserve_hot` 保留 hot 全局值 |

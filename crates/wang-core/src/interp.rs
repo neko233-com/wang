@@ -1693,20 +1693,24 @@ impl<H: Host> Vm<H> {
                         })
                     }
                     FieldPlan::Instance(member) => {
-                        // Keep only the source operand and scalar slot metadata
-                        // over evaluation, never a stale project definition.
+                        // Keep only the operand and checked lane range across
+                        // evaluation, never a stale project definition.
                         let (base, name, slot) = (member.receiver, member.name, member.record_slot());
                         match self.eval(module, scopes, base)? {
-                            Value::Record(bits) => match slot {
-                                Some((i, ValueFieldKind::Int32)) if i < bits.len() => {
-                                    Ok(Value::Int(i64::from(bits[i] as i32)))
-                                }
-                                Some((i, ValueFieldKind::Float32)) if i < bits.len() => {
-                                    Ok(Value::Float(f64::from(f32::from_bits(bits[i]))))
-                                }
-                                _ => Err(RuntimeError::new(
+                            Value::Record(bits) => {
+                                let slot = slot.ok_or_else(|| RuntimeError::new(
                                     module, expr.span, format!("invalid value struct field `{name}`"),
-                                )),
+                                ))?;
+                                let words = slot.words();
+                                Ok(match slot.kind {
+                                    ValueFieldKind::Int32 => Value::Int(i64::from(bits[words.start] as i32)),
+                                    ValueFieldKind::Float32 => Value::Float(f64::from(f32::from_bits(bits[words.start]))),
+                                    ValueFieldKind::Record => {
+                                        let mut copy = [0u32; 4];
+                                        copy[..words.len()].copy_from_slice(&bits[words]);
+                                        Value::Record(copy)
+                                    }
+                                })
                             },
                             Value::Obj(obj) => obj.borrow().get(name).cloned().ok_or_else(|| {
                                 RuntimeError::new(
@@ -1781,19 +1785,21 @@ impl<H: Host> Vm<H> {
                 for field in plan.initializers() {
                     let field = field.map_err(|e| RuntimeError::new(module, expr.span, e))?;
                     let value = self.eval(module, scopes, field.expression)?;
-                    if definition.is_value {
-                        let slot = bits.get_mut(field.index).ok_or_else(|| {
-                            RuntimeError::new(module, expr.span, "too many value struct fields")
-                        })?;
-                        *slot = match (field.ty, value) {
-                            (Type::Int(_), Value::Int(n)) => n as u32,
-                            (Type::Float(FloatTy::F32), Value::Float(n)) => (n as f32).to_bits(),
+                    if let Some(slot) = field.register {
+                        let words = slot.words();
+                        match (slot.kind, value) {
+                            (ValueFieldKind::Int32, Value::Int(n)) => bits[words.start] = n as u32,
+                            (ValueFieldKind::Float32, Value::Float(n)) => bits[words.start] = (n as f32).to_bits(),
+                            (ValueFieldKind::Record, Value::Record(child)) => {
+                                let len = words.len();
+                                bits[words].copy_from_slice(&child[..len]);
+                            }
                             _ => return Err(RuntimeError::new(
                                 module,
                                 expr.span,
                                 format!("invalid value for field `{}`", field.name),
                             )),
-                        };
+                        }
                     } else {
                         values.push((field.name.to_string(), value));
                     }

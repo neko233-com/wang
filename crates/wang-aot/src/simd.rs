@@ -50,6 +50,14 @@ impl AotCompiler<'_> {
             if self.pruned_modules.contains_key(&def.module) {
                 continue;
             }
+            // Value struct fields are not runtime object slots. The checker
+            // already proved an inline, reference-free four-word layout.
+            if def.is_value {
+                if self.program.value_layout(&def.key).is_none() {
+                    return Err(format!("AOT missing checked layout for value struct {}", def.key));
+                }
+                continue;
+            }
             for (field, ty, _) in &def.fields {
                 if ty.contains_simd128() || self.is_value_type(ty) {
                     return Err(format!(

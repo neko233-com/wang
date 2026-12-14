@@ -24,7 +24,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "layout",
         priority: "P0",
         status: "partial",
-        scope: "struct 支持 1–4 个 int32/float32；class 仍为引用；layout 可查。",
+        scope: "struct 可嵌套，上限 4 个 int32/float32 叶字段；class 仍为引用；layout 可查。",
     },
     Contract {
         id: "ir",

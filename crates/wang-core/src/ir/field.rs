@@ -2,7 +2,8 @@
 //! instance members are tied to the definition in the current checked project.
 use crate::ast::{Expr, ExprKind};
 use crate::checker::{CheckedProject, Res, StructDef};
-use crate::types::{FloatTy, IntTy, Type};
+use crate::layout::{ValueLayout, ValueSlot};
+use crate::Type;
 
 pub enum FieldPlan<'expr, 'project> {
     EnumConstant { module: usize, value: i64 },
@@ -15,18 +16,13 @@ pub struct CheckedMember<'expr, 'project> {
     pub receiver: &'expr Expr,
     pub name: &'expr str,
     pub definition: &'project StructDef,
+    layout: Option<&'project ValueLayout>,
 }
 
 #[derive(Clone, Copy)]
 pub struct FieldSlot<'project> {
     pub index: usize,
     pub ty: &'project Type,
-}
-
-#[derive(Clone, Copy)]
-pub enum ValueFieldKind {
-    Int32,
-    Float32,
 }
 
 impl<'expr, 'project> FieldPlan<'expr, 'project> {
@@ -36,10 +32,16 @@ impl<'expr, 'project> FieldPlan<'expr, 'project> {
         };
         match project.resolutions.get(expr.id as usize) {
             Some(Res::EnumVariant { module, value }) => {
-                return Ok(Self::EnumConstant { module: *module, value: *value });
+                return Ok(Self::EnumConstant {
+                    module: *module,
+                    value: *value,
+                });
             }
             Some(Res::Global { module, name }) => {
-                return Ok(Self::Global { module: *module, name });
+                return Ok(Self::Global {
+                    module: *module,
+                    name,
+                });
             }
             _ => {}
         }
@@ -54,10 +56,20 @@ impl<'expr, 'project> FieldPlan<'expr, 'project> {
             .structs
             .get(key)
             .ok_or_else(|| format!("cannot find struct `{key}`"))?;
+        let layout = if definition.is_value {
+            Some(
+                project
+                    .value_layout(key)
+                    .ok_or("missing checked record layout")?,
+            )
+        } else {
+            None
+        };
         Ok(Self::Instance(CheckedMember {
             receiver: base,
             name,
             definition,
+            layout,
         }))
     }
 }
@@ -74,21 +86,11 @@ impl<'project> CheckedMember<'_, 'project> {
             .map(|(index, (_, ty, _))| FieldSlot { index, ty })
     }
 
-    pub(crate) fn record_slot(self) -> Option<(usize, ValueFieldKind)> {
-        if !self.definition.is_value {
-            return None;
-        }
-        let slot = self.slot()?;
-        Some((slot.index, slot.value_kind()?))
-    }
-}
-
-impl FieldSlot<'_> {
-    pub fn value_kind(self) -> Option<ValueFieldKind> {
-        match self.ty {
-            Type::Int(IntTy::I32) => Some(ValueFieldKind::Int32),
-            Type::Float(FloatTy::F32) => Some(ValueFieldKind::Float32),
-            _ => None,
-        }
+    pub fn record_slot(self) -> Option<ValueSlot> {
+        self.layout?
+            .fields
+            .iter()
+            .find(|field| field.name == self.name)
+            .map(|field| field.register)
     }
 }

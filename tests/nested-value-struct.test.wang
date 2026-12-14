@@ -1,0 +1,66 @@
+struct Point {
+    xy: Pair;
+    z: float32;
+}
+
+struct Pair {
+    x: float32;
+    y: float32;
+}
+
+struct Packet {
+    tag: int32;
+    xy: Pair;
+    count: int32;
+}
+
+fn marked(trace: List<int>, tag: int, value: float32) -> float32 {
+    trace.Push(tag);
+    return value;
+}
+
+fn point(trace: List<int>) -> Point {
+    return new Point { z: marked(trace, 3, 7.5), xy: new Pair { y: marked(trace, 2, -2.5), x: marked(trace, 1, 16777217.0) } };
+}
+
+fn packet(point: Point) -> Packet {
+    return new Packet { xy: point.xy, count: 19, tag: -2147483648 };
+}
+
+fn copy_inner(packet: Packet, trace: List<int>) -> Pair {
+    trace.Push(4);
+    return packet.xy;
+}
+
+fn replace_x(pair: Pair) -> Pair {
+    return new Pair { x: 9.5, y: pair.y };
+}
+
+@test
+fn reads_copy_inline_lanes_without_aliases() {
+    let trace: List<int> = List.New();
+    let original = point(trace);
+    let full = packet(original);
+    var snapshot = copy_inner(full, trace);
+    let saved = snapshot;
+    snapshot = replace_x(snapshot);
+    AssertEq(trace.Len(), 4);
+    AssertEq(trace[0], 1);
+    AssertEq(trace[1], 2);
+    AssertEq(trace[2], 3);
+    AssertEq(trace[3], 4);
+    AssertEq(full.tag, -2147483648);
+    AssertEq(full.count, 19);
+    AssertEq(full.xy.x, 16777216.0);
+    AssertEq(full.xy.y, -2.5);
+    AssertEq(original.xy.x, 16777216.0);
+    AssertEq(original.z, 7.5);
+    AssertEq(saved.x, 16777216.0);
+    AssertEq(snapshot.x, 9.5);
+    AssertEq(snapshot.y, -2.5);
+}
+
+fn main() {
+    reads_copy_inline_lanes_without_aliases();
+    Io.Println("nested value layout checks passed");
+}

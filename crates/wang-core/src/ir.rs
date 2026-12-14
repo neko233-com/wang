@@ -30,7 +30,8 @@ pub use constant_call::{
     CONSTANT_CALL_DEPTH_LIMIT, CONSTANT_CALL_STEP_LIMIT,
 };
 pub use constructor::{ConstructorPlan, FieldInitializer};
-pub use field::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
+pub use field::{CheckedMember, FieldPlan, FieldSlot};
+pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
     canonical_f64_bits, float_remainder, Division, DivisionResult, DivisorRepair, FloatRelation,

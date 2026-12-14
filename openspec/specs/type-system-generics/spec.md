@@ -38,6 +38,20 @@ The checker MUST distinguish int32x4 values from scalars. Each vector MUST conta
 - **WHEN** Simd.Lane uses a nonliteral index or an index outside 0 through 3
 - **THEN** type checking fails before execution.
 
+### Requirement: Bounded nested value structs
+
+A value struct MAY embed other value structs up to sixteen levels and four total int32 or float32 leaves. Checked layout MUST preserve declaration order, four-byte alignment and inline offsets. Construction, selection, assignment and calls MUST copy by value. Cycles, unsupported field types and larger shapes MUST be rejected before execution.
+
+#### Scenario: Packed embedded float record
+
+- **WHEN** a value struct contains an inline two-float32 record followed by a float32
+- **THEN** its size is 12, alignment is 4, field offsets are 0 and 8, and VM and native reads preserve the nested values independently of copies.
+
+#### Scenario: Structural layout fingerprint
+
+- **WHEN** the shape of a nested field changes without changing the outer size or offsets
+- **THEN** the outer layout fingerprint changes while existing flat layout fingerprints remain unchanged.
+
 ### Requirement: R1-primitive-types — 原始类型全表 [implemented]
 
 类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float32x4`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。

@@ -29,7 +29,7 @@ use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::checker::{CheckedProject, FnDef, Res};
 use wang_core::driver::Build;
-use wang_core::ir::{CheckedMember, FieldPlan, FieldSlot, ValueFieldKind};
+use wang_core::ir::{CheckedMember, FieldPlan, ValueFieldKind};
 use wang_core::ir::{
     executable_body, Assertion, AssertionInput, Body, BufferText, Call, CallTarget, ConstructorPlan,
     Division, DivisionResult,
@@ -2928,12 +2928,12 @@ impl<'a> AotCompiler<'a> {
         member: CheckedMember<'_, '_>,
     ) -> Result<Value, String> {
         let obj = self.expr(builder, state, member.receiver)?;
+        if member.definition.is_value {
+            return self.value_field(builder, obj, member);
+        }
         let field = member.slot().ok_or_else(|| {
             format!("AOT struct `{}` has no field `{}`", member.definition.name, member.name)
         })?;
-        if member.definition.is_value {
-            return self.value_field(builder, obj, member.definition, member.name, field);
-        }
         let idx = builder.ins().iconst(types::I64, field.index as i64);
         let slot = self
             .call_runtime(builder, self.runtime.obj_get, &[obj, idx])

@@ -3,7 +3,7 @@ use super::{build_project, validate_profile, Project};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use wang_core::checker::CheckedProject;
-use wang_core::layout::{value_layout, ValueLayout};
+use wang_core::layout::ValueLayout;
 use wang_core::types::Type;
 use wang_core::Diagnostic;
 
@@ -75,7 +75,9 @@ fn layouts(p: &CheckedProject, selector: Option<&str>) -> Result<Value, String> 
         }
     }
     for d in defs {
-        let layout = value_layout(d)?;
+        let layout = p.value_layout(&d.key).ok_or_else(|| {
+            format!("{} is a class; object layout is opaque", d.name)
+        })?;
         rows.push(json!({"name":d.name,"qualified_name":d.key,"type_id":Type::Struct(d.key.clone()).key(),
             "size":layout.size,"align":layout.align,"layout_hash":layout.fingerprint(),"fields":layout.fields}));
     }
