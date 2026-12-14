@@ -1,5 +1,7 @@
 //! Capture the binding selected by each local read, not just the
 //! spelling. Uses in an initializer precede insertion of the new binding.
+#[cfg(test)]
+mod tests;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
