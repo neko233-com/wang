@@ -1411,6 +1411,11 @@ impl<H: Host> Vm<H> {
             ExprKind::Match { .. } => {
                 let plan = MatchPlan::lower(expr).expect("checked match expression");
                 let subject = self.eval(module, scopes, plan.subject)?;
+                if let Some(layout) = self.expr_type(plan.subject.id).direct_inline_sum() {
+                    if !matches!(&subject, Value::InlineSum(value) if value.layout() == layout) {
+                        return Err(RuntimeError::new(module, expr.span, "invalid checked inline-sum layout"));
+                    }
+                }
                 for arm in plan.arms() {
                     if !self.match_pattern(module, scopes, &subject, arm.pattern)? {
                         continue;
@@ -1725,20 +1730,15 @@ impl<H: Host> Vm<H> {
                     .ok_or_else(|| RuntimeError::new(module, span, "read window range out of bounds"))?;
                 self.invoke_function(target, reader, vec![view], span, false)
             }
-            CallTarget::InlineSum(variant) => {
-                use crate::{types::InlineVariant, value::{BoolOption, Int32Result}};
-                match (variant, plan.arguments()) {
-                    (InlineVariant::None, []) => Ok(Value::OptionBool(BoolOption::None)),
-                    (InlineVariant::Some, [arg]) => match self.eval(module, scopes, arg)? {
-                        Value::Bool(payload) => Ok(Value::OptionBool(BoolOption::some(payload))),
-                        _ => Err(RuntimeError::new(module, span, "invalid checked Option payload")),
-                    },
-                    (InlineVariant::Ok | InlineVariant::Err, [arg]) => match self.eval(module, scopes, arg)? {
-                        Value::Int(payload) => Ok(Value::ResultI32(Int32Result::new(variant, payload as i32))),
-                        _ => Err(RuntimeError::new(module, span, "invalid checked Result payload")),
-                    },
-                    _ => Err(RuntimeError::new(module, span, "invalid checked inline-sum constructor")),
-                }
+            CallTarget::InlineSum { variant, layout } => {
+                let payload = match plan.arguments() {
+                    [] => None,
+                    [arg] => Some(self.eval(module, scopes, arg)?),
+                    _ => return Err(RuntimeError::new(module, span, "invalid checked inline-sum arity")),
+                };
+                crate::value::InlineSumValue::new(layout, variant, payload.as_ref())
+                    .map(Value::InlineSum)
+                    .ok_or_else(|| RuntimeError::new(module, span, "invalid checked inline-sum payload"))
             }
             CallTarget::Simd(op) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
@@ -2065,7 +2065,7 @@ fn checked_any_cast(
     let ok = match ty {
         Type::Any | Type::TypeParam => true,
         Type::Void => matches!(value, Value::Void),
-        Type::OptionBool | Type::ResultI32 => false, // unavailable through the checked Any boundary
+        Type::InlineSum(_) => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Int(target) => match &value {
@@ -2176,7 +2176,7 @@ mod read_window_tests {
 
 fn default_value(ty: &Type) -> Value {
     match ty {
-        Type::Void | Type::OptionBool | Type::ResultI32 => Value::Void, // source must initialize explicitly
+        Type::Void | Type::InlineSum(_) => Value::Void, // source must initialize explicitly
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),

@@ -747,11 +747,11 @@ fn action(state: Status, attempts: int) -> string {
 - 枚举或布尔值要列全无守卫分支，或使用 `_` 兜底。新增成员后遗漏的分支由 `E_MATCH_MISSING` 列明；已有无守卫模式完全覆盖的重复分支报 `E_MATCH_UNREACHABLE`。守卫不计入穷尽覆盖。
 - 整数和字符串可按字面量匹配，必须兜底。动态表达式请放到守卫中；函数调用、插值字符串和变量不能作为常量模式。
 - 数组、`List<T>`、`ReadOnlyList<T>` 支持 `[]`、`[1, _, 3]`、`[1, .., 3]` 和嵌套模式。先判长度再读取元素；`_` 匹配一个元素，`..` 匹配任意多个元素（包括零个），每层最多一个，不复制中间切片。可用 `_` 或 `[..]` 兜底，也能用 `[]` 加 `[_, ..]` 覆盖全部长度。复杂组合若无法静态证明覆盖，请显式兜底。
-- `Option<bool>` 的 `Option.Some(name)` 模式可绑定当前分支的只读布尔值；其他模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
+- 可选值的 `Option.Some(name)` 与结果的 `Result.Ok(name)`、`Result.Err(name)` 模式绑定当前分支的只读标量，其类型取对应臂的载荷；其他模式不支持绑定新变量。Windows VM 与 Cranelift 已用[共用匹配计划](checked-match-execution.md)对照；其他执行路径和移动宿主仍待单独验收。不引入额外内置包。native 保留所有候选分支可达的函数，不在编译时执行守卫。
 
 完整示例见 [订单分派](../examples/dispatch_match.wang)。
 
-### 7.8 可选布尔值 `Option<bool>` [partial]
+### 7.8 可选标量 `Option<P>` [partial]
 
 ```wang
 fn ready(known: bool, enabled: bool) -> Option<bool> {
@@ -768,11 +768,13 @@ fn label(value: Option<bool>) -> string {
 }
 ```
 
-`Option.None()`、`Option.Some(false)`、`Option.Some(true)` 是三个不同值，可用 `==` / `!=` 和穷尽匹配区分。不需要导入，不把缺失解释成 `false`、`void` 或空指针。布尔载荷只在命中的 `Some` 分支的守卫和结果内可读，名字不能遮盖已有局部或参数；`_` 忽略载荷。守卫不计入覆盖。
+载荷支持 `bool` 及有符号/无符号 8、16、32 位整数（如 `Option<int32>`、`Option<uint32>`、`Option<byte>`）。`Option.None()` 与存在但为零/false 的值不同，可用同型的 `==` / `!=` 和穷尽匹配区分。不需要导入，不把缺失解释成 `false`、`void` 或空指针。标量载荷只在命中的 `Some` 分支的守卫和结果内可读，名字不能遮盖已有局部或参数；`_` 忽略载荷。守卫不计入覆盖。
 
-本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放 Optional 标记位和载荷，不分配 Optional 堆对象；原生用一个标量槽（内部 8 字节调用槽），不把该表示作为外部 ABI 或紧密数组布局。全局、字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型。任意 `Option<T>` 与现有 Weak/Channel 缺失结果迁移仍未实现。
+`let x: Option<uint32> = Option.None();` 等显式上下文指定载荷类型；普通函数的形参、返回类型也提供上下文。没有上下文时，`None()` 仍默认 `Option<bool>`；`Some(value)` 推断受支持的标量，未注解整数按 int32 检查。
 
-### 7.9 可恢复的整数结果 `Result<int32, int32>` [partial]
+本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放描述及编码字，不分配 Optional 堆对象；原生用一个 8 字节内部标量调用槽，不把该表示作为外部 ABI 或紧密数组布局。既有 `Option<bool>` 的 0/2/3 编码不变。全局、字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型。任意载荷、嵌套或引用 Optional 及现有 Weak/Channel 缺失结果迁移仍未实现。
+
+### 7.9 可恢复的标量结果 `Result<Ok, Err>` [partial]
 
 ```wang
 fn checked(value: int32) -> Result<int32, int32> {
@@ -788,9 +790,9 @@ fn read(value: Result<int32, int32>) -> int32 {
 }
 ```
 
-`Result.Ok(0)` 与 `Result.Err(0)` 不相等。两个变体都保留完整的 int32 有符号载荷，包括 `-2147483648` 与 `2147483647`。必须区分两个无守卫变体，或显式使用通配。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
+`Result.Ok(0)` 与 `Result.Err(0)` 不相等。Ok 和 Err 可分别指定受支持的标量（例如 `Result<int8, uint32>`）；匹配按当前变体的类型恢复载荷，不丢失对应范围。必须区分两个无守卫变体，或显式使用通配。没有类型上下文时构造器仍默认 `Result<int32, int32>`。与 Optional 一样，命中分支后才绑定载荷，该名字不可遮盖已有局部或参数。
 
-同一内联规则将数据存入低 32 位，第 32 位区分成功与失败。VM 带内保持该载荷，Cranelift 使用一个内部 I64 槽；不分配 Result 堆对象，也不改变 C/宿主 ABI。不接受全局、字段、集合、擦除、异步、任务与外部签名。此切片既不是通用 `Result<T,E>`，也不改变现有标准库的错误信封，不支持隐式错误传播语法。
+Option 和 Result 采用同一规则：低位为当前臂的原始载荷，未占用的位清零，判别位紧邻最宽载荷之上。既有 `Result<int32, int32>` 仍用第 32 位区分成功与失败。VM 内联存储，Cranelift 使用一个内部 I64 槽；不分配 Result 堆对象，也不改变 C/宿主 ABI。不接受全局、字段、集合、擦除、异步、任务与外部签名。此切片既不是通用 `Result<T,E>`，也不改变现有标准库的错误信封，不支持隐式错误传播语法。
 
 ## 8. 运算符优先级
 

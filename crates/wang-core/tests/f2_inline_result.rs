@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use wang_core::{
     driver::build_sources,
-    types::{InlineSum, InlineVariant},
-    value::{BoolOption, Int32Result},
+    types::{InlineFamily, InlineVariant},
+    value::{InlineSumValue, Value},
     BufferHost, CheckedProject, Diagnostic, Vm,
 };
 
@@ -29,24 +29,20 @@ fn checked_wang_recoverable_branch_and_signed_result_execute() {
 
 #[test]
 fn result_and_option_share_a_tag_above_low_unboxed_payload() {
-    assert_eq!(std::mem::size_of::<Int32Result>(), 8);
-    assert_eq!(std::mem::size_of::<BoolOption>(), 1);
+    let layout = InlineFamily::Result.default_layout();
     for payload in [i32::MIN, -1, 0, 1, i32::MAX] {
-        let ok = Int32Result::ok(payload);
-        let err = Int32Result::err(payload);
-        assert_eq!(ok.payload(), payload);
-        assert_eq!(err.payload(), payload);
+        let input = Value::Int(i64::from(payload));
+        let ok = InlineSumValue::new(layout, InlineVariant::Ok, Some(&input)).unwrap();
+        let err = InlineSumValue::new(layout, InlineVariant::Err, Some(&input)).unwrap();
+        assert_eq!(ok.payload().unwrap().as_i64(), Some(i64::from(payload)));
+        assert_eq!(err.payload().unwrap().as_i64(), Some(i64::from(payload)));
         assert_eq!(
             (ok.variant(), err.variant()),
             (InlineVariant::Ok, InlineVariant::Err)
         );
         assert_eq!(ok.bits(), u64::from(payload as u32));
-        assert_eq!(ok.bits() ^ err.bits(), InlineSum::Int32Result.tag_mask());
+        assert_eq!(ok.bits() ^ err.bits(), 1 << 32);
     }
-    assert_eq!(
-        BoolOption::SomeTrue as u64 ^ BoolOption::SomeFalse as u64,
-        InlineSum::BoolOption.payload_mask(),
-    );
 }
 
 #[test]
@@ -72,7 +68,7 @@ fn result_match_requires_both_unconditional_tags_and_binding_is_local() {
 #[test]
 fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
     rejects(
-        "fn f() -> Result<bool, int32> { return Result.Ok(0); }",
+        "fn f() -> Result<int64, int32> { return Result.Ok(0); }",
         "E_RESULT_PAYLOAD",
     );
     rejects(

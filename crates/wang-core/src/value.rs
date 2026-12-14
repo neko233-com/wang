@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
 
+use crate::types::{InlineFamily, InlineSum, InlineVariant, SumPayload};
+
 /// Fixed layout of the vector payload, independent of the VM's tagged Value.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,53 +120,44 @@ pub struct ArenaRefInner {
     pub index: usize,
 }
 
-/// Canonical two-bit encoding shared with native scalar lowering.
-/// Bit 1 means present; bit 0 is the Boolean payload.
-#[repr(u8)]
+/// A checked scalar sum carries its shape and canonical word inline; neither
+/// variant carries a heap allocation or a nullable reference.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoolOption {
-    None = crate::types::InlineVariant::None.tag() as u8,
-    SomeFalse = crate::types::InlineVariant::Some.tag() as u8,
-    SomeTrue = (crate::types::InlineVariant::Some.tag() | 1) as u8,
+pub struct InlineSumValue {
+    layout: InlineSum,
+    word: u64,
 }
 
-impl BoolOption {
-    pub const PAYLOAD_MASK: u8 = crate::types::InlineSum::BoolOption.payload_mask() as u8;
-
-    pub fn some(payload: bool) -> Self {
-        if payload { Self::SomeTrue } else { Self::SomeFalse }
+impl InlineSumValue {
+    pub fn new(layout: InlineSum, variant: InlineVariant, payload: Option<&Value>) -> Option<Self> {
+        if variant.family() != layout.family() { return None; }
+        let bits = match (layout.payload(variant), payload) {
+            (None, None) => 0,
+            (Some(SumPayload::Bool), Some(Value::Bool(value))) => u64::from(*value),
+            (Some(codec @ SumPayload::Signed(_)), Some(Value::Int(value))) => *value as u64 & codec.mask(),
+            (Some(codec @ SumPayload::Unsigned(_)), Some(Value::UInt(value))) => *value & codec.mask(),
+            _ => return None,
+        };
+        Some(Self { layout, word: layout.tag(variant) | bits })
     }
 
-    pub fn payload(self) -> Option<bool> {
-        match self {
-            Self::None => None,
-            Self::SomeFalse => Some(false),
-            Self::SomeTrue => Some(true),
-        }
-    }
-}
+    pub fn layout(self) -> InlineSum { self.layout }
 
-/// Inline full signed 32-bit payload plus the shared tag-above-payload bit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Int32Result(u64);
+    pub fn bits(self) -> u64 { self.word }
 
-impl Int32Result {
-    pub(crate) fn new(variant: crate::types::InlineVariant, payload: i32) -> Self {
-        debug_assert_eq!(variant.family(), crate::types::InlineSum::Int32Result);
-        Self(variant.tag() | u64::from(payload as u32))
-    }
+    pub fn variant(self) -> InlineVariant { self.layout.variant(self.word) }
 
-    pub fn ok(payload: i32) -> Self { Self::new(crate::types::InlineVariant::Ok, payload) }
-
-    pub fn err(payload: i32) -> Self { Self::new(crate::types::InlineVariant::Err, payload) }
-
-    pub fn bits(self) -> u64 { self.0 }
-
-    pub fn payload(self) -> i32 { self.0 as u32 as i32 }
-
-    pub fn variant(self) -> crate::types::InlineVariant {
-        use crate::types::{InlineSum, InlineVariant};
-        if self.0 & InlineSum::Int32Result.tag_mask() == 0 { InlineVariant::Ok } else { InlineVariant::Err }
+    pub fn payload(self) -> Option<Value> {
+        let codec = self.layout.payload(self.variant())?;
+        let bits = self.word & codec.mask();
+        Some(match codec {
+            SumPayload::Bool => Value::Bool(bits != 0),
+            SumPayload::Unsigned(_) => Value::UInt(bits),
+            SumPayload::Signed(_) => {
+                let shift = 64 - codec.bits();
+                Value::Int(((bits << shift) as i64) >> shift)
+            }
+        })
     }
 }
 
@@ -172,8 +165,7 @@ impl Int32Result {
 pub enum Value {
     Void,
     Bool(bool),
-    OptionBool(BoolOption),
-    ResultI32(Int32Result),
+    InlineSum(InlineSumValue),
     Int(i64),
     Int32x4(Int32x4),
     /// Inline field bits in declaration order. The checked expression carries
@@ -213,19 +205,15 @@ pub enum Value {
 
 impl Value {
     pub fn inline_variant(&self) -> Option<crate::types::InlineVariant> {
-        use crate::types::InlineVariant;
         match self {
-            Value::OptionBool(BoolOption::None) => Some(InlineVariant::None),
-            Value::OptionBool(_) => Some(InlineVariant::Some),
-            Value::ResultI32(result) => Some(result.variant()),
+            Value::InlineSum(value) => Some(value.variant()),
             _ => None,
         }
     }
 
     pub fn inline_payload(&self) -> Option<Self> {
         match self {
-            Value::OptionBool(option) => option.payload().map(Value::Bool),
-            Value::ResultI32(result) => Some(Value::Int(i64::from(result.payload()))),
+            Value::InlineSum(value) => value.payload(),
             _ => None,
         }
     }
@@ -314,8 +302,7 @@ impl Value {
         match self {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
-            Value::OptionBool(_) => "Option<bool>".to_string(),
-            Value::ResultI32(_) => "Result<int32, int32>".to_string(),
+            Value::InlineSum(value) => value.layout().to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
             Value::Record(_) => "value struct".to_string(),
@@ -346,11 +333,12 @@ impl Value {
         match self {
             Value::Void => String::new(),
             Value::Bool(v) => v.to_string(),
-            Value::OptionBool(value) => match value.payload() {
-                None => "Option.None()".into(),
-                Some(payload) => format!("Option.Some({payload})"),
+            Value::InlineSum(value) => {
+                let family = match value.layout().family() { InlineFamily::Option => "Option", InlineFamily::Result => "Result" };
+                let variant = value.variant();
+                let payload = value.payload().map_or_else(String::new, |value| value.display());
+                format!("{family}.{variant:?}({payload})")
             },
-            Value::ResultI32(result) => format!("Result.{:?}({})", result.variant(), result.payload()),
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
             Value::Record(_) => "<value struct>".to_string(),
@@ -537,8 +525,7 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
     match (a, b) {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::OptionBool(a), Value::OptionBool(b)) => a == b,
-        (Value::ResultI32(a), Value::ResultI32(b)) => a == b,
+        (Value::InlineSum(a), Value::InlineSum(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,

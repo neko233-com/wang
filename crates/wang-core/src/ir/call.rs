@@ -5,7 +5,7 @@ use crate::checker::Res;
 
 use super::SimdOp;
 
-use crate::types::InlineVariant;
+use crate::types::{InlineSum, InlineVariant};
 
 #[derive(Clone, Copy, Debug)]
 pub enum CallTarget<'a> {
@@ -21,7 +21,7 @@ pub enum CallTarget<'a> {
     },
     Builtin(&'a str),
     Simd(SimdOp),
-    InlineSum(InlineVariant),
+    InlineSum { variant: InlineVariant, layout: InlineSum },
     ReadWindow { module: usize, reader: &'a str },
     BuiltinMethod {
         name: &'a str,
@@ -87,7 +87,7 @@ impl<'a> Call<'a> {
             },
             Res::Builtin { name } => CallTarget::Builtin(name),
             Res::Simd { op } => CallTarget::Simd(*op),
-            Res::InlineSum { variant } => CallTarget::InlineSum(*variant),
+            Res::InlineSum { variant, layout } => CallTarget::InlineSum { variant: *variant, layout: *layout },
             Res::ReadWindow { module, reader } if args.len() == 4 => CallTarget::ReadWindow { module: *module, reader },
             Res::Method { name } => CallTarget::BuiltinMethod {
                 name,
@@ -126,7 +126,7 @@ impl<'a> Call<'a> {
             | CallTarget::BuiltinMethod { receiver, .. }
             | CallTarget::UserMethod { receiver, .. }
             | CallTarget::InterfaceMethod { receiver, .. } => Some(receiver),
-            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum(_) | CallTarget::ReadWindow { .. } => None,
+            CallTarget::Function { .. } | CallTarget::Builtin(_) | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::ReadWindow { .. } => None,
         };
         let args = match self.target {
             CallTarget::Simd(op) => op.operands(self.args),

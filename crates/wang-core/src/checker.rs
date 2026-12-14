@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::ast::*;
 use crate::ir::SimdOp;
 use crate::source::{Diagnostic, SourceFile, Span};
-use crate::types::{FloatTy, InlineSum, InlineVariant, IntTy, Type};
+use crate::types::{FloatTy, InlineFamily, InlineSum, InlineVariant, IntTy, SumPayload, SumWidth, Type};
 
 /// Suggest the canonical Go-style full spelling for a rejected short type
 /// name, e.g. `i64` -> `int64`. Returns `None` for unknown names.
@@ -249,7 +249,7 @@ pub enum Res {
         name: String,
     },
     Compute { op: crate::ir::Compute },
-    InlineSum { variant: InlineVariant },
+    InlineSum { variant: InlineVariant, layout: InlineSum },
     ReadWindow { module: usize, reader: String },
     /// Shared executable operation; no backend repeats source-name resolution.
     Simd {
@@ -1554,7 +1554,7 @@ impl Checker {
                 if qualifier.is_none() && self.generic_params.contains(name) {
                     return Type::TypeParam;
                 }
-                if let Some(family) = qualifier.is_none().then(|| InlineSum::from_namespace(name)).flatten() {
+                if let Some(family) = qualifier.is_none().then(|| InlineFamily::from_namespace(name)).flatten() {
                     let key = format!("m{module}::{name}");
                     if !self.structs.contains_key(&key) && !self.enums.contains_key(&key)
                         && !self.interfaces.contains_key(&key)
@@ -2343,7 +2343,7 @@ impl Checker {
                 Type::Error
             }
             ExprKind::Call { callee, args } => {
-                let result = self.check_call(e, callee, args);
+                let result = self.check_call(e, callee, args, expected);
                 let direct_wang = matches!(self.resolutions.get(e.id as usize),
                     Some(Res::Fn { is_extern: false, .. }));
                 if !direct_wang {
@@ -2966,7 +2966,7 @@ impl Checker {
     // Calls
     // ------------------------------------------------------------------
 
-    fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Type {
+    fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Type>) -> Type {
         let module = self.current_module;
         if let ExprKind::Field { base, name } = &callee.kind {
             if let ExprKind::Ident(namespace) = &base.kind {
@@ -2975,7 +2975,7 @@ impl Checker {
                         && !self.modules[module].aliases.contains_key(namespace)
                         && !self.globals.contains_key(&format!("m{module}::{namespace}"))
                     {
-                        return self.check_sum_constructor(call, variant, args);
+                        return self.check_sum_constructor(call, variant, args, expected);
                     }
                 }
             }
@@ -4404,7 +4404,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     use Type::*;
     match (from, to) {
         (a, b) if a == b => true,
-        (Int32x4 | OptionBool | ResultI32, _) | (_, Int32x4 | OptionBool | ResultI32) => false,
+        (Int32x4 | InlineSum(_), _) | (_, Int32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure stays bidirectional.
         (_, Any) => true,

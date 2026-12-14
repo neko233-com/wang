@@ -1302,9 +1302,9 @@ impl Parser {
             if let ExprKind::Field { base, name } = &callee.kind {
                 if let ExprKind::Ident(owner) = &base.kind {
                     if let Some(variant) = crate::types::InlineVariant::from_member(owner, name) {
-                        match (variant.payload_type(), args.as_slice()) {
-                            (None, []) => return MatchPattern::InlineSum { variant, binding: None },
-                            (Some(_), [arg]) => {
+                        match (variant.has_payload(), args.as_slice()) {
+                            (false, []) => return MatchPattern::InlineSum { variant, binding: None },
+                            (true, [arg]) => {
                                 if let ExprKind::Ident(binding) = &arg.kind {
                                     return MatchPattern::InlineSum {
                                         variant,

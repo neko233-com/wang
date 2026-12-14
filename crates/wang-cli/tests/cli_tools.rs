@@ -175,6 +175,50 @@ fn main() {{
 }
 
 #[test]
+fn specialized_scalar_sums_match_in_source_archive_and_native_artifacts() {
+    let project = AppScratch(scratch("specialized-scalar-sums"));
+    let dir = &project.0;
+    std::fs::write(dir.join("numeric_sums.wang"), r#"
+pub fn tagged(error: bool) -> Result<int8, uint32> {
+    if (error) { return Result.Err(4294967295); }
+    return Result.Ok(-128);
+}
+pub fn view(tag: Result<int8, uint32>) -> int64 {
+    return match (tag) {
+        Result.Ok(signed) => signed as int64,
+        Result.Err(unsigned) => unsigned as int64,
+    };
+}
+"#).unwrap();
+    std::fs::write(dir.join("main.wang"), r#"
+import "numeric_sums.wang" as nums;
+fn read(value: Option<uint32>) -> uint32 {
+    return match (value) { Option.None() => 1, Option.Some(payload) => payload };
+}
+fn main() {
+    Io.Println(read(Option.None()));
+    Io.Println(read(Option.Some(0)));
+    Io.Println(nums.view(nums.tagged(false)));
+    Io.Println(nums.view(nums.tagged(true)));
+}
+"#).unwrap();
+    let expected = b"1\n0\n-128\n4294967295\n";
+    compare_vm_archive_native(dir, expected);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let build = wang().current_dir(dir)
+            .args(["build-bin", "main.wang", "--no-plugins", "-o", "default-pe"])
+            .output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pe = dir.join("default-pe/main.exe");
+        assert!(std::fs::read(&pe).unwrap().starts_with(b"MZ"));
+        let run = Command::new(pe).current_dir(dir).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+    }
+}
+
+#[test]
 fn signed_inline_result_crosses_wang_modules_in_vm_archive_and_native() {
     let project = AppScratch(scratch("inline-int32-result"));
     let dir = &project.0;

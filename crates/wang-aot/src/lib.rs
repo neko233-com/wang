@@ -320,7 +320,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
     Ok(Some(match ty {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
-        Type::OptionBool | Type::ResultI32 => ClTy::I64,
+        Type::InlineSum(_) => ClTy::I64,
         Type::Int32x4 => ClTy::I32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
@@ -2981,20 +2981,20 @@ impl<'a> AotCompiler<'a> {
                 self.emit_task_failure_check(builder, state)?;
                 Ok(result)
             }
-            CallTarget::InlineSum(variant) => {
-                let tag = builder.ins().iconst(types::I64, variant.tag() as i64);
-                match (variant.payload_type(), args) {
+            CallTarget::InlineSum { variant, layout } => {
+                let tag = builder.ins().iconst(types::I64, layout.tag(variant) as i64);
+                match (layout.payload(variant), args) {
                     (None, []) => Ok(tag),
-                    (Some(Type::Bool), [arg]) => {
+                    (Some(codec), [arg]) => {
                         let raw = self.expr(builder, state, arg)?;
-                        let boolean = self.as_bool(builder, raw);
-                        let payload = self.bool_widen(builder, boolean);
-                        Ok(builder.ins().bor(tag, payload))
-                    }
-                    (Some(Type::Int(wang_core::types::IntTy::I32)), [arg]) => {
-                        let raw = self.expr(builder, state, arg)?;
-                        let low = builder.ins().ireduce(types::I32, raw);
-                        let payload = builder.ins().uextend(types::I64, low);
+                        let wide = if codec == wang_core::types::SumPayload::Bool {
+                            let boolean = self.as_bool(builder, raw);
+                            self.bool_widen(builder, boolean)
+                        } else {
+                            self.coerce_sig_arg(builder, raw, types::I64)
+                        };
+                        let mask = builder.ins().iconst(types::I64, codec.mask() as i64);
+                        let payload = builder.ins().band(wide, mask);
                         Ok(builder.ins().bor(tag, payload))
                     }
                     _ => Err("AOT invalid checked inline-sum constructor".into()),
@@ -4815,7 +4815,7 @@ impl<'a> AotCompiler<'a> {
         to: &Type,
     ) -> Result<Value, String> {
         match (from, to) {
-            (Type::OptionBool | Type::ResultI32, _) if from == to => Ok(value),
+            (Type::InlineSum(_), _) if from == to => Ok(value),
             (Type::Enum(a), Type::Enum(b)) if a == b => Ok(value),
             (_, Type::Float(_) | Type::LitFloat(_)) => match from {
                 Type::Float(_) | Type::LitFloat(_) => Ok(value),
@@ -5171,7 +5171,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum(_) => {}
+                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::Simd(_) | CallTarget::InlineSum { .. } => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)
             // is retained by the recursive visit, not by guessing its name.

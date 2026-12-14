@@ -3,7 +3,7 @@
 use super::*;
 use cranelift_codegen::ir::TrapCode;
 use wang_core::ir::{PatternIndex, PatternLength, PatternPlan};
-use wang_core::types::IntTy;
+use wang_core::types::{SumPayload, SumWidth};
 
 fn require(builder: &mut FunctionBuilder, test: Value, miss: Block) {
     let pass = builder.create_block();
@@ -19,10 +19,11 @@ impl AotCompiler<'_> {
         match pattern {
             PatternPlan::Any => {}
             PatternPlan::InlineSum(variant, _) => {
-                if *ty != variant.family().ty() { return Err("AOT invalid checked inline-sum pattern".into()); }
-                let mask = builder.ins().iconst(types::I64, variant.family().tag_mask() as i64);
+                let layout = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family())
+                    .ok_or("AOT invalid checked inline-sum pattern")?;
+                let mask = builder.ins().iconst(types::I64, layout.tag_mask() as i64);
                 let tag = builder.ins().band(subject, mask);
-                let matched = builder.ins().icmp_imm_s(IntCC::Equal, tag, variant.tag() as i64);
+                let matched = builder.ins().icmp_imm_s(IntCC::Equal, tag, layout.tag(variant) as i64);
                 require(builder, matched, miss);
             }
             PatternPlan::Constant(e) => {
@@ -77,21 +78,24 @@ impl AotCompiler<'_> {
             let miss = builder.create_block();
             self.pattern_test(builder, state, input, &ty, arm.pattern, miss)?;
             let bound = if let PatternPlan::InlineSum(variant, Some(name)) = arm.pattern {
-                let ty = variant.payload_type().ok_or("AOT checked pattern has no payload")?;
-                let (payload, ct) = match ty {
-                    Type::Bool => {
-                        let mask = builder.ins().iconst(types::I64, variant.family().payload_mask() as i64);
+                let codec = ty.direct_inline_sum().and_then(|layout| layout.payload(variant))
+                    .ok_or("AOT checked pattern has no payload")?;
+                let (payload, ct) = match codec {
+                    SumPayload::Bool => {
+                        let mask = builder.ins().iconst(types::I64, codec.mask() as i64);
                         let bits = builder.ins().band(input, mask);
                         (builder.ins().ireduce(types::I8, bits), ClTy::I8)
                     }
-                    Type::Int(IntTy::I32) => {
-                        let bits = builder.ins().ireduce(types::I32, input);
-                        (builder.ins().sextend(types::I64, bits), ClTy::I64)
+                    SumPayload::Signed(width) | SumPayload::Unsigned(width) => {
+                        let lane = match width { SumWidth::W8 => types::I8, SumWidth::W16 => types::I16, SumWidth::W32 => types::I32 };
+                        let bits = builder.ins().ireduce(lane, input);
+                        let value = if matches!(codec, SumPayload::Signed(_)) { builder.ins().sextend(types::I64, bits) }
+                            else { builder.ins().uextend(types::I64, bits) };
+                        (value, ClTy::I64)
                     }
-                    _ => return Err("AOT unsupported checked inline-sum payload".into()),
                 };
                 state.push_scope();
-                let slot = state.bind_typed(builder, name, ct, ty);
+                let slot = state.bind_typed(builder, name, ct, codec.ty());
                 builder.def_var(slot, payload);
                 true
             } else {
@@ -140,6 +144,37 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heterogeneous_sum_calls_keep_one_native_word_each() {
+        let build = crate::tests::in_memory_build(r#"
+            pub fn combine(left: Option<uint32>, right: Result<int8, uint32>) -> Result<bool, uint32> {
+                return match (right) {
+                    Result.Ok(signed) => Result.Ok(signed < 0),
+                    Result.Err(unsigned) => Result.Err(unsigned),
+                };
+            }
+            fn main() -> int32 {
+                let wide: Option<uint32> = Option.Some(4294967295);
+                return match (combine(wide, Result.Ok(-128))) {
+                    Result.Ok(flag) if (flag) => 0,
+                    Result.Ok(_) => 1,
+                    Result.Err(_) => 2,
+                };
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let (function, sig) = &compiler.funcs["m0::combine"];
+        assert_eq!(sig.params.len(), 2);
+        assert!(sig.params.iter().all(|arg| arg.value_type == types::I64));
+        assert_eq!(sig.returns.len(), 1);
+        assert_eq!(sig.returns[0].value_type, types::I64);
+        assert_eq!(compiler.module.declarations().get_function_decl(*function).linkage, Linkage::Local);
+        let (object, _, _) = compiler.compile().unwrap();
+        for name in ["malloc", "wang_obj_new", "wang_obj_set", "wang_list_new", "wang_ownership"] {
+            assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
+        }
+    }
 
     #[test]
     fn int32_result_calls_are_scalar_local_symbols_without_boxing_imports() {

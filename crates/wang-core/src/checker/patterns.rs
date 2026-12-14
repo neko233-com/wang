@@ -41,10 +41,9 @@ impl Checker {
         match pattern {
             MatchPattern::Any => Key::Any,
             MatchPattern::InlineSum { variant, .. } => {
-                let wanted = variant.family().ty();
-                if *ty != wanted {
+                if ty.direct_inline_sum().map(InlineSum::family) != Some(variant.family()) {
                     self.error_code(module, span, "E_MATCH_PATTERN",
-                        format!("{} pattern requires {wanted}, found {ty}", variant.pattern_name()));
+                        format!("{} pattern requires a matching inline sum family, found {ty}", variant.pattern_name()));
                     return Key::Invalid;
                 }
                 Key::InlineSum(*variant)
@@ -103,7 +102,7 @@ impl Checker {
         match ty {
             Type::Bool => [false, true].into_iter()
                 .filter(|v| !covered.contains(&Key::Bool(*v))).map(|v| v.to_string()).collect(),
-            Type::OptionBool | Type::ResultI32 => ty.direct_inline_sum().expect("matched sum type").variants().into_iter()
+            Type::InlineSum(layout) => layout.family().variants().into_iter()
                 .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
                 .map(|variant| variant.pattern_name().into()).collect(),
             Type::Enum(key) => {
@@ -142,7 +141,7 @@ impl Checker {
             self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
         }
         let finite = match &ty {
-            Type::Bool | Type::OptionBool | Type::ResultI32 => Some(2),
+            Type::Bool | Type::InlineSum(_) => Some(2),
             Type::Enum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
@@ -158,17 +157,17 @@ impl Checker {
             }
             let mut payload_scope = false;
             if let MatchPattern::InlineSum { variant, binding: Some((name, at)) } = &arm.pattern {
-                if ty == variant.family().ty() {
+                if let Some(layout) = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family()) {
                     if self.lookup_local(name).is_some() {
                         let code = match variant.family() {
-                            InlineSum::BoolOption => "E_OPTION_PATTERN_SHADOW",
-                            InlineSum::Int32Result => "E_RESULT_PATTERN_SHADOW",
+                            InlineFamily::Option => "E_OPTION_PATTERN_SHADOW",
+                            InlineFamily::Result => "E_RESULT_PATTERN_SHADOW",
                         };
                         self.error_code(module, *at, code,
                             format!("{} pattern binding `{name}` cannot shadow a visible local or parameter", variant.pattern_name()));
-                    } else if let Some(payload) = variant.payload_type() {
+                    } else if let Some(payload) = layout.payload(*variant) {
                         self.scopes.push(HashMap::new());
-                        self.declare(name, payload, false, *at);
+                        self.declare(name, payload.ty(), false, *at);
                         payload_scope = true;
                     }
                 }

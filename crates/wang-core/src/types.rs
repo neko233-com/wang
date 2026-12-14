@@ -116,12 +116,70 @@ impl FloatTy {
     }
 }
 
-/// The only concrete inline sums in this compiler stage. The tag always
-/// occupies the bit directly above the low, untruncated payload bits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Narrow signed/unsigned payload domains. Keeping widths closed makes it
+/// impossible to construct a one-word sum that has no room for its tag.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u8)]
+pub enum SumWidth {
+    W8 = 8,
+    W16 = 16,
+    W32 = 32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SumPayload {
+    Bool,
+    Signed(SumWidth),
+    Unsigned(SumWidth),
+}
+
+impl SumPayload {
+    pub fn from_type(ty: &Type) -> Option<Self> {
+        use SumWidth::*;
+        Some(match ty {
+            Type::Bool => Self::Bool,
+            Type::Int(IntTy::I8) => Self::Signed(W8),
+            Type::Int(IntTy::I16) => Self::Signed(W16),
+            Type::Int(IntTy::I32) => Self::Signed(W32),
+            Type::UInt(UIntTy::U8) => Self::Unsigned(W8),
+            Type::UInt(UIntTy::U16) => Self::Unsigned(W16),
+            Type::UInt(UIntTy::U32) => Self::Unsigned(W32),
+            _ => return None,
+        })
+    }
+
+    pub const fn ty(self) -> Type {
+        use SumWidth::*;
+        match self {
+            Self::Bool => Type::Bool,
+            Self::Signed(W8) => Type::Int(IntTy::I8),
+            Self::Signed(W16) => Type::Int(IntTy::I16),
+            Self::Signed(W32) => Type::Int(IntTy::I32),
+            Self::Unsigned(W8) => Type::UInt(UIntTy::U8),
+            Self::Unsigned(W16) => Type::UInt(UIntTy::U16),
+            Self::Unsigned(W32) => Type::UInt(UIntTy::U32),
+        }
+    }
+
+    pub const fn bits(self) -> u8 {
+        match self { Self::Bool => 1, Self::Signed(width) | Self::Unsigned(width) => width as u8 }
+    }
+
+    pub const fn mask(self) -> u64 { (1u64 << self.bits()) - 1 }
+}
+
+/// Checked layout: canonical low payload bits and one tag above the widest
+/// lane. Shape (including signedness) is checked, not inferred from the word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InlineSum {
-    BoolOption,
-    Int32Result,
+    Option(SumPayload),
+    Result(SumPayload, SumPayload),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InlineFamily {
+    Option,
+    Result,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,31 +190,63 @@ pub enum InlineVariant {
     Err,
 }
 
-impl InlineSum {
+impl InlineFamily {
     pub fn from_namespace(name: &str) -> Option<Self> {
-        match name {
-            "Option" => Some(Self::BoolOption),
-            "Result" => Some(Self::Int32Result),
-            _ => None,
+        match name { "Option" => Some(Self::Option), "Result" => Some(Self::Result), _ => None }
+    }
+
+    pub const fn default_layout(self) -> InlineSum {
+        match self {
+            Self::Option => InlineSum::Option(SumPayload::Bool),
+            Self::Result => InlineSum::Result(SumPayload::Signed(SumWidth::W32), SumPayload::Signed(SumWidth::W32)),
         }
-    }
-
-    pub const fn ty(self) -> Type {
-        match self { Self::BoolOption => Type::OptionBool, Self::Int32Result => Type::ResultI32 }
-    }
-
-    pub const fn tag_mask(self) -> u64 {
-        match self { Self::BoolOption => 1 << 1, Self::Int32Result => 1 << 32 }
-    }
-
-    pub const fn payload_mask(self) -> u64 {
-        self.tag_mask() - 1
     }
 
     pub const fn variants(self) -> [InlineVariant; 2] {
         match self {
-            Self::BoolOption => [InlineVariant::None, InlineVariant::Some],
-            Self::Int32Result => [InlineVariant::Ok, InlineVariant::Err],
+            Self::Option => [InlineVariant::None, InlineVariant::Some],
+            Self::Result => [InlineVariant::Ok, InlineVariant::Err],
+        }
+    }
+}
+
+impl InlineSum {
+    pub const fn ty(self) -> Type { Type::InlineSum(self) }
+
+    pub const fn family(self) -> InlineFamily {
+        match self { Self::Option(_) => InlineFamily::Option, Self::Result(..) => InlineFamily::Result }
+    }
+
+    pub fn tag_mask(self) -> u64 {
+        1u64 << match self {
+            Self::Option(payload) => payload.bits(),
+            Self::Result(ok, err) => ok.bits().max(err.bits()),
+        }
+    }
+
+    pub fn tag(self, variant: InlineVariant) -> u64 {
+        debug_assert_eq!(self.family(), variant.family());
+        if variant.is_high_tag() { self.tag_mask() } else { 0 }
+    }
+
+    pub fn variant(self, word: u64) -> InlineVariant {
+        self.family().variants()[usize::from(word & self.tag_mask() != 0)]
+    }
+
+    pub const fn payload(self, variant: InlineVariant) -> Option<SumPayload> {
+        match (self, variant) {
+            (Self::Option(p), InlineVariant::Some) | (Self::Result(p, _), InlineVariant::Ok)
+                | (Self::Result(_, p), InlineVariant::Err) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for InlineSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Option(payload) => write!(f, "Option<{}>", payload.ty()),
+            Self::Result(ok, err) => write!(f, "Result<{}, {}>", ok.ty(), err.ty()),
         }
     }
 }
@@ -171,29 +261,14 @@ impl InlineVariant {
             _ => None,
         }
     }
-
-    pub const fn family(self) -> InlineSum {
+    pub const fn family(self) -> InlineFamily {
         match self {
-            Self::None | Self::Some => InlineSum::BoolOption,
-            Self::Ok | Self::Err => InlineSum::Int32Result,
+            Self::None | Self::Some => InlineFamily::Option,
+            Self::Ok | Self::Err => InlineFamily::Result,
         }
     }
-
-    pub const fn tag(self) -> u64 {
-        match self {
-            Self::None | Self::Ok => 0,
-            Self::Some | Self::Err => self.family().tag_mask(),
-        }
-    }
-
-    pub const fn payload_type(self) -> Option<Type> {
-        match self {
-            Self::None => None,
-            Self::Some => Some(Type::Bool),
-            Self::Ok | Self::Err => Some(Type::Int(IntTy::I32)),
-        }
-    }
-
+    pub const fn is_high_tag(self) -> bool { matches!(self, Self::Some | Self::Err) }
+    pub const fn has_payload(self) -> bool { !matches!(self, Self::None) }
     pub fn pattern_name(self) -> &'static str {
         match self {
             Self::None => "Option.None()",
@@ -210,9 +285,8 @@ impl InlineVariant {
 pub enum Type {
     Void,
     Bool,
-    /// Closed, inline specialization; no general optional storage is implied.
-    OptionBool,
-    ResultI32,
+    /// Checked scalar specialization; no general optional storage is implied.
+    InlineSum(InlineSum),
     Int(IntTy),
     /// Packed four-lane signed integer, not a scalar numeric type.
     Int32x4,
@@ -337,8 +411,7 @@ impl Type {
 
     pub fn direct_inline_sum(&self) -> Option<InlineSum> {
         match self {
-            Type::OptionBool => Some(InlineSum::BoolOption),
-            Type::ResultI32 => Some(InlineSum::Int32Result),
+            Type::InlineSum(layout) => Some(*layout),
             _ => None,
         }
     }
@@ -395,8 +468,10 @@ impl Type {
             Float(t) => t.name().into(),
             Void => "void".into(),
             Bool => "bool".into(),
-            OptionBool => "option<bool>".into(),
-            ResultI32 => "result<int32,int32>".into(),
+            InlineSum(layout) => match *layout {
+                crate::types::InlineSum::Option(p) => unary("option", &p.ty()),
+                crate::types::InlineSum::Result(ok, err) => format!("result<{},{}>", ok.ty().key(), err.ty().key()),
+            },
             Int32x4 => "int32x4".into(),
             Str => "string".into(),
             Json => "json".into(),
@@ -425,8 +500,7 @@ impl fmt::Display for Type {
         match self {
             Type::Void => write!(f, "void"),
             Type::Bool => write!(f, "bool"),
-            Type::OptionBool => write!(f, "Option<bool>"),
-            Type::ResultI32 => write!(f, "Result<int32, int32>"),
+            Type::InlineSum(layout) => write!(f, "{layout}"),
             Type::Int(t) => write!(f, "{}", t.name()),
             Type::Int32x4 => write!(f, "int32x4"),
             Type::UInt(t) => write!(f, "{}", t.name()),

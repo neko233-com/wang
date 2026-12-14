@@ -223,6 +223,21 @@ fn ty(t: &Option<TypeRef>) -> Option<String> {
     t.as_ref().map(TypeRef::display)
 }
 
+fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVariant) -> Option<String> {
+    use crate::types::{InlineVariant, SumPayload};
+    let subject = subject?;
+    let payload = match variant {
+        InlineVariant::None => return None,
+        InlineVariant::Some => subject.strip_prefix("Option<")?.strip_suffix('>')?,
+        InlineVariant::Ok | InlineVariant::Err => {
+            let (ok, err) = subject.strip_prefix("Result<")?.strip_suffix('>')?.split_once(',')?;
+            if variant == InlineVariant::Ok { ok } else { err }
+        }
+    };
+    let ty = Type::from_name(payload.trim())?;
+    SumPayload::from_type(&ty).map(|codec| codec.ty().to_string())
+}
+
 impl Builder {
     fn position(&self, span: Span, name: &str) -> Option<usize> {
         let i = self
@@ -431,13 +446,14 @@ impl Builder {
             }
             ExprKind::Await(expr) => return self.expr(expr),
             ExprKind::Match { subject, arms } => {
-                self.expr(subject);
+                let subject_ty = self.expr(subject);
                 let mut result = None;
                 for arm in arms {
                     arm.pattern.visit(&mut |e| { self.expr(e); });
                     let scoped = if let MatchPattern::InlineSum { variant, binding: Some((name, span)) } = &arm.pattern {
                         self.scopes.push(HashMap::new());
-                        let _ = self.declare(name, "local", *span, variant.payload_type().map(|ty| ty.to_string()), None);
+                        let payload = inline_payload_name(subject_ty.as_deref(), *variant);
+                        let _ = self.declare(name, "local", *span, payload, None);
                         true
                     } else {
                         false

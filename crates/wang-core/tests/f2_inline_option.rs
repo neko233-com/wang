@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use wang_core::{
-    driver::build_sources, value::BoolOption, BufferHost, CheckedProject, Diagnostic, Vm,
+    driver::build_sources,
+    types::{InlineFamily, InlineVariant},
+    value::{values_equal, InlineSumValue, Value},
+    BufferHost, CheckedProject, Diagnostic, Vm,
 };
 
 fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
@@ -26,13 +29,16 @@ fn all_three_values_and_unrelated_checked_take_execute() {
 
 #[test]
 fn optional_encoding_is_inline_and_canonical() {
-    assert_eq!(std::mem::size_of::<BoolOption>(), 1);
-    assert_eq!(BoolOption::None as u8, 0);
-    assert_eq!(BoolOption::some(false) as u8, 2);
-    assert_eq!(BoolOption::some(true) as u8, 3);
-    assert_eq!(BoolOption::None.payload(), None);
-    assert_eq!(BoolOption::SomeFalse.payload(), Some(false));
-    assert_eq!(BoolOption::SomeTrue.payload(), Some(true));
+    let layout = InlineFamily::Option.default_layout();
+    let none = InlineSumValue::new(layout, InlineVariant::None, None).unwrap();
+    assert_eq!(none.bits(), 0);
+    assert!(none.payload().is_none());
+    for (boolean, expected) in [(false, 2), (true, 3)] {
+        let original = Value::Bool(boolean);
+        let some = InlineSumValue::new(layout, InlineVariant::Some, Some(&original)).unwrap();
+        assert_eq!(some.bits(), expected);
+        assert!(values_equal(&some.payload().unwrap(), &original));
+    }
 }
 
 #[test]
@@ -60,7 +66,7 @@ fn match_requires_both_variants_unguarded_and_binding_is_arm_local() {
 #[test]
 fn unsupported_option_shapes_are_rejected_before_either_backend() {
     for source in [
-        "fn f() -> Option<int32> { return Option.Some(false); }",
+        "fn f() -> Option<int64> { return Option.Some(false); }",
         "fn f() -> Option<Option<bool>> { return Option.None(); }",
     ] {
         rejects(source, "E_OPTION_PAYLOAD");
