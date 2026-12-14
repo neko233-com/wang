@@ -1,9 +1,11 @@
+#[allow(dead_code)]
+mod support;
+
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 struct Case {
@@ -13,12 +15,7 @@ struct Case {
 
 impl Case {
     fn new(files: &[(&'static str, &str)]) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("wang-f5-{}-{stamp}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let root = support::exclusive_temp_dir("f5-query-diagnostics");
         for (file, source) in files {
             fs::write(root.join(file), source).unwrap();
         }

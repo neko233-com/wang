@@ -2,19 +2,9 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scratch(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock before epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("wang-cli-{name}-{}-{nanos}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clean scratch dir");
-    }
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+    support::exclusive_temp_dir(&format!("cli-{name}"))
 }
 
 fn wang() -> Command {
