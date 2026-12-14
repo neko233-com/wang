@@ -42,9 +42,23 @@ impl Checker {
             return actual;
         };
         let key = format!("m{module}::{name}");
-        let Some(worker) = self.functions.get(&key).filter(|f| f.is_async) else {
+        let Some(worker) = self.functions.get(&key) else {
             return actual;
         };
+        if !worker.is_async {
+            // Keep synchronous invocations distinct from queued starts. Only
+            // a bare statement in the real entry function has this context.
+            if self.async_entry
+                && context == ExprContext::AsyncDiscard
+                && *module == self.entry
+                && !self.is_local(name)
+                && self.lookup_global(*module, name).is_none()
+                && matches!(&expr.kind, ExprKind::Call {callee,..} if matches!(&callee.kind, ExprKind::Ident(n) if n == name))
+            {
+                self.driver_obligations.main_calls.insert(expr.id);
+            }
+            return actual;
+        }
         // Only a plain main owns the root-drain obligation here. Dropping
         // the returned observer handle does not detach the scheduled work.
         let captured = matches!(worker.params.first(), Some((_, Type::Task)));
@@ -82,8 +96,15 @@ impl Checker {
         }
         let result = match AsyncResult::of(worker) {
             Some(AsyncResult::Unit) if self.async_entry => AsyncOutput::Unit,
+            Some(AsyncResult::Unit) if captured && self.current_module == self.entry
+                && self.async_depth == 0 && self.current_ret == Type::Void => {
+                // Provisional only. The closed incoming-call proof is a
+                // mandatory check after all function bodies are resolved.
+                self.driver_obligations.starts.insert(expr.id, expr.span);
+                AsyncOutput::Unit
+            }
             Some(AsyncResult::Value(ty)) if *ty == I32 && self.async_depth > 0 && self.current_ret == Type::Void => AsyncOutput::Int32,
-            _ => return self.reject_async(expr.span, "only main may start a unit consumer and only that consumer may start an int32 child"),
+            _ => return self.reject_async(expr.span, "a Unit consumer needs main or its checked synchronous driver; only a consumer may start an int32 child"),
         };
         self.async_starts.insert(
             expr.id,
@@ -357,8 +378,8 @@ fn prove_unit(
     let mut pairs = Vec::new();
     for (ordinal, statement) in body.iter().enumerate() {
         if matches!(statement, Stmt::Let {init,..} if matches!(init.kind,ExprKind::Await(_))) {
-            if pairs.len() == 2 {
-                return Err("at most two sequential captured Unit awaits are supported".into());
+            if pairs.len() == 3 {
+                return Err("at most three sequential captured Unit awaits are supported".into());
             }
             let unit = prove_unit_pair(project, f, &body[ordinal..])?;
             pairs.push((ordinal, unit));
