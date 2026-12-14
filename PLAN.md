@@ -171,6 +171,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S70** [局部紧密值数组整行替换](openspec/changes/replace-packed-pod-record-rows/verification.md)：var 局部定长数组先求右值，再求有符号下标，确认边界后只写目标行的 12 字节；VM／归档与实际 Win64 PE 对照验证，旧副本和相邻行不变。无公开数组 ABI、复合赋值或逃逸。
 - [x] **S71** [所选导入文件读错的定位](openspec/changes/locate-selected-import-io/verification.md)：导入无法打开或读取时，保留指向实际导入语句的文件、字符列和半开 UTF-8 区间；Windows 嵌套导入及本地包入口专项通过。根入口错误仍无位置，未改 JSON 版本。
 - [x] **S72** [普通 Task 捕获的编译计划](openspec/changes/plan-ordinary-task-captures/verification.md)：Win64 现用同一有序计划区分已核对标量、借用 Arc 保留和自有 Arc 转交；已有默认 PE 与本地目标对象逐字节不变。未调整拒绝、清理、回收或其它 Task 路径。
+- [x] **S73** [同型泛型标量比较](openspec/changes/specialize-checked-scalar-equality/verification.md)：有限普通泛型相等／不等按具体标量生成，Windows VM、归档和实际 PE 复用普通浮点比较，正确区分 NaN 并认正负零相等。拒绝不受支持的混宽等输入；不开放任意泛型。
 
 ## 4. 语言先行的执行路线与开发约束
 
