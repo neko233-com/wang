@@ -162,6 +162,46 @@ pub fn copy(dst: bytes, dst_offset: int32, src: bytes, src_offset: int32, length
     return true;
 }
 
+// Non-empty rows do not overlap within either layout. Prove the entire
+// extent by division before forming any product or indexing a buffer.
+fn rows_fit(size: int32, offset: int32, stride: int32, width: int32, rows: int32) -> bool {
+    if (offset < 0 || offset > size || stride < 0) { return false; }
+    if (rows == 0 || width == 0) { return true; }
+    let available = size - offset;
+    if (stride < width || available < width) { return false; }
+    return rows - 1 <= (available - width) / stride;
+}
+
+pub fn copy_rows(dst: bytes, dst_offset: int32, dst_stride: int32, src: bytes, src_offset: int32, src_stride: int32, row_bytes: int32, rows: int32) -> bool {
+    if (row_bytes < 0 || rows < 0) { return false; }
+    if (!rows_fit(dst.Len(), dst_offset, dst_stride, row_bytes, rows)) { return false; }
+    if (!rows_fit(src.Len(), src_offset, src_stride, row_bytes, rows)) { return false; }
+    if (rows == 0 || row_bytes == 0) { return true; }
+    if (dst_stride == row_bytes && src_stride == row_bytes) {
+        return copy(dst, dst_offset, src, src_offset, row_bytes * rows);
+    }
+
+    // With unequal strides, moving every row in one direction can destroy
+    // unread bytes. Copy left movers forward: later sources are above this
+    // write; deferred earlier sources are below their own destinations.
+    // Equal offsets still need a copy for distinct buffers.
+    var i: int32 = 0;
+    while (i < rows) {
+        let d = dst_offset + i * dst_stride;
+        let s = src_offset + i * src_stride;
+        if (d <= s) { copy(dst, d, src, s, row_bytes); }
+        i += 1;
+    }
+    // Only right movers remain. Earlier sources end before this write.
+    while (i > 0) {
+        i -= 1;
+        let d = dst_offset + i * dst_stride;
+        let s = src_offset + i * src_stride;
+        if (d > s) { copy(dst, d, src, s, row_bytes); }
+    }
+    return true;
+}
+
 // Casting at the boundary preserves the bits, including the high bit.
 // The original unsigned field API still rejects values above int64 max.
 pub fn read_uint64_le(data: bytes, offset: int32) -> uint64 {
