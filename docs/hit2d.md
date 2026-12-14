@@ -44,4 +44,24 @@ fn main() {
 - 先判边界。向右的水平射线穿过奇数条边算内部；非水平边计入较小 y 的端点、排除较大 y 的端点，水平边只参与边界判断。整个调用只处理一个轮廓，不自动拆分多个区域或验证拓扑。
 - 读取顶点前先检查整个请求。成功至多遍历一次，O(count) 时间、常数额外工作空间。不持有、修改或锁定表，调用期间应避免并发写入。没有零分配或实时保证。
 
-新内置导入名为 `hit2d`。已有同名外部依赖时，修改 `wang.toml` 中的依赖键并同步更新导入及限定名。仅有 [Windows x64 局部证据](../openspec/changes/classify-int32-hit-regions/verification.md)，未验其他平台或 Wasm。
+## 有内院、岛或多个分离区域时
+
+用 `locate_rings(table, x_col, y_col, first, count, sizes, max_vertices, query)`。参数与 `locate` 相同，在顶点总数 count 后多传一份 `ReadOnlyList<int32>`。sizes 写的是**各环顶点数**，不是结束行或累计长度。顶点按环连续存储，每个环都从自己的末点连回自己的首点。不要把多环当一个轮廓传给 `locate`，否则环间会出现不存在的边。
+
+例如[地图示例的内院](../examples/select_region.wang)从行 1 开始，外圈占 4 行，内圈占 4 行：
+
+```wang
+let rings: [int32] = [4, 4];
+let result = hit2d.locate_rings(map, 1, 2, 1, 8, rings, 8, hit2d.point(6, 6));
+AssertEq(result, 0); // 在内院里，不在地面上
+```
+
+1. 先校验表、列、窗口、非负预算和完整的环描述。至少一个环，每个环至少 3 行，合计必须恰好是 count，不能有遗漏或多取；非法返回 −1。
+2. 校验通过但 **count 总计**超过 max_vertices，返回 −2。此前均不读坐标，即使查询点恰好是第一个顶点。预算不限制环长度列表的校验工作。
+3. 落在任意真实边界上返回 2，否则被奇数个环包含返回 1，被偶数个环包含返回 0。环顺序和方向无关。外圈里的内院为空，内院里的岛再次可选。**这是奇偶填充，不是并集**：两个环重叠的内部抵消，重合边界仍返回 2。
+
+单环的重复点、共线和自交规则保持不变。时间 O(环数 + 顶点数)，常数额外工作空间。不复制或保留表和长度列表。调用期间不要通过其他引用改写它们，不承诺零分配。参见[复合区域 Windows x64 局部验证](../openspec/changes/classify-compound-hit-regions/verification.md)。
+
+## 兼容性
+
+新内置导入名为 `hit2d`。已有同名外部依赖时，修改 `wang.toml` 中的依赖键并同步更新导入及限定名。初版单轮廓有 [Windows x64 局部证据](../openspec/changes/classify-int32-hit-regions/verification.md)，未验其他平台或 Wasm。

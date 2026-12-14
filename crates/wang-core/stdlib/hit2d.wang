@@ -102,3 +102,40 @@ pub fn locate(table: soa.Int32Table, x_col: int32, y_col: int32, first: int32, c
     }
     return parity;
 }
+
+// Each length closes one ring in the selected rows. Never connect the end
+// of one ring to the next or interpret overlapping interiors as a union.
+pub fn locate_rings(table: soa.Int32Table, x_col: int32, y_col: int32, first: int32, count: int32, sizes: ReadOnlyList<int32>, max_vertices: int32, query: Point) -> int32 {
+    if (table.columns < 2 || table.rows < 0 || table.rows > 536870911 / table.columns) { return -1; }
+    if (table.data.Len() != table.rows * table.columns * 4) { return -1; }
+    if (x_col < 0 || y_col < 0 || x_col >= table.columns || y_col >= table.columns || x_col == y_col) { return -1; }
+    if (first < 0 || count < 3 || first > table.rows - count || max_vertices < 0) { return -1; }
+
+    // Validate the entire partition before the budget or an early edge hit.
+    // Subtract from a known valid span instead of summing unchecked lengths.
+    let rings = sizes.Len();
+    if (rings == 0 || rings > count / 3) { return -1; }
+    var remaining = count;
+    var i: int32 = 0;
+    while (i < rings) {
+        let n = sizes[i];
+        if (n < 3 || n > remaining) { return -1; }
+        remaining -= n;
+        i += 1;
+    }
+    if (remaining != 0) { return -1; }
+    if (count > max_vertices) { return -2; }
+
+    var row = first;
+    var parity: int32 = 0;
+    i = 0;
+    while (i < rings) {
+        let n = sizes[i];
+        let hit = locate(table, x_col, y_col, row, n, n, query);
+        if (hit == 2 || hit < 0) { return hit; }
+        if (hit == 1) { parity = 1 - parity; }
+        row += n;
+        i += 1;
+    }
+    return parity;
+}
