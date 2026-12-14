@@ -9,6 +9,9 @@ use wang_core::ir::{AsyncOutput, ContinuationPlan, ResumeSlot, TYPED_ASYNC_ENABL
 pub(super) const PARENT: i64 = -1;
 const CHILD: i64 = 1 << 44;
 const TOKEN_MODE: i64 = 1 << 12;
+// Same tagged descriptor, not a second launcher. This exact map means
+// [first Task, nested target, announcement], with no token or owner.
+const DRAIN_ROLES: i64 = (1 << 13) | 1 | (3 << 3) | (2 << 6);
 
 // Private FsScopeContext offsets in runtime.c. Ordinary contexts retain
 // their old arity word and do not have or read a descriptor suffix.
@@ -49,6 +52,30 @@ impl Launch {
         source: &Expr,
         plan: Call<'_>,
     ) -> Result<Self, String> {
+        if let Some(drain) = project.async_drain_site(source.id) {
+            let (CallTarget::Builtin("Task.LaunchScoped"), [reference, _, _, _]) =
+                (plan.target, plan.arguments())
+            else {
+                return Err("invalid nested drain launch".into());
+            };
+            let Some(Res::FnRef { module, name }) = project.resolutions.get(reference.id as usize)
+            else {
+                return Err("missing nested drain callback".into());
+            };
+            if source.id != drain.launch()
+                || reference.id != drain.worker_ref()
+                || format!("m{module}::{name}") != drain.scope_key()
+                || !drain.matches(project)
+            {
+                return Err("invalid nested drain callback".into());
+            }
+            return Ok(Self {
+                site: source.id,
+                reference: reference.id,
+                token: None,
+                roles: DRAIN_ROLES,
+            });
+        }
         let scope = project
             .async_scope_for_launch(source.id)
             .ok_or("missing scoped launch proof")?;
@@ -111,6 +138,19 @@ pub(super) fn check_entry(
     key: &str,
     permit: Option<&Launch>,
 ) -> Result<(), String> {
+    if let Some(drain) = project.async_drain_for(key) {
+        if permit.is_some_and(|permit| {
+            key == drain.scope_key()
+                && permit.roles == DRAIN_ROLES
+                && permit.site == drain.launch()
+                && permit.reference == drain.worker_ref()
+                && !permit.tokenized()
+                && drain.matches(project)
+        }) {
+            return Ok(());
+        }
+        return Err("drain callback requires its certified scoped launch".into());
+    }
     match (project.async_scope_parent(key), permit) {
         (None, None) => Ok(()),
         (Some(scope), Some(permit))
@@ -134,16 +174,18 @@ pub(super) fn child_marker(
     targets: i64,
 ) -> Result<i64, String> {
     use ResumeSlot::{Channel, RetainedArc, Task};
-    let width = match plan.slots.as_slice() {
-        [Task, Channel] => 0,
-        [Task, RetainedArc, Channel] => 1 << 41,
+    let expected = match plan.slots.as_slice() {
+        [Task, Channel] => 0x10000,
+        [Task, RetainedArc, Channel] => 0x10000 | (1 << 41),
+        [Task, Task, Channel] => 0x30000 | (1 << 41),
+        [Task] => 0x10000 | (3 << 41),
         _ => return Err("invalid scoped child captures".into()),
     };
     if !typed
         || plan.unit_await.is_none()
         || plan.sites.len() != 1
         || !plan.spills.is_empty()
-        || targets != ((1 << 40) | 0x10000 | width)
+        || targets != ((1 << 40) | expected)
         || plan.packed_edges() != 0
     {
         return Err("invalid scoped Unit registration".into());
@@ -178,6 +220,7 @@ impl AotCompiler<'_> {
         if let Some(retained) = owner {
             self.own(builder, 222, retained, None);
         }
+        self.close_drain_gate(builder, state);
         self.emit_fail(builder, reason)?;
         self.emit_test_failure_check(builder, state)?;
         builder

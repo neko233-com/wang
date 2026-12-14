@@ -52,6 +52,7 @@ mod ordinary_task;
 mod typed_child;
 mod typed_unit;
 mod typed_scope;
+mod typed_drain;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -910,6 +911,7 @@ struct LoopTargets {
 enum TaskLaunch<'a> {
     Detached,
     Ordinary(Option<&'a Expr>),
+    DrainTarget { ready_receive: u32 },
     CheckedLeaf,
     Handoff(typed_scope::Launch),
     Scoped,
@@ -929,6 +931,7 @@ struct FnState {
     ready_await: Option<(u32, Value)>,
     child_delivery: Option<(u32, u32, Value)>,
     unit_delivery: Option<(u32, u32, Value)>,
+    drain: Option<typed_drain::Pending>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
@@ -950,6 +953,7 @@ impl FnState {
             ready_await: None,
             child_delivery: None,
             unit_delivery: None,
+            drain: None,
             packed_local: None,
             temps: HashSet::new(),
         }
@@ -1282,6 +1286,7 @@ impl<'a> AotCompiler<'a> {
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
                 && !self.program.is_async_driver(&f.key)
                 && self.program.async_scope_parent(&f.key).is_none()
+                && self.program.async_drain_for(&f.key).is_none()
                 && !internal_sum && !internal_payload && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
@@ -1428,6 +1433,7 @@ impl<'a> AotCompiler<'a> {
         }
         let cancel_bb = builder.create_block();
         state.cancel_block = Some(cancel_bb);
+        state.drain = typed_drain::Pending::entry(self.program, f, resume.map(|(pc, _)| pc.map(|p| p.number())))?;
         state.fallible_task_frame = self.program.may_unwind_fallible_task(&f.key)
             || self.checked_leaf_workers.contains(f.key.as_str());
         let method = is_method_key(&f.key);
@@ -1595,6 +1601,9 @@ impl<'a> AotCompiler<'a> {
             } else {
                 self.compile_block(builder, state, body)?;
             }
+        }
+        if state.drain.is_some() {
+            return Err("unconsumed nested drain edge".into());
         }
         let block = builder.current_block().expect("function block");
         let terminated = builder
@@ -1882,7 +1891,8 @@ impl<'a> AotCompiler<'a> {
                 }).map(|_| key)
             }
             _ => None,
-        }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none())
+        }.filter(|key| !self.program.is_async_driver(key) && self.program.async_scope_parent(key).is_none()
+            && self.program.async_drain_for(key).is_none())
     }
 
     fn runtime_ref(
@@ -2249,6 +2259,9 @@ impl<'a> AotCompiler<'a> {
         } else {
             plan.packed_targets()
         };
+        if !scoped && self.program.async_drain_for(key).is_some() {
+            return Err("nested start outside its certified owner".into());
+        }
         let targets = if scoped {
             typed_scope::child_marker(typed, &plan, targets)?
         } else if typed && plan.slots == [ResumeSlot::Task, ResumeSlot::RetainedArc, ResumeSlot::Channel] {
@@ -2418,6 +2431,12 @@ impl<'a> AotCompiler<'a> {
             values.push(slot);
         }
         let zero = builder.ins().iconst(types::I64, 0);
+        if let TaskLaunch::DrainTarget { ready_receive } = launch {
+            let [ready, gate] = values.as_slice() else { return Err("invalid drain target channels".into()) };
+            state.drain = Some(typed_drain::Pending::Root { gate: *gate, next: ready_receive });
+            self.require_handoff_value(builder, state, *ready, "missing drain ready channel")?;
+            self.require_handoff_value(builder, state, *gate, "missing drain release gate")?;
+        }
         let mut ctx_args = vec![builder.ins().iconst(types::I64, values.len() as i64)];
         for i in 0..4 {
             ctx_args.push(*values.get(i).unwrap_or(&zero));
@@ -2428,6 +2447,9 @@ impl<'a> AotCompiler<'a> {
         let ctx = self
             .call_runtime(builder, self.runtime.task_ctx_new, &ctx_args)
             .ok_or_else(|| "AOT task context allocation returned no value".to_string())?;
+        if matches!(launch, TaskLaunch::DrainTarget { .. }) {
+            self.require_handoff_value(builder, state, ctx, "cannot allocate drain target context")?;
+        }
         let thunk = if let Some(permit) = permit {
             self.require_handoff_value(builder, state, ctx, "cannot allocate scoped parent context")?;
             permit.write_descriptor(builder, ctx, token);
@@ -2442,7 +2464,8 @@ impl<'a> AotCompiler<'a> {
         let token = token.unwrap_or(zero);
         let (id, spawn_args) = match launch {
             TaskLaunch::Detached => (self.runtime.task_spawn_detached, vec![entry, ctx]),
-            TaskLaunch::Ordinary(_) => (self.runtime.task_spawn, vec![entry, ctx, token]),
+            TaskLaunch::Ordinary(_) | TaskLaunch::DrainTarget { .. } =>
+                (self.runtime.task_spawn, vec![entry, ctx, token]),
             TaskLaunch::CheckedLeaf => (self.runtime.task_spawn_checked_leaf, vec![entry, ctx]),
             TaskLaunch::Handoff(_) => {
                 let marker = builder.ins().iconst(types::I64, typed_scope::PARENT);
@@ -2455,6 +2478,8 @@ impl<'a> AotCompiler<'a> {
             .ok_or_else(|| "AOT task spawn returned no handle".to_string())?;
         if permit.is_some() {
             self.require_handoff_or_release(builder, state, handle, "cannot start scoped parent", handoff_owner)?;
+        } else if matches!(launch, TaskLaunch::DrainTarget { .. }) {
+            self.require_handoff_value(builder, state, handle, "cannot start drain target")?;
         }
         Ok(handle)
     }
@@ -3496,7 +3521,7 @@ impl<'a> AotCompiler<'a> {
             _ => return Err("expected a direct function call".into()),
         };
         let key = format!("m{module}::{name}");
-        if self.program.async_scope_parent(&key).is_some() {
+        if self.program.async_scope_parent(&key).is_some() || self.program.async_drain_for(&key).is_some() {
             return Err("checked scope parent requires Task.LaunchScoped".into());
         }
         if self.program.is_async_driver(&key)
@@ -3577,6 +3602,9 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
+        if let Some(proof) = self.program.async_drain_site(call_expr.id) {
+            return self.emit_drain_call(builder, state, call_expr, plan, proof);
+        }
         if let Some(scope) = self.program.async_scope_for_launch(call_expr.id) {
             let launch = typed_scope::Launch::checked(self.program, call_expr, plan)?;
             let key = scope.parent_key().to_owned();
@@ -3610,7 +3638,8 @@ impl<'a> AotCompiler<'a> {
             CallTarget::ReadWindow { module, reader } => {
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
                 let key = format!("m{module}::{reader}");
-                if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some() {
+                if self.program.is_async_driver(&key) || self.program.async_scope_parent(&key).is_some()
+                    || self.program.async_drain_for(&key).is_some() {
                     return Err("a private async entry cannot be a read-window callback".into());
                 }
                 self.require_builtin_module("Bytes", "Bytes.WithReadWindow")?;

@@ -32,13 +32,16 @@
  * or revisit slot 0, so the PC number alone never identifies a handle. */
 #define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
 #define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
+/* One awaited Task and a separate nested target. No PC2 selector. */
+#define WANG_RESUME_UNIT_DRAIN (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS))
 #define WANG_RESUME_UNIT_PAIR (WANG_RESUME_UNIT_FLAG | (3ull << WANG_RESUME_SELECTOR_BITS) | (1ull << 2))
 #define WANG_RESUME_UNIT_CHAIN (WANG_RESUME_UNIT_PAIR | (4ull << WANG_RESUME_SELECTOR_BITS) | (2ull << 4))
 #define WANG_UNIT_CHAIN_EDGES ((1ull << 1) | (1ull << (WANG_RESUME_SITES + 2)))
 /* Seven forward edges, PC1->2 through PC7->8; the last row is empty. */
 #define WANG_UNIT_MAXIMUM_EDGES 0x0080402010080402ull
 /* Admission only: codes 0..2 in bits 41..42 count captures after two
- * mandatory handles. Code 3 is a single Task on the eight-site route only.
+ * mandatory handles. Code 3 is one Task on either the eight-site route
+ * or the scoped one-site leaf. Never a count of extra captures.
  * Bit 43 marks a non-null Arc at slot 2. In a pair the alternative at
  * slot 2 is a channel, with an optional non-null owner at slot 3. */
 #define WANG_UNIT_EXTRA_SHIFT (WANG_RESUME_LAYOUT_BITS + 3)
@@ -1736,10 +1739,13 @@ static fs_i64 fs_channel_offer(FsChan *ch, fs_i64 v) {
     return ok;
 }
 
+enum { FS_PRIVATE_OBSERVER = 1, FS_PRIVATE_ANNOUNCEMENT = 2 };
 static fs_i64 fs_scope_publish(FsChan *ch, fs_i64 child);
+static fs_i64 fs_drain_announce(FsChan *ch, fs_i64 value);
 
 fs_i64 wang_channel_try_send(fs_i64 h, fs_i64 v) {
     FsChan *ch = fs_chan(h);
+    if (ch && ch->private_handoff == FS_PRIVATE_ANNOUNCEMENT) return fs_drain_announce(ch, v);
     return ch && !ch->private_handoff ? fs_channel_offer(ch, v) : 0;
 }
 
@@ -1748,7 +1754,8 @@ fs_i64 wang_channel_send(fs_i64 h, fs_i64 v) {
     if (ch == 0) {
         return 0;
     }
-    if (ch->private_handoff) return fs_scope_publish(ch, v);
+    if (ch->private_handoff == FS_PRIVATE_OBSERVER) return fs_scope_publish(ch, v);
+    if (ch->private_handoff) return 0;
     for (;;) {
         if (fs_channel_offer(ch, v)) {
             return 1;
@@ -1906,6 +1913,7 @@ struct FsResume {
     FsResumeDelivery delivery;
     int admitted;
     FsTaskRec *observed_i32; /* one nonescaping observer, never in the Task registry */
+    fs_i64 delegated_leaf; /* one Ready-site child; never stored in a user spill */
 };
 
 struct FsTaskRec {
@@ -1931,6 +1939,7 @@ struct FsTaskRec {
     fs_i32 i32_staged;
     fs_i32 i32_value;
     fs_i32 scope_phase; /* private parent only, owned by its worker */
+    FsResume *active_drain; /* TLS owner only, valid strictly inside PC1 Ready */
     FsResume *waiters;
 
     FsTaskRec *registry_next;
@@ -2138,6 +2147,9 @@ typedef struct FsScopeContext {
 } FsScopeContext;
 #define FS_SCOPE_TAG (-1ll)
 #define FS_SCOPE_TOKEN (1ll << 12)
+#define FS_SCOPE_DRAIN (1ll << 13)
+/* [started, target, announced]: first task, transport, second task. */
+#define FS_DRAIN_ROLES (FS_SCOPE_DRAIN | 1ll | (3ll << 3) | (2ll << 6))
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     if (n == FS_SCOPE_TAG) {
@@ -2164,7 +2176,8 @@ fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
 }
 
 enum { FS_TASK_LINKED = 1, FS_TASK_FALLIBLE = 2, FS_TASK_HANDOFF = 4 };
-enum { FS_SCOPE_NONE, FS_SCOPE_OPEN, FS_SCOPE_BOUND, FS_SCOPE_SENT };
+enum { FS_SCOPE_NONE, FS_SCOPE_OPEN, FS_SCOPE_BOUND, FS_SCOPE_SENT,
+       FS_DRAIN_WAIT, FS_DRAIN_BOUND, FS_DRAIN_SENT, FS_DRAIN_LEAF };
 
 enum { FS_ROLE_TARGET = 0, FS_ROLE_HANDOFF = 3, FS_ROLE_EFFECTS = 6, FS_ROLE_OWNER = 9 };
 
@@ -2183,9 +2196,20 @@ static fs_i64 fs_scope_publish(FsChan *ch, fs_i64 child) {
     return 1;
 }
 
+static fs_i64 fs_drain_announce(FsChan *ch, fs_i64 value) {
+    FsTaskRec *parent = fs_cur_task();
+    if (!parent || parent->scope_phase != FS_DRAIN_BOUND || value != 1) return 0;
+    FsResume *frame = parent->active_drain;
+    if (!frame || frame->task != parent || !frame->delegated_leaf ||
+        fs_chan(frame->slots[2]) != ch || fs_task_should_stop() || !fs_channel_offer(ch, value)) return 0;
+    parent->scope_phase = FS_DRAIN_SENT;
+    return 1;
+}
+
 static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
-    if (!ctx || ctx->tag != FS_SCOPE_TAG || (fs_u64)ctx->roles >= (1ull << 13) ||
-        ctx->child || ctx->release_only) return 0;
+    if (!ctx || ctx->tag != FS_SCOPE_TAG || ctx->child || ctx->release_only) return 0;
+    int drain = ctx->roles == FS_DRAIN_ROLES;
+    if (!drain && (fs_u64)ctx->roles >= (fs_u64)FS_SCOPE_DRAIN) return 0;
     unsigned width = ((ctx->roles >> FS_ROLE_OWNER) & 7u) ? 4u : 3u;
     unsigned seen = 0;
     for (unsigned i = 0; i < width; ++i) {
@@ -2206,14 +2230,23 @@ static FsChan *fs_scope_reserve(FsScopeContext *ctx) {
     fs_heap_enter();
     FsTaskRec *known = fs_task_registry;
     while (known && known != (FsTaskRec *)(fs_size_t)target) known = known->registry_next;
+    if (drain && known) {
+        /* main already joined the first Task. Slot 1 must be an actual
+         * independent target, not an unverified pair of machine words. */
+        if (!known->done || known->terminal_failed || known->terminal_cancelled) known = 0;
+        else {
+            known = fs_task_registry;
+            while (known && known != (FsTaskRec *)(fs_size_t)effects) known = known->registry_next;
+        }
+    }
     fs_heap_leave();
     if (!known) return 0;
-    /* The checked project proves that this is a fresh private Channel<Task>.
+    /* The checker proves a fresh private Channel<Task> or announcement.
      * Do not reserve a closed, full, aliased or previously used handoff. */
     FsChan *ch = fs_chan(handoff);
     EnterCriticalSection((fs_ptr)ch->cs);
     int available = ch->cap == 1 && !ch->len && !ch->closed && !ch->private_handoff;
-    if (available) ch->private_handoff = 1;
+    if (available) ch->private_handoff = drain ? FS_PRIVATE_ANNOUNCEMENT : FS_PRIVATE_OBSERVER;
     LeaveCriticalSection((fs_ptr)ch->cs);
     return available ? ch : 0;
 }
@@ -2247,6 +2280,7 @@ static fs_i64 fs_task_start(fs_i64 entry, fs_ptr ctx, fs_i32 detached, fs_i64 to
     t->child_cancelled = 0;
     t->fallible = (mode & FS_TASK_FALLIBLE) != 0;
     t->scope_phase = (mode & FS_TASK_HANDOFF) ? FS_SCOPE_OPEN : FS_SCOPE_NONE;
+    t->active_drain = 0;
     t->body_failed = 0;
     t->child_failed = 0;
     t->terminal_failed = 0;
@@ -2311,19 +2345,40 @@ fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) {
 
 static void fs_dispatch_resumes(FsResume *ready);
 
+fs_i64 wang_task_cancel(fs_i64 h);
+
 /* No user or generated release callback executes under the heap lock. A 2
  * delivery enters only the generated capture release block, never the body. */
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
     int admitted = frame->admitted;
+    fs_i64 wake = 0;
+    if (task->scope_phase == FS_DRAIN_WAIT || task->scope_phase == FS_DRAIN_BOUND) {
+        /* The callback is no longer active. Retire the unpublished edge
+         * before waking main. An independently owned target is not a leaf. */
+        if (frame->delegated_leaf) wang_task_cancel(frame->delegated_leaf);
+        wake = frame->slots[2];
+    }
     FsTaskRec *observed = frame->observed_i32;
+    /* A synchronous capacity rejection can run release on the registering
+     * worker. Never lend a Ready callback's authority to that drop arm. */
+    FsTaskRec *caller = task->scope_phase == FS_DRAIN_LEAF ? fs_cur_task() : 0;
+    FsResume *saved = caller ? caller->active_drain : 0;
+    if (saved) caller->active_drain = 0;
     frame->entry(frame->slots, frame->pc, 2);
+    if (saved) caller->active_drain = saved;
     wang_rt_free(frame);
     fs_heap_enter();
     if (observed) fs_release_i32(observed); /* observer, including early cancellation */
-    task->body_failed |= failed;
+    task->body_failed |= failed || (wake && !fs_task_cancel_requested(task));
+    task->scope_phase = FS_SCOPE_NONE;
     if (admitted) --fs_live_resume;
     fs_task_finish(task, ready);
+    if (wake) {
+        fs_heap_leave();
+        wang_channel_close(wake);
+        fs_heap_enter();
+    }
     if (admitted) --fs_pending_workers;
     fs_heap_leave();
 }
@@ -2432,7 +2487,8 @@ static int fs_start_i32_child(FsResume *caller, fs_i64 argument) {
 enum { FS_UNIT_READY = 3, FS_UNIT_CANCELLED = 4, FS_UNIT_FAILED = 5 };
 
 static int fs_unit_route(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
-    return (targets == WANG_RESUME_CAPTURED_UNIT && sites == 1 && edges == 0)
+    return ((targets == WANG_RESUME_CAPTURED_UNIT || targets == WANG_RESUME_UNIT_DRAIN) &&
+            sites == 1 && edges == 0)
         || (targets == WANG_RESUME_CAPTURED_UNIT && sites == 8 && edges == WANG_UNIT_MAXIMUM_EDGES)
         || (targets == WANG_RESUME_UNIT_PAIR && sites == 2 && edges == 2)
         || (sites == 3 && edges == WANG_UNIT_CHAIN_EDGES &&
@@ -2452,6 +2508,15 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
         case FS_RESUME_CANCELLED: control = FS_UNIT_CANCELLED; break;
         case FS_RESUME_FAILED: control = FS_UNIT_FAILED; break;
         default: return -1; /* no cycle, Start or replay is a Unit terminal */
+        }
+        if (frame->targets == WANG_RESUME_UNIT_DRAIN) {
+            FsTaskRec *owner = frame->task;
+            if (!owner || owner != fs_cur_task() || owner->scope_phase != FS_DRAIN_WAIT ||
+                owner->active_drain || frame->delegated_leaf || !frame->admitted) return -1;
+            if (control == FS_UNIT_READY) owner->active_drain = frame;
+            fs_i64 action = frame->entry(frame->slots, frame->pc, control);
+            owner->active_drain = 0;
+            return action;
         }
         return frame->entry(frame->slots, frame->pc, control);
     }
@@ -2573,6 +2638,43 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
     return result;
 }
 
+/* The caller holds the same heap gate used for parent links. Commit
+ * before capacity admission: a Failed handle is still a registered child.
+ * None of these transitions authorize an unrelated task or a later PC. */
+static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int leaf) {
+    if (!scoped) return !parent || parent->scope_phase == FS_SCOPE_NONE;
+    if (!parent || parent->detached || parent->body_finished || fs_task_cancel_requested(parent)) return 0;
+    fs_i64 *slots = frame->slots;
+    if (leaf) {
+        FsResume *active = parent->active_drain;
+        if (parent->scope_phase != FS_DRAIN_WAIT || !active || active->task != parent ||
+            active->pc != 1 || active->targets != WANG_RESUME_UNIT_DRAIN ||
+            active->slots[1] != slots[0] || active->delegated_leaf) return 0;
+        active->delegated_leaf = (fs_i64)(fs_size_t)frame->task;
+        frame->task->scope_phase = FS_DRAIN_LEAF;
+        parent->scope_phase = FS_DRAIN_BOUND;
+        return 1;
+    }
+    if (parent->scope_phase != FS_SCOPE_OPEN || !parent->ctx) return 0;
+    FsScopeContext *ctx = (FsScopeContext *)parent->ctx;
+    if (ctx->roles == FS_DRAIN_ROLES) {
+        if (frame->targets != WANG_RESUME_UNIT_DRAIN ||
+            ctx->args[0] != slots[0] || ctx->args[1] != slots[1] || ctx->args[2] != slots[2]) return 0;
+        /* The resumed parent now owns the sole publication obligation.
+         * The synchronous callback can return and free its descriptor. */
+        frame->task->scope_phase = FS_DRAIN_WAIT;
+        parent->scope_phase = FS_SCOPE_SENT;
+        return 1;
+    }
+    if (frame->targets != WANG_RESUME_CAPTURED_UNIT ||
+        fs_scope_role(ctx, FS_ROLE_TARGET) != slots[0] ||
+        fs_scope_role(ctx, FS_ROLE_OWNER) != (slots[2] ? slots[1] : 0) ||
+        fs_scope_role(ctx, FS_ROLE_EFFECTS) != (slots[2] ? slots[2] : slots[1])) return 0;
+    ctx->child = (fs_i64)(fs_size_t)frame->task;
+    parent->scope_phase = FS_SCOPE_BOUND;
+    return 1;
+}
+
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     int typed = (fs_u64)targets == WANG_RESUME_PRODUCED_I32;
@@ -2580,18 +2682,28 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE || typed;
     fs_u64 layout = (fs_u64)targets;
     int scoped = (layout & WANG_UNIT_SCOPED_CHILD) != 0;
+    int leaf = 0;
     if (scoped) {
-        fs_u64 expected = WANG_UNIT_SCOPED_CHILD | WANG_RESUME_CAPTURED_UNIT;
-        if (a2) expected |= 1ull << WANG_UNIT_EXTRA_SHIFT;
-        if (layout != expected || sites != 1 || edges != 0 || a3) return 0;
+        if (sites != 1 || edges != 0 || a3) return 0;
         layout &= ~WANG_UNIT_SCOPED_CHILD;
+        leaf = layout == (WANG_RESUME_CAPTURED_UNIT | WANG_UNIT_EXTRA_MASK);
+        if (leaf) {
+            if (a1 || a2) return 0;
+        } else if (layout == (WANG_RESUME_UNIT_DRAIN | (1ull << WANG_UNIT_EXTRA_SHIFT))) {
+            if (!a1 || !a2) return 0;
+        } else {
+            fs_u64 expected = WANG_RESUME_CAPTURED_UNIT;
+            if (a2) expected |= 1ull << WANG_UNIT_EXTRA_SHIFT;
+            if (layout != expected) return 0;
+        }
     }
     if (layout & WANG_RESUME_UNIT_FLAG) {
         unsigned extra = (unsigned)((layout & WANG_UNIT_EXTRA_MASK) >> WANG_UNIT_EXTRA_SHIFT);
         int owner = (layout & WANG_UNIT_SLOT2_ARC) != 0;
         fs_u64 route = layout & ~WANG_UNIT_ADMISSION_BITS;
         if (!fs_unit_route(route, sites, (fs_u64)edges) || !entry || !a0) return 0;
-        if (sites == 8) {
+        if (!scoped && route == WANG_RESUME_UNIT_DRAIN) return 0;
+        if (sites == 8 || leaf) {
             /* Same selector word as the single wait, but no second handle.
              * Never interpret the reserved code as three extra captures. */
             if (extra != 3 || owner || a1 || a2 || a3) return 0;
@@ -2634,6 +2746,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->pc = starts ? 0 : 1;
     frame->delivery = starts ? FS_RESUME_START : FS_RESUME_WAITING;
     frame->observed_i32 = 0;
+    frame->delegated_leaf = 0;
     frame->slots[0] = a0;
     frame->slots[1] = a1;
     frame->slots[2] = a2;
@@ -2660,22 +2773,11 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     unsigned trips = (unsigned)WANG_RESUME_TRIPS((fs_u32)targets);
     frame->remaining = trips == 0 ? 0 : trips - 1;
     FsTaskRec *parent = fs_cur_task();
-    if (scoped || (parent && parent->scope_phase != FS_SCOPE_NONE)) {
-        FsScopeContext *ctx = parent ? (FsScopeContext *)parent->ctx : 0;
-        if (!scoped || !parent || parent->detached || parent->scope_phase != FS_SCOPE_OPEN ||
-            !ctx || parent->body_finished || fs_task_cancel_requested(parent) ||
-            fs_scope_role(ctx, FS_ROLE_TARGET) != a0 ||
-            fs_scope_role(ctx, FS_ROLE_OWNER) != (a2 ? a1 : 0) ||
-            fs_scope_role(ctx, FS_ROLE_EFFECTS) != (a2 ? a2 : a1)) {
-            fs_heap_leave();
-            wang_rt_free(frame);
-            wang_rt_free(task);
-            return 0;
-        }
-        /* Bind before capacity admission: a capacity failure still produces
-         * one real terminal Failed handle that its parent must publish. */
-        ctx->child = (fs_i64)(fs_size_t)task;
-        parent->scope_phase = FS_SCOPE_BOUND;
+    if (!fs_scope_bind(parent, frame, scoped, leaf)) {
+        fs_heap_leave();
+        wang_rt_free(frame);
+        wang_rt_free(task);
+        return 0;
     }
     if (parent != 0 && !parent->detached) {
         task->parent = parent;

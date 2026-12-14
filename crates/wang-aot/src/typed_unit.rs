@@ -9,9 +9,9 @@ use wang_core::ir::{ContinuationPlan, ResumeEdge, ResumeSlot, TaskOutcomeCase, R
 const UNIT_FLAG: i64 = 1 << 40;
 const EXTRA_SHIFT: u32 = 41;
 const SLOT2_ARC: i64 = 1 << 43;
-// Reserved admission code 3: exactly one Task observed at all eight PCs.
-// This is not a count and must never enter the two-handle width arithmetic.
-const MAXIMUM_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
+// Code 3: exactly one Task. Either eight PCs or the private scoped
+// leaf at PC1, never a count in the two-handle width arithmetic.
+const SINGLE_TASK_MARKER: i64 = UNIT_FLAG | (3 << EXTRA_SHIFT);
 const MAXIMUM_EDGES: i64 = 0x0080_4020_1008_0402;
 
 // These are private callback controls, not nominal tags, status Booleans
@@ -63,6 +63,22 @@ impl AotCompiler<'_> {
         // selector word then equals a pair's; only the complete graph binds it.
         use ResumeSlot::{Channel, RetainedArc, Scalar, Task};
         let (targets, edges): (i64, i64) = match (plan.sites.len(), plan.slots.as_slice()) {
+            (1, [Task, Task, Channel] | [Task]) if plan.spills.is_empty() => {
+                let proof = self
+                    .program
+                    .async_drain_for(&worker.key)
+                    .ok_or("missing nested Unit edge")?;
+                let parent = worker.key == proof.parent_key();
+                if !proof.matches(self.program)
+                    || (parent
+                        && (unit.await_id != proof.await_id() || unit.operand != proof.operand()))
+                    || parent != (plan.slots.len() == 3)
+                    || (!parent && worker.key != proof.leaf_key())
+                {
+                    return Err("invalid nested Unit edge".into());
+                }
+                (if parent { 0x30000 } else { 0x10000 }, 0)
+            }
             (1, _) if plan.spills.is_empty() => (0x10000, 0),
             (2, _) if !plan.spills.is_empty() => (0x30004, 2),
             (3, [Task, Task, Task, Channel]) => (0x70024, 0x402),
@@ -111,7 +127,7 @@ impl AotCompiler<'_> {
             return Err("invalid native Unit route".into());
         }
         let marker = match plan.slots.as_slice() {
-            [Task] if edges == MAXIMUM_EDGES => MAXIMUM_MARKER,
+            [Task] => SINGLE_TASK_MARKER,
             slots => capture_marker(slots)?,
         };
         Ok(targets | marker)
