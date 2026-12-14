@@ -1,0 +1,82 @@
+var trace: int32 = 0;
+
+fn mark_float(value: float32x4, digit: int32) -> float32x4 {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn mark_mask(value: int32x4, digit: int32) -> int32x4 {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn clamp_after_move(
+position: float32x4,
+velocity: float32x4,
+dt: float32x4,
+low: float32x4,
+high: float32x4,
+emit: bool
+) -> float32x4 {
+    let moved = Simd.AddFloat32(position, Simd.MulFloat32(velocity, dt));
+    let below = Simd.LessFloat32(mark_float(moved, 1), mark_float(low, 2));
+    let raised = Simd.SelectFloat32(mark_mask(below, 3), mark_float(low, 4), mark_float(moved, 5));
+    let above = Simd.LessFloat32(high, raised);
+    Assert(below == Simd.Int32x4(-1, 0, 0, 0));
+    Assert(above == Simd.Int32x4(0, 0, 0, -1));
+    if emit {
+        Io.Println(below);
+        Io.Println(above);
+    }
+    return Simd.SelectFloat32(above, high, raised);
+}
+
+fn assert_bits(value: float32x4, a: uint32, b: uint32, c: uint32, d: uint32) {
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(value, 0)), a);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(value, 1)), b);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(value, 2)), c);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(value, 3)), d);
+}
+
+fn exercise(emit: bool) {
+    trace = 0;
+    let neg_zero = Math.Float32FromBits(0x80000000);
+    let neg_inf = Math.Float32FromBits(0xff800000);
+    let pos_inf = Math.Float32FromBits(0x7f800000);
+    let p = Simd.Float32x4(-3.0, 0.0, neg_zero, 4.0);
+    let v = Simd.Float32x4(1.0, 1.0, neg_zero, 1.0);
+    let dt = Simd.Float32x4(1.0, 1.0, 1.0, 1.0);
+    let lo = Simd.Float32x4(-1.0, -3.0, neg_zero, 0.0);
+    let hi = Simd.Float32x4(1.0, 2.0, 0.0, 3.0);
+    let clipped = clamp_after_move(p, v, dt, lo, hi, emit);
+    assert_bits(clipped, 0xbf800000, 0x3f800000, 0x80000000, 0x40400000);
+    AssertEq(trace, 12345);
+
+    let cmp = Simd.LessFloat32(
+    Simd.Float32x4(neg_inf, neg_zero, 0.0, pos_inf),
+    Simd.Float32x4(pos_inf, 0.0, neg_zero, pos_inf)
+    );
+    Assert(cmp == Simd.Int32x4(-1, 0, 0, 0));
+    let selected = Simd.SelectFloat32(
+    Simd.Int32x4(-1, 0, 1, -2147483648),
+    Simd.Float32x4(neg_zero, pos_inf, 6.0, 9.0),
+    Simd.Float32x4(0.0, neg_inf, -6.0, -9.0)
+    );
+    assert_bits(selected, 0x80000000, 0xff800000, 0x40c00000, 0x41100000);
+    if emit {
+        Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 0)));
+        Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 1)));
+        Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 2)));
+        Io.Println(Math.Float32ToBits(Simd.LaneFloat32(clipped, 3)));
+        Io.Println(trace);
+    }
+}
+
+@test
+fn clamps_move_without_scalarizing_the_comparison_or_selection() {
+    exercise(false);
+}
+
+fn main() {
+    exercise(true);
+}

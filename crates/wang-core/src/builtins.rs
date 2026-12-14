@@ -1404,6 +1404,20 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             });
             Ok(Value::Float32x4(Float32x4(lanes)))
         }
+        (SimdOp::LessFloat32, [Value::Float32x4(a), Value::Float32x4(b)]) => {
+            let relation = op.ordered_relation().expect("checked ordered float predicate");
+            let mut lanes = [0i32; 4];
+            for (i, lane) in lanes.iter_mut().enumerate() {
+                let ordered_less = relation.evaluate(f64::from(a.0[i]), f64::from(b.0[i]))
+                    .map_err(|trap| err(module, span, trap.message()))?;
+                *lane = if ordered_less { -1 } else { 0 };
+            }
+            Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        (SimdOp::SelectFloat32, [Value::Int32x4(mask), Value::Float32x4(yes), Value::Float32x4(no)]) => {
+            let lanes = std::array::from_fn(|i| if mask.0[i] != 0 { yes.0[i] } else { no.0[i] });
+            Ok(Value::Float32x4(Float32x4(lanes)))
+        }
         (SimdOp::LaneFloat32(index), [Value::Float32x4(v)]) => {
             let lane = v.0.get(usize::from(index))
                 .ok_or_else(|| err(module, span, "`Simd.LaneFloat32` index must be in 0..3"))?;

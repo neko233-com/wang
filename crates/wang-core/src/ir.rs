@@ -69,6 +69,8 @@ pub enum SimdOp {
     Float32x4,
     AddFloat32,
     MulFloat32,
+    LessFloat32,
+    SelectFloat32,
     LaneFloat32(u8),
     Add,
     Sub,
@@ -117,6 +119,8 @@ impl SimdOp {
             Self::Float32x4 => "Simd.Float32x4",
             Self::AddFloat32 => "Simd.AddFloat32",
             Self::MulFloat32 => "Simd.MulFloat32",
+            Self::LessFloat32 => "Simd.LessFloat32",
+            Self::SelectFloat32 => "Simd.SelectFloat32",
             Self::LaneFloat32(_) => "Simd.LaneFloat32",
             Self::Add => "Simd.Add",
             Self::Sub => "Simd.Sub",
@@ -137,6 +141,8 @@ impl SimdOp {
             Self::Float32x4 => "simd.float32x4",
             Self::AddFloat32 => "simd.add_f32",
             Self::MulFloat32 => "simd.mul_f32",
+            Self::LessFloat32 => "simd.less_f32",
+            Self::SelectFloat32 => "simd.select_f32",
             Self::LaneFloat32(_) => "simd.lane_f32",
             Self::Add => "simd.add",
             Self::Sub => "simd.sub",
@@ -171,6 +177,19 @@ impl SimdOp {
         }
     }
 
+    /// Ordered SIMD predicates use the same NaN rule as scalar operators.
+    pub const fn ordered_relation(self) -> Option<FloatRelation> {
+        match self {
+            Self::LessFloat32 => Some(FloatRelation::Less),
+            _ => None,
+        }
+    }
+
+    /// This first slice does not extend annotation or scoped task proofs.
+    pub(crate) const fn ordinary_value_only(self) -> bool {
+        matches!(self, Self::LessFloat32 | Self::SelectFloat32)
+    }
+
     /// Source signature, including the compile-time lane operand.
     pub fn signature(self) -> (&'static [Type], Type) {
         const I: Type = Type::Int(IntTy::I32);
@@ -179,6 +198,7 @@ impl SimdOp {
         const VF: Type = Type::Float32x4;
         const FLOAT_CONSTRUCT: &[Type] = &[F, F, F, F];
         const FLOAT_BINARY: &[Type] = &[VF, VF];
+        const FLOAT_SELECT: &[Type] = &[V, VF, VF];
         const FLOAT_LANE: &[Type] = &[VF, I];
         const CONSTRUCT: &[Type] = &[I, I, I, I];
         const BINARY: &[Type] = &[V, V];
@@ -191,6 +211,8 @@ impl SimdOp {
             Self::Int32x4 => (CONSTRUCT, V),
             Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
             Self::AddFloat32 | Self::MulFloat32 => (FLOAT_BINARY, VF),
+            Self::LessFloat32 => (FLOAT_BINARY, V),
+            Self::SelectFloat32 => (FLOAT_SELECT, VF),
             Self::LaneFloat32(_) => (FLOAT_LANE, F),
             Self::Add | Self::Sub | Self::Mul => (BINARY, V),
             Self::Lane(_) => (LANE, I),
@@ -212,6 +234,8 @@ impl SimdOp {
             Self::Float32x4,
             Self::AddFloat32,
             Self::MulFloat32,
+            Self::LessFloat32,
+            Self::SelectFloat32,
             Self::LaneFloat32(0),
             Self::Add,
             Self::Sub,

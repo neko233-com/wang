@@ -379,7 +379,10 @@ impl Scan<'_> {
                             .ok_or_else(|| format!("unresolved function `{key}`"))?;
                         self.calls.push(target);
                     }
-                    Res::Simd { op } if op.effect() == SimdEffect::Value => {}
+                    Res::Simd { op } if self.effect == Effect::NoPanic && op.ordered_relation().is_some() => {
+                        return Err("ordered floating comparison may fail on NaN".into());
+                    }
+                    Res::Simd { op } if op.effect() == SimdEffect::Value && !op.ordinary_value_only() => {}
                     Res::Simd { op } => return Err(format!("unverified builtin `{}`", op.name())),
                     Res::Builtin { name } => return Err(format!("unverified builtin `{name}`")),
                     _ => return Err("unverified call or dynamic dispatch".into()),

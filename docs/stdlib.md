@@ -26,13 +26,15 @@ fn main() {
 - `Simd.Float32x4(a: float32, b: float32, c: float32, d: float32) -> float32x4`按顺序构造四路 binary32。
 - `Simd.AddFloat32(a: float32x4, b: float32x4) -> float32x4`和同签名的 `Simd.MulFloat32`逐通道做一次 binary32 运算，不修改输入，不自动融合。
 - `Simd.LaneFloat32(v: float32x4, index: int32) -> float32`只接受 0–3 的整数字面量。
+- `Simd.LessFloat32(a: float32x4, b: float32x4) -> int32x4`：逐路有序比较，返回 `-1` 或 `0`；任一路有 NaN 时报错。
+- `Simd.SelectFloat32(mask: int32x4, yes: float32x4, no: float32x4) -> float32x4`：零选 `no`，任意非零选 `yes`；按整路复制。三个参数按顺序求值，不是惰性分支。
 
 - `Simd.LoadFloat32(data: bytes, offset: int32) -> float32x4` 与 `Simd.StoreFloat32(data: bytes, offset: int32, value: float32x4) -> void`：从连续的 16 个小端字节复制四路，或写回指定缓冲区。允许未对齐，一次校验整个范围，失败不部分写入。
 - 直接读写保留每路 binary32 的原始位模式；浮点运算或显式提取成标量仍遵循数值规则。需要具体 `bytes` 缓冲区，不能用 `any`、`memview` 或裸指针。
 
 类型的使用范围与示例见[语言参考](language-reference.md#定长向量与列布局)。
 
-[编译期效果契约](effects.md)目前只对支持范围内的整数向量路径做静态证明，不包括缓冲区读写 `Simd.Load`/ `Simd.Store`或新的浮点向量。无 I/O 不意味着一定满足 `@Pure`或 `@NoPanic`。
+[编译期效果契约](effects.md)已覆盖受证的整数向量及部分按值浮点向量操作；不覆盖向量缓冲区读写或本次新增的浮点比较与选择。无 I/O 不意味着一定满足 `@Pure`或 `@NoPanic`。
 
 > **实现规则**：[内置库必须用 Wang 编写](implementation-policy.md)，源码位于 `crates/wang-core/stdlib/`。下表同时记录现有宿主命名空间和原语，不表示这些实现已全部迁移到 Wang。新增可由 Wang 表达的算法和库逻辑不得塞进后端。
 

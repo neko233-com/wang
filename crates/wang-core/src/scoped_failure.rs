@@ -214,7 +214,10 @@ impl Scan<'_> {
                         }
                         self.todo.push(key);
                     }
-                    CallTarget::Simd(_) if self.resume_sites.is_empty() => {}
+                    CallTarget::Simd(op) if self.resume_sites.is_empty() && !op.ordinary_value_only() => {}
+                    CallTarget::Simd(op) if op.ordinary_value_only() => {
+                        return Err(format!("{} is outside checked scoped task execution", op.name()));
+                    }
                     CallTarget::Builtin("Task.LaunchFallible"
                         | "Time.SleepMs" | "Channel.Create" | "Channel.Buffered" | "Channel.Select" | "Channel.Unlimited")
                         if !self.resume_sites.is_empty() =>

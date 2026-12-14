@@ -125,6 +125,27 @@ impl AotCompiler<'_> {
             }
             SimdOp::AddFloat32 => builder.ins().fadd(values[0], values[1]),
             SimdOp::MulFloat32 => builder.ins().fmul(values[0], values[1]),
+            SimdOp::LessFloat32 => {
+                let (lhs, rhs) = (values[0], values[1]);
+                let unordered = builder.ins().fcmp(FloatCC::Unordered, lhs, rhs);
+                let invalid = builder.ins().vany_true(unordered);
+                let trap = op.ordered_relation().and_then(|relation| relation.unordered_trap())
+                    .ok_or("AOT ordered SIMD predicate lacks a trap")?;
+                self.numeric_guard(builder, state, invalid, trap, types::I32X4, |builder| {
+                    builder.ins().fcmp(FloatCC::LessThan, lhs, rhs)
+                })?
+            }
+            SimdOp::SelectFloat32 => {
+                let zero = builder.ins().iconst(types::I32, 0);
+                let zero = builder.ins().splat(types::I32X4, zero);
+                // Ordinary int32x4 masks are accepted: any nonzero value
+                // selects the entire lane, not individual bits or its sign.
+                let mask = builder.ins().icmp(IntCC::NotEqual, values[0], zero);
+                let yes = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), values[1]);
+                let no = builder.ins().bitcast(types::I32X4, MemFlagsData::new(), values[2]);
+                let result = builder.ins().bitselect(mask, yes, no);
+                builder.ins().bitcast(types::F32X4, MemFlagsData::new(), result)
+            }
             SimdOp::LaneFloat32(index) => {
                 let lane = builder.ins().extractlane(values[0], index);
                 builder.ins().fpromote(types::F64, lane)
