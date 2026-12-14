@@ -17,7 +17,93 @@ $sourceRoot = "$root/crates/wang-cli/tests/support"
 $work = [IO.Directory]::CreateDirectory("$root/build/resumable-task-verify/$([guid]::NewGuid().ToString('N'))").FullName
 $lf = [string][char]10
 
-function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory) {
+function Initialize-ResumableJob {
+    if ('WangResumableJob' -as [type]) { return }
+    # A process can exit while a descendant still owns one of the redirected pipes.
+    # Keep a private kernel job for this invocation, not a snapshot of similarly named processes.
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class WangResumableJob : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint MaxProcesses;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+        public ulong Reads, Writes, Other, ReadBytes, WrittenBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Accounting {
+        public long User, Kernel, PeriodUser, PeriodKernel;
+        public uint Faults, Processes, Active, Terminated;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern SafeFileHandle CreateJobObjectW(IntPtr security, IntPtr name);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool SetInformationJobObject(SafeFileHandle job, int cls, ref ExtendedLimits info, int size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(SafeFileHandle job, int cls, out Accounting info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
+
+    readonly SafeFileHandle job;
+    public WangResumableJob() {
+        job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+        if (job.IsInvalid) throw new Win32Exception();
+        var limits = new ExtendedLimits { Flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<ExtendedLimits>())) {
+            var failure = new Win32Exception();
+            job.Dispose();
+            throw failure;
+        }
+    }
+    public Process Start(ProcessStartInfo info) {
+        var process = Process.Start(info);
+        // Bind the handle returned by Start, never an executable name or recycled PID.
+        if (AssignProcessToJobObject(job, process.SafeHandle)) return process;
+        var failure = new Win32Exception();
+        try {
+            if (!process.HasExited) process.Kill(true);
+            if (!process.WaitForExit(5000)) throw new TimeoutException("Could not stop unassigned test process.");
+        } finally { process.Dispose(); }
+        throw failure;
+    }
+    public uint Active {
+        get {
+            Accounting info;
+            if (!QueryInformationJobObject(job, 1, out info, Marshal.SizeOf<Accounting>(), IntPtr.Zero))
+                throw new Win32Exception();
+            return info.Active;
+        }
+    }
+    public void Stop(int milliseconds) {
+        if (Active == 0) return;
+        if (!TerminateJobObject(job, 1)) throw new Win32Exception();
+        var timer = Stopwatch.StartNew();
+        while (Active != 0) {
+            if (timer.ElapsedMilliseconds >= milliseconds) throw new TimeoutException("Resumable process tree did not exit.");
+            Thread.Sleep(10);
+        }
+    }
+    public void Dispose() { job.Dispose(); }
+}
+'@
+}
+
+function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDirectory,
+                [int]$BudgetMs = 30000, [string]$Stage = 'test') {
+    Initialize-ResumableJob
     $si = [Diagnostics.ProcessStartInfo]::new($Application)
     $si.WorkingDirectory = $WorkingDirectory
     $si.UseShellExecute = $false
@@ -27,35 +113,80 @@ function Launch([string]$Application, [string[]]$Arguments, [string]$WorkingDire
     $si.StandardOutputEncoding = [Text.Encoding]::UTF8
     $si.StandardErrorEncoding = [Text.Encoding]::UTF8
     foreach ($arg in $Arguments) { $si.ArgumentList.Add($arg) }
-    return [Diagnostics.Process]::Start($si)
-}
-
-function Stop-Child([Diagnostics.Process]$Process) {
-    if (!$Process.HasExited) { $Process.Kill($true) }
-    $Process.Dispose()
-}
-
-function Complete([Diagnostics.Process]$Process, $Output, $ErrorOutput) {
-    if (!$Process.WaitForExit(30000)) { throw 'Resumable test exceeded its deadline.' }
-    $stderr = $ErrorOutput.Result.Replace("`r`n", $lf)
-    if ($Process.ExitCode -ne 0) { throw "Resumable test exited $($Process.ExitCode): $stderr" }
-    return @{ Out = $Output.Result.Replace("`r`n", $lf); Err = $stderr }
-}
-
-function Read-Marker([Diagnostics.Process]$Process, [string]$Expected) {
-    $read = $Process.StandardOutput.ReadLineAsync()
-    if (!$read.Wait(10000)) { throw "Timed out waiting for $Expected phase marker" }
-    if ($read.Result -cne $Expected) {
-        $Process.Refresh()
-        $detail = if ($Process.HasExited) { $Process.StandardError.ReadToEnd() } else { '' }
-        throw "Missing $Expected phase marker: '$($read.Result)' $detail"
+    $job = [WangResumableJob]::new()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $process = $null
+    try {
+        $process = $job.Start($si)
+        # Start draining stderr before the first gated marker so a full pipe cannot block progress.
+        return [pscustomobject]@{
+            Job = $job; Process = $process; Stage = $Stage; BudgetMs = $BudgetMs
+            Timer = $timer; ErrorOutput = $process.StandardError.ReadToEndAsync()
+        }
+    } catch {
+        try { $job.Stop(5000) } finally {
+            $job.Dispose()
+            if ($process) { $process.Dispose() }
+        }
+        throw
     }
 }
 
-function Get-Ids([Diagnostics.Process]$Process) {
-    $Process.Refresh()
-    return @($Process.Threads | ForEach-Object { $_.Id } | Sort-Object)
+function Stop-Child($Child) {
+    try {
+        $Child.Job.Stop(5000)
+        if (!$Child.Process.WaitForExit(5000)) { throw "Could not confirm resumable $($Child.Stage) exit." }
+    } finally {
+        $Child.Job.Dispose()
+        $Child.Process.Dispose()
+    }
 }
+
+function Remaining-Ms($Child, [int]$Cap = 120000) {
+    return [int][Math]::Clamp([long]($Child.BudgetMs - $Child.Timer.ElapsedMilliseconds), 0L, [long]$Cap)
+}
+
+function Complete($Child, [int]$DrainMs = 5000) {
+    $output = $Child.Process.StandardOutput.ReadToEndAsync()
+    if (!$Child.Process.WaitForExit((Remaining-Ms $Child))) {
+        throw "Resumable $($Child.Stage) exceeded its deadline."
+    }
+    $streams = [Threading.Tasks.Task[]]@($output, $Child.ErrorOutput)
+    if (![Threading.Tasks.Task]::WaitAll($streams, $DrainMs)) {
+        throw "Resumable $($Child.Stage) stream drain exceeded its deadline."
+    }
+    $stdout = $output.GetAwaiter().GetResult().Replace("`r`n", $lf)
+    $stderr = $Child.ErrorOutput.GetAwaiter().GetResult().Replace("`r`n", $lf)
+    if ($Child.Process.ExitCode -ne 0) {
+        throw "Resumable $($Child.Stage) exited $($Child.Process.ExitCode): $stderr $stdout"
+    }
+    return @{ Out = $stdout; Err = $stderr }
+}
+
+function Read-Marker($Child, [string]$Expected) {
+    $read = $Child.Process.StandardOutput.ReadLineAsync()
+    if (!$read.Wait((Remaining-Ms $Child 10000))) { throw "Timed out waiting for $Expected phase marker" }
+    $line = $read.GetAwaiter().GetResult()
+    if ($line -cne $Expected) {
+        $detail = if ($Child.ErrorOutput.IsCompletedSuccessfully) { $Child.ErrorOutput.GetAwaiter().GetResult() } else { '' }
+        throw "Missing $Expected phase marker: '$line' $detail"
+    }
+}
+
+function Get-Ids($Child) {
+    $Child.Process.Refresh()
+    return @($Child.Process.Threads | ForEach-Object { $_.Id } | Sort-Object)
+}
+
+function Invoke-ResumableBuild([string]$Cli, [string[]]$Arguments, [string]$WorkingDirectory, [int]$BudgetMs = 120000) {
+    $build = Launch $Cli $Arguments $WorkingDirectory $BudgetMs 'build'
+    try {
+        $result = Complete $build
+        if ($result.Out) { [Console]::Out.Write($result.Out) }
+        if ($result.Err) { [Console]::Error.Write($result.Err) }
+    } finally { Stop-Child $build }
+}
+
 
 $suite = 'join', 'race', 'limit_drain', 'workers', 'two_joins', 'two_race', 'two_workers',
     'chain', 'sequence_limit', 'chain_workers', 'scope', 'scope_race', 'branch', 'branch_workers',
@@ -91,7 +222,7 @@ try {
                         }
                     }
                 }
-                & $exe build $source --out $buildDestination --no-plugins | Out-Host
+                Invoke-ResumableBuild $exe @('build', $source, '--out', $buildDestination, '--no-plugins') $root
                 $pack = Get-Content -LiteralPath "$buildDestination/wang.pack.json" -Raw | ConvertFrom-Json -AsHashtable
                 if ($pack.target -cne 'bin-aot' -or [bool]$pack.retention.pe_runtime -ne ($mode -eq 'PE')) {
                     throw "Unexpected $mode linker or artifact kind"
@@ -126,7 +257,7 @@ try {
                         throw "$mode changed actual OS thread identities at 128 dormant frames: $($before -join ',') -> $($after -join ',')"
                     }
                     [IO.File]::WriteAllText("$state/resume-stage-two", '')
-                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    $got = Complete $proc
                     if ($got.Out -cne ("released" + $lf) -or $got.Err.Length -ne 0) {
                         throw "$mode unexpected dormant release output: $($got.Out) / $($got.Err)"
                     }
@@ -159,7 +290,7 @@ try {
                         throw 'PE did not return the first-epoch OS worker while the second stayed channel-gated'
                     }
                     [IO.File]::WriteAllText("$state/resume-stage-three", '')
-                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    $got = Complete $proc
                     if ($got.Out -cne ("second released" + $lf) -or $got.Err.Length -ne 0) {
                         throw "$mode unexpected second release: $($got.Out) / $($got.Err)"
                     }
@@ -191,7 +322,7 @@ try {
                         $inventory += $after.Count
                         [IO.File]::WriteAllText("$state/resume-stage-$($gates[$pc - 1])", '')
                     }
-                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    $got = Complete $proc
                     if ($got.Out -cne ("third released" + $lf) -or $got.Err.Length -ne 0) {
                         throw "$mode unexpected third release: $($got.Out) / $($got.Err)"
                     }
@@ -284,7 +415,7 @@ try {
                             $inventory += $scoped.Count
                             [IO.File]::WriteAllText("$state/$prefix-release-scope", '')
                         }
-                        $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                        $got = Complete $proc
                         $terminal = if ($graph) { 'graph converged' } elseif ($nested) { 'nested converged' } elseif ($loop) { 'loop converged' } elseif ($alternate) { 'alternating converged' } elseif ($scheduled) { 'scheduled inherited cancel drained' } else { 'branch convergence completed' }
                         if ($got.Out -cne ($terminal + $lf) -or $got.Err.Length -ne 0) {
                             throw "$mode $spec $arm output after convergence: $($got.Out) / $($got.Err)"
@@ -316,7 +447,7 @@ try {
             for ($i = 0; $i -lt $count; $i++) {
                 $proc = Launch $app $arguments $work
                 try {
-                    $got = Complete $proc ($proc.StandardOutput.ReadToEndAsync()) ($proc.StandardError.ReadToEndAsync())
+                    $got = Complete $proc
                     if ($got.Out -cne $want.Out -or $got.Err -cne $want.Err) {
                         throw "$mode $spec output mismatch: $($got.Out) / $($got.Err)"
                     }
