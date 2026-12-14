@@ -21,6 +21,13 @@ impl AotCompiler<'_> {
         plan: &ContinuationPlan,
     ) -> Result<(), String> {
         let Some(child) = &plan.child_start else {
+            if self
+                .program
+                .continuation(&f.key)
+                .is_some_and(|p| p.child_start.is_some())
+            {
+                return Err("missing checked child descriptor".into());
+            }
             return Ok(());
         };
         let [site] = plan.sites.as_slice() else {
@@ -35,6 +42,8 @@ impl AotCompiler<'_> {
             _ => false,
         };
         if !TYPED_ASYNC_ENABLED
+            || !child.matches(self.program, f, plan)
+            || plan.unit_await.is_some()
             || !captures
             || !f.is_async
             || f.ret != Type::Void
@@ -46,6 +55,8 @@ impl AotCompiler<'_> {
             || site.await_id != child.await_id
             || site.alternate_task.is_some()
             || site.incoming_mask != 0
+            || site.new_spill_mask != 0
+            || site.writeback_mask != 0
             || site.outgoing_mask != 0
             || plan.packed_targets() != RESUME_PRODUCED_I32
             || plan.packed_edges() != 0
@@ -58,14 +69,29 @@ impl AotCompiler<'_> {
         let arg = child
             .argument(body)
             .ok_or("typed child operand identity mismatch")?;
-        let Statement::Bind { init, .. } = &body.instructions[0].op else {
+        let start_op = body
+            .instructions
+            .get(child.ordinal())
+            .ok_or("typed child start outside body")?;
+        let Statement::Bind {
+            name: binding,
+            init,
+        } = &start_op.op
+        else {
             return Err("typed child requires a local binding".into());
         };
+        let call = self.call_plan(init)?;
+        if binding != &child.binding
+            || init.id != child.producer
+            || !matches!(call.arguments(), [operand] if operand.id == arg.id)
+        {
+            return Err("typed child start/argument mismatch".into());
+        }
         let CallTarget::Function {
             module,
             name,
             is_extern: false,
-        } = self.call_plan(init)?.target
+        } = call.target
         else {
             return Err("typed child requires a checked function".into());
         };
@@ -107,11 +133,26 @@ impl AotCompiler<'_> {
         let body = executable_body(self.program, f)
             .map_err(|e| e.to_string())?
             .ok_or("missing checked child start body")?;
-        let arg = plan
+        let child = plan
             .child_start
             .as_ref()
-            .and_then(|start| start.argument(body))
+            .filter(|child| child.matches(self.program, f, plan))
+            .ok_or("unverified typed child start")?;
+        let prefix = child.prefix(body).ok_or("missing checked child prefix")?;
+        let arg = child
+            .argument(body)
             .ok_or("missing checked child argument")?;
+        // PC0 owns these locals. Never re-run them at PC1, evaluate the call
+        // synchronously, or publish a launch before its last operand succeeds.
+        for instruction in prefix {
+            state.temps.clear();
+            self.emit_cancel_check(b, state)?;
+            self.compile_stmt(b, state, &instruction.op)?;
+            if is_terminated(b) {
+                return Err("unexpected transfer in checked child prefix".into());
+            }
+        }
+        state.temps.clear();
         self.emit_cancel_check(b, state)?;
         let value = self.expr(b, state, arg)?;
         if b.func.dfg.value_type(value) != types::I64 {
@@ -188,18 +229,42 @@ impl AotCompiler<'_> {
             .child_start
             .as_ref()
             .ok_or("missing typed child descriptor")?;
-        let instruction = plan.sites[0]
+        let [site] = plan.sites.as_slice() else {
+            return Err("ambiguous typed child delivery".into());
+        };
+        if !child.matches(self.program, f, plan) || site.await_id != child.await_id {
+            return Err("unverified typed child delivery".into());
+        }
+        let [wait, project, ..] = site
             .instructions(body)
-            .and_then(|ops| ops.first())
-            .ok_or("missing checked child await")?;
-        let Statement::Bind { init, .. } = &instruction.op else {
+            .ok_or("missing checked child site")?
+        else {
+            return Err("missing checked child projection".into());
+        };
+        let Statement::Bind {
+            name: outcome,
+            init,
+        } = &wait.op
+        else {
             return Err("child result requires a binding".into());
         };
+        let Statement::Bind { init: matched, .. } = &project.op else {
+            return Err("child projection requires a binding".into());
+        };
+        if matched.id != child.match_id()
+            || !MatchPlan::checked(matched, &self.program.resolutions).is_some_and(|proof| {
+                proof.subject.id == child.subject_id()
+                    && matches!(&proof.subject.kind, ExprKind::Ident(name) if name == outcome)
+            })
+        {
+            return Err("typed child match/subject mismatch".into());
+        }
         let ExprKind::Await(inner) = &init.kind else {
             return Err("child result requires a checked await".into());
         };
         let ready = TaskOutcomeCase::Ready.descriptor(f.module);
         if init.id != child.await_id
+            || inner.id != child.await_operand()
             || !matches!(&inner.kind, ExprKind::Ident(name) if name == &child.binding)
             || !matches!(self.expr_type(init.id)?, Type::PayloadEnum(key) if key == ready.enum_key())
             || self.expr_type(inner.id)? != Type::Task
@@ -295,9 +360,9 @@ fn child_plan_rejects_substituted_producer_binding_and_site() {
         .push_str("_other");
     assert!(compiler.validate_child_plan(caller, &wrong).is_err());
     let mut wrong = checked.clone();
-    wrong.sites[0].await_id = wrong.child_start.as_ref().unwrap().producer;
+    wrong.sites.first_mut().unwrap().await_id = wrong.child_start.as_ref().unwrap().producer;
     assert!(compiler.validate_child_plan(caller, &wrong).is_err());
     let mut wrong = checked.clone();
-    wrong.sites[0].incoming_mask = 1;
+    wrong.sites.first_mut().unwrap().incoming_mask = 1;
     assert!(compiler.validate_child_plan(caller, &wrong).is_err());
 }
