@@ -1,0 +1,101 @@
+use wang_core::driver::build_sources;
+use wang_core::lexer::{lex, lex_range, StrPart, TokenKind};
+use wang_core::{Diagnostic, SourceFile, Span};
+
+fn assert_location(diag: &Diagnostic, source: &str, prefix: &str, escape: &str) {
+    let start = prefix.len();
+    assert_eq!(diag.span, Some(Span::new(start, start + escape.len())));
+    assert_eq!(&source[start..start + escape.len()], escape);
+    let json: serde_json::Value = serde_json::from_str(&diag.json_line()).unwrap();
+    let line = 1 + prefix.matches('\n').count();
+    let column = 1 + prefix
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .count();
+    assert_eq!(json["line"], line);
+    assert_eq!(json["column"], column);
+    assert_eq!(json["end_line"], line);
+    assert_eq!(json["end_column"], column + escape.chars().count());
+    assert!(diag
+        .render()
+        .contains(&format!("probe.wang:{line}:{column}")));
+}
+
+#[test]
+fn each_invalid_escape_points_at_its_consumed_bytes_not_the_literal() {
+    for opener in ["\"", "b\""] {
+        for (escape, tail, message) in [
+            (r"\猫", "!", "unknown escape sequence `\\猫`"),
+            (r"\u", "Z", "expected `{` after \\u"),
+            (r"\u{41", "", "expected `}` after unicode escape"),
+            (r"\u{4", "Z", "expected `}` after unicode escape"),
+            (r"\u{}", "", "invalid unicode escape"),
+            (r"\u{D800}", "", "invalid unicode escape"),
+            (r"\u{110000}", "", "invalid unicode escape"),
+            (r"\u{fffffffff}", "", "invalid unicode escape"),
+        ] {
+            let prefix = format!("\u{feff}{opener}🦀abc\\n");
+            let source = format!("{prefix}{escape}{tail}\"");
+            let (tokens, errors) = lex(SourceFile::new("probe.wang", &source));
+            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+            assert_eq!(errors[0].message, message);
+            assert_location(&errors[0], &source, &prefix, escape);
+            assert_eq!(
+                tokens[0].span,
+                Span::new('\u{feff}'.len_utf8(), source.len())
+            );
+            assert_eq!(tokens[1].kind, TokenKind::Eof);
+        }
+    }
+}
+
+#[test]
+fn bounded_eof_does_not_consume_a_character_after_the_escape() {
+    for opener in ["\"", "b\""] {
+        let lead = "/*前*/\r\n   ";
+        let prefix = format!("{lead}{opener}🦀");
+        let source = format!("{prefix}\\n\"");
+        let end = prefix.len() + 1;
+        let (tokens, errors) = lex_range(SourceFile::new("probe.wang", &source), lead.len(), end);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "unterminated escape sequence");
+        assert_location(&errors[0], &source, &prefix, "\\");
+        assert_eq!(tokens[0].span, Span::new(lead.len(), end));
+        assert_eq!(tokens[1].span, Span::new(end, end));
+    }
+}
+
+#[test]
+fn nested_interpolation_reports_multiple_independent_locations_on_the_original_line() {
+    for opener in ["\"", "b\""] {
+        let prefix = format!("fn main() {{\r\n  Io.Println(\"外{{ {opener}内🦀");
+        let next = format!(r"{prefix}\q中");
+        let source = format!("{next}\\u{{dfff}}\" }}尾\");\r\n}}");
+        let errors = build_sources("probe.wang", &[("probe.wang".into(), source.clone())])
+            .expect_err("an erroneous interpolation must not reach code generation");
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_location(&errors[0], &source, &prefix, r"\q");
+        assert_location(&errors[1], &source, &next, r"\u{dfff}");
+    }
+}
+
+#[test]
+fn ordinary_and_byte_escapes_decode_the_same_text_and_raw_strings_are_untouched() {
+    let source = r##""\n\t\r\0\\\"\{\}\u{1F980}" b"\n\t\r\0\\\"\{\}\u{1F980}" r"\q\b\u{dfff}""##;
+    let (tokens, errors) = lex(SourceFile::new("probe.wang", source));
+    assert!(errors.is_empty(), "{errors:?}");
+    let decoded = "\n\t\r\0\\\"{}🦀";
+    assert_eq!(
+        tokens[0].kind,
+        TokenKind::Str(vec![StrPart::Text(decoded.into())])
+    );
+    assert_eq!(tokens[1].kind, TokenKind::BytesLit(decoded.into()));
+    assert_eq!(
+        tokens[2].kind,
+        TokenKind::Str(vec![StrPart::Text(r"\q\b\u{dfff}".into())])
+    );
+    assert_eq!(tokens[3].kind, TokenKind::Eof);
+}

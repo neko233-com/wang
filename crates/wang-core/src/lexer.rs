@@ -571,6 +571,53 @@ impl Lexer {
         }
     }
 
+    /// Called on the backslash in either literal mode. Only a trailing
+    /// backslash ends recovery; a missing delimiter leaves the next scalar
+    /// for the enclosing scanner. All ranges stay relative until span().
+    fn lex_escape(&mut self, text: &mut String) -> bool {
+        let start = self.pos;
+        self.bump();
+        let Some(esc) = self.bump() else {
+            self.error(self.span(start), "unterminated escape sequence");
+            return false;
+        };
+        match esc {
+            'n' => text.push('\n'),
+            't' => text.push('\t'),
+            'r' => text.push('\r'),
+            '0' => text.push('\0'),
+            '\\' | '"' | '{' | '}' => text.push(esc),
+            'u' => {
+                if self.peek() != Some('{') {
+                    self.error(self.span(start), "expected `{` after \\u");
+                    return true;
+                }
+                self.bump();
+                let hex_start = self.pos;
+                while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                    self.bump();
+                }
+                if self.peek() != Some('}') {
+                    self.error(self.span(start), "expected `}` after unicode escape");
+                    return true;
+                }
+                let scalar = u32::from_str_radix(self.slice(hex_start, self.pos), 16)
+                    .ok()
+                    .and_then(char::from_u32);
+                self.bump();
+                match scalar {
+                    Some(c) => text.push(c),
+                    None => self.error(self.span(start), "invalid unicode escape"),
+                }
+            }
+            other => {
+                self.error(self.span(start), format!("unknown escape sequence `\\{}`", other));
+                text.push(other);
+            }
+        }
+        true
+    }
+
     fn lex_string(&mut self, start: usize) {
         self.bump(); // opening quote
         let mut parts: Vec<StrPart> = Vec::new();
@@ -589,55 +636,8 @@ impl Lexer {
                     break;
                 }
                 '\\' => {
-                    self.bump();
-                    let Some(esc) = self.bump() else {
-                        self.error(
-                            Span::new(self.abs(start), self.abs(self.pos)),
-                            "unterminated escape sequence",
-                        );
+                    if !self.lex_escape(&mut text) {
                         break;
-                    };
-                    match esc {
-                        'n' => text.push('\n'),
-                        't' => text.push('\t'),
-                        'r' => text.push('\r'),
-                        '0' => text.push('\0'),
-                        '\\' => text.push('\\'),
-                        '"' => text.push('"'),
-                        '{' => text.push('{'),
-                        '}' => text.push('}'),
-                        'u' => {
-                            if self.peek() != Some('{') {
-                                self.error(self.span(start), "expected `{` after \\u");
-                            } else {
-                                self.bump();
-                                let hex_start = self.pos;
-                                while let Some(c) = self.peek() {
-                                    if c.is_ascii_hexdigit() {
-                                        self.bump();
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                let hex = self.slice(hex_start, self.pos).to_string();
-                                if self.peek() != Some('}') {
-                                    self.error(self.span(start), "expected `}` after unicode escape");
-                                    continue;
-                                }
-                                self.bump();
-                                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                                    Some(c) => text.push(c),
-                                    None => self.error(self.span(start), "invalid unicode escape"),
-                                }
-                            }
-                        }
-                        other => {
-                            self.error(
-                                self.span(start),
-                                format!("unknown escape sequence `\\{}`", other),
-                            );
-                            text.push(other);
-                        }
                     }
                 }
                 '{' => {
@@ -732,55 +732,8 @@ impl Lexer {
                     break;
                 }
                 '\\' => {
-                    self.bump();
-                    let Some(esc) = self.bump() else {
-                        self.error(
-                            Span::new(self.abs(start), self.abs(self.pos)),
-                            "unterminated escape sequence",
-                        );
+                    if !self.lex_escape(&mut text) {
                         break;
-                    };
-                    match esc {
-                        'n' => text.push('\n'),
-                        't' => text.push('\t'),
-                        'r' => text.push('\r'),
-                        '0' => text.push('\0'),
-                        '\\' => text.push('\\'),
-                        '"' => text.push('"'),
-                        '{' => text.push('{'),
-                        '}' => text.push('}'),
-                        'u' => {
-                            if self.peek() != Some('{') {
-                                self.error(self.span(start), "expected `{` after \\u");
-                            } else {
-                                self.bump();
-                                let hex_start = self.pos;
-                                while let Some(c) = self.peek() {
-                                    if c.is_ascii_hexdigit() {
-                                        self.bump();
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                let hex = self.slice(hex_start, self.pos).to_string();
-                                if self.peek() != Some('}') {
-                                    self.error(self.span(start), "expected `}` after unicode escape");
-                                    continue;
-                                }
-                                self.bump();
-                                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                                    Some(c) => text.push(c),
-                                    None => self.error(self.span(start), "invalid unicode escape"),
-                                }
-                            }
-                        }
-                        other => {
-                            self.error(
-                                self.span(start),
-                                format!("unknown escape sequence `\\{}`", other),
-                            );
-                            text.push(other);
-                        }
                     }
                 }
                 _ => {
