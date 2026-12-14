@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store};
+use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store, TaskOutcomeCase, UnitAwait};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -23,7 +23,11 @@ pub(crate) fn check(
     let mut checked = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for root in roots {
+        let unit = project.continuation(&root.target)
+            .filter(|plan| plan.unit_await.is_some() || plan.child_start.is_some()).map(|plan| (root.module, plan));
         let mut scan = Scan {
+            unit,
+            entry: false,
             project,
             todo: vec![root.target.clone()],
             resume_sites: &root.resume_sites,
@@ -39,12 +43,19 @@ pub(crate) fn check(
                 None => Err("missing checked function".into()),
             };
             if let Err(why) = result {
+                let (code, name) = if unit.is_some_and(|(_, plan)| plan.child_start.is_some()) {
+                    ("E_ASYNC_UNPROVEN", "ordinary int32 child consumer")
+                } else if unit.is_some() {
+                    ("E_ASYNC_UNPROVEN", "ordinary Unit observer")
+                } else if !root.resume_sites.is_empty() {
+                    ("E_TASK_RESUME_UNPROVEN", "Task.LaunchResumable")
+                } else {
+                    ("E_TASK_FAILURE_UNPROVEN", "Task.LaunchFallible")
+                };
                 diagnostics.push(Diagnostic::error_code(
                     Some(project.modules[root.module].source.clone()),
-                    root.span,
-                    if !root.resume_sites.is_empty() { "E_TASK_RESUME_UNPROVEN" } else { "E_TASK_FAILURE_UNPROVEN" },
-                    format!("`{}` cannot prove a closed Panic return path through `{key}`: {why}",
-                        if !root.resume_sites.is_empty() { "Task.LaunchResumable" } else { "Task.LaunchFallible" }),
+                    root.span, code,
+                    format!("`{name}` cannot prove a closed Panic return path through `{key}`: {why}"),
                 ));
                 break;
             }
@@ -60,7 +71,7 @@ pub(crate) fn check(
 
 // The caller has separately limited admission to a single checked leaf.
 pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
-    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None };
+    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None, unit: None, entry: false };
     scan.function(worker, true).is_ok() && scan.todo.is_empty()
 }
 
@@ -69,6 +80,10 @@ struct Scan<'a> {
     todo: Vec<String>,
     resume_sites: &'a [crate::ast::ExprId],
     deadline_start: Option<&'a crate::ir::DeadlineStart>,
+    // Keep typed restrictions through synchronous helpers; only the
+    // outer worker owns the site's checked, non-executable patterns.
+    unit: Option<(usize, &'a crate::ir::ContinuationPlan)>,
+    entry: bool,
 }
 
 fn own(ty: &Type) -> bool {
@@ -80,6 +95,12 @@ fn own(ty: &Type) -> bool {
 
 impl Scan<'_> {
     fn function(&mut self, f: &FnDef, entry: bool) -> Result<(), String> {
+        self.entry = entry;
+        if entry && self.unit.is_some_and(|(_, plan)| plan.child_start.is_some()
+            && !plan.child_sites().map(|child| child.await_id).eq(self.resume_sites.iter().copied()))
+        {
+            return Err("the failure root must cover the ordered child deliveries".into());
+        }
         if f.is_extern
             || (f.is_async && !(entry && !self.resume_sites.is_empty()))
             || !f.type_params.is_empty()
@@ -174,10 +195,40 @@ impl Scan<'_> {
 
     fn expr(&mut self, e: &Expr, local: bool) -> Result<(), String> {
         if self.resume_sites.contains(&e.id) {
+            if let Some((_, plan)) = self.unit.filter(|(_, p)| p.child_start.is_some()) {
+                if !self.entry || !plan.child_sites().any(|child| {
+                    child.await_id == e.id && matches!(&e.kind, ExprKind::Await(arg)
+                        if arg.id == child.await_operand()
+                            && matches!(&arg.kind, ExprKind::Ident(name) if name == &child.binding))
+                }) {
+                    return Err("a delivery must belong to the exact checked child operand".into());
+                }
+            }
             return Ok(()); // checked Task join is supplied by the scheduler, never called
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
+        if let Some((_, plan)) = self.unit {
+            if plan.child_start.is_some() {
+                if let Some(child) = plan.child_sites().find(|child| self.entry && e.id == child.producer) {
+                    // Only this exact asynchronous edge has its own checked
+                    // producer frame. The argument is still caller code.
+                    let argument = child.checked_argument(self.project, e)
+                        .ok_or("the child call no longer matches its validated start")?;
+                    return self.expr(argument, false);
+                }
+                if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY)
+                    && (!self.entry || !plan.child_sites().any(|child| child.subject_id() == e.id))
+                {
+                    return Err("a child delivery cannot escape its terminal match".into());
+                }
+            }
+            if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY)
+                && (!self.entry || !plan.unit_sites().any(|u| u.subject_id == e.id))
+            {
+                return Err("the Unit delivery cannot escape its checked terminal match".into());
+            }
+        }
         if let Some(start) = self.deadline_start {
             if matches!(&e.kind, ExprKind::Ident(name) if name == &start.binding) {
                 return Err("the local deadline cannot escape its single checked await".into());
@@ -222,7 +273,11 @@ impl Scan<'_> {
                     CallTarget::Function { module, name, is_extern: false } => {
                         let key = format!("m{module}::{name}");
                         let target = self.project.functions.get(&key).ok_or("unresolved helper")?;
-                        if target.is_async || (!self.resume_sites.is_empty()
+                        // A nested child is an independent checked root, not a
+                        // synchronous helper. Still walk every operand below.
+                        let nested = target.is_async && self.entry && self.unit.is_some()
+                            && self.project.owns_resumed_start(e.id, &key, self.resume_sites);
+                        if (target.is_async && !nested) || (!self.resume_sites.is_empty()
                             && (!target.take_params.is_empty() || !target.mutable_params.is_empty()))
                         {
                             return Err("async, take or var-parameter helper is outside this closed return graph".into());
@@ -230,7 +285,9 @@ impl Scan<'_> {
                         if own(&target.ret) || target.params.iter().any(|(_, ty)| own(ty)) {
                             return Err("owned helper arguments or result lack a checked temporary cleanup edge".into());
                         }
-                        self.todo.push(key);
+                        if !nested {
+                            self.todo.push(key);
+                        }
                     }
                     CallTarget::Simd(op) if self.resume_sites.is_empty() && !op.ordinary_value_only() => {}
                     CallTarget::Simd(op) if op.ordinary_value_only() => {
@@ -241,6 +298,9 @@ impl Scan<'_> {
                         if !self.resume_sites.is_empty() =>
                     {
                         return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
+                    }
+                    CallTarget::Builtin("Task.LaunchResumable") if self.unit.is_some() => {
+                        return Err("a Unit observer cannot start a nested legacy continuation".into());
                     }
                     CallTarget::Builtin("Task.LaunchResumable") => {
                         // The named worker has a separate checked continuation
@@ -268,6 +328,15 @@ impl Scan<'_> {
                     CallTarget::Builtin("Arc.New") if local => {}
                     CallTarget::BuiltinMethod { name, receiver } if match &self.project.types[receiver.id as usize] {
                         Type::Task | Type::Channel(_) if self.resume_sites.is_empty() => true,
+                        // Only this already-proved owner can be joined synchronously:
+                        // it must return false before waiting. Walk the receiver too.
+                        Type::Task if name == "Join" && self.entry => self.unit.is_some_and(|(_, plan)| {
+                            self.project.async_ancestor_site(e.id).is_some_and(|a| {
+                                a.join() == e.id && a.join_receiver() == receiver.id
+                                    && self.resume_sites == [a.await_id()]
+                                    && self.project.continuation(a.child_key()) == Some(plan)
+                            })
+                        }),
                         Type::Task => matches!(name, "IsDone" | "IsCompleted" | "IsCancelled" | "IsFailed"),
                         Type::Channel(_) => name == "TrySend",
                         Type::Arc(_) => matches!(name, "Get" | "StrongCount") || (name == "Clone" && local),
@@ -317,16 +386,45 @@ impl Scan<'_> {
                 }
             }
             ExprKind::Match { subject, arms } => {
+                let projection = self.unit.and_then(|(module, plan)| {
+                    plan.unit_sites().find(|u| e.id == u.match_id).map(|u| (module, u))
+                });
+                let unit_patterns = match projection {
+                    Some((module, unit)) if self.entry => {
+                        if !self.resume_sites.contains(&unit.await_id) || subject.id != unit.subject_id
+                            || UnitAwait::terminal_match(self.project, module, e).is_none()
+                        {
+                            return Err("Unit terminal patterns no longer match the checked await".into());
+                        }
+                        true
+                    }
+                    _ => match self.unit.and_then(|(m, p)| {
+                        p.child_sites().find(|child| e.id == child.match_id()).map(|c| (m, c))
+                    }) {
+                        Some((module, child)) if self.entry => {
+                            if !self.resume_sites.contains(&child.await_id)
+                                || child.subject_id() != subject.id
+                                || !child.matches_projection(self.project, module, e)
+                            {
+                                return Err("child terminal patterns no longer match the checked await".into());
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
+                };
                 self.expr(subject, false)?;
                 for arm in arms {
-                    let mut issue = None;
-                    arm.pattern.visit(&mut |e| {
-                        if issue.is_none() {
-                            issue = self.expr(e, false).err();
+                    if !unit_patterns {
+                        let mut issue = None;
+                        arm.pattern.visit(&mut |e| {
+                            if issue.is_none() {
+                                issue = self.expr(e, false).err();
+                            }
+                        });
+                        if let Some(why) = issue {
+                            return Err(why);
                         }
-                    });
-                    if let Some(why) = issue {
-                        return Err(why);
                     }
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false)?;

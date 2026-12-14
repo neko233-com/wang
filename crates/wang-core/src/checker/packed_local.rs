@@ -102,6 +102,7 @@ impl Checker {
                 ty: Type::Void,
                 mutable,
                 packed: Some(init.id),
+                task_output: None,
             },
         );
         self.packed_declared = true;

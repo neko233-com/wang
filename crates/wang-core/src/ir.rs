@@ -7,6 +7,11 @@ use crate::Span;
 
 mod assertion;
 pub use assertion::{Assertion, AssertionFailure, AssertionInput};
+mod typed_scope;
+pub use typed_scope::{AsyncAncestor, AsyncDrain, AsyncFailure, AsyncLocalDeadline, LocalDeadlineScope, AsyncScheduled, AsyncScope, AsyncSelectScope, AsyncTimerObserver, ScopeLaunch};
+pub(crate) use typed_scope::{check_typed_drain, check_typed_scopes};
+mod typed_child;
+pub use typed_child::{AsyncOutput, AsyncStart, ChildEdge, ChildLive, ChildPolicy, ChildStart, TaskOutcomeCase, UnitAwait, MAX_CHILD_SPILLS, TYPED_ASYNC_ENABLED};
 mod async_call;
 pub(crate) use async_call::AsyncResult;
 mod call;
@@ -31,7 +36,7 @@ pub(crate) mod register;
 mod statement;
 mod store;
 mod resumable;
-pub use resumable::{AlternateTask, ContinuationPlan, DeadlineStart, RESUME_PRODUCED_DEADLINE, ResumeEdge, ResumePc, ResumeRegion, ResumeSite, ResumeSlot, MAX_RESUMABLE_TASKS, MAX_RESUME_SITES, RESUME_SLOTS, RESUME_SPILLS};
+pub use resumable::{AlternateTask, ContinuationPlan, DeadlineStart, RESUME_PRODUCED_DEADLINE, RESUME_PRODUCED_I32, ResumeEdge, ResumePc, ResumeRegion, ResumeSite, ResumeSlot, MAX_RESUMABLE_TASKS, MAX_RESUME_SITES, RESUME_SLOTS, RESUME_SPILLS};
 mod channel_select;
 pub use channel_select::ChannelSelectPair;
 mod task_deadline;
@@ -382,6 +387,8 @@ pub enum Code {
     BooleanToInteger,
     ToFloat32(Float32Cast),
     AwaitSync,
+    AwaitChildI32,
+    AwaitUnit,
     AwaitTaskJoin(TaskJoinForm),
 }
 
@@ -397,6 +404,8 @@ pub enum Inputs<'a> {
     BooleanToInteger(&'a Expr),
     ToFloat32(Float32Cast, &'a Expr),
     AwaitSync(&'a Expr),
+    AwaitChildI32(&'a Expr),
+    AwaitUnit(&'a Expr),
     AwaitTaskJoin(TaskJoinOperand<'a>),
 }
 
@@ -426,6 +435,16 @@ impl Compute {
                 Code::Constant(*bits as i64)
             }
             ExprKind::Unary { op, .. } => Code::Unary(*op),
+            ExprKind::Await(_) if TYPED_ASYNC_ENABLED
+                && matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::KEY) =>
+            {
+                Code::AwaitChildI32
+            }
+            ExprKind::Await(_) if TYPED_ASYNC_ENABLED
+                && matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY) =>
+            {
+                Code::AwaitUnit
+            }
             ExprKind::Await(inner) => TaskJoinForm::classify(inner, types, resolutions)
                 .map_or(Code::AwaitSync, Code::AwaitTaskJoin),
             ExprKind::Cast { expr, .. } if integer.is_some()
@@ -479,6 +498,8 @@ impl Compute {
                 Inputs::ToFloat32(cast, expr)
             }
             (Code::AwaitSync, ExprKind::Await(inner)) => Inputs::AwaitSync(inner),
+            (Code::AwaitChildI32, ExprKind::Await(inner)) => Inputs::AwaitChildI32(inner),
+            (Code::AwaitUnit, ExprKind::Await(inner)) => Inputs::AwaitUnit(inner),
             (Code::AwaitTaskJoin(form), ExprKind::Await(inner)) => {
                 Inputs::AwaitTaskJoin(form.bind(inner).ok_or("invalid checked Task join operand")?)
             }
@@ -496,6 +517,8 @@ impl Compute {
             Code::StopOn(true) => "or.short",
             Code::Cast | Code::BooleanToInteger | Code::ToFloat32(_) => "cast",
             Code::AwaitSync => "await.sync",
+            Code::AwaitChildI32 => "await.child.int32",
+            Code::AwaitUnit => "await.unit",
             Code::AwaitTaskJoin(_) => "await.task.join.sync",
             Code::Float32Arithmetic(op) => op.opcode(),
             Code::Binary(op) => match op {
