@@ -47,3 +47,97 @@ fn nested_sequences_and_literal_keys() {
     AssertEq(Json.AsString(Json.Get(data, "key: name")), "x # y");
     Assert(Json.Keys(data).Contains("x.y"));
 }
+
+fn exact_text(value: json, expected: string) {
+    AssertEq(Json.Type(value), "string");
+    AssertEq(Json.AsString(value), expected);
+}
+
+fn refused(result: yamlconfig.NumberTextResult, code: string, line: int32) {
+    Assert(!result.ok);
+    AssertEq(result.code, code);
+    AssertEq(result.line, line);
+    AssertEq(Json.Type(result.value), "null");
+}
+
+@test
+fn number_text_preserves_root_spelling_without_changing_parse() {
+    AssertEq(Json.Type(yamlconfig.parse("+42")), "int");
+    AssertEq(Json.AsI64(yamlconfig.parse("+42")), 42);
+    AssertEq(Json.Type(yamlconfig.parse("4.20")), "float");
+    let root = yamlconfig.parse_number_text("+42", 3, 3);
+    Assert(root.ok);
+    AssertEq(root.code, "");
+    AssertEq(root.line, 0);
+    exact_text(root.value, "+42");
+    exact_text(yamlconfig.parse_number_text("4.20", 4, 4).value, "4.20");
+    exact_text(yamlconfig.parse_number_text("-0", 2, 2).value, "-0");
+    AssertEq(Json.Type(yamlconfig.parse("+42")), "int");
+}
+
+@test
+fn number_text_survives_a_json_roundtrip_without_numeric_conversion() {
+    let source = "orders:\n  - price: 4.20 # keep cents\n    quantity: 18446744073709551616\n    factors:\n      - -2.50E+03\n      - +7.00e-02";
+    let parsed = yamlconfig.parse_number_text(source, source.Len(), 40);
+    Assert(parsed.ok);
+    let doc = Json.Parse(Json.Stringify(parsed.value));
+    exact_text(Json.Get(doc, "orders[0].price"), "4.20");
+    exact_text(Json.Get(doc, "orders[0].quantity"), "18446744073709551616");
+    exact_text(Json.Get(doc, "orders[0].factors[0]"), "-2.50E+03");
+    exact_text(Json.Get(doc, "orders[0].factors[1]"), "+7.00e-02");
+}
+
+@test
+fn number_text_keeps_non_numeric_values_and_literal_keys() {
+    let source = "a.b: false\nflags:\n  - true\n  - ~\n  - '03'\n  - \"4.20\"\n  - v1.2\n  - []\n  - \{\}\nempty:";
+    let parsed = yamlconfig.parse_number_text(source, source.Len(), 16);
+    Assert(parsed.ok);
+    Assert(Json.Keys(parsed.value).Contains("a.b"));
+    Assert(Json.AsBool(Json.Get(parsed.value, "flags[0]")));
+    AssertEq(Json.Type(Json.Get(parsed.value, "flags[1]")), "null");
+    exact_text(Json.Get(parsed.value, "flags[2]"), "03");
+    exact_text(Json.Get(parsed.value, "flags[3]"), "4.20");
+    exact_text(Json.Get(parsed.value, "flags[4]"), "v1.2");
+    AssertEq(Json.Type(Json.Get(parsed.value, "flags[5]")), "array");
+    AssertEq(Json.Type(Json.Get(parsed.value, "flags[6]")), "object");
+    Assert(Json.Has(parsed.value, "empty"));
+    AssertEq(Json.Type(Json.Get(parsed.value, "empty")), "null");
+}
+
+@test
+fn number_text_checks_the_raw_document_before_lines() {
+    let source = "茶: 🍵\r\nx: 1";
+    refused(yamlconfig.parse_number_text(source, -1, 0), "invalid_limit", 0);
+    refused(yamlconfig.parse_number_text(source, 0, -1), "invalid_limit", 0);
+    refused(yamlconfig.parse_number_text(source, 9, 3), "document_too_long", 0);
+    refused(yamlconfig.parse_number_text(source, 10, 3), "line_too_long", 1);
+    let retry = yamlconfig.parse_number_text(source, 10, 4);
+    Assert(retry.ok);
+    exact_text(Json.Get(retry.value, "茶"), "🍵");
+    exact_text(Json.Get(retry.value, "x"), "1");
+}
+
+@test
+fn number_text_reports_first_raw_line_including_indent_and_comments() {
+    let source = "a:\r\n  x: 1\r# 🧾\n  y: 20\n  z: 300";
+    refused(yamlconfig.parse_number_text(source, source.Len(), 5), "line_too_long", 2);
+    refused(yamlconfig.parse_number_text(source, source.Len(), 6), "line_too_long", 4);
+    refused(yamlconfig.parse_number_text(source, source.Len(), 7), "line_too_long", 5);
+    let retry = yamlconfig.parse_number_text(source, source.Len(), 8);
+    Assert(retry.ok);
+    exact_text(Json.Get(retry.value, "a.z"), "300");
+    refused(yamlconfig.parse_number_text("1 # 🍵", 5, 4), "line_too_long", 1);
+    exact_text(yamlconfig.parse_number_text("1 # 🍵", 5, 5).value, "1");
+}
+
+@test
+fn number_text_distinguishes_empty_success_from_refusal() {
+    let empty = yamlconfig.parse_number_text("", 0, 0);
+    Assert(empty.ok);
+    AssertEq(Json.Type(empty.value), "null");
+    let lines = yamlconfig.parse_number_text("\r\n\n\r", 4, 0);
+    Assert(lines.ok);
+    AssertEq(Json.Type(lines.value), "null");
+    refused(yamlconfig.parse_number_text("0", 1, 0), "line_too_long", 1);
+    refused(yamlconfig.parse_number_text("\r\n", 1, 0), "document_too_long", 0);
+}
