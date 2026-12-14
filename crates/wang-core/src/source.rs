@@ -48,14 +48,23 @@ impl SourceFile {
         })
     }
 
-    /// 1-based line and column (in characters).
+    /// Byte offset of the first source character, after an optional UTF-8 BOM.
+    pub(crate) fn code_start(&self) -> usize {
+        if self.text.starts_with('\u{feff}') { 3 } else { 0 }
+    }
+
+    /// 1-based line and scalar column. Encoding BOM is not a column.
     pub fn line_col(&self, offset: u32) -> (usize, usize) {
         let offset = (offset as usize).min(self.text.len());
         let line_idx = match self.line_starts.binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
         };
-        let line_start = self.line_starts[line_idx];
+        let line_start = if line_idx == 0 {
+            self.code_start().min(offset)
+        } else {
+            self.line_starts[line_idx]
+        };
         let col = self.text[line_start..offset].chars().count() + 1;
         (line_idx + 1, col)
     }
@@ -64,7 +73,7 @@ impl SourceFile {
         if line == 0 || line > self.line_starts.len() {
             return "";
         }
-        let start = self.line_starts[line - 1];
+        let start = if line == 1 { self.code_start() } else { self.line_starts[line - 1] };
         let end = self
             .line_starts
             .get(line)

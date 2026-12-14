@@ -40,6 +40,17 @@ pub fn validate_syntax(path: &Path, source: &str) -> Result<(), String> {
 }
 
 pub fn format_source(source: &str) -> FormatResult {
+    if let Some(rest) = source.strip_prefix('\u{feff}') {
+        let formatted = format_body(rest);
+        return FormatResult {
+            text: format!("\u{feff}{}", formatted.text),
+            changed: formatted.changed,
+        };
+    }
+    format_body(source)
+}
+
+fn format_body(source: &str) -> FormatResult {
     let mut out = String::with_capacity(source.len());
     let mut indent: usize = 0;
     let mut state = ScanState::default();
@@ -48,7 +59,7 @@ pub fn format_source(source: &str) -> FormatResult {
     for piece in source.split_inclusive('\n') {
         let (body, eol) = split_eol(piece);
 
-        if out.is_empty() && body.trim_start_matches('\u{feff}').starts_with("#!") {
+        if out.is_empty() && body.starts_with("#!") {
             out.push_str(piece);
             continue;
         }

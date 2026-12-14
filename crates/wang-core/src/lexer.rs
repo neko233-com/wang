@@ -173,7 +173,8 @@ pub struct Token {
 
 pub fn lex(file: Arc<SourceFile>) -> (Vec<Token>, Vec<Diagnostic>) {
     let len = file.text.len();
-    let mut lexer = Lexer::new(file, 0, len);
+    let start = file.code_start();
+    let mut lexer = Lexer::new(file, start, len);
     lexer.run();
     (lexer.tokens, lexer.diagnostics)
 }

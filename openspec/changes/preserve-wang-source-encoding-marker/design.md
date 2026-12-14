@@ -1,0 +1,1 @@
+Use the source file encoding offset as the lexer start without slicing the source handed to tools. A first-line diagnostic displays the code, not invisible BOM. Formatting treats the BOM as a preserved prefix, and all other scalars and encodings keep the ordinary parsing contract.

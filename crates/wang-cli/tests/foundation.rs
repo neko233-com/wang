@@ -302,3 +302,49 @@ fn ir_projects_only_nominal_task_join_awaits() {
     assert_eq!(other.len(), 2);
     assert!(other.iter().all(|(op, _)| *op == "await.sync"), "{other:?}");
 }
+
+#[test]
+fn ordinary_source_bom_keeps_original_spans_and_does_not_leak_into_program_text() {
+    let case = Case::new("\u{feff}  fn main() { Io.Println(\"x\u{feff}y\".Len()); }\r\n");
+    assert_eq!(case.query(&["check", "main.wang"], true)["ok"], true);
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_wang"))
+            .current_dir(&case.0)
+            .env_remove("WANG_AOT_CC")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        result.stdout
+    };
+    assert_eq!(run(&["run", "main.wang"]), b"3\n");
+    run(&["format", "main.wang"]);
+    assert_eq!(
+        fs::read_to_string(case.0.join("main.wang")).unwrap(),
+        "\u{feff}fn main() { Io.Println(\"x\u{feff}y\".Len()); }\r\n"
+    );
+    run(&["build-lib", "main.wang", "-o", "main.wanglib"]);
+    assert_eq!(run(&["run", "main.wanglib"]), b"3\n");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        run(&["build-bin", "main.wang", "--no-plugins", "-o", "native"]);
+        let native = Command::new(case.0.join("native/main.exe"))
+            .current_dir(&case.0)
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, b"3\n");
+    }
+
+    let invalid = Case::new("\u{feff}fn main() { missing(); }\r\n");
+    let document = invalid.query(&["check", "main.wang"], false);
+    let d = &document["diagnostics"][0];
+    assert_eq!(d["span"], serde_json::json!({"start":15,"end":22}));
+    assert_eq!(d["line"], 1);
+    assert_eq!(d["column"], 13);
+
+    for text in [" \u{feff}fn main() {}", "\u{feff}\u{feff}fn main() {}"] {
+        let misplaced = Case::new(text);
+        assert_eq!(misplaced.query(&["check", "main.wang"], false)["ok"], false);
+    }
+}

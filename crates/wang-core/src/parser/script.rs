@@ -20,11 +20,7 @@ pub(crate) fn parse_script(
     file: Arc<SourceFile>,
     input: ScriptInput,
 ) -> (ModuleAst, ScriptEntry, Vec<Diagnostic>) {
-    let mut start = if file.text.starts_with('\u{feff}') {
-        3
-    } else {
-        0
-    };
+    let mut start = file.code_start();
     if file.text[start..].starts_with("#!") {
         start = file.text.find('\n').unwrap_or(file.text.len());
     }
