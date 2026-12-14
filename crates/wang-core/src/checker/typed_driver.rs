@@ -113,6 +113,13 @@ fn select_owner<'a>(
     {
         return None;
     }
+    if plan.sites.iter().any(|s| s.alternate_task.is_some())
+        && matches!(args.as_slice(), [_, left, right, _]
+            if matches!((&left.kind, &right.kind), (ExprKind::Ident(a), ExprKind::Ident(b)) if a == b))
+    {
+        // Distinct identifiers still need the backend's handle identity check.
+        return None;
+    }
     if !owned {
         return (root.key == main && root.params.is_empty()).then_some((id, None));
     }

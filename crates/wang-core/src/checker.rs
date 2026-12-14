@@ -645,6 +645,7 @@ pub(crate) fn check_with_watch_bodies(
         checked_task_leaf_candidates: Vec::new(),
         async_depth: 0,
         async_entry: false,
+        unit_selector_operand: None,
         driver_obligations: Default::default(),
         scope_starts: Default::default(),
         drain_starts: Default::default(),
@@ -806,6 +807,8 @@ struct Checker {
     checked_task_leaf_candidates: Vec<(ExprId, String, CheckedTaskLeafLink)>,
     async_depth: usize,
     async_entry: bool,
+    // Only the exact lexical range selector may be typed before its full IR proof.
+    unit_selector_operand: Option<ExprId>,
     driver_obligations: typed_driver::Obligations,
     scope_starts: std::collections::BTreeMap<ExprId, Span>,
     drain_starts: std::collections::BTreeMap<ExprId, Span>,
@@ -1682,6 +1685,11 @@ impl Checker {
             && f.generic_instance.is_none() && f.annotations.is_empty()
             && f.key == format!("m{}::{}", f.module, f.name);
         self.async_entry = plain_free && f.module == self.entry && f.name == "main";
+        self.unit_selector_operand = if crate::ir::TYPED_ASYNC_ENABLED && f.is_async && f.module == self.entry {
+            crate::ir::ContinuationPlan::unit_selector_candidate(f)
+        } else {
+            None
+        };
         self.packed_function = plain_free.then(|| f.key.clone());
         self.payload_function = plain_free;
         self.packed_declared = false;

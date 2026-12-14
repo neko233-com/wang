@@ -2,6 +2,7 @@
 //! executes after PC1's statements but before any spill is committed.
 mod accumulator;
 mod nested;
+mod parity;
 mod range;
 mod serial;
 use super::*;

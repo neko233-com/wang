@@ -57,8 +57,8 @@ impl ChildStart {
     }
 }
 
-/// Each captured Unit observation binds one PC to one checked local. The
-/// same Task may recur, but no expression identity or ticket may recur.
+/// Each captured Unit observation binds one PC to one checked operand.
+/// A repeat reuses expression IDs, never its previous delivery ticket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitAwait {
     pub binding: String,
@@ -347,7 +347,10 @@ impl UnitAwait {
         init.id == self.await_id
             && matches!(project.types.get(init.id as usize), Some(Type::PayloadEnum(key)) if key == TaskOutcomeCase::UNIT_KEY)
             && matches!(op.bind(init), Ok(Inputs::AwaitUnit(task)) if task.id == self.operand
-                && matches!(&task.kind, ExprKind::Ident(name) if *name == self.binding)
+                && (matches!(&task.kind, ExprKind::Ident(name) if *name == self.binding)
+                    || (matches!(&task.kind, ExprKind::Match { .. })
+                        && ContinuationPlan::unit_selector_candidate(worker) == Some(task.id)
+                        && worker.params[1].0 == self.binding))
                 && matches!(project.resolutions.get(task.id as usize), Some(Res::None))
                 && project.types.get(task.id as usize) == Some(&Type::Task))
     }

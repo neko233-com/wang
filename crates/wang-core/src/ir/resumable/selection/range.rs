@@ -1,10 +1,12 @@
 //! A bounded direct Unit range. There is one PC for the entire iteration;
 //! the counter is a lexical binding, not a fourth await or a mutable var.
 mod accumulator;
+mod parity;
 #[cfg(test)]
 mod tests;
 use super::*;
 use accumulator::{Accumulator, Writeback};
+use parity::{Parity, SelectorProof};
 
 const DENIED: &str =
     "expected one 0..N Unit range (1..8), one fixed target, and a checked convergence";
@@ -26,6 +28,7 @@ enum Exit {
 enum Effects {
     Observed { fault: (i64, i64), exit: Exit },
     Accumulated(Writeback),
+    Parity(Parity),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,12 +50,12 @@ impl ContinuationPlan {
 
     pub(crate) fn is_guarded_unit_range(&self) -> bool {
         self.unit_range.as_deref().is_some_and(|r| {
-            !matches!(
+            matches!(
                 &r.effects,
                 Effects::Observed {
-                    exit: Exit::Exhaust,
+                    exit: Exit::Guarded { .. },
                     ..
-                }
+                } | Effects::Accumulated(_)
             )
         })
     }
@@ -60,7 +63,7 @@ impl ContinuationPlan {
     pub(crate) fn is_unit_accumulator(&self) -> bool {
         self.unit_range
             .as_deref()
-            .is_some_and(|r| matches!(&r.effects, Effects::Accumulated(_)))
+            .is_some_and(|r| matches!(&r.effects, Effects::Accumulated(_) | Effects::Parity(_)))
     }
 
     pub(in crate::ir) fn matches_unit_range(&self, p: &CheckedProject, worker: &FnDef) -> bool {
@@ -79,15 +82,20 @@ impl ContinuationPlan {
         mut pair: impl FnMut(&[Stmt]) -> Result<UnitAwait, String>,
     ) -> Result<Self, String> {
         let mut slots = vec![ResumeSlot::Task; 3];
-        match worker.params.as_slice() {
+        let selector = match worker.params.as_slice() {
             [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Arc(value))]
                 if **value == INT =>
             {
-                slots.push(ResumeSlot::RetainedArc)
+                slots.push(ResumeSlot::RetainedArc);
+                None
             }
-            [(_, Type::Task), (_, Type::Task), (_, Type::Task)] => (),
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task)] => None,
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Task)] => {
+                slots.push(ResumeSlot::Task);
+                Some(SelectorProof::source(worker).ok_or(DENIED)?)
+            }
             _ => return Err(DENIED.into()),
-        }
+        };
         let src = &worker.body.as_ref().ok_or(DENIED)?.stmts;
         let ordinal = src
             .iter()
@@ -115,44 +123,45 @@ impl ContinuationPlan {
             return Err(DENIED.into());
         }
         let repeat = &body.stmts;
-        let (guard, accumulator) =
-            if matches!(src[..ordinal].last(), Some(Stmt::Let { mutable: true, .. })) {
-                let mode = Accumulator::source(worker, src, ordinal, var, repeat).ok_or(DENIED)?;
-                (Some(mode.guard()), Some(mode))
-            } else {
-                if slots.len() != 4 {
-                    return Err(DENIED.into());
-                }
-                let guard = match (ordinal, repeat.as_slice()) {
-                    (5, [_, _, _, Stmt::Expr(_)]) => None,
-                    (
-                        4,
-                        [_, _, _, Stmt::If {
-                            then_block,
-                            else_block: None,
-                            ..
-                        }, Stmt::Expr(_)],
-                    ) if matches!(then_block.stmts.as_slice(), [Stmt::Break(_)]) => Some(3),
-                    _ => return Err(DENIED.into()),
-                };
-                // Preserve exactly one intentional shadow: the signed counter
-                // hides the saved root payload during the iteration, never a Task.
-                let mut names = worker
-                    .params
-                    .iter()
-                    .map(|(n, _)| n.as_str())
-                    .collect::<BTreeSet<_>>();
-                if names.len() != worker.params.len()
-                    || !straight(&mut names, &src[..ordinal])
-                    || !matches!(&src[3], Stmt::Let { name, .. } if name == var)
-                    || !straight(&mut names.clone(), &repeat[..3])
-                    || !straight(&mut names, &src[ordinal + 1..])
-                {
-                    return Err(DENIED.into());
-                }
-
-                (guard, None)
+        let (guard, accumulator) = if selector.is_some() {
+            (None, None)
+        } else if matches!(src[..ordinal].last(), Some(Stmt::Let { mutable: true, .. })) {
+            let mode = Accumulator::source(worker, src, ordinal, var, repeat).ok_or(DENIED)?;
+            (Some(mode.guard()), Some(mode))
+        } else {
+            if slots.len() != 4 {
+                return Err(DENIED.into());
+            }
+            let guard = match (ordinal, repeat.as_slice()) {
+                (5, [_, _, _, Stmt::Expr(_)]) => None,
+                (
+                    4,
+                    [_, _, _, Stmt::If {
+                        then_block,
+                        else_block: None,
+                        ..
+                    }, Stmt::Expr(_)],
+                ) if matches!(then_block.stmts.as_slice(), [Stmt::Break(_)]) => Some(3),
+                _ => return Err(DENIED.into()),
             };
+            // Preserve exactly one intentional shadow: the signed counter
+            // hides the saved root payload during the iteration, never a Task.
+            let mut names = worker
+                .params
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<BTreeSet<_>>();
+            if names.len() != worker.params.len()
+                || !straight(&mut names, &src[..ordinal])
+                || !matches!(&src[3], Stmt::Let { name, .. } if name == var)
+                || !straight(&mut names.clone(), &repeat[..3])
+                || !straight(&mut names, &src[ordinal + 1..])
+            {
+                return Err(DENIED.into());
+            }
+
+            (guard, None)
+        };
 
         let root = ResumeRegion::ROOT;
         let lexical = ResumeRegion::range(ordinal);
@@ -171,10 +180,16 @@ impl ContinuationPlan {
                 .and_then(Self::await_binding)
                 .ok_or(DENIED)?;
             let unit = pair(statements)?;
+            let (slot, alternate) = match (selector, slot) {
+                (Some(proof), 1) if proof.operand == unit.operand => (1, Some(parity::ALTERNATE)),
+                (Some(_), 1) => return Err(DENIED.into()),
+                (Some(_), 2) => (3, None),
+                _ => (slot, None),
+            };
             if unit.await_id != wait.id || worker.params[slot].0 != unit.binding {
                 return Err(DENIED.into());
             }
-            Self::push_captured_site(&mut sites, wait, region, range, slot, None)?;
+            Self::push_captured_site(&mut sites, wait, region, range, slot, alternate)?;
             units.push(unit);
         }
         let [entry, iteration, last] = &mut sites[..] else {
@@ -203,8 +218,10 @@ impl ContinuationPlan {
             return Err(DENIED.into());
         };
         let (live, writable): (i64, i64) = match (accumulator, tail) {
+            (None, [sum]) if selector.is_some() && sum.ty == INDEX => (7, 4),
             (None, [held, saved])
-                if held.ty == worker.params[3].1
+                if selector.is_none()
+                    && held.ty == worker.params[3].1
                     && index.binding == saved.binding
                     && saved.ty == INT =>
             {
@@ -239,7 +256,10 @@ impl ContinuationPlan {
                     (exit, 0, 0, exit),
                 ])
                 .any(|(s, m)| {
-                    s.alternate_task.is_some()
+                    let expected = selector
+                        .filter(|_| s.pc.number() == 2)
+                        .map(|_| parity::ALTERNATE);
+                    s.alternate_task != expected
                         || (
                             s.incoming_mask,
                             s.new_spill_mask,
@@ -253,11 +273,11 @@ impl ContinuationPlan {
         let cache = executable_body(p, worker)
             .map_err(|e| e.to_string())?
             .ok_or(DENIED)?;
-        let proof =
-            UnitRange::inspect(p, worker, &plan, cache, ordinal, accumulator).ok_or(DENIED)?;
+        let proof = UnitRange::inspect(p, worker, &plan, cache, ordinal, accumulator, selector)
+            .ok_or(DENIED)?;
         let fresh =
             Body::lower(p, worker.body.as_ref().ok_or(DENIED)?).map_err(|e| e.to_string())?;
-        if UnitRange::inspect(p, worker, &plan, &fresh, ordinal, accumulator).as_ref()
+        if UnitRange::inspect(p, worker, &plan, &fresh, ordinal, accumulator, selector).as_ref()
             != Some(&proof)
         {
             return Err("stale checked Unit range".into());
@@ -275,6 +295,7 @@ impl UnitRange {
         body: &Body,
         ordinal: usize,
         accumulator: Option<Accumulator>,
+        selector: Option<SelectorProof>,
     ) -> Option<Self> {
         let [first, step, last] = plan.sites.as_slice() else {
             return None;
@@ -300,7 +321,9 @@ impl UnitRange {
         }
 
         let mut stages: [Trace; 3] = std::array::from_fn(|_| Trace::default());
-        let (root_value, index_use, effects) = if let Some(mode) = accumulator {
+        let (root_value, index_use, effects) = if let Some(proof) = selector {
+            proof.inspect(p, worker, plan, body, &mut stages)?
+        } else if let Some(mode) = accumulator {
             mode.inspect(p, worker, plan, body, &mut stages)?
         } else {
             let [enter, each, finish] = &mut stages;
