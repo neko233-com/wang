@@ -1,0 +1,59 @@
+import soa;
+
+@test
+fn checked_column_window_exposes_contiguous_little_endian_bytes() {
+    let table = soa.int32_table(7, 3);
+    Assert(table.try_fill(0, 0, 7, 11));
+    Assert(table.try_fill(1, 0, 7, 17));
+    Assert(table.try_fill(2, 0, 7, 23));
+    let window = table.column_window(1, 2, 3);
+    AssertEq(window.start_byte, 36);
+    AssertEq(window.end_byte, 48);
+    let view = table.data.View().Sub(window.start_byte, window.end_byte);
+    AssertEq(view.Len(), 12);
+    AssertEq(view.Get(0), 17);
+    AssertEq(view.Get(11), 0);
+
+    let overlap = table.column_window(1, 3, 1);
+    let second = table.data.View().Sub(overlap.start_byte, overlap.end_byte);
+    view.Set(4, 51);
+    AssertEq(second.Get(0), 51);
+    AssertEq(table.get(1, 3), 51);
+    table.set(1, 2, -256);
+    AssertEq(view.Get(0), 0);
+    AssertEq(view.Get(1), 255);
+    AssertEq(table.get(1, 1), 17);
+    AssertEq(table.get(1, 5), 17);
+    AssertEq(table.get(0, 6), 11);
+    AssertEq(table.get(2, 0), 23);
+}
+
+@test
+fn an_empty_window_at_the_end_is_valid() {
+    let table = soa.int32_table(7, 3);
+    let end = table.column_window(2, 7, 0);
+    AssertEq(end.start_byte, 84);
+    AssertEq(end.end_byte, 84);
+    AssertEq(table.data.View().Sub(end.start_byte, end.end_byte).Len(), 0);
+    let none = soa.int32_table(0, 4);
+    let zero = none.column_window(3, 0, 0);
+    AssertEq(zero.start_byte, 0);
+    AssertEq(zero.end_byte, 0);
+    AssertEq(none.data.View().Sub(zero.start_byte, zero.end_byte).Len(), 0);
+}
+
+fn local_table_window() -> memview {
+    let table = soa.int32_table(4, 2);
+    table.set(1, 3, 119);
+    let window = table.column_window(1, 3, 1);
+    return table.data.View().Sub(window.start_byte, window.end_byte);
+}
+
+@test
+fn an_existing_memview_keeps_access_to_its_fixed_backing_after_local_return() {
+    let view = local_table_window();
+    AssertEq(view.Len(), 4);
+    AssertEq(view.Get(0), 119);
+    view.Set(0, 88);
+    AssertEq(view.Get(0), 88);
+}

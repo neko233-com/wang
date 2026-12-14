@@ -43,6 +43,20 @@ fn main() {
 }
 ```
 
+## 一列中的字节窗口
+
+`table.column_window(column, start, count)` 校验整表形状与缓冲区长度，再给出同一列 `[start, start + count)` 的 `start_byte`／`end_byte`。`Int32ColumnWindow` 为两个 int32 的值描述，大小 8 字节、对齐 4、偏移 0 和 4；不分配数据区。列号须合法，列末允许空窗口。跨列、负参数和不匹配的缓冲区报 `soa: invalid column window`，不会当成合法空窗口。
+
+```wang
+let table = soa.int32_table(5, 2);
+let window = table.column_window(1, 2, 3);
+let view = table.data.View().Sub(window.start_byte, window.end_byte);
+view.Set(0, 41);
+AssertEq(table.get(1, 2), 41);
+```
+
+在 **同一张表** 上建立的 memview 共享原缓冲区，视图长度为 `4 * count`，读写不复制负载。描述值自身不绑定所有者；不能把它当成类型级 Span、独占借用或传给不同布局的表。裸 `data.View().Sub` 仍是整块缓冲区的字节 API，不检查列边界。
+
 ## 批量更新
 
 | 调用 | 对每行 i 的操作 |

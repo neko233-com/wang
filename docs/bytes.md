@@ -85,7 +85,7 @@ w.set(0, 120);   // 'x'
 memview index 3 out of bounds (view length 3)
 ```
 
-视图持有底层 buffer 的强引用，视图存活期间 buffer 不会被回收；视图不能扩容，扩容只在原 `byte[]` 上做。
+解释器视图持有底层 buffer 的强引用。Wang 目前暴露的 `byte[]` 与 `memview` 是定长的，允许就地写，不提供扩容或缩容方法。
 
 ## 6. 转换与互通
 
@@ -123,4 +123,4 @@ memview index 3 out of bounds (view length 3)
 - 无指针 / 借用模型；`memview` 是 GC 托管窗口，不是裸指针。
 - 无 for-each 迭代协议；遍历按下标区间。
 - `b[2..5]` 中缀切片语法为 [planned]；当前用 `b.slice(2, 5)`。
-- 视图不随 buffer 扩容自动收缩；越界即报错。
+- 视图越界即报错。当前没有可触发重分配的公开字节缓冲 API；不从该行为推断裸指针或未来可扩容容器的生命周期保证。

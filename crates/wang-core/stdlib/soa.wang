@@ -7,6 +7,13 @@ pub struct Int32Layout {
     size: int32;
 }
 
+// A checked, half-open byte window within one column of a particular table
+// layout. This value describes offsets; it does not carry the backing buffer.
+pub struct Int32ColumnWindow {
+    start_byte: int32;
+    end_byte: int32;
+}
+
 fn byte_count(rows: int32, columns: int32) -> int32 {
     if (rows < 0 || columns < 1) {
         Panic("soa: invalid shape");
@@ -63,6 +70,19 @@ pub class Int32Table {
             return false;
         }
         return self.data.Len() == self.rows * self.columns * 4;
+    }
+
+    pub fn column_window(column: int32, start: int32, count: int32) -> Int32ColumnWindow {
+        if (column < 0 || column >= self.columns || !self.contains_rows(start, count)) {
+            Panic("soa: invalid column window");
+            // Native test-mode failure callbacks can return. Never hand out
+            // a valid empty window to a caller after reporting failure.
+            return new Int32ColumnWindow { start_byte: -1, end_byte: -1 };
+        }
+        // contains_rows bounds both the complete shape and start+count. No
+        // int32 intermediate exceeds the checked total size of the table.
+        let start_byte = (column * self.rows + start) * 4;
+        return new Int32ColumnWindow { start_byte: start_byte, end_byte: start_byte + count * 4 };
     }
 
     pub fn try_fill(column: int32, start: int32, count: int32, value: int32) -> bool {
