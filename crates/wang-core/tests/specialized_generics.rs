@@ -92,7 +92,7 @@ fn unsupported_types_forms_and_indirect_escapes_fail_closed() {
         ("var init = pass(1);", "E_GENERIC_TARGET"),
         ("@Specialize fn wrong<T>(a:T,b:T)->T { return a; } fn main() { wrong(true,1); }", "E_GENERIC_INFERENCE"),
         ("@Specialize fn again<T>(x:T)->T { return again(x); }", "E_GENERIC_DECL"),
-        ("@Specialize fn forwards<T>(x:T)->T { return pass(x); }", "E_GENERIC_DECL"),
+        ("fn erased<T>(x:T)->T { return x; } @Specialize fn forwards<T>(x:T)->T { return erased(x); }", "E_GENERIC_DECL"),
         ("@Specialize fn two<T,U>(x:T,y:U)->T { return x; }", "E_GENERIC_DECL"),
         ("class C<S> { @Specialize fn wrong<T>(x:T)->T { return x; } }", "E_GENERIC_DECL"),
         ("@Specialize async fn later<T>(x:T)->T { return x; }", "E_GENERIC_DECL"),
@@ -172,4 +172,86 @@ fn specialized_method_refuses_interface_non_bool_receiver_and_task_entry() {
     ] {
         rejects(source, code);
     }
+}
+
+
+#[test]
+fn forwarding_uses_the_same_concrete_key_in_a_real_helper_body() {
+    let project = check(r#"
+        @Specialize fn leaf<T>(x:T)->T { return x; }
+        @Specialize fn mid<T>(x:T)->T { return leaf(x); }
+        @Specialize fn outer<T>(x:T)->T { return mid(x); }
+        fn main() {
+            Io.Println(outer(1.25));
+            Io.Println(outer(true));
+            Io.Println(leaf(2.5));
+        }
+    "#).unwrap();
+    let mut concrete_instances = 0;
+    for f in project.functions.values().filter(|f| f.generic_instance.is_some()) {
+        concrete_instances += 1;
+        let [Stmt::Return { value: Some(value), .. }] = f.body.as_ref().unwrap().stmts.as_slice() else {
+            panic!("expected checked return");
+        };
+        let identity = f.generic_instance.as_ref().unwrap();
+        assert_eq!(project.types[value.id as usize], f.ret);
+        if !identity.template.ends_with("::leaf") {
+            let Res::Fn { module, name, .. } = &project.resolutions[value.id as usize] else {
+                panic!("forwarded checked call must have a real direct resolution");
+            };
+            let callee = &project.functions[&format!("m{module}::{name}")];
+            let callee_identity = callee.generic_instance.as_ref().expect("no erased body in composition");
+            assert_eq!(callee_identity.concrete_types, identity.concrete_types);
+            assert_eq!(callee.ret, f.ret);
+        }
+    }
+    assert_eq!(concrete_instances, 6, "leaf(2.5) reuses the downstream key");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "1.25\ntrue\n2.5\n");
+}
+
+
+#[test]
+fn forwarding_rejects_cycles_multiple_calls_methods_and_changed_payloads() {
+    let ds = check(r#"
+        @Specialize fn a<T>(x:T)->T { return b(x); }
+        @Specialize fn b<T>(x:T)->T { return a(x); }
+        fn main() {}
+    "#).unwrap_err();
+    assert!(ds.iter().any(|d| d.code.as_deref() == Some("E_GENERIC_DECL") && d.message.contains("cycle")));
+    for source in [
+        "@Specialize fn twice<T>(b:bool,x:T)->T { if (b) { return pass(x); } return pass(x); }",
+        "@Specialize fn nested<T>(x:T)->T { return pass(pass(x)); }",
+        "class C { @Specialize fn Pick<T>(x:T)->T { return pass(x); } }",
+        "@Specialize fn fixed<T>(n:float64,x:T)->T { return x; } @Specialize fn disagree<T>(n:int32,x:T)->T { return fixed(n,x); }",
+    ] {
+        rejects(&format!("{DECL} {source}"), "E_GENERIC_DECL");
+    }
+}
+
+#[test]
+fn forwarding_has_a_fixed_hop_limit_and_counts_queued_instances() {
+    let chain = |hops| {
+        let mut source = String::new();
+        for n in 0..hops {
+            source.push_str(&format!("@Specialize fn f{n}<T>(x:T)->T {{ return f{}(x); }} ", n + 1));
+        }
+        source.push_str(&format!("@Specialize fn f{hops}<T>(x:T)->T {{ return x; }} fn main() {{ f0(true); }}"));
+        source
+    };
+    assert!(check(&chain(16)).is_ok());
+    rejects(&chain(17), "E_GENERIC_BUDGET");
+
+    let mut declarations = format!("{DECL} @Specialize fn queue<T>(x:T)->T {{ return pass(x); }} ");
+    let mut root_calls = String::new();
+    for i in 0..SCALAR_INSTANCE_LIMIT - 1 {
+        declarations.push_str(&format!("@Specialize fn used{i}<T>(x:T)->T {{ return x; }} "));
+        root_calls.push_str(&format!("used{i}(7); "));
+    }
+    rejects(
+        &format!("{declarations} fn main() {{ {root_calls} queue(7); }}"),
+        "E_GENERIC_BUDGET",
+    );
 }

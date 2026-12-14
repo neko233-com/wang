@@ -1,0 +1,29 @@
+@Specialize
+fn choose<T>(flag: bool, right: T, left: T) -> T {
+    if (flag) {
+        return left;
+    }
+    return right;
+}
+
+@Specialize
+fn forward<T>(flag: bool, a: T, b: T) -> T {
+    return choose(flag, b, a);
+}
+
+@Specialize
+fn outer<T>(flag: bool, a: T, b: T) -> T {
+    if (false) {
+        return b;
+    }
+    return forward(flag, a, b);
+}
+
+@test
+fn forwarding_preserves_concrete_values_in_both_backends() {
+    AssertEq(outer(true, 1.25, 2.5), 1.25);
+    AssertEq(outer(false, false, true), true);
+    AssertEq(outer(false, 7, 41), 41);
+    Io.Println(outer(true, 1.25, 2.5));
+    Io.Println(outer(false, false, true));
+}

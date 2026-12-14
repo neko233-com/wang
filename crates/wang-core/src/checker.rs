@@ -535,7 +535,7 @@ pub fn check(
         resume_roots: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
-        scalar_instance_count: 0,
+        scalar_specialization: Default::default(),
         checking_channel_payload: false,
         allowed: allowed.cloned(),
     };
@@ -603,7 +603,7 @@ struct Checker {
     resume_roots: Vec<crate::scoped_failure::Root>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
-    scalar_instance_count: usize,
+    scalar_specialization: specialization::ScalarSpecialization,
     checking_channel_payload: bool,
 }
 
@@ -1419,20 +1419,20 @@ impl Checker {
         for f in &entries {
             self.check_function_body(f);
         }
-        // The template proof forbids calls inside instances; this second
-        // pass cannot discover more instances or recurse.
-        let mut instances: Vec<_> = self.functions.values()
-            .filter(|f| f.generic_instance.is_some()).cloned().collect();
-        instances.sort_by(|a, b| a.key.cmp(&b.key));
-        for f in &instances {
-            self.check_function_body(f);
+        // Each concrete identity is queued only once. Rechecking may discover
+        // its proven downstream clone, while the shared budget bounds the queue.
+        while let Some(key) = self.scalar_specialization.pending.pop_front() {
+            let instance = self.functions[&key].clone();
+            self.check_function_body(&instance);
         }
     }
 
     fn check_function_body(&mut self, f: &FnDef) {
-        if f.body.is_none() {
+        let is_template = f.is_specialization_template();
+        if f.body.is_none() || (is_template && !self.scalar_specialization.verified.contains(&f.key)) {
             return;
         }
+        self.scalar_specialization.checking_template = is_template;
         self.current_module = f.module;
         self.current_ret = f.ret.clone();
         self.generic_params = f.type_params.iter().cloned().collect();
@@ -1462,6 +1462,7 @@ impl Checker {
             );
         }
         self.scopes.clear();
+        self.scalar_specialization.checking_template = false;
     }
 
     fn finish(&mut self) -> CheckedProject {

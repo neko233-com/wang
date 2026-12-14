@@ -2,12 +2,22 @@
 use super::{settle_literal, Checker, FnDef, Res, StructDef};
 use crate::ast::{Block, Expr, ExprId, ExprKind, Stmt};
 use crate::{Span, Type};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 pub(super) const MARKER: &str = "Specialize";
 const PREFIX: &str = "$wang-specialize$";
 pub const SCALAR_INSTANCE_LIMIT: usize = 64;
 const TEMPLATE_DEPTH: usize = 16;
 const TEMPLATE_STATEMENTS: usize = 128;
+const TEMPLATE_COMPOSITION_HOPS: usize = 16;
+
+#[derive(Default)]
+pub(super) struct ScalarSpecialization {
+    pub(super) verified: HashSet<String>,
+    pub(super) pending: VecDeque<String>,
+    pub(super) checking_template: bool,
+    instances: usize,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenericInstance {
@@ -50,19 +60,39 @@ fn declaration_problem(f: &FnDef, owner: Option<&StructDef>) -> Option<&'static 
     {
         return Some("@Specialize needs a T result, at least one T input and only T or fixed scalar parameters");
     }
-    let mut budget = TEMPLATE_STATEMENTS;
-    if !f.body.as_ref().is_some_and(|body| body_is_closed(f, owner, body, 0, &mut budget)) {
-        return Some("@Specialize only supports T parameter returns and branches on bool literals, parameters or known self fields, without calls or recursion");
-    }
     None
 }
 
+fn forwarding_target(checker: &Checker, caller: &FnDef, callee: &Expr, args: &[Expr]) -> Option<String> {
+    let ExprKind::Ident(name) = &callee.kind else { return None };
+    if method_owner(caller).is_some() || caller.params.iter().any(|(param, _)| param == name) {
+        return None;
+    }
+    let key = format!("m{}::{name}", caller.module);
+    let target = checker.functions.get(&key)?;
+    if !target.is_specialization_template()
+        || method_owner(target).is_some()
+        || args.len() != target.params.len()
+        || !args.iter().zip(&target.params).all(|(actual, (_, expected))| {
+            // T forwards as T and a fixed scalar can only go to the
+            // identical fixed type. No other expression acquires proof.
+            matches!(&actual.kind, ExprKind::Ident(name)
+                if caller.params.iter().any(|(param, ty)| param == name && ty == expected))
+        })
+    {
+        return None;
+    }
+    Some(key)
+}
+
 fn body_is_closed(
+    checker: &Checker,
     f: &FnDef,
     owner: Option<&StructDef>,
     body: &Block,
     depth: usize,
     budget: &mut usize,
+    forwarded: &mut Option<String>,
 ) -> bool {
     if depth >= TEMPLATE_DEPTH {
         return false;
@@ -71,10 +101,15 @@ fn body_is_closed(
         let Some(remaining) = budget.checked_sub(1) else { return false };
         *budget = remaining;
         match stmt {
-            Stmt::Return { value: Some(value), .. } => {
-                matches!(&value.kind, ExprKind::Ident(name)
-                    if f.params.iter().any(|(param, ty)| param == name && *ty == Type::TypeParam))
-            }
+            Stmt::Return { value: Some(value), .. } => match &value.kind {
+                ExprKind::Ident(name) =>
+                    f.params.iter().any(|(param, ty)| param == name && *ty == Type::TypeParam),
+                ExprKind::Call { callee, args } if forwarded.is_none() => {
+                    *forwarded = forwarding_target(checker, f, callee, args);
+                    forwarded.is_some()
+                }
+                _ => false,
+            },
             Stmt::If { cond, then_block, else_block, .. } => {
                 let condition_is_bool = match &cond.kind {
                     ExprKind::Bool(_) => true,
@@ -86,28 +121,71 @@ fn body_is_closed(
                     _ => false,
                 };
                 condition_is_bool
-                    && body_is_closed(f, owner, then_block, depth + 1, budget)
-                    && else_block.as_ref().is_none_or(|alt| body_is_closed(f, owner, alt, depth + 1, budget))
+                    && body_is_closed(checker, f, owner, then_block, depth + 1, budget, forwarded)
+                    && else_block.as_ref().is_none_or(|alt| body_is_closed(checker, f, owner, alt, depth + 1, budget, forwarded))
             }
-            Stmt::Block(body) => body_is_closed(f, owner, body, depth + 1, budget),
+            Stmt::Block(body) => body_is_closed(checker, f, owner, body, depth + 1, budget, forwarded),
             _ => false,
         }
     })
 }
 
+// Each template can certify at most one outgoing edge. Prove every path
+// before any concrete function body can request a downstream instance.
+fn composition_problem<'a>(
+    graph: &'a BTreeMap<String, Option<String>>,
+    mut key: &'a str,
+) -> Option<(&'static str, &'static str)> {
+    let mut visited = HashSet::new();
+    for _ in 0..=TEMPLATE_COMPOSITION_HOPS {
+        if !visited.insert(key) {
+            return Some(("E_GENERIC_DECL", "specialization forwarding contains a cycle"));
+        }
+        match graph.get(key) {
+            Some(Some(next)) => key = next,
+            Some(None) => return None,
+            None => return Some(("E_GENERIC_DECL", "specialization forwarding target is unproven")),
+        }
+    }
+    Some(("E_GENERIC_BUDGET", "specialization forwarding exceeds 16 direct calls"))
+}
+
 impl Checker {
     pub(super) fn check_specialization_declarations(&mut self) {
-        let mut failures: Vec<_> = self.functions.values()
+        let mut failures = Vec::new();
+        let mut graph = BTreeMap::new();
+        for f in self.functions.values()
             .chain(self.interfaces.values().flat_map(|i| &i.methods))
             .filter(|f| f.is_specialization_template())
-            .filter_map(|f| {
-                let owner = method_owner(f).and_then(|key| self.structs.get(key));
-                declaration_problem(f, owner).map(|reason| (f.module, f.span, reason))
-            })
-            .collect();
-        failures.sort_by_key(|(module, span, _)| (*module, span.start));
-        for (module, span, reason) in failures {
-            self.error_code(module, span, "E_GENERIC_DECL", reason);
+        {
+            let owner = method_owner(f).and_then(|key| self.structs.get(key));
+            if let Some(reason) = declaration_problem(f, owner) {
+                failures.push((f.module, f.span, "E_GENERIC_DECL", reason));
+                continue;
+            }
+            let mut budget = TEMPLATE_STATEMENTS;
+            let mut forwarded = None;
+            if f.body.as_ref().is_some_and(|body| {
+                super::block_returns(body)
+                    && body_is_closed(self, f, owner, body, 0, &mut budget, &mut forwarded)
+            }) {
+                graph.insert(f.key.clone(), forwarded);
+            } else {
+                failures.push((f.module, f.span, "E_GENERIC_DECL",
+                    "@Specialize requires a closed scalar body; free functions may return one same-module marked call with unchanged parameters"));
+            }
+        }
+        for key in graph.keys() {
+            if let Some((code, reason)) = composition_problem(&graph, key) {
+                let f = &self.functions[key];
+                failures.push((f.module, f.span, code, reason));
+            } else {
+                self.scalar_specialization.verified.insert(key.clone());
+            }
+        }
+        failures.sort_by_key(|(module, span, _, _)| (*module, span.start));
+        for (module, span, code, reason) in failures {
+            self.error_code(module, span, code, reason);
         }
     }
 
@@ -119,13 +197,21 @@ impl Checker {
         span: Span,
     ) -> Type {
         let owner_key = method_owner(template);
-        if declaration_problem(template, owner_key.and_then(|key| self.structs.get(key))).is_some() {
+        if !self.scalar_specialization.verified.contains(&template.key) {
             return Type::Error;
         }
         if self.in_global_init {
             self.error_code(self.current_module, span, "E_GENERIC_TARGET",
                 "specialized generic calls are not supported in global initializers");
             return Type::Error;
+        }
+        if self.scalar_specialization.checking_template {
+            // Only the certified forwarding edge can reach here. Check the
+            // source template for diagnostics, but don't generate an erased
+            // fallback body; only concrete clones are execution targets.
+            self.check_call_args(template, args, span);
+            self.set_res(call, direct_resolution(template.module, template.name.clone()));
+            return template.ret.clone();
         }
         if template.params.len() != args.len() {
             self.error_code(self.current_module, span, "E_GENERIC_INFERENCE", format!(
@@ -159,13 +245,13 @@ impl Checker {
         let (namespace, _) = template.key.rsplit_once("::").expect("checked template key");
         let key = format!("{namespace}::{name}");
         if !self.functions.contains_key(&key) {
-            if self.scalar_instance_count >= SCALAR_INSTANCE_LIMIT {
+            if self.scalar_specialization.instances >= SCALAR_INSTANCE_LIMIT {
                 self.error_code(self.current_module, span, "E_GENERIC_BUDGET", format!(
                     "checked scalar generic specialization is limited to {SCALAR_INSTANCE_LIMIT} distinct instances"
                 ));
                 return Type::Error;
             }
-            self.scalar_instance_count += 1;
+            self.scalar_specialization.instances += 1;
             let mut instance = template.clone();
             instance.key = key.clone();
             instance.name = name.clone();
@@ -188,20 +274,25 @@ impl Checker {
             self.types.resize(next as usize, Type::Void);
             self.resolutions.resize(next as usize, Res::None);
             self.functions.insert(key.clone(), instance);
+            self.scalar_specialization.pending.push_back(key.clone());
         }
         let resolution = if let Some(owner) = owner_key {
             Res::UserMethod { key, owner: owner.to_owned() }
         } else {
-            Res::Fn {
-                module: template.module,
-                name,
-                is_extern: false,
-                dll: None,
-                take_params: Default::default(),
-                mutable_params: Default::default(),
-            }
+            direct_resolution(template.module, name)
         };
         self.set_res(call, resolution);
         concrete
+    }
+}
+
+fn direct_resolution(module: usize, name: String) -> Res {
+    Res::Fn {
+        module,
+        name,
+        is_extern: false,
+        dll: None,
+        take_params: Default::default(),
+        mutable_params: Default::default(),
     }
 }
