@@ -129,3 +129,103 @@ fn invalid_bulk_windows_never_partially_write() {
     Assert(empty.try_add_scaled(0, 1, 0, 0, 7));
     Assert(!empty.try_fill(0, 0, 1, 4));
 }
+
+fn check_indices(t: soa.Int32Table, dst: int32, start: int32, expected: [int32]) {
+    var i: int32 = 0;
+    while (i < expected.Len()) {
+        AssertEq(t.get(dst, start + i), expected[i]);
+        i += 1;
+    }
+}
+
+@test
+fn row_order_writes_absolute_indices_and_only_the_selected_cells() {
+    let t = soa.int32_table(7, 4);
+    Assert(t.try_fill(0, 0, 7, 101));
+    Assert(t.try_fill(1, 0, 7, -1));
+    Assert(t.try_fill(2, 0, 7, 404));
+    Assert(t.try_fill(3, 0, 7, 202));
+    t.store4(2, 2, Simd.Int32x4(3, -1, 3, -1));
+    let before = t.data.Slice(0, t.data.Len());
+    let window = t.column_window(1, 2, 4);
+    Assert(t.try_order_rows(1, 2, 2, 4, false));
+    check_indices(t, 1, 2, [3, 5, 2, 4]);
+    Assert(t.try_order_rows(1, 2, 2, 4, true));
+    check_indices(t, 1, 2, [2, 4, 3, 5]);
+    AssertEq(t.data.Slice(0, window.start_byte), before.Slice(0, window.start_byte));
+    AssertEq(t.data.Slice(window.end_byte, t.data.Len()), before.Slice(window.end_byte, before.Len()));
+    // The previous index isn't a secondary key, even after editing the keys.
+    Assert(t.try_fill(2, 2, 4, -8));
+    Assert(t.try_order_rows(1, 2, 2, 4, true));
+    check_indices(t, 1, 2, [2, 3, 4, 5]);
+}
+
+@test
+fn row_order_compares_extremes_without_subtraction_or_negation() {
+    let layout = soa.int32_layout(7, 2);
+    let raw = Bytes.New(layout.size);
+    let t = soa.wrap_int32(layout, raw);
+    let alias = soa.wrap_int32(layout, raw);
+    let keys: [int32] = [-2147483648, 2147483647, -2147483648, 0, -1, 2147483647, 0];
+    var i: int32 = 0;
+    while (i < 7) {
+        t.set(0, i, keys[i]);
+        i += 1;
+    }
+    Assert(t.try_order_rows(1, 0, 0, 7, false));
+    check_indices(alias, 1, 0, [0, 2, 4, 3, 6, 1, 5]);
+    Assert(alias.try_order_rows(1, 0, 0, 7, true));
+    check_indices(t, 1, 0, [1, 5, 3, 6, 4, 0, 2]);
+    check_indices(t, 0, 0, keys);
+    Assert(t.try_order_rows(1, 0, 0, 3, true));
+    check_indices(alias, 1, 0, [1, 0, 2, 6, 4, 0, 2]);
+}
+
+@test
+fn row_order_handles_empty_singleton_and_incomplete_last_level() {
+    Assert(soa.int32_table(0, 2).try_order_rows(0, 1, 0, 0, false));
+    let t = soa.int32_table(6, 2);
+    Assert(t.try_fill(0, 0, 6, 99));
+    var i: int32 = 0;
+    while (i < 6) {
+        t.set(1, i, 5 - i);
+        i += 1;
+    }
+    Assert(t.try_order_rows(0, 1, 6, 0, true));
+    Assert(t.try_order_rows(0, 1, 5, 1, false));
+    check_indices(t, 0, 0, [99, 99, 99, 99, 99, 5]);
+    Assert(t.try_order_rows(0, 1, 0, 6, false));
+    check_indices(t, 0, 0, [5, 4, 3, 2, 1, 0]);
+    Assert(t.try_order_rows(0, 1, 0, 6, true));
+    check_indices(t, 0, 0, [0, 1, 2, 3, 4, 5]);
+}
+
+@test
+fn row_order_validates_before_initializing_the_index() {
+    let t = soa.int32_table(5, 2);
+    Assert(t.try_fill(0, 0, 5, -1));
+    Assert(t.try_fill(1, 0, 5, 990));
+    let before = Crypto.HexEncode(t.data);
+    Assert(!t.try_order_rows(0, 0, 0, 5, false));
+    Assert(!t.try_order_rows(1, 1, 5, 0, true));
+    Assert(!t.try_order_rows(-1, 1, 0, 0, false));
+    Assert(!t.try_order_rows(0, -1, 0, 1, false));
+    Assert(!t.try_order_rows(2, 1, 0, 5, false));
+    Assert(!t.try_order_rows(0, 2, 0, 5, false));
+    Assert(!t.try_order_rows(0, 1, -1, 1, false));
+    Assert(!t.try_order_rows(0, 1, 1, -1, true));
+    Assert(!t.try_order_rows(0, 1, 1, 5, true));
+    Assert(!t.try_order_rows(0, 1, 2147483647, 1, false));
+    Assert(!t.try_order_rows(0, 1, 1, 2147483647, true));
+    AssertEq(Crypto.HexEncode(t.data), before);
+    let short = new soa.Int32Table { rows: 6, columns: 2, data: t.data };
+    // A shape that is valid in isolation must still agree with its backing.
+    let oversized = new soa.Int32Table { rows: 4, columns: 2, data: t.data };
+    let huge = new soa.Int32Table { rows: 2147483647, columns: 2, data: t.data };
+    let negative = new soa.Int32Table { rows: -1, columns: 2, data: t.data };
+    Assert(!short.try_order_rows(0, 1, 0, 3, true));
+    Assert(!oversized.try_order_rows(0, 1, 0, 3, false));
+    Assert(!huge.try_order_rows(0, 1, 0, 3, false));
+    Assert(!negative.try_order_rows(0, 1, 0, 0, false));
+    AssertEq(Crypto.HexEncode(t.data), before);
+}
