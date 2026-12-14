@@ -339,10 +339,7 @@ pub extern "C" fn wang_embed_value_new_list(
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
-    let handle = engine.value_register(wang_core::value::Value::list(Vec::new()));
-    // Safety: `out` points to a valid slot.
-    unsafe { *out = handle };
-    WangStatus::Ok.as_i32()
+    register_value_out(engine, wang_core::value::Value::list(Vec::new()), out)
 }
 
 /// Create an empty `Map` owned by the engine.
@@ -358,9 +355,7 @@ pub extern "C" fn wang_embed_value_new_map(
     if out.is_null() {
         return WangStatus::Null.as_i32();
     }
-    let handle = engine.value_register(wang_core::value::Value::map(Vec::new()));
-    unsafe { *out = handle };
-    WangStatus::Ok.as_i32()
+    register_value_out(engine, wang_core::value::Value::map(Vec::new()), out)
 }
 
 /// Create an empty class instance. `class_name` may be empty.
@@ -382,9 +377,18 @@ pub extern "C" fn wang_embed_value_new_obj(
         Ok(name) => name,
         Err(status) => return status.as_i32(),
     };
-    let handle = engine.value_register(crate::values_abi::new_obj(name));
-    unsafe { *out = handle };
-    WangStatus::Ok.as_i32()
+    register_value_out(engine, crate::values_abi::new_obj(name), out)
+}
+
+fn register_value_out(engine: &mut WangEngine, value: wang_core::value::Value, out: *mut u64) -> i32 {
+    match engine.value_register(value) {
+        Ok(handle) => {
+            // Callers have checked `out` is not null and the host owns the slot.
+            unsafe { *out = handle };
+            WangStatus::Ok.as_i32()
+        }
+        Err(status) => status.as_i32(),
+    }
 }
 
 /// Kind of the referenced value (`WangValueKind`). Stale handles report void.

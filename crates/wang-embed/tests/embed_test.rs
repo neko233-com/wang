@@ -312,7 +312,7 @@ fn host_list_value_roundtrips_through_registry() {
         wang_core::value::Value::Int(10),
         wang_core::value::Value::Int(20),
         wang_core::value::Value::Int(30),
-    ]));
+    ])).unwrap();
     assert_ne!(handle, 0);
     assert_eq!(e.value_len(handle), Ok(3));
 
@@ -344,7 +344,7 @@ fn host_list_value_roundtrips_through_registry() {
 fn host_map_and_obj_values_roundtrip() {
     let mut e = engine(false);
 
-    let map_handle = e.value_register(wang_core::value::Value::map(vec![]));
+    let map_handle = e.value_register(wang_core::value::Value::map(vec![])).unwrap();
     wang_embed::values_abi::value_set_key(e.value_get_mut(map_handle).unwrap(), "role", wang_core::value::Value::str("host")).unwrap();
     wang_embed::values_abi::value_set_key(e.value_get_mut(map_handle).unwrap(), "level", wang_core::value::Value::Int(7)).unwrap();
 
@@ -354,7 +354,7 @@ fn host_map_and_obj_values_roundtrip() {
     assert_eq!(slot.as_i64(), Some(7));
     assert_eq!(e.value_len(map_handle), Ok(2));
 
-    let obj_handle = e.value_register(wang_embed::values_abi::new_obj("Player"));
+    let obj_handle = e.value_register(wang_embed::values_abi::new_obj("Player")).unwrap();
     wang_embed::values_abi::value_set_key(e.value_get_mut(obj_handle).unwrap(), "name", wang_core::value::Value::str("Neko")).unwrap();
     wang_embed::values_abi::value_set_key(e.value_get_mut(obj_handle).unwrap(), "hp", wang_core::value::Value::Int(100)).unwrap();
     let slot = wang_embed::values_abi::value_get_key(e.value_get(obj_handle).unwrap(), "name").unwrap();
@@ -398,7 +398,7 @@ fn container_handle_argument_reaches_wang() {
         wang_core::value::Value::Int(10),
         wang_core::value::Value::Int(20),
         wang_core::value::Value::Int(30),
-    ]));
+    ])).unwrap();
 
     let arg = WangValue {
         kind: WangValueKind::Handle as i32,
@@ -420,7 +420,7 @@ fn value_handle_create_release_does_not_leak() {
     let rss_before = current_rss_mb();
 
     for _ in 0..10_000 {
-        let handle = e.value_register(wang_core::value::Value::list(Vec::new()));
+        let handle = e.value_register(wang_core::value::Value::list(Vec::new())).unwrap();
         assert_eq!(e.value_release(handle), Ok(()));
     }
 
@@ -443,15 +443,42 @@ fn reload_invalidates_old_value_handles() {
     let mut e1 = engine(false);
     let handle = e1.value_register(wang_core::value::Value::list(vec![
         wang_core::value::Value::Int(1),
-    ]));
+    ])).unwrap();
     assert!(e1.value_get(handle).is_ok());
     drop(e1); // shutdown equivalent: full engine drop / domain reload
 
     let mut e2 = engine(false);
-    // The old handle must resolve to a stale-handle error, never a crash.
+    let new = e2.value_register(wang_core::value::Value::list(Vec::new())).unwrap();
+    assert_ne!(new, handle);
+    // A nonempty replacement registry must not resolve the old handle.
     assert_eq!(e2.value_get(handle).unwrap_err(), WangStatus::StaleHandle);
     assert_eq!(e2.value_len(handle).unwrap_err(), WangStatus::StaleHandle);
     assert_eq!(e2.value_release(handle).unwrap_err(), WangStatus::StaleHandle);
+    assert_eq!(e2.value_len(new), Ok(0));
+    e2.value_release(new).unwrap();
+}
+
+#[test]
+fn failed_record_import_leaves_the_registry_unmodified() {
+    let mut e = engine(false);
+    let source = r#"
+        @WangRecord(id = "save.room", version = 1)
+        class Room { @WangField(id = 1) hp: int32; }
+    "#;
+    assert_eq!(e.eval(source, std::ptr::null_mut()), WangStatus::Ok);
+    let live = e.value_register(wang_core::value::Value::list(Vec::new())).unwrap();
+    let schema = b"save.room";
+    let malformed = b"not a record";
+    let mut out = 789;
+    let status = wang_embed::wang_embed_record_import(
+        &mut *e, schema.as_ptr().cast(), schema.len(),
+        malformed.as_ptr(), malformed.len(), &mut out,
+    );
+    assert_eq!(status, WangStatus::Invalid.as_i32());
+    assert_eq!(out, 789);
+    assert_eq!(e.values_live(), 1);
+    assert_eq!(e.value_len(live), Ok(0));
+    e.value_release(live).unwrap();
 }
 
 // ---- 15. two interleaved instances: 1000 calls stay heap-flat -------------

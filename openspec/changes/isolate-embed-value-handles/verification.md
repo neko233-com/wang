@@ -1,0 +1,7 @@
+## Windows x64 / NEKO233
+
+- Built `wang-embed` at exact baseline `90c40c8a9122cb6959de61bf43dfe43a5b4e8b14`. The valid two-engine MSVC C host stopped at its first wrong-engine check: expected `WANG_ERR_STALE_HANDLE` (9), got `WANG_OK` (0).
+- Rebuilt the affected DLL with `cargo build --locked --offline -p wang-embed`. The same `pwsh -NoProfile -File ./tests/embed-handle-abi.ps1` passed against it. Separate populated engines reject a foreign result as a read/write/release target and a Wang call argument; output sentinels, the most recent owned result, and a VM counter stay intact. Valid own values remain usable; release twice and issuing-engine destruction followed by populated replacement remain stale.
+- `cargo test --locked --offline -p wang-embed --lib value_tokens_never_wrap_or_return_zero_at_exhaustion` and `cargo test --locked --offline -p wang-embed --test embed_test -- --test-threads=1`: 1 allocator boundary + 17 host cases pass. The malformed-record test counts actual registry entries instead of assuming the first token is the number 1.
+- `pwsh -NoProfile -File ./tests/embed-record-abi.ps1 -Wang <existing 4467523 fixture CLI>` passed independent processes with the rebuilt DLL, unchanged golden bytes, and typed tombstones. Only the fixture packer is the older compatible CLI; the DLL under test is this snapshot.
+- Strict change/canonical specs and staged diff check. Header changes are documentation only. No bad engine pointer, extra thread or callback contract, native plugin, broad/cross-platform suite, or new ABI symbol was involved.

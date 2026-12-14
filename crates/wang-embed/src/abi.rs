@@ -32,8 +32,8 @@ pub enum WangStatus {
     Blocking = 7,
     /// Other internal failure.
     Unknown = 8,
-    /// A value handle was released, belongs to another engine, or its engine
-    /// was shut down. Deterministic error; never a crash.
+    /// A value token used with a live engine is not in that engine's registry
+    /// (released, foreign, or retained after the original engine shut down).
     StaleHandle = 9,
 }
 

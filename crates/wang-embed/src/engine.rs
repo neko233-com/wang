@@ -188,7 +188,7 @@ impl WangEngine {
             .ok_or_else(|| "no program loaded".to_string())
             .and_then(|program| wang_core::record::import(program, schema, bytes));
         match result {
-            Ok(value) => Ok(self.values.register(value)),
+            Ok(value) => self.values.register(value),
             Err(message) => {
                 self.report(WangStatus::Invalid, "", "", message);
                 Err(WangStatus::Invalid)
@@ -294,25 +294,28 @@ impl WangEngine {
         }
         self.out_str.clear();
         let abi = value_to_abi(value, &mut self.out_str);
-        // Safety: caller guarantees `out` is a valid WangValue slot.
-        unsafe { *out = abi };
-        match abi.kind {
+        let handle = match abi.kind {
             k if k == crate::abi::WangValueKind::Unsupported as i32 => {
-                WangStatus::UnsupportedValue
+                // Preserve the existing unsupported kind in the output slot.
+                unsafe { *out = abi };
+                return WangStatus::UnsupportedValue;
             }
             k if k == crate::abi::WangValueKind::Array as i32
                 || k == crate::abi::WangValueKind::Obj as i32 =>
             {
-                // Promote the interpreter-side value into the host registry so
-                // the host can drill into the container through value handles.
-                self.last_handle = self.values.register(value.clone());
-                WangStatus::Ok
+                // Publish the result and its new token together, only after
+                // it has entered the engine-owned registry.
+                match self.values.register(value.clone()) {
+                    Ok(handle) => handle,
+                    Err(status) => return status,
+                }
             }
-            _ => {
-                self.last_handle = 0;
-                WangStatus::Ok
-            }
-        }
+            _ => 0,
+        };
+        // Safety: caller guarantees `out` is a valid WangValue slot.
+        unsafe { *out = abi };
+        self.last_handle = handle;
+        WangStatus::Ok
     }
 
     /// Handle for the most recent container/obj result; 0 when none.
@@ -322,7 +325,7 @@ impl WangEngine {
 
     // ---- registry accessors used by the value ABI --------------------------
 
-    pub fn value_register(&mut self, value: Value) -> WangValueHandle {
+    pub fn value_register(&mut self, value: Value) -> Result<WangValueHandle, WangStatus> {
         self.values.register(value)
     }
 

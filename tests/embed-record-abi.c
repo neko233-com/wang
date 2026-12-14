@@ -64,13 +64,14 @@ static void read_record(WangEngine* engine, const wchar_t* path, const wchar_t* 
     if (wcscmp(expected, L"reject") == 0) {
         assert(status == WANG_ERR_INVALID && handle == UINT64_MAX);
         (void)call(engine, "expose", NULL, 0);
-        /* No hidden registry side effect on a failed import. */
-        assert(wang_embed_result_handle(engine) == 1);
-        assert(wang_embed_value_release(engine, 1) == WANG_OK);
+        /* A following valid call still returns an owned, opaque result. */
+        uint64_t after = wang_embed_result_handle(engine);
+        assert(after != 0);
+        assert(wang_embed_value_release(engine, after) == WANG_OK);
         return;
     }
 
-    assert(status == WANG_OK && handle == 1);
+    assert(status == WANG_OK && handle != 0);
     WangValue value = {0};
     value.kind = WANG_KIND_HANDLE;
     value.u = handle;

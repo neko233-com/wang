@@ -3,7 +3,7 @@
 //! This crate is the boundary an engine (Unity, a native host, a mobile app)
 //! links against. It exposes:
 //!
-//! - a process-independent [`WangEngine`] handle (no global mutable state);
+//! - an independent [`WangEngine`] per host instance, with engine-local values;
 //! - compile / eval / call / archive-load / hot-reload entry points;
 //! - registered native callbacks bound to Wang `extern fn` declarations;
 //! - a single-thread / WebGL degradation mode.

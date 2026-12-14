@@ -124,7 +124,7 @@ fn expose() -> RenamedRoom { return saved; }
         [IO.File]::WriteAllBytes($file, $edited)
         & $exe read $archives.v2 $file reject
     }
-    Write-Output 'Independent Windows C processes: V1 golden bytes, V1/V2 read matrix, pinned retired tags, no invented defaults and no partial writes/registration.'
+    Write-Output 'Independent Windows C processes: V1 golden bytes, V1/V2 read matrix, pinned retired tags, no invented defaults and no partial output writes.'
 }
 finally {
     Pop-Location

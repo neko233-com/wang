@@ -51,6 +51,7 @@ class Room {
 cargo build --locked --offline -p wang-cli -p wang-embed
 pwsh -NoProfile -File ./tests/embed-record-abi.ps1
 cargo test --locked --offline -p wang-core --test f4_portable_records
+cargo test --locked --offline -p wang-embed --test embed_test failed_record_import_leaves_the_registry_unmodified
 ```
 
-C 探针进程独立启动、写文件后退出，再由新进程读取。测试固定独立字节预期，覆盖旧→旧、旧→新、新→新、拒绝新→旧、等长退役标记替换在固定类型读者中被拒绝（旧无类型读者仍可读）、拒绝依靠热默认补字段以及失败保持原全局和不登记句柄。
+C 探针进程独立启动、写文件后退出，再由新进程读取。测试固定独立字节预期，覆盖旧→旧、旧→新、新→新、拒绝新→旧、等长退役标记替换在固定类型读者中被拒绝（旧无类型读者仍可读）、拒绝依靠热默认补字段以及失败保持原全局和输出槽；Rust 宿主测试另直接核对失败不登记句柄。

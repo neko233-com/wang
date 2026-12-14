@@ -151,9 +151,11 @@ int32_t wang_embed_record_import(WangEngine* engine,
 
 /* ---- Cross-boundary container / class-instance values ---------------------
  *
- * Handles are engine-local. The host MUST release every handle it takes with
- * `wang_embed_value_release`; the engine also drops every entry on shutdown.
- * Released / foreign handles return WANG_ERR_STALE_HANDLE deterministically.
+ * Value handles are opaque tokens, valid only on the live engine that issued
+ * them; do not interpret their numeric value or persist them. Release each
+ * token with `wang_embed_value_release`; shutdown drops all remaining entries.
+ * A released/foreign token passed to a live engine yields WANG_ERR_STALE_HANDLE
+ * (value_kind returns VOID). This does not permit using a destroyed engine pointer.
  */
 
 /* Create an empty list owned by the engine. */

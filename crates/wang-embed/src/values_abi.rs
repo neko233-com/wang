@@ -15,24 +15,40 @@
 //!   value through the ABI mutates the same interpreter-side backing cell.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use wang_core::value::{values_equal, Obj, Value};
 
 use crate::abi::{WangStatus, WangValueHandle};
 
+// Only token allocation is shared. Registry data (and access) stays per-engine.
+static LAST_TOKEN: AtomicU64 = AtomicU64::new(0);
+
+fn issue(last: &AtomicU64) -> Result<WangValueHandle, WangStatus> {
+    // Relaxed ordering only needed for uniqueness; no engine state is
+    // published by this counter. Zero is reserved and exhaustion never wraps.
+    let mut prior = last.load(Relaxed);
+    loop {
+        let next = prior.checked_add(1).ok_or(WangStatus::Unknown)?;
+        match last.compare_exchange_weak(prior, next, Relaxed, Relaxed) {
+            Ok(_) => return Ok(next),
+            Err(actual) => prior = actual,
+        }
+    }
+}
+
 /// Engine-owned table of cross-boundary values.
 #[derive(Default)]
 pub struct ValueRegistry {
-    next: u64,
     entries: HashMap<WangValueHandle, Value>,
 }
 
 impl ValueRegistry {
     /// Register a value and return its host-facing handle.
-    pub fn register(&mut self, value: Value) -> WangValueHandle {
-        self.next += 1;
-        self.entries.insert(self.next, value);
-        self.next
+    pub fn register(&mut self, value: Value) -> Result<WangValueHandle, WangStatus> {
+        let handle = issue(&LAST_TOKEN)?;
+        self.entries.insert(handle, value);
+        Ok(handle)
     }
 
     pub fn get(&self, handle: WangValueHandle) -> Result<&Value, WangStatus> {
@@ -62,6 +78,20 @@ impl ValueRegistry {
 
     pub fn live_count(&self) -> usize {
         self.entries.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_tokens_never_wrap_or_return_zero_at_exhaustion() {
+        let last = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(issue(&last), Ok(u64::MAX));
+        assert_eq!(issue(&last), Err(WangStatus::Unknown));
+        assert_eq!(issue(&last), Err(WangStatus::Unknown));
+        assert_eq!(last.load(Relaxed), u64::MAX);
     }
 }
 

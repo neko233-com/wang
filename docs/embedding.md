@@ -185,11 +185,15 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 
 ### 6.1 设计约束
 
-- **无全局可变状态**：引擎状态（全局表、函数表、宿主注册表、输出缓冲、错误回调）全部挂在 `WangEngine*` 句柄上。两个实例在同一线程交错调用互不串状态（测试 `two_instances_are_isolated`）。解释器实例非线程安全，宿主应按线程绑定句柄；core 层 channel / task / logger 注册表是进程级 OnceLock 表，不属于引擎实例状态。
+- **引擎状态相互隔离**：全局表、函数表、宿主注册表、输出缓冲、错误回调和值表全部挂在各自的 `WangEngine*` 上；同一份已加载的库只共享不回绕的值句柄编号分配，不共享值。一份解释器实例非线程安全，宿主仍应按线程绑定，不能在回调中重入同一引擎。core 的 channel / task / logger 注册表不属于引擎实例状态。
 - **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后 `wang_embed_init` 的新实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
 - **字符串边界**：所有跨边界字符串为指针 + 长度，不依赖 NUL 结尾；返回字符串由引擎持有，在下一次同句柄调用前有效。
 - **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
 - **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。json、fn 引用仍返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
+
+已释放、来自另一引擎或所属引擎已销毁的值句柄，传给存活引擎时都会被拒绝（`WANG_ERR_STALE_HANDLE`，`value_kind` 例外，返回 Void）；那次拒绝不修改输出或已有值。不得将数字句柄持久化、跨进程/库实例使用，也不得将已销毁的 `WangEngine*` 指针传给任何 API。同一个引擎内已有的程序/热重载策略不因本规则变化。
+
+Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，随后在 MSVC 开发者 pwsh 运行 `pwsh -NoProfile -File ./tests/embed-handle-abi.ps1`。
 
 ### 6.2 ABI 函数表
 
@@ -217,8 +221,8 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 | 5 | `WANG_ERR_NO_FUNCTION` | 模块或函数不存在 |
 | 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值类型不可映射（容器 / 实例 / fn 引用） |
 | 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
-| 8 | `WANG_ERR_UNKNOWN` | 其他内部失败 |
-| 9 | `WANG_ERR_STALE_HANDLE` | 句柄已释放 / 跨引擎 / 引擎销毁后使用；确定性错误，不崩溃 |
+| 8 | `WANG_ERR_UNKNOWN` | 其他内部失败（包括值句柄的编号耗尽） |
+| 9 | `WANG_ERR_STALE_HANDLE` | 给存活引擎传了已释放的值句柄、另一个引擎的值句柄或旧引擎遗留的值句柄 |
 
 ### 6.4 `WangConfig` 字段
 
