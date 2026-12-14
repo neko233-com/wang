@@ -12,6 +12,7 @@ use crate::driver::{build_sources_with_links, Build};
 use crate::manifest::ModulePolicy;
 
 pub mod provenance;
+mod sidecar;
 mod target;
 mod watch;
 pub use target::{ArchiveConsumer, ArchiveTarget};
@@ -96,7 +97,29 @@ pub fn pack_for_target(
     write_archive(build, out, &bytes)
 }
 
+/// Publish the CLI's required pack report before making a new archive
+/// visible to a watcher. Unpaired library and provenance writers do not
+/// implicitly start creating reports.
+pub fn pack_for_target_with_manifest(
+    build: &Build,
+    out: Option<&Path>,
+    target: ArchiveTarget,
+    manifest: &[u8],
+) -> Result<PathBuf, String> {
+    let bytes = encode_for_target(build, target)?;
+    write_outputs(build, out, &bytes, Some(manifest))
+}
+
 fn write_archive(build: &Build, out: Option<&Path>, bytes: &[u8]) -> Result<PathBuf, String> {
+    write_outputs(build, out, bytes, None)
+}
+
+fn write_outputs(
+    build: &Build,
+    out: Option<&Path>,
+    bytes: &[u8],
+    manifest: Option<&[u8]>,
+) -> Result<PathBuf, String> {
     let out_path = match out {
         Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => {
             path.to_path_buf()
@@ -108,7 +131,7 @@ fn write_archive(build: &Build, out: Option<&Path>, bytes: &[u8]) -> Result<Path
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    publish_archive(&out_path, bytes)?;
+    publish_archive(&out_path, bytes, manifest)?;
 
     println!(
         "wanglib: wrote {} ({} module(s), {} KB)",
@@ -139,7 +162,7 @@ fn create_archive_staging(out: &Path) -> io::Result<(PathBuf, File)> {
     ))
 }
 
-fn publish_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
+fn publish_archive(out: &Path, bytes: &[u8], manifest: Option<&[u8]>) -> Result<(), String> {
     let (staging, mut file) = create_archive_staging(out)
         .map_err(|err| format!("cannot stage {}: {err}", out.display()))?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -148,8 +171,13 @@ fn publish_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
     let result = written
         .map_err(|err| format!("cannot write {}: {err}", staging.display()))
         .and_then(|()| {
-            fs::rename(&staging, out)
-                .map_err(|err| format!("cannot replace {}: {err}", out.display()))
+            // This same-directory rename is the only archive commit point.
+            let replace = || fs::rename(&staging, out)
+                .map_err(|err| format!("cannot replace {}: {err}", out.display()));
+            match manifest {
+                Some(bytes) => sidecar::commit(&out.with_extension("pack.json"), bytes, replace),
+                None => replace(),
+            }
         });
     if result.is_err() {
         let _ = fs::remove_file(staging);
@@ -481,11 +509,33 @@ mod publication_tests {
 
     impl Drop for Case {
         fn drop(&mut self) {
-            for name in ["artifact.wanglib", "artifact.wanglib.tmp"] {
+            for name in ["artifact.wanglib", "artifact.wanglib.tmp", "artifact.pack.json"] {
                 let _ = fs::remove_file(self.0.join(name));
             }
             let _ = fs::remove_dir(self.0.join("artifact.wanglib"));
             let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn library_pair_excludes_another_publisher_and_keeps_the_primary_error() {
+        let case = Case::new();
+        let report = case.0.join("artifact.pack.json");
+        for original in [None, Some(&b"old"[..])] {
+            if let Some(old) = original {
+                fs::write(&report, old).unwrap();
+            }
+            let error = sidecar::commit(&report, b"provisional", || {
+                let other = sidecar::commit(&report, b"another", || panic!("stole the reservation"));
+                assert!(other.unwrap_err().contains("cannot prepare"));
+                Err("archive rename failed".into())
+            }).unwrap_err();
+            assert_eq!(error, "archive rename failed");
+            match original {
+                Some(old) => assert_eq!(fs::read(&report).unwrap(), old),
+                None => assert!(!report.try_exists().unwrap()),
+            }
         }
     }
 
@@ -496,7 +546,7 @@ mod publication_tests {
         let sibling = out.with_extension("wanglib.tmp");
         fs::write(&out, b"old").unwrap();
         fs::write(&sibling, b"unrelated").unwrap();
-        publish_archive(&out, b"complete new archive").unwrap();
+        publish_archive(&out, b"complete new archive", None).unwrap();
         assert_eq!(fs::read(out).unwrap(), b"complete new archive");
         assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
         assert_eq!(case.names(), ["artifact.wanglib", "artifact.wanglib.tmp"]);
@@ -509,7 +559,7 @@ mod publication_tests {
         let sibling = out.with_extension("wanglib.tmp");
         fs::create_dir(&out).unwrap();
         fs::write(&sibling, b"unrelated").unwrap();
-        assert!(publish_archive(&out, b"complete archive").unwrap_err().contains("cannot replace"));
+        assert!(publish_archive(&out, b"complete archive", None).unwrap_err().contains("cannot replace"));
         assert!(out.is_dir());
         assert_eq!(fs::read(sibling).unwrap(), b"unrelated");
         assert_eq!(case.names(), ["artifact.wanglib", "artifact.wanglib.tmp"]);
@@ -527,7 +577,7 @@ mod publication_tests {
                 threads.spawn(move || {
                     let bytes = vec![id; 1024 * 256 + usize::from(id)];
                     ready.wait();
-                    publish_archive(out, &bytes).unwrap();
+                    publish_archive(out, &bytes, None).unwrap();
                 });
             }
         });
