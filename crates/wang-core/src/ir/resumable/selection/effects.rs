@@ -1,5 +1,6 @@
 //! Checked effects of each lexical step, including the predicate that
 //! executes after PC1's statements but before any spill is committed.
+mod serial;
 use super::*;
 use crate::ast::UnOp;
 use crate::ir::typed_scope::{local_name, method};
@@ -20,6 +21,7 @@ pub(super) struct Trace {
 enum Role {
     Predicate,
     OwnedPredicate,
+    SerialPredicate,
     Flag,
     CheckOwner,
     Notify,
@@ -244,12 +246,14 @@ impl Trace {
         let f = p.functions.get(&format!("m{module}::{name}"))?;
         let inputs = [Type::Bool, INT];
         let notify = [Type::Bool, Type::Channel(Box::new(INT)), INT];
+        let serial = [Type::Bool, INT, INT];
         let (params, ret): (&[Type], Type) = match role {
             Role::Predicate => (&inputs[..1], Type::Bool),
             Role::OwnedPredicate => (&inputs[..], Type::Bool),
             Role::Flag => (&inputs[..1], Type::Void),
             Role::CheckOwner => (&inputs[1..], Type::Void),
             Role::Notify => (&notify, Type::Void),
+            Role::SerialPredicate => (&serial, Type::Bool),
         };
         if *module != p.entry
             || f.module != *module
@@ -320,6 +324,7 @@ fn helper(p: &CheckedProject, f: &FnDef, body: &Body, role: Role) -> Option<Vec<
     let mut ids = Vec::new();
     let flag = &f.params.first()?.0;
     let (guard, expected) = match role {
+        Role::SerialPredicate => return serial::predicate(p, f, body),
         Role::Predicate | Role::OwnedPredicate => {
             let [print, mid @ .., last] = &body.instructions[..] else {
                 return None;

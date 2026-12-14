@@ -182,6 +182,7 @@ impl Obligations {
             }
         }
         let mut select_starts = BTreeMap::new();
+        let mut graph_drivers = BTreeSet::new();
         for (key, plan) in project
             .resumable_tasks
             .iter()
@@ -195,6 +196,9 @@ impl Obligations {
                 ));
             };
             if let Some(f) = driver {
+                if plan.is_unit_graph() {
+                    graph_drivers.insert(f.key.clone());
+                }
                 if self.starts.remove(&site).is_none()
                     || drivers.insert(f.key.clone(), BTreeSet::new()).is_some()
                 {
@@ -331,6 +335,24 @@ impl Obligations {
                 return Err(error(
                     project.functions[&key].span,
                     "a synchronous driver requires an unshadowed direct statement in main",
+                ));
+            }
+            // One source start may have several independent invocations,
+            // but a driver embedded in a loop is not a top-level entry.
+            if graph_drivers.contains(&key)
+                && !project
+                    .main_key()
+                    .and_then(|main| project.functions.get(&main))
+                    .and_then(|f| f.body.as_ref())
+                    .is_some_and(|body| {
+                        body.stmts
+                            .iter()
+                            .any(|stmt| matches!(stmt, Stmt::Expr(e) if e.id==id))
+                    })
+            {
+                return Err(error(
+                    project.functions[&key].span,
+                    "a sequential selection driver must be a direct top-level entry",
                 ));
             }
             calls.insert(id);

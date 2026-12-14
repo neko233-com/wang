@@ -449,6 +449,29 @@ fn prove_unit(
             continue;
         }
         let other = else_block.as_ref().ok_or("a Unit selection requires both arms")?;
+        // The merge of the first selection may be a second decision.
+        // Preserve lexical pre-order; a nested selection never enters this
+        // route merely by having the same total number of awaits.
+        if body.iter().filter(|s| matches!(s, Stmt::If { .. })).count() == 2 {
+            let mut units = Vec::new();
+            for (ordinal, stmt) in body.iter().enumerate() {
+                match stmt {
+                    Stmt::Let { init, .. } if matches!(init.kind, ExprKind::Await(_)) => {
+                        units.push(prove_unit_pair(project, f, &body[ordinal..])?);
+                    }
+                    Stmt::If { then_block, else_block: Some(no), .. } => {
+                        units.push(prove_unit_pair(project, f, &then_block.stmts)?);
+                        units.push(prove_unit_pair(project, f, &no.stmts)?);
+                    }
+                    Stmt::If { .. } => return Err("each sequential decision requires both arms".into()),
+                    _ => {}
+                }
+                if units.len() > crate::ir::MAX_RESUME_SITES {
+                    return Err("a Unit continuation exceeds eight suspension sites".into());
+                }
+            }
+            return ContinuationPlan::for_unit_graph(project, f, units);
+        }
         return ContinuationPlan::for_unit_select(project, f, [
             prove_unit_pair(project, f, body)?,
             prove_unit_pair(project, f, &then_block.stmts)?,
