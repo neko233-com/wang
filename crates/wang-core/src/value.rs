@@ -169,7 +169,7 @@ impl InlineSumValue {
         let bits = self.word & codec.mask();
         Some(match codec {
             SumPayload::Bool => Value::Bool(bits != 0),
-            SumPayload::Unsigned(_) | SumPayload::Unsigned64 => Value::UInt(bits),
+            SumPayload::Unsigned(_) => Value::UInt(bits),
             SumPayload::Signed(_) => {
                 let shift = 64 - codec.bits();
                 Value::Int(((bits << shift) as i64) >> shift)

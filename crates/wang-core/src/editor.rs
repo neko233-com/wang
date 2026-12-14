@@ -230,7 +230,7 @@ fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVaria
         InlineVariant::None => return None,
         InlineVariant::Some => {
             let payload = subject.strip_prefix("Option<")?.strip_suffix('>')?;
-            InlineSum::Option(SumPayload::from_option_type(&Type::from_name(payload.trim())?)?)
+            InlineSum::Option(SumPayload::from_type(&Type::from_name(payload.trim())?)?)
         }
         InlineVariant::Ok | InlineVariant::Err => {
             let (ok, err) = subject.strip_prefix("Result<")?.strip_suffix('>')?.split_once(',')?;
@@ -538,11 +538,11 @@ mod tests {
 
     #[test]
     fn split_result_pattern_bindings_keep_checked_payload_types() {
-        let src = "fn f(v: Result<uint64, int32>) -> uint64 { return match (v) { Result.Ok(raw) => raw, Result.Err(code) => code as uint64 }; }";
+        let src = "fn f(v: Result<uint64, int64>) -> uint64 { return match (v) { Result.Ok(raw) => raw, Result.Err(code) => code as uint64 }; }";
         let index = Index::new(src).unwrap();
         assert_eq!(index.query(src.rfind("raw").unwrap(), None).unwrap().ty.as_deref(), Some("uint64"));
-        assert_eq!(index.query(src.rfind("code").unwrap(), None).unwrap().ty.as_deref(), Some("int32"));
-        assert_eq!(inline_payload_name(Some("Result<uint64, bool>"), crate::types::InlineVariant::Ok), None);
+        assert_eq!(index.query(src.rfind("code").unwrap(), None).unwrap().ty.as_deref(), Some("int64"));
+        assert_eq!(inline_payload_name(Some("Result<uint64, float64>"), crate::types::InlineVariant::Ok), None);
     }
 
     #[test]

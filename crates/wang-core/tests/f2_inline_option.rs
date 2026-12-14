@@ -66,7 +66,7 @@ fn match_requires_both_variants_unguarded_and_binding_is_arm_local() {
 #[test]
 fn unsupported_option_shapes_are_rejected_before_either_backend() {
     for source in [
-        "fn f() -> Option<int64> { return Option.Some(false); }",
+        "fn f() -> Option<memview> { return Option.None(); }",
         "fn f() -> Option<Option<bool>> { return Option.None(); }",
     ] {
         rejects(source, "E_OPTION_PAYLOAD");

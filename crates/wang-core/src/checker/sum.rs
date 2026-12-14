@@ -122,7 +122,7 @@ impl Checker {
     ) -> Type {
         let layout = match (family, args) {
             (InlineFamily::Option, [payload]) => {
-                SumPayload::from_option_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
+                SumPayload::from_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
             }
             (InlineFamily::Result, [ok, err]) => {
                 let ok = self.resolve_type(ok, module);
@@ -140,9 +140,9 @@ impl Checker {
     fn reject_sum_payload(&mut self, module: usize, span: Span, family: InlineFamily) -> Type {
         let (code, message) = match family {
             InlineFamily::Option => ("E_OPTION_PAYLOAD",
-                "Option<P> requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types, or uint64"),
+                "Option<P> requires bool or signed/unsigned 8-, 16-, 32-, or 64-bit integer payloads"),
             InlineFamily::Result => ("E_RESULT_PAYLOAD",
-                "Result<Ok, Err> requires bool or signed/unsigned 8-, 16-, or 32-bit scalar payload types, or the exact pair Result<uint64, int32>"),
+                "each Result<Ok, Err> arm requires bool or a signed/unsigned 8-, 16-, 32-, or 64-bit integer payload"),
         };
         self.error_code(module, span, code, message);
         Type::Error
@@ -187,7 +187,7 @@ impl Checker {
             let actual = self.check_expr(expr, None);
             let payload = if matches!(actual, Type::LitInt(_)) {
                 SumPayload::Signed(SumWidth::W32)
-            } else if let Some(payload) = SumPayload::from_option_type(&actual) {
+            } else if let Some(payload) = SumPayload::from_type(&actual) {
                 payload
             } else if actual.is_error() {
                 return Type::Error;

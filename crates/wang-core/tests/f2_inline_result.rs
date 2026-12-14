@@ -68,7 +68,7 @@ fn result_match_requires_both_unconditional_tags_and_binding_is_local() {
 #[test]
 fn widths_and_boundaries_reject_wrong_payloads_without_boxing() {
     rejects(
-        "fn f() -> Result<int64, int32> { return Result.Ok(0); }",
+        "fn f() -> Result<float64, int32> { return Result.Ok(0); }",
         "E_RESULT_PAYLOAD",
     );
     rejects(

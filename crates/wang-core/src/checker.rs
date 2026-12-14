@@ -2206,6 +2206,14 @@ impl Checker {
             let context = if self.in_global_init { Some("global initializers") }
                 else if self.async_depth > 0 { Some("async functions") }
                 else if actual.direct_inline_sum().is_none() { Some("inferred containers or function values") }
+                else if !self.generic_params.is_empty()
+                    && matches!(family.carrier(), crate::types::SumCarrier::SplitU64)
+                {
+                    // Legacy erased type parameters can be coerced to a scalar
+                    // in a generic body. Keep the wider private carrier out
+                    // of that boundary until its scalar provenance is proven.
+                    Some("unresolved generic function bodies")
+                }
                 else { None };
             if let Some(context) = context {
                 self.set_type(e.id, Type::Error);

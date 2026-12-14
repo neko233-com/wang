@@ -116,14 +116,15 @@ impl FloatTy {
     }
 }
 
-/// Narrow signed/unsigned payload domains. Keeping widths closed makes it
-/// impossible to construct a one-word sum that has no room for its tag.
+/// Fixed signed/unsigned payload widths shared by every inline sum arm.
+/// A full-width lane selects the separate-tag carrier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(u8)]
 pub enum SumWidth {
     W8 = 8,
     W16 = 16,
     W32 = 32,
+    W64 = 64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -131,8 +132,6 @@ pub enum SumPayload {
     Bool,
     Signed(SumWidth),
     Unsigned(SumWidth),
-    /// Full unsigned lane for checked split-carrier specializations.
-    Unsigned64,
 }
 
 impl SumPayload {
@@ -143,23 +142,17 @@ impl SumPayload {
             Type::Int(IntTy::I8) => Self::Signed(W8),
             Type::Int(IntTy::I16) => Self::Signed(W16),
             Type::Int(IntTy::I32) => Self::Signed(W32),
+            Type::Int(IntTy::I64) => Self::Signed(W64),
             Type::UInt(UIntTy::U8) => Self::Unsigned(W8),
             Type::UInt(UIntTy::U16) => Self::Unsigned(W16),
             Type::UInt(UIntTy::U32) => Self::Unsigned(W32),
+            Type::UInt(UIntTy::U64) => Self::Unsigned(W64),
             _ => return None,
         })
     }
 
-    pub fn from_option_type(ty: &Type) -> Option<Self> {
-        if *ty == Type::UInt(UIntTy::U64) {
-            Some(Self::Unsigned64)
-        } else {
-            Self::from_type(ty)
-        }
-    }
-
     pub const fn is_unsigned(self) -> bool {
-        matches!(self, Self::Unsigned(_) | Self::Unsigned64)
+        matches!(self, Self::Unsigned(_))
     }
 
     pub const fn ty(self) -> Type {
@@ -169,10 +162,11 @@ impl SumPayload {
             Self::Signed(W8) => Type::Int(IntTy::I8),
             Self::Signed(W16) => Type::Int(IntTy::I16),
             Self::Signed(W32) => Type::Int(IntTy::I32),
+            Self::Signed(W64) => Type::Int(IntTy::I64),
             Self::Unsigned(W8) => Type::UInt(UIntTy::U8),
             Self::Unsigned(W16) => Type::UInt(UIntTy::U16),
             Self::Unsigned(W32) => Type::UInt(UIntTy::U32),
-            Self::Unsigned64 => Type::UInt(UIntTy::U64),
+            Self::Unsigned(W64) => Type::UInt(UIntTy::U64),
         }
     }
 
@@ -180,7 +174,6 @@ impl SumPayload {
         match self {
             Self::Bool => 1,
             Self::Signed(width) | Self::Unsigned(width) => width as u8,
-            Self::Unsigned64 => 64,
         }
     }
 
@@ -237,11 +230,8 @@ impl InlineFamily {
 }
 
 impl InlineSum {
-    /// The ordinary packed scalar pairs plus the explicitly supported split Result.
+    /// Both Result arms use the same scalar classifier as Option.
     pub fn from_result_types(ok: &Type, err: &Type) -> Option<Self> {
-        if matches!((ok, err), (Type::UInt(UIntTy::U64), Type::Int(IntTy::I32))) {
-            return Some(Self::Result(SumPayload::Unsigned64, SumPayload::Signed(SumWidth::W32)));
-        }
         Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
     }
 

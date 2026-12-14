@@ -1,0 +1,124 @@
+import "fixtures/f2-integer-sums/bridge.wang" as bridge;
+
+var trace: int32 = 0;
+
+fn mark_signed(value: int64, digit: int32) -> int64 {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn mark_unsigned(value: uint64) -> uint64 {
+    trace = trace * 10 + 2;
+    return value;
+}
+
+fn forward_flag(input: Result<bool, uint64>) -> Result<bool, uint64> {
+    return Result.Ok(Result.Try(input));
+}
+
+fn narrow_signed(code: int64) -> Result<int64, int32> {
+    let packed: Result<int32, int32> = Result.Err(code as int32);
+    return Result.Ok(Result.Try(packed));
+}
+
+fn keep_signed_err(shared: Arc<int32>, ok: bool, code: int64) -> Result<uint64, int64> {
+    let outer = shared.Clone();
+    {
+        let inner = shared.Clone();
+        return Result.Ok(Result.Try(bridge.signed_error(ok, mark_signed(code, 1))));
+    }
+}
+
+fn keep_unsigned_err(shared: Arc<int32>, ok: bool, value: int64, code: uint64) -> Result<int64, uint64> {
+    let outer = shared.Clone();
+    {
+        let inner = shared.Clone();
+        let transferred = Result.Try(bridge.unsigned_error(ok, mark_signed(value, 1), mark_unsigned(code)));
+        trace = trace * 10 + 3;
+        return Result.Ok(transferred);
+    }
+}
+
+@test
+fn signed_optional_uses_all_bits_and_independent_absence() {
+    let minimum: int64 = -9223372036854775807 - 1;
+    let maximum: int64 = 9223372036854775807;
+    let missing = bridge.optional(false, minimum);
+    let zero = bridge.optional(true, 0);
+    let min = Option.Some(minimum);
+    let max = Option.Some(maximum);
+    Assert(zero != missing);
+    Assert(min != max);
+    Assert(bridge.optional(true, minimum) == min);
+    Assert(bridge.optional(true, maximum) == max);
+    let signed = match (min) {
+        Option.Some(payload) if (payload < 0) => payload,
+        Option.Some(other) => other,
+        Option.None() => 0,
+    };
+    AssertEq(signed, minimum);
+}
+
+@test
+fn results_keep_both_full_width_arms_and_exact_error_propagation() {
+    let min: int64 = -9223372036854775807 - 1;
+    let max: uint64 = (-1) as uint64;
+    let wide_ok: Result<int64, uint64> = Result.Ok(min);
+    let wide_err: Result<int64, uint64> = Result.Err(max);
+    let zero_ok: Result<int64, uint64> = Result.Ok(0);
+    let zero_err: Result<int64, uint64> = Result.Err(0);
+    let packed_err_widened: Result<int64, int32> = Result.Err(-2147483648);
+    let false_ok: Result<bool, uint64> = Result.Ok(false);
+    let flag_err: Result<bool, uint64> = Result.Err(max);
+    Assert(zero_ok != zero_err);
+    Assert(wide_ok != wide_err);
+    Assert(forward_flag(false_ok) == false_ok);
+    Assert(forward_flag(flag_err) == flag_err);
+    let flag = match (forward_flag(false_ok)) {
+        Result.Ok(payload) => payload,
+        Result.Err(_) => true,
+    };
+    Assert(!flag);
+    Assert(narrow_signed(-2147483648) == packed_err_widened);
+    Assert(bridge.unsigned_error(true, min, max) == wide_ok);
+    Assert(bridge.unsigned_error(false, min, max) == wide_err);
+
+    let actual_unsigned = match (wide_err) {
+        Result.Ok(_) => 0,
+        Result.Err(payload) => payload,
+    };
+    AssertEq(actual_unsigned, max);
+
+    let shared: Arc<int32> = Arc.New(9);
+    let before = shared.StrongCount();
+    let signed_err: Result<uint64, int64> = Result.Err(min);
+    let signed_ok: Result<uint64, int64> = Result.Ok(4294967295);
+    trace = 0;
+    Assert(keep_signed_err(shared, false, min) == signed_err);
+    AssertEq(trace, 1);
+    AssertEq(shared.StrongCount(), before);
+    let actual_signed = match (signed_err) {
+        Result.Ok(_) => 0,
+        Result.Err(payload) if (payload < 0) => payload,
+        Result.Err(_) => 0,
+    };
+    AssertEq(actual_signed, min);
+    trace = 0;
+    Assert(keep_signed_err(shared, true, min) == signed_ok);
+    AssertEq(trace, 1);
+    AssertEq(shared.StrongCount(), before);
+    trace = 0;
+    Assert(keep_unsigned_err(shared, false, min, max) == wide_err);
+    AssertEq(trace, 12);
+    AssertEq(shared.StrongCount(), before);
+    trace = 0;
+    Assert(keep_unsigned_err(shared, true, min, max) == wide_ok);
+    AssertEq(trace, 123);
+    AssertEq(shared.StrongCount(), before);
+}
+
+fn main() {
+    signed_optional_uses_all_bits_and_independent_absence();
+    results_keep_both_full_width_arms_and_exact_error_propagation();
+    Io.Println("fixed integer sums passed");
+}

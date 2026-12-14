@@ -1,13 +1,13 @@
 use wang_core::{
     driver::build_sources,
-    types::{InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload},
+    types::{InlineFamily, InlineSum, InlineVariant, SumCarrier, SumPayload, SumWidth},
     value::InlineSumValue,
     BufferHost, Value, Vm,
 };
 
 #[test]
 fn split_option_preserves_every_payload_without_expanding_the_vm_word_carrier() {
-    let layout = InlineSum::Option(SumPayload::Unsigned64);
+    let layout = InlineSum::Option(SumPayload::Unsigned(SumWidth::W64));
     assert_eq!(layout.carrier(), SumCarrier::SplitU64);
     let vm_layout = std::mem::size_of::<InlineSumValue>();
     assert!(vm_layout <= 16);
@@ -45,8 +45,8 @@ fn wide_option_is_still_an_internal_inline_scalar() {
         ),
         ("async fn f(x:Option<uint64>) {}", "E_OPTION_CONTEXT"),
         ("extern fn f(x:Option<uint64>);", "E_OPTION_CONTEXT"),
-        ("fn f(x:Result<uint64,bool>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Option<int64>) {}", "E_OPTION_PAYLOAD"),
+        ("fn f(x:Result<uint64,float64>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Option<float64>) {}", "E_OPTION_PAYLOAD"),
     ] {
         let errors =
             build_sources("main.wang", &[("main.wang".into(), source.into())]).expect_err(source);

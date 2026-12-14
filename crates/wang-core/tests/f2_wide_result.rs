@@ -8,7 +8,10 @@ use wang_core::{
 
 #[test]
 fn split_result_preserves_canonical_payload_words_and_an_independent_tag() {
-    let layout = InlineSum::Result(SumPayload::Unsigned64, SumPayload::Signed(SumWidth::W32));
+    let layout = InlineSum::Result(
+        SumPayload::Unsigned(SumWidth::W64),
+        SumPayload::Signed(SumWidth::W32),
+    );
     assert_eq!(layout.carrier(), SumCarrier::SplitU64);
     assert!(std::mem::size_of::<InlineSumValue>() <= 16);
     #[cfg(target_pointer_width = "64")]
@@ -42,10 +45,10 @@ fn split_result_preserves_canonical_payload_words_and_an_independent_tag() {
 #[test]
 fn wide_result_rejects_unsupported_payloads_and_escape_contexts() {
     for (source, code) in [
-        ("fn f(x:Result<uint64,bool>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Result<int64,int32>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Result<int32,uint64>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Result<uint64,uint64>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<uint64,float32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<memview,int32>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<float64,uint64>) {}", "E_RESULT_PAYLOAD"),
+        ("fn f(x:Result<uint64,string>) {}", "E_RESULT_PAYLOAD"),
         ("fn f(x:Result<uint64,int32>)->any { return x; }", "E_RESULT_CONTEXT"),
         ("let g:Result<uint64,int32> = Result.Ok(0);", "E_RESULT_CONTEXT"),
         ("class R { value: Result<uint64,int32>; }", "E_RESULT_CONTEXT"),
