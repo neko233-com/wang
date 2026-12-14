@@ -451,7 +451,7 @@ fn main() {
 | `Arc.New` | `value: T`（标量/字符串/数组） | `arc<T>` | 跨线程原子强引用；可变容器与对象句柄不可放入 |
 | `Arena.Begin` | — | `arena` | 开启一帧 |
 
-`rc<T>` / `arc<T>` 方法：`clone()`（计数 +1）、`get()`（取内层值）、`strong_count()`、`downgrade()`（产生 `weak<T>`）。`weak<T>` 方法：`upgrade()`（存活返回强引用，已释放返回空）、`strong_count()`。`arena` 方法：`alloc(value)`（返回槽位句柄）、`end()`（整帧释放）、`Len()`。`arenaref<T>` 方法：`get()`。
+`rc<T>` / `arc<T>` 方法：`clone()`（计数 +1）、`get()`（取内层值）、`strong_count()`、`downgrade()`（产生 `weak<T>`）。`weak<T>` 提供 `strong_count()`；`Weak<int64>.Upgrade()` 返回 `Option<rc<int64>>`，存活时匹配 `Some`，过期时匹配 `None`。`arena` 方法：`alloc(value)`（返回槽位句柄）、`end()`（整帧释放）、`Len()`。`arenaref<T>` 方法：`get()`。
 
 边界：强引用互持形成的环是设计内泄漏，直到进程或 arena 销毁；`weak<T>` 是唯一内置断环手段；`rc<T>` 不能隐式传给 `arc<T>` 参数（检查期报错）；本轮无借用检查器（属后续切片）。
 

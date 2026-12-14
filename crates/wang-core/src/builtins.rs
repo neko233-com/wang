@@ -16,7 +16,7 @@ use crate::interp::{RuntimeError, SendValue, Vm};
 use crate::ir::{AssertionFailure, SignedDecimal, SimdElement, SimdMemory, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
-use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, MemView, Obj, Value};
+use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, LocalRcOption, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -2773,10 +2773,10 @@ pub fn call_method<H: Host>(
             _ => Err(err(module, span, format!("`rc` has no method `{name}`"))),
         },
         Value::WeakRc(weak) => match name {
-            "Upgrade" => match weak.upgrade() {
-                Some(strong) => Ok(Value::Rc(strong)),
-                None => Ok(Value::Void),
-            },
+            "Upgrade" => Ok(Value::LocalRcOption(match weak.upgrade() {
+                Some(strong) => LocalRcOption::Local(strong),
+                None => LocalRcOption::None,
+            })),
             "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
             _ => Err(err(module, span, format!("`weak` has no method `{name}`"))),
         },
@@ -2797,10 +2797,10 @@ pub fn call_method<H: Host>(
             }
         }
         Value::WeakArc(weak) => match name {
-            "Upgrade" => match weak.upgrade() {
-                Some(strong) => Ok(Value::RcFromArc(strong)),
-                None => Ok(Value::Void),
-            },
+            "Upgrade" => Ok(Value::LocalRcOption(match weak.upgrade() {
+                Some(strong) => LocalRcOption::Shared(strong),
+                None => LocalRcOption::None,
+            })),
             "StrongCount" => Ok(Value::Int(weak.strong_count() as i64)),
             _ => Err(err(module, span, format!("`weak` has no method `{name}`"))),
         },

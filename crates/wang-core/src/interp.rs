@@ -1079,6 +1079,12 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(module, call_span,
                 "host or indirect calls cannot invoke a function with var parameters"));
         }
+        if !checked_direct_call && std::iter::once(&f.ret).chain(f.params.iter().map(|(_, ty)| ty))
+            .any(|ty| ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc()))
+        {
+            return Err(RuntimeError::new(module, call_span,
+                "Option<rc<int64>> requires a direct checked Wang call"));
+        }
         if f.is_extern {
             if f.dll.is_some() {
                 return crate::ffi::call_dll(f, &args, call_span);
@@ -1233,9 +1239,13 @@ impl<H: Host> Vm<H> {
         if let Some(receiver) = receiver {
             scopes[0].insert("self".to_string(), receiver);
         }
-        for (index, (name, _)) in f.params.iter().enumerate() {
+        for (index, (name, ty)) in f.params.iter().enumerate() {
             let value = match args.get_mut(index) {
-                Some(slot) if f.take_params.binary_search(&index).is_ok() =>
+                // The evaluated optional already owns its reference. Move that
+                // owner into the parameter scope instead of keeping a redundant
+                // strong reference in the caller's argument vector.
+                Some(slot) if f.take_params.binary_search(&index).is_ok()
+                    || ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc()) =>
                     std::mem::replace(slot, Value::Void),
                 Some(slot) => slot.clone(),
                 None => Value::Void,
@@ -1739,7 +1749,7 @@ impl<H: Host> Vm<H> {
                 let plan = MatchPlan::lower(expr).expect("checked match expression");
                 let subject = self.eval(module, scopes, plan.subject)?;
                 if let Some(layout) = self.expr_type(plan.subject.id).direct_inline_sum() {
-                    if !matches!(&subject, Value::InlineSum(value) if value.layout() == layout) {
+                    if subject.inline_layout() != Some(layout) {
                         return Err(RuntimeError::new(module, expr.span, "invalid checked inline-sum layout"));
                     }
                 }
@@ -2082,7 +2092,10 @@ impl<H: Host> Vm<H> {
                     }
                     self.eval(module, scopes, operand)
                 }).collect::<Result<Vec<_>, _>>()?;
-                self.invoke_function(target, name, values, span, plan.requires_checked_direct_call())
+                let owns_rc = |operand: &Expr| self.expr_type(operand.id)
+                    .direct_inline_sum().is_some_and(|layout| layout.owns_rc());
+                let checked = plan.requires_checked_direct_call() || owns_rc(expr) || plan.operands().any(owns_rc);
+                self.invoke_function(target, name, values, span, checked)
             }
             CallTarget::Builtin("Channel.Select") => {
                 let pair = crate::ir::ChannelSelectPair::bind(
@@ -2115,6 +2128,12 @@ impl<H: Host> Vm<H> {
                 self.invoke_function(target, reader, vec![view], span, false)
             }
             CallTarget::InlineSum { variant, layout } => {
+                if layout.owns_rc() {
+                    return match (variant, plan.arguments()) {
+                        (crate::types::InlineVariant::None, []) => Ok(Value::LocalRcOption(crate::value::LocalRcOption::None)),
+                        _ => Err(RuntimeError::new(module, span, "an owned Some requires Weak.Upgrade")),
+                    };
+                }
                 let payload = match plan.arguments() {
                     [] => None,
                     [arg] => Some(self.eval(module, scopes, arg)?),

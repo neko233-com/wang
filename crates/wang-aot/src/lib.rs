@@ -314,6 +314,7 @@ fn is_handle_type(ty: &Type) -> bool {
 fn drop_op(ty: &Type) -> Option<i64> {
     match ty {
         Type::Rc(_) | Type::Arc(_) => Some(222),
+        Type::InlineSum(layout) if layout.owns_rc() => Some(222),
         Type::Weak(_) => Some(224),
         Type::ArenaRef(_) => Some(233),
         Type::Arena => Some(234),
@@ -3189,7 +3190,13 @@ impl<'a> AotCompiler<'a> {
         let cleanup_from = state.drops.len();
         let mut values = Vec::with_capacity(arity);
         for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
-            let value = self.emit_call_operand(builder, state, operand, param.value_type)?;
+            let mut value = self.emit_call_operand(builder, state, operand, param.value_type)?;
+            if self.expr_type(operand.id)?.direct_inline_sum().is_some_and(|layout| layout.owns_rc()) {
+                // As in the VM argument vector, the caller keeps this retained
+                // optional owner alive before evaluating later operands and until return.
+                value = self.own_result(builder, operand, value, 222)?;
+                state.drops.push((value, 222));
+            }
             if plan.takes_argument(i) {
                 if let ExprKind::Ident(name) = &operand.kind {
                     let variable = state.lookup(name)

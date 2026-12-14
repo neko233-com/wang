@@ -1,6 +1,6 @@
 // Weak post-release and integer Arc task transport: VM and Windows/Linux x64 native.
 
-// ---- weak<T>: upgrade returns void after the strong handle died ------------
+// ---- weak<int64>: upgrade returns None after the last strong owner dies ----
 
 fn released_weak() -> weak<int> {
     let x: rc<int> = Rc.New(42);
@@ -8,12 +8,14 @@ fn released_weak() -> weak<int> {
 }
 
 @test
-fn weak_upgrade_is_void_after_release() {
+fn weak_upgrade_is_none_after_release() {
     let w: weak<int> = released_weak();
-    // `x` died when `released_weak` returned, the strong count hit zero and the
-    // value was released exactly once. The weak handle must upgrade to a void
-    // value, not revive a dangling pointer.
-    Assert(Reflect.TypeOf(w.Upgrade()) == "void");
+    let expired = match (w.Upgrade()) {
+        Option.Some(_) => false,
+        Option.None() => true,
+    };
+    Assert(expired);
+    AssertEq(w.StrongCount(), 0);
 }
 
 // ---- arc<T>: cross-threaded atomic reference counting -----------------------

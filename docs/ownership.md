@@ -57,14 +57,15 @@ let t: Task = Task.Launch(worker, a, 1000, ch);
 ## 4. `weak<T>` — 弱引用（唯一内置断环手段）
 
 ```wang
-let w: weak<int> = a.downgrade();
-let revived: rc<int> = w.upgrade(); // 存活：返回强引用
-// 强引用全部释放后：
-w.upgrade();                        // 返回空（void），不复活悬垂指针
+let w: weak<int64> = a.Downgrade();
+let value = match (w.Upgrade()) {
+    Option.Some(revived) => revived.Get(),
+    Option.None() => 0,
+};
 ```
 
-- `upgrade()` 在强引用存活时返回局部 `rc<T>`，原强引用来自 `Rc` 或 `Arc` 时都一样。它保留原先的控制块，不复制负载、不创建第二份引用计数。来自 `Arc` 的局部句柄也不能作为 `Arc` 传给任务；
-- 最后一个强引用离开后，`upgrade()` 仍按原接口返回 `void`；此修复不引入 `Option` 返回、自动断环或新的宿主转换；
+- `Weak<int64>.Upgrade()`（`int` 是 `int64` 的别名）返回 `Option<rc<int64>>`：`Some` 保留原控制块，不复制负载、不分配 Option 对象，`None` 表示强引用已全部离开，不会复活对象。`Rc` 和 `Arc` 来源都产生局部句柄，不能作为 `Arc` 传给任务。旧的直接绑定 `rc<int64>` 写法请改成匹配；其他 Weak 负载不支持 `Upgrade()`；
+- 该 Option 可用于显式初始化的不可变局部或直接同步 Wang 调用。`Some` 只能由已检查的 Upgrade 产生；显式 `Option.None()` 需要类型上下文。它不是外部 ABI 或集合布局；动态擦除、字段、全局、比较与 Task 传输等未纳入支持。这个切片已在 VM 与 Windows x64 原生验证；
 - 父 ↔ 子互相引用时，回指方向用 `weak<T>` 而不是第二个强引用，父释放后子即可被回收；
 - `strong_count()` 返回存活强引用数（不含弱引用本身）。
 

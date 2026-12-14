@@ -152,6 +152,7 @@ impl InlineSumValue {
         let (word, split_tag) = match layout.carrier() {
             SumCarrier::Packed { .. } => (layout.tag(variant) | bits, false),
             SumCarrier::SplitU64 => (bits, variant.is_high_tag()),
+            SumCarrier::RcNiche => return None,
         };
         Some(Self { layout, word, split_tag })
     }
@@ -171,6 +172,7 @@ impl InlineSumValue {
         match self.layout.carrier() {
             SumCarrier::Packed { .. } => self.layout.variant(self.word),
             SumCarrier::SplitU64 => self.layout.family().variants()[usize::from(self.split_tag)],
+            SumCarrier::RcNiche => unreachable!("owned references are not scalar bits"),
         }
     }
 
@@ -188,11 +190,25 @@ impl InlineSumValue {
     }
 }
 
+/// Inline owning payload for the exact checked Option<rc<int64>>.
+/// The Arc-backed alternative exposes only local Rc authority.
+#[derive(Clone, Debug)]
+#[doc(hidden)]
+pub enum LocalRcOption {
+    None,
+    Local(Rc<RefCell<Value>>),
+    Shared(Arc<Mutex<Shared>>),
+}
+
+const _: () = assert!(std::mem::size_of::<LocalRcOption>() <= std::mem::size_of::<InlineSumValue>());
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Void,
     Bool(bool),
     InlineSum(InlineSumValue),
+    #[doc(hidden)]
+    LocalRcOption(LocalRcOption),
     Int(i64),
     Int32x4(Int32x4),
     Float32x4(Float32x4),
@@ -236,9 +252,19 @@ pub enum Value {
 }
 
 impl Value {
+    pub(crate) fn inline_layout(&self) -> Option<InlineSum> {
+        match self {
+            Self::InlineSum(value) => Some(value.layout()),
+            Self::LocalRcOption(_) => Some(InlineSum::RcOptionI64),
+            _ => None,
+        }
+    }
+
     pub fn inline_variant(&self) -> Option<crate::types::InlineVariant> {
         match self {
             Value::InlineSum(value) => Some(value.variant()),
+            Value::LocalRcOption(LocalRcOption::None) => Some(InlineVariant::None),
+            Value::LocalRcOption(_) => Some(InlineVariant::Some),
             _ => None,
         }
     }
@@ -246,6 +272,8 @@ impl Value {
     pub fn inline_payload(&self) -> Option<Self> {
         match self {
             Value::InlineSum(value) => value.payload(),
+            Value::LocalRcOption(LocalRcOption::Local(owner)) => Some(Value::Rc(Rc::clone(owner))),
+            Value::LocalRcOption(LocalRcOption::Shared(owner)) => Some(Value::RcFromArc(Arc::clone(owner))),
             _ => None,
         }
     }
@@ -339,6 +367,7 @@ impl Value {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
             Value::InlineSum(value) => value.layout().to_string(),
+            Value::LocalRcOption(_) => InlineSum::RcOptionI64.to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
             Value::Float32x4(_) => "float32x4".to_string(),
@@ -376,6 +405,8 @@ impl Value {
                 let payload = value.payload().map_or_else(String::new, |value| value.display());
                 format!("{family}.{variant:?}({payload})")
             },
+            Value::LocalRcOption(LocalRcOption::None) => "Option.None()".into(),
+            Value::LocalRcOption(_) => "Option.Some(<local rc>)".into(),
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
             Value::Float32x4(Float32x4(lanes)) => format!("float32x4({lanes:?})"),
@@ -862,14 +893,19 @@ mod ownership_tests {
         let mut call = |name, value| {
             call_method(&mut vm, name, value, Vec::new(), 0, Span::default()).unwrap()
         };
-        let local = call("Upgrade", Value::WeakArc(weak.clone()));
-        let Value::RcFromArc(held) = &local else {
-            panic!("expected local authority, got {local:?}");
+        let optional = call("Upgrade", Value::WeakArc(weak.clone()));
+        let Value::LocalRcOption(LocalRcOption::Shared(held)) = &optional else {
+            panic!("expected a present local optional reference, got {optional:?}");
         };
         assert!(Arc::ptr_eq(backing, held));
         assert!(SendValue::from_value(&owner).is_ok());
+        assert!(SendValue::from_value(&optional).is_err());
+        assert_eq!(weak.strong_count(), 2);
+        let local = optional.inline_payload().expect("binding live payload");
         assert!(SendValue::from_value(&local).is_err());
         assert_eq!(local.display(), "rc(42)");
+        assert_eq!(weak.strong_count(), 3);
+        drop(optional);
         assert_eq!(weak.strong_count(), 2);
         let cloned = call("Clone", local.clone());
         assert!(values_equal(&local, &cloned));
@@ -881,7 +917,8 @@ mod ownership_tests {
         assert_eq!(derived.strong_count(), 1);
         assert_eq!(call("Get", local).as_i64(), Some(42));
         assert_eq!(derived.strong_count(), 0);
-        assert!(matches!(call("Upgrade", Value::WeakArc(derived)), Value::Void));
+        assert!(matches!(call("Upgrade", Value::WeakArc(derived)),
+            Value::LocalRcOption(LocalRcOption::None)));
     }
 
     #[test]

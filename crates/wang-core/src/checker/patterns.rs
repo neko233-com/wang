@@ -168,9 +168,9 @@ impl Checker {
                         };
                         self.error_code(module, *at, code,
                             format!("{} pattern binding `{name}` cannot shadow a visible local or parameter", variant.pattern_name()));
-                    } else if let Some(payload) = layout.payload(*variant) {
+                    } else if let Some(payload) = layout.payload_type(*variant) {
                         self.scopes.push(HashMap::new());
-                        self.declare(name, payload.ty(), false, *at);
+                        self.declare(name, payload, false, *at);
                         payload_scope = true;
                     }
                 }

@@ -224,20 +224,25 @@ fn ty(t: &Option<TypeRef>) -> Option<String> {
 }
 
 fn inline_payload_name(subject: Option<&str>, variant: crate::types::InlineVariant) -> Option<String> {
-    use crate::types::{InlineSum, InlineVariant, SumPayload};
+    use crate::types::{InlineSum, InlineVariant};
     let subject = subject?;
     let layout = match variant {
         InlineVariant::None => return None,
         InlineVariant::Some => {
-            let payload = subject.strip_prefix("Option<")?.strip_suffix('>')?;
-            InlineSum::Option(SumPayload::from_type(&Type::from_name(payload.trim())?)?)
+            let payload = subject.strip_prefix("Option<")?.strip_suffix('>')?.trim();
+            let ty = if let Some(rc) = payload.strip_prefix("rc<").or_else(|| payload.strip_prefix("Rc<")) {
+                Type::Rc(Box::new(Type::from_name(rc.strip_suffix('>')?.trim())?))
+            } else {
+                Type::from_name(payload)?
+            };
+            InlineSum::from_option_type(&ty)?
         }
         InlineVariant::Ok | InlineVariant::Err => {
             let (ok, err) = subject.strip_prefix("Result<")?.strip_suffix('>')?.split_once(',')?;
             InlineSum::from_result_types(&Type::from_name(ok.trim())?, &Type::from_name(err.trim())?)?
         }
     };
-    Some(layout.payload(variant)?.ty().to_string())
+    Some(layout.payload_type(variant)?.to_string())
 }
 
 impl Builder {

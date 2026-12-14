@@ -122,7 +122,7 @@ impl Checker {
     ) -> Type {
         let layout = match (family, args) {
             (InlineFamily::Option, [payload]) => {
-                SumPayload::from_type(&self.resolve_type(payload, module)).map(InlineSum::Option)
+                InlineSum::from_option_type(&self.resolve_type(payload, module))
             }
             (InlineFamily::Result, [ok, err]) => {
                 let ok = self.resolve_type(ok, module);
@@ -140,7 +140,7 @@ impl Checker {
     fn reject_sum_payload(&mut self, module: usize, span: Span, family: InlineFamily) -> Type {
         let (code, message) = match family {
             InlineFamily::Option => ("E_OPTION_PAYLOAD",
-                "Option<P> requires bool or signed/unsigned 8-, 16-, 32-, or 64-bit integer payloads"),
+                "Option<P> requires bool, an integer payload, or the local rc<int64> produced by Weak.Upgrade"),
             InlineFamily::Result => ("E_RESULT_PAYLOAD",
                 "each Result<Ok, Err> arm requires bool or a signed/unsigned 8-, 16-, 32-, or 64-bit integer payload"),
         };
@@ -183,6 +183,12 @@ impl Checker {
         let context = expected
             .and_then(Type::direct_inline_sum)
             .filter(|s| s.family() == family);
+        if variant == InlineVariant::Some && context.is_some_and(InlineSum::owns_rc) {
+            if let [expr] = args { self.check_expr(expr, None); }
+            self.error_code(self.current_module, call.span, "E_OPTION_RC_PRODUCER",
+                "only Weak<int64>.Upgrade() can produce Some for Option<rc<int64>>");
+            return Type::Error;
+        }
         let layout = if let (None, InlineVariant::Some, [expr]) = (context, variant, args) {
             let actual = self.check_expr(expr, None);
             let payload = if matches!(actual, Type::LitInt(_)) {
@@ -190,6 +196,10 @@ impl Checker {
             } else if let Some(payload) = SumPayload::from_type(&actual) {
                 payload
             } else if actual.is_error() {
+                return Type::Error;
+            } else if InlineSum::from_option_type(&actual).is_some_and(InlineSum::owns_rc) {
+                self.error_code(self.current_module, call.span, "E_OPTION_RC_PRODUCER",
+                    "only Weak<int64>.Upgrade() can produce Some for Option<rc<int64>>");
                 return Type::Error;
             } else {
                 return self.reject_sum_payload(self.current_module, expr.span, family);

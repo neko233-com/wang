@@ -67,6 +67,13 @@ impl AotCompiler<'_> {
         let subject = plan.subject;
         let ty = self.expr_type(subject.id)?;
         let input = self.expr(builder, state, subject)?;
+        let owned_subject_from = state.drops.len();
+        let owns_subject = ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc());
+        let input = if owns_subject {
+            let retained = self.own_result(builder, subject, input, 222)?;
+            state.drops.push((retained, 222));
+            retained
+        } else { input };
         let join = builder.create_block();
         builder.append_block_param(join, ct.ir());
         let mut fresh = matches!(result_ty, Type::Str);
@@ -74,12 +81,22 @@ impl AotCompiler<'_> {
         for arm in plan.arms() {
             let miss = builder.create_block();
             self.pattern_test(builder, state, input, &ty, arm.pattern, miss)?;
+            let binding_from = state.drops.len();
             let bound = if let PatternPlan::InlineSum(variant, Some(name)) = arm.pattern {
                 let layout = ty.direct_inline_sum().ok_or("AOT checked sum pattern has no layout")?;
-                let (payload, codec) = inline_sum::payload(builder, layout, input, variant)?;
-                let ct = cl_type(&codec.ty())?.ok_or("AOT checked sum pattern has no payload register")?;
+                let payload_ty = layout.payload_type(variant).ok_or("AOT checked sum pattern has no payload type")?;
+                let payload = if layout.owns_rc() {
+                    // Only the Some branch reaches this point. A fresh local
+                    // owner is destroyed on both an arm hit and a guard miss.
+                    let retained = self.own(builder, 221, input, None);
+                    state.drops.push((retained, 222));
+                    retained
+                } else {
+                    inline_sum::payload(builder, layout, input, variant)?.0
+                };
+                let ct = cl_type(&payload_ty)?.ok_or("AOT checked sum pattern has no payload register")?;
                 state.push_scope();
-                let slot = state.bind_typed(builder, name, ct, codec.ty());
+                let slot = state.bind_typed(builder, name, ct, payload_ty);
                 builder.def_var(slot, payload);
                 true
             } else {
@@ -88,10 +105,19 @@ impl AotCompiler<'_> {
             if let Some(guard) = arm.guard {
                 let condition = self.expr(builder, state, guard)?;
                 let pass = self.as_bool(builder, condition);
-                require(builder, pass, miss);
+                if binding_from < state.drops.len() {
+                    let rejected = builder.create_block();
+                    require(builder, pass, rejected);
+                    let accepted = builder.current_block().expect("checked guard success");
+                    builder.switch_to_block(rejected);
+                    self.cleanup(builder, state, binding_from);
+                    builder.ins().jump(miss, &[]);
+                    builder.switch_to_block(accepted);
+                } else {
+                    require(builder, pass, miss);
+                }
             }
             let raw = self.expr(builder, state, arm.result)?;
-            if bound { state.pop_scope(); }
             fresh &= state.temps.remove(&raw);
             let result = if let Some(op) = drop_op(result_ty) {
                 self.own_result(builder, arm.result, raw, op)?
@@ -100,6 +126,9 @@ impl AotCompiler<'_> {
             } else {
                 self.coerce(builder, raw, ct)
             };
+            self.cleanup(builder, state, binding_from);
+            state.drops.truncate(binding_from);
+            if bound { state.pop_scope(); }
             builder.ins().jump(join, &[BlockArg::Value(result)]);
             if arm.is_fallback() {
                 fallback = true;
@@ -110,11 +139,15 @@ impl AotCompiler<'_> {
         if !fallback {
             // Checked finite domains cannot miss. Never execute the last
             // result unconditionally if a foreign value violates that invariant.
+            if owns_subject { self.cleanup(builder, state, owned_subject_from); }
             builder.ins().trap(TrapCode::unwrap_user(1));
         }
         builder.switch_to_block(join);
         if state.temps.remove(&input) { self.free_rt(builder, input); }
-        if let Some(op) = drop_op(&ty) {
+        if owns_subject {
+            self.cleanup(builder, state, owned_subject_from);
+            state.drops.truncate(owned_subject_from);
+        } else if let Some(op) = drop_op(&ty) {
             if matches!(subject.kind, ExprKind::Call { .. } | ExprKind::Match { .. }) {
                 self.own(builder, op, input, None);
             }
@@ -128,6 +161,35 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_weak_option_uses_one_private_handle_without_a_wrapper() {
+        let build = crate::tests::in_memory_build(r#"
+            pub fn upgrade(weak: Weak<int64>) -> Option<rc<int64>> { return weak.Upgrade(); }
+            pub fn relay(value: Option<rc<int64>>) -> Option<rc<int64>> { return value; }
+            fn main() -> int32 {
+                let owner: Rc<int64> = Rc.New(42);
+                let weak = owner.Downgrade();
+                return match (relay(upgrade(weak))) {
+                    Option.Some(_) => 0,
+                    Option.None() => 1,
+                };
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        for name in ["upgrade", "relay"] {
+            let (id, signature) = &compiler.funcs[&format!("m0::{name}")];
+            assert_eq!(signature.params[0].value_type, types::I64);
+            assert_eq!(signature.returns[0].value_type, types::I64);
+            assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (object, _, _) = compiler.compile().unwrap();
+        for name in ["malloc", "wang_rt_alloc", "wang_obj_new", "wang_list_new"] {
+            assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
+        }
+    }
 
     #[test]
     fn full_width_result_and_propagation_use_private_win64_registers() {

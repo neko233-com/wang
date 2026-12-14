@@ -1934,6 +1934,10 @@ impl Checker {
                     self.check_expr(init, declared.as_ref())
                 };
                 let final_ty = settle_literal(declared.unwrap_or(inferred));
+                if *mutable && final_ty.direct_inline_sum().is_some_and(InlineSum::owns_rc) {
+                    self.error_code(self.current_module, *span, "E_OPTION_RC_MUTABLE",
+                        "use let for Option<rc<int64>>; mutable optional references are not supported");
+                }
                 if final_ty == Type::Void {
                     self.error(
                         self.current_module,
@@ -2307,7 +2311,7 @@ impl Checker {
                 else if self.async_depth > 0 { Some("async functions") }
                 else if actual.direct_inline_sum().is_none() { Some("inferred containers or function values") }
                 else if !self.generic_params.is_empty()
-                    && matches!(family.carrier(), crate::types::SumCarrier::SplitU64)
+                    && (family.owns_rc() || matches!(family.carrier(), crate::types::SumCarrier::SplitU64))
                 {
                     // Legacy erased type parameters can be coerced to a scalar
                     // in a generic body. Keep the wider private carrier out
@@ -3047,6 +3051,10 @@ impl Checker {
     }
 
     fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
+        if [lt, rt].into_iter().any(|ty| ty.direct_inline_sum().is_some_and(InlineSum::owns_rc)) {
+            self.reject_sum(self.current_module, span, InlineSum::RcOptionI64, "equality; match the optional reference instead");
+            return;
+        }
         if lt == &Type::Float32x4 || rt == &Type::Float32x4 {
             self.error(self.current_module, span, "compare `float32x4` lanes individually");
             return;
@@ -3668,7 +3676,12 @@ impl Checker {
                 _ => return None,
             },
             Type::Weak(inner) => match name {
-                "Upgrade" => (vec![], Type::Rc(inner.clone())),
+                "Upgrade" if **inner == Type::Int(IntTy::I64) => (vec![], InlineSum::RcOptionI64.ty()),
+                "Upgrade" => {
+                    self.error_code(module, span, "E_WEAK_UPGRADE_PAYLOAD",
+                        "Weak.Upgrade supports Weak<int64> only; use a concrete int64 owner");
+                    (vec![], Type::Error)
+                }
                 "StrongCount" => (vec![], Type::Int(IntTy::I64)),
                 _ => return None,
             },
@@ -4846,6 +4859,11 @@ impl Checker {
         }
         if self.has_record_arg(args) {
             self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
+        }
+        if args.iter().filter_map(|arg| self.types.get(arg.id as usize))
+            .any(|ty| ty.direct_inline_sum().is_some_and(InlineSum::owns_rc))
+        {
+            return Some(self.reject_sum(module, span, InlineSum::RcOptionI64, "builtin arguments; match the optional reference first"));
         }
         if args.iter().any(|arg| self.types.get(arg.id as usize) == Some(&Type::Float32x4)) {
             self.error(module, span, format!("`{name}` cannot accept `float32x4`; extract individual lanes"));

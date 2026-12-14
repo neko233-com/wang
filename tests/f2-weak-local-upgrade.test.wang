@@ -1,27 +1,66 @@
-fn retained(weak: Weak<int64>) -> Rc<int64> {
+fn retained(weak: Weak<int64>) -> Option<rc<int64>> {
     return weak.Upgrade();
 }
 
-fn inspect(local: Rc<int64>) -> int64 {
-    return local.Get();
+fn relay(value: Option<rc<int64>>, keep: bool) -> Option<rc<int64>> {
+    if (keep) {
+        return value;
+    }
+    return Option.None();
+}
+
+fn count_at(weak: Weak<int64>, expected: int64, take_arm: bool) -> bool {
+    AssertEq(weak.StrongCount(), expected);
+    return take_arm;
+}
+
+fn guarded(value: Option<rc<int64>>, weak: Weak<int64>, expected: int64, choose: bool) -> int64 {
+    return match (value) {
+        Option.Some(local) if (count_at(weak, expected, choose)) => local.Get(),
+        Option.Some(other) if (count_at(weak, expected, true)) => other.Get(),
+        Option.Some(_) => -1,
+        Option.None() => -2,
+    };
+}
+
+fn unwrap_or_zero(value: Option<rc<int64>>) -> Rc<int64> {
+    return match (value) {
+        Option.Some(local) => local,
+        Option.None() => Rc.New(0),
+    };
 }
 
 fn check_live(weak: Weak<int64>, expected: int64) {
     AssertEq(weak.StrongCount(), 1);
-    AssertEq(Reflect.TypeOf(weak.Upgrade()), "rc");
-    AssertEq(weak.StrongCount(), 1);
     {
-        let local: Rc<int64> = retained(weak);
-        AssertEq(Reflect.TypeOf(local), "rc");
-        AssertEq(inspect(local), expected);
+        let value = retained(weak);
         AssertEq(weak.StrongCount(), 2);
-        let cloned: Rc<int64> = local.Clone();
-        AssertEq(Reflect.TypeOf(cloned), "rc");
-        let again: Weak<int64> = cloned.Downgrade();
-        AssertEq(again.StrongCount(), 3);
-        AssertEq(again.Upgrade().Get(), expected);
+        AssertEq(guarded(value, weak, 5, true), expected);
+        AssertEq(guarded(value, weak, 5, false), expected);
+        AssertEq(weak.StrongCount(), 2);
+        AssertEq(guarded(weak.Upgrade(), weak, 5, false), expected);
+        AssertEq(weak.StrongCount(), 2);
+        let second = relay(value, true);
+        let explicit_empty: Option<rc<int64>> = Option.None();
+        let empty = relay(value, false);
+        AssertEq(guarded(empty, weak, 0, false), -2);
+        AssertEq(guarded(explicit_empty, weak, 0, false), -2);
         AssertEq(weak.StrongCount(), 3);
+        let local = unwrap_or_zero(second);
+        AssertEq(Reflect.TypeOf(local), "rc");
+        AssertEq(local.Get(), expected);
+        let other = local.Clone();
+        let rebound = other.Downgrade();
+        AssertEq(rebound.StrongCount(), 5);
     }
+    AssertEq(weak.StrongCount(), 1);
+    let result = match (weak.Upgrade()) {
+        Option.Some(payload) if (count_at(weak, 3, false)) => payload.Get(),
+        Option.Some(payload) if (count_at(weak, 3, true)) => payload.Get(),
+        Option.Some(_) => -1,
+        Option.None() => -2,
+    };
+    AssertEq(result, expected);
     AssertEq(weak.StrongCount(), 1);
 }
 
@@ -39,15 +78,22 @@ fn rc_weak() -> Weak<int64> {
     return weak;
 }
 
-fn last_local() -> Rc<int64> {
+fn last_optional() -> Option<rc<int64>> {
     let original: Arc<int64> = Arc.New(42);
     let weak = original.Downgrade();
     return retained(weak);
 }
 
+fn weak_from_option(value: Option<rc<int64>>) -> Weak<int64> {
+    return match (value) {
+        Option.Some(local) => local.Downgrade(),
+        Option.None() => rc_weak(),
+    };
+}
+
 fn check_dead(weak: Weak<int64>) {
     AssertEq(weak.StrongCount(), 0);
-    AssertEq(Reflect.TypeOf(weak.Upgrade()), "void");
+    AssertEq(guarded(weak.Upgrade(), weak, 0, false), -2);
     AssertEq(weak.StrongCount(), 0);
 }
 
@@ -56,9 +102,12 @@ fn main() {
     let rc_dead = rc_weak();
     check_dead(arc_dead);
     check_dead(rc_dead);
-    let last = last_local();
-    AssertEq(inspect(last), 42);
-    let last_weak = last.Downgrade();
+    let expired = weak_from_option(last_optional());
+    check_dead(expired);
+    let last = last_optional();
+    let last_weak = weak_from_option(last);
     AssertEq(last_weak.StrongCount(), 1);
-    Io.Println("checked local Weak upgrade passed");
+    AssertEq(guarded(last, last_weak, 4, true), 42);
+    AssertEq(last_weak.StrongCount(), 1);
+    Io.Println("checked owned Weak Option passed");
 }

@@ -27,8 +27,11 @@ fn rc_clone_count_delta_and_get() {
 fn weak_upgrade_revives_alive_handle() {
     let x: rc<int> = Rc.New(42);
     let w: weak<int> = x.Downgrade();
-    let revived: rc<int> = w.Upgrade();
-    AssertEq(revived.Get(), 42);
+    let value = match (w.Upgrade()) {
+        Option.Some(revived) => revived.Get(),
+        Option.None() => 0,
+    };
+    AssertEq(value, 42);
 }
 
 @test

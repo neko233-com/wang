@@ -186,12 +186,15 @@ impl SumPayload {
 pub enum SumCarrier {
     Packed { tag_mask: u64 },
     SplitU64,
+    /// A retained local Rc handle, or zero for the empty variant (native only).
+    RcNiche,
 }
 
 /// Checked, unboxed inline sum. Existing narrow layouts keep their one word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum InlineSum {
     Option(SumPayload),
+    RcOptionI64,
     Result(SumPayload, SumPayload),
 }
 
@@ -230,6 +233,24 @@ impl InlineFamily {
 }
 
 impl InlineSum {
+    pub fn from_option_type(payload: &Type) -> Option<Self> {
+        match payload {
+            Type::Rc(inner) if **inner == Type::Int(IntTy::I64) => Some(Self::RcOptionI64),
+            _ => SumPayload::from_type(payload).map(Self::Option),
+        }
+    }
+
+    pub const fn owns_rc(self) -> bool { matches!(self, Self::RcOptionI64) }
+
+    /// Pattern bindings use the semantic payload; scalar bit packing still
+    /// uses the separate numeric-only codec.
+    pub fn payload_type(self, variant: InlineVariant) -> Option<Type> {
+        match (self, variant) {
+            (Self::RcOptionI64, InlineVariant::Some) => Some(Type::Rc(Box::new(Type::Int(IntTy::I64)))),
+            _ => self.payload(variant).map(SumPayload::ty),
+        }
+    }
+
     /// Both Result arms use the same scalar classifier as Option.
     pub fn from_result_types(ok: &Type, err: &Type) -> Option<Self> {
         Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
@@ -238,12 +259,16 @@ impl InlineSum {
     pub const fn ty(self) -> Type { Type::InlineSum(self) }
 
     pub const fn family(self) -> InlineFamily {
-        match self { Self::Option(_) => InlineFamily::Option, Self::Result(..) => InlineFamily::Result }
+        match self {
+            Self::Option(_) | Self::RcOptionI64 => InlineFamily::Option,
+            Self::Result(..) => InlineFamily::Result,
+        }
     }
 
     pub fn carrier(self) -> SumCarrier {
         let width = match self {
             Self::Option(payload) => payload.bits(),
+            Self::RcOptionI64 => return SumCarrier::RcNiche,
             Self::Result(ok, err) => ok.bits().max(err.bits()),
         };
         if width == 64 {
@@ -257,7 +282,7 @@ impl InlineSum {
     /// no tag bit in its payload word.
     pub fn tag_mask(self) -> u64 {
         let SumCarrier::Packed { tag_mask } = self.carrier() else {
-            panic!("a split inline sum does not carry a tag in the payload word");
+            panic!("this inline sum does not carry a tag bit in the payload word");
         };
         tag_mask
     }
@@ -284,6 +309,7 @@ impl fmt::Display for InlineSum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Option(payload) => write!(f, "Option<{}>", payload.ty()),
+            Self::RcOptionI64 => f.write_str("Option<rc<int64>>"),
             Self::Result(ok, err) => write!(f, "Result<{}, {}>", ok.ty(), err.ty()),
         }
     }
@@ -355,7 +381,7 @@ impl FixedFieldArray {
 pub enum Type {
     Void,
     Bool,
-    /// Checked scalar specialization; no general optional storage is implied.
+    /// Checked inline specialization; no general optional storage is implied.
     InlineSum(InlineSum),
     Int(IntTy),
     /// Packed four-lane signed integer, not a scalar numeric type.
@@ -590,6 +616,7 @@ impl Type {
             Bool => "bool".into(),
             InlineSum(layout) => match *layout {
                 crate::types::InlineSum::Option(p) => unary("option", &p.ty()),
+                crate::types::InlineSum::RcOptionI64 => unary("option", &Rc(Box::new(Int(IntTy::I64)))),
                 crate::types::InlineSum::Result(ok, err) => format!("result<{},{}>", ok.ty().key(), err.ty().key()),
             },
             Int32x4 => "int32x4".into(),

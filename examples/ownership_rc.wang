@@ -10,8 +10,11 @@ fn main() {
     Io.Println("a = {a.Get()}, b = {b.Get()}, strong = {a.StrongCount()}");
 
     let w: weak<int> = a.Downgrade();
-    let revived: rc<int> = w.Upgrade();
-    Io.Println("weak upgrade -> {revived.Get()}");
+    let message = match (w.Upgrade()) {
+        Option.Some(revived) => "weak upgrade -> {revived.Get()}",
+        Option.None() => "weak upgrade expired",
+    };
+    Io.Println(message);
 
     // A cycle of strong handles (a -> c -> a) leaks until the process dies;
     // there is no tracing GC. To break such a cycle, store the back-pointer

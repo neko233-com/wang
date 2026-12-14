@@ -34,6 +34,7 @@ fn all_integer_sum_pairs_keep_exact_domains_tags_and_legacy_words() {
             SumCarrier::SplitU64 => {
                 assert_eq!(encoded.split_words(), Some((bits, u64::from(high))))
             }
+            SumCarrier::RcNiche => panic!("integer sums must not use a reference carrier"),
         }
     };
     let carrier_for = |bits| {

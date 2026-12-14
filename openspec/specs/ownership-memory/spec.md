@@ -109,7 +109,7 @@ The checker MUST preserve the payload type for Rc.New and Arc.New even without a
 
 - **Given** 8 线程各 clone/drop 1000 次同一 `arc`，**When** 全部 join，**Then** 主句柄外计数归零，负载释放恰好一次（不多不少）。
 - **Given** 一帧内 10 万次 `alloc`，**When** `end()`，**Then** 整帧一次清空；单次槽位不产生额外 Wang 堆句柄。
-- **Given** 强引用全部释放后调用 `weak.upgrade()`，**When** 内层已析构，**Then** 返回空值而不是悬垂指针。
+- **Given** 强引用全部释放后调用 `weak.upgrade()`，**When** 内层已析构，**Then** 返回 `Option.None()` 而不是裸 `rc` 或悬垂指针（已检查的 `Weak<int64>.Upgrade()`）。
 - **Given** 把 `rc<T>` 实参传给 `arc<T>` 形参，**When** 检查期，**Then** 报类型不匹配错误。
 
 **R7-explicit-handles 约束与验证依据**
@@ -124,7 +124,7 @@ native 不支持的构造显式报 `unsupported` 并计入 unsupported，禁止�
 
 - **`rc<T>`**：单线程强引用。`Rc.New(v)` 构造；`clone()` 计数 +1；最后一个句柄离开作用域释放内层值恰好一次。内部为 `Rc<RefCell<Value>>`。
 - **`arc<T>`**：跨线程原子强引用。`Arc.New(v)` 构造；`clone()` 原子计数 +1；可经 `Task.Launch` 的参数通道跨线程传递；计数为原子操作。内层负载只允许可拷贝标量、字符串、数组（`Shared`，`Send + Sync`）；可变容器与对象句柄在构造期报错。内部为 `Arc<Mutex<Shared>>`。
-- **`weak<T>`**：弱引用。`rc` / `arc` 的 `downgrade()` 派生；`upgrade()` 存活时返回强引用，已释放时返回空值（`void`），不得复活悬垂指针。父 ↔ 子互持环用弱引用断开，是 `rc` 模型唯一内置断环手段。
+- **`weak<T>`**：弱引用。`rc` / `arc` 的 `downgrade()` 派生；已检查的 `Weak<int64>.Upgrade()` 存活时返回 `Option.Some(rc)`，已释放时返回 `Option.None()`，不复活悬垂指针。父 ↔ 子互持环用弱引用断开，是 `rc` 模型唯一内置断环手段。
 - **帧 `arena`**：`Arena.Begin()` 开帧；`alloc(v)` 入槽返回 `arenaref<T>`；`end()` 置帧死亡并一次性清空全部槽位；嵌套帧 LIFO 释放；`end()` 后旧句柄 `get()` 必须报运行期错误，不读已释放内存。
 
 #### 语义约束

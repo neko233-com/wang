@@ -5,7 +5,7 @@ use wang_core::types::{InlineSum, InlineVariant, SumCarrier, SumPayload};
 
 pub(super) fn register(layout: InlineSum) -> ClTy {
     match layout.carrier() {
-        SumCarrier::Packed { .. } => ClTy::I64,
+        SumCarrier::Packed { .. } | SumCarrier::RcNiche => ClTy::I64,
         SumCarrier::SplitU64 => ClTy::I32x4,
     }
 }
@@ -23,6 +23,12 @@ pub(super) fn pack(
 ) -> Result<Value, String> {
     if layout.family() != variant.family() {
         return Err("AOT invalid checked inline-sum variant".into());
+    }
+    if layout.owns_rc() {
+        return match (variant, payload) {
+            (InlineVariant::None, None) => Ok(builder.ins().iconst(types::I64, 0)),
+            _ => Err("AOT an owned Some requires Weak.Upgrade".into()),
+        };
     }
     let bits = match (layout.payload(variant), payload) {
         (None, None) => builder.ins().iconst(types::I64, 0),
@@ -42,6 +48,7 @@ pub(super) fn pack(
             builder.ins().bor(tag, bits)
         }
         SumCarrier::SplitU64 => pack_split(builder, bits, variant.is_high_tag()),
+        SumCarrier::RcNiche => unreachable!("owned Some is produced only by weak upgrade"),
     })
 }
 
@@ -67,6 +74,10 @@ pub(super) fn is_variant(
     variant: InlineVariant,
 ) -> Value {
     debug_assert_eq!(layout.family(), variant.family());
+    if layout.owns_rc() {
+        let cc = if variant == InlineVariant::None { IntCC::Equal } else { IntCC::NotEqual };
+        return builder.ins().icmp_imm_s(cc, value, 0);
+    }
     let (tag, expected) = match layout.carrier() {
         SumCarrier::Packed { tag_mask } => {
             let tag = builder.ins().band_imm_u(value, tag_mask as i64);
@@ -76,6 +87,7 @@ pub(super) fn is_variant(
             builder.ins().extractlane(value, 2),
             i64::from(variant.is_high_tag()),
         ),
+        SumCarrier::RcNiche => unreachable!("the checked pointer niche is tested directly"),
     };
     builder.ins().icmp_imm_s(IntCC::Equal, tag, expected)
 }
@@ -93,6 +105,7 @@ pub(super) fn payload(
     let raw = match layout.carrier() {
         SumCarrier::Packed { .. } => value,
         SumCarrier::SplitU64 => split_payload(builder, value),
+        SumCarrier::RcNiche => return Err("a retained handle is not a scalar payload".into()),
     };
     let typed = if codec == SumPayload::Bool {
         let bit = builder.ins().band_imm_u(raw, 1);
