@@ -65,9 +65,12 @@ impl Host for Probe {
     }
 
     fn call_extern(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        assert_eq!(name, "observed");
         self.gate = handle_id(&args[0], "Channel").unwrap();
         self.task = handle_id(&args[1], "Task").unwrap();
+        if name == "recorded" {
+            return Ok(Value::Void);
+        }
+        assert_eq!(name, "observed");
         self.rescue = Some(Rescue::arm(self.gate));
         let slot = channel_slot(self.gate).unwrap();
         until(|| slot.observed_wait.load(Ordering::SeqCst));
@@ -446,7 +449,7 @@ fn named_host_keeps_foreign_handle_and_shared_token_out_of_its_owner() {
 }
 
 #[test]
-fn same_vm_callback_borrows_outer_owner_without_closing_or_joining_it() {
+fn same_vm_request_quiesces_before_500_and_restores_the_live_outer_owner() {
     let src = r#"
         extern fn observed(gate: Channel<int>, job: Task);
         fn block(gate: Channel<int>) { gate.Receive(); }
@@ -458,10 +461,16 @@ fn same_vm_callback_borrows_outer_owner_without_closing_or_joining_it() {
             Panic("request failure");
             return request;
         }
-        fn idle() {}
+        fn mark(gate: Channel<int>) { gate.Send(9); }
+        fn spawn(gate: Channel<int>) {
+            gate.Receive();
+            let child = Task.Launch(mark, gate);
+        }
         fn good(request: string) -> string {
-            let job = Task.Launch(idle);
-            Assert(job.Join());
+            let gate: Channel<int> = Channel.Create(1);
+            let job = Task.Launch(spawn, gate);
+            observed(gate, job);
+            gate.Send(7);
             return request;
         }
         fn fail_outer() { Panic("outer failure"); }
@@ -473,42 +482,175 @@ fn same_vm_callback_borrows_outer_owner_without_closing_or_joining_it() {
     let gate = handle_id(&channel, "Channel").unwrap();
     let _rescue = Rescue::arm(gate);
     let mut outer = 0;
-    let errors = vm
-        .probe_host_scope(|vm| {
-            let handle = vm.run_function(0, "launch", vec![channel]).unwrap();
-            outer = handle_id(&handle, "Task").unwrap();
-            let slot = channel_slot(gate).unwrap();
-            until(|| slot.observed_wait.load(Ordering::SeqCst));
-            drop(slot.state.lock().unwrap());
-            // Use exactly the same VM callback as Http.Serve, with no socket.
-            let errors = vm.run_http_callback(0, "bad", "bad".into()).unwrap_err();
-            assert_eq!(errors.len(), 1, "{errors:?}");
-            assert_eq!(errors[0].message, "runtime error: request failure");
-            // A second request can still admit work. This is inheritance only,
-            // not independent request-level quiescence.
-            assert_eq!(
-                vm.run_http_callback(0, "good", "yes".into())
-                    .unwrap()
-                    .display(),
-                "yes"
-            );
-            for id in [outer, vm.host().task] {
-                assert_eq!(outcome(id), None);
-                assert!(!task_is_cancelled(id));
-            }
-            vm.run_function(0, "fail_outer", vec![])
-        })
-        .unwrap_err();
+    let errors = vm.probe_host_scope(|vm| {
+        let handle = vm.run_function(0, "launch", vec![channel]).unwrap();
+        outer = handle_id(&handle, "Task").unwrap();
+        let slot = channel_slot(gate).unwrap();
+        until(|| slot.observed_wait.load(Ordering::SeqCst));
+        drop(slot.state.lock().unwrap());
+        // The same dispatcher as Http.Serve, without binding a socket.
+        let reply = http_response(vm,0,Span::default(),"bad","bad".into()).unwrap();
+        assert_eq!(reply,"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nruntime error: request failure");
+        assert_eq!(outcome(vm.host().task), Some(TaskOutcome::Cancelled));
+        assert_eq!(channel_is_closed(vm.host().gate), Some(false));
+        assert!(!vm.in_http_request());
+        assert_eq!(outcome(outer), None);
+        assert!(!task_is_cancelled(outer));
+        // No Join in the successful handler: both the worker and its late,
+        // unstructured child must finish without waiting on the server.
+        let reply = http_response(vm,0,Span::default(),"good","yes".into()).unwrap();
+        assert_eq!(reply,"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\n\r\nyes");
+        assert_eq!(outcome(vm.host().task),Some(TaskOutcome::Completed));
+        assert!(matches!(channel_try_recv_value(vm.host().gate), Some(SendValue::Int(9))));
+        assert!(!vm.in_http_request());
+        assert_eq!(outcome(outer),None);
+        assert!(!task_is_cancelled(outer));
+        vm.run_function(0,"fail_outer",vec![])
+    }).unwrap_err();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].message, "runtime error: outer failure");
-    for id in [outer, vm.host().task] {
-        assert_eq!(outcome(id), Some(TaskOutcome::Cancelled));
-    }
+    assert_eq!(outcome(outer), Some(TaskOutcome::Cancelled));
     assert!(scheduler.reusable_after_failure());
     assert!(matches!(
         vm.run_function(0, "alive", vec![]).unwrap(),
         Value::Int(23)
     ));
+}
+
+#[test]
+fn request_timeout_stops_dispatch_and_preserves_both_retirement_barriers() {
+    let src = r#"
+        extern fn recorded(gate: Channel<int>, job: Task);
+        fn block(gate: Channel<int>) { gate.Receive(); }
+        fn mark(gate: Channel<int>) { gate.Send(77); }
+        fn launch(gate: Channel<int>) -> Task { return Task.Launch(mark, gate); }
+        fn slow(request: string) -> string {
+            let gate: Channel<int> = Channel.Create(1);
+            let job = Task.Launch(mark, gate);
+            recorded(gate, job);
+            Panic("preserve request location");
+            return request;
+        }
+        fn good(request: string) -> string { return request; }
+        fn alive() -> int { return 42; }
+        fn main() {}
+    "#;
+    let (mut vm, scheduler) = fixture(src, 1);
+    vm.root_budget = Some(Duration::ZERO);
+    let program = vm.project().unwrap().clone();
+    let block = || {
+        let gate = channel_create(1);
+        let key = handle_id(&gate, "Channel").unwrap();
+        let (id, flag) = create_task_state(None, None, scheduler.identity());
+        scheduler.submit_task(
+            program.clone(),
+            0,
+            "block".into(),
+            vec![SendValue::from_value(&gate).unwrap()],
+            id,
+            flag,
+            false,
+            None,
+        );
+        (key, id)
+    };
+    let (a, first) = block();
+    let _release_a = Rescue::arm(a);
+    let slot = channel_slot(a).unwrap();
+    until(|| slot.observed_wait.load(Ordering::SeqCst));
+    drop(slot.state.lock().unwrap());
+    // FIFO: external A (blocked), outer worker, external B, request worker.
+    // The two external gates let us retire the owners independently.
+    let outer_gate = channel_create(1);
+    let outer_key = handle_id(&outer_gate, "Channel").unwrap();
+    let (mut outer, mut b, mut second) = (0, 0, 0);
+    let errors = vm
+        .probe_host_scope(|vm| {
+            let handle = vm.run_function(0, "launch", vec![outer_gate]).unwrap();
+            outer = handle_id(&handle, "Task").unwrap();
+            (b, second) = block();
+            let stop = http_response(vm, 0, Span::default(), "slow", "bad".into()).unwrap_err();
+            assert!(stop.message.contains("server stopped"));
+            assert!(!vm.in_http_request());
+            assert!(!task_is_cancelled(outer));
+            assert!(task_is_cancelled(vm.host().task));
+            // No second handler, even if the caller tries to ignore Stop.
+            assert!(http_response(vm, 0, Span::default(), "good", "must-not-run".into()).is_err());
+            assert!(vm.run_function(0, "alive", vec![]).unwrap_err()[0]
+                .message
+                .contains("reuse refused"));
+            Err::<(), _>(vec![stop.diagnostic(&program)])
+        })
+        .unwrap_err();
+    let _release_b = Rescue::arm(b);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert_eq!(
+        errors[0].message,
+        "runtime error: preserve request location"
+    );
+    assert_eq!(
+        errors[0].span.unwrap().start as usize,
+        src.find("Panic(").unwrap()
+    );
+    assert_eq!(errors[0].file.as_ref().unwrap().text, src);
+    assert!(errors[0]
+        .notes
+        .iter()
+        .any(|s| s.contains("in ") && s.contains("slow")));
+    assert!(errors[1].message.contains("HTTP request cleanup timed out"));
+    assert!(errors[2].message.contains("root cleanup timed out"));
+    assert!(task_is_cancelled(outer));
+    assert!(!task_is_cancelled(first));
+    assert!(!task_is_cancelled(second));
+    assert!(vm.run().unwrap_err()[0].message.contains("reuse refused"));
+    assert!(vm.load(program.clone(), false).unwrap_err()[0]
+        .message
+        .contains("reuse refused"));
+    release(&mut vm, a);
+    let slot = channel_slot(b).unwrap();
+    until(|| slot.observed_wait.load(Ordering::SeqCst));
+    drop(slot.state.lock().unwrap());
+    assert_eq!(outcome(first), Some(TaskOutcome::Completed));
+    assert_eq!(outcome(outer), Some(TaskOutcome::Cancelled));
+    assert_eq!(outcome(vm.host().task), None);
+    assert!(vm.run_function(0, "alive", vec![]).unwrap_err()[0]
+        .message
+        .contains("reuse refused"));
+    release(&mut vm, b);
+    until(|| scheduler.reusable_after_failure());
+    until(|| match vm.run_function(0, "alive", vec![]) {
+        Ok(Value::Int(42)) => true,
+        Err(e) if e[0].message.contains("reuse refused") => false,
+        other => panic!("unexpected recovery: {other:?}"),
+    });
+    assert_eq!(outcome(second), Some(TaskOutcome::Completed));
+    assert_eq!(outcome(vm.host().task), Some(TaskOutcome::Cancelled));
+    assert_eq!(channel_len(outer_key), Some(0));
+    assert_eq!(channel_len(vm.host().gate), Some(0));
+}
+
+#[test]
+fn isolated_request_rejects_detach_before_evaluating_arguments() {
+    let src = r#"
+        fn detached(n: int) {}
+        fn arg() -> int { Panic("evaluated argument"); return 0; }
+        fn handler(request: string) -> string {
+            wang func detached(arg());
+            return request;
+        }
+        fn echo(request: string) -> string { return request; }
+        fn main() {}
+    "#;
+    let (mut vm, scheduler) = fixture(src, 1);
+    vm.probe_host_scope(|vm| {
+        let response = http_response(vm,0,Span::default(),"handler","bad".into()).unwrap();
+        assert_eq!(response,"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nruntime error: detached work is unsupported in an isolated HTTP request");
+        assert!(scheduler.reusable_after_failure());
+        assert!(!vm.in_http_request());
+        let raw = "HTTP/1.1 204 No Content\r\n\r\n";
+        assert_eq!(http_response(vm,0,Span::default(),"echo",raw.into()).unwrap(),raw);
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
