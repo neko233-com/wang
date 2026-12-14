@@ -1,12 +1,12 @@
 //! One checked, scope-local typed child. None of these keys are a persisted
 //! identity; the project is checked afresh when loading a source archive.
 use super::{
-    executable_body, Body, ContinuationPlan, Inputs, PayloadCase, PayloadLane, ResumeEdge,
-    ResumePc, ResumeRegion, ResumeSlot, Statement,
+    executable_body, Body, ContinuationPlan, Inputs, MatchPlan, PatternPlan, PayloadCase,
+    PayloadLane, ResumeEdge, ResumePc, ResumeRegion, ResumeSlot, Statement,
 };
 use crate::ast::{Expr, ExprId, ExprKind};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::types::Type;
+use crate::types::{IntTy, Type};
 
 /// Temporary, per-compiler semantic boundary. Invalid values must not select
 /// the legacy dialect silently. Remove when all ordinary call sites migrate.
@@ -65,9 +65,64 @@ pub struct UnitAwait {
     pub binding: String,
     pub await_id: ExprId,
     pub operand: ExprId,
+    pub(crate) match_id: ExprId,
+    pub(crate) subject_id: ExprId,
 }
 
 impl UnitAwait {
+    /// The first capture is the sole dependency. The second is an initialized
+    /// observation channel or retained owner, never a nullable scalar. Optional
+    /// slots use the existing captured-frame lanes, not a new task ABI.
+    pub(crate) fn admits_captures(worker: &FnDef) -> bool {
+        let [(_, Type::Task), (_, handle), rest @ ..] = worker.params.as_slice() else {
+            return false;
+        };
+        let owner = |ty: &Type| matches!(ty,Type::Arc(t) if **t == Type::Int(IntTy::I64));
+        let scalar = |ty: &Type| ContinuationPlan::slot(ty) == Some(ResumeSlot::Scalar);
+        (owner(handle)
+            || matches!(handle,Type::Channel(t) if matches!(**t,Type::Int(IntTy::I32 | IntTy::I64))))
+            && rest.len() <= 2
+            && rest
+                .iter()
+                .enumerate()
+                .all(|(index, (_, ty))| scalar(ty) || (index == 0 && owner(ty)))
+    }
+
+    /// Only this exact, payload-free nominal match has no runtime pattern
+    /// calls. Its subject and results are still executable and must be walked.
+    pub(crate) fn terminal_match<'a>(
+        project: &'a CheckedProject,
+        module: usize,
+        expression: &'a Expr,
+    ) -> Option<MatchPlan<'a>> {
+        let plan = MatchPlan::checked(expression, &project.resolutions)?;
+        if !matches!(project.types.get(plan.subject.id as usize), Some(Type::PayloadEnum(key)) if key == TaskOutcomeCase::UNIT_KEY)
+        {
+            return None;
+        }
+        let mut seen = 0u8;
+        for arm in plan.arms() {
+            let PatternPlan::PayloadCase(case, None) = arm.pattern else {
+                return None;
+            };
+            // Validate all nominal fields without allocating a descriptor
+            // per arm when an already-checked VM worker is registered.
+            if case.owner_module() != module
+                || case.enum_key() != TaskOutcomeCase::UNIT_KEY
+                || case.lane() != PayloadLane::Unit
+                || case.ordinal() as usize >= TaskOutcomeCase::ALL.len()
+            {
+                return None;
+            }
+            let bit = 1 << case.ordinal();
+            if arm.guard.is_some() || seen & bit != 0 {
+                return None;
+            }
+            seen |= bit;
+        }
+        (seen == 0b111).then_some(plan)
+    }
+
     pub fn matches(
         &self,
         project: &CheckedProject,
@@ -96,15 +151,7 @@ impl UnitAwait {
             || site.incoming_mask | site.new_spill_mask | site.writeback_mask | site.outgoing_mask
                 != 0
             || !matches!(worker.params.first(),Some((name,Type::Task)) if name == &self.binding)
-            || !matches!(
-                plan.slots.as_slice(),
-                [ResumeSlot::Task, ResumeSlot::Channel]
-                    | [
-                        ResumeSlot::Task,
-                        ResumeSlot::Channel,
-                        ResumeSlot::RetainedArc
-                    ]
-            )
+            || !Self::admits_captures(worker)
             || worker.params.len() != plan.slots.len()
             || worker
                 .params
@@ -123,9 +170,20 @@ impl UnitAwait {
         if step.len() != body.instructions.len() {
             return false;
         }
-        let Some(Statement::Bind { init, .. }) = step.first().map(|ins| &ins.op) else {
+        let Some(Statement::Bind { init, name }) = step.first().map(|ins| &ins.op) else {
             return false;
         };
+        let Some(Statement::Bind { init: matched, .. }) = step.get(1).map(|ins| &ins.op) else {
+            return false;
+        };
+        if matched.id != self.match_id
+            || !Self::terminal_match(project, worker.module, matched).is_some_and(|proof| {
+                proof.subject.id == self.subject_id
+                    && matches!(&proof.subject.kind, ExprKind::Ident(n) if n == name)
+            })
+        {
+            return false;
+        }
         let Some(Res::Compute { op }) = project.resolutions.get(init.id as usize) else {
             return false;
         };

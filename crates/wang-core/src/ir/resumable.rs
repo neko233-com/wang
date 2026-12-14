@@ -542,6 +542,8 @@ impl ContinuationPlan {
         worker: &FnDef,
         wait: &Expr,
         operand: &Expr,
+        matched: &Expr,
+        subject_id: ExprId,
         end: usize,
     ) -> Result<Self, String> {
         let slot = Self::capture_index(project, worker, operand)?;
@@ -561,6 +563,8 @@ impl ContinuationPlan {
                 binding: worker.params[slot].0.clone(),
                 await_id: wait.id,
                 operand: operand.id,
+                match_id: matched.id,
+                subject_id,
             }),
         })
     }

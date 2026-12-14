@@ -758,6 +758,7 @@ enum ExprContext {
     // Let LaunchResumable issue its own unit-only target diagnostic.
     ResumableTarget,
     AsyncBinding,
+    AsyncDiscard,
     FixedFieldReceiver,
     Float64OperandHint,
 }
@@ -2201,7 +2202,11 @@ impl Checker {
                 }
             }
             Stmt::Expr(e) => {
-                self.check_expr(e, None);
+                if crate::ir::TYPED_ASYNC_ENABLED && self.async_entry {
+                    self.check_expr_context(e, None, ExprContext::AsyncDiscard);
+                } else {
+                    self.check_expr(e, None);
+                }
             }
             Stmt::If {
                 cond,

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::ast::{Expr, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store};
+use crate::ir::{executable_body, Body, Call, CallTarget, Place, Statement, Store, TaskOutcomeCase, UnitAwait};
 use crate::source::{Diagnostic, Span};
 use crate::types::Type;
 
@@ -23,7 +23,11 @@ pub(crate) fn check(
     let mut checked = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for root in roots {
+        let unit = project.continuation(&root.target)
+            .and_then(|plan| plan.unit_await.as_ref()).map(|u| (root.module, u));
         let mut scan = Scan {
+            unit,
+            entry: false,
             project,
             todo: vec![root.target.clone()],
             resume_sites: &root.resume_sites,
@@ -39,12 +43,17 @@ pub(crate) fn check(
                 None => Err("missing checked function".into()),
             };
             if let Err(why) = result {
+                let (code, name) = if unit.is_some() {
+                    ("E_ASYNC_UNPROVEN", "ordinary Unit observer")
+                } else if !root.resume_sites.is_empty() {
+                    ("E_TASK_RESUME_UNPROVEN", "Task.LaunchResumable")
+                } else {
+                    ("E_TASK_FAILURE_UNPROVEN", "Task.LaunchFallible")
+                };
                 diagnostics.push(Diagnostic::error_code(
                     Some(project.modules[root.module].source.clone()),
-                    root.span,
-                    if !root.resume_sites.is_empty() { "E_TASK_RESUME_UNPROVEN" } else { "E_TASK_FAILURE_UNPROVEN" },
-                    format!("`{}` cannot prove a closed Panic return path through `{key}`: {why}",
-                        if !root.resume_sites.is_empty() { "Task.LaunchResumable" } else { "Task.LaunchFallible" }),
+                    root.span, code,
+                    format!("`{name}` cannot prove a closed Panic return path through `{key}`: {why}"),
                 ));
                 break;
             }
@@ -60,7 +69,7 @@ pub(crate) fn check(
 
 // The caller has separately limited admission to a single checked leaf.
 pub(crate) fn checks_leaf_cleanup(project: &CheckedProject, worker: &FnDef) -> bool {
-    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None };
+    let mut scan = Scan { project, todo: Vec::new(), resume_sites: &[], deadline_start: None, unit: None, entry: false };
     scan.function(worker, true).is_ok() && scan.todo.is_empty()
 }
 
@@ -69,6 +78,10 @@ struct Scan<'a> {
     todo: Vec<String>,
     resume_sites: &'a [crate::ast::ExprId],
     deadline_start: Option<&'a crate::ir::DeadlineStart>,
+    // Keep the Unit restriction through synchronous helpers; only the
+    // outer worker owns the site's checked, non-executable patterns.
+    unit: Option<(usize, &'a UnitAwait)>,
+    entry: bool,
 }
 
 fn own(ty: &Type) -> bool {
@@ -80,6 +93,7 @@ fn own(ty: &Type) -> bool {
 
 impl Scan<'_> {
     fn function(&mut self, f: &FnDef, entry: bool) -> Result<(), String> {
+        self.entry = entry;
         if f.is_extern
             || (f.is_async && !(entry && !self.resume_sites.is_empty()))
             || !f.type_params.is_empty()
@@ -178,6 +192,13 @@ impl Scan<'_> {
         }
         let ty = &self.project.types[e.id as usize];
         let res = &self.project.resolutions[e.id as usize];
+        if let Some((_, unit)) = self.unit {
+            if matches!(ty, Type::PayloadEnum(key) if key == TaskOutcomeCase::UNIT_KEY)
+                && (!self.entry || unit.subject_id != e.id)
+            {
+                return Err("the Unit delivery cannot escape its checked terminal match".into());
+            }
+        }
         if let Some(start) = self.deadline_start {
             if matches!(&e.kind, ExprKind::Ident(name) if name == &start.binding) {
                 return Err("the local deadline cannot escape its single checked await".into());
@@ -241,6 +262,9 @@ impl Scan<'_> {
                         if !self.resume_sites.is_empty() =>
                     {
                         return Err("nested tasks, assertions, sleeps and channel creation are outside the resumable tail".into());
+                    }
+                    CallTarget::Builtin("Task.LaunchResumable") if self.unit.is_some() => {
+                        return Err("a Unit observer cannot start a nested legacy continuation".into());
                     }
                     CallTarget::Builtin("Task.LaunchResumable") => {
                         // The named worker has a separate checked continuation
@@ -317,16 +341,29 @@ impl Scan<'_> {
                 }
             }
             ExprKind::Match { subject, arms } => {
+                let unit_patterns = match self.unit {
+                    Some((module, unit)) if self.entry && e.id == unit.match_id => {
+                        if self.resume_sites != [unit.await_id] || subject.id != unit.subject_id
+                            || UnitAwait::terminal_match(self.project, module, e).is_none()
+                        {
+                            return Err("Unit terminal patterns no longer match the checked await".into());
+                        }
+                        true
+                    }
+                    _ => false,
+                };
                 self.expr(subject, false)?;
                 for arm in arms {
-                    let mut issue = None;
-                    arm.pattern.visit(&mut |e| {
-                        if issue.is_none() {
-                            issue = self.expr(e, false).err();
+                    if !unit_patterns {
+                        let mut issue = None;
+                        arm.pattern.visit(&mut |e| {
+                            if issue.is_none() {
+                                issue = self.expr(e, false).err();
+                            }
+                        });
+                        if let Some(why) = issue {
+                            return Err(why);
                         }
-                    });
-                    if let Some(why) = issue {
-                        return Err(why);
                     }
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, false)?;
