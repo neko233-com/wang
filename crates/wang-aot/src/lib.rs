@@ -50,6 +50,7 @@ mod native_case_tests;
 mod logging;
 mod ordinary_task;
 mod typed_child;
+mod typed_unit;
 mod native_cache;
 pub use native_cache::NativeObjectCache;
 mod patterns;
@@ -925,6 +926,7 @@ struct FnState {
     fallible_task_frame: bool,
     ready_await: Option<(u32, Value)>,
     child_delivery: Option<(u32, u32, Value)>,
+    unit_delivery: Option<(u32, u32, Value)>,
     packed_local: Option<(u32, cranelift_codegen::ir::StackSlot)>,
     /// String/handle values this statement lowering allocated itself (string
     /// literals and interpolation results). They are freed as soon as a
@@ -945,6 +947,7 @@ impl FnState {
             fallible_task_frame: false,
             ready_await: None,
             child_delivery: None,
+            unit_delivery: None,
             packed_local: None,
             temps: HashSet::new(),
         }
@@ -1118,6 +1121,11 @@ impl<'a> AotCompiler<'a> {
             && (!wang_core::ir::TYPED_ASYNC_ENABLED || !local_win64 || hosted_win64_leaf || plugins)
         {
             return Err("typed child requires the default self-linked Windows x64 MSVC backend with --no-plugins".into());
+        }
+        if program.functions.keys().any(|key| program.continuation(key).is_some_and(|p| p.unit_await.is_some()))
+            && (!wang_core::ir::TYPED_ASYNC_ENABLED || !local_win64 || hosted_win64_leaf || plugins)
+        {
+            return Err("typed Unit await requires the default self-linked Windows x64 MSVC backend with --no-plugins".into());
         }
         if hosted_win64_leaf && program.checked_task_leaf_workers()
             .any(|(_, link)| link == CheckedTaskLeafLink::Unlinked)
@@ -1461,6 +1469,9 @@ impl<'a> AotCompiler<'a> {
             let body = executable_body(self.program, f).map_err(|e| e.to_string())?.ok_or("missing resume body")?;
             if plan.child_start.is_some() {
                 state.child_delivery = Some(self.bind_child_delivery(builder, f, plan, body, raw, cancel_bb)?);
+            } else if let Some(unit) = &plan.unit_await {
+                let value = self.bind_unit_delivery(builder, f.module, raw, cancel_bb);
+                state.unit_delivery = Some((unit.await_id, unit.operand, value));
             } else {
                 state.ready_await = Some((site.await_id, builder.block_params(entry)[index]));
             }
@@ -1506,8 +1517,8 @@ impl<'a> AotCompiler<'a> {
                 state.temps.clear();
                 self.compile_stmt(builder, state, &instruction.op)?;
             }
-            if state.child_delivery.is_some() {
-                return Err("typed child completion was not consumed".into());
+            if state.child_delivery.is_some() || state.unit_delivery.is_some() {
+                return Err("typed completion was not consumed".into());
             }
             if !is_terminated(builder) {
                 let mut mask = builder.ins().iconst(types::I64, site.outgoing_mask);
@@ -1564,7 +1575,7 @@ impl<'a> AotCompiler<'a> {
             }
             for _ in 0..depth { state.pop_scope(); }
         } else if self.program.continuation(&f.key).is_some_and(|plan| {
-            plan.deadline_start.is_some() || plan.child_start.is_some()
+            plan.deadline_start.is_some() || plan.child_start.is_some() || plan.unit_await.is_some()
         }) {
             // A direct checked caller is prohibited by the compiler. Defend
             // against accidental ordinary entry without emitting a blocking body.
@@ -2040,6 +2051,7 @@ impl<'a> AotCompiler<'a> {
         let plan = self.program.continuation(key).cloned().ok_or("AOT missing checked continuation")?;
         let f = self.program.functions.get(key).cloned().ok_or("AOT missing async worker")?;
         self.validate_child_plan(&f, &plan)?;
+        self.validate_unit_plan(&f, &plan)?;
         let ptr = self.module.target_config().pointer_type();
         let mut body_sig = self.funcs.get(key).ok_or("AOT missing emitted async worker")?.1.clone();
         body_sig.params.extend([AbiParam::new(types::I8), AbiParam::new(ptr)]);
@@ -2096,7 +2108,7 @@ impl<'a> AotCompiler<'a> {
             let invalid = builder.create_block();
             builder.ins().brif(discard, release, &[], validity, &[]);
             builder.switch_to_block(validity);
-            let allowed = if plan.child_start.is_some() {
+            let allowed = if plan.child_start.is_some() || plan.unit_await.is_some() {
                 builder.ins().icmp_imm_s(IntCC::Equal, result, 0)
             } else {
                 builder.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, result, 1)
@@ -2192,7 +2204,7 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         use wang_core::ir::{ResumeSlot, RESUME_SLOTS};
         let plan = self.program.continuation(key).cloned().ok_or("missing checked resume plan")?;
-        if typed != plan.child_start.is_some() {
+        if typed != (plan.child_start.is_some() || plan.unit_await.is_some()) {
             return Err("typed consumer must use its checked direct start".into());
         }
         let params = self.program.functions[key].params.clone();
@@ -2239,7 +2251,12 @@ impl<'a> AotCompiler<'a> {
         let thunk = self.module.declare_func_in_func(thunk, builder.func);
         let entry = builder.ins().func_addr(self.module.target_config().pointer_type(), thunk);
         let count = builder.ins().iconst(types::I64, plan.sites.len() as i64);
-        let targets = builder.ins().iconst(types::I64, plan.packed_targets());
+        let targets = if plan.unit_await.is_some() {
+            plan.packed_targets() | typed_unit::UNIT_FLAG
+        } else {
+            plan.packed_targets()
+        };
+        let targets = builder.ins().iconst(types::I64, targets);
         let edges = builder.ins().iconst(types::I64, plan.packed_edges());
         let task = self.call_runtime(builder, self.runtime.task_spawn_resumable,
             &[entry, count, targets, edges, values[0], values[1], values[2], values[3]])
@@ -2917,7 +2934,15 @@ impl<'a> AotCompiler<'a> {
                         self.emit_cancel_check(builder, state)?;
                         value
                     }
-                    Inputs::AwaitSync(_) | Inputs::AwaitTaskJoin(_) if state.child_delivery.is_some() => {
+                    Inputs::AwaitUnit(target) => {
+                        let (_, _, value) = state.unit_delivery.take()
+                            .filter(|(id, operand, _)| *id == expr.id && *operand == target.id)
+                            .ok_or("no matching Unit delivery at this await")?;
+                        self.emit_cancel_check(builder, state)?;
+                        value
+                    }
+                    Inputs::AwaitSync(_) | Inputs::AwaitTaskJoin(_)
+                        if state.child_delivery.is_some() || state.unit_delivery.is_some() => {
                         return Err("typed child cannot fall back to a synchronous await".into());
                     }
                     Inputs::AwaitSync(inner) => self.expr(builder, state, inner)?,
@@ -3394,7 +3419,8 @@ impl<'a> AotCompiler<'a> {
             + usize::from(matches!(plan.target, CallTarget::Extension { .. }));
         let key = format!("m{module}::{name}");
         if self.program.is_async_producer(&key)
-            || self.program.continuation(&key).is_some_and(|p| p.child_start.is_some())
+            || self.program.continuation(&key)
+                .is_some_and(|p| p.child_start.is_some() || p.unit_await.is_some())
         {
             return Err("checked async call cannot be lowered synchronously".into());
         }
