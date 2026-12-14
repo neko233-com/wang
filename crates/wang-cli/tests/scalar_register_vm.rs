@@ -356,3 +356,68 @@ fn narrow_signed_zero_trap_keeps_only_the_prior_effect_in_vm_and_default_pe() {
         );
     }
 }
+
+#[test]
+fn physical_word_leaf_calls_match_source_archive_and_default_pe() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        include_str!("../../../tests/checked-register-leaf-calls.test.wang"),
+    )
+    .unwrap();
+    let source = wang(dir, &["run", "main.wang"]);
+    assert!(source.status.success(), "{source:?}");
+    assert_eq!(source.stdout, b"12\n");
+    assert!(source.stderr.is_empty(), "{source:?}");
+
+    let packed = wang(dir, &["build-lib", "main.wang", "-o", "leaves.wanglib"]);
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = wang(dir, &["run", "leaves.wanglib"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert_eq!(archive.stdout, source.stdout);
+    let package = wang_core::wanglib::open(&dir.join("leaves.wanglib")).unwrap();
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(package.program, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out.as_bytes(), source.stdout);
+    let counters = sink.snapshot();
+    assert_eq!(counters.calls, 7);
+    assert_eq!(counters.register_calls, 3);
+    assert_eq!(counters.direct_register_leaf_calls, 1);
+
+    let pe = native(dir);
+    assert!(pe.status.success(), "{pe:?}");
+    assert_eq!(pe.stdout, source.stdout);
+    assert_eq!(pe.stderr, source.stderr);
+}
+
+#[test]
+fn a_word_leaf_trap_in_source_and_default_pe_stops_after_the_same_effect() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("main.wang"),
+        r#"
+        fn emit(value: uint16) -> uint16 { Io.Println(value); return value; }
+        fn divisor(value: uint16, denom: uint16) -> uint16 {
+            return value / denom;
+        }
+        fn outer(value: uint16, denom: uint16) -> uint16 {
+            return divisor(emit(value), denom) + emit(9);
+        }
+        fn main() { Io.Println(outer(65535, 0)); }
+    "#,
+    )
+    .unwrap();
+    for output in [wang(dir, &["run", "main.wang"]), native(dir)] {
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"65535\n", "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("division by zero"),
+            "{output:?}"
+        );
+    }
+}

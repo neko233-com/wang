@@ -30,6 +30,7 @@ pub(super) fn compile(
         return None;
     }
     Some(Program {
+        direct_leaf: false,
         params: count,
         kinds: lower.kinds.into_boxed_slice(),
         ops: lower.ops.into_boxed_slice(),

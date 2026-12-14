@@ -457,3 +457,137 @@ fn mixed_width_narrow_signed_and_noncanonical_host_values_stay_structured() {
     ));
     assert_eq!(sink.snapshot().register_calls, 1);
 }
+
+#[test]
+fn direct_word_leaf_keeps_argument_effects_and_profiles_every_function() {
+    let fixture = include_str!("../../../tests/checked-register-leaf-calls.test.wang");
+    let (mut vm, sink) = loaded(fixture);
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "12\n");
+    let state = sink.snapshot();
+    assert_eq!(state.calls, 7);
+    assert_eq!(state.register_calls, 3);
+    assert_eq!(state.direct_register_leaf_calls, 1);
+    assert!(state.stack.is_empty());
+    let entries = vm.profiler().unwrap().report();
+    for (name, count) in [
+        ("ordered", 1),
+        ("nonleaf", 1),
+        ("add_leaf", 1),
+        ("marked", 2),
+    ] {
+        let key = format!("m0::{name}");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == key && entry.calls == count),
+            "{entries:?}"
+        );
+    }
+    let watch = vm.reload_slot();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().out, "12\n12\n");
+    assert_eq!(sink.snapshot().register_calls, 3);
+    assert_eq!(sink.snapshot().direct_register_leaf_calls, 1);
+    drop(watch);
+}
+
+#[test]
+fn direct_leaf_trap_preserves_trace_and_profiler_and_never_retries() {
+    let source = r#"
+        fn emit(value: uint16) -> uint16 { Io.Println(value); return value; }
+        fn divisor(value: uint16, denom: uint16) -> uint16 {
+            return value / denom;
+        }
+        fn outer(value: uint16, denom: uint16) -> uint16 {
+            return divisor(emit(value), denom) + emit(9);
+        }
+        fn main() {}
+    "#;
+    let (mut vm, sink) = loaded(source);
+    let error = vm
+        .run_function(0, "outer", vec![Value::UInt(65535), Value::UInt(0)])
+        .unwrap_err();
+    let trap = error
+        .iter()
+        .find(|d| d.message.contains("division by zero"))
+        .expect("numeric trap");
+    let at = source.find("value / denom").unwrap();
+    assert_eq!(
+        trap.span,
+        Some(wang_core::Span::new(at, at + "value / denom".len()))
+    );
+    assert_eq!(trap.notes.len(), 2, "{trap:?}");
+    assert!(
+        trap.notes[0].contains("in `divisor` at main.wang:7:20"),
+        "{trap:?}"
+    );
+    assert!(
+        trap.notes[1].contains("in `outer` at main.wang:1:1"),
+        "{trap:?}"
+    );
+    assert_eq!(vm.host().out, "65535\n");
+    assert_eq!(sink.snapshot().register_calls, 2);
+    assert_eq!(sink.snapshot().direct_register_leaf_calls, 1);
+    assert!(sink.snapshot().stack.is_empty());
+    let entries = vm.profiler().unwrap().report();
+    assert!(entries
+        .iter()
+        .any(|entry| entry.name == "m0::divisor" && entry.calls == 1));
+    assert!(matches!(
+        vm.run_function(0, "outer", vec![Value::UInt(65535), Value::UInt(2)])
+            .unwrap(),
+        Value::UInt(32776)
+    ));
+    assert_eq!(vm.host().out, "65535\n65535\n9\n");
+    assert_eq!(sink.snapshot().direct_register_leaf_calls, 2);
+}
+
+#[test]
+fn imported_and_recursive_edges_remain_boxed_without_recursive_cache_initialization() {
+    let project = build_sources(
+        "main.wang",
+        &[
+            (
+                "main.wang".into(),
+                r#"
+            import "foreign.wang" as foreign;
+            fn imported(n: int) -> int { return foreign.Next(n); }
+            fn even(n: int) -> bool {
+                if (n == 0) { return true; }
+                return odd(n - 1);
+            }
+            fn odd(n: int) -> bool {
+                if (n == 0) { return false; }
+                return even(n - 1);
+            }
+            fn main() {}
+        "#
+                .into(),
+            ),
+            (
+                "foreign.wang".into(),
+                "fn Next(n: int) -> int { return n + 1; }".into(),
+            ),
+        ],
+    )
+    .unwrap();
+    let module = project.entry;
+    let sink = AnalysisSink::new();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.attach_analysis(sink.clone());
+    vm.load(project, false).unwrap();
+    assert!(matches!(
+        vm.run_function(module, "imported", vec![Value::Int(19)])
+            .unwrap(),
+        Value::Int(20)
+    ));
+    assert!(matches!(
+        vm.run_function(module, "even", vec![Value::Int(4)])
+            .unwrap(),
+        Value::Bool(true)
+    ));
+    assert_eq!(sink.snapshot().register_calls, 7);
+    assert_eq!(sink.snapshot().direct_register_leaf_calls, 0);
+    assert!(sink.snapshot().stack.is_empty());
+}

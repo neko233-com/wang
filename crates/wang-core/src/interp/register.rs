@@ -3,11 +3,7 @@ use super::*;
 use crate::ir::register::{Op, Program, Reg};
 
 impl<H: Host> Vm<H> {
-    pub(super) fn eligible_register_program<'a>(
-        &self,
-        f: &'a FnDef,
-        args: &[Value],
-    ) -> Option<&'a Program> {
+    fn register_mode_allowed(&self) -> bool {
         // Watcher/reload publication and scoped schedulers have their own
         // checked epoch and statement rules. Retain their existing executor.
         if !matches!(
@@ -18,10 +14,21 @@ impl<H: Host> Vm<H> {
             || self.cancel_flag.is_some()
             || self.fallible_task
         {
-            return None;
+            return false;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.in_worker {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn eligible_register_program<'a>(
+        &self,
+        f: &'a FnDef,
+        args: &[Value],
+    ) -> Option<&'a Program> {
+        if !self.register_mode_allowed() {
             return None;
         }
         let program = crate::ir::register_program(self.project.as_deref()?, f)?;
@@ -43,15 +50,54 @@ impl<H: Host> Vm<H> {
         program: &Program,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
+        let word = self.with_register_frame(module, program, |words, frame| {
+            for (index, value) in args.iter().enumerate() {
+                words[frame + index] = program.kinds[index]
+                    .bits(value)
+                    .expect("admitted scalar argument");
+            }
+        })?;
+        program.result.value(word).ok_or_else(|| {
+            RuntimeError::new(
+                module,
+                Span::default(),
+                "invalid checked scalar register result",
+            )
+        })
+    }
+
+    fn invoke_direct_register_leaf(
+        &mut self,
+        f: &FnDef,
+        program: &Program,
+        caller_frame: usize,
+        args: &[Reg],
+        span: Span,
+    ) -> Result<i64, RuntimeError> {
+        self.with_named_call(f, f.module, span, |vm| {
+            vm.observe_invocation(f, InvocationTier::DirectRegisterLeaf, |vm| {
+                vm.with_register_frame(f.module, program, |words, frame| {
+                    // Offsets remain valid even if appending the frame grew
+                    // the vector. The argument snapshot is in caller registers.
+                    for (ordinal, arg) in args.iter().enumerate() {
+                        words[frame + ordinal] = words[caller_frame + arg.index()];
+                    }
+                })
+            })
+        })
+    }
+
+    fn with_register_frame(
+        &mut self,
+        module: usize,
+        program: &Program,
+        initialize: impl FnOnce(&mut Vec<i64>, usize),
+    ) -> Result<i64, RuntimeError> {
         let frame = self.register_words.len();
         self.register_words.resize(frame + program.kinds.len(), 0);
-        for (index, value) in args.iter().enumerate() {
-            self.register_words[frame + index] = program.kinds[index]
-                .bits(value)
-                .expect("admitted scalar argument");
-        }
+        initialize(&mut self.register_words, frame);
         let outcome = self.run_register(module, program, frame);
-        // Includes failures in a numeric instruction or a bridged call.
+        // Includes failures in a numeric instruction or any call.
         self.register_words.truncate(frame);
         outcome
     }
@@ -61,7 +107,7 @@ impl<H: Host> Vm<H> {
         module: usize,
         program: &Program,
         frame: usize,
-    ) -> Result<Value, RuntimeError> {
+    ) -> Result<i64, RuntimeError> {
         let mut pc = 0;
         loop {
             let op = &program.ops[pc];
@@ -179,22 +225,106 @@ impl<H: Host> Vm<H> {
                     ref args,
                     span,
                 } => {
-                    let args = args
-                        .iter()
-                        .map(|&reg| value(reg, span))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let result = self.call_function(target, name, args, span)?;
-                    self.register_words[frame + dst.index()] =
+                    let project = self.project.clone();
+                    let key = format!("m{target}::{name}");
+                    let f = project
+                        .as_ref()
+                        .and_then(|p| p.functions.get(&key))
+                        .ok_or_else(|| {
+                            RuntimeError::new(target, span, format!("unknown function `{name}`"))
+                        })?;
+                    let direct = if target == module && self.register_mode_allowed() {
+                        crate::ir::register_program(project.as_deref().expect("known callee"), f)
+                            .filter(|callee| {
+                                callee.direct_leaf
+                                    && callee.params == args.len()
+                                    && callee.result == program.kinds[dst.index()]
+                                    && args.iter().zip(callee.kinds.iter()).all(|(arg, kind)| {
+                                        *kind == program.kinds[arg.index()]
+                                            && kind
+                                                .canonical(self.register_words[frame + arg.index()])
+                                    })
+                            })
+                    } else {
+                        None
+                    };
+                    let bits = if let Some(callee) = direct {
+                        self.invoke_direct_register_leaf(f, callee, frame, args, span)?
+                    } else {
+                        let args = args
+                            .iter()
+                            .map(|&reg| value(reg, span))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let result = self.invoke_resolved_function(f, target, args, span, false)?;
                         program.kinds[dst.index()].bits(&result).ok_or_else(|| {
                             RuntimeError::new(
                                 module,
                                 span,
                                 "checked register call returned the wrong scalar",
                             )
-                        })?;
+                        })?
+                    };
+                    self.register_words[frame + dst.index()] = bits;
                 }
-                Op::Return(reg) => return value(reg, Span::default()),
+                Op::Return(reg) => {
+                    let word = self.register_words[frame + reg.index()];
+                    if !program.result.canonical(word) {
+                        return Err(RuntimeError::new(
+                            module,
+                            Span::default(),
+                            "invalid checked scalar register result",
+                        ));
+                    }
+                    return Ok(word);
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{driver::build_sources, BufferHost};
+
+    #[test]
+    fn direct_register_leaf_obeys_named_depth_and_releases_both_frames() {
+        let source = "fn leaf(n: int) -> int { return n; } fn outer(n: int) -> int { return leaf(n); } fn main() {}";
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let sink = AnalysisSink::new();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.attach_analysis(sink.clone());
+        vm.load(project, false).unwrap();
+
+        vm.call_depth = MAX_CALL_DEPTH - 1;
+        let errors = vm
+            .run_function(0, "outer", vec![Value::Int(19)])
+            .unwrap_err();
+        let at = source.find("leaf(n);").unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("maximum call depth")
+                    && error.span == Some(Span::new(at, at + "leaf(n)".len()))),
+            "{errors:?}"
+        );
+        assert_eq!(vm.call_depth, MAX_CALL_DEPTH - 1);
+        assert!(vm.register_words.is_empty());
+        assert_eq!(sink.snapshot().calls, 1);
+        assert_eq!(sink.snapshot().register_calls, 1);
+        assert_eq!(sink.snapshot().direct_register_leaf_calls, 0);
+        assert!(sink.snapshot().stack.is_empty());
+
+        vm.call_depth = MAX_CALL_DEPTH - 2;
+        assert!(matches!(
+            vm.run_function(0, "outer", vec![Value::Int(19)]).unwrap(),
+            Value::Int(19)
+        ));
+        assert_eq!(vm.call_depth, MAX_CALL_DEPTH - 2);
+        assert!(vm.register_words.is_empty());
+        assert_eq!(sink.snapshot().calls, 3);
+        assert_eq!(sink.snapshot().register_calls, 3);
+        assert_eq!(sink.snapshot().direct_register_leaf_calls, 1);
+        assert!(sink.snapshot().stack.is_empty());
     }
 }

@@ -1,0 +1,7 @@
+## Design
+
+A register Call remains a resolved ordinary scalar Call with no take, var, receiver, extern, annotation or generic dispatch. Compile each ordinary Body locally and record whether its private instruction list has no Call. Never initialize another function's cache while compiling or verifying a program. At runtime consult only the active checked project and its verified candidate body, same module and eligible VM mode. Require exact argument and return kinds, canonical scalar words, and a call-free target. Resolve its function definition once; otherwise run the existing checked bridge for that definition.
+
+Evaluate arguments in the caller's proven order before dispatch. A direct edge copies words by frame offset into a bounded adjacent frame and returns a canonical word directly into the caller; no argument Vec<Value> or Value return is constructed on that edge. Reuse the same named-call depth (512), trace module/span, profiler, analysis, telemetry and register-call observation. Truncate the frame on success or error; no retries. Preserve the old checked numeric operation and trap logic. Callees that may themselves call (even if register-compatible), imported callees, watchers, async/Task and public host ownership remain on existing paths. Do not impose new instruction fuel or change ordinary loop semantics.
+
+An additive host analysis register-leaf counter differentiates real word calls from the existing bridged register invocation. It does not change the CLI JSON or archive format.

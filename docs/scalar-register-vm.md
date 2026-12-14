@@ -2,7 +2,7 @@
 
 普通同步 Wang 自由函数如果只使用 `int` / `int64` 和 `bool` 参数与返回值、局部绑定和标量赋值、词法块、`if` / `else`、返回、有符号整数算术、比较、短路、签名匹配的直接调用，以及有符号 `int` / `int64` 区间循环，VM 可执行从同一个检查后语句模型生成的私有寄存器程序。指令和寄存器有上限；普通跳转只能向前，只有已验证的循环边能返回本循环头。执行前验证循环入口及出口、区间归纳寄存器的写保护、`while` 条件的本轮写入、操作数类型、所有入边的确定写入、调用签名和返回路径。运行时程序不带表达式树。整数失败和正常调用沿用原 VM 的错误、栈和计数。
 
-被调用者具有同样受检标量签名但函数体不受支持时，经正常调用边进入结构化执行器。调用参数依旧从左到右各求值一次；出错后不会重跑已执行的寄存器帧。没有证明的函数体在入口就保持原结构化执行。入口、注解函数（包括 `@ConstEval`）、初始化、watch、异步、Task/取消/失败帧、泛型、外部函数、`var` / `take` 参数以及 `while`、无符号或其它宽度的区间、非局部赋值、非限定标量运算等不属于这一切片。
+同模块、独立通过寄存器验证且不含调用的标量叶函数，可在已执行的寄存器调用点直接复制参数与返回值，不构建 `Vec<Value>` 参数或 `Value` 返回。仍经过相同的深度限制、异常跟踪和性能统计。非叶、跨模块和没有寄存器证明的目标保持原调用边；被调用者签名相同但函数体不受支持时进入结构化执行器。调用参数依旧从左到右各求值一次；出错后不会重跑已执行的寄存器帧。没有证明的函数体在入口就保持原结构化执行。入口、注解函数（包括 `@ConstEval`）、初始化、watch、异步、Task/取消/失败帧、泛型、外部函数、`var` / `take` 参数以及 `while`、无符号或其它宽度的区间、非局部赋值、非限定标量运算等不属于这一切片。
 
 无符号算术按检查器记录的宽度回绕，不能由 `i64` 载体的符号位或宽度改变。比较、除法和取余按无符号值处理，`uint64` 可保留全部 64 位。窄值在寄存器调用与返回边界检查类型标签与位宽；混宽和转换不会被当作同宽复制。
 
@@ -10,6 +10,6 @@
 
 源码和经检查重载的 `.wanglib` 都可生成该层程序；归档仍保存源码和已有元数据，不写入这些私有指令。新检查的函数与旧同名函数不共用私有程序。watch 期间使用原执行器，现有发布和重启规则不变，不迁移活动寄存器帧。Cranelift 继续消费同一检查事实，不改变原生构建路径。
 
-宿主的 `AnalysisState.register_calls` 记录实际进入寄存器程序的次数，不是预测或 IR 文件计数。`wang ir` 仍是只读查询，不提供字节码输入、下载、回放或稳定 ABI。当前有 Windows x64 对照证据，没有一般寄存器覆盖、跨平台或性能结论。
+宿主的 `AnalysisState.register_calls` 记录实际进入寄存器程序的次数，`AnalysisState.direct_register_leaf_calls` 单独统计其中直接传递私有寄存器值的叶调用。两者都不是预测或 IR 文件计数。`wang ir` 仍是只读查询，不提供字节码输入、下载、回放或稳定 ABI。当前有 Windows x64 对照证据，没有一般寄存器覆盖、跨平台或性能结论。
 
-见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md)、[Windows 无符号验证](../openspec/changes/execute-checked-register-unsigned/verification.md)、[Windows 窄有符号验证](../openspec/changes/execute-checked-register-narrow-signed/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。
+见 [Windows 标量验证](../openspec/changes/run-checked-scalar-register-programs/verification.md)、[Windows 区间验证](../openspec/changes/execute-checked-register-ranges/verification.md)、[Windows while 验证](../openspec/changes/execute-checked-register-while/verification.md)、[Windows 无符号验证](../openspec/changes/execute-checked-register-unsigned/verification.md)、[Windows 窄有符号验证](../openspec/changes/execute-checked-register-narrow-signed/verification.md)、[Windows 直传叶调用验证](../openspec/changes/execute-direct-register-leaf-calls/verification.md) 和 [受检语句控制流](executable-statement-flow.md)。

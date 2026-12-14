@@ -13,6 +13,8 @@ pub struct AnalysisState {
     pub calls: u64,
     /// Actual invocations using a verified private scalar register program.
     pub register_calls: u64,
+    /// Private register calls that copied scalar words directly to a leaf.
+    pub direct_register_leaf_calls: u64,
     pub exit_code: Option<i64>,
     pub error: Option<String>,
     pub error_detail: Option<String>,
@@ -36,6 +38,7 @@ pub struct AnalysisSink {
     state: Arc<Mutex<AnalysisState>>,
     calls: Arc<AtomicU64>,
     register_calls: Arc<AtomicU64>,
+    direct_register_leaf_calls: Arc<AtomicU64>,
 }
 
 impl Default for AnalysisSink {
@@ -53,6 +56,7 @@ impl AnalysisSink {
             })),
             calls: Arc::new(AtomicU64::new(0)),
             register_calls: Arc::new(AtomicU64::new(0)),
+            direct_register_leaf_calls: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -66,6 +70,10 @@ impl AnalysisSink {
 
     pub(crate) fn register_call(&self) {
         self.register_calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn direct_register_leaf_call(&self) {
+        self.direct_register_leaf_calls.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn exit(&self) {
@@ -100,6 +108,7 @@ impl AnalysisSink {
         state.profile = profile;
         state.calls = self.calls.load(Ordering::Relaxed);
         state.register_calls = self.register_calls.load(Ordering::Relaxed);
+        state.direct_register_leaf_calls = self.direct_register_leaf_calls.load(Ordering::Relaxed);
         state.touch();
     }
 
@@ -107,6 +116,7 @@ impl AnalysisSink {
         let mut state = self.state.lock().expect("analysis state poisoned").clone();
         state.calls = self.calls.load(Ordering::Relaxed);
         state.register_calls = self.register_calls.load(Ordering::Relaxed);
+        state.direct_register_leaf_calls = self.direct_register_leaf_calls.load(Ordering::Relaxed);
         state
     }
 

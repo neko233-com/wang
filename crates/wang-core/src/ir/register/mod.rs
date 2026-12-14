@@ -46,7 +46,7 @@ impl Kind {
         }
     }
 
-    fn canonical(self, bits: i64) -> bool {
+    pub(crate) fn canonical(self, bits: i64) -> bool {
         match self {
             Self::Integer(width) => width.wrap(bits) == bits,
             Self::Bool => matches!(bits, 0 | 1),
@@ -145,7 +145,8 @@ pub(crate) struct Program {
     pub(crate) params: usize,
     pub(crate) kinds: Box<[Kind]>,
     pub(crate) ops: Box<[Op]>,
-    result: Kind,
+    pub(crate) result: Kind,
+    pub(crate) direct_leaf: bool,
 }
 
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
@@ -173,8 +174,14 @@ fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
 
 pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
     let (params, result) = signature(f)?;
-    let program = lower::compile(project, f, body, params, result)?;
-    program.verify(project).then_some(program)
+    let mut program = lower::compile(project, f, body, params, result)?;
+    if !program.verify(project) {
+        return None;
+    }
+    // Cache only a local property of verified code. Resolving bodies here
+    // would re-enter the OnceLock for a self or mutually recursive call.
+    program.direct_leaf = !program.ops.iter().any(|op| matches!(op, Op::Call { .. }));
+    Some(program)
 }
 
 #[cfg(test)]
@@ -187,6 +194,7 @@ mod tests {
         let project =
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let program = |ops, kinds: Vec<Kind>| Program {
+            direct_leaf: false,
             params: 0,
             kinds: kinds.into_boxed_slice(),
             ops,
@@ -240,6 +248,7 @@ mod tests {
             let mut kinds = vec![Kind::SIGNED64; 7];
             kinds[0] = Kind::Bool;
             Program {
+                direct_leaf: false,
                 params: 1,
                 kinds: kinds.into_boxed_slice(),
                 ops: Box::new([
@@ -308,6 +317,7 @@ mod tests {
         let project =
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let make = || Program {
+            direct_leaf: false,
             params: 2,
             kinds: Box::new([Kind::SIGNED64, Kind::Bool, Kind::Bool]),
             result: Kind::SIGNED64,
@@ -384,6 +394,7 @@ mod tests {
         let small = Kind::Integer(width);
         let wide = Kind::Integer(Integer::Unsigned(U64));
         let make = || Program {
+            direct_leaf: false,
             params: 0,
             kinds: Box::new([small; 4]),
             ops: Box::new([
@@ -445,6 +456,7 @@ mod tests {
             let integer = Integer::Signed(width);
             let kind = Kind::Integer(integer);
             let mut program = Program {
+                direct_leaf: false,
                 params: 0,
                 kinds: Box::new([kind; 3]),
                 result: kind,

@@ -96,6 +96,15 @@ impl RuntimeError {
     }
 }
 
+const MAX_CALL_DEPTH: usize = 512;
+
+#[derive(Clone, Copy)]
+enum InvocationTier {
+    Structured,
+    Register,
+    DirectRegisterLeaf,
+}
+
 enum Flow {
     Normal,
     Jump(Jump),
@@ -1067,6 +1076,17 @@ impl<H: Host> Vm<H> {
         let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
+        self.invoke_resolved_function(f, module, args, call_span, checked_direct_call)
+    }
+
+    fn invoke_resolved_function(
+        &mut self,
+        f: &FnDef,
+        module: usize,
+        args: Vec<Value>,
+        call_span: Span,
+        checked_direct_call: bool,
+    ) -> Result<Value, RuntimeError> {
         if f.is_specialization_template() || (f.generic_instance.is_some() && !checked_direct_call) {
             return Err(RuntimeError::new(module, call_span,
                 "specialized generic functions require a direct checked call"));
@@ -1100,10 +1120,20 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(
                 module,
                 call_span,
-                format!("function `{}` has no body", name),
+                format!("function `{}` has no body", f.name),
             ));
         }
-        if self.call_depth >= 512 {
+        self.with_named_call(f, module, call_span, |vm| vm.invoke(f, args, None))
+    }
+
+    fn with_named_call<T>(
+        &mut self,
+        f: &FnDef,
+        module: usize,
+        call_span: Span,
+        invoke: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        if self.call_depth >= MAX_CALL_DEPTH {
             return Err(RuntimeError::new(
                 module,
                 call_span,
@@ -1111,7 +1141,7 @@ impl<H: Host> Vm<H> {
             ));
         }
         self.call_depth += 1;
-        let result = self.invoke(f, args, None);
+        let result = invoke(self);
         self.call_depth -= 1;
         match result {
             Ok(value) => Ok(value),
@@ -1141,27 +1171,7 @@ impl<H: Host> Vm<H> {
             return Err(RuntimeError::new(f.module, call_span,
                 "specialized generic methods require a direct checked call"));
         }
-        if self.call_depth >= 512 {
-            return Err(RuntimeError::new(
-                f.module,
-                call_span,
-                "maximum call depth exceeded (possible infinite recursion)",
-            ));
-        }
-        self.call_depth += 1;
-        let result = self.invoke(f, args, Some(receiver));
-        self.call_depth -= 1;
-        match result {
-            Ok(value) => Ok(value),
-            Err(mut err) => {
-                err.trace.push(TraceFrame {
-                    function: f.name.clone(),
-                    module: f.module,
-                    span: call_span,
-                });
-                Err(err)
-            }
-        }
+        self.with_named_call(f, f.module, call_span, |vm| vm.invoke(f, args, Some(receiver)))
     }
 
     fn invoke(
@@ -1178,6 +1188,34 @@ impl<H: Host> Vm<H> {
         let body = executable_body(self.project.as_deref().expect("loaded project"), f)
             .map_err(|e| RuntimeError::new(f.module, e.span, e.to_string()))?
             .ok_or_else(|| RuntimeError::new(f.module, f.span, "function has no body"))?;
+        let tier = if program.is_some() {
+            InvocationTier::Register
+        } else {
+            InvocationTier::Structured
+        };
+        let flow = self.observe_invocation(f, tier, |vm| match program {
+            Some(program) => vm.invoke_register(f.module, program, &args).map(Flow::Return),
+            None => vm.invoke_structured(f, args, receiver, body),
+        })?;
+        Ok(match flow {
+            Flow::Return(v) => v,
+            Flow::Normal => Value::Void,
+            Flow::Jump(_) => {
+                return Err(RuntimeError::new(
+                    f.module,
+                    f.span,
+                    "`break`/`continue` escaped a function body",
+                ))
+            }
+        })
+    }
+
+    fn observe_invocation<T>(
+        &mut self,
+        f: &FnDef,
+        tier: InvocationTier,
+        run: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
         let analysis = self.analysis.clone();
         if let Some(sink) = &analysis {
             sink.enter(&f.key);
@@ -1192,14 +1230,17 @@ impl<H: Host> Vm<H> {
             let otel = crate::profiler::otel_global();
             otel.counter_inc("wang.invocations", 1, Vec::new());
         }
-        let flow_result = if let Some(program) = program {
-            if let Some(sink) = &analysis {
-                sink.register_call();
+        if let Some(sink) = &analysis {
+            match tier {
+                InvocationTier::Structured => {}
+                InvocationTier::Register => sink.register_call(),
+                InvocationTier::DirectRegisterLeaf => {
+                    sink.register_call();
+                    sink.direct_register_leaf_call();
+                }
             }
-            self.invoke_register(f.module, program, &args).map(Flow::Return)
-        } else {
-            self.invoke_structured(f, args, receiver, body)
-        };
+        }
+        let result = run(self);
         if let Some((key, started)) = profile {
             let elapsed = started.elapsed();
             if let Some(profiler) = self.profiler.as_mut() {
@@ -1214,18 +1255,7 @@ impl<H: Host> Vm<H> {
                 sink.set_heap(crate::value::heap_live_count());
             }
         }
-        let flow = flow_result?;
-        Ok(match flow {
-            Flow::Return(v) => v,
-            Flow::Normal => Value::Void,
-            Flow::Jump(_) => {
-                return Err(RuntimeError::new(
-                    f.module,
-                    f.span,
-                    "`break`/`continue` escaped a function body",
-                ))
-            }
-        })
+        result
     }
 
     fn invoke_structured(
