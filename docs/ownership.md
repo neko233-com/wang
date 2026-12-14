@@ -69,26 +69,29 @@ let value = match (w.Upgrade()) {
 - 父 ↔ 子互相引用时，回指方向用 `weak<T>` 而不是第二个强引用，父释放后子即可被回收；
 - `strong_count()` 返回存活强引用数（不含弱引用本身）。
 
-## 5. 帧 `arena` — bump 分配，整帧一次性释放
+## 5. 帧 `arena` — 按帧管理临时槽位
 
 ```wang
 let frame = Arena.Begin();
-let r0: arenaref<string> = frame.alloc("tmp-a");
-let r1: arenaref<int> = frame.alloc(42);
-Io.Println("{frame.len()} {r0.get()}");
-frame.end();                        // 整帧槽位一次性释放
+let first: arenaref<int64> = frame.Alloc(42);
+frame.Alloc(17);
+AssertEq(first.Get(), 42);
+frame.End();
+AssertEq(frame.Len(), 0);
 ```
 
 | 方法 | 说明 |
 |---|---|
-| `alloc(value)` | 分配一个槽位，返回 `arenaref<T>` |
-| `end()` | 标记帧死亡并清空全部槽位 |
+| `Alloc(value)` | 分配一个槽位，返回 `arenaref<T>` |
+| `End()` | 将帧标记为已结束，清空槽位。重复调用不会使帧复活 |
 | `Len()` | 当前槽位数 |
 
 - 嵌套帧按 LIFO 顺序释放；
 - 对直接以 `Arena.Begin()` 初始化的局部帧、从该帧分配的槽位及同类型的局部直接别名（如 `let other = frame;`），普通检查会拒绝可能在 `End()` 后执行的 `Alloc()` 或 `Get()`，诊断为 `E_ARENA_ENDED`。赋值会清除目标的来源，不改变先前复制出的别名。跨函数、容器、类型转换等未跟踪来源仍需运行时防护；
 - 源码 VM 和冷归档 VM 可使用活帧的局部别名。Win64 原生后端仍不支持复制 arena 或 arenaref 句柄；需要原生构建时请直接使用原局部绑定；
-- 适合一帧内的临时对象，不需要逐个引用计数。
+- VM 在 `End()` 返回前释放本帧的槽位数组，即使另一个局部变量还持有同一帧，数组容量也已归零。槽位不再持有值；无其他所有者的无环值随之释放，外部仍持有的值继续有效。另一帧不受影响。
+
+帧结束时仍有析构成本，不能据此推断耗时恒定或进程占用立即下降。VM 和原生的 `Alloc()` 仍会创建槽位句柄，不保证每槽零分配或无停顿。整数用例见 [帧寿命测试](../tests/checked-arena-lifetimes.test.wang)。
 
 ## 6. 类型规则
 

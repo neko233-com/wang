@@ -39,7 +39,35 @@ fn same_allocation_site_has_a_fresh_frame_each_iteration() {
     }
 }
 
+@test
+fn growing_inner_frame_does_not_release_outer_slots() {
+    let empty = Arena.Begin();
+    empty.End();
+    AssertEq(empty.Len(), 0);
+
+    let outer = Arena.Begin();
+    let kept: arenaref<int64> = outer.Alloc(91);
+    let inner = Arena.Begin();
+    let first: arenaref<int64> = inner.Alloc(707);
+    var count: int64 = 1;
+    while (count < 65) {
+        let latest: arenaref<int64> = inner.Alloc(count);
+        AssertEq(latest.Get(), count);
+        count += 1;
+        AssertEq(inner.Len(), count);
+        AssertEq(first.Get(), 707);
+    }
+    inner.End();
+    AssertEq(inner.Len(), 0);
+    inner.End();
+    AssertEq(inner.Len(), 0);
+    AssertEq(kept.Get(), 91);
+    AssertEq(outer.Len(), 1);
+    outer.End();
+}
+
 fn main() {
+    growing_inner_frame_does_not_release_outer_slots();
     was_reachable_only_for_live_frames();
     same_allocation_site_has_a_fresh_frame_each_iteration();
     Io.Println("checked local arena lifetimes passed");

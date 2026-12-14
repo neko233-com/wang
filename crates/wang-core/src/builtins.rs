@@ -2864,9 +2864,7 @@ pub fn call_method<H: Host>(
                 })))
             }
             "End" => {
-                let boxed = arena.borrow();
-                boxed.alive.set(false);
-                boxed.slots.borrow_mut().clear();
+                crate::value::ArenaBox::end(&arena);
                 Ok(Value::Void)
             }
             "Len" => Ok(Value::Int(arena.borrow().slots.borrow().len() as i64)),
