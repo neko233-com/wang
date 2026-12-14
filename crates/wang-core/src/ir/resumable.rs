@@ -183,6 +183,9 @@ impl ContinuationPlan {
                             }
                             spills.push(Spill { binding: name.clone(), ty, initialized_by: site.pc });
                         }
+                        Stmt::Return { .. } => {
+                            return Err("an await after an unconditional return is not a continuation site".into());
+                        }
                         _ => return Err("between awaits only straight-line immutable bindings and checked expressions are allowed".into()),
                     }
                 }

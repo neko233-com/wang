@@ -545,7 +545,7 @@ pub fn check(
             }
             Err(reason) => resume_errors.push(Diagnostic::error_code(
                 Some(project.modules[root.module].source.clone()), root.span,
-                "E_TASK_RESUME_UNPROVEN", format!("Task.LaunchResumable: {reason}"),
+                "E_TASK_RESUME_UNPROVEN", format!("Task.LaunchResumable cannot prove a continuation through `{}`: {reason}", root.target),
             )),
         }
     }
