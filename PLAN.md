@@ -409,3 +409,14 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - Foshan 合批局部组合：Rust 32 通过，Wang VM 和默认 Win64 PE 各 22 通过，另有进程管理 5 项与真实可恢复任务 VM／PE 各 2 个夹具；六个变更各自通过 OpenSpec 严格检验。全部局部组无新增残留 Wang 进程。未运行整仓、跨平台或 GitHub Actions。
 
 当前并行写代码与编译分开调度。连接或内存不稳定时，重型 Cargo 组最多同时启动两个，每组从 `-j 2` 起；其余已准备测试排队，不降低语言开发车道数。
+
+### Foshan 第三批局部交付
+
+按 §0，估算 76／68／52／67／0，即 **总进度 52.06%，Windows 核心 71.91%，其余四平台本轮正式验收 0%**。整体验收仍是 1/25 项基础契约；P01 正式普通类型化 async 仍不勾选。
+
+- [x] [编译期防止异步返回值被丢弃](openspec/changes/protect-async-worker-results/verification.md)：按已解析的声明令返回值类型可查，拒绝会丢弃结果的不受支持调用形式；不改当前 Unit 续体或启用通用类型化结果。
+- [x] [保留 Windows 原生任务终态](openspec/changes/preserve-windows-resume-outcome/verification.md)：任务登记先后与排空路径都保存终态，只在现有受检 Join 处投影旧 Bool。未更改公开 ABI，未交付通用结果载荷。
+- [x] [热更入口原子预检](openspec/changes/preflight-restartable-hot-entry/verification.md)：无有效入口的应用候选被拒绝且保留活动项目；具名宿主库仍可独立执行，后续合法版本可接手。复验包括 32 轮换代的已退休、被替代和被拒绝项目释放，不等同长期压力。
+- [x] [纯 Wang CSV 处理限额](openspec/changes/bound-csv-chunk-and-row/verification.md)：每块先按字符数限额，超限后可继续重试；输出按引用转义及分隔符成品大小预检（字符上限，不是字节或 NoAlloc 承诺）。
+- [x] [Foshan 子进程先隔离再启动](docs/validation/windows-x64-resumable-process-limits.md)：在实测的 pwsh 7.7／.NET 11 上先挂起，加入并验证私有作业后才放行；不允许入组失败后偷偷执行。缺少这组接口的旧版本保持明示限制。
+- Foshan 合批：13 项 Rust 局部测试、CSV VM／PE 各 15、真实任务 VM／PE 各 5 组及四项严格变更规范通过。专测确认 128 个挂起帧不增加执行线程数且线程身份不变，两个组合验证均无新增 Wang 残留。未运行整仓、跨平台或 GitHub Actions。
