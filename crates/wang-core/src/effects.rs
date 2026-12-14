@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
+use crate::ir::SimdEffect;
 use crate::source::Diagnostic;
 use crate::types::Type;
 
@@ -292,17 +293,8 @@ impl Scan<'_> {
                             .ok_or_else(|| format!("unresolved function `{key}`"))?;
                         self.calls.push(target);
                     }
-                    Res::Builtin { name }
-                        if matches!(
-                            name.as_str(),
-                            "Simd.Int32x4"
-                                | "Simd.Add"
-                                | "Simd.Sub"
-                                | "Simd.Mul"
-                                | "Simd.Lane"
-                                | "Simd.SizeOf"
-                                | "Simd.AlignOf"
-                        ) => {}
+                    Res::Simd { op } if op.effect() == SimdEffect::Value => {}
+                    Res::Simd { op } => return Err(format!("unverified builtin `{}`", op.name())),
                     Res::Builtin { name } => return Err(format!("unverified builtin `{name}`")),
                     _ => return Err("unverified call or dynamic dispatch".into()),
                 }

@@ -1,7 +1,7 @@
 //! Inspection IR: one typed statement or control decision per block.
 //! Expressions remain checked expression IDs. This is not SSA or executable bytecode.
 use crate::ast::{Block, Expr, Stmt};
-use crate::checker::CheckedProject;
+use crate::checker::{CheckedProject, Res};
 use crate::Span;
 use serde::Serialize;
 
@@ -18,6 +18,8 @@ pub struct Node {
 pub struct Operand {
     pub expression: u32,
     pub type_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opcode: Option<&'static str>,
     pub start: u32,
     pub end: u32,
 }
@@ -47,6 +49,10 @@ impl Builder<'_> {
             .map(|expr| Operand {
                 expression: expr.id,
                 type_id: self.project.types[expr.id as usize].key(),
+                opcode: match &self.project.resolutions[expr.id as usize] {
+                    Res::Simd { op } => Some(op.opcode()),
+                    _ => None,
+                },
                 start: expr.span.start,
                 end: expr.span.end,
             })

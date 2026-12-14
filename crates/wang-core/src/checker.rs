@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ast::*;
+use crate::ir::SimdOp;
 use crate::source::{Diagnostic, SourceFile, Span};
 use crate::types::{FloatTy, IntTy, Type, UIntTy};
 
@@ -31,7 +32,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
     matches!(
         name,
         "Io" | "Math"
-            | "Simd"
+            | SimdOp::MODULE
             | "Time"
             | "Thread"
             | "Random"
@@ -238,6 +239,10 @@ pub enum Res {
     Builtin {
         name: String,
     },
+    /// Shared executable operation; no backend repeats source-name resolution.
+    Simd {
+        op: SimdOp,
+    },
     Method {
         name: String,
     },
@@ -430,6 +435,13 @@ pub struct CheckedProject {
 }
 
 impl CheckedProject {
+    /// Capabilities carried in an archive and enforced again at VM load.
+    /// A typed intrinsic does not necessarily have a package import edge.
+    pub(crate) fn required_capabilities(&self) -> impl Iterator<Item = &str> {
+        let simd = self.resolutions.iter().any(|r| matches!(r, Res::Simd { .. }));
+        self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
+    }
+
     pub fn imported_packages(&self) -> impl Iterator<Item = &str> {
         self.modules.iter().flat_map(|m| {
             m.package_imports.iter().map(|(name, _)| name.as_str())
@@ -2758,8 +2770,7 @@ impl Checker {
                         return Type::Error;
                     }
                 }
-                if let Some(ret) = self.check_builtin(&full, args, span) {
-                    self.set_res(call.id, Res::Builtin { name: full });
+                if let Some(ret) = self.check_builtin(call.id, &full, args, span) {
                     return ret;
                 }
             }
@@ -2785,8 +2796,7 @@ impl Checker {
                             }
                         }
                         let full = format!("{}.{}", alias, name);
-                        if let Some(ret) = self.check_builtin(&full, args, callee.span) {
-                            self.set_res(call.id, Res::Builtin { name: full });
+                        if let Some(ret) = self.check_builtin(call.id, &full, args, callee.span) {
                             return ret;
                         }
                         self.error(
@@ -2890,8 +2900,7 @@ impl Checker {
                 );
                 return f.ret;
             }
-            if let Some(ret) = self.check_builtin(name, args, call.span) {
-                self.set_res(call.id, Res::Builtin { name: name.clone() });
+            if let Some(ret) = self.check_builtin(call.id, name, args, call.span) {
                 return ret;
             }
             self.error(module, callee.span, format!("unknown function `{}`", name));
@@ -3409,7 +3418,7 @@ impl Checker {
         args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(Type::contains_int32x4))
     }
 
-    fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<Type> {
+    fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
         let module = self.current_module;
         let simple = |checker: &mut Checker, args: &[Expr], params: &[Type], ret: Type| -> Type {
             if params.len() != args.len() {
@@ -3438,6 +3447,19 @@ impl Checker {
             }
             ret
         };
+        match SimdOp::resolve(name, args) {
+            Ok(Some(op)) => {
+                let (params, ret) = op.signature();
+                let ret = simple(self, args, params, ret);
+                self.set_res(id, Res::Simd { op });
+                return Some(ret);
+            }
+            Err(index) => {
+                self.error(module, index, "`Simd.Lane` requires an integer literal index in 0..3");
+                return Some(Type::Error);
+            }
+            Ok(None) => {}
+        }
         let ret = match name {
             "Io.Print" | "Io.Println" | "Io.Eprintln" => {
                 if args.len() != 1 {
@@ -3481,42 +3503,6 @@ impl Checker {
                     }
                 }
                 Type::Str
-            }
-            "Simd.Int32x4" => {
-                let params = [const { Type::Int(IntTy::I32) }; 4];
-                simple(self, args, &params, Type::Int32x4)
-            }
-            "Simd.Load" => {
-                simple(self, args, &[Type::Bytes, Type::Int(IntTy::I32)], Type::Int32x4)
-            }
-            "Simd.Store" => simple(
-                self,
-                args,
-                &[Type::Bytes, Type::Int(IntTy::I32), Type::Int32x4],
-                Type::Void,
-            ),
-            "Simd.Add" | "Simd.Sub" | "Simd.Mul" => {
-                simple(self, args, &[Type::Int32x4, Type::Int32x4], Type::Int32x4)
-            }
-            "Simd.Lane" => {
-                if let Some(index) = args.get(1) {
-                    if !matches!(index.kind, ExprKind::Int(0..=3)) {
-                        self.error(
-                            module,
-                            index.span,
-                            "`Simd.Lane` requires an integer literal index in 0..3",
-                        );
-                    }
-                }
-                simple(
-                    self,
-                    args,
-                    &[Type::Int32x4, Type::Int(IntTy::I32)],
-                    Type::Int(IntTy::I32),
-                )
-            }
-            "Simd.SizeOf" | "Simd.AlignOf" => {
-                simple(self, args, &[Type::Int32x4], Type::Int(IntTy::I32))
             }
             "Math.Abs" | "Math.Sqrt" | "Math.Floor" | "Math.Ceil" | "Math.Round" | "Math.Sin"
             | "Math.Cos" | "Math.Tan" | "Math.Log" | "Math.Exp" => simple(
@@ -4041,12 +4027,12 @@ impl Checker {
         if self.has_record_arg(args) {
             self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
         }
-        if !name.starts_with("Simd.")
-            && !matches!(name, "Io.Print" | "Io.Println" | "AssertEq" | "AssertNe")
+        if !matches!(name, "Io.Print" | "Io.Println" | "AssertEq" | "AssertNe")
             && self.has_vector_arg(args)
         {
             self.error(module, span, format!("`{name}` cannot accept `int32x4` arguments"));
         }
+        self.set_res(id, Res::Builtin { name: name.to_owned() });
         Some(ret)
     }
 }

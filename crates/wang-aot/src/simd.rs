@@ -2,6 +2,7 @@
 //! reduce only at the lane boundary and sign-extend on extraction.
 use super::*;
 use cranelift_codegen::ir::Endianness;
+use wang_core::ir::SimdOp;
 use wang_core::value::Int32x4;
 
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
@@ -78,38 +79,43 @@ impl AotCompiler<'_> {
         &mut self,
         builder: &mut FunctionBuilder,
         state: &mut FnState,
-        name: &str,
+        op: SimdOp,
         args: &[Expr],
     ) -> Result<Value, String> {
-        // Even layout queries must evaluate effectful arguments exactly once.
-        let values = self.eval_args(builder, state, args)?;
-        Ok(match (name, values.as_slice()) {
-            ("Simd.Int32x4", [a, b, c, d]) => {
-                let lanes = [*a, *b, *c, *d].map(|v| builder.ins().ireduce(types::I32, v));
+        self.require_builtin_module(SimdOp::MODULE, op.name())?;
+        if args.len() != op.signature().0.len() {
+            return Err(format!("AOT invalid arity for `{}`", op.name()));
+        }
+        // The checker has folded Lane's literal into the instruction. Other
+        // operands, even those of layout queries, are evaluated once in order.
+        if matches!(op, SimdOp::Lane(4..)) {
+            return Err("AOT Simd.Lane index must be in 0..3".into());
+        }
+        let values = self.eval_args(builder, state, op.operands(args))?;
+        Ok(match op {
+            SimdOp::Int32x4 => {
+                let lanes = [values[0], values[1], values[2], values[3]]
+                    .map(|v| builder.ins().ireduce(types::I32, v));
                 let mut vector = builder.ins().splat(types::I32X4, lanes[0]);
                 for (index, lane) in lanes.into_iter().enumerate().skip(1) {
                     vector = builder.ins().insertlane(vector, lane, index as u8);
                 }
                 vector
             }
-            ("Simd.Add", [a, b]) => builder.ins().iadd(*a, *b),
-            ("Simd.Sub", [a, b]) => builder.ins().isub(*a, *b),
-            ("Simd.Mul", [a, b]) => builder.ins().imul(*a, *b),
-            ("Simd.Load", [data, offset]) => self.vector_memory(builder, *data, *offset, None)?,
-            ("Simd.Store", [data, offset, vector]) => {
-                self.vector_memory(builder, *data, *offset, Some(*vector))?
+            SimdOp::Add => builder.ins().iadd(values[0], values[1]),
+            SimdOp::Sub => builder.ins().isub(values[0], values[1]),
+            SimdOp::Mul => builder.ins().imul(values[0], values[1]),
+            SimdOp::Load => self.vector_memory(builder, values[0], values[1], None)?,
+            SimdOp::Store => {
+                self.vector_memory(builder, values[0], values[1], Some(values[2]))?
             }
-            ("Simd.Lane", [vector, _]) => match args[1].kind {
-                ExprKind::Int(index @ 0..=3) => signed_lane(builder, *vector, index as u8),
-                _ => return Err("AOT Simd.Lane requires a literal index in 0..3".into()),
-            },
-            ("Simd.SizeOf", [_]) => builder
+            SimdOp::Lane(index) => signed_lane(builder, values[0], index),
+            SimdOp::SizeOf => builder
                 .ins()
                 .iconst(types::I64, types::I32X4.bytes() as i64),
-            ("Simd.AlignOf", [_]) => builder
+            SimdOp::AlignOf => builder
                 .ins()
                 .iconst(types::I64, std::mem::align_of::<Int32x4>() as i64),
-            _ => return Err(format!("invalid AOT SIMD call `{name}`")),
         })
     }
 
@@ -238,6 +244,64 @@ mod tests {
         assert_eq!(sig.returns[0].value_type, types::I32X4);
         let (object, _, _) = compiler.compile().unwrap();
         assert!(!object.is_empty());
+    }
+
+    #[test]
+    fn simd_uses_the_checked_lane_not_the_source_literal() {
+        let mut build = crate::tests::in_memory_build(
+            "fn main() { Io.Println(Simd.Lane(Simd.Int32x4(1, 2, 3, 4), 2)); }",
+        );
+        // A malformed IR immediate must be rejected before reaching Cranelift,
+        // not silently repaired by re-reading the valid literal in the AST.
+        let project = std::sync::Arc::make_mut(&mut build.program);
+        let lane = project.resolutions.iter_mut().find_map(|res| match res {
+            Res::Simd { op: SimdOp::Lane(index) } => Some(index),
+            _ => None,
+        }).expect("the checker must resolve the SIMD instruction");
+        assert_eq!(*lane, 2);
+        *lane = 4;
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(compiler.compile().unwrap_err().contains("Simd.Lane"));
+    }
+
+    #[test]
+    fn layout_operands_retain_calls_without_retaining_a_simd_runtime() {
+        let build = crate::tests::in_memory_build(r#"
+            fn make_vector() -> int32x4 { return Simd.Int32x4(1, 2, 3, 4); }
+            fn main() {
+                Io.Println(Simd.SizeOf(make_vector()));
+                Io.Println(Simd.AlignOf(make_vector()));
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = format!("m{}::make_vector", build.program.entry);
+        assert_eq!(
+            compiler.retained_by[&key],
+            RetainedBy::Caller(build.program.main_key().unwrap()),
+        );
+        assert_eq!(compiler.retained_by.len(), 2);
+        let (object, _, _) = compiler.compile().unwrap();
+        let prefix = b"wang_simd";
+        assert!(!object.windows(prefix.len()).any(|s| s == prefix));
+    }
+
+    #[test]
+    fn simd_pruning_checks_reachable_instructions_only() {
+        for (entry, rejected) in [("use_vector();", true), ("", false)] {
+            let mut build = crate::tests::in_memory_build(&format!(
+                "fn use_vector() {{ let v = Simd.Int32x4(1, 2, 3, 4); }} fn main() {{ {entry} }}"
+            ));
+            build.prune_modules(&HashSet::from(["SiMd".to_string()]));
+            let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+            if rejected {
+                let err = compiler.compile().unwrap_err();
+                assert!(err.contains("builtin module `simd` is pruned"), "{err}");
+                assert!(err.contains("Simd.Int32x4"), "{err}");
+            } else {
+                assert_eq!(compiler.retained_by.len(), 1);
+                compiler.compile().unwrap();
+            }
+        }
     }
 
     #[test]

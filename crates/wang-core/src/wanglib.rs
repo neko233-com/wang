@@ -37,7 +37,7 @@ pub struct LibHeader {
     pub files: Vec<LibFile>,
     #[serde(default)]
     pub links: Vec<LibLink>,
-    /// Built-in and external package capabilities this archive imports. The host
+    /// Imported package and typed intrinsic capabilities. The host
     /// validates this set against its active allow list before installation.
     #[serde(default)]
     pub required: Vec<String>,
@@ -121,14 +121,10 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
     }
 
     let mut links = Vec::new();
-    let mut required = Vec::new();
     for module in &build.program.modules {
         // Use the checked import edges, including aliases, rather than parsing
         // source a second time (a script entry need not be a normal file).
         for (package, target) in &module.package_imports {
-            if !required.contains(package) {
-                required.push(package.clone());
-            }
             links.push(LibLink {
                 from: names[module.id].clone(),
                 package: package.clone(),
@@ -137,6 +133,8 @@ pub fn encode_for(build: &Build, target: &str) -> Result<Vec<u8>, String> {
         }
     }
 
+    let mut required = Vec::new();
+    include_capabilities(&build.program, &mut required);
     let header = LibHeader {
         format: "wanglib/1".to_string(),
         abi: ABI_VERSION,
@@ -199,6 +197,14 @@ fn validate_mobile_program(program: &CheckedProject) -> Result<(), String> {
     Ok(())
 }
 
+fn include_capabilities(program: &CheckedProject, required: &mut Vec<String>) {
+    for name in program.required_capabilities() {
+        if !required.iter().any(|item| item == name) {
+            required.push(name.to_owned());
+        }
+    }
+}
+
 fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
     let header = read_header(bytes)?;
     if header.abi != ABI_VERSION {
@@ -233,13 +239,10 @@ fn decode(bytes: &[u8], expected: Option<&str>) -> Result<LibPackage, String> {
     if matches!(header.target.as_str(), "android" | "ios") {
         validate_mobile_program(&program)?;
     }
-    // A header can request extra capabilities, but cannot hide real imports.
+    // Extra header capabilities are retained, but importing a package or
+    // executing a typed intrinsic cannot be hidden by editing the header.
     let mut required = header.required;
-    for name in program.imported_packages() {
-        if !required.iter().any(|item| item == name) {
-            required.push(name.to_owned());
-        }
-    }
+    include_capabilities(&program, &mut required);
     let package = LibPackage {
         target: header.target,
         name: header.name,

@@ -16,6 +16,7 @@ pub mod editor;
 pub mod formatter;
 pub mod host;
 pub mod interp;
+pub mod ir;
 pub mod json_order;
 pub mod lexer;
 pub mod loader;

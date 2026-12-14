@@ -2544,6 +2544,7 @@ impl<'a> AotCompiler<'a> {
                     .copied()
                     .unwrap_or_else(|| builder.ins().iconst(types::I64, 0)))
             }
+            Some(Res::Simd { op }) => self.simd_call(builder, state, *op, args),
             Some(Res::Builtin { name }) => {
                 let result = self.builtin_call(builder, state, name, args)?;
                 if self.expr_type(call_expr.id)? == Type::Json {
@@ -3260,6 +3261,16 @@ impl<'a> AotCompiler<'a> {
         })
     }
 
+    fn require_builtin_module(&self, module: &str, name: &str) -> Result<(), String> {
+        if !self.pruned_names.is_empty() {
+            let namespace = module.to_ascii_lowercase();
+            if self.pruned_names.contains(&namespace) {
+                return Err(format!("AOT: builtin module `{namespace}` is pruned from the product; reference to `{name}` cannot be compiled"));
+            }
+        }
+        Ok(())
+    }
+
     fn builtin_call(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3267,17 +3278,9 @@ impl<'a> AotCompiler<'a> {
         name: &str,
         args: &[Expr],
     ) -> Result<Value, String> {
-        if !self.pruned_names.is_empty() {
-            let namespace = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
-            if self.pruned_names.contains(&namespace) {
-                return Err(format!("AOT: builtin module `{namespace}` is pruned from the product; reference to `{name}` cannot be compiled"));
-            }
-        }
+        self.require_builtin_module(name.split('.').next().unwrap_or(name), name)?;
         if args.iter().any(|a| self.program.types.get(a.id as usize).is_some_and(|ty| self.is_value_type(ty))) {
             return Err(format!("AOT builtin `{name}` cannot accept value structs"));
-        }
-        if name.starts_with("Simd.") {
-            return self.simd_call(builder, state, name, args);
         }
         if !matches!(name, "Io.Println" | "Io.Print" | "AssertEq" | "AssertNe") {
             self.reject_vector_args(name, args)?;
@@ -4464,8 +4467,16 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                     }
                 }
             }
-            collect_calls_expr(callee, program, calls);
-            for arg in args {
+            // SIMD is an instruction, not a call-graph node. Its operands can
+            // still retain functions, including under SizeOf and AlignOf.
+            let operands = match program.resolutions.get(expr.id as usize) {
+                Some(Res::Simd { op }) => op.operands(args),
+                _ => {
+                    collect_calls_expr(callee, program, calls);
+                    args.as_slice()
+                }
+            };
+            for arg in operands {
                 collect_calls_expr(arg, program, calls);
             }
         }

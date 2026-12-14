@@ -30,7 +30,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "ir",
         priority: "P0",
         status: "partial",
-        scope: "已检查 AST 共享，ir 命令提供语句级 CFG 只读视图。",
+        scope: "VM 与 Cranelift 共享已检查 AST 和 SIMD 类型化指令，ir 提供只读语句 CFG。",
     },
     Contract {
         id: "generics",

@@ -112,3 +112,31 @@ fn inspect_typed_cfg_and_single_diagnostic_document() {
         assert!(spec.contains(r["scope"].as_str().unwrap()));
     }
 }
+
+#[test]
+fn ir_exposes_checked_simd_without_marking_ordinary_calls() {
+    let c = Case::new(
+        "fn id(x: int) -> int { return x; }
+         fn main() {
+             let v = Simd.Int32x4(1, 2, 3, 4);
+             let sum = Simd.Add(v, v);
+             let lane = Simd.Lane(sum, 2);
+             let plain = id(3);
+         }",
+    );
+    let doc = c.query(&["ir", "main.wang"], true);
+    let blocks = doc["functions"]["m0::main"]["blocks"].as_array().unwrap();
+    let mut index = doc["functions"]["m0::main"]["entry"].as_u64().unwrap() as usize;
+    for name in ["simd.int32x4", "simd.add", "simd.lane"] {
+        let block = &blocks[index];
+        assert_eq!(block["inputs"][0]["opcode"], name);
+        index = block["successors"][0].as_u64().unwrap() as usize;
+    }
+    assert!(blocks[index]["inputs"][0].get("opcode").is_none());
+    fs::write(
+        c.0.join("main.wang"),
+        "fn main(){ let v = Simd.Int32x4(1,2,3,4); let bad = Simd.Lane(v, 4); }",
+    )
+    .unwrap();
+    assert_eq!(c.query(&["ir", "main.wang"], false)["ok"], false);
+}

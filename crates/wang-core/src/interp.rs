@@ -186,7 +186,7 @@ fn referenced_modules(project: &CheckedProject) -> Vec<String> {
             _ => None,
         })
         .collect();
-    modules.extend(project.imported_packages().map(str::to_owned));
+    modules.extend(project.required_capabilities().map(str::to_owned));
     modules.sort();
     modules.dedup();
     modules
@@ -1319,6 +1319,10 @@ impl<H: Host> Vm<H> {
                     Res::Builtin { name } => {
                         let values = self.eval_args(module, scopes, args)?;
                         crate::builtins::call_builtin(self, &name, values, module, expr.span)
+                    }
+                    Res::Simd { op } => {
+                        let values = self.eval_args(module, scopes, op.operands(args))?;
+                        crate::builtins::call_simd(op, &values, module, expr.span)
                     }
                     Res::Method { name } => {
                         let ExprKind::Field { base, .. } = &callee.kind else {
