@@ -2262,7 +2262,7 @@ impl<'a> AotCompiler<'a> {
                     values.push(self.own(builder, 221, value, None));
                     continue;
                 }
-                Some(CaptureOwner::MoveArcResult) => {
+                Some(CaptureOwner::MoveArcNew | CaptureOwner::MoveArcResult) => {
                     values.push(value);
                     continue;
                 }
