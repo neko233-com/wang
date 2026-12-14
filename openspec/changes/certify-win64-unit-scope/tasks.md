@@ -6,5 +6,5 @@
 
 ## 2. Integrated evidence
 
-- [ ] 2.1 Rebuild the embedded object, compile with the shared proof and run the gated Rust entry test.
-- [ ] 2.2 Check the 100-race source, cold archive and native PE against the disabled build. Do not infer language-level parity from the C fixture.
+- [x] 2.1 Rebuild the embedded object, compile with the shared proof and run the gated Rust entry test.
+- [x] 2.2 Check the 100-race source, cold archive and native PE against the disabled build. Do not infer language-level parity from the C fixture.
