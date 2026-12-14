@@ -865,6 +865,9 @@ mod resume_tests {
     const TIMEOUT: Duration = Duration::from_secs(10);
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    mod scope_return;
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     // Hold the only worker, then release it up to the next explicit
     // barrier. The harness observes queued jobs but never executes them.
     fn hold_worker(scheduler: &Scheduler, previous: Option<mpsc::Sender<()>>) -> mpsc::Sender<()> {

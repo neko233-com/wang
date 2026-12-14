@@ -3,6 +3,7 @@
 //! A backend still needs the current job's one-use permit and a Ready
 //! delivery at exactly this PC before it can admit the nested child.
 mod ancestor;
+mod composition;
 mod failure;
 mod handoff;
 mod selection;
@@ -19,6 +20,7 @@ use crate::ir::{executable_body, Instruction, PatternPlan, ResumePc, TaskOutcome
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncDrain {
     root: Admission,
+    composition: Option<Box<composition::Composition>>,
     parent: Start,
     delivery: Delivery,
     leaf: Start,
@@ -83,7 +85,7 @@ impl CheckedProject {
     }
 
     pub fn async_drain_for(&self, key: &str) -> Option<&AsyncDrain> {
-        if self.async_failure.is_some() || self.async_ancestor.is_some() {
+        if !self.protocols_agree() {
             return None;
         }
         let edge = self.async_drain.as_deref()?;
@@ -93,7 +95,7 @@ impl CheckedProject {
     }
 
     pub fn async_drain_site(&self, id: ExprId) -> Option<&AsyncDrain> {
-        if self.async_failure.is_some() || self.async_ancestor.is_some() {
+        if !self.protocols_agree() {
             return None;
         }
         let d = self.async_drain.as_deref()?;
@@ -158,8 +160,7 @@ impl AsyncDrain {
 
     pub fn matches(&self, p: &CheckedProject) -> bool {
         TYPED_ASYNC_ENABLED
-            && p.async_failure.is_none()
-            && p.async_ancestor.is_none()
+            && p.composition_matches()
             && p.async_drain.as_deref() == Some(self)
             && Self::prove(p).as_ref() == Some(self)
             && [self.parent_key(), self.leaf_key()].into_iter().all(|key| {
@@ -177,7 +178,8 @@ impl AsyncDrain {
 
     fn prove(p: &CheckedProject) -> Option<Self> {
         let main = p.functions.get(&p.main_key()?)?;
-        let root = checked_body(p, main, false, &[], |ops| Admission::prove(p, ops))?;
+        let (root, composition) =
+            checked_body(p, main, false, &[], |ops| composition::admission(p, ops))?;
         let scope = p.functions.get(&root.scope)?;
         let captures = [Type::Task, Type::Task, signal_type()];
         let parent = checked_body(p, scope, false, &captures, |ops| {
@@ -204,6 +206,7 @@ impl AsyncDrain {
         })?;
         let proof = Self {
             root,
+            composition,
             parent,
             delivery,
             leaf,
@@ -461,6 +464,21 @@ fn ready_delivery(
     projected: &Instruction,
     condition: &Expr,
 ) -> Option<Delivery> {
+    if !p.continuation(&worker.key)?.requires_nested_drain() {
+        return None;
+    }
+    ready_projection(p, worker, wait, projected, condition)
+}
+
+// Only the nominal await and Boolean projection are common. The caller
+// must first prove either the nested role or the retained-owner role.
+fn ready_projection(
+    p: &CheckedProject,
+    worker: &FnDef,
+    wait: &Instruction,
+    projected: &Instruction,
+    condition: &Expr,
+) -> Option<Delivery> {
     let plan = p.continuation(&worker.key)?;
     let site = plan.unit_site(ResumePc::FIRST)?;
     if !matches!(plan.sites.as_slice(), [s] if s.pc == ResumePc::FIRST && s.task_slot == 0) {
@@ -472,8 +490,7 @@ fn ready_delivery(
         return None;
     };
     let proof = UnitAwait::terminal_match(p, worker.module, matched)?;
-    if !plan.requires_nested_drain()
-        || !plan.spills.is_empty()
+    if !plan.spills.is_empty()
         || suspended.id != site.await_id
         || task.id != site.operand
         || site.binding != worker.params[0].0
@@ -661,7 +678,13 @@ pub(crate) fn check_typed_drain(
             message,
         )]
     };
-    if p.async_ancestor.is_some() || starts.len() != 2 || roles.len() != 2 {
+    if p.async_ancestor.is_some() {
+        let (drain, failure) = composition::assemble(p, &starts, &roles).ok_or_else(invalid)?;
+        p.async_drain = Some(Box::new(drain));
+        p.async_failure = Some(Box::new(failure));
+        return Ok(());
+    }
+    if starts.len() != 2 || roles.len() != 2 {
         return Err(invalid());
     }
     if roles

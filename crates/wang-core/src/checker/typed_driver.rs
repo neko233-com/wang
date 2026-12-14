@@ -161,17 +161,17 @@ impl Obligations {
         }
         // Only a closed observer protocol can nominate an empty
         // signature. Do not widen the general three-site (int) driver.
-        let observer = project
-            .async_failure
-            .as_deref()
-            .map(|f| (f.driver_key(), f.driver_call()))
-            .or_else(|| {
-                project
-                    .async_ancestor
-                    .as_deref()
-                    .map(|a| (a.driver_key(), a.driver_call()))
-            });
-        if let Some((key, call)) = observer {
+        let observers = [
+            project
+                .async_failure
+                .as_deref()
+                .map(|f| (f.driver_key(), f.driver_call())),
+            project
+                .async_ancestor
+                .as_deref()
+                .map(|a| (a.driver_key(), a.driver_call())),
+        ];
+        for (key, call) in observers.into_iter().flatten() {
             if !self.main_calls.contains(&call)
                 || drivers.insert(key.to_owned(), BTreeSet::new()).is_some()
             {
@@ -344,6 +344,14 @@ impl Obligations {
             }
         }
         project.async_driver_calls = drivers;
+        if !project.complete_scope_entries(project.async_starts.len(), &project.async_driver_calls)
+        {
+            return Err(error(
+                project.main_key().and_then(|key| project.functions.get(&key))
+                    .map(|f| f.span).unwrap_or_default(),
+                "a complete scoped drain requires disjoint workers and its exact ordered root entries",
+            ));
+        }
         if let Some(failure) = project.async_failure.as_deref() {
             if !failure.matches(project) {
                 return Err(error(

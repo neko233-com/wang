@@ -53,7 +53,7 @@ struct Tail {
 
 impl CheckedProject {
     fn ancestor(&self) -> Option<&AsyncAncestor> {
-        if self.async_drain.is_some() || self.async_failure.is_some() {
+        if !self.protocols_agree() {
             return None;
         }
         self.async_ancestor.as_deref()
@@ -124,7 +124,7 @@ impl AsyncAncestor {
         (send, receiver, start) == (self.send(), self.path.send.channel, self.start())
     }
 
-    fn sites(&self) -> [ExprId; 8] {
+    pub(super) fn sites(&self) -> [ExprId; 8] {
         [
             self.launch(),
             self.self_send(),
@@ -137,6 +137,14 @@ impl AsyncAncestor {
         ]
     }
 
+    pub(super) fn source_matches(&self, p: &CheckedProject) -> bool {
+        let Some(worker) = p.functions.get(self.child_key()) else {
+            return false;
+        };
+        AncestorPath::prove(p).as_ref() == Some(&self.path)
+            && Tail::prove(p, worker).as_ref() == Some(&self.tail)
+    }
+
     pub fn matches(&self, p: &CheckedProject) -> bool {
         let Some(worker) = p.functions.get(self.child_key()) else {
             return false;
@@ -146,8 +154,8 @@ impl AsyncAncestor {
         };
         TYPED_ASYNC_ENABLED
             && p.ancestor() == Some(self)
-            && AncestorPath::prove(p).as_ref() == Some(&self.path)
-            && Tail::prove(p, worker).as_ref() == Some(&self.tail)
+            && p.composition_matches()
+            && self.source_matches(p)
             && p.functions
                 .get(self.driver_key())
                 .is_some_and(|f| p.is_async_driver_call(self.driver_call(), f.module, &f.name))
@@ -173,7 +181,7 @@ impl AsyncAncestor {
             return Ok(None);
         };
         let path = AncestorPath::prove(p)
-            .filter(|a| a.start.id == id && starts.len() == 1)
+            .filter(|a| a.start.id == id && composition::ancestor_obligations(p, starts, id))
             .ok_or_else(|| invalid(p, span))?;
         if let Some(wait) = path.cycle(p) {
             return Err(vec![Diagnostic::error_code(
@@ -199,7 +207,7 @@ fn invalid(p: &CheckedProject, span: Span) -> Vec<Diagnostic> {
 
 impl AncestorPath {
     fn prove(p: &CheckedProject) -> Option<Self> {
-        let (driver, call) = driver_entry(p)?;
+        let (driver, call) = driver_entry(p, Driver::Ancestor)?;
         let root = checked_body(p, p.functions.get(&driver)?, false, &[], |ops| {
             Root::prove(p, ops)
         })?;
