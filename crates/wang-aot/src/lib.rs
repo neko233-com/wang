@@ -1536,7 +1536,7 @@ impl<'a> AotCompiler<'a> {
         block: &Body,
     ) -> Result<(), String> {
         let start = state.drops.len();
-        for instruction in &block.instructions {
+        for instruction in block.executable_prefix() {
             if is_terminated(builder) {
                 break;
             }
@@ -4849,7 +4849,7 @@ fn literal_string(expr: &Expr) -> Option<String> {
 }
 
 fn collect_calls_block(block: &Body, program: &CheckedProject, calls: &mut BTreeSet<String>) {
-    for instruction in &block.instructions {
+    for instruction in block.executable_prefix() {
         match &instruction.op {
             Statement::Bind { init, .. } => collect_calls_expr(init, program, calls),
             Statement::Assign(store) => {

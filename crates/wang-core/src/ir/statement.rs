@@ -14,7 +14,9 @@ use super::{Integer, Store};
 #[derive(Debug)]
 pub struct Body {
     pub span: Span,
+    /// Full checked source, including instructions after a lexical transfer.
     pub instructions: Box<[Instruction]>,
+    stop_after: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -124,6 +126,14 @@ pub fn executable_body<'a>(
 }
 
 impl Body {
+    /// Conservative executable prefix of this lexical region. The transfer
+    /// itself is included, so its operands and cleanup still execute. A
+    /// plain scope propagates a definite transfer; branches and loops remain
+    /// conservative, independently of their conditions or arm exits.
+    pub fn executable_prefix(&self) -> &[Instruction] {
+        &self.instructions[..self.stop_after.unwrap_or(self.instructions.len())]
+    }
+
     pub(crate) fn lower(project: &CheckedProject, source: &ast::Block) -> Result<Self, LowerError> {
         Lowerer {
             types: &project.types,
@@ -146,14 +156,23 @@ impl Lowerer<'_> {
         source: &ast::Block,
         enclosing_loop: Option<LoopId>,
     ) -> Result<Body, LowerError> {
-        let instructions = source
+        let instructions: Box<[Instruction]> = source
             .stmts
             .iter()
             .map(|stmt| self.instruction(stmt, enclosing_loop))
             .collect::<Result<_, _>>()?;
+        let stop_after = instructions
+            .iter()
+            .position(|instruction| match &instruction.op {
+                Statement::Return(_) | Statement::Jump(_) => true,
+                Statement::Scope(child) => child.stop_after.is_some(),
+                _ => false,
+            })
+            .map(|index| index + 1);
         Ok(Body {
             span: source.span,
             instructions,
+            stop_after,
         })
     }
 

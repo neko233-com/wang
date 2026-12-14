@@ -950,7 +950,7 @@ impl<H: Host> Vm<H> {
             scopes.push(HashMap::new());
         }
         let result = (|| {
-            for instruction in &block.instructions {
+            for instruction in block.executable_prefix() {
                 self.check_cancelled(module, block.span)?;
                 match self.exec_stmt(module, scopes, instruction)? {
                     Flow::Normal => {}

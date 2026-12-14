@@ -1,0 +1,9 @@
+pub fn Initialize() -> int {
+    Io.Println("live initializer");
+    return 5;
+}
+
+pub fn ReturnValue() -> int {
+    Io.Println("live return operand");
+    return 73;
+}
