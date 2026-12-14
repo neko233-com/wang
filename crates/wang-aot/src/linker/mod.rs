@@ -9,6 +9,9 @@ mod coff;
 #[path = "../../build_support/runtime_selection.rs"]
 mod runtime_selection;
 
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod invocation_packets;
+
 include!(concat!(env!("OUT_DIR"), "/wang_aot_assets.rs"));
 
 use std::path::Path;
