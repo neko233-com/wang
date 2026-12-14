@@ -9,7 +9,7 @@ The Windows native backend SHALL dispatch supported console logging to the runti
 - **WHEN** the engine uses a fixed clock and console appender to print formatted info and warning messages
 - **THEN** interpreter and native output bytes match
 
-#### Scenario: C++ backend renders structured pattern fields
+#### Scenario: Windows native renders structured pattern fields
 
 - **WHEN** the standard logging sample uses Info, InfoFields and Warn
-- **THEN** wang2cpp MUST route info to stdout, warnings to stderr and render compact key=value fields in pattern records, matching the interpreter after timestamp removal
+- **THEN** the Windows Cranelift native program MUST route info to stdout, warnings to stderr and render compact key=value fields in pattern records, matching the interpreter after timestamp removal

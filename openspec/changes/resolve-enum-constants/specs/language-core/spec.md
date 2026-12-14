@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Nominal integer enum constants
-The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives, wang2cpp and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
+The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. The VM executing source, compatible VM hosts consuming source archives, and Cranelift native code MUST use the same signed integer representation for a resolved constant without executing its qualifier.
 
 #### Scenario: Forward and imported access
 - **WHEN** a function uses a later local enum or an exported enum through `alias.Type.Variant`

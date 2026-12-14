@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Ordered binary operands and assignment destinations
-Both wang2cpp and Cranelift MUST preserve VM evaluation order and respect resolved module global slots without treating module aliases as object receivers.
+Cranelift native MUST preserve VM evaluation order and respect resolved module global slots without treating module aliases as object receivers.
 
 #### Scenario: Side effects and short circuiting
 - **WHEN** a binary expression calls two functions that mutate the same global

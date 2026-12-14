@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Contextual match expressions
-Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, archives, wang2cpp and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
+Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. Source interpreted by the VM, source archives consumed by a compatible VM, and Cranelift native code SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
 
 #### Scenario: Exhaustiveness and reachability
 - **WHEN** matching a boolean or nominal enum without a wildcard
