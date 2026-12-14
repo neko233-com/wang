@@ -16,7 +16,7 @@ function Snapshot([string]$Folder,[string]$Exe,[string[]]$Arguments) {
 function Lines($File) {
     return @([IO.File]::ReadAllLines($File) -replace '^\d{4}-\d\d-\d\dT\S+ ','') -join [char]10
 }
-$samples = 'integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
+$samples = 'typed-operators.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine'
 foreach ($name in $samples) {
     $file = if ($name.EndsWith('.test')) { "$root/tests/$name.wang" } else { "$root/examples/$name.wang" }
     $out = "$work/$name"
@@ -47,6 +47,15 @@ foreach ($name in $samples) {
         } elseif ($name -eq 'logging') {
             if ((Lines $a) -cne (Lines $b)) { throw "Logging mismatch: $channel" }
         } elseif ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) { throw "Mismatch: $name/$channel ($out)" }
+    }
+    if ($name -eq 'particle_replay') {
+        $frames = [IO.File]::ReadAllLines("$out/vm/stdout")
+        if ($frames.Count -ne 10000 -or $frames[0] -cne '1:6672:-8769' -or $frames[-1] -cne '10000:1106562:-868683') {
+            throw "Unexpected particle replay: $out"
+        }
+    }
+    if ($name -eq 'typed-operators.test' -and (Lines "$out/vm/stdout") -cne '18446744073709551615') {
+        throw "Unexpected uint64 display: $out"
     }
     if ($name -eq 'logging' -and (Lines "$out/vm/build/logs/app.log") -cne (Lines "$out/aot/build/logs/app.log")) { throw 'Log file mismatch' }
     "$name ok"

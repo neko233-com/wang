@@ -1112,6 +1112,7 @@ fn invalid_column_and_vector_windows_fail_in_vm_and_native() {
     let project = AppScratch(scratch("column-bounds"));
     let dir = &project.0;
     for (expr, message) in [
+        ("soa.wrap_int32(soa.int32_layout(5, 2), Bytes.New(39))", "inconsistent buffer size"),
         ("soa.int32_table(-1, 2)", "invalid shape"),
         ("soa.int32_table(536870912, 2)", "table too large"),
         ("soa.int32_table(5, 2).load4(0, 2)", "column or row out of bounds"),

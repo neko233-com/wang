@@ -1,6 +1,12 @@
 // soa: dense int32 columns in a single little-endian buffer.
 import binary;
 
+pub struct Int32Layout {
+    rows: int32;
+    columns: int32;
+    size: int32;
+}
+
 fn byte_count(rows: int32, columns: int32) -> int32 {
     if (rows < 0 || columns < 1) {
         Panic("soa: invalid shape");
@@ -11,6 +17,10 @@ fn byte_count(rows: int32, columns: int32) -> int32 {
         return 0;
     }
     return rows * columns * 4;
+}
+
+pub fn int32_layout(rows: int32, columns: int32) -> Int32Layout {
+    return new Int32Layout { rows: rows, columns: columns, size: byte_count(rows, columns) };
 }
 
 pub class Int32Table {
@@ -43,9 +53,79 @@ pub class Int32Table {
     pub fn store4(column: int32, row: int32, value: int32x4) {
         Simd.Store(self.data, self.offset(column, row, 4), value);
     }
+
+    // Reject invalid tables and ranges before calculating any byte offset.
+    fn contains_rows(start: int32, count: int32) -> bool {
+        if (self.rows < 0 || self.columns < 1 || self.rows > 536870911 / self.columns) {
+            return false;
+        }
+        if (start < 0 || count < 0 || start > self.rows - count) {
+            return false;
+        }
+        return self.data.Len() == self.rows * self.columns * 4;
+    }
+
+    pub fn try_fill(column: int32, start: int32, count: int32, value: int32) -> bool {
+        if (column < 0 || column >= self.columns || !self.contains_rows(start, count)) {
+            return false;
+        }
+        let lanes = Simd.Int32x4(value, value, value, value);
+        var at = (column * self.rows + start) * 4;
+        let end = at + count * 4;
+        while (end - at >= 16) {
+            Simd.Store(self.data, at, lanes);
+            at += 16;
+        }
+        while (at < end) {
+            binary.write_signed_le(self.data, at, 4, value as int64);
+            at += 4;
+        }
+        return true;
+    }
+
+    // Both operands refer to the same row interval. Exact aliasing is legal.
+    pub fn try_add_scaled(dst: int32, src: int32, start: int32, count: int32, scale: int32) -> bool {
+        if (dst < 0 || dst >= self.columns || src < 0 || src >= self.columns) {
+            return false;
+        }
+        if (!self.contains_rows(start, count)) { return false; }
+        let lanes = Simd.Int32x4(scale, scale, scale, scale);
+        var out = (dst * self.rows + start) * 4;
+        var input = (src * self.rows + start) * 4;
+        let end = out + count * 4;
+        while (end - out >= 16) {
+            let x = Simd.Load(self.data, out);
+            let y = Simd.Load(self.data, input);
+            Simd.Store(self.data, out, Simd.Add(x, Simd.Mul(y, lanes)));
+            out += 16;
+            input += 16;
+        }
+        while (out < end) {
+            let x = binary.read_signed_le(self.data, out, 4);
+            let y = binary.read_signed_le(self.data, input, 4);
+            // The full sum fits int64. Normalize a signed remainder to the
+            // same two's-complement range as one SIMD lane.
+            let stride: int64 = 4294967296;
+            var value = (x + y * (scale as int64)) % stride;
+            if (value < -2147483648) { value += stride; }
+            if (value > 2147483647) { value -= stride; }
+            binary.write_signed_le(self.data, out, 4, value);
+            out += 4;
+            input += 4;
+        }
+        return true;
+    }
+}
+
+pub fn wrap_int32(layout: Int32Layout, data: bytes) -> Int32Table {
+    let size = byte_count(layout.rows, layout.columns);
+    if (size != layout.size || size != data.Len()) {
+        Panic("soa: inconsistent buffer size");
+    }
+    return new Int32Table { rows: layout.rows, columns: layout.columns, data: data };
 }
 
 pub fn int32_table(rows: int32, columns: int32) -> Int32Table {
-    let size = byte_count(rows, columns);
-    return new Int32Table { rows: rows, columns: columns, data: Bytes.New(size) };
+    let layout = int32_layout(rows, columns);
+    return wrap_int32(layout, Bytes.New(layout.size));
 }

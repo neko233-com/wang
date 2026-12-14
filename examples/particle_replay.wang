@@ -1,0 +1,50 @@
+import soa;
+
+// Every intermediate fits int32. No time, random library or floating point.
+@Deterministic
+fn next_seed(seed: int32) -> int32 {
+    return (seed * 251 + 17) % 32749;
+}
+
+@Deterministic
+fn moment(first: int32x4, last: int32x4) -> int32 {
+    let a = Simd.Mul(first, Simd.Int32x4(1, 2, 3, 4));
+    let b = Simd.Mul(last, Simd.Int32x4(5, 6, 7, 8));
+    let v = Simd.Add(a, b);
+    return Simd.Lane(v, 0) + Simd.Lane(v, 1) + Simd.Lane(v, 2) + Simd.Lane(v, 3);
+}
+
+fn main() {
+    // Four contiguous columns: x, y, vx, vy.
+    let layout = soa.int32_layout(8, 4);
+    let p = soa.wrap_int32(layout, Bytes.New(layout.size));
+    var seed: int32 = 233;
+    var row: int32 = 0;
+    while (row < p.rows) {
+        seed = next_seed(seed);
+        p.set(0, row, seed % 1024 - 512);
+        seed = next_seed(seed);
+        p.set(1, row, seed % 1024 - 512);
+        seed = next_seed(seed);
+        p.set(2, row, seed % 11 - 5);
+        seed = next_seed(seed);
+        p.set(3, row, seed % 11 - 5);
+        row += 1;
+    }
+
+    var frame: int32 = 1;
+    while (frame <= 10000) {
+        let step = (frame - 1) % 3 + 1;
+        Assert(p.try_add_scaled(0, 2, 0, 8, step));
+        Assert(p.try_add_scaled(1, 3, 0, 8, step));
+        let x = moment(p.load4(0, 0), p.load4(0, 4));
+        let y = moment(p.load4(1, 0), p.load4(1, 4));
+        // Closed-form oracle: each full cycle advances 1 + 2 + 3 ticks.
+        let r = frame % 3;
+        let elapsed = (frame / 3) * 6 + r * (r + 1) / 2;
+        AssertEq(x, 6617 + elapsed * 55);
+        AssertEq(y, -8726 - elapsed * 43);
+        Io.Println("{frame}:{x}:{y}");
+        frame += 1;
+    }
+}

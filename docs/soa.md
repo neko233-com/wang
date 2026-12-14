@@ -22,4 +22,51 @@ fn main() {
 - `load4(column, row)` / `store4(column, row, value)`：同列连续四行。整块必须在列内，不能借用下一列空间。余下 1–3 行用标量处理。加载后修改表不会改变先前的向量。
 - 需要自定义字节布局时使用 [Simd.Load / Store](stdlib.md)，它们只检查字节范围，不理解列边界。向量逐通道运算回绕，不提供跨线程原子性。
 
-当前仅覆盖 int32 列和 int32x4 值；不是通用值结构声明、自动向量化或外部 C ABI。未承诺特定 CPU 的加速倍数。
+## 复用布局与已有缓冲区
+
+`soa.int32_layout(rows, columns)` 只计算容量，不分配数据区。返回的 `Int32Layout` 是按值复制的只读结构，包含三个 int32 字段 `rows`、`columns` 和 `size`（字节数）。逻辑布局 12 字节，对齐 4。最大合法单列为 536,870,911 行。
+
+`soa.wrap_int32(layout, data)` 重新核对尺寸与 `data.Len()`，大小不完全相同就拒绝。返回的表与原始 Wang `bytes` 共享数据，不复制内容。两个表复用同一布局但传入不同缓冲区时数据独立；传入同一缓冲区时一方修改对另一方可见。表对象本身仍需分配，这不是对宿主指针的借用。
+
+```wang
+import soa;
+
+fn main() {
+    let layout = soa.int32_layout(7, 2);
+    let data = Bytes.New(layout.size);
+    let p = soa.wrap_int32(layout, data);
+    Assert(p.try_fill(1, 0, 7, -2));
+    Assert(p.try_add_scaled(0, 1, 0, 7, 3));
+    AssertEq(p.get(0, 6), -6);
+    Assert(!p.try_fill(0, 1, 7, 99));
+    AssertEq(p.get(0, 6), -6);
+}
+```
+
+## 批量更新
+
+| 调用 | 对每行 i 的操作 |
+|---|---|
+| `try_fill(column, start, count, value)` | 将目标列第 i 行置为 value |
+| `try_add_scaled(dst, src, start, count, scale)` | 写入 `dst[i] + src[i] * scale`，结果按 int32 回绕 |
+
+两者操作半开区间 `[start, start + count)`，先检查所有列、行数和缓冲区长度。失败返回 false，整表保持不变。末尾的空区间合法，但列号仍需有效。源、目标可为同一列，每行用更新前的值计算一次。完整四行用 SIMD；末尾 1–3 行只读写各自的四字节，乘加用 int64 中间结果按 2³² 取模再转回有符号范围。成本随 count 线性增长，不分配临时列；不保证跨线程原子性。
+
+## 可复现的 10,000 帧粒子回放
+
+[particle_replay.wang](../examples/particle_replay.wang) 用 8 个粒子、四列 `x/y/vx/vy`，按行从种子 233 生成初始条件。每步按 `1, 2, 3` 周期推进整数时间。输出 `帧号:加权X:加权Y`，权重依次为 1 到 8。设第 n 帧的累计时间为 `t = 6 * (n / 3) + r * (r + 1) / 2`，其中 `r = n % 3`，除法取整数商。每帧分别断言两轴加权和为 `6617 + 55*t`、`-8726 - 43*t`，不能仅凭两个后端结果一致就通过。
+
+Windows x64 在仓库根目录运行，预期首行 `1:6672:-8769`、末行 `10000:1106562:-868683`，两次输出逐字节相同：
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$out = 'build/particle-replay'
+./target/debug/wang.exe build-bin examples/particle_replay.wang --backend native --no-plugins -o $out
+./target/debug/wang.exe run examples/particle_replay.wang > "$out/vm.txt"
+& "$out/particle_replay.exe" > "$out/native.txt"
+if ((Get-Content "$out/vm.txt").Count -ne 10000) { throw 'Incomplete replay' }
+if ((Get-FileHash "$out/vm.txt").Hash -ne (Get-FileHash "$out/native.txt").Hash) { throw 'Replay mismatch' }
+```
+
+这个摘要只覆盖固定输入的两轴加权和，不是所有状态的无碰撞校验。当前仅覆盖 int32 列和 int32x4 值，不代表浮点确定性、外部 C ABI、引擎实测或特定 CPU 加速倍数。

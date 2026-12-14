@@ -48,3 +48,84 @@ fn unaligned_snapshot() {
     AssertEq(raw[0], 0);
     AssertEq(raw[17], 0);
 }
+
+@test
+fn layout_is_a_value_and_wrapped_bytes_are_shared() {
+    var layout = soa.int32_layout(5, 2);
+    let copy = layout;
+    layout = soa.int32_layout(536870911, 1);
+    AssertEq(layout.size, 2147483644);
+    AssertEq(copy.rows, 5);
+    AssertEq(copy.columns, 2);
+    AssertEq(copy.size, 40);
+    let raw = Bytes.New(copy.size);
+    let a = soa.wrap_int32(copy, raw);
+    let b = soa.wrap_int32(copy, raw);
+    Assert(a.try_fill(1, 0, 5, -1));
+    AssertEq(b.get(1, 4), -1);
+    AssertEq(raw[19], 0);
+    AssertEq(raw[20], 255);
+    raw[20] = 0;
+    AssertEq(a.get(1, 0), -256);
+    AssertEq(b.get(1, 0), -256);
+}
+
+@test
+fn windows_cover_every_tail_and_preserve_neighbors() {
+    let table = soa.int32_table(11, 3);
+    Assert(table.try_fill(0, 0, 11, 19));
+    Assert(table.try_fill(2, 0, 11, -2));
+    var count: int32 = 0;
+    while (count <= 9) {
+        Assert(table.try_fill(1, 0, 11, 7));
+        Assert(table.try_fill(1, 1, count, 13));
+        Assert(table.try_add_scaled(1, 2, 1, count, -3));
+        var row: int32 = 0;
+        while (row < 11) {
+            var expected: int32 = 7;
+            if (row > 0 && row <= count) { expected = 19; }
+            AssertEq(table.get(1, row), expected);
+            AssertEq(table.get(0, row), 19);
+            AssertEq(table.get(2, row), -2);
+            row += 1;
+        }
+        count += 1;
+    }
+}
+
+@test
+fn bulk_alias_and_signed_wrap_match_vector_and_tail() {
+    let table = soa.int32_table(7, 2);
+    Assert(table.try_fill(0, 0, 7, 2147483647));
+    Assert(table.try_add_scaled(0, 0, 0, 7, 1));
+    Assert(table.load4(0, 0) == Simd.Int32x4(-2, -2, -2, -2));
+    AssertEq(table.get(0, 6), -2);
+    Assert(table.try_fill(1, 0, 7, -2147483648));
+    Assert(table.try_add_scaled(0, 1, 0, 7, 2147483647));
+    AssertEq(table.get(0, 0), 2147483646);
+    AssertEq(table.get(0, 4), 2147483646);
+    AssertEq(table.get(1, 6), -2147483648);
+}
+
+@test
+fn invalid_bulk_windows_never_partially_write() {
+    let table = soa.int32_table(5, 2);
+    Assert(table.try_fill(0, 0, 5, 21));
+    Assert(table.try_fill(1, 0, 5, 37));
+    let before = Crypto.HexEncode(table.data);
+    Assert(!table.try_fill(0, -1, 4, 8));
+    Assert(!table.try_fill(0, 1, 5, 8));
+    Assert(!table.try_fill(-1, 0, 0, 8));
+    Assert(!table.try_add_scaled(0, 2, 0, 4, 2));
+    Assert(!table.try_add_scaled(2, 0, 0, 4, 2));
+    Assert(!table.try_add_scaled(0, 1, 0, -1, 2));
+    Assert(!table.try_add_scaled(0, 1, 0, 6, 2));
+    Assert(!table.try_add_scaled(0, 1, 2147483647, 1, 2));
+    Assert(!table.try_add_scaled(0, 1, 1, 2147483647, 2));
+    Assert(table.try_fill(0, 5, 0, 8));
+    Assert(table.try_add_scaled(0, 1, 5, 0, 2));
+    AssertEq(Crypto.HexEncode(table.data), before);
+    let empty = soa.int32_table(0, 2);
+    Assert(empty.try_add_scaled(0, 1, 0, 0, 7));
+    Assert(!empty.try_fill(0, 0, 1, 4));
+}
