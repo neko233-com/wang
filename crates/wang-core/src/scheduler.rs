@@ -849,6 +849,8 @@ fn worker_loop(rx: Arc<Mutex<mpsc::Receiver<Work>>>, _state: Arc<State>, index: 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod resume_tests {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    mod typed_graph;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     mod typed_select;
     use super::*;
     use crate::{
