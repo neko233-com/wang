@@ -95,7 +95,7 @@ static int fs_case_bind_locked(FsTaskRec *t, fs_u64 epoch) {
 static void fs_case_retire_locked(FsTaskRec *t) {
 #if defined(WANG_FS_CASE_LINKED_V2)
     if (!t->case_returned || !t->case_notified || t->case_claim || t->case_notify_next ||
-        t->case_timer_pending) {
+        t->case_timer_pending || t->case_frame || t->case_target) {
         fs_case.fault = 1;
         return;
     }
@@ -127,6 +127,11 @@ static int fs_case_write(fs_dword stream, const char *p, fs_size_t n) {
     return 1;
 }
 
+#if defined(WANG_FS_CASE_LINKED_V2)
+static void fs_case_unpark_locked(FsTaskRec *task, FsResume **discard);
+static void fs_resume_discard_batch(FsResume *discard);
+#endif
+
 /* Only a matching synchronous root can seal. The pointer is valid now,
  * not after generated cleanup. Preserve byte length including embedded NUL;
  * retained prefix is evidence, never a substitute for the full diagnostic. */
@@ -151,12 +156,14 @@ static int fs_case_fail(const char *ptr, fs_size_t len) {
     fs_case.primary[fs_case.saved] = 0;
 #if defined(WANG_FS_CASE_LINKED_V2)
     int wake_timer = 0;
+    FsResume *discard = 0;
 #endif
     for (FsTaskRec *t = fs_case.active; t; t = t->case_next) {
         if (t->case_epoch != fs_case.epoch) { fs_case.fault = 1; continue; }
         t->requested = 1;
 #if defined(WANG_FS_CASE_LINKED_V2)
         wake_timer |= t->case_timer_pending;
+        if (t->case_frame) fs_case_unpark_locked(t, &discard);
 #endif
     }
 #if defined(WANG_FS_CASE_LINKED_V2)
@@ -170,6 +177,9 @@ static int fs_case_fail(const char *ptr, fs_size_t len) {
         fs_case.fault = 1;
         fs_heap_leave();
     }
+#if defined(WANG_FS_CASE_LINKED_V2)
+    fs_resume_discard_batch(discard);
+#endif
 #if defined(WANG_TEST_CASE_EVENTS)
     fs_case_after_failure();
 #endif
