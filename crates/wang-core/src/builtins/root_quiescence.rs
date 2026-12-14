@@ -308,3 +308,255 @@ fn close_racing_prepublication_reservation_rejects_late_work_without_leaking_own
     drop(owner);
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn named_host_fault_drains_receive_and_full_send_then_joins_nonzero_success() {
+    for (setup, wait, expected) in [
+        ("", "gate.Receive();", None),
+        ("gate.Send(11);", "gate.Send(22);", Some(11)),
+    ] {
+        let source = format!(
+            r#"
+            extern fn observed(gate: Channel<int>, job: Task);
+            fn block(gate: Channel<int>) {{ {wait} }}
+            fn read(gate: Channel<int>) {{ gate.Receive(); }}
+            fn service() {{
+                let gate: Channel<int> = Channel.Create(1);
+                {setup}
+                let job = Task.Launch(block, gate);
+                observed(gate, job);
+                Panic("host call failed");
+                Io.Println("unreachable");
+            }}
+            fn finite() -> int {{
+                let gate: Channel<int> = Channel.Create(1);
+                let job = Task.Launch(read, gate);
+                observed(gate, job);
+                gate.Send(7);
+                return 9;
+            }}
+            fn main() {{}}
+        "#
+        );
+        let (mut vm, scheduler) = fixture(&source, 1);
+        let errors = vm.run_function(0, "service", vec![]).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].message, "runtime error: host call failed");
+        assert_eq!(
+            errors[0].span.unwrap().start as usize,
+            source.find("Panic(").unwrap()
+        );
+        assert_eq!(errors[0].file.as_ref().unwrap().text, source);
+        let probe = vm.host();
+        assert!(probe.output.is_empty());
+        assert_eq!(outcome(probe.task), Some(TaskOutcome::Cancelled));
+        assert_eq!(channel_is_closed(probe.gate), Some(false));
+        assert_eq!(
+            channel_try_recv_value(probe.gate).map(|value| {
+                let SendValue::Int(n) = value else {
+                    panic!("wrong channel message")
+                };
+                n
+            }),
+            expected
+        );
+        assert_eq!(channel_len(probe.gate), Some(0));
+        assert!(scheduler.reusable_after_failure());
+        for budget in [Some(Duration::ZERO), None] {
+            vm.root_budget = budget;
+            assert!(matches!(
+                vm.run_function(0, "finite", vec![]).unwrap(),
+                Value::Int(9)
+            ));
+            assert_eq!(outcome(vm.host().task), Some(TaskOutcome::Completed));
+            assert!(scheduler.reusable_after_failure());
+        }
+    }
+}
+
+#[test]
+fn named_host_keeps_foreign_handle_and_shared_token_out_of_its_owner() {
+    let src = r#"
+        extern fn observed(gate: Channel<int>, job: Task);
+        fn block(gate: Channel<int>) { gate.Receive(); }
+        fn service(foreign: Task, token: CancellationToken) {
+            Assert(!foreign.IsDone() && !token.IsCancelled());
+            let gate: Channel<int> = Channel.Create(1);
+            let job = Task.LaunchWith(token, block, gate);
+            observed(gate, job);
+            Panic("only my work");
+        }
+        fn alive() -> int { return 42; }
+        fn main() {}
+    "#;
+    let (mut vm, scheduler) = fixture(src, 2);
+    let program = vm.project().unwrap().clone();
+    let channel = channel_create(1);
+    let gate = handle_id(&channel, "Channel").unwrap();
+    let _rescue = Rescue::arm(gate);
+    let other = Arc::new(RootInvocation::default());
+    let mut admission = other.reserve().unwrap();
+    let token = new_token();
+    let shared = token_flag_value(&token).unwrap();
+    let (id, flag) = create_task_state(Some(shared.clone()), None, scheduler.identity());
+    admission.bind(&flag);
+    scheduler.submit_task(
+        program.clone(),
+        0,
+        "block".into(),
+        vec![SendValue::from_value(&channel).unwrap()],
+        id,
+        flag.clone(),
+        false,
+        Some(admission),
+    );
+    let slot = channel_slot(gate).unwrap();
+    until(|| slot.observed_wait.load(Ordering::SeqCst));
+    drop(slot.state.lock().unwrap());
+    let errors = vm
+        .run_function(0, "service", vec![task_object(id), token])
+        .unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].message, "runtime error: only my work");
+    assert!(errors[1].message.contains("reuse refused"));
+    let job = vm.host().task;
+    assert_eq!(outcome(job), Some(TaskOutcome::Cancelled));
+    assert!(Arc::ptr_eq(
+        task_record(job).unwrap().cancel.token.as_ref().unwrap(),
+        &shared
+    ));
+    assert!(!shared.load(Ordering::SeqCst));
+    assert!(!flag.is_cancelled());
+    assert_eq!(outcome(id), None);
+    assert!(vm.run().unwrap_err()[0].message.contains("reuse refused"));
+    assert!(vm.load(program, false).unwrap_err()[0]
+        .message
+        .contains("reuse refused"));
+    assert!(vm.run_function(0, "alive", vec![]).unwrap_err()[0]
+        .message
+        .contains("reuse refused"));
+    release(&mut vm, gate);
+    until(|| scheduler.reusable_after_failure());
+    assert_eq!(outcome(id), Some(TaskOutcome::Completed));
+    assert!(other.close_and_wait(Instant::now() + LIMIT, Some(&scheduler)));
+    assert!(matches!(
+        vm.run_function(0, "alive", vec![]).unwrap(),
+        Value::Int(42)
+    ));
+}
+
+#[test]
+fn same_vm_callback_borrows_outer_owner_without_closing_or_joining_it() {
+    let src = r#"
+        extern fn observed(gate: Channel<int>, job: Task);
+        fn block(gate: Channel<int>) { gate.Receive(); }
+        fn launch(gate: Channel<int>) -> Task { return Task.Launch(block, gate); }
+        fn bad(request: string) -> string {
+            let gate: Channel<int> = Channel.Create(1);
+            let job = Task.Launch(block, gate);
+            observed(gate, job);
+            Panic("request failure");
+            return request;
+        }
+        fn idle() {}
+        fn good(request: string) -> string {
+            let job = Task.Launch(idle);
+            Assert(job.Join());
+            return request;
+        }
+        fn fail_outer() { Panic("outer failure"); }
+        fn alive() -> int { return 23; }
+        fn main() {}
+    "#;
+    let (mut vm, scheduler) = fixture(src, 3);
+    let channel = channel_create(1);
+    let gate = handle_id(&channel, "Channel").unwrap();
+    let _rescue = Rescue::arm(gate);
+    let mut outer = 0;
+    let errors = vm
+        .probe_host_scope(|vm| {
+            let handle = vm.run_function(0, "launch", vec![channel]).unwrap();
+            outer = handle_id(&handle, "Task").unwrap();
+            let slot = channel_slot(gate).unwrap();
+            until(|| slot.observed_wait.load(Ordering::SeqCst));
+            drop(slot.state.lock().unwrap());
+            // Use exactly the same VM callback as Http.Serve, with no socket.
+            let errors = vm.run_http_callback(0, "bad", "bad".into()).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].message, "runtime error: request failure");
+            // A second request can still admit work. This is inheritance only,
+            // not independent request-level quiescence.
+            assert_eq!(
+                vm.run_http_callback(0, "good", "yes".into())
+                    .unwrap()
+                    .display(),
+                "yes"
+            );
+            for id in [outer, vm.host().task] {
+                assert_eq!(outcome(id), None);
+                assert!(!task_is_cancelled(id));
+            }
+            vm.run_function(0, "fail_outer", vec![])
+        })
+        .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "runtime error: outer failure");
+    for id in [outer, vm.host().task] {
+        assert_eq!(outcome(id), Some(TaskOutcome::Cancelled));
+    }
+    assert!(scheduler.reusable_after_failure());
+    assert!(matches!(
+        vm.run_function(0, "alive", vec![]).unwrap(),
+        Value::Int(23)
+    ));
+}
+
+#[test]
+fn timed_out_host_does_not_consume_reload_or_cancel_detached_work() {
+    let src = r#"
+        extern fn observed(gate: Channel<int>, job: Task);
+        fn detached(gate: Channel<int>) { gate.Receive(); }
+        fn queued(gate: Channel<int>) { gate.Send(77); }
+        fn service() {
+            let gate: Channel<int> = Channel.Create(1);
+            wang func detached(gate);
+            let job = Task.Launch(queued, gate);
+            observed(gate, job);
+            Panic("timed host");
+        }
+        fn alive() -> int { return 8; }
+        fn main() -> int { Io.Println("old"); return 3; }
+    "#;
+    let (mut vm, scheduler) = fixture(src, 1);
+    vm.root_budget = Some(Duration::ZERO);
+    let pending = vm.reload_slot();
+    let new = r#"fn main() -> int { Io.Println("new"); return 19; }"#;
+    Vm::<Probe>::publish_reload(
+        &pending,
+        build_sources("root.wang", &[("root.wang".into(), new.into())]).unwrap(),
+    );
+    let errors = vm.run_function(0, "service", vec![]).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].message, "runtime error: timed host");
+    assert!(errors[1].message.contains("cleanup timed out"));
+    let (gate, job) = (vm.host().gate, vm.host().task);
+    assert!(task_is_cancelled(job));
+    assert_eq!(outcome(job), None);
+    assert!(vm.run().unwrap_err()[0].message.contains("reuse refused"));
+    assert_eq!(vm.reload_count, 0);
+    assert!(pending.lock().unwrap().is_some());
+    release(&mut vm, gate);
+    until(|| scheduler.reusable_after_failure());
+    until(|| match vm.run_function(0, "alive", vec![]) {
+        Ok(Value::Int(8)) => true,
+        Err(errors) if errors[0].message.contains("reuse refused") => false,
+        result => panic!("unexpected late recovery: {result:?}"),
+    });
+    assert_eq!(channel_len(gate), Some(0));
+    assert_eq!(outcome(job), Some(TaskOutcome::Cancelled));
+    assert!(pending.lock().unwrap().is_some());
+    assert_eq!(vm.run().unwrap(), 19);
+    assert_eq!(vm.reload_count, 1);
+    assert!(pending.lock().unwrap().is_none());
+    assert_eq!(vm.host().output, "new\n");
+}
