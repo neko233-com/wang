@@ -382,3 +382,15 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - **开发期。** 每包先修源和对应契约，运行受影响的局部测试组、记录命令／SHA／通过／失败／跳过和未承诺范围。同一候选上的相关组可合并复用编译产物；不跑全 workspace、整仓 Wang VM/native 或跨平台矩阵。未经整仓验收的阶段提交不得标为生产稳定。
 - **最终期。** 所有 Wang 功能与必要重构落地后，才冻结 Windows 候选，按 §2、§5、§8–10 收齐整仓、压力、长稳和真实产物证据。Windows 签收后，Linux 用 Kiri/Docker 静态 musl，macOS 用真实 Mac 和对应 SDK／CPU，移动端用 ARM64 真机。五类 OS 证据各自算，不以编译成功替代运行或安装。以必做清单关闭及正式验证证明 100%，不是单纯测试数量；估算仍按 §0，范围变更注明，不把历史数据当新机结果。
 - **产品边界。** 可用小型宿主验证真实 C／.NET、运行时热换、裁切和 ABI，但不提前开发引擎。Wang 达到生产稳定后才进入 BlackEngine 和 Editor；Windows 使用独立 Windows 版本，直接启动引擎／编辑器，工作流参考 Godot。BlackEngine-Hub 不再维护、不进验收、不依赖它启动或安装；历史代码与证据保留，不动其他仓库。
+- **进程与资源约束。** 所有会启动后台进程的局部组都设超时与 `finally`／RAII 清理，等待退出并复核本批拥有的进程树；以启动时取得的句柄，或 PID、启动时间和独立工作树共同认定归属。禁止按进程名批量杀进程，未能确认归属的交由维护者。重型 Cargo 组先以每车道 2 个编译 jobs 并按资源排队，测试和编译不同时机械占满所有核。
+
+### Foshan 首批局部交付
+
+加权估算 **49.42%（约 49%）**、Windows 语言核心 **68.38%（约 68%）**、其余四平台本轮正式验收 **0%**；按 §0 权重记录 74／63／49／64／0。全契约进度仍为 **1/25**；正式普通类型化 async、原生测试进程失败传播和整仓验收还未关闭。
+
+- [x] [VM 受检 Join 的终态保留](openspec/changes/preserve-vm-resume-outcome/verification.md)：内部不再过早把完成、失败、取消和环拒绝压成同一布尔；不改变公开返回，不开启普通类型化 async。
+- [x] [同步调用方迁移第一段](openspec/changes/migrate-synchronous-wang-callers/verification.md)：五个纯 Wang 文件不再使用伪异步语法；两份契约样例和所有真正可挂起的用例保留。
+- [x] [字符串／字节转义报错定位](openspec/changes/locate-literal-escapes/verification.md)：精确定位原 UTF-8 上的非法转义，覆盖 BOM、多字节字符及插值，不改语法。
+- [x] [热更恢复无效 UTF-8 新依赖](openspec/changes/recover-invalid-utf8-watch-import/verification.md)：只修复新依赖后可在同一进程重载，未纳入语法缓存的失败字节仍参与观察。
+- [x] [UTF-8 调用方缓冲区](openspec/changes/utf8-buffer-windows/verification.md)：新增纯 Wang 标量写入、区间读取和流式区间校验，非法窗口不部分写入。
+- Foshan 局部组合验证：三个 Rust 测试组共 103 通过、0 失败、1 个预期忽略；三个 Wang 文件在 VM 和实际 Win64 PE 各 14 通过，0 跳过、0 不支持。五个变更规范各自通过严格验证。局部 VM／PE 组带期限，完成后无新增运行中的 Wang 进程。不代表整仓、跨平台或发行签收。
