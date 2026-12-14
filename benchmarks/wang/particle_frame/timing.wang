@@ -1,0 +1,44 @@
+import binary;
+import "kernel.wang" as kernel;
+
+fn main() {
+    let table = kernel.seeded();
+    let work = Bytes.New(80000);
+    let empty = Bytes.New(80000);
+    let warmup: int32 = 256;
+    var frame: int32 = 0;
+    while (frame < warmup) {
+        kernel.step(table, frame);
+        frame += 1;
+    }
+    Assert(Time.NowUs() >= 0);
+    var sample: int32 = 0;
+    while (sample < 10000) {
+        let start = Time.NowUs();
+        kernel.step(table, frame);
+        let end = Time.NowUs();
+        Assert(end >= start);
+        binary.write_signed_le(work, sample * 8, 8, end - start);
+        frame += 1;
+        sample += 1;
+    }
+    kernel.verify(table, frame);
+
+    sample = 0;
+    while (sample < 10000) {
+        let start = Time.NowUs();
+        let end = Time.NowUs();
+        Assert(end >= start);
+        binary.write_signed_le(empty, sample * 8, 8, end - start);
+        sample += 1;
+    }
+
+    // All I/O, text allocation and decoding of stored samples run after timing.
+    sample = 0;
+    while (sample < 10000) {
+        let duration = binary.read_signed_le(work, sample * 8, 8);
+        let overhead = binary.read_signed_le(empty, sample * 8, 8);
+        Io.Println("{sample},{duration},{overhead}");
+        sample += 1;
+    }
+}

@@ -501,6 +501,7 @@ struct Runtime {
     cancel_check: RuntimeId,
     sleep_ms: RuntimeId,
     now_ms: RuntimeId,
+    now_us: RuntimeId,
     thread_id: RuntimeId,
     fail: RuntimeId,
     test_run: RuntimeId,
@@ -737,6 +738,7 @@ impl Runtime {
             cancel_check: declare("wang_cancel_check", &[], &[types::I64])?,
             sleep_ms: declare("wang_sleep_ms", &[types::I64], &[])?,
             now_ms: declare("wang_now_ms", &[], &[types::I64])?,
+            now_us: declare("wang_now_us", &[], &[types::I64])?,
             thread_id: declare("wang_thread_id", &[], &[types::I64])?,
             fail: declare("wang_fail", &[ptr, types::I64], &[])?,
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
@@ -1049,6 +1051,7 @@ struct AotCompiler<'a> {
     program: &'a CheckedProject,
     checked_leaf_workers: HashSet<&'a str>,
     hosted_win64_leaf: bool,
+    self_link_win64: bool,
     pruned_names: HashSet<String>,
     pruned_modules: HashMap<usize, String>,
     metadata: MetadataEvidence,
@@ -1164,6 +1167,7 @@ impl<'a> AotCompiler<'a> {
             program,
             checked_leaf_workers,
             hosted_win64_leaf,
+            self_link_win64: local_win64 && !hosted_win64_leaf,
             pruned_names,
             pruned_modules,
             module,
@@ -4744,6 +4748,14 @@ impl<'a> AotCompiler<'a> {
             return self
                 .call_runtime(builder, self.runtime.now_ms, &[])
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
+        }
+        if name == "Time.NowUs" {
+            if !self.self_link_win64 {
+                return Err("Time.NowUs requires the default Windows x64 MSVC native backend".into());
+            }
+            return self
+                .call_runtime(builder, self.runtime.now_us, &[])
+                .ok_or_else(|| "AOT Time.NowUs returned no value".to_string());
         }
         if name == "Task.Join" {
             let [task] = args else { return Err("AOT Task.Join requires one argument".into()); };

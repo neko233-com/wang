@@ -387,7 +387,7 @@ fn main() {
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
 | `Time.NowMs` | — | `int64` | 当前毫秒时间戳 | |
-| `Time.NowUs` | — | `int64` | 进程启动起的单调微秒数（native 基于 `Instant`；wasm32 退化为毫秒×1000） | |
+| `Time.NowUs` | — | `int64` | 以本进程第一次读取为基准的单调微秒数，不是时间戳。Windows x64 默认原生用 QPC/QPF，原生 VM 用 `Instant`；wasm32 仍为毫秒×1000 的旧行为。 | Windows 自链 PE 与原生 VM；宿主链接覆盖和其他 AOT 目标目前拒绝 |
 | `Time.SleepMs` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | native 真睡眠；wasm32 只作协作让出点，不保证时长 |
 | `Random.Int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
 | `Random.Float` | — | `float64` | `[0,1)` 随机浮点 | |

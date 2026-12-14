@@ -131,6 +131,8 @@ extern fs_dword GetEnvironmentVariableA(fs_cptr name, fs_ptr buf, fs_dword size)
 extern fs_dword GetCurrentDirectoryA(fs_dword size, fs_ptr buf);
 extern fs_bool DeleteFileA(fs_cptr name);
 extern void GetSystemTimeAsFileTime(fs_ptr ft);
+extern fs_bool QueryPerformanceCounter(fs_i64 *count);
+extern fs_bool QueryPerformanceFrequency(fs_i64 *frequency);
 extern void Sleep(fs_dword ms);
 extern void ExitProcess(fs_u32 code);
 extern fs_handle LoadLibraryA(fs_cptr name);
@@ -2552,6 +2554,41 @@ fs_i64 wang_now_ms(void) {
     GetSystemTimeAsFileTime(ft);
     fs_u64 v = ((fs_u64)ft[1] << 32) | (fs_u64)ft[0];
     return (fs_i64)(v / 10000ULL - 11644473600000ULL);
+}
+
+#include "clock_us.h"
+
+/* Only linked into images that call Time.NowUs. Publish one process-local
+ * first-read epoch without adding a scheduler/heap lock or startup work.
+ * QPC's frequency is stable for the lifetime of the system. */
+extern fs_i64 _InterlockedCompareExchange64(volatile fs_i64 *dst, fs_i64 value, fs_i64 expected);
+#pragma intrinsic(_InterlockedCompareExchange64)
+static volatile fs_i64 fs_clock_origin = -1;
+
+static void fs_clock_unavailable(void) {
+    static const char message[] = "wang: monotonic performance counter unavailable\n";
+    fs_write_to(FS_STD_ERROR, message, sizeof(message) - 1);
+    ExitProcess(1);
+}
+
+fs_i64 wang_now_us(void) {
+    fs_i64 now, frequency;
+    if (!QueryPerformanceFrequency(&frequency) || frequency <= 0 ||
+        !QueryPerformanceCounter(&now) || now < 0) {
+        fs_clock_unavailable();
+        return 0;
+    }
+
+    fs_i64 origin = _InterlockedCompareExchange64(&fs_clock_origin, now, -1);
+    if (origin == -1) return 0;
+    /* A concurrent first reader can publish a sample newer than ours.
+     * Resample against that epoch instead of subtracting a negative delta. */
+    if (now < origin && !QueryPerformanceCounter(&now)) {
+        fs_clock_unavailable();
+        return 0;
+    }
+    if (now <= origin) return 0;
+    return wang_qpc_elapsed_us((fs_u64)now - (fs_u64)origin, (fs_u64)frequency);
 }
 
 /* Test-harness state, mirroring the hosted runtime below. Inside a test the

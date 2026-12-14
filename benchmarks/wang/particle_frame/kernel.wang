@@ -1,0 +1,38 @@
+import soa;
+
+// 130 particles exercise 32 SIMD groups and the two-lane scalar tail.
+pub fn seeded() -> soa.Int32Table {
+    let table = soa.int32_table(130, 4);
+    var row: int32 = 0;
+    while (row < table.rows) {
+        table.set(0, row, row - 65);
+        table.set(1, row, 2 * row - 130);
+        table.set(2, row, row % 7 - 3);
+        table.set(3, row, row % 9 - 4);
+        row += 1;
+    }
+    return table;
+}
+
+pub fn step(table: soa.Int32Table, frame: int32) {
+    let tick = frame % 3 + 1;
+    Assert(table.try_add_scaled(0, 2, 0, table.rows, tick));
+    Assert(table.try_add_scaled(1, 3, 0, table.rows, tick));
+}
+
+// Check both axes and velocities for every row after all measured work.
+// This oracle obtains elapsed ticks in closed form, not by running the loop.
+pub fn verify(table: soa.Int32Table, frames: int32) {
+    let tail = frames % 3;
+    let tick = (frames / 3) * 6 + tail * (tail + 1) / 2;
+    var row: int32 = 0;
+    while (row < table.rows) {
+        let vx = row % 7 - 3;
+        let vy = row % 9 - 4;
+        AssertEq(table.get(0, row), row - 65 + vx * tick);
+        AssertEq(table.get(1, row), 2 * row - 130 + vy * tick);
+        AssertEq(table.get(2, row), vx);
+        AssertEq(table.get(3, row), vy);
+        row += 1;
+    }
+}

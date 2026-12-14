@@ -1,0 +1,14 @@
+fn main() {
+    let start = Time.NowUs();
+    Assert(start >= 0);
+    var previous = start;
+    var sample: int32 = 0;
+    while (sample < 2048) {
+        let current = Time.NowUs();
+        Assert(current >= previous);
+        previous = current;
+        sample += 1;
+    }
+    Time.SleepMs(4);
+    Assert(Time.NowUs() > previous);
+}

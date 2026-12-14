@@ -104,3 +104,15 @@ pwsh -NoProfile -File scripts/verify-windows-particle-replay.ps1 -Wang ./target/
 ```
 
 结果只覆盖该样例的两轴加权和；不同粒子状态可能有相同加权和。它不证明任意游戏状态、浮点、调度、系统时钟、引擎或跨平台确定性。见 [Windows 专项记录](../openspec/changes/diagnose-particle-replay-first-frame/verification.md)。
+
+## Windows 帧内分配与用时观测
+
+[独立粒子样例](../benchmarks/wang/particle_frame/kernel.wang)用固定的 130 行整数 SoA，同一个更新函数走 32 个完整 SIMD 组和 2 行标量尾部。用闭式计算逐行核对两个位置和速度，不改上面的回放金值，也不加入日常门禁：
+
+```powershell
+pwsh -NoProfile -File scripts/verify-windows-particle-frame.ps1 -Wang ./target/debug/wang.exe -Measure
+```
+
+- 不加 `-Measure` 只做时钟和分配专项。分配样例无计时或输出，在同一个新 Win64 PE 中比较仅初始化和 10,000 帧的 Wang arena 分配及释放计数；另用每帧创建缓冲区的对照证明计数能观察到变化。计数不覆盖 VM 自身、宿主分配或 RSS，也不是 `@NoAlloc` 的静态证明。
+- 加 `-Measure` 时，源码 VM、重新校验的归档 VM、默认 Win64 PE 各先预热 256 帧，再记录 10,000 个帧更新耗时。样本缓冲区预分配，写样本、断言结果与打印均在计时区间外。另记录 10,000 对空时钟读取，按就近秩分别报告 p50/p95/p99 和最大值，不扣除两组分位数。
+- 原始记录和汇总在本次临时目录。某次测量只反映这台机器、本次工具链和该固定负载；不是性能门槛、引擎整帧预算、停顿归因或全进程零分配证明。
