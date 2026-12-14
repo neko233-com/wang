@@ -1,5 +1,5 @@
-//! Mandatory proof for explicit take transfers; default parameter calls are unchanged.
-use super::{join_edge, Binding, Edges, State, E_MOVE_USE};
+//! Mandatory proof for explicit parameter modes; default-only programs are unchanged.
+use super::{join_edge, Binding, Edges, State, E_BORROW_ESCAPE, E_MOVE_USE};
 use crate::ast::{BinOp, Expr, ExprId, ExprKind, StrSeg};
 use crate::checker::{CheckedProject, Res};
 use crate::ir::{
@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 const E_TAKE_OWNER: &str = "E_TAKE_OWNER";
 const E_TAKE_SIGNATURE: &str = "E_TAKE_SIGNATURE";
+const E_VAR_SIGNATURE: &str = "E_VAR_SIGNATURE";
+const E_VAR_OWNER: &str = "E_VAR_OWNER";
+const E_VAR_EXCLUSIVE: &str = "E_VAR_EXCLUSIVE";
 
 fn copy_field(ty: &Type) -> bool {
     matches!(
@@ -31,11 +34,11 @@ fn class_handle(project: &CheckedProject, ty: &Type) -> bool {
     }
 }
 
-pub(crate) fn check_explicit_take(project: &CheckedProject) -> Vec<Diagnostic> {
+pub(crate) fn check_explicit_parameters(project: &CheckedProject) -> Vec<Diagnostic> {
     if !project
         .functions
         .values()
-        .any(|def| !def.take_params.is_empty())
+        .any(|def| !def.take_params.is_empty() || !def.mutable_params.is_empty())
     {
         return Vec::new();
     }
@@ -50,6 +53,14 @@ pub(crate) fn check_explicit_take(project: &CheckedProject) -> Vec<Diagnostic> {
                 if !class_handle(project, ty) {
                     diagnostics.push(Diagnostic::error_code(Some(file.clone()), def.span,
                         E_TAKE_SIGNATURE, format!("take parameter {name} requires a concrete class with only scalar, enum or string fields")));
+                }
+            }
+        }
+        for &i in def.mutable_params.iter() {
+            if let Some((name, ty)) = def.params.get(i) {
+                if !class_handle(project, ty) {
+                    diagnostics.push(Diagnostic::error_code(Some(file.clone()), def.span,
+                        E_VAR_SIGNATURE, format!("var parameter {name} requires a concrete class with only scalar, enum or string fields")));
                 }
             }
         }
@@ -73,6 +84,7 @@ pub(crate) fn check_explicit_take(project: &CheckedProject) -> Vec<Diagnostic> {
                 Binding {
                     take_eligible: def.take_params.binary_search(&i).is_ok()
                         && class_handle(project, ty),
+                    mutable_formal: def.mutable_params.binary_search(&i).is_ok(),
                     ..Binding::default()
                 },
             );
@@ -82,6 +94,7 @@ pub(crate) fn check_explicit_take(project: &CheckedProject) -> Vec<Diagnostic> {
             file,
             diagnostics: &mut diagnostics,
             reported: HashSet::new(),
+            reserved: HashSet::new(),
         }
         .block(body, initial, None);
     }
@@ -93,6 +106,9 @@ struct Proof<'a> {
     file: &'a Arc<SourceFile>,
     diagnostics: &'a mut Vec<Diagnostic>,
     reported: HashSet<(ExprId, &'static str)>,
+    // Expressions cannot bind locals; a name here denotes one lexical binding
+    // throughout the current operand list, including nested calls.
+    reserved: HashSet<String>,
 }
 
 impl Proof<'_> {
@@ -254,8 +270,25 @@ impl Proof<'_> {
         }
     }
 
+    fn conflicts_with_var(&mut self, name: &str, expr: &Expr) -> bool {
+        if self.reserved.contains(name) {
+            self.report(expr, E_VAR_EXCLUSIVE, format!(
+                "cannot access {name} after its exclusive var borrow while evaluating the same call"
+            ));
+            return true;
+        }
+        false
+    }
+
     fn read(&mut self, name: &str, expr: &Expr, state: &mut State, expose: bool) {
+        if self.conflicts_with_var(name, expr) {
+            return;
+        }
         if let Some(binding) = state.binding_mut(name) {
+            if expose && binding.mutable_formal {
+                self.report(expr, E_BORROW_ESCAPE,
+                    "a var parameter may be used only as the base of its own field read or write");
+            }
             if binding.moved {
                 self.report(
                     expr,
@@ -279,6 +312,9 @@ impl Proof<'_> {
 
     fn take(&mut self, operand: &Expr, state: &mut State) {
         if let ExprKind::Ident(name) = &operand.kind {
+            if self.conflicts_with_var(name, operand) {
+                return;
+            }
             if let Some(binding) = state.binding_mut(name) {
                 if binding.moved {
                     self.report(
@@ -306,6 +342,33 @@ impl Proof<'_> {
         self.expression(operand, state);
     }
 
+    fn mutable_argument<'a>(&mut self, operand: &'a Expr, state: &mut State) -> Option<&'a str> {
+        if let ExprKind::Ident(name) = &operand.kind {
+            if self.conflicts_with_var(name, operand) {
+                return None;
+            }
+            if let Some(binding) = state.binding(name) {
+                if binding.moved {
+                    self.report(operand, E_MOVE_USE, format!("value {name} was already taken"));
+                    return None;
+                }
+                if binding.mutable_formal {
+                    self.report(operand, E_BORROW_ESCAPE, "a var parameter cannot be forwarded");
+                    return None;
+                }
+                if binding.take_eligible {
+                    // The caller keeps the original value and uniqueness proof.
+                    self.reserved.insert(name.clone());
+                    return Some(name);
+                }
+            }
+        }
+        self.report(operand, E_VAR_OWNER,
+            "var requires a fresh unaliased class local or a still-owned take parameter");
+        self.expression(operand, state);
+        None
+    }
+
     fn pattern(&mut self, pattern: PatternPlan<'_>, state: &mut State) {
         match pattern {
             PatternPlan::Any => {}
@@ -325,19 +388,33 @@ impl Proof<'_> {
     fn expression(&mut self, expr: &Expr, state: &mut State) {
         match &expr.kind {
             ExprKind::Ident(name) => self.read(name, expr, state, true),
-            ExprKind::Call { .. } => {
+            ExprKind::Call { callee, args } => {
                 if let Some(plan) = self
                     .project
                     .resolutions
                     .get(expr.id as usize)
                     .and_then(|res| Call::lower(expr, res))
                 {
+                    let mut held_here = Vec::new();
                     for (i, operand) in plan.operands().enumerate() {
                         if plan.takes_argument(i) {
                             self.take(operand, state);
+                        } else if plan.borrows_argument_mutably(i) {
+                            if let Some(name) = self.mutable_argument(operand, state) {
+                                held_here.push(name);
+                            }
                         } else {
                             self.expression(operand, state);
                         }
+                    }
+                    for name in held_here {
+                        self.reserved.remove(name);
+                    }
+                } else {
+                    // An unknown operation must not hide a use of a borrow.
+                    self.expression(callee, state);
+                    for operand in args {
+                        self.expression(operand, state);
                     }
                 }
             }

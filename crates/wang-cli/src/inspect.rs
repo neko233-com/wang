@@ -130,6 +130,9 @@ fn symbols(p: &CheckedProject) -> Value {
                 if !f.take_params.is_empty() {
                     row["take_parameter_indices"] = json!(f.take_params.as_ref());
                 }
+                if !f.mutable_params.is_empty() {
+                    row["mutable_parameter_indices"] = json!(f.mutable_params.as_ref());
+                }
             }
         }
     }

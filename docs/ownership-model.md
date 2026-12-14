@@ -1,7 +1,7 @@
 # Wang 所有权模型（owned 模式，无 GC）
 
 > 状态：`[partial]`。静态检查 v0 已落地：`wang check <path> --ownership` 报 `E_MOVE_USE`（use-after-move），测试见 `crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-> 已实现可追踪的借用返回与显式存储检查，以及[限定的显式转移](#显式-take-限定子集)。完整借用逃逸、`var`/`clone` 与 owned 模式 arena 未完成。
+> 已实现可追踪的借用返回与显式存储检查，以及限定的[显式转移](#显式-take-限定子集)和[独占可变借用](#显式-var-限定子集)。完整借用逃逸、`clone` 与 owned 模式 arena 未完成。
 > 目标：给游戏引擎与超高性能系统用，**没有 GC 停顿**，但比 Rust 心智负担低。
 
 ---
@@ -30,7 +30,7 @@ var state = new Ctx { n: 0 };   // 可变绑定
 ```
 
 - `val` 是 `let` 的别名，AST 与检查器完全一致；`wang format` 不改写关键字，两种写法都原样保留。
-- 没有任何位置的 `&mut`：可变性只存在于**绑定**（`var`）和**参数修饰**（`var`，`[planned]`）。
+- 没有任何位置的 `&mut`：可变性只存在于**绑定**（`var`）和**参数修饰**（`var`，[限定子集](#显式-var-限定子集)）。
 - 对比 Rust：`let mut x = Foo; foo(&mut x);` → Wang `var x = Foo; reset(x);`（`reset(var c: Ctx)` 声明可变借用）。
 - 对比 Kotlin：`val`/`var` 一样；额外多了“单所有者”的移动规则，防止无 GC 下的悬垂。
 
@@ -61,8 +61,9 @@ fn tick(c: Ctx) { }  // c 只读借用，不消耗
 tick(b);             // b 仍可用
 
 // 需要可变借用
-fn reset(var c: Ctx) { c.n = 0; }   // [planned]
-reset(b);                            // 独占借用，调用期间不能再用 b
+fn reset(var c: Ctx) { c.n = 0; }
+let fresh = new Ctx { n: 1 };
+reset(fresh);       // 独占借用，返回后 fresh 仍可用
 
 // 需要留下引用 → 直接转移
 let owned = b;       // b 失效，owned 拥有
@@ -97,13 +98,37 @@ fn use_item() -> int32 {
 
 这是具体非泛型类的浅层转移，不改变垃圾回收或底层分配策略。类的字段限标量、枚举和字符串。方法、接口、扩展、任务、外部函数、函数值及宿主调用不是可转移入口。原生产物中的 take 函数只用作内部链接符号。语言模块可按公开可见性直接调用它。wang symbols --json 在这些函数行额外给出从 0 开始的 take_parameter_indices。没有显式 take 的程序不会改变语义；其他移动与借用规则仍由 `--ownership` 检查。
 
+### 显式 var 限定子集
+
+```wang
+class Item { count: int32; }
+
+fn update(previous: int32, var item: Item) {
+    item.count = previous + 1;
+}
+
+fn use_item() -> int32 {
+    let item = new Item { count: 41 };
+    update(item.count, item);
+    return item.count;
+}
+```
+
+`var` 形参只借用具体非泛型浅类的句柄，不转移所有权；返回后调用方可继续读取、再借用或显式 `take`。类字段只支持标量、枚举和字符串。函数体可读取并修改这些字段、复制字段值，但不能重绑定形参、保留或返回整个句柄，也不能把句柄转交其他调用（包括另一个 `var` 函数）。与 `take` 一样，仅模块级、直接、同步、无注解的普通函数受支持，原生符号不会导出。按模块可见性允许导入后的直接调用，宿主、任务入口和动态函数值不得绕过检查。
+
+可借用实参必须是尚未暴露且能证明由独立构造得到的局部句柄，或仍拥有的 `take` 形参；不能直接借临时构造、全局、字段、容器或 `any` 句柄。`let`/`var` 局部绑定均可使用，只借用对象本身，不重绑调用方的变量。同一调用从左到右求值：先复制字段再借用可行（上例）；借用一旦开始，后续实参不能再访问同一对象，即使是字段读取。两个独立对象可以同时借用。此有限证明不需要 `--ownership`，也不改变没有显式修饰符的程序。`wang symbols --json` 只在对应符号行附加从 0 起算的 `mutable_parameter_indices`。
+
 ## 4. 诊断码
 
 | 码 | 含义 | 状态 |
 | --- | --- | --- |
 | `E_MOVE_USE` | 使用已移动的值 | 已实现（v0，`--ownership`） |
-| `E_BORROW_ESCAPE` | 返回或显式存储保留可追踪的输入借用 | 部分实现（`--ownership`） |
+| `E_BORROW_ESCAPE` | 逃逸显式 `var` 借用；返回或显式存储保留可追踪的默认输入借用 | 显式 `var` 普通检查；默认输入部分实现（`--ownership`） |
 | `E_BORROW_WRITE` | 通过已追踪的只读参数借用写入字段、索引或已识别的内置修改操作 | 部分实现（`--ownership`） |
+| `E_VAR_SIGNATURE` | 可变借用的函数签名或类型不支持 | 普通检查 |
+| `E_VAR_TARGET` | 试图间接调用可变借用函数，或作为任务入口、全局初始化调用 | 普通检查 |
+| `E_VAR_OWNER` | 可变借用实际绑定或类型无法证明独占 | 普通检查 |
+| `E_VAR_EXCLUSIVE` | 在可变借用开始后，又在同一次调用的实参求值中访问该值 | 普通检查 |
 | `E_ALLOC_IN_NOGC` | `#nogc` 函数里出现无法证明走 arena 的隐式分配 | 规划 |
 | `E_ARENA_ESCAPE` | arena 内对象逃逸出作用域 | 规划 |
 
@@ -119,7 +144,7 @@ fn use_item() -> int32 {
 
 普通模式不改变。启用 `--ownership` 时，本包从入口、测试和全局初始化可达的代码，不能通过已识别的默认只读参数或其别名写入字段、索引、容器或字节视图。无应用或测试入口的独立库检查自身声明，不将内置和独立依赖的实现算作使用方。接收者 `self` 的既有可变行为和借用逃逸检查不变。
 
-新建容器自身仍可写，即使其中含只读对象；再次取出引用时才按可追踪借用处理。同一容器的不同引用字段目前可能保守合并。所有到达路径都从独立值重新绑定后才可以写。此检查不证明经 `any` 未知输入、`Rc` / `Arc` 取值、动态分派、宿主或其他未识别调用的效果，也不提供可变 `var` 借用。
+新建容器自身仍可写，即使其中含只读对象；再次取出引用时才按可追踪借用处理。同一容器的不同引用字段目前可能保守合并。所有到达路径都从独立值重新绑定后才可以写。此检查不证明经 `any` 未知输入、`Rc` / `Arc` 取值、动态分派、宿主或其他未识别调用的效果；显式 `var` 根据上节独立证明。
 
 ## 5. 引擎怎么用
 
@@ -139,7 +164,7 @@ fn use_item() -> int32 {
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | v0 | `wang check --ownership`：`let b = a` 移动 + use-after-move 检测 + 测试 | `[implemented]` 2026-12-09 |
-| v1 | `take` / `var` 参数修饰、`clone` 显式深拷贝、借用逃逸检查 | `[partial]` 可追踪返回值与显式写入；完整契约待做 |
+| v1 | `take` / `var` 参数修饰、`clone` 显式深拷贝、借用逃逸检查 | `[partial]` 限定 take、var 与可追踪返回值和显式写入；完整契约待做 |
 | v2 | 解释器 arena 分配器、`arena { }` 语句、`E_ALLOC_IN_NOGC` | `[planned]` |
 | v3 | AOT 侧 arena + 零分配验证（`wang bench --alloc`） | `[planned]` |
 | v4 | `#nogc` 模块默认开启，BlackEngine 热路径迁移 | `[planned]` |

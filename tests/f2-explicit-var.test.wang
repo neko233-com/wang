@@ -1,0 +1,64 @@
+class Cell {
+    value: int32;
+}
+
+fn add_and_read(previous: int32, var cell: Cell, other: int32) -> int32 {
+    cell.value += previous + other;
+    return cell.value;
+}
+
+fn read_after_add(var a: Cell) -> int32 {
+    a.value += 1;
+    return a.value;
+}
+
+fn update_pair(var a: Cell, var b: Cell) {
+    a.value += b.value;
+    b.value += 1;
+}
+
+fn from_take(take cell: Cell) -> int32 {
+    let b = new Cell { value: 5 };
+    update_pair(cell, b);
+    return cell.value;
+}
+
+@test
+fn mutable_calls_retain_caller_ownership_and_observe_operand_order() {
+    let a = new Cell { value: 3 };
+    let b = new Cell { value: 5 };
+    AssertEq(add_and_read(a.value, a, b.value), 11);
+    update_pair(a, b);
+    AssertEq(a.value, 16);
+    AssertEq(b.value, 6);
+    AssertEq(add_and_read(a.value, a, b.value), 38);
+    AssertEq(add_and_read(read_after_add(a), a, 1), 79);
+    AssertEq(from_take(a), 84);
+}
+
+fn set_then_fail(var cell: Cell, effects: Channel<int>) {
+    cell.value += 40;
+    effects.Send(cell.value);
+    Panic("var-borrow-failed");
+}
+
+fn worker(effects: Channel<int>, held: Arc<int>) {
+    let cell = new Cell { value: 2 };
+    let guard = held.Clone();
+    AssertEq(guard.Get(), 233);
+    set_then_fail(cell, effects);
+    effects.Send(99);
+}
+
+@test
+fn failing_var_callee_releases_caller_owned_cleanup_without_continuing() {
+    let effects: Channel<int> = Channel.Create(2);
+    let held: Arc<int> = Arc.New(233);
+    let baseline = held.StrongCount();
+    let task = Task.LaunchFallible(worker, effects, held);
+    Assert(!task.Join());
+    Assert(task.IsFailed());
+    AssertEq(effects.Len(), 1);
+    AssertEq(effects.Receive(), 42);
+    AssertEq(held.StrongCount(), baseline);
+}

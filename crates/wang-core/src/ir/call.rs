@@ -39,6 +39,7 @@ pub struct Call<'a> {
     pub target: CallTarget<'a>,
     args: &'a [Expr],
     take_params: &'a [usize],
+    mutable_params: &'a [usize],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,12 +47,14 @@ pub enum SpawnTargetError {
     Extern,
     NotFreeFunction,
     TakesOwnership,
+    BorrowsMutably,
 }
 
 impl SpawnTargetError {
     pub fn message(self) -> &'static str {
         match self {
             Self::TakesOwnership => "spawn cannot call a function with take parameters",
+            Self::BorrowsMutably => "spawn cannot call a function with var parameters",
             Self::Extern => "`wang func` cannot spawn an `extern fn`",
             Self::NotFreeFunction => "`wang func` currently supports free functions declared in Wang code",
         }
@@ -95,11 +98,13 @@ impl<'a> Call<'a> {
             },
             _ => return None,
         };
-        let take_params = match resolution {
-            Res::Fn { take_params, .. } => take_params.as_ref(),
-            _ => &[],
+        let (take_params, mutable_params) = match resolution {
+            Res::Fn { take_params, mutable_params, .. } => {
+                (take_params.as_ref(), mutable_params.as_ref())
+            }
+            _ => (&[][..], &[][..]),
         };
-        Some(Self { target, args, take_params })
+        Some(Self { target, args, take_params, mutable_params })
     }
 
     /// Explicit arguments, including source immediates for signature checks.
@@ -129,6 +134,15 @@ impl<'a> Call<'a> {
         self.take_params.binary_search(&index).is_ok()
     }
 
+    /// A mutable argument spends no ownership and exists only for this call.
+    pub fn borrows_argument_mutably(self, index: usize) -> bool {
+        self.mutable_params.binary_search(&index).is_ok()
+    }
+
+    pub fn requires_checked_direct_call(self) -> bool {
+        self.transfers() || !self.mutable_params.is_empty()
+    }
+
     pub fn transfers(self) -> bool {
         !self.take_params.is_empty()
     }
@@ -136,6 +150,9 @@ impl<'a> Call<'a> {
     pub fn detached_target(self) -> Result<(usize, &'a str), SpawnTargetError> {
         if self.transfers() {
             return Err(SpawnTargetError::TakesOwnership);
+        }
+        if !self.mutable_params.is_empty() {
+            return Err(SpawnTargetError::BorrowsMutably);
         }
         match self.target {
             CallTarget::Function { module, name, is_extern: false } => {

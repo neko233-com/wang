@@ -754,16 +754,20 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
         call_span: Span,
-        checked_transfer: bool,
+        checked_direct_call: bool,
     ) -> Result<Value, RuntimeError> {
         let key = format!("m{}::{}", module, name);
         let project = self.project.clone();
         let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
-        if !f.take_params.is_empty() && !checked_transfer {
+        if !f.take_params.is_empty() && !checked_direct_call {
             return Err(RuntimeError::new(module, call_span,
                 "host or indirect calls cannot invoke a function with take parameters"));
+        }
+        if !f.mutable_params.is_empty() && !checked_direct_call {
+            return Err(RuntimeError::new(module, call_span,
+                "host or indirect calls cannot invoke a function with var parameters"));
         }
         if f.is_extern {
             if f.dll.is_some() {
@@ -1528,7 +1532,7 @@ impl<H: Host> Vm<H> {
                     }
                     self.eval(module, scopes, operand)
                 }).collect::<Result<Vec<_>, _>>()?;
-                self.invoke_function(target, name, values, span, plan.transfers())
+                self.invoke_function(target, name, values, span, plan.requires_checked_direct_call())
             }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;

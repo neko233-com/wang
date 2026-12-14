@@ -17,7 +17,7 @@ use crate::types::Type;
 mod borrowed;
 mod read_only;
 mod take;
-pub(crate) use take::check_explicit_take;
+pub(crate) use take::check_explicit_parameters;
 
 /// Stable diagnostic code for a value that may have been moved before use.
 pub const E_MOVE_USE: &str = "E_MOVE_USE";
@@ -33,6 +33,7 @@ struct Binding {
     owning: bool,
     moved: bool,
     take_eligible: bool,
+    mutable_formal: bool,
     borrowed: bool,
     read_only: read_only::Origin,
 }
@@ -78,6 +79,7 @@ impl State {
                     .expect("different bindings at ownership join");
                 to.moved |= from.moved;
                 to.take_eligible &= from.take_eligible;
+                to.mutable_formal |= from.mutable_formal;
                 to.owning |= from.owning;
                 to.borrowed |= from.borrowed;
                 to.read_only.merge(from.read_only);
@@ -159,11 +161,12 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         }
         for (i, (name, ty)) in def.params.iter().enumerate() {
             let taken = def.take_params.binary_search(&i).is_ok();
+            let mutable = def.mutable_params.binary_search(&i).is_ok();
             state.declare(
                 name,
                 Binding {
                     borrowed: !taken && borrowed::is_reference_type(project, ty),
-                    read_only: if check_writes && !taken && borrowed::is_reference_type(project, ty) {
+                    read_only: if check_writes && !taken && !mutable && borrowed::is_reference_type(project, ty) {
                         read_only::Origin::BORROW
                     } else { read_only::Origin::default() },
                     owning: taken,

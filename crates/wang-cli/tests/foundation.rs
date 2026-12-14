@@ -73,6 +73,28 @@ fn symbols_expose_explicit_take_only_on_marked_functions() {
 }
 
 #[test]
+fn symbols_and_check_show_explicit_var_without_changing_ordinary_rows() {
+    let case = Case::new(
+        "class Cell { v:int32; } fn marked(take:int32, var x:Cell, var y:Cell) {} \
+         fn ordinary(take:Cell) {} fn main() {}",
+    );
+    let doc = case.query(&["symbols", "main.wang"], true);
+    assert_eq!(doc["format"], "wang-symbols/1");
+    let symbols = doc["symbols"].as_array().unwrap();
+    let find = |name: &str| symbols.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(find("marked")["mutable_parameter_indices"], serde_json::json!([1, 2]));
+    for name in ["ordinary", "Cell", "main"] {
+        assert!(find(name).get("mutable_parameter_indices").is_none());
+    }
+    let invalid = Case::new(
+        "class Cell { v:int32; } fn change(var a:Cell, b:Cell) {} \
+         fn main() { let local = new Cell {v:1}; change(local, local); }",
+    );
+    let doc = invalid.query(&["check", "main.wang"], false);
+    assert_eq!(doc["diagnostics"][0]["code"], "E_VAR_EXCLUSIVE");
+}
+
+#[test]
 fn concurrent_cases_have_exclusive_directories_at_the_same_clock_tick() {
     let cases = std::thread::scope(|scope| {
         (0..16)

@@ -1140,7 +1140,11 @@ impl<'a> AotCompiler<'a> {
     fn declare_functions(&mut self) -> Result<(), String> {
         for f in self.reachable.clone() {
             let sig = signature_for(&f, self)?;
-            let linkage = if f.take_params.is_empty() { Linkage::Export } else { Linkage::Local };
+            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() {
+                Linkage::Export
+            } else {
+                Linkage::Local
+            };
             let id = self
                 .module
                 .declare_function(&symbol_for(&f.key), linkage, &sig)
@@ -1524,7 +1528,9 @@ impl<'a> AotCompiler<'a> {
 
     fn fn_key_of(&self, expr: &Expr) -> Option<String> {
         match self.program.resolutions.get(expr.id as usize) {
-            Some(Res::Fn { module, name, take_params, .. }) if take_params.is_empty() => {
+            Some(Res::Fn { module, name, take_params, mutable_params, .. })
+                if take_params.is_empty() && mutable_params.is_empty() =>
+            {
                 Some(format!("m{}::{}", module, name))
             }
             Some(Res::FnRef { module, name }) => Some(format!("m{module}::{name}")),
@@ -5587,16 +5593,18 @@ mod tests {
     }
 
     #[test]
-    fn take_functions_are_not_native_linkage_exports() {
+    fn explicit_parameter_functions_are_not_native_linkage_exports() {
         let build = in_memory_build(r#"
             class Cell { v: int32; }
             pub fn Own(take x: Cell) -> int32 { return x.v; }
+            pub fn Mutate(var x: Cell) { x.v += 1; }
             pub fn Read(v: int32) -> int32 { return v; }
-            fn main() { let x = new Cell {v: 1}; Io.Println(Read(Own(x))); }
+            fn main() { let x = new Cell {v: 1}; Mutate(x); Io.Println(Read(Own(x))); }
         "#);
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         let declarations = compiler.module.declarations();
         assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Own"].0).linkage, Linkage::Local);
+        assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Mutate"].0).linkage, Linkage::Local);
         assert_eq!(declarations.get_function_decl(compiler.funcs["m0::Read"].0).linkage, Linkage::Export);
         assert!(compiler.compile().is_ok());
     }

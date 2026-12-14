@@ -124,6 +124,7 @@ pub struct FnDef {
     pub type_params: Vec<String>,
     pub params: Vec<(String, Type)>,
     pub take_params: std::sync::Arc<[usize]>,
+    pub mutable_params: std::sync::Arc<[usize]>,
     pub ret: Type,
     pub body: Option<Block>,
     pub(crate) statements: crate::ir::FunctionBody,
@@ -231,6 +232,7 @@ pub enum Res {
         is_extern: bool,
         dll: Option<String>,
         take_params: std::sync::Arc<[usize]>,
+        mutable_params: std::sync::Arc<[usize]>,
     },
     /// Reference to a module-level function used as a value.
     FnRef {
@@ -527,7 +529,7 @@ pub fn check(
     let mut diagnostics = crate::layout::check(&project);
     diagnostics.extend(crate::hot_schema::check(&project));
     diagnostics.extend(crate::effects::check(&project));
-    diagnostics.extend(crate::ownership::check_explicit_take(&project));
+    diagnostics.extend(crate::ownership::check_explicit_parameters(&project));
     diagnostics.extend(initialization::check(&project));
     if diagnostics.is_empty() { Ok(project) } else { Err(diagnostics) }
 }
@@ -756,7 +758,7 @@ impl Checker {
                 );
                 continue;
             }
-            self.reject_take_params(module, &method.params, "interface signatures");
+            self.reject_explicit_params(module, &method.params, "interface signatures");
             let params: Vec<_> = method
                 .params
                 .iter()
@@ -780,6 +782,7 @@ impl Checker {
                 type_params: Vec::new(),
                 params,
                 take_params: Default::default(),
+                mutable_params: Default::default(),
                 ret,
                 body: None,
                 statements: Default::default(),
@@ -1048,7 +1051,7 @@ impl Checker {
                 method_type_params.push(param.clone());
             }
         }
-        self.reject_take_params(module, &decl.params, "methods");
+        self.reject_explicit_params(module, &decl.params, "methods");
         self.generic_params = method_type_params.iter().cloned().collect();
         let mut params = Vec::new();
         for p in &decl.params {
@@ -1099,6 +1102,7 @@ impl Checker {
                 type_params: method_type_params,
                 params,
                 take_params: Default::default(),
+                mutable_params: Default::default(),
                 ret,
                 body: decl.body.clone(),
                 statements: Default::default(),
@@ -1112,10 +1116,15 @@ impl Checker {
         );
     }
 
-    fn reject_take_params(&mut self, module: usize, params: &[Param], reason: &str) {
-        for param in params.iter().filter(|p| p.mode == ParamMode::Take) {
-            self.error_code(module, param.span, "E_TAKE_SIGNATURE",
-                format!("take parameters are not supported in {reason}"));
+    fn reject_explicit_params(&mut self, module: usize, params: &[Param], reason: &str) {
+        for param in params {
+            let (code, name) = match param.mode {
+                ParamMode::Borrow => continue,
+                ParamMode::BorrowMut => ("E_VAR_SIGNATURE", "var"),
+                ParamMode::Take => ("E_TAKE_SIGNATURE", "take"),
+            };
+            self.error_code(module, param.span, code,
+                format!("{name} parameters are not supported in {reason}"));
         }
     }
 
@@ -1159,14 +1168,14 @@ impl Checker {
         let take_params: std::sync::Arc<[usize]> = decl.params.iter().enumerate()
             .filter_map(|(i, p)| (p.mode == ParamMode::Take).then_some(i))
             .collect::<Vec<_>>().into();
-        if !take_params.is_empty() {
-            if is_extern || decl.name == "main" || decl.is_async
-                || !decl.type_params.is_empty() || !decl.annotations.is_empty()
-            {
-                self.reject_take_params(module, &decl.params,
-                    "extern, entry, async, generic or annotated functions");
-            }
-
+        let mutable_params: std::sync::Arc<[usize]> = decl.params.iter().enumerate()
+            .filter_map(|(i, p)| (p.mode == ParamMode::BorrowMut).then_some(i))
+            .collect::<Vec<_>>().into();
+        if is_extern || decl.name == "main" || decl.is_async
+            || !decl.type_params.is_empty() || !decl.annotations.is_empty()
+        {
+            self.reject_explicit_params(module, &decl.params,
+                "extern, entry, async, generic or annotated functions");
         }
         if (is_extern || (module == self.entry && decl.name == "main")
             || !decl.type_params.is_empty() || decl.is_async)
@@ -1194,6 +1203,7 @@ impl Checker {
                 type_params: decl.type_params,
                 params,
                 take_params,
+                mutable_params,
                 ret,
                 body: decl.body,
                 statements: Default::default(),
@@ -2130,6 +2140,11 @@ impl Checker {
                             "a function with take parameters must be invoked by a direct call");
                         return Type::Error;
                     }
+                    if !f.mutable_params.is_empty() {
+                        self.error_code(module, e.span, "E_VAR_TARGET",
+                            "a function with var parameters must be invoked by a direct call");
+                        return Type::Error;
+                    }
                     self.set_res(
                         e.id,
                         Res::FnRef {
@@ -2907,6 +2922,7 @@ impl Checker {
                                     is_extern: f.is_extern,
                                     dll: f.dll.clone(),
                                     take_params: f.take_params.clone(),
+                                    mutable_params: f.mutable_params.clone(),
                                 },
                             );
                             return f.ret;
@@ -2980,6 +2996,7 @@ impl Checker {
                         is_extern: f.is_extern,
                         dll: f.dll.clone(),
                         take_params: f.take_params.clone(),
+                        mutable_params: f.mutable_params.clone(),
                     },
                 );
                 return f.ret;
@@ -3000,13 +3017,19 @@ impl Checker {
         Type::Error
     }
 
-    fn reject_take_task_target(&mut self, target: Option<&Expr>) {
+    fn reject_explicit_task_target(&mut self, target: Option<&Expr>) {
         if let Some(target) = target {
-            if matches!(self.resolutions.get(target.id as usize),
-                Some(Res::Fn { take_params, .. }) if !take_params.is_empty())
-            {
-                self.error_code(self.current_module, target.span, "E_TAKE_TARGET",
-                    "a take call cannot be used as a task target");
+            let mode = match self.resolutions.get(target.id as usize) {
+                Some(Res::Fn { take_params, .. }) if !take_params.is_empty() => {
+                    Some(("E_TAKE_TARGET", "a take call cannot be used as a task target"))
+                }
+                Some(Res::Fn { mutable_params, .. }) if !mutable_params.is_empty() => {
+                    Some(("E_VAR_TARGET", "a var call cannot be used as a task target"))
+                }
+                _ => None,
+            };
+            if let Some((code, message)) = mode {
+                self.error_code(self.current_module, target.span, code, message);
             }
         }
     }
@@ -3015,6 +3038,10 @@ impl Checker {
         if self.in_global_init && !f.take_params.is_empty() {
             self.error_code(self.current_module, span, "E_TAKE_TARGET",
                 "a function with take parameters cannot be called from a global initializer");
+        }
+        if self.in_global_init && !f.mutable_params.is_empty() {
+            self.error_code(self.current_module, span, "E_VAR_TARGET",
+                "a function with var parameters cannot be called from a global initializer");
         }
         if f.params.len() != args.len() {
             self.error(
@@ -3030,8 +3057,16 @@ impl Checker {
         }
         for (i, arg) in args.iter().enumerate() {
             if let Some((_, ty)) = f.params.get(i) {
-                let ty = ty.clone();
-                self.check_expr(arg, Some(&ty));
+                if f.mutable_params.binary_search(&i).is_ok() {
+                    // Expected-type coercion would erase an Any/interface actual.
+                    let actual = self.check_expr(arg, None);
+                    if actual != *ty && !actual.is_error() {
+                        self.error_code(self.current_module, arg.span, "E_VAR_OWNER",
+                            format!("var requires a concrete {ty} local, found {actual}"));
+                    }
+                } else {
+                    self.check_expr(arg, Some(ty));
+                }
             } else {
                 self.check_expr(arg, None);
             }
@@ -3669,7 +3704,7 @@ impl Checker {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
-                self.reject_take_task_target(args.first());
+                self.reject_explicit_task_target(args.first());
                 Type::Task
             }
             "Task.LaunchScoped" | "Task.LaunchFallible" => {
@@ -3715,7 +3750,7 @@ impl Checker {
                 for arg in args {
                     self.check_expr(arg, None);
                 }
-                self.reject_take_task_target(args.get(1));
+                self.reject_explicit_task_target(args.get(1));
                 Type::Task
             }
             "Task.Cancel" => simple(self, args, &[Type::Task], Type::Bool),

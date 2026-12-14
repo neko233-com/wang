@@ -38,8 +38,8 @@ impl Checker {
     pub(super) fn index_extensions(&mut self, module: usize, item: &Item) {
         match item {
             Item::Fn(decl) => {
-                if decl.params.iter().any(|p| p.mode == ParamMode::Take) {
-                    // An extension call cannot erase the transfer contract.
+                if decl.params.iter().any(|p| p.mode != ParamMode::Borrow) {
+                    // Extension dispatch cannot erase explicit ownership modes.
                     // The signature checker diagnoses an explicit marker.
                     return;
                 }

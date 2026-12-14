@@ -488,9 +488,16 @@ impl Parser {
         if !self.at(&TokenKind::RParen) {
             loop {
                 // A parameter literally named "take" keeps working.
-                let take = matches!(self.peek(), TokenKind::Ident(s) if s == "take")
-                    && self.tokens.get(self.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)));
-                let modifier = take.then(|| self.advance().span);
+                let mode = if self.at(&TokenKind::Var) {
+                    ParamMode::BorrowMut
+                } else if matches!(self.peek(), TokenKind::Ident(s) if s == "take")
+                    && self.tokens.get(self.pos + 1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)))
+                {
+                    ParamMode::Take
+                } else {
+                    ParamMode::Borrow
+                };
+                let modifier = (mode != ParamMode::Borrow).then(|| self.advance().span);
                 let (pname, pspan) = self.expect_ident("parameter name");
                 self.expect(&TokenKind::Colon, "expected `:` after parameter name");
                 let ty = self.parse_type();
@@ -498,7 +505,7 @@ impl Parser {
                     name: pname,
                     ty,
                     span: modifier.map_or(pspan, |span| span.join(pspan)),
-                    mode: if take { ParamMode::Take } else { ParamMode::Borrow },
+                    mode,
                 });
                 if self.eat(&TokenKind::Comma).is_none() {
                     break;

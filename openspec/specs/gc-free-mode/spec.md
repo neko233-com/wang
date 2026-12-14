@@ -51,4 +51,4 @@
 7. **opt-in**：默认模式（引用计数即时回收，无收集器）行为不变；`--ownership` 只做静态检查，不改变运行语义。
 
 证据：`crates/wang-core/src/ownership.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`。
-状态：局部 E_MOVE_USE 已实现；显式 take、E_BORROW_ESCAPE 和可选的 E_BORROW_WRITE 仅支持限定类型及数据流，var 和 clone 未实现。
+状态：局部 E_MOVE_USE 已实现；限定浅类的显式 take 与 var 在普通检查强制执行。E_BORROW_ESCAPE 与可选的 E_BORROW_WRITE 对默认输入仍仅支持限定类型及数据流，clone 未实现。
