@@ -22,11 +22,10 @@ pub(super) fn targets(
         return Err("invalid counted Unit spill count".into());
     };
     let range = plan.counted_loop.as_ref().ok_or("missing Unit range")?;
-    let parity = step.alternate_task.is_some();
+    let selection = parity::selection(p, worker, plan)?;
+    let parity = selection.is_some();
     let (ordinal, iteration_len, writer) = match (parity, range.break_at) {
-        (true, None) if range.trips == 4 && parity::matches(worker, plan) => {
-            (5, 6, writeback::Writer::I32)
-        }
+        (true, None) if range.trips == 4 => (5, 6, writeback::Writer::I32),
         (false, None) => (5, 4, writeback::Writer::None),
         (false, Some(3)) => (4, 5, writeback::Writer::None),
         (false, Some(5)) => (5, 7, writeback::Writer::I32),
@@ -144,11 +143,7 @@ pub(super) fn targets(
             return Err("invalid counted Unit site, mask or repeat edge".into());
         }
     }
-    let route = if parity {
-        parity::ROUTE
-    } else {
-        0x70024 | (range.trips << 20)
-    };
+    let route = selection.unwrap_or(0x70024 | (range.trips << 20));
     if plan.packed_targets() != route || plan.packed_edges() != 0x602 {
         return Err("invalid counted Unit selector or edges".into());
     }

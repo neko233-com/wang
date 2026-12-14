@@ -1,4 +1,4 @@
-//! Direct four-Task parity wait. UnitAwait::matches authenticates the
+//! Four-Task selected wait. UnitAwait::matches authenticates the
 //! induction predicate and both lexical arms. The scheduler consumes
 //! only this immutable schedule, never a second evaluation of the match.
 use super::*;
@@ -7,16 +7,33 @@ use super::*;
 // slot two on odd iterations. Packed schedule zero means parity.
 pub(super) const ROUTE: i64 = 0x224f0034;
 
-pub(super) fn matches(worker: &FnDef, plan: &ContinuationPlan) -> bool {
+pub(super) fn selection(
+    p: &CheckedProject,
+    worker: &FnDef,
+    plan: &ContinuationPlan,
+) -> Result<Option<i64>, String> {
+    let proof = p.async_scheduled_for(&worker.key);
+    let Some(alt) = plan.sites[1].alternate_task else {
+        if proof.is_some() {
+            return Err("missing scheduled operand".into());
+        }
+        return Ok(None);
+    };
     // The machine encoding also maps an empty schedule to zero. Require
     // the actual IR bitset before consuming its canonical packed form.
     let [_, (primary, Type::Task), (other, Type::Task), _] = worker.params.as_slice() else {
-        return false;
+        return Err("invalid alternate captures".into());
     };
-    primary != other
-        && plan.sites[1]
-            .alternate_task
-            .is_some_and(|a| a.slot == 2 && a.iterations == 0x0a)
+    if primary == other || alt.slot != 2 {
+        return Err("invalid alternate slot".into());
+    }
+    match (alt.iterations, proof) {
+        (0x0a, None) => Ok(Some(ROUTE)),
+        (3, Some(s)) if worker.key == s.child_key() && s.matches(p) => {
+            Ok(Some(typed_scheduled::ROUTE))
+        }
+        _ => Err("invalid checked Unit schedule".into()),
+    }
 }
 
 #[cfg(all(

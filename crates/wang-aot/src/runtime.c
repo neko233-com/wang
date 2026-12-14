@@ -81,6 +81,8 @@
 /* Exact unguarded four-Task signed profile. Selectors 0,1,3 with
  * slot 2 replacing 1 on odd epochs. Zero packed schedule is parity. */
 #define WANG_UNIT_PARITY (WANG_RESUME_UNIT_FLAG | WANG_UNIT_I32_SUM | 0x224f0034ull)
+/* Same root, but explicit 0x03 chooses right twice then left twice. */
+#define WANG_UNIT_SCHEDULED (WANG_RESUME_UNIT_FLAG | WANG_UNIT_I32_SUM | 0xe24f0034ull)
 #define WANG_UNIT_TRIP_MASK (15ull << (WANG_RESUME_SELECTOR_BITS + WANG_RESUME_CAPTURES))
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
 #define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
@@ -2120,12 +2122,15 @@ static void fs_release_i32(FsTaskRec *child) {
     if (--child->i32_pins == 0) fs_free_unlocked(child);
 }
 
+static int fs_unit_alternating(fs_u64 targets) {
+    return targets == WANG_UNIT_PARITY || targets == WANG_UNIT_SCHEDULED;
+}
 static FsTaskRec *fs_resume_target(FsResume *frame);
 static int fs_counted_epoch(FsResume *f);
 static void fs_resume_claim(FsResume *frame, FsTaskRec *target) {
     /* Both already-terminal and newly-published deliveries must belong
      * to the same selected epoch. Never project a mismatched terminal. */
-    if (frame->targets == WANG_UNIT_PARITY &&
+    if (fs_unit_alternating(frame->targets) &&
         (!fs_counted_epoch(frame) || fs_resume_target(frame) != target)) {
         frame->delivery = FS_RESUME_WAITING;
         return;
@@ -2218,6 +2223,9 @@ typedef struct FsScopeContext {
 #define FS_ANCESTOR_ROLES (FS_SCOPE_DRAIN | 1ll | (3ll << 3) | (4ll << 6))
 /* [first, left, seeded pipe, output], plus the existing seed value. */
 #define FS_SELECT_ROLES (FS_SCOPE_DRAIN | 1ll | (3ll << 3))
+/* Plain Task parent: no transport, owner or token. The exact four
+ * existing Task identities and the local entry are the entire permit. */
+#define FS_SCHEDULED_ROLES FS_SCOPE_DRAIN
 
 fs_ptr wang_task_ctx_new(fs_i64 n, fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
     if (n == FS_SCOPE_TAG) {
@@ -2557,6 +2565,25 @@ fs_i64 wang_task_spawn(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
     return fs_task_start(e, (fs_ptr)(fs_size_t)ctx, 0, tok, 0);
 }
 
+/* Heap gate held. The discarded child borrows a live independent
+ * dependency at slot two; all three other operands already succeeded.
+ * No channel state is examined, acquired or released on this path. */
+static int fs_scheduled_inputs(const FsScopeContext *ctx) {
+    if (ctx->tag != FS_SCOPE_TAG || ctx->roles != FS_SCHEDULED_ROLES || ctx->token ||
+        ctx->child || ctx->release_only || ctx->sibling_entry || ctx->seed || !ctx->seeded_entry) return 0;
+    for (int i = 0; i < 4; ++i) {
+        fs_i64 handle = ctx->args[i];
+        for (int j = 0; j < i; ++j) if (handle == ctx->args[j]) return 0;
+        FsTaskRec *t = fs_task_registry;
+        while (t && t != (FsTaskRec *)(fs_size_t)handle) t = t->registry_next;
+        if (!t || t->parent || t->tok || t->detached || t->requested) return 0;
+        if (i == 2) {
+            if (t->done || t->body_finished || !t->thread) return 0;
+        } else if (!t->done || t->terminal_failed || t->terminal_cancelled) return 0;
+    }
+    return 1;
+}
+
 fs_i64 wang_task_spawn_scoped(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
     /* Public tokens are aligned arena addresses or zero. Consume the
      * compiler-only -1 discriminator here, never as a cancellation token. */
@@ -2582,6 +2609,16 @@ fs_i64 wang_task_spawn_scoped(fs_i64 e, fs_i64 ctx, fs_i64 tok) {
         return sibling;
     }
     FsScopeContext *args = (FsScopeContext *)(fs_size_t)ctx;
+    if (args && args->tag == FS_SCOPE_TAG && args->roles == FS_SCHEDULED_ROLES) {
+        fs_heap_enter();
+        int valid = e && !fs_cur_task() && fs_scheduled_inputs(args);
+        fs_heap_leave();
+        /* The checked source says Task.Launch, not LaunchScoped. Only
+         * its child is linked. Consume the tag, never install a token. */
+        fs_i64 owner = valid ? fs_task_start(e, args, 0, 0, FS_TASK_HANDOFF) : 0;
+        if (!owner) wang_rt_free(args);
+        return owner;
+    }
     if (args && args->tag == FS_SCOPE_TAG && args->roles == FS_PAIR_TARGET_ROLES) {
         int valid = e && !fs_cur_task() && !args->token && !args->sibling_entry && !args->seed && !args->seeded_entry &&
             !args->child && !args->release_only && !args->args[2] && !args->args[3] &&
@@ -2686,7 +2723,7 @@ static FsTaskRec *fs_resume_target(FsResume *frame) {
 
 static int fs_unit_counted(fs_u64 targets, fs_i64 sites, fs_u64 edges) {
     if (sites != 3 || edges != WANG_UNIT_RANGE_EDGES) return 0;
-    if (targets == WANG_UNIT_PARITY) return 1;
+    if (fs_unit_alternating(targets)) return 1;
     if ((targets & ~(WANG_UNIT_TRIP_MASK | WANG_UNIT_GUARDED_BREAK |
                      WANG_UNIT_WRITER_MASK)) != WANG_RESUME_UNIT_CHAIN) return 0;
     fs_u64 writer = targets & WANG_UNIT_WRITER_MASK;
@@ -2716,10 +2753,10 @@ static int fs_counted_epoch(FsResume *f) {
     fs_i64 mask = spill[WANG_RESUME_SPILLS];
     unsigned writer = fs_counted_writer(f->targets);
     int signed_sum = writer == 6;
-    int parity = f->targets == WANG_UNIT_PARITY;
-    if ((signed_sum && !parity) != (f->slots[3] == 0)) return 0;
-    if (parity && (!f->slots[0] || !f->slots[1] || !f->slots[2] ||
-                   f->slots[1] == f->slots[2] || f->task->parent)) return 0;
+    int selected = fs_unit_alternating(f->targets);
+    if ((signed_sum && !selected) != (f->slots[3] == 0)) return 0;
+    if (selected && (!f->slots[0] || !f->slots[1] || !f->slots[2] ||
+        f->slots[1] == f->slots[2] || (f->targets == WANG_UNIT_PARITY && f->task->parent))) return 0;
     if (f->pc == 1) return !index && !mask && !spill[0] && !spill[1] && !spill[2] && !spill[3];
     if ((fs_u64)spill[1] > 1) return 0;
     /* The emitter normalizes every store. Never truncate a forged word.
@@ -3098,7 +3135,7 @@ static void fs_dispatch_resumes(FsResume *ready) {
         FsTaskRec *task = frame->task;
         fs_heap_enter();
         int cancelled = fs_task_cancel_requested(task);
-        int unclaimed = frame->targets == WANG_UNIT_PARITY && frame->delivery == FS_RESUME_WAITING;
+        int unclaimed = fs_unit_alternating(frame->targets) && frame->delivery == FS_RESUME_WAITING;
         if (!cancelled && !unclaimed) {
             task->worker_id = fs_next_worker_id++;
             task->thread = CreateThread(0, 0, (fs_ptr)fs_resume_tramp, (fs_ptr)frame, 0, 0);
@@ -3132,6 +3169,20 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
  * None of these transitions authorize an unrelated task or a later PC. */
 static int fs_scope_bind(FsTaskRec *parent, FsResume *frame, int scoped, int leaf) {
     if (frame->targets == WANG_UNIT_PARITY) return !scoped && !parent;
+    if (frame->targets == WANG_UNIT_SCHEDULED) {
+        if (!scoped) return !parent;
+        if (!parent || fs_cur_task() != parent || parent->scope_phase != FS_SCOPE_OPEN ||
+            parent->detached || parent->tok || parent->parent || parent->body_finished ||
+            !parent->thread || parent->children || !parent->ctx || fs_task_cancel_requested(parent)) return 0;
+        FsScopeContext *owner = (FsScopeContext *)parent->ctx;
+        if (!fs_scheduled_inputs(owner) || owner->seeded_entry != (fs_i64)(fs_size_t)frame->entry) return 0;
+        for (int i = 0; i < 4; ++i) if (frame->slots[i] != owner->args[i]) return 0;
+        /* No publication channel. Registration itself consumes this permit,
+         * including a real child that fails the following capacity check. */
+        owner->child = (fs_i64)(fs_size_t)frame->task;
+        parent->scope_phase = FS_SCOPE_SENT;
+        return 1;
+    }
     if (!scoped) return !parent || parent->scope_phase == FS_SCOPE_NONE;
     if (!parent || parent->detached || parent->body_finished || fs_task_cancel_requested(parent)) return 0;
     fs_i64 *slots = frame->slots;
@@ -3205,7 +3256,11 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     fs_u64 layout = (fs_u64)targets;
     int scoped = (layout & WANG_UNIT_SCOPED_CHILD) != 0;
     int leaf = 0;
-    if (scoped && sites == 4) {
+    if (scoped && sites == 3) {
+        layout &= ~WANG_UNIT_SCOPED_CHILD;
+        if (layout != (WANG_UNIT_SCHEDULED | (2ull << WANG_UNIT_EXTRA_SHIFT)) ||
+            (fs_u64)edges != WANG_UNIT_RANGE_EDGES) return 0;
+    } else if (scoped && sites == 4) {
         layout &= ~WANG_UNIT_SCOPED_CHILD;
         if (layout != (WANG_UNIT_SELECT_OWNER | (2ull << WANG_UNIT_EXTRA_SHIFT)) ||
             (fs_u64)edges != WANG_UNIT_SELECT_EDGES || !a1 || !a2 || !a3) return 0;
@@ -3238,7 +3293,9 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
         } else if (!a1 || extra > 2 || (!extra && a2) || (extra < 2 && a3) ||
                    (owner && (!extra || !a2))) return 0;
         int counted = fs_unit_counted(route, sites, (fs_u64)edges);
-        if (counted && fs_counted_writer(route) == 6 && route != WANG_UNIT_PARITY) {
+        if (route == WANG_UNIT_SCHEDULED &&
+            (a0 == a1 || a0 == a2 || a0 == a3 || a1 == a3 || a2 == a3)) return 0;
+        if (counted && fs_counted_writer(route) == 6 && !fs_unit_alternating(route)) {
             if (extra != 1 || owner || !a2 || a3) return 0;
         } else if (sites == 4 || counted || fs_unit_graph(route, sites, (fs_u64)edges)) {
             /* Width four in these variants. Bit 43 would incorrectly
@@ -3303,7 +3360,7 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
             return 0; /* ownership has not transferred */
         }
     }
-    if ((a3 && (fs_u64)targets != WANG_UNIT_PARITY &&
+    if ((a3 && !fs_unit_alternating((fs_u64)targets) &&
          fs_unit_counted((fs_u64)targets, sites, (fs_u64)edges)) ||
         (sites == 4 && (fs_u64)targets == WANG_UNIT_SELECT_OWNER) ||
         (sites == 8 && ((fs_u64)targets == WANG_UNIT_GRAPH_OWNER ||
@@ -3470,6 +3527,8 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     int sibling = t->scope_phase == FS_PAIR_SIBLING;
     int dependency = t->scope_phase == FS_PAIR_TARGET;
     FsScopeContext *scope = t->scope_phase == FS_SCOPE_OPEN ? (FsScopeContext *)t->ctx : 0;
+    int scheduled = scope && scope->roles == FS_SCHEDULED_ROLES;
+    if (scheduled && tls && fs_cur_task() != t) tls = 0;
     if ((!scope && !sibling && !dependency) || tls) t->entry(t->ctx);
     else if (dependency) wang_channel_close(((FsScopeContext *)t->ctx)->args[0]);
     else if (scope && fs_scope_role(scope, FS_ROLE_OWNER)) {
@@ -3486,7 +3545,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     }
     if (fs_task_tls != 0xFFFFFFFFu) TlsSetValue(fs_task_tls, (fs_ptr)0);
     int unpublished = scope && t->scope_phase != FS_SCOPE_SENT;
-    if (unpublished) {
+    if (unpublished && !scheduled) {
         if (scope->roles == FS_ANCESTOR_ROLES) wang_channel_close(scope->args[1]);
         if (scope->roles == FS_SELECT_ROLES) wang_channel_close(scope->args[3]);
         /* A root Receive must never wait for a parent that failed to enter,
@@ -3500,7 +3559,7 @@ static fs_dword fs_task_tramp(fs_ptr raw) {
     fs_heap_enter();
     if (scope || sibling || dependency) {
         if ((aborted && !fs_task_cancel_requested(t)) ||
-            (unpublished && (!tls || !fs_task_cancel_requested(t)))) t->body_failed = 1;
+            (unpublished && ((!scheduled && !tls) || !fs_task_cancel_requested(t)))) t->body_failed = 1;
         fs_free_unlocked(t->ctx);
         t->ctx = 0;
         t->scope_phase = FS_SCOPE_NONE;

@@ -90,7 +90,7 @@ static void reject(void) {
     CHECK(!start(BITS, 0x402, r, z));
     CHECK(!start(BITS ^ (1ll << 20), EDGES, r, z));
     CHECK(!start(BITS ^ (1ll << 28), EDGES, r, z));
-    CHECK(!start(BITS | (3ll << 30), EDGES, r, z));
+    CHECK(!start(BITS | (5ll << 30), EDGES, r, z));
     CHECK(!start(BITS | (10ll << 30), EDGES, r, z));
     CHECK(!start(ROUTE | (1ll << 41), EDGES, r, 0));
     CHECK(!start(BITS | (1ll << 43), EDGES, r, z));

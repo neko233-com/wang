@@ -22,6 +22,7 @@ pub(super) enum Pending {
         selected: Option<Value>,
         next: u32,
     },
+    Scheduled(u32),
     SelectStep(u32),
     Ancestor(u32),
     Publish(u32),
@@ -35,6 +36,18 @@ impl Pending {
         worker: &FnDef,
         resume: Option<Option<usize>>,
     ) -> Result<Option<Self>, String> {
+        if let Some(s) = project.async_scheduled_for(&worker.key) {
+            if !s.matches(project) {
+                return Err("invalid scheduled proof".into());
+            }
+            return match resume {
+                None if worker.key == s.parent_key() => Ok(Some(Self::Scheduled(s.child_start()))),
+                Some(Some(1..=3)) | None if worker.key == s.child_key() && worker.is_async => {
+                    Ok(None)
+                }
+                _ => Err("unexpected scheduled callback or PC".into()),
+            };
+        }
         if let Some(s) = project.async_select_scope_for(&worker.key) {
             if !s.matches(project) {
                 return Err("stale scoped selection proof".into());
