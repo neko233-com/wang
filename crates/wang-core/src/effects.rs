@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::ast::{Annotation, AssignOp, BinOp, Block, Expr, ExprKind, Stmt, StrSeg, StructDecl};
 use crate::checker::{CheckedProject, FnDef, Res};
-use crate::ir::{Code, Integer, SimdEffect};
+use crate::ir::{Code, Float32Arithmetic, Integer, SimdEffect};
 use crate::source::{Diagnostic, SourceFile};
 use crate::types::Type;
 
@@ -223,6 +223,10 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    fn floating_operand(&self, expr: &Expr) -> bool {
+        self.project.types.get(expr.id as usize).is_some_and(Type::is_float)
+    }
+
     // Reuse the checked width and the same folded constants as both execution
     // paths. Do not interpret syntax casts or evaluate a divisor separately.
     fn safe_divisor(&self, value: &Expr, width: Option<Integer>) -> bool {
@@ -248,12 +252,10 @@ impl Scan<'_> {
                 } => {
                     if self.effect == Effect::NoPanic && matches!(op, AssignOp::Div | AssignOp::Mod)
                     {
-                        let width = self
-                            .project
-                            .types
-                            .get(target.id as usize)
-                            .and_then(Integer::of);
-                        if !self.safe_divisor(value, width) {
+                        let ty = self.project.types.get(target.id as usize);
+                        let floating = matches!(ty, Some(Type::Float(_)))
+                            && self.floating_operand(value);
+                        if !floating && !self.safe_divisor(value, ty.and_then(Integer::of)) {
                             return Err("division or remainder can fail".into());
                         }
                     }
@@ -329,11 +331,22 @@ impl Scan<'_> {
             ExprKind::Binary { op, left, right } => {
                 if self.effect == Effect::NoPanic {
                     if matches!(op, BinOp::Div | BinOp::Mod) {
-                        let width = match resolution {
-                            Res::Compute { op } => op.integer,
-                            _ => None,
+                        let (width, floating) = match resolution {
+                            Res::Compute { op } => {
+                                // The existing checked floating paths yield
+                                // IEEE values rather than a Wang failure edge.
+                                let floating = op.integer.is_none()
+                                    && matches!(op.code,
+                                        Code::Binary(BinOp::Div | BinOp::Mod)
+                                        | Code::Float32Arithmetic(Float32Arithmetic::Div))
+                                    && matches!(project.types.get(i), Some(Type::Float(_)))
+                                    && self.floating_operand(left)
+                                    && self.floating_operand(right);
+                                (op.integer, floating)
+                            }
+                            _ => (None, false),
                         };
-                        if !self.safe_divisor(right, width) {
+                        if !floating && !self.safe_divisor(right, width) {
                             return Err("division or remainder can fail".into());
                         }
                     }

@@ -256,3 +256,48 @@ fn float32x4_noalloc_does_not_establish_determinism() {
     assert!(error.message.contains("@Deterministic"), "{error:?}");
     assert!(error.message.contains("float32x4"), "{error:?}");
 }
+
+#[test]
+fn no_panic_float_divrem_does_not_skip_operand_or_callee_effects() {
+    let source = r#"
+        fn observe(value: float32) -> float32 {
+            Io.Println(value);
+            return value;
+        }
+        @NoPanic fn ratio(a: float32, b: float32) -> float32 {
+            return a / observe(b);
+        }
+    "#;
+    let error = reject(source, "E_EFFECT_UNPROVEN");
+    assert!(error.message.contains("ratio -> m0::observe"), "{error:?}");
+    assert!(error.message.contains("Io.Println"), "{error:?}");
+}
+
+#[test]
+fn no_panic_float_divrem_does_not_widen_other_numeric_proofs() {
+    for (source, reason) in [
+        (
+            "@NoPanic fn f(a: int64, b: int64) -> int64 { var n = a; n /= b; return n; }",
+            "division or remainder",
+        ),
+        (
+            "@NoPanic fn f(a: int64) -> int64 { var n = a; n %= 1 - 1; return n; }",
+            "division or remainder",
+        ),
+        (
+            "@NoPanic fn f(a: float32, b: float32) -> bool { return (a / b) < 0.0; }",
+            "ordered floating comparison may fail on NaN",
+        ),
+        (
+            "@NoPanic fn f(a: float32, b: float64) -> float64 { return (a as float64) / b; }",
+            "unverified index, range, match or cast",
+        ),
+        (
+            "@NoPanic fn f(a: any, b: float64) -> float64 { return b / b; }",
+            "type `any` is outside the verified subset",
+        ),
+    ] {
+        let error = reject(source, "E_EFFECT_UNPROVEN");
+        assert!(error.message.contains(reason), "{error:?}");
+    }
+}

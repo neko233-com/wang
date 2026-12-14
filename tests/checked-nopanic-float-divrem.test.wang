@@ -1,0 +1,58 @@
+@NoPanic
+fn normalize32(component: float32, extent: float32) -> float32 {
+    return component / extent;
+}
+
+@NoPanic
+fn wrap64(phase: float64, cycle: float64) -> float64 {
+    return phase % cycle;
+}
+
+@NoPanic
+fn accumulate32(position: float32, step: float32) -> float32 {
+    var out = position;
+    out /= step;
+    return out;
+}
+
+@NoPanic
+fn accumulate64(position: float64, cycle: float64) -> float64 {
+    var out = position;
+    out %= cycle;
+    return out;
+}
+
+@NoPanic
+fn remainder32(value: float32, cycle: float32) -> float32 {
+    return value % cycle;
+}
+
+@NoPanic
+fn divide64(value: float64, extent: float64) -> float64 {
+    return value / extent;
+}
+
+@test
+fn checked_float_divrem_is_nontrapping_even_when_not_finite() {
+    AssertEq(Math.Float32ToBits(normalize32(3.0, 0.0)), 0x7f80_0000);
+    AssertEq(Math.Float32ToBits(normalize32(0.0, 0.0)), 0x7fc0_0000);
+    AssertEq(Math.Float32ToBits(remainder32(3.0, 0.0)), 0x7fc0_0000);
+    AssertEq(Math.Float32ToBits(accumulate32(-3.0, 0.0)), 0xff80_0000);
+    AssertEq(Math.Float64ToBits(divide64(3.0, -0.0)), 0xfff0_0000_0000_0000);
+    AssertEq(Math.Float64ToBits(wrap64(5.0, 0.0)), 0x7ff8_0000_0000_0000);
+    AssertEq(Math.Float64ToBits(wrap64(-6.0, 3.0)), 0x8000_0000_0000_0000);
+    AssertEq(Math.Float64ToBits(accumulate64(5.0, 0.0)), 0x7ff8_0000_0000_0000);
+
+    AssertEq(normalize32(8.0, 2.0), 4.0);
+    AssertEq(wrap64(9.0, 2.0), 1.0);
+}
+
+fn main() {
+    checked_float_divrem_is_nontrapping_even_when_not_finite();
+    Io.Println(Math.Float32ToBits(normalize32(3.0, 0.0)));
+    Io.Println(Math.Float32ToBits(normalize32(0.0, 0.0)));
+    Io.Println(Math.Float64ToBits(wrap64(5.0, 0.0)));
+    Io.Println(Math.Float64ToBits(wrap64(-6.0, 3.0)));
+    Io.Println(Math.Float32ToBits(accumulate32(-3.0, 0.0)));
+    Io.Println(Math.Float64ToBits(accumulate64(5.0, 0.0)));
+}
