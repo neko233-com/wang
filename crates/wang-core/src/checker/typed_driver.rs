@@ -68,6 +68,12 @@ fn select_owner<'a>(
     {
         return None;
     }
+    // The two-use transport has its own closed lexical owner. It cannot
+    // authorize a direct root let or any of the ordinary private drivers.
+    if plan.is_scoped_select() {
+        let scope = project.async_select_scope_for(&worker.key)?;
+        return (scope.child_key() == worker.key && scope.start() == id).then_some((id, None));
+    }
     let owned = matches!(plan.slots.last(), Some(crate::ir::ResumeSlot::RetainedArc));
     let main = project.main_key()?;
     let mut bindings = project.functions.values().filter_map(|f| {

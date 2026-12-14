@@ -11,12 +11,22 @@ use effects::Trace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct UnitSelect {
+    source: Selector,
     branch: usize,
     condition: ExprId,
     entry: Trace,
     on_true: Arm,
     on_false: Arm,
     merge: Trace,
+}
+
+// The same target and adjacency bitmaps can have different ownership:
+// returning to slot zero does not distinguish an Arc from a scoped sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selector {
+    Tasks,
+    Retained,
+    Scoped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +44,16 @@ impl ContinuationPlan {
         self.unit_select.is_some()
     }
 
+    pub(crate) fn is_scoped_select(&self) -> bool {
+        self.unit_select
+            .as_deref()
+            .is_some_and(|s| s.source == Selector::Scoped)
+    }
+
+    pub(in crate::ir) fn selection_marker(&self) -> Option<ExprId> {
+        self.unit_select.as_deref()?.entry.marker
+    }
+
     pub(crate) fn for_unit_select(
         p: &CheckedProject,
         worker: &FnDef,
@@ -42,16 +62,26 @@ impl ContinuationPlan {
         let Some(body) = &worker.body else {
             return Err(REFUSED.into());
         };
-        let owned = match worker.params.as_slice() {
-            [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Task)] => false,
+        let mode = match worker.params.as_slice() {
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Task)] => Selector::Tasks,
             [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Arc(t))]
                 if **t == Type::Int(IntTy::I64) =>
             {
-                true
+                Selector::Retained
+            }
+            [(_, Type::Task), (_, Type::Task), (_, Type::Task), (_, Type::Channel(t))]
+                if **t == Type::Int(IntTy::I64) =>
+            {
+                Selector::Scoped
             }
             _ => return Err("unsupported Unit selection captures".into()),
         };
-        let branch = if owned { 4 } else { 2 };
+        let owned = mode == Selector::Retained;
+        let branch = match mode {
+            Selector::Tasks => 2,
+            Selector::Scoped => 3,
+            Selector::Retained => 4,
+        };
         let Some(Stmt::If {
             then_block,
             else_block: Some(other),
@@ -97,7 +127,7 @@ impl ContinuationPlan {
             (
                 ResumeRegion::ROOT,
                 branch + 1..body.stmts.len(),
-                if owned { 0 } else { 3 },
+                if mode == Selector::Tasks { 3 } else { 0 },
             ),
         ];
         for ((region, range, slot), unit) in ranges.into_iter().zip(units.iter()) {
@@ -155,8 +185,8 @@ impl ContinuationPlan {
             .map_err(|e| e.to_string())?
             .ok_or(REFUSED)?;
         let fresh = Body::lower(p, body).map_err(|e| e.to_string())?;
-        let proof = UnitSelect::inspect(p, worker, &plan, cached, owned).ok_or(REFUSED)?;
-        if UnitSelect::inspect(p, worker, &plan, &fresh, owned).as_ref() != Some(&proof) {
+        let proof = UnitSelect::inspect(p, worker, &plan, cached, mode).ok_or(REFUSED)?;
+        if UnitSelect::inspect(p, worker, &plan, &fresh, mode).as_ref() != Some(&proof) {
             return Err("stale Unit selection body".into());
         }
         plan.unit_select = Some(Box::new(proof));
@@ -172,6 +202,13 @@ impl ContinuationPlan {
         let Ok(units) = self.unit_sites().cloned().collect::<Vec<_>>().try_into() else {
             return false;
         };
+        if proof.source == Selector::Scoped
+            && !p
+                .async_select_scope_for(&worker.key)
+                .is_some_and(|s| s.child_key() == worker.key && s.matches_path(p))
+        {
+            return false;
+        }
         proof.traces().all(|t| t.helpers_proved(p))
             && Self::for_unit_select(p, worker, units).is_ok_and(|fresh| &fresh == self)
     }
@@ -206,7 +243,7 @@ impl UnitSelect {
         worker: &FnDef,
         plan: &ContinuationPlan,
         body: &Body,
-        owned: bool,
+        mode: Selector,
     ) -> Option<Self> {
         let [first, yes, no, last] = plan.sites.as_slice() else {
             return None;
@@ -222,7 +259,8 @@ impl UnitSelect {
         let condition = first.condition(body, branch)?;
         let mut entry = Trace::default();
         let (initial, setup) = projection(p, worker, plan, first, body, &mut entry)?;
-        let retained = if owned {
+        let sink = (mode == Selector::Scoped).then(|| worker.params[3].0.as_str());
+        let retained = if mode == Selector::Retained {
             let [clone, get] = setup else { return None };
             let (held, copy) = binding(clone)?;
             let (outer, value) = binding(get)?;
@@ -230,12 +268,18 @@ impl UnitSelect {
             entry.arc(p, value, "Get", held)?;
             Some((held, outer))
         } else {
-            if !setup.is_empty() {
-                return None;
-            }
             None
         };
-        entry.predicate(p, condition, initial, retained.map(|(_, outer)| outer))?;
+        if let Some(output) = sink {
+            let [notify] = setup else { return None };
+            entry.notify(p, eval(notify)?, output, 1)?;
+            entry.local(p, condition, &Type::Bool, initial)?;
+        } else {
+            if retained.is_none() && !setup.is_empty() {
+                return None;
+            }
+            entry.predicate(p, condition, initial, retained.map(|(_, outer)| outer))?;
+        }
         let mut check = None;
         let mut arm = |site: &ResumeSite, truth: bool| {
             if site.pc != (if truth { on_true } else { on_false })
@@ -265,6 +309,9 @@ impl UnitSelect {
                 effects.check_flag(p, eval(valid)?, result, &mut check)?;
                 effects.check_saved(p, eval(equal)?, lexical, outer, &mut check)?;
                 effects.print(p, eval(print)?)?;
+            } else if let Some(output) = sink {
+                let [helper] = tail else { return None };
+                effects.notify_arm(p, eval(helper)?, result, output, truth, &mut check)?;
             } else {
                 let [valid, print] = tail else { return None };
                 effects.check_flag(p, eval(valid)?, result, &mut check)?;
@@ -288,12 +335,16 @@ impl UnitSelect {
             merge.check_same(p, eval(same)?, final_result, initial, &mut check)?;
             merge.check_saved(p, eval(equal)?, held, outer, &mut check)?;
             merge.print(p, eval(print)?)?;
+        } else if let Some(output) = sink {
+            let [notify] = tail else { return None };
+            merge.notify(p, eval(notify)?, output, 3)?;
         } else {
             let [valid, print] = tail else { return None };
             merge.check_flag(p, eval(valid)?, final_result, &mut check)?;
             merge.print(p, eval(print)?)?;
         }
         let select = Self {
+            source: mode,
             branch,
             condition: condition.id,
             entry,

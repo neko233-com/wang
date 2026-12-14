@@ -12,6 +12,7 @@ fn owner() -> Type {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Trace {
     pub(super) ids: Vec<ExprId>,
+    pub(super) marker: Option<ExprId>,
     calls: Vec<(String, Vec<ExprId>)>,
 }
 
@@ -21,6 +22,7 @@ enum Role {
     OwnedPredicate,
     Flag,
     CheckOwner,
+    Notify,
 }
 
 impl Trace {
@@ -30,11 +32,82 @@ impl Trace {
             .all(|(key, _)| p.may_unwind_fallible_task(key))
     }
 
-    fn local(&mut self, p: &CheckedProject, e: &Expr, ty: &Type, name: &str) -> Option<()> {
+    pub(super) fn local(
+        &mut self,
+        p: &CheckedProject,
+        e: &Expr,
+        ty: &Type,
+        name: &str,
+    ) -> Option<()> {
         if local_name(p, e, ty)? != name {
             return None;
         }
         self.ids.push(e.id);
+        Some(())
+    }
+
+    pub(super) fn notify(
+        &mut self,
+        p: &CheckedProject,
+        e: &Expr,
+        output: &str,
+        n: i64,
+    ) -> Option<()> {
+        let (sink, [value]) = method(p, e, "TrySend")? else {
+            return None;
+        };
+        if !matches!(value.kind,ExprKind::Int(k) if k == n)
+            || !matches!(p.resolutions.get(value.id as usize), Some(Res::None))
+            || p.types.get(value.id as usize) != Some(&INT)
+            || p.types.get(e.id as usize) != Some(&Type::Bool)
+        {
+            return None;
+        }
+        self.marker = Some(e.id);
+        self.ids.extend([e.id, value.id]);
+        self.local(p, sink, &Type::Channel(Box::new(INT)), output)
+    }
+
+    pub(super) fn notify_arm(
+        &mut self,
+        p: &CheckedProject,
+        e: &Expr,
+        flag: &str,
+        output: &str,
+        truth: bool,
+        key: &mut Option<String>,
+    ) -> Option<()> {
+        let ([ready, sink, n], target) = self.call(p, e, Role::Notify)? else {
+            return None;
+        };
+        if key.as_deref().is_some_and(|k| k != target) {
+            return None;
+        }
+        *key = Some(target.to_owned());
+        self.local(p, ready, &Type::Bool, flag)?;
+        self.local(p, sink, &Type::Channel(Box::new(INT)), output)?;
+        let two = if truth {
+            n
+        } else {
+            let Res::Compute { op } = p.resolutions.get(n.id as usize)? else {
+                return None;
+            };
+            let Inputs::Unary(UnOp::Neg, value) = op.bind(n).ok()? else {
+                return None;
+            };
+            if !matches!(n.kind, ExprKind::Unary { op: UnOp::Neg, .. }) {
+                return None;
+            }
+            self.ids.push(n.id);
+            value
+        };
+        if !matches!(two.kind, ExprKind::Int(2))
+            || !matches!(p.resolutions.get(two.id as usize), Some(Res::None))
+            || p.types.get(two.id as usize) != Some(&INT)
+        {
+            return None;
+        }
+        self.ids.push(two.id);
         Some(())
     }
 
@@ -170,11 +243,13 @@ impl Trace {
         };
         let f = p.functions.get(&format!("m{module}::{name}"))?;
         let inputs = [Type::Bool, INT];
+        let notify = [Type::Bool, Type::Channel(Box::new(INT)), INT];
         let (params, ret): (&[Type], Type) = match role {
             Role::Predicate => (&inputs[..1], Type::Bool),
             Role::OwnedPredicate => (&inputs[..], Type::Bool),
             Role::Flag => (&inputs[..1], Type::Void),
             Role::CheckOwner => (&inputs[1..], Type::Void),
+            Role::Notify => (&notify, Type::Void),
         };
         if *module != p.entry
             || f.module != *module
@@ -262,6 +337,23 @@ fn helper(p: &CheckedProject, f: &FnDef, body: &Body, role: Role) -> Option<Vec<
                 (Role::OwnedPredicate, [guard]) => (guard, Some((BinOp::Eq, &f.params.get(1)?.0))),
                 _ => return None,
             }
+        }
+        Role::Notify => {
+            let [guard, publish] = &body.instructions[..] else {
+                return None;
+            };
+            let e = eval(publish)?;
+            let (sink, [marker]) = method(p, e, "TrySend")? else {
+                return None;
+            };
+            if local_name(p, sink, &Type::Channel(Box::new(INT)))? != f.params[1].0.as_str()
+                || local_name(p, marker, &INT)? != f.params[2].0.as_str()
+                || p.types.get(e.id as usize) != Some(&Type::Bool)
+            {
+                return None;
+            }
+            ids.extend([e.id, sink.id, marker.id]);
+            (guard, None)
         }
         Role::Flag | Role::CheckOwner => {
             let [guard] = &body.instructions[..] else {
