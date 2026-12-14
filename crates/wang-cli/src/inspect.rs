@@ -124,7 +124,7 @@ fn symbols(p: &CheckedProject) -> Value {
             "enum",
             &e.key,
             &e.name,
-            Some(Type::Enum(e.key.clone()).key()),
+            Some(e.declared_type().key()),
             e.span,
         );
     }
@@ -327,5 +327,60 @@ mod diagnostic_tests {
         let first = query_diagnostics(&[a.clone(), b.clone()]);
         assert_eq!(first, query_diagnostics(&[b, a]));
         assert_ne!(first[0]["line"], first[1]["line"]);
+    }
+}
+
+#[cfg(test)]
+mod enum_symbol_tests {
+    use super::*;
+    use wang_core::driver::build_sources;
+
+    fn row<'a>(doc: &'a Value, key: &str) -> &'a Value {
+        doc["symbols"].as_array().unwrap().iter()
+            .find(|row| row["qualified_name"] == key)
+            .unwrap_or_else(|| panic!("no symbol for {key}: {doc}"))
+    }
+
+    #[test]
+    fn declaration_type_matches_payload_parameter_and_return() {
+        let source = "enum Motion { Idle(), Move(int32) } \
+            fn pass(s: Motion) -> Motion { return s; } fn main() {}";
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let doc = symbols(&project);
+        let motion = row(&doc, "m0::Motion");
+        assert_eq!(motion["kind"], "enum");
+        assert_eq!(motion["symbol_id"], "enum:m0::Motion");
+        assert_eq!(motion["type_id"], "payload-enum:10:m0::Motion");
+        let id = motion["type_id"].as_str().unwrap();
+        assert_eq!(row(&doc, "m0::pass")["type_id"], format!("fn({id})->{id}"));
+    }
+
+    #[test]
+    fn equal_names_keep_their_own_module_and_enum_kind() {
+        let project = build_sources("main.wang", &[
+            ("main.wang".into(), r#"import "left.wang" as a; import "right.wang" as b;
+                enum Motion { Idle = 0, Move = 1 }
+                fn main() {}"#.into()),
+            ("left.wang".into(), "pub enum Motion { Idle(), Move(bool) }".into()),
+            ("right.wang".into(), "pub enum Motion { Idle(), Move(uint32) }".into()),
+        ]).unwrap();
+        let doc = symbols(&project);
+        assert_eq!(row(&doc, "m0::Motion")["type_id"], "enum:10:m0::Motion");
+        for alias in ["a", "b"] {
+            let owner = project.modules[project.entry].aliases[alias];
+            let key = format!("m{owner}::Motion");
+            let declaration = row(&doc, &key);
+            assert_eq!(declaration["symbol_id"], format!("enum:{key}"));
+            assert_eq!(declaration["type_id"], format!("payload-enum:{}:{key}", key.len()));
+        }
+    }
+
+    #[test]
+    fn malformed_payload_declaration_remains_a_query_error() {
+        let errors = build_sources("main.wang", &[("main.wang".into(),
+            "enum Motion { Idle(), Move(int64) } fn main() {}".into())]).unwrap_err();
+        let diagnostics = query_diagnostics(&errors);
+        assert!(diagnostics.iter().any(|row| row["code"] == "E_PAYLOAD_ENUM_DECL"
+            && row["file"] == "main.wang" && row["span"].is_object()), "{diagnostics:?}");
     }
 }

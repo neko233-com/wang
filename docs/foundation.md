@@ -72,4 +72,6 @@ wang ir examples/value_layout.wang --json
 wang capabilities --json
 ```
 
+`wang symbols --json` 的 `symbol_id` 标识声明，`type_id` 标识已检查类型。例如 `enum Motion { Idle(), Move(int32) }` 的声明仍是 `enum:m0::Motion`，类型键是 `payload-enum:10:m0::Motion`，与函数参数和返回值中的键一致。普通整数枚举沿用 `enum:` 类型前缀。旧版若已缓存载荷枚举的声明行，请重查；不要把这两种 ID 跨工程持久化。
+
 查询只解析检查，不执行用户入口。成功和项目诊断都以单份 JSON 写 stdout，失败退出非零；命令行拼写错误仍由参数解析器处理。`check --json` 针对单一项目，与 `--all` 和 `--error-format` 互斥；单工程 `check --error-format json` 的失败诊断只在 stderr 逐行输出旧版 JSON 记录，不附加纯文本收尾；显示列与字段不变，工程或 profile 错误的位置为 `null`。需要版本化单文档或 UTF-8 字节区间时用 `check --json`。四个项目查询接受 `--profile`。源范围是 UTF-8 字节偏移，左闭右开；CFG 后继为块数组索引，分支顺序为真、假。模块 ID 和表达式编号只在当前检查图内有意义。`inputs[].opcode` 标识直接操作（如 `simd.add`、`and.short`、`await.sync`、`await.task.join.sync`）。`const.integer` 的 `constant` 为十进制字符串，保留 uint64 精度。这里不展开嵌套表达式；普通调用省略此字段。
