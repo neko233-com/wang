@@ -2,7 +2,7 @@
 
 ### Requirement: R12d-committed-file-effects — Gate file and process builtins during hot initialization
 
-A VM staging a preserving replacement of an **installed** program MUST reject actual dispatch of `Sys.Fs*`, `Sys.Os*`, `Sys.Exec`, `Io.ReadBytes`, `Io.WriteBytes` and all `Fs.*` except `ReadToString`, `Exists`, `ListDir`, `Cwd` and `Canonicalize` with `E_HOT_RELOAD_UNCOMMITTED_IO`. The decision MUST use the resolved builtin after ordinary argument evaluation but before its implementation, including lazy creation of shared file state. It MUST NOT be a source spelling or import ban. Existing admission checks still apply. This is not general external-effect rollback.
+During preserving hot initialization of an installed VM, dispatching `Sys.Fs*`, `Sys.Os*`, `Sys.Exec`, `Io.ReadBytes`, `Io.WriteBytes` or `Fs.*` except `ReadToString`, `Exists`, `ListDir`, `Cwd` and `Canonicalize` MUST fail with `E_HOT_RELOAD_UNCOMMITTED_IO`. The VM MUST check resolved builtins after argument evaluation but before dispatch or lazy registry setup. Imports and existing permissions are unchanged. This is not general I/O rollback.
 
 #### Scenario: A package wrapper reaches the gate
 - **WHEN** a staged initializer calls a standard package via an alias and reaches a guarded builtin

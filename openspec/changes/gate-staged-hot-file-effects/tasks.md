@@ -5,6 +5,6 @@
 
 ## 2. Windows evidence
 
-- [ ] 2.1 Check static operation classification and the real source handoff, alias, diagnostic, cold and committed cases.
-- [ ] 2.2 Verify the public embedding entry points with in-memory checked archives, rejection and recovery.
-- [ ] 2.3 Validate this change and the affected specification strictly.
+- [x] 2.1 Check static operation classification and the real source handoff, alias, diagnostic, cold and committed cases.
+- [x] 2.2 Verify the public embedding entry points with in-memory checked archives, rejection and recovery.
+- [x] 2.3 Validate this change and the affected specification strictly.
