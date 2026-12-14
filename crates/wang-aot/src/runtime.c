@@ -32,6 +32,13 @@
  * callback projection, never a different scheduling or ownership path. */
 #define WANG_RESUME_UNIT_FLAG (1ull << (WANG_RESUME_LAYOUT_BITS + 2))
 #define WANG_RESUME_CAPTURED_UNIT (WANG_RESUME_UNIT_FLAG | (1ull << WANG_RESUME_SELECTOR_BITS))
+/* Admission only: bits 41..42 give the number of captures after the
+ * mandatory Task and Channel/Arc; bit 43 requires a non-null Arc at slot 2.
+ * A zero scalar is data, never the discriminator for a missing slot. */
+#define WANG_UNIT_EXTRA_SHIFT (WANG_RESUME_LAYOUT_BITS + 3)
+#define WANG_UNIT_EXTRA_MASK (3ull << WANG_UNIT_EXTRA_SHIFT)
+#define WANG_UNIT_SLOT2_ARC (1ull << (WANG_UNIT_EXTRA_SHIFT + 2))
+#define WANG_UNIT_ADMISSION_BITS (WANG_UNIT_EXTRA_MASK | WANG_UNIT_SLOT2_ARC)
 #define WANG_RESUME_I32_VALUE (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 2)
 #define WANG_RESUME_I32_KIND (WANG_RESUME_CAPTURES + WANG_RESUME_SPILLS - 1)
 enum { FS_CHILD_READY = 1, FS_CHILD_CANCELLED = 2, FS_CHILD_FAILED = 3 };
@@ -2459,8 +2466,15 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE || typed;
     fs_u64 layout = (fs_u64)targets;
     if (layout & WANG_RESUME_UNIT_FLAG) {
-        if (layout != WANG_RESUME_CAPTURED_UNIT || !entry || sites != 1 || edges || !a0 || !a1 || a3) return 0;
-        layout &= ~WANG_RESUME_UNIT_FLAG; /* keep the original task mask checks */
+        unsigned extra = (unsigned)((layout & WANG_UNIT_EXTRA_MASK) >> WANG_UNIT_EXTRA_SHIFT);
+        int owner = (layout & WANG_UNIT_SLOT2_ARC) != 0;
+        if ((layout & ~WANG_UNIT_ADMISSION_BITS) != WANG_RESUME_CAPTURED_UNIT ||
+            !entry || sites != 1 || edges || !a0 || !a1 || extra > 2 ||
+            (!extra && a2) || (extra < 2 && a3) || (owner && (!extra || !a2))) return 0;
+        /* Consume the shape certificate before ordinary plan validation.
+         * No callback can reinterpret it as a selector, site or payload. */
+        targets = WANG_RESUME_CAPTURED_UNIT;
+        layout = WANG_RESUME_CAPTURED_UNIT & ~WANG_RESUME_UNIT_FLAG;
     }
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, layout, (fs_u64)edges)
