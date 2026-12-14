@@ -1,7 +1,7 @@
 # Feature integration
 
 ## Purpose
-Coordinate parallel, small Wang feature PRs against main while keeping review, language and platform gates mandatory.
+This workflow is paused during the local foundation rebuild (see local-development). After explicit resumption, coordinate parallel, small Wang feature PRs against main while keeping review, language and platform gates mandatory.
 
 ## Requirements
 

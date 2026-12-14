@@ -4,6 +4,8 @@
 
 ## 1. 当前决策
 
+**当前只在本地 `main` 开发、测试和提交，不处理 PR、不推送、不等远端 CI。** 基座稳定且用户确认后才进入远端交付。
+
 - **Rust 写语言，Wang 写库和应用**。编译器、底层运行时、分配器、平台抽象和必要系统原语保留原生实现。内置标准库、二方库、工具、插件与 App 用 Wang 写；这就是本项目的“自托管”。`selfhost/` 是独立研究，不是业务交付前提。
 - 解释器定义语义。Cranelift 为唯一原生后端，默认构建不回退 VM。Wasm 保持实验状态。
 - **布局优先**：内置 [soa](docs/soa.md) 提供连续 int32 列和标量尾部；`int32x4` 为首个 16 字节定长向量值类型。首期 `struct` 为 1–4 个 int32/float32 的不可变值。后续 [planned]：嵌套结构、浮点列与向量、零拷贝宿主视图、真实粒子场景基准，不能把值向量等同于通用结构体。
@@ -17,7 +19,7 @@
 | 顺序 | 交付物 | 必须满足的退出条件 |
 |---|---|---|
 | F0 当前 | 去转译器、严格 native、身份键、值结构、SIMD/SoA、效应检查、5 个 JSON 查询、任务退出等待 | 同名不混淆、Vector3 12/4、越界前拒绝、未证明的注解失败；跨平台原生对照 |
-| F1 语义 | 从已检查树和语句 CFG 提取 Typed IR，统一表达式求值、整数和错误规则 | VM 与 AOT 分别消费同一 IR，逐文件对照；不能用只读 ir 命令代替 |
+| F1 语义 | 先共享 SIMD 类型化指令，再从已检查树和语句 CFG 提取完整 Typed IR，统一表达式求值、整数和错误规则 | VM 与 AOT 分别消费同一 IR，逐文件对照；不能用只读 ir 命令代替 |
 | F2 内存 | 特化泛型、紧密数组、借用与逃逸、Span、Option/Result、确定初始化 | 数据布局及分配证据；悬垂、未初始化、跨线程非法使用均拒绝 |
 | F3 运行时 | 任务作用域、取消和失败传播、原语收敛、确定性回放 | 父子清理、相同输入 10,000 帧摘要、权限拒绝、两端故障注入 |
 | F4 演进 | 包/符号稳定身份、版本化 Schema、热更事务、外部 ABI 与 BlackEngine 宿主 | 真实 APK/iOS/Web/Windows 消费、版本拒绝、旧状态回滚，不能以纯 CLI 替代 |
@@ -32,11 +34,11 @@
 | 语言 | `cargo test --workspace --all-targets`、`wang test . --strict` | 枚举、守卫与列表模式、跨模块全局状态、类型诊断、归档相对路径的正反例 |
 | 原生后端 | Windows `wang test . --native --strict`、[差分脚本](scripts/verify-aot.ps1) | Mock 隔离、UTF-16 边界、任务取消释放 Arc、FS 链接不穿透、OS 键值对；不允许未支持项伪装通过 |
 | 自托管 | [订单报表](examples/order_report/README.md)、[房间定时器](examples/room_timers/README.md)、baseenc | VM、归档、native 分别验证数据、错误和退出码；离线用例不等于联网实服 |
-| 工具和宿主 | [宿主探针](scripts/verify-cpp-host.ps1)、插件模板、[编辑器](editors/README.md) | 独立、共享及替换入口；区分编译链接、实际加载、平台运行 |
+| 工具和宿主 | [宿主嵌入](docs/embedding.md)、插件模板、[编辑器](editors/README.md) | 独立、共享及替换入口；区分编译链接、实际加载、平台运行 |
 
 ## 3. 下一轮先做什么
 
-1. **P0 · 当前版本合入**：按 §7 固定候选 SHA，消除语言错误，记录跳过原因；核对主线、审查及三平台 CI。检查缺失、失败或有冲突就停在 PR，不打标签。
+1. **P0 · 本地主线稳定**：按 §7 在同一候选上集中测试，消除语言错误并解释跳过。先保留本地可复现提交，稳定后再确认 PR 阶段。
 2. **P0 · 平台补证**：在 Kiri 的 linux/amd64 运行当前源码静态 musl；在 Apple Silicon 原生构建并跑 VM、native、POSIX 子进程。普通 Ubuntu CI 不证明静态链接，交叉检查不证明实机运行。
 3. **P0 · 真实消费**：用 BlackEngine、Hub、Editor 验证 Windows 图形程序及其子进程不弹控制台；Android NDK、iOS Xcode 分别交叉链接并在设备上验证加载、更新、失败回滚。宿主和设备证据分开记录。
    - [ ] Windows 自链接 PE：补全 freestanding 插件启动和 ABI 校验。当前只追加宿主，设置 WANG_PLUGIN 后仍执行原生 main。
@@ -45,7 +47,7 @@
 
 ## 4. 开发方式
 
-从最新 `origin/main` 开独立 `feat/<短名>`，一个小模块一个 PR。允许分阶段 commit；无依赖工作并行，依赖先合。小模块就绪即测，主线只接收审查和检查通过的提交。更新来源或基线后重新验收。详见 [AGENTS.md](AGENTS.md#质量门禁) 和 [并行交付](docs/parallel-delivery.md)。
+本地 `main` 按文件归属并行写，整批实现和回归齐备后集中验证。通过后可本地分阶段提交，不混入其他工作。见 [AGENTS.md](AGENTS.md) 和 [交付流程](docs/parallel-delivery.md)。
 
 ## 5. A–H 剩余工作
 
@@ -129,20 +131,10 @@
 
 ## 7. 主线验证
 
-在干净候选上使用 pwsh 7。以下为 Windows x64 的核心命令，每步检查退出码；加跑 [AGENTS.md](AGENTS.md) 中受影响的专项检查。失败先修复，再跑相关回归和整套语言验证。
+Windows x64：同一批次只选一个入口。一般批次省略 `-Stable`；稳定候选包含基础门禁和额外一致性对照。按[专项规则](docs/developer-gates.md) 补齐受影响的检查，修复后复验。
 
 ```powershell
-openspec validate --all --strict
-pwsh -NoProfile -File ./scripts/build-aot-runtime.ps1 -Force
-cargo check --workspace --all-targets --locked
-cargo build --workspace --locked
-cargo test --workspace --all-targets --locked
-./target/debug/wang.exe format . --check
-./target/debug/wang.exe test . --strict -j 8 -q
-./target/debug/wang.exe test . --native --strict -j 8 -q
-pwsh -NoProfile -File ./scripts/verify-conformance.ps1 -Wang ./target/debug/wang.exe
-pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang ./target/debug/wang.exe
-pwsh -NoProfile -File ./scripts/verify-cpp-host.ps1 -Wang ./target/debug/wang.exe
+pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
 ```
 
 ## 8. 正确性和兼容性门禁 [planned]

@@ -94,8 +94,18 @@ function Find-Vcvars {
     throw "MSVC vcvars64.bat not found. Install VS2022 Build Tools (or set WANG_MSVC to a VC install path)."
 }
 
-$vcvars = Find-Vcvars
-Write-Host "[build-aot-runtime] vcvars: $vcvars"
+# A prepared x64 developer shell can call the compiler directly: avoid
+# initializing vcvars once per object and routing Unicode paths through .bat.
+$cl = (Get-Command cl.exe -ErrorAction SilentlyContinue).Source
+$ml = (Get-Command ml64.exe -ErrorAction SilentlyContinue).Source
+$ready = $env:INCLUDE -and $cl -match '\\Host\w+\\x64\\cl\.exe$' -and
+    $ml -and (Split-Path $cl) -eq (Split-Path $ml)
+if ($ready) {
+    Write-Host "[build-aot-runtime] using $cl"
+} else {
+    $vcvars = Find-Vcvars
+    Write-Host "[build-aot-runtime] vcvars: $vcvars"
+}
 
 New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
 
@@ -116,20 +126,26 @@ foreach ($entry in $sources) {
     }
     Write-Host "[build-aot-runtime] compiling $($entry.Source)"
 
-    # Drive cl through a temp .bat that calls vcvars first, mirroring the
-    # Windows AOT link path. /Fo points at the concrete .obj file.
-    $bat = Join-Path $env:TEMP ("wang-runtime-{0}.bat" -f [guid]::NewGuid().ToString('N'))
-    $script = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl $clFlags /c `"$($entry.Source)`" /Fo:`"$($entry.Object)`"`r`n"
-    Set-Content -LiteralPath $bat -Value $script -Encoding ASCII
+    if ($ready) {
+        $flags = $clFlags.Split(' ')
+        & $cl @flags $entry.Source "/Fo$($entry.Object)"
+        if ($LASTEXITCODE) { throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)" }
+    } else {
+        # Drive cl through a temp .bat that calls vcvars first, mirroring the
+        # Windows AOT link path. /Fo points at the concrete .obj file.
+        $bat = Join-Path $env:TEMP ("wang-runtime-{0}.bat" -f [guid]::NewGuid().ToString('N'))
+        $script = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl $clFlags /c `"$($entry.Source)`" /Fo:`"$($entry.Object)`"`r`n"
+        Set-Content -LiteralPath $bat -Value $script -Encoding ASCII
 
-    try {
-        $output = & cmd /C $bat
-        if ($LASTEXITCODE -ne 0) {
-            $output | ForEach-Object { Write-Host $_ }
-            throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)"
+        try {
+            $output = & cmd /C $bat
+            if ($LASTEXITCODE -ne 0) {
+                $output | ForEach-Object { Write-Host $_ }
+                throw "cl failed for $($entry.Source) (exit $LASTEXITCODE)"
+            }
+        } finally {
+            Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue
         }
-    } finally {
-        Remove-Item -LiteralPath $bat -Force -ErrorAction SilentlyContinue
     }
 
     if (-not (Test-Path -LiteralPath $entry.Object)) {
@@ -145,17 +161,22 @@ foreach ($entry in $sources) {
 # Assemble the chkstk intrinsic and merge it into the freestanding runtime obj.
 if (Test-Path -LiteralPath $chkstkAsm) {
     $chkstkTmp = Join-Path $env:TEMP ("wang-chkstk-{0}.obj" -f [guid]::NewGuid().ToString('N'))
-    $mergeBat = Join-Path $env:TEMP ("wang-asm-{0}.bat" -f [guid]::NewGuid().ToString('N'))
-    $asmScript = "@echo off`r`ncall `"$vcvars`" >nul`r`nml64 /nologo /c /Fo`"$chkstkTmp`" `"$chkstkAsm`"`r`n"
-    Set-Content -LiteralPath $mergeBat -Value $asmScript -Encoding ASCII
-    try {
-        $asmOut = & cmd /C $mergeBat
-        if ($LASTEXITCODE -ne 0) {
-            $asmOut | ForEach-Object { Write-Host $_ }
-            throw "ml64 failed for chkstk.asm (exit $LASTEXITCODE)"
+    if ($ready) {
+        & $ml /nologo /c "/Fo$chkstkTmp" $chkstkAsm
+        if ($LASTEXITCODE) { throw "ml64 failed for chkstk.asm (exit $LASTEXITCODE)" }
+    } else {
+        $mergeBat = Join-Path $env:TEMP ("wang-asm-{0}.bat" -f [guid]::NewGuid().ToString('N'))
+        $asmScript = "@echo off`r`ncall `"$vcvars`" >nul`r`nml64 /nologo /c /Fo`"$chkstkTmp`" `"$chkstkAsm`"`r`n"
+        Set-Content -LiteralPath $mergeBat -Value $asmScript -Encoding ASCII
+        try {
+            $asmOut = & cmd /C $mergeBat
+            if ($LASTEXITCODE -ne 0) {
+                $asmOut | ForEach-Object { Write-Host $_ }
+                throw "ml64 failed for chkstk.asm (exit $LASTEXITCODE)"
+            }
+        } finally {
+            Remove-Item -LiteralPath $mergeBat -Force -ErrorAction SilentlyContinue
         }
-    } finally {
-        Remove-Item -LiteralPath $mergeBat -Force -ErrorAction SilentlyContinue
     }
 
     $merger = Join-Path $repoRoot 'scripts\merge_chkstk.py'

@@ -23,9 +23,9 @@
 - 使用 OpenSpec：`openspec new change <id>` → `openspec status --change <id>` → 变更范围、设计、增量规范、任务和文件归属。每个行为必须有正例、边界、拒绝用例和可复现命令。Cargo 和已发布程序不依赖规格工具。证据齐全且审查通过才归档。
 - 同步改规范、实现、用户文档和用例。公共文件包括 AST、parser、checker、types、layout、effects、flow、builtins、manifest 及 CLI 查询协议；一名负责人协调接口，其余车道不覆盖。语言改动同步检查三套编辑器；内置库必须有 Wang 源、清单、测试与示例。按模块裁剪，不要求函数裁剪。
 - Agent 查询优先使用 `wang capabilities --json`，以及 `wang check|layout|symbols|ir <file> --json` 中对应子命令；核对 format、ok、退出码和诊断。不要从 IR 视图推断执行路径，不把能力声明当作实机证据。不具备的命令标为 [planned]。
-- 用 `feat/<功能名>` 从最新 main 开始，独立车道用独立工作树，分阶段提交但不混入别人的修改。组内实现和回归齐备后**集中**跑门禁，修复后复验同一候选。禁止跳门禁、强推、管理员绕过和批量合并无关 PR。
-- 必跑 `cargo check --workspace`、`cargo test`、`cargo test --workspace --all-targets`、`openspec validate --all --strict`；源码构建 CLI，执行 `wang format . --check`、`wang test . --strict`、Windows x64 `wang test . --native --strict` 与专项门禁。记录失败、预期跳过、unsupported、环境阻塞，不能只给总数。
-- 语言零错误、独立审查通过且三平台 CI 全绿后方可按 [PR 流程](docs/parallel-delivery.md) 合入 main。按精确 SHA 合并，基线更改须重验。发布、上架、标签、独立二方库写入另行授权。缺库按完整清单报告，现有缺失仍阻塞发布。
+- **基座重构期只在本地 `main` 开发、测试、提交。** 先确认工作树与分支，不切换或清理他人的工作区。并行按文件划分，公共接口统一协调。整批功能、规格、回归用例齐备后集中验收，失败统一修复并复验。零语言错误才分阶段提交本批文件。不要逐项开分支或跑测试。
+- Windows x64 入口：`pwsh -NoProfile -File ./scripts/verify-main.ps1`，稳定候选加 `-Stable`。必跑 `cargo check --workspace`、`cargo test`、`cargo test --workspace --all-targets`、`openspec validate --all --strict`；源码构建 CLI，执行 `wang format . --check`、`wang test . --strict`、Windows x64 `wang test . --native --strict` 与专项门禁。记录失败、预期跳过、unsupported、环境阻塞，不能只给总数。
+- **不 fetch、pull、push，不创建、合并、关闭 PR，不轮询 CI**。本地通过不自动恢复远端操作。基座稳定且用户明确恢复后，才按 [交付流程](docs/parallel-delivery.md) 处理 PR，届时须独立审查、精确 SHA、三平台 CI 通过；不强推、不越过保护。发布、上架、标签、独立库写入另行授权。缺失库按完整清单报告并继续阻塞发布。
 - 交付报告区分已写待验、本机通过、CI 通过、合入、发布。写明破坏性变化、迁移命令、未覆盖的消费者和回滚点。用户凭据、认证材料、构建临时文件不得写入仓库。
 
 ## Shell 规范（2026-12-11）

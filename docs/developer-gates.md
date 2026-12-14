@@ -50,14 +50,18 @@
 
 ## 质量门禁
 
-**主线优先，语言零错误才进 main。** 日常开发基线为最新 `origin/main`。一个独立小功能用一个 `feat/<功能短名>` 和独立工作树；允许分阶段 commit、推送，未验证的快照标“已写待验”。不要把阶段提交直接推到 main，也不必等 A–H 全部结束才验证。无依赖改动并行，公共契约先协调，依赖先合。
+**当前仅本地 main**：先完成整批实现、规范、文档和回归用例，再集中跑本地门禁。失败、非预期跳过、unsupported 或缺失验证都要查清，修复后复验，不提交有语言错误的版本。不自动同步 Git、开 PR、轮询 CI 或发布。稳定后由用户明确恢复[远端流程](parallel-delivery.md)。
 
-- 每个小模块就绪后，按 [并行交付规则](parallel-delivery.md) 向 `main` 提 PR。在 PR 记录实际命令、结果、审查结论及提交 SHA。不得用跳过 CI 的标记、强推、管理员绕过或批量合入其他 PR。
-- 合入前在同一候选上跑通下面两项和 `cargo test --workspace --all-targets`、`openspec validate --all --strict`，从源码构建 CLI，运行 `wang format . --check`、`wang test . --strict`、Windows x64 的 `wang test . --native --strict` 和受影响的专项门禁。正式 AOT 与解释器分别比对；模块裁切按模块和能力域验收，不要求函数级清单。
-- 语言编译或测试有错误、出现 unsupported、非预期跳过、门禁缺失或 PR 检查未通过，一律留在功能分支。修复后复验，不将历史成绩当作当前通过。
-- 只对明确指定、已审查、语言门禁零错误且 GitHub CI 全绿的精确 SHA 使用 `scripts/integrate-features.ps1` 合并。基线或来源变化必须重新同步和验证。记录合并 SHA。合入不代表发布，不自动打 tag、签名或发布独立库。
+Windows x64 使用 VS 开发者 pwsh 7.5+、MSVC Rust、Windows SDK、Python、OpenSpec 及已缓存的 Cargo 依赖。两条命令按阶段**二选一**，使用当前工作树，不需要 GitHub：
 
-主线合并前必须在仓库根目录跑通：
+```powershell
+pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8
+pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 8 -Stable
+```
+
+默认重建运行时与 CLI，检查工作区、Rust 测试（含所有目标和文档测试）、规格、Wang 格式以及严格 VM/native。稳定候选加查生成用例、README、样例与串并行一致性。VM 和 native 通过数必须一致；Windows 跳过清单只含一个显式跳过示例和三个 Linux 专项。按影响加跑本页专项门禁。脚本不改 Git 状态；运行时对象由构建脚本重建，提交前须核对差异。通过不代表跨平台、外部库、引擎或发布验收。
+
+手动检查时，除上面各项外不要遗漏基础检查：
 
 ```powershell
 cargo check --workspace

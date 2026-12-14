@@ -1,4 +1,12 @@
-# 并行开发与主线合并
+# 本地主线与稳定后交付
+
+## 当前：只在本地 main 工作
+
+用 `git worktree list` 定位持有 `main` 的工作树，核对 `git status -sb`。原有功能工作树保持不动，不重置本地领先提交。不做远端同步，不使用下文脚本，不开、关、合 PR 或轮询 CI。按文件所有权并行，跨模块接口先定契约，再合到同一工作树集中测试。按[本地门禁](developer-gates.md) 验证，检查暂存差异，按功能只提交本批文件。
+
+## 暂停：稳定并经用户确认后再启用
+
+先从已验证的本地提交保留 `feat/<短名>` 候选引用，再获取远端基线，比较已开 PR 和本地候选的共同提交。不要丢弃本地 main、重复提交或覆盖远端；上游有新提交时在候选分支集成并重新验证。后续常规功能按以下流程进行。
 
 以 `main` 为开发基线，每个独立小功能从最新 `origin/main` 创建一个工作树和 `feat/<短名>` 分支。短名使用小写字母、数字和连字符。无依赖的功能并行开发；公共文件先分配所有权，依赖项先合入。只提交本功能的改动，允许用 Conventional Commits 分阶段提交，未验证的内容标明“已写待验”，不要跳过 CI。
 
@@ -14,7 +22,7 @@ pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes 'feat/packet-codec
 
 ## 审查、检查和自动合并
 
-合并一次只指定一个 PR。先按 [AGENTS.md](../AGENTS.md#质量门禁) 在该提交的干净工作树完成语言门禁，确认零错误，再审查相对当前主线的全部改动，在 PR 记录命令、结果与审查结论。将示例中的占位符替换为**实际审查和验证过的 40 位提交 SHA**：
+合并一次只指定一个 PR。先按 [AGENTS.md](../AGENTS.md) 在该提交的干净工作树完成语言门禁，确认零错误，再审查相对当前主线的全部改动，在 PR 记录命令、结果与审查结论。将示例中的占位符替换为**实际审查和验证过的 40 位提交 SHA**：
 
 ```powershell
 pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes feat/packet-codec -MergeSha '<已审查提交的完整 SHA>' -Reviewed -LanguagePassed -WaitMinutes 60
