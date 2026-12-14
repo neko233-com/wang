@@ -7,4 +7,4 @@
 
 - [x] 2.1 Exercise real native admission, publication interruption, capacity and sibling isolation in one bounded C probe.
 - [x] 2.2 Add compiler rejection cases and validate only this OpenSpec change.
-- [ ] 2.3 Rebuild the embedded runtime with the coordinated compiler; verify source, cold archive, PE and earlier controls in the integration tree.
+- [x] 2.3 Rebuild the embedded runtime with the coordinated compiler; verify source, cold archive, PE and earlier controls in the integration tree.

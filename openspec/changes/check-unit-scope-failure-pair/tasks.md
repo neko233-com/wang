@@ -6,6 +6,6 @@
 
 ## 2. Joint gates (require actual receipts)
 
-- [ ] 2.1 Run focused checker, archive, VM and matching Win64 groups. Include missing second publisher after observing the first, early admission failure and stale permission.
-- [ ] 2.2 Verify the original failure and sibling ordering under source VM, source-absent cold package and self-linked PE. Require exact output and bounded exit.
-- [ ] 2.3 Recheck the earlier nested drain, old readers, flag-off behavior and process cleanup. Leave the unconverted ancestor control explicit.
+- [x] 2.1 Run focused checker, archive, VM and matching Win64 groups. Include missing second publisher after observing the first, early admission failure and stale permission.
+- [x] 2.2 Verify the original failure and sibling ordering under source VM, source-absent cold package and self-linked PE. Require exact output and bounded exit.
+- [x] 2.3 Recheck the earlier nested drain, old readers, flag-off behavior and process cleanup. Leave the unconverted ancestor control explicit.
