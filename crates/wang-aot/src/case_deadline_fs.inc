@@ -20,6 +20,22 @@ fs_i64 wang_case_after_ms_v2(fs_i64 delay, fs_i64 from_worker) {
     return fs_deadline_schedule_inner(delay, &lease);
 }
 
+/* PC0 has its own role, not ordinary packet authority. Transfer repeats
+ * the exact current frame/worker check before charging a real child. */
+static fs_i64 fs_case_frame_timer(FsResume *frame, fs_i64 delay) {
+    fs_heap_enter();
+    FsTaskRec *p = fs_cur_task();
+    if (!fs_case_producer_locked(p, frame) || !fs_case_open_locked() ||
+        fs_case.fault || fs_task_cancel_requested(p) || fs_case.reservations == ~(fs_size_t)0) {
+        fs_heap_leave();
+        return 0;
+    }
+    FsCaseLease lease = { fs_case.epoch, p, p->worker_id, frame };
+    ++fs_case.reservations;
+    fs_heap_leave();
+    return fs_deadline_schedule_inner(delay, &lease);
+}
+
 /* Node storage is gone. The single unlink winner (or the synchronous
  * registration rejection) holds this task until waiter dispatch and all
  * local accounting have returned. Publishing a threadless parent here

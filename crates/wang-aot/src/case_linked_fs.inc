@@ -4,6 +4,7 @@ typedef struct {
     fs_u64 epoch;
     FsTaskRec *parent;
     fs_i64 parent_id;
+    FsResume *producer; /* nonzero only for the single checked PC0 timer */
 } FsCaseLease;
 
 #if defined(WANG_TEST_LINKED_CASE_EVENTS)
@@ -14,10 +15,21 @@ static void fs_case_notifying(FsTaskRec *, const FsCaseBatch *);
 fs_i32 wang_case_begin_v2(fs_i64 ordinal) { return wang_case_begin_v1(ordinal); }
 fs_i32 wang_case_run_v2(const char *name, void (*fn)(void)) { return wang_case_run_v1(name, fn); }
 
-static int fs_case_parent_locked(FsTaskRec *p) {
+static int fs_case_creator_locked(FsTaskRec *p) {
     return p && p->case_link && *p->case_link == p &&
         p->case_epoch == fs_case.epoch && !p->case_is_child && !p->detached &&
         !p->body_finished && !p->done && !p->case_returned;
+}
+
+static int fs_case_parent_locked(FsTaskRec *p) {
+    return fs_case_creator_locked(p) && !p->case_frame;
+}
+
+static int fs_case_producer_locked(FsTaskRec *p, FsResume *frame) {
+    return fs_case_creator_locked(p) && frame && p->case_frame == frame &&
+        !p->case_target && !p->children && p->thread && frame->task == p &&
+        frame->admitted && !frame->pc && frame->delivery == FS_RESUME_WAITING &&
+        frame->targets == WANG_RESUME_PRODUCED_DEADLINE && frame->sites == 1 && !frame->edges;
 }
 
 /* Until transfer or rollback the caller itself is a live root / parent.
@@ -25,6 +37,7 @@ static int fs_case_parent_locked(FsTaskRec *p) {
 static fs_u64 fs_case_take(FsCaseLease *lease, int scoped) {
     lease->parent = 0;
     lease->parent_id = 0;
+    lease->producer = 0;
     if (!scoped) return lease->epoch = fs_case_reserve();
     fs_heap_enter();
     FsTaskRec *p = fs_cur_task();
@@ -47,9 +60,10 @@ static fs_u64 fs_case_take(FsCaseLease *lease, int scoped) {
 static int fs_case_transfer_locked(FsTaskRec *t, const FsCaseLease *lease) {
     FsTaskRec *p = lease->parent;
     if (!lease->epoch || lease->epoch != fs_case.epoch || !fs_case.reservations ||
-        t->detached || t->parent != p || (p ? (!fs_case_parent_locked(p) ||
+        t->detached || t->parent != p || (p ? (
+        !(lease->producer ? fs_case_producer_locked(p, lease->producer) : fs_case_parent_locked(p)) ||
         fs_cur_task() != p || p->worker_id != lease->parent_id || t->tok ||
-        p->children == ~(fs_size_t)0) : !fs_case_root_locked())) {
+        p->children == ~(fs_size_t)0) : (lease->producer || !fs_case_root_locked()))) {
         fs_case.fault = 1;
         return 0;
     }
@@ -58,7 +72,10 @@ static int fs_case_transfer_locked(FsTaskRec *t, const FsCaseLease *lease) {
     t->case_returned = t->case_notified = t->case_timer_pending = 0;
     t->case_claim = 0;
     t->case_notify_next = 0;
+    t->case_frame = 0;
+    t->case_target = 0;
     if (p) ++p->children;
+    if (lease->producer) p->case_target = t;
     fs_case_attach_locked(t, lease->epoch);
     return 1;
 }

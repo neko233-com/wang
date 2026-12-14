@@ -1922,6 +1922,8 @@ struct FsTaskRec {
 #if defined(WANG_FS_CASE_LINKED_V2)
     int case_is_child, case_returned, case_notified;
     int case_timer_pending; /* charged until the reactor's dispatch returns */
+    FsResume *case_frame;
+    FsTaskRec *case_target; /* sole issued PC0 receipt; not an owner transfer */
     fs_u64 case_claim;
     FsTaskRec *case_notify_next;
 #endif
@@ -2292,10 +2294,20 @@ fs_i64 wang_task_spawn_detached(fs_i64 e, fs_i64 ctx) {
 
 static void fs_dispatch_resumes(FsResume *ready);
 
+#if defined(WANG_FS_CASE_LINKED_V2)
+#include "case_frame_fs.inc"
+#endif
+
 /* No user or generated release callback executes under the heap lock. A 2
  * delivery enters only the generated capture release block, never the body. */
 static void fs_resume_discard(FsResume *frame, int failed, FsResume **ready) {
     FsTaskRec *task = frame->task;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    if (task->case_epoch) {
+        fs_case_frame_discard(frame, failed);
+        return;
+    }
+#endif
     int admitted = frame->admitted;
     frame->entry(frame->slots, frame->pc, 2);
     wang_rt_free(frame);
@@ -2376,7 +2388,12 @@ static fs_i64 fs_resume_invoke(FsResume *frame) {
 static fs_dword fs_resume_tramp(fs_ptr raw) {
     FsResume *frame = (FsResume *)raw;
     FsTaskRec *task = frame->task;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    int owned = task->case_epoch != 0;
+    int tls = (!owned || fs_case_frame_entry(task, frame)) && TlsSetValue(fs_task_tls, (fs_ptr)task);
+#else
     int tls = TlsSetValue(fs_task_tls, (fs_ptr)task);
+#endif
     int start = frame->pc == 0 && frame->targets == WANG_RESUME_PRODUCED_DEADLINE;
     fs_i64 action = tls ? fs_resume_invoke(frame) : 0;
     /* The prologue does not yield an arbitrary Task handle. An action in
@@ -2387,7 +2404,11 @@ static fs_dword fs_resume_tramp(fs_ptr raw) {
     if (start && duration_ok && !fs_task_should_stop()) {
         fs_i64 bits = action - 1;
         fs_i64 delay = bits > 0x7fffffffll ? bits - 0x100000000ll : bits;
+#if defined(WANG_FS_CASE_LINKED_V2)
+        produced = owned ? fs_case_frame_timer(frame, delay) : fs_deadline_schedule(delay);
+#else
         produced = fs_deadline_schedule(delay);
+#endif
     }
     if (tls) TlsSetValue(fs_task_tls, (fs_ptr)0);
     FsResume *ready = 0;
@@ -2448,8 +2469,13 @@ fs_i64 wang_task_deadline_failure_code(fs_i64 handle) {
     return result;
 }
 
+#if defined(WANG_FS_CASE_LINKED_V2)
+static fs_i64 fs_resume_register(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
+                                 fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3, const FsCaseLease *lease) {
+#else
 fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
                                   fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
+#endif
     int starts = (fs_u64)targets == WANG_RESUME_PRODUCED_DEADLINE;
     if (starts ? sites != 1 || edges != 0
         : !wang_resume_valid_plan(sites, (fs_u64)targets, (fs_u64)edges)
@@ -2475,6 +2501,10 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->slots[3] = a3;
     frame->next = 0;
     frame->admitted = 0;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    frame->dormant_link = 0;
+    frame->target_link = 0;
+#endif
 
     fs_heap_enter();
     unsigned mask = WANG_RESUME_TASK_MASK((fs_u32)targets);
@@ -2494,6 +2524,17 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     frame->edges = (fs_u64)edges;
     unsigned trips = (unsigned)WANG_RESUME_TRIPS((fs_u32)targets);
     frame->remaining = trips == 0 ? 0 : trips - 1;
+#if defined(WANG_FS_CASE_LINKED_V2)
+    if (lease) {
+        if (!starts || lease->parent || !fs_case_transfer_locked(task, lease)) {
+            fs_heap_leave();
+            wang_rt_free(frame);
+            wang_rt_free(task);
+            return 0;
+        }
+        task->case_frame = frame;
+    }
+#endif
     FsTaskRec *parent = fs_cur_task();
     if (parent != 0 && !parent->detached) {
         task->parent = parent;
@@ -2521,6 +2562,28 @@ fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_
     fs_dispatch_resumes(ready);
     return (fs_i64)(fs_size_t)task;
 }
+
+#if defined(WANG_FS_CASE_LINKED_V2)
+fs_i64 wang_task_spawn_resumable(fs_i64 entry, fs_i64 sites, fs_i64 targets, fs_i64 edges,
+                                  fs_i64 a0, fs_i64 a1, fs_i64 a2, fs_i64 a3) {
+    fs_heap_enter();
+    FsTaskRec *p = fs_cur_task();
+    int inside = p ? p->case_epoch != 0 : fs_case_root_locked();
+    fs_heap_leave();
+    return inside ? 0 : fs_resume_register(entry, sites, targets, edges, a0, a1, a2, a3, 0);
+}
+
+/* Only the compiler-certified local-deadline frame. Never accept a caller
+ * supplied layout, action, Task pointer, capture count or parent. */
+fs_i64 wang_case_resume_deadline_v2(fs_i64 entry, fs_i64 ms) {
+    FsCaseLease lease;
+    if (!entry || (fs_i64)(fs_i32)ms != ms || !fs_case_take(&lease, 0)) return 0;
+    fs_i64 receipt = fs_resume_register(entry, 1, WANG_RESUME_PRODUCED_DEADLINE, 0,
+                                        ms, 0, 0, 0, &lease);
+    if (!receipt) fs_case_no_receipt(lease.epoch);
+    return receipt;
+}
+#endif
 
 fs_i64 wang_task_cancel(fs_i64 h) {
     FsTaskRec *t = (FsTaskRec *)(fs_size_t)h;

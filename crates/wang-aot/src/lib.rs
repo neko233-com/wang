@@ -2966,6 +2966,10 @@ impl<'a> AotCompiler<'a> {
                             self.emit_cancel_check(builder, state)?;
                             result
                         } else {
+                            #[cfg(test)]
+                            if self.has_linked_case_image() {
+                                return Err("unbound native case await cannot block".into());
+                            }
                             let task = self.expr(builder, state, join.task)?;
                             self.task_method(builder, state, "Join", task, &[])?
                         }
@@ -3586,6 +3590,10 @@ impl<'a> AotCompiler<'a> {
                     CheckedTaskLeafLink::Linked => TaskLaunch::Fallible,
                 };
                 self.emit_task_spawn(builder, state, &key, &[], None, launch)
+            }
+            #[cfg(test)]
+            CallTarget::Builtin("Task.LaunchResumable") if self.has_linked_case_image() => {
+                self.emit_case_frame(builder, state, call_expr)
             }
             #[cfg(test)]
             CallTarget::Builtin("Task.AfterMs") if self.has_linked_case_image() => {
