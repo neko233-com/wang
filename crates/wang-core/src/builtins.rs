@@ -246,6 +246,13 @@ fn channel_close(module: usize, span: Span, id: i64) -> R<()> {
     Ok(())
 }
 
+// Only a checked private sender / root owns a drain input. This does
+// not change the waiting or closure rules of an ordinary channel.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn close_drain_input(channel: i64) {
+    let _ = channel_close(0, Span::default(), channel);
+}
+
 // The checked scoped handoff owns the only send into a fresh, one-slot
 // channel. This is not a capacity promise for arbitrary Channel.Send calls.
 #[cfg(not(target_arch = "wasm32"))]
