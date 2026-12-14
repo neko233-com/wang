@@ -165,6 +165,7 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表的条�
 - [x] **S66** [按值 float32x4 的 NoAlloc](openspec/changes/noalloc-float32x4-values/tasks.md)：仅已有按值 SIMD 运算获准；Windows 原生位置积分的 Wang 堆计数为 0，对照创建对象确实有分配。仍拒绝经调用读写 SIMD 缓冲区，不代表进程零分配或浮点确定性。
 - [x] **S67** [离线路径依赖锁的一致性](openspec/changes/validate-local-path-dependency-locks/verification.md)：get／update 和 check 校验所选子项目锁；失败不改写父子锁，纯路径项目不创建或改写根锁。Windows 两个本地项目实测，保留混合 Git 锁行为及路径不可冒充固定身份。
 - [x] **S68** [只读局部紧密值数组](openspec/changes/local-packed-pod-record-arrays/verification.md)：嵌套值结构按 12 字节步幅存储，2／8 项分别为 24／96 字节有效载荷；源码、归档和默认 Win64 PE 验证按值取出与越界。已验场景原生 Wang 堆分配为零，VM 预热后不扩容；不支持通用动态数组、写入或逃逸。
+- [x] **S69** [普通 Task 启动的参数顺序](openspec/changes/observe-checked-ordinary-task-invocation/verification.md)：Windows VM／默认 PE 核对标量及 Arc 参数只求值一次、按源码顺序；借用参数在工作期间相对多一份持有，新的直接参数没有额外外部持有，Join 后回到原基线。不代表绝对计数一致、拒绝路径或回收。
 
 ## 4. 语言先行的执行路线与开发约束
 
