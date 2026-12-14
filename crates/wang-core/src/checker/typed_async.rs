@@ -186,12 +186,12 @@ pub(super) fn check(project: &mut CheckedProject) -> Result<(), Vec<Diagnostic>>
         };
         match proof {
             Ok(plan) => {
-                if let Some(unit) = plan.as_ref().and_then(|p| p.unit_await.as_ref()) {
+                if let Some(unit) = plan.as_ref().filter(|p| p.unit_await.is_some()) {
                     unit_roots.push(crate::scoped_failure::Root {
                         module: f.module,
                         span: f.span,
                         target: key.clone(),
-                        resume_sites: vec![unit.await_id],
+                        resume_sites: unit.unit_sites().map(|u| u.await_id).collect(),
                     });
                 } else {
                     // The int32 pair still has two closed forms: scalar
@@ -346,14 +346,32 @@ fn prove_body(project: &CheckedProject, f: &FnDef) -> Result<Option<Continuation
     ContinuationPlan::for_typed_child(child, slots, wait, body.len()).map(Some)
 }
 
-/// The first two instructions are the only suspension and its nominal
-/// projection. Do not special-case example names or tail statements here:
-/// scoped_failure checks the whole tail and any reachable synchronous helper.
+/// A direct Unit graph cannot borrow the legacy launcher's admission.
+/// Collect root waits only. Any hidden await is still rejected by the
+/// complete cleanup walk, including helper and unreachable statements.
 fn prove_unit(
     project: &CheckedProject,
     f: &FnDef,
     body: &[Stmt],
 ) -> Result<ContinuationPlan, String> {
+    let mut pairs = Vec::new();
+    for (ordinal, statement) in body.iter().enumerate() {
+        if matches!(statement, Stmt::Let {init,..} if matches!(init.kind,ExprKind::Await(_))) {
+            if pairs.len() == 2 {
+                return Err("at most two sequential captured Unit awaits are supported".into());
+            }
+            let unit = prove_unit_pair(project, f, &body[ordinal..])?;
+            pairs.push((ordinal, unit));
+        }
+    }
+    ContinuationPlan::for_unit_await(project, f, pairs)
+}
+
+fn prove_unit_pair(
+    project: &CheckedProject,
+    f: &FnDef,
+    body: &[Stmt],
+) -> Result<UnitAwait, String> {
     let [Stmt::Let {
         name: outcome,
         mutable: false,
@@ -370,16 +388,12 @@ fn prove_unit(
         return Err("a Unit observer must start with one await and a terminal match".into());
     };
     if f.ret != Type::Void
-        || !UnitAwait::admits_captures(f)
         || outcome == result
         || f.params
             .iter()
             .any(|(name, _)| name == outcome || name == result)
     {
-        return Err(
-            "expected a Task, a channel or integer Arc, and at most two checked value captures"
-                .into(),
-        );
+        return Err("a Unit observer must preserve its captured bindings and return void".into());
     }
     let Res::Compute { op } = project.resolutions[wait.id as usize] else {
         return Err("missing checked Unit await".into());
@@ -405,15 +419,16 @@ fn prove_unit(
             return Err("each Unit arm must select a bool or int32 literal".into());
         }
     }
-    ContinuationPlan::for_unit_await(
-        project,
-        f,
-        wait,
-        operand,
-        matched,
-        plan.subject.id,
-        body.len(),
-    )
+    let ExprKind::Ident(binding) = &operand.kind else {
+        return Err("a Unit wait requires the exact captured Task".into());
+    };
+    Ok(UnitAwait {
+        binding: binding.clone(),
+        await_id: wait.id,
+        operand: operand.id,
+        match_id: matched.id,
+        subject_id: plan.subject.id,
+    })
 }
 
 fn local(project: &CheckedProject, e: &Expr, name: &str) -> bool {

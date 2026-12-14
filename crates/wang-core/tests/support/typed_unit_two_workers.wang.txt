@@ -1,0 +1,58 @@
+fn gated(ready: Channel<int>, gate: Channel<int>) {
+    ready.Send(1);
+    gate.Receive();
+}
+
+async fn middle(first: Task, second: Task, out: Channel<int>, owner: Arc<int>) {
+    let outcome_a = await first;
+    let a = match (outcome_a) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    let retained = owner.Clone();
+    out.TrySend(retained.Get());
+    let outcome_b = await second;
+    let b = match (outcome_b) {
+        TaskOutcome.Ready() => true,
+        TaskOutcome.Cancelled() => false,
+        TaskOutcome.Failed() => false
+    };
+    Io.Println("unexpected second resume");
+}
+
+fn main() {
+    let ready: Channel<int> = Channel.Create(2);
+    let g1: Channel<int> = Channel.Create(1);
+    let g2: Channel<int> = Channel.Create(1);
+    let out: Channel<int> = Channel.Create(1);
+    let owner = Arc.New(55);
+    let base = owner.StrongCount();
+    let t1 = Task.Launch(gated, ready, g1);
+    let t2 = Task.Launch(gated, ready, g2);
+    ready.Receive();
+    ready.Receive();
+    Io.Println("baseline");
+    while !Fs.Exists("resume-stage-one") {
+        Time.SleepMs(2);
+    }
+    let frame = middle(t1, t2, out, owner);
+    Io.Println("first dormant");
+    while !Fs.Exists("resume-stage-two") {
+        Time.SleepMs(2);
+    }
+    g1.Send(1);
+    AssertEq(out.Receive(), 55);
+    Io.Println("second dormant");
+    while !Fs.Exists("resume-stage-three") {
+        Time.SleepMs(2);
+    }
+    Assert(!frame.IsDone());
+    Assert(frame.Cancel());
+    Assert(!frame.Join());
+    AssertEq(owner.StrongCount(), base);
+    g2.Send(1);
+    Assert(t1.Join());
+    Assert(t2.Join());
+    Io.Println("second released");
+}
