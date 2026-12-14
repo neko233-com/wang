@@ -1,29 +1,30 @@
-//! One verified Task.LaunchScoped edge hands out an observer, never the
-//! child's ownership. All IDs are local to this checked program. No callback
-//! or host invocation inherits authority from a matching function name.
-use super::{AsyncOutput, Call, CallTarget, ResumeSlot, TYPED_ASYNC_ENABLED};
+//! One checked callback, one observer transport and one delivery. Alternative
+//! launch sites do not duplicate the callback or carry runtime ownership.
+//! A binding transports the observer, never the child's lifetime.
+use super::{AsyncOutput, Body, Call, CallTarget, ResumeSlot, Statement, TYPED_ASYNC_ENABLED};
 use crate::ast::{Block, Expr, ExprId, ExprKind, Stmt, StrSeg};
 use crate::checker::{CheckedProject, FnDef, Res};
 use crate::types::{IntTy, Type};
 use crate::{Diagnostic, Span};
 use std::collections::BTreeMap;
 
+mod admissions;
+pub use admissions::ScopeLaunch;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsyncScope {
     parent: String,
     child: String,
-    // Parent argument indexes in semantic order: target, transport, effects.
+    // Parent parameter indices, not positions in the launch builtin.
     slots: [usize; 3],
-    launch: ExprId,
-    worker_ref: ExprId,
-    arguments: [ExprId; 3],
-    create: ExprId,
-    receive: ExprId,
-    destination: ExprId,
+    owner: Option<usize>,
+    entry: admissions::Entry,
     send: ExprId,
     receiver: ExprId,
     start: ExprId,
-    captures: [ExprId; 2],
+    captures: Vec<ExprId>,
+    operand: ExprId,
+    binding: Option<String>,
 }
 
 impl CheckedProject {
@@ -32,15 +33,23 @@ impl CheckedProject {
     }
 
     pub fn async_scope_for_launch(&self, id: ExprId) -> Option<&AsyncScope> {
-        self.async_scopes.values().find(|scope| scope.launch == id)
+        self.async_scopes
+            .values()
+            .find(|scope| scope.launch(id).is_some())
     }
 
     pub fn async_scope_for_receive(&self, id: ExprId) -> Option<&AsyncScope> {
-        self.async_scopes.values().find(|scope| scope.receive == id)
+        self.async_scopes
+            .values()
+            .find(|scope| scope.entry.receive == id)
     }
 
     pub fn async_scope_for_start(&self, id: ExprId) -> Option<&AsyncScope> {
         self.async_scopes.values().find(|scope| scope.start == id)
+    }
+
+    pub fn async_scope_for_send(&self, id: ExprId) -> Option<&AsyncScope> {
+        self.async_scopes.values().find(|scope| scope.send == id)
     }
 }
 
@@ -51,33 +60,119 @@ impl AsyncScope {
     pub fn child_key(&self) -> &str {
         &self.child
     }
+    pub fn start_id(&self) -> ExprId {
+        self.start
+    }
+    pub(crate) fn driver_key(&self) -> Option<&str> {
+        self.entry.driver.as_deref()
+    }
+    /// Target, observer transport and effects. The optional retained owner
+    /// is an additional role, not a prefix or a token operand.
     pub fn parent_slots(&self) -> [usize; 3] {
         self.slots
     }
+    pub fn owner_slot(&self) -> Option<usize> {
+        self.owner
+    }
+
+    pub fn launch(&self, id: ExprId) -> Option<&ScopeLaunch> {
+        self.entry.launches.iter().find(|site| site.id == id)
+    }
 
     pub fn matches_launch(&self, launch: ExprId, worker_ref: ExprId) -> bool {
-        self.launch == launch && self.worker_ref == worker_ref
+        self.launch(launch)
+            .is_some_and(|site| site.worker_ref() == worker_ref)
     }
 
     pub fn matches_send(&self, send: ExprId, receiver: ExprId, start: ExprId) -> bool {
         self.send == send && self.receiver == receiver && self.start == start
     }
 
-    pub fn matches_handoff(&self, create: ExprId, launch: ExprId, receive: ExprId) -> bool {
-        self.create == create && self.launch == launch && self.receive == receive
+    pub fn matches_delivery(
+        &self,
+        send: ExprId,
+        receiver: ExprId,
+        start: ExprId,
+        operand: ExprId,
+    ) -> bool {
+        self.matches_send(send, receiver, start) && self.operand == operand
     }
 
-    /// Certify the entire edge before submitting the parent, not just the
-    /// FnRef. A changed builtin or capture cannot strand the next Receive.
+    pub fn matches_handoff(&self, create: ExprId, launch: ExprId, receive: ExprId) -> bool {
+        self.entry.create == create
+            && self.launch(launch).is_some()
+            && self.entry.receive == receive
+    }
+
+    /// Return the original checked expressions, not an expression to run twice.
+    /// For an inline observer, operand == start and receiver is evaluated
+    /// first. A bound observer is evaluated once *before* its receiver.
+    pub fn handoff<'a>(&self, body: &'a Body) -> Option<(&'a Expr, &'a Expr, &'a Expr, &'a Expr)> {
+        let (last, prefix) = body.instructions.split_last()?;
+        let Statement::Evaluate(send) = &last.op else {
+            return None;
+        };
+        let ExprKind::Call { callee, args } = &send.kind else {
+            return None;
+        };
+        let ExprKind::Field {
+            base: receiver,
+            name,
+        } = &callee.kind
+        else {
+            return None;
+        };
+        let [operand] = args.as_slice() else {
+            return None;
+        };
+        let start = match (prefix, &self.binding) {
+            ([], None) => operand,
+            ([first], Some(binding)) => {
+                let Statement::Bind { name, init } = &first.op else {
+                    return None;
+                };
+                if binding != name || !matches!(&operand.kind, ExprKind::Ident(n) if n == binding) {
+                    return None;
+                }
+                init
+            }
+            _ => return None,
+        };
+        let ExprKind::Call { args, .. } = &start.kind else {
+            return None;
+        };
+        if name != "Send"
+            || !self.matches_delivery(send.id, receiver.id, start.id, operand.id)
+            || !args
+                .iter()
+                .map(|arg| arg.id)
+                .eq(self.captures.iter().copied())
+        {
+            return None;
+        }
+        Some((send, receiver, start, operand))
+    }
+
+    /// Re-prove from resolutions and the complete source, including every
+    /// incoming reference. Also reject a mismatched executable cache.
     pub fn matches(&self, project: &CheckedProject) -> bool {
-        TYPED_ASYNC_ENABLED
-            && project.async_scope_parent(&self.parent) == Some(self)
-            && project
-                .functions
-                .get(&self.parent)
-                .and_then(|f| Self::bind(project, f))
-                .as_ref()
-                == Some(self)
+        if !TYPED_ASYNC_ENABLED
+            || project.async_scope_parent(&self.parent) != Some(self)
+            || self
+                .driver_key()
+                .is_some_and(|key| !project.is_async_driver(key))
+        {
+            return false;
+        }
+        let Some(worker) = project.functions.get(&self.parent) else {
+            return false;
+        };
+        Self::bind(project, worker).as_ref() == Some(self)
+            && super::executable_body(project, worker)
+                .ok()
+                .flatten()
+                .and_then(|body| self.handoff(body))
+                .is_some()
     }
 
     fn bind(p: &CheckedProject, f: &FnDef) -> Option<Self> {
@@ -93,16 +188,31 @@ impl AsyncScope {
             || !f.annotations.is_empty()
             || !f.mutable_params.is_empty()
             || !f.take_params.is_empty()
-            || f.params.len() != 3
             || p.is_async_driver(&f.key)
         {
             return None;
         }
-        let [Stmt::Expr(send)] = f.body.as_ref()?.stmts.as_slice() else {
+        let (Stmt::Expr(send), prefix) = f.body.as_ref()?.stmts.split_last()? else {
             return None;
         };
-        let (receiver, [start]) = method(p, send, "Send")? else {
+        let (receiver, [operand]) = method(p, send, "Send")? else {
             return None;
+        };
+        let (binding, start) = match prefix {
+            [] => (None, operand),
+            [Stmt::Let {
+                name,
+                mutable: false,
+                ty: None,
+                init,
+                ..
+            }] if local_name(p, operand, &Type::Task)? == name
+                && operand.id != init.id
+                && !f.params.iter().any(|(n, _)| n == name) =>
+            {
+                (Some(name.clone()), init)
+            }
+            _ => return None,
         };
         let offered = p.async_start(start.id)?;
         let child = p.functions.get(&offered.target)?;
@@ -115,9 +225,6 @@ impl AsyncScope {
         else {
             return None;
         };
-        let [target, effects] = call.arguments() else {
-            return None;
-        };
         let plan = p.continuation(&child.key)?;
         let transport = Type::Channel(Box::new(Type::Task));
         let output = Type::Channel(Box::new(Type::Int(IntTy::I64)));
@@ -128,8 +235,6 @@ impl AsyncScope {
             || child.key != offered.target
             || plan.sites.len() != 1
             || !plan.spills.is_empty()
-            || plan.slots != [ResumeSlot::Task, ResumeSlot::Channel]
-            || child.params.get(1)?.1 != output
             || !plan.unit_await.as_ref()?.matches(p, child, plan)
             || p.types.get(start.id as usize) != Some(&Type::Task)
             || p.types.get(send.id as usize) != Some(&Type::Void)
@@ -137,93 +242,50 @@ impl AsyncScope {
         {
             return None;
         }
-        // Match roles by checked local identity; parameter order is not ABI.
         let parameter = |e: &Expr, ty: &Type| {
             let local = local_name(p, e, ty)?;
             f.params
                 .iter()
                 .position(|(name, t)| name == local && t == ty)
         };
+        use ResumeSlot::{Channel, RetainedArc, Task};
+        let (target, effects, owner) =
+            match (plan.slots.as_slice(), call.arguments(), binding.is_some()) {
+                ([Task, Channel], [target, effects], false) if child.params.get(1)?.1 == output => {
+                    (target, effects, None)
+                }
+                ([Task, RetainedArc, Channel], [target, arc, effects], true)
+                    if super::UnitAwait::scoped_owner(child) =>
+                {
+                    (
+                        target,
+                        effects,
+                        Some(parameter(arc, &Type::Arc(Box::new(Type::Int(IntTy::I64))))?),
+                    )
+                }
+                _ => return None,
+            };
         let slots = [
             parameter(target, &Type::Task)?,
             parameter(receiver, &transport)?,
             parameter(effects, &output)?,
         ];
-        let worker_ref = sole_reference(p, f)?;
-        let (block, index) = launch_block(p, worker_ref)?;
-        let Stmt::Let {
-            mutable: false,
-            ty: None,
-            init: launch,
-            ..
-        } = &block.stmts[index]
-        else {
-            return None;
-        };
-        let [reference, args @ ..] = builtin(p, launch, "Task.LaunchScoped")? else {
-            return None;
-        };
-        if reference.id != worker_ref
-            || !matches!(&reference.kind,ExprKind::Ident(name) if name==&f.name)
-            || args.len() != slots.len()
-            || p.types.get(launch.id as usize) != Some(&Type::Task)
-        {
+        if f.params.len() != slots.len() + usize::from(owner.is_some()) {
             return None;
         }
-        let [external, channel, observed] = slots.map(|slot| &args[slot]);
-        let origin = local_name(p, external, &Type::Task)?;
-        let name = local_name(p, channel, &transport)?;
-        let sink = local_name(p, observed, &output)?;
-        let before = &block.stmts[..index];
-        // A prior ordinary local Task cannot be this new parent or its
-        // descendant. This is not authority to interpret Cycle as a result.
-        builtin(p, initializer(before, origin)?, "Task.Launch")?;
-        let create = initializer(before, name)?;
-        let [capacity] = builtin(p, create, "Channel.Create")? else {
-            return None;
-        };
-        if !matches!(capacity.kind, ExprKind::Int(1))
-            || p.types.get(create.id as usize) != Some(&transport)
-            || p.types.get(initializer(before, sink)?.id as usize) != Some(&output)
-        {
-            return None;
-        }
-        let Stmt::Let {
-            mutable: false,
-            ty: None,
-            init: receive,
-            ..
-        } = block.stmts.get(index + 1)?
-        else {
-            return None;
-        };
-        let (destination, []) = method(p, receive, "Receive")? else {
-            return None;
-        };
-        if local_name(p, destination, &transport)? != name
-            || p.types.get(receive.id as usize) != Some(&Type::Task)
-            || !(Exclusive {
-                name,
-                allowed: [channel.id, destination.id],
-            })
-            .block(block)
-        {
-            return None;
-        }
+        let entry = admissions::Entry::prove(p, f, slots, owner)?;
         Some(Self {
             parent: f.key.clone(),
             child: child.key.clone(),
             slots,
-            launch: launch.id,
-            worker_ref,
-            arguments: [external.id, channel.id, observed.id],
-            create: create.id,
-            receive: receive.id,
-            destination: destination.id,
+            owner,
+            entry,
             send: send.id,
             receiver: receiver.id,
             start: start.id,
-            captures: [target.id, effects.id],
+            operand: operand.id,
+            binding,
+            captures: call.arguments().iter().map(|a| a.id).collect(),
         })
     }
 }
@@ -283,65 +345,13 @@ fn initializer<'a>(stmts: &'a [Stmt], local: &str) -> Option<&'a Expr> {
     })
 }
 
-// A scoped callback may have exactly one resolved use. Never allow a call
-// or reference to main to recreate that permission from another scope.
-fn sole_reference(p: &CheckedProject, f: &FnDef) -> Option<ExprId> {
-    let mut site = None;
-    for (index, res) in p.resolutions.iter().enumerate() {
-        let (module, name) = match res {
-            Res::Fn { module, name, .. }
-            | Res::FnRef { module, name }
-            | Res::Extension { module, name }
-            | Res::ReadWindow {
-                module,
-                reader: name,
-            } => (*module, name),
-            _ => continue,
-        };
-        if module != p.entry {
-            continue;
-        }
-        if name == "main" {
-            return None;
-        }
-        if name == &f.name
-            && (!matches!(res, Res::FnRef { .. }) || site.replace(index as ExprId).is_some())
-        {
-            return None;
-        }
-    }
-    site
-}
-
-fn launch_block(p: &CheckedProject, reference: ExprId) -> Option<(&Block, usize)> {
-    let main = p.functions.get(&p.main_key()?)?;
-    if main.is_async
-        || main.is_extern
-        || !main.annotations.is_empty()
-        || !main.params.is_empty()
-        || !main.type_params.is_empty()
-        || main.generic_instance.is_some()
-    {
-        return None;
-    }
-    let root = main.body.as_ref()?;
-    let ranges = root.stmts.iter().filter_map(|stmt| match stmt {
-        Stmt::For { body, .. } => Some(body),
-        _ => None,
-    });
-    std::iter::once(root).chain(ranges).find_map(|block| {
-        let index=block.stmts.iter().position(|stmt|matches!(stmt,Stmt::Let{init,..}
-            if matches!(&init.kind,ExprKind::Call{args,..} if args.first().is_some_and(|e|e.id==reference))))?;
-        Some((block,index))
-    })
-}
-
 // Check the entire lexical region, not just the executable prefix. The
 // transport is single-producer/single-consumer by proof, not by convention:
 // reject aliases, closures, hidden expressions, extra sends and closes.
 struct Exclusive<'a> {
     name: &'a str,
-    allowed: [ExprId; 2],
+    allowed: &'a [ExprId],
+    assigned: Option<(&'a str, [ExprId; 2])>,
 }
 
 impl Exclusive<'_> {
@@ -350,7 +360,15 @@ impl Exclusive<'_> {
             Stmt::Let { init, .. } | Stmt::Expr(init) | Stmt::Spawn { call: init, .. } => {
                 self.expr(init)
             }
-            Stmt::Assign { target, value, .. } => self.expr(target) && self.expr(value),
+            Stmt::Assign { target, value, .. } => {
+                if let (Some((local, ids)), ExprKind::Ident(name)) = (&self.assigned, &target.kind)
+                {
+                    if name.as_str() == *local && !ids.contains(&target.id) {
+                        return false;
+                    }
+                }
+                self.expr(target) && self.expr(value)
+            }
             Stmt::Block(body) => self.block(body),
             Stmt::If {
                 cond,
@@ -425,24 +443,28 @@ pub(crate) fn check_typed_scopes(
     let mut scopes = BTreeMap::new();
     for f in p.functions.values() {
         let Some(body) = &f.body else { continue };
-        let [Stmt::Expr(send)] = body.stmts.as_slice() else {
-            continue;
+        let candidate = match body.stmts.as_slice() {
+            [Stmt::Expr(send)] => {
+                let Some((_, [start])) = method(p, send, "Send") else {
+                    continue;
+                };
+                start
+            }
+            [Stmt::Let { init, .. }, Stmt::Expr(_)] => init,
+            _ => continue,
         };
-        let Some((_, [start])) = method(p, send, "Send") else {
-            continue;
-        };
-        if !starts.contains_key(&start.id) {
+        if !starts.contains_key(&candidate.id) {
             continue;
         }
         if let Some(scope) = AsyncScope::bind(p, f) {
-            starts.remove(&start.id);
+            starts.remove(&scope.start);
             scopes.insert(f.key.clone(), scope);
         }
     }
     if let Some((_, span)) = starts.first_key_value() {
         return Err(vec![Diagnostic::error_code(
-            Some(p.modules[p.entry].source.clone()),*span,"E_ASYNC_UNPROVEN",
-            "an async Send needs one checked Task.LaunchScoped callback, a fresh Channel<Task>(1) and its immediate exclusive Receive in main",
+            Some(p.modules[p.entry].source.clone()), *span,"E_ASYNC_UNPROVEN",
+            "a scoped observer needs a certified callback, an exclusive Channel<Task>(1), and one immediately paired Receive",
         )]);
     }
     p.async_scopes = scopes;
@@ -460,26 +482,27 @@ fn unit_scope_refuses_mismatched_generations_and_tampered_resolutions() {
         crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
     let key = format!("m{}::parent", p.entry);
     let s = p.async_scope_parent(&key).unwrap();
+    let first = &s.entry.launches[0];
     assert!(s.matches(&p));
-    assert!(s.matches_launch(s.launch, s.worker_ref));
-    assert!(!s.matches_launch(s.start, s.worker_ref));
-    assert!(!s.matches_launch(s.launch, s.arguments[0]));
+    assert!(s.matches_launch(first.id, first.worker_ref));
+    assert!(!s.matches_launch(s.start, first.worker_ref));
+    assert!(!s.matches_launch(first.id, first.arguments[0]));
     assert!(s.matches_send(s.send, s.receiver, s.start));
-    assert!(!s.matches_send(s.receive, s.receiver, s.start));
-    assert!(!s.matches_send(s.send, s.destination, s.start));
-    assert!(!s.matches_send(s.send, s.receiver, s.launch));
-    assert!(s.matches_handoff(s.create, s.launch, s.receive));
-    assert!(!s.matches_handoff(s.create, s.launch, s.send));
+    assert!(!s.matches_send(s.entry.receive, s.receiver, s.start));
+    assert!(!s.matches_send(s.send, s.entry.destination, s.start));
+    assert!(!s.matches_send(s.send, s.receiver, first.id));
+    assert!(s.matches_handoff(s.entry.create, first.id, s.entry.receive));
+    assert!(!s.matches_handoff(s.entry.create, first.id, s.send));
 
     for (id, res) in [
         (
-            s.launch,
+            first.id,
             Res::Builtin {
                 name: "Task.Launch".into(),
             },
         ),
         (
-            s.worker_ref,
+            first.worker_ref,
             Res::FnRef {
                 module: p.entry,
                 name: "release".into(),
@@ -493,13 +516,13 @@ fn unit_scope_refuses_mismatched_generations_and_tampered_resolutions() {
         ),
         (s.start, Res::None),
         (
-            s.receive,
+            s.entry.receive,
             Res::Method {
                 name: "Recv".into(),
             },
         ),
         (
-            s.create,
+            s.entry.create,
             Res::Builtin {
                 name: "Channel.Buffered".into(),
             },
