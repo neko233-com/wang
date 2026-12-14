@@ -1,9 +1,16 @@
-# Source watch incremental syntax
+# Source watch incremental checking
 
-`wang run --watch` reuses successful lexical and parse results within one
-process. It reads real source bytes before cache lookup. Warm importers
-are resolved and type checked again, so cached syntax does not hide a
-dependency change at the checker.
+`wang run --watch` keeps a process-local syntax cache and can reuse one
+still-live checked program. Every rebuild reads actual source bytes,
+loads and validates configuration and locks, resolves imports and
+rechecks import authorization. The checker can be skipped only when the
+entry, ordered module graph, source bytes and origins, import aliases,
+selected profile, effective allowed/pruned module sets, and consumed lock
+digests match its last successful proof. A changed dependency interface,
+active authorization or exact lock content invalidates that proof.
+An edit confined to an unselected profile can hit if none of those
+inputs changes. A hit still offers a candidate to the same VM; it does
+not suppress reload or bypass policy checks at installation.
 
 Every 200 ms, source watch streams content digests for discovered source
 and configuration paths (including optional `wang.toml` and `wang.lock`).
@@ -16,15 +23,25 @@ atomic snapshot of all filesystem inputs or discovery for missing imports.
 When a checked build is offered, the VM installs its program and module
 policy together; [live watch can only narrow policy](hot-reload.md#13-cli-文件监听与运行中整工程换入).
 
-Set `WANG_WATCH_STATS=1` to emit per-attempt parse hit/miss counts to stderr:
-`[wang] source-watch syntax phase=reload hits=1 misses=1 checked=true`.
-`checked` means the build passed checking; it does not claim that a live
-VM accepted the candidate. This diagnostic is off by default and does not
-change program stdout.
+Set `WANG_WATCH_STATS=1` to emit per-attempt counts to stderr. On a
+checked hit, for example:
 
-The cache holds at most 256 parsed modules and 16 MiB of source by default,
-with least recently used eviction. Oversized inputs and syntax errors are
-not retained. One-shot builds and archive watch do not retain this cache.
-Neither incremental type checking nor persistent artifacts are involved.
+```text
+[wang] source-watch syntax phase=reload hits=2 misses=0 checked=true
+[wang] source-watch semantic phase=reload hits=1 checks=0 checked=true
+```
+
+`checks` counts actual checker invocations, including failed ones. If
+loading or import authorization fails, no semantic hit or check is counted.
+`checked=true` means the build passed validation or reused an equivalent
+checked result; it does not mean the live VM accepted the candidate.
+These diagnostics are off by default and do not change program stdout.
+
+The syntax cache holds at most 256 parsed modules and 16 MiB of source by
+default, with least recently used eviction. Oversized inputs and syntax errors
+are not retained. The semantic cache holds only a weak reference to one
+checked generation; it cannot keep an old program alive. One-shot builds
+and archive watch do not retain the session. This is whole-program equality,
+not per-module type checking, a compiler daemon, or a persistent artifact.
 For persistent native object reuse on Windows x64, see the separate
 [opt-in object cache](native-object-cache.md).

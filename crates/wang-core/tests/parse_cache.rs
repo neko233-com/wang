@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
-use wang_core::driver::{build_project, build_project_cached, Build};
+use wang_core::driver::{build_project, build_project_cached, Build, SourceWatchSession, WatchCheckStats};
 use wang_core::loader::{ParseCache, ParseStats};
-use wang_core::manifest::{Manifest, ModuleProfile, Project};
+use wang_core::manifest::{Dependency, Manifest, ModuleProfile, Project};
 use wang_core::{BufferHost, Vm};
 
 struct Probe(PathBuf);
@@ -45,7 +46,7 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        for file in ["main.wang", "value.wang", "wang.lock"] {
+        for file in ["main.wang", "value.wang", "wang.lock", "wang.toml"] {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -214,4 +215,74 @@ fn lock_is_a_watch_input_before_it_exists_and_invalidates_a_warm_build() {
         .iter()
         .any(|path| path.ends_with("wang.lock")));
     assert_eq!(cache.stats(), ParseStats { hits: 1, misses: 1 });
+}
+
+// The checked result records the resolved graph, not just the importing
+// module or dependency's text. A new origin with the same bytes must check.
+#[test]
+fn source_watch_hits_only_with_exact_current_graph_policy_and_locks() {
+    let root = Probe::new();
+    let left = Probe::new();
+    let right = Probe::new();
+    left.write("wang.toml", "[package]\nname = 'dep'\nentry = 'value.wang'\n");
+    right.write("wang.toml", "[package]\nname = 'dep'\nentry = 'value.wang'\n");
+    for dep in [&left, &right] {
+        dep.write("value.wang", "pub fn get() -> int { return 7; }");
+        dep.write("wang.lock", "version = 1\n");
+    }
+    root.write("main.wang", "import dep; fn main() { Io.Println(dep.get() + 1); }");
+    let mut project = root.project();
+    project.manifest.modules.profiles.insert("dev".into(), ModuleProfile {
+        allow: vec!["Io".into(), "dep".into()],
+        deny: Vec::new(),
+    });
+    project.manifest.modules.profiles.insert("unused".into(), ModuleProfile::default());
+    project.manifest.dependencies.insert("dep".into(), Dependency {
+        path: Some(left.0.to_str().unwrap().into()),
+        ..Dependency::default()
+    });
+    let mut session = SourceWatchSession::default();
+    let first = session.build_project(&project, Some("dev")).unwrap();
+    project.manifest.modules.profiles.get_mut("unused").unwrap().allow.push("Assert".into());
+    let warm = session.build_project(&project, Some("dev")).unwrap();
+    assert!(Arc::ptr_eq(&first.program, &warm.program));
+    assert_eq!(session.check_stats(), WatchCheckStats { hits: 1, checks: 1 });
+    assert_eq!(output(warm), output(build_project(&project, Some("dev")).unwrap()));
+
+    left.write("wang.lock", "version = 1\n# same parsed lock, different bytes\n");
+    let changed_lock = session.build_project(&project, Some("dev")).unwrap();
+    assert!(!Arc::ptr_eq(&first.program, &changed_lock.program));
+    let invalid = project.clone();
+    left.write("wang.lock", "version = 2\n");
+    let diagnostics = session.build_project(&invalid, Some("dev")).err().unwrap();
+    assert!(diagnostics.iter().any(|diag| diag.message.contains("unsupported dependency lock version")));
+    assert_eq!(session.check_stats(), WatchCheckStats { hits: 1, checks: 2 });
+
+    // Clear any possibility of a stale module alias, even though the source
+    // and effective policy are bit-identical for this other dependency.
+    project.manifest.dependencies.get_mut("dep").unwrap().path = Some(right.0.to_str().unwrap().into());
+    let new_origin = session.build_project(&project, Some("dev")).unwrap();
+    assert!(!Arc::ptr_eq(&changed_lock.program, &new_origin.program));
+    assert_ne!(changed_lock.program.modules[1].package_root, new_origin.program.modules[1].package_root);
+
+    // A syntactically valid interface edit cannot hit or replace old code.
+    right.write("value.wang", "pub fn get() -> string { return \"not an int\"; }");
+    assert!(session.build_project(&project, Some("dev")).is_err());
+    assert_eq!(session.check_stats(), WatchCheckStats { hits: 1, checks: 4 });
+    assert_eq!(output(new_origin), "8\n");
+}
+
+#[test]
+fn source_watch_does_not_retain_dead_checked_generations() {
+    let fixture = Probe::new();
+    fixture.write("main.wang", "fn main() {}");
+    let project = fixture.project();
+    let mut session = SourceWatchSession::default();
+    let program = session.build_project(&project, None).unwrap().program;
+    let old = Arc::downgrade(&program);
+    drop(program);
+    assert!(old.upgrade().is_none());
+    assert!(session.build_project(&project, None).is_ok());
+    assert_eq!(session.parse_stats(), ParseStats { hits: 1, misses: 1 });
+    assert_eq!(session.check_stats(), WatchCheckStats { hits: 0, checks: 2 });
 }

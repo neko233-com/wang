@@ -26,7 +26,7 @@ pub struct LoadedProject {
     /// Source watch inputs, including optional configuration not yet present.
     pub watch_paths: Vec<PathBuf>,
     pub(crate) identity: Option<IdentityInputs>,
-    pub(crate) native_configs: Option<Vec<NativeConfig>>,
+    pub(crate) consumed_configs: Option<Vec<ConsumedConfig>>,
 }
 
 pub(crate) struct IdentityInputs {
@@ -34,7 +34,7 @@ pub(crate) struct IdentityInputs {
     pub(crate) locked: HashMap<PathBuf, manifest::identity_lock::LockedGit>,
 }
 
-pub(crate) struct NativeConfig {
+pub(crate) struct ConsumedConfig {
     pub root: PathBuf,
     pub manifest: Manifest,
     pub lock_digest: Option<[u8; 32]>,
@@ -67,15 +67,20 @@ pub(crate) fn load_identity(project: &Project, profile: Option<&str>) -> Result<
     load_mode(project, profile, None, None, LoadMode::StableIdentity)
 }
 
-pub(crate) fn load_native(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, None, LoadMode::NativeSnapshot)
+// Use the same lock snapshot to validate config and resolve dependencies.
+pub(crate) fn load_config_snapshot(
+    project: &Project,
+    profile: Option<&str>,
+    cache: Option<&mut ParseCache>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    load_mode(project, profile, None, cache, LoadMode::ConfigSnapshot)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LoadMode {
     Ordinary,
     StableIdentity,
-    NativeSnapshot,
+    ConfigSnapshot,
 }
 
 fn load_mode(
@@ -90,7 +95,7 @@ fn load_mode(
         modules: Vec::new(),
         by_path: HashMap::new(),
         manifests: HashMap::new(),
-        native_locks: (mode == LoadMode::NativeSnapshot).then(BTreeMap::new),
+        native_locks: (mode == LoadMode::ConfigSnapshot).then(BTreeMap::new),
         diagnostics: Vec::new(),
         files: Vec::new(),
         watch_paths: Vec::new(),
@@ -125,10 +130,10 @@ fn load_mode(
         manifests: std::mem::take(&mut loader.manifests),
         locked,
     });
-    let native_configs = loader.native_locks.take().map(|locks| {
+    let consumed_configs = loader.native_locks.take().map(|locks| {
         let mut configs: Vec<_> = std::mem::take(&mut loader.manifests).into_iter().map(|(root, manifest)| {
             let lock_digest = locks[&root].as_ref().map(|(_, digest)| *digest);
-            NativeConfig { root, manifest, lock_digest }
+            ConsumedConfig { root, manifest, lock_digest }
         }).collect();
         configs.sort_by(|a, b| a.root.cmp(&b.root));
         configs
@@ -141,7 +146,7 @@ fn load_mode(
         files: loader.files,
         watch_paths: loader.watch_paths,
         identity,
-        native_configs,
+        consumed_configs,
     })
 }
 

@@ -12,7 +12,7 @@ use crate::source::{Diagnostic, SourceFile};
 mod native_source;
 mod source_watch;
 pub use native_source::{build_native_source, CheckedNativeSource};
-pub use source_watch::SourceWatchSnapshot;
+pub use source_watch::{SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
 
 pub struct Build {
     pub program: Arc<CheckedProject>,
@@ -120,28 +120,46 @@ pub fn build_script(
 fn check_loaded(
     project: &Project,
     profile: Option<&str>,
-    loaded: loader::LoadedProject,
+    mut loaded: loader::LoadedProject,
 ) -> Result<Build, Vec<Diagnostic>> {
-    let files = loaded.files;
-    let watch_paths = loaded.watch_paths;
-    let root = loaded.root.clone();
-    let name = loaded.manifest.package.name;
-    let package_version = loaded.manifest.package.version;
-    let allowed = project.manifest.modules.effective_allow(profile);
-    let allowed_arg = (!project.manifest.modules.is_default()).then_some(&allowed);
-    let pruned = project.manifest.modules.effective_deny(profile);
-    let program = checker::check(loaded.modules, loaded.entry, allowed_arg)?;
-    Ok(Build {
-        program: Arc::new(program),
-        allowed_modules: allowed_arg.cloned(),
-        pruned_modules: pruned,
-        files,
-        watch_paths,
-        root,
-        name,
-        package_version,
+    let policy = BuildPolicy::for_project(project, profile);
+    let program = checker::check(std::mem::take(&mut loaded.modules), loaded.entry, policy.allowed.as_ref())?;
+    Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
+}
+
+#[derive(PartialEq, Eq)]
+struct BuildPolicy {
+    allowed: Option<BTreeSet<String>>,
+    pruned: BTreeSet<String>,
+}
+
+impl BuildPolicy {
+    fn for_project(project: &Project, profile: Option<&str>) -> Self {
+        let policy = &project.manifest.modules;
+        Self {
+            allowed: (!policy.is_default()).then(|| policy.effective_allow(profile)),
+            pruned: policy.effective_deny(profile),
+        }
+    }
+}
+
+fn build_from_loaded(
+    project: &Project,
+    loaded: loader::LoadedProject,
+    program: Arc<CheckedProject>,
+    policy: BuildPolicy,
+) -> Build {
+    Build {
+        program,
+        allowed_modules: policy.allowed,
+        pruned_modules: policy.pruned,
+        files: loaded.files,
+        watch_paths: loaded.watch_paths,
+        root: loaded.root,
+        name: loaded.manifest.package.name,
+        package_version: loaded.manifest.package.version,
         single_file: project.single_file,
-    })
+    }
 }
 
 /// Build a program entirely from in-memory sources. This is the entry point

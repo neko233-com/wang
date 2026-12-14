@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
 use wang_core::analysis::{AnalysisSink, AnalysisState};
-use wang_core::driver::{build_project, build_project_cached, Build, SourceWatchSnapshot};
-use wang_core::loader::{ParseCache, ParseStats};
+use wang_core::driver::{build_project, Build, SourceWatchSession, SourceWatchSnapshot, WatchCheckStats};
+use wang_core::loader::ParseStats;
 use wang_core::formatter::{format_source, validate_syntax};
 use wang_core::host::{BufferHost, StdHost};
 use wang_core::manifest::{self, Project};
@@ -549,7 +549,7 @@ fn compile_with(path: &Path, module_profile: Option<&str>) -> Result<Build, ()> 
 fn compile_with_cache(
     path: &Path,
     module_profile: Option<&str>,
-    cache: Option<&mut ParseCache>,
+    session: Option<&mut SourceWatchSession>,
 ) -> Result<Build, ()> {
     let project = match Project::discover(path) {
         Ok(project) => project,
@@ -562,8 +562,8 @@ fn compile_with_cache(
         eprintln!("{}", e);
         return Err(());
     }
-    let built = match cache {
-        Some(cache) => build_project_cached(&project, module_profile, cache),
+    let built = match session {
+        Some(session) => session.build_project(&project, module_profile),
         None => build_project(&project, module_profile),
     };
     match built {
@@ -612,8 +612,8 @@ fn cmd_run(
     if path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         return cmd_run_lib(path, watch, args);
     }
-    let mut cache = watch.then(ParseCache::default);
-    let first_build = compile_with_cache(path, module_profile, cache.as_mut())
+    let mut session = watch.then(SourceWatchSession::default);
+    let first_build = compile_with_cache(path, module_profile, session.as_mut())
         .map_err(|_| "build failed".to_string())?;
     if watch && first_build.program.uses_channel_pair_select() {
         return Err("Channel.Select does not support hot reload (--watch)".into());
@@ -630,7 +630,7 @@ fn cmd_run(
         emit_diagnostics(&diags, error_format);
         return Err("runtime error".to_string());
     }
-    if let Some(mut cache) = cache {
+    if let Some(mut session) = session {
         let slot = vm.reload_slot();
         let watch_path = path.to_path_buf();
         let profile_owned = module_profile.map(|s| s.to_string());
@@ -638,7 +638,8 @@ fn cmd_run(
         let mut last_snapshot = SourceWatchSnapshot::for_build(&first_build, None);
         let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
         if trace_stats {
-            trace_source_watch("initial", ParseStats::default(), cache.stats(), true);
+            trace_source_watch("initial", ParseStats::default(), session.parse_stats(), true);
+            trace_source_watch_check("initial", WatchCheckStats::default(), session.check_stats(), true);
         }
         eprintln!(
             "[wang] watching {} file(s); press Ctrl+C to stop",
@@ -652,10 +653,12 @@ fn cmd_run(
                     continue;
                 }
                 let reload_start = Instant::now();
-                let stats_before = cache.stats();
-                let candidate = compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut cache));
+                let stats_before = session.parse_stats();
+                let checks_before = session.check_stats();
+                let candidate = compile_with_cache(&watch_path, profile_owned.as_deref(), Some(&mut session));
                 if trace_stats {
-                    trace_source_watch("reload", stats_before, cache.stats(), candidate.is_ok());
+                    trace_source_watch("reload", stats_before, session.parse_stats(), candidate.is_ok());
+                    trace_source_watch_check("reload", checks_before, session.check_stats(), candidate.is_ok());
                 }
                 match candidate {
                     Ok(new_build) => {
@@ -672,7 +675,7 @@ fn cmd_run(
                         );
                     }
                     Err(_) => {
-                        files = collect_watch_files(&watch_path, profile_owned.as_deref(), &mut cache)
+                        files = collect_watch_files(&watch_path, profile_owned.as_deref(), &mut session)
                             .unwrap_or(files);
                         last_snapshot = latest.keep_paths(&files);
                     }
@@ -1153,14 +1156,21 @@ fn trace_source_watch(phase: &str, before: ParseStats, after: ParseStats, checke
     );
 }
 
+fn trace_source_watch_check(phase: &str, before: WatchCheckStats, after: WatchCheckStats, checked: bool) {
+    eprintln!(
+        "[wang] source-watch semantic phase={phase} hits={} checks={} checked={checked}",
+        after.hits.saturating_sub(before.hits),
+        after.checks.saturating_sub(before.checks),
+    );
+}
+
 fn collect_watch_files(
     path: &Path,
     profile: Option<&str>,
-    cache: &mut ParseCache,
+    session: &mut SourceWatchSession,
 ) -> Option<Vec<PathBuf>> {
     let project = Project::discover(path).ok()?;
-    let loaded = wang_core::loader::load_cached(&project, profile, cache).ok()?;
-    Some(loaded.watch_paths)
+    session.discover_watch_paths(&project, profile)
 }
 
 fn cmd_check(

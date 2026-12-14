@@ -41,7 +41,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml", "main.pending", "wang.pending"] {
+        for name in ["main.wang", "dep.wang", "new_dep.wang", "wang.toml", "wang.lock", "main.pending", "wang.pending"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let nested = self.0.join("nested");
@@ -86,7 +86,14 @@ fn source_command(root: &Path, input: &str) -> Command {
 
 impl Running {
     fn new(root: &Path, watch: bool) -> Self {
+        Self::with_profile(root, watch, None)
+    }
+
+    fn with_profile(root: &Path, watch: bool, profile: Option<&str>) -> Self {
         let mut command = source_command(root, "main.wang");
+        if let Some(profile) = profile {
+            command.args(["--profile", profile]);
+        }
         if watch {
             command.arg("--watch").env("WANG_WATCH_STATS", "1");
         }
@@ -154,6 +161,8 @@ fn same_timestamp_dependency_edit_matches_a_cold_process() {
     assert_eq!(fs::metadata(&dep).unwrap().len(), OLD.len() as u64);
     let stats = wait_for(&watcher.stderr, "phase=reload");
     assert_eq!(stats, "[wang] source-watch syntax phase=reload hits=1 misses=1 checked=true");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=1 checked=true");
     wait_for(&watcher.stderr, "[wang] published new program");
     let reloaded = wait_for(&watcher.stdout, "value=22");
 
@@ -194,6 +203,54 @@ fn replace_input(path: &Path, text: &str) {
     let pending = path.with_extension("pending");
     fs::write(&pending, text).unwrap();
     fs::rename(&pending, path).unwrap();
+}
+
+#[test]
+fn source_watch_reuses_a_checked_candidate_only_when_the_active_inputs_match() {
+    let fixture = Fixture::new();
+    let manifest = fixture.0.join("wang.toml");
+    let lock = fixture.0.join("wang.lock");
+    let policy = |unused: &str, active: &str| format!(
+        "[package]\nname = 'semantic-watch'\nentry = 'main.wang'\n\
+         [modules.profiles.dev]\nallow = {active}\n\
+         [modules.profiles.unused]\nallow = ['{unused}']\n"
+    );
+    let dev = "['Io', 'Time', 'Assert']";
+    replace_input(&manifest, &policy("Assert", dev));
+    replace_input(&lock, "version = 1\n");
+    let program = MAIN.replace("fn main() {", "hot var visits: int = 0; fn main() { visits += 1;")
+        .replace("value={observed}", "value={observed} visits={visits}");
+    replace_input(&fixture.0.join("main.wang"), &program);
+
+    let watcher = Running::with_profile(&fixture.0, true, Some("dev"));
+    assert_eq!(wait_for(&watcher.stdout, "visits=1"), "value=11 visits=1");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=initial"),
+        "[wang] source-watch semantic phase=initial hits=0 checks=1 checked=true");
+    wait_for(&watcher.stderr, "[wang] watching");
+
+    replace_input(&manifest, &policy("baseenc", dev));
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=1 checks=0 checked=true");
+    assert_eq!(wait_for(&watcher.stdout, "visits=2"), "value=11 visits=2");
+
+    replace_input(&lock, "version = 1\n# require an exact lock identity\n");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=1 checked=true");
+    assert_eq!(wait_for(&watcher.stdout, "visits=3"), "value=11 visits=3");
+
+    replace_input(&manifest, &policy("baseenc", "['Io']"));
+    wait_for(&watcher.stderr, "E_MODULE_DENIED");
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=0 checks=1 checked=false");
+    assert!(matches!(watcher.stdout.recv_timeout(Duration::from_millis(350)),
+        Err(mpsc::RecvTimeoutError::Timeout)), "denied candidate restarted the VM");
+
+    // A failed check neither replaces the last valid program nor poisons its
+    // proof; restoring the exact healthy inputs can reuse it in this process.
+    replace_input(&manifest, &policy("Bytes", dev));
+    assert_eq!(wait_for(&watcher.stderr, "semantic phase=reload"),
+        "[wang] source-watch semantic phase=reload hits=1 checks=0 checked=true");
+    assert_eq!(wait_for(&watcher.stdout, "visits=4"), "value=11 visits=4");
 }
 
 #[test]

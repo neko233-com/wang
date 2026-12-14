@@ -40,8 +40,8 @@ pub fn build_native_source(
     if let Some(name) = profile.filter(|name| !project.manifest.modules.profiles.contains_key(*name)) {
         return Err(vec![Diagnostic::error_plain(format!("unknown module profile `{name}`"))]);
     }
-    let mut loaded = loader::load_native(&project, profile)?;
-    let configs = loaded.native_configs.take().expect("native source records consumed config");
+    let mut loaded = loader::load_config_snapshot(&project, profile, None)?;
+    let configs = loaded.consumed_configs.take().expect("native source records consumed config");
     let build = check_loaded(&project, profile, loaded)?;
     let mut input = Framed(Sha256::new());
     input.bytes(b"wang-checked-native-source-v2");
