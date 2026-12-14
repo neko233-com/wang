@@ -328,6 +328,8 @@ pub enum Type {
     Int(IntTy),
     /// Packed four-lane signed integer, not a scalar numeric type.
     Int32x4,
+    /// Packed four-lane binary32 value, not a scalar or private carrier.
+    Float32x4,
     UInt(UIntTy),
     Float(FloatTy),
     Str,
@@ -395,6 +397,7 @@ impl Type {
             "int16" => Type::Int(IntTy::I16),
             "int32" => Type::Int(IntTy::I32),
             "int32x4" => Type::Int32x4,
+            "float32x4" => Type::Float32x4,
             "int64" => Type::Int(IntTy::I64),
             "uint" => Type::UInt(UIntTy::U64),
             "uint8" => Type::UInt(UIntTy::U8),
@@ -430,18 +433,30 @@ impl Type {
         self.is_int() || self.is_float()
     }
 
-    /// Inspect structural types; nominal class fields need their project definitions.
+    pub const fn is_simd128(&self) -> bool {
+        matches!(self, Self::Int32x4 | Self::Float32x4)
+    }
+
     pub fn contains_int32x4(&self) -> bool {
+        self.contains_vector(|ty| *ty == Self::Int32x4)
+    }
+
+    pub fn contains_simd128(&self) -> bool {
+        self.contains_vector(Self::is_simd128)
+    }
+
+    /// Inspect structural types; nominal class fields need their project definitions.
+    fn contains_vector(&self, predicate: fn(&Type) -> bool) -> bool {
         match self {
-            Type::Int32x4 => true,
+            Type::Int32x4 | Type::Float32x4 => predicate(self),
             Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
             | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
-            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_int32x4(),
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_vector(predicate),
             Type::Map(k, v) | Type::ReadOnlyMap(k, v) => {
-                k.contains_int32x4() || v.contains_int32x4()
+                k.contains_vector(predicate) || v.contains_vector(predicate)
             }
             Type::Fn(params, ret) => {
-                ret.contains_int32x4() || params.iter().any(Type::contains_int32x4)
+                ret.contains_vector(predicate) || params.iter().any(|ty| ty.contains_vector(predicate))
             }
             _ => false,
         }
@@ -539,6 +554,7 @@ impl Type {
                 crate::types::InlineSum::Result(ok, err) => format!("result<{},{}>", ok.ty().key(), err.ty().key()),
             },
             Int32x4 => "int32x4".into(),
+            Float32x4 => "float32x4".into(),
             Str => "string".into(),
             Json => "json".into(),
             Bytes => "bytes".into(),
@@ -569,6 +585,7 @@ impl fmt::Display for Type {
             Type::InlineSum(layout) => write!(f, "{layout}"),
             Type::Int(t) => write!(f, "{}", t.name()),
             Type::Int32x4 => write!(f, "int32x4"),
+            Type::Float32x4 => write!(f, "float32x4"),
             Type::UInt(t) => write!(f, "{}", t.name()),
             Type::Float(t) => write!(f, "{}", t.name()),
             Type::Str => write!(f, "string"),

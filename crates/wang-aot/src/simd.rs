@@ -6,8 +6,8 @@ use wang_core::ir::SimdOp;
 use wang_core::value::Int32x4;
 
 pub(super) fn check_type(ty: &Type) -> Result<(), String> {
-    if *ty != Type::Int32x4 && ty.contains_int32x4() {
-        return Err(format!("AOT cannot store int32x4 in `{ty}`"));
+    if !ty.is_simd128() && ty.contains_simd128() {
+        return Err(format!("AOT cannot store a SIMD vector in `{ty}`"));
     }
     Ok(())
 }
@@ -15,12 +15,13 @@ pub(super) fn check_type(ty: &Type) -> Result<(), String> {
 pub(super) fn check_abi(
     builder: &FunctionBuilder,
     value: Value,
-    expect_vector: bool,
+    expected: Option<ClType>,
 ) -> Result<(), String> {
-    if (builder.func.dfg.value_type(value) == types::I32X4) != expect_vector {
+    let actual = builder.func.dfg.value_type(value);
+    if (actual.is_vector() || expected.is_some_and(|ty| ty.is_vector())) && expected != Some(actual)
+    {
         return Err(
-            "AOT cannot convert between int32x4 or a value struct and a scalar or boxed slot"
-                .into(),
+            "AOT cannot convert among incompatible vector, value struct or scalar ABI slots".into(),
         );
     }
     Ok(())
@@ -37,7 +38,7 @@ impl AotCompiler<'_> {
     pub(super) fn check_register_storage(&self) -> Result<(), String> {
         for global in self.program.globals.values() {
             if !self.pruned_modules.contains_key(&global.module)
-                && (global.ty.contains_int32x4() || self.is_value_type(&global.ty))
+                && (global.ty.contains_simd128() || self.is_value_type(&global.ty))
             {
                 return Err(format!(
                     "AOT cannot store {} in global `{}`",
@@ -50,7 +51,7 @@ impl AotCompiler<'_> {
                 continue;
             }
             for (field, ty, _) in &def.fields {
-                if ty.contains_int32x4() || self.is_value_type(ty) {
+                if ty.contains_simd128() || self.is_value_type(ty) {
                     return Err(format!(
                         "AOT cannot store {ty} in field `{}.{field}`",
                         def.key
@@ -67,9 +68,9 @@ impl AotCompiler<'_> {
                 .program
                 .types
                 .get(arg.id as usize)
-                .is_some_and(Type::contains_int32x4)
+                .is_some_and(Type::contains_simd128)
             {
-                return Err(format!("AOT `{name}` cannot accept int32x4 arguments"));
+                return Err(format!("AOT `{name}` cannot accept int32x4 or float32x4 arguments"));
             }
         }
         Ok(())
@@ -88,8 +89,8 @@ impl AotCompiler<'_> {
         }
         // The checker has folded Lane's literal into the instruction. Other
         // operands, even those of layout queries, are evaluated once in order.
-        if matches!(op, SimdOp::Lane(4..)) {
-            return Err("AOT Simd.Lane index must be in 0..3".into());
+        if matches!(op, SimdOp::Lane(4..) | SimdOp::LaneFloat32(4..)) {
+            return Err(format!("AOT {} index must be in 0..3", op.name()));
         }
         let values = self.eval_args(builder, state, op.operands(args))?;
         Ok(match op {
@@ -101,6 +102,21 @@ impl AotCompiler<'_> {
                     vector = builder.ins().insertlane(vector, lane, index as u8);
                 }
                 vector
+            }
+            SimdOp::Float32x4 => {
+                let lanes = [values[0], values[1], values[2], values[3]]
+                    .map(|v| builder.ins().fdemote(types::F32, v));
+                let mut vector = builder.ins().splat(types::F32X4, lanes[0]);
+                for (index, lane) in lanes.into_iter().enumerate().skip(1) {
+                    vector = builder.ins().insertlane(vector, lane, index as u8);
+                }
+                vector
+            }
+            SimdOp::AddFloat32 => builder.ins().fadd(values[0], values[1]),
+            SimdOp::MulFloat32 => builder.ins().fmul(values[0], values[1]),
+            SimdOp::LaneFloat32(index) => {
+                let lane = builder.ins().extractlane(values[0], index);
+                builder.ins().fpromote(types::F64, lane)
             }
             SimdOp::Add => builder.ins().iadd(values[0], values[1]),
             SimdOp::Sub => builder.ins().isub(values[0], values[1]),
@@ -218,6 +234,37 @@ impl AotCompiler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float32x4_registers_remain_distinct_from_integer_and_private_sum_carriers() {
+        let build = crate::tests::in_memory_build(r#"
+            fn vector_sum(a: float32x4, b: float32x4) -> float32x4 {
+                return Simd.AddFloat32(a, b);
+            }
+            fn integer(a: int32x4) -> int32x4 { return a; }
+            fn wide(a: Option<uint64>) -> Option<uint64> { return a; }
+            fn main() {
+                let result = vector_sum(Simd.Float32x4(1.0, 2.0, 3.0, 4.0), Simd.Float32x4(1.0, 1.0, 1.0, 1.0));
+                Io.Println(Simd.LaneFloat32(result, 3));
+                integer(Simd.Int32x4(1, 2, 3, 4));
+                wide(Option.Some(1 as uint64));
+            }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        for (name, ty) in [
+            ("vector_sum", types::F32X4),
+            ("integer", types::I32X4),
+            ("wide", types::I32X4),
+        ] {
+            let key = format!("m{}::{name}", build.program.entry);
+            let sig = &compiler.funcs[&key].1;
+            assert!(!sig.params.is_empty());
+            assert!(sig.params.iter().all(|p| p.value_type == ty));
+            assert_eq!(sig.returns[0].value_type, ty);
+        }
+        let (object, _, _) = compiler.compile().unwrap();
+        assert!(!object.is_empty());
+    }
 
     #[test]
     fn vector_abi_and_unaligned_memory_compile_to_an_object() {

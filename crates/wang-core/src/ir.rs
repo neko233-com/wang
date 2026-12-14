@@ -2,7 +2,7 @@
 //! The JSON graph in `flow` is a read-only projection of statement IR.
 use crate::ast::{AssignOp, BinOp, Expr, ExprKind, UnOp};
 use crate::checker::Res;
-use crate::types::{IntTy, Type, UIntTy};
+use crate::types::{FloatTy, IntTy, Type, UIntTy};
 use crate::Span;
 
 mod assertion;
@@ -50,6 +50,10 @@ pub use statement::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SimdOp {
     Int32x4,
+    Float32x4,
+    AddFloat32,
+    MulFloat32,
+    LaneFloat32(u8),
     Add,
     Sub,
     Mul,
@@ -74,6 +78,10 @@ impl SimdOp {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Int32x4 => "Simd.Int32x4",
+            Self::Float32x4 => "Simd.Float32x4",
+            Self::AddFloat32 => "Simd.AddFloat32",
+            Self::MulFloat32 => "Simd.MulFloat32",
+            Self::LaneFloat32(_) => "Simd.LaneFloat32",
             Self::Add => "Simd.Add",
             Self::Sub => "Simd.Sub",
             Self::Mul => "Simd.Mul",
@@ -88,6 +96,10 @@ impl SimdOp {
     pub const fn opcode(self) -> &'static str {
         match self {
             Self::Int32x4 => "simd.int32x4",
+            Self::Float32x4 => "simd.float32x4",
+            Self::AddFloat32 => "simd.add_f32",
+            Self::MulFloat32 => "simd.mul_f32",
+            Self::LaneFloat32(_) => "simd.lane_f32",
             Self::Add => "simd.add",
             Self::Sub => "simd.sub",
             Self::Mul => "simd.mul",
@@ -104,6 +116,7 @@ impl SimdOp {
             Self::Load => SimdEffect::ReadBytes,
             Self::Store => SimdEffect::WriteBytes,
             Self::Int32x4
+            | Self::Float32x4 | Self::AddFloat32 | Self::MulFloat32 | Self::LaneFloat32(_)
             | Self::Add
             | Self::Sub
             | Self::Mul
@@ -117,6 +130,11 @@ impl SimdOp {
     pub fn signature(self) -> (&'static [Type], Type) {
         const I: Type = Type::Int(IntTy::I32);
         const V: Type = Type::Int32x4;
+        const F: Type = Type::Float(FloatTy::F32);
+        const VF: Type = Type::Float32x4;
+        const FLOAT_CONSTRUCT: &[Type] = &[F, F, F, F];
+        const FLOAT_BINARY: &[Type] = &[VF, VF];
+        const FLOAT_LANE: &[Type] = &[VF, I];
         const CONSTRUCT: &[Type] = &[I, I, I, I];
         const BINARY: &[Type] = &[V, V];
         const LANE: &[Type] = &[V, I];
@@ -125,6 +143,9 @@ impl SimdOp {
         const STORE: &[Type] = &[Type::Bytes, I, V];
         match self {
             Self::Int32x4 => (CONSTRUCT, V),
+            Self::Float32x4 => (FLOAT_CONSTRUCT, VF),
+            Self::AddFloat32 | Self::MulFloat32 => (FLOAT_BINARY, VF),
+            Self::LaneFloat32(_) => (FLOAT_LANE, F),
             Self::Add | Self::Sub | Self::Mul => (BINARY, V),
             Self::Lane(_) => (LANE, I),
             Self::SizeOf | Self::AlignOf => (QUERY, I),
@@ -140,6 +161,10 @@ impl SimdOp {
         }
         let op = [
             Self::Int32x4,
+            Self::Float32x4,
+            Self::AddFloat32,
+            Self::MulFloat32,
+            Self::LaneFloat32(0),
             Self::Add,
             Self::Sub,
             Self::Mul,
@@ -152,9 +177,12 @@ impl SimdOp {
         .into_iter()
         .find(|op| op.name() == name);
         // Arity errors use the common signature diagnostics in the checker.
-        if let (Some(Self::Lane(_)), Some(index)) = (op, args.get(1)) {
+        if let (Some(op @ (Self::Lane(_) | Self::LaneFloat32(_))), Some(index)) = (op, args.get(1)) {
             return match index.kind {
-                ExprKind::Int(lane @ 0..=3) => Ok(Some(Self::Lane(lane as u8))),
+                ExprKind::Int(lane @ 0..=3) => {
+                    let lane = lane as u8;
+                    Ok(Some(if matches!(op, Self::Lane(_)) { Self::Lane(lane) } else { Self::LaneFloat32(lane) }))
+                }
                 _ => Err(index.span),
             };
         }
@@ -164,7 +192,7 @@ impl SimdOp {
     /// Runtime operands after the checker extracted any immediate.
     pub fn operands(self, args: &[Expr]) -> &[Expr] {
         match (self, args) {
-            (Self::Lane(_), [_, _]) => &args[..1],
+            (Self::Lane(_) | Self::LaneFloat32(_), [_, _]) => &args[..1],
             _ => args,
         }
     }

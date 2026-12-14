@@ -40,7 +40,7 @@ The checker MUST distinguish int32x4 values from scalars. Each vector MUST conta
 
 ### Requirement: R1-primitive-types — 原始类型全表 [implemented]
 
-类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
+类型检查器 MUST 接受 `types.rs::Type::from_name` 列出的原始类型名：`void`、`bool`、`int`、`int8`、`int16`、`int32`、`int32x4`、`int64`、`uint`、`uint8`、`uint16`、`uint32`、`uint64`、`byte`、`rune`、`float`、`float32`、`float32x4`、`float64`、`string`、`json`、`any`。短名 `i8` / `i16` / `i32` / `i64` / `u8` / `u16` / `u32` / `u64` / `f32` / `f64` MUST NOT 解析；它们没有兼容别名，诊断需给出对应全称。未列出的名字 MUST 解析为错误类型并产出诊断。
 
 #### Scenario: R1-primitive-types 场景
 - **Given** 源码 `var n: int = 0;`，**When** 执行 `wang check examples\hello.wang` 所在包，**Then** 类型解析通过。
@@ -222,3 +222,17 @@ The built-in Wang package soa MUST group rows by column in a contiguous little-e
 #### Scenario: A tail is not a full vector
 - **WHEN** a column of five rows is followed by another column
 - **THEN** reading row four as a scalar succeeds, but a vector starting there fails even when the backing buffer has room.
+
+### Requirement: Checked binary32 vector registers
+
+A `float32x4` value MUST have four binary32 lanes and be distinct from `int32x4` and scalar types. Checked construction, addition and multiplication MUST round lane-wise in binary32, without implicit fusion. Extraction MUST use a checked literal index from 0 through 3. Initially only local values and direct synchronous typed calls are supported.
+
+#### Scenario: Checked vector execution
+
+- **WHEN** the same checked program constructs float32x4 values, adds or multiplies them, and extracts a lane
+- **THEN** VM and Cranelift execute the same typed operation and observe the same binary32 lane semantics.
+
+#### Scenario: Incompatible input or escape
+
+- **WHEN** a program supplies the wrong vector kind, a nonliteral or out-of-range lane, or an unsupported storage or conversion
+- **THEN** the checker rejects it rather than using a private carrier, a boxed slot or an implicit scalar path.

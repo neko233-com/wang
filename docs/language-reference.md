@@ -146,6 +146,7 @@ let shader = r"vec3 p = position;";
 | `bool` | 布尔 |
 | `int` `int8` `int16` `int32` `int64` | 有符号整数；`int` 为 64 位 |
 | `int32x4` | 四路有符号整数向量，不隐式转换为标量；见文末「定长向量与列布局」 |
+| `float32x4` | 四路 IEEE binary32 浮点向量，与整数向量和标量不同型；见文末「定长向量与列布局」 |
 | `uint` `uint8` `uint16` `uint32` `uint64` | 无符号整数；`uint` 为 64 位 |
 | `byte` | `uint8` 的别名 |
 | `byte[]` / `bytes` | 可变字节缓冲，按引用传递；不是普通数组 `[byte]`。只有 byte 支持后缀空方括号。见 [binary](binary.md) |
@@ -231,7 +232,7 @@ fn main() {
 
 `any` 是显式的顶层动态类型，不是泛型擦除的内部占位符。规则：
 
-- 类实例等可装箱的值可隐式赋给 `any`：`let boxed: any = player;`。值结构和 `int32x4` 不能装入 `any`，也不能通过 `as` 从 `any` 取出。
+- 类实例等可装箱的值可隐式赋给 `any`：`let boxed: any = player;`。值结构和 SIMD 向量不能装入 `any`，也不能通过 `as` 从 `any` 取出。
 - `any` 不能隐式流回具体类型：`let hp: int = boxed;` 是类型错误。
 - 下转必须显式 `as`：`let player = boxed as Player;`
 - 下转在运行时校验真实类型。类型不匹配时解释器、AOT、Wasm 都抛 `cannot cast ...`，不会静默变成 `0` 或空值。
@@ -1251,9 +1252,27 @@ wang version
 
 `int32x4` 是按值复制的 4 路有符号整数，不是 `List<int32>`。例：`let v = Simd.Int32x4(1, 2, 3, 4);`。可用于局部变量、普通函数及方法的直接参数或返回值、打印、插值和整体相等比较。使用 `Simd.Add/Sub/Mul` 逐路回绕运算，`Simd.Lane(v, 2)` 读取第三路（下标必须为 0–3 字面量）。载荷大小与对齐均为 16 字节，布局查询也会对参数求值一次。
 
-检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。`Lane` 的通道号是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权，`.wanglib` 重载也会复查。
+### 二进制 32 位浮点寄存器向量
 
-向量不能存入类或值结构字段、全局、集合、泛型、`any`，不能通过接口、任务槽、入口或 extern 签名传递。自定义数值记录使用 §5.3 的 `struct`，它和向量有不同的布局与运算规则。需要持久保存大量向量时，用 [soa 分列存储](soa.md) 或 [Simd.Load / Store](stdlib.md) 访问小端字节窗口。
+`float32x4` 是不同于整数向量的四路 binary32，支持按值局部变量和直接同步非泛型 Wang 自由函数的参数及返回值（未开放方法参数或返回值）。
+
+```wang
+fn weighted(base: float32x4, scale: float32x4, offset: float32x4) -> float32x4 {
+    return Simd.AddFloat32(Simd.MulFloat32(base, scale), offset);
+}
+fn main() {
+    let base = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+    let scale = Simd.Float32x4(2.0, 2.0, 2.0, 2.0);
+    let offset = Simd.Float32x4(1.0, 1.0, 1.0, 1.0);
+    let third = Simd.LaneFloat32(weighted(base, scale, offset), 2);
+}
+```
+
+构造、加法和乘法按各路独立的 binary32 舍入；先乘后加不会自动融合。`LaneFloat32` 返回 `float32`，仅接受固定的 0–3 字面量，非法索引报 `E_SIMD_LANE`。不支持标量或整数向量隐式转换、整体相等比较、打印、插值或 `Simd.Load / Store` 和布局查询。浮点向量不承诺 NaN 载荷保持、自动向量化或跨平台验证。
+
+检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。通道读取的下标是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权，`.wanglib` 重载也会复查。
+
+向量不能存入类或值结构字段、全局、集合、泛型、`any`，不能通过接口、任务槽、入口或 extern 签名传递。自定义数值记录使用 §5.3 的 `struct`，它和向量有不同的布局与运算规则。需要持久保存大量整数向量时，用 [soa 分列存储](soa.md) 或 [Simd.Load / Store](stdlib.md) 访问小端字节窗口。
 
 ### 整数求值与求值顺序
 

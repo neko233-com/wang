@@ -153,6 +153,7 @@ enum ClTy {
     I64,
     F64,
     I32x4,
+    F32x4,
 }
 
 impl ClTy {
@@ -162,6 +163,7 @@ impl ClTy {
             ClTy::I64 => types::I64,
             ClTy::F64 => types::F64,
             ClTy::I32x4 => types::I32X4,
+            ClTy::F32x4 => types::F32X4,
         }
     }
 }
@@ -324,6 +326,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Bool => ClTy::I8,
         Type::InlineSum(layout) => inline_sum::register(*layout),
         Type::Int32x4 => ClTy::I32x4,
+        Type::Float32x4 => ClTy::F32x4,
         Type::Int(_) | Type::UInt(_) | Type::LitInt(_) | Type::Enum(_) => ClTy::I64,
         Type::Float(_) | Type::LitFloat(_) => ClTy::F64,
         Type::Str | Type::Ptr => ClTy::I64,
@@ -345,6 +348,10 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
         types::I32X4 => {
             let zero = builder.ins().iconst(types::I32, 0);
             builder.ins().splat(types::I32X4, zero)
+        }
+        types::F32X4 => {
+            let zero = builder.ins().f32const(0.0);
+            builder.ins().splat(types::F32X4, zero)
         }
         _ => builder.ins().iconst(ty, 0),
     }
@@ -382,8 +389,8 @@ fn signature_for(f: &FnDef, compiler: &AotCompiler<'_>) -> Result<Signature, Str
     if f.is_extern && (compiler.is_value_type(&f.ret) || f.params.iter().any(|(_, t)| compiler.is_value_type(t))) {
         return Err(format!("AOT does not support value structs in extern function `{}`", f.key));
     }
-    if f.is_extern && (f.ret.contains_int32x4() || f.params.iter().any(|(_, t)| t.contains_int32x4())) {
-        return Err(format!("AOT does not support int32x4 in extern function `{}`", f.key));
+    if f.is_extern && (f.ret.contains_simd128() || f.params.iter().any(|(_, t)| t.contains_simd128())) {
+        return Err(format!("AOT does not support int32x4 or float32x4 in extern function `{}`", f.key));
     }
     let mut sig = Signature::new(compiler.call_conv);
     if is_method_key(&f.key) {
@@ -1172,8 +1179,10 @@ impl<'a> AotCompiler<'a> {
             let sig = signature_for(&f, self)?;
             let internal_sum = f.ret.contains_inline_sum()
                 || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
+            let internal_float_vector = f.ret == Type::Float32x4
+                || f.params.iter().any(|(_, ty)| *ty == Type::Float32x4);
             let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
-                && !internal_sum && f.generic_instance.is_none()
+                && !internal_sum && !internal_float_vector && f.generic_instance.is_none()
             {
                 Linkage::Export
             } else {
@@ -2119,7 +2128,7 @@ impl<'a> AotCompiler<'a> {
             return Err("AOT task parameter mismatch".into());
         }
         for (arg, (_, ty)) in args.iter().zip(&params) {
-            if ty.contains_int32x4() || self.expr_type(arg.id)?.contains_int32x4() {
+            if ty.contains_simd128() || self.expr_type(arg.id)?.contains_simd128() {
                 return Err("AOT cannot pass int32x4 through task slots".into());
             }
             let value = self.expr(builder, state, arg)?;
@@ -2510,7 +2519,7 @@ impl<'a> AotCompiler<'a> {
                 if let Some(value) = value {
                     let raw = self.expr(builder, state, value)?;
                     let ret = builder.func.signature.returns.first().map(|p| p.value_type);
-                    simd::check_abi(builder, raw, ret == Some(types::I32X4))?;
+                    simd::check_abi(builder, raw, ret)?;
                     let out = match self.expr_type(value.id)? {
                         Type::Bool => self.as_bool(builder, raw),
                         _ => raw,
@@ -2594,7 +2603,12 @@ impl<'a> AotCompiler<'a> {
     ) -> Result<Value, String> {
         let ty = self.expr_type(expr.id)?;
         simd::check_type(&ty)?;
-        let vector = ty == Type::Int32x4 || self.is_value_type(&ty) || inline_sum::uses_split_carrier(&ty);
+        let vector = match &ty {
+            Type::Float32x4 => Some(types::F32X4),
+            Type::Int32x4 => Some(types::I32X4),
+            _ if self.is_value_type(&ty) || inline_sum::uses_split_carrier(&ty) => Some(types::I32X4),
+            _ => None,
+        };
         let single = matches!(ty, Type::Float(wang_core::types::FloatTy::F32));
         let value = self.lower_expr(builder, state, expr, ty)?;
         // Coercion to any or an erased generic can change the checked type
@@ -3026,7 +3040,7 @@ impl<'a> AotCompiler<'a> {
         }
         for item in plan.items {
             let mut v = self.expr(builder, state, item)?;
-            simd::check_abi(builder, v, false)?;
+            simd::check_abi(builder, v, None)?;
             let ty = self.expr_type(item.id)?;
             let target = element_ty.clone().unwrap_or_else(|| ty.clone());
             if matches!(target, Type::Float(_) | Type::LitFloat(_))
@@ -3069,7 +3083,7 @@ impl<'a> AotCompiler<'a> {
         value: Value,
         expected: ClType,
     ) -> Result<Value, String> {
-        simd::check_abi(builder, value, expected == types::I32X4)?;
+        simd::check_abi(builder, value, Some(expected))?;
         if expected == types::F64 && builder.func.dfg.value_type(value) == types::I64 {
             // Numeric conversion is distinct from unpacking an erased i64 ABI slot.
             return Ok(match self.expr_type(operand.id)? {
@@ -3413,7 +3427,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             ClTy::I64 => self.store_slot(builder, value),
-            ClTy::I32x4 => value,
+            ClTy::I32x4 | ClTy::F32x4 => value,
         }
     }
 
@@ -4630,6 +4644,9 @@ impl<'a> AotCompiler<'a> {
             }
             return Ok(inline_sum::compare_split(builder, lhs, rhs, op == BinOp::Eq));
         }
+        if *lhs_ty == Type::Float32x4 || *rhs_ty == Type::Float32x4 {
+            return Err("AOT float32x4 arithmetic requires a checked SIMD operation; compare individual lanes".into());
+        }
         if *lhs_ty == Type::Int32x4 || *rhs_ty == Type::Int32x4 {
             if lhs_ty != rhs_ty || !matches!(op, BinOp::Eq | BinOp::Ne) {
                 return Err("AOT int32x4 only supports == and !=; use Simd for arithmetic".into());
@@ -4988,6 +5005,7 @@ impl<'a> AotCompiler<'a> {
         to: &Type,
     ) -> Result<Value, String> {
         match (from, to) {
+            (Type::Float32x4, Type::Float32x4) => Ok(value),
             // A typed channel is still the same handle after identity or
             // one-way erasure. An erased input never reaches a typed slot.
             (Type::Channel(_), _) if from == to || matches!(to, Type::Any) => Ok(value),

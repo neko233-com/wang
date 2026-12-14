@@ -21,7 +21,15 @@ fn main() {
 
 `Simd.SizeOf` 和 `Simd.AlignOf` 只接受 `int32x4` 值，不是通用的类型反射接口。自定义 `struct Vector3 { x: float32; y: float32; z: float32; }` 的逻辑大小是 12 字节，对齐 4 字节。用 `wang layout point.wang --type Vector3 --json` 查询声明所在文件，不要用 16 字节的 `Simd.Store` 覆盖 12 字节的记录。类型键与布局指纹的区别见[语言基础](foundation.md)。
 
-[编译期效果契约](effects.md)的内置函数检查只接受上述构造、算术、取通道和布局查询原语。缓冲区读写 `Simd.Load` / `Simd.Store` 不在可证明范围内；无 I/O 不意味着一定满足 `@Pure` 或 `@NoPanic`。
+### 浮点寄存器向量
+
+- `Simd.Float32x4(a: float32, b: float32, c: float32, d: float32) -> float32x4`按顺序构造四路 binary32。
+- `Simd.AddFloat32(a: float32x4, b: float32x4) -> float32x4`和同签名的 `Simd.MulFloat32`逐通道做一次 binary32 运算，不修改输入，不自动融合。
+- `Simd.LaneFloat32(v: float32x4, index: int32) -> float32`只接受 0–3 的整数字面量。
+
+这组浮点操作不开放缓冲区读写、布局求值或整体比较。类型的使用范围与示例见[语言参考](language-reference.md#定长向量与列布局)。
+
+[编译期效果契约](effects.md)目前只对支持范围内的整数向量路径做静态证明，不包括缓冲区读写 `Simd.Load`/ `Simd.Store`或新的浮点向量。无 I/O 不意味着一定满足 `@Pure`或 `@NoPanic`。
 
 > **实现规则**：[内置库必须用 Wang 编写](implementation-policy.md)，源码位于 `crates/wang-core/stdlib/`。下表同时记录现有宿主命名空间和原语，不表示这些实现已全部迁移到 Wang。新增可由 Wang 表达的算法和库逻辑不得塞进后端。
 

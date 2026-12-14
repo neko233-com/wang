@@ -1,0 +1,73 @@
+fn mark(out: List<int>, tag: int, value: float32) -> float32 {
+    out.Push(tag);
+    return value;
+}
+
+fn marked_vector(out: List<int>) -> float32x4 {
+    return Simd.Float32x4(mark(out, 1, 1.0), mark(out, 2, 2.0), mark(out, 3, 3.0), mark(out, 4, 4.0));
+}
+
+fn add_vec(a: float32x4, b: float32x4) -> float32x4 {
+    return Simd.AddFloat32(a, b);
+}
+
+fn rounded_then_added(a: float32x4, b: float32x4, c: float32x4) -> float32x4 {
+    return Simd.AddFloat32(Simd.MulFloat32(a, b), c);
+}
+
+fn bits(value: float32) -> uint32 {
+    return Math.Float32ToBits(value);
+}
+
+@test
+fn lanes_are_evaluated_once_in_order_and_vectors_copy_by_value() {
+    let trace: List<int> = List.New();
+    let first = marked_vector(trace);
+    let second = first as float32x4;
+    var changed = second;
+    changed = Simd.MulFloat32(changed, Simd.Float32x4(2.0, 2.0, 2.0, 2.0));
+    AssertEq(Simd.LaneFloat32(first, 3), 4.0);
+    AssertEq(Simd.LaneFloat32(changed, 3), 8.0);
+    AssertEq(trace.Len(), 4);
+    AssertEq(trace[0], 1);
+    AssertEq(trace[1], 2);
+    AssertEq(trace[2], 3);
+    AssertEq(trace[3], 4);
+    let zero = Simd.LaneFloat32(marked_vector(trace), 0);
+    AssertEq(zero, 1.0);
+    AssertEq(trace.Len(), 8);
+}
+
+@test
+fn checked_float_lanes_round_binary32_without_fusing_multiply_and_add() {
+    let tiny = Math.Float32FromBits(1);
+    let neg_zero = Math.Float32FromBits(0x8000_0000);
+    let plus_inf = Math.Float32FromBits(0x7f80_0000);
+    let minus_inf = Math.Float32FromBits(0xff80_0000);
+    let sum = add_vec(
+    Simd.Float32x4(16777216.0, tiny, neg_zero, plus_inf),
+    Simd.Float32x4(1.0, tiny, neg_zero, minus_inf)
+    );
+    Assert(bits(Simd.LaneFloat32(sum, 0)) == 0x4b80_0000);
+    Assert(bits(Simd.LaneFloat32(sum, 1)) == 2);
+    Assert(bits(Simd.LaneFloat32(sum, 2)) == 0x8000_0000);
+    Assert(bits(Simd.LaneFloat32(sum, 3)) == 0x7fc0_0000);
+
+    let above_one = Math.Float32FromBits(0x3f80_0001);
+    let below_one = Math.Float32FromBits(0x3f7f_ffff);
+    let separate = rounded_then_added(
+    Simd.Float32x4(above_one, 2.0, -3.0, 4.0),
+    Simd.Float32x4(below_one, 3.0, 2.0, 5.0),
+    Simd.Float32x4(-1.0, 1.0, 2.0, 3.0)
+    );
+    Assert(bits(Simd.LaneFloat32(separate, 0)) == 0);
+    AssertEq(Simd.LaneFloat32(separate, 1), 7.0);
+    AssertEq(Simd.LaneFloat32(separate, 2), -4.0);
+    AssertEq(Simd.LaneFloat32(separate, 3), 23.0);
+}
+
+fn main() {
+    lanes_are_evaluated_once_in_order_and_vectors_copy_by_value();
+    checked_float_lanes_round_binary32_without_fusing_multiply_and_add();
+    Io.Println("float32x4 register checks passed");
+}

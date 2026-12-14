@@ -2228,6 +2228,7 @@ fn checked_any_cast(
         Type::InlineSum(_) => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
+        Type::Float32x4 => false, // a register vector cannot cross the Any boundary
         Type::Int(target) => match &value {
             Value::Int(v) => *v == target.wrap(*v),
             Value::UInt(v) => *v <= target.max() as u64,
@@ -2337,6 +2338,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Bool => Value::Bool(false),
         Type::Int(t) => Value::Int(t.wrap(0)),
         Type::Int32x4 => Value::Int32x4(Int32x4::default()),
+        Type::Float32x4 => Value::Void, // concrete vectors require an initializer
         Type::UInt(t) => Value::UInt(t.wrap(0)),
         Type::Float(_) => Value::Float(0.0),
         Type::Str => Value::str(""),

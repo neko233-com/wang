@@ -16,7 +16,7 @@ use crate::interp::{RuntimeError, SendValue, Vm};
 use crate::ir::{AssertionFailure, SimdOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
-use crate::value::{values_equal, ArenaRefInner, FnValue, Int32x4, MemView, Obj, Value};
+use crate::value::{values_equal, ArenaRefInner, Float32x4, FnValue, Int32x4, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
@@ -1218,6 +1218,22 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             };
             let lanes = [lane(*a)?, lane(*b)?, lane(*c)?, lane(*d)?];
             Ok(Value::Int32x4(Int32x4(lanes)))
+        }
+        (SimdOp::Float32x4, [Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)]) => {
+            Ok(Value::Float32x4(Float32x4([*a as f32, *b as f32, *c as f32, *d as f32])))
+        }
+        (SimdOp::AddFloat32 | SimdOp::MulFloat32, [Value::Float32x4(a), Value::Float32x4(b)]) => {
+            let lanes = std::array::from_fn(|i| match op {
+                SimdOp::AddFloat32 => a.0[i] + b.0[i],
+                SimdOp::MulFloat32 => a.0[i] * b.0[i],
+                _ => unreachable!(),
+            });
+            Ok(Value::Float32x4(Float32x4(lanes)))
+        }
+        (SimdOp::LaneFloat32(index), [Value::Float32x4(v)]) => {
+            let lane = v.0.get(usize::from(index))
+                .ok_or_else(|| err(module, span, "`Simd.LaneFloat32` index must be in 0..3"))?;
+            Ok(Value::Float(f64::from(*lane)))
         }
         (SimdOp::Add | SimdOp::Sub | SimdOp::Mul, [Value::Int32x4(a), Value::Int32x4(b)]) => {
             let operation: fn(i32, i32) -> i32 = match op {

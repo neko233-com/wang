@@ -17,6 +17,16 @@ const _: () = {
     assert!(std::mem::align_of::<Int32x4>() == 16);
 };
 
+/// Packed binary32 lanes, not the VM's scalar f64 carrier or an integer vector.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug)]
+pub struct Float32x4(pub [f32; 4]);
+
+const _: () = {
+    assert!(std::mem::size_of::<Float32x4>() == 16);
+    assert!(std::mem::align_of::<Float32x4>() == 16);
+};
+
 #[derive(Clone, Debug)]
 pub struct Obj {
     pub key: String,
@@ -185,6 +195,7 @@ pub enum Value {
     InlineSum(InlineSumValue),
     Int(i64),
     Int32x4(Int32x4),
+    Float32x4(Float32x4),
     /// Inline field bits in declaration order. The checked expression carries
     /// the nominal type; these values never escape to erased or object slots.
     Record([u32; 4]),
@@ -322,6 +333,7 @@ impl Value {
             Value::InlineSum(value) => value.layout().to_string(),
             Value::Int(_) => "int".to_string(),
             Value::Int32x4(_) => "int32x4".to_string(),
+            Value::Float32x4(_) => "float32x4".to_string(),
             Value::Record(_) => "value struct".to_string(),
             Value::UInt(_) => "uint".to_string(),
             Value::Float(_) => "float64".to_string(),
@@ -358,6 +370,7 @@ impl Value {
             },
             Value::Int(v) => v.to_string(),
             Value::Int32x4(Int32x4([a, b, c, d])) => format!("int32x4({a}, {b}, {c}, {d})"),
+            Value::Float32x4(Float32x4(lanes)) => format!("float32x4({lanes:?})"),
             Value::Record(_) => "<value struct>".to_string(),
             Value::UInt(v) => v.to_string(),
             Value::Float(v) => format_float(*v),

@@ -826,8 +826,8 @@ impl Checker {
             if let Some(family) = Self::signature_sum(&ret, &params) {
                 self.reject_sum(module, method.span, family, "interface signatures");
             }
-            if ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()) {
-                self.error(module, method.span, "`int32x4` is not supported in interface signatures");
+            if ret.contains_simd128() || params.iter().any(|(_, ty)| ty.contains_simd128()) {
+                self.error(module, method.span, "SIMD vectors (`int32x4` or `float32x4`) are not supported in interface signatures");
             }
             methods.push(FnDef {
                 key: format!("{}::{}", key, method.name),
@@ -993,8 +993,8 @@ impl Checker {
             if let Some(family) = ty.inline_sum() {
                 self.reject_sum(module, field.span, family, "class fields");
             }
-            if ty.contains_int32x4() {
-                self.error(module, field.span, "class fields cannot contain `int32x4`");
+            if ty.contains_simd128() {
+                self.error(module, field.span, "class fields cannot contain SIMD vectors (`int32x4` or `float32x4`)");
             }
             if ty == Type::Void {
                 self.error(module, field.span, "struct fields cannot have type `void`");
@@ -1149,10 +1149,13 @@ impl Checker {
         if let Some(family) = Self::signature_sum(&ret, &params) {
             self.reject_sum(module, decl.span, family, "method signatures");
         }
+        if ret == Type::Float32x4 || params.iter().any(|(_, ty)| *ty == Type::Float32x4) {
+            self.error(module, decl.span, "`float32x4` signatures require a direct synchronous Wang free function");
+        }
         if decl.body.is_none()
-            && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
+            && (ret.contains_simd128() || params.iter().any(|(_, ty)| ty.contains_simd128()))
         {
-            self.error(module, decl.span, "`int32x4` is not supported in extern signatures");
+            self.error(module, decl.span, "SIMD vectors (`int32x4` or `float32x4`) are not supported in extern signatures");
         }
         self.functions.insert(
             key.clone(),
@@ -1252,10 +1255,15 @@ impl Checker {
                 self.reject_sum(module, decl.span, family, "extern, entry, generic, annotated or async signatures");
             }
         }
-        if (is_extern || (module == self.entry && decl.name == "main"))
-            && (ret.contains_int32x4() || params.iter().any(|(_, ty)| ty.contains_int32x4()))
+        if (decl.is_async || !decl.type_params.is_empty())
+            && (ret == Type::Float32x4 || params.iter().any(|(_, ty)| *ty == Type::Float32x4))
         {
-            self.error(module, decl.span, "`int32x4` is not supported in extern or entry signatures");
+            self.error(module, decl.span, "`float32x4` signatures require a direct synchronous Wang free function");
+        }
+        if (is_extern || (module == self.entry && decl.name == "main"))
+            && (ret.contains_simd128() || params.iter().any(|(_, ty)| ty.contains_simd128()))
+        {
+            self.error(module, decl.span, "SIMD vectors (`int32x4` or `float32x4`) are not supported in extern or entry signatures");
         }
         if let Some(body) = &decl.body {
             if let Some(last) = decl.params.last() {
@@ -1369,8 +1377,8 @@ impl Checker {
             if let Some(family) = ty.inline_sum().or_else(|| g.ty.inline_sum()) {
                 self.reject_sum(g.module, g.span, family, "global storage");
             }
-            if ty.contains_int32x4() || g.ty.contains_int32x4() {
-                self.error(g.module, g.span, "globals cannot contain `int32x4`");
+            if ty.contains_simd128() || g.ty.contains_simd128() {
+                self.error(g.module, g.span, "globals cannot contain SIMD vectors (`int32x4` or `float32x4`)");
             }
             if let Some(global) = self.globals.get_mut(&g.key) {
                 global.ty = if matches!(ty, Type::Error | Type::Void) {
@@ -1570,8 +1578,8 @@ impl Checker {
                     self.error(module, tr.span, "arrays cannot contain a value struct");
                     return Type::Error;
                 }
-                if inner_ty.contains_int32x4() {
-                    self.error(module, tr.span, "arrays cannot contain `int32x4`");
+                if inner_ty.contains_simd128() {
+                    self.error(module, tr.span, "arrays cannot contain SIMD vectors (`int32x4` or `float32x4`)");
                     return Type::Error;
                 }
                 if inner_ty == Type::Void || inner_ty.is_error() {
@@ -1614,8 +1622,8 @@ impl Checker {
                         self.error(module, tr.span, "value struct cannot be a generic type argument");
                         return Type::Error;
                     }
-                    if resolved.iter().any(Type::contains_int32x4) {
-                        self.error(module, tr.span, "`int32x4` cannot be a generic type argument");
+                    if resolved.iter().any(Type::contains_simd128) {
+                        self.error(module, tr.span, "SIMD vectors (`int32x4` or `float32x4`) cannot be a generic type argument");
                         return Type::Error;
                     }
                     if resolved.iter().any(|t| t.is_error() || t == &Type::Void) {
@@ -1992,8 +2000,8 @@ impl Checker {
                             self.reject_sum(self.current_module, v.span, family, "erased returns");
                         }
                     }
-                    if self.current_ret == Type::Any && actual.contains_int32x4() {
-                        self.error(self.current_module, v.span, "cannot return `int32x4` as `any`");
+                    if self.current_ret == Type::Any && actual.contains_simd128() {
+                        self.error(self.current_module, v.span, "cannot return SIMD vectors (`int32x4` or `float32x4`) as `any`");
                     }
                 } else {
                     self.error(
@@ -2030,12 +2038,12 @@ impl Checker {
                         self.error(self.current_module, *span, "cannot pass a value struct through task slots");
                     }
                     let vector_receiver = matches!(&callee.kind, ExprKind::Field { base, .. }
-                        if self.types.get(base.id as usize).is_some_and(Type::contains_int32x4));
+                        if self.types.get(base.id as usize).is_some_and(Type::contains_simd128));
                     if let Some(family) = result.inline_sum().or_else(|| self.sum_argument(args)) {
                         self.reject_sum(self.current_module, *span, family, "tasks");
                     }
-                    if vector_receiver || result.contains_int32x4() || self.has_vector_arg(args) {
-                        self.error(self.current_module, *span, "cannot pass `int32x4` through task slots");
+                    if vector_receiver || result.contains_simd128() || self.has_vector_arg(args) {
+                        self.error(self.current_module, *span, "cannot pass SIMD vectors (`int32x4` or `float32x4`) through task slots");
                     }
                 }
             }
@@ -2228,10 +2236,15 @@ impl Checker {
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
+        if actual == Type::Float32x4 && self.async_depth > 0 {
+            self.error(self.current_module, e.span, "`float32x4` is not supported in async bodies");
+            self.set_type(e.id, Type::Error);
+            return Type::Error;
+        }
         // Inference can create arrays, references or function values without
         // passing through resolve_type. Only direct 128-bit slots are supported.
-        if actual != Type::Int32x4 && actual.contains_int32x4() {
-            self.error(self.current_module, e.span, format!("cannot store `int32x4` in `{actual}`"));
+        if !actual.is_simd128() && actual.contains_simd128() {
+            self.error(self.current_module, e.span, format!("cannot store SIMD vectors (`int32x4` or `float32x4`) in `{actual}`"));
             self.set_type(e.id, Type::Error);
             return Type::Error;
         }
@@ -2263,6 +2276,9 @@ impl Checker {
                 for seg in segs {
                     if let StrSeg::Expr(inner) = seg {
                         let ty = self.check_expr(inner, None);
+                        if ty == Type::Float32x4 {
+                            self.error(module, inner.span, "extract `float32x4` lanes before interpolation");
+                        }
                         if self.is_record(&ty) {
                             self.error(module, inner.span, "cannot interpolate a value struct; use its fields");
                         }
@@ -2894,6 +2910,10 @@ impl Checker {
     }
 
     fn check_equality(&mut self, span: Span, lt: &Type, rt: &Type, left: &Expr, right: &Expr) {
+        if lt == &Type::Float32x4 || rt == &Type::Float32x4 {
+            self.error(self.current_module, span, "compare `float32x4` lanes individually");
+            return;
+        }
         if self.is_record(lt) || self.is_record(rt) {
             self.error(self.current_module, span, "compare value struct fields individually");
             return;
@@ -3838,7 +3858,7 @@ impl Checker {
     }
 
     fn has_vector_arg(&self, args: &[Expr]) -> bool {
-        args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(Type::contains_int32x4))
+        args.iter().any(|arg| self.types.get(arg.id as usize).is_some_and(Type::contains_simd128))
     }
 
     fn check_builtin(&mut self, id: ExprId, name: &str, args: &[Expr], span: Span) -> Option<Type> {
@@ -3878,7 +3898,7 @@ impl Checker {
                 return Some(ret);
             }
             Err(index) => {
-                self.error(module, index, "`Simd.Lane` requires an integer literal index in 0..3");
+                self.error_code(module, index, "E_SIMD_LANE", format!("`{name}` requires an integer literal index in 0..3"));
                 return Some(Type::Error);
             }
             Ok(None) => {}
@@ -4552,10 +4572,12 @@ impl Checker {
         if self.has_record_arg(args) {
             self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
         }
-        if !matches!(name, "Io.Print" | "Io.Println" | "AssertEq" | "AssertNe")
+        if args.iter().any(|arg| self.types.get(arg.id as usize) == Some(&Type::Float32x4)) {
+            self.error(module, span, format!("`{name}` cannot accept `float32x4`; extract individual lanes"));
+        } else if !matches!(name, "Io.Print" | "Io.Println" | "AssertEq" | "AssertNe")
             && self.has_vector_arg(args)
         {
-            self.error(module, span, format!("`{name}` cannot accept `int32x4` arguments"));
+            self.error(module, span, format!("`{name}` cannot accept SIMD vector arguments (`int32x4` or `float32x4`)"));
         }
         self.set_res(id, Res::Builtin { name: name.to_owned() });
         Some(ret)
@@ -4593,7 +4615,7 @@ fn assignable(from: &Type, to: &Type) -> bool {
     match (from, to) {
         (a, b) if a == b => true,
         (a, b) if a.restores_erased_channel(b) => false,
-        (Int32x4 | InlineSum(_), _) | (_, Int32x4 | InlineSum(_)) => false,
+        (Int32x4 | Float32x4 | InlineSum(_), _) | (_, Int32x4 | Float32x4 | InlineSum(_)) => false,
         // `any` is a top type: values flow into it implicitly, but a downcast
         // needs an explicit checked `as`. Generic erasure is bidirectional
         // only outside the typed boundaries checked above.
@@ -4628,7 +4650,7 @@ fn castable(from: &Type, to: &Type) -> bool {
     if from == to {
         return true;
     }
-    if from.contains_int32x4() || to.contains_int32x4() || from.contains_inline_sum() || to.contains_inline_sum() {
+    if from.contains_simd128() || to.contains_simd128() || from.contains_inline_sum() || to.contains_inline_sum() {
         return false;
     }
     // Dynamic values do not carry an enum identity. Do not let an

@@ -1,0 +1,5 @@
+## Design
+
+Use the existing resolved SimdOp and operand plan; only the checked lane immediate is supplied to execution. New intrinsic names are explicit and do not overload the integer operations. Float32x4 stores an aligned four-f32 payload in the VM and uses a distinct F32X4 register type in Cranelift. Scalar Wang float32 uses F64 as an internal carrier; constructing a vector demotes each input and extracting a lane promotes its f32 result. Add and Multiply each round independently in binary32. No reassociation, fusion, or precise NaN payload preservation is introduced. The private I32X4 inline sum and value struct representation are unchanged.
+
+Shared storage barriers apply to both public vector types. No new function-reference, generic erasure, fields, globals, arrays, Task or external ABI support follows from the new register type. Float-vector memory loads/stores, layout queries, whole-value printing/formatting/equality and proof annotations are not promoted by this slice. Check actual PE/VM and named source rejection cases.
