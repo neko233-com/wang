@@ -218,3 +218,91 @@ fn csv_bad_quotes_and_terminal_errors() {
     failure(open.feed("\""), "unterminated_quote", 2, 2);
     failure(open.finish(), "unterminated_quote", 2, 2);
 }
+
+@test
+fn csv_chunk_budget_precedes_bom_and_line_endings() {
+    let d = csvstream.reader(",", 2, 6, 1);
+    let text = "\u{feff}01,\"🧾\"\r\n";
+    AssertEq(text.Len(), 9);
+    failure(d.feed_limited("", -1), "invalid_chunk_limit", 1, 1);
+    failure(d.feed_limited(text, 8), "chunk_too_long", 1, 1);
+    assert_clean_csv_end(d.feed_limited("", 0));
+    let exact = d.feed_limited(text, 9);
+    Assert(exact.ok);
+    AssertEq(exact.rows.Len(), 1);
+    AssertEq(exact.rows.Get(0).fields.Join("|"), "01|🧾");
+    assert_clean_csv_end(d.finish());
+    failure(d.feed_limited("extra", -1), "finished", 2, 1);
+    assert_clean_csv_end(d.finish());
+}
+
+@test
+fn csv_chunk_retry_preserves_crlf_and_quoted_field_state() {
+    let d = csvstream.reader(",", 2, 16, 2);
+    let first = d.feed("ok,y\r");
+    AssertEq(first.rows.Len(), 1);
+    failure(d.feed_limited("\n1,\"a\"", 5), "chunk_too_long", 2, 1);
+    assert_clean_csv_end(d.feed_limited("\n1,\"a\"", 6));
+    failure(d.feed_limited("\"b\"\n", 3), "chunk_too_long", 2, 2);
+    failure(d.feed_limited("x", -1), "invalid_chunk_limit", 2, 2);
+    let second = d.feed_limited("\"b\"\n", 4);
+    Assert(second.ok);
+    AssertEq(second.rows.Len(), 1);
+    AssertEq(second.rows.Get(0).fields.Join("|"), "1|a\"b");
+    AssertEq(first.rows.Get(0).fields.Join("|"), "ok|y");
+    assert_clean_csv_end(d.finish());
+}
+
+@test
+fn csv_chunk_rejection_precedes_parsing_but_not_terminal_failure() {
+    let d = csvstream.reader(",", 2, 10, 5);
+    let chunk = "x,y\n1,a,b\n";
+    failure(d.feed_limited(chunk, 0), "chunk_too_long", 1, 1);
+    let failed = d.feed_limited(chunk, chunk.Len());
+    Assert(!failed.ok);
+    AssertEq(failed.code, "too_many_columns");
+    AssertEq(failed.record, 2);
+    AssertEq(failed.column, 3);
+    AssertEq(failed.rows.Len(), 1);
+    AssertEq(failed.rows.Get(0).fields.Join("|"), "x|y");
+    failure(d.feed_limited(chunk, 0), "too_many_columns", 2, 3);
+    failure(d.feed_limited("", -1), "too_many_columns", 2, 3);
+    failure(d.finish(), "too_many_columns", 2, 3);
+}
+
+@test
+fn csv_output_budget_counts_escaping_and_multibyte_delimiters() {
+    let fields: List<string> = List.New();
+    fields.Push("A\"B");
+    fields.Push("\r\n🧾");
+    fields.Push("");
+    let expected = "\"A\"\"B\"界\"\r\n🧾\"界\"\"\r\n";
+    AssertEq(expected.Len(), 17);
+    var cap: int32 = 0;
+    while (cap < expected.Len()) {
+        AssertEq(csvstream.encode_row_limited(fields, "界", cap), "");
+        cap += 1;
+    }
+    let text = csvstream.encode_row_limited(fields, "界", expected.Len());
+    AssertEq(text, expected);
+    AssertEq(text, csvstream.encode_row(fields, "界"));
+    AssertEq(csvstream.encode_row_limited(fields, "界", 2147483647), expected);
+    let d = csvstream.reader("界", 3, 15, 1);
+    let result = d.feed_limited(text, 17);
+    Assert(result.ok);
+    AssertEq(result.rows.Len(), 1);
+    AssertEq(result.rows.Get(0).fields.Join("|"), "A\"B|\r\n🧾|");
+    AssertEq(fields.Join("|"), "A\"B|\r\n🧾|");
+    assert_clean_csv_end(d.finish());
+}
+
+@test
+fn csv_output_budget_empty_field_and_quote_only() {
+    AssertEq(csvstream.encode_row_limited([""], ",", -1), "");
+    AssertEq(csvstream.encode_row_limited([""], ",", 3), "");
+    AssertEq(csvstream.encode_row_limited([""], ",", 4), "\"\"\r\n");
+    AssertEq(csvstream.encode_row_limited(["\""], ",", 5), "");
+    AssertEq(csvstream.encode_row_limited(["\""], ",", 6), "\"\"\"\"\r\n");
+    AssertEq(csvstream.encode_row_limited(["", ""], ",", 6), "");
+    AssertEq(csvstream.encode_row_limited(["", ""], ",", 7), "\"\",\"\"\r\n");
+}
