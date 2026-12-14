@@ -36,7 +36,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "generics",
         priority: "P0",
         status: "partial",
-        scope: "仍有 TypeParam 擦除；值结构和向量禁止进入该边界。",
+        scope: "受限标量自由函数可编译成实际具体签名；未标注函数仍有 TypeParam 擦除。",
     },
     Contract {
         id: "nullability",

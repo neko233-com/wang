@@ -1,0 +1,118 @@
+use std::sync::Arc;
+use wang_core::ast::Stmt;
+use wang_core::checker::{Res, SCALAR_INSTANCE_LIMIT};
+use wang_core::driver::build_sources;
+use wang_core::types::{FloatTy, IntTy};
+use wang_core::{BufferHost, CheckedProject, Diagnostic, Type, Vm};
+
+const DECL: &str = "@Specialize fn pass<T>(value:T) -> T { return value; }";
+
+fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn rejects(source: &str, code: &str) {
+    let ds = check(source).unwrap_err();
+    assert!(ds.iter().any(|d| d.code.as_deref() == Some(code)), "{source}: {ds:?}");
+}
+
+#[test]
+fn creates_concrete_checked_bodies_with_fresh_ids_and_reuses_instances() {
+    let project = check(&format!("{DECL} {}", r#"
+        fn main() {
+            Io.Println(pass(1.25));
+            Io.Println(pass(true));
+            Io.Println(pass(1.75));
+            Io.Println(pass(7));
+        }
+    "#)).unwrap();
+    let template = &project.functions["m0::pass"];
+    let first_return = |key: &str| {
+        let def = &project.functions[key];
+        let Stmt::Return { value: Some(value), .. } = &def.body.as_ref().unwrap().stmts[0] else {
+            panic!("expected checked return");
+        };
+        value.id
+    };
+    let mut ids = std::collections::HashSet::from([first_return(&template.key)]);
+    let instances: Vec<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref().map(|g| (f,g))).collect();
+    assert_eq!(instances.len(), 3);
+    for expected in [Type::Float(FloatTy::F64), Type::Bool, Type::Int(IntTy::I32)] {
+        let (f, metadata) = instances.iter().find(|(f, _)| f.ret == expected).unwrap();
+        assert_eq!(metadata.template, template.key);
+        assert_eq!(metadata.concrete_types, [expected.clone()]);
+        assert!(f.type_params.is_empty() && !f.is_pub);
+        assert_eq!(f.params[0].1, expected);
+        let id = first_return(&f.key);
+        assert!(ids.insert(id));
+        assert_eq!(project.types[id as usize], expected);
+        let direct_calls = project.resolutions.iter()
+            .filter(|r| matches!(r, Res::Fn { module, name, .. } if *module == f.module && *name == f.name)).count();
+        assert_eq!(direct_calls, if expected == Type::Float(FloatTy::F64) { 2 } else { 1 });
+    }
+    assert_eq!(project.types[first_return(&template.key) as usize], Type::TypeParam);
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project.clone(), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "1.25\ntrue\n1.75\n7\n");
+    for function in std::iter::once(template).chain(instances.iter().map(|(f, _)| *f)) {
+        let diagnostics = vm.run_function(function.module, &function.name, Vec::new()).unwrap_err();
+        assert!(diagnostics[0].message.contains("direct checked call"), "{diagnostics:?}");
+    }
+}
+
+#[test]
+fn distinguishes_same_short_template_name_by_qualified_module() {
+    let project = build_sources("main.wang", &[
+        ("main.wang".into(), r#"import "a.wang" as a; import "b.wang" as b;
+            fn main() { Io.Println(a.Choose(true,1.25,2.5)); Io.Println(b.Choose(true,1.25,2.5)); }"#.into()),
+        ("a.wang".into(), "@Specialize pub fn Choose<T>(left:bool,a:T,b:T)->T { if (left) { return a; } return b; }".into()),
+        ("b.wang".into(), "@Specialize pub fn Choose<T>(left:bool,a:T,b:T)->T { if (left) { return b; } return a; }".into()),
+    ]).unwrap();
+    let identities: std::collections::HashSet<_> = project.functions.values()
+        .filter_map(|f| f.generic_instance.as_ref()).map(|g| &g.template).collect();
+    assert_eq!(identities.len(), 2);
+    assert!(identities.iter().all(|key| key.ends_with("::Choose")));
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "1.25\n2.5\n");
+}
+
+#[test]
+fn unsupported_types_forms_and_indirect_escapes_fail_closed() {
+    for (tail, code) in [
+        ("fn main() { let raw:any = 1; pass(raw); }", "E_GENERIC_INFERENCE"),
+        ("fn main() { pass(\"text\"); }", "E_GENERIC_INFERENCE"),
+        ("fn main() { pass([1]); }", "E_GENERIC_INFERENCE"),
+        ("fn main() { let handle = pass; }", "E_GENERIC_TARGET"),
+        ("fn main() { Task.Launch(pass, 1); }", "E_GENERIC_TARGET"),
+        ("fn main() { Task.Launch(pass(1)); }", "E_GENERIC_TARGET"),
+        ("var init = pass(1);", "E_GENERIC_TARGET"),
+        ("@Specialize fn wrong<T>(a:T,b:T)->T { return a; } fn main() { wrong(true,1); }", "E_GENERIC_INFERENCE"),
+        ("@Specialize fn again<T>(x:T)->T { return again(x); }", "E_GENERIC_DECL"),
+        ("@Specialize fn forwards<T>(x:T)->T { return pass(x); }", "E_GENERIC_DECL"),
+        ("@Specialize fn two<T,U>(x:T,y:U)->T { return x; }", "E_GENERIC_DECL"),
+        ("class C { @Specialize fn wrong<T>(x:T)->T { return x; } }", "E_GENERIC_DECL"),
+        ("@Specialize async fn later<T>(x:T)->T { return x; }", "E_GENERIC_DECL"),
+    ] {
+        rejects(&format!("{DECL} {tail}"), code);
+    }
+    let ds = check(&format!("{DECL} fn main() {{ wang func pass(3); }}")).unwrap_err();
+    assert!(ds.iter().any(|d| d.message.contains("spawn cannot call a specialized generic function")));
+}
+
+#[test]
+fn caps_distinct_instances_and_keeps_unmarked_generic_compatibility() {
+    let mut templates = String::new();
+    let mut calls = String::new();
+    for i in 0..SCALAR_INSTANCE_LIMIT {
+        templates.push_str(&format!("@Specialize fn f{i}<T>(x:T)->T {{ return x; }} "));
+        calls.push_str(&format!("f{i}(7); "));
+    }
+    assert!(check(&format!("{templates} fn main() {{ {calls} f0(8); }}")).is_ok());
+    rejects(&format!("{templates} {DECL} fn main() {{ {calls} pass(9); }}"), "E_GENERIC_BUDGET");
+    let unmarked = check("fn pass<T>(x:T)->T { return x; } fn main() { let expected:bool = pass(true); Assert(expected); }").unwrap();
+    assert!(unmarked.functions.values().all(|f| f.generic_instance.is_none()));
+}

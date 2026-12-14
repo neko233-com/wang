@@ -350,6 +350,18 @@ fn zero_value(builder: &mut FunctionBuilder, ty: ClType) -> Value {
 }
 
 fn symbol_for(key: &str) -> String {
+    if let Some((module, name)) = key.split_once("::") {
+        if wang_core::checker::is_scalar_instance_name(name) {
+            use std::fmt::Write as _;
+            // Reserve a distinct native prefix; no ordinary user symbol can
+            // collide. Hex preserves the exact UTF-8 identity in this check graph.
+            let mut out = format!("wang_specialized_{module}_");
+            for byte in name.bytes() {
+                write!(out, "{byte:02x}").expect("write to String");
+            }
+            return out;
+        }
+    }
     let mut out = String::from("wang_");
     for ch in key.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -1151,7 +1163,9 @@ impl<'a> AotCompiler<'a> {
             let sig = signature_for(&f, self)?;
             let internal_sum = f.ret.contains_inline_sum()
                 || f.params.iter().any(|(_, ty)| ty.contains_inline_sum());
-            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty() && !internal_sum {
+            let linkage = if f.take_params.is_empty() && f.mutable_params.is_empty()
+                && !internal_sum && f.generic_instance.is_none()
+            {
                 Linkage::Export
             } else {
                 Linkage::Local
@@ -1596,11 +1610,17 @@ impl<'a> AotCompiler<'a> {
     fn fn_key_of(&self, expr: &Expr) -> Option<String> {
         match self.program.resolutions.get(expr.id as usize) {
             Some(Res::Fn { module, name, take_params, mutable_params, .. })
-                if take_params.is_empty() && mutable_params.is_empty() =>
+                if take_params.is_empty() && mutable_params.is_empty()
+                    && !wang_core::checker::is_scalar_instance_name(name) =>
             {
                 Some(format!("m{}::{}", module, name))
             }
-            Some(Res::FnRef { module, name }) => Some(format!("m{module}::{name}")),
+            Some(Res::FnRef { module, name }) => {
+                let key = format!("m{module}::{name}");
+                self.program.functions.get(&key).filter(|f| {
+                    !f.is_specialization_template() && f.generic_instance.is_none()
+                }).map(|_| key)
+            }
             _ => None,
         }
     }
@@ -6222,6 +6242,38 @@ mod tests {
                     && s.name().is_ok_and(|name| name.trim_start_matches('_') == "wang_capture_args")
             }), "{target}: expected a relocation dependency on the hosted runtime");
         }
+    }
+
+    #[test]
+    fn concrete_scalar_generic_instances_use_private_real_register_signatures() {
+        use cranelift_object::object::{self, Object, ObjectSymbol, SymbolScope};
+        let build = in_memory_build(r#"
+            @Specialize fn pass<T>(value:T)->T { return value; }
+            fn main() { Io.Println(pass(1.25)); Io.Println(pass(true)); }
+        "#);
+        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        assert!(!compiler.funcs.contains_key("m0::pass"));
+        let instances: Vec<_> = compiler.program.functions.values()
+            .filter(|f| f.generic_instance.is_some()).collect();
+        assert_eq!(instances.len(), 2);
+        let declarations = compiler.module.declarations();
+        for function in instances {
+            let (id, sig) = &compiler.funcs[&function.key];
+            let expected = if function.ret == Type::Bool { types::I8 } else { types::F64 };
+            assert_eq!(sig.params[0].value_type, expected);
+            assert_eq!(sig.returns[0].value_type, expected);
+            assert_eq!(declarations.get_function_decl(*id).linkage, Linkage::Local);
+        }
+        let (bytes, _, _) = compiler.compile().unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        let emitted: Vec<_> = object.symbols().filter(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
+        }).collect();
+        assert_eq!(emitted.len(), 2);
+        assert!(emitted.iter().all(|s| s.is_definition() && s.scope() == SymbolScope::Compilation));
+        assert!(!object.symbols().any(|s| {
+            s.name().is_ok_and(|n| n.trim_start_matches('_') == "wang_bits_f64")
+        }), "direct scalar instances do not use the erased float adapter");
     }
 
     #[test]

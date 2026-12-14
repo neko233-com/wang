@@ -95,6 +95,19 @@ fn symbols_and_check_show_explicit_var_without_changing_ordinary_rows() {
 }
 
 #[test]
+fn specialized_generic_instances_do_not_create_source_symbol_rows() {
+    let case = Case::new(
+        "@Specialize fn pass<T>(x:T)->T { return x; } \
+         fn main() { Io.Println(pass(1.25)); Io.Println(pass(true)); }",
+    );
+    let result = case.query(&["symbols", "main.wang"], true);
+    assert_eq!(result["format"], "wang-symbols/1");
+    let names = result["symbols"].as_array().unwrap().iter()
+        .map(|row| row["name"].as_str().unwrap()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, std::collections::BTreeSet::from(["main", "pass"]));
+}
+
+#[test]
 fn concurrent_cases_have_exclusive_directories_at_the_same_clock_tick() {
     let cases = std::thread::scope(|scope| {
         (0..16)

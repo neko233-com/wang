@@ -153,7 +153,7 @@ fn declarations(project: &CheckedProject) -> Vec<Decl<'_>> {
             });
         }
     }
-    for def in project.functions.values() {
+    for def in project.functions.values().filter(|def| def.generic_instance.is_none()) {
         let top_level = def.key == format!("m{}::{}", def.module, def.name);
         result.push(Decl {
             kind: "fn",

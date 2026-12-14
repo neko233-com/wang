@@ -38,6 +38,9 @@ impl Checker {
     pub(super) fn index_extensions(&mut self, module: usize, item: &Item) {
         match item {
             Item::Fn(decl) => {
+                if decl.annotations.iter().any(|a| a.name == super::specialization::MARKER) {
+                    return;
+                }
                 if decl.params.iter().any(|p| p.mode != ParamMode::Borrow) {
                     // Extension dispatch cannot erase explicit ownership modes.
                     // The signature checker diagnoses an explicit marker.

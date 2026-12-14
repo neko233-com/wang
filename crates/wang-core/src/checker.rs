@@ -2,7 +2,10 @@ mod extensions;
 mod initialization;
 mod initialization_order;
 mod patterns;
+mod specialization;
 mod sum;
+
+pub use specialization::{is_scalar_instance_name, GenericInstance, SCALAR_INSTANCE_LIMIT};
 mod window;
 
 use std::collections::HashMap;
@@ -127,6 +130,7 @@ pub struct FnDef {
     pub params: Vec<(String, Type)>,
     pub take_params: std::sync::Arc<[usize]>,
     pub mutable_params: std::sync::Arc<[usize]>,
+    pub generic_instance: Option<GenericInstance>,
     pub ret: Type,
     pub body: Option<Block>,
     pub(crate) statements: crate::ir::FunctionBody,
@@ -137,6 +141,12 @@ pub struct FnDef {
     pub is_async: bool,
     /// DLL name for an `extern "dll" { ... }` binding; `None` otherwise.
     pub dll: Option<String>,
+}
+
+impl FnDef {
+    pub fn is_specialization_template(&self) -> bool {
+        self.annotations.iter().any(|a| a.name == specialization::MARKER)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -524,6 +534,7 @@ pub fn check(
         resume_roots: Vec::new(),
         async_depth: 0,
         generic_params: std::collections::HashSet::new(),
+        scalar_instance_count: 0,
         allowed: allowed.cloned(),
     };
     checker.run();
@@ -590,11 +601,13 @@ struct Checker {
     resume_roots: Vec<crate::scoped_failure::Root>,
     async_depth: usize,
     generic_params: std::collections::HashSet<String>,
+    scalar_instance_count: usize,
 }
 
 impl Checker {
     fn run(&mut self) {
         self.collect_signatures();
+        self.check_specialization_declarations();
         self.check_globals();
         self.check_function_bodies();
     }
@@ -821,6 +834,7 @@ impl Checker {
                 params,
                 take_params: Default::default(),
                 mutable_params: Default::default(),
+                generic_instance: None,
                 ret,
                 body: None,
                 statements: Default::default(),
@@ -1147,6 +1161,7 @@ impl Checker {
                 params,
                 take_params: Default::default(),
                 mutable_params: Default::default(),
+                generic_instance: None,
                 ret,
                 body: decl.body.clone(),
                 statements: Default::default(),
@@ -1255,6 +1270,7 @@ impl Checker {
                 params,
                 take_params,
                 mutable_params,
+                generic_instance: None,
                 ret,
                 body: decl.body,
                 statements: Default::default(),
@@ -1394,42 +1410,55 @@ impl Checker {
     }
 
     fn check_function_bodies(&mut self) {
-        let mut fns: Vec<FnDef> = self.functions.values().cloned().collect();
-        fns.sort_by(|a, b| a.key.cmp(&b.key));
-        for f in fns {
-            if f.body.is_none() {
-                continue;
-            }
-            self.current_module = f.module;
-            self.current_ret = f.ret.clone();
-            self.generic_params = f.type_params.iter().cloned().collect();
-            self.loop_depth = 0;
-            self.in_global_init = false;
-            self.async_depth = usize::from(f.is_async);
-            self.scopes.clear();
-            self.scopes.push(HashMap::new());
-            if let Some((owner, _)) = f.key.rsplit_once("::") {
-                if owner.contains("::") && self.structs.contains_key(owner) {
-                    self.declare("self", Type::Struct(owner.to_string()), false, f.span);
-                }
-            }
-            for (name, ty) in &f.params {
-                self.declare(name, ty.clone(), false, f.span);
-            }
-            let body = f.body.as_ref().unwrap();
-            self.check_block(body, true);
-            if f.ret != Type::Void && !block_returns(body) {
-                self.error(
-                    f.module,
-                    f.span,
-                    format!(
-                        "function `{}` may reach the end without returning `{}`",
-                        f.name, f.ret
-                    ),
-                );
-            }
-            self.scopes.clear();
+        let mut entries: Vec<_> = self.functions.values()
+            .filter(|f| f.generic_instance.is_none()).cloned().collect();
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        for f in &entries {
+            self.check_function_body(f);
         }
+        // The template proof forbids calls inside instances; this second
+        // pass cannot discover more instances or recurse.
+        let mut instances: Vec<_> = self.functions.values()
+            .filter(|f| f.generic_instance.is_some()).cloned().collect();
+        instances.sort_by(|a, b| a.key.cmp(&b.key));
+        for f in &instances {
+            self.check_function_body(f);
+        }
+    }
+
+    fn check_function_body(&mut self, f: &FnDef) {
+        if f.body.is_none() {
+            return;
+        }
+        self.current_module = f.module;
+        self.current_ret = f.ret.clone();
+        self.generic_params = f.type_params.iter().cloned().collect();
+        self.loop_depth = 0;
+        self.in_global_init = false;
+        self.async_depth = usize::from(f.is_async);
+        self.scopes.clear();
+        self.scopes.push(HashMap::new());
+        if let Some((owner, _)) = f.key.rsplit_once("::") {
+            if owner.contains("::") && self.structs.contains_key(owner) {
+                self.declare("self", Type::Struct(owner.to_string()), false, f.span);
+            }
+        }
+        for (name, ty) in &f.params {
+            self.declare(name, ty.clone(), false, f.span);
+        }
+        let body = f.body.as_ref().unwrap();
+        self.check_block(body, true);
+        if f.ret != Type::Void && !block_returns(body) {
+            self.error(
+                f.module,
+                f.span,
+                format!(
+                    "function `{}` may reach the end without returning `{}`",
+                    f.name, f.ret
+                ),
+            );
+        }
+        self.scopes.clear();
     }
 
     fn finish(&mut self) -> CheckedProject {
@@ -1453,7 +1482,8 @@ impl Checker {
                     .collect(),
             });
         }
-        let mut fns: Vec<FnDef> = self.functions.values().cloned().collect();
+        let mut fns: Vec<FnDef> = self.functions.values()
+            .filter(|f| f.generic_instance.is_none()).cloned().collect();
         fns.sort_by(|a, b| a.key.cmp(&b.key));
         for f in &fns {
             let (kind, owner) = match f.key.rsplit_once("::") {
@@ -2247,6 +2277,11 @@ impl Checker {
                     if !f.mutable_params.is_empty() {
                         self.error_code(module, e.span, "E_VAR_TARGET",
                             "a function with var parameters must be invoked by a direct call");
+                        return Type::Error;
+                    }
+                    if f.is_specialization_template() {
+                        self.error_code(module, e.span, "E_GENERIC_TARGET",
+                            "specialized generic functions require a direct checked call");
                         return Type::Error;
                     }
                     self.set_res(
@@ -3045,6 +3080,9 @@ impl Checker {
                                     format!("function `{}.{}` is private", alias, name),
                                 );
                             }
+                            if f.is_specialization_template() {
+                                return self.specialize_call(&f, call.id, args, callee.span);
+                            }
                             self.check_call_args(&f, args, callee.span);
                             self.set_res(
                                 call.id,
@@ -3119,6 +3157,9 @@ impl Checker {
         if let ExprKind::Ident(name) = &callee.kind {
             let key = format!("m{}::{}", module, name);
             if let Some(f) = self.functions.get(&key).cloned() {
+                if f.is_specialization_template() {
+                    return self.specialize_call(&f, call.id, args, callee.span);
+                }
                 self.check_call_args(&f, args, callee.span);
                 self.set_res(
                     call.id,
@@ -3157,6 +3198,9 @@ impl Checker {
                 }
                 Some(Res::Fn { mutable_params, .. }) if !mutable_params.is_empty() => {
                     Some(("E_VAR_TARGET", "a var call cannot be used as a task target"))
+                }
+                Some(Res::Fn { name, .. }) if is_scalar_instance_name(name) => {
+                    Some(("E_GENERIC_TARGET", "a specialized generic call cannot be used as a task target"))
                 }
                 _ => None,
             };

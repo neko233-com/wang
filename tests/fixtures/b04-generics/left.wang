@@ -1,0 +1,7 @@
+@Specialize
+pub fn Pick<T>(left: bool, a: T, b: T) -> T {
+    if (left) {
+        return a;
+    }
+    return b;
+}

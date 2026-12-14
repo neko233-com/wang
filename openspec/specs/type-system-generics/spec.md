@@ -18,7 +18,7 @@
 | R6-struct-literal | 结构体字面量字段完整性校验 | [implemented] |
 | R7-method-param-ty | 方法参数类型参与运算 | [implemented]（截至 2026-12-06 21:25，缺回归测试） |
 | R8-user-generic-class | 用户自定义泛型 class | [implemented]（类型擦除） |
-| R9-user-generic-function | 用户自定义泛型函数 | [implemented]（类型擦除） |
+| R9-user-generic-function | 用户自定义泛型函数 | [partial]（默认擦除；`@Specialize` 限定标量特化） |
 | R10-any | 顶层 `any` 与显式下转 | [implemented] |
 | R11-readonly-field | `readonly` 字段 | [implemented] |
 | R12-read-only-collections | `ReadOnlyList/Map/Set` 契约 | [implemented] |
@@ -139,7 +139,7 @@ The checker MUST distinguish int32x4 values from scalars. Each vector MUST conta
 - 约束：类型参数约束、trait/interface bound 不在本需求；泛型函数见 R9。
 - 约束：泛型实例化仍走 `openspec/changes/<change-id>/` 流程扩展。
 
-### Requirement: R9-user-generic-function — 用户自定义泛型函数 [implemented]（类型擦除）
+### Requirement: R9-user-generic-function — 用户自定义泛型函数默认擦除
 
 语言 SHALL 接受 `fn identity<T>(value: T) -> T` 与多类型参数 `fn first<T, U>(left: T, right: U) -> T`；类型参数在函数作用域内登记，检查期解析为 `Type::TypeParam`，解释器与 AOT MUST 输出一致。
 
@@ -151,8 +151,8 @@ The checker MUST distinguish int32x4 values from scalars. Each vector MUST conta
 **R9-user-generic-function 约束与验证依据**
 
 - 依据：`ast.rs`（`FnDecl.type_params`）、`parser.rs`（`parse_fn_signature` 解析 `<...>`）、`checker.rs`（`FnDef.type_params`、`register_fn`/`register_method`、`check_function_bodies` 设置 `generic_params`）
-- 约束：当前是类型擦除，不做单态化；调用实参推断类型参数，不支持显式 `identity<int>(...)` 语法。
-- 约束：类型参数约束、trait/interface bound、泛型特化 MUST NOT 描述为已实现。
+- 约束：未标注函数走类型擦除，不支持显式 `identity<int>(...)` 语法。限定的 `@Specialize` 标量特化不改变该默认路径。
+- 约束：类型参数约束、trait/interface bound、通用泛型特化仍未完成。
 - 回归：`crates/wang-core/tests/language.rs::generic_functions_erase_type_params`；`examples/generics.wang` 解释器与 AOT 输出一致。
 
 ### Requirement: R10-any — 顶层 `any` 与显式下转 [implemented]

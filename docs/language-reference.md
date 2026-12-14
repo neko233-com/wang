@@ -176,8 +176,8 @@ let shader = r"vec3 p = position;";
 ### 4.3 字面量类型与泛型边界
 
 - 整数字面量 `LitInt`、浮点字面量 `LitFloat` **只存在于类型检查期**，检查结束前解析到具体数值类型，不会出现在运行时。
-- 泛型类支持 `class Box<T>` / `class Pair<T, U>`，泛型函数支持 `fn identity<T>(value: T) -> T`；解释器与 AOT 都按类型擦除执行；泛型字段/参数/返回值在检查期视为 `any`。
-- 泛型函数的类型实参由调用实参推断，不支持显式 `identity<int>(...)` 写法；类型参数约束与单态化仍为 `[planned]`；内置容器 `List/Map/Set/Queue` 有独立类型参数。
+- 泛型类 `class Box<T>` / `class Pair<T, U>` 和未标注的泛型函数保留旧的类型擦除；内部 `TypeParam` 不等于用户显式的 `any`。
+- `@Specialize` 为限定的同步自由函数启用受检标量特化，从直接调用实参推断一个具体类型，见[标量泛型特化](specialized-scalar-generics.md)。不支持显式 `identity<int>(...)` 写法；通用单态化、约束和泛型方法仍待做。内置容器 `List/Map/Set/Queue` 有独立类型参数。
 - 所有权句柄类型 `rc<T>` / `arc<T>` / `weak<T>` / `arenaref<T>` 有独立类型参数；`rc<T>` 不能隐式传给 `arc<T>` 形参（检查期报错）。语义见 [`ownership.md`](./ownership.md)。
 
 ```wang
@@ -1129,7 +1129,7 @@ error: `await` is only allowed inside an `async fn`
 | TCP / UDP / WebSocket | `[implemented]`（native） | `net.rs` + tungstenite；wasm 下不可用 |
 | JSON / YAML | `[implemented]` | serde_json / serde_yaml |
 | 泛型容器 List/Map/Set/Queue | `[implemented]` | `types.rs` + `builtins.rs` |
-| 用户自定义泛型 | `[implemented]（擦除）` | `class Box<T>` / `Pair<T, U>` 与 `fn identity<T>` 解释器/AOT 类型擦除；约束/单态化未实现 |
+| 用户自定义泛型 | `[partial]` | 类和未标注函数保留擦除；`@Specialize` 仅支持受限自由函数的单一标量类型参数，两端执行具体实例。约束与通用实例化未实现。 |
 | 内存管理 | `[partial]` | 现状为 `Rc<RefCell<..>>` 引用计数即时回收，无收集器；环引用为设计内泄漏；目标值类型 + 所有权/借用 + 显式堆/arena，见 §15 |
 | LSP / 语法服务器 | `[planned]` | 暂无 |
 

@@ -900,6 +900,10 @@ impl<H: Host> Vm<H> {
         let f = project.as_ref().and_then(|p| p.functions.get(&key)).ok_or_else(|| {
             RuntimeError::new(module, call_span, format!("unknown function `{}`", name))
         })?;
+        if f.is_specialization_template() || (f.generic_instance.is_some() && !checked_direct_call) {
+            return Err(RuntimeError::new(module, call_span,
+                "specialized generic functions require a direct checked call"));
+        }
         if !f.take_params.is_empty() && !checked_direct_call {
             return Err(RuntimeError::new(module, call_span,
                 "host or indirect calls cannot invoke a function with take parameters"));

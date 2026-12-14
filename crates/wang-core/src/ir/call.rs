@@ -1,7 +1,7 @@
 //! Resolved call instructions. Qualifiers are not runtime operands; an
 //! actual method or extension receiver is always the first operand.
 use crate::ast::{Expr, ExprKind};
-use crate::checker::Res;
+use crate::checker::{is_scalar_instance_name, Res};
 
 use super::{Assertion, SimdOp};
 
@@ -52,6 +52,7 @@ pub enum SpawnTargetError {
     NotFreeFunction,
     TakesOwnership,
     BorrowsMutably,
+    SpecializedGeneric,
 }
 
 impl SpawnTargetError {
@@ -59,6 +60,7 @@ impl SpawnTargetError {
         match self {
             Self::TakesOwnership => "spawn cannot call a function with take parameters",
             Self::BorrowsMutably => "spawn cannot call a function with var parameters",
+            Self::SpecializedGeneric => "spawn cannot call a specialized generic function",
             Self::Extern => "`wang func` cannot spawn an `extern fn`",
             Self::NotFreeFunction => "`wang func` currently supports free functions declared in Wang code",
         }
@@ -155,7 +157,11 @@ impl<'a> Call<'a> {
     }
 
     pub fn requires_checked_direct_call(self) -> bool {
-        self.transfers() || !self.mutable_params.is_empty()
+        self.transfers() || !self.mutable_params.is_empty() || self.is_specialized_generic()
+    }
+
+    fn is_specialized_generic(self) -> bool {
+        matches!(self.target, CallTarget::Function { name, .. } if is_scalar_instance_name(name))
     }
 
     pub fn transfers(self) -> bool {
@@ -168,6 +174,9 @@ impl<'a> Call<'a> {
         }
         if !self.mutable_params.is_empty() {
             return Err(SpawnTargetError::BorrowsMutably);
+        }
+        if self.is_specialized_generic() {
+            return Err(SpawnTargetError::SpecializedGeneric);
         }
         match self.target {
             CallTarget::Function { module, name, is_extern: false } => {

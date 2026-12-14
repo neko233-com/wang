@@ -115,7 +115,7 @@ fn symbols(p: &CheckedProject) -> Value {
             e.span,
         );
     }
-    for f in p.functions.values() {
+    for f in p.functions.values().filter(|f| f.generic_instance.is_none()) {
         let ty = Type::Fn(
             f.params.iter().map(|(_, t)| t.clone()).collect(),
             Box::new(f.ret.clone()),
@@ -196,6 +196,7 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
             let graphs: std::collections::BTreeMap<_, _> = p
                 .functions
                 .values()
+                .filter(|f| f.generic_instance.is_none())
                 .filter_map(|f| {
                     f.body
                         .as_ref()

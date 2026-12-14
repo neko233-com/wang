@@ -90,6 +90,22 @@ entry = "src/main.wang"
 }
 
 #[test]
+fn specialization_has_no_synthetic_stable_symbol_rows() {
+    let scratch = root("specialization");
+    write(&scratch.join("wang.toml"), &root_manifest(""));
+    write(&scratch.join("src/main.wang"), r#"
+        @Specialize fn pass<T>(x:T)->T { return x; }
+        @WangSymbol(id = "published")
+        pub fn Published() -> float64 { return pass(1.25); }
+        fn main() { Io.Println(pass(true)); }
+    "#);
+    let result = stable(&scratch, &scratch.join("home"));
+    let symbols = result["symbols"].as_array().unwrap();
+    assert_eq!(symbols.len(), 1, "{result}");
+    assert_eq!(symbols[0]["name"], "Published");
+}
+
+#[test]
 fn source_namespace_survives_renames_import_reorder_and_checkout_moves() {
     let scratch = root("renames");
     let first = scratch.join("checkout-a");

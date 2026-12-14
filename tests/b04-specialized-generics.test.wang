@@ -1,0 +1,44 @@
+import "fixtures/b04-generics/left.wang" as left;
+import "fixtures/b04-generics/right.wang" as right;
+
+@Specialize
+fn pass<T>(value: T) -> T {
+    return value;
+}
+
+@Specialize
+fn select<T>(left: bool, a: T, b: T) -> T {
+    if (left) {
+        return a;
+    }
+    return b;
+}
+
+fn legacy<T>(value: T) -> T {
+    return value;
+}
+
+@test
+fn specializes_real_scalar_results_without_context() {
+    AssertEq(pass(1.25), 1.25);
+    AssertEq(pass(true), true);
+    AssertEq(pass(7), 7);
+    AssertEq(select(false, 1.25, 2.5), 2.5);
+    AssertEq(select(true, true, false), true);
+    let f: float32 = 0.125;
+    let u: uint64 = 4294967295;
+    let n: int16 = -7;
+    AssertEq(pass(f), f);
+    AssertEq(pass(u), u);
+    AssertEq(pass(n), n);
+    let older: bool = legacy(true);
+    Assert(older);
+}
+
+@test
+fn same_short_template_name_keeps_a_distinct_body_per_module() {
+    AssertEq(left.Pick(true, 1.25, 2.5), 1.25);
+    AssertEq(right.Pick(true, 1.25, 2.5), 2.5);
+    AssertEq(left.Pick(true, true, false), true);
+    AssertEq(right.Pick(true, true, false), false);
+}

@@ -496,7 +496,7 @@ impl ModuleAst {
     }
 }
 
-fn renumber_block(block: &mut Block, next: &mut ExprId) {
+pub(crate) fn renumber_block(block: &mut Block, next: &mut ExprId) {
     for stmt in &mut block.stmts {
         match stmt {
             Stmt::Let { init, .. } => renumber_expr(init, next),
