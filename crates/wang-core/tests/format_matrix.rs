@@ -173,3 +173,94 @@ reject!(missing_expr, "fn f() { if () {} }");
 reject!(missing_type, "fn f(x: ) {}");
 reject!(dangling_plus, "fn f() { 3 + }");
 reject!(invalid_byte, "fn f() { let x = b\"\\q\"; }");
+
+// These are single lexer tokens, even when the embedded expression has
+// quotes of its own. Exercise every existing file, block and EOL layout.
+layouts!(
+    interpolated_multiline_raw,
+    "let x = \"{r#\"甲  \n  乙\"#}\";"
+);
+layouts!(
+    interpolated_multiline_normal,
+    "let x = \"outer={\"inner={1 + 2}  \n  text\"}\";"
+);
+layouts!(
+    raw_hash_and_comment_edges,
+    "let x = \"{/* {} */ r###\"a\"##\" //  \n\n\n\t/* { } */  \"###}\"; // \""
+);
+layouts!(
+    byte_literal_with_delimiters,
+    "let x = b\"{ /*  \n  } // \\\"  \n   end\";"
+);
+
+#[test]
+fn nested_interpolation_preserves_actual_output_across_two_formats() {
+    use wang_core::{driver::build_sources, BufferHost, Vm};
+
+    fn output(source: &str) -> String {
+        let checked = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let mut vm = Vm::new(BufferHost::new());
+        vm.load(checked, false).unwrap();
+        assert_eq!(vm.run().unwrap(), 0);
+        vm.host().take_out()
+    }
+
+    for eol in ["\n", "\r\n"] {
+        let lines = [
+            "Io.Println(\"{r#\"甲  \n  乙\"#}\");",
+            "Io.Println(\"\\{ok\\}={\"n={1 + 2}  \n  end\"}\");",
+            "Io.Println(\"{ /* {} */ \"q=\\\"  \n  s=\\\\\" }\");",
+        ];
+        let bad = lines.join("\n");
+        let good = lines.join("\n    ");
+        let input = format!("fn main() {{\n{bad}\n}}\n").replace('\n', eol);
+        let expected = format!("fn main() {{\n    {good}\n}}\n").replace('\n', eol);
+        let stdout = format!("甲  {eol}  乙\n{{ok}}=n=3  {eol}  end\nq=\"  {eol}  s=\\\n");
+        let once = format_source(&input);
+        assert!(once.changed);
+        assert_eq!(once.text, expected);
+        let twice = format_source(&once.text);
+        assert!(!twice.changed);
+        assert_eq!(twice.text, expected);
+        for text in [&input, &once.text, &twice.text] {
+            assert_eq!(output(text), stdout);
+        }
+    }
+}
+
+#[test]
+fn close_then_code_and_a_second_literal_keep_real_brace_depth() {
+    let head = "Io.Println(\"{r#\"甲  \r\n  乙\"#}\"); if (true) { /* { */";
+    let tail = "Io.Println(\"{\"\u{feff}  \n  x\"}\"); } // {";
+    golden(
+        "case.wang",
+        &format!("fn main() {{\n{head}\n{tail}\nIo.Println(4);  \n}}\n"),
+        &format!("fn main() {{\n    {head}\n        {tail}\n    Io.Println(4);\n}}\n"),
+    );
+}
+
+#[test]
+fn script_prefix_and_multiline_comment_cannot_steal_literal_spans() {
+    let prefix = "\u{feff}#!/usr/bin/env -S wang script -- r#\"{\r\n";
+    let comment = "/* \"\r\n  /* { */ } \" */";
+    let statement = "let x = \"{r##\"   \r\n  \u{feff}中\"##}\";";
+    golden(
+        "case.script.wang",
+        &format!("{prefix}  {comment}\r\n\t{statement}\r\n 42\r\n"),
+        &format!("{prefix}{comment}\r\n{statement}\r\n42\r\n"),
+    );
+}
+
+#[test]
+fn malformed_literal_recovery_does_not_rewrite_editor_buffer() {
+    for broken in [
+        "fn main() {\nIo.Println(\"{r#\"甲  \r\n  乙",
+        "fn main() {\nlet b = b\"\\q  \n  x\";\n}\n",
+        "fn main() {\nlet s = r###\"  \n  x\"##;\n}\n",
+    ] {
+        assert!(validate_syntax(Path::new("bad.wang"), broken).is_err());
+        let result = format_source(broken);
+        assert!(!result.changed);
+        assert_eq!(result.text, broken);
+    }
+}
