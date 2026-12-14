@@ -548,7 +548,6 @@ impl<'a> Loader<'a> {
                                 continue;
                             }
                         };
-                        self.watch_package_inputs(&dep_root);
                         let dep_entry = dep_manifest.entry_path(&dep_root);
                         let site = ImportSite { source: &source, span: import.span, local_leaf: false };
                         let Some(dep_id) = self.load_module(
@@ -623,12 +622,17 @@ impl<'a> Loader<'a> {
 
     fn manifest_for(&mut self, root: &Path) -> Result<Manifest, String> {
         let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        if let Some(manifest) = self.manifests.get(&canonical) {
-            return Ok(manifest.clone());
-        }
-        let manifest = Manifest::load(&canonical)?;
-        self.validate_lock(&canonical)?;
-        self.manifests.insert(canonical, manifest.clone());
+        let manifest = if let Some(cached) = self.manifests.get(&canonical) {
+            cached.clone()
+        } else {
+            let manifest = Manifest::load(&canonical)?;
+            self.validate_lock(&canonical)?;
+            self.manifests.insert(canonical.clone(), manifest.clone());
+            manifest
+        };
+        // A Windows package cache path need not have the canonical prefix
+        // used in the consumed lock map. Register the exact validated root.
+        self.watch_package_inputs(if self.failed_watch.is_some() { &canonical } else { root });
         Ok(manifest)
     }
 }

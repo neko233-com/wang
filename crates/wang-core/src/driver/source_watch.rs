@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,9 @@ pub struct WatchCheckStats {
     pub checks: u64,
 }
 
-type LockInputs = Vec<(PathBuf, Option<[u8; 32]>)>;
+// Only validated locks appear here. NotFound is an observed absence, not
+// a failed read or an unvisited package. Keys match the loader's watch paths.
+type LockInputs = BTreeMap<PathBuf, Fingerprint>;
 
 struct LastCheck {
     program: Weak<CheckedProject>,
@@ -45,6 +47,7 @@ pub struct SourceWatchSession {
 pub struct FailedSourceWatch {
     paths: Vec<PathBuf>,
     sources: HashMap<PathBuf, Fingerprint>,
+    locks: LockInputs,
     missing_leaves: Vec<PathBuf>,
 }
 
@@ -53,11 +56,12 @@ impl FailedSourceWatch {
         paths: Vec<PathBuf>,
         sources: Vec<Arc<SourceFile>>,
         missing_leaves: Vec<PathBuf>,
+        locks: LockInputs,
     ) -> Self {
         let sources = sources.into_iter().map(|source| {
             (source.path.clone(), Fingerprint::Bytes(Sha256::digest(source.text.as_bytes()).into()))
         }).collect();
-        Self { paths, sources, missing_leaves }
+        Self { paths, sources, missing_leaves, locks }
     }
 }
 
@@ -79,6 +83,19 @@ impl SourceWatchSession {
         self.checks
     }
 
+    /// Record a CLI snapshot from this session's matching checked inputs.
+    /// A detached build must not inherit a different generation's lock map.
+    pub fn snapshot_for_build(
+        &self,
+        build: &Build,
+        before: Option<&SourceWatchSnapshot>,
+    ) -> SourceWatchSnapshot {
+        let locks = self.last.as_ref()
+            .filter(|last| last.program.ptr_eq(&Arc::downgrade(&build.program)))
+            .map(|last| &last.locks);
+        SourceWatchSnapshot::with_locks(build, before, locks)
+    }
+
     pub fn build_project(
         &mut self,
         project: &Project,
@@ -92,7 +109,9 @@ impl SourceWatchSession {
             Ok(loaded) => loaded,
             Err(diagnostics) => {
                 let paths = failed_load.local_sources.iter().map(|source| source.path.clone()).collect();
-                let mut attempt = FailedSourceWatch::record(paths, failed_load.local_sources, failed_load.missing_leaves);
+                let mut attempt = FailedSourceWatch::record(
+                    paths, failed_load.local_sources, failed_load.missing_leaves, LockInputs::new(),
+                );
                 for (path, digest) in failed_load.invalid_utf8 {
                     attempt.paths.push(path.clone());
                     attempt.sources.insert(path, Fingerprint::Bytes(digest));
@@ -103,7 +122,12 @@ impl SourceWatchSession {
         };
         let locks: LockInputs = loaded.consumed_configs.take()
             .expect("source watch records consumed locks").into_iter()
-            .map(|config| (config.root, config.lock_digest)).collect();
+            .map(|config| {
+                let lock = config.lock_digest.map_or(
+                    Fingerprint::Unavailable(io::ErrorKind::NotFound), Fingerprint::Bytes,
+                );
+                (config.root.join("wang.lock"), lock)
+            }).collect();
         let policy = BuildPolicy::for_project(project, profile);
         let eligible = self.last.as_ref()
             .filter(|last| last.profile.as_deref() == profile && last.policy == policy && last.locks == locks);
@@ -139,7 +163,7 @@ impl SourceWatchSession {
                 Ok(checked) => Arc::new(checked),
                 Err(diagnostics) => {
                     self.failed_watch = Some(FailedSourceWatch::record(
-                        loaded.watch_paths, sources, Vec::new(),
+                        loaded.watch_paths, sources, Vec::new(), locks,
                     ));
                     return Err(diagnostics);
                 }
@@ -244,16 +268,22 @@ impl SourceWatchSnapshot {
     /// consumed, including files newly introduced by an import edit. A disk
     /// sample taken after parsing could otherwise acknowledge unseen edits.
     ///
-    /// For previously observed manifest/lock paths keep the *pre-attempt*
-    /// sample, so changes during the build remain eligible for another poll.
+    /// For builds not associated with a session, retain prior configuration
+    /// samples where available. Source watch should use
+    /// [`SourceWatchSession::snapshot_for_build`] for validated lock evidence.
     pub fn for_build(build: &Build, before: Option<&Self>) -> Self {
+        Self::with_locks(build, before, None)
+    }
+
+    fn with_locks(build: &Build, before: Option<&Self>, locks: Option<&LockInputs>) -> Self {
         let sources: HashMap<_, _> = build.program.modules.iter()
             .map(|module| (&module.source.path, &module.source.text))
             .collect();
         let content = build.watch_paths.iter().map(|path| {
             let fingerprint = match sources.get(path) {
                 Some(text) => Fingerprint::Bytes(Sha256::digest(text.as_bytes()).into()),
-                None => Self::previous_or_read(before, path),
+                None => locks.and_then(|inputs| inputs.get(path)).copied()
+                    .unwrap_or_else(|| Self::previous_or_read(before, path)),
             };
             (path.clone(), fingerprint)
         }).collect();
@@ -261,7 +291,7 @@ impl SourceWatchSnapshot {
     }
 
     /// Retry against the last checked paths and this failed attempt only.
-    /// Previously tracked paths retain the pre-attempt sample; a newly read
+    /// Validated locks take precedence over the pre-attempt sample. A newly read
     /// source uses the exact bytes consumed, not an after-the-fact sample.
     pub fn after_failed_attempt(&self, checked_paths: &[PathBuf], failed: Option<FailedSourceWatch>) -> Self {
         let mut content: HashMap<_, _> = checked_paths.iter().map(|path| {
@@ -270,7 +300,9 @@ impl SourceWatchSnapshot {
         let mut missing_leaves = HashMap::new();
         if let Some(failed) = failed {
             for path in failed.paths {
-                let fingerprint = self.content.get(&path).or_else(|| failed.sources.get(&path))
+                let fingerprint = failed.locks.get(&path)
+                    .or_else(|| self.content.get(&path))
+                    .or_else(|| failed.sources.get(&path))
                     .copied().unwrap_or_else(|| Fingerprint::read(&path));
                 content.insert(path, fingerprint);
             }

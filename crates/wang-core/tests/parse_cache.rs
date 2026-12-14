@@ -432,3 +432,153 @@ fn main() { Io.Println(clean.value(dirty.get())); }
     assert_eq!(session.body_stats().unwrap().replayed, 0);
     assert_eq!(output(global), "5\n");
 }
+
+#[test]
+fn source_watch_lock_baseline_initial_creation_replacement_and_repair() {
+    for prior in [None, Some("version = 1\n")] {
+        let root = Probe::new();
+        root.write("main.wang", "fn main() { Io.Println(17); }");
+        if let Some(value) = prior { root.write("wang.lock", value); }
+        let mut session = SourceWatchSession::default();
+        let project = root.project();
+        let initial = session.build_project(&project, None).unwrap();
+
+        // An editor saved after validation, before the CLI recorded the first sample.
+        root.write("wang.lock", "version = 9\n");
+        let baseline = session.snapshot_for_build(&initial, None);
+        let changed = baseline.recapture();
+        assert_ne!(changed, baseline, "an unvalidated first lock was acknowledged");
+        let diagnostics = session.build_project(&project, None).err().unwrap();
+        assert_eq!(diagnostics[0].code.as_deref(), Some("E_PACKAGE_LOCK"));
+        let failed = changed.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+        assert_eq!(failed.recapture(), failed);
+        assert_eq!(session.check_stats(), WatchCheckStats { hits: 0, checks: 1 });
+        root.write("wang.lock", "version = 1\n");
+        assert_ne!(failed.recapture(), failed);
+        let recovered = session.build_project(&project, None).unwrap();
+        assert_eq!(output(recovered), output(build_project(&project, None).unwrap()));
+        assert_eq!(output(initial), "17\n");
+    }
+}
+
+#[test]
+fn source_watch_lock_baseline_new_dependency_and_checker_rejection() {
+    for broken in [false, true] {
+        let root = Probe::new();
+        let dep = Probe::new();
+        root.write("main.wang", "fn main() { Io.Println(1); }");
+        dep.write("wang.toml", "[package]\nname = 'dep'\nentry = 'value.wang'\n");
+        dep.write("value.wang", "pub fn get() -> int { return 7; }");
+        dep.write("wang.lock", "version = 1 # A\n");
+        let mut project = root.project();
+        project.manifest.dependencies.insert("dep".into(), Dependency {
+            path: Some(dep.0.to_str().unwrap().into()), ..Dependency::default()
+        });
+        let mut session = SourceWatchSession::default();
+        let initial = session.build_project(&project, None).unwrap();
+        let old = session.snapshot_for_build(&initial, None);
+        let lock = fs::canonicalize(&dep.0).unwrap().join("wang.lock");
+        assert!(!initial.watch_paths.contains(&lock)); // declared is not consumed
+        let source = if broken {
+            "import dep; fn main() { Io.Println(dep.missing()); }"
+        } else {
+            "import dep; fn main() { Io.Println(dep.get()); }"
+        };
+        root.write("main.wang", source);
+        let before = old.recapture();
+        let candidate = session.build_project(&project, None);
+        assert_eq!(candidate.is_err(), broken);
+        let stamp = fs::metadata(&lock).unwrap().modified().unwrap();
+        dep.write("wang.lock", "version = 1 # B\n");
+        fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(stamp).unwrap();
+        let baseline = match &candidate {
+            Ok(build) => session.snapshot_for_build(build, Some(&before)),
+            Err(_) => before.after_failed_attempt(&initial.watch_paths, session.take_failed_watch()),
+        };
+        let changed = baseline.recapture();
+        assert_ne!(changed, baseline, "lost a same-size lock replacement, broken={broken}");
+        let retry = session.build_project(&project, None);
+        let cold = build_project(&project, None);
+        match (retry, cold) {
+            (Ok(warm), Ok(cold)) if !broken => {
+                let settled = session.snapshot_for_build(&warm, Some(&changed));
+                assert_eq!(settled.recapture(), settled);
+                assert_eq!(output(warm), output(cold));
+            }
+            (Err(warm), Err(cold)) if broken => {
+                assert_eq!(warm[0].message, cold[0].message);
+                let settled = changed.after_failed_attempt(&initial.watch_paths, session.take_failed_watch());
+                assert_eq!(settled.recapture(), settled);
+            }
+            _ => panic!("warm/cold result mismatch"),
+        }
+        assert_eq!(session.check_stats(), WatchCheckStats { hits: 0, checks: 3 });
+        assert_eq!(output(initial), "1\n");
+    }
+}
+
+#[test]
+fn source_watch_lock_baseline_does_not_acknowledge_a_restored_pre_poll_value() {
+    let root = Probe::new();
+    root.write("main.wang", "fn main() {}");
+    root.write("wang.lock", "version = 1 # A\n");
+    let project = root.project();
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let old = session.snapshot_for_build(&initial, None);
+    root.write("main.wang", "fn main() { Io.Println(2); }");
+    let before = old.recapture();
+    root.write("wang.lock", "version = 1 # B\n");
+    let next = session.build_project(&project, None).unwrap();
+    root.write("wang.lock", "version = 1 # A\n");
+    let baseline = session.snapshot_for_build(&next, Some(&before));
+    assert_ne!(baseline.recapture(), baseline, "validated B, not the earlier A");
+    let retried = session.build_project(&project, None).unwrap();
+    assert!(!Arc::ptr_eq(&retried.program, &next.program));
+    assert_eq!(output(retried), "2\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn source_watch_lock_baseline_uses_the_validated_windows_cache_root() {
+    use wang_core::manifest::package_cache_dir;
+    // This integration test binary otherwise uses only explicit path dependencies.
+    // No pin and an existing cache marker: no network or Git invocation.
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prior) => std::env::set_var("WANG_HOME", prior),
+                None => std::env::remove_var("WANG_HOME"),
+            }
+        }
+    }
+    let root = Probe::new();
+    let home = Probe::new();
+    let _restore = RestoreHome(std::env::var_os("WANG_HOME"));
+    std::env::set_var("WANG_HOME", &home.0);
+    let git = "watch-lock-local-fixture";
+    let package = package_cache_dir(git, None);
+    assert!(package.starts_with(&home.0));
+    fs::create_dir_all(package.join(".git")).unwrap();
+    let cached = Probe(package);
+    cached.write("wang.toml", "[package]\nname = 'dep'\nentry = 'value.wang'\n");
+    cached.write("value.wang", "pub fn get() -> int { return 42; }");
+    cached.write("wang.lock", "version = 1\n");
+    root.write("main.wang", "import dep; fn main() { Io.Println(dep.get()); }");
+    let mut project = root.project();
+    project.manifest.dependencies.insert("dep".into(), Dependency {
+        git: Some(git.into()), ..Dependency::default()
+    });
+    let mut session = SourceWatchSession::default();
+    let initial = session.build_project(&project, None).unwrap();
+    let lock = fs::canonicalize(&cached.0).unwrap().join("wang.lock");
+    fs::remove_file(&lock).unwrap();
+    let baseline = session.snapshot_for_build(&initial, None);
+    let changed = baseline.recapture();
+    fs::remove_dir(cached.0.join(".git")).unwrap();
+    drop(cached);
+    fs::remove_dir(home.0.join("pkg")).unwrap();
+    assert!(initial.watch_paths.contains(&lock));
+    assert_ne!(changed, baseline);
+}
