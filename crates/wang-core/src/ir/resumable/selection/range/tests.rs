@@ -170,3 +170,142 @@ fn unit_range_rechecks_changed_literals_and_transfer_in_fresh_source() {
         assert!(!valid(&q, &key), "stale input {variant}");
     }
 }
+
+const BYTE_RANGE: &str =
+    include_str!("../../../../../tests/support/typed_unit_accumulator.wang.txt");
+const SIGNED_RANGE: &str =
+    include_str!("../../../../../tests/support/typed_unit_loop_workers.wang.txt");
+
+#[test]
+fn unit_range_store_a_descriptor_does_not_grant_frame_write_permission() {
+    if !crate::ir::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let plain =
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), GUARDED.into())]).unwrap();
+    let read_only = plain
+        .continuation(&format!("m{}::work", plain.entry))
+        .unwrap();
+    for (src, name, slot) in [(BYTE_RANGE, "tally", 3), (SIGNED_RANGE, "counted", 2)] {
+        let p =
+            crate::driver::build_sources("main.wang", &[("main.wang".into(), src.into())]).unwrap();
+        let key = format!("m{}::{name}", p.entry);
+        assert!(valid(&p, &key));
+        let plan = p.continuation(&key).unwrap();
+        assert!(plan.is_unit_accumulator() && plan.is_guarded_unit_range());
+        if src == BYTE_RANGE {
+            assert_eq!(plan.packed_targets(), read_only.packed_targets());
+            assert_eq!(plan.packed_edges(), read_only.packed_edges());
+        }
+        for i in 0..16 {
+            let mut changed = (*p).clone();
+            let q = changed.resumable_tasks.get_mut(&key).unwrap();
+            let certificate = q.unit_range.as_deref_mut().unwrap();
+            let Effects::Accumulated(proof) = &mut certificate.effects else {
+                panic!()
+            };
+            match i {
+                0 => q.sites[0].writeback_mask = 1 << slot,
+                1 => q.sites[1].writeback_mask = 0,
+                2 => q.sites[1].writeback_mask |= 2,
+                3 => q.sites[1].new_spill_mask = 1 << slot,
+                4 => q.sites[2].writeback_mask = 1 << slot,
+                5 => q.spills[slot].mutable = false,
+                6 => q.spills[slot].ty = INT,
+                7 => q.spills[1].mutable = true,
+                8 => q.counted_loop.as_mut().unwrap().break_at = Some(3),
+                9 => proof.condition ^= 1,
+                10 => proof.writes[0].declaration ^= 1,
+                11 => proof.writes[0].rhs ^= 1,
+                12 => proof.writes[0].update = crate::ir::Update::Set,
+                13 => proof.writes[0].target ^= 1,
+                14 => proof.writes.clear(),
+                _ => certificate.effects = read_only.unit_range.as_deref().unwrap().effects.clone(),
+            }
+            assert_eq!(q.packed_targets(), plan.packed_targets());
+            assert_eq!(q.packed_edges(), plan.packed_edges());
+            assert!(!valid(&changed, &key), "accepted {name} fault {i}");
+        }
+    }
+}
+
+#[test]
+fn unit_range_store_rechecks_exact_store_operands_and_helper_closure() {
+    if !crate::ir::TYPED_ASYNC_ENABLED {
+        return;
+    }
+    let p = crate::driver::build_sources("main.wang", &[("main.wang".into(), BYTE_RANGE.into())])
+        .unwrap();
+    let key = format!("m{}::tally", p.entry);
+    let plan = p.continuation(&key).unwrap();
+    let proof = plan.unit_range.as_deref().unwrap();
+    let Effects::Accumulated(updates) = &proof.effects else {
+        panic!()
+    };
+    assert_eq!(updates.target, proof.id);
+    assert_eq!(updates.writes.len(), 4);
+    let mut unique = std::collections::BTreeSet::new();
+    for w in &updates.writes {
+        assert_eq!(w.declaration, proof.root_value);
+        for id in [w.target, w.rhs] {
+            assert!(unique.insert(id));
+            let mut changed = (*p).clone();
+            changed.resolutions[id as usize] = Res::Global {
+                module: p.entry,
+                name: "other".into(),
+            };
+            assert!(
+                !valid(&changed, &key),
+                "invalid destination or missing RHS {id}"
+            );
+            let mut changed = (*p).clone();
+            changed.types[id as usize] = INT;
+            assert!(!valid(&changed, &key), "wrong checked scalar width {id}");
+        }
+    }
+    for helper in ["initial", "delta", "advance", "divisor", "stop", "must"] {
+        let mut changed = (*p).clone();
+        assert!(changed
+            .fallible_task_functions
+            .remove(&format!("m{}::{helper}", p.entry)));
+        assert!(
+            !valid(&changed, &key),
+            "helper without an unwind route: {helper}"
+        );
+    }
+
+    // Same ExprIds and descriptors, but source is no longer the body
+    // that was lowered and checked. No stale executable may be reinstalled.
+    for i in 0..4 {
+        let mut changed = (*p).clone();
+        if i == 3 {
+            let f = changed
+                .functions
+                .get_mut(&format!("m{}::initial", p.entry))
+                .unwrap();
+            let Stmt::Return {
+                value: Some(seed), ..
+            } = &mut f.body.as_mut().unwrap().stmts[0]
+            else {
+                panic!()
+            };
+            seed.kind = ExprKind::Int(249);
+        } else {
+            let f = changed.functions.get_mut(&key).unwrap();
+            let Stmt::For { body, .. } = &mut f.body.as_mut().unwrap().stmts[4] else {
+                panic!()
+            };
+            match i {
+                0 => body.stmts.swap(4, 8), // same Add instruction, different IDs
+                1 => body.stmts.swap(5, 6), // divide may now fail before advance
+                _ => {
+                    let Stmt::Assign { op, .. } = &mut body.stmts[6] else {
+                        panic!()
+                    };
+                    *op = crate::ast::AssignOp::Add;
+                }
+            }
+        }
+        assert!(!valid(&changed, &key), "accepted stale arithmetic flow {i}");
+    }
+}
