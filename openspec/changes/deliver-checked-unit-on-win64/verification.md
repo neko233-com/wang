@@ -28,3 +28,10 @@ Exit 0, owned PID reaped. Probe executable SHA-256 `989f596db429a1d32c8de4bddca2
 - The actual dispatcher admits a held target, explicit waiter cancellation, normal completion and eight cancellation races. The dormant waiter has no thread or worker ID and the next worker counter is unchanged. Every receipt sees at most one delivery, exactly one release and no residual pending, live or dormant ticket.
 
 Only this focused C probe ran in the native lane. The 100-race checked Wang fixture, generated Arc release and default PE require separate coordinated results. No hosted run, cross-platform gate or full suite.
+
+## Foshan combined Phase-A receipts, local only
+
+- Source candidate `17ea708b63625576874bf8380e0fd6b8ef5c8d8e`; regenerated MSVC runtime COFF SHA-256 `970fc23a3b388a3d90157501b26249989172ced515b8c19db656751e208262fd`. Enabled CLI SHA-256 `e84ed03a1502b25db17e86f25648f8c2373aaba362d1f3b0610ecf4ddd9809b3`.
+- Enabled targeted groups: checked Unit/retained int32/archive groups passed 4, 3, and 4; scheduler/terminal group passed 5 including the guarded VM Unit scope/cancellation test. Same migrated fixture completed 100 ready-versus-cancel iterations in source VM, cold archive with loose source removed, and a fresh self-linked Win64 PE. All used its original completion/single-delivery predicates and each-iteration Arc baseline assertion.
+- Two pinned historical readers rejected the actual generated archive before installation: ABI 2 at the compatibility gate, and the prior private signed-int32 ABI 3 through semantic recheck. The rebuild of this same source with the experimental capability off passed scoped checker/archive tests, rejected ABI 3 before install and ran the unchanged legacy race in VM and fresh PE.
+- Time-bounded groups had no newly residual Wang processes. The C probe and VM scheduler tests cover the distinct outcomes and drain, but a distinct user-level three-way nominal observer on actual Win64 PE remains open. These are selected Windows groups, not the complete Phase A, retained fixture census, full gate, or permission to enable on main.

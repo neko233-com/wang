@@ -10,4 +10,4 @@
 
 - [x] Reuse the checker's migrated race source for a single cold archive regression.
 - [x] Verify distinct historical ABI and source recheck failures before installation.
-- [ ] Run the targeted archive group on the integrated Unit candidate in both modes.
+- [x] Run the targeted archive group on the integrated Unit candidate in both modes.

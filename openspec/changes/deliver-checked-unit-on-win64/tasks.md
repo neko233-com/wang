@@ -6,5 +6,5 @@
 
 ## 2. Coordinated integration
 
-- [ ] 2.1 Rebuild the tracked COFF and compile the coordinated checker/VM/native candidate.
+- [x] 2.1 Rebuild the tracked COFF and compile the coordinated checker/VM/native candidate.
 - [ ] 2.2 Verify actual source, cold archive and self-linked PE, including the 100-race migrated fixture, Arc cleanup and three-way Unit observer. Do not treat the C probe as this gate.
