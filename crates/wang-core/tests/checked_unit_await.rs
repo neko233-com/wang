@@ -1,4 +1,6 @@
 //! The fixture is source data only. This group never launches a Wang task.
+#[path = "support/checked_unit_store.rs"]
+mod checked_unit_store;
 use std::sync::Arc;
 use wang_core::{
     ast::{ExprId, ExprKind},
