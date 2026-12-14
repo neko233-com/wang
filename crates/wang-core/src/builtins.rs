@@ -257,11 +257,16 @@ pub(crate) fn scope_handoff_available(id: i64) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn abort_scope_handoff(parent: i64, channel: i64) {
+pub(crate) fn abort_scope_handoff(parent: i64, channel: i64, unpublished: Option<i64>) {
     if !task_is_cancelled(parent) {
         task_mark_failed(parent);
     }
-    // No handle was published. Do not strand the unique receiving main.
+    // A bound child can already be parked when publication fails. Wake
+    // that child only; the prior external target never belongs to this job.
+    if let Some(child) = unpublished {
+        task_cancel(child);
+    }
+    // No handle was published. Do not strand the unique receiver.
     let _ = channel_close(0, Span::default(), channel);
 }
 

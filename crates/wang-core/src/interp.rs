@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 
 mod register;
 mod packed_local;
+#[cfg(not(target_arch = "wasm32"))]
+mod typed_scope;
 
 use crate::analysis::AnalysisSink;
 use crate::builtins::TaskCancellation;
@@ -309,14 +311,23 @@ enum AwaitDelivery {
     Closed,
 }
 
+#[derive(Clone, Copy)]
+struct ScopeSite {
+    launch: ExprId,
+    worker: ExprId,
+    token: Option<ExprId>,
+}
+
 // One ordinary scoped job owns the only delivery into the checked
 // Channel<Task>. A name, function reference or Task id is not this permit.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ScopePermit {
-    launch: ExprId,
-    worker: ExprId,
+    site: ScopeSite,
     parent: i64,
     handles: [i64; 3],
+    // Allocation identity only. The job / continuation owns the strong Arc.
+    owner: Option<std::sync::Weak<Mutex<crate::value::Shared>>>,
+    observer: Option<i64>,
     entered: bool,
     delivered: bool,
 }
@@ -338,7 +349,7 @@ impl ScopePermit {
 impl Drop for ScopePermit {
     fn drop(&mut self) {
         if !self.delivered {
-            crate::builtins::abort_scope_handoff(self.parent, self.handles[1]);
+            crate::builtins::abort_scope_handoff(self.parent, self.handles[1], self.observer);
         }
     }
 }
@@ -1268,8 +1279,10 @@ impl<H: Host> Vm<H> {
             match (&mut self.scope_permit, scope) {
                 (Some(permit), Some(proof)) if !permit.entered && self.in_worker
                     && self.current_task == Some(permit.parent)
-                    && proof.matches_launch(permit.launch, permit.worker)
-                    && ScopePermit::handles(&args, proof.parent_slots()) == Some(permit.handles) =>
+                    && permit.site.matches(proof)
+                    && args.len() == 3 + usize::from(proof.owner_slot().is_some())
+                    && ScopePermit::handles(&args, proof.parent_slots()) == Some(permit.handles)
+                    && permit.matches_owner(proof.owner_slot().and_then(|i| args.get(i))) =>
                 {
                     permit.entered = true;
                 }
@@ -1940,7 +1953,7 @@ impl<H: Host> Vm<H> {
         scoped: bool,
         fallible: bool,
         span: Span,
-        site: Option<(ExprId, ExprId)>,
+        site: Option<ScopeSite>,
     ) -> Result<Value, RuntimeError> {
         self.require_committed_effect(PublicationEffect::Worker, module, span)?;
         let Value::Fn(target) = function else {
@@ -1984,27 +1997,36 @@ impl<H: Host> Vm<H> {
             } else { None };
             let checked = match (site, proof) {
                 (None, None) => None,
-                (Some((launch, worker)), Some(scope))
-                    if scoped && !fallible && token.is_none() && self.current_task.is_none()
-                        && scope.matches_launch(launch, worker) =>
+                (Some(site), Some(scope))
+                    if !fallible && self.current_task.is_none() && site.matches(scope)
+                        && scoped == site.token.is_none()
+                        && token.is_some() == site.token.is_some()
+                        && cancel.is_some() == token.is_some() =>
                 {
                     let invalid = || RuntimeError::new(module, span, "invalid scoped parent captures");
                     let slots = scope.parent_slots();
                     let handles = ScopePermit::handles(&args, slots).ok_or_else(invalid)?;
                     let [_, channel, effects] = handles;
-                    if args.len() != 3 || channel == effects
+                    let owner = match scope.owner_slot() {
+                        Some(i) => {
+                            let Some(Value::Arc(owner)) = args.get(i) else { return Err(invalid()); };
+                            Some(Arc::downgrade(owner))
+                        }
+                        None => None,
+                    };
+                    if args.len() != 3 + usize::from(owner.is_some()) || channel == effects
                         || !crate::builtins::scope_handoff_available(channel)
                     {
                         return Err(invalid());
                     }
                     crate::builtins::resume_target(&args[slots[0]], scheduler.identity(), module, span)?;
-                    Some((launch, worker, handles))
+                    Some((site, handles, owner))
                 }
                 _ => return Err(RuntimeError::new(module, span, "invalid checked scoped parent launch")),
             };
             let (task_id, flag) = crate::builtins::create_task_state(cancel, parent, scheduler.identity());
-            let permit = checked.map(|(launch, worker, handles)| ScopePermit {
-                launch, worker, parent: task_id, handles, entered: false, delivered: false,
+            let permit = checked.map(|(site, handles, owner)| ScopePermit {
+                site, parent: task_id, handles, owner, observer: None, entered: false, delivered: false,
             });
             let accepted = scheduler.submit_task(
                 program,
@@ -2528,61 +2550,11 @@ impl<H: Host> Vm<H> {
         #[cfg(not(target_arch = "wasm32"))]
         if crate::ir::TYPED_ASYNC_ENABLED {
             let project = self.project.as_deref().expect("checked call");
-            if let Some(scope) = project.async_scope_for_launch(expr.id) {
-                let invalid = || RuntimeError::new(module, span, "invalid checked scoped parent launch");
-                let [worker, args @ ..] = plan.arguments() else { return Err(invalid()); };
-                if !matches!(plan.target, CallTarget::Builtin("Task.LaunchScoped"))
-                    || !scope.matches_launch(expr.id, worker.id) || !scope.matches(project)
-                {
-                    return Err(invalid());
-                }
-                let function = self.eval(module, scopes, worker)?;
-                let values = self.eval_args(module, scopes, args)?;
-                return self.launch_task_at(module, function, values, None, true, false, span,
-                    Some((expr.id, worker.id)));
+            if project.async_scope_for_launch(expr.id).is_some() {
+                return self.launch_scope_parent(module, scopes, expr, plan);
             }
-            if let (CallTarget::BuiltinMethod { name: "Send", receiver }, [start]) =
-                (plan.target, plan.arguments())
-            {
-                if let Some(proof) = project.async_scope_for_start(start.id) {
-                    let invalid = || RuntimeError::new(module, span, "invalid checked scoped child handoff");
-                    let mut permit = self.scope_permit.take().ok_or_else(invalid)?;
-                    if !permit.entered || self.current_task != Some(permit.parent)
-                        || !proof.matches_launch(permit.launch, permit.worker)
-                        || !proof.matches_send(expr.id, receiver.id, start.id)
-                    {
-                        return Err(invalid());
-                    }
-                    let resolution = self.resolution(start.id);
-                    let child = Call::lower(start, &resolution).ok_or_else(invalid)?;
-                    let CallTarget::Function { module: owner, name, is_extern: false } = child.target
-                        else { return Err(invalid()); };
-                    if proof.child_key() != format!("m{owner}::{name}") { return Err(invalid()); }
-                    let channel = self.eval(module, scopes, receiver)?;
-                    let [target_id, children, effects] = permit.handles;
-                    if crate::builtins::handle_id(&channel, "Channel") != Some(children)
-                        || !crate::builtins::scope_handoff_available(children)
-                    {
-                        return Err(invalid());
-                    }
-                    let values = self.eval_args(module, scopes, child.operands())?;
-                    let [target, output] = values.as_slice() else { return Err(invalid()); };
-                    if crate::builtins::handle_id(target, "Task") != Some(target_id)
-                        || crate::builtins::handle_id(output, "Channel") != Some(effects)
-                    {
-                        return Err(invalid());
-                    }
-                    // Admission failure is still a terminal child handle, not
-                    // a reason to retry the start or skip the only Send.
-                    let task = self.launch_frame(module, Value::fn_ref(owner, name),
-                        values.into_iter(), start.span, Some(start.id))?;
-                    let result = crate::builtins::call_method(self, "Send", channel, vec![task], module, span)?;
-                    permit.delivered = true;
-                    return Ok(result);
-                }
-            }
-            if project.async_scope_for_start(expr.id).is_some() {
-                return Err(RuntimeError::new(module, span, "scoped child requires its checked Send"));
+            if project.async_scope_for_start(expr.id).is_some() || project.async_scope_for_send(expr.id).is_some() {
+                return self.eval_scope_handoff(module, scopes, expr, plan);
             }
         }
         if let Some(assertion) = plan.assertion().map_err(|why| RuntimeError::new(module, span, why))? {
