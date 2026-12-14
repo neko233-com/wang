@@ -124,6 +124,16 @@ fn test_binary_protocol_field() {
 }
 
 @test
+fn test_binary_float_uv_pair() {
+    let packet = Bytes.New(5);
+    packet[0] = 1;
+    AssertEq(binary_float.put_float16_le(packet, 1, 0.125), 2);
+    AssertEq(binary_float.put_float16_le(packet, 3, 0.75), 2);
+    AssertEq(Crypto.HexEncode(packet), "010030003a");
+    AssertEq(binary_float.read_float16_le(packet, 3), 0.75);
+}
+
+@test
 fn test_binary_float_telemetry_field() {
     let packet = Bytes.New(10);
     packet[0] = 2;

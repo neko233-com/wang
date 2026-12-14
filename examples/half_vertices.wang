@@ -1,0 +1,21 @@
+// Two packed UV pairs after a byte of vertex metadata. The caller owns
+// the packet and checks the entire pair before changing either component.
+import binary_float;
+
+fn put_uv(packet: bytes, offset: int32, u: float32, v: float32) -> bool {
+    if (offset < 0 || offset > packet.Len() - 4) { return false; }
+    binary_float.write_float16_le(packet, offset, u);
+    binary_float.write_float16_le(packet, offset + 2, v);
+    return true;
+}
+
+fn main() {
+    let packet = Bytes.New(9);
+    packet[0] = 2;
+    Assert(put_uv(packet, 1, 0.125, 0.75));
+    Assert(put_uv(packet, 5, 0.625, 1.0));
+    Assert(!put_uv(packet, 6, 0.0, 0.0));
+    AssertEq(binary_float.read_float16_le(packet, 5), 0.625);
+    AssertEq(binary_float.read_float16_le(packet, 7), 1.0);
+    Io.Println(Crypto.HexEncode(packet));
+}
