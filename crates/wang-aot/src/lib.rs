@@ -1511,13 +1511,20 @@ impl<'a> AotCompiler<'a> {
                 builder.switch_to_block(checked);
                 Some((control, index))
             } else { None };
+            let child_locals = plan.child_start.as_ref()
+                .map(|child| Self::read_child_locals(builder, raw, child, cancel_bb))
+                .transpose()?;
             let depth = site.region.depth();
             for level in 0..=depth {
                 if level != 0 { state.push_scope(); }
                 for (i, spill) in plan.spills.iter().enumerate() {
                     if spill.region.depth() == level && site.incoming_mask & (1 << i) != 0 {
                         let ty = cl_type(&spill.ty)?.ok_or("void spill")?;
-                        let saved = Self::read_resume_slot(builder, raw, i + RESUME_SLOTS, ty)?;
+                        let saved = if let Some(words) = &child_locals {
+                            *words.get(i).ok_or("missing checked child spill")?
+                        } else {
+                            Self::read_resume_slot(builder, raw, i + RESUME_SLOTS, ty)?
+                        };
                         let var = state.bind_typed(builder, &spill.binding, ty, spill.ty.clone());
                         builder.def_var(var, saved);
                     }
@@ -2215,6 +2222,9 @@ impl<'a> AotCompiler<'a> {
             builder.ins().return_(&[action]);
 
             builder.switch_to_block(release);
+            if let Some(child) = &plan.child_start {
+                Self::clear_child_locals(&mut builder, raw, pc, child);
+            }
             for (i, slot) in plan.slots.iter().enumerate() {
                 if *slot == ResumeSlot::RetainedArc {
                     let arg = Self::read_resume_slot(&mut builder, raw, i, ClTy::I64)?;

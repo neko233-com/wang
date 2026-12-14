@@ -3,15 +3,22 @@
 use crate::*;
 use wang_core::ir::{ResumeSlot, RESUME_PRODUCED_I32, TYPED_ASYNC_ENABLED};
 
+mod live;
+
 const SOURCE: &str = include_str!("../../../wang-core/tests/support/typed_async_pipeline.wang.txt");
 
 fn root() -> PathBuf {
+    private_run("s1-pipeline", "WANG_S1_NATIVE_DIR")
+}
+
+fn private_run(folder: &str, variable: &str) -> PathBuf {
     assert!(TYPED_ASYNC_ENABLED, "requires the isolated typed compiler");
     let permitted = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../build/s1-pipeline")
+        .join("../../build")
+        .join(folder)
         .canonicalize()
         .unwrap();
-    let root = PathBuf::from(std::env::var_os("WANG_S1_NATIVE_DIR").unwrap())
+    let root = PathBuf::from(std::env::var_os(variable).unwrap())
         .canonicalize()
         .unwrap();
     assert_eq!(root.parent(), Some(permitted.as_path()));
@@ -102,17 +109,21 @@ fn s1_pipeline_default_pe() {
         ("failed", child.as_str()),
         ("prefix_failed", prefix.as_str()),
     ] {
-        let build = crate::tests::in_memory_build(source);
-        let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let obj = dir.join(format!("{name}.obj"));
-        let exe = dir.join(format!("{name}.exe"));
-        std::fs::write(dir.join(format!("{name}.wang")), source).unwrap();
-        std::fs::write(&obj, compiler.compile().unwrap().0).unwrap();
-        super::self_link(&obj, &exe, &Triple::host(), WindowsSubsystem::Console)
-            .unwrap()
-            .unwrap();
-        assert!(std::fs::read(&exe).unwrap().starts_with(b"MZ"));
+        default_pe(&dir, name, source);
     }
+}
+
+fn default_pe(dir: &Path, name: &str, source: &str) {
+    let build = crate::tests::in_memory_build(source);
+    let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+    let obj = dir.join(format!("{name}.obj"));
+    let exe = dir.join(format!("{name}.exe"));
+    std::fs::write(dir.join(format!("{name}.wang")), source).unwrap();
+    std::fs::write(&obj, compiler.compile().unwrap().0).unwrap();
+    super::self_link(&obj, &exe, &Triple::host(), WindowsSubsystem::Console)
+        .unwrap()
+        .unwrap();
+    assert!(std::fs::read(&exe).unwrap().starts_with(b"MZ"));
 }
 
 // Expose only the address of the exact cached checked entry in this test
@@ -148,13 +159,19 @@ fn export_expected_thunk(compiler: &mut AotCompiler<'_>) {
 #[test]
 #[ignore = "requires isolated typed compiler and test-only Windows C cancellation witness"]
 fn s1_pipeline_cancel_pe() {
-    let root = root();
+    cancel_pe(&root(), SOURCE);
+}
+
+fn cancel_pe(root: &Path, fixture: &str) {
     let runtime = std::fs::read(root.join("s1_cancel.obj")).unwrap();
     let stack = std::fs::read(root.join("s1_chkstk.obj")).unwrap();
     let dir = root.join("cancel");
     std::fs::create_dir(&dir).unwrap();
-    let source =
-        with_status("Assert(!job.Join()); Assert(job.IsCancelled()); Assert(!job.IsFailed());");
+    assert_eq!(fixture.matches("Assert(job.Join());").count(), 1);
+    let source = fixture.replace(
+        "Assert(job.Join());",
+        "Assert(!job.Join()); Assert(job.IsCancelled()); Assert(!job.IsFailed());",
+    );
     let build = crate::tests::in_memory_build(&source);
     let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
     export_expected_thunk(&mut compiler);
